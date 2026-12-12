@@ -162,8 +162,11 @@ from stepcovnet.selection.evaluation.motif_prior import (
     validate_motif_prior_alpha,
 )
 from stepcovnet.selection.evaluation.roll_predict import (
+    DEFAULT_ROLL_CALIBRATION_THRESHOLDS,
     DEFAULT_ROLL_THRESHOLD,
     apply_rolls_to_arrow_rows,
+    compute_roll_metrics,
+    evaluate_roll_head,
     model_has_roll_head,
     predict_chart_roll_probs,
 )
@@ -337,8 +340,11 @@ __all__ = [
     "batch_dispatch",
     "metrics_eval",
     "roll_predict",
+    "DEFAULT_ROLL_CALIBRATION_THRESHOLDS",
     "DEFAULT_ROLL_THRESHOLD",
     "apply_rolls_to_arrow_rows",
+    "compute_roll_metrics",
+    "evaluate_roll_head",
     "model_has_roll_head",
     "predict_chart_roll_probs",
     "freerun_state",

@@ -92,6 +92,26 @@ def validate_advanced_options(
     return (True, (tracker, target_density, threshold))
 
 
+def validate_roll_threshold(roll_threshold_str: str) -> tuple[bool, str | float]:
+    """Validate optional roll promotion threshold (0-1, or >1 to disable)."""
+    s = roll_threshold_str.strip()
+    if not s:
+        return (True, 0.5)
+    try:
+        val = float(s)
+    except ValueError:
+        return (
+            False,
+            "Roll threshold must be a number in [0, 1] (or > 1 to disable rolls).",
+        )
+    if val < 0.0:
+        return (
+            False,
+            "Roll threshold must be >= 0 (use > 1 to disable rolls).",
+        )
+    return (True, val)
+
+
 def run_generation(
     audio_path: str,
     song_title: str,
@@ -106,6 +126,7 @@ def run_generation(
     snap_beats: bool = True,
     target_density: float = 2.0,
     threshold: float = 0.5,
+    roll_threshold: float = 0.5,
     all_difficulties: bool = False,
     export_song_folder: bool = False,
     pretrained_mod: Any = pretrained,
@@ -129,6 +150,7 @@ def run_generation(
             snap_beats=snap_beats,
             target_density=target_density,
             threshold=threshold,
+            selection_roll_threshold=roll_threshold,
             all_difficulties=all_difficulties,
         )
         out_path = pathlib.Path(output_path)
@@ -158,4 +180,5 @@ __all__ = [
     "run_generation",
     "validate_advanced_options",
     "validate_inputs",
+    "validate_roll_threshold",
 ]

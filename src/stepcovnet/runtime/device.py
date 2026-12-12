@@ -10,6 +10,7 @@ import os
 import pathlib
 import random
 import sys
+import warnings
 from collections.abc import Iterator
 from typing import TYPE_CHECKING, Any
 
@@ -191,9 +192,20 @@ def set_seed(seed: int) -> None:
     if torch.cuda.is_available():
         torch.cuda.manual_seed_all(seed)
     if resolve_facade_attr("is_native_tpu_available", is_native_tpu_available)():
+        warnings.filterwarnings(
+            "ignore",
+            message=r".*Attempted to insert a get_attr Node with no underlying reference.*",
+            category=UserWarning,
+            module=r"torch_tpu\._internal\.compile\.fx_passes\.sink_get_attr_constants",
+        )
         tpu_mod = getattr(torch, "tpu", None)
         if tpu_mod is not None and hasattr(tpu_mod, "manual_seed_all"):
-            with contextlib.suppress(Exception):
+            with contextlib.suppress(Exception), warnings.catch_warnings():
+                warnings.filterwarnings(
+                    "ignore",
+                    message=r".*manual_seed_all is experimental.*",
+                    category=UserWarning,
+                )
                 tpu_mod.manual_seed_all(seed)
     elif resolve_facade_attr("is_xla_available", is_xla_available)():
         with contextlib.suppress(Exception):

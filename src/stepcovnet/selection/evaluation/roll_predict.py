@@ -223,9 +223,179 @@ def apply_rolls_to_arrow_rows(
     return out
 
 
+DEFAULT_ROLL_CALIBRATION_THRESHOLDS: tuple[float, ...] = (
+    0.2,
+    0.3,
+    0.4,
+    0.5,
+    0.6,
+    0.7,
+    0.8,
+    0.9,
+)
+
+
+def _binary_pr_auc(y_true: np.ndarray, y_score: np.ndarray) -> float:
+    """Compute exact step-wise average precision (PR-AUC) in pure NumPy."""
+    n_pos = int(np.sum(y_true > 0.5))
+    if n_pos == 0 or y_true.size == 0:
+        return float("nan")
+    order = np.argsort(-y_score, kind="mergesort")
+    yt = (y_true[order] > 0.5).astype(np.float64)
+    tp = np.cumsum(yt)
+    ranks = np.arange(1, yt.size + 1, dtype=np.float64)
+    prec = tp / ranks
+    return float(np.sum(prec * yt) / float(n_pos))
+
+
+def _binary_roc_auc(y_true: np.ndarray, y_score: np.ndarray) -> float:
+    """Compute exact tie-aware Mann-Whitney ROC-AUC in pure NumPy."""
+    pos_mask = y_true > 0.5
+    n_pos = int(np.sum(pos_mask))
+    n_neg = int(y_true.size - n_pos)
+    if n_pos == 0 or n_neg == 0:
+        return float("nan")
+    order = np.argsort(y_score, kind="mergesort")
+    sorted_scores = y_score[order]
+    sorted_pos = pos_mask[order]
+    ranks = np.empty(sorted_scores.size, dtype=np.float64)
+    i = 0
+    n = int(sorted_scores.size)
+    while i < n:
+        j = i + 1
+        while j < n and sorted_scores[j] == sorted_scores[i]:
+            j += 1
+        avg_rank = 0.5 * (float(i + 1) + float(j))
+        ranks[i:j] = avg_rank
+        i = j
+    rank_sum_pos = float(np.sum(ranks[sorted_pos]))
+    return float((rank_sum_pos - 0.5 * n_pos * (n_pos + 1)) / (n_pos * n_neg))
+
+
+def compute_roll_metrics(
+    y_true: np.ndarray,
+    y_prob: np.ndarray,
+    *,
+    thresholds: Sequence[float] = DEFAULT_ROLL_CALIBRATION_THRESHOLDS,
+) -> dict[str, Any]:
+    """Compute PR-AUC, ROC-AUC, BCE, and threshold sweep for sustain-head rolls."""
+    yt = np.asarray(y_true, dtype=np.float64).reshape(-1)
+    yp = np.clip(np.asarray(y_prob, dtype=np.float64).reshape(-1), 1e-7, 1.0 - 1e-7)
+    n_total = int(yt.size)
+    n_pos = int(np.sum(yt > 0.5))
+    bce = (
+        float(-np.mean(yt * np.log(yp) + (1.0 - yt) * np.log(1.0 - yp)))
+        if n_total > 0
+        else float("nan")
+    )
+    sweep: list[dict[str, float]] = []
+    best_entry: dict[str, float] | None = None
+    for thr in thresholds:
+        t_val = float(thr)
+        pred = yp >= t_val
+        tp = int(np.sum(pred & (yt > 0.5)))
+        fp = int(np.sum(pred & (yt <= 0.5)))
+        fn = int(np.sum((~pred) & (yt > 0.5)))
+        prec = float(tp / (tp + fp)) if (tp + fp) > 0 else 0.0
+        rec = float(tp / (tp + fn)) if (tp + fn) > 0 else 0.0
+        f1 = float(2.0 * prec * rec / (prec + rec)) if (prec + rec) > 0 else 0.0
+        pred_rate = float(np.mean(pred)) if n_total > 0 else 0.0
+        entry = {
+            "threshold": t_val,
+            "f1": f1,
+            "precision": prec,
+            "recall": rec,
+            "pred_rate": pred_rate,
+        }
+        sweep.append(entry)
+        if best_entry is None or f1 > best_entry["f1"]:
+            best_entry = entry
+
+    at_half = next(
+        (e for e in sweep if abs(e["threshold"] - 0.5) < 1e-9),
+        best_entry
+        or {
+            "threshold": 0.5,
+            "f1": 0.0,
+            "precision": 0.0,
+            "recall": 0.0,
+            "pred_rate": 0.0,
+        },
+    )
+    best = best_entry or at_half
+    return {
+        "n_sustain_panels": n_total,
+        "n_roll_panels": n_pos,
+        "roll_rate": float(n_pos / n_total) if n_total > 0 else 0.0,
+        "bce": bce,
+        "pr_auc": _binary_pr_auc(yt, yp),
+        "roc_auc": _binary_roc_auc(yt, yp),
+        "best_threshold": float(best["threshold"]),
+        "best_f1": float(best["f1"]),
+        "best_precision": float(best["precision"]),
+        "best_recall": float(best["recall"]),
+        "at_0_5": at_half,
+        "thresholds": sweep,
+    }
+
+
+def evaluate_roll_head(
+    model: nn.Module,
+    charts: Sequence[datasets.SelectionChart],
+    experiment: config.SelectionExperimentConfig,
+    *,
+    device: torch.device,
+    precision: str | None = "auto",
+    thresholds: Sequence[float] = DEFAULT_ROLL_CALIBRATION_THRESHOLDS,
+) -> dict[str, Any] | None:
+    """Evaluate a checkpoint's ``roll_head`` over sustain-head panels on ``charts``."""
+    if not model_has_roll_head(model):
+        return None
+    y_true_parts: list[np.ndarray] = []
+    y_prob_parts: list[np.ndarray] = []
+    for ch in charts:
+        if ch.n_steps == 0:
+            continue
+        digits = constants.ARROW_TO_DIGITS[np.clip(ch.arrow_codes, 0, 255)]
+        sustain_mask = digits == 2
+        if not np.any(sustain_mask):
+            continue
+        probs = predict_chart_roll_probs(
+            [(model, experiment)],
+            [ch],
+            [1.0],
+            ch.arrow_codes,
+            device=device,
+            precision=precision,
+        )
+        if probs is None:
+            continue
+        r_true = (
+            ch.roll_targets
+            if ch.roll_targets is not None
+            else np.zeros((ch.n_steps, constants.N_PANELS), dtype=np.float32)
+        )
+        y_true_parts.append(r_true[sustain_mask])
+        y_prob_parts.append(probs[sustain_mask])
+    if not y_true_parts:
+        return compute_roll_metrics(
+            np.zeros((0,), dtype=np.float64),
+            np.zeros((0,), dtype=np.float64),
+            thresholds=thresholds,
+        )
+    return compute_roll_metrics(
+        np.concatenate(y_true_parts, axis=0),
+        np.concatenate(y_prob_parts, axis=0),
+        thresholds=thresholds,
+    )
+
+
 __all__ = [
+    "DEFAULT_ROLL_CALIBRATION_THRESHOLDS",
     "DEFAULT_ROLL_THRESHOLD",
     "apply_rolls_to_arrow_rows",
+    "compute_roll_metrics",
+    "evaluate_roll_head",
     "model_has_roll_head",
     "predict_chart_roll_probs",
 ]

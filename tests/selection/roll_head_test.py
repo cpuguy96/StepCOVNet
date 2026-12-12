@@ -321,6 +321,25 @@ class RollHeadTests(unittest.TestCase):
                 loaded = np.load(pooled_path, mmap_mode="r")
                 np.testing.assert_array_equal(loaded, np.concatenate(parts, axis=0))
 
+    def test_compute_roll_metrics_and_ui_roll_threshold_validation(self) -> None:
+        from stepcovnet.generator import ui_runner  # noqa: PLC0415
+
+        y_true = np.array([1.0, 1.0, 0.0, 0.0, 0.0], dtype=np.float64)
+        y_prob = np.array([0.85, 0.65, 0.35, 0.15, 0.05], dtype=np.float64)
+        rep = roll_predict.compute_roll_metrics(y_true, y_prob)
+        self.assertEqual(rep["n_sustain_panels"], 5)
+        self.assertEqual(rep["n_roll_panels"], 2)
+        self.assertAlmostEqual(rep["pr_auc"], 1.0, places=6)
+        self.assertAlmostEqual(rep["roc_auc"], 1.0, places=6)
+        self.assertAlmostEqual(rep["best_f1"], 1.0, places=6)
+        self.assertAlmostEqual(rep["at_0_5"]["f1"], 1.0, places=6)
+
+        self.assertEqual(ui_runner.validate_roll_threshold(""), (True, 0.5))
+        self.assertEqual(ui_runner.validate_roll_threshold("0.65"), (True, 0.65))
+        self.assertEqual(ui_runner.validate_roll_threshold("1.5"), (True, 1.5))
+        self.assertFalse(ui_runner.validate_roll_threshold("-0.1")[0])
+        self.assertFalse(ui_runner.validate_roll_threshold("abc")[0])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -283,6 +283,7 @@ def precompute_selection_aux(
     include_motif_v3: bool | None = None,
     motif_v3_top_k: int | None = None,
     include_ddcl_mert_pooled: bool = False,
+    save_pooled_to_disk: bool = True,
     num_workers: int = 0,
 ) -> None:
     """Pre-warm song audio-derived caches and safe aux/Motif-v3 matrices sequentially.
@@ -536,7 +537,7 @@ def precompute_selection_aux(
                 charts,
                 dataset_config,
                 motif_k=motif_k,
-                need_pooled=need_pooled,
+                need_pooled=bool(need_pooled and save_pooled_to_disk),
             )
             elapsed = time.monotonic() - t_start
             print(

@@ -57,6 +57,7 @@ def _run_generation(
     snap_beats: bool = True,
     target_density: float = 2.0,
     threshold: float = 0.5,
+    roll_threshold: float = 0.5,
     all_difficulties: bool = False,
     export_song_folder: bool = False,
 ) -> None:
@@ -91,6 +92,7 @@ def _run_generation(
         snap_beats=snap_beats,
         target_density=target_density,
         threshold=threshold,
+        roll_threshold=roll_threshold,
         all_difficulties=all_difficulties,
         export_song_folder=export_song_folder,
         pretrained_mod=pretrained,
@@ -149,6 +151,7 @@ class _GeneratorApp:
         self.export_song_folder_var = tk.BooleanVar(value=False)
         self.target_density_var = tk.StringVar(value="2.0")
         self.threshold_var = tk.StringVar(value="0.5")
+        self.roll_threshold_var = tk.StringVar(value="0.5")
         self.status_var = tk.StringVar(value="")
 
         outer = tk.Frame(root, padx=12, pady=12)
@@ -248,6 +251,10 @@ class _GeneratorApp:
         self._add_row(
             "Onset threshold (0–1; default 0.5):",
             self.threshold_var,
+        )
+        self._add_row(
+            "Roll threshold (0–1, or >1 to disable; default 0.5):",
+            self.roll_threshold_var,
         )
 
         cb_frame = tk.Frame(main_frame)
@@ -392,6 +399,15 @@ class _GeneratorApp:
             return
         assert isinstance(adv_result, tuple)
         beat_tracker, target_density, threshold = adv_result
+        roll_ok, roll_result = ui_runner.validate_roll_threshold(
+            self.roll_threshold_var.get()
+        )
+        if not roll_ok:
+            assert isinstance(roll_result, str)
+            messagebox.showerror("Validation", roll_result)
+            return
+        assert isinstance(roll_result, float)
+        roll_threshold = roll_result
         snap_beats = bool(self.snap_beats_var.get())
         all_difficulties = bool(self.all_difficulties_var.get())
         export_song_folder = bool(self.export_song_folder_var.get())
@@ -414,6 +430,7 @@ class _GeneratorApp:
                 snap_beats=snap_beats,
                 target_density=target_density,
                 threshold=threshold,
+                roll_threshold=roll_threshold,
                 all_difficulties=all_difficulties,
                 export_song_folder=export_song_folder,
             )

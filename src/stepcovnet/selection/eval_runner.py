@@ -304,6 +304,17 @@ def evaluate_loaded_model(
             freerun_constrained_codes=fr_con_codes,
         )
 
+    if evaluation.model_has_roll_head(model):
+        roll_rep = evaluation.evaluate_roll_head(
+            model,
+            charts,
+            experiment,
+            device=device,
+            precision=precision,
+        )
+        if roll_rep is not None:
+            report["roll_eval"] = roll_rep
+
     return report
 
 
@@ -336,6 +347,18 @@ def print_eval_report(
         f"hold={macro['hold_acc']:.4f}",
         flush=True,
     )
+    if "roll_eval" in report:
+        rr = report["roll_eval"]
+        at50 = rr["at_0_5"]
+        print(
+            f"  ROLL: sustains={rr['n_sustain_panels']} rolls={rr['n_roll_panels']} "
+            f"({100.0 * rr['roll_rate']:.2f}%) PR-AUC={rr['pr_auc']:.4f} "
+            f"ROC-AUC={rr['roc_auc']:.4f} bce={rr['bce']:.4f} | "
+            f"best_thr={rr['best_threshold']:.2f} F1={rr['best_f1']:.4f} "
+            f"(P={rr['best_precision']:.4f} R={rr['best_recall']:.4f}) | "
+            f"@0.50 F1={at50['f1']:.4f} (P={at50['precision']:.4f} R={at50['recall']:.4f})",
+            flush=True,
+        )
     if "k4_tta" in report:
         km = report["k4_tta"]["micro"]
         kM = report["k4_tta"]["macro"]
