@@ -353,6 +353,9 @@ def train_selection(
                 tpu_bf16_cand=bool(is_tpu and amp_dtype == torch.bfloat16),
                 stage1_dt_jitter_sec=float(run_cfg.stage1_dt_jitter_sec),
                 include_hold_dur_targets=bool(mc_cfg.use_hold_duration_head),
+                include_roll_targets=bool(
+                    mc_cfg.use_roll_head and float(run_cfg.roll_loss_weight) > 0.0
+                ),
             )
             data_s = 0.0
             gpu_s = 0.0
@@ -474,6 +477,11 @@ def train_selection(
                         if "hold_dur_targets" in batch
                         else None
                     )
+                    roll_targets_t = (
+                        batch["roll_targets"].to(target_device, non_blocking=True)
+                        if "roll_targets" in batch
+                        else None
+                    )
 
                     optimizer.zero_grad(set_to_none=True)
                     with runtime.autocast_context(target_device, amp_dtype):
@@ -506,6 +514,7 @@ def train_selection(
                             hold_state_slice=ds_cfg.hold_state_slice,
                             apply_history_dropout=True,
                             hold_dur_targets_t=hold_dur_targets_t,
+                            roll_targets_t=roll_targets_t,
                         )
 
                     if use_scaler:

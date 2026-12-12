@@ -83,6 +83,7 @@ def sample_sequence_batch(
     motif_v3_top_k: int | None = None,
     stage1_dt_jitter_sec: float = 0.0,
     include_hold_dur_targets: bool = False,
+    include_roll_targets: bool = False,
 ) -> dict[str, np.ndarray]:
     """Sample a causal sequence mini-batch for DDC LSTM or ITGPT Transformer.
 
@@ -125,6 +126,11 @@ def sample_sequence_batch(
     targets = np.empty((bs, ctx), dtype=np.int64)
     hold_dur_targets = (
         np.full((bs, ctx), -100, dtype=np.int64) if include_hold_dur_targets else None
+    )
+    roll_targets = (
+        np.zeros((bs, ctx, constants.N_PANELS), dtype=np.float32)
+        if include_roll_targets
+        else None
     )
     aux = np.empty((bs, ctx, dataset_config.aux_dim), dtype=np.float32)
     valid_mask = np.empty((bs, ctx), dtype=np.bool_)
@@ -193,6 +199,12 @@ def sample_sequence_batch(
                 hold_dur_targets[b_idx, :length] = chart.hold_dur_targets[start:end]
             if length < ctx:
                 hold_dur_targets[b_idx, length:] = -100
+        if roll_targets is not None:
+            chart_rolls = chart.get_mirrored_roll_targets(mode)
+            if chart_rolls is not None:
+                roll_targets[b_idx, :length] = chart_rolls[start:end]
+            if length < ctx:
+                roll_targets[b_idx, length:] = 0.0
         if start == 0:
             prev_tokens[b_idx, 0] = constants.START_TOKEN_ID
             if length > 1:
@@ -295,6 +307,8 @@ def sample_sequence_batch(
         batch["step_audio"] = step_audio_buf
     if hold_dur_targets is not None:
         batch["hold_dur_targets"] = hold_dur_targets
+    if roll_targets is not None:
+        batch["roll_targets"] = roll_targets
     if teacher_probs is not None:
         batch["teacher_probs"] = teacher_probs
     if (

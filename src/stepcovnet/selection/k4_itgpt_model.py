@@ -111,6 +111,7 @@ class K4StreamItgptSelectionModel(gla_model._BaseGlaSelectionModel):
         use_causal_song_memory: bool = False,
         causal_song_memory_dim: int = 64,
         use_hold_duration_head: bool = False,
+        use_roll_head: bool = False,
     ) -> None:
         super().__init__()
         d_model_i = int(d_model)
@@ -128,6 +129,7 @@ class K4StreamItgptSelectionModel(gla_model._BaseGlaSelectionModel):
         self.use_factored_step_input = bool(use_factored_step_input)
         self.use_k4_equivariant_head = True
         self.use_hold_duration_head = bool(use_hold_duration_head)
+        self.use_roll_head = bool(use_roll_head)
 
         self._init_shared_audio_and_heads(
             aux_dim=aux_dim,
@@ -311,6 +313,11 @@ class K4StreamItgptSelectionModel(gla_model._BaseGlaSelectionModel):
                 nn.Linear(self.stream_dim, hold_duration.HOLD_DUR_NUM_BUCKETS),
             )
             if self.use_hold_duration_head
+            else None
+        )
+        self.roll_head: nn.Module | None = (
+            gla_model.K4EquivariantPanelRollHead(self.stream_dim)
+            if self.use_roll_head
             else None
         )
 
@@ -520,6 +527,8 @@ class K4StreamItgptSelectionModel(gla_model._BaseGlaSelectionModel):
         }
         if self.hold_dur_head is not None:
             out["hold_dur_logits"] = self.hold_dur_head(h.mean(dim=-2).float())
+        if self.roll_head is not None:
+            out["roll_logits"] = self.roll_head(h)
         return out
 
     def init_freerun_cache(

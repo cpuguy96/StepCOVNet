@@ -335,6 +335,9 @@ def forward_k4_itgpt_step(
     hd_head = getattr(model, "hold_dur_head", None)
     if hd_head is not None:
         out_step["hold_dur_logits"] = hd_head(h.mean(dim=-2).float())
+    roll_head = getattr(model, "roll_head", None)
+    if roll_head is not None:
+        out_step["roll_logits"] = roll_head(h)
     return out_step, next_cache
 
 

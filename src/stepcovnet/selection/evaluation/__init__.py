@@ -23,6 +23,7 @@ from stepcovnet.selection.evaluation import (
     hold_lookahead,
     itgpt_eval,
     metrics_eval,
+    roll_predict,
     sampling,
     static_runners,
 )
@@ -159,6 +160,12 @@ from stepcovnet.selection.evaluation.motif_prior import (
     apply_motif_prior_row_inplace,
     compute_motif_step_bonus,
     validate_motif_prior_alpha,
+)
+from stepcovnet.selection.evaluation.roll_predict import (
+    DEFAULT_ROLL_THRESHOLD,
+    apply_rolls_to_arrow_rows,
+    model_has_roll_head,
+    predict_chart_roll_probs,
 )
 from stepcovnet.selection.evaluation.sampling import (
     DEFAULT_CROSSOVER_MIN_RAW_PROB,
@@ -329,6 +336,11 @@ __all__ = [
     "chart_eval",
     "batch_dispatch",
     "metrics_eval",
+    "roll_predict",
+    "DEFAULT_ROLL_THRESHOLD",
+    "apply_rolls_to_arrow_rows",
+    "model_has_roll_head",
+    "predict_chart_roll_probs",
     "freerun_state",
     "ensemble_member",
     "static_runners",

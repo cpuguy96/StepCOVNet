@@ -40,6 +40,7 @@ def iter_prefetched_batches(
     tpu_bf16_cand: bool = False,
     stage1_dt_jitter_sec: float = 0.0,
     include_hold_dur_targets: bool = False,
+    include_roll_targets: bool = False,
 ) -> Iterator[dict[str, torch.Tensor]]:
     """Prefetch deterministic CPU batches on a background thread.
 
@@ -112,6 +113,7 @@ def iter_prefetched_batches(
                         motif_v3_top_k=motif_v3_top_k,
                         stage1_dt_jitter_sec=stage1_dt_jitter_sec,
                         include_hold_dur_targets=include_hold_dur_targets,
+                        include_roll_targets=include_roll_targets,
                     )
                 )
                 tensors: dict[str, torch.Tensor] = {}

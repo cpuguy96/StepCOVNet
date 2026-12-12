@@ -378,6 +378,16 @@ def load_selection_split(
         hold_dur_targets = hold_duration.compute_hold_duration_targets_from_codes(
             codes, beats
         )
+        roll_targets: np.ndarray | None = None
+        if parsed_chart.roll_heads:
+            roll_targets = np.zeros((codes.size, constants.N_PANELS), dtype=np.float32)
+            for step_i, bitmask in parsed_chart.roll_heads:
+                s_i = int(step_i)
+                m_i = int(bitmask)
+                if 0 <= s_i < codes.size and m_i:
+                    for p_i in range(constants.N_PANELS):
+                        if m_i & (1 << p_i):
+                            roll_targets[s_i, p_i] = 1.0
         audio_path = (
             src_root / pack.normalized_bundle / pack.normalized_id / pack.audio_filename
         )
@@ -412,6 +422,7 @@ def load_selection_split(
                 panel_recency=panel_recency,
                 foot_stance=foot_stance,
                 hold_dur_targets=hold_dur_targets,
+                roll_targets=roll_targets,
                 _song_audio_loader=loader_cache[cache_key],
             )
         )

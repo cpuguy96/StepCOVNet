@@ -174,6 +174,8 @@ class SelectionRunConfig(_serde.DataclassConfigMixin):
     hold_end_active_loss_weight: float = 0.0
     hold_end_pos_weight: float = 1.0
     hold_dur_loss_weight: float = 0.0
+    roll_loss_weight: float = 0.0
+    roll_pos_weight: float = 4.0
 
     def __post_init__(self) -> None:
         self.lr_schedule = str(self.lr_schedule).strip().lower()
@@ -210,6 +212,8 @@ class SelectionRunConfig(_serde.DataclassConfigMixin):
                 ("stage1_dt_jitter_sec", 0.0),
                 ("hold_legal_loss_weight", 0.0),
                 ("hold_end_active_loss_weight", 0.0),
+                ("hold_dur_loss_weight", 0.0),
+                ("roll_loss_weight", 0.0),
             ),
         )
         coerce_and_check_bounds(
@@ -219,6 +223,7 @@ class SelectionRunConfig(_serde.DataclassConfigMixin):
             (
                 ("kd_temperature", 0.0),
                 ("hold_end_pos_weight", 0.0),
+                ("roll_pos_weight", 0.0),
             ),
         )
         coerce_and_check_bounds(

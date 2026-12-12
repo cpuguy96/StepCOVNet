@@ -350,6 +350,7 @@ def predict_selection_arrows_for_onsets(
     hold_lookahead_margin: float = 0.0,
     diverse_hold_states: bool = False,
     motif_prior_alpha: float = 0.0,
+    roll_threshold: float = selection_eval.DEFAULT_ROLL_THRESHOLD,
     seed: int,
 ) -> list[tuple[str, str]]:
     """Run constrained Stage-2 autoregressive decoding and format note rows."""
@@ -402,7 +403,39 @@ def predict_selection_arrows_for_onsets(
         motif_prior_alpha=motif_prior_alpha,
         seed=seed,
     )
-    return selection_audio.codes_to_note_rows(times_sec, codes)
+    roll_probs = None
+    if float(roll_threshold) <= 1.0 and selection_eval.model_has_roll_head(
+        selection_model
+    ):
+        roll_chart = selection_audio.build_selection_chart_for_onsets(
+            times_sec,
+            audio_path=audio_path,
+            bpm=bpm,
+            beat_grid=beat_grid,
+            difficulty=difficulty,
+            meter=meter,
+            target_density=target_density,
+            song_audio=song_audio,
+            motif_prior_alpha=float(motif_prior_alpha),
+        )
+        sel_dev = arrow_models.model_device(selection_model)
+        eff_precision, _ = resolve_selection_precision_and_compile(
+            sel_dev, selection_precision, compile_selection_step
+        )
+        roll_probs = selection_eval.predict_chart_roll_probs(
+            [(selection_model, selection_exp)],
+            [roll_chart],
+            [1.0],
+            codes,
+            device=sel_dev,
+            precision=eff_precision,
+        )
+    return selection_audio.codes_to_note_rows(
+        times_sec,
+        codes,
+        roll_probs=roll_probs,
+        roll_threshold=float(roll_threshold),
+    )
 
 
 __all__ = [

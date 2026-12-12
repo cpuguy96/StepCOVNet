@@ -217,6 +217,7 @@ def build_selection_model(
             use_causal_song_memory=mc.use_causal_song_memory,
             causal_song_memory_dim=mc.causal_song_memory_dim,
             use_hold_duration_head=mc.use_hold_duration_head,
+            use_roll_head=mc.use_roll_head,
         )
     if mc.model_type in (
         constants.MODEL_TYPE_GLA,
@@ -275,6 +276,7 @@ def build_selection_model(
                 foot_stance_slice=ds.foot_stance_slice,
                 k4_gla_cross_every=mc.k4_gla_cross_every,
                 use_deltanet=(mc.model_type == constants.MODEL_TYPE_K4_DELTANET),
+                use_roll_head=mc.use_roll_head,
             )
         return gla_model.GlaHybridSelectionModel(
             **shared_gla_kw,

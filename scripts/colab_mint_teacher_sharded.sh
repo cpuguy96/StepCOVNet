@@ -3,6 +3,8 @@
 # (e.g. --lanes L4,T4 or L4,T4,A100) and merge full-distribution shards locally.
 set -euo pipefail
 
+main() {
+
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 
@@ -736,3 +738,7 @@ PYEOF
   echo "[sharded-kd] Merge done in $((T_MERGE_END - T_MERGE_START))s; total end-to-end elapsed=$((T_MERGE_END - T_ALL_START))s"
 fi
 "$COLAB" --auth oauth2 sessions || true
+
+}
+
+main "$@"

@@ -327,17 +327,38 @@ def filter_nonzero_arrow_codes(
 def codes_to_note_rows(
     times_sec: np.ndarray,
     codes: np.ndarray,
+    *,
+    roll_probs: np.ndarray | None = None,
+    roll_threshold: float = 0.5,
 ) -> list[tuple[str, str]]:
-    """Convert predicted arrow codes to ``(timestamp_str, base4_arrow_str)`` rows."""
-    filt_times, filt_codes = filter_nonzero_arrow_codes(times_sec, codes)
+    """Convert predicted arrow codes to ``(timestamp_str, arrow_str)`` rows.
+
+    When ``roll_probs`` ``(N, 4)`` is provided (aligned with ``codes`` before
+    blank filtering) and ``roll_threshold <= 1.0``, sustain-head ``'2'`` panels
+    with ``roll_probs[t, p] >= roll_threshold`` are emitted as StepMania roll
+    heads (``'4'``).
+    """
+    t_arr = np.asarray(times_sec, dtype=np.float64).reshape(-1)
+    c_arr = np.asarray(codes, dtype=np.int64).reshape(-1)
+    mask = c_arr != 0
+    filt_times = t_arr[mask]
+    filt_codes = c_arr[mask]
     int_to_b4 = arrow_models.resolve_facade_hook(
         "int_to_base4_string",
         sm_format.int_to_base4_string,
         legacy_name="_int_to_base4_string",
     )
+    arrow_strs = [int_to_b4(int(code_i), min_digits=4) for code_i in filt_codes]
+    if roll_probs is not None and float(roll_threshold) <= 1.0 and arrow_strs:
+        from stepcovnet.selection.evaluation import roll_predict  # noqa: PLC0415
+
+        filt_rolls = np.asarray(roll_probs, dtype=np.float32)[mask]
+        arrow_strs = roll_predict.apply_rolls_to_arrow_rows(
+            arrow_strs, filt_rolls, threshold=float(roll_threshold)
+        )
     return [
-        (str(float(onset)), int_to_b4(int(code_i), min_digits=4))
-        for onset, code_i in zip(filt_times, filt_codes, strict=True)
+        (str(float(onset)), arrow_s)
+        for onset, arrow_s in zip(filt_times, arrow_strs, strict=True)
     ]
 
 

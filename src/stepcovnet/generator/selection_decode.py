@@ -226,6 +226,7 @@ def predict_selection_ensemble_arrows_for_onsets(
     hold_lookahead_top_m: int = 0,
     diverse_hold_states: bool = False,
     motif_prior_alpha: float = 0.0,
+    roll_threshold: float = selection_eval.DEFAULT_ROLL_THRESHOLD,
     seed: int,
 ) -> list[tuple[str, str]]:
     """Run constrained Stage-2 ensemble autoregressive decoding and format note rows."""
@@ -277,7 +278,44 @@ def predict_selection_ensemble_arrows_for_onsets(
         motif_prior_alpha=motif_prior_alpha,
         seed=seed,
     )
-    return selection_audio.codes_to_note_rows(times_sec, codes)
+    roll_probs = None
+    if float(roll_threshold) <= 1.0 and any(
+        selection_eval.model_has_roll_head(m.model) for m in ensemble.members
+    ):
+        roll_charts = [
+            selection_audio.build_selection_chart_for_onsets(
+                times_sec,
+                audio_path=audio_path,
+                bpm=bpm,
+                beat_grid=beat_grid,
+                difficulty=difficulty,
+                meter=meter,
+                target_density=target_density,
+                song_audio=song_audio_map[
+                    selection_audio.selection_audio_cache_key(member.experiment)
+                ],
+                motif_prior_alpha=float(motif_prior_alpha),
+            )
+            for member in ensemble.members
+        ]
+        ens_dev = arrow_models.model_device(ensemble)
+        eff_precision, _ = resolve_selection_precision_and_compile(
+            ens_dev, selection_precision, compile_selection_step
+        )
+        roll_probs = selection_eval.predict_chart_roll_probs(
+            [(m.model, m.experiment) for m in ensemble.members],
+            roll_charts,
+            ensemble.weights,
+            codes,
+            device=ens_dev,
+            precision=eff_precision,
+        )
+    return selection_audio.codes_to_note_rows(
+        times_sec,
+        codes,
+        roll_probs=roll_probs,
+        roll_threshold=float(roll_threshold),
+    )
 
 
 __all__ = [

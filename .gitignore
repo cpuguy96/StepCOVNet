@@ -188,6 +188,7 @@ configs/**
 
 # scripts/: ignore by default; only portable entrypoints are tracked (add ! when checking in a new script).
 scripts/*
+!scripts/backfill_rolls.py
 !scripts/backfill_timing_segments.py
 !scripts/build_generate_ui_binary.py
 !scripts/check_chart_validity.py

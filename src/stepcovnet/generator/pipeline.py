@@ -85,6 +85,7 @@ def predict_notes_for_onsets(
     selection_hold_lookahead_margin: float = 0.0,
     selection_hold_lookahead_diverse_hold_states: bool = False,
     selection_motif_alpha: float = 0.0,
+    selection_roll_threshold: float = selection_eval.DEFAULT_ROLL_THRESHOLD,
     seed: int,
 ) -> list[tuple[str, str]]:
     """Dispatch arrow decoding for one difficulty across Stage-2 ensemble or solo."""
@@ -133,6 +134,7 @@ def predict_notes_for_onsets(
             hold_lookahead_margin=selection_hold_lookahead_margin,
             diverse_hold_states=selection_hold_lookahead_diverse_hold_states,
             motif_prior_alpha=selection_motif_alpha,
+            roll_threshold=selection_roll_threshold,
             seed=seed,
         )
     assert sel_pair is not None
@@ -180,6 +182,7 @@ def predict_notes_for_onsets(
         hold_lookahead_margin=selection_hold_lookahead_margin,
         diverse_hold_states=selection_hold_lookahead_diverse_hold_states,
         motif_prior_alpha=selection_motif_alpha,
+        roll_threshold=selection_roll_threshold,
         seed=seed,
     )
 
@@ -244,6 +247,7 @@ def generate_output_data(
     intro_holds: bool = False,
     intro_notes: bool = False,
     selection_motif_alpha: float = 0.0,
+    selection_roll_threshold: float = selection_eval.DEFAULT_ROLL_THRESHOLD,
     seed: int = 42,
 ) -> sm_format.OutputData:
     """Generate step chart data for an audio file using ITGPT placement + Stage-2 selection.
@@ -578,8 +582,23 @@ def generate_output_data(
                     )
                 )
             for p_idx, preset in enumerate(presets):
+                roll_probs_p = (
+                    selection_eval.predict_chart_roll_probs(
+                        loaded_pairs,
+                        chart_variants_per_preset[p_idx],
+                        preloaded.sel_ens.weights,
+                        codes_list[p_idx],
+                        device=ens_dev,
+                        precision=eff_precision,
+                    )
+                    if float(selection_roll_threshold) <= 1.0
+                    else None
+                )
                 notes_by_diff[preset.name] = selection_audio.codes_to_note_rows(
-                    chart_variants_per_preset[p_idx][0].times_sec, codes_list[p_idx]
+                    chart_variants_per_preset[p_idx][0].times_sec,
+                    codes_list[p_idx],
+                    roll_probs=roll_probs_p,
+                    roll_threshold=float(selection_roll_threshold),
                 )
         else:
             assert preloaded.sel_pair is not None
@@ -717,8 +736,23 @@ def generate_output_data(
                         seed=int(seed),
                     )
             for p_idx, preset in enumerate(presets):
+                roll_probs_p = (
+                    selection_eval.predict_chart_roll_probs(
+                        [(preloaded.sel_pair[0], preloaded.sel_pair[1])],
+                        [charts[p_idx]],
+                        [1.0],
+                        codes_list[p_idx],
+                        device=sel_dev,
+                        precision=eff_precision,
+                    )
+                    if float(selection_roll_threshold) <= 1.0
+                    else None
+                )
                 notes_by_diff[preset.name] = selection_audio.codes_to_note_rows(
-                    charts[p_idx].times_sec, codes_list[p_idx]
+                    charts[p_idx].times_sec,
+                    codes_list[p_idx],
+                    roll_probs=roll_probs_p,
+                    roll_threshold=float(selection_roll_threshold),
                 )
 
         if intro_holds:
@@ -887,6 +921,7 @@ def generate_output_data(
             selection_hold_lookahead_diverse_hold_states
         ),
         selection_motif_alpha=motif_alpha,
+        selection_roll_threshold=selection_roll_threshold,
         seed=int(seed),
     )
 

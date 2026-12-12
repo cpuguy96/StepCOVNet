@@ -66,6 +66,10 @@ def compute_loss_tail(
     hold_dur_logits: torch.Tensor | None = None,
     hold_dur_targets_t: torch.Tensor | None = None,
     hold_dur_w: float = 0.0,
+    roll_logits: torch.Tensor | None = None,
+    roll_targets_t: torch.Tensor | None = None,
+    roll_w: float = 0.0,
+    roll_pos_w: float = 4.0,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Compute scalar selection loss and step-0 CE from model logits."""
     need_hold = hold_prior_t is not None and (
@@ -151,6 +155,10 @@ def compute_loss_tail(
         t_loss = t_loss + float(hold_dur_w) * hold_duration.hold_duration_ce_loss(
             hold_dur_logits, hold_dur_targets_t
         )
+    if float(roll_w) > 0.0 and roll_logits is not None and roll_targets_t is not None:
+        t_loss = t_loss + float(roll_w) * hold_losses.selection_roll_bce_loss(
+            roll_logits, targets_t, roll_targets_t, pos_weight=float(roll_pos_w)
+        )
     return t_loss, s0_loss
 
 
@@ -193,6 +201,10 @@ def compute_fused_rdrop_loss_tail(
     hold_dur_logits: torch.Tensor | None = None,
     hold_dur_targets_t: torch.Tensor | None = None,
     hold_dur_w: float = 0.0,
+    roll_logits: torch.Tensor | None = None,
+    roll_targets_t: torch.Tensor | None = None,
+    roll_w: float = 0.0,
+    roll_pos_w: float = 4.0,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Compute fused R-Drop selection loss + KL penalty sharing one ``log_softmax``."""
     b_sz = int(kl_targets.shape[0])
@@ -260,6 +272,17 @@ def compute_fused_rdrop_loss_tail(
             t_loss = t_loss + float(hold_dur_w) * hold_duration.hold_duration_ce_loss(
                 hold_dur_logits, hold_dur_targets_t
             )
+        if (
+            float(roll_w) > 0.0
+            and roll_logits is not None
+            and roll_targets_t is not None
+        ):
+            t_loss = t_loss + float(roll_w) * hold_losses.selection_roll_bce_loss(
+                roll_logits,
+                targets_cat,
+                roll_targets_t,
+                pos_weight=float(roll_pos_w),
+            )
         return t_loss + kl_term, s0_loss
 
     t_loss, s0_loss = compute_loss_tail(
@@ -285,6 +308,10 @@ def compute_fused_rdrop_loss_tail(
         hold_dur_logits=hold_dur_logits,
         hold_dur_targets_t=hold_dur_targets_t,
         hold_dur_w=hold_dur_w,
+        roll_logits=roll_logits,
+        roll_targets_t=roll_targets_t,
+        roll_w=roll_w,
+        roll_pos_w=roll_pos_w,
     )
     kl_term = compute_rdrop_tail(
         logits_cat[:b_sz], logits_cat[b_sz:], kl_targets, cls_perm, rdrop_w
@@ -418,6 +445,7 @@ def _forward_model_outputs(
     list[float] | None,
     torch.Tensor | None,
     torch.Tensor | None,
+    torch.Tensor | None,
 ]:
     cand_kw = motif_cand_kwargs or {}
     fut_logits: list[torch.Tensor] | None = None
@@ -483,7 +511,14 @@ def _forward_model_outputs(
             if (mc_cfg.mtp_horizons > 0 and fut_logits)
             else None
         )
-    return out["logits"], fut_logits, h_weights, vq_loss_t, out.get("hold_dur_logits")
+    return (
+        out["logits"],
+        fut_logits,
+        h_weights,
+        vq_loss_t,
+        out.get("hold_dur_logits"),
+        out.get("roll_logits"),
+    )
 
 
 def forward_step_loss(
@@ -512,6 +547,7 @@ def forward_step_loss(
     rdrop_dedup_audio: bool = False,
     hold_prior_t: torch.Tensor | None = None,
     hold_dur_targets_t: torch.Tensor | None = None,
+    roll_targets_t: torch.Tensor | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     """Run one forward pass and compute selection loss + step-0 CE.
 
@@ -541,23 +577,25 @@ def forward_step_loss(
     Returns:
         Tuple ``(logits, total_loss, step0_loss)``.
     """
-    logits, fut_logits, h_weights, vq_loss_t, hold_dur_logits = _forward_model_outputs(
-        train_model,
-        is_ddcl=is_ddcl,
-        is_itgpt=is_itgpt,
-        prev_t=prev_t,
-        aux_t=aux_t,
-        step_aux_t=step_aux_t,
-        targets_t=targets_t,
-        ddcl_kwargs=ddcl_kwargs,
-        valid_t=valid_t,
-        aud_t=aud_t,
-        motif_cand_kwargs=motif_cand_kwargs,
-        mc_cfg=mc_cfg,
-        run_cfg=run_cfg,
-        global_step=global_step,
-        total_opt_steps=total_opt_steps,
-        rdrop_dedup_audio=rdrop_dedup_audio,
+    logits, fut_logits, h_weights, vq_loss_t, hold_dur_logits, roll_logits = (
+        _forward_model_outputs(
+            train_model,
+            is_ddcl=is_ddcl,
+            is_itgpt=is_itgpt,
+            prev_t=prev_t,
+            aux_t=aux_t,
+            step_aux_t=step_aux_t,
+            targets_t=targets_t,
+            ddcl_kwargs=ddcl_kwargs,
+            valid_t=valid_t,
+            aud_t=aud_t,
+            motif_cand_kwargs=motif_cand_kwargs,
+            mc_cfg=mc_cfg,
+            run_cfg=run_cfg,
+            global_step=global_step,
+            total_opt_steps=total_opt_steps,
+            rdrop_dedup_audio=rdrop_dedup_audio,
+        )
     )
     fut_targets_arg = future_targets_t if is_ddcl else None
     t_loss, s0_loss = loss_tail_fn(
@@ -583,6 +621,10 @@ def forward_step_loss(
         hold_dur_logits=hold_dur_logits,
         hold_dur_targets_t=hold_dur_targets_t,
         hold_dur_w=float(run_cfg.hold_dur_loss_weight),
+        roll_logits=roll_logits,
+        roll_targets_t=roll_targets_t,
+        roll_w=float(run_cfg.roll_loss_weight),
+        roll_pos_w=float(run_cfg.roll_pos_weight),
     )
     return logits, t_loss, s0_loss
 
@@ -672,6 +714,7 @@ def compute_batch_losses(
     hold_state_slice: tuple[int, int] | None = None,
     apply_history_dropout: bool = False,
     hold_dur_targets_t: torch.Tensor | None = None,
+    roll_targets_t: torch.Tensor | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Compute scalar ``(total_loss, step0_loss)`` for a training batch with optional SS/R-Drop."""
     hold_seq: torch.Tensor | None = None
@@ -680,7 +723,7 @@ def compute_batch_losses(
     )
     if can_ss:
         with eval_mode_context(train_model), torch.no_grad():
-            logits_p1, _, _, _, _ = _forward_model_outputs(
+            logits_p1, _, _, _, _, _ = _forward_model_outputs(
                 train_model,
                 is_ddcl=is_ddcl,
                 is_itgpt=is_itgpt,
@@ -762,6 +805,7 @@ def compute_batch_losses(
             loss_tail_fn=loss_tail_fn,
             hold_prior_t=hold_prior_t,
             hold_dur_targets_t=hold_dur_targets_t,
+            roll_targets_t=roll_targets_t,
         )
         return total_loss, step0_loss
 
@@ -790,6 +834,11 @@ def compute_batch_losses(
             if hold_prior_t is not None
             else None
         )
+        roll_targets_t2 = (
+            roll_targets_t[..., k4_mirror.panel_perms[m_rdrop]]
+            if roll_targets_t is not None
+            else None
+        )
         cand_kw2 = k4_mirror.mirror_motif_cands(motif_cand_kwargs, m_rdrop)
         start_mask = (
             (
@@ -812,6 +861,7 @@ def compute_batch_losses(
         future_targets_t2 = future_targets_t
         teacher_probs_t2 = teacher_probs_t
         hold_prior_t2 = hold_prior_t
+        roll_targets_t2 = roll_targets_t
         cand_kw2 = motif_cand_kwargs
         kl_targets = targets_t
 
@@ -853,29 +903,39 @@ def compute_batch_losses(
             k: torch.cat([motif_cand_kwargs[k], cand_kw2[k]], dim=0)
             for k in motif_cand_kwargs
         }
-        logits_cat, fut_logits, h_weights, vq_loss_t, hold_dur_logits_cat = (
-            _forward_model_outputs(
-                train_model,
-                is_ddcl=is_ddcl,
-                is_itgpt=is_itgpt,
-                prev_t=prev_cat,
-                aux_t=aux_cat,
-                step_aux_t=step_aux_cat,
-                targets_t=targets_cat,
-                ddcl_kwargs=ddcl_kw_cat,
-                valid_t=valid_cat,
-                aud_t=aud_cat,
-                motif_cand_kwargs=cand_kw_cat,
-                mc_cfg=mc_cfg,
-                run_cfg=run_cfg,
-                global_step=global_step,
-                total_opt_steps=total_opt_steps,
-                rdrop_dedup_audio=is_itgpt,
-            )
+        (
+            logits_cat,
+            fut_logits,
+            h_weights,
+            vq_loss_t,
+            hold_dur_logits_cat,
+            roll_logits_cat,
+        ) = _forward_model_outputs(
+            train_model,
+            is_ddcl=is_ddcl,
+            is_itgpt=is_itgpt,
+            prev_t=prev_cat,
+            aux_t=aux_cat,
+            step_aux_t=step_aux_cat,
+            targets_t=targets_cat,
+            ddcl_kwargs=ddcl_kw_cat,
+            valid_t=valid_cat,
+            aud_t=aud_cat,
+            motif_cand_kwargs=cand_kw_cat,
+            mc_cfg=mc_cfg,
+            run_cfg=run_cfg,
+            global_step=global_step,
+            total_opt_steps=total_opt_steps,
+            rdrop_dedup_audio=is_itgpt,
         )
         hold_dur_targets_cat = (
             torch.cat([hold_dur_targets_t, hold_dur_targets_t], dim=0)
             if hold_dur_targets_t is not None
+            else None
+        )
+        roll_targets_cat = (
+            torch.cat([roll_targets_t, roll_targets_t2], dim=0)
+            if (roll_targets_t is not None and roll_targets_t2 is not None)
             else None
         )
         return fused_rdrop_tail_fn(
@@ -904,6 +964,10 @@ def compute_batch_losses(
             hold_dur_logits=hold_dur_logits_cat,
             hold_dur_targets_t=hold_dur_targets_cat,
             hold_dur_w=float(run_cfg.hold_dur_loss_weight),
+            roll_logits=roll_logits_cat,
+            roll_targets_t=roll_targets_cat,
+            roll_w=float(run_cfg.roll_loss_weight),
+            roll_pos_w=float(run_cfg.roll_pos_weight),
         )
 
     logits1, loss1, ce1 = forward_step_loss(
@@ -928,6 +992,7 @@ def compute_batch_losses(
         loss_tail_fn=loss_tail_fn,
         hold_prior_t=hold_prior_t,
         hold_dur_targets_t=hold_dur_targets_t,
+        roll_targets_t=roll_targets_t,
     )
     logits2_raw, loss2, ce2 = forward_step_loss(
         train_model,
@@ -951,6 +1016,7 @@ def compute_batch_losses(
         loss_tail_fn=loss_tail_fn,
         hold_prior_t=hold_prior_t2,
         hold_dur_targets_t=hold_dur_targets_t,
+        roll_targets_t=roll_targets_t2,
     )
     kl_term = rdrop_tail_fn(logits1, logits2_raw, kl_targets, cls_perm, rdrop_w)
     return 0.5 * (loss1 + loss2) + kl_term, 0.5 * (ce1 + ce2)

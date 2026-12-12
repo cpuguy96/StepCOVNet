@@ -59,6 +59,7 @@ class SelectionChart:
     s1_hold_end_probs: np.ndarray | None = None
     s1_slot_probs: np.ndarray | None = None
     hold_dur_targets: np.ndarray | None = None
+    roll_targets: np.ndarray | None = None
     motif_prior_alpha: float = 0.0
     motif_prior_min_sim: float = 0.78
     _song_audio_loader: Callable[[], np.ndarray] | None = dataclasses.field(
@@ -142,6 +143,16 @@ class SelectionChart:
             arr.setflags(write=False)
         self._mirrored_codes_cache[mode_i] = arr
         return arr
+
+    def get_mirrored_roll_targets(self, mirror_mode: int) -> np.ndarray | None:
+        """Return ``(N, 4)`` float32 per-panel roll targets under ``mirror_mode``."""
+        if self.roll_targets is None:
+            return None
+        mode_i = int(mirror_mode)
+        if mode_i == 0:
+            return self.roll_targets
+        perm = constants.MIRROR_PANEL_PERMS[mode_i]
+        return self.roll_targets[:, perm]
 
     def get_mirrored_prev_tokens(self, mirror_mode: int) -> np.ndarray:
         """Return shifted ``prev_tokens`` ``(N,)`` starting with ``START_TOKEN_ID``."""

@@ -531,6 +531,16 @@ PARSER.add_argument(
     ),
 )
 PARSER.add_argument(
+    "--selection_roll_threshold",
+    type=float,
+    default=0.5,
+    help=(
+        "Probability threshold in [0, 1] for promoting sustain heads ('2') to "
+        "StepMania roll heads ('4') when a Stage-2 model includes roll_head "
+        "(default 0.5; pass > 1.0 to disable rolls)."
+    ),
+)
+PARSER.add_argument(
     "--intro_holds",
     action="store_true",
     default=False,
@@ -740,6 +750,7 @@ def main(argv: list[str] | None = None) -> int:
         ),
         intro_holds=args.intro_holds,
         intro_notes=args.intro_notes,
+        selection_roll_threshold=args.selection_roll_threshold,
         seed=args.seed,
     )
 

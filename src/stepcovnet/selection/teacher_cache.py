@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import contextlib
+import ctypes
 import dataclasses
 import gc
 import io
@@ -172,6 +174,14 @@ def _validate_aligned_charts(
             )
 
 
+def _trim_host_memory() -> None:
+    """Ask glibc to return freed malloc arenas to the OS on Linux hosts."""
+    if os.name != "posix":
+        return
+    with contextlib.suppress(Exception):
+        ctypes.CDLL("libc.so.6").malloc_trim(0)
+
+
 def _clear_charts_aux_cache(charts: Sequence[datasets.SelectionChart]) -> None:
     """Release all per-chart precomputed audio/motif buffers to cap peak host RAM."""
     seen_caches: set[int] = set()
@@ -300,6 +310,7 @@ def cache_selection_teacher_logits(
                 chart_cache.clear()
                 last_prewarmed_radius.clear()
                 gc.collect()
+                _trim_host_memory()
             loaded_charts = datasets.load_selection_split(eff_ds, split=split)
             if max_charts is not None and max_charts > 0:
                 loaded_charts = loaded_charts[: int(max_charts)]
@@ -342,6 +353,7 @@ def cache_selection_teacher_logits(
             if cache_key in last_prewarmed_radius:
                 _clear_charts_aux_cache(m_charts)
                 gc.collect()
+                _trim_host_memory()
             need_ddcl_pooled = group_needs_ddcl.get(
                 (str(eff_ds.mert_file_suffix), int(eff_ds.audio_radius)), True
             ) or ("ddcl" in str(exp.model.model_type).lower())
@@ -387,6 +399,7 @@ def cache_selection_teacher_logits(
         del per_chart_logits, mdl
         if target_device.type != "cpu" or len(m_charts) >= 16:
             gc.collect()
+            _trim_host_memory()
         if target_device.type == "cuda":
             torch.cuda.empty_cache()
 

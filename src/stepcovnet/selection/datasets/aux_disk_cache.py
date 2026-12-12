@@ -14,6 +14,7 @@ from collections.abc import Callable, Sequence
 from typing import Any, cast
 
 import numpy as np
+from numpy.lib import format as np_format
 
 from stepcovnet import ssl_features
 from stepcovnet.selection import config, constants, motif
@@ -573,11 +574,30 @@ def save_cached_aux(
                     pooled_nbytes + 1024 * 1024 * 1024
                 ):
                     try:
-                        pooled_all = np.concatenate(pooled_parts, axis=0)
-                        _atomic_write(
-                            pooled_path,
-                            lambda f: np.save(f, pooled_all, allow_pickle=False),
-                        )
+
+                        def _stream_pooled(f: Any) -> None:
+                            total_rows = sum(int(arr.shape[0]) for arr in pooled_parts)
+                            out_dtype = np.result_type(
+                                *(arr.dtype for arr in pooled_parts)
+                            )
+                            tail_shape = next(iter(tail_shapes))
+                            np_format.write_array_header_2_0(
+                                f,
+                                {
+                                    "descr": np_format.dtype_to_descr(out_dtype),
+                                    "fortran_order": False,
+                                    "shape": (total_rows, *tail_shape),
+                                },
+                            )
+                            for arr in pooled_parts:
+                                if arr.shape[0] > 0:
+                                    f.write(
+                                        np.ascontiguousarray(
+                                            arr, dtype=out_dtype
+                                        ).tobytes()
+                                    )
+
+                        _atomic_write(pooled_path, _stream_pooled)
                         pooled_saved = True
                     except OSError:
                         pooled_saved = False

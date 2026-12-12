@@ -124,6 +124,7 @@ class ParsedChart(_DictSerializableMixin):
     arrow_rows: list[str]
     column_codes: list[int]
     timing_segments: list[TimingSegment] = dataclasses.field(default_factory=list)
+    roll_heads: list[list[int]] = dataclasses.field(default_factory=list)
 
     @classmethod
     def from_dict(cls, data: dict):
@@ -139,6 +140,9 @@ class ParsedChart(_DictSerializableMixin):
         payload["summary"] = ChartSummary.from_dict(data["summary"])
         payload["timing_segments"] = [
             TimingSegment.from_dict(item) for item in data.get("timing_segments", [])
+        ]
+        payload["roll_heads"] = [
+            [int(pair[0]), int(pair[1])] for pair in data.get("roll_heads", [])
         ]
         return cls(**payload)
 

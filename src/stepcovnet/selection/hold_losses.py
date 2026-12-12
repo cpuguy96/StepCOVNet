@@ -269,6 +269,61 @@ def add_panel_aux_and_hold_losses(
     return t_loss
 
 
+def selection_roll_bce_loss(
+    roll_logits: torch.Tensor,
+    targets: torch.Tensor,
+    roll_targets: torch.Tensor,
+    *,
+    pos_weight: float = 4.0,
+    ignore_index: int = -100,
+) -> torch.Tensor:
+    """Compute masked per-panel BCE loss for roll heads strictly on sustain starts.
+
+    Supervises only valid panels whose target digit is ``2`` (hold/roll head),
+    distinguishing holds (``roll_targets == 0``) from rolls
+    (``roll_targets == 1``) with positive-class multiplier ``pos_weight``.
+    Pure static-shape tensor math (CPU/CUDA/TPU XLA & ``torch.compile`` safe).
+
+    Args:
+        roll_logits: Per-panel roll logits of shape ``(..., 4)``.
+        targets: Target 256-class arrow codes of shape ``(...)`` with
+            ``ignore_index`` on padded steps.
+        roll_targets: Float binary targets of shape ``(..., 4)`` in ``{0, 1}``.
+        pos_weight: Positive-class multiplier ``> 0`` for roll panels.
+        ignore_index: Padded target sentinel to exclude from loss.
+
+    Returns:
+        Scalar float32 masked roll BCE loss (``0.0`` when no sustain starts).
+
+    Raises:
+        ValueError: If ``pos_weight <= 0``.
+    """
+    pos_w = float(pos_weight)
+    if pos_w <= 0.0:
+        raise ValueError(f"pos_weight must be > 0, got {pos_weight}")
+    flat_logits = roll_logits.float().reshape(-1, constants.N_PANELS)
+    flat_targets = targets.reshape(-1)
+    flat_roll = roll_targets.float().reshape(-1, constants.N_PANELS)
+
+    valid_step = flat_targets != int(ignore_index)
+    safe_targets = torch.where(valid_step, flat_targets, torch.zeros_like(flat_targets))
+    # Extract base-4 panel digits (L, D, U, R) without host/device LUT transfer.
+    d0 = (safe_targets // 64) % 4
+    d1 = (safe_targets // 16) % 4
+    d2 = (safe_targets // 4) % 4
+    d3 = safe_targets % 4
+    panel_digits = torch.stack((d0, d1, d2, d3), dim=-1)
+
+    sustain_mask = ((panel_digits == 2) & valid_step.unsqueeze(-1)).to(
+        dtype=torch.float32
+    )
+    per_panel = pos_w * flat_roll * nn_func.softplus(-flat_logits) + (
+        1.0 - flat_roll
+    ) * nn_func.softplus(flat_logits)
+    denom = sustain_mask.sum().clamp(min=1.0)
+    return (per_panel * sustain_mask).sum() / denom
+
+
 __all__ = [
     "add_panel_aux_and_hold_losses",
     "compute_panel_log_probs_and_targets",
@@ -277,4 +332,5 @@ __all__ = [
     "selection_hold_legality_loss",
     "selection_hold_legality_loss_from_panel_lp",
     "selection_panel_marginal_ce_from_panel_lp",
+    "selection_roll_bce_loss",
 ]

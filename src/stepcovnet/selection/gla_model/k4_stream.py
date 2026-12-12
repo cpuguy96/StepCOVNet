@@ -76,6 +76,7 @@ class K4StreamGlaSelectionModel(base._BaseGlaSelectionModel):
         causal_song_memory_dim: int = 64,
         k4_gla_cross_every: int = 0,
         use_deltanet: bool = False,
+        use_roll_head: bool = False,
     ) -> None:
         super().__init__()
         d_model_i = int(d_model)
@@ -94,6 +95,7 @@ class K4StreamGlaSelectionModel(base._BaseGlaSelectionModel):
         self.prophetnet_horizons = max(1, int(prophetnet_horizons))
         self.use_factored_step_input = bool(use_factored_step_input)
         self.use_k4_equivariant_head = True
+        self.use_roll_head = bool(use_roll_head)
 
         self._init_shared_audio_and_heads(
             aux_dim=aux_dim,
@@ -273,6 +275,11 @@ class K4StreamGlaSelectionModel(base._BaseGlaSelectionModel):
                 layers.K4EquivariantHead(self.stream_dim)
                 for _ in range(self.prophetnet_horizons)
             ]
+        )
+        self.roll_head: nn.Module | None = (
+            layers.K4EquivariantPanelRollHead(self.stream_dim)
+            if self.use_roll_head
+            else None
         )
 
     def forward(
@@ -476,11 +483,14 @@ class K4StreamGlaSelectionModel(base._BaseGlaSelectionModel):
         logits = self.heads[0](h).float()
         if copy_delta is not None:
             logits = logits + copy_delta
-        return {
+        out: dict[str, Any] = {
             "logits": logits,
             "future_logits": future_logits,
             "vq_loss": vq_loss,
         }
+        if self.roll_head is not None:
+            out["roll_logits"] = self.roll_head(h)
+        return out
 
     def init_freerun_cache(
         self,
@@ -693,4 +703,7 @@ class K4StreamGlaSelectionModel(base._BaseGlaSelectionModel):
             "layer_states": next_layer_states,
             "memory_state": next_mem_state,
         }
-        return {"logits": logits}, next_cache
+        out_step: dict[str, Any] = {"logits": logits}
+        if self.roll_head is not None:
+            out_step["roll_logits"] = self.roll_head(h)
+        return out_step, next_cache

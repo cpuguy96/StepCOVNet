@@ -400,6 +400,51 @@ class K4EquivariantHead(nn.Module):
         return nn_func.linear(z_flat, w_flat, b_cls).float()
 
 
+class K4EquivariantPanelRollHead(nn.Module):
+    """Exact Klein-4 equivariant per-panel binary roll head for 4-stream models.
+
+    Maps 4-orientation regular-representation hidden states ``(..., 4, D_g)``
+    into per-panel logits ``(..., 4)`` ordered ``(L, D, U, R)`` using exact
+    stabilizer averaging over the two Klein-4 panel orbits:
+    ``{L, R}`` (stabilized by ``D<->U``) and ``{D, U}`` (stabilized by ``L<->R``).
+    """
+
+    def __init__(self, hidden_channels: int) -> None:
+        super().__init__()
+        d = int(hidden_channels)
+        if d < 1:
+            raise ValueError(f"hidden_channels must be >= 1, got {hidden_channels}")
+        self.hidden_channels = d
+        self.horiz_mlp = nn.Sequential(
+            nn.Linear(2 * d, d),
+            nn.GELU(),
+            nn.Linear(d, 1),
+        )
+        self.vert_mlp = nn.Sequential(
+            nn.Linear(2 * d, d),
+            nn.GELU(),
+            nn.Linear(d, 1),
+        )
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        """Project ``(..., 4, D_g)`` to ``(..., 4)`` float32 per-panel roll logits."""
+        if x.ndim < 2 or x.shape[-2] != 4 or x.shape[-1] != self.hidden_channels:
+            raise ValueError(
+                f"Expected shape (..., 4, {self.hidden_channels}), got {tuple(x.shape)}"
+            )
+        hf = x.float()
+        s0, s1, s2, s3 = hf[..., 0, :], hf[..., 1, :], hf[..., 2, :], hf[..., 3, :]
+        h_l = 0.5 * (s0 + s2)
+        h_r = 0.5 * (s1 + s3)
+        h_d = 0.5 * (s0 + s1)
+        h_u = 0.5 * (s2 + s3)
+        logit_l = self.horiz_mlp(torch.cat([h_l, h_r], dim=-1))
+        logit_r = self.horiz_mlp(torch.cat([h_r, h_l], dim=-1))
+        logit_d = self.vert_mlp(torch.cat([h_d, h_u], dim=-1))
+        logit_u = self.vert_mlp(torch.cat([h_u, h_d], dim=-1))
+        return torch.cat([logit_l, logit_d, logit_u, logit_r], dim=-1)
+
+
 class ChunkedGatedLinearAttention(nn.Module):
     """Pure-PyTorch Chunked Gated Linear Attention (Yang et al., ICML 2024).
 

@@ -59,6 +59,9 @@ from stepcovnet.selection.gla_model.layers import (
     K4EquivariantLinear as K4EquivariantLinear,
 )
 from stepcovnet.selection.gla_model.layers import (
+    K4EquivariantPanelRollHead as K4EquivariantPanelRollHead,
+)
+from stepcovnet.selection.gla_model.layers import (
     _chunked_gla_scan as _chunked_gla_scan,
 )
 from stepcovnet.selection.gla_model.layers import (
@@ -70,6 +73,7 @@ __all__ = [
     "GlaHybridSelectionModel",
     "K4EquivariantHead",
     "K4EquivariantLinear",
+    "K4EquivariantPanelRollHead",
     "K4StreamGlaSelectionModel",
     "LocalCausalAttentionBlock",
     "bidirectional_chunked_gla_forward",

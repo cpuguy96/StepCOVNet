@@ -281,8 +281,8 @@ def encode_chart(
     meter = int(chart.meter or 0)
 
     timed_notes = simfile_parser.time_chart_notes(sim, chart)
-    times_sec, arrow_rows_out, column_codes, stats = arrow_rows.encode_timed_chart_rows(
-        timed_notes
+    times_sec, arrow_rows_out, column_codes, roll_heads, stats = (
+        arrow_rows.encode_timed_chart_rows_with_rolls(timed_notes)
     )
     _append_encode_warnings(warnings, stats)
 
@@ -339,6 +339,7 @@ def encode_chart(
             arrow_rows=arrow_rows_out,
             column_codes=column_codes,
             timing_segments=chart_timing_segments,
+            roll_heads=roll_heads,
         ),
         warnings,
         None,
