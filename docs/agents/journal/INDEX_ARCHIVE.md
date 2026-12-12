@@ -6,6 +6,7 @@ Back to [self-journal.md](../self-journal.md).
 
 | ID | Timestamp | Category | Title |
 | -- | --------- | -------- | ----- |
+| [JRN-20261207-07](2026-12-07/JRN-20261207-07.md) | 2026-12-07 18:46:15 | mistake | Switch burn thresholds to role-tiered policy and add Meta-RSI Loop Audit |
 | [JRN-20261207-06](2026-12-07/JRN-20261207-06.md) | 2026-12-07 18:03:35 | mistake | Enforce proactive Self-Initiated Friction-to-Fix Gate and promote 3 self-discovered fixes |
 | [JRN-20261207-05](2026-12-07/JRN-20261207-05.md) | 2026-12-07 16:34:06 | mistake | Enforce proactive Worst-Song Coverage Gate at every wave boundary |
 | [JRN-20261207-04](2026-12-07/JRN-20261207-04.md) | 2026-12-07 08:35:15 | mistake | Enforce same-turn `[WARN]` board receipts, 2-tick escalation cap, and post-compaction coordinator model audit |
