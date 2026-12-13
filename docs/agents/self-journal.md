@@ -44,6 +44,7 @@ Create `docs/agents/journal/YYYY-MM-DD/JRN-YYYYMMDD-NN.md` (with frontmatter or 
 
 | ID | Timestamp | Category | Title |
 | -- | --------- | -------- | ----- |
+| [JRN-20261213-09](journal/2026-12-13/JRN-20261213-09.md) | 2026-12-13 17:27:00 | improvement | Add unprimed blind_pressure eval mode (Layer 3b) with anti-leakage validation and empirical 0/3 -> 3/3 A/B verification |
 | [JRN-20261213-08](journal/2026-12-13/JRN-20261213-08.md) | 2026-12-13 17:19:00 | steering | Prevent retry-and-dismiss on worker crashes and tactical-fix-only closure via mechanical pre_submit guard + rule/trigger updates |
 | [JRN-20261213-07](journal/2026-12-13/JRN-20261213-07.md) | 2026-12-13 16:31:00 | steering | Enforce upfront fused-kernel library checks (SDPA/fla)+CPU/TPU fallback and fix-not-suggest discipline |
 | [JRN-20261213-06](journal/2026-12-13/JRN-20261213-06.md) | 2026-12-13 16:01:00 | steering | Add per-case agent-eval telemetry, Pro-tier grader policy (configs/agent_eval.json), eval-harness RSI, and drive all 15 suites to 100% pass |
@@ -63,5 +64,4 @@ Create `docs/agents/journal/YYYY-MM-DD/JRN-YYYYMMDD-NN.md` (with frontmatter or 
 | [JRN-20261209-02](journal/2026-12-09/JRN-20261209-02.md) | 2026-12-09 15:13:00 | mistake | Require mirrored per-module test files for sibling-module splits |
 | [JRN-20261209-01](journal/2026-12-09/JRN-20261209-01.md) | 2026-12-09 00:26:30 | mistake | Automatically copy sibling artwork/video and emit synced `#BGCHANGES` in `generator` |
 | [JRN-20261208-06](journal/2026-12-08/JRN-20261208-06.md) | 2026-12-08 15:53:00 | mistake | Zero-ignore per-warning `[META-WARN]` triage, `_tmp/axis_owners.json`, and watcher burn caps |
-| [JRN-20261208-05](journal/2026-12-08/JRN-20261208-05.md) | 2026-12-08 10:40:30 | mistake | Mechanical `[META-WARN: plateau_auto_pivot]` alarm, full `perf-watch` ratchet telemetry, and autonomous `>=3`-run paradigm pivot |
 *(Older entries archived in [journal/INDEX_ARCHIVE.md](journal/INDEX_ARCHIVE.md).)*
