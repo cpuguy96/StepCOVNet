@@ -642,16 +642,18 @@ def make_lazy_song_loader(
             tmp_path: pathlib.Path | None = None
             try:
                 ssd_path.parent.mkdir(parents=True, exist_ok=True)
-                tmp_path = ssd_path.with_name(
-                    f".{ssd_path.name}.{os.getpid()}.{threading.get_ident()}.tmp.npy"
-                )
-                with tmp_path.open("wb") as handle:
-                    np.save(handle, tensor)
-                tmp_path.replace(ssd_path)
-                try:
-                    return np.load(ssd_path, mmap_mode="r")
-                except (OSError, ValueError):
-                    pass
+                free_bytes = shutil.disk_usage(ssd_path.parent).free
+                if free_bytes >= MIN_BEAT_CACHE_FREE_BYTES + int(tensor.nbytes):
+                    tmp_path = ssd_path.with_name(
+                        f".{ssd_path.name}.{os.getpid()}.{threading.get_ident()}.tmp.npy"
+                    )
+                    with tmp_path.open("wb") as handle:
+                        np.save(handle, tensor)
+                    tmp_path.replace(ssd_path)
+                    try:
+                        return np.load(ssd_path, mmap_mode="r")
+                    except (OSError, ValueError):
+                        pass
             except OSError:
                 if tmp_path is not None:
                     with contextlib.suppress(OSError):

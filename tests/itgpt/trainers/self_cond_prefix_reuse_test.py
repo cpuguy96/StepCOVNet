@@ -67,7 +67,7 @@ def _batch() -> tuple[dict[str, torch.Tensor], torch.Tensor, torch.Tensor]:
     return inputs, slots, torch.ones(2, 8)
 
 
-def test_compile_placement_blocks_includes_bigla_skips_deltanet_keeps_keys() -> None:
+def test_compile_placement_blocks_includes_bigla_and_deltanet_keeps_keys() -> None:
     bigla = model_builder.build_model(
         _experiment("bigla_conformer", self_cond_prob=0.0), feature_dim=16
     )
@@ -98,8 +98,13 @@ def test_compile_placement_blocks_includes_bigla_skips_deltanet_keeps_keys() -> 
         model_builder.compile_placement_blocks(delta)
     compiled_mods = [m for m, _ in compiled]
     assert delta.blocks[0] not in compiled_mods
+    assert delta.blocks[0].conv in compiled_mods
+    assert delta.blocks[0].ffn in compiled_mods
     assert delta.blocks[1] not in compiled_mods
+    assert delta.blocks[1].conv in compiled_mods
+    assert delta.blocks[1].ffn in compiled_mods
     assert delta.blocks[2] in compiled_mods
+    assert all(d_ is None for _m, d_ in compiled)
 
     # Real (lazy) in-place compile must not rename or drop any checkpoint key.
     model_builder.compile_placement_blocks(bigla)

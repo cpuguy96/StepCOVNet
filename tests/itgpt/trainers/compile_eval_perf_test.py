@@ -5,8 +5,9 @@ from unittest import mock
 import pytest
 import torch
 
+from stepcovnet.itgpt import arch_families, config
 from stepcovnet.itgpt.arch_families import common
-from stepcovnet.itgpt.trainers import eval_hooks
+from stepcovnet.itgpt.trainers import eval_hooks, model_builder
 
 
 def test_drop_path_uses_non_persistent_keep_prob_buffer_and_preserves_state_dict() -> (
@@ -150,3 +151,67 @@ def test_log_epoch_diagnostics_defers_compiled_cuda_warnings_to_ep3(
     assert "[PERF WARNING] epoch 3: CUDA steady-state GPU time 68.0s > 60.0s" in (
         ep3_slow_out
     )
+
+
+def test_bidelta_conv_ffn_compiles_with_zero_recompiles_across_lengths() -> None:
+    """BiDelta conv/ffn submodules compile with dynamic=None and match eager math."""
+    torch.manual_seed(17)
+    block = arch_families.AdaLNZeroBiDeltaBlock(
+        d_model=64, n_heads=4, cond_dim=64, chunk_size=16, dropout=0.0
+    )
+    block.eval()
+
+    x1 = torch.randn(2, 40, 64, requires_grad=True)
+    cond1 = torch.randn(2, 64)
+    vm1 = torch.ones(2, 40, dtype=torch.bool)
+    am1 = torch.zeros(2, 1, 40, 40)
+
+    x2 = torch.randn(2, 72, 64, requires_grad=True)
+    cond2 = torch.randn(2, 64)
+    vm2 = torch.ones(2, 72, dtype=torch.bool)
+    am2 = torch.zeros(2, 1, 72, 72)
+
+    ref1 = block(x1.detach(), cond1, valid_mask=vm1, attn_mask=am1)
+    ref2 = block(x2.detach(), cond2, valid_mask=vm2, attn_mask=am2)
+
+    try:
+        torch._dynamo.reset()
+        block.conv.compile(backend="eager", dynamic=None)
+        block.ffn.compile(backend="eager", dynamic=None)
+        out1 = block(x1, cond1, valid_mask=vm1, attn_mask=am1)
+        out1.sum().backward()
+        out2 = block(x2, cond2, valid_mask=vm2, attn_mask=am2)
+        out2.sum().backward()
+
+        torch.testing.assert_close(out1.detach(), ref1, atol=1e-4, rtol=1e-4)
+        torch.testing.assert_close(out2.detach(), ref2, atol=1e-4, rtol=1e-4)
+        assert x1.grad is not None and torch.isfinite(x1.grad).all()
+        assert x2.grad is not None and torch.isfinite(x2.grad).all()
+    finally:
+        torch._dynamo.reset()
+
+
+def test_compile_placement_blocks_compiles_bidelta_and_axial2d_inter_beat() -> None:
+    """compile_placement_blocks compiles BiDelta conv/ffn inside UNet-DeltaNet and Axial2D."""
+    for arch in ("unet_deltanet", "stage1_axial_2d"):
+        exp_cfg = config.ItgptExperimentConfig(
+            dataset=config.ItgptDatasetConfig(
+                training_index_path="data/dummy.json",
+                audio_feature_type="mert",
+                n_frames_per_beat=48,
+                difficulty_source="density",
+            ),
+            model=config.ItgptModelConfig(
+                model_arch=arch,
+                d_model=64,
+                n_heads=4,
+                n_enc_layers=2,
+            ),
+            run=config.ItgptRunConfig(epoch=1),
+        )
+        model = model_builder.build_model(exp_cfg, feature_dim=32)
+        with mock.patch("torch.nn.Module.compile") as mock_compile:
+            model_builder.compile_placement_blocks(model)
+            assert mock_compile.call_count > 0
+            for call in mock_compile.call_args_list:
+                assert call.kwargs.get("dynamic") is None

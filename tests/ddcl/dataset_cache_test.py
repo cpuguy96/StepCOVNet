@@ -104,3 +104,30 @@ class DatasetCacheModuleTest(unittest.TestCase):
             self.assertFalse(
                 dataset_cache.advise_file_dontneed(pathlib.Path(tmpdir) / "missing.npy")
             )
+
+    def test_lazy_song_loader_skips_ssd_write_when_disk_free_below_floor(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = pathlib.Path(tmpdir)
+            audio = root / "song.ogg"
+            audio.write_bytes(b"")
+            mert_path = root / "song.mert.npy"
+            np.save(mert_path, np.ones((20, 4), dtype=np.float32))
+            cache_dir = root / "ssd_cache"
+            cache = dataset_cache.LazyMertBeatCache(max_songs=2)
+            beat_times = np.array([0.0, 0.5, 1.0, 1.5], dtype=np.float64)
+            loader = dataset_cache.make_lazy_song_loader(
+                cache=cache,
+                song_key="song_a",
+                audio_key=str(audio),
+                beat_times=beat_times,
+                n_frames=4,
+                mert_cache_suffix=".mert.npy",
+                mert_cache_dtype="float16",
+                beat_cache_dir=cache_dir,
+            )
+            low_usage = mock.Mock(free=dataset_cache.MIN_BEAT_CACHE_FREE_BYTES - 1)
+            with mock.patch("shutil.disk_usage", return_value=low_usage):
+                out = loader(2)
+            self.assertEqual(out.shape, (2, 4, 4))
+            self.assertEqual(out.dtype, np.float16)
+            self.assertEqual(list(cache_dir.glob("*.npy")), [])

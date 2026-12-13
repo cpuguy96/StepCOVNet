@@ -189,6 +189,8 @@ def build_model(
         arch_common_kwargs["transient_dim"] = int(m_cfg.transient_dim)
     if bool(m_cfg.use_hold_duration_head):
         arch_common_kwargs["use_hold_duration_head"] = True
+    if bool(m_cfg.hold_active_head):
+        arch_common_kwargs["hold_active_head"] = True
     arch = str(m_cfg.model_arch)
     if (
         float(m_cfg.self_cond_prob) > 0.0 or float(m_cfg.self_cond_mask_top_ratio) > 0.0
@@ -386,11 +388,15 @@ def compile_placement_blocks(model: nn.Module) -> None:
     Selectively compiles ``beat_mert``, ``beat_cnn``, ``level1``–``level6``
     (ITGPT/ITGPT-v2), ``enc24_blocks`` & ``dec24_block`` (UNet variants),
     ``sub_frontend``, ``subbeat_skip``, :class:`Axial2DBlock` sub-beat axial
-    compute (plus ``inter_beat_block`` when Conformer),
-    :class:`AdaLNZeroConformerBlock`, :class:`AdaLNZeroBiGLABlock` (static-rank
-    chunked GLA, zero loops), and ``audio_context`` extractors using ``dynamic=None`` while skipping ``AdaLNZeroBiDeltaBlock`` /
-    ``ChunkedGatedDeltaNet`` chunk loops. Preserves ``state_dict()`` keys for
-    checkpointing and EMA.
+    compute (plus ``inter_beat_block`` for Conformer/BiGLA, or ``conv``/``ffn``
+    submodules when BiDelta), :class:`AdaLNZeroConformerBlock`,
+    :class:`AdaLNZeroBiGLABlock`, ``conv``/``ffn`` inside
+    :class:`AdaLNZeroBiDeltaBlock` (keeping ``ChunkedGatedDeltaNet``'s
+    ``solve_triangular`` + chunk loop eager so Inductor never stalls), and
+    ``audio_context`` extractors using ``dynamic=None`` (PyTorch automatic
+    dynamic shapes; ``dynamic=True`` on chained ``nn.Module.compile()`` calls
+    triggers ``_has_dynamo_dim_marking`` recompile storms). Preserves
+    ``state_dict()`` keys for checkpointing and EMA.
 
     Args:
         model: Placement model whose submodules will be compiled in-place.
@@ -438,8 +444,17 @@ def compile_placement_blocks(model: nn.Module) -> None:
                         dynamic=None,
                     )
                 inter_beat = getattr(block, "inter_beat_block", None)
-                if isinstance(inter_beat, arch_families.AdaLNZeroConformerBlock):
+                if isinstance(
+                    inter_beat,
+                    (
+                        arch_families.AdaLNZeroConformerBlock,
+                        arch_families.AdaLNZeroBiGLABlock,
+                    ),
+                ):
                     inter_beat.compile(dynamic=None)
+                elif isinstance(inter_beat, arch_families.AdaLNZeroBiDeltaBlock):
+                    inter_beat.conv.compile(dynamic=None)
+                    inter_beat.ffn.compile(dynamic=None)
             elif isinstance(
                 block,
                 (
@@ -448,6 +463,9 @@ def compile_placement_blocks(model: nn.Module) -> None:
                 ),
             ):
                 block.compile(dynamic=None)
+            elif isinstance(block, arch_families.AdaLNZeroBiDeltaBlock):
+                block.conv.compile(dynamic=None)
+                block.ffn.compile(dynamic=None)
     if (
         getattr(model, "use_audio_context", False)
         and hasattr(model, "_compiled_extract_audio_context")
