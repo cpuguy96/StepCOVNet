@@ -15,7 +15,18 @@ class TrainItgptPlacementScriptTest(unittest.TestCase):
         )
         self.assertTrue(args.config.endswith("itgpt_placement_fraxtil_exp_smoke.json"))
         self.assertFalse(args.fresh)
+        self.assertFalse(args.resume)
         self.assertIsNone(args.init_weights)
+
+        resume_args = parser.parse_args(
+            [
+                "--config",
+                "configs/ddc/itgpt_placement_fraxtil_exp_smoke.json",
+                "--resume",
+            ]
+        )
+        self.assertTrue(resume_args.resume)
+        self.assertFalse(resume_args.fresh)
 
         ft_args = parser.parse_args(
             [

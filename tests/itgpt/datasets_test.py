@@ -732,6 +732,17 @@ class ItgptDatasetsTest(unittest.TestCase):
             self.assertEqual(out.dtype, np.float16)
             self.assertEqual(list(beat_dir.glob("*.npy")), [])
 
+    def test_resolve_song_prefetch_workers_scales_with_batch_size_and_cpus(
+        self,
+    ) -> None:
+        with mock.patch("os.cpu_count", return_value=12):
+            self.assertEqual(datasets._resolve_song_prefetch_workers(1), 1)
+            self.assertEqual(datasets._resolve_song_prefetch_workers(2), 2)
+            self.assertEqual(datasets._resolve_song_prefetch_workers(4), 4)
+            self.assertEqual(datasets._resolve_song_prefetch_workers(8), 4)
+        with mock.patch("os.cpu_count", return_value=1):
+            self.assertEqual(datasets._resolve_song_prefetch_workers(4), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

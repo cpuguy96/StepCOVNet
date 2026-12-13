@@ -187,3 +187,31 @@ class DatasetCacheModuleTest(unittest.TestCase):
                 ),
                 384,
             )
+
+    def test_resolve_beat_mert_cache_dir_keeps_existing_populated_cache_below_disk_floor(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            xdg = pathlib.Path(tmpdir)
+            cache_dir = xdg / "stepcovnet" / "mert_beats_cache" / "v1"
+            low_usage = mock.Mock(free=dataset_cache.MIN_BEAT_CACHE_FREE_BYTES - 1)
+            env = {
+                "XDG_CACHE_HOME": str(xdg),
+                "STEPCOVNET_BEAT_MERT_CACHE": "",
+                "STEPCOVNET_WSL_EXT4_MERT_CACHE": "",
+                "STEPCOVNET_BEAT_MERT_CACHE_DIR": "",
+                "STEPCOVNET_EXT4_MERT_CACHE_DIR": "",
+            }
+            with (
+                mock.patch.dict(os.environ, env, clear=False),
+                mock.patch("shutil.disk_usage", return_value=low_usage),
+                mock.patch.object(
+                    dataset_cache.features, "is_windows_drvfs_path", return_value=False
+                ),
+            ):
+                # Empty/missing cache directory still respects the disk-free floor.
+                self.assertIsNone(dataset_cache.resolve_beat_mert_cache_dir())
+                # Once populated by an earlier run, reused sessions keep SSD read hits.
+                cache_dir.mkdir(parents=True, exist_ok=True)
+                (cache_dir / "existing_tri_abc.npy").write_bytes(b"0")
+                self.assertEqual(dataset_cache.resolve_beat_mert_cache_dir(), cache_dir)

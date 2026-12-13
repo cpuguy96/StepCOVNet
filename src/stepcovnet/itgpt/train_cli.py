@@ -55,6 +55,11 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Ignore BackupAndRestore state and start from epoch 0.",
     )
+    parser.add_argument(
+        "--resume",
+        action="store_true",
+        help="Resume from BackupAndRestore state when present (overrides config).",
+    )
     return parser
 
 
@@ -85,6 +90,8 @@ def main(argv: list[str] | None = None) -> int:
         experiment.run.init_weights_path = args.init_weights
     if args.fresh:
         experiment.run.resume = False
+    elif args.resume:
+        experiment.run.resume = True
     trainers.train_placement(
         experiment,
         device=args.device,

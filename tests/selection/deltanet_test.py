@@ -27,6 +27,7 @@ def _make_valid_mask(batch: int, seq_len: int, device: torch.device) -> torch.Te
         (32, 32),
         (70, 16),
         (256, 32),
+        (384, 32),
     ],
 )
 def test_chunked_wy_deltanet_matches_recurrent_fwd_and_bwd(

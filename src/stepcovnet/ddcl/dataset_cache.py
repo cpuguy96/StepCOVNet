@@ -505,7 +505,12 @@ def read_system_ram_gib() -> float | None:
 
 
 def resolve_beat_mert_cache_dir() -> pathlib.Path | None:
-    """Return local-SSD beat-aligned MERT cache dir on POSIX/WSL/Colab hosts."""
+    """Return local-SSD beat-aligned MERT cache dir on POSIX/WSL/Colab hosts.
+
+    Returns an existing populated cache directory even when free disk space is
+    below ``MIN_BEAT_CACHE_FREE_BYTES`` so reused sessions keep read hits while
+    per-file write guards prevent additional disk growth.
+    """
     if (
         os.environ.get("STEPCOVNET_BEAT_MERT_CACHE", "").strip() == "0"
         or os.environ.get("STEPCOVNET_WSL_EXT4_MERT_CACHE", "").strip() == "0"
@@ -521,6 +526,11 @@ def resolve_beat_mert_cache_dir() -> pathlib.Path | None:
     cache_root = pathlib.Path(xdg) if xdg else (pathlib.Path.home() / ".cache")
     if features.is_windows_drvfs_path(cache_root):
         return None
+    cache_dir = cache_root / "stepcovnet" / "mert_beats_cache" / "v1"
+    if cache_dir.is_dir():
+        with contextlib.suppress(OSError):
+            if any(cache_dir.glob("*.npy")):
+                return cache_dir
     probe = cache_root
     while not probe.exists() and probe.parent != probe:
         probe = probe.parent
@@ -529,7 +539,7 @@ def resolve_beat_mert_cache_dir() -> pathlib.Path | None:
             return None
     except OSError:
         return None
-    return cache_root / "stepcovnet" / "mert_beats_cache" / "v1"
+    return cache_dir
 
 
 def effective_lazy_cache_size(

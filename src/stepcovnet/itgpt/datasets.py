@@ -1144,6 +1144,15 @@ def pack_chart_tensors(
 _SONG_LOOKAHEAD_LIMIT = 4
 
 
+def _resolve_song_prefetch_workers(batch_size: int) -> int:
+    """Return bounded thread count for concurrent lazy song pre-warming."""
+    bs = max(1, int(batch_size))
+    if bs <= 1:
+        return 1
+    cpu_count = os.cpu_count() or 1
+    return min(4, bs, max(1, cpu_count))
+
+
 def _is_lazy_chart(chart: ddcl_datasets.DdclChart) -> bool:
     """Return True when ``chart`` defers ``beat_audio`` loading via a lazy loader."""
     try:
@@ -1561,8 +1570,10 @@ class ItgptRandomChartDataset(data.IterableDataset[tuple[Any, ...]]):
         warmed_next_keys: set[str],
         advised_next: set[str],
         allow_next_block_load: bool,
+        lookahead_limit: int = _SONG_LOOKAHEAD_LIMIT,
     ) -> None:
-        """Queue up to ``_SONG_LOOKAHEAD_LIMIT`` cold songs without thrashing LRU."""
+        """Queue up to ``lookahead_limit`` cold songs without thrashing LRU."""
+        limit = max(1, int(lookahead_limit))
         for pk in [k for k, fut in in_flight.items() if fut.done()]:
             in_flight.pop(pk).result()
 
@@ -1570,24 +1581,21 @@ class ItgptRandomChartDataset(data.IterableDataset[tuple[Any, ...]]):
         protected_keys = frozenset(pk for pk, _, _, _ in curr_reps)
 
         for pk, rep_ch, rep_cache, _ in curr_reps:
-            if len(in_flight) >= _SONG_LOOKAHEAD_LIMIT:
+            if len(in_flight) >= limit:
                 return
             if pk in in_flight or _is_song_warm(rep_cache, pk, warmed_block_keys):
                 continue
             in_flight[pk] = executor.submit(_warm_chart_song, rep_ch)
             warmed_block_keys.add(pk)
 
-        if len(in_flight) >= _SONG_LOOKAHEAD_LIMIT:
+        if len(in_flight) >= limit:
             return
 
         next_reps = self._collect_block_song_reps(next_batches)
         for pk_next, rep_ch_next, rep_cache_next, ssd_path in next_reps:
             if pk_next in protected_keys:
                 continue
-            if (
-                len(advised_next) < _SONG_LOOKAHEAD_LIMIT
-                and pk_next not in advised_next
-            ):
+            if len(advised_next) < limit and pk_next not in advised_next:
                 if ssd_path is not None and ssd_path.is_file():
                     ddcl_dataset_cache.advise_file_willneed(ssd_path)
                 advised_next.add(pk_next)
@@ -1595,7 +1603,7 @@ class ItgptRandomChartDataset(data.IterableDataset[tuple[Any, ...]]):
                 continue
             if rep_cache_next is None and protected_keys:
                 continue
-            if len(in_flight) >= _SONG_LOOKAHEAD_LIMIT:
+            if len(in_flight) >= limit:
                 break
             if pk_next in in_flight or _is_song_warm(
                 rep_cache_next, pk_next, warmed_next_keys
@@ -1680,8 +1688,10 @@ class ItgptRandomChartDataset(data.IterableDataset[tuple[Any, ...]]):
         warmed_block_keys: set[str] = set()
         warmed_next_keys: set[str] = set()
         advised_next: set[str] = set()
+        prefetch_workers = _resolve_song_prefetch_workers(self.batch_size)
+        lookahead_limit = max(_SONG_LOOKAHEAD_LIMIT, prefetch_workers * 2)
         executor = concurrent.futures.ThreadPoolExecutor(
-            max_workers=1,
+            max_workers=prefetch_workers,
             thread_name_prefix="itgpt-song-prefetch",
         )
         try:
@@ -1696,6 +1706,7 @@ class ItgptRandomChartDataset(data.IterableDataset[tuple[Any, ...]]):
                         _next_b: Sequence[Sequence[int]] = next_batches,
                         _wb: set[str] = warmed_block_keys,
                         _wn: set[str] = warmed_next_keys,
+                        _lim: int = lookahead_limit,
                     ) -> None:
                         self._schedule_lookahead_songs(
                             executor,
@@ -1706,6 +1717,7 @@ class ItgptRandomChartDataset(data.IterableDataset[tuple[Any, ...]]):
                             warmed_next_keys=_wn,
                             advised_next=advised_next,
                             allow_next_block_load=True,
+                            lookahead_limit=_lim,
                         )
 
                     packed = self._pack_batch_with_overlap(
@@ -1725,6 +1737,7 @@ class ItgptRandomChartDataset(data.IterableDataset[tuple[Any, ...]]):
                             warmed_next_keys=warmed_next_keys,
                             advised_next=advised_next,
                             allow_next_block_load=True,
+                            lookahead_limit=lookahead_limit,
                         )
                     yield packed
                 curr_batches = next_batches

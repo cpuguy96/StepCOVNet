@@ -168,12 +168,12 @@ def _chunked_wy_deltanet_scan(
         causal_tril_mask: Optional boolean mask ``(1, 1, 1, C, C)`` with
             ``j <= i`` true.
         eye_c: Optional identity matrix ``(1, 1, 1, C, C)``.
-        eye_dh: Unused legacy parameter retained for signature compatibility.
+        eye_dh: Optional identity matrix ``(1, 1, 1, D_h, D_h)`` used for the
+            parallel Kogge-Stone inter-chunk operator scan.
 
     Returns:
         Output tensor ``(B, H, L, D_h)`` in ``torch.float32``.
     """
-    del eye_dh
     b, h, seq_len, d_h = q.shape
     if seq_len == 0:
         return q.float()
@@ -267,29 +267,42 @@ def _chunked_wy_deltanet_scan(
         exp_g_end = exp_g[..., -1].unsqueeze(-1).unsqueeze(-1)
         k_decay_t = (kc * exp_g_to_end.unsqueeze(-1)).transpose(-1, -2)
 
-        qw_tc = torch.cat([q_scaled, w_chunk], dim=-2).to(tc_dtype)
-        kd_t_tc = k_decay_t.to(tc_dtype)
-        u_list = u_chunk.unbind(dim=2)
-        qw_list = qw_tc.unbind(dim=2)
-        kd_t_list = kd_t_tc.unbind(dim=2)
-        ge_list = exp_g_end.unbind(dim=2)
+        eye_dh_t = (
+            eye_dh.to(device=device, dtype=torch.float32)
+            if eye_dh is not None
+            else torch.eye(d_h, device=device, dtype=torch.float32).view(
+                1, 1, 1, d_h, d_h
+            )
+        )
+        # Parallel O(log num_chunks) Kogge-Stone associative scan over chunk
+        # boundary operators: S_c = M_c @ S_{c-1} + B_c where
+        # M_c = exp(g_end_c) * I - K_decay_c^T @ W_c, B_c = K_decay_c^T @ U_c.
+        # Only chunks 0..num_chunks-2 contribute to states entering 1..num_chunks-1.
+        kd_prev = k_decay_t[:, :, :-1]
+        wu_prev = torch.cat([w_chunk[:, :, :-1], u_chunk[:, :, :-1]], dim=-1)
+        mb_prev = torch.matmul(kd_prev, wu_prev)
+        kw_prev, b_acc = mb_prev.split(d_h, dim=-1)
+        m_acc = exp_g_end[:, :, :-1] * eye_dh_t - kw_prev
+        n_prev = num_chunks - 1
+        offset = 1
+        while offset < n_prev:
+            m_l = m_acc[:, :, :-offset]
+            b_l = b_acc[:, :, :-offset]
+            m_r = m_acc[:, :, offset:]
+            b_r = b_acc[:, :, offset:]
+            mb_comb = torch.matmul(m_r, torch.cat([m_l, b_l], dim=-1))
+            m_new, mb_new = mb_comb.split(d_h, dim=-1)
+            m_acc = torch.cat([m_acc[:, :, :offset], m_new], dim=2)
+            b_acc = torch.cat([b_acc[:, :, :offset], mb_new + b_r], dim=2)
+            offset *= 2
 
-        v_new_list: list[torch.Tensor] = [u_list[0]]
-        o_inter_list: list[torch.Tensor] = [torch.zeros_like(u_list[0])]
-        state = torch.matmul(kd_t_list[0], u_list[0].to(tc_dtype)).float()
-        for idx in range(1, num_chunks):
-            state_tc = state.to(tc_dtype)
-            qw_s = torch.matmul(qw_list[idx], state_tc).float()
-            o_inter_c, w_s = qw_s.split(c, dim=-2)
-            v_new_c = u_list[idx] - w_s
-            o_inter_list.append(o_inter_c)
-            v_new_list.append(v_new_c)
-            if idx + 1 < num_chunks:
-                kv_update = torch.matmul(kd_t_list[idx], v_new_c.to(tc_dtype)).float()
-                state = state * ge_list[idx] + kv_update
-
-        v_new = torch.stack(v_new_list, dim=2)
-        o_inter = torch.stack(o_inter_list, dim=2)
+        qw_tail = torch.cat([q_scaled[:, :, 1:], w_chunk[:, :, 1:]], dim=-2).to(
+            tc_dtype
+        )
+        qw_s = torch.matmul(qw_tail, b_acc.to(tc_dtype)).float()
+        o_inter_tail, w_s = qw_s.split(c, dim=-2)
+        v_new = torch.cat([u_chunk[:, :, :1], u_chunk[:, :, 1:] - w_s], dim=2)
+        o_inter = torch.cat([torch.zeros_like(u_chunk[:, :, :1]), o_inter_tail], dim=2)
         o_intra = torch.matmul(attn_intra.to(tc_dtype), v_new.to(tc_dtype)).float()
         o_chunk = o_inter + o_intra
         return o_chunk.reshape(b, h, total_len, d_h)[:, :, :seq_len, :]
