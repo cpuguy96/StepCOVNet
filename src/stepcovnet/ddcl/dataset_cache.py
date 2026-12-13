@@ -538,13 +538,15 @@ def effective_lazy_cache_size(
     has_ssd_cache: bool,
     n_ssl_streams: int = 1,
 ) -> int:
-    """Cap in-RAM LRU song count on <=20 GiB hosts when SSD beat cache is active.
+    """Cap in-RAM LRU song count by host RAM and SSL stream width.
 
-    Scales the constrained-RAM song cap inversely with ``n_ssl_streams`` (1 for
-    single-SSL, 2 for Dual-SSL, 3 for Tri-SSL) so wider concatenated feature
-    tensors keep constant RAM footprint on 15-16 GiB WSL2 hosts.
+    On <=20 GiB hosts with SSD beat caching enabled, scales the song cap
+    inversely with ``n_ssl_streams`` (64 / 32 / 21, floor 8). On larger hosts
+    (e.g. 53 GiB Colab L4), caps multi-stream (``n_ssl_streams >= 2``) caches
+    so train LRU + val evaluation + TorchInductor buffers stay inside host RAM
+    instead of triggering Linux OOM SIGKILL (-9).
     """
-    if requested <= 0 or not has_ssd_cache:
+    if requested <= 0:
         return int(requested)
     env_cap = os.environ.get("STEPCOVNET_LAZY_MERT_MAX_SONGS", "").strip()
     if env_cap:
@@ -552,9 +554,19 @@ def effective_lazy_cache_size(
     mem_gib = resolve_facade_hook(
         "read_system_ram_gib", read_system_ram_gib, "_read_system_ram_gib"
     )()
+    streams = max(1, int(n_ssl_streams))
     if mem_gib is not None and mem_gib <= CONSTRAINED_RAM_GIB:
-        stream_cap = max(8, CONSTRAINED_RAM_MAX_SONGS // max(1, int(n_ssl_streams)))
+        if not has_ssd_cache:
+            return int(requested)
+        stream_cap = max(8, CONSTRAINED_RAM_MAX_SONGS // streams)
         return min(int(requested), stream_cap)
+    if mem_gib is not None and streams >= 2:
+        # Reserve ~27.4 GiB for PyTorch/Inductor/CUDA pinned buffers + val songs;
+        # each fp16 SSL stream averages ~0.0333 GiB/song (~0.10 GiB/song Tri-SSL).
+        usable_gib = max(0.0, float(mem_gib) - 27.4)
+        per_song_gib = 0.10 * (float(streams) / 3.0)
+        host_cap = max(64, int(usable_gib / per_song_gib))
+        return min(int(requested), host_cap)
     return int(requested)
 
 
