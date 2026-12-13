@@ -287,6 +287,7 @@ class BaseStage1PlacementModel(nn.Module):
         hold_event_temporal_conv: bool,
         use_audio_context: bool,
         cond_dim: int,
+        hold_active_head: bool = False,
         use_transient_stream: bool = False,
         transient_dim: int = ddcl_constants.TRANSIENT_FEATURE_DIM,
         use_acoustic_novelty: bool = False,
@@ -382,6 +383,9 @@ class BaseStage1PlacementModel(nn.Module):
         self.beat_this_channels = str(beat_this_channels)
         self.hold_event_head = bool(hold_event_head)
         self.hold_event_temporal_conv = bool(hold_event_temporal_conv)
+        self.hold_active_head = bool(hold_active_head)
+        if self.hold_active_head and not self.hold_event_head:
+            raise ValueError("hold_active_head=True requires hold_event_head=True")
         self.use_audio_context = bool(use_audio_context)
         self.use_transient_stream = bool(use_transient_stream)
         self.transient_dim = int(transient_dim)
@@ -480,6 +484,7 @@ class BaseStage1PlacementModel(nn.Module):
                 beat_width,
                 constants.N_SLOTS,
                 temporal_conv=self.hold_event_temporal_conv,
+                active_hold_head=self.hold_active_head,
             )
             if self.hold_event_head
             else None
@@ -797,6 +802,8 @@ class BaseStage1PlacementModel(nn.Module):
             cfg["transient_dim"] = self.transient_dim
         if self.use_hold_duration_head:
             cfg["use_hold_duration_head"] = self.use_hold_duration_head
+        if self.hold_active_head:
+            cfg["hold_active_head"] = self.hold_active_head
         if self.preserve_primary_layers:
             cfg["preserve_primary_layers"] = self.preserve_primary_layers
         return cfg
@@ -843,12 +850,16 @@ class BaseStage1PlacementModel(nn.Module):
                     "beat_count_pred": beat_count_pred,
                 }
             if self.hold_event is not None:
-                hs_logits, he_logits, hold_slot_delta = self.hold_event(h_fp32)
+                hs_logits, he_logits, active_logits, hold_slot_delta = (
+                    self.hold_event.forward_full(h_fp32)
+                )
                 logits_fp32 = logits_fp32 + hold_slot_delta
                 if aux is None:
                     aux = {}
                 aux["hold_start_logits"] = hs_logits
                 aux["hold_end_logits"] = he_logits
+                if active_logits is not None:
+                    aux["active_hold_logits"] = active_logits
             if self.vocab_head is not None:
                 if aux is None:
                     aux = {}

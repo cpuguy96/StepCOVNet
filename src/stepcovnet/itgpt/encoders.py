@@ -611,6 +611,8 @@ class ItgptHoldEventHead(nn.Module):
         hidden_dim: int | None = None,
         temporal_conv: bool = False,
         prior_bias: float = -4.5,
+        active_hold_head: bool = False,
+        active_prior_bias: float = -2.0,
     ) -> None:
         super().__init__()
         if d_model < 1:
@@ -626,6 +628,7 @@ class ItgptHoldEventHead(nn.Module):
         self.n_slots = int(n_slots)
         self.hidden_dim = resolved_hidden
         self.temporal_conv_enabled = bool(temporal_conv)
+        self.active_hold_head_enabled = bool(active_hold_head)
         self.norm = transformer.ItgptRmsNorm(self.d_model)
         self.proj = nn.Linear(self.d_model, self.hidden_dim)
         self.temporal_conv: nn.Conv1d | None = (
@@ -647,6 +650,13 @@ class ItgptHoldEventHead(nn.Module):
         self.hold_start_head = nn.Linear(self.hidden_dim, self.n_slots)
         self.hold_end_head = nn.Linear(self.hidden_dim, self.n_slots)
         self.slot_mod = nn.Linear(self.hidden_dim, self.n_slots)
+        self.active_hold_head: nn.Linear | None = None
+        self.active_suppress_gate: nn.Linear | None = None
+        self.release_boost_gate: nn.Linear | None = None
+        if self.active_hold_head_enabled:
+            self.active_hold_head = nn.Linear(self.hidden_dim, self.n_slots)
+            self.active_suppress_gate = nn.Linear(self.hidden_dim, self.n_slots)
+            self.release_boost_gate = nn.Linear(self.hidden_dim, self.n_slots)
         transformer._init_linear_or_conv(self.proj)
         if self.temporal_conv is not None:
             transformer._init_linear_or_conv(self.temporal_conv)
@@ -658,18 +668,38 @@ class ItgptHoldEventHead(nn.Module):
             nn.init.constant_(self.hold_end_head.bias, float(prior_bias))
         nn.init.zeros_(self.slot_mod.weight)
         nn.init.zeros_(self.slot_mod.bias)
+        if (
+            self.active_hold_head is not None
+            and self.active_suppress_gate is not None
+            and self.release_boost_gate is not None
+        ):
+            transformer._init_linear_or_conv(self.active_hold_head)
+            if self.active_hold_head.bias is not None:
+                nn.init.constant_(self.active_hold_head.bias, float(active_prior_bias))
+            nn.init.zeros_(self.active_suppress_gate.weight)
+            nn.init.zeros_(self.active_suppress_gate.bias)
+            nn.init.zeros_(self.release_boost_gate.weight)
+            nn.init.zeros_(self.release_boost_gate.bias)
 
-    def forward(
+    def forward_full(
         self, global_h: torch.Tensor
-    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-        """Compute hold-start/hold-end slot logits and zero-init residual.
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor | None, torch.Tensor]:
+        """Compute hold-start, hold-end, optional active-hold logits, and slot residual.
+
+        When ``active_hold_head`` is enabled, predicts per-slot sustain-body
+        occupancy ``active_hold_logits`` and injects two zero-initialized
+        structured residuals into ``slot_delta``:
+        - Interior suppression proportional to ``p_active * (1 - p_he)``.
+        - Release-edge boost proportional to ``p_he + relu(p_active_prev - p_active)``
+          across continuous beat boundaries.
 
         Args:
             global_h: Post-``conv_head`` beat features ``(B, T, d_model)``.
 
         Returns:
-            Tuple ``(hold_start_logits, hold_end_logits, slot_delta)`` in
-            float32 with shape ``(B, T, n_slots)``.
+            Tuple ``(hold_start_logits, hold_end_logits, active_hold_logits, slot_delta)``
+            in float32 with shape ``(B, T, n_slots)`` (``active_hold_logits`` is
+            ``None`` when ``active_hold_head`` is False).
         """
         feat = nn_func.gelu(self.proj(self.norm(global_h)))
         if self.temporal_conv is not None and self.temporal_norm is not None:
@@ -695,6 +725,61 @@ class ItgptHoldEventHead(nn.Module):
             self.slot_mod.weight.float(),
             self.slot_mod.bias.float() if self.slot_mod.bias is not None else None,
         )
+        active_logits: torch.Tensor | None = None
+        if (
+            self.active_hold_head is not None
+            and self.active_suppress_gate is not None
+            and self.release_boost_gate is not None
+        ):
+            active_logits = nn_func.linear(
+                feat_fp32,
+                self.active_hold_head.weight.float(),
+                self.active_hold_head.bias.float()
+                if self.active_hold_head.bias is not None
+                else None,
+            )
+            p_active = torch.sigmoid(active_logits)
+            p_he = torch.sigmoid(he_logits)
+            batch_size, n_beats, n_slots = p_active.shape
+            flat_active = p_active.reshape(batch_size, n_beats * n_slots)
+            flat_prev = nn_func.pad(flat_active[:, :-1], (1, 0), value=0.0)
+            release_edge = nn_func.relu(flat_prev - flat_active).reshape(
+                batch_size, n_beats, n_slots
+            )
+            suppress_gate = nn_func.linear(
+                feat_fp32,
+                self.active_suppress_gate.weight.float(),
+                self.active_suppress_gate.bias.float()
+                if self.active_suppress_gate.bias is not None
+                else None,
+            )
+            release_gate = nn_func.linear(
+                feat_fp32,
+                self.release_boost_gate.weight.float(),
+                self.release_boost_gate.bias.float()
+                if self.release_boost_gate.bias is not None
+                else None,
+            )
+            slot_delta = (
+                slot_delta
+                - suppress_gate * p_active * (1.0 - p_he)
+                + release_gate * (p_he + release_edge)
+            )
+        return hs_logits, he_logits, active_logits, slot_delta
+
+    def forward(
+        self, global_h: torch.Tensor
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        """Compute hold-start/hold-end slot logits and zero-init residual.
+
+        Args:
+            global_h: Post-``conv_head`` beat features ``(B, T, d_model)``.
+
+        Returns:
+            Tuple ``(hold_start_logits, hold_end_logits, slot_delta)`` in
+            float32 with shape ``(B, T, n_slots)``.
+        """
+        hs_logits, he_logits, _active_logits, slot_delta = self.forward_full(global_h)
         return hs_logits, he_logits, slot_delta
 
 

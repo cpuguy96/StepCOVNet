@@ -64,6 +64,9 @@ class LossFlags:
     use_low_density_pos_boost: bool = False
     hold_dur_loss_weight: float = 0.0
     use_hold_dur: bool = False
+    hold_active_loss_weight: float = 0.0
+    hold_active_pos_weight: float = 2.5
+    use_hold_active: bool = False
 
 
 @dataclasses.dataclass(frozen=True)
@@ -144,6 +147,13 @@ def compute_loss_flags(experiment: config.ItgptExperimentConfig) -> LossFlags:
     )
     hold_dur_loss_weight = float(r_cfg.hold_dur_loss_weight)
     use_hold_dur = bool(m_cfg.use_hold_duration_head and hold_dur_loss_weight > 0.0)
+    hold_active_loss_weight = float(r_cfg.hold_active_loss_weight)
+    hold_active_pos_weight = float(r_cfg.hold_active_pos_weight)
+    if hold_active_loss_weight > 0.0 and not m_cfg.hold_active_head:
+        raise ValueError(
+            "hold_active_loss_weight > 0 requires model.hold_active_head=True"
+        )
+    use_hold_active = bool(m_cfg.hold_active_head and hold_active_loss_weight > 0.0)
     hold_end_slot_pos_weight = float(r_cfg.hold_end_slot_pos_weight)
     inside_hold_fp_neg_weight = float(r_cfg.inside_hold_fp_neg_weight)
     hold_event_jump_neg_weight = float(r_cfg.hold_event_jump_neg_weight)
@@ -155,6 +165,7 @@ def compute_loss_flags(experiment: config.ItgptExperimentConfig) -> LossFlags:
         or hold_event_jump_neg_weight > 1.0
         or hold_event_end_loss_mult > 1.0
         or hold_event_end_active_loss_weight > 0.0
+        or use_hold_active
     )
     needs_hold_targets = bool(
         use_hold_event or hold_end_slot_pos_weight > 1.0 or include_hold_context_targets
@@ -162,6 +173,7 @@ def compute_loss_flags(experiment: config.ItgptExperimentConfig) -> LossFlags:
     use_aux_forward = (
         use_beat_aux
         or use_hold_event
+        or use_hold_active
         or use_beat_vocab
         or use_beat_card
         or use_beat_trans
@@ -220,6 +232,9 @@ def compute_loss_flags(experiment: config.ItgptExperimentConfig) -> LossFlags:
         ),
         hold_dur_loss_weight=hold_dur_loss_weight,
         use_hold_dur=use_hold_dur,
+        hold_active_loss_weight=hold_active_loss_weight,
+        hold_active_pos_weight=hold_active_pos_weight,
+        use_hold_active=use_hold_active,
     )
 
 
@@ -387,6 +402,24 @@ def build_step_callables(
                     slot_targets=batch_slots,
                     end_active_loss_weight=flags.hold_event_end_active_loss_weight,
                     end_active_neg_weight=flags.hold_event_end_active_neg_weight,
+                )
+            )
+        if (
+            flags.use_hold_active
+            and aux_x is not None
+            and "active_hold_logits" in aux_x
+            and batch_hold_slots is not None
+        ):
+            step_loss = (
+                step_loss
+                + flags.hold_active_loss_weight
+                * losses.compute_hold_active_loss(
+                    aux_x["active_hold_logits"],
+                    batch_hold_slots,
+                    batch_mask,
+                    grid_weights=eff_grid_w,
+                    pos_weight=flags.hold_active_pos_weight,
+                    normalize_by_valid_beats=criterion.normalize_by_valid_beats,
                 )
             )
         if (

@@ -810,6 +810,80 @@ def compute_hold_event_loss(
     return total
 
 
+def compute_hold_active_loss(
+    active_hold_logits: torch.Tensor,
+    hold_targets: torch.Tensor,
+    beat_mask: torch.Tensor,
+    *,
+    grid_weights: torch.Tensor | None = None,
+    pos_weight: float = 2.5,
+    dice_weight: float = 0.2,
+    normalize_by_valid_beats: bool = False,
+) -> torch.Tensor:
+    """Compute masked grid-weighted BCE + soft-Dice for sustain-body occupancy.
+
+    Supervises ``active_hold_logits`` directly against ``hold_targets[..., 2]``
+    (slots strictly inside an active StepMania hold).
+
+    Args:
+        active_hold_logits: Raw logits ``(B, T, 48)`` for active-hold slots.
+        hold_targets: Hold targets ``(B, T, 48, 3|4)`` with channel ``2`` as
+            ``active_hold``.
+        beat_mask: Real-beat mask ``(B, T)`` with 1 on real beats.
+        grid_weights: Optional per-slot importance weights ``(48,)``.
+        pos_weight: Positive-class BCE multiplier (``> 0.0``).
+        dice_weight: Non-negative additive soft-Dice weight.
+        normalize_by_valid_beats: If True, average over valid beats only.
+
+    Returns:
+        Scalar float32 loss tensor.
+
+    Raises:
+        ValueError: If ``hold_targets`` has fewer than 3 channels or weights are invalid.
+    """
+    pos_w_val = float(pos_weight)
+    dice_w = float(dice_weight)
+    if pos_w_val <= 0.0:
+        raise ValueError(f"pos_weight must be > 0.0, got {pos_weight}")
+    if dice_w < 0.0:
+        raise ValueError(f"dice_weight must be >= 0.0, got {dice_weight}")
+    act_z = as_fp32(active_hold_logits)
+    tgt = as_fp32(hold_targets)
+    if int(tgt.shape[-1]) < 3:
+        raise ValueError(
+            "compute_hold_active_loss requires hold_targets with >= 3 channels "
+            "[hold_start, hold_end, active_hold, ...], "
+            f"got {tuple(hold_targets.shape)}"
+        )
+    act_tgt = tgt[..., 2]
+    mask_fp32 = as_fp32(beat_mask)
+    weights = (
+        grid_importance_weights(device=act_z.device).view(1, 1, -1)
+        if grid_weights is None
+        else as_3d_slot_weights(grid_weights, act_z)
+    )
+    pos_w = pos_w_val if pos_w_val != 1.0 else None
+    per_slot = bce_with_logits_elem(act_z, act_tgt, pos_weight=pos_w)
+    per_beat = torch.mean(per_slot * weights, dim=-1)
+    masked = per_beat * mask_fp32
+    if normalize_by_valid_beats:
+        denom = torch.clamp(mask_fp32.sum(), min=1.0)
+        total = masked.sum() / denom
+    else:
+        total = masked.mean()
+    if dice_w > 0.0:
+        slot_mask = mask_fp32.unsqueeze(-1)
+        probs = torch.sigmoid(act_z) * slot_mask
+        targets = act_tgt * slot_mask
+        target_sum = torch.sum(targets)
+        smooth = 1.0
+        intersection = torch.sum(probs * targets)
+        denom_d = torch.sum(probs) + target_sum + smooth
+        raw_dice = 1.0 - (2.0 * intersection + smooth) / denom_d
+        total = total + dice_w * raw_dice * (target_sum > 0.0).to(dtype=raw_dice.dtype)
+    return total
+
+
 __all__ = [
     "ItgptPlacementLoss",
     "apply_beat_vocab_decode_blend",
@@ -827,6 +901,7 @@ __all__ = [
     "compute_beat_vocab_targets",
     "compute_bernoulli_rdrop_kl",
     "compute_chart_density_loss",
+    "compute_hold_active_loss",
     "compute_hold_end_active_loss",
     "compute_hold_event_loss",
     "compute_kd_bernoulli_loss",
