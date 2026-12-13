@@ -44,6 +44,7 @@ Create `docs/agents/journal/YYYY-MM-DD/JRN-YYYYMMDD-NN.md` (title `# JRN-YYYYMMD
 
 | ID | Timestamp | Category | Title |
 | -- | --------- | -------- | ----- |
+| [JRN-20261212-01](journal/2026-12-12/JRN-20261212-01.md) | 2026-12-12 18:27:00 | mistake | Enforce Epoch 2–3 perf-audit triage, `BiDelta` conv/ffn compilation, and L4/A100 batch scaling |
 | [JRN-20261211-04](journal/2026-12-11/JRN-20261211-04.md) | 2026-12-11 23:08:10 | mistake | Proactively pipeline independent parallel work instead of waiting passively on one Colab run |
 | [JRN-20261211-03](journal/2026-12-11/JRN-20261211-03.md) | 2026-12-11 18:12:18 | mistake | Pre-flight Drive payload/dtype audit, concurrent archive streaming (`COLAB_ARCHIVE_WORKERS=3`), and `--keep`/`--reuse-session` on Colab mint/train runs |
 | [JRN-20261211-02](journal/2026-12-11/JRN-20261211-02.md) | 2026-12-11 14:58:24 | mistake | Trace `site-packages/` deprecation warnings to repo callers and fix corrupt OggS test stubs |
@@ -63,5 +64,4 @@ Create `docs/agents/journal/YYYY-MM-DD/JRN-YYYYMMDD-NN.md` (title `# JRN-YYYYMMD
 | [JRN-20261207-12](journal/2026-12-07/JRN-20261207-12.md) | 2026-12-07 21:36:00 | mistake | Enforce read-only blind OOD holdout audit and ban scalar val decode micro-tuning in `e2e-generation.md` |
 | [JRN-20261207-11](journal/2026-12-07/JRN-20261207-11.md) | 2026-12-07 19:52:00 | mistake | Consolidate empirical ML findings into `EXPERIMENT_LOG.md` and prefer code/consolidation over parallel docs/prose |
 | [JRN-20261207-10](journal/2026-12-07/JRN-20261207-10.md) | 2026-12-07 19:09:40 | fix | Bound `perf-watch` `colab exec` probes with OS `timeout --kill-after=5 25` and `-c` |
-| [JRN-20261207-09](journal/2026-12-07/JRN-20261207-09.md) | 2026-12-07 18:57:30 | mistake | Promote loop-audit and pre-ship invariant check into always-on `continuous-rsi.md` |
 *(Older entries archived in [journal/INDEX_ARCHIVE.md](journal/INDEX_ARCHIVE.md).)*
