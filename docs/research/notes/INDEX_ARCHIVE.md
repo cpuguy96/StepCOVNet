@@ -1,18 +1,11 @@
 # Discussion notes archive
 
-Complete index of all **166** discussion notes stored under `docs/research/notes/`.
+Historical archive of older `NOTE-…` entries stored under `docs/research/notes/`.
 
 Back to [DISCUSSION_NOTES.md](../DISCUSSION_NOTES.md).
 
 | ID | Timestamp | Topic |
 | -- | --------- | ----- |
-| [NOTE-20261202-01](2026-12-02/NOTE-20261202-01.md) | 2026-12-02 14:17:24 | **`KDv7` 15-Donor 7-Family Teacher Bundle Minted + `1.74×` L4 Caching Speedup:** **`loss=0.642999` (`-0.0204` vs `KDv6`), `ppl=1.902177`, `top1=0.749574` (`+0.77 pp`), `top2=0.931113`, `hold=0.730309` (`+1.69 pp`)** (`920c / 403,852` steps, Drive `allpad_kd_teacher_v7.tar`); `audio_radius` grouping + CUDA batching cuts L4 mint **`48.4m -> 27.8m`** (`mean_prob_diff=4.03e-6`) |
-| [NOTE-20261201-14](2026-12-01/NOTE-20261201-14.md) | 2026-12-02 04:38:16 | **Final `158m` (`81` Runs) 7-Family Grand OOF (`K4-DDCL` `33.3%` #1 Family + `KDv7` Recipe):** **ALL-TIME Oracle (`0.442644 / 85.52%`), Stage-0 (`0.856793`, `+cal 0.854334`), Stage-1 (`0.852711 / 0.410385 J`), & `45v` Macro (`0.715249`)**, plus `act62` vs `act44` Stage-2 `197`-col richness finding (`PASS #1318`) |
-| [NOTE-20261201-13](2026-12-01/NOTE-20261201-13.md) | 2026-12-02 03:23:28 | **Mid-Ext `146m` (`62` Active) 7-Family Grand OOF (`PR #28+30` + `PR #37` Causal GRU):** **ALL-TIME `0.842310` NLL / `2.3217` PPL / `69.07%` Top-1 / `69.40%` Macro / `0.5999` Hold / `49v 0.9049` / `45v 0.7575 (71.06%)`**, `k4_ddcl` `25.25%` + `k4_itgpt` `25.99%` SLSQP (`PASS #1301`) |
-| [NOTE-20261201-12](2026-12-01/NOTE-20261201-12.md) | 2026-12-01 22:22:26 | **Wave-10/10b `106m` 6-Family OOF + PR #28 (`CandV4w`):** `k4_itgpt` jumps straight to #2 family (`14.93%` SLSQP / `18.54%` `hier6`); Stage-1 `0.860055` (`+cal 0.405779 Jump`), `candv4w+h=64` `0.853329` (`Jump 0.404523`); active-set dedup fix for Wave-11/12 `KDv6` |
-| [NOTE-20261201-11](2026-12-01/NOTE-20261201-11.md) | 2026-12-01 19:33:57 | **Wave-9 `86m` 5-Family OOF + PR #28 (`CandV4w`) Shatters `0.852967` NLL (`49v 0.9151`) & `0.690123` Macro (`68.73%` Top-1):** `candv4w` + `h=64` lowers NLL across every head; `k4_gla` `14.4–15.1%` supersedes `gla_hybrid` (`0.0000`) |
-| [NOTE-20261201-10](2026-12-01/NOTE-20261201-10.md) | 2026-12-01 17:18:07 | **Wave-6b `61m` 5-Family OOF Crushes ALL-TIME `0.854718` NLL & `68.53%` Top-1 (`0.6894 M / 0.4003 J`):** all 5 families weighted cleanly (`k4_gla .0845–.0942`), `oracle=0.5073 / 0.8284` |
-| [NOTE-20261201-09](2026-12-01/NOTE-20261201-09.md) | 2026-12-01 15:17:08 | Wave-6a `48m` OOF (`PR #16 + #17 + #20`) Breaks `0.8601` NLL (`49v 0.9233`, `45v 0.7746`) & `68.41%` Top-1 (`0.6881` Macro, `0.0059` ECE) |
 | [NOTE-20261201-08](2026-12-01/NOTE-20261201-08.md) | 2026-12-01 12:24:35 | Wave-5b `34m` PR #14b + PR #16 Breaks `0.8662` NLL (`49v 0.9289`) & `68.21%` Top-1 (`45v 0.7025`, `HGB ECE` Signal for PR #17) |
 | [NOTE-20261201-07](2026-12-01/NOTE-20261201-07.md) | 2026-12-01 11:19:46 | Wave-5b `29`-Model 4-Family OOF + PR #16 Shatters `0.8673` NLL (`49v 0.9297`, `G1` `0.1733` wt) & Q1 Oracle Audit (`81.2%` Ora29) |
 | [NOTE-20261201-06](2026-12-01/NOTE-20261201-06.md) | 2026-12-01 10:16:35 | Wave-5 `23`-Model PR #13 OOF Shatters `68.0%` / `70.0%` (`0.8725 / 2.3930 PPL / 0.6809`, `45v 0.7005`) & `lin_cal_prob_Tm` Finding |
@@ -108,25 +101,25 @@ Back to [DISCUSSION_NOTES.md](../DISCUSSION_NOTES.md).
 | [NOTE-20260804-02](2026-08-04/NOTE-20260804-02.md) | 2026-08-04 20:05:45 | The ladder was climbing a chance floor — scale was never the binding problem |
 | [NOTE-20260804-01](2026-08-04/NOTE-20260804-01.md) | 2026-08-04 12:25:23 | Scale-up fails on EOS termination; timing is recoverable once length is forced |
 | [NOTE-20260803-01](2026-08-03/NOTE-20260803-01.md) | 2026-08-03 01:31:44 | Difficulty is unconditioned and unfiltered, but it is not what caps the ladder |
-| [NOTE-20260725-01](2026-07-25/NOTE-20260725-01.md) | 2026-07-25 22:35:29 | The 50t/50v rebuild gap is val-side, not recipe or early stopping |
 | [NOTE-20260725-02](2026-07-25/NOTE-20260725-02.md) | 2026-07-25 22:35:29 | Subset sampling gives every train size a different val set |
-| [NOTE-20260724-01](2026-07-24/NOTE-20260724-01.md) | 2026-07-24 22:40:39 | `eos_token_weight_scale` is a no-op under `token_class_weight: none` |
+| [NOTE-20260725-01](2026-07-25/NOTE-20260725-01.md) | 2026-07-25 22:35:29 | The 50t/50v rebuild gap is val-side, not recipe or early stopping |
 | [NOTE-20260724-02](2026-07-24/NOTE-20260724-02.md) | 2026-07-24 22:40:39 | Hypotheses eliminated for multi-song free-run under-generation |
+| [NOTE-20260724-01](2026-07-24/NOTE-20260724-01.md) | 2026-07-24 22:40:39 | `eos_token_weight_scale` is a no-op under `token_class_weight: none` |
 | [NOTE-20260716-01](2026-07-16/NOTE-20260716-01.md) | 2026-07-16 01:15:49 | AR attention-mask semantics were inverted |
 | [NOTE-20260703-01](2026-07-03/NOTE-20260703-01.md) | 2026-07-03 01:48:00 | Class weights need co-tuned loss recipe (deferred) |
 | [NOTE-20260701-01](2026-07-01/NOTE-20260701-01.md) | 2026-07-01 01:00:00 | AR tide overfit — reject per-song MERT z-score |
 | [NOTE-20260630-01](2026-06-30/NOTE-20260630-01.md) | 2026-06-30 19:30:00 | AR free-run primary vs `target_times` |
-| [NOTE-20260628-02](2026-06-28/NOTE-20260628-02.md) | 2026-06-28 15:00:45 | Tide overfit free-run bar **1.0** |
 | [NOTE-20260628-03](2026-06-28/NOTE-20260628-03.md) | 2026-06-28 20:00:00 | Tide overfit primary metric — ordered onset match |
+| [NOTE-20260628-02](2026-06-28/NOTE-20260628-02.md) | 2026-06-28 15:00:45 | Tide overfit free-run bar **1.0** |
 | [NOTE-20260628-01](2026-06-28/NOTE-20260628-01.md) | 2026-06-28 05:15:00 | `gate-ar-decode` v2 infra (eager AR-val + KV cache) |
 | [NOTE-20260627-02](2026-06-27/NOTE-20260627-02.md) | 2026-06-27 19:53:03 | `gate-tide-overfit` resolution |
 | [NOTE-20260627-01](2026-06-27/NOTE-20260627-01.md) | 2026-06-27 18:46:29 | `gate-tide-overfit` plateau and open hypotheses |
-| [NOTE-20260614-01](2026-06-14/NOTE-20260614-01.md) | 2026-06-14 18:00:00 | Autoregressive onset v1 stack and gates |
 | [NOTE-20260624-01](2026-06-24/NOTE-20260624-01.md) | 2026-06-24 12:00:00 | final_data ready for multi-song training |
 | [NOTE-20260622-01](2026-06-22/NOTE-20260622-01.md) | 2026-06-22 09:25:00 | P9 loaders validated on full final_data |
 | [NOTE-20260614-01b](2026-06-14/NOTE-20260614-01b.md) | 2026-06-14 18:01:36 | schema_version and per-field rationale in plan docs |
-| [NOTE-20260610-02](2026-06-10/NOTE-20260610-02.md) | 2026-06-10 05:59:51 | BiLSTM wins arch smoke; transformer OOM |
+| [NOTE-20260614-01](2026-06-14/NOTE-20260614-01.md) | 2026-06-14 18:00:00 | Autoregressive onset v1 stack and gates |
 | [NOTE-20260610-03](2026-06-10/NOTE-20260610-03.md) | 2026-06-10 11:19:14 | Round-2 BiLSTM width wins; TCN depth rejected |
+| [NOTE-20260610-02](2026-06-10/NOTE-20260610-02.md) | 2026-06-10 05:59:51 | BiLSTM wins arch smoke; transformer OOM |
 | [NOTE-20260610-01](2026-06-10/NOTE-20260610-01.md) | 2026-06-10 01:20:52 | Auto post-hoc event-F1 export implemented |
 | [NOTE-20260609-11](2026-06-09/NOTE-20260609-11.md) | 2026-06-09 12:33:15 | 50-train 200ep frame export mis-ranks event F1 |
 | [NOTE-20260609-10](2026-06-09/NOTE-20260609-10.md) | 2026-06-09 09:46:42 | Final-weight export protocol |

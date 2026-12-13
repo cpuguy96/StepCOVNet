@@ -587,3 +587,46 @@ def test_sharded_docs_grouped_by_date_and_archive_links_valid() -> None:
                 )
 
     assert not errors, "Sharded doc layout errors:\n" + "\n".join(errors)
+
+
+def test_hot_index_row_caps_and_no_archive_duplicates() -> None:
+    """Enforce <=20 hot-index rows and zero hot/archive duplicates across sharded logs."""
+    specs = (
+        ("docs/research/EXPERIMENT_LOG.md", "docs/research/experiments", "EXP"),
+        ("docs/research/DISCUSSION_NOTES.md", "docs/research/notes", "NOTE"),
+        ("docs/agents/self-journal.md", "docs/agents/journal", "JRN"),
+    )
+    errors: list[str] = []
+    heading_count_re = re.compile(r"^##\s+Recent\s+\w+\s*\((\d+)\)\s*$", re.MULTILINE)
+    for hot_rel, sharded_rel, prefix in specs:
+        hot_text = _read_md_text(REPO_ROOT / hot_rel)
+        arch_text = _read_md_text(REPO_ROOT / sharded_rel / "INDEX_ARCHIVE.md")
+        row_re = re.compile(rf"^\|\s*\[({prefix}-\d{{8}}-\d{{2}})\]", re.MULTILINE)
+        hot_ids = row_re.findall(hot_text)
+        arch_ids = set(row_re.findall(arch_text))
+        if len(hot_ids) > 20:
+            errors.append(
+                f"{hot_rel}: {len(hot_ids)} hot index rows exceeds cap of 20 "
+                f"(roll older rows into {sharded_rel}/INDEX_ARCHIVE.md)"
+            )
+        dupes = sorted(set(hot_ids) & arch_ids)
+        if dupes:
+            errors.append(
+                f"{hot_rel}: {len(dupes)} row(s) duplicated in "
+                f"{sharded_rel}/INDEX_ARCHIVE.md: {dupes[:5]}"
+            )
+        for m in heading_count_re.finditer(hot_text):
+            count = int(m.group(1))
+            if count > 20:
+                errors.append(
+                    f"{hot_rel}: heading count ({count}) exceeds hot cap of 20"
+                )
+    from tools import sync_doc_indexes
+
+    stale = sync_doc_indexes.sync_repo(REPO_ROOT, check=True)
+    if stale:
+        errors.append(
+            "Doc indexes out of sync (run `python scripts/sync_doc_indexes.py`): "
+            + ", ".join(stale)
+        )
+    assert not errors, "Hot-index hygiene errors:\n" + "\n".join(errors)

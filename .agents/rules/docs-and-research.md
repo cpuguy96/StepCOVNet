@@ -19,7 +19,7 @@ Reference shape: [DATASET_PREP_PIPELINE.md §6.3](../../docs/research/DATASET_PR
 
 ## Research logging constraints (`docs/research/**`)
 
-- Persist measurable runs (`EXP-YYYYMMDD-NN`), design tradeoffs/insights (`NOTE-YYYYMMDD-NN`), and prior-art citations (`PAPER_LEDGER.md` + `paper.bib`) in the **same turn** without asking for approval. Write each detailed `EXP-…` entry in `docs/research/experiments/YYYY-MM-DD/EXP-YYYYMMDD-NN.md` (with 1 index row in `EXPERIMENT_LOG.md`) and each `NOTE-…` entry in `docs/research/notes/YYYY-MM-DD/NOTE-YYYYMMDD-NN.md` (with 1 index row in `DISCUSSION_NOTES.md`), keeping hot index files `< 25 KB`.
+- Persist measurable runs (`EXP-YYYYMMDD-NN`), design tradeoffs/insights (`NOTE-YYYYMMDD-NN`), and prior-art citations (`PAPER_LEDGER.md` + `paper.bib`) in the **same turn** without asking for approval. Write each detailed `EXP-…` / `NOTE-…` file with YAML frontmatter (`EXP`: `stage_tag`, `question`, `status`, `outcome`; `NOTE`: `timestamp`, `topic`) and run `python scripts/sync_doc_indexes.py` to regenerate the `<= 20`-row hot index (`< 25 KB`) and sibling `INDEX_ARCHIVE.md` automatically (enforced by `tests/docs_integrity_test.py`; legacy rows without frontmatter are preserved by fallback).
 - Use `YYYY-MM-DD HH:MM:SS` from the system clock on every entry; cite prior art (never describe baselines as stealing).
 - Grep `docs/research/EXPERIMENT_LOG.md`, `docs/research/experiments/`, and `logs/` before proposing a re-run; promote to `PAPER_OUTLINE.md` only when drafting.
 - Call `reproducibility.apply_training_seed(seed)` before model construction and dataset creation.

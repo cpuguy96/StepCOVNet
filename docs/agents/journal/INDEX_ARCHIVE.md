@@ -1,11 +1,12 @@
 # Agent self-journal archive
 
-Historical index of **140** older `JRN-…` receipts stored under `docs/agents/journal/`.
+Historical archive of older `JRN-…` receipts stored under `docs/agents/journal/`.
 
 Back to [self-journal.md](../self-journal.md).
 
 | ID | Timestamp | Category | Title |
 | -- | --------- | -------- | ----- |
+| [JRN-20261207-10](2026-12-07/JRN-20261207-10.md) | 2026-12-07 19:09:40 | fix | Bound `perf-watch` `colab exec` probes with OS `timeout --kill-after=5 25` and `-c` |
 | [JRN-20261207-09](2026-12-07/JRN-20261207-09.md) | 2026-12-07 18:57:30 | mistake | Promote loop-audit and pre-ship invariant check into always-on `continuous-rsi.md` |
 | [JRN-20261207-08](2026-12-07/JRN-20261207-08.md) | 2026-12-07 18:53:20 | mistake | Promote living empirical findings out of gitignored `_tmp/` into tracked `docs/research/EXPERIMENT_LOG.md` |
 | [JRN-20261207-07](2026-12-07/JRN-20261207-07.md) | 2026-12-07 18:46:15 | mistake | Switch burn thresholds to role-tiered policy and add Meta-RSI Loop Audit |
@@ -127,12 +128,12 @@ Back to [self-journal.md](../self-journal.md).
 | [JRN-20260630-03](2026-06-30/JRN-20260630-03.md) | 2026-06-30 | mistake | Repo-root `_tmp_*` scratch + same-turn self-improvement |
 | [JRN-20260630-02](2026-06-30/JRN-20260630-02.md) | 2026-06-30 | convention | Autoresearch must consume full time budget |
 | [JRN-20260630-01](2026-06-30/JRN-20260630-01.md) | 2026-06-30 | convention | Clean up commit scope before committing |
-| [JRN-20260628-07b](2026-06-28/JRN-20260628-07b.md) | 2026-06-28 | convention | Audit script read-only; no alwaysApply budget |
-| [JRN-20260628-06b](2026-06-28/JRN-20260628-06b.md) | 2026-06-28 | convention | Agent brain refresh skill and canonical catalog |
-| [JRN-20260628-05b](2026-06-28/JRN-20260628-05b.md) | 2026-06-28 | convention | Context-efficient agent brain — promotion skill |
 | [JRN-20260628-08](2026-06-28/JRN-20260628-08.md) | 2026-06-28 | convention | WSL GPU — one job at a time |
+| [JRN-20260628-07b](2026-06-28/JRN-20260628-07b.md) | 2026-06-28 | convention | Audit script read-only; no alwaysApply budget |
 | [JRN-20260628-07](2026-06-28/JRN-20260628-07.md) | 2026-06-28 | convention | Log full run series; check before re-run suggestions |
+| [JRN-20260628-06b](2026-06-28/JRN-20260628-06b.md) | 2026-06-28 | convention | Agent brain refresh skill and canonical catalog |
 | [JRN-20260628-06](2026-06-28/JRN-20260628-06.md) | 2026-06-28 | convention | Tide overfit free-run bar = 1.0 |
+| [JRN-20260628-05b](2026-06-28/JRN-20260628-05b.md) | 2026-06-28 | convention | Context-efficient agent brain — promotion skill |
 | [JRN-20260628-05](2026-06-28/JRN-20260628-05.md) | 2026-06-28 | convention | Auto-log EXP after offline eval — no ask |
 | [JRN-20260628-04](2026-06-28/JRN-20260628-04.md) | 2026-06-28 | convention | Systematic temp file handling |
 | [JRN-20260628-03](2026-06-28/JRN-20260628-03.md) | 2026-06-28 | convention | Same-turn promotion — artifact before journal |

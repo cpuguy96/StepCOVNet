@@ -210,6 +210,7 @@ scripts/*
 !scripts/generate_ui.py
 !scripts/generate_ui.spec
 !scripts/promote_champion.py
+!scripts/sync_doc_indexes.py
 !scripts/hyperparameter_search_arrow.py
 !scripts/investigate_bad_val_cases.py
 !scripts/build_training_index.py
