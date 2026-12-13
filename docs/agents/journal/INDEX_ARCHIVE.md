@@ -6,6 +6,7 @@ Back to [self-journal.md](../self-journal.md).
 
 | ID | Timestamp | Category | Title |
 | -- | --------- | -------- | ----- |
+| [JRN-20261208-03](2026-12-08/JRN-20261208-03.md) | 2026-12-08 02:44:30 | convention | Enforce Hydrogen-only swarm workers (never Neon or Claude/Sonnet) |
 | [JRN-20261208-02](2026-12-08/JRN-20261208-02.md) | 2026-12-08 01:44:00 | mistake | Resolve 3-way git push conflict with coordinator periodic push cadence |
 | [JRN-20261208-01](2026-12-08/JRN-20261208-01.md) | 2026-12-08 01:21:00 | convention | Enforce downward-ratcheting perf gates and concise 4-table mid-swarm status check-in |
 | [JRN-20261207-13](2026-12-07/JRN-20261207-13.md) | 2026-12-07 21:49:30 | mistake | Close `perf-watch` sub-ceiling and local E2E `[PERF WARNING]` blind spot and fix in-process SSL reload thrashing |

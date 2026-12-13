@@ -44,6 +44,7 @@ Create `docs/agents/journal/YYYY-MM-DD/JRN-YYYYMMDD-NN.md` (with frontmatter or 
 
 | ID | Timestamp | Category | Title |
 | -- | --------- | -------- | ----- |
+| [JRN-20261213-07](journal/2026-12-13/JRN-20261213-07.md) | 2026-12-13 16:31:00 | steering | Enforce upfront fused-kernel library checks (SDPA/fla)+CPU/TPU fallback and fix-not-suggest discipline |
 | [JRN-20261213-06](journal/2026-12-13/JRN-20261213-06.md) | 2026-12-13 16:01:00 | steering | Add per-case agent-eval telemetry, Pro-tier grader policy (configs/agent_eval.json), eval-harness RSI, and drive all 15 suites to 100% pass |
 | [JRN-20261213-05](journal/2026-12-13/JRN-20261213-05.md) | 2026-12-13 15:35:00 | steering | Generic Pro-medium grader policy in configs/agent_eval.json, mechanical resolved-model verification, and eval-harness RSI |
 | [JRN-20261213-04](journal/2026-12-13/JRN-20261213-04.md) | 2026-12-13 15:16:00 | fix | Enforce hardware-floor audit upfront at feature-authoring time + fix GPU/val loops |
@@ -63,5 +64,4 @@ Create `docs/agents/journal/YYYY-MM-DD/JRN-YYYYMMDD-NN.md` (with frontmatter or 
 | [JRN-20261208-06](journal/2026-12-08/JRN-20261208-06.md) | 2026-12-08 15:53:00 | mistake | Zero-ignore per-warning `[META-WARN]` triage, `_tmp/axis_owners.json`, and watcher burn caps |
 | [JRN-20261208-05](journal/2026-12-08/JRN-20261208-05.md) | 2026-12-08 10:40:30 | mistake | Mechanical `[META-WARN: plateau_auto_pivot]` alarm, full `perf-watch` ratchet telemetry, and autonomous `>=3`-run paradigm pivot |
 | [JRN-20261208-04](journal/2026-12-08/JRN-20261208-04.md) | 2026-12-08 03:24:00 | mistake | Reconcile telemetry outputs against newest live runs and enforce `train_log_stale` invariant |
-| [JRN-20261208-03](journal/2026-12-08/JRN-20261208-03.md) | 2026-12-08 02:44:30 | convention | Enforce Hydrogen-only swarm workers (never Neon or Claude/Sonnet) |
 *(Older entries archived in [journal/INDEX_ARCHIVE.md](journal/INDEX_ARCHIVE.md).)*

@@ -13,7 +13,7 @@ Inside `train %`, benchmark every run against peak hardware capability:
 
 1. **`data_wait_s` vs `gpu_compute_s`:** `>30%` CPU data-wait is P0 (`>15%` triggers perf-audit `WARN`).
 2. **Silicon MFU & H2D PCIe `GB/ep`:** Grade epoch time against `<15%` silicon MFU vs peak device TFLOPS and H2D `GB/ep` (never stop at `data_wait_s < 30%` or prior-run deltas); pre-pool redundant audio frames and use **R-Drop encoder deduplication** (sharing the frozen/deterministic encoder forward pass once across both R-Drop views rather than running the encoder twice, plus `fuse_rdrop_batch` for decoder heads).
-3. **Supervised-token ratio & compilation:** Fix `1/ctx` wasted passes (multi-target windows over single-step passes) and verify `compile_model=True` / `bf16` tensor-core readiness on GPU/TPU.
+3. **Supervised-token ratio, compilation & fused-kernel libraries:** Fix `1/ctx` wasted passes (multi-target windows over single-step passes), verify `compile_model=True` / `bf16` tensor-core readiness on GPU/TPU, and check established fused-kernel libraries (`SDPA`, `fla-core` / `flash-linear-attention`, fused `AdamW`) upfront as optional CUDA fast-paths with exact pure-PyTorch CPU/TPU fallbacks — implementing and verifying safe wins immediately rather than offering/suggesting them.
 4. **Cross-tier scaling & speedup-flag propagation:** Check `A100` vs `L4` vs `T4` epoch scaling (`<1.8x` signals a host/H2D bottleneck) and verify cloned configs preserve `fuse_rdrop_batch`, `ddcl_steps_per_chart`, `ddcl_target_steps`, `tpu_sync_every_steps`, and `early_stopping_patience`.
 
 ## Dynamic performance ratchet (thresholds are backstops, never "fast enough")
