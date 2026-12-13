@@ -1,5 +1,3 @@
-"""Tests for Stage-1 explicit active_hold sustain-body head and stems48 wiring."""
-
 from __future__ import annotations
 
 import pytest
