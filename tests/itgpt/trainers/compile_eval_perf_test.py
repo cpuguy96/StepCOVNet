@@ -342,3 +342,59 @@ def test_vectorized_binary_auroc_matches_tie_aware_reference() -> None:
     assert got == pytest.approx(ref, abs=1e-12)
     assert np.isnan(slot48._binary_auroc(scores, np.zeros_like(labels)))
     assert np.isnan(slot48._binary_auroc(scores, np.ones_like(labels)))
+
+
+def test_fused_audio_context_and_novelty_parity_and_unet_enc6_dec6_compile() -> None:
+    """Single-pass audio_context+novelty matches separate calls and compiles enc6/dec6."""
+    from stepcovnet.itgpt import audio_context
+
+    torch.manual_seed(11)
+    for dt in (torch.float32, torch.bfloat16, torch.float16):
+        aud = torch.randn(2, 24, 12, 64, dtype=dt)
+        aud[:, 4:6] = aud[:, 4:5]
+        aud[:, -4:] = 0.0
+        bm = torch.ones(2, 24, dtype=torch.float32)
+        bm[:, -4:] = 0.0
+        b_ref, s_ref = audio_context.extract_audio_context(aud, bm)
+        n_ref = audio_context.extract_acoustic_novelty(aud, bm)
+        b_got, s_got, n_got = audio_context.extract_audio_context_and_novelty(aud, bm)
+        torch.testing.assert_close(b_got, b_ref, atol=1e-5, rtol=1e-5)
+        torch.testing.assert_close(s_got, s_ref, atol=1e-5, rtol=1e-5)
+        torch.testing.assert_close(n_got, n_ref, atol=1e-5, rtol=1e-5)
+
+    exp_cfg = config.ItgptExperimentConfig(
+        dataset=config.ItgptDatasetConfig(
+            training_index_path="data/dummy.json",
+            audio_feature_type="mert",
+            n_frames_per_beat=48,
+            difficulty_source="density",
+        ),
+        model=config.ItgptModelConfig(
+            model_arch="unet_deltanet",
+            d_model=64,
+            n_heads=4,
+            n_enc_layers=2,
+            conformer_interval=2,
+            gla_chunk_size=16,
+            use_audio_context=True,
+            use_acoustic_novelty=True,
+        ),
+        run=config.ItgptRunConfig(epoch=1),
+    )
+    model = model_builder.build_model(exp_cfg, feature_dim=32)
+    compiled_mods: list[object] = []
+
+    def _spy_mod_compile(self: object, *args: object, **kwargs: object) -> None:
+        del args, kwargs
+        compiled_mods.append(self)
+
+    with (
+        mock.patch("torch.nn.Module.compile", new=_spy_mod_compile),
+        mock.patch("torch.compile", side_effect=lambda fn, **kw: fn),
+    ):
+        model_builder.compile_placement_blocks(model)
+
+    assert model.dec6_block in compiled_mods
+    for blk in model.enc6_blocks:
+        assert blk in compiled_mods
+    assert model._compiled_extract_audio_context_and_novelty is not None

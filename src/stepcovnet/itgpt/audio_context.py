@@ -271,6 +271,87 @@ def _normalize_audio_frames(audio: torch.Tensor) -> torch.Tensor:
     return x
 
 
+def _extract_4d_frame_stats_fast(
+    audio: torch.Tensor,
+    valid_b: torch.Tensor,
+    *,
+    chunk_beats: int = 64,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Compute 4D sub-beat norms, adjacent cos/L2 flux, and beat mean without 4D fp32 copies.
+
+    Uses ``vector_norm(..., dtype=float32)`` and batched ``matmul`` dot products
+    plus algebraic identities ``||x_t - x_{t-1}||^2 = ||x_t||^2 + ||x_{t-1}||^2 - 2(x_t . x_{t-1})``
+    so neither ``unit_c`` nor ``x[:, 1:] - x[:, :-1]`` nor full-song fp32 copies
+    are materialized in HBM. On ``float16`` inputs, computes adjacent dot products
+    in fp32 chunks to guarantee zero fp16 overflow even for large-magnitude tensors.
+    """
+    batch_size, n_beats, n_sub, feat_dim = (
+        int(audio.shape[0]),
+        int(audio.shape[1]),
+        int(audio.shape[2]),
+        int(audio.shape[3]),
+    )
+    n_total_sub = n_beats * n_sub
+    vbf = valid_b.float()
+    flat = audio.reshape(batch_size, n_total_sub, feat_dim)
+    norm_1d = torch.linalg.vector_norm(flat, dim=-1, dtype=torch.float32)
+    norm_2d = norm_1d.view(batch_size, n_beats, n_sub) * vbf.unsqueeze(-1)
+    norm_1d_masked = norm_2d.reshape(batch_size, n_total_sub)
+    norm_sq_1d = norm_1d_masked * norm_1d_masked
+    beat_vec = audio.mean(dim=2, dtype=torch.float32) * vbf.unsqueeze(-1)
+
+    if n_total_sub <= 1:
+        empty = torch.zeros((batch_size, 0), dtype=torch.float32, device=audio.device)
+        return norm_2d, empty, empty, beat_vec
+
+    if audio.dtype == torch.float16 and not torch.compiler.is_compiling():
+        chunk_sub = max(2, int(chunk_beats) * n_sub)
+        dot_parts: list[torch.Tensor] = []
+        prev_tail: torch.Tensor | None = None
+        for start in range(0, n_total_sub, chunk_sub):
+            end = min(n_total_sub, start + chunk_sub)
+            xc = flat[:, start:end].float()
+            if prev_tail is not None:
+                dot_parts.append((prev_tail * xc[:, :1]).sum(dim=-1))
+            if end - start > 1:
+                dot_parts.append(
+                    torch.matmul(xc[:, 1:].unsqueeze(-2), xc[:, :-1].unsqueeze(-1))
+                    .squeeze(-1)
+                    .squeeze(-1)
+                )
+            prev_tail = xc[:, -1:]
+        dot_1d = torch.cat(dot_parts, dim=1)
+    elif audio.dtype == torch.float16:
+        dot_1d = (flat[:, 1:].float() * flat[:, :-1].float()).sum(dim=-1)
+    else:
+        dot_1d = (
+            torch.matmul(flat[:, 1:].unsqueeze(-2), flat[:, :-1].unsqueeze(-1))
+            .squeeze(-1)
+            .squeeze(-1)
+            .float()
+        )
+
+    vf = (
+        valid_b.unsqueeze(-1)
+        .expand(batch_size, n_beats, n_sub)
+        .reshape(batch_size, n_total_sub)
+    )
+    pair_v = (
+        vf[:, 1:]
+        & vf[:, :-1]
+        & (norm_1d_masked[:, 1:] > _NORM_EPS)
+        & (norm_1d_masked[:, :-1] > _NORM_EPS)
+    )
+    denom = torch.clamp(
+        norm_1d_masked[:, 1:] * norm_1d_masked[:, :-1], min=_NORM_EPS * _NORM_EPS
+    )
+    cos_adj = torch.clamp(dot_1d / denom, -1.0, 1.0)
+    cos_dist = torch.where(pair_v, 0.5 * (1.0 - cos_adj), torch.zeros_like(cos_adj))
+    l2_sq = (norm_sq_1d[:, 1:] + norm_sq_1d[:, :-1] - 2.0 * dot_1d).clamp(min=0.0)
+    l2_raw_adj = torch.where(pair_v, torch.sqrt(l2_sq), torch.zeros_like(l2_sq))
+    return norm_2d, cos_dist, l2_raw_adj, beat_vec
+
+
 def _extract_subbeat_and_beat_vec_chunked(
     audio: torch.Tensor,
     valid_b: torch.Tensor,
@@ -282,6 +363,8 @@ def _extract_subbeat_and_beat_vec_chunked(
     Processes slices along ``T`` in float32 so ``(B, T, 48, 5120)`` Dual-SSL
     inputs never materialize multi-GiB full-song float32 intermediates on CUDA.
     """
+    if audio.ndim == 4:
+        return _extract_4d_frame_stats_fast(audio, valid_b, chunk_beats=chunk_beats)
     batch_size = int(audio.shape[0])
     n_beats = int(audio.shape[1])
     n_sub = (
@@ -457,13 +540,22 @@ def extract_audio_context(
         .expand(batch_size, n_beats, n_sub)
         .reshape(batch_size, n_total_sub)
     )
+    use_4d_fast = audio.ndim == 4 and not runtime.is_tpu_device(audio.device)
     use_chunked = (
         audio.device.type == "cuda"
         and not torch.compiler.is_compiling()
         and not runtime.is_tpu_device(audio.device)
         and int(audio.numel()) > 4_000_000
     )
-    if use_chunked:
+    if use_4d_fast:
+        chunk_beats = max(16, min(128, 256 // max(1, batch_size)))
+        frame_norm_2d, cos_dist, l2_raw_adj, beat_vec = _extract_4d_frame_stats_fast(
+            audio, valid_b, chunk_beats=chunk_beats
+        )
+        flux_bwd_cos = nn_func.pad(cos_dist, (1, 0))
+        flux_fwd_cos = nn_func.pad(cos_dist, (0, 1))
+        flux_l2_raw = nn_func.pad(l2_raw_adj, (1, 0))
+    elif use_chunked:
         chunk_beats = max(16, min(128, 256 // max(1, batch_size)))
         frame_norm_2d, cos_dist, l2_raw_adj, beat_vec = (
             _extract_subbeat_and_beat_vec_chunked(
@@ -503,6 +595,36 @@ def extract_audio_context(
         frame_norm_2d = x_norm.squeeze(-1).view(batch_size, n_beats, n_sub)
         beat_vec = x.mean(dim=2)
 
+    return _assemble_audio_context(
+        frame_norm_2d=frame_norm_2d,
+        flux_bwd_cos=flux_bwd_cos,
+        flux_fwd_cos=flux_fwd_cos,
+        flux_l2_raw=flux_l2_raw,
+        beat_vec=beat_vec,
+        valid_b=valid_b,
+        valid_b_f=valid_b_f,
+        valid_f=valid_f,
+    )
+
+
+def _assemble_audio_context(
+    *,
+    frame_norm_2d: torch.Tensor,
+    flux_bwd_cos: torch.Tensor,
+    flux_fwd_cos: torch.Tensor,
+    flux_l2_raw: torch.Tensor,
+    beat_vec: torch.Tensor,
+    valid_b: torch.Tensor,
+    valid_b_f: torch.Tensor,
+    valid_f: torch.Tensor,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Assemble ``(beat_ctx, subbeat_ctx)`` from precomputed frame/beat statistics."""
+    batch_size, n_beats, n_sub = (
+        int(frame_norm_2d.shape[0]),
+        int(frame_norm_2d.shape[1]),
+        int(frame_norm_2d.shape[2]),
+    )
+    device = frame_norm_2d.device
     flux_l2_z = _masked_clipped_zscore(flux_l2_raw, valid_f)
 
     beat_energy = frame_norm_2d.mean(dim=-1)
@@ -531,10 +653,8 @@ def extract_audio_context(
             sub_norm_contrast,
         ],
         dim=-1,
-    )
-    subbeat_ctx = subbeat_ctx * valid_b_f.view(batch_size, n_beats, 1, 1)
+    ) * valid_b_f.view(batch_size, n_beats, 1, 1)
 
-    # 2. Beat-level energy, crest, and aggregated sub-beat flux.
     beat_active = valid_b & (beat_energy > _NORM_EPS)
     norm_z = _masked_clipped_zscore(beat_energy, valid_b)
     song_max_e = (beat_energy * valid_b_f).amax(dim=1, keepdim=True)
@@ -558,7 +678,6 @@ def extract_audio_context(
     beat_l2_mean = flux_l2_raw.view(batch_size, n_beats, n_sub).mean(dim=-1)
     beat_flux_l2_z = _masked_clipped_zscore(beat_l2_mean, valid_b)
 
-    # 3. Song-mean-centered beat self-similarity, motif recurrence, and Foote novelty.
     n_valid = torch.clamp(valid_b_f.sum(dim=1, keepdim=True), min=1.0)
     song_mean = (beat_vec * valid_b_f.unsqueeze(-1)).sum(dim=1, keepdim=True) / (
         n_valid.unsqueeze(-1)
@@ -566,8 +685,9 @@ def extract_audio_context(
     centered = (beat_vec - song_mean) * valid_b_f.unsqueeze(-1)
     c_norm = torch.linalg.vector_norm(centered, dim=-1, keepdim=True)
     vec_valid = valid_b & (c_norm.squeeze(-1) > _NORM_EPS)
-    unit = centered / torch.clamp(c_norm, min=_NORM_EPS)
-    unit = unit * vec_valid.unsqueeze(-1).float()
+    unit = (centered / torch.clamp(c_norm, min=_NORM_EPS)) * vec_valid.unsqueeze(
+        -1
+    ).float()
 
     lag_sims: list[torch.Tensor] = []
     for lag in _LAG_OFFSETS:
@@ -580,9 +700,7 @@ def extract_audio_context(
             lag_sims.append(nn_func.pad(sim_k, (lag, 0)))
         else:
             lag_sims.append(
-                torch.zeros(
-                    (batch_size, n_beats), dtype=torch.float32, device=audio.device
-                )
+                torch.zeros((batch_size, n_beats), dtype=torch.float32, device=device)
             )
 
     pair_ok = vec_valid.unsqueeze(2) & vec_valid.unsqueeze(1)
@@ -590,11 +708,11 @@ def extract_audio_context(
     ssm_pos = torch.where(pair_ok, torch.clamp(ssm, min=0.0), torch.zeros_like(ssm))
 
     tril_mask = torch.tril(
-        torch.ones((n_beats, n_beats), dtype=torch.bool, device=audio.device),
+        torch.ones((n_beats, n_beats), dtype=torch.bool, device=device),
         diagonal=-MOTIF_MIN_LAG_BEATS,
     ).unsqueeze(0)
     triu_mask = torch.triu(
-        torch.ones((n_beats, n_beats), dtype=torch.bool, device=audio.device),
+        torch.ones((n_beats, n_beats), dtype=torch.bool, device=device),
         diagonal=MOTIF_MIN_LAG_BEATS,
     ).unsqueeze(0)
     nonlocal_mask = (tril_mask | triu_mask) & pair_ok
@@ -631,9 +749,115 @@ def extract_audio_context(
             foote_w8,
         ],
         dim=-1,
-    )
-    beat_ctx = beat_ctx * valid_b_f.unsqueeze(-1)
+    ) * valid_b_f.unsqueeze(-1)
     return beat_ctx, subbeat_ctx
+
+
+def _compute_novelty_from_beat_stats(
+    beat_feat: torch.Tensor,
+    rms: torch.Tensor,
+    active_f: torch.Tensor,
+) -> torch.Tensor:
+    """Compute 25-channel multi-lag novelty from pre-aggregated beat stats."""
+    n_beats = int(beat_feat.shape[1])
+    denom = active_f.sum(dim=1, keepdim=True).clamp(min=1.0)
+    mean_feat = (beat_feat * active_f.unsqueeze(-1)).sum(dim=1, keepdim=True) / (
+        denom.unsqueeze(-1)
+    )
+    centered = (beat_feat - mean_feat) * active_f.unsqueeze(-1)
+    feat_norm = (
+        centered / centered.norm(dim=-1, keepdim=True).clamp(min=1e-6)
+    ) * active_f.unsqueeze(-1)
+    rms_mean = (rms.sum(dim=1, keepdim=True) / denom).clamp(min=1e-6)
+
+    channels: list[torch.Tensor] = []
+    for lag in NOVELTY_LAGS:
+        e_past = nn_func.pad(feat_norm, (0, 0, lag, 0))[:, :n_beats, :]
+        r_past = nn_func.pad(rms, (lag, 0))[:, :n_beats]
+        a_past = nn_func.pad(active_f, (lag, 0))[:, :n_beats]
+        pair_past = active_f * a_past
+        sim_past = (feat_norm * e_past).sum(dim=-1).clamp(-1.0, 1.0) * pair_past
+        delta_past = ((rms - r_past) / rms_mean).clamp(-4.0, 4.0) * pair_past
+        ratio_past = (
+            torch.log((rms + 1e-6) / (r_past + 1e-6)).clamp(-4.0, 4.0) * pair_past
+        )
+
+        e_fut = nn_func.pad(feat_norm, (0, 0, 0, lag))[:, lag : lag + n_beats, :]
+        r_fut = nn_func.pad(rms, (0, lag))[:, lag : lag + n_beats]
+        a_fut = nn_func.pad(active_f, (0, lag))[:, lag : lag + n_beats]
+        pair_fut = active_f * a_fut
+        sim_fut = (feat_norm * e_fut).sum(dim=-1).clamp(-1.0, 1.0) * pair_fut
+        delta_fut = ((r_fut - rms) / rms_mean).clamp(-4.0, 4.0) * pair_fut
+
+        channels.extend([sim_past, sim_fut, delta_past, delta_fut, ratio_past])
+
+    novelty = torch.stack(channels, dim=-1) * active_f.unsqueeze(-1)
+    return novelty.to(dtype=torch.float32)
+
+
+def extract_audio_context_and_novelty(
+    audio: torch.Tensor,
+    beat_mask: torch.Tensor | None = None,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Compute ``(beat_ctx, subbeat_ctx, novelty)`` in a single pass over 4D audio.
+
+    Avoids scanning ``(B, T, 48, 3072)`` SSL tensors twice by reusing the exact
+    per-frame L2 norms (for RMS energy & active-beat detection) and per-beat
+    feature mean already produced for :func:`extract_audio_context`.
+    """
+    batch_size = int(audio.shape[0])
+    n_beats = int(audio.shape[1])
+    if beat_mask is None:
+        valid_b = torch.ones(
+            (batch_size, n_beats), dtype=torch.bool, device=audio.device
+        )
+    else:
+        valid_b = beat_mask[:, :n_beats].to(device=audio.device, dtype=torch.bool)
+    if audio.ndim != 4 or n_beats <= 0 or int(audio.shape[2]) <= 0:
+        beat_ctx, subbeat_ctx = extract_audio_context(audio, valid_b)
+        novelty = extract_acoustic_novelty(audio, valid_b)
+        return beat_ctx, subbeat_ctx, novelty
+
+    n_sub = int(audio.shape[2])
+    feat_dim = int(audio.shape[3])
+    valid_b_f = valid_b.float()
+    n_total_sub = n_beats * n_sub
+    valid_f = (
+        valid_b.unsqueeze(-1)
+        .expand(batch_size, n_beats, n_sub)
+        .reshape(batch_size, n_total_sub)
+    )
+    if runtime.is_tpu_device(audio.device):
+        beat_ctx, subbeat_ctx = extract_audio_context(audio, valid_b)
+        novelty = extract_acoustic_novelty(audio, valid_b)
+        return beat_ctx, subbeat_ctx, novelty
+
+    chunk_beats = max(16, min(128, 256 // max(1, batch_size)))
+    frame_norm_2d, cos_dist, l2_raw_adj, beat_vec = _extract_4d_frame_stats_fast(
+        audio, valid_b, chunk_beats=chunk_beats
+    )
+    flux_bwd_cos = nn_func.pad(cos_dist, (1, 0))
+    flux_fwd_cos = nn_func.pad(cos_dist, (0, 1))
+    flux_l2_raw = nn_func.pad(l2_raw_adj, (1, 0))
+    beat_ctx, subbeat_ctx = _assemble_audio_context(
+        frame_norm_2d=frame_norm_2d,
+        flux_bwd_cos=flux_bwd_cos,
+        flux_fwd_cos=flux_fwd_cos,
+        flux_l2_raw=flux_l2_raw,
+        beat_vec=beat_vec,
+        valid_b=valid_b,
+        valid_b_f=valid_b_f,
+        valid_f=valid_f,
+    )
+
+    # Reuse exact frame_norm_2d & beat_vec for acoustic novelty (zero extra audio pass!).
+    norm_sq_2d = frame_norm_2d * frame_norm_2d
+    active_f = (valid_b & (norm_sq_2d.amax(dim=-1) > 0.0)).to(dtype=torch.float32)
+    rms = (
+        torch.sqrt(norm_sq_2d.mean(dim=-1) / float(max(1, feat_dim)) + 1e-12) * active_f
+    )
+    novelty = _compute_novelty_from_beat_stats(beat_vec, rms, active_f)
+    return beat_ctx, subbeat_ctx, novelty
 
 
 def extract_acoustic_novelty(
@@ -668,6 +892,19 @@ def extract_acoustic_novelty(
         )
 
     valid_b = beat_mask.to(dtype=torch.bool)
+    if audio.ndim == 4 and not runtime.is_tpu_device(audio.device):
+        feat_dim = int(audio.shape[3])
+        norm_2d = torch.linalg.vector_norm(audio, dim=-1, dtype=torch.float32)
+        active_f = (valid_b & (norm_2d.amax(dim=-1) > 0.0)).to(dtype=torch.float32)
+        rms = (
+            torch.sqrt(
+                (norm_2d * norm_2d).mean(dim=-1) / float(max(1, feat_dim)) + 1e-12
+            )
+            * active_f
+        )
+        beat_feat = audio.mean(dim=2, dtype=torch.float32)
+        return _compute_novelty_from_beat_stats(beat_feat, rms, active_f)
+
     reduce_dims = tuple(range(2, audio.ndim))
     if (
         audio.device.type == "cuda"
@@ -702,36 +939,4 @@ def extract_acoustic_novelty(
         rms = torch.sqrt(x.pow(2).mean(dim=reduce_dims) + 1e-12) * active_f
         beat_feat = x.mean(dim=2).reshape(batch_size, n_beats, -1)
 
-    denom = active_f.sum(dim=1, keepdim=True).clamp(min=1.0)
-    mean_feat = (beat_feat * active_f.unsqueeze(-1)).sum(dim=1, keepdim=True) / (
-        denom.unsqueeze(-1)
-    )
-    centered = (beat_feat - mean_feat) * active_f.unsqueeze(-1)
-    feat_norm = (
-        centered / centered.norm(dim=-1, keepdim=True).clamp(min=1e-6)
-    ) * active_f.unsqueeze(-1)
-    rms_mean = (rms.sum(dim=1, keepdim=True) / denom).clamp(min=1e-6)
-
-    channels: list[torch.Tensor] = []
-    for lag in NOVELTY_LAGS:
-        e_past = nn_func.pad(feat_norm, (0, 0, lag, 0))[:, :n_beats, :]
-        r_past = nn_func.pad(rms, (lag, 0))[:, :n_beats]
-        a_past = nn_func.pad(active_f, (lag, 0))[:, :n_beats]
-        pair_past = active_f * a_past
-        sim_past = (feat_norm * e_past).sum(dim=-1).clamp(-1.0, 1.0) * pair_past
-        delta_past = ((rms - r_past) / rms_mean).clamp(-4.0, 4.0) * pair_past
-        ratio_past = (
-            torch.log((rms + 1e-6) / (r_past + 1e-6)).clamp(-4.0, 4.0) * pair_past
-        )
-
-        e_fut = nn_func.pad(feat_norm, (0, 0, 0, lag))[:, lag : lag + n_beats, :]
-        r_fut = nn_func.pad(rms, (0, lag))[:, lag : lag + n_beats]
-        a_fut = nn_func.pad(active_f, (0, lag))[:, lag : lag + n_beats]
-        pair_fut = active_f * a_fut
-        sim_fut = (feat_norm * e_fut).sum(dim=-1).clamp(-1.0, 1.0) * pair_fut
-        delta_fut = ((r_fut - rms) / rms_mean).clamp(-4.0, 4.0) * pair_fut
-
-        channels.extend([sim_past, sim_fut, delta_past, delta_fut, ratio_past])
-
-    novelty = torch.stack(channels, dim=-1) * active_f.unsqueeze(-1)
-    return novelty.to(dtype=torch.float32)
+    return _compute_novelty_from_beat_stats(beat_feat, rms, active_f)

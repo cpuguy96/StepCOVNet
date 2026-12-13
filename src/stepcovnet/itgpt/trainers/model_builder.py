@@ -419,6 +419,7 @@ def compile_placement_blocks(model: nn.Module) -> None:
         "level3",
         "level4",
         "level5",
+        "dec6_block",
         "dec24_block",
         "subbeat_skip",
     ):
@@ -427,6 +428,7 @@ def compile_placement_blocks(model: nn.Module) -> None:
             single_mod.compile(dynamic=None)
     for list_name in (
         "level6",
+        "enc6_blocks",
         "enc24_blocks",
         "sub_frontend",
     ):
@@ -504,24 +506,37 @@ def compile_placement_blocks(model: nn.Module) -> None:
             and getattr(he_any, "_compiled_forward_full", None) is None
         ):
             he_any._compiled_forward_full = torch.compile(hold_impl, dynamic=None)
+    use_ctx = bool(getattr(model, "use_audio_context", False))
+    use_nov = bool(getattr(model, "use_acoustic_novelty", False))
     if (
-        getattr(model, "use_audio_context", False)
-        and hasattr(model, "_compiled_extract_audio_context")
-        and getattr(model, "_compiled_extract_audio_context", None) is None
+        use_ctx
+        and use_nov
+        and hasattr(model, "_compiled_extract_audio_context_and_novelty")
     ):
-        model._compiled_extract_audio_context = torch.compile(  # type: ignore[assignment]
-            audio_context.extract_audio_context,
-            dynamic=None,
-        )
-    if (
-        getattr(model, "use_acoustic_novelty", False)
-        and hasattr(model, "_compiled_extract_acoustic_novelty")
-        and getattr(model, "_compiled_extract_acoustic_novelty", None) is None
-    ):
-        model._compiled_extract_acoustic_novelty = torch.compile(  # type: ignore[assignment]
-            audio_context.extract_acoustic_novelty,
-            dynamic=None,
-        )
+        if getattr(model, "_compiled_extract_audio_context_and_novelty", None) is None:
+            model._compiled_extract_audio_context_and_novelty = torch.compile(  # type: ignore[assignment]
+                audio_context.extract_audio_context_and_novelty,
+                dynamic=None,
+            )
+    else:
+        if (
+            use_ctx
+            and hasattr(model, "_compiled_extract_audio_context")
+            and getattr(model, "_compiled_extract_audio_context", None) is None
+        ):
+            model._compiled_extract_audio_context = torch.compile(  # type: ignore[assignment]
+                audio_context.extract_audio_context,
+                dynamic=None,
+            )
+        if (
+            use_nov
+            and hasattr(model, "_compiled_extract_acoustic_novelty")
+            and getattr(model, "_compiled_extract_acoustic_novelty", None) is None
+        ):
+            model._compiled_extract_acoustic_novelty = torch.compile(  # type: ignore[assignment]
+                audio_context.extract_acoustic_novelty,
+                dynamic=None,
+            )
 
 
 def resolve_train_num_workers(
