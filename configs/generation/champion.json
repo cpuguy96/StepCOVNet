@@ -1,57 +1,57 @@
 {
   "schema_version": 1,
   "name": "champion",
-  "version": "2026.12.12-top8-kdv13",
-  "description": "Locked EXP-20261212-02 11/11-PASS Roll-enabled joint champion (8m S1 + top8_kdv13 S2 + MetaStacker, xo=0.25/db=0.0).",
+  "version": "2026.12.12-holdact-recal",
+  "description": "Locked EXP-20261212-05 5/5 all-time record Roll-enabled joint champion (8m HoldAct S1 + top8_kdv13 S2 + MetaStacker, per_diff=False a=2.4/c=0.48/pjo, he=0.50@0.85, xo=0.15/db=0.0).",
   "stage1": {
     "models": [
       {
+        "path": "models_wsl/ddc/s1_conformer_omar_muq_48f_padexp_fresh/best_slot_f1.pt",
+        "weight": 0.1603,
+        "hold_weight": 0.0,
+        "sha256": "f2f0e338cfa31677dc1f28298fe0649d67900d05d9ee5f18ca420330425a39f0"
+      },
+      {
         "path": "experiments/colab/s1_unet_deltanet_omar_muq_48f_kdv10_padexp_l4/best_slot_f1.pt",
-        "weight": 0.1654,
+        "weight": 0.152,
         "hold_weight": 0.0,
         "sha256": "2a357c1af8e96eec39082be91f50b72b8a74b68616ce648e91bba47ffdd6b267"
       },
       {
-        "path": "models_wsl/ddc/s1_conformer_dual_ssl_48f_stems48_padexp_fresh/best_slot_f1.pt",
-        "weight": 0.1505,
-        "hold_weight": 0.09,
-        "sha256": "6354188c0608f175ea3534700012d0c38fc07784b91bae0f638a5ce885aad714"
-      },
-      {
         "path": "experiments/colab/s1_axial2d_omar_muq_48f_kdv10_padexp_l4/best_slot_f1.pt",
-        "weight": 0.1618,
-        "hold_weight": 0.26,
+        "weight": 0.1626,
+        "hold_weight": 0.0,
         "sha256": "5cf2a3b4fae6c8799f818deca280c7bee957b6e2b596331629cf107a3137e2ca"
       },
       {
-        "path": "models_wsl/ddc/s1_conformer_omar_muq_48f_padexp_fresh/best_slot_f1.pt",
-        "weight": 0.1653,
-        "hold_weight": 0.11,
-        "sha256": "f2f0e338cfa31677dc1f28298fe0649d67900d05d9ee5f18ca420330425a39f0"
-      },
-      {
-        "path": "models_wsl/ddc/s1_conformer_dual_ssl_48f_stems48_kdv10_padexp/best_slot_f1.pt",
-        "weight": 0.0433,
+        "path": "models_wsl/ddc/s1_conformer_dual_ssl_48f_stems48_padexp_fresh/best_slot_f1.pt",
+        "weight": 0.1359,
         "hold_weight": 0.0,
-        "sha256": "40aefe2a13cf5c22175d3732ce84635da5a726723494ccbaaef4f2d8ac20359c"
+        "sha256": "6354188c0608f175ea3534700012d0c38fc07784b91bae0f638a5ce885aad714"
       },
       {
         "path": "models_wsl/ddc/s1_unet_deltanet_omar_muq_48f_padexp_fresh/best_slot_f1.pt",
-        "weight": 0.139,
-        "hold_weight": 0.12,
+        "weight": 0.1025,
+        "hold_weight": 0.0,
         "sha256": "a5c90d85cc79d4e5623d0d58e3c677cd231673b777ac456b0e3e92a1637ba649"
       },
       {
-        "path": "experiments/colab/s1_axial2d_omar_muq_48f_padexp_fresh/best_slot_f1.pt",
-        "weight": 0.1053,
-        "hold_weight": 0.22,
-        "sha256": "30acf593a417731796e1ff5f4f8d1b8f43c79231b381f5f346c4da8dfe9fa8c3"
+        "path": "models_wsl/ddc/s1_conformer_dual_ssl_48f_stems48_holdact_fresh_local/best_slot_f1.pt",
+        "weight": 0.1052,
+        "hold_weight": 0.0,
+        "sha256": "f4827fe48c47cee664ddf5a1d04f7600d8d986a31a856265d42f46188dc16f84"
       },
       {
-        "path": "experiments/colab/s1_bigla_conformer_omar_muq_48f_stems48_padexp_fresh/best_slot_f1.pt",
-        "weight": 0.0694,
-        "hold_weight": 0.2,
-        "sha256": "1f389bff736a6017e2b3495a7f253666b5e94abea7f5f50e9b28108b6ea26b5d"
+        "path": "experiments/colab/s1_axial2d_omar_muq_48f_stems48_holdact_kdv10_padexp_l4/best_slot_f1.pt",
+        "weight": 0.104,
+        "hold_weight": 0.5,
+        "sha256": "a53536274354098c3d80359be00ade67c1292d428cd37669cd67e175e53e3214"
+      },
+      {
+        "path": "experiments/colab/s1_unet_deltanet_omar_muq_48f_stems48_holdact_kdv10_padexp_l4/best_slot_f1.pt",
+        "weight": 0.0775,
+        "hold_weight": 0.5,
+        "sha256": "2a13553e19fbe40a6864d0594ac16c49adbcfc37482f51481cba3743b25bdcd2"
       }
     ],
     "threshold": 0.5,
@@ -115,10 +115,10 @@
     "blend_mode": "probs",
     "meta_stacker_path": "models/selection/meta_stacker_padexp_kdv13_top8_nll.pt",
     "decoding": {
-      "s1_hold_end_alpha": 0.0,
-      "s1_hold_end_center": 0.68,
+      "s1_hold_end_alpha": 0.5,
+      "s1_hold_end_center": 0.85,
       "selection_crossover_deadband": 0.0,
-      "selection_crossover_penalty": 0.25,
+      "selection_crossover_penalty": 0.15,
       "selection_doublestep_penalty": 3.0,
       "selection_greedy": false,
       "selection_hold_bias": 0.0,
@@ -132,10 +132,10 @@
       "selection_rate_control": true,
       "selection_rate_control_bands": "cp0_hihold2",
       "selection_rep_penalty": 1.07,
-      "selection_s1_hold_prior_alpha": 1.0,
-      "selection_s1_hold_prior_center": 0.25,
-      "selection_s1_hold_prior_jump_guard": "none",
-      "selection_s1_hold_prior_per_diff": true,
+      "selection_s1_hold_prior_alpha": 2.4,
+      "selection_s1_hold_prior_center": 0.48,
+      "selection_s1_hold_prior_jump_guard": "preserve_jump_odds",
+      "selection_s1_hold_prior_per_diff": false,
       "selection_s1_hold_rate_control": 0.0,
       "selection_s1_hold_rc_gate": 0.0,
       "selection_s1_slot_prob_gate": 0.0,

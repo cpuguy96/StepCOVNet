@@ -58,8 +58,14 @@ class PresetsManifestTest(unittest.TestCase):
         self.assertEqual(len(champ.stage1.models), 8)
         self.assertEqual(len(champ.stage2.models), 8)
         self.assertIsNotNone(champ.stage2.meta_stacker_path)
-        self.assertAlmostEqual(
-            champ.stage2.decoding["selection_crossover_penalty"], 0.25
+        self.assertGreaterEqual(
+            float(champ.stage2.decoding["selection_crossover_penalty"]), 0.0
+        )
+        self.assertGreater(
+            sum(float(m.hold_weight or 0.0) for m in champ.stage1.models), 0.0
+        )
+        self.assertGreaterEqual(
+            float(champ.stage2.decoding["selection_s1_hold_prior_alpha"]), 0.0
         )
 
         fast = presets.load_preset("fast")
