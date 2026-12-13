@@ -267,6 +267,8 @@ class DdclDatasetsSplitCacheTest(unittest.TestCase):
                     clear=True,
                 ):
                     self.assertIsNone(datasets._resolve_beat_mert_cache_dir())
+                # Populated SSD caches remain readable below 15 GiB, while fresh/empty
+                # caches still respect the 15 GiB disk-free floor.
                 with (
                     mock.patch.dict(os.environ, clean_env, clear=True),
                     mock.patch.object(
@@ -280,7 +282,17 @@ class DdclDatasetsSplitCacheTest(unittest.TestCase):
                         ),
                     ),
                 ):
-                    self.assertIsNone(datasets._resolve_beat_mert_cache_dir())
+                    self.assertEqual(
+                        datasets._resolve_beat_mert_cache_dir(),
+                        xdg_cache / "stepcovnet" / "mert_beats_cache" / "v1",
+                    )
+                    empty_xdg = root / "empty_xdg_cache"
+                    with mock.patch.dict(
+                        os.environ,
+                        {**clean_env, "XDG_CACHE_HOME": str(empty_xdg)},
+                        clear=True,
+                    ):
+                        self.assertIsNone(datasets._resolve_beat_mert_cache_dir())
 
     def test_lazy_cache_rlock_and_concurrent_ssd_beat_cache_writes(self) -> None:
         cache = datasets._LazyMertBeatCache(max_songs=2)
