@@ -17,7 +17,7 @@ import torch
 from torch import nn
 from torch.nn import functional as nn_func
 
-from stepcovnet.itgpt import transformer
+from stepcovnet.stage1.models.baselines import transformer
 
 
 def _resolve_device_type(x: torch.Tensor) -> str:

@@ -16,9 +16,9 @@ from stepcovnet.beat_tracking.beat_this import model as beat_this_model
 from stepcovnet.core import constants
 from stepcovnet.dataset_prep import simfile_parser
 from stepcovnet.generator import cli as generate_script
-from stepcovnet.itgpt import models as itgpt_models
-from stepcovnet.itgpt import trainers as itgpt_trainers
 from stepcovnet.stage1 import inference as stage1_inference
+from stepcovnet.stage1 import trainers as itgpt_trainers
+from stepcovnet.stage1.models.baselines import itgpt as itgpt_models
 from tests._beat_tracking_test_helpers import _tiny_selection_arrow_wrapper
 
 
@@ -339,7 +339,7 @@ class ItgptRawAudioGenerationTest(unittest.TestCase):
                 return_value=fake_mert,
             ),
             mock.patch(
-                "stepcovnet.itgpt.evaluation.predict_chart_slots",
+                "stepcovnet.stage1.evaluation.predict_chart_slots",
                 return_value=fake_probs,
             ),
         ):

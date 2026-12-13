@@ -8,8 +8,8 @@ from typing import Any
 import torch
 from torch import nn
 
-from stepcovnet.itgpt import transformer as itgpt_tx
 from stepcovnet.selection.models import common, itgpt_attention
+from stepcovnet.stage1.models.baselines import transformer as itgpt_tx
 
 _RHYTHM_BUCKET_BOUNDARIES: tuple[float, ...] = (
     0.13,

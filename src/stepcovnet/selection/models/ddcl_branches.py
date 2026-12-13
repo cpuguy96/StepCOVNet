@@ -9,9 +9,9 @@ from torch import nn
 from torch.nn import functional as nn_func
 
 from stepcovnet.core import convlstm
-from stepcovnet.itgpt import transformer as itgpt_tx
 from stepcovnet.selection import constants
 from stepcovnet.selection.models import common, itgpt_blocks
+from stepcovnet.stage1.models.baselines import transformer as itgpt_tx
 
 
 class _DdclStepMelBranch(nn.Module):

@@ -12,9 +12,9 @@ import torch
 from stepcovnet import runtime
 from stepcovnet.beat_tracking import beat_grid as beat_grid_mod
 from stepcovnet.beat_tracking import onset_envelope, regularize
-from stepcovnet.itgpt import beat_hmm
-from stepcovnet.itgpt import constants as itgpt_constants
 from stepcovnet.slot48 import stems48 as stems48_mod
+from stepcovnet.stage1 import beat_hmm
+from stepcovnet.stage1 import constants as itgpt_constants
 from stepcovnet.stage1.inference import (
     audio_cache,
     decoding,

@@ -11,9 +11,9 @@ import torch
 from stepcovnet import (
     beat_tracking,
 )
-from stepcovnet.itgpt import models as itgpt_models
 from stepcovnet.stage1 import inference as stage1_inference
 from stepcovnet.stage1.inference import audio_cache, ensemble, loaders
+from stepcovnet.stage1.models.baselines import itgpt as itgpt_models
 
 
 class ItgptRawAudioEnsembleTest(unittest.TestCase):

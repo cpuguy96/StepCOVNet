@@ -9,8 +9,8 @@ import numpy as np
 
 from stepcovnet.beat_tracking import beat_grid as beat_grid_mod
 from stepcovnet.beat_tracking import onset_envelope
-from stepcovnet.itgpt import constants as itgpt_constants
 from stepcovnet.slot48 import datasets as ddcl_datasets
+from stepcovnet.stage1 import constants as itgpt_constants
 from stepcovnet.stage1.inference import loaders
 
 __all__ = [

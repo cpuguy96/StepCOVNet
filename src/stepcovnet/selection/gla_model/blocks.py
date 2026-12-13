@@ -8,10 +8,10 @@ import torch
 from torch import nn
 from torch.nn import functional as nn_func
 
-from stepcovnet.itgpt import transformer as itgpt_tx
 from stepcovnet.selection import constants, deltanet, models
 from stepcovnet.selection.gla_model import layers
 from stepcovnet.selection.models import common as sel_common
+from stepcovnet.stage1.models.baselines import transformer as itgpt_tx
 
 
 class _LocalCausalAttention(nn.Module):

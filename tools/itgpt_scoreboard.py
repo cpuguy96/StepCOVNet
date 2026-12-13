@@ -13,7 +13,7 @@ import json
 import pathlib
 import typing
 
-from stepcovnet.itgpt import scoreboard
+from stepcovnet.stage1 import scoreboard
 from tools import common
 
 REPO = pathlib.Path(__file__).resolve().parents[1]

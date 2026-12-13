@@ -1,0 +1,596 @@
+"""Batched length-bucketed onset and hold-event prediction orchestrator."""
+
+from __future__ import annotations
+
+import concurrent.futures
+import typing
+
+import numpy as np
+import torch
+from torch import nn
+
+from stepcovnet import runtime
+from stepcovnet.slot48 import dataset_cache as ddcl_dataset_cache
+from stepcovnet.slot48 import datasets as ddcl_datasets
+from stepcovnet.stage1 import beat_hmm, constants, datasets
+from stepcovnet.stage1.evaluation import forward, shared_prefix, types
+
+as_predictor = forward.as_predictor
+difficulty_source = forward.difficulty_source
+prepare_eval_tensor_inputs = forward.prepare_eval_tensor_inputs
+predict_chart_slots = forward.predict_chart_slots
+resolve_self_cond_args = forward.resolve_self_cond_args
+supports_draft_probs = forward.supports_draft_probs
+supports_subslot_offset = forward.supports_subslot_offset
+supports_beat_card = forward.supports_beat_card
+forward_aux_with_self_cond = forward.forward_aux_with_self_cond
+
+__all__ = [
+    "as_predictor",
+    "difficulty_source",
+    "forward_aux_with_self_cond",
+    "predict_chart_slots",
+    "predict_charts_slots_and_holds",
+    "prepare_eval_tensor_inputs",
+    "resolve_self_cond_args",
+    "supports_beat_card",
+    "supports_draft_probs",
+    "supports_subslot_offset",
+]
+
+
+def predict_charts_slots_and_holds(
+    model: nn.Module | types.SlotPredictor,
+    charts: typing.Sequence[ddcl_datasets.DdclChart],
+    *,
+    max_beats: int = constants.MAX_BEATS,
+    difficulty_source: str | None = None,
+    device: torch.device | None = None,
+    amp_dtype: torch.dtype | None = None,
+    batch_size: int = 1,
+    pad_buckets: typing.Sequence[int] | None = None,
+    include_hold_probs: bool = False,
+    hold_forward_fn: typing.Callable[
+        [dict[str, torch.Tensor]],
+        tuple[torch.Tensor, torch.Tensor | None, torch.Tensor | None],
+    ]
+    | None = None,
+    beat_vocab_blend_weight: float = 0.0,
+    beat_vocab_temp: float = 1.0,
+    beat_hmm_alpha: float = 0.0,
+    beat_hmm_gamma: float = 0.15,
+    beat_hmm_params: tuple[np.ndarray, np.ndarray, np.ndarray] | None = None,
+    beat_hmm_gamma_min: float | None = None,
+    beat_hmm_gamma_max: float | None = None,
+    beat_card_weight: float = 0.0,
+    self_cond_passes: int = 1,
+    self_cond_mask_ratio: float = 0.0,
+    self_cond_blend: float = 1.0,
+    out_aux: dict[str, list[np.ndarray]] | None = None,
+    shared_inputs_cache: (
+        dict[
+            tuple[typing.Any, ...],
+            tuple[dict[str, torch.Tensor], torch.Tensor, tuple[typing.Any, ...]],
+        ]
+        | None
+    ) = None,
+) -> tuple[list[np.ndarray], list[np.ndarray] | None, list[np.ndarray] | None]:
+    """Run single-pass or iterative length-bucketed inference for onset/hold probs.
+
+    Args:
+        model: PyTorch placement model (raw or compiled) or :class:`SlotPredictor`.
+        charts: Charts to score.
+        max_beats: Pad cap used at train time.
+        difficulty_source: Optional override for chart difficulty conditioning.
+        device: Optional inference device override.
+        amp_dtype: Optional autocast dtype.
+        batch_size: Maximum charts per length-bucketed forward pass for
+            ``nn.Module`` models (non-module ``SlotPredictor`` falls back to 1).
+        pad_buckets: Optional static pad bucket lengths (e.g. for TPU).
+        include_hold_probs: When True and the model supports ``hold_event_head``,
+            invoke ``forward_with_hold_probs`` once to collect onset,
+            ``hold_start``, and ``hold_end`` probabilities together.
+        hold_forward_fn: Optional compiled ``forward_with_hold_probs`` callable.
+        beat_vocab_blend_weight: Optional decode-time beat-vocab log-odds blend
+            weight (``0.0`` disables and leaves standard eval unchanged).
+        beat_vocab_temp: Positive softmax temperature used when
+            ``beat_vocab_blend_weight > 0.0``.
+        beat_hmm_alpha: Optional Soft Forward-Backward HMM marginal blend weight
+            in ``[0, 1]`` (``0.0`` disables).
+        beat_hmm_gamma: Non-negative transition prior weight for HMM decoding.
+        beat_hmm_params: Optional ``(vocab_patterns, log_uni, log_trans)`` mined
+            from the training split (required when ``beat_hmm_alpha > 0.0``).
+        beat_hmm_gamma_min: Optional lower dynamic HMM transition exponent bound.
+        beat_hmm_gamma_max: Optional upper dynamic HMM transition exponent bound.
+        beat_card_weight: Non-negative log-emission weight on
+            ``log_softmax(beat_card_logits)`` inside HMM decoding (``0.0``
+            disables).
+        self_cond_passes: Number of eval refinement passes (default ``1`` preserves
+            exact baseline behavior; ``>= 2`` passes audio-gated ``draft_probs``
+            iteratively to ``forward_with_aux``).
+        self_cond_mask_ratio: Fraction in ``[0, 1)`` of highest-entropy active
+            beats masked out between iterative passes (``0.0`` keeps all active).
+        self_cond_blend: Logit blend weight in ``[0, 1]`` between Pass-1 logits
+            and final Pass-K logits (default ``1.0`` uses Pass-K logits directly).
+        out_aux: Optional dictionary populated in-place with auxiliary per-chart
+            lists (``"beat_transition_probs"`` and/or ``"subslot_offset"`` when
+            emitted by the model).
+
+    Returns:
+        Tuple ``(onset_preds, hold_start_preds, hold_end_preds)`` aligned with
+        ``charts`` (with hold lists set to ``None`` when unavailable or
+        ``include_hold_probs=False``).
+
+    Raises:
+        ValueError: If decoding hyperparameters or model capabilities are invalid.
+    """
+    blend_w = float(beat_vocab_blend_weight)
+    blend_temp = float(beat_vocab_temp)
+    if blend_temp <= 0.0:
+        raise ValueError(f"beat_vocab_temp must be > 0, got {beat_vocab_temp}")
+    hmm_alpha = float(beat_hmm_alpha)
+    hmm_gamma = float(beat_hmm_gamma)
+    if not 0.0 <= hmm_alpha <= 1.0:
+        raise ValueError(f"beat_hmm_alpha must be in [0, 1], got {beat_hmm_alpha}")
+    if hmm_gamma < 0.0:
+        raise ValueError(f"beat_hmm_gamma must be >= 0, got {beat_hmm_gamma}")
+    beat_hmm.resolve_gamma_bounds(beat_hmm_gamma_min, beat_hmm_gamma_max)
+    card_w = beat_hmm.validate_beat_card_weight(beat_card_weight)
+    if hmm_alpha > 0.0 and beat_hmm_params is None:
+        raise ValueError(
+            "beat_hmm_params (mined strictly from train split) must be provided "
+            "when beat_hmm_alpha > 0"
+        )
+    sc_passes, sc_mask_ratio, sc_blend = forward.resolve_self_cond_args(
+        self_cond_passes, self_cond_mask_ratio, self_cond_blend
+    )
+    if not charts:
+        return [], None, None
+    if not isinstance(model, nn.Module):
+        if blend_w > 0.0:
+            raise ValueError(
+                "beat_vocab_blend_weight > 0 requires an nn.Module placement model"
+            )
+        if sc_passes > 1:
+            raise ValueError(
+                "self_cond_passes >= 2 requires an nn.Module placement model"
+            )
+        predictor = forward.as_predictor(model, device=device, amp_dtype=amp_dtype)
+        preds = [
+            forward.predict_chart_slots(
+                predictor,
+                chart,
+                max_beats=max_beats,
+                pad_buckets=pad_buckets,
+            )
+            for chart in charts
+        ]
+        return preds, None, None
+
+    unwrapped = getattr(model, "_orig_mod", model)
+    diff_src = (
+        str(difficulty_source)
+        if difficulty_source is not None
+        else forward.difficulty_source(model)
+    )
+    resolved_hold_fn = (
+        hold_forward_fn
+        if hold_forward_fn is not None
+        else getattr(unwrapped, "forward_with_hold_probs", None)
+    )
+    has_hold = bool(
+        include_hold_probs
+        and bool(getattr(unwrapped, "hold_event_head", False))
+        and callable(resolved_hold_fn)
+    )
+    has_trans_head = bool(getattr(unwrapped, "beat_transition_head", False))
+    need_dyn_hmm = bool(
+        hmm_alpha > 0.0
+        and beat_hmm_gamma_min is not None
+        and beat_hmm_gamma_max is not None
+        and has_trans_head
+    )
+    want_trans_aux = bool(has_trans_head and (need_dyn_hmm or out_aux is not None))
+    has_subslot_head = forward.supports_subslot_offset(unwrapped)
+    want_subslot_aux = bool(has_subslot_head and out_aux is not None)
+    has_card_head = forward.supports_beat_card(unwrapped)
+    want_card_aux = bool(
+        has_card_head and ((hmm_alpha > 0.0 and card_w > 0.0) or out_aux is not None)
+    )
+    has_hold_dur_head = bool(
+        getattr(unwrapped, "use_hold_duration_head", False)
+        or getattr(unwrapped, "hold_dur_head", None) is not None
+    )
+    want_hold_dur_aux = bool(has_hold_dur_head and out_aux is not None)
+    need_aux = bool(
+        blend_w > 0.0
+        or want_trans_aux
+        or want_subslot_aux
+        or want_card_aux
+        or want_hold_dur_aux
+        or sc_passes > 1
+    )
+    forward_aux_fn = getattr(unwrapped, "forward_with_aux", None) if need_aux else None
+    vocab_patterns = (
+        getattr(unwrapped, "beat_vocab_patterns", None) if blend_w > 0.0 else None
+    )
+    if sc_passes > 1 and not forward.supports_draft_probs(forward_aux_fn):
+        raise ValueError(
+            "self_cond_passes >= 2 requires a model with forward_with_aux(..., draft_probs=...)"
+        )
+    if blend_w > 0.0 and (
+        not callable(forward_aux_fn) or not isinstance(vocab_patterns, torch.Tensor)
+    ):
+        raise ValueError(
+            "beat_vocab_blend_weight > 0 requires a model with beat_vocab_size > 0 "
+            "and forward_with_aux"
+        )
+    if device is not None:
+        target_device = runtime.resolve_device(device)
+    else:
+        first_param = next(unwrapped.parameters(), None)
+        target_device = (
+            first_param.device if first_param is not None else torch.device("cpu")
+        )
+
+    eff_bs = max(1, int(batch_size))
+    n_charts = len(charts)
+    n_unique_songs = len({chart.song_key for chart in charts})
+    host_ram_gib = (
+        runtime.get_system_ram_gib() if target_device.type == "cuda" else None
+    )
+    if (
+        any(datasets.is_lazy_chart(chart) for chart in charts)
+        and target_device.type != "xla"
+    ):
+        song_groups: dict[str, list[int]] = {}
+        for idx, chart in enumerate(charts):
+            song_groups.setdefault(chart.song_key, []).append(idx)
+        song_lists = list(song_groups.values())
+        if target_device.type == "cuda":
+            lazy_block_songs = (
+                max(1, min(eff_bs, 4))
+                if host_ram_gib is None or host_ram_gib >= 24.0
+                else max(1, min(eff_bs, 2))
+            )
+        else:
+            lazy_block_songs = 16
+        index_blocks = [
+            [
+                idx
+                for group in song_lists[start : start + lazy_block_songs]
+                for idx in group
+            ]
+            for start in range(0, len(song_lists), lazy_block_songs)
+        ]
+    else:
+        index_blocks = [list(range(n_charts))]
+
+    onset_out: list[np.ndarray | None] = [None] * n_charts
+    hs_out: list[np.ndarray | None] | None = (
+        typing.cast(list[np.ndarray | None], [None] * n_charts) if has_hold else None
+    )
+    he_out: list[np.ndarray | None] | None = (
+        typing.cast(list[np.ndarray | None], [None] * n_charts) if has_hold else None
+    )
+    trans_out: list[np.ndarray | None] | None = (
+        typing.cast(list[np.ndarray | None], [None] * n_charts)
+        if want_trans_aux and callable(forward_aux_fn)
+        else None
+    )
+    subslot_out: list[np.ndarray | None] | None = (
+        typing.cast(list[np.ndarray | None], [None] * n_charts)
+        if want_subslot_aux and callable(forward_aux_fn)
+        else None
+    )
+    card_out: list[np.ndarray | None] | None = (
+        typing.cast(list[np.ndarray | None], [None] * n_charts)
+        if want_card_aux and callable(forward_aux_fn)
+        else None
+    )
+    hdur_out: list[np.ndarray | None] | None = (
+        typing.cast(list[np.ndarray | None], [None] * n_charts)
+        if want_hold_dur_aux and callable(forward_aux_fn)
+        else None
+    )
+
+    was_training = model.training
+    model.eval()
+    has_lazy_blocks = (
+        len(index_blocks) > 1
+        and target_device.type != "xla"
+        and any(datasets.is_lazy_chart(chart) for chart in charts)
+    )
+    eval_executor: concurrent.futures.ThreadPoolExecutor | None = (
+        concurrent.futures.ThreadPoolExecutor(
+            max_workers=2 if target_device.type == "cuda" else 1,
+            thread_name_prefix="itgpt-eval-prefetch",
+        )
+        if has_lazy_blocks
+        else None
+    )
+    pending_prefetch: concurrent.futures.Future[None] | None = None
+    try:
+        with torch.inference_mode():
+            for block_idx, block_chart_indices in enumerate(index_blocks):
+                if pending_prefetch is not None:
+                    pending_prefetch.result()
+                    pending_prefetch = None
+                if eval_executor is not None and block_idx + 1 < len(index_blocks):
+                    protected_keys, next_warm_charts = (
+                        shared_prefix.select_eval_prefetch_charts(
+                            charts,
+                            block_chart_indices,
+                            index_blocks[block_idx + 1],
+                        )
+                    )
+                    if next_warm_charts:
+                        pending_prefetch = eval_executor.submit(
+                            shared_prefix.warm_eval_charts,
+                            next_warm_charts,
+                            protected_keys=protected_keys,
+                        )
+                buckets: dict[tuple[int, bool], list[int]] = {}
+                for idx in block_chart_indices:
+                    chart = charts[idx]
+                    padded = datasets.pad_length(
+                        chart.n_beats, max_beats, pad_buckets=pad_buckets
+                    )
+                    has_act = chart.beat_activations is not None
+                    buckets.setdefault((padded, has_act), []).append(idx)
+                for (padded_len, _has_act), bucket_indices in sorted(
+                    buckets.items(), key=lambda kv: kv[0], reverse=True
+                ):
+                    if target_device.type == "cuda" and len(bucket_indices) > 1:
+                        audio_groups: dict[tuple[typing.Any, ...], list[int]] = {}
+                        for chart_i in bucket_indices:
+                            ch = charts[chart_i]
+                            ak = (
+                                int(ch.n_beats),
+                                shared_prefix.chart_audio_identity(ch),
+                                shared_prefix.array_buffer_identity(
+                                    getattr(ch, "transient_features", None)
+                                ),
+                                shared_prefix.array_buffer_identity(
+                                    ch.beat_activations
+                                ),
+                            )
+                            audio_groups.setdefault(ak, []).append(chart_i)
+                        shared_groups = [
+                            grp for grp in audio_groups.values() if len(grp) > 1
+                        ]
+                        singleton_indices = [
+                            grp[0] for grp in audio_groups.values() if len(grp) == 1
+                        ]
+                        sub_batches = shared_groups
+                        if singleton_indices:
+                            sub_batches.append(singleton_indices)
+                    else:
+                        sub_batches = [bucket_indices]
+
+                    for sub_indices in sub_batches:
+                        sub_charts_all = [charts[i] for i in sub_indices]
+                        shares_prefix = shared_prefix.can_share_song_audio_prefix(
+                            model,
+                            sub_charts_all,
+                            forward_aux_fn=forward_aux_fn,
+                            has_hold=has_hold,
+                            resolved_hold_fn=resolved_hold_fn,
+                            sc_passes=sc_passes,
+                        )
+
+                        def _store_slice(
+                            chunk_indices: list[int],
+                            mask_t: torch.Tensor,
+                            probs_np: np.ndarray,
+                            hs_np: np.ndarray | None,
+                            he_np: np.ndarray | None,
+                            trans_np: np.ndarray | None,
+                            subslot_np: np.ndarray | None,
+                            card_np: np.ndarray | None,
+                            hdur_np: np.ndarray | None = None,
+                        ) -> None:
+                            nonlocal \
+                                hs_out, \
+                                he_out, \
+                                trans_out, \
+                                subslot_out, \
+                                card_out, \
+                                hdur_out
+                            if hs_np is None or he_np is None:
+                                hs_out = None
+                                he_out = None
+                            if trans_np is None:
+                                trans_out = None
+                            if subslot_np is None:
+                                subslot_out = None
+                            if card_np is None:
+                                card_out = None
+                            if hdur_np is None:
+                                hdur_out = None
+                            for row_idx, chart_idx in enumerate(chunk_indices):
+                                n_real = int(mask_t[row_idx].sum().item())
+                                onset_out[chart_idx] = probs_np[row_idx, :n_real]
+                                if hs_out is not None and hs_np is not None:
+                                    hs_out[chart_idx] = hs_np[row_idx, :n_real]
+                                if he_out is not None and he_np is not None:
+                                    he_out[chart_idx] = he_np[row_idx, :n_real]
+                                if trans_out is not None and trans_np is not None:
+                                    trans_out[chart_idx] = trans_np[row_idx, :n_real]
+                                if subslot_out is not None and subslot_np is not None:
+                                    subslot_out[chart_idx] = subslot_np[
+                                        row_idx, :n_real
+                                    ]
+                                if card_out is not None and card_np is not None:
+                                    card_out[chart_idx] = card_np[row_idx, :n_real]
+                                if hdur_out is not None and hdur_np is not None:
+                                    hdur_out[chart_idx] = hdur_np[row_idx, :n_real]
+
+                        if shares_prefix:
+                            suffix_bs = (
+                                max(1, min(eff_bs, 2560 // padded_len))
+                                if target_device.type == "cuda" and padded_len >= 512
+                                else eff_bs
+                            )
+                            for (
+                                s_start,
+                                s_end,
+                                mask_t,
+                                probs_np,
+                                hs_np,
+                                he_np,
+                                trans_np,
+                                subslot_np,
+                                card_np,
+                                hdur_np,
+                            ) in shared_prefix.score_shared_prefix_charts(
+                                model,
+                                sub_charts_all,
+                                max_beats=max_beats,
+                                padded_len=padded_len,
+                                diff_src=diff_src,
+                                target_device=target_device,
+                                amp_dtype=amp_dtype,
+                                has_hold=has_hold,
+                                want_trans_probs=trans_out is not None,
+                                want_subslot_offsets=subslot_out is not None,
+                                want_card_logits=card_out is not None,
+                                want_hold_dur_logits=hdur_out is not None,
+                                blend_w=blend_w,
+                                blend_temp=blend_temp,
+                                vocab_patterns=vocab_patterns,
+                                sc_passes=sc_passes,
+                                sc_mask_ratio=sc_mask_ratio,
+                                sc_blend=sc_blend,
+                                suffix_chunk_bs=suffix_bs,
+                                shared_inputs_cache=shared_inputs_cache,
+                            ):
+                                _store_slice(
+                                    sub_indices[s_start:s_end],
+                                    mask_t,
+                                    probs_np,
+                                    hs_np,
+                                    he_np,
+                                    trans_np,
+                                    subslot_np,
+                                    card_np,
+                                    hdur_np,
+                                )
+                            continue
+
+                        if target_device.type == "cuda" and padded_len >= 512:
+                            chunk_bs = max(1, min(eff_bs, 1024 // padded_len))
+                        else:
+                            chunk_bs = eff_bs
+                        for start in range(0, len(sub_indices), chunk_bs):
+                            chunk_indices = sub_indices[start : start + chunk_bs]
+                            chunk_charts = [charts[i] for i in chunk_indices]
+                            (
+                                mask_t,
+                                probs_np,
+                                hs_np,
+                                he_np,
+                                trans_np,
+                                subslot_np,
+                                card_np,
+                                hdur_np,
+                            ) = shared_prefix.score_bucket_chunk(
+                                model,
+                                chunk_charts,
+                                max_beats=max_beats,
+                                padded_len=padded_len,
+                                diff_src=diff_src,
+                                target_device=target_device,
+                                amp_dtype=amp_dtype,
+                                need_aux=need_aux,
+                                forward_aux_fn=forward_aux_fn,
+                                has_hold=has_hold,
+                                resolved_hold_fn=resolved_hold_fn,
+                                want_trans_probs=trans_out is not None,
+                                want_subslot_offsets=subslot_out is not None,
+                                want_card_logits=card_out is not None,
+                                want_hold_dur_logits=hdur_out is not None,
+                                blend_w=blend_w,
+                                blend_temp=blend_temp,
+                                vocab_patterns=vocab_patterns,
+                                sc_passes=sc_passes,
+                                sc_mask_ratio=sc_mask_ratio,
+                                sc_blend=sc_blend,
+                            )
+                            _store_slice(
+                                chunk_indices,
+                                mask_t,
+                                probs_np,
+                                hs_np,
+                                he_np,
+                                trans_np,
+                                subslot_np,
+                                card_np,
+                                hdur_np,
+                            )
+                if target_device.type != "xla" and not (
+                    target_device.type == "cuda"
+                    and n_unique_songs <= 64
+                    and (host_ram_gib is None or host_ram_gib >= 24.0)
+                ):
+                    ddcl_dataset_cache.advise_charts_dontneed(
+                        [charts[i] for i in block_chart_indices]
+                    )
+    finally:
+        if pending_prefetch is not None:
+            pending_prefetch.cancel()
+        if eval_executor is not None:
+            eval_executor.shutdown(wait=True, cancel_futures=True)
+        if was_training:
+            model.train()
+
+    final_onset = [typing.cast(np.ndarray, arr) for arr in onset_out]
+    final_trans = (
+        [typing.cast(np.ndarray, arr) for arr in trans_out]
+        if trans_out is not None and all(arr is not None for arr in trans_out)
+        else None
+    )
+    final_subslot = (
+        [typing.cast(np.ndarray, arr) for arr in subslot_out]
+        if subslot_out is not None and all(arr is not None for arr in subslot_out)
+        else None
+    )
+    final_card = (
+        [typing.cast(np.ndarray, arr) for arr in card_out]
+        if card_out is not None and all(arr is not None for arr in card_out)
+        else None
+    )
+    final_hdur = (
+        [typing.cast(np.ndarray, arr) for arr in hdur_out]
+        if hdur_out is not None and all(arr is not None for arr in hdur_out)
+        else None
+    )
+    if out_aux is not None:
+        if final_trans is not None:
+            out_aux["beat_transition_probs"] = final_trans
+        if final_subslot is not None:
+            out_aux["subslot_offset"] = final_subslot
+        if final_card is not None:
+            out_aux["beat_card_logits"] = final_card
+        if final_hdur is not None:
+            out_aux["hold_dur_logits"] = final_hdur
+    if hmm_alpha > 0.0 and beat_hmm_params is not None:
+        final_onset = beat_hmm.blend_chart_prob_predictions(
+            charts,
+            final_onset,
+            *beat_hmm_params,
+            gamma=hmm_gamma,
+            alpha=hmm_alpha,
+            same_pattern_probs=final_trans,
+            gamma_min=beat_hmm_gamma_min,
+            gamma_max=beat_hmm_gamma_max,
+            beat_card_logits=final_card,
+            beat_card_weight=card_w,
+        )
+    final_hs = (
+        [typing.cast(np.ndarray, arr) for arr in hs_out] if hs_out is not None else None
+    )
+    final_he = (
+        [typing.cast(np.ndarray, arr) for arr in he_out] if he_out is not None else None
+    )
+    return final_onset, final_hs, final_he

@@ -15,11 +15,11 @@ import numpy as np
 import torch
 
 from stepcovnet.dataset_prep import training_index
-from stepcovnet.itgpt import beat_hmm
-from stepcovnet.itgpt import config as itgpt_config
-from stepcovnet.itgpt.trainers import checkpoints as itgpt_checkpoints
 from stepcovnet.slot48 import placement_common as pc
+from stepcovnet.stage1 import beat_hmm
+from stepcovnet.stage1 import config as itgpt_config
 from stepcovnet.stage1.inference import loaders as onset_models
+from stepcovnet.stage1.trainers import checkpoints as itgpt_checkpoints
 
 type BeatHmmParams = tuple[np.ndarray, np.ndarray, np.ndarray]
 

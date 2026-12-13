@@ -7,8 +7,8 @@ from typing import Any
 import torch
 from torch import nn
 
-from stepcovnet.itgpt import transformer as itgpt_tx
 from stepcovnet.selection import constants, models
+from stepcovnet.stage1.models.baselines import transformer as itgpt_tx
 
 
 class _BaseGlaSelectionModel(models._BaseSeqSelectionModel):

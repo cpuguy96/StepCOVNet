@@ -8,7 +8,6 @@ import torch
 from torch import nn
 from torch.nn import functional as nn_func
 
-from stepcovnet.itgpt import transformer as itgpt_tx
 from stepcovnet.selection import constants
 from stepcovnet.selection.models import (
     causal_memory,
@@ -17,6 +16,7 @@ from stepcovnet.selection.models import (
     ddcl_branches,
     motif_v3_head,
 )
+from stepcovnet.stage1.models.baselines import transformer as itgpt_tx
 
 forward_ddc_step = ddc_freerun.forward_ddc_step
 init_ddc_freerun_cache = ddc_freerun.init_ddc_freerun_cache

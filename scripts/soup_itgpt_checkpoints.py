@@ -9,7 +9,7 @@ from stepcovnet.core import wsl_gpu
 
 wsl_gpu.bootstrap_gpu_script("scripts/soup_itgpt_checkpoints.py")
 
-from stepcovnet.itgpt import soup_cli
+from stepcovnet.stage1 import soup_cli
 
 if __name__ == "__main__":
     raise SystemExit(soup_cli.main(sys.argv[1:]))

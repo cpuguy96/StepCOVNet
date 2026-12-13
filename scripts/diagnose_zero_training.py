@@ -17,8 +17,8 @@ wsl_gpu.bootstrap_gpu_script("scripts/diagnose_zero_training.py")
 import numpy as np
 import torch
 
-from stepcovnet.itgpt import config, datasets, evaluation, trainers, zero_training
 from stepcovnet.slot48 import datasets as ddcl_datasets
+from stepcovnet.stage1 import config, datasets, evaluation, trainers, zero_training
 
 
 def _build_parser() -> argparse.ArgumentParser:

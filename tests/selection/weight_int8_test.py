@@ -4,7 +4,6 @@ import numpy as np
 import pytest
 import torch
 
-from stepcovnet.itgpt import transformer as itgpt_tx
 from stepcovnet.selection import (
     config,
     constants,
@@ -14,6 +13,7 @@ from stepcovnet.selection import (
     weight_int8,
 )
 from stepcovnet.selection.evaluation import ensemble_generate
+from stepcovnet.stage1.models.baselines import transformer as itgpt_tx
 
 
 def _toy_chart(n_steps: int = 8) -> datasets.SelectionChart:

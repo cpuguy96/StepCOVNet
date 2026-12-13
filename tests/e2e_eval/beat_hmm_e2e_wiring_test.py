@@ -15,10 +15,11 @@ from stepcovnet.dataset_prep import training_index
 from stepcovnet.e2e_eval import cli as e2e_cli
 from stepcovnet.e2e_eval import types as e2e_types
 from stepcovnet.generator import pipeline as gen_pipeline
-from stepcovnet.itgpt import arch_families, beat_hmm, config, constants, trainers
+from stepcovnet.stage1 import beat_hmm, config, constants, trainers
 from stepcovnet.stage1 import inference as onset_models
 from stepcovnet.stage1 import inference as stage1_inference
 from stepcovnet.stage1.inference import hmm_params
+from stepcovnet.stage1.models import families as arch_families
 
 
 def _make_hmm_model(

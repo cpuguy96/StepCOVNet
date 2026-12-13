@@ -4,19 +4,20 @@ import unittest
 
 import torch
 
-from stepcovnet.itgpt import constants, models
+from stepcovnet.stage1 import constants
+from stepcovnet.stage1.models.baselines import itgpt as models
 from tests import no_tensorflow_guard_test
 
 
 class PyTorchItgptModelsTest(unittest.TestCase):
     def test_no_tensorflow_imported(self):
-        # Verify statically via transitive local AST walk that stepcovnet.itgpt
+        # Verify statically via transitive local AST walk that stepcovnet.stage1
         # never imports tensorflow or keras anywhere in its dependency graph.
         no_tensorflow_guard_test.assert_no_forbidden_transitive_imports(
             [
-                "stepcovnet.itgpt.datasets",
-                "stepcovnet.itgpt.evaluation",
-                "stepcovnet.itgpt.models",
+                "stepcovnet.stage1.datasets",
+                "stepcovnet.stage1.evaluation",
+                "stepcovnet.stage1.models.baselines.itgpt",
             ]
         )
 

@@ -4,7 +4,7 @@ import numpy as np
 import torch
 
 from stepcovnet import beat_tracking
-from stepcovnet.itgpt import models as itgpt_models
+from stepcovnet.stage1.models.baselines import itgpt as itgpt_models
 
 
 def _tiny_itgpt_onset_model() -> torch.nn.Module:

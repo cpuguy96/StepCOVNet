@@ -10,10 +10,11 @@ from unittest import mock
 import numpy as np
 import torch
 
-from stepcovnet.itgpt import beat_hmm, constants, models
-from stepcovnet.itgpt.trainers import checkpoints
+from stepcovnet.stage1 import beat_hmm, constants
 from stepcovnet.stage1 import inference as onset_models
 from stepcovnet.stage1.inference import hmm_params
+from stepcovnet.stage1.models.baselines import itgpt as models
+from stepcovnet.stage1.trainers import checkpoints
 
 
 def _make_sample_hmm(k_states: int = 4) -> hmm_params.BeatHmmParams:

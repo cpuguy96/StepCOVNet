@@ -12,11 +12,11 @@ import numpy as np
 
 from stepcovnet import beat_tracking
 from stepcovnet.core import constants
-from stepcovnet.itgpt import arch_families as itgpt_arch_families
 from stepcovnet.slot48 import spectral48
 from stepcovnet.stage1 import inference as stage1_inference
 from stepcovnet.stage1.inference import ensemble
 from stepcovnet.stage1.inference import raw_audio_eval_cli as eval_raw_audio_onset
+from stepcovnet.stage1.models import families as itgpt_arch_families
 
 
 class ItgptRawAudioSpectralTest(unittest.TestCase):

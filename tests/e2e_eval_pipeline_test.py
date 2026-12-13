@@ -75,7 +75,7 @@ def test_sm_quantization_perf_profile_multiseed_silence_and_sweep() -> None:
         assert sil["passed"] is False
 
     # Silence grounding with real use_beat_this_activations=True model passes zeroed beat_act.
-    from stepcovnet.itgpt import models as itgpt_models
+    from stepcovnet.stage1.models.baselines import itgpt as itgpt_models
 
     act_model = itgpt_models.build_itgpt_placement_model(
         d_model=16,

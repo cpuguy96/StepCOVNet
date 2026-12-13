@@ -7,7 +7,7 @@ import math
 import pathlib
 import typing
 
-from stepcovnet.itgpt import scoreboard as itgpt_scoreboard
+from stepcovnet.stage1 import scoreboard as itgpt_scoreboard
 
 DEFAULT_SEARCH_ROOTS: tuple[str, ...] = ("experiments/colab",)
 VALID_SORT_KEYS: tuple[str, ...] = (

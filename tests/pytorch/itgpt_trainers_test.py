@@ -10,11 +10,12 @@ import numpy as np
 import torch
 
 from stepcovnet.dataset_prep import models as prep_models
-from stepcovnet.itgpt import config, constants, evaluation, models, trainers
-from stepcovnet.itgpt import eval as eval_cli
-from stepcovnet.itgpt import train as train_cli
 from stepcovnet.slot48 import constants as ddcl_constants
 from stepcovnet.slot48 import datasets as ddcl_datasets
+from stepcovnet.stage1 import config, constants, evaluation, trainers
+from stepcovnet.stage1 import eval as eval_cli
+from stepcovnet.stage1 import train as train_cli
+from stepcovnet.stage1.models.baselines import itgpt as models
 
 
 def _synthetic_chart(
@@ -89,7 +90,7 @@ class PyTorchItgptTrainersTest(unittest.TestCase):
                 ),
             )
             with mock.patch(
-                "stepcovnet.itgpt.trainers.datasets.load_split_charts",
+                "stepcovnet.stage1.trainers.datasets.load_split_charts",
                 return_value=[chart],
             ):
                 trained = trainers.train_placement(experiment, device="cpu")
@@ -157,7 +158,7 @@ class PyTorchItgptTrainersTest(unittest.TestCase):
                 ),
             )
             with mock.patch(
-                "stepcovnet.itgpt.trainers.datasets.load_split_charts",
+                "stepcovnet.stage1.trainers.datasets.load_split_charts",
                 return_value=[chart],
             ):
                 trainers.train_placement(experiment, device="cpu")
@@ -212,7 +213,7 @@ class PyTorchItgptTrainersTest(unittest.TestCase):
                 },
             )
             with mock.patch(
-                "stepcovnet.itgpt.trainers.datasets.load_split_charts",
+                "stepcovnet.stage1.trainers.datasets.load_split_charts",
                 return_value=[chart],
             ):
                 trainers.train_placement(experiment, device="cpu")
@@ -229,7 +230,7 @@ class PyTorchItgptTrainersTest(unittest.TestCase):
             )
             with (
                 mock.patch(
-                    "stepcovnet.itgpt.trainers.datasets.load_split_charts",
+                    "stepcovnet.stage1.trainers.datasets.load_split_charts",
                     return_value=[],
                 ),
                 self.assertRaises(ValueError),
@@ -237,7 +238,7 @@ class PyTorchItgptTrainersTest(unittest.TestCase):
                 trainers.train_placement(experiment, device="cpu")
             with (
                 mock.patch(
-                    "stepcovnet.itgpt.trainers.datasets.load_split_charts",
+                    "stepcovnet.stage1.trainers.datasets.load_split_charts",
                     side_effect=[[_synthetic_chart()], []],
                 ),
                 self.assertRaises(ValueError),
@@ -277,14 +278,14 @@ class PyTorchItgptTrainersTest(unittest.TestCase):
                 encoding="utf-8",
             )
             with mock.patch(
-                "stepcovnet.itgpt.trainers.datasets.load_split_charts",
+                "stepcovnet.stage1.trainers.datasets.load_split_charts",
                 return_value=[chart],
             ):
                 rc = train_cli.main(["--config", str(cfg_path), "--device", "cpu"])
             self.assertEqual(rc, 0)
 
             with mock.patch(
-                "stepcovnet.itgpt.eval.datasets.load_split_charts",
+                "stepcovnet.stage1.eval.datasets.load_split_charts",
                 return_value=[chart],
             ):
                 eval_out = pathlib.Path(tmpdir) / "eval_out.json"

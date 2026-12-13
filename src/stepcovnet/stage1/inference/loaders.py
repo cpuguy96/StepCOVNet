@@ -14,9 +14,9 @@ import torch
 
 from stepcovnet import runtime
 from stepcovnet.beat_tracking import beat_grid as beat_grid_mod
-from stepcovnet.itgpt import arch_families as itgpt_arch_families
-from stepcovnet.itgpt import constants as itgpt_constants
-from stepcovnet.itgpt import trainers as itgpt_trainers
+from stepcovnet.stage1 import constants as itgpt_constants
+from stepcovnet.stage1 import trainers as itgpt_trainers
+from stepcovnet.stage1.models import families as itgpt_arch_families
 
 __all__ = [
     "DEFAULT_DIFFICULTY_PACK",

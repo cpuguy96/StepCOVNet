@@ -8,8 +8,8 @@ from typing import Any
 import numpy as np
 import torch
 
-from stepcovnet.itgpt import constants as itgpt_constants
-from stepcovnet.itgpt import evaluation as itgpt_eval
+from stepcovnet.stage1 import constants as itgpt_constants
+from stepcovnet.stage1 import evaluation as itgpt_eval
 from stepcovnet.stage1.inference import audio_cache, decoding, loaders
 
 __all__ = [

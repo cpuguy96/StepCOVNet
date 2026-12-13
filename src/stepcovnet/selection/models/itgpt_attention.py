@@ -9,8 +9,8 @@ from torch import nn
 from torch.nn import functional as nn_func
 
 from stepcovnet import runtime
-from stepcovnet.itgpt import transformer as itgpt_tx
 from stepcovnet.selection.models import common
+from stepcovnet.stage1.models.baselines import transformer as itgpt_tx
 
 
 def _tpu_or_sdpa_attention(

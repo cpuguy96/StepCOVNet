@@ -331,9 +331,9 @@ class PreSubmitTest(unittest.TestCase):
             mock.patch.object(pre_submit, "_run_step", side_effect=_fake_run_step),
         ):
             pre_submit.main(
-                [*common_flags, "--tests", "tests/itgpt/", "tests/selection/"]
+                [*common_flags, "--tests", "tests/stage1/", "tests/selection/"]
             )
-            pre_submit.main([*common_flags, "--tests", "tests/itgpt"])
+            pre_submit.main([*common_flags, "--tests", "tests/stage1"])
 
         self.assertEqual(
             seen_cmds,
@@ -345,7 +345,7 @@ class PreSubmitTest(unittest.TestCase):
                     "-n",
                     "auto",
                     "--dist=worksteal",
-                    "tests/itgpt/",
+                    "tests/stage1/",
                     "tests/selection/",
                     "--no-cov",
                 ],
@@ -356,7 +356,7 @@ class PreSubmitTest(unittest.TestCase):
                     "-n",
                     "auto",
                     "--dist=worksteal",
-                    "tests/itgpt",
+                    "tests/stage1",
                     "--no-cov",
                 ],
             ],

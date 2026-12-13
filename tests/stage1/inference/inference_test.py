@@ -9,12 +9,13 @@ from torch import nn
 
 from stepcovnet import beat_tracking
 from stepcovnet.beat_tracking import beat_grid, regularize
-from stepcovnet.itgpt import arch_families, models
 from stepcovnet.slot48 import constants as ddcl_constants
 from stepcovnet.stage1 import inference
 from stepcovnet.stage1 import inference as onset_models
 from stepcovnet.stage1 import inference as stage1_inference
 from stepcovnet.stage1.inference import audio_cache, decoding, ensemble, loaders
+from stepcovnet.stage1.models import families as arch_families
+from stepcovnet.stage1.models.baselines import itgpt as models
 
 
 class InferenceTest(unittest.TestCase):

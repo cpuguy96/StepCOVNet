@@ -82,7 +82,7 @@ audio (+ oracle simfile during training prep)
 
 | Stage | Architecture families | Input representation | Raw model outputs |
 | ----- | --------------------- | -------------------- | ----------------- |
-| **Stage 1: Step Placement** | **ITGPT** hierarchical Transformer (`src/stepcovnet/itgpt/`), **DDCL** ConvLSTM (`src/stepcovnet/baselines/ddcl/`), **DDC** C-LSTM (`src/stepcovnet/baselines/ddc/`) | Beat-aligned 48-slot MERT/mel + optional density/beat-aux conditioning (`ITGPT`/`DDCL`), or 10 ms frame features (`DDC`) | 48-slot per-beat step logits (+ optional hold-start / hold-end event heads), or frame salience probabilities |
+| **Stage 1: Step Placement** | **ITGPT** hierarchical Transformer (`src/stepcovnet/stage1/`), **DDCL** ConvLSTM (`src/stepcovnet/baselines/ddcl/`), **DDC** C-LSTM (`src/stepcovnet/baselines/ddc/`) | Beat-aligned 48-slot MERT/mel + optional density/beat-aux conditioning (`ITGPT`/`DDCL`), or 10 ms frame features (`DDC`) | 48-slot per-beat step logits (+ optional hold-start / hold-end event heads), or frame salience probabilities |
 | **Stage 2: Step Selection** | **ITGPT** Transformer, **DDCL** ConvLSTM, **DDC** LSTM + causal motif/MERT-accent cues (`src/stepcovnet/selection/`) | Step-aligned pre/post onset MERT windows, step deltas, difficulty/meter, and causal 4-panel hold-state + prev-motif context | Per-step 256-class quaternary (`0`–`3` across 4 columns) logits (+ optional note-kind aux heads) |
 
 **Swappable:** Feature frontend (`MERT` layer mix vs log-mel), Stage-1 backbone (`DDC` / `DDCL` / `ITGPT`), loss terms (soft-Dice, `fine_subdiv` Dice, beat-aux, R-Drop, silence negatives), Stage-2 causal context window and motif retrieval heads.
@@ -93,7 +93,7 @@ audio (+ oracle simfile during training prep)
 
 | Path | Decoding / post-processing | Notes |
 | ---- | -------------------------- | ----- |
-| **Stage-1 beat-slot (`ITGPT` / `DDCL`)** | Fixed threshold (`0.5` or swept `F1_max`), density-matched top-K, clamped top-K, or LOSO subdivision thresholds → continuous step timestamps | See `src/stepcovnet/itgpt/evaluation/`, `src/stepcovnet/baselines/ddcl/evaluation.py` |
+| **Stage-1 beat-slot (`ITGPT` / `DDCL`)** | Fixed threshold (`0.5` or swept `F1_max`), density-matched top-K, clamped top-K, or LOSO subdivision thresholds → continuous step timestamps | See `src/stepcovnet/stage1/evaluation/`, `src/stepcovnet/baselines/ddcl/evaluation.py` |
 | **Stage-1 frame (`DDC`)** | Hamming smoothing over 10 ms salience + local maxima peak picking | See `src/stepcovnet/core/peak_pick.py` |
 | **Stage-2 selection** | Temperature-calibrated nucleus sampling (`top_p`) or greedy argmax with repetition penalty and causal 4-panel hold-state legality enforcement | See `src/stepcovnet/selection/hold_state.py`, `src/stepcovnet/selection/playability.py` |
 | **Inference packaging** | Combines beat grid + Stage 1 + Stage 2 into `.sm` / `.txt` or full playable folders with cover art & 5-difficulty packs | See `src/stepcovnet/generator/`, `scripts/generate.py`, `scripts/generate_ui.py` |
@@ -125,7 +125,7 @@ All active models train in **pure PyTorch** (zero TensorFlow/Keras dependencies,
 
 | Trainer module | CLI script | Checkpoint criteria |
 | -------------- | ---------- | ------------------- |
-| `src/stepcovnet/itgpt/trainers/` | `scripts/train_itgpt_placement.py` | `best_slot_f1.pt` / `best.pt` (`val_slot_f1_at_05` / `loss/val`) |
+| `src/stepcovnet/stage1/trainers/` | `scripts/train_itgpt_placement.py` | `best_slot_f1.pt` / `best.pt` (`val_slot_f1_at_05` / `loss/val`) |
 | `src/stepcovnet/baselines/ddcl/trainers.py` | `scripts/train_ddcl_placement.py` | `best_slot_f1.pt` (`val_slot_f1_at_05`) |
 | `src/stepcovnet/baselines/ddc/trainers.py` | `scripts/train_ddc_placement.py` | Best validation loss |
 | `src/stepcovnet/selection/trainers.py` | `scripts/train_selection.py` | `best_acc.pt` (`val/top1_acc`) |
@@ -138,7 +138,7 @@ All active models train in **pure PyTorch** (zero TensorFlow/Keras dependencies,
 | ----- | --------- | ----------- |
 | **PRE (packs & manifests)** | `src/stepcovnet/dataset_prep/*`, `src/stepcovnet/dataset_prep/pairing.py` | `scripts/preprocess_dataset.py`, `scripts/build_training_index.py`, `scripts/build_training_index_standard.py`, `scripts/build_training_index_subset.py` |
 | **PRE (beats & features)** | `src/stepcovnet/beat_tracking/beat_this/model.py`, `beat_tracking/`, `ssl_features.py`, `mel_onset.py` | `scripts/extract_mert_features.py`, `scripts/extract_beat_this_features.py` |
-| **MODEL Stage 1** | `src/stepcovnet/itgpt/*`, `src/stepcovnet/baselines/ddcl/*`, `src/stepcovnet/baselines/ddc/*` | `scripts/train_itgpt_placement.py`, `scripts/train_ddcl_placement.py`, `scripts/train_ddc_placement.py` |
+| **MODEL Stage 1** | `src/stepcovnet/stage1/*`, `src/stepcovnet/baselines/ddcl/*`, `src/stepcovnet/baselines/ddc/*` | `scripts/train_itgpt_placement.py`, `scripts/train_ddcl_placement.py`, `scripts/train_ddc_placement.py` |
 | **MODEL Stage 2** | `src/stepcovnet/selection/*` | `scripts/train_selection.py` |
 | **POST (inference)** | `src/stepcovnet/generator/`, `selection/hold_state.py`, `selection/playability.py` | `scripts/generate.py`, `scripts/generate_ui.py` |
 | **METRICS & Scoreboards** | `src/stepcovnet/slot48/eval.py`, `e2e_eval/*`, `e2e_scoreboard.py`, `timing_match.py`, `onset_events/*`, `onset_null_baseline.py`, `metrics.py`, `itgpt/scoreboard.py` | `scripts/eval_e2e_charts.py`, `scripts/e2e_scoreboard.py`, `scripts/eval_itgpt_placement.py`, `scripts/eval_raw_audio_onset.py`, `scripts/eval_ddcl_placement.py`, `scripts/eval_ddc_placement.py`, `scripts/eval_selection.py`, `scripts/eval_selection_ensemble.py`, `scripts/itgpt_scoreboard.py`, `scripts/selection_scoreboard.py` |
