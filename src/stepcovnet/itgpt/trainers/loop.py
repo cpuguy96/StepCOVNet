@@ -469,16 +469,22 @@ def train_placement(
     )
     eager_eval_on_compiled = bool(is_compiled and not is_tpu)
     try:
-        if train_workers == 0:
-            prefetch_iter = prefetch_cls(train_iter, max_prefetch=2)
-            train_iter = prefetch_iter
-        if cuda_prefetch.should_use_cuda_async_prefetch(target_device, is_tpu=is_tpu):
+        use_cuda_prefetch = cuda_prefetch.should_use_cuda_async_prefetch(
+            target_device, is_tpu=is_tpu
+        )
+        if use_cuda_prefetch:
+            # CudaAsyncBatchPrefetcher already pulls from train_iter on a background
+            # thread; skip stacking ThreadedPrefetchIter underneath to avoid holding
+            # 2 extra host batches (~300-900 MiB) in RAM.
             cuda_prefetch_iter = cuda_prefetch.CudaAsyncBatchPrefetcher(
                 train_iter,
                 target_device,
                 audio_dtype=audio_dtype,
             )
             train_iter = cuda_prefetch_iter
+        elif train_workers == 0:
+            prefetch_iter = prefetch_cls(train_iter, max_prefetch=2)
+            train_iter = prefetch_iter
         for epoch_idx in range(start_epoch, total_epochs):
             epoch_num = epoch_idx + 1
             last_completed_epoch = epoch_num

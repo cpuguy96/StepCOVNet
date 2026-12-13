@@ -13,7 +13,6 @@ from stepcovnet import runtime
 
 _ALIGN_BYTES = 16
 _HIGH_RAM_SLAB_BYTES = 768 * 1024 * 1024
-_LOW_RAM_SLAB_BYTES = 256 * 1024 * 1024
 _MIN_ASYNC_VRAM_GIB = 6.0
 
 
@@ -21,12 +20,13 @@ def default_max_pinned_slab_bytes(*, ram_gib: float | None = None) -> int:
     """Return per-slab pinned byte ceiling scaled to host RAM.
 
     Caps total pinned staging memory (2 slabs) at ``1.5 GiB`` on ``>= 24 GiB``
-    hosts (e.g. Colab L4) and ``512 MiB`` on constrained ``<= 20 GiB`` hosts
-    (e.g. WSL2) so variable-length buckets never bloat ``CachingHostAllocator``.
+    hosts (e.g. Colab L4) and returns ``0`` (direct copy-stream H2D without
+    non-swappable pinned slabs) on constrained ``< 24 GiB`` hosts (e.g. 15 GiB
+    WSL2) so page-locked buffers never trigger host swap thrashing.
     """
     host_ram = runtime.get_system_ram_gib() if ram_gib is None else ram_gib
     if host_ram is not None and host_ram < 24.0:
-        return _LOW_RAM_SLAB_BYTES
+        return 0
     return _HIGH_RAM_SLAB_BYTES
 
 

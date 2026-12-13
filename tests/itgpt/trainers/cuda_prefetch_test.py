@@ -15,7 +15,7 @@ class CudaPrefetchTest(unittest.TestCase):
             self.assertTrue(hasattr(cuda_prefetch, sym), sym)
         self.assertEqual(
             cuda_prefetch.default_max_pinned_slab_bytes(ram_gib=15.0),
-            256 * 1024 * 1024,
+            0,
         )
         self.assertEqual(
             cuda_prefetch.default_max_pinned_slab_bytes(ram_gib=52.0),

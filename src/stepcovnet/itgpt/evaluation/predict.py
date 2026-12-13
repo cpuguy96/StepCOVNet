@@ -1065,13 +1065,15 @@ def predict_charts_slots_and_holds(
     eff_bs = max(1, int(batch_size))
     n_charts = len(charts)
     n_unique_songs = len({chart.song_key for chart in charts})
+    host_ram_gib = (
+        runtime.get_system_ram_gib() if target_device.type == "cuda" else None
+    )
     if any(_is_lazy_chart(chart) for chart in charts) and target_device.type != "xla":
         song_groups: dict[str, list[int]] = {}
         for idx, chart in enumerate(charts):
             song_groups.setdefault(chart.song_key, []).append(idx)
         song_lists = list(song_groups.values())
         if target_device.type == "cuda":
-            host_ram_gib = runtime.get_system_ram_gib()
             lazy_block_songs = (
                 max(1, min(eff_bs, 4))
                 if host_ram_gib is None or host_ram_gib >= 24.0
@@ -1349,7 +1351,9 @@ def predict_charts_slots_and_holds(
                                 hdur_np,
                             )
                 if target_device.type != "xla" and not (
-                    target_device.type == "cuda" and n_unique_songs <= 64
+                    target_device.type == "cuda"
+                    and n_unique_songs <= 64
+                    and (host_ram_gib is None or host_ram_gib >= 24.0)
                 ):
                     ddcl_dataset_cache.advise_charts_dontneed(
                         [charts[i] for i in block_chart_indices]
