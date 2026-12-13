@@ -680,27 +680,11 @@ class ItgptHoldEventHead(nn.Module):
             nn.init.zeros_(self.active_suppress_gate.bias)
             nn.init.zeros_(self.release_boost_gate.weight)
             nn.init.zeros_(self.release_boost_gate.bias)
+        self._compiled_forward_full: Any = None
 
-    def forward_full(
+    def _forward_full_impl(
         self, global_h: torch.Tensor
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor | None, torch.Tensor]:
-        """Compute hold-start, hold-end, optional active-hold logits, and slot residual.
-
-        When ``active_hold_head`` is enabled, predicts per-slot sustain-body
-        occupancy ``active_hold_logits`` and injects two zero-initialized
-        structured residuals into ``slot_delta``:
-        - Interior suppression proportional to ``p_active * (1 - p_he)``.
-        - Release-edge boost proportional to ``p_he + relu(p_active_prev - p_active)``
-          across continuous beat boundaries.
-
-        Args:
-            global_h: Post-``conv_head`` beat features ``(B, T, d_model)``.
-
-        Returns:
-            Tuple ``(hold_start_logits, hold_end_logits, active_hold_logits, slot_delta)``
-            in float32 with shape ``(B, T, n_slots)`` (``active_hold_logits`` is
-            ``None`` when ``active_hold_head`` is False).
-        """
         feat = nn_func.gelu(self.proj(self.norm(global_h)))
         if self.temporal_conv is not None and self.temporal_norm is not None:
             conv_out = self.temporal_conv(feat.transpose(1, 2)).transpose(1, 2)
@@ -766,6 +750,33 @@ class ItgptHoldEventHead(nn.Module):
                 + release_gate * (p_he + release_edge)
             )
         return hs_logits, he_logits, active_logits, slot_delta
+
+    def forward_full(
+        self, global_h: torch.Tensor
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor | None, torch.Tensor]:
+        """Compute hold-start, hold-end, optional active-hold logits, and slot residual.
+
+        When ``active_hold_head`` is enabled, predicts per-slot sustain-body
+        occupancy ``active_hold_logits`` and injects two zero-initialized
+        structured residuals into ``slot_delta``:
+        - Interior suppression proportional to ``p_active * (1 - p_he)``.
+        - Release-edge boost proportional to ``p_he + relu(p_active_prev - p_active)``
+          across continuous beat boundaries.
+
+        Args:
+            global_h: Post-``conv_head`` beat features ``(B, T, d_model)``.
+
+        Returns:
+            Tuple ``(hold_start_logits, hold_end_logits, active_hold_logits, slot_delta)``
+            in float32 with shape ``(B, T, n_slots)`` (``active_hold_logits`` is
+            ``None`` when ``active_hold_head`` is False).
+        """
+        if (
+            self._compiled_forward_full is not None
+            and not torch.compiler.is_compiling()
+        ):
+            return self._compiled_forward_full(global_h)
+        return self._forward_full_impl(global_h)
 
     def forward(
         self, global_h: torch.Tensor

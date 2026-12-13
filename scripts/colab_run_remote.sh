@@ -228,6 +228,8 @@ err_fd = proc.stderr.fileno()
 open_fds = {out_fd, err_fd}
 deadline = time.monotonic() + hard_timeout
 out_tail = b""
+out_tb_buf: list[bytes] = []
+in_rich_tb = False
 err_chunks: list[bytes] = []
 lost = False
 while open_fds:
@@ -235,6 +237,9 @@ while open_fds:
     if left <= 0:
         proc.kill()
         proc.wait()
+        if out_tb_buf:
+            sys.stdout.buffer.write(b"".join(out_tb_buf))
+            sys.stdout.buffer.flush()
         if err_chunks:
             sys.stderr.buffer.write(b"".join(err_chunks))
             sys.stderr.buffer.flush()
@@ -250,11 +255,19 @@ while open_fds:
             open_fds.discard(fd)
             continue
         if fd == out_fd:
-            sys.stdout.buffer.write(chunk)
-            sys.stdout.buffer.flush()
-            out_tail = (out_tail + chunk)[-2048:]
+            out_tail = (out_tail + chunk)[-4096:]
             if b"Connection was lost." in out_tail:
                 lost = True
+            if suppress_transient and (
+                in_rich_tb
+                or b"Traceback (most recent call last)" in chunk
+                or b"\xe2\x95\xad\xe2\x94\x80" in chunk
+            ):
+                in_rich_tb = True
+                out_tb_buf.append(chunk)
+            else:
+                sys.stdout.buffer.write(chunk)
+                sys.stdout.buffer.flush()
         else:
             err_chunks.append(chunk)
             if b"Connection was lost." in b"".join(err_chunks)[-4096:]:
@@ -262,11 +275,18 @@ while open_fds:
     if lost:
         proc.kill()
         proc.wait()
-        if not suppress_transient and err_chunks:
-            sys.stderr.buffer.write(b"".join(err_chunks))
-            sys.stderr.buffer.flush()
+        if not suppress_transient:
+            if out_tb_buf:
+                sys.stdout.buffer.write(b"".join(out_tb_buf))
+                sys.stdout.buffer.flush()
+            if err_chunks:
+                sys.stderr.buffer.write(b"".join(err_chunks))
+                sys.stderr.buffer.flush()
         sys.exit(125)
 rc = proc.wait()
+if out_tb_buf and not (lost and suppress_transient):
+    sys.stdout.buffer.write(b"".join(out_tb_buf))
+    sys.stdout.buffer.flush()
 if err_chunks and not (lost and suppress_transient):
     sys.stderr.buffer.write(b"".join(err_chunks))
     sys.stderr.buffer.flush()

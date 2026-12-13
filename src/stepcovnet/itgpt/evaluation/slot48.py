@@ -19,20 +19,24 @@ from stepcovnet.itgpt.evaluation import predict, types
 def _binary_auroc(scores: np.ndarray, labels: np.ndarray) -> float:
     """Compute tie-aware Mann-Whitney U AUROC (``NaN`` if single-class)."""
     y = np.asarray(labels, dtype=np.bool_).reshape(-1)
-    s = np.asarray(scores, dtype=np.float64).reshape(-1)
+    s = np.asarray(scores).reshape(-1)
     n_pos = int(np.count_nonzero(y))
     n_neg = int(y.size - n_pos)
     if n_pos == 0 or n_neg == 0:
         return float("nan")
-    order = np.argsort(s, kind="mergesort")
+    order = np.argsort(s, kind="quicksort")
     s_sorted = s[order]
-    ranks = np.empty(s.size, dtype=np.float64)
-    diff_idx = np.flatnonzero(np.diff(s_sorted) != 0) + 1
-    starts = np.concatenate(([0], diff_idx))
-    ends = np.concatenate((diff_idx, [s.size]))
-    for lo, hi in zip(starts, ends, strict=True):
-        ranks[lo:hi] = 0.5 * float(lo + hi + 1)
-    rank_sum_pos = float(np.sum(ranks[y[order]]))
+    y_sorted = y[order]
+    is_diff = np.empty(s_sorted.size, dtype=np.bool_)
+    is_diff[0] = True
+    is_diff[1:] = s_sorted[1:] != s_sorted[:-1]
+    starts = np.flatnonzero(is_diff)
+    ends = np.empty_like(starts)
+    ends[:-1] = starts[1:]
+    ends[-1] = s_sorted.size
+    midranks = 0.5 * (starts.astype(np.float64) + ends.astype(np.float64) + 1.0)
+    pos_counts = np.add.reduceat(y_sorted.astype(np.int64), starts)
+    rank_sum_pos = float(np.dot(midranks, pos_counts))
     u_pos = rank_sum_pos - 0.5 * float(n_pos * (n_pos + 1))
     return float(u_pos / float(n_pos * n_neg))
 
@@ -91,22 +95,12 @@ def score_hold_event_predictions(
     active_arr = np.concatenate(active_tgts, axis=0)
     jump_arr = np.concatenate(jump_tgts, axis=0)
     slot_arr = np.concatenate(slot_tgts, axis=0)
-    hs_counts = types.counts_at_threshold(hs_arr, hs_tgt_arr, threshold)
-    he_counts = types.counts_at_threshold(he_arr, he_tgt_arr, threshold)
-
-    def _best_f1(preds: np.ndarray, targets: np.ndarray) -> tuple[float, float]:
-        best_f1 = -1.0
-        best_th = float(threshold)
-        for th in types.DEFAULT_THRESHOLDS:
-            th_f = float(th)
-            f1 = types.counts_at_threshold(preds, targets, th_f).f_score
-            if f1 > best_f1:
-                best_f1 = f1
-                best_th = th_f
-        return max(best_f1, 0.0), best_th
-
-    hs_f1_max, hs_best_th = _best_f1(hs_arr, hs_tgt_arr)
-    he_f1_max, he_best_th = _best_f1(he_arr, he_tgt_arr)
+    hs_counts, hs_f1_max, hs_best_th = slot48_eval.sweep_slot_counts(
+        hs_arr, hs_tgt_arr, threshold=threshold, thresholds=types.DEFAULT_THRESHOLDS
+    )
+    he_counts, he_f1_max, he_best_th = slot48_eval.sweep_slot_counts(
+        he_arr, he_tgt_arr, threshold=threshold, thresholds=types.DEFAULT_THRESHOLDS
+    )
     hs_pred = hs_counts.true_positives + hs_counts.false_positives
     hs_ref = hs_counts.true_positives + hs_counts.false_negatives
     he_pred = he_counts.true_positives + he_counts.false_positives

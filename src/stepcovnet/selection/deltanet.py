@@ -11,7 +11,7 @@ ensure exact ``0.00e+00`` outputs for ``x == 0`` even after training.
 
 from __future__ import annotations
 
-from typing import cast
+from typing import Any, cast
 
 import torch
 from torch import nn
@@ -379,16 +379,17 @@ class ChunkedGatedDeltaNet(nn.Module):
             ),
             persistent=False,
         )
+        self._compiled_prep: Any = None
+        self._compiled_finish_output: Any = None
 
     @staticmethod
     def _l2_norm(x: torch.Tensor) -> torch.Tensor:
         """Smoothly L2-normalize along the last dim, preserving exact zeros."""
         return x * torch.rsqrt((x * x).sum(dim=-1, keepdim=True) + 1e-6)
 
-    def _prep(
+    def _prep_impl(
         self,
         x: torch.Tensor,
-        *,
         valid_mask: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
         """Project and mask ``(q, k, v, log_a, beta)`` for the Delta scan."""
@@ -437,7 +438,22 @@ class ChunkedGatedDeltaNet(nn.Module):
             beta = beta.masked_fill(~vm3, 0.0)
         return q, k, v, log_a, beta
 
-    def _finish_output(
+    def _prep(
+        self,
+        x: torch.Tensor,
+        *,
+        valid_mask: torch.Tensor | None = None,
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+        """Project and mask ``(q, k, v, log_a, beta)`` for the Delta scan."""
+        if (
+            self._compiled_prep is not None
+            and not torch.compiler.is_compiling()
+            and int(x.shape[1]) > 1
+        ):
+            return self._compiled_prep(x, valid_mask)
+        return self._prep_impl(x, valid_mask)
+
+    def _finish_output_impl(
         self,
         o: torch.Tensor,
         x: torch.Tensor,
@@ -451,6 +467,20 @@ class ChunkedGatedDeltaNet(nn.Module):
         o_flat = o_cast.transpose(1, 2).reshape(b, seq_len, self.d_model)
         gated = o_flat * torch.sigmoid(self.out_gate(x))
         return self.out_drop(self.out_proj(gated))
+
+    def _finish_output(
+        self,
+        o: torch.Tensor,
+        x: torch.Tensor,
+    ) -> torch.Tensor:
+        """Apply zero-bias RMSNorm, SiLU/sigmoid output gating, and projection."""
+        if (
+            self._compiled_finish_output is not None
+            and not torch.compiler.is_compiling()
+            and int(x.shape[1]) > 1
+        ):
+            return self._compiled_finish_output(o, x)
+        return self._finish_output_impl(o, x)
 
     def forward(
         self,

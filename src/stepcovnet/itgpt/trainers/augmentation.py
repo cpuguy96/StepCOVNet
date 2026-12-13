@@ -34,7 +34,33 @@ def _shift_beat_frame_tensor(
     if f_t == f_audio or f_t % f_audio == 0:
         scale = f_t // f_audio
         df_t = df_audio if scale == 1 else df_audio * scale
-        src_idx = pos - df_t.unsqueeze(1)
+        if (
+            not torch.compiler.is_compiling()
+            and tensor.device.type in ("cuda", "cpu")
+            and df_t.device.type == "cpu"
+        ):
+            shifts = df_t.tolist()
+            out = torch.zeros_like(flat)
+            for b_idx, shift in enumerate(shifts):
+                s = int(shift)
+                if s == 0:
+                    out[b_idx].copy_(flat[b_idx])
+                elif s > 0:
+                    if s < total_frames:
+                        out[b_idx, s:].copy_(flat[b_idx, :-s])
+                else:
+                    abs_s = -s
+                    if abs_s < total_frames:
+                        out[b_idx, :-abs_s].copy_(flat[b_idx, abs_s:])
+            shifted = out.reshape(tensor.shape)
+            if beat_mask is not None:
+                mask_view = beat_mask.view(
+                    batch_size, n_beats, *([1] * (tensor.ndim - 2))
+                ).to(dtype=shifted.dtype)
+                shifted.mul_(mask_view)
+            return shifted
+        df_dev = df_t.to(device=tensor.device, dtype=torch.long)
+        src_idx = pos - df_dev.unsqueeze(1)
         valid = (src_idx >= 0) & (src_idx < total_frames)
         gather_idx = (
             src_idx.clamp(0, total_frames - 1).unsqueeze(-1).expand(-1, -1, feat_dim)
@@ -43,7 +69,9 @@ def _shift_beat_frame_tensor(
             dtype=flat.dtype
         )
     else:
-        df_f = df_audio.to(dtype=torch.float32) * (float(f_t) / float(f_audio))
+        df_f = df_audio.to(device=tensor.device, dtype=torch.float32) * (
+            float(f_t) / float(f_audio)
+        )
         src_f = pos.to(dtype=torch.float32) - df_f.unsqueeze(1)
         idx0 = torch.floor(src_f).to(dtype=torch.long)
         idx1 = idx0 + 1
@@ -136,23 +164,38 @@ def apply_beat_grid_jitter_aug(
             device=audio.device, dtype=torch.bool
         )
 
+    use_cpu_shifts = not torch.compiler.is_compiling() and audio.device.type in (
+        "cuda",
+        "cpu",
+    )
     if shift_frames is not None:
-        df = shift_frames.to(device=audio.device, dtype=torch.long).reshape(batch_size)
+        if use_cpu_shifts and shift_frames.device.type == "cpu":
+            df = shift_frames.detach().to(dtype=torch.long).reshape(batch_size)
+        else:
+            df = shift_frames.to(device=audio.device, dtype=torch.long).reshape(
+                batch_size
+            )
     elif generator is not None:
+        gen_dev = (
+            generator.device
+            if use_cpu_shifts and generator.device.type == "cpu"
+            else audio.device
+        )
         df = torch.randint(
             -max_f,
             max_f + 1,
             (batch_size,),
-            device=audio.device,
+            device=gen_dev,
             dtype=torch.long,
             generator=generator,
         )
     else:
+        sample_dev = torch.device("cpu") if use_cpu_shifts else audio.device
         df = torch.randint(
             -max_f,
             max_f + 1,
             (batch_size,),
-            device=audio.device,
+            device=sample_dev,
             dtype=torch.long,
         )
 
@@ -171,7 +214,7 @@ def apply_beat_grid_jitter_aug(
 
     new_offsets = subslot_offsets
     if subslot_offsets is not None:
-        delta_slots = df.to(dtype=torch.float32) * (
+        delta_slots = df.to(device=subslot_offsets.device, dtype=torch.float32) * (
             float(constants.N_SLOTS) / float(f_audio)
         )
         shifted_off = (

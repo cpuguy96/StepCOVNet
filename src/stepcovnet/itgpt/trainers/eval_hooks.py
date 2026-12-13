@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import itertools
 import pathlib
 from typing import Any
 
@@ -12,7 +13,7 @@ from stepcovnet import _placement_common as pc
 from stepcovnet import runtime
 from stepcovnet.ddcl import datasets as ddcl_datasets
 from stepcovnet.itgpt import config, evaluation
-from stepcovnet.itgpt.trainers import checkpoints, common, loss_step
+from stepcovnet.itgpt.trainers import checkpoints, common, cuda_prefetch, loss_step
 
 
 def run_val_loss_pass(
@@ -35,34 +36,60 @@ def run_val_loss_pass(
     raw_model.eval()
     val_loss_accum = torch.zeros((), device=target_device, dtype=torch.float32)
     val_source: Any = (
-        prepacked_val_batches if prepacked_val_batches is not None else iter(val_loader)
+        iter(prepacked_val_batches)
+        if prepacked_val_batches is not None
+        else iter(val_loader)
     )
-    with torch.no_grad():
-        for val_idx in range(validation_steps):
-            raw_val_batch = (
-                val_source[val_idx]
-                if prepacked_val_batches is not None
-                else next(val_source)
-            )
-            val_inputs, val_slots, val_mask, _ = move_fn(
-                raw_val_batch, target_device, audio_dtype=audio_dtype
-            )
-            with runtime.autocast_context(target_device, amp_dtype):
-                val_logits = callables.forward_logits_fn(val_inputs)
-                val_loss = (
-                    callables.val_criterion_fn(
-                        val_logits,
-                        val_slots,
-                        val_mask,
-                        grid_weights_3d=buffers["grid_w_3d_buf"],
-                        slot_pos_weights_3d=buffers["pos_w_3d_buf"],
-                        dice_slot_mask_3d=buffers["dice_mask_3d_buf"],
-                        soft_ece_centers_2d=buffers["ece_centers_2d_buf"],
+    val_prefetcher: cuda_prefetch.CudaAsyncBatchPrefetcher | None = None
+    use_async_val = (
+        validation_steps > 1
+        and move_fn is common.move_batch
+        and cuda_prefetch.should_use_cuda_async_prefetch(target_device, is_tpu=is_tpu)
+    )
+    if use_async_val:
+        # Use direct copy-stream H2D (max_slab_bytes=0) for short per-epoch val passes
+        # to avoid repeated cudaHostAlloc overhead while overlapping H2D with compute.
+        val_prefetcher = cuda_prefetch.CudaAsyncBatchPrefetcher(
+            itertools.islice(val_source, validation_steps),
+            target_device,
+            audio_dtype=audio_dtype,
+            max_slab_bytes=0,
+        )
+        val_iter: Any = val_prefetcher
+    else:
+        val_iter = val_source
+    try:
+        with torch.no_grad():
+            for _ in range(validation_steps):
+                raw_val_batch = next(val_iter)
+                if val_prefetcher is not None:
+                    val_inputs = dict(raw_val_batch[0])
+                    val_inputs.pop("_real_beat_counts", None)
+                    val_slots = raw_val_batch[1]
+                    val_mask = raw_val_batch[2]
+                else:
+                    val_inputs, val_slots, val_mask, _ = move_fn(
+                        raw_val_batch, target_device, audio_dtype=audio_dtype
                     )
-                    if target_device.type == "tpu"
-                    else callables.val_criterion_fn(val_logits, val_slots, val_mask)
-                )
-            val_loss_accum = val_loss_accum + val_loss.detach().float()
+                with runtime.autocast_context(target_device, amp_dtype):
+                    val_logits = callables.forward_logits_fn(val_inputs)
+                    val_loss = (
+                        callables.val_criterion_fn(
+                            val_logits,
+                            val_slots,
+                            val_mask,
+                            grid_weights_3d=buffers["grid_w_3d_buf"],
+                            slot_pos_weights_3d=buffers["pos_w_3d_buf"],
+                            dice_slot_mask_3d=buffers["dice_mask_3d_buf"],
+                            soft_ece_centers_2d=buffers["ece_centers_2d_buf"],
+                        )
+                        if target_device.type == "tpu"
+                        else callables.val_criterion_fn(val_logits, val_slots, val_mask)
+                    )
+                val_loss_accum = val_loss_accum + val_loss.detach().float()
+    finally:
+        if val_prefetcher is not None:
+            val_prefetcher.close()
     if is_tpu:
         runtime.synchronize(target_device)
     return float(val_loss_accum.detach().cpu().item()) / float(validation_steps)

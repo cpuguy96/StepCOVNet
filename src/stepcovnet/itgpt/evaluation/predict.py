@@ -62,14 +62,28 @@ def prepare_eval_tensor_inputs(
     device: torch.device,
     amp_dtype: torch.dtype | None,
 ) -> dict[str, torch.Tensor]:
-    """Cast CPU inputs to target dtypes and move to ``device`` without GPU fp32 spikes."""
+    """Cast inputs to target dtypes and move to ``device`` without GPU fp32 spikes.
+
+    Transfers equal-or-smaller dtypes (e.g. ``float16 -> bfloat16``) directly
+    over PCIe and casts on GPU to avoid slow single-threaded CPU casts; narrows
+    larger dtypes (e.g. ``float32 -> float16/bfloat16``) on CPU first to halve
+    PCIe traffic and peak GPU memory.
+    """
     non_blocking = device.type == "cuda"
     target_audio_dtype = amp_dtype if amp_dtype is not None else torch.float32
     tensor_inputs: dict[str, torch.Tensor] = {}
     for key, val in inputs_t.items():
-        desired = target_audio_dtype if key == "audio" else torch.float32
-        src = val if val.dtype == desired else val.to(dtype=desired)
-        tensor_inputs[key] = src.to(device=device, non_blocking=non_blocking)
+        desired = target_audio_dtype if key in ("audio", "transient") else torch.float32
+        if val.dtype == desired:
+            tensor_inputs[key] = val.to(device=device, non_blocking=non_blocking)
+        elif device.type == "cuda" and val.element_size() <= desired.itemsize:
+            tensor_inputs[key] = val.to(device=device, non_blocking=non_blocking).to(
+                dtype=desired
+            )
+        else:
+            tensor_inputs[key] = val.to(dtype=desired).to(
+                device=device, non_blocking=non_blocking
+            )
     return tensor_inputs
 
 
@@ -305,12 +319,34 @@ def _chart_audio_identity(chart: ddcl_datasets.DdclChart) -> tuple[typing.Any, .
 
 
 def _same_audio_buffer(a: np.ndarray, b: np.ndarray) -> bool:
-    """Return True when ``a`` and ``b`` point to identical beat-audio buffers."""
-    return a is b or (
-        a.shape == b.shape
-        and a.strides == b.strides
-        and a.base is not None
-        and a.base is b.base
+    """Return True when ``a`` and ``b`` point to identical NumPy buffer memory."""
+    if a is b:
+        return True
+    if a.shape != b.shape or a.strides != b.strides or a.dtype != b.dtype:
+        return False
+    return int(a.__array_interface__["data"][0]) == int(
+        b.__array_interface__["data"][0]
+    )
+
+
+def _same_optional_buffer(a: np.ndarray | None, b: np.ndarray | None) -> bool:
+    """Return True when two optional NumPy arrays reference identical memory."""
+    if a is b:
+        return True
+    if a is None or b is None:
+        return False
+    return _same_audio_buffer(a, b)
+
+
+def _array_buffer_identity(arr: np.ndarray | None) -> tuple[typing.Any, ...] | None:
+    """Return a buffer-address identity key invariant across identical NumPy views."""
+    if arr is None:
+        return None
+    return (
+        int(arr.__array_interface__["data"][0]),
+        arr.shape,
+        arr.strides,
+        str(arr.dtype),
     )
 
 
@@ -323,13 +359,14 @@ def _charts_share_audio_inputs(
     c0 = charts[0]
     n_b = int(c0.n_beats)
     ref_audio = c0.beat_audio
+    ref_tr = getattr(c0, "transient_features", None)
+    ref_act = c0.beat_activations
     return all(
         c.song_key == c0.song_key
         and int(c.n_beats) == n_b
         and _same_audio_buffer(c.beat_audio, ref_audio)
-        and getattr(c, "transient_features", None)
-        is getattr(c0, "transient_features", None)
-        and c.beat_activations is c0.beat_activations
+        and _same_optional_buffer(getattr(c, "transient_features", None), ref_tr)
+        and _same_optional_buffer(c.beat_activations, ref_act)
         for c in charts[1:]
     )
 
@@ -535,11 +572,9 @@ def _score_shared_prefix_charts(
             int(c0.n_beats),
             int(max_beats),
             int(padded_len),
-            id(c0.beat_audio),
-            c0.beat_audio.shape,
-            str(c0.beat_audio.dtype),
-            id(tr) if tr is not None else None,
-            id(ba) if ba is not None else None,
+            _array_buffer_identity(c0.beat_audio),
+            _array_buffer_identity(tr),
+            _array_buffer_identity(ba),
             str(target_device),
             str(amp_dtype),
         )
@@ -1029,12 +1064,21 @@ def predict_charts_slots_and_holds(
 
     eff_bs = max(1, int(batch_size))
     n_charts = len(charts)
+    n_unique_songs = len({chart.song_key for chart in charts})
     if any(_is_lazy_chart(chart) for chart in charts) and target_device.type != "xla":
         song_groups: dict[str, list[int]] = {}
         for idx, chart in enumerate(charts):
             song_groups.setdefault(chart.song_key, []).append(idx)
         song_lists = list(song_groups.values())
-        lazy_block_songs = 1 if target_device.type == "cuda" else 16
+        if target_device.type == "cuda":
+            host_ram_gib = runtime.get_system_ram_gib()
+            lazy_block_songs = (
+                max(1, min(eff_bs, 4))
+                if host_ram_gib is None or host_ram_gib >= 24.0
+                else max(1, min(eff_bs, 2))
+            )
+        else:
+            lazy_block_songs = 16
         index_blocks = [
             [
                 idx
@@ -1083,7 +1127,7 @@ def predict_charts_slots_and_holds(
     )
     eval_executor: concurrent.futures.ThreadPoolExecutor | None = (
         concurrent.futures.ThreadPoolExecutor(
-            max_workers=1,
+            max_workers=2 if target_device.type == "cuda" else 1,
             thread_name_prefix="itgpt-eval-prefetch",
         )
         if has_lazy_blocks
@@ -1126,11 +1170,21 @@ def predict_charts_slots_and_holds(
                             ak = (
                                 int(ch.n_beats),
                                 _chart_audio_identity(ch),
-                                id(getattr(ch, "transient_features", None)),
-                                id(ch.beat_activations),
+                                _array_buffer_identity(
+                                    getattr(ch, "transient_features", None)
+                                ),
+                                _array_buffer_identity(ch.beat_activations),
                             )
                             audio_groups.setdefault(ak, []).append(chart_i)
-                        sub_batches = list(audio_groups.values())
+                        shared_groups = [
+                            grp for grp in audio_groups.values() if len(grp) > 1
+                        ]
+                        singleton_indices = [
+                            grp[0] for grp in audio_groups.values() if len(grp) == 1
+                        ]
+                        sub_batches = shared_groups
+                        if singleton_indices:
+                            sub_batches.append(singleton_indices)
                     else:
                         sub_batches = [bucket_indices]
 
@@ -1294,7 +1348,7 @@ def predict_charts_slots_and_holds(
                                 card_np,
                                 hdur_np,
                             )
-                if target_device.type != "xla":
+                if target_device.type != "xla" and n_unique_songs > 64:
                     ddcl_dataset_cache.advise_charts_dontneed(
                         [charts[i] for i in block_chart_indices]
                     )

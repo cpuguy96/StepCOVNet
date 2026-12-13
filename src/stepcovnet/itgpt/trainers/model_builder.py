@@ -434,6 +434,20 @@ def compile_placement_blocks(model: nn.Module) -> None:
         if isinstance(block_list, nn.ModuleList):
             for block in block_list:
                 block.compile(dynamic=None)
+
+    def _compile_bidelta_submodules(
+        blk: arch_families.AdaLNZeroBiDeltaBlock,
+    ) -> None:
+        blk.conv.compile(dynamic=None)
+        blk.ffn.compile(dynamic=None)
+        for branch in (blk.delta_fwd, blk.delta_bwd):
+            if getattr(branch, "_compiled_prep", None) is None:
+                branch._compiled_prep = torch.compile(branch._prep_impl, dynamic=None)
+            if getattr(branch, "_compiled_finish_output", None) is None:
+                branch._compiled_finish_output = torch.compile(
+                    branch._finish_output_impl, dynamic=None
+                )
+
     blocks = getattr(model, "blocks", None)
     if isinstance(blocks, nn.ModuleList):
         for block in blocks:
@@ -453,8 +467,7 @@ def compile_placement_blocks(model: nn.Module) -> None:
                 ):
                     inter_beat.compile(dynamic=None)
                 elif isinstance(inter_beat, arch_families.AdaLNZeroBiDeltaBlock):
-                    inter_beat.conv.compile(dynamic=None)
-                    inter_beat.ffn.compile(dynamic=None)
+                    _compile_bidelta_submodules(inter_beat)
             elif isinstance(
                 block,
                 (
@@ -464,8 +477,33 @@ def compile_placement_blocks(model: nn.Module) -> None:
             ):
                 block.compile(dynamic=None)
             elif isinstance(block, arch_families.AdaLNZeroBiDeltaBlock):
-                block.conv.compile(dynamic=None)
-                block.ffn.compile(dynamic=None)
+                _compile_bidelta_submodules(block)
+    transient_stem = getattr(model, "transient_stem", None)
+    if isinstance(transient_stem, nn.Module):
+        ts_any: Any = transient_stem
+        enc_impl = getattr(ts_any, "_encode_with_slot48_impl", None)
+        if (
+            callable(enc_impl)
+            and getattr(ts_any, "_compiled_encode_slot48", None) is None
+        ):
+            ts_any._compiled_encode_slot48 = torch.compile(enc_impl, dynamic=None)
+        delta_impl = getattr(ts_any, "_slot48_logit_delta_impl", None)
+        if (
+            callable(delta_impl)
+            and getattr(ts_any, "_compiled_slot48_logit_delta", None) is None
+        ):
+            ts_any._compiled_slot48_logit_delta = torch.compile(
+                delta_impl, dynamic=None
+            )
+    hold_event = getattr(model, "hold_event", None)
+    if isinstance(hold_event, nn.Module):
+        he_any: Any = hold_event
+        hold_impl = getattr(he_any, "_forward_full_impl", None)
+        if (
+            callable(hold_impl)
+            and getattr(he_any, "_compiled_forward_full", None) is None
+        ):
+            he_any._compiled_forward_full = torch.compile(hold_impl, dynamic=None)
     if (
         getattr(model, "use_audio_context", False)
         and hasattr(model, "_compiled_extract_audio_context")

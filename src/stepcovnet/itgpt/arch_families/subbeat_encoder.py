@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 import torch
 from torch import nn
 from torch.nn import functional as nn_func
@@ -91,6 +93,8 @@ class TransientSubBeatEncoder(nn.Module):
         common.init_linear_or_conv(self.slot48_res_proj)
         nn.init.zeros_(self.slot48_film_proj.weight)
         nn.init.zeros_(self.slot48_logit_head.weight)
+        self._compiled_encode_slot48: Any = None
+        self._compiled_slot48_logit_delta: Any = None
         self.register_load_state_dict_pre_hook(self._backfill_legacy_slot48_state_dict)
 
     @staticmethod
@@ -218,6 +222,29 @@ class TransientSubBeatEncoder(nn.Module):
         fused = (h_sub * (1.0 + torch.tanh(gamma)) + beta + res) * m_sub
         return fused, t_feat
 
+    def _encode_with_slot48_impl(
+        self,
+        h_sub: torch.Tensor,
+        transient: torch.Tensor,
+        beat_mask: torch.Tensor,
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor | None]:
+        fused, t_feat24 = self.forward(h_sub, transient, beat_mask)
+        if int(transient.shape[2]) != constants.N_SLOTS:
+            return fused, t_feat24, None
+        m_b = beat_mask.to(dtype=torch.bool)
+        t_nz = transient.abs().amax(dim=(-2, -1)) > 0.0
+        active_b = m_b & t_nz
+        t_feat48 = self._encode_dws_conv(
+            transient,
+            in_proj=self.slot48_in_proj,
+            dw_conv=self.slot48_dw_conv,
+            pw_proj=self.slot48_pw_proj,
+            norm=self.slot48_norm,
+            active_b=active_b,
+            out_dtype=h_sub.dtype,
+        )
+        return fused, t_feat24, t_feat48
+
     def encode_with_slot48(
         self,
         h_sub: torch.Tensor,
@@ -236,22 +263,12 @@ class TransientSubBeatEncoder(nn.Module):
             ``(B, T, 48, sub_width)`` when ``transient.shape[2] == 48`` and
             ``None`` otherwise.
         """
-        fused, t_feat24 = self.forward(h_sub, transient, beat_mask)
-        if int(transient.shape[2]) != constants.N_SLOTS:
-            return fused, t_feat24, None
-        m_b = beat_mask.to(dtype=torch.bool)
-        t_nz = transient.abs().amax(dim=(-2, -1)) > 0.0
-        active_b = m_b & t_nz
-        t_feat48 = self._encode_dws_conv(
-            transient,
-            in_proj=self.slot48_in_proj,
-            dw_conv=self.slot48_dw_conv,
-            pw_proj=self.slot48_pw_proj,
-            norm=self.slot48_norm,
-            active_b=active_b,
-            out_dtype=h_sub.dtype,
-        )
-        return fused, t_feat24, t_feat48
+        if (
+            self._compiled_encode_slot48 is not None
+            and not torch.compiler.is_compiling()
+        ):
+            return self._compiled_encode_slot48(h_sub, transient, beat_mask)
+        return self._encode_with_slot48_impl(h_sub, transient, beat_mask)
 
     def slot48_zero_grad_tie(self) -> torch.Tensor:
         """Return a scalar ``0.0`` tensor tying all native 48-slot parameters.
@@ -270,23 +287,12 @@ class TransientSubBeatEncoder(nn.Module):
         )
         return acc * 0.0
 
-    def slot48_logit_delta(
+    def _slot48_logit_delta_impl(
         self,
         h_sub24: torch.Tensor,
         transient_feat48: torch.Tensor,
         beat_mask: torch.Tensor,
     ) -> torch.Tensor:
-        """Compute native 48-slot zero-biased FiLM + residual logit delta.
-
-        Args:
-            h_sub24: Sub-beat hidden features ``(B, T, 24, sub_width)``.
-            transient_feat48: Encoded 48-slot features ``(B, T, 48, sub_width)``.
-            beat_mask: Boolean valid-beat mask ``(B, T)``.
-
-        Returns:
-            Float32 logit delta ``(B, T, 48)``, exact ``0.0`` when
-            ``transient_feat48 == 0`` or ``~beat_mask``.
-        """
         batch_size, n_beats, _, _ = transient_feat48.shape
         m_b = beat_mask.to(dtype=torch.bool)
         t_nz = transient_feat48.abs().amax(dim=(-2, -1)) > 0.0
@@ -319,6 +325,32 @@ class TransientSubBeatEncoder(nn.Module):
         mod48 = mod48 * active_48_dtype
         delta = common.fp32_linear(mod48, self.slot48_logit_head).squeeze(-1)
         return delta * active_48.squeeze(-1).float()
+
+    def slot48_logit_delta(
+        self,
+        h_sub24: torch.Tensor,
+        transient_feat48: torch.Tensor,
+        beat_mask: torch.Tensor,
+    ) -> torch.Tensor:
+        """Compute native 48-slot zero-biased FiLM + residual logit delta.
+
+        Args:
+            h_sub24: Sub-beat hidden features ``(B, T, 24, sub_width)``.
+            transient_feat48: Encoded 48-slot features ``(B, T, 48, sub_width)``.
+            beat_mask: Boolean valid-beat mask ``(B, T)``.
+
+        Returns:
+            Float32 logit delta ``(B, T, 48)``, exact ``0.0`` when
+            ``transient_feat48 == 0`` or ``~beat_mask``.
+        """
+        if (
+            self._compiled_slot48_logit_delta is not None
+            and not torch.compiler.is_compiling()
+        ):
+            return self._compiled_slot48_logit_delta(
+                h_sub24, transient_feat48, beat_mask
+            )
+        return self._slot48_logit_delta_impl(h_sub24, transient_feat48, beat_mask)
 
 
 class SubBeatSkipHead(nn.Module):

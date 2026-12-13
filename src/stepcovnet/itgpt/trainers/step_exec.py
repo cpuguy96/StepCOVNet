@@ -370,8 +370,13 @@ def run_train_epoch(
             raw_teacher_mask = raw_inputs.pop("_teacher_mask", None)
             raw_subslot_offsets = raw_inputs.pop("_subslot_offsets", None)
             raw_hold_dur_targets = raw_inputs.pop("_hold_dur_targets", None)
+            precomputed_real_counts = raw_inputs.pop("_real_beat_counts", None)
             if silence_neg_prob > 0.0:
-                real_beat_counts = [int(v) for v in raw_mask.sum(dim=1).tolist()]
+                real_beat_counts = (
+                    list(precomputed_real_counts)
+                    if precomputed_real_counts is not None
+                    else [int(v) for v in raw_mask.sum(dim=1).tolist()]
+                )
                 raw_inputs, raw_slots, raw_hold_slots, raw_teacher_probs = aug_fn(
                     raw_inputs,
                     raw_slots,
@@ -391,41 +396,62 @@ def run_train_epoch(
                         raw_hold_dur_targets = raw_hold_dur_targets.masked_fill(
                             silent_beats.unsqueeze(-1), -100
                         )
-            aug_batch = (
-                (raw_inputs, raw_slots, raw_mask, raw_hold_slots)
-                if raw_hold_slots is not None
-                else (raw_inputs, raw_slots, raw_mask)
-            )
-            inputs, slots, mask, hold_slots = move_fn(
-                aug_batch, target_device, audio_dtype=audio_dtype
-            )
-            non_blocking_kd = target_device.type == "cuda"
-            teacher_probs = (
-                raw_teacher_probs.to(
-                    target_device, non_blocking=non_blocking_kd
-                ).float()
-                if raw_teacher_probs is not None
-                else None
-            )
-            teacher_mask = (
-                raw_teacher_mask.to(target_device, non_blocking=non_blocking_kd)
-                if raw_teacher_mask is not None
-                else None
-            )
-            subslot_offsets = (
-                raw_subslot_offsets.to(
-                    target_device, non_blocking=non_blocking_kd
-                ).float()
-                if raw_subslot_offsets is not None
-                else None
-            )
-            hold_dur_targets = (
-                raw_hold_dur_targets.to(
-                    target_device, non_blocking=non_blocking_kd
-                ).long()
-                if raw_hold_dur_targets is not None
-                else None
-            )
+            preloaded_on_device = raw_mask.device == target_device
+            if preloaded_on_device:
+                inputs = raw_inputs
+                slots = raw_slots
+                mask = raw_mask
+                hold_slots = raw_hold_slots
+                teacher_probs = (
+                    raw_teacher_probs.float() if raw_teacher_probs is not None else None
+                )
+                teacher_mask = raw_teacher_mask
+                subslot_offsets = (
+                    raw_subslot_offsets.float()
+                    if raw_subslot_offsets is not None
+                    else None
+                )
+                hold_dur_targets = (
+                    raw_hold_dur_targets.long()
+                    if raw_hold_dur_targets is not None
+                    else None
+                )
+            else:
+                aug_batch = (
+                    (raw_inputs, raw_slots, raw_mask, raw_hold_slots)
+                    if raw_hold_slots is not None
+                    else (raw_inputs, raw_slots, raw_mask)
+                )
+                inputs, slots, mask, hold_slots = move_fn(
+                    aug_batch, target_device, audio_dtype=audio_dtype
+                )
+                non_blocking_kd = target_device.type == "cuda"
+                teacher_probs = (
+                    raw_teacher_probs.to(
+                        target_device, non_blocking=non_blocking_kd
+                    ).float()
+                    if raw_teacher_probs is not None
+                    else None
+                )
+                teacher_mask = (
+                    raw_teacher_mask.to(target_device, non_blocking=non_blocking_kd)
+                    if raw_teacher_mask is not None
+                    else None
+                )
+                subslot_offsets = (
+                    raw_subslot_offsets.to(
+                        target_device, non_blocking=non_blocking_kd
+                    ).float()
+                    if raw_subslot_offsets is not None
+                    else None
+                )
+                hold_dur_targets = (
+                    raw_hold_dur_targets.to(
+                        target_device, non_blocking=non_blocking_kd
+                    ).long()
+                    if raw_hold_dur_targets is not None
+                    else None
+                )
             if not is_tpu:
                 for key in (
                     "audio",

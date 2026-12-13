@@ -20,6 +20,7 @@ from stepcovnet.itgpt import beat_hmm, config, datasets, losses, models
 from stepcovnet.itgpt.trainers import (
     checkpoints,
     common,
+    cuda_prefetch,
     eval_hooks,
     loss_step,
     model_builder,
@@ -461,6 +462,7 @@ def train_placement(
     )
 
     prefetch_iter: prefetch.ThreadedPrefetchIter | None = None
+    cuda_prefetch_iter: cuda_prefetch.CudaAsyncBatchPrefetcher | None = None
     perf_warned: set[str] = set()
     steady_epoch = (
         3 if (is_compiled and target_device.type == "cuda" and total_epochs >= 3) else 2
@@ -470,6 +472,13 @@ def train_placement(
         if train_workers == 0:
             prefetch_iter = prefetch_cls(train_iter, max_prefetch=2)
             train_iter = prefetch_iter
+        if cuda_prefetch.should_use_cuda_async_prefetch(target_device, is_tpu=is_tpu):
+            cuda_prefetch_iter = cuda_prefetch.CudaAsyncBatchPrefetcher(
+                train_iter,
+                target_device,
+                audio_dtype=audio_dtype,
+            )
+            train_iter = cuda_prefetch_iter
         for epoch_idx in range(start_epoch, total_epochs):
             epoch_num = epoch_idx + 1
             last_completed_epoch = epoch_num
@@ -639,6 +648,8 @@ def train_placement(
             if stopped_early:
                 break
     finally:
+        if cuda_prefetch_iter is not None:
+            cuda_prefetch_iter.close()
         if prefetch_iter is not None:
             prefetch_iter.close()
         if writer is not None:

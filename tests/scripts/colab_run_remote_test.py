@@ -1433,6 +1433,35 @@ class ColabRunRemoteTests(unittest.TestCase):
             self.assertEqual(res_fail.returncode, 125)
             self.assertIn("RuntimeError: Connection was lost.", res_fail.stderr)
 
+            # Rich traceback emitted on stdout must also be suppressed on transient retry.
+            counter.unlink()
+            fake_colab.write_text(
+                "#!/usr/bin/env python3\n"
+                "import pathlib, sys, time\n"
+                f"p = pathlib.Path({str(counter)!r})\n"
+                "n = int(p.read_text()) + 1 if p.exists() else 1\n"
+                "p.write_text(str(n))\n"
+                "if n == 1:\n"
+                "    sys.stdout.write('╭─ Traceback (most recent call last) ─╮\\n')\n"
+                "    sys.stdout.write('RuntimeError: Connection was lost.\\n')\n"
+                "    sys.stdout.flush()\n"
+                "    time.sleep(30)\n"
+                "print('[remote] recovered stdout ok')\n",
+                encoding="utf-8",
+            )
+            fake_colab.chmod(0o755)
+            res_out = subprocess.run(
+                ["bash", "-c", wrapper],
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=30,
+            )
+            self.assertEqual(res_out.returncode, 0, msg=res_out.stderr)
+            self.assertIn("[remote] recovered stdout ok", res_out.stdout)
+            self.assertNotIn("Traceback", res_out.stdout)
+            self.assertNotIn("RuntimeError: Connection was lost.", res_out.stdout)
+
     def test_read_rclone_access_token_proactively_refreshes_expiring_token(
         self,
     ) -> None:

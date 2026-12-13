@@ -60,6 +60,19 @@ class Slot48Counts:
         ).f_score
 
 
+def _counts_from_bool(
+    pred_bin: np.ndarray, tgt_bin: np.ndarray, n_pos: int
+) -> Slot48Counts:
+    """Compute TP/FP/FN counts from precomputed boolean arrays without extra copies."""
+    n_pred = int(np.count_nonzero(pred_bin))
+    true_positives = int(np.count_nonzero(pred_bin & tgt_bin))
+    return Slot48Counts(
+        true_positives=true_positives,
+        false_positives=n_pred - true_positives,
+        false_negatives=n_pos - true_positives,
+    )
+
+
 def counts_at_threshold(
     pred: np.ndarray,
     target: np.ndarray,
@@ -77,14 +90,8 @@ def counts_at_threshold(
     """
     pred_bin = np.asarray(pred, dtype=np.float64) >= float(threshold)
     tgt_bin = np.asarray(target, dtype=np.float64) >= 0.5
-    true_positives = int(np.logical_and(pred_bin, tgt_bin).sum())
-    false_positives = int(np.logical_and(pred_bin, np.logical_not(tgt_bin)).sum())
-    false_negatives = int(np.logical_and(np.logical_not(pred_bin), tgt_bin).sum())
-    return Slot48Counts(
-        true_positives=true_positives,
-        false_positives=false_positives,
-        false_negatives=false_negatives,
-    )
+    n_pos = int(np.count_nonzero(tgt_bin))
+    return _counts_from_bool(pred_bin, tgt_bin, n_pos)
 
 
 def sweep_slot_counts(
@@ -106,12 +113,15 @@ def sweep_slot_counts(
         Tuple ``(counts_primary, best_f1, best_threshold)``.
     """
     primary = float(threshold)
-    counts_primary = counts_at_threshold(pred_all, tgt_all, primary)
+    pred_f64 = np.asarray(pred_all, dtype=np.float64)
+    tgt_bin = np.asarray(tgt_all, dtype=np.float64) >= 0.5
+    n_pos = int(np.count_nonzero(tgt_bin))
+    counts_primary = _counts_from_bool(pred_f64 >= primary, tgt_bin, n_pos)
     best_threshold = primary
     best_f1 = counts_primary.f_score
     for tau in thresholds:
         tau_f = float(tau)
-        score = counts_at_threshold(pred_all, tgt_all, tau_f).f_score
+        score = _counts_from_bool(pred_f64 >= tau_f, tgt_bin, n_pos).f_score
         if score > best_f1:
             best_f1 = score
             best_threshold = tau_f

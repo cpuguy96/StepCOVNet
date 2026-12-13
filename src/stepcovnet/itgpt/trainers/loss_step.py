@@ -702,8 +702,6 @@ def build_step_callables(
         forward_from_prefix_fn = raw_model.forward_from_audio_prefix
     if target_device.type == "cuda" and compile_cuda_loss:
         loss_from_outputs_fn = torch.compile(_loss_from_outputs, dynamic=None)
-        if beat_grid_jitter_fn is not None:
-            beat_grid_jitter_fn = torch.compile(beat_grid_jitter_fn, dynamic=None)
     if target_device.type == "tpu":
         compile_tpu = common.resolve_facade_hook(
             "compile_tpu_callable",

@@ -215,3 +215,130 @@ def test_compile_placement_blocks_compiles_bidelta_and_axial2d_inter_beat() -> N
             assert mock_compile.call_count > 0
             for call in mock_compile.call_args_list:
                 assert call.kwargs.get("dynamic") is None
+
+
+def test_compile_placement_blocks_covers_transient_hold_event_and_bidelta_prep_finish() -> (
+    None
+):
+    """compile_placement_blocks compiles transient_stem, hold_event, and BiDelta prep/finish."""
+    exp_cfg = config.ItgptExperimentConfig(
+        dataset=config.ItgptDatasetConfig(
+            training_index_path="data/dummy.json",
+            audio_feature_type="mert",
+            n_frames_per_beat=48,
+            difficulty_source="density",
+        ),
+        model=config.ItgptModelConfig(
+            model_arch="unet_deltanet",
+            d_model=64,
+            n_heads=4,
+            n_enc_layers=2,
+            conformer_interval=2,
+            gla_chunk_size=16,
+            use_transient_stream=True,
+            transient_dim=56,
+            hold_event_head=True,
+            hold_event_temporal_conv=True,
+            hold_active_head=True,
+        ),
+        run=config.ItgptRunConfig(epoch=1),
+    )
+    model = model_builder.build_model(exp_cfg, feature_dim=32)
+    compiled_fns: list[tuple[object, object]] = []
+
+    def _spy_torch_compile(fn: object, *args: object, **kwargs: object) -> object:
+        del args
+        compiled_fns.append((fn, kwargs.get("dynamic")))
+        return fn
+
+    with (
+        mock.patch("torch.nn.Module.compile"),
+        mock.patch("torch.compile", side_effect=_spy_torch_compile),
+    ):
+        model_builder.compile_placement_blocks(model)
+
+    assert model.transient_stem is not None
+    assert model.transient_stem._compiled_encode_slot48 is not None
+    assert model.transient_stem._compiled_slot48_logit_delta is not None
+    assert model.hold_event is not None
+    assert model.hold_event._compiled_forward_full is not None
+    blk0 = model.blocks[0]
+    assert isinstance(blk0, arch_families.AdaLNZeroBiDeltaBlock)
+    assert blk0.delta_fwd._compiled_prep is not None
+    assert blk0.delta_fwd._compiled_finish_output is not None
+    assert blk0.delta_bwd._compiled_prep is not None
+    assert blk0.delta_bwd._compiled_finish_output is not None
+    assert all(dyn is None for _, dyn in compiled_fns)
+
+
+def test_shared_prefix_recognizes_sliced_transient_and_beat_activation_views() -> None:
+    """Charts slicing the same song's transient/activation arrays share one audio prefix."""
+    import numpy as np
+
+    from stepcovnet.ddcl import datasets as ddcl_datasets
+    from stepcovnet.itgpt.evaluation import predict
+
+    n_beats = 16
+    shared_audio = np.ones((n_beats + 2, 4, 8), dtype=np.float16)
+    shared_tr = np.ones((n_beats + 2, 4, 6), dtype=np.float16)
+    shared_act = np.ones((n_beats + 2, 4, 2), dtype=np.float16)
+
+    def _mk(meter: int) -> ddcl_datasets.DdclChart:
+        return ddcl_datasets.DdclChart(
+            song_key="pack/song_a",
+            difficulty=f"d{meter}",
+            meter=meter,
+            beat_audio=shared_audio[:n_beats],
+            stream=np.zeros((n_beats, 2), dtype=np.float32),
+            slots=np.zeros((n_beats, 48), dtype=np.float32),
+            memlen=16,
+            gt_times_sec=np.zeros(0, dtype=np.float64),
+            beat_activations=shared_act[:n_beats],
+            transient_features=shared_tr[:n_beats],
+        )
+
+    c0, c1, c2 = _mk(3), _mk(6), _mk(9)
+    assert c0.transient_features is not c1.transient_features
+    assert c0.beat_activations is not c1.beat_activations
+    assert predict._charts_share_audio_inputs([c0, c1, c2])
+    assert predict._array_buffer_identity(
+        c0.transient_features
+    ) == predict._array_buffer_identity(c1.transient_features)
+    assert predict._array_buffer_identity(
+        c0.beat_activations
+    ) == predict._array_buffer_identity(c1.beat_activations)
+
+
+def test_vectorized_binary_auroc_matches_tie_aware_reference() -> None:
+    """Vectorized _binary_auroc matches exact Mann-Whitney U midrank formula under ties."""
+    import numpy as np
+
+    from stepcovnet.itgpt.evaluation import slot48
+
+    rng = np.random.default_rng(7)
+    scores = rng.choice(
+        np.array([0.0, 0.1, 0.25, 0.5, 0.75, 1.0], dtype=np.float32), 2000
+    )
+    labels = rng.random(2000) < 0.12
+
+    # Naive O(N) tie-aware midrank reference
+    y = labels.astype(np.bool_)
+    s = scores.astype(np.float64)
+    order = np.argsort(s, kind="mergesort")
+    s_sorted = s[order]
+    ranks = np.empty(s.size, dtype=np.float64)
+    diff_idx = np.flatnonzero(np.diff(s_sorted) != 0) + 1
+    for lo, hi in zip(
+        np.concatenate(([0], diff_idx)),
+        np.concatenate((diff_idx, [s.size])),
+        strict=True,
+    ):
+        ranks[lo:hi] = 0.5 * float(lo + hi + 1)
+    n_pos = int(np.count_nonzero(y))
+    n_neg = int(y.size - n_pos)
+    ref = float((np.sum(ranks[y[order]]) - 0.5 * n_pos * (n_pos + 1)) / (n_pos * n_neg))
+
+    got = slot48._binary_auroc(scores, labels)
+    assert got == pytest.approx(ref, abs=1e-12)
+    assert np.isnan(slot48._binary_auroc(scores, np.zeros_like(labels)))
+    assert np.isnan(slot48._binary_auroc(scores, np.ones_like(labels)))
