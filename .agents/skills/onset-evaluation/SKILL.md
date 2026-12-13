@@ -61,6 +61,15 @@ python scripts/itgpt_scoreboard.py --filter fraxtil_orig
 python scripts/itgpt_scoreboard.py --filter 300t_50v
 ```
 
+### Stage-1 decode sweep methodology
+
+Follow these four steps directly (no need to mine old `EXP`/`NOTE` archives when designing a decode sweep):
+
+- **Extract once on GPU, sweep fast on CPU:** Extract and cache raw `(N_beats, 48)` Stage-1 ensemble probabilities once on GPU (e.g., via `scripts/eval_e2e_charts.py` / cached `.npz` probs), then run fast CPU decode sweeps over that cache rather than rerunning full GPU `eval_e2e_charts.py` per decode knob.
+- **Inspect rare-slot quantiles before slot relaxation:** Inspect raw unmasked probability quantiles (`p50`/`p90`/`p99`) and max values on rare non-16th/24th slots (`32nd`/`64th`) to diagnose training-prevalence under-prediction before wiring pass-through `--s1_allowed_slots` relaxation.
+- **Micro-averaged event F1 parity:** Report **micro-averaged event F1** (`micro_event_f1`) matching `eval_e2e.json` alongside a baseline parity check rather than relying on macro F1 alone.
+- **Separate eval-harness knobs from raw-audio `generate.py` transfer:** Keep oracle-grid / oracle-`target_n` eval-harness knobs separate from deployable raw-audio `scripts/generate.py` transfer (where `DifficultyPreset` supplies target density), and validate promoted decode changes end-to-end on `scripts/generate.py` packs.
+
 ## Hygiene and interpretation rules
 
 - **Check disk before re-running:** Inspect [EXPERIMENT_LOG.md](../../../docs/research/EXPERIMENT_LOG.md), `experiments/colab/`, and `logs/` first — if an eval JSON already exists for that checkpoint, read it rather than re-running.

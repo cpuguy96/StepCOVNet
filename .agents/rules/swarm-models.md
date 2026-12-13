@@ -9,8 +9,7 @@ trigger: model_decision
 
 - Under Plan-Execute / Orchestrator mode, planning turns run on the user's selected top model (for example `Gemini 4 Neon (High)` / `gemini-4-neon-high`) while execution turns run on a faster execution model (such as `gemini-4-hydrogen-high`).
 - Creating a swarm during an execution turn registers `coordinator` on the execution model by default if `model` is left unset.
-- **Always pin `coordinator` immediately** right after creating the swarm via `swarm{action:"model", name:"coordinator", model:"<planner-model>"}` (e.g., `"gemini-4-neon-high"`) so coordination runs on the user's selected top model.
-- **Post-compaction & `exit_plan_mode` drift audit:** In Orchestrator / Plan-Execute mode, an `exit_plan_mode` handoff followed by context compaction can leave `coordinator` stuck on the execution model (`gemini-4-hydrogen-high`) if it was not pinned. Immediately upon resuming after context compaction, check `coordinator`'s live model via `swarm{action:"status"}` and re-pin it with `swarm{action:"model", name:"coordinator", model:"gemini-4-neon-high"}` whenever drifted.
+- **Turn-1 & post-compaction drift audit:** Check `coordinator`'s live model via `swarm{action:"status"}` **both on Turn 1** right after creating the swarm **and immediately after resuming from `exit_plan_mode` / context compaction** (where `coordinator` can drift back to `gemini-4-hydrogen-high`), and immediately call `swarm{action:"model", name:"coordinator", model:"gemini-4-neon-high"}` whenever drifted.
 
 ## 2. Role-based Hydrogen effort tiering (user-authorized)
 

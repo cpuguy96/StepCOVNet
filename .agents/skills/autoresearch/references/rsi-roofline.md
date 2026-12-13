@@ -5,14 +5,14 @@ Applies to every accelerator lane (**GPU and TPU**), evaluation script, and oute
 ## End-to-end `dispatch -> next dispatch` speedups
 
 - **Optimize any `>5 min` bottleneck in parallel:** Profile outer infra (`--idle-timeout 25` + `--reuse-session` warm VM reuse, minimal `--datasets` streaming, persistent `/content/xla_cache`, Inductor cache) and inner loops (epoch time, free-run decoding, teacher caching, ensemble sweeps).
-- **Keep unit tests `<15s` per module:** Wrap CPU-only runs (`pre_submit.py --fast`, `pyright`, multi-module `pytest`, CPU OOF sweeps) in `flock /tmp/stepcovnet_cpu_tests.lock env CUDA_VISIBLE_DEVICES="" OMP_NUM_THREADS=4 OPENBLAS_NUM_THREADS=4 ...`, and keep local CUDA GPU evals/benchmarks behind `flock /tmp/stepcovnet_gpu.lock ...` so long GPU evals never block fast CPU tests; run `-k <test>` when a heavy CPU sweep holds `/tmp/stepcovnet_cpu_tests.lock`.
+- **Keep unit tests `<15s` per module & filter with `-k` during OOF sweeps:** Wrap CPU-only runs (`pre_submit.py --fast`, `pyright`, multi-module `pytest`, CPU OOF sweeps) in `flock /tmp/stepcovnet_cpu_tests.lock env CUDA_VISIBLE_DEVICES="" OMP_NUM_THREADS=4 OPENBLAS_NUM_THREADS=4 ...`, and keep local CUDA GPU evals/benchmarks behind `flock /tmp/stepcovnet_gpu.lock ...` so long GPU evals never block fast CPU tests. **CPU mutex `-k` rule during OOF sweeps:** while a CPU OOF sweep holds `/tmp/stepcovnet_cpu_tests.lock` (or runs alongside tests), always pass targeted `pytest -k <test>` (never full-suite runs) and keep each single-module test `<15s`.
 
 ## Hardware roofline audit (never stop at high `train %`)
 
 Inside `train %`, benchmark every run against peak hardware capability:
 
 1. **`data_wait_s` vs `gpu_compute_s`:** `>30%` CPU data-wait is P0 (`>15%` triggers perf-audit `WARN`).
-2. **Silicon MFU & H2D PCIe `GB/ep`:** Flag `<15%` MFU vs peak device TFLOPS; pre-pool redundant frames and deduplicate R-Drop encoders (`fuse_rdrop_batch`).
+2. **Silicon MFU & H2D PCIe `GB/ep`:** Grade epoch time against `<15%` silicon MFU vs peak device TFLOPS and H2D `GB/ep` (never stop at `data_wait_s < 30%` or prior-run deltas); pre-pool redundant audio frames and use **R-Drop encoder deduplication** (sharing the frozen/deterministic encoder forward pass once across both R-Drop views rather than running the encoder twice, plus `fuse_rdrop_batch` for decoder heads).
 3. **Supervised-token ratio & compilation:** Fix `1/ctx` wasted passes (multi-target windows over single-step passes) and verify `compile_model=True` / `bf16` tensor-core readiness on GPU/TPU.
 4. **Cross-tier scaling & speedup-flag propagation:** Check `A100` vs `L4` vs `T4` epoch scaling (`<1.8x` signals a host/H2D bottleneck) and verify cloned configs preserve `fuse_rdrop_batch`, `ddcl_steps_per_chart`, `ddcl_target_steps`, `tpu_sync_every_steps`, and `early_stopping_patience`.
 
