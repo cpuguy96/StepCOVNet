@@ -9,6 +9,8 @@ description: Runs StepCOVNet GPU training and MERT extraction on Windows via WSL
 
 On Windows, **CPU work stays in the clone's Windows venv**; **CUDA work runs in WSL**. The repo clone can live on any drive or folder — dispatch code derives WSL paths from the current checkout, not from a fixed username or drive-mount path. See [python-env.md](../../rules/python-env.md) for Python executable overrides (`WSL_VENV`, `STEPCOVNET_WSL_PYTHON`, `STEPCOVNET_IN_WSL`, `STEPCOVNET_NO_WSL`).
 
+- **Hardware-agnostic local GPU:** Never hardcode a specific local GPU model name or fixed VRAM/architecture assumptions in code, configs, tests, rules, or skills (the repo runs across different desktop and travel GPUs). Always detect VRAM and compute capability dynamically at runtime (`torch.cuda.get_device_properties`, `torch.cuda.get_device_capability`, `runtime.resolve_amp_dtype`); displaying the dynamically queried live GPU name (`torch.cuda.get_device_name`) in runtime logs/telemetry and historical experiment records is encouraged.
+
 | Setting | Default | Override |
 | ------- | ------- | -------- |
 | WSL venv root | `$HOME/stepcovnet-venv-wsl` | `WSL_VENV` |

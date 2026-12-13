@@ -6,6 +6,7 @@ Back to [self-journal.md](../self-journal.md).
 
 | ID | Timestamp | Category | Title |
 | -- | --------- | -------- | ----- |
+| [JRN-20261208-01](2026-12-08/JRN-20261208-01.md) | 2026-12-08 01:21:00 | convention | Enforce downward-ratcheting perf gates and concise 4-table mid-swarm status check-in |
 | [JRN-20261207-13](2026-12-07/JRN-20261207-13.md) | 2026-12-07 21:49:30 | mistake | Close `perf-watch` sub-ceiling and local E2E `[PERF WARNING]` blind spot and fix in-process SSL reload thrashing |
 | [JRN-20261207-12](2026-12-07/JRN-20261207-12.md) | 2026-12-07 21:36:00 | mistake | Enforce read-only blind OOD holdout audit and ban scalar val decode micro-tuning in `e2e-generation.md` |
 | [JRN-20261207-11](2026-12-07/JRN-20261207-11.md) | 2026-12-07 19:52:00 | mistake | Consolidate empirical ML findings into `EXPERIMENT_LOG.md` and prefer code/consolidation over parallel docs/prose |

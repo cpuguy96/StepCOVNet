@@ -44,6 +44,7 @@ Create `docs/agents/journal/YYYY-MM-DD/JRN-YYYYMMDD-NN.md` (with frontmatter or 
 
 | ID | Timestamp | Category | Title |
 | -- | --------- | -------- | ----- |
+| [JRN-20261213-05](journal/2026-12-13/JRN-20261213-05.md) | 2026-12-13 15:35:00 | steering | Generic Pro-medium grader policy in configs/agent_eval.json, mechanical resolved-model verification, and eval-harness RSI |
 | [JRN-20261213-04](journal/2026-12-13/JRN-20261213-04.md) | 2026-12-13 15:16:00 | fix | Enforce hardware-floor audit upfront at feature-authoring time + fix GPU/val loops |
 | [JRN-20261213-03](journal/2026-12-13/JRN-20261213-03.md) | 2026-12-13 14:43:00 | mistake | Never report Ep 2-3 as clean while [PERF WARNING] banners fire; fix --reuse-session SSD cache bypass, parallel song prefetch, and DeltaNet O(log N) scan |
 | [JRN-20261213-02](journal/2026-12-13/JRN-20261213-02.md) | 2026-12-13 14:00:00 | mistake | Require config-diff audit before cloning training waves so proven knobs like `beat_grid_jitter_max_frames` are never silently dropped |
@@ -63,5 +64,4 @@ Create `docs/agents/journal/YYYY-MM-DD/JRN-YYYYMMDD-NN.md` (with frontmatter or 
 | [JRN-20261208-04](journal/2026-12-08/JRN-20261208-04.md) | 2026-12-08 03:24:00 | mistake | Reconcile telemetry outputs against newest live runs and enforce `train_log_stale` invariant |
 | [JRN-20261208-03](journal/2026-12-08/JRN-20261208-03.md) | 2026-12-08 02:44:30 | convention | Enforce Hydrogen-only swarm workers (never Neon or Claude/Sonnet) |
 | [JRN-20261208-02](journal/2026-12-08/JRN-20261208-02.md) | 2026-12-08 01:44:00 | mistake | Resolve 3-way git push conflict with coordinator periodic push cadence |
-| [JRN-20261208-01](journal/2026-12-08/JRN-20261208-01.md) | 2026-12-08 01:21:00 | convention | Enforce downward-ratcheting perf gates and concise 4-table mid-swarm status check-in |
 *(Older entries archived in [journal/INDEX_ARCHIVE.md](journal/INDEX_ARCHIVE.md).)*

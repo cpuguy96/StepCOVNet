@@ -148,7 +148,7 @@ class StaticRunnersTest(unittest.TestCase):
             self.assertEqual(len(static_runners.FUSED_ENSEMBLE_RUNNER_CACHE), 0)
             mock_reset.assert_not_called()
 
-            # Under 8 GB RTX 2080 tight VRAM (< 3.5 GB free), evicts even same-bucket LRU.
+            # Under tight GPU VRAM (< 3.5 GB free), evicts even same-bucket LRU.
             # Only calls torch.compiler.reset() when critically low (< 1.0 GB or > 85%).
             static_runners.FUSED_ENSEMBLE_RUNNER_CACHE[k2] = _CompiledRunner()
             with (
