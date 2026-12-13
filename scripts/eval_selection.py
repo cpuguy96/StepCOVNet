@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import sys
 
-from stepcovnet import wsl_gpu
+from stepcovnet.core import wsl_gpu
 
 wsl_gpu.bootstrap_gpu_script("scripts/eval_selection.py")
 

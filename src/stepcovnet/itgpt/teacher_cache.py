@@ -15,8 +15,6 @@ from torch import nn
 
 from stepcovnet import runtime
 from stepcovnet.dataset_prep import training_index
-from stepcovnet.ddcl import dataset_cache
-from stepcovnet.ddcl import datasets as ddcl_datasets
 from stepcovnet.itgpt import (
     config,
     datasets,
@@ -25,6 +23,8 @@ from stepcovnet.itgpt import (
     teacher_cache_io,
     trainers,
 )
+from stepcovnet.slot48 import dataset_cache
+from stepcovnet.slot48 import datasets as ddcl_datasets
 
 VALID_BLEND_MODES = teacher_cache_blend.VALID_BLEND_MODES
 ActiveSlotCalibrationResult = teacher_cache_blend.ActiveSlotCalibrationResult

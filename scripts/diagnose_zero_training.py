@@ -10,15 +10,15 @@ import pathlib
 import typing
 from collections.abc import Sequence
 
-from stepcovnet import wsl_gpu
+from stepcovnet.core import wsl_gpu
 
 wsl_gpu.bootstrap_gpu_script("scripts/diagnose_zero_training.py")
 
 import numpy as np
 import torch
 
-from stepcovnet.ddcl import datasets as ddcl_datasets
 from stepcovnet.itgpt import config, datasets, evaluation, trainers, zero_training
+from stepcovnet.slot48 import datasets as ddcl_datasets
 
 
 def _build_parser() -> argparse.ArgumentParser:

@@ -6,7 +6,6 @@ import time
 import pytest
 import torch
 
-from stepcovnet.ddcl import constants as ddcl_constants
 from stepcovnet.itgpt import (
     arch_families,
     config,
@@ -14,6 +13,7 @@ from stepcovnet.itgpt import (
     losses,
     trainers,
 )
+from stepcovnet.slot48 import constants as ddcl_constants
 
 
 def _small_kwargs(arch: str, **overrides: object) -> dict[str, object]:

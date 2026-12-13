@@ -9,7 +9,7 @@ import pathlib
 import re
 import unicodedata
 
-from stepcovnet import _serde
+from stepcovnet.core import serde as _serde
 from stepcovnet.dataset_prep import (
     config,
     constants,

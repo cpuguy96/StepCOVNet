@@ -13,9 +13,7 @@ import numpy as np
 import torch
 from torch import nn
 
-from stepcovnet import _placement_common as pc
 from stepcovnet import runtime
-from stepcovnet.ddcl import constants as ddcl_constants
 from stepcovnet.itgpt import beat_hmm, config, datasets, losses, models
 from stepcovnet.itgpt.trainers import (
     checkpoints,
@@ -28,6 +26,8 @@ from stepcovnet.itgpt.trainers import (
     step_exec,
     teacher,
 )
+from stepcovnet.slot48 import constants as ddcl_constants
+from stepcovnet.slot48 import placement_common as pc
 
 
 def should_preload_val_batches(

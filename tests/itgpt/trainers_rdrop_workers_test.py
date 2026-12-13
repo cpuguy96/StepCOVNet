@@ -10,8 +10,6 @@ import numpy as np
 import torch
 
 from stepcovnet import runtime
-from stepcovnet.ddcl import constants as ddcl_constants
-from stepcovnet.ddcl import datasets as ddcl_datasets
 from stepcovnet.itgpt import (
     config,
     constants,
@@ -19,6 +17,8 @@ from stepcovnet.itgpt import (
     models,
     trainers,
 )
+from stepcovnet.slot48 import constants as ddcl_constants
+from stepcovnet.slot48 import datasets as ddcl_datasets
 from tests.itgpt._trainers_test_helpers import (
     _mock_report,
     _synthetic_chart,
@@ -441,7 +441,7 @@ class ItgptTrainersRdropWorkersTest(unittest.TestCase):
             self.assertTrue(payload["model_config"]["use_song_progress"])
 
     def test_train_placement_hold_event_partial_warmstart_and_configs(self) -> None:
-        from stepcovnet.ddcl import datasets as ddcl_datasets
+        from stepcovnet.slot48 import datasets as ddcl_datasets
 
         chart = _synthetic_chart()
         hs = np.zeros_like(chart.slots)
@@ -596,7 +596,7 @@ class ItgptTrainersRdropWorkersTest(unittest.TestCase):
         self.assertFalse(trainers_loop.should_preload_val_batches(16, 80, ram_gib=48.0))
 
     def test_resolve_song_locality_window_and_dataloader_wiring(self) -> None:
-        from stepcovnet.ddcl import datasets as ddcl_datasets
+        from stepcovnet.slot48 import datasets as ddcl_datasets
 
         off_cfg = config.ItgptDatasetConfig(
             training_index_path="idx.json", lazy_mert_cache_size=0

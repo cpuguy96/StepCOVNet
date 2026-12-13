@@ -4,7 +4,8 @@ import tempfile
 
 import pytest
 
-from stepcovnet import e2e_eval, e2e_scoreboard
+from stepcovnet import e2e_eval
+from stepcovnet.e2e_eval import scoreboard as e2e_scoreboard
 from tools import e2e_scoreboard as e2e_sb_script
 
 

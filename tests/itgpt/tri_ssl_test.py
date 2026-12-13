@@ -9,11 +9,10 @@ from unittest import mock
 import numpy as np
 import torch
 
-from stepcovnet import beat_tracking, runtime, ssl_features
+from stepcovnet import beat_tracking, runtime
 from stepcovnet.dataset_prep import constants as prep_constants
 from stepcovnet.dataset_prep import models as prep_models
 from stepcovnet.dataset_prep import training_index
-from stepcovnet.ddcl import features as ddcl_features
 from stepcovnet.e2e_eval import diagnostics as e2e_diagnostics
 from stepcovnet.itgpt import (
     arch_families,
@@ -26,6 +25,8 @@ from stepcovnet.itgpt import (
     teacher_cache_io,
     trainers,
 )
+from stepcovnet.slot48 import features as ddcl_features
+from stepcovnet.ssl import features as ssl_features
 from tests.itgpt._arch_families_helpers import _small_model_kwargs
 
 

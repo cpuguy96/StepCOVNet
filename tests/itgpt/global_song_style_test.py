@@ -10,8 +10,6 @@ import pytest
 import torch
 
 from stepcovnet import runtime
-from stepcovnet.ddcl import constants as ddcl_constants
-from stepcovnet.ddcl import datasets as ddcl_datasets
 from stepcovnet.itgpt import (
     arch_families,
     config,
@@ -19,6 +17,8 @@ from stepcovnet.itgpt import (
     global_style,
     trainers,
 )
+from stepcovnet.slot48 import constants as ddcl_constants
+from stepcovnet.slot48 import datasets as ddcl_datasets
 
 MODERN_SIX_ARCHES = (
     arch_families.ARCH_UNET_DELTANET,

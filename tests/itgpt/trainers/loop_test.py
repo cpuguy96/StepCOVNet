@@ -7,10 +7,10 @@ from unittest import mock
 
 import numpy as np
 
-from stepcovnet.ddcl import constants as ddcl_constants
-from stepcovnet.ddcl import datasets as ddcl_datasets
 from stepcovnet.itgpt import config, constants, datasets, evaluation, trainers
 from stepcovnet.itgpt.trainers import loop
+from stepcovnet.slot48 import constants as ddcl_constants
+from stepcovnet.slot48 import datasets as ddcl_datasets
 
 
 class LoopTest(unittest.TestCase):

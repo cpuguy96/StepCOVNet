@@ -9,7 +9,8 @@ import pathlib
 import subprocess
 from typing import Any
 
-from stepcovnet import e2e_eval, e2e_scoreboard
+from stepcovnet import e2e_eval
+from stepcovnet.e2e_eval import scoreboard as e2e_scoreboard
 from tools import audit_train_log_perf, campaign_ratchet_types, common
 
 DEFAULT_COLAB_ROOTS = campaign_ratchet_types.DEFAULT_COLAB_ROOTS

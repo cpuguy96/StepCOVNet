@@ -9,13 +9,10 @@ import unittest
 import numpy as np
 import torch
 
-from stepcovnet import beat_tracking, runtime, slot48_eval
+from stepcovnet import beat_tracking, runtime
 from stepcovnet.dataset_prep import constants as prep_constants
 from stepcovnet.dataset_prep import models as prep_models
 from stepcovnet.dataset_prep import training_index
-from stepcovnet.ddcl import constants as ddcl_constants
-from stepcovnet.ddcl import datasets as ddcl_datasets
-from stepcovnet.ddcl import features as ddcl_features
 from stepcovnet.itgpt import (
     arch_families,
     config,
@@ -28,6 +25,10 @@ from stepcovnet.itgpt import (
     models,
     trainers,
 )
+from stepcovnet.slot48 import constants as ddcl_constants
+from stepcovnet.slot48 import datasets as ddcl_datasets
+from stepcovnet.slot48 import eval as slot48_eval
+from stepcovnet.slot48 import features as ddcl_features
 from tests.itgpt._arch_families_helpers import _small_model_kwargs
 
 

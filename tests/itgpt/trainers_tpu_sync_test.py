@@ -10,12 +10,12 @@ import numpy as np
 import torch
 
 from stepcovnet import runtime
-from stepcovnet.ddcl import datasets as ddcl_datasets
 from stepcovnet.itgpt import (
     config,
     constants,
     trainers,
 )
+from stepcovnet.slot48 import datasets as ddcl_datasets
 from tests.itgpt._trainers_test_helpers import (
     _mock_report,
     _synthetic_chart,

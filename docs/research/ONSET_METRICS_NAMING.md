@@ -2,7 +2,7 @@
 
 **Purpose:** Shared vocabulary across PyTorch training logs, TensorBoard scalars, offline evaluation JSONs, and research reports.
 
-**Code & helpers:** [`src/stepcovnet/onset_metric_names.py`](../../src/stepcovnet/onset_metric_names.py) · [`src/stepcovnet/slot48_eval.py`](../../src/stepcovnet/slot48_eval.py)
+**Code & helpers:** [`src/stepcovnet/slot48/metric_names.py`](../../src/stepcovnet/slot48/metric_names.py) · [`src/stepcovnet/slot48/eval.py`](../../src/stepcovnet/slot48/eval.py)
 
 **Where metrics appear:** [ONSET_METRICS_TRAINING.md](ONSET_METRICS_TRAINING.md) · [ONSET_METRICS_EVALUATION.md](ONSET_METRICS_EVALUATION.md)
 
@@ -23,7 +23,7 @@
 
 ## Shared onset timing tier constants (`onset_metric_names.py`)
 
-`src/stepcovnet/onset_metric_names.py` defines standardized tier prefixes used by ordered `timing_match` and legacy onset eval JSON payloads:
+`src/stepcovnet/slot48/metric_names.py` defines standardized tier prefixes used by ordered `timing_match` and legacy onset eval JSON payloads:
 
 | Prefix / Constant | Tier | Examples | Use |
 | ----------------- | ---- | -------- | --- |

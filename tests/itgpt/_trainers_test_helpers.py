@@ -6,11 +6,11 @@ from unittest import mock
 
 import numpy as np
 
-from stepcovnet.ddcl import constants as ddcl_constants
-from stepcovnet.ddcl import datasets as ddcl_datasets
 from stepcovnet.itgpt import (
     constants,
 )
+from stepcovnet.slot48 import constants as ddcl_constants
+from stepcovnet.slot48 import datasets as ddcl_datasets
 
 
 def _synthetic_chart(*, n_beats: int = 6) -> ddcl_datasets.DdclChart:

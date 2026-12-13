@@ -10,8 +10,8 @@ import torch
 
 from stepcovnet import beat_tracking
 from stepcovnet.beat_tracking import beat_grid, onset_models, regularize
-from stepcovnet.ddcl import constants as ddcl_constants
-from stepcovnet.ddcl import features as ddcl_features
+from stepcovnet.slot48 import constants as ddcl_constants
+from stepcovnet.slot48 import features as ddcl_features
 
 
 class _DummyMertModel(torch.nn.Module):

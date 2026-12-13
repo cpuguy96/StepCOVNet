@@ -4,11 +4,11 @@ from __future__ import annotations
 
 import torch
 
-from stepcovnet.ddcl import constants as ddcl_constants
 from stepcovnet.itgpt import (
     constants,
 )
 from stepcovnet.itgpt.arch_families import common, conformer_blocks, unet_bigru
+from stepcovnet.slot48 import constants as ddcl_constants
 
 
 class BaseHybridUNetMixer(unet_bigru.BaseSubBeatUNetFamily):

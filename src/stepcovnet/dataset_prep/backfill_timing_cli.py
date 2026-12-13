@@ -13,7 +13,7 @@ from collections.abc import Sequence
 import numpy as np
 
 from stepcovnet.dataset_prep import models, msd_parser, simfile_adapter, timing_engine
-from stepcovnet.ddcl import slots as ddcl_slots
+from stepcovnet.slot48 import slots as ddcl_slots
 
 __all__ = ["backfill_corpus", "build_parser", "main"]
 

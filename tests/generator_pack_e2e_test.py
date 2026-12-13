@@ -6,7 +6,8 @@ from unittest import mock
 import numpy as np
 import torch
 
-from stepcovnet import beat_tracking, generator, metrics
+from stepcovnet import beat_tracking, generator
+from stepcovnet.core import metrics
 from stepcovnet.generator import cli as generate_script
 from stepcovnet.selection import config as sel_config
 from stepcovnet.selection import constants as sel_constants

@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import argparse
 
-from stepcovnet import _placement_common as pc
 from stepcovnet.ddcl import config, trainers
+from stepcovnet.slot48 import placement_common as pc
 
 
 def _build_parser() -> argparse.ArgumentParser:

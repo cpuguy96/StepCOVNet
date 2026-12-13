@@ -11,10 +11,10 @@ import torch
 from torch import nn
 from torch.nn import functional as nn_func
 
-from stepcovnet import _placement_common as pc
 from stepcovnet import runtime
 from stepcovnet.dataset_prep import training_index
 from stepcovnet.ddc import config, datasets, evaluation, models
+from stepcovnet.slot48 import placement_common as pc
 
 BEST_CHECKPOINT_FILENAME = pc.BEST_CHECKPOINT_FILENAME
 LAST_EVAL_FILENAME = "eval_val_ddc.json"

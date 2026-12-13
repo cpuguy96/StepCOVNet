@@ -8,7 +8,7 @@ import pathlib
 
 import numpy as np
 
-from stepcovnet import _serde
+from stepcovnet.core import serde as _serde
 from stepcovnet.dataset_prep import constants, models, normalize, pack_results
 
 _SKIP_DIR_NAMES = frozenset({"_staging", "__pycache__"})

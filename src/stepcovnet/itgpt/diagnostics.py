@@ -10,8 +10,8 @@ import numpy as np
 import torch
 from torch import nn
 
-from stepcovnet.ddcl import datasets as ddcl_datasets
 from stepcovnet.itgpt import constants, evaluation
+from stepcovnet.slot48 import datasets as ddcl_datasets
 
 DEFAULT_CALIBRATION_BINS: tuple[tuple[float, float], ...] = (
     (0.0, 0.10),

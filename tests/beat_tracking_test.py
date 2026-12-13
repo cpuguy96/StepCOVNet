@@ -11,12 +11,9 @@ import librosa
 import numpy as np
 import torch
 
-from stepcovnet import (
-    beat_this_model,
-    beat_tracking,
-    constants,
-    generator,
-)
+from stepcovnet import beat_tracking, generator
+from stepcovnet.beat_tracking.beat_this import model as beat_this_model
+from stepcovnet.core import constants
 from stepcovnet.dataset_prep import simfile_parser
 from stepcovnet.generator import cli as generate_script
 from stepcovnet.itgpt import models as itgpt_models

@@ -58,7 +58,7 @@ class PlayabilityDecodeGuardsTest(unittest.TestCase):
     ) -> None:
         import torch
 
-        from stepcovnet import metrics
+        from stepcovnet.core import metrics
         from stepcovnet.selection import config as sel_config
         from stepcovnet.selection import datasets as sel_datasets
         from stepcovnet.selection import evaluation
@@ -255,7 +255,7 @@ class PlayabilityDecodeGuardsTest(unittest.TestCase):
     def test_active_hold_release_guard_caps_taps_while_held(self) -> None:
         import torch
 
-        from stepcovnet import metrics
+        from stepcovnet.core import metrics
         from stepcovnet.selection import config as sel_config
         from stepcovnet.selection import datasets as sel_datasets
         from stepcovnet.selection import evaluation
@@ -369,7 +369,7 @@ class PlayabilityDecodeGuardsTest(unittest.TestCase):
     ) -> None:
         import torch
 
-        from stepcovnet import metrics
+        from stepcovnet.core import metrics
         from stepcovnet.selection import config as sel_config
         from stepcovnet.selection import datasets as sel_datasets
         from stepcovnet.selection import evaluation, hold_state

@@ -10,11 +10,11 @@ from unittest import mock
 import numpy as np
 
 from stepcovnet.dataset_prep import models as prep_models
-from stepcovnet.ddcl import constants as ddcl_constants
-from stepcovnet.ddcl import datasets as ddcl_datasets
 from stepcovnet.itgpt import config, constants, diagnostics
 from stepcovnet.itgpt import eval as pt_eval
 from stepcovnet.itgpt import eval_cli as eval_itgpt_placement
+from stepcovnet.slot48 import constants as ddcl_constants
+from stepcovnet.slot48 import datasets as ddcl_datasets
 
 
 def _make_chart(

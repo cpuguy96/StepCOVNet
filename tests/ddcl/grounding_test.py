@@ -5,7 +5,8 @@ import unittest
 import numpy as np
 
 from stepcovnet.dataset_prep import models as prep_models
-from stepcovnet.ddcl import constants, datasets, evaluation, grounding, slots
+from stepcovnet.ddcl import evaluation, grounding
+from stepcovnet.slot48 import constants, datasets, slots
 
 
 class _ConstPredictor:

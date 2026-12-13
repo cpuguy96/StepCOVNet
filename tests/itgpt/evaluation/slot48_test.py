@@ -6,10 +6,10 @@ import numpy as np
 import torch
 from torch import nn
 
-from stepcovnet.ddcl import constants as ddcl_constants
-from stepcovnet.ddcl import datasets as ddcl_datasets
 from stepcovnet.itgpt import constants
 from stepcovnet.itgpt.evaluation import slot48
+from stepcovnet.slot48 import constants as ddcl_constants
+from stepcovnet.slot48 import datasets as ddcl_datasets
 
 
 def _chart_with_holds(*, n_beats: int = 8) -> ddcl_datasets.DdclChart:

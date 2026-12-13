@@ -4,9 +4,9 @@ import unittest
 
 import torch
 
-from stepcovnet.ddcl import constants as ddcl_constants
 from stepcovnet.itgpt import constants
 from stepcovnet.itgpt.arch_families import itgpt_v2
+from stepcovnet.slot48 import constants as ddcl_constants
 
 
 class ItgptV2Test(unittest.TestCase):

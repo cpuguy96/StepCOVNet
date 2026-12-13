@@ -10,10 +10,11 @@ import numpy as np
 import torch
 from torch import nn
 
-from stepcovnet import hold_duration, slot48_eval
-from stepcovnet.ddcl import datasets as ddcl_datasets
+from stepcovnet.core import hold_duration
 from stepcovnet.itgpt import constants
 from stepcovnet.itgpt.evaluation import predict, types
+from stepcovnet.slot48 import datasets as ddcl_datasets
+from stepcovnet.slot48 import eval as slot48_eval
 
 
 def _binary_auroc(scores: np.ndarray, labels: np.ndarray) -> float:

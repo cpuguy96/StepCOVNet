@@ -9,15 +9,16 @@ from typing import Any
 
 import numpy as np
 
-from stepcovnet import _placement_common as pc
-from stepcovnet import hold_duration, ssl_features
+from stepcovnet.core import hold_duration
 from stepcovnet.dataset_prep import constants as prep_constants
 from stepcovnet.dataset_prep import models as prep_models
 from stepcovnet.dataset_prep import training_index
 from stepcovnet.ddc import features as ddc_features
-from stepcovnet.ddcl import slots as ddcl_slots
 from stepcovnet.selection import config, constants, hold_state
 from stepcovnet.selection.datasets import audio, chart
+from stepcovnet.slot48 import placement_common as pc
+from stepcovnet.slot48 import slots as ddcl_slots
+from stepcovnet.ssl import features as ssl_features
 
 
 def _limit_songs(
@@ -84,7 +85,7 @@ def _compute_chart_beats(
 ) -> np.ndarray:
     """Convert sorted step timestamps to beat positions using SM timing.
 
-    Vectorized equivalent of :func:`stepcovnet.ddcl.slots.time_to_beat` over
+    Vectorized equivalent of :func:`stepcovnet.slot48.slots.time_to_beat` over
     all chart steps, supporting both legacy ``BpmSegment`` and canonical
     ``TimingSegment`` ladders.
 

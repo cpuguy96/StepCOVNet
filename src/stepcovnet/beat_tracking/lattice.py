@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import numpy as np
 
-from stepcovnet import constants
 from stepcovnet.beat_tracking import beat_grid as beat_grid_mod
 from stepcovnet.beat_tracking import lattice_core, lattice_halftime, onset_envelope
+from stepcovnet.core import constants
 
 fold_ibi_to_bpm_range = lattice_core.fold_ibi_to_bpm_range
 octave_folded_ibi_dist = lattice_core.octave_folded_ibi_dist

@@ -7,8 +7,7 @@ import unittest
 
 import numpy as np
 
-from stepcovnet import pairing
-from stepcovnet.dataset_prep import config, pipeline, training_loader
+from stepcovnet.dataset_prep import config, pairing, pipeline, training_loader
 from stepcovnet.onset_events import charts
 
 _FIXTURES_ROOT = (

@@ -9,7 +9,7 @@ import torch
 from torch import nn
 from torch.nn import functional as nn_func
 
-from stepcovnet import hold_duration
+from stepcovnet.core import hold_duration
 from stepcovnet.itgpt import config, constants, losses, models
 from stepcovnet.itgpt.trainers import augmentation, common
 

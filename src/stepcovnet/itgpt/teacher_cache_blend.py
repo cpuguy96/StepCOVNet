@@ -8,9 +8,9 @@ from collections.abc import Sequence
 
 import numpy as np
 
-from stepcovnet import slot48_eval
-from stepcovnet.ddcl import datasets as ddcl_datasets
 from stepcovnet.itgpt.trainers import teacher as teacher_loader
+from stepcovnet.slot48 import datasets as ddcl_datasets
+from stepcovnet.slot48 import eval as slot48_eval
 
 VALID_BLEND_MODES: tuple[str, ...] = ("probs", "logits")
 _LOGIT_EPS = 1e-5

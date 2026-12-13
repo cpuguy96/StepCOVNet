@@ -9,7 +9,6 @@ import torch
 from torch import nn
 from torch.nn import functional as nn_func
 
-from stepcovnet.ddcl import constants as ddcl_constants
 from stepcovnet.itgpt import (
     constants,
     transformer,
@@ -20,6 +19,7 @@ from stepcovnet.itgpt.arch_families import (
     conformer_blocks,
     subbeat_encoder,
 )
+from stepcovnet.slot48 import constants as ddcl_constants
 
 
 class LocalGridWindowAttention(nn.Module):

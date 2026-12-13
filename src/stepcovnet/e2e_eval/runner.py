@@ -12,7 +12,7 @@ from typing import Any
 
 import numpy as np
 
-from stepcovnet import beat_tracking, generator, runtime, ssl_features
+from stepcovnet import beat_tracking, generator, runtime
 from stepcovnet.e2e_eval import (
     aggregation,
     diagnostics,
@@ -24,6 +24,7 @@ from stepcovnet.e2e_eval import (
 )
 from stepcovnet.e2e_eval import watchdog as watchdog_mod
 from stepcovnet.selection import evaluation as selection_eval
+from stepcovnet.ssl import features as ssl_features
 
 
 def _run_phase2_superbatches(

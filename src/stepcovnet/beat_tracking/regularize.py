@@ -9,9 +9,11 @@ import librosa
 import numpy as np
 import torch
 
-from stepcovnet import beat_this_model, constants, runtime
+from stepcovnet import runtime
 from stepcovnet.beat_tracking import beat_grid as beat_grid_mod
 from stepcovnet.beat_tracking import lattice, onset_models
+from stepcovnet.beat_tracking.beat_this import model as beat_this_model
+from stepcovnet.core import constants
 
 
 def beat_this_available() -> bool:

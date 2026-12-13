@@ -7,7 +7,7 @@ import pathlib
 from collections.abc import Sequence
 from typing import Any
 
-from stepcovnet import wsl_gpu
+from stepcovnet.core import wsl_gpu
 from stepcovnet.dataset_prep import training_index
 from stepcovnet.itgpt import constants, datasets, soup
 

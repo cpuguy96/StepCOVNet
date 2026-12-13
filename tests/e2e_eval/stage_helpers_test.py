@@ -7,7 +7,8 @@ from unittest import mock
 import numpy as np
 import torch
 
-from stepcovnet import beat_this_model, beat_tracking
+from stepcovnet import beat_tracking
+from stepcovnet.beat_tracking.beat_this import model as beat_this_model
 from stepcovnet.e2e_eval import stage1_cache, stage_helpers, types
 
 

@@ -6,8 +6,9 @@ from unittest import mock
 import numpy as np
 import torch
 
-from stepcovnet import beat_tracking, generator, runtime, ssl_features
+from stepcovnet import beat_tracking, generator, runtime
 from stepcovnet.e2e_eval import runner, stage1_cache, stage_helpers, types
+from stepcovnet.ssl import features as ssl_features
 
 
 class RunnerTest(unittest.TestCase):

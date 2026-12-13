@@ -5,8 +5,8 @@ import unittest
 import numpy as np
 import torch
 
-from stepcovnet.ddcl import datasets as ddcl_datasets
 from stepcovnet.itgpt import zero_training
+from stepcovnet.slot48 import datasets as ddcl_datasets
 
 
 def _make_synthetic_chart(

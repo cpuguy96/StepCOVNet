@@ -8,10 +8,11 @@ import numpy as np
 import torch
 from torch import nn
 
-from stepcovnet import _placement_common as pc
 from stepcovnet import runtime
-from stepcovnet import timing_match as timing_match_lib
-from stepcovnet.ddc import constants, datasets, features, peak_pick
+from stepcovnet.core import peak_pick
+from stepcovnet.core import timing_match as timing_match_lib
+from stepcovnet.ddc import constants, datasets, features
+from stepcovnet.slot48 import placement_common as pc
 
 DEFAULT_THRESHOLDS = tuple(round(0.05 * step, 2) for step in range(1, 20))
 

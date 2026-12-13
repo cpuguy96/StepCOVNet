@@ -9,10 +9,10 @@ import numpy as np
 import pytest
 import torch
 
-from stepcovnet import _placement_common as pc
-from stepcovnet.ddcl import constants as ddcl_constants
-from stepcovnet.ddcl import datasets as ddcl_datasets
 from stepcovnet.itgpt import config, constants, losses, trainers
+from stepcovnet.slot48 import constants as ddcl_constants
+from stepcovnet.slot48 import datasets as ddcl_datasets
+from stepcovnet.slot48 import placement_common as pc
 
 
 def _make_synthetic_chart(

@@ -13,8 +13,8 @@ import numpy as np
 from stepcovnet import beat_tracking
 from stepcovnet.dataset_prep import models as prep_models
 from stepcovnet.dataset_prep import training_index
-from stepcovnet.ddcl import slots as ddcl_slots
 from stepcovnet.e2e_eval import types
+from stepcovnet.slot48 import slots as ddcl_slots
 
 
 def load_e2e_song_groups(

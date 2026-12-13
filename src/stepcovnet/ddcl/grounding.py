@@ -8,9 +8,13 @@ import numpy as np
 import torch
 from torch import nn
 
-from stepcovnet import _placement_common as pc
-from stepcovnet import onset_null_baseline, runtime, slot48_eval, timing_match
-from stepcovnet.ddcl import constants, datasets, timing_diagnostics
+from stepcovnet import runtime
+from stepcovnet.core import timing_match
+from stepcovnet.ddcl import timing_diagnostics
+from stepcovnet.slot48 import constants, datasets
+from stepcovnet.slot48 import eval as slot48_eval
+from stepcovnet.slot48 import null_baseline as onset_null_baseline
+from stepcovnet.slot48 import placement_common as pc
 
 CORRUPTION_KINDS = slot48_eval.CORRUPTION_KINDS
 DEFAULT_THRESHOLDS = slot48_eval.DEFAULT_THRESHOLDS

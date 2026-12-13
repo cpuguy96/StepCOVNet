@@ -8,7 +8,7 @@ import datetime
 import os
 import pathlib
 
-from stepcovnet import _serde
+from stepcovnet.core import serde as _serde
 from stepcovnet.dataset_prep import (
     config,
     discovery,

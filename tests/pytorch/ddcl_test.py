@@ -9,13 +9,13 @@ from torch.nn import functional as nn_func
 
 from stepcovnet.dataset_prep import models as prep_models
 from stepcovnet.ddcl import config as ddcl_config
-from stepcovnet.ddcl import constants as ddcl_constants
-from stepcovnet.ddcl import datasets as ddcl_datasets
 from stepcovnet.ddcl import eval as ddcl_eval_cli
 from stepcovnet.ddcl import evaluation as ddcl_eval
 from stepcovnet.ddcl import models as ddcl_models
 from stepcovnet.ddcl import train as ddcl_train_cli
 from stepcovnet.ddcl import trainers as ddcl_trainers
+from stepcovnet.slot48 import constants as ddcl_constants
+from stepcovnet.slot48 import datasets as ddcl_datasets
 from tests import no_tensorflow_guard_test
 
 

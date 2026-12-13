@@ -14,12 +14,12 @@ from typing import Any
 import numpy as np
 import torch
 
-from stepcovnet import _placement_common as pc
 from stepcovnet.beat_tracking import onset_models
 from stepcovnet.dataset_prep import training_index
 from stepcovnet.itgpt import beat_hmm
 from stepcovnet.itgpt import config as itgpt_config
 from stepcovnet.itgpt.trainers import checkpoints as itgpt_checkpoints
+from stepcovnet.slot48 import placement_common as pc
 
 type BeatHmmParams = tuple[np.ndarray, np.ndarray, np.ndarray]
 

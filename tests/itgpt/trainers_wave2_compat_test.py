@@ -10,7 +10,6 @@ import numpy as np
 import torch
 
 from stepcovnet import beat_tracking, generator, runtime
-from stepcovnet.ddcl import datasets as ddcl_datasets
 from stepcovnet.itgpt import (
     arch_families,
     config,
@@ -19,6 +18,7 @@ from stepcovnet.itgpt import (
     models,
     trainers,
 )
+from stepcovnet.slot48 import datasets as ddcl_datasets
 from tests.itgpt._trainers_test_helpers import (
     _synthetic_chart,
 )

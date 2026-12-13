@@ -4,10 +4,10 @@ import numpy as np
 import torch
 from torch import nn
 
-from stepcovnet.ddcl import constants as ddcl_constants
-from stepcovnet.ddcl import datasets as ddcl_datasets
 from stepcovnet.itgpt import constants, evaluation
 from stepcovnet.itgpt.evaluation import types
+from stepcovnet.slot48 import constants as ddcl_constants
+from stepcovnet.slot48 import datasets as ddcl_datasets
 
 
 def _mini_chart(*, n_beats: int = 4, meter: int = 8) -> ddcl_datasets.DdclChart:

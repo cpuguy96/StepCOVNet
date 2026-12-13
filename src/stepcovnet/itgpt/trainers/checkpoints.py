@@ -10,9 +10,9 @@ import numpy as np
 import torch
 from torch import nn
 
-from stepcovnet import _placement_common as pc
 from stepcovnet import runtime
 from stepcovnet.itgpt import arch_families, constants, models
+from stepcovnet.slot48 import placement_common as pc
 
 RETIRED_MODEL_CONFIG_KEYS = frozenset(
     {

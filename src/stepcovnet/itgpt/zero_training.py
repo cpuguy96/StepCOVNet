@@ -9,8 +9,8 @@ from collections.abc import Callable, Sequence
 import numpy as np
 import torch
 
-from stepcovnet.ddcl import datasets as ddcl_datasets
 from stepcovnet.itgpt import evaluation, models, trainers
+from stepcovnet.slot48 import datasets as ddcl_datasets
 
 DEFAULT_LOSO_GRID: tuple[float, ...] = tuple(
     round(0.30 + 0.05 * idx, 2) for idx in range(9)

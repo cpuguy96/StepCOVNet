@@ -39,7 +39,7 @@ The WSL GPU is **single-tenant** for the agent:
 | ---- | ------ |
 | **One training job** | Do not start a second WSL GPU **training** run while one is already active (train, overfit, MERT extract with `--device=cuda`). |
 | **No train + infer overlap** | Do not run GPU **training** and GPU **inference** (`eval_*`, `generate.py`) in **separate processes** at the same time. |
-| **Before launching** | `assert_wsl_gpu_free_for_training()` checks `nvidia-smi` **and** `logs/gpu_wsl.lock` (`stepcovnet.wsl_gpu_lock`). Windows dispatch acquires the lock before `wsl`; a second parallel launch fails on `O_EXCL`. Override: `STEPCOVNET_FORCE_GPU=1`. |
+| **Before launching** | `assert_wsl_gpu_free_for_training()` checks `nvidia-smi` **and** `logs/gpu_wsl.lock` (`stepcovnet.core.wsl_gpu_lock`). Windows dispatch acquires the lock before `wsl`; a second parallel launch fails on `O_EXCL`. Override: `STEPCOVNET_FORCE_GPU=1`. |
 | **Manual check** | `python -c "from stepcovnet import wsl_gpu; wsl_gpu.assert_wsl_gpu_free_for_training()"` |
 | **After training** | Offline decode/eval on GPU is fine **sequentially** once training has exited. |
 
@@ -78,7 +78,7 @@ cd "$HOME/StepCOVNet" && bash scripts/wsl_setup_ext4_workspace.sh
 | ------ | ----- |
 | `scripts/train_itgpt_placement.py` | ITGPT hierarchical transformer placement on Dataset B |
 | `scripts/eval_itgpt_placement.py` | `M-slot48` F1 @ 0.5, max-F1, grounding & error breakdown |
-| `scripts/train_ddcl_placement.py` | DDCL ConvLSTM 48-slot placement on Dataset A. Full split: on-demand `window_at_beat` in `stepcovnet.ddcl.datasets`. |
+| `scripts/train_ddcl_placement.py` | DDCL ConvLSTM 48-slot placement on Dataset A. Full split: on-demand `window_at_beat` in `stepcovnet.slot48.datasets`. |
 | `scripts/eval_ddcl_placement.py` | `M-slot48` F1 @ 0.5 and max-F1 |
 | `scripts/train_ddc_placement.py` | DDC C-LSTM placement on Dataset A |
 | `scripts/eval_ddc_placement.py` | Hamming ±20 ms F-score_c / F-score_m |

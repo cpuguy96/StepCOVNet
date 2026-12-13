@@ -14,7 +14,7 @@ import pathlib
 import sys
 from typing import Any
 
-from stepcovnet import wsl_gpu
+from stepcovnet.core import wsl_gpu
 
 wsl_gpu.bootstrap_gpu_script("scripts/train_selection_meta_stacker.py")
 

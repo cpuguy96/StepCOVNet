@@ -11,10 +11,10 @@ import torch
 from torch import nn
 
 from stepcovnet import runtime
-from stepcovnet.ddcl import dataset_cache as ddcl_dataset_cache
-from stepcovnet.ddcl import datasets as ddcl_datasets
 from stepcovnet.itgpt import arch_families, beat_hmm, constants, datasets, losses
 from stepcovnet.itgpt.evaluation import types
+from stepcovnet.slot48 import dataset_cache as ddcl_dataset_cache
+from stepcovnet.slot48 import datasets as ddcl_datasets
 
 
 def as_predictor(

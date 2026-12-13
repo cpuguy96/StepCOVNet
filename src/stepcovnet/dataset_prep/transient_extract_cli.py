@@ -12,10 +12,10 @@ from collections.abc import Sequence
 import librosa
 import numpy as np
 
-from stepcovnet import _serde
+from stepcovnet.core import serde as _serde
 from stepcovnet.dataset_prep import feature_extract, training_index
 from stepcovnet.dataset_prep import models as prep_models
-from stepcovnet.ddcl import slots
+from stepcovnet.slot48 import slots
 
 __all__ = [
     "TRANSIENT_CACHE_SUFFIX",

@@ -7,7 +7,7 @@ from collections.abc import Mapping, Sequence
 
 import numpy as np
 
-from stepcovnet.ddcl import datasets as ddcl_datasets
+from stepcovnet.slot48 import datasets as ddcl_datasets
 
 
 def load_teacher_probs_bundle(

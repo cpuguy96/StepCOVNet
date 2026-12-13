@@ -9,11 +9,11 @@ from typing import Any
 import torch
 from torch import nn
 
-from stepcovnet import _placement_common as pc
 from stepcovnet import runtime
-from stepcovnet.ddcl import datasets as ddcl_datasets
 from stepcovnet.itgpt import config, evaluation
 from stepcovnet.itgpt.trainers import checkpoints, common, cuda_prefetch, loss_step
+from stepcovnet.slot48 import datasets as ddcl_datasets
+from stepcovnet.slot48 import placement_common as pc
 
 
 def run_val_loss_pass(

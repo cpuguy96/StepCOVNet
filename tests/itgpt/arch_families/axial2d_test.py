@@ -5,10 +5,10 @@ from unittest import mock
 
 import torch
 
-from stepcovnet.ddcl import constants as ddcl_constants
 from stepcovnet.itgpt import constants
 from stepcovnet.itgpt.arch_families import axial2d, conformer_blocks
 from stepcovnet.itgpt.trainers import model_builder
+from stepcovnet.slot48 import constants as ddcl_constants
 
 
 class Axial2dTest(unittest.TestCase):

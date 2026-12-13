@@ -7,7 +7,7 @@ import enum
 import json
 import pathlib
 
-from stepcovnet import _serde
+from stepcovnet.core import serde as _serde
 from stepcovnet.dataset_prep import constants
 
 

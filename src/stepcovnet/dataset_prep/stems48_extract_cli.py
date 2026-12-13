@@ -12,14 +12,14 @@ from collections.abc import Sequence
 import numpy as np
 import torch
 
-from stepcovnet import _serde
+from stepcovnet.core import serde as _serde
 from stepcovnet.dataset_prep import (
     feature_extract,
     spectral48_extract_cli,
     training_index,
 )
 from stepcovnet.dataset_prep import models as prep_models
-from stepcovnet.ddcl import stems48
+from stepcovnet.slot48 import stems48
 
 _AUDIO_EXTENSIONS = (".ogg", ".wav", ".mp3", ".flac")
 

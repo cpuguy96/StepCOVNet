@@ -6,9 +6,9 @@ import dataclasses
 from collections.abc import Mapping
 from typing import Any
 
-from stepcovnet import _serde
-from stepcovnet.ddcl import constants as ddcl_constants
+from stepcovnet.core import serde as _serde
 from stepcovnet.itgpt import constants
+from stepcovnet.slot48 import constants as ddcl_constants
 
 _DataclassConfigMixin = _serde.DataclassConfigMixin
 

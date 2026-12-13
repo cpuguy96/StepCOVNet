@@ -9,7 +9,7 @@ from typing import Any
 
 import numpy as np
 
-from stepcovnet import metrics
+from stepcovnet.core import metrics
 from stepcovnet.dataset_prep import training_index
 from stepcovnet.selection import (
     config,

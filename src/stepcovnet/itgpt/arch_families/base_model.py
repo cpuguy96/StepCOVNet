@@ -8,8 +8,7 @@ import torch
 from torch import nn
 from torch.nn import functional as nn_func
 
-from stepcovnet import hold_duration
-from stepcovnet.ddcl import constants as ddcl_constants
+from stepcovnet.core import hold_duration
 from stepcovnet.itgpt import (
     audio_context,
     constants,
@@ -17,6 +16,7 @@ from stepcovnet.itgpt import (
     global_style,
 )
 from stepcovnet.itgpt.arch_families import common, subbeat_encoder
+from stepcovnet.slot48 import constants as ddcl_constants
 
 
 class BaseStage1PlacementModel(nn.Module):

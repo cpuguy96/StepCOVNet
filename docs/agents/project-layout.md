@@ -19,17 +19,17 @@ Commands assume **repository root** as the working directory. See [python-env.md
 | `src/stepcovnet/itgpt/` | ITGPT hierarchical transformer placement (`transformer.py`, `encoders.py`, `losses.py`, `models.py`, `evaluation/`, `trainers/`) |
 | `src/stepcovnet/selection/` | Stage-2 step selection baselines & ablations (`DDC` LSTM, `DDCL` ConvLSTM, `ITGPT` Transformer + RVQ/ProphetNet, causal hold-state validity, `M-grounding`) |
 | `src/stepcovnet/runtime/` | Shared PyTorch device, seeding, AMP/TF32, EMA, LR, and lazy SummaryWriter helpers |
-| `src/stepcovnet/slot48_eval.py` | Shared ``M-slot48`` scoring, threshold sweep, null baseline, and audio-corruption helpers |
+| `src/stepcovnet/slot48/eval.py` | Shared ``M-slot48`` scoring, threshold sweep, null baseline, and audio-corruption helpers |
 | `src/stepcovnet/e2e_eval/` | End-to-end audio-to-chart evaluation, Stage-1 caching, guardrails, and stage-blame attribution |
-| `src/stepcovnet/e2e_scoreboard.py` | Machine-readable E2E scoreboard, Pareto frontier, and plateau detection |
+| `src/stepcovnet/e2e_eval/scoreboard.py` | Machine-readable E2E scoreboard, Pareto frontier, and plateau detection |
 | `src/stepcovnet/generator/` | Chart generation pipeline, CLI (`cli.py`), Tkinter UI (`ui_app.py`, `ui_runner.py`), and versioned bundle presets (`presets.py`) |
-| `src/stepcovnet/beat_this_model.py` | Self-contained pure-PyTorch Beat This! neural beat/downbeat tracker (`foscarin2024beatthis`, MIT) |
+| `src/stepcovnet/beat_tracking/beat_this/model.py` | Self-contained pure-PyTorch Beat This! neural beat/downbeat tracker (`foscarin2024beatthis`, MIT) |
 | `src/stepcovnet/beat_tracking/` | `BeatGrid`, Beat This! / `librosa` backends, offline fallback, transient snapping, ITGPT raw-audio inference |
 | `src/stepcovnet/onset_events/` | Shared onset timing matching and F1 metrics (`charts.py`, `matching.py`, `metrics.py`) |
 | `src/stepcovnet/dataset_prep/` | Raw simfile → `final_data` preprocessing, `training_index`, `training_loader` (P8–P9) |
-| `src/stepcovnet/pairing.py` | Audio/chart pairing; `list_training_samples` for `final_data` |
-| `src/stepcovnet/mel_onset.py` | Mel spectrogram helpers (shared by dense path; breaks import cycles) |
-| `src/stepcovnet/wsl_gpu.py` | WSL GPU bootstrap / re-exec helpers |
+| `src/stepcovnet/dataset_prep/pairing.py` | Audio/chart pairing; `list_training_samples` for `final_data` |
+| `src/stepcovnet/core/mel_onset.py` | Mel spectrogram helpers (shared by dense path; breaks import cycles) |
+| `src/stepcovnet/core/wsl_gpu.py` | WSL GPU bootstrap / re-exec helpers |
 
 See [PIPELINE_ARCHITECTURE.md](../research/PIPELINE_ARCHITECTURE.md) for the full mapping.
 

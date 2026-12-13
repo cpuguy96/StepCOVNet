@@ -10,7 +10,6 @@ import numpy as np
 import torch
 
 from stepcovnet.dataset_prep import models as prep_models
-from stepcovnet.ddcl import slots as ddcl_slots
 from stepcovnet.selection import (
     config,
     constants,
@@ -27,6 +26,7 @@ from stepcovnet.selection import (
     eval as selection_eval,
 )
 from stepcovnet.selection.ensemble import cli as ensemble_cli
+from stepcovnet.slot48 import slots as ddcl_slots
 from tests.selection._fixtures import (
     _SMALL_DDCL_MERT_HIDDEN,
     _SMALL_MERT_DIM,

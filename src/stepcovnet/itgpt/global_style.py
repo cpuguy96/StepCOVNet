@@ -15,8 +15,8 @@ import torch
 from torch import nn
 from torch.nn import functional as nn_func
 
-from stepcovnet import _placement_common as pc
 from stepcovnet.itgpt import constants, transformer
+from stepcovnet.slot48 import placement_common as pc
 
 _N_SUBDIV_GROUPS = 6
 _N_DENSITY_STATS = 4

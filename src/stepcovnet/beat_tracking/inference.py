@@ -19,11 +19,11 @@ from stepcovnet.beat_tracking import (
     riff_boost,
     vocal_boost,
 )
-from stepcovnet.ddcl import datasets as ddcl_datasets
-from stepcovnet.ddcl import stems48 as stems48_mod
 from stepcovnet.itgpt import beat_hmm
 from stepcovnet.itgpt import constants as itgpt_constants
 from stepcovnet.itgpt import evaluation as itgpt_eval
+from stepcovnet.slot48 import datasets as ddcl_datasets
+from stepcovnet.slot48 import stems48 as stems48_mod
 
 
 def compute_downbeat_phase_adjustment(

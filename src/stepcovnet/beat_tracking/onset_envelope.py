@@ -9,8 +9,8 @@ import librosa
 import numpy as np
 import torch
 
-from stepcovnet import constants
 from stepcovnet.beat_tracking import beat_grid as beat_grid_mod
+from stepcovnet.core import constants
 
 _ATTACK_STFT_LOCK = threading.Lock()
 

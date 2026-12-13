@@ -20,11 +20,11 @@ Each Stage-1 formulation predicts on a different temporal grid or post-processin
 
 | Metric family | Track(s) | Implementation | Primary summary fields |
 | ------------- | -------- | -------------- | ---------------------- |
-| **`M-slot48`** | **ITGPT**, **DDCL** beat-slot placement | `src/stepcovnet/slot48_eval.py`, `ddcl/evaluation.py`, `itgpt/evaluation/` | Beat-aligned 48-slot micro `F1@0.5` and swept `F1_max` |
-| **`M-ddc-20ms`** | **DDC** frame placement | `src/stepcovnet/ddc/peak_pick.py`, `ddc/evaluation.py` | Hamming-smoothed 10 ms peak-pick ±20 ms `F-score_c` & `F-score_m` |
+| **`M-slot48`** | **ITGPT**, **DDCL** beat-slot placement | `src/stepcovnet/slot48/eval.py`, `ddcl/evaluation.py`, `itgpt/evaluation/` | Beat-aligned 48-slot micro `F1@0.5` and swept `F1_max` |
+| **`M-ddc-20ms`** | **DDC** frame placement | `src/stepcovnet/core/peak_pick.py`, `ddc/evaluation.py` | Hamming-smoothed 10 ms peak-pick ±20 ms `F-score_c` & `F-score_m` |
 | **`M-event-20ms`** | Decoded Stage-1 placement, **raw-audio e2e**, dense onset | `src/stepcovnet/onset_events/matching.py`, `metrics.py` | Bipartite ±20 ms event F1 (`evF1`) on continuous timestamps |
 | **`M-grounding`** | Stage-1 placement & Stage-2 selection | `slot48_eval.py`, `itgpt/evaluation/`, `selection/evaluation/` | Audio corruption sensitivity (`shuffle` & `zeros` drops) + `onset_null_baseline.py` |
-| **`timing_match`** | Ordered rank-aligned diagnostic | `src/stepcovnet/timing_match.py` | Strict index-by-index ±20 ms match rate `n_matched / max(n_pred, n_ref)` |
+| **`timing_match`** | Ordered rank-aligned diagnostic | `src/stepcovnet/core/timing_match.py` | Strict index-by-index ±20 ms match rate `n_matched / max(n_pred, n_ref)` |
 
 ---
 
@@ -84,7 +84,7 @@ Both Stage-1 (`eval_itgpt_placement.py`, `eval_ddcl_placement.py`) and Stage-2 (
 
 ### Audio-blind chance floors (`onset_null_baseline.py`)
 
-**Module:** `src/stepcovnet/onset_null_baseline.py` · **Tests:** `tests/onset_null_baseline_test.py`
+**Module:** `src/stepcovnet/slot48/null_baseline.py` · **Tests:** `tests/slot48/null_baseline_test.py`
 
 Because ±20 ms bipartite matching is order-free, predicting near-uniform timestamps or shuffled intervals achieves a non-trivial random F1 (~`0.22–0.34` on dense charts). Compute the count-matched floor whenever interpreting dense/event F1:
 
@@ -104,7 +104,7 @@ skill = onset_null_baseline.skill_over_null(model_f1, floor)  # <= 0 means no sk
 
 ---
 
-## Ordered `timing_match` (`src/stepcovnet/timing_match.py`)
+## Ordered `timing_match` (`src/stepcovnet/core/timing_match.py`)
 
 Strict rank-ordered comparison where the `i`-th earliest predicted onset must land within `tolerance_sec` (default `0.02s`) of the `i`-th earliest reference onset:
 
@@ -135,4 +135,4 @@ rate = timing_match.timing_match_rate_numpy(pred_times, ref_times, tolerance_sec
 | **Raw-audio end-to-end eval** | `M-event-20ms` `evF1` (`eval_raw_audio_onset.py`) | Compare `oracle` vs `beat_this_raw`, `beat_this_reg`, `beat_this_full`, and `librosa` + step density ratio |
 | **Stage-2 step selection** | Val `top1_acc`, `top2_acc`, `hold_acc`, val loss / PPL | `--diagnose_grounding` (`shuffle` / `zeros`) + `--diagnose_freerun` (`0` hold violations, doublestep rate) |
 
-**Tests:** `tests/ddc/slot48_test.py` · `tests/ddc/peak_pick_test.py` · `tests/ddcl/slots_test.py` · `tests/itgpt/evaluation_test.py` · `tests/selection/playability_test.py` · `tests/timing_match_test.py` · `tests/onset_null_baseline_test.py`
+**Tests:** `tests/ddc/slot48_test.py` · `tests/core/peak_pick_test.py` · `tests/slot48/slots_test.py` · `tests/itgpt/evaluation_test.py` · `tests/selection/playability_test.py` · `tests/core/timing_match_test.py` · `tests/slot48/null_baseline_test.py`

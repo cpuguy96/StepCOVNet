@@ -10,7 +10,7 @@ import typing
 if typing.TYPE_CHECKING:
     import numpy as np
 
-from stepcovnet import wsl_gpu
+from stepcovnet.core import wsl_gpu
 from stepcovnet.dataset_prep import training_index
 from stepcovnet.itgpt import (
     beat_hmm,

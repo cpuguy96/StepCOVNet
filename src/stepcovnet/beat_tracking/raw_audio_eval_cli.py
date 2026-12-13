@@ -12,14 +12,14 @@ from typing import Any
 
 import numpy as np
 
-from stepcovnet import beat_tracking, runtime, wsl_gpu
+from stepcovnet import beat_tracking, runtime
+from stepcovnet.core import peak_pick, wsl_gpu
 from stepcovnet.dataset_prep import feature_extract, training_index
 from stepcovnet.dataset_prep import models as prep_models
-from stepcovnet.ddc import peak_pick
-from stepcovnet.ddcl import features as ddcl_features
-from stepcovnet.ddcl import slots as ddcl_slots
-from stepcovnet.ddcl import spectral48
 from stepcovnet.itgpt import trainers as itgpt_trainers
+from stepcovnet.slot48 import features as ddcl_features
+from stepcovnet.slot48 import slots as ddcl_slots
+from stepcovnet.slot48 import spectral48
 
 __all__ = [
     "DEFAULT_MODES",

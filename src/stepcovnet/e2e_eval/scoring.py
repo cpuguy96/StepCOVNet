@@ -7,7 +7,7 @@ from typing import Any
 
 import numpy as np
 
-from stepcovnet.ddc import peak_pick
+from stepcovnet.core import peak_pick
 from stepcovnet.e2e_eval import types
 from stepcovnet.onset_events import matching as onset_matching
 from stepcovnet.selection import constants as selection_constants

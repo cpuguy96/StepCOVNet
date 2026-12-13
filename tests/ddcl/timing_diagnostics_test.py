@@ -5,7 +5,8 @@ import unittest
 import numpy as np
 
 from stepcovnet.dataset_prep import models as prep_models
-from stepcovnet.ddcl import datasets, evaluation, slots, timing_diagnostics
+from stepcovnet.ddcl import evaluation, timing_diagnostics
+from stepcovnet.slot48 import datasets, slots
 
 
 class TimingDiagnosticsModuleTest(unittest.TestCase):

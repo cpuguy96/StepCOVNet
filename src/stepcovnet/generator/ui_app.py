@@ -15,7 +15,8 @@ import tkinter as tk
 import typing
 from tkinter import filedialog, messagebox
 
-from stepcovnet import audio_metadata, beat_tracking, generator, pretrained
+from stepcovnet import beat_tracking, generator
+from stepcovnet.core import audio_metadata, pretrained
 from stepcovnet.generator import preset_loading, ui_runner
 from stepcovnet.generator import presets as generator_presets
 

@@ -8,9 +8,9 @@ import numpy as np
 import torch
 from torch import nn
 
-from stepcovnet.ddcl import datasets as ddcl_datasets
 from stepcovnet.itgpt import constants
 from stepcovnet.itgpt.evaluation import predict, types
+from stepcovnet.slot48 import datasets as ddcl_datasets
 
 
 def evaluate_slot48_slices(

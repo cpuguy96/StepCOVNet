@@ -8,7 +8,8 @@ from typing import Any
 import torch
 from torch.nn import functional as nn_func
 
-from stepcovnet import hold_duration, runtime
+from stepcovnet import runtime
+from stepcovnet.core import hold_duration
 from stepcovnet.selection import config, constants, hold_losses, losses
 
 

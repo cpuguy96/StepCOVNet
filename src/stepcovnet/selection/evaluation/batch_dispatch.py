@@ -9,7 +9,8 @@ import numpy as np
 import torch
 from torch import nn
 
-from stepcovnet import metrics, runtime
+from stepcovnet import runtime
+from stepcovnet.core import metrics
 from stepcovnet.selection import config, constants, datasets
 from stepcovnet.selection.evaluation import (
     chart_eval,

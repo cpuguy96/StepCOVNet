@@ -14,7 +14,8 @@ try:
     from scipy import optimize as scipy_optimize
 except ImportError:  # pragma: no cover - optional dependency guard
     scipy_optimize = None  # type: ignore[assignment]
-from stepcovnet import metrics, runtime
+from stepcovnet import runtime
+from stepcovnet.core import metrics
 from stepcovnet.selection import (
     config,
     datasets,

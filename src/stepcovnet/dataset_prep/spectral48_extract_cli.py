@@ -13,10 +13,10 @@ from collections.abc import Sequence
 
 import numpy as np
 
-from stepcovnet import _serde
+from stepcovnet.core import serde as _serde
 from stepcovnet.dataset_prep import feature_extract, training_index
 from stepcovnet.dataset_prep import models as prep_models
-from stepcovnet.ddcl import slots, spectral48
+from stepcovnet.slot48 import slots, spectral48
 
 SPECTRAL48_CACHE_SUFFIX = spectral48.SPECTRAL48_CACHE_SUFFIX
 SPECTRAL48_FEATURE_DIM = spectral48.SPECTRAL48_FEATURE_DIM

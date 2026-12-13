@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from stepcovnet import beat_this_model  # noqa: F401
 from stepcovnet.beat_tracking import (
     beat_grid,
     hmm_params,
@@ -27,6 +26,9 @@ from stepcovnet.beat_tracking.beat_grid import (
     load_mono_audio_cached,
     resolve_facade_hook,
     robust_bpm_from_beats,
+)
+from stepcovnet.beat_tracking.beat_this import (
+    model as beat_this_model,  # noqa: F401
 )
 from stepcovnet.beat_tracking.hmm_params import (
     attach_stage1_beat_hmm_params,
@@ -134,9 +136,9 @@ from stepcovnet.beat_tracking.vocal_boost import (
     compute_vocal_onset_scores,
     validate_s1_vocal_boost,
 )
-from stepcovnet.ddcl import spectral48  # noqa: F401
 from stepcovnet.itgpt import evaluation as itgpt_eval  # noqa: F401
 from stepcovnet.itgpt import trainers as itgpt_trainers  # noqa: F401
+from stepcovnet.slot48 import spectral48  # noqa: F401
 
 # Legacy private aliases preserved outside __all__ for existing callers/tests.
 _load_mono_audio_cached = beat_grid.load_mono_audio_cached

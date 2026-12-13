@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import argparse
 
-from stepcovnet import wsl_gpu
+from stepcovnet.core import wsl_gpu
 from stepcovnet.ddc import config, trainers
 
 __all__ = ["build_parser", "main"]

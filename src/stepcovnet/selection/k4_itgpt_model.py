@@ -16,7 +16,8 @@ import torch
 from torch import nn
 from torch.nn import functional as nn_func
 
-from stepcovnet import hold_duration, runtime
+from stepcovnet import runtime
+from stepcovnet.core import hold_duration
 from stepcovnet.selection import (
     constants,
     gla_model,

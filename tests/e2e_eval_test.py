@@ -548,7 +548,7 @@ def test_evaluate_e2e_pipeline_3mode_and_stage1_cache() -> None:
 
 
 def test_selection_note_kind_temperature_plumbing_in_e2e_cli_and_sweep() -> None:
-    from stepcovnet import e2e_eval_cli
+    from stepcovnet.e2e_eval import eval_cli as e2e_eval_cli
 
     parser = e2e_eval_cli.build_parser()
     defaults = parser.parse_args(["--training_index_paths", "idx.json"])

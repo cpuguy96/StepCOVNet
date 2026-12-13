@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from stepcovnet import _placement_common as pc  # noqa: F401
 from stepcovnet import runtime  # noqa: F401
 from stepcovnet.itgpt import (  # noqa: F401
     arch_families,
@@ -81,6 +80,7 @@ from stepcovnet.itgpt.trainers.teacher import (
     align_teacher_probs_to_charts,
     load_teacher_probs_bundle,
 )
+from stepcovnet.slot48 import placement_common as pc  # noqa: F401
 
 # Non-__all__ compatibility aliases for legacy private callers and tests.
 _OPTIONAL_WARMSTART_PREFIXES = OPTIONAL_WARMSTART_PREFIXES

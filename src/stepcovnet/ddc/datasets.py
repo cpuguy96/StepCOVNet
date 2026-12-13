@@ -7,10 +7,10 @@ import pathlib
 
 import numpy as np
 
-from stepcovnet import _placement_common as pc
 from stepcovnet.dataset_prep import models as prep_models
 from stepcovnet.dataset_prep import training_index, training_loader
 from stepcovnet.ddc import config, constants, features
+from stepcovnet.slot48 import placement_common as pc
 
 
 @dataclasses.dataclass

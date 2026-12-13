@@ -10,7 +10,8 @@ import torch
 from torch import nn
 from torch.nn import functional as nn_func
 
-from stepcovnet import metrics, runtime
+from stepcovnet import runtime
+from stepcovnet.core import metrics
 from stepcovnet.selection import config, constants, datasets, hold_state
 from stepcovnet.selection.evaluation import (
     ddcl_eval_chunks,

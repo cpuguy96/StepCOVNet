@@ -9,9 +9,9 @@ from typing import Any
 import torch
 from torch import nn
 
-from stepcovnet import _placement_common as pc
 from stepcovnet import runtime
 from stepcovnet.itgpt import evaluation, models
+from stepcovnet.slot48 import placement_common as pc
 
 ItgptPlacementLoss = models.ItgptPlacementLoss
 

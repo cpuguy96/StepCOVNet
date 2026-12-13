@@ -8,10 +8,10 @@ from unittest import mock
 import numpy as np
 import torch
 
-from stepcovnet.ddcl import constants as ddcl_constants
-from stepcovnet.ddcl import datasets as ddcl_datasets
 from stepcovnet.itgpt import config, constants, datasets, evaluation, models
 from stepcovnet.itgpt.trainers import common, eval_hooks, loss_step, model_builder
+from stepcovnet.slot48 import constants as ddcl_constants
+from stepcovnet.slot48 import datasets as ddcl_datasets
 
 
 class EvalHooksTest(unittest.TestCase):

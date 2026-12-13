@@ -16,7 +16,7 @@ class ItgptBeatCNNEncoder(nn.Module):
     """ITGPT ``BeatCNNEncoder`` on ``(32, 80, 3)`` log-mel beats.
 
     Accepts channels-last ``(BT, 32, 80, 3)`` to match
-    :class:`stepcovnet.ddcl.datasets.DdclChart` directly, permutes internally
+    :class:`stepcovnet.slot48.datasets.DdclChart` directly, permutes internally
     for PyTorch ``Conv2d``, and permutes back before flattening in channels-last
     order for ``proj0``.
 

@@ -5,7 +5,8 @@ from unittest import mock
 import numpy as np
 from torch import nn
 
-from stepcovnet import beat_tracking, e2e_eval_cli
+from stepcovnet import beat_tracking
+from stepcovnet.e2e_eval import eval_cli as e2e_eval_cli
 from stepcovnet.e2e_eval import superbatch, superbatch_sweep, types
 from stepcovnet.generator import (
     arrow_models,

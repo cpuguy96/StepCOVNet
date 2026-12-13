@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import dataclasses
 
-from stepcovnet import _serde
+from stepcovnet.core import serde as _serde
 from stepcovnet.ddc import constants
 
 _DataclassConfigMixin = _serde.DataclassConfigMixin

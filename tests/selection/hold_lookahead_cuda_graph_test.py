@@ -7,7 +7,8 @@ from unittest import mock
 import numpy as np
 import torch
 
-from stepcovnet import e2e_eval_cli, metrics
+from stepcovnet.core import metrics
+from stepcovnet.e2e_eval import eval_cli as e2e_eval_cli
 from stepcovnet.e2e_eval import superbatch, types
 from stepcovnet.selection import config, constants, datasets, meta_stacker, models
 from stepcovnet.selection.evaluation import (

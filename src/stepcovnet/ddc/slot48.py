@@ -13,9 +13,9 @@ from collections.abc import Sequence
 import numpy as np
 
 from stepcovnet.ddc import datasets
-from stepcovnet.ddcl import constants as ddcl_constants
 from stepcovnet.ddcl import evaluation as ddcl_eval
-from stepcovnet.ddcl import slots
+from stepcovnet.slot48 import constants as ddcl_constants
+from stepcovnet.slot48 import slots
 
 CONVERSION = "ddc_hamming_peak_snap"
 

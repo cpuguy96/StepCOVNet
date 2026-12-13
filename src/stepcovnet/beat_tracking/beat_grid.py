@@ -9,7 +9,8 @@ from typing import Any
 import librosa
 import numpy as np
 
-from stepcovnet import constants, runtime
+from stepcovnet import runtime
+from stepcovnet.core import constants
 
 
 def resolve_facade_hook(name: str, default: Any) -> Any:

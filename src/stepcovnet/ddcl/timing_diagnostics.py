@@ -6,10 +6,11 @@ import dataclasses
 
 import numpy as np
 
-from stepcovnet import onset_null_baseline, slot48_eval, timing_match
-from stepcovnet.ddc import peak_pick
-from stepcovnet.ddcl import constants, datasets, slots
+from stepcovnet.core import peak_pick, timing_match
 from stepcovnet.onset_events import metrics
+from stepcovnet.slot48 import constants, datasets, slots
+from stepcovnet.slot48 import eval as slot48_eval
+from stepcovnet.slot48 import null_baseline as onset_null_baseline
 
 DEFAULT_THRESHOLDS = slot48_eval.DEFAULT_THRESHOLDS
 Slot48Counts = slot48_eval.Slot48Counts

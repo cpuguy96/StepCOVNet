@@ -4,9 +4,9 @@ import unittest
 
 import torch
 
-from stepcovnet.ddcl import constants as ddcl_constants
 from stepcovnet.itgpt import constants
 from stepcovnet.itgpt.arch_families import unet_hybrid
+from stepcovnet.slot48 import constants as ddcl_constants
 
 
 class UnetHybridTest(unittest.TestCase):

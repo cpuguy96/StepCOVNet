@@ -8,8 +8,11 @@ import numpy as np
 import torch
 from torch import nn
 
-from stepcovnet import onset_null_baseline, slot48_eval, timing_match
-from stepcovnet.ddcl import constants, datasets, grounding, slots, timing_diagnostics
+from stepcovnet.core import timing_match
+from stepcovnet.ddcl import grounding, timing_diagnostics
+from stepcovnet.slot48 import constants, datasets, slots
+from stepcovnet.slot48 import eval as slot48_eval
+from stepcovnet.slot48 import null_baseline as onset_null_baseline
 
 # Public shared slot48/diagnostic exports.
 CORRUPTION_KINDS = slot48_eval.CORRUPTION_KINDS

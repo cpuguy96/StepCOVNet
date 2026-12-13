@@ -16,9 +16,9 @@ from typing import Any, cast
 import numpy as np
 from numpy.lib import format as np_format
 
-from stepcovnet import ssl_features
 from stepcovnet.selection import config, constants, motif
 from stepcovnet.selection.datasets import chart as chart_mod
+from stepcovnet.ssl import features as ssl_features
 
 AUX_CACHE_ENV_VAR = "STEPCOVNET_AUX_CACHE_DIR"
 MIN_POOLED_CACHE_FREE_BYTES = 8 * 1024 * 1024 * 1024

@@ -11,17 +11,11 @@ from typing import Any
 
 import numpy as np
 
-from stepcovnet import (
-    beat_tracking,
-    e2e_eval,
-    e2e_eval_cli,
-    generator,
-    pretrained,
-    runtime,
-    wsl_gpu,
-)
+from stepcovnet import beat_tracking, e2e_eval, generator, runtime
 from stepcovnet.beat_tracking import onset_models
+from stepcovnet.core import pretrained, wsl_gpu
 from stepcovnet.dataset_prep import feature_extract
+from stepcovnet.e2e_eval import eval_cli as e2e_eval_cli
 from stepcovnet.e2e_eval import stage1_cache, stage_helpers, superbatch, watchdog
 from stepcovnet.selection import weight_int8
 

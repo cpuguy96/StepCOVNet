@@ -6,7 +6,7 @@ import unittest
 import numpy as np
 import torch
 
-from stepcovnet import metrics
+from stepcovnet.core import metrics
 from stepcovnet.e2e_eval import scoring as e2e_scoring
 from stepcovnet.generator import pack_decode, selection_audio
 from stepcovnet.selection import (

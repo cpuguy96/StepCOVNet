@@ -12,9 +12,6 @@ from stepcovnet import runtime
 from stepcovnet.dataset_prep import constants as prep_constants
 from stepcovnet.dataset_prep import models as prep_models
 from stepcovnet.dataset_prep import training_index
-from stepcovnet.ddcl import constants as ddcl_constants
-from stepcovnet.ddcl import datasets as ddcl_datasets
-from stepcovnet.ddcl import slots as ddcl_slots
 from stepcovnet.itgpt import (
     arch_families,
     config,
@@ -25,6 +22,9 @@ from stepcovnet.itgpt import (
     models,
     trainers,
 )
+from stepcovnet.slot48 import constants as ddcl_constants
+from stepcovnet.slot48 import datasets as ddcl_datasets
+from stepcovnet.slot48 import slots as ddcl_slots
 from tests.itgpt._arch_families_helpers import _small_model_kwargs
 
 

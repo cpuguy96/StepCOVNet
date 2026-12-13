@@ -9,8 +9,6 @@ from unittest import mock
 import numpy as np
 import torch
 
-from stepcovnet.ddcl import constants as ddcl_constants
-from stepcovnet.ddcl import datasets as ddcl_datasets
 from stepcovnet.itgpt import (
     arch_families,
     config,
@@ -19,6 +17,8 @@ from stepcovnet.itgpt import (
     trainers,
 )
 from stepcovnet.itgpt import soup_cli as soup_script
+from stepcovnet.slot48 import constants as ddcl_constants
+from stepcovnet.slot48 import datasets as ddcl_datasets
 
 
 def _synthetic_mert_chart(

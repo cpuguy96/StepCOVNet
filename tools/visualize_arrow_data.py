@@ -12,7 +12,8 @@ import sys
 
 import numpy as np
 
-from stepcovnet import constants, metrics, pairing
+from stepcovnet.core import constants, metrics
+from stepcovnet.dataset_prep import pairing
 from stepcovnet.onset_events import charts
 from tools import visualize_arrow_plots
 

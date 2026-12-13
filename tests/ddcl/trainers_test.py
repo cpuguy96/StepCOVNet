@@ -4,7 +4,8 @@ import pathlib
 
 import torch
 
-from stepcovnet.ddcl import config, constants, models, trainers
+from stepcovnet.ddcl import config, models, trainers
+from stepcovnet.slot48 import constants
 
 
 def test_canonical_ddcl_save_and_load_pt_checkpoint(tmp_path: pathlib.Path) -> None:

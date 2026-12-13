@@ -9,7 +9,6 @@ from unittest import mock
 import numpy as np
 import torch
 
-from stepcovnet.ddcl import constants as ddcl_constants
 from stepcovnet.itgpt import (
     arch_families,
     constants,
@@ -17,6 +16,7 @@ from stepcovnet.itgpt import (
     evaluation,
     models,
 )
+from stepcovnet.slot48 import constants as ddcl_constants
 from tests.itgpt._evaluation_test_helpers import (
     _AudioSensitivePredictor,
     _chart,

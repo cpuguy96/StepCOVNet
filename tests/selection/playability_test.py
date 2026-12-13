@@ -267,7 +267,7 @@ class PlayabilityTest(unittest.TestCase):
     def test_hold_start_bias_emits_holds_with_zero_validity_violations(self) -> None:
         import torch
 
-        from stepcovnet import metrics
+        from stepcovnet.core import metrics
         from stepcovnet.selection import config as sel_config
         from stepcovnet.selection import datasets as sel_datasets
         from stepcovnet.selection import evaluation
@@ -346,7 +346,7 @@ class PlayabilityTest(unittest.TestCase):
     ) -> None:
         import torch
 
-        from stepcovnet import metrics
+        from stepcovnet.core import metrics
         from stepcovnet.selection import config as sel_config
         from stepcovnet.selection import datasets as sel_datasets
         from stepcovnet.selection import evaluation

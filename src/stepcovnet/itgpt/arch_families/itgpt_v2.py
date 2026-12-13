@@ -7,7 +7,6 @@ from torch import nn
 from torch.nn import functional as nn_func
 
 from stepcovnet import runtime
-from stepcovnet.ddcl import constants as ddcl_constants
 from stepcovnet.itgpt import (
     constants,
     encoders,
@@ -19,6 +18,7 @@ from stepcovnet.itgpt.arch_families import (
     common,
     subbeat_encoder,
 )
+from stepcovnet.slot48 import constants as ddcl_constants
 
 
 class ItgptPlacementV2(base_model.BaseStage1PlacementModel):

@@ -308,7 +308,7 @@ def encode_chart(
             ),
         )
 
-    from stepcovnet import metrics  # noqa: PLC0415
+    from stepcovnet.core import metrics  # noqa: PLC0415
 
     violations, _hold_ends, _examples = metrics.compute_chart_validity_violations(
         np.asarray(column_codes, dtype=np.int32)

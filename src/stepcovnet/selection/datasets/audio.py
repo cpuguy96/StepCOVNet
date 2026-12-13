@@ -6,8 +6,8 @@ from typing import Any
 
 import numpy as np
 
-from stepcovnet import ssl_cache
 from stepcovnet.selection import constants
+from stepcovnet.ssl import cache as ssl_cache
 
 _SongAudioCache = ssl_cache.BoundedArrayLruCache
 MAX_DUAL_SSL_FRAME_DIFF = 4

@@ -11,9 +11,6 @@ import pytest
 import torch
 from torch import nn
 
-from stepcovnet.ddcl import constants as ddcl_constants
-from stepcovnet.ddcl import dataset_cache as ddcl_dataset_cache
-from stepcovnet.ddcl import datasets as ddcl_datasets
 from stepcovnet.itgpt import constants, models
 from stepcovnet.itgpt.arch_families import (
     axial2d,
@@ -24,6 +21,9 @@ from stepcovnet.itgpt.arch_families import (
     unet_hybrid,
 )
 from stepcovnet.itgpt.evaluation import predict, types
+from stepcovnet.slot48 import constants as ddcl_constants
+from stepcovnet.slot48 import dataset_cache as ddcl_dataset_cache
+from stepcovnet.slot48 import datasets as ddcl_datasets
 
 
 def _mini_chart(*, n_beats: int = 8) -> ddcl_datasets.DdclChart:

@@ -10,8 +10,9 @@ from typing import Any
 import numpy as np
 import torch
 
-from stepcovnet import audio_metadata, beat_tracking
+from stepcovnet import beat_tracking
 from stepcovnet.beat_tracking import onset_envelope
+from stepcovnet.core import audio_metadata
 from stepcovnet.generator import (
     arrow_models,
     selection_audio,

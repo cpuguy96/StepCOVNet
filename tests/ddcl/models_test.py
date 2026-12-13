@@ -2,7 +2,8 @@ from __future__ import annotations
 
 import torch
 
-from stepcovnet.ddcl import constants, models
+from stepcovnet.ddcl import models
+from stepcovnet.slot48 import constants
 
 
 def test_canonical_ddcl_convlstm_forward() -> None:

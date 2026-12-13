@@ -7,10 +7,10 @@ import pathlib
 import tempfile
 import unittest
 
-from stepcovnet import pairing
 from stepcovnet.dataset_prep import (
     config,
     constants,
+    pairing,
     pipeline,
     training_index,
     training_loader,

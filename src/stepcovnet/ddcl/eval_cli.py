@@ -6,9 +6,11 @@ import argparse
 import json
 import pathlib
 
-from stepcovnet import runtime, wsl_gpu
+from stepcovnet import runtime
+from stepcovnet.core import wsl_gpu
 from stepcovnet.dataset_prep import training_index
-from stepcovnet.ddcl import config, datasets, evaluation, trainers
+from stepcovnet.ddcl import config, evaluation, trainers
+from stepcovnet.slot48 import datasets
 
 __all__ = ["build_parser", "main", "resolve_model_path"]
 

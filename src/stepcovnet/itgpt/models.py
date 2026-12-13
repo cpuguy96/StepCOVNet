@@ -13,7 +13,6 @@ from torch import nn
 from torch.nn import functional as nn_func
 
 from stepcovnet import runtime
-from stepcovnet.ddcl import constants as ddcl_constants
 from stepcovnet.itgpt import constants
 from stepcovnet.itgpt.encoders import (
     ItgptBeatAuxHead,
@@ -42,6 +41,7 @@ from stepcovnet.itgpt.transformer import (
     ItgptRmsNorm,
     _init_linear_or_conv,
 )
+from stepcovnet.slot48 import constants as ddcl_constants
 
 __all__ = [
     "ItgptBeatAuxHead",

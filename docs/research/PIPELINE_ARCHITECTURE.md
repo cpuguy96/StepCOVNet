@@ -71,8 +71,8 @@ audio (+ oracle simfile during training prep)
 | Sub-stage | Role | Implementation |
 | --------- | ---- | -------------- |
 | **Raw pack ingestion** | Pure-Python MSD/SSC/SM parse, slug normalization, timing conversion, hold validation, stratified manifests | `src/stepcovnet/dataset_prep/` (`simfile_parser.py`, `training_index.py`, `training_loader.py`) |
-| **Beat grid extraction** | 50 Hz neural `Beat This!` (`foscarin2024beatthis`) with octave-folded lattice regularization, Beat-0 preservation, per-section attack snapping, bar-phase alignment, and offline `librosa` fallback | `src/stepcovnet/beat_this_model.py`, `src/stepcovnet/beat_tracking/__init__.py` |
-| **Feature extraction** | Cached multi-layer `MERT-v1-330M` embeddings (e.g. layers `(2, 6, 10, 16)`), `Beat This!` 50 Hz activations, and log-mel spectrograms | `src/stepcovnet/ssl_features.py`, `scripts/extract_mert_features.py`, `scripts/extract_beat_this_features.py` |
+| **Beat grid extraction** | 50 Hz neural `Beat This!` (`foscarin2024beatthis`) with octave-folded lattice regularization, Beat-0 preservation, per-section attack snapping, bar-phase alignment, and offline `librosa` fallback | `src/stepcovnet/beat_tracking/beat_this/model.py`, `src/stepcovnet/beat_tracking/__init__.py` |
+| **Feature extraction** | Cached multi-layer `MERT-v1-330M` embeddings (e.g. layers `(2, 6, 10, 16)`), `Beat This!` 50 Hz activations, and log-mel spectrograms | `src/stepcovnet/ssl/features.py`, `scripts/extract_mert_features.py`, `scripts/extract_beat_this_features.py` |
 
 **Ablation rule:** When comparing PRE feature sets (scratch log-mel vs single-layer MERT vs multi-layer MERT + beat activations) or beat trackers (`oracle` vs `beat_this_raw` vs `beat_this_reg` vs `beat_this_full` vs `librosa`), keep downstream MODEL heads, POST decoding, and METRICS fixed.
 
@@ -94,7 +94,7 @@ audio (+ oracle simfile during training prep)
 | Path | Decoding / post-processing | Notes |
 | ---- | -------------------------- | ----- |
 | **Stage-1 beat-slot (`ITGPT` / `DDCL`)** | Fixed threshold (`0.5` or swept `F1_max`), density-matched top-K, clamped top-K, or LOSO subdivision thresholds → continuous step timestamps | See `src/stepcovnet/itgpt/evaluation/`, `src/stepcovnet/ddcl/evaluation.py` |
-| **Stage-1 frame (`DDC`)** | Hamming smoothing over 10 ms salience + local maxima peak picking | See `src/stepcovnet/ddc/peak_pick.py` |
+| **Stage-1 frame (`DDC`)** | Hamming smoothing over 10 ms salience + local maxima peak picking | See `src/stepcovnet/core/peak_pick.py` |
 | **Stage-2 selection** | Temperature-calibrated nucleus sampling (`top_p`) or greedy argmax with repetition penalty and causal 4-panel hold-state legality enforcement | See `src/stepcovnet/selection/hold_state.py`, `src/stepcovnet/selection/playability.py` |
 | **Inference packaging** | Combines beat grid + Stage 1 + Stage 2 into `.sm` / `.txt` or full playable folders with cover art & 5-difficulty packs | See `src/stepcovnet/generator/`, `scripts/generate.py`, `scripts/generate_ui.py` |
 
@@ -108,12 +108,12 @@ audio (+ oracle simfile during training prep)
 
 | Metric family | Track(s) | Implementation | Role |
 | ------------- | -------- | -------------- | ---- |
-| **`M-slot48`** | `ITGPT`, `DDCL` placement | `src/stepcovnet/slot48_eval.py`, `ddcl/evaluation.py`, `itgpt/evaluation/` | Primary beat-grid placement (`F1@0.5`, `F1_max`) + error slice breakdown |
-| **`M-ddc-20ms`** | `DDC` placement | `src/stepcovnet/ddc/peak_pick.py` | Hamming peak-pick ±20 ms `F-score_c` and micro `F-score_m` |
+| **`M-slot48`** | `ITGPT`, `DDCL` placement | `src/stepcovnet/slot48/eval.py`, `ddcl/evaluation.py`, `itgpt/evaluation/` | Primary beat-grid placement (`F1@0.5`, `F1_max`) + error slice breakdown |
+| **`M-ddc-20ms`** | `DDC` placement | `src/stepcovnet/core/peak_pick.py` | Hamming peak-pick ±20 ms `F-score_c` and micro `F-score_m` |
 | **`M-event-20ms`** | Decoded Stage 1, raw-audio e2e, dense baseline | `src/stepcovnet/onset_events/matching.py`, `metrics.py` | Continuous-time ±20 ms bipartite event F1 (`evF1`) independent of `.sm` beat grid |
 | **`M-grounding`** | Stage 1 & Stage 2 | `slot48_eval.py`, `itgpt/evaluation/`, `selection/evaluation/` | Audio sensitivity under distribution-preserving permutation (`shuffle`) vs silence (`zeros`) + `onset_null_baseline.py` |
 | **Selection metrics** | `DDC` / `DDCL` / `ITGPT` selection | `src/stepcovnet/selection/evaluation/__init__.py`, `selection/playability.py` | Loss, PPL, Top-1 / Top-2 accuracy, `HoldAcc`, free-run hold violations & doublesteps |
-| **`timing_match`** | Legacy overfit / ordered diagnostic | `src/stepcovnet/timing_match.py` | Strict index-aligned ±20 ms match rate |
+| **`timing_match`** | Legacy overfit / ordered diagnostic | `src/stepcovnet/core/timing_match.py` | Strict index-aligned ±20 ms match rate |
 
 **Core rule:** Never mix incompatible metrics (`M-slot48` vs `M-ddc-20ms` vs `M-event-20ms`) in a single comparison table without matching POST and units.
 
@@ -136,12 +136,12 @@ All active models train in **pure PyTorch** (zero TensorFlow/Keras dependencies,
 
 | Stage | Module(s) | Key scripts |
 | ----- | --------- | ----------- |
-| **PRE (packs & manifests)** | `src/stepcovnet/dataset_prep/*`, `src/stepcovnet/pairing.py` | `scripts/preprocess_dataset.py`, `scripts/build_training_index.py`, `scripts/build_training_index_standard.py`, `scripts/build_training_index_subset.py` |
-| **PRE (beats & features)** | `src/stepcovnet/beat_this_model.py`, `beat_tracking/`, `ssl_features.py`, `mel_onset.py` | `scripts/extract_mert_features.py`, `scripts/extract_beat_this_features.py` |
+| **PRE (packs & manifests)** | `src/stepcovnet/dataset_prep/*`, `src/stepcovnet/dataset_prep/pairing.py` | `scripts/preprocess_dataset.py`, `scripts/build_training_index.py`, `scripts/build_training_index_standard.py`, `scripts/build_training_index_subset.py` |
+| **PRE (beats & features)** | `src/stepcovnet/beat_tracking/beat_this/model.py`, `beat_tracking/`, `ssl_features.py`, `mel_onset.py` | `scripts/extract_mert_features.py`, `scripts/extract_beat_this_features.py` |
 | **MODEL Stage 1** | `src/stepcovnet/itgpt/*`, `src/stepcovnet/ddcl/*`, `src/stepcovnet/ddc/*` | `scripts/train_itgpt_placement.py`, `scripts/train_ddcl_placement.py`, `scripts/train_ddc_placement.py` |
 | **MODEL Stage 2** | `src/stepcovnet/selection/*` | `scripts/train_selection.py` |
 | **POST (inference)** | `src/stepcovnet/generator/`, `selection/hold_state.py`, `selection/playability.py` | `scripts/generate.py`, `scripts/generate_ui.py` |
-| **METRICS & Scoreboards** | `src/stepcovnet/slot48_eval.py`, `e2e_eval/*`, `e2e_scoreboard.py`, `timing_match.py`, `onset_events/*`, `onset_null_baseline.py`, `metrics.py`, `itgpt/scoreboard.py` | `scripts/eval_e2e_charts.py`, `scripts/e2e_scoreboard.py`, `scripts/eval_itgpt_placement.py`, `scripts/eval_raw_audio_onset.py`, `scripts/eval_ddcl_placement.py`, `scripts/eval_ddc_placement.py`, `scripts/eval_selection.py`, `scripts/eval_selection_ensemble.py`, `scripts/itgpt_scoreboard.py`, `scripts/selection_scoreboard.py` |
+| **METRICS & Scoreboards** | `src/stepcovnet/slot48/eval.py`, `e2e_eval/*`, `e2e_scoreboard.py`, `timing_match.py`, `onset_events/*`, `onset_null_baseline.py`, `metrics.py`, `itgpt/scoreboard.py` | `scripts/eval_e2e_charts.py`, `scripts/e2e_scoreboard.py`, `scripts/eval_itgpt_placement.py`, `scripts/eval_raw_audio_onset.py`, `scripts/eval_ddcl_placement.py`, `scripts/eval_ddc_placement.py`, `scripts/eval_selection.py`, `scripts/eval_selection_ensemble.py`, `scripts/itgpt_scoreboard.py`, `scripts/selection_scoreboard.py` |
 
 ---
 

@@ -7,7 +7,7 @@ import os
 import pathlib
 from typing import Literal
 
-from stepcovnet import _serde
+from stepcovnet.core import serde as _serde
 from stepcovnet.dataset_prep import constants, training_loader
 
 SplitName = Literal["train", "val"]

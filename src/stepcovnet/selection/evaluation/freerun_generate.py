@@ -10,7 +10,8 @@ import numpy as np
 import torch
 from torch import nn
 
-from stepcovnet import metrics, runtime
+from stepcovnet import runtime
+from stepcovnet.core import metrics
 from stepcovnet.selection import config, constants, datasets, hold_state
 from stepcovnet.selection import weight_int8 as weight_int8_mod
 from stepcovnet.selection.evaluation import (

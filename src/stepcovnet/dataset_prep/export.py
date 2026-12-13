@@ -7,7 +7,7 @@ import os
 import pathlib
 import shutil
 
-from stepcovnet import _serde
+from stepcovnet.core import serde as _serde
 from stepcovnet.dataset_prep import config, models
 
 _DictSerializableMixin = _serde.DictSerializableMixin

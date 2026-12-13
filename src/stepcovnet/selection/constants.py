@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import numpy as np
 
+from stepcovnet.core import constants as core_constants
+
 # 4 panels (Left, Down, Up, Right), 4 states each (0=empty, 1=tap, 2=hold, 3=release).
-N_PANELS = 4
-N_PANEL_STATES = 4
-N_ARROW_CLASSES = N_PANEL_STATES**N_PANELS  # 256
+N_PANELS = core_constants.N_PANELS
+N_PANEL_STATES = core_constants.N_PANEL_STATES
+N_ARROW_CLASSES = core_constants.N_ARROW_CLASSES  # 256
 
 # Special history tokens for autoregressive decoders.
 START_TOKEN_ID = N_ARROW_CLASSES  # 256: start-of-chart token
@@ -125,25 +127,6 @@ MAX_DELTA_BEATS = 16.0
 DIFFICULTY_LABELS = ("beginner", "easy", "medium", "hard", "challenge")
 
 
-def _build_arrow_digits_table() -> np.ndarray:
-    """Build ``(256, 4)`` int64 base-4 digit table for arrow codes ``0..255``.
-
-    Returns:
-        Integer array of shape ``(256, 4)``.
-    """
-    codes = np.arange(N_ARROW_CLASSES, dtype=np.int64)
-    digits = np.stack(
-        [
-            (codes // 64) % 4,
-            (codes // 16) % 4,
-            (codes // 4) % 4,
-            codes % 4,
-        ],
-        axis=-1,
-    )
-    return digits
-
-
 def _build_mirror_tables(digits: np.ndarray) -> np.ndarray:
     """Build ``(4, 256)`` permutation lookup table for all 4 mirror symmetries.
 
@@ -184,7 +167,7 @@ def _build_bag_of_arrows_table(digits: np.ndarray) -> np.ndarray:
     return table
 
 
-ARROW_TO_DIGITS: np.ndarray = _build_arrow_digits_table()
+ARROW_TO_DIGITS: np.ndarray = core_constants.ARROW_TO_DIGITS
 MIRROR_TABLES: np.ndarray = _build_mirror_tables(ARROW_TO_DIGITS)
 BAG_OF_ARROWS_TABLE: np.ndarray = _build_bag_of_arrows_table(ARROW_TO_DIGITS)
 

@@ -8,12 +8,11 @@ import numpy as np
 import torch
 from torch import nn
 
-from stepcovnet import timing_match
-from stepcovnet.ddc import peak_pick
-from stepcovnet.ddcl import datasets as ddcl_datasets
-from stepcovnet.ddcl import slots as ddcl_slots
+from stepcovnet.core import peak_pick, timing_match
 from stepcovnet.itgpt import constants
 from stepcovnet.itgpt.evaluation import predict, types
+from stepcovnet.slot48 import datasets as ddcl_datasets
+from stepcovnet.slot48 import slots as ddcl_slots
 
 
 def decode_topk_slots(

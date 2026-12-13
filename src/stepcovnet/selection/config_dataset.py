@@ -5,7 +5,7 @@ from __future__ import annotations
 import dataclasses
 from typing import Any
 
-from stepcovnet import _serde
+from stepcovnet.core import serde as _serde
 from stepcovnet.selection import constants
 
 

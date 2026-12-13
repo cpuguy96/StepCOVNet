@@ -4,7 +4,7 @@ Defaults follow ``OnsetConfig`` / ``train_onset`` in
 https://github.com/miguelomalley/ITGPT/blob/main/onset.py
 """
 
-from stepcovnet.ddcl import constants as ddcl_constants
+from stepcovnet.slot48 import constants as ddcl_constants
 
 N_MELS = ddcl_constants.N_MELS
 N_CHANNELS = ddcl_constants.N_CHANNELS

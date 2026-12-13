@@ -13,7 +13,9 @@ import argparse
 import pathlib
 import sys
 
-from stepcovnet import generator, metrics, pairing
+from stepcovnet import generator
+from stepcovnet.core import metrics
+from stepcovnet.dataset_prep import pairing
 from stepcovnet.onset_events import charts
 
 # Chart .txt has 4 header lines (TITLE, BPM, NOTES, difficulty), then one line per step (1-based).

@@ -5,7 +5,8 @@ import unittest
 import numpy as np
 
 from stepcovnet.dataset_prep import models as prep_models
-from stepcovnet.ddcl import datasets, evaluation, slots
+from stepcovnet.ddcl import evaluation
+from stepcovnet.slot48 import datasets, slots
 
 
 class _StubModel:

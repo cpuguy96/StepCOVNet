@@ -5,11 +5,11 @@ from __future__ import annotations
 import numpy as np
 
 from stepcovnet.dataset_prep import models as prep_models
-from stepcovnet.ddcl import constants as ddcl_constants
-from stepcovnet.ddcl import datasets as ddcl_datasets
 from stepcovnet.itgpt import (
     constants,
 )
+from stepcovnet.slot48 import constants as ddcl_constants
+from stepcovnet.slot48 import datasets as ddcl_datasets
 
 
 class _ConstPredictor:

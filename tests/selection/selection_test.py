@@ -8,7 +8,7 @@ import unittest
 import numpy as np
 import torch
 
-from stepcovnet import metrics
+from stepcovnet.core import metrics
 from stepcovnet.selection import (
     config,
     constants,

@@ -18,15 +18,15 @@ import numpy as np
 import torch
 from torch.utils import data
 
-from stepcovnet import slot48_eval
 from stepcovnet.dataset_prep import training_index
-from stepcovnet.ddcl import config as ddcl_config
-from stepcovnet.ddcl import constants as ddcl_constants
-from stepcovnet.ddcl import dataset_cache as ddcl_dataset_cache
-from stepcovnet.ddcl import datasets as ddcl_datasets
-from stepcovnet.ddcl import features as ddcl_features
-from stepcovnet.ddcl import slots as ddcl_slots
 from stepcovnet.itgpt import config, constants
+from stepcovnet.slot48 import constants as ddcl_constants
+from stepcovnet.slot48 import dataset_cache as ddcl_dataset_cache
+from stepcovnet.slot48 import dataset_config as ddcl_config
+from stepcovnet.slot48 import datasets as ddcl_datasets
+from stepcovnet.slot48 import eval as slot48_eval
+from stepcovnet.slot48 import features as ddcl_features
+from stepcovnet.slot48 import slots as ddcl_slots
 
 TPU_STATIC_PAD_BUCKETS: tuple[int, ...] = (384, 512, 1024, 1536, 2048)
 corrupt_chart_audio = slot48_eval.corrupt_chart_audio

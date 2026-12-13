@@ -9,8 +9,8 @@ from torch import nn
 
 from stepcovnet import beat_tracking
 from stepcovnet.beat_tracking import beat_grid, inference, onset_models, regularize
-from stepcovnet.ddcl import constants as ddcl_constants
 from stepcovnet.itgpt import arch_families, models
+from stepcovnet.slot48 import constants as ddcl_constants
 
 
 class InferenceTest(unittest.TestCase):

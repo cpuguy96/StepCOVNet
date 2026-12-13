@@ -8,11 +8,11 @@ from typing import Any
 import torch
 from torch import nn
 
-from stepcovnet import _placement_common as pc
 from stepcovnet import runtime
-from stepcovnet.ddcl import constants as ddcl_constants
-from stepcovnet.ddcl import datasets as ddcl_datasets
 from stepcovnet.itgpt import arch_families, audio_context, config, constants, models
+from stepcovnet.slot48 import constants as ddcl_constants
+from stepcovnet.slot48 import datasets as ddcl_datasets
+from stepcovnet.slot48 import placement_common as pc
 
 
 def build_optimizer(

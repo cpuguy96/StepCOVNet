@@ -10,16 +10,19 @@ from unittest import mock
 import numpy as np
 import torch
 
-from stepcovnet import beat_this_extract_cli, beat_this_model, runtime, slot48_eval
+from stepcovnet import runtime
+from stepcovnet.beat_tracking.beat_this import extract_cli as beat_this_extract_cli
+from stepcovnet.beat_tracking.beat_this import model as beat_this_model
 from stepcovnet.dataset_prep import constants as prep_constants
 from stepcovnet.dataset_prep import models as prep_models
 from stepcovnet.dataset_prep import training_index
 from stepcovnet.ddcl import config as ddcl_config
-from stepcovnet.ddcl import constants as ddcl_constants
-from stepcovnet.ddcl import dataset_charts
-from stepcovnet.ddcl import datasets as ddcl_datasets
-from stepcovnet.ddcl import features as ddcl_features
 from stepcovnet.itgpt import config, constants, datasets, models, trainers
+from stepcovnet.slot48 import constants as ddcl_constants
+from stepcovnet.slot48 import dataset_charts
+from stepcovnet.slot48 import datasets as ddcl_datasets
+from stepcovnet.slot48 import eval as slot48_eval
+from stepcovnet.slot48 import features as ddcl_features
 
 
 class _DummySpect(torch.nn.Module):

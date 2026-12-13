@@ -5,7 +5,6 @@ from __future__ import annotations
 import torch
 from torch import nn
 
-from stepcovnet.ddcl import constants as ddcl_constants
 from stepcovnet.itgpt import (
     constants,
     transformer,
@@ -17,6 +16,7 @@ from stepcovnet.itgpt.arch_families import (
     ssm_ops,
     subbeat_encoder,
 )
+from stepcovnet.slot48 import constants as ddcl_constants
 
 
 class AdaLNZeroBiSSMBlock(conformer_blocks.BaseAdaLNZeroBiConformerBlock):

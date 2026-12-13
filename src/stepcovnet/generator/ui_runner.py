@@ -6,7 +6,8 @@ import pathlib
 import queue
 from typing import Any
 
-from stepcovnet import beat_tracking, generator, pretrained, runtime
+from stepcovnet import beat_tracking, generator, runtime
+from stepcovnet.core import pretrained
 from stepcovnet.generator import preset_loading
 from stepcovnet.generator import presets as generator_presets
 

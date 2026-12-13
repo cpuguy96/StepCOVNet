@@ -8,8 +8,8 @@ import torch
 from torch import nn
 from torch.nn import functional as nn_func
 
-from stepcovnet import _placement_common as pc
 from stepcovnet.selection import constants
+from stepcovnet.slot48 import placement_common as pc
 
 _init_module = pc.init_xavier_uniform
 

@@ -16,9 +16,9 @@ from stepcovnet.dataset_prep import (
     spectral48_extract_cli as extract_beat_sync_48slot_features,
 )
 from stepcovnet.dataset_prep import training_index
-from stepcovnet.ddcl import constants as ddcl_constants
-from stepcovnet.ddcl import spectral48
 from stepcovnet.itgpt import arch_families, config, datasets, trainers
+from stepcovnet.slot48 import constants as ddcl_constants
+from stepcovnet.slot48 import spectral48
 
 
 def _write_synthetic_song(

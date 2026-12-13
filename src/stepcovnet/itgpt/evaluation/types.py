@@ -9,9 +9,10 @@ import numpy as np
 import torch
 from torch import nn
 
-from stepcovnet import runtime, slot48_eval
-from stepcovnet.ddcl import datasets as ddcl_datasets
+from stepcovnet import runtime
 from stepcovnet.itgpt import constants
+from stepcovnet.slot48 import datasets as ddcl_datasets
+from stepcovnet.slot48 import eval as slot48_eval
 
 CORRUPTION_KINDS = slot48_eval.CORRUPTION_KINDS
 DEFAULT_GROUNDING_SEED = slot48_eval.DEFAULT_GROUNDING_SEED

@@ -10,11 +10,11 @@ import numpy as np
 import torch
 
 from stepcovnet.dataset_prep import models as prep_models
-from stepcovnet.ddcl import constants as ddcl_constants
-from stepcovnet.ddcl import datasets as ddcl_datasets
 from stepcovnet.itgpt import config, constants, evaluation, models, trainers
 from stepcovnet.itgpt import eval as eval_cli
 from stepcovnet.itgpt import train as train_cli
+from stepcovnet.slot48 import constants as ddcl_constants
+from stepcovnet.slot48 import datasets as ddcl_datasets
 
 
 def _synthetic_chart(

@@ -12,10 +12,12 @@ import numpy as np
 import torch
 from torch import nn
 
-from stepcovnet import _placement_common as pc
-from stepcovnet import runtime, slot48_eval
+from stepcovnet import runtime
 from stepcovnet.dataset_prep import training_index
-from stepcovnet.ddcl import config, constants, datasets, evaluation, models
+from stepcovnet.ddcl import config, evaluation, models
+from stepcovnet.slot48 import constants, datasets
+from stepcovnet.slot48 import eval as slot48_eval
+from stepcovnet.slot48 import placement_common as pc
 
 BEST_CHECKPOINT_FILENAME = pc.BEST_CHECKPOINT_FILENAME
 BEST_SLOT_F1_CHECKPOINT_FILENAME = pc.BEST_SLOT_F1_CHECKPOINT_FILENAME

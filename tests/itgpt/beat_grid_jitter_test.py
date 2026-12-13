@@ -7,8 +7,6 @@ from unittest import mock
 import numpy as np
 import torch
 
-from stepcovnet.ddcl import constants as ddcl_constants
-from stepcovnet.ddcl import datasets as ddcl_datasets
 from stepcovnet.itgpt import (
     arch_families,
     config,
@@ -25,6 +23,8 @@ from stepcovnet.itgpt.trainers import (
     model_builder,
     step_exec,
 )
+from stepcovnet.slot48 import constants as ddcl_constants
+from stepcovnet.slot48 import datasets as ddcl_datasets
 
 
 def _make_48f_batch(

@@ -7,7 +7,8 @@ import math
 import pathlib
 import sys
 
-from stepcovnet import beat_tracking, generator, pretrained, runtime, wsl_gpu
+from stepcovnet import beat_tracking, generator, runtime
+from stepcovnet.core import pretrained, wsl_gpu
 from stepcovnet.generator import media as generator_media
 from stepcovnet.generator import preset_loading
 from stepcovnet.generator import presets as generator_presets

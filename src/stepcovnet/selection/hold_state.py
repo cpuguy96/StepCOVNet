@@ -7,7 +7,7 @@ import math
 
 import numpy as np
 
-from stepcovnet import metrics
+from stepcovnet.core import metrics
 from stepcovnet.selection import constants
 
 _PANEL_X: tuple[int, ...] = (-1, 0, 0, 1)

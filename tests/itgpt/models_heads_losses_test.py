@@ -8,8 +8,8 @@ import numpy as np
 import torch
 
 from stepcovnet import runtime
-from stepcovnet.ddcl import constants as ddcl_constants
 from stepcovnet.itgpt import constants, encoders, models, trainers
+from stepcovnet.slot48 import constants as ddcl_constants
 
 
 class ItgptModelsHeadsLossesTest(unittest.TestCase):

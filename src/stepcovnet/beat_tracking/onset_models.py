@@ -13,13 +13,16 @@ from typing import Any
 import numpy as np
 import torch
 
-from stepcovnet import beat_this_model, pretrained, runtime, ssl_features
+from stepcovnet import runtime
 from stepcovnet.beat_tracking import beat_grid as beat_grid_mod
-from stepcovnet.ddcl import features as ddcl_features
-from stepcovnet.ddcl import spectral48, stems48
+from stepcovnet.beat_tracking.beat_this import model as beat_this_model
+from stepcovnet.core import pretrained
 from stepcovnet.itgpt import arch_families as itgpt_arch_families
 from stepcovnet.itgpt import constants as itgpt_constants
 from stepcovnet.itgpt import trainers as itgpt_trainers
+from stepcovnet.slot48 import features as ddcl_features
+from stepcovnet.slot48 import spectral48, stems48
+from stepcovnet.ssl import features as ssl_features
 
 
 def is_itgpt_checkpoint(checkpoint_path: str | pathlib.Path) -> bool:
@@ -494,7 +497,7 @@ def decode_itgpt_slots_to_times(
         threshold: Probability cutoff for occupied slots.
         use_slot_centers: If True (default), place each occupied slot at its
             cell center ``(slot + 0.5) / n_slots`` (matching
-            :func:`stepcovnet.ddcl.slots.occupied_center_times`). If False,
+            :func:`stepcovnet.slot48.slots.occupied_center_times`). If False,
             place notes at exact StepMania grid edges ``slot / n_slots`` so
             quarter/8th/16th/24th notes quantize cleanly without half-slot
             rounding jitter.

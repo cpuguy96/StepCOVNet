@@ -13,10 +13,10 @@ import torch
 
 from stepcovnet.dataset_prep import models as prep_models
 from stepcovnet.dataset_prep import training_index
-from stepcovnet.ddcl import constants as ddcl_constants
-from stepcovnet.ddcl import dataset_cache as ddcl_dataset_cache
-from stepcovnet.ddcl import datasets as ddcl_datasets
 from stepcovnet.itgpt import config, constants, datasets
+from stepcovnet.slot48 import constants as ddcl_constants
+from stepcovnet.slot48 import dataset_cache as ddcl_dataset_cache
+from stepcovnet.slot48 import datasets as ddcl_datasets
 
 
 def _chart(*, n_beats: int = 6) -> ddcl_datasets.DdclChart:
@@ -116,7 +116,7 @@ class ItgptDatasetsTest(unittest.TestCase):
             mert_cache_dtype=ddcl_constants.MERT_CACHE_DTYPE_FLOAT16,
         )
         with mock.patch(
-            "stepcovnet.ddcl.datasets.load_split_charts",
+            "stepcovnet.slot48.datasets.load_split_charts",
             return_value=[chart],
         ) as mock_load:
             loaded = datasets.load_split_charts(dataset_config, "train")

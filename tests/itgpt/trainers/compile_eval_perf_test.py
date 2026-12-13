@@ -275,8 +275,8 @@ def test_shared_prefix_recognizes_sliced_transient_and_beat_activation_views() -
     """Charts slicing the same song's transient/activation arrays share one audio prefix."""
     import numpy as np
 
-    from stepcovnet.ddcl import datasets as ddcl_datasets
     from stepcovnet.itgpt.evaluation import predict
+    from stepcovnet.slot48 import datasets as ddcl_datasets
 
     n_beats = 16
     shared_audio = np.ones((n_beats + 2, 4, 8), dtype=np.float16)

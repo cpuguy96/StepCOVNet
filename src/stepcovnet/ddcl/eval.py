@@ -5,10 +5,11 @@ from __future__ import annotations
 import argparse
 import pathlib
 
-from stepcovnet import _placement_common as pc
 from stepcovnet import runtime
 from stepcovnet.dataset_prep import training_index
-from stepcovnet.ddcl import config, datasets, evaluation, trainers
+from stepcovnet.ddcl import config, evaluation, trainers
+from stepcovnet.slot48 import datasets
+from stepcovnet.slot48 import placement_common as pc
 
 
 def _build_parser() -> argparse.ArgumentParser:

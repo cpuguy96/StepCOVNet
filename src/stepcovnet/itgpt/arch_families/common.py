@@ -8,12 +8,12 @@ import torch
 from torch import nn
 from torch.nn import functional as nn_func
 
-from stepcovnet import _placement_common as pc
 from stepcovnet import runtime
 from stepcovnet.itgpt import (
     constants,
     transformer,
 )
+from stepcovnet.slot48 import placement_common as pc
 
 init_linear_or_conv = pc.init_xavier_uniform
 mark_dynamic_dims = runtime.mark_dynamic_dims

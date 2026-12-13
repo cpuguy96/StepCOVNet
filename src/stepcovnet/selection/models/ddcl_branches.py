@@ -8,7 +8,7 @@ import torch
 from torch import nn
 from torch.nn import functional as nn_func
 
-from stepcovnet.ddcl import models as ddcl_models
+from stepcovnet.core import convlstm
 from stepcovnet.itgpt import transformer as itgpt_tx
 from stepcovnet.selection import constants
 from stepcovnet.selection.models import common, itgpt_blocks
@@ -24,11 +24,11 @@ class _DdclStepMelBranch(nn.Module):
     def __init__(self, filters: tuple[int, int] = (8, 16)) -> None:
         super().__init__()
         f0, f1 = int(filters[0]), int(filters[1])
-        self.convlstm0 = ddcl_models.ConvLSTM2d(
+        self.convlstm0 = convlstm.ConvLSTM2d(
             constants.MEL_N_CHANNELS, f0, (3, 3), go_backwards=False
         )
         self.pool0 = nn.MaxPool2d(kernel_size=(1, 3), stride=(1, 3))
-        self.convlstm1 = ddcl_models.ConvLSTM2d(f0, f1, (3, 3), go_backwards=False)
+        self.convlstm1 = convlstm.ConvLSTM2d(f0, f1, (3, 3), go_backwards=False)
         self.pool1 = nn.MaxPool2d(kernel_size=(1, 3), stride=(1, 3))
 
     def forward(self, audio_seq: torch.Tensor) -> torch.Tensor:
