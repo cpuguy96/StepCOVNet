@@ -587,7 +587,7 @@ class K4StreamDdclTest(unittest.TestCase):
             )
 
             # Verify eval_selection_ensemble recognizes k4_ddcl as 7th distinct family.
-            from stepcovnet.selection.ensemble import oof_router
+            from stepcovnet.stacking.ensemble import oof_router
 
             families = [
                 constants.MODEL_TYPE_DDCL,

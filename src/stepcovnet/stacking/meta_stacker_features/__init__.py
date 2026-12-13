@@ -1,0 +1,65 @@
+"""Step- and chart-level feature extraction for the ensemble meta-stacker."""
+
+from __future__ import annotations
+
+from stepcovnet.stacking.meta_stacker_features import (  # noqa: F401
+    chart_features,
+    constants,
+    crossed,
+    groups,
+    step_features,
+)
+from stepcovnet.stacking.meta_stacker_features.chart_features import (
+    build_chart_cand_features,
+    build_chart_static_features,
+)
+from stepcovnet.stacking.meta_stacker_features.constants import (
+    _ACTIVE_PANEL_FRAC,  # noqa: F401
+    _KIND_CAL_CAND_EXTRA_DIM,  # noqa: F401
+    _KIND_CAL_STEP_EXTRA_DIM,  # noqa: F401
+    _LOG1P_MAX_BEATS,  # noqa: F401
+    _LOG_N_ARROW_CLASSES,  # noqa: F401
+    _LOG_N_NOTE_KINDS,  # noqa: F401
+    _NOTE_KIND_ONEHOT,  # noqa: F401
+    DEFAULT_META_SEQ_DIM,
+    DEFAULT_META_TOP_K,
+    ChartStaticMetaFeatures,
+    StepMetaFeatures,
+    cand_feature_dim,
+    difficulty_to_index,
+    step_feature_dim,
+)
+from stepcovnet.stacking.meta_stacker_features.crossed import (
+    fill_step_crossed_row,
+    step_crossed_row,
+)
+from stepcovnet.stacking.meta_stacker_features.groups import (
+    compute_backbone_weights,
+    infer_model_backbone,
+    normalize_weights,
+    resolve_backbone_groups,
+    resolve_family_groups,
+)
+from stepcovnet.stacking.meta_stacker_features.step_features import (
+    build_step_cand_features,
+)
+
+__all__ = [
+    "ChartStaticMetaFeatures",
+    "DEFAULT_META_SEQ_DIM",
+    "DEFAULT_META_TOP_K",
+    "StepMetaFeatures",
+    "build_chart_cand_features",
+    "build_chart_static_features",
+    "build_step_cand_features",
+    "cand_feature_dim",
+    "compute_backbone_weights",
+    "difficulty_to_index",
+    "fill_step_crossed_row",
+    "infer_model_backbone",
+    "normalize_weights",
+    "resolve_backbone_groups",
+    "resolve_family_groups",
+    "step_crossed_row",
+    "step_feature_dim",
+]

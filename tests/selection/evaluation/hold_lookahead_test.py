@@ -9,18 +9,13 @@ import torch
 from stepcovnet.core import metrics
 from stepcovnet.e2e_eval import scoring as e2e_scoring
 from stepcovnet.generator import pack_decode, selection_audio
-from stepcovnet.selection import (
-    config,
-    constants,
-    datasets,
-    meta_stacker,
-    models,
-)
+from stepcovnet.selection import config, constants, datasets, models
 from stepcovnet.selection.evaluation import (
     ensemble_generate,
     hold_lookahead,
     sampling,
 )
+from stepcovnet.stacking import meta_stacker
 
 
 def _code(digits_str: str) -> int:

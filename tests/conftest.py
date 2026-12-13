@@ -24,10 +24,10 @@ _HEAVY_NODEID_PREFIXES = (
     "tests/docs_integrity_test.py",
     "tests/pytorch/itgpt_trainers_test.py",
     "tests/selection/perf_pr34_test.py",
-    "tests/selection/ensemble_postproc_test.py",
+    "tests/stacking/ensemble_postproc_test.py",
     "tests/stage1/trainers_test.py",
     "tests/stage1/models_test.py",
-    "tests/selection/seq_meta_stacker_test.py",
+    "tests/stacking/seq_meta_stacker_test.py",
     "tests/tools/audit_agent_brain_test.py",
     "tests/selection/meta_router_mlp_test.py",
 )

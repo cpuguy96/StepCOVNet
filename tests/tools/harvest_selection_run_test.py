@@ -15,8 +15,9 @@ import torch
 from stepcovnet.dataset_prep import constants as prep_constants
 from stepcovnet.dataset_prep import models as prep_models
 from stepcovnet.dataset_prep import training_index
-from stepcovnet.selection import config, constants, datasets, meta_stacker_training
-from stepcovnet.selection.ensemble import cache as ensemble_cache
+from stepcovnet.selection import config, constants, datasets
+from stepcovnet.stacking import meta_stacker_training
+from stepcovnet.stacking.ensemble import cache as ensemble_cache
 from tools import harvest_selection_run
 
 

@@ -6,13 +6,8 @@ from unittest import mock
 import numpy as np
 import torch
 
-from stepcovnet.selection import (
-    constants,
-    evaluation,
-    hold_state,
-    meta_stacker,
-    models,
-)
+from stepcovnet.selection import constants, evaluation, hold_state, models
+from stepcovnet.stacking import meta_stacker
 from tests.selection._freerun_cache_helpers import (
     _assert_freerun_parity,
     _build_model_and_exp,

@@ -10,8 +10,8 @@ import torch
 
 from stepcovnet import runtime
 from stepcovnet.selection import constants, hold_state, motif
-from stepcovnet.selection import meta_stacker as meta_stacker_mod
 from stepcovnet.selection.evaluation import ensemble_prepare
+from stepcovnet.stacking import meta_stacker as meta_stacker_mod
 
 
 def step_batched_beam_ensemble_logits(

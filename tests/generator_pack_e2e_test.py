@@ -390,7 +390,7 @@ class GeneratorPackE2ETest(unittest.TestCase):
                     ]
                 )
 
-            from stepcovnet.selection import meta_stacker as sel_meta_stacker
+            from stepcovnet.stacking import meta_stacker as sel_meta_stacker
 
             meta_ckpt = root / "meta_3m.pt"
             meta_mdl = sel_meta_stacker.CausalEnsembleMetaStacker(

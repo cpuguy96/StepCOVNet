@@ -13,12 +13,12 @@ from torch import nn
 
 from stepcovnet import runtime
 from stepcovnet.selection import config, constants
-from stepcovnet.selection import meta_stacker as meta_stacker_mod
 from stepcovnet.selection.evaluation import (
     eval_common,
     member_prefill,
     static_runners,
 )
+from stepcovnet.stacking import meta_stacker as meta_stacker_mod
 
 prefill_member_gpu_inputs = member_prefill.prefill_member_gpu_inputs
 trim_cuda_prefill_pool_if_high = member_prefill.trim_cuda_prefill_pool_if_high

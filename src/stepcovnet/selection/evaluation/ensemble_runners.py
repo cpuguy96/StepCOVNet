@@ -11,13 +11,13 @@ import torch
 from torch import nn
 
 from stepcovnet.selection import config
-from stepcovnet.selection import meta_stacker as meta_stacker_mod
 from stepcovnet.selection.evaluation import (
     ensemble_prepare,
     member_prefill_inplace,
     static_runners,
 )
 from stepcovnet.selection.evaluation import fused_runner as fused_runner_mod
+from stepcovnet.stacking import meta_stacker as meta_stacker_mod
 
 
 def _init_cache_from_ms(

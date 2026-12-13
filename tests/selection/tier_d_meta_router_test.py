@@ -18,8 +18,8 @@ from stepcovnet.selection import (
     models,
     trainers,
 )
-from stepcovnet.selection.ensemble import cli as ensemble_cli
-from stepcovnet.selection.ensemble import router_features
+from stepcovnet.stacking.ensemble import cli as ensemble_cli
+from stepcovnet.stacking.ensemble import router_features
 from tests.selection._fixtures import (
     _write_synthetic_selection_dataset,
 )

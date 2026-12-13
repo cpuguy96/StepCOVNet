@@ -12,8 +12,8 @@ import torch
 from stepcovnet import runtime
 from stepcovnet.selection import config as selection_config
 from stepcovnet.selection import evaluation as selection_eval
-from stepcovnet.selection import meta_stacker as selection_meta_stacker
 from stepcovnet.selection import models as selection_models
+from stepcovnet.stacking import meta_stacker as selection_meta_stacker
 from stepcovnet.stage1 import inference as stage1_inference
 
 

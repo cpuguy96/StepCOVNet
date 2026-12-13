@@ -364,7 +364,7 @@ class K4StreamItgptTest(unittest.TestCase):
             else:
                 assert isinstance(mdl, gla_model.K4StreamGlaSelectionModel)
 
-        from stepcovnet.selection.ensemble import oof_router
+        from stepcovnet.stacking.ensemble import oof_router
 
         rng = np.random.default_rng(7)
         families = [

@@ -21,8 +21,8 @@ from stepcovnet.selection import (
 from stepcovnet.selection import (
     eval as selection_eval,
 )
-from stepcovnet.selection.ensemble import cli as ensemble_cli
-from stepcovnet.selection.ensemble import oof_router
+from stepcovnet.stacking.ensemble import cli as ensemble_cli
+from stepcovnet.stacking.ensemble import oof_router
 from tests.selection._fixtures import (
     _SMALL_DDCL_MERT_HIDDEN,
     _SMALL_MERT_DIM,

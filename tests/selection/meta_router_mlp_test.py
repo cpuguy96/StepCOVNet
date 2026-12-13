@@ -9,16 +9,10 @@ from unittest import mock
 import numpy as np
 import torch
 
-from stepcovnet.selection import (
-    config,
-    constants,
-    datasets,
-    ensemble,
-    hold_state,
-    models,
-)
-from stepcovnet.selection.ensemble import cli as ensemble_cli
-from stepcovnet.selection.ensemble import oof_router, router_features, runner
+from stepcovnet.selection import config, constants, datasets, hold_state, models
+from stepcovnet.stacking import ensemble
+from stepcovnet.stacking.ensemble import cli as ensemble_cli
+from stepcovnet.stacking.ensemble import oof_router, router_features, runner
 
 
 def _make_synthetic_chart(

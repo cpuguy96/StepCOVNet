@@ -348,7 +348,7 @@ class RollHeadTests(unittest.TestCase):
     ) -> None:
         from unittest import mock  # noqa: PLC0415
 
-        from stepcovnet.selection.ensemble import cli as ensemble_cli  # noqa: PLC0415
+        from stepcovnet.stacking.ensemble import cli as ensemble_cli  # noqa: PLC0415
 
         ch = _make_synthetic_chart([128, 192, 130, 195, 64])
         ch.roll_targets = np.array(

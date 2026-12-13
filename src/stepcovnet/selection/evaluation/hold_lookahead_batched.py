@@ -9,7 +9,6 @@ import numpy as np
 import torch
 
 from stepcovnet.selection import hold_state, motif
-from stepcovnet.selection import meta_stacker as meta_stacker_mod
 from stepcovnet.selection.evaluation import (
     ensemble_prepare,
     hold_lookahead_beam_step,
@@ -17,6 +16,7 @@ from stepcovnet.selection.evaluation import (
     hold_lookahead_state,
     sampling,
 )
+from stepcovnet.stacking import meta_stacker as meta_stacker_mod
 
 _step_batched_beam_ensemble_logits = (
     hold_lookahead_beam_step.step_batched_beam_ensemble_logits

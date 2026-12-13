@@ -9,13 +9,13 @@ import numpy as np
 import torch
 
 from stepcovnet.selection import hold_state
-from stepcovnet.selection import meta_stacker as meta_stacker_mod
 from stepcovnet.selection.evaluation import (
     ensemble_member,
     hold_lookahead_core,
     hold_lookahead_state,
     sampling,
 )
+from stepcovnet.stacking import meta_stacker as meta_stacker_mod
 
 
 def _clone_member_state(

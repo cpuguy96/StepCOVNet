@@ -10,7 +10,6 @@ import torch
 
 from stepcovnet import runtime
 from stepcovnet.selection import hold_state, motif_v2_batch, motif_v3_batch
-from stepcovnet.selection import meta_stacker as meta_stacker_mod
 from stepcovnet.selection.evaluation import (
     ensemble_prepare,
     sampling,
@@ -18,6 +17,7 @@ from stepcovnet.selection.evaluation import (
     static_runners,
 )
 from stepcovnet.selection.evaluation import fused_runner as fused_runner_mod
+from stepcovnet.stacking import meta_stacker as meta_stacker_mod
 
 
 def init_batched_rate_controllers(

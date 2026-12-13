@@ -19,8 +19,8 @@ from stepcovnet.selection import (
     teacher_cache,
     teacher_cache_cli,
 )
-from stepcovnet.selection.ensemble import cli as ensemble_cli
-from stepcovnet.selection.ensemble import runner
+from stepcovnet.stacking.ensemble import cli as ensemble_cli
+from stepcovnet.stacking.ensemble import runner
 from tests.selection._cache_teacher_helpers import (
     _make_experiment,
 )

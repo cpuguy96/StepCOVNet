@@ -10,7 +10,7 @@ import torch
 from stepcovnet.core import metrics
 from stepcovnet.e2e_eval import eval_cli as e2e_eval_cli
 from stepcovnet.e2e_eval import superbatch, types
-from stepcovnet.selection import config, constants, datasets, meta_stacker, models
+from stepcovnet.selection import config, constants, datasets, models
 from stepcovnet.selection.evaluation import (
     ensemble_generate,
     ensemble_prepare,
@@ -20,6 +20,7 @@ from stepcovnet.selection.evaluation import (
     sampling,
     static_runners,
 )
+from stepcovnet.stacking import meta_stacker
 
 
 def _code(digits_str: str) -> int:

@@ -25,8 +25,8 @@ from stepcovnet.selection import (
 from stepcovnet.selection import (
     eval as selection_eval,
 )
-from stepcovnet.selection.ensemble import cli as ensemble_cli
 from stepcovnet.slot48 import slots as ddcl_slots
+from stepcovnet.stacking.ensemble import cli as ensemble_cli
 from tests.selection._fixtures import (
     _SMALL_DDCL_MERT_HIDDEN,
     _SMALL_MERT_DIM,

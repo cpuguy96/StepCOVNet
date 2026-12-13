@@ -11,7 +11,6 @@ import torch
 from torch import nn
 
 from stepcovnet.selection import config, constants, datasets, hold_state
-from stepcovnet.selection import meta_stacker as meta_stacker_mod
 from stepcovnet.selection import weight_int8 as weight_int8_mod
 from stepcovnet.selection.evaluation import (
     ensemble_generate_single,
@@ -23,6 +22,7 @@ from stepcovnet.selection.evaluation import (
 from stepcovnet.selection.evaluation import (
     hold_lookahead as hold_lookahead_mod,
 )
+from stepcovnet.stacking import meta_stacker as meta_stacker_mod
 
 generate_chart_ensemble_autoregressive = (
     ensemble_generate_single.generate_chart_ensemble_autoregressive

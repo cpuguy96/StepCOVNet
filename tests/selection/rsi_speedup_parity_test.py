@@ -19,9 +19,9 @@ from stepcovnet.selection import (
     teacher_cache,
     teacher_cache_cli,
 )
-from stepcovnet.selection.ensemble import cache as ensemble_cache
-from stepcovnet.selection.ensemble import cli as ensemble_cli
-from stepcovnet.selection.ensemble import runner
+from stepcovnet.stacking.ensemble import cache as ensemble_cache
+from stepcovnet.stacking.ensemble import cli as ensemble_cli
+from stepcovnet.stacking.ensemble import runner
 from tests.selection._fixtures import (
     _SMALL_DDCL_MERT_HIDDEN,
     _SMALL_MERT_DIM,

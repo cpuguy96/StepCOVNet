@@ -13,10 +13,10 @@ from stepcovnet.selection import (
     datasets,
     evaluation,
     hold_state,
-    meta_stacker,
     models,
     motif,
 )
+from stepcovnet.stacking import meta_stacker
 from tests.selection._freerun_cache_helpers import (
     _build_model_and_exp,
     _make_ds_cfg,

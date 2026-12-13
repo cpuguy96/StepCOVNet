@@ -11,13 +11,13 @@ import torch
 from torch import nn
 
 from stepcovnet.selection import config, constants, datasets
-from stepcovnet.selection import meta_stacker as meta_stacker_mod
 from stepcovnet.selection.evaluation import (
     ensemble_features,
     eval_common,
     sampling,
     static_runners,
 )
+from stepcovnet.stacking import meta_stacker as meta_stacker_mod
 
 
 @dataclasses.dataclass
