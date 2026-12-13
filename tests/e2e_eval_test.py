@@ -8,6 +8,7 @@ import pytest
 
 from stepcovnet import beat_tracking, e2e_eval, generator
 from stepcovnet.selection import constants as sel_constants
+from stepcovnet.stage1 import inference as stage1_inference
 from tests import _e2e_eval_helpers
 from tests._e2e_eval_helpers import _healthy_summary
 
@@ -448,7 +449,7 @@ def test_evaluate_e2e_pipeline_3mode_and_stage1_cache() -> None:
             _audio_path: str,
             _onset_model: object,
             *,
-            difficulties: tuple[beat_tracking.DifficultyPreset, ...] = (),
+            difficulties: tuple[stage1_inference.DifficultyPreset, ...] = (),
             beat_grid: beat_tracking.BeatGrid | None = None,
             **_kwargs: object,
         ) -> tuple[dict[str, np.ndarray], beat_tracking.BeatGrid]:
@@ -480,7 +481,7 @@ def test_evaluate_e2e_pipeline_3mode_and_stage1_cache() -> None:
                 autospec=True,
             ) as mock_est,
             mock.patch.object(
-                beat_tracking,
+                stage1_inference,
                 "predict_itgpt_pack_from_audio",
                 side_effect=_fake_predict_pack,
                 autospec=True,

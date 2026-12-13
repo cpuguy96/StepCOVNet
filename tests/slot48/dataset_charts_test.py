@@ -6,10 +6,10 @@ import unittest
 
 import numpy as np
 
+from stepcovnet.baselines.ddcl import config
 from stepcovnet.dataset_prep import constants as prep_constants
 from stepcovnet.dataset_prep import models as prep_models
 from stepcovnet.dataset_prep import training_index
-from stepcovnet.ddcl import config
 from stepcovnet.slot48 import dataset_charts, datasets
 
 

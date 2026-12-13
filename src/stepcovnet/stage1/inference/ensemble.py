@@ -1,0 +1,429 @@
+"""Stage-1 ensemble member input preparation, batching, and weight pooling."""
+
+from __future__ import annotations
+
+import collections.abc
+from typing import Any
+
+import numpy as np
+import torch
+
+from stepcovnet.itgpt import constants as itgpt_constants
+from stepcovnet.itgpt import evaluation as itgpt_eval
+from stepcovnet.stage1.inference import audio_cache, decoding, loaders
+
+__all__ = [
+    "hold_end_pool_member_flags",
+    "predict_member_presets",
+    "prepare_member_inputs",
+    "resolve_ensemble_hmm_params",
+    "resolve_ensemble_member_weights",
+    "subslot_offset_pool_member_flags",
+    "vocab_blend_member_flags",
+]
+
+
+_CONSTRAINED_PACK_VRAM_BYTES = 10 * 1024**3
+_CONSTRAINED_PACK_BEAT_BUDGET = 1024
+
+
+def _resolve_pack_inference_batch_size(
+    n_charts: int,
+    target_len: int,
+    device: torch.device,
+    *,
+    total_vram_bytes: int | None = None,
+) -> int:
+    """Cap Stage-1 pack batch size on <=10 GiB CUDA GPUs to avoid WDDM VRAM paging."""
+    n = max(1, int(n_charts))
+    if n <= 1 or device.type != "cuda":
+        return n
+    vram_bytes = total_vram_bytes
+    if vram_bytes is None:
+        try:
+            vram_bytes = int(torch.cuda.get_device_properties(device).total_memory)
+        except Exception:
+            return n
+    if vram_bytes > _CONSTRAINED_PACK_VRAM_BYTES:
+        return n
+    beats = max(1, int(target_len))
+    if n * beats <= _CONSTRAINED_PACK_BEAT_BUDGET:
+        return n
+    return max(1, min(n, _CONSTRAINED_PACK_BEAT_BUDGET // beats))
+
+
+def predict_member_presets(
+    member_model: Any,
+    *,
+    song_key: str,
+    preset_specs: collections.abc.Sequence[tuple[str, int, np.ndarray, np.ndarray]],
+    member_mert: np.ndarray,
+    member_transient: np.ndarray | None,
+    member_beat_act: np.ndarray | None = None,
+    max_beats: int | None,
+    device: torch.device,
+    amp_dtype: torch.dtype | None,
+    out_hold_probs: Any,
+    scale: float,
+    s1_shift_tta: bool,
+    s1_bar_phase_tta: bool,
+    blend_w: float,
+    hmm_alpha: float,
+    beat_hmm_params: tuple[np.ndarray, np.ndarray, np.ndarray] | None,
+    use_pack_batch_for_module: bool,
+    card_w: float = 0.0,
+    want_subslot_flag: bool = True,
+    want_card_flag: bool = False,
+    want_trans_flag: bool = False,
+    run_member_hmm: bool = True,
+    run_member_vocab_blend: bool = True,
+    out_hmm_aux: dict[str, list[np.ndarray]] | None = None,
+    shared_inputs_cache: (
+        dict[
+            tuple[Any, ...],
+            tuple[dict[str, torch.Tensor], torch.Tensor, tuple[Any, ...]],
+        ]
+        | None
+    ) = None,
+) -> tuple[
+    list[np.ndarray],
+    list[np.ndarray] | None,
+    list[np.ndarray] | None,
+    list[np.ndarray] | None,
+]:
+    """Run Stage-1 onset/hold/subslot prediction for one model across presets & TTA."""
+    n_beats = int(member_mert.shape[0])
+    n_presets = len(preset_specs)
+    effective_max_beats = int(
+        max_beats
+        if max_beats is not None
+        else getattr(member_model, "max_beats", itgpt_constants.MAX_BEATS)
+    )
+    target_len = min(n_beats, effective_max_beats)
+    want_hold = (
+        out_hold_probs is not None
+        and isinstance(member_model, torch.nn.Module)
+        and loaders.onset_model_supports_hold_probs(member_model)
+    )
+    want_subslot = (
+        want_subslot_flag
+        and scale > 0.0
+        and isinstance(member_model, torch.nn.Module)
+        and loaders.onset_model_supports_subslot_offset(member_model)
+    )
+    want_card = (
+        want_card_flag
+        and card_w > 0.0
+        and isinstance(member_model, torch.nn.Module)
+        and loaders.onset_model_supports_beat_card(member_model)
+    )
+    unwrapped_member = getattr(member_model, "_orig_mod", member_model)
+    want_trans = (
+        want_trans_flag
+        and isinstance(member_model, torch.nn.Module)
+        and bool(getattr(unwrapped_member, "beat_transition_head", False))
+    )
+    aux_out: dict[str, list[np.ndarray]] | None = (
+        {} if (want_subslot or want_card or want_trans) else None
+    )
+    phases: tuple[int, ...] = (0, 1, 2, 3) if s1_bar_phase_tta else (0,)
+    deltas: tuple[int, ...] = (-1, 0, 1) if s1_shift_tta else (0,)
+    slot_shift, tr_shift = (
+        decoding.shift_tta_steps(member_mert, member_transient)
+        if s1_shift_tta
+        else (0, 1)
+    )
+    act_shift = (
+        decoding.intra_beat_shift_scale(member_beat_act, int(member_mert.shape[1]))
+        if s1_shift_tta
+        else 1
+    )
+    charts = decoding.build_tta_charts(
+        song_key=song_key,
+        preset_specs=preset_specs,
+        member_mert=member_mert,
+        member_transient=member_transient,
+        member_beat_act=member_beat_act,
+        phases=phases,
+        deltas=deltas,
+        tr_shift=tr_shift,
+        act_shift=act_shift,
+    )
+    need_batched = bool(
+        s1_shift_tta
+        or s1_bar_phase_tta
+        or want_hold
+        or want_subslot
+        or want_card
+        or want_trans
+        or blend_w > 0.0
+        or hmm_alpha > 0.0
+        or (use_pack_batch_for_module and isinstance(member_model, torch.nn.Module))
+    )
+    if not need_batched:
+        return (
+            [
+                itgpt_eval.predict_chart_slots(
+                    member_model,
+                    sc,
+                    max_beats=effective_max_beats,
+                    device=device,
+                )
+                for sc in charts
+            ],
+            None,
+            None,
+            None,
+        )
+
+    predict_kw: dict[str, Any] = {
+        "max_beats": effective_max_beats,
+        "device": device,
+        "batch_size": _resolve_pack_inference_batch_size(
+            len(charts), target_len, device
+        ),
+        "include_hold_probs": want_hold,
+        "out_aux": aux_out,
+    }
+    if shared_inputs_cache is not None:
+        predict_kw["shared_inputs_cache"] = shared_inputs_cache
+    if amp_dtype is not None:
+        predict_kw["amp_dtype"] = amp_dtype
+    if blend_w > 0.0 and run_member_vocab_blend:
+        predict_kw["beat_vocab_blend_weight"] = blend_w
+    if hmm_alpha > 0.0 and run_member_hmm:
+        predict_kw["beat_hmm_alpha"] = hmm_alpha
+        resolved_hmm_params = (
+            beat_hmm_params
+            if beat_hmm_params is not None
+            else getattr(unwrapped_member, "beat_hmm_params", None)
+        )
+        if resolved_hmm_params is not None:
+            predict_kw["beat_hmm_params"] = resolved_hmm_params
+        if card_w > 0.0:
+            predict_kw["beat_card_weight"] = card_w
+
+    probs_batch, hs_batch, he_batch = itgpt_eval.predict_charts_slots_and_holds(
+        member_model,
+        charts,
+        **predict_kw,
+    )
+    if out_hmm_aux is not None and aux_out is not None:
+        if want_card and "beat_card_logits" in aux_out:
+            reduced_card = decoding.reduce_tta_outputs(
+                aux_out["beat_card_logits"],
+                n_presets=n_presets,
+                phases=phases,
+                deltas=deltas,
+                slot_shift=slot_shift,
+                target_len=target_len,
+                shift_slots=False,
+            )
+            if reduced_card is not None:
+                out_hmm_aux["beat_card_logits"] = reduced_card
+        if want_trans and "beat_transition_probs" in aux_out:
+            reduced_trans = decoding.reduce_tta_outputs(
+                aux_out["beat_transition_probs"],
+                n_presets=n_presets,
+                phases=phases,
+                deltas=deltas,
+                slot_shift=slot_shift,
+                target_len=target_len,
+                shift_slots=False,
+            )
+            if reduced_trans is not None:
+                out_hmm_aux["beat_transition_probs"] = reduced_trans
+    off_batch = (
+        aux_out.get("subslot_offset")
+        if (aux_out is not None and want_subslot)
+        else None
+    )
+    return (
+        decoding.reduce_tta_outputs(
+            probs_batch,
+            n_presets=n_presets,
+            phases=phases,
+            deltas=deltas,
+            slot_shift=slot_shift,
+            target_len=target_len,
+        )
+        or [],
+        decoding.reduce_tta_outputs(
+            hs_batch,
+            n_presets=n_presets,
+            phases=phases,
+            deltas=deltas,
+            slot_shift=slot_shift,
+            target_len=target_len,
+        ),
+        decoding.reduce_tta_outputs(
+            he_batch,
+            n_presets=n_presets,
+            phases=phases,
+            deltas=deltas,
+            slot_shift=slot_shift,
+            target_len=target_len,
+        ),
+        decoding.reduce_tta_outputs(
+            off_batch,
+            n_presets=n_presets,
+            phases=phases,
+            deltas=deltas,
+            slot_shift=slot_shift,
+            target_len=target_len,
+        ),
+    )
+
+
+def _resolve_member_beat_mert(
+    member: Any,
+    *,
+    default_mert_cache_suffix: str,
+    aligned_by_suffix_nf: collections.abc.Mapping[tuple[str, int], np.ndarray],
+    aligned_by_nf: collections.abc.Mapping[int, np.ndarray],
+    fallback_beat_mert: np.ndarray,
+    member_nf: int,
+) -> np.ndarray:
+    """Look up precomputed beat-aligned features by composite SSL key and frame count."""
+    cache_key = audio_cache.resolve_member_ssl_cache_key(
+        member, default_mert_cache_suffix
+    )
+    return aligned_by_suffix_nf.get(
+        (cache_key, member_nf),
+        aligned_by_nf.get(member_nf, fallback_beat_mert),
+    )
+
+
+def resolve_ensemble_member_weights(
+    itgpt_model: loaders.OnsetEnsembleModelWrapper,
+) -> tuple[tuple[float, ...], tuple[float, ...]]:
+    """Validate and return ``(weights, hold_weights)`` for an onset ensemble."""
+    n_models = len(itgpt_model.models)
+    if n_models == 0 or n_models != len(itgpt_model.weights):
+        raise ValueError(
+            "OnsetEnsembleModelWrapper must have matching non-empty models and weights"
+        )
+    hold_weights = itgpt_model.hold_weights
+    if hold_weights is None:
+        return itgpt_model.weights, itgpt_model.weights
+    if len(hold_weights) != n_models:
+        raise ValueError(
+            "OnsetEnsembleModelWrapper must have matching models and hold_weights"
+        )
+    return itgpt_model.weights, tuple(float(w) for w in hold_weights)
+
+
+def hold_end_pool_member_flags(
+    models: collections.abc.Sequence[Any],
+    hold_weights: collections.abc.Sequence[float],
+) -> tuple[bool, ...]:
+    """Return per-member flags selecting which members pool ``hold_end_probs``.
+
+    Eligible members have ``hold_weight > 0`` and
+    ``hold_event_end_active_loss_weight > 0``. When any eligible member also has
+    ``hold_event_end_active_neg_weight > 1.0`` (balanced negatives), only those
+    members pool; otherwise all eligible members pool (backward compatible).
+    """
+    eligible = tuple(
+        float(hw) > 0.0 and loaders.resolve_member_hold_end_active_loss_weight(m) > 0.0
+        for m, hw in zip(models, hold_weights, strict=True)
+    )
+    balanced = tuple(
+        ok and loaders.resolve_member_hold_end_active_neg_weight(m) > 1.0
+        for m, ok in zip(models, eligible, strict=True)
+    )
+    return balanced if any(balanced) else eligible
+
+
+def subslot_offset_pool_member_flags(
+    models: collections.abc.Sequence[Any],
+    weights: collections.abc.Sequence[float],
+) -> tuple[bool, ...]:
+    """Return per-member flags selecting which members pool ``subslot_offset``.
+
+    Eligible members have ``weight > 0`` and expose ``offset_head``. When any
+    eligible member was trained with ``subslot_offset_loss_weight > 0.0``, only
+    those trained members pool; otherwise all eligible members pool for
+    backward compatibility with legacy synthetic tests lacking metadata.
+    """
+    eligible = tuple(
+        float(w) > 0.0 and loaders.onset_model_supports_subslot_offset(m)
+        for m, w in zip(models, weights, strict=True)
+    )
+    trained = tuple(
+        ok and loaders.resolve_member_subslot_offset_loss_weight(m) > 0.0
+        for m, ok in zip(models, eligible, strict=True)
+    )
+    return trained if any(trained) else eligible
+
+
+def vocab_blend_member_flags(
+    models: collections.abc.Sequence[Any],
+    weights: collections.abc.Sequence[float],
+) -> tuple[bool, ...]:
+    """Return per-member flags enabling beat-vocab blending only on vocab-capable members."""
+    capable = tuple(
+        float(w) > 0.0
+        and isinstance(
+            getattr(getattr(m, "_orig_mod", m), "beat_vocab_patterns", None),
+            torch.Tensor,
+        )
+        and callable(getattr(getattr(m, "_orig_mod", m), "forward_with_aux", None))
+        for m, w in zip(models, weights, strict=True)
+    )
+    if any(capable):
+        return capable
+    return tuple(True for _ in models)
+
+
+def resolve_ensemble_hmm_params(
+    models: collections.abc.Sequence[Any],
+    explicit_params: tuple[np.ndarray, np.ndarray, np.ndarray] | None,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray] | None:
+    """Return ``explicit_params`` or the first member ``beat_hmm_params``."""
+    if explicit_params is not None:
+        return explicit_params
+    for member in models:
+        unwrapped = getattr(member, "_orig_mod", member)
+        params = getattr(unwrapped, "beat_hmm_params", None)
+        if params is not None:
+            return params
+    return None
+
+
+def prepare_member_inputs(
+    member: Any,
+    *,
+    default_mert_cache_suffix: str,
+    aligned_by_suffix_nf: collections.abc.Mapping[tuple[str, int], np.ndarray],
+    aligned_by_nf: collections.abc.Mapping[int, np.ndarray],
+    fallback_beat_mert: np.ndarray,
+    beat_transient: np.ndarray | None,
+    beat_transient_56: np.ndarray | None = None,
+    aligned_act_by_nf: collections.abc.Mapping[int, np.ndarray],
+    fallback_beat_act: np.ndarray | None = None,
+) -> tuple[np.ndarray, np.ndarray | None, np.ndarray | None]:
+    """Resolve per-member SSL, transient, and Beat This! activation inputs."""
+    member_nf = int(
+        getattr(member, "n_frames_per_beat", int(fallback_beat_mert.shape[1]))
+    )
+    member_mert = _resolve_member_beat_mert(
+        member,
+        default_mert_cache_suffix=default_mert_cache_suffix,
+        aligned_by_suffix_nf=aligned_by_suffix_nf,
+        aligned_by_nf=aligned_by_nf,
+        fallback_beat_mert=fallback_beat_mert,
+        member_nf=member_nf,
+    )
+    if audio_cache.single_needs_stems48_transient(member):
+        member_transient = beat_transient_56
+    elif audio_cache.single_needs_spectral48_transient(member):
+        member_transient = beat_transient
+    else:
+        member_transient = None
+    member_beat_act = (
+        aligned_act_by_nf.get(member_nf, fallback_beat_act)
+        if audio_cache.single_needs_beat_this_activations(member)
+        else None
+    )
+    return member_mert, member_transient, member_beat_act

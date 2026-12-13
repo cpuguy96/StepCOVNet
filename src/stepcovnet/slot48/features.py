@@ -4,7 +4,7 @@
 https://github.com/miguelomalley/DDCL/blob/5b1375c642bb708b3c66baf5d880fbf865b85097/util.py
 (32 frames linearly spaced between beat start/end on the 10 ms grid).
 The underlying 80-band 3-scale log-mel is DDC PRE (`donahue2017ddc`) from
-``stepcovnet.ddc.features``.
+``stepcovnet.baselines.ddc.features``.
 """
 
 from __future__ import annotations

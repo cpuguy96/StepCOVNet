@@ -9,9 +9,10 @@ from typing import Any
 import numpy as np
 
 from stepcovnet import beat_tracking, runtime
-from stepcovnet.beat_tracking import inference as _bt_inference
-from stepcovnet.beat_tracking import onset_models as _bt_models
 from stepcovnet.e2e_eval import types
+from stepcovnet.stage1 import inference as _bt_inference
+from stepcovnet.stage1 import inference as _bt_models
+from stepcovnet.stage1 import inference as stage1_inference
 
 
 def _resolve_bt_hook(public_name: str, legacy_name: str, impl: Any) -> Any:
@@ -186,7 +187,7 @@ def check_stage1_silence_fp(
 
     Args:
         onset_model: Loaded Stage-1 placement model or
-            :class:`beat_tracking.OnsetEnsembleModelWrapper`.
+            :class:`stage1_inference.OnsetEnsembleModelWrapper`.
         threshold: Slot probability cutoff.
         device: Target compute device.
         n_beats: Number of synthetic silent beats to evaluate.
@@ -199,7 +200,7 @@ def check_stage1_silence_fp(
     """
     members = (
         list(onset_model.models)
-        if isinstance(onset_model, beat_tracking.OnsetEnsembleModelWrapper)
+        if isinstance(onset_model, stage1_inference.OnsetEnsembleModelWrapper)
         and onset_model.models
         else [onset_model]
     )

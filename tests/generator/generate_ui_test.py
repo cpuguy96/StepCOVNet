@@ -6,6 +6,7 @@ import unittest
 from unittest import mock
 
 from stepcovnet.generator import ui_app as generate_ui
+from stepcovnet.stage1 import inference as stage1_inference
 from tests.generator._generate_ui_helpers import (
     _GenerateOutputDataStub,
     _make_app,
@@ -160,7 +161,7 @@ class RunGenerationTest(unittest.TestCase):
                     autospec=True,
                 ),
                 mock.patch.object(
-                    generate_ui.beat_tracking,
+                    stage1_inference,
                     "load_onset_model_auto",
                     return_value=_torch_model_stub(),
                     autospec=True,
@@ -217,7 +218,7 @@ class RunGenerationTest(unittest.TestCase):
                     autospec=True,
                 ),
                 mock.patch.object(
-                    generate_ui.beat_tracking,
+                    stage1_inference,
                     "load_onset_model_auto",
                     return_value=_torch_model_stub(),
                     autospec=True,
@@ -276,7 +277,7 @@ class RunGenerationTest(unittest.TestCase):
                     autospec=True,
                 ),
                 mock.patch.object(
-                    generate_ui.beat_tracking,
+                    stage1_inference,
                     "load_onset_model_auto",
                     return_value=_torch_model_stub(),
                     autospec=True,
@@ -330,7 +331,7 @@ class RunGenerationTest(unittest.TestCase):
                 side_effect=lambda p: p or "/resolved/arrow.pt",
             ),
             mock.patch.object(
-                generate_ui.beat_tracking,
+                stage1_inference,
                 "load_onset_model_auto",
                 side_effect=OSError("No such file"),
             ),
@@ -366,7 +367,7 @@ class RunGenerationTest(unittest.TestCase):
                 side_effect=lambda p: p or "/resolved/arrow.pt",
             ),
             mock.patch.object(
-                generate_ui.beat_tracking,
+                stage1_inference,
                 "load_onset_model_auto",
                 return_value=_torch_model_stub(),
                 autospec=True,
@@ -422,7 +423,7 @@ class RunGenerationTest(unittest.TestCase):
                     autospec=True,
                 ) as m_resolve_arrow,
                 mock.patch.object(
-                    generate_ui.beat_tracking,
+                    stage1_inference,
                     "load_onset_model_auto",
                     return_value=_torch_model_stub(),
                     autospec=True,

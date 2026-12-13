@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import sys
 
-from stepcovnet.beat_tracking import raw_audio_eval_cli
+from stepcovnet.stage1.inference import raw_audio_eval_cli
 
 if __name__ == "__main__":
     raise SystemExit(raw_audio_eval_cli.main(sys.argv[1:]))

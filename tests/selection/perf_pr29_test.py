@@ -9,7 +9,7 @@ from unittest import mock
 import torch
 
 from stepcovnet import runtime
-from stepcovnet.ddcl import models as ddcl_models
+from stepcovnet.baselines.ddcl import models as ddcl_models
 from stepcovnet.selection import (
     config,
     constants,

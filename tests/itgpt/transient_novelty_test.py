@@ -10,13 +10,13 @@ import pytest
 import soundfile as sf
 import torch
 
+from stepcovnet.baselines.ddcl import config as ddcl_config
 from stepcovnet.dataset_prep import constants as prep_constants
 from stepcovnet.dataset_prep import models as prep_models
 from stepcovnet.dataset_prep import training_index
 from stepcovnet.dataset_prep import (
     transient_extract_cli as extract_transient_features,
 )
-from stepcovnet.ddcl import config as ddcl_config
 from stepcovnet.itgpt import arch_families, audio_context, config, datasets, trainers
 from stepcovnet.slot48 import constants as ddcl_constants
 from stepcovnet.slot48 import eval as slot48_eval

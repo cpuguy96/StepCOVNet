@@ -6,12 +6,13 @@ from unittest import mock
 import numpy as np
 import torch
 
-from stepcovnet import beat_tracking, generator
+from stepcovnet import generator
 from stepcovnet.core import metrics
 from stepcovnet.generator import cli as generate_script
 from stepcovnet.selection import config as sel_config
 from stepcovnet.selection import constants as sel_constants
 from stepcovnet.selection import models as sel_models
+from stepcovnet.stage1 import inference as stage1_inference
 from tests._generator_test_helpers import _fake_grid, _tiny_itgpt_onset_model
 
 
@@ -20,7 +21,9 @@ class GeneratorPackE2ETest(unittest.TestCase):
         onset_model = _tiny_itgpt_onset_model()
         grid = _fake_grid()
         fake_onsets = np.array([0.5, 1.0, 1.5, 2.0, 2.5], dtype=np.float64)
-        fake_pack = {p.name: fake_onsets for p in beat_tracking.DEFAULT_DIFFICULTY_PACK}
+        fake_pack = {
+            p.name: fake_onsets for p in stage1_inference.DEFAULT_DIFFICULTY_PACK
+        }
         fake_mert = np.random.randn(400, 16).astype(np.float32)
 
         def _base_ds(context_len: int = 16) -> sel_config.SelectionDatasetConfig:
@@ -112,20 +115,20 @@ class GeneratorPackE2ETest(unittest.TestCase):
 
             with (
                 mock.patch.object(
-                    generator.beat_tracking,
+                    generator.stage1_inference,
                     "predict_itgpt_onsets_from_audio",
                     return_value=(fake_onsets, grid),
                     autospec=True,
                 ),
                 mock.patch.object(
-                    generator.beat_tracking,
+                    generator.stage1_inference,
                     "predict_itgpt_pack_from_audio",
                     return_value=(fake_pack, grid),
                     autospec=True,
                 ),
                 mock.patch.object(
-                    generator.beat_tracking,
-                    "_load_or_extract_mert_for_audio",
+                    generator.stage1_inference,
+                    "load_or_extract_mert_for_audio",
                     return_value=fake_mert,
                     autospec=True,
                 ) as mock_mert,
@@ -186,20 +189,20 @@ class GeneratorPackE2ETest(unittest.TestCase):
                     return_value=onset_model,
                 ),
                 mock.patch.object(
-                    generator.beat_tracking,
+                    generator.stage1_inference,
                     "predict_itgpt_onsets_from_audio",
                     return_value=(fake_onsets, grid),
                     autospec=True,
                 ),
                 mock.patch.object(
-                    generator.beat_tracking,
+                    generator.stage1_inference,
                     "predict_itgpt_pack_from_audio",
                     return_value=(fake_pack, grid),
                     autospec=True,
                 ),
                 mock.patch.object(
-                    generator.beat_tracking,
-                    "_load_or_extract_mert_for_audio",
+                    generator.stage1_inference,
+                    "load_or_extract_mert_for_audio",
                     return_value=fake_mert,
                     autospec=True,
                 ),
@@ -295,7 +298,7 @@ class GeneratorPackE2ETest(unittest.TestCase):
                     ]
                 )
 
-            onset_ens = generator.beat_tracking.OnsetEnsembleModelWrapper(
+            onset_ens = generator.stage1_inference.OnsetEnsembleModelWrapper(
                 models=(onset_model, onset_model),
                 weights=(0.6, 0.4),
             )
@@ -305,25 +308,25 @@ class GeneratorPackE2ETest(unittest.TestCase):
             out_ens_sm = root / "onset_ens.sm"
             with (
                 mock.patch.object(
-                    generate_script.beat_tracking,
+                    stage1_inference,
                     "load_onset_models_auto",
                     return_value=onset_ens,
                 ) as mock_load_onset_ens,
                 mock.patch.object(
-                    generator.beat_tracking,
+                    generator.stage1_inference,
                     "predict_itgpt_onsets_from_audio",
                     return_value=(fake_onsets, grid),
                     autospec=True,
                 ),
                 mock.patch.object(
-                    generator.beat_tracking,
+                    generator.stage1_inference,
                     "predict_itgpt_pack_from_audio",
                     return_value=(fake_pack, grid),
                     autospec=True,
                 ),
                 mock.patch.object(
-                    generator.beat_tracking,
-                    "_load_or_extract_mert_for_audio",
+                    generator.stage1_inference,
+                    "load_or_extract_mert_for_audio",
                     return_value=fake_mert,
                     autospec=True,
                 ),
@@ -413,25 +416,25 @@ class GeneratorPackE2ETest(unittest.TestCase):
 
             with (
                 mock.patch.object(
-                    generate_script.beat_tracking,
+                    stage1_inference,
                     "load_onset_models_auto",
                     return_value=onset_ens,
                 ),
                 mock.patch.object(
-                    generator.beat_tracking,
+                    generator.stage1_inference,
                     "predict_itgpt_onsets_from_audio",
                     return_value=(fake_onsets, grid),
                     autospec=True,
                 ),
                 mock.patch.object(
-                    generator.beat_tracking,
+                    generator.stage1_inference,
                     "predict_itgpt_pack_from_audio",
                     return_value=(fake_pack, grid),
                     autospec=True,
                 ),
                 mock.patch.object(
-                    generator.beat_tracking,
-                    "_load_or_extract_mert_for_audio",
+                    generator.stage1_inference,
+                    "load_or_extract_mert_for_audio",
                     return_value=fake_mert,
                     autospec=True,
                 ),
@@ -476,9 +479,9 @@ class GeneratorPackE2ETest(unittest.TestCase):
                     seed=17,
                 )
                 challenge_idx = [
-                    p.name for p in generator.beat_tracking.DEFAULT_DIFFICULTY_PACK
+                    p.name for p in generator.stage1_inference.DEFAULT_DIFFICULTY_PACK
                 ].index("Challenge")
-                challenge_preset = generator.beat_tracking.DEFAULT_DIFFICULTY_PACK[
+                challenge_preset = generator.stage1_inference.DEFAULT_DIFFICULTY_PACK[
                     challenge_idx
                 ]
                 out_single_par = generator.generate_output_data(

@@ -50,7 +50,7 @@ class PipelineTest(unittest.TestCase):
         )
         with (
             mock.patch.object(
-                generator.beat_tracking,
+                generator.stage1_inference,
                 "predict_itgpt_onsets_from_audio",
                 return_value=(np.array([0.5, 1.0], dtype=np.float64), grid),
             ),
@@ -93,7 +93,7 @@ class PipelineTest(unittest.TestCase):
 
         with (
             mock.patch.object(
-                generator.beat_tracking,
+                generator.stage1_inference,
                 "predict_itgpt_onsets_from_audio",
                 side_effect=_fake_single_onsets,
             ),
@@ -151,12 +151,12 @@ class PipelineTest(unittest.TestCase):
 
         with (
             mock.patch.object(
-                generator.beat_tracking,
+                generator.stage1_inference,
                 "onset_model_supports_hold_end_probs",
                 return_value=True,
             ),
             mock.patch.object(
-                generator.beat_tracking,
+                generator.stage1_inference,
                 "predict_itgpt_onsets_from_audio",
                 side_effect=_fake_single_he,
             ),

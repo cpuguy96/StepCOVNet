@@ -11,23 +11,24 @@ import numpy as np
 import torch
 
 from stepcovnet import beat_tracking
-from stepcovnet.beat_tracking import onset_models as _bt_onset_models
-from stepcovnet.ddc import features as ddc_features
+from stepcovnet.core import multiscale_logmel as ddc_features
 from stepcovnet.generator import arrow_models, sm_format
 from stepcovnet.selection import config as selection_config
 from stepcovnet.selection import constants as selection_constants
 from stepcovnet.selection import datasets as selection_datasets
+from stepcovnet.stage1 import inference as _bt_onset_models
 
 
 def _resolve_bt_mert_loader(bt_mod: Any) -> Any:
-    public_fn = getattr(bt_mod, "load_or_extract_mert_for_audio", None)
-    legacy_fn = getattr(bt_mod, "_load_or_extract_mert_for_audio", None)
+    s1_mod = arrow_models.resolve_facade_attr("stage1_inference", _bt_onset_models)
+    public_fn = getattr(s1_mod, "load_or_extract_mert_for_audio", None)
+    bt_public_fn = getattr(bt_mod, "load_or_extract_mert_for_audio", None)
     default_fn = _bt_onset_models.load_or_extract_mert_for_audio
-    if legacy_fn is not None and legacy_fn is not default_fn:
-        return legacy_fn
-    if public_fn is not None and public_fn is not default_fn:
+    if bt_public_fn is not None and bt_public_fn is not default_fn:
+        return bt_public_fn
+    if public_fn is not None:
         return public_fn
-    return legacy_fn if legacy_fn is not None else default_fn
+    return default_fn
 
 
 def load_selection_song_audio(

@@ -12,7 +12,7 @@ from typing import Any
 
 import numpy as np
 
-from stepcovnet import beat_tracking, generator, runtime
+from stepcovnet import generator, runtime
 from stepcovnet.e2e_eval import (
     aggregation,
     diagnostics,
@@ -25,6 +25,7 @@ from stepcovnet.e2e_eval import (
 from stepcovnet.e2e_eval import watchdog as watchdog_mod
 from stepcovnet.selection import evaluation as selection_eval
 from stepcovnet.ssl import features as ssl_features
+from stepcovnet.stage1 import inference as stage1_inference
 
 
 def _run_phase2_superbatches(
@@ -201,7 +202,7 @@ def evaluate_e2e_pipeline(
     offloaded_stage2 = False
     offloaded_stage1 = False
     hmm_params = (
-        beat_tracking.resolve_stage1_beat_hmm_params(
+        stage1_inference.resolve_stage1_beat_hmm_params(
             onset_model,
             s1_beat_hmm_alpha=cfg.s1_beat_hmm_alpha,
         )
@@ -463,7 +464,7 @@ def evaluate_e2e_decoding_sweep(
     offloaded_stage2 = False
     offloaded_stage1 = False
     hmm_params = (
-        beat_tracking.resolve_stage1_beat_hmm_params(
+        stage1_inference.resolve_stage1_beat_hmm_params(
             onset_model,
             s1_beat_hmm_alpha=phase1_cfg.s1_beat_hmm_alpha,
         )

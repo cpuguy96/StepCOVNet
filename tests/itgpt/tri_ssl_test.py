@@ -27,6 +27,7 @@ from stepcovnet.itgpt import (
 )
 from stepcovnet.slot48 import features as ddcl_features
 from stepcovnet.ssl import features as ssl_features
+from stepcovnet.stage1 import inference as stage1_inference
 from tests.itgpt._arch_families_helpers import _small_model_kwargs
 
 
@@ -415,7 +416,7 @@ class TriSslSupportTest(unittest.TestCase):
             self.assertEqual(reloaded.secondary_mert_cache_suffix, ".muq.npy")
             self.assertEqual(reloaded.tertiary_mert_cache_suffix, ".omar_rq.npy")
             self.assertEqual(
-                beat_tracking.resolve_member_ssl_cache_key(reloaded, ".mert.npy"),
+                stage1_inference.resolve_member_ssl_cache_key(reloaded, ".mert.npy"),
                 ".mert_l2_6_10_16.npy+.muq.npy+.omar_rq.npy",
             )
             tc_reloaded = teacher_cache.load_stage1_model(
@@ -427,7 +428,7 @@ class TriSslSupportTest(unittest.TestCase):
 
             # Silence gate works with Tri-SSL ensemble member.
             silence = e2e_diagnostics.check_stage1_silence_fp(
-                beat_tracking.OnsetEnsembleModelWrapper(
+                stage1_inference.OnsetEnsembleModelWrapper(
                     models=(reloaded,), weights=(1.0,)
                 ),
                 device="cpu",
@@ -495,7 +496,7 @@ class TriSslSupportTest(unittest.TestCase):
                 return_value=np.full((450, 10), 0.25, dtype=np.float32),
             ) as mock_extract:
                 bt_primary, _, bt_by_sfx_nf = (
-                    beat_tracking.prepare_beat_ssl_for_onset_model(
+                    stage1_inference.prepare_beat_ssl_for_onset_model(
                         str(val_audio),
                         grid,
                         reloaded,

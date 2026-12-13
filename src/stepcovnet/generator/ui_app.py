@@ -19,6 +19,7 @@ from stepcovnet import beat_tracking, generator
 from stepcovnet.core import audio_metadata, pretrained
 from stepcovnet.generator import preset_loading, ui_runner
 from stepcovnet.generator import presets as generator_presets
+from stepcovnet.stage1 import inference as stage1_inference
 
 __all__ = [
     "AUDIO_TYPES",
@@ -103,7 +104,7 @@ def _run_generation(
         export_song_folder=export_song_folder,
         preset=preset,
         pretrained_mod=pretrained,
-        beat_tracking_mod=beat_tracking,
+        beat_tracking_mod=stage1_inference,
         generator_mod=generator,
     )
 

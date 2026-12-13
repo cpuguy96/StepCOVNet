@@ -9,6 +9,7 @@ import pytest
 import torch
 
 from stepcovnet import beat_tracking, e2e_eval, generator
+from stepcovnet.stage1 import inference as stage1_inference
 from tests._e2e_eval_helpers import (
     _healthy_summary,
     _tiny_arrow_wrapper,
@@ -56,14 +57,14 @@ def test_sm_quantization_perf_profile_multiseed_silence_and_sweep() -> None:
 
     with (
         mock.patch.object(
-            beat_tracking,
-            "_predict_itgpt_onsets_for_mert",
+            stage1_inference,
+            "predict_itgpt_onsets_for_mert",
             return_value=np.array([0.5], dtype=np.float64),
             autospec=True,
         ),
         mock.patch.object(
-            beat_tracking,
-            "_needs_spectral48_transient",
+            stage1_inference,
+            "needs_spectral48_transient",
             return_value=False,
             autospec=True,
         ),
@@ -94,7 +95,7 @@ def test_sm_quantization_perf_profile_multiseed_silence_and_sweep() -> None:
         act_model.beat_act_proj.bias.zero_()
         act_model.onset_head.bias.fill_(-6.0)
     captured_beat_act: list[np.ndarray | None] = []
-    orig_pred = beat_tracking.predict_itgpt_onsets_for_mert
+    orig_pred = stage1_inference.predict_itgpt_onsets_for_mert
 
     def _spy_silence_pred(*args, **kwargs):
         by_nf_act = kwargs.get("beat_act_by_n_frames") or {}
@@ -102,8 +103,8 @@ def test_sm_quantization_perf_profile_multiseed_silence_and_sweep() -> None:
         return orig_pred(*args, **kwargs)
 
     with mock.patch.object(
-        beat_tracking,
-        "_predict_itgpt_onsets_for_mert",
+        stage1_inference,
+        "predict_itgpt_onsets_for_mert",
         side_effect=_spy_silence_pred,
     ):
         sil_act = e2e_eval.check_stage1_silence_fp(
@@ -164,7 +165,7 @@ def test_sm_quantization_perf_profile_multiseed_silence_and_sweep() -> None:
                 beat_tracking, "estimate_beats", return_value=grid, autospec=True
             ),
             mock.patch.object(
-                beat_tracking,
+                stage1_inference,
                 "predict_itgpt_pack_from_audio",
                 return_value=({"challenge:10:0": np.array([0.5, 1.0, 1.5, 2.0])}, grid),
                 autospec=True,
@@ -303,7 +304,7 @@ def test_evaluate_e2e_two_phase_and_bucket_sort_ordering() -> None:
                 beat_tracking, "estimate_beats", return_value=grid, autospec=True
             ),
             mock.patch.object(
-                beat_tracking,
+                stage1_inference,
                 "predict_itgpt_pack_from_audio",
                 side_effect=_fake_s1,
                 autospec=True,
@@ -420,7 +421,7 @@ def test_evaluate_e2e_live_telemetry_spike_quality_and_fail_fast(
                 beat_tracking, "estimate_beats", return_value=grid, autospec=True
             ),
             mock.patch.object(
-                beat_tracking,
+                stage1_inference,
                 "predict_itgpt_pack_from_audio",
                 side_effect=_fake_s1,
                 autospec=True,
@@ -496,7 +497,7 @@ def test_evaluate_e2e_superbatch_cross_song_and_onset_offload() -> None:
         # Verify OnsetEnsembleModelWrapper device helper moves all member modules cleanly.
         m0 = torch.nn.Linear(2, 2)
         m1 = torch.nn.Linear(2, 2)
-        ens_wrap = beat_tracking.OnsetEnsembleModelWrapper(
+        ens_wrap = stage1_inference.OnsetEnsembleModelWrapper(
             models=(m0, m1), weights=(0.5, 0.5)
         )
         e2e_eval._set_onset_model_device(ens_wrap, "cpu")
@@ -540,7 +541,7 @@ def test_evaluate_e2e_superbatch_cross_song_and_onset_offload() -> None:
                 beat_tracking, "estimate_beats", return_value=grid, autospec=True
             ),
             mock.patch.object(
-                beat_tracking,
+                stage1_inference,
                 "predict_itgpt_pack_from_audio",
                 side_effect=_fake_s1,
                 autospec=True,

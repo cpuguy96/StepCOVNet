@@ -259,7 +259,7 @@ def snap_beats_to_onsets(
         return beat_grid
     y, sr = beat_grid_mod.load_mono_audio_cached(audio_path, sr=constants.TARGET_SR)
     onset_env, env_times = beat_grid_mod.resolve_facade_hook(
-        "_compute_attack_onset_envelope", onset_envelope.compute_attack_onset_envelope
+        "compute_attack_onset_envelope", onset_envelope.compute_attack_onset_envelope
     )(y, int(sr))
     if onset_env.size == 0 or float(np.max(onset_env)) <= 0.0:
         return beat_grid

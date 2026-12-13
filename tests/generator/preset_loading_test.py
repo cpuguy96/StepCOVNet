@@ -8,9 +8,10 @@ import unittest
 from types import SimpleNamespace
 from unittest import mock
 
-from stepcovnet import beat_tracking, generator
+from stepcovnet import generator
 from stepcovnet.generator import cli as gen_cli
 from stepcovnet.generator import preset_loading, presets, ui_runner
+from stepcovnet.stage1 import inference as stage1_inference
 
 
 def _write_dummy_ckpt(
@@ -253,7 +254,7 @@ class PresetLoadingTest(unittest.TestCase):
                     presets, "repo_root", return_value=root, autospec=True
                 ),
                 mock.patch.object(
-                    beat_tracking,
+                    stage1_inference,
                     "load_onset_models_auto",
                     return_value="s1_m",
                     autospec=True,

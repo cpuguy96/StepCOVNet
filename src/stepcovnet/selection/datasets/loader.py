@@ -10,10 +10,10 @@ from typing import Any
 import numpy as np
 
 from stepcovnet.core import hold_duration
+from stepcovnet.core import multiscale_logmel as ddc_features
 from stepcovnet.dataset_prep import constants as prep_constants
 from stepcovnet.dataset_prep import models as prep_models
 from stepcovnet.dataset_prep import training_index
-from stepcovnet.ddc import features as ddc_features
 from stepcovnet.selection import config, constants, hold_state
 from stepcovnet.selection.datasets import audio, chart
 from stepcovnet.slot48 import placement_common as pc

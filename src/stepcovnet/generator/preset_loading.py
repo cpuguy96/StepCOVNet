@@ -7,8 +7,8 @@ import hashlib
 import pathlib
 from typing import Any
 
-from stepcovnet import beat_tracking
 from stepcovnet.generator import arrow_models, presets
+from stepcovnet.stage1 import inference as stage1_inference
 
 _HASH_CHUNK_BYTES: int = 1024 * 1024
 
@@ -190,7 +190,7 @@ def load_preset_stage1_model(
     preset: presets.GenerationPreset,
     *,
     device: object,
-    beat_tracking_mod: Any = beat_tracking,
+    beat_tracking_mod: Any = stage1_inference,
     base_dir: pathlib.Path | None = None,
     verify_sha256: bool = False,
 ) -> Any:

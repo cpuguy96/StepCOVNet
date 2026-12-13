@@ -11,12 +11,14 @@ import torch
 from torch import nn
 
 from stepcovnet import beat_tracking, e2e_eval, generator
-from stepcovnet.beat_tracking import hmm_params, onset_models
 from stepcovnet.dataset_prep import training_index
 from stepcovnet.e2e_eval import cli as e2e_cli
 from stepcovnet.e2e_eval import types as e2e_types
 from stepcovnet.generator import pipeline as gen_pipeline
 from stepcovnet.itgpt import arch_families, beat_hmm, config, constants, trainers
+from stepcovnet.stage1 import inference as onset_models
+from stepcovnet.stage1 import inference as stage1_inference
+from stepcovnet.stage1.inference import hmm_params
 
 
 def _make_hmm_model(
@@ -214,7 +216,7 @@ class BeatHmmE2eWiringTest(unittest.TestCase):
                     side_effect=AssertionError("must not mine when alpha == 0.0"),
                 ) as spy_mine_gen,
                 mock.patch.object(
-                    beat_tracking,
+                    stage1_inference,
                     "predict_itgpt_onsets_from_audio",
                     return_value=(
                         np.array([0.5, 1.0], dtype=np.float64),
@@ -404,7 +406,7 @@ class BeatHmmE2eWiringTest(unittest.TestCase):
                     onset_models, "extract_optional_beat_this_act", return_value=None
                 ),
             ):
-                onsets_by_diff, _ = beat_tracking.predict_itgpt_pack_from_audio(
+                onsets_by_diff, _ = stage1_inference.predict_itgpt_pack_from_audio(
                     str(root / "song.ogg"),
                     loaded,
                     difficulties=presets,
@@ -417,7 +419,7 @@ class BeatHmmE2eWiringTest(unittest.TestCase):
                     device="cpu",
                 )
                 # Second call reuses in-memory cache without re-mining.
-                beat_tracking.predict_itgpt_pack_from_audio(
+                stage1_inference.predict_itgpt_pack_from_audio(
                     str(root / "song2.ogg"),
                     loaded,
                     difficulties=presets,
@@ -489,7 +491,7 @@ class BeatHmmE2eWiringTest(unittest.TestCase):
             )
             with (
                 mock.patch.object(
-                    beat_tracking, "load_onset_model_auto", return_value=model
+                    stage1_inference, "load_onset_model_auto", return_value=model
                 ),
                 mock.patch.object(
                     generator, "load_arrow_model_auto", return_value=object()
@@ -504,7 +506,7 @@ class BeatHmmE2eWiringTest(unittest.TestCase):
                     beat_tracking, "estimate_beats", return_value=song.oracle_grid
                 ),
                 mock.patch.object(
-                    beat_tracking,
+                    stage1_inference,
                     "predict_itgpt_pack_from_audio",
                     side_effect=_fake_pack,
                 ),
@@ -577,7 +579,7 @@ class BeatHmmE2eWiringTest(unittest.TestCase):
                     beat_hmm, "mine_transitions_for_split", return_value=mined_hmm
                 ) as spy_mine_gen,
                 mock.patch.object(
-                    beat_tracking,
+                    stage1_inference,
                     "predict_itgpt_pack_from_audio",
                     side_effect=_fake_gen_pack,
                 ),

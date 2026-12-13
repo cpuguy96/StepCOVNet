@@ -9,11 +9,12 @@ from typing import Any
 
 import torch
 
-from stepcovnet import beat_tracking, runtime
+from stepcovnet import runtime
 from stepcovnet.selection import config as selection_config
 from stepcovnet.selection import evaluation as selection_eval
 from stepcovnet.selection import meta_stacker as selection_meta_stacker
 from stepcovnet.selection import models as selection_models
+from stepcovnet.stage1 import inference as stage1_inference
 
 
 def resolve_facade_hook(
@@ -213,7 +214,7 @@ def unpack_selection_arrow_ensemble(
 
 def is_itgpt_placement_model(model: Any) -> bool:
     """Return True if ``model`` is a beat-slot Stage-1 placement model."""
-    if isinstance(model, beat_tracking.OnsetEnsembleModelWrapper):
+    if isinstance(model, stage1_inference.OnsetEnsembleModelWrapper):
         return bool(model.models) and all(
             is_itgpt_placement_model(member) for member in model.models
         )
@@ -230,7 +231,7 @@ def is_itgpt_placement_model(model: Any) -> bool:
 
 def model_device(model: Any) -> torch.device:
     """Return the device storing parameters of ``model`` (defaulting to CPU)."""
-    if isinstance(model, beat_tracking.OnsetEnsembleModelWrapper):
+    if isinstance(model, stage1_inference.OnsetEnsembleModelWrapper):
         target_model: Any = model.models[0] if model.models else model
     else:
         sel_ens = unpack_selection_arrow_ensemble(model)

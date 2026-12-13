@@ -12,6 +12,7 @@ from stepcovnet.generator import cli as generate_script
 from stepcovnet.selection import config as sel_config
 from stepcovnet.selection import constants as sel_constants
 from stepcovnet.selection import models as sel_models
+from stepcovnet.stage1 import inference as stage1_inference
 from tests._generator_test_helpers import _fake_grid, _tiny_itgpt_onset_model
 
 
@@ -67,7 +68,7 @@ class GeneratorEndToEndTest(unittest.TestCase):
         )
         with (
             mock.patch.object(
-                generator.beat_tracking,
+                generator.stage1_inference,
                 "predict_itgpt_onsets_from_audio",
                 return_value=(empty_onsets, grid),
                 autospec=True,
@@ -103,7 +104,9 @@ class GeneratorEndToEndTest(unittest.TestCase):
         onset_model = _tiny_itgpt_onset_model()
         grid = _fake_grid()
         fake_onsets = np.array([0.5, 1.0, 1.5, 2.0, 2.5], dtype=np.float64)
-        fake_pack = {p.name: fake_onsets for p in beat_tracking.DEFAULT_DIFFICULTY_PACK}
+        fake_pack = {
+            p.name: fake_onsets for p in stage1_inference.DEFAULT_DIFFICULTY_PACK
+        }
         fake_mert = np.random.randn(400, 16).astype(np.float32)
         fake_mel = np.random.randn(400, 80, 3).astype(np.float32)
 
@@ -151,20 +154,20 @@ class GeneratorEndToEndTest(unittest.TestCase):
 
             with (
                 mock.patch.object(
-                    generator.beat_tracking,
+                    generator.stage1_inference,
                     "predict_itgpt_onsets_from_audio",
                     return_value=(fake_onsets, grid),
                     autospec=True,
                 ) as mock_single_onsets,
                 mock.patch.object(
-                    generator.beat_tracking,
+                    generator.stage1_inference,
                     "predict_itgpt_pack_from_audio",
                     return_value=(fake_pack, grid),
                     autospec=True,
                 ) as mock_pack_onsets,
                 mock.patch.object(
-                    generator.beat_tracking,
-                    "_load_or_extract_mert_for_audio",
+                    generator.stage1_inference,
+                    "load_or_extract_mert_for_audio",
                     return_value=fake_mert,
                     autospec=True,
                 ) as mock_mert,
@@ -296,7 +299,7 @@ class GeneratorEndToEndTest(unittest.TestCase):
             mel_model = sel_models.build_selection_model(mel_exp)
             with (
                 mock.patch.object(
-                    generator.beat_tracking,
+                    generator.stage1_inference,
                     "predict_itgpt_onsets_from_audio",
                     return_value=(fake_onsets, grid),
                     autospec=True,
@@ -784,7 +787,7 @@ class GeneratorEndToEndTest(unittest.TestCase):
         p_arr = np.full((31, 4), 1.5, dtype=np.float32)
         s_arr = np.full((28, 3), 2.5, dtype=np.float32)
         with mock.patch.object(
-            beat_tracking,
+            stage1_inference,
             "load_or_extract_mert_for_audio",
             side_effect=lambda *_a, mert_cache_suffix, **_kw: (
                 p_arr if mert_cache_suffix == ".mert_l2_6_10_16.npy" else s_arr

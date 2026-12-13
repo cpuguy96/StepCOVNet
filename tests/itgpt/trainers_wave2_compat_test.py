@@ -19,6 +19,7 @@ from stepcovnet.itgpt import (
     trainers,
 )
 from stepcovnet.slot48 import datasets as ddcl_datasets
+from stepcovnet.stage1 import inference as stage1_inference
 from tests.itgpt._trainers_test_helpers import (
     _synthetic_chart,
 )
@@ -184,8 +185,8 @@ class ItgptTrainersWave2CompatTest(unittest.TestCase):
 
                 best_ckpt = out_dir / trainers.BEST_SLOT_F1_CHECKPOINT_FILENAME
                 self.assertTrue(best_ckpt.is_file())
-                self.assertTrue(beat_tracking.is_itgpt_checkpoint(best_ckpt))
-                reloaded = beat_tracking.load_onset_model_auto(
+                self.assertTrue(stage1_inference.is_itgpt_checkpoint(best_ckpt))
+                reloaded = stage1_inference.load_onset_model_auto(
                     best_ckpt, device=torch.device("cpu")
                 )
                 self.assertTrue(generator._is_itgpt_placement_model(reloaded))
@@ -212,7 +213,7 @@ class ItgptTrainersWave2CompatTest(unittest.TestCase):
                 np.testing.assert_allclose(hs_t[0], hs_r[0], atol=1e-5)
                 np.testing.assert_allclose(he_t[0], he_r[0], atol=1e-5)
 
-                onsets = beat_tracking._predict_itgpt_onsets_for_mert(
+                onsets = stage1_inference.predict_itgpt_onsets_for_mert(
                     "song",
                     mert_chart.beat_audio.astype(np.float32),
                     grid,

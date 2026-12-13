@@ -29,6 +29,7 @@ from stepcovnet.slot48 import constants as ddcl_constants
 from stepcovnet.slot48 import datasets as ddcl_datasets
 from stepcovnet.slot48 import eval as slot48_eval
 from stepcovnet.slot48 import features as ddcl_features
+from stepcovnet.stage1 import inference as stage1_inference
 from tests.itgpt._arch_families_helpers import _small_model_kwargs
 
 
@@ -824,7 +825,7 @@ class DualSslAnd48fTest(unittest.TestCase):
                     )
 
                     bt_primary, bt_by_nf, bt_by_sfx_nf = (
-                        beat_tracking.prepare_beat_ssl_for_onset_model(
+                        stage1_inference.prepare_beat_ssl_for_onset_model(
                             str(val_audio_path),
                             beat_grid,
                             reloaded,

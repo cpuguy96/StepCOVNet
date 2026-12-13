@@ -18,6 +18,7 @@ from stepcovnet.dataset_prep import simfile_parser
 from stepcovnet.generator import cli as generate_script
 from stepcovnet.itgpt import models as itgpt_models
 from stepcovnet.itgpt import trainers as itgpt_trainers
+from stepcovnet.stage1 import inference as stage1_inference
 from tests._beat_tracking_test_helpers import _tiny_selection_arrow_wrapper
 
 
@@ -299,7 +300,7 @@ class ItgptRawAudioGenerationTest(unittest.TestCase):
         probs = np.zeros((3, 48), dtype=np.float32)
         probs[0, 0] = 0.9  # 0.0 + (0.5/48)*0.5
         probs[1, 24] = 0.8  # 0.5 + (24.5/48)*0.5
-        times = beat_tracking.decode_itgpt_slots_to_times(probs, grid, threshold=0.5)
+        times = stage1_inference.decode_itgpt_slots_to_times(probs, grid, threshold=0.5)
         self.assertEqual(times.size, 2)
         self.assertAlmostEqual(float(times[0]), (0.5 / 48.0) * 0.5, places=6)
         self.assertAlmostEqual(float(times[1]), 0.5 + (24.5 / 48.0) * 0.5, places=6)
@@ -333,8 +334,8 @@ class ItgptRawAudioGenerationTest(unittest.TestCase):
                 beat_tracking, "estimate_beats", return_value=fake_grid
             ) as mock_est,
             mock.patch.object(
-                beat_tracking,
-                "_load_or_extract_mert_for_audio",
+                stage1_inference,
+                "load_or_extract_mert_for_audio",
                 return_value=fake_mert,
             ),
             mock.patch(

@@ -10,6 +10,7 @@ from torch import nn
 from stepcovnet import beat_tracking
 from stepcovnet.generator import arrow_models, selection_audio
 from stepcovnet.selection import config as selection_config
+from stepcovnet.stage1 import inference as stage1_inference
 
 
 class SelectionAudioTest(unittest.TestCase):
@@ -104,7 +105,7 @@ class SelectionAudioTest(unittest.TestCase):
             return p_arr if mert_cache_suffix == ".mert_l2_6_10_16.npy" else s_arr
 
         with mock.patch.object(
-            beat_tracking, "load_or_extract_mert_for_audio", side_effect=fake_loader
+            stage1_inference, "load_or_extract_mert_for_audio", side_effect=fake_loader
         ):
             audio_map = selection_audio.load_selection_song_audio_map(
                 "song.ogg",
@@ -134,7 +135,7 @@ class SelectionAudioTest(unittest.TestCase):
 
         with (
             mock.patch.object(
-                beat_tracking,
+                stage1_inference,
                 "load_or_extract_mert_for_audio",
                 side_effect=lambda *_a, mert_cache_suffix, **_kw: (
                     np.zeros((20, 8), dtype=np.float32)

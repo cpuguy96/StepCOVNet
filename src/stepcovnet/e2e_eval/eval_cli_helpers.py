@@ -9,9 +9,10 @@ import math
 import pathlib
 from typing import Any
 
-from stepcovnet import beat_tracking, e2e_eval
+from stepcovnet import e2e_eval
 from stepcovnet.selection import evaluation as selection_eval
 from stepcovnet.selection.evaluation import sampling
+from stepcovnet.stage1 import inference as stage1_inference
 
 
 def compute_onset_fingerprint(
@@ -112,7 +113,7 @@ def validate_decoding_knobs(
     s1_hold_end_center: float = sampling.DEFAULT_S1_HOLD_END_CENTER,
 ) -> None:
     """Validate Stage-1 and Stage-2 decoding knobs for CLI and sweep configs."""
-    beat_tracking.validate_subslot_offset_scale(subslot_offset_scale)
+    stage1_inference.validate_subslot_offset_scale(subslot_offset_scale)
     blend_w_f = float(s1_beat_vocab_blend_weight)
     if not math.isfinite(blend_w_f) or blend_w_f < 0.0:
         raise ValueError(
@@ -125,13 +126,13 @@ def validate_decoding_knobs(
             "s1_beat_hmm_alpha must be finite and in [0.0, 1.0], "
             f"got {s1_beat_hmm_alpha!r}"
         )
-    beat_tracking.validate_s1_beat_card_weight(s1_beat_card_weight)
-    beat_tracking.validate_s1_density_clamp_and_nms(
+    stage1_inference.validate_s1_beat_card_weight(s1_beat_card_weight)
+    stage1_inference.validate_s1_density_clamp_and_nms(
         s1_density_clamp_band,
         s1_density_clamp_max_shift,
         s1_gap4_nms_prob_cap,
     )
-    beat_tracking.validate_s1_quiet_gate(s1_quiet_rel_db, s1_quiet_window_sec)
+    stage1_inference.validate_s1_quiet_gate(s1_quiet_rel_db, s1_quiet_window_sec)
     alpha_f = float(alpha)
     if not math.isfinite(alpha_f) or alpha_f < 0.0:
         raise ValueError(
@@ -184,7 +185,7 @@ def validate_cli_args(
         if not args.onset_model_paths:
             parser.error("--onset_hold_weights requires --onset_model_paths.")
         try:
-            beat_tracking.normalize_onset_weights(
+            stage1_inference.normalize_onset_weights(
                 len(args.onset_model_paths),
                 args.onset_hold_weights,
                 label="onset_hold_weights",

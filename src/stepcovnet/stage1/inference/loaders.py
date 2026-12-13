@@ -1,0 +1,700 @@
+"""Stage-1 checkpoint loading, ensemble wrapper, difficulty presets, and slot decoding."""
+
+from __future__ import annotations
+
+import collections.abc
+import contextlib
+import dataclasses
+import json
+import pathlib
+from typing import Any
+
+import numpy as np
+import torch
+
+from stepcovnet import runtime
+from stepcovnet.beat_tracking import beat_grid as beat_grid_mod
+from stepcovnet.itgpt import arch_families as itgpt_arch_families
+from stepcovnet.itgpt import constants as itgpt_constants
+from stepcovnet.itgpt import trainers as itgpt_trainers
+
+__all__ = [
+    "DEFAULT_DIFFICULTY_PACK",
+    "DifficultyPreset",
+    "OnsetEnsembleModelWrapper",
+    "SLOTS_8TH",
+    "SLOTS_16TH",
+    "SLOTS_16TH_24TH",
+    "decode_itgpt_slots_to_times",
+    "is_itgpt_checkpoint",
+    "iter_checkpoint_config_candidates",
+    "load_onset_model_auto",
+    "load_onset_models_auto",
+    "normalize_onset_hold_weights",
+    "normalize_onset_weights",
+    "onset_model_supports_beat_card",
+    "onset_model_supports_hold_end_probs",
+    "onset_model_supports_hold_probs",
+    "onset_model_supports_subslot_offset",
+    "resolve_member_hold_end_active_loss_weight",
+    "resolve_member_hold_end_active_neg_weight",
+    "resolve_member_subslot_offset_loss_weight",
+    "validate_subslot_offset_scale",
+]
+
+
+def is_itgpt_checkpoint(checkpoint_path: str | pathlib.Path) -> bool:
+    """Return True if ``checkpoint_path`` is a saved PyTorch ITGPT checkpoint.
+
+    Args:
+        checkpoint_path: Path to a ``.pt`` checkpoint file.
+
+    Returns:
+        True if the file exists and holds a serialized ITGPT placement config.
+    """
+    path = pathlib.Path(checkpoint_path)
+    if not path.is_file():
+        return False
+    try:
+        payload = torch.load(path, map_location="cpu", weights_only=False)
+    except Exception:  # noqa: BLE001
+        return False
+    if not isinstance(payload, dict):
+        return False
+    model_cfg = payload.get("model_config")
+    return isinstance(model_cfg, dict) and (
+        "n_enc_layers" in model_cfg
+        or model_cfg.get("arch")
+        in (itgpt_constants.MODEL_ARCH_ITGPT, *itgpt_arch_families.SUPPORTED_ARCHES)
+    )
+
+
+@dataclasses.dataclass(frozen=True)
+class OnsetEnsembleModelWrapper:
+    """Weighted ensemble of loaded Stage-1 ITGPT onset placement models.
+
+    Attributes:
+        models: Tuple of loaded ITGPT onset placement models.
+        weights: Normalized positive ensemble weights summing to 1.0.
+        hold_weights: Optional normalized weights for ``hold_start_probs``
+            aggregation (``None`` reuses ``weights``).
+        beat_hmm_params: Optional pre-mined ``(vocab_patterns, log_uni, log_trans)``
+            tuple cached on the ensemble for HMM decoding.
+        checkpoint_paths: Optional tuple of checkpoint file paths corresponding to
+            ``models``.
+    """
+
+    models: tuple[Any, ...]
+    weights: tuple[float, ...]
+    hold_weights: tuple[float, ...] | None = None
+    beat_hmm_params: tuple[np.ndarray, np.ndarray, np.ndarray] | None = (
+        dataclasses.field(default=None, compare=False, repr=False)
+    )
+    checkpoint_paths: tuple[str, ...] | None = dataclasses.field(
+        default=None, compare=False, repr=False
+    )
+
+
+def onset_model_supports_hold_probs(itgpt_model: Any) -> bool:
+    """Return True if ``itgpt_model`` (or any active ensemble member) exposes ``hold_event_head``."""
+    if isinstance(itgpt_model, OnsetEnsembleModelWrapper):
+        if itgpt_model.hold_weights is not None and len(
+            itgpt_model.hold_weights
+        ) == len(itgpt_model.models):
+            return any(
+                float(hw) > 0.0 and onset_model_supports_hold_probs(m)
+                for m, hw in zip(
+                    itgpt_model.models, itgpt_model.hold_weights, strict=True
+                )
+            )
+        return any(onset_model_supports_hold_probs(m) for m in itgpt_model.models)
+    if not isinstance(itgpt_model, torch.nn.Module):
+        return False
+    base = getattr(itgpt_model, "_orig_mod", itgpt_model)
+    return getattr(base, "hold_event_head", None) is not None
+
+
+_HOLD_END_LOSS_KEY = "hold_event_end_active_loss_weight"
+_HOLD_END_NEG_KEY = "hold_event_end_active_neg_weight"
+_SUBSLOT_OFFSET_LOSS_KEY = "subslot_offset_loss_weight"
+
+
+def _extract_hold_end_active_loss_weight(
+    obj: Any, *, _depth: int = 0, key: str = _HOLD_END_LOSS_KEY
+) -> float:
+    """Extract a positive ``key`` scalar (default loss weight) from a model or config."""
+    if obj is None or _depth > 3:
+        return 0.0
+    if isinstance(obj, collections.abc.Mapping):
+        raw = obj.get(key)
+        if isinstance(raw, (int, float, np.number)) and not isinstance(raw, bool):
+            val = float(raw)
+            return val if np.isfinite(val) and val > 0.0 else 0.0
+        for nested_key in ("run", "run_config", "config", "experiment"):
+            if nested_key in obj:
+                nested = _extract_hold_end_active_loss_weight(
+                    obj[nested_key], _depth=_depth + 1, key=key
+                )
+                if nested > 0.0:
+                    return nested
+        return 0.0
+    raw_attr = getattr(obj, key, None)
+    if isinstance(raw_attr, (int, float, np.number)) and not isinstance(raw_attr, bool):
+        val = float(raw_attr)
+        if np.isfinite(val) and val > 0.0:
+            return val
+    for nested_attr in ("run", "run_config", "config", "experiment", "model_config"):
+        sub = getattr(obj, nested_attr, None)
+        if sub is not None and not callable(sub):
+            nested = _extract_hold_end_active_loss_weight(
+                sub, _depth=_depth + 1, key=key
+            )
+            if nested > 0.0:
+                return nested
+    return 0.0
+
+
+def resolve_member_hold_end_active_neg_weight(model: Any) -> float:
+    """Return ``hold_event_end_active_neg_weight`` for a Stage-1 model (default ``1.0``)."""
+    val = _extract_hold_end_active_loss_weight(model, key=_HOLD_END_NEG_KEY)
+    if val <= 0.0:
+        base = getattr(model, "_orig_mod", model)
+        if base is not model:
+            val = _extract_hold_end_active_loss_weight(base, key=_HOLD_END_NEG_KEY)
+    return val if val > 0.0 else 1.0
+
+
+def resolve_member_hold_end_active_loss_weight(model: Any) -> float:
+    """Return configured ``hold_event_end_active_loss_weight`` for a Stage-1 model."""
+    val = _extract_hold_end_active_loss_weight(model)
+    if val > 0.0:
+        return val
+    base = getattr(model, "_orig_mod", model)
+    if base is not model:
+        return _extract_hold_end_active_loss_weight(base)
+    return 0.0
+
+
+def resolve_member_subslot_offset_loss_weight(model: Any) -> float:
+    """Return configured ``subslot_offset_loss_weight`` for a Stage-1 model."""
+    val = _extract_hold_end_active_loss_weight(model, key=_SUBSLOT_OFFSET_LOSS_KEY)
+    if val > 0.0:
+        return val
+    base = getattr(model, "_orig_mod", model)
+    if base is not model:
+        return _extract_hold_end_active_loss_weight(base, key=_SUBSLOT_OFFSET_LOSS_KEY)
+    return 0.0
+
+
+def onset_model_supports_hold_end_probs(itgpt_model: Any) -> bool:
+    """Return True if ``itgpt_model`` (or an active member) has calibrated ``hold_end``."""
+    if isinstance(itgpt_model, OnsetEnsembleModelWrapper):
+        weights = (
+            itgpt_model.hold_weights
+            if itgpt_model.hold_weights is not None
+            and len(itgpt_model.hold_weights) == len(itgpt_model.models)
+            else itgpt_model.weights
+        )
+        return any(
+            float(w) > 0.0 and onset_model_supports_hold_end_probs(m)
+            for m, w in zip(itgpt_model.models, weights, strict=True)
+        )
+    return (
+        onset_model_supports_hold_probs(itgpt_model)
+        and resolve_member_hold_end_active_loss_weight(itgpt_model) > 0.0
+    )
+
+
+def iter_checkpoint_config_candidates(
+    checkpoint_path: str | pathlib.Path,
+) -> list[pathlib.Path]:
+    """Return deduplicated candidate JSON config paths for ``checkpoint_path``.
+
+    Args:
+        checkpoint_path: Path to a Stage-1 ``.pt`` checkpoint file.
+
+    Returns:
+        Ordered list of candidate JSON config paths (sibling ``config.json``,
+        ``experiment.json``, ``<run_name>.json``, and ``configs/ddc/<run_name>.json``).
+    """
+    ckpt_p = pathlib.Path(checkpoint_path)
+    parent = ckpt_p.parent
+    run_name = parent.name
+    candidates: list[pathlib.Path] = [
+        parent / "config.json",
+        parent / "experiment.json",
+    ]
+    if run_name:
+        candidates.append(parent / f"{run_name}.json")
+        candidates.append(
+            pathlib.Path(__file__).resolve().parents[3]
+            / "configs"
+            / "ddc"
+            / f"{run_name}.json"
+        )
+        candidates.append(pathlib.Path("configs") / "ddc" / f"{run_name}.json")
+    deduped: list[pathlib.Path] = []
+    seen: set[pathlib.Path] = set()
+    for cfg_path in candidates:
+        if cfg_path not in seen:
+            seen.add(cfg_path)
+            deduped.append(cfg_path)
+    return deduped
+
+
+def _resolve_checkpoint_hold_end_active_loss_weight(
+    checkpoint_path: str | pathlib.Path, *, key: str = _HOLD_END_LOSS_KEY
+) -> float:
+    """Read ``key`` (default ``hold_event_end_active_loss_weight``) from Stage-1 JSON config."""
+    for cfg_path in iter_checkpoint_config_candidates(checkpoint_path):
+        if not cfg_path.is_file():
+            continue
+        try:
+            payload = json.loads(cfg_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError, TypeError):
+            continue
+        val = _extract_hold_end_active_loss_weight(payload, key=key)
+        if val > 0.0:
+            return val
+    return 0.0
+
+
+def onset_model_supports_subslot_offset(itgpt_model: Any) -> bool:
+    """Return True if ``itgpt_model`` (or any ensemble member) exposes ``subslot_offset_head``."""
+    if isinstance(itgpt_model, OnsetEnsembleModelWrapper):
+        return any(onset_model_supports_subslot_offset(m) for m in itgpt_model.models)
+    if not isinstance(itgpt_model, torch.nn.Module):
+        return False
+    base = getattr(itgpt_model, "_orig_mod", itgpt_model)
+    return bool(getattr(base, "subslot_offset_head", False)) or (
+        getattr(base, "offset_head", None) is not None
+    )
+
+
+def onset_model_supports_beat_card(itgpt_model: Any) -> bool:
+    """Return True if ``itgpt_model`` (or any ensemble member) exposes ``card_head``."""
+    if isinstance(itgpt_model, OnsetEnsembleModelWrapper):
+        return any(onset_model_supports_beat_card(m) for m in itgpt_model.models)
+    if not isinstance(itgpt_model, torch.nn.Module):
+        return False
+    base = getattr(itgpt_model, "_orig_mod", itgpt_model)
+    return bool(getattr(base, "beat_cardinality_head", False)) or (
+        getattr(base, "card_head", None) is not None
+    )
+
+
+def validate_subslot_offset_scale(subslot_offset_scale: float) -> float:
+    """Validate and return a finite non-negative ``subslot_offset_scale``.
+
+    Args:
+        subslot_offset_scale: Multiplicative scale applied to clamped ``[-0.5, 0.5]``
+            sub-slot offsets (``0.0`` disables sub-slot shifting).
+
+    Returns:
+        Validated float scale.
+
+    Raises:
+        ValueError: If ``subslot_offset_scale`` is negative or non-finite.
+    """
+    scale = float(subslot_offset_scale)
+    if not np.isfinite(scale) or scale < 0.0:
+        raise ValueError(
+            "subslot_offset_scale must be finite and >= 0.0, "
+            f"got {subslot_offset_scale!r}"
+        )
+    return scale
+
+
+def normalize_onset_weights(
+    n_models: int,
+    weights: collections.abc.Sequence[float] | None,
+    *,
+    label: str = "onset_weights",
+) -> tuple[float, ...]:
+    """Validate and normalize Stage-1 onset ensemble weights to sum to 1.0.
+
+    Args:
+        n_models: Number of onset models in the ensemble.
+        weights: Optional sequence of non-negative weights matching ``n_models``.
+        label: Parameter label used in validation error messages.
+
+    Returns:
+        Normalized tuple of floats summing to 1.0.
+
+    Raises:
+        ValueError: If ``n_models < 1``, weight counts mismatch, any weight is
+            negative/non-finite, or the sum is non-positive.
+    """
+    if n_models < 1:
+        raise ValueError(f"Expected at least 1 onset model, got {n_models}")
+    if weights is None:
+        return tuple(1.0 / float(n_models) for _ in range(n_models))
+    if len(weights) != n_models:
+        raise ValueError(
+            f"{label} length ({len(weights)}) must match checkpoints ({n_models})"
+        )
+    vals = [float(w) for w in weights]
+    if any(w < 0.0 or not np.isfinite(w) for w in vals):
+        raise ValueError(f"{label} must be finite non-negative, got {vals!r}")
+    total = sum(vals)
+    if total <= 0.0:
+        raise ValueError(f"{label} must have positive sum, got {vals!r}")
+    return tuple(w / total for w in vals)
+
+
+def normalize_onset_hold_weights(
+    models: collections.abc.Sequence[Any],
+    hold_weights: collections.abc.Sequence[float] | None,
+) -> tuple[float, ...] | None:
+    """Validate and normalize ``hold_weights`` over active/hold-capable members.
+
+    Args:
+        models: Sequence of loaded Stage-1 ensemble member models.
+        hold_weights: Optional non-negative weights matching ``models`` (``None``
+            keeps hold aggregation coupled to ``weights``).
+
+    Returns:
+        Normalized tuple of floats summing to 1.0, or ``None`` when
+        ``hold_weights`` is ``None``.
+
+    Raises:
+        ValueError: If ``hold_weights`` are invalid or assign zero weight to all
+            hold-capable members.
+    """
+    if hold_weights is None:
+        return None
+    norm = normalize_onset_weights(
+        len(models), hold_weights, label="onset_hold_weights"
+    )
+    hold_capable = [onset_model_supports_hold_probs(m) for m in models]
+    if not any(hold_capable):
+        return norm
+    active = [w if cap else 0.0 for w, cap in zip(norm, hold_capable, strict=True)]
+    active_total = sum(active)
+    if active_total <= 0.0:
+        raise ValueError(
+            "onset_hold_weights must assign positive weight to at least one "
+            "hold-capable model"
+        )
+    return tuple(w / active_total for w in active)
+
+
+def load_onset_model_auto(
+    checkpoint_path: str | pathlib.Path,
+    *,
+    device: str | torch.device | None = None,
+) -> Any:
+    """Load an ITGPT placement checkpoint for onset prediction.
+
+    Args:
+        checkpoint_path: Path to a ``.pt`` onset model checkpoint.
+        device: Optional target device.
+
+    Returns:
+        Loaded PyTorch onset model ready for inference.
+
+    Raises:
+        ValueError: If ``checkpoint_path`` is not an ITGPT placement checkpoint.
+    """
+    target = runtime.resolve_device(device)
+    if not runtime.facade.resolve_facade_hook(
+        "stepcovnet.stage1.inference", "is_itgpt_checkpoint", is_itgpt_checkpoint
+    )(checkpoint_path):
+        raise ValueError(
+            "Expected an ITGPT placement checkpoint, got unsupported checkpoint: "
+            f"{checkpoint_path}"
+        )
+    model = itgpt_trainers.load_placement_model(str(checkpoint_path), device=target)
+    if model is not None:
+        with contextlib.suppress(AttributeError, TypeError):
+            model.checkpoint_path = str(checkpoint_path)
+    if model is not None and resolve_member_hold_end_active_loss_weight(model) <= 0.0:
+        he_weight = _resolve_checkpoint_hold_end_active_loss_weight(checkpoint_path)
+        if he_weight > 0.0:
+            with contextlib.suppress(AttributeError, TypeError):
+                model.hold_event_end_active_loss_weight = he_weight
+    if model is not None and (
+        _extract_hold_end_active_loss_weight(model, key=_HOLD_END_NEG_KEY) <= 0.0
+    ):
+        he_neg = _resolve_checkpoint_hold_end_active_loss_weight(
+            checkpoint_path, key=_HOLD_END_NEG_KEY
+        )
+        if he_neg > 0.0:
+            with contextlib.suppress(AttributeError, TypeError):
+                model.hold_event_end_active_neg_weight = he_neg
+    if model is not None and resolve_member_subslot_offset_loss_weight(model) <= 0.0:
+        off_weight = _resolve_checkpoint_hold_end_active_loss_weight(
+            checkpoint_path, key=_SUBSLOT_OFFSET_LOSS_KEY
+        )
+        if off_weight > 0.0:
+            with contextlib.suppress(AttributeError, TypeError):
+                model.subslot_offset_loss_weight = off_weight
+    return model
+
+
+def load_onset_models_auto(
+    checkpoint_paths: (
+        str | pathlib.Path | collections.abc.Sequence[str | pathlib.Path]
+    ),
+    *,
+    weights: collections.abc.Sequence[float] | None = None,
+    hold_weights: collections.abc.Sequence[float] | None = None,
+    device: str | torch.device | None = None,
+) -> Any:
+    """Load a single ITGPT onset checkpoint or a weighted Stage-1 ensemble.
+
+    Args:
+        checkpoint_paths: Checkpoint path or non-empty sequence of checkpoint paths.
+        weights: Optional non-negative ensemble weights matching
+            ``checkpoint_paths``.
+        hold_weights: Optional non-negative hold-head ensemble weights matching
+            ``checkpoint_paths`` (``None`` reuses ``weights``).
+        device: Optional target compute device.
+
+    Returns:
+        Loaded single ITGPT placement model when given one path, or
+        :class:`OnsetEnsembleModelWrapper` when given two or more paths.
+
+    Raises:
+        ValueError: If ``checkpoint_paths`` is empty, ``weights`` or
+            ``hold_weights`` are invalid, or any path is not an ITGPT placement
+            checkpoint.
+    """
+    if isinstance(checkpoint_paths, (str, pathlib.Path)):
+        normalize_onset_weights(1, weights)
+        if hold_weights is not None:
+            normalize_onset_weights(1, hold_weights, label="onset_hold_weights")
+        return load_onset_model_auto(checkpoint_paths, device=device)
+    path_list = list(checkpoint_paths)
+    if not path_list:
+        raise ValueError("Expected at least one onset checkpoint path")
+    norm_weights = normalize_onset_weights(len(path_list), weights)
+    if hold_weights is not None:
+        normalize_onset_weights(
+            len(path_list), hold_weights, label="onset_hold_weights"
+        )
+    if len(path_list) == 1:
+        return load_onset_model_auto(path_list[0], device=device)
+    target = runtime.resolve_device(device)
+    models = tuple(load_onset_model_auto(p, device=target) for p in path_list)
+    norm_hold_weights = normalize_onset_hold_weights(models, hold_weights)
+    return OnsetEnsembleModelWrapper(
+        models=models,
+        weights=norm_weights,
+        hold_weights=norm_hold_weights,
+        checkpoint_paths=tuple(str(p) for p in path_list),
+    )
+
+
+SLOTS_8TH: frozenset[int] = frozenset({0, 24})
+
+
+SLOTS_16TH: frozenset[int] = frozenset(range(0, 48, 12))
+
+
+SLOTS_16TH_24TH: frozenset[int] = frozenset(
+    s for s in range(48) if s % 12 == 0 or s % 8 == 0
+)
+
+
+def decode_itgpt_slots_to_times(
+    probs: np.ndarray,
+    beat_grid: beat_grid_mod.BeatGrid,
+    *,
+    threshold: float = 0.5,
+    use_slot_centers: bool = True,
+    allowed_slots: collections.abc.Collection[int] | None = None,
+    subslot_offsets: np.ndarray | None = None,
+    subslot_offset_scale: float = 0.0,
+) -> np.ndarray:
+    """Decode ``(n_beats, n_slots)`` ITGPT probabilities to sorted onset times.
+
+    Args:
+        probs: Slot occupancy probabilities of shape ``(n_beats, n_slots)``.
+        beat_grid: :class:`BeatGrid` corresponding to ``probs``.
+        threshold: Probability cutoff for occupied slots.
+        use_slot_centers: If True (default), place each occupied slot at its
+            cell center ``(slot + 0.5) / n_slots`` (matching
+            :func:`stepcovnet.slot48.slots.occupied_center_times`). If False,
+            place notes at exact StepMania grid edges ``slot / n_slots`` so
+            quarter/8th/16th/24th notes quantize cleanly without half-slot
+            rounding jitter.
+        allowed_slots: Optional subset of valid slot indices (e.g.
+            :data:`SLOTS_16TH_24TH`) to suppress noisy non-musical slots that
+            would otherwise trigger 192-row StepMania measure blocks.
+        subslot_offsets: Optional ``(n_beats, n_slots)`` sub-slot offset
+            predictions in ``[-0.5, +0.5]`` slots.
+        subslot_offset_scale: Scale applied to clamped ``[-0.5, 0.5]``
+            ``subslot_offsets`` (``0.0`` disables and preserves exact baseline).
+
+    Returns:
+        Sorted 1D float64 array of onset timestamps in seconds.
+
+    Raises:
+        ValueError: If ``probs`` is not 2D, exceeds ``beat_grid.n_beats``,
+            ``subslot_offset_scale`` is invalid, or ``subslot_offsets`` shape
+            mismatches ``probs``.
+    """
+    scale = validate_subslot_offset_scale(subslot_offset_scale)
+    grid = np.asarray(probs, dtype=np.float64)
+    if grid.ndim != 2 or grid.shape[1] < 1:
+        raise ValueError(f"probs must be 2D (n_beats, n_slots), got {grid.shape}")
+    bt_full = beat_grid.beat_times_with_end
+    if grid.shape[0] > bt_full.size - 1:
+        raise ValueError(
+            f"probs has {grid.shape[0]} beats but beat_grid only has {bt_full.size - 1}"
+        )
+    use_offsets = subslot_offsets is not None and scale > 0.0
+    offset_arr: np.ndarray | None = None
+    if use_offsets:
+        offset_arr = np.asarray(subslot_offsets, dtype=np.float64)
+        if offset_arr.shape != grid.shape:
+            raise ValueError(
+                f"subslot_offsets shape {offset_arr.shape} must match probs shape {grid.shape}"
+            )
+    n_slots = int(grid.shape[1])
+    if allowed_slots is not None:
+        allowed_set = {int(s) for s in allowed_slots if 0 <= int(s) < n_slots}
+        slot_mask = np.array([s in allowed_set for s in range(n_slots)], dtype=bool)
+        grid = np.where(slot_mask[None, :], grid, 0.0)
+    slot_offset = 0.5 if use_slot_centers else 0.0
+    times: list[float] = []
+    for beat_idx, slot_idx in np.argwhere(grid >= float(threshold)):
+        b_i = int(beat_idx)
+        s_i = int(slot_idx)
+        t0 = float(bt_full[b_i])
+        t1 = float(bt_full[b_i + 1])
+        delta_slots = 0.0
+        if offset_arr is not None:
+            raw_off = float(offset_arr[b_i, s_i])
+            if np.isfinite(raw_off):
+                delta_slots = scale * float(np.clip(raw_off, -0.5, 0.5))
+        frac = (float(s_i) + slot_offset + delta_slots) / float(n_slots)
+        times.append(t0 + frac * (t1 - t0))
+    if not times:
+        return np.zeros(0, dtype=np.float64)
+    return np.sort(np.asarray(times, dtype=np.float64))
+
+
+@dataclasses.dataclass(frozen=True)
+class DifficultyPreset:
+    """Target StepMania difficulty metadata and step density for pack generation.
+
+    Supports either fixed steps-per-beat (``target_density``) or BPM-adaptive
+    physical foot speed (``target_nps``, converted via ``target_nps * 60 / bpm``
+    and clamped to ``[min_density, max_density]``).
+
+    Attributes:
+        name: Standard StepMania difficulty name (e.g. ``"Beginner"`` .. ``"Challenge"``).
+        meter: StepMania numeric meter written into ``#NOTES``.
+        target_density: Fallback/reference average steps per beat for
+            density-conditioned ITGPT models.
+        target_nps: Optional target physical steps per second (NPS) used to
+            adapt steps-per-beat automatically across song tempos.
+        min_density: Lower clamp for BPM-adapted steps per beat.
+        max_density: Upper clamp for BPM-adapted steps per beat.
+        allowed_slots: Optional subset of valid 48-slot beat subdivisions
+            (e.g. :data:`SLOTS_8TH` for Beginner, :data:`SLOTS_16TH_24TH` for
+            Hard/Challenge).
+    """
+
+    name: str
+    meter: int
+    target_density: float
+    target_nps: float | None = None
+    min_density: float = 0.15
+    max_density: float = 3.5
+    allowed_slots: frozenset[int] | None = None
+
+    def __post_init__(self) -> None:
+        """Validate difficulty name, meter, and positive target densities.
+
+        Raises:
+            ValueError: If ``name`` is empty, ``meter < 1``,
+                ``target_density <= 0``, ``target_nps <= 0``, or density clamps
+                are invalid.
+        """
+        if not self.name.strip():
+            raise ValueError("DifficultyPreset.name must be non-empty")
+        if int(self.meter) < 1:
+            raise ValueError(f"DifficultyPreset.meter must be >= 1, got {self.meter}")
+        if not (float(self.target_density) > 0.0 and np.isfinite(self.target_density)):
+            raise ValueError(
+                f"DifficultyPreset.target_density must be positive finite, got {self.target_density}"
+            )
+        if self.target_nps is not None and not (
+            float(self.target_nps) > 0.0 and np.isfinite(self.target_nps)
+        ):
+            raise ValueError(
+                f"DifficultyPreset.target_nps must be positive finite, got {self.target_nps}"
+            )
+        if not (
+            float(self.min_density) > 0.0
+            and float(self.max_density) >= float(self.min_density)
+        ):
+            raise ValueError(
+                "DifficultyPreset density bounds must satisfy 0 < min_density <= max_density"
+            )
+
+    def resolve_target_density(self, bpm: float) -> float:
+        """Resolve effective steps-per-beat target for a given song ``bpm``.
+
+        Args:
+            bpm: Song tempo in beats per minute.
+
+        Returns:
+            Effective target average steps per beat.
+        """
+        if self.target_nps is not None and float(bpm) > 0.0 and np.isfinite(bpm):
+            raw_spb = float(self.target_nps) * 60.0 / float(bpm)
+            return float(np.clip(raw_spb, self.min_density, self.max_density))
+        return float(self.target_density)
+
+
+DEFAULT_DIFFICULTY_PACK: tuple[DifficultyPreset, ...] = (
+    DifficultyPreset(
+        name="Beginner",
+        meter=2,
+        target_density=0.28,
+        target_nps=0.60,
+        min_density=0.16,
+        max_density=0.50,
+        allowed_slots=SLOTS_8TH,
+    ),
+    DifficultyPreset(
+        name="Easy",
+        meter=4,
+        target_density=0.62,
+        target_nps=1.30,
+        min_density=0.35,
+        max_density=0.95,
+        allowed_slots=SLOTS_16TH,
+    ),
+    DifficultyPreset(
+        name="Medium",
+        meter=6,
+        target_density=0.98,
+        target_nps=2.10,
+        min_density=0.60,
+        max_density=1.50,
+        allowed_slots=SLOTS_16TH,
+    ),
+    DifficultyPreset(
+        name="Hard",
+        meter=9,
+        target_density=1.45,
+        target_nps=3.15,
+        min_density=0.90,
+        max_density=2.20,
+        allowed_slots=SLOTS_16TH_24TH,
+    ),
+    DifficultyPreset(
+        name="Challenge",
+        meter=11,
+        target_density=2.00,
+        target_nps=4.30,
+        min_density=1.30,
+        max_density=3.00,
+        allowed_slots=SLOTS_16TH_24TH,
+    ),
+)

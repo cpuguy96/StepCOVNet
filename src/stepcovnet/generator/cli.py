@@ -14,6 +14,7 @@ from stepcovnet.generator import preset_loading
 from stepcovnet.generator import presets as generator_presets
 from stepcovnet.selection import evaluation as selection_eval
 from stepcovnet.selection.evaluation import sampling
+from stepcovnet.stage1 import inference as stage1_inference
 
 __all__ = ["PARSER", "main"]
 
@@ -603,7 +604,7 @@ def _is_itgpt_checkpoint(path: str) -> bool:
     Returns:
         ``True`` if the checkpoint targets ITGPT placement.
     """
-    return beat_tracking.is_itgpt_checkpoint(path)
+    return stage1_inference.is_itgpt_checkpoint(path)
 
 
 def _load_onset_model_auto(onset_path: str, *, device: object) -> object:
@@ -616,7 +617,7 @@ def _load_onset_model_auto(onset_path: str, *, device: object) -> object:
     Returns:
         Loaded placement/onset model instance or wrapper.
     """
-    return beat_tracking.load_onset_model_auto(onset_path, device=device)  # type: ignore[arg-type]
+    return stage1_inference.load_onset_model_auto(onset_path, device=device)  # type: ignore[arg-type]
 
 
 def _print_available_presets() -> None:
@@ -681,7 +682,7 @@ def main(argv: list[str] | None = None) -> int:
         if not args.onset_model_paths:
             PARSER.error("--onset_hold_weights requires --onset_model_paths.")
         try:
-            beat_tracking.normalize_onset_weights(
+            stage1_inference.normalize_onset_weights(
                 len(args.onset_model_paths),
                 args.onset_hold_weights,
                 label="onset_hold_weights",
@@ -723,13 +724,13 @@ def main(argv: list[str] | None = None) -> int:
     if not math.isfinite(s1_hmm_a) or not (0.0 <= s1_hmm_a <= 1.0):
         PARSER.error("--s1_beat_hmm_alpha must be finite and in [0.0, 1.0].")
     try:
-        beat_tracking.validate_s1_beat_card_weight(args.s1_beat_card_weight)
-        beat_tracking.validate_s1_density_clamp_and_nms(
+        stage1_inference.validate_s1_beat_card_weight(args.s1_beat_card_weight)
+        stage1_inference.validate_s1_density_clamp_and_nms(
             args.s1_density_clamp_band,
             args.s1_density_clamp_max_shift,
             args.s1_gap4_nms_prob_cap,
         )
-        beat_tracking.validate_s1_quiet_gate(
+        stage1_inference.validate_s1_quiet_gate(
             args.s1_quiet_rel_db,
             args.s1_quiet_window_sec,
         )
@@ -739,7 +740,7 @@ def main(argv: list[str] | None = None) -> int:
     wsl_gpu.guard_pytorch_gpu_job(__file__)
     device = runtime.resolve_device(args.device)
     if args.onset_model_paths:
-        onset_model = beat_tracking.load_onset_models_auto(
+        onset_model = stage1_inference.load_onset_models_auto(
             args.onset_model_paths,
             weights=args.onset_weights,
             hold_weights=args.onset_hold_weights,

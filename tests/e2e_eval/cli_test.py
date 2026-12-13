@@ -8,6 +8,7 @@ import pytest
 
 from stepcovnet import beat_tracking, e2e_eval, generator
 from stepcovnet.e2e_eval import cli as eval_e2e_charts
+from stepcovnet.stage1 import inference as stage1_inference
 from tests import e2e_eval_test
 
 
@@ -397,7 +398,7 @@ def test_eval_e2e_charts_cli_slot_prob_gate_plumbing() -> None:
 
         with (
             mock.patch.object(
-                eval_e2e_charts.beat_tracking,
+                stage1_inference,
                 "load_onset_model_auto",
                 return_value=object(),
                 autospec=True,
@@ -415,20 +416,20 @@ def test_eval_e2e_charts_cli_slot_prob_gate_plumbing() -> None:
                 autospec=True,
             ),
             mock.patch.object(
-                beat_tracking,
+                stage1_inference,
                 "predict_itgpt_pack_from_audio",
                 side_effect=_fake_pack_from_audio,
                 autospec=True,
             ),
             mock.patch.object(
-                beat_tracking,
-                "_predict_itgpt_onsets_for_mert",
+                stage1_inference,
+                "predict_itgpt_onsets_for_mert",
                 return_value=np.zeros((0,), dtype=np.float64),
                 autospec=True,
             ),
             mock.patch.object(
-                beat_tracking,
-                "_needs_spectral48_transient",
+                stage1_inference,
+                "needs_spectral48_transient",
                 return_value=False,
                 autospec=True,
             ),
@@ -528,7 +529,7 @@ def test_eval_e2e_charts_main_end_to_end(capsys: pytest.CaptureFixture[str]) -> 
 
         with (
             mock.patch.object(
-                eval_e2e_charts.beat_tracking,
+                stage1_inference,
                 "load_onset_model_auto",
                 return_value=object(),
                 autospec=True,
@@ -546,7 +547,7 @@ def test_eval_e2e_charts_main_end_to_end(capsys: pytest.CaptureFixture[str]) -> 
                 autospec=True,
             ),
             mock.patch.object(
-                beat_tracking,
+                stage1_inference,
                 "predict_itgpt_pack_from_audio",
                 return_value=(
                     {"challenge:10:0": np.array([0.5, 1.0, 1.5, 2.0])},
@@ -555,14 +556,14 @@ def test_eval_e2e_charts_main_end_to_end(capsys: pytest.CaptureFixture[str]) -> 
                 autospec=True,
             ),
             mock.patch.object(
-                beat_tracking,
-                "_predict_itgpt_onsets_for_mert",
+                stage1_inference,
+                "predict_itgpt_onsets_for_mert",
                 return_value=np.zeros((0,), dtype=np.float64),
                 autospec=True,
             ),
             mock.patch.object(
-                beat_tracking,
-                "_needs_spectral48_transient",
+                stage1_inference,
+                "needs_spectral48_transient",
                 return_value=False,
                 autospec=True,
             ),
@@ -694,7 +695,7 @@ def test_eval_e2e_charts_forwards_s1_bar_phase_and_blend_flags() -> None:
             _audio_path: str,
             _onset_model: object,
             *,
-            difficulties: list[beat_tracking.DifficultyPreset],
+            difficulties: list[stage1_inference.DifficultyPreset],
             **_kwargs: object,
         ) -> tuple[dict[str, np.ndarray], beat_tracking.BeatGrid]:
             captured_pack_kw.append(dict(_kwargs))
@@ -705,7 +706,7 @@ def test_eval_e2e_charts_forwards_s1_bar_phase_and_blend_flags() -> None:
 
         with (
             mock.patch.object(
-                eval_e2e_charts.beat_tracking,
+                stage1_inference,
                 "load_onset_model_auto",
                 return_value=object(),
                 autospec=True,
@@ -723,20 +724,20 @@ def test_eval_e2e_charts_forwards_s1_bar_phase_and_blend_flags() -> None:
                 autospec=True,
             ),
             mock.patch.object(
-                beat_tracking,
+                stage1_inference,
                 "predict_itgpt_pack_from_audio",
                 side_effect=_fake_pack_from_audio,
                 autospec=True,
             ),
             mock.patch.object(
-                beat_tracking,
-                "_predict_itgpt_onsets_for_mert",
+                stage1_inference,
+                "predict_itgpt_onsets_for_mert",
                 return_value=np.zeros((0,), dtype=np.float64),
                 autospec=True,
             ),
             mock.patch.object(
-                beat_tracking,
-                "_needs_spectral48_transient",
+                stage1_inference,
+                "needs_spectral48_transient",
                 return_value=False,
                 autospec=True,
             ),
@@ -827,14 +828,14 @@ def test_eval_e2e_charts_forwards_onset_hold_weights() -> None:
             tracker="beat_this",
         )
         arrow_wrapper = e2e_eval_test._tiny_arrow_wrapper()
-        ens_obj = beat_tracking.OnsetEnsembleModelWrapper(
+        ens_obj = stage1_inference.OnsetEnsembleModelWrapper(
             models=(object(), object()),
             weights=(0.7, 0.3),
             hold_weights=(0.2, 0.8),
         )
         with (
             mock.patch.object(
-                eval_e2e_charts.beat_tracking,
+                stage1_inference,
                 "load_onset_models_auto",
                 return_value=ens_obj,
                 autospec=True,
@@ -852,7 +853,7 @@ def test_eval_e2e_charts_forwards_onset_hold_weights() -> None:
                 autospec=True,
             ),
             mock.patch.object(
-                beat_tracking,
+                stage1_inference,
                 "predict_itgpt_pack_from_audio",
                 return_value=(
                     {"challenge:10:0": np.array([0.5, 1.0, 1.5, 2.0])},
@@ -1006,13 +1007,13 @@ def test_eval_e2e_cli_s1_hold_end_flags_and_roundtrip() -> None:
 
         with (
             mock.patch.object(
-                eval_e2e_charts.beat_tracking,
+                stage1_inference,
                 "load_onset_model_auto",
                 return_value=object(),
                 autospec=True,
             ),
             mock.patch.object(
-                eval_e2e_charts.beat_tracking,
+                stage1_inference,
                 "onset_model_supports_hold_end_probs",
                 return_value=True,
                 autospec=True,
@@ -1030,7 +1031,7 @@ def test_eval_e2e_cli_s1_hold_end_flags_and_roundtrip() -> None:
                 autospec=True,
             ),
             mock.patch.object(
-                beat_tracking,
+                stage1_inference,
                 "predict_itgpt_pack_from_audio",
                 side_effect=_fake_pack,
                 autospec=True,

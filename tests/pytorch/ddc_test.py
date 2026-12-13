@@ -6,14 +6,14 @@ import numpy as np
 import pytest
 import torch
 
-from stepcovnet.ddc import config as ddc_config
-from stepcovnet.ddc import constants as ddc_constants
-from stepcovnet.ddc import datasets as ddc_datasets
-from stepcovnet.ddc import eval as ddc_eval_cli
-from stepcovnet.ddc import evaluation as ddc_eval
-from stepcovnet.ddc import models as ddc_models
-from stepcovnet.ddc import train as ddc_train_cli
-from stepcovnet.ddc import trainers as ddc_trainers
+from stepcovnet.baselines.ddc import config as ddc_config
+from stepcovnet.baselines.ddc import constants as ddc_constants
+from stepcovnet.baselines.ddc import datasets as ddc_datasets
+from stepcovnet.baselines.ddc import eval as ddc_eval_cli
+from stepcovnet.baselines.ddc import evaluation as ddc_eval
+from stepcovnet.baselines.ddc import models as ddc_models
+from stepcovnet.baselines.ddc import train as ddc_train_cli
+from stepcovnet.baselines.ddc import trainers as ddc_trainers
 from tests import no_tensorflow_guard_test
 
 
@@ -183,7 +183,7 @@ def test_ddc_cli_parsers() -> None:
 
 
 def test_ddc_no_tensorflow_imported() -> None:
-    """Importing stepcovnet.ddc modules never imports TensorFlow or Keras."""
+    """Importing stepcovnet.baselines.ddc modules never imports TensorFlow or Keras."""
     no_tensorflow_guard_test.assert_no_forbidden_transitive_imports(
-        ["stepcovnet.ddc.models", "stepcovnet.ddc.evaluation"]
+        ["stepcovnet.baselines.ddc.models", "stepcovnet.baselines.ddc.evaluation"]
     )

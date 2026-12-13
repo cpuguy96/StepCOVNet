@@ -155,3 +155,75 @@ def test_no_improper_stdlib_symbol_imports() -> None:
         "Use module-level stdlib imports (import pathlib / import datetime / etc.):\n"
         + "\n".join(violations)
     )
+
+
+def test_package_architecture_dag_import_boundaries() -> None:
+    """Enforce downward package dependency DAG across ``src/stepcovnet/``."""
+    src_pkg = _REPO_ROOT / "src" / "stepcovnet"
+    leaf_roots = frozenset(
+        {"core", "slot48", "runtime", "ssl", "dataset_prep", "onset_events"}
+    )
+    stage_roots = frozenset(
+        {
+            "beat_tracking",
+            "baselines",
+            "itgpt",
+            "stage1",
+            "selection",
+            "stage2",
+            "stacking",
+            "e2e_eval",
+            "generator",
+        }
+    )
+    active_roots = frozenset(
+        {"itgpt", "stage1", "selection", "stage2", "stacking", "e2e_eval", "generator"}
+    )
+
+    violations: list[str] = []
+    for path in sorted(src_pkg.rglob("*.py")):
+        rel_parts = path.relative_to(src_pkg).parts
+        if len(rel_parts) < 2:
+            continue
+        src_root = rel_parts[0]
+        rel = path.relative_to(_REPO_ROOT).as_posix()
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        imported_roots: list[tuple[int, str]] = []
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ImportFrom) and node.module:
+                parts = node.module.split(".")
+                if parts[0] == "stepcovnet":
+                    if len(parts) > 1:
+                        imported_roots.append((node.lineno, parts[1]))
+                    else:
+                        for alias in node.names:
+                            imported_roots.append((node.lineno, alias.name))
+            elif isinstance(node, ast.Import):
+                for alias in node.names:
+                    parts = alias.name.split(".")
+                    if parts[0] == "stepcovnet" and len(parts) > 1:
+                        imported_roots.append((node.lineno, parts[1]))
+
+        for lineno, target_root in imported_roots:
+            if src_root == "core" and target_root != "core":
+                violations.append(
+                    f"{rel}:{lineno}: core/ must not import {target_root}/"
+                )
+            elif src_root in leaf_roots and target_root in stage_roots:
+                violations.append(
+                    f"{rel}:{lineno}: leaf {src_root}/ must not import {target_root}/"
+                )
+            elif src_root == "beat_tracking" and target_root in (
+                active_roots | {"baselines"}
+            ):
+                violations.append(
+                    f"{rel}:{lineno}: beat_tracking/ must not import {target_root}/"
+                )
+            elif src_root in active_roots and target_root == "baselines":
+                violations.append(
+                    f"{rel}:{lineno}: active {src_root}/ must not import baselines/"
+                )
+
+    assert not violations, "Package architecture DAG violations found:\n" + "\n".join(
+        violations
+    )

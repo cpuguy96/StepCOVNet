@@ -10,6 +10,7 @@ from stepcovnet import beat_tracking, generator, runtime
 from stepcovnet.core import pretrained
 from stepcovnet.generator import preset_loading
 from stepcovnet.generator import presets as generator_presets
+from stepcovnet.stage1 import inference as stage1_inference
 
 
 def validate_inputs(
@@ -135,7 +136,7 @@ def run_generation(
     preset: str | None = None,
     verify_preset_hashes: bool = False,
     pretrained_mod: Any = pretrained,
-    beat_tracking_mod: Any = beat_tracking,
+    beat_tracking_mod: Any = stage1_inference,
     generator_mod: Any = generator,
     presets_mod: Any = generator_presets,
     preset_loading_mod: Any = preset_loading,

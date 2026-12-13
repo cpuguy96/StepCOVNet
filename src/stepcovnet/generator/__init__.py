@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from stepcovnet import beat_tracking as beat_tracking  # noqa: PLC0414
-from stepcovnet.ddc import features as ddc_features  # noqa: F401
+from stepcovnet.core import multiscale_logmel as ddc_features  # noqa: F401
 from stepcovnet.generator.arrow_models import (
     SelectionArrowModelWrapper,
     SelectionEnsembleArrowModelWrapper,
@@ -67,6 +67,7 @@ from stepcovnet.generator.sm_format import (
     sanitize_sm_tag,
     sanitize_song_folder_name,
 )
+from stepcovnet.stage1 import inference as stage1_inference  # noqa: F401
 
 # Non-__all__ compatibility aliases for legacy private callers and tests.
 _SM_MEASURE_DIVISORS = SM_MEASURE_DIVISORS

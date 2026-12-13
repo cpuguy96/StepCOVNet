@@ -135,4 +135,4 @@ rate = timing_match.timing_match_rate_numpy(pred_times, ref_times, tolerance_sec
 | **Raw-audio end-to-end eval** | `M-event-20ms` `evF1` (`eval_raw_audio_onset.py`) | Compare `oracle` vs `beat_this_raw`, `beat_this_reg`, `beat_this_full`, and `librosa` + step density ratio |
 | **Stage-2 step selection** | Val `top1_acc`, `top2_acc`, `hold_acc`, val loss / PPL | `--diagnose_grounding` (`shuffle` / `zeros`) + `--diagnose_freerun` (`0` hold violations, doublestep rate) |
 
-**Tests:** `tests/ddc/slot48_test.py` · `tests/core/peak_pick_test.py` · `tests/slot48/slots_test.py` · `tests/itgpt/evaluation_test.py` · `tests/selection/playability_test.py` · `tests/core/timing_match_test.py` · `tests/slot48/null_baseline_test.py`
+**Tests:** `tests/baselines/ddc/slot48_test.py` · `tests/core/peak_pick_test.py` · `tests/slot48/slots_test.py` · `tests/itgpt/evaluation_test.py` · `tests/selection/playability_test.py` · `tests/core/timing_match_test.py` · `tests/slot48/null_baseline_test.py`

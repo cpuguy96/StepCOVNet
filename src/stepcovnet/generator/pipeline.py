@@ -24,6 +24,7 @@ from stepcovnet.generator import intro_notes as intro_notes_mod
 from stepcovnet.selection import config as selection_config
 from stepcovnet.selection import evaluation as selection_eval
 from stepcovnet.selection.evaluation import sampling
+from stepcovnet.stage1 import inference as stage1_inference
 
 
 def safe_estimate_sample_preview(
@@ -213,7 +214,7 @@ def generate_output_data(
     s1_riff_boost: float = 0.0,
     s1_vocal_boost: float = 0.0,
     all_difficulties: bool = False,
-    difficulties: collections.abc.Sequence[beat_tracking.DifficultyPreset]
+    difficulties: collections.abc.Sequence[stage1_inference.DifficultyPreset]
     | None = None,
     use_mert_cache: bool = True,
     selection_greedy: bool = False,
@@ -263,7 +264,7 @@ def generate_output_data(
             empty, uses the embedded audio title tag or audio filename stem.
         bpm: Optional song BPM; derived from the tracked beat grid when omitted.
         onset_model: Trained PyTorch ITGPT placement model or
-            :class:`stepcovnet.beat_tracking.OnsetEnsembleModelWrapper`.
+            :class:`stepcovnet.stage1_inference.OnsetEnsembleModelWrapper`.
         arrow_model: Loaded Stage-2 selection wrapper, ``(model, config)``
             pair, or :class:`SelectionEnsembleArrowModelWrapper`.
         use_post_processing: Deprecated legacy parameter retained for CLI
@@ -281,7 +282,7 @@ def generate_output_data(
             inside long empty audible intros (``>= 8`` leading beats) without
             altering body/outro rows.
         difficulties: Optional custom sequence of
-            :class:`stepcovnet.beat_tracking.DifficultyPreset` overrides (implies
+            :class:`stepcovnet.stage1_inference.DifficultyPreset` overrides (implies
             multi-difficulty pack generation).
         use_mert_cache: Cache extracted MERT audio features by audio SHA-256 hash
             so subsequent runs on the same song skip MERT inference.
@@ -338,15 +339,15 @@ def generate_output_data(
             "s1_beat_hmm_alpha must be finite and in [0.0, 1.0], "
             f"got {s1_beat_hmm_alpha!r}"
         )
-    s1_card_w = beat_tracking.validate_s1_beat_card_weight(s1_beat_card_weight)
+    s1_card_w = stage1_inference.validate_s1_beat_card_weight(s1_beat_card_weight)
     s1_clamp_band, s1_clamp_max_shift, s1_gap4_cap = (
-        beat_tracking.validate_s1_density_clamp_and_nms(
+        stage1_inference.validate_s1_density_clamp_and_nms(
             s1_density_clamp_band,
             s1_density_clamp_max_shift,
             s1_gap4_nms_prob_cap,
         )
     )
-    quiet_rel_db, quiet_win = beat_tracking.validate_s1_quiet_gate(
+    quiet_rel_db, quiet_win = stage1_inference.validate_s1_quiet_gate(
         s1_quiet_rel_db, s1_quiet_window_sec
     )
     sampling.validate_note_kind_temperature(selection_note_kind_temperature)
@@ -367,7 +368,7 @@ def generate_output_data(
             "Expected a beat-slot ITGPT placement onset model, got "
             f"{type(onset_model).__name__}"
         )
-    bt_mod = arrow_models.resolve_facade_attr("beat_tracking", beat_tracking)
+    s1_mod = arrow_models.resolve_facade_attr("stage1_inference", stage1_inference)
     preload_fn = arrow_models.resolve_facade_hook(
         "preload_selection_audio_for_song",
         selection_audio.preload_selection_audio_for_song,
@@ -393,9 +394,9 @@ def generate_output_data(
     pack_mode = bool(all_difficulties or difficulties is not None)
     hmm_params = (
         getattr(
-            bt_mod,
+            s1_mod,
             "resolve_stage1_beat_hmm_params",
-            beat_tracking.resolve_stage1_beat_hmm_params,
+            stage1_inference.resolve_stage1_beat_hmm_params,
         )(onset_model, s1_beat_hmm_alpha=s1_hmm_a)
         if s1_hmm_a > 0.0
         else None
@@ -409,7 +410,7 @@ def generate_output_data(
         presets = (
             tuple(difficulties)
             if difficulties is not None
-            else beat_tracking.DEFAULT_DIFFICULTY_PACK
+            else stage1_inference.DEFAULT_DIFFICULTY_PACK
         )
         if not presets:
             raise ValueError("difficulties must contain at least one DifficultyPreset")
@@ -422,10 +423,10 @@ def generate_output_data(
             float(selection_s1_hold_prior_alpha) != 0.0
             or s1_rc_strength > 0.0
             or s1_rc_gate > 0.0
-        ) and bt_mod.onset_model_supports_hold_probs(onset_model)
+        ) and s1_mod.onset_model_supports_hold_probs(onset_model)
         want_s1_hold_ends = float(
             s1_hold_end_alpha
-        ) != 0.0 and bt_mod.onset_model_supports_hold_end_probs(onset_model)
+        ) != 0.0 and s1_mod.onset_model_supports_hold_end_probs(onset_model)
         if want_s1_holds:
             pack_kw["out_hold_probs"] = hold_probs_by_diff
         if want_s1_hold_ends:
@@ -450,14 +451,14 @@ def generate_output_data(
         if quiet_rel_db is not None:
             pack_kw["s1_quiet_rel_db"] = quiet_rel_db
             pack_kw["s1_quiet_window_sec"] = quiet_win
-        riff_boost_strength = beat_tracking.validate_s1_riff_boost(s1_riff_boost)
+        riff_boost_strength = stage1_inference.validate_s1_riff_boost(s1_riff_boost)
         if riff_boost_strength > 0.0:
             pack_kw["s1_riff_boost"] = riff_boost_strength
-        vocal_boost_strength = beat_tracking.validate_s1_vocal_boost(s1_vocal_boost)
+        vocal_boost_strength = stage1_inference.validate_s1_vocal_boost(s1_vocal_boost)
         if vocal_boost_strength > 0.0:
             pack_kw["s1_vocal_boost"] = vocal_boost_strength
         motif_alpha = selection_eval.validate_motif_prior_alpha(selection_motif_alpha)
-        onsets_by_diff, beat_grid = bt_mod.predict_itgpt_pack_from_audio(
+        onsets_by_diff, beat_grid = s1_mod.predict_itgpt_pack_from_audio(
             audio_path,
             onset_model,
             difficulties=presets,
@@ -790,10 +791,10 @@ def generate_output_data(
         float(selection_s1_hold_prior_alpha) != 0.0
         or s1_rc_strength > 0.0
         or s1_rc_gate > 0.0
-    ) and bt_mod.onset_model_supports_hold_probs(onset_model)
+    ) and s1_mod.onset_model_supports_hold_probs(onset_model)
     want_s1_hold_ends_single = float(
         s1_hold_end_alpha
-    ) != 0.0 and bt_mod.onset_model_supports_hold_end_probs(onset_model)
+    ) != 0.0 and s1_mod.onset_model_supports_hold_end_probs(onset_model)
     if want_s1_holds_single or want_s1_hold_ends_single:
         single_kw["out_hold_probs"] = single_hold_probs
     if float(selection_s1_slot_prob_gate) > 0.0:
@@ -816,14 +817,14 @@ def generate_output_data(
     if quiet_rel_db is not None:
         single_kw["s1_quiet_rel_db"] = quiet_rel_db
         single_kw["s1_quiet_window_sec"] = quiet_win
-    riff_boost_strength = beat_tracking.validate_s1_riff_boost(s1_riff_boost)
+    riff_boost_strength = stage1_inference.validate_s1_riff_boost(s1_riff_boost)
     if riff_boost_strength > 0.0:
         single_kw["s1_riff_boost"] = riff_boost_strength
-    vocal_boost_strength = beat_tracking.validate_s1_vocal_boost(s1_vocal_boost)
+    vocal_boost_strength = stage1_inference.validate_s1_vocal_boost(s1_vocal_boost)
     if vocal_boost_strength > 0.0:
         single_kw["s1_vocal_boost"] = vocal_boost_strength
     motif_alpha = selection_eval.validate_motif_prior_alpha(selection_motif_alpha)
-    onsets, beat_grid = bt_mod.predict_itgpt_onsets_from_audio(
+    onsets, beat_grid = s1_mod.predict_itgpt_onsets_from_audio(
         audio_path,
         onset_model,
         beat_tracker=beat_tracker,

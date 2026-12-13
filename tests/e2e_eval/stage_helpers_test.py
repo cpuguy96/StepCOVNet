@@ -10,6 +10,7 @@ import torch
 from stepcovnet import beat_tracking
 from stepcovnet.beat_tracking.beat_this import model as beat_this_model
 from stepcovnet.e2e_eval import stage1_cache, stage_helpers, types
+from stepcovnet.stage1 import inference as stage1_inference
 
 
 class StageHelpersTest(unittest.TestCase):
@@ -90,7 +91,7 @@ class StageHelpersTest(unittest.TestCase):
             return {"challenge:10:0": np.array([0.5], dtype=np.float64)}, ora
 
         with mock.patch.object(
-            beat_tracking,
+            stage1_inference,
             "predict_itgpt_pack_from_audio",
             side_effect=_fake_pack,
             autospec=True,
@@ -137,13 +138,13 @@ class StageHelpersTest(unittest.TestCase):
         out_hp: list[np.ndarray | None] = []
         with (
             mock.patch.object(
-                beat_tracking,
+                stage1_inference,
                 "onset_model_supports_hold_probs",
                 return_value=True,
                 autospec=True,
             ),
             mock.patch.object(
-                beat_tracking,
+                stage1_inference,
                 "predict_itgpt_pack_from_audio",
                 side_effect=_fake_pack_rc,
                 autospec=True,
@@ -377,13 +378,13 @@ class StageHelpersTest(unittest.TestCase):
         with (
             tempfile.TemporaryDirectory() as tmp,
             mock.patch.object(
-                beat_tracking,
+                stage1_inference,
                 "onset_model_supports_hold_probs",
                 return_value=True,
                 autospec=True,
             ),
             mock.patch.object(
-                beat_tracking,
+                stage1_inference,
                 "predict_itgpt_pack_from_audio",
                 side_effect=_fake_pack,
                 autospec=True,
@@ -493,7 +494,7 @@ class StageHelpersTest(unittest.TestCase):
 
             def _fake_resolve(song_arg, **_kw: object):
                 if song_arg.song_key == "pack/s2":
-                    p_cache = beat_tracking.onset_models.get_active_phase1_audio_cache()
+                    p_cache = stage1_inference.get_active_phase1_audio_cache()
                     seen_prefetched_s2.append(
                         p_cache is not None and str(a2) in p_cache["rms_env"]
                     )
@@ -570,19 +571,19 @@ class StageHelpersTest(unittest.TestCase):
         with (
             tempfile.TemporaryDirectory() as tmp,
             mock.patch.object(
-                beat_tracking,
+                stage1_inference,
                 "onset_model_supports_hold_probs",
                 return_value=True,
                 autospec=True,
             ),
             mock.patch.object(
-                beat_tracking,
+                stage1_inference,
                 "onset_model_supports_hold_end_probs",
                 return_value=True,
                 autospec=True,
             ),
             mock.patch.object(
-                beat_tracking,
+                stage1_inference,
                 "predict_itgpt_pack_from_audio",
                 side_effect=_fake_pack,
                 autospec=True,
@@ -691,13 +692,13 @@ class StageHelpersTest(unittest.TestCase):
         with (
             tempfile.TemporaryDirectory() as tmp,
             mock.patch.object(
-                beat_tracking,
+                stage1_inference,
                 "onset_model_supports_hold_end_probs",
                 return_value=True,
                 autospec=True,
             ),
             mock.patch.object(
-                beat_tracking,
+                stage1_inference,
                 "predict_itgpt_pack_from_audio",
                 side_effect=_fake_pack,
                 autospec=True,
@@ -756,13 +757,13 @@ class StageHelpersTest(unittest.TestCase):
         with (
             tempfile.TemporaryDirectory() as tmp,
             mock.patch.object(
-                beat_tracking,
+                stage1_inference,
                 "onset_model_supports_hold_end_probs",
                 return_value=False,
                 autospec=True,
             ),
             mock.patch.object(
-                beat_tracking,
+                stage1_inference,
                 "predict_itgpt_pack_from_audio",
                 side_effect=_fake_pack,
                 autospec=True,

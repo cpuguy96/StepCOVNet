@@ -17,6 +17,7 @@ from stepcovnet.itgpt import models as itgpt_models
 from stepcovnet.selection import config as sel_config
 from stepcovnet.selection import constants as sel_constants
 from stepcovnet.selection import models as sel_models
+from stepcovnet.stage1 import inference as stage1_inference
 
 _FAKE_JPEG = b"\xff\xd8\xff\xe0\x00\x10JFIF\x00\x01\x01\x00\x00\x01"
 _FAKE_PNG = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01"
@@ -335,7 +336,7 @@ class AudioMetadataReaderTest(unittest.TestCase):
 
             with (
                 mock.patch.object(
-                    generator.beat_tracking,
+                    stage1_inference,
                     "predict_itgpt_onsets_from_audio",
                     return_value=(fake_onsets, fake_grid),
                     autospec=True,

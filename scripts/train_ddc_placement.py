@@ -9,7 +9,7 @@ from stepcovnet.core import wsl_gpu
 
 wsl_gpu.bootstrap_gpu_script("scripts/train_ddc_placement.py")
 
-from stepcovnet.ddc import train_cli
+from stepcovnet.baselines.ddc import train_cli
 
 if __name__ == "__main__":
     raise SystemExit(train_cli.main(sys.argv[1:]))

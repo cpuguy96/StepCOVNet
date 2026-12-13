@@ -1,7 +1,7 @@
 import numpy as np
 
+from stepcovnet.baselines.ddc import models as ddc_models
 from stepcovnet.core import reproducibility
-from stepcovnet.ddc import models as ddc_models
 
 
 def _first_weight(model) -> np.ndarray:

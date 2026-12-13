@@ -10,12 +10,14 @@ import numpy as np
 import torch
 from torch import nn
 
-from stepcovnet.beat_tracking import beat_grid, inference, onset_models
+from stepcovnet.beat_tracking import beat_grid
 from stepcovnet.e2e_eval import eval_cli as e2e_eval_cli
 from stepcovnet.e2e_eval import stage1_cache, stage_helpers
 from stepcovnet.e2e_eval import types as e2e_types
 from stepcovnet.generator import cli as gen_cli
 from stepcovnet.itgpt import beat_hmm, config, constants, eval_cli
+from stepcovnet.stage1 import inference
+from stepcovnet.stage1 import inference as onset_models
 
 
 def _simple_hmm_params() -> tuple[np.ndarray, np.ndarray, np.ndarray]:

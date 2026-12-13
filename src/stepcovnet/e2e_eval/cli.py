@@ -12,12 +12,13 @@ from typing import Any
 import numpy as np
 
 from stepcovnet import beat_tracking, e2e_eval, generator, runtime
-from stepcovnet.beat_tracking import onset_models
 from stepcovnet.core import pretrained, wsl_gpu
 from stepcovnet.dataset_prep import feature_extract
 from stepcovnet.e2e_eval import eval_cli as e2e_eval_cli
 from stepcovnet.e2e_eval import stage1_cache, stage_helpers, superbatch, watchdog
 from stepcovnet.selection import weight_int8
+from stepcovnet.stage1 import inference as onset_models
+from stepcovnet.stage1 import inference as stage1_inference
 
 __all__ = [
     "SCRIPT_REL",
@@ -118,7 +119,7 @@ def _resolve_slot_probs_for_cli(
                     )
                 resolved: list[np.ndarray | None] = []
                 missed_indices: list[int] = []
-                missed_presets: list[beat_tracking.DifficultyPreset] = []
+                missed_presets: list[stage1_inference.DifficultyPreset] = []
                 eff_densities: list[float] = []
                 query_times_by_key: dict[str, np.ndarray] = {}
                 for idx, chart in enumerate(song.charts):
@@ -158,11 +159,11 @@ def _resolve_slot_probs_for_cli(
                         preset_key = f"{chart.difficulty}:{chart.meter}:{idx}"
                         missed_indices.append(idx)
                         missed_presets.append(
-                            beat_tracking.DifficultyPreset(
+                            stage1_inference.DifficultyPreset(
                                 name=preset_key,
                                 meter=int(chart.meter),
                                 target_density=eff_td,
-                                allowed_slots=beat_tracking.SLOTS_16TH_24TH,
+                                allowed_slots=stage1_inference.SLOTS_16TH_24TH,
                             )
                         )
                         if expected_times is not None:
@@ -175,7 +176,7 @@ def _resolve_slot_probs_for_cli(
                     stage_helpers.append_s1_pack_kwargs(
                         pack_kw, decoding, beat_hmm_params=beat_hmm_params
                     )
-                    beat_tracking.predict_itgpt_pack_from_audio(
+                    stage1_inference.predict_itgpt_pack_from_audio(
                         song.audio_path,
                         onset_model,
                         difficulties=missed_presets,
@@ -233,7 +234,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     if args.onset_model_paths:
         onset_paths = list(args.onset_model_paths)
-        onset_model = beat_tracking.load_onset_models_auto(
+        onset_model = stage1_inference.load_onset_models_auto(
             onset_paths,
             weights=args.onset_weights,
             hold_weights=args.onset_hold_weights,
@@ -242,7 +243,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     else:
         resolved_onset = pretrained.resolve_onset_model_path(args.onset_model_path)
         onset_paths = [resolved_onset]
-        onset_model = beat_tracking.load_onset_model_auto(resolved_onset, device=device)
+        onset_model = stage1_inference.load_onset_model_auto(
+            resolved_onset, device=device
+        )
 
     if args.arrow_model_paths:
         arrow_paths = list(args.arrow_model_paths)
@@ -377,7 +380,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         sweep_cfgs = _load_sweep_configs(args.sweep_config, decoding)
         sweep_hmm_alpha = float(sweep_cfgs[0].s1_beat_hmm_alpha)
         hmm_params = (
-            beat_tracking.resolve_stage1_beat_hmm_params(
+            stage1_inference.resolve_stage1_beat_hmm_params(
                 onset_model,
                 s1_beat_hmm_alpha=sweep_hmm_alpha,
                 checkpoint_paths=onset_paths,
@@ -385,7 +388,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             if sweep_hmm_alpha > 0.0
             else None
         )
-        onset_model = beat_tracking.attach_stage1_beat_hmm_params(
+        onset_model = stage1_inference.attach_stage1_beat_hmm_params(
             onset_model, hmm_params
         )
         need_slot_probs = any(
@@ -446,7 +449,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
 
     hmm_params = (
-        beat_tracking.resolve_stage1_beat_hmm_params(
+        stage1_inference.resolve_stage1_beat_hmm_params(
             onset_model,
             s1_beat_hmm_alpha=decoding.s1_beat_hmm_alpha,
             checkpoint_paths=onset_paths,
@@ -454,7 +457,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         if float(decoding.s1_beat_hmm_alpha) > 0.0
         else None
     )
-    onset_model = beat_tracking.attach_stage1_beat_hmm_params(onset_model, hmm_params)
+    onset_model = stage1_inference.attach_stage1_beat_hmm_params(
+        onset_model, hmm_params
+    )
     need_slot_probs = float(decoding.selection_s1_slot_prob_gate) > 0.0
     offloaded_s2 = False
     try:

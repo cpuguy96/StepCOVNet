@@ -12,9 +12,11 @@ from typing import Any
 import numpy as np
 
 from stepcovnet import beat_tracking
-from stepcovnet.beat_tracking import onset_envelope, onset_models
+from stepcovnet.beat_tracking import onset_envelope
 from stepcovnet.e2e_eval import stage1_cache, stage2_packing, types
 from stepcovnet.e2e_eval import watchdog as watchdog_mod
+from stepcovnet.stage1 import inference as onset_models
+from stepcovnet.stage1 import inference as stage1_inference
 
 
 def resolve_grid_for_mode(
@@ -129,12 +131,12 @@ def resolve_song_onsets_for_mode(
             or float(decoding.selection_s1_hold_rate_control) > 0.0
             or float(decoding.selection_s1_hold_rc_gate) > 0.0
         )
-        and beat_tracking.onset_model_supports_hold_probs(onset_model)
+        and stage1_inference.onset_model_supports_hold_probs(onset_model)
     )
     want_hold_ends = (
         out_hold_end_probs is not None
         and float(decoding.s1_hold_end_alpha) != 0.0
-        and beat_tracking.onset_model_supports_hold_end_probs(onset_model)
+        and stage1_inference.onset_model_supports_hold_end_probs(onset_model)
     )
     if mode == types.MODE_ORACLE_ONSETS:
         gt_onsets = [chart.gt_times_sec for chart in song.charts]
@@ -149,7 +151,7 @@ def resolve_song_onsets_for_mode(
         resolved_holds: list[np.ndarray | None] = []
         resolved_hold_ends: list[np.ndarray | None] = []
         missed_indices: list[int] = []
-        missed_presets: list[beat_tracking.DifficultyPreset] = []
+        missed_presets: list[stage1_inference.DifficultyPreset] = []
         eff_densities: list[float] = []
         query_times_by_key: dict[str, np.ndarray] = {}
         for idx, chart in enumerate(song.charts):
@@ -193,11 +195,11 @@ def resolve_song_onsets_for_mode(
                 preset_key = f"{chart.difficulty}:{chart.meter}:{idx}"
                 missed_indices.append(idx)
                 missed_presets.append(
-                    beat_tracking.DifficultyPreset(
+                    stage1_inference.DifficultyPreset(
                         name=preset_key,
                         meter=int(chart.meter),
                         target_density=eff_td,
-                        allowed_slots=beat_tracking.SLOTS_16TH_24TH,
+                        allowed_slots=stage1_inference.SLOTS_16TH_24TH,
                     )
                 )
                 query_times_by_key[preset_key] = np.asarray(
@@ -219,7 +221,7 @@ def resolve_song_onsets_for_mode(
                 include_subslot_offset=False,
                 beat_hmm_params=beat_hmm_params,
             )
-            beat_tracking.predict_itgpt_pack_from_audio(
+            stage1_inference.predict_itgpt_pack_from_audio(
                 song.audio_path,
                 onset_model,
                 difficulties=missed_presets,
@@ -274,7 +276,7 @@ def resolve_song_onsets_for_mode(
     # ``--s1_hold_end_alpha`` then gets a full Stage-1 cache HIT.
     opportunistic_he_cache = (
         not want_hold_ends
-        and beat_tracking.onset_model_supports_hold_end_probs(onset_model)
+        and stage1_inference.onset_model_supports_hold_end_probs(onset_model)
     )
     resolved: list[np.ndarray | None] = []
     resolved_holds = []
@@ -337,11 +339,11 @@ def resolve_song_onsets_for_mode(
             )
             missed_indices.append(idx)
             missed_presets.append(
-                beat_tracking.DifficultyPreset(
+                stage1_inference.DifficultyPreset(
                     name=preset_key,
                     meter=int(chart.meter),
                     target_density=eff_td,
-                    allowed_slots=beat_tracking.SLOTS_16TH_24TH,
+                    allowed_slots=stage1_inference.SLOTS_16TH_24TH,
                 )
             )
             if cached is not None:
@@ -358,7 +360,7 @@ def resolve_song_onsets_for_mode(
         if (want_holds or want_hold_ends) and query_times_by_key:
             pack_kw["query_times_by_difficulty"] = query_times_by_key
         append_s1_pack_kwargs(pack_kw, decoding, beat_hmm_params=beat_hmm_params)
-        onsets_by_key, _used_grid = beat_tracking.predict_itgpt_pack_from_audio(
+        onsets_by_key, _used_grid = stage1_inference.predict_itgpt_pack_from_audio(
             song.audio_path,
             onset_model,
             difficulties=missed_presets,
@@ -471,7 +473,7 @@ def resolve_phase1_for_songs(
     """Resolve BeatGrid + Stage-1 onsets for all songs before entering Stage-2."""
     resolved_hmm_params = beat_hmm_params
     if resolved_hmm_params is None and float(decoding.s1_beat_hmm_alpha) > 0.0:
-        resolved_hmm_params = beat_tracking.resolve_stage1_beat_hmm_params(
+        resolved_hmm_params = stage1_inference.resolve_stage1_beat_hmm_params(
             onset_model,
             s1_beat_hmm_alpha=decoding.s1_beat_hmm_alpha,
         )
