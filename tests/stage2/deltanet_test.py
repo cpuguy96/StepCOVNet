@@ -479,3 +479,92 @@ def test_deltanet_scan_bf16_and_xla_fallback_parity() -> None:
     finally:
         deltanet._resolve_tc_dtype = orig_resolve
     assert (out_xla - out_bf16.detach()).abs().max().item() < 1e-4
+
+
+def test_deltanet_fla_capability_gate_and_fallback(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify fla-core dispatch gates on CUDA + >=80 KiB shared mem and falls back cleanly."""
+    q = torch.randn((2, 4, 16, 32))
+    k = torch.randn((2, 4, 16, 32))
+    v = torch.randn((2, 4, 16, 32))
+    la = -torch.rand((2, 4, 16))
+    be = torch.rand((2, 4, 16))
+
+    # CPU always stays on pure-PyTorch WY scan.
+    assert deltanet._supports_fla_deltanet(q, v)[0] is False
+
+    # Simulate CUDA + bf16 with fake fla module across <80 KiB vs >=80 KiB GPUs.
+    calls: list[tuple[tuple[int, ...], float | None]] = []
+
+    class _FakeFlaMod:
+        @staticmethod
+        def chunk_gated_delta_rule(
+            qt: torch.Tensor,
+            kt: torch.Tensor,
+            vt: torch.Tensor,
+            *,
+            g: torch.Tensor,
+            beta: torch.Tensor,
+            scale: float | None = None,
+        ) -> tuple[torch.Tensor, None]:
+            del kt, vt, g, beta
+            calls.append((tuple(qt.shape), scale))
+            return qt.float() * 2.0, None
+
+    monkeypatch.setattr(deltanet, "_fla_gated_delta_rule", _FakeFlaMod)
+    monkeypatch.setattr(deltanet, "_FLA_RUNTIME_DISABLED", False)
+    monkeypatch.setattr(
+        deltanet, "_resolve_tc_dtype", lambda _q, _v: ("cuda", torch.bfloat16)
+    )
+    monkeypatch.setattr(deltanet, "_cuda_shared_memory_per_block", lambda _d: 65536)
+    assert deltanet._supports_fla_deltanet(q, v)[0] is False
+
+    monkeypatch.setattr(deltanet, "_cuda_shared_memory_per_block", lambda _d: 101376)
+    assert deltanet._supports_fla_deltanet(q, v) == (True, torch.bfloat16)
+
+    monkeypatch.setenv("STEPCOVNET_DISABLE_FLA_DELTANET", "1")
+    assert deltanet._supports_fla_deltanet(q, v)[0] is False
+    monkeypatch.delenv("STEPCOVNET_DISABLE_FLA_DELTANET")
+
+    layer = deltanet.ChunkedGatedDeltaNet(d_model=128, n_heads=4, chunk_size=16)
+    out_fla = layer._run_scan(
+        q,
+        k,
+        v,
+        la,
+        be,
+        chunk_size=16,
+        strict_tril_mask=layer._strict_tril_mask,
+        causal_tril_mask=layer._causal_tril_mask,
+        eye_c=layer._eye_c,
+        eye_dh=layer._eye_dh,
+    )
+    assert calls == [((2, 16, 4, 32), 1.0)]
+    assert out_fla.dtype == torch.float32
+    torch.testing.assert_close(out_fla, q.to(torch.bfloat16).float() * 2.0)
+
+    # RuntimeError inside fla permanently falls back to WY without crashing.
+    class _BrokenFlaMod:
+        @staticmethod
+        def chunk_gated_delta_rule(
+            *_a: object, **_kw: object
+        ) -> tuple[torch.Tensor, None]:
+            raise RuntimeError("simulated shared memory error")
+
+    monkeypatch.setattr(deltanet, "_fla_gated_delta_rule", _BrokenFlaMod)
+    out_fb = layer._run_scan(
+        q,
+        k,
+        v,
+        la,
+        be,
+        chunk_size=16,
+        strict_tril_mask=layer._strict_tril_mask,
+        causal_tril_mask=layer._causal_tril_mask,
+        eye_c=layer._eye_c,
+        eye_dh=layer._eye_dh,
+    )
+    assert deltanet._FLA_RUNTIME_DISABLED is True
+    assert out_fb.shape == q.shape
+    assert torch.isfinite(out_fb).all()

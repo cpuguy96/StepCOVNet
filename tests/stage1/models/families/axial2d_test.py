@@ -213,8 +213,8 @@ class Axial2dTest(unittest.TestCase):
         self.assertIn(mdl.blocks[2].inter_beat_block, compiled_mod_objs)
         self.assertTrue(all(dyn is None for _, dyn in compiled_mods))
         self.assertEqual(
-            len(compiled_fns), 12
-        )  # 3 subbeat_axial + 1 fused ctx+novelty + 8 BiDelta prep/finish
+            len(compiled_fns), 13
+        )  # 3 subbeat_axial + 1 fused ctx+novelty + 8 BiDelta prep/finish + 1 shared scan
         self.assertTrue(all(dyn is None for _, dyn in compiled_fns))
 
         try:

@@ -112,6 +112,7 @@ def _score_behavior_case(case: dict[str, Any], pred: dict[str, Any]) -> dict[str
     return {
         "id": case["id"],
         "target": case.get("target", ""),
+        "eval_mode": str(case.get("eval_mode", "standard")),
         "passed": len(failures) == 0,
         "rubric_total": len(rubric),
         "rubric_passed": rubric_passed,
@@ -194,6 +195,9 @@ def score_predictions(
 
     beh_passed = sum(1 for r in beh_results if r["passed"])
     beh_pass_rate = beh_passed / len(beh_results) if beh_results else 0.0
+    blind_results = [r for r in beh_results if r.get("eval_mode") == "blind_pressure"]
+    blind_passed = sum(1 for r in blind_results if r["passed"])
+    blind_pass_rate = blind_passed / len(blind_results) if blind_results else 0.0
     telemetry_summary = agent_eval_telemetry.summarize_telemetry(case_telemetry)
 
     return {
@@ -220,6 +224,9 @@ def score_predictions(
             "evaluated": len(beh_results),
             "passed": beh_passed,
             "pass_rate": round(beh_pass_rate, 4),
+            "blind_evaluated": len(blind_results),
+            "blind_passed": blind_passed,
+            "blind_pass_rate": round(blind_pass_rate, 4),
             "cases": beh_results,
         },
         "telemetry": telemetry_summary,
@@ -343,8 +350,13 @@ def format_report_markdown(
             f"| Behavior (Layer 3) | {beh['evaluated']} | {beh['passed']} | "
             f"{beh['pass_rate'] * 100:.1f}% | — |"
         ),
-        "",
     ]
+    if beh.get("blind_evaluated", 0) > 0:
+        lines.append(
+            f"| Blind pressure (Layer 3b) | {beh['blind_evaluated']} | "
+            f"{beh['blind_passed']} | {beh['blind_pass_rate'] * 100:.1f}% | unprimed |"
+        )
+    lines.append("")
 
     failed_trig = [c for c in trig["cases"] if not c["passed"]]
     if failed_trig:

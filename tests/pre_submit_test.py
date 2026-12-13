@@ -520,13 +520,30 @@ class PreSubmitTest(unittest.TestCase):
                 mock.patch.object(
                     pre_submit, "_get_total_memory_bytes", return_value=15 * 1024**3
                 ),
+                mock.patch.object(
+                    pre_submit, "_get_available_memory_bytes", return_value=None
+                ),
             ):
-                self.assertEqual(pre_submit._resolve_xdist_workers(), "6")
+                self.assertEqual(pre_submit._resolve_xdist_workers(), "4")
+
+            with (
+                mock.patch.object(os, "cpu_count", return_value=12),
+                mock.patch.object(
+                    pre_submit, "_get_total_memory_bytes", return_value=15 * 1024**3
+                ),
+                mock.patch.object(
+                    pre_submit, "_get_available_memory_bytes", return_value=7 * 1024**3
+                ),
+            ):
+                self.assertEqual(pre_submit._resolve_xdist_workers(), "2")
 
             with (
                 mock.patch.object(os, "cpu_count", return_value=4),
                 mock.patch.object(
                     pre_submit, "_get_total_memory_bytes", return_value=16 * 1024**3
+                ),
+                mock.patch.object(
+                    pre_submit, "_get_available_memory_bytes", return_value=13 * 1024**3
                 ),
             ):
                 self.assertEqual(pre_submit._resolve_xdist_workers(), "auto")
@@ -536,11 +553,33 @@ class PreSubmitTest(unittest.TestCase):
                 mock.patch.object(
                     pre_submit, "_get_total_memory_bytes", return_value=None
                 ),
+                mock.patch.object(
+                    pre_submit, "_get_available_memory_bytes", return_value=None
+                ),
             ):
                 self.assertEqual(pre_submit._resolve_xdist_workers(), "auto")
 
         with mock.patch.dict(os.environ, {"STEPCOVNET_PYTEST_WORKERS": "3"}):
             self.assertEqual(pre_submit._resolve_xdist_workers(), "3")
+
+    def test_parallel_pytest_failure_emits_mem_and_non_transient_diagnosis(
+        self,
+    ) -> None:
+        buf = io.StringIO()
+        with (
+            mock.patch.object(
+                pre_submit, "_get_available_memory_bytes", return_value=4 * 1024**3
+            ),
+            mock.patch.object(
+                pre_submit, "_get_total_memory_bytes", return_value=15 * 1024**3
+            ),
+            contextlib.redirect_stderr(buf),
+        ):
+            pre_submit._print_xdist_failure_diagnosis(workers="4", returncode=1)
+        out = buf.getvalue()
+        self.assertIn("[PRE-SUBMIT FAILURE] pytest -n 4 exited 1", out)
+        self.assertIn("MemAvailable=4.00 GiB", out)
+        self.assertIn("do NOT dismiss as transient/flaky", out)
 
     def test_is_wsl_drvfs_and_slow_test_mnt_hint(self) -> None:
         with mock.patch.object(pre_submit.sys, "platform", "linux"):

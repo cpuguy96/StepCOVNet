@@ -12,6 +12,8 @@ from collections.abc import Sequence
 
 DEFAULT_WARN_TEST_SECONDS = 60.0
 _XDIST_BYTES_PER_WORKER = int(2.5 * 1024**3)
+_XDIST_OS_RESERVE_BYTES = int(3.0 * 1024**3)
+_XDIST_AVAIL_HEADROOM_BYTES = int(1.5 * 1024**3)
 
 
 def _get_total_memory_bytes() -> int | None:
@@ -29,15 +31,37 @@ def _get_total_memory_bytes() -> int | None:
     return page_size * phys_pages
 
 
+def _get_available_memory_bytes() -> int | None:
+    """Return live reclaimable/free RAM (MemAvailable) in bytes on Linux, or None."""
+    meminfo = pathlib.Path("/proc/meminfo")
+    if not meminfo.is_file():
+        return None
+    try:
+        for line in meminfo.read_text(encoding="utf-8", errors="ignore").splitlines():
+            if line.startswith("MemAvailable:"):
+                parts = line.split()
+                if len(parts) >= 2:
+                    return int(parts[1]) * 1024
+    except (OSError, ValueError):
+        return None
+    return None
+
+
 def _resolve_xdist_workers() -> str:
-    """Choose pytest-xdist worker count capped by host RAM to avoid WSL OOM kills."""
+    """Choose pytest-xdist worker count capped by usable host RAM to avoid OOM kills."""
     override = os.environ.get("STEPCOVNET_PYTEST_WORKERS", "").strip()
     if override:
         return override
     cpu_count = os.cpu_count() or 1
     total_bytes = _get_total_memory_bytes()
-    if total_bytes is not None and cpu_count > 1:
-        ram_cap = max(1, total_bytes // _XDIST_BYTES_PER_WORKER)
+    avail_bytes = _get_available_memory_bytes()
+    budgets: list[int] = []
+    if total_bytes is not None:
+        budgets.append(max(0, total_bytes - _XDIST_OS_RESERVE_BYTES))
+    if avail_bytes is not None:
+        budgets.append(max(0, avail_bytes - _XDIST_AVAIL_HEADROOM_BYTES))
+    if budgets and cpu_count > 1:
+        ram_cap = max(1, min(budgets) // _XDIST_BYTES_PER_WORKER)
         if ram_cap < cpu_count:
             return str(ram_cap)
     return "auto"
@@ -209,6 +233,32 @@ def _build_step_env(
             env["CUDA_VISIBLE_DEVICES"] = ""
             env.setdefault("ONEDNN_MAX_CPU_ISA", "AVX2")
     return env
+
+
+def _print_xdist_failure_diagnosis(
+    *,
+    workers: str,
+    returncode: object,
+) -> None:
+    """Emit host-memory and non-transient diagnosis hints when parallel pytest fails."""
+    avail_bytes = _get_available_memory_bytes()
+    total_bytes = _get_total_memory_bytes()
+    avail_str = (
+        f"{avail_bytes / (1024**3):.2f} GiB" if avail_bytes is not None else "unknown"
+    )
+    total_str = (
+        f"{total_bytes / (1024**3):.2f} GiB" if total_bytes is not None else "unknown"
+    )
+    print(
+        f"[PRE-SUBMIT FAILURE] pytest -n {workers} exited {returncode} "
+        f"(MemAvailable={avail_str}, MemTotal={total_str}).\n"
+        "  If any xdist worker crashed ('worker gwN crashed' / SIGKILL / OOM), "
+        "do NOT dismiss as transient/flaky just because a standalone run passes — "
+        "diagnose worker RAM budget, test leaks, or concurrency races and fix durably "
+        "before retrying.",
+        file=sys.stderr,
+        flush=True,
+    )
 
 
 def _run_step(
@@ -419,8 +469,10 @@ def main(argv: list[str] | None = None) -> None:
             or any((root / target).is_dir() for target in test_targets)
         )
         pytest_cmd = [str(python), "-m", "pytest"]
+        xdist_workers: str | None = None
         if has_xdist and parallel_targets:
-            pytest_cmd.extend(["-n", _resolve_xdist_workers(), "--dist=worksteal"])
+            xdist_workers = _resolve_xdist_workers()
+            pytest_cmd.extend(["-n", xdist_workers, "--dist=worksteal"])
         elif not has_xdist and parallel_targets:
             print(
                 "[warn] pytest-xdist not installed; running single-process (install pytest-xdist for CI -n auto parity).",
@@ -437,12 +489,20 @@ def main(argv: list[str] | None = None) -> None:
         else:
             pytest_cmd.extend(["--cov-report=term", "--cov-report=xml"])
         t0 = time.monotonic()
-        _run_step(
-            f"Unit tests ({' '.join(test_targets)})",
-            pytest_cmd,
-            cwd=root,
-            env=test_env,
-        )
+        try:
+            _run_step(
+                f"Unit tests ({' '.join(test_targets)})",
+                pytest_cmd,
+                cwd=root,
+                env=test_env,
+            )
+        except SystemExit as exc:
+            if xdist_workers is not None:
+                _print_xdist_failure_diagnosis(
+                    workers=xdist_workers,
+                    returncode=exc.code,
+                )
+            raise
         elapsed = time.monotonic() - t0
         warn_limit = float(args.warn_test_seconds)
         if not args.tests and args.no_cov and warn_limit > 0 and elapsed > warn_limit:

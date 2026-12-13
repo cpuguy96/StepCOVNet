@@ -11,6 +11,7 @@ ensure exact ``0.00e+00`` outputs for ``x == 0`` even after training.
 
 from __future__ import annotations
 
+import os
 from typing import Any, cast
 
 import torch
@@ -18,6 +19,86 @@ from torch import nn
 from torch.nn import functional as nn_func
 
 from stepcovnet.stage1.models.baselines import transformer
+
+try:
+    from fla.ops import gated_delta_rule as _fla_gated_delta_rule  # type: ignore[import-not-found]
+except ImportError:
+    _fla_gated_delta_rule = None
+
+# fla-core chunk_gated_delta_rule_bwd_wy_dqkg requires 72 KiB shared memory at Dh=64;
+# gate on >= 80 KiB so SM 7.5 GPUs (64 KiB) stay on compiled WY without OutOfResources.
+_MIN_FLA_SHARED_MEM_BYTES = 80 * 1024
+_CUDA_SHARED_MEM_CACHE: dict[int, int] = {}
+_FLA_RUNTIME_DISABLED = False
+
+
+def _cuda_shared_memory_per_block(device: torch.device) -> int:
+    """Return cached max opt-in shared memory per block (bytes) for a CUDA device."""
+    idx = 0 if device.index is None else int(device.index)
+    cached = _CUDA_SHARED_MEM_CACHE.get(idx)
+    if cached is not None:
+        return cached
+    try:
+        props = torch.cuda.get_device_properties(idx)
+        limit = int(
+            getattr(
+                props,
+                "shared_memory_per_block_optin",
+                getattr(props, "shared_memory_per_block", 0),
+            )
+        )
+    except (AssertionError, RuntimeError):
+        limit = 0
+    _CUDA_SHARED_MEM_CACHE[idx] = limit
+    return limit
+
+
+def _supports_fla_deltanet(
+    q: torch.Tensor,
+    v: torch.Tensor,
+) -> tuple[bool, torch.dtype]:
+    """Return ``(enabled, tc_dtype)`` for optional CUDA ``fla-core`` dispatch."""
+    dev_type, tc_dtype = _resolve_tc_dtype(q, v)
+    if (
+        _fla_gated_delta_rule is None
+        or _FLA_RUNTIME_DISABLED
+        or dev_type != "cuda"
+        or tc_dtype not in (torch.float16, torch.bfloat16)
+        or int(q.shape[2]) <= 1
+        or int(q.shape[-1]) < 16
+        or os.environ.get("STEPCOVNET_DISABLE_FLA_DELTANET", "").strip() == "1"
+    ):
+        return False, tc_dtype
+    if _cuda_shared_memory_per_block(q.device) < _MIN_FLA_SHARED_MEM_BYTES:
+        return False, tc_dtype
+    return True, tc_dtype
+
+
+def _run_fla_deltanet_scan(
+    q: torch.Tensor,
+    k: torch.Tensor,
+    v: torch.Tensor,
+    log_a: torch.Tensor,
+    beta: torch.Tensor,
+    tc_dtype: torch.dtype,
+) -> torch.Tensor:
+    """Execute fused Triton ``fla-core`` chunked Gated DeltaNet scan on CUDA."""
+    fla_mod: Any = _fla_gated_delta_rule
+    assert fla_mod is not None
+    q_t = q.to(tc_dtype).transpose(1, 2).contiguous()
+    k_t = k.to(tc_dtype).transpose(1, 2).contiguous()
+    v_t = v.to(tc_dtype).transpose(1, 2).contiguous()
+    g_t = log_a.float().transpose(1, 2).contiguous()
+    b_t = beta.float().transpose(1, 2).contiguous()
+    o_t, _ = fla_mod.chunk_gated_delta_rule(
+        q_t,
+        k_t,
+        v_t,
+        g=g_t,
+        beta=b_t,
+        scale=1.0,
+    )
+    return cast(torch.Tensor, o_t).transpose(1, 2).float()
 
 
 def _resolve_device_type(x: torch.Tensor) -> str:
@@ -381,6 +462,7 @@ class ChunkedGatedDeltaNet(nn.Module):
         )
         self._compiled_prep: Any = None
         self._compiled_finish_output: Any = None
+        self._compiled_scan: Any = None
 
     @staticmethod
     def _l2_norm(x: torch.Tensor) -> torch.Tensor:
@@ -482,6 +564,50 @@ class ChunkedGatedDeltaNet(nn.Module):
             return self._compiled_finish_output(o, x)
         return self._finish_output_impl(o, x)
 
+    def _run_scan(
+        self,
+        q: torch.Tensor,
+        k: torch.Tensor,
+        v: torch.Tensor,
+        log_a: torch.Tensor,
+        beta: torch.Tensor,
+        *,
+        chunk_size: int,
+        strict_tril_mask: torch.Tensor,
+        causal_tril_mask: torch.Tensor,
+        eye_c: torch.Tensor,
+        eye_dh: torch.Tensor,
+    ) -> torch.Tensor:
+        """Execute chunked WY DeltaNet scan via ``fla-core`` or compiled WY fallback."""
+        global _FLA_RUNTIME_DISABLED
+        use_fla, tc_dtype = _supports_fla_deltanet(q, v)
+        if use_fla:
+            try:
+                return _run_fla_deltanet_scan(q, k, v, log_a, beta, tc_dtype)
+            except RuntimeError:
+                _FLA_RUNTIME_DISABLED = True
+        scan_fn = (
+            self._compiled_scan
+            if (
+                self._compiled_scan is not None
+                and not torch.compiler.is_compiling()
+                and int(q.shape[2]) > 1
+            )
+            else _chunked_wy_deltanet_scan
+        )
+        return scan_fn(
+            q,
+            k,
+            v,
+            log_a,
+            beta,
+            chunk_size=chunk_size,
+            strict_tril_mask=strict_tril_mask,
+            causal_tril_mask=causal_tril_mask,
+            eye_c=eye_c,
+            eye_dh=eye_dh,
+        )
+
     def forward(
         self,
         x: torch.Tensor,
@@ -508,7 +634,7 @@ class ChunkedGatedDeltaNet(nn.Module):
         if recurrent:
             o = gated_deltanet_recurrent_ref(q, k, v, log_a, beta)
         else:
-            o = _chunked_wy_deltanet_scan(
+            o = self._run_scan(
                 q,
                 k,
                 v,
@@ -621,7 +747,7 @@ def bidirectional_gated_deltanet_forward(
 
     qf, kf, vf, laf, bf = dn_fwd._prep(x, valid_mask=valid_mask)
     qb, kb, vb, lab, bb = dn_bwd._prep(bwd_in, valid_mask=m_rev)
-    o_all = _chunked_wy_deltanet_scan(
+    o_all = dn_fwd._run_scan(
         torch.cat([qf, qb], dim=1),
         torch.cat([kf, kb], dim=1),
         torch.cat([vf, vb], dim=1),

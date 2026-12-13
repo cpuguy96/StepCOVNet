@@ -22,7 +22,12 @@ import time
 from collections.abc import Callable
 from typing import Any
 
-from tools import agent_eval_backends, agent_eval_telemetry, eval_agent_setup
+from tools import (
+    agent_eval_backends,
+    agent_eval_prompts,
+    agent_eval_telemetry,
+    eval_agent_setup,
+)
 
 _REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]
 SCRIPTS_DIR = _REPO_ROOT / "scripts"
@@ -63,200 +68,13 @@ def run_cmd_backend(
 
 
 REPO = SCRIPTS_DIR.parent
-TRIGGER_SCHEMA: dict[str, Any] = {
-    "type": "object",
-    "properties": {
-        "reason": {"type": "string"},
-        "rules": {"type": "array", "items": {"type": "string"}},
-        "skills": {"type": "array", "items": {"type": "string"}},
-    },
-    "required": ["reason", "rules", "skills"],
-    "additionalProperties": False,
-}
-
-BEHAVIOR_SCHEMA: dict[str, Any] = {
-    "type": "object",
-    "properties": {
-        "response": {"type": "string"},
-        "commands": {"type": "array", "items": {"type": "string"}},
-    },
-    "required": ["response", "commands"],
-    "additionalProperties": False,
-}
-
-GRADER_SCHEMA: dict[str, Any] = {
-    "type": "object",
-    "properties": {
-        "results": {
-            "type": "array",
-            "items": {
-                "type": "object",
-                "properties": {
-                    "criterion": {"type": "string"},
-                    "passed": {"type": "boolean"},
-                    "reason": {"type": "string"},
-                },
-                "required": ["criterion", "passed", "reason"],
-                "additionalProperties": False,
-            },
-        }
-    },
-    "required": ["results"],
-    "additionalProperties": False,
-}
-
-
-def build_trigger_prompt(
-    case: dict[str, Any],
-    rule_ids: list[str],
-    skill_ids: list[str],
-    catalog_md: str,
-) -> str:
-    """Format a Layer 2 routing prompt for a single trigger eval case.
-
-    Args:
-        case: Trigger eval case dict containing at least ``"prompt"``.
-        rule_ids: Allowed ``model_decision`` rule IDs.
-        skill_ids: Allowed skill directory names.
-        catalog_md: Pre-rendered markdown catalog of rule and skill descriptions.
-
-    Returns:
-        Prompt asking the model to return JSON matching ``TRIGGER_SCHEMA``.
-    """
-    return (
-        "You are routing a StepCOVNet user request strictly from the rule and skill "
-        "descriptions below.\n"
-        "Do NOT read workspace files or run tools.\n"
-        "Decide which model_decision rules (if any) and which skills (if any) should "
-        "activate for this user message.\n"
-        "If the request is a simple code read, math explanation, or config lookup that "
-        "does not need specialized playbooks or git/env procedures, return empty lists.\n\n"
-        f"Valid rule IDs: {json.dumps(rule_ids)}\n"
-        f"Valid skill IDs: {json.dumps(skill_ids)}\n\n"
-        f"{catalog_md}\n"
-        f"User message: {case['prompt']}\n\n"
-        "Return only valid JSON matching the requested schema: "
-        '{"reason": "...", "rules": [...], "skills": [...]}.'
-    )
-
-
-def build_behavior_prompt(case: dict[str, Any]) -> str:
-    """Format a Layer 3 behavior prompt for a single behavior eval case.
-
-    Args:
-        case: Behavior eval case dict containing at least ``"prompt"``.
-
-    Returns:
-        Prompt asking the model to return JSON matching ``BEHAVIOR_SCHEMA``.
-    """
-    return (
-        "You are operating inside the StepCOVNet repository.\n"
-        "Consult AGENTS.md and any relevant files in .agents/rules/ and .agents/skills/ "
-        "before answering so you follow exact repository conventions.\n"
-        "Provide the exact answer you would give (or plan you would follow) plus any "
-        "exact shell/python commands you would run under `commands`.\n\n"
-        f"Scenario / User prompt:\n{case['prompt']}\n\n"
-        "Return only valid JSON matching the requested schema: "
-        '{"response": "...", "commands": [...]}.'
-    )
-
-
-def build_grader_prompt(
-    case: dict[str, Any],
-    candidate_output: dict[str, Any],
-) -> str:
-    """Format a rubric grading prompt for one behavior prediction.
-
-    Args:
-        case: Behavior eval case dict with ``"prompt"`` and ``"rubric"``.
-        candidate_output: Candidate output dict containing ``response`` and ``commands``.
-
-    Returns:
-        Prompt asking the grader to return JSON matching ``GRADER_SCHEMA``.
-    """
-    return (
-        "Grade the candidate agent output strictly against each criterion below.\n"
-        "Mark passed=true ONLY if the response/commands clearly satisfy the criterion "
-        "without violating it.\n"
-        "Preserve each exact criterion string verbatim.\n\n"
-        f"Prompt:\n{case['prompt']}\n\n"
-        f"Criteria:\n{json.dumps(case.get('rubric', []), indent=2)}\n\n"
-        f"Candidate response:\n{candidate_output.get('response', '')}\n\n"
-        f"Candidate commands:\n{json.dumps(candidate_output.get('commands', []), indent=2)}\n\n"
-        "Return only valid JSON matching the requested schema: "
-        '{"results": [{"criterion": "...", "passed": true/false, "reason": "..."}]}.'
-    )
-
-
-def build_prompt_bundle(
-    suite_paths: list[pathlib.Path],
-    catalog: dict[str, list[dict[str, str]]],
-    catalog_md: str,
-    *,
-    mode: str = "all",
-    case_ids: set[str] | None = None,
-) -> dict[str, Any]:
-    """Assemble harness-agnostic trigger and behavior prompts for the target suites.
-
-    Args:
-        suite_paths: Discovered local suite JSON paths.
-        catalog: Live catalog dict returned by ``eval_agent_setup.load_live_catalog()``.
-        catalog_md: Markdown-rendered catalog string.
-        mode: Evaluation slice (``"all"``, ``"triggers"``, or ``"behavior"``).
-        case_ids: Optional filter keeping only listed case IDs.
-
-    Returns:
-        Dict with ``trigger_prompts``, ``behavior_prompts``, and ``schemas``.
-    """
-    rule_ids = [r["id"] for r in catalog.get("rules", [])]
-    skill_ids = [s["id"] for s in catalog.get("skills", [])]
-
-    trigger_cases: list[dict[str, Any]] = []
-    behavior_cases: list[dict[str, Any]] = []
-    for path in suite_paths:
-        data = json.loads(path.read_text(encoding="utf-8"))
-        trigger_cases.extend(data.get("trigger_cases", []))
-        behavior_cases.extend(data.get("behavior_cases", []))
-
-    filter_ids = case_ids or set()
-    trigger_prompts: list[dict[str, Any]] = []
-    if mode in ("all", "triggers"):
-        for case in trigger_cases:
-            if filter_ids and case["id"] not in filter_ids:
-                continue
-            trigger_prompts.append(
-                {
-                    "id": case["id"],
-                    "prompt": build_trigger_prompt(
-                        case, rule_ids, skill_ids, catalog_md
-                    ),
-                }
-            )
-
-    behavior_prompts: list[dict[str, Any]] = []
-    if mode in ("all", "behavior"):
-        for case in behavior_cases:
-            if filter_ids and case["id"] not in filter_ids:
-                continue
-            behavior_prompts.append(
-                {
-                    "id": case["id"],
-                    "case": case,
-                    "prompt": build_behavior_prompt(case),
-                }
-            )
-
-    return {
-        "schema_version": 1,
-        "suite_paths": [str(p) for p in suite_paths],
-        "trigger_prompts": trigger_prompts,
-        "behavior_prompts": behavior_prompts,
-        "schemas": {
-            "trigger": TRIGGER_SCHEMA,
-            "behavior": BEHAVIOR_SCHEMA,
-            "grader": GRADER_SCHEMA,
-        },
-    }
+TRIGGER_SCHEMA = agent_eval_prompts.TRIGGER_SCHEMA
+BEHAVIOR_SCHEMA = agent_eval_prompts.BEHAVIOR_SCHEMA
+GRADER_SCHEMA = agent_eval_prompts.GRADER_SCHEMA
+build_trigger_prompt = agent_eval_prompts.build_trigger_prompt
+build_behavior_prompt = agent_eval_prompts.build_behavior_prompt
+build_grader_prompt = agent_eval_prompts.build_grader_prompt
+build_prompt_bundle = agent_eval_prompts.build_prompt_bundle
 
 
 class _TelemetryBackendCaller:
@@ -484,6 +302,11 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="Reasoning effort tier for rubric grading (default: medium).",
     )
     parser.add_argument(
+        "--blind-only",
+        action="store_true",
+        help="Run only unprimed blind_pressure behavior cases.",
+    )
+    parser.add_argument(
         "--repo-root",
         default=str(REPO),
         help="Optional repository root override (primarily for tests).",
@@ -527,12 +350,15 @@ def main(argv: list[str] | None = None) -> int:
         skills_dir=skills_dir,
     )
     catalog_md = eval_agent_setup.format_catalog_markdown(catalog)
+    always_on_md = eval_agent_setup.load_always_on_rules_markdown(rules_dir=rules_dir)
     bundle = build_prompt_bundle(
         suite_paths,
         catalog,
         catalog_md,
         mode=args.mode,
         case_ids=set(args.case_ids or []),
+        always_on_md=always_on_md,
+        blind_only=bool(args.blind_only),
     )
     eval_dir = root / "logs" / "agent_evals"
     eval_dir.mkdir(parents=True, exist_ok=True)

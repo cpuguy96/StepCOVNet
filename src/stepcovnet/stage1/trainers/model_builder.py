@@ -15,6 +15,7 @@ from stepcovnet.slot48 import placement_common as pc
 from stepcovnet.stage1 import audio_context, config, constants
 from stepcovnet.stage1.models import families as arch_families
 from stepcovnet.stage1.models.baselines import itgpt as models
+from stepcovnet.stage2.models.families import deltanet
 
 
 def build_optimizer(
@@ -439,9 +440,12 @@ def compile_placement_blocks(model: nn.Module) -> None:
             for block in block_list:
                 block.compile(dynamic=None)
 
+    shared_deltanet_scan: Any = None
+
     def _compile_bidelta_submodules(
         blk: arch_families.AdaLNZeroBiDeltaBlock,
     ) -> None:
+        nonlocal shared_deltanet_scan
         blk.conv.compile(dynamic=None)
         blk.ffn.compile(dynamic=None)
         for branch in (blk.delta_fwd, blk.delta_bwd):
@@ -451,6 +455,13 @@ def compile_placement_blocks(model: nn.Module) -> None:
                 branch._compiled_finish_output = torch.compile(
                     branch._finish_output_impl, dynamic=None
                 )
+            if getattr(branch, "_compiled_scan", None) is None:
+                if shared_deltanet_scan is None:
+                    shared_deltanet_scan = torch.compile(
+                        deltanet._chunked_wy_deltanet_scan,
+                        dynamic=None,
+                    )
+                branch._compiled_scan = shared_deltanet_scan
 
     blocks = getattr(model, "blocks", None)
     if isinstance(blocks, nn.ModuleList):

@@ -14,6 +14,8 @@ RULES_DIR = REPO / ".agents" / "rules"
 RULE_EVALS_DIR = RULES_DIR / "evals"
 SKILLS_DIR = REPO / ".agents" / "skills"
 SCHEMA_VERSION = 1
+VALID_BEHAVIOR_EVAL_MODES = frozenset({"standard", "blind_pressure"})
+_BLIND_LEAK_TOKENS = (".agents/rules/", ".agents/skills/", "agents.md")
 
 FRONTMATTER_RE = common.FRONTMATTER_RE
 FENCED_CODE_RE = re.compile(r"```(?:[^\n]*)\n(.*?)```", re.DOTALL)
@@ -82,6 +84,51 @@ def format_catalog_markdown(catalog: dict[str, list[dict[str, str]]]) -> str:
         lines.append(f"- `{skill['id']}`: {skill['description']}")
     lines.append("")
     return "\n".join(lines)
+
+
+def load_always_on_rules_markdown(rules_dir: pathlib.Path | None = None) -> str:
+    """Load all ``trigger: always_on`` rule bodies as compact markdown.
+
+    Args:
+        rules_dir: Override directory for ``.agents/rules``.
+
+    Returns:
+        Concatenated always-on rule markdown (empty string if none exist).
+    """
+    r_dir = rules_dir or RULES_DIR
+    chunks: list[str] = []
+    if r_dir.is_dir():
+        for path in sorted(r_dir.glob("*.md")):
+            if path.name.lower() == "readme.md":
+                continue
+            raw = path.read_text(encoding="utf-8")
+            meta = _parse_frontmatter(raw)
+            if meta.get("trigger", "").lower() == "always_on":
+                body = FRONTMATTER_RE.sub("", raw, count=1).strip()
+                chunks.append(f"<!-- {path.name} -->\n{body}")
+    return "\n\n".join(chunks)
+
+
+def _check_blind_pressure_leakage(
+    case_id: str,
+    target: str,
+    text: str,
+) -> list[str]:
+    """Ensure blind_pressure prompts do not leak rule/skill paths or names."""
+    lower = text.lower()
+    errors: list[str] = []
+    target_stem = target.removesuffix(".md").lower()
+    forbidden: list[str] = list(_BLIND_LEAK_TOKENS)
+    if target:
+        forbidden.append(target.lower())
+    if target_stem and target_stem not in forbidden:
+        forbidden.append(target_stem)
+    for tok in forbidden:
+        if tok and tok in lower:
+            errors.append(
+                f"{case_id}: blind_pressure prompt leaks rule/skill hint {tok!r}"
+            )
+    return errors
 
 
 def load_json(path: pathlib.Path | str) -> dict[str, Any]:
@@ -396,6 +443,23 @@ def validate_local_suites(
                 errors.append(f"{cid}: unknown target {target!r}")
             if not str(case.get("prompt", "")).strip():
                 errors.append(f"{cid}: prompt must be non-empty")
+
+            eval_mode = str(case.get("eval_mode", "standard")).strip()
+            if eval_mode not in VALID_BEHAVIOR_EVAL_MODES:
+                errors.append(
+                    f"{cid}: invalid eval_mode {eval_mode!r} "
+                    f"(expected one of {sorted(VALID_BEHAVIOR_EVAL_MODES)})"
+                )
+            preamble = case.get("context_preamble", "")
+            if not isinstance(preamble, str):
+                errors.append(f"{cid}: context_preamble must be a string")
+                preamble = ""
+            if eval_mode == "blind_pressure":
+                errors.extend(
+                    _check_blind_pressure_leakage(
+                        cid, target, f"{preamble}\n{case.get('prompt', '')}"
+                    )
+                )
 
             must_any = case.get("must_contain_any", [])
             must_re = case.get("must_contain_regex", [])

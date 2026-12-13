@@ -737,6 +737,19 @@ try:
         ["nvidia-smi", "--query-gpu=name,memory.total", "--format=csv,noheader"],
         text=True,
     ).strip()
+    if importlib.util.find_spec("fla") is None:
+        try:
+            import torch as _torch_fla_chk
+
+            if _torch_fla_chk.cuda.is_available():
+                _props = _torch_fla_chk.cuda.get_device_properties(0)
+                if int(getattr(_props, "shared_memory_per_block_optin", 0)) >= 80 * 1024:
+                    subprocess.run(
+                        ["pip", "install", "-q", "--no-deps", "fla-core"],
+                        check=False,
+                    )
+        except Exception:
+            pass
 except (FileNotFoundError, subprocess.CalledProcessError):
     tpu_type = os.environ.get("TPU_ACCELERATOR_TYPE", "").strip()
     pjrt = os.environ.get("PJRT_DEVICE", "").strip()

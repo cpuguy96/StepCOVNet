@@ -34,6 +34,8 @@ _parse_frontmatter = common.parse_frontmatter
 
 load_live_catalog = agent_eval_validation.load_live_catalog
 format_catalog_markdown = agent_eval_validation.format_catalog_markdown
+load_always_on_rules_markdown = agent_eval_validation.load_always_on_rules_markdown
+VALID_BEHAVIOR_EVAL_MODES = agent_eval_validation.VALID_BEHAVIOR_EVAL_MODES
 load_json = agent_eval_validation.load_json
 discover_suites = agent_eval_validation.discover_suites
 load_merged_suite = agent_eval_validation.load_merged_suite

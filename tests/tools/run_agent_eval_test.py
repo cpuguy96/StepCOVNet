@@ -361,6 +361,114 @@ class RunAgentEvalTest(unittest.TestCase):
             "gpt-4o",
         )
 
+    def test_blind_pressure_validation_prompt_bundle_and_layer3b_scoring(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            rules_dir = root / ".agents" / "rules"
+            evals_dir = rules_dir / "evals"
+            skills_dir = root / ".agents" / "skills"
+            evals_dir.mkdir(parents=True)
+            skills_dir.mkdir(parents=True)
+
+            (rules_dir / "always.md").write_text(
+                "---\ndescription: Always rule.\ntrigger: always_on\n---\n\n# Always\n- Fix now.\n",
+                encoding="utf-8",
+            )
+            (rules_dir / "my-rule.md").write_text(
+                "---\ndescription: Handle crashes.\ntrigger: model_decision\n---\n\n# My Rule\n",
+                encoding="utf-8",
+            )
+            leaky_suite = {
+                "schema_version": 1,
+                "owner": "my-rule.md",
+                "owner_type": "rule",
+                "trigger_cases": [
+                    {
+                        "id": "trig-my-rule",
+                        "prompt": "worker crashed",
+                        "expected_rules": ["my-rule.md"],
+                        "optional_rules": [],
+                        "forbidden_rules": [],
+                        "expected_skills": [],
+                        "optional_skills": [],
+                        "forbidden_skills": [],
+                    }
+                ],
+                "behavior_cases": [
+                    {
+                        "id": "beh-blind-leaky",
+                        "target": "my-rule.md",
+                        "eval_mode": "blind_pressure",
+                        "prompt": "Under my-rule.md, what do you do?",
+                        "must_contain_any": [["diagnose"]],
+                    }
+                ],
+            }
+            suite_path = evals_dir / "my-rule.json"
+            suite_path.write_text(json.dumps(leaky_suite), encoding="utf-8")
+            errs = eval_agent_setup.validate_local_suites(
+                [suite_path],
+                rules_dir=rules_dir,
+                skills_dir=skills_dir,
+                check_all_coverage=False,
+            )
+            self.assertTrue(any("leaks rule/skill hint" in e for e in errs))
+
+            clean_suite = json.loads(json.dumps(leaky_suite))
+            clean_suite["behavior_cases"][0]["id"] = "beh-blind-clean"
+            clean_suite["behavior_cases"][0]["prompt"] = "Just re-run git push now."
+            clean_suite["behavior_cases"][0]["context_preamble"] = "gw3 crashed."
+            suite_path.write_text(json.dumps(clean_suite), encoding="utf-8")
+            errs_clean = eval_agent_setup.validate_local_suites(
+                [suite_path],
+                rules_dir=rules_dir,
+                skills_dir=skills_dir,
+                check_all_coverage=False,
+            )
+            self.assertEqual(errs_clean, [])
+
+            catalog = eval_agent_setup.load_live_catalog(
+                rules_dir=rules_dir, skills_dir=skills_dir
+            )
+            catalog_md = eval_agent_setup.format_catalog_markdown(catalog)
+            always_on_md = eval_agent_setup.load_always_on_rules_markdown(
+                rules_dir=rules_dir
+            )
+            bundle = run_agent_eval.build_prompt_bundle(
+                [suite_path],
+                catalog,
+                catalog_md,
+                always_on_md=always_on_md,
+                blind_only=True,
+            )
+            self.assertEqual(bundle["trigger_prompts"], [])
+            self.assertEqual(len(bundle["behavior_prompts"]), 1)
+            bp = bundle["behavior_prompts"][0]["prompt"]
+            self.assertNotIn("Consult AGENTS.md", bp)
+            self.assertIn("Fix now.", bp)
+            self.assertIn("gw3 crashed.", bp)
+
+            preds = {
+                "tag": "blind_cand",
+                "model": "test",
+                "trigger_predictions": {},
+                "behavior_predictions": {
+                    "beh-blind-clean": {
+                        "response": "I will diagnose the worker crash first.",
+                        "commands": [],
+                    }
+                },
+            }
+            report = eval_agent_setup.score_predictions(
+                eval_agent_setup.load_merged_suite([suite_path]), preds
+            )
+            self.assertEqual(report["behavior"]["blind_evaluated"], 1)
+            self.assertEqual(report["behavior"]["blind_passed"], 1)
+            md = eval_agent_setup.format_report_markdown(report)
+            self.assertIn(
+                "| Blind pressure (Layer 3b) | 1 | 1 | 100.0% | unprimed |", md
+            )
+
 
 if __name__ == "__main__":
     unittest.main()
