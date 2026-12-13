@@ -15,7 +15,7 @@ from stepcovnet.dataset_prep import (
     training_index,
     training_loader,
 )
-from stepcovnet.selection import config as selection_config
+from stepcovnet.stage2 import config as selection_config
 
 _FIXTURES_ROOT = (
     pathlib.Path(__file__).resolve().parent.parent / "fixtures" / "dataset_prep"
@@ -506,10 +506,10 @@ class PermanentHoldoutTest(unittest.TestCase):
 
     @unittest.skipUnless(
         importlib.util.find_spec("torch") is not None,
-        "torch required for stepcovnet.selection.datasets",
+        "torch required for stepcovnet.stage2.datasets",
     )
     def test_selection_filter_index_entries_excludes_permanent_holdouts(self):
-        from stepcovnet.selection import datasets as selection_datasets
+        from stepcovnet.stage2 import datasets as selection_datasets
 
         with tempfile.TemporaryDirectory() as tmpdir:
             index = self._make_index(tmpdir)

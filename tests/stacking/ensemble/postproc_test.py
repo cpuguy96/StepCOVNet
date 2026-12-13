@@ -4,8 +4,8 @@ import unittest
 
 import numpy as np
 
-from stepcovnet.selection import constants, datasets
 from stepcovnet.stacking.ensemble import postproc
+from stepcovnet.stage2 import constants, datasets
 
 
 def _toy_chart(song_key: str, n_steps: int = 4) -> datasets.SelectionChart:

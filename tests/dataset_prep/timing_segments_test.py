@@ -30,8 +30,8 @@ from stepcovnet.dataset_prep import (
     transient_extract_cli as extract_transient_features,
 )
 from stepcovnet.e2e_eval import dataset as e2e_dataset
-from stepcovnet.selection.datasets import loader as selection_loader
 from stepcovnet.slot48 import slots as ddcl_slots
+from stepcovnet.stage2.datasets import loader as selection_loader
 
 
 def _make_timing_data(

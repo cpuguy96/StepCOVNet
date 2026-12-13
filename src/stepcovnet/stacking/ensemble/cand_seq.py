@@ -13,11 +13,8 @@ try:
 except ImportError:  # pragma: no cover - optional dependency guard
     scipy_optimize = None  # type: ignore[assignment]
 from stepcovnet import runtime
-from stepcovnet.selection import (
-    constants,
-    datasets,
-)
 from stepcovnet.stacking.ensemble import common, router_features
+from stepcovnet.stage2 import constants, datasets
 
 
 class SeqCandResidualNet(nn.Module):

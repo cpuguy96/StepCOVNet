@@ -16,12 +16,8 @@ except ImportError:  # pragma: no cover - optional dependency guard
     scipy_optimize = None  # type: ignore[assignment]
 from stepcovnet import runtime
 from stepcovnet.core import metrics
-from stepcovnet.selection import (
-    config,
-    datasets,
-    evaluation,
-)
-from stepcovnet.selection import eval as selection_eval
+from stepcovnet.stage2 import config, datasets, evaluation
+from stepcovnet.stage2 import eval as selection_eval
 
 
 def resolve_facade_hook(name: str, default: Any) -> Any:

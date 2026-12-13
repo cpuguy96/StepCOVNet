@@ -21,10 +21,10 @@ from stepcovnet.generator import (
 )
 from stepcovnet.generator import intro_holds as intro_holds_mod
 from stepcovnet.generator import intro_notes as intro_notes_mod
-from stepcovnet.selection import config as selection_config
-from stepcovnet.selection import evaluation as selection_eval
-from stepcovnet.selection.evaluation import sampling
 from stepcovnet.stage1 import inference as stage1_inference
+from stepcovnet.stage2 import config as selection_config
+from stepcovnet.stage2 import evaluation as selection_eval
+from stepcovnet.stage2.evaluation import sampling
 
 
 def safe_estimate_sample_preview(

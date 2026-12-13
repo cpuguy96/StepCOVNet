@@ -13,10 +13,10 @@ import torch
 from stepcovnet import beat_tracking
 from stepcovnet.core import multiscale_logmel as ddc_features
 from stepcovnet.generator import arrow_models, sm_format
-from stepcovnet.selection import config as selection_config
-from stepcovnet.selection import constants as selection_constants
-from stepcovnet.selection import datasets as selection_datasets
 from stepcovnet.stage1 import inference as _bt_onset_models
+from stepcovnet.stage2 import config as selection_config
+from stepcovnet.stage2 import constants as selection_constants
+from stepcovnet.stage2 import datasets as selection_datasets
 
 
 def _resolve_bt_mert_loader(bt_mod: Any) -> Any:
@@ -351,7 +351,7 @@ def codes_to_note_rows(
     )
     arrow_strs = [int_to_b4(int(code_i), min_digits=4) for code_i in filt_codes]
     if roll_probs is not None and float(roll_threshold) <= 1.0 and arrow_strs:
-        from stepcovnet.selection.evaluation import roll_predict  # noqa: PLC0415
+        from stepcovnet.stage2.evaluation import roll_predict  # noqa: PLC0415
 
         filt_rolls = np.asarray(roll_probs, dtype=np.float32)[mask]
         arrow_strs = roll_predict.apply_rolls_to_arrow_rows(

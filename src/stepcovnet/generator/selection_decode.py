@@ -10,8 +10,8 @@ from stepcovnet.generator import (
     selection_audio,
     selection_decode_solo,
 )
-from stepcovnet.selection import evaluation as selection_eval
-from stepcovnet.selection.evaluation import sampling
+from stepcovnet.stage2 import evaluation as selection_eval
+from stepcovnet.stage2.evaluation import sampling
 
 resolve_selection_precision_and_compile = (
     selection_decode_solo.resolve_selection_precision_and_compile

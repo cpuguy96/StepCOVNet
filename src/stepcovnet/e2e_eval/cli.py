@@ -16,9 +16,9 @@ from stepcovnet.core import pretrained, wsl_gpu
 from stepcovnet.dataset_prep import feature_extract
 from stepcovnet.e2e_eval import eval_cli as e2e_eval_cli
 from stepcovnet.e2e_eval import stage1_cache, stage_helpers, superbatch, watchdog
-from stepcovnet.selection import weight_int8
 from stepcovnet.stage1 import inference as onset_models
 from stepcovnet.stage1 import inference as stage1_inference
+from stepcovnet.stage2 import weight_int8
 
 __all__ = [
     "SCRIPT_REL",

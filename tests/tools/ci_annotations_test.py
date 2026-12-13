@@ -13,15 +13,15 @@ class CiAnnotationsTest(unittest.TestCase):
         xml_body = """<?xml version="1.0" encoding="utf-8"?>
 <testsuites>
   <testsuite name="pytest" tests="4" failures="2" errors="1">
-    <testcase classname="tests.selection.motif_test.MotifTest" name="test_ok" time="0.01"/>
+    <testcase classname="tests.stage2.motif_test.MotifTest" name="test_ok" time="0.01"/>
     <testcase classname="tests.pre_submit_test.PreSubmitTest" name="test_one" file="tests/pre_submit_test.py">
       <failure message="AssertionError: 1 != 2">trace
 AssertionError: 1 != 2</failure>
     </testcase>
-    <testcase classname="tests.selection.selection_test.ParityTest" name="test_two[sub]">
+    <testcase classname="tests.stage2.selection_test.ParityTest" name="test_two[sub]">
       <failure message="AssertionError: bad">AssertionError: bad</failure>
     </testcase>
-    <testcase classname="tests.selection.playability_test.PlayTest" name="test_err">
+    <testcase classname="tests.stage2.playability_test.PlayTest" name="test_err">
       <error message="TypeError: boom%10">TypeError: boom%10</error>
     </testcase>
   </testsuite>
@@ -48,8 +48,8 @@ AssertionError: 1 != 2</failure>
         xml_body = """<?xml version="1.0" encoding="utf-8"?>
 <testsuites>
   <testsuite name="pytest" tests="1" failures="1">
-    <testcase classname="tests.selection.freerun_cache_e2e_test.FreerunTest" name="test_short">
-      <failure message="[+1 more line; full report in element text]">tests/selection/freerun_cache_e2e_test.py:279: AssertionError
+    <testcase classname="tests.stage2.freerun_cache_e2e_test.FreerunTest" name="test_short">
+      <failure message="[+1 more line; full report in element text]">tests/stage2/freerun_cache_e2e_test.py:279: AssertionError
 E   AssertionError: k4_gla short auto!=off chart 1</failure>
     </testcase>
   </testsuite>

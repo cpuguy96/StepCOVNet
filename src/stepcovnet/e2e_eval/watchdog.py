@@ -8,7 +8,7 @@ from typing import Any
 
 import torch
 
-from stepcovnet.selection import evaluation as selection_eval
+from stepcovnet.stage2 import evaluation as selection_eval
 
 
 def release_cuda_stage_cache(device: Any) -> None:

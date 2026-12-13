@@ -57,8 +57,8 @@ ssl-dev = ["stepcovnet[dev,ssl]"]
 [project.scripts]
 stepcovnet-generate = "stepcovnet.generator.cli:main"
 stepcovnet-generate-ui = "stepcovnet.generator.ui_app:main"
-stepcovnet-train-selection = "stepcovnet.selection.train:main"
-stepcovnet-eval-selection = "stepcovnet.selection.eval:main"
+stepcovnet-train-selection = "stepcovnet.stage2.train:main"
+stepcovnet-eval-selection = "stepcovnet.stage2.eval:main"
 stepcovnet-eval-selection-ensemble = "stepcovnet.stacking.ensemble.cli:main"
 stepcovnet-train-itgpt = "stepcovnet.stage1.train_cli:main"
 stepcovnet-eval-itgpt = "stepcovnet.stage1.eval_cli:main"

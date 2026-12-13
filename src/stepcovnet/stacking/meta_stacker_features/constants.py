@@ -7,7 +7,7 @@ import math
 
 import numpy as np
 
-from stepcovnet.selection import constants
+from stepcovnet.stage2 import constants
 
 DEFAULT_META_TOP_K = 24
 DEFAULT_META_SEQ_DIM = 64

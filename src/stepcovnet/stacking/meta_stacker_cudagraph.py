@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 import torch
 
-from stepcovnet.selection import constants
+from stepcovnet.stage2 import constants
 
 if TYPE_CHECKING:
     from stepcovnet.stacking import meta_stacker as meta_stacker_mod

@@ -10,9 +10,9 @@ import pathlib
 from typing import Any
 
 from stepcovnet import e2e_eval
-from stepcovnet.selection import evaluation as selection_eval
-from stepcovnet.selection.evaluation import sampling
 from stepcovnet.stage1 import inference as stage1_inference
+from stepcovnet.stage2 import evaluation as selection_eval
+from stepcovnet.stage2.evaluation import sampling
 
 
 def compute_onset_fingerprint(

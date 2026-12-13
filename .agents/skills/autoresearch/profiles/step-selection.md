@@ -1,6 +1,6 @@
 # Profile: step-selection
 
-Autonomous hill-climbing loop for **PyTorch Stage-2 step selection** (`DDC` LSTM, `DDCL` ConvLSTM / MERT, and `ITGPT` Transformer in `src/stepcovnet/selection/`) across Colab GPUs/TPUs (`L4`, `T4`, `V5E1` only — never `V6E1`, `A100` standard-mem only — never `A100 --high-mem`) and local WSL GPU.
+Autonomous hill-climbing loop for **PyTorch Stage-2 step selection** (`DDC` LSTM, `DDCL` ConvLSTM / MERT, and `ITGPT` Transformer in `src/stepcovnet/stage2/`) across Colab GPUs/TPUs (`L4`, `T4`, `V5E1` only — never `V6E1`, `A100` standard-mem only — never `A100 --high-mem`) and local WSL GPU.
 
 Use when improving 4-panel StepMania arrow sequence modeling (placement-conditioned pattern choice, hold-note starts/ends, jump/step coherence, MERT audio conditioning, causal hold validity, `final_data` scaling, or Stage-1 + Stage-2 `generator.py` wiring) via config tweaks (Tier A), schema/architecture changes (Tier B), or new code/losses/decoding (Tier C).
 
@@ -8,7 +8,7 @@ Use when improving 4-panel StepMania arrow sequence modeling (placement-conditio
 
 - **Default Colab GPU:** `--gpu L4 --idle-timeout 25` (never `A100 --high-mem`); **TPU lane (`itgpt_transformer` only):** `--tpu V5E1 --extra-args "--device tpu" --idle-timeout 25`.
 - **Mandatory eval flags (`best.pt` + `best_acc.pt`):** `--diagnose_grounding --diagnose_freerun`.
-- **Pre-GPU Tier-C gate:** targeted `tests/selection/selection_test.py` + `python pre_submit.py --fast` inside an isolated worktree.
+- **Pre-GPU Tier-C gate:** targeted `tests/stage2/selection_test.py` + `python pre_submit.py --fast` inside an isolated worktree.
 - **Blocking free-run stop gates:** require `hard_validity == 1.0000`, `pred_fast_jack_rate <= 2.5x` GT, and `arrow_dist_match >= 0.98`; on collapse, diff `freerun_cache_mode="exact"` vs `"auto"` before shipping or blaming weights.
 - **Finish:** run `scripts/audit_train_log_perf.py --strict`, confirm `0` active VMs (`colab --auth=oauth2 sessions`), and report metrics + `experiments/colab/<run_name>/` + commit hash.
 
@@ -23,7 +23,7 @@ Use when improving 4-panel StepMania arrow sequence modeling (placement-conditio
 | ---- | ----------- | --- |
 | **Audio grounding (`--diagnose_grounding`)** | `hold_acc_drop_shuffle >= 0.05` and positive `top1_drop_shuffle` on audio-conditioned models | Blocks audio-blind symbolic shortcuts |
 | **Free-run validity & pattern fidelity (`--diagnose_freerun`)** | Constrained `hard_validity == 1.0000` (`0` viol); track unconstrained validity (target `>= 0.999` / `0` viol with `use_hold_state_input`), plus `arrow_dist_match >= 0.98` (on `94v` / matching healthy peers), `note_kind_dist_match`, `pred_hold_start_rate`, `pred_jump_rate`, `pred_fast_jack_rate <= 2.5x` GT (no jack-loop streaks), and balanced `pred_panel_entropy` | Catches hold grammar bugs, free-run jack loops, and expressive-pattern collapse hidden behind strong teacher-forced NLL |
-| **Causal integrity & baseline reproducibility (Tier C)** | Keep new flags `default=False`; `tests/selection/selection_test.py` (including strict `1e-6` autoregressive causality & `pre_audio_ctx` parity) + `python pre_submit.py --fast` green before GPU launch | Prevents future hold/step leakage and preserves paper baselines |
+| **Causal integrity & baseline reproducibility (Tier C)** | Keep new flags `default=False`; `tests/stage2/selection_test.py` (including strict `1e-6` autoregressive causality & `pre_audio_ctx` parity) + `python pre_submit.py --fast` green before GPU launch | Prevents future hold/step leakage and preserves paper baselines |
 | **`final_data` play-style hygiene** | `Fraxtil-Orig` (`463`), `itl_online_2026` (`245`), and `vocaloid_project_pad_pack_4th` (`386`) are 2-foot PAD packs (`~93%` singles, `~5%` jumps, `0.01–0.03%` hands), whereas `mizuki_s_simfiles` (`1,310`) is 4K keyboard (`31.4%` jumps, `19.43%` hands) — filter to pad packs or explicitly condition on play style/pack | Prevents keyboard chord/hand statistics from corrupting 2-foot pad pattern priors |
 
 Do **not** change evaluation splits, causal hold rules, or grounding criteria mid-session.
@@ -40,7 +40,7 @@ Do **not** change evaluation splits, causal hold rules, or grounding criteria mi
 ## Plan artifact
 
 - **Tier A / B (config-only):** New JSON config under `configs/selection/<name>.json` derived from the current Stage-2 champion config; state one-sentence diagnosis + falsifiable prediction before launch.
-- **Tier C (code change):** Branch `exp/<idea>` inside `../StepCOVNet-exp-<idea>` (`bash scripts/colab_worktree.sh create <idea>`) + targeted tests in `tests/selection/selection_test.py` (including strict causality/parity checks) + `python pre_submit.py --fast` green **before** launching on GPU.
+- **Tier C (code change):** Branch `exp/<idea>` inside `../StepCOVNet-exp-<idea>` (`bash scripts/colab_worktree.sh create <idea>`) + targeted tests in `tests/stage2/selection_test.py` (including strict causality/parity checks) + `python pre_submit.py --fast` green **before** launching on GPU.
 
 ## Run
 
@@ -102,7 +102,7 @@ python scripts/eval_selection.py \
 
 Follow the shared multi-agent protocol and all 5 hard invariants in [SKILL.md § Swarm mode](../SKILL.md#swarm-mode-multi-agent-autoresearch).
 
-- **Coordinator role (`step-selection`):** Tracks Dataset A vs `final_data` Stage-2 champions in [EXPERIMENT_LOG.md](../../../../docs/research/EXPERIMENT_LOG.md), enforces `tests/selection/selection_test.py` causality checks and play-style hygiene before merges, and synthesizes wave beliefs in [DISCUSSION_NOTES.md](../../../../docs/research/DISCUSSION_NOTES.md).
+- **Coordinator role (`step-selection`):** Tracks Dataset A vs `final_data` Stage-2 champions in [EXPERIMENT_LOG.md](../../../../docs/research/EXPERIMENT_LOG.md), enforces `tests/stage2/selection_test.py` causality checks and play-style hygiene before merges, and synthesizes wave beliefs in [DISCUSSION_NOTES.md](../../../../docs/research/DISCUSSION_NOTES.md).
 - **Mandatory board report fields per finished run:** Checkpoint (`best` / `best_acc` / `last`), `Micro Top-1`, `Macro Top-1`, `Loss / PPL`, `HoldAcc` (`Start / End`), `JumpAcc`, `Δshuf (Top-1 / HoldAcc / Loss)`, unconstrained free-run `viol` + `dist / kind`, artifact dir (`experiments/colab/<run_name>/`), and branch/commit hash.
 
 ## Keep / Discard git discipline (Tier C)
@@ -111,7 +111,7 @@ Keep `master` permanently clean — **never accumulate dead feature flags in `sr
 
 - **Keep (promoted):**
   1. Cherry-pick or merge `exp/<idea>` into `master`.
-  2. Run `tests/selection/selection_test.py` and `python pre_submit.py --fast` on `master`.
+  2. Run `tests/stage2/selection_test.py` and `python pre_submit.py --fast` on `master`.
   3. Log `EXP-…` (status: **promoted**) in [EXPERIMENT_LOG.md](../../../../docs/research/EXPERIMENT_LOG.md).
   4. Remove the worktree: `bash scripts/colab_worktree.sh remove <idea> --delete-branch`.
 - **Discard (rejected, regressed, or guardrail-failed):**
@@ -126,7 +126,7 @@ Follow [research-session-workflow](../../research-session-workflow/SKILL.md): pr
 
 | Gotcha | What to do |
 | ------ | ---------- |
-| **Causal future leakage through auxiliary step features** | Strip any future-derived feature (e.g. `hold_states`) via `audio_aux_indices` before bidirectional `audio_aux_enc`, and cover with `1e-6` causality unit tests in `tests/selection/selection_test.py` |
+| **Causal future leakage through auxiliary step features** | Strip any future-derived feature (e.g. `hold_states`) via `audio_aux_indices` before bidirectional `audio_aux_enc`, and cover with `1e-6` causality unit tests in `tests/stage2/selection_test.py` |
 | **Host RAM / Drive I/O bottleneck on full `final_data` MERT** | Set `audio_cache_dtype="float16"` and sized `lazy_audio_cache_size` alongside `--high-mem` (`colab_run_remote.sh` default) |
 | **Mixing `mizuki` keyboard hands with 2-foot PAD charts** | Filter `final_data` to pad packs (`itl_online_2026`, `vocaloid_project_pad_pack_4th`, `Fraxtil-Orig`) or condition explicitly on play style/pack |
 | **Leaked Colab VMs after warm reuse** | Rely on `--idle-timeout 25` for auto-stop between queued runs, drop `--keep` on the final run (or run `colab --auth=oauth2 --config /tmp/colab_<lane>.json stop -s exp-<lane>`), and verify `colab --auth=oauth2 sessions` shows 0 active VMs |

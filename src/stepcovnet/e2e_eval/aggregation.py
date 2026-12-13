@@ -9,7 +9,7 @@ import numpy as np
 
 from stepcovnet.core import peak_pick
 from stepcovnet.e2e_eval import scoring
-from stepcovnet.selection import constants as selection_constants
+from stepcovnet.stage2 import constants as selection_constants
 
 
 def aggregate_subset_stats(

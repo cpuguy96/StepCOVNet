@@ -9,8 +9,8 @@ from torch import nn
 
 from stepcovnet import beat_tracking
 from stepcovnet.generator import arrow_models, selection_audio
-from stepcovnet.selection import config as selection_config
 from stepcovnet.stage1 import inference as stage1_inference
+from stepcovnet.stage2 import config as selection_config
 
 
 class SelectionAudioTest(unittest.TestCase):

@@ -8,7 +8,7 @@ from typing import Any
 import numpy as np
 import torch
 
-from stepcovnet.selection import constants
+from stepcovnet.stage2 import constants
 
 __all__ = [
     "item_to_device_tensors",

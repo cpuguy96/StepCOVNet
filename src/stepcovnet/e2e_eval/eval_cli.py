@@ -7,8 +7,8 @@ import argparse
 from stepcovnet import beat_tracking, e2e_eval
 from stepcovnet.dataset_prep import training_index
 from stepcovnet.e2e_eval import eval_cli_helpers as e2e_eval_cli_helpers
-from stepcovnet.selection import evaluation as selection_eval
-from stepcovnet.selection.evaluation import sampling
+from stepcovnet.stage2 import evaluation as selection_eval
+from stepcovnet.stage2.evaluation import sampling
 
 compute_onset_fingerprint = e2e_eval_cli_helpers.compute_onset_fingerprint
 _validate_decoding_knobs = e2e_eval_cli_helpers.validate_decoding_knobs

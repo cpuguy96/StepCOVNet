@@ -15,7 +15,7 @@ When you add or modify code under `src/`, `tools/`, `scripts/`, or `tests/`:
 
 ```text
 python pre_submit.py --tests tests/<module>_test.py --no-cov
-python pre_submit.py --tests tests/stage1/ tests/selection/ --no-cov
+python pre_submit.py --tests tests/stage1/ tests/stage2/ --no-cov
 ```
 
 Import conventions beyond Ruff: [python-style.md](python-style.md).

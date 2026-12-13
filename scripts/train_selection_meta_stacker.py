@@ -25,9 +25,9 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from stepcovnet import runtime  # noqa: E402
-from stepcovnet.selection import datasets
 from stepcovnet.stacking import meta_stacker, meta_stacker_training
 from stepcovnet.stacking.ensemble import cache as ensemble_cache  # noqa: E402
+from stepcovnet.stage2 import datasets
 
 DEFAULT_CHECKPOINTS: tuple[str, ...] = (
     "experiments/colab/ddcl_mert_allpad_xxl_1024u_ctx512_s12_t8_k4eq_causalmem_motifv3plus_futrhythm_biaudio_k4rdrop_mtp2_ema_kdv7_s42_cos64/best.pt",

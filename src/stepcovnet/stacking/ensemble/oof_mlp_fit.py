@@ -11,10 +11,8 @@ try:
     from scipy import optimize as scipy_optimize
 except ImportError:  # pragma: no cover - optional dependency guard
     scipy_optimize = None  # type: ignore[assignment]
-from stepcovnet.selection import (
-    datasets,
-)
 from stepcovnet.stacking.ensemble import common, router_features
+from stepcovnet.stage2 import datasets
 
 
 def fit_residual_mlp_module(

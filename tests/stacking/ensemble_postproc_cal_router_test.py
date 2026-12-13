@@ -9,10 +9,10 @@ from unittest import mock
 
 import numpy as np
 
-from stepcovnet.selection import constants, datasets, hold_state
 from stepcovnet.stacking.ensemble import cand_hgb, cand_stacker, oof_fold, oof_router
 from stepcovnet.stacking.ensemble import cli as ensemble_cli
 from stepcovnet.stacking.ensemble import common as ensemble_common
+from stepcovnet.stage2 import constants, datasets, hold_state
 from tests.stacking._ensemble_postproc_helpers import (
     _make_valid_hold_chart,
     setup_oof_ensemble_env,

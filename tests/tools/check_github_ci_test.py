@@ -421,9 +421,9 @@ class RunCheckWaitAndCliTest(unittest.TestCase):
                     "message": "Process completed with exit code 1.",
                 },
                 {
-                    "path": "tests/selection/motif_test.py",
+                    "path": "tests/stage2/motif_test.py",
                     "start_line": 248,
-                    "title": "pytest (failure): tests/selection/motif_test.py::test_x",
+                    "title": "pytest (failure): tests/stage2/motif_test.py::test_x",
                     "message": "AssertionError: boom",
                 },
             ]
@@ -436,11 +436,9 @@ class RunCheckWaitAndCliTest(unittest.TestCase):
         )
         anns = rep["runs"][0]["jobs"][0]["annotations"]
         self.assertEqual(len(anns), 1)
-        self.assertEqual(anns[0]["path"], "tests/selection/motif_test.py")
+        self.assertEqual(anns[0]["path"], "tests/stage2/motif_test.py")
         rendered = check_github_ci.format_status_report(rep)
-        self.assertIn(
-            "tests/selection/motif_test.py:248 - AssertionError: boom", rendered
-        )
+        self.assertIn("tests/stage2/motif_test.py:248 - AssertionError: boom", rendered)
         self.assertNotIn("Process completed with exit code 1.", rendered)
 
         # Network errors fetching annotations degrade gracefully.

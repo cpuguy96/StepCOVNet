@@ -1,0 +1,569 @@
+"""Fused homogeneous ensemble step runner and CUDA VRAM headroom management."""
+
+from __future__ import annotations
+
+import contextlib
+import gc
+from collections.abc import Callable, Sequence
+from typing import Any, cast
+
+import numpy as np
+import torch
+from torch import nn
+
+from stepcovnet import runtime
+from stepcovnet.stacking import meta_stacker as meta_stacker_mod
+from stepcovnet.stage2 import config, constants
+from stepcovnet.stage2.evaluation import eval_common, member_prefill, static_runners
+
+prefill_member_gpu_inputs = member_prefill.prefill_member_gpu_inputs
+trim_cuda_prefill_pool_if_high = member_prefill.trim_cuda_prefill_pool_if_high
+init_member_cache_padded = member_prefill.init_member_cache_padded
+
+
+class FusedEnsembleStepRunner:
+    """Single fused CUDAGraph runner executing all M ensemble members + combiner."""
+
+    def __init__(
+        self,
+        *,
+        models_list: Sequence[nn.Module],
+        member_caches: list[dict[str, Any]],
+        member_aux_gidx: Sequence[int],
+        member_v3_gidx: Sequence[int | None],
+        aux_dims_by_grp: Sequence[int],
+        v3_specs_by_grp: Sequence[tuple[int, int]],
+        weights: Sequence[float],
+        blend_mode: str,
+        meta_stacker: meta_stacker_mod.CausalEnsembleMetaStacker | None,
+        tail_dim: int,
+        batch_size: int,
+        bucket_len: int,
+        device: torch.device,
+        amp_dtype: torch.dtype | None,
+        act_dtype: torch.dtype,
+        use_compile: bool = False,
+        compile_member_mask: Sequence[bool] | None = None,
+        num_streams: int | None = None,
+    ) -> None:
+        self.models_list = list(models_list)
+        self.member_caches = list(member_caches)
+        self.member_aux_gidx = list(member_aux_gidx)
+        self.member_v3_gidx = list(member_v3_gidx)
+        self.batch_size = int(batch_size)
+        self.bucket_len = int(bucket_len)
+        self.device = device
+        self.amp_dtype = amp_dtype
+        self.act_dtype = act_dtype
+        self.use_compile = bool(use_compile)
+        self.compile_member_mask = (
+            [bool(v) for v in compile_member_mask]
+            if compile_member_mask is not None
+            else None
+        )
+        self.meta_stacker = meta_stacker
+
+        m_cnt = len(self.models_list)
+        self.step_idx_t = torch.zeros((), device=device, dtype=torch.long)
+        self.prev_tok_buf = torch.full(
+            (self.batch_size, 1),
+            constants.BLANK_TOKEN_ID,
+            device=device,
+            dtype=torch.long,
+        )
+        self.aux_step_bufs = [
+            torch.zeros((self.batch_size, 1, int(adim)), device=device, dtype=act_dtype)
+            for adim in aux_dims_by_grp
+        ]
+        self.cf_bufs = [
+            torch.zeros(
+                (self.batch_size, 1, int(slots), int(cdim)),
+                device=device,
+                dtype=act_dtype,
+            )
+            for slots, cdim in v3_specs_by_grp
+        ]
+        self.ct_bufs = [
+            torch.zeros(
+                (self.batch_size, 1, int(slots), 4),
+                device=device,
+                dtype=torch.long,
+            )
+            for slots, _cdim in v3_specs_by_grp
+        ]
+        self.cv_bufs = [
+            torch.zeros(
+                (self.batch_size, 1, int(slots)),
+                device=device,
+                dtype=torch.bool,
+            )
+            for slots, _cdim in v3_specs_by_grp
+        ]
+        self.logits_stack = torch.zeros(
+            (self.batch_size, m_cnt, constants.N_ARROW_CLASSES),
+            device=device,
+            dtype=torch.float32,
+        )
+        self.ens_logits_out = torch.empty(
+            (self.batch_size, constants.N_ARROW_CLASSES),
+            device=device,
+            dtype=torch.float32,
+        )
+        self._host_ens_logits = static_runners.alloc_pinned_host_pair(
+            (self.batch_size, constants.N_ARROW_CLASSES), torch.float32
+        )
+        self.weights_t = torch.tensor(weights, device=device, dtype=torch.float32).view(
+            1, m_cnt, 1
+        )
+        self._host_prev_tok = static_runners.alloc_pinned_host_pair(
+            (self.batch_size, 1), torch.long
+        )
+        self._host_aux = [
+            static_runners.alloc_pinned_host_pair(
+                (self.batch_size, 1, int(adim)), torch.float32
+            )
+            for adim in aux_dims_by_grp
+        ]
+        self._host_cf = [
+            static_runners.alloc_pinned_host_pair(
+                (self.batch_size, 1, int(slots), int(cdim)), torch.float32
+            )
+            for slots, cdim in v3_specs_by_grp
+        ]
+        self._host_ct = [
+            static_runners.alloc_pinned_host_pair(
+                (self.batch_size, 1, int(slots), 4), torch.long
+            )
+            for slots, _cdim in v3_specs_by_grp
+        ]
+        self._host_cv = [
+            static_runners.alloc_pinned_host_pair(
+                (self.batch_size, 1, int(slots)), torch.bool
+            )
+            for slots, _cdim in v3_specs_by_grp
+        ]
+
+        self.legal_buf: torch.Tensor | None = None
+        self.crossed_buf: torch.Tensor | None = None
+        self.tail_buf: torch.Tensor | None = None
+        self.meta_hidden_buf: torch.Tensor | None = None
+        self._host_legal: tuple[torch.Tensor, np.ndarray] | None = None
+        self._host_crossed: tuple[torch.Tensor, np.ndarray] | None = None
+        self._host_tail: tuple[torch.Tensor, np.ndarray] | None = None
+        w_t: torch.Tensor | None = None
+        nk_onehot: torch.Tensor | None = None
+        act_frac: torch.Tensor | None = None
+        rank_norm: torch.Tensor | None = None
+        if meta_stacker is not None:
+            meta_stacker = meta_stacker.ensure_eval_on_device(device)
+            self.meta_stacker = meta_stacker
+            w_t, nk_onehot, act_frac, rank_norm = meta_stacker._ensure_gpu_meta_buffers(
+                device, weights
+            )
+            self.legal_buf = torch.ones(
+                (self.batch_size, constants.N_ARROW_CLASSES),
+                device=device,
+                dtype=torch.bool,
+            )
+            self.crossed_buf = torch.zeros(
+                (self.batch_size, constants.N_ARROW_CLASSES),
+                device=device,
+                dtype=torch.float32,
+            )
+            self.tail_buf = torch.zeros(
+                (self.batch_size, int(tail_dim)),
+                device=device,
+                dtype=torch.float32,
+            )
+            self._host_legal = static_runners.alloc_pinned_host_pair(
+                (self.batch_size, constants.N_ARROW_CLASSES), torch.bool
+            )
+            self._host_crossed = static_runners.alloc_pinned_host_pair(
+                (self.batch_size, constants.N_ARROW_CLASSES), torch.float32
+            )
+            self._host_tail = static_runners.alloc_pinned_host_pair(
+                (self.batch_size, int(tail_dim)), torch.float32
+            )
+            gru_layers = int(meta_stacker.seq_gru.num_layers)
+            gru_hidden = int(meta_stacker.seq_gru.hidden_size)
+            self.meta_hidden_buf = torch.zeros(
+                (gru_layers, self.batch_size, gru_hidden),
+                device=device,
+                dtype=torch.float32,
+            )
+
+        compiled_member_fns: list[Callable[[], torch.Tensor]] = []
+        cm = (
+            static_runners.inductor_freezing_context()
+            if self.use_compile
+            else contextlib.nullcontext()
+        )
+        with torch.no_grad(), cm:
+            for mi in range(m_cnt):
+                m_ref = self.models_list[mi]
+                c_ref = self.member_caches[mi]
+                aux_ref = self.aux_step_bufs[self.member_aux_gidx[mi]]
+                vg = self.member_v3_gidx[mi]
+                cf_ref = self.cf_bufs[vg] if vg is not None else None
+                ct_ref = self.ct_bufs[vg] if vg is not None else None
+                cv_ref = self.cv_bufs[vg] if vg is not None else None
+                tok_ref = self.prev_tok_buf
+                step_ref = self.step_idx_t
+
+                def _make_member_fn(
+                    m_obj: nn.Module = m_ref,
+                    c_obj: dict[str, Any] = c_ref,
+                    t_buf: torch.Tensor = tok_ref,
+                    a_buf: torch.Tensor = aux_ref,
+                    s_buf: torch.Tensor = step_ref,
+                    cf_b: torch.Tensor | None = cf_ref,
+                    ct_b: torch.Tensor | None = ct_ref,
+                    cv_b: torch.Tensor | None = cv_ref,
+                ) -> Callable[[], torch.Tensor]:
+                    def _step() -> torch.Tensor:
+                        kw: dict[str, Any] = {"step_idx": s_buf}
+                        if cf_b is not None:
+                            kw["motif_cand_feats"] = cf_b
+                            kw["motif_cand_targets"] = ct_b
+                            kw["motif_cand_valid"] = cv_b
+                        with runtime.autocast_context(device, amp_dtype):
+                            out, _ = cast(Any, m_obj).forward_step(
+                                t_buf, a_buf, c_obj, **kw
+                            )
+                        lt = out["logits"]
+                        return lt[:, -1] if lt.ndim == 3 else lt
+
+                    return _step
+
+                raw_m_fn = _make_member_fn()
+                compile_mi = self.use_compile and (
+                    self.compile_member_mask is None
+                    or bool(self.compile_member_mask[mi])
+                )
+                if compile_mi:
+                    # Warm eval-only materialized parameter caches (e.g. K4 linear/head)
+                    # before Dynamo traces so compiled graphs treat them as constants.
+                    self.step_idx_t.fill_(0)
+                    raw_m_fn()
+                    try:
+                        c_m_fn = torch.compile(
+                            raw_m_fn, mode="default", fullgraph=False
+                        )
+                    except Exception:  # noqa: BLE001
+                        c_m_fn = raw_m_fn
+                else:
+                    c_m_fn = raw_m_fn
+                compiled_member_fns.append(c_m_fn)
+
+            logits_stack_ref = self.logits_stack
+            weights_t_ref = self.weights_t
+            ms_ref = self.meta_stacker
+            legal_ref = self.legal_buf
+            crossed_ref = self.crossed_buf
+            tail_ref = self.tail_buf
+            hid_ref = self.meta_hidden_buf
+
+            def _raw_tail() -> torch.Tensor:
+                if ms_ref is not None:
+                    assert (
+                        w_t is not None
+                        and nk_onehot is not None
+                        and act_frac is not None
+                        and rank_norm is not None
+                        and legal_ref is not None
+                        and crossed_ref is not None
+                        and tail_ref is not None
+                        and hid_ref is not None
+                    )
+                    out_l, next_h = ms_ref._refine_step_logits_from_gpu_inputs(
+                        logits_stack_ref,
+                        w_t=w_t,
+                        nk_onehot=nk_onehot,
+                        act_frac=act_frac,
+                        rank_norm=rank_norm,
+                        legal_t=legal_ref,
+                        crossed_full=crossed_ref,
+                        cpu_tail_t=tail_ref,
+                        hidden_t=hid_ref,
+                    )
+                    hid_ref.copy_(next_h)
+                    return out_l
+                if blend_mode == "logits":
+                    return torch.sum(logits_stack_ref * weights_t_ref, dim=1)
+                probs_m = torch.softmax(logits_stack_ref, dim=-1)
+                blended_p = torch.sum(probs_m * weights_t_ref, dim=1).clamp(min=1e-12)
+                return torch.log(blended_p)
+
+            if self.use_compile and ms_ref is not None:
+                try:
+                    _raw_tail()
+                    tail_fn = torch.compile(_raw_tail, mode="default", fullgraph=False)
+                except Exception:  # noqa: BLE001
+                    tail_fn = _raw_tail
+            else:
+                tail_fn = _raw_tail
+
+            self._tail_fn = tail_fn
+            self._fuse_tail_in_graph = True
+
+            if device.type != "cuda" or m_cnt < 2:
+                n_streams = 1
+            elif num_streams is not None:
+                n_streams = max(1, min(int(num_streams), m_cnt))
+            else:
+                snap = eval_common.resolve_facade_hook(
+                    "_cuda_vram_snapshot", static_runners.cuda_vram_snapshot
+                )(device)
+                max_auto = 2 if (snap is not None and snap[2] < 1.5) else 4
+                n_streams = min(max_auto, m_cnt)
+
+            side = torch.cuda.Stream(device=device)
+            extra_streams = [
+                torch.cuda.Stream(device=device) for _ in range(max(0, n_streams - 1))
+            ]
+            streams = [side, *extra_streams]
+            fork_ev = torch.cuda.Event(enable_timing=False) if extra_streams else None
+            join_evs = [torch.cuda.Event(enable_timing=False) for _ in extra_streams]
+            stream_members: list[list[int]] = [[] for _ in streams]
+            for mi_g in range(m_cnt):
+                stream_members[mi_g % len(streams)].append(mi_g)
+            self._num_streams = len(streams)
+
+            def _run_members_and_tail() -> None:
+                if fork_ev is not None:
+                    fork_ev.record(side)
+                    for ws in extra_streams:
+                        ws.wait_event(fork_ev)
+                for s_idx, s_obj in enumerate(streams):
+                    with torch.cuda.stream(s_obj):
+                        for mi_g in stream_members[s_idx]:
+                            step_l = compiled_member_fns[mi_g]()
+                            self.logits_stack[:, mi_g, :].copy_(
+                                step_l
+                                if step_l.dtype == torch.float32
+                                else step_l.float()
+                            )
+                for j_idx, ws in enumerate(extra_streams):
+                    join_evs[j_idx].record(ws)
+                    side.wait_event(join_evs[j_idx])
+                if self._fuse_tail_in_graph:
+                    self.ens_logits_out.copy_(tail_fn())
+
+            side.wait_stream(torch.cuda.current_stream(device))
+            with torch.cuda.stream(side):
+                for _ in range(4):
+                    self.step_idx_t.fill_(0)
+                    _run_members_and_tail()
+            torch.cuda.current_stream(device).wait_stream(side)
+            graph = torch.cuda.CUDAGraph()
+            with torch.cuda.graph(graph, stream=side):
+                _run_members_and_tail()
+            side.synchronize()
+            torch.cuda.current_stream(device).wait_stream(side)
+            torch.cuda.current_stream(device).synchronize()
+
+        for mc_cache in self.member_caches:
+            static_runners.reset_static_mutable_state(
+                mc_cache, batch_size=self.batch_size
+            )
+        if self.meta_hidden_buf is not None:
+            self.meta_hidden_buf.zero_()
+        self._graph = graph
+
+    def reset_for_song(self, fresh_caches: Sequence[dict[str, Any]]) -> bool:
+        """Update static member buffers and reset mutable recurrent/KV/meta states."""
+        if len(fresh_caches) != len(self.member_caches):
+            return False
+        for dst_c, fresh_c in zip(self.member_caches, fresh_caches, strict=True):
+            if not static_runners.copy_static_song_cache_inputs(
+                dst_c, fresh_c, batch_size=self.batch_size
+            ):
+                return False
+        if self.meta_hidden_buf is not None:
+            self.meta_hidden_buf.zero_()
+        return True
+
+    def run_step(
+        self,
+        t_idx: int,
+        prev_tok_step_np: np.ndarray,
+        aux_np_by_grp: Sequence[np.ndarray],
+        v3_np_by_grp: Sequence[tuple[np.ndarray, np.ndarray, np.ndarray]],
+        *,
+        legal_np: np.ndarray,
+        crossed_np: np.ndarray,
+        tail_np: np.ndarray,
+    ) -> torch.Tensor:
+        """Copy per-step inputs via pinned host buffers and replay fused graph."""
+        self.step_idx_t.fill_(t_idx)
+        pt_t, pt_np = self._host_prev_tok
+        np.copyto(pt_np, prev_tok_step_np)
+        self.prev_tok_buf.copy_(pt_t, non_blocking=True)
+        for gi, aux_np in enumerate(aux_np_by_grp):
+            a_t, a_np = self._host_aux[gi]
+            np.copyto(a_np, aux_np)
+            self.aux_step_bufs[gi].copy_(a_t, non_blocking=True)
+        for gi, (cf_np, ct_np, cv_np) in enumerate(v3_np_by_grp):
+            cf_t, cf_dst = self._host_cf[gi]
+            ct_t, ct_dst = self._host_ct[gi]
+            cv_t, cv_dst = self._host_cv[gi]
+            np.copyto(cf_dst, cf_np)
+            np.copyto(ct_dst, ct_np)
+            np.copyto(cv_dst, cv_np)
+            self.cf_bufs[gi].copy_(cf_t, non_blocking=True)
+            self.ct_bufs[gi].copy_(ct_t, non_blocking=True)
+            self.cv_bufs[gi].copy_(cv_t, non_blocking=True)
+        if self.meta_stacker is not None:
+            assert (
+                self.legal_buf is not None
+                and self.crossed_buf is not None
+                and self.tail_buf is not None
+                and self._host_legal is not None
+                and self._host_crossed is not None
+                and self._host_tail is not None
+            )
+            leg_t, leg_dst = self._host_legal
+            cr_t, cr_dst = self._host_crossed
+            tl_t, tl_dst = self._host_tail
+            np.copyto(leg_dst, legal_np)
+            np.copyto(cr_dst, crossed_np)
+            np.copyto(tl_dst, tail_np)
+            self.legal_buf.copy_(leg_t, non_blocking=True)
+            self.crossed_buf.copy_(cr_t, non_blocking=True)
+            self.tail_buf.copy_(tl_t, non_blocking=True)
+        self._graph.replay()
+        if not self._fuse_tail_in_graph:
+            with torch.no_grad():
+                self.ens_logits_out.copy_(self._tail_fn())
+        return self.ens_logits_out
+
+    def read_ens_logits_numpy(self) -> np.ndarray:
+        """Copy ``ens_logits_out`` into a reusable pinned CPU buffer and return its NumPy view.
+
+        Returns:
+            Float32 NumPy view of shape ``(batch_size, 256)`` backed by pinned host memory.
+        """
+        host_t, host_np = self._host_ens_logits
+        host_t.copy_(self.ens_logits_out)
+        return host_np
+
+
+def guard_cuda_vram_headroom(
+    loaded_models: Sequence[tuple[nn.Module, config.SelectionExperimentConfig]],
+    *,
+    b_cnt: int,
+    bucket_len: int,
+    device: torch.device,
+    min_free_gb: float = 1.0,
+    max_reserved_frac: float = 0.85,
+    active_fused_key: tuple[Any, ...] | None = None,
+) -> bool:
+    """Flush stale runners and inactive CUDA pools before WDDM shared-RAM spillover."""
+    snap = eval_common.resolve_facade_hook(
+        "_cuda_vram_snapshot", static_runners.cuda_vram_snapshot
+    )(device)
+    if snap is None:
+        return False
+    _alloc_gb, reserved_gb, free_gb, total_gb = snap
+    over_reserved = total_gb > 0.0 and (reserved_gb / total_gb) > max_reserved_frac
+    if free_gb >= min_free_gb and not over_reserved:
+        return False
+
+    evicted_fused = 0
+    for k in list(static_runners.FUSED_ENSEMBLE_RUNNER_CACHE.keys()):
+        if active_fused_key is None or k != active_fused_key:
+            popped = static_runners.FUSED_ENSEMBLE_RUNNER_CACHE.pop(k, None)
+            del popped
+            evicted_fused += 1
+    if evicted_fused > 0:
+        static_runners.STATIC_STEP_RUNNER_STATS["evictions"] += evicted_fused
+    static_runners.evict_stale_static_runners(
+        loaded_models, b_cnt=b_cnt, bucket_len=bucket_len, device=device
+    )
+    gc.collect()
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
+    static_runners.STATIC_STEP_RUNNER_STATS["vram_guard_flushes"] += 1
+    snap_after = eval_common.resolve_facade_hook(
+        "_cuda_vram_snapshot", static_runners.cuda_vram_snapshot
+    )(device)
+    free_after = snap_after[2] if snap_after is not None else free_gb
+    print(
+        f"[VRAM GUARD] low VRAM before (B={b_cnt}, L={bucket_len}): "
+        f"free {free_gb:.2f}G -> {free_after:.2f}G / {total_gb:.2f}G "
+        f"(reserved={reserved_gb:.2f}G)",
+        flush=True,
+    )
+    if free_after < min_free_gb * 0.5:
+        print(
+            f"[PERF WARNING] WDDM VRAM spillover risk: "
+            f"free={free_after:.2f}G/{total_gb:.2f}G after cache flush",
+            flush=True,
+        )
+    return True
+
+
+def max_identical_run(codes: np.ndarray) -> int:
+    """Return longest contiguous run of identical arrow codes in ``codes``."""
+    if codes.size == 0:
+        return 0
+    best = 1
+    cur = 1
+    prev = int(codes[0])
+    for val in codes[1:].tolist():
+        if val == prev:
+            cur += 1
+            if cur > best:
+                best = cur
+        else:
+            prev = val
+            cur = 1
+    return best
+
+
+def log_ensemble_collapse_diagnostic(
+    *,
+    codes: np.ndarray,
+    max_run: int,
+    ens_nonfinite: bool,
+    member_prepared: Sequence[dict[str, Any]],
+    diag_member_tops: Sequence[Sequence[int]],
+    diag_member_stds: Sequence[Sequence[float]],
+    fused: bool = False,
+) -> None:
+    """Emit per-member logit collapse summary when an ensemble chart degenerates."""
+    uniq_vals, uniq_cnts = np.unique(codes, return_counts=True)
+    top_idx = int(np.argmax(uniq_cnts))
+    top_code = int(uniq_vals[top_idx])
+    top_cnt = int(uniq_cnts[top_idx])
+    member_parts: list[str] = []
+    for mi, mp in enumerate(member_prepared):
+        mode_tag = (
+            "fused" if fused else ("graph" if mp["runner"] is not None else "dyn")
+        )
+        tops = diag_member_tops[mi]
+        stds = diag_member_stds[mi]
+        uniq_a = len(set(tops)) if tops else 0
+        top_a = max(set(tops), key=tops.count) if tops else -1
+        mean_s = (sum(stds) / float(len(stds))) if stds else 0.0
+        member_parts.append(
+            f"{mi}:{type(mp['model']).__name__}[{mode_tag}]"
+            f"(uniq_argmax={uniq_a},top_argmax={top_a},mean_std={mean_s:.3f})"
+        )
+    print(
+        f"[COLLAPSE DIAGNOSTIC] song_steps={int(codes.size)} uniq={int(uniq_vals.size)} "
+        f"top_code={top_code}({top_cnt}) max_run={max_run} ens_nonfinite={ens_nonfinite} "
+        f"members=[{', '.join(member_parts)}]",
+        flush=True,
+    )
+
+
+__all__ = [
+    "FusedEnsembleStepRunner",
+    "guard_cuda_vram_headroom",
+    "init_member_cache_padded",
+    "max_identical_run",
+    "log_ensemble_collapse_diagnostic",
+    "prefill_member_gpu_inputs",
+    "trim_cuda_prefill_pool_if_high",
+]

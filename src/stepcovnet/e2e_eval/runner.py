@@ -23,9 +23,9 @@ from stepcovnet.e2e_eval import (
     types,
 )
 from stepcovnet.e2e_eval import watchdog as watchdog_mod
-from stepcovnet.selection import evaluation as selection_eval
 from stepcovnet.ssl import features as ssl_features
 from stepcovnet.stage1 import inference as stage1_inference
+from stepcovnet.stage2 import evaluation as selection_eval
 
 
 def _run_phase2_superbatches(

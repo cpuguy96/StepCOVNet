@@ -6,7 +6,7 @@ import numpy as np
 
 from stepcovnet import beat_tracking
 from stepcovnet.generator import intro_holds
-from stepcovnet.selection import hold_state
+from stepcovnet.stage2 import hold_state
 
 
 def _make_grid(

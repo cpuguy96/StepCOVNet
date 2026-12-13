@@ -1,0 +1,461 @@
+"""PAD note-kind rate controller, target bands, and Stage-1 hold rate-control scaling."""
+
+from __future__ import annotations
+
+import contextlib
+import contextvars
+import dataclasses
+import math
+from collections.abc import Iterator, Mapping
+
+import numpy as np
+
+from stepcovnet.stage2 import constants, hold_state
+from stepcovnet.stage2.evaluation.sampling import guards
+
+__all__ = [
+    "CP0_HIHOLD2_PAD_NOTE_KIND_BANDS",
+    "CP0_HIHOLD_PAD_NOTE_KIND_BANDS",
+    "CP0_PAD_NOTE_KIND_BANDS",
+    "DEFAULT_PAD_HOLD_TAP_CAPS",
+    "DEFAULT_PAD_NOTE_KIND_BANDS",
+    "NoteKindRateController",
+    "VALID_RATE_CONTROL_BANDS",
+    "get_s1_hold_prob_at_step",
+    "rate_control_bands_scope",
+    "resolve_pad_rate_control_spec",
+    "resolve_s1_hold_rate_bands",
+    "validate_rate_control_bands",
+    "validate_s1_hold_rate_control",
+    "validate_s1_hold_rc_gate",
+]
+
+
+DEFAULT_PAD_NOTE_KIND_BANDS: dict[
+    str, tuple[tuple[float, float], tuple[float, float]]
+] = {
+    "beginner": ((0.0, 0.025), (0.010, 0.040)),
+    "easy": ((0.025, 0.095), (0.015, 0.050)),
+    "medium": ((0.045, 0.130), (0.030, 0.065)),
+    "hard": ((0.065, 0.150), (0.035, 0.075)),
+    "challenge": ((0.065, 0.160), (0.040, 0.085)),
+}
+
+
+CP0_PAD_NOTE_KIND_BANDS: dict[str, tuple[tuple[float, float], tuple[float, float]]] = {
+    "beginner": ((0.0, 0.010), (0.010, 0.040)),
+    "easy": ((0.015, 0.045), (0.015, 0.050)),
+    "medium": ((0.035, 0.080), (0.030, 0.065)),
+    "hard": ((0.045, 0.095), (0.035, 0.075)),
+    "challenge": ((0.025, 0.085), (0.040, 0.085)),
+}
+
+
+def _with_hold_max_overrides(
+    base_bands: Mapping[str, tuple[tuple[float, float], tuple[float, float]]],
+    hold_max_by_diff: Mapping[str, float],
+) -> dict[str, tuple[tuple[float, float], tuple[float, float]]]:
+    """Return a copy of ``base_bands`` overriding only ``hold_max`` per difficulty."""
+    return {
+        diff: ((float(hold_band[0]), float(hold_max_by_diff[diff])), jump_band)
+        for diff, (hold_band, jump_band) in base_bands.items()
+    }
+
+
+CP0_HIHOLD_PAD_NOTE_KIND_BANDS: dict[
+    str, tuple[tuple[float, float], tuple[float, float]]
+] = _with_hold_max_overrides(
+    CP0_PAD_NOTE_KIND_BANDS,
+    {
+        "beginner": 0.03,
+        "easy": 0.10,
+        "medium": 0.18,
+        "hard": 0.22,
+        "challenge": 0.22,
+    },
+)
+
+
+CP0_HIHOLD2_PAD_NOTE_KIND_BANDS: dict[
+    str, tuple[tuple[float, float], tuple[float, float]]
+] = _with_hold_max_overrides(
+    CP0_PAD_NOTE_KIND_BANDS,
+    {
+        "beginner": 0.04,
+        "easy": 0.14,
+        "medium": 0.25,
+        "hard": 0.28,
+        "challenge": 0.28,
+    },
+)
+
+
+_RATE_CONTROL_BAND_TABLES: dict[
+    str, dict[str, tuple[tuple[float, float], tuple[float, float]]]
+] = {
+    "v4": DEFAULT_PAD_NOTE_KIND_BANDS,
+    "cp0": CP0_PAD_NOTE_KIND_BANDS,
+    "cp0_hihold": CP0_HIHOLD_PAD_NOTE_KIND_BANDS,
+    "cp0_hihold2": CP0_HIHOLD2_PAD_NOTE_KIND_BANDS,
+}
+
+
+VALID_RATE_CONTROL_BANDS: tuple[str, ...] = (
+    "v4",
+    "cp0",
+    "cp0_hihold",
+    "cp0_hihold2",
+)
+
+
+_ACTIVE_RATE_CONTROL_BANDS: contextvars.ContextVar[str] = contextvars.ContextVar(
+    "_ACTIVE_RATE_CONTROL_BANDS", default="v4"
+)
+
+
+def validate_rate_control_bands(bands: str) -> str:
+    """Validate note-kind rate control band preset name."""
+    norm = str(bands).strip().lower()
+    if norm not in VALID_RATE_CONTROL_BANDS:
+        raise ValueError(
+            f"rate_control_bands must be one of {VALID_RATE_CONTROL_BANDS}, got {bands!r}"
+        )
+    return norm
+
+
+@contextlib.contextmanager
+def rate_control_bands_scope(bands: str) -> Iterator[str]:
+    """Temporarily bind the active rate-control band preset in the current context."""
+    norm = validate_rate_control_bands(bands)
+    token = _ACTIVE_RATE_CONTROL_BANDS.set(norm)
+    try:
+        yield norm
+    finally:
+        _ACTIVE_RATE_CONTROL_BANDS.reset(token)
+
+
+DEFAULT_PAD_HOLD_TAP_CAPS: dict[str, int] = {
+    "beginner": 1,
+    "easy": 1,
+    "medium": 2,
+    "hard": 3,
+    "challenge": 3,
+}
+
+
+def validate_s1_hold_rate_control(strength: float) -> float:
+    """Validate Stage-1 hold-guided rate control blend strength in ``[0.0, 1.0]``."""
+    s = float(strength)
+    if not math.isfinite(s) or not (0.0 <= s <= 1.0):
+        raise ValueError(
+            f"s1_hold_rate_control must be finite and in [0.0, 1.0], got {strength!r}"
+        )
+    return s
+
+
+def validate_s1_hold_rc_gate(gate: float) -> float:
+    """Validate Stage-1 hold-prob step gate for rate-control boosts in ``[0.0, 1.0]``."""
+    g = float(gate)
+    if not math.isfinite(g) or not (0.0 <= g <= 1.0):
+        raise ValueError(
+            f"s1_hold_rc_gate must be finite and in [0.0, 1.0], got {gate!r}"
+        )
+    return g
+
+
+def get_s1_hold_prob_at_step(
+    s1_hold_probs: np.ndarray | None,
+    t_idx: int,
+) -> float | None:
+    """Return scalar Stage-1 hold probability at ``t_idx``, or ``None`` if absent."""
+    if s1_hold_probs is None or t_idx < 0 or t_idx >= int(s1_hold_probs.shape[0]):
+        return None
+    return float(s1_hold_probs[t_idx])
+
+
+def resolve_s1_hold_rate_bands(
+    base_hold_min: float,
+    base_hold_max: float,
+    s1_hold_probs: np.ndarray | None,
+    *,
+    strength: float = 0.0,
+) -> tuple[float, float]:
+    """Blend chart-level Stage-1 ``mean(s1_hold_probs)`` into ``(hold_min, hold_max)``.
+
+    Args:
+        base_hold_min: Base difficulty hold-start rate lower bound.
+        base_hold_max: Base difficulty hold-start rate upper bound.
+        s1_hold_probs: Optional 1D Stage-1 hold-start probabilities for the chart.
+        strength: Blend weight in ``[0.0, 1.0]`` (``0.0`` returns base band).
+
+    Returns:
+        Effective ``(hold_min, hold_max)`` tuple.
+    """
+    s = validate_s1_hold_rate_control(strength)
+    base_lo = float(base_hold_min)
+    base_hi = float(base_hold_max)
+    if s == 0.0 or s1_hold_probs is None:
+        return base_lo, base_hi
+    arr = np.asarray(s1_hold_probs, dtype=np.float64).reshape(-1)
+    finite = arr[np.isfinite(arr)]
+    if finite.size == 0:
+        return base_lo, base_hi
+    mean_hp = float(np.mean(np.clip(finite, 0.0, 1.0)))
+    target_lo = (
+        0.0 if base_lo <= 0.0 else float(np.clip(0.50 * (mean_hp - 0.02), 0.0, 0.50))
+    )
+    target_hi = float(np.clip(max(mean_hp + 0.02, target_lo + 0.02), target_lo, 0.65))
+    eff_lo = (1.0 - s) * base_lo + s * target_lo
+    eff_hi = max(eff_lo, (1.0 - s) * base_hi + s * target_hi)
+    return float(eff_lo), float(eff_hi)
+
+
+def resolve_pad_rate_control_spec(
+    difficulty: str,
+    *,
+    bands: str | None = None,
+) -> tuple[tuple[float, float], tuple[float, float], int]:
+    """Return ``((hold_min, hold_max), (jump_min, jump_max), tap_cap)``."""
+    key = str(difficulty).strip().lower()
+    band_mode = validate_rate_control_bands(
+        _ACTIVE_RATE_CONTROL_BANDS.get() if bands is None else bands
+    )
+    band_table = _RATE_CONTROL_BAND_TABLES[band_mode]
+    hold_band, jump_band = band_table.get(key, ((0.030, 0.085), (0.035, 0.075)))
+    tap_cap = DEFAULT_PAD_HOLD_TAP_CAPS.get(key, 3)
+    return hold_band, jump_band, tap_cap
+
+
+@dataclasses.dataclass
+class NoteKindRateController:
+    """Deadband note-kind/crossover rate controller and active-hold tap-cap release guard."""
+
+    hold_min: float
+    hold_max: float
+    jump_min: float
+    jump_max: float
+    max_taps_while_held: int = 2
+    gain: float = 80.0
+    prior_steps: float = 25.0
+    min_bias: float = -1.5
+    max_bias: float = 2.5
+    min_hold_gap_beats: float = 0.50
+    min_raw_hold_prob: float = 0.06
+    min_raw_jump_prob: float = 0.005
+    crossover_min: float = 0.0
+    crossover_max: float = 1.0
+    crossover_deadband: float = 0.0
+    crossover_min_raw_prob: float = guards.DEFAULT_CROSSOVER_MIN_RAW_PROB
+    s1_hold_rc_gate: float = 0.0
+    apply_note_kind: bool = True
+    steps: int = 0
+    n_holds: int = 0
+    n_jumps: int = 0
+    n_single_steps: int = 0
+    n_crossovers: int = 0
+    active_holds: np.ndarray = dataclasses.field(
+        default_factory=lambda: np.zeros((constants.N_PANELS,), dtype=bool)
+    )
+    taps_while_held: np.ndarray = dataclasses.field(
+        default_factory=lambda: np.zeros((constants.N_PANELS,), dtype=np.int32)
+    )
+
+    def __post_init__(self) -> None:
+        self.crossover_deadband = guards.validate_crossover_deadband(
+            self.crossover_deadband
+        )
+        self.crossover_min_raw_prob = float(self.crossover_min_raw_prob)
+        self.s1_hold_rc_gate = validate_s1_hold_rc_gate(self.s1_hold_rc_gate)
+
+    @classmethod
+    def for_difficulty(
+        cls,
+        difficulty: str,
+        *,
+        bands: str | None = None,
+        crossover_deadband: float = 0.0,
+        apply_note_kind: bool = True,
+        s1_hold_start_probs: np.ndarray | None = None,
+        s1_hold_rate_control: float = 0.0,
+        s1_hold_rc_gate: float = 0.0,
+    ) -> NoteKindRateController:
+        """Construct a controller configured for ``difficulty``."""
+        (h_min, h_max), (j_min, j_max), tap_cap = resolve_pad_rate_control_spec(
+            difficulty, bands=bands
+        )
+        h_min, h_max = resolve_s1_hold_rate_bands(
+            h_min,
+            h_max,
+            s1_hold_start_probs,
+            strength=s1_hold_rate_control,
+        )
+        c_min, c_max = guards.resolve_pad_crossover_band(difficulty)
+        return cls(
+            hold_min=h_min,
+            hold_max=h_max,
+            jump_min=j_min,
+            jump_max=j_max,
+            max_taps_while_held=tap_cap,
+            crossover_min=c_min,
+            crossover_max=c_max,
+            crossover_deadband=guards.validate_crossover_deadband(crossover_deadband),
+            s1_hold_rc_gate=validate_s1_hold_rc_gate(s1_hold_rc_gate),
+            apply_note_kind=bool(apply_note_kind),
+        )
+
+    def _deadband_delta(self, rate: float, lo: float, hi: float) -> float:
+        if lo > 0.0 and rate < lo:
+            return float(np.clip((lo - rate) * self.gain, 0.0, self.max_bias))
+        if rate > hi:
+            return float(np.clip((hi - rate) * self.gain, self.min_bias, 0.0))
+        return 0.0
+
+    def _crossover_deadband_delta(self) -> float:
+        if self.crossover_deadband <= 0.0 or self.crossover_min <= 0.0:
+            return 0.0
+        denom = float(self.n_single_steps) + self.prior_steps
+        if denom <= 0.0:
+            return 0.0
+        c_rate = (
+            float(self.n_crossovers) + self.prior_steps * self.crossover_min * 0.5
+        ) / denom
+        if c_rate < self.crossover_min:
+            return float(
+                np.clip(
+                    (self.crossover_min - c_rate) * self.gain,
+                    0.0,
+                    self.crossover_deadband,
+                )
+            )
+        return 0.0
+
+    def apply(
+        self,
+        logits: np.ndarray,
+        *,
+        holding: np.ndarray,
+        delta_beat_next: float,
+        foot_state: hold_state.FootStanceState | None = None,
+        step_beat: float | None = None,
+        step_time_sec: float | None = None,
+        legal_mask: np.ndarray | None = None,
+        precomputed_crossed_mask: np.ndarray | None = None,
+        s1_hold_prob: float | None = None,
+    ) -> np.ndarray:
+        """Apply deadband hold/jump/crossover adjustments and hold tap-cap pressure."""
+        h_delta = 0.0
+        j_delta = 0.0
+        overheld_panels: list[int] = []
+        if self.apply_note_kind:
+            denom = float(self.steps) + self.prior_steps
+            h_rate = (
+                float(self.n_holds) + self.prior_steps * self.hold_min * 0.5
+            ) / denom
+            j_rate = (
+                float(self.n_jumps) + self.prior_steps * self.jump_min * 0.5
+            ) / denom
+            h_delta = self._deadband_delta(h_rate, self.hold_min, self.hold_max)
+            j_delta = self._deadband_delta(j_rate, self.jump_min, self.jump_max)
+
+            if h_delta > 0.0 and (
+                float(np.sum(holding)) > 0.5
+                or float(delta_beat_next) < self.min_hold_gap_beats
+            ):
+                h_delta = 0.0
+
+            if (
+                h_delta > 0.0
+                and self.s1_hold_rc_gate > 0.0
+                and s1_hold_prob is not None
+            ):
+                hp_f = float(s1_hold_prob)
+                if not math.isfinite(hp_f) or hp_f < self.s1_hold_rc_gate:
+                    h_delta = 0.0
+
+            if h_delta > 0.0 or j_delta > 0.0:
+                raw_probs = guards._compute_raw_probs(logits)
+                if raw_probs is not None:
+                    if (
+                        h_delta > 0.0
+                        and float(raw_probs[constants.IS_HOLD_START_CLASS].sum())
+                        < self.min_raw_hold_prob
+                    ):
+                        h_delta = 0.0
+                    if (
+                        j_delta > 0.0
+                        and float(raw_probs[constants.IS_JUMP_CLASS].sum())
+                        < self.min_raw_jump_prob
+                    ):
+                        j_delta = 0.0
+
+            overheld_panels = [
+                p
+                for p in range(constants.N_PANELS)
+                if holding[p] > 0.5
+                and int(self.taps_while_held[p]) >= self.max_taps_while_held
+            ]
+
+        c_delta = self._crossover_deadband_delta() if foot_state is not None else 0.0
+        if h_delta == 0.0 and j_delta == 0.0 and not overheld_panels and c_delta == 0.0:
+            return logits
+
+        out = logits
+        if h_delta != 0.0 or j_delta != 0.0 or overheld_panels:
+            out = logits.copy()
+            if h_delta > 0.0:
+                out[guards._SINGLE_HOLD_START_CLASS] += h_delta
+            elif h_delta < 0.0:
+                out[constants.IS_HOLD_START_CLASS] += h_delta
+            if j_delta != 0.0:
+                out[guards._PURE_JUMP_CLASS] += j_delta
+            for p in overheld_panels:
+                not_release = constants.ARROW_TO_DIGITS[:, p] != 3
+                pen = (
+                    20.0
+                    if int(self.taps_while_held[p]) > self.max_taps_while_held
+                    else 4.0
+                )
+                out[not_release] -= pen
+
+        if c_delta > 0.0 and foot_state is not None:
+            out = guards.apply_crossover_penalty(
+                out,
+                foot_state,
+                penalty=-c_delta,
+                step_beat=step_beat,
+                step_time_sec=step_time_sec,
+                legal_mask=legal_mask,
+                precomputed_crossed_mask=precomputed_crossed_mask,
+                min_raw_prob=self.crossover_min_raw_prob,
+            )
+        return out
+
+    def update(self, code: int, *, is_crossover: bool = False) -> None:
+        """Advance step, note-kind, crossover, and taps-while-held counters."""
+        self.steps += 1
+        code_i = int(code)
+        if constants.IS_HOLD_START_CLASS[code_i]:
+            self.n_holds += 1
+        if constants.IS_JUMP_CLASS[code_i]:
+            self.n_jumps += 1
+        if 0 <= code_i < constants.N_ARROW_CLASSES and bool(
+            guards._SINGLE_PRESS_MASK[code_i]
+        ):
+            self.n_single_steps += 1
+            if is_crossover:
+                self.n_crossovers += 1
+        digits = constants.ARROW_TO_DIGITS[code_i]
+        for p in range(constants.N_PANELS):
+            if int(digits[p]) == 3:
+                self.active_holds[p] = False
+                self.taps_while_held[p] = 0
+        if bool(np.any(self.active_holds)) and bool(
+            np.any((digits == 1) | (digits == 2))
+        ):
+            for p in range(constants.N_PANELS):
+                if bool(self.active_holds[p]):
+                    self.taps_while_held[p] += 1
+        for p in range(constants.N_PANELS):
+            if int(digits[p]) == 2:
+                self.active_holds[p] = True
+                self.taps_while_held[p] = 0

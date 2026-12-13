@@ -7,8 +7,8 @@ import dataclasses
 
 import numpy as np
 
-from stepcovnet.selection import constants, datasets
 from stepcovnet.stacking.meta_stacker_training import losses
+from stepcovnet.stage2 import constants, datasets
 
 __all__ = [
     "apply_stage1_chart_jitter",

@@ -14,13 +14,8 @@ try:
     from scipy import optimize as scipy_optimize
 except ImportError:  # pragma: no cover - optional dependency guard
     scipy_optimize = None  # type: ignore[assignment]
-from stepcovnet.selection import (
-    config,
-    constants,
-    datasets,
-    hold_state,
-)
 from stepcovnet.stacking.ensemble import common, postproc
+from stepcovnet.stage2 import config, constants, datasets, hold_state
 
 
 class CandTopKStacker(nn.Module):

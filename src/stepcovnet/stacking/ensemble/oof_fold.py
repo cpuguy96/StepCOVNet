@@ -11,11 +11,8 @@ try:
     from scipy import optimize as scipy_optimize
 except ImportError:  # pragma: no cover - optional dependency guard
     scipy_optimize = None  # type: ignore[assignment]
-from stepcovnet.selection import (
-    config,
-    datasets,
-)
 from stepcovnet.stacking.ensemble import common, oof_mlp_fit, router_features
+from stepcovnet.stage2 import config, datasets
 
 
 def eval_hybrid_meta_router_fold(

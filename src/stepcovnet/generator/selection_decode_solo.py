@@ -7,9 +7,9 @@ import torch
 
 from stepcovnet import beat_tracking
 from stepcovnet.generator import arrow_models, selection_audio
-from stepcovnet.selection import config as selection_config
-from stepcovnet.selection import evaluation as selection_eval
-from stepcovnet.selection.evaluation import sampling
+from stepcovnet.stage2 import config as selection_config
+from stepcovnet.stage2 import evaluation as selection_eval
+from stepcovnet.stage2.evaluation import sampling
 
 
 def align_and_calibrate_s1_handoff(

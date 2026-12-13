@@ -6,20 +6,16 @@ import torch
 
 from stepcovnet.core import hold_duration
 from stepcovnet.e2e_eval import cli as e2e_cli
-from stepcovnet.selection import (
-    constants as sel_constants,
-)
-from stepcovnet.selection import (
-    eval as sel_eval,
-)
-from stepcovnet.selection import k4_itgpt_model
-from stepcovnet.selection.evaluation import sampling
 from stepcovnet.slot48 import dataset_cache
 from stepcovnet.stage1 import datasets as itgpt_datasets
 from stepcovnet.stage1.evaluation import grounding as itgpt_grounding
 from stepcovnet.stage1.evaluation import predict as itgpt_predict
 from stepcovnet.stage1.evaluation import slot48
 from stepcovnet.stage1.models.families import conformer_families
+from stepcovnet.stage2 import constants as sel_constants
+from stepcovnet.stage2 import eval as sel_eval
+from stepcovnet.stage2.evaluation import sampling
+from stepcovnet.stage2.models.families import k4_itgpt_model
 
 
 def test_hold_duration_buckets_and_loss() -> None:

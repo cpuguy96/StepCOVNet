@@ -14,7 +14,7 @@ import pathlib
 import sys
 import typing
 
-from stepcovnet.selection import scoreboard
+from stepcovnet.stage2 import scoreboard
 from tools import common
 
 REPO = pathlib.Path(__file__).resolve().parents[1]

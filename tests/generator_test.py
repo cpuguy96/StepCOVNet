@@ -9,10 +9,10 @@ import torch
 from stepcovnet import beat_tracking, generator
 from stepcovnet.core import metrics
 from stepcovnet.generator import cli as generate_script
-from stepcovnet.selection import config as sel_config
-from stepcovnet.selection import constants as sel_constants
-from stepcovnet.selection import models as sel_models
 from stepcovnet.stage1 import inference as stage1_inference
+from stepcovnet.stage2 import config as sel_config
+from stepcovnet.stage2 import constants as sel_constants
+from stepcovnet.stage2 import models as sel_models
 from tests._generator_test_helpers import _fake_grid, _tiny_itgpt_onset_model
 
 

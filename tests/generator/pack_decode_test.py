@@ -8,9 +8,9 @@ from torch import nn
 
 from stepcovnet import beat_tracking
 from stepcovnet.generator import arrow_models, pack_decode, selection_audio
-from stepcovnet.selection import config as selection_config
-from stepcovnet.selection import datasets as selection_datasets
-from stepcovnet.selection import evaluation as selection_eval
+from stepcovnet.stage2 import config as selection_config
+from stepcovnet.stage2 import datasets as selection_datasets
+from stepcovnet.stage2 import evaluation as selection_eval
 
 
 class PackDecodeTest(unittest.TestCase):

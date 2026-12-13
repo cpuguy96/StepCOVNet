@@ -7,8 +7,8 @@ import unittest
 import numpy as np
 import torch
 
-from stepcovnet.selection import config, constants, datasets, models
 from stepcovnet.stacking.ensemble import cache
+from stepcovnet.stage2 import config, constants, datasets, models
 
 
 def _toy_chart(song_key: str = "s_cache", n_steps: int = 4) -> datasets.SelectionChart:

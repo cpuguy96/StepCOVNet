@@ -9,7 +9,6 @@ import numpy as np
 import torch
 from torch import nn
 
-from stepcovnet.selection import hold_state
 from stepcovnet.stacking.meta_stacker import gpu_refine
 from stepcovnet.stacking.meta_stacker_cudagraph import (
     clear_meta_cg_cache,
@@ -23,6 +22,7 @@ from stepcovnet.stacking.meta_stacker_features import (
     resolve_family_groups,
     step_feature_dim,
 )
+from stepcovnet.stage2 import hold_state
 
 META_STACKER_FORMAT = "stepcovnet_selection_meta_stacker_v1"
 

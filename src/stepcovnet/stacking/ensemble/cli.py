@@ -9,8 +9,8 @@ try:
 except ImportError:  # pragma: no cover - optional dependency guard
     scipy_optimize = None  # type: ignore[assignment]
 
-from stepcovnet.selection.evaluation import roll_predict
 from stepcovnet.stacking.ensemble import common, reporting, runner
+from stepcovnet.stage2.evaluation import roll_predict
 
 
 def build_parser() -> argparse.ArgumentParser:

@@ -7,8 +7,8 @@ import numpy as np
 import pytest
 
 from stepcovnet import beat_tracking, e2e_eval, generator
-from stepcovnet.selection import constants as sel_constants
 from stepcovnet.stage1 import inference as stage1_inference
+from stepcovnet.stage2 import constants as sel_constants
 from tests import _e2e_eval_helpers
 from tests._e2e_eval_helpers import _healthy_summary
 

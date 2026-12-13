@@ -7,10 +7,10 @@ import unittest
 import numpy as np
 import torch
 
-from stepcovnet.selection import config, constants, datasets, hold_state
 from stepcovnet.stacking.ensemble import cand_features, cand_seq, cand_stacker, runner
 from stepcovnet.stacking.ensemble import cli as ensemble_cli
 from stepcovnet.stacking.ensemble import common as ensemble_common
+from stepcovnet.stage2 import config, constants, datasets, hold_state
 
 
 def _make_seq_chart(

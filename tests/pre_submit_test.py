@@ -331,7 +331,7 @@ class PreSubmitTest(unittest.TestCase):
             mock.patch.object(pre_submit, "_run_step", side_effect=_fake_run_step),
         ):
             pre_submit.main(
-                [*common_flags, "--tests", "tests/stage1/", "tests/selection/"]
+                [*common_flags, "--tests", "tests/stage1/", "tests/stage2/"]
             )
             pre_submit.main([*common_flags, "--tests", "tests/stage1"])
 
@@ -346,7 +346,7 @@ class PreSubmitTest(unittest.TestCase):
                     "auto",
                     "--dist=worksteal",
                     "tests/stage1/",
-                    "tests/selection/",
+                    "tests/stage2/",
                     "--no-cov",
                 ],
                 [

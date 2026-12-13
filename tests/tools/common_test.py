@@ -72,8 +72,8 @@ class ScriptsCommonTest(unittest.TestCase):
     def test_hoisted_script_modules_expose_all_contracts(self) -> None:
         from stepcovnet.e2e_eval import eval_cli as e2e_eval_cli
         from stepcovnet.generator import ui_runner
-        from stepcovnet.selection import scoreboard, teacher_bundle_io, teacher_cache
         from stepcovnet.stage1 import soup
+        from stepcovnet.stage2 import scoreboard, teacher_bundle_io, teacher_cache
 
         for mod in (
             e2e_eval_cli,

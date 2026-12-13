@@ -10,8 +10,8 @@ import numpy as np
 from stepcovnet.core import peak_pick
 from stepcovnet.e2e_eval import types
 from stepcovnet.onset_events import matching as onset_matching
-from stepcovnet.selection import constants as selection_constants
-from stepcovnet.selection import hold_state, playability
+from stepcovnet.stage2 import constants as selection_constants
+from stepcovnet.stage2 import hold_state, playability
 
 
 def max_same_panel_streak(arrow_codes: np.ndarray) -> int:

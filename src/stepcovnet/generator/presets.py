@@ -8,7 +8,7 @@ import os
 import pathlib
 from typing import Any
 
-from stepcovnet.selection import evaluation as selection_eval
+from stepcovnet.stage2 import evaluation as selection_eval
 
 SCHEMA_VERSION: int = 1
 DEFAULT_PRESET_ALIAS: str = "default"

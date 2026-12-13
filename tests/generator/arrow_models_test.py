@@ -6,7 +6,7 @@ import torch
 from torch import nn
 
 from stepcovnet.generator import arrow_models
-from stepcovnet.selection import config as selection_config
+from stepcovnet.stage2 import config as selection_config
 
 
 class ArrowModelsTest(unittest.TestCase):

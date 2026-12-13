@@ -7,9 +7,9 @@ import math
 
 import numpy as np
 
-from stepcovnet.selection import constants, hold_state
 from stepcovnet.stacking.meta_stacker_features import constants as feat_const
 from stepcovnet.stacking.meta_stacker_features import crossed, groups
+from stepcovnet.stage2 import constants, hold_state
 
 __all__ = ["build_step_cand_features"]
 

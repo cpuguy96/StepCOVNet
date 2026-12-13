@@ -8,9 +8,9 @@ from typing import Any
 import numpy as np
 import torch
 
-from stepcovnet.selection import constants
 from stepcovnet.stacking import meta_stacker
 from stepcovnet.stacking.meta_stacker_training import batches, jitter, losses, rollout
+from stepcovnet.stage2 import constants
 
 __all__ = ["train_meta_stacker_fold"]
 

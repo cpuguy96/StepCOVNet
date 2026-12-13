@@ -5,9 +5,9 @@ from __future__ import annotations
 from stepcovnet import (
     generator,
 )
-from stepcovnet.selection import config as sel_config
-from stepcovnet.selection import constants as sel_constants
-from stepcovnet.selection import models as sel_models
+from stepcovnet.stage2 import config as sel_config
+from stepcovnet.stage2 import constants as sel_constants
+from stepcovnet.stage2 import models as sel_models
 
 
 def _tiny_selection_arrow_wrapper() -> generator.SelectionArrowModelWrapper:

@@ -17,7 +17,14 @@ except ImportError:  # pragma: no cover - optional dependency guard
     scipy_optimize = None  # type: ignore[assignment]
 from stepcovnet import runtime
 from stepcovnet.core import metrics
-from stepcovnet.selection import (
+from stepcovnet.stacking.ensemble import (
+    cache,
+    cand_stacker,
+    common,
+    oof_router,
+    postproc,
+)
+from stepcovnet.stage2 import (
     config,
     constants,
     datasets,
@@ -25,13 +32,6 @@ from stepcovnet.selection import (
     hold_state,
     models,
     playability,
-)
-from stepcovnet.stacking.ensemble import (
-    cache,
-    cand_stacker,
-    common,
-    oof_router,
-    postproc,
 )
 
 

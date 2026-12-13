@@ -9,7 +9,7 @@ import hashlib
 import numpy as np
 
 from stepcovnet import beat_tracking
-from stepcovnet.selection.evaluation import sampling
+from stepcovnet.stage2.evaluation import sampling
 
 SCHEMA_VERSION = "e2e_eval_v1"
 

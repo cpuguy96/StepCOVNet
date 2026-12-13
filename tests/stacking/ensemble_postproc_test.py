@@ -7,18 +7,16 @@ import unittest
 
 import numpy as np
 
-from stepcovnet.selection import constants, datasets, hold_state
 from stepcovnet.stacking.ensemble import cand_features, cand_stacker, oof_router, runner
 from stepcovnet.stacking.ensemble import cli as ensemble_cli
 from stepcovnet.stacking.ensemble import common as ensemble_common
 from stepcovnet.stacking.ensemble import postproc as ensemble_postproc
-from tests.selection.meta_router_mlp_test import (
-    _make_synthetic_chart,
-)
+from stepcovnet.stage2 import constants, datasets, hold_state
 from tests.stacking._ensemble_postproc_helpers import (
     _make_valid_hold_chart,
     setup_oof_ensemble_env,
 )
+from tests.stage2.meta_router_mlp_test import _make_synthetic_chart
 
 
 class EnsemblePostprocTest(unittest.TestCase):

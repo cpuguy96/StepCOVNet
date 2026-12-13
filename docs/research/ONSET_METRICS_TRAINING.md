@@ -6,7 +6,7 @@
 - **Stage-1 ITGPT placement:** [`src/stepcovnet/stage1/trainers/`](../../src/stepcovnet/stage1/trainers/__init__.py) (`scripts/train_itgpt_placement.py`)
 - **Stage-1 DDCL placement:** [`src/stepcovnet/baselines/ddcl/trainers.py`](../../src/stepcovnet/baselines/ddcl/trainers.py) (`scripts/train_ddcl_placement.py`)
 - **Stage-1 DDC placement:** [`src/stepcovnet/baselines/ddc/trainers.py`](../../src/stepcovnet/baselines/ddc/trainers.py) (`scripts/train_ddc_placement.py`)
-- **Stage-2 Step selection:** [`src/stepcovnet/selection/trainers.py`](../../src/stepcovnet/selection/trainers.py) (`scripts/train_selection.py`)
+- **Stage-2 Step selection:** [`src/stepcovnet/stage2/trainers.py`](../../src/stepcovnet/stage2/trainers.py) (`scripts/train_selection.py`)
 
 ---
 

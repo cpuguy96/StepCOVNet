@@ -8,17 +8,11 @@ import numpy as np
 import torch
 
 from stepcovnet.core import metrics
-from stepcovnet.selection import (
-    config as sel_config,
-)
-from stepcovnet.selection import (
-    constants as sel_constants,
-)
-from stepcovnet.selection import (
-    datasets as sel_datasets,
-)
-from stepcovnet.selection import evaluation, hold_state
 from stepcovnet.stacking import meta_stacker
+from stepcovnet.stage2 import config as sel_config
+from stepcovnet.stage2 import constants as sel_constants
+from stepcovnet.stage2 import datasets as sel_datasets
+from stepcovnet.stage2 import evaluation, hold_state
 
 
 def _make_dummy_chart(n_steps: int = 16) -> sel_datasets.SelectionChart:

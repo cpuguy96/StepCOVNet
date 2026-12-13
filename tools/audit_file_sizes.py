@@ -258,7 +258,7 @@ def group_key_for_path(rel_posix: str) -> str:
         rel_posix: Repo-relative POSIX path string.
 
     Returns:
-        Short group key such as ``src/stepcovnet/selection/`` or ``scripts/``.
+        Short group key such as ``src/stepcovnet/stage2/`` or ``scripts/``.
     """
     parts = pathlib.PurePosixPath(rel_posix).parts
     if len(parts) >= 3 and parts[0] == "src" and parts[1] == "stepcovnet":

@@ -8,11 +8,9 @@ import tempfile
 
 import numpy as np
 
-from stepcovnet.selection import constants, datasets, hold_state
 from stepcovnet.stacking.ensemble import runner
-from tests.selection.meta_router_mlp_test import (
-    _write_two_dummy_ddcl_checkpoints,
-)
+from stepcovnet.stage2 import constants, datasets, hold_state
+from tests.stage2.meta_router_mlp_test import _write_two_dummy_ddcl_checkpoints
 
 
 def _make_valid_hold_chart(

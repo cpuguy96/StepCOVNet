@@ -1,0 +1,543 @@
+"""Batched autoregressive hold-state lookahead resolver across active charts."""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from typing import Any
+
+import numpy as np
+import torch
+
+from stepcovnet.stacking import meta_stacker as meta_stacker_mod
+from stepcovnet.stage2 import hold_state, motif
+from stepcovnet.stage2.evaluation import (
+    ensemble_prepare,
+    hold_lookahead_beam_step,
+    hold_lookahead_core,
+    hold_lookahead_state,
+    sampling,
+)
+
+_step_batched_beam_ensemble_logits = (
+    hold_lookahead_beam_step.step_batched_beam_ensemble_logits
+)
+
+
+def _resolve_trig_group_choices(
+    prep: ensemble_prepare.EnsembleBatchPrep,
+    t: int,
+    *,
+    trig_specs: Sequence[tuple[int, int, int, bool, float, np.ndarray, np.ndarray]],
+    top_m_val: int,
+    source_caches: Sequence[dict[str, Any]],
+    rate_ctrls: Sequence[sampling.NoteKindRateController | None],
+    generated_lists: Sequence[list[int]],
+    consec_du_hists: Sequence[list[int]],
+    holding_mat: np.ndarray,
+    last_active_mat: np.ndarray,
+    has_active_mat: np.ndarray,
+    foot_states: Sequence[hold_state.FootStanceState],
+    meta_hidden_next: torch.Tensor | None,
+    weights: Sequence[float],
+    weights_t: torch.Tensor,
+    blend_mode: str,
+    meta_stacker: meta_stacker_mod.CausalEnsembleMetaStacker | None,
+    device: torch.device,
+    need_crossed_mask: bool,
+    hold_start_bias: float,
+    enforce_validity: bool,
+    repetition_penalty_base: float,
+    hold_chain_penalty: float,
+    crossover_penalty: float,
+    doublestep_penalty: float,
+    s1_hold_prior_alpha: float,
+    s1_hold_prior_center: float,
+    note_kind_temperature: float,
+    s1_hold_prior_jump_guard: str,
+    s1_hold_end_alpha: float,
+    s1_hold_end_center: float,
+    row_decoding: Sequence[dict[str, Any] | None] | None,
+) -> dict[int, int]:
+    """Evaluate one surrogate-width group of triggered charts over ``H`` steps."""
+    sur_indices, sur_weights = hold_lookahead_state.select_lookahead_surrogate_members(
+        weights, top_m_val
+    )
+    is_surrogate = len(sur_indices) < len(weights)
+    member_indices = sur_indices if is_surrogate else None
+    sur_weights_t = (
+        torch.tensor(sur_weights, device=device, dtype=torch.float32).view(
+            1, len(sur_indices), 1
+        )
+        if is_surrogate
+        else weights_t
+    )
+
+    chart_root_cands: dict[int, np.ndarray] = {}
+    chart_end_t: dict[int, int] = {}
+    chart_cfg: dict[int, tuple[int, bool]] = {}
+    beam_orig_b: list[int] = []
+    beam_scores: list[float] = []
+    beam_first_act: list[int] = []
+    beam_prev_tok: list[int] = []
+    beam_gen: list[list[int]] = []
+    beam_consec_du: list[list[int]] = []
+    beam_holding: list[np.ndarray] = []
+    beam_last_active: list[np.ndarray] = []
+    beam_has_active: list[np.ndarray] = []
+    beam_foot: list[hold_state.FootStanceState] = []
+    beam_rc: list[sampling.NoteKindRateController | None] = []
+
+    max_end_t = t
+    for b, h_b, k_b, mbr_b, _gate_b, lp_0, cand_0 in trig_specs:
+        ch = prep.ref_charts[b]
+        n_b = int(prep.n_steps_arr[b])
+        end_t_b = min(n_b - 1, t + h_b)
+        max_end_t = max(max_end_t, end_t_b)
+        chart_root_cands[b] = cand_0
+        chart_end_t[b] = end_t_b
+        chart_cfg[b] = (k_b, mbr_b)
+        b_beat = float(ch.beats[t])
+        b_time = float(ch.times_sec[t])
+        for a_np in cand_0:
+            a_i = int(a_np)
+            nh, nlb, nha, nfs, rc_c = hold_lookahead_state.advance_beam_step_state(
+                holding_mat[b],
+                last_active_mat[b],
+                has_active_mat[b],
+                foot_states[b],
+                rate_ctrls[b],
+                action=a_i,
+                beat=b_beat,
+                time_sec=b_time,
+            )
+            beam_orig_b.append(b)
+            beam_scores.append(float(lp_0[a_i]))
+            beam_first_act.append(a_i)
+            beam_prev_tok.append(a_i)
+            beam_gen.append(generated_lists[b] + [a_i])
+            beam_consec_du.append(
+                consec_du_hists[b]
+                + [motif.update_consec_du(consec_du_hists[b][-1], a_i)]
+            )
+            beam_holding.append(nh)
+            beam_last_active.append(nlb)
+            beam_has_active.append(nha)
+            beam_foot.append(nfs)
+            beam_rc.append(rc_c)
+
+    beam_caches, beam_meta_hidden = hold_lookahead_state.gather_beam_caches_and_meta(
+        prep.member_prepared,
+        source_caches,
+        None if is_surrogate else meta_hidden_next,
+        beam_orig_b,
+        device=device,
+        step_idx=t,
+        member_indices=member_indices,
+    )
+
+    finished_beams: dict[int, list[tuple[float, int]]] = {}
+    for tau in range(t + 1, max_end_t + 1):
+        act_indices = [
+            bi for bi, ob in enumerate(beam_orig_b) if tau <= chart_end_t[ob]
+        ]
+        if not act_indices:
+            break
+        if len(act_indices) < len(beam_orig_b):
+            beam_caches, beam_meta_hidden = (
+                hold_lookahead_state.gather_beam_caches_and_meta(
+                    prep.member_prepared,
+                    beam_caches,
+                    beam_meta_hidden,
+                    act_indices,
+                    device=device,
+                    member_indices=member_indices,
+                )
+            )
+            beam_orig_b = [beam_orig_b[i] for i in act_indices]
+            beam_scores = [beam_scores[i] for i in act_indices]
+            beam_first_act = [beam_first_act[i] for i in act_indices]
+            beam_prev_tok = [beam_prev_tok[i] for i in act_indices]
+            beam_gen = [beam_gen[i] for i in act_indices]
+            beam_consec_du = [beam_consec_du[i] for i in act_indices]
+            beam_holding = [beam_holding[i] for i in act_indices]
+            beam_last_active = [beam_last_active[i] for i in act_indices]
+            beam_has_active = [beam_has_active[i] for i in act_indices]
+            beam_foot = [beam_foot[i] for i in act_indices]
+            beam_rc = [beam_rc[i] for i in act_indices]
+
+        logits_tau, legal_tau, crossed_tau, next_caches, next_meta_h = (
+            hold_lookahead_beam_step.step_batched_beam_ensemble_logits(
+                prep,
+                tau,
+                beam_orig_b=beam_orig_b,
+                beam_prev_tok=beam_prev_tok,
+                beam_gen=beam_gen,
+                beam_consec_du=beam_consec_du,
+                beam_holding=beam_holding,
+                beam_last_active=beam_last_active,
+                beam_has_active=beam_has_active,
+                beam_foot=beam_foot,
+                beam_caches=beam_caches,
+                beam_meta_hidden=beam_meta_hidden,
+                weights=weights,
+                weights_t=weights_t,
+                blend_mode=blend_mode,
+                meta_stacker=meta_stacker,
+                device=device,
+                need_crossed_mask=need_crossed_mask,
+                member_indices=member_indices,
+                surrogate_weights_t=sur_weights_t,
+            )
+        )
+
+        per_chart_cands: dict[int, list[tuple[float, int, int, int]]] = {}
+        for bi, orig_b in enumerate(beam_orig_b):
+            rd = row_decoding[orig_b] if row_decoding is not None else None
+            r_hb, r_rep, r_hc, r_cr, r_ds, r_a, r_c, r_nk, r_jg, r_hea, r_hec = (
+                hold_lookahead_state.beam_row_decoding_params(
+                    rd,
+                    hold_start_bias=hold_start_bias,
+                    repetition_penalty_base=repetition_penalty_base,
+                    hold_chain_penalty=hold_chain_penalty,
+                    crossover_penalty=crossover_penalty,
+                    doublestep_penalty=doublestep_penalty,
+                    s1_hold_prior_alpha=s1_hold_prior_alpha,
+                    s1_hold_prior_center=s1_hold_prior_center,
+                    note_kind_temperature=note_kind_temperature,
+                    s1_hold_prior_jump_guard=s1_hold_prior_jump_guard,
+                    s1_hold_end_alpha=s1_hold_end_alpha,
+                    s1_hold_end_center=s1_hold_end_center,
+                )
+            )
+            ch = prep.ref_charts[orig_b]
+            lp_tau, leg_tau = hold_lookahead_state.score_chart_step_logprobs(
+                logits_tau[bi],
+                chart=ch,
+                t_idx=tau,
+                n_steps=int(prep.n_steps_arr[orig_b]),
+                generated=beam_gen[bi],
+                holding=beam_holding[bi],
+                foot_state=beam_foot[bi],
+                rate_ctrl=beam_rc[bi],
+                hold_start_bias=r_hb,
+                enforce_validity=enforce_validity,
+                repetition_penalty_base=r_rep,
+                hold_chain_penalty=r_hc,
+                crossover_penalty=r_cr,
+                doublestep_penalty=r_ds,
+                s1_hold_prior_alpha=r_a,
+                s1_hold_prior_center=r_c,
+                note_kind_temperature=r_nk,
+                s1_hold_prior_jump_guard=r_jg,
+                s1_hold_end_alpha=r_hea,
+                s1_hold_end_center=r_hec,
+                precomputed_legal_mask=legal_tau[bi] if enforce_validity else None,
+                precomputed_crossed_mask=crossed_tau[bi],
+            )
+            k_b, _ = chart_cfg[orig_b]
+            hb_tau = hold_lookahead_core.hold_bits_from_array(beam_holding[bi])
+            c_tau = hold_lookahead_core.select_lookahead_candidates(
+                lp_tau,
+                leg_tau,
+                hb_tau,
+                beam_width=k_b,
+                diverse_hold_states=False,
+            )
+            bucket = per_chart_cands.setdefault(orig_b, [])
+            for a2_np in c_tau:
+                a2 = int(a2_np)
+                bucket.append(
+                    (beam_scores[bi] + float(lp_tau[a2]), bi, beam_first_act[bi], a2)
+                )
+
+        surv_parent: list[int] = []
+        nxt_orig_b: list[int] = []
+        nxt_scores: list[float] = []
+        nxt_first_act: list[int] = []
+        nxt_prev_tok: list[int] = []
+        nxt_gen: list[list[int]] = []
+        nxt_consec_du: list[list[int]] = []
+        nxt_holding: list[np.ndarray] = []
+        nxt_last_active: list[np.ndarray] = []
+        nxt_has_active: list[np.ndarray] = []
+        nxt_foot: list[hold_state.FootStanceState] = []
+        nxt_rc: list[sampling.NoteKindRateController | None] = []
+
+        for orig_b, entries in per_chart_cands.items():
+            k_b, mbr_b = chart_cfg[orig_b]
+            end_t_b = chart_end_t[orig_b]
+            entries.sort(key=lambda item: -item[0])
+            cap = k_b * 2 if (mbr_b and tau < end_t_b) else k_b
+            kept = entries[:cap]
+            if tau == end_t_b:
+                finished_beams[orig_b] = [(sc, fa) for sc, _, fa, _ in kept]
+                continue
+            ch = prep.ref_charts[orig_b]
+            b_beat = float(ch.beats[tau])
+            b_time = float(ch.times_sec[tau])
+            for sc, p_bi, fa, a2 in kept:
+                nh, nlb, nha, nfs, rc_c = hold_lookahead_state.advance_beam_step_state(
+                    beam_holding[p_bi],
+                    beam_last_active[p_bi],
+                    beam_has_active[p_bi],
+                    beam_foot[p_bi],
+                    beam_rc[p_bi],
+                    action=a2,
+                    beat=b_beat,
+                    time_sec=b_time,
+                )
+                surv_parent.append(p_bi)
+                nxt_orig_b.append(orig_b)
+                nxt_scores.append(sc)
+                nxt_first_act.append(fa)
+                nxt_prev_tok.append(a2)
+                nxt_gen.append(beam_gen[p_bi] + [a2])
+                nxt_consec_du.append(
+                    beam_consec_du[p_bi]
+                    + [motif.update_consec_du(beam_consec_du[p_bi][-1], a2)]
+                )
+                nxt_holding.append(nh)
+                nxt_last_active.append(nlb)
+                nxt_has_active.append(nha)
+                nxt_foot.append(nfs)
+                nxt_rc.append(rc_c)
+
+        if not surv_parent:
+            break
+        beam_caches, beam_meta_hidden = (
+            hold_lookahead_state.gather_beam_caches_and_meta(
+                prep.member_prepared,
+                next_caches,
+                next_meta_h,
+                surv_parent,
+                device=device,
+                member_indices=member_indices,
+            )
+        )
+        beam_orig_b = nxt_orig_b
+        beam_scores = nxt_scores
+        beam_first_act = nxt_first_act
+        beam_prev_tok = nxt_prev_tok
+        beam_gen = nxt_gen
+        beam_consec_du = nxt_consec_du
+        beam_holding = nxt_holding
+        beam_last_active = nxt_last_active
+        beam_has_active = nxt_has_active
+        beam_foot = nxt_foot
+        beam_rc = nxt_rc
+
+    decisions: dict[int, int] = {}
+    for b, _, _, mbr_b, _, _, cand_0 in trig_specs:
+        pairs = finished_beams.get(b, [])
+        if not pairs:
+            decisions[b] = int(cand_0[0])
+            continue
+        scs = np.asarray([p[0] for p in pairs], dtype=np.float64)
+        fas = np.asarray([p[1] for p in pairs], dtype=np.int64)
+        decisions[b] = hold_lookahead_core.aggregate_mbr_or_map(
+            scs, fas, cand_0, use_marginal=mbr_b
+        )
+    return decisions
+
+
+def resolve_batched_lookahead_choices(
+    prep: ensemble_prepare.EnsembleBatchPrep,
+    t: int,
+    *,
+    ens_logits_np: np.ndarray,
+    active_mask: np.ndarray,
+    is_last_arr: np.ndarray,
+    rate_ctrls: Sequence[sampling.NoteKindRateController | None],
+    generated_lists: Sequence[list[int]],
+    consec_du_hists: Sequence[list[int]],
+    holding_mat: np.ndarray,
+    last_active_mat: np.ndarray,
+    has_active_mat: np.ndarray,
+    foot_states: Sequence[hold_state.FootStanceState],
+    legal_np: np.ndarray,
+    crossed_full_np: np.ndarray,
+    meta_hidden_next: torch.Tensor | None,
+    weights: Sequence[float],
+    weights_t: torch.Tensor,
+    blend_mode: str,
+    meta_stacker: meta_stacker_mod.CausalEnsembleMetaStacker | None,
+    device: torch.device,
+    need_crossed_mask: bool,
+    hold_lookahead: int,
+    mbr_beam: int,
+    mbr_use_marginal: bool,
+    hold_lookahead_margin: float,
+    diverse_hold_states: bool,
+    hold_start_bias: float,
+    enforce_validity: bool,
+    repetition_penalty_base: float,
+    hold_chain_penalty: float,
+    crossover_penalty: float,
+    doublestep_penalty: float,
+    s1_hold_prior_alpha: float,
+    s1_hold_prior_center: float,
+    note_kind_temperature: float,
+    s1_hold_prior_jump_guard: str = sampling.DEFAULT_S1_HOLD_PRIOR_JUMP_GUARD,
+    s1_hold_end_alpha: float = sampling.DEFAULT_S1_HOLD_END_ALPHA,
+    s1_hold_end_center: float = sampling.DEFAULT_S1_HOLD_END_CENTER,
+    hold_lookahead_top_m: int = 0,
+    source_caches: Sequence[dict[str, Any]] | None = None,
+    row_decoding: Sequence[dict[str, Any] | None] | None = None,
+) -> dict[int, int]:
+    """Evaluate triggered charts' ``H``-step ``K``-beam lookahead in batches.
+
+    Returns a mapping ``{chart_row_idx: chosen_arrow_code}`` for charts that
+    triggered lookahead at step ``t``; non-triggered charts are omitted.
+    """
+    real_b_cnt = prep.real_b_cnt
+    default_top_m = hold_lookahead_state.validate_hold_lookahead_top_m(
+        hold_lookahead_top_m
+    )
+    trig_by_top_m: dict[
+        int, list[tuple[int, int, int, bool, float, np.ndarray, np.ndarray]]
+    ] = {}
+    for b in range(real_b_cnt):
+        if not active_mask[b] or bool(is_last_arr[b]):
+            continue
+        rd = row_decoding[b] if row_decoding is not None else None
+        h_b = (
+            int(rd.get("hold_lookahead", hold_lookahead))
+            if rd is not None
+            else hold_lookahead
+        )
+        k_b = int(rd.get("mbr_beam", mbr_beam)) if rd is not None else mbr_beam
+        if h_b <= 0 or k_b <= 1:
+            continue
+        mbr_b = (
+            bool(rd.get("mbr_use_marginal", mbr_use_marginal))
+            if rd is not None
+            else mbr_use_marginal
+        )
+        gate_b = (
+            float(rd.get("hold_lookahead_margin", hold_lookahead_margin))
+            if rd is not None
+            else hold_lookahead_margin
+        )
+        top_m_b = hold_lookahead_state.validate_hold_lookahead_top_m(
+            int(rd.get("hold_lookahead_top_m", default_top_m))
+            if rd is not None
+            else default_top_m
+        )
+        diverse_b = (
+            bool(rd.get("diverse_hold_states", diverse_hold_states))
+            if rd is not None
+            else diverse_hold_states
+        )
+        h_b, k_b, gate_b, _ = sampling.validate_hold_lookahead_options(
+            h_b,
+            k_b,
+            hold_lookahead_margin=gate_b,
+            mbr_mode="mbr" if mbr_b else "map",
+        )
+        r_hb, r_rep, r_hc, r_cr, r_ds, r_a, r_c, r_nk, r_jg, r_hea, r_hec = (
+            hold_lookahead_state.beam_row_decoding_params(
+                rd,
+                hold_start_bias=hold_start_bias,
+                repetition_penalty_base=repetition_penalty_base,
+                hold_chain_penalty=hold_chain_penalty,
+                crossover_penalty=crossover_penalty,
+                doublestep_penalty=doublestep_penalty,
+                s1_hold_prior_alpha=s1_hold_prior_alpha,
+                s1_hold_prior_center=s1_hold_prior_center,
+                note_kind_temperature=note_kind_temperature,
+                s1_hold_prior_jump_guard=s1_hold_prior_jump_guard,
+                s1_hold_end_alpha=s1_hold_end_alpha,
+                s1_hold_end_center=s1_hold_end_center,
+            )
+        )
+        ch = prep.ref_charts[b]
+        lp_0, leg_0 = hold_lookahead_state.score_chart_step_logprobs(
+            ens_logits_np[b],
+            chart=ch,
+            t_idx=t,
+            n_steps=int(prep.n_steps_arr[b]),
+            generated=generated_lists[b],
+            holding=holding_mat[b],
+            foot_state=foot_states[b],
+            rate_ctrl=rate_ctrls[b],
+            hold_start_bias=r_hb,
+            enforce_validity=enforce_validity,
+            repetition_penalty_base=r_rep,
+            hold_chain_penalty=r_hc,
+            crossover_penalty=r_cr,
+            doublestep_penalty=r_ds,
+            s1_hold_prior_alpha=r_a,
+            s1_hold_prior_center=r_c,
+            note_kind_temperature=r_nk,
+            s1_hold_prior_jump_guard=r_jg,
+            s1_hold_end_alpha=r_hea,
+            s1_hold_end_center=r_hec,
+            precomputed_legal_mask=legal_np[b] if enforce_validity else None,
+            precomputed_crossed_mask=crossed_full_np[b],
+        )
+        hb_0 = hold_lookahead_core.hold_bits_from_array(holding_mat[b])
+        cand_0 = hold_lookahead_core.select_lookahead_candidates(
+            lp_0,
+            leg_0,
+            hb_0,
+            beam_width=k_b,
+            diverse_hold_states=diverse_b,
+        )
+        if hold_lookahead_core.should_trigger_lookahead(
+            lp_0,
+            cand_0,
+            hb_0,
+            is_last_step=False,
+            margin_gate=gate_b,
+        ):
+            trig_by_top_m.setdefault(top_m_b, []).append(
+                (b, h_b, k_b, mbr_b, gate_b, lp_0, cand_0)
+            )
+
+    if not trig_by_top_m:
+        return {}
+
+    eff_source_caches = (
+        list(source_caches)
+        if source_caches is not None
+        else [mp["dyn_cache"] for mp in prep.member_prepared]
+    )
+    decisions: dict[int, int] = {}
+    for top_m_g, grp_specs in trig_by_top_m.items():
+        decisions.update(
+            _resolve_trig_group_choices(
+                prep,
+                t,
+                trig_specs=grp_specs,
+                top_m_val=top_m_g,
+                source_caches=eff_source_caches,
+                rate_ctrls=rate_ctrls,
+                generated_lists=generated_lists,
+                consec_du_hists=consec_du_hists,
+                holding_mat=holding_mat,
+                last_active_mat=last_active_mat,
+                has_active_mat=has_active_mat,
+                foot_states=foot_states,
+                meta_hidden_next=meta_hidden_next,
+                weights=weights,
+                weights_t=weights_t,
+                blend_mode=blend_mode,
+                meta_stacker=meta_stacker,
+                device=device,
+                need_crossed_mask=need_crossed_mask,
+                hold_start_bias=hold_start_bias,
+                enforce_validity=enforce_validity,
+                repetition_penalty_base=repetition_penalty_base,
+                hold_chain_penalty=hold_chain_penalty,
+                crossover_penalty=crossover_penalty,
+                doublestep_penalty=doublestep_penalty,
+                s1_hold_prior_alpha=s1_hold_prior_alpha,
+                s1_hold_prior_center=s1_hold_prior_center,
+                note_kind_temperature=note_kind_temperature,
+                s1_hold_prior_jump_guard=s1_hold_prior_jump_guard,
+                s1_hold_end_alpha=s1_hold_end_alpha,
+                s1_hold_end_center=s1_hold_end_center,
+                row_decoding=row_decoding,
+            )
+        )
+    return decisions

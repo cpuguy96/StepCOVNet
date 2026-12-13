@@ -15,12 +15,7 @@ try:
     from scipy import optimize as scipy_optimize
 except ImportError:  # pragma: no cover - optional dependency guard
     scipy_optimize = None  # type: ignore[assignment]
-from stepcovnet.selection import (
-    config,
-    constants,
-    datasets,
-    evaluation,
-)
+from stepcovnet.stage2 import config, constants, datasets, evaluation
 
 
 def pick_rich_feature_source(

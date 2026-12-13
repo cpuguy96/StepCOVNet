@@ -18,8 +18,8 @@ from stepcovnet.generator import (
 from stepcovnet.generator import (
     pipeline as generator_pipeline,
 )
-from stepcovnet.selection import config as selection_config
-from stepcovnet.selection import evaluation as selection_eval
+from stepcovnet.stage2 import config as selection_config
+from stepcovnet.stage2 import evaluation as selection_eval
 
 
 def test_cli_parses_selection_hold_lookahead_diverse_hold_states() -> None:

@@ -9,8 +9,8 @@ import numpy as np
 import torch
 from torch.nn import functional as nn_func
 
-from stepcovnet.selection import constants, hold_state
 from stepcovnet.stacking import meta_stacker_features
+from stepcovnet.stage2 import constants, hold_state
 
 _ARROW_KIND_NP = np.asarray(constants.ARROW_TO_NOTE_KIND, dtype=np.int64)
 _NK_ONEHOT_NP = meta_stacker_features._NOTE_KIND_ONEHOT

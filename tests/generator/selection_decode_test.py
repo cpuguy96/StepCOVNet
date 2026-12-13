@@ -9,8 +9,8 @@ from torch import nn
 
 from stepcovnet import beat_tracking
 from stepcovnet.generator import selection_decode
-from stepcovnet.selection import config as selection_config
-from stepcovnet.selection import evaluation as selection_eval
+from stepcovnet.stage2 import config as selection_config
+from stepcovnet.stage2 import evaluation as selection_eval
 
 
 class SelectionDecodeTest(unittest.TestCase):

@@ -12,9 +12,9 @@ from stepcovnet.core import pretrained, wsl_gpu
 from stepcovnet.generator import media as generator_media
 from stepcovnet.generator import preset_loading
 from stepcovnet.generator import presets as generator_presets
-from stepcovnet.selection import evaluation as selection_eval
-from stepcovnet.selection.evaluation import sampling
 from stepcovnet.stage1 import inference as stage1_inference
+from stepcovnet.stage2 import evaluation as selection_eval
+from stepcovnet.stage2.evaluation import sampling
 
 __all__ = ["PARSER", "main"]
 

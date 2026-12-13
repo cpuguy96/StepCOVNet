@@ -14,8 +14,8 @@ from stepcovnet.generator import (
     selection_audio,
     selection_decode,
 )
-from stepcovnet.selection import evaluation as selection_eval
-from stepcovnet.selection.evaluation import sampling
+from stepcovnet.stage2 import evaluation as selection_eval
+from stepcovnet.stage2.evaluation import sampling
 
 _align_optional_prob_sequence = pack_decode_solo.align_optional_prob_sequence
 _align_chart_prob_array = pack_decode_solo.align_chart_prob_array

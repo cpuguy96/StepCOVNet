@@ -8,7 +8,7 @@ from stepcovnet.core import wsl_gpu
 
 wsl_gpu.bootstrap_gpu_script("scripts/train_selection.py")
 
-from stepcovnet.selection import train
+from stepcovnet.stage2 import train
 
 if __name__ == "__main__":
     raise SystemExit(train.main(sys.argv[1:]))

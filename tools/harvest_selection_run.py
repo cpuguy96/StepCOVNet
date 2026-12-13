@@ -18,11 +18,11 @@ from typing import Any
 import numpy as np
 import torch
 
-from stepcovnet.selection import constants, datasets
 from stepcovnet.stacking import meta_stacker_training
 from stepcovnet.stacking.ensemble import cache as ensemble_cache
 from stepcovnet.stacking.ensemble import common as ensemble_common
 from stepcovnet.stacking.ensemble import router_features
+from stepcovnet.stage2 import constants, datasets
 
 REPO = pathlib.Path(__file__).resolve().parents[1]
 CANDIDATE_CHECKPOINTS = ("best.pt", "best_acc.pt", "best_ema.pt", "soup_best_acc.pt")

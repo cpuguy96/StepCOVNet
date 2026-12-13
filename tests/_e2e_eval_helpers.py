@@ -12,9 +12,9 @@ import soundfile as sf
 from stepcovnet import generator
 from stepcovnet.dataset_prep import models as prep_models
 from stepcovnet.dataset_prep import training_index
-from stepcovnet.selection import config as sel_config
-from stepcovnet.selection import constants as sel_constants
-from stepcovnet.selection import models as sel_models
+from stepcovnet.stage2 import config as sel_config
+from stepcovnet.stage2 import constants as sel_constants
+from stepcovnet.stage2 import models as sel_models
 
 
 def _make_chart_pack(

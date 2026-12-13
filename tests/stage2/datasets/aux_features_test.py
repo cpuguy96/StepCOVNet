@@ -1,0 +1,635 @@
+from __future__ import annotations
+
+import contextlib
+import dataclasses
+import io
+import os
+import pathlib
+import tempfile
+import unittest
+from unittest import mock
+
+import numpy as np
+
+from stepcovnet.stage2 import config, hold_state, motif, motif_audio
+from stepcovnet.stage2.datasets import audio, aux_disk_cache, aux_features, loader
+from tests.stage2._fixtures import (
+    _SMALL_MERT_DIM,
+    _arrow_code,
+    _write_synthetic_selection_dataset,
+)
+
+
+class SelectionDatasetsAuxFeaturesTest(unittest.TestCase):
+    def test_motif_v3_rhythm_context_exact_causality_k4_and_step_parity(self) -> None:
+        """Verify Wave-4 [55..58] values, strict causality, K4 invariance, and cache."""
+        rows = [
+            "0100",
+            "0010",
+            "0100",
+            "1000",
+            "0100",
+            "0010",
+            "0100",
+            "0001",
+        ]
+        codes = np.array([_arrow_code(r) for r in rows], dtype=np.int64)
+        beats = np.array([0.0, 0.5, 1.0, 7.9, 1.5, 2.0, 2.5, 4.0], dtype=np.float64)
+        n = len(codes)
+        top_k = 2
+        cand_idx = np.full((n, top_k), -1, dtype=np.int64)
+        cand_sim = np.zeros((n, top_k), dtype=np.float32)
+        cand_lag = np.zeros((n, top_k), dtype=np.float32)
+        cand_idx[7, 0] = 3
+        cand_sim[7, 0] = 0.9
+        cand_lag[7, 0] = 3.9
+        cand_idx[7, 1] = 4
+        cand_sim[7, 1] = 0.5
+        cand_lag[7, 1] = 2.5
+        motif_idx = motif.CausalMotifIndex(
+            match_idx=cand_idx[:, 0],
+            match_sim=cand_sim[:, 0],
+            match_beat_lag=cand_lag[:, 0],
+            cand_idx=cand_idx,
+            cand_sim=cand_sim,
+            cand_beat_lag=cand_lag,
+        )
+
+        cf_seq, ct_seq, cv_seq = motif.compute_motif_v3_candidates_sequence(
+            codes,
+            motif_idx,
+            min_sim=0.0,
+            include_prev_cont=True,
+            include_rhythm_context=True,
+            beats=beats,
+        )
+        self.assertEqual(cf_seq.shape, (n, top_k + 2, 59))
+        np.testing.assert_allclose(cf_seq[7, 0, 55:59], [1.0, 1.0, 1.0, 1.0], atol=1e-6)
+        np.testing.assert_allclose(cf_seq[7, 1, 55:59], [0.0, 0.0, 0.0, 0.0], atol=1e-6)
+
+        for t in range(n):
+            cf_s, ct_s, cv_s = motif.motif_v3_candidates_for_step(
+                t,
+                codes[:t],
+                motif_idx,
+                min_sim=0.0,
+                include_prev_cont=True,
+                include_rhythm_context=True,
+                beats=beats,
+            )
+            np.testing.assert_allclose(cf_s, cf_seq[t], atol=1e-6)
+            np.testing.assert_array_equal(ct_s, ct_seq[t])
+            np.testing.assert_array_equal(cv_s, cv_seq[t])
+
+        codes_fut = codes.copy()
+        codes_fut[6:] = _arrow_code("1111")
+        cf_fut, _, _ = motif.compute_motif_v3_candidates_sequence(
+            codes_fut,
+            motif_idx,
+            min_sim=0.0,
+            include_prev_cont=True,
+            include_rhythm_context=True,
+            beats=beats,
+        )
+        np.testing.assert_allclose(cf_seq[:7], cf_fut[:7], atol=1e-6)
+
+        for mode in range(4):
+            m_codes = hold_state.mirror_arrow_codes(codes, mode)
+            cf_m, _, _ = motif.compute_motif_v3_candidates_sequence(
+                m_codes,
+                motif_idx,
+                min_sim=0.0,
+                include_prev_cont=True,
+                include_rhythm_context=True,
+                beats=beats,
+            )
+            np.testing.assert_allclose(
+                cf_m[:, :, 55:59], cf_seq[:, :, 55:59], atol=1e-6
+            )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            idx_path = _write_synthetic_selection_dataset(root, with_mel=False)
+            ds_off = config.SelectionDatasetConfig(
+                training_index_path=str(idx_path),
+                data_root=str(root),
+                audio_feature_type="none",
+                use_motif_input=True,
+                motif_version=3,
+                motif_top_k=4,
+                motif_min_lag_beats=1.0,
+                motif_min_sim=0.0,
+                use_motif_v3_rhythm_context=False,
+            )
+            ds_on = dataclasses.replace(ds_off, use_motif_v3_rhythm_context=True)
+            ch = loader.load_selection_split(ds_off, split="val")[0]
+            cf_55, _, _ = ch.get_motif_v3_candidates(ds_off, mirror_mode=0)
+            cf_59, _, _ = ch.get_motif_v3_candidates(ds_on, mirror_mode=0)
+            self.assertEqual(cf_55.shape[-1], 55)
+            self.assertEqual(cf_59.shape[-1], 59)
+            np.testing.assert_allclose(cf_59[:, :, :55], cf_55, atol=1e-6)
+
+    def test_build_aux_features_cache_variants_and_prewarm_caps(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            idx_path = _write_synthetic_selection_dataset(
+                root, with_mel=False, with_mert=True, mert_dim=_SMALL_MERT_DIM
+            )
+            ds_mert = config.SelectionDatasetConfig(
+                training_index_path=str(idx_path),
+                data_root=str(root),
+                audio_feature_type="mert",
+                audio_radius=2,
+                mirror_augment=True,
+                use_beat_phase=True,
+                use_hold_state_input=True,
+                use_panel_recency_input=True,
+                use_difficulty_input=True,
+                use_density_input=True,
+                use_mert_accent_input=True,
+                use_motif_input=True,
+                motif_version=3,
+                motif_top_k=4,
+                motif_min_lag_beats=1.0,
+                motif_min_sim=0.0,
+                use_foot_stance_input=True,
+                use_sustain_to_next_input=True,
+                use_future_rhythm_lookahead=True,
+            )
+            charts = loader.load_selection_split(ds_mert, split="train")
+            charts.extend(loader.load_selection_split(ds_mert, split="val"))
+            ch = dataclasses.replace(charts[0], panel_recency=None, foot_stance=None)
+
+            # Empty list is a clean no-op.
+            aux_features.precompute_selection_aux([], ds_mert)
+
+            # Clean build caches per (config_key, mirror_mode); corruption bypasses cache.
+            self.assertNotEqual(
+                aux_features._aux_cache_key(ds_mert, 0),
+                aux_features._aux_cache_key(ds_mert, 1),
+            )
+            a0 = aux_features.build_aux_features(ch, ds_mert, mirror_mode=0)
+            self.assertIs(
+                aux_features.build_aux_features(ch, ds_mert, mirror_mode=0), a0
+            )
+            self.assertEqual(a0.shape, (ch.n_steps, ds_mert.aux_dim))
+
+            a_corr = aux_features.build_aux_features(
+                ch, ds_mert, mirror_mode=0, audio_corruption="zeros"
+            )
+            self.assertEqual(a_corr.shape, a0.shape)
+            self.assertEqual(len(ch._aux_cache), 1)
+
+            ds_min = dataclasses.replace(
+                ds_mert,
+                use_beat_phase=False,
+                use_hold_state_input=False,
+                use_panel_recency_input=False,
+                use_difficulty_input=False,
+                use_density_input=False,
+                use_mert_accent_input=False,
+                use_motif_input=False,
+                use_foot_stance_input=False,
+                use_sustain_to_next_input=False,
+                use_future_rhythm_lookahead=False,
+            )
+            self.assertEqual(
+                aux_features.build_aux_features(ch, ds_min).shape,
+                (ch.n_steps, ds_min.aux_dim),
+            )
+
+            # Zero caps leave aux and v3 caches empty, while worker pool warms audio caches.
+            for c in charts:
+                c._aux_cache.clear()
+                c._motif_v3_cand_cache.clear()
+            aux_features.precompute_selection_aux(
+                charts,
+                ds_mert,
+                max_aux_cache_bytes=0,
+                max_v3_cache_bytes=0,
+                include_ddcl_mert_pooled=True,
+                num_workers=2,
+            )
+            self.assertTrue(all(len(c._aux_cache) == 0 for c in charts))
+            self.assertTrue(all(len(c._motif_v3_cand_cache) == 0 for c in charts))
+            self.assertTrue(all(c._ddcl_mert_pooled_cache is not None for c in charts))
+
+            # Single-mode cap warms mode=0 only for aux and v3.
+            ch0 = charts[0]
+            aux_one_mode_bytes = ch0.n_steps * ds_mert.aux_dim * 4
+            cand_dim = config.effective_motif_v3_cand_dim(ds_mert)
+            v3_one_mode_bytes = ch0.n_steps * 4 * (cand_dim * 4 + 4 * 8 + 1)
+            ch0._aux_cache.clear()
+            ch0._motif_v3_cand_cache.clear()
+            aux_features.precompute_selection_aux(
+                [ch0],
+                ds_mert,
+                max_aux_cache_bytes=aux_one_mode_bytes,
+                max_v3_cache_bytes=v3_one_mode_bytes,
+                num_workers=1,
+            )
+            self.assertEqual(len(ch0._aux_cache), 1)
+            self.assertEqual(len(ch0._motif_v3_cand_cache), 1)
+
+    def test_b1_sustain_to_next_and_precompute_numeric_parity(self) -> None:
+        """Verify <1e-5 parity for B1 sliced sustain_to_next, song norms, and pooled reuse."""
+        rng = np.random.default_rng(17)
+        for dtype, shape in (
+            (np.float16, (600, 32)),
+            (np.float32, (600, 2, 16)),
+        ):
+            song = rng.standard_normal(shape).astype(dtype)
+            # Include boundary timestamps at t=0.0 and near track end.
+            times = np.array(
+                [0.0, 0.12, 0.45, 1.10, 2.30, 3.80, 5.98, 5.99], dtype=np.float64
+            )
+            dp = np.array([0.0, 0.25, 0.5, 1.0, 0.25, 0.25, 1.5, 0.5], dtype=np.float32)
+            dn = np.array([0.25, 0.5, 1.0, 0.25, 0.25, 1.5, 0.5, 0.0], dtype=np.float32)
+
+            # Reference sustain_to_next with full-song fp32 cast.
+            sa = np.asarray(song, dtype=np.float32).reshape(song.shape[0], -1)
+            r = 4
+            c_idx = np.clip(np.rint(times[:-1] / 0.01).astype(np.int64), 0, 599)
+            p_grid = np.clip(c_idx[:, None] + np.arange(0, r + 1)[None, :], 0, 599)
+            post_ref = sa[p_grid].mean(axis=1)
+            m_idx = np.clip(
+                np.rint(0.5 * (times[:-1] + times[1:]) / 0.01).astype(np.int64), 0, 599
+            )
+            m_grid = np.clip(m_idx[:, None] + np.arange(-2, 3)[None, :], 0, 599)
+            mid_ref = sa[m_grid].mean(axis=1)
+            np_ref = np.linalg.norm(post_ref, axis=-1)
+            nm_ref = np.linalg.norm(mid_ref, axis=-1)
+            cos_ref = np.clip(
+                np.sum(post_ref * mid_ref, axis=-1) / np.maximum(np_ref * nm_ref, 1e-6),
+                -1.0,
+                1.0,
+            )
+            rat_ref = nm_ref / np.maximum(np_ref, 1e-6)
+
+            s2n_direct = motif_audio.compute_sustain_to_next_features(
+                song, times, dp, dn, radius=r
+            )
+            np.testing.assert_allclose(
+                s2n_direct[:-1, 0], motif_audio._clipped_zscore(cos_ref), atol=1e-6
+            )
+            np.testing.assert_allclose(
+                s2n_direct[:-1, 1], motif_audio._clipped_zscore(rat_ref), atol=1e-6
+            )
+
+            # Sparse vs full song_frame_norms parity + precomputed_post reuse.
+            full_norms = motif_audio.compute_song_frame_norms(song)
+            sparse_idx = np.array([0, 5, 100, 350, 599], dtype=np.int64)
+            sparse_norms = motif_audio.compute_song_frame_norms(
+                song, indices=sparse_idx
+            )
+            np.testing.assert_array_equal(
+                sparse_norms[sparse_idx], full_norms[sparse_idx]
+            )
+
+            acc_ref = motif_audio.compute_mert_accent_features(song, times, radius=r)
+            acc_fast, pre_m, post_m = motif_audio.compute_mert_accent_with_means(
+                song, times, radius=r, precomputed_frame_norms=full_norms
+            )
+            np.testing.assert_allclose(acc_fast, acc_ref, atol=1e-6, rtol=1e-6)
+            assert pre_m is not None and post_m is not None
+            s2n_reused = motif_audio.compute_sustain_to_next_features(
+                song, times, dp, dn, radius=r, precomputed_post=post_m
+            )
+            np.testing.assert_allclose(s2n_reused, s2n_direct, atol=1e-6, rtol=1e-6)
+
+            # Pooled reuse must match gather_ddcl_mert_pooled_windows bit-for-bit incl. OOB.
+            pooled_ref = audio.gather_ddcl_mert_pooled_windows(song, times, radius=r)
+            pooled_reused = audio.ddcl_mert_pooled_from_means(
+                song, times, pre_m, post_m, radius=r
+            )
+            np.testing.assert_array_equal(pooled_reused, pooled_ref)
+
+        # End-to-end precompute_selection_aux parity vs individual chart getters.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            idx_path = _write_synthetic_selection_dataset(
+                root, with_mel=False, with_mert=True, mert_dim=_SMALL_MERT_DIM
+            )
+            ds_cfg = config.SelectionDatasetConfig(
+                training_index_path=str(idx_path),
+                data_root=str(root),
+                audio_feature_type="mert",
+                audio_cache_dtype="float16",
+                audio_radius=3,
+                use_mert_accent_input=True,
+                use_sustain_to_next_input=True,
+                use_motif_input=True,
+                motif_version=3,
+                motif_top_k=4,
+                motif_min_lag_beats=1.0,
+                motif_min_sim=0.0,
+            )
+            ref_charts = loader.load_selection_split(ds_cfg, split="train")
+            fast_charts = loader.load_selection_split(ds_cfg, split="train")
+            with mock.patch.dict(os.environ, {aux_disk_cache.AUX_CACHE_ENV_VAR: "0"}):
+                aux_features.precompute_selection_aux(
+                    fast_charts,
+                    ds_cfg,
+                    include_ddcl_mert_pooled=True,
+                    num_workers=2,
+                )
+            for ref_c, fast_c in zip(ref_charts, fast_charts, strict=True):
+                np.testing.assert_allclose(
+                    fast_c.get_mert_accent_features(radius=3),
+                    ref_c.get_mert_accent_features(radius=3),
+                    atol=1e-5,
+                )
+                np.testing.assert_allclose(
+                    fast_c.get_sustain_to_next_features(radius=3),
+                    ref_c.get_sustain_to_next_features(radius=3),
+                    atol=1e-5,
+                )
+                np.testing.assert_array_equal(
+                    fast_c.get_ddcl_mert_pooled(radius=3),
+                    ref_c.get_ddcl_mert_pooled(radius=3),
+                )
+                np.testing.assert_array_equal(
+                    fast_c.get_motif_index(
+                        min_lag_beats=1.0,
+                        min_sim=0.0,
+                        top_k=4,
+                        fallback_min_lag_beats=ds_cfg.active_motif_fallback_min_lag_beats,
+                    ).match_idx,
+                    ref_c.get_motif_index(
+                        min_lag_beats=1.0,
+                        min_sim=0.0,
+                        top_k=4,
+                        fallback_min_lag_beats=ds_cfg.active_motif_fallback_min_lag_beats,
+                    ).match_idx,
+                )
+
+    def test_b3_disk_cache_hit_miss_and_invalidation(self) -> None:
+        """Verify disk cache MISS -> HIT exact equality and config/file invalidation."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            cache_dir = root / "aux_cache"
+            idx_path = _write_synthetic_selection_dataset(
+                root, with_mel=False, with_mert=True, mert_dim=_SMALL_MERT_DIM
+            )
+            # Add secondary .muq.npy files for Dual-SSL invalidation testing.
+            for song_idx, song_id in enumerate(("song_train", "song_val")):
+                rng = np.random.default_rng(300 + song_idx)
+                muq = rng.normal(size=(1500, _SMALL_MERT_DIM)).astype(np.float32)
+                np.save(root / "pack" / song_id / f"{song_id}.muq.npy", muq)
+
+            ds_base = config.SelectionDatasetConfig(
+                training_index_path=str(idx_path),
+                data_root=str(root),
+                audio_feature_type="mert",
+                audio_cache_dtype="float16",
+                audio_radius=2,
+                use_mert_accent_input=True,
+                use_sustain_to_next_input=True,
+                use_motif_input=True,
+                motif_version=3,
+                motif_top_k=4,
+                motif_min_lag_beats=1.0,
+                motif_min_sim=0.0,
+            )
+
+            with mock.patch.dict(
+                os.environ, {aux_disk_cache.AUX_CACHE_ENV_VAR: str(cache_dir)}
+            ):
+                # 1. Cold MISS writes both core.npz and pooled.npy.
+                c1 = loader.load_selection_split(ds_base, split="train")
+                buf_miss = io.StringIO()
+                with contextlib.redirect_stdout(buf_miss):
+                    aux_features.precompute_selection_aux(
+                        c1, ds_base, include_ddcl_mert_pooled=True, num_workers=1
+                    )
+                self.assertIn("[selection_aux] cache MISS", buf_miss.getvalue())
+                key1 = aux_disk_cache.build_cache_key(c1, ds_base, motif_k=4)
+                assert key1 is not None
+                self.assertTrue((cache_dir / f"{key1}.core.npz").is_file())
+                self.assertTrue((cache_dir / f"{key1}.pooled.npy").is_file())
+
+                # 2. Warm HIT loads exact arrays without invoking _song_audio_loader.
+                c2 = loader.load_selection_split(ds_base, split="train")
+
+                def _fail_loader() -> np.ndarray:
+                    raise AssertionError("Audio loader must not run on cache HIT")
+
+                for ch in c2:
+                    ch._song_audio_loader = _fail_loader
+
+                buf_hit = io.StringIO()
+                with contextlib.redirect_stdout(buf_hit):
+                    aux_features.precompute_selection_aux(
+                        c2, ds_base, include_ddcl_mert_pooled=True, num_workers=2
+                    )
+                self.assertIn("[selection_aux] cache HIT", buf_hit.getvalue())
+                for a, b in zip(c1, c2, strict=True):
+                    assert a._mert_accent_cache is not None
+                    assert b._mert_accent_cache is not None
+                    np.testing.assert_array_equal(
+                        a._mert_accent_cache[1], b._mert_accent_cache[1]
+                    )
+                    assert a._sustain_to_next_cache is not None
+                    assert b._sustain_to_next_cache is not None
+                    np.testing.assert_array_equal(
+                        a._sustain_to_next_cache[1], b._sustain_to_next_cache[1]
+                    )
+                    assert a._ddcl_mert_pooled_cache is not None
+                    assert b._ddcl_mert_pooled_cache is not None
+                    np.testing.assert_array_equal(
+                        a._ddcl_mert_pooled_cache[1], b._ddcl_mert_pooled_cache[1]
+                    )
+                    assert a._motif_index_cache is not None
+                    assert b._motif_index_cache is not None
+                    for fld in dataclasses.fields(a._motif_index_cache[1]):
+                        va = getattr(a._motif_index_cache[1], fld.name)
+                        vb = getattr(b._motif_index_cache[1], fld.name)
+                        if va is None:
+                            self.assertIsNone(vb)
+                        else:
+                            np.testing.assert_array_equal(va, vb)
+                    np.testing.assert_array_equal(
+                        aux_features.build_aux_features(a, ds_base),
+                        aux_features.build_aux_features(b, ds_base),
+                    )
+
+                # 3. Config invalidation: secondary_mert_file_suffix, motif_min_sim, audio_radius.
+                for mutated in (
+                    dataclasses.replace(ds_base, secondary_mert_file_suffix=".muq.npy"),
+                    dataclasses.replace(ds_base, motif_min_sim=0.5),
+                    dataclasses.replace(ds_base, audio_radius=3),
+                ):
+                    cm = loader.load_selection_split(mutated, split="train")
+                    new_key = aux_disk_cache.build_cache_key(cm, mutated, motif_k=4)
+                    self.assertNotEqual(new_key, key1)
+                    buf_inv = io.StringIO()
+                    with contextlib.redirect_stdout(buf_inv):
+                        aux_features.precompute_selection_aux(
+                            cm, mutated, include_ddcl_mert_pooled=True, num_workers=1
+                        )
+                    self.assertIn("[selection_aux] cache MISS", buf_inv.getvalue())
+
+                # 4. File mtime/size change invalidates key & forces MISS.
+                mert_file = root / "pack" / "song_train" / "song_train.mert.npy"
+                new_mert = np.load(mert_file) + 1.0
+                np.save(mert_file, new_mert)
+                c_mod = loader.load_selection_split(ds_base, split="train")
+                self.assertNotEqual(
+                    aux_disk_cache.build_cache_key(c_mod, ds_base, motif_k=4), key1
+                )
+
+                # 5. Low disk space (< 8 GiB) still caches core.npz but skips pooled.npy.
+                low_cache_dir = root / "low_space_cache"
+                c_low = loader.load_selection_split(ds_base, split="train")
+                usage_tuple = (
+                    os.statvfs_result if hasattr(os, "statvfs_result") else tuple
+                )
+                del usage_tuple
+                fake_usage = mock.MagicMock(free=4 * 1024 * 1024 * 1024)
+                with (
+                    mock.patch.dict(
+                        os.environ,
+                        {aux_disk_cache.AUX_CACHE_ENV_VAR: str(low_cache_dir)},
+                    ),
+                    mock.patch.object(
+                        aux_disk_cache.shutil, "disk_usage", return_value=fake_usage
+                    ),
+                ):
+                    aux_features.precompute_selection_aux(
+                        c_low, ds_base, include_ddcl_mert_pooled=True, num_workers=1
+                    )
+                    low_key = aux_disk_cache.build_cache_key(c_low, ds_base, motif_k=4)
+                    assert low_key is not None
+                    self.assertTrue((low_cache_dir / f"{low_key}.core.npz").is_file())
+                    self.assertFalse(
+                        (low_cache_dir / f"{low_key}.pooled.npy").is_file()
+                    )
+
+    def test_b3_atomic_write_disable_switch_and_b4_threadpool_guard(self) -> None:
+        """Verify disable switch, unwritable dir, atomic write cleanup, and B4 guard."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            idx_path = _write_synthetic_selection_dataset(
+                root, with_mel=False, with_mert=True, mert_dim=_SMALL_MERT_DIM
+            )
+            ds_cfg = config.SelectionDatasetConfig(
+                training_index_path=str(idx_path),
+                data_root=str(root),
+                audio_feature_type="mert",
+                audio_radius=2,
+                use_mert_accent_input=True,
+                use_sustain_to_next_input=True,
+                use_motif_input=True,
+                motif_version=3,
+                motif_top_k=4,
+                motif_min_lag_beats=1.0,
+                motif_min_sim=0.0,
+            )
+
+            # 1. STEPCOVNET_AUX_CACHE_DIR=0 disables cache cleanly.
+            with mock.patch.dict(os.environ, {aux_disk_cache.AUX_CACHE_ENV_VAR: "0"}):
+                self.assertIsNone(aux_disk_cache.resolve_cache_dir())
+                charts = loader.load_selection_split(ds_cfg, split="train")
+                buf = io.StringIO()
+                with contextlib.redirect_stdout(buf):
+                    aux_features.precompute_selection_aux(
+                        charts, ds_cfg, include_ddcl_mert_pooled=True, num_workers=1
+                    )
+                self.assertNotIn("[selection_aux] cache", buf.getvalue())
+
+            # 2. Unwritable path (pointing at an existing file) safely disables cache.
+            blocker = root / "not_a_dir"
+            blocker.write_text("x", encoding="utf-8")
+            with mock.patch.dict(
+                os.environ, {aux_disk_cache.AUX_CACHE_ENV_VAR: str(blocker)}
+            ):
+                self.assertIsNone(aux_disk_cache.resolve_cache_dir())
+
+            # 3. Atomic write cleans up temp files on failure without leaving corrupt target.
+            atomic_dir = root / "atomic"
+            atomic_dir.mkdir()
+            target = atomic_dir / "bundle.core.npz"
+
+            def _boom(fh: object) -> None:
+                fh.write(b"partial")  # type: ignore[attr-defined]
+                raise OSError("simulated disk error")
+
+            with self.assertRaises(OSError):
+                aux_disk_cache._atomic_write(target, _boom)
+            self.assertFalse(target.exists())
+            self.assertEqual(list(atomic_dir.iterdir()), [])
+
+            # 4. Corrupt cached .core.npz recovers via cold recompute + B4 threadpoolctl=None.
+            corrupt_dir = root / "corrupt_cache"
+            corrupt_dir.mkdir()
+            with mock.patch.dict(
+                os.environ, {aux_disk_cache.AUX_CACHE_ENV_VAR: str(corrupt_dir)}
+            ):
+                charts = loader.load_selection_split(ds_cfg, split="train")
+                ckey = aux_disk_cache.build_cache_key(charts, ds_cfg, motif_k=4)
+                assert ckey is not None
+                (corrupt_dir / f"{ckey}.core.npz").write_bytes(b"corrupt-zip-bytes")
+                with mock.patch.object(aux_features, "threadpoolctl", None):
+                    buf_rec = io.StringIO()
+                    with contextlib.redirect_stdout(buf_rec):
+                        aux_features.precompute_selection_aux(
+                            charts, ds_cfg, num_workers=2
+                        )
+                self.assertIn("[selection_aux] cache MISS", buf_rec.getvalue())
+                self.assertIsNotNone(charts[0]._mert_accent_cache)
+
+    def test_build_aux_features_skip_dynamic_cols_bit_exact_static_and_cache(
+        self,
+    ) -> None:
+        """``skip_dynamic_cols=True`` matches all static columns bit-for-bit without poisoning cache."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            idx_path = _write_synthetic_selection_dataset(
+                root, with_mel=False, with_mert=True, mert_dim=_SMALL_MERT_DIM
+            )
+            ds = config.SelectionDatasetConfig(
+                training_index_path=str(idx_path),
+                data_root=str(root),
+                audio_feature_type="mert",
+                audio_radius=2,
+                use_beat_phase=True,
+                use_hold_state_input=True,
+                use_panel_recency_input=True,
+                use_difficulty_input=True,
+                use_density_input=True,
+                use_mert_accent_input=True,
+                use_motif_input=True,
+                motif_version=2,
+                motif_top_k=4,
+                motif_min_lag_beats=1.0,
+                motif_min_sim=0.0,
+                use_foot_stance_input=True,
+                use_sustain_to_next_input=True,
+                use_future_rhythm_lookahead=True,
+            )
+            ch = loader.load_selection_split(ds, split="train")[0]
+            ch = dataclasses.replace(ch, panel_recency=None, foot_stance=None)
+            a_skip = aux_features.build_aux_features(
+                ch, ds, mirror_mode=0, skip_dynamic_cols=True
+            )
+            a_full = aux_features.build_aux_features(
+                ch, ds, mirror_mode=0, skip_dynamic_cols=False
+            )
+            self.assertEqual(a_skip.shape, a_full.shape)
+            dyn_cols = np.zeros((ds.aux_dim,), dtype=bool)
+            for sl in (
+                ds.hold_state_slice,
+                ds.panel_recency_slice,
+                ds.motif_slice,
+                ds.foot_stance_slice,
+            ):
+                assert sl is not None
+                dyn_cols[sl[0] : sl[1]] = True
+            np.testing.assert_array_equal(a_skip[:, ~dyn_cols], a_full[:, ~dyn_cols])
+            np.testing.assert_array_equal(a_skip[:, dyn_cols], 0.0)
+            # Full call must not be poisoned by earlier skip_dynamic_cols=True call.
+            self.assertFalse(np.array_equal(a_skip, a_full))
+
+
+if __name__ == "__main__":
+    unittest.main()

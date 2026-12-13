@@ -9,8 +9,8 @@ import numpy as np
 import torch
 from torch.nn import functional as nn_func
 
-from stepcovnet.selection import constants, datasets, hold_state
 from stepcovnet.stacking import meta_stacker, meta_stacker_training
+from stepcovnet.stage2 import constants, datasets, hold_state
 
 
 def _make_chart(

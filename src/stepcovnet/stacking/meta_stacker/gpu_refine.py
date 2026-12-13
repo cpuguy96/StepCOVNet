@@ -8,7 +8,6 @@ from typing import Any
 import numpy as np
 import torch
 
-from stepcovnet.selection import constants, hold_state
 from stepcovnet.stacking.meta_stacker_cudagraph import (
     clear_meta_cg_cache,
     get_or_create_meta_cg_runner,
@@ -23,6 +22,7 @@ from stepcovnet.stacking.meta_stacker_features import (
     fill_step_crossed_row,
     normalize_weights,
 )
+from stepcovnet.stage2 import constants, hold_state
 
 __all__ = [
     "compute_kind_cal_gpu_extras",

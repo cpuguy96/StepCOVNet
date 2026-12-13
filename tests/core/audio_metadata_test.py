@@ -13,11 +13,11 @@ from stepcovnet import beat_tracking, generator
 from stepcovnet.core import audio_metadata
 from stepcovnet.dataset_prep import simfile_parser
 from stepcovnet.generator import cli as generate_script
-from stepcovnet.selection import config as sel_config
-from stepcovnet.selection import constants as sel_constants
-from stepcovnet.selection import models as sel_models
 from stepcovnet.stage1 import inference as stage1_inference
 from stepcovnet.stage1.models.baselines import itgpt as itgpt_models
+from stepcovnet.stage2 import config as sel_config
+from stepcovnet.stage2 import constants as sel_constants
+from stepcovnet.stage2 import models as sel_models
 
 _FAKE_JPEG = b"\xff\xd8\xff\xe0\x00\x10JFIF\x00\x01\x01\x00\x00\x01"
 _FAKE_PNG = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01"

@@ -9,7 +9,7 @@ from stepcovnet.core import wsl_gpu
 
 wsl_gpu.bootstrap_gpu_script("scripts/cache_selection_teacher_logits.py")
 
-from stepcovnet.selection import teacher_cache_cli
+from stepcovnet.stage2 import teacher_cache_cli
 
 if __name__ == "__main__":
     raise SystemExit(teacher_cache_cli.main(sys.argv[1:]))

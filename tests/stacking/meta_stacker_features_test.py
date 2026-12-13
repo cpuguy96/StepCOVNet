@@ -5,8 +5,8 @@ import unittest
 import numpy as np
 import torch
 
-from stepcovnet.selection import config, constants, datasets, hold_state
 from stepcovnet.stacking import meta_stacker, meta_stacker_features
+from stepcovnet.stage2 import config, constants, datasets, hold_state
 
 
 class MetaStackerFeaturesTest(unittest.TestCase):
