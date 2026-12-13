@@ -7,7 +7,7 @@
 #     [--gpu L4 | --tpu V5E1] \
 #     --run-name my_exp \
 #     --script scripts/train_itgpt_placement.py \
-#     --config configs/ddc/itgpt_mert_placement_fraxtil_orig_cosine64_l2_6_10_16_ema.json \
+#     --config configs/stage1/itgpt_mert_placement_fraxtil_orig_cosine64_l2_6_10_16_ema.json \
 #     --datasets literature_fraxtil_orig,literature_fraxtil_orig__mert_l2_6_10_16 \
 #     [--extra-args "--epochs=2 --steps_per_epoch=10"] \
 #     [--eval-cmd "python scripts/eval_itgpt_placement.py --config={CONFIG} --model_dir={RUN_DIR}"] \

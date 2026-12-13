@@ -331,7 +331,7 @@ class K4StreamItgptTest(unittest.TestCase):
         )
         for name, mtype, ctx, bs, steps, epochs, use_compile in specs:
             exp = config.SelectionExperimentConfig.from_json(
-                root / "configs" / "selection" / name
+                root / "configs" / "stage2" / name
             )
             self.assertEqual(exp.model.model_type, mtype)
             self.assertEqual(exp.dataset.context_len, ctx)

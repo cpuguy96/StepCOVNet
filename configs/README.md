@@ -4,21 +4,23 @@ JSON configs for training, eval, and smoke runs. Paths are repo-relative; pass t
 
 ## Layout
 
-| Directory                                    | Track                                | Contents                                            |
-| -------------------------------------------- | ------------------------------------ | --------------------------------------------------- |
-| [`ddc/`](ddc/)                                 | DDC, DDCL, and ITGPT placement       | Fraxtil Dataset A, `300t/50v` ladder, All-PAD & full `final_data` |
-| [`generation/`](generation/)                   | Versioned generation model presets   | `default.json` pointer, `champion.json` (`8m`+`8m`+MetaStacker+Roll), `fast.json` (`1m`+`1m`+Roll) |
-| [`selection/`](selection/)                     | Stage-2 step selection               | DDC LSTM, DDCL ConvLSTM, and ITGPT Transformer + motif configs |
+| Directory | Track | Contents |
+| --------- | ----- | -------- |
+| [`baselines/`](baselines/) | Frozen paper baselines | DDC, DDCL, and original ITGPT Fraxtil/All-PAD baseline & smoke configs |
+| [`stage1/`](stage1/) | Active Stage-1 placement | Current Stage-1 champions, family templates (`s1_*`), and canonical ladder/full configs |
+| [`stage2/`](stage2/) | Active Stage-2 step selection | Current Stage-2 champions and active K4/GLA/DeltaNet/ITGPT/DDCL family templates |
+| [`generation/`](generation/) | Versioned generation presets | `default.json` pointer, `champion.json` (`8m`+`8m`+MetaStacker+Roll), `fast.json` (`1m`+`1m`+Roll) |
+| [`archive/`](archive/) | Historical sweeps | Archived historical Stage-1 (`archive/stage1/`) and Stage-2 (`archive/stage2/`) sweep/ablation JSONs |
 
 ## Common entry points
 
-| Goal                          | Config                                      |
-| ----------------------------- | ------------------------------------------- |
-| ITGPT placement on original Fraxtil | `configs/ddc/itgpt_mert_placement_fraxtil_orig_128ep.json` |
-| DDCL placement on original Fraxtil | `configs/ddc/ddcl_placement_fraxtil.json` |
-| DDC placement on original Fraxtil | `configs/ddc/placement_fraxtil.json` |
-| Stage-2 DDC selection (`All-PAD`) | `configs/selection/ddc_selection_256u_allpad_plateau80.json` |
-| Stage-2 ITGPT selection (`Fraxtil`) | `configs/selection/itgpt_mert_pad_ft_fraxtil_orig.json` |
+| Goal | Config |
+| ---- | ------ |
+| ITGPT placement on original Fraxtil | `configs/baselines/itgpt_mert_placement_fraxtil_orig_128ep.json` |
+| DDCL placement on original Fraxtil | `configs/baselines/ddcl_placement_fraxtil.json` |
+| DDC placement on original Fraxtil | `configs/baselines/placement_fraxtil.json` |
+| Stage-2 DDC selection (`All-PAD`) | `configs/baselines/ddc_selection_256u_allpad_plateau80.json` |
+| Stage-2 ITGPT selection (`Fraxtil`) | `configs/baselines/itgpt_mert_pad_ft_fraxtil_orig.json` |
 | Generation champion preset (`CLI` / `UI`) | `configs/generation/champion.json` (`--preset default` / `--preset champion`) |
 | Generation fast solo preset (`CLI` / `UI`) | `configs/generation/fast.json` (`--preset fast`) |
 
@@ -28,4 +30,4 @@ See **[docs/research/ONSET_METRICS.md](../docs/research/ONSET_METRICS.md)** for 
 
 ## Migration notes
 
-Flat legacy `configs/onset_*.json` paths moved into the directories above; the earlier AR onset presets were retired and removed (see archived notes under `docs/research/archive/`). Historical `EXPERIMENT_LOG.md` entries keep old paths as written at run time.
+Historical `configs/ddc/*.json` and `configs/selection/*.json` paths were partitioned into `configs/baselines/`, `configs/stage1/`, `configs/stage2/`, and `configs/archive/{stage1,stage2}/` without deleting any config files. Historical `EXPERIMENT_LOG.md` entries keep old paths as written at run time.

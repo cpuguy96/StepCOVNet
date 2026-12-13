@@ -11,7 +11,7 @@ class TrainItgptPlacementScriptTest(unittest.TestCase):
         with self.assertRaises(SystemExit):
             parser.parse_args([])
         args = parser.parse_args(
-            ["--config", "configs/ddc/itgpt_placement_fraxtil_exp_smoke.json"]
+            ["--config", "configs/baselines/itgpt_placement_fraxtil_exp_smoke.json"]
         )
         self.assertTrue(args.config.endswith("itgpt_placement_fraxtil_exp_smoke.json"))
         self.assertFalse(args.fresh)
@@ -21,7 +21,7 @@ class TrainItgptPlacementScriptTest(unittest.TestCase):
         resume_args = parser.parse_args(
             [
                 "--config",
-                "configs/ddc/itgpt_placement_fraxtil_exp_smoke.json",
+                "configs/baselines/itgpt_placement_fraxtil_exp_smoke.json",
                 "--resume",
             ]
         )
@@ -31,7 +31,7 @@ class TrainItgptPlacementScriptTest(unittest.TestCase):
         ft_args = parser.parse_args(
             [
                 "--config",
-                "configs/ddc/itgpt_placement_fraxtil_exp_smoke.json",
+                "configs/baselines/itgpt_placement_fraxtil_exp_smoke.json",
                 "--init_weights",
                 "models/pretrained.pt",
             ]

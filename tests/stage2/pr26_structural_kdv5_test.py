@@ -31,7 +31,7 @@ class Pr26StructuralKdv5Test(unittest.TestCase):
     def test_wave8_d13_configs_validate_and_build(self) -> None:
         """Verify Wave-8 D13b-XXL & D13b-XL configs validate & build with K=8."""
         repo_root = pathlib.Path(__file__).resolve().parents[2]
-        cfg_dir = repo_root / "configs" / "selection"
+        cfg_dir = repo_root / "configs" / "stage2"
         specs = (
             (
                 "ddcl_mert_allpad_xxl_768u_ctx256_s10_t8_causalmem_motifv3plus_futrhythm_biaudio_k4rdrop_mtp2_ema_kdv5_s42_cos56.json",
@@ -71,7 +71,7 @@ class Pr26StructuralKdv5Test(unittest.TestCase):
     def test_wave9_structural_kdv5_configs_validate_and_smoke(self) -> None:
         """Verify all 5 Wave-9 structural KDv5 configs validate, build, & run fwd+bwd."""
         repo_root = pathlib.Path(__file__).resolve().parents[2]
-        cfg_dir = repo_root / "configs" / "selection"
+        cfg_dir = repo_root / "configs" / "stage2"
         specs = (
             (
                 "ddcl_mert_allpad_xxl_1024u_ctx320_s12_t8_causalmem_motifv3plus_futrhythm_biaudio_k4rdrop_mtp2_ema_kdv5_s123_cos56.json",

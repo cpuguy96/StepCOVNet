@@ -503,7 +503,7 @@ class EarlyStoppingPatienceTest(unittest.TestCase):
         c11_path = (
             pathlib.Path(__file__).resolve().parents[2]
             / "configs"
-            / "selection"
+            / "stage2"
             / "ddc_mert_allpad_1024u_3l_ctx256_mertbn64_biaudio_causalmem_motifv3plus_futrhythm_k4rdrop_mtp2_ema_kdv4_s42_cos32.json"
         )
         c11_exp = config.SelectionExperimentConfig.from_json(c11_path)

@@ -27,7 +27,7 @@ Never mix incompatible metrics across tracks in one comparison table:
 
 ```bash
 python scripts/eval_itgpt_placement.py \
-  --config configs/ddc/<config>.json \
+  --config configs/stage1/<config>.json \
   --model_path <run_dir>/best.pt \
   --output <run_dir>/eval_val_grounding_best.json \
   --diagnose_grounding \

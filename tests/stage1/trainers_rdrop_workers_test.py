@@ -567,7 +567,7 @@ class ItgptTrainersRdropWorkersTest(unittest.TestCase):
             "itgpt_mert_placement_allpad_cos24_rdrop2_silneg002_holdv2.json",
         ):
             cfg = config.ItgptExperimentConfig.from_json(
-                repo_root / "configs" / "ddc" / cfg_name
+                repo_root / "configs" / "stage1" / cfg_name
             )
             self.assertEqual(cfg.dataset.exclude_bundles, ["mizuki_s_simfiles"])
             self.assertTrue(cfg.model.hold_event_head)
@@ -575,7 +575,7 @@ class ItgptTrainersRdropWorkersTest(unittest.TestCase):
         v2_cfg = config.ItgptExperimentConfig.from_json(
             repo_root
             / "configs"
-            / "ddc"
+            / "stage1"
             / "itgpt_mert_placement_allpad_cos24_rdrop2_silneg002_holdv2.json"
         )
         self.assertTrue(v2_cfg.model.hold_event_temporal_conv)

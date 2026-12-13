@@ -62,7 +62,7 @@ class K4DeltaNetTest(unittest.TestCase):
         cfg_path = (
             repo_root
             / "configs"
-            / "selection"
+            / "stage2"
             / "k4_deltanet_cross3_muq_allpad_384d_9l_ctx256_c32_local3_hdrop15_poly05_nkwt_kdv8_s42_tpu.json"
         )
         self.assertTrue(cfg_path.is_file(), f"Missing {cfg_path}")

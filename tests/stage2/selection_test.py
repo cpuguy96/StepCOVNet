@@ -103,7 +103,7 @@ class SelectionConfigAndLossesTest(unittest.TestCase):
             "ddcl_selection_fraxtil_orig.json",
             "itgpt_selection_fraxtil_orig.json",
         ):
-            cfg_path = pathlib.Path("configs/selection") / cfg_name
+            cfg_path = pathlib.Path("configs/baselines") / cfg_name
             loaded = config.SelectionExperimentConfig.from_json(cfg_path)
             with tempfile.TemporaryDirectory() as tmp:
                 out_json = pathlib.Path(tmp) / "roundtrip.json"

@@ -90,7 +90,7 @@ Apply the same RSI discipline from [SKILL.md](../SKILL.md) across both inner tra
      --state-config /tmp/colab_exp_<idea>.json \
      --run-name <run_name> \
      --script scripts/train_selection.py \
-     --config configs/selection/<config>.json \
+     --config configs/stage2/<config>.json \
      --datasets final_data__meta,final_data__mert_l2_6_10_16 \
      --eval-cmd "python scripts/eval_e2e_charts.py --training_index_paths data/literature_fraxtil_orig/training_index_standard.json --arrow_model_path {RUN_DIR}/best.pt --modes e2e --max_songs 12 --cache_dir _tmp/e2e_cache --output {RUN_DIR}/eval_e2e_screen.json" \
      --max-poll-seconds 420 \

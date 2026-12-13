@@ -219,8 +219,8 @@ venv\Scripts\python.exe -c "from stepcovnet import pairing; rows=pairing.list_tr
 ```
 
 Active PyTorch placement & selection trainers (`--training_index_path` or `--config` presets):
-- **Stage 1 placement:** `scripts/train_itgpt_placement.py`, `scripts/train_ddcl_placement.py`, `scripts/train_ddc_placement.py` (see `configs/ddc/`)
-- **Stage 2 selection:** `scripts/train_selection.py` (see `configs/selection/`)
+- **Stage 1 placement:** `scripts/train_itgpt_placement.py`, `scripts/train_ddcl_placement.py`, `scripts/train_ddc_placement.py` (see `configs/stage1/` and `configs/baselines/`)
+- **Stage 2 selection:** `scripts/train_selection.py` (see `configs/stage2/` and `configs/baselines/`)
 
 ---
 
@@ -252,7 +252,7 @@ venv\Scripts\python.exe scripts/extract_mert_features.py `
   --beside_audio --device=cuda --skip_existing
 ```
 
-For active placement and selection runs, see `configs/ddc/` and `configs/selection/` and [wsl-gpu-stepcovnet skill](../../.agents/skills/wsl-gpu-stepcovnet/SKILL.md).
+For active placement and selection runs, see `configs/stage1/` and `configs/stage2/` and [wsl-gpu-stepcovnet skill](../../.agents/skills/wsl-gpu-stepcovnet/SKILL.md).
 
 ---
 

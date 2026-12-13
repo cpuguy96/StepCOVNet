@@ -11,14 +11,14 @@ class TrainDdclPlacementScriptTest(unittest.TestCase):
         with self.assertRaises(SystemExit):
             parser.parse_args([])
         args = parser.parse_args(
-            ["--config", "configs/ddc/ddcl_placement_fraxtil_smoke.json"]
+            ["--config", "configs/baselines/ddcl_placement_fraxtil_smoke.json"]
         )
         self.assertTrue(args.config.endswith("ddcl_placement_fraxtil_smoke.json"))
         self.assertFalse(args.fresh)
         fresh = parser.parse_args(
             [
                 "--config",
-                "configs/ddc/ddcl_placement_fraxtil_smoke.json",
+                "configs/baselines/ddcl_placement_fraxtil_smoke.json",
                 "--fresh",
             ]
         )

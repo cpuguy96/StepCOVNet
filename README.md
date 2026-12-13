@@ -133,10 +133,10 @@ python scripts/extract_mert_features.py --training_index_path data/final_data/tr
 
 ```bash
 # Stage 1: Step timing
-python scripts/train_itgpt_placement.py --config configs/ddc/itgpt_mert_placement_fraxtil_orig_128ep.json
+python scripts/train_itgpt_placement.py --config configs/baselines/itgpt_mert_placement_fraxtil_orig_128ep.json
 
 # Stage 2: Arrow selection
-python scripts/train_selection.py --config configs/selection/ddc_selection_256u_allpad_plateau80.json
+python scripts/train_selection.py --config configs/baselines/ddc_selection_256u_allpad_plateau80.json
 python scripts/eval_selection.py --checkpoint models/selection/.../best.pt --diagnose_grounding --diagnose_freerun
 ```
 
@@ -148,7 +148,7 @@ Browse `configs/` for curated presets and `docs/research/` for experiment notes 
 bash scripts/colab_run_remote.sh \
   --session exp1 --gpu L4 --run-name selection_l4 \
   --script scripts/train_selection.py \
-  --config configs/selection/itgpt_mert_pad_ft_fraxtil_orig.json \
+  --config configs/baselines/itgpt_mert_pad_ft_fraxtil_orig.json \
   --datasets literature_fraxtil_orig__meta,literature_fraxtil_orig__mert_l2_6_10_16
 ```
 

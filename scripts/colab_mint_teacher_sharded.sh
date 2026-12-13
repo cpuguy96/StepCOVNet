@@ -61,7 +61,7 @@ Usage:
 
 Manifest JSON schema:
   {
-    "dataset_config": "configs/selection/...json",
+    "dataset_config": "configs/stage2/...json",
     "archives": ["final_data__meta.tar", ...],
     "checkpoints": [
       {"rel_path": "run_dir/best.pt", "weight": 0.1858, "cost": 1.0, "audio_radius": 7}

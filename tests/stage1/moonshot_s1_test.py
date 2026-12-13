@@ -631,7 +631,7 @@ class MoonshotS1Test(unittest.TestCase):
         cfg_path = (
             pathlib.Path(__file__).resolve().parents[2]
             / "configs"
-            / "ddc"
+            / "stage1"
             / "s1_conformer_dual_ssl_48f_moonshot_allpad.json"
         )
         self.assertTrue(cfg_path.is_file())

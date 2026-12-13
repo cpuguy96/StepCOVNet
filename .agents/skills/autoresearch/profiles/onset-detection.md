@@ -42,7 +42,7 @@ Orient on the live Stage-1 champion in [EXPERIMENT_LOG.md](../../../../docs/rese
    ```
    Read [EXPERIMENT_LOG.md](../../../../docs/research/EXPERIMENT_LOG.md) § Current phase and inspect the champion's `eval_val_breakdown.json` (`--diagnose_grounding --error_breakdown`) to target the #1 error bucket.
 2. Check active GPUs (`colab --auth=oauth2 sessions`, `nvidia-smi`). Max one heavy job per target accelerator.
-3. **Plan artifact:** Tier A/B uses a new config under `configs/ddc/*.json` with measured diagnosis; Tier C isolates code changes in a worktree (`bash scripts/colab_worktree.sh create <idea>`) and passes `pytest tests/stage1/` + `python pre_submit.py --fast` before GPU launch.
+3. **Plan artifact:** Tier A/B uses a new config under `configs/stage1/*.json` with measured diagnosis; Tier C isolates code changes in a worktree (`bash scripts/colab_worktree.sh create <idea>`) and passes `pytest tests/stage1/` + `python pre_submit.py --fast` before GPU launch.
 4. **Portfolio & swarm discipline:** Follow [SKILL.md § Swarm mode](../SKILL.md#swarm-mode-multi-agent-autoresearch), [swarm-coordinator.md](../references/swarm-coordinator.md), [worker-protocol.md](../references/worker-protocol.md), and [rsi-roofline.md](../references/rsi-roofline.md) (`L4` exploit, `T4` orthogonal explore, `TPU` Transformer scaling, continuous CPU OOF/raw-audio checks, `0` leaked VMs).
    - **Mandatory board fields per finished run:** `F1@0.5`, `F1_max`, `±20ms`, `Δshuf`, `Δzero`, slice summary (`16th_off`, `24th`, `intro`, `errors`), artifact dir, and commit hash.
 
@@ -57,7 +57,7 @@ bash scripts/colab_run_remote.sh \
   --state-config /tmp/colab_exp_<idea>.json \
   --run-name <run_name> \
   --script scripts/train_itgpt_placement.py \
-  --config configs/ddc/<config>.json \
+  --config configs/stage1/<config>.json \
   --datasets <comma_separated_archives> \
   --eval-cmd "python scripts/eval_itgpt_placement.py --config {CONFIG} --model_path {RUN_DIR}/best.pt --output {RUN_DIR}/eval_val_grounding_best.json --diagnose_grounding --error_breakdown" \
   --max-poll-seconds 420 \
@@ -70,9 +70,9 @@ bash scripts/colab_run_remote.sh \
 
 ```bash
 source scripts/wsl_gpu_env.sh
-python scripts/train_itgpt_placement.py --config configs/ddc/<config>.json
+python scripts/train_itgpt_placement.py --config configs/stage1/<config>.json
 python scripts/eval_itgpt_placement.py \
-  --config configs/ddc/<config>.json \
+  --config configs/stage1/<config>.json \
   --model_path models_wsl/ddc/<run_name>/best.pt \
   --diagnose_grounding \
   --error_breakdown

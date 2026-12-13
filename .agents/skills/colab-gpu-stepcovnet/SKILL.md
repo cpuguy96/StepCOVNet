@@ -37,7 +37,7 @@ bash scripts/colab_run_remote.sh \
   --gpu L4 \
   --run-name itgpt_mert_fraxtil_orig_cosine64_l2_6_10_16_ema \
   --script scripts/train_itgpt_placement.py \
-  --config configs/ddc/itgpt_mert_placement_fraxtil_orig_cosine64_l2_6_10_16_ema.json \
+  --config configs/stage1/itgpt_mert_placement_fraxtil_orig_cosine64_l2_6_10_16_ema.json \
   --datasets literature_fraxtil_orig__meta,literature_fraxtil_orig__mert_l2_6_10_16 \
   --eval-cmd "python scripts/eval_itgpt_placement.py --config={CONFIG} --model_path={RUN_DIR}/best.pt --diagnose_grounding --output={RUN_DIR}/eval_val_grounding_best.json"
 ```
@@ -49,7 +49,7 @@ bash scripts/colab_run_remote.sh \
   --tpu V5E1 \
   --run-name itgpt_mert_tpu \
   --script scripts/train_selection.py \
-  --config configs/selection/itgpt_mert_pad_ft_fraxtil_orig.json \
+  --config configs/baselines/itgpt_mert_pad_ft_fraxtil_orig.json \
   --datasets literature_fraxtil_orig__meta,literature_fraxtil_orig__mert_l2_6_10_16 \
   --extra-args "--device tpu"
 ```

@@ -178,9 +178,12 @@ configs/**
 !configs/**/
 !configs/README.md
 !configs/agent_eval.json
-!configs/ddc/**
+!configs/rsi_harness.json
+!configs/archive/**
+!configs/baselines/**
 !configs/generation/**
-!configs/selection/**
+!configs/stage1/**
+!configs/stage2/**
 !configs/dense/**
 !configs/event/**
 !configs/arrow/**

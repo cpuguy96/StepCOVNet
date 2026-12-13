@@ -215,7 +215,8 @@ def iter_checkpoint_config_candidates(
 
     Returns:
         Ordered list of candidate JSON config paths (sibling ``config.json``,
-        ``experiment.json``, ``<run_name>.json``, and ``configs/ddc/<run_name>.json``).
+        ``experiment.json``, ``<run_name>.json``, and
+        ``configs/{stage1,baselines,archive/stage1}/<run_name>.json``).
     """
     ckpt_p = pathlib.Path(checkpoint_path)
     parent = ckpt_p.parent
@@ -226,13 +227,10 @@ def iter_checkpoint_config_candidates(
     ]
     if run_name:
         candidates.append(parent / f"{run_name}.json")
-        candidates.append(
-            pathlib.Path(__file__).resolve().parents[3]
-            / "configs"
-            / "ddc"
-            / f"{run_name}.json"
-        )
-        candidates.append(pathlib.Path("configs") / "ddc" / f"{run_name}.json")
+        repo_root = pathlib.Path(__file__).resolve().parents[4]
+        for subdir in ("stage1", "baselines", "archive/stage1"):
+            candidates.append(repo_root / "configs" / subdir / f"{run_name}.json")
+            candidates.append(pathlib.Path("configs") / subdir / f"{run_name}.json")
     deduped: list[pathlib.Path] = []
     seen: set[pathlib.Path] = set()
     for cfg_path in candidates:

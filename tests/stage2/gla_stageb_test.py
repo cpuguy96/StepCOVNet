@@ -162,7 +162,7 @@ class GlaStageBTest(unittest.TestCase):
 
     def test_wave5_config_jsons_validate_and_load(self) -> None:
         repo_root = pathlib.Path(__file__).resolve().parents[2]
-        cfg_dir = repo_root / "configs" / "selection"
+        cfg_dir = repo_root / "configs" / "stage2"
         specs = (
             (
                 "gla_mert_allpad_large_ctx256_k4eq_motifv3plus_futrhythm_causalmem_biaudio_k4rdrop_ema_kdv3_bs24_cos30.json",

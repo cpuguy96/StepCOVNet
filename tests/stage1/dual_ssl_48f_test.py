@@ -647,7 +647,7 @@ class DualSslAnd48fTest(unittest.TestCase):
         cfg_path = (
             pathlib.Path(__file__).resolve().parents[2]
             / "configs"
-            / "ddc"
+            / "stage1"
             / "s1_conformer_dual_ssl_48f_allpad.json"
         )
         self.assertTrue(cfg_path.is_file())
@@ -859,7 +859,7 @@ class DualSslAnd48fTest(unittest.TestCase):
             "s1_unet_deltanet_dual_ssl_48f_kdv6_t4.json",
         ):
             exp = config.ItgptExperimentConfig.from_json(
-                repo_root / "configs" / "ddc" / cfg_name
+                repo_root / "configs" / "stage1" / cfg_name
             )
             self.assertGreater(exp.dataset.lazy_mert_cache_size, 0, cfg_name)
             self.assertLessEqual(exp.dataset.lazy_mert_cache_size, 24, cfg_name)

@@ -294,7 +294,7 @@ class PerfRsiAndDdclSpeedupTest(unittest.TestCase):
     def test_wave6b_d12_fast_configs_validate_and_build(self) -> None:
         """Verify Wave-6b D12 fast 2nd-seed configs validate & enable PR #18 speedups."""
         repo_root = pathlib.Path(__file__).resolve().parents[2]
-        cfg_dir = repo_root / "configs" / "selection"
+        cfg_dir = repo_root / "configs" / "stage2"
         specs = (
             (
                 "ddcl_mert_allpad_xxl_768u_ctx256_s10_causalmem_motifv3plus_futrhythm_biaudio_k4rdrop_mtp2_ema_kdv4_s42_cos52.json",

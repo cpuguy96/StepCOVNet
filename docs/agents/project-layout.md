@@ -14,22 +14,20 @@ Commands assume **repository root** as the working directory. See [python-env.md
 
 | Path | Contents |
 | ---- | -------- |
-| `src/stepcovnet/baselines/ddc/` | DDC C-LSTM placement (`donahue2017ddc`, `M-ddc-20ms`) |
-| `src/stepcovnet/baselines/ddcl/` | DDCL ConvLSTM placement (`omalley2025ddcl`, `M-slot48`) |
-| `src/stepcovnet/stage1/` | ITGPT hierarchical transformer placement (`transformer.py`, `encoders.py`, `losses.py`, `models.py`, `evaluation/`, `trainers/`) |
-| `src/stepcovnet/stage2/` | Stage-2 step selection baselines & ablations (`DDC` LSTM, `DDCL` ConvLSTM, `ITGPT` Transformer + RVQ/ProphetNet, causal hold-state validity, `M-grounding`) |
+| `src/stepcovnet/core/` | Zero-dependency primitives (`constants`, `serde`, `metrics`, `hold_duration`, `convlstm`, `multiscale_logmel`, `peak_pick`, `audio_cache`, `wsl_gpu`) |
+| `src/stepcovnet/slot48/` | Shared 48-slot beat-grid representation, dataset cache/charts, beat features, `placement_common`, and `M-slot48` evaluation |
 | `src/stepcovnet/runtime/` | Shared PyTorch device, seeding, AMP/TF32, EMA, LR, and lazy SummaryWriter helpers |
-| `src/stepcovnet/slot48/eval.py` | Shared ``M-slot48`` scoring, threshold sweep, null baseline, and audio-corruption helpers |
-| `src/stepcovnet/e2e_eval/` | End-to-end audio-to-chart evaluation, Stage-1 caching, guardrails, and stage-blame attribution |
-| `src/stepcovnet/e2e_eval/scoreboard.py` | Machine-readable E2E scoreboard, Pareto frontier, and plateau detection |
-| `src/stepcovnet/generator/` | Chart generation pipeline, CLI (`cli.py`), Tkinter UI (`ui_app.py`, `ui_runner.py`), and versioned bundle presets (`presets.py`) |
-| `src/stepcovnet/beat_tracking/beat_this/model.py` | Self-contained pure-PyTorch Beat This! neural beat/downbeat tracker (`foscarin2024beatthis`, MIT) |
-| `src/stepcovnet/beat_tracking/` | `BeatGrid`, Beat This! / `librosa` backends, offline fallback, transient snapping, ITGPT raw-audio inference |
+| `src/stepcovnet/ssl/` | Self-supervised audio backbone extraction & caching (`cache`, `backbones`, `mert`, `features`, `extract_cli`) |
+| `src/stepcovnet/dataset_prep/` | Raw simfile → `final_data` preprocessing, `training_index`, `training_loader`, and `pairing` |
 | `src/stepcovnet/onset_events/` | Shared onset timing matching and F1 metrics (`charts.py`, `matching.py`, `metrics.py`) |
-| `src/stepcovnet/dataset_prep/` | Raw simfile → `final_data` preprocessing, `training_index`, `training_loader` (P8–P9) |
-| `src/stepcovnet/dataset_prep/pairing.py` | Audio/chart pairing; `list_training_samples` for `final_data` |
-| `src/stepcovnet/core/mel_onset.py` | Mel spectrogram helpers (shared by dense path; breaks import cycles) |
-| `src/stepcovnet/core/wsl_gpu.py` | WSL GPU bootstrap / re-exec helpers |
+| `src/stepcovnet/beat_tracking/` | `BeatGrid`, Beat This! (`beat_this/`) & `librosa` backends, `regularize/`, lattice fitting, and transient snapping |
+| `src/stepcovnet/baselines/ddc/` | Frozen DDC C-LSTM placement baseline (`donahue2017ddc`, `M-ddc-20ms`) |
+| `src/stepcovnet/baselines/ddcl/` | Frozen DDCL ConvLSTM placement baseline (`omalley2025ddcl`, `M-slot48`) |
+| `src/stepcovnet/stage1/` | Stage-1 beat-slot onset placement (`models/baselines/`, `models/families/`, `datasets/`, `evaluation/`, `trainers/`, `inference/`) |
+| `src/stepcovnet/stage2/` | Stage-2 autoregressive step selection (`models/baselines/`, `models/families/`, `datasets/`, `evaluation/sampling/`, `trainers.py`) |
+| `src/stepcovnet/stacking/` | Stage-2 ensemble OOF routing (`ensemble/`) and causal GRU meta-stacker (`meta_stacker/`, `meta_stacker_features/`, `meta_stacker_training/`) |
+| `src/stepcovnet/e2e_eval/` | End-to-end audio-to-chart evaluation, Stage-1 caching, guardrails, stage-blame attribution, and `scoreboard.py` |
+| `src/stepcovnet/generator/` | Chart generation pipeline, CLI (`cli.py`), Tkinter UI (`ui_app.py`, `ui_runner.py`), and versioned bundle presets (`presets.py`) |
 
 See [PIPELINE_ARCHITECTURE.md](../research/PIPELINE_ARCHITECTURE.md) for the full mapping.
 
@@ -52,9 +50,11 @@ See [PIPELINE_ARCHITECTURE.md](../research/PIPELINE_ARCHITECTURE.md) for the ful
 | `scripts/promote_champion.py` | Stamp/update versioned generation presets under `configs/generation/` (`tools/promote_champion.py`) |
 | `scripts/sync_doc_indexes.py` | Sync `<=20`-row `EXP`/`NOTE`/`JRN` hot indexes + `INDEX_ARCHIVE.md` from sharded files (`tools/sync_doc_indexes.py`) |
 | `configs/` | JSON experiment configs — see [configs/README.md](../../configs/README.md) |
-| `configs/ddc/` | Placement baselines (`DDC`, `DDCL`, `ITGPT`) and ladder/full configs |
+| `configs/baselines/` | Frozen paper baseline configs (`DDC`, `DDCL`, original `ITGPT`) |
+| `configs/stage1/` | Active Stage-1 placement champions, family templates, and canonical ladder/full configs |
+| `configs/stage2/` | Active Stage-2 step selection champions and K4/GLA/DeltaNet/ITGPT/DDCL family templates |
 | `configs/generation/` | Versioned generation model presets (`default.json`, `champion.json`, `fast.json`) |
-| `configs/selection/` | Stage-2 step selection configs (`DDC`, `DDCL`, `ITGPT`) |
+| `configs/archive/` | Historical Stage-1 (`archive/stage1/`) and Stage-2 (`archive/stage2/`) sweep JSONs |
 
 **Common entry points → skill:**
 

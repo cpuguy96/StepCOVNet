@@ -13,7 +13,7 @@ import unittest
 _REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
 _SCRIPT_PATH = _REPO_ROOT / "scripts" / "colab_run_remote.sh"
 _SAMPLE_CONFIG = (
-    "configs/ddc/itgpt_mert_placement_fraxtil_orig_cosine64_l2_6_10_16_ema.json"
+    "configs/stage1/itgpt_mert_placement_fraxtil_orig_cosine64_l2_6_10_16_ema.json"
 )
 
 

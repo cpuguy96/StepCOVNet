@@ -25,10 +25,10 @@ class DdcConfigTest(unittest.TestCase):
 
     def test_repo_configs_load(self):
         smoke = config.PlacementExperimentConfig.from_json(
-            "configs/ddc/placement_fraxtil_smoke.json"
+            "configs/baselines/placement_fraxtil_smoke.json"
         )
         full = config.PlacementExperimentConfig.from_json(
-            "configs/ddc/placement_fraxtil.json"
+            "configs/baselines/placement_fraxtil.json"
         )
         self.assertEqual(smoke.dataset.max_train_songs, 2)
         self.assertEqual(full.model.lstm_units, 200)

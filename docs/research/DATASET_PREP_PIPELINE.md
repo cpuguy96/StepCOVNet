@@ -87,10 +87,10 @@ pairing.list_training_samples("data/final_data/training_index.json", split="trai
 Train with active pure-PyTorch trainers (manifest / config pointers):
 
 ```bash
-python scripts/train_itgpt_placement.py --config configs/ddc/itgpt_mert_placement_fraxtil_orig_128ep.json
-python scripts/train_ddcl_placement.py --config configs/ddc/ddcl_placement_fraxtil.json
-python scripts/train_ddc_placement.py --config configs/ddc/placement_fraxtil.json
-python scripts/train_selection.py --config configs/selection/ddc_selection_256u_allpad_plateau80.json
+python scripts/train_itgpt_placement.py --config configs/baselines/itgpt_mert_placement_fraxtil_orig_128ep.json
+python scripts/train_ddcl_placement.py --config configs/baselines/ddcl_placement_fraxtil.json
+python scripts/train_ddc_placement.py --config configs/baselines/placement_fraxtil.json
+python scripts/train_selection.py --config configs/baselines/ddc_selection_256u_allpad_plateau80.json
 ```
 
 Legacy: `data_dir=val_data_dir=data/final_data` still auto-splits when the index sits under that root.

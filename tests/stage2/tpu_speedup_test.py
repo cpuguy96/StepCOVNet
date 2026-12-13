@@ -586,7 +586,7 @@ class TpuSpeedupPr8aTest(unittest.TestCase):
 
     def test_i8fast_configs_valid_and_build_models(self) -> None:
         """Verify I8fast bs32 and bs24 configs parse and build cleanly."""
-        cfg_dir = _REPO_ROOT / "configs" / "selection"
+        cfg_dir = _REPO_ROOT / "configs" / "archive" / "stage2"
         for stem, bs, spe in (
             (
                 "itgpt_mert_allpad_large_ctx256_motifv3plus_futrhythm_causalmem_biaudio_k4rdrop_ema_kdv3_bs32_cos30",

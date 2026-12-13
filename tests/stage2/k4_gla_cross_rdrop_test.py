@@ -17,7 +17,7 @@ class K4GlaCrossRdropTest(unittest.TestCase):
     def test_wave8_k4_gla_and_tpu_i10_configs_validate_and_build(self) -> None:
         """Verify Wave-8 K4-GLA 320d s123, 384d/11L s42, & TPU I10-Full configs."""
         repo_root = pathlib.Path(__file__).resolve().parents[2]
-        cfg_dir = repo_root / "configs" / "selection"
+        cfg_dir = repo_root / "configs" / "stage2"
         specs = (
             (
                 "k4_gla_mert_allpad_320d_9l_ctx256_motifv3plus_futrhythm_causalmem_biaudio_rdrop05_ema_kdv5_s123_bs24_cos40.json",

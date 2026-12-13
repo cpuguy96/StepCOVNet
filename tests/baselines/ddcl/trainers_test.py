@@ -39,7 +39,7 @@ def test_canonical_ddcl_save_and_load_pt_checkpoint(tmp_path: pathlib.Path) -> N
 
 def test_ddcl_cosine_ema_config_loads() -> None:
     cfg = config.DdclExperimentConfig.from_json(
-        "configs/ddc/ddcl_mert_placement_fraxtil_cosine64_l2_6_10_16_ema.json"
+        "configs/baselines/ddcl_mert_placement_fraxtil_cosine64_l2_6_10_16_ema.json"
     )
     assert cfg.dataset.mert_cache_suffix == ".mert_l2_6_10_16.npy"
     assert cfg.run.lr_schedule == constants.LR_SCHEDULE_COSINE

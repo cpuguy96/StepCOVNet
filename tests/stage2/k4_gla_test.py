@@ -321,7 +321,7 @@ class K4StreamGlaTest(unittest.TestCase):
         repo_root = pathlib.Path(__file__).resolve().parents[2]
         cfg_path = (
             repo_root
-            / "configs/selection/k4_gla_mert_allpad_320d_9l_ctx256_motifv3plus_futrhythm_causalmem_biaudio_rdrop05_ema_kdv4_s42_bs24_cos40.json"
+            / "configs/stage2/k4_gla_mert_allpad_320d_9l_ctx256_motifv3plus_futrhythm_causalmem_biaudio_rdrop05_ema_kdv4_s42_bs24_cos40.json"
         )
         wave7_exp = config.SelectionExperimentConfig.from_json(cfg_path)
         self.assertEqual(wave7_exp.model.model_type, constants.MODEL_TYPE_K4_GLA)

@@ -15,7 +15,7 @@ _SYNC_SCRIPT = _REPO_ROOT / "scripts" / "colab_sync.sh"
 _RUN_REMOTE_SCRIPT = _REPO_ROOT / "scripts" / "colab_run_remote.sh"
 _SKILL_DOC = _REPO_ROOT / ".agents" / "skills" / "colab-gpu-stepcovnet" / "SKILL.md"
 _SAMPLE_CONFIG = (
-    "configs/ddc/itgpt_mert_placement_fraxtil_orig_cosine64_l2_6_10_16_ema.json"
+    "configs/stage1/itgpt_mert_placement_fraxtil_orig_cosine64_l2_6_10_16_ema.json"
 )
 
 

@@ -372,7 +372,7 @@ class K4DdclAttnTest(unittest.TestCase):
         cfg_path = (
             repo_root
             / "configs"
-            / "selection"
+            / "stage2"
             / "k4_ddcl_attn2_mert_allpad_2048u_ctx384_s12_t8_causalmem_motifv3plus_futrhythm_biaudio_rdrop05_mtp2_ema_kdv6_s777_cos60.json"
         )
         self.assertTrue(cfg_path.is_file(), f"Missing {cfg_path}")

@@ -39,7 +39,7 @@ Do **not** change evaluation splits, causal hold rules, or grounding criteria mi
 
 ## Plan artifact
 
-- **Tier A / B (config-only):** New JSON config under `configs/selection/<name>.json` derived from the current Stage-2 champion config; state one-sentence diagnosis + falsifiable prediction before launch.
+- **Tier A / B (config-only):** New JSON config under `configs/stage2/<name>.json` derived from the current Stage-2 champion config; state one-sentence diagnosis + falsifiable prediction before launch.
 - **Tier C (code change):** Branch `exp/<idea>` inside `../StepCOVNet-exp-<idea>` (`bash scripts/colab_worktree.sh create <idea>`) + targeted tests in `tests/stage2/selection_test.py` (including strict causality/parity checks) + `python pre_submit.py --fast` green **before** launching on GPU.
 
 ## Run
@@ -55,7 +55,7 @@ bash scripts/colab_run_remote.sh \
   --state-config /tmp/colab_exp_<idea>.json \
   --run-name <run_name> \
   --script scripts/train_selection.py \
-  --config configs/selection/<config>.json \
+  --config configs/stage2/<config>.json \
   --datasets literature_fraxtil_orig__meta,literature_fraxtil_orig__mert_l2_6_10_16 \
   --eval-cmd "python scripts/eval_selection.py --checkpoint {RUN_DIR}/best.pt --diagnose_grounding --diagnose_freerun --output_json {RUN_DIR}/eval_val_best.json && python scripts/eval_selection.py --checkpoint {RUN_DIR}/best_acc.pt --diagnose_grounding --diagnose_freerun --output_json {RUN_DIR}/eval_val_best_acc.json" \
   --max-poll-seconds 420 \
@@ -78,7 +78,7 @@ bash scripts/colab_run_remote.sh \
   --state-config /tmp/colab_exp_<idea>.json \
   --run-name <run_name> \
   --script scripts/train_selection.py \
-  --config configs/selection/<itgpt_config>.json \
+  --config configs/stage2/<itgpt_config>.json \
   --datasets literature_fraxtil_orig__meta,literature_fraxtil_orig__mert_l2_6_10_16 \
   --extra-args "--device tpu" \
   --eval-cmd "python scripts/eval_selection.py --checkpoint {RUN_DIR}/best.pt --device tpu --diagnose_grounding --diagnose_freerun --output_json {RUN_DIR}/eval_val_best.json" \
@@ -90,7 +90,7 @@ bash scripts/colab_run_remote.sh \
 
 ```bash
 source scripts/wsl_gpu_env.sh
-python scripts/train_selection.py --config configs/selection/<config>.json
+python scripts/train_selection.py --config configs/stage2/<config>.json
 python scripts/eval_selection.py \
   --checkpoint models/selection/<run_name>/best.pt \
   --diagnose_grounding \

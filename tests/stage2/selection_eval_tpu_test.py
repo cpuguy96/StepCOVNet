@@ -468,9 +468,9 @@ class SelectionEnsembleAndTpuEvalTest(unittest.TestCase):
 
         # Config serialization round-trip and checked-in ctx128 configs load cleanly.
         for cfg_name in (
-            "configs/selection/ddcl_mert_allpad_large_ctx128_nkaux_cos56.json",
-            "configs/selection/ddcl_mert_allpad_large_ctx128_eval_final_pad.json",
-            "configs/selection/ddcl_mert_allpad_large_ctx128_eval_fraxtil.json",
+            "configs/stage2/ddcl_mert_allpad_large_ctx128_nkaux_cos56.json",
+            "configs/stage2/ddcl_mert_allpad_large_ctx128_eval_final_pad.json",
+            "configs/stage2/ddcl_mert_allpad_large_ctx128_eval_fraxtil.json",
         ):
             loaded = config.SelectionExperimentConfig.from_json(cfg_name)
             self.assertEqual(loaded.dataset.context_len, 128)
