@@ -1,55 +1,55 @@
 {
   "schema_version": 1,
   "name": "champion",
-  "version": "2026.12.12-holdact-recal",
-  "description": "Locked EXP-20261212-05 5/5 all-time record Roll-enabled joint champion (8m HoldAct S1 + top8_kdv13 S2 + MetaStacker, per_diff=False a=2.4/c=0.48/pjo, he=0.50@0.85, xo=0.15/db=0.0).",
+  "version": "2026.12.13-trissl-bal8m",
+  "description": "Locked EXP-20261213-01 undisputed joint champion (Balanced 8m Tri-SSL S1 [3 Tri-SSL kdv10 + 3 Pure-GT + 2 HoldAct 0.5] + top8_kdv13 S2 MetaStacker; AllPAD 0.9149/0.9113/0.9762, OOD Cute 0.9133, OOD Sweet3 0.9171).",
   "stage1": {
     "models": [
       {
+        "path": "experiments/colab/s1_unet_deltanet_trissl_256d8l_stems48_30ep_kdv10_padexp_l4/best_slot_f1.pt",
+        "weight": 0.1692,
+        "hold_weight": 0.0,
+        "sha256": "905bd56734ef5257e7bde3399f24bffe2c77fc333094e5dfa7ad640b6c8d3c54"
+      },
+      {
+        "path": "experiments/colab/s1_axial2d_trissl_192d6l_stems48_30ep_kdv10_padexp_l4/best.pt",
+        "weight": 0.1785,
+        "hold_weight": 0.0,
+        "sha256": "f08ab889b7303f47820bb5e737f3ac478541bd08ceca001a26721e7bf426365a"
+      },
+      {
+        "path": "models_wsl/ddc/s1_conformer_trissl_192d6l_stems48_30ep_kdv10_padexp_local/best.pt",
+        "weight": 0.1345,
+        "hold_weight": 0.0,
+        "sha256": "cb5207b4dd8aea7a59fd89f0c1dc48d1c5cd8ec47aeeea344f7cf6a59526a9e0"
+      },
+      {
         "path": "models_wsl/ddc/s1_conformer_omar_muq_48f_padexp_fresh/best_slot_f1.pt",
-        "weight": 0.1603,
+        "weight": 0.1645,
         "hold_weight": 0.0,
         "sha256": "f2f0e338cfa31677dc1f28298fe0649d67900d05d9ee5f18ca420330425a39f0"
       },
       {
-        "path": "experiments/colab/s1_unet_deltanet_omar_muq_48f_kdv10_padexp_l4/best_slot_f1.pt",
-        "weight": 0.152,
-        "hold_weight": 0.0,
-        "sha256": "2a357c1af8e96eec39082be91f50b72b8a74b68616ce648e91bba47ffdd6b267"
-      },
-      {
-        "path": "experiments/colab/s1_axial2d_omar_muq_48f_kdv10_padexp_l4/best_slot_f1.pt",
-        "weight": 0.1626,
-        "hold_weight": 0.0,
-        "sha256": "5cf2a3b4fae6c8799f818deca280c7bee957b6e2b596331629cf107a3137e2ca"
-      },
-      {
         "path": "models_wsl/ddc/s1_conformer_dual_ssl_48f_stems48_padexp_fresh/best_slot_f1.pt",
-        "weight": 0.1359,
+        "weight": 0.0772,
         "hold_weight": 0.0,
         "sha256": "6354188c0608f175ea3534700012d0c38fc07784b91bae0f638a5ce885aad714"
       },
       {
         "path": "models_wsl/ddc/s1_unet_deltanet_omar_muq_48f_padexp_fresh/best_slot_f1.pt",
-        "weight": 0.1025,
+        "weight": 0.1016,
         "hold_weight": 0.0,
         "sha256": "a5c90d85cc79d4e5623d0d58e3c677cd231673b777ac456b0e3e92a1637ba649"
       },
       {
-        "path": "models_wsl/ddc/s1_conformer_dual_ssl_48f_stems48_holdact_fresh_local/best_slot_f1.pt",
-        "weight": 0.1052,
-        "hold_weight": 0.0,
-        "sha256": "f4827fe48c47cee664ddf5a1d04f7600d8d986a31a856265d42f46188dc16f84"
-      },
-      {
         "path": "experiments/colab/s1_axial2d_omar_muq_48f_stems48_holdact_kdv10_padexp_l4/best_slot_f1.pt",
-        "weight": 0.104,
+        "weight": 0.1053,
         "hold_weight": 0.5,
         "sha256": "a53536274354098c3d80359be00ade67c1292d428cd37669cd67e175e53e3214"
       },
       {
         "path": "experiments/colab/s1_unet_deltanet_omar_muq_48f_stems48_holdact_kdv10_padexp_l4/best_slot_f1.pt",
-        "weight": 0.0775,
+        "weight": 0.0692,
         "hold_weight": 0.5,
         "sha256": "2a13553e19fbe40a6864d0594ac16c49adbcfc37482f51481cba3743b25bdcd2"
       }
