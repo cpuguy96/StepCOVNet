@@ -12,6 +12,8 @@ from collections.abc import Sequence
 
 DEFAULT_WARN_TEST_SECONDS = 60.0
 _XDIST_BYTES_PER_WORKER = int(2.5 * 1024**3)
+_XDIST_OS_RESERVE_BYTES = int(3.0 * 1024**3)
+_XDIST_AVAIL_HEADROOM_BYTES = int(1.5 * 1024**3)
 
 
 def _get_total_memory_bytes() -> int | None:
@@ -29,15 +31,37 @@ def _get_total_memory_bytes() -> int | None:
     return page_size * phys_pages
 
 
+def _get_available_memory_bytes() -> int | None:
+    """Return live reclaimable/free RAM (MemAvailable) in bytes on Linux, or None."""
+    meminfo = pathlib.Path("/proc/meminfo")
+    if not meminfo.is_file():
+        return None
+    try:
+        for line in meminfo.read_text(encoding="utf-8", errors="ignore").splitlines():
+            if line.startswith("MemAvailable:"):
+                parts = line.split()
+                if len(parts) >= 2:
+                    return int(parts[1]) * 1024
+    except (OSError, ValueError):
+        return None
+    return None
+
+
 def _resolve_xdist_workers() -> str:
-    """Choose pytest-xdist worker count capped by host RAM to avoid WSL OOM kills."""
+    """Choose pytest-xdist worker count capped by usable host RAM to avoid OOM kills."""
     override = os.environ.get("STEPCOVNET_PYTEST_WORKERS", "").strip()
     if override:
         return override
     cpu_count = os.cpu_count() or 1
     total_bytes = _get_total_memory_bytes()
-    if total_bytes is not None and cpu_count > 1:
-        ram_cap = max(1, total_bytes // _XDIST_BYTES_PER_WORKER)
+    avail_bytes = _get_available_memory_bytes()
+    budgets: list[int] = []
+    if total_bytes is not None:
+        budgets.append(max(0, total_bytes - _XDIST_OS_RESERVE_BYTES))
+    if avail_bytes is not None:
+        budgets.append(max(0, avail_bytes - _XDIST_AVAIL_HEADROOM_BYTES))
+    if budgets and cpu_count > 1:
+        ram_cap = max(1, min(budgets) // _XDIST_BYTES_PER_WORKER)
         if ram_cap < cpu_count:
             return str(ram_cap)
     return "auto"

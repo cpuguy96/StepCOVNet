@@ -520,13 +520,30 @@ class PreSubmitTest(unittest.TestCase):
                 mock.patch.object(
                     pre_submit, "_get_total_memory_bytes", return_value=15 * 1024**3
                 ),
+                mock.patch.object(
+                    pre_submit, "_get_available_memory_bytes", return_value=None
+                ),
             ):
-                self.assertEqual(pre_submit._resolve_xdist_workers(), "6")
+                self.assertEqual(pre_submit._resolve_xdist_workers(), "4")
+
+            with (
+                mock.patch.object(os, "cpu_count", return_value=12),
+                mock.patch.object(
+                    pre_submit, "_get_total_memory_bytes", return_value=15 * 1024**3
+                ),
+                mock.patch.object(
+                    pre_submit, "_get_available_memory_bytes", return_value=7 * 1024**3
+                ),
+            ):
+                self.assertEqual(pre_submit._resolve_xdist_workers(), "2")
 
             with (
                 mock.patch.object(os, "cpu_count", return_value=4),
                 mock.patch.object(
                     pre_submit, "_get_total_memory_bytes", return_value=16 * 1024**3
+                ),
+                mock.patch.object(
+                    pre_submit, "_get_available_memory_bytes", return_value=13 * 1024**3
                 ),
             ):
                 self.assertEqual(pre_submit._resolve_xdist_workers(), "auto")
@@ -535,6 +552,9 @@ class PreSubmitTest(unittest.TestCase):
                 mock.patch.object(os, "cpu_count", return_value=12),
                 mock.patch.object(
                     pre_submit, "_get_total_memory_bytes", return_value=None
+                ),
+                mock.patch.object(
+                    pre_submit, "_get_available_memory_bytes", return_value=None
                 ),
             ):
                 self.assertEqual(pre_submit._resolve_xdist_workers(), "auto")
