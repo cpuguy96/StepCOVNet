@@ -1,11 +1,11 @@
 ---
-description: Always-on continuous RSI.
+description: Always-on RSI.
 trigger: always_on
 ---
 
 # Continuous RSI
 
-- **Hardware-ceiling ratchet:** Static gates (`60s` GPU/`110s` TPU/`2s/ch`/`85%`) are **floors** — ratchet toward ceilings (`O(1)`/caches/batching/compile), math-preserving; hoist `src/`+siblings.
-- **Proactive RSI:** Execute/verify fixes immediately without asking (pause only if ambiguous/destructive; push [git-and-ci.md](git-and-ci.md)); promote in same wave+`JRN-…` ([agent-maintenance](../skills/agent-maintenance/SKILL.md), `@coordinator`).
-- **Loop check:** Falsify before shipping: recalibrate noisy rules, code/defaults > prose, check invariants (consolidate docs, never `_tmp/`/dupes), add harder RED→GREEN test.
-- **Hygiene:** Run unmocked user-facing CLI entrypoint + before/after timing/logs before claiming works/done (no mock/spy/grep/offering later); triage ([command-log-hygiene.md](command-log-hygiene.md)), no polling; split early ([python-style.md](python-style.md)).
+- **Hardware-ceiling ratchet:** Gates (`60s`/`110s`/`2s/ch`/`85%`) are **floors**, **upfront at authoring** (not post-hoc): audit prod shapes (no toy) for byte/PCIe/gather/cast, compile, train+**val/eval** batch/prefix; ratchet to ceiling (`O(1)`/caches/batch/compile), math-preserving; hoist `src/`+siblings.
+- **Proactive RSI:** Act/verify immediately without asking (pause only if ambiguous/destructive; [git-and-ci.md](git-and-ci.md)); promote same wave+`JRN-…` ([agent-maintenance](../skills/agent-maintenance/SKILL.md), `@coordinator`).
+- **Loop check:** Falsify pre-ship: recalibrate noisy rules, code/defaults > prose, invariants (consolidate, no `_tmp/`/dupes), harder RED→GREEN test.
+- **Hygiene:** Unmocked user-facing CLI + before/after timing/logs before done (no mock/spy/grep/offering later); [command-log-hygiene.md](command-log-hygiene.md), no polling; split ([python-style.md](python-style.md)).
