@@ -20,6 +20,8 @@ Tag changes by pipeline stage: `pre` | `model` | `post` | `metric` | `train`.
 
 Plan docs with JSON/schemas: [docs-and-research.md](../../rules/docs-and-research.md) and [DATASET_PREP_PIPELINE.md §6.3](../../../docs/research/DATASET_PREP_PIPELINE.md#63-schema-versions-and-field-rationale).
 
+**Config-diff audit before cloning a new wave/corpus:** Whenever cloning an existing training config onto a new corpus or wave, diff its `model` and `run` fields against prior winning configs and the config dataclass so proven augmentations or heads (e.g. `beat_grid_jitter_max_frames` enabled in W18/W19) are never silently reset to `0`/`false` by template inertia.
+
 ## Log experiment (`EXP-YYYYMMDD-NN`)
 
 **Same turn, no ask:** After any measurable run or offline eval (`eval_itgpt_placement.py`, `eval_ddcl_placement.py`, `eval_dense_onset.py`, threshold sweep, training finish), prepend or update [EXPERIMENT_LOG.md](../../../docs/research/EXPERIMENT_LOG.md) in the **same session** — do not offer to log or wait for user confirmation.
@@ -32,14 +34,14 @@ Plan docs with JSON/schemas: [docs-and-research.md](../../rules/docs-and-researc
 
 Write new entries in the **sharded layout** (keeps hot indexes under `25 KB` while preserving one-click links):
 
-- Create `docs/research/experiments/YYYY-MM-DD/EXP-YYYYMMDD-NN.md` (title `# EXP-YYYYMMDD-NN: ...`) and prepend 1 summary row to `## Experiment index` in [EXPERIMENT_LOG.md](../../../docs/research/EXPERIMENT_LOG.md) linking `[EXP-YYYYMMDD-NN](experiments/YYYY-MM-DD/EXP-YYYYMMDD-NN.md)` (roll rows beyond the newest 20 into `docs/research/experiments/INDEX_ARCHIVE.md`).
+- Create `docs/research/experiments/YYYY-MM-DD/EXP-YYYYMMDD-NN.md` with YAML frontmatter (`stage_tag`, `question`, `status`, `outcome`) and run `python scripts/sync_doc_indexes.py` to regenerate `## Experiment index` in [EXPERIMENT_LOG.md](../../../docs/research/EXPERIMENT_LOG.md) and roll older rows into `docs/research/experiments/INDEX_ARCHIVE.md`.
 - **Timestamp:** `YYYY-MM-DD HH:MM:SS` from system clock (`Get-Date -Format "yyyy-MM-dd HH:mm:ss"` / `date +"%Y-%m-%d %H:%M:%S"`). No approximate suffixes.
 - Track, status, config paths, key numbers (`F1@0.5`, `F1_max`, grounding drops, error slices), and conclusion
 - Increment `NN` per calendar day; check latest ID before prepending
 
 ## Log discussion (`NOTE-YYYYMMDD-NN`)
 
-Create `docs/research/notes/YYYY-MM-DD/NOTE-YYYYMMDD-NN.md` (title `# NOTE-YYYYMMDD-NN: ...`) and prepend 1 row linking `[NOTE-YYYYMMDD-NN](notes/YYYY-MM-DD/NOTE-YYYYMMDD-NN.md)` to `## Recent notes` in [DISCUSSION_NOTES.md](../../../docs/research/DISCUSSION_NOTES.md) for design insights, Q&A, or failure analysis — even without a new run (roll rows beyond 20 into `docs/research/notes/INDEX_ARCHIVE.md`). Match existing entry format:
+Create `docs/research/notes/YYYY-MM-DD/NOTE-YYYYMMDD-NN.md` with YAML frontmatter (`timestamp`, `topic`) and run `python scripts/sync_doc_indexes.py` to update `## Recent notes` in [DISCUSSION_NOTES.md](../../../docs/research/DISCUSSION_NOTES.md) and roll older rows into `docs/research/notes/INDEX_ARCHIVE.md` — even without a new run. Match existing entry format:
 
 - Fields: Timestamp (`YYYY-MM-DD HH:MM:SS`), Topic, Context, Discovery, Implication, Open (optional), Related.
 
