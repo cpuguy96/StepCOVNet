@@ -396,7 +396,9 @@ def run_train_epoch(
                         raw_hold_dur_targets = raw_hold_dur_targets.masked_fill(
                             silent_beats.unsqueeze(-1), -100
                         )
-            preloaded_on_device = raw_mask.device == target_device
+            preloaded_on_device = (
+                target_device.type == "cuda" and raw_mask.device == target_device
+            )
             if preloaded_on_device:
                 inputs = raw_inputs
                 slots = raw_slots

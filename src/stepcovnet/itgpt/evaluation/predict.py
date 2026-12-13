@@ -1348,7 +1348,9 @@ def predict_charts_slots_and_holds(
                                 card_np,
                                 hdur_np,
                             )
-                if target_device.type != "xla" and n_unique_songs > 64:
+                if target_device.type != "xla" and not (
+                    target_device.type == "cuda" and n_unique_songs <= 64
+                ):
                     ddcl_dataset_cache.advise_charts_dontneed(
                         [charts[i] for i in block_chart_indices]
                     )
