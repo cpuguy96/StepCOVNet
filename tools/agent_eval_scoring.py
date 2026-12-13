@@ -5,6 +5,8 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from tools import agent_eval_telemetry
+
 SCHEMA_VERSION = 1
 FENCED_CODE_RE = re.compile(r"```(?:[^\n]*)\n(.*?)```", re.DOTALL)
 
@@ -131,6 +133,7 @@ def score_predictions(
     """
     trig_preds = predictions.get("trigger_predictions", {})
     beh_preds = predictions.get("behavior_predictions", {})
+    case_telemetry: dict[str, dict[str, Any]] = {}
 
     trig_results: list[dict[str, Any]] = []
     total_tp = 0
@@ -148,7 +151,12 @@ def score_predictions(
         cid = case["id"]
         if cid not in trig_preds:
             continue
-        res = _score_trigger_case(case, trig_preds[cid])
+        pred_entry = trig_preds[cid]
+        res = _score_trigger_case(case, pred_entry)
+        tele = agent_eval_telemetry.normalize_telemetry(pred_entry.get("telemetry"))
+        if tele:
+            res["telemetry"] = tele
+            case_telemetry[f"triggers:{cid}"] = tele
         trig_results.append(res)
         total_tp += res["tp"]
         total_fp += res["fp"]
@@ -176,10 +184,17 @@ def score_predictions(
         cid = case["id"]
         if cid not in beh_preds:
             continue
-        beh_results.append(_score_behavior_case(case, beh_preds[cid]))
+        pred_entry = beh_preds[cid]
+        res = _score_behavior_case(case, pred_entry)
+        tele = agent_eval_telemetry.normalize_telemetry(pred_entry.get("telemetry"))
+        if tele:
+            res["telemetry"] = tele
+            case_telemetry[f"behavior:{cid}"] = tele
+        beh_results.append(res)
 
     beh_passed = sum(1 for r in beh_results if r["passed"])
     beh_pass_rate = beh_passed / len(beh_results) if beh_results else 0.0
+    telemetry_summary = agent_eval_telemetry.summarize_telemetry(case_telemetry)
 
     return {
         "schema_version": SCHEMA_VERSION,
@@ -207,19 +222,31 @@ def score_predictions(
             "pass_rate": round(beh_pass_rate, 4),
             "cases": beh_results,
         },
+        "telemetry": telemetry_summary,
     }
 
 
-def diff_reports(baseline: dict[str, Any], candidate: dict[str, Any]) -> dict[str, Any]:
+def diff_reports(
+    baseline: dict[str, Any],
+    candidate: dict[str, Any],
+    *,
+    token_tolerance_pct: float = agent_eval_telemetry.DEFAULT_TOKEN_TOLERANCE_PCT,
+    duration_tolerance_pct: float = agent_eval_telemetry.DEFAULT_DURATION_TOLERANCE_PCT,
+    duration_tolerance_ms: float = agent_eval_telemetry.DEFAULT_DURATION_TOLERANCE_MS,
+) -> dict[str, Any]:
     """Compare baseline and candidate eval reports for TDD hill-climbing.
 
     Args:
         baseline: Baseline report produced by ``score_predictions()``.
         candidate: Candidate report produced by ``score_predictions()``.
+        token_tolerance_pct: Relative tolerance (%) for token deltas.
+        duration_tolerance_pct: Relative tolerance (%) for duration deltas.
+        duration_tolerance_ms: Absolute floor tolerance (ms) for duration deltas.
 
     Returns:
         Diff dictionary with ``fixed``, ``regressed``, ``still_failing``,
-        ``new_passed``, ``new_failed``, and metric deltas in percentage points.
+        ``new_passed``, ``new_failed``, metric deltas in percentage points,
+        and ``efficiency`` telemetry non-regression comparison.
     """
     base_cases: dict[str, tuple[str, bool]] = {}
     cand_cases: dict[str, tuple[str, bool]] = {}
@@ -252,6 +279,14 @@ def diff_reports(baseline: dict[str, Any], candidate: dict[str, Any]) -> dict[st
         else:
             still_passing.append(label)
 
+    efficiency = agent_eval_telemetry.diff_telemetry(
+        baseline.get("telemetry"),
+        candidate.get("telemetry"),
+        token_tolerance_pct=token_tolerance_pct,
+        duration_tolerance_pct=duration_tolerance_pct,
+        duration_tolerance_ms=duration_tolerance_ms,
+    )
+
     return {
         "baseline_tag": baseline.get("tag", ""),
         "candidate_tag": candidate.get("tag", ""),
@@ -274,6 +309,7 @@ def diff_reports(baseline: dict[str, Any], candidate: dict[str, Any]) -> dict[st
         "still_passing": still_passing,
         "new_passed": new_passed,
         "new_failed": new_failed,
+        "efficiency": efficiency,
     }
 
 
@@ -345,5 +381,12 @@ def format_report_markdown(
                 "",
             ]
         )
+
+    lines.extend(
+        agent_eval_telemetry.format_telemetry_markdown(
+            report.get("telemetry"),
+            diff.get("efficiency") if diff is not None else None,
+        )
+    )
 
     return "\n".join(lines)

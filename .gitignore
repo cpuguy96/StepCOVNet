@@ -177,6 +177,7 @@ stepcovnet-venv-wsl/
 configs/**
 !configs/**/
 !configs/README.md
+!configs/agent_eval.json
 !configs/ddc/**
 !configs/generation/**
 !configs/selection/**

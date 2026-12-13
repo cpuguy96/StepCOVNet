@@ -1,0 +1,19 @@
+{
+  "schema_version": 1,
+  "candidate": {
+    "tier": "flash",
+    "effort": "high"
+  },
+  "grader": {
+    "tier": "pro",
+    "effort": "medium",
+    "required_model_substrings": ["pro", "neon"],
+    "forbidden_model_substrings": ["flash", "hydrogen", "lite", "mini"],
+    "required_effort_substrings": [],
+    "backend_defaults": {
+      "gemini": "gemini-2.5-pro",
+      "openai": "gpt-4o",
+      "anthropic": "claude-3-5-sonnet-latest"
+    }
+  }
+}

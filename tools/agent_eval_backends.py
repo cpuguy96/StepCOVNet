@@ -7,9 +7,12 @@ import os
 import pathlib
 import re
 import subprocess
+import time
 import urllib.error
 import urllib.request
 from typing import Any
+
+from tools import agent_eval_telemetry
 
 JSON_FENCE_RE = re.compile(
     r"```(?:json)?\s*\r?\n?(.*?)\r?\n?```",
@@ -85,6 +88,19 @@ def _post_json(
     return extract_json_object(raw)
 
 
+def _record_telemetry(
+    telemetry_out: dict[str, Any] | None,
+    raw: dict[str, Any],
+) -> None:
+    """Write normalized telemetry into ``telemetry_out`` when provided."""
+    if telemetry_out is None:
+        return
+    normalized = agent_eval_telemetry.normalize_telemetry(raw)
+    if normalized:
+        telemetry_out.clear()
+        telemetry_out.update(normalized)
+
+
 def run_cmd_backend(
     prompt: str,
     schema: dict[str, Any],
@@ -92,6 +108,9 @@ def run_cmd_backend(
     *,
     cwd: pathlib.Path,
     subprocess_mod: Any = subprocess,
+    telemetry_out: dict[str, Any] | None = None,
+    effort: str = "",
+    role: str = "",
 ) -> dict[str, Any]:
     """Invoke a shell/CLI backend passing ``prompt`` on stdin and schema in env.
 
@@ -100,6 +119,10 @@ def run_cmd_backend(
         schema: JSON Schema passed to the subprocess in ``EVAL_SCHEMA_JSON``.
         cmd: Shell command template or CLI executable invoked via ``subprocess.run``.
         cwd: Working directory for the command.
+        subprocess_mod: Optional ``subprocess`` module override for tests.
+        telemetry_out: Optional dict populated in-place with call telemetry.
+        effort: Optional reasoning effort hint exported via ``EVAL_MODEL_EFFORT``.
+        role: Optional role hint (``candidate``/``grader``) exported via ``EVAL_MODEL_ROLE``.
 
     Returns:
         Parsed JSON object emitted by the command on stdout.
@@ -109,6 +132,12 @@ def run_cmd_backend(
     """
     env = dict(os.environ)
     env["EVAL_SCHEMA_JSON"] = json.dumps(schema)
+    if effort:
+        env["EVAL_MODEL_EFFORT"] = effort
+    if role:
+        env["EVAL_MODEL_ROLE"] = role
+        env["EVAL_MODEL_TIER"] = "pro" if role == "grader" else "default"
+    t0 = time.perf_counter()
     completed = subprocess_mod.run(
         cmd,
         cwd=cwd,
@@ -119,12 +148,18 @@ def run_cmd_backend(
         env=env,
         check=False,
     )
+    elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 1)
     if completed.returncode != 0:
         raise RuntimeError(
             f"Backend command exited with code {completed.returncode}: "
             f"{completed.stderr.strip()}"
         )
-    return extract_json_object(completed.stdout)
+    parsed = extract_json_object(completed.stdout)
+    embedded = parsed.pop("_telemetry", None)
+    raw_tele: dict[str, Any] = dict(embedded) if isinstance(embedded, dict) else {}
+    raw_tele.setdefault("duration_ms", elapsed_ms)
+    _record_telemetry(telemetry_out, raw_tele)
+    return parsed
 
 
 def run_openai_backend(
@@ -132,6 +167,7 @@ def run_openai_backend(
     schema: dict[str, Any],
     *,
     model: str,
+    telemetry_out: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Call an OpenAI-compatible Chat Completions endpoint for JSON output.
 
@@ -139,6 +175,7 @@ def run_openai_backend(
         prompt: User prompt text.
         schema: JSON Schema enforced via ``response_format``.
         model: Model name (for example ``gpt-4o-mini``).
+        telemetry_out: Optional dict populated in-place with usage and duration.
 
     Returns:
         Parsed JSON object from the first completion choice.
@@ -152,6 +189,7 @@ def run_openai_backend(
     base_url = os.environ.get("OPENAI_BASE_URL", "https://api.openai.com/v1").rstrip(
         "/"
     )
+    t0 = time.perf_counter()
     response = _post_json(
         f"{base_url}/chat/completions",
         {
@@ -171,6 +209,25 @@ def run_openai_backend(
             },
         },
     )
+    elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 1)
+    raw_usage = response.get("usage")
+    usage: dict[str, Any] = raw_usage if isinstance(raw_usage, dict) else {}
+    raw_details = usage.get("prompt_tokens_details")
+    prompt_details: dict[str, Any] = (
+        raw_details if isinstance(raw_details, dict) else {}
+    )
+    raw_tele: dict[str, Any] = {
+        "turns": 1,
+        "tool_calls": 0,
+        "duration_ms": elapsed_ms,
+    }
+    if usage.get("prompt_tokens") is not None:
+        raw_tele["input_tokens"] = usage["prompt_tokens"]
+    if usage.get("completion_tokens") is not None:
+        raw_tele["output_tokens"] = usage["completion_tokens"]
+    if prompt_details.get("cached_tokens") is not None:
+        raw_tele["cached_tokens"] = prompt_details["cached_tokens"]
+    _record_telemetry(telemetry_out, raw_tele)
     content = response["choices"][0]["message"]["content"]
     return extract_json_object(content)
 
@@ -180,6 +237,7 @@ def run_anthropic_backend(
     schema: dict[str, Any],
     *,
     model: str,
+    telemetry_out: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Call the Anthropic Messages API requesting structured JSON output.
 
@@ -187,6 +245,7 @@ def run_anthropic_backend(
         prompt: User prompt text.
         schema: JSON Schema included in the prompt instruction.
         model: Claude model identifier.
+        telemetry_out: Optional dict populated in-place with usage and duration.
 
     Returns:
         Parsed JSON object from the assistant text response.
@@ -200,6 +259,7 @@ def run_anthropic_backend(
     full_prompt = (
         f"{prompt}\n\nOutput ONLY raw JSON conforming to schema:\n{json.dumps(schema)}"
     )
+    t0 = time.perf_counter()
     response = _post_json(
         "https://api.anthropic.com/v1/messages",
         {
@@ -213,6 +273,32 @@ def run_anthropic_backend(
             "messages": [{"role": "user", "content": full_prompt}],
         },
     )
+    elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 1)
+    raw_usage = response.get("usage")
+    usage: dict[str, Any] = raw_usage if isinstance(raw_usage, dict) else {}
+    raw_tele: dict[str, Any] = {
+        "turns": 1,
+        "tool_calls": 0,
+        "duration_ms": elapsed_ms,
+    }
+    if any(
+        usage.get(k) is not None
+        for k in (
+            "input_tokens",
+            "cache_read_input_tokens",
+            "cache_creation_input_tokens",
+        )
+    ):
+        raw_tele["input_tokens"] = (
+            int(usage.get("input_tokens") or 0)
+            + int(usage.get("cache_read_input_tokens") or 0)
+            + int(usage.get("cache_creation_input_tokens") or 0)
+        )
+    if usage.get("cache_read_input_tokens") is not None:
+        raw_tele["cached_tokens"] = usage["cache_read_input_tokens"]
+    if usage.get("output_tokens") is not None:
+        raw_tele["output_tokens"] = usage["output_tokens"]
+    _record_telemetry(telemetry_out, raw_tele)
     blocks = response.get("content", [])
     text = "".join(block.get("text", "") for block in blocks if isinstance(block, dict))
     return extract_json_object(text)
@@ -223,6 +309,8 @@ def run_gemini_backend(
     schema: dict[str, Any],
     *,
     model: str,
+    telemetry_out: dict[str, Any] | None = None,
+    effort: str = "",
 ) -> dict[str, Any]:
     """Call the Gemini ``generateContent`` REST API requesting JSON output.
 
@@ -230,6 +318,8 @@ def run_gemini_backend(
         prompt: User prompt text.
         schema: JSON Schema passed in ``generationConfig.responseJsonSchema``.
         model: Gemini model identifier (for example ``gemini-2.5-flash``).
+        telemetry_out: Optional dict populated in-place with usage and duration.
+        effort: Optional thinking effort level (``"low"``, ``"medium"``, ``"high"``).
 
     Returns:
         Parsed JSON object from the first candidate text part.
@@ -244,30 +334,54 @@ def run_gemini_backend(
         f"https://generativelanguage.googleapis.com/v1beta/models/"
         f"{model}:generateContent?key={api_key}"
     )
+    gen_config: dict[str, Any] = {
+        "responseMimeType": "application/json",
+        "responseJsonSchema": schema,
+    }
+    if effort.strip():
+        gen_config["thinkingConfig"] = {"thinkingLevel": effort.strip().upper()}
+    t0 = time.perf_counter()
     response = _post_json(
         url,
         {"Content-Type": "application/json"},
         {
             "contents": [{"parts": [{"text": prompt}]}],
-            "generationConfig": {
-                "responseMimeType": "application/json",
-                "responseJsonSchema": schema,
-            },
+            "generationConfig": gen_config,
         },
     )
+    elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 1)
+    raw_usage = response.get("usageMetadata")
+    usage: dict[str, Any] = raw_usage if isinstance(raw_usage, dict) else {}
+    raw_tele: dict[str, Any] = {
+        "turns": 1,
+        "tool_calls": 0,
+        "duration_ms": elapsed_ms,
+    }
+    if usage.get("promptTokenCount") is not None:
+        raw_tele["input_tokens"] = usage["promptTokenCount"]
+    if usage.get("cachedContentTokenCount") is not None:
+        raw_tele["cached_tokens"] = usage["cachedContentTokenCount"]
+    if (
+        usage.get("candidatesTokenCount") is not None
+        or usage.get("thoughtsTokenCount") is not None
+    ):
+        raw_tele["output_tokens"] = int(usage.get("candidatesTokenCount") or 0) + int(
+            usage.get("thoughtsTokenCount") or 0
+        )
+    _record_telemetry(telemetry_out, raw_tele)
     parts = response["candidates"][0]["content"]["parts"]
     text = "".join(part.get("text", "") for part in parts if isinstance(part, dict))
     return extract_json_object(text)
 
 
 def _default_model_for_backend(backend: str) -> str:
-    """Return a sensible default model name when ``--model`` is omitted.
+    """Return a sensible default candidate model name when ``--model`` is omitted.
 
     Args:
         backend: Selected backend identifier.
 
     Returns:
-        Default model string for the backend.
+        Default candidate model string for the backend.
     """
     defaults = {
         "openai": "gpt-4o-mini",
@@ -277,3 +391,20 @@ def _default_model_for_backend(backend: str) -> str:
         "dump": "dump",
     }
     return defaults.get(backend, "default")
+
+
+def _default_grader_model_for_backend(backend: str, fallback_model: str) -> str:
+    """Return a Pro-tier default rubric grader model from ``configs/agent_eval.json``.
+
+    Args:
+        backend: Selected backend identifier.
+        fallback_model: Candidate model fallback for non-API backends.
+
+    Returns:
+        Default grader model string for the backend.
+    """
+    cfg = agent_eval_telemetry.load_eval_config()
+    defaults = cfg.get("grader", {}).get("backend_defaults", {})
+    if isinstance(defaults, dict) and backend in defaults:
+        return str(defaults[backend])
+    return fallback_model

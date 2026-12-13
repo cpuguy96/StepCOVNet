@@ -209,6 +209,157 @@ class RunAgentEvalTest(unittest.TestCase):
                 preds["behavior_predictions"]["b1"]["rubric_results"][0]["passed"],
                 True,
             )
+            self.assertIn("telemetry", preds["trigger_predictions"]["t1"])
+            self.assertIn(
+                "duration_ms", preds["trigger_predictions"]["t1"]["telemetry"]
+            )
+            self.assertIn("telemetry", preds["behavior_predictions"]["b1"])
+            self.assertIn("grader_telemetry", preds["behavior_predictions"]["b1"])
+
+    def test_api_and_cmd_backends_populate_telemetry(self) -> None:
+        from tools import agent_eval_backends
+
+        cmd_tele: dict[str, object] = {}
+        completed = subprocess.CompletedProcess(
+            args="dummy-cli",
+            returncode=0,
+            stdout=json.dumps(
+                {
+                    "reason": "ok",
+                    "rules": [],
+                    "skills": [],
+                    "_telemetry": {
+                        "turns": 2,
+                        "tool_calls": 3,
+                        "input_tokens": 900,
+                        "output_tokens": 110,
+                    },
+                }
+            ),
+            stderr="",
+        )
+        with mock.patch.object(
+            run_agent_eval.subprocess,
+            "run",
+            autospec=True,
+            return_value=completed,
+        ):
+            parsed = run_agent_eval.run_cmd_backend(
+                "hi",
+                run_agent_eval.TRIGGER_SCHEMA,
+                "dummy",
+                cwd=pathlib.Path(),
+                telemetry_out=cmd_tele,
+            )
+        self.assertNotIn("_telemetry", parsed)
+        self.assertEqual(cmd_tele["turns"], 2)
+        self.assertEqual(cmd_tele["tool_calls"], 3)
+        self.assertEqual(cmd_tele["input_tokens"], 900)
+        self.assertIn("duration_ms", cmd_tele)
+
+        openai_tele: dict[str, object] = {}
+        openai_resp = {
+            "choices": [
+                {"message": {"content": '{"reason":"ok","rules":[],"skills":[]}'}}
+            ],
+            "usage": {
+                "prompt_tokens": 500,
+                "completion_tokens": 60,
+                "prompt_tokens_details": {"cached_tokens": 200},
+            },
+        }
+        with (
+            mock.patch.dict("os.environ", {"OPENAI_API_KEY": "test-key"}),
+            mock.patch.object(
+                agent_eval_backends, "_post_json", return_value=openai_resp
+            ),
+        ):
+            agent_eval_backends.run_openai_backend(
+                "hi",
+                run_agent_eval.TRIGGER_SCHEMA,
+                model="gpt-4o-mini",
+                telemetry_out=openai_tele,
+            )
+        self.assertEqual(openai_tele["turns"], 1)
+        self.assertEqual(openai_tele["tool_calls"], 0)
+        self.assertEqual(openai_tele["input_tokens"], 500)
+        self.assertEqual(openai_tele["cached_tokens"], 200)
+        self.assertEqual(openai_tele["output_tokens"], 60)
+
+        anth_tele: dict[str, object] = {}
+        anth_resp = {
+            "content": [{"text": '{"reason":"ok","rules":[],"skills":[]}'}],
+            "usage": {
+                "input_tokens": 300,
+                "cache_read_input_tokens": 150,
+                "cache_creation_input_tokens": 50,
+                "output_tokens": 70,
+            },
+        }
+        with (
+            mock.patch.dict("os.environ", {"ANTHROPIC_API_KEY": "test-key"}),
+            mock.patch.object(
+                agent_eval_backends, "_post_json", return_value=anth_resp
+            ),
+        ):
+            agent_eval_backends.run_anthropic_backend(
+                "hi",
+                run_agent_eval.TRIGGER_SCHEMA,
+                model="claude-3-5-sonnet-latest",
+                telemetry_out=anth_tele,
+            )
+        self.assertEqual(anth_tele["input_tokens"], 500)
+        self.assertEqual(anth_tele["cached_tokens"], 150)
+        self.assertEqual(anth_tele["output_tokens"], 70)
+
+        gem_tele: dict[str, object] = {}
+        gem_resp = {
+            "candidates": [
+                {
+                    "content": {
+                        "parts": [{"text": '{"reason":"ok","rules":[],"skills":[]}'}]
+                    }
+                }
+            ],
+            "usageMetadata": {
+                "promptTokenCount": 600,
+                "cachedContentTokenCount": 250,
+                "candidatesTokenCount": 40,
+                "thoughtsTokenCount": 25,
+            },
+        }
+        with (
+            mock.patch.dict("os.environ", {"GEMINI_API_KEY": "test-key"}),
+            mock.patch.object(
+                agent_eval_backends, "_post_json", return_value=gem_resp
+            ) as mock_gem_post,
+        ):
+            agent_eval_backends.run_gemini_backend(
+                "hi",
+                run_agent_eval.TRIGGER_SCHEMA,
+                model="gemini-2.5-pro",
+                telemetry_out=gem_tele,
+                effort="medium",
+            )
+        self.assertEqual(gem_tele["input_tokens"], 600)
+        self.assertEqual(gem_tele["cached_tokens"], 250)
+        self.assertEqual(gem_tele["output_tokens"], 65)
+        self.assertEqual(
+            mock_gem_post.call_args.args[2]["generationConfig"]["thinkingConfig"],
+            {"thinkingLevel": "MEDIUM"},
+        )
+        self.assertEqual(
+            agent_eval_backends._default_grader_model_for_backend(
+                "gemini", "gemini-2.5-flash"
+            ),
+            "gemini-2.5-pro",
+        )
+        self.assertEqual(
+            agent_eval_backends._default_grader_model_for_backend(
+                "openai", "gpt-4o-mini"
+            ),
+            "gpt-4o",
+        )
 
 
 if __name__ == "__main__":

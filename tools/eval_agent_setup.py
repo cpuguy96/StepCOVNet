@@ -16,7 +16,12 @@ import json
 import pathlib
 from typing import Any
 
-from tools import agent_eval_scoring, agent_eval_validation, common
+from tools import (
+    agent_eval_scoring,
+    agent_eval_telemetry,
+    agent_eval_validation,
+    common,
+)
 
 REPO = agent_eval_validation.REPO
 RULES_DIR = agent_eval_validation.RULES_DIR
@@ -101,11 +106,17 @@ def _cmd_score(args: argparse.Namespace) -> int:
     cand_preds = load_json(args.predictions)
     cand_report = score_predictions(merged_suite, cand_preds)
 
+    base_report: dict[str, Any] | None = None
     diff: dict[str, Any] | None = None
     if args.baseline:
         base_preds = load_json(args.baseline)
         base_report = score_predictions(merged_suite, base_preds)
-        diff = diff_reports(base_report, cand_report)
+        diff = diff_reports(
+            base_report,
+            cand_report,
+            token_tolerance_pct=float(args.token_tolerance_pct),
+            duration_tolerance_pct=float(args.duration_tolerance_pct),
+        )
 
     print(format_report_markdown(cand_report, diff=diff))
 
@@ -119,12 +130,25 @@ def _cmd_score(args: argparse.Namespace) -> int:
 
     if diff is not None and diff["regressed"]:
         return 1
+    if (
+        diff is not None
+        and diff.get("efficiency", {}).get("regressed")
+        and not args.allow_efficiency_regression
+    ):
+        worse = diff["efficiency"].get("worse", [])
+        print(
+            "ERROR: Efficiency regression detected on matched cases "
+            f"(worse={worse}, improved=none). Metrics must stay the same or better "
+            "(pass --allow-efficiency-regression only for intentional trade-offs)."
+        )
+        return 1
     if args.strict:
         trig_ev = cand_report["triggers"]["evaluated"]
         beh_ev = cand_report["behavior"]["evaluated"]
         trig_total = len(merged_suite.get("trigger_cases", []))
         beh_total = len(merged_suite.get("behavior_cases", []))
-        if trig_ev + beh_ev == 0:
+        total_ev = trig_ev + beh_ev
+        if total_ev == 0:
             print("ERROR: --strict requires at least 1 evaluated case (got 0).")
             return 1
         if not args.allow_partial and (trig_ev < trig_total or beh_ev < beh_total):
@@ -134,10 +158,139 @@ def _cmd_score(args: argparse.Namespace) -> int:
                 f"pass --allow-partial only for intentional subsets."
             )
             return 1
+        if not args.allow_missing_telemetry:
+            n_tele = int(
+                cand_report.get("telemetry", {}).get("cases_with_telemetry", 0)
+            )
+            if n_tele < total_ev:
+                print(
+                    f"ERROR: --strict requires full telemetry coverage "
+                    f"({n_tele}/{total_ev} evaluated cases have telemetry); "
+                    f"attach per-case telemetry via `attach-telemetry` or pass "
+                    f"--allow-missing-telemetry only for legacy runs."
+                )
+                return 1
+            if diff is not None and base_report is not None:
+                matched_cases = int(diff.get("efficiency", {}).get("compared_cases", 0))
+                base_ids = {
+                    f"{layer}:{row['id']}"
+                    for layer in ("triggers", "behavior")
+                    for row in base_report[layer]["cases"]
+                }
+                cand_ids = {
+                    f"{layer}:{row['id']}"
+                    for layer in ("triggers", "behavior")
+                    for row in cand_report[layer]["cases"]
+                }
+                common_eval = len(base_ids & cand_ids)
+                if matched_cases < common_eval:
+                    print(
+                        f"ERROR: --strict with --baseline requires baseline telemetry "
+                        f"on all matched cases ({matched_cases}/{common_eval}); "
+                        f"pass --allow-missing-telemetry only for legacy baselines."
+                    )
+                    return 1
+        if not args.allow_any_grader_model:
+            beh_preds = cand_preds.get("behavior_predictions", {})
+            top_grader = str(cand_preds.get("grader_model", "")).strip()
+            top_effort = str(cand_preds.get("grader_effort", "")).strip()
+            grader_violations: list[str] = []
+            for case in merged_suite.get("behavior_cases", []):
+                cid = case["id"]
+                if not case.get("rubric") or cid not in beh_preds:
+                    continue
+                entry = beh_preds[cid]
+                g_tele = entry.get("grader_telemetry") or {}
+                resolved = (
+                    str(g_tele.get("model", "")).strip()
+                    or str(entry.get("graded_by", "")).strip()
+                    or top_grader
+                )
+                if not resolved:
+                    continue
+                errs = agent_eval_telemetry.validate_grader_model(
+                    resolved, effort=top_effort
+                )
+                if errs:
+                    grader_violations.append(f"{cid}: {'; '.join(errs)}")
+            if grader_violations:
+                print(
+                    "ERROR: Grader model policy violation against configs/agent_eval.json:"
+                )
+                for msg in grader_violations[:5]:
+                    print(f"  - {msg}")
+                if len(grader_violations) > 5:
+                    print(f"  ... ({len(grader_violations) - 5} more)")
+                return 1
         if (trig_ev and cand_report["triggers"]["passed"] < trig_ev) or (
             beh_ev and cand_report["behavior"]["passed"] < beh_ev
         ):
             return 1
+    return 0
+
+
+def _parse_case_map(
+    map_path: str,
+    case_args: list[str] | None,
+    flag_name: str,
+) -> tuple[dict[str, str], str]:
+    """Parse ``--*-transcript-map`` and repeatable ``--*-case`` CLI arguments."""
+    mapping: dict[str, str] = {}
+    if map_path:
+        raw_map = load_json(map_path)
+        for key, val in raw_map.items():
+            mapping[str(key)] = str(val)
+    for item in case_args or []:
+        if "=" not in item:
+            return (
+                {},
+                f"ERROR: {flag_name} must be '<case_id>=<transcript_path_or_id>' (got {item!r})",
+            )
+        cid, ref = item.split("=", 1)
+        mapping[cid.strip()] = ref.strip()
+    return mapping, ""
+
+
+def _cmd_attach_telemetry(args: argparse.Namespace) -> int:
+    """Attach transcript-derived candidate/grader telemetry onto predictions JSON."""
+    pred_path = pathlib.Path(args.predictions)
+    predictions = load_json(pred_path)
+    cand_map, err = _parse_case_map(args.transcript_map, args.case, "--case")
+    if err:
+        print(err)
+        return 1
+    grader_map, err = _parse_case_map(
+        args.grader_transcript_map, args.grader_case, "--grader-case"
+    )
+    if err:
+        print(err)
+        return 1
+    if not cand_map and not grader_map:
+        print(
+            "ERROR: provide --transcript-map/--case and/or --grader-transcript-map/--grader-case."
+        )
+        return 1
+
+    brain_root = pathlib.Path(args.brain_root) if args.brain_root else None
+    updated = 0
+    if cand_map:
+        updated += agent_eval_telemetry.attach_transcript_telemetry(
+            predictions,
+            cand_map,
+            brain_root=brain_root,
+            field="telemetry",
+        )
+    if grader_map:
+        updated += agent_eval_telemetry.attach_transcript_telemetry(
+            predictions,
+            grader_map,
+            brain_root=brain_root,
+            field="grader_telemetry",
+        )
+    out_path = pathlib.Path(args.out) if args.out else pred_path
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_text(json.dumps(predictions, indent=2) + "\n", encoding="utf-8")
+    print(f"OK - attached telemetry for {updated} case(s) -> {out_path}")
     return 0
 
 
@@ -206,6 +359,75 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="With --strict, allow evaluating a subset of suite cases (still fails if 0 evaluated).",
     )
+    p_score.add_argument(
+        "--allow-missing-telemetry",
+        action="store_true",
+        help="With --strict, allow evaluated cases without per-case telemetry (legacy runs only).",
+    )
+    p_score.add_argument(
+        "--allow-any-grader-model",
+        action="store_true",
+        help="With --strict, skip configs/agent_eval.json Pro-medium grader model verification.",
+    )
+    p_score.add_argument(
+        "--allow-efficiency-regression",
+        action="store_true",
+        help="Allow Pareto-worse efficiency telemetry regressions when comparing against --baseline.",
+    )
+    p_score.add_argument(
+        "--token-tolerance-pct",
+        type=float,
+        default=agent_eval_telemetry.DEFAULT_TOKEN_TOLERANCE_PCT,
+        help="Relative tolerance (%%) for input/output token deltas (default: %(default)s).",
+    )
+    p_score.add_argument(
+        "--duration-tolerance-pct",
+        type=float,
+        default=agent_eval_telemetry.DEFAULT_DURATION_TOLERANCE_PCT,
+        help="Relative tolerance (%%) for duration_ms deltas (default: %(default)s).",
+    )
+
+    p_tele = sub.add_parser(
+        "attach-telemetry",
+        help="Extract turns/tokens/tool-calls/duration from transcript JSONLs into predictions JSON.",
+    )
+    p_tele.add_argument(
+        "--predictions",
+        required=True,
+        help="Predictions JSON file to enrich with per-case telemetry.",
+    )
+    p_tele.add_argument(
+        "--transcript-map",
+        default="",
+        help="JSON file mapping case_id (or layer:case_id) -> transcript path or conversation ID.",
+    )
+    p_tele.add_argument(
+        "--case",
+        action="append",
+        default=[],
+        help="Repeatable '<case_id>=<transcript_path_or_id>' candidate mapping.",
+    )
+    p_tele.add_argument(
+        "--grader-transcript-map",
+        default="",
+        help="Optional JSON file mapping case_id -> grader transcript path or conversation ID.",
+    )
+    p_tele.add_argument(
+        "--grader-case",
+        action="append",
+        default=[],
+        help="Repeatable '<case_id>=<transcript_path_or_id>' grader mapping.",
+    )
+    p_tele.add_argument(
+        "--brain-root",
+        default="",
+        help="Optional root directory for resolving conversation IDs.",
+    )
+    p_tele.add_argument(
+        "--out",
+        default="",
+        help="Optional output path (defaults to updating --predictions in-place).",
+    )
     return parser
 
 
@@ -225,6 +447,8 @@ def main(argv: list[str] | None = None) -> int:
         return _cmd_list_suites(args)
     if args.command == "validate":
         return _cmd_validate(args)
+    if args.command == "attach-telemetry":
+        return _cmd_attach_telemetry(args)
     return _cmd_score(args)
 
 
