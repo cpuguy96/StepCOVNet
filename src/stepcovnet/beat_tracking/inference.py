@@ -492,6 +492,35 @@ def _reduce_tta_outputs(
     return reduced
 
 
+_CONSTRAINED_PACK_VRAM_BYTES = 10 * 1024**3
+_CONSTRAINED_PACK_BEAT_BUDGET = 1024
+
+
+def _resolve_pack_inference_batch_size(
+    n_charts: int,
+    target_len: int,
+    device: torch.device,
+    *,
+    total_vram_bytes: int | None = None,
+) -> int:
+    """Cap Stage-1 pack batch size on <=10 GiB CUDA GPUs to avoid WDDM VRAM paging."""
+    n = max(1, int(n_charts))
+    if n <= 1 or device.type != "cuda":
+        return n
+    vram_bytes = total_vram_bytes
+    if vram_bytes is None:
+        try:
+            vram_bytes = int(torch.cuda.get_device_properties(device).total_memory)
+        except Exception:
+            return n
+    if vram_bytes > _CONSTRAINED_PACK_VRAM_BYTES:
+        return n
+    beats = max(1, int(target_len))
+    if n * beats <= _CONSTRAINED_PACK_BEAT_BUDGET:
+        return n
+    return max(1, min(n, _CONSTRAINED_PACK_BEAT_BUDGET // beats))
+
+
 def _predict_member_presets(
     member_model: Any,
     *,
@@ -617,7 +646,9 @@ def _predict_member_presets(
     predict_kw: dict[str, Any] = {
         "max_beats": effective_max_beats,
         "device": device,
-        "batch_size": len(charts),
+        "batch_size": _resolve_pack_inference_batch_size(
+            len(charts), target_len, device
+        ),
         "include_hold_probs": want_hold,
         "out_aux": aux_out,
     }

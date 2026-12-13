@@ -2326,6 +2326,42 @@ class InferenceTest(unittest.TestCase):
                 onset_models.resolve_member_hold_end_active_loss_weight(loaded), 0.5
             )
 
+    def test_resolve_pack_inference_batch_size_caps_constrained_cuda_vram(self):
+        cuda_dev = torch.device("cuda", 0)
+        cpu_dev = torch.device("cpu")
+        # CPU and high-VRAM GPUs keep full pack batching.
+        self.assertEqual(
+            inference._resolve_pack_inference_batch_size(
+                5, 513, cpu_dev, total_vram_bytes=8 * 1024**3
+            ),
+            5,
+        )
+        self.assertEqual(
+            inference._resolve_pack_inference_batch_size(
+                5, 513, cuda_dev, total_vram_bytes=24 * 1024**3
+            ),
+            5,
+        )
+        # Constrained <=10 GiB GPUs cap batch_size by beat budget.
+        self.assertEqual(
+            inference._resolve_pack_inference_batch_size(
+                5, 513, cuda_dev, total_vram_bytes=8 * 1024**3
+            ),
+            1,
+        )
+        self.assertEqual(
+            inference._resolve_pack_inference_batch_size(
+                5, 400, cuda_dev, total_vram_bytes=8 * 1024**3
+            ),
+            2,
+        )
+        self.assertEqual(
+            inference._resolve_pack_inference_batch_size(
+                5, 180, cuda_dev, total_vram_bytes=8 * 1024**3
+            ),
+            5,
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

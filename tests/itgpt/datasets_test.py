@@ -696,6 +696,42 @@ class ItgptDatasetsTest(unittest.TestCase):
             self.assertNotIn(ssd_paths[0], dontneed_after_build)
             self.assertNotIn(ssd_paths[1], dontneed_paths)
 
+    def test_lazy_dual_ssl_loader_skips_ssd_write_when_disk_free_below_floor(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = pathlib.Path(tmpdir)
+            cache = ddcl_datasets.LazyMertBeatCache(max_songs=2)
+            beat_dir = root / "ssd"
+            beat_dir.mkdir()
+            beat_times = np.array([0.0, 0.5, 1.0], dtype=np.float64)
+            audio_key = root / "song_0.ogg"
+            np.save(
+                audio_key.with_suffix(".mert.npy"),
+                np.ones((120, 4), dtype=np.float16),
+            )
+            np.save(
+                audio_key.with_suffix(".muq.npy"),
+                np.ones((120, 4), dtype=np.float16),
+            )
+            loader = datasets._make_lazy_dual_ssl_loader(
+                cache=cache,
+                song_key="0:pack/s0#t0",
+                audio_key=str(audio_key),
+                beat_times=beat_times,
+                n_frames=8,
+                primary_cache_suffix=".mert.npy",
+                secondary_cache_suffix=".muq.npy",
+                mert_cache_dtype="float16",
+                beat_cache_dir=beat_dir,
+            )
+            low_usage = mock.Mock(free=ddcl_dataset_cache.MIN_BEAT_CACHE_FREE_BYTES - 1)
+            with mock.patch("shutil.disk_usage", return_value=low_usage):
+                out = loader(2)
+            self.assertEqual(out.shape, (2, 8, 8))
+            self.assertEqual(out.dtype, np.float16)
+            self.assertEqual(list(beat_dir.glob("*.npy")), [])
+
 
 if __name__ == "__main__":
     unittest.main()

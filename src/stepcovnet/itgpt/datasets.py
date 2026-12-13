@@ -9,6 +9,7 @@ import hashlib
 import os
 import pathlib
 import re
+import shutil
 import threading
 from collections.abc import Callable, Iterator, Sequence
 from typing import Any
@@ -558,12 +559,16 @@ def _make_lazy_dual_ssl_loader(
             tmp_path: pathlib.Path | None = None
             try:
                 ssd_path.parent.mkdir(parents=True, exist_ok=True)
-                tmp_path = ssd_path.with_name(
-                    f".{ssd_path.name}.{os.getpid()}.{threading.get_ident()}.tmp.npy"
-                )
-                with tmp_path.open("wb") as handle:
-                    np.save(handle, tensor)
-                tmp_path.replace(ssd_path)
+                free_bytes = shutil.disk_usage(ssd_path.parent).free
+                if free_bytes >= ddcl_dataset_cache.MIN_BEAT_CACHE_FREE_BYTES + int(
+                    tensor.nbytes
+                ):
+                    tmp_path = ssd_path.with_name(
+                        f".{ssd_path.name}.{os.getpid()}.{threading.get_ident()}.tmp.npy"
+                    )
+                    with tmp_path.open("wb") as handle:
+                        np.save(handle, tensor)
+                    tmp_path.replace(ssd_path)
             except OSError:
                 if tmp_path is not None:
                     with contextlib.suppress(OSError):
@@ -718,6 +723,7 @@ def load_split_charts(
         ddcl_datasets.effective_lazy_cache_size(
             dataset_config.lazy_mert_cache_size,
             has_ssd_cache=(beat_cache_dir is not None),
+            n_ssl_streams=1 + int(has_secondary) + int(has_tertiary),
         )
         if use_lazy_dual
         else 0

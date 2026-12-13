@@ -573,8 +573,17 @@ def resolve_song_locality_window(
     if requested <= 0:
         return 0
     has_ssd_cache = ddcl_datasets.resolve_beat_mert_cache_dir() is not None
+    n_ssl_streams = (
+        1
+        + int(bool(dataset_config.secondary_mert_cache_suffix))
+        + int(bool(dataset_config.tertiary_mert_cache_suffix))
+    )
     effective = int(
-        ddcl_datasets.effective_lazy_cache_size(requested, has_ssd_cache=has_ssd_cache)
+        ddcl_datasets.effective_lazy_cache_size(
+            requested,
+            has_ssd_cache=has_ssd_cache,
+            n_ssl_streams=n_ssl_streams,
+        )
     )
     if effective <= 1:
         return max(0, effective)

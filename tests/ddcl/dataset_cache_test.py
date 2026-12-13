@@ -131,3 +131,47 @@ class DatasetCacheModuleTest(unittest.TestCase):
             self.assertEqual(out.shape, (2, 4, 4))
             self.assertEqual(out.dtype, np.float16)
             self.assertEqual(list(cache_dir.glob("*.npy")), [])
+
+    def test_effective_lazy_cache_size_scales_inversely_with_ssl_streams(self) -> None:
+        with (
+            mock.patch.dict(
+                os.environ, {"STEPCOVNET_LAZY_MERT_MAX_SONGS": ""}, clear=False
+            ),
+            mock.patch.object(datasets, "_read_system_ram_gib", return_value=15.0),
+        ):
+            self.assertEqual(
+                dataset_cache.effective_lazy_cache_size(
+                    128, has_ssd_cache=True, n_ssl_streams=1
+                ),
+                64,
+            )
+            self.assertEqual(
+                dataset_cache.effective_lazy_cache_size(
+                    128, has_ssd_cache=True, n_ssl_streams=2
+                ),
+                32,
+            )
+            self.assertEqual(
+                dataset_cache.effective_lazy_cache_size(
+                    128, has_ssd_cache=True, n_ssl_streams=3
+                ),
+                21,
+            )
+            self.assertEqual(
+                dataset_cache.effective_lazy_cache_size(
+                    128, has_ssd_cache=True, n_ssl_streams=16
+                ),
+                8,
+            )
+        with (
+            mock.patch.dict(
+                os.environ, {"STEPCOVNET_LAZY_MERT_MAX_SONGS": ""}, clear=False
+            ),
+            mock.patch.object(datasets, "_read_system_ram_gib", return_value=53.0),
+        ):
+            self.assertEqual(
+                dataset_cache.effective_lazy_cache_size(
+                    256, has_ssd_cache=True, n_ssl_streams=3
+                ),
+                256,
+            )

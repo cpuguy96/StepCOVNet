@@ -536,8 +536,14 @@ def effective_lazy_cache_size(
     requested: int,
     *,
     has_ssd_cache: bool,
+    n_ssl_streams: int = 1,
 ) -> int:
-    """Cap in-RAM LRU song count on <=20 GiB hosts when SSD beat cache is active."""
+    """Cap in-RAM LRU song count on <=20 GiB hosts when SSD beat cache is active.
+
+    Scales the constrained-RAM song cap inversely with ``n_ssl_streams`` (1 for
+    single-SSL, 2 for Dual-SSL, 3 for Tri-SSL) so wider concatenated feature
+    tensors keep constant RAM footprint on 15-16 GiB WSL2 hosts.
+    """
     if requested <= 0 or not has_ssd_cache:
         return int(requested)
     env_cap = os.environ.get("STEPCOVNET_LAZY_MERT_MAX_SONGS", "").strip()
@@ -547,7 +553,8 @@ def effective_lazy_cache_size(
         "read_system_ram_gib", read_system_ram_gib, "_read_system_ram_gib"
     )()
     if mem_gib is not None and mem_gib <= CONSTRAINED_RAM_GIB:
-        return min(int(requested), CONSTRAINED_RAM_MAX_SONGS)
+        stream_cap = max(8, CONSTRAINED_RAM_MAX_SONGS // max(1, int(n_ssl_streams)))
+        return min(int(requested), stream_cap)
     return int(requested)
 
 
