@@ -23,6 +23,14 @@ _POWERSHELL_RE = re.compile(r"\bTee-Object\b|\$LASTEXITCODE\b")
 
 _CMD_EXIT_RE = re.compile(r"Command exited with code (-?\d+)\.")
 _TASK_RESULT_RE = re.compile(r'Task id "[^"]+" finished with result:')
+_BG_TASK_LOG_RE = re.compile(r"Task logs are available at:\s*file://(\S+)")
+_LONG_TRAIN_CMD_HINTS = (
+    "colab_run_remote.sh",
+    "train_itgpt_placement.py",
+    "train_selection.py",
+    "train_ddcl_placement.py",
+    "train_ddc_placement.py",
+)
 _EPOCH_TIMING_RE = re.compile(r"\bdata=(\d+(?:\.\d+)?)s\s+gpu=(\d+(?:\.\d+)?)s\b")
 _STEADY_GPU_UTIL_RE = re.compile(r"\[perf-steady\][^\n]*\bgpu_util_pct=(\d+)\b")
 _DATA_STALL_MIN_SECONDS = 10.0
@@ -299,15 +307,31 @@ def handle_pre_invocation(payload: dict[str, Any]) -> dict[str, Any]:
     conv_id = str(payload.get("conversationId", "default"))
     state_path = _state_file(payload)
     state = _load_hook_state(state_path)
-    last_alerted_step = int(state.get(conv_id, {}).get("last_anomaly_step", -1))
+    conv_state = state.get(conv_id, {}) if isinstance(state.get(conv_id), dict) else {}
+    last_alerted_step = int(conv_state.get("last_anomaly_step", -1))
+    last_watch_step = int(conv_state.get("last_watch_step", -1))
 
     cmd_map = _latest_tool_command_by_step(rows)
+    has_watcher = any("watch_run_perf.py" in cmd for cmd in cmd_map.values())
     newest_step = -1
     newest_hits: list[str] = []
+    unwatched_step = -1
+    unwatched_log = ""
     for row in rows:
+        step_idx = row.get("step_index")
+        if isinstance(step_idx, int) and row.get("type") == "GENERIC":
+            cmd_str = cmd_map.get(step_idx, "")
+            if (
+                not has_watcher
+                and step_idx > last_watch_step
+                and any(h in cmd_str for h in _LONG_TRAIN_CMD_HINTS)
+            ):
+                m_log = _BG_TASK_LOG_RE.search(str(row.get("content", "")))
+                if m_log:
+                    unwatched_step = step_idx
+                    unwatched_log = m_log.group(1)
         if not _is_anomaly_scannable_row(row):
             continue
-        step_idx = row.get("step_index")
         if not isinstance(step_idx, int) or step_idx <= last_alerted_step:
             continue
         hits = detect_anomalies_in_text(
@@ -318,20 +342,35 @@ def handle_pre_invocation(payload: dict[str, Any]) -> dict[str, Any]:
             newest_step = step_idx
             newest_hits = hits
 
-    if newest_step < 0:
+    injected: list[dict[str, Any]] = []
+    updated_state = dict(conv_state)
+    if newest_step >= 0:
+        updated_state["last_anomaly_step"] = newest_step
+        sig_str = ", ".join(newest_hits)
+        msg = (
+            f"[RSI-HOOK:LIVE-ANOMALY step={newest_step}] Actionable signal(s) detected "
+            f"in command output: {sig_str}. Do NOT rationalize as warmup/resume refill, "
+            "schedule a timer to wait it out, or ask permission — measure live state "
+            "immediately (vmstat / ps -T / micro-benchmark 1 cold item / nvidia-smi / "
+            "traceback), root-cause, fix mechanically, and verify before moving on."
+        )
+        injected.append({"systemMessage": {"systemMessage": msg}})
+    if unwatched_step >= 0 and unwatched_log:
+        updated_state["last_watch_step"] = unwatched_step
+        watch_msg = (
+            f"[RSI-HOOK:WATCH-TRAINING step={unwatched_step}] Background training "
+            "launched without a live anomaly watcher. Launch "
+            f"`python3 scripts/watch_run_perf.py {unwatched_log}` in the background "
+            "so mid-run [PERF WARNING], data>15%, gpu_util<75%, or OOM wakes you "
+            "within 15s."
+        )
+        injected.append({"systemMessage": {"systemMessage": watch_msg}})
+    if not injected:
         return {}
 
-    state[conv_id] = {"last_anomaly_step": newest_step}
+    state[conv_id] = updated_state
     _save_hook_state(state_path, state)
-    sig_str = ", ".join(newest_hits)
-    msg = (
-        f"[RSI-HOOK:LIVE-ANOMALY step={newest_step}] Actionable signal(s) detected "
-        f"in command output: {sig_str}. Do NOT rationalize as warmup/resume refill, "
-        "schedule a timer to wait it out, or ask permission — measure live state "
-        "immediately (vmstat / ps -T / micro-benchmark 1 cold item / nvidia-smi / "
-        "traceback), root-cause, fix mechanically, and verify before moving on."
-    )
-    return {"injectSteps": [{"systemMessage": {"systemMessage": msg}}]}
+    return {"injectSteps": injected}
 
 
 def handle_stop(payload: dict[str, Any]) -> dict[str, Any]:

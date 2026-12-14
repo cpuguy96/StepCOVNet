@@ -44,6 +44,7 @@ Create `docs/agents/journal/YYYY-MM-DD/JRN-YYYYMMDD-NN.md` (with frontmatter or 
 
 | ID | Timestamp | Category | Title |
 | -- | --------- | -------- | ----- |
+| [JRN-20261214-04](journal/2026-12-14/JRN-20261214-04.md) | 2026-12-14 02:40 CST | steering | Lock perf thresholds across modules, auto-warn on fp32 non-MERT SSL archives, auto-prompt watch_run_perf, and guard peak RAM allocations in CI |
 | [JRN-20261214-03](journal/2026-12-14/JRN-20261214-03.md) | 2026-12-14 02:32 CST | steering | Add mid-run watch_run_perf.py anomaly wakeup, block prose perf deferrals in rsi_hook.py, and chunk fp32->fp16 SSL gather |
 | [JRN-20261214-02](journal/2026-12-14/JRN-20261214-02.md) | 2026-12-14 01:32 CST | steering | Align live CPU data stall (>15%) and GPU util (<75%) alarms across perf.py and rsi_hook.py (incl. user-pasted logs) |
 | [JRN-20261214-01](journal/2026-12-14/JRN-20261214-01.md) | 2026-12-14 00:47:00 | steering | Block schedule-timer bypass of [RSI-HOOK:UNRESOLVED-ANOMALY] and eliminate 15x-37x fp16->fp32->fp16 Tri-SSL loader bottleneck |
@@ -63,5 +64,4 @@ Create `docs/agents/journal/YYYY-MM-DD/JRN-YYYYMMDD-NN.md` (with frontmatter or 
 | [JRN-20261211-04](journal/2026-12-11/JRN-20261211-04.md) | 2026-12-11 23:08:10 | mistake | Proactively pipeline independent parallel work instead of waiting passively on one Colab run |
 | [JRN-20261211-03](journal/2026-12-11/JRN-20261211-03.md) | 2026-12-11 18:12:18 | mistake | Pre-flight Drive payload/dtype audit, concurrent archive streaming (`COLAB_ARCHIVE_WORKERS=3`), and `--keep`/`--reuse-session` on Colab mint/train runs |
 | [JRN-20261211-02](journal/2026-12-11/JRN-20261211-02.md) | 2026-12-11 14:58:24 | mistake | Trace `site-packages/` deprecation warnings to repo callers and fix corrupt OggS test stubs |
-| [JRN-20261211-01](journal/2026-12-11/JRN-20261211-01.md) | 2026-12-11 00:41:06 | mistake | Enforce real E2E CLI verification and inference corpus-load hygiene |
 *(Older entries archived in [journal/INDEX_ARCHIVE.md](journal/INDEX_ARCHIVE.md).)*

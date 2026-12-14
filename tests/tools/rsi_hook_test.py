@@ -452,6 +452,82 @@ def test_high_data_stall_and_low_gpu_util_detected_in_user_pasted_logs(
     assert "DEFER-INSTEAD-OF-ACT" in deferred["reason"]
 
 
+def test_perf_thresholds_stay_locked_across_runtime_audit_and_hook() -> None:
+    import inspect  # noqa: PLC0415
+
+    from stepcovnet.runtime import perf  # noqa: PLC0415
+    from tools import audit_train_log_perf  # noqa: PLC0415
+
+    perf_sig = inspect.signature(perf.collect_epoch_perf_warnings)
+    audit_sig = inspect.signature(audit_train_log_perf.audit_train_log_perf)
+    assert (
+        perf_sig.parameters["data_stall_ratio_threshold"].default
+        == audit_sig.parameters["data_ratio_threshold"].default
+        == rsi_hook._DATA_STALL_MAX_RATIO
+        == 0.15
+    )
+    assert (
+        perf_sig.parameters["low_gpu_util_threshold_pct"].default
+        == float(rsi_hook._LOW_GPU_UTIL_THRESHOLD_PCT)
+        == 75.0
+    )
+
+
+def test_pre_invocation_reminds_watch_run_perf_on_background_training(
+    tmp_path: pathlib.Path,
+) -> None:
+    transcript = tmp_path / "transcript.jsonl"
+    art_dir = tmp_path / "artifacts"
+    _write_transcript(
+        transcript,
+        [
+            {"step_index": 1, "type": "USER_INPUT", "source": "USER", "content": "go"},
+            {
+                "step_index": 2,
+                "type": "PLANNER_RESPONSE",
+                "source": "MODEL",
+                "tool_calls": [
+                    {
+                        "name": "run_command",
+                        "args": {
+                            "CommandLine": "bash scripts/colab_run_remote.sh --gpu L4"
+                        },
+                    }
+                ],
+            },
+            {
+                "step_index": 3,
+                "type": "GENERIC",
+                "source": "MODEL",
+                "content": "Tool is running as a background task\nTask logs are available at: file:///tmp/task-99.log",
+            },
+        ],
+    )
+    out = rsi_hook.dispatch_hook(
+        {
+            "hookEventName": "PreInvocation",
+            "conversationId": "conv-watch",
+            "artifactDirectoryPath": str(art_dir),
+            "transcriptPath": str(transcript),
+        }
+    )
+    msg = out["injectSteps"][0]["systemMessage"]["systemMessage"]
+    assert "WATCH-TRAINING" in msg
+    assert "watch_run_perf.py /tmp/task-99.log" in msg
+    # Second invocation for the same step does not spam.
+    assert (
+        rsi_hook.dispatch_hook(
+            {
+                "hookEventName": "PreInvocation",
+                "conversationId": "conv-watch",
+                "artifactDirectoryPath": str(art_dir),
+                "transcriptPath": str(transcript),
+            }
+        )
+        == {}
+    )
+
+
 def test_cli_script_runs_with_system_python3_under_500ms() -> None:
     proc = subprocess.run(
         [sys.executable, str(_REPO_ROOT / "scripts" / "rsi_hook.py")],
