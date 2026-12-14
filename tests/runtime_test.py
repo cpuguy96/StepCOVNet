@@ -326,6 +326,21 @@ class RuntimeTests(unittest.TestCase):
         self.assertIn("CPU data stall 40.0s/200.0s (20.0% > 15%", mid_joined)
         self.assertIn("low CUDA GPU utilization 57% < 75%", mid_joined)
 
+        # Sub-second val jitter (0.08s > 0.05s on tiny CPU smoke tests) must not warn.
+        subsec_msgs = runtime.collect_epoch_perf_warnings(
+            epoch_num=2,
+            device=torch.device("cpu"),
+            data_s=0.01,
+            gpu_s=0.05,
+            val_s=0.08,
+            steps_per_epoch=4,
+            amp_dtype=None,
+            compiled=False,
+            should_eval=True,
+            warned_flags=set(),
+        )
+        self.assertEqual(subsec_msgs, [])
+
         # Once-per-run flags do not repeat on epoch 3
         msgs_ep3 = runtime.collect_epoch_perf_warnings(
             epoch_num=3,

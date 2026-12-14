@@ -325,6 +325,7 @@ def collect_epoch_perf_warnings(
             (
                 int(epoch_num) >= steady_ep
                 and float(gpu_s) > 0.0
+                and float(val_s) >= 1.0
                 and float(val_s) > float(gpu_s)
             )
             or (int(epoch_num) == 1 and float(val_s) > 180.0)

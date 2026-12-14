@@ -96,6 +96,26 @@ class AuditTrainLogPerfTest(unittest.TestCase):
             self.assertEqual(report["data_stall_epochs"], [2])
             self.assertEqual(report["val_gt_gpu_epochs"], [3])
 
+    def test_subsecond_val_jitter_does_not_trigger_val_gt_gpu(self) -> None:
+        """Tiny CPU smoke tests with sub-second save jitter (<1.0s) must not WARN."""
+        with tempfile.TemporaryDirectory() as tmp:
+            log_path = pathlib.Path(tmp) / "smoke" / "train.log"
+            log_path.parent.mkdir(parents=True, exist_ok=True)
+            log_path.write_text(
+                "\n".join(
+                    [
+                        "[ep 001/003] loss=1.0 val_loss=1.0 lr=1e-4 (0.41s data=0.01s gpu=0.37s val=0.03s)",
+                        "[ep 002/003] loss=0.9 val_loss=0.9 lr=1e-4 (0.14s data=0.01s gpu=0.05s val=0.08s)",
+                        "[ep 003/003] loss=0.8 val_loss=0.8 lr=1e-4 (0.13s data=0.01s gpu=0.05s val=0.07s)",
+                    ]
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            report = audit_train_log_perf.audit_train_log_perf(log_path)
+            self.assertEqual(report["status"], "PASS")
+            self.assertEqual(report["val_gt_gpu_epochs"], [])
+
     def test_steady_cuda_gpu_over_60s_warns_and_fails_strict(self) -> None:
         """Steady CUDA gpu>60s must warn even without [PERF WARNING] or val>gpu."""
         with tempfile.TemporaryDirectory() as tmp:

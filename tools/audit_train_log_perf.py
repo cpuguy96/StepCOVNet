@@ -441,7 +441,7 @@ def audit_train_log_perf(
         steady_gpu.append(gpu_s)
         if val_s > 0.0:
             steady_val.append(val_s)
-            if val_s > gpu_s:
+            if val_s >= 1.0 and val_s > gpu_s:
                 # When eval_slot_f1_every >= 2, the first val_slot_f1 epoch runs initial
                 # full-val Inductor/XLA compilation; exempt val>gpu only when later
                 # val_slot_f1 epochs prove steady val <= gpu (still bounded by ep1_val).
