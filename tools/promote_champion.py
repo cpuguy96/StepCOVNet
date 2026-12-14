@@ -9,6 +9,7 @@ import pathlib
 from typing import Any
 
 from stepcovnet.generator import preset_loading, presets
+from tools import sync_generation_models
 
 _E2E_STAGE1_EXTRA_KEYS: tuple[str, ...] = (
     "beat_tracker",
@@ -334,6 +335,26 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Skip SHA-256 hashing of checkpoint files.",
     )
+    parser.add_argument(
+        "--sync_models",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help=(
+            "Push promoted checkpoints to the private rclone remote automatically "
+            "(default: enabled for repo configs/generation promotions; pass "
+            "--no-sync_models to skip)."
+        ),
+    )
+    parser.add_argument(
+        "--sync_remote",
+        type=str,
+        default=None,
+        help=(
+            "Optional rclone remote override for automatic checkpoint sync "
+            f"(default: ${sync_generation_models.REMOTE_ENV_VAR} or "
+            f"{sync_generation_models.DEFAULT_REMOTE})."
+        ),
+    )
     return parser
 
 
@@ -465,6 +486,26 @@ def main(
     if args.set_default:
         ptr = presets.set_default_preset(preset.name, presets_dir=presets_dir)
         print(f"Updated default preset pointer -> {ptr} (preset={preset.name!r})")
+    should_sync = (
+        bool(args.sync_models)
+        if args.sync_models is not None
+        else (repo_root is None and not args.presets_dir)
+    )
+    if should_sync:
+        sync_argv = [
+            "--push",
+            "--preset",
+            preset.name,
+            "--repo-root",
+            str(base_root),
+        ]
+        if args.sync_remote:
+            sync_argv.extend(["--remote", str(args.sync_remote)])
+        if args.no_sha256:
+            sync_argv.append("--skip-sha256")
+        sync_rc = sync_generation_models.main(sync_argv)
+        if sync_rc != 0:
+            return sync_rc
     return 0
 
 

@@ -294,7 +294,9 @@ def resolve_checkpoint_path(
             return cand.resolve()
     raise FileNotFoundError(
         f"Preset checkpoint {raw_path!r} not found (searched: "
-        f"{', '.join(str(r) for r in search_roots)})."
+        f"{', '.join(str(r) for r in search_roots)}). "
+        "Run `python scripts/sync_generation_models.py --pull` to download "
+        "preset checkpoints."
     )
 
 

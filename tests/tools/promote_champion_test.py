@@ -4,6 +4,7 @@ import json
 import pathlib
 import tempfile
 import unittest
+from unittest import mock
 
 from stepcovnet.generator import preset_loading, presets
 from tools import promote_champion
@@ -123,6 +124,49 @@ class PromoteChampionTest(unittest.TestCase):
                 loaded.stage2.decoding["selection_roll_threshold"], 0.45
             )
             preset_loading.verify_preset_hashes(loaded, base_dir=root)
+
+    def test_promote_auto_sync_and_missing_checkpoint_hint(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            s1 = root / "s1.pt"
+            s2 = root / "s2.pt"
+            s1.write_bytes(b"solo-s1")
+            s2.write_bytes(b"solo-s2")
+            with mock.patch.object(
+                promote_champion.sync_generation_models, "main", return_value=0
+            ) as mock_sync:
+                rc = promote_champion.main(
+                    [
+                        "--name",
+                        "fast",
+                        "--onset_model_paths",
+                        str(s1),
+                        "--arrow_model_paths",
+                        str(s2),
+                        "--sync_models",
+                        "--sync_remote",
+                        "gdrive:Custom/models",
+                    ],
+                    repo_root=root,
+                )
+            self.assertEqual(rc, 0)
+            mock_sync.assert_called_once_with(
+                [
+                    "--push",
+                    "--preset",
+                    "fast",
+                    "--repo-root",
+                    str(root),
+                    "--remote",
+                    "gdrive:Custom/models",
+                ]
+            )
+
+            with self.assertRaises(FileNotFoundError) as ctx:
+                presets.resolve_checkpoint_path("missing/model.pt", base_dir=root)
+            self.assertIn(
+                "scripts/sync_generation_models.py --pull", str(ctx.exception)
+            )
 
     def test_promote_rejects_missing_sources(self):
         with tempfile.TemporaryDirectory() as tmp, self.assertRaises(SystemExit):
