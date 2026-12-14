@@ -81,10 +81,12 @@ class PromoteChampionTest(unittest.TestCase):
             self.assertEqual(loaded.version, "2026.12.12-test")
             self.assertEqual(
                 [m.path for m in loaded.stage1.models],
-                ["models/s1_a.pt", "models/s1_b.pt"],
+                ["models/release/stage1/s1_a.pt", "models/release/stage1/s1_b.pt"],
             )
             self.assertEqual([m.hold_weight for m in loaded.stage1.models], [0.2, 0.8])
-            self.assertEqual(loaded.stage2.meta_stacker_path, "models/meta.pt")
+            self.assertEqual(
+                loaded.stage2.meta_stacker_path, "models/release/meta/meta.pt"
+            )
             self.assertTrue(loaded.stage2.meta_stacker_sha256)
             self.assertAlmostEqual(
                 loaded.stage2.decoding["selection_crossover_penalty"], 0.25
@@ -166,6 +168,82 @@ class PromoteChampionTest(unittest.TestCase):
                 presets.resolve_checkpoint_path("missing/model.pt", base_dir=root)
             self.assertIn(
                 "scripts/sync_generation_models.py --pull", str(ctx.exception)
+            )
+
+    def test_stage_release_preserves_run_dir_and_no_stage_release_opt_out(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            s1 = root / "models_wsl" / "ddc" / "s1_run_a" / "best_slot_f1.pt"
+            s2_a = root / "experiments" / "colab" / "k4_run_b" / "best_ema.pt"
+            s2_b = root / "experiments" / "colab" / "k4_run_c" / "best.pt"
+            ms = root / "models" / "selection" / "meta_top8.pt"
+            for p, payload in (
+                (s1, b"w-s1"),
+                (s2_a, b"w-s2a"),
+                (s2_b, b"w-s2b"),
+                (ms, b"w-ms"),
+            ):
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_bytes(payload)
+
+            rc = promote_champion.main(
+                [
+                    "--name",
+                    "staged",
+                    "--onset_model_paths",
+                    str(s1),
+                    "--arrow_model_paths",
+                    str(s2_a),
+                    str(s2_b),
+                    "--arrow_meta_stacker_path",
+                    str(ms),
+                ],
+                repo_root=root,
+            )
+            self.assertEqual(rc, 0)
+            pdir = root / "configs" / "generation"
+            loaded = presets.load_preset("staged", presets_dir=pdir)
+            self.assertEqual(
+                loaded.stage1.models[0].path,
+                "models/release/stage1/s1_run_a/best_slot_f1.pt",
+            )
+            self.assertEqual(
+                [m.path for m in loaded.stage2.models],
+                [
+                    "models/release/stage2/k4_run_b/best_ema.pt",
+                    "models/release/stage2/k4_run_c/best.pt",
+                ],
+            )
+            self.assertEqual(
+                loaded.stage2.meta_stacker_path,
+                "models/release/meta/meta_top8.pt",
+            )
+            preset_loading.verify_preset_hashes(loaded, base_dir=root)
+
+            # Re-staging an already-staged release path is idempotent.
+            again = promote_champion.stage_release_checkpoint(
+                loaded.stage1.models[0].path, root=root, stage_subdir="stage1"
+            )
+            self.assertEqual(again, "models/release/stage1/s1_run_a/best_slot_f1.pt")
+
+            # --no-stage_release preserves original repo-relative paths.
+            rc_raw = promote_champion.main(
+                [
+                    "--name",
+                    "raw",
+                    "--no-stage_release",
+                    "--onset_model_paths",
+                    str(s1),
+                    "--arrow_model_paths",
+                    str(s2_a),
+                ],
+                repo_root=root,
+            )
+            self.assertEqual(rc_raw, 0)
+            loaded_raw = presets.load_preset("raw", presets_dir=pdir)
+            self.assertEqual(
+                loaded_raw.stage1.models[0].path,
+                "models_wsl/ddc/s1_run_a/best_slot_f1.pt",
             )
 
     def test_promote_rejects_missing_sources(self):

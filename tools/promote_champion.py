@@ -5,11 +5,29 @@ from __future__ import annotations
 import argparse
 import datetime
 import json
+import os
 import pathlib
+import shutil
 from typing import Any
 
 from stepcovnet.generator import preset_loading, presets
 from tools import sync_generation_models
+
+DEFAULT_RELEASE_DIR = "models/release"
+_GENERIC_PARENT_NAMES: frozenset[str] = frozenset(
+    {
+        "models",
+        "models_wsl",
+        "ddc",
+        "colab",
+        "experiments",
+        "selection",
+        "release",
+        "stage1",
+        "stage2",
+        "meta",
+    }
+)
 
 _E2E_STAGE1_EXTRA_KEYS: tuple[str, ...] = (
     "beat_tracker",
@@ -64,6 +82,86 @@ def _hash_if_requested(
     return preset_loading.compute_file_sha256(resolved)
 
 
+def _release_target_rel_path(
+    src: pathlib.Path,
+    *,
+    root: pathlib.Path,
+    stage_subdir: str,
+    release_dir: str = DEFAULT_RELEASE_DIR,
+) -> str:
+    """Compute canonical repo-relative release path under ``models/release/``."""
+    base = pathlib.PurePosixPath(release_dir.strip().replace("\\", "/").strip("/"))
+    sub = stage_subdir.strip().strip("/")
+    parent = src.parent
+    root_res = root.resolve()
+    use_parent_dir = (
+        sub != "meta"
+        and parent.resolve() != root_res
+        and parent.name
+        and parent.name.lower() not in _GENERIC_PARENT_NAMES
+    )
+    if use_parent_dir:
+        return (base / sub / parent.name / src.name).as_posix()
+    return (base / sub / src.name).as_posix()
+
+
+def stage_release_checkpoint(
+    raw_path: str,
+    *,
+    root: pathlib.Path,
+    stage_subdir: str,
+    release_dir: str = DEFAULT_RELEASE_DIR,
+) -> str:
+    """Stage ``raw_path`` into ``<root>/<release_dir>/<stage_subdir>/...``.
+
+    Uses a hardlink when possible (zero extra disk space) and falls back to
+    ``shutil.copy2`` across filesystems. Idempotent when the file is already
+    staged inside ``release_dir``.
+
+    Args:
+        raw_path: Source checkpoint path (repo-relative or absolute).
+        root: Repository root directory.
+        stage_subdir: Logical bucket (``"stage1"``, ``"stage2"``, or ``"meta"``).
+        release_dir: Repo-relative release directory (default ``models/release``).
+
+    Returns:
+        Canonical POSIX repo-relative path under ``release_dir``.
+    """
+    src = presets.resolve_checkpoint_path(raw_path, base_dir=root).resolve()
+    root_res = root.resolve()
+    release_root = (root_res / release_dir).resolve()
+    try:
+        src.relative_to(release_root)
+        return src.relative_to(root_res).as_posix()
+    except ValueError:
+        pass
+
+    target_rel = _release_target_rel_path(
+        src, root=root_res, stage_subdir=stage_subdir, release_dir=release_dir
+    )
+    dst = root_res / target_rel
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    if dst.exists():
+        try:
+            if src.samefile(dst):
+                return target_rel
+        except OSError:
+            pass
+        if (
+            dst.is_file()
+            and dst.stat().st_size == src.stat().st_size
+            and preset_loading.compute_file_sha256(dst)
+            == preset_loading.compute_file_sha256(src)
+        ):
+            return target_rel
+        dst.unlink()
+    try:
+        os.link(src, dst)
+    except OSError:
+        shutil.copy2(src, dst)
+    return target_rel
+
+
 def _build_model_specs(
     paths: list[str],
     *,
@@ -71,6 +169,9 @@ def _build_model_specs(
     hold_weights: list[float] | None,
     root: pathlib.Path,
     compute_hashes: bool,
+    stage_subdir: str | None = None,
+    stage_release: bool = True,
+    release_dir: str = DEFAULT_RELEASE_DIR,
 ) -> tuple[presets.ModelSpec, ...]:
     """Build validated ``ModelSpec`` entries from parallel lists.
 
@@ -80,6 +181,9 @@ def _build_model_specs(
         hold_weights: Optional Stage-1 hold-head weights matching ``paths``.
         root: Repository root directory.
         compute_hashes: Whether to compute SHA-256 digests.
+        stage_subdir: Optional release bucket (``"stage1"`` or ``"stage2"``).
+        stage_release: Stage checkpoints into ``release_dir`` when True.
+        release_dir: Repo-relative release directory (default ``models/release``).
 
     Returns:
         Tuple of ``ModelSpec`` instances.
@@ -102,7 +206,16 @@ def _build_model_specs(
         )
     specs: list[presets.ModelSpec] = []
     for idx, raw_p in enumerate(paths):
-        rel = _to_repo_relative(raw_p, root=root)
+        rel = (
+            stage_release_checkpoint(
+                raw_p,
+                root=root,
+                stage_subdir=stage_subdir,
+                release_dir=release_dir,
+            )
+            if (stage_release and stage_subdir)
+            else _to_repo_relative(raw_p, root=root)
+        )
         sha = _hash_if_requested(rel, root=root, compute_hashes=compute_hashes)
         specs.append(
             presets.ModelSpec(
@@ -126,6 +239,8 @@ def build_preset_from_e2e_json(
     roll_threshold: float = 0.5,
     root: pathlib.Path | None = None,
     compute_hashes: bool = True,
+    stage_release: bool = True,
+    release_dir: str = DEFAULT_RELEASE_DIR,
 ) -> presets.GenerationPreset:
     """Build a ``GenerationPreset`` directly from a verified ``eval_e2e.json`` report.
 
@@ -168,6 +283,9 @@ def build_preset_from_e2e_json(
         hold_weights=meta.get("onset_hold_weights"),
         root=base_root,
         compute_hashes=compute_hashes,
+        stage_subdir="stage1",
+        stage_release=stage_release,
+        release_dir=release_dir,
     )
     s2_models = _build_model_specs(
         s2_paths,
@@ -175,6 +293,9 @@ def build_preset_from_e2e_json(
         hold_weights=None,
         root=base_root,
         compute_hashes=compute_hashes,
+        stage_subdir="stage2",
+        stage_release=stage_release,
+        release_dir=release_dir,
     )
 
     s1_extra = {
@@ -194,7 +315,16 @@ def build_preset_from_e2e_json(
     s2_decoding = {k: dec[k] for k in sorted(presets.VALID_DECODING_KEYS) if k in dec}
     s2_decoding.setdefault("selection_roll_threshold", float(roll_threshold))
     raw_ms = meta.get("arrow_meta_stacker_path")
-    ms_rel = _to_repo_relative(str(raw_ms), root=base_root) if raw_ms else None
+    ms_rel = (
+        stage_release_checkpoint(
+            str(raw_ms),
+            root=base_root,
+            stage_subdir="meta",
+            release_dir=release_dir,
+        )
+        if (raw_ms and stage_release)
+        else (_to_repo_relative(str(raw_ms), root=base_root) if raw_ms else None)
+    )
     ms_sha = (
         _hash_if_requested(ms_rel, root=base_root, compute_hashes=compute_hashes)
         if ms_rel
@@ -336,6 +466,22 @@ def build_parser() -> argparse.ArgumentParser:
         help="Skip SHA-256 hashing of checkpoint files.",
     )
     parser.add_argument(
+        "--stage_release",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help=(
+            "Stage promoted checkpoints into a clean repo-relative release directory "
+            f"(default: {DEFAULT_RELEASE_DIR}/{{stage1,stage2,meta}}/...) so pulls "
+            "never recreate training folders like models_wsl/ or experiments/colab/."
+        ),
+    )
+    parser.add_argument(
+        "--release_dir",
+        type=str,
+        default=DEFAULT_RELEASE_DIR,
+        help=f"Repo-relative release staging directory (default: {DEFAULT_RELEASE_DIR}).",
+    )
+    parser.add_argument(
         "--sync_models",
         action=argparse.BooleanOptionalAction,
         default=None,
@@ -383,6 +529,8 @@ def main(
         else presets.get_default_presets_dir(base_root)
     )
     compute_hashes = not bool(args.no_sha256)
+    stage_release = bool(args.stage_release)
+    release_dir = str(args.release_dir).strip() or DEFAULT_RELEASE_DIR
 
     if args.from_e2e_json:
         preset = build_preset_from_e2e_json(
@@ -393,6 +541,8 @@ def main(
             roll_threshold=args.selection_roll_threshold,
             root=base_root,
             compute_hashes=compute_hashes,
+            stage_release=stage_release,
+            release_dir=release_dir,
         )
     else:
         if not args.onset_model_paths or not args.arrow_model_paths:
@@ -405,6 +555,9 @@ def main(
             hold_weights=args.onset_hold_weights,
             root=base_root,
             compute_hashes=compute_hashes,
+            stage_subdir="stage1",
+            stage_release=stage_release,
+            release_dir=release_dir,
         )
         s2_models = _build_model_specs(
             args.arrow_model_paths,
@@ -412,11 +565,23 @@ def main(
             hold_weights=None,
             root=base_root,
             compute_hashes=compute_hashes,
+            stage_subdir="stage2",
+            stage_release=stage_release,
+            release_dir=release_dir,
         )
         ms_rel = (
-            _to_repo_relative(args.arrow_meta_stacker_path, root=base_root)
-            if args.arrow_meta_stacker_path
-            else None
+            stage_release_checkpoint(
+                args.arrow_meta_stacker_path,
+                root=base_root,
+                stage_subdir="meta",
+                release_dir=release_dir,
+            )
+            if (args.arrow_meta_stacker_path and stage_release)
+            else (
+                _to_repo_relative(args.arrow_meta_stacker_path, root=base_root)
+                if args.arrow_meta_stacker_path
+                else None
+            )
         )
         ms_sha = (
             _hash_if_requested(ms_rel, root=base_root, compute_hashes=compute_hashes)
@@ -509,4 +674,10 @@ def main(
     return 0
 
 
-__all__ = ["build_parser", "build_preset_from_e2e_json", "main"]
+__all__ = [
+    "DEFAULT_RELEASE_DIR",
+    "build_parser",
+    "build_preset_from_e2e_json",
+    "main",
+    "stage_release_checkpoint",
+]

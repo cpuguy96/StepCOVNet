@@ -6,7 +6,7 @@
   "stage1": {
     "models": [
       {
-        "path": "experiments/colab/s1_unet_deltanet_omar_muq_48f_kdv10_padexp_l4/best_slot_f1.pt",
+        "path": "models/release/stage1/s1_unet_deltanet_omar_muq_48f_kdv10_padexp_l4/best_slot_f1.pt",
         "weight": 1.0,
         "sha256": "2a357c1af8e96eec39082be91f50b72b8a74b68616ce648e91bba47ffdd6b267"
       }
@@ -22,7 +22,7 @@
   "stage2": {
     "models": [
       {
-        "path": "experiments/colab/k4_deltanet_muq_512d12l_hdur_kdv13_padexp_l4/best_ema.pt",
+        "path": "models/release/stage2/k4_deltanet_muq_512d12l_hdur_kdv13_padexp_l4/best_ema.pt",
         "weight": 1.0,
         "sha256": "b6e2ba39b3eca16f586d3c92be2e086ea2781c819e798c99b556a82e0c5d8091"
       }
