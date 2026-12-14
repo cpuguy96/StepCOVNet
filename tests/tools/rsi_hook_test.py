@@ -422,6 +422,35 @@ def test_high_data_stall_and_low_gpu_util_detected_in_user_pasted_logs(
     assert blocked["decision"] == "continue"
     assert "HIGH_DATA_STALL" in blocked["reason"]
 
+    # Deferring a named perf win without editing code is blocked by DEFER-INSTEAD-OF-ACT.
+    _write_transcript(
+        transcript,
+        [
+            {
+                "step_index": 1,
+                "type": "USER_INPUT",
+                "source": "USER",
+                "content": "is any performance left?",
+            },
+            {
+                "step_index": 2,
+                "type": "PLANNER_RESPONSE",
+                "source": "MODEL",
+                "content": "Biggest remaining hardware-ceiling win: moving gather to GPU for future runs.",
+            },
+        ],
+    )
+    deferred = rsi_hook.dispatch_hook(
+        {
+            "hookEventName": "Stop",
+            "terminationReason": "NO_TOOL_CALL",
+            "continuationActive": False,
+            "transcriptPath": str(transcript),
+        }
+    )
+    assert deferred["decision"] == "continue"
+    assert "DEFER-INSTEAD-OF-ACT" in deferred["reason"]
+
 
 def test_cli_script_runs_with_system_python3_under_500ms() -> None:
     proc = subprocess.run(

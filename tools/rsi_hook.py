@@ -77,6 +77,12 @@ _ASK_INSTEAD_OF_ACT_RE = re.compile(
     r"(?:fix|patch|run|resume|restart|implement|add|update|clean|stop|kill|audit|check|investigate|optimize|profile)\b",
     re.IGNORECASE,
 )
+_DEFER_INSTEAD_OF_ACT_RE = re.compile(
+    r"\b(?:for future runs|worth (?:optimizing|fixing) later|in a follow[- ]up|"
+    r"next refactor|biggest remaining [^\n]{0,40} win|left on the table)\b",
+    re.IGNORECASE,
+)
+_EDIT_TOOLS = frozenset({"edit_file", "write_file"})
 _DESTRUCTIVE_OR_CHOICE_RE = re.compile(
     r"\b(?:force[- ]push|reset\s+--hard|delete|drop\s+table|rm\s+-rf|option\s+[ab12]|which\s+(?:of|one)|choose\s+between|prefer)\b",
     re.IGNORECASE,
@@ -362,6 +368,22 @@ def handle_stop(payload: dict[str, Any]) -> dict[str, Any]:
 
     cmd_map = _latest_tool_command_by_step(rows)
     tool_name_map = _latest_tool_name_by_step(rows)
+    had_code_edit = any(name in _EDIT_TOOLS for name in tool_name_map.values())
+    if (
+        final_reply
+        and not had_code_edit
+        and _DEFER_INSTEAD_OF_ACT_RE.search(final_reply)
+        and not _DESTRUCTIVE_OR_CHOICE_RE.search(final_reply)
+    ):
+        return {
+            "decision": "continue",
+            "reason": (
+                "[RSI-HOOK:DEFER-INSTEAD-OF-ACT] Your response named a concrete "
+                "perf/bug win and deferred it instead of acting. Implement and "
+                "verify the fix now (or measure live why it is not actionable) "
+                "before stopping."
+            ),
+        }
     last_active_tool_step = -1
     last_anomaly_step = -1
     last_anomaly_hits: list[str] = []
