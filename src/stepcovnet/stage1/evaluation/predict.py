@@ -202,12 +202,16 @@ def predict_charts_slots_and_holds(
         or getattr(unwrapped, "hold_dur_head", None) is not None
     )
     want_hold_dur_aux = bool(has_hold_dur_head and out_aux is not None)
+    want_jump_aux = bool(
+        getattr(unwrapped, "jump_event_head", False) and out_aux is not None
+    )
     need_aux = bool(
         blend_w > 0.0
         or want_trans_aux
         or want_subslot_aux
         or want_card_aux
         or want_hold_dur_aux
+        or want_jump_aux
         or sc_passes > 1
     )
     forward_aux_fn = getattr(unwrapped, "forward_with_aux", None) if need_aux else None
@@ -291,6 +295,11 @@ def predict_charts_slots_and_holds(
     hdur_out: list[np.ndarray | None] | None = (
         typing.cast(list[np.ndarray | None], [None] * n_charts)
         if want_hold_dur_aux and callable(forward_aux_fn)
+        else None
+    )
+    jump_out: list[np.ndarray | None] | None = (
+        typing.cast(list[np.ndarray | None], [None] * n_charts)
+        if want_jump_aux and callable(forward_aux_fn)
         else None
     )
 
@@ -389,6 +398,7 @@ def predict_charts_slots_and_holds(
                             subslot_np: np.ndarray | None,
                             card_np: np.ndarray | None,
                             hdur_np: np.ndarray | None = None,
+                            jump_np: np.ndarray | None = None,
                         ) -> None:
                             nonlocal \
                                 hs_out, \
@@ -396,7 +406,8 @@ def predict_charts_slots_and_holds(
                                 trans_out, \
                                 subslot_out, \
                                 card_out, \
-                                hdur_out
+                                hdur_out, \
+                                jump_out
                             if hs_np is None or he_np is None:
                                 hs_out = None
                                 he_out = None
@@ -408,6 +419,8 @@ def predict_charts_slots_and_holds(
                                 card_out = None
                             if hdur_np is None:
                                 hdur_out = None
+                            if jump_np is None:
+                                jump_out = None
                             for row_idx, chart_idx in enumerate(chunk_indices):
                                 n_real = int(mask_t[row_idx].sum().item())
                                 onset_out[chart_idx] = probs_np[row_idx, :n_real]
@@ -425,6 +438,8 @@ def predict_charts_slots_and_holds(
                                     card_out[chart_idx] = card_np[row_idx, :n_real]
                                 if hdur_out is not None and hdur_np is not None:
                                     hdur_out[chart_idx] = hdur_np[row_idx, :n_real]
+                                if jump_out is not None and jump_np is not None:
+                                    jump_out[chart_idx] = jump_np[row_idx, :n_real]
 
                         if shares_prefix:
                             suffix_bs = (
@@ -432,6 +447,7 @@ def predict_charts_slots_and_holds(
                                 if target_device.type == "cuda" and padded_len >= 512
                                 else eff_bs
                             )
+                            extra_aux_buf: dict[str, np.ndarray] = {}
                             for (
                                 s_start,
                                 s_end,
@@ -456,6 +472,8 @@ def predict_charts_slots_and_holds(
                                 want_subslot_offsets=subslot_out is not None,
                                 want_card_logits=card_out is not None,
                                 want_hold_dur_logits=hdur_out is not None,
+                                want_jump_probs=jump_out is not None,
+                                extra_aux_out=extra_aux_buf,
                                 blend_w=blend_w,
                                 blend_temp=blend_temp,
                                 vocab_patterns=vocab_patterns,
@@ -475,6 +493,7 @@ def predict_charts_slots_and_holds(
                                     subslot_np,
                                     card_np,
                                     hdur_np,
+                                    extra_aux_buf.pop("jump_probs", None),
                                 )
                             continue
 
@@ -485,6 +504,7 @@ def predict_charts_slots_and_holds(
                         for start in range(0, len(sub_indices), chunk_bs):
                             chunk_indices = sub_indices[start : start + chunk_bs]
                             chunk_charts = [charts[i] for i in chunk_indices]
+                            extra_aux_buf: dict[str, np.ndarray] = {}
                             (
                                 mask_t,
                                 probs_np,
@@ -510,6 +530,8 @@ def predict_charts_slots_and_holds(
                                 want_subslot_offsets=subslot_out is not None,
                                 want_card_logits=card_out is not None,
                                 want_hold_dur_logits=hdur_out is not None,
+                                want_jump_probs=jump_out is not None,
+                                extra_aux_out=extra_aux_buf,
                                 blend_w=blend_w,
                                 blend_temp=blend_temp,
                                 vocab_patterns=vocab_patterns,
@@ -527,6 +549,7 @@ def predict_charts_slots_and_holds(
                                 subslot_np,
                                 card_np,
                                 hdur_np,
+                                extra_aux_buf.pop("jump_probs", None),
                             )
                 if target_device.type != "xla" and not (
                     target_device.type == "cuda"
@@ -565,6 +588,11 @@ def predict_charts_slots_and_holds(
         if hdur_out is not None and all(arr is not None for arr in hdur_out)
         else None
     )
+    final_jump = (
+        [typing.cast(np.ndarray, arr) for arr in jump_out]
+        if jump_out is not None and all(arr is not None for arr in jump_out)
+        else None
+    )
     if out_aux is not None:
         if final_trans is not None:
             out_aux["beat_transition_probs"] = final_trans
@@ -574,6 +602,8 @@ def predict_charts_slots_and_holds(
             out_aux["beat_card_logits"] = final_card
         if final_hdur is not None:
             out_aux["hold_dur_logits"] = final_hdur
+        if final_jump is not None:
+            out_aux["jump_probs"] = final_jump
     if hmm_alpha > 0.0 and beat_hmm_params is not None:
         final_onset = beat_hmm.blend_chart_prob_predictions(
             charts,

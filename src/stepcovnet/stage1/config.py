@@ -306,6 +306,7 @@ class ItgptModelConfig(_DataclassConfigMixin):
     hold_event_head: bool = False
     hold_event_temporal_conv: bool = False
     hold_active_head: bool = False
+    jump_event_head: bool = False
     model_arch: str = constants.MODEL_ARCH_ITGPT
     use_audio_context: bool = False
     use_transient_stream: bool = False
@@ -350,6 +351,8 @@ class ItgptModelConfig(_DataclassConfigMixin):
         _serde.require_ge("transient_dim", self.transient_dim, 1)
         if self.hold_active_head and not self.hold_event_head:
             raise ValueError("hold_active_head=True requires hold_event_head=True")
+        if self.jump_event_head and not self.hold_event_head:
+            raise ValueError("jump_event_head=True requires hold_event_head=True")
         if self.n_heads < 1 or self.d_model % self.n_heads != 0:
             raise ValueError(
                 f"n_heads must divide d_model, got {self.n_heads} and {self.d_model}"
@@ -703,6 +706,9 @@ class ItgptRunConfig(_DataclassConfigMixin):
     hold_event_end_active_neg_weight: float = 1.0
     hold_active_loss_weight: float = 0.0
     hold_active_pos_weight: float = 2.5
+    jump_event_loss_weight: float = 0.0
+    jump_event_pos_weight: float = 6.0
+    jump_event_dice_weight: float = 0.25
     timing_local_ce_weight: float = 0.0
     micro_neighbor_neg_weight: float = 1.0
     include_32nd_in_subdiv_dice: bool = False
@@ -867,6 +873,9 @@ class ItgptRunConfig(_DataclassConfigMixin):
         )
         _serde.require_ge("hold_active_loss_weight", self.hold_active_loss_weight, 0.0)
         _serde.require_gt("hold_active_pos_weight", self.hold_active_pos_weight, 0.0)
+        _serde.require_ge("jump_event_loss_weight", self.jump_event_loss_weight, 0.0)
+        _serde.require_gt("jump_event_pos_weight", self.jump_event_pos_weight, 0.0)
+        _serde.require_ge("jump_event_dice_weight", self.jump_event_dice_weight, 0.0)
         _serde.require_ge("timing_local_ce_weight", self.timing_local_ce_weight, 0.0)
         _serde.require_ge(
             "micro_neighbor_neg_weight", self.micro_neighbor_neg_weight, 1.0

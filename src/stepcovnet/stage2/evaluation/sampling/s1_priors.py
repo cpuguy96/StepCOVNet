@@ -326,6 +326,33 @@ def apply_s1_hold_prior_with_jump_guard(
     return out
 
 
+def compute_s1_jump_prior_delta(
+    s1_jump_probs: np.ndarray | None,
+    t_idx: int,
+    *,
+    alpha: float = 0.0,
+    center: float = 0.5,
+) -> float:
+    """Compute signed Stage-2 jump logit bias from Stage-1 jump_head probs."""
+    a = float(alpha)
+    if s1_jump_probs is None or not math.isfinite(a) or a == 0.0:
+        return 0.0
+    if t_idx < 0 or t_idx >= int(s1_jump_probs.shape[0]):
+        return 0.0
+    p = float(s1_jump_probs[t_idx])
+    return a * (min(max(p, 0.0), 1.0) - float(center)) if math.isfinite(p) else 0.0
+
+
+def apply_s1_jump_prior(logits: np.ndarray, delta: float) -> np.ndarray:
+    """Apply signed Stage-1 jump logit bias to all jump classes."""
+    d = float(delta)
+    if d == 0.0 or not math.isfinite(d):
+        return logits
+    out = logits.copy()
+    out[constants.IS_JUMP_CLASS] += d
+    return out
+
+
 VALID_MBR_MODES: tuple[str, ...] = ("mbr", "map")
 
 

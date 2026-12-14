@@ -614,6 +614,8 @@ class ItgptHoldEventHead(nn.Module):
         prior_bias: float = -4.5,
         active_hold_head: bool = False,
         active_prior_bias: float = -2.0,
+        jump_head: bool = False,
+        jump_prior_bias: float = -4.5,
     ) -> None:
         super().__init__()
         if d_model < 1:
@@ -630,6 +632,7 @@ class ItgptHoldEventHead(nn.Module):
         self.hidden_dim = resolved_hidden
         self.temporal_conv_enabled = bool(temporal_conv)
         self.active_hold_head_enabled = bool(active_hold_head)
+        self.jump_head_enabled = bool(jump_head)
         self.norm = transformer.ItgptRmsNorm(self.d_model)
         self.proj = nn.Linear(self.d_model, self.hidden_dim)
         self.temporal_conv: nn.Conv1d | None = (
@@ -654,10 +657,13 @@ class ItgptHoldEventHead(nn.Module):
         self.active_hold_head: nn.Linear | None = None
         self.active_suppress_gate: nn.Linear | None = None
         self.release_boost_gate: nn.Linear | None = None
+        self.jump_head: nn.Linear | None = None
         if self.active_hold_head_enabled:
             self.active_hold_head = nn.Linear(self.hidden_dim, self.n_slots)
             self.active_suppress_gate = nn.Linear(self.hidden_dim, self.n_slots)
             self.release_boost_gate = nn.Linear(self.hidden_dim, self.n_slots)
+        if self.jump_head_enabled:
+            self.jump_head = nn.Linear(self.hidden_dim, self.n_slots)
         transformer._init_linear_or_conv(self.proj)
         if self.temporal_conv is not None:
             transformer._init_linear_or_conv(self.temporal_conv)
@@ -681,11 +687,22 @@ class ItgptHoldEventHead(nn.Module):
             nn.init.zeros_(self.active_suppress_gate.bias)
             nn.init.zeros_(self.release_boost_gate.weight)
             nn.init.zeros_(self.release_boost_gate.bias)
+        if self.jump_head is not None:
+            transformer._init_linear_or_conv(self.jump_head)
+            if self.jump_head.bias is not None:
+                nn.init.constant_(self.jump_head.bias, float(jump_prior_bias))
         self._compiled_forward_full: Any = None
+        self._compiled_forward_all: Any = None
 
-    def _forward_full_impl(
+    def _forward_all_impl(
         self, global_h: torch.Tensor
-    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor | None, torch.Tensor]:
+    ) -> tuple[
+        torch.Tensor,
+        torch.Tensor,
+        torch.Tensor | None,
+        torch.Tensor | None,
+        torch.Tensor,
+    ]:
         feat = nn_func.gelu(self.proj(self.norm(global_h)))
         if self.temporal_conv is not None and self.temporal_norm is not None:
             conv_out = self.temporal_conv(feat.transpose(1, 2)).transpose(1, 2)
@@ -750,7 +767,38 @@ class ItgptHoldEventHead(nn.Module):
                 - suppress_gate * p_active * (1.0 - p_he)
                 + release_gate * (p_he + release_edge)
             )
+        jump_logits: torch.Tensor | None = None
+        if self.jump_head is not None:
+            jump_logits = nn_func.linear(
+                feat_fp32,
+                self.jump_head.weight.float(),
+                self.jump_head.bias.float()
+                if self.jump_head.bias is not None
+                else None,
+            )
+        return hs_logits, he_logits, active_logits, jump_logits, slot_delta
+
+    def _forward_full_impl(
+        self, global_h: torch.Tensor
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor | None, torch.Tensor]:
+        hs_logits, he_logits, active_logits, _jump_logits, slot_delta = (
+            self._forward_all_impl(global_h)
+        )
         return hs_logits, he_logits, active_logits, slot_delta
+
+    def forward_all(
+        self, global_h: torch.Tensor
+    ) -> tuple[
+        torch.Tensor,
+        torch.Tensor,
+        torch.Tensor | None,
+        torch.Tensor | None,
+        torch.Tensor,
+    ]:
+        """Compute hold-start, hold-end, optional active-hold/jump logits, and slot residual."""
+        if self._compiled_forward_all is not None and not torch.compiler.is_compiling():
+            return self._compiled_forward_all(global_h)
+        return self._forward_all_impl(global_h)
 
     def forward_full(
         self, global_h: torch.Tensor

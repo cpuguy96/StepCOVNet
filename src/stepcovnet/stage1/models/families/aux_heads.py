@@ -113,8 +113,8 @@ def apply_aux_heads(
                 "beat_count_pred": beat_count_pred,
             }
         if self.hold_event is not None:
-            hs_logits, he_logits, active_logits, hold_slot_delta = (
-                self.hold_event.forward_full(h_fp32)
+            hs_logits, he_logits, active_logits, jump_logits, hold_slot_delta = (
+                self.hold_event.forward_all(h_fp32)
             )
             logits_fp32 = logits_fp32 + hold_slot_delta
             if aux is None:
@@ -123,6 +123,8 @@ def apply_aux_heads(
             aux["hold_end_logits"] = he_logits
             if active_logits is not None:
                 aux["active_hold_logits"] = active_logits
+            if jump_logits is not None:
+                aux["jump_logits"] = jump_logits
         if self.vocab_head is not None:
             if aux is None:
                 aux = {}

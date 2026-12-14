@@ -50,6 +50,7 @@ class BaseHybridUNetMixer(unet_bigru.BaseSubBeatUNetFamily):
         self_cond_dropout: float,
         self_cond_mask_top_ratio: float,
         hold_active_head: bool = False,
+        jump_event_head: bool = False,
         use_transient_stream: bool = False,
         transient_dim: int = ddcl_constants.TRANSIENT_FEATURE_DIM,
         use_acoustic_novelty: bool = False,
@@ -104,6 +105,7 @@ class BaseHybridUNetMixer(unet_bigru.BaseSubBeatUNetFamily):
             hold_event_head=hold_event_head,
             hold_event_temporal_conv=hold_event_temporal_conv,
             hold_active_head=hold_active_head,
+            jump_event_head=jump_event_head,
             use_audio_context=use_audio_context,
             use_transient_stream=use_transient_stream,
             transient_dim=transient_dim,
@@ -171,10 +173,11 @@ class BaseHybridUNetMixer(unet_bigru.BaseSubBeatUNetFamily):
             hb, draft_probs, beat_mask, None, audio_nonzero=audio_nonzero
         )
         attn_mask = common.build_sdpa_mask(beat_mask)
-        common.mark_dynamic_dims(global_h, (0, 1))
+        common.mark_dynamic_dims(joint_cond, 0)
         common.mark_dynamic_dims(beat_mask, (0, 1))
         common.mark_dynamic_dims(attn_mask, (0, 2, 3))
         for blk in self.blocks:
+            common.mark_dynamic_dims(global_h, (0, 1))
             global_h = blk(
                 global_h,
                 joint_cond,
@@ -308,6 +311,7 @@ class Stage1HybridUNetBiGLA(BaseHybridUNetMixer):
         hold_event_head: bool = False,
         hold_event_temporal_conv: bool = False,
         hold_active_head: bool = False,
+        jump_event_head: bool = False,
         use_audio_context: bool = True,
         use_transient_stream: bool = False,
         transient_dim: int = ddcl_constants.TRANSIENT_FEATURE_DIM,
@@ -354,6 +358,7 @@ class Stage1HybridUNetBiGLA(BaseHybridUNetMixer):
             hold_event_head=hold_event_head,
             hold_event_temporal_conv=hold_event_temporal_conv,
             hold_active_head=hold_active_head,
+            jump_event_head=jump_event_head,
             use_audio_context=use_audio_context,
             use_transient_stream=use_transient_stream,
             transient_dim=transient_dim,
@@ -419,6 +424,7 @@ class Stage1HybridUNetDeltaNet(BaseHybridUNetMixer):
         hold_event_head: bool = False,
         hold_event_temporal_conv: bool = False,
         hold_active_head: bool = False,
+        jump_event_head: bool = False,
         use_audio_context: bool = True,
         use_transient_stream: bool = False,
         transient_dim: int = ddcl_constants.TRANSIENT_FEATURE_DIM,
@@ -466,6 +472,7 @@ class Stage1HybridUNetDeltaNet(BaseHybridUNetMixer):
             hold_event_head=hold_event_head,
             hold_event_temporal_conv=hold_event_temporal_conv,
             hold_active_head=hold_active_head,
+            jump_event_head=jump_event_head,
             use_audio_context=use_audio_context,
             use_transient_stream=use_transient_stream,
             transient_dim=transient_dim,

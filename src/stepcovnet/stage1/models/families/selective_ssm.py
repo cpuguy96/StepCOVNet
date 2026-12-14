@@ -319,9 +319,9 @@ class Stage1SelectiveSSM(base_model.BaseStage1PlacementModel):
         m_24 = common.expand_beat_mask(beat_mask, n_f).to(hidden.dtype)
         m_1 = beat_mask.to(dtype=hidden.dtype).unsqueeze(-1)
         h24 = hidden.reshape(batch_size, n_beats * n_f, self.d_model)
-        common.mark_dynamic_dims(h24, (0, 1))
         common.mark_dynamic_dims(m_24, (0, 1))
         for blk in self.sub_frontend:
+            common.mark_dynamic_dims(h24, (0, 1))
             h24 = blk(h24, m_24)
         h_sub24 = h24.reshape(batch_size, n_beats, n_f, self.d_model)
 
@@ -394,6 +394,12 @@ class Stage1SelectiveSSM(base_model.BaseStage1PlacementModel):
 
         logits = common.fp32_linear(global_h, self.onset_head)
         if self.subbeat_skip is not None:
+            common.mark_dynamic_dims(h_sub24, (0, 1))
+            common.mark_dynamic_dims(global_h, (0, 1))
+            common.mark_dynamic_dims(beat_mask, (0, 1))
+            common.mark_dynamic_dims(joint_cond, 0)
+            common.mark_dynamic_dims(transient_feat, (0, 1))
+            common.mark_dynamic_dims(transient_feat48, (0, 1))
             logits = logits + self.subbeat_skip(
                 h_sub24,
                 global_h,

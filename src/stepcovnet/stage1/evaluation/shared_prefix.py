@@ -219,6 +219,8 @@ def decode_logits_and_aux_to_numpy(
     want_subslot_offsets: bool,
     want_card_logits: bool,
     want_hold_dur_logits: bool = False,
+    want_jump_probs: bool = False,
+    extra_aux_out: dict[str, np.ndarray] | None = None,
     blend_w: float,
     blend_temp: float,
     vocab_patterns: torch.Tensor | None,
@@ -281,6 +283,15 @@ def decode_logits_and_aux_to_numpy(
         if want_hold_dur_logits and aux is not None and "hold_dur_logits" in aux
         else None
     )
+    if (
+        want_jump_probs
+        and extra_aux_out is not None
+        and aux is not None
+        and "jump_logits" in aux
+    ):
+        extra_aux_out["jump_probs"] = (
+            torch.sigmoid(aux["jump_logits"].float()).detach().cpu().numpy()
+        )
     return (
         probs.detach().float().cpu().numpy(),
         hs_probs.detach().float().cpu().numpy() if hs_probs is not None else None,
@@ -308,6 +319,8 @@ def score_shared_prefix_charts(
     want_subslot_offsets: bool,
     want_card_logits: bool,
     want_hold_dur_logits: bool,
+    want_jump_probs: bool = False,
+    extra_aux_out: dict[str, np.ndarray] | None = None,
     blend_w: float,
     blend_temp: float,
     vocab_patterns: torch.Tensor | None,
@@ -443,6 +456,8 @@ def score_shared_prefix_charts(
                 want_subslot_offsets=want_subslot_offsets,
                 want_card_logits=want_card_logits,
                 want_hold_dur_logits=want_hold_dur_logits,
+                want_jump_probs=want_jump_probs,
+                extra_aux_out=extra_aux_out,
                 blend_w=blend_w,
                 blend_temp=blend_temp,
                 vocab_patterns=vocab_patterns,
@@ -480,6 +495,8 @@ def score_bucket_chunk(
     want_subslot_offsets: bool,
     want_card_logits: bool,
     want_hold_dur_logits: bool,
+    want_jump_probs: bool = False,
+    extra_aux_out: dict[str, np.ndarray] | None = None,
     blend_w: float,
     blend_temp: float,
     vocab_patterns: torch.Tensor | None,
@@ -570,6 +587,8 @@ def score_bucket_chunk(
                 want_subslot_offsets=want_subslot_offsets,
                 want_card_logits=want_card_logits,
                 want_hold_dur_logits=want_hold_dur_logits,
+                want_jump_probs=want_jump_probs,
+                extra_aux_out=extra_aux_out,
                 blend_w=blend_w,
                 blend_temp=blend_temp,
                 vocab_patterns=vocab_patterns,
@@ -617,6 +636,8 @@ def score_bucket_chunk(
                     want_subslot_offsets=want_subslot_offsets,
                     want_card_logits=want_card_logits,
                     want_hold_dur_logits=want_hold_dur_logits,
+                    want_jump_probs=want_jump_probs,
+                    extra_aux_out=extra_aux_out,
                     blend_w=blend_w,
                     blend_temp=blend_temp,
                     vocab_patterns=vocab_patterns,

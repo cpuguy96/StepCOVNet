@@ -49,6 +49,7 @@ def score_hold_event_predictions(
     *,
     threshold: float = constants.THRESHOLD_05,
     hold_dur_preds: typing.Sequence[np.ndarray] | None = None,
+    jump_preds: typing.Sequence[np.ndarray] | None = None,
 ) -> dict[str, float]:
     """Compute pooled ``hold_start`` / ``hold_end`` F1, AUROC, and hold-dur metrics."""
     hs_tgts: list[np.ndarray] = []
@@ -177,6 +178,24 @@ def score_hold_event_predictions(
             metrics["hold_dur_mae_beats"] = float(
                 np.mean(np.abs(pred_beats - tgt_beats))
             )
+    if jump_preds is not None:
+        jmp_pred_arr = np.concatenate(jump_preds, axis=0)
+        jmp_counts, jmp_f1_max, jmp_best_th = slot48_eval.sweep_slot_counts(
+            jmp_pred_arr,
+            jump_arr,
+            threshold=threshold,
+            thresholds=types.DEFAULT_THRESHOLDS,
+        )
+        onset_mask = slot_arr > 0.5
+        metrics["jump_f1"] = jmp_counts.f_score
+        metrics["jump_f1_max"] = jmp_f1_max
+        metrics["jump_best_threshold"] = jmp_best_th
+        metrics["jump_auroc"] = _binary_auroc(jmp_pred_arr, jump_mask)
+        metrics["jump_on_onset_auroc"] = (
+            _binary_auroc(jmp_pred_arr[onset_mask], jump_mask[onset_mask])
+            if np.any(onset_mask)
+            else float("nan")
+        )
     return metrics
 
 
@@ -291,6 +310,7 @@ def evaluate_slot48_and_holds(
         if (
             getattr(unwrapped, "use_hold_duration_head", False)
             or getattr(unwrapped, "hold_dur_head", None) is not None
+            or getattr(unwrapped, "jump_event_head", False)
         )
         else None
     )
@@ -322,6 +342,7 @@ def evaluate_slot48_and_holds(
         published_f1_max=constants.PUBLISHED_F1_MAX_EXPANDED,
     )
     hdur_preds = pred_aux.get("hold_dur_logits") if pred_aux is not None else None
+    jump_preds = pred_aux.get("jump_probs") if pred_aux is not None else None
     hold_metrics = (
         score_hold_event_predictions(
             hs_preds,
@@ -329,6 +350,7 @@ def evaluate_slot48_and_holds(
             charts,
             threshold=threshold,
             hold_dur_preds=hdur_preds,
+            jump_preds=jump_preds,
         )
         if hs_preds is not None and he_preds is not None
         else {}
@@ -391,6 +413,7 @@ def save_val_probs_npz(
     hold_start_probs: typing.Sequence[np.ndarray] | None = None,
     hold_end_probs: typing.Sequence[np.ndarray] | None = None,
     beat_transition_probs: typing.Sequence[np.ndarray] | None = None,
+    jump_probs: typing.Sequence[np.ndarray] | None = None,
 ) -> pathlib.Path:
     """Save compact float16 per-chart probabilities and metadata to ``.npz``.
 
@@ -491,6 +514,18 @@ def save_val_probs_npz(
             [
                 np.asarray(prob[:n_b], dtype=np.float16).reshape(int(n_b))
                 for prob, n_b in zip(beat_transition_probs, n_beats_arr, strict=True)
+            ],
+            axis=0,
+        )
+    if jump_probs is not None:
+        if len(jump_probs) != len(charts):
+            raise ValueError(
+                f"jump_probs length ({len(jump_probs)}) != charts length ({len(charts)})"
+            )
+        payload["jump_probs"] = np.concatenate(
+            [
+                np.asarray(prob[:n_b], dtype=np.float16)
+                for prob, n_b in zip(jump_probs, n_beats_arr, strict=True)
             ],
             axis=0,
         )

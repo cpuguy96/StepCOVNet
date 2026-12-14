@@ -44,6 +44,7 @@ class BaseSubBeatUNetFamily(base_model.BaseStage1PlacementModel):
         hold_event_temporal_conv: bool,
         use_audio_context: bool,
         hold_active_head: bool = False,
+        jump_event_head: bool = False,
         use_transient_stream: bool = False,
         transient_dim: int = ddcl_constants.TRANSIENT_FEATURE_DIM,
         use_acoustic_novelty: bool = False,
@@ -87,6 +88,7 @@ class BaseSubBeatUNetFamily(base_model.BaseStage1PlacementModel):
             hold_event_head=hold_event_head,
             hold_event_temporal_conv=hold_event_temporal_conv,
             hold_active_head=hold_active_head,
+            jump_event_head=jump_event_head,
             use_audio_context=use_audio_context,
             use_transient_stream=use_transient_stream,
             transient_dim=transient_dim,
@@ -200,16 +202,16 @@ class BaseSubBeatUNetFamily(base_model.BaseStage1PlacementModel):
         m_1 = beat_mask.to(dtype=hidden.dtype).unsqueeze(-1)
 
         h24 = hidden.reshape(batch_size, n_beats * n_f, self.d_sub24)
-        common.mark_dynamic_dims(h24, (0, 1))
         common.mark_dynamic_dims(m_24, (0, 1))
         for blk in self.enc24_blocks:
+            common.mark_dynamic_dims(h24, (0, 1))
             h24 = blk(h24, m_24)
         skip24 = h24
 
         h6 = self.down24_to_6((h24 * m_24).transpose(1, 2)).transpose(1, 2) * m_6
-        common.mark_dynamic_dims(h6, (0, 1))
         common.mark_dynamic_dims(m_6, (0, 1))
         for blk in self.enc6_blocks:
+            common.mark_dynamic_dims(h6, (0, 1))
             h6 = blk(h6, m_6)
         skip6 = h6
 
@@ -445,6 +447,7 @@ class Stage1SubBeatUNetBiGRU(BaseSubBeatUNetFamily):
         hold_event_head: bool = False,
         hold_event_temporal_conv: bool = False,
         hold_active_head: bool = False,
+        jump_event_head: bool = False,
         use_audio_context: bool = True,
         use_transient_stream: bool = False,
         transient_dim: int = ddcl_constants.TRANSIENT_FEATURE_DIM,
@@ -486,6 +489,7 @@ class Stage1SubBeatUNetBiGRU(BaseSubBeatUNetFamily):
             hold_event_head=hold_event_head,
             hold_event_temporal_conv=hold_event_temporal_conv,
             hold_active_head=hold_active_head,
+            jump_event_head=jump_event_head,
             use_audio_context=use_audio_context,
             use_transient_stream=use_transient_stream,
             transient_dim=transient_dim,

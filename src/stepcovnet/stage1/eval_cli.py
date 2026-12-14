@@ -278,8 +278,9 @@ def main(argv: list[str] | None = None) -> int:
         getattr(unwrapped_model, "use_hold_duration_head", False)
         or getattr(unwrapped_model, "hold_dur_head", None) is not None
     )
+    has_jump_head = bool(getattr(unwrapped_model, "jump_event_head", False))
     pred_aux: dict[str, list[np.ndarray]] | None = (
-        {} if (args.save_val_probs or has_hdur_head) else None
+        {} if (args.save_val_probs or has_hdur_head or has_jump_head) else None
     )
     none_preds, hs_preds, he_preds = evaluation.predict_charts_slots_and_holds(
         model,
@@ -301,6 +302,7 @@ def main(argv: list[str] | None = None) -> int:
         out_aux=pred_aux,
     )
     hdur_preds = pred_aux.get("hold_dur_logits") if pred_aux is not None else None
+    jump_preds = pred_aux.get("jump_probs") if pred_aux is not None else None
     hold_metrics = (
         evaluation.score_hold_event_predictions(
             hs_preds,
@@ -308,6 +310,7 @@ def main(argv: list[str] | None = None) -> int:
             charts,
             threshold=args.threshold,
             hold_dur_preds=hdur_preds,
+            jump_preds=jump_preds,
         )
         if hs_preds is not None and he_preds is not None
         else {}
@@ -323,6 +326,7 @@ def main(argv: list[str] | None = None) -> int:
             hold_start_probs=hs_preds,
             hold_end_probs=he_preds,
             beat_transition_probs=trans_preds,
+            jump_probs=jump_preds,
         )
         print(f"Saved cached val probabilities to {npz_path}", flush=True)
 

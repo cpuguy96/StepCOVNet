@@ -492,6 +492,7 @@ class Stage1Axial2DNet(base_model.BaseStage1PlacementModel):
         hold_event_head: bool = False,
         hold_event_temporal_conv: bool = False,
         hold_active_head: bool = False,
+        jump_event_head: bool = False,
         use_audio_context: bool = True,
         use_transient_stream: bool = False,
         transient_dim: int = ddcl_constants.TRANSIENT_FEATURE_DIM,
@@ -563,6 +564,7 @@ class Stage1Axial2DNet(base_model.BaseStage1PlacementModel):
             hold_event_head=hold_event_head,
             hold_event_temporal_conv=hold_event_temporal_conv,
             hold_active_head=hold_active_head,
+            jump_event_head=jump_event_head,
             use_audio_context=use_audio_context,
             use_transient_stream=use_transient_stream,
             transient_dim=transient_dim,
@@ -772,9 +774,9 @@ class Stage1Axial2DNet(base_model.BaseStage1PlacementModel):
             m_24_1 = common.expand_beat_mask(beat_mask_1, n_f).to(h_sub24_1.dtype)
             h24_1 = h_sub24_1.reshape(1, n_beats * n_f, self.d_model)
             h24_1 = self.early_bpm_film(h24_1, bpm_cond[:1], mask=m_24_1)
-            common.mark_dynamic_dims(h24_1, (0, 1))
             common.mark_dynamic_dims(m_24_1, (0, 1))
             for blk in self.sub_frontend:
+                common.mark_dynamic_dims(h24_1, (0, 1))
                 h24_1 = blk(h24_1, m_24_1)
             h24_4d = h24_1.reshape(1, n_beats, n_f, self.d_model).expand(
                 batch_size, n_beats, n_f, self.d_model
@@ -782,9 +784,9 @@ class Stage1Axial2DNet(base_model.BaseStage1PlacementModel):
         else:
             h24 = h_sub24.reshape(batch_size, n_beats * n_f, self.d_model)
             h24 = self.early_bpm_film(h24, bpm_cond, mask=m_24)
-            common.mark_dynamic_dims(h24, (0, 1))
             common.mark_dynamic_dims(m_24, (0, 1))
             for blk in self.sub_frontend:
+                common.mark_dynamic_dims(h24, (0, 1))
                 h24 = blk(h24, m_24)
             h24_4d = h24.reshape(batch_size, n_beats, n_f, self.d_model)
 
@@ -795,7 +797,6 @@ class Stage1Axial2DNet(base_model.BaseStage1PlacementModel):
 
         beat_attn_mask = common.build_sdpa_mask(beat_mask)
         win_attn_mask = self._build_window_attn_mask(beat_mask)
-        common.mark_dynamic_dims(h_2d, (0, 1))
         common.mark_dynamic_dims(joint_cond, 0)
         common.mark_dynamic_dims(beat_mask, (0, 1))
         common.mark_dynamic_dims(beat_attn_mask, (0, 2, 3))
@@ -803,6 +804,7 @@ class Stage1Axial2DNet(base_model.BaseStage1PlacementModel):
         common.mark_dynamic_dims(m_2d, (0, 1))
         common.mark_dynamic_dims(m_bt, (0, 2))
         for blk in self.blocks:
+            common.mark_dynamic_dims(h_2d, (0, 1))
             h_2d = blk(
                 h_2d,
                 joint_cond,
@@ -823,6 +825,12 @@ class Stage1Axial2DNet(base_model.BaseStage1PlacementModel):
 
         logits = common.fp32_linear(global_h, self.onset_head)
         if self.subbeat_skip is not None:
+            common.mark_dynamic_dims(h_2d, (0, 1))
+            common.mark_dynamic_dims(global_h, (0, 1))
+            common.mark_dynamic_dims(beat_mask, (0, 1))
+            common.mark_dynamic_dims(joint_cond, 0)
+            common.mark_dynamic_dims(transient_feat, (0, 1))
+            common.mark_dynamic_dims(transient_feat48, (0, 1))
             logits = logits + self.subbeat_skip(
                 h_2d,
                 global_h,

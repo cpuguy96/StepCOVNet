@@ -151,6 +151,7 @@ class BaseStage1PlacementModel(nn.Module):
         use_audio_context: bool,
         cond_dim: int,
         hold_active_head: bool = False,
+        jump_event_head: bool = False,
         use_transient_stream: bool = False,
         transient_dim: int = ddcl_constants.TRANSIENT_FEATURE_DIM,
         use_acoustic_novelty: bool = False,
@@ -249,6 +250,9 @@ class BaseStage1PlacementModel(nn.Module):
         self.hold_active_head = bool(hold_active_head)
         if self.hold_active_head and not self.hold_event_head:
             raise ValueError("hold_active_head=True requires hold_event_head=True")
+        self.jump_event_head = bool(jump_event_head)
+        if self.jump_event_head and not self.hold_event_head:
+            raise ValueError("jump_event_head=True requires hold_event_head=True")
         self.use_audio_context = bool(use_audio_context)
         self.use_transient_stream = bool(use_transient_stream)
         self.transient_dim = int(transient_dim)
@@ -349,6 +353,7 @@ class BaseStage1PlacementModel(nn.Module):
                 constants.N_SLOTS,
                 temporal_conv=self.hold_event_temporal_conv,
                 active_hold_head=self.hold_active_head,
+                jump_head=self.jump_event_head,
             )
             if self.hold_event_head
             else None
@@ -509,6 +514,7 @@ class BaseStage1PlacementModel(nn.Module):
                     else (self.feature_dim,)
                 )
                 mert_in = audio.reshape(n_beat_rows, self.n_frames_per_beat, *tail)
+            common.mark_dynamic_dims(mert_in, 0)
             hidden = self.beat_mert(mert_in)
         else:
             if self.beat_cnn is None:
@@ -519,6 +525,7 @@ class BaseStage1PlacementModel(nn.Module):
                 constants.N_MELS,
                 constants.N_CHANNELS,
             )
+            common.mark_dynamic_dims(conv_in, 0)
             hidden = self.beat_cnn(conv_in)
 
         sub_frames = int(hidden.shape[1])
@@ -660,6 +667,8 @@ class BaseStage1PlacementModel(nn.Module):
             cfg["use_hold_duration_head"] = self.use_hold_duration_head
         if self.hold_active_head:
             cfg["hold_active_head"] = self.hold_active_head
+        if self.jump_event_head:
+            cfg["jump_event_head"] = self.jump_event_head
         if self.preserve_primary_layers:
             cfg["preserve_primary_layers"] = self.preserve_primary_layers
         return cfg

@@ -289,9 +289,12 @@ class BaseAdaLNZeroBiConformerBlock(nn.Module):
         x = (x + self.drop_path(g1 * bi_out)) * vm_f
 
         h2 = (self.norm_conv(x) * (1.0 + s2) + b2) * vm_f
+        common.mark_dynamic_dims(h2, (0, 1))
+        common.mark_dynamic_dims(vm_f, (0, 1))
         x = (x + self.drop_path(g2 * self.conv(h2, vm_f))) * vm_f
 
         h3 = (self.norm_ff(x) * (1.0 + s3) + b3) * vm_f
+        common.mark_dynamic_dims(h3, (0, 1))
         x = (x + self.drop_path(g3 * (self.ffn(h3) * vm_f))) * vm_f
         return self.final_norm(x) * vm_f
 

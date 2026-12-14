@@ -18,6 +18,7 @@ import torch
 from torch import nn
 from torch.nn import functional as nn_func
 
+from stepcovnet import runtime
 from stepcovnet.stage1.models.baselines import transformer
 
 try:
@@ -98,7 +99,7 @@ def _run_fla_deltanet_scan(
         beta=b_t,
         scale=1.0,
     )
-    return cast(torch.Tensor, o_t).transpose(1, 2).float()
+    return cast(torch.Tensor, o_t).transpose(1, 2).contiguous().float()
 
 
 def _resolve_device_type(x: torch.Tensor) -> str:
@@ -532,6 +533,8 @@ class ChunkedGatedDeltaNet(nn.Module):
             and not torch.compiler.is_compiling()
             and int(x.shape[1]) > 1
         ):
+            runtime.mark_dynamic_dims(x, (0, 1))
+            runtime.mark_dynamic_dims(valid_mask, (0, 1))
             return self._compiled_prep(x, valid_mask)
         return self._prep_impl(x, valid_mask)
 
@@ -561,6 +564,8 @@ class ChunkedGatedDeltaNet(nn.Module):
             and not torch.compiler.is_compiling()
             and int(x.shape[1]) > 1
         ):
+            runtime.mark_dynamic_dims(o, (0, 2))
+            runtime.mark_dynamic_dims(x, (0, 1))
             return self._compiled_finish_output(o, x)
         return self._finish_output_impl(o, x)
 
@@ -595,6 +600,9 @@ class ChunkedGatedDeltaNet(nn.Module):
             )
             else _chunked_wy_deltanet_scan
         )
+        if scan_fn is self._compiled_scan:
+            for tensor in (q, k, v, log_a, beta):
+                runtime.mark_dynamic_dims(tensor, (0, 2))
         return scan_fn(
             q,
             k,
@@ -760,6 +768,6 @@ def bidirectional_gated_deltanet_forward(
         eye_dh=cast(torch.Tensor, dn_fwd._eye_dh),
     )
     o_f, o_b = o_all.split(dn_fwd.n_heads, dim=1)
-    y_fwd = dn_fwd._finish_output(o_f, x)
-    y_bwd = torch.flip(dn_bwd._finish_output(o_b, bwd_in), dims=[1])
+    y_fwd = dn_fwd._finish_output(o_f.contiguous(), x)
+    y_bwd = torch.flip(dn_bwd._finish_output(o_b.contiguous(), bwd_in), dims=[1])
     return y_fwd, y_bwd

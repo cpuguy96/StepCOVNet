@@ -435,6 +435,12 @@ class ItgptPlacementV2(base_model.BaseStage1PlacementModel):
 
         logits = common.fp32_linear(global_h, self.onset_head)
         if self.subbeat_skip is not None:
+            common.mark_dynamic_dims(h_out24, (0, 1))
+            common.mark_dynamic_dims(global_h, (0, 1))
+            common.mark_dynamic_dims(beat_mask, (0, 1))
+            common.mark_dynamic_dims(joint_cond, 0)
+            common.mark_dynamic_dims(transient_feat, (0, 1))
+            common.mark_dynamic_dims(transient_feat48, (0, 1))
             logits = logits + self.subbeat_skip(
                 h_out24,
                 global_h,
