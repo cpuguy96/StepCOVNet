@@ -645,3 +645,61 @@ def test_shared_inputs_cache_prevents_id_aba_collision_across_ephemeral_arrays()
     for r2, g2, g1 in zip(ref_2, got_2, out_1, strict=True):
         np.testing.assert_array_equal(g2, r2)
         assert not np.allclose(g2, g1, atol=1e-4)
+
+
+def test_predict_clamps_lazy_block_songs_to_avoid_small_lru_thrashing() -> None:
+    """When val LRU cache is small (max_songs=2), each song loads at most once."""
+    rng = np.random.default_rng(123)
+    mdl = conformer_families.Stage1BiGLAConformer(
+        d_model=16,
+        n_heads=4,
+        n_layers=1,
+        d_skip=8,
+        conformer_interval=2,
+        gla_chunk_size=4,
+        n_frames_per_beat=24,
+        feature_dim=16,
+        dropout_rate=0.0,
+        drop_path_rate=0.0,
+    ).eval()
+    cache = ddcl_dataset_cache.LazyMertBeatCache(max_songs=2)
+    load_counts: dict[str, int] = {}
+    charts: list[ddcl_datasets.DdclChart] = []
+    for s_idx in range(6):
+        sk = f"pack/small_lru_{s_idx}"
+        nb = 10 + s_idx
+        arr = rng.standard_normal((nb, 24, 16)).astype(np.float16)
+        slots = np.zeros((nb, constants.N_SLOTS), dtype=np.float32)
+        stream = np.zeros((nb, ddcl_constants.STREAM_DIM), dtype=np.float32)
+        stream[:, 1] = 135.0
+        for diff, meter in (("easy", 4), ("hard", 9)):
+
+            def _make_loader(_sk: str = sk, _arr: np.ndarray = arr, _nb: int = nb):
+                def _load_full() -> np.ndarray:
+                    load_counts[_sk] = load_counts.get(_sk, 0) + 1
+                    return _arr.copy()
+
+                def _resolve() -> np.ndarray:
+                    return cache.get_or_load(_sk, _load_full)[:_nb]
+
+                _resolve._lazy_cache = cache  # type: ignore[attr-defined]
+                _resolve._lazy_song_key = _sk  # type: ignore[attr-defined]
+                return _resolve
+
+            charts.append(
+                ddcl_datasets.DdclChart(
+                    song_key=sk,
+                    difficulty=diff,
+                    meter=meter,
+                    beat_audio=np.empty(0, dtype=np.float16),
+                    stream=stream,
+                    slots=slots,
+                    memlen=0,
+                    _beat_audio_loader=_make_loader(),
+                )
+            )
+    preds, _, _ = predict.predict_charts_slots_and_holds(
+        mdl, charts, max_beats=64, batch_size=4
+    )
+    assert len(preds) == len(charts)
+    assert load_counts == {f"pack/small_lru_{i}": 1 for i in range(6)}
