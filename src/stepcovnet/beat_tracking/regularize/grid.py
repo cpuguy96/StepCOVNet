@@ -353,6 +353,17 @@ def regularize_beat_grid(
                         sb, sd = sec_bt, sec_db
 
                     if merged_beats_parts and sb.size > 0:
+                        stitched_prev, sb = lattice_fit.stitch_piecewise_section_seam(
+                            merged_beats_parts[-1],
+                            sb,
+                            tol_sec=float(inlier_tol_sec),
+                        )
+                        merged_beats_parts[-1] = stitched_prev
+                        if merged_db_parts and stitched_prev.size > 0:
+                            max_prev_t = float(stitched_prev[-1]) + 1e-4
+                            merged_db_parts[-1] = merged_db_parts[-1][
+                                merged_db_parts[-1] <= max_prev_t
+                            ]
                         min_t = float(merged_beats_parts[-1][-1]) + 0.05
                         sb = sb[sb >= min_t]
                         sd = sd[sd >= min_t]

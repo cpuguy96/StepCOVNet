@@ -12,6 +12,7 @@ __all__ = [
     "fit_outlier_trimmed_global_lattice",
     "harmonic_ibi_fraction",
     "has_multiple_steady_tempos",
+    "stitch_piecewise_section_seam",
 ]
 
 
@@ -428,3 +429,94 @@ def fit_outlier_trimmed_global_lattice(
     if best_fit is None:
         return None
     return best_fit[2], best_fit[3]
+
+
+def stitch_piecewise_section_seam(
+    prev_bt: np.ndarray,
+    cur_bt: np.ndarray,
+    *,
+    tol_sec: float = 0.035,
+    snap_tol_sec: float = 0.015,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Stitch an anomalous gap between two adjacent constant-BPM lattice sections.
+
+    When Beat This! drops beats across a sharp tempo jump (e.g., ``150 -> 205``
+    BPM), concatenating the two independently regularized lattices leaves a
+    wide gap (e.g. ``0.77s``) that StepMania exports as a spurious 1-beat
+    slowdown (``77.5 BPM``). When extrapolating ``prev_bt`` and ``cur_bt``
+    intersects within ``tol_sec``, this trims overhang beats from ``prev_bt``
+    and fills the missing beats of ``cur_bt`` cleanly.
+
+    Args:
+        prev_bt: Beat timestamps of the preceding section.
+        cur_bt: Beat timestamps of the following section.
+        tol_sec: Maximum intersection error (seconds) to stitch the seam.
+        snap_tol_sec: When intersection error is within ``snap_tol_sec``,
+            anchor ``cur_bt`` directly onto the join beat so ``#BPMS`` emits an
+            exact two-tempo transition with zero bridge BPM segment.
+
+    Returns:
+        Tuple ``(stitched_prev_bt, stitched_cur_bt)``.
+    """
+    prev = np.asarray(prev_bt, dtype=np.float64).reshape(-1)
+    cur = np.asarray(cur_bt, dtype=np.float64).reshape(-1)
+    if prev.size < 4 or cur.size < 4:
+        return prev, cur
+
+    prev_ibis = np.diff(prev)
+    cur_ibis = np.diff(cur)
+    ibi_prev = float(np.median(prev_ibis))
+    ibi_cur = float(np.median(cur_ibis))
+    if ibi_prev <= 1e-4 or ibi_cur <= 1e-4:
+        return prev, cur
+    if (
+        float(np.max(np.abs(prev_ibis - ibi_prev))) > 0.015
+        or float(np.max(np.abs(cur_ibis - ibi_cur))) > 0.015
+    ):
+        return prev, cur
+
+    gap = float(cur[0] - prev[-1])
+    if 0.85 * min(ibi_prev, ibi_cur) <= gap <= 1.15 * max(ibi_prev, ibi_cur):
+        return prev, cur
+
+    best: tuple[float, int, int, float] | None = None
+    max_trim = min(4, int(prev.size) - 4)
+    for delta_prev in range(-max_trim, 9):
+        t_join_prev = float(prev[-1]) + float(delta_prev) * ibi_prev
+        if t_join_prev >= float(cur[0]) - 0.5 * ibi_cur:
+            continue
+        k_est = int(round((float(cur[0]) - t_join_prev) / ibi_cur))
+        for k_cur in (k_est - 1, k_est, k_est + 1):
+            if k_cur < 1 or k_cur > 12:
+                continue
+            t_join_cur = float(cur[0]) - float(k_cur) * ibi_cur
+            err = abs(t_join_prev - t_join_cur)
+            if err > float(tol_sec):
+                continue
+            score = err + 0.002 * abs(delta_prev) + 0.0005 * k_cur
+            if best is None or score < best[0]:
+                best = (score, delta_prev, k_cur, err)
+
+    if best is None:
+        return prev, cur
+
+    _, delta_prev, k_cur, err = best
+    if delta_prev < 0:
+        new_prev = prev[: prev.size + delta_prev]
+    elif delta_prev > 0:
+        ext = (
+            float(prev[-1]) + np.arange(1, delta_prev + 1, dtype=np.float64) * ibi_prev
+        )
+        new_prev = np.concatenate([prev, ext])
+    else:
+        new_prev = prev
+
+    t_join = float(new_prev[-1])
+    if err <= float(snap_tol_sec):
+        new_cur = t_join + np.arange(1, k_cur + cur.size, dtype=np.float64) * ibi_cur
+    elif k_cur > 1:
+        fill = np.linspace(t_join, float(cur[0]), num=k_cur + 1, dtype=np.float64)[1:-1]
+        new_cur = np.concatenate([fill, cur])
+    else:
+        new_cur = cur
+    return new_prev, new_cur

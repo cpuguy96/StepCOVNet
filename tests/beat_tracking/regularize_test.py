@@ -211,6 +211,33 @@ class RegularizeTest(unittest.TestCase):
         first_ibis = np.diff(reg_half.beat_times[:75])
         self.assertLess(float(np.std(first_ibis)), 1e-6)
 
+    def test_piecewise_section_seam_stitching_eliminates_bridge_slowdown(self) -> None:
+        # Simulate Neutrino's 150 -> 205 BPM jump with 1 overhang beat and 3 dropped beats.
+        ibi_150 = 60.0 / 150.0
+        ibi_205 = 60.0 / 205.0
+        sec1 = (
+            0.001 + np.arange(130, dtype=np.float64) * ibi_150
+        )  # beats 0..129 (beat 128 @ 51.201s)
+        sec2_start = (
+            float(sec1[128]) + 4.0 * ibi_205 + 0.003
+        )  # 3ms phase diff, 3 missing beats
+        sec2 = sec2_start + np.arange(80, dtype=np.float64) * ibi_205
+
+        stitched_1, stitched_2 = regularize.lattice_fit.stitch_piecewise_section_seam(
+            sec1, sec2
+        )
+        merged = np.concatenate([stitched_1, stitched_2])
+        ibis = np.diff(merged)
+        bpms = 60.0 / ibis
+        # No spurious ~77.5 BPM slowdown beat; only exact 150.0 and 205.0 BPM intervals!
+        self.assertGreater(float(np.min(bpms)), 149.5)
+        self.assertAlmostEqual(float(bpms[127]), 150.0, places=3)
+        self.assertAlmostEqual(float(bpms[128]), 205.0, places=3)
+        self.assertEqual(
+            len(stitched_1), 129
+        )  # beats 0..128 (trimmed overhang beat 129)
+        self.assertEqual(len(stitched_2), 83)  # prepended 3 missing 205 BPM beats
+
 
 if __name__ == "__main__":
     unittest.main()
