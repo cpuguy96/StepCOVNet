@@ -316,6 +316,65 @@ class RunGenerationTest(unittest.TestCase):
             self.assertIn("NOTES", content)
             self.assertIn("DIFFICULTY Challenge", content)
 
+    def test_run_generation_forwards_intro_notes_and_intro_holds(self):
+        """intro_notes and intro_holds flags propagate cleanly to generate_output_data."""
+        mock_output_data = _GenerateOutputDataStub("TITLE Intro Song\n")
+        with tempfile.TemporaryDirectory() as tmpdir:
+            output_path = str(pathlib.Path(tmpdir) / "out.txt")
+            result_queue = queue.Queue()
+            with (
+                mock.patch.object(
+                    generate_ui.pretrained,
+                    "resolve_onset_model_path",
+                    side_effect=lambda p: p or str(pathlib.Path(tmpdir) / "onset.pt"),
+                    autospec=True,
+                ),
+                mock.patch.object(
+                    generate_ui.pretrained,
+                    "resolve_arrow_model_path",
+                    side_effect=lambda p: p or str(pathlib.Path(tmpdir) / "arrow.pt"),
+                    autospec=True,
+                ),
+                mock.patch.object(
+                    stage1_inference,
+                    "load_onset_model_auto",
+                    return_value=_torch_model_stub(),
+                    autospec=True,
+                ),
+                mock.patch.object(
+                    generate_ui.generator,
+                    "load_arrow_model_auto",
+                    return_value=_torch_model_stub(),
+                    autospec=True,
+                ),
+                mock.patch.object(
+                    generate_ui.generator,
+                    "generate_output_data",
+                    return_value=mock_output_data,
+                    autospec=True,
+                ) as mock_gen,
+            ):
+                generate_ui._run_generation(
+                    audio_path="/a.mp3",
+                    song_title="Intro Song",
+                    bpm=128,
+                    onset_model_path="/o.pt",
+                    arrow_model_path="/ar.pt",
+                    output_path=output_path,
+                    use_post_processing=False,
+                    result_queue=result_queue,
+                    intro_notes=True,
+                    intro_holds=True,
+                )
+
+            mock_gen.assert_called_once()
+            call_kwargs = mock_gen.call_args[1]
+            self.assertTrue(call_kwargs["intro_notes"])
+            self.assertTrue(call_kwargs["intro_holds"])
+            source, success, _ = result_queue.get_nowait()
+            self.assertEqual(source, "generation")
+            self.assertTrue(success)
+
     def test_run_generation_load_model_raises(self):
         """When load_onset_model raises, queue receives (False, error_message)."""
         result_queue = queue.Queue()
@@ -509,6 +568,8 @@ class MainWindowTest(unittest.TestCase):
         self.assertEqual(self.app.arrow_model_var.get(), "")
         self.assertEqual(self.app.output_path_var.get(), "")
         self.assertFalse(self.app.use_post_processing_var.get())
+        self.assertFalse(self.app.intro_notes_var.get())
+        self.assertFalse(self.app.intro_holds_var.get())
         self.assertEqual(self.app.status_var.get(), "")
 
     def test_run_btn_and_status_label_exist(self):

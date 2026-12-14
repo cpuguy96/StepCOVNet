@@ -179,6 +179,39 @@ def test_stop_hook_blocks_lazy_ask_and_unresolved_anomaly_without_looping(
     assert blocked["decision"] == "continue"
     assert "ACT-DONT-ASK" in blocked["reason"]
 
+    # Indirect menu-fishing ("Tell me which of items 1-4 you want applied (or say 'do 1-4')")
+    # must also be blocked rather than exempted by "which of".
+    _write_transcript(
+        transcript,
+        [
+            {
+                "step_index": 1,
+                "type": "USER_INPUT",
+                "source": "USER",
+                "content": "any other changes that should be made?",
+            },
+            {
+                "step_index": 2,
+                "type": "PLANNER_RESPONSE",
+                "source": "MODEL",
+                "content": (
+                    "Found 4 concrete follow-ups. Tell me which of items 1-4 you want "
+                    "applied (or say 'do 1-4')."
+                ),
+            },
+        ],
+    )
+    blocked_menu = rsi_hook.dispatch_hook(
+        {
+            "hookEventName": "Stop",
+            "terminationReason": "NO_TOOL_CALL",
+            "continuationActive": False,
+            "transcriptPath": str(transcript),
+        }
+    )
+    assert blocked_menu["decision"] == "continue"
+    assert "ACT-DONT-ASK" in blocked_menu["reason"]
+
     # Never infinite-loop when continuationActive is True.
     allowed_loop_guard = rsi_hook.dispatch_hook(
         {

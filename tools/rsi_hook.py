@@ -81,8 +81,10 @@ _CRITICAL_CMD_HINTS = (
 )
 
 _ASK_INSTEAD_OF_ACT_RE = re.compile(
-    r"\b(?:want me to|would you like me to|should i|do you want me to)\s+"
-    r"(?:fix|patch|run|resume|restart|implement|add|update|clean|stop|kill|audit|check|investigate|optimize|profile)\b",
+    r"(?:\b(?:want me to|would you like me to|should i|do you want me to)\s+"
+    r"(?:fix|patch|run|resume|restart|implement|add|update|clean|stop|kill|audit|check|investigate|optimize|profile|apply|regenerate)\b"
+    r"|\b(?:tell me|let me know)\s+which\b[^\n]{0,60}\b(?:want|applied|apply|run|do)\b"
+    r"|\bsay\s+['\"*]*do\s+(?:it|them|all|\d)[^\n]{0,40})",
     re.IGNORECASE,
 )
 _DEFER_INSTEAD_OF_ACT_RE = re.compile(
@@ -92,7 +94,7 @@ _DEFER_INSTEAD_OF_ACT_RE = re.compile(
 )
 _EDIT_TOOLS = frozenset({"edit_file", "write_file"})
 _DESTRUCTIVE_OR_CHOICE_RE = re.compile(
-    r"\b(?:force[- ]push|reset\s+--hard|delete|drop\s+table|rm\s+-rf|option\s+[ab12]|which\s+(?:of|one)|choose\s+between|prefer)\b",
+    r"\b(?:force[- ]push|reset\s+--hard|delete|drop\s+table|rm\s+-rf|choose\s+between)\b",
     re.IGNORECASE,
 )
 _PASSIVE_TOOLS = frozenset({"schedule", "manage_task", "update_focus", "update_steps"})

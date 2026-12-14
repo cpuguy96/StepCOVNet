@@ -63,6 +63,8 @@ def _run_generation(
     roll_threshold: float = 0.5,
     all_difficulties: bool = False,
     export_song_folder: bool = False,
+    intro_notes: bool = False,
+    intro_holds: bool = False,
     preset: str | None = None,
 ) -> None:
     """Load models, run generator, and write output onto ``result_queue``.
@@ -102,6 +104,8 @@ def _run_generation(
         roll_threshold=roll_threshold,
         all_difficulties=all_difficulties,
         export_song_folder=export_song_folder,
+        intro_notes=intro_notes,
+        intro_holds=intro_holds,
         preset=preset,
         pretrained_mod=pretrained,
         beat_tracking_mod=stage1_inference,
@@ -173,6 +177,8 @@ class _GeneratorApp:
         self.snap_beats_var = tk.BooleanVar(value=True)
         self.all_difficulties_var = tk.BooleanVar(value=False)
         self.export_song_folder_var = tk.BooleanVar(value=False)
+        self.intro_notes_var = tk.BooleanVar(value=False)
+        self.intro_holds_var = tk.BooleanVar(value=False)
         self.target_density_var = tk.StringVar(value="2.0")
         self.threshold_var = tk.StringVar(value="0.5")
         self.roll_threshold_var = tk.StringVar(value="0.5")
@@ -326,6 +332,16 @@ class _GeneratorApp:
             text="Snap beats to audio transients (constant phase alignment)",
             variable=self.snap_beats_var,
         ).pack(anchor=tk.W)
+        tk.Checkbutton(
+            cb_frame,
+            text="Step audible song intros from bar 1 (--intro_notes)",
+            variable=self.intro_notes_var,
+        ).pack(anchor=tk.W)
+        tk.Checkbutton(
+            cb_frame,
+            text="Soft acoustic holds in empty audible intros (--intro_holds)",
+            variable=self.intro_holds_var,
+        ).pack(anchor=tk.W)
 
         self.run_btn.pack(side=tk.LEFT)
         self.status_label.pack(side=tk.LEFT, padx=(16, 0), fill=tk.X, expand=True)
@@ -469,6 +485,8 @@ class _GeneratorApp:
         snap_beats = bool(self.snap_beats_var.get())
         all_difficulties = bool(self.all_difficulties_var.get())
         export_song_folder = bool(self.export_song_folder_var.get())
+        intro_notes = bool(self.intro_notes_var.get())
+        intro_holds = bool(self.intro_holds_var.get())
         use_post_processing = bool(self.use_post_processing_var.get())
 
         self.run_btn.config(state=tk.DISABLED)
@@ -491,6 +509,8 @@ class _GeneratorApp:
                 roll_threshold=roll_threshold,
                 all_difficulties=all_difficulties,
                 export_song_folder=export_song_folder,
+                intro_notes=intro_notes,
+                intro_holds=intro_holds,
                 preset=selected_preset,
             )
 

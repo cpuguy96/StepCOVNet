@@ -13,7 +13,7 @@
 [![PyTorch](https://img.shields.io/badge/PyTorch-2.x-ee4c2c.svg)](https://pytorch.org/)
 [![License: Apache 2.0](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](LICENSE)
 
-[Quick Start](#quick-start) · [Architecture](#architecture) · [Training & Evaluation](#training--evaluation) · [Project Layout](#project-layout) · [Contributing](#contributing)
+[Quick Start](#quick-start) · [Paper](paper/main.pdf) · [Architecture](#architecture) · [Training & Evaluation](#training--evaluation) · [Project Layout](#project-layout) · [Contributing](#contributing)
 
 </div>
 
@@ -22,9 +22,9 @@
 | | |
 | :--- | :--- |
 | **Ready-to-play export** | Complete StepMania / ITGmania song folders (`.sm`, audio, `#JACKET` art, preview, `Beginner`–`Challenge`). |
-| **Built for pad play** | Musically timed holds & jumps, ergonomic footwork guardrails, and zero impossible patterns. |
-| **Zero-setup inference** | Built-in **Beat This!** beat tracking (`librosa` fallback), auto-downloaded weights, CLI, GUI, or Windows `.exe`. |
-| **Two-stage PyTorch stack** | Beat-aligned step timing → autoregressive arrow selection, JSON-configured for CUDA, MPS, CPU & Colab. |
+| **Built for pad play** | Musically timed holds, rolls & jumps, ergonomic footwork guardrails (`Viol=0`, `SMCol=0`, `Mono=1.000`), and zero impossible patterns. |
+| **Zero-setup inference** | Built-in **Beat This!** beat tracking (`librosa` fallback), versioned `champion` & `fast` presets (`configs/generation/`), CLI, GUI, or Windows `.exe`. |
+| **Two-stage PyTorch stack** | Beat-aligned Tri-SSL + `.stems48` step placement → Klein-4 equivariant autoregressive arrow selection (`AllPAD 0.9151`, Blind OOD `0.9139` / `0.9180`; see [paper/main.pdf](paper/main.pdf)). |
 
 ## Quick Start
 
@@ -43,13 +43,17 @@ pip install .             # Development extras: pip install .[dev]
 **CLI (exports a ready-to-play song folder):**
 
 ```bash
+# Optional: pull SHA-256 verified champion & fast release checkpoints into models/release/
+python scripts/sync_generation_models.py --pull
+
 python scripts/generate.py \
   --audio_path "path/to/song.mp3" \
+  --preset champion \
   --all_difficulties \
   --output_dir "output/StepMania_Songs"
 ```
 
-Default models download automatically on first run. Pass `--output_file song.sm` (or `.txt` for [`SMDataTools`](https://github.com/jhaco/SMDataTools)) for a single file instead of a folder, or `--preset champion` / `--preset fast` (`--list_presets`) when using local multi-model bundles under `configs/generation/`.
+Pass `--output_file song.sm` (or `.txt` for [`SMDataTools`](https://github.com/jhaco/SMDataTools)) for a single file instead of a folder, `--preset fast` for low-VRAM solo inference (`--list_presets` to inspect active bundles under `configs/generation/`), or `--intro_notes` to step audible bars 1–4 on songs with immediate bar-1 drops. Leaving `--preset` omitted falls back to auto-downloaded default single models.
 
 **Desktop GUI / Windows Executable:**
 
@@ -83,9 +87,11 @@ Or download the pre-built Windows app: [generate_ui.zip (Google Drive)](https://
 | `--mert_cache` / `--no-mert_cache` | Cache extracted SSL audio features by SHA-256 hash (enabled by default) |
 | `--use_post_processing` | Peak-picking post-processing for legacy dense onset models (default `False`) |
 | `--selection_greedy` | Use greedy argmax decoding instead of nucleus sampling |
-| `--selection_temperature` | Sampling temperature for arrow selection (default `0.9`) |
-| `--selection_top_p` | Nucleus sampling `top_p` threshold (default `0.9`) |
+| `--selection_temperature` | Sampling temperature for arrow selection (default `1.0`) |
+| `--selection_top_p` | Nucleus sampling `top_p` threshold (default `0.95`) |
 | `--selection_rep_penalty` | Repetition penalty factor during arrow decoding (default `1.07`) |
+| `--intro_notes` | Opt-in acoustic onset detection inside empty audible song intros (`>= 6` leading beats) stepped through Stage-2 alongside the main chart (default `False`) |
+| `--intro_holds` | Opt-in soft acoustic holds inside long empty audible song intros (`>= 8` leading beats; default `False`) |
 | `--seed` | Random seed for reproducible generation (default `42`) |
 | `--device` | Compute device (`auto`, `cuda`, `tpu`, `xla`, `mps`, `cpu`) |
 
@@ -167,8 +173,9 @@ StepCOVNet/
 ├── LICENSE                     # Apache 2.0 license
 ├── README.md
 ├── pre_submit.py               # Local CI checks (ruff, pyright, pytest, notebooks)
-├── configs/                    # JSON experiment & generation presets
+├── configs/                    # JSON experiment & generation presets (`champion`, `fast`)
 ├── docs/                       # Architecture docs & research notes
+├── paper/                      # Camera-ready LaTeX manuscript, figures & compiled `main.pdf`
 ├── resources/                  # Demo assets
 ├── scripts/                    # Thin CLI launchers (generate, preprocess, train, eval, colab)
 ├── tools/                      # Dev, CI, sync & scoreboard utilities

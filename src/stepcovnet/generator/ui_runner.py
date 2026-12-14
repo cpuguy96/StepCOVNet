@@ -133,6 +133,8 @@ def run_generation(
     roll_threshold: float = 0.5,
     all_difficulties: bool = False,
     export_song_folder: bool = False,
+    intro_notes: bool = False,
+    intro_holds: bool = False,
     preset: str | None = None,
     verify_preset_hashes: bool = False,
     pretrained_mod: Any = pretrained,
@@ -192,6 +194,8 @@ def run_generation(
                 "threshold": threshold,
                 "selection_roll_threshold": roll_threshold,
                 "all_difficulties": all_difficulties,
+                "intro_notes": intro_notes,
+                "intro_holds": intro_holds,
             }
         )
         output_data = generator_mod.generate_output_data(**gen_kwargs)
