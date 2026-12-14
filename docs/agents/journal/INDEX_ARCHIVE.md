@@ -6,6 +6,7 @@ Back to [self-journal.md](../self-journal.md).
 
 | ID | Timestamp | Category | Title |
 | -- | --------- | -------- | ----- |
+| [JRN-20261211-03](2026-12-11/JRN-20261211-03.md) | 2026-12-11 18:12:18 | mistake | Pre-flight Drive payload/dtype audit, concurrent archive streaming (`COLAB_ARCHIVE_WORKERS=3`), and `--keep`/`--reuse-session` on Colab mint/train runs |
 | [JRN-20261211-02](2026-12-11/JRN-20261211-02.md) | 2026-12-11 14:58:24 | mistake | Trace `site-packages/` deprecation warnings to repo callers and fix corrupt OggS test stubs |
 | [JRN-20261211-01](2026-12-11/JRN-20261211-01.md) | 2026-12-11 00:41:06 | mistake | Enforce real E2E CLI verification and inference corpus-load hygiene |
 | [JRN-20261210-03](2026-12-10/JRN-20261210-03.md) | 2026-12-10 22:52:20 | mistake | Enforce E2E crossover/candle guardrails, scoreboard columns, and mandatory post-shift decode reset |

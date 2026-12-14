@@ -18,6 +18,7 @@ Never mix incompatible metrics across tracks in one comparison table:
 | **DDCL placement** | `scripts/eval_ddcl_placement.py` | `M-slot48` F1, `--diagnose_grounding`, `--diagnose_timing` |
 | **DDC placement** | `scripts/eval_ddc_placement.py` | `M-ddc-20ms` Hamming ±20 ms `F-score_c` / `F-score_m`, optional `--slot48` |
 | **Scoreboard ranking** | `scripts/itgpt_scoreboard.py` | Ranks `experiments/colab/` and `models_wsl/ddc/` runs by `f1_at_05` + guardrails |
+| **Generated `.sm` musical & playability audit** | `scripts/audit_generated_charts.py` | Detects tempo-seam bridge dips, duplicate meters, frequency-band recall gaps (kick/mid/isolated hi-hat), energy-density correlation, intro/outro gaps, and fast Stage-2 jacks/jump-overlaps (`< 180 ms`) |
 
 ## Standard diagnostics
 
@@ -60,6 +61,16 @@ Compare `oracle` upper bound against `beat_this_raw`, `beat_this_reg`, `beat_thi
 python scripts/itgpt_scoreboard.py --filter fraxtil_orig
 python scripts/itgpt_scoreboard.py --filter 300t_50v
 ```
+
+### Generated `.sm` musical & playability audit (mandatory after pack generation)
+
+Scalar `evF1@20ms` hides real musical and playability defects (bridge BPM dips, duplicate pack meters, hi-hat/high-band blind spots, flat dynamic range, rapid Stage-2 jacks/jump-overlaps). Always run the automated audit on generated packs before claiming quality parity or shipping champion changes:
+
+```bash
+python scripts/audit_generated_charts.py output/
+```
+
+Triage every reported `FLAGS:` item (`short_bpm_seg`, `non_strict_meters`, `fast_single_jacks`, `fast_jump_overlaps`, `low_high_band_cov`, `low_energy_corr`, `late_start`, `quiet_notes`) proactively instead of waiting for human playtesting to surface it.
 
 ### Stage-1 decode sweep methodology
 
