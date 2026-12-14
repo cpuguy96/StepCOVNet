@@ -1,7 +1,7 @@
 \section{Results}
 \label{sec:results}
 
-\subsection{Stage-1 Literature Recreation, $2\times 2$ Factorization, and Transfer}
+\subsection{Stage-1 Literature Recreation, \texorpdfstring{$2\times 2$}{2x2} Factorization, and Transfer}
 \label{sec:res_stage1}
 
 Table~\ref{tab:frax2x2} and Fig.~\ref{fig:grounding}(a) present our same-split Dataset~A (\texttt{D-frax-orig}, 45 val charts, \texttt{M-null} $=0.3971$) recreation and controlled frontend swap. Recreated DDC achieves $0.652 / 0.734$ \texttt{M-ddc-20ms} F-score$_c$/F-score$_m$ (vs.\ published $0.681 / 0.756$ on an unpublished split; snapping frozen DDC peaks to 48-slot yields $0.364$, negative skill). On \texttt{M-slot48}, log-mel ITGPT ($0.7104$) beats log-mel DDCL ($0.6804$) by $+3.00\,$pp (on separate Dataset~B \texttt{D-frax-exp}, log-mel ITGPT reaches $0.735 / 0.740$). However, \texttt{M-grounding} reveals \emph{why}: log-mel DDCL drops only $-1.81\,$pp under \texttt{shuffle} (nearly audio-blind), whereas log-mel ITGPT drops $-11.92\,$pp ($6.6\times$ stronger). Swapping scratch log-mel for beat-aligned \texttt{MERT} L6 lifts DDCL by $+7.07\,$pp ($0.7511$, grounding $7.3\times$ stronger at $-13.12\,$pp) and ITGPT by $+4.15\,$pp ($0.7519$, max-F1 $0.7633$), collapsing the architecture gap to $+0.08\,$pp. Adding multi-layer MERT $(2,6,10,16)$, density conditioning, \texttt{keep0} SpecAugment, \texttt{beat\_aux+dice+pw}, and R-Drop reaches $0.7797$ from scratch ($0.8009$ \texttt{evF1}). Pretraining on 1,713 non-Fraxtil charts (\texttt{D-final}, scaling monotonically from $0.7719 \rightarrow 0.8181 \rightarrow 0.8276 \rightarrow 0.8649$ on frozen \texttt{48v}; Fig.~\ref{fig:scaling}(a)) beats in-domain Fraxtil MERT mean \emph{zero-shot} ($0.7787 / 0.8034$ \texttt{evF1}), and fine-tuning with subdivision-selective \texttt{fine\_subdiv} soft-Dice (\texttt{Arm~K}) reaches \textbf{0.7904 F1@0.5 / 0.8130 \texttt{evF1}} ($7{,}549$ errors, $+8.00\,$pp over log-mel ITGPT; 2-seed mean $0.7888$). Auditing per-song errors isolates a single fractional-BPM gimmick outlier (\texttt{tsunamix\_iii/isis}, 31 gimmicks, $21.4\%$ of errors, \texttt{M-slot48} $0.3274$ vs.\ $\pm 20\,$ms \texttt{evF1} $0.6564$), while the remaining $8/9$ songs average $0.8193$ F1.
@@ -19,6 +19,7 @@ Table~\ref{tab:frax2x2} and Fig.~\ref{fig:grounding}(a) present our same-split D
   \label{tab:frax2x2}
   \scriptsize
   \setlength{\tabcolsep}{3.5pt}
+  \resizebox{\columnwidth}{!}{%
   \begin{tabular}{@{}lcccc@{}}
     \toprule
     Model \& Regime & F1@0.5 & $\pm 20\,$ms \texttt{evF1} & $\Delta_{\text{shuf}}$ & Err \\
@@ -34,7 +35,8 @@ Table~\ref{tab:frax2x2} and Fig.~\ref{fig:grounding}(a) present our same-split D
     FT \texttt{Soup\_F\_H\_I} (no Dice) & 0.7873 & 0.8085 & --- & 7,708 \\
     \textbf{FT Arm K (\texttt{fine\_subdiv})} & \textbf{0.7904} & \textbf{0.8130} & \textbf{$-0.1466$} & \textbf{7,549} \\
     \bottomrule
-  \end{tabular}
+  \end{tabular}%
+  }
 \end{table}
 
 \subsection{Raw-Audio Beat Tracking Surpasses Oracle \texttt{.sm} Grids}
@@ -55,6 +57,7 @@ Table~\ref{tab:raw_audio} and Fig.~\ref{fig:scaling}(b) evaluate end-to-end plac
   \label{tab:raw_audio}
   \scriptsize
   \setlength{\tabcolsep}{3.2pt}
+  \resizebox{\columnwidth}{!}{%
   \begin{tabular}{@{}lccc@{}}
     \toprule
     Beat-Grid Pipeline & Beat F1@70 & $\pm 20\,$ms \texttt{evF1} & $\pm 50\,$ms \texttt{evF1} \\
@@ -67,10 +70,11 @@ Table~\ref{tab:raw_audio} and Fig.~\ref{fig:scaling}(b) evaluate end-to-end plac
     \texttt{beat\_this\_reg} (lattice) & \textbf{0.9257} & 0.8004 / 0.7940 & 0.8231 / 0.8180 \\
     \textbf{\texttt{beat\_this\_full}} & 0.9254 & \textbf{0.8204 / 0.8196} & \textbf{0.8244 / 0.8248} \\
     \bottomrule
-  \end{tabular}
+  \end{tabular}%
+  }
 \end{table}
 
-\subsection{Stage-2 Grounding, Causal Motif v2, and $5\times$ Klein-4 Scaling}
+\subsection{Stage-2 Grounding, Causal Motif v2, and \texorpdfstring{$5\times$}{5x} Klein-4 Scaling}
 \label{sec:res_stage2}
 
 Table~\ref{tab:stage2_repro} and Fig.~\ref{fig:grounding}(b) summarize our 3-way Dataset~A Stage-2 recreation and ablations. Reference DDCL ($0.5538$ Top-1, $0.3737$ HoldAcc, $-8.79\,$pp \texttt{shuffle} HoldAcc) outperforms audio-free DDC ($0.5410$, $4.3\times$ free-run hold collapse) and reference ITGPT ($0.4998$, audio-blind $+0.09\,$pp HoldAcc, $383$ unconstrained violations). Adding causal \texttt{hold\_state\_input} eliminates $100\%$ of unconstrained violations on log-mel DDCL ($277 \rightarrow 0$) and ITGPT-MERT ($617 \rightarrow 0$); pairing pre/post MERT with leak-free gated step-aligned fusion cures ITGPT audio blindness ($+0.09 \rightarrow -8.19\,$pp HoldAcc) and sets a Dataset~A HoldAcc record ($0.4013$), while DDCL-MERT reaches $0.5607$ micro / $0.5823$ macro Top-1 ($-13.33\,$pp HoldAcc grounding).
@@ -85,6 +89,7 @@ Scaling to sync-normalized $5\times$ \texttt{D-padexp} (Table~\ref{tab:padexp}) 
   \label{tab:stage2_repro}
   \scriptsize
   \setlength{\tabcolsep}{3.0pt}
+  \resizebox{\columnwidth}{!}{%
   \begin{tabular}{@{}lcccc@{}}
     \toprule
     Model (Split) & Loss & Top-1 & HoldAcc & $\Delta_{\text{shuf}}$ H / Viol \\
@@ -101,7 +106,8 @@ Scaling to sync-normalized $5\times$ \texttt{D-padexp} (Table~\ref{tab:padexp}) 
     DDCL-XL \texttt{D7} Motif v2 (\texttt{94v}) & 0.9781 & 0.6520 & 0.5503 & $-19.34\,$pp \\
     \textbf{Grand3F Motif v2 (\texttt{94v})} & \textbf{0.9318} & \textbf{0.6610} & \textbf{0.5648} & \textbf{0 con.\ viol} \\
     \bottomrule
-  \end{tabular}
+  \end{tabular}%
+  }
 \end{table}
 
 \begin{table}[t]
@@ -110,6 +116,7 @@ Scaling to sync-normalized $5\times$ \texttt{D-padexp} (Table~\ref{tab:padexp}) 
   \label{tab:padexp}
   \scriptsize
   \setlength{\tabcolsep}{3.0pt}
+  \resizebox{\columnwidth}{!}{%
   \begin{tabular}{@{}llccc@{}}
     \toprule
     Stage & Model / Ensemble & Metric & Score & Key Note \\
@@ -117,7 +124,7 @@ Scaling to sync-normalized $5\times$ \texttt{D-padexp} (Table~\ref{tab:padexp}) 
     \multirow{4}{*}{S1} & 409-song \texttt{Arm~1} (MERT) & F1@0.5 & 0.7995 & \texttt{hs} 0.302 \\
      & \texttt{UNet-DN kdv10} (solo) & F1@0.5 & 0.8594 & \texttt{max} 0.8607 \\
      & \texttt{Conf jit=2} (Pure-GT solo) & F1@0.5 & 0.8584 & 24th 0.6755 \\
-     & \textbf{8m OOF (\texttt{s1\_trissl\_bal8m})} & OOF F1 & \textbf{0.8648} & \texttt{j\_hs} 0.6744 \\
+     & \textbf{8m Bal (\texttt{s1\_trissl\_bal8m})} & F1@0.5 & \textbf{0.8648} & \texttt{j\_hs} 0.6744 \\
     \midrule
     \multirow{5}{*}{S2} & 409-song \texttt{w24} MetaStacker & OOF NLL & 0.8042 & ECE 0.0044 \\
      & \texttt{k4\_deltanet\_kdv13} (solo) & K4-TTA & 0.7748 & $-195\,$bps \\
@@ -125,7 +132,8 @@ Scaling to sync-normalized $5\times$ \texttt{D-padexp} (Table~\ref{tab:padexp}) 
      & \textbf{\texttt{top8\_kdv13} (\texttt{s1jit06})} & OOF NLL & \textbf{0.7344} & 2m Roll 0.342 \\
      & \texttt{pruned10m} (6 Fr + 4 KD) & OOF NLL & 0.7341 & ECE 0.0039 \\
     \bottomrule
-  \end{tabular}
+  \end{tabular}%
+  }
 \end{table}
 
 \subsection{11-Guardrail E2E Sweep Across ID \& Blind OOD}
