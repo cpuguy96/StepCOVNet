@@ -424,8 +424,9 @@ def test_living_markdown_backticked_repo_paths_exist() -> None:
 
 
 def test_living_markdown_cli_flags_match_argparse() -> None:
-    """Verify CLI flags documented in fenced code blocks exist on each script."""
+    """Verify CLI flags documented in fenced code blocks exist on each tracked script."""
     errors: list[str] = []
+    known_files = _repo_files_rel_posix()
     for md_path in _living_markdown_files():
         rel_src = md_path.relative_to(REPO_ROOT).as_posix()
         text = _read_md_text(md_path)
@@ -433,6 +434,9 @@ def test_living_markdown_cli_flags_match_argparse() -> None:
             script_path = REPO_ROOT / script_rel
             if not script_path.is_file():
                 errors.append(f"{rel_src}: missing script {script_rel}")
+                continue
+            if known_files and script_rel not in known_files:
+                errors.append(f"{rel_src}: gitignored script {script_rel}")
                 continue
             known = _extract_script_cli_flags_cached(script_path.resolve())
             unknown = [flag for flag in used_flags if flag not in known]

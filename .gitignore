@@ -209,6 +209,7 @@ scripts/*
 !scripts/extract_beat_sync_48slot_features.py
 !scripts/extract_beat_this_features.py
 !scripts/extract_mert_features.py
+!scripts/extract_stems48_features.py
 !scripts/extract_transient_features.py
 !scripts/generate.py
 !scripts/generate_ui.py
