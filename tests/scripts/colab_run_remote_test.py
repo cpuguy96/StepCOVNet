@@ -100,6 +100,7 @@ class ColabRunRemoteTests(unittest.TestCase):
                     "test-r",
                     "--config",
                     _SAMPLE_CONFIG,
+                    "--allow-no-datasets",
                     "--provision-timeout",
                     "0.1",
                 ],
@@ -171,6 +172,7 @@ class ColabRunRemoteTests(unittest.TestCase):
                     "test-r",
                     "--config",
                     _SAMPLE_CONFIG,
+                    "--allow-no-datasets",
                     "--provision-timeout",
                     "5",
                 ],
@@ -241,6 +243,7 @@ class ColabRunRemoteTests(unittest.TestCase):
                 "test-r",
                 "--config",
                 _SAMPLE_CONFIG,
+                "--allow-no-datasets",
             ]
 
             proc_default = subprocess.run(
@@ -350,6 +353,7 @@ class ColabRunRemoteTests(unittest.TestCase):
                 "test-r",
                 "--config",
                 _SAMPLE_CONFIG,
+                "--allow-no-datasets",
                 "--provision-timeout",
                 "5",
             ]
@@ -457,6 +461,7 @@ class ColabRunRemoteTests(unittest.TestCase):
                     "test-r",
                     "--config",
                     _SAMPLE_CONFIG,
+                    "--allow-no-datasets",
                     "--provision-timeout",
                     "5",
                 ],
@@ -557,6 +562,7 @@ class ColabRunRemoteTests(unittest.TestCase):
                     "test-r",
                     "--config",
                     _SAMPLE_CONFIG,
+                    "--allow-no-datasets",
                     "--provision-timeout",
                     "5",
                 ],
@@ -1282,6 +1288,7 @@ class ColabRunRemoteTests(unittest.TestCase):
                         run_name,
                         "--config",
                         _SAMPLE_CONFIG,
+                        "--allow-no-datasets",
                         "--archive-models",
                         "none",
                         "--poll-interval",
@@ -1545,3 +1552,94 @@ class ColabRunRemoteTests(unittest.TestCase):
             self.assertEqual(res_soon.stdout, "tok_refreshed")
             self.assertIn("--config", rclone_log.read_text(encoding="utf-8"))
             self.assertEqual(rclone_conf.read_text(encoding="utf-8"), orig_text)
+
+            # Case 3: Go RFC3339Nano 8-digit fractional seconds expiring soon -> refreshes cleanly.
+            nano_exp = (now + datetime.timedelta(minutes=2)).strftime(
+                "%Y-%m-%dT%H:%M:%S"
+            ) + ".14685147+00:00"
+            rclone_log.unlink(missing_ok=True)
+            rclone_conf.write_text(
+                f'[gdrive]\ntype = drive\ntoken = {{"access_token":"tok_nano","expiry":"{nano_exp}"}}\n',
+                encoding="utf-8",
+            )
+            res_nano = subprocess.run(
+                ["bash", "-c", wrapper],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=15,
+            )
+            self.assertEqual(res_nano.returncode, 0, msg=res_nano.stderr)
+            self.assertEqual(res_nano.stdout, "tok_refreshed")
+            self.assertIn("--config", rclone_log.read_text(encoding="utf-8"))
+
+    @unittest.skipIf(
+        sys.platform == "win32"
+        or shutil.which("bash") is None
+        or shutil.which("timeout") is None,
+        "POSIX bash and timeout required",
+    )
+    def test_fresh_session_rejects_missing_datasets_before_provisioning(self) -> None:
+        """Fail fast before `colab new` when a fresh session omits --datasets for a data/ config."""
+        text = _SCRIPT_PATH.read_text(encoding="utf-8")
+        self.assertIn(
+            'env.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")',
+            text,
+        )
+        self.assertIn(
+            'env.setdefault("PYTORCH_ALLOC_CONF", "expandable_segments:True")', text
+        )
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = pathlib.Path(tmpdir)
+            bin_dir = tmp / "bin"
+            bin_dir.mkdir()
+            new_called = tmp / "new_called.txt"
+
+            _write_executable(
+                bin_dir / "colab",
+                "#!/usr/bin/env bash\n"
+                "while [[ $# -gt 0 ]]; do\n"
+                '  case "$1" in\n'
+                "    --auth|--config) shift 2 ;;\n"
+                "    *) break ;;\n"
+                "  esac\n"
+                "done\n"
+                'cmd="${1:-}"\n'
+                'case "$cmd" in\n'
+                '  status) echo "not found"; exit 1 ;;\n'
+                '  new) echo "CALLED" > "$TEST_NEW_CALLED"; exit 0 ;;\n'
+                "  *) exit 0 ;;\n"
+                "esac\n",
+            )
+            _write_executable(bin_dir / "rclone", "#!/usr/bin/env bash\nexit 0\n")
+
+            env = os.environ.copy()
+            env["PATH"] = f"{bin_dir}:{env.get('PATH', '')}"
+            env["TEST_NEW_CALLED"] = str(new_called)
+
+            proc = subprocess.run(
+                [
+                    "bash",
+                    str(_SCRIPT_PATH),
+                    "--session",
+                    "test-fresh-nods",
+                    "--gpu",
+                    "L4",
+                    "--run-name",
+                    "test-r",
+                    "--config",
+                    _SAMPLE_CONFIG,
+                ],
+                cwd=_REPO_ROOT,
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 2, msg=proc.stderr)
+            self.assertIn(
+                "--datasets is required on a fresh Colab session", proc.stderr
+            )
+            self.assertFalse(new_called.exists())

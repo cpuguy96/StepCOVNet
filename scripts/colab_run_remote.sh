@@ -61,6 +61,7 @@ DATASETS=""
 EXTRA_ARGS=""
 EVAL_CMD=""
 REUSE_SESSION="0"
+ALLOW_NO_DATASETS="0"
 KEEP_SESSION="0"
 IDLE_TIMEOUT_MIN="${COLAB_IDLE_TIMEOUT_MIN:-0}"
 DOWNLOAD_ALL="0"
@@ -96,6 +97,7 @@ while [[ $# -gt 0 ]]; do
     --archive-models) ARCHIVE_MODELS="$2"; shift 2 ;;
     --provision-timeout) PROVISION_TIMEOUT="$2"; shift 2 ;;
     --reuse-session) REUSE_SESSION="1"; shift ;;
+    --allow-no-datasets) ALLOW_NO_DATASETS="1"; shift ;;
     --keep) KEEP_SESSION="1"; shift ;;
     --idle-timeout) IDLE_TIMEOUT_MIN="$2"; shift 2 ;;
     --download-all) DOWNLOAD_ALL="1"; shift ;;
@@ -151,34 +153,6 @@ esac
 if [[ "$ATTACH_ONLY" == "0" && ! -f "$REPO_ROOT/$CONFIG_PATH" ]]; then
   echo "ERROR: config not found: $REPO_ROOT/$CONFIG_PATH" >&2
   exit 1
-fi
-
-if [[ "$ATTACH_ONLY" == "0" && "$REUSE_SESSION" == "0" && -z "$DATASETS" ]]; then
-  missing_data_hint="$(python3 - "$REPO_ROOT/$CONFIG_PATH" <<'PYEOF'
-import json, sys
-try:
-    cfg = json.load(open(sys.argv[1], encoding="utf-8"))
-except Exception:
-    sys.exit(0)
-refs = []
-def walk(obj):
-    if isinstance(obj, dict):
-        for v in obj.values():
-            walk(v)
-    elif isinstance(obj, list):
-        for v in obj:
-            walk(v)
-    elif isinstance(obj, str) and (obj.startswith("data/") or "/data/" in obj):
-        refs.append(obj)
-walk(cfg)
-if refs:
-    print(", ".join(dict.fromkeys(refs[:4])))
-PYEOF
-  )"
-  if [[ -n "$missing_data_hint" ]]; then
-    echo "ERROR: --datasets is required on a fresh Colab session because '$CONFIG_PATH' references local data paths (${missing_data_hint}). Pass --datasets <archive1,archive2,...> or --reuse-session if datasets are already unpacked." >&2
-    exit 2
-  fi
 fi
 
 if [[ "$ATTACH_ONLY" == "0" && -z "$TPU" && "$NO_COMPILE" == "0" ]]; then
@@ -388,6 +362,33 @@ else
     echo "[colab-remote] Found active session '$SESSION'; auto-reusing it (will still stop on exit unless --keep is passed)..."
     SESSION_REUSED="1"
   else
+    if [[ "$ATTACH_ONLY" == "0" && "$ALLOW_NO_DATASETS" == "0" && -z "$DATASETS" ]]; then
+      missing_data_hint="$(python3 - "$REPO_ROOT/$CONFIG_PATH" <<'PYEOF'
+import json, sys
+try:
+    cfg = json.load(open(sys.argv[1], encoding="utf-8"))
+except Exception:
+    sys.exit(0)
+refs = []
+def walk(obj):
+    if isinstance(obj, dict):
+        for v in obj.values():
+            walk(v)
+    elif isinstance(obj, list):
+        for v in obj:
+            walk(v)
+    elif isinstance(obj, str) and (obj.startswith("data/") or "/data/" in obj):
+        refs.append(obj)
+walk(cfg)
+if refs:
+    print(", ".join(dict.fromkeys(refs[:4])))
+PYEOF
+      )"
+      if [[ -n "$missing_data_hint" ]]; then
+        echo "ERROR: --datasets is required on a fresh Colab session because '$CONFIG_PATH' references local data paths (${missing_data_hint}). Pass --datasets <archive1,archive2,...>, --reuse-session, or --allow-no-datasets." >&2
+        exit 2
+      fi
+    fi
     local prov_out="$TMPD/provision_stdout.log"
     local prov_err="$TMPD/provision_stderr.log"
     local log_start_line=0

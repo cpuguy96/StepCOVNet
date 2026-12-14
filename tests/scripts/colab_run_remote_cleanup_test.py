@@ -234,7 +234,7 @@ class ColabRunRemoteCleanupTests(unittest.TestCase):
 
                 exec_log.write_text("", encoding="utf-8")
                 subprocess.run(
-                    common_args,
+                    [*common_args, "--allow-no-datasets"],
                     cwd=_REPO_ROOT,
                     env=env,
                     capture_output=True,
