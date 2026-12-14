@@ -730,7 +730,16 @@ def beats_to_multi_ssl_tensor(
             if arr.dtype == eff_dtype:
                 np.take(arr, clipped, axis=0, out=dest)
             else:
-                dest[...] = np.take(arr, clipped, axis=0).astype(eff_dtype, copy=False)
+                flat_idx = clipped.reshape(-1)
+                flat_dest = dest.reshape(-1, *dest.shape[2:])
+                chunk = 1024
+                for s_i in range(0, flat_idx.size, chunk):
+                    e_i = min(flat_idx.size, s_i + chunk)
+                    np.copyto(
+                        flat_dest[s_i:e_i],
+                        arr[flat_idx[s_i:e_i]],
+                        casting="unsafe",
+                    )
             if not bool(valid.all()):
                 dest[~valid] = 0
         offset += width

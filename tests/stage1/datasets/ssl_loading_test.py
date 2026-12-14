@@ -112,8 +112,9 @@ def test_preserve_fp16_zero_copy_and_beats_to_multi_ssl_exact_parity() -> None:
 
         # Beat times include an out-of-bounds tail beat to verify zero-masking parity.
         beat_times = np.array([0.0, 0.4, 0.8, 1.2, 2.0], dtype=np.float64)
+        s1_f32 = s1.astype(np.float32)
         for preserve_layers in (False, True):
-            streams = (s3, s1, s2) if preserve_layers else (s1, s2, s3)
+            streams = (s3, s1_f32, s2) if preserve_layers else (s1_f32, s2, s3)
             ref = features.fuse_beat_ssl_tensors(
                 features.beats_to_mert_tensor(streams[0], beat_times, n_frames=12),
                 features.beats_to_mert_tensor(streams[1], beat_times, n_frames=12),
