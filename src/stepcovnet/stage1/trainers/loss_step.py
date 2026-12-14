@@ -60,6 +60,11 @@ class LossFlags:
     include_hold_context_targets: bool = False
     kd_mask_rare_fn_slots: bool = False
     kd_mask_rare_fn_threshold: float = constants.KD_MASK_RARE_FN_THRESHOLD_DEFAULT
+    kd_density_gate_low: float = 0.0
+    kd_density_gate_high: float = 0.0
+    kd_density_gate_min_scale: float = 0.0
+    use_kd_density_gate: bool = False
+    difficulty_is_density: bool = False
     beat_grid_jitter_max_frames: int = 0
     timing_local_ce_weight: float = 0.0
     use_low_density_pos_boost: bool = False
@@ -238,6 +243,16 @@ def compute_loss_flags(experiment: config.ItgptExperimentConfig) -> LossFlags:
         include_hold_context_targets=include_hold_context_targets,
         kd_mask_rare_fn_slots=bool(r_cfg.kd_mask_rare_fn_slots),
         kd_mask_rare_fn_threshold=float(r_cfg.kd_mask_rare_fn_threshold),
+        kd_density_gate_low=float(r_cfg.kd_density_gate_low),
+        kd_density_gate_high=float(r_cfg.kd_density_gate_high),
+        kd_density_gate_min_scale=float(r_cfg.kd_density_gate_min_scale),
+        use_kd_density_gate=bool(
+            float(r_cfg.kd_loss_weight) > 0.0
+            and float(r_cfg.kd_density_gate_high) > float(r_cfg.kd_density_gate_low)
+        ),
+        difficulty_is_density=bool(
+            experiment.dataset.difficulty_source == constants.DIFFICULTY_SOURCE_DENSITY
+        ),
         beat_grid_jitter_max_frames=int(m_cfg.beat_grid_jitter_max_frames),
         timing_local_ce_weight=float(r_cfg.timing_local_ce_weight),
         use_low_density_pos_boost=bool(
@@ -513,6 +528,23 @@ def build_step_callables(
             and batch_teacher_probs is not None
             and batch_teacher_mask is not None
         ):
+            chart_kd_scale: torch.Tensor | None = None
+            if flags.use_kd_density_gate:
+                if batch_chart_density is not None:
+                    dens_1d = batch_chart_density.float().reshape(-1)
+                else:
+                    valid_beats = torch.clamp(batch_mask.float().sum(dim=1), min=1.0)
+                    dens_1d = (
+                        batch_slots.float() * batch_mask.float().unsqueeze(-1)
+                    ).sum(dim=(1, 2)) / valid_beats
+                span = float(flags.kd_density_gate_high - flags.kd_density_gate_low)
+                ramp = torch.clamp(
+                    (dens_1d - float(flags.kd_density_gate_low)) / span,
+                    min=0.0,
+                    max=1.0,
+                )
+                min_s = float(flags.kd_density_gate_min_scale)
+                chart_kd_scale = min_s + (1.0 - min_s) * ramp
             step_loss = step_loss + flags.kd_weight * losses.compute_kd_bernoulli_loss(
                 logits_x,
                 batch_teacher_probs,
@@ -523,6 +555,7 @@ def build_step_callables(
                 targets=batch_slots if flags.kd_mask_rare_fn_slots else None,
                 mask_rare_fn_slots=flags.kd_mask_rare_fn_slots,
                 rare_fn_threshold=flags.kd_mask_rare_fn_threshold,
+                chart_kd_scale=chart_kd_scale,
             )
         if (
             flags.use_global_song_style_loss

@@ -539,6 +539,7 @@ def compute_kd_bernoulli_loss(
     targets: torch.Tensor | None = None,
     mask_rare_fn_slots: bool = False,
     rare_fn_threshold: float = constants.KD_MASK_RARE_FN_THRESHOLD_DEFAULT,
+    chart_kd_scale: torch.Tensor | None = None,
 ) -> torch.Tensor:
     """Compute masked temperature-scaled Bernoulli KD KL divergence.
 
@@ -562,6 +563,9 @@ def compute_kd_bernoulli_loss(
             never suppress rare ground-truth positives.
         rare_fn_threshold: Teacher probability threshold in ``[0, 1]`` below
             which a rare positive slot's KD KL is masked (default ``0.35``).
+        chart_kd_scale: Optional per-chart scale tensor ``(B,)`` or ``(B, 1)``
+            applied strictly to the numerator so low-density charts attenuate
+            KD without rescaling the valid-beat denominator.
 
     Returns:
         Scalar float32 KD KL loss tensor.
@@ -609,7 +613,11 @@ def compute_kd_bernoulli_loss(
     else:
         per_beat = torch.mean(kl, dim=-1)
     mask_fp32 = as_fp32(beat_mask)
-    masked = per_beat * mask_fp32 * (tau * tau)
+    if chart_kd_scale is not None:
+        scale_2d = as_fp32(chart_kd_scale).reshape(-1, 1)
+        masked = per_beat * mask_fp32 * scale_2d * (tau * tau)
+    else:
+        masked = per_beat * mask_fp32 * (tau * tau)
     if normalize_by_valid_beats:
         denom = torch.clamp(mask_fp32.sum(), min=1.0)
         return masked.sum() / denom

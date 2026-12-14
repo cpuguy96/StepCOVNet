@@ -374,10 +374,16 @@ def train_placement(
                 "No training charts matched kd_teacher_probs_path: "
                 f"{experiment.run.kd_teacher_probs_path}"
             )
+        kd_gate_str = (
+            f", density_gate=[{flags.kd_density_gate_low:.2f}.."
+            f"{flags.kd_density_gate_high:.2f}] min={flags.kd_density_gate_min_scale:.2f}"
+            if flags.use_kd_density_gate
+            else ""
+        )
         print(
             f"Loaded Stage-1 KD teacher bundle: matched {matched_kd}/"
             f"{len(train_charts)} train charts "
-            f"(T={flags.kd_temperature}, weight={flags.kd_weight})",
+            f"(T={flags.kd_temperature}, weight={flags.kd_weight}{kd_gate_str})",
             flush=True,
         )
 

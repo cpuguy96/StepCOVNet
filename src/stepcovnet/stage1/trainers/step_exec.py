@@ -120,7 +120,11 @@ def compute_batch_loss(
         loss_kw["batch_subslot_offsets"] = subslot_offsets
     if hold_dur_targets is not None:
         loss_kw["batch_hold_dur_targets"] = hold_dur_targets
-    if flags.use_low_density_pos_boost and "difficulty" in inputs:
+    if (
+        (flags.use_low_density_pos_boost or flags.use_kd_density_gate)
+        and flags.difficulty_is_density
+        and "difficulty" in inputs
+    ):
         loss_kw["batch_chart_density"] = inputs["difficulty"]
     draft_fn = common.resolve_facade_hook(
         "build_self_cond_draft_probs",

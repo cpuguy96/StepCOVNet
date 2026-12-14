@@ -125,3 +125,147 @@ class LossStepTest(unittest.TestCase):
             logits, None, slots, mask, None, teacher_probs, mask
         )
         self.assertLess(float(loss_on.item()), float(loss_off.item()))
+
+    def test_kd_density_gate_attenuates_low_density_without_rescaling_denom(
+        self,
+    ) -> None:
+        def _build_exp(
+            low: float, high: float, min_scale: float = 0.0
+        ) -> config.ItgptExperimentConfig:
+            return config.ItgptExperimentConfig(
+                dataset=config.ItgptDatasetConfig(
+                    training_index_path="dummy.json",
+                    max_beats=64,
+                    difficulty_source="density",
+                ),
+                model=config.ItgptModelConfig(
+                    model_arch="itgpt",
+                    d_model=16,
+                    n_heads=2,
+                    n_enc_layers=1,
+                    cnn_hidden=4,
+                ),
+                run=config.ItgptRunConfig(
+                    epoch=1,
+                    kd_loss_weight=0.5,
+                    kd_temperature=1.5,
+                    kd_density_gate_low=low,
+                    kd_density_gate_high=high,
+                    kd_density_gate_min_scale=min_scale,
+                ),
+            )
+
+        exp_pure = _build_exp(0.0, 0.0)
+        exp_pure = config.ItgptExperimentConfig(
+            dataset=exp_pure.dataset,
+            model=exp_pure.model,
+            run=config.ItgptRunConfig(epoch=1, kd_loss_weight=0.0),
+        )
+        exp_full = _build_exp(0.0, 0.0)
+        exp_gated = _build_exp(0.6, 1.8, 0.0)
+        exp_min = _build_exp(0.6, 1.8, 0.25)
+
+        mdl = model_builder.build_model(exp_gated)
+        crit = models.ItgptPlacementLoss(normalize_by_valid_beats=True)
+        bufs = loss_step.build_criterion_buffers(crit, mdl)
+
+        def _make_call(exp: config.ItgptExperimentConfig):
+            return loss_step.build_step_callables(
+                mdl,
+                crit,
+                loss_step.compute_loss_flags(exp),
+                target_device=torch.device("cpu"),
+                eval_model=mdl,
+                forward_logits_fn=mdl.forward_logits,
+                forward_aux_fn=mdl.forward_with_aux,
+                forward_hold_fn=None,
+                buffers=bufs,
+            )
+
+        c_pure = _make_call(exp_pure)
+        c_full = _make_call(exp_full)
+        c_gated = _make_call(exp_gated)
+        c_min = _make_call(exp_min)
+
+        logits = torch.zeros((2, 4, 48), dtype=torch.float32)
+        slots = torch.zeros((2, 4, 48), dtype=torch.float32)
+        slots[:, :, 0] = 1.0
+        mask = torch.ones((2, 4), dtype=torch.float32)
+        teacher_probs = torch.full((2, 4, 48), 0.85, dtype=torch.float32)
+
+        pure_loss = float(
+            c_pure.loss_from_outputs_fn(
+                logits, None, slots, mask, None, teacher_probs, mask
+            ).item()
+        )
+        full_loss = float(
+            c_full.loss_from_outputs_fn(
+                logits, None, slots, mask, None, teacher_probs, mask
+            ).item()
+        )
+        # All charts below low -> KD must be exactly 0 (matching pure GT)
+        low_dens = torch.tensor([0.3, 0.6], dtype=torch.float32)
+        gated_low = float(
+            c_gated.loss_from_outputs_fn(
+                logits,
+                None,
+                slots,
+                mask,
+                None,
+                teacher_probs,
+                mask,
+                batch_chart_density=low_dens,
+            ).item()
+        )
+        self.assertAlmostEqual(gated_low, pure_loss, places=6)
+
+        # All charts at midpoint (1.2 -> scale 0.5): KD must be exactly 0.5x full KD
+        # (proves denominator is NOT rescaled by chart_kd_scale!)
+        mid_dens = torch.tensor([1.2, 1.2], dtype=torch.float32)
+        gated_mid = float(
+            c_gated.loss_from_outputs_fn(
+                logits,
+                None,
+                slots,
+                mask,
+                None,
+                teacher_probs,
+                mask,
+                batch_chart_density=mid_dens,
+            ).item()
+        )
+        expected_mid = pure_loss + 0.5 * (full_loss - pure_loss)
+        self.assertAlmostEqual(gated_mid, expected_mid, places=5)
+
+        # All charts >= high -> exact parity with full KD
+        high_dens = torch.tensor([1.8, 2.5], dtype=torch.float32)
+        gated_high = float(
+            c_gated.loss_from_outputs_fn(
+                logits,
+                None,
+                slots,
+                mask,
+                None,
+                teacher_probs,
+                mask,
+                batch_chart_density=high_dens,
+            ).item()
+        )
+        self.assertAlmostEqual(gated_high, full_loss, places=5)
+
+        # min_scale=0.25 at low density -> exactly 0.25x full KD
+        min_low = float(
+            c_min.loss_from_outputs_fn(
+                logits,
+                None,
+                slots,
+                mask,
+                None,
+                teacher_probs,
+                mask,
+                batch_chart_density=low_dens,
+            ).item()
+        )
+        self.assertAlmostEqual(
+            min_low, pure_loss + 0.25 * (full_loss - pure_loss), places=5
+        )

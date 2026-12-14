@@ -320,6 +320,22 @@ class ItgptConfigTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             config.ItgptRunConfig(kd_mask_rare_fn_threshold=1.1)
         with self.assertRaises(ValueError):
+            config.ItgptRunConfig(kd_density_gate_low=-0.1)
+        with self.assertRaises(ValueError):
+            config.ItgptRunConfig(kd_density_gate_low=0.6, kd_density_gate_high=0.0)
+        with self.assertRaises(ValueError):
+            config.ItgptRunConfig(kd_density_gate_low=1.8, kd_density_gate_high=1.2)
+        with self.assertRaises(ValueError):
+            config.ItgptRunConfig(kd_density_gate_min_scale=1.2)
+        valid_gate = config.ItgptRunConfig(
+            kd_density_gate_low=0.6,
+            kd_density_gate_high=1.8,
+            kd_density_gate_min_scale=0.1,
+        )
+        self.assertAlmostEqual(valid_gate.kd_density_gate_low, 0.6)
+        self.assertAlmostEqual(valid_gate.kd_density_gate_high, 1.8)
+        self.assertAlmostEqual(valid_gate.kd_density_gate_min_scale, 0.1)
+        with self.assertRaises(ValueError):
             config.ItgptRunConfig(tpu_sync_every_steps=0)
         with self.assertRaises(ValueError):
             config.ItgptDatasetConfig(

@@ -543,6 +543,15 @@ class ItgptRunConfig(_DataclassConfigMixin):
             ``teacher_probs < kd_mask_rare_fn_threshold``.
         kd_mask_rare_fn_threshold: Teacher probability threshold in ``[0, 1]``
             for ``kd_mask_rare_fn_slots`` (default ``0.35``).
+        kd_density_gate_low: Lower chart density (notes/beat) below which
+            per-chart KD loss scales to ``kd_density_gate_min_scale``
+            (``0.0`` with ``kd_density_gate_high == 0.0`` disables).
+        kd_density_gate_high: Upper chart density (notes/beat) above which
+            per-chart KD loss uses full ``1.0`` scale, ramping linearly from
+            ``kd_density_gate_low`` to ``kd_density_gate_high`` (``0.0``
+            disables).
+        kd_density_gate_min_scale: Minimum KD loss multiplier in ``[0, 1]``
+            at or below ``kd_density_gate_low`` (default ``0.0``).
         tpu_sync_every_steps: Number of training steps between TPU/XLA barrier
             syncs (default ``1``; setting ``4`` or ``8`` batches XLA graphs to
             eliminate per-step host sync stalls on V5E1).
@@ -681,6 +690,9 @@ class ItgptRunConfig(_DataclassConfigMixin):
     kd_temperature: float = 1.5
     kd_mask_rare_fn_slots: bool = False
     kd_mask_rare_fn_threshold: float = constants.KD_MASK_RARE_FN_THRESHOLD_DEFAULT
+    kd_density_gate_low: float = 0.0
+    kd_density_gate_high: float = 0.0
+    kd_density_gate_min_scale: float = 0.0
     tpu_sync_every_steps: int = 1
     beat_vocab_loss_weight: float = 0.0
     beat_vocab_consistency_weight: float = 0.0
@@ -814,6 +826,27 @@ class ItgptRunConfig(_DataclassConfigMixin):
             1.0,
             inclusive_high=True,
         )
+        _serde.require_ge("kd_density_gate_low", self.kd_density_gate_low, 0.0)
+        _serde.require_ge("kd_density_gate_high", self.kd_density_gate_high, 0.0)
+        _serde.require_in_range(
+            "kd_density_gate_min_scale",
+            self.kd_density_gate_min_scale,
+            0.0,
+            1.0,
+            inclusive_high=True,
+        )
+        if float(self.kd_density_gate_high) > 0.0:
+            if float(self.kd_density_gate_high) <= float(self.kd_density_gate_low):
+                raise ValueError(
+                    "kd_density_gate_high must be > kd_density_gate_low when > 0, got "
+                    f"{self.kd_density_gate_high} <= {self.kd_density_gate_low}"
+                )
+        elif float(self.kd_density_gate_low) > 0.0:
+            raise ValueError(
+                "kd_density_gate_high must be > kd_density_gate_low when "
+                f"kd_density_gate_low > 0, got low={self.kd_density_gate_low}, "
+                f"high={self.kd_density_gate_high}"
+            )
         _serde.require_ge("tpu_sync_every_steps", self.tpu_sync_every_steps, 1)
         _serde.require_ge("beat_vocab_loss_weight", self.beat_vocab_loss_weight, 0.0)
         _serde.require_ge(
