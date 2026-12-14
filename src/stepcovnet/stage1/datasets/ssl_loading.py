@@ -204,10 +204,7 @@ def _make_lazy_dual_ssl_loader(
                 out_dtype=expected_dtype,
                 preserve_primary_layers=preserve_primary_layers,
             )
-        ddcl_dataset_cache.advise_file_dontneed(primary_path)
-        ddcl_dataset_cache.advise_file_dontneed(secondary_path)
-        if tertiary_path is not None:
-            ddcl_dataset_cache.advise_file_dontneed(tertiary_path)
+        wrote_ssd = False
         if ssd_path is not None:
             tmp_path: pathlib.Path | None = None
             try:
@@ -222,10 +219,20 @@ def _make_lazy_dual_ssl_loader(
                     with tmp_path.open("wb") as handle:
                         np.save(handle, tensor)
                     tmp_path.replace(ssd_path)
+                    wrote_ssd = True
             except OSError:
                 if tmp_path is not None:
                     with contextlib.suppress(OSError):
                         tmp_path.unlink(missing_ok=True)
+        mem_gib = ddcl_dataset_cache.read_system_ram_gib()
+        drop_raw_pages = wrote_ssd or (
+            mem_gib is not None and mem_gib <= ddcl_dataset_cache.CONSTRAINED_RAM_GIB
+        )
+        if drop_raw_pages:
+            ddcl_dataset_cache.advise_file_dontneed(primary_path)
+            ddcl_dataset_cache.advise_file_dontneed(secondary_path)
+            if tertiary_path is not None:
+                ddcl_dataset_cache.advise_file_dontneed(tertiary_path)
         return tensor
 
     def _load_prefix(n_beats: int) -> np.ndarray:
