@@ -48,30 +48,15 @@ def _compute_window_nps(
     )
 
 
-def estimate_chart_meter(
+def _score_chart_raw_meter(
     note_rows: collections.abc.Sequence[tuple[str, str]],
     bpm: float,
     *,
-    min_meter: int = 1,
-    max_meter: int = 20,
-    fallback_meter: int = 10,
-) -> int:
-    """Estimate an ITG/DDR integer ``#METER:`` rating for a generated chart.
-
-    Args:
-        note_rows: Sequence of ``(time_sec_str, arrow_row_str)`` tuples as
-            produced by :func:`stepcovnet.generator.selection_audio.codes_to_note_rows`
-            and stored in :class:`stepcovnet.generator.sm_format.OutputData`.
-        bpm: Song tempo in beats per minute.
-        min_meter: Lower clip bound (inclusive).
-        max_meter: Upper clip bound (inclusive).
-        fallback_meter: Fallback integer if ``note_rows`` has no active onsets.
-
-    Returns:
-        Calibrated integer meter in ``[min_meter, max_meter]``.
-    """
+    fallback_meter: float = 10.0,
+) -> tuple[float, int]:
+    """Return ``(continuous_meter, n_active_onsets)`` for ``note_rows``."""
     if not note_rows:
-        return int(np.clip(fallback_meter, min_meter, max_meter))
+        return float(fallback_meter), 0
 
     onset_times_list: list[float] = []
     all_times_max = 0.0
@@ -95,14 +80,14 @@ def estimate_chart_meter(
                 n_holds += 1
 
     if not onset_times_list:
-        return int(np.clip(fallback_meter, min_meter, max_meter))
+        return float(fallback_meter), 0
 
     onset_times = np.sort(np.asarray(onset_times_list, dtype=np.float64))
     dur = max(1.0, all_times_max)
     avg_nps, p75_nps, p90_nps, peak_nps = _compute_window_nps(onset_times, dur)
-    n_onsets = float(onset_times.size)
-    jump_rate = float(n_jumps) / n_onsets
-    hold_rate = float(n_holds) / n_onsets
+    n_onsets = int(onset_times.size)
+    jump_rate = float(n_jumps) / float(n_onsets)
+    hold_rate = float(n_holds) / float(n_onsets)
     safe_bpm = (
         float(bpm) if (math.isfinite(float(bpm)) and float(bpm) > 0.0) else _REF_BPM
     )
@@ -113,6 +98,34 @@ def estimate_chart_meter(
         dtype=np.float64,
     )
     raw_meter = _METER_INTERCEPT + float(np.dot(feats, _METER_WEIGHTS))
+    return raw_meter, n_onsets
+
+
+def estimate_chart_meter(
+    note_rows: collections.abc.Sequence[tuple[str, str]],
+    bpm: float,
+    *,
+    min_meter: int = 1,
+    max_meter: int = 20,
+    fallback_meter: int = 10,
+) -> int:
+    """Estimate an ITG/DDR integer ``#METER:`` rating for a generated chart.
+
+    Args:
+        note_rows: Sequence of ``(time_sec_str, arrow_row_str)`` tuples as
+            produced by :func:`stepcovnet.generator.selection_audio.codes_to_note_rows`
+            and stored in :class:`stepcovnet.generator.sm_format.OutputData`.
+        bpm: Song tempo in beats per minute.
+        min_meter: Lower clip bound (inclusive).
+        max_meter: Upper clip bound (inclusive).
+        fallback_meter: Fallback integer if ``note_rows`` has no active onsets.
+
+    Returns:
+        Calibrated integer meter in ``[min_meter, max_meter]``.
+    """
+    raw_meter, _ = _score_chart_raw_meter(
+        note_rows, bpm, fallback_meter=float(fallback_meter)
+    )
     return int(np.clip(round(raw_meter), min_meter, max_meter))
 
 
@@ -127,7 +140,11 @@ def estimate_pack_meters(
     min_meter: int = 1,
     max_meter: int = 20,
 ) -> dict[str, int]:
-    """Estimate monotonic integer ``#METER:`` ratings across a multi-difficulty pack.
+    """Estimate strictly ordered integer ``#METER:`` ratings across a pack.
+
+    Consecutive difficulties with strictly more active onsets are guaranteed
+    strictly increasing integer meters (resolving rounding ties toward the
+    closer continuous estimate, subject to ``[min_meter, max_meter]``).
 
     Args:
         notes_by_diff: Mapping of difficulty label to ``(time_str, arrow_str)`` rows.
@@ -148,27 +165,44 @@ def estimate_pack_meters(
         else list(notes_by_diff.keys())
     )
     fb = fallback_meters or {}
-    raw_meters: dict[str, int] = {}
+    raw_floats: list[float] = []
+    onset_counts: list[int] = []
+    meters: list[int] = []
     for diff in order:
         rows = notes_by_diff.get(diff, ())
-        raw_meters[diff] = estimate_chart_meter(
-            rows,
-            bpm,
-            min_meter=min_meter,
-            max_meter=max_meter,
-            fallback_meter=int(fb.get(diff, 10)),
+        raw_f, n_onsets = _score_chart_raw_meter(
+            rows, bpm, fallback_meter=float(fb.get(diff, 10))
         )
+        raw_floats.append(raw_f)
+        onset_counts.append(n_onsets)
+        meters.append(int(np.clip(round(raw_f), min_meter, max_meter)))
 
-    # Enforce strict non-decreasing progression across ordered difficulties.
-    monotonic: dict[str, int] = {}
-    prev: int | None = None
-    for diff in order:
-        m = raw_meters[diff]
-        if prev is not None and m < prev:
-            m = prev
-        monotonic[diff] = int(np.clip(m, min_meter, max_meter))
-        prev = monotonic[diff]
-    return monotonic
+    for idx in range(1, len(order)):
+        prev_m = meters[idx - 1]
+        cur_m = meters[idx]
+        strictly_denser = onset_counts[idx] > onset_counts[idx - 1]
+        if strictly_denser and cur_m <= prev_m:
+            can_nudge_prev_down = prev_m > min_meter and (
+                idx == 1 or (prev_m - 1) > meters[idx - 2]
+            )
+            cost_prev_down = abs((prev_m - 1) - raw_floats[idx - 1]) + abs(
+                prev_m - raw_floats[idx]
+            )
+            cost_cur_up = abs(prev_m - raw_floats[idx - 1]) + abs(
+                (prev_m + 1) - raw_floats[idx]
+            )
+            if can_nudge_prev_down and cost_prev_down <= cost_cur_up:
+                meters[idx - 1] = prev_m - 1
+                meters[idx] = prev_m
+            else:
+                meters[idx] = min(max_meter, prev_m + 1)
+        elif cur_m < prev_m:
+            meters[idx] = prev_m
+
+    return {
+        diff: int(np.clip(m, min_meter, max_meter))
+        for diff, m in zip(order, meters, strict=True)
+    }
 
 
 __all__ = [

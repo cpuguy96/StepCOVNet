@@ -47,5 +47,20 @@ def test_estimate_pack_meters_enforces_monotonic_ordering() -> None:
     meters = meter_estimator.estimate_pack_meters(notes_by_diff, bpm=150.0)
     ordered = [meters[k] for k in ("Beginner", "Easy", "Medium", "Hard", "Challenge")]
     assert ordered == sorted(ordered)
+    assert all(a < b for a, b in zip(ordered, ordered[1:], strict=False))
     assert 1 <= ordered[0] <= 3
     assert 8 <= ordered[-1] <= 15
+
+
+def test_estimate_pack_meters_breaks_ties_for_strictly_denser_charts() -> None:
+    # Mimics slow-BPM (80 BPM) pack where Hard and Challenge would otherwise round to the same int.
+    notes_by_diff = {
+        "Beginner": _make_uniform_rows(116, 180.0),
+        "Easy": _make_uniform_rows(216, 180.0),
+        "Medium": _make_uniform_rows(349, 180.0),
+        "Hard": _make_uniform_rows(611, 180.0),
+        "Challenge": _make_uniform_rows(650, 180.0),
+    }
+    meters = meter_estimator.estimate_pack_meters(notes_by_diff, bpm=80.0)
+    ordered = [meters[k] for k in ("Beginner", "Easy", "Medium", "Hard", "Challenge")]
+    assert all(a < b for a, b in zip(ordered, ordered[1:], strict=False))
