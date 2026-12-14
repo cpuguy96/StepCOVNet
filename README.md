@@ -193,7 +193,7 @@ StepCOVNet/
 
 ## Contributing
 
-Contributions are welcome! Fork the repo, branch from `master`, and run the local CI gate before opening a PR:
+Contributions are welcome! See **[CONTRIBUTING.md](CONTRIBUTING.md)** for development setup, architecture DAG boundaries, code style, and testing guidelines. Fork the repo, branch from `master`, and run the local CI gate before opening a PR:
 
 ```bash
 python pre_submit.py --fast                     # Quick static checks (ruff + pyright)
