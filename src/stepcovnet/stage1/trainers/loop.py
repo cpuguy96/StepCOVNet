@@ -381,6 +381,14 @@ def train_placement(
             flush=True,
         )
 
+    total_audio_feature_dim = (
+        int(feature_dim or 0) + int(secondary_feature_dim) + int(tertiary_feature_dim)
+    )
+    use_cuda_prefetch = cuda_prefetch.should_use_cuda_async_prefetch(
+        target_device,
+        is_tpu=is_tpu,
+        feature_dim=total_audio_feature_dim,
+    )
     resolve_locality_fn = common.resolve_facade_hook(
         "resolve_song_locality_window", model_builder.resolve_song_locality_window
     )
@@ -407,6 +415,8 @@ def train_placement(
         train_loader_kwargs["chart_weights"] = (
             datasets_mod.compute_density_subdiv_chart_weights(train_charts)
         )
+    if use_cuda_prefetch and train_workers == 0:
+        train_loader_kwargs["reuse_audio_buffers"] = True
     train_iter: Any = iter(
         datasets_mod.build_dataloader(train_charts, **train_loader_kwargs)
     )
@@ -446,9 +456,6 @@ def train_placement(
             cuda_total_vram_gib = None
     constrained_vram = cuda_total_vram_gib is not None and cuda_total_vram_gib <= 10.5
     val_eval_batch_size = 8 if is_tpu else (2 if constrained_vram else 4)
-    total_audio_feature_dim = (
-        int(feature_dim or 0) + int(secondary_feature_dim) + int(tertiary_feature_dim)
-    )
     last_completed_epoch = start_epoch
 
     buffers = loss_step.build_criterion_buffers(criterion, raw_model)
@@ -482,11 +489,6 @@ def train_placement(
     steady_epoch = min(total_epochs, start_epoch + steady_offset)
     eager_eval_on_compiled = bool(is_compiled and not is_tpu)
     try:
-        use_cuda_prefetch = cuda_prefetch.should_use_cuda_async_prefetch(
-            target_device,
-            is_tpu=is_tpu,
-            feature_dim=total_audio_feature_dim,
-        )
         if use_cuda_prefetch:
             # CudaAsyncBatchPrefetcher already pulls from train_iter on a background
             # thread; skip stacking ThreadedPrefetchIter underneath to avoid holding

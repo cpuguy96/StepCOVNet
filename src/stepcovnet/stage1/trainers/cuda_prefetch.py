@@ -13,6 +13,8 @@ from stepcovnet import runtime
 
 _ALIGN_BYTES = 16
 _HIGH_RAM_SLAB_BYTES = 768 * 1024 * 1024
+_VERY_HIGH_RAM_GIB = 40.0
+_VERY_HIGH_RAM_SLAB_BYTES = 1408 * 1024 * 1024
 _MIN_ASYNC_VRAM_GIB = 6.0
 _MIN_WIDE_SSL_ASYNC_VRAM_GIB = 12.0
 _WIDE_SSL_FEATURE_DIM = 1536
@@ -21,14 +23,18 @@ _WIDE_SSL_FEATURE_DIM = 1536
 def default_max_pinned_slab_bytes(*, ram_gib: float | None = None) -> int:
     """Return per-slab pinned byte ceiling scaled to host RAM.
 
-    Caps total pinned staging memory (2 slabs) at ``1.5 GiB`` on ``>= 24 GiB``
-    hosts (e.g. Colab L4) and returns ``0`` (direct copy-stream H2D without
-    non-swappable pinned slabs) on constrained ``< 24 GiB`` hosts (e.g. 15 GiB
-    WSL2) so page-locked buffers never trigger host swap thrashing.
+    Caps total pinned staging memory (2 slabs) at ``2.75 GiB`` on ``>= 40 GiB``
+    hosts (e.g. 52 GiB Colab L4 so ``B=4, T=1024, 48f`` Tri-SSL batches stay
+    pinned), ``1.5 GiB`` on ``24-40 GiB`` hosts, and returns ``0`` (direct
+    copy-stream H2D without non-swappable pinned slabs) on constrained
+    ``< 24 GiB`` hosts (e.g. 15 GiB WSL2) so page-locked buffers never trigger
+    host swap thrashing.
     """
     host_ram = runtime.get_system_ram_gib() if ram_gib is None else ram_gib
     if host_ram is not None and host_ram < 24.0:
         return 0
+    if host_ram is not None and host_ram >= _VERY_HIGH_RAM_GIB:
+        return _VERY_HIGH_RAM_SLAB_BYTES
     return _HIGH_RAM_SLAB_BYTES
 
 

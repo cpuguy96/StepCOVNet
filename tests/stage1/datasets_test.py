@@ -669,13 +669,20 @@ class ItgptDatasetsTest(unittest.TestCase):
                 ssd_paths.append(loaders[-1]._lazy_ssd_path)  # type: ignore[attr-defined]
 
             dontneed_paths: list[pathlib.Path] = []
-            with mock.patch.object(
-                ddcl_dataset_cache,
-                "advise_file_dontneed",
-                side_effect=lambda p: dontneed_paths.append(pathlib.Path(p)) or True,
+            with (
+                mock.patch.object(
+                    ddcl_datasets, "_read_system_ram_gib", return_value=52.0
+                ),
+                mock.patch.object(
+                    ddcl_dataset_cache,
+                    "advise_file_dontneed",
+                    side_effect=lambda p: (
+                        dontneed_paths.append(pathlib.Path(p)) or True
+                    ),
+                ),
             ):
                 arr0 = loaders[0](2)
-                self.assertNotIsInstance(arr0, np.memmap)
+                self.assertIsInstance(arr0, np.memmap)
                 self.assertEqual(arr0.shape, (2, 8, 8))
                 self.assertTrue(ssd_paths[0].is_file())
                 # Evict song 0 by loading song 1 from cold source, then reload song 0 from SSD.
@@ -684,9 +691,9 @@ class ItgptDatasetsTest(unittest.TestCase):
                 dontneed_paths.clear()
                 arr0_ssd = loaders[0](2)
 
-            self.assertNotIsInstance(arr0_ssd, np.memmap)
+            self.assertIsInstance(arr0_ssd, np.memmap)
             np.testing.assert_array_equal(arr0_ssd, arr0)
-            # Source .mert/.muq files are advised DONTNEED; SSD cache files stay warm in OS page cache.
+            # Source .mert/.muq files are advised DONTNEED; on high-RAM hosts SSD cache files stay warm.
             self.assertTrue(
                 any(
                     p.suffix == ".npy" and p.parent == root
@@ -695,6 +702,23 @@ class ItgptDatasetsTest(unittest.TestCase):
             )
             self.assertNotIn(ssd_paths[0], dontneed_after_build)
             self.assertNotIn(ssd_paths[1], dontneed_paths)
+
+            # On constrained-RAM hosts (<=20 GiB), evicting a memmap advises DONTNEED on the SSD file.
+            constrained_dontneed: list[pathlib.Path] = []
+            with (
+                mock.patch.object(
+                    ddcl_datasets, "_read_system_ram_gib", return_value=15.0
+                ),
+                mock.patch.object(
+                    ddcl_dataset_cache,
+                    "advise_file_dontneed",
+                    side_effect=lambda p: (
+                        constrained_dontneed.append(pathlib.Path(p)) or True
+                    ),
+                ),
+            ):
+                _ = loaders[1](2)
+            self.assertIn(ssd_paths[0], constrained_dontneed)
 
     def test_lazy_dual_ssl_loader_skips_ssd_write_when_disk_free_below_floor(
         self,

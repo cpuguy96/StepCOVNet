@@ -18,8 +18,12 @@ class CudaPrefetchTest(unittest.TestCase):
             0,
         )
         self.assertEqual(
-            cuda_prefetch.default_max_pinned_slab_bytes(ram_gib=52.0),
+            cuda_prefetch.default_max_pinned_slab_bytes(ram_gib=32.0),
             768 * 1024 * 1024,
+        )
+        self.assertEqual(
+            cuda_prefetch.default_max_pinned_slab_bytes(ram_gib=52.0),
+            1408 * 1024 * 1024,
         )
         self.assertFalse(
             cuda_prefetch.should_use_cuda_async_prefetch(torch.device("cpu"))

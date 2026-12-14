@@ -143,6 +143,7 @@ def pack_charts_numpy(
     include_subslot_offsets: bool = False,
     include_hold_dur_targets: bool = False,
     teacher_probs: Sequence[np.ndarray | None] | None = None,
+    audio_buffer: np.ndarray | None = None,
 ) -> tuple[Any, ...]:
     """Pack one or more charts into padded NumPy batch arrays.
 
@@ -172,10 +173,21 @@ def pack_charts_numpy(
     )
     beat_audios = [chart.beat_audio for chart in charts]
     audio_dtype = beat_audios[0].dtype
-    audio = np.zeros(
-        (batch_size, padded) + beat_audios[0].shape[1:],
-        dtype=audio_dtype,
-    )
+    audio_shape = (batch_size, padded) + beat_audios[0].shape[1:]
+    need_bytes = int(np.prod(audio_shape)) * int(np.dtype(audio_dtype).itemsize)
+    if (
+        audio_buffer is not None
+        and audio_buffer.flags.c_contiguous
+        and audio_buffer.nbytes >= need_bytes
+    ):
+        audio = (
+            audio_buffer.view(np.uint8)
+            .reshape(-1)[:need_bytes]
+            .view(audio_dtype)
+            .reshape(audio_shape)
+        )
+    else:
+        audio = np.empty(audio_shape, dtype=audio_dtype)
     slots = np.zeros((batch_size, padded, constants.N_SLOTS), dtype=np.float32)
     mask = np.zeros((batch_size, padded), dtype=np.float32)
     bpm = np.zeros((batch_size, 1), dtype=np.float32)
@@ -246,6 +258,8 @@ def pack_charts_numpy(
             frac = np.arange(usable, dtype=np.float32) / float(max(usable - 1, 1))
             song_progress[idx, :usable, 0] = frac
             song_progress[idx, :usable, 1] = 1.0 - frac
+        if usable < padded:
+            audio[idx, usable:] = 0
         if difficulty_source == constants.DIFFICULTY_SOURCE_DENSITY:
             difficulty[idx, 0] = float(np.sum(chart.slots[:usable])) / float(
                 max(1, usable)
@@ -404,6 +418,7 @@ def pack_charts_tensors(
     include_subslot_offsets: bool = False,
     include_hold_dur_targets: bool = False,
     teacher_probs: Sequence[np.ndarray | None] | None = None,
+    audio_buffer: np.ndarray | None = None,
 ) -> tuple[Any, ...]:
     """Pack one or more charts into PyTorch tensors with leading batch axis ``B``.
 
@@ -441,6 +456,7 @@ def pack_charts_tensors(
         include_subslot_offsets=include_subslot_offsets,
         include_hold_dur_targets=include_hold_dur_targets,
         teacher_probs=teacher_probs,
+        audio_buffer=audio_buffer,
     )
     inputs_np = packed[0]
     inputs_t = {key: torch.from_numpy(val) for key, val in inputs_np.items()}

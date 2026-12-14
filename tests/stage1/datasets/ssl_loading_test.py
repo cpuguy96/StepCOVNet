@@ -133,3 +133,102 @@ def test_preserve_fp16_zero_copy_and_beats_to_multi_ssl_exact_parity() -> None:
             assert fast.dtype == np.float16
             assert fast.shape == ref.shape
             np.testing.assert_array_equal(fast, ref)
+
+
+def test_lazy_dual_ssl_loader_returns_memmap_on_ssd_write_and_read() -> None:
+    with tempfile.TemporaryDirectory() as tmpdir:
+        tmp = pathlib.Path(tmpdir)
+        audio = tmp / "song.ogg"
+        audio.write_bytes(b"")
+        np.save(tmp / "song.prim.npy", np.ones((100, 4), dtype=np.float16))
+        np.save(tmp / "song.sec.npy", np.full((100, 4), 2.0, dtype=np.float16))
+        beat_times = np.array([0.0, 0.5, 1.0], dtype=np.float64)
+        ssd_dir = tmp / "ssd"
+        plenty_disk = mock.Mock(free=dataset_cache.MIN_BEAT_CACHE_FREE_BYTES * 2)
+        with mock.patch("shutil.disk_usage", return_value=plenty_disk):
+            cache1 = dataset_cache.LazyMertBeatCache(max_songs=4)
+            loader1 = ssl_loading._make_lazy_dual_ssl_loader(
+                cache=cache1,
+                song_key="s1",
+                audio_key=str(audio),
+                beat_times=beat_times,
+                n_frames=4,
+                primary_cache_suffix=".prim.npy",
+                secondary_cache_suffix=".sec.npy",
+                mert_cache_dtype="float16",
+                beat_cache_dir=ssd_dir,
+                preserve_primary_layers=False,
+            )
+            written = loader1(2)
+            assert isinstance(written, np.memmap)
+            assert written.dtype == np.float16
+            assert written.shape == (2, 4, 8)
+
+            cache2 = dataset_cache.LazyMertBeatCache(max_songs=4)
+            loader2 = ssl_loading._make_lazy_dual_ssl_loader(
+                cache=cache2,
+                song_key="s1",
+                audio_key=str(audio),
+                beat_times=beat_times,
+                n_frames=4,
+                primary_cache_suffix=".prim.npy",
+                secondary_cache_suffix=".sec.npy",
+                mert_cache_dtype="float16",
+                beat_cache_dir=ssd_dir,
+                preserve_primary_layers=False,
+            )
+            reloaded = loader2(2)
+            assert isinstance(reloaded, np.memmap)
+            np.testing.assert_array_equal(reloaded, written)
+
+
+def test_pack_charts_reusable_audio_buffer_zeros_padding_tail() -> None:
+    from stepcovnet.stage1.datasets import packing, random_dataset  # noqa: PLC0415
+
+    ch_short = dataset_cache.DdclChart(
+        song_key="b/short",
+        difficulty="hard",
+        meter=8,
+        beat_audio=np.full((3, 4, 6), 1.5, dtype=np.float16),
+        stream=np.full((3, 2), 140.0, dtype=np.float32),
+        slots=np.zeros((3, 48), dtype=np.float32),
+        memlen=0,
+    )
+    ch_long = dataset_cache.DdclChart(
+        song_key="b/long",
+        difficulty="hard",
+        meter=9,
+        beat_audio=np.full((5, 4, 6), -2.0, dtype=np.float16),
+        stream=np.full((5, 2), 150.0, dtype=np.float32),
+        slots=np.zeros((5, 48), dtype=np.float32),
+        memlen=0,
+    )
+    dirty_buf = np.full(2 * 64 * 4 * 6 * 2, 0xFF, dtype=np.uint8)
+    inputs_buf, *_ = packing.pack_charts_numpy(
+        [ch_short, ch_long],
+        max_beats=64,
+        padded_beats=64,
+        audio_buffer=dirty_buf,
+    )
+    inputs_ref, *_ = packing.pack_charts_numpy(
+        [ch_short, ch_long],
+        max_beats=64,
+        padded_beats=64,
+    )
+    np.testing.assert_array_equal(inputs_buf["audio"], inputs_ref["audio"])
+    assert np.all(inputs_buf["audio"][0, 3:] == 0)
+    assert np.all(inputs_buf["audio"][1, 5:] == 0)
+
+    ds = random_dataset.ItgptRandomChartDataset(
+        [ch_short, ch_long],
+        max_beats=64,
+        seed=0,
+        batch_size=2,
+        reuse_audio_buffers=True,
+    )
+    it = iter(ds)
+    b0 = next(it)
+    b1 = next(it)
+    b2 = next(it)
+    assert b0[0]["audio"].data_ptr() != b1[0]["audio"].data_ptr()
+    assert b0[0]["audio"].data_ptr() == b2[0]["audio"].data_ptr()

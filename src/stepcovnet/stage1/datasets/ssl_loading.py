@@ -166,7 +166,7 @@ def _make_lazy_dual_ssl_loader(
     def _load_full_song() -> np.ndarray:
         if ssd_path is not None and ssd_path.is_file():
             try:
-                cached = np.load(ssd_path, allow_pickle=False)
+                cached = np.load(ssd_path, mmap_mode="r", allow_pickle=False)
                 if (
                     cached.ndim >= 3
                     and cached.shape[0] >= expected_beats
@@ -235,6 +235,11 @@ def _make_lazy_dual_ssl_loader(
             ddcl_dataset_cache.advise_file_dontneed(secondary_path)
             if tertiary_path is not None:
                 ddcl_dataset_cache.advise_file_dontneed(tertiary_path)
+        if wrote_ssd and ssd_path is not None:
+            try:
+                return np.load(ssd_path, mmap_mode="r", allow_pickle=False)
+            except (OSError, ValueError):
+                pass
         return tensor
 
     def _load_prefix(n_beats: int) -> np.ndarray:

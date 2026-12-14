@@ -186,10 +186,15 @@ class LazyMertBeatCache(ssl_cache.BoundedArrayLruCache):
             with self._lock:
                 self._inflight.pop(song_key, None)
             own_ev.set()
-            for ev_arr in evicted:
-                ev_filename = getattr(ev_arr, "filename", None)
-                if isinstance(ev_arr, np.memmap) and ev_filename:
-                    advise_file_dontneed(ev_filename)
+            if evicted:
+                mem_gib = resolve_facade_hook(
+                    "read_system_ram_gib", read_system_ram_gib, "_read_system_ram_gib"
+                )()
+                if mem_gib is not None and mem_gib <= CONSTRAINED_RAM_GIB:
+                    for ev_arr in evicted:
+                        ev_filename = getattr(ev_arr, "filename", None)
+                        if isinstance(ev_arr, np.memmap) and ev_filename:
+                            advise_file_dontneed(ev_filename)
 
 
 def extract_lazy_chart_meta(
@@ -572,9 +577,12 @@ def effective_lazy_cache_size(
         "read_system_ram_gib", read_system_ram_gib, "_read_system_ram_gib"
     )()
     streams = max(1, int(n_ssl_streams))
+    if str(split).strip().lower() == "val" and streams >= 2:
+        # Val iterates sequentially song-by-song; capping at 2 songs preserves
+        # 100% same-song multi-difficulty reuse without leaking ~13 GiB of dead
+        # val tensors into anonymous VmRSS on high-RAM hosts.
+        return min(int(requested), 2)
     if mem_gib is not None and mem_gib <= CONSTRAINED_RAM_GIB:
-        if str(split).strip().lower() == "val" and streams >= 2:
-            return min(int(requested), 2)
         if streams >= 3:
             return min(int(requested), 8)
         if not has_ssd_cache:
@@ -582,10 +590,12 @@ def effective_lazy_cache_size(
         stream_cap = max(8, CONSTRAINED_RAM_MAX_SONGS // streams)
         return min(int(requested), stream_cap)
     if mem_gib is not None and streams >= 2:
-        # Reserve ~27.4 GiB for PyTorch/Inductor/CUDA pinned buffers + val songs;
-        # each fp16 SSL stream averages ~0.0333 GiB/song (~0.10 GiB/song Tri-SSL).
+        # Reserve ~27.4 GiB for PyTorch/Inductor/CUDA pinned buffers + val batches;
+        # each fp16 SSL stream averages ~0.0333 GiB/song at 24f (~0.10 GiB Tri-SSL),
+        # rising ~1.35x at 48f so even un-mmapped songs stay well below 85% RSS.
         usable_gib = max(0.0, float(mem_gib) - 27.4)
-        per_song_gib = 0.10 * (float(streams) / 3.0)
+        frame_mult = 1.35 if int(n_frames_per_beat) >= 48 else 1.0
+        per_song_gib = 0.10 * (float(streams) / 3.0) * frame_mult
         host_cap = max(64, int(usable_gib / per_song_gib))
         return min(int(requested), host_cap)
     return int(requested)
