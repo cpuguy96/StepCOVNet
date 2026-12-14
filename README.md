@@ -50,13 +50,12 @@ pip install .             # Development extras: pip install .[dev]
 
 ```bash
 python scripts/generate.py \
-  --preset champion \
   --audio_path "path/to/song.mp3" \
   --all_difficulties \
   --output_dir "output/StepMania_Songs"
 ```
 
-Pass `--preset fast` for the lightweight `1m + 1m` solo bundle, `--list_presets` to inspect local bundles under `configs/generation/`, or omit `--preset` to auto-download default single models. Pass `--output_file song.sm` (or `.txt` for [`SMDataTools`](https://github.com/jhaco/SMDataTools)) for a single file instead of a folder. Promote a verified E2E run into a preset with `python scripts/promote_champion.py --from_e2e_json <eval_e2e.json> --name champion --set_default`.
+Default models download automatically on first run. Pass `--output_file song.sm` (or `.txt` for [`SMDataTools`](https://github.com/jhaco/SMDataTools)) for a single file instead of a folder, or `--preset champion` / `--preset fast` (`--list_presets`) when using local multi-model bundles under `configs/generation/`.
 
 **Desktop GUI / Windows Executable:**
 
