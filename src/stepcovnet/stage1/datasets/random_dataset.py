@@ -473,6 +473,8 @@ class ItgptRandomChartDataset(data.IterableDataset[tuple[Any, ...]]):
                     ch_cache, pk, warmed_block_keys
                 ):
                     in_flight[pk] = executor.submit(prefetch.warm_chart_song, ch)
+        if on_ready_to_pack is not None:
+            on_ready_to_pack()
         first_ch = self.charts[indices[0]]
         _, first_pk, _, _ = ddcl_dataset_cache.extract_lazy_chart_meta(first_ch)
         first_fut = in_flight.pop(first_pk, None)
@@ -487,8 +489,6 @@ class ItgptRandomChartDataset(data.IterableDataset[tuple[Any, ...]]):
             if fut is not None:
                 fut.result()
             warmed_block_keys.add(pk)
-        if on_ready_to_pack is not None:
-            on_ready_to_pack()
         if self.batch_size == 1:
             return self._pack_indices(indices, copy_executor=executor)
         batch_padded = max(self._padded_lengths[i] for i in indices)
@@ -525,6 +525,17 @@ class ItgptRandomChartDataset(data.IterableDataset[tuple[Any, ...]]):
             thread_name_prefix="itgpt-song-prefetch",
         )
         try:
+            self._schedule_lookahead_songs(
+                executor,
+                in_flight,
+                curr_remaining_batches=curr_batches,
+                next_batches=next_batches,
+                warmed_block_keys=warmed_block_keys,
+                warmed_next_keys=warmed_next_keys,
+                advised_next=advised_next,
+                allow_next_block_load=True,
+                lookahead_limit=lookahead_limit,
+            )
             while True:
                 for b_idx, indices in enumerate(curr_batches):
                     remaining_curr = curr_batches[b_idx:]
