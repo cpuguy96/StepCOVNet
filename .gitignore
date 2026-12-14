@@ -153,6 +153,7 @@ experiments/
 .cursor/**
 
 .agents/**
+!.agents/hooks.json
 !.agents/rules/
 !.agents/rules/*.md
 !.agents/skills/
@@ -213,6 +214,7 @@ scripts/*
 !scripts/generate_ui.py
 !scripts/generate_ui.spec
 !scripts/promote_champion.py
+!scripts/rsi_hook.py
 !scripts/sync_doc_indexes.py
 !scripts/sync_generation_models.py
 !scripts/hyperparameter_search_arrow.py

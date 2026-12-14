@@ -44,6 +44,8 @@ Create `docs/agents/journal/YYYY-MM-DD/JRN-YYYYMMDD-NN.md` (with frontmatter or 
 
 | ID | Timestamp | Category | Title |
 | -- | --------- | -------- | ----- |
+| [JRN-20261213-12](journal/2026-12-13/JRN-20261213-12.md) | 2026-12-13 19:05:00 | steering | Add mechanical CUDA peak-VRAM telemetry and >=88% WDDM spillover warning across all trainers after rationalizing Ep 3 [PERF WARNING] |
+| [JRN-20261213-11](journal/2026-12-13/JRN-20261213-11.md) | 2026-12-13 18:46:00 | steering | Fix val Tri-SSL <=20 GiB OOM & sibling split cap, de-compress continuous-rsi.md to plain English, and document Control-leakage eval confound |
 | [JRN-20261213-10](journal/2026-12-13/JRN-20261213-10.md) | 2026-12-13 17:58:00 | steering | Generalize late-bug escape-ratchet across continuous-rsi.md and close local-vs-CI notebook/pre-push parity gap mechanically |
 | [JRN-20261213-09](journal/2026-12-13/JRN-20261213-09.md) | 2026-12-13 17:27:00 | improvement | Add unprimed blind_pressure eval mode (Layer 3b) with anti-leakage validation and empirical 0/3 -> 3/3 A/B verification |
 | [JRN-20261213-08](journal/2026-12-13/JRN-20261213-08.md) | 2026-12-13 17:19:00 | steering | Prevent retry-and-dismiss on worker crashes and tactical-fix-only closure via mechanical pre_submit guard + rule/trigger updates |
@@ -62,6 +64,4 @@ Create `docs/agents/journal/YYYY-MM-DD/JRN-YYYYMMDD-NN.md` (with frontmatter or 
 | [JRN-20261210-03](journal/2026-12-10/JRN-20261210-03.md) | 2026-12-10 22:52:20 | mistake | Enforce E2E crossover/candle guardrails, scoreboard columns, and mandatory post-shift decode reset |
 | [JRN-20261210-02](journal/2026-12-10/JRN-20261210-02.md) | 2026-12-10 15:54:50 | mistake | Auto-enable CUDA `--compile` on Colab GPU launches and ban cloning stale `jit_compile: false` templates |
 | [JRN-20261210-01](journal/2026-12-10/JRN-20261210-01.md) | 2026-12-10 11:47:18 | mistake | Never permanently retire `TPU V5E1` after transient fallback and prune orphaned TPU endpoints |
-| [JRN-20261209-02](journal/2026-12-09/JRN-20261209-02.md) | 2026-12-09 15:13:00 | mistake | Require mirrored per-module test files for sibling-module splits |
-| [JRN-20261209-01](journal/2026-12-09/JRN-20261209-01.md) | 2026-12-09 00:26:30 | mistake | Automatically copy sibling artwork/video and emit synced `#BGCHANGES` in `generator` |
 *(Older entries archived in [journal/INDEX_ARCHIVE.md](journal/INDEX_ARCHIVE.md).)*

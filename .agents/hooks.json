@@ -1,0 +1,30 @@
+{
+  "stepcovnet-proactive-rsi": {
+    "PreToolUse": [
+      {
+        "matcher": "run_command",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 ../scripts/rsi_hook.py",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "python3 ../scripts/rsi_hook.py",
+        "timeout": 5
+      }
+    ],
+    "Stop": [
+      {
+        "type": "command",
+        "command": "python3 ../scripts/rsi_hook.py",
+        "timeout": 5
+      }
+    ]
+  }
+}

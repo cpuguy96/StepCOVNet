@@ -40,7 +40,7 @@ The WSL GPU is **single-tenant** for the agent:
 | **One training job** | Do not start a second WSL GPU **training** run while one is already active (train, overfit, MERT extract with `--device=cuda`). |
 | **No train + infer overlap** | Do not run GPU **training** and GPU **inference** (`eval_*`, `generate.py`) in **separate processes** at the same time. |
 | **Before launching** | `assert_wsl_gpu_free_for_training()` checks `nvidia-smi` **and** `logs/gpu_wsl.lock` (`stepcovnet.core.wsl_gpu_lock`). Windows dispatch acquires the lock before `wsl`; a second parallel launch fails on `O_EXCL`. Override: `STEPCOVNET_FORCE_GPU=1`. |
-| **Manual check** | `python -c "from stepcovnet import wsl_gpu; wsl_gpu.assert_wsl_gpu_free_for_training()"` |
+| **Manual check** | `python -c "from stepcovnet.core import wsl_gpu; wsl_gpu.assert_wsl_gpu_free_for_training()"` |
 | **After training** | Offline decode/eval on GPU is fine **sequentially** once training has exited. |
 
 CPU scripts (pytest, lint, config edits) may run while a GPU job is active — they do not use the WSL CUDA device.
@@ -99,10 +99,11 @@ if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 ```
 
 ```bash
+set -o pipefail
 python scripts/<script>.py <args> 2>&1 | tee logs/<topic>_<run>.log
 ```
 
-  In PowerShell, never combine `1> logs/out.json 2>&1 | Tee-Object ...` (file binds stdout before Tee and starves the terminal). If a tool backgrounds a job after timeout, keep the tee pipeline attached. Note that `exit_code: 1` from WSL stderr warnings is not failure by itself — read terminal or `logs/` output.
+  Always enable `set -o pipefail` before `| tee` in bash so `SIGKILL` (`137`) / Python crashes are never masked by `tee`'s exit code `0`. In PowerShell, never combine `1> logs/out.json 2>&1 | Tee-Object ...` (file binds stdout before Tee and starves the terminal). If a tool backgrounds a job after timeout, keep the tee pipeline attached. Note that `exit_code: 1` from WSL stderr warnings is not failure by itself — read terminal or `logs/` output.
 - **TensorBoard (launch when requested; off by default):** When the user asks for TensorBoard curves, launch `tensorboard --logdir <stage_tree>` (pointed at the **stage** tree below, never a single run folder) in a separate terminal **before/with training** and share the local URL (`http://localhost:6006/`). Otherwise skip TensorBoard by default and report progress from the tee'd console/log epoch lines:
 
 | Stage | `callback_root_dir` | `--logdir` |

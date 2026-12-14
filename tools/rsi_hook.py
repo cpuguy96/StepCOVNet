@@ -1,0 +1,376 @@
+"""Cross-session proactive RSI lifecycle hooks (PreToolUse, PreInvocation, Stop).
+
+Reads protojson camelCase hook payloads from ``stdin`` and prints strict
+protojson results to ``stdout`` using Python 3.10+ stdlib only (<15 ms).
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import pathlib
+import re
+import sys
+from typing import Any
+
+_TAIL_READ_BYTES = 262_144
+
+_TEE_PIPE_RE = re.compile(r"\|\s*tee(?:\s+|$)")
+_PIPEFAIL_RE = re.compile(
+    r"\bset\s+-[a-zA-Z]*o\s+pipefail\b|\bset\s+-[a-zA-Z]*e[a-zA-Z]*u[a-zA-Z]*o\s+pipefail\b"
+)
+_POWERSHELL_RE = re.compile(r"\bTee-Object\b|\$LASTEXITCODE\b")
+
+_CMD_EXIT_RE = re.compile(r"Command exited with code (-?\d+)\.")
+_TASK_RESULT_RE = re.compile(r'Task id "[^"]+" finished with result:')
+
+_ANOMALY_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("PERF_WARNING", re.compile(r"\[PERF WARNING\]")),
+    (
+        "OOM_OR_SIGKILL",
+        re.compile(
+            r"\bOut of memory\b|\bKilled process\b|\bSIGKILL\b|exit(?:ed with)? code 137\b",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "WORKER_CRASH",
+        re.compile(
+            r"\bworker\s+['\"]?gw\d+['\"]?\s+crashed\b|\bnode down\b", re.IGNORECASE
+        ),
+    ),
+    (
+        "RECOMPILE_OR_EAGER",
+        re.compile(
+            r"\brecompile_limit\b|\bfalling back to eager\b|\bcompile=false\b",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "VRAM_OR_RAM_CLIFF",
+        re.compile(
+            r"WDDM/VRAM spillover risk|OOM SIGKILL risk|\bgpu_spike\(", re.IGNORECASE
+        ),
+    ),
+    (
+        "CRITICAL_EXIT_NONZERO",
+        re.compile(r"Command exited with code (?:[1-9]\d*|-\d+)\."),
+    ),
+)
+
+_CRITICAL_CMD_HINTS = (
+    "train_",
+    "eval_",
+    "pre_submit",
+    "pytest",
+    "colab_run_remote",
+    "audit_train_log_perf",
+)
+
+_ASK_INSTEAD_OF_ACT_RE = re.compile(
+    r"\b(?:want me to|would you like me to|should i|do you want me to)\s+"
+    r"(?:fix|patch|run|resume|restart|implement|add|update|clean|stop|kill|audit|check|investigate|optimize|profile)\b",
+    re.IGNORECASE,
+)
+_DESTRUCTIVE_OR_CHOICE_RE = re.compile(
+    r"\b(?:force[- ]push|reset\s+--hard|delete|drop\s+table|rm\s+-rf|option\s+[ab12]|which\s+(?:of|one)|choose\s+between|prefer)\b",
+    re.IGNORECASE,
+)
+
+
+def _tail_transcript_rows(transcript_path: str) -> list[dict[str, Any]]:
+    """Read recent JSONL rows from the tail of ``transcript_path`` quickly."""
+    if not transcript_path:
+        return []
+    path = pathlib.Path(transcript_path)
+    if not path.is_file():
+        return []
+    try:
+        size = path.stat().st_size
+        with path.open("rb") as fh:
+            if size > _TAIL_READ_BYTES:
+                fh.seek(size - _TAIL_READ_BYTES)
+                fh.readline()  # discard partial first line
+            raw = fh.read().decode("utf-8", errors="replace")
+    except OSError:
+        return []
+    rows: list[dict[str, Any]] = []
+    for line in raw.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            obj = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(obj, dict):
+            rows.append(obj)
+    return rows
+
+
+def _current_turn_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Slice ``rows`` to steps at or after the most recent ``USER_INPUT``."""
+    last_user_idx = -1
+    for idx, row in enumerate(rows):
+        if row.get("type") == "USER_INPUT" or row.get("source") == "USER":
+            last_user_idx = idx
+    return rows[last_user_idx + 1 :] if last_user_idx >= 0 else rows[-25:]
+
+
+def _is_command_or_task_output(row: dict[str, Any]) -> bool:
+    """Return True only for actual command/task outputs (never ``read_file``)."""
+    content = str(row.get("content", ""))
+    if not content:
+        return False
+    row_type = str(row.get("type", ""))
+    if row_type == "SYSTEM_MESSAGE":
+        return bool(_TASK_RESULT_RE.search(content))
+    if row_type == "GENERIC":
+        if content.startswith("Created At:") and "Showing lines " in content[:240]:
+            return False
+        return bool(_CMD_EXIT_RE.search(content) or "Log output:" in content)
+    return False
+
+
+def _strip_diff_and_code_listing_lines(text: str) -> str:
+    """Drop ruff/git diff preview lines so source literals don't false-fire."""
+    cleaned: list[str] = []
+    for line in text.splitlines():
+        if re.match(r"^\s*\d*\s*[+-|]\s", line):
+            continue
+        cleaned.append(line)
+    return "\n".join(cleaned)
+
+
+def detect_anomalies_in_text(
+    text: str,
+    *,
+    command_hint: str = "",
+) -> list[str]:
+    """Detect high-precision actionable anomalies in command/task output text."""
+    if "file would be reformatted" in text or "files would be reformatted" in text:
+        text = _strip_diff_and_code_listing_lines(text)
+    hits: list[str] = []
+    for label, pattern in _ANOMALY_PATTERNS:
+        if label == "CRITICAL_EXIT_NONZERO":
+            match = _CMD_EXIT_RE.search(text)
+            if not match:
+                continue
+            code = int(match.group(1))
+            if code == 0:
+                continue
+            if code == 137:
+                if "OOM_OR_SIGKILL" not in hits:
+                    hits.append("OOM_OR_SIGKILL")
+                continue
+            if command_hint and any(h in command_hint for h in _CRITICAL_CMD_HINTS):
+                hits.append(f"EXIT_{code}")
+            continue
+        if pattern.search(text):
+            hits.append(label)
+    return hits
+
+
+def _latest_tool_command_by_step(rows: list[dict[str, Any]]) -> dict[int, str]:
+    """Map result ``step_index`` -> nearest preceding ``run_command`` string."""
+    cmd_map: dict[int, str] = {}
+    last_cmd = ""
+    for row in rows:
+        if row.get("type") == "PLANNER_RESPONSE":
+            for call in row.get("tool_calls") or []:
+                if isinstance(call, dict) and call.get("name") == "run_command":
+                    args = call.get("args") or {}
+                    if isinstance(args, dict):
+                        last_cmd = str(args.get("CommandLine", ""))
+        elif row.get("type") == "GENERIC":
+            step_idx = row.get("step_index")
+            if isinstance(step_idx, int):
+                cmd_map[step_idx] = last_cmd
+    return cmd_map
+
+
+def _load_hook_state(state_path: pathlib.Path | None) -> dict[str, Any]:
+    if state_path is None or not state_path.is_file():
+        return {}
+    try:
+        data = json.loads(state_path.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, json.JSONDecodeError):
+        return {}
+
+
+def _save_hook_state(state_path: pathlib.Path | None, state: dict[str, Any]) -> None:
+    if state_path is None:
+        return
+    try:
+        state_path.parent.mkdir(parents=True, exist_ok=True)
+        state_path.write_text(json.dumps(state, indent=2) + "\n", encoding="utf-8")
+    except OSError:
+        return
+
+
+def _state_file(payload: dict[str, Any]) -> pathlib.Path | None:
+    art_dir = str(payload.get("artifactDirectoryPath", "")).strip()
+    if not art_dir:
+        return None
+    return pathlib.Path(art_dir) / "scratch" / ".rsi_hook_state.json"
+
+
+def handle_pre_tool_use(payload: dict[str, Any]) -> dict[str, Any]:
+    """Ensure bash ``| tee`` pipelines enable ``set -o pipefail`` automatically."""
+    tool_call = payload.get("toolCall")
+    if not isinstance(tool_call, dict) or tool_call.get("name") != "run_command":
+        return {"decision": "allow"}
+    args = tool_call.get("args")
+    if not isinstance(args, dict):
+        return {"decision": "allow"}
+    cmd = str(args.get("CommandLine", ""))
+    if not cmd or _POWERSHELL_RE.search(cmd):
+        return {"decision": "allow"}
+    if _TEE_PIPE_RE.search(cmd) and not _PIPEFAIL_RE.search(cmd):
+        return {
+            "decision": "allow",
+            "overwrite": {"CommandLine": f"set -o pipefail\n{cmd}"},
+        }
+    return {"decision": "allow"}
+
+
+def handle_pre_invocation(payload: dict[str, Any]) -> dict[str, Any]:
+    """Inject a fresh bottom-of-context RSI alarm on new command anomalies."""
+    transcript_path = str(payload.get("transcriptPath", "")).strip()
+    rows = _current_turn_rows(_tail_transcript_rows(transcript_path))
+    if not rows:
+        return {}
+    conv_id = str(payload.get("conversationId", "default"))
+    state_path = _state_file(payload)
+    state = _load_hook_state(state_path)
+    last_alerted_step = int(state.get(conv_id, {}).get("last_anomaly_step", -1))
+
+    cmd_map = _latest_tool_command_by_step(rows)
+    newest_step = -1
+    newest_hits: list[str] = []
+    for row in rows:
+        if not _is_command_or_task_output(row):
+            continue
+        step_idx = row.get("step_index")
+        if not isinstance(step_idx, int) or step_idx <= last_alerted_step:
+            continue
+        hits = detect_anomalies_in_text(
+            str(row.get("content", "")),
+            command_hint=cmd_map.get(step_idx, ""),
+        )
+        if hits:
+            newest_step = step_idx
+            newest_hits = hits
+
+    if newest_step < 0:
+        return {}
+
+    state[conv_id] = {"last_anomaly_step": newest_step}
+    _save_hook_state(state_path, state)
+    sig_str = ", ".join(newest_hits)
+    msg = (
+        f"[RSI-HOOK:LIVE-ANOMALY step={newest_step}] Actionable signal(s) detected "
+        f"in command output: {sig_str}. Do NOT rationalize as warmup/transient or "
+        "ask permission — inspect live state (e.g. nvidia-smi / dmesg / next epoch "
+        "/ traceback), root-cause, fix mechanically, and verify before moving on."
+    )
+    return {"injectSteps": [{"systemMessage": {"systemMessage": msg}}]}
+
+
+def handle_stop(payload: dict[str, Any]) -> dict[str, Any]:
+    """Block stopping when ending with a lazy fix offer or unresolved anomaly."""
+    if payload.get("terminationReason") != "NO_TOOL_CALL":
+        return {}
+    if bool(payload.get("continuationActive", False)):
+        return {}
+
+    transcript_path = str(payload.get("transcriptPath", "")).strip()
+    rows = _current_turn_rows(_tail_transcript_rows(transcript_path))
+    if not rows:
+        return {}
+
+    final_reply = ""
+    for row in reversed(rows):
+        if row.get("type") == "PLANNER_RESPONSE" and not row.get("tool_calls"):
+            final_reply = str(row.get("content", ""))
+            break
+
+    if (
+        final_reply
+        and _ASK_INSTEAD_OF_ACT_RE.search(final_reply)
+        and not _DESTRUCTIVE_OR_CHOICE_RE.search(final_reply)
+    ):
+        return {
+            "decision": "continue",
+            "reason": (
+                "[RSI-HOOK:ACT-DONT-ASK] Your response asked permission to execute "
+                "a fix/check/win instead of doing it. Execute the fix and "
+                "verification now, then report the verified result."
+            ),
+        }
+
+    cmd_map = _latest_tool_command_by_step(rows)
+    last_tool_step = -1
+    last_anomaly_step = -1
+    last_anomaly_hits: list[str] = []
+    for row in rows:
+        step_idx = row.get("step_index")
+        if not isinstance(step_idx, int):
+            continue
+        if row.get("type") == "GENERIC":
+            last_tool_step = step_idx
+        if _is_command_or_task_output(row):
+            hits = detect_anomalies_in_text(
+                str(row.get("content", "")),
+                command_hint=cmd_map.get(step_idx, ""),
+            )
+            if hits:
+                last_anomaly_step = step_idx
+                last_anomaly_hits = hits
+
+    if last_anomaly_step >= 0 and last_anomaly_step == last_tool_step:
+        sig_str = ", ".join(last_anomaly_hits)
+        return {
+            "decision": "continue",
+            "reason": (
+                f"[RSI-HOOK:UNRESOLVED-ANOMALY] Step {last_anomaly_step} reported "
+                f"{sig_str} with no follow-up inspection or fix in this turn. "
+                "Verify live state, fix mechanically if actionable, and confirm "
+                "before stopping."
+            ),
+        }
+    return {}
+
+
+def dispatch_hook(payload: dict[str, Any]) -> dict[str, Any]:
+    """Dispatch an incoming hook payload by ``hookEventName``."""
+    event = str(payload.get("hookEventName", "")).strip()
+    if event == "PreToolUse":
+        return handle_pre_tool_use(payload)
+    if event == "PreInvocation":
+        return handle_pre_invocation(payload)
+    if event == "Stop":
+        return handle_stop(payload)
+    return {}
+
+
+def main() -> int:
+    """CLI entrypoint: read JSON on stdin, write strict protojson on stdout."""
+    if os.environ.get("STEPCOVNET_DISABLE_RSI_HOOKS", "").strip() == "1":
+        print("{}")
+        return 0
+    try:
+        raw = sys.stdin.read()
+        payload = json.loads(raw) if raw.strip() else {}
+        if not isinstance(payload, dict):
+            payload = {}
+        result = dispatch_hook(payload)
+    except Exception:
+        result = {}
+    print(json.dumps(result))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

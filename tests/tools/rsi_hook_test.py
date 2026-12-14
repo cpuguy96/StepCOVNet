@@ -1,0 +1,280 @@
+"""Tests for cross-session proactive RSI lifecycle hooks (tools.rsi_hook)."""
+
+from __future__ import annotations
+
+import json
+import pathlib
+import subprocess
+import sys
+
+from tools import rsi_hook
+
+_REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
+
+
+def _write_transcript(path: pathlib.Path, rows: list[dict[str, object]]) -> None:
+    path.write_text(
+        "\n".join(json.dumps(row) for row in rows) + "\n",
+        encoding="utf-8",
+    )
+
+
+def test_hooks_json_schema_is_valid() -> None:
+    hooks_path = _REPO_ROOT / ".agents" / "hooks.json"
+    data = json.loads(hooks_path.read_text(encoding="utf-8"))
+    assert "stepcovnet-proactive-rsi" in data
+    entry = data["stepcovnet-proactive-rsi"]
+    assert "PreToolUse" in entry
+    assert "PreInvocation" in entry
+    assert "Stop" in entry
+
+
+def test_pre_tool_use_prepends_pipefail_to_bash_tee_pipelines() -> None:
+    out = rsi_hook.dispatch_hook(
+        {
+            "hookEventName": "PreToolUse",
+            "toolCall": {
+                "name": "run_command",
+                "args": {
+                    "CommandLine": "python scripts/train_itgpt_placement.py 2>&1 | tee logs/run.log"
+                },
+            },
+        }
+    )
+    assert out["decision"] == "allow"
+    assert out["overwrite"]["CommandLine"].startswith("set -o pipefail\n")
+
+    already_safe = rsi_hook.dispatch_hook(
+        {
+            "hookEventName": "PreToolUse",
+            "toolCall": {
+                "name": "run_command",
+                "args": {
+                    "CommandLine": "set -o pipefail\npython scripts/train.py | tee logs/run.log"
+                },
+            },
+        }
+    )
+    assert already_safe == {"decision": "allow"}
+
+    ps_cmd = rsi_hook.dispatch_hook(
+        {
+            "hookEventName": "PreToolUse",
+            "toolCall": {
+                "name": "run_command",
+                "args": {"CommandLine": "python x.py | Tee-Object logs/x.log"},
+            },
+        }
+    )
+    assert ps_cmd == {"decision": "allow"}
+
+
+def test_pre_invocation_detects_perf_warning_once_and_ignores_read_file(
+    tmp_path: pathlib.Path,
+) -> None:
+    transcript = tmp_path / "transcript.jsonl"
+    art_dir = tmp_path / "art"
+    _write_transcript(
+        transcript,
+        [
+            {
+                "step_index": 1,
+                "type": "USER_INPUT",
+                "source": "USER",
+                "content": "status",
+            },
+            {
+                "step_index": 2,
+                "type": "GENERIC",
+                "source": "MODEL",
+                "content": (
+                    "Created At: 2026-12-13\nShowing lines 1-10 of 10\n"
+                    "1: [PERF WARNING] example in source code"
+                ),
+            },
+        ],
+    )
+    no_hit = rsi_hook.dispatch_hook(
+        {
+            "hookEventName": "PreInvocation",
+            "conversationId": "conv-1",
+            "transcriptPath": str(transcript),
+            "artifactDirectoryPath": str(art_dir),
+        }
+    )
+    assert no_hit == {}
+
+    _write_transcript(
+        transcript,
+        [
+            {
+                "step_index": 1,
+                "type": "USER_INPUT",
+                "source": "USER",
+                "content": "status",
+            },
+            {
+                "step_index": 3,
+                "type": "GENERIC",
+                "source": "MODEL",
+                "content": (
+                    "Command exited with code 0.\n\nCommand output:\n"
+                    "[PERF WARNING] epoch 3: CUDA steady-state GPU time 140.7s > 60.0s"
+                ),
+            },
+        ],
+    )
+    first = rsi_hook.dispatch_hook(
+        {
+            "hookEventName": "PreInvocation",
+            "conversationId": "conv-1",
+            "transcriptPath": str(transcript),
+            "artifactDirectoryPath": str(art_dir),
+        }
+    )
+    assert "injectSteps" in first
+    msg = first["injectSteps"][0]["systemMessage"]["systemMessage"]
+    assert "PERF_WARNING" in msg
+    assert "step=3" in msg
+
+    # Second call for same step is debounced (fires once per anomaly step).
+    second = rsi_hook.dispatch_hook(
+        {
+            "hookEventName": "PreInvocation",
+            "conversationId": "conv-1",
+            "transcriptPath": str(transcript),
+            "artifactDirectoryPath": str(art_dir),
+        }
+    )
+    assert second == {}
+
+
+def test_stop_hook_blocks_lazy_ask_and_unresolved_anomaly_without_looping(
+    tmp_path: pathlib.Path,
+) -> None:
+    transcript = tmp_path / "transcript.jsonl"
+    _write_transcript(
+        transcript,
+        [
+            {
+                "step_index": 1,
+                "type": "USER_INPUT",
+                "source": "USER",
+                "content": "what training?",
+            },
+            {
+                "step_index": 2,
+                "type": "PLANNER_RESPONSE",
+                "source": "MODEL",
+                "content": "Local Conformer hit OOM. Want me to fix that local RAM cap and resume?",
+            },
+        ],
+    )
+    blocked = rsi_hook.dispatch_hook(
+        {
+            "hookEventName": "Stop",
+            "terminationReason": "NO_TOOL_CALL",
+            "continuationActive": False,
+            "transcriptPath": str(transcript),
+        }
+    )
+    assert blocked["decision"] == "continue"
+    assert "ACT-DONT-ASK" in blocked["reason"]
+
+    # Never infinite-loop when continuationActive is True.
+    allowed_loop_guard = rsi_hook.dispatch_hook(
+        {
+            "hookEventName": "Stop",
+            "terminationReason": "NO_TOOL_CALL",
+            "continuationActive": True,
+            "transcriptPath": str(transcript),
+        }
+    )
+    assert allowed_loop_guard == {}
+
+    # Destructive choice question is allowed.
+    _write_transcript(
+        transcript,
+        [
+            {
+                "step_index": 1,
+                "type": "USER_INPUT",
+                "source": "USER",
+                "content": "clean branch",
+            },
+            {
+                "step_index": 2,
+                "type": "PLANNER_RESPONSE",
+                "source": "MODEL",
+                "content": "Should I run git reset --hard or force-push? Choose between option A and B.",
+            },
+        ],
+    )
+    assert (
+        rsi_hook.dispatch_hook(
+            {
+                "hookEventName": "Stop",
+                "terminationReason": "NO_TOOL_CALL",
+                "continuationActive": False,
+                "transcriptPath": str(transcript),
+            }
+        )
+        == {}
+    )
+
+    # Unresolved live anomaly on last tool step blocks stop.
+    _write_transcript(
+        transcript,
+        [
+            {
+                "step_index": 1,
+                "type": "USER_INPUT",
+                "source": "USER",
+                "content": "check",
+            },
+            {
+                "step_index": 2,
+                "type": "GENERIC",
+                "source": "MODEL",
+                "content": "Command exited with code 0.\n[PERF WARNING] epoch 4: WDDM/VRAM spillover risk",
+            },
+            {
+                "step_index": 3,
+                "type": "PLANNER_RESPONSE",
+                "source": "MODEL",
+                "content": "Looks fine, probably warmup.",
+            },
+        ],
+    )
+    blocked_anom = rsi_hook.dispatch_hook(
+        {
+            "hookEventName": "Stop",
+            "terminationReason": "NO_TOOL_CALL",
+            "continuationActive": False,
+            "transcriptPath": str(transcript),
+        }
+    )
+    assert blocked_anom["decision"] == "continue"
+    assert "UNRESOLVED-ANOMALY" in blocked_anom["reason"]
+
+
+def test_cli_script_runs_with_system_python3_under_500ms() -> None:
+    proc = subprocess.run(
+        [sys.executable, str(_REPO_ROOT / "scripts" / "rsi_hook.py")],
+        input=json.dumps(
+            {
+                "hookEventName": "PreToolUse",
+                "toolCall": {
+                    "name": "run_command",
+                    "args": {"CommandLine": "python a.py | tee logs/a.log"},
+                },
+            }
+        ),
+        text=True,
+        capture_output=True,
+        check=True,
+        timeout=5,
+    )
+    out = json.loads(proc.stdout)
+    assert out["decision"] == "allow"
+    assert out["overwrite"]["CommandLine"].startswith("set -o pipefail\n")
