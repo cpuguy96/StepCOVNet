@@ -361,6 +361,68 @@ def test_stop_hook_blocks_lazy_ask_and_unresolved_anomaly_without_looping(
     )
 
 
+def test_high_data_stall_and_low_gpu_util_detected_in_user_pasted_logs(
+    tmp_path: pathlib.Path,
+) -> None:
+    pasted = (
+        "[ep 016/030] loss=0.94982 val_loss=0.10811 lr=1.21e-04 "
+        "(368.90s data=63.57s gpu=166.57s val=138.74s)"
+    )
+    assert "HIGH_DATA_STALL" in rsi_hook.detect_anomalies_in_text(pasted)
+    assert "HIGH_DATA_STALL" not in rsi_hook.detect_anomalies_in_text(
+        "[ep 016/030] (180.0s data=5.00s gpu=166.57s val=8.00s)"
+    )
+    assert "HIGH_DATA_STALL" not in rsi_hook.detect_anomalies_in_text(
+        "[ep 001/002] (4.0s data=2.00s gpu=1.00s val=1.00s)"
+    )
+    assert "LOW_GPU_UTIL" in rsi_hook.detect_anomalies_in_text(
+        "[perf-steady] ep=17 gpu_s=171.30 steps=500 gpu_util_pct=57 gpu_mem_pct=49"
+    )
+    assert "LOW_GPU_UTIL" not in rsi_hook.detect_anomalies_in_text(
+        "[perf-steady] ep=17 gpu_s=120.00 steps=500 gpu_util_pct=88 gpu_mem_pct=65"
+    )
+
+    transcript = tmp_path / "transcript.jsonl"
+    art_dir = tmp_path / "artifacts"
+    _write_transcript(
+        transcript,
+        [
+            {
+                "step_index": 1,
+                "type": "USER_INPUT",
+                "source": "USER",
+                "content": pasted,
+            },
+            {
+                "step_index": 2,
+                "type": "PLANNER_RESPONSE",
+                "source": "MODEL",
+                "content": "0 warnings, looks great!",
+            },
+        ],
+    )
+    pre = rsi_hook.dispatch_hook(
+        {
+            "hookEventName": "PreInvocation",
+            "conversationId": "conv-user-paste",
+            "artifactDirectoryPath": str(art_dir),
+            "transcriptPath": str(transcript),
+        }
+    )
+    assert "HIGH_DATA_STALL" in pre["injectSteps"][0]["systemMessage"]["systemMessage"]
+
+    blocked = rsi_hook.dispatch_hook(
+        {
+            "hookEventName": "Stop",
+            "terminationReason": "NO_TOOL_CALL",
+            "continuationActive": False,
+            "transcriptPath": str(transcript),
+        }
+    )
+    assert blocked["decision"] == "continue"
+    assert "HIGH_DATA_STALL" in blocked["reason"]
+
+
 def test_cli_script_runs_with_system_python3_under_500ms() -> None:
     proc = subprocess.run(
         [sys.executable, str(_REPO_ROOT / "scripts" / "rsi_hook.py")],

@@ -23,6 +23,11 @@ _POWERSHELL_RE = re.compile(r"\bTee-Object\b|\$LASTEXITCODE\b")
 
 _CMD_EXIT_RE = re.compile(r"Command exited with code (-?\d+)\.")
 _TASK_RESULT_RE = re.compile(r'Task id "[^"]+" finished with result:')
+_EPOCH_TIMING_RE = re.compile(r"\bdata=(\d+(?:\.\d+)?)s\s+gpu=(\d+(?:\.\d+)?)s\b")
+_STEADY_GPU_UTIL_RE = re.compile(r"\[perf-steady\][^\n]*\bgpu_util_pct=(\d+)\b")
+_DATA_STALL_MIN_SECONDS = 10.0
+_DATA_STALL_MAX_RATIO = 0.15
+_LOW_GPU_UTIL_THRESHOLD_PCT = 75
 
 _ANOMALY_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("PERF_WARNING", re.compile(r"\[PERF WARNING\]")),
@@ -110,12 +115,22 @@ def _tail_transcript_rows(transcript_path: str) -> list[dict[str, Any]]:
 
 
 def _current_turn_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Slice ``rows`` to steps at or after the most recent ``USER_INPUT``."""
+    """Slice ``rows`` to steps starting at the most recent ``USER_INPUT``."""
     last_user_idx = -1
     for idx, row in enumerate(rows):
         if row.get("type") == "USER_INPUT" or row.get("source") == "USER":
             last_user_idx = idx
-    return rows[last_user_idx + 1 :] if last_user_idx >= 0 else rows[-25:]
+    return rows[last_user_idx:] if last_user_idx >= 0 else rows[-25:]
+
+
+def _is_user_input_row(row: dict[str, Any]) -> bool:
+    """Return True when ``row`` is the user's message for the current turn."""
+    return bool(row.get("type") == "USER_INPUT" or row.get("source") == "USER")
+
+
+def _is_anomaly_scannable_row(row: dict[str, Any]) -> bool:
+    """Return True for command/task outputs or user-pasted logs."""
+    return _is_command_or_task_output(row) or _is_user_input_row(row)
 
 
 def _is_command_or_task_output(row: dict[str, Any]) -> bool:
@@ -169,6 +184,23 @@ def detect_anomalies_in_text(
             continue
         if pattern.search(text):
             hits.append(label)
+    for m_ep in _EPOCH_TIMING_RE.finditer(text):
+        data_s = float(m_ep.group(1))
+        gpu_s = float(m_ep.group(2))
+        total_s = data_s + gpu_s
+        if (
+            data_s >= _DATA_STALL_MIN_SECONDS
+            and total_s > 0.0
+            and (data_s / total_s) > _DATA_STALL_MAX_RATIO
+        ):
+            if "HIGH_DATA_STALL" not in hits:
+                hits.append("HIGH_DATA_STALL")
+            break
+    for m_util in _STEADY_GPU_UTIL_RE.finditer(text):
+        if int(m_util.group(1)) < _LOW_GPU_UTIL_THRESHOLD_PCT:
+            if "LOW_GPU_UTIL" not in hits:
+                hits.append("LOW_GPU_UTIL")
+            break
     return hits
 
 
@@ -267,7 +299,7 @@ def handle_pre_invocation(payload: dict[str, Any]) -> dict[str, Any]:
     newest_step = -1
     newest_hits: list[str] = []
     for row in rows:
-        if not _is_command_or_task_output(row):
+        if not _is_anomaly_scannable_row(row):
             continue
         step_idx = row.get("step_index")
         if not isinstance(step_idx, int) or step_idx <= last_alerted_step:
@@ -341,7 +373,7 @@ def handle_stop(payload: dict[str, Any]) -> dict[str, Any]:
             tool_name = tool_name_map.get(step_idx, "")
             if tool_name not in _PASSIVE_TOOLS:
                 last_active_tool_step = step_idx
-        if _is_command_or_task_output(row):
+        if _is_anomaly_scannable_row(row):
             hits = detect_anomalies_in_text(
                 str(row.get("content", "")),
                 command_hint=cmd_map.get(step_idx, ""),

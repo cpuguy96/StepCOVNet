@@ -236,7 +236,7 @@ def query_cuda_vram_pressure(device: torch.device) -> tuple[float, float] | None
             )
         )
         return (peak / float(1024**3), total / float(1024**3))
-    except (RuntimeError, AssertionError, ValueError):
+    except (RuntimeError, AssertionError, ValueError, TypeError):
         return None
 
 
@@ -290,7 +290,8 @@ def collect_epoch_perf_warnings(
     warned_flags: set[str] | None = None,
     cuda_steady_gpu_threshold_s: float = 60.0,
     tpu_steady_gpu_threshold_s: float = 110.0,
-    low_gpu_util_threshold_pct: float = 50.0,
+    data_stall_ratio_threshold: float = 0.15,
+    low_gpu_util_threshold_pct: float = 75.0,
     steady_epoch: int = 2,
     peak_vram_gib: float | None = None,
     total_vram_gib: float | None = None,
@@ -304,11 +305,14 @@ def collect_epoch_perf_warnings(
     seen = warned_flags if warned_flags is not None else set()
     warnings: list[str] = []
     train_step_s = float(data_s) + float(gpu_s)
-    if train_step_s >= 5.0 and (float(data_s) / max(train_step_s, 1e-6)) > 0.30:
+    if train_step_s >= 5.0 and (float(data_s) / max(train_step_s, 1e-6)) > float(
+        data_stall_ratio_threshold
+    ):
         stall_pct = 100.0 * float(data_s) / train_step_s
+        thr_pct = 100.0 * float(data_stall_ratio_threshold)
         warnings.append(
             f"[PERF WARNING] epoch {int(epoch_num)}: CPU data stall "
-            f"{data_s:.1f}s/{train_step_s:.1f}s ({stall_pct:.1f}% > 30%; "
+            f"{data_s:.1f}s/{train_step_s:.1f}s ({stall_pct:.1f}% > {thr_pct:.0f}%; "
             "increase prefetch or steps_per_chart)."
         )
 

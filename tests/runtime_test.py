@@ -301,11 +301,30 @@ class RuntimeTests(unittest.TestCase):
         )
         joined = "\n".join(msgs)
         self.assertIn("CPU data stall", joined)
+        self.assertIn("> 15%", joined)
         self.assertIn("validation 70.0s > GPU train 65.0s", joined)
         self.assertIn("CUDA steady-state GPU time 65.0s > 60.0s", joined)
         self.assertIn("running in fp32", joined)
         self.assertIn("uncompiled eager", joined)
-        self.assertIn("low CUDA GPU utilization 25% < 50%", joined)
+        self.assertIn("low CUDA GPU utilization 25% < 75%", joined)
+
+        # Sub-30% data stall (20% > 15%) and 57% GPU util (<75%) both warn.
+        mid_msgs = runtime.collect_epoch_perf_warnings(
+            epoch_num=2,
+            device=fake_cuda,
+            data_s=40.0,
+            gpu_s=160.0,
+            val_s=10.0,
+            steps_per_epoch=50,
+            amp_dtype=torch.bfloat16,
+            compiled=True,
+            should_eval=True,
+            gpu_util_pct=57.0,
+            warned_flags=set(),
+        )
+        mid_joined = "\n".join(mid_msgs)
+        self.assertIn("CPU data stall 40.0s/200.0s (20.0% > 15%", mid_joined)
+        self.assertIn("low CUDA GPU utilization 57% < 75%", mid_joined)
 
         # Once-per-run flags do not repeat on epoch 3
         msgs_ep3 = runtime.collect_epoch_perf_warnings(

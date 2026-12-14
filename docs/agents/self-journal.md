@@ -44,6 +44,7 @@ Create `docs/agents/journal/YYYY-MM-DD/JRN-YYYYMMDD-NN.md` (with frontmatter or 
 
 | ID | Timestamp | Category | Title |
 | -- | --------- | -------- | ----- |
+| [JRN-20261214-02](journal/2026-12-14/JRN-20261214-02.md) | 2026-12-14 01:32 CST | steering | Align live CPU data stall (>15%) and GPU util (<75%) alarms across perf.py and rsi_hook.py (incl. user-pasted logs) |
 | [JRN-20261214-01](journal/2026-12-14/JRN-20261214-01.md) | 2026-12-14 00:47:00 | steering | Block schedule-timer bypass of [RSI-HOOK:UNRESOLVED-ANOMALY] and eliminate 15x-37x fp16->fp32->fp16 Tri-SSL loader bottleneck |
 | [JRN-20261213-12](journal/2026-12-13/JRN-20261213-12.md) | 2026-12-13 19:05:00 | steering | Add mechanical CUDA peak-VRAM telemetry and >=88% WDDM spillover warning across all trainers after rationalizing Ep 3 [PERF WARNING] |
 | [JRN-20261213-11](journal/2026-12-13/JRN-20261213-11.md) | 2026-12-13 18:46:00 | steering | Fix val Tri-SSL <=20 GiB OOM & sibling split cap, de-compress continuous-rsi.md to plain English, and document Control-leakage eval confound |
@@ -63,5 +64,4 @@ Create `docs/agents/journal/YYYY-MM-DD/JRN-YYYYMMDD-NN.md` (with frontmatter or 
 | [JRN-20261211-02](journal/2026-12-11/JRN-20261211-02.md) | 2026-12-11 14:58:24 | mistake | Trace `site-packages/` deprecation warnings to repo callers and fix corrupt OggS test stubs |
 | [JRN-20261211-01](journal/2026-12-11/JRN-20261211-01.md) | 2026-12-11 00:41:06 | mistake | Enforce real E2E CLI verification and inference corpus-load hygiene |
 | [JRN-20261210-03](journal/2026-12-10/JRN-20261210-03.md) | 2026-12-10 22:52:20 | mistake | Enforce E2E crossover/candle guardrails, scoreboard columns, and mandatory post-shift decode reset |
-| [JRN-20261210-02](journal/2026-12-10/JRN-20261210-02.md) | 2026-12-10 15:54:50 | mistake | Auto-enable CUDA `--compile` on Colab GPU launches and ban cloning stale `jit_compile: false` templates |
 *(Older entries archived in [journal/INDEX_ARCHIVE.md](journal/INDEX_ARCHIVE.md).)*
