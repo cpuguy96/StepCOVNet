@@ -195,6 +195,51 @@ def format_perf_meta_line(
     )
 
 
+def query_host_ram_pressure() -> tuple[float, float] | None:
+    """Return ``(process_rss_gib, total_ram_gib)`` on Linux/POSIX hosts, or None."""
+    try:
+        rss_kib: int | None = None
+        with pathlib.Path("/proc/self/status").open(encoding="utf-8") as fh:
+            for line in fh:
+                if line.startswith("VmRSS:"):
+                    parts = line.split()
+                    if len(parts) >= 2:
+                        rss_kib = int(parts[1])
+                    break
+        total_kib: int | None = None
+        with pathlib.Path("/proc/meminfo").open(encoding="utf-8") as fh:
+            for line in fh:
+                if line.startswith("MemTotal:"):
+                    parts = line.split()
+                    if len(parts) >= 2:
+                        total_kib = int(parts[1])
+                    break
+        if rss_kib is None or total_kib is None or total_kib <= 0:
+            return None
+        return (float(rss_kib) / float(1024**2), float(total_kib) / float(1024**2))
+    except (OSError, ValueError):
+        return None
+
+
+def query_cuda_vram_pressure(device: torch.device) -> tuple[float, float] | None:
+    """Return ``(peak_reserved_gib, total_vram_gib)`` for a CUDA device, or None."""
+    if device.type != "cuda" or not torch.cuda.is_available():
+        return None
+    try:
+        total = float(torch.cuda.get_device_properties(device).total_memory)
+        if total <= 0.0:
+            return None
+        peak = float(
+            max(
+                torch.cuda.max_memory_reserved(device),
+                torch.cuda.memory_reserved(device),
+            )
+        )
+        return (peak / float(1024**3), total / float(1024**3))
+    except (RuntimeError, AssertionError, ValueError):
+        return None
+
+
 def format_steady_perf_line(
     *,
     epoch_num: int,
@@ -203,6 +248,8 @@ def format_steady_perf_line(
     batch_size: int,
     gpu_util_pct: float | None = None,
     gpu_mem_pct: float | None = None,
+    peak_vram_gib: float | None = None,
+    total_vram_gib: float | None = None,
 ) -> str:
     """Format a steady-state ``[perf-steady]`` throughput and utilization line."""
     steps = max(1, int(steps_per_epoch))
@@ -210,10 +257,21 @@ def format_steady_perf_line(
     samples_per_s = float(steps * max(1, int(batch_size))) / max(float(gpu_s), 1e-6)
     util_str = f"{gpu_util_pct:.0f}" if gpu_util_pct is not None else "na"
     mem_str = f"{gpu_mem_pct:.0f}" if gpu_mem_pct is not None else "na"
+    vram_str = ""
+    if (
+        peak_vram_gib is not None
+        and total_vram_gib is not None
+        and float(total_vram_gib) > 0.0
+    ):
+        vram_pct = 100.0 * float(peak_vram_gib) / float(total_vram_gib)
+        vram_str = (
+            f" vram={float(peak_vram_gib):.2f}/{float(total_vram_gib):.2f}GiB"
+            f"({vram_pct:.0f}%)"
+        )
     return (
         f"[perf-steady] ep={int(epoch_num)} gpu_s={float(gpu_s):.2f} steps={steps} "
         f"ms_per_step={ms_per_step:.1f} samples_per_s={samples_per_s:.1f} "
-        f"gpu_util_pct={util_str} gpu_mem_pct={mem_str}"
+        f"gpu_util_pct={util_str} gpu_mem_pct={mem_str}{vram_str}"
     )
 
 
@@ -234,6 +292,13 @@ def collect_epoch_perf_warnings(
     tpu_steady_gpu_threshold_s: float = 110.0,
     low_gpu_util_threshold_pct: float = 50.0,
     steady_epoch: int = 2,
+    peak_vram_gib: float | None = None,
+    total_vram_gib: float | None = None,
+    vram_spillover_ratio: float = 0.88,
+    host_rss_gib: float | None = None,
+    host_total_ram_gib: float | None = None,
+    host_ram_oom_ratio: float = 0.85,
+    prior_min_steady_gpu_s: float | None = None,
 ) -> list[str]:
     """Collect unified ``[PERF WARNING]`` messages for a completed epoch."""
     seen = warned_flags if warned_flags is not None else set()
@@ -326,6 +391,68 @@ def collect_epoch_perf_warnings(
             )
             seen.add("low_gpu_util")
 
+    if device.type == "cuda" and "cuda_vram_spillover" not in seen:
+        vram_peak = peak_vram_gib
+        vram_total = total_vram_gib
+        if vram_peak is None or vram_total is None:
+            queried = query_cuda_vram_pressure(device)
+            if queried is not None:
+                vram_peak, vram_total = queried
+        if (
+            vram_peak is not None
+            and vram_total is not None
+            and float(vram_total) > 0.0
+            and (float(vram_peak) / float(vram_total)) >= float(vram_spillover_ratio)
+        ):
+            pct = 100.0 * float(vram_peak) / float(vram_total)
+            warnings.append(
+                f"[PERF WARNING] epoch {int(epoch_num)}: CUDA peak reserved VRAM "
+                f"{float(vram_peak):.2f}/{float(vram_total):.2f} GiB "
+                f"({pct:.0f}% >= {100.0 * float(vram_spillover_ratio):.0f}%; "
+                "WDDM/VRAM spillover risk — check batch_size, expandable_segments, "
+                "in-place aug, or empty_cache)."
+            )
+            seen.add("cuda_vram_spillover")
+
+    if "host_ram_oom_risk" not in seen:
+        rss_gib = host_rss_gib
+        ram_gib = host_total_ram_gib
+        if rss_gib is None or ram_gib is None:
+            queried_ram = query_host_ram_pressure()
+            if queried_ram is not None:
+                rss_gib, ram_gib = queried_ram
+        if (
+            rss_gib is not None
+            and ram_gib is not None
+            and float(ram_gib) > 0.0
+            and (float(rss_gib) / float(ram_gib)) >= float(host_ram_oom_ratio)
+        ):
+            pct = 100.0 * float(rss_gib) / float(ram_gib)
+            warnings.append(
+                f"[PERF WARNING] epoch {int(epoch_num)}: host RSS "
+                f"{float(rss_gib):.2f}/{float(ram_gib):.2f} GiB "
+                f"({pct:.0f}% >= {100.0 * float(host_ram_oom_ratio):.0f}%; "
+                "OOM SIGKILL risk — reduce lazy_mert_cache_size or num_workers)."
+            )
+            seen.add("host_ram_oom_risk")
+
+    if (
+        device.type == "cuda"
+        and int(epoch_num) > steady_ep
+        and prior_min_steady_gpu_s is not None
+        and float(prior_min_steady_gpu_s) >= 5.0
+        and float(gpu_s) > 2.0 * float(prior_min_steady_gpu_s)
+        and (float(gpu_s) - float(prior_min_steady_gpu_s)) >= 30.0
+        and "cuda_gpu_spike" not in seen
+    ):
+        ratio = float(gpu_s) / float(prior_min_steady_gpu_s)
+        warnings.append(
+            f"[PERF WARNING] epoch {int(epoch_num)}: CUDA GPU time spiked "
+            f"{float(gpu_s):.1f}s vs prior steady min {float(prior_min_steady_gpu_s):.1f}s "
+            f"({ratio:.1f}x; possible WDDM paging, thermal throttle, or swap thrash)."
+        )
+        seen.add("cuda_gpu_spike")
+
     return warnings
 
 
@@ -340,4 +467,6 @@ __all__ = [
     "format_steady_perf_line",
     "load_mono_audio_cached",
     "query_cuda_utilization",
+    "query_cuda_vram_pressure",
+    "query_host_ram_pressure",
 ]

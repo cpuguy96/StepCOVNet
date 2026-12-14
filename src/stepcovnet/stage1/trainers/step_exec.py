@@ -108,6 +108,7 @@ def compute_batch_loss(
                 max_frames=flags.beat_grid_jitter_max_frames,
                 training=True,
                 slots=slots,
+                inplace=(not is_tpu),
             )
         if not is_tpu:
             for key in ("audio", "transient", "beat_act"):
@@ -454,6 +455,7 @@ def run_train_epoch(
                     if raw_hold_dur_targets is not None
                     else None
                 )
+            del raw_batch, raw_inputs, raw_slots, raw_mask, raw_hold_slots
             if not is_tpu:
                 for key in (
                     "audio",

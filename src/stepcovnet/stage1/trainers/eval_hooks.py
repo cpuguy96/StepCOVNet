@@ -392,6 +392,7 @@ def log_epoch_diagnostics(
     peak_mem_util_pct: float | None,
     warned_flags: set[str],
     steady_epoch: int | None = None,
+    prior_min_steady_gpu_s: float | None = None,
 ) -> None:
     """Print per-epoch loss/timing line, steady GPU line, and any perf warnings."""
     resolved_steady_ep = (
@@ -410,6 +411,13 @@ def log_epoch_diagnostics(
         f"({elapsed:.2f}s data={data_s:.2f}s gpu={gpu_s:.2f}s val={val_s:.2f}s)",
         flush=True,
     )
+    vram_pressure = (
+        runtime.perf.query_cuda_vram_pressure(target_device)
+        if target_device.type == "cuda"
+        else None
+    )
+    peak_vram_gib = vram_pressure[0] if vram_pressure is not None else None
+    total_vram_gib = vram_pressure[1] if vram_pressure is not None else None
     if epoch_num in (2, resolved_steady_ep):
         print(
             runtime.format_steady_perf_line(
@@ -419,6 +427,8 @@ def log_epoch_diagnostics(
                 batch_size=int(batch_size),
                 gpu_util_pct=peak_gpu_util_pct,
                 gpu_mem_pct=peak_mem_util_pct,
+                peak_vram_gib=peak_vram_gib,
+                total_vram_gib=total_vram_gib,
             ),
             flush=True,
         )
@@ -435,6 +445,9 @@ def log_epoch_diagnostics(
         gpu_util_pct=peak_gpu_util_pct if epoch_num == resolved_steady_ep else None,
         warned_flags=warned_flags,
         steady_epoch=resolved_steady_ep,
+        peak_vram_gib=peak_vram_gib,
+        total_vram_gib=total_vram_gib,
+        prior_min_steady_gpu_s=prior_min_steady_gpu_s,
     ):
         print(perf_msg, flush=True)
 

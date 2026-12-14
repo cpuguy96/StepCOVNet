@@ -68,6 +68,10 @@ class LossFlags:
     hold_active_loss_weight: float = 0.0
     hold_active_pos_weight: float = 2.5
     use_hold_active: bool = False
+    jump_event_loss_weight: float = 0.0
+    jump_event_pos_weight: float = 6.0
+    jump_event_dice_weight: float = 0.25
+    use_jump_event: bool = False
 
 
 @dataclasses.dataclass(frozen=True)
@@ -155,6 +159,14 @@ def compute_loss_flags(experiment: config.ItgptExperimentConfig) -> LossFlags:
             "hold_active_loss_weight > 0 requires model.hold_active_head=True"
         )
     use_hold_active = bool(m_cfg.hold_active_head and hold_active_loss_weight > 0.0)
+    jump_event_loss_weight = float(r_cfg.jump_event_loss_weight)
+    jump_event_pos_weight = float(r_cfg.jump_event_pos_weight)
+    jump_event_dice_weight = float(r_cfg.jump_event_dice_weight)
+    if jump_event_loss_weight > 0.0 and not m_cfg.jump_event_head:
+        raise ValueError(
+            "jump_event_loss_weight > 0 requires model.jump_event_head=True"
+        )
+    use_jump_event = bool(m_cfg.jump_event_head and jump_event_loss_weight > 0.0)
     hold_end_slot_pos_weight = float(r_cfg.hold_end_slot_pos_weight)
     inside_hold_fp_neg_weight = float(r_cfg.inside_hold_fp_neg_weight)
     hold_event_jump_neg_weight = float(r_cfg.hold_event_jump_neg_weight)
@@ -167,6 +179,7 @@ def compute_loss_flags(experiment: config.ItgptExperimentConfig) -> LossFlags:
         or hold_event_end_loss_mult > 1.0
         or hold_event_end_active_loss_weight > 0.0
         or use_hold_active
+        or use_jump_event
     )
     needs_hold_targets = bool(
         use_hold_event or hold_end_slot_pos_weight > 1.0 or include_hold_context_targets
@@ -175,6 +188,7 @@ def compute_loss_flags(experiment: config.ItgptExperimentConfig) -> LossFlags:
         use_beat_aux
         or use_hold_event
         or use_hold_active
+        or use_jump_event
         or use_beat_vocab
         or use_beat_card
         or use_beat_trans
@@ -236,6 +250,10 @@ def compute_loss_flags(experiment: config.ItgptExperimentConfig) -> LossFlags:
         hold_active_loss_weight=hold_active_loss_weight,
         hold_active_pos_weight=hold_active_pos_weight,
         use_hold_active=use_hold_active,
+        jump_event_loss_weight=jump_event_loss_weight,
+        jump_event_pos_weight=jump_event_pos_weight,
+        jump_event_dice_weight=jump_event_dice_weight,
+        use_jump_event=use_jump_event,
     )
 
 
@@ -420,6 +438,25 @@ def build_step_callables(
                     batch_mask,
                     grid_weights=eff_grid_w,
                     pos_weight=flags.hold_active_pos_weight,
+                    normalize_by_valid_beats=criterion.normalize_by_valid_beats,
+                )
+            )
+        if (
+            flags.use_jump_event
+            and aux_x is not None
+            and "jump_logits" in aux_x
+            and batch_hold_slots is not None
+        ):
+            step_loss = (
+                step_loss
+                + flags.jump_event_loss_weight
+                * losses.compute_jump_event_loss(
+                    aux_x["jump_logits"],
+                    batch_hold_slots,
+                    batch_mask,
+                    grid_weights=eff_grid_w,
+                    pos_weight=flags.jump_event_pos_weight,
+                    dice_weight=flags.jump_event_dice_weight,
                     normalize_by_valid_beats=criterion.normalize_by_valid_beats,
                 )
             )
@@ -689,6 +726,7 @@ def build_step_callables(
                 max_frames=max_jitter,
                 training=True,
                 slots=step_slots,
+                inplace=(target_device.type != "tpu"),
             )
 
         beat_grid_jitter_fn = _jitter_step

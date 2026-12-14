@@ -174,9 +174,12 @@ def prefill_member_gpu_inputs(
                         unique_proxies, key=lambda p: p.n_steps, reverse=True
                     )
                     ddcl_k_steps = int(ds.ddcl_audio_steps)
-                    ddcl_chunk_steps = max(
-                        64,
-                        min(512, 65536 // max(1, u_cnt * max(1, ddcl_k_steps))),
+                    ddcl_chunk_steps = freerun_state.resolve_ddcl_audio_chunk_steps(
+                        u_cnt,
+                        ddcl_k_steps,
+                        tail_shape,
+                        device=device,
+                        amp_dtype=amp_dtype,
                     )
                     paf_sorted = freerun_state.precompute_ddcl_chunked_audio(
                         mdl,
@@ -335,8 +338,14 @@ def trim_cuda_prefill_pool_if_high(
     snap = eval_common.resolve_facade_hook(
         "_cuda_vram_snapshot", static_runners.cuda_vram_snapshot
     )(device)
-    if snap is not None and snap[3] > 0.0 and snap[1] > max_frac * snap[3]:
-        torch.cuda.empty_cache()
+    if snap is not None and snap[3] > 0.0:
+        eff_frac = (
+            min(float(max_frac), 0.55)
+            if snap[3] <= 10.5 * (1024**3)
+            else float(max_frac)
+        )
+        if snap[1] > eff_frac * snap[3]:
+            torch.cuda.empty_cache()
 
 
 init_member_cache_padded = member_prefill_inplace.init_member_cache_padded

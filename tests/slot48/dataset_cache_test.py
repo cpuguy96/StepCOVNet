@@ -155,7 +155,19 @@ class DatasetCacheModuleTest(unittest.TestCase):
                 dataset_cache.effective_lazy_cache_size(
                     128, has_ssd_cache=True, n_ssl_streams=3
                 ),
-                21,
+                8,
+            )
+            self.assertEqual(
+                dataset_cache.effective_lazy_cache_size(
+                    128, has_ssd_cache=False, n_ssl_streams=3
+                ),
+                8,
+            )
+            self.assertEqual(
+                dataset_cache.effective_lazy_cache_size(
+                    128, has_ssd_cache=True, n_ssl_streams=3, split="val"
+                ),
+                2,
             )
             self.assertEqual(
                 dataset_cache.effective_lazy_cache_size(

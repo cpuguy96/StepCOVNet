@@ -118,6 +118,7 @@ def setup_ensemble_runners(
         )
         cached_fused = static_runners.FUSED_ENSEMBLE_RUNNER_CACHE.get(fused_rkey)
         if cached_fused is not None:
+            fused_runner_mod.trim_cuda_prefill_pool_if_high(device)
             stream_ok = True
             for mi, mp in enumerate(prep.member_prepared):
                 ms = fused_runner_mod.prefill_member_gpu_inputs(

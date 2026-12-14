@@ -696,8 +696,34 @@ def _cleanup_stale_processes(
     return killed
 
 
+def _release_kernel_cuda_memory() -> None:
+    """Drop leftover CUDA tensors/modules in the interactive Colab kernel before reuse."""
+    import gc as _gc
+
+    try:
+        import torch as _torch
+    except Exception:
+        return
+    if not _torch.cuda.is_available():
+        return
+    gdict = globals()
+    dropped = 0
+    for key in list(gdict.keys()):
+        if key.startswith("_") or key in ("os", "sys", "pathlib", "shutil", "subprocess", "hashlib", "importlib", "time", "signal", "json"):
+            continue
+        val = gdict.get(key)
+        if isinstance(val, (_torch.Tensor, _torch.nn.Module)):
+            del gdict[key]
+            dropped += 1
+    _gc.collect()
+    _torch.cuda.empty_cache()
+    if dropped > 0:
+        print(f"[remote] Released {dropped} stale kernel CUDA object(s) before launch", flush=True)
+
+
 if os.environ.get("STEPCOVNET_REUSE_SESSION", "0") == "1":
     _cleanup_stale_processes()
+    _release_kernel_cuda_memory()
 
 work = pathlib.Path("/content/StepCOVNet")
 work.mkdir(parents=True, exist_ok=True)

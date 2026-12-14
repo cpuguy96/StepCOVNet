@@ -17,6 +17,7 @@ def _shift_beat_frame_tensor(
     *,
     f_audio: int,
     beat_mask: torch.Tensor | None = None,
+    inplace: bool = False,
 ) -> torch.Tensor:
     """Shift ``(B, T, F, ...)`` along flattened ``T * F`` frames with zero padding."""
     if tensor.ndim < 4:
@@ -41,19 +42,48 @@ def _shift_beat_frame_tensor(
             and df_t.device.type == "cpu"
         ):
             shifts = df_t.tolist()
-            out = torch.zeros_like(flat)
-            for b_idx, shift in enumerate(shifts):
-                s = int(shift)
-                if s == 0:
-                    out[b_idx].copy_(flat[b_idx])
-                elif s > 0:
-                    if s < total_frames:
-                        out[b_idx, s:].copy_(flat[b_idx, :-s])
-                else:
-                    abs_s = -s
-                    if abs_s < total_frames:
-                        out[b_idx, :-abs_s].copy_(flat[b_idx, abs_s:])
-            shifted = out.reshape(tensor.shape)
+            if inplace and not tensor.requires_grad and flat.is_contiguous():
+                chunk_frames = 4096
+                for b_idx, shift in enumerate(shifts):
+                    s = int(shift)
+                    if s == 0:
+                        continue
+                    row = flat[b_idx]
+                    if abs(s) >= total_frames:
+                        row.zero_()
+                    elif s > 0:
+                        end = total_frames
+                        while end > s:
+                            start = max(s, end - chunk_frames)
+                            row[start:end].copy_(row[start - s : end - s].clone())
+                            end = start
+                        row[:s].zero_()
+                    else:
+                        abs_s = -s
+                        start = 0
+                        limit = total_frames - abs_s
+                        while start < limit:
+                            end = min(limit, start + chunk_frames)
+                            row[start:end].copy_(
+                                row[start + abs_s : end + abs_s].clone()
+                            )
+                            start = end
+                        row[limit:].zero_()
+                shifted = flat.reshape(tensor.shape)
+            else:
+                out = torch.zeros_like(flat)
+                for b_idx, shift in enumerate(shifts):
+                    s = int(shift)
+                    if s == 0:
+                        out[b_idx].copy_(flat[b_idx])
+                    elif s > 0:
+                        if s < total_frames:
+                            out[b_idx, s:].copy_(flat[b_idx, :-s])
+                    else:
+                        abs_s = -s
+                        if abs_s < total_frames:
+                            out[b_idx, :-abs_s].copy_(flat[b_idx, abs_s:])
+                shifted = out.reshape(tensor.shape)
             if beat_mask is not None:
                 mask_view = beat_mask.view(
                     batch_size, n_beats, *([1] * (tensor.ndim - 2))
@@ -110,6 +140,7 @@ def apply_beat_grid_jitter_aug(
     slots: torch.Tensor | None = None,
     shift_frames: torch.Tensor | None = None,
     generator: torch.Generator | None = None,
+    inplace: bool = False,
 ) -> tuple[dict[str, torch.Tensor], torch.Tensor | None]:
     """Apply per-sample sub-beat frame jitter during training.
 
@@ -202,15 +233,23 @@ def apply_beat_grid_jitter_aug(
 
     updated = dict(inputs)
     updated["audio"] = _shift_beat_frame_tensor(
-        audio, df, f_audio=f_audio, beat_mask=beat_mask
+        audio, df, f_audio=f_audio, beat_mask=beat_mask, inplace=inplace
     )
     if "transient" in inputs:
         updated["transient"] = _shift_beat_frame_tensor(
-            inputs["transient"], df, f_audio=f_audio, beat_mask=beat_mask
+            inputs["transient"],
+            df,
+            f_audio=f_audio,
+            beat_mask=beat_mask,
+            inplace=inplace,
         )
     if "beat_act" in inputs:
         updated["beat_act"] = _shift_beat_frame_tensor(
-            inputs["beat_act"], df, f_audio=f_audio, beat_mask=beat_mask
+            inputs["beat_act"],
+            df,
+            f_audio=f_audio,
+            beat_mask=beat_mask,
+            inplace=inplace,
         )
 
     new_offsets = subslot_offsets

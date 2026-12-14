@@ -512,6 +512,15 @@ def audit_train_log_perf(
         reasons.append(
             f"steady_gpu>{int(round(eff_steady_gpu_threshold_s))}s({med_gpu_s:.1f}s)"
         )
+    if len(steady_gpu_values) >= 2:
+        min_steady_g = min(steady_gpu_values)
+        max_steady_g = max(steady_gpu_values)
+        if (
+            min_steady_g >= 5.0
+            and max_steady_g > 2.0 * min_steady_g
+            and (max_steady_g - min_steady_g) >= 30.0
+        ):
+            reasons.append(f"gpu_spike({max_steady_g:.1f}s>{2.0 * min_steady_g:.1f}s)")
     if meta_device == "cuda" and med_gpu_s >= 5.0 and meta_amp == "fp32":
         reasons.append("cuda_fp32")
     if meta_device == "cuda" and med_gpu_s >= 10.0 and meta_compile == "false":

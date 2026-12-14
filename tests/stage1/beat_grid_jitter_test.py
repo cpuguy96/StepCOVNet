@@ -581,3 +581,39 @@ class BeatGridJitterTest(unittest.TestCase):
                 buffers=bufs_val,
             )
             spy_jit.assert_not_called()
+
+    def test_inplace_shift_matches_out_of_place_bit_for_bit(self) -> None:
+        torch.manual_seed(19)
+        n_beats = 96  # 96 * 48 = 4608 > 4096 chunk boundary
+        inputs, slots, _, subslot_offsets = _make_48f_batch(
+            batch_size=3,
+            n_beats=n_beats,
+            real_beats=(90, 96, 80),
+            n_frames=48,
+        )
+        shifts = torch.tensor([2, -3, 0], dtype=torch.long)
+        ref_inputs = {k: v.clone() for k, v in inputs.items()}
+        inp_inputs = {k: v.clone() for k, v in inputs.items()}
+        ref_out, ref_off = augmentation.apply_beat_grid_jitter_aug(
+            ref_inputs,
+            subslot_offsets.clone(),
+            max_frames=3,
+            training=True,
+            slots=slots,
+            shift_frames=shifts,
+            inplace=False,
+        )
+        inp_out, inp_off = augmentation.apply_beat_grid_jitter_aug(
+            inp_inputs,
+            subslot_offsets.clone(),
+            max_frames=3,
+            training=True,
+            slots=slots,
+            shift_frames=shifts,
+            inplace=True,
+        )
+        for key in ("audio", "transient", "beat_act"):
+            torch.testing.assert_close(inp_out[key], ref_out[key], atol=0.0, rtol=0.0)
+        assert ref_off is not None and inp_off is not None
+        torch.testing.assert_close(inp_off, ref_off, atol=0.0, rtol=0.0)
+        self.assertEqual(inp_out["audio"].data_ptr(), inp_inputs["audio"].data_ptr())

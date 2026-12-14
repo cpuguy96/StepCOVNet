@@ -436,7 +436,19 @@ def train_placement(
     es_patience = int(experiment.run.early_stopping_patience)
     backup_every = int(experiment.run.backup_every_epochs)
     tpu_sync_every = max(1, int(experiment.run.tpu_sync_every_steps))
-    val_eval_batch_size = 8 if is_tpu else 4
+    cuda_total_vram_gib: float | None = None
+    if target_device.type == "cuda" and torch.cuda.is_available():
+        try:
+            cuda_total_vram_gib = float(
+                torch.cuda.get_device_properties(target_device).total_memory
+            ) / float(1024**3)
+        except (RuntimeError, AssertionError):
+            cuda_total_vram_gib = None
+    constrained_vram = cuda_total_vram_gib is not None and cuda_total_vram_gib <= 10.5
+    val_eval_batch_size = 8 if is_tpu else (2 if constrained_vram else 4)
+    total_audio_feature_dim = (
+        int(feature_dim or 0) + int(secondary_feature_dim) + int(tertiary_feature_dim)
+    )
     last_completed_epoch = start_epoch
 
     buffers = loss_step.build_criterion_buffers(criterion, raw_model)
@@ -465,13 +477,15 @@ def train_placement(
     prefetch_iter: prefetch.ThreadedPrefetchIter | None = None
     cuda_prefetch_iter: cuda_prefetch.CudaAsyncBatchPrefetcher | None = None
     perf_warned: set[str] = set()
-    steady_epoch = (
-        3 if (is_compiled and target_device.type == "cuda" and total_epochs >= 3) else 2
-    )
+    min_steady_gpu_s: float | None = None
+    steady_offset = 3 if (is_compiled and target_device.type == "cuda") else 2
+    steady_epoch = min(total_epochs, start_epoch + steady_offset)
     eager_eval_on_compiled = bool(is_compiled and not is_tpu)
     try:
         use_cuda_prefetch = cuda_prefetch.should_use_cuda_async_prefetch(
-            target_device, is_tpu=is_tpu
+            target_device,
+            is_tpu=is_tpu,
+            feature_dim=total_audio_feature_dim,
         )
         if use_cuda_prefetch:
             # CudaAsyncBatchPrefetcher already pulls from train_iter on a background
@@ -583,6 +597,8 @@ def train_placement(
                 if eval_every > 0 and (
                     epoch_num % eval_every == 0 or epoch_num == total_epochs
                 ):
+                    if constrained_vram:
+                        torch.cuda.empty_cache()
                     (
                         slot_f1_log_str,
                         best_slot_f1,
@@ -609,6 +625,15 @@ def train_placement(
                         es_patience=es_patience,
                         best_slot_f1_path=best_slot_f1_path,
                     )
+                    if constrained_vram:
+                        torch.cuda.empty_cache()
+                elif (
+                    constrained_vram
+                    and cuda_total_vram_gib is not None
+                    and torch.cuda.memory_reserved(target_device)
+                    > 0.80 * cuda_total_vram_gib * float(1024**3)
+                ):
+                    torch.cuda.empty_cache()
 
                 val_s = time.perf_counter() - t_val0
                 eval_hooks.log_epoch_diagnostics(
@@ -631,7 +656,14 @@ def train_placement(
                     peak_mem_util_pct=peak_mem_util_pct,
                     warned_flags=perf_warned,
                     steady_epoch=steady_epoch,
+                    prior_min_steady_gpu_s=min_steady_gpu_s,
                 )
+                if epoch_num >= steady_epoch and float(gpu_s) > 0.0:
+                    min_steady_gpu_s = (
+                        float(gpu_s)
+                        if min_steady_gpu_s is None
+                        else min(min_steady_gpu_s, float(gpu_s))
+                    )
 
             if backup_every > 0 and (epoch_num % backup_every == 0 or stopped_early):
                 if is_tpu:

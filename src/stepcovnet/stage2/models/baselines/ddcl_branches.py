@@ -117,6 +117,39 @@ class _DdclStepMertBranch(nn.Module):
         self.out_drop = nn.Dropout(float(dropout))
         common._init_module(self.proj)
 
+    def project_step_audio(self, step_audio: torch.Tensor) -> torch.Tensor:
+        """Pool pre/post halves and project per-step MERT windows ``(..., W, D)``.
+
+        Args:
+            step_audio: Raw ``(..., W, D)`` step windows or pre-pooled
+                ``(..., 2, D)`` ``[pre_mean, post_mean]`` tensors.
+
+        Returns:
+            Projected per-step embeddings ``(..., hidden_dim)``.
+        """
+        if step_audio.size(-2) == 2:
+            pre_mean = step_audio[..., 0, :]
+            post_mean = step_audio[..., 1, :]
+        else:
+            mid = step_audio.size(-2) // 2
+            pre_mean = step_audio[..., : mid + 1, :].mean(dim=-2)
+            post_mean = step_audio[..., mid:, :].mean(dim=-2)
+        pooled = torch.cat([self.norm(pre_mean), self.norm(post_mean)], dim=-1)
+        return nn_func.gelu(self.proj(pooled))
+
+    def forward_projected(self, projected_seq: torch.Tensor) -> torch.Tensor:
+        """Run the 2-layer LSTM over pre-projected step windows ``(N, K, H)``.
+
+        Args:
+            projected_seq: Pre-projected step sequence ``(N, K, hidden_dim)``.
+
+        Returns:
+            Final LSTM hidden state ``(N, hidden_dim)``.
+        """
+        x = self.in_drop(projected_seq)
+        out, _ = common._run_lstm(self.lstm, x)
+        return self.out_drop(out[:, -1, :])
+
     def forward(self, audio_seq: torch.Tensor) -> torch.Tensor:
         """Pool pre/post halves of each step's MERT window and run a 2-layer LSTM.
 
@@ -130,17 +163,7 @@ class _DdclStepMertBranch(nn.Module):
         Returns:
             Final LSTM hidden state ``(B, hidden_dim)``.
         """
-        if audio_seq.size(2) == 2:
-            pre_mean = audio_seq[:, :, 0, :]
-            post_mean = audio_seq[:, :, 1, :]
-        else:
-            mid = audio_seq.size(2) // 2
-            pre_mean = audio_seq[:, :, : mid + 1, :].mean(dim=2)
-            post_mean = audio_seq[:, :, mid:, :].mean(dim=2)
-        pooled = torch.cat([self.norm(pre_mean), self.norm(post_mean)], dim=-1)
-        x = self.in_drop(nn_func.gelu(self.proj(pooled)))
-        out, _ = common._run_lstm(self.lstm, x)
-        return self.out_drop(out[:, -1, :])
+        return self.forward_projected(self.project_step_audio(audio_seq))
 
 
 class _DdclFutureRhythmBranch(nn.Module):
@@ -274,6 +297,89 @@ class BidirectionalAudioRhythmEncoder(nn.Module):
         for block in self.blocks:
             h = block(h, cond, valid_mask=valid_mask)
         return self.out_norm(h)
+
+
+def precompute_ddcl_padded_mert_features(
+    module: Any,
+    *,
+    aud_padded: torch.Tensor,
+    k_steps: int,
+    max_n: int,
+    valid_mask_2d: torch.Tensor | None = None,
+    step_dtype: torch.dtype = torch.float32,
+    chunk_steps: int = 128,
+) -> dict[str, torch.Tensor]:
+    """Project step-MERT audio once per step before unfolding ``k_steps`` LSTM windows.
+
+    Avoids materializing ``2 * K`` overlapping raw ``(B, cs, K, W, D)`` tensors in
+    VRAM while preserving exact outputs on both valid and zero-padded positions.
+    """
+    b_cnt = int(aud_padded.shape[0])
+    total_len = int(aud_padded.shape[1])
+    tail_shape = tuple(int(d) for d in aud_padded.shape[2:])
+    k_pad = max(0, int(k_steps) - 1)
+    cs = max(1, int(chunk_steps))
+    proj_cs = max(16, min(256, 4096 // max(1, b_cnt)))
+
+    def _run_branch(branch: _DdclStepMertBranch, *, is_future: bool) -> torch.Tensor:
+        if max_n <= 0:
+            return aud_padded.new_empty((b_cnt, 0, 0), dtype=step_dtype)
+        proj_chunks = [
+            branch.project_step_audio(
+                common._match_audio_dtype(
+                    aud_padded[:, t0 : min(total_len, t0 + proj_cs)], step_dtype
+                )
+            )
+            for t0 in range(0, total_len, proj_cs)
+        ]
+        proj_all = torch.cat(proj_chunks, dim=1)
+        del proj_chunks
+
+        zero_feat: torch.Tensor | None = None
+        if valid_mask_2d is not None:
+            zero_step = aud_padded.new_zeros((1, 1, *tail_shape))
+            zero_proj = branch.project_step_audio(
+                common._match_audio_dtype(zero_step, step_dtype)
+            )
+            zero_feat = branch.forward_projected(
+                zero_proj.expand(1, int(k_steps), -1)
+            ).view(1, 1, -1)
+
+        out_chunks: list[torch.Tensor] = []
+        for c0 in range(0, max_n, cs):
+            c1 = min(max_n, c0 + cs)
+            ln = c1 - c0
+            if is_future:
+                x_win = (
+                    proj_all[:, c0 + k_pad : c1 + 2 * k_pad]
+                    .unfold(1, int(k_steps), 1)
+                    .movedim(-1, 2)
+                    .flip(2)
+                    .contiguous()
+                )
+            else:
+                x_win = (
+                    proj_all[:, c0 : c1 + k_pad]
+                    .unfold(1, int(k_steps), 1)
+                    .movedim(-1, 2)
+                    .contiguous()
+                )
+            feat = branch.forward_projected(x_win.flatten(0, 1)).view(b_cnt, ln, -1)
+            del x_win
+            if valid_mask_2d is not None and zero_feat is not None:
+                feat = torch.where(
+                    valid_mask_2d[:, c0:c1].unsqueeze(-1),
+                    feat,
+                    zero_feat.to(dtype=feat.dtype),
+                )
+            out_chunks.append(feat)
+        del proj_all
+        return torch.cat(out_chunks, dim=1)
+
+    return {
+        "past_feat": _run_branch(module.past_branch, is_future=False),
+        "future_feat": _run_branch(module.future_branch, is_future=True),
+    }
 
 
 def _precompute_ddcl_audio_features(

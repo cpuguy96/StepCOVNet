@@ -549,14 +549,18 @@ def effective_lazy_cache_size(
     *,
     has_ssd_cache: bool,
     n_ssl_streams: int = 1,
+    split: str = "train",
 ) -> int:
-    """Cap in-RAM LRU song count by host RAM and SSL stream width.
+    """Cap in-RAM LRU song count by host RAM, split, and SSL stream width.
 
-    On <=20 GiB hosts with SSD beat caching enabled, scales the song cap
-    inversely with ``n_ssl_streams`` (64 / 32 / 21, floor 8). On larger hosts
-    (e.g. 53 GiB Colab L4), caps multi-stream (``n_ssl_streams >= 2``) caches
-    so train LRU + val evaluation + TorchInductor buffers stay inside host RAM
-    instead of triggering Linux OOM SIGKILL (-9).
+    On <=20 GiB hosts:
+    - ``split == "val"`` iterates sequentially song-by-song, so capping at 2
+      songs preserves 100% same-song multi-difficulty reuse while preventing
+      ~2 GiB of dead val tensors from leaking into RAM after Ep 2 eval.
+    - Tri-SSL (``n_ssl_streams >= 3``) is capped at 8 songs (~0.8 GiB) even
+      without SSD caching so train + val + KD teacher + CUDA context never
+      trigger Linux OOM SIGKILL (-9).
+    - Single/dual-SSL with SSD caching uses ``64 // streams`` (64 / 32).
     """
     if requested <= 0:
         return int(requested)
@@ -568,6 +572,10 @@ def effective_lazy_cache_size(
     )()
     streams = max(1, int(n_ssl_streams))
     if mem_gib is not None and mem_gib <= CONSTRAINED_RAM_GIB:
+        if str(split).strip().lower() == "val" and streams >= 2:
+            return min(int(requested), 2)
+        if streams >= 3:
+            return min(int(requested), 8)
         if not has_ssd_cache:
             return int(requested)
         stream_cap = max(8, CONSTRAINED_RAM_MAX_SONGS // streams)

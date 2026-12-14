@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import dataclasses
+import math
 from typing import Any, cast
 
 import numpy as np
@@ -14,6 +15,7 @@ from stepcovnet import runtime
 from stepcovnet.core import hold_duration
 from stepcovnet.stage2 import config, constants, datasets, hold_state, motif
 from stepcovnet.stage2.evaluation import eval_common, sampling
+from stepcovnet.stage2.models.baselines import ddcl_branches
 
 
 @dataclasses.dataclass
@@ -408,6 +410,32 @@ def commit_freerun_step_choices(
             prev_tokens[b] = code
 
 
+def resolve_ddcl_audio_chunk_steps(
+    u_cnt: int,
+    k_steps: int,
+    tail_shape: tuple[int, ...],
+    *,
+    device: torch.device,
+    amp_dtype: torch.dtype | None = None,
+) -> int:
+    """Choose a VRAM-bounded chunk length for DDCL audio branch precompute."""
+    elem_bytes = 2 if amp_dtype in (torch.float16, torch.bfloat16) else 4
+    tail_elems = max(1, math.prod(max(1, int(d)) for d in tail_shape))
+    bytes_per_step = max(1, int(u_cnt) * max(1, int(k_steps)) * tail_elems * elem_bytes)
+    budget_mib = 96
+    if device.type == "cuda" and torch.cuda.is_available():
+        try:
+            total_gib = float(
+                torch.cuda.get_device_properties(device).total_memory
+            ) / float(1024**3)
+            if total_gib <= 10.5:
+                budget_mib = 48
+        except Exception:
+            budget_mib = 48
+    target_steps = (budget_mib * 1024 * 1024) // bytes_per_step
+    return max(8, min(512, int(target_steps)))
+
+
 def precompute_ddcl_chunked_audio(
     model: nn.Module,
     mb: list[FreeRunChartState],
@@ -495,6 +523,48 @@ def precompute_ddcl_chunked_audio(
             if shared_aud_cache is not None:
                 shared_aud_cache[fr_key] = fr_full_t
 
+    can_preproject_mert = (
+        aud_padded is not None
+        and getattr(model, "cnn_encoder", None) is None
+        and isinstance(
+            getattr(model, "past_branch", None), ddcl_branches._DdclStepMertBranch
+        )
+        and isinstance(
+            getattr(model, "future_branch", None), ddcl_branches._DdclStepMertBranch
+        )
+    )
+    if can_preproject_mert and aud_padded is not None:
+        valid_mask_2d = valid_t.view(b_cnt, max_n) if valid_t is not None else None
+        step_dtype = amp_dtype if amp_dtype is not None else torch.float32
+        with runtime.autocast_context(device, amp_dtype):
+            out = ddcl_branches.precompute_ddcl_padded_mert_features(
+                model,
+                aud_padded=aud_padded,
+                k_steps=int(k_steps),
+                max_n=max_n,
+                valid_mask_2d=valid_mask_2d,
+                step_dtype=step_dtype,
+                chunk_steps=cs,
+            )
+            if (
+                fr_full_t is not None
+                and getattr(model, "future_rhythm_branch", None) is not None
+            ):
+                r_chunks: list[torch.Tensor] = []
+                for c0 in range(0, max_n, cs):
+                    c1 = min(max_n, c0 + cs)
+                    r_chunks.append(
+                        cast(Any, model)
+                        .future_rhythm_branch(fr_full_t[:, c0:c1].flatten(0, 1))
+                        .view(b_cnt, c1 - c0, -1)
+                    )
+                out["rhythm_feat"] = (
+                    torch.cat(r_chunks, dim=1)
+                    if r_chunks
+                    else fr_full_t.new_empty((b_cnt, 0, 0), dtype=step_dtype)
+                )
+        return out
+
     chunks_by_key: dict[str, list[torch.Tensor]] = {}
     for c0 in range(0, max_n, cs):
         c1 = min(max_n, c0 + cs)
@@ -515,8 +585,8 @@ def precompute_ddcl_chunked_audio(
             )
             if valid_t is not None:
                 v_c = valid_t[:, c0:c1]
-                past_chunk = past_chunk * v_c
-                fut_chunk = fut_chunk * v_c
+                past_chunk.mul_(v_c)
+                fut_chunk.mul_(v_c)
             kw["past_audio_seq"] = past_chunk
             kw["future_audio_seq"] = fut_chunk
         if fr_full_t is not None:

@@ -194,6 +194,8 @@ def build_model(
         arch_common_kwargs["use_hold_duration_head"] = True
     if bool(m_cfg.hold_active_head):
         arch_common_kwargs["hold_active_head"] = True
+    if bool(m_cfg.jump_event_head):
+        arch_common_kwargs["jump_event_head"] = True
     arch = str(m_cfg.model_arch)
     if (
         float(m_cfg.self_cond_prob) > 0.0 or float(m_cfg.self_cond_mask_top_ratio) > 0.0
@@ -519,6 +521,12 @@ def compile_placement_blocks(model: nn.Module) -> None:
             and getattr(he_any, "_compiled_forward_full", None) is None
         ):
             he_any._compiled_forward_full = torch.compile(hold_impl, dynamic=None)
+        hold_all_impl = getattr(he_any, "_forward_all_impl", None)
+        if (
+            callable(hold_all_impl)
+            and getattr(he_any, "_compiled_forward_all", None) is None
+        ):
+            he_any._compiled_forward_all = torch.compile(hold_all_impl, dynamic=None)
     use_ctx = bool(getattr(model, "use_audio_context", False))
     use_nov = bool(getattr(model, "use_acoustic_novelty", False))
     if (

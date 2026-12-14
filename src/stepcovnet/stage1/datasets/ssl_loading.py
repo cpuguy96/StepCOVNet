@@ -377,6 +377,7 @@ def load_split_charts(
             dataset_config.lazy_mert_cache_size,
             has_ssd_cache=(beat_cache_dir is not None),
             n_ssl_streams=1 + int(has_secondary) + int(has_tertiary),
+            split=split,
         )
         if use_lazy_dual
         else 0

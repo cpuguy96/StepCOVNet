@@ -188,3 +188,55 @@ def test_audit_train_log_perf_exempts_ep2_cuda_compile_settle(
     assert report["status"] == "PASS"
     assert report["reasons"] == []
     assert report["median_steady_gpu_s"] == pytest.approx(59.0)
+
+
+def test_collect_epoch_perf_warnings_flags_cuda_vram_spillover() -> None:
+    """Emit mechanical VRAM spillover warning at >=88% reserved VRAM and log vram=."""
+    line = perf_mod.format_steady_perf_line(
+        epoch_num=3,
+        gpu_s=58.0,
+        steps_per_epoch=500,
+        batch_size=4,
+        gpu_util_pct=94.0,
+        gpu_mem_pct=42.0,
+        peak_vram_gib=6.10,
+        total_vram_gib=8.00,
+    )
+    assert "vram=6.10/8.00GiB(76%)" in line
+
+    seen: set[str] = set()
+    ok_msgs = perf_mod.collect_epoch_perf_warnings(
+        epoch_num=3,
+        device=torch.device("cuda", 0),
+        data_s=1.0,
+        gpu_s=55.0,
+        val_s=5.0,
+        steps_per_epoch=500,
+        amp_dtype=torch.float16,
+        compiled=True,
+        gpu_util_pct=92.0,
+        warned_flags=seen,
+        steady_epoch=3,
+        peak_vram_gib=6.10,
+        total_vram_gib=8.00,
+    )
+    assert ok_msgs == []
+
+    spill_msgs = perf_mod.collect_epoch_perf_warnings(
+        epoch_num=4,
+        device=torch.device("cuda", 0),
+        data_s=1.0,
+        gpu_s=55.0,
+        val_s=5.0,
+        steps_per_epoch=500,
+        amp_dtype=torch.float16,
+        compiled=True,
+        gpu_util_pct=92.0,
+        warned_flags=seen,
+        steady_epoch=3,
+        peak_vram_gib=7.68,
+        total_vram_gib=8.00,
+    )
+    assert len(spill_msgs) == 1
+    assert "WDDM/VRAM spillover risk" in spill_msgs[0]
+    assert "96% >= 88%" in spill_msgs[0]

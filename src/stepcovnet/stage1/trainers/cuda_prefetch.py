@@ -14,6 +14,8 @@ from stepcovnet import runtime
 _ALIGN_BYTES = 16
 _HIGH_RAM_SLAB_BYTES = 768 * 1024 * 1024
 _MIN_ASYNC_VRAM_GIB = 6.0
+_MIN_WIDE_SSL_ASYNC_VRAM_GIB = 12.0
+_WIDE_SSL_FEATURE_DIM = 1536
 
 
 def default_max_pinned_slab_bytes(*, ram_gib: float | None = None) -> int:
@@ -34,6 +36,7 @@ def should_use_cuda_async_prefetch(
     device: torch.device,
     *,
     is_tpu: bool = False,
+    feature_dim: int = 0,
 ) -> bool:
     """Return True when asynchronous pinned-slab CUDA H2D prefetching is safe."""
     if is_tpu or device.type != "cuda" or not torch.cuda.is_available():
@@ -43,7 +46,12 @@ def should_use_cuda_async_prefetch(
         vram_gib = float(props.total_memory) / float(1024**3)
     except (RuntimeError, AssertionError):
         return False
-    return vram_gib >= _MIN_ASYNC_VRAM_GIB
+    min_vram = (
+        _MIN_WIDE_SSL_ASYNC_VRAM_GIB
+        if int(feature_dim) >= _WIDE_SSL_FEATURE_DIM
+        else _MIN_ASYNC_VRAM_GIB
+    )
+    return vram_gib >= min_vram
 
 
 def _align_up(offset: int, alignment: int = _ALIGN_BYTES) -> int:

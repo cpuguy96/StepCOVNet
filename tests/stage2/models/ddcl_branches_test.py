@@ -1,9 +1,13 @@
 from __future__ import annotations
 
+import types
 import unittest
+from unittest import mock
 
 import torch
+from torch.nn import functional as nn_func
 
+from stepcovnet.stage2.evaluation import freerun_state
 from stepcovnet.stage2.models.baselines import ddcl_branches
 
 
@@ -70,6 +74,88 @@ class SelectionModelsDdclBranchesTest(unittest.TestCase):
         self.assertEqual(feats["past_feat"].shape, (1, 6, 8))
         self.assertEqual(feats["future_feat"].shape, (1, 6, 8))
         self.assertEqual(feats["rhythm_feat"].shape, (1, 6, 8))
+
+    def test_precompute_ddcl_padded_mert_matches_unfolded_reference(self) -> None:
+        torch.manual_seed(17)
+
+        class _MiniDdclMod(torch.nn.Module):
+            def __init__(self) -> None:
+                super().__init__()
+                self.cnn_encoder = None
+                self.past_branch = ddcl_branches._DdclStepMertBranch(8, 12, 0.0)
+                self.future_branch = ddcl_branches._DdclStepMertBranch(8, 12, 0.0)
+                self.future_rhythm_branch = None
+
+        mod = _MiniDdclMod()
+        mod.eval()
+        k_steps = 5
+        k_pad = k_steps - 1
+        max_n = 11
+        for win_frames in (2, 5):
+            raw = torch.randn(2, max_n, win_frames, 8)
+            raw[1, 7:] = 0.0
+            valid_mask_2d = torch.ones((2, max_n), dtype=torch.bool)
+            valid_mask_2d[1, 7:] = False
+            aud_padded = nn_func.pad(raw, (0, 0, 0, 0, k_pad, k_pad))
+
+            past_ref_in = (
+                aud_padded[:, : max_n + k_pad]
+                .unfold(1, k_steps, 1)
+                .movedim(-1, 2)
+                .contiguous()
+            )
+            fut_ref_in = (
+                aud_padded[:, k_pad : max_n + 2 * k_pad]
+                .unfold(1, k_steps, 1)
+                .movedim(-1, 2)
+                .flip(2)
+                .contiguous()
+            )
+            v4 = valid_mask_2d.view(2, max_n, 1, 1, 1)
+            past_ref_in = past_ref_in * v4
+            fut_ref_in = fut_ref_in * v4
+
+            with torch.no_grad():
+                ref = ddcl_branches._precompute_ddcl_audio_features(
+                    mod,
+                    past_audio_seq=past_ref_in,
+                    future_audio_seq=fut_ref_in,
+                    step_dtype=torch.float32,
+                    chunk_size=4,
+                )
+                fast = ddcl_branches.precompute_ddcl_padded_mert_features(
+                    mod,
+                    aud_padded=aud_padded,
+                    k_steps=k_steps,
+                    max_n=max_n,
+                    valid_mask_2d=valid_mask_2d,
+                    step_dtype=torch.float32,
+                    chunk_steps=4,
+                )
+            torch.testing.assert_close(
+                fast["past_feat"], ref["past_feat"], atol=1e-5, rtol=1e-5
+            )
+            torch.testing.assert_close(
+                fast["future_feat"], ref["future_feat"], atol=1e-5, rtol=1e-5
+            )
+
+    def test_resolve_ddcl_audio_chunk_steps_bounds_constrained_cuda(self) -> None:
+        fake_props = types.SimpleNamespace(total_memory=8 * (1024**3))
+        with (
+            mock.patch.object(torch.cuda, "is_available", return_value=True),
+            mock.patch.object(
+                torch.cuda, "get_device_properties", return_value=fake_props
+            ),
+        ):
+            cs_tight = freerun_state.resolve_ddcl_audio_chunk_steps(
+                30,
+                9,
+                (7, 1024),
+                device=torch.device("cuda:0"),
+                amp_dtype=torch.float16,
+            )
+        self.assertGreaterEqual(cs_tight, 8)
+        self.assertLessEqual(cs_tight, 20)
 
 
 if __name__ == "__main__":
