@@ -76,6 +76,7 @@ _DESTRUCTIVE_OR_CHOICE_RE = re.compile(
     r"\b(?:force[- ]push|reset\s+--hard|delete|drop\s+table|rm\s+-rf|option\s+[ab12]|which\s+(?:of|one)|choose\s+between|prefer)\b",
     re.IGNORECASE,
 )
+_PASSIVE_TOOLS = frozenset({"schedule", "manage_task", "update_focus", "update_steps"})
 
 
 def _tail_transcript_rows(transcript_path: str) -> list[dict[str, Any]]:
@@ -169,6 +170,22 @@ def detect_anomalies_in_text(
         if pattern.search(text):
             hits.append(label)
     return hits
+
+
+def _latest_tool_name_by_step(rows: list[dict[str, Any]]) -> dict[int, str]:
+    """Map result ``step_index`` -> nearest preceding tool call name."""
+    name_map: dict[int, str] = {}
+    last_name = ""
+    for row in rows:
+        if row.get("type") == "PLANNER_RESPONSE":
+            calls = row.get("tool_calls") or []
+            if calls and isinstance(calls[-1], dict):
+                last_name = str(calls[-1].get("name", ""))
+        elif row.get("type") == "GENERIC":
+            step_idx = row.get("step_index")
+            if isinstance(step_idx, int):
+                name_map[step_idx] = last_name
+    return name_map
 
 
 def _latest_tool_command_by_step(rows: list[dict[str, Any]]) -> dict[int, str]:
@@ -271,9 +288,10 @@ def handle_pre_invocation(payload: dict[str, Any]) -> dict[str, Any]:
     sig_str = ", ".join(newest_hits)
     msg = (
         f"[RSI-HOOK:LIVE-ANOMALY step={newest_step}] Actionable signal(s) detected "
-        f"in command output: {sig_str}. Do NOT rationalize as warmup/transient or "
-        "ask permission — inspect live state (e.g. nvidia-smi / dmesg / next epoch "
-        "/ traceback), root-cause, fix mechanically, and verify before moving on."
+        f"in command output: {sig_str}. Do NOT rationalize as warmup/resume refill, "
+        "schedule a timer to wait it out, or ask permission — measure live state "
+        "immediately (vmstat / ps -T / micro-benchmark 1 cold item / nvidia-smi / "
+        "traceback), root-cause, fix mechanically, and verify before moving on."
     )
     return {"injectSteps": [{"systemMessage": {"systemMessage": msg}}]}
 
@@ -311,7 +329,8 @@ def handle_stop(payload: dict[str, Any]) -> dict[str, Any]:
         }
 
     cmd_map = _latest_tool_command_by_step(rows)
-    last_tool_step = -1
+    tool_name_map = _latest_tool_name_by_step(rows)
+    last_active_tool_step = -1
     last_anomaly_step = -1
     last_anomaly_hits: list[str] = []
     for row in rows:
@@ -319,7 +338,9 @@ def handle_stop(payload: dict[str, Any]) -> dict[str, Any]:
         if not isinstance(step_idx, int):
             continue
         if row.get("type") == "GENERIC":
-            last_tool_step = step_idx
+            tool_name = tool_name_map.get(step_idx, "")
+            if tool_name not in _PASSIVE_TOOLS:
+                last_active_tool_step = step_idx
         if _is_command_or_task_output(row):
             hits = detect_anomalies_in_text(
                 str(row.get("content", "")),
@@ -329,15 +350,16 @@ def handle_stop(payload: dict[str, Any]) -> dict[str, Any]:
                 last_anomaly_step = step_idx
                 last_anomaly_hits = hits
 
-    if last_anomaly_step >= 0 and last_anomaly_step == last_tool_step:
+    if last_anomaly_step >= 0 and last_anomaly_step >= last_active_tool_step:
         sig_str = ", ".join(last_anomaly_hits)
         return {
             "decision": "continue",
             "reason": (
                 f"[RSI-HOOK:UNRESOLVED-ANOMALY] Step {last_anomaly_step} reported "
-                f"{sig_str} with no follow-up inspection or fix in this turn. "
-                "Verify live state, fix mechanically if actionable, and confirm "
-                "before stopping."
+                f"{sig_str} with no diagnostic/fix tool call afterward (passive "
+                "timers/status calls like schedule do not resolve anomalies). "
+                "Measure live state (vmstat/ps/nvidia-smi/1-item timing), fix "
+                "mechanically, and verify before stopping."
             ),
         }
     return {}

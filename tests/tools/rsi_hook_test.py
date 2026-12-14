@@ -255,6 +255,111 @@ def test_stop_hook_blocks_lazy_ask_and_unresolved_anomaly_without_looping(
     assert blocked_anom["decision"] == "continue"
     assert "UNRESOLVED-ANOMALY" in blocked_anom["reason"]
 
+    # Calling a passive timer (schedule) after a PERF_WARNING must NOT bypass UNRESOLVED-ANOMALY.
+    _write_transcript(
+        transcript,
+        [
+            {
+                "step_index": 1,
+                "type": "USER_INPUT",
+                "source": "USER",
+                "content": "audit",
+            },
+            {
+                "step_index": 2,
+                "type": "PLANNER_RESPONSE",
+                "source": "MODEL",
+                "tool_calls": [
+                    {"name": "run_command", "args": {"CommandLine": "tail train.log"}}
+                ],
+            },
+            {
+                "step_index": 3,
+                "type": "GENERIC",
+                "source": "MODEL",
+                "content": "Command exited with code 0.\n[PERF WARNING] epoch 11: CPU data stall 545.7s/801.6s (68.1% > 30%)",
+            },
+            {
+                "step_index": 4,
+                "type": "PLANNER_RESPONSE",
+                "source": "MODEL",
+                "tool_calls": [{"name": "schedule", "args": {"DurationSeconds": 600}}],
+            },
+            {
+                "step_index": 5,
+                "type": "GENERIC",
+                "source": "MODEL",
+                "content": "Tool is running as a background task",
+            },
+            {
+                "step_index": 6,
+                "type": "PLANNER_RESPONSE",
+                "source": "MODEL",
+                "content": "Waiting 10 minutes for next epoch.",
+            },
+        ],
+    )
+    blocked_sched = rsi_hook.dispatch_hook(
+        {
+            "hookEventName": "Stop",
+            "terminationReason": "NO_TOOL_CALL",
+            "continuationActive": False,
+            "transcriptPath": str(transcript),
+        }
+    )
+    assert blocked_sched["decision"] == "continue"
+    assert "UNRESOLVED-ANOMALY" in blocked_sched["reason"]
+
+    # Running an actual diagnostic command after the anomaly clears the block.
+    _write_transcript(
+        transcript,
+        [
+            {
+                "step_index": 1,
+                "type": "USER_INPUT",
+                "source": "USER",
+                "content": "audit",
+            },
+            {
+                "step_index": 2,
+                "type": "GENERIC",
+                "source": "MODEL",
+                "content": "Command exited with code 0.\n[PERF WARNING] epoch 11: CPU data stall 545.7s/801.6s",
+            },
+            {
+                "step_index": 3,
+                "type": "PLANNER_RESPONSE",
+                "source": "MODEL",
+                "tool_calls": [
+                    {"name": "run_command", "args": {"CommandLine": "vmstat 1 3"}}
+                ],
+            },
+            {
+                "step_index": 4,
+                "type": "GENERIC",
+                "source": "MODEL",
+                "content": "Command exited with code 0.\nprocs memory io cpu ok",
+            },
+            {
+                "step_index": 5,
+                "type": "PLANNER_RESPONSE",
+                "source": "MODEL",
+                "content": "Measured live state and fixed bottleneck.",
+            },
+        ],
+    )
+    assert (
+        rsi_hook.dispatch_hook(
+            {
+                "hookEventName": "Stop",
+                "terminationReason": "NO_TOOL_CALL",
+                "continuationActive": False,
+                "transcriptPath": str(transcript),
+            }
+        )
+        == {}
+    )
+
 
 def test_cli_script_runs_with_system_python3_under_500ms() -> None:
     proc = subprocess.run(
