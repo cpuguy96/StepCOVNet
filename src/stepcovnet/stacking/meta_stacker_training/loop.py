@@ -25,6 +25,7 @@ def train_meta_stacker_fold(
     model_families: collections.abc.Sequence[str],
     model_backbones: collections.abc.Sequence[str],
     use_kind_calibration_features: bool,
+    stage1_aux_mode: str = "none",
     weights: collections.abc.Sequence[float],
     epochs: int,
     lr: float,
@@ -93,6 +94,7 @@ def train_meta_stacker_fold(
             model_families=model_families,
             model_backbones=model_backbones,
             use_kind_calibration_features=use_kind_calibration_features,
+            stage1_aux_mode=stage1_aux_mode,
             weights=weights,
             dropout=dropout,
         ).to(device)
@@ -202,6 +204,7 @@ def train_meta_stacker_fold(
                             traj_w,
                             n_models=n_models,
                             use_kind_calibration_features=use_kind_calibration_features,
+                            stage1_aux_mode=mdl.stage1_aux_mode,
                         )
                         ep_gpu_items[idx_it] = batches.item_to_device_tensors(
                             refreshed, device=device

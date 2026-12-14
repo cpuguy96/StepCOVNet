@@ -18,9 +18,11 @@ from stepcovnet.stacking.meta_stacker_features import (
     _LOG_N_ARROW_CLASSES,
     _LOG_N_NOTE_KINDS,
     _NOTE_KIND_ONEHOT,
+    STAGE1_AUX_INPUT_DIM,
     compute_backbone_weights,
     fill_step_crossed_row,
     normalize_weights,
+    sanitize_stage1_aux_array,
 )
 from stepcovnet.stage2 import constants, hold_state
 
@@ -188,6 +190,71 @@ def compute_kind_cal_gpu_extras(
     return cand_extra, step_extra
 
 
+def _compute_stage1_aux_gpu_extras(
+    *,
+    mode: str,
+    base_p: torch.Tensor,
+    top_idx: torch.Tensor,
+    nk_onehot: torch.Tensor,
+    s1_aux: torch.Tensor,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Compute Stage-1 aux candidate and step scalar features on GPU."""
+    eps = 1e-5
+    scale = 6.0
+    nk_base = torch.matmul(base_p, nk_onehot).clamp(1e-9, 1.0)
+    cand_nk_oh = nk_onehot[top_idx]  # (B, K, 5)
+
+    p_jump = s1_aux[:, 0].clamp(0.0, 1.0)
+    p_hs = s1_aux[:, 1].clamp(0.0, 1.0)
+    p_he = s1_aux[:, 2].clamp(0.0, 1.0)
+    p_j_c = p_jump.clamp(eps, 1.0 - eps)
+    lj = torch.log(p_j_c / (1.0 - p_j_c)) / scale
+
+    if mode == "jump":
+        is_jmp = cand_nk_oh[:, :, 1]
+        gap_j = p_jump - nk_base[:, 1]
+        cand_extra = torch.stack(
+            [
+                is_jmp * p_jump.unsqueeze(-1),
+                is_jmp * lj.unsqueeze(-1),
+                is_jmp * gap_j.unsqueeze(-1),
+            ],
+            dim=-1,
+        )
+        step_extra = torch.stack([p_jump, lj, gap_j], dim=-1)
+        return cand_extra, step_extra
+
+    p_hs_c = p_hs.clamp(eps, 1.0 - eps)
+    lhs = torch.log(p_hs_c / (1.0 - p_hs_c)) / scale
+    p_he_c = p_he.clamp(eps, 1.0 - eps)
+    lhe = torch.log(p_he_c / (1.0 - p_he_c)) / scale
+    p_tap = (1.0 - p_jump - p_hs - p_he).clamp(eps, 1.0 - eps)
+    ltap = torch.log(p_tap / (1.0 - p_tap)) / scale
+    zeros_b = torch.zeros_like(p_jump)
+    s1_nk = torch.stack([p_tap, p_jump, p_hs, p_he, zeros_b], dim=-1)
+    s1_nk_l = torch.stack([ltap, lj, lhs, lhe, zeros_b], dim=-1)
+
+    cand_s1_p = torch.einsum("bkf,bf->bk", cand_nk_oh, s1_nk)
+    cand_s1_l = torch.einsum("bkf,bf->bk", cand_nk_oh, s1_nk_l)
+    cand_s2_p = torch.einsum("bkf,bf->bk", cand_nk_oh, nk_base)
+    cand_extra = torch.stack([cand_s1_p, cand_s1_l, cand_s1_p - cand_s2_p], dim=-1)
+    step_extra = torch.stack(
+        [
+            p_jump,
+            lj,
+            p_jump - nk_base[:, 1],
+            p_hs,
+            lhs,
+            p_hs - nk_base[:, 2],
+            p_he,
+            lhe,
+            p_he - nk_base[:, 3],
+        ],
+        dim=-1,
+    )
+    return cand_extra, step_extra
+
+
 def refine_step_logits_from_gpu_inputs(
     self: Any,
     step_logits_gpu: torch.Tensor,
@@ -277,9 +344,9 @@ def refine_step_logits_from_gpu_inputs(
         cand_valid.float().unsqueeze(-1),
         crossed_k.unsqueeze(-1),
     ]
-    step_extra_scalars: torch.Tensor | None = None
+    step_extra_parts: list[torch.Tensor] = []
     if self.use_kind_calibration_features:
-        cand_extra, step_extra_scalars = self._compute_kind_cal_gpu_extras(
+        cand_extra, step_extra_kc = self._compute_kind_cal_gpu_extras(
             probs=probs,
             base_p=base_p,
             base_lp_k=base_lp_k,
@@ -288,6 +355,26 @@ def refine_step_logits_from_gpu_inputs(
             nk_onehot=nk_onehot,
         )
         cand_xf_parts.append(cand_extra)
+        step_extra_parts.append(step_extra_kc)
+    s1_aux_mode = getattr(self, "stage1_aux_mode", "none")
+    base_tail_dim = 3 + constants.N_PANELS + len(constants.DIFFICULTY_LABELS)
+    if s1_aux_mode != "none":
+        s1_aux_t = (
+            cpu_tail_t[:, base_tail_dim : base_tail_dim + STAGE1_AUX_INPUT_DIM]
+            if int(cpu_tail_t.shape[1]) >= base_tail_dim + STAGE1_AUX_INPUT_DIM
+            else torch.zeros(
+                (b, STAGE1_AUX_INPUT_DIM), device=target_dev, dtype=torch.float32
+            )
+        )
+        s1_cand_extra, s1_step_extra = _compute_stage1_aux_gpu_extras(
+            mode=s1_aux_mode,
+            base_p=base_p,
+            top_idx=top_idx,
+            nk_onehot=nk_onehot,
+            s1_aux=s1_aux_t,
+        )
+        cand_xf_parts.append(s1_cand_extra)
+        step_extra_parts.append(s1_step_extra)
     cand_xf = torch.cat(cand_xf_parts, dim=-1)
 
     mix_ent = (
@@ -327,9 +414,9 @@ def refine_step_logits_from_gpu_inputs(
         ],
         dim=-1,
     )
-    step_parts = [scalars, cpu_tail_t[:, 3:]]
-    if step_extra_scalars is not None:
-        step_parts.append(step_extra_scalars)
+    step_parts = [scalars, cpu_tail_t[:, 3:base_tail_dim]]
+    if step_extra_parts:
+        step_parts.extend(step_extra_parts)
     step_parts.extend([pool_mean, pool_std])
     step_xf = torch.cat(step_parts, dim=-1)
     delta_z, next_hidden = self.forward_step(
@@ -358,6 +445,7 @@ def refine_step_logits_batched(
     | None = None,
     step_beats: np.ndarray | None = None,
     step_times_sec: np.ndarray | None = None,
+    stage1_aux_probs: np.ndarray | None = None,
     hidden: torch.Tensor | None = None,
     use_cudagraph: bool = True,
     precomputed_legal_np: np.ndarray | None = None,
@@ -420,18 +508,27 @@ def refine_step_logits_batched(
             )
             / _LOG1P_MAX_BEATS
         ).astype(np.float32)
-        cpu_tail_np = np.concatenate(
-            [
-                np.asarray(progress, dtype=np.float32).reshape(b, 1),
-                db_prev_np.reshape(b, 1),
-                db_next_np.reshape(b, 1),
-                np.asarray(holding, dtype=np.float32).reshape(b, constants.N_PANELS),
-                np.asarray(diff_onehot, dtype=np.float32).reshape(
-                    b, len(constants.DIFFICULTY_LABELS)
-                ),
-            ],
-            axis=-1,
-        )
+        tail_parts = [
+            np.asarray(progress, dtype=np.float32).reshape(b, 1),
+            db_prev_np.reshape(b, 1),
+            db_next_np.reshape(b, 1),
+            np.asarray(holding, dtype=np.float32).reshape(b, constants.N_PANELS),
+            np.asarray(diff_onehot, dtype=np.float32).reshape(
+                b, len(constants.DIFFICULTY_LABELS)
+            ),
+        ]
+        if getattr(self, "stage1_aux_mode", "none") != "none":
+            tail_parts.append(
+                sanitize_stage1_aux_array(stage1_aux_probs, expected_leading=(b,))
+            )
+        cpu_tail_np = np.concatenate(tail_parts, axis=-1)
+    base_tail_dim = 3 + constants.N_PANELS + len(constants.DIFFICULTY_LABELS)
+    if (
+        getattr(self, "stage1_aux_mode", "none") != "none"
+        and int(cpu_tail_np.shape[1]) == base_tail_dim
+    ):
+        s1_aux_np = sanitize_stage1_aux_array(stage1_aux_probs, expected_leading=(b,))
+        cpu_tail_np = np.concatenate([cpu_tail_np, s1_aux_np], axis=-1)
 
     if use_cudagraph and target_dev.type == "cuda":
         runner = get_or_create_meta_cg_runner(

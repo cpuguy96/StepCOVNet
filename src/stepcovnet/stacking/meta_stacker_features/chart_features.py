@@ -7,7 +7,7 @@ import collections.abc
 import numpy as np
 
 from stepcovnet.stacking.meta_stacker_features import constants as feat_const
-from stepcovnet.stacking.meta_stacker_features import crossed, groups
+from stepcovnet.stacking.meta_stacker_features import crossed, groups, stage1_aux
 from stepcovnet.stage2 import constants, datasets, hold_state
 
 __all__ = [
@@ -100,6 +100,8 @@ def build_chart_static_features(
     model_families: collections.abc.Sequence[str] | None = None,
     model_backbones: collections.abc.Sequence[str] | None = None,
     use_kind_calibration_features: bool = False,
+    stage1_aux_mode: str = "none",
+    stage1_aux_probs: np.ndarray | None = None,
     top_k: int = feat_const.DEFAULT_META_TOP_K,
     scores_are_logits: bool = False,
 ) -> feat_const.ChartStaticMetaFeatures:
@@ -129,11 +131,16 @@ def build_chart_static_features(
         raise ValueError("model_probs_list must contain at least one model array")
     n_steps = int(chart.n_steps)
     k_val = max(1, min(int(top_k), constants.N_ARROW_CLASSES))
+    eff_s1_mode = feat_const.normalize_stage1_aux_mode(stage1_aux_mode)
     f_cand = feat_const.cand_feature_dim(
-        n_models, use_kind_calibration_features=use_kind_calibration_features
+        n_models,
+        use_kind_calibration_features=use_kind_calibration_features,
+        stage1_aux_mode=eff_s1_mode,
     )
     f_step = feat_const.step_feature_dim(
-        n_models, use_kind_calibration_features=use_kind_calibration_features
+        n_models,
+        use_kind_calibration_features=use_kind_calibration_features,
+        stage1_aux_mode=eff_s1_mode,
     )
 
     if n_steps == 0:
@@ -248,9 +255,9 @@ def build_chart_static_features(
         feat_const._ACTIVE_PANEL_FRAC[top_idx, None],
         zero_dyn,
     ]
-    step_extra_scalars: np.ndarray | None = None
+    step_extra_parts: list[np.ndarray] = []
     if use_kind_calibration_features:
-        cand_extra, step_extra_scalars = _compute_kind_calibration_extras_seq(
+        cand_extra, step_extra_kc = _compute_kind_calibration_extras_seq(
             probs_all,
             base_p,
             base_lp_k,
@@ -259,6 +266,16 @@ def build_chart_static_features(
             bb_weights,
         )
         cand_xf_parts.append(cand_extra)
+        step_extra_parts.append(step_extra_kc)
+    if eff_s1_mode != "none":
+        s1_cand_extra, s1_step_extra = stage1_aux.compute_stage1_aux_extras_seq(
+            base_p,
+            top_idx,
+            stage1_aux_probs,
+            mode=eff_s1_mode,
+        )
+        cand_xf_parts.append(s1_cand_extra)
+        step_extra_parts.append(s1_step_extra)
     cand_xf = np.concatenate(cand_xf_parts, axis=-1).astype(np.float32)
 
     base_p_clip = np.clip(base_p, 1e-9, 1.0)
@@ -336,8 +353,8 @@ def build_chart_static_features(
         axis=-1,
     ).astype(np.float32)
     scalar_parts = [scalar_head, hold_zeros, diff_oh_seq]
-    if step_extra_scalars is not None:
-        scalar_parts.append(step_extra_scalars)
+    if step_extra_parts:
+        scalar_parts.extend(step_extra_parts)
     step_xf = np.concatenate(
         [
             *scalar_parts,
@@ -365,6 +382,8 @@ def build_chart_cand_features(
     model_families: collections.abc.Sequence[str] | None = None,
     model_backbones: collections.abc.Sequence[str] | None = None,
     use_kind_calibration_features: bool = False,
+    stage1_aux_mode: str = "none",
+    stage1_aux_probs: np.ndarray | None = None,
     top_k: int = feat_const.DEFAULT_META_TOP_K,
     scores_are_logits: bool = False,
     history_codes: np.ndarray | None = None,
@@ -398,6 +417,7 @@ def build_chart_cand_features(
         ValueError: If model arrays have mismatched shapes or lengths.
     """
     n_models = len(model_probs_list)
+    eff_s1_mode = feat_const.normalize_stage1_aux_mode(stage1_aux_mode)
     static = build_chart_static_features(
         model_probs_list,
         chart,
@@ -405,6 +425,8 @@ def build_chart_cand_features(
         model_families=model_families,
         model_backbones=model_backbones,
         use_kind_calibration_features=use_kind_calibration_features,
+        stage1_aux_mode=eff_s1_mode,
+        stage1_aux_probs=stage1_aux_probs,
         top_k=top_k,
         scores_are_logits=scores_are_logits,
     )
@@ -438,8 +460,9 @@ def build_chart_cand_features(
     valid_col = 3 * n_models + 19
     crossed_col = 3 * n_models + 20
     f_cand = int(cand_xf_seq.shape[-1])
-    pool_mean_off = 21 + (
-        feat_const._KIND_CAL_STEP_EXTRA_DIM if use_kind_calibration_features else 0
+    pool_mean_off = feat_const.step_pool_mean_offset(
+        use_kind_calibration_features=use_kind_calibration_features,
+        stage1_aux_mode=eff_s1_mode,
     )
     pool_std_off = pool_mean_off + f_cand
 

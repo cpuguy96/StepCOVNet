@@ -18,6 +18,7 @@ from stepcovnet.stacking.meta_stacker_features import (
     DEFAULT_META_TOP_K,
     build_step_cand_features,
     cand_feature_dim,
+    normalize_stage1_aux_mode,
     resolve_backbone_groups,
     resolve_family_groups,
     step_feature_dim,
@@ -53,6 +54,7 @@ class CausalEnsembleMetaStacker(nn.Module):
         model_families: collections.abc.Sequence[str] = (),
         model_backbones: collections.abc.Sequence[str] = (),
         use_kind_calibration_features: bool = False,
+        stage1_aux_mode: str = "none",
         weights: collections.abc.Sequence[float] = (),
         dropout: float = 0.3,
     ) -> None:
@@ -76,13 +78,16 @@ class CausalEnsembleMetaStacker(nn.Module):
         self.seq_dim = max(8, int(seq_dim))
         self.dropout = float(dropout)
         self.use_kind_calibration_features = bool(use_kind_calibration_features)
+        self.stage1_aux_mode = normalize_stage1_aux_mode(stage1_aux_mode)
         self.n_cand_feats = cand_feature_dim(
             self.n_models,
             use_kind_calibration_features=self.use_kind_calibration_features,
+            stage1_aux_mode=self.stage1_aux_mode,
         )
         self.n_step_feats = step_feature_dim(
             self.n_models,
             use_kind_calibration_features=self.use_kind_calibration_features,
+            stage1_aux_mode=self.stage1_aux_mode,
         )
         self.model_families = tuple(str(f) for f in model_families) or tuple(
             f"model_{i}" for i in range(self.n_models)
@@ -401,6 +406,7 @@ class CausalEnsembleMetaStacker(nn.Module):
         foot_state: hold_state.FootStanceState | None = None,
         step_beat: float | None = None,
         step_time_sec: float | None = None,
+        stage1_aux_probs: np.ndarray | None = None,
         hidden: torch.Tensor | None = None,
         device: torch.device | None = None,
     ) -> tuple[np.ndarray, torch.Tensor]:
@@ -440,6 +446,8 @@ class CausalEnsembleMetaStacker(nn.Module):
             model_families=self.model_families,
             model_backbones=self.model_backbones,
             use_kind_calibration_features=self.use_kind_calibration_features,
+            stage1_aux_mode=self.stage1_aux_mode,
+            stage1_aux_probs=stage1_aux_probs,
             holding=holding,
             is_last_step=is_last_step,
             progress=progress,
@@ -536,6 +544,7 @@ class CausalEnsembleMetaStacker(nn.Module):
         | None = None,
         step_beats: np.ndarray | None = None,
         step_times_sec: np.ndarray | None = None,
+        stage1_aux_probs: np.ndarray | None = None,
         hidden: torch.Tensor | None = None,
         use_cudagraph: bool = True,
         precomputed_legal_np: np.ndarray | None = None,
@@ -555,6 +564,7 @@ class CausalEnsembleMetaStacker(nn.Module):
             foot_states=foot_states,
             step_beats=step_beats,
             step_times_sec=step_times_sec,
+            stage1_aux_probs=stage1_aux_probs,
             hidden=hidden,
             use_cudagraph=use_cudagraph,
             precomputed_legal_np=precomputed_legal_np,

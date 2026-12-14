@@ -130,6 +130,39 @@ def main(argv: list[str] | None = None) -> None:
         help="Enable cross-backbone and 5-way note-kind calibration features.",
     )
     parser.add_argument(
+        "--stage1_aux_mode",
+        type=str,
+        choices=meta_stacker.STAGE1_AUX_MODES,
+        default="none",
+        help="Optional Stage-1 auxiliary prior mode ('none', 'jump', 'jump_hold').",
+    )
+    parser.add_argument(
+        "--stage1_jump_probs_npz",
+        nargs="+",
+        default=None,
+        help="One or more Stage-1 val_probs*.npz files providing jump_probs.",
+    )
+    parser.add_argument(
+        "--stage1_jump_weights",
+        nargs="+",
+        type=float,
+        default=None,
+        help="Optional blend weights matching --stage1_jump_probs_npz.",
+    )
+    parser.add_argument(
+        "--stage1_hold_probs_npz",
+        nargs="+",
+        default=None,
+        help="One or more Stage-1 val_probs*.npz files providing hold_start/end probs.",
+    )
+    parser.add_argument(
+        "--stage1_hold_weights",
+        nargs="+",
+        type=float,
+        default=None,
+        help="Optional blend weights matching --stage1_hold_probs_npz.",
+    )
+    parser.add_argument(
         "--cache_dir",
         type=str,
         default="_tmp/logits_cache_94v",
@@ -270,14 +303,42 @@ def main(argv: list[str] | None = None) -> None:
         print(f"Loaded cache: {c_path.name} ({len(arrs)} charts)")
         per_model_charts.append(arrs)
 
+    stage1_aux_mode = meta_stacker.normalize_stage1_aux_mode(args.stage1_aux_mode)
+    s1_aux_per_chart: list[np.ndarray] | None = None
+    if stage1_aux_mode != "none":
+        jump_npzs = [
+            ROOT / p if not pathlib.Path(p).is_absolute() else pathlib.Path(p)
+            for p in (args.stage1_jump_probs_npz or [])
+        ]
+        hold_npzs = [
+            ROOT / p if not pathlib.Path(p).is_absolute() else pathlib.Path(p)
+            for p in (args.stage1_hold_probs_npz or [])
+        ]
+        if not jump_npzs:
+            raise ValueError(
+                f"--stage1_aux_mode={stage1_aux_mode!r} requires --stage1_jump_probs_npz"
+            )
+        if stage1_aux_mode == "jump_hold" and not hold_npzs:
+            hold_npzs = list(jump_npzs)
+        s1_aux_per_chart = meta_stacker.align_stage1_npz_aux_probs(
+            ref_charts,
+            jump_npz_paths=jump_npzs,
+            hold_npz_paths=hold_npzs if stage1_aux_mode == "jump_hold" else (),
+            jump_weights=args.stage1_jump_weights,
+            hold_weights=args.stage1_hold_weights
+            if args.stage1_hold_probs_npz
+            else args.stage1_jump_weights,
+        )
+
     print(
         f"Building causal Top-{args.top_k} meta features over {len(ref_charts)} charts "
         f"(models={n_models}, kind_cal={bool(args.use_kind_calibration_features)}, "
-        f"backbones={model_backbones}, device={device})..."
+        f"stage1_aux={stage1_aux_mode}, backbones={model_backbones}, device={device})..."
     )
     items: list[dict[str, Any]] = []
     for c_idx, ch in enumerate(ref_charts):
         m_list = [per_model_charts[m_i][c_idx] for m_i in range(n_models)]
+        s1_aux_ch = s1_aux_per_chart[c_idx] if s1_aux_per_chart is not None else None
         top_idx, base_lp_k, cand_xf, step_xf, cand_valid, base_lp_full = (
             meta_stacker.build_chart_cand_features(
                 m_list,
@@ -286,29 +347,32 @@ def main(argv: list[str] | None = None) -> None:
                 model_families=model_families,
                 model_backbones=model_backbones,
                 use_kind_calibration_features=bool(args.use_kind_calibration_features),
+                stage1_aux_mode=stage1_aux_mode,
+                stage1_aux_probs=s1_aux_ch,
                 top_k=args.top_k,
                 scores_are_logits=True,
             )
         )
         targets_arr = np.asarray(ch.arrow_codes, dtype=np.int64)
-        items.append(
-            {
-                "chart_idx": c_idx,
-                "song_key": ch.song_key,
-                "chart": ch,
-                "per_model_logits": m_list,
-                "top_idx": top_idx,
-                "base_lp_topk": base_lp_k,
-                "cand_xf": cand_xf,
-                "step_xf": step_xf,
-                "cand_valid": cand_valid,
-                "base_lp_full": base_lp_full,
-                "targets": targets_arr,
-                "traj_weights": meta_stacker_training.compute_trajectory_step_weights(
-                    targets_arr, hold_span_bonus=float(args.hold_span_bonus)
-                ),
-            }
-        )
+        item_dict: dict[str, Any] = {
+            "chart_idx": c_idx,
+            "song_key": ch.song_key,
+            "chart": ch,
+            "per_model_logits": m_list,
+            "top_idx": top_idx,
+            "base_lp_topk": base_lp_k,
+            "cand_xf": cand_xf,
+            "step_xf": step_xf,
+            "cand_valid": cand_valid,
+            "base_lp_full": base_lp_full,
+            "targets": targets_arr,
+            "traj_weights": meta_stacker_training.compute_trajectory_step_weights(
+                targets_arr, hold_span_bonus=float(args.hold_span_bonus)
+            ),
+        }
+        if s1_aux_ch is not None:
+            item_dict["stage1_aux_probs"] = s1_aux_ch
+        items.append(item_dict)
 
     base_logits_all = np.concatenate([it["base_lp_full"] for it in items], axis=0)
     targets_all = np.concatenate([it["targets"] for it in items], axis=0)
@@ -343,6 +407,7 @@ def main(argv: list[str] | None = None) -> None:
             model_families=model_families,
             model_backbones=model_backbones,
             use_kind_calibration_features=bool(args.use_kind_calibration_features),
+            stage1_aux_mode=stage1_aux_mode,
             weights=weights,
             epochs=args.epochs,
             lr=args.lr,
@@ -411,6 +476,7 @@ def main(argv: list[str] | None = None) -> None:
         model_families=model_families,
         model_backbones=model_backbones,
         use_kind_calibration_features=bool(args.use_kind_calibration_features),
+        stage1_aux_mode=stage1_aux_mode,
         weights=weights,
         epochs=best_ep,
         lr=args.lr,
@@ -439,6 +505,7 @@ def main(argv: list[str] | None = None) -> None:
             "base_metrics": base_metrics,
             "oof_metrics": best_metrics,
             "use_kind_calibration_features": bool(args.use_kind_calibration_features),
+            "stage1_aux_mode": stage1_aux_mode,
             "model_backbones": list(model_backbones),
             "rollout_ss_prob": float(args.rollout_ss_prob),
             "stage1_dt_jitter_sec": float(args.stage1_dt_jitter_sec),
@@ -467,6 +534,7 @@ def main(argv: list[str] | None = None) -> None:
                 "use_kind_calibration_features": bool(
                     args.use_kind_calibration_features
                 ),
+                "stage1_aux_mode": stage1_aux_mode,
                 "model_backbones": list(model_backbones),
                 "rollout_ss_prob": float(args.rollout_ss_prob),
                 "stage1_dt_jitter_sec": float(args.stage1_dt_jitter_sec),

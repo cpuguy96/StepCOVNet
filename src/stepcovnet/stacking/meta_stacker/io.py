@@ -70,6 +70,8 @@ def save_meta_stacker_checkpoint(
         cfg_out["model_backbones"] = list(model.model_backbones)
     if model.use_kind_calibration_features:
         cfg_out["use_kind_calibration_features"] = True
+    if getattr(model, "stage1_aux_mode", "none") != "none":
+        cfg_out["stage1_aux_mode"] = str(model.stage1_aux_mode)
     payload: dict[str, Any] = {
         "format": model_mod.META_STACKER_FORMAT,
         "config": cfg_out,
@@ -123,6 +125,7 @@ def load_meta_stacker_checkpoint(
         use_kind_calibration_features=bool(
             cfg.get("use_kind_calibration_features", False)
         ),
+        stage1_aux_mode=str(cfg.get("stage1_aux_mode", "none")),
         weights=cfg.get("weights", ()),
         dropout=float(cfg.get("dropout", 0.3)),
     )

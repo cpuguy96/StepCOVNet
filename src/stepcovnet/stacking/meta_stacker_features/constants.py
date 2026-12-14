@@ -17,6 +17,18 @@ _LOG_N_NOTE_KINDS = math.log(float(constants.N_NOTE_KINDS))
 _LOG1P_MAX_BEATS = math.log1p(float(constants.MAX_DELTA_BEATS))
 _KIND_CAL_CAND_EXTRA_DIM = 6
 _KIND_CAL_STEP_EXTRA_DIM = 15
+STAGE1_AUX_MODES: tuple[str, ...] = ("none", "jump", "jump_hold")
+STAGE1_AUX_INPUT_DIM = 3
+_STAGE1_AUX_CAND_DIM: dict[str, int] = {
+    "none": 0,
+    "jump": 3,
+    "jump_hold": 3,
+}
+_STAGE1_AUX_STEP_DIM: dict[str, int] = {
+    "none": 0,
+    "jump": 3,
+    "jump_hold": 9,
+}
 
 _PRESS_DIGITS_MASK: np.ndarray = (constants.ARROW_TO_DIGITS == 1) | (
     constants.ARROW_TO_DIGITS == 2
@@ -97,10 +109,46 @@ def difficulty_to_index(difficulty: str) -> int:
     return 3
 
 
+def normalize_stage1_aux_mode(mode: str | None) -> str:
+    """Validate and canonicalize ``stage1_aux_mode``."""
+    key = "none" if mode is None else str(mode).strip().lower()
+    if not key:
+        key = "none"
+    if key not in STAGE1_AUX_MODES:
+        raise ValueError(
+            f"Unsupported stage1_aux_mode={mode!r}; expected one of {STAGE1_AUX_MODES}"
+        )
+    return key
+
+
+def stage1_aux_cand_dim(mode: str | None) -> int:
+    """Return per-candidate extra feature count for ``stage1_aux_mode``."""
+    return int(_STAGE1_AUX_CAND_DIM[normalize_stage1_aux_mode(mode)])
+
+
+def stage1_aux_step_dim(mode: str | None) -> int:
+    """Return per-step scalar extra feature count for ``stage1_aux_mode``."""
+    return int(_STAGE1_AUX_STEP_DIM[normalize_stage1_aux_mode(mode)])
+
+
+def step_pool_mean_offset(
+    *,
+    use_kind_calibration_features: bool = False,
+    stage1_aux_mode: str = "none",
+) -> int:
+    """Return starting column of ``pool_mean`` inside ``step_xf``."""
+    return (
+        21
+        + (_KIND_CAL_STEP_EXTRA_DIM if use_kind_calibration_features else 0)
+        + stage1_aux_step_dim(stage1_aux_mode)
+    )
+
+
 def cand_feature_dim(
     n_models: int,
     *,
     use_kind_calibration_features: bool = False,
+    stage1_aux_mode: str = "none",
 ) -> int:
     """Return per-candidate feature count for ``n_models`` ensemble members.
 
@@ -108,12 +156,15 @@ def cand_feature_dim(
         n_models: Number of Stage-2 models combined by the meta-stacker.
         use_kind_calibration_features: Whether cross-backbone and note-kind
             calibration features are appended.
+        stage1_aux_mode: Optional Stage-1 auxiliary prior mode
+            (``"none"``, ``"jump"``, or ``"jump_hold"``).
 
     Returns:
-        Integer candidate feature count ``3 * n_models + 21`` (or ``+ 27``
-        when ``use_kind_calibration_features`` is True).
+        Integer candidate feature count.
     """
-    extra = _KIND_CAL_CAND_EXTRA_DIM if use_kind_calibration_features else 0
+    extra = (_KIND_CAL_CAND_EXTRA_DIM if use_kind_calibration_features else 0) + (
+        stage1_aux_cand_dim(stage1_aux_mode)
+    )
     return 3 * int(n_models) + 21 + extra
 
 
@@ -121,6 +172,7 @@ def step_feature_dim(
     n_models: int,
     *,
     use_kind_calibration_features: bool = False,
+    stage1_aux_mode: str = "none",
 ) -> int:
     """Return per-step context feature count for ``n_models`` ensemble members.
 
@@ -128,16 +180,20 @@ def step_feature_dim(
         n_models: Number of Stage-2 models combined by the meta-stacker.
         use_kind_calibration_features: Whether cross-backbone and note-kind
             calibration features are appended.
+        stage1_aux_mode: Optional Stage-1 auxiliary prior mode
+            (``"none"``, ``"jump"``, or ``"jump_hold"``).
 
     Returns:
         Integer step context feature count.
     """
-    base_scalars = 21 + (
-        _KIND_CAL_STEP_EXTRA_DIM if use_kind_calibration_features else 0
+    base_scalars = step_pool_mean_offset(
+        use_kind_calibration_features=use_kind_calibration_features,
+        stage1_aux_mode=stage1_aux_mode,
     )
     return base_scalars + 2 * cand_feature_dim(
         n_models,
         use_kind_calibration_features=use_kind_calibration_features,
+        stage1_aux_mode=stage1_aux_mode,
     )
 
 

@@ -8,7 +8,7 @@ import math
 import numpy as np
 
 from stepcovnet.stacking.meta_stacker_features import constants as feat_const
-from stepcovnet.stacking.meta_stacker_features import crossed, groups
+from stepcovnet.stacking.meta_stacker_features import crossed, groups, stage1_aux
 from stepcovnet.stage2 import constants, hold_state
 
 __all__ = ["build_step_cand_features"]
@@ -99,6 +99,8 @@ def _extract_step_meta_features_from_dists(
     fam_groups: list[list[int]],
     bb_weights: np.ndarray | None = None,
     use_kind_calibration_features: bool = False,
+    stage1_aux_mode: str = "none",
+    stage1_aux_probs: np.ndarray | None = None,
     holding: np.ndarray,
     is_last_step: bool,
     progress: float,
@@ -179,9 +181,9 @@ def _extract_step_meta_features_from_dists(
         cand_valid.astype(np.float32)[:, None],
         crossed_k[:, None],
     ]
-    step_extra_scalars: np.ndarray | None = None
+    step_extra_parts: list[np.ndarray] = []
     if use_kind_calibration_features:
-        cand_extra, step_extra_scalars = _compute_kind_calibration_extras(
+        cand_extra, step_extra_kc = _compute_kind_calibration_extras(
             p_m,
             base_p,
             base_lp_k,
@@ -190,6 +192,17 @@ def _extract_step_meta_features_from_dists(
             bb_weights,
         )
         cand_xf_parts.append(cand_extra)
+        step_extra_parts.append(step_extra_kc)
+    eff_s1_mode = feat_const.normalize_stage1_aux_mode(stage1_aux_mode)
+    if eff_s1_mode != "none":
+        s1_cand_extra, s1_step_extra = stage1_aux.compute_stage1_aux_extras_step(
+            base_p,
+            top_idx,
+            stage1_aux_probs,
+            mode=eff_s1_mode,
+        )
+        cand_xf_parts.append(s1_cand_extra)
+        step_extra_parts.append(s1_step_extra)
     cand_xf = np.concatenate(cand_xf_parts, axis=-1).astype(np.float32)
 
     base_p_clip = np.clip(base_p, 1e-9, 1.0)
@@ -250,8 +263,8 @@ def _extract_step_meta_features_from_dists(
         hold_vec,
         diff_onehot,
     ]
-    if step_extra_scalars is not None:
-        scalar_parts.append(step_extra_scalars)
+    if step_extra_parts:
+        scalar_parts.extend(step_extra_parts)
     scalars = np.concatenate(scalar_parts)
     step_xf = np.concatenate(
         [
@@ -278,6 +291,8 @@ def build_step_cand_features(
     model_families: collections.abc.Sequence[str] | None = None,
     model_backbones: collections.abc.Sequence[str] | None = None,
     use_kind_calibration_features: bool = False,
+    stage1_aux_mode: str = "none",
+    stage1_aux_probs: np.ndarray | None = None,
     holding: np.ndarray,
     is_last_step: bool,
     progress: float,
@@ -344,6 +359,8 @@ def build_step_cand_features(
         fam_groups=fam_groups,
         bb_weights=bb_weights,
         use_kind_calibration_features=use_kind_calibration_features,
+        stage1_aux_mode=stage1_aux_mode,
+        stage1_aux_probs=stage1_aux_probs,
         holding=holding,
         is_last_step=is_last_step,
         progress=progress,
