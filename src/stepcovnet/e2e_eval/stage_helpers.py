@@ -121,9 +121,10 @@ def resolve_song_onsets_for_mode(
     device: Any,
     out_hold_probs: list[np.ndarray | None] | None = None,
     out_hold_end_probs: list[np.ndarray | None] | None = None,
+    out_jump_probs: list[np.ndarray | None] | None = None,
     beat_hmm_params: tuple[np.ndarray, np.ndarray, np.ndarray] | None = None,
 ) -> list[np.ndarray]:
-    """Resolve Stage-1 onsets (and optional hold probs) for all charts of ``song``."""
+    """Resolve Stage-1 onsets (and optional hold/jump probs) for all charts of ``song``."""
     want_holds = (
         out_hold_probs is not None
         and (
@@ -138,18 +139,27 @@ def resolve_song_onsets_for_mode(
         and float(decoding.s1_hold_end_alpha) != 0.0
         and stage1_inference.onset_model_supports_hold_end_probs(onset_model)
     )
+    want_jumps = (
+        out_jump_probs is not None
+        and float(decoding.selection_s1_jump_prior_alpha) != 0.0
+        and stage1_inference.onset_model_supports_jump_probs(onset_model)
+    )
     if mode == types.MODE_ORACLE_ONSETS:
         gt_onsets = [chart.gt_times_sec for chart in song.charts]
-        if not want_holds and not want_hold_ends:
+        if not want_holds and not want_hold_ends and not want_jumps:
             if out_hold_probs is not None:
                 out_hold_probs.clear()
                 out_hold_probs.extend([None] * len(song.charts))
             if out_hold_end_probs is not None:
                 out_hold_end_probs.clear()
                 out_hold_end_probs.extend([None] * len(song.charts))
+            if out_jump_probs is not None:
+                out_jump_probs.clear()
+                out_jump_probs.extend([None] * len(song.charts))
             return gt_onsets
         resolved_holds: list[np.ndarray | None] = []
         resolved_hold_ends: list[np.ndarray | None] = []
+        resolved_jumps: list[np.ndarray | None] = []
         missed_indices: list[int] = []
         missed_presets: list[stage1_inference.DifficultyPreset] = []
         eff_densities: list[float] = []
@@ -189,9 +199,24 @@ def resolve_song_onsets_for_mode(
                 he_ok = cached_he is not None and int(cached_he.size) == int(
                     chart.gt_times_sec.size
                 )
+            cached_jp: np.ndarray | None = None
+            jp_ok = not want_jumps
+            if want_jumps:
+                cached_jp = cache.load_jump_probs(
+                    song_key=song.song_key,
+                    difficulty=chart.difficulty,
+                    meter=chart.meter,
+                    target_density=eff_td,
+                    beat_mode=mode,
+                    beat_times=grid.beat_times,
+                )
+                jp_ok = cached_jp is not None and int(cached_jp.size) == int(
+                    chart.gt_times_sec.size
+                )
             resolved_holds.append(cached_hp if hp_ok and want_holds else None)
             resolved_hold_ends.append(cached_he if he_ok and want_hold_ends else None)
-            if not hp_ok or not he_ok:
+            resolved_jumps.append(cached_jp if jp_ok and want_jumps else None)
+            if not hp_ok or not he_ok or not jp_ok:
                 preset_key = f"{chart.difficulty}:{chart.meter}:{idx}"
                 missed_indices.append(idx)
                 missed_presets.append(
@@ -208,6 +233,7 @@ def resolve_song_onsets_for_mode(
         if missed_presets:
             hp_by_key: dict[str, np.ndarray] = {}
             he_by_key: dict[str, np.ndarray] = {}
+            jp_by_key: dict[str, np.ndarray] = {}
             oracle_pack_kw: dict[str, Any] = {
                 "query_times_by_difficulty": query_times_by_key,
             }
@@ -215,6 +241,8 @@ def resolve_song_onsets_for_mode(
                 oracle_pack_kw["out_hold_probs"] = hp_by_key
             if want_hold_ends:
                 oracle_pack_kw["out_hold_end_probs"] = he_by_key
+            if want_jumps:
+                oracle_pack_kw["out_jump_probs"] = jp_by_key
             append_s1_pack_kwargs(
                 oracle_pack_kw,
                 decoding,
@@ -263,12 +291,29 @@ def resolve_song_onsets_for_mode(
                             beat_times=grid.beat_times,
                         )
                     resolved_hold_ends[chart_idx] = he_arr
+                if want_jumps and resolved_jumps[chart_idx] is None:
+                    jp_arr = jp_by_key.get(preset.name)
+                    if jp_arr is not None:
+                        jp_arr = np.asarray(jp_arr, dtype=np.float32).reshape(-1)
+                        cache.save_jump_probs(
+                            jp_arr,
+                            song_key=song.song_key,
+                            difficulty=chart.difficulty,
+                            meter=chart.meter,
+                            target_density=eff_densities[chart_idx],
+                            beat_mode=mode,
+                            beat_times=grid.beat_times,
+                        )
+                    resolved_jumps[chart_idx] = jp_arr
         if out_hold_probs is not None:
             out_hold_probs.clear()
             out_hold_probs.extend(resolved_holds)
         if out_hold_end_probs is not None:
             out_hold_end_probs.clear()
             out_hold_end_probs.extend(resolved_hold_ends)
+        if out_jump_probs is not None:
+            out_jump_probs.clear()
+            out_jump_probs.extend(resolved_jumps)
         return gt_onsets
 
     # Always persist ``hold_end_probs`` on an onset cache miss when the model has an
@@ -278,9 +323,13 @@ def resolve_song_onsets_for_mode(
         not want_hold_ends
         and stage1_inference.onset_model_supports_hold_end_probs(onset_model)
     )
+    opportunistic_jp_cache = (
+        not want_jumps and stage1_inference.onset_model_supports_jump_probs(onset_model)
+    )
     resolved: list[np.ndarray | None] = []
     resolved_holds = []
     resolved_hold_ends = []
+    resolved_jumps = []
     missed_indices = []
     missed_presets = []
     eff_densities = []
@@ -324,10 +373,23 @@ def resolve_song_onsets_for_mode(
                 beat_times=grid.beat_times,
             )
             he_ok = cached_he is not None and int(cached_he.size) == int(cached.size)
-        if cached is not None and hp_ok and he_ok:
+        cached_jp: np.ndarray | None = None
+        jp_ok = not want_jumps
+        if cached is not None and want_jumps:
+            cached_jp = cache.load_jump_probs(
+                song_key=song.song_key,
+                difficulty=chart.difficulty,
+                meter=chart.meter,
+                target_density=eff_td,
+                beat_mode=mode,
+                beat_times=grid.beat_times,
+            )
+            jp_ok = cached_jp is not None and int(cached_jp.size) == int(cached.size)
+        if cached is not None and hp_ok and he_ok and jp_ok:
             resolved.append(cached)
             resolved_holds.append(cached_hp if want_holds else None)
             resolved_hold_ends.append(cached_he if want_hold_ends else None)
+            resolved_jumps.append(cached_jp if want_jumps else None)
         else:
             preset_key = f"{chart.difficulty}:{chart.meter}:{idx}"
             resolved.append(cached)
@@ -336,6 +398,9 @@ def resolve_song_onsets_for_mode(
             )
             resolved_hold_ends.append(
                 cached_he if (cached is not None and he_ok and want_hold_ends) else None
+            )
+            resolved_jumps.append(
+                cached_jp if (cached is not None and jp_ok and want_jumps) else None
             )
             missed_indices.append(idx)
             missed_presets.append(
@@ -352,12 +417,15 @@ def resolve_song_onsets_for_mode(
     if missed_presets:
         hp_by_key = {}
         he_by_key = {}
+        jp_by_key = {}
         pack_kw: dict[str, Any] = {}
         if want_holds:
             pack_kw["out_hold_probs"] = hp_by_key
         if want_hold_ends or opportunistic_he_cache:
             pack_kw["out_hold_end_probs"] = he_by_key
-        if (want_holds or want_hold_ends) and query_times_by_key:
+        if want_jumps or opportunistic_jp_cache:
+            pack_kw["out_jump_probs"] = jp_by_key
+        if (want_holds or want_hold_ends or want_jumps) and query_times_by_key:
             pack_kw["query_times_by_difficulty"] = query_times_by_key
         append_s1_pack_kwargs(pack_kw, decoding, beat_hmm_params=beat_hmm_params)
         onsets_by_key, _used_grid = stage1_inference.predict_itgpt_pack_from_audio(
@@ -405,6 +473,20 @@ def resolve_song_onsets_for_mode(
                             beat_mode=mode,
                             beat_times=grid.beat_times,
                         )
+            if opportunistic_jp_cache and onset_was_missing:
+                jp_extra = jp_by_key.get(preset.name)
+                if jp_extra is not None:
+                    jp_extra = np.asarray(jp_extra, dtype=np.float32).reshape(-1)
+                    if int(jp_extra.size) == n_onsets:
+                        cache.save_jump_probs(
+                            jp_extra,
+                            song_key=song.song_key,
+                            difficulty=chart.difficulty,
+                            meter=chart.meter,
+                            target_density=eff_densities[chart_idx],
+                            beat_mode=mode,
+                            beat_times=grid.beat_times,
+                        )
             if want_holds and resolved_holds[chart_idx] is None:
                 hp_arr = hp_by_key.get(preset.name)
                 if hp_arr is not None:
@@ -433,6 +515,20 @@ def resolve_song_onsets_for_mode(
                         beat_times=grid.beat_times,
                     )
                 resolved_hold_ends[chart_idx] = he_arr
+            if want_jumps and resolved_jumps[chart_idx] is None:
+                jp_arr = jp_by_key.get(preset.name)
+                if jp_arr is not None:
+                    jp_arr = np.asarray(jp_arr, dtype=np.float32).reshape(-1)
+                    cache.save_jump_probs(
+                        jp_arr,
+                        song_key=song.song_key,
+                        difficulty=chart.difficulty,
+                        meter=chart.meter,
+                        target_density=eff_densities[chart_idx],
+                        beat_mode=mode,
+                        beat_times=grid.beat_times,
+                    )
+                resolved_jumps[chart_idx] = jp_arr
 
     if out_hold_probs is not None:
         out_hold_probs.clear()
@@ -440,6 +536,9 @@ def resolve_song_onsets_for_mode(
     if out_hold_end_probs is not None:
         out_hold_end_probs.clear()
         out_hold_end_probs.extend(resolved_hold_ends)
+    if out_jump_probs is not None:
+        out_jump_probs.clear()
+        out_jump_probs.extend(resolved_jumps)
     return [arr for arr in resolved if arr is not None]
 
 
@@ -468,6 +567,7 @@ def resolve_phase1_for_songs(
     out_hold_probs_by_song: dict[str, dict[str, list[np.ndarray | None]]] | None = None,
     out_hold_end_probs_by_song: dict[str, dict[str, list[np.ndarray | None]]]
     | None = None,
+    out_jump_probs_by_song: dict[str, dict[str, list[np.ndarray | None]]] | None = None,
     beat_hmm_params: tuple[np.ndarray, np.ndarray, np.ndarray] | None = None,
 ) -> list[types.Phase2Item]:
     """Resolve BeatGrid + Stage-1 onsets for all songs before entering Stage-2."""
@@ -518,6 +618,7 @@ def resolve_phase1_for_songs(
             onsets_by_mode: dict[str, list[np.ndarray]] = {}
             holds_by_mode: dict[str, list[np.ndarray | None]] = {}
             hold_ends_by_mode: dict[str, list[np.ndarray | None]] = {}
+            jumps_by_mode: dict[str, list[np.ndarray | None]] = {}
             song_bt = 0.0
             song_s1 = 0.0
             misses_before = int(cache.cache_misses)
@@ -546,11 +647,16 @@ def resolve_phase1_for_songs(
                     mode_hold_ends: list[np.ndarray | None] | None = (
                         [] if out_hold_end_probs_by_song is not None else None
                     )
+                    mode_jumps: list[np.ndarray | None] | None = (
+                        [] if out_jump_probs_by_song is not None else None
+                    )
                     onset_kw: dict[str, Any] = {}
                     if mode_holds is not None:
                         onset_kw["out_hold_probs"] = mode_holds
                     if mode_hold_ends is not None:
                         onset_kw["out_hold_end_probs"] = mode_hold_ends
+                    if mode_jumps is not None:
+                        onset_kw["out_jump_probs"] = mode_jumps
                     if resolved_hmm_params is not None:
                         onset_kw["beat_hmm_params"] = resolved_hmm_params
                     onsets_by_mode[mode] = resolve_song_onsets_for_mode(
@@ -567,6 +673,8 @@ def resolve_phase1_for_songs(
                         holds_by_mode[mode] = mode_holds
                     if mode_hold_ends is not None:
                         hold_ends_by_mode[mode] = mode_hold_ends
+                    if mode_jumps is not None:
+                        jumps_by_mode[mode] = mode_jumps
                     dt_s1 = time.monotonic() - t_s1
                     song_s1 += dt_s1
                     for target_timings in timings_targets:
@@ -589,6 +697,8 @@ def resolve_phase1_for_songs(
                 out_hold_probs_by_song[song.song_key] = holds_by_mode
             if out_hold_end_probs_by_song is not None:
                 out_hold_end_probs_by_song[song.song_key] = hold_ends_by_mode
+            if out_jump_probs_by_song is not None:
+                out_jump_probs_by_song[song.song_key] = jumps_by_mode
             phase1_items.append((song, grids_by_mode, onsets_by_mode))
     finally:
         if pending_prefetch is not None:

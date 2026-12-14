@@ -114,6 +114,7 @@ def build_selection_chart_for_onsets(
     song_audio: np.ndarray | None,
     s1_hold_start_probs: np.ndarray | None = None,
     s1_hold_end_probs: np.ndarray | None = None,
+    s1_jump_probs: np.ndarray | None = None,
     motif_prior_alpha: float = 0.0,
 ) -> selection_datasets.SelectionChart:
     """Construct a :class:`SelectionChart` from placed onset timestamps.
@@ -155,6 +156,14 @@ def build_selection_chart_for_onsets(
                 f"s1_hold_end_probs length ({he_arr.shape[0]}) must match onsets ({n})"
             )
         aligned_s1_hold_ends = he_arr[order]
+    aligned_s1_jumps: np.ndarray | None = None
+    if s1_jump_probs is not None:
+        jp_arr = np.asarray(s1_jump_probs, dtype=np.float32).reshape(-1)
+        if jp_arr.shape[0] != n:
+            raise ValueError(
+                f"s1_jump_probs length ({jp_arr.shape[0]}) must match onsets ({n})"
+            )
+        aligned_s1_jumps = jp_arr[order]
     bpm_f = max(float(beat_grid.bpm) if beat_grid is not None else float(bpm), 1.0)
     beats = (
         beat_grid.times_to_beats(times_sec)
@@ -189,6 +198,7 @@ def build_selection_chart_for_onsets(
         panel_recency=np.ones((n, selection_constants.N_PANELS), dtype=np.float32),
         s1_hold_start_probs=aligned_s1_holds,
         s1_hold_end_probs=aligned_s1_hold_ends,
+        s1_jump_probs=aligned_s1_jumps,
         motif_prior_alpha=float(motif_prior_alpha),
         _song_audio_loader=(lambda: song_audio) if song_audio is not None else None,
     )

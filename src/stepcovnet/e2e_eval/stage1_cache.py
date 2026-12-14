@@ -531,6 +531,54 @@ class E2eStage1Cache:
             beat_times=beat_times,
         )
 
+    def load_jump_probs(
+        self,
+        *,
+        song_key: str,
+        difficulty: str,
+        meter: int,
+        target_density: float,
+        beat_mode: str,
+        beat_grid_digest: str = "",
+        beat_times: np.ndarray | collections.abc.Sequence[float] | None = None,
+    ) -> np.ndarray | None:
+        """Load cached Stage-1 ``jump_event_head`` probabilities if present on disk."""
+        return self._load_chart_float32(
+            "jump_probs",
+            song_key=song_key,
+            difficulty=difficulty,
+            meter=meter,
+            target_density=target_density,
+            beat_mode=beat_mode,
+            beat_grid_digest=beat_grid_digest,
+            beat_times=beat_times,
+        )
+
+    def save_jump_probs(
+        self,
+        jump_probs: np.ndarray,
+        *,
+        song_key: str,
+        difficulty: str,
+        meter: int,
+        target_density: float,
+        beat_mode: str,
+        beat_grid_digest: str = "",
+        beat_times: np.ndarray | collections.abc.Sequence[float] | None = None,
+    ) -> None:
+        """Persist Stage-1 ``jump_event_head`` probabilities to the disk cache."""
+        self._save_chart_float32(
+            "jump_probs",
+            jump_probs,
+            song_key=song_key,
+            difficulty=difficulty,
+            meter=meter,
+            target_density=target_density,
+            beat_mode=beat_mode,
+            beat_grid_digest=beat_grid_digest,
+            beat_times=beat_times,
+        )
+
     def load_slot_probs(
         self,
         *,

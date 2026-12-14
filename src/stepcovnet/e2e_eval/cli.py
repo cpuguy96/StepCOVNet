@@ -238,6 +238,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             onset_paths,
             weights=args.onset_weights,
             hold_weights=args.onset_hold_weights,
+            jump_weights=args.onset_jump_weights,
             device=device,
         )
     else:
@@ -327,6 +328,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         selection_s1_hold_prior_jump_guard=str(args.selection_s1_hold_prior_jump_guard),
         s1_hold_end_alpha=float(args.s1_hold_end_alpha),
         s1_hold_end_center=float(args.s1_hold_end_center),
+        selection_s1_jump_prior_alpha=float(args.selection_s1_jump_prior_alpha),
+        selection_s1_jump_prior_center=float(args.selection_s1_jump_prior_center),
         selection_s1_slot_prob_gate=float(args.selection_s1_slot_prob_gate),
         selection_s1_slot_prob_gate_width=float(args.selection_s1_slot_prob_gate_width),
         selection_rate_control_bands=str(args.selection_rate_control_bands),
@@ -355,6 +358,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         onset_paths=onset_paths,
         onset_weights=args.onset_weights,
         onset_hold_weights=args.onset_hold_weights,
+        onset_jump_weights=args.onset_jump_weights,
         threshold=float(args.threshold),
         beat_tracker=args.beat_tracker,
         snap_beats=bool(args.snap_beats),
@@ -511,6 +515,9 @@ def main(argv: Sequence[str] | None = None) -> int:
                     else None,
                     "onset_hold_weights": list(args.onset_hold_weights)
                     if args.onset_hold_weights
+                    else None,
+                    "onset_jump_weights": list(args.onset_jump_weights)
+                    if args.onset_jump_weights
                     else None,
                     "arrow_model_paths": arrow_paths,
                     "arrow_weights": list(args.arrow_weights)

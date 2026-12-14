@@ -121,3 +121,61 @@ class WatchdogTest(unittest.TestCase):
                 progress=False,
             )
         mock_flush.assert_called_once_with(fake_cuda)
+
+    def test_watchdog_normalizes_relative_rate_by_batch_charts(self) -> None:
+        fake_cuda = types.SimpleNamespace(type="cuda")
+        wd = watchdog.LivePerfWatchdog()
+        for idx in (1, 2):
+            wd.record_phase2(
+                idx,
+                4,
+                f"pack/small_{idx}",
+                s2_s=9.75,
+                audio_s=90.0,
+                max_steps=500,
+                n_charts_flat=28,
+                bucket_len=1024,
+                graph_captures_delta=0,
+                nonfinite_delta=0,
+                max_streak=5,
+                max_fast_jack=0.1,
+                device=fake_cuda,
+                progress=False,
+                max_sec_per_song=0.0,
+            )
+        wd.record_phase2(
+            3,
+            4,
+            "pack/large_batch_normal",
+            s2_s=29.35,
+            audio_s=90.0,
+            max_steps=500,
+            n_charts_flat=70,
+            bucket_len=1024,
+            graph_captures_delta=0,
+            nonfinite_delta=0,
+            max_streak=5,
+            max_fast_jack=0.1,
+            device=fake_cuda,
+            progress=False,
+            max_sec_per_song=0.0,
+        )
+        self.assertEqual(wd.slow_events, 0)
+        wd.record_phase2(
+            4,
+            4,
+            "pack/true_rate_spike",
+            s2_s=35.0,
+            audio_s=90.0,
+            max_steps=500,
+            n_charts_flat=28,
+            bucket_len=1024,
+            graph_captures_delta=0,
+            nonfinite_delta=0,
+            max_streak=5,
+            max_fast_jack=0.1,
+            device=fake_cuda,
+            progress=False,
+            max_sec_per_song=0.0,
+        )
+        self.assertEqual(wd.slow_events, 1)

@@ -167,6 +167,7 @@ def _build_model_specs(
     *,
     weights: list[float] | None,
     hold_weights: list[float] | None,
+    jump_weights: list[float] | None = None,
     root: pathlib.Path,
     compute_hashes: bool,
     stage_subdir: str | None = None,
@@ -204,6 +205,10 @@ def _build_model_specs(
         raise ValueError(
             f"hold_weights length ({len(hold_weights)}) must match paths ({len(paths)})."
         )
+    if jump_weights is not None and len(jump_weights) != len(paths):
+        raise ValueError(
+            f"jump_weights length ({len(jump_weights)}) must match paths ({len(paths)})."
+        )
     specs: list[presets.ModelSpec] = []
     for idx, raw_p in enumerate(paths):
         rel = (
@@ -223,6 +228,9 @@ def _build_model_specs(
                 weight=float(resolved_weights[idx]),
                 hold_weight=float(hold_weights[idx])
                 if hold_weights is not None
+                else None,
+                jump_weight=float(jump_weights[idx])
+                if jump_weights is not None
                 else None,
                 sha256=sha,
             )
@@ -281,6 +289,7 @@ def build_preset_from_e2e_json(
         s1_paths,
         weights=meta.get("onset_weights"),
         hold_weights=meta.get("onset_hold_weights"),
+        jump_weights=meta.get("onset_jump_weights"),
         root=base_root,
         compute_hashes=compute_hashes,
         stage_subdir="stage1",

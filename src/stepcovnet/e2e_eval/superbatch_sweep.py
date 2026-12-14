@@ -34,6 +34,8 @@ def cand_decoding_overrides(cfg: types.E2eDecodingConfig) -> dict[str, Any]:
         "s1_hold_prior_jump_guard": str(cfg.selection_s1_hold_prior_jump_guard),
         "s1_hold_end_alpha": float(cfg.s1_hold_end_alpha),
         "s1_hold_end_center": float(cfg.s1_hold_end_center),
+        "s1_jump_prior_alpha": float(cfg.selection_s1_jump_prior_alpha),
+        "s1_jump_prior_center": float(cfg.selection_s1_jump_prior_center),
         "s1_slot_prob_gate": float(cfg.selection_s1_slot_prob_gate),
         "s1_slot_prob_gate_width": float(cfg.selection_s1_slot_prob_gate_width),
         "rate_control_bands": str(cfg.selection_rate_control_bands),
@@ -72,6 +74,10 @@ def evaluate_sweep_superbatch_impl(
         str, collections.abc.Mapping[str, list[np.ndarray | None]]
     ]
     | None = None,
+    jump_probs_by_song: collections.abc.Mapping[
+        str, collections.abc.Mapping[str, list[np.ndarray | None]]
+    ]
+    | None = None,
     slot_probs_by_song: collections.abc.Mapping[
         str, collections.abc.Mapping[str, list[np.ndarray | None]]
     ]
@@ -88,6 +94,7 @@ def evaluate_sweep_superbatch_impl(
     flat_preloaded: list[generator.PreloadedSelectionAudio] = []
     flat_holds: list[np.ndarray | None] = []
     flat_hold_ends: list[np.ndarray | None] = []
+    flat_jumps: list[np.ndarray | None] = []
     flat_slots: list[np.ndarray | None] = []
     flat_decoding: list[dict[str, Any] | None] = []
     flat_cand_idx: list[int] = []
@@ -114,6 +121,11 @@ def evaluate_sweep_superbatch_impl(
             if hold_end_probs_by_song is not None
             else None
         )
+        song_jumps_by_mode = (
+            jump_probs_by_song.get(song.song_key)
+            if jump_probs_by_song is not None
+            else None
+        )
         song_slots_by_mode = (
             slot_probs_by_song.get(song.song_key)
             if slot_probs_by_song is not None
@@ -130,6 +142,9 @@ def evaluate_sweep_superbatch_impl(
                 if song_hold_ends_by_mode is not None
                 else None
             )
+            mode_jumps = (
+                song_jumps_by_mode.get(mode) if song_jumps_by_mode is not None else None
+            )
             mode_slots = (
                 song_slots_by_mode.get(mode) if song_slots_by_mode is not None else None
             )
@@ -144,6 +159,11 @@ def evaluate_sweep_superbatch_impl(
                 he_i = (
                     mode_hold_ends[chart_idx]
                     if mode_hold_ends is not None and chart_idx < len(mode_hold_ends)
+                    else None
+                )
+                jp_i = (
+                    mode_jumps[chart_idx]
+                    if mode_jumps is not None and chart_idx < len(mode_jumps)
                     else None
                 )
                 sp_raw = (
@@ -173,6 +193,7 @@ def evaluate_sweep_superbatch_impl(
                         flat_preloaded.append(preloaded)
                         flat_holds.append(hp_i)
                         flat_hold_ends.append(he_i)
+                        flat_jumps.append(jp_i)
                         flat_slots.append(sp_i)
                         flat_decoding.append(cand_ovr)
                         flat_cand_idx.append(c_idx)
@@ -192,6 +213,14 @@ def evaluate_sweep_superbatch_impl(
         hold_kw["s1_hold_end_probs"] = flat_hold_ends
         hold_kw["s1_hold_end_alpha"] = base_cfg.s1_hold_end_alpha
         hold_kw["s1_hold_end_center"] = base_cfg.s1_hold_end_center
+    if any(jp is not None for jp in flat_jumps):
+        hold_kw["s1_jump_probs"] = flat_jumps
+        hold_kw["selection_s1_jump_prior_alpha"] = (
+            base_cfg.selection_s1_jump_prior_alpha
+        )
+        hold_kw["selection_s1_jump_prior_center"] = (
+            base_cfg.selection_s1_jump_prior_center
+        )
     if any(sp is not None for sp in flat_slots):
         hold_kw["s1_slot_probs"] = flat_slots
     decoded_pack = generator.decode_pack_arrows_for_onsets(

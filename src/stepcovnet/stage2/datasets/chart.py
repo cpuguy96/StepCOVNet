@@ -57,6 +57,7 @@ class SelectionChart:
     foot_stance: np.ndarray | None = None
     s1_hold_start_probs: np.ndarray | None = None
     s1_hold_end_probs: np.ndarray | None = None
+    s1_jump_probs: np.ndarray | None = None
     s1_slot_probs: np.ndarray | None = None
     hold_dur_targets: np.ndarray | None = None
     roll_targets: np.ndarray | None = None

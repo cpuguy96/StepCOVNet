@@ -16,13 +16,17 @@ __all__ = [
     "DEFAULT_S1_HOLD_PRIOR_BY_DIFFICULTY",
     "DEFAULT_S1_HOLD_PRIOR_CENTER",
     "DEFAULT_S1_HOLD_PRIOR_JUMP_GUARD",
+    "DEFAULT_S1_JUMP_PRIOR_ALPHA",
+    "DEFAULT_S1_JUMP_PRIOR_CENTER",
     "DEFAULT_S1_SLOT_PROB_GATE_WIDTH",
     "VALID_MBR_MODES",
     "VALID_S1_HOLD_PRIOR_JUMP_GUARDS",
     "apply_s1_hold_prior_with_jump_guard",
+    "apply_s1_jump_prior",
     "calibrate_s1_hold_start_probs",
     "compute_s1_hold_end_bias",
     "compute_s1_hold_prior_bias",
+    "compute_s1_jump_prior_delta",
     "compute_s1_slot_confidence_gate",
     "finalize_step_choice",
     "resolve_s1_hold_prior_params",
@@ -30,6 +34,7 @@ __all__ = [
     "validate_hold_lookahead_options",
     "validate_s1_hold_end_params",
     "validate_s1_hold_prior_jump_guard",
+    "validate_s1_jump_prior_params",
 ]
 
 
@@ -37,6 +42,8 @@ DEFAULT_S1_HOLD_PRIOR_ALPHA: float = 1.0
 DEFAULT_S1_HOLD_PRIOR_CENTER: float = 0.25
 DEFAULT_S1_HOLD_END_ALPHA: float = 0.0
 DEFAULT_S1_HOLD_END_CENTER: float = 0.68
+DEFAULT_S1_JUMP_PRIOR_ALPHA: float = 0.0
+DEFAULT_S1_JUMP_PRIOR_CENTER: float = 0.25
 DEFAULT_S1_HOLD_PRIOR_JUMP_GUARD: str = "none"
 VALID_S1_HOLD_PRIOR_JUMP_GUARDS: tuple[str, ...] = (
     "none",
@@ -326,6 +333,21 @@ def apply_s1_hold_prior_with_jump_guard(
     return out
 
 
+def validate_s1_jump_prior_params(alpha: float, center: float) -> tuple[float, float]:
+    """Validate Stage-1 ``jump_event`` prior scaling ``alpha`` and ``center``."""
+    alpha_f = float(alpha)
+    if not math.isfinite(alpha_f) or alpha_f < 0.0:
+        raise ValueError(
+            f"s1_jump_prior_alpha must be finite and >= 0.0, got {alpha!r}"
+        )
+    center_f = float(center)
+    if not math.isfinite(center_f) or not (0.0 <= center_f <= 1.0):
+        raise ValueError(
+            f"s1_jump_prior_center must be finite and in [0.0, 1.0], got {center!r}"
+        )
+    return alpha_f, center_f
+
+
 def compute_s1_jump_prior_delta(
     s1_jump_probs: np.ndarray | None,
     t_idx: int,
@@ -422,6 +444,7 @@ def score_step_logits(
     s1_hold_prior_bias: float = 0.0,
     s1_hold_prior_jump_guard: str = DEFAULT_S1_HOLD_PRIOR_JUMP_GUARD,
     s1_hold_end_bias: float = 0.0,
+    s1_jump_prior_bias: float = 0.0,
     hold_dur_release_bias: np.ndarray | None = None,
 ) -> np.ndarray:
     """Apply repetition, hold, playability penalties, and validity mask to step logits."""
@@ -472,6 +495,9 @@ def score_step_logits(
         if bool(np.any(he_mask[constants.IS_HOLD_END_CLASS])):
             logits_v = logits_v.copy()
             logits_v[constants.IS_HOLD_END_CLASS] += he_bias
+    jb = float(s1_jump_prior_bias)
+    if jb != 0.0 and math.isfinite(jb):
+        logits_v = apply_s1_jump_prior(logits_v, jb)
     if hold_dur_release_bias is not None and bool(np.any(np.asarray(holding) > 0.5)):
         hd_arr = np.asarray(hold_dur_release_bias, dtype=np.float32).reshape(-1)
         if hd_arr.shape[0] == constants.N_PANELS:
@@ -572,6 +598,7 @@ def finalize_step_choice(
     s1_hold_prior_bias: float = 0.0,
     s1_hold_prior_jump_guard: str = DEFAULT_S1_HOLD_PRIOR_JUMP_GUARD,
     s1_hold_end_bias: float = 0.0,
+    s1_jump_prior_bias: float = 0.0,
     hold_dur_release_bias: np.ndarray | None = None,
 ) -> int:
     """Apply repetition penalty, hold/playability penalties, legality mask, and sample one token."""
@@ -600,6 +627,7 @@ def finalize_step_choice(
         s1_hold_prior_bias=s1_hold_prior_bias,
         s1_hold_prior_jump_guard=s1_hold_prior_jump_guard,
         s1_hold_end_bias=s1_hold_end_bias,
+        s1_jump_prior_bias=s1_jump_prior_bias,
         hold_dur_release_bias=hold_dur_release_bias,
     )
     return decode.sample_from_logits(

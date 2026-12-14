@@ -126,6 +126,7 @@ def preset_cli_defaults(
         defaults["onset_model_paths"] = None
         defaults["onset_weights"] = None
         defaults["onset_hold_weights"] = None
+        defaults["onset_jump_weights"] = None
     else:
         defaults["onset_model_path"] = None
         defaults["onset_model_paths"] = s1_paths
@@ -137,6 +138,13 @@ def preset_cli_defaults(
             ]
         else:
             defaults["onset_hold_weights"] = None
+        if any(m.jump_weight is not None for m in preset.stage1.models):
+            defaults["onset_jump_weights"] = [
+                m.jump_weight if m.jump_weight is not None else 0.0
+                for m in preset.stage1.models
+            ]
+        else:
+            defaults["onset_jump_weights"] = None
 
     if len(s2_paths) == 1:
         defaults["arrow_model_path"] = s2_paths[0]
@@ -223,10 +231,19 @@ def load_preset_stage1_model(
         if any(m.hold_weight is not None for m in preset.stage1.models)
         else None
     )
+    jump_weights = (
+        [
+            m.jump_weight if m.jump_weight is not None else 0.0
+            for m in preset.stage1.models
+        ]
+        if any(m.jump_weight is not None for m in preset.stage1.models)
+        else None
+    )
     return beat_tracking_mod.load_onset_models_auto(
         paths,
         weights=weights,
         hold_weights=hold_weights,
+        jump_weights=jump_weights,
         device=device,
     )
 

@@ -190,11 +190,13 @@ def evaluate_e2e_pipeline(
     watchdog = watchdog_mod.LivePerfWatchdog()
     hold_probs_by_song: dict[str, dict[str, list[np.ndarray | None]]] = {}
     hold_end_probs_by_song: dict[str, dict[str, list[np.ndarray | None]]] = {}
+    jump_probs_by_song: dict[str, dict[str, list[np.ndarray | None]]] = {}
     is_cuda = getattr(target_device, "type", None) == "cuda"
     needs_phase1_gpu = is_cuda and (
         any(m != types.MODE_ORACLE_ONSETS for m in modes)
         or float(cfg.selection_s1_hold_prior_alpha) != 0.0
         or float(cfg.s1_hold_end_alpha) != 0.0
+        or float(cfg.selection_s1_jump_prior_alpha) != 0.0
         or float(cfg.selection_s1_hold_rate_control) > 0.0
         or float(cfg.selection_s1_hold_rc_gate) > 0.0
         or bool(check_silence_fp)
@@ -227,6 +229,7 @@ def evaluate_e2e_pipeline(
             progress=progress,
             out_hold_probs_by_song=hold_probs_by_song,
             out_hold_end_probs_by_song=hold_end_probs_by_song,
+            out_jump_probs_by_song=jump_probs_by_song,
             beat_hmm_params=hmm_params,
         )
 
@@ -292,6 +295,7 @@ def evaluate_e2e_pipeline(
                     compile_step_inductor=use_inductor,
                     hold_probs_by_song=hold_probs_by_song,
                     hold_end_probs_by_song=hold_end_probs_by_song,
+                    jump_probs_by_song=jump_probs_by_song,
                 )
             ),
         )
@@ -434,10 +438,12 @@ def evaluate_e2e_decoding_sweep(
     watchdog = watchdog_mod.LivePerfWatchdog()
     hold_probs_by_song: dict[str, dict[str, list[np.ndarray | None]]] = {}
     hold_end_probs_by_song: dict[str, dict[str, list[np.ndarray | None]]] = {}
+    jump_probs_by_song: dict[str, dict[str, list[np.ndarray | None]]] = {}
     phase1_cfg = base_cfg
     for attr_name, positive_only in (
         ("selection_s1_hold_prior_alpha", False),
         ("s1_hold_end_alpha", False),
+        ("selection_s1_jump_prior_alpha", False),
         ("selection_s1_hold_rate_control", True),
         ("selection_s1_hold_rc_gate", True),
     ):
@@ -458,6 +464,7 @@ def evaluate_e2e_decoding_sweep(
         any(m != types.MODE_ORACLE_ONSETS for m in modes)
         or float(phase1_cfg.selection_s1_hold_prior_alpha) != 0.0
         or float(phase1_cfg.s1_hold_end_alpha) != 0.0
+        or float(phase1_cfg.selection_s1_jump_prior_alpha) != 0.0
         or float(phase1_cfg.selection_s1_hold_rate_control) > 0.0
         or float(phase1_cfg.selection_s1_hold_rc_gate) > 0.0
     )
@@ -488,6 +495,7 @@ def evaluate_e2e_decoding_sweep(
             progress=progress,
             out_hold_probs_by_song=hold_probs_by_song,
             out_hold_end_probs_by_song=hold_end_probs_by_song,
+            out_jump_probs_by_song=jump_probs_by_song,
             beat_hmm_params=hmm_params,
         )
         if is_cuda:
@@ -543,6 +551,7 @@ def evaluate_e2e_decoding_sweep(
                     compile_step_inductor=use_inductor,
                     hold_probs_by_song=hold_probs_by_song,
                     hold_end_probs_by_song=hold_end_probs_by_song,
+                    jump_probs_by_song=jump_probs_by_song,
                 )
             ),
         )

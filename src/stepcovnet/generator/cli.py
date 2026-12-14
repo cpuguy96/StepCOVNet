@@ -99,6 +99,16 @@ PARSER.add_argument(
     ),
 )
 PARSER.add_argument(
+    "--onset_jump_weights",
+    nargs="+",
+    type=float,
+    default=None,
+    help=(
+        "Optional non-negative jump-head ensemble weights matching "
+        "--onset_model_paths (defaults to --onset_weights)."
+    ),
+)
+PARSER.add_argument(
     "--arrow_model_path",
     type=str,
     default=None,
@@ -472,6 +482,24 @@ PARSER.add_argument(
     ),
 )
 PARSER.add_argument(
+    "--selection_s1_jump_prior_alpha",
+    type=float,
+    default=sampling.DEFAULT_S1_JUMP_PRIOR_ALPHA,
+    help=(
+        "Scaling weight for Stage-1 jump_event prior in Stage-2 decoding "
+        f"(default {sampling.DEFAULT_S1_JUMP_PRIOR_ALPHA}; 0.0 disables)."
+    ),
+)
+PARSER.add_argument(
+    "--selection_s1_jump_prior_center",
+    type=float,
+    default=sampling.DEFAULT_S1_JUMP_PRIOR_CENTER,
+    help=(
+        "Centering threshold for Stage-1 jump_event prior in Stage-2 decoding "
+        f"(default {sampling.DEFAULT_S1_JUMP_PRIOR_CENTER})."
+    ),
+)
+PARSER.add_argument(
     "--selection_s1_slot_prob_gate",
     type=float,
     default=0.0,
@@ -689,6 +717,17 @@ def main(argv: list[str] | None = None) -> int:
             )
         except ValueError as exc:
             PARSER.error(str(exc))
+    if args.onset_jump_weights is not None:
+        if not args.onset_model_paths:
+            PARSER.error("--onset_jump_weights requires --onset_model_paths.")
+        try:
+            stage1_inference.normalize_onset_weights(
+                len(args.onset_model_paths),
+                args.onset_jump_weights,
+                label="onset_jump_weights",
+            )
+        except ValueError as exc:
+            PARSER.error(str(exc))
     if args.arrow_model_paths and args.arrow_model_path:
         PARSER.error("Pass either --arrow_model_path or --arrow_model_paths, not both.")
     if args.arrow_meta_stacker_path and not args.arrow_model_paths:
@@ -744,6 +783,7 @@ def main(argv: list[str] | None = None) -> int:
             args.onset_model_paths,
             weights=args.onset_weights,
             hold_weights=args.onset_hold_weights,
+            jump_weights=args.onset_jump_weights,
             device=device,
         )
     else:
@@ -803,6 +843,8 @@ def main(argv: list[str] | None = None) -> int:
         selection_s1_hold_prior_jump_guard=args.selection_s1_hold_prior_jump_guard,
         s1_hold_end_alpha=args.s1_hold_end_alpha,
         s1_hold_end_center=args.s1_hold_end_center,
+        selection_s1_jump_prior_alpha=args.selection_s1_jump_prior_alpha,
+        selection_s1_jump_prior_center=args.selection_s1_jump_prior_center,
         selection_s1_slot_prob_gate=args.selection_s1_slot_prob_gate,
         selection_s1_slot_prob_gate_width=args.selection_s1_slot_prob_gate_width,
         selection_rate_control_bands=args.selection_rate_control_bands,

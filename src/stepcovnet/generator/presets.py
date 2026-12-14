@@ -54,6 +54,8 @@ VALID_DECODING_KEYS: frozenset[str] = frozenset(
         "selection_s1_hold_prior_jump_guard",
         "s1_hold_end_alpha",
         "s1_hold_end_center",
+        "selection_s1_jump_prior_alpha",
+        "selection_s1_jump_prior_center",
         "selection_s1_slot_prob_gate",
         "selection_s1_slot_prob_gate_width",
         "selection_s1_hold_rate_control",
@@ -84,6 +86,7 @@ class ModelSpec:
     path: str
     weight: float = 1.0
     hold_weight: float | None = None
+    jump_weight: float | None = None
     sha256: str = ""
 
 
@@ -332,11 +335,18 @@ def _parse_model_specs(raw_models: Any, *, section: str) -> tuple[ModelSpec, ...
             raise ValueError(
                 f"Preset '{section}.models[{idx}].hold_weight' must be >= 0."
             )
+        raw_jw = entry.get("jump_weight")
+        jump_weight = float(raw_jw) if raw_jw is not None else None
+        if jump_weight is not None and jump_weight < 0.0:
+            raise ValueError(
+                f"Preset '{section}.models[{idx}].jump_weight' must be >= 0."
+            )
         specs.append(
             ModelSpec(
                 path=str(entry["path"]).strip(),
                 weight=weight,
                 hold_weight=hold_weight,
+                jump_weight=jump_weight,
                 sha256=str(entry.get("sha256", "")).strip().lower(),
             )
         )
@@ -473,6 +483,8 @@ def preset_to_dict(preset: GenerationPreset) -> dict[str, Any]:
         out: dict[str, Any] = {"path": spec.path, "weight": spec.weight}
         if include_hold_weight and spec.hold_weight is not None:
             out["hold_weight"] = spec.hold_weight
+        if include_hold_weight and spec.jump_weight is not None:
+            out["jump_weight"] = spec.jump_weight
         if spec.sha256:
             out["sha256"] = spec.sha256
         return out

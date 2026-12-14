@@ -17,6 +17,7 @@ __all__ = [
     "predict_member_presets",
     "prepare_member_inputs",
     "resolve_ensemble_hmm_params",
+    "resolve_ensemble_jump_weights",
     "resolve_ensemble_member_weights",
     "subslot_offset_pool_member_flags",
     "vocab_blend_member_flags",
@@ -75,6 +76,7 @@ def predict_member_presets(
     want_subslot_flag: bool = True,
     want_card_flag: bool = False,
     want_trans_flag: bool = False,
+    want_jump_flag: bool = False,
     run_member_hmm: bool = True,
     run_member_vocab_blend: bool = True,
     out_hmm_aux: dict[str, list[np.ndarray]] | None = None,
@@ -123,8 +125,13 @@ def predict_member_presets(
         and isinstance(member_model, torch.nn.Module)
         and bool(getattr(unwrapped_member, "beat_transition_head", False))
     )
+    want_jump = (
+        want_jump_flag
+        and isinstance(member_model, torch.nn.Module)
+        and loaders.onset_model_supports_jump_probs(member_model)
+    )
     aux_out: dict[str, list[np.ndarray]] | None = (
-        {} if (want_subslot or want_card or want_trans) else None
+        {} if (want_subslot or want_card or want_trans or want_jump) else None
     )
     phases: tuple[int, ...] = (0, 1, 2, 3) if s1_bar_phase_tta else (0,)
     deltas: tuple[int, ...] = (-1, 0, 1) if s1_shift_tta else (0,)
@@ -156,6 +163,7 @@ def predict_member_presets(
         or want_subslot
         or want_card
         or want_trans
+        or want_jump
         or blend_w > 0.0
         or hmm_alpha > 0.0
         or (use_pack_batch_for_module and isinstance(member_model, torch.nn.Module))
@@ -233,6 +241,17 @@ def predict_member_presets(
             )
             if reduced_trans is not None:
                 out_hmm_aux["beat_transition_probs"] = reduced_trans
+        if want_jump and "jump_probs" in aux_out:
+            reduced_jump = decoding.reduce_tta_outputs(
+                aux_out["jump_probs"],
+                n_presets=n_presets,
+                phases=phases,
+                deltas=deltas,
+                slot_shift=slot_shift,
+                target_len=target_len,
+            )
+            if reduced_jump is not None:
+                out_hmm_aux["jump_probs"] = reduced_jump
     off_batch = (
         aux_out.get("subslot_offset")
         if (aux_out is not None and want_subslot)
@@ -311,6 +330,27 @@ def resolve_ensemble_member_weights(
             "OnsetEnsembleModelWrapper must have matching models and hold_weights"
         )
     return itgpt_model.weights, tuple(float(w) for w in hold_weights)
+
+
+def resolve_ensemble_jump_weights(
+    itgpt_model: loaders.OnsetEnsembleModelWrapper,
+) -> tuple[float, ...]:
+    """Validate and return per-member jump-head pooling weights for an ensemble."""
+    n_models = len(itgpt_model.models)
+    jump_weights = itgpt_model.jump_weights
+    if jump_weights is None:
+        return tuple(
+            float(w) if loaders.onset_model_supports_jump_probs(m) else 0.0
+            for m, w in zip(itgpt_model.models, itgpt_model.weights, strict=True)
+        )
+    if len(jump_weights) != n_models:
+        raise ValueError(
+            "OnsetEnsembleModelWrapper must have matching models and jump_weights"
+        )
+    return tuple(
+        float(jw) if loaders.onset_model_supports_jump_probs(m) else 0.0
+        for m, jw in zip(itgpt_model.models, jump_weights, strict=True)
+    )
 
 
 def hold_end_pool_member_flags(

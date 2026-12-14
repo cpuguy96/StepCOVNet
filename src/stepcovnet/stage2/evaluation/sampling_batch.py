@@ -246,6 +246,8 @@ def sample_step_and_advance_state_batched(
     s1_hold_prior_jump_guard: str = sampling.DEFAULT_S1_HOLD_PRIOR_JUMP_GUARD,
     s1_hold_end_alpha: float = sampling.DEFAULT_S1_HOLD_END_ALPHA,
     s1_hold_end_center: float = sampling.DEFAULT_S1_HOLD_END_CENTER,
+    s1_jump_prior_alpha: float = sampling.DEFAULT_S1_JUMP_PRIOR_ALPHA,
+    s1_jump_prior_center: float = sampling.DEFAULT_S1_JUMP_PRIOR_CENTER,
     note_kind_temperature: float = 1.0,
     streak_penalty: float = sampling.DEFAULT_STREAK_PENALTY,
     row_decoding: Sequence[dict[str, Any] | None] | None = None,
@@ -284,6 +286,8 @@ def sample_step_and_advance_state_batched(
             "s1_hold_prior_jump_guard": s1_hold_prior_jump_guard,
             "s1_hold_end_alpha": s1_hold_end_alpha,
             "s1_hold_end_center": s1_hold_end_center,
+            "s1_jump_prior_alpha": s1_jump_prior_alpha,
+            "s1_jump_prior_center": s1_jump_prior_center,
             "note_kind_temperature": note_kind_temperature,
         },
     )
@@ -327,6 +331,8 @@ def sample_step_and_advance_state_batched(
             ],
             s1_hold_end_alpha=cfg["s1_hold_end_alpha"][sample_rows],
             s1_hold_end_center=cfg["s1_hold_end_center"][sample_rows],
+            s1_jump_prior_alpha=cfg["s1_jump_prior_alpha"][sample_rows],
+            s1_jump_prior_center=cfg["s1_jump_prior_center"][sample_rows],
             tracker=tracker,
             streak_penalty=cfg["streak_penalty"][sample_rows],
         )

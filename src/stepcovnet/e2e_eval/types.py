@@ -226,6 +226,8 @@ class E2eDecodingConfig:
     selection_s1_hold_prior_jump_guard: str = sampling.DEFAULT_S1_HOLD_PRIOR_JUMP_GUARD
     s1_hold_end_alpha: float = sampling.DEFAULT_S1_HOLD_END_ALPHA
     s1_hold_end_center: float = sampling.DEFAULT_S1_HOLD_END_CENTER
+    selection_s1_jump_prior_alpha: float = sampling.DEFAULT_S1_JUMP_PRIOR_ALPHA
+    selection_s1_jump_prior_center: float = sampling.DEFAULT_S1_JUMP_PRIOR_CENTER
     selection_s1_slot_prob_gate: float = 0.0
     selection_s1_slot_prob_gate_width: float = sampling.DEFAULT_S1_SLOT_PROB_GATE_WIDTH
     selection_rate_control_bands: str = "v4"

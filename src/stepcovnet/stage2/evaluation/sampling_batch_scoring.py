@@ -17,6 +17,7 @@ _HOLD_START_IDX: np.ndarray = np.flatnonzero(constants.IS_HOLD_START_CLASS)
 _HOLD_END_MASK: np.ndarray = constants.IS_HOLD_END_CLASS
 _HOLD_END_IDX: np.ndarray = np.flatnonzero(constants.IS_HOLD_END_CLASS)
 _JUMP_MASK: np.ndarray = constants.IS_JUMP_CLASS
+_JUMP_IDX: np.ndarray = np.flatnonzero(constants.IS_JUMP_CLASS)
 _SINGLE_HOLD_START_IDX: np.ndarray = np.flatnonzero(
     constants.IS_HOLD_START_CLASS
     & ~constants.IS_JUMP_CLASS
@@ -316,6 +317,8 @@ def score_step_logits_batched(
     tracker: sampling_batch_state.BatchStepTracker,
     streak_penalty: float | np.ndarray = sampling.DEFAULT_STREAK_PENALTY,
     hold_dur_release_bias: np.ndarray | None = None,
+    s1_jump_prior_alpha: np.ndarray | None = None,
+    s1_jump_prior_center: np.ndarray | None = None,
 ) -> np.ndarray:
     """Vectorize rate-control and ``score_step_logits`` across active batch rows."""
     b_s = int(row_indices.shape[0])
@@ -368,8 +371,12 @@ def score_step_logits_batched(
             )
 
     s1_he_bias = np.zeros((b_s,), dtype=np.float64)
+    s1_jump_bias = np.zeros((b_s,), dtype=np.float64)
     has_prior_alpha = bool(np.any(s1_hold_prior_alpha != 0.0))
     has_he_alpha = bool(np.any(s1_hold_end_alpha != 0.0))
+    has_jump_alpha = s1_jump_prior_alpha is not None and bool(
+        np.any(s1_jump_prior_alpha != 0.0)
+    )
     guarded_rows: list[tuple[int, float, str]] = []
     plain_hold_bias = hold_start_bias.copy()
 
@@ -407,6 +414,24 @@ def score_step_logits_batched(
                 and bool(np.any(eff_legal[i, _HOLD_END_MASK]))
             ):
                 s1_he_bias[i] = hb
+        if (
+            has_jump_alpha
+            and s1_jump_prior_alpha is not None
+            and s1_jump_prior_alpha[i] != 0.0
+        ):
+            j_center = (
+                float(s1_jump_prior_center[i])
+                if s1_jump_prior_center is not None
+                else sampling.DEFAULT_S1_JUMP_PRIOR_CENTER
+            )
+            jb = sampling.compute_s1_jump_prior_delta(
+                getattr(ch, "s1_jump_probs", None),
+                t,
+                alpha=float(s1_jump_prior_alpha[i]),
+                center=j_center,
+            )
+            if jb != 0.0 and math.isfinite(jb):
+                s1_jump_bias[i] = jb
 
     nz_hb = np.flatnonzero(plain_hold_bias != 0.0)
     if nz_hb.size == b_s:
@@ -425,6 +450,11 @@ def score_step_logits_batched(
     nz_he = np.flatnonzero(s1_he_bias != 0.0)
     if nz_he.size > 0:
         logits_v[nz_he[:, None], _HOLD_END_IDX] += s1_he_bias[nz_he, None].astype(
+            np.float32
+        )
+    nz_jb = np.flatnonzero(s1_jump_bias != 0.0)
+    if nz_jb.size > 0:
+        logits_v[nz_jb[:, None], _JUMP_IDX] += s1_jump_bias[nz_jb, None].astype(
             np.float32
         )
 

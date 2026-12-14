@@ -147,6 +147,7 @@ def predict_selection_arrow_codes_for_onsets(
     doublestep_penalty: float = 0.0,
     s1_hold_start_probs: np.ndarray | None = None,
     s1_hold_end_probs: np.ndarray | None = None,
+    s1_jump_probs: np.ndarray | None = None,
     s1_slot_probs: np.ndarray | None = None,
     s1_hold_prior_alpha: float = sampling.DEFAULT_S1_HOLD_PRIOR_ALPHA,
     s1_hold_prior_center: float = sampling.DEFAULT_S1_HOLD_PRIOR_CENTER,
@@ -154,6 +155,8 @@ def predict_selection_arrow_codes_for_onsets(
     s1_hold_prior_jump_guard: str = sampling.DEFAULT_S1_HOLD_PRIOR_JUMP_GUARD,
     s1_hold_end_alpha: float = sampling.DEFAULT_S1_HOLD_END_ALPHA,
     s1_hold_end_center: float = sampling.DEFAULT_S1_HOLD_END_CENTER,
+    s1_jump_prior_alpha: float = sampling.DEFAULT_S1_JUMP_PRIOR_ALPHA,
+    s1_jump_prior_center: float = sampling.DEFAULT_S1_JUMP_PRIOR_CENTER,
     s1_slot_prob_gate: float = 0.0,
     s1_slot_prob_gate_width: float = sampling.DEFAULT_S1_SLOT_PROB_GATE_WIDTH,
     rate_control_bands: str = "v4",
@@ -211,6 +214,17 @@ def predict_selection_arrow_codes_for_onsets(
         s1_hold_rate_control=s1_hold_rate_control,
         s1_hold_rc_gate=s1_hold_rc_gate,
     )
+    aligned_jp: np.ndarray | None = None
+    if s1_jump_probs is not None:
+        raw_onsets = np.asarray(onsets, dtype=np.float64).reshape(-1)
+        order = np.argsort(raw_onsets, kind="mergesort")
+        jp_arr = np.asarray(s1_jump_probs, dtype=np.float32).reshape(-1)
+        if jp_arr.shape[0] != sorted_onsets.shape[0]:
+            raise ValueError(
+                f"s1_jump_probs length ({jp_arr.shape[0]}) must match onsets "
+                f"({sorted_onsets.shape[0]})"
+            )
+        aligned_jp = jp_arr[order]
     chart = selection_audio.build_selection_chart_for_onsets(
         sorted_onsets,
         audio_path=audio_path,
@@ -222,6 +236,7 @@ def predict_selection_arrow_codes_for_onsets(
         song_audio=song_audio,
         s1_hold_start_probs=eff_hp,
         s1_hold_end_probs=aligned_he,
+        s1_jump_probs=aligned_jp,
         motif_prior_alpha=float(motif_prior_alpha),
     )
     chart.s1_slot_probs = aligned_sp
@@ -254,6 +269,8 @@ def predict_selection_arrow_codes_for_onsets(
                 s1_hold_prior_jump_guard=jump_guard,
                 s1_hold_end_alpha=s1_hold_end_alpha,
                 s1_hold_end_center=s1_hold_end_center,
+                s1_jump_prior_alpha=s1_jump_prior_alpha,
+                s1_jump_prior_center=s1_jump_prior_center,
                 s1_hold_rate_control=s1_hold_rate_control,
                 s1_hold_rc_gate=s1_hold_rc_gate,
                 note_kind_rate_control=note_kind_rate_control,
@@ -291,6 +308,8 @@ def predict_selection_arrow_codes_for_onsets(
                 s1_hold_prior_jump_guard=jump_guard,
                 s1_hold_end_alpha=s1_hold_end_alpha,
                 s1_hold_end_center=s1_hold_end_center,
+                s1_jump_prior_alpha=s1_jump_prior_alpha,
+                s1_jump_prior_center=s1_jump_prior_center,
                 s1_hold_rate_control=s1_hold_rate_control,
                 s1_hold_rc_gate=s1_hold_rc_gate,
                 note_kind_rate_control=note_kind_rate_control,
@@ -326,6 +345,7 @@ def predict_selection_arrows_for_onsets(
     doublestep_penalty: float = 0.0,
     s1_hold_start_probs: np.ndarray | None = None,
     s1_hold_end_probs: np.ndarray | None = None,
+    s1_jump_probs: np.ndarray | None = None,
     s1_slot_probs: np.ndarray | None = None,
     s1_hold_prior_alpha: float = sampling.DEFAULT_S1_HOLD_PRIOR_ALPHA,
     s1_hold_prior_center: float = sampling.DEFAULT_S1_HOLD_PRIOR_CENTER,
@@ -333,6 +353,8 @@ def predict_selection_arrows_for_onsets(
     s1_hold_prior_jump_guard: str = sampling.DEFAULT_S1_HOLD_PRIOR_JUMP_GUARD,
     s1_hold_end_alpha: float = sampling.DEFAULT_S1_HOLD_END_ALPHA,
     s1_hold_end_center: float = sampling.DEFAULT_S1_HOLD_END_CENTER,
+    s1_jump_prior_alpha: float = sampling.DEFAULT_S1_JUMP_PRIOR_ALPHA,
+    s1_jump_prior_center: float = sampling.DEFAULT_S1_JUMP_PRIOR_CENTER,
     s1_slot_prob_gate: float = 0.0,
     s1_slot_prob_gate_width: float = sampling.DEFAULT_S1_SLOT_PROB_GATE_WIDTH,
     rate_control_bands: str = "v4",
@@ -377,6 +399,7 @@ def predict_selection_arrows_for_onsets(
         doublestep_penalty=doublestep_penalty,
         s1_hold_start_probs=s1_hold_start_probs,
         s1_hold_end_probs=s1_hold_end_probs,
+        s1_jump_probs=s1_jump_probs,
         s1_slot_probs=s1_slot_probs,
         s1_hold_prior_alpha=s1_hold_prior_alpha,
         s1_hold_prior_center=s1_hold_prior_center,
@@ -384,6 +407,8 @@ def predict_selection_arrows_for_onsets(
         s1_hold_prior_jump_guard=s1_hold_prior_jump_guard,
         s1_hold_end_alpha=s1_hold_end_alpha,
         s1_hold_end_center=s1_hold_end_center,
+        s1_jump_prior_alpha=s1_jump_prior_alpha,
+        s1_jump_prior_center=s1_jump_prior_center,
         s1_slot_prob_gate=s1_slot_prob_gate,
         s1_slot_prob_gate_width=s1_slot_prob_gate_width,
         rate_control_bands=rate_control_bands,

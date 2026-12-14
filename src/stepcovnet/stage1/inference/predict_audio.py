@@ -51,6 +51,7 @@ def predict_itgpt_onsets_from_audio(
     filter_silence: bool = True,
     out_hold_probs: dict[str, np.ndarray] | None = None,
     out_hold_end_probs: dict[str, np.ndarray] | None = None,
+    out_jump_probs: dict[str, np.ndarray] | None = None,
     out_slot_probs: dict[str, np.ndarray] | None = None,
     s1_shift_tta: bool = False,
     subslot_offset_scale: float = 0.0,
@@ -287,6 +288,7 @@ def predict_itgpt_pack_from_audio(
     filter_silence: bool = True,
     out_hold_probs: dict[str, np.ndarray] | None = None,
     out_hold_end_probs: dict[str, np.ndarray] | None = None,
+    out_jump_probs: dict[str, np.ndarray] | None = None,
     out_slot_probs: dict[str, np.ndarray] | None = None,
     query_times_by_difficulty: collections.abc.Mapping[str, np.ndarray] | None = None,
     s1_shift_tta: bool = False,
@@ -548,6 +550,7 @@ def predict_itgpt_pack_from_audio(
         want_subslot_flag: bool = True,
         want_card_flag: bool = False,
         want_trans_flag: bool = False,
+        want_jump_flag: bool = False,
         run_member_hmm: bool = True,
         run_member_vocab_blend: bool = True,
         out_hmm_aux: dict[str, list[np.ndarray]] | None = None,
@@ -582,6 +585,7 @@ def predict_itgpt_pack_from_audio(
             want_subslot_flag=want_subslot_flag,
             want_card_flag=want_card_flag,
             want_trans_flag=want_trans_flag,
+            want_jump_flag=want_jump_flag,
             run_member_hmm=run_member_hmm,
             run_member_vocab_blend=run_member_vocab_blend,
             out_hmm_aux=out_hmm_aux,
@@ -590,16 +594,20 @@ def predict_itgpt_pack_from_audio(
 
     hs_per_preset: list[np.ndarray] | None = None
     he_per_preset: list[np.ndarray] | None = None
+    jump_per_preset: list[np.ndarray] | None = None
     offset_per_preset: list[np.ndarray] | None = None
     if isinstance(itgpt_model, loaders.OnsetEnsembleModelWrapper):
         ens_weights, ens_hold_weights = ensemble.resolve_ensemble_member_weights(
             itgpt_model
         )
+        ens_jump_weights = ensemble.resolve_ensemble_jump_weights(itgpt_model)
         probs_acc_list: list[np.ndarray] | None = None
         hs_acc_list: list[np.ndarray] | None = None
         hs_weight_sum = 0.0
         he_acc_list: list[np.ndarray] | None = None
         he_weight_sum = 0.0
+        jump_acc_list: list[np.ndarray] | None = None
+        jump_weight_sum = 0.0
         off_acc_list: list[np.ndarray] | None = None
         off_weight_sum = 0.0
         card_acc_list: list[np.ndarray] | None = None
@@ -623,10 +631,19 @@ def predict_itgpt_pack_from_audio(
             else None
         )
         defer_hmm_to_ensemble = bool(hmm_alpha > 0.0 and ens_hmm_params is not None)
-        for member, weight, hold_weight, he_pool_ok, off_pool_ok, vocab_ok in zip(
+        for (
+            member,
+            weight,
+            hold_weight,
+            jump_weight,
+            he_pool_ok,
+            off_pool_ok,
+            vocab_ok,
+        ) in zip(
             itgpt_model.models,
             ens_weights,
             ens_hold_weights,
+            ens_jump_weights,
             he_pool_flags,
             off_pool_flags,
             vocab_pool_flags,
@@ -634,10 +651,12 @@ def predict_itgpt_pack_from_audio(
         ):
             w_slot = float(weight)
             w_hold = float(hold_weight)
+            w_jump = float(jump_weight)
             need_hs = out_hold_probs is not None and w_hold > 0.0
             need_he = out_hold_end_probs is not None and w_hold > 0.0 and he_pool_ok
             need_hold = need_hs or need_he
-            if w_slot <= 0.0 and not need_hold:
+            need_jump = out_jump_probs is not None and w_jump > 0.0
+            if w_slot <= 0.0 and not need_hold and not need_jump:
                 continue
             member_mert, member_transient, member_beat_act = (
                 ensemble.prepare_member_inputs(
@@ -652,7 +671,7 @@ def predict_itgpt_pack_from_audio(
                 )
             )
             member_hmm_aux: dict[str, list[np.ndarray]] | None = (
-                {} if defer_hmm_to_ensemble and w_slot > 0.0 else None
+                {} if ((defer_hmm_to_ensemble and w_slot > 0.0) or need_jump) else None
             )
             member_probs_list, member_hs_list, member_he_list, member_off_list = (
                 _predict_member_pack(
@@ -666,6 +685,7 @@ def predict_itgpt_pack_from_audio(
                         defer_hmm_to_ensemble and card_w > 0.0 and w_slot > 0.0
                     ),
                     want_trans_flag=(defer_hmm_to_ensemble and w_slot > 0.0),
+                    want_jump_flag=need_jump,
                     run_member_hmm=(not defer_hmm_to_ensemble),
                     run_member_vocab_blend=vocab_ok,
                     out_hmm_aux=member_hmm_aux,
@@ -739,6 +759,20 @@ def predict_itgpt_pack_from_audio(
                     for p_idx, mo in enumerate(member_off_list):
                         off_acc_list[p_idx] += w_slot * np.asarray(mo, dtype=np.float64)
                 off_weight_sum += w_slot
+            if need_jump and member_hmm_aux is not None:
+                member_jump_list = member_hmm_aux.get("jump_probs")
+                if member_jump_list is not None:
+                    if jump_acc_list is None:
+                        jump_acc_list = [
+                            w_jump * np.asarray(mj, dtype=np.float64)
+                            for mj in member_jump_list
+                        ]
+                    else:
+                        for p_idx, mj in enumerate(member_jump_list):
+                            jump_acc_list[p_idx] += w_jump * np.asarray(
+                                mj, dtype=np.float64
+                            )
+                    jump_weight_sum += w_jump
         if probs_acc_list is None:
             raise ValueError(
                 "OnsetEnsembleModelWrapper must have at least one positive weight"
@@ -785,6 +819,10 @@ def predict_itgpt_pack_from_audio(
             offset_per_preset = [
                 (acc / off_weight_sum).astype(np.float32) for acc in off_acc_list
             ]
+        if jump_acc_list is not None and jump_weight_sum > 0.0:
+            jump_per_preset = [
+                (acc / jump_weight_sum).astype(np.float32) for acc in jump_acc_list
+            ]
     else:
         single_nf = int(
             getattr(itgpt_model, "n_frames_per_beat", int(adj_beat_mert.shape[1]))
@@ -799,11 +837,26 @@ def predict_itgpt_pack_from_audio(
             if audio_cache.single_needs_stems48_transient(itgpt_model)
             else adj_transient
         )
+        single_jump_aux: dict[str, list[np.ndarray]] | None = (
+            {}
+            if (
+                out_jump_probs is not None
+                and loaders.onset_model_supports_jump_probs(itgpt_model)
+            )
+            else None
+        )
         probs_per_preset, hs_per_preset, he_per_preset, offset_per_preset = (
             _predict_member_pack(
-                itgpt_model, adj_beat_mert, single_adj_tr, single_beat_act
+                itgpt_model,
+                adj_beat_mert,
+                single_adj_tr,
+                single_beat_act,
+                want_jump_flag=single_jump_aux is not None,
+                out_hmm_aux=single_jump_aux,
             )
         )
+        if single_jump_aux is not None:
+            jump_per_preset = single_jump_aux.get("jump_probs")
         if loaders.resolve_member_hold_end_active_loss_weight(itgpt_model) <= 0.0:
             he_per_preset = None
 
@@ -874,6 +927,10 @@ def predict_itgpt_pack_from_audio(
         if out_hold_end_probs is not None and he_per_preset is not None:
             out_hold_end_probs[preset.name] = decoding.sample_hold_probs_at_times(
                 he_per_preset[p_idx], adj_grid, onset_times
+            )
+        if out_jump_probs is not None and jump_per_preset is not None:
+            out_jump_probs[preset.name] = decoding.sample_hold_probs_at_times(
+                jump_per_preset[p_idx], adj_grid, onset_times
             )
         if out_slot_probs is not None:
             out_slot_probs[preset.name] = decoding.sample_hold_probs_at_times(

@@ -248,6 +248,7 @@ def prepend_intro_onsets_to_pack(
     hold_probs_by_diff: collections.abc.MutableMapping[str, np.ndarray] | None = None,
     hold_end_probs_by_diff: collections.abc.MutableMapping[str, np.ndarray]
     | None = None,
+    jump_probs_by_diff: collections.abc.MutableMapping[str, np.ndarray] | None = None,
     slot_probs_by_diff: collections.abc.MutableMapping[str, np.ndarray] | None = None,
     min_empty_beats: float = DEFAULT_INTRO_MIN_EMPTY_BEATS,
     min_rel_db: float = DEFAULT_INTRO_NOTES_MIN_REL_DB,
@@ -294,6 +295,11 @@ def prepend_intro_onsets_to_pack(
             intro_he = np.zeros((n_intro,), dtype=np.float32)
             hold_end_probs_by_diff[diff_name] = np.concatenate(
                 [intro_he, hold_end_probs_by_diff[diff_name]]
+            )
+        if jump_probs_by_diff is not None and diff_name in jump_probs_by_diff:
+            intro_jp = np.zeros((n_intro,), dtype=np.float32)
+            jump_probs_by_diff[diff_name] = np.concatenate(
+                [intro_jp, jump_probs_by_diff[diff_name]]
             )
         if slot_probs_by_diff is not None and diff_name in slot_probs_by_diff:
             slot_probs_by_diff[diff_name] = np.concatenate(

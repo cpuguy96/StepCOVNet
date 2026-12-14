@@ -120,6 +120,16 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
+        "--onset_jump_weights",
+        nargs="+",
+        type=float,
+        default=None,
+        help=(
+            "Optional non-negative jump-head ensemble weights matching "
+            "--onset_model_paths (defaults to --onset_weights on jump-capable members)."
+        ),
+    )
+    parser.add_argument(
         "--arrow_model_path",
         type=str,
         default=None,
@@ -427,6 +437,24 @@ def build_parser() -> argparse.ArgumentParser:
         help=(
             "Centering threshold for active-hold-gated Stage-1 hold_end prior "
             f"(default {sampling.DEFAULT_S1_HOLD_END_CENTER})."
+        ),
+    )
+    parser.add_argument(
+        "--selection_s1_jump_prior_alpha",
+        type=float,
+        default=sampling.DEFAULT_S1_JUMP_PRIOR_ALPHA,
+        help=(
+            "Scaling weight for Stage-1 jump_event_head prior in Stage-2 decoding "
+            f"(default {sampling.DEFAULT_S1_JUMP_PRIOR_ALPHA}; 0.0 disables)."
+        ),
+    )
+    parser.add_argument(
+        "--selection_s1_jump_prior_center",
+        type=float,
+        default=sampling.DEFAULT_S1_JUMP_PRIOR_CENTER,
+        help=(
+            "Centering threshold for Stage-1 jump_event_head prior "
+            f"(default {sampling.DEFAULT_S1_JUMP_PRIOR_CENTER})."
         ),
     )
     parser.add_argument(

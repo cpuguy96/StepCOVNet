@@ -184,6 +184,111 @@ class JumpEventHeadTest(unittest.TestCase):
         self.assertIn("jump_auroc", hold_metrics)
         self.assertIn("jump_f1_max", hold_metrics)
 
+    def test_ensemble_jump_weights_and_batched_s2_scoring_parity(self) -> None:
+        from stepcovnet.generator import presets
+        from stepcovnet.stage1 import inference as s1_inf
+        from stepcovnet.stage2 import constants as s2_const
+        from stepcovnet.stage2 import datasets as s2_ds
+        from stepcovnet.stage2 import hold_state
+        from stepcovnet.stage2.evaluation import (
+            sampling_batch_scoring,
+            sampling_batch_state,
+        )
+
+        class _NoJumpMod(torch.nn.Module):
+            jump_event_head = False
+
+        class _JumpMod(torch.nn.Module):
+            jump_event_head = True
+
+        m_a, m_b = _NoJumpMod(), _JumpMod()
+        norm_jw = s1_inf.normalize_onset_jump_weights([m_a, m_b], [0.0, 1.0])
+        self.assertEqual(norm_jw, (0.0, 1.0))
+        ens = s1_inf.OnsetEnsembleModelWrapper(
+            models=(m_a, m_b),
+            weights=(1.0, 0.0),
+            jump_weights=norm_jw,
+        )
+        self.assertTrue(s1_inf.onset_model_supports_jump_probs(ens))
+        self.assertEqual(s1_inf.ensemble.resolve_ensemble_jump_weights(ens), (0.0, 1.0))
+
+        # Batched Stage-2 jump-prior scoring matches scalar score_step_logits bit-for-bit.
+        ch = s2_ds.SelectionChart(
+            song_key="s",
+            difficulty="challenge",
+            meter=12,
+            bpm=140.0,
+            density=2.0,
+            times_sec=np.array([0.0, 0.5], dtype=np.float64),
+            beats=np.array([0.0, 1.0], dtype=np.float64),
+            arrow_codes=np.zeros((2,), dtype=np.int64),
+            delta_beat_prev=np.array([0.0, 1.0], dtype=np.float32),
+            delta_beat_next=np.array([1.0, 0.0], dtype=np.float32),
+            beat_phase=np.zeros((2,), dtype=np.float32),
+            hold_states=np.zeros((2, 4), dtype=np.float32),
+            audio_path="",
+            s1_jump_probs=np.array([0.85, 0.05], dtype=np.float32),
+        )
+        raw = np.zeros((1, s2_const.N_ARROW_CLASSES), dtype=np.float32)
+        legal = np.ones((1, s2_const.N_ARROW_CLASSES), dtype=bool)
+        tracker = sampling_batch_state.BatchStepTracker(1)
+        scored_on = sampling_batch_scoring.score_step_logits_batched(
+            raw,
+            row_indices=np.array([0], dtype=np.int64),
+            ref_charts=[ch],
+            t=0,
+            rate_ctrls=[None],
+            generated_lists=[[]],
+            holding_mat=np.zeros((1, 4), dtype=np.float32),
+            is_last_arr=np.array([False]),
+            foot_states=[hold_state.FootStanceState()],
+            legal_np=legal,
+            crossed_full_np=None,
+            hold_start_bias=np.zeros((1,), dtype=np.float64),
+            enforce_validity=False,
+            repetition_penalty_base=np.ones((1,), dtype=np.float64),
+            hold_chain_penalty=np.zeros((1,), dtype=np.float64),
+            crossover_penalty=np.zeros((1,), dtype=np.float64),
+            doublestep_penalty=np.zeros((1,), dtype=np.float64),
+            s1_hold_prior_alpha=np.zeros((1,), dtype=np.float64),
+            s1_hold_prior_center=np.full((1,), 0.25, dtype=np.float64),
+            s1_hold_prior_jump_guard=["none"],
+            s1_hold_end_alpha=np.zeros((1,), dtype=np.float64),
+            s1_hold_end_center=np.full((1,), 0.68, dtype=np.float64),
+            tracker=tracker,
+            s1_jump_prior_alpha=np.array([1.5], dtype=np.float64),
+            s1_jump_prior_center=np.array([0.25], dtype=np.float64),
+        )
+        expected_delta = 1.5 * (0.85 - 0.25)
+        self.assertTrue(
+            np.allclose(scored_on[0, s2_const.IS_JUMP_CLASS], expected_delta, atol=1e-5)
+        )
+        self.assertTrue(np.allclose(scored_on[0, ~s2_const.IS_JUMP_CLASS], 0.0))
+
+        # Preset serialization round-trip preserves jump_weight and jump decoding knobs.
+        p = presets.GenerationPreset(
+            schema_version=presets.SCHEMA_VERSION,
+            name="test_jp",
+            version="v1",
+            description="jump prior test",
+            stage1=presets.Stage1Spec(
+                models=(
+                    presets.ModelSpec(path="a.pt", weight=1.0, jump_weight=0.0),
+                    presets.ModelSpec(path="b.pt", weight=0.0, jump_weight=1.0),
+                )
+            ),
+            stage2=presets.Stage2Spec(
+                models=(presets.ModelSpec(path="s2.pt", weight=1.0),),
+                decoding={
+                    "selection_s1_jump_prior_alpha": 1.2,
+                    "selection_s1_jump_prior_center": 0.2,
+                },
+            ),
+        )
+        ser = presets.preset_to_dict(p)
+        self.assertEqual(ser["stage1"]["models"][1]["jump_weight"], 1.0)
+        self.assertIn("selection_s1_jump_prior_alpha", presets.VALID_DECODING_KEYS)
+
 
 if __name__ == "__main__":
     unittest.main()

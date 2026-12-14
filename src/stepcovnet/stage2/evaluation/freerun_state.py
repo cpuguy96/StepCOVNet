@@ -303,6 +303,8 @@ def commit_freerun_step_choices(
     s1_hold_prior_jump_guard: str = sampling.DEFAULT_S1_HOLD_PRIOR_JUMP_GUARD,
     s1_hold_end_alpha: float = sampling.DEFAULT_S1_HOLD_END_ALPHA,
     s1_hold_end_center: float = sampling.DEFAULT_S1_HOLD_END_CENTER,
+    s1_jump_prior_alpha: float = sampling.DEFAULT_S1_JUMP_PRIOR_ALPHA,
+    s1_jump_prior_center: float = sampling.DEFAULT_S1_JUMP_PRIOR_CENTER,
     note_kind_temperature: float = 1.0,
     streak_penalty: float = sampling.DEFAULT_STREAK_PENALTY,
     hold_dur_decode_weight: float = 0.0,
@@ -394,6 +396,12 @@ def commit_freerun_step_choices(
                 holding=st.holding,
                 alpha=s1_hold_end_alpha,
                 center=s1_hold_end_center,
+            ),
+            s1_jump_prior_bias=sampling.compute_s1_jump_prior_delta(
+                getattr(st.chart, "s1_jump_probs", None),
+                t_idx,
+                alpha=s1_jump_prior_alpha,
+                center=s1_jump_prior_center,
             ),
         )
         advance_freerun_state(

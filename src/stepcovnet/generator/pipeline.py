@@ -15,6 +15,7 @@ from stepcovnet.beat_tracking import onset_envelope
 from stepcovnet.core import audio_metadata
 from stepcovnet.generator import (
     arrow_models,
+    pipeline_pack,
     selection_audio,
     selection_decode,
     sm_format,
@@ -66,6 +67,7 @@ def predict_notes_for_onsets(
     selection_doublestep_penalty: float = 0.0,
     s1_hold_start_probs: np.ndarray | None = None,
     s1_hold_end_probs: np.ndarray | None = None,
+    s1_jump_probs: np.ndarray | None = None,
     s1_slot_probs: np.ndarray | None = None,
     selection_s1_hold_prior_alpha: float = sampling.DEFAULT_S1_HOLD_PRIOR_ALPHA,
     selection_s1_hold_prior_center: float = sampling.DEFAULT_S1_HOLD_PRIOR_CENTER,
@@ -73,6 +75,8 @@ def predict_notes_for_onsets(
     selection_s1_hold_prior_jump_guard: str = sampling.DEFAULT_S1_HOLD_PRIOR_JUMP_GUARD,
     s1_hold_end_alpha: float = sampling.DEFAULT_S1_HOLD_END_ALPHA,
     s1_hold_end_center: float = sampling.DEFAULT_S1_HOLD_END_CENTER,
+    selection_s1_jump_prior_alpha: float = sampling.DEFAULT_S1_JUMP_PRIOR_ALPHA,
+    selection_s1_jump_prior_center: float = sampling.DEFAULT_S1_JUMP_PRIOR_CENTER,
     selection_s1_slot_prob_gate: float = 0.0,
     selection_s1_slot_prob_gate_width: float = sampling.DEFAULT_S1_SLOT_PROB_GATE_WIDTH,
     selection_rate_control_bands: str = "v4",
@@ -115,6 +119,7 @@ def predict_notes_for_onsets(
             doublestep_penalty=selection_doublestep_penalty,
             s1_hold_start_probs=s1_hold_start_probs,
             s1_hold_end_probs=s1_hold_end_probs,
+            s1_jump_probs=s1_jump_probs,
             s1_slot_probs=s1_slot_probs,
             s1_hold_prior_alpha=selection_s1_hold_prior_alpha,
             s1_hold_prior_center=selection_s1_hold_prior_center,
@@ -122,6 +127,8 @@ def predict_notes_for_onsets(
             s1_hold_prior_jump_guard=selection_s1_hold_prior_jump_guard,
             s1_hold_end_alpha=s1_hold_end_alpha,
             s1_hold_end_center=s1_hold_end_center,
+            s1_jump_prior_alpha=selection_s1_jump_prior_alpha,
+            s1_jump_prior_center=selection_s1_jump_prior_center,
             s1_slot_prob_gate=selection_s1_slot_prob_gate,
             s1_slot_prob_gate_width=selection_s1_slot_prob_gate_width,
             rate_control_bands=selection_rate_control_bands,
@@ -163,6 +170,7 @@ def predict_notes_for_onsets(
         doublestep_penalty=selection_doublestep_penalty,
         s1_hold_start_probs=s1_hold_start_probs,
         s1_hold_end_probs=s1_hold_end_probs,
+        s1_jump_probs=s1_jump_probs,
         s1_slot_probs=s1_slot_probs,
         s1_hold_prior_alpha=selection_s1_hold_prior_alpha,
         s1_hold_prior_center=selection_s1_hold_prior_center,
@@ -170,6 +178,8 @@ def predict_notes_for_onsets(
         s1_hold_prior_jump_guard=selection_s1_hold_prior_jump_guard,
         s1_hold_end_alpha=s1_hold_end_alpha,
         s1_hold_end_center=s1_hold_end_center,
+        s1_jump_prior_alpha=selection_s1_jump_prior_alpha,
+        s1_jump_prior_center=selection_s1_jump_prior_center,
         s1_slot_prob_gate=selection_s1_slot_prob_gate,
         s1_slot_prob_gate_width=selection_s1_slot_prob_gate_width,
         rate_control_bands=selection_rate_control_bands,
@@ -233,6 +243,8 @@ def generate_output_data(
     selection_s1_hold_prior_jump_guard: str = sampling.DEFAULT_S1_HOLD_PRIOR_JUMP_GUARD,
     s1_hold_end_alpha: float = sampling.DEFAULT_S1_HOLD_END_ALPHA,
     s1_hold_end_center: float = sampling.DEFAULT_S1_HOLD_END_CENTER,
+    selection_s1_jump_prior_alpha: float = sampling.DEFAULT_S1_JUMP_PRIOR_ALPHA,
+    selection_s1_jump_prior_center: float = sampling.DEFAULT_S1_JUMP_PRIOR_CENTER,
     selection_s1_slot_prob_gate: float = 0.0,
     selection_s1_slot_prob_gate_width: float = sampling.DEFAULT_S1_SLOT_PROB_GATE_WIDTH,
     selection_rate_control_bands: str = "v4",
@@ -357,6 +369,9 @@ def generate_output_data(
     )
     s1_rc_gate = sampling.validate_s1_hold_rc_gate(selection_s1_hold_rc_gate)
     sampling.validate_s1_hold_end_params(s1_hold_end_alpha, s1_hold_end_center)
+    sampling.validate_s1_jump_prior_params(
+        selection_s1_jump_prior_alpha, selection_s1_jump_prior_center
+    )
     h_la, k_la, margin_la, mode_la = sampling.validate_hold_lookahead_options(
         selection_hold_lookahead,
         selection_mbr_beam,
@@ -407,384 +422,73 @@ def generate_output_data(
     )
 
     if pack_mode:
-        presets = (
-            tuple(difficulties)
-            if difficulties is not None
-            else stage1_inference.DEFAULT_DIFFICULTY_PACK
-        )
-        if not presets:
-            raise ValueError("difficulties must contain at least one DifficultyPreset")
-
-        hold_probs_by_diff: dict[str, np.ndarray] = {}
-        hold_end_probs_by_diff: dict[str, np.ndarray] = {}
-        slot_probs_by_diff: dict[str, np.ndarray] = {}
-        pack_kw: dict[str, Any] = {}
-        want_s1_holds = (
-            float(selection_s1_hold_prior_alpha) != 0.0
-            or s1_rc_strength > 0.0
-            or s1_rc_gate > 0.0
-        ) and s1_mod.onset_model_supports_hold_probs(onset_model)
-        want_s1_hold_ends = float(
-            s1_hold_end_alpha
-        ) != 0.0 and s1_mod.onset_model_supports_hold_end_probs(onset_model)
-        if want_s1_holds:
-            pack_kw["out_hold_probs"] = hold_probs_by_diff
-        if want_s1_hold_ends:
-            pack_kw["out_hold_end_probs"] = hold_end_probs_by_diff
-        if float(selection_s1_slot_prob_gate) > 0.0:
-            pack_kw["out_slot_probs"] = slot_probs_by_diff
-        if bool(s1_bar_phase_tta):
-            pack_kw["s1_bar_phase_tta"] = True
-        if s1_blend_w > 0.0:
-            pack_kw["s1_beat_vocab_blend_weight"] = s1_blend_w
-        if s1_hmm_a > 0.0:
-            pack_kw["s1_beat_hmm_alpha"] = s1_hmm_a
-            if hmm_params is not None:
-                pack_kw["beat_hmm_params"] = hmm_params
-        if s1_card_w > 0.0:
-            pack_kw["s1_beat_card_weight"] = s1_card_w
-        if s1_clamp_band > 0.0:
-            pack_kw["s1_density_clamp_band"] = s1_clamp_band
-            pack_kw["s1_density_clamp_max_shift"] = s1_clamp_max_shift
-        if s1_gap4_cap > 0.0:
-            pack_kw["s1_gap4_nms_prob_cap"] = s1_gap4_cap
-        if quiet_rel_db is not None:
-            pack_kw["s1_quiet_rel_db"] = quiet_rel_db
-            pack_kw["s1_quiet_window_sec"] = quiet_win
-        riff_boost_strength = stage1_inference.validate_s1_riff_boost(s1_riff_boost)
-        if riff_boost_strength > 0.0:
-            pack_kw["s1_riff_boost"] = riff_boost_strength
-        vocal_boost_strength = stage1_inference.validate_s1_vocal_boost(s1_vocal_boost)
-        if vocal_boost_strength > 0.0:
-            pack_kw["s1_vocal_boost"] = vocal_boost_strength
-        motif_alpha = selection_eval.validate_motif_prior_alpha(selection_motif_alpha)
-        onsets_by_diff, beat_grid = s1_mod.predict_itgpt_pack_from_audio(
-            audio_path,
-            onset_model,
-            difficulties=presets,
+        return pipeline_pack.generate_pack_output_data(
+            audio_path=audio_path,
+            resolved_title=resolved_title,
+            meta=meta,
+            bpm=bpm,
+            onset_model=onset_model,
+            arrow_model=arrow_model,
+            s1_mod=s1_mod,
+            preload_fn=preload_fn,
+            sample_preview_fn=sample_preview_fn,
+            difficulties=difficulties,
             beat_tracker=beat_tracker,
             snap_beats=snap_beats,
             threshold=threshold,
             use_mert_cache=use_mert_cache,
-            device=arrow_models.model_device(onset_model),
-            **pack_kw,
-        )
-        if bpm is None:
-            bpm = max(1, min(9999, int(round(beat_grid.bpm))))
-
-        if intro_notes:
-            intro_notes_mod.prepend_intro_onsets_to_pack(
-                audio_path,
-                beat_grid=beat_grid,
-                onsets_by_diff=onsets_by_diff,
-                hold_probs_by_diff=hold_probs_by_diff,
-                hold_end_probs_by_diff=hold_end_probs_by_diff,
-                slot_probs_by_diff=slot_probs_by_diff,
-            )
-
-        preloaded = preload_fn(audio_path, arrow_model, use_mert_cache=use_mert_cache)
-        notes_by_diff: dict[str, list[tuple[str, str]]] = {}
-        for preset in presets:
-            if not onsets_by_diff[preset.name].shape[0]:
-                raise ValueError("Failed to predict any onsets for the audio file.")
-        cal_holds_by_diff = {
-            preset.name: sampling.calibrate_s1_hold_start_probs(
-                hold_probs_by_diff.get(preset.name),
-                slot_probs_by_diff.get(preset.name),
-                slot_gate=selection_s1_slot_prob_gate,
-                slot_gate_width=selection_s1_slot_prob_gate_width,
-            )
-            for preset in presets
-        }
-        prior_by_diff = [
-            sampling.resolve_s1_hold_prior_params(
-                preset.name,
-                alpha=selection_s1_hold_prior_alpha,
-                center=selection_s1_hold_prior_center,
-                per_difficulty=selection_s1_hold_prior_per_diff,
-            )
-            for preset in presets
-        ]
-        if preloaded.sel_ens is not None:
-            assert preloaded.song_audio_map is not None
-            chart_variants_per_preset = []
-            for preset in presets:
-                variants = []
-                for member in preloaded.sel_ens.members:
-                    ch = selection_audio.build_selection_chart_for_onsets(
-                        onsets_by_diff[preset.name],
-                        audio_path=audio_path,
-                        bpm=int(bpm),
-                        beat_grid=beat_grid,
-                        difficulty=preset.name,
-                        meter=int(preset.meter),
-                        target_density=preset.resolve_target_density(float(bpm)),
-                        song_audio=preloaded.song_audio_map[
-                            selection_audio.selection_audio_cache_key(member.experiment)
-                        ],
-                        s1_hold_start_probs=cal_holds_by_diff.get(preset.name),
-                        s1_hold_end_probs=hold_end_probs_by_diff.get(preset.name),
-                        motif_prior_alpha=motif_alpha,
-                    )
-                    ch.s1_slot_probs = slot_probs_by_diff.get(preset.name)
-                    variants.append(ch)
-                chart_variants_per_preset.append(variants)
-            ens_dev = arrow_models.model_device(preloaded.sel_ens)
-            eff_precision, eff_compile = (
-                selection_decode.resolve_selection_precision_and_compile(
-                    ens_dev, selection_precision, compile_selection_step
-                )
-            )
-            loaded_pairs = [(m.model, m.experiment) for m in preloaded.sel_ens.members]
-            ens_kw: dict[str, Any] = {}
-            if selection_s1_hold_prior_per_diff:
-                ens_kw["per_chart_decoding"] = [
-                    {"s1_hold_prior_alpha": a_i, "s1_hold_prior_center": c_i}
-                    for a_i, c_i in prior_by_diff
-                ]
-            with sampling.rate_control_bands_scope(band_mode):
-                codes_list = (
-                    selection_eval.generate_charts_ensemble_autoregressive_batched(
-                        loaded_pairs,
-                        chart_variants_per_preset,
-                        preloaded.sel_ens.weights,
-                        blend_mode=preloaded.sel_ens.blend_mode,
-                        device=ens_dev,
-                        greedy=selection_greedy,
-                        temperature=selection_temperature,
-                        top_p=selection_top_p,
-                        kind_preserving_top_p=selection_kind_preserving_top_p,
-                        hold_start_bias=selection_hold_bias,
-                        enforce_validity=True,
-                        repetition_penalty_base=selection_rep_penalty,
-                        crossover_penalty=selection_crossover_penalty,
-                        crossover_deadband=selection_crossover_deadband,
-                        doublestep_penalty=selection_doublestep_penalty,
-                        s1_hold_prior_alpha=selection_s1_hold_prior_alpha,
-                        s1_hold_prior_center=selection_s1_hold_prior_center,
-                        s1_hold_prior_jump_guard=selection_s1_hold_prior_jump_guard,
-                        s1_hold_end_alpha=s1_hold_end_alpha,
-                        s1_hold_end_center=s1_hold_end_center,
-                        s1_hold_rate_control=s1_rc_strength,
-                        s1_hold_rc_gate=s1_rc_gate,
-                        note_kind_rate_control=selection_rate_control,
-                        note_kind_temperature=selection_note_kind_temperature,
-                        meta_stacker=preloaded.sel_ens.meta_stacker,
-                        precision=eff_precision,
-                        compile_step=eff_compile,
-                        hold_lookahead=h_la,
-                        mbr_beam=k_la,
-                        mbr_use_marginal=(mode_la == "mbr"),
-                        hold_lookahead_margin=margin_la,
-                        diverse_hold_states=bool(
-                            selection_hold_lookahead_diverse_hold_states
-                        ),
-                        seeds=[int(seed) + p_idx for p_idx in range(len(presets))],
-                        **ens_kw,
-                    )
-                )
-            for p_idx, preset in enumerate(presets):
-                roll_probs_p = (
-                    selection_eval.predict_chart_roll_probs(
-                        loaded_pairs,
-                        chart_variants_per_preset[p_idx],
-                        preloaded.sel_ens.weights,
-                        codes_list[p_idx],
-                        device=ens_dev,
-                        precision=eff_precision,
-                    )
-                    if float(selection_roll_threshold) <= 1.0
-                    else None
-                )
-                notes_by_diff[preset.name] = selection_audio.codes_to_note_rows(
-                    chart_variants_per_preset[p_idx][0].times_sec,
-                    codes_list[p_idx],
-                    roll_probs=roll_probs_p,
-                    roll_threshold=float(selection_roll_threshold),
-                )
-        else:
-            assert preloaded.sel_pair is not None
-            charts = []
-            for preset in presets:
-                ch = selection_audio.build_selection_chart_for_onsets(
-                    onsets_by_diff[preset.name],
-                    audio_path=audio_path,
-                    bpm=int(bpm),
-                    beat_grid=beat_grid,
-                    difficulty=preset.name,
-                    meter=int(preset.meter),
-                    target_density=preset.resolve_target_density(float(bpm)),
-                    song_audio=preloaded.song_audio,
-                    s1_hold_start_probs=cal_holds_by_diff.get(preset.name),
-                    s1_hold_end_probs=hold_end_probs_by_diff.get(preset.name),
-                    motif_prior_alpha=motif_alpha,
-                )
-                ch.s1_slot_probs = slot_probs_by_diff.get(preset.name)
-                charts.append(ch)
-            sel_dev = arrow_models.model_device(preloaded.sel_pair[0])
-            eff_precision, _ = selection_decode.resolve_selection_precision_and_compile(
-                sel_dev, selection_precision, compile_selection_step
-            )
-            with sampling.rate_control_bands_scope(band_mode):
-                if h_la > 0 and k_la > 1:
-                    solo_ens_kw: dict[str, Any] = {}
-                    if selection_s1_hold_prior_per_diff:
-                        solo_ens_kw["per_chart_decoding"] = [
-                            {"s1_hold_prior_alpha": a_i, "s1_hold_prior_center": c_i}
-                            for a_i, c_i in prior_by_diff
-                        ]
-                    codes_list = (
-                        selection_eval.generate_charts_ensemble_autoregressive_batched(
-                            [(preloaded.sel_pair[0], preloaded.sel_pair[1])],
-                            [[ch] for ch in charts],
-                            [1.0],
-                            blend_mode="logits",
-                            device=sel_dev,
-                            greedy=selection_greedy,
-                            temperature=selection_temperature,
-                            top_p=selection_top_p,
-                            kind_preserving_top_p=selection_kind_preserving_top_p,
-                            hold_start_bias=selection_hold_bias,
-                            enforce_validity=True,
-                            repetition_penalty_base=selection_rep_penalty,
-                            crossover_penalty=selection_crossover_penalty,
-                            crossover_deadband=selection_crossover_deadband,
-                            doublestep_penalty=selection_doublestep_penalty,
-                            s1_hold_prior_alpha=selection_s1_hold_prior_alpha,
-                            s1_hold_prior_center=selection_s1_hold_prior_center,
-                            s1_hold_prior_jump_guard=selection_s1_hold_prior_jump_guard,
-                            s1_hold_end_alpha=s1_hold_end_alpha,
-                            s1_hold_end_center=s1_hold_end_center,
-                            s1_hold_rate_control=s1_rc_strength,
-                            s1_hold_rc_gate=s1_rc_gate,
-                            note_kind_rate_control=selection_rate_control,
-                            note_kind_temperature=selection_note_kind_temperature,
-                            precision=eff_precision,
-                            compile_step=False,
-                            hold_lookahead=h_la,
-                            mbr_beam=k_la,
-                            mbr_use_marginal=(mode_la == "mbr"),
-                            hold_lookahead_margin=margin_la,
-                            diverse_hold_states=bool(
-                                selection_hold_lookahead_diverse_hold_states
-                            ),
-                            seeds=[int(seed) + p_idx for p_idx in range(len(presets))],
-                            **solo_ens_kw,
-                        )
-                    )
-                elif selection_s1_hold_prior_per_diff:
-                    codes_list = [np.zeros((0,), dtype=np.int64)] * len(presets)
-                    prior_groups: dict[tuple[float, float], list[int]] = {}
-                    for p_idx, prior_key in enumerate(prior_by_diff):
-                        prior_groups.setdefault(prior_key, []).append(p_idx)
-                    for (eff_a, eff_c), idxs in prior_groups.items():
-                        sub_codes = selection_eval.generate_charts_autoregressive_batched(
-                            preloaded.sel_pair[0],
-                            [charts[i] for i in idxs],
-                            preloaded.sel_pair[1],
-                            device=sel_dev,
-                            batch_size=len(idxs),
-                            greedy=selection_greedy,
-                            temperature=selection_temperature,
-                            top_p=selection_top_p,
-                            kind_preserving_top_p=selection_kind_preserving_top_p,
-                            hold_start_bias=selection_hold_bias,
-                            enforce_validity=True,
-                            repetition_penalty_base=selection_rep_penalty,
-                            crossover_penalty=selection_crossover_penalty,
-                            crossover_deadband=selection_crossover_deadband,
-                            doublestep_penalty=selection_doublestep_penalty,
-                            s1_hold_prior_alpha=eff_a,
-                            s1_hold_prior_center=eff_c,
-                            s1_hold_prior_jump_guard=selection_s1_hold_prior_jump_guard,
-                            s1_hold_end_alpha=s1_hold_end_alpha,
-                            s1_hold_end_center=s1_hold_end_center,
-                            s1_hold_rate_control=s1_rc_strength,
-                            s1_hold_rc_gate=s1_rc_gate,
-                            note_kind_rate_control=selection_rate_control,
-                            note_kind_temperature=selection_note_kind_temperature,
-                            precision=eff_precision,
-                            seeds=[int(seed) + i for i in idxs],
-                        )
-                        for sub_i, orig_p in enumerate(idxs):
-                            codes_list[orig_p] = sub_codes[sub_i]
-                else:
-                    codes_list = selection_eval.generate_charts_autoregressive_batched(
-                        preloaded.sel_pair[0],
-                        charts,
-                        preloaded.sel_pair[1],
-                        device=sel_dev,
-                        batch_size=len(charts),
-                        greedy=selection_greedy,
-                        temperature=selection_temperature,
-                        top_p=selection_top_p,
-                        kind_preserving_top_p=selection_kind_preserving_top_p,
-                        hold_start_bias=selection_hold_bias,
-                        enforce_validity=True,
-                        repetition_penalty_base=selection_rep_penalty,
-                        crossover_penalty=selection_crossover_penalty,
-                        crossover_deadband=selection_crossover_deadband,
-                        doublestep_penalty=selection_doublestep_penalty,
-                        s1_hold_prior_alpha=selection_s1_hold_prior_alpha,
-                        s1_hold_prior_center=selection_s1_hold_prior_center,
-                        s1_hold_prior_jump_guard=selection_s1_hold_prior_jump_guard,
-                        s1_hold_end_alpha=s1_hold_end_alpha,
-                        s1_hold_end_center=s1_hold_end_center,
-                        s1_hold_rate_control=s1_rc_strength,
-                        s1_hold_rc_gate=s1_rc_gate,
-                        note_kind_rate_control=selection_rate_control,
-                        note_kind_temperature=selection_note_kind_temperature,
-                        precision=eff_precision,
-                        seed=int(seed),
-                    )
-            for p_idx, preset in enumerate(presets):
-                roll_probs_p = (
-                    selection_eval.predict_chart_roll_probs(
-                        [(preloaded.sel_pair[0], preloaded.sel_pair[1])],
-                        [charts[p_idx]],
-                        [1.0],
-                        codes_list[p_idx],
-                        device=sel_dev,
-                        precision=eff_precision,
-                    )
-                    if float(selection_roll_threshold) <= 1.0
-                    else None
-                )
-                notes_by_diff[preset.name] = selection_audio.codes_to_note_rows(
-                    charts[p_idx].times_sec,
-                    codes_list[p_idx],
-                    roll_probs=roll_probs_p,
-                    roll_threshold=float(selection_roll_threshold),
-                )
-
-        if intro_holds:
-            rms_env = onset_envelope.load_audio_rms_envelope(audio_path)
-            for diff_name in list(notes_by_diff.keys()):
-                notes_by_diff[diff_name] = intro_holds_mod.prepend_intro_holds_to_rows(
-                    notes_by_diff[diff_name],
-                    beat_grid=beat_grid,
-                    difficulty=diff_name,
-                    rms_env=rms_env,
-                )
-
-        sample_start, sample_length = sample_preview_fn(audio_path, beat_grid)
-        return sm_format.OutputData(
-            title=resolved_title,
-            bpm=int(bpm),
-            notes=notes_by_diff,
-            offset=beat_grid.sm_offset_sec,
-            beat_grid=beat_grid,
-            meters={preset.name: int(preset.meter) for preset in presets},
-            sample_start=sample_start,
-            sample_length=sample_length,
-            subtitle=meta.subtitle,
-            artist=meta.artist,
-            genre=meta.genre,
-            cover_art_bytes=meta.cover_art_bytes,
-            cover_art_ext=meta.cover_art_ext,
+            s1_bar_phase_tta=s1_bar_phase_tta,
+            s1_blend_w=s1_blend_w,
+            s1_hmm_a=s1_hmm_a,
+            hmm_params=hmm_params,
+            s1_card_w=s1_card_w,
+            s1_clamp_band=s1_clamp_band,
+            s1_clamp_max_shift=s1_clamp_max_shift,
+            s1_gap4_cap=s1_gap4_cap,
+            quiet_rel_db=quiet_rel_db,
+            quiet_win=quiet_win,
+            s1_riff_boost=s1_riff_boost,
+            s1_vocal_boost=s1_vocal_boost,
+            selection_greedy=selection_greedy,
+            selection_temperature=selection_temperature,
+            selection_top_p=selection_top_p,
+            selection_kind_preserving_top_p=selection_kind_preserving_top_p,
+            selection_hold_bias=selection_hold_bias,
+            selection_rep_penalty=selection_rep_penalty,
+            selection_rate_control=selection_rate_control,
+            selection_crossover_penalty=selection_crossover_penalty,
+            selection_crossover_deadband=selection_crossover_deadband,
+            selection_doublestep_penalty=selection_doublestep_penalty,
+            selection_s1_hold_prior_alpha=selection_s1_hold_prior_alpha,
+            selection_s1_hold_prior_center=selection_s1_hold_prior_center,
+            selection_s1_hold_prior_per_diff=selection_s1_hold_prior_per_diff,
+            selection_s1_hold_prior_jump_guard=selection_s1_hold_prior_jump_guard,
+            s1_hold_end_alpha=s1_hold_end_alpha,
+            s1_hold_end_center=s1_hold_end_center,
+            selection_s1_jump_prior_alpha=selection_s1_jump_prior_alpha,
+            selection_s1_jump_prior_center=selection_s1_jump_prior_center,
+            selection_s1_slot_prob_gate=selection_s1_slot_prob_gate,
+            selection_s1_slot_prob_gate_width=selection_s1_slot_prob_gate_width,
+            band_mode=band_mode,
+            s1_rc_strength=s1_rc_strength,
+            s1_rc_gate=s1_rc_gate,
+            selection_note_kind_temperature=selection_note_kind_temperature,
+            selection_precision=selection_precision,
+            compile_selection_step=compile_selection_step,
+            h_la=h_la,
+            k_la=k_la,
+            mode_la=mode_la,
+            margin_la=margin_la,
+            selection_hold_lookahead_diverse_hold_states=selection_hold_lookahead_diverse_hold_states,
+            intro_holds=intro_holds,
+            intro_notes=intro_notes,
+            selection_motif_alpha=selection_motif_alpha,
+            selection_roll_threshold=selection_roll_threshold,
+            seed=seed,
         )
 
     single_hold_probs: dict[str, np.ndarray] = {}
+    single_jump_probs: dict[str, np.ndarray] = {}
     single_slot_probs: dict[str, np.ndarray] = {}
     single_kw: dict[str, Any] = {}
     want_s1_holds_single = (
@@ -795,8 +499,13 @@ def generate_output_data(
     want_s1_hold_ends_single = float(
         s1_hold_end_alpha
     ) != 0.0 and s1_mod.onset_model_supports_hold_end_probs(onset_model)
+    want_s1_jumps_single = float(
+        selection_s1_jump_prior_alpha
+    ) != 0.0 and s1_mod.onset_model_supports_jump_probs(onset_model)
     if want_s1_holds_single or want_s1_hold_ends_single:
         single_kw["out_hold_probs"] = single_hold_probs
+    if want_s1_jumps_single:
+        single_kw["out_jump_probs"] = single_jump_probs
     if float(selection_s1_slot_prob_gate) > 0.0:
         single_kw["out_slot_probs"] = single_slot_probs
     if bool(s1_bar_phase_tta):
@@ -851,6 +560,11 @@ def generate_output_data(
             if "hold_end_probs" in single_hold_probs
             else {}
         )
+        s_jp: dict[str, np.ndarray] = (
+            {"Challenge": single_jump_probs["jump_probs"]}
+            if "jump_probs" in single_jump_probs
+            else {}
+        )
         s_sp: dict[str, np.ndarray] = (
             {"Challenge": single_slot_probs["slot_probs"]}
             if "slot_probs" in single_slot_probs
@@ -862,6 +576,7 @@ def generate_output_data(
             onsets_by_diff=s_onsets,
             hold_probs_by_diff=s_hs,
             hold_end_probs_by_diff=s_he,
+            jump_probs_by_diff=s_jp,
             slot_probs_by_diff=s_sp,
         )
         onsets = s_onsets["Challenge"]
@@ -869,6 +584,8 @@ def generate_output_data(
             single_hold_probs["hold_start_probs"] = s_hs["Challenge"]
         if "Challenge" in s_he:
             single_hold_probs["hold_end_probs"] = s_he["Challenge"]
+        if "Challenge" in s_jp:
+            single_jump_probs["jump_probs"] = s_jp["Challenge"]
         if "Challenge" in s_sp:
             single_slot_probs["slot_probs"] = s_sp["Challenge"]
 
@@ -900,6 +617,7 @@ def generate_output_data(
         selection_doublestep_penalty=selection_doublestep_penalty,
         s1_hold_start_probs=single_hold_probs.get("hold_start_probs"),
         s1_hold_end_probs=single_hold_probs.get("hold_end_probs"),
+        s1_jump_probs=single_jump_probs.get("jump_probs"),
         s1_slot_probs=single_slot_probs.get("slot_probs"),
         selection_s1_hold_prior_alpha=selection_s1_hold_prior_alpha,
         selection_s1_hold_prior_center=selection_s1_hold_prior_center,
@@ -907,6 +625,8 @@ def generate_output_data(
         selection_s1_hold_prior_jump_guard=selection_s1_hold_prior_jump_guard,
         s1_hold_end_alpha=s1_hold_end_alpha,
         s1_hold_end_center=s1_hold_end_center,
+        selection_s1_jump_prior_alpha=selection_s1_jump_prior_alpha,
+        selection_s1_jump_prior_center=selection_s1_jump_prior_center,
         selection_s1_slot_prob_gate=selection_s1_slot_prob_gate,
         selection_s1_slot_prob_gate_width=selection_s1_slot_prob_gate_width,
         selection_rate_control_bands=selection_rate_control_bands,

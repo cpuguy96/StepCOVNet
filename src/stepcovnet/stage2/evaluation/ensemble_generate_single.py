@@ -46,6 +46,8 @@ def generate_chart_ensemble_autoregressive(
     s1_hold_prior_jump_guard: str = sampling.DEFAULT_S1_HOLD_PRIOR_JUMP_GUARD,
     s1_hold_end_alpha: float = sampling.DEFAULT_S1_HOLD_END_ALPHA,
     s1_hold_end_center: float = sampling.DEFAULT_S1_HOLD_END_CENTER,
+    s1_jump_prior_alpha: float = sampling.DEFAULT_S1_JUMP_PRIOR_ALPHA,
+    s1_jump_prior_center: float = sampling.DEFAULT_S1_JUMP_PRIOR_CENTER,
     s1_hold_rate_control: float = 0.0,
     s1_hold_rc_gate: float = 0.0,
     seed: int = 42,
@@ -140,6 +142,9 @@ def generate_chart_ensemble_autoregressive(
     he_alpha_val, he_center_val = sampling.validate_s1_hold_end_params(
         s1_hold_end_alpha, s1_hold_end_center
     )
+    jp_alpha_val, jp_center_val = sampling.validate_s1_jump_prior_params(
+        s1_jump_prior_alpha, s1_jump_prior_center
+    )
     s1_rc_val = sampling.validate_s1_hold_rate_control(s1_hold_rate_control)
     s1_rc_gate_val = sampling.validate_s1_hold_rc_gate(s1_hold_rc_gate)
     if compile_step and cache_mode == "auto":
@@ -172,6 +177,8 @@ def generate_chart_ensemble_autoregressive(
             s1_hold_prior_jump_guard=jump_guard,
             s1_hold_end_alpha=he_alpha_val,
             s1_hold_end_center=he_center_val,
+            s1_jump_prior_alpha=jp_alpha_val,
+            s1_jump_prior_center=jp_center_val,
             s1_hold_rate_control=s1_rc_val,
             s1_hold_rc_gate=s1_rc_gate_val,
             seeds=[seed],
@@ -364,6 +371,12 @@ def generate_chart_ensemble_autoregressive(
                         alpha=he_alpha_val,
                         center=he_center_val,
                     ),
+                    s1_jump_prior_bias=sampling.compute_s1_jump_prior_delta(
+                        getattr(ref_chart, "s1_jump_probs", None),
+                        t,
+                        alpha=jp_alpha_val,
+                        center=jp_center_val,
+                    ),
                 )
             generated.append(code)
             holding = hold_state.update_hold_state(holding, code)
@@ -413,6 +426,8 @@ def run_serial_fallback(
     jump_guard_default: str,
     he_alpha_default: float,
     he_center_default: float,
+    jp_alpha_default: float = sampling.DEFAULT_S1_JUMP_PRIOR_ALPHA,
+    jp_center_default: float = sampling.DEFAULT_S1_JUMP_PRIOR_CENTER,
     s1_rc_default: float,
     s1_rc_gate_default: float,
     precision: str | None,
@@ -510,6 +525,16 @@ def run_serial_fallback(
                 float(rd.get("s1_hold_end_center", he_center_default))
                 if rd is not None
                 else he_center_default
+            ),
+            s1_jump_prior_alpha=(
+                float(rd.get("s1_jump_prior_alpha", jp_alpha_default))
+                if rd is not None
+                else jp_alpha_default
+            ),
+            s1_jump_prior_center=(
+                float(rd.get("s1_jump_prior_center", jp_center_default))
+                if rd is not None
+                else jp_center_default
             ),
             s1_hold_rate_control=(
                 float(rd.get("s1_hold_rate_control", s1_rc_default))

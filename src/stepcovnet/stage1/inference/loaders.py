@@ -31,10 +31,12 @@ __all__ = [
     "load_onset_model_auto",
     "load_onset_models_auto",
     "normalize_onset_hold_weights",
+    "normalize_onset_jump_weights",
     "normalize_onset_weights",
     "onset_model_supports_beat_card",
     "onset_model_supports_hold_end_probs",
     "onset_model_supports_hold_probs",
+    "onset_model_supports_jump_probs",
     "onset_model_supports_subslot_offset",
     "resolve_member_hold_end_active_loss_weight",
     "resolve_member_hold_end_active_neg_weight",
@@ -87,6 +89,7 @@ class OnsetEnsembleModelWrapper:
     models: tuple[Any, ...]
     weights: tuple[float, ...]
     hold_weights: tuple[float, ...] | None = None
+    jump_weights: tuple[float, ...] | None = None
     beat_hmm_params: tuple[np.ndarray, np.ndarray, np.ndarray] | None = (
         dataclasses.field(default=None, compare=False, repr=False)
     )
@@ -112,6 +115,28 @@ def onset_model_supports_hold_probs(itgpt_model: Any) -> bool:
         return False
     base = getattr(itgpt_model, "_orig_mod", itgpt_model)
     return getattr(base, "hold_event_head", None) is not None
+
+
+def onset_model_supports_jump_probs(itgpt_model: Any) -> bool:
+    """Return True if ``itgpt_model`` (or any active ensemble member) exposes ``jump_event_head``."""
+    if isinstance(itgpt_model, OnsetEnsembleModelWrapper):
+        if itgpt_model.jump_weights is not None and len(
+            itgpt_model.jump_weights
+        ) == len(itgpt_model.models):
+            return any(
+                float(jw) > 0.0 and onset_model_supports_jump_probs(m)
+                for m, jw in zip(
+                    itgpt_model.models, itgpt_model.jump_weights, strict=True
+                )
+            )
+        return any(onset_model_supports_jump_probs(m) for m in itgpt_model.models)
+    if not isinstance(itgpt_model, torch.nn.Module):
+        return False
+    base = getattr(itgpt_model, "_orig_mod", itgpt_model)
+    if bool(getattr(base, "jump_event_head", False)):
+        return True
+    hold_mod = getattr(base, "hold_event", None)
+    return getattr(hold_mod, "jump_head", None) is not None
 
 
 _HOLD_END_LOSS_KEY = "hold_event_end_active_loss_weight"
@@ -377,6 +402,29 @@ def normalize_onset_hold_weights(
     return tuple(w / active_total for w in active)
 
 
+def normalize_onset_jump_weights(
+    models: collections.abc.Sequence[Any],
+    jump_weights: collections.abc.Sequence[float] | None,
+) -> tuple[float, ...] | None:
+    """Validate and normalize ``jump_weights`` over active jump-capable members."""
+    if jump_weights is None:
+        return None
+    norm = normalize_onset_weights(
+        len(models), jump_weights, label="onset_jump_weights"
+    )
+    jump_capable = [onset_model_supports_jump_probs(m) for m in models]
+    if not any(jump_capable):
+        return norm
+    active = [w if cap else 0.0 for w, cap in zip(norm, jump_capable, strict=True)]
+    active_total = sum(active)
+    if active_total <= 0.0:
+        raise ValueError(
+            "onset_jump_weights must assign positive weight to at least one "
+            "jump-capable model"
+        )
+    return tuple(w / active_total for w in active)
+
+
 def load_onset_model_auto(
     checkpoint_path: str | pathlib.Path,
     *,
@@ -437,6 +485,7 @@ def load_onset_models_auto(
     *,
     weights: collections.abc.Sequence[float] | None = None,
     hold_weights: collections.abc.Sequence[float] | None = None,
+    jump_weights: collections.abc.Sequence[float] | None = None,
     device: str | torch.device | None = None,
 ) -> Any:
     """Load a single ITGPT onset checkpoint or a weighted Stage-1 ensemble.
@@ -462,6 +511,8 @@ def load_onset_models_auto(
         normalize_onset_weights(1, weights)
         if hold_weights is not None:
             normalize_onset_weights(1, hold_weights, label="onset_hold_weights")
+        if jump_weights is not None:
+            normalize_onset_weights(1, jump_weights, label="onset_jump_weights")
         return load_onset_model_auto(checkpoint_paths, device=device)
     path_list = list(checkpoint_paths)
     if not path_list:
@@ -471,15 +522,21 @@ def load_onset_models_auto(
         normalize_onset_weights(
             len(path_list), hold_weights, label="onset_hold_weights"
         )
+    if jump_weights is not None:
+        normalize_onset_weights(
+            len(path_list), jump_weights, label="onset_jump_weights"
+        )
     if len(path_list) == 1:
         return load_onset_model_auto(path_list[0], device=device)
     target = runtime.resolve_device(device)
     models = tuple(load_onset_model_auto(p, device=target) for p in path_list)
     norm_hold_weights = normalize_onset_hold_weights(models, hold_weights)
+    norm_jump_weights = normalize_onset_jump_weights(models, jump_weights)
     return OnsetEnsembleModelWrapper(
         models=models,
         weights=norm_weights,
         hold_weights=norm_hold_weights,
+        jump_weights=norm_jump_weights,
         checkpoint_paths=tuple(str(p) for p in path_list),
     )
 

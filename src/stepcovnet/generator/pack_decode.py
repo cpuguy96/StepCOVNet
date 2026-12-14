@@ -50,6 +50,7 @@ def decode_pack_arrows_for_onsets(
     selection_hold_dur_decode_weight: float = 0.0,
     s1_hold_start_probs: collections.abc.Sequence[np.ndarray | None] | None = None,
     s1_hold_end_probs: collections.abc.Sequence[np.ndarray | None] | None = None,
+    s1_jump_probs: collections.abc.Sequence[np.ndarray | None] | None = None,
     s1_slot_probs: collections.abc.Sequence[np.ndarray | None] | None = None,
     selection_s1_hold_prior_alpha: float = sampling.DEFAULT_S1_HOLD_PRIOR_ALPHA,
     selection_s1_hold_prior_center: float = sampling.DEFAULT_S1_HOLD_PRIOR_CENTER,
@@ -57,6 +58,8 @@ def decode_pack_arrows_for_onsets(
     selection_s1_hold_prior_jump_guard: str = sampling.DEFAULT_S1_HOLD_PRIOR_JUMP_GUARD,
     s1_hold_end_alpha: float = sampling.DEFAULT_S1_HOLD_END_ALPHA,
     s1_hold_end_center: float = sampling.DEFAULT_S1_HOLD_END_CENTER,
+    selection_s1_jump_prior_alpha: float = sampling.DEFAULT_S1_JUMP_PRIOR_ALPHA,
+    selection_s1_jump_prior_center: float = sampling.DEFAULT_S1_JUMP_PRIOR_CENTER,
     selection_s1_slot_prob_gate: float = 0.0,
     selection_s1_slot_prob_gate_width: float = sampling.DEFAULT_S1_SLOT_PROB_GATE_WIDTH,
     selection_rate_control_bands: str = "v4",
@@ -157,6 +160,9 @@ def decode_pack_arrows_for_onsets(
         s1_hold_end_probs, name="s1_hold_end_probs", n_charts=len(chart_specs)
     )
     _align_optional_prob_sequence(
+        s1_jump_probs, name="s1_jump_probs", n_charts=len(chart_specs)
+    )
+    _align_optional_prob_sequence(
         s1_slot_probs, name="s1_slot_probs", n_charts=len(chart_specs)
     )
     raw_spec_list = [
@@ -171,6 +177,7 @@ def decode_pack_arrows_for_onsets(
     norm_specs: list[tuple[np.ndarray, str, int, float]] = []
     norm_s1_holds: list[np.ndarray | None] = []
     norm_s1_hold_ends: list[np.ndarray | None] = []
+    norm_s1_jumps: list[np.ndarray | None] = []
     norm_s1_slots: list[np.ndarray | None] = []
     for idx, (raw_onsets, diff_i, meter_i, td_i) in enumerate(raw_spec_list):
         order = np.argsort(raw_onsets, kind="mergesort")
@@ -188,6 +195,13 @@ def decode_pack_arrows_for_onsets(
                 s1_hold_end_probs[idx] if s1_hold_end_probs is not None else None,
                 order,
                 name=f"s1_hold_end_probs[{idx}]",
+            )
+        )
+        norm_s1_jumps.append(
+            _align_chart_prob_array(
+                s1_jump_probs[idx] if s1_jump_probs is not None else None,
+                order,
+                name=f"s1_jump_probs[{idx}]",
             )
         )
         norm_s1_slots.append(
@@ -377,9 +391,11 @@ def decode_pack_arrows_for_onsets(
                         obytes = onsets_bytes_by_idx[orig_idx]
                         hp_arr = cal_s1_holds[orig_idx]
                         he_arr = norm_s1_hold_ends[orig_idx]
+                        jp_arr = norm_s1_jumps[orig_idx]
                         sp_arr = norm_s1_slots[orig_idx]
                         hp_id = id(hp_arr) if hp_arr is not None else 0
                         he_id = id(he_arr) if he_arr is not None else 0
+                        jp_id = id(jp_arr) if jp_arr is not None else 0
                         sp_id = id(sp_arr) if sp_arr is not None else 0
                         base_chart_key = (
                             obytes,
@@ -391,6 +407,7 @@ def decode_pack_arrows_for_onsets(
                             round(float(norm_specs[orig_idx][3]), 6),
                             hp_id,
                             he_id,
+                            jp_id,
                             sp_id,
                         )
                         variants = []
@@ -414,6 +431,7 @@ def decode_pack_arrows_for_onsets(
                                     song_audio=song_aud,
                                     s1_hold_start_probs=hp_arr,
                                     s1_hold_end_probs=he_arr,
+                                    s1_jump_probs=jp_arr,
                                 )
                                 ch.s1_slot_probs = sp_arr
                                 chart_obj_cache[full_ckey] = ch
@@ -443,6 +461,8 @@ def decode_pack_arrows_for_onsets(
                             s1_hold_prior_jump_guard=default_jump_guard,
                             s1_hold_end_alpha=s1_hold_end_alpha,
                             s1_hold_end_center=s1_hold_end_center,
+                            s1_jump_prior_alpha=selection_s1_jump_prior_alpha,
+                            s1_jump_prior_center=selection_s1_jump_prior_center,
                             s1_hold_rate_control=selection_s1_hold_rate_control,
                             s1_hold_rc_gate=selection_s1_hold_rc_gate,
                             note_kind_rate_control=selection_rate_control,
