@@ -157,7 +157,7 @@ bash scripts/colab_run_remote.sh \
   --datasets literature_fraxtil_orig__meta,literature_fraxtil_orig__mert_l2_6_10_16
 ```
 
-Pass `--tpu V5E1` with `--extra-args "--device tpu"` to target Colab TPUs. On Windows, scripts with GPU dispatch automatically forward CUDA jobs to WSL (`bash scripts/wsl_ensure_env.sh`).
+Pass `--tpu V5E1` with `--extra-args "--device tpu"` to target Colab TPUs.
 
 ## Project Layout
 
@@ -189,7 +189,7 @@ StepCOVNet/
 └── tests/                      # Unit & integration tests
 ```
 
-*Gitignored local workspace directories created during training/data prep: `data/`, `models/`, `models_wsl/`, `callbacks/`, `experiments/`.*
+*Gitignored local workspace directories created during training/data prep: `data/`, `models/`, `callbacks/`, `experiments/`.*
 
 ## Contributing
 
@@ -200,8 +200,6 @@ python pre_submit.py --fast                     # Quick static checks (ruff + py
 python pre_submit.py --skip-install --no-cov    # Full CI mirror before push
 python scripts/install_git_hooks.py             # Tracked pre-push CI parity hook
 ```
-
-WSL GPU & fast ext4 workspace (Windows/WSL2): `bash scripts/wsl_setup_ext4_workspace.sh` (or `bash scripts/wsl_ensure_env.sh && source scripts/wsl_gpu_env.sh`).
 
 ## Credits
 
