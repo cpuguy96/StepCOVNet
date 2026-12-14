@@ -96,7 +96,11 @@ class _PinnedSlabPair:
         total_bytes = 0
         sizes: list[int] = []
         for tensor in tensors:
-            if tensor.device.type != "cpu" or tensor.numel() == 0:
+            if (
+                tensor.device.type != "cpu"
+                or tensor.numel() == 0
+                or (tensor.is_pinned() and tensor.is_contiguous())
+            ):
                 sizes.append(0)
                 continue
             nbytes = int(tensor.numel()) * int(tensor.element_size())
@@ -243,6 +247,13 @@ class CudaAsyncBatchPrefetcher(Iterator[Any]):
         slot = 0
         try:
             while not self._stop_event.is_set():
+                # Synchronize the slot's previous H2D transfer BEFORE calling
+                # next(self._source) so a 2-slot pinned ring buffer in the
+                # dataset can safely overwrite slot without racing DMA.
+                prev_ev = self._slot_events[slot]
+                if prev_ev is not None:
+                    prev_ev.synchronize()
+                    self._slot_events[slot] = None
                 try:
                     raw_batch = next(self._source)
                 except StopIteration:

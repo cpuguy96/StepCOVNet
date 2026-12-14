@@ -79,6 +79,12 @@ class CudaPrefetchTest(unittest.TestCase):
             fallback = pool.stage_batch_tensors(1, [big])
             self.assertIs(fallback[0], big)
             self.assertIsNone(pool._slabs[1])
+            # Already-pinned contiguous tensors bypass slab copy (zero-copy passthrough).
+            pinned_mock = torch.arange(8, dtype=torch.float32)
+            with mock.patch.object(torch.Tensor, "is_pinned", return_value=True):
+                passthru = pool.stage_batch_tensors(1, [pinned_mock])
+            self.assertIs(passthru[0], pinned_mock)
+            self.assertIsNone(pool._slabs[1])
             pool.release()
             self.assertEqual(pool._slabs, [None, None])
 

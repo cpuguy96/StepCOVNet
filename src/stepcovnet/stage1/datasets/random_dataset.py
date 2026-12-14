@@ -80,6 +80,7 @@ class ItgptRandomChartDataset(data.IterableDataset[tuple[Any, ...]]):
         song_locality_songs: int = 0,
         chart_weights: Sequence[float] | np.ndarray | None = None,
         reuse_audio_buffers: bool = False,
+        pin_audio_buffers: bool = False,
     ) -> None:
         super().__init__()
         if not charts:
@@ -119,7 +120,8 @@ class ItgptRandomChartDataset(data.IterableDataset[tuple[Any, ...]]):
         )
         self.song_locality_songs = int(song_locality_songs)
         self.reuse_audio_buffers = bool(reuse_audio_buffers)
-        self._audio_ring: list[np.ndarray | None] = [None, None]
+        self.pin_audio_buffers = bool(pin_audio_buffers)
+        self._audio_ring: list[np.ndarray | torch.Tensor | None] = [None, None]
         self._audio_ring_slot: int = 0
         self._chart_weights: np.ndarray | None = None
         self._chart_cdf: np.ndarray | None = None
@@ -213,7 +215,7 @@ class ItgptRandomChartDataset(data.IterableDataset[tuple[Any, ...]]):
             if self.teacher_probs_per_chart is not None
             else None
         )
-        audio_buf: np.ndarray | None = None
+        audio_buf: np.ndarray | torch.Tensor | None = None
         if self.reuse_audio_buffers and batch_charts:
             eff_padded = (
                 int(padded_beats)
@@ -236,9 +238,24 @@ class ItgptRandomChartDataset(data.IterableDataset[tuple[Any, ...]]):
                 slot = self._audio_ring_slot
                 self._audio_ring_slot ^= 1
                 buf = self._audio_ring[slot]
-                if buf is None or buf.nbytes < need_bytes:
-                    buf = np.empty(need_bytes, dtype=np.uint8)
-                    self._audio_ring[slot] = buf
+                buf_bytes = (
+                    int(buf.numel())
+                    if isinstance(buf, torch.Tensor)
+                    else (int(buf.nbytes) if buf is not None else 0)
+                )
+                if buf is None or buf_bytes < need_bytes:
+                    new_buf: np.ndarray | torch.Tensor
+                    if self.pin_audio_buffers and torch.cuda.is_available():
+                        try:
+                            new_buf = torch.empty(
+                                need_bytes, dtype=torch.uint8, pin_memory=True
+                            )
+                        except RuntimeError:
+                            new_buf = np.empty(need_bytes, dtype=np.uint8)
+                    else:
+                        new_buf = np.empty(need_bytes, dtype=np.uint8)
+                    self._audio_ring[slot] = new_buf
+                    buf = new_buf
                 audio_buf = buf
         return packing.pack_charts_tensors(
             batch_charts,
@@ -630,6 +647,7 @@ def build_dataloader(
     song_locality_songs: int = 0,
     chart_weights: Sequence[float] | np.ndarray | None = None,
     reuse_audio_buffers: bool = False,
+    pin_audio_buffers: bool = False,
 ) -> data.DataLoader:
     """Build a PyTorch :class:`data.DataLoader` yielding pre-batched chart tuples.
 
@@ -682,6 +700,7 @@ def build_dataloader(
         song_locality_songs=song_locality_songs,
         chart_weights=chart_weights,
         reuse_audio_buffers=reuse_audio_buffers,
+        pin_audio_buffers=pin_audio_buffers,
     )
     if workers > 0:
         return data.DataLoader(

@@ -417,6 +417,8 @@ def train_placement(
         )
     if use_cuda_prefetch and train_workers == 0:
         train_loader_kwargs["reuse_audio_buffers"] = True
+        if cuda_prefetch.default_max_pinned_slab_bytes() > 0:
+            train_loader_kwargs["pin_audio_buffers"] = True
     train_iter: Any = iter(
         datasets_mod.build_dataloader(train_charts, **train_loader_kwargs)
     )

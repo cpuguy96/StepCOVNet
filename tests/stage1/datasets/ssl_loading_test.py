@@ -232,3 +232,45 @@ def test_pack_charts_reusable_audio_buffer_zeros_padding_tail() -> None:
     b2 = next(it)
     assert b0[0]["audio"].data_ptr() != b1[0]["audio"].data_ptr()
     assert b0[0]["audio"].data_ptr() == b2[0]["audio"].data_ptr()
+
+    # Passing a torch.Tensor buffer preserves direct backing storage (for zero-copy pinned views).
+    import torch  # noqa: PLC0415
+
+    t_buf = torch.full((2 * 64 * 4 * 6 * 2,), 0xFF, dtype=torch.uint8)
+    packed_t = packing.pack_charts_tensors(
+        [ch_short, ch_long],
+        max_beats=64,
+        padded_beats=64,
+        audio_buffer=t_buf,
+    )
+    assert packed_t[0]["audio"].data_ptr() == t_buf.data_ptr()
+    np.testing.assert_array_equal(packed_t[0]["audio"].numpy(), inputs_ref["audio"])
+
+
+def test_vectorized_subslot_offset_targets_exact_parity() -> None:
+    from stepcovnet.dataset_prep import models as prep_models  # noqa: PLC0415
+    from stepcovnet.stage1.datasets import packing  # noqa: PLC0415
+
+    slots = np.zeros((10, 48), dtype=np.float32)
+    # Include two onsets landing in the same (beat, slot) and one on an inactive slot.
+    gt_beats = np.array([0.0, 1.0 + 0.3 / 48.0, 1.0 + 0.1 / 48.0, 2.5, 9.999])
+    for b in (0.0, 1.0, 2.5):
+        slots[int(b), int(round((b - int(b)) * 48)) % 48] = 1.0
+    ch = dataset_cache.DdclChart(
+        song_key="b/sub",
+        difficulty="hard",
+        meter=8,
+        beat_audio=np.zeros((10, 4, 4), dtype=np.float16),
+        stream=np.full((10, 2), 120.0, dtype=np.float32),
+        slots=slots,
+        memlen=0,
+        offset_sec=0.0,
+        bpm_segments=(prep_models.BpmSegment(start_beat=0.0, bpm=120.0),),
+        gt_times_sec=gt_beats * 0.5,
+    )
+    out = packing.compute_subslot_offset_targets(ch, usable_beats=10)
+    assert out.shape == (10, 48)
+    assert np.isclose(out[0, 0], 0.0)
+    assert np.isclose(out[1, 0], 0.2, atol=1e-5)
+    assert np.isclose(out[2, 24], 0.0)
+    assert out[9, 47] == 0.0

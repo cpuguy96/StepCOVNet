@@ -107,25 +107,38 @@ def compute_subslot_offset_targets(
     timing = chart.effective_timing_segments
     if usable <= 0 or chart.gt_times_sec.size == 0 or not timing:
         return offsets
-    beats = ddcl_slots.times_to_beats_array(
-        chart.gt_times_sec,
-        chart.offset_sec,
-        timing,
+    beats = np.asarray(
+        ddcl_slots.times_to_beats_array(
+            chart.gt_times_sec,
+            chart.offset_sec,
+            timing,
+        ),
+        dtype=np.float64,
+    )
+    if beats.size == 0:
+        return offsets
+    beat_idx = np.floor(beats + 1e-9).astype(np.int64)
+    in_range = (beat_idx >= 0) & (beat_idx < usable)
+    if not np.any(in_range):
+        return offsets
+    b_valid = beats[in_range]
+    bi_valid = beat_idx[in_range]
+    frac = b_valid - np.floor(b_valid)
+    frac = np.where(frac < 0.0, frac + 1.0, frac)
+    si_valid = np.floor(frac * float(n_slots) + 1e-9).astype(np.int64) % int(n_slots)
+    pos_mask = chart.slots[bi_valid, si_valid] > 0.5
+    if not np.any(pos_mask):
+        return offsets
+    b_pos = b_valid[pos_mask]
+    bi_pos = bi_valid[pos_mask]
+    si_pos = si_valid[pos_mask]
+    pos_in_slots = b_pos * float(n_slots)
+    residual = np.clip(pos_in_slots - np.round(pos_in_slots), -0.5, 0.5).astype(
+        np.float32
     )
     counts = np.zeros((usable, n_slots), dtype=np.float32)
-    for beat in beats:
-        beat_f = float(beat)
-        beat_idx = int(np.floor(beat_f + 1e-9))
-        if beat_idx < 0 or beat_idx >= usable:
-            continue
-        slot_idx = ddcl_slots.slot_index(beat_f, n_slots=n_slots)
-        if chart.slots[beat_idx, slot_idx] <= 0.5:
-            continue
-        pos_in_slots = beat_f * float(n_slots)
-        round_slot = float(np.round(pos_in_slots))
-        residual = float(np.clip(pos_in_slots - round_slot, -0.5, 0.5))
-        offsets[beat_idx, slot_idx] += residual
-        counts[beat_idx, slot_idx] += 1.0
+    np.add.at(offsets, (bi_pos, si_pos), residual)
+    np.add.at(counts, (bi_pos, si_pos), 1.0)
     nonzero = counts > 0.0
     offsets[nonzero] /= counts[nonzero]
     return offsets
@@ -418,7 +431,7 @@ def pack_charts_tensors(
     include_subslot_offsets: bool = False,
     include_hold_dur_targets: bool = False,
     teacher_probs: Sequence[np.ndarray | None] | None = None,
-    audio_buffer: np.ndarray | None = None,
+    audio_buffer: np.ndarray | torch.Tensor | None = None,
 ) -> tuple[Any, ...]:
     """Pack one or more charts into PyTorch tensors with leading batch axis ``B``.
 
@@ -445,6 +458,14 @@ def pack_charts_tensors(
         ``(inputs, slots, beat_mask)`` (or 4-tuple with ``hold_slots``) as
         :class:`torch.Tensor` objects.
     """
+    audio_tensor_buf: torch.Tensor | None = None
+    audio_np_buf: np.ndarray | None = None
+    if isinstance(audio_buffer, torch.Tensor):
+        if audio_buffer.device.type == "cpu" and audio_buffer.is_contiguous():
+            audio_tensor_buf = audio_buffer.view(torch.uint8).reshape(-1)
+            audio_np_buf = audio_tensor_buf.numpy()
+    elif audio_buffer is not None:
+        audio_np_buf = audio_buffer
     packed = pack_charts_numpy(
         charts,
         max_beats=max_beats,
@@ -456,10 +477,23 @@ def pack_charts_tensors(
         include_subslot_offsets=include_subslot_offsets,
         include_hold_dur_targets=include_hold_dur_targets,
         teacher_probs=teacher_probs,
-        audio_buffer=audio_buffer,
+        audio_buffer=audio_np_buf,
     )
     inputs_np = packed[0]
-    inputs_t = {key: torch.from_numpy(val) for key, val in inputs_np.items()}
+    inputs_t: dict[str, torch.Tensor] = {}
+    for key, val in inputs_np.items():
+        if (
+            key == "audio"
+            and audio_tensor_buf is not None
+            and audio_tensor_buf.numel() >= val.nbytes
+            and val.nbytes > 0
+        ):
+            t_dtype = torch.from_numpy(np.empty(0, dtype=val.dtype)).dtype
+            inputs_t[key] = (
+                audio_tensor_buf[: val.nbytes].view(t_dtype).view(tuple(val.shape))
+            )
+        else:
+            inputs_t[key] = torch.from_numpy(val)
     if include_hold_targets or include_hold_context_targets:
         return (
             inputs_t,
