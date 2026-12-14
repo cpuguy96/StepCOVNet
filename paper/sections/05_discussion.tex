@@ -1,0 +1,22 @@
+\section{Discussion}
+\label{sec:discussion}
+
+Our controlled ablations and forensic audits distill six setup-independent empirical laws for automatic rhythm-game choreography:
+
+\paragraph{1. Audio Grounding Must Be Verified by Distribution-Preserving Permutation.}
+Using \texttt{zeros} alone confounds OOD activation collapse (in Conv/LSTM models) with graceful prior fallback (in RMSNorm Transformers). Within-chart permutation (\texttt{shuffle}) preserves marginal feature statistics across every architecture, exposing both Stage-1 log-mel DDCL's $6.6\times$ grounding gap and Stage-2 reference ITGPT's complete audio blindness ($+0.09\,$pp \texttt{HoldAcc}).
+
+\paragraph{2. Pretrained Music Representations Exhibit Sharp Cross-Stage Asymmetry.}
+While beat-aligned SSL dominates architecture on both stages, backbones specialize strongly: fusing \texttt{OMAR-RQ} + \texttt{MuQ} + \texttt{MERT} at 48 frames/beat with HT~Demucs \texttt{.stems48} excels at percussive/rhythmic Stage-1 placement (once $5\times$ sync-normalized data prevents stem overfitting), whereas \texttt{OMAR-RQ} degrades Stage-2 choreography ($1.1591$ NLL), where \texttt{MuQ} leads Transformer/GLA/DeltaNet/DDCL-Attn2 and \texttt{MERT} remains optimal for \texttt{k4\_ddcl}.
+
+\paragraph{3. Architecture-Specific Loss \& Fresh+KD Diversity Laws.}
+In Stage~2, \texttt{PolyLoss}~\cite{leng2022polyloss} splits cleanly by inductive bias: $\epsilon=0.5$ is required for attention/linear-attention/delta-rule models (\texttt{ITGPT}, \texttt{GLA}, \texttt{DeltaNet}) while $\epsilon=0.0$ is required for ConvLSTMs (\texttt{DDCL}, $+92\,$bps regression at $0.5$). Across both stages, pure-KD replacement inherits correlated teacher errors: keeping Fresh ($0$-KD) teachers alongside distilled students beats pure-KD ensembles in both Stage-1 live \texttt{BeatThis} transfer (\texttt{s1\_trissl\_bal8m} vs.\ $86.1\%$ \texttt{kdv10}, $+4.7\,$bps E2E) and Stage-2 MetaStacking (\texttt{top8\_kdv13} / \texttt{pruned10m} vs.\ \texttt{swap7\_kdv13}, $-12$ to $-15\,$bps NLL).
+
+\paragraph{4. Why Scalar NLL \& Offline Metrics Hide Live E2E Failures.}
+Both uncalibrated \texttt{pruned10m} (best offline NLL $0.7341$) and legacy $-1.75/2.5$ crossover bonuses fail Blind OOD ergonomic guardrails (\texttt{Sweet3} \texttt{XO} $1.6\times$--$2.6\times$). Likewise, Stage-1$\rightarrow$Stage-2 exposure mismatch degrades free-run \texttt{JumpF1} and \texttt{HoldF1} relative to \texttt{oracle\_onsets}; training the Causal GRU MetaStacker with explicit Stage-1 onset jitter (\texttt{s1jit06}) transfers even more strongly out-of-distribution ($+5.7\,$bps \texttt{Cute}, $+9.5\,$bps \texttt{Sweet3}) than in-distribution ($+1.2\,$bps).
+
+\paragraph{5. Why Single-Mode Intermediate-Density Placement Hits an Empirical Bayes Ceiling.}
+On Easy and Medium charts, a human charter must choose \emph{which} subset of musically valid beats (e.g.\ snare backbeats $b\bmod 4 \in \{1,3\}$ vs.\ downbeats $\{0,2\}$, or $\sim 50\%$ of eligible $8\text{th}$ notes) to populate at a target density. Because any independent binary slot predictor marginalizes over those equally valid human styles, probabilities cluster in $[0.25, 0.50]$, producing $48.9\%$--$50.5\%$ \texttt{SameBar} swaps and $57.6\%$--$62.3\%$ unanimous 8-model errors while already meeting the empirical Bayes F1 ceiling on Medium ($0.8280$ vs.\ $0.8254$). Pushing beyond this ceiling requires explicitly conditioning on or sampling coherent chart-level rhythmic style modes rather than tuning post-hoc thresholds or removing Stage-1 KD regularization.
+
+\paragraph{6. Pack Sync Hygiene Is Load-Bearing at $\pm 20\,$ms.}
+Community ITG packs split across a $9\,$ms timing convention ($27/39$ packs at ITG2 $-9\,$ms vs.\ $12/39$ at Null). Auditing and correcting pack sync before feature extraction is essential to prevent $\pm 20\,$ms label blur and unlock stem/SSL scaling.

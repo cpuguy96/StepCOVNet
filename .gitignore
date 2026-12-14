@@ -213,6 +213,7 @@ scripts/*
 !scripts/extract_stems48_features.py
 !scripts/extract_transient_features.py
 !scripts/generate.py
+!scripts/generate_paper_figures.py
 !scripts/generate_ui.py
 !scripts/generate_ui.spec
 !scripts/promote_champion.py
