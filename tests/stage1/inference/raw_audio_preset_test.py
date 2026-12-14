@@ -179,7 +179,9 @@ class ItgptRawAudioPresetTest(unittest.TestCase):
         spb_180 = challenge.resolve_target_density(180.0)
         self.assertGreater(spb_95, spb_140)
         self.assertGreater(spb_140, spb_180)
-        self.assertAlmostEqual(spb_140 * (140.0 / 60.0), 4.30, places=2)
+        self.assertAlmostEqual(spb_140 * (140.0 / 60.0), 4.80, places=2)
+        spb_80 = challenge.resolve_target_density(80.0)
+        self.assertAlmostEqual(spb_80 * (80.0 / 60.0), 4.80, places=2)
 
         with self.assertRaises(ValueError):
             stage1_inference.DifficultyPreset(name="  ", meter=5, target_density=1.0)

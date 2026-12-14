@@ -17,6 +17,12 @@ def test_difficulty_preset_resolves_bpm_adaptive_density() -> None:
     assert np.isclose(preset.resolve_target_density(120.0), 1.5)
     assert np.isclose(preset.resolve_target_density(60.0), 2.2)
     assert len(loaders.DEFAULT_DIFFICULTY_PACK) == 5
+    # Verify slow-BPM (80 BPM) tracks are not prematurely clipped below target_nps.
+    for dp in loaders.DEFAULT_DIFFICULTY_PACK:
+        assert dp.target_nps is not None
+        assert np.isclose(
+            dp.resolve_target_density(80.0) * (80.0 / 60.0), dp.target_nps
+        )
 
 
 def test_candidate_checkpoint_config_paths_uses_active_config_dirs() -> None:
