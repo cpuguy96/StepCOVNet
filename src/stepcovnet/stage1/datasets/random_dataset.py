@@ -208,6 +208,7 @@ class ItgptRandomChartDataset(data.IterableDataset[tuple[Any, ...]]):
         indices: Sequence[int],
         *,
         padded_beats: int | None = None,
+        copy_executor: concurrent.futures.ThreadPoolExecutor | None = None,
     ) -> tuple[Any, ...]:
         batch_charts = [self.charts[i] for i in indices]
         t_probs = (
@@ -269,6 +270,7 @@ class ItgptRandomChartDataset(data.IterableDataset[tuple[Any, ...]]):
             pad_buckets=self.pad_buckets if padded_beats is None else None,
             teacher_probs=t_probs,
             audio_buffer=audio_buf,
+            copy_executor=copy_executor,
         )
 
     def _build_locality_block_batches(
@@ -488,9 +490,11 @@ class ItgptRandomChartDataset(data.IterableDataset[tuple[Any, ...]]):
         if on_ready_to_pack is not None:
             on_ready_to_pack()
         if self.batch_size == 1:
-            return self._pack_indices(indices)
+            return self._pack_indices(indices, copy_executor=executor)
         batch_padded = max(self._padded_lengths[i] for i in indices)
-        return self._pack_indices(indices, padded_beats=batch_padded)
+        return self._pack_indices(
+            indices, padded_beats=batch_padded, copy_executor=executor
+        )
 
     def _iter_song_locality(
         self,
@@ -515,7 +519,7 @@ class ItgptRandomChartDataset(data.IterableDataset[tuple[Any, ...]]):
         warmed_next_keys: set[str] = set()
         advised_next: set[str] = set()
         prefetch_workers = prefetch.resolve_song_prefetch_workers(self.batch_size)
-        lookahead_limit = max(_SONG_LOOKAHEAD_LIMIT, prefetch_workers * 2)
+        lookahead_limit = max(12, prefetch_workers * 3)
         executor = concurrent.futures.ThreadPoolExecutor(
             max_workers=prefetch_workers,
             thread_name_prefix="itgpt-song-prefetch",

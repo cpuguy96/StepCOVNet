@@ -246,6 +246,38 @@ def test_pack_charts_reusable_audio_buffer_zeros_padding_tail() -> None:
     assert packed_t[0]["audio"].data_ptr() == t_buf.data_ptr()
     np.testing.assert_array_equal(packed_t[0]["audio"].numpy(), inputs_ref["audio"])
 
+    # Parallel audio-row copy path produces bit-exact parity with serial path.
+    import concurrent.futures  # noqa: PLC0415
+
+    ch_big1 = dataset_cache.DdclChart(
+        song_key="b/big1",
+        difficulty="hard",
+        meter=8,
+        beat_audio=np.full((60, 48, 3072), 1.25, dtype=np.float16),
+        stream=np.full((60, 2), 140.0, dtype=np.float32),
+        slots=np.zeros((60, 48), dtype=np.float32),
+        memlen=0,
+    )
+    ch_big2 = dataset_cache.DdclChart(
+        song_key="b/big2",
+        difficulty="hard",
+        meter=9,
+        beat_audio=np.full((50, 48, 3072), -0.75, dtype=np.float16),
+        stream=np.full((50, 2), 150.0, dtype=np.float32),
+        slots=np.zeros((50, 48), dtype=np.float32),
+        memlen=0,
+    )
+    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+        par_in, *_ = packing.pack_charts_numpy(
+            [ch_big1, ch_big2], max_beats=64, padded_beats=64, copy_executor=pool
+        )
+    ser_in, *_ = packing.pack_charts_numpy(
+        [ch_big1, ch_big2], max_beats=64, padded_beats=64
+    )
+    np.testing.assert_array_equal(par_in["audio"], ser_in["audio"])
+    assert np.all(par_in["audio"][0, 60:] == 0)
+    assert np.all(par_in["audio"][1, 50:] == 0)
+
 
 def test_vectorized_subslot_offset_targets_exact_parity() -> None:
     from stepcovnet.dataset_prep import models as prep_models  # noqa: PLC0415

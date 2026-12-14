@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import concurrent.futures
 from collections.abc import Sequence
 from typing import Any
 
@@ -157,6 +158,7 @@ def pack_charts_numpy(
     include_hold_dur_targets: bool = False,
     teacher_probs: Sequence[np.ndarray | None] | None = None,
     audio_buffer: np.ndarray | None = None,
+    copy_executor: concurrent.futures.ThreadPoolExecutor | None = None,
 ) -> tuple[Any, ...]:
     """Pack one or more charts into padded NumPy batch arrays.
 
@@ -261,18 +263,42 @@ def pack_charts_numpy(
         else None
     )
 
+    audio_copy_futs: list[concurrent.futures.Future[None]] = []
+    use_parallel_audio_copy = bool(
+        copy_executor is not None
+        and batch_size >= 2
+        and audio.nbytes >= 32 * 1024 * 1024
+    )
+    if use_parallel_audio_copy and copy_executor is not None:
+
+        def _copy_audio_row(row_idx: int, row_usable: int, row_src: np.ndarray) -> None:
+            if row_usable > 0:
+                audio[row_idx, :row_usable] = row_src[:row_usable]
+            if row_usable < padded:
+                audio[row_idx, row_usable:] = 0
+
+        for idx, (chart, beat_audio) in enumerate(
+            zip(charts, beat_audios, strict=True)
+        ):
+            usable_i = min(chart.n_beats, padded)
+            audio_copy_futs.append(
+                copy_executor.submit(_copy_audio_row, idx, usable_i, beat_audio)
+            )
+
     for idx, (chart, beat_audio) in enumerate(zip(charts, beat_audios, strict=True)):
         usable = min(chart.n_beats, padded)
+        if not use_parallel_audio_copy:
+            if usable > 0:
+                audio[idx, :usable] = beat_audio[:usable]
+            if usable < padded:
+                audio[idx, usable:] = 0
         if usable > 0:
-            audio[idx, :usable] = beat_audio[:usable]
             slots[idx, :usable] = chart.slots[:usable]
             mask[idx, :usable] = 1.0
             bpm[idx, 0] = float(np.median(chart.stream[:usable, 1]))
             frac = np.arange(usable, dtype=np.float32) / float(max(usable - 1, 1))
             song_progress[idx, :usable, 0] = frac
             song_progress[idx, :usable, 1] = 1.0 - frac
-        if usable < padded:
-            audio[idx, usable:] = 0
         if difficulty_source == constants.DIFFICULTY_SOURCE_DENSITY:
             difficulty[idx, 0] = float(np.sum(chart.slots[:usable])) / float(
                 max(1, usable)
@@ -324,6 +350,9 @@ def pack_charts_numpy(
                 if n_t > 0:
                     teacher_arr[idx, :n_t] = t_prob[:n_t]
                     teacher_mask[idx, :n_t] = 1.0
+
+    for fut in audio_copy_futs:
+        fut.result()
 
     inputs: dict[str, np.ndarray] = {
         "audio": audio,
@@ -432,6 +461,7 @@ def pack_charts_tensors(
     include_hold_dur_targets: bool = False,
     teacher_probs: Sequence[np.ndarray | None] | None = None,
     audio_buffer: np.ndarray | torch.Tensor | None = None,
+    copy_executor: concurrent.futures.ThreadPoolExecutor | None = None,
 ) -> tuple[Any, ...]:
     """Pack one or more charts into PyTorch tensors with leading batch axis ``B``.
 
@@ -478,6 +508,7 @@ def pack_charts_tensors(
         include_hold_dur_targets=include_hold_dur_targets,
         teacher_probs=teacher_probs,
         audio_buffer=audio_np_buf,
+        copy_executor=copy_executor,
     )
     inputs_np = packed[0]
     inputs_t: dict[str, torch.Tensor] = {}
