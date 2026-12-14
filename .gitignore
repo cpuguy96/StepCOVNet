@@ -179,7 +179,6 @@ configs/**
 !configs/README.md
 !configs/agent_eval.json
 !configs/rsi_harness.json
-!configs/archive/**
 !configs/baselines/**
 !configs/generation/**
 !configs/stage1/**

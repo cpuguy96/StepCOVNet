@@ -10,7 +10,6 @@ JSON configs for training, eval, and smoke runs. Paths are repo-relative; pass t
 | [`stage1/`](stage1/) | Active Stage-1 placement | Current Stage-1 champions, family templates (`s1_*`), and canonical ladder/full configs |
 | [`stage2/`](stage2/) | Active Stage-2 step selection | Current Stage-2 champions and active K4/GLA/DeltaNet/ITGPT/DDCL family templates |
 | [`generation/`](generation/) | Versioned generation presets | `default.json` pointer, `champion.json` (`8m`+`8m`+MetaStacker+Roll), `fast.json` (`1m`+`1m`+Roll) |
-| [`archive/`](archive/) | Historical sweeps | Archived historical Stage-1 (`archive/stage1/`) and Stage-2 (`archive/stage2/`) sweep/ablation JSONs |
 
 ## Common entry points
 
@@ -30,4 +29,4 @@ See **[docs/research/ONSET_METRICS.md](../docs/research/ONSET_METRICS.md)** for 
 
 ## Migration notes
 
-Historical `configs/ddc/*.json` and `configs/selection/*.json` paths were partitioned into `configs/baselines/`, `configs/stage1/`, `configs/stage2/`, and `configs/archive/{stage1,stage2}/` without deleting any config files. Historical `EXPERIMENT_LOG.md` entries keep old paths as written at run time.
+Historical `configs/ddc/*.json` and `configs/selection/*.json` paths were partitioned into `configs/baselines/`, `configs/stage1/`, and `configs/stage2/`; 498 superseded historical sweep JSONs were pruned from `HEAD` and remain recoverable via git history (`git show 9f921d84:...`). Historical `EXPERIMENT_LOG.md` entries keep old paths as written at run time.

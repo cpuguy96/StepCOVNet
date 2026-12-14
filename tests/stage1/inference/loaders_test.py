@@ -17,3 +17,14 @@ def test_difficulty_preset_resolves_bpm_adaptive_density() -> None:
     assert np.isclose(preset.resolve_target_density(120.0), 1.5)
     assert np.isclose(preset.resolve_target_density(60.0), 2.2)
     assert len(loaders.DEFAULT_DIFFICULTY_PACK) == 5
+
+
+def test_candidate_checkpoint_config_paths_uses_active_config_dirs() -> None:
+    paths = [
+        p.as_posix()
+        for p in loaders.iter_checkpoint_config_candidates("models/my_run/best.pt")
+    ]
+    assert "models/my_run/config.json" in paths
+    assert "configs/stage1/my_run.json" in paths
+    assert "configs/baselines/my_run.json" in paths
+    assert all("configs/archive" not in p for p in paths)

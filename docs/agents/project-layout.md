@@ -54,7 +54,6 @@ See [PIPELINE_ARCHITECTURE.md](../research/PIPELINE_ARCHITECTURE.md) for the ful
 | `configs/stage1/` | Active Stage-1 placement champions, family templates, and canonical ladder/full configs |
 | `configs/stage2/` | Active Stage-2 step selection champions and K4/GLA/DeltaNet/ITGPT/DDCL family templates |
 | `configs/generation/` | Versioned generation model presets (`default.json`, `champion.json`, `fast.json`) |
-| `configs/archive/` | Historical Stage-1 (`archive/stage1/`) and Stage-2 (`archive/stage2/`) sweep JSONs |
 
 **Common entry points → skill:**
 
