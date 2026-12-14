@@ -1,6 +1,6 @@
 # StepCOVNet — Paper Outline (Draft)
 
-**Status:** Active full-pipeline paper draft outline backed by verified claims `C1`–`C32` in [PAPER_LEDGER.md](PAPER_LEDGER.md). Lab logs stay in [EXPERIMENT_LOG.md](EXPERIMENT_LOG.md) and [DISCUSSION_NOTES.md](DISCUSSION_NOTES.md).
+**Status:** Active full-pipeline paper draft outline backed by verified claims `C1`–`C33` in [PAPER_LEDGER.md](PAPER_LEDGER.md). Lab logs stay in [EXPERIMENT_LOG.md](EXPERIMENT_LOG.md) and [DISCUSSION_NOTES.md](DISCUSSION_NOTES.md).
 
 **Citations and claim tracking:** [PAPER_LEDGER.md](PAPER_LEDGER.md) · [paper.bib](paper.bib). Every citation key below has a matching BibTeX entry in `paper.bib` and a ledger row in `PAPER_LEDGER.md`.
 
@@ -30,7 +30,7 @@ Automatic step-chart generation for four-panel rhythm games (DDR/ITG) decomposes
 - **Hidden failure modes in Stage-2 step selection (`C17`–`C20`):**
   1. High autoregressive teacher-forced accuracy can hide an audio-blind step-selection Transformer (`ITGPT`: `+0.10 pp Top-1 / +0.09 pp HoldAcc` under audio shuffle), while unaligned free-run generation produces hundreds of invalid hold state transitions (`277–383` violations).
   2. Real-world `challenge` & stamina packs (`itl_online_2026`, `40.2%` of all `94v` errors) fail disproportionately on medium/wide beat-gap (`0.26–1.01`) hold starts and jumps (`36.8%` non-single error mass), while `69.0%` of `single->single` misses already rank GT at `#2`.
-- **Contributions (`C8`–`C32`):**
+- **Contributions (`C8`–`C33`):**
   1. **Reproducible Dataset A baseline suite (`T-repro`, `T-sel-repro`):** Paper-faithful reimplementations of DDC (`donahue2017ddc`), DDCL (`omalley2025ddcl`), and ITGPT (`omalley2026itgpt`) across both Stage-1 placement and Stage-2 selection on a documented song-grouped split (`D-frax-orig`, seed 42), separating published-split citations from same-split comparisons (`C5`).
   2. **Audio-grounding & transfer-ratio protocol (`M-grounding`, `C9`):** Distribution-preserving beat/step permutation (`shuffle`) vs silence (`zeros`) paired with decoded ±20 ms bipartite skill (`M-event-20ms`) and train→val audio transfer ratios.
   3. **Dataset A 2×2 factorization & zero-param Stage-1 champion recipe (`T-frax-2x2`, `C10`, `C13`):** Isolating audio representation (scratch log-mel vs beat-aligned `MERT-v1-330M`, `li2024mert`) from placement architecture (DDCL vs ITGPT), then demonstrating cumulative gains from multi-layer MERT `(2, 6, 10, 16)`, density conditioning, downbeat-preserving SpecAugment (`park2019specaugment`), `beat_aux + dice + pw` loss synergy, and R-Drop (`liang2021rdrop`) while falsifying 14 extra-parameter architectural hypotheses (`EXP-20261127-03`).
@@ -44,7 +44,7 @@ Automatic step-chart generation for four-panel rhythm games (DDR/ITG) decomposes
   11. **Stage-1 `5×` Multi-Backbone Scaling (`Tri-SSL` + `.stems48` + `8m` Lock) & Conditioning Audit (`T-padexp-s1`, `C25`):** `5×` scale unlocks HT Demucs `.stems48` (`rouard2023htdemucs`, `+16..34 bps` all 3 splits), lifts solo Stage-1 to **`0.85941`** (`s1_unet_deltanet_kdv10`), locks a 4-arch `8m` ensemble at **5-fold OOF `BCE 0.017299 / F1@0.45 0.86501`** with decoupled `onset_hold_weights`, and proves `0` `meter` leakage across all `8/8` checkpoints (`NOTE-20261212-01`).
   12. **Stage-2 Klein-4 4-Family Scaling, `KDv13` Fresh+KD MetaStacker, & Klein-4 Roll (`4...3`) Head (`T-k4-s2-kdv13`, `C26`, `C27`):** Exact Klein-4 `DeltaNet`/`GLA`/`ITGPT`/`DDCL-Attn2` scaling with `.eval()` Pass-1 SS, `hdur_only`, and the `polyloss_eps` split (`leng2022polyloss`) cuts OOF NLL `-680.5 bps` (`0.736167` fresh `7m`) and via `KDv13` hybrid distillation reaches **`0.734081` (`pruned10m`) / `0.734629` (`top8_kdv13`)** (`k4_deltanet_kdv13 0.7748` solo) plus calibrated 2m Klein-4 Roll (`BCE 0.3424 / ROC-AUC 0.7202`).
   13. **11-Guardrail E2E Framework, Dual-Pack Blind OOD Generalization, CUDA Coalescing, & Versioned Presets (`T-e2e-ood`, `C28`, `C29`):** Strictly ID-only decode recalibration clears **`11/11` guardrails across `AllPAD 94v+2` and untouched Blind OOD `Cute` + `Sweet3`**, while CUDA superbatch coalescing eliminates graph thrashing (`-32.4%` `Sweet3` Stage-2 latency) and versioned presets package one-command CLI/UI generation (`configs/generation/champion.json`).
-  14. **Stage-1 `HoldAct`, ID Hold-Prior Recalibration, `30ep` Tri-SSL Balanced `8m` Champion, & Hardware-Ceiling `fla-core` Overhaul (`T-trissl-holdact`, `T-e2e-ood`, `C30`–`C32`):** Adding `hold_active_head` (`j_hs 0.6744`), disabling inverted legacy `per_diff=True` centers (`a=2.4 / c=0.48`), and balancing `30ep` Tri-SSL + `.stems48` `kdv10` (`48.2%`) with Pure-GT (`34.3%`) and `HoldAct` (`17.5%`) sweeps all **`5/5` mode records (`AllPAD 0.9149 / 0.9113 / 0.9762`, `OOD Cute 0.9133`, `OOD Sweet3 0.9171`, `11/11` PASS `3/3`)**, while `jit=2` sets a Pure-GT solo record (`0.85841`, `24th 0.6755`) and hardware-agnostic `fla-core` + eval/swap fixes deliver `8.40×` L4 Stage-2 DeltaNet scan, `-36%` local F1 epoch, and `-31.9%` live Stage-1 E2E latency (`380 → 258.8 s`).
+  14. **Stage-1 `HoldAct`, ID Hold-Prior Recalibration, `30ep` Tri-SSL Balanced `8m` Champion, `s1jit06` MetaStacker, Stage-1 `jump_event_head`, & Hardware-Ceiling `fla-core`/DDCL Overhaul (`T-trissl-holdact`, `T-e2e-ood`, `C30`–`C33`):** Adding `hold_active_head` (`j_hs 0.6744`), disabling inverted legacy `per_diff=True` centers (`a=2.4 / c=0.48`), balancing `30ep` Tri-SSL + `.stems48` `kdv10` (`48.2%`) with Pure-GT (`34.3%`) and `HoldAct` (`17.5%`), and training the Causal GRU MetaStacker with Stage-1 onset jitter (`s1jit06`) sweeps all **`3/3` ID & Blind OOD benchmarks (`AllPAD 0.91506`, `OOD Cute 0.91390`, `OOD Sweet3 0.91801`, `11/11` PASS `3/3`, `0` viol/SMCol, portable `models/release/` layout)**, while `jit=2` sets a Pure-GT solo record (`0.85841`, `24th 0.6755`), Stage-1 `jump_event_head` hits `jump_on_onset_auroc 0.84331`, and hardware-agnostic `fla-core` + pre-projected DDCL prefill (`30×–45×` less peak VRAM) + WDDM/eval fixes deliver `8.40×` L4 Stage-2 DeltaNet scan, `4.95×` faster steady-state local epochs, and `-31.9%` live Stage-1 E2E latency (`380 → 258.8 s`).
 
 ---
 
@@ -354,9 +354,9 @@ Evaluating fresh (`0`-KD) and `padexp_kd_teacher_v13`-distilled (`0.6314` teache
 | **`top8_kdv13_base` (Locked Compact `8m`)** | **`5` Fresh + `3` `KDv13`** | **`0.734629`** | **`-15.4 bps` vs `7m`** | **`0.72185`** | **`0.6546`** / `0.4879` | `ECE 0.004147` · **2m Roll `0.3424 / 0.7202`** |
 | **`pruned10m_base` (All-Time NLL Record)** | **`6` Fresh + `4` `KDv13`** | **`0.734081`** (`PPL 2.084`) | **`-20.9 bps` vs `7m`** | `0.72171` | `0.6532` / `0.4874` | **`ECE 0.003855`** · 3m Roll `0.3427 / 0.7184` |
 
-### 4.17 11-Guardrail Tier-2 E2E & Dual-Pack Blind OOD Leaderboard (`T-e2e-ood`, `C28`–`C31`)
+### 4.17 11-Guardrail Tier-2 E2E & Dual-Pack Blind OOD Leaderboard (`T-e2e-ood`, `C28`–`C33`)
 
-Paired `8m` Stage-1 + Stage-2 evaluations across `AllPAD 94v+2` (`40` songs / `104` charts, `2` seeds + `Silence=0`) and strictly read-only Blind OOD `D-ood-cute` (`90` ch) & `D-ood-sweet3` (`32` ch) under `M-e2e-11g` (`EXP-20261210-04`–`EXP-20261213-01`):
+Paired `8m` Stage-1 + Stage-2 evaluations across `AllPAD 94v+2` (`40` songs / `104` charts, `2` seeds + `Silence=0`) and strictly read-only Blind OOD `D-ood-cute` (`90` ch) & `D-ood-sweet3` (`32` ch) under `M-e2e-11g` (`EXP-20261210-04`–`EXP-20261213-03`):
 
 | Benchmark (`Mode`) | Config (`S1 + S2`) | `e2e_score` | `evF1@20` | `KindAcc` | `HoldF1` | `JumpF1` | `DblStep` | `XO` (`×GT`) | `Cndl` (`×GT`) | `Style` | `Pass11` |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
@@ -364,32 +364,36 @@ Paired `8m` Stage-1 + Stage-2 evaluations across `AllPAD 94v+2` (`40` songs / `1
 | `AllPAD` (`e2e`, `2s`) | `8m + 7m` (`0.0 / 0.5`) | `0.9139` | `0.8625` | `0.7765` | `0.3513` | `0.3304` | `0.00023` | `0.145` (`0.79×`) | `0.0034` (`0.32×`) | `0.9870` | `PASS` |
 | `AllPAD` (`e2e`, `2s`) | `8m + top8_kdv13` (`12-02`, Roll) | `0.9134` | `0.8624` | `0.7728` | `0.3639` | `0.3180` | `0.00010` | `0.141` (`0.77×`) | **`0.0014` (`0.13×`)** | **`0.9874`** | `PASS` |
 | `AllPAD` (`e2e`, `2s`) | `HoldAct Recal` (`12-05`) | `0.9144` | `0.8624` | `0.7840` | `0.3716` | `0.3210` | `0.00011` | `0.146` (`0.80×`) | `0.0021` (`0.19×`) | `0.9864` | `PASS` |
-| **`AllPAD` (`e2e`, `2s`)** | **`s1_trissl_bal8m` (`12-13-01`, Champion)** | **`0.9149`** | **`0.8629`** | **`0.7863`** | **`0.3808`** | **`0.3320`** | **`0.00007`** | `0.147` (`0.80×`) | `0.0021` (`0.19×`) | `0.9868` | **`PASS`** |
-| **`AllPAD` (`oracle_grid`)** | **`s1_trissl_bal8m` (`12-13-01`, Champion)** | **`0.9113`** | **`0.8550`** | **`0.7855`** | **`0.3809`** | `0.3349` | **`0.00002`** | `0.150` (`0.82×`) | `0.0020` (`0.19×`) | **`0.9880`** | **`PASS`** |
-| **`AllPAD` (`oracle_onsets`)** | **`s1_trissl_bal8m` (`12-13-01`, Champion)** | **`0.9762`** | `1.0000` | **`0.8264`** | `0.4926` | **`0.4374`** | `0.00018` | `0.134` (`0.73×`) | `0.0036` (`0.34×`) | `0.9867` | **`PASS`** |
+| `AllPAD` (`e2e`, `2s`) | `s1_trissl_bal8m` (`12-13-01`) | `0.91494` | `0.8629` | `0.7863` | `0.3808` | `0.3320` | `0.00007` | `0.147` (`0.80×`) | `0.0021` (`0.19×`) | `0.9868` | `PASS` |
+| **`AllPAD` (`e2e`, `2s`)** | **`s1_trissl_bal8m + s1jit06` (`12-13-03`, Champion)** | **`0.91506`** | **`0.8629`** | `0.7856` | **`0.3829`** | **`0.3326`** | `0.00012` | `0.149` (`0.81×`) | `0.0025` (`0.23×`) | **`0.9882`** | **`PASS`** |
+| **`AllPAD` (`oracle_grid`)** | **`s1_trissl_bal8m` (`12-13-01`)** | **`0.9113`** | **`0.8550`** | **`0.7855`** | **`0.3809`** | `0.3349` | **`0.00002`** | `0.150` (`0.82×`) | `0.0020` (`0.19×`) | **`0.9880`** | **`PASS`** |
+| **`AllPAD` (`oracle_onsets`)** | **`s1_trissl_bal8m` (`12-13-01`)** | **`0.9762`** | `1.0000` | **`0.8264`** | `0.4926` | **`0.4374`** | `0.00018` | `0.134` (`0.73×`) | `0.0036` (`0.34×`) | `0.9867` | **`PASS`** |
 | `OOD Cute` (`90ch`, `e2e`) | `8m + 7m` legacy (`-1.75/2.5`) | `0.9099` | `0.8405` | **`0.8437`** | `0.3349` | `0.3186` | `0.00000` | `0.332` (`1.90×`) | `0.0137` (`2.39×`) | `0.9660` | `FAIL` |
 | `OOD Cute` (`90ch`, `e2e`) | `8m + top8_kdv13` (`12-02`, Roll) | `0.9111` | `0.8407` | `0.8295` | `0.3800` | `0.2999` | `0.00014` | `0.152` (`0.87×`) | **`0.0008` (`0.14×`)** | **`0.9881`** | `PASS` |
 | `OOD Cute` (`90ch`, `e2e`) | `HoldAct Recal` (`12-05`) | `0.9120` | `0.8406` | `0.8351` | `0.3833` | `0.3430` | `0.00013` | `0.149` (`0.85×`) | `0.0024` (`0.42×`) | **`0.9881`** | `PASS` |
-| **`OOD Cute` (`90ch`, `e2e`)** | **`s1_trissl_bal8m` (`12-13-01`, Champion)** | **`0.9133`** | **`0.8425`** | `0.8412` | **`0.3916`** | **`0.3710`** | **`0.00012`** | `0.151` (`0.87×`) | `0.0024` (`0.42×`) | `0.9856` | **`PASS`** |
+| `OOD Cute` (`90ch`, `e2e`) | `s1_trissl_bal8m` (`12-13-01`) | `0.91333` | `0.8425` | `0.8412` | `0.3916` | `0.3710` | `0.00012` | `0.151` (`0.87×`) | `0.0024` (`0.42×`) | `0.9856` | `PASS` |
+| **`OOD Cute` (`90ch`, `e2e`)** | **`s1_trissl_bal8m + s1jit06` (`12-13-03`, Champion)** | **`0.91390`** | **`0.8425`** | `0.8402` | `0.3913` | `0.3491` | `0.00019` | `0.164` (`0.94×`) | `0.0017` (`0.29×`) | **`0.9907`** | **`PASS`** |
 | `OOD Sweet3` (`32ch`, `e2e`) | `8m + 7m` legacy (`-1.75/2.5`) | `0.9115` | `0.8487` | **`0.8501`** | `0.2297` | `0.2832` | `0.00013` | `0.395` (`2.60×`) | `0.0336` (`5.56×`) | `0.9469` | `FAIL` |
 | `OOD Sweet3` (`32ch`, `e2e`) | `8m + top8_kdv13` (`12-02`, Roll) | `0.9149` | `0.8483` | `0.8324` | `0.2602` | `0.2707` | `0.00013` | `0.181` (`1.19×`) | **`0.0032` (`0.52×`)** | `0.9875` | `PASS` |
 | `OOD Sweet3` (`32ch`, `e2e`) | `HoldAct Recal` (`12-05`) | `0.9160` | `0.8484` | `0.8375` | **`0.3005`** | `0.2334` | **`0.00009`** | **`0.163` (`1.07×`)** | `0.0101` (`1.68×`) | **`0.9885`** | `PASS` |
-| **`OOD Sweet3` (`32ch`, `e2e`)** | **`s1_trissl_bal8m` (`12-13-01`, Champion)** | **`0.9171`** | **`0.8507`** | `0.8424` | `0.2806` | **`0.2884`** | `0.00012` | `0.181` (`1.19×`) | `0.0044` (`0.72×`) | `0.9861` | **`PASS`** |
+| `OOD Sweet3` (`32ch`, `e2e`) | `s1_trissl_bal8m` (`12-13-01`) | `0.91706` | `0.8507` | `0.8424` | `0.2806` | `0.2884` | `0.00012` | `0.181` (`1.19×`) | `0.0044` (`0.72×`) | `0.9861` | `PASS` |
+| **`OOD Sweet3` (`32ch`, `e2e`)** | **`s1_trissl_bal8m + s1jit06` (`12-13-03`, Champion)** | **`0.91801`** | **`0.8507`** | **`0.8479`** | `0.2870` | **`0.2923`** | `0.00017` | **`0.150` (`0.98×`)** | `0.0036` (`0.60×`) | **`0.9883`** | **`PASS`** |
 
 *(All `PASS` rows achieve `0` hold/hand violations, `0` SM collisions, `1.000` pack monotonicity, `max_same_panel_streak = 6`, and `Silence n_pred = 0`. On the locked `2026.12.13-trissl-bal8m` champion, `95.9%` of the remaining `850.6 bps` ID `e2e_score` loss sits in Stage-1 timing `evF1@20` [`548.4 bps`, `easy 0.8132 / med 0.8300` vs `chal 0.8801`] and `matched_note_kind_acc` [`267.2 bps`: `217.0 bps` pure Stage-2 + `50.2 bps` S1→S2 handoff where `jump_rate` drops `0.0432 → 0.0323`, `JumpF1 -1,054 bps`, `HoldF1 -1,118 bps`].)*
 
-### 4.18 Stage-1 `HoldAct`, `30ep` Tri-SSL + `jit=2`, & Hardware-Ceiling Throughput (`T-trissl-holdact`, `C30`–`C32`)
+### 4.18 Stage-1 `HoldAct`, `jump_event_head`, `30ep` Tri-SSL + `jit=2`, & Hardware-Ceiling Throughput (`T-trissl-holdact`, `C30`–`C33`)
 
-Summary of the `EXP-20261212-04`–`EXP-20261213-02` Stage-1 ML findings and cross-stack systems speedups (all grounded `zeros_n_pred = 0`):
+Summary of the `EXP-20261212-04`–`EXP-20261213-03` Stage-1 ML findings and cross-stack systems speedups (all grounded `zeros_n_pred = 0`):
 
 | Axis / Milestone | Baseline | Upgraded | Verified Delta | Source |
 | --- | --- | --- | --- | --- |
 | Stage-1 Hold Discrimination (`AllPAD 94v`) | Prior 14-model best (`j_hs 0.6372`, `hs_max 0.3994`, `he_max 0.2097`) | `HoldAct` + `.stems48` + pure-GT (`in_hold_neg=3.0`) | **`j_hs 0.6744` (`+372 bps`), `hs_max 0.4282`, `he_max 0.2392`, `FP_in_hold -145`** | `EXP-20261212-04` |
+| Stage-1 `jump_event_head` & `s1jit06` MetaStacker | `2026.12.13-trissl-bal8m` (`0.91494 / 0.91333 / 0.91706`) | `s1jit06` MetaStacker + `Conformer` `HoldAct+JumpHead+jit2+kdv10` | **`3/3` Champion (`AllPAD 0.91506`, `Cute 0.91390`, `Sweet3 0.91801`)**; `jump_on_onset_auroc 0.84331`, `hs_f1 0.4076 (+121 bps)` | `EXP-20261213-03` |
 | `30ep` Tri-SSL `kdv10` vs Balanced `8m` OOF | Unconstrained `7/8` `kdv10` (`86.1%`: OOF `0.040715`, `e2e 0.91424`) | Balanced `s1_trissl_bal8m` (`3` `kdv10` + `3` Pure-GT + `2` `HoldAct`) | **Sweeps `5/5` records (`AllPAD 0.9149`, `Cute 0.9133`, `Sweet3 0.9171`)**, `5.6×` tighter seed std | `EXP-20261213-01` |
 | `30ep` Pure-GT `beat_grid_jitter_max_frames=2` | Non-jitter `30ep` Pure-GT (`24th 0.6450`) | `s1_conformer_omar_muq_48f_30ep_jit2` | **All-time Pure-GT solo `F1@50 = 0.85841`**, **`24th = 0.6755` (`+305 bps`)**; `DIV8M_F1` `oracle_grid 0.85530 / 0.86284` | `EXP-20261213-02` |
 | Colab L4 Stage-2 `K4-DeltaNet` Scan (`bf16`) | Compiled WY (`21.75 ms/layer`) | Capability-gated `fla-core` (`>= 80 KiB` shared mem) | **`2.59 ms/layer` (`8.40×` faster, `0.0s` warm cache)**; L4 Stage-1 `4.50 → 2.62 ms` (`1.72×`) | `EXP-20261213-02` |
-| Local Stage-1 F1 Epoch & Host Swap | `139.97s` (`data 22.79s`, `val 28.26s`, swap `+3,950 MiB`) | Contiguous jitter + async H2D + host-RAM cache cap + compiled WY (`-15.6%`) | **`~90s` (`-36%`), `data 2.25s` (`10.1×`), `val 7.26s` (`3.9×`), swap `+54 MiB` (`73×`)** | `EXP-20261213-02` |
-| Live Stage-1 E2E (`AllPAD 40s`) & Stage-2 (`Sweet3`) | S1 `380.0 s` / S2 `208.4 s` (`28` captures) | `<=10 GiB` batch cap + single-pass algebraic novelty (`3.19×`) + S2 superbatch | **S1 `258.8 s` (`-31.9%`)** · **S2 `140.9 s` (`-32.4%`, `7` captures, `0` thrash)** · L4 S1 train **`1.65×`** (`264→160 s/ep`) | `EXP-20261211-01`, `12-04`, `13-01/02` |
+| Local Stage-1 F1 Epoch & WDDM/Swap Guards | `139.97s` (`data 22.79s`, `val 28.26s`, swap `+3,950 MiB`; `590s` WDDM spike) | Contiguous jitter + async H2D + host-RAM cap + compiled WY + `expandable_segments` | **`~90s` (`-36%`), `data 2.25s`, `val 7.26s`, swap `+54 MiB`, `4.95×` WDDM fix (`104–119 s/ep` across 25 eps)** | `EXP-20261213-02/03` |
+| Live Stage-1 E2E & Stage-2 DDCL Prefill VRAM | S1 `380.0 s` / S2 `208.4 s` / `ddcl_branches.py:140` OOM (`8 GiB`) | `<=10 GiB` batch cap + algebraic novelty + S2 superbatch + pre-projected DDCL prefill | **S1 `258.8 s` (`-31.9%`)** · **S2 `140.9 s` (`-32.4%`)** · **DDCL prefill `30×–45×` less peak VRAM (`0` OOM on `Cute`/`Sweet3`)** | `EXP-20261211-01`, `12-04`, `13-01/02/03` |
 
 ---
 
