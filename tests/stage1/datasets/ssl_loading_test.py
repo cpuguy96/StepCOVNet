@@ -83,3 +83,53 @@ def test_lazy_dual_ssl_loader_preserves_page_cache_on_high_ram_when_ssd_full() -
             )
             loader2(2)
             assert len(dontneed_low) == 2
+
+
+def test_preserve_fp16_zero_copy_and_beats_to_multi_ssl_exact_parity() -> None:
+    from stepcovnet.slot48 import features  # noqa: PLC0415
+
+    rng = np.random.default_rng(7)
+    with tempfile.TemporaryDirectory() as tmpdir:
+        tmp = pathlib.Path(tmpdir)
+        audio = tmp / "song.ogg"
+        audio.write_bytes(b"")
+        s1 = rng.standard_normal((160, 8)).astype(np.float16)
+        s2 = rng.standard_normal((160, 6)).astype(np.float16)
+        s3 = rng.standard_normal((160, 4, 5)).astype(np.float16)
+        np.save(tmp / "song.s1.npy", s1)
+        np.save(tmp / "song.s2.npy", s2)
+        np.save(tmp / "song.s3.npy", s3)
+
+        loaded_fp32 = features.load_mert_features(
+            audio, cache_suffix=".s1.npy", mmap=True, preserve_fp16=False
+        )
+        assert loaded_fp32.dtype == np.float32
+        loaded_fp16 = features.load_mert_features(
+            audio, cache_suffix=".s1.npy", mmap=True, preserve_fp16=True
+        )
+        assert loaded_fp16.dtype == np.float16
+        np.testing.assert_array_equal(loaded_fp16, s1)
+
+        # Beat times include an out-of-bounds tail beat to verify zero-masking parity.
+        beat_times = np.array([0.0, 0.4, 0.8, 1.2, 2.0], dtype=np.float64)
+        for preserve_layers in (False, True):
+            streams = (s3, s1, s2) if preserve_layers else (s1, s2, s3)
+            ref = features.fuse_beat_ssl_tensors(
+                features.beats_to_mert_tensor(streams[0], beat_times, n_frames=12),
+                features.beats_to_mert_tensor(streams[1], beat_times, n_frames=12),
+                tertiary=features.beats_to_mert_tensor(
+                    streams[2], beat_times, n_frames=12
+                ),
+                dtype=np.float16,
+                preserve_primary_layers=preserve_layers,
+            )
+            fast = features.beats_to_multi_ssl_tensor(
+                streams,
+                beat_times,
+                n_frames=12,
+                out_dtype=np.float16,
+                preserve_primary_layers=preserve_layers,
+            )
+            assert fast.dtype == np.float16
+            assert fast.shape == ref.shape
+            np.testing.assert_array_equal(fast, ref)

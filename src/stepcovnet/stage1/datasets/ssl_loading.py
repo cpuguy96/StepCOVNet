@@ -181,6 +181,7 @@ def _make_lazy_dual_ssl_loader(
                 audio_key,
                 (primary_cache_suffix, secondary_cache_suffix, tertiary_cache_suffix),
                 mmap=True,
+                preserve_fp16=(expected_dtype == np.float16),
             )
             tensor = ddcl_features.beats_to_multi_ssl_tensor(
                 specs,
@@ -195,6 +196,7 @@ def _make_lazy_dual_ssl_loader(
                 primary_cache_suffix=primary_cache_suffix,
                 secondary_cache_suffix=secondary_cache_suffix,
                 mmap=True,
+                preserve_fp16=(expected_dtype == np.float16),
             )
             tensor = ddcl_features.beats_to_dual_ssl_tensor(
                 prim_spec,
@@ -551,6 +553,7 @@ def load_split_charts(
                     sec_spec = ddcl_features.load_mert_features(
                         audio_key,
                         cache_suffix=dataset_config.secondary_mert_cache_suffix,
+                        preserve_fp16=(target_np_dtype == np.float16),
                     )
                     sec_dim = int(sec_spec.shape[-1])
                     sec_layers = int(sec_spec.shape[1]) if sec_spec.ndim == 3 else 1
@@ -558,6 +561,7 @@ def load_split_charts(
                         ddcl_features.load_mert_features(
                             audio_key,
                             cache_suffix=dataset_config.tertiary_mert_cache_suffix,
+                            preserve_fp16=(target_np_dtype == np.float16),
                         )
                         if has_tertiary
                         else None

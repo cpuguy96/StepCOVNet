@@ -282,12 +282,14 @@ def load_mert_features(
     *,
     cache_suffix: str = constants.MERT_CACHE_SUFFIX,
     mmap: bool = False,
+    preserve_fp16: bool = False,
 ) -> np.ndarray:
     """Load precomputed 100 Hz MERT embeddings beside ``audio_path``.
 
-    Supports both 2D ``(time, feature_dim)`` arrays (returned as float32) and
-    3D stacked multi-layer ``(time, n_layers, feature_dim)`` arrays (preserving
-    float16 when cached in fp16 to bound RAM usage).
+    Supports both 2D ``(time, feature_dim)`` arrays (returned as float32 unless
+    ``preserve_fp16=True``) and 3D stacked multi-layer ``(time, n_layers,
+    feature_dim)`` arrays (preserving float16 when cached in fp16 to bound RAM
+    usage).
 
     Args:
         audio_path: Path to the song audio file; resolves sibling cache file.
@@ -296,6 +298,9 @@ def load_mert_features(
             matches the target dtype (automatically disabled on WSL ``/mnt/*``
             9P mounts where sequential ``np.load`` is much faster than random
             mmap page faults).
+        preserve_fp16: If True and the cached array is already ``float16``,
+            keep ``float16`` for 2D arrays too so callers avoid redundant
+            ``fp16 -> fp32 -> fp16`` copies and can keep ``mmap`` zero-copy.
 
     Returns:
         Array of shape ``(time, feature_dim)`` or
@@ -315,7 +320,9 @@ def load_mert_features(
             f"expected 2D or 3D MERT array in {mert_path}, got {raw.shape}"
         )
     target_dtype = (
-        np.float16 if (raw.ndim == 3 and raw.dtype == np.float16) else np.float32
+        np.float16
+        if (raw.dtype == np.float16 and (raw.ndim == 3 or preserve_fp16))
+        else np.float32
     )
     if use_mmap and raw.dtype == target_dtype:
         return raw
@@ -457,6 +464,7 @@ def load_multi_ssl_features(
     suffixes: Sequence[str],
     *,
     mmap: bool = False,
+    preserve_fp16: bool = False,
 ) -> tuple[np.ndarray, ...]:
     """Load 2+ 100 Hz SSL arrays beside ``audio_path``.
 
@@ -464,6 +472,7 @@ def load_multi_ssl_features(
         audio_path: Path to the song audio file.
         suffixes: Non-empty sibling SSL cache suffixes to load.
         mmap: Forwarded to :func:`load_mert_features`.
+        preserve_fp16: Forwarded to :func:`load_mert_features`.
 
     Returns:
         Tuple of loaded SSL arrays aligned with ``suffixes``.
@@ -478,7 +487,10 @@ def load_multi_ssl_features(
         if not str(sfx).strip():
             raise ValueError("all SSL cache suffixes must be non-empty")
     return tuple(
-        load_mert_features(audio_path, cache_suffix=sfx, mmap=mmap) for sfx in suffixes
+        load_mert_features(
+            audio_path, cache_suffix=sfx, mmap=mmap, preserve_fp16=preserve_fp16
+        )
+        for sfx in suffixes
     )
 
 
@@ -516,6 +528,7 @@ def load_dual_ssl_features(
     primary_cache_suffix: str = constants.MERT_CACHE_SUFFIX,
     secondary_cache_suffix: str,
     mmap: bool = False,
+    preserve_fp16: bool = False,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Load paired 100 Hz primary and secondary SSL arrays beside ``audio_path``.
 
@@ -524,6 +537,7 @@ def load_dual_ssl_features(
         primary_cache_suffix: Sibling suffix for primary SSL features.
         secondary_cache_suffix: Sibling suffix for secondary SSL features.
         mmap: Forwarded to :func:`load_mert_features`.
+        preserve_fp16: Forwarded to :func:`load_mert_features`.
 
     Returns:
         Tuple ``(primary_ssl, secondary_ssl)``.
@@ -531,8 +545,18 @@ def load_dual_ssl_features(
     if not str(secondary_cache_suffix).strip():
         raise ValueError("secondary_cache_suffix must be non-empty")
     return (
-        load_mert_features(audio_path, cache_suffix=primary_cache_suffix, mmap=mmap),
-        load_mert_features(audio_path, cache_suffix=secondary_cache_suffix, mmap=mmap),
+        load_mert_features(
+            audio_path,
+            cache_suffix=primary_cache_suffix,
+            mmap=mmap,
+            preserve_fp16=preserve_fp16,
+        ),
+        load_mert_features(
+            audio_path,
+            cache_suffix=secondary_cache_suffix,
+            mmap=mmap,
+            preserve_fp16=preserve_fp16,
+        ),
     )
 
 
@@ -622,7 +646,12 @@ def beats_to_multi_ssl_tensor(
     out_dtype: np.dtype | type | None = None,
     preserve_primary_layers: bool = False,
 ) -> np.ndarray:
-    """Beat-align and early-fuse 2 or 3 100 Hz SSL arrays.
+    """Beat-align and early-fuse 2 or 3 100 Hz SSL arrays directly into one buffer.
+
+    Computes the beat-frame index grid once, pre-reduces mismatched 3D layer
+    axes before gathering, and writes each stream directly into the fused
+    output slice in ``out_dtype`` (zero intermediate beat tensors and zero
+    ``fp16 -> fp32 -> fp16`` roundtrips when inputs are already ``float16``).
 
     Args:
         streams: Sequence of 2 or 3 100 Hz SSL arrays ``(T_i[, L], D_i)``.
@@ -635,20 +664,77 @@ def beats_to_multi_ssl_tensor(
         Fused beat-aligned tensor along the feature axis.
 
     Raises:
-        ValueError: If ``len(streams)`` is not 2 or 3.
+        ValueError: If ``len(streams)`` is not 2 or 3, ``n_frames < 1``,
+            ``beat_times`` has fewer than two entries, or any stream rank is
+            not 2 or 3.
     """
     if len(streams) not in (2, 3):
         raise ValueError(f"Expected 2 or 3 SSL streams, got {len(streams)}")
-    beat_tensors = [
-        beats_to_mert_tensor(arr, beat_times, n_frames=n_frames) for arr in streams
-    ]
-    return fuse_beat_ssl_tensors(
-        beat_tensors[0],
-        beat_tensors[1],
-        tertiary=(beat_tensors[2] if len(beat_tensors) == 3 else None),
-        dtype=out_dtype,
-        preserve_primary_layers=preserve_primary_layers,
+    if n_frames < 1:
+        raise ValueError(f"n_frames must be at least 1, got {n_frames}")
+    for arr in streams:
+        if arr.ndim not in (2, 3):
+            raise ValueError(f"mert must have rank 2 or 3, got shape {arr.shape}")
+    times = np.asarray(beat_times, dtype=np.float64).reshape(-1)
+    if times.size < 2:
+        raise ValueError("beat_times must include an exclusive end time")
+
+    n_beats = times.size - 1
+    prim0 = streams[0]
+    default_dtype = np.dtype(
+        prim0.dtype if prim0.dtype in (np.float16, np.float32) else np.float32
     )
+    eff_dtype = np.dtype(default_dtype if out_dtype is None else out_dtype)
+
+    all_same_3d = prim0.ndim == 3 and all(
+        arr.ndim == 3 and arr.shape[1] == prim0.shape[1] for arr in streams[1:]
+    )
+
+    starts = (times[:-1] * float(constants.FRAME_RATE)).astype(np.int64)
+    ends = np.maximum(
+        (times[1:] * float(constants.FRAME_RATE)).astype(np.int64), starts + 1
+    )
+    steps = np.arange(n_frames, dtype=np.float64)[None, :] / float(n_frames)
+    frame_idxs = (starts[:, None] + (ends - starts)[:, None] * steps).astype(np.int64)
+
+    prepared: list[np.ndarray] = []
+    for idx, arr in enumerate(streams):
+        if all_same_3d:
+            prepared.append(arr)
+        elif idx == 0 and preserve_primary_layers and arr.ndim == 3:
+            prepared.append(
+                arr.reshape(int(arr.shape[0]), int(arr.shape[1]) * int(arr.shape[2]))
+            )
+        elif arr.ndim == 3:
+            prepared.append(arr.mean(axis=1, dtype=np.float32))
+        else:
+            prepared.append(arr)
+
+    total_dim = sum(int(arr.shape[-1]) for arr in prepared)
+    out_shape: tuple[int, ...] = (
+        (n_beats, n_frames, int(prim0.shape[1]), total_dim)
+        if all_same_3d
+        else (n_beats, n_frames, total_dim)
+    )
+    out = np.empty(out_shape, dtype=eff_dtype)
+    offset = 0
+    for arr in prepared:
+        width = int(arr.shape[-1])
+        dest = out[..., offset : offset + width]
+        n_mert_frames = int(arr.shape[0])
+        if n_mert_frames == 0:
+            dest.fill(0)
+        else:
+            valid = (frame_idxs >= 0) & (frame_idxs < n_mert_frames)
+            clipped = np.clip(frame_idxs, 0, n_mert_frames - 1)
+            if arr.dtype == eff_dtype:
+                np.take(arr, clipped, axis=0, out=dest)
+            else:
+                dest[...] = np.take(arr, clipped, axis=0).astype(eff_dtype, copy=False)
+            if not bool(valid.all()):
+                dest[~valid] = 0
+        offset += width
+    return out
 
 
 def beats_to_dual_ssl_tensor(

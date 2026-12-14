@@ -669,6 +669,7 @@ def make_lazy_song_loader(
             audio_key,
             cache_suffix=mert_cache_suffix,
             mmap=True,
+            preserve_fp16=(expected_dtype == np.float16),
         )
         tensor = features.beats_to_mert_tensor(
             spec,
