@@ -22,9 +22,9 @@
 ## Highlights
 
 - **Ready-to-play StepMania / ITGmania export** — generates complete song folders containing `.sm` charts, copied audio, embedded `#JACKET` art, song previews, and optional 5-difficulty packs (`Beginner`–`Challenge`).
-- **Zero-setup inference** — built-in neural beat tracking (**Beat This!** with automatic offline `librosa` fallback), automatic pretrained model downloads, and audio feature caching for fast re-runs.
+- **Zero-setup inference** — built-in neural beat tracking (**Beat This!** with automatic offline `librosa` fallback), versioned generation presets (`champion`, `fast`, `default`), automatic pretrained model downloads, and audio feature caching for fast re-runs.
 - **CLI, Desktop GUI & standalone Windows app** — run from the terminal, use the desktop interface, or download the pre-built `.exe`.
-- **Modular PyTorch training stack** — clean two-stage pipeline (step timing → arrow selection) driven by JSON configs, with unit tests and support for CUDA, Apple MPS, CPU, and Google Colab GPU/TPU.
+- **Modular PyTorch training stack** — clean two-stage pipeline (step timing → arrow selection) with multi-model ensembling and playability guardrails, driven by JSON configs and supporting CUDA, Apple MPS, CPU, and Google Colab GPU/TPU.
 
 ## Architecture
 
@@ -87,7 +87,7 @@ Or download the pre-built Windows app: [generate_ui.zip (Google Drive)](https://
 | `--threshold` | Onset probability threshold (default `0.5`) |
 | `--beat_tracker` | Beat tracker backend: `auto` (`beat_this` + `librosa` fallback), `beat_this`, `librosa` |
 | `--snap_beats` / `--no-snap_beats` | Align beats to audio attack transients (enabled by default) |
-| `--mert_cache` / `--no-mert_cache` | Cache extracted MERT audio features by SHA-256 hash (enabled by default) |
+| `--mert_cache` / `--no-mert_cache` | Cache extracted SSL audio features by SHA-256 hash (enabled by default) |
 | `--use_post_processing` | Peak-picking post-processing for legacy dense onset models (default `False`) |
 | `--selection_greedy` | Use greedy argmax decoding instead of nucleus sampling |
 | `--selection_temperature` | Sampling temperature for arrow selection (default `0.9`) |
@@ -127,6 +127,8 @@ python scripts/build_training_index.py --output-dir data/final_data --overwrite
 
 ```bash
 python scripts/extract_mert_features.py --training_index_path data/final_data/training_index.json --beside_audio --device cuda --skip_existing
+python scripts/extract_beat_this_features.py --training_index_path data/final_data/training_index.json --device cuda --skip_existing
+python scripts/extract_stems48_features.py --training_index_paths data/final_data/training_index.json --device cuda --skip_existing
 ```
 
 ### 3. Train & Evaluate Models
@@ -134,10 +136,14 @@ python scripts/extract_mert_features.py --training_index_path data/final_data/tr
 ```bash
 # Stage 1: Step timing
 python scripts/train_itgpt_placement.py --config configs/baselines/itgpt_mert_placement_fraxtil_orig_128ep.json
+python scripts/eval_itgpt_placement.py --config configs/baselines/itgpt_mert_placement_fraxtil_orig_128ep.json --diagnose_grounding
 
 # Stage 2: Arrow selection
 python scripts/train_selection.py --config configs/baselines/ddc_selection_256u_allpad_plateau80.json
 python scripts/eval_selection.py --checkpoint models/selection/.../best.pt --diagnose_grounding --diagnose_freerun
+
+# End-to-end audio-to-chart benchmark
+python scripts/eval_e2e_charts.py --training_index_paths data/final_data/training_index.json --split val --output experiments/e2e/eval_check/eval_e2e.json
 ```
 
 Browse `configs/` for curated presets and `docs/research/` for experiment notes and benchmarks.
@@ -152,30 +158,36 @@ bash scripts/colab_run_remote.sh \
   --datasets literature_fraxtil_orig__meta,literature_fraxtil_orig__mert_l2_6_10_16
 ```
 
-Pass `--tpu V5E1` (or `V6E1`) with `--extra-args "--device tpu"` to target Colab TPUs. On Windows, scripts with GPU dispatch automatically forward CUDA jobs to WSL (`bash scripts/wsl_ensure_env.sh`).
+Pass `--tpu V5E1` with `--extra-args "--device tpu"` to target Colab TPUs. On Windows, scripts with GPU dispatch automatically forward CUDA jobs to WSL (`bash scripts/wsl_ensure_env.sh`).
 
 ## Project Layout
 
 ```text
 StepCOVNet/
-├── AGENTS.md                  # Agent & docs entry point
-├── LICENSE                    # Apache 2.0 license
+├── AGENTS.md                   # Agent & docs entry point
+├── LICENSE                     # Apache 2.0 license
 ├── README.md
-├── pre_submit.py              # Local CI checks (ruff, pyright, pytest, notebooks)
-├── configs/                   # JSON experiment presets
-├── docs/                      # Architecture docs & research notes
-├── resources/                 # Demo assets
-├── scripts/                   # CLI tools (generate, preprocess, train, eval, colab)
+├── pre_submit.py               # Local CI checks (ruff, pyright, pytest, notebooks)
+├── configs/                    # JSON experiment & generation presets
+├── docs/                       # Architecture docs & research notes
+├── resources/                  # Demo assets
+├── scripts/                    # Thin CLI launchers (generate, preprocess, train, eval, colab)
+├── tools/                      # Dev, CI, sync & scoreboard utilities
 ├── src/stepcovnet/
-│   ├── beat_this_model.py     # Neural beat tracker
-│   ├── beat_tracking.py       # Beat grid extraction & transient alignment
-│   ├── generator.py           # End-to-end .sm / folder / .txt export
-│   ├── runtime.py             # Shared CUDA / TPU / MPS / CPU helpers
-│   ├── dataset_prep/          # Raw pack preprocessing & manifests
-│   ├── ddc/, ddcl/, itgpt/    # Stage-1 step placement models
-│   ├── selection/             # Stage-2 arrow selection & playability checks
-│   └── core/                  # Legacy dense onset, arrow & ONNX modules
-└── tests/                     # Unit & integration tests
+│   ├── baselines/              # Frozen DDC & DDCL placement baselines
+│   ├── beat_tracking/          # BeatGrid, Beat This! & librosa backends, lattice & snapping
+│   ├── core/                   # Shared primitives, metrics & audio cache
+│   ├── dataset_prep/           # Raw pack preprocessing, timing segments & manifests
+│   ├── e2e_eval/               # End-to-end audio-to-chart evaluation & attribution
+│   ├── generator/              # End-to-end .sm / folder / .txt export, CLI, UI & presets
+│   ├── onset_events/           # Onset timing matching & F1 metrics
+│   ├── runtime/                # Shared CUDA / TPU / MPS / CPU & compile helpers
+│   ├── slot48/                 # Shared 48-slot beat-grid dataset caching & evaluation
+│   ├── ssl/                    # Self-supervised audio feature extraction & caching
+│   ├── stacking/               # Stage-2 ensembling & causal GRU meta-stacker
+│   ├── stage1/                 # Stage-1 step placement models & trainers
+│   └── stage2/                 # Stage-2 arrow selection models, decoding & playability
+└── tests/                      # Unit & integration tests
 ```
 
 *Gitignored local workspace directories created during training/data prep: `data/`, `models/`, `models_wsl/`, `callbacks/`, `experiments/`.*
@@ -185,11 +197,11 @@ StepCOVNet/
 Contributions are welcome! Fork the repo, branch from `master`, and run the local CI gate before opening a PR:
 
 ```bash
-python pre_submit.py --fast          # Quick static checks (ruff + pyright)
-python pre_submit.py --skip-install  # Full CI mirror before push
+python pre_submit.py --fast                     # Quick static checks (ruff + pyright)
+python pre_submit.py --skip-install --no-cov    # Full CI mirror before push
+python scripts/install_git_hooks.py             # Tracked pre-push CI parity hook
 ```
 
-Optional commit hook: `pre-commit install --install-hooks --hook-type pre-commit`.
 WSL GPU & fast ext4 workspace (Windows/WSL2): `bash scripts/wsl_setup_ext4_workspace.sh` (or `bash scripts/wsl_ensure_env.sh && source scripts/wsl_gpu_env.sh`).
 
 ## Credits
