@@ -44,6 +44,7 @@ Create `docs/agents/journal/YYYY-MM-DD/JRN-YYYYMMDD-NN.md` (with frontmatter or 
 
 | ID | Timestamp | Category | Title |
 | -- | --------- | -------- | ----- |
+| [JRN-20261213-10](journal/2026-12-13/JRN-20261213-10.md) | 2026-12-13 17:58:00 | steering | Generalize late-bug escape-ratchet across continuous-rsi.md and close local-vs-CI notebook/pre-push parity gap mechanically |
 | [JRN-20261213-09](journal/2026-12-13/JRN-20261213-09.md) | 2026-12-13 17:27:00 | improvement | Add unprimed blind_pressure eval mode (Layer 3b) with anti-leakage validation and empirical 0/3 -> 3/3 A/B verification |
 | [JRN-20261213-08](journal/2026-12-13/JRN-20261213-08.md) | 2026-12-13 17:19:00 | steering | Prevent retry-and-dismiss on worker crashes and tactical-fix-only closure via mechanical pre_submit guard + rule/trigger updates |
 | [JRN-20261213-07](journal/2026-12-13/JRN-20261213-07.md) | 2026-12-13 16:31:00 | steering | Enforce upfront fused-kernel library checks (SDPA/fla)+CPU/TPU fallback and fix-not-suggest discipline |
@@ -63,5 +64,4 @@ Create `docs/agents/journal/YYYY-MM-DD/JRN-YYYYMMDD-NN.md` (with frontmatter or 
 | [JRN-20261210-01](journal/2026-12-10/JRN-20261210-01.md) | 2026-12-10 11:47:18 | mistake | Never permanently retire `TPU V5E1` after transient fallback and prune orphaned TPU endpoints |
 | [JRN-20261209-02](journal/2026-12-09/JRN-20261209-02.md) | 2026-12-09 15:13:00 | mistake | Require mirrored per-module test files for sibling-module splits |
 | [JRN-20261209-01](journal/2026-12-09/JRN-20261209-01.md) | 2026-12-09 00:26:30 | mistake | Automatically copy sibling artwork/video and emit synced `#BGCHANGES` in `generator` |
-| [JRN-20261208-06](journal/2026-12-08/JRN-20261208-06.md) | 2026-12-08 15:53:00 | mistake | Zero-ignore per-warning `[META-WARN]` triage, `_tmp/axis_owners.json`, and watcher burn caps |
 *(Older entries archived in [journal/INDEX_ARCHIVE.md](journal/INDEX_ARCHIVE.md).)*

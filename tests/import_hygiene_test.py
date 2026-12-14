@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import ast
+import importlib
+import json
 import pathlib
 
 _REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -226,4 +228,106 @@ def test_package_architecture_dag_import_boundaries() -> None:
 
     assert not violations, "Package architecture DAG violations found:\n" + "\n".join(
         violations
+    )
+
+
+def _strip_ipython_cell_lines(source: str) -> str:
+    """Replace IPython magic/shell lines with ``pass`` so code cells parse as AST."""
+    cleaned: list[str] = []
+    for line in source.splitlines():
+        stripped = line.lstrip()
+        if stripped.startswith(("%", "!")):
+            indent = line[: len(line) - len(stripped)]
+            cleaned.append(f"{indent}pass")
+        else:
+            cleaned.append(line)
+    return "\n".join(cleaned)
+
+
+def test_notebooks_internal_imports_and_attributes_resolve() -> None:
+    """Verify every ``stepcovnet.*`` and ``tools.*`` import and attribute in notebooks."""
+    nb_dir = _REPO_ROOT / "notebooks"
+    if not nb_dir.is_dir():
+        return
+    violations: list[str] = []
+    for nb_path in sorted(nb_dir.glob("*.ipynb")):
+        rel = nb_path.relative_to(_REPO_ROOT).as_posix()
+        notebook = json.loads(nb_path.read_text(encoding="utf-8"))
+        for cell_idx, cell in enumerate(notebook.get("cells", [])):
+            if cell.get("cell_type") != "code":
+                continue
+            raw_source = cell.get("source", "")
+            source = (
+                "".join(raw_source) if isinstance(raw_source, list) else str(raw_source)
+            )
+            tree = ast.parse(
+                _strip_ipython_cell_lines(source),
+                filename=f"{rel}#cell{cell_idx}",
+            )
+            bound_modules: dict[str, object] = {}
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Import):
+                    for alias in node.names:
+                        if not (
+                            alias.name == "stepcovnet"
+                            or alias.name.startswith(("stepcovnet.", "tools."))
+                        ):
+                            continue
+                        try:
+                            mod = importlib.import_module(alias.name)
+                        except Exception as exc:
+                            violations.append(
+                                f"{rel} cell {cell_idx}:{node.lineno}: "
+                                f"import {alias.name} failed ({type(exc).__name__}: {exc})"
+                            )
+                            continue
+                        bound_name = alias.asname or alias.name.split(".", 1)[0]
+                        bound_modules[bound_name] = mod
+                elif isinstance(node, ast.ImportFrom) and node.module:
+                    if not (
+                        node.module in ("stepcovnet", "tools")
+                        or node.module.startswith(("stepcovnet.", "tools."))
+                    ):
+                        continue
+                    try:
+                        base_mod = importlib.import_module(node.module)
+                    except Exception as exc:
+                        violations.append(
+                            f"{rel} cell {cell_idx}:{node.lineno}: "
+                            f"from {node.module} import ... failed "
+                            f"({type(exc).__name__}: {exc})"
+                        )
+                        continue
+                    for alias in node.names:
+                        if alias.name == "*":
+                            continue
+                        bound_name = alias.asname or alias.name
+                        if hasattr(base_mod, alias.name):
+                            bound_modules[bound_name] = getattr(base_mod, alias.name)
+                            continue
+                        sub_name = f"{node.module}.{alias.name}"
+                        try:
+                            bound_modules[bound_name] = importlib.import_module(
+                                sub_name
+                            )
+                        except Exception as exc:
+                            violations.append(
+                                f"{rel} cell {cell_idx}:{node.lineno}: "
+                                f"from {node.module} import {alias.name} failed "
+                                f"({type(exc).__name__}: {exc})"
+                            )
+            for node in ast.walk(tree):
+                if (
+                    isinstance(node, ast.Attribute)
+                    and isinstance(node.value, ast.Name)
+                    and node.value.id in bound_modules
+                ):
+                    target_obj = bound_modules[node.value.id]
+                    if not hasattr(target_obj, node.attr):
+                        violations.append(
+                            f"{rel} cell {cell_idx}:{node.lineno}: "
+                            f"{node.value.id}.{node.attr} missing on {target_obj!r}"
+                        )
+    assert not violations, "Broken internal notebook imports/attributes found:\n" + (
+        "\n".join(violations)
     )

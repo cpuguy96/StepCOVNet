@@ -29,10 +29,10 @@ needs_gate=0
 needs_nbmake=0
 while IFS= read -r path; do
   [[ -z "$path" ]] && continue
-  if [[ "$path" == notebooks/* ]]; then
+  if [[ "$path" == notebooks/* || "$path" == src/* || "$path" == tools/* || "$path" == "pyproject.toml" || "$path" == .github/workflows/* ]]; then
     needs_nbmake=1
     needs_gate=1
-  elif [[ "$path" == *.py || "$path" == "pyproject.toml" || "$path" == .github/workflows/* || "$path" == *.md ]]; then
+  elif [[ "$path" == *.py || "$path" == *.md ]]; then
     needs_gate=1
   fi
 done <<< "$changed_files"
@@ -74,11 +74,13 @@ if [[ -z "$PY_BIN" ]]; then
 fi
 
 EXTRA_FLAGS=()
+GATE_SUMMARY="ruff + pyright + pytest --no-cov + nbmake"
 if [[ "$needs_nbmake" -eq 0 ]]; then
   EXTRA_FLAGS+=(--skip-nbmake)
+  GATE_SUMMARY="ruff + pyright + pytest --no-cov"
 fi
 
-echo "[pre-push] Running local CI parity gate before push (ruff + pyright + pytest --no-cov)..."
+echo "[pre-push] Running local CI parity gate before push ($GATE_SUMMARY)..."
 if [[ "$PY_BIN" == "__USE_WSL__" ]]; then
   WSL_REPO="$(wsl wslpath -a "$REPO_ROOT")"
   if ! wsl bash -lc "cd '$WSL_REPO' && \"\$HOME/stepcovnet-venv-wsl/bin/python\" pre_submit.py --skip-install --skip-test-diff-check --no-cov ${EXTRA_FLAGS[*]}" </dev/null; then

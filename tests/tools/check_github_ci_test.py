@@ -660,6 +660,43 @@ class RunCheckWaitAndCliTest(unittest.TestCase):
         self.assertIn(f"[WARN] (2 jobs) {node_warn}", rendered)
         self.assertIn(f"[WARN] (notebooks) {single_warn}", rendered)
         self.assertNotIn("Ignored notice", rendered)
+        self.assertNotIn("[CI PARITY GAP]", rendered)
+
+    def test_format_status_report_emits_ci_parity_gap_only_on_failure(self):
+        fail_report = {
+            "repo": "o/r",
+            "sha": "abcdef1234567",
+            "state": "failure",
+            "exit_code": check_github_ci.EXIT_FAILURE,
+            "runs": [
+                {
+                    "id": 900,
+                    "name": "Pre-Submit Checks",
+                    "status": "completed",
+                    "conclusion": "failure",
+                    "wall_clock_sec": 42.0,
+                    "html_url": "https://github.com/o/r/actions/runs/900",
+                    "jobs": [
+                        {
+                            "name": "notebooks",
+                            "status": "completed",
+                            "conclusion": "failure",
+                            "duration_sec": 36.0,
+                            "failed_steps": ["Test Jupyter Notebooks"],
+                        }
+                    ],
+                }
+            ],
+        }
+        rendered_fail = check_github_ci.format_status_report(fail_report)
+        self.assertIn("[CI PARITY GAP]", rendered_fail)
+        self.assertIn("scripts/git_hooks/pre-push", rendered_fail)
+
+        pending_report = dict(fail_report, state="pending", exit_code=2)
+        self.assertNotIn(
+            "[CI PARITY GAP]",
+            check_github_ci.format_status_report(pending_report),
+        )
 
 
 if __name__ == "__main__":

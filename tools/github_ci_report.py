@@ -386,4 +386,17 @@ def format_status_report(
         for msg, job_names in warnings_by_msg.items():
             scope = job_names[0] if len(job_names) == 1 else f"{len(job_names)} jobs"
             lines.append(f"    [WARN] ({scope}) {msg}")
+    if report.get("state") == "failure":
+        lines.append(
+            "[CI PARITY GAP] GitHub CI failed on a pushed commit — do NOT stop at a "
+            "symptom-only fix."
+        )
+        lines.append(
+            "  1. Diagnose WHY local pre_submit.py / scripts/git_hooks/pre-push / "
+            "tests/ missed this failure before push."
+        )
+        lines.append(
+            "  2. Close the local-vs-CI parity gap (hook trigger, pre_submit.py, or "
+            "hygiene/regression test) alongside the fix before re-pushing."
+        )
     return "\n".join(lines)
