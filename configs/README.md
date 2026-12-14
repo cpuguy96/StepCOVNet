@@ -22,6 +22,7 @@ JSON configs for training, eval, and smoke runs. Paths are repo-relative; pass t
 | Stage-2 ITGPT selection (`Fraxtil`) | `configs/baselines/itgpt_mert_pad_ft_fraxtil_orig.json` |
 | Generation champion preset (`CLI` / `UI`) | `configs/generation/champion.json` (`--preset default` / `--preset champion`) |
 | Generation fast solo preset (`CLI` / `UI`) | `configs/generation/fast.json` (`--preset fast`) |
+| Sync preset `.pt` weights across machines | `python scripts/sync_generation_models.py --push` / `--pull` / `--verify` |
 
 ## Onset timing metrics
 

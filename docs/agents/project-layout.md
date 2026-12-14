@@ -48,6 +48,7 @@ See [PIPELINE_ARCHITECTURE.md](../research/PIPELINE_ARCHITECTURE.md) for the ful
 | `scripts/eval_e2e_charts.py` | End-to-end audio-to-StepMania benchmark & stage-blame attribution CLI |
 | `scripts/e2e_scoreboard.py` | Ranked E2E scoreboard, Pareto frontier, and Before-vs-After diff CLI |
 | `scripts/promote_champion.py` | Stamp/update versioned generation presets under `configs/generation/` (`tools/promote_champion.py`) |
+| `scripts/sync_generation_models.py` | Sync generation preset `.pt` weights (`configs/generation/*.json`) via `rclone` with SHA-256 verification (`tools/sync_generation_models.py`) |
 | `scripts/sync_doc_indexes.py` | Sync `<=20`-row `EXP`/`NOTE`/`JRN` hot indexes + `INDEX_ARCHIVE.md` from sharded files (`tools/sync_doc_indexes.py`) |
 | `configs/` | JSON experiment configs — see [configs/README.md](../../configs/README.md) |
 | `configs/baselines/` | Frozen paper baseline configs (`DDC`, `DDCL`, original `ITGPT`) |
