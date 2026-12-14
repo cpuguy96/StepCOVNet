@@ -31,6 +31,38 @@ __all__ = [
 ]
 
 
+def _warn_non_mert_fp32_streams(
+    audio_key: pathlib.Path,
+    suffixes: Sequence[str],
+    target_dtype: np.dtype,
+    *,
+    min_bytes: int = 4 * 1024 * 1024,
+) -> list[str]:
+    """Emit a one-time warning when large non-MERT SSL files are fp32 under fp16 caching."""
+    if target_dtype != np.float16:
+        return []
+    warnings: list[str] = []
+    for suf in suffixes:
+        if not suf or "mert" in suf.lower():
+            continue
+        path = audio_key.with_suffix(suf)
+        if not path.is_file():
+            continue
+        try:
+            arr = np.load(path, mmap_mode="r", allow_pickle=False)
+        except (OSError, ValueError):
+            continue
+        if arr.dtype == np.float32 and int(arr.nbytes) >= int(min_bytes):
+            msg = (
+                f"[PERF WARNING] Non-MERT SSL cache '{suf}' is stored as float32 "
+                f"({arr.nbytes / 1e6:.1f} MB on {path.name}) while "
+                "mert_cache_dtype=float16 (2x disk/I/O bloat; convert archive to float16)."
+            )
+            print(msg, flush=True)
+            warnings.append(msg)
+    return warnings
+
+
 def _load_transient_or_spectral48_array(
     audio_path: str | pathlib.Path,
     cache_suffix: str,
@@ -406,6 +438,7 @@ def load_split_charts(
         else np.float32
     )
 
+    checked_fp32_bloat = False
     chart_idx = 0
     for src_idx, (data_root, entries) in enumerate(sources):
         grouped: dict[str, list[training_index.TrainingIndexEntry]] = {}
@@ -483,6 +516,17 @@ def load_split_charts(
                     timing_subgroups.setdefault(t_key, []).append(c)
 
                 if use_lazy_dual and dual_lazy_cache is not None:
+                    if not checked_fp32_bloat and split == "train":
+                        checked_fp32_bloat = True
+                        _warn_non_mert_fp32_streams(
+                            audio_key,
+                            (
+                                dataset_config.mert_cache_suffix,
+                                dataset_config.secondary_mert_cache_suffix,
+                                dataset_config.tertiary_mert_cache_suffix,
+                            ),
+                            np.dtype(target_np_dtype),
+                        )
                     if has_tertiary:
                         prim_shape, sec_shape, tert_shape = (
                             ddcl_features.validate_multi_ssl_features(

@@ -717,31 +717,28 @@ def beats_to_multi_ssl_tensor(
         else (n_beats, n_frames, total_dim)
     )
     out = np.empty(out_shape, dtype=eff_dtype)
+    out_flat = out.reshape(n_beats * n_frames, *out_shape[2:])
+    flat_frame_idxs = frame_idxs.reshape(-1)
     offset = 0
+    chunk = 1024
     for arr in prepared:
         width = int(arr.shape[-1])
-        dest = out[..., offset : offset + width]
+        dest_flat = out_flat[..., offset : offset + width]
         n_mert_frames = int(arr.shape[0])
         if n_mert_frames == 0:
-            dest.fill(0)
+            dest_flat.fill(0)
         else:
-            valid = (frame_idxs >= 0) & (frame_idxs < n_mert_frames)
-            clipped = np.clip(frame_idxs, 0, n_mert_frames - 1)
-            if arr.dtype == eff_dtype:
-                np.take(arr, clipped, axis=0, out=dest)
-            else:
-                flat_idx = clipped.reshape(-1)
-                flat_dest = dest.reshape(-1, *dest.shape[2:])
-                chunk = 1024
-                for s_i in range(0, flat_idx.size, chunk):
-                    e_i = min(flat_idx.size, s_i + chunk)
-                    np.copyto(
-                        flat_dest[s_i:e_i],
-                        arr[flat_idx[s_i:e_i]],
-                        casting="unsafe",
-                    )
+            valid = (flat_frame_idxs >= 0) & (flat_frame_idxs < n_mert_frames)
+            clipped = np.clip(flat_frame_idxs, 0, n_mert_frames - 1)
+            for s_i in range(0, clipped.size, chunk):
+                e_i = min(clipped.size, s_i + chunk)
+                np.copyto(
+                    dest_flat[s_i:e_i],
+                    arr[clipped[s_i:e_i]],
+                    casting="unsafe",
+                )
             if not bool(valid.all()):
-                dest[~valid] = 0
+                dest_flat[~valid] = 0
         offset += width
     return out
 

@@ -307,3 +307,83 @@ def test_vectorized_subslot_offset_targets_exact_parity() -> None:
     assert np.isclose(out[1, 0], 0.2, atol=1e-5)
     assert np.isclose(out[2, 24], 0.0)
     assert out[9, 47] == 0.0
+
+
+def test_warn_non_mert_fp32_streams_flags_bloated_archives_only() -> None:
+    with tempfile.TemporaryDirectory() as tmpdir:
+        tmp = pathlib.Path(tmpdir)
+        audio = tmp / "song.ogg"
+        audio.write_bytes(b"")
+        np.save(tmp / "song.omar_rq.npy", np.zeros((1024, 32), dtype=np.float32))
+        np.save(tmp / "song.muq.npy", np.zeros((1024, 32), dtype=np.float16))
+        np.save(
+            tmp / "song.mert_l2_6_10_16.npy", np.zeros((1024, 32), dtype=np.float32)
+        )
+        warns = ssl_loading._warn_non_mert_fp32_streams(
+            audio,
+            (".omar_rq.npy", ".muq.npy", ".mert_l2_6_10_16.npy"),
+            np.dtype(np.float16),
+            min_bytes=1024,
+        )
+        assert len(warns) == 1
+        assert ".omar_rq.npy" in warns[0]
+        assert (
+            ssl_loading._warn_non_mert_fp32_streams(
+                audio,
+                (".omar_rq.npy",),
+                np.dtype(np.float32),
+                min_bytes=1024,
+            )
+            == []
+        )
+
+
+def test_reusable_pack_and_chunked_fp32_gather_peak_allocation_budgets() -> None:
+    import tracemalloc  # noqa: PLC0415
+
+    from stepcovnet.slot48 import features  # noqa: PLC0415
+    from stepcovnet.stage1.datasets import packing  # noqa: PLC0415
+
+    # 1. Reusable audio_buffer avoids allocating a fresh 16 MiB audio tensor per batch.
+    charts = [
+        dataset_cache.DdclChart(
+            song_key=f"b/s{i}",
+            difficulty="hard",
+            meter=8,
+            beat_audio=np.ones((60, 48, 680), dtype=np.float16),
+            stream=np.full((60, 2), 140.0, dtype=np.float32),
+            slots=np.zeros((60, 48), dtype=np.float32),
+            memlen=0,
+        )
+        for i in range(4)
+    ]
+    audio_bytes = 4 * 64 * 48 * 680 * 2  # ~16.7 MB
+    buf = np.empty(audio_bytes, dtype=np.uint8)
+    tracemalloc.start()
+    try:
+        packing.pack_charts_tensors(
+            charts, max_beats=64, padded_beats=64, audio_buffer=buf
+        )
+        _, peak_pack = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert peak_pack < 4 * 1024 * 1024, f"reusable pack allocated {peak_pack} bytes"
+
+    # 2. Chunked fp32->fp16 gather stays well below full-stream fp32 temp (16 MB + 8 MB).
+    s_f32 = np.ones((4096, 1024), dtype=np.float32)  # 16 MiB
+    s_f16 = np.ones((4096, 1024), dtype=np.float16)  # 8 MiB
+    beat_times = np.linspace(
+        0.0, 40.0, 86, dtype=np.float64
+    )  # 85 beats * 48 = 4080 frames
+    tracemalloc.start()
+    try:
+        out = features.beats_to_multi_ssl_tensor(
+            (s_f32, s_f16), beat_times, n_frames=48, out_dtype=np.float16
+        )
+        _, peak_gather = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    # Output itself is ~16.7 MiB (4080 * 2048 * 2); full unchunked fp32 temp would add +16.7 MiB (>33 MiB).
+    assert peak_gather < out.nbytes + 8 * 1024 * 1024, (
+        f"chunked fp32->fp16 gather peaked at {peak_gather} bytes (out={out.nbytes})"
+    )
