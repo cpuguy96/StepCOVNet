@@ -212,6 +212,39 @@ def test_stop_hook_blocks_lazy_ask_and_unresolved_anomaly_without_looping(
     assert blocked_menu["decision"] == "continue"
     assert "ACT-DONT-ASK" in blocked_menu["reason"]
 
+    # Technical summaries quoting blocked phrases inside backtick code spans must not self-trigger.
+    _write_transcript(
+        transcript,
+        [
+            {
+                "step_index": 1,
+                "type": "USER_INPUT",
+                "source": "USER",
+                "content": "fix hook",
+            },
+            {
+                "step_index": 2,
+                "type": "PLANNER_RESPONSE",
+                "source": "MODEL",
+                "content": (
+                    'Tightened Stop hook so `"Tell me which of items 1-4 you want applied"` '
+                    "is blocked mechanically."
+                ),
+            },
+        ],
+    )
+    assert (
+        rsi_hook.dispatch_hook(
+            {
+                "hookEventName": "Stop",
+                "terminationReason": "NO_TOOL_CALL",
+                "continuationActive": False,
+                "transcriptPath": str(transcript),
+            }
+        )
+        == {}
+    )
+
     # Never infinite-loop when continuationActive is True.
     allowed_loop_guard = rsi_hook.dispatch_hook(
         {

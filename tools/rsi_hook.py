@@ -92,6 +92,7 @@ _DEFER_INSTEAD_OF_ACT_RE = re.compile(
     r"next refactor|biggest remaining [^\n]{0,40} win|left on the table)\b",
     re.IGNORECASE,
 )
+_INLINE_CODE_SPAN_RE = re.compile(r"`[^`\n]+`")
 _EDIT_TOOLS = frozenset({"edit_file", "write_file"})
 _DESTRUCTIVE_OR_CHOICE_RE = re.compile(
     r"\b(?:force[- ]push|reset\s+--hard|delete|drop\s+table|rm\s+-rf|choose\s+between)\b",
@@ -393,10 +394,12 @@ def handle_stop(payload: dict[str, Any]) -> dict[str, Any]:
             final_reply = str(row.get("content", ""))
             break
 
+    prose_reply = _INLINE_CODE_SPAN_RE.sub("", final_reply) if final_reply else ""
+
     if (
-        final_reply
-        and _ASK_INSTEAD_OF_ACT_RE.search(final_reply)
-        and not _DESTRUCTIVE_OR_CHOICE_RE.search(final_reply)
+        prose_reply
+        and _ASK_INSTEAD_OF_ACT_RE.search(prose_reply)
+        and not _DESTRUCTIVE_OR_CHOICE_RE.search(prose_reply)
     ):
         return {
             "decision": "continue",
@@ -411,10 +414,10 @@ def handle_stop(payload: dict[str, Any]) -> dict[str, Any]:
     tool_name_map = _latest_tool_name_by_step(rows)
     had_code_edit = any(name in _EDIT_TOOLS for name in tool_name_map.values())
     if (
-        final_reply
+        prose_reply
         and not had_code_edit
-        and _DEFER_INSTEAD_OF_ACT_RE.search(final_reply)
-        and not _DESTRUCTIVE_OR_CHOICE_RE.search(final_reply)
+        and _DEFER_INSTEAD_OF_ACT_RE.search(prose_reply)
+        and not _DESTRUCTIVE_OR_CHOICE_RE.search(prose_reply)
     ):
         return {
             "decision": "continue",
