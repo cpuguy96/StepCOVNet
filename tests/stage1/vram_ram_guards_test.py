@@ -1,5 +1,3 @@
-"""Mechanical cross-session regression guards for constrained RAM/VRAM training."""
-
 from __future__ import annotations
 
 import pathlib

@@ -1,5 +1,3 @@
-"""Tests for cross-session proactive RSI lifecycle hooks (tools.rsi_hook)."""
-
 from __future__ import annotations
 
 import json

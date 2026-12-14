@@ -1,5 +1,3 @@
-"""Tests for Stage-1 opt-in jump_event_head, loss, and Stage-2 jump prior."""
-
 from __future__ import annotations
 
 import unittest
