@@ -409,6 +409,14 @@ class Axial2DBlock(nn.Module):
             m_24 = common.expand_beat_mask(beat_mask, n_frames).to(h_2d.dtype)
 
         # 1-3. Sub-beat axial stages (compile target, excluding inter-beat DeltaNet).
+        if self._compiled_subbeat_axial is not None:
+            common.mark_dynamic_dims(h_2d, (0, 1))
+            common.mark_dynamic_dims(joint_cond, 0)
+            common.mark_dynamic_dims(beat_mask, (0, 1))
+            common.mark_dynamic_dims(win_attn_mask, 0)
+            common.mark_dynamic_dims(m_2d, (0, 1))
+            common.mark_dynamic_dims(m_24, (0, 1))
+            common.mark_dynamic_dims(m_bt, (0, 2))
         subbeat_fn = self._compiled_subbeat_axial or self._forward_subbeat_axial
         h_2d = subbeat_fn(
             h_2d,

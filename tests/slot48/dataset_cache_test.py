@@ -199,6 +199,15 @@ class DatasetCacheModuleTest(unittest.TestCase):
                 ),
                 384,
             )
+            self.assertEqual(
+                dataset_cache.effective_lazy_cache_size(
+                    256,
+                    has_ssd_cache=True,
+                    n_ssl_streams=3,
+                    n_frames_per_beat=48,
+                ),
+                128,
+            )
 
     def test_resolve_beat_mert_cache_dir_keeps_existing_populated_cache_below_disk_floor(
         self,

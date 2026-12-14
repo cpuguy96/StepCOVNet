@@ -153,6 +153,34 @@ if [[ "$ATTACH_ONLY" == "0" && ! -f "$REPO_ROOT/$CONFIG_PATH" ]]; then
   exit 1
 fi
 
+if [[ "$ATTACH_ONLY" == "0" && "$REUSE_SESSION" == "0" && -z "$DATASETS" ]]; then
+  missing_data_hint="$(python3 - "$REPO_ROOT/$CONFIG_PATH" <<'PYEOF'
+import json, sys
+try:
+    cfg = json.load(open(sys.argv[1], encoding="utf-8"))
+except Exception:
+    sys.exit(0)
+refs = []
+def walk(obj):
+    if isinstance(obj, dict):
+        for v in obj.values():
+            walk(v)
+    elif isinstance(obj, list):
+        for v in obj:
+            walk(v)
+    elif isinstance(obj, str) and (obj.startswith("data/") or "/data/" in obj):
+        refs.append(obj)
+walk(cfg)
+if refs:
+    print(", ".join(dict.fromkeys(refs[:4])))
+PYEOF
+  )"
+  if [[ -n "$missing_data_hint" ]]; then
+    echo "ERROR: --datasets is required on a fresh Colab session because '$CONFIG_PATH' references local data paths (${missing_data_hint}). Pass --datasets <archive1,archive2,...> or --reuse-session if datasets are already unpacked." >&2
+    exit 2
+  fi
+fi
+
 if [[ "$ATTACH_ONLY" == "0" && -z "$TPU" && "$NO_COMPILE" == "0" ]]; then
   train_script_base="$(basename "$TRAIN_SCRIPT")"
   if [[ "$train_script_base" == "train_itgpt_placement.py" || "$train_script_base" == "train_selection.py" ]]; then
@@ -448,9 +476,9 @@ timeout 60 "$COLAB" "${COLAB_GLOBAL[@]}" upload -s "$SESSION" "$CODE_TAR" /conte
 
 # 3. Resolve dataset archive IDs (overlapping with VM setup above) & bootstrap + launch in 1 exec
 read_rclone_access_token() {
-  local min_ttl_sec="${COLAB_MIN_TOKEN_TTL_SEC:-1800}"
+  local min_ttl_sec="${1:-${COLAB_MIN_TOKEN_TTL_SEC:-1800}}"
   python3 - "$REMOTE" "$RCLONE" "$TMPD" "$min_ttl_sec" <<'PYEOF'
-import configparser, datetime, json, os, pathlib, subprocess, sys
+import configparser, datetime, json, os, pathlib, re, subprocess, sys
 remote, rclone_bin, tmpd, min_ttl_sec = sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4])
 conf = pathlib.Path.home() / ".config" / "rclone" / "rclone.conf"
 c = configparser.ConfigParser()
@@ -461,14 +489,17 @@ expiry_raw = str(tok.get("expiry", "")).strip()
 needs_refresh = False
 if expiry_raw:
     try:
-        exp_dt = datetime.datetime.fromisoformat(expiry_raw.replace("Z", "+00:00"))
+        # Go's RFC3339Nano emits 7-9 fractional digits (e.g. .14685147-06:00),
+        # which raises ValueError in Python's datetime.fromisoformat.
+        norm_exp = re.sub(r"(\.\d{6})\d+", r"\1", expiry_raw.replace("Z", "+00:00"))
+        exp_dt = datetime.datetime.fromisoformat(norm_exp)
         if exp_dt.tzinfo is None:
             exp_dt = exp_dt.replace(tzinfo=datetime.timezone.utc)
         remaining = (exp_dt - datetime.datetime.now(datetime.timezone.utc)).total_seconds()
         if remaining < min_ttl_sec:
             needs_refresh = True
     except ValueError:
-        pass
+        needs_refresh = True
 if needs_refresh:
     tmp_conf = pathlib.Path(tmpd) / "rclone_refresh.conf"
     tok_expired = dict(tok)
@@ -1095,6 +1126,8 @@ else:
     env.setdefault("TORCHINDUCTOR_FX_GRAPH_CACHE", "1")
     env.setdefault("TORCHINDUCTOR_AUTOGRAD_CACHE", "1")
     env.setdefault("TORCHINDUCTOR_CACHE_DIR", "/content/torchinductor_cache")
+    env.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
+    env.setdefault("PYTORCH_ALLOC_CONF", "expandable_segments:True")
 
 log_path = run_dir / "train.log"
 rc = 1
@@ -1163,10 +1196,11 @@ if [[ -n "$DATASETS" ]]; then
     if (( boot_attempt > 1 )); then
       echo "[colab-remote] Retrying bootstrap (${boot_attempt}/3) with refreshed Drive OAuth token..." >&2
       "$RCLONE" lsd "${REMOTE}:" >/dev/null 2>&1 || true
-      ACCESS_TOKEN="$(read_rclone_access_token)"
+      ACCESS_TOKEN="$(read_rclone_access_token 99999)"
     fi
     boot_rc=0
-    colab_exec_retry 1 "$BOOTSTRAP_HARD_TIMEOUT" --timeout 720 \
+    exec_timeout="$(( BOOTSTRAP_HARD_TIMEOUT > 60 ? BOOTSTRAP_HARD_TIMEOUT - 30 : BOOTSTRAP_HARD_TIMEOUT ))"
+    colab_exec_retry 1 "$BOOTSTRAP_HARD_TIMEOUT" --timeout "$exec_timeout" \
       --env "GDRIVE_ACCESS_TOKEN=${ACCESS_TOKEN}" \
       --env "STEPCOVNET_ARCHIVE_SPECS=${ARCHIVE_SPECS}" \
       --env "STEPCOVNET_RUN_NAME=${RUN_NAME}" \

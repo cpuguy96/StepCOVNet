@@ -96,9 +96,105 @@ def mark_dynamic_dims(
             maybe_mark(tensor, dim_idx)
 
 
+_CONV_BWD_LOWERING_PATCHED = False
+
+
+def _patch_inductor_dynamic_conv_backward() -> bool:
+    """Bypass PyTorch 2.14+ Inductor ``convolution_backward_lowering`` stride specialization.
+
+    In PyTorch 2.14+, ``torch._inductor.kernel.conv.convolution_backward_lowering``
+    calls ``V.graph.sizevars.guard_int_seq(layout_dx.stride)`` for all non-2D
+    convs (and whenever ``layout_optimization`` is False) *before* checking
+    ``disable_triton_conv_bwd``, even though NVIDIA CUDA and all 1D/3D convs
+    unconditionally fall back to ``aten_convolution_backward_fallback``. That
+    stride guard concretizes dynamic sequence length ``T`` to a static int on
+    every ``Conv1d`` backward, causing a per-length Inductor recompile storm.
+    Routing non-2D and NVIDIA CUDA calls straight to
+    ``aten_convolution_backward_fallback`` keeps identical cuDNN ATen backward
+    kernels with zero static ``T`` specialization.
+    """
+    global _CONV_BWD_LOWERING_PATCHED
+    if _CONV_BWD_LOWERING_PATCHED:
+        return True
+    try:
+        import importlib  # noqa: PLC0415
+
+        conv_mod = importlib.import_module("torch._inductor.kernel.conv")
+        ind_lowering = importlib.import_module("torch._inductor.lowering")
+    except Exception:  # noqa: BLE001
+        return False
+
+    orig_lowering = getattr(conv_mod, "convolution_backward_lowering", None)
+    fallback_fn = getattr(conv_mod, "aten_convolution_backward_fallback", None)
+    conv_ir = getattr(conv_mod, "ir", None)
+    conv_bwd_op = getattr(
+        getattr(getattr(torch, "ops", None), "aten", None),
+        "convolution_backward",
+        None,
+    )
+    conv_bwd_default = getattr(conv_bwd_op, "default", None)
+    if not (
+        callable(orig_lowering)
+        and callable(fallback_fn)
+        and conv_ir is not None
+        and conv_bwd_default is not None
+    ):
+        return False
+
+    def _dynamic_conv_bwd_lowering(
+        grad_out: Any,
+        input_tensor: Any,
+        weight: Any,
+        bias_sizes: Any,
+        stride: Any,
+        padding: Any,
+        dilation: Any,
+        transposed: bool,
+        output_padding: Any,
+        groups: int,
+        output_mask: Any,
+    ) -> Any:
+        device_type = conv_ir.get_device_type(input_tensor)
+        ndim = len(weight.get_size()) - 2
+        if ndim != 2 or (device_type == "cuda" and not torch.version.hip):
+            return fallback_fn(
+                grad_out,
+                input_tensor,
+                weight,
+                bias_sizes,
+                stride,
+                padding,
+                dilation,
+                transposed,
+                output_padding,
+                groups,
+                output_mask,
+            )
+        return orig_lowering(
+            grad_out,
+            input_tensor,
+            weight,
+            bias_sizes,
+            stride,
+            padding,
+            dilation,
+            transposed,
+            output_padding,
+            groups,
+            output_mask,
+        )
+
+    ind_lowering.register_lowering(conv_bwd_default, type_promotion_kind=None)(
+        _dynamic_conv_bwd_lowering
+    )
+    _CONV_BWD_LOWERING_PATCHED = True
+    return True
+
+
 def configure_inductor_for_host() -> int | None:
     """Enable Inductor graph caches and cap compile threads on low-RAM hosts."""
     configure_inductor_cache_env()
+    _patch_inductor_dynamic_conv_backward()
     try:
         import torch._inductor.config as inductor_config  # noqa: PLC0415
 

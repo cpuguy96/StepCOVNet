@@ -550,8 +550,9 @@ def effective_lazy_cache_size(
     has_ssd_cache: bool,
     n_ssl_streams: int = 1,
     split: str = "train",
+    n_frames_per_beat: int = 24,
 ) -> int:
-    """Cap in-RAM LRU song count by host RAM, split, and SSL stream width.
+    """Cap in-RAM LRU song count by host RAM, split, frame rate, and SSL width.
 
     On <=20 GiB hosts:
     - ``split == "val"`` iterates sequentially song-by-song, so capping at 2
@@ -571,6 +572,7 @@ def effective_lazy_cache_size(
         "read_system_ram_gib", read_system_ram_gib, "_read_system_ram_gib"
     )()
     streams = max(1, int(n_ssl_streams))
+    frame_scale = max(1.0, float(max(1, int(n_frames_per_beat))) / 24.0)
     if mem_gib is not None and mem_gib <= CONSTRAINED_RAM_GIB:
         if str(split).strip().lower() == "val" and streams >= 2:
             return min(int(requested), 2)
@@ -581,10 +583,11 @@ def effective_lazy_cache_size(
         stream_cap = max(8, CONSTRAINED_RAM_MAX_SONGS // streams)
         return min(int(requested), stream_cap)
     if mem_gib is not None and streams >= 2:
-        # Reserve ~27.4 GiB for PyTorch/Inductor/CUDA pinned buffers + val songs;
-        # each fp16 SSL stream averages ~0.0333 GiB/song (~0.10 GiB/song Tri-SSL).
+        # Reserve ~27.4 GiB for PyTorch/Inductor/CUDA pinned buffers + OS page cache;
+        # each fp16 SSL stream averages ~0.0333 GiB/song at 24f/beat (~0.10 GiB/song
+        # Tri-SSL at 24f/beat, scaling linearly to ~0.20 GiB/song at 48f/beat).
         usable_gib = max(0.0, float(mem_gib) - 27.4)
-        per_song_gib = 0.10 * (float(streams) / 3.0)
+        per_song_gib = 0.10 * (float(streams) / 3.0) * frame_scale
         host_cap = max(64, int(usable_gib / per_song_gib))
         return min(int(requested), host_cap)
     return int(requested)

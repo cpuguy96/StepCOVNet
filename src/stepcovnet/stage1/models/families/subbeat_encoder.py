@@ -265,6 +265,9 @@ class TransientSubBeatEncoder(nn.Module):
             self._compiled_encode_slot48 is not None
             and not torch.compiler.is_compiling()
         ):
+            common.mark_dynamic_dims(h_sub, 0)
+            common.mark_dynamic_dims(transient, (0, 1))
+            common.mark_dynamic_dims(beat_mask, (0, 1))
             return self._compiled_encode_slot48(h_sub, transient, beat_mask)
         return self._encode_with_slot48_impl(h_sub, transient, beat_mask)
 
@@ -345,6 +348,9 @@ class TransientSubBeatEncoder(nn.Module):
             self._compiled_slot48_logit_delta is not None
             and not torch.compiler.is_compiling()
         ):
+            common.mark_dynamic_dims(h_sub24, (0, 1))
+            common.mark_dynamic_dims(transient_feat48, (0, 1))
+            common.mark_dynamic_dims(beat_mask, (0, 1))
             return self._compiled_slot48_logit_delta(
                 h_sub24, transient_feat48, beat_mask
             )

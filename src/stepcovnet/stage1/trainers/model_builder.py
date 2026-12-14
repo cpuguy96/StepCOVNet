@@ -657,6 +657,7 @@ def resolve_song_locality_window(
             requested,
             has_ssd_cache=has_ssd_cache,
             n_ssl_streams=n_ssl_streams,
+            n_frames_per_beat=dataset_config.n_frames_per_beat,
         )
     )
     if effective <= 1:

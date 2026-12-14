@@ -378,6 +378,7 @@ def load_split_charts(
             has_ssd_cache=(beat_cache_dir is not None),
             n_ssl_streams=1 + int(has_secondary) + int(has_tertiary),
             split=split,
+            n_frames_per_beat=dataset_config.n_frames_per_beat,
         )
         if use_lazy_dual
         else 0

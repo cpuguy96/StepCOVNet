@@ -136,7 +136,7 @@ refresh_access_token() {
   local min_ttl_sec="${COLAB_MIN_TOKEN_TTL_SEC:-1800}"
   "$RCLONE" lsd "${REMOTE}:${DRIVE_ROOT}" >/dev/null
   "$PYTHON_BIN" - "$REMOTE" "$RCLONE" "$TMPD" "$min_ttl_sec" <<'PYEOF'
-import configparser, datetime, json, os, pathlib, subprocess, sys
+import configparser, datetime, json, os, pathlib, re, subprocess, sys
 remote, rclone_bin, tmpd, min_ttl_sec = sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4])
 conf = pathlib.Path.home() / ".config" / "rclone" / "rclone.conf"
 if not conf.is_file():
@@ -151,14 +151,17 @@ expiry_raw = str(tok.get("expiry", "")).strip()
 needs_refresh = False
 if expiry_raw:
     try:
-        exp_dt = datetime.datetime.fromisoformat(expiry_raw.replace("Z", "+00:00"))
+        # Go's RFC3339Nano emits 7-9 fractional digits (e.g. .14685147-06:00),
+        # which raises ValueError in Python's datetime.fromisoformat.
+        norm_exp = re.sub(r"(\.\d{6})\d+", r"\1", expiry_raw.replace("Z", "+00:00"))
+        exp_dt = datetime.datetime.fromisoformat(norm_exp)
         if exp_dt.tzinfo is None:
             exp_dt = exp_dt.replace(tzinfo=datetime.timezone.utc)
         remaining = (exp_dt - datetime.datetime.now(datetime.timezone.utc)).total_seconds()
         if remaining < min_ttl_sec:
             needs_refresh = True
     except ValueError:
-        pass
+        needs_refresh = True
 if needs_refresh:
     tmp_conf = pathlib.Path(tmpd) / "rclone_refresh.conf"
     tok_expired = dict(tok)

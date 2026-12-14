@@ -797,6 +797,7 @@ class ItgptHoldEventHead(nn.Module):
     ]:
         """Compute hold-start, hold-end, optional active-hold/jump logits, and slot residual."""
         if self._compiled_forward_all is not None and not torch.compiler.is_compiling():
+            runtime.mark_dynamic_dims(global_h, (0, 1))
             return self._compiled_forward_all(global_h)
         return self._forward_all_impl(global_h)
 
@@ -824,6 +825,7 @@ class ItgptHoldEventHead(nn.Module):
             self._compiled_forward_full is not None
             and not torch.compiler.is_compiling()
         ):
+            runtime.mark_dynamic_dims(global_h, (0, 1))
             return self._compiled_forward_full(global_h)
         return self._forward_full_impl(global_h)
 
