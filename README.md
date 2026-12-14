@@ -2,9 +2,9 @@
 
 # StepCOVNet
 
-![StepCOVNet Header](resources/header_example.gif)
+**Turn any song into playable, multi-difficulty StepMania / ITGmania pad charts directly from raw audio.**
 
-**Deep-learning StepMania / ITGmania chart generation from raw audio.**
+![StepCOVNet Header](resources/header_example.gif)
 
 [![Pre-submit](https://github.com/cpuguy96/StepCOVNet/actions/workflows/pre-submit.yml/badge.svg)](https://github.com/cpuguy96/StepCOVNet/actions/workflows/pre-submit.yml)
 [![Codacy Coverage](https://app.codacy.com/project/badge/Coverage/f9f66f23071c45f194cd6b429f2bb508)](https://app.codacy.com/gh/cpuguy96/StepCOVNet/dashboard?utm_source=gh&utm_medium=referral&utm_content=&utm_campaign=Badge_coverage)
@@ -19,18 +19,12 @@
 
 ---
 
-## Highlights
-
-- **Ready-to-play StepMania / ITGmania export** — generates complete song folders containing `.sm` charts, copied audio, embedded `#JACKET` art, song previews, and optional 5-difficulty packs (`Beginner`–`Challenge`).
-- **Zero-setup inference** — built-in neural beat tracking (**Beat This!** with automatic offline `librosa` fallback), versioned generation presets (`champion`, `fast`, `default`), automatic pretrained model downloads, and audio feature caching for fast re-runs.
-- **CLI, Desktop GUI & standalone Windows app** — run from the terminal, use the desktop interface, or download the pre-built `.exe`.
-- **Modular PyTorch training stack** — clean two-stage pipeline (step timing → arrow selection) with multi-model ensembling and playability guardrails, driven by JSON configs and supporting CUDA, Apple MPS, CPU, and Google Colab GPU/TPU.
-
-## Architecture
-
-<p align="center">
-  <img src="resources/architecture.svg" alt="StepCOVNet End-to-End Architecture" width="100%" />
-</p>
+| | |
+| :--- | :--- |
+| **Ready-to-play export** | Complete StepMania / ITGmania song folders (`.sm`, audio, `#JACKET` art, preview, `Beginner`–`Challenge`). |
+| **Built for pad play** | Musically timed holds & jumps, ergonomic footwork guardrails, and zero impossible patterns. |
+| **Zero-setup inference** | Built-in **Beat This!** beat tracking (`librosa` fallback), auto-downloaded weights, CLI, GUI, or Windows `.exe`. |
+| **Two-stage PyTorch stack** | Beat-aligned step timing → autoregressive arrow selection, JSON-configured for CUDA, MPS, CPU & Colab. |
 
 ## Quick Start
 
@@ -109,6 +103,12 @@ python scripts/build_generate_ui_binary.py  # or: pyinstaller scripts/generate_u
 Outputs a self-contained binary under `dist/` (e.g., `dist/generate_ui.exe`).
 
 </details>
+
+## Architecture
+
+<p align="center">
+  <img src="resources/architecture.svg" alt="StepCOVNet End-to-End Architecture" width="100%" />
+</p>
 
 ## Training & Evaluation
 
