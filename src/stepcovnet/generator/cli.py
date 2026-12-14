@@ -430,6 +430,24 @@ PARSER.add_argument(
     ),
 )
 PARSER.add_argument(
+    "--selection_fast_jack_penalty",
+    type=float,
+    default=0.0,
+    help=(
+        "Additive logit penalty on rapid (< 180 ms) same-panel single-tap "
+        "jacks during Stage-2 decoding (default 0.0 disables)."
+    ),
+)
+PARSER.add_argument(
+    "--selection_fast_jump_overlap_penalty",
+    type=float,
+    default=0.0,
+    help=(
+        "Additive logit penalty on rapid (< 180 ms) tap<->jump panel overlaps "
+        "during Stage-2 decoding (default 0.0 disables)."
+    ),
+)
+PARSER.add_argument(
     "--selection_s1_hold_prior_alpha",
     type=float,
     default=sampling.DEFAULT_S1_HOLD_PRIOR_ALPHA,
@@ -837,6 +855,8 @@ def main(argv: list[str] | None = None) -> int:
         selection_crossover_penalty=args.selection_crossover_penalty,
         selection_crossover_deadband=args.selection_crossover_deadband,
         selection_doublestep_penalty=args.selection_doublestep_penalty,
+        selection_fast_jack_penalty=args.selection_fast_jack_penalty,
+        selection_fast_jump_overlap_penalty=args.selection_fast_jump_overlap_penalty,
         selection_s1_hold_prior_alpha=args.selection_s1_hold_prior_alpha,
         selection_s1_hold_prior_center=args.selection_s1_hold_prior_center,
         selection_s1_hold_prior_per_diff=args.selection_s1_hold_prior_per_diff,

@@ -7,7 +7,7 @@ import math
 import numpy as np
 
 from stepcovnet.stage2 import constants, hold_state
-from stepcovnet.stage2.evaluation.sampling import decode, guards
+from stepcovnet.stage2.evaluation.sampling import decode, fast_transitions, guards
 
 __all__ = [
     "DEFAULT_S1_HOLD_END_ALPHA",
@@ -533,6 +533,9 @@ def score_step_logits(
     )
     logits_v = guards.apply_same_panel_streak_guard(
         logits_v, generated, penalty=streak_penalty
+    )
+    logits_v = fast_transitions.apply_fast_transition_guards(
+        logits_v, generated, times_sec, t_idx
     )
     if float(crossover_penalty) != 0.0 and foot_state is not None:
         step_beat = (

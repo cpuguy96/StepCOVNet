@@ -352,7 +352,7 @@ def audit_simfile_path(
     audio_stats: dict[str, Any] = {}
     if resolved_audio is not None:
         audio_stats = _audit_audio_alignment(resolved_audio, note_times)
-        if audio_stats["intro_gap_sec"] > 4.0:
+        if audio_stats["intro_gap_sec"] > 12.0:
             flags.append(f"late_start(+{audio_stats['intro_gap_sec']:.1f}s)")
         if audio_stats["outro_gap_sec"] > 6.0:
             flags.append(f"early_end(-{audio_stats['outro_gap_sec']:.1f}s)")

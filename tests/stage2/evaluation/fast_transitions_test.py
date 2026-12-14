@@ -1,0 +1,153 @@
+from __future__ import annotations
+
+import numpy as np
+
+from stepcovnet.stage2 import constants
+from stepcovnet.stage2.evaluation import sampling
+
+
+def _code(row: str) -> int:
+    digits = np.array([int(ch) for ch in row], dtype=constants.ARROW_TO_DIGITS.dtype)
+    matches = np.flatnonzero(np.all(digits == constants.ARROW_TO_DIGITS, axis=-1))
+    assert matches.size == 1
+    return int(matches[0])
+
+
+def _mirror_lr(row: str) -> str:
+    return row[3] + row[1] + row[2] + row[0]
+
+
+def _mirror_ud(row: str) -> str:
+    return row[0] + row[2] + row[1] + row[3]
+
+
+def test_fast_jack_guard_penalizes_rapid_same_panel_only() -> None:
+    logits = np.zeros((constants.N_ARROW_CLASSES,), dtype=np.float32)
+    times = np.array([1.000, 1.160], dtype=np.float64)  # 160ms < 180ms
+    out = sampling.apply_fast_transition_guards(
+        logits,
+        [_code("0010")],
+        times,
+        1,
+        fast_jack_penalty=2.0,
+        fast_jump_overlap_penalty=0.0,
+    )
+    assert out[_code("0010")] == -2.0
+    assert out[_code("0020")] == -2.0
+    assert out[_code("0100")] == 0.0
+    assert out[_code("1000")] == 0.0
+    assert out[_code("0011")] == 0.0  # jump untouched by fast_jack_penalty alone
+
+    # Slow spacing (>= 180ms) must remain completely untouched
+    slow_times = np.array([1.000, 1.200], dtype=np.float64)
+    out_slow = sampling.apply_fast_transition_guards(
+        logits,
+        [_code("0010")],
+        slow_times,
+        1,
+        fast_jack_penalty=2.0,
+        fast_jump_overlap_penalty=2.0,
+    )
+    np.testing.assert_array_equal(out_slow, logits)
+
+
+def test_fast_jump_overlap_guard_targets_overlapping_edges_only() -> None:
+    logits = np.zeros((constants.N_ARROW_CLASSES,), dtype=np.float32)
+    times = np.array([1.000, 1.170], dtype=np.float64)  # 170ms < 180ms
+
+    # Case A: single press -> overlapping jump penalized; disjoint jump & single taps untouched
+    out_a = sampling.apply_fast_transition_guards(
+        logits,
+        [_code("1000")],
+        times,
+        1,
+        fast_jack_penalty=0.0,
+        fast_jump_overlap_penalty=2.5,
+    )
+    assert out_a[_code("1001")] == -2.5
+    assert out_a[_code("1100")] == -2.5
+    assert out_a[_code("0101")] == 0.0
+    assert out_a[_code("0011")] == 0.0
+    assert out_a[_code("0001")] == 0.0
+    assert out_a[_code("1000")] == 0.0
+
+    # Case B: jump -> overlapping press penalized; disjoint press & pure hold release untouched
+    out_b = sampling.apply_fast_transition_guards(
+        logits,
+        [_code("0110")],
+        times,
+        1,
+        fast_jack_penalty=0.0,
+        fast_jump_overlap_penalty=2.5,
+    )
+    assert out_b[_code("0100")] == -2.5
+    assert out_b[_code("0010")] == -2.5
+    assert out_b[_code("0101")] == -2.5
+    assert out_b[_code("1000")] == 0.0
+    assert out_b[_code("0001")] == 0.0
+    assert out_b[_code("1001")] == 0.0
+    assert out_b[_code("0300")] == 0.0  # pure hold release is never penalized
+
+
+def test_lookback_skips_intermediate_pure_hold_release() -> None:
+    logits = np.zeros((constants.N_ARROW_CLASSES,), dtype=np.float32)
+    times = np.array([1.000, 1.080, 1.150], dtype=np.float64)
+    out = sampling.apply_fast_transition_guards(
+        logits,
+        [_code("1000"), _code("0003")],
+        times,
+        2,
+        fast_jack_penalty=1.5,
+        fast_jump_overlap_penalty=2.0,
+    )
+    assert out[_code("1000")] == -1.5
+    assert out[_code("1001")] == -2.0
+    assert out[_code("0101")] == 0.0
+
+
+def test_klein4_mirror_equivariance_and_scope_bit_exact_default() -> None:
+    logits = np.zeros((constants.N_ARROW_CLASSES,), dtype=np.float32)
+    times = np.array([2.000, 2.150], dtype=np.float64)
+    holding = np.zeros((4,), dtype=np.float32)
+
+    # Default inactive scope must be bit-exact unchanged
+    res_default = sampling.score_step_logits(
+        logits,
+        generated=[_code("1000")],
+        holding=holding,
+        is_last_step=False,
+        hold_start_bias=0.0,
+        enforce_validity=False,
+        repetition_penalty_base=1.0,
+        times_sec=times,
+        t_idx=1,
+    )
+    np.testing.assert_array_equal(res_default, logits)
+
+    # Active scope: L<->R and U<->D reflections match identically
+    with sampling.fast_transition_guard_scope(
+        fast_jack_penalty=1.75,
+        fast_jump_overlap_penalty=2.25,
+    ):
+        for prev_str in ("1000", "0100", "1100", "0101"):
+            base_out = sampling.apply_fast_transition_guards(
+                logits, [_code(prev_str)], times, 1
+            )
+            lr_out = sampling.apply_fast_transition_guards(
+                logits, [_code(_mirror_lr(prev_str))], times, 1
+            )
+            ud_out = sampling.apply_fast_transition_guards(
+                logits, [_code(_mirror_ud(prev_str))], times, 1
+            )
+            for cand_str in (
+                "1000",
+                "0100",
+                "0010",
+                "0001",
+                "1001",
+                "0110",
+                "1100",
+                "0011",
+            ):
+                assert base_out[_code(cand_str)] == lr_out[_code(_mirror_lr(cand_str))]
+                assert base_out[_code(cand_str)] == ud_out[_code(_mirror_ud(cand_str))]

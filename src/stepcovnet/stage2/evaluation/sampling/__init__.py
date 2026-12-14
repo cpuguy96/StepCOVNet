@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from stepcovnet.stage2.evaluation.sampling import (  # noqa: F401
     decode,
+    fast_transitions,
     guards,
     rate_control,
     s1_priors,
@@ -26,6 +27,15 @@ from stepcovnet.stage2.evaluation.sampling.decode import (
 )
 from stepcovnet.stage2.evaluation.sampling.decode import (
     _scale_kind_probs as _scale_kind_probs,
+)
+from stepcovnet.stage2.evaluation.sampling.fast_transitions import (
+    DEFAULT_FAST_TRANSITION_MAX_DT_SEC,
+    FastTransitionGuardConfig,
+    apply_fast_transition_guards,
+    apply_fast_transition_guards_inplace,
+    fast_transition_guard_scope,
+    get_active_fast_transition_guard,
+    validate_fast_transition_penalty,
 )
 from stepcovnet.stage2.evaluation.sampling.guards import (
     _STREAK_HARD_PENALTY as _STREAK_HARD_PENALTY,
@@ -96,6 +106,7 @@ __all__ = [
     "CP0_HIHOLD_PAD_NOTE_KIND_BANDS",
     "CP0_PAD_NOTE_KIND_BANDS",
     "DEFAULT_CROSSOVER_MIN_RAW_PROB",
+    "DEFAULT_FAST_TRANSITION_MAX_DT_SEC",
     "DEFAULT_HOLD_CHAIN_PENALTY",
     "DEFAULT_PAD_CROSSOVER_BANDS",
     "DEFAULT_PAD_HOLD_TAP_CAPS",
@@ -113,6 +124,7 @@ __all__ = [
     "DEFAULT_STREAK_PENALTY",
     "DEFAULT_STREAK_SOFT_START",
     "FREERUN_CACHE_MODES",
+    "FastTransitionGuardConfig",
     "NOTE_KIND_MASK_MAT",
     "NoteKindRateController",
     "SEQ_ATTN_MODEL_TYPES",
@@ -122,6 +134,8 @@ __all__ = [
     "VALID_S1_HOLD_PRIOR_JUMP_GUARDS",
     "apply_crossover_penalty",
     "apply_doublestep_penalty",
+    "apply_fast_transition_guards",
+    "apply_fast_transition_guards_inplace",
     "apply_itgpt_repetition_penalty",
     "apply_s1_hold_prior_with_jump_guard",
     "apply_s1_jump_prior",
@@ -133,7 +147,9 @@ __all__ = [
     "compute_s1_hold_prior_bias",
     "compute_s1_jump_prior_delta",
     "compute_s1_slot_confidence_gate",
+    "fast_transition_guard_scope",
     "finalize_step_choice",
+    "get_active_fast_transition_guard",
     "get_s1_hold_prob_at_step",
     "normalize_ensemble_weights",
     "rate_control_bands_scope",
@@ -145,6 +161,7 @@ __all__ = [
     "score_step_logits",
     "supports_incremental_freerun_cache",
     "validate_crossover_deadband",
+    "validate_fast_transition_penalty",
     "validate_freerun_cache_mode",
     "validate_hold_lookahead_options",
     "validate_note_kind_temperature",

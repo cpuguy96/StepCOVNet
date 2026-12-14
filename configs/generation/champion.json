@@ -120,6 +120,8 @@
       "selection_crossover_deadband": 0.0,
       "selection_crossover_penalty": 0.15,
       "selection_doublestep_penalty": 3.0,
+      "selection_fast_jack_penalty": 1.5,
+      "selection_fast_jump_overlap_penalty": 2.0,
       "selection_greedy": false,
       "selection_hold_bias": 0.0,
       "selection_hold_lookahead": 0,

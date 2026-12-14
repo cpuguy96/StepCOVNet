@@ -573,6 +573,19 @@ def score_step_logits_batched(
         if dp > 0.0:
             logits_v[row_i, dm] -= dp
 
+    ft_cfg = sampling.get_active_fast_transition_guard()
+    if ft_cfg.is_active and t > 0:
+        for i, b in enumerate(rows_list):
+            sampling.apply_fast_transition_guards_inplace(
+                logits_v[i],
+                generated_lists[b],
+                ref_charts[b].times_sec,
+                t,
+                fast_jack_penalty=ft_cfg.fast_jack_penalty,
+                fast_jump_overlap_penalty=ft_cfg.fast_jump_overlap_penalty,
+                max_dt_sec=ft_cfg.max_dt_sec,
+            )
+
     if enforce_validity:
         logits_v = np.where(legal_np[row_indices], logits_v, np.float32(-1e9))
     return logits_v
