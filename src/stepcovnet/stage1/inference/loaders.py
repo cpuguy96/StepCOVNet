@@ -657,6 +657,8 @@ class DifficultyPreset:
     meter: int
     target_density: float
     target_nps: float | None = None
+    bpm_nps_exponent: float = 0.0
+    ref_bpm: float = 140.0
     min_density: float = 0.15
     max_density: float = 3.5
     allowed_slots: frozenset[int] | None = None
@@ -666,8 +668,9 @@ class DifficultyPreset:
 
         Raises:
             ValueError: If ``name`` is empty, ``meter < 1``,
-                ``target_density <= 0``, ``target_nps <= 0``, or density clamps
-                are invalid.
+                ``target_density <= 0``, ``target_nps <= 0``, ``ref_bpm <= 0``,
+                ``bpm_nps_exponent`` is non-finite, or density clamps are
+                invalid.
         """
         if not self.name.strip():
             raise ValueError("DifficultyPreset.name must be non-empty")
@@ -683,6 +686,14 @@ class DifficultyPreset:
             raise ValueError(
                 f"DifficultyPreset.target_nps must be positive finite, got {self.target_nps}"
             )
+        if not np.isfinite(self.bpm_nps_exponent):
+            raise ValueError(
+                f"DifficultyPreset.bpm_nps_exponent must be finite, got {self.bpm_nps_exponent}"
+            )
+        if not (float(self.ref_bpm) > 0.0 and np.isfinite(self.ref_bpm)):
+            raise ValueError(
+                f"DifficultyPreset.ref_bpm must be positive finite, got {self.ref_bpm}"
+            )
         if not (
             float(self.min_density) > 0.0
             and float(self.max_density) >= float(self.min_density)
@@ -694,6 +705,10 @@ class DifficultyPreset:
     def resolve_target_density(self, bpm: float) -> float:
         """Resolve effective steps-per-beat target for a given song ``bpm``.
 
+        Uses a sub-linear BPM power law ``eff_nps = target_nps * (bpm / ref_bpm) ** bpm_nps_exponent``
+        when ``target_nps`` is set (reducing to flat ``target_nps`` when
+        ``bpm_nps_exponent == 0.0``).
+
         Args:
             bpm: Song tempo in beats per minute.
 
@@ -701,7 +716,12 @@ class DifficultyPreset:
             Effective target average steps per beat.
         """
         if self.target_nps is not None and float(bpm) > 0.0 and np.isfinite(bpm):
-            raw_spb = float(self.target_nps) * 60.0 / float(bpm)
+            eff_nps = float(self.target_nps)
+            if float(self.bpm_nps_exponent) != 0.0:
+                eff_nps *= (float(bpm) / float(self.ref_bpm)) ** float(
+                    self.bpm_nps_exponent
+                )
+            raw_spb = eff_nps * 60.0 / float(bpm)
             return float(np.clip(raw_spb, self.min_density, self.max_density))
         return float(self.target_density)
 
@@ -711,45 +731,55 @@ DEFAULT_DIFFICULTY_PACK: tuple[DifficultyPreset, ...] = (
         name="Beginner",
         meter=2,
         target_density=0.30,
-        target_nps=0.65,
+        target_nps=0.69,
+        bpm_nps_exponent=0.36,
+        ref_bpm=140.0,
         min_density=0.16,
-        max_density=0.60,
+        max_density=0.70,
         allowed_slots=SLOTS_8TH,
     ),
     DifficultyPreset(
         name="Easy",
         meter=4,
-        target_density=0.75,
-        target_nps=1.68,
+        target_density=0.76,
+        target_nps=1.78,
+        bpm_nps_exponent=0.68,
+        ref_bpm=140.0,
         min_density=0.35,
-        max_density=1.40,
+        max_density=1.60,
         allowed_slots=SLOTS_16TH,
     ),
     DifficultyPreset(
         name="Medium",
         meter=6,
-        target_density=1.20,
-        target_nps=2.68,
+        target_density=1.28,
+        target_nps=2.99,
+        bpm_nps_exponent=0.66,
+        ref_bpm=140.0,
         min_density=0.60,
-        max_density=2.20,
+        max_density=2.50,
         allowed_slots=SLOTS_16TH,
     ),
     DifficultyPreset(
         name="Hard",
         meter=9,
-        target_density=1.70,
-        target_nps=3.80,
+        target_density=1.81,
+        target_nps=4.23,
+        bpm_nps_exponent=0.60,
+        ref_bpm=140.0,
         min_density=0.90,
-        max_density=3.00,
+        max_density=3.40,
         allowed_slots=SLOTS_16TH_24TH,
     ),
     DifficultyPreset(
         name="Challenge",
         meter=11,
-        target_density=2.20,
-        target_nps=4.80,
+        target_density=2.21,
+        target_nps=5.16,
+        bpm_nps_exponent=0.61,
+        ref_bpm=140.0,
         min_density=1.30,
-        max_density=3.80,
+        max_density=4.20,
         allowed_slots=SLOTS_16TH_24TH,
     ),
 )

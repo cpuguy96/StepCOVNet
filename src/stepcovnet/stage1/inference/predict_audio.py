@@ -18,6 +18,7 @@ from stepcovnet.stage1 import constants as itgpt_constants
 from stepcovnet.stage1.inference import (
     audio_cache,
     decoding,
+    density_prior,
     ensemble,
     hmm_params,
     loaders,
@@ -305,6 +306,8 @@ def predict_itgpt_pack_from_audio(
     s1_quiet_window_sec: float = 0.25,
     s1_riff_boost: float = 0.0,
     s1_vocal_boost: float = 0.0,
+    use_audio_density_prior: bool = True,
+    out_target_densities: dict[str, float] | None = None,
 ) -> tuple[dict[str, np.ndarray], beat_grid_mod.BeatGrid]:
     """Run Beat This! and MERT once and decode onsets for a full difficulty pack.
 
@@ -487,6 +490,15 @@ def predict_itgpt_pack_from_audio(
         else {}
     )
 
+    if (
+        use_audio_density_prior
+        and beat_transient is not None
+        and tuple(difficulties) == loaders.DEFAULT_DIFFICULTY_PACK
+    ):
+        difficulties = density_prior.adapt_difficulty_pack(
+            difficulties, beat_transient, float(adj_grid.bpm)
+        )
+
     n_beats = int(adj_beat_mert.shape[0])
     per_beat_bpm = adj_grid.per_beat_bpm()[:n_beats]
     streams: list[np.ndarray] = []
@@ -494,6 +506,8 @@ def predict_itgpt_pack_from_audio(
     target_n_steps_list: list[int] = []
     for preset in difficulties:
         eff_density = preset.resolve_target_density(adj_grid.bpm)
+        if out_target_densities is not None:
+            out_target_densities[preset.name] = float(eff_density)
         stream = np.zeros((n_beats, 2), dtype=np.float32)
         stream[:, 0] = float(preset.meter)
         stream[:, 1] = per_beat_bpm

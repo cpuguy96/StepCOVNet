@@ -17,11 +17,17 @@ def test_difficulty_preset_resolves_bpm_adaptive_density() -> None:
     assert np.isclose(preset.resolve_target_density(120.0), 1.5)
     assert np.isclose(preset.resolve_target_density(60.0), 2.2)
     assert len(loaders.DEFAULT_DIFFICULTY_PACK) == 5
-    # Verify slow-BPM (80 BPM) tracks are not prematurely clipped below target_nps.
+    # Verify sub-linear BPM power-law: faster tempos yield higher NPS yet lower steps/beat,
+    # and slow-BPM (80 BPM) tracks are not prematurely clipped below their power-law target.
     for dp in loaders.DEFAULT_DIFFICULTY_PACK:
         assert dp.target_nps is not None
-        assert np.isclose(
-            dp.resolve_target_density(80.0) * (80.0 / 60.0), dp.target_nps
+        assert dp.bpm_nps_exponent > 0.0
+        spb_80 = dp.resolve_target_density(80.0)
+        spb_140 = dp.resolve_target_density(140.0)
+        spb_180 = dp.resolve_target_density(180.0)
+        assert spb_80 > spb_140 > spb_180
+        assert (
+            (spb_180 * 180.0 / 60.0) > (spb_140 * 140.0 / 60.0) > (spb_80 * 80.0 / 60.0)
         )
 
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import collections.abc
+import inspect
 from typing import Any
 
 import numpy as np
@@ -11,6 +12,7 @@ from stepcovnet.beat_tracking import onset_envelope
 from stepcovnet.core import audio_metadata
 from stepcovnet.generator import (
     arrow_models,
+    meter_estimator,
     selection_audio,
     selection_decode,
     sm_format,
@@ -145,7 +147,17 @@ def generate_pack_output_data(
     if vocal_boost_strength > 0.0:
         pack_kw["s1_vocal_boost"] = vocal_boost_strength
     motif_alpha = selection_eval.validate_motif_prior_alpha(selection_motif_alpha)
-    onsets_by_diff, beat_grid = s1_mod.predict_itgpt_pack_from_audio(
+    target_densities_by_diff: dict[str, float] = {}
+    pack_fn = s1_mod.predict_itgpt_pack_from_audio
+    try:
+        pack_params = inspect.signature(pack_fn).parameters
+        if "out_target_densities" in pack_params or any(
+            p.kind == inspect.Parameter.VAR_KEYWORD for p in pack_params.values()
+        ):
+            pack_kw["out_target_densities"] = target_densities_by_diff
+    except (TypeError, ValueError):
+        pass
+    onsets_by_diff, beat_grid = pack_fn(
         audio_path,
         onset_model,
         difficulties=presets,
@@ -206,7 +218,9 @@ def generate_pack_output_data(
                     beat_grid=beat_grid,
                     difficulty=preset.name,
                     meter=int(preset.meter),
-                    target_density=preset.resolve_target_density(float(bpm)),
+                    target_density=target_densities_by_diff.get(
+                        preset.name, preset.resolve_target_density(float(bpm))
+                    ),
                     song_audio=preloaded.song_audio_map[
                         selection_audio.selection_audio_cache_key(member.experiment)
                     ],
@@ -300,7 +314,9 @@ def generate_pack_output_data(
                 beat_grid=beat_grid,
                 difficulty=preset.name,
                 meter=int(preset.meter),
-                target_density=preset.resolve_target_density(float(bpm)),
+                target_density=target_densities_by_diff.get(
+                    preset.name, preset.resolve_target_density(float(bpm))
+                ),
                 song_audio=preloaded.song_audio,
                 s1_hold_start_probs=cal_holds_by_diff.get(preset.name),
                 s1_hold_end_probs=hold_end_probs_by_diff.get(preset.name),
@@ -462,13 +478,24 @@ def generate_pack_output_data(
             )
 
     sample_start, sample_length = sample_preview_fn(audio_path, beat_grid)
+    fallback_meters = {preset.name: int(preset.meter) for preset in presets}
+    resolved_meters = (
+        meter_estimator.estimate_pack_meters(
+            notes_by_diff,
+            bpm=float(bpm),
+            difficulty_order=[preset.name for preset in presets],
+            fallback_meters=fallback_meters,
+        )
+        if difficulties is None
+        else fallback_meters
+    )
     return sm_format.OutputData(
         title=resolved_title,
         bpm=int(bpm),
         notes=notes_by_diff,
         offset=beat_grid.sm_offset_sec,
         beat_grid=beat_grid,
-        meters={preset.name: int(preset.meter) for preset in presets},
+        meters=resolved_meters,
         sample_start=sample_start,
         sample_length=sample_length,
         subtitle=meta.subtitle,

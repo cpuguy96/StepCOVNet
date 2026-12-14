@@ -179,9 +179,11 @@ class ItgptRawAudioPresetTest(unittest.TestCase):
         spb_180 = challenge.resolve_target_density(180.0)
         self.assertGreater(spb_95, spb_140)
         self.assertGreater(spb_140, spb_180)
-        self.assertAlmostEqual(spb_140 * (140.0 / 60.0), 4.80, places=2)
-        spb_80 = challenge.resolve_target_density(80.0)
-        self.assertAlmostEqual(spb_80 * (80.0 / 60.0), 4.80, places=2)
+        self.assertAlmostEqual(
+            spb_140 * (140.0 / 60.0), float(challenge.target_nps or 0.0), places=2
+        )
+        self.assertGreater(spb_180 * (180.0 / 60.0), spb_140 * (140.0 / 60.0))
+        self.assertLess(spb_95 * (95.0 / 60.0), spb_140 * (140.0 / 60.0))
 
         with self.assertRaises(ValueError):
             stage1_inference.DifficultyPreset(name="  ", meter=5, target_density=1.0)
@@ -324,22 +326,17 @@ class ItgptRawAudioPresetTest(unittest.TestCase):
 
         mock_pack.assert_called_once()
         self.assertEqual(out.bpm, 120)
-        self.assertEqual(
-            out.meters,
-            {"Beginner": 2, "Easy": 4, "Medium": 6, "Hard": 9, "Challenge": 11},
-        )
+        ordered_diffs = ["Beginner", "Easy", "Medium", "Hard", "Challenge"]
+        self.assertEqual(list(out.meters.keys()), ordered_diffs)
+        meter_vals = [out.meters[d] for d in ordered_diffs]
+        self.assertEqual(meter_vals, sorted(meter_vals))
+        self.assertTrue(all(1 <= m <= 20 for m in meter_vals))
         sm_text = out.generate_sm_output(music_filename="demo.ogg")
         parsed = simfile_parser.parse_simfile_text(sm_text)
         self.assertEqual(len(parsed.charts), 5)
         self.assertEqual(
             [(c.difficulty, int(c.meter)) for c in parsed.charts],
-            [
-                ("Beginner", 2),
-                ("Easy", 4),
-                ("Medium", 6),
-                ("Hard", 9),
-                ("Challenge", 11),
-            ],
+            [(d, out.meters[d]) for d in ordered_diffs],
         )
         for chart in parsed.charts:
             self.assertGreater(len(list(simfile_parser.iter_chart_notes(chart))), 0)
