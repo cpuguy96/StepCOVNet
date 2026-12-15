@@ -69,7 +69,7 @@
     "ddcl_target_steps": 1,
     "max_train_songs": -1,
     "max_val_songs": -1,
-    "batch_size": 8,
+    "batch_size": 16,
     "lazy_audio_cache_size": 384,
     "audio_cache_dtype": "float16",
     "tempo_octave_aug_prob": 0.35
@@ -145,8 +145,8 @@
   },
   "run": {
     "epoch": 30,
-    "steps_per_epoch": 800,
-    "learning_rate": 0.00032,
+    "steps_per_epoch": 400,
+    "learning_rate": 0.00042,
     "weight_decay": 0.015,
     "lr_schedule": "cosine",
     "plateau_factor": 0.5,
@@ -191,7 +191,7 @@
     "tpu_sync_every_steps": 1,
     "tpu_compile_step_tail": false,
     "compile_model": true,
-    "compile_mode": "default",
+    "compile_mode": "reduce-overhead",
     "train_ss_prob": 0.12,
     "train_ss_warmup_epochs": 4,
     "stage1_dt_jitter_sec": 0.01,

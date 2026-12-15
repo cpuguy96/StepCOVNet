@@ -1,0 +1,41 @@
+{
+  "preset_path": "configs/generation/champion.json",
+  "preset_overrides": {
+    "stage2": {
+      "models": [
+        {
+          "path": "experiments/colab/k4_itgpt_muq_512d12l_cross4_hdur_octave_multigenre_tpu/best_ema.pt",
+          "weight": 0.42
+        },
+        {
+          "path": "experiments/colab/k4_itgpt_muq_512d12l_cross4_hdur_s123_octave_multigenre_tpu/best_ema.pt",
+          "weight": 0.42
+        },
+        {
+          "path": "experiments/colab/k4_ddcl_attn2_2048u_muq_hdur_octave_multigenre_t4/best_ema.pt",
+          "weight": 0.16
+        }
+      ],
+      "meta_stacker_path": ""
+    }
+  },
+  "suites": [
+    {
+      "name": "s2_mg_3m_2fam_ood_multigenre",
+      "training_index_paths": [
+        "data/ood_multigenre/training_index_clean.json"
+      ],
+      "split": "train",
+      "exclude_difficulties": [
+        "edit"
+      ],
+      "modes": [
+        "oracle_onsets"
+      ],
+      "cache_dir": "experiments/e2e/_s1_cache",
+      "extra_args": [
+        "--progress"
+      ]
+    }
+  ]
+}

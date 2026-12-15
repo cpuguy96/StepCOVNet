@@ -62,7 +62,7 @@
     "use_future_rhythm_lookahead": true,
     "use_foot_stance_input": true,
     "use_sustain_to_next_input": true,
-    "batch_size": 12,
+    "batch_size": 16,
     "lazy_audio_cache_size": 384,
     "audio_cache_dtype": "float16",
     "tempo_octave_aug_prob": 0.35
@@ -102,7 +102,7 @@
   },
   "run": {
     "epoch": 30,
-    "steps_per_epoch": 800,
+    "steps_per_epoch": 400,
     "rdrop_kl_weight": 0.5,
     "k4_rdrop": false,
     "fuse_rdrop_batch": true,
@@ -119,7 +119,7 @@
     "kd_teacher_logits_path": "",
     "kd_kl_weight": 0.0,
     "kd_temperature": 1.25,
-    "learning_rate": 0.00032,
+    "learning_rate": 0.00042,
     "weight_decay": 0.015,
     "lr_schedule": "cosine",
     "warmup_epochs": 3,
