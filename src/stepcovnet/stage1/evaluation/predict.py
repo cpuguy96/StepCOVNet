@@ -33,10 +33,36 @@ __all__ = [
     "predict_charts_slots_and_holds",
     "prepare_eval_tensor_inputs",
     "resolve_self_cond_args",
+    "should_drop_eval_page_cache",
     "supports_beat_card",
     "supports_draft_probs",
     "supports_subslot_offset",
 ]
+
+
+def should_drop_eval_page_cache(
+    device_type: str,
+    n_unique_songs: int,
+    host_ram_gib: float | None,
+    *,
+    lazy_cache_max_songs: int = 0,
+) -> bool:
+    """Return True if eval blocks should emit ``POSIX_FADV_DONTNEED`` after scoring.
+
+    High-RAM CUDA hosts keep periodic validation splits resident across even
+    epochs whenever the unique song count fits inside the val retention budget
+    (up to 72 songs on >=48 GiB hosts, 64 songs on >=24 GiB hosts, or the
+    active ``LazyMertBeatCache.max_songs`` cap when larger).
+    """
+    if device_type == "xla":
+        return False
+    if device_type == "cuda" and (host_ram_gib is None or host_ram_gib >= 24.0):
+        warm_cap = 72 if (host_ram_gib is not None and host_ram_gib >= 48.0) else 64
+        if int(lazy_cache_max_songs) > 0:
+            warm_cap = max(warm_cap, int(lazy_cache_max_songs))
+        if int(n_unique_songs) <= warm_cap:
+            return False
+    return True
 
 
 def predict_charts_slots_and_holds(
@@ -259,14 +285,16 @@ def predict_charts_slots_and_holds(
             )
         else:
             lazy_block_songs = 16
+        lazy_cache_max_songs = 0
         # Keep active + prefetched next block (2 * lazy_block_songs) within the
         # lazy LRU capacity so lookahead prefetch never evicts the active block.
         for ch in charts:
             if datasets.is_lazy_chart(ch):
                 ch_cache, _, _, _ = ddcl_dataset_cache.extract_lazy_chart_meta(ch)
                 if ch_cache is not None and ch_cache.max_songs > 0:
+                    lazy_cache_max_songs = int(ch_cache.max_songs)
                     lazy_block_songs = min(
-                        lazy_block_songs, max(1, int(ch_cache.max_songs) // 2)
+                        lazy_block_songs, max(1, lazy_cache_max_songs // 2)
                     )
                 break
         index_blocks = [
@@ -278,6 +306,7 @@ def predict_charts_slots_and_holds(
             for start in range(0, len(song_lists), lazy_block_songs)
         ]
     else:
+        lazy_cache_max_songs = 0
         index_blocks = [list(range(n_charts))]
 
     onset_out: list[np.ndarray | None] = [None] * n_charts
@@ -570,10 +599,11 @@ def predict_charts_slots_and_holds(
                                 hdur_np,
                                 extra_aux_buf.pop("jump_probs", None),
                             )
-                if target_device.type != "xla" and not (
-                    target_device.type == "cuda"
-                    and n_unique_songs <= 64
-                    and (host_ram_gib is None or host_ram_gib >= 24.0)
+                if should_drop_eval_page_cache(
+                    target_device.type,
+                    n_unique_songs,
+                    host_ram_gib,
+                    lazy_cache_max_songs=lazy_cache_max_songs,
                 ):
                     ddcl_dataset_cache.advise_charts_dontneed(
                         [charts[i] for i in block_chart_indices]
