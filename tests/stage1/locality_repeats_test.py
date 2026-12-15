@@ -93,7 +93,11 @@ class Stage1LocalityRepeatsTest(unittest.TestCase):
             trainers.resolve_song_locality_repeats(tri48, 1800, song_locality_songs=0),
             1,
         )
-        # Tri-SSL 48f far exceeding working set -> 6x block reuse; moderate excess -> 4x.
+        # Tri-SSL 48f far exceeding working set -> 10x at >=16x ratio, 6x at >=4x, 4x below.
+        self.assertEqual(
+            trainers.resolve_song_locality_repeats(tri48, 2243, song_locality_songs=59),
+            10,
+        )
         self.assertEqual(
             trainers.resolve_song_locality_repeats(
                 tri48, 1800, song_locality_songs=160
