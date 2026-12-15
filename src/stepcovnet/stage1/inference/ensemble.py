@@ -490,3 +490,67 @@ def prepare_member_inputs(
         else None
     )
     return member_mert, member_transient, member_beat_act
+
+
+def subset_onset_model_for_aux_only(
+    onset_model: Any,
+    *,
+    want_holds: bool = False,
+    want_hold_ends: bool = False,
+    want_jumps: bool = False,
+) -> Any:
+    """Return a zero-copy sub-ensemble containing only members contributing to requested aux priors.
+
+    Used when Stage-1 onset times are already known (e.g. ``oracle_onsets`` or an onset
+    cache hit) and Stage-1 is invoked solely to sample ``hold_probs``, ``hold_end_probs``,
+    and/or ``jump_probs``. Skipping zero-weight members avoids redundant SSL extraction
+    and forward passes while keeping aggregated auxiliary probabilities bit-exact.
+    """
+    if not isinstance(onset_model, loaders.OnsetEnsembleModelWrapper):
+        return onset_model
+    if not (want_holds or want_hold_ends or want_jumps):
+        return onset_model
+    ens_weights, ens_hold_weights = resolve_ensemble_member_weights(onset_model)
+    ens_jump_weights = resolve_ensemble_jump_weights(onset_model)
+    he_flags = (
+        hold_end_pool_member_flags(onset_model.models, ens_hold_weights)
+        if want_hold_ends
+        else (False,) * len(onset_model.models)
+    )
+    keep = [
+        idx
+        for idx in range(len(onset_model.models))
+        if (want_holds and float(ens_hold_weights[idx]) > 0.0)
+        or (want_hold_ends and he_flags[idx])
+        or (want_jumps and float(ens_jump_weights[idx]) > 0.0)
+    ]
+    if not keep or len(keep) == len(onset_model.models):
+        return onset_model
+    sub_models = tuple(onset_model.models[i] for i in keep)
+    raw_w = [float(ens_weights[i]) for i in keep]
+    w_sum = sum(raw_w)
+    sub_weights = (
+        tuple(w / w_sum for w in raw_w)
+        if w_sum > 0.0
+        else tuple(1.0 / len(keep) for _ in keep)
+    )
+    sub_hold_weights = tuple(float(ens_hold_weights[i]) for i in keep)
+    sub_jump_weights = (
+        tuple(float(ens_jump_weights[i]) for i in keep)
+        if (want_jumps or onset_model.jump_weights is not None)
+        else None
+    )
+    sub_paths = (
+        tuple(onset_model.checkpoint_paths[i] for i in keep)
+        if onset_model.checkpoint_paths is not None
+        and len(onset_model.checkpoint_paths) == len(onset_model.models)
+        else None
+    )
+    return loaders.OnsetEnsembleModelWrapper(
+        models=sub_models,
+        weights=sub_weights,
+        hold_weights=sub_hold_weights,
+        jump_weights=sub_jump_weights,
+        beat_hmm_params=onset_model.beat_hmm_params,
+        checkpoint_paths=sub_paths,
+    )

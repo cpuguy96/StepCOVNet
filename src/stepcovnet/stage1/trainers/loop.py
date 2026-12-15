@@ -638,7 +638,11 @@ def train_placement(
                 if eval_every > 0 and (
                     epoch_num % eval_every == 0 or epoch_num == total_epochs
                 ):
-                    if constrained_vram:
+                    if constrained_vram or (
+                        cuda_total_vram_gib is not None
+                        and torch.cuda.memory_reserved(target_device)
+                        > 0.78 * cuda_total_vram_gib * float(1024**3)
+                    ):
                         torch.cuda.empty_cache()
                     (
                         slot_f1_log_str,
@@ -666,14 +670,11 @@ def train_placement(
                         es_patience=es_patience,
                         best_slot_f1_path=best_slot_f1_path,
                     )
-                    if constrained_vram:
+                    if cuda_total_vram_gib is not None:
                         torch.cuda.empty_cache()
-                elif (
-                    constrained_vram
-                    and cuda_total_vram_gib is not None
-                    and torch.cuda.memory_reserved(target_device)
-                    > 0.80 * cuda_total_vram_gib * float(1024**3)
-                ):
+                elif cuda_total_vram_gib is not None and torch.cuda.memory_reserved(
+                    target_device
+                ) > 0.80 * cuda_total_vram_gib * float(1024**3):
                     torch.cuda.empty_cache()
 
                 val_s = time.perf_counter() - t_val0

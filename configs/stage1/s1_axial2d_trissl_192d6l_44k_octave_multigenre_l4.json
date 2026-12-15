@@ -73,7 +73,7 @@
     "use_song_progress": true,
     "hold_event_head": true,
     "hold_event_temporal_conv": true,
-    "hold_active_head": false,
+    "hold_active_head": true,
     "self_cond_prob": 0.0,
     "self_cond_dropout": 0.0,
     "self_cond_mask_top_ratio": 0.0,

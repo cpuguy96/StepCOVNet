@@ -17,6 +17,7 @@ from stepcovnet.e2e_eval import stage1_cache, stage2_packing, types
 from stepcovnet.e2e_eval import watchdog as watchdog_mod
 from stepcovnet.stage1 import inference as onset_models
 from stepcovnet.stage1 import inference as stage1_inference
+from stepcovnet.stage1.inference import ensemble as stage1_ensemble
 
 
 def resolve_grid_for_mode(
@@ -428,9 +429,22 @@ def resolve_song_onsets_for_mode(
         if (want_holds or want_hold_ends or want_jumps) and query_times_by_key:
             pack_kw["query_times_by_difficulty"] = query_times_by_key
         append_s1_pack_kwargs(pack_kw, decoding, beat_hmm_params=beat_hmm_params)
+        all_onsets_known = all(
+            resolved[chart_idx] is not None for chart_idx in missed_indices
+        )
+        effective_onset_model = (
+            stage1_ensemble.subset_onset_model_for_aux_only(
+                onset_model,
+                want_holds=want_holds,
+                want_hold_ends=want_hold_ends,
+                want_jumps=want_jumps,
+            )
+            if all_onsets_known
+            else onset_model
+        )
         onsets_by_key, _used_grid = stage1_inference.predict_itgpt_pack_from_audio(
             song.audio_path,
-            onset_model,
+            effective_onset_model,
             difficulties=missed_presets,
             beat_grid=grid,
             beat_tracker=decoding.beat_tracker,
