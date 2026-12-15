@@ -254,6 +254,9 @@ def _make_lazy_dual_ssl_loader(
             tmp_path: pathlib.Path | None = None
             try:
                 ssd_path.parent.mkdir(parents=True, exist_ok=True)
+                ddcl_dataset_cache.evict_beat_cache_for_space(
+                    ssd_path.parent, int(tensor.nbytes)
+                )
                 free_bytes = shutil.disk_usage(ssd_path.parent).free
                 if free_bytes >= ddcl_dataset_cache.MIN_BEAT_CACHE_FREE_BYTES + int(
                     tensor.nbytes

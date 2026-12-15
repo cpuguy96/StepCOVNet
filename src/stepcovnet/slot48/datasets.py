@@ -19,6 +19,7 @@ DdclChart = dataset_cache.DdclChart
 LazyMertBeatCache = dataset_cache.LazyMertBeatCache
 beat_mert_cache_path = dataset_cache.beat_mert_cache_path
 effective_lazy_cache_size = dataset_cache.effective_lazy_cache_size
+evict_beat_cache_for_space = dataset_cache.evict_beat_cache_for_space
 filter_source_entries = dataset_cache.filter_source_entries
 limit_songs = dataset_cache.limit_songs
 list_split_entries = dataset_cache.list_split_entries
@@ -29,6 +30,7 @@ read_system_ram_gib = dataset_cache.read_system_ram_gib
 resolve_beat_mert_cache_dir = dataset_cache.resolve_beat_mert_cache_dir
 resolve_data_root = dataset_cache.resolve_data_root
 slice_or_pad_transient = dataset_cache.slice_or_pad_transient
+val_lazy_cache_cap = dataset_cache.val_lazy_cache_cap
 
 load_ddcl_chart = dataset_charts.load_ddcl_chart
 load_split_charts = dataset_charts.load_split_charts
@@ -203,6 +205,7 @@ __all__ = [
     "beat_mert_cache_path",
     "chart_model_inputs",
     "effective_lazy_cache_size",
+    "evict_beat_cache_for_space",
     "filter_source_entries",
     "iter_window_batches",
     "limit_songs",
@@ -217,5 +220,6 @@ __all__ = [
     "resolve_data_root",
     "sample_train_batch",
     "slice_or_pad_transient",
+    "val_lazy_cache_cap",
     "windows_for_indices",
 ]

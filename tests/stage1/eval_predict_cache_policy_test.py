@@ -49,9 +49,11 @@ class EvalPredictCachePolicyTest(unittest.TestCase):
                 "cuda", 90, 52.0, lazy_cache_max_songs=96
             )
         )
-        # 24-47 GiB CUDA keeps <=64 songs warm and drops >64 without larger LRU.
-        self.assertFalse(predict.should_drop_eval_page_cache("cuda", 64, 32.0))
-        self.assertTrue(predict.should_drop_eval_page_cache("cuda", 67, 32.0))
+        # 40-47 GiB CUDA matches val_lazy_cache_cap (32); 24-39 GiB matches (8).
+        self.assertFalse(predict.should_drop_eval_page_cache("cuda", 32, 44.0))
+        self.assertTrue(predict.should_drop_eval_page_cache("cuda", 33, 44.0))
+        self.assertFalse(predict.should_drop_eval_page_cache("cuda", 8, 32.0))
+        self.assertTrue(predict.should_drop_eval_page_cache("cuda", 9, 32.0))
         # Constrained <=20 GiB hosts always drop page cache to prevent OOM.
         self.assertTrue(predict.should_drop_eval_page_cache("cuda", 16, 16.0))
         # TPU/XLA never drops; CPU drops to bound RSS.

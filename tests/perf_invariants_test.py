@@ -1,0 +1,155 @@
+from __future__ import annotations
+
+import inspect
+import json
+import os
+import pathlib
+import shutil
+import tempfile
+import time
+import unittest
+from unittest import mock
+
+import numpy as np
+
+from stepcovnet.slot48 import dataset_cache, datasets
+from stepcovnet.stacking.ensemble import cache as ens_cache
+from stepcovnet.stacking.ensemble import cli as ens_cli
+from stepcovnet.stacking.ensemble import runner as ens_runner
+from stepcovnet.stage1.datasets import prefetch
+from stepcovnet.stage1.evaluation import predict
+from stepcovnet.stage2.evaluation import chart_eval
+
+_REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]
+
+
+class PerfInvariantsTest(unittest.TestCase):
+    """Cross-module regression guards preventing recurring perf/config bugs."""
+
+    def test_eval_page_cache_policy_matches_single_source_val_cap(self) -> None:
+        for ram_gib in (24.0, 32.0, 40.0, 44.0, 48.0, 53.0, 64.0):
+            cap = dataset_cache.val_lazy_cache_cap(ram_gib)
+            self.assertFalse(
+                predict.should_drop_eval_page_cache("cuda", cap, ram_gib),
+                f"Eval evicted page cache at n_unique_songs==val_lazy_cache_cap={cap} on {ram_gib} GiB",
+            )
+            self.assertTrue(
+                predict.should_drop_eval_page_cache("cuda", cap + 1, ram_gib),
+                f"Eval failed to evict page cache at cap+1={cap + 1} on {ram_gib} GiB",
+            )
+
+    def test_evict_beat_cache_for_space_removes_oldest_stale_files_only(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = pathlib.Path(tmpdir)
+            old_a = root / "old_a.npy"
+            old_b = root / "old_b.npy"
+            fresh = root / "fresh.npy"
+            for p in (old_a, old_b, fresh):
+                p.write_bytes(b"x" * 1024)
+            now = time.time()
+            os.utime(old_a, (now - 300, now - 300))
+            os.utime(old_b, (now - 120, now - 120))
+            os.utime(fresh, (now - 5, now - 5))
+
+            usage_seq = [
+                shutil._ntuple_diskusage(100, 95, 5),
+                shutil._ntuple_diskusage(100, 80, 20),
+            ]
+            with mock.patch.object(
+                dataset_cache.shutil, "disk_usage", side_effect=usage_seq
+            ):
+                evicted = dataset_cache.evict_beat_cache_for_space(
+                    root, needed_bytes=5, min_free_bytes=10, min_age_seconds=60.0
+                )
+            self.assertEqual(evicted, 1)
+            self.assertFalse(old_a.exists())
+            self.assertTrue(old_b.exists())
+            self.assertTrue(fresh.exists())
+
+    def test_stage2_eval_entrypoints_default_ddcl_batch_size_to_none(self) -> None:
+        checked = 0
+        for mod in (ens_cache, ens_runner, chart_eval):
+            for name, fn in inspect.getmembers(mod, inspect.isfunction):
+                if fn.__module__ != mod.__name__:
+                    continue
+                sig = inspect.signature(fn)
+                if "ddcl_batch_size" in sig.parameters:
+                    checked += 1
+                    self.assertIsNone(
+                        sig.parameters["ddcl_batch_size"].default,
+                        f"{mod.__name__}.{name} hardcoded ddcl_batch_size instead of None auto-cap",
+                    )
+        self.assertGreaterEqual(checked, 6)
+        parser = ens_cli.build_parser()
+        self.assertIsNone(parser.get_default("ddcl_batch_size"))
+
+    def test_hold_active_head_configs_always_supervise_hold_active_loss(self) -> None:
+        violations: list[str] = []
+        for path in sorted((_REPO_ROOT / "configs" / "stage1").glob("*.json")):
+            data = json.loads(path.read_text(encoding="utf-8"))
+            model_cfg = data.get("model", {})
+            run_cfg = data.get("run", {})
+            if (
+                model_cfg.get("hold_active_head")
+                and float(run_cfg.get("hold_active_loss_weight", 0.0)) <= 0.0
+            ):
+                violations.append(path.name)
+        self.assertEqual(
+            violations,
+            [],
+            f"Configs enable hold_active_head=True without hold_active_loss_weight > 0: {violations}",
+        )
+
+    def test_multigenre_gpu_configs_enable_compilation(self) -> None:
+        violations: list[str] = []
+        for rel_dir, key in (
+            ("configs/stage1", "jit_compile"),
+            ("configs/stage2", "compile_model"),
+        ):
+            for path in sorted((_REPO_ROOT / rel_dir).glob("*multigenre*.json")):
+                data = json.loads(path.read_text(encoding="utf-8"))
+                run_cfg = data.get("run", {})
+                if key in run_cfg and run_cfg[key] is not True:
+                    violations.append(f"{rel_dir}/{path.name}:{key}={run_cfg[key]}")
+        self.assertEqual(violations, [])
+
+    def test_acoustic_balance_extracts_real_bpm_from_chart_stream(self) -> None:
+        tr = np.ones((8, 48, 84), dtype=np.float32)
+        slow_stream = np.column_stack(
+            [np.full(8, 10.0, dtype=np.float32), np.full(8, 75.0, dtype=np.float32)]
+        )
+        fast_stream = np.column_stack(
+            [np.full(8, 10.0, dtype=np.float32), np.full(8, 185.0, dtype=np.float32)]
+        )
+        charts = [
+            datasets.DdclChart(
+                song_key=f"fast_{i}",
+                difficulty="hard",
+                meter=10,
+                beat_audio=np.empty((0, 48, 4), dtype=np.float16),
+                stream=fast_stream,
+                slots=np.zeros((8, 48), dtype=np.float32),
+                memlen=0,
+                transient_features=tr,
+                _beat_audio_loader=lambda: np.zeros((8, 48, 4), dtype=np.float16),
+            )
+            for i in range(6)
+        ] + [
+            datasets.DdclChart(
+                song_key="slow_0",
+                difficulty="hard",
+                meter=10,
+                beat_audio=np.empty((0, 48, 4), dtype=np.float16),
+                stream=slow_stream,
+                slots=np.zeros((8, 48), dtype=np.float32),
+                memlen=0,
+                transient_features=tr,
+                _beat_audio_loader=lambda: np.zeros((8, 48, 4), dtype=np.float16),
+            )
+        ]
+        weights = prefetch.compute_acoustic_balanced_chart_weights(
+            charts, power=0.5, temperature=0.5, max_weight_ratio=4.0
+        )
+        # All charts share identical transient_features, so ONLY real BPM
+        # extraction from chart.stream[:, 1] can upweight the rare 75 BPM song.
+        self.assertGreater(float(weights[-1]), float(weights[0]) * 1.15)

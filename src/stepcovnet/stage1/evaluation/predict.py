@@ -49,15 +49,15 @@ def should_drop_eval_page_cache(
 ) -> bool:
     """Return True if eval blocks should emit ``POSIX_FADV_DONTNEED`` after scoring.
 
-    High-RAM CUDA hosts keep periodic validation splits resident across even
-    epochs whenever the unique song count fits inside the val retention budget
-    (up to 72 songs on >=48 GiB hosts, 64 songs on >=24 GiB hosts, or the
-    active ``LazyMertBeatCache.max_songs`` cap when larger).
+    Derives the warm retention limit directly from
+    ``ddcl_dataset_cache.val_lazy_cache_cap`` (and the active
+    ``LazyMertBeatCache.max_songs`` when larger) so eval page-cache eviction
+    never drifts from validation LRU sizing.
     """
     if device_type == "xla":
         return False
     if device_type == "cuda" and (host_ram_gib is None or host_ram_gib >= 24.0):
-        warm_cap = 72 if (host_ram_gib is not None and host_ram_gib >= 48.0) else 64
+        warm_cap = ddcl_dataset_cache.val_lazy_cache_cap(host_ram_gib)
         if int(lazy_cache_max_songs) > 0:
             warm_cap = max(warm_cap, int(lazy_cache_max_songs))
         if int(n_unique_songs) <= warm_cap:

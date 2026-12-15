@@ -11,6 +11,7 @@ import pathlib
 import re
 import shutil
 import threading
+import time
 from collections.abc import Callable, Iterable, Sequence
 from typing import Any
 
@@ -549,6 +550,72 @@ def resolve_beat_mert_cache_dir() -> pathlib.Path | None:
     return cache_dir
 
 
+def val_lazy_cache_cap(mem_gib: float | None) -> int:
+    """Single source of truth for per-host validation song cache capacity.
+
+    Shared by ``effective_lazy_cache_size(..., split="val")`` and Stage-1 eval
+    page-cache retention (``predict.should_drop_eval_page_cache``) so cache
+    sizing and ``POSIX_FADV_DONTNEED`` thresholds can never drift apart.
+    """
+    if mem_gib is None:
+        return 64
+    if mem_gib <= CONSTRAINED_RAM_GIB:
+        return 2
+    if mem_gib >= 48.0:
+        return 72
+    if mem_gib >= 40.0:
+        return 32
+    return 8
+
+
+def evict_beat_cache_for_space(
+    cache_dir: pathlib.Path,
+    needed_bytes: int,
+    *,
+    min_free_bytes: int = MIN_BEAT_CACHE_FREE_BYTES,
+    min_age_seconds: float = 60.0,
+) -> int:
+    """Evict oldest stale ``*.npy`` SSD beat-cache files when below disk floor.
+
+    Prevents reused cloud VMs from permanently freezing SSD beat caching once
+    stale entries from prior runs push free space below ``min_free_bytes``.
+    Skips files modified within ``min_age_seconds`` so active writes/reads stay
+    intact. Returns the number of evicted files.
+    """
+    target_free = int(min_free_bytes) + max(0, int(needed_bytes))
+    try:
+        if shutil.disk_usage(cache_dir).free >= target_free:
+            return 0
+    except OSError:
+        return 0
+    cutoff = time.time() - max(0.0, float(min_age_seconds))
+    candidates: list[tuple[float, pathlib.Path]] = []
+    try:
+        for path in cache_dir.glob("*.npy"):
+            if path.name.startswith("."):
+                continue
+            try:
+                st = path.stat()
+            except OSError:
+                continue
+            if st.st_mtime <= cutoff:
+                candidates.append((st.st_mtime, path))
+    except OSError:
+        return 0
+    candidates.sort(key=lambda item: item[0])
+    evicted = 0
+    for _, path in candidates:
+        with contextlib.suppress(OSError):
+            path.unlink(missing_ok=True)
+            evicted += 1
+        try:
+            if shutil.disk_usage(cache_dir).free >= target_free:
+                break
+        except OSError:
+            break
+    return evicted
+
+
 def effective_lazy_cache_size(
     requested: int,
     *,
@@ -579,20 +646,9 @@ def effective_lazy_cache_size(
     streams = max(1, int(n_ssl_streams))
     if str(split).strip().lower() == "val" and streams >= 2:
         # Val iterates sequentially in blocks of <=4 songs + 1 prefetched next
-        # block. On constrained hosts keep the cap tight (2 on <=20 GiB, 8 on
-        # 20-40 GiB) to avoid OOM; on high-RAM hosts (>=40 GiB / >=48 GiB, e.g.
-        # 53 GiB Colab L4), retain the full val split (32 / 72 songs, ~3-7 GiB)
-        # so periodic even-epoch val_slot_f1 never re-reads all val songs from
-        # SSD every 2 epochs.
-        if mem_gib is not None and mem_gib <= CONSTRAINED_RAM_GIB:
-            val_cap = 2
-        elif mem_gib is not None and mem_gib >= 48.0:
-            val_cap = 72
-        elif mem_gib is not None and mem_gib >= 40.0:
-            val_cap = 32
-        else:
-            val_cap = 8
-        return min(int(requested), val_cap)
+        # block. Delegate to val_lazy_cache_cap so LRU sizing and eval
+        # POSIX_FADV_DONTNEED retention stay locked to one source of truth.
+        return min(int(requested), val_lazy_cache_cap(mem_gib))
     if mem_gib is not None and mem_gib <= CONSTRAINED_RAM_GIB:
         if streams >= 3:
             return min(int(requested), 8)
@@ -707,6 +763,7 @@ def make_lazy_song_loader(
             tmp_path: pathlib.Path | None = None
             try:
                 ssd_path.parent.mkdir(parents=True, exist_ok=True)
+                evict_beat_cache_for_space(ssd_path.parent, int(tensor.nbytes))
                 free_bytes = shutil.disk_usage(ssd_path.parent).free
                 if free_bytes >= MIN_BEAT_CACHE_FREE_BYTES + int(tensor.nbytes):
                     tmp_path = ssd_path.with_name(
@@ -801,6 +858,7 @@ __all__ = [
     "MIN_BEAT_CACHE_FREE_BYTES",
     "beat_mert_cache_path",
     "effective_lazy_cache_size",
+    "evict_beat_cache_for_space",
     "filter_source_entries",
     "limit_songs",
     "list_split_entries",
@@ -812,4 +870,5 @@ __all__ = [
     "resolve_data_root",
     "resolve_facade_hook",
     "slice_or_pad_transient",
+    "val_lazy_cache_cap",
 ]
