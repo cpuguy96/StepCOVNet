@@ -213,6 +213,12 @@ class SelectionDatasetsAuxFeaturesTest(unittest.TestCase):
             self.assertTrue(all(len(c._aux_cache) == 0 for c in charts))
             self.assertTrue(all(len(c._motif_v3_cand_cache) == 0 for c in charts))
             self.assertTrue(all(c._ddcl_mert_pooled_cache is not None for c in charts))
+            # Once pooled per-step MERT is populated, raw song-level audio cache
+            # should be cleared to reclaim multi-GB dead host RAM on TPU/L4 runs.
+            raw_cache = getattr(charts[0]._song_audio_loader, "_song_audio_cache", None)
+            self.assertIsNotNone(raw_cache)
+            assert raw_cache is not None
+            self.assertEqual(raw_cache.cached_song_count, 0)
 
             # Single-mode cap warms mode=0 only for aux and v3.
             ch0 = charts[0]

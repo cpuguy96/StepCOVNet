@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import concurrent.futures
 import contextlib
+import gc
 import os
 import time
 from collections.abc import Sequence
@@ -689,6 +690,19 @@ def precompute_selection_aux(
                 f"{elapsed:.2f}s)",
                 flush=True,
             )
+
+        if need_pooled and all(c._ddcl_mert_pooled_cache is not None for c in charts):
+            seen_caches: set[int] = set()
+            cleared_songs = 0
+            for ch in charts:
+                loader_fn = ch._song_audio_loader
+                raw_cache = getattr(loader_fn, "_song_audio_cache", None)
+                if raw_cache is not None and id(raw_cache) not in seen_caches:
+                    seen_caches.add(id(raw_cache))
+                    cleared_songs += int(getattr(raw_cache, "cached_song_count", 0))
+                    raw_cache.clear()
+            if cleared_songs > 0:
+                gc.collect()
 
     cap_bytes = max(0, int(max_aux_cache_bytes))
     bytes_per_mode = total_steps * dataset_config.aux_dim * 4

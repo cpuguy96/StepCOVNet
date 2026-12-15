@@ -296,10 +296,14 @@ def _make_song_audio_loader(
             f"Unsupported audio_feature_type: {dataset_config.audio_feature_type!r}"
         )
 
-    def _cached() -> np.ndarray:
-        return cache.get_or_load(song_key, _load)
+    class _CachedSongAudioLoader:
+        def __init__(self) -> None:
+            self._song_audio_cache = cache
 
-    return _cached
+        def __call__(self) -> np.ndarray:
+            return cache.get_or_load(song_key, _load)
+
+    return _CachedSongAudioLoader()
 
 
 def load_selection_split(
