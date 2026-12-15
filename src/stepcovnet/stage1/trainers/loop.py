@@ -417,10 +417,23 @@ def train_placement(
         train_loader_kwargs["include_hold_context_targets"] = True
     if train_locality_songs > 0:
         train_loader_kwargs["song_locality_songs"] = train_locality_songs
+    chart_weights_arr: np.ndarray | None = None
     if experiment.run.density_subdiv_chart_sampling:
-        train_loader_kwargs["chart_weights"] = (
-            datasets_mod.compute_density_subdiv_chart_weights(train_charts)
+        chart_weights_arr = datasets_mod.compute_density_subdiv_chart_weights(
+            train_charts
         )
+    if float(experiment.run.acoustic_balance_power) > 0.0:
+        acoustic_w = datasets_mod.compute_acoustic_balanced_chart_weights(
+            train_charts,
+            power=float(experiment.run.acoustic_balance_power),
+            temperature=float(experiment.run.acoustic_balance_temperature),
+            max_weight_ratio=float(experiment.run.acoustic_balance_max_ratio),
+        )
+        chart_weights_arr = (
+            acoustic_w if chart_weights_arr is None else chart_weights_arr * acoustic_w
+        )
+    if chart_weights_arr is not None:
+        train_loader_kwargs["chart_weights"] = chart_weights_arr
     if use_cuda_prefetch and train_workers == 0:
         train_loader_kwargs["reuse_audio_buffers"] = True
         if cuda_prefetch.default_max_pinned_slab_bytes() > 0:

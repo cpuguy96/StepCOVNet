@@ -414,6 +414,11 @@ class ParsedSimfile:
         return self.properties.get("ARTIST")
 
     @property
+    def genre(self) -> str | None:
+        """Song ``#GENRE``."""
+        return self.properties.get("GENRE")
+
+    @property
     def music(self) -> str | None:
         """Song ``#MUSIC``."""
         return self.properties.get("MUSIC")

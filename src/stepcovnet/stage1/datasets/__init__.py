@@ -16,6 +16,7 @@ from stepcovnet.stage1.datasets.packing import (
     sample_weight,
 )
 from stepcovnet.stage1.datasets.prefetch import (
+    compute_acoustic_balanced_chart_weights,
     compute_density_subdiv_chart_weights,
     is_lazy_chart,
     is_song_warm,
@@ -49,6 +50,7 @@ __all__ = [
     "TPU_STATIC_PAD_BUCKETS",
     "batch_generator",
     "build_dataloader",
+    "compute_acoustic_balanced_chart_weights",
     "compute_density_subdiv_chart_weights",
     "compute_subslot_offset_targets",
     "corrupt_chart_audio",

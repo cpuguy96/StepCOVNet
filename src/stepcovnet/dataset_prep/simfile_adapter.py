@@ -126,6 +126,7 @@ def parse_metadata(sim: simfile_parser.ParsedSimfile) -> models.SimfileMetadata:
         bpm_segments=bpm_segments,
         selectable=selectable,
         timing_segments=canonical_timing,
+        genre=(getattr(sim, "genre", None) or "").strip(),
     )
 
 

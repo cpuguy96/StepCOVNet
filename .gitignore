@@ -194,6 +194,7 @@ configs/**
 # scripts/: ignore by default; only portable entrypoints are tracked (add ! when checking in a new script).
 scripts/*
 !scripts/README.md
+!scripts/audit_corpus_diversity.py
 !scripts/audit_generated_charts.py
 !scripts/backfill_rolls.py
 !scripts/backfill_timing_segments.py

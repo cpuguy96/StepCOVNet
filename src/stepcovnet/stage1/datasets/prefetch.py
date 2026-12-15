@@ -7,11 +7,13 @@ from collections.abc import Sequence
 
 import numpy as np
 
+from stepcovnet.dataset_prep import acoustic_balance
 from stepcovnet.slot48 import dataset_cache as ddcl_dataset_cache
 from stepcovnet.slot48 import datasets as ddcl_datasets
 from stepcovnet.stage1 import constants
 
 __all__ = [
+    "compute_acoustic_balanced_chart_weights",
     "compute_density_subdiv_chart_weights",
     "is_lazy_chart",
     "is_song_warm",
@@ -127,3 +129,78 @@ def compute_density_subdiv_chart_weights(
             w *= float(subdiv_24th_mult)
         weights[idx] = w
     return weights
+
+
+def compute_acoustic_balanced_chart_weights(
+    charts: Sequence[ddcl_datasets.DdclChart],
+    *,
+    power: float = 0.5,
+    temperature: float = acoustic_balance.DEFAULT_ACOUSTIC_TEMPERATURE,
+    max_weight_ratio: float = 4.0,
+) -> np.ndarray:
+    """Compute unsupervised inverse-density acoustic weights for Stage-1 charts.
+
+    Builds one acoustic/style signature per unique song directly from already
+    loaded SSL ``beat_audio`` (skipped when lazy to avoid disk thrashing),
+    ``transient_features`` (spectral48/stems48), and ``bpm``—with zero human
+    genre labels. Deduplicates by ``song_key`` so multi-difficulty songs do not
+    double-count their own acoustic density, then broadcasts song weights back
+    to all charts of each song.
+
+    Args:
+        charts: Non-empty sequence of loaded DDCL charts.
+        power: Tempering exponent in ``[0.0, 1.0]`` (default ``0.5``).
+        temperature: Positive cosine RBF kernel bandwidth (default ``0.15``).
+        max_weight_ratio: Cap on ``max(w) / min(w)`` (default ``4.0``).
+
+    Returns:
+        Float64 array of positive sampling weights with mean ``1.0``.
+
+    Raises:
+        ValueError: If ``charts`` is empty or weighting params are invalid.
+    """
+    if not charts:
+        raise ValueError("charts must be non-empty")
+    song_order: list[str] = []
+    song_to_idx: dict[str, int] = {}
+    song_sigs: list[np.ndarray] = []
+    chart_song_indices: list[int] = []
+
+    for idx, chart in enumerate(charts):
+        key = str(getattr(chart, "song_key", "") or f"__chart_{idx}")
+        s_idx = song_to_idx.get(key)
+        if s_idx is None:
+            s_idx = len(song_order)
+            song_to_idx[key] = s_idx
+            song_order.append(key)
+            audio_arr: np.ndarray | None = None
+            if not is_lazy_chart(chart):
+                raw_audio = getattr(chart, "beat_audio", None)
+                if isinstance(raw_audio, np.ndarray) and raw_audio.size > 0:
+                    audio_arr = raw_audio
+            tr_arr = getattr(chart, "transient_features", None)
+            if not (isinstance(tr_arr, np.ndarray) and tr_arr.size > 0):
+                tr_arr = None
+            bpm_val = float(getattr(chart, "bpm", 120.0) or 120.0)
+            song_sigs.append(
+                acoustic_balance.extract_song_acoustic_signature(
+                    beat_audio=audio_arr,
+                    transient_features=tr_arr,
+                    bpm=bpm_val,
+                )
+            )
+        chart_song_indices.append(s_idx)
+
+    # Guard against heterogeneous signature widths if mixed charts lack sidecars.
+    max_dim = max(int(s.shape[0]) for s in song_sigs)
+    emb = np.zeros((len(song_sigs), max_dim), dtype=np.float32)
+    for row_i, sig in enumerate(song_sigs):
+        emb[row_i, : int(sig.shape[0])] = sig
+    song_weights = acoustic_balance.compute_acoustic_density_weights(
+        emb,
+        power=power,
+        temperature=temperature,
+        max_weight_ratio=max_weight_ratio,
+    )
+    out = np.array([song_weights[s_i] for s_i in chart_song_indices], dtype=np.float64)
+    return out / max(float(np.mean(out)), 1e-12)

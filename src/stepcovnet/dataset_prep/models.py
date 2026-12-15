@@ -53,6 +53,8 @@ class SimfileMetadata(_DictSerializableMixin):
         initial_bpm: First ``#BPMS`` value (legacy ``.txt`` BPM line).
         bpm_segments: Full ``#BPMS`` ladder.
         selectable: ``#SELECTABLE`` flag from simfile.
+        timing_segments: Canonical positive-BPM timing segments.
+        genre: Optional ``#GENRE`` tag from simfile (empty string when absent).
     """
 
     title: str
@@ -64,6 +66,7 @@ class SimfileMetadata(_DictSerializableMixin):
     bpm_segments: list[BpmSegment]
     selectable: bool
     timing_segments: list[TimingSegment] = dataclasses.field(default_factory=list)
+    genre: str = ""
 
     @classmethod
     def from_dict(cls, data: dict):
