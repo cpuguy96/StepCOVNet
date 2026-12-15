@@ -788,11 +788,6 @@ def make_lazy_song_loader(
             tmp_path: pathlib.Path | None = None
             try:
                 ssd_path.parent.mkdir(parents=True, exist_ok=True)
-                evict_beat_cache_for_space(
-                    ssd_path.parent,
-                    int(tensor.nbytes),
-                    protected_filenames=cache.active_filenames(),
-                )
                 free_bytes = shutil.disk_usage(ssd_path.parent).free
                 if free_bytes >= MIN_BEAT_CACHE_FREE_BYTES + int(tensor.nbytes):
                     tmp_path = ssd_path.with_name(

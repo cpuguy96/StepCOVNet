@@ -90,6 +90,19 @@ class PerfInvariantsTest(unittest.TestCase):
             self.assertTrue(old_b.exists())
             self.assertTrue(old_e.exists())
 
+    def test_hot_song_loaders_never_evict_rewrite_ssd_cache_below_disk_floor(
+        self,
+    ) -> None:
+        # Calling evict_beat_cache_for_space inside hot per-song loaders causes
+        # 100% write-amplification thrash on tight cloud disks (crashing PD read
+        # bandwidth). Verify neither single-SSL nor multi-SSL loader calls it.
+        from stepcovnet.stage1.datasets import ssl_loading
+
+        single_src = inspect.getsource(dataset_cache.make_lazy_song_loader)
+        dual_src = inspect.getsource(ssl_loading._make_lazy_dual_ssl_loader)
+        self.assertNotIn("evict_beat_cache_for_space", single_src)
+        self.assertNotIn("evict_beat_cache_for_space", dual_src)
+
     def test_stage2_eval_entrypoints_default_ddcl_batch_size_to_none(self) -> None:
         checked = 0
         for mod in (ens_cache, ens_runner, chart_eval):
