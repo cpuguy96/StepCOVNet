@@ -12,6 +12,7 @@ import torch
 from stepcovnet import runtime
 from stepcovnet.beat_tracking import beat_grid as beat_grid_mod
 from stepcovnet.beat_tracking import onset_envelope, regularize
+from stepcovnet.slot48 import spectral48 as spectral48_mod
 from stepcovnet.slot48 import stems48 as stems48_mod
 from stepcovnet.stage1 import beat_hmm
 from stepcovnet.stage1 import constants as itgpt_constants
@@ -431,6 +432,15 @@ def predict_itgpt_pack_from_audio(
         "extract_optional_spectral48",
         audio_cache.extract_optional_spectral48,
     )(audio_path, grid, itgpt_model, device=target_device)
+    if (
+        use_audio_density_prior
+        and beat_transient is None
+        and tuple(difficulties) == loaders.DEFAULT_DIFFICULTY_PACK
+        and pathlib.Path(audio_path).is_file()
+    ):
+        beat_transient = spectral48_mod.compute_beat_synced_spectral48_features(
+            audio_path, grid.beat_times_with_end, device=target_device
+        ).astype(np.float32)
     beat_stems48 = runtime.facade.resolve_facade_hook(
         "stepcovnet.stage1.inference",
         "extract_optional_stems48",

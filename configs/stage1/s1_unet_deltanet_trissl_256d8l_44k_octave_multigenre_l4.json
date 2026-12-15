@@ -168,6 +168,7 @@
     "density_subdiv_chart_sampling": true,
     "acoustic_balance_power": 0.5,
     "acoustic_balance_max_ratio": 4.0,
-    "acoustic_balance_temperature": 0.5
+    "acoustic_balance_temperature": 0.5,
+    "hold_active_loss_weight": 0.25
   }
 }

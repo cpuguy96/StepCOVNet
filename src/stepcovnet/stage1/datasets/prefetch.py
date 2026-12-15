@@ -150,7 +150,7 @@ def compute_acoustic_balanced_chart_weights(
     Args:
         charts: Non-empty sequence of loaded DDCL charts.
         power: Tempering exponent in ``[0.0, 1.0]`` (default ``0.5``).
-        temperature: Positive cosine RBF kernel bandwidth (default ``0.15``).
+        temperature: Positive cosine RBF kernel bandwidth (default ``0.50``).
         max_weight_ratio: Cap on ``max(w) / min(w)`` (default ``4.0``).
 
     Returns:
@@ -181,7 +181,19 @@ def compute_acoustic_balanced_chart_weights(
             tr_arr = getattr(chart, "transient_features", None)
             if not (isinstance(tr_arr, np.ndarray) and tr_arr.size > 0):
                 tr_arr = None
-            bpm_val = float(getattr(chart, "bpm", 120.0) or 120.0)
+            stream_arr = getattr(chart, "stream", None)
+            n_beats = max(1, int(getattr(chart, "n_beats", 0) or 0))
+            if (
+                isinstance(stream_arr, np.ndarray)
+                and stream_arr.ndim == 2
+                and stream_arr.shape[0] > 0
+                and stream_arr.shape[1] >= 2
+            ):
+                usable_b = min(n_beats, int(stream_arr.shape[0]))
+                med_bpm = float(np.median(stream_arr[:usable_b, 1]))
+                bpm_val = med_bpm if np.isfinite(med_bpm) and med_bpm > 0.0 else 120.0
+            else:
+                bpm_val = float(getattr(chart, "bpm", 120.0) or 120.0)
             song_sigs.append(
                 acoustic_balance.extract_song_acoustic_signature(
                     beat_audio=audio_arr,
