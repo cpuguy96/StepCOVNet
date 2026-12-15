@@ -130,7 +130,7 @@ def collect_single_model_chart_logits(
     k4_tta_keep_step0: bool = False,
     return_single_view: bool = False,
     eval_chart_batch_size: int = 16,
-    ddcl_batch_size: int = 512,
+    ddcl_batch_size: int | None = None,
 ) -> tuple[list[np.ndarray] | None, list[np.ndarray] | None]:
     """Evaluate one model across ``charts`` using batched inference, reusing ``m=0`` in K4-TTA."""
     params = list(mdl.parameters())
@@ -218,7 +218,7 @@ def collect_ensemble_chart_logits(
     k4_tta: bool = False,
     k4_tta_keep_step0: bool = False,
     eval_chart_batch_size: int = 16,
-    ddcl_batch_size: int = 512,
+    ddcl_batch_size: int | None = None,
 ) -> list[list[np.ndarray]]:
     """Run model-major per-chart inference across all ensemble members."""
     n_charts = len(charts_by_model[0])

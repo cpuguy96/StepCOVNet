@@ -53,8 +53,11 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--ddcl_batch_size",
         type=int,
-        default=512,
-        help="Step-row batch size for flattened DDCL inference (default 512).",
+        default=None,
+        help=(
+            "Step-row batch size for flattened DDCL inference "
+            "(default auto-resolved by GPU VRAM and model type)."
+        ),
     )
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument(

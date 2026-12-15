@@ -84,7 +84,9 @@ def predict_chart_logits(
 
     if mc.model_type in constants.DDCL_MODEL_TYPES:
         all_logits = np.zeros((n, constants.N_ARROW_CLASSES), dtype=np.float32)
-        bs = eval_common.resolve_ddcl_eval_batch_size(device, ddcl_batch_size)
+        bs = eval_common.resolve_ddcl_eval_batch_size(
+            device, ddcl_batch_size, model_config=mc
+        )
         for start in range(0, n, bs):
             end = min(n, start + bs)
             actual_len = end - start
@@ -224,7 +226,9 @@ def predict_chart_logits_k4_with_m0(
         return empty, empty.copy()
 
     use_tpu = runtime.is_tpu_device(device)
-    resolved_ddcl_bs = eval_common.resolve_ddcl_eval_batch_size(device, ddcl_batch_size)
+    resolved_ddcl_bs = eval_common.resolve_ddcl_eval_batch_size(
+        device, ddcl_batch_size, model_config=experiment.model
+    )
     if len(modes) == 1 or (
         use_tpu and experiment.model.model_type not in sampling.SEQ_ATTN_MODEL_TYPES
     ):

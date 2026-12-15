@@ -45,7 +45,7 @@ def evaluate_teacher_forced_ensemble(
     k4_tta: bool = False,
     k4_tta_keep_step0: bool = False,
     eval_chart_batch_size: int = 16,
-    ddcl_batch_size: int = 512,
+    ddcl_batch_size: int | None = None,
 ) -> dict[str, Any]:
     """Evaluate weighted teacher-forced ensemble predictions across charts.
 
@@ -289,7 +289,7 @@ def evaluate_selection_ensemble(
     top16_cand_seq_dim: int = 64,
     top16_cand_seq_device: str = "auto",
     eval_chart_batch_size: int = 16,
-    ddcl_batch_size: int = 512,
+    ddcl_batch_size: int | None = None,
 ) -> dict[str, Any]:
     """Load checkpoints and run teacher-forced + free-run ensemble evaluation.
 
