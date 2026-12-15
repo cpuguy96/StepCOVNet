@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextlib
 import os
 import subprocess
 import sys
@@ -10,6 +11,22 @@ from unittest import mock
 import torch
 
 from stepcovnet import runtime
+
+
+@contextlib.contextmanager
+def _patch_sys_modules(overrides: dict[str, object]):
+    """Patch only the given ``sys.modules`` keys without evicting lazy C++ imports."""
+    sentinel = object()
+    previous = {k: sys.modules.get(k, sentinel) for k in overrides}
+    try:
+        sys.modules.update(overrides)  # type: ignore[arg-type]
+        yield
+    finally:
+        for k, prev in previous.items():
+            if prev is sentinel:
+                sys.modules.pop(k, None)
+            else:
+                sys.modules[k] = prev  # type: ignore[assignment]
 
 
 class RuntimeTests(unittest.TestCase):
@@ -109,8 +126,7 @@ class RuntimeTests(unittest.TestCase):
                 "find_spec",
                 side_effect=lambda name: object() if name == "torch_xla" else None,
             ),
-            mock.patch.dict(
-                sys.modules,
+            _patch_sys_modules(
                 {
                     "torch_xla": fake_xla_mod,
                     "torch_xla.core": fake_core_mod,
@@ -194,7 +210,7 @@ class RuntimeTests(unittest.TestCase):
             mock.patch.object(
                 runtime.importlib.util, "find_spec", return_value=object()
             ),
-            mock.patch.dict(sys.modules, {"torch_tpu": fake_tpu_mod}),
+            _patch_sys_modules({"torch_tpu": fake_tpu_mod}),
             mock.patch.object(runtime, "hasattr", _fake_hasattr, create=True),
         ):
             runtime.is_native_tpu_available()
@@ -207,7 +223,7 @@ class RuntimeTests(unittest.TestCase):
             mock.patch.object(
                 runtime.importlib.util, "find_spec", return_value=object()
             ),
-            mock.patch.dict(sys.modules, {"torch_tpu": fake_tpu_mod}),
+            _patch_sys_modules({"torch_tpu": fake_tpu_mod}),
             mock.patch.object(runtime, "hasattr", _fake_hasattr, create=True),
         ):
             runtime.is_native_tpu_available()

@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import sys
 from unittest import mock
 
+import pytest
 import torch
 from torch import nn
 
@@ -45,7 +47,9 @@ def test_compile_for_device_lr_and_cpu_state() -> None:
         assert compile_mod.configure_inductor_for_host() is None
 
 
-def test_patch_inductor_dynamic_conv_backward_routing() -> None:
+def test_patch_inductor_dynamic_conv_backward_routing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """1D/3D and NVIDIA CUDA conv backward route directly to ATen fallback."""
     registered: list[object] = []
     fallback_calls: list[tuple[object, ...]] = []
@@ -86,15 +90,10 @@ def test_patch_inductor_dynamic_conv_backward_routing() -> None:
 
             return _dec
 
+    monkeypatch.setitem(sys.modules, "torch._inductor.kernel.conv", _FakeConvMod)
+    monkeypatch.setitem(sys.modules, "torch._inductor.lowering", _FakeLowering)
     with (
         mock.patch.object(compile_mod, "_CONV_BWD_LOWERING_PATCHED", False),
-        mock.patch.dict(
-            "sys.modules",
-            {
-                "torch._inductor.kernel.conv": _FakeConvMod,
-                "torch._inductor.lowering": _FakeLowering,
-            },
-        ),
         mock.patch.object(torch.version, "hip", None),
     ):
         assert compile_mod._patch_inductor_dynamic_conv_backward() is True

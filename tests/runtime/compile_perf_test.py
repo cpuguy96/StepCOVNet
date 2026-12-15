@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import ast
 import pathlib
+import sys
 from types import SimpleNamespace
 from unittest import mock
 
@@ -70,9 +72,9 @@ def test_configure_inductor_for_host_sets_cache_and_disables_layout_opt(
     )
     import torch._inductor as torch_inductor  # noqa: PLC0415
 
+    monkeypatch.setitem(sys.modules, "torch._inductor.config", fake_cfg)
     with (
         mock.patch.object(torch_inductor, "config", fake_cfg),
-        mock.patch.dict("sys.modules", {"torch._inductor.config": fake_cfg}),
         mock.patch.object(runtime, "get_system_ram_gib", return_value=16.0),
     ):
         threads = compile_mod.configure_inductor_for_host()
@@ -240,3 +242,46 @@ def test_collect_epoch_perf_warnings_flags_cuda_vram_spillover() -> None:
     assert len(spill_msgs) == 1
     assert "WDDM/VRAM spillover risk" in spill_msgs[0]
     assert "96% >= 88%" in spill_msgs[0]
+
+
+def test_no_mock_patch_dict_on_sys_modules_in_tests() -> None:
+    """Forbid ``mock.patch.dict(sys.modules, ...)`` across ``tests/``.
+
+    ``unittest.mock.patch.dict`` snapshots all of ``sys.modules`` and deletes
+    any lazily imported PyTorch/C++ modules on exit (e.g.
+    ``torch.ao.quantization.fx._decomposed`` / ``torch._inductor.test_operators``),
+    causing subsequent ``torch.compile`` tests in the same xdist worker to crash
+    with ``Only a single TORCH_LIBRARY can be used to register the namespace``.
+    Use ``monkeypatch.setitem(sys.modules, ...)`` or a targeted key-restoring
+    context manager instead.
+    """
+    tests_root = pathlib.Path(__file__).resolve().parents[1]
+    offenders: list[str] = []
+    for py_path in sorted(tests_root.rglob("*.py")):
+        tree = ast.parse(py_path.read_text(encoding="utf-8"), filename=str(py_path))
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call) or not node.args:
+                continue
+            func = node.func
+            is_patch_dict = (
+                isinstance(func, ast.Attribute) and func.attr == "patch"
+            ) or (isinstance(func, ast.Attribute) and func.attr == "dict")
+            if not is_patch_dict:
+                continue
+            arg0 = node.args[0]
+            is_sys_mods = (
+                isinstance(arg0, ast.Constant) and arg0.value == "sys.modules"
+            ) or (
+                isinstance(arg0, ast.Attribute)
+                and arg0.attr == "modules"
+                and isinstance(arg0.value, ast.Name)
+                and arg0.value.id == "sys"
+            )
+            if is_sys_mods:
+                offenders.append(
+                    f"{py_path.relative_to(tests_root.parent).as_posix()}:{node.lineno}"
+                )
+    assert offenders == [], (
+        "Replace mock.patch.dict(sys.modules, ...) with monkeypatch.setitem or "
+        f"key-scoped restoration in: {offenders}"
+    )
