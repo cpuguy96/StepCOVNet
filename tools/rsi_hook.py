@@ -20,6 +20,16 @@ _PIPEFAIL_RE = re.compile(
     r"\bset\s+-[a-zA-Z]*o\s+pipefail\b|\bset\s+-[a-zA-Z]*e[a-zA-Z]*u[a-zA-Z]*o\s+pipefail\b"
 )
 _POWERSHELL_RE = re.compile(r"\bTee-Object\b|\$LASTEXITCODE\b")
+_COLAB_EXEC_RE = re.compile(
+    r"(?:^|[;&|\n]\s*)(?:(?:[A-Z_][A-Z0-9_]*=\S+\s+)*)"
+    r"(?:\S+/)?colab\b[^\n;|&]*\bexec\b"
+)
+_OS_TIMEOUT_RE = re.compile(
+    r"(?:^|[;&|\n]\s*)(?:(?:[A-Z_][A-Z0-9_]*=\S+\s+)*)timeout\b"
+)
+_WATCHER_EXITED_LOG_RE = re.compile(
+    r"\[watch-run-perf\]\s+ANOMALY\s+\([^)]+\)\s+in\s+(\S+?):"
+)
 
 _CMD_EXIT_RE = re.compile(r"Command exited with code (-?\d+)\.")
 _TASK_RESULT_RE = re.compile(r'Task id "[^"]+" finished with result:')
@@ -64,6 +74,14 @@ _ANOMALY_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
         re.compile(
             r"WDDM/VRAM spillover risk|OOM SIGKILL risk|\bgpu_spike\(", re.IGNORECASE
         ),
+    ),
+    (
+        "LOG_STALL",
+        re.compile(r"\bLOG_STALL\b|\[STALE-LOG-WARN:"),
+    ),
+    (
+        "COLAB_CONN_LOST",
+        re.compile(r"RuntimeError:\s*Connection was lost\."),
     ),
     (
         "CRITICAL_EXIT_NONZERO",
@@ -283,7 +301,7 @@ def _state_file(payload: dict[str, Any]) -> pathlib.Path | None:
 
 
 def handle_pre_tool_use(payload: dict[str, Any]) -> dict[str, Any]:
-    """Ensure bash ``| tee`` pipelines enable ``set -o pipefail`` automatically."""
+    """Enforce ``set -o pipefail`` on ``| tee`` and OS ``timeout`` on ``colab exec``."""
     tool_call = payload.get("toolCall")
     if not isinstance(tool_call, dict) or tool_call.get("name") != "run_command":
         return {"decision": "allow"}
@@ -293,6 +311,18 @@ def handle_pre_tool_use(payload: dict[str, Any]) -> dict[str, Any]:
     cmd = str(args.get("CommandLine", ""))
     if not cmd or _POWERSHELL_RE.search(cmd):
         return {"decision": "allow"}
+    if _COLAB_EXEC_RE.search(cmd) and not _OS_TIMEOUT_RE.search(cmd):
+        return {
+            "decision": "deny",
+            "reason": (
+                "[RSI-HOOK:COLAB-EXEC-TIMEOUT] Wrap `colab exec` with an explicit OS "
+                "`timeout --kill-after=5 <sec>` (e.g. `timeout --kill-after=5 30 "
+                "~/.local/bin/colab --auth=oauth2 exec -s <session> --timeout 15 -f <tmp.py>` "
+                "or `bash scripts/colab_probe.sh`) and set `NotificationTimeoutSeconds` on "
+                "async probes — `google-colab-cli` zombie-hangs indefinitely after "
+                "`RuntimeError: Connection was lost.`."
+            ),
+        }
     if _TEE_PIPE_RE.search(cmd) and not _PIPEFAIL_RE.search(cmd):
         return {
             "decision": "allow",
@@ -313,15 +343,27 @@ def handle_pre_invocation(payload: dict[str, Any]) -> dict[str, Any]:
     conv_state = state.get(conv_id, {}) if isinstance(state.get(conv_id), dict) else {}
     last_alerted_step = int(conv_state.get("last_anomaly_step", -1))
     last_watch_step = int(conv_state.get("last_watch_step", -1))
+    last_rewatch_step = int(conv_state.get("last_rewatch_step", -1))
 
     cmd_map = _latest_tool_command_by_step(rows)
     has_watcher = any("watch_run_perf.py" in cmd for cmd in cmd_map.values())
+    latest_watch_cmd_step_by_log: dict[str, int] = {}
+    for s_idx, cmd_str in cmd_map.items():
+        if "watch_run_perf.py" in cmd_str:
+            for tok in cmd_str.split():
+                if tok.endswith(".log"):
+                    latest_watch_cmd_step_by_log[tok] = max(
+                        latest_watch_cmd_step_by_log.get(tok, -1), s_idx
+                    )
     newest_step = -1
     newest_hits: list[str] = []
     unwatched_step = -1
     unwatched_log = ""
+    rewatch_step = -1
+    rewatch_log = ""
     for row in rows:
         step_idx = row.get("step_index")
+        content_str = str(row.get("content", ""))
         if isinstance(step_idx, int) and row.get("type") == "GENERIC":
             cmd_str = cmd_map.get(step_idx, "")
             if (
@@ -329,16 +371,23 @@ def handle_pre_invocation(payload: dict[str, Any]) -> dict[str, Any]:
                 and step_idx > last_watch_step
                 and any(h in cmd_str for h in _LONG_TRAIN_CMD_HINTS)
             ):
-                m_log = _BG_TASK_LOG_RE.search(str(row.get("content", "")))
+                m_log = _BG_TASK_LOG_RE.search(content_str)
                 if m_log:
                     unwatched_step = step_idx
                     unwatched_log = m_log.group(1)
+        if isinstance(step_idx, int) and row.get("type") == "SYSTEM_MESSAGE":
+            m_exited = _WATCHER_EXITED_LOG_RE.search(content_str)
+            if m_exited and step_idx > last_rewatch_step:
+                exited_log = m_exited.group(1)
+                if latest_watch_cmd_step_by_log.get(exited_log, -1) <= step_idx:
+                    rewatch_step = step_idx
+                    rewatch_log = exited_log
         if not _is_anomaly_scannable_row(row):
             continue
         if not isinstance(step_idx, int) or step_idx <= last_alerted_step:
             continue
         hits = detect_anomalies_in_text(
-            str(row.get("content", "")),
+            content_str,
             command_hint=cmd_map.get(step_idx, ""),
         )
         if hits:
@@ -363,11 +412,21 @@ def handle_pre_invocation(payload: dict[str, Any]) -> dict[str, Any]:
         watch_msg = (
             f"[RSI-HOOK:WATCH-TRAINING step={unwatched_step}] Background training "
             "launched without a live anomaly watcher. Launch "
-            f"`python3 scripts/watch_run_perf.py {unwatched_log}` in the background "
-            "so mid-run [PERF WARNING], data>15%, gpu_util<75%, or OOM wakes you "
-            "within 15s."
+            f"`python3 scripts/watch_run_perf.py {unwatched_log} --stall-seconds 600` "
+            "in the background so mid-run [PERF WARNING], data>15%, gpu_util<75%, "
+            "LOG_STALL, or OOM wakes you within 15s."
         )
         injected.append({"systemMessage": {"systemMessage": watch_msg}})
+    if rewatch_step >= 0 and rewatch_log:
+        updated_state["last_rewatch_step"] = rewatch_step
+        rewatch_msg = (
+            f"[RSI-HOOK:REWATCH-TRAINING step={rewatch_step}] Prior `watch_run_perf.py` "
+            f"exited on anomaly for `{rewatch_log}` — the job is now UNWATCHED. After "
+            "diagnosing/fixing, either relaunch a watcher on the resumed run or "
+            f"re-attach `python3 scripts/watch_run_perf.py {rewatch_log} --stall-seconds 600` "
+            "immediately so remaining epochs never run blind."
+        )
+        injected.append({"systemMessage": {"systemMessage": rewatch_msg}})
     if not injected:
         return {}
 

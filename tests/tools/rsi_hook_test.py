@@ -614,3 +614,81 @@ def test_cli_script_runs_with_system_python3_under_500ms() -> None:
     out = json.loads(proc.stdout)
     assert out["decision"] == "allow"
     assert out["overwrite"]["CommandLine"].startswith("set -o pipefail\n")
+
+
+def test_pre_tool_use_blocks_bare_colab_exec_without_os_timeout() -> None:
+    blocked = rsi_hook.dispatch_hook(
+        {
+            "hookEventName": "PreToolUse",
+            "toolCall": {
+                "name": "run_command",
+                "args": {
+                    "CommandLine": "~/.local/bin/colab --auth=oauth2 exec -s s1-mg-l4 --timeout 15 -f /tmp/p.py"
+                },
+            },
+        }
+    )
+    assert blocked["decision"] == "deny"
+    assert "COLAB-EXEC-TIMEOUT" in blocked["reason"]
+
+    allowed = rsi_hook.dispatch_hook(
+        {
+            "hookEventName": "PreToolUse",
+            "toolCall": {
+                "name": "run_command",
+                "args": {
+                    "CommandLine": "timeout --kill-after=5 30 ~/.local/bin/colab --auth=oauth2 exec -s s1-mg-l4 --timeout 15 -f /tmp/p.py"
+                },
+            },
+        }
+    )
+    assert allowed == {"decision": "allow"}
+
+
+def test_pre_invocation_reminds_rewatch_after_watcher_anomaly_exit(
+    tmp_path: pathlib.Path,
+) -> None:
+    transcript = tmp_path / "transcript_rewatch.jsonl"
+    art_dir = tmp_path / "art_rewatch"
+    _write_transcript(
+        transcript,
+        [
+            {
+                "step_index": 1,
+                "type": "USER_INPUT",
+                "source": "USER",
+                "content": "monitor",
+            },
+            {
+                "step_index": 5,
+                "type": "SYSTEM_MESSAGE",
+                "source": "SYSTEM",
+                "content": (
+                    'Task id "x/task-9" finished with result:\n'
+                    "Command exited with code 1.\n\nCommand output:\n"
+                    "[watch-run-perf] ANOMALY (LOG_STALL) in /tmp/task-3969.log:\n"
+                    "  no new log bytes for 600s\n"
+                ),
+            },
+        ],
+    )
+    out = rsi_hook.dispatch_hook(
+        {
+            "hookEventName": "PreInvocation",
+            "conversationId": "conv-rewatch",
+            "artifactDirectoryPath": str(art_dir),
+            "transcriptPath": str(transcript),
+        }
+    )
+    msgs = [s["systemMessage"]["systemMessage"] for s in out["injectSteps"]]
+    assert any("REWATCH-TRAINING" in m and "/tmp/task-3969.log" in m for m in msgs)
+    assert any("LOG_STALL" in m for m in msgs)
+
+
+def test_detect_anomalies_catches_log_stall_and_colab_connection_lost() -> None:
+    assert "LOG_STALL" in rsi_hook.detect_anomalies_in_text(
+        "[watch-run-perf] ANOMALY (LOG_STALL) in /tmp/a.log"
+    )
+    assert "COLAB_CONN_LOST" in rsi_hook.detect_anomalies_in_text(
+        "RuntimeError: Connection was lost."
+    )

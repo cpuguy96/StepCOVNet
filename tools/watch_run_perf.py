@@ -42,10 +42,13 @@ def watch_log(
     *,
     interval_s: float = 15.0,
     max_seconds: float = 7200.0,
+    stall_seconds: float = 600.0,
     from_start: bool = False,
 ) -> int:
-    """Tail ``log_path`` until a live anomaly (exit 1) or clean finish (exit 0)."""
-    deadline = time.monotonic() + max(0.1, float(max_seconds))
+    """Tail ``log_path`` until a live anomaly/stall (exit 1) or clean finish (exit 0)."""
+    now0 = time.monotonic()
+    deadline = now0 + max(0.1, float(max_seconds))
+    last_activity = now0
     offset = 0
     if not from_start and log_path.is_file():
         try:
@@ -54,12 +57,15 @@ def watch_log(
             offset = 0
 
     while True:
+        grew = False
         if log_path.is_file():
             try:
                 size = log_path.stat().st_size
                 if size < offset:
                     offset = 0
                 if size > offset:
+                    grew = True
+                    last_activity = time.monotonic()
                     with log_path.open("rb") as fh:
                         fh.seek(offset)
                         raw = fh.read(size - offset)
@@ -73,6 +79,11 @@ def watch_log(
                         )
                         for line in lines[:10]:
                             print(f"  {line}", flush=True)
+                        print(
+                            "[watch-run-perf] Re-attach watch_run_perf.py after "
+                            "diagnosing/fixing so remaining epochs stay monitored.",
+                            flush=True,
+                        )
                         return 1
                     if is_complete:
                         print(
@@ -82,7 +93,22 @@ def watch_log(
                         return 0
             except OSError:
                 pass
-        remaining = deadline - time.monotonic()
+        now = time.monotonic()
+        if not grew and float(stall_seconds) > 0.0:
+            silent_s = now - last_activity
+            if silent_s >= float(stall_seconds):
+                print(
+                    f"[watch-run-perf] ANOMALY (LOG_STALL) in {log_path}: "
+                    f"no new log bytes for {silent_s:.0f}s (threshold={stall_seconds:.0f}s).",
+                    flush=True,
+                )
+                print(
+                    "[watch-run-perf] Re-attach watch_run_perf.py after "
+                    "checking live remote state.",
+                    flush=True,
+                )
+                return 1
+        remaining = deadline - now
         if remaining <= 0.0:
             return 0
         time.sleep(min(max(0.05, float(interval_s)), remaining))
@@ -101,6 +127,12 @@ def main(argv: list[str] | None = None) -> int:
         "--max-seconds", type=float, default=7200.0, help="Max watch duration seconds"
     )
     parser.add_argument(
+        "--stall-seconds",
+        type=float,
+        default=600.0,
+        help="Exit 1 with LOG_STALL if no new log bytes arrive for this many seconds (0 disables)",
+    )
+    parser.add_argument(
         "--from-start",
         action="store_true",
         help="Scan existing file contents from byte 0 instead of current EOF",
@@ -110,6 +142,7 @@ def main(argv: list[str] | None = None) -> int:
         args.log_path,
         interval_s=args.interval,
         max_seconds=args.max_seconds,
+        stall_seconds=args.stall_seconds,
         from_start=args.from_start,
     )
 

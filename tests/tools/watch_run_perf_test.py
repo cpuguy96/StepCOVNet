@@ -41,3 +41,15 @@ def test_watch_run_perf_exits_zero_on_clean_completion(
         log_file, interval_s=0.05, max_seconds=1.0, from_start=True
     )
     assert rc == 0
+
+
+def test_watch_run_perf_exits_one_on_log_stall(tmp_path: pathlib.Path, capsys) -> None:
+    log_file = tmp_path / "stalled.log"
+    log_file.write_text("[ep 001/010] (100.0s data=2.0s gpu=95.0s val=3.0s)\n")
+    rc = watch_run_perf.watch_log(
+        log_file, interval_s=0.05, max_seconds=2.0, stall_seconds=0.15
+    )
+    assert rc == 1
+    out = capsys.readouterr().out
+    assert "LOG_STALL" in out
+    assert "Re-attach watch_run_perf.py" in out
