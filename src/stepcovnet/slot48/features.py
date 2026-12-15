@@ -730,11 +730,22 @@ def beats_to_multi_ssl_tensor(
         else:
             valid = (flat_frame_idxs >= 0) & (flat_frame_idxs < n_mert_frames)
             clipped = np.clip(flat_frame_idxs, 0, n_mert_frames - 1)
-            for s_i in range(0, clipped.size, chunk):
-                e_i = min(clipped.size, s_i + chunk)
+            # Materialize the contiguous [lo:hi+1] slice once for memmaps so
+            # Linux performs linear readahead instead of scattered page faults
+            # across every chunked fancy-index pass.
+            if isinstance(arr, np.memmap) and clipped.size > 0:
+                lo = int(clipped.min())
+                hi = int(clipped.max())
+                src_arr: np.ndarray = np.ascontiguousarray(arr[lo : hi + 1])
+                gather_idxs = clipped - lo
+            else:
+                src_arr = arr
+                gather_idxs = clipped
+            for s_i in range(0, gather_idxs.size, chunk):
+                e_i = min(gather_idxs.size, s_i + chunk)
                 np.copyto(
                     dest_flat[s_i:e_i],
-                    arr[clipped[s_i:e_i]],
+                    src_arr[gather_idxs[s_i:e_i]],
                     casting="unsafe",
                 )
             if not bool(valid.all()):

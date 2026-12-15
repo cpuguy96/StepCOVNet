@@ -6,6 +6,7 @@ import argparse
 import json
 import os
 import pathlib
+import shutil
 import subprocess
 import sys
 import tarfile
@@ -57,6 +58,15 @@ def main() -> int:
     env = os.environ.copy()
     env["PYTHONPATH"] = f"src:{env.get('PYTHONPATH', '')}".rstrip(":")
     env["PYTHONUNBUFFERED"] = "1"
+
+    for raw_p in spec.get("cleanup_paths", []):
+        cp = pathlib.Path(str(raw_p))
+        if cp.exists():
+            print(f"[extract-job] Cleaning up prior path: {cp}", flush=True)
+            if cp.is_dir():
+                shutil.rmtree(cp, ignore_errors=True)
+            else:
+                cp.unlink(missing_ok=True)
 
     pip_pkgs = [str(p) for p in spec.get("pip_install", []) if str(p).strip()]
     if pip_pkgs:

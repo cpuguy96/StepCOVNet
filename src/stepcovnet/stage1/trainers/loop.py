@@ -399,6 +399,22 @@ def train_placement(
         "resolve_song_locality_window", model_builder.resolve_song_locality_window
     )
     train_locality_songs = int(resolve_locality_fn(experiment.dataset))
+    resolve_repeats_fn = common.resolve_facade_hook(
+        "resolve_song_locality_repeats", model_builder.resolve_song_locality_repeats
+    )
+    n_train_songs = len(
+        {
+            str(getattr(ch, "song_key", "") or f"__chart_{i}")
+            for i, ch in enumerate(train_charts)
+        }
+    )
+    train_locality_repeats = int(
+        resolve_repeats_fn(
+            experiment.dataset,
+            n_train_songs,
+            song_locality_songs=train_locality_songs,
+        )
+    )
     train_loader_kwargs: dict[str, Any] = {
         "max_beats": experiment.dataset.max_beats,
         "seed": experiment.run.seed + start_epoch,
@@ -417,6 +433,8 @@ def train_placement(
         train_loader_kwargs["include_hold_context_targets"] = True
     if train_locality_songs > 0:
         train_loader_kwargs["song_locality_songs"] = train_locality_songs
+        if train_locality_repeats > 1:
+            train_loader_kwargs["song_locality_repeats"] = train_locality_repeats
     chart_weights_arr: np.ndarray | None = None
     if experiment.run.density_subdiv_chart_sampling:
         chart_weights_arr = datasets_mod.compute_density_subdiv_chart_weights(

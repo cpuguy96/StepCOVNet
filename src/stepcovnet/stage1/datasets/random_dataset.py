@@ -78,6 +78,7 @@ class ItgptRandomChartDataset(data.IterableDataset[tuple[Any, ...]]):
         pad_buckets: Sequence[int] | None = None,
         teacher_probs_per_chart: Sequence[np.ndarray | None] | None = None,
         song_locality_songs: int = 0,
+        song_locality_repeats: int = 1,
         chart_weights: Sequence[float] | np.ndarray | None = None,
         reuse_audio_buffers: bool = False,
         pin_audio_buffers: bool = False,
@@ -90,6 +91,10 @@ class ItgptRandomChartDataset(data.IterableDataset[tuple[Any, ...]]):
         if int(song_locality_songs) < 0:
             raise ValueError(
                 f"song_locality_songs must be >= 0, got {song_locality_songs}"
+            )
+        if int(song_locality_repeats) < 1:
+            raise ValueError(
+                f"song_locality_repeats must be >= 1, got {song_locality_repeats}"
             )
         if difficulty_source not in constants.DIFFICULTY_SOURCES:
             raise ValueError(
@@ -119,6 +124,7 @@ class ItgptRandomChartDataset(data.IterableDataset[tuple[Any, ...]]):
             else None
         )
         self.song_locality_songs = int(song_locality_songs)
+        self.song_locality_repeats = int(song_locality_repeats)
         self.reuse_audio_buffers = bool(reuse_audio_buffers)
         self.pin_audio_buffers = bool(pin_audio_buffers)
         self._audio_ring: list[np.ndarray | torch.Tensor | None] = [None, None]
@@ -354,7 +360,15 @@ class ItgptRandomChartDataset(data.IterableDataset[tuple[Any, ...]]):
                 block_indices = [
                     idx for sid in block_song_ids for idx in self._song_groups[int(sid)]
                 ]
-                yield self._build_locality_block_batches(block_indices, rng)
+                if self.song_locality_repeats == 1:
+                    yield self._build_locality_block_batches(block_indices, rng)
+                else:
+                    block_batches: list[list[int]] = []
+                    for _ in range(self.song_locality_repeats):
+                        block_batches.extend(
+                            self._build_locality_block_batches(block_indices, rng)
+                        )
+                    yield block_batches
 
     def _collect_block_song_reps(
         self,
@@ -660,6 +674,7 @@ def build_dataloader(
     pad_buckets: Sequence[int] | None = None,
     teacher_probs_per_chart: Sequence[np.ndarray | None] | None = None,
     song_locality_songs: int = 0,
+    song_locality_repeats: int = 1,
     chart_weights: Sequence[float] | np.ndarray | None = None,
     reuse_audio_buffers: bool = False,
     pin_audio_buffers: bool = False,
@@ -713,6 +728,7 @@ def build_dataloader(
         pad_buckets=pad_buckets,
         teacher_probs_per_chart=teacher_probs_per_chart,
         song_locality_songs=song_locality_songs,
+        song_locality_repeats=song_locality_repeats,
         chart_weights=chart_weights,
         reuse_audio_buffers=reuse_audio_buffers,
         pin_audio_buffers=pin_audio_buffers,

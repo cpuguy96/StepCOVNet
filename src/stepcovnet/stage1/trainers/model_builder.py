@@ -662,8 +662,55 @@ def resolve_song_locality_window(
     )
     if effective <= 1:
         return max(0, effective)
+    # On multi-stream lazy runs with >=32-song RAM caches, size each working-set
+    # block to <=45% of cache capacity so curr_block + next_block fit together
+    # in RAM for true double-buffered prefetching (zero block-boundary stalls).
+    if n_ssl_streams >= 2 and effective >= 32:
+        return max(1, (effective * 9) // 20)
     # Keep ~12% headroom for songs split across timing subgroups (#t0, #t1).
     return max(1, effective - (effective // 8))
+
+
+def resolve_song_locality_repeats(
+    dataset_config: config.ItgptDatasetConfig,
+    n_train_songs: int,
+    *,
+    song_locality_songs: int = 0,
+) -> int:
+    """Return in-RAM working-set block repeat count to amortize cold SSL loads.
+
+    When the corpus exceeds the bounded lazy-MERT RAM working set on multi-stream
+    or 48-frame SSL runs, iterating each resident song-block ``K > 1`` times
+    (reshuffled with fresh random phase/jitter/octave/masking augmentations)
+    cuts SSD read bandwidth by ``K``x without shrinking per-batch song diversity.
+
+    Args:
+        dataset_config: ITGPT dataset configuration.
+        n_train_songs: Unique songs in the training split.
+        song_locality_songs: Active song-locality block size (``<= 0`` disables).
+
+    Returns:
+        Positive repeat count (``1`` when disabled or corpus fits in RAM LRU).
+    """
+    if (
+        int(dataset_config.lazy_mert_cache_size) <= 0
+        or int(song_locality_songs) <= 0
+        or int(n_train_songs) <= int(song_locality_songs)
+    ):
+        return 1
+    n_ssl_streams = (
+        1
+        + int(bool(dataset_config.secondary_mert_cache_suffix))
+        + int(bool(dataset_config.tertiary_mert_cache_suffix))
+    )
+    n_frames = int(dataset_config.n_frames_per_beat)
+    if n_ssl_streams >= 3 and n_frames >= 48:
+        return 4
+    if n_ssl_streams >= 3 or (n_ssl_streams >= 2 and n_frames >= 48):
+        return 3
+    if n_ssl_streams >= 2 or n_frames >= 48:
+        return 2
+    return 1
 
 
 __all__ = [
@@ -671,6 +718,7 @@ __all__ = [
     "build_optimizer",
     "compile_placement_blocks",
     "learning_rate_for_step",
+    "resolve_song_locality_repeats",
     "resolve_song_locality_window",
     "resolve_train_num_workers",
     "resolve_train_pin_memory",
