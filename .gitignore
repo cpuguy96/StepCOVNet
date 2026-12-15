@@ -181,6 +181,8 @@ configs/**
 !configs/agent_eval.json
 !configs/rsi_harness.json
 !configs/baselines/**
+!configs/eval/**
+!configs/extraction/**
 !configs/generation/**
 !configs/stage1/**
 !configs/stage2/**
@@ -203,6 +205,7 @@ scripts/*
 !scripts/check_chart_validity.py
 !scripts/check_github_ci.py
 !scripts/ci_annotations.py
+!scripts/colab_e2e_eval_job.py
 !scripts/install_git_hooks.py
 !scripts/git_hooks/
 !scripts/git_hooks/**

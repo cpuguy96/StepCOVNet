@@ -1,0 +1,29 @@
+{
+  "preset_path": "configs/generation/champion.json",
+  "symlinks": [
+    {
+      "src": "data/models_release_v1",
+      "dst": "models/release"
+    }
+  ],
+  "suites": [
+    {
+      "name": "v1_champion_ood_multigenre",
+      "training_index_paths": [
+        "data/ood_multigenre/training_index_clean.json"
+      ],
+      "split": "train",
+      "exclude_difficulties": [
+        "edit"
+      ],
+      "modes": [
+        "e2e",
+        "oracle_grid",
+        "oracle_onsets"
+      ],
+      "extra_args": [
+        "--progress"
+      ]
+    }
+  ]
+}

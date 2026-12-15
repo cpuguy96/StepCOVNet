@@ -476,6 +476,7 @@ class ItgptRandomChartDataset(data.IterableDataset[tuple[Any, ...]]):
         in_flight: dict[str, concurrent.futures.Future[None]],
         warmed_block_keys: set[str],
         *,
+        copy_executor: concurrent.futures.ThreadPoolExecutor | None = None,
         on_ready_to_pack: Callable[[], None] | None = None,
     ) -> tuple[Any, ...]:
         """Materialize ``indices`` overlapping multi-song cold loads, then pack."""
@@ -504,10 +505,10 @@ class ItgptRandomChartDataset(data.IterableDataset[tuple[Any, ...]]):
                 fut.result()
             warmed_block_keys.add(pk)
         if self.batch_size == 1:
-            return self._pack_indices(indices, copy_executor=executor)
+            return self._pack_indices(indices, copy_executor=copy_executor)
         batch_padded = max(self._padded_lengths[i] for i in indices)
         return self._pack_indices(
-            indices, padded_beats=batch_padded, copy_executor=executor
+            indices, padded_beats=batch_padded, copy_executor=copy_executor
         )
 
     def _iter_song_locality(
@@ -537,6 +538,16 @@ class ItgptRandomChartDataset(data.IterableDataset[tuple[Any, ...]]):
         executor = concurrent.futures.ThreadPoolExecutor(
             max_workers=prefetch_workers,
             thread_name_prefix="itgpt-song-prefetch",
+        )
+        # Keep in-RAM batch memcpy isolated from slow SSD lookahead I/O so
+        # warm batches never head-of-line block behind queued next-block loads.
+        copy_executor = (
+            concurrent.futures.ThreadPoolExecutor(
+                max_workers=min(4, self.batch_size),
+                thread_name_prefix="itgpt-batch-copy",
+            )
+            if self.batch_size > 1
+            else None
         )
         try:
             self._schedule_lookahead_songs(
@@ -580,6 +591,7 @@ class ItgptRandomChartDataset(data.IterableDataset[tuple[Any, ...]]):
                         executor,
                         in_flight,
                         warmed_block_keys,
+                        copy_executor=copy_executor,
                         on_ready_to_pack=_schedule_ahead if has_after else None,
                     )
                     if not has_after:
@@ -604,6 +616,8 @@ class ItgptRandomChartDataset(data.IterableDataset[tuple[Any, ...]]):
             for fut in in_flight.values():
                 fut.cancel()
             executor.shutdown(wait=True, cancel_futures=True)
+            if copy_executor is not None:
+                copy_executor.shutdown(wait=True, cancel_futures=True)
 
     def __iter__(self) -> Iterator[tuple[Any, ...]]:
         """Yield packed chart batches indefinitely.

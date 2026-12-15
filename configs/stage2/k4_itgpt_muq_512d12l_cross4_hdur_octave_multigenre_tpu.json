@@ -65,7 +65,7 @@
     "use_future_rhythm_lookahead": true,
     "tempo_octave_aug_prob": 0.35,
     "batch_size": 16,
-    "lazy_audio_cache_size": 512,
+    "lazy_audio_cache_size": 192,
     "audio_cache_dtype": "float16"
   },
   "model": {

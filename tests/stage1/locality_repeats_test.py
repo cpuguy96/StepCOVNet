@@ -167,6 +167,52 @@ class Stage1LocalityRepeatsTest(unittest.TestCase):
             self.assertLessEqual(win * 2, 189)
             self.assertGreaterEqual(win, 80)
 
+    def test_warm_batch_copy_does_not_head_of_line_block_behind_ssd_prefetch(
+        self,
+    ) -> None:
+        import concurrent.futures
+        import threading
+        import time
+
+        gate = threading.Event()
+        stream = np.zeros((64, 48, 3), dtype=np.float32)
+        slots = np.zeros((64, 48), dtype=np.float32)
+        # 2 charts with large >32 MiB combined audio so parallel copy_executor engages.
+        charts = [
+            ddcl_datasets.DdclChart(
+                song_key=f"s{i}",
+                difficulty="hard",
+                meter=5,
+                beat_audio=np.ones((64, 48, 5600), dtype=np.float16),
+                stream=stream,
+                slots=slots,
+                memlen=0,
+            )
+            for i in range(2)
+        ]
+        ds = datasets.ItgptRandomChartDataset(
+            charts, max_beats=64, seed=0, batch_size=2, song_locality_songs=2
+        )
+        prefetch_ex = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+        copy_ex = concurrent.futures.ThreadPoolExecutor(max_workers=2)
+        try:
+            # Saturate prefetch_ex with a blocked SSD I/O task.
+            prefetch_ex.submit(gate.wait, 5.0)
+            t0 = time.monotonic()
+            ds._pack_batch_with_overlap(
+                [0, 1],
+                prefetch_ex,
+                {},
+                {"s0", "s1"},
+                copy_executor=copy_ex,
+            )
+            elapsed = time.monotonic() - t0
+            self.assertLess(elapsed, 1.0)
+        finally:
+            gate.set()
+            prefetch_ex.shutdown(wait=True, cancel_futures=True)
+            copy_ex.shutdown(wait=True, cancel_futures=True)
+
 
 if __name__ == "__main__":
     unittest.main()
