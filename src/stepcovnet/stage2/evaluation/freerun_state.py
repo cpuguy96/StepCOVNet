@@ -619,6 +619,7 @@ def precompute_seq_audio_and_biaudio(
     pre_aux_pad_t: torch.Tensor | None = None,
     pre_valid_pad_t: torch.Tensor | None = None,
     shared_aud_cache: dict[Any, Any] | None = None,
+    biaudio_chunk_size: int | None = None,
 ) -> tuple[torch.Tensor | None, torch.Tensor | None, torch.Tensor, torch.Tensor | None]:
     """Precompute non-autoregressive audio_ctx and biaudio_ctx for sequence models."""
     b_cnt = len(mb)
@@ -683,12 +684,33 @@ def precompute_seq_audio_and_biaudio(
 
     pre_biaudio_ctx: torch.Tensor | None = None
     if mc.use_biaudio_encoder:
-        with runtime.autocast_context(device, amp_dtype):
-            pre_biaudio_ctx = seq_model.encode_biaudio_context(
-                aux_pad_t,
-                audio_ctx=pre_audio_ctx,
-                valid_mask=valid_pad_t,
+        if biaudio_chunk_size is not None:
+            biaudio_chunk_b = max(1, int(biaudio_chunk_size))
+        else:
+            biaudio_chunk_b = (
+                4 if (device.type == "cuda" and b_cnt > 4 and max_n >= 1024) else b_cnt
             )
+        with runtime.autocast_context(device, amp_dtype):
+            if b_cnt <= biaudio_chunk_b:
+                pre_biaudio_ctx = seq_model.encode_biaudio_context(
+                    aux_pad_t,
+                    audio_ctx=pre_audio_ctx,
+                    valid_mask=valid_pad_t,
+                )
+            else:
+                bi_chunks: list[torch.Tensor] = []
+                for b0 in range(0, b_cnt, biaudio_chunk_b):
+                    b1 = min(b_cnt, b0 + biaudio_chunk_b)
+                    ac_c = pre_audio_ctx[b0:b1] if pre_audio_ctx is not None else None
+                    vm_c = valid_pad_t[b0:b1] if valid_pad_t is not None else None
+                    bi_chunks.append(
+                        seq_model.encode_biaudio_context(
+                            aux_pad_t[b0:b1],
+                            audio_ctx=ac_c,
+                            valid_mask=vm_c,
+                        )
+                    )
+                pre_biaudio_ctx = torch.cat(bi_chunks, dim=0)
     return pre_audio_ctx, pre_biaudio_ctx, aux_pad_t, valid_pad_t
 
 
