@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+import dataclasses
+import io
 import json
 import math
 import pathlib
+import pickle
+import zipfile
 from collections.abc import Sequence
 from typing import Any
 
@@ -269,9 +273,155 @@ def merge_teacher_bundles(
     }
 
 
+class _CheckpointMetaUnpickler(pickle.Unpickler):
+    def persistent_load(self, pid: Any) -> Any:
+        return None
+
+    def find_class(self, module_name: str, global_name: str) -> Any:
+        if module_name == "torch._utils":
+            return lambda *_args, **_kwargs: None
+        return super().find_class(module_name, global_name)
+
+
+def _peek_checkpoint_meta(
+    ckpt_path: str | pathlib.Path,
+) -> tuple[str, int, str]:
+    """Read ``(mert_file_suffix, audio_radius, model_type)`` without loading weights."""
+    try:
+        with zipfile.ZipFile(pathlib.Path(ckpt_path), "r") as zf:
+            pkl_name = next(
+                n for n in zf.namelist() if n.endswith("/data.pkl") or n == "data.pkl"
+            )
+            obj = _CheckpointMetaUnpickler(io.BytesIO(zf.read(pkl_name))).load()
+        exp_d = obj["experiment"]
+        ds_d = exp_d["dataset"]
+        m_d = exp_d.get("model", {})
+        return (
+            str(ds_d.get("mert_file_suffix", "")),
+            int(ds_d["audio_radius"]),
+            str(m_d.get("model_type", "")),
+        )
+    except (
+        OSError,
+        zipfile.BadZipFile,
+        KeyError,
+        TypeError,
+        ValueError,
+        StopIteration,
+        pickle.UnpicklingError,
+        AttributeError,
+        EOFError,
+    ):
+        return ("", -1, "")
+
+
+def peek_checkpoint_audio_radius(ckpt_path: str | pathlib.Path) -> int:
+    """Read ``dataset.audio_radius`` from a zip checkpoint without loading weights."""
+    return _peek_checkpoint_meta(ckpt_path)[1]
+
+
+def override_corpus_fields(
+    base_ds: config.SelectionDatasetConfig,
+    override_ds: config.SelectionDatasetConfig | None,
+) -> config.SelectionDatasetConfig:
+    """Apply corpus/split source overrides while keeping model feature settings."""
+    if override_ds is None:
+        return base_ds
+    return dataclasses.replace(
+        base_ds,
+        training_index_path=override_ds.training_index_path,
+        data_root=override_ds.data_root,
+        extra_sources=override_ds.extra_sources,
+        include_bundles=override_ds.include_bundles,
+        exclude_bundles=override_ds.exclude_bundles,
+        exclude_difficulties=override_ds.exclude_difficulties,
+        exclude_normalized_ids=override_ds.exclude_normalized_ids,
+        max_train_songs=override_ds.max_train_songs,
+        max_val_songs=override_ds.max_val_songs,
+    )
+
+
+def dataset_cache_key(
+    ds_cfg: config.SelectionDatasetConfig, split: str
+) -> tuple[Any, ...]:
+    """Build hashable key identifying identical split-loading configurations."""
+    return (
+        split,
+        ds_cfg.training_index_path,
+        ds_cfg.data_root,
+        ds_cfg.extra_sources,
+        ds_cfg.audio_feature_type,
+        ds_cfg.mert_features_dir,
+        ds_cfg.mert_file_suffix,
+        ds_cfg.secondary_mert_file_suffix,
+        ds_cfg.include_bundles,
+        ds_cfg.exclude_bundles,
+        ds_cfg.exclude_difficulties,
+        ds_cfg.exclude_normalized_ids,
+        ds_cfg.max_train_songs,
+        ds_cfg.max_val_songs,
+        ds_cfg.audio_cache_dtype,
+    )
+
+
+def _partition_charts_by_song_budget(
+    charts: Sequence[datasets.SelectionChart],
+    max_songs: int,
+) -> list[tuple[list[int], list[datasets.SelectionChart]]]:
+    """Group ``charts`` into song-coherent chunks of at most ``max_songs`` songs.
+
+    Keeps all difficulty charts of each song together so bounded LRU audio
+    caches stay 100% hot across difficulties and across all models sharing the
+    same ``(mert_suffix, audio_radius)`` group.
+    """
+    if not charts:
+        return []
+    budget = int(max_songs)
+    if budget <= 0:
+        return [(list(range(len(charts))), list(charts))]
+    by_song: dict[str, list[int]] = {}
+    for idx, ch in enumerate(charts):
+        by_song.setdefault(ch.song_key, []).append(idx)
+    if len(by_song) <= budget:
+        return [(list(range(len(charts))), list(charts))]
+    song_keys = list(by_song.keys())
+    chunks: list[tuple[list[int], list[datasets.SelectionChart]]] = []
+    for start in range(0, len(song_keys), budget):
+        idxs: list[int] = []
+        for sk in song_keys[start : start + budget]:
+            idxs.extend(by_song[sk])
+        chunks.append((idxs, [charts[i] for i in idxs]))
+    return chunks
+
+
+def _group_exec_order(
+    exec_order: Sequence[int],
+    peeked_meta: Sequence[tuple[str, int, str]],
+    peeked_radii: Sequence[int],
+) -> list[list[int]]:
+    """Group consecutive ``exec_order`` models that share ``(mert_suffix, radius)``."""
+    groups: list[list[int]] = []
+    for m_idx in exec_order:
+        suffix, _, _ = peeked_meta[m_idx]
+        radius = int(peeked_radii[m_idx])
+        if (
+            groups
+            and radius >= 0
+            and int(peeked_radii[groups[-1][0]]) == radius
+            and peeked_meta[groups[-1][0]][0] == suffix
+        ):
+            groups[-1].append(m_idx)
+        else:
+            groups.append([m_idx])
+    return groups
+
+
 __all__ = [
+    "dataset_cache_key",
     "logits_to_probs",
     "merge_teacher_bundles",
+    "override_corpus_fields",
     "pack_chart_distribution",
+    "peek_checkpoint_audio_radius",
     "write_teacher_bundle",
 ]

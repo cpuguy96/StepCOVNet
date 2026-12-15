@@ -6,12 +6,9 @@ import contextlib
 import ctypes
 import dataclasses
 import gc
-import io
 import os
 import pathlib
-import pickle
 import time
-import zipfile
 from collections.abc import Sequence
 from typing import Any
 
@@ -31,58 +28,17 @@ from stepcovnet.stage2 import (
 LOW_RAM_BYTES = 24 * 1024**3
 LOW_RAM_LAZY_CACHE_CAP = 48
 
+_group_exec_order = teacher_bundle_io._group_exec_order
+_partition_charts_by_song_budget = teacher_bundle_io._partition_charts_by_song_budget
+_peek_checkpoint_meta = teacher_bundle_io._peek_checkpoint_meta
 _teacher_micro_from_totals = teacher_bundle_io._teacher_micro_from_totals
+dataset_cache_key = teacher_bundle_io.dataset_cache_key
 logits_to_probs = teacher_bundle_io.logits_to_probs
 merge_teacher_bundles = teacher_bundle_io.merge_teacher_bundles
+override_corpus_fields = teacher_bundle_io.override_corpus_fields
 pack_chart_distribution = teacher_bundle_io.pack_chart_distribution
+peek_checkpoint_audio_radius = teacher_bundle_io.peek_checkpoint_audio_radius
 write_teacher_bundle = teacher_bundle_io.write_teacher_bundle
-
-
-class _CheckpointMetaUnpickler(pickle.Unpickler):
-    def persistent_load(self, pid: Any) -> Any:
-        return None
-
-    def find_class(self, module_name: str, global_name: str) -> Any:
-        if module_name == "torch._utils":
-            return lambda *_args, **_kwargs: None
-        return super().find_class(module_name, global_name)
-
-
-def _peek_checkpoint_meta(
-    ckpt_path: str | pathlib.Path,
-) -> tuple[str, int, str]:
-    """Read ``(mert_file_suffix, audio_radius, model_type)`` without loading weights."""
-    try:
-        with zipfile.ZipFile(pathlib.Path(ckpt_path), "r") as zf:
-            pkl_name = next(
-                n for n in zf.namelist() if n.endswith("/data.pkl") or n == "data.pkl"
-            )
-            obj = _CheckpointMetaUnpickler(io.BytesIO(zf.read(pkl_name))).load()
-        exp_d = obj["experiment"]
-        ds_d = exp_d["dataset"]
-        m_d = exp_d.get("model", {})
-        return (
-            str(ds_d.get("mert_file_suffix", "")),
-            int(ds_d["audio_radius"]),
-            str(m_d.get("model_type", "")),
-        )
-    except (
-        OSError,
-        zipfile.BadZipFile,
-        KeyError,
-        TypeError,
-        ValueError,
-        StopIteration,
-        pickle.UnpicklingError,
-        AttributeError,
-        EOFError,
-    ):
-        return ("", -1, "")
-
-
-def peek_checkpoint_audio_radius(ckpt_path: str | pathlib.Path) -> int:
-    """Read ``dataset.audio_radius`` from a zip checkpoint without loading weights."""
-    return _peek_checkpoint_meta(ckpt_path)[1]
 
 
 def is_low_ram_host(*, os_mod: Any = os) -> bool:
@@ -106,50 +62,6 @@ def resolve_lazy_audio_cache_size(
     if is_low_ram_host(os_mod=os_mod):
         return min(base, LOW_RAM_LAZY_CACHE_CAP)
     return base
-
-
-def override_corpus_fields(
-    base_ds: config.SelectionDatasetConfig,
-    override_ds: config.SelectionDatasetConfig | None,
-) -> config.SelectionDatasetConfig:
-    """Apply corpus/split source overrides while keeping model feature settings."""
-    if override_ds is None:
-        return base_ds
-    return dataclasses.replace(
-        base_ds,
-        training_index_path=override_ds.training_index_path,
-        data_root=override_ds.data_root,
-        extra_sources=override_ds.extra_sources,
-        include_bundles=override_ds.include_bundles,
-        exclude_bundles=override_ds.exclude_bundles,
-        exclude_difficulties=override_ds.exclude_difficulties,
-        exclude_normalized_ids=override_ds.exclude_normalized_ids,
-        max_train_songs=override_ds.max_train_songs,
-        max_val_songs=override_ds.max_val_songs,
-    )
-
-
-def dataset_cache_key(
-    ds_cfg: config.SelectionDatasetConfig, split: str
-) -> tuple[Any, ...]:
-    """Build hashable key identifying identical split-loading configurations."""
-    return (
-        split,
-        ds_cfg.training_index_path,
-        ds_cfg.data_root,
-        ds_cfg.extra_sources,
-        ds_cfg.audio_feature_type,
-        ds_cfg.mert_features_dir,
-        ds_cfg.mert_file_suffix,
-        ds_cfg.secondary_mert_file_suffix,
-        ds_cfg.include_bundles,
-        ds_cfg.exclude_bundles,
-        ds_cfg.exclude_difficulties,
-        ds_cfg.exclude_normalized_ids,
-        ds_cfg.max_train_songs,
-        ds_cfg.max_val_songs,
-        ds_cfg.audio_cache_dtype,
-    )
 
 
 def _validate_aligned_charts(
@@ -288,132 +200,259 @@ def cache_selection_teacher_logits(
         is_ddcl_or_unknown = (not mtype_i) or ("ddcl" in mtype_i.lower())
         group_needs_ddcl[gkey] = group_needs_ddcl.get(gkey, False) or is_ddcl_or_unknown
 
-    for step_pos, m_idx in enumerate(exec_order):
-        ckpt_path = checkpoint_paths[m_idx]
-        t_ckpt = time.monotonic()
-        mdl, exp, _ = models.load_selection_checkpoint(ckpt_path, device=target_device)
-        eff_ds = override_corpus_fields(exp.dataset, override_ds)
-        eff_ds = dataclasses.replace(
-            eff_ds,
-            lazy_audio_cache_size=resolve_lazy_audio_cache_size(
-                int(lazy_audio_cache_size),
-                int(eff_ds.lazy_audio_cache_size),
-                os_mod=os_mod,
-            ),
-        )
-        cache_key = dataset_cache_key(eff_ds, split)
-        if cache_key not in chart_cache:
-            # Evict stale feature backbones (e.g. MuQ -> MERT) before loading a new split.
-            if chart_cache:
-                for old_charts in chart_cache.values():
-                    _clear_charts_aux_cache(old_charts)
-                chart_cache.clear()
-                last_prewarmed_radius.clear()
-                gc.collect()
-                _trim_host_memory()
-            loaded_charts = datasets.load_selection_split(eff_ds, split=split)
-            if max_charts is not None and max_charts > 0:
-                loaded_charts = loaded_charts[: int(max_charts)]
-            chart_cache[cache_key] = loaded_charts
-        m_charts = chart_cache[cache_key]
+    exec_groups = _group_exec_order(exec_order, peeked_meta, peeked_radii)
+    completed_models = 0
 
-        if step_pos == 0:
-            seen_keys: set[tuple[str, str]] = set()
-            for ch in m_charts:
-                ref_meta.append(
-                    (
-                        ch.song_key,
-                        ch.difficulty,
-                        int(ch.n_steps),
-                        np.asarray(ch.arrow_codes, dtype=np.int64).copy(),
-                    )
-                )
-                if ch.n_steps == 0:
-                    accum.append(
-                        np.zeros((0, constants.N_ARROW_CLASSES), dtype=np.float32)
-                    )
-                    continue
-                key = (ch.song_key, ch.difficulty)
-                if key in seen_keys:
-                    raise ValueError(
-                        f"Duplicate chart key {key!r} encountered when caching KD bundle"
-                    )
-                seen_keys.add(key)
-                accum.append(
-                    np.zeros((ch.n_steps, constants.N_ARROW_CLASSES), dtype=np.float32)
-                )
-        else:
-            _validate_aligned_charts(ref_meta, m_charts, m_idx)
+    for g_pos, group_indices in enumerate(exec_groups):
+        t_group = time.monotonic()
+        loaded_group: list[
+            tuple[
+                int,
+                str | pathlib.Path,
+                torch.nn.Module,
+                config.SelectionExperimentConfig,
+                config.SelectionDatasetConfig,
+                tuple[Any, ...],
+                int,
+            ]
+        ] = []
+        swap_cuda = len(group_indices) > 1 and target_device.type == "cuda"
+        load_dev = torch.device("cpu") if swap_cuda else target_device
 
-        if (
-            eff_ds.audio_feature_type == constants.AUDIO_TYPE_MERT
-            and last_prewarmed_radius.get(cache_key) != int(eff_ds.audio_radius)
-        ):
-            # Evict previous radius's _aux_cache so multi-radius runs never stack 2x RAM.
-            if cache_key in last_prewarmed_radius:
-                _clear_charts_aux_cache(m_charts)
-                gc.collect()
-                _trim_host_memory()
-            need_ddcl_pooled = group_needs_ddcl.get(
-                (str(eff_ds.mert_file_suffix), int(eff_ds.audio_radius)), True
-            ) or ("ddcl" in str(exp.model.model_type).lower())
-            datasets.precompute_selection_aux(
-                m_charts,
+        for m_idx in group_indices:
+            ckpt_path = checkpoint_paths[m_idx]
+            mdl, exp, _ = models.load_selection_checkpoint(ckpt_path, device=load_dev)
+            eff_ds = override_corpus_fields(exp.dataset, override_ds)
+            eff_ds = dataclasses.replace(
                 eff_ds,
-                max_aux_cache_bytes=0,
-                include_ddcl_mert_pooled=need_ddcl_pooled,
-                num_workers=int(prewarm_workers),
+                lazy_audio_cache_size=resolve_lazy_audio_cache_size(
+                    int(lazy_audio_cache_size),
+                    int(eff_ds.lazy_audio_cache_size),
+                    os_mod=os_mod,
+                ),
             )
-            last_prewarmed_radius[cache_key] = int(eff_ds.audio_radius)
+            cache_key = dataset_cache_key(eff_ds, split)
+            eff_ddcl_target_steps = evaluation.resolve_effective_ddcl_target_steps(
+                int(ddcl_target_steps), exp, target_device
+            )
+            loaded_group.append(
+                (
+                    m_idx,
+                    ckpt_path,
+                    mdl,
+                    exp,
+                    eff_ds,
+                    cache_key,
+                    eff_ddcl_target_steps,
+                )
+            )
 
-        weight_m = float(norm_weights[m_idx])
-        eff_ddcl_target_steps = evaluation.resolve_effective_ddcl_target_steps(
-            int(ddcl_target_steps), exp, target_device
-        )
-
-        per_chart_logits = evaluation.predict_charts_logits_batched(
-            mdl,
-            m_charts,
-            exp,
-            device=target_device,
-            k4_tta=k4_tta,
-            blend_mode=blend_mode,
-            eval_chart_batch_size=max(1, int(batch_size)),
-            ddcl_batch_size=max(1, int(ddcl_batch_size)),
-            precision=eval_precision,
-            ddcl_target_steps=eff_ddcl_target_steps,
-        )
-        for c_idx, (ch, logits_m) in enumerate(
-            zip(m_charts, per_chart_logits, strict=True)
-        ):
-            if ch.n_steps == 0:
-                continue
-            if blend_mode == "probs":
-                accum[c_idx] += weight_m * logits_to_probs(logits_m, temperature=1.0)
+        # Split further if resolved cache_key / audio_radius diverged after loading.
+        subgroups: list[list[Any]] = []
+        for item in loaded_group:
+            if (
+                subgroups
+                and subgroups[-1][0][5] == item[5]
+                and int(subgroups[-1][0][4].audio_radius) == int(item[4].audio_radius)
+            ):
+                subgroups[-1].append(item)
             else:
-                accum[c_idx] += weight_m * logits_m.astype(np.float32, copy=False)
+                subgroups.append([item])
 
-        if n_models > 1 and low_ram_check():
-            for ch in m_charts:
-                ch._aux_cache.clear()
-        del per_chart_logits, mdl
-        if target_device.type != "cpu" or len(m_charts) >= 16:
+        for sub in subgroups:
+            _, _, _, exp0, eff_ds0, cache_key, _ = sub[0]
+            if cache_key not in chart_cache:
+                # Evict stale feature backbones (e.g. MuQ -> MERT) before loading a new split.
+                if chart_cache:
+                    for old_charts in chart_cache.values():
+                        _clear_charts_aux_cache(old_charts)
+                    chart_cache.clear()
+                    last_prewarmed_radius.clear()
+                    gc.collect()
+                    _trim_host_memory()
+                loaded_charts = datasets.load_selection_split(eff_ds0, split=split)
+                if max_charts is not None and max_charts > 0:
+                    loaded_charts = loaded_charts[: int(max_charts)]
+                chart_cache[cache_key] = loaded_charts
+            m_charts = chart_cache[cache_key]
+
+            if not ref_meta:
+                seen_keys: set[tuple[str, str]] = set()
+                for ch in m_charts:
+                    ref_meta.append(
+                        (
+                            ch.song_key,
+                            ch.difficulty,
+                            int(ch.n_steps),
+                            np.asarray(ch.arrow_codes, dtype=np.int64).copy(),
+                        )
+                    )
+                    if ch.n_steps == 0:
+                        accum.append(
+                            np.zeros((0, constants.N_ARROW_CLASSES), dtype=np.float32)
+                        )
+                        continue
+                    key = (ch.song_key, ch.difficulty)
+                    if key in seen_keys:
+                        raise ValueError(
+                            f"Duplicate chart key {key!r} encountered when caching KD bundle"
+                        )
+                    seen_keys.add(key)
+                    accum.append(
+                        np.zeros(
+                            (ch.n_steps, constants.N_ARROW_CLASSES), dtype=np.float32
+                        )
+                    )
+            else:
+                _validate_aligned_charts(ref_meta, m_charts, sub[0][0])
+
+            song_chunks = _partition_charts_by_song_budget(
+                m_charts, max_songs=int(eff_ds0.lazy_audio_cache_size)
+            )
+            n_chunks = len(song_chunks)
+            need_ddcl_pooled = group_needs_ddcl.get(
+                (str(eff_ds0.mert_file_suffix), int(eff_ds0.audio_radius)), True
+            ) or any("ddcl" in str(it[3].model.model_type).lower() for it in sub)
+            chunk_precompute_aux = (
+                eff_ds0.audio_feature_type == constants.AUDIO_TYPE_MERT
+                and need_ddcl_pooled
+                and n_chunks > 1
+                and low_ram_check()
+            )
+            if (
+                eff_ds0.audio_feature_type == constants.AUDIO_TYPE_MERT
+                and not chunk_precompute_aux
+                and last_prewarmed_radius.get(cache_key) != int(eff_ds0.audio_radius)
+            ):
+                # Evict previous radius's _aux_cache so multi-radius runs never stack 2x RAM.
+                if cache_key in last_prewarmed_radius:
+                    _clear_charts_aux_cache(m_charts)
+                    gc.collect()
+                    _trim_host_memory()
+                datasets.precompute_selection_aux(
+                    m_charts,
+                    eff_ds0,
+                    max_aux_cache_bytes=0,
+                    include_ddcl_mert_pooled=need_ddcl_pooled,
+                    num_workers=int(prewarm_workers),
+                )
+                last_prewarmed_radius[cache_key] = int(eff_ds0.audio_radius)
+            elif chunk_precompute_aux and cache_key in last_prewarmed_radius:
+                _clear_charts_aux_cache(m_charts)
+                last_prewarmed_radius.pop(cache_key, None)
+                gc.collect()
+                _trim_host_memory()
+
+            log_stride = max(1, n_chunks // 10)
+            model_dt: dict[int, float] = {it[0]: 0.0 for it in sub}
+            charts_done = 0
+
+            for chunk_pos, (orig_indices, chunk_charts) in enumerate(song_chunks):
+                if chunk_precompute_aux:
+                    datasets.precompute_selection_aux(
+                        chunk_charts,
+                        eff_ds0,
+                        max_aux_cache_bytes=0,
+                        include_ddcl_mert_pooled=True,
+                        num_workers=min(2, max(1, int(prewarm_workers) or 2)),
+                    )
+                for (
+                    m_idx,
+                    _ckpt_p,
+                    mdl,
+                    exp,
+                    _eff_ds,
+                    _ckey,
+                    eff_ddcl_target_steps,
+                ) in sub:
+                    t_m = time.monotonic()
+                    if swap_cuda:
+                        mdl.to(target_device)
+                    weight_m = float(norm_weights[m_idx])
+                    per_chart_logits = evaluation.predict_charts_logits_batched(
+                        mdl,
+                        chunk_charts,
+                        exp,
+                        device=target_device,
+                        k4_tta=k4_tta,
+                        blend_mode=blend_mode,
+                        eval_chart_batch_size=max(1, int(batch_size)),
+                        ddcl_batch_size=max(1, int(ddcl_batch_size)),
+                        precision=eval_precision,
+                        ddcl_target_steps=eff_ddcl_target_steps,
+                    )
+                    for orig_idx, ch, logits_m in zip(
+                        orig_indices, chunk_charts, per_chart_logits, strict=True
+                    ):
+                        if ch.n_steps == 0:
+                            continue
+                        if blend_mode == "probs":
+                            accum[orig_idx] += weight_m * logits_to_probs(
+                                logits_m, temperature=1.0
+                            )
+                        else:
+                            accum[orig_idx] += weight_m * logits_m.astype(
+                                np.float32, copy=False
+                            )
+                    del per_chart_logits
+                    if swap_cuda:
+                        mdl.to("cpu")
+                    model_dt[m_idx] += time.monotonic() - t_m
+                charts_done += len(chunk_charts)
+                if n_chunks > 1:
+                    _clear_charts_aux_cache(chunk_charts)
+                    if (chunk_pos + 1) % 2 == 0:
+                        gc.collect()
+                        _trim_host_memory()
+                if n_chunks > 1 and (
+                    chunk_pos == 0
+                    or (chunk_pos + 1) % log_stride == 0
+                    or chunk_pos + 1 == n_chunks
+                ):
+                    g_elapsed = time.monotonic() - t_group
+                    g_eta = (g_elapsed / (chunk_pos + 1)) * max(
+                        0, n_chunks - (chunk_pos + 1)
+                    )
+                    print(
+                        f"[cache teacher KD] group {g_pos + 1}/{len(exec_groups)} "
+                        f"({len(sub)} models, r={eff_ds0.audio_radius}) "
+                        f"chunk {chunk_pos + 1}/{n_chunks} "
+                        f"({charts_done}/{len(m_charts)} charts, "
+                        f"elapsed={g_elapsed:.1f}s, group_eta={g_eta:.1f}s)",
+                        flush=True,
+                    )
+
+            if n_chunks > 1 or (n_models > 1 and low_ram_check()):
+                _clear_charts_aux_cache(m_charts)
+                last_prewarmed_radius.pop(cache_key, None)
+            for (
+                m_idx,
+                ckpt_path,
+                _mdl,
+                exp,
+                _eff_ds,
+                _ckey,
+                eff_ddcl_target_steps,
+            ) in sub:
+                completed_models += 1
+                elapsed = time.monotonic() - t_all
+                eta = (elapsed / completed_models) * max(0, n_models - completed_models)
+                ckpt_p = pathlib.Path(ckpt_path)
+                print(
+                    f"[cache teacher KD] [{completed_models}/{n_models}] "
+                    f"{exp.model.model_type} {ckpt_p.parent.name}/{ckpt_p.name} "
+                    f"w={float(norm_weights[m_idx]):.4f} "
+                    f"ddcl_tgt={eff_ddcl_target_steps} done in {model_dt[m_idx]:.1f}s "
+                    f"(elapsed={elapsed:.1f}s, eta={eta:.1f}s)",
+                    flush=True,
+                )
+
+        del loaded_group, subgroups
+        if target_device.type != "cpu" or (chart_cache and len(m_charts) >= 16):
             gc.collect()
             _trim_host_memory()
         if target_device.type == "cuda":
             torch.cuda.empty_cache()
-
-        dt = time.monotonic() - t_ckpt
-        elapsed = time.monotonic() - t_all
-        eta = (elapsed / (step_pos + 1)) * max(0, n_models - (step_pos + 1))
-        ckpt_p = pathlib.Path(ckpt_path)
-        print(
-            f"[cache teacher KD] [{step_pos + 1}/{n_models}] {exp.model.model_type} "
-            f"{ckpt_p.parent.name}/{ckpt_p.name} w={weight_m:.4f} "
-            f"ddcl_tgt={eff_ddcl_target_steps} done in {dt:.1f}s "
-            f"(elapsed={elapsed:.1f}s, eta={eta:.1f}s)",
-            flush=True,
-        )
 
     if low_ram_check():
         for old_charts in chart_cache.values():

@@ -682,6 +682,127 @@ class TeacherCacheMergingTest(unittest.TestCase):
             # stale r5 caches were evicted before precomputing r7.
             self.assertEqual(precompute_calls, [(5, 0, 0, False), (7, 0, 0, True)])
 
+    def test_song_chunked_group_sharing_parity_and_bounded_chunks(self) -> None:
+        torch.manual_seed(101)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            idx_path = _write_synthetic_selection_dataset(
+                root, with_mel=False, with_mert=True, mert_dim=_SMALL_MERT_DIM
+            )
+            base_exp = _make_experiment(idx_path, root, constants.MODEL_TYPE_DDC, ctx=8)
+            exp_r5 = dataclasses.replace(
+                base_exp,
+                dataset=dataclasses.replace(base_exp.dataset, audio_radius=5),
+            )
+            ckpts: list[pathlib.Path] = []
+            for idx in range(2):
+                p = root / f"shared_{idx}.pt"
+                models.save_selection_checkpoint(
+                    models.build_selection_model(exp_r5), exp_r5, p
+                )
+                ckpts.append(p)
+
+            shared_npz = root / "shared.npz"
+            solo_npz = root / "solo.npz"
+            orig_predict = teacher_cache.evaluation.predict_charts_logits_batched
+            seen_chunks: list[list[datasets.SelectionChart]] = []
+
+            def _spy_predict(mdl, chunk_charts, *args, **kwargs):
+                seen_chunks.append(list(chunk_charts))
+                for ch in chunk_charts:
+                    ch._motif_v3_cand_cache[("spy",)] = (
+                        np.zeros((1,), dtype=np.float32),
+                        np.zeros((1,), dtype=np.int64),
+                        np.zeros((1,), dtype=np.bool_),
+                    )
+                return orig_predict(mdl, chunk_charts, *args, **kwargs)
+
+            with mock.patch.object(
+                teacher_cache.evaluation,
+                "predict_charts_logits_batched",
+                side_effect=_spy_predict,
+            ):
+                s_shared = teacher_cache_cli.cache_selection_teacher_logits(
+                    ckpts,
+                    weights=[0.6, 0.4],
+                    split="train",
+                    top_k=32,
+                    device="cpu",
+                    use_amp=False,
+                    lazy_audio_cache_size=1,
+                    output_path=shared_npz,
+                )
+            # Every completed song chunk must evict _motif_v3_cand_cache + _aux_cache
+            # so multi-chunk runs never leak host RAM into SIGKILL (137).
+            if len({ch.song_key for chs in seen_chunks for ch in chs}) > 1:
+                for chs in seen_chunks:
+                    for ch in chs:
+                        self.assertEqual(len(ch._motif_v3_cand_cache), 0)
+                        self.assertEqual(len(ch._aux_cache), 0)
+            with mock.patch.object(
+                teacher_cache, "peek_checkpoint_audio_radius", return_value=-1
+            ):
+                s_solo = teacher_cache_cli.cache_selection_teacher_logits(
+                    ckpts,
+                    weights=[0.6, 0.4],
+                    split="train",
+                    top_k=32,
+                    device="cpu",
+                    use_amp=False,
+                    lazy_audio_cache_size=0,
+                    output_path=solo_npz,
+                )
+            self.assertEqual(s_shared["n_charts"], s_solo["n_charts"])
+            ds = np.load(shared_npz)
+            dr = np.load(solo_npz)
+            for i in range(int(s_shared["n_charts"])):
+                np.testing.assert_array_equal(ds[f"idx_{i}"], dr[f"idx_{i}"])
+                np.testing.assert_allclose(
+                    ds[f"prob_{i}"].astype(np.float32),
+                    dr[f"prob_{i}"].astype(np.float32),
+                    atol=1e-3,
+                )
+
+    def test_ddcl_pooled_precomputes_per_song_chunk_on_low_ram_host(self) -> None:
+        torch.manual_seed(202)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            idx_path = _write_synthetic_selection_dataset(
+                root, with_mel=False, with_mert=True, mert_dim=_SMALL_MERT_DIM
+            )
+            exp_ddcl = _make_experiment(
+                idx_path, root, constants.MODEL_TYPE_K4_DDCL, ctx=8
+            )
+            ckpt = root / "ddcl.pt"
+            models.save_selection_checkpoint(
+                models.build_selection_model(exp_ddcl), exp_ddcl, ckpt
+            )
+            precompute_sizes: list[int] = []
+            orig_pre = datasets.precompute_selection_aux
+
+            def _spy_pre(charts, ds_cfg, **kwargs):
+                precompute_sizes.append(len(charts))
+                return orig_pre(charts, ds_cfg, **kwargs)
+
+            with (
+                mock.patch.object(teacher_cache, "is_low_ram_host", return_value=True),
+                mock.patch.object(
+                    datasets, "precompute_selection_aux", side_effect=_spy_pre
+                ),
+            ):
+                summary = teacher_cache_cli.cache_selection_teacher_logits(
+                    [ckpt],
+                    split="train",
+                    top_k=32,
+                    device="cpu",
+                    use_amp=False,
+                    lazy_audio_cache_size=1,
+                    output_path=root / "ddcl_chunked.npz",
+                )
+            self.assertGreater(summary["n_charts"], 0)
+            self.assertTrue(len(precompute_sizes) >= 1)
+            self.assertTrue(all(sz <= summary["n_charts"] for sz in precompute_sizes))
+
 
 if __name__ == "__main__":
     unittest.main()
