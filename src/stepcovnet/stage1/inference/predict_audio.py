@@ -435,6 +435,7 @@ def predict_itgpt_pack_from_audio(
     if (
         use_audio_density_prior
         and beat_transient is None
+        and audio_cache.needs_spectral48_44k_transient(itgpt_model)
         and tuple(difficulties) == loaders.DEFAULT_DIFFICULTY_PACK
         and pathlib.Path(audio_path).is_file()
     ):
