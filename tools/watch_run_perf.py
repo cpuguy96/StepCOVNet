@@ -21,30 +21,17 @@ _COMPLETION_MARKERS = (
 )
 
 
-def scan_chunk(
-    chunk: str,
-    *,
-    ignore_tags: frozenset[str] = frozenset(),
-) -> tuple[list[str], list[str], bool]:
+def scan_chunk(chunk: str) -> tuple[list[str], list[str], bool]:
     """Scan a newly appended log chunk for anomalies and completion markers.
 
     Returns:
         Tuple ``(hits, matching_lines, is_complete)``.
     """
-    hits = [
-        tag
-        for tag in rsi_hook.detect_anomalies_in_text(chunk)
-        if tag not in ignore_tags
-    ]
+    hits = rsi_hook.detect_anomalies_in_text(chunk)
     matching_lines: list[str] = []
     if hits:
         for line in chunk.splitlines():
-            line_hits = [
-                tag
-                for tag in rsi_hook.detect_anomalies_in_text(line)
-                if tag not in ignore_tags
-            ]
-            if line_hits:
+            if rsi_hook.detect_anomalies_in_text(line):
                 matching_lines.append(line.strip())
     is_complete = any(marker in chunk for marker in _COMPLETION_MARKERS)
     return hits, matching_lines, is_complete
@@ -57,7 +44,6 @@ def watch_log(
     max_seconds: float = 7200.0,
     stall_seconds: float = 600.0,
     from_start: bool = False,
-    ignore_tags: frozenset[str] = frozenset(),
 ) -> int:
     """Tail ``log_path`` until a live anomaly/stall (exit 1) or clean finish (exit 0)."""
     now0 = time.monotonic()
@@ -85,9 +71,7 @@ def watch_log(
                         raw = fh.read(size - offset)
                     offset = size
                     chunk = raw.decode("utf-8", errors="replace")
-                    hits, lines, is_complete = scan_chunk(
-                        chunk, ignore_tags=ignore_tags
-                    )
+                    hits, lines, is_complete = scan_chunk(chunk)
                     if hits:
                         print(
                             f"[watch-run-perf] ANOMALY ({', '.join(hits)}) in {log_path}:",
@@ -153,25 +137,13 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Scan existing file contents from byte 0 instead of current EOF",
     )
-    parser.add_argument(
-        "--ignore-tags",
-        default="",
-        help=(
-            "Comma-separated anomaly tags already diagnosed/fixed for the next run "
-            "(e.g. PERF_WARNING,HIGH_DATA_STALL); fatal crashes and LOG_STALL remain active"
-        ),
-    )
     args = parser.parse_args(argv)
-    ignore_tags = frozenset(
-        tag.strip() for tag in str(args.ignore_tags).split(",") if tag.strip()
-    )
     return watch_log(
         args.log_path,
         interval_s=args.interval,
         max_seconds=args.max_seconds,
         stall_seconds=args.stall_seconds,
         from_start=args.from_start,
-        ignore_tags=ignore_tags,
     )
 
 

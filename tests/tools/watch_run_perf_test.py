@@ -4,6 +4,8 @@ import pathlib
 import threading
 import time
 
+import pytest
+
 from tools import watch_run_perf
 
 
@@ -55,46 +57,15 @@ def test_watch_run_perf_exits_one_on_log_stall(tmp_path: pathlib.Path, capsys) -
     assert "Re-attach watch_run_perf.py" in out
 
 
-def test_watch_run_perf_ignore_tags_suppresses_triaged_perf_but_keeps_fatal(
+def test_watch_run_perf_forbids_tag_suppression_flags(
     tmp_path: pathlib.Path,
 ) -> None:
-    log_file = tmp_path / "triaged.log"
-    log_file.write_text(
-        "[ep 019/030] (166.0s data=55.0s gpu=105.0s val=6.0s)\n"
-        "[PERF WARNING] epoch 19: CPU data stall 55.0s/160.0s (34.4% > 15%)\n"
-        "[colab-remote] Remote training completed with exit code 0.\n",
-        encoding="utf-8",
-    )
-    rc = watch_run_perf.main(
-        [
-            str(log_file),
-            "--interval",
-            "0.05",
-            "--max-seconds",
-            "1.0",
-            "--from-start",
-            "--ignore-tags",
-            "PERF_WARNING,HIGH_DATA_STALL",
-        ]
-    )
-    assert rc == 0
-
-    fatal_log = tmp_path / "fatal.log"
-    fatal_log.write_text(
-        "[PERF WARNING] epoch 19: CPU data stall\n"
-        "torch.OutOfMemoryError: CUDA out of memory.\n",
-        encoding="utf-8",
-    )
-    rc_fatal = watch_run_perf.main(
-        [
-            str(fatal_log),
-            "--interval",
-            "0.05",
-            "--max-seconds",
-            "1.0",
-            "--from-start",
-            "--ignore-tags",
-            "PERF_WARNING,HIGH_DATA_STALL",
-        ]
-    )
-    assert rc_fatal == 1
+    log_file = tmp_path / "run.log"
+    log_file.write_text("", encoding="utf-8")
+    for flag in ("--ignore-tags", "--suppress-tags", "--skip-perf-warnings"):
+        with pytest.raises(SystemExit) as exc_info:
+            watch_run_perf.main([str(log_file), flag, "PERF_WARNING"])
+        assert exc_info.value.code == 2
+    src = pathlib.Path(watch_run_perf.__file__).read_text(encoding="utf-8")
+    for forbidden in ("--ignore-tags", "--suppress-tags", "--skip-perf"):
+        assert forbidden not in src
