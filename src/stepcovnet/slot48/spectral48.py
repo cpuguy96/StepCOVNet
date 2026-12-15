@@ -28,21 +28,21 @@ SPECTRAL48_FEATURE_DIM = 32
 SPECTRAL48_CACHE_SUFFIX = ".spectral48.npy"
 _IMPULSE_CHANNEL_INDICES = tuple(range(8, 16)) + tuple(range(24, 28)) + (30, 31)
 
-# Full-bandwidth 44.1 kHz V2 features (48 channels: 12 sharp log-mel, 12 sharp
+# Full-bandwidth 44.1 kHz features (48 channels: 12 sharp log-mel, 12 sharp
 # flux, 12 harm log-mel, 4 dedicated 6-16 kHz hi-hat/air energy+flux channels,
 # 4 complex-domain flux bands, and 4 RMS/peak stats).
-SPECTRAL48_V2_SR = 44100
-SPECTRAL48_V2_HOP_LENGTH = 128
-SPECTRAL48_V2_N_FFT_SHARP = 1024
-SPECTRAL48_V2_N_FFT_HARM = 4096
-SPECTRAL48_V2_N_MELS = 12
-SPECTRAL48_V2_UPPER_BANDS: tuple[tuple[float, float], ...] = (
+SPECTRAL48_44K_SR = 44100
+SPECTRAL48_44K_HOP_LENGTH = 128
+SPECTRAL48_44K_N_FFT_SHARP = 1024
+SPECTRAL48_44K_N_FFT_HARM = 4096
+SPECTRAL48_44K_N_MELS = 12
+SPECTRAL48_44K_UPPER_BANDS: tuple[tuple[float, float], ...] = (
     (6000.0, 10000.0),
     (10000.0, 16000.0),
 )
-SPECTRAL48_V2_FEATURE_DIM = 48
-SPECTRAL48_V2_CACHE_SUFFIX = ".spectral48_44k.npy"
-SPECTRAL48_V2_IMPULSE_CHANNEL_INDICES: tuple[int, ...] = (
+SPECTRAL48_44K_FEATURE_DIM = 48
+SPECTRAL48_44K_CACHE_SUFFIX = ".spectral48_44k.npy"
+SPECTRAL48_44K_IMPULSE_CHANNEL_INDICES: tuple[int, ...] = (
     tuple(range(12, 24)) + (37, 39) + tuple(range(40, 44)) + (46, 47)
 )
 
@@ -133,7 +133,7 @@ def _compute_upper_band_features_torch(
     *,
     sr: int,
     n_fft: int,
-    bands: tuple[tuple[float, float], ...] = SPECTRAL48_V2_UPPER_BANDS,
+    bands: tuple[tuple[float, float], ...] = SPECTRAL48_44K_UPPER_BANDS,
 ) -> torch.Tensor:
     """Compute song-normalized log-energy and positive flux per upper-band range.
 
@@ -165,9 +165,9 @@ def _compute_upper_band_features_torch(
 
 
 def impulse_channels_for_spectral48_dim(feature_dim: int) -> tuple[int, ...]:
-    """Return impulse channel indices for V1 (32-ch) or V2 (48-ch) spectral48."""
-    if int(feature_dim) == SPECTRAL48_V2_FEATURE_DIM:
-        return SPECTRAL48_V2_IMPULSE_CHANNEL_INDICES
+    """Return impulse channel indices for 22k (32-ch) or 44.1 kHz (48-ch) spectral48."""
+    if int(feature_dim) == SPECTRAL48_44K_FEATURE_DIM:
+        return SPECTRAL48_44K_IMPULSE_CHANNEL_INDICES
     return _IMPULSE_CHANNEL_INDICES
 
 
@@ -184,14 +184,14 @@ def extract_spectral48_frame_features(
 ) -> tuple[np.ndarray, np.ndarray]:
     """Compute multi-resolution frame features at ``sr / hop_length`` Hz.
 
-    V1 (``fullband=False``, 32 channels @ 22.05 kHz):
+    Legacy 22.05 kHz (``fullband=False``, 32 channels @ 22.05 kHz):
         * ``0..7``: 8 song-normalized log-mel bands (``n_fft=512`` sharp).
         * ``8..15``: 8 positive spectral-flux onset bands (``n_fft=512``).
         * ``16..23``: 8 song-normalized log-mel bands (``n_fft=2048`` harmonic).
         * ``24..27``: 4 complex-domain / phase-deviation onset flux bands.
         * ``28..31``: High-res log-RMS, local contrast, temporal diff, peak sharpness.
 
-    V2 (``fullband=True``, 48 channels @ 44.1 kHz):
+    Full-bandwidth 44.1 kHz (``fullband=True``, 48 channels @ 44.1 kHz):
         * ``0..11``: 12 song-normalized full-band log-mel bands (``n_fft=1024``).
         * ``12..23``: 12 positive sharp spectral-flux onset bands.
         * ``24..35``: 12 song-normalized harmonic log-mel bands (``n_fft=4096``).
@@ -211,16 +211,16 @@ def extract_spectral48_frame_features(
         y: Optional preloaded mono float32 waveform at sample rate ``sr``.
         device: Optional torch compute device (uses CUDA if passed/available).
         fullband: When True, emit 48-channel full-bandwidth (44.1 kHz + 6-16 kHz
-            upper-band) features instead of 32-channel V1 features.
+            upper-band) features instead of 32-channel 22.05 kHz features.
 
     Returns:
         Tuple ``(features, frame_times)`` where ``features`` has shape
         ``(n_stft_frames, 32|48)`` (float32) and ``frame_times`` has shape
         ``(n_stft_frames,)`` (float64 seconds).
     """
-    use_v2 = bool(fullband)
-    n_mels = SPECTRAL48_V2_N_MELS if use_v2 else SPECTRAL48_N_MELS
-    feat_dim = SPECTRAL48_V2_FEATURE_DIM if use_v2 else SPECTRAL48_FEATURE_DIM
+    use_44k = bool(fullband)
+    n_mels = SPECTRAL48_44K_N_MELS if use_44k else SPECTRAL48_N_MELS
+    feat_dim = SPECTRAL48_44K_FEATURE_DIM if use_44k else SPECTRAL48_FEATURE_DIM
     actual_sr = int(sr)
     if y is None:
         y_arr, loaded_sr = librosa.load(os.fspath(audio_path), sr=actual_sr, mono=True)
@@ -273,7 +273,7 @@ def extract_spectral48_frame_features(
     flux_512 = torch.clamp(log_mel_512 - lm512_prev, min=0.0)
     upper_band = (
         _compute_upper_band_features_torch(s_pow_sharp, sr=actual_sr, n_fft=n_sharp)
-        if use_v2
+        if use_44k
         else None
     )
     del s_pow_sharp
@@ -540,8 +540,8 @@ def compute_beat_synced_spectral48_features(
     Returns:
         Float16 array of shape ``(n_beats, n_slots_per_beat, 32|48)``.
     """
-    n_sharp = SPECTRAL48_V2_N_FFT_SHARP if fullband else SPECTRAL48_N_FFT_SHARP
-    n_harm = SPECTRAL48_V2_N_FFT_HARM if fullband else SPECTRAL48_N_FFT_HARM
+    n_sharp = SPECTRAL48_44K_N_FFT_SHARP if fullband else SPECTRAL48_N_FFT_SHARP
+    n_harm = SPECTRAL48_44K_N_FFT_HARM if fullband else SPECTRAL48_N_FFT_HARM
     feats, f_times = extract_spectral48_frame_features(
         audio_path,
         sr=sr,
@@ -563,8 +563,8 @@ def compute_beat_synced_spectral48_features(
 def extract_spectral48_44k_frame_features(
     audio_path: str | os.PathLike[str],
     *,
-    sr: int = SPECTRAL48_V2_SR,
-    hop_length: int = SPECTRAL48_V2_HOP_LENGTH,
+    sr: int = SPECTRAL48_44K_SR,
+    hop_length: int = SPECTRAL48_44K_HOP_LENGTH,
     y: np.ndarray | None = None,
     device: torch.device | str | None = None,
 ) -> tuple[np.ndarray, np.ndarray]:
@@ -573,8 +573,8 @@ def extract_spectral48_44k_frame_features(
         audio_path,
         sr=sr,
         hop_length=hop_length,
-        n_fft_sharp=SPECTRAL48_V2_N_FFT_SHARP,
-        n_fft_harm=SPECTRAL48_V2_N_FFT_HARM,
+        n_fft_sharp=SPECTRAL48_44K_N_FFT_SHARP,
+        n_fft_harm=SPECTRAL48_44K_N_FFT_HARM,
         y=y,
         device=device,
         fullband=True,
@@ -586,8 +586,8 @@ def compute_beat_synced_spectral48_44k_features(
     beat_times: np.ndarray,
     *,
     n_slots_per_beat: int = SPECTRAL48_N_SLOTS,
-    sr: int = SPECTRAL48_V2_SR,
-    hop_length: int = SPECTRAL48_V2_HOP_LENGTH,
+    sr: int = SPECTRAL48_44K_SR,
+    hop_length: int = SPECTRAL48_44K_HOP_LENGTH,
     y: np.ndarray | None = None,
     device: torch.device | str | None = None,
 ) -> np.ndarray:

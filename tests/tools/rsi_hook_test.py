@@ -1,9 +1,12 @@
 from __future__ import annotations
 
+import io
 import json
 import pathlib
 import subprocess
 import sys
+
+import pytest
 
 from tools import rsi_hook
 
@@ -692,3 +695,29 @@ def test_detect_anomalies_catches_log_stall_and_colab_connection_lost() -> None:
     assert "COLAB_CONN_LOST" in rsi_hook.detect_anomalies_in_text(
         "RuntimeError: Connection was lost."
     )
+
+
+def test_detect_anomalies_ignores_git_diff_lines() -> None:
+    diff_out = (
+        "diff --git a/tools/watch_run_perf.py b/tools/watch_run_perf.py\n"
+        '+    print("[PERF WARNING] synthetic test string")\n'
+        "-    print('RuntimeError: Connection was lost.')\n"
+    )
+    assert rsi_hook.detect_anomalies_in_text(diff_out, command_hint="git diff") == []
+
+
+def test_main_logs_unexpected_error_to_stderr(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.delenv("STEPCOVNET_DISABLE_RSI_HOOKS", raising=False)
+    monkeypatch.setattr(rsi_hook.sys, "stdin", io.StringIO('{"hookEventName": "Stop"}'))
+
+    def _boom(_payload: dict[str, object]) -> dict[str, object]:
+        raise RuntimeError("synthetic-hook-boom")
+
+    monkeypatch.setattr(rsi_hook, "dispatch_hook", _boom)
+    assert rsi_hook.main() == 0
+    captured = capsys.readouterr()
+    assert captured.out.strip() == "{}"
+    assert "synthetic-hook-boom" in captured.err

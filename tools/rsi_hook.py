@@ -199,7 +199,12 @@ def detect_anomalies_in_text(
     command_hint: str = "",
 ) -> list[str]:
     """Detect high-precision actionable anomalies in command/task output text."""
-    if "file would be reformatted" in text or "files would be reformatted" in text:
+    if (
+        "file would be reformatted" in text
+        or "files would be reformatted" in text
+        or "diff --git " in text
+        or re.search(r"\bgit\s+(?:diff|show)\b", command_hint)
+    ):
         text = _strip_diff_and_code_listing_lines(text)
     hits: list[str] = []
     for label, pattern in _ANOMALY_PATTERNS:
@@ -545,7 +550,8 @@ def main() -> int:
         if not isinstance(payload, dict):
             payload = {}
         result = dispatch_hook(payload)
-    except Exception:
+    except Exception as exc:
+        print(f"[rsi_hook] unexpected error: {exc!r}", file=sys.stderr)
         result = {}
     print(json.dumps(result))
     return 0

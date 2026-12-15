@@ -267,7 +267,7 @@ def _process_one_song(
     """Worker entrypoint for one song extraction."""
     audio_path, chart_path, out_path_str, n_slots, sr, hop_length, fullband = job
     feat_dim = (
-        spectral48.SPECTRAL48_V2_FEATURE_DIM if fullband else SPECTRAL48_FEATURE_DIM
+        spectral48.SPECTRAL48_44K_FEATURE_DIM if fullband else SPECTRAL48_FEATURE_DIM
     )
     t0 = time.perf_counter()
     try:
@@ -321,7 +321,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         str(args.cache_suffix)
         if str(args.cache_suffix)
         else (
-            spectral48.SPECTRAL48_V2_CACHE_SUFFIX
+            spectral48.SPECTRAL48_44K_CACHE_SUFFIX
             if fullband
             else SPECTRAL48_CACHE_SUFFIX
         )
@@ -329,13 +329,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     sr = (
         int(args.sr)
         if int(args.sr) > 0
-        else (spectral48.SPECTRAL48_V2_SR if fullband else SPECTRAL48_SR)
+        else (spectral48.SPECTRAL48_44K_SR if fullband else SPECTRAL48_SR)
     )
     hop_length = (
         int(args.hop_length)
         if int(args.hop_length) > 0
         else (
-            spectral48.SPECTRAL48_V2_HOP_LENGTH if fullband else SPECTRAL48_HOP_LENGTH
+            spectral48.SPECTRAL48_44K_HOP_LENGTH if fullband else SPECTRAL48_HOP_LENGTH
         )
     )
     try:

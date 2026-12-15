@@ -556,12 +556,12 @@ def test_spectral48_preloaded_waveform_and_song_median_log_mel(
 
 
 def test_spectral48_44k_upper_band_hihat_and_silence() -> None:
-    sr = spectral48.SPECTRAL48_V2_SR
+    sr = spectral48.SPECTRAL48_44K_SR
     silent = np.zeros(sr * 2, dtype=np.float32)
     f_sil, t_sil = spectral48.extract_spectral48_44k_frame_features(
         "unused.wav", y=silent, device="cpu"
     )
-    assert f_sil.shape[1] == spectral48.SPECTRAL48_V2_FEATURE_DIM == 48
+    assert f_sil.shape[1] == spectral48.SPECTRAL48_44K_FEATURE_DIM == 48
     assert np.all(f_sil == 0.0)
     beat_times = np.array([0.0, 0.5, 1.0, 1.5, 2.0], dtype=np.float64)
     aligned_sil = spectral48.align_spectral48_features_to_beats(
@@ -601,7 +601,7 @@ def test_spectral48_44k_extract_cli_and_stage1_loader(tmp_path: pathlib.Path) ->
         )
         == 0
     )
-    out_path = audio_path.with_suffix(spectral48.SPECTRAL48_V2_CACHE_SUFFIX)
+    out_path = audio_path.with_suffix(spectral48.SPECTRAL48_44K_CACHE_SUFFIX)
     assert out_path.is_file()
     arr = np.load(out_path, allow_pickle=False)
     assert arr.ndim == 3 and arr.shape[1] == 48 and arr.shape[2] == 48
@@ -611,9 +611,9 @@ def test_spectral48_44k_extract_cli_and_stage1_loader(tmp_path: pathlib.Path) ->
 
 def test_spectral48_44k_chunked_complex_flux_matches_unchunked() -> None:
     """Chunked 8192-frame complex-domain flux must match unchunked across seam."""
-    sr = spectral48.SPECTRAL48_V2_SR
-    hop = spectral48.SPECTRAL48_V2_HOP_LENGTH
-    n_sharp = spectral48.SPECTRAL48_V2_N_FFT_SHARP
+    sr = spectral48.SPECTRAL48_44K_SR
+    hop = spectral48.SPECTRAL48_44K_HOP_LENGTH
+    n_sharp = spectral48.SPECTRAL48_44K_N_FFT_SHARP
     rng = np.random.default_rng(123)
     # 25s at 44.1 kHz / hop=128 -> ~8614 frames, crossing the 8192-frame seam.
     y = rng.standard_normal(sr * 25).astype(np.float32) * 0.2

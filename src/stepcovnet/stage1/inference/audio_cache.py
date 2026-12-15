@@ -109,14 +109,14 @@ def single_needs_stems48_transient(model: Any) -> bool:
 
 
 def single_needs_spectral48_44k_transient(model: Any) -> bool:
-    """Return True if a single Stage-1 model uses V2 48-ch (or 84-ch) 44.1 kHz spectral48."""
+    """Return True if a single Stage-1 model uses 48-ch (or 84-ch) 44.1 kHz spectral48."""
     return bool(getattr(model, "use_transient_stream", False)) and getattr(
         getattr(model, "transient_stem", None), "transient_dim", 32
     ) in (48, 84)
 
 
 def single_needs_stems48_44k_transient(model: Any) -> bool:
-    """Return True if a single Stage-1 model requires V2 36-ch 44.1 kHz stems48 (dim=84)."""
+    """Return True if a single Stage-1 model requires 36-ch 44.1 kHz stems48 (dim=84)."""
     return (
         bool(getattr(model, "use_transient_stream", False))
         and getattr(getattr(model, "transient_stem", None), "transient_dim", 32) == 84
@@ -148,7 +148,7 @@ def needs_spectral48_transient(itgpt_model: Any) -> bool:
 
 
 def needs_stems48_44k_transient(itgpt_model: Any) -> bool:
-    """Return True if ``itgpt_model`` (or an ensemble member) needs V2 44.1 kHz stems48."""
+    """Return True if ``itgpt_model`` (or an ensemble member) needs 44.1 kHz stems48."""
     if single_needs_stems48_44k_transient(itgpt_model):
         return True
     members = getattr(itgpt_model, "models", ())
@@ -160,7 +160,7 @@ def needs_stems48_44k_transient(itgpt_model: Any) -> bool:
 
 
 def needs_spectral48_44k_transient(itgpt_model: Any) -> bool:
-    """Return True if ``itgpt_model`` (or an ensemble member) needs V2 44.1 kHz spectral48."""
+    """Return True if ``itgpt_model`` (or an ensemble member) needs 44.1 kHz spectral48."""
     if single_needs_spectral48_44k_transient(itgpt_model):
         return True
     members = getattr(itgpt_model, "models", ())
@@ -307,7 +307,7 @@ def extract_optional_spectral48_44k(
             cached_frames = sp_cache.get(str(audio_path))
             if cached_frames is None:
                 y, actual_sr = beat_grid_mod.load_mono_audio_cached(
-                    audio_path, sr=spectral48.SPECTRAL48_V2_SR
+                    audio_path, sr=spectral48.SPECTRAL48_44K_SR
                 )
                 cached_frames = spectral48.extract_spectral48_44k_frame_features(
                     audio_path,
@@ -321,7 +321,7 @@ def extract_optional_spectral48_44k(
                 feats, f_times, grid.beat_times_with_end
             ).astype(np.float32)
         y, actual_sr = beat_grid_mod.load_mono_audio_cached(
-            audio_path, sr=spectral48.SPECTRAL48_V2_SR
+            audio_path, sr=spectral48.SPECTRAL48_44K_SR
         )
         return fn(
             audio_path,

@@ -145,7 +145,7 @@ def test_stems48_44k_silence_and_drum_subband_separation(
     f_sil, t_sil = stems48.extract_stems48_44k_frame_features(
         "unused.wav", y=silent, y_sr=sr, device="cpu"
     )
-    assert f_sil.shape[1] == stems48.STEMS48_V2_FEATURE_DIM == 36
+    assert f_sil.shape[1] == stems48.STEMS48_44K_FEATURE_DIM == 36
     assert np.all(f_sil == 0.0)
     beat_times = np.array([0.0, 0.5, 1.0, 1.5, 2.0], dtype=np.float64)
     aligned_sil = stems48.align_stems48_features_to_beats(f_sil, t_sil, beat_times)

@@ -204,7 +204,7 @@ def _process_one_song(
 ) -> tuple[tuple[int, ...] | None, float, str | None]:
     """Run stems48 extraction for one song and write sidecar atomically."""
     feat_dim = (
-        stems48.STEMS48_V2_FEATURE_DIM if fullband else stems48.STEMS48_FEATURE_DIM
+        stems48.STEMS48_44K_FEATURE_DIM if fullband else stems48.STEMS48_FEATURE_DIM
     )
     t0 = time.perf_counter()
     try:
@@ -250,7 +250,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         str(args.cache_suffix)
         if str(args.cache_suffix)
         else (
-            stems48.STEMS48_V2_CACHE_SUFFIX
+            stems48.STEMS48_44K_CACHE_SUFFIX
             if fullband
             else stems48.STEMS48_CACHE_SUFFIX
         )
@@ -258,12 +258,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     sr = (
         int(args.sr)
         if int(args.sr) > 0
-        else (stems48.STEMS48_V2_SR if fullband else stems48.STEMS48_SR)
+        else (stems48.STEMS48_44K_SR if fullband else stems48.STEMS48_SR)
     )
     hop_length = (
         int(args.hop_length)
         if int(args.hop_length) > 0
-        else (stems48.STEMS48_V2_HOP_LENGTH if fullband else stems48.STEMS48_HOP_LENGTH)
+        else (
+            stems48.STEMS48_44K_HOP_LENGTH if fullband else stems48.STEMS48_HOP_LENGTH
+        )
     )
     _serde.require_npy_suffix("cache_suffix", cache_suffix)
     device = _resolve_device(args.device)

@@ -439,7 +439,7 @@ def resolve_member_transient(
     beat_transient_48: np.ndarray | None = None,
     beat_transient_84: np.ndarray | None = None,
 ) -> np.ndarray | None:
-    """Select the matching V1 (32/56) or V2 44.1 kHz (48/84) transient tensor."""
+    """Select the matching 22.05 kHz (32/56) or 44.1 kHz (48/84) transient tensor."""
     if audio_cache.single_needs_stems48_44k_transient(member):
         return beat_transient_84
     if audio_cache.single_needs_spectral48_44k_transient(member):
