@@ -284,6 +284,7 @@ def _compute_stem_6ch_features(
         return_complex=True,
     )
     pow_s = stft_s.abs().square()
+    del stft_s
     mel_s = torch.matmul(mel_fb_sharp, pow_s).transpose(0, 1)[:n_frames]
     if int(mel_s.shape[0]) < n_frames:
         mel_s = nn_func.pad(mel_s, (0, 0, 0, n_frames - int(mel_s.shape[0])))
@@ -306,7 +307,9 @@ def _compute_stem_6ch_features(
         return_complex=True,
     )
     pow_h = stft_h.abs().square()
+    del stft_h
     mel_h = torch.matmul(mel_fb_harm, pow_h).transpose(0, 1)[:n_frames]
+    del pow_h
     if int(mel_h.shape[0]) < n_frames:
         mel_h = nn_func.pad(mel_h, (0, 0, 0, n_frames - int(mel_h.shape[0])))
     lm_h = torch.log1p(
@@ -526,6 +529,7 @@ def extract_stems48_frame_features(
     )
 
     mix_mel_s = torch.matmul(mel_fb_sharp, mix_stft_s.abs().square()).sum(dim=0)
+    del mix_stft_s
     pos_ms = mix_mel_s > 1e-12
     med_flux_s = (
         float(torch.median(mix_mel_s[pos_ms]).item())
@@ -546,6 +550,7 @@ def extract_stems48_frame_features(
         return_complex=True,
     )
     mix_mel_h = torch.matmul(mel_fb_harm, mix_stft_h.abs().square()).sum(dim=0)
+    del mix_stft_h
     pos_mh = mix_mel_h > 1e-12
     med_flux_h = (
         float(torch.median(mix_mel_h[pos_mh]).item())

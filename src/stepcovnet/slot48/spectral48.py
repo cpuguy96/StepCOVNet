@@ -271,6 +271,71 @@ def extract_spectral48_frame_features(
     )
     lm512_prev = torch.cat([log_mel_512[:1], log_mel_512[:-1]], dim=0)
     flux_512 = torch.clamp(log_mel_512 - lm512_prev, min=0.0)
+    upper_band = (
+        _compute_upper_band_features_torch(s_pow_sharp, sr=actual_sr, n_fft=n_sharp)
+        if use_v2
+        else None
+    )
+    del s_pow_sharp
+
+    # 4-band complex-domain / phase-deviation onset flux, chunked along time so
+    # long 44.1 kHz songs never materialize multi-GiB complex128 tensors on GPU.
+    mel_fb_4_np = _cached_mel_filterbank(actual_sr, n_sharp, SPECTRAL48_N_COMPLEX_BANDS)
+    mel_fb_4 = torch.from_numpy(mel_fb_4_np).to(device=target_dev, dtype=torch.float32)
+    cd_chunk = 8192
+    cd_parts: list[torch.Tensor] = []
+    for start in range(0, n_frames, cd_chunk):
+        end = min(n_frames, start + cd_chunk)
+        ctx_start = max(0, start - 2)
+        stft_c = stft_sharp[:, ctx_start:end].to(torch.complex128)
+        mag_c = s_mag_sharp[:, ctx_start:end]
+        phi_c = torch.angle(stft_c)
+        c_len = int(stft_c.shape[1])
+        if ctx_start == 0:
+            mag_prev_c = torch.cat([mag_c[:, :1], mag_c[:, :-1]], dim=1)
+            phi_prev_c = torch.cat([phi_c[:, :1], phi_c[:, :-1]], dim=1)
+            phi_prev2_c = (
+                torch.cat([phi_c[:, :2], phi_c[:, :-2]], dim=1)
+                if c_len >= 2
+                else phi_prev_c
+            )
+            trim = 0
+        else:
+            trim = start - ctx_start
+            mag_prev_c = mag_c[:, trim - 1 : c_len - 1]
+            phi_prev_c = phi_c[:, trim - 1 : c_len - 1]
+            phi_prev2_c = phi_c[:, trim - 2 : c_len - 2]
+            stft_c = stft_c[:, trim:]
+        s_pred_c = mag_prev_c.to(torch.complex128) * torch.exp(
+            1j * (2.0 * phi_prev_c - phi_prev2_c)
+        )
+        cd_dev_c = (stft_c - s_pred_c).abs().to(torch.float32)
+        cd_parts.append(torch.matmul(mel_fb_4, cd_dev_c).transpose(0, 1))
+        del (
+            stft_c,
+            mag_c,
+            phi_c,
+            mag_prev_c,
+            phi_prev_c,
+            phi_prev2_c,
+            s_pred_c,
+            cd_dev_c,
+        )
+    del stft_sharp, s_mag_sharp
+    cd_4 = (
+        torch.cat(cd_parts, dim=0)
+        if cd_parts
+        else torch.zeros(
+            (0, SPECTRAL48_N_COMPLEX_BANDS), device=target_dev, dtype=torch.float32
+        )
+    )
+    cd_sum = cd_4.sum(dim=1)
+    pos_cd = cd_sum > 1e-12
+    med_cd = (
+        float(torch.median(cd_sum[pos_cd]).item()) if bool(pos_cd.any().item()) else 1.0
+    )
+    cd_scale = float(SPECTRAL48_N_COMPLEX_BANDS) / max(med_cd, 1e-12)
+    cd_flux_4 = torch.log1p(torch.clamp(cd_4, min=0.0) * cd_scale)
 
     win_harm = torch.hann_window(
         n_harm, periodic=True, device=target_dev, dtype=torch.float32
@@ -288,36 +353,17 @@ def extract_spectral48_frame_features(
         return_complex=True,
     )
     s_mag_harm = stft_harm.abs()
+    del stft_harm
     if int(s_mag_harm.shape[1]) < n_frames:
         s_mag_harm = nn_func.pad(s_mag_harm, (0, n_frames - int(s_mag_harm.shape[1])))
     else:
         s_mag_harm = s_mag_harm[:, :n_frames]
     s_pow_harm = s_mag_harm * s_mag_harm
+    del s_mag_harm
     log_mel_2048 = _song_median_log_mel_torch(
         s_pow_harm, sr=actual_sr, n_fft=n_harm, n_mels=n_mels
     )
-
-    # 4-band complex-domain / phase-deviation onset flux.
-    phi = torch.angle(stft_sharp.to(torch.complex128))
-    mag_prev = torch.cat([s_mag_sharp[:, :1], s_mag_sharp[:, :-1]], dim=1)
-    phi_prev = torch.cat([phi[:, :1], phi[:, :-1]], dim=1)
-    phi_prev2 = (
-        torch.cat([phi[:, :2], phi[:, :-2]], dim=1) if n_frames >= 2 else phi_prev
-    )
-    s_pred = mag_prev.to(torch.complex128) * torch.exp(
-        1j * (2.0 * phi_prev - phi_prev2)
-    )
-    cd_dev = (stft_sharp.to(torch.complex128) - s_pred).abs().to(torch.float32)
-    mel_fb_4_np = _cached_mel_filterbank(actual_sr, n_sharp, SPECTRAL48_N_COMPLEX_BANDS)
-    mel_fb_4 = torch.from_numpy(mel_fb_4_np).to(device=target_dev, dtype=torch.float32)
-    cd_4 = torch.matmul(mel_fb_4, cd_dev).transpose(0, 1)
-    cd_sum = cd_4.sum(dim=1)
-    pos_cd = cd_sum > 1e-12
-    med_cd = (
-        float(torch.median(cd_sum[pos_cd]).item()) if bool(pos_cd.any().item()) else 1.0
-    )
-    cd_scale = float(SPECTRAL48_N_COMPLEX_BANDS) / max(med_cd, 1e-12)
-    cd_flux_4 = torch.log1p(torch.clamp(cd_4, min=0.0) * cd_scale)
+    del s_pow_harm
 
     # 4 high-res RMS / local contrast / temporal-diff / peak-sharpness channels.
     pad = n_sharp // 2
@@ -350,10 +396,8 @@ def extract_spectral48_frame_features(
     )
 
     blocks = [log_mel_512, flux_512, log_mel_2048]
-    if use_v2:
-        blocks.append(
-            _compute_upper_band_features_torch(s_pow_sharp, sr=actual_sr, n_fft=n_sharp)
-        )
+    if upper_band is not None:
+        blocks.append(upper_band)
     blocks.extend([cd_flux_4, stats_4])
     feats_t = torch.cat(blocks, dim=1)
     feats_t = torch.nan_to_num(feats_t, nan=0.0, posinf=64.0, neginf=0.0).to(

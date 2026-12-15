@@ -607,3 +607,54 @@ def test_spectral48_44k_extract_cli_and_stage1_loader(tmp_path: pathlib.Path) ->
     assert arr.ndim == 3 and arr.shape[1] == 48 and arr.shape[2] == 48
     assert arr.dtype == np.float16
     assert chart_path.is_file()
+
+
+def test_spectral48_44k_chunked_complex_flux_matches_unchunked() -> None:
+    """Chunked 8192-frame complex-domain flux must match unchunked across seam."""
+    sr = spectral48.SPECTRAL48_V2_SR
+    hop = spectral48.SPECTRAL48_V2_HOP_LENGTH
+    n_sharp = spectral48.SPECTRAL48_V2_N_FFT_SHARP
+    rng = np.random.default_rng(123)
+    # 25s at 44.1 kHz / hop=128 -> ~8614 frames, crossing the 8192-frame seam.
+    y = rng.standard_normal(sr * 25).astype(np.float32) * 0.2
+    feats, _ = spectral48.extract_spectral48_44k_frame_features(
+        "unused.wav", y=y, device="cpu"
+    )
+    assert feats.shape[0] > 8192 and feats.shape[1] == 48
+
+    # Recompute complex-domain flux channels (cols 40..43) unchunked on a slice
+    # spanning the 8192-frame boundary and verify exact agreement.
+    y_t = torch.from_numpy(y)
+    win = torch.hann_window(n_sharp, periodic=True, dtype=torch.float32)
+    stft = torch.stft(
+        y_t,
+        n_fft=n_sharp,
+        hop_length=hop,
+        win_length=n_sharp,
+        window=win,
+        center=True,
+        pad_mode="constant",
+        normalized=False,
+        onesided=True,
+        return_complex=True,
+    )
+    mag = stft.abs()
+    phi = torch.angle(stft.to(torch.complex128))
+    mag_prev = torch.cat([mag[:, :1], mag[:, :-1]], dim=1)
+    phi_prev = torch.cat([phi[:, :1], phi[:, :-1]], dim=1)
+    phi_prev2 = torch.cat([phi[:, :2], phi[:, :-2]], dim=1)
+    s_pred = mag_prev.to(torch.complex128) * torch.exp(
+        1j * (2.0 * phi_prev - phi_prev2)
+    )
+    cd_dev = (stft.to(torch.complex128) - s_pred).abs().to(torch.float32)
+    mel_fb_4 = torch.from_numpy(
+        spectral48._cached_mel_filterbank(
+            sr, n_sharp, spectral48.SPECTRAL48_N_COMPLEX_BANDS
+        )
+    ).to(dtype=torch.float32)
+    cd_4 = torch.matmul(mel_fb_4, cd_dev).transpose(0, 1)
+    cd_sum = cd_4.sum(dim=1)
+    med_cd = float(torch.median(cd_sum[cd_sum > 1e-12]).item())
+    cd_scale = float(spectral48.SPECTRAL48_N_COMPLEX_BANDS) / max(med_cd, 1e-12)
+    ref_cd = torch.log1p(torch.clamp(cd_4, min=0.0) * cd_scale).numpy()
+    np.testing.assert_allclose(feats[8188:8198, 40:44], ref_cd[8188:8198], atol=1e-6)
