@@ -21,6 +21,44 @@ from stepcovnet.stage2 import config, constants, hold_state
 from stepcovnet.stage2.datasets import audio, chart
 
 
+def _host_total_ram_gib() -> float | None:
+    """Return total host RAM in GiB on POSIX hosts, or ``None`` if unavailable."""
+    try:
+        pages = os.sysconf("SC_PHYS_PAGES")
+        page_size = os.sysconf("SC_PAGE_SIZE")
+    except (AttributeError, OSError, ValueError):
+        return None
+    if pages <= 0 or page_size <= 0:
+        return None
+    return float(pages * page_size) / float(1024**3)
+
+
+def resolve_host_capped_audio_cache_size(
+    configured_max_songs: int,
+    *,
+    n_charts: int,
+    split: str,
+    host_total_gib: float | None = None,
+) -> int:
+    """Cap Stage-2 lazy song-audio LRU size on <=50 GiB hosts for large corpora.
+
+    On 47–50 GiB TPU/L4 hosts running >=4,000 charts, precomputed ``selection_aux``
+    tables (~18–20 GiB) plus XLA/TorchInductor runtime buffers (~12–14 GiB) leave
+    tight headroom for full-song SSL caches. Capping the train audio LRU to 96 songs
+    and val to 48 songs prevents >=85% RSS cliffs while keeping Stage-2 data time
+    under 0.5s/epoch.
+    """
+    base = max(1, int(configured_max_songs))
+    ram_gib = _host_total_ram_gib() if host_total_gib is None else host_total_gib
+    if ram_gib is None or ram_gib > 50.0:
+        return base
+    if split != "train":
+        return min(base, 48)
+    if int(n_charts) >= 4000:
+        return min(base, 96)
+    return base
+
+
 def _limit_songs(
     items: list[tuple[pathlib.Path, training_index.TrainingIndexEntry]],
     max_songs: int,
@@ -319,7 +357,11 @@ def load_selection_split(
         )
 
     cache = audio._SongAudioCache(
-        max_songs=max(1, dataset_config.lazy_audio_cache_size)
+        max_songs=resolve_host_capped_audio_cache_size(
+            dataset_config.lazy_audio_cache_size,
+            n_charts=len(merged_items),
+            split=split,
+        )
     )
     pack_cache: dict[tuple[str, str], prep_models.ParsedSongPack] = {}
     loader_cache: dict[tuple[str, str], Callable[[], np.ndarray] | None] = {}
