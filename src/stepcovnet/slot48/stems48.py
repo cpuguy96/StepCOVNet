@@ -38,6 +38,31 @@ _IMPULSE_CHANNEL_INDICES = tuple(
     for ch in (1, 2, 3, 4)
 )
 
+# Full-bandwidth 44.1 kHz V2 stem features (36 channels: 24 4-stem channels at
+# native 44.1 kHz + 12 drum-subband channels splitting drums into kick/808
+# <250 Hz, snare/mid 250-5500 Hz, and hi-hat/air 5500-16000 Hz).
+STEMS48_V2_SR = 44100
+STEMS48_V2_HOP_LENGTH = 128
+STEMS48_V2_N_FFT_SHARP = 1024
+STEMS48_V2_N_FFT_HARM = 4096
+STEMS48_V2_N_MELS = 16
+STEMS48_V2_DRUM_BANDS: tuple[tuple[float, float], ...] = (
+    (30.0, 250.0),
+    (250.0, 5500.0),
+    (5500.0, 16000.0),
+)
+STEMS48_V2_DRUM_CHANNELS_PER_BAND = 4
+STEMS48_V2_DRUM_SUBBAND_CHANNELS = (
+    len(STEMS48_V2_DRUM_BANDS) * STEMS48_V2_DRUM_CHANNELS_PER_BAND
+)
+STEMS48_V2_FEATURE_DIM = STEMS48_FEATURE_DIM + STEMS48_V2_DRUM_SUBBAND_CHANNELS
+STEMS48_V2_CACHE_SUFFIX = ".stems48_44k.npy"
+STEMS48_V2_IMPULSE_CHANNEL_INDICES: tuple[int, ...] = _IMPULSE_CHANNEL_INDICES + tuple(
+    STEMS48_FEATURE_DIM + b * STEMS48_V2_DRUM_CHANNELS_PER_BAND + ch
+    for b in range(len(STEMS48_V2_DRUM_BANDS))
+    for ch in (1, 2)
+)
+
 _HDEMUCS_CACHE: dict[str, torch.nn.Module] = {}
 _TORCHAUDIO_MAX_RESAMPLE_RATIO = 512
 
@@ -222,6 +247,7 @@ def _compute_stem_6ch_features(
     hop_length: int,
     n_fft_sharp: int,
     n_fft_harm: int,
+    n_mels: int,
     med_mix_rms: float,
     med_mix_flux_sharp: float,
     med_mix_flux_harm: float,
@@ -230,8 +256,8 @@ def _compute_stem_6ch_features(
     win_sharp: torch.Tensor,
     win_harm: torch.Tensor,
     n_frames: int,
-) -> tuple[torch.Tensor, torch.Tensor]:
-    """Compute 6 normalized channels plus raw RMS for one stem at 22.05 kHz."""
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Compute 5 normalized channels, raw RMS, and sharp power STFT for one stem."""
     pad = n_fft_sharp // 2
     y_sq_pad = nn_func.pad(stem_mono * stem_mono, (pad, pad)).view(1, 1, -1)
     rms_raw = torch.sqrt(
@@ -262,8 +288,7 @@ def _compute_stem_6ch_features(
     if int(mel_s.shape[0]) < n_frames:
         mel_s = nn_func.pad(mel_s, (0, 0, 0, n_frames - int(mel_s.shape[0])))
     lm_s = torch.log1p(
-        torch.clamp(mel_s, min=0.0)
-        * (float(STEMS48_N_MELS) / max(med_mix_flux_sharp, 1e-12))
+        torch.clamp(mel_s, min=0.0) * (float(n_mels) / max(med_mix_flux_sharp, 1e-12))
     )
     lm_s_prev = torch.cat([lm_s[:1], lm_s[:-1]], dim=0)
     flux_sharp = torch.clamp(lm_s - lm_s_prev, min=0.0).mean(dim=1)
@@ -285,8 +310,7 @@ def _compute_stem_6ch_features(
     if int(mel_h.shape[0]) < n_frames:
         mel_h = nn_func.pad(mel_h, (0, 0, 0, n_frames - int(mel_h.shape[0])))
     lm_h = torch.log1p(
-        torch.clamp(mel_h, min=0.0)
-        * (float(STEMS48_N_MELS) / max(med_mix_flux_harm, 1e-12))
+        torch.clamp(mel_h, min=0.0) * (float(n_mels) / max(med_mix_flux_harm, 1e-12))
     )
     lm_h_prev = torch.cat([lm_h[:1], lm_h[:-1]], dim=0)
     flux_harm = torch.clamp(lm_h - lm_h_prev, min=0.0).mean(dim=1)
@@ -297,7 +321,106 @@ def _compute_stem_6ch_features(
     stacked = torch.stack(
         [log_rms, flux_sharp, flux_harm, rms_pos_diff, rms_neg_diff], dim=1
     )
-    return stacked, rms_raw
+    return stacked, rms_raw, pow_s
+
+
+def _compute_drum_subband_features(
+    drums_pow_s: torch.Tensor,
+    *,
+    sr: int,
+    n_fft_sharp: int,
+    n_frames: int,
+    bands: tuple[tuple[float, float], ...] = STEMS48_V2_DRUM_BANDS,
+) -> torch.Tensor:
+    """Compute 12-channel kick/snare/hi-hat sub-band features from drums STFT power.
+
+    For each drum frequency band (kick ``30-250 Hz``, snare/body ``250-5500 Hz``,
+    hi-hat/air ``5500-16000 Hz``), computes 4 channels:
+        * ``0``: Song-normalized ``log1p`` band energy.
+        * ``1``: Positive band spectral-flux onset (bin-level positive diff).
+        * ``2``: Positive temporal log-energy attack diff.
+        * ``3``: Instantaneous amplitude ratio within the drum stem.
+
+    Args:
+        drums_pow_s: Sharp STFT power tensor ``(n_bins, T)`` of the drums stem.
+        sr: Analysis sample rate in Hz.
+        n_fft_sharp: Sharp STFT FFT size.
+        n_frames: Expected output frame count ``T``.
+        bands: Tuple of ``(f_low_hz, f_high_hz)`` band ranges.
+
+    Returns:
+        Float32 tensor of shape ``(n_frames, 4 * len(bands))``.
+    """
+    mat_np = spectral48._cached_band_mask_matrix(int(sr), int(n_fft_sharp), bands)
+    mat = torch.from_numpy(mat_np).to(device=drums_pow_s.device, dtype=torch.float32)
+    pow_trim = drums_pow_s[:, :n_frames]
+    if int(pow_trim.shape[1]) < n_frames:
+        pow_trim = nn_func.pad(pow_trim, (0, n_frames - int(pow_trim.shape[1])))
+
+    band_pow = torch.matmul(mat, pow_trim).transpose(0, 1)  # (T, B)
+    pow_sum = band_pow.sum(dim=1)
+    pos = pow_sum > 1e-12
+    med = float(torch.median(pow_sum[pos]).item()) if bool(pos.any().item()) else 1.0
+    scale = float(len(bands)) / max(med, 1e-12)
+    log_band_e = torch.log1p(torch.clamp(band_pow, min=0.0) * scale)
+    log_e_prev = torch.cat([log_band_e[:1], log_band_e[:-1]], dim=0)
+    pos_e_diff = torch.clamp(log_band_e - log_e_prev, min=0.0)
+
+    # Bin-level log-power flux aggregated per drum band (captures tonal/hat attacks
+    # even when broadband energy stays elevated).
+    log_bins = torch.log1p(torch.clamp(pow_trim, min=0.0) * scale)
+    log_bins_prev = torch.cat([log_bins[:, :1], log_bins[:, :-1]], dim=1)
+    bin_flux = torch.clamp(log_bins - log_bins_prev, min=0.0)
+    band_counts = mat.sum(dim=1, keepdim=True).clamp_min(1.0)
+    band_flux = torch.matmul(mat / band_counts, bin_flux).transpose(0, 1)
+
+    band_amp = torch.sqrt(torch.clamp(band_pow, min=0.0))
+    amp_sum = band_amp.sum(dim=1, keepdim=True).clamp_min(1e-6)
+    band_ratio = band_amp / amp_sum
+
+    cols: list[torch.Tensor] = []
+    for b_idx in range(len(bands)):
+        cols.append(log_band_e[:, b_idx : b_idx + 1])
+        cols.append(band_flux[:, b_idx : b_idx + 1])
+        cols.append(pos_e_diff[:, b_idx : b_idx + 1])
+        cols.append(band_ratio[:, b_idx : b_idx + 1])
+    return torch.cat(cols, dim=1)
+
+
+def impulse_channels_for_stems48_dim(feature_dim: int) -> tuple[int, ...]:
+    """Return impulse channel indices for V1 (24-ch) or V2 (36-ch) stems48."""
+    if int(feature_dim) == STEMS48_V2_FEATURE_DIM:
+        return STEMS48_V2_IMPULSE_CHANNEL_INDICES
+    return _IMPULSE_CHANNEL_INDICES
+
+
+def impulse_channels_for_transient_dim(transient_dim: int) -> tuple[int, ...]:
+    """Return impulse channel indices for combined Stage-1 transient streams.
+
+    Supports V1 spectral48 (32), V2 spectral48_44k (48), V1 spectral48+stems48
+    (56), and V2 spectral48_44k+stems48_44k (84).
+    """
+    dim = int(transient_dim)
+    if dim == spectral48.SPECTRAL48_FEATURE_DIM:
+        return spectral48.impulse_channels_for_spectral48_dim(dim)
+    if dim == spectral48.SPECTRAL48_V2_FEATURE_DIM:
+        return spectral48.SPECTRAL48_V2_IMPULSE_CHANNEL_INDICES
+    if dim == spectral48.SPECTRAL48_FEATURE_DIM + STEMS48_FEATURE_DIM:
+        sp = spectral48.impulse_channels_for_spectral48_dim(
+            spectral48.SPECTRAL48_FEATURE_DIM
+        )
+        st = tuple(
+            spectral48.SPECTRAL48_FEATURE_DIM + c for c in _IMPULSE_CHANNEL_INDICES
+        )
+        return sp + st
+    if dim == spectral48.SPECTRAL48_V2_FEATURE_DIM + STEMS48_V2_FEATURE_DIM:
+        sp = spectral48.SPECTRAL48_V2_IMPULSE_CHANNEL_INDICES
+        st = tuple(
+            spectral48.SPECTRAL48_V2_FEATURE_DIM + c
+            for c in STEMS48_V2_IMPULSE_CHANNEL_INDICES
+        )
+        return sp + st
+    return ()
 
 
 def extract_stems48_frame_features(
@@ -309,33 +432,43 @@ def extract_stems48_frame_features(
     y_sr: int | None = None,
     device: torch.device | str | None = None,
     batch_chunks: int = 8,
+    fullband: bool = False,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Compute 24-channel 4-stem frame features at ``sr / hop_length`` Hz.
+    """Compute 4-stem frame features at ``sr / hop_length`` Hz.
 
-    Channels per stem (``drums``, ``bass``, ``other``, ``vocals``; 6 each):
-        * ``0``: Mix-median-normalized ``log1p`` RMS (sustain energy).
-        * ``1``: Sharp positive spectral flux (``n_fft=512``, 8-mel mean).
-        * ``2``: Harmonic positive spectral flux (``n_fft=2048``, 8-mel mean).
-        * ``3``: Positive log-RMS temporal diff (attack transient).
-        * ``4``: Negative log-RMS temporal diff (decay / hold-release cue).
-        * ``5``: Instantaneous stem RMS ratio ``rms_s / (sum_k rms_k + 1e-6)``.
+    V1 (``fullband=False``, 24 channels @ 22.05 kHz):
+        6 channels per stem (``drums``, ``bass``, ``other``, ``vocals``):
+        ``log_rms``, ``flux_sharp``, ``flux_harm``, ``rms_pos_diff``,
+        ``rms_neg_diff``, ``stem_rms_ratio``.
 
-    All 24 channels are strictly ``0.0`` on silent audio.
+    V2 (``fullband=True``, 36 channels @ 44.1 kHz):
+        Keeps HDemucs stems at native 44.1 kHz (16-mel sharp/harm STFTs) and
+        appends 12 drum-subband channels (``30-250 Hz`` kick/808, ``250-5500 Hz``
+        snare/body, ``5500-16000 Hz`` hi-hat/air; 4 ch each).
+
+    All channels are strictly ``0.0`` on silent audio.
 
     Args:
         audio_path: Input audio file path.
-        sr: Target analysis sample rate in Hz (default 22050).
-        hop_length: STFT hop length in samples (default 64).
+        sr: Target analysis sample rate in Hz (default 22050, or 44100 in V2).
+        hop_length: STFT hop length in samples (default 64, or 128 in V2).
         y: Optional preloaded waveform array (mono or stereo).
         y_sr: Sample rate of ``y`` when provided (defaults to ``sr``).
         device: Optional torch compute device (defaults to CUDA if available).
         batch_chunks: Chunk batch size for HDemucs overlap-add separation.
+        fullband: When True, emit 36-channel 44.1 kHz full-bandwidth + 3-band
+            drum-split features.
 
     Returns:
         Tuple ``(features, frame_times)`` with ``features`` shape
-        ``(n_frames, 24)`` (float32) and ``frame_times`` shape ``(n_frames,)``
+        ``(n_frames, 24|36)`` (float32) and ``frame_times`` shape ``(n_frames,)``
         (float64 seconds).
     """
+    use_v2 = bool(fullband)
+    feat_dim = STEMS48_V2_FEATURE_DIM if use_v2 else STEMS48_FEATURE_DIM
+    n_mels = STEMS48_V2_N_MELS if use_v2 else STEMS48_N_MELS
+    n_sharp = STEMS48_V2_N_FFT_SHARP if use_v2 else STEMS48_N_FFT_SHARP
+    n_harm = STEMS48_V2_N_FFT_HARM if use_v2 else STEMS48_N_FFT_HARM
     actual_sr = int(sr)
     if y is None:
         stereo_44k = _load_stereo_44k(audio_path)
@@ -344,7 +477,7 @@ def extract_stems48_frame_features(
 
     if stereo_44k.size == 0 or float(np.max(np.abs(stereo_44k))) < 1e-6:
         empty_t = np.zeros(1, dtype=np.float64)
-        empty_f = np.zeros((1, STEMS48_FEATURE_DIM), dtype=np.float32)
+        empty_f = np.zeros((1, feat_dim), dtype=np.float32)
         return empty_f, empty_t
 
     if device is None:
@@ -366,15 +499,13 @@ def extract_stems48_frame_features(
         mix_sr = wav_44k_t.mean(dim=0)
 
     hop = int(hop_length)
-    n_sharp = STEMS48_N_FFT_SHARP
-    n_harm = STEMS48_N_FFT_HARM
     win_sharp = torch.hann_window(n_sharp, periodic=True, device=target_dev)
     win_harm = torch.hann_window(n_harm, periodic=True, device=target_dev)
     mel_fb_sharp = torch.from_numpy(
-        spectral48._cached_mel_filterbank(actual_sr, n_sharp, STEMS48_N_MELS)
+        spectral48._cached_mel_filterbank(actual_sr, n_sharp, n_mels)
     ).to(device=target_dev, dtype=torch.float32)
     mel_fb_harm = torch.from_numpy(
-        spectral48._cached_mel_filterbank(actual_sr, n_harm, STEMS48_N_MELS)
+        spectral48._cached_mel_filterbank(actual_sr, n_harm, n_mels)
     ).to(device=target_dev, dtype=torch.float32)
 
     mix_stft_s = torch.stft(
@@ -437,13 +568,15 @@ def extract_stems48_frame_features(
 
     stem_feats_list: list[torch.Tensor] = []
     stem_rms_list: list[torch.Tensor] = []
+    drums_pow_s: torch.Tensor | None = None
     for s_idx in range(STEMS48_N_STEMS):
-        f5, rms_s = _compute_stem_6ch_features(
+        f5, rms_s, pow_s = _compute_stem_6ch_features(
             stems_sr[s_idx],
             sr=actual_sr,
             hop_length=hop,
             n_fft_sharp=n_sharp,
             n_fft_harm=n_harm,
+            n_mels=n_mels,
             med_mix_rms=med_mix_rms,
             med_mix_flux_sharp=med_flux_s,
             med_mix_flux_harm=med_flux_h,
@@ -455,12 +588,23 @@ def extract_stems48_frame_features(
         )
         stem_feats_list.append(f5)
         stem_rms_list.append(rms_s)
+        if s_idx == 0:
+            drums_pow_s = pow_s
 
     rms_sum = torch.stack(stem_rms_list, dim=0).sum(dim=0).clamp_min(1e-6)
     out_blocks: list[torch.Tensor] = []
     for s_idx in range(STEMS48_N_STEMS):
         ratio = (stem_rms_list[s_idx] / rms_sum).unsqueeze(1)
         out_blocks.append(torch.cat([stem_feats_list[s_idx], ratio], dim=1))
+    if use_v2 and drums_pow_s is not None:
+        out_blocks.append(
+            _compute_drum_subband_features(
+                drums_pow_s,
+                sr=actual_sr,
+                n_fft_sharp=n_sharp,
+                n_frames=n_frames,
+            )
+        )
 
     feats_t = torch.cat(out_blocks, dim=1)
     feats_t = torch.nan_to_num(feats_t, nan=0.0, posinf=64.0, neginf=0.0).to(
@@ -476,23 +620,24 @@ def align_stems48_features_to_beats(
     *,
     n_slots_per_beat: int = STEMS48_N_SLOTS,
 ) -> np.ndarray:
-    """Align 24-channel stem frame features to exact 48-slot beat timestamps.
+    """Align 24- or 36-channel stem frame features to exact 48-slot beat timestamps.
 
     Args:
-        frame_features: Frame features ``(T_stft, 24)``.
+        frame_features: Frame features ``(T_stft, 24|36)``.
         frame_times: Frame center timestamps ``(T_stft,)`` in seconds.
         beat_times: Beat start times ``(n_beats + 1,)`` including final end.
         n_slots_per_beat: Sub-beat slots per beat (default 48).
 
     Returns:
-        Float16 array of shape ``(n_beats, n_slots_per_beat, 24)``.
+        Float16 array of shape ``(n_beats, n_slots_per_beat, 24|36)``.
     """
+    n_feat = int(frame_features.shape[1]) if frame_features.ndim >= 2 else 0
     return spectral48.align_spectral48_features_to_beats(
         frame_features,
         frame_times,
         beat_times,
         n_slots_per_beat=n_slots_per_beat,
-        impulse_channels=_IMPULSE_CHANNEL_INDICES,
+        impulse_channels=impulse_channels_for_stems48_dim(n_feat),
     )
 
 
@@ -507,8 +652,9 @@ def compute_beat_synced_stems48_features(
     y_sr: int | None = None,
     device: torch.device | str | None = None,
     batch_chunks: int = 8,
+    fullband: bool = False,
 ) -> np.ndarray:
-    """Extract and beat-sync ``(n_beats, n_slots_per_beat, 24)`` stems48 array.
+    """Extract and beat-sync ``(n_beats, n_slots_per_beat, 24|36)`` stems48 array.
 
     Args:
         audio_path: Input audio file path.
@@ -520,9 +666,11 @@ def compute_beat_synced_stems48_features(
         y_sr: Sample rate of ``y`` when provided.
         device: Optional torch compute device.
         batch_chunks: Chunk batch size for HDemucs inference.
+        fullband: When True, emit 36-channel 44.1 kHz full-bandwidth + drum-split
+            features.
 
     Returns:
-        Float16 array of shape ``(n_beats, n_slots_per_beat, 24)``.
+        Float16 array of shape ``(n_beats, n_slots_per_beat, 24|36)``.
     """
     feats, f_times = extract_stems48_frame_features(
         audio_path,
@@ -532,12 +680,63 @@ def compute_beat_synced_stems48_features(
         y_sr=y_sr,
         device=device,
         batch_chunks=batch_chunks,
+        fullband=fullband,
     )
     return align_stems48_features_to_beats(
         feats,
         f_times,
         beat_times,
         n_slots_per_beat=n_slots_per_beat,
+    )
+
+
+def extract_stems48_44k_frame_features(
+    audio_path: str | os.PathLike[str],
+    *,
+    sr: int = STEMS48_V2_SR,
+    hop_length: int = STEMS48_V2_HOP_LENGTH,
+    y: np.ndarray | None = None,
+    y_sr: int | None = None,
+    device: torch.device | str | None = None,
+    batch_chunks: int = 8,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Compute 36-channel 44.1 kHz full-bandwidth + 3-band drum-split frame features."""
+    return extract_stems48_frame_features(
+        audio_path,
+        sr=sr,
+        hop_length=hop_length,
+        y=y,
+        y_sr=y_sr,
+        device=device,
+        batch_chunks=batch_chunks,
+        fullband=True,
+    )
+
+
+def compute_beat_synced_stems48_44k_features(
+    audio_path: str | os.PathLike[str],
+    beat_times: np.ndarray,
+    *,
+    n_slots_per_beat: int = STEMS48_N_SLOTS,
+    sr: int = STEMS48_V2_SR,
+    hop_length: int = STEMS48_V2_HOP_LENGTH,
+    y: np.ndarray | None = None,
+    y_sr: int | None = None,
+    device: torch.device | str | None = None,
+    batch_chunks: int = 8,
+) -> np.ndarray:
+    """Extract and beat-sync ``(n_beats, n_slots_per_beat, 36)`` 44.1 kHz stem features."""
+    return compute_beat_synced_stems48_features(
+        audio_path,
+        beat_times,
+        n_slots_per_beat=n_slots_per_beat,
+        sr=sr,
+        hop_length=hop_length,
+        y=y,
+        y_sr=y_sr,
+        device=device,
+        batch_chunks=batch_chunks,
+        fullband=True,
     )
 
 
@@ -551,8 +750,23 @@ __all__ = [
     "STEMS48_N_STEMS",
     "STEMS48_SEP_SR",
     "STEMS48_SR",
+    "STEMS48_V2_CACHE_SUFFIX",
+    "STEMS48_V2_DRUM_BANDS",
+    "STEMS48_V2_DRUM_CHANNELS_PER_BAND",
+    "STEMS48_V2_DRUM_SUBBAND_CHANNELS",
+    "STEMS48_V2_FEATURE_DIM",
+    "STEMS48_V2_HOP_LENGTH",
+    "STEMS48_V2_IMPULSE_CHANNEL_INDICES",
+    "STEMS48_V2_N_FFT_HARM",
+    "STEMS48_V2_N_FFT_SHARP",
+    "STEMS48_V2_N_MELS",
+    "STEMS48_V2_SR",
     "align_stems48_features_to_beats",
+    "compute_beat_synced_stems48_44k_features",
     "compute_beat_synced_stems48_features",
+    "extract_stems48_44k_frame_features",
     "extract_stems48_frame_features",
+    "impulse_channels_for_stems48_dim",
+    "impulse_channels_for_transient_dim",
     "separate_four_stems",
 ]

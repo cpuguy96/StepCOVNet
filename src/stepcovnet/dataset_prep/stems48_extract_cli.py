@@ -63,8 +63,11 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--cache_suffix",
         type=str,
-        default=stems48.STEMS48_CACHE_SUFFIX,
-        help="Output sibling file suffix (default: .stems48.npy).",
+        default="",
+        help=(
+            "Output sibling file suffix (default: .stems48.npy, or "
+            ".stems48_44k.npy when --fullband_44k is set)."
+        ),
     )
     parser.add_argument(
         "--n_slots_per_beat",
@@ -75,14 +78,25 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--sr",
         type=int,
-        default=stems48.STEMS48_SR,
-        help="Target analysis sample rate in Hz (default: 22050).",
+        default=0,
+        help="Target analysis sample rate in Hz (default: 22050, or 44100 with --fullband_44k).",
     )
     parser.add_argument(
         "--hop_length",
         type=int,
-        default=stems48.STEMS48_HOP_LENGTH,
-        help="STFT hop length in samples (default: 64, ~2.9ms @ 22050Hz).",
+        default=0,
+        help=(
+            "STFT hop length in samples (default: 64 @ 22.05 kHz, or "
+            "128 @ 44.1 kHz with --fullband_44k)."
+        ),
+    )
+    parser.add_argument(
+        "--fullband_44k",
+        action="store_true",
+        help=(
+            "Keep HDemucs stems at native 44.1 kHz and append 12 kick/snare/hi-hat "
+            "drum-subband channels (36 ch total, .stems48_44k.npy)."
+        ),
     )
     parser.add_argument(
         "--device",
@@ -186,8 +200,12 @@ def _process_one_song(
     hop_length: int,
     device: torch.device,
     batch_chunks: int,
+    fullband: bool = False,
 ) -> tuple[tuple[int, ...] | None, float, str | None]:
     """Run stems48 extraction for one song and write sidecar atomically."""
+    feat_dim = (
+        stems48.STEMS48_V2_FEATURE_DIM if fullband else stems48.STEMS48_FEATURE_DIM
+    )
     t0 = time.perf_counter()
     try:
         pack = feature_extract.load_parsed_chart_json(pathlib.Path(chart_path))
@@ -197,8 +215,16 @@ def _process_one_song(
         if not pathlib.Path(audio_path).is_file():
             return None, time.perf_counter() - t0, "missing audio file"
         if beat_times is None:
-            arr = np.zeros(
-                (1, int(n_slots), stems48.STEMS48_FEATURE_DIM), dtype=np.float16
+            arr = np.zeros((1, int(n_slots), feat_dim), dtype=np.float16)
+        elif fullband:
+            arr = stems48.compute_beat_synced_stems48_44k_features(
+                audio_path,
+                beat_times,
+                n_slots_per_beat=int(n_slots),
+                sr=int(sr),
+                hop_length=int(hop_length),
+                device=device,
+                batch_chunks=int(batch_chunks),
             )
         else:
             arr = stems48.compute_beat_synced_stems48_features(
@@ -219,7 +245,27 @@ def _process_one_song(
 def main(argv: Sequence[str] | None = None) -> int:
     """CLI entrypoint for batch 48-slot 4-stem sidecar extraction."""
     args = _build_parser().parse_args(list(argv) if argv is not None else None)
-    _serde.require_npy_suffix("cache_suffix", args.cache_suffix)
+    fullband = bool(args.fullband_44k)
+    cache_suffix = (
+        str(args.cache_suffix)
+        if str(args.cache_suffix)
+        else (
+            stems48.STEMS48_V2_CACHE_SUFFIX
+            if fullband
+            else stems48.STEMS48_CACHE_SUFFIX
+        )
+    )
+    sr = (
+        int(args.sr)
+        if int(args.sr) > 0
+        else (stems48.STEMS48_V2_SR if fullband else stems48.STEMS48_SR)
+    )
+    hop_length = (
+        int(args.hop_length)
+        if int(args.hop_length) > 0
+        else (stems48.STEMS48_V2_HOP_LENGTH if fullband else stems48.STEMS48_HOP_LENGTH)
+    )
+    _serde.require_npy_suffix("cache_suffix", cache_suffix)
     device = _resolve_device(args.device)
     try:
         song_jobs, data_root = _collect_song_jobs(
@@ -235,7 +281,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     pending: list[tuple[str, str, pathlib.Path]] = []
     skipped = 0
     for audio_path, chart_path in song_jobs:
-        out_path = pathlib.Path(audio_path).with_suffix(args.cache_suffix)
+        out_path = pathlib.Path(audio_path).with_suffix(cache_suffix)
         if args.skip_existing and out_path.is_file():
             skipped += 1
             continue
@@ -246,8 +292,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     print(
         f"Stems48 extraction: {len(song_jobs)} songs total, "
         f"{len(pending)} pending, {skipped} skipped "
-        f"(device={device}, sr={args.sr}, hop={args.hop_length}, "
-        f"suffix={args.cache_suffix}, batch_chunks={args.batch_chunks})",
+        f"(device={device}, sr={sr}, hop={hop_length}, fullband_44k={fullband}, "
+        f"suffix={cache_suffix}, batch_chunks={args.batch_chunks})",
         flush=True,
     )
     if not pending:
@@ -262,10 +308,11 @@ def main(argv: Sequence[str] | None = None) -> int:
             chart_path=chart_path,
             out_path=out_path,
             n_slots=int(args.n_slots_per_beat),
-            sr=int(args.sr),
-            hop_length=int(args.hop_length),
+            sr=sr,
+            hop_length=hop_length,
             device=device,
             batch_chunks=int(args.batch_chunks),
+            fullband=fullband,
         )
         try:
             label = os.path.relpath(audio_path, data_root)

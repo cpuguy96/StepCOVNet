@@ -553,3 +553,57 @@ def test_spectral48_preloaded_waveform_and_song_median_log_mel(
     ).numpy()
     assert out_np.shape == (32, 8) and out_np.dtype == np.float32
     np.testing.assert_allclose(out_np, out_t, atol=1e-6)
+
+
+def test_spectral48_44k_upper_band_hihat_and_silence() -> None:
+    sr = spectral48.SPECTRAL48_V2_SR
+    silent = np.zeros(sr * 2, dtype=np.float32)
+    f_sil, t_sil = spectral48.extract_spectral48_44k_frame_features(
+        "unused.wav", y=silent, device="cpu"
+    )
+    assert f_sil.shape[1] == spectral48.SPECTRAL48_V2_FEATURE_DIM == 48
+    assert np.all(f_sil == 0.0)
+    beat_times = np.array([0.0, 0.5, 1.0, 1.5, 2.0], dtype=np.float64)
+    aligned_sil = spectral48.align_spectral48_features_to_beats(
+        f_sil, t_sil, beat_times
+    )
+    assert aligned_sil.shape == (4, 48, 48)
+    assert np.all(aligned_sil == 0.0)
+
+    # First half: 100 Hz 808 kick only; second half: 12.5 kHz hi-hat above 22.05 kHz Nyquist!
+    t = np.arange(sr * 2, dtype=np.float32) / float(sr)
+    y = np.zeros_like(t)
+    y[(t >= 0.1) & (t < 0.9)] = 0.5 * np.sin(
+        2.0 * np.pi * 100.0 * t[(t >= 0.1) & (t < 0.9)]
+    )
+    y[(t >= 1.1) & (t < 1.9)] = 0.5 * np.sin(
+        2.0 * np.pi * 12500.0 * t[(t >= 1.1) & (t < 1.9)]
+    )
+    aligned = spectral48.compute_beat_synced_spectral48_44k_features(
+        "unused.wav", beat_times, y=y, device="cpu"
+    )
+    assert aligned.shape == (4, 48, 48)
+    assert aligned.dtype == np.float16
+    assert np.all(np.isfinite(aligned))
+    # Channel 38 is 10-16 kHz log-energy (strictly above legacy 11.025 kHz Nyquist).
+    assert (
+        float(np.mean(aligned[2:4, :, 38])) > float(np.mean(aligned[0:2, :, 38])) * 3.0
+    )
+
+
+def test_spectral48_44k_extract_cli_and_stage1_loader(tmp_path: pathlib.Path) -> None:
+    audio_path, chart_path = _write_synthetic_song(
+        tmp_path, song_id="fullband_cli", n_beats=8
+    )
+    assert (
+        extract_beat_sync_48slot_features.main(
+            ["--data_dir", str(tmp_path), "--workers", "1", "--fullband_44k"]
+        )
+        == 0
+    )
+    out_path = audio_path.with_suffix(spectral48.SPECTRAL48_V2_CACHE_SUFFIX)
+    assert out_path.is_file()
+    arr = np.load(out_path, allow_pickle=False)
+    assert arr.ndim == 3 and arr.shape[1] == 48 and arr.shape[2] == 48
+    assert arr.dtype == np.float16
+    assert chart_path.is_file()

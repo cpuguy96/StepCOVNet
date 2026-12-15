@@ -25,11 +25,15 @@ get_active_phase1_audio_cache = core_audio_cache.get_active_phase1_audio_cache
 __all__ = [
     "extract_optional_beat_this_act",
     "extract_optional_spectral48",
+    "extract_optional_spectral48_44k",
     "extract_optional_stems48",
+    "extract_optional_stems48_44k",
     "get_active_phase1_audio_cache",
     "load_or_extract_mert_for_audio",
     "needs_beat_this_activations",
+    "needs_spectral48_44k_transient",
     "needs_spectral48_transient",
+    "needs_stems48_44k_transient",
     "needs_stems48_transient",
     "prepare_beat_mert_for_onset_model",
     "prepare_beat_ssl_for_onset_model",
@@ -38,7 +42,9 @@ __all__ = [
     "resolve_member_ssl_cache_key",
     "resolve_member_tertiary_mert_suffix",
     "single_needs_beat_this_activations",
+    "single_needs_spectral48_44k_transient",
     "single_needs_spectral48_transient",
+    "single_needs_stems48_44k_transient",
     "single_needs_stems48_transient",
     "song_phase1_cache_scope",
 ]
@@ -88,22 +94,37 @@ def load_or_extract_mert_for_audio(
 
 
 def single_needs_spectral48_transient(model: Any) -> bool:
-    """Return True if a single Stage-1 model uses 32-ch (or 56-ch) spectral48 transients."""
+    """Return True if a single Stage-1 model uses V1 32-ch (or 56-ch) spectral48."""
     return bool(getattr(model, "use_transient_stream", False)) and getattr(
         getattr(model, "transient_stem", None), "transient_dim", 32
     ) in (32, 56)
 
 
 def single_needs_stems48_transient(model: Any) -> bool:
-    """Return True if a single Stage-1 model requires 24-ch stems48 sidecars (dim=56)."""
+    """Return True if a single Stage-1 model requires V1 24-ch stems48 (dim=56)."""
     return (
         bool(getattr(model, "use_transient_stream", False))
         and getattr(getattr(model, "transient_stem", None), "transient_dim", 32) == 56
     )
 
 
+def single_needs_spectral48_44k_transient(model: Any) -> bool:
+    """Return True if a single Stage-1 model uses V2 48-ch (or 84-ch) 44.1 kHz spectral48."""
+    return bool(getattr(model, "use_transient_stream", False)) and getattr(
+        getattr(model, "transient_stem", None), "transient_dim", 32
+    ) in (48, 84)
+
+
+def single_needs_stems48_44k_transient(model: Any) -> bool:
+    """Return True if a single Stage-1 model requires V2 36-ch 44.1 kHz stems48 (dim=84)."""
+    return (
+        bool(getattr(model, "use_transient_stream", False))
+        and getattr(getattr(model, "transient_stem", None), "transient_dim", 32) == 84
+    )
+
+
 def needs_stems48_transient(itgpt_model: Any) -> bool:
-    """Return True if ``itgpt_model`` (or an ensemble member) needs stems48."""
+    """Return True if ``itgpt_model`` (or an ensemble member) needs V1 stems48."""
     if single_needs_stems48_transient(itgpt_model):
         return True
     members = getattr(itgpt_model, "models", ())
@@ -115,7 +136,7 @@ def needs_stems48_transient(itgpt_model: Any) -> bool:
 
 
 def needs_spectral48_transient(itgpt_model: Any) -> bool:
-    """Return True if ``itgpt_model`` (or an ensemble member) needs spectral48."""
+    """Return True if ``itgpt_model`` (or an ensemble member) needs V1 spectral48."""
     if single_needs_spectral48_transient(itgpt_model):
         return True
     members = getattr(itgpt_model, "models", ())
@@ -123,6 +144,30 @@ def needs_spectral48_transient(itgpt_model: Any) -> bool:
         members, (str, bytes, dict)
     ):
         return any(single_needs_spectral48_transient(m) for m in members)
+    return False
+
+
+def needs_stems48_44k_transient(itgpt_model: Any) -> bool:
+    """Return True if ``itgpt_model`` (or an ensemble member) needs V2 44.1 kHz stems48."""
+    if single_needs_stems48_44k_transient(itgpt_model):
+        return True
+    members = getattr(itgpt_model, "models", ())
+    if isinstance(members, collections.abc.Iterable) and not isinstance(
+        members, (str, bytes, dict)
+    ):
+        return any(single_needs_stems48_44k_transient(m) for m in members)
+    return False
+
+
+def needs_spectral48_44k_transient(itgpt_model: Any) -> bool:
+    """Return True if ``itgpt_model`` (or an ensemble member) needs V2 44.1 kHz spectral48."""
+    if single_needs_spectral48_44k_transient(itgpt_model):
+        return True
+    members = getattr(itgpt_model, "models", ())
+    if isinstance(members, collections.abc.Iterable) and not isinstance(
+        members, (str, bytes, dict)
+    ):
+        return any(single_needs_spectral48_44k_transient(m) for m in members)
     return False
 
 
@@ -225,6 +270,90 @@ def extract_optional_stems48(
             cached_frames = st_cache.get(str(audio_path))
             if cached_frames is None:
                 cached_frames = stems48.extract_stems48_frame_features(
+                    audio_path,
+                    device=device,
+                )
+                st_cache[str(audio_path)] = cached_frames
+            feats, f_times = cached_frames
+            return stems48.align_stems48_features_to_beats(
+                feats, f_times, grid.beat_times_with_end
+            ).astype(np.float32)
+        return fn(
+            audio_path,
+            grid.beat_times_with_end,
+            device=device,
+        ).astype(np.float32)
+    return fn(audio_path, grid.beat_times_with_end).astype(np.float32)
+
+
+def extract_optional_spectral48_44k(
+    audio_path: str,
+    grid: beat_grid_mod.BeatGrid,
+    itgpt_model: Any,
+    *,
+    device: torch.device | str | None = None,
+) -> np.ndarray | None:
+    """Compute beat-synced 48-ch 44.1 kHz spectral48 features iff required."""
+    if not needs_spectral48_44k_transient(itgpt_model):
+        return None
+    fn = spectral48.compute_beat_synced_spectral48_44k_features
+    if (
+        getattr(fn, "__module__", "") == spectral48.__name__
+        and pathlib.Path(audio_path).is_file()
+    ):
+        phase1_cache = get_active_phase1_audio_cache()
+        if phase1_cache is not None:
+            sp_cache = phase1_cache.setdefault("spectral48_44k_frames", {})
+            cached_frames = sp_cache.get(str(audio_path))
+            if cached_frames is None:
+                y, actual_sr = beat_grid_mod.load_mono_audio_cached(
+                    audio_path, sr=spectral48.SPECTRAL48_V2_SR
+                )
+                cached_frames = spectral48.extract_spectral48_44k_frame_features(
+                    audio_path,
+                    sr=int(actual_sr),
+                    y=y,
+                    device=device,
+                )
+                sp_cache[str(audio_path)] = cached_frames
+            feats, f_times = cached_frames
+            return spectral48.align_spectral48_features_to_beats(
+                feats, f_times, grid.beat_times_with_end
+            ).astype(np.float32)
+        y, actual_sr = beat_grid_mod.load_mono_audio_cached(
+            audio_path, sr=spectral48.SPECTRAL48_V2_SR
+        )
+        return fn(
+            audio_path,
+            grid.beat_times_with_end,
+            sr=int(actual_sr),
+            y=y,
+            device=device,
+        ).astype(np.float32)
+    return fn(audio_path, grid.beat_times_with_end).astype(np.float32)
+
+
+def extract_optional_stems48_44k(
+    audio_path: str,
+    grid: beat_grid_mod.BeatGrid,
+    itgpt_model: Any,
+    *,
+    device: torch.device | str | None = None,
+) -> np.ndarray | None:
+    """Compute beat-synced 36-ch 44.1 kHz stems48 features iff required."""
+    if not needs_stems48_44k_transient(itgpt_model):
+        return None
+    fn = stems48.compute_beat_synced_stems48_44k_features
+    if (
+        getattr(fn, "__module__", "") == stems48.__name__
+        and pathlib.Path(audio_path).is_file()
+    ):
+        phase1_cache = get_active_phase1_audio_cache()
+        if phase1_cache is not None:
+            st_cache = phase1_cache.setdefault("stems48_44k_frames", {})
+            cached_frames = st_cache.get(str(audio_path))
+            if cached_frames is None:
+                cached_frames = stems48.extract_stems48_44k_frame_features(
                     audio_path,
                     device=device,
                 )

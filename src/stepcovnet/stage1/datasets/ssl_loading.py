@@ -67,15 +67,17 @@ def _load_transient_or_spectral48_array(
     audio_path: str | pathlib.Path,
     cache_suffix: str,
     *,
-    expected_dim: int | None = ddcl_constants.TRANSIENT_FEATURE_DIM,
+    expected_dim: int | tuple[int, ...] | None = ddcl_constants.TRANSIENT_FEATURE_DIM,
 ) -> np.ndarray:
     """Load precomputed 24-frame transient, 48-slot spectral, or stems sidecar features.
 
     Args:
         audio_path: Song audio path used to resolve sibling sidecar filename.
         cache_suffix: Sibling ``.npy`` suffix (e.g. ``.transient_24f.npy``,
-            ``.spectral48.npy``, or ``.stems48.npy``).
-        expected_dim: Expected channel dimension, or ``None`` to accept any positive dim.
+            ``.spectral48.npy``, ``.spectral48_44k.npy``, ``.stems48.npy``, or
+            ``.stems48_44k.npy``).
+        expected_dim: Expected channel dimension (int or allowed tuple of ints),
+            or ``None`` to accept any positive dim.
 
     Returns:
         Array of shape ``(n_beats, 24|48, C)``.
@@ -93,10 +95,19 @@ def _load_transient_or_spectral48_array(
         )
     arr = np.load(sidecar_path, allow_pickle=False)
     valid_frames = (ddcl_constants.TRANSIENT_FRAMES_PER_BEAT, constants.N_SLOTS)
+    allowed_dims = (
+        None
+        if expected_dim is None
+        else (
+            tuple(int(d) for d in expected_dim)
+            if isinstance(expected_dim, tuple)
+            else (int(expected_dim),)
+        )
+    )
     if (
         arr.ndim != 3
         or arr.shape[1] not in valid_frames
-        or (expected_dim is not None and arr.shape[2] != int(expected_dim))
+        or (allowed_dims is not None and arr.shape[2] not in allowed_dims)
         or arr.shape[2] <= 0
     ):
         dim_desc = (
@@ -461,7 +472,9 @@ def load_split_charts(
             if has_transient or has_stems:
                 shared_tr = (
                     _load_transient_or_spectral48_array(
-                        audio_key, dataset_config.transient_cache_suffix
+                        audio_key,
+                        dataset_config.transient_cache_suffix,
+                        expected_dim=(32, 48),
                     )
                     if has_transient
                     else None
@@ -470,7 +483,7 @@ def load_split_charts(
                     _load_transient_or_spectral48_array(
                         audio_key,
                         dataset_config.stems_cache_suffix,
-                        expected_dim=24,
+                        expected_dim=(24, 36),
                     )
                     if has_stems
                     else None

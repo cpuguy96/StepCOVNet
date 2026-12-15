@@ -134,3 +134,58 @@ def test_resample_tensor_skips_torchaudio_on_coprime_rates(
     out_std = stems48._resample_tensor(wav_std, 48000, 44100)
     assert out_std.shape == (2, 4410)
     assert calls == [(48000, 44100)]
+
+
+def test_stems48_44k_silence_and_drum_subband_separation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(stems48, "_load_hdemucs", lambda dev: _DummySeparator().to(dev))
+    sr = 44100
+    silent = np.zeros(sr * 2, dtype=np.float32)
+    f_sil, t_sil = stems48.extract_stems48_44k_frame_features(
+        "unused.wav", y=silent, y_sr=sr, device="cpu"
+    )
+    assert f_sil.shape[1] == stems48.STEMS48_V2_FEATURE_DIM == 36
+    assert np.all(f_sil == 0.0)
+    beat_times = np.array([0.0, 0.5, 1.0, 1.5, 2.0], dtype=np.float64)
+    aligned_sil = stems48.align_stems48_features_to_beats(f_sil, t_sil, beat_times)
+    assert aligned_sil.shape == (4, 48, 36)
+    assert np.all(aligned_sil == 0.0)
+
+    # Beat 0-1 (0..1s): 80 Hz kick burst; Beat 2-3 (1..2s): 10 kHz crisp hi-hat burst.
+    t = np.arange(sr * 2, dtype=np.float32) / float(sr)
+    y = np.zeros_like(t)
+    kick_mask = (t >= 0.1) & (t < 0.9)
+    hat_mask = (t >= 1.1) & (t < 1.9)
+    y[kick_mask] = 0.6 * np.sin(2.0 * np.pi * 80.0 * t[kick_mask])
+    y[hat_mask] = 0.6 * np.sin(2.0 * np.pi * 10000.0 * t[hat_mask])
+
+    aligned = stems48.compute_beat_synced_stems48_44k_features(
+        "unused.wav", beat_times, y=y, y_sr=sr, device="cpu"
+    )
+    assert aligned.shape == (4, 48, 36)
+    assert aligned.dtype == np.float16
+    assert np.all(np.isfinite(aligned))
+    # Drum sub-band layout: ch24..27 kick (<250 Hz), ch28..31 snare, ch32..35 hi-hat (5.5-16 kHz)
+    kick_band_b0 = float(np.mean(aligned[0:2, :, 24]))
+    hat_band_b0 = float(np.mean(aligned[0:2, :, 32]))
+    kick_band_b2 = float(np.mean(aligned[2:4, :, 24]))
+    hat_band_b2 = float(np.mean(aligned[2:4, :, 32]))
+    assert kick_band_b0 > hat_band_b0 * 2.0
+    assert hat_band_b2 > kick_band_b2 * 2.0
+    # Drum sub-band ratios (ch 27 kick ratio vs ch 35 hi-hat ratio) flip cleanly.
+    assert float(np.mean(aligned[0:2, :, 27])) > 0.7
+    assert float(np.mean(aligned[2:4, :, 35])) > 0.7
+
+
+def test_impulse_channels_for_transient_dim_all_variants() -> None:
+    imp32 = stems48.impulse_channels_for_transient_dim(32)
+    imp48 = stems48.impulse_channels_for_transient_dim(48)
+    imp56 = stems48.impulse_channels_for_transient_dim(56)
+    imp84 = stems48.impulse_channels_for_transient_dim(84)
+    assert len(imp32) == 14
+    assert len(imp48) == 20
+    assert len(imp56) == 14 + 16
+    assert len(imp84) == 20 + 16 + 6
+    assert max(imp84) < 84
+    assert stems48.impulse_channels_for_transient_dim(999) == ()

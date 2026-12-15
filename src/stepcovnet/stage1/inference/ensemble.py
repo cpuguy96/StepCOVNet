@@ -431,6 +431,26 @@ def resolve_ensemble_hmm_params(
     return None
 
 
+def resolve_member_transient(
+    member: Any,
+    *,
+    beat_transient: np.ndarray | None,
+    beat_transient_56: np.ndarray | None = None,
+    beat_transient_48: np.ndarray | None = None,
+    beat_transient_84: np.ndarray | None = None,
+) -> np.ndarray | None:
+    """Select the matching V1 (32/56) or V2 44.1 kHz (48/84) transient tensor."""
+    if audio_cache.single_needs_stems48_44k_transient(member):
+        return beat_transient_84
+    if audio_cache.single_needs_spectral48_44k_transient(member):
+        return beat_transient_48
+    if audio_cache.single_needs_stems48_transient(member):
+        return beat_transient_56
+    if audio_cache.single_needs_spectral48_transient(member):
+        return beat_transient
+    return None
+
+
 def prepare_member_inputs(
     member: Any,
     *,
@@ -440,6 +460,8 @@ def prepare_member_inputs(
     fallback_beat_mert: np.ndarray,
     beat_transient: np.ndarray | None,
     beat_transient_56: np.ndarray | None = None,
+    beat_transient_48: np.ndarray | None = None,
+    beat_transient_84: np.ndarray | None = None,
     aligned_act_by_nf: collections.abc.Mapping[int, np.ndarray],
     fallback_beat_act: np.ndarray | None = None,
 ) -> tuple[np.ndarray, np.ndarray | None, np.ndarray | None]:
@@ -455,12 +477,13 @@ def prepare_member_inputs(
         fallback_beat_mert=fallback_beat_mert,
         member_nf=member_nf,
     )
-    if audio_cache.single_needs_stems48_transient(member):
-        member_transient = beat_transient_56
-    elif audio_cache.single_needs_spectral48_transient(member):
-        member_transient = beat_transient
-    else:
-        member_transient = None
+    member_transient = resolve_member_transient(
+        member,
+        beat_transient=beat_transient,
+        beat_transient_56=beat_transient_56,
+        beat_transient_48=beat_transient_48,
+        beat_transient_84=beat_transient_84,
+    )
     member_beat_act = (
         aligned_act_by_nf.get(member_nf, fallback_beat_act)
         if audio_cache.single_needs_beat_this_activations(member)

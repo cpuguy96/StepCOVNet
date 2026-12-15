@@ -84,8 +84,11 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--cache_suffix",
         type=str,
-        default=SPECTRAL48_CACHE_SUFFIX,
-        help="Output sibling file suffix (default: .spectral48.npy).",
+        default="",
+        help=(
+            "Output sibling file suffix (default: .spectral48.npy, or "
+            ".spectral48_44k.npy when --fullband_44k is set)."
+        ),
     )
     parser.add_argument(
         "--n_slots_per_beat",
@@ -96,14 +99,25 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--sr",
         type=int,
-        default=SPECTRAL48_SR,
-        help="Target sample rate in Hz (default: 22050).",
+        default=0,
+        help="Target sample rate in Hz (default: 22050, or 44100 with --fullband_44k).",
     )
     parser.add_argument(
         "--hop_length",
         type=int,
-        default=SPECTRAL48_HOP_LENGTH,
-        help="STFT hop length in samples (default: 64, ~2.9ms @ 22050Hz).",
+        default=0,
+        help=(
+            "STFT hop length in samples (default: 64 @ 22.05 kHz, or "
+            "128 @ 44.1 kHz with --fullband_44k)."
+        ),
+    )
+    parser.add_argument(
+        "--fullband_44k",
+        action="store_true",
+        help=(
+            "Extract 48-channel 44.1 kHz full-bandwidth features with dedicated "
+            "6-16 kHz hi-hat/air bands (.spectral48_44k.npy)."
+        ),
     )
     parser.add_argument(
         "--workers",
@@ -248,10 +262,13 @@ def _collect_song_jobs(
 
 
 def _process_one_song(
-    job: tuple[str, str, str, int, int, int],
+    job: tuple[str, str, str, int, int, int, bool],
 ) -> tuple[str, tuple[int, ...] | None, float, str | None, bool]:
     """Worker entrypoint for one song extraction."""
-    audio_path, chart_path, out_path_str, n_slots, sr, hop_length = job
+    audio_path, chart_path, out_path_str, n_slots, sr, hop_length, fullband = job
+    feat_dim = (
+        spectral48.SPECTRAL48_V2_FEATURE_DIM if fullband else SPECTRAL48_FEATURE_DIM
+    )
     t0 = time.perf_counter()
     try:
         pack = _load_parsed_chart_json(pathlib.Path(chart_path))
@@ -267,7 +284,15 @@ def _process_one_song(
                 True,
             )
         if beat_times is None:
-            arr = np.zeros((1, int(n_slots), SPECTRAL48_FEATURE_DIM), dtype=np.float16)
+            arr = np.zeros((1, int(n_slots), feat_dim), dtype=np.float16)
+        elif fullband:
+            arr = spectral48.compute_beat_synced_spectral48_44k_features(
+                audio_path,
+                beat_times,
+                n_slots_per_beat=int(n_slots),
+                sr=int(sr),
+                hop_length=int(hop_length),
+            )
         else:
             arr = compute_beat_synced_spectral48_features(
                 audio_path,
@@ -291,6 +316,28 @@ def _process_one_song(
 def main(argv: Sequence[str] | None = None) -> int:
     """CLI entrypoint for batch 48-slot spectral sidecar extraction."""
     args = _build_parser().parse_args(list(argv) if argv is not None else None)
+    fullband = bool(args.fullband_44k)
+    cache_suffix = (
+        str(args.cache_suffix)
+        if str(args.cache_suffix)
+        else (
+            spectral48.SPECTRAL48_V2_CACHE_SUFFIX
+            if fullband
+            else SPECTRAL48_CACHE_SUFFIX
+        )
+    )
+    sr = (
+        int(args.sr)
+        if int(args.sr) > 0
+        else (spectral48.SPECTRAL48_V2_SR if fullband else SPECTRAL48_SR)
+    )
+    hop_length = (
+        int(args.hop_length)
+        if int(args.hop_length) > 0
+        else (
+            spectral48.SPECTRAL48_V2_HOP_LENGTH if fullband else SPECTRAL48_HOP_LENGTH
+        )
+    )
     try:
         song_jobs, data_root = _collect_song_jobs(
             training_index_path=args.training_index_path,
@@ -300,10 +347,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     except ValueError as exc:
         raise SystemExit(str(exc)) from exc
 
-    pending: list[tuple[str, str, str, int, int, int]] = []
+    pending: list[tuple[str, str, str, int, int, int, bool]] = []
     skipped = 0
     for audio_path, chart_path in song_jobs:
-        out_path = _output_path(audio_path, cache_suffix=args.cache_suffix)
+        out_path = _output_path(audio_path, cache_suffix=cache_suffix)
         if args.skip_existing and out_path.is_file():
             skipped += 1
             continue
@@ -313,8 +360,9 @@ def main(argv: Sequence[str] | None = None) -> int:
                 chart_path,
                 str(out_path),
                 int(args.n_slots_per_beat),
-                int(args.sr),
-                int(args.hop_length),
+                sr,
+                hop_length,
+                fullband,
             )
         )
         if args.limit > 0 and len(pending) >= int(args.limit):
@@ -323,8 +371,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     print(
         f"Spectral48 extraction: {len(song_jobs)} songs total, "
         f"{len(pending)} pending, {skipped} skipped "
-        f"(sr={args.sr}, hop={args.hop_length}, suffix={args.cache_suffix}, "
-        f"workers={args.workers})",
+        f"(sr={sr}, hop={hop_length}, fullband_44k={fullband}, "
+        f"suffix={cache_suffix}, workers={args.workers})",
         flush=True,
     )
     if not pending:
