@@ -66,6 +66,9 @@ class LossFlags:
     use_kd_density_gate: bool = False
     difficulty_is_density: bool = False
     beat_grid_jitter_max_frames: int = 0
+    tempo_octave_aug_prob: float = 0.0
+    tempo_octave_half_min_bpm: float = 120.0
+    tempo_octave_double_max_bpm: float = 125.0
     timing_local_ce_weight: float = 0.0
     use_low_density_pos_boost: bool = False
     hold_dur_loss_weight: float = 0.0
@@ -254,6 +257,9 @@ def compute_loss_flags(experiment: config.ItgptExperimentConfig) -> LossFlags:
             experiment.dataset.difficulty_source == constants.DIFFICULTY_SOURCE_DENSITY
         ),
         beat_grid_jitter_max_frames=int(m_cfg.beat_grid_jitter_max_frames),
+        tempo_octave_aug_prob=float(m_cfg.tempo_octave_aug_prob),
+        tempo_octave_half_min_bpm=float(m_cfg.tempo_octave_half_min_bpm),
+        tempo_octave_double_max_bpm=float(m_cfg.tempo_octave_double_max_bpm),
         timing_local_ce_weight=float(r_cfg.timing_local_ce_weight),
         use_low_density_pos_boost=bool(
             float(r_cfg.low_density_pos_boost) > 0.0

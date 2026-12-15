@@ -183,6 +183,17 @@ def predict_itgpt_onsets_from_audio(
         if beat_transient is not None and beat_stems48 is not None
         else None
     )
+    beat_transient_48 = audio_cache.extract_optional_spectral48_44k(
+        audio_path, grid, itgpt_model, device=target_device
+    )
+    beat_stems48_44k = audio_cache.extract_optional_stems48_44k(
+        audio_path, grid, itgpt_model, device=target_device
+    )
+    beat_transient_84 = (
+        np.concatenate([beat_transient_48, beat_stems48_44k], axis=-1)
+        if beat_transient_48 is not None and beat_stems48_44k is not None
+        else None
+    )
     beat_act_by_nf = runtime.facade.resolve_facade_hook(
         "stepcovnet.stage1.inference",
         "extract_optional_beat_this_act",
@@ -203,6 +214,10 @@ def predict_itgpt_onsets_from_audio(
         "beat_mert_by_suffix_n_frames": beat_mert_by_suffix_nf,
         "default_mert_cache_suffix": mert_cache_suffix,
     }
+    if beat_transient_48 is not None:
+        predict_fn_kw["beat_transient_48"] = beat_transient_48
+    if beat_transient_84 is not None:
+        predict_fn_kw["beat_transient_84"] = beat_transient_84
     if beat_act_by_nf is not None:
         predict_fn_kw["beat_act_by_n_frames"] = beat_act_by_nf
     if out_hold_probs is not None:
@@ -429,6 +444,12 @@ def predict_itgpt_pack_from_audio(
         beat_stems48 = stems48_mod.compute_beat_synced_stems48_features(
             audio_path, grid.beat_times_with_end, device=target_device
         ).astype(np.float32)
+    beat_transient_48 = audio_cache.extract_optional_spectral48_44k(
+        audio_path, grid, itgpt_model, device=target_device
+    )
+    beat_stems48_44k = audio_cache.extract_optional_stems48_44k(
+        audio_path, grid, itgpt_model, device=target_device
+    )
     beat_act_by_nf = runtime.facade.resolve_facade_hook(
         "stepcovnet.stage1.inference",
         "extract_optional_beat_this_act",
@@ -477,6 +498,25 @@ def predict_itgpt_pack_from_audio(
     adj_transient_56 = (
         np.concatenate([adj_transient, adj_stems48], axis=-1)
         if adj_transient is not None and adj_stems48 is not None
+        else None
+    )
+    adj_transient_48 = (
+        decoding.apply_beat_trim_or_pad(
+            beat_transient_48, trim_start=trim_start, left_pad=left_pad
+        )
+        if beat_transient_48 is not None
+        else None
+    )
+    adj_stems48_44k = (
+        decoding.apply_beat_trim_or_pad(
+            beat_stems48_44k, trim_start=trim_start, left_pad=left_pad
+        )
+        if beat_stems48_44k is not None
+        else None
+    )
+    adj_transient_84 = (
+        np.concatenate([adj_transient_48, adj_stems48_44k], axis=-1)
+        if adj_transient_48 is not None and adj_stems48_44k is not None
         else None
     )
     aligned_act_by_nf = (
@@ -681,6 +721,8 @@ def predict_itgpt_pack_from_audio(
                     fallback_beat_mert=adj_beat_mert,
                     beat_transient=adj_transient,
                     beat_transient_56=adj_transient_56,
+                    beat_transient_48=adj_transient_48,
+                    beat_transient_84=adj_transient_84,
                     aligned_act_by_nf=aligned_act_by_nf,
                 )
             )
@@ -846,10 +888,12 @@ def predict_itgpt_pack_from_audio(
             if audio_cache.single_needs_beat_this_activations(itgpt_model)
             else None
         )
-        single_adj_tr = (
-            adj_transient_56
-            if audio_cache.single_needs_stems48_transient(itgpt_model)
-            else adj_transient
+        single_adj_tr = ensemble.resolve_member_transient(
+            itgpt_model,
+            beat_transient=adj_transient,
+            beat_transient_56=adj_transient_56,
+            beat_transient_48=adj_transient_48,
+            beat_transient_84=adj_transient_84,
         )
         single_jump_aux: dict[str, list[np.ndarray]] | None = (
             {}
@@ -897,7 +941,9 @@ def predict_itgpt_pack_from_audio(
             )
         else:
             probs = probs_per_preset[p_idx]
-            eff_allowed_slots = preset.allowed_slots
+            eff_allowed_slots = loaders.resolve_allowed_slots_for_bpm(
+                preset.allowed_slots, float(adj_grid.bpm)
+            )
             if vocal_boost_strength > 0.0 and adj_stems48 is not None:
                 probs, eff_allowed_slots = vocal_boost.apply_vocal_boost_to_slot_probs(
                     probs,

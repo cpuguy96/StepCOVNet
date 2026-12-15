@@ -17,12 +17,31 @@ def _fill_ddcl_future_rhythm(
     idx_arr: np.ndarray,
     k_steps: int,
     out: np.ndarray,
+    *,
+    tempo_octave_scale: float = 1.0,
 ) -> None:
     """Fill ``out`` ``(M, K, 3)`` with reversed future rhythm scalars for ``idx_arr``."""
     m = int(idx_arr.shape[0])
     if m == 0:
         return
     n = chart.n_steps
+    sc = float(tempo_octave_scale)
+    if sc != 1.0:
+        dprev = np.clip(
+            chart.delta_beat_prev.astype(np.float32, copy=False) * sc,
+            0.0,
+            constants.MAX_DELTA_BEATS,
+        )
+        dnext = np.clip(
+            chart.delta_beat_next.astype(np.float32, copy=False) * sc,
+            0.0,
+            constants.MAX_DELTA_BEATS,
+        )
+        bphase = np.mod(chart.beats.astype(np.float64) * sc, 1.0).astype(np.float32)
+    else:
+        dprev = chart.delta_beat_prev
+        dnext = chart.delta_beat_next
+        bphase = chart.beat_phase
     if m == 1:
         t = int(idx_arr[0])
         f_end = min(n - 1, t + k_steps - 1)
@@ -32,13 +51,13 @@ def _fill_ddcl_future_rhythm(
             out[0, :dst_start] = 0.0
         if f_len > 0:
             sl = slice(t, f_end + 1)
-            out[0, dst_start:, 0] = chart.delta_beat_prev[sl][::-1]
-            out[0, dst_start:, 1] = chart.delta_beat_next[sl][::-1]
-            out[0, dst_start:, 2] = chart.beat_phase[sl][::-1]
+            out[0, dst_start:, 0] = dprev[sl][::-1]
+            out[0, dst_start:, 1] = dnext[sl][::-1]
+            out[0, dst_start:, 2] = bphase[sl][::-1]
         return
 
     all_rhythm = np.stack(
-        [chart.delta_beat_prev, chart.delta_beat_next, chart.beat_phase],
+        [dprev, dnext, bphase],
         axis=-1,
     ).astype(np.float32, copy=False)
     f_offsets = np.arange(k_steps - 1, -1, -1, dtype=np.int64)[np.newaxis, :]
@@ -155,6 +174,7 @@ def _fill_ddcl_history_ctx(
     mirror_mode: int,
     audio_corruption: str,
     corruption_seed: int,
+    tempo_octave_scale: float = 1.0,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Populate ``(M, ctx)`` ``prev_dst`` and ``(M, ctx, aux_dim)`` ``aux_dst``."""
     m = int(idx_arr.shape[0])
@@ -167,6 +187,10 @@ def _fill_ddcl_history_ctx(
         audio_corruption=audio_corruption,
         corruption_seed=corruption_seed,
     )
+    if float(tempo_octave_scale) != 1.0:
+        chart_aux = aux_features.apply_tempo_octave_to_aux(
+            chart_aux, chart, dataset_config, scale=float(tempo_octave_scale)
+        )
     if m == 0:
         return codes, chart_aux
     if m == 1:

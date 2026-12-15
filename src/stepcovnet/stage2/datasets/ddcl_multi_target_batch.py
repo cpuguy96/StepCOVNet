@@ -7,8 +7,8 @@ from collections.abc import Sequence
 import numpy as np
 
 from stepcovnet.stage2 import config, constants
+from stepcovnet.stage2.datasets import aux_features, ddcl_context, teacher_kd
 from stepcovnet.stage2.datasets import chart as chart_mod
-from stepcovnet.stage2.datasets import ddcl_context, teacher_kd
 
 
 def _fill_ddcl_multi_target_examples(
@@ -31,6 +31,7 @@ def _fill_ddcl_multi_target_examples(
     cand_dim: int = constants.MOTIF_V3_CAND_DIM,
     pool_ddcl_mert: bool = True,
     mtp_horizons: int = 0,
+    tempo_octave_scale: float = 1.0,
 ) -> None:
     """Populate trailing-``K`` multi-target DDCL tensors into ``out_bufs[offset:offset+M]``."""
     m = int(idx_arr.shape[0])
@@ -63,6 +64,7 @@ def _fill_ddcl_multi_target_examples(
         mirror_mode=mirror_mode,
         audio_corruption=audio_corruption,
         corruption_seed=corruption_seed,
+        tempo_octave_scale=tempo_octave_scale,
     )
     t_grid = (
         idx_arr[:, np.newaxis] + np.arange(-k_tgt + 1, 1, dtype=np.int64)[np.newaxis, :]
@@ -162,6 +164,7 @@ def _fill_ddcl_multi_target_examples(
                 t_clipped.reshape(-1),
                 k_steps,
                 fr_dst.reshape(m * k_tgt, k_steps, constants.DDCL_FUTURE_RHYTHM_DIM),
+                tempo_octave_scale=tempo_octave_scale,
             )
             if not all_t_valid:
                 fr_dst[~t_valid] = 0.0
@@ -310,6 +313,9 @@ def sample_ddcl_multi_target_batch(
             if dataset_config.mirror_augment
             else 0
         )
+        octave_scale = aux_features.sample_tempo_octave_scale(
+            charts[cid_i].bpm, dataset_config, rng
+        )
         idx_arr = np.asarray(steps, dtype=np.int64)
         _fill_ddcl_multi_target_examples(
             charts[cid_i],
@@ -328,6 +334,7 @@ def sample_ddcl_multi_target_batch(
             cand_dim=cand_dim,
             pool_ddcl_mert=pool_ddcl_mert,
             mtp_horizons=eff_mtp,
+            tempo_octave_scale=octave_scale,
         )
         offset += int(idx_arr.shape[0])
 

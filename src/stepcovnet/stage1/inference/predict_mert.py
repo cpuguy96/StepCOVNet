@@ -42,6 +42,8 @@ def predict_itgpt_onsets_for_mert(
     align_downbeat: bool = True,
     beat_transient: np.ndarray | None = None,
     beat_transient_56: np.ndarray | None = None,
+    beat_transient_48: np.ndarray | None = None,
+    beat_transient_84: np.ndarray | None = None,
     beat_act: np.ndarray | None = None,
     beat_act_by_n_frames: collections.abc.Mapping[int, np.ndarray] | None = None,
     beat_mert_by_n_frames: dict[int, np.ndarray] | None = None,
@@ -204,6 +206,14 @@ def predict_itgpt_onsets_for_mert(
         if beat_transient_56 is not None:
             beat_transient_56 = decoding.apply_beat_trim_or_pad(
                 beat_transient_56, trim_start=trim_start, left_pad=left_pad
+            )
+        if beat_transient_48 is not None:
+            beat_transient_48 = decoding.apply_beat_trim_or_pad(
+                beat_transient_48, trim_start=trim_start, left_pad=left_pad
+            )
+        if beat_transient_84 is not None:
+            beat_transient_84 = decoding.apply_beat_trim_or_pad(
+                beat_transient_84, trim_start=trim_start, left_pad=left_pad
             )
         if beat_stems48 is not None:
             beat_stems48 = decoding.apply_beat_trim_or_pad(
@@ -369,6 +379,8 @@ def predict_itgpt_onsets_for_mert(
                     fallback_beat_mert=beat_mert,
                     beat_transient=beat_transient,
                     beat_transient_56=beat_transient_56,
+                    beat_transient_48=beat_transient_48,
+                    beat_transient_84=beat_transient_84,
                     aligned_act_by_nf=aligned_act_by_nf,
                     fallback_beat_act=beat_act,
                 )
@@ -499,10 +511,12 @@ def predict_itgpt_onsets_for_mert(
             if audio_cache.single_needs_beat_this_activations(itgpt_model)
             else None
         )
-        single_tr = (
-            beat_transient_56
-            if audio_cache.single_needs_stems48_transient(itgpt_model)
-            else beat_transient
+        single_tr = ensemble.resolve_member_transient(
+            itgpt_model,
+            beat_transient=beat_transient,
+            beat_transient_56=beat_transient_56,
+            beat_transient_48=beat_transient_48,
+            beat_transient_84=beat_transient_84,
         )
         raw_probs_list, hs_grid, he_grid, offset_grid = _predict_single_member(
             itgpt_model, beat_mert, single_tr, single_beat_act
@@ -514,7 +528,9 @@ def predict_itgpt_onsets_for_mert(
             )
         if loaders.resolve_member_hold_end_active_loss_weight(itgpt_model) <= 0.0:
             he_grid = None
-    eff_allowed_slots = allowed_slots
+    eff_allowed_slots = loaders.resolve_allowed_slots_for_bpm(
+        allowed_slots, float(grid.bpm)
+    )
     if vocal_boost_strength > 0.0 and beat_stems48 is not None:
         probs, eff_allowed_slots = vocal_boost.apply_vocal_boost_to_slot_probs(
             probs,

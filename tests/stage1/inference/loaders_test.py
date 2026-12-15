@@ -40,3 +40,36 @@ def test_candidate_checkpoint_config_paths_uses_active_config_dirs() -> None:
     assert "configs/stage1/my_run.json" in paths
     assert "configs/baselines/my_run.json" in paths
     assert all("configs/archive" not in p for p in paths)
+
+
+def test_resolve_allowed_slots_for_bpm_unlocks_32nds_below_100_bpm() -> None:
+    # Slow half-time tracks (<100 BPM) automatically unlock 32nds for Hard/Challenge.
+    unlocked = loaders.resolve_allowed_slots_for_bpm(loaders.SLOTS_16TH_24TH, 82.0)
+    assert unlocked == loaders.SLOTS_16TH_24TH_32ND
+    for slot in (6, 18, 30, 42):
+        assert unlocked is not None and slot in unlocked
+
+    # Fast/normal tracks (>=100 BPM) keep standard 16th+24th grid.
+    assert (
+        loaders.resolve_allowed_slots_for_bpm(loaders.SLOTS_16TH_24TH, 100.0)
+        == loaders.SLOTS_16TH_24TH
+    )
+    assert (
+        loaders.resolve_allowed_slots_for_bpm(loaders.SLOTS_16TH_24TH, 160.0)
+        == loaders.SLOTS_16TH_24TH
+    )
+
+    # Simpler grids (Beginner 8th, Easy/Medium 16th) and None stay untouched.
+    assert (
+        loaders.resolve_allowed_slots_for_bpm(loaders.SLOTS_8TH, 80.0)
+        == loaders.SLOTS_8TH
+    )
+    assert (
+        loaders.resolve_allowed_slots_for_bpm(loaders.SLOTS_16TH, 80.0)
+        == loaders.SLOTS_16TH
+    )
+    assert loaders.resolve_allowed_slots_for_bpm(None, 80.0) is None
+    assert (
+        loaders.resolve_allowed_slots_for_bpm(loaders.SLOTS_16TH_24TH, 0.0)
+        == loaders.SLOTS_16TH_24TH
+    )

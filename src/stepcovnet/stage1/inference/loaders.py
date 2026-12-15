@@ -25,6 +25,8 @@ __all__ = [
     "SLOTS_8TH",
     "SLOTS_16TH",
     "SLOTS_16TH_24TH",
+    "SLOTS_16TH_24TH_32ND",
+    "SLOW_BPM_32ND_UNLOCK_THRESHOLD",
     "decode_itgpt_slots_to_times",
     "is_itgpt_checkpoint",
     "iter_checkpoint_config_candidates",
@@ -38,6 +40,7 @@ __all__ = [
     "onset_model_supports_hold_probs",
     "onset_model_supports_jump_probs",
     "onset_model_supports_subslot_offset",
+    "resolve_allowed_slots_for_bpm",
     "resolve_member_hold_end_active_loss_weight",
     "resolve_member_hold_end_active_neg_weight",
     "resolve_member_subslot_offset_loss_weight",
@@ -550,6 +553,51 @@ SLOTS_16TH: frozenset[int] = frozenset(range(0, 48, 12))
 SLOTS_16TH_24TH: frozenset[int] = frozenset(
     s for s in range(48) if s % 12 == 0 or s % 8 == 0
 )
+
+
+SLOTS_16TH_24TH_32ND: frozenset[int] = frozenset(
+    s for s in range(48) if s % 12 == 0 or s % 8 == 0 or s % 6 == 0
+)
+
+
+SLOW_BPM_32ND_UNLOCK_THRESHOLD: float = 100.0
+
+
+def resolve_allowed_slots_for_bpm(
+    allowed_slots: collections.abc.Collection[int] | None,
+    bpm: float,
+    *,
+    slow_bpm_threshold: float = SLOW_BPM_32ND_UNLOCK_THRESHOLD,
+) -> collections.abc.Collection[int] | None:
+    """Unlock 32nd-note subdivisions ``{6, 18, 30, 42}`` natively on slow tracks.
+
+    When a track's tempo falls below ``slow_bpm_threshold`` (default ``100.0``
+    BPM, e.g., half-time hip-hop/trap/R&B) and the caller uses the standard
+    Hard/Challenge grid (:data:`SLOTS_16TH_24TH`), upgrades the allowed slots to
+    :data:`SLOTS_16TH_24TH_32ND` so 32nd notes at 80 BPM match 16th notes at
+    160 BPM with zero manual knobs. Simpler difficulty grids (:data:`SLOTS_8TH`,
+    :data:`SLOTS_16TH`) and fast tempos (``bpm >= slow_bpm_threshold``) remain
+    unchanged.
+
+    Args:
+        allowed_slots: Base allowed 48th-beat slots (or ``None`` for all).
+        bpm: Estimated song tempo in BPM.
+        slow_bpm_threshold: BPM cutoff below which 32nd slots unlock.
+
+    Returns:
+        Effective allowed slots collection (or ``None``).
+    """
+    if allowed_slots is None:
+        return None
+    bpm_val = float(bpm)
+    if (
+        bpm_val > 0.0
+        and np.isfinite(bpm_val)
+        and bpm_val < float(slow_bpm_threshold)
+        and frozenset(int(s) for s in allowed_slots) == SLOTS_16TH_24TH
+    ):
+        return SLOTS_16TH_24TH_32ND
+    return allowed_slots
 
 
 def decode_itgpt_slots_to_times(

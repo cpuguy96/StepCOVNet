@@ -9,9 +9,7 @@ import numpy as np
 
 from stepcovnet.stage1.inference import loaders as onset_models
 
-SLOTS_16TH_24TH_32ND: frozenset[int] = frozenset(
-    {0, 6, 8, 12, 16, 18, 24, 30, 32, 36, 40, 42}
-)
+SLOTS_16TH_24TH_32ND: frozenset[int] = onset_models.SLOTS_16TH_24TH_32ND
 HALF_TIME_VOCAL_MAX_BPM: float = 105.0
 DEFAULT_VOCAL_MIN_BASE_DENSITY: float = 0.75
 _VOCAL_FLUX_CH: int = 19

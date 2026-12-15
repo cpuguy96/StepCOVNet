@@ -81,6 +81,7 @@ from stepcovnet.stage1.trainers.teacher import (
     align_teacher_probs_to_charts,
     load_teacher_probs_bundle,
 )
+from stepcovnet.stage1.trainers.tempo_octave_aug import apply_tempo_octave_aug
 
 # Non-__all__ compatibility aliases for legacy private callers and tests.
 _OPTIONAL_WARMSTART_PREFIXES = OPTIONAL_WARMSTART_PREFIXES
@@ -119,6 +120,7 @@ __all__ = [
     "apply_silence_negative_aug",
     "apply_silence_negative_aug_impl",
     "apply_silence_negative_aug_with_holds",
+    "apply_tempo_octave_aug",
     "build_backup_extra",
     "build_criterion_buffers",
     "build_model",

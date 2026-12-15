@@ -250,6 +250,14 @@ class ItgptModelConfig(_DataclassConfigMixin):
         chunk_phase_aug_max_shift: Max left-shift in beats applied randomly to
             hier-encoder inputs during training on ``itgpt_v2`` (0 disables).
         beat_grid_jitter_max_frames: Max sub-beat frame shift ``df`` sampled
+            per batch item during training (``0`` disables).
+        tempo_octave_aug_prob: Per-sample probability of applying ``0.5x`` or
+            ``2x`` beat-grid tempo-octave augmentation during training (``0.0``
+            disables).
+        tempo_octave_half_min_bpm: Minimum original BPM eligible for ``0.5x``
+            half-time beat-grid augmentation (default ``120.0``).
+        tempo_octave_double_max_bpm: Maximum original BPM eligible for ``2x``
+            double-time beat-grid augmentation (default ``125.0``).
             uniformly from ``[-max_frames, +max_frames]`` per sample during
             training along the flattened ``(B, T * F, ...)`` time axis of
             ``audio``, ``transient``, and ``beat_act`` while shifting
@@ -325,6 +333,9 @@ class ItgptModelConfig(_DataclassConfigMixin):
     gru_hidden: int = 160
     chunk_phase_aug_max_shift: int = 0
     beat_grid_jitter_max_frames: int = 0
+    tempo_octave_aug_prob: float = 0.0
+    tempo_octave_half_min_bpm: float = 120.0
+    tempo_octave_double_max_bpm: float = 125.0
     subbeat_skip_dim: int = 64
     subbeat_skip_multiscale: bool = False
     subbeat_skip_film: bool = False
@@ -384,6 +395,19 @@ class ItgptModelConfig(_DataclassConfigMixin):
             0,
             4,
             inclusive_high=True,
+        )
+        _serde.require_in_range(
+            "tempo_octave_aug_prob",
+            self.tempo_octave_aug_prob,
+            0.0,
+            1.0,
+            inclusive_high=True,
+        )
+        _serde.require_gt(
+            "tempo_octave_half_min_bpm", self.tempo_octave_half_min_bpm, 0.0
+        )
+        _serde.require_gt(
+            "tempo_octave_double_max_bpm", self.tempo_octave_double_max_bpm, 0.0
         )
         _serde.require_ge("subbeat_skip_dim", self.subbeat_skip_dim, 4)
         _serde.require_in_range(
@@ -727,6 +751,9 @@ class ItgptRunConfig(_DataclassConfigMixin):
     relative_density_loss_weight: float = 0.0
     low_density_pos_boost: float = 0.0
     density_subdiv_chart_sampling: bool = False
+    acoustic_balance_power: float = 0.0
+    acoustic_balance_max_ratio: float = 4.0
+    acoustic_balance_temperature: float = 0.50
     hold_dur_loss_weight: float = 0.0
 
     def __post_init__(self) -> None:
@@ -919,6 +946,19 @@ class ItgptRunConfig(_DataclassConfigMixin):
         _serde.require_ge("low_density_pos_boost", self.low_density_pos_boost, 0.0)
         self.include_32nd_in_subdiv_dice = bool(self.include_32nd_in_subdiv_dice)
         self.density_subdiv_chart_sampling = bool(self.density_subdiv_chart_sampling)
+        _serde.require_in_range(
+            "acoustic_balance_power",
+            self.acoustic_balance_power,
+            0.0,
+            1.0,
+            inclusive_high=True,
+        )
+        _serde.require_ge(
+            "acoustic_balance_max_ratio", self.acoustic_balance_max_ratio, 1.0
+        )
+        _serde.require_gt(
+            "acoustic_balance_temperature", self.acoustic_balance_temperature, 0.0
+        )
 
 
 @dataclasses.dataclass

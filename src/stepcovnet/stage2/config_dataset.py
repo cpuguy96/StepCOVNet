@@ -153,6 +153,9 @@ class SelectionDatasetConfig(_serde.DataclassConfigMixin):
     use_foot_stance_input: bool = False
     use_sustain_to_next_input: bool = False
     use_future_rhythm_lookahead: bool = False
+    tempo_octave_aug_prob: float = 0.0
+    tempo_octave_half_min_bpm: float = 120.0
+    tempo_octave_double_max_bpm: float = 125.0
     ddcl_audio_steps: int = constants.DDCL_AUDIO_STEPS
     ddcl_steps_per_chart: int = 1
     ddcl_target_steps: int = 1
@@ -248,6 +251,23 @@ class SelectionDatasetConfig(_serde.DataclassConfigMixin):
             0.0,
             1.0,
             inclusive_high=True,
+        )
+        self.tempo_octave_aug_prob = float(self.tempo_octave_aug_prob)
+        _serde.require_in_range(
+            "tempo_octave_aug_prob",
+            self.tempo_octave_aug_prob,
+            0.0,
+            1.0,
+            inclusive_high=True,
+        )
+        coerce_and_check_bounds(
+            self,
+            float,
+            _serde.require_gt,
+            (
+                ("tempo_octave_half_min_bpm", 0.0),
+                ("tempo_octave_double_max_bpm", 0.0),
+            ),
         )
 
     @property

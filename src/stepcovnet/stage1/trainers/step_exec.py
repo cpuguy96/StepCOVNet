@@ -12,7 +12,13 @@ from torch import nn
 
 from stepcovnet import runtime
 from stepcovnet.stage1 import config
-from stepcovnet.stage1.trainers import augmentation, common, loss_step, model_builder
+from stepcovnet.stage1.trainers import (
+    augmentation,
+    common,
+    loss_step,
+    model_builder,
+    tempo_octave_aug,
+)
 
 
 @dataclasses.dataclass
@@ -92,6 +98,41 @@ def compute_batch_loss(
     training: bool = True,
 ) -> torch.Tensor:
     """Compute scalar step loss (supporting R-Drop, self-conditioning, and fused TPU)."""
+    if training and flags.tempo_octave_aug_prob > 0.0:
+        octave_fn = common.resolve_facade_hook(
+            "apply_tempo_octave_aug",
+            tempo_octave_aug.apply_tempo_octave_aug,
+        )
+        (
+            inputs,
+            slots,
+            mask,
+            hold_slots,
+            teacher_probs,
+            teacher_mask,
+            subslot_offsets,
+            hold_dur_targets,
+        ) = octave_fn(
+            inputs,
+            slots,
+            mask,
+            hold_slots=hold_slots,
+            teacher_probs=teacher_probs,
+            teacher_mask=teacher_mask,
+            subslot_offsets=subslot_offsets,
+            hold_dur_targets=hold_dur_targets,
+            prob=flags.tempo_octave_aug_prob,
+            half_min_bpm=flags.tempo_octave_half_min_bpm,
+            double_max_bpm=flags.tempo_octave_double_max_bpm,
+            difficulty_is_density=flags.difficulty_is_density,
+            training=True,
+        )
+        if not is_tpu:
+            for key in ("audio", "transient", "beat_act", "bpm", "song_progress"):
+                if key in inputs:
+                    runtime.mark_dynamic_dims(inputs[key], (0, 1))
+            runtime.mark_dynamic_dims(slots, (0, 1))
+            runtime.mark_dynamic_dims(mask, (0, 1))
     if training and flags.beat_grid_jitter_max_frames > 0:
         if callables.beat_grid_jitter_fn is not None:
             inputs, subslot_offsets = callables.beat_grid_jitter_fn(

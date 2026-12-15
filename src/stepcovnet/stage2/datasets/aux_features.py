@@ -227,6 +227,117 @@ def build_aux_features(
     return out
 
 
+def sample_tempo_octave_scale(
+    bpm: float,
+    dataset_config: config.SelectionDatasetConfig,
+    rng: np.random.Generator,
+) -> float:
+    """Sample a tempo-octave beat-grid scale in ``{0.5, 1.0, 2.0}`` for Stage-2.
+
+    Args:
+        bpm: Original chart tempo in BPM.
+        dataset_config: Dataset config providing ``tempo_octave_aug_prob`` and
+            BPM eligibility thresholds.
+        rng: NumPy random generator.
+
+    Returns:
+        Beat/BPM scale factor: ``0.5`` (half-time grid), ``2.0`` (double-time
+        grid), or ``1.0`` (identity).
+    """
+    prob = float(dataset_config.tempo_octave_aug_prob)
+    if prob <= 0.0 or float(rng.random()) >= prob:
+        return 1.0
+    bpm_val = float(bpm)
+    if bpm_val <= 0.0:
+        return 1.0
+    can_half = bpm_val >= float(dataset_config.tempo_octave_half_min_bpm) and (
+        bpm_val * 0.5 >= 40.0
+    )
+    can_double = bpm_val <= float(dataset_config.tempo_octave_double_max_bpm) and (
+        bpm_val * 2.0 <= 400.0
+    )
+    if can_half and can_double:
+        return 0.5 if float(rng.random()) < 0.5 else 2.0
+    if can_half:
+        return 0.5
+    if can_double:
+        return 2.0
+    return 1.0
+
+
+def apply_tempo_octave_to_aux(
+    chart_aux: np.ndarray,
+    chart: chart_mod.SelectionChart,
+    dataset_config: config.SelectionDatasetConfig,
+    *,
+    scale: float,
+) -> np.ndarray:
+    """Transform beat-grid-dependent Stage-2 aux columns under a 0.5x / 2x octave shift.
+
+    Scales ``delta_beat_prev``, ``delta_beat_next``, ``beat_phase``, ``bpm``,
+    ``density`` (inverse of beat scale), and optional ``future_rhythm_lookahead``
+    without mutating cached ``chart_aux``.
+
+    Args:
+        chart_aux: Precomputed auxiliary matrix of shape ``(N, aux_dim)``.
+        chart: Source :class:`SelectionChart`.
+        dataset_config: Feature flags matching ``chart_aux`` column layout.
+        scale: Beat/BPM scale factor (``1.0`` returns ``chart_aux`` unchanged;
+            ``0.5`` halves BPM/beat deltas and doubles beat density; ``2.0``
+            doubles BPM/beat deltas and halves beat density).
+
+    Returns:
+        Float32 array of shape ``(N, aux_dim)`` with octave-adjusted columns.
+    """
+    sc = float(scale)
+    if sc == 1.0 or chart_aux.shape[0] == 0:
+        return chart_aux
+    out = np.array(chart_aux, dtype=np.float32, copy=True)
+    scaled_dprev = np.clip(
+        chart.delta_beat_prev.astype(np.float32, copy=False) * sc,
+        0.0,
+        constants.MAX_DELTA_BEATS,
+    )
+    scaled_dnext = np.clip(
+        chart.delta_beat_next.astype(np.float32, copy=False) * sc,
+        0.0,
+        constants.MAX_DELTA_BEATS,
+    )
+    out[:, 0] = scaled_dprev
+    out[:, 1] = scaled_dnext
+    col = 2
+    if dataset_config.use_beat_phase:
+        out[:, col] = np.mod(chart.beats.astype(np.float64) * sc, 1.0).astype(
+            np.float32
+        )
+        col += 1
+    if dataset_config.use_hold_state_input:
+        col += constants.N_PANELS
+    if dataset_config.use_panel_recency_input:
+        col += constants.N_PANELS
+    if dataset_config.use_difficulty_input:
+        # [meter_col, bpm_col]
+        out[:, col + 1] = np.float32(min(float(chart.bpm) * sc, 400.0) / 400.0)
+        col += 2
+    if dataset_config.use_density_input:
+        out[:, col] = np.float32(min(float(chart.density) / sc, 8.0) / 8.0)
+        col += 1
+    if dataset_config.use_mert_accent_input:
+        col += constants.MERT_ACCENT_DIM
+    if dataset_config.use_motif_input:
+        col += dataset_config.motif_feature_dim
+    if dataset_config.use_foot_stance_input:
+        col += constants.FOOT_STANCE_DIM
+    if dataset_config.use_sustain_to_next_input:
+        col += constants.SUSTAIN_TO_NEXT_DIM
+    if dataset_config.use_future_rhythm_lookahead:
+        fr_dim = constants.FUTURE_RHYTHM_LOOKAHEAD_DIM
+        out[:, col : col + fr_dim] = motif.compute_future_rhythm_lookahead_features(
+            scaled_dprev, scaled_dnext
+        )
+    return out
+
+
 def _compute_group_frame_norms(
     song_audio: np.ndarray | None,
     group_charts: Sequence[chart_mod.SelectionChart],

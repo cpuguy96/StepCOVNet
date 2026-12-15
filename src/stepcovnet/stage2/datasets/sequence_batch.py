@@ -184,6 +184,13 @@ def sample_sequence_batch(
         chart_aux = aux_features.build_aux_features(
             chart, dataset_config, mirror_mode=mode
         )
+        octave_scale = aux_features.sample_tempo_octave_scale(
+            chart.bpm, dataset_config, rng
+        )
+        if octave_scale != 1.0:
+            chart_aux = aux_features.apply_tempo_octave_to_aux(
+                chart_aux, chart, dataset_config, scale=octave_scale
+            )
 
         if n <= ctx:
             start = 0
@@ -195,10 +202,13 @@ def sample_sequence_batch(
         end = start + length
         targets[b_idx, :length] = codes[start:end]
         if hold_dur_targets is not None:
-            if chart.hold_dur_targets is not None:
-                hold_dur_targets[b_idx, :length] = chart.hold_dur_targets[start:end]
-            if length < ctx:
-                hold_dur_targets[b_idx, length:] = -100
+            if octave_scale != 1.0:
+                hold_dur_targets[b_idx, :] = -100
+            else:
+                if chart.hold_dur_targets is not None:
+                    hold_dur_targets[b_idx, :length] = chart.hold_dur_targets[start:end]
+                if length < ctx:
+                    hold_dur_targets[b_idx, length:] = -100
         if roll_targets is not None:
             chart_rolls = chart.get_mirrored_roll_targets(mode)
             if chart_rolls is not None:
@@ -220,6 +230,22 @@ def sample_sequence_batch(
             jittered_times, j_dprev, j_dnext, j_bphase = (
                 _jitter_sliced_times_and_rhythm(chart, start, end, jitter_sigma, rng)
             )
+            if octave_scale != 1.0:
+                j_dprev = np.clip(
+                    j_dprev * octave_scale, 0.0, constants.MAX_DELTA_BEATS
+                ).astype(np.float32)
+                j_dnext = np.clip(
+                    j_dnext * octave_scale, 0.0, constants.MAX_DELTA_BEATS
+                ).astype(np.float32)
+                j_bphase = np.mod(
+                    (
+                        chart.beats[start:end]
+                        + (jittered_times - chart.times_sec[start:end])
+                        * (max(1.0, float(chart.bpm)) / 60.0)
+                    )
+                    * octave_scale,
+                    1.0,
+                ).astype(np.float32)
             aux[b_idx, :length, 0] = j_dprev
             aux[b_idx, :length, 1] = j_dnext
             if dataset_config.use_beat_phase:
