@@ -53,3 +53,48 @@ def test_watch_run_perf_exits_one_on_log_stall(tmp_path: pathlib.Path, capsys) -
     out = capsys.readouterr().out
     assert "LOG_STALL" in out
     assert "Re-attach watch_run_perf.py" in out
+
+
+def test_watch_run_perf_ignore_tags_suppresses_triaged_perf_but_keeps_fatal(
+    tmp_path: pathlib.Path,
+) -> None:
+    log_file = tmp_path / "triaged.log"
+    log_file.write_text(
+        "[ep 019/030] (166.0s data=55.0s gpu=105.0s val=6.0s)\n"
+        "[PERF WARNING] epoch 19: CPU data stall 55.0s/160.0s (34.4% > 15%)\n"
+        "[colab-remote] Remote training completed with exit code 0.\n",
+        encoding="utf-8",
+    )
+    rc = watch_run_perf.main(
+        [
+            str(log_file),
+            "--interval",
+            "0.05",
+            "--max-seconds",
+            "1.0",
+            "--from-start",
+            "--ignore-tags",
+            "PERF_WARNING,HIGH_DATA_STALL",
+        ]
+    )
+    assert rc == 0
+
+    fatal_log = tmp_path / "fatal.log"
+    fatal_log.write_text(
+        "[PERF WARNING] epoch 19: CPU data stall\n"
+        "torch.OutOfMemoryError: CUDA out of memory.\n",
+        encoding="utf-8",
+    )
+    rc_fatal = watch_run_perf.main(
+        [
+            str(fatal_log),
+            "--interval",
+            "0.05",
+            "--max-seconds",
+            "1.0",
+            "--from-start",
+            "--ignore-tags",
+            "PERF_WARNING,HIGH_DATA_STALL",
+        ]
+    )
+    assert rc_fatal == 1
