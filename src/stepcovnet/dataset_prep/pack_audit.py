@@ -107,12 +107,37 @@ def normalize_title_key(title: str, artist: str = "") -> tuple[str, str]:
 
 
 def _file_sha256(path: pathlib.Path) -> str:
-    """Return hex SHA-256 digest of ``path`` using 1 MiB streaming chunks."""
+    """Return fast size + head/tail 64 KiB SHA-256 fingerprint of ``path``."""
+    chunk_bytes = 65536
+    size = path.stat().st_size
     h = hashlib.sha256()
+    h.update(str(size).encode("ascii"))
     with path.open("rb") as fh:
-        while chunk := fh.read(1024 * 1024):
-            h.update(chunk)
+        if size <= 2 * chunk_bytes:
+            h.update(fh.read())
+        else:
+            h.update(fh.read(chunk_bytes))
+            fh.seek(size - chunk_bytes)
+            h.update(fh.read(chunk_bytes))
     return h.hexdigest()
+
+
+def _iter_protected_chart_paths(root: pathlib.Path) -> list[pathlib.Path]:
+    """Return chart JSON paths under ``root``, preferring ``training_index.json``."""
+    idx_path = root / "training_index.json"
+    if idx_path.is_file():
+        try:
+            idx_obj = training_index.load_training_index(idx_path)
+            paths = [
+                root / pathlib.Path(e.chart_relpath)
+                for e in idx_obj.entries
+                if e.chart_relpath
+            ]
+            if paths:
+                return paths
+        except (OSError, ValueError, json.JSONDecodeError):
+            pass
+    return sorted(root.rglob("*.chart.json"))
 
 
 def collect_protected_song_keys(
@@ -120,9 +145,10 @@ def collect_protected_song_keys(
 ) -> tuple[set[str], set[str], set[str]]:
     """Collect ``(normalized_ids, title_slugs, audio_sha256s)`` from reference corpora.
 
-    Scans ``*.chart.json`` files under every existing directory in
-    ``reference_roots`` so new packs cannot leak songs already present in
-    ``AllPAD``, ``OOD Cute``, ``OOD Sweet3``, or ``pad_expansion``.
+    Uses ``training_index.json`` when available (avoiding full directory walks
+    over large feature caches) and falls back to ``*.chart.json`` discovery so
+    new packs cannot leak songs already present in ``AllPAD``, ``OOD Cute``,
+    ``OOD Sweet3``, or ``pad_expansion``.
 
     Args:
         reference_roots: Directories or manifest paths of protected corpora.
@@ -138,7 +164,7 @@ def collect_protected_song_keys(
         root = p.parent if p.is_file() else p
         if not root.is_dir():
             continue
-        for chart_path in root.rglob("*.chart.json"):
+        for chart_path in _iter_protected_chart_paths(root):
             try:
                 raw = json.loads(chart_path.read_text(encoding="utf-8"))
             except (OSError, ValueError, json.JSONDecodeError):
