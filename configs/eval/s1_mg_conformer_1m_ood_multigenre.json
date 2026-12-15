@@ -1,0 +1,37 @@
+{
+  "preset_path": "configs/generation/champion.json",
+  "preset_overrides": {
+    "stage1": {
+      "models": [
+        {
+          "path": "experiments/colab/s1_conformer_trissl_192d6l_44k_octave_multigenre_l4/best_slot_f1.pt",
+          "weight": 1.0,
+          "hold_weight": 1.0
+        }
+      ]
+    }
+  },
+  "suites": [
+    {
+      "name": "s1_mg_conformer_1m_ood_multigenre",
+      "training_index_paths": [
+        "data/ood_multigenre/training_index_clean.json"
+      ],
+      "split": "train",
+      "exclude_difficulties": [
+        "edit"
+      ],
+      "modes": [
+        "e2e",
+        "oracle_grid"
+      ],
+      "extra_knobs": {
+        "s1_vocal_boost": 0.0,
+        "s1_riff_boost": 0.0
+      },
+      "extra_args": [
+        "--progress"
+      ]
+    }
+  ]
+}

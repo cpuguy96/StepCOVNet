@@ -1,0 +1,84 @@
+{
+  "preset_path": "configs/generation/champion.json",
+  "preset_overrides": {
+    "stage2": {
+      "models": [
+        {
+          "path": "experiments/colab/k4_itgpt_muq_512d12l_cross4_hdur_octave_multigenre_tpu/best_ema.pt",
+          "weight": 1.0
+        }
+      ],
+      "meta_stacker_path": ""
+    }
+  },
+  "suites": [
+    {
+      "name": "s2_itgpt_mg_1m_allpad",
+      "training_index_paths": [
+        "data/final_data/training_index.json",
+        "data/literature_fraxtil_orig/training_index_standard.json"
+      ],
+      "split": "val",
+      "exclude_bundles": [
+        "mizuki_s_simfiles"
+      ],
+      "exclude_difficulties": [
+        "edit"
+      ],
+      "modes": [
+        "oracle_onsets"
+      ],
+      "extra_args": [
+        "--progress"
+      ]
+    },
+    {
+      "name": "s2_itgpt_mg_1m_ood_cute",
+      "training_index_paths": [
+        "data/literature_fraxtil_exp/training_index_standard.json"
+      ],
+      "split": "train",
+      "exclude_bundles": [
+        "fraxtil_s_arrow_arrangements",
+        "fraxtil_s_beast_beats",
+        "sweet_arrows_and_hella_steps_vol_1",
+        "sweet_arrows_and_hella_steps_vol_2",
+        "sweet_arrows_and_hella_steps_vol_3",
+        "tsunamix_iii"
+      ],
+      "exclude_difficulties": [
+        "edit"
+      ],
+      "modes": [
+        "oracle_onsets"
+      ],
+      "extra_args": [
+        "--progress"
+      ]
+    },
+    {
+      "name": "s2_itgpt_mg_1m_ood_sweet3",
+      "training_index_paths": [
+        "data/literature_fraxtil_exp/training_index_standard.json"
+      ],
+      "split": "train",
+      "exclude_bundles": [
+        "fraxtil_s_arrow_arrangements",
+        "fraxtil_s_beast_beats",
+        "fraxtil_s_cute_charts",
+        "sweet_arrows_and_hella_steps_vol_1",
+        "sweet_arrows_and_hella_steps_vol_2",
+        "tsunamix_iii"
+      ],
+      "exclude_difficulties": [
+        "edit"
+      ],
+      "modes": [
+        "oracle_onsets"
+      ],
+      "extra_args": [
+        "--progress"
+      ]
+    }
+  ]
+}
