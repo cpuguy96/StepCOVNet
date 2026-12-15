@@ -320,9 +320,18 @@ def predict_charts_slots_and_holds(
         and target_device.type != "xla"
         and any(datasets.is_lazy_chart(chart) for chart in charts)
     )
+    eval_prefetch_workers = (
+        4
+        if (
+            target_device.type == "cuda"
+            and host_ram_gib is not None
+            and host_ram_gib >= 40.0
+        )
+        else (2 if target_device.type == "cuda" else 1)
+    )
     eval_executor: concurrent.futures.ThreadPoolExecutor | None = (
         concurrent.futures.ThreadPoolExecutor(
-            max_workers=2 if target_device.type == "cuda" else 1,
+            max_workers=eval_prefetch_workers,
             thread_name_prefix="itgpt-eval-prefetch",
         )
         if has_lazy_blocks

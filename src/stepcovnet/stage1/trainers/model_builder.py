@@ -705,7 +705,7 @@ def resolve_song_locality_repeats(
     )
     n_frames = int(dataset_config.n_frames_per_beat)
     if n_ssl_streams >= 3 and n_frames >= 48:
-        return 4
+        return 6 if int(n_train_songs) >= 4 * int(song_locality_songs) else 4
     if n_ssl_streams >= 3 or (n_ssl_streams >= 2 and n_frames >= 48):
         return 3
     if n_ssl_streams >= 2 or n_frames >= 48:

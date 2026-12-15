@@ -93,11 +93,15 @@ class Stage1LocalityRepeatsTest(unittest.TestCase):
             trainers.resolve_song_locality_repeats(tri48, 1800, song_locality_songs=0),
             1,
         )
-        # Tri-SSL 48f exceeding working set -> 4x block reuse.
+        # Tri-SSL 48f far exceeding working set -> 6x block reuse; moderate excess -> 4x.
         self.assertEqual(
             trainers.resolve_song_locality_repeats(
                 tri48, 1800, song_locality_songs=160
             ),
+            6,
+        )
+        self.assertEqual(
+            trainers.resolve_song_locality_repeats(tri48, 400, song_locality_songs=160),
             4,
         )
         # Dual-SSL 48f -> 3x; Dual-SSL 24f -> 2x; Single-SSL 24f -> 1x.
@@ -212,6 +216,56 @@ class Stage1LocalityRepeatsTest(unittest.TestCase):
             gate.set()
             prefetch_ex.shutdown(wait=True, cancel_futures=True)
             copy_ex.shutdown(wait=True, cancel_futures=True)
+
+    def test_cached_block_lookahead_avoids_rescanning_per_step(self) -> None:
+        from unittest import mock
+
+        from stepcovnet.slot48 import dataset_cache as ddcl_cache
+
+        stream = np.zeros((64, 48, 3), dtype=np.float32)
+        slots = np.zeros((64, 48), dtype=np.float32)
+        cache = ddcl_cache.LazyMertBeatCache(16)
+        charts = []
+        for i in range(6):
+            key = f"s{i}"
+            arr = np.full((64, 4, 2), float(i + 1), dtype=np.float16)
+
+            def _make_loader(k: str = key, a: np.ndarray = arr):
+                def _load() -> np.ndarray:
+                    return cache.get_or_load(k, lambda: a)
+
+                return _load
+
+            ch = ddcl_datasets.DdclChart(
+                song_key=key,
+                difficulty="hard",
+                meter=5,
+                beat_audio=np.empty(0, dtype=np.float16),
+                stream=stream,
+                slots=slots,
+                memlen=0,
+            )
+            ch._beat_audio_loader = _make_loader()
+            charts.append(ch)
+
+        ds = datasets.ItgptRandomChartDataset(
+            charts,
+            max_beats=64,
+            seed=7,
+            batch_size=2,
+            song_locality_songs=2,
+            song_locality_repeats=3,
+        )
+        orig_collect = ds._collect_block_song_reps
+        with mock.patch.object(
+            ds, "_collect_block_song_reps", wraps=orig_collect
+        ) as collect_spy:
+            it = iter(ds)
+            for _ in range(6):
+                next(it)
+            # Only computed once per block transition (initial curr + next + 1 advance),
+            # not once per batch step (which would be 2 * 6 = 12+ calls).
+            self.assertLessEqual(collect_spy.call_count, 4)
 
 
 if __name__ == "__main__":

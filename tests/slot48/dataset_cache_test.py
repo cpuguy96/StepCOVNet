@@ -203,7 +203,7 @@ class DatasetCacheModuleTest(unittest.TestCase):
                 dataset_cache.effective_lazy_cache_size(
                     256, has_ssd_cache=True, n_ssl_streams=3, split="val"
                 ),
-                8,
+                72,
             )
             self.assertEqual(
                 dataset_cache.effective_lazy_cache_size(
@@ -213,6 +213,30 @@ class DatasetCacheModuleTest(unittest.TestCase):
                     n_frames_per_beat=48,
                 ),
                 189,
+            )
+        with (
+            mock.patch.dict(
+                os.environ, {"STEPCOVNET_LAZY_MERT_MAX_SONGS": ""}, clear=False
+            ),
+            mock.patch.object(datasets, "_read_system_ram_gib", return_value=32.0),
+        ):
+            self.assertEqual(
+                dataset_cache.effective_lazy_cache_size(
+                    256, has_ssd_cache=True, n_ssl_streams=3, split="val"
+                ),
+                8,
+            )
+        with (
+            mock.patch.dict(
+                os.environ, {"STEPCOVNET_LAZY_MERT_MAX_SONGS": ""}, clear=False
+            ),
+            mock.patch.object(datasets, "_read_system_ram_gib", return_value=44.0),
+        ):
+            self.assertEqual(
+                dataset_cache.effective_lazy_cache_size(
+                    256, has_ssd_cache=True, n_ssl_streams=3, split="val"
+                ),
+                32,
             )
 
     def test_resolve_beat_mert_cache_dir_keeps_existing_populated_cache_below_disk_floor(

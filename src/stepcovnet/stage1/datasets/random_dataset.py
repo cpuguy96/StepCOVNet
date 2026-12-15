@@ -411,16 +411,45 @@ class ItgptRandomChartDataset(data.IterableDataset[tuple[Any, ...]]):
         advised_next: set[str],
         allow_next_block_load: bool,
         lookahead_limit: int = _SONG_LOOKAHEAD_LIMIT,
+        curr_reps: Sequence[
+            tuple[
+                str,
+                ddcl_datasets.DdclChart,
+                ddcl_dataset_cache.LazyMertBeatCache | None,
+                pathlib.Path | None,
+            ]
+        ]
+        | None = None,
+        next_reps: Sequence[
+            tuple[
+                str,
+                ddcl_datasets.DdclChart,
+                ddcl_dataset_cache.LazyMertBeatCache | None,
+                pathlib.Path | None,
+            ]
+        ]
+        | None = None,
+        protected_keys: frozenset[str] | None = None,
     ) -> None:
         """Queue up to ``lookahead_limit`` cold songs without thrashing LRU."""
         limit = max(1, int(lookahead_limit))
         for pk in [k for k, fut in in_flight.items() if fut.done()]:
             in_flight.pop(pk).result()
 
-        curr_reps = self._collect_block_song_reps(curr_remaining_batches)
-        protected_keys = frozenset(pk for pk, _, _, _ in curr_reps)
+        resolved_curr_reps = (
+            curr_reps
+            if curr_reps is not None
+            else self._collect_block_song_reps(curr_remaining_batches)
+        )
+        resolved_protected = (
+            protected_keys
+            if protected_keys is not None
+            else frozenset(pk for pk, _, _, _ in resolved_curr_reps)
+        )
 
-        for pk, rep_ch, rep_cache, _ in curr_reps:
+        for pk, rep_ch, rep_cache, _ in resolved_curr_reps:
+            if pk not in resolved_protected:
+                continue
             if len(in_flight) >= limit:
                 return
             if pk in in_flight or prefetch.is_song_warm(
@@ -433,9 +462,13 @@ class ItgptRandomChartDataset(data.IterableDataset[tuple[Any, ...]]):
         if len(in_flight) >= limit:
             return
 
-        next_reps = self._collect_block_song_reps(next_batches)
-        for pk_next, rep_ch_next, rep_cache_next, ssd_path in next_reps:
-            if pk_next in protected_keys:
+        resolved_next_reps = (
+            next_reps
+            if next_reps is not None
+            else self._collect_block_song_reps(next_batches)
+        )
+        for pk_next, rep_ch_next, rep_cache_next, ssd_path in resolved_next_reps:
+            if pk_next in resolved_protected:
                 continue
             if len(advised_next) < limit and pk_next not in advised_next:
                 if ssd_path is not None and ssd_path.is_file():
@@ -443,7 +476,7 @@ class ItgptRandomChartDataset(data.IterableDataset[tuple[Any, ...]]):
                 advised_next.add(pk_next)
             if not allow_next_block_load:
                 continue
-            if rep_cache_next is None and protected_keys:
+            if rep_cache_next is None and resolved_protected:
                 continue
             if len(in_flight) >= limit:
                 break
@@ -456,14 +489,16 @@ class ItgptRandomChartDataset(data.IterableDataset[tuple[Any, ...]]):
                 if rep_cache_next is not None
                 else self.song_locality_songs
             )
-            queued_next = {k for k in in_flight if k not in protected_keys}
+            queued_next = {k for k in in_flight if k not in resolved_protected}
             already_warmed_next = {
-                k for k in warmed_next_keys if k not in protected_keys
+                k for k in warmed_next_keys if k not in resolved_protected
             }
-            occupied = len(protected_keys) + len(queued_next | already_warmed_next)
+            occupied = len(resolved_protected) + len(queued_next | already_warmed_next)
             if occupied >= cache_cap:
                 continue
-            keep_keys = frozenset(protected_keys | queued_next | already_warmed_next)
+            keep_keys = frozenset(
+                resolved_protected | queued_next | already_warmed_next
+            )
             in_flight[pk_next] = executor.submit(
                 prefetch.warm_chart_song, rep_ch_next, protected_keys=keep_keys
             )
@@ -550,6 +585,30 @@ class ItgptRandomChartDataset(data.IterableDataset[tuple[Any, ...]]):
             else None
         )
         try:
+            chart_pks: dict[int, str] = {}
+
+            def _chart_pk(chart_idx: int) -> str:
+                pk = chart_pks.get(chart_idx)
+                if pk is None:
+                    _, pk, _, _ = ddcl_dataset_cache.extract_lazy_chart_meta(
+                        self.charts[chart_idx]
+                    )
+                    chart_pks[chart_idx] = pk
+                return pk
+
+            def _build_remaining_counts(
+                batches: Sequence[Sequence[int]],
+            ) -> dict[str, int]:
+                counts: dict[str, int] = {}
+                for batch in batches:
+                    for idx in batch:
+                        pk = _chart_pk(idx)
+                        counts[pk] = counts.get(pk, 0) + 1
+                return counts
+
+            curr_reps = self._collect_block_song_reps(curr_batches)
+            next_reps = self._collect_block_song_reps(next_batches)
+            remaining_counts = _build_remaining_counts(curr_batches)
             self._schedule_lookahead_songs(
                 executor,
                 in_flight,
@@ -560,16 +619,20 @@ class ItgptRandomChartDataset(data.IterableDataset[tuple[Any, ...]]):
                 advised_next=advised_next,
                 allow_next_block_load=True,
                 lookahead_limit=lookahead_limit,
+                curr_reps=curr_reps,
+                next_reps=next_reps,
+                protected_keys=frozenset(remaining_counts),
             )
             while True:
+                n_curr = len(curr_batches)
                 for b_idx, indices in enumerate(curr_batches):
-                    remaining_curr = curr_batches[b_idx:]
-                    after_curr = curr_batches[b_idx + 1 :]
-                    has_after = bool(after_curr)
+                    has_after = b_idx + 1 < n_curr
+                    step_protected = frozenset(remaining_counts)
 
                     def _schedule_ahead(
-                        _rem: Sequence[Sequence[int]] = remaining_curr,
-                        _next_b: Sequence[Sequence[int]] = next_batches,
+                        _curr_r: Sequence[Any] = curr_reps,
+                        _next_r: Sequence[Any] = next_reps,
+                        _prot: frozenset[str] = step_protected,
                         _wb: set[str] = warmed_block_keys,
                         _wn: set[str] = warmed_next_keys,
                         _lim: int = lookahead_limit,
@@ -577,13 +640,16 @@ class ItgptRandomChartDataset(data.IterableDataset[tuple[Any, ...]]):
                         self._schedule_lookahead_songs(
                             executor,
                             in_flight,
-                            curr_remaining_batches=_rem,
-                            next_batches=_next_b,
+                            curr_remaining_batches=(),
+                            next_batches=(),
                             warmed_block_keys=_wb,
                             warmed_next_keys=_wn,
                             advised_next=advised_next,
                             allow_next_block_load=True,
                             lookahead_limit=_lim,
+                            curr_reps=_curr_r,
+                            next_reps=_next_r,
+                            protected_keys=_prot,
                         )
 
                     packed = self._pack_batch_with_overlap(
@@ -594,21 +660,34 @@ class ItgptRandomChartDataset(data.IterableDataset[tuple[Any, ...]]):
                         copy_executor=copy_executor,
                         on_ready_to_pack=_schedule_ahead if has_after else None,
                     )
+                    for idx in indices:
+                        pk = _chart_pk(idx)
+                        rem_c = remaining_counts.get(pk, 0) - 1
+                        if rem_c <= 0:
+                            remaining_counts.pop(pk, None)
+                        else:
+                            remaining_counts[pk] = rem_c
                     if not has_after:
                         self._schedule_lookahead_songs(
                             executor,
                             in_flight,
                             curr_remaining_batches=(),
-                            next_batches=next_batches,
+                            next_batches=(),
                             warmed_block_keys=warmed_block_keys,
                             warmed_next_keys=warmed_next_keys,
                             advised_next=advised_next,
                             allow_next_block_load=True,
                             lookahead_limit=lookahead_limit,
+                            curr_reps=(),
+                            next_reps=next_reps,
+                            protected_keys=frozenset(),
                         )
                     yield packed
                 curr_batches = next_batches
+                curr_reps = next_reps
                 next_batches = next(block_gen)
+                next_reps = self._collect_block_song_reps(next_batches)
+                remaining_counts = _build_remaining_counts(curr_batches)
                 warmed_block_keys = warmed_next_keys
                 warmed_next_keys = set()
                 advised_next.clear()

@@ -579,10 +579,19 @@ def effective_lazy_cache_size(
     streams = max(1, int(n_ssl_streams))
     if str(split).strip().lower() == "val" and streams >= 2:
         # Val iterates sequentially in blocks of <=4 songs + 1 prefetched next
-        # block; cap at 2 on <=20 GiB hosts (1 active + 1 prefetched) and 8 on
-        # >20 GiB hosts (4 active + 4 prefetched = ~0.7 GiB max) so val never
-        # leaks ~13 GiB into VmRSS and never thrashes its own prefetch blocks.
-        val_cap = 2 if (mem_gib is not None and mem_gib <= CONSTRAINED_RAM_GIB) else 8
+        # block. On constrained hosts keep the cap tight (2 on <=20 GiB, 8 on
+        # 20-40 GiB) to avoid OOM; on high-RAM hosts (>=40 GiB / >=48 GiB, e.g.
+        # 53 GiB Colab L4), retain the full val split (32 / 72 songs, ~3-7 GiB)
+        # so periodic even-epoch val_slot_f1 never re-reads all val songs from
+        # SSD every 2 epochs.
+        if mem_gib is not None and mem_gib <= CONSTRAINED_RAM_GIB:
+            val_cap = 2
+        elif mem_gib is not None and mem_gib >= 48.0:
+            val_cap = 72
+        elif mem_gib is not None and mem_gib >= 40.0:
+            val_cap = 32
+        else:
+            val_cap = 8
         return min(int(requested), val_cap)
     if mem_gib is not None and mem_gib <= CONSTRAINED_RAM_GIB:
         if streams >= 3:
