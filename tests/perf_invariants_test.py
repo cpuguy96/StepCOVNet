@@ -66,6 +66,30 @@ class PerfInvariantsTest(unittest.TestCase):
             self.assertTrue(old_b.exists())
             self.assertTrue(fresh.exists())
 
+            # Protected open mmap files must never be unlinked, and stalled
+            # disk-free readings must abort after 2 unlinks (no cache wipe).
+            old_c = root / "old_c.npy"
+            old_d = root / "old_d.npy"
+            old_e = root / "old_e.npy"
+            for idx, p in enumerate((old_c, old_d, old_e), start=1):
+                p.write_bytes(b"x" * 1024)
+                os.utime(p, (now - 200 + idx, now - 200 + idx))
+            with mock.patch.object(
+                dataset_cache.shutil,
+                "disk_usage",
+                return_value=shutil._ntuple_diskusage(100, 95, 5),
+            ):
+                evicted2 = dataset_cache.evict_beat_cache_for_space(
+                    root,
+                    needed_bytes=5,
+                    min_free_bytes=10,
+                    min_age_seconds=60.0,
+                    protected_filenames=[str(old_b)],
+                )
+            self.assertEqual(evicted2, 2)
+            self.assertTrue(old_b.exists())
+            self.assertTrue(old_e.exists())
+
     def test_stage2_eval_entrypoints_default_ddcl_batch_size_to_none(self) -> None:
         checked = 0
         for mod in (ens_cache, ens_runner, chart_eval):

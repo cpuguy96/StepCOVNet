@@ -126,6 +126,16 @@ class LazyMertBeatCache(ssl_cache.BoundedArrayLruCache):
         with self._lock:
             return song_key in self._cache
 
+    def active_filenames(self) -> frozenset[str]:
+        """Return resolved filenames of currently cached file-backed ``np.memmap`` arrays."""
+        with self._lock:
+            out: set[str] = set()
+            for arr in self._cache.values():
+                filename = getattr(arr, "filename", None)
+                if isinstance(arr, np.memmap) and filename:
+                    out.add(str(pathlib.Path(str(filename)).resolve()))
+            return frozenset(out)
+
     def prioritize_keys(self, keys: Iterable[str]) -> None:
         """Move still-needed keys to the MRU end so LRU evicts dead keys first.
 
@@ -574,25 +584,31 @@ def evict_beat_cache_for_space(
     *,
     min_free_bytes: int = MIN_BEAT_CACHE_FREE_BYTES,
     min_age_seconds: float = 60.0,
+    protected_filenames: Iterable[str] = (),
+    max_evict: int = 8,
 ) -> int:
     """Evict oldest stale ``*.npy`` SSD beat-cache files when below disk floor.
 
-    Prevents reused cloud VMs from permanently freezing SSD beat caching once
-    stale entries from prior runs push free space below ``min_free_bytes``.
-    Skips files modified within ``min_age_seconds`` so active writes/reads stay
-    intact. Returns the number of evicted files.
+    Skips files modified within ``min_age_seconds``, skips any file in
+    ``protected_filenames`` (currently held open via ``np.memmap``), and stops
+    early if unlinking stops increasing free space (e.g. open FD held by
+    another handle) so a single call can never wipe the cache directory.
     """
     target_free = int(min_free_bytes) + max(0, int(needed_bytes))
     try:
-        if shutil.disk_usage(cache_dir).free >= target_free:
+        prev_free = shutil.disk_usage(cache_dir).free
+        if prev_free >= target_free:
             return 0
     except OSError:
         return 0
+    protected = {str(pathlib.Path(str(p)).resolve()) for p in protected_filenames}
     cutoff = time.time() - max(0.0, float(min_age_seconds))
     candidates: list[tuple[float, pathlib.Path]] = []
     try:
         for path in cache_dir.glob("*.npy"):
             if path.name.startswith("."):
+                continue
+            if str(path.resolve()) in protected:
                 continue
             try:
                 st = path.stat()
@@ -604,13 +620,22 @@ def evict_beat_cache_for_space(
         return 0
     candidates.sort(key=lambda item: item[0])
     evicted = 0
-    for _, path in candidates:
+    stalled_unlinks = 0
+    for _, path in candidates[: max(1, int(max_evict))]:
         with contextlib.suppress(OSError):
             path.unlink(missing_ok=True)
             evicted += 1
         try:
-            if shutil.disk_usage(cache_dir).free >= target_free:
+            cur_free = shutil.disk_usage(cache_dir).free
+            if cur_free >= target_free:
                 break
+            if cur_free <= prev_free:
+                stalled_unlinks += 1
+                if stalled_unlinks >= 2:
+                    break
+            else:
+                stalled_unlinks = 0
+            prev_free = cur_free
         except OSError:
             break
     return evicted
@@ -763,7 +788,11 @@ def make_lazy_song_loader(
             tmp_path: pathlib.Path | None = None
             try:
                 ssd_path.parent.mkdir(parents=True, exist_ok=True)
-                evict_beat_cache_for_space(ssd_path.parent, int(tensor.nbytes))
+                evict_beat_cache_for_space(
+                    ssd_path.parent,
+                    int(tensor.nbytes),
+                    protected_filenames=cache.active_filenames(),
+                )
                 free_bytes = shutil.disk_usage(ssd_path.parent).free
                 if free_bytes >= MIN_BEAT_CACHE_FREE_BYTES + int(tensor.nbytes):
                     tmp_path = ssd_path.with_name(
