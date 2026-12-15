@@ -99,7 +99,11 @@ def mark_dynamic_dims(
 _CONV_BWD_LOWERING_PATCHED = False
 
 
-def _patch_inductor_dynamic_conv_backward() -> bool:
+def _patch_inductor_dynamic_conv_backward(
+    *,
+    conv_mod: Any = None,
+    lowering_mod: Any = None,
+) -> bool:
     """Bypass PyTorch 2.14+ Inductor ``convolution_backward_lowering`` stride specialization.
 
     In PyTorch 2.14+, ``torch._inductor.kernel.conv.convolution_backward_lowering``
@@ -116,13 +120,17 @@ def _patch_inductor_dynamic_conv_backward() -> bool:
     global _CONV_BWD_LOWERING_PATCHED
     if _CONV_BWD_LOWERING_PATCHED:
         return True
-    try:
-        import importlib  # noqa: PLC0415
+    if conv_mod is None or lowering_mod is None:
+        try:
+            import importlib  # noqa: PLC0415
 
-        conv_mod = importlib.import_module("torch._inductor.kernel.conv")
-        ind_lowering = importlib.import_module("torch._inductor.lowering")
-    except Exception:  # noqa: BLE001
-        return False
+            if conv_mod is None:
+                conv_mod = importlib.import_module("torch._inductor.kernel.conv")
+            if lowering_mod is None:
+                lowering_mod = importlib.import_module("torch._inductor.lowering")
+        except Exception:  # noqa: BLE001
+            return False
+    ind_lowering = lowering_mod
 
     orig_lowering = getattr(conv_mod, "convolution_backward_lowering", None)
     fallback_fn = getattr(conv_mod, "aten_convolution_backward_fallback", None)
@@ -191,12 +199,14 @@ def _patch_inductor_dynamic_conv_backward() -> bool:
     return True
 
 
-def configure_inductor_for_host() -> int | None:
+def configure_inductor_for_host(*, inductor_config: Any = None) -> int | None:
     """Enable Inductor graph caches and cap compile threads on low-RAM hosts."""
     configure_inductor_cache_env()
-    _patch_inductor_dynamic_conv_backward()
+    if inductor_config is None:
+        _patch_inductor_dynamic_conv_backward()
     try:
-        import torch._inductor.config as inductor_config  # noqa: PLC0415
+        if inductor_config is None:
+            import torch._inductor.config as inductor_config  # noqa: PLC0415
 
         if os.environ.get(
             "TORCHINDUCTOR_FX_GRAPH_CACHE", "1"

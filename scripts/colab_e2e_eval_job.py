@@ -23,6 +23,8 @@ def _ensure_remote_paths(spec: dict[str, Any]) -> None:
     for item in spec.get("symlinks", []):
         src = pathlib.Path(str(item["src"])).resolve()
         dst = pathlib.Path(str(item["dst"]))
+        if dst.is_dir() and not dst.is_symlink() and not any(dst.iterdir()):
+            dst.rmdir()
         if dst.exists() or dst.is_symlink():
             print(f"[e2e-job] Path already present: {dst}", flush=True)
             continue

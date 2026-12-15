@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import ast
 import pathlib
-import sys
 from types import SimpleNamespace
 from unittest import mock
 
@@ -70,14 +69,8 @@ def test_configure_inductor_for_host_sets_cache_and_disables_layout_opt(
         layout_optimization=True,
         triton=SimpleNamespace(mix_order_reduction=True),
     )
-    import torch._inductor as torch_inductor  # noqa: PLC0415
-
-    monkeypatch.setitem(sys.modules, "torch._inductor.config", fake_cfg)
-    with (
-        mock.patch.object(torch_inductor, "config", fake_cfg),
-        mock.patch.object(runtime, "get_system_ram_gib", return_value=16.0),
-    ):
-        threads = compile_mod.configure_inductor_for_host()
+    with mock.patch.object(runtime, "get_system_ram_gib", return_value=16.0):
+        threads = compile_mod.configure_inductor_for_host(inductor_config=fake_cfg)
 
     assert threads == 2
     assert fake_cfg.compile_threads == 2
@@ -281,7 +274,30 @@ def test_no_mock_patch_dict_on_sys_modules_in_tests() -> None:
                 offenders.append(
                     f"{py_path.relative_to(tests_root.parent).as_posix()}:{node.lineno}"
                 )
+            # Also forbid mutating torch.* entries in sys.modules (e.g.
+            # monkeypatch.setitem(sys.modules, "torch._inductor.config", fake)):
+            # lazy submodule imports capture the fake object in module globals
+            # permanently, crashing downstream torch.compile tests in the worker.
+            is_torch_sys_mod_mut = (
+                isinstance(func, ast.Attribute)
+                and func.attr in ("setitem", "delitem")
+                and len(node.args) >= 2
+                and isinstance(node.args[0], ast.Attribute)
+                and node.args[0].attr == "modules"
+                and isinstance(node.args[0].value, ast.Name)
+                and node.args[0].value.id == "sys"
+                and isinstance(node.args[1], ast.Constant)
+                and isinstance(node.args[1].value, str)
+                and (
+                    node.args[1].value == "torch"
+                    or node.args[1].value.startswith("torch.")
+                )
+            )
+            if is_torch_sys_mod_mut:
+                offenders.append(
+                    f"{py_path.relative_to(tests_root.parent).as_posix()}:{node.lineno} (torch sys.modules mutation)"
+                )
     assert offenders == [], (
-        "Replace mock.patch.dict(sys.modules, ...) with monkeypatch.setitem or "
-        f"key-scoped restoration in: {offenders}"
+        "Never use mock.patch.dict(sys.modules, ...) or mutate torch.* entries in "
+        f"sys.modules (patch real module attributes via monkeypatch.setattr instead): {offenders}"
     )
