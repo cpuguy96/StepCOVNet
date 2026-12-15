@@ -601,10 +601,13 @@ def effective_lazy_cache_size(
         stream_cap = max(8, CONSTRAINED_RAM_MAX_SONGS // streams)
         return min(int(requested), stream_cap)
     if mem_gib is not None and streams >= 2:
-        # Reserve ~27.4 GiB for PyTorch/Inductor/CUDA pinned buffers + val batches;
-        # each fp16 SSL stream averages ~0.0333 GiB/song at 24f (~0.10 GiB Tri-SSL),
-        # rising ~1.35x at 48f so even un-mmapped songs stay well below 85% RSS.
-        usable_gib = max(0.0, float(mem_gib) - 27.4)
+        # Reserve PyTorch/Inductor/CUDA pinned buffers + val LRU budget; on
+        # >=40/>=48 GiB hosts where val retains up to 32/72 songs in RAM
+        # (~4-8 GiB), deduct that budget from train so combined RSS stays <78%.
+        base_reserve_gib = (
+            35.0 if mem_gib >= 48.0 else (31.0 if mem_gib >= 40.0 else 27.4)
+        )
+        usable_gib = max(0.0, float(mem_gib) - base_reserve_gib)
         frame_mult = 1.35 if int(n_frames_per_beat) >= 48 else 1.0
         per_song_gib = 0.10 * (float(streams) / 3.0) * frame_mult
         host_cap = max(64, int(usable_gib / per_song_gib))
