@@ -396,6 +396,8 @@ def precompute_selection_aux(
     include_ddcl_mert_pooled: bool = False,
     save_pooled_to_disk: bool = True,
     num_workers: int = 0,
+    progress_every_songs: int = 250,
+    progress_every_seconds: float = 120.0,
 ) -> None:
     """Pre-warm song audio-derived caches and safe aux/Motif-v3 matrices sequentially.
 
@@ -626,6 +628,31 @@ def precompute_selection_aux(
                         pooled.setflags(write=False)
                         chart._ddcl_mert_pooled_cache = (r_cfg, pooled)
 
+        progress_step = (
+            int(progress_every_songs)
+            if int(progress_every_songs) > 0
+            and len(song_groups) >= int(progress_every_songs)
+            else 0
+        )
+        progress_sec = float(progress_every_seconds)
+        done_songs = 0
+        last_log_t = t_start
+
+        def _maybe_log_progress() -> None:
+            nonlocal last_log_t
+            now = time.monotonic()
+            by_count = progress_step > 0 and (
+                done_songs % progress_step == 0 or done_songs == len(song_groups)
+            )
+            by_time = progress_sec > 0.0 and (now - last_log_t) >= progress_sec
+            if by_count or by_time:
+                print(
+                    f"[selection_aux] warmed {done_songs}/{len(song_groups)} "
+                    f"songs ({now - t_start:.1f}s)",
+                    flush=True,
+                )
+                last_log_t = now
+
         if eff_workers > 1:
             blas_ctx = (
                 threadpoolctl.threadpool_limits(limits=1)
@@ -636,10 +663,14 @@ def precompute_selection_aux(
                 blas_ctx,
                 concurrent.futures.ThreadPoolExecutor(max_workers=eff_workers) as pool,
             ):
-                list(pool.map(_warm_song_group, song_groups))
+                for _ in pool.map(_warm_song_group, song_groups):
+                    done_songs += 1
+                    _maybe_log_progress()
         else:
             for grp in song_groups:
                 _warm_song_group(grp)
+                done_songs += 1
+                _maybe_log_progress()
 
         if cache_dir is not None and cache_key is not None:
             core_saved, pooled_saved = aux_disk_cache.save_cached_aux(

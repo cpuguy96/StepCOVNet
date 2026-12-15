@@ -630,6 +630,42 @@ class SelectionDatasetsAuxFeaturesTest(unittest.TestCase):
             # Full call must not be poisoned by earlier skip_dynamic_cols=True call.
             self.assertFalse(np.array_equal(a_skip, a_full))
 
+    def test_precompute_selection_aux_emits_progress_heartbeats(self) -> None:
+        """``precompute_selection_aux`` emits song-count heartbeats during cold warms."""
+        import contextlib
+        import io
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            idx_path = _write_synthetic_selection_dataset(
+                root, with_mel=False, with_mert=True, mert_dim=_SMALL_MERT_DIM
+            )
+            ds = config.SelectionDatasetConfig(
+                training_index_path=str(idx_path),
+                data_root=str(root),
+                audio_feature_type="mert",
+                audio_radius=2,
+                use_mert_accent_input=True,
+                use_sustain_to_next_input=True,
+                use_motif_input=False,
+            )
+            charts = loader.load_selection_split(ds, split="train")
+            charts.extend(loader.load_selection_split(ds, split="val"))
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                aux_features.precompute_selection_aux(
+                    charts,
+                    ds,
+                    max_aux_cache_bytes=0,
+                    max_v3_cache_bytes=0,
+                    num_workers=1,
+                    progress_every_songs=1,
+                    progress_every_seconds=0.0,
+                )
+            out = buf.getvalue()
+            self.assertIn("[selection_aux] warmed ", out)
+            self.assertIn(" songs (", out)
+
 
 if __name__ == "__main__":
     unittest.main()
