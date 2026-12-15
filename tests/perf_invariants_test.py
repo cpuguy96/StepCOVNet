@@ -190,3 +190,29 @@ class PerfInvariantsTest(unittest.TestCase):
         # All charts share identical transient_features, so ONLY real BPM
         # extraction from chart.stream[:, 1] can upweight the rare 75 BPM song.
         self.assertGreater(float(weights[-1]), float(weights[0]) * 1.15)
+
+    def test_colab_run_remote_never_passes_lsjson_in_argv_and_preserves_unarchived_vm(
+        self,
+    ) -> None:
+        """Drive runs/ lsjson exceeds Linux MAX_ARG_STRLEN; must use file and never wipe unarchived weights."""
+        script = (_REPO_ROOT / "scripts" / "colab_run_remote.sh").read_text(
+            encoding="utf-8"
+        )
+        self.assertNotIn(
+            'RUNS_JSON="$("$RCLONE" lsjson',
+            script,
+            msg="rclone lsjson output must be written to a temp file, never passed via argv (E2BIG).",
+        )
+        self.assertNotIn(
+            'DRIVE_JSON="$(cat "$LSJSON_OUT")"',
+            script,
+            msg="data_archives lsjson must be read from file path, never passed via argv (E2BIG).",
+        )
+        self.assertIn('RUNS_JSON_FILE="$TMPD/runs_lsjson.json"', script)
+        self.assertIn('ARCHIVE_DONE="0"', script)
+        self.assertIn('ARCHIVE_DONE="1"', script)
+        self.assertIn(
+            'if [[ "$TRAIN_RC" == "0" && "$ARCHIVE_MODELS" != "none" && "$ARCHIVE_DONE" == "0" ]]',
+            script,
+            msg="cleanup() must preserve VM if archiving fails after successful training.",
+        )

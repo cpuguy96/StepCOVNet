@@ -314,10 +314,16 @@ PYEOF
 TMPD="$(mktemp -d)"
 STOPPED="0"
 REMOTE_RUNNING="0"
+ARCHIVE_DONE="0"
+TRAIN_RC=""
 LOG_OFFSET="0"
 OFFSET_FILE=""
 cleanup() {
   rm -rf "$TMPD"
+  if [[ "$TRAIN_RC" == "0" && "$ARCHIVE_MODELS" != "none" && "$ARCHIVE_DONE" == "0" ]]; then
+    echo "[colab-remote] WARNING: Preserving session '$SESSION' because post-training archiving did not complete; recover /content/runs/${RUN_NAME} before stopping." >&2
+    return 0
+  fi
   if [[ "$KEEP_SESSION" == "0" && "$STOPPED" == "0" ]]; then
     cancel_idle_reaper
     echo "[colab-remote] Stopping session '$SESSION'..."
@@ -541,13 +547,12 @@ if [[ -n "$DATASETS" ]]; then
     fi
     exit "$lsjson_rc"
   fi
-  DRIVE_JSON="$(cat "$LSJSON_OUT")"
   ACCESS_TOKEN="$(read_rclone_access_token)"
 
-  ARCHIVE_SPECS="$(python3 - "$DATASETS" "$DRIVE_JSON" <<'PYEOF'
-import json, sys
+  ARCHIVE_SPECS="$(python3 - "$DATASETS" "$LSJSON_OUT" <<'PYEOF'
+import json, pathlib, sys
 raw_wanted = [x.strip() for x in sys.argv[1].split(",") if x.strip()]
-items = {it["Name"]: it for it in json.loads(sys.argv[2])}
+items = {it["Name"]: it for it in json.loads(pathlib.Path(sys.argv[2]).read_text(encoding="utf-8"))}
 for name in raw_wanted:
     fname = f"{name}.tar"
     if fname not in items:
@@ -1428,11 +1433,13 @@ done
 if [[ "$ARCHIVE_MODELS" != "none" ]]; then
   echo "[colab-remote] Archiving outputs (mode=${ARCHIVE_MODELS}) -> ${REMOTE}:${DRIVE_ROOT}/runs/${RUN_NAME}/ ..."
   "$RCLONE" mkdir "${REMOTE}:${DRIVE_ROOT}/runs/${RUN_NAME}"
-  RUNS_JSON="$("$RCLONE" lsjson --dirs-only "${REMOTE}:${DRIVE_ROOT}/runs")"
-  FOLDER_ID="$(python3 - "$RUN_NAME" "$RUNS_JSON" <<'PYEOF'
-import json, sys
+  RUNS_JSON_FILE="$TMPD/runs_lsjson.json"
+  "$RCLONE" lsjson --dirs-only "${REMOTE}:${DRIVE_ROOT}/runs" > "$RUNS_JSON_FILE"
+  FOLDER_ID="$(python3 - "$RUN_NAME" "$RUNS_JSON_FILE" <<'PYEOF'
+import json, pathlib, sys
 target = sys.argv[1]
-for it in json.loads(sys.argv[2]):
+data = json.loads(pathlib.Path(sys.argv[2]).read_text(encoding="utf-8"))
+for it in data:
     if it.get("Name") == target:
         print(it["ID"], end="")
         raise SystemExit(0)
@@ -1562,6 +1569,9 @@ PYEOF
     --env "STEPCOVNET_RUN_NAME=${RUN_NAME}" \
     --env "STEPCOVNET_ARCHIVE_MODE=${ARCHIVE_MODELS}" \
     -f "$TMPD/upload_drive.py"
+  ARCHIVE_DONE="1"
+else
+  ARCHIVE_DONE="1"
 fi
 
 # 7. Download lightweight results locally into experiments/colab/<RUN_NAME>/
