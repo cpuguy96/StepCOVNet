@@ -209,6 +209,10 @@ def _fill_ddcl_multi_target_examples(
             ct_dst = out_bufs["motif_cand_targets"][offset:row_end]
             cv_dst = out_bufs["motif_cand_valid"][offset:row_end]
             np.take(cf, t_clipped, axis=0, out=cf_dst)
+            if float(tempo_octave_scale) != 1.0:
+                cf_dst[:] = aux_features.apply_tempo_octave_to_motif_v3(
+                    cf_dst, scale=float(tempo_octave_scale)
+                )
             np.take(ct, t_clipped, axis=0, out=ct_dst)
             np.take(cv, t_clipped, axis=0, out=cv_dst)
             if not all_t_valid:
@@ -313,8 +317,12 @@ def sample_ddcl_multi_target_batch(
             if dataset_config.mirror_augment
             else 0
         )
-        octave_scale = aux_features.sample_tempo_octave_scale(
-            charts[cid_i].bpm, dataset_config, rng
+        octave_scale = (
+            1.0
+            if teacher_bundle is not None
+            else aux_features.sample_tempo_octave_scale(
+                charts[cid_i].bpm, dataset_config, rng
+            )
         )
         idx_arr = np.asarray(steps, dtype=np.int64)
         _fill_ddcl_multi_target_examples(

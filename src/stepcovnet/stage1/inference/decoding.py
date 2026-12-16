@@ -609,8 +609,10 @@ def _apply_gap4_nms(
     active_mask: np.ndarray,
     probs: np.ndarray,
     prob_cap: float,
+    *,
+    include_gap2: bool = False,
 ) -> np.ndarray:
-    """Suppress weaker active slots in intra-beat ``gap=4`` pairs below ``prob_cap``."""
+    """Suppress weaker active slots in intra-beat ``gap=4`` (and optional ``gap=2``) pairs."""
     cap = float(prob_cap)
     if cap <= 0.0 or active_mask.ndim != 2 or active_mask.size == 0:
         return active_mask
@@ -621,13 +623,15 @@ def _apply_gap4_nms(
     prob_arr = np.asarray(probs, dtype=np.float64)
     order = np.argsort(-prob_arr[coords[:, 0], coords[:, 1]], kind="mergesort")
     n_slots = int(out.shape[1])
+    offsets = (-4, -2, 2, 4) if include_gap2 else (-4, 4)
     for idx in order:
         b_i = int(coords[idx, 0])
         s_i = int(coords[idx, 1])
         if not out[b_i, s_i]:
             continue
         p_curr = float(prob_arr[b_i, s_i])
-        for nbr_s in (s_i - 4, s_i + 4):
+        for delta in offsets:
+            nbr_s = s_i + delta
             if 0 <= nbr_s < n_slots and out[b_i, nbr_s]:
                 p_nbr = float(prob_arr[b_i, nbr_s])
                 if p_nbr <= p_curr and p_nbr < cap:
@@ -677,7 +681,15 @@ def decode_probs_with_fallback(
             np.asarray(work_probs, dtype=np.float64) >= float(threshold)
         ) & valid_mask
         if np.any(active_mask):
-            nms_mask = _apply_gap4_nms(active_mask, work_probs, s1_gap4_nms_prob_cap)
+            has_32nd = allowed_slots is not None and any(
+                int(s) in (6, 18, 30, 42) for s in allowed_slots
+            )
+            nms_mask = _apply_gap4_nms(
+                active_mask,
+                work_probs,
+                s1_gap4_nms_prob_cap,
+                include_gap2=has_32nd,
+            )
             decode_probs = np.where(
                 nms_mask, np.asarray(work_probs, dtype=np.float64), -1.0
             )
@@ -708,8 +720,14 @@ def decode_probs_with_fallback(
         top_mask[top_idx] = 1.0
         top_grid = top_mask.reshape(work_probs.shape)
         if s1_gap4_nms_prob_cap > 0.0 and top_grid.ndim == 2:
+            has_32nd = allowed_slots is not None and any(
+                int(s) in (6, 18, 30, 42) for s in allowed_slots
+            )
             top_grid = _apply_gap4_nms(
-                top_grid >= 0.5, work_probs, s1_gap4_nms_prob_cap
+                top_grid >= 0.5,
+                work_probs,
+                s1_gap4_nms_prob_cap,
+                include_gap2=has_32nd,
             ).astype(np.float32)
         onset_times = loaders.decode_itgpt_slots_to_times(
             top_grid,

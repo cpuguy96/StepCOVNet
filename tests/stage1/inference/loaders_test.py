@@ -73,3 +73,37 @@ def test_resolve_allowed_slots_for_bpm_unlocks_32nds_below_100_bpm() -> None:
         loaders.resolve_allowed_slots_for_bpm(loaders.SLOTS_16TH_24TH, 0.0)
         == loaders.SLOTS_16TH_24TH
     )
+    # Beginner/Easy/Medium preset keys never unlock 32nds even with SLOTS_16TH_24TH.
+    for diff in ("beginner", "easy:5:0", "medium:7:1"):
+        assert (
+            loaders.resolve_allowed_slots_for_bpm(
+                loaders.SLOTS_16TH_24TH, 75.0, difficulty=diff
+            )
+            == loaders.SLOTS_16TH_24TH
+        )
+    for diff in ("hard", "challenge:10:2"):
+        assert (
+            loaders.resolve_allowed_slots_for_bpm(
+                loaders.SLOTS_16TH_24TH, 75.0, difficulty=diff
+            )
+            == loaders.SLOTS_16TH_24TH_32ND
+        )
+
+
+def test_gap4_nms_suppresses_gap2_when_32nds_enabled() -> None:
+    import numpy as np
+
+    from stepcovnet.stage1.inference import decoding
+
+    active = np.zeros((1, 48), dtype=bool)
+    probs = np.zeros((1, 48), dtype=np.float32)
+    # 32nd slot 6 (stronger) vs 24th slot 8 (weaker, gap=2).
+    active[0, 6] = True
+    active[0, 8] = True
+    probs[0, 6] = 0.85
+    probs[0, 8] = 0.55
+
+    kept_no_g2 = decoding._apply_gap4_nms(active, probs, 0.70, include_gap2=False)
+    assert bool(kept_no_g2[0, 6]) and bool(kept_no_g2[0, 8])
+    kept_g2 = decoding._apply_gap4_nms(active, probs, 0.70, include_gap2=True)
+    assert bool(kept_g2[0, 6]) and not bool(kept_g2[0, 8])

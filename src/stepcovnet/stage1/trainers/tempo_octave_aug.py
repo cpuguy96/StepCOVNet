@@ -144,6 +144,116 @@ def _double_slots_row(row: torch.Tensor, n_src: int) -> torch.Tensor:
     return out
 
 
+def _halve_hold_slots_row(row: torch.Tensor, n_half: int) -> torch.Tensor:
+    """Map ``2 * n_half`` beats of hold/context slot targets onto ``n_half`` beats.
+
+    Channel layout: ``0=hold_start``, ``1=hold_end``, ``2=active_hold``, ``3=jump``.
+    Event channels (0, 1, 3) merge by pair max; continuous ``active_hold`` (ch 2)
+    is computed cleanly so a hold starting at ``2s`` or ending at ``2s+1`` never
+    bleeds ``active_hold=1`` onto its own boundary slot, and degenerate 1-slot
+    holds ``(hs@2s, he@2s+1)`` collapsing onto the same merged slot are cleared.
+    """
+    out = torch.zeros_like(row)
+    if n_half <= 0:
+        return out
+    paired = row[: 2 * n_half].reshape(n_half, constants.N_SLOTS, 2, *row.shape[2:])
+    merged = paired.amax(dim=2)
+    if row.ndim >= 3 and int(row.shape[-1]) >= 2:
+        hs0 = paired[:, :, 0, 0] > 0.5
+        he1 = paired[:, :, 1, 1] > 0.5
+        if int(row.shape[-1]) >= 3:
+            a0 = paired[:, :, 0, 2] > 0.5
+            a1 = paired[:, :, 1, 2] > 0.5
+            # Clear degenerate 1-slot holds collapsing onto one slot when no outer hold is open.
+            collapsed = hs0 & he1 & (~a0) & (~a1)
+            if bool(collapsed.any()):
+                merged[:, :, 0] = torch.where(
+                    collapsed, torch.zeros_like(merged[:, :, 0]), merged[:, :, 0]
+                )
+                merged[:, :, 1] = torch.where(
+                    collapsed, torch.zeros_like(merged[:, :, 1]), merged[:, :, 1]
+                )
+            hs_m = merged[:, :, 0] > 0.5
+            he_m = merged[:, :, 1] > 0.5
+            active_m = torch.where(
+                hs_m & he_m,
+                a0 & a1,
+                torch.where(hs_m, a0, torch.where(he_m, a1, a0 | a1)),
+            )
+            merged[:, :, 2] = active_m.to(dtype=row.dtype)
+        else:
+            collapsed = hs0 & he1
+            if bool(collapsed.any()):
+                merged[:, :, 0] = torch.where(
+                    collapsed, torch.zeros_like(merged[:, :, 0]), merged[:, :, 0]
+                )
+                merged[:, :, 1] = torch.where(
+                    collapsed, torch.zeros_like(merged[:, :, 1]), merged[:, :, 1]
+                )
+    out[:n_half] = merged
+    return out
+
+
+def _double_hold_slots_row(row: torch.Tensor, n_src: int) -> torch.Tensor:
+    """Map ``n_src`` beats of hold/context slot targets onto ``2 * n_src`` beats.
+
+    Event channels (``hold_start``, ``hold_end``, ``jump``) map onto exact even
+    slots ``0::2``. Continuous ``active_hold`` (ch 2) also fills every odd slot
+    ``2k+1`` strictly spanned by an open hold between original slots ``k`` and
+    ``k+1`` (``(active[k] | hs[k]) & (active[k+1] | he[k+1])``).
+    """
+    out = _double_slots_row(row, n_src)
+    if n_src <= 0 or row.ndim < 3 or int(row.shape[-1]) < 3:
+        return out
+    n_out = 2 * n_src
+    flat_src = row[:n_src].reshape(n_src * constants.N_SLOTS, int(row.shape[-1]))
+    hs_flat = flat_src[:, 0] > 0.5
+    he_flat = flat_src[:, 1] > 0.5
+    act_flat = flat_src[:, 2] > 0.5
+    odd_active = torch.zeros_like(act_flat)
+    if int(flat_src.shape[0]) > 1:
+        odd_active[:-1] = (act_flat[:-1] | hs_flat[:-1]) & (act_flat[1:] | he_flat[1:])
+    out[:n_out, 1::2, 2] = odd_active.reshape(n_out, constants.N_SLOTS // 2).to(
+        dtype=row.dtype
+    )
+    return out
+
+
+def _halve_subslot_offsets_row(
+    offsets_row: torch.Tensor,
+    slots_row: torch.Tensor,
+    n_half: int,
+) -> torch.Tensor:
+    """Halve sub-slot offset targets using exact slot occupancy.
+
+    Even slot ``2s`` with offset ``o0`` halves to ``0.5 * o0`` relative to ``s``;
+    odd slot ``2s+1`` with offset ``o1`` halves to ``clip(0.5 + 0.5 * o1, -0.5, 0.5)``.
+    Occupancy-weighted averaging prevents zero-padded partner slots from halving
+    single-occupied offsets by ``0.25x``.
+    """
+    out = torch.zeros_like(offsets_row)
+    if n_half <= 0:
+        return out
+    off_pair = (
+        offsets_row[: 2 * n_half]
+        .reshape(n_half, constants.N_SLOTS, 2)
+        .to(dtype=torch.float32)
+    )
+    occ_pair = (slots_row[: 2 * n_half].reshape(n_half, constants.N_SLOTS, 2) > 0.5).to(
+        dtype=torch.float32
+    )
+    off0 = (0.5 * off_pair[:, :, 0]).clamp(-0.5, 0.5)
+    off1 = (0.5 + 0.5 * off_pair[:, :, 1]).clamp(-0.5, 0.5)
+    denom = occ_pair[:, :, 0] + occ_pair[:, :, 1]
+    merged = torch.where(
+        denom > 0.5,
+        (off0 * occ_pair[:, :, 0] + off1 * occ_pair[:, :, 1]) / denom.clamp_min(1.0),
+        torch.zeros_like(denom),
+    )
+    out[:n_half] = merged.to(dtype=offsets_row.dtype)
+    return out
+
+
 def _halve_progress_row(row: torch.Tensor, n_half: int) -> torch.Tensor:
     """Halve beat-indexed ``(T, 2)`` song progress tensor by averaging pairs."""
     out = torch.zeros_like(row)
@@ -430,8 +540,13 @@ def apply_tempo_octave_aug(
                     inputs["transient"][b_idx], n_new, impulse_indices=tr_imp
                 )
             if "beat_act" in out_inputs:
+                ba_ch = (
+                    tuple(range(int(inputs["beat_act"].shape[-1])))
+                    if inputs["beat_act"].ndim == 4
+                    else ()
+                )
                 out_inputs["beat_act"][b_idx] = _halve_beat_frames(
-                    inputs["beat_act"][b_idx], n_new
+                    inputs["beat_act"][b_idx], n_new, impulse_indices=ba_ch
                 )
             if "song_progress" in out_inputs:
                 out_inputs["song_progress"][b_idx] = _halve_progress_row(
@@ -439,25 +554,15 @@ def apply_tempo_octave_aug(
                 )
             out_slots[b_idx] = _halve_slots_row(slots[b_idx], n_new, noisy_or=False)
             if out_hold is not None and hold_slots is not None:
-                out_hold[b_idx] = _halve_slots_row(
-                    hold_slots[b_idx], n_new, noisy_or=False
-                )
+                out_hold[b_idx] = _halve_hold_slots_row(hold_slots[b_idx], n_new)
             if out_tprobs is not None and teacher_probs is not None:
                 out_tprobs[b_idx] = _halve_slots_row(
                     teacher_probs[b_idx], n_new, noisy_or=True
                 )
             if out_offsets is not None and subslot_offsets is not None:
-                off_pair = (
-                    subslot_offsets[b_idx, : 2 * n_new]
-                    .reshape(n_new, constants.N_SLOTS, 2)
-                    .to(dtype=torch.float32)
-                    .mean(dim=2)
-                    * 0.5
+                out_offsets[b_idx] = _halve_subslot_offsets_row(
+                    subslot_offsets[b_idx], slots[b_idx], n_new
                 )
-                out_offsets[b_idx].zero_()
-                out_offsets[b_idx, :n_new] = (
-                    off_pair * (out_slots[b_idx, :n_new] > 0.5).to(dtype=torch.float32)
-                ).to(dtype=out_offsets.dtype)
             if out_hdur is not None:
                 out_hdur[b_idx].fill_(-100)
             if "bpm" in out_inputs:
@@ -490,8 +595,13 @@ def apply_tempo_octave_aug(
                     inputs["transient"][b_idx], n_src, impulse_indices=tr_imp
                 )
             if "beat_act" in out_inputs:
+                ba_ch = (
+                    tuple(range(int(inputs["beat_act"].shape[-1])))
+                    if inputs["beat_act"].ndim == 4
+                    else ()
+                )
                 out_inputs["beat_act"][b_idx] = _double_beat_frames(
-                    inputs["beat_act"][b_idx], n_src
+                    inputs["beat_act"][b_idx], n_src, impulse_indices=ba_ch
                 )
             if "song_progress" in out_inputs:
                 out_inputs["song_progress"][b_idx] = _double_progress_row(
@@ -499,7 +609,7 @@ def apply_tempo_octave_aug(
                 )
             out_slots[b_idx] = _double_slots_row(slots[b_idx], n_src)
             if out_hold is not None and hold_slots is not None:
-                out_hold[b_idx] = _double_slots_row(hold_slots[b_idx], n_src)
+                out_hold[b_idx] = _double_hold_slots_row(hold_slots[b_idx], n_src)
             if out_tprobs is not None and teacher_probs is not None:
                 out_tprobs[b_idx] = _double_slots_row(teacher_probs[b_idx], n_src)
             if out_offsets is not None and subslot_offsets is not None:

@@ -184,12 +184,18 @@ def sample_sequence_batch(
         chart_aux = aux_features.build_aux_features(
             chart, dataset_config, mirror_mode=mode
         )
-        octave_scale = aux_features.sample_tempo_octave_scale(
-            chart.bpm, dataset_config, rng
+        octave_scale = (
+            1.0
+            if teacher_bundle is not None
+            else aux_features.sample_tempo_octave_scale(chart.bpm, dataset_config, rng)
         )
         if octave_scale != 1.0:
             chart_aux = aux_features.apply_tempo_octave_to_aux(
-                chart_aux, chart, dataset_config, scale=octave_scale
+                chart_aux,
+                chart,
+                dataset_config,
+                scale=octave_scale,
+                mirror_mode=mode,
             )
 
         if n <= ctx:
@@ -278,7 +284,12 @@ def sample_sequence_batch(
                 mirror_mode=mode,
                 top_k=eff_v3_k,
             )
-            cand_feats_batch[b_idx, :length] = cf[start:end]
+            cf_slice = cf[start:end]
+            if octave_scale != 1.0:
+                cf_slice = aux_features.apply_tempo_octave_to_motif_v3(
+                    cf_slice, scale=octave_scale
+                )
+            cand_feats_batch[b_idx, :length] = cf_slice
             cand_targets_batch[b_idx, :length] = ct[start:end]
             cand_valid_batch[b_idx, :length] = cv[start:end]
             if length < ctx:

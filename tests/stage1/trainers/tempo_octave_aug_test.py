@@ -135,7 +135,8 @@ def test_tempo_octave_half_maps_16ths_to_32nds_and_preserves_impulses() -> None:
     assert float(out_in["transient"][0, 0, 6, imp_ch].item()) == pytest.approx(9.0)
     # Hold-duration buckets are ignored (-100) on octave-shifted charts.
     assert out_hdur is not None and bool((out_hdur == -100).all().item())
-    assert out_off is not None and float(out_off[0, 0, 6].item()) == pytest.approx(0.1)
+    # Single-occupied even slot 12 (offset 0.4) halves to 0.5 * 0.4 = 0.2 (not 0.1!).
+    assert out_off is not None and float(out_off[0, 0, 6].item()) == pytest.approx(0.2)
 
 
 def test_tempo_octave_double_is_exact_inverse_of_half_on_even_slots() -> None:
@@ -226,3 +227,119 @@ def test_tempo_octave_prob_and_bpm_gating_and_config_validation() -> None:
     assert cfg.tempo_octave_aug_prob == 0.35
     with pytest.raises(ValueError, match="tempo_octave_aug_prob"):
         config.ItgptModelConfig(tempo_octave_aug_prob=1.5)
+
+
+def test_tempo_octave_4ch_hold_slots_double_and_half_exact_spans() -> None:
+    """Verify 2x and 0.5x keep active_hold continuous with zero hs/active self-bleed."""
+    inputs, slots, mask, _, _, _, _, _ = _make_batch(
+        bpm=80.0, density=2.0, n_beats=4, max_beats=8, transient_dim=84
+    )
+    hold4 = torch.zeros((1, 8, 48, 4), dtype=torch.float32)
+    # Beat 0: hold from slot 0 to slot 24 (active strictly on 1..23); jump at slot 36.
+    hold4[0, 0, 0, 0] = 1.0
+    hold4[0, 0, 24, 1] = 1.0
+    hold4[0, 0, 1:24, 2] = 1.0
+    hold4[0, 0, 36, 3] = 1.0
+    # Beat 1: 1-slot hold from slot 12 to slot 13 (active empty on orig, 1 odd slot on 2x).
+    hold4[0, 1, 12, 0] = 1.0
+    hold4[0, 1, 13, 1] = 1.0
+
+    # 2x double: [0, 24] -> [0, 48] (entire beat 0 slots 1..47 active; beat 1 slot 0 = he).
+    _, _, _, dbl_hold, _, _, _, _ = tempo_octave_aug.apply_tempo_octave_aug(
+        inputs,
+        slots,
+        mask,
+        hold_slots=hold4,
+        prob=1.0,
+        modes=[tempo_octave_aug.OCTAVE_MODE_DOUBLE],
+    )
+    assert dbl_hold is not None
+    assert float(dbl_hold[0, 0, 0, 0].item()) == 1.0
+    assert float(dbl_hold[0, 1, 0, 1].item()) == 1.0
+    # Zero sawtooth: ALL slots 1..47 (both even AND odd!) on beat 0 must be active.
+    assert bool((dbl_hold[0, 0, 1:48, 2] == 1.0).all().item())
+    assert float(dbl_hold[0, 0, 0, 2].item()) == 0.0
+    assert float(dbl_hold[0, 1, 0, 2].item()) == 0.0
+    # Jump at beat 0 slot 36 maps to beat 1 slot 24 (even slot only).
+    assert float(dbl_hold[0, 1, 24, 3].item()) == 1.0
+    # 1-slot hold [b1 s12, b1 s13] -> [b2 s24, b2 s26], with active_hold at odd slot 25!
+    assert float(dbl_hold[0, 2, 24, 0].item()) == 1.0
+    assert float(dbl_hold[0, 2, 25, 2].item()) == 1.0
+    assert float(dbl_hold[0, 2, 26, 1].item()) == 1.0
+
+    # 0.5x halve on the same hold4: [0, 24] -> [0, 12] (active strictly 1..11, NOT 0 or 12!).
+    # Collapsed 1-slot hold [b1 s12, b1 s13] -> cleared cleanly (no hs==he degenerate hold).
+    inputs_fast, _, mask_fast, _, _, _, _, _ = _make_batch(
+        bpm=160.0, density=2.0, n_beats=4, max_beats=8, transient_dim=84
+    )
+    _, _, _, half_hold, _, _, _, _ = tempo_octave_aug.apply_tempo_octave_aug(
+        inputs_fast,
+        slots,
+        mask_fast,
+        hold_slots=hold4,
+        prob=1.0,
+        modes=[tempo_octave_aug.OCTAVE_MODE_HALF],
+    )
+    assert half_hold is not None
+    assert float(half_hold[0, 0, 0, 0].item()) == 1.0
+    assert float(half_hold[0, 0, 12, 1].item()) == 1.0
+    # Strictly inside (0, 12): NO active bleed on hs=0 or he=12!
+    assert float(half_hold[0, 0, 0, 2].item()) == 0.0
+    assert float(half_hold[0, 0, 12, 2].item()) == 0.0
+    assert bool((half_hold[0, 0, 1:12, 2] == 1.0).all().item())
+    # Degenerate 1-slot hold at beat 1 slots (12, 13) -> beat 0 slot 30 is cleared.
+    assert float(half_hold[0, 0, 30, 0].item()) == 0.0
+    assert float(half_hold[0, 0, 30, 1].item()) == 0.0
+    assert float(half_hold[0, 0, 30, 2].item()) == 0.0
+
+
+def test_tempo_octave_half_subslot_offsets_and_beat_act_impulses() -> None:
+    """Verify 0.5x subslot_offsets (even, odd, paired) and sharp beat_act impulses."""
+    inputs, slots, mask, _, _, _, _, _ = _make_batch(
+        bpm=160.0, density=2.0, n_beats=4, max_beats=8, transient_dim=84
+    )
+    slots.zero_()
+    offsets = torch.zeros_like(slots)
+    # Even-only occupied pair (2s=4, 2s+1=5): offset 0.30 -> 0.15 at slot 2.
+    slots[0, 0, 4] = 1.0
+    offsets[0, 0, 4] = 0.30
+    # Odd-only occupied pair (2s=8, 2s+1=9): offset -0.20 -> 0.5 + 0.5*(-0.20) = 0.40 at slot 4.
+    slots[0, 0, 9] = 1.0
+    offsets[0, 0, 9] = -0.20
+    # Both occupied pair (2s=12, 2s+1=13): avg(0.5*0.2, 0.5 + 0.5*(-0.4)) = avg(0.1, 0.3) = 0.2.
+    slots[0, 0, 12] = 1.0
+    slots[0, 0, 13] = 1.0
+    offsets[0, 0, 12] = 0.20
+    offsets[0, 0, 13] = -0.40
+
+    beat_act = torch.zeros((1, 8, 48, 2), dtype=torch.float32)
+    beat_act[0, 0, 0, 0] = 1.0
+    beat_act[0, 0, 0, 1] = 0.9
+    inputs["beat_act"] = beat_act
+
+    out_in, _, _, _, _, _, out_off, _ = tempo_octave_aug.apply_tempo_octave_aug(
+        inputs,
+        slots,
+        mask,
+        subslot_offsets=offsets,
+        prob=1.0,
+        modes=[tempo_octave_aug.OCTAVE_MODE_HALF],
+    )
+    assert out_off is not None
+    assert float(out_off[0, 0, 2].item()) == pytest.approx(0.15, abs=1e-5)
+    assert float(out_off[0, 0, 4].item()) == pytest.approx(0.40, abs=1e-5)
+    assert float(out_off[0, 0, 6].item()) == pytest.approx(0.20, abs=1e-5)
+    # Impulse beat_act peak survives 0.5x max-pooling without 0.5x attenuation.
+    assert float(out_in["beat_act"][0, 0, 0, 0].item()) == pytest.approx(1.0)
+    assert float(out_in["beat_act"][0, 0, 0, 1].item()) == pytest.approx(0.9)
+
+    # 2x double keeps beat_act impulse crisp on even slot 0 (not smeared onto slot 1).
+    dbl_in, *_ = tempo_octave_aug.apply_tempo_octave_aug(
+        inputs,
+        slots,
+        mask,
+        prob=1.0,
+        modes=[tempo_octave_aug.OCTAVE_MODE_DOUBLE],
+    )
+    assert float(dbl_in["beat_act"][0, 0, 0, 0].item()) == pytest.approx(1.0)
+    assert float(dbl_in["beat_act"][0, 0, 1, 0].item()) == pytest.approx(0.0)

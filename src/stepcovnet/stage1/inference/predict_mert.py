@@ -529,7 +529,9 @@ def predict_itgpt_onsets_for_mert(
         if loaders.resolve_member_hold_end_active_loss_weight(itgpt_model) <= 0.0:
             he_grid = None
     eff_allowed_slots = loaders.resolve_allowed_slots_for_bpm(
-        allowed_slots, float(grid.bpm)
+        allowed_slots,
+        float(grid.bpm),
+        difficulty=difficulty,
     )
     if vocal_boost_strength > 0.0 and beat_stems48 is not None:
         probs, eff_allowed_slots = vocal_boost.apply_vocal_boost_to_slot_probs(

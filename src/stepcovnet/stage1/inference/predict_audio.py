@@ -953,7 +953,9 @@ def predict_itgpt_pack_from_audio(
         else:
             probs = probs_per_preset[p_idx]
             eff_allowed_slots = loaders.resolve_allowed_slots_for_bpm(
-                preset.allowed_slots, float(adj_grid.bpm)
+                preset.allowed_slots,
+                float(adj_grid.bpm),
+                difficulty=preset.name,
             )
             if vocal_boost_strength > 0.0 and adj_stems48 is not None:
                 probs, eff_allowed_slots = vocal_boost.apply_vocal_boost_to_slot_probs(

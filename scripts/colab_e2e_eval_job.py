@@ -126,6 +126,16 @@ def _build_eval_cmd(
     return cmd
 
 
+def _deep_merge_dict(base: dict[str, Any], overrides: dict[str, Any]) -> dict[str, Any]:
+    """Recursively merge nested dict overrides without clobbering sibling keys."""
+    for key, val in overrides.items():
+        if isinstance(val, dict) and isinstance(base.get(key), dict):
+            _deep_merge_dict(base[key], val)
+        else:
+            base[key] = val
+    return base
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -149,11 +159,7 @@ def main() -> int:
     preset_path = pathlib.Path(str(spec["preset_path"]))
     preset = json.loads(preset_path.read_text(encoding="utf-8"))
     if spec.get("preset_overrides"):
-        for section, overrides in spec["preset_overrides"].items():
-            if isinstance(overrides, dict) and isinstance(preset.get(section), dict):
-                preset[section].update(overrides)
-            else:
-                preset[section] = overrides
+        _deep_merge_dict(preset, spec["preset_overrides"])
 
     summary: dict[str, Any] = {"preset": str(preset_path), "suites": {}}
     for suite in spec["suites"]:

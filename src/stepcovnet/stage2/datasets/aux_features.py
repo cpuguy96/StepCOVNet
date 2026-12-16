@@ -266,18 +266,90 @@ def sample_tempo_octave_scale(
     return 1.0
 
 
+def compute_scaled_beat_deltas(
+    beats: np.ndarray,
+    scale: float,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Compute exact scaled ``(beats, delta_beat_prev, delta_beat_next)`` without pre-clipping.
+
+    Args:
+        beats: Unclipped float64 beat timeline of shape ``(N,)``.
+        scale: Beat/BPM multiplier (``0.5`` or ``2.0``).
+
+    Returns:
+        Tuple ``(scaled_beats, delta_beat_prev, delta_beat_next)`` where deltas
+        are clipped to ``[0.0, constants.MAX_DELTA_BEATS]`` *after* scaling.
+    """
+    scaled_beats = np.asarray(beats, dtype=np.float64) * float(scale)
+    n = int(scaled_beats.shape[0])
+    dprev = np.zeros(n, dtype=np.float32)
+    dnext = np.zeros(n, dtype=np.float32)
+    if n > 1:
+        diffs = np.clip(
+            np.maximum(0.0, np.diff(scaled_beats)),
+            0.0,
+            float(constants.MAX_DELTA_BEATS),
+        ).astype(np.float32)
+        dprev[1:] = diffs
+        dnext[:-1] = diffs
+    return scaled_beats, dprev, dnext
+
+
+def _rescale_log1p_lag(
+    encoded_lag: np.ndarray,
+    valid_mask: np.ndarray,
+    scale: float,
+    max_lag: float = 256.0,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Rescale ``log1p(lag) / log1p(max_lag)`` features by ``scale``."""
+    denom = float(np.log1p(max_lag))
+    raw_lag = np.expm1(
+        np.clip(encoded_lag.astype(np.float64, copy=False), 0.0, 1.0) * denom
+    )
+    scaled_lag = np.maximum(0.0, raw_lag * float(scale))
+    rescaled = np.clip(np.log1p(scaled_lag) / denom, 0.0, 1.0).astype(np.float32)
+    return np.where(valid_mask, rescaled, 0.0).astype(np.float32), scaled_lag
+
+
+def apply_tempo_octave_to_motif_v3(
+    cand_feats: np.ndarray,
+    *,
+    scale: float,
+) -> np.ndarray:
+    """Transform beat-dependent ``motif_v3`` candidate features under ``0.5x`` / ``2x``.
+
+    Updates ``cand_feats[..., 2]`` (``lag_scaled``) and, when rhythm-context
+    columns are present, ``cand_feats[..., 58]`` (``same_bar_phase``) without
+    mutating the cached candidate array.
+    """
+    sc = float(scale)
+    if sc == 1.0 or cand_feats.size == 0 or cand_feats.shape[-1] < 3:
+        return cand_feats
+    out = np.array(cand_feats, dtype=np.float32, copy=True)
+    valid = out[..., 0] > 0.5
+    new_lag_enc, scaled_lag = _rescale_log1p_lag(out[..., 2], valid, sc)
+    out[..., 2] = new_lag_enc
+    if out.shape[-1] > 58:
+        b_diff = np.mod(scaled_lag, 4.0)
+        same_bar = valid & (np.minimum(b_diff, 4.0 - b_diff) <= 0.125)
+        out[..., 58] = same_bar.astype(np.float32)
+    return out
+
+
 def apply_tempo_octave_to_aux(
     chart_aux: np.ndarray,
     chart: chart_mod.SelectionChart,
     dataset_config: config.SelectionDatasetConfig,
     *,
     scale: float,
+    mirror_mode: int = 0,
 ) -> np.ndarray:
-    """Transform beat-grid-dependent Stage-2 aux columns under a 0.5x / 2x octave shift.
+    """Transform ALL beat-grid-dependent Stage-2 aux columns under ``0.5x`` / ``2x``.
 
-    Scales ``delta_beat_prev``, ``delta_beat_next``, ``beat_phase``, ``bpm``,
-    ``density`` (inverse of beat scale), and optional ``future_rhythm_lookahead``
-    without mutating cached ``chart_aux``.
+    Recomputes unclipped ``delta_beat_prev`` / ``delta_beat_next``, ``beat_phase``,
+    ``panel_recency``, ``bpm``, ``density``, ``motif`` lag columns, ``foot_stance``,
+    ``sustain_to_next[:, 2:6]``, and ``future_rhythm_lookahead`` without mutating
+    cached ``chart_aux``.
 
     Args:
         chart_aux: Precomputed auxiliary matrix of shape ``(N, aux_dim)``.
@@ -286,6 +358,7 @@ def apply_tempo_octave_to_aux(
         scale: Beat/BPM scale factor (``1.0`` returns ``chart_aux`` unchanged;
             ``0.5`` halves BPM/beat deltas and doubles beat density; ``2.0``
             doubles BPM/beat deltas and halves beat density).
+        mirror_mode: Mirror symmetry index ``0..3`` matching ``chart_aux``.
 
     Returns:
         Float32 array of shape ``(N, aux_dim)`` with octave-adjusted columns.
@@ -294,27 +367,22 @@ def apply_tempo_octave_to_aux(
     if sc == 1.0 or chart_aux.shape[0] == 0:
         return chart_aux
     out = np.array(chart_aux, dtype=np.float32, copy=True)
-    scaled_dprev = np.clip(
-        chart.delta_beat_prev.astype(np.float32, copy=False) * sc,
-        0.0,
-        constants.MAX_DELTA_BEATS,
-    )
-    scaled_dnext = np.clip(
-        chart.delta_beat_next.astype(np.float32, copy=False) * sc,
-        0.0,
-        constants.MAX_DELTA_BEATS,
+    scaled_beats, scaled_dprev, scaled_dnext = compute_scaled_beat_deltas(
+        chart.beats, sc
     )
     out[:, 0] = scaled_dprev
     out[:, 1] = scaled_dnext
     col = 2
     if dataset_config.use_beat_phase:
-        out[:, col] = np.mod(chart.beats.astype(np.float64) * sc, 1.0).astype(
-            np.float32
-        )
+        out[:, col] = np.mod(scaled_beats, 1.0).astype(np.float32)
         col += 1
     if dataset_config.use_hold_state_input:
         col += constants.N_PANELS
     if dataset_config.use_panel_recency_input:
+        pr = hold_state.compute_causal_panel_recency(chart.arrow_codes, scaled_beats)
+        out[:, col : col + constants.N_PANELS] = hold_state.mirror_panel_features(
+            pr, mirror_mode
+        ).astype(np.float32, copy=False)
         col += constants.N_PANELS
     if dataset_config.use_difficulty_input:
         # [meter_col, bpm_col]
@@ -326,10 +394,38 @@ def apply_tempo_octave_to_aux(
     if dataset_config.use_mert_accent_input:
         col += constants.MERT_ACCENT_DIM
     if dataset_config.use_motif_input:
-        col += dataset_config.motif_feature_dim
+        m_dim = int(dataset_config.motif_feature_dim)
+        if m_dim >= 3:
+            v1 = out[:, col] > 0.5
+            out[:, col + 2], _ = _rescale_log1p_lag(out[:, col + 2], v1, sc)
+        if m_dim >= 48:
+            v2 = out[:, col + 44] > 0.5
+            out[:, col + 47], _ = _rescale_log1p_lag(out[:, col + 47], v2, sc)
+        col += m_dim
     if dataset_config.use_foot_stance_input:
+        fs = hold_state.compute_causal_foot_stance(
+            chart.arrow_codes, scaled_beats, chart.times_sec
+        )
+        out[:, col : col + constants.FOOT_STANCE_DIM] = (
+            hold_state.mirror_foot_stance_features(fs, mirror_mode).astype(
+                np.float32, copy=False
+            )
+        )
         col += constants.FOOT_STANCE_DIM
     if dataset_config.use_sustain_to_next_input:
+        denom = float(np.log1p(constants.MAX_DELTA_BEATS))
+        dn_scaled = (np.log1p(scaled_dnext) / denom).astype(np.float32)
+        n_steps = int(out.shape[0])
+        out[:, col + 2] = dn_scaled
+        out[:, col + 3] = 0.0
+        out[:, col + 4] = 0.0
+        if n_steps > 1:
+            out[:-1, col + 3] = dn_scaled[1:]
+        if n_steps > 2:
+            out[:-2, col + 4] = dn_scaled[2:]
+        out[:, col + 5] = (
+            (scaled_dprev > 0.0) & (scaled_dprev <= 0.26) & (scaled_dnext >= 0.75)
+        ).astype(np.float32)
         col += constants.SUSTAIN_TO_NEXT_DIM
     if dataset_config.use_future_rhythm_lookahead:
         fr_dim = constants.FUTURE_RHYTHM_LOOKAHEAD_DIM

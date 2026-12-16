@@ -27,17 +27,10 @@ def _fill_ddcl_future_rhythm(
     n = chart.n_steps
     sc = float(tempo_octave_scale)
     if sc != 1.0:
-        dprev = np.clip(
-            chart.delta_beat_prev.astype(np.float32, copy=False) * sc,
-            0.0,
-            constants.MAX_DELTA_BEATS,
+        scaled_beats, dprev, dnext = aux_features.compute_scaled_beat_deltas(
+            chart.beats, sc
         )
-        dnext = np.clip(
-            chart.delta_beat_next.astype(np.float32, copy=False) * sc,
-            0.0,
-            constants.MAX_DELTA_BEATS,
-        )
-        bphase = np.mod(chart.beats.astype(np.float64) * sc, 1.0).astype(np.float32)
+        bphase = np.mod(scaled_beats, 1.0).astype(np.float32)
     else:
         dprev = chart.delta_beat_prev
         dnext = chart.delta_beat_next
@@ -189,7 +182,11 @@ def _fill_ddcl_history_ctx(
     )
     if float(tempo_octave_scale) != 1.0:
         chart_aux = aux_features.apply_tempo_octave_to_aux(
-            chart_aux, chart, dataset_config, scale=float(tempo_octave_scale)
+            chart_aux,
+            chart,
+            dataset_config,
+            scale=float(tempo_octave_scale),
+            mirror_mode=mirror_mode,
         )
     if m == 0:
         return codes, chart_aux

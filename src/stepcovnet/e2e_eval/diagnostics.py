@@ -259,6 +259,21 @@ def check_stage1_silence_fp(
         if needs_trans(onset_model)
         else None
     )
+    silent_transient_56 = (
+        np.zeros((n_beats, 48, 56), dtype=np.float32)
+        if _bt_models.needs_stems48_transient(onset_model)
+        else None
+    )
+    silent_transient_48 = (
+        np.zeros((n_beats, 48, 48), dtype=np.float32)
+        if _bt_models.needs_spectral48_44k_transient(onset_model)
+        else None
+    )
+    silent_transient_84 = (
+        np.zeros((n_beats, 48, 84), dtype=np.float32)
+        if _bt_models.needs_stems48_44k_transient(onset_model)
+        else None
+    )
     needs_beat_act = _resolve_bt_hook(
         "needs_beat_this_activations",
         "_needs_beat_this_activations",
@@ -289,6 +304,12 @@ def check_stage1_silence_fp(
         _bt_inference.predict_itgpt_onsets_for_mert,
     )
     extra_kw: dict[str, Any] = {}
+    if silent_transient_56 is not None:
+        extra_kw["beat_transient_56"] = silent_transient_56
+    if silent_transient_48 is not None:
+        extra_kw["beat_transient_48"] = silent_transient_48
+    if silent_transient_84 is not None:
+        extra_kw["beat_transient_84"] = silent_transient_84
     if silent_beat_act_by_nf is not None:
         extra_kw["beat_act_by_n_frames"] = silent_beat_act_by_nf
     if float(s1_density_clamp_band) > 0.0:

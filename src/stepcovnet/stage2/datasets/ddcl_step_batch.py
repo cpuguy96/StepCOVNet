@@ -241,6 +241,10 @@ def _fill_ddcl_step_examples(
                 np.take(cf, idx_arr, axis=0, out=cf_dst)
                 np.take(ct, idx_arr, axis=0, out=ct_dst)
                 np.take(cv, idx_arr, axis=0, out=cv_dst)
+            if float(tempo_octave_scale) != 1.0:
+                cf_dst[:] = aux_features.apply_tempo_octave_to_motif_v3(
+                    cf_dst, scale=float(tempo_octave_scale)
+                )
 
 
 def build_ddcl_step_examples(
@@ -420,8 +424,12 @@ def sample_ddcl_batch(
             if dataset_config.mirror_augment
             else 0
         )
-        octave_scale = aux_features.sample_tempo_octave_scale(
-            charts[cid_i].bpm, dataset_config, rng
+        octave_scale = (
+            1.0
+            if teacher_bundle is not None
+            else aux_features.sample_tempo_octave_scale(
+                charts[cid_i].bpm, dataset_config, rng
+            )
         )
         idx_arr = np.asarray(steps, dtype=np.int64)
         _fill_ddcl_step_examples(

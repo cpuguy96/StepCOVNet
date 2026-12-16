@@ -10,6 +10,7 @@ import numpy as np
 from stepcovnet.dataset_prep import acoustic_balance
 from stepcovnet.slot48 import dataset_cache as ddcl_dataset_cache
 from stepcovnet.slot48 import datasets as ddcl_datasets
+from stepcovnet.slot48 import features as ddcl_features
 from stepcovnet.stage1 import constants
 
 __all__ = [
@@ -178,6 +179,26 @@ def compute_acoustic_balanced_chart_weights(
                 raw_audio = getattr(chart, "beat_audio", None)
                 if isinstance(raw_audio, np.ndarray) and raw_audio.size > 0:
                     audio_arr = raw_audio
+            else:
+                sig_key = getattr(chart, "_ssl_signature_audio_key", "")
+                sig_suffix = getattr(chart, "_ssl_signature_suffix", "")
+                if sig_key and sig_suffix:
+                    try:
+                        raw_ssl = ddcl_features.load_mert_features(
+                            sig_key,
+                            cache_suffix=sig_suffix,
+                            mmap=True,
+                            preserve_fp16=True,
+                        )
+                        if isinstance(raw_ssl, np.ndarray) and raw_ssl.shape[0] > 0:
+                            stride = max(1, int(raw_ssl.shape[0]) // 64)
+                            sampled = np.asarray(raw_ssl[::stride], dtype=np.float32)
+                            if sampled.ndim == 3:
+                                sampled = sampled.mean(axis=1)
+                            if sampled.ndim == 2 and sampled.shape[0] > 0:
+                                audio_arr = sampled[np.newaxis, :, :]
+                    except (OSError, ValueError):
+                        audio_arr = None
             tr_arr = getattr(chart, "transient_features", None)
             if not (isinstance(tr_arr, np.ndarray) and tr_arr.size > 0):
                 tr_arr = None

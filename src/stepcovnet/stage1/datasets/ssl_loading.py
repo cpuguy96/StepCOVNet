@@ -607,6 +607,11 @@ def load_split_charts(
                                 c._beat_audio_loader = (
                                     lambda _fn=dual_loader, _nb=c.n_beats: _fn(_nb)
                                 )
+                                c._ssl_signature_audio_key = str(audio_key)  # type: ignore[attr-defined]
+                                c._ssl_signature_suffix = str(  # type: ignore[attr-defined]
+                                    dataset_config.secondary_mert_cache_suffix
+                                    or dataset_config.mert_cache_suffix
+                                )
                             c._secondary_feature_dim = sec_dim  # type: ignore[attr-defined]
                             c._tertiary_feature_dim = tert_dim  # type: ignore[attr-defined]
                             c._primary_n_mert_layers = eff_layers  # type: ignore[attr-defined]

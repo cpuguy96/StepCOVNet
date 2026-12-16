@@ -563,11 +563,15 @@ SLOTS_16TH_24TH_32ND: frozenset[int] = frozenset(
 SLOW_BPM_32ND_UNLOCK_THRESHOLD: float = 100.0
 
 
+_NO_32ND_DIFFICULTIES: frozenset[str] = frozenset({"beginner", "easy", "medium"})
+
+
 def resolve_allowed_slots_for_bpm(
     allowed_slots: collections.abc.Collection[int] | None,
     bpm: float,
     *,
     slow_bpm_threshold: float = SLOW_BPM_32ND_UNLOCK_THRESHOLD,
+    difficulty: str | None = None,
 ) -> collections.abc.Collection[int] | None:
     """Unlock 32nd-note subdivisions ``{6, 18, 30, 42}`` natively on slow tracks.
 
@@ -576,19 +580,25 @@ def resolve_allowed_slots_for_bpm(
     Hard/Challenge grid (:data:`SLOTS_16TH_24TH`), upgrades the allowed slots to
     :data:`SLOTS_16TH_24TH_32ND` so 32nd notes at 80 BPM match 16th notes at
     160 BPM with zero manual knobs. Simpler difficulty grids (:data:`SLOTS_8TH`,
-    :data:`SLOTS_16TH`) and fast tempos (``bpm >= slow_bpm_threshold``) remain
-    unchanged.
+    :data:`SLOTS_16TH`), lower difficulties (``beginner`` / ``easy`` / ``medium``),
+    and fast tempos (``bpm >= slow_bpm_threshold``) remain unchanged.
 
     Args:
         allowed_slots: Base allowed 48th-beat slots (or ``None`` for all).
         bpm: Estimated song tempo in BPM.
         slow_bpm_threshold: BPM cutoff below which 32nd slots unlock.
+        difficulty: Optional chart difficulty or preset key (e.g. ``"easy"`` or
+            ``"easy:5:1"``); prevents 32nd unlocking on Beginner/Easy/Medium.
 
     Returns:
         Effective allowed slots collection (or ``None``).
     """
     if allowed_slots is None:
         return None
+    if difficulty:
+        diff_key = str(difficulty).split(":", 1)[0].strip().lower()
+        if diff_key in _NO_32ND_DIFFICULTIES:
+            return allowed_slots
     bpm_val = float(bpm)
     if (
         bpm_val > 0.0
