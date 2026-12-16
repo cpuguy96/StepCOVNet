@@ -98,6 +98,7 @@ while [[ $# -gt 0 ]]; do
     --provision-timeout) PROVISION_TIMEOUT="$2"; shift 2 ;;
     --reuse-session) REUSE_SESSION="1"; shift ;;
     --allow-no-datasets) ALLOW_NO_DATASETS="1"; shift ;;
+    --allow-config-drift) ALLOW_CONFIG_DRIFT="$2"; shift 2 ;;
     --keep) KEEP_SESSION="1"; shift ;;
     --idle-timeout) IDLE_TIMEOUT_MIN="$2"; shift 2 ;;
     --download-all) DOWNLOAD_ALL="1"; shift ;;
@@ -347,6 +348,13 @@ trap cleanup EXIT
 trap on_signal TERM INT
 
 if [[ "$ATTACH_ONLY" == "0" ]]; then
+if [[ -n "$CONFIG_PATH" && -f "$REPO_ROOT/$CONFIG_PATH" && -f "$REPO_ROOT/scripts/audit_config_vs_champion.py" ]]; then
+  _audit_args=("$REPO_ROOT/scripts/audit_config_vs_champion.py" "$REPO_ROOT/$CONFIG_PATH")
+  if [[ -n "${ALLOW_CONFIG_DRIFT:-}" ]]; then
+    _audit_args+=(--allow-config-drift "$ALLOW_CONFIG_DRIFT")
+  fi
+  python3 "${_audit_args[@]}"
+fi
 # Prefetch Drive archive metadata + refresh OAuth token concurrently with VM provisioning & code upload.
 LSJSON_PID=""
 LSJSON_OUT="$TMPD/rclone_lsjson.json"

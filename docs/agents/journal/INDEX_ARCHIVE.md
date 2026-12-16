@@ -6,6 +6,7 @@ Back to [self-journal.md](../self-journal.md).
 
 | ID | Timestamp | Category | Title |
 | -- | --------- | -------- | ----- |
+| [JRN-20261213-02](2026-12-13/JRN-20261213-02.md) | 2026-12-13 14:00:00 | mistake | Require config-diff audit before cloning training waves so proven knobs like `beat_grid_jitter_max_frames` are never silently dropped |
 | [JRN-20261213-01](2026-12-13/JRN-20261213-01.md) | 2026-12-13 13:14:00 | mistake | Replace manual hot/archive rolling with Option B single-source-of-truth `scripts/sync_doc_indexes.py` + CI parity check |
 | [JRN-20261212-01](2026-12-12/JRN-20261212-01.md) | 2026-12-12 18:27:00 | mistake | Enforce Epoch 2–3 perf-audit triage, `BiDelta` conv/ffn compilation, and L4/A100 batch scaling |
 | [JRN-20261211-04](2026-12-11/JRN-20261211-04.md) | 2026-12-11 23:08:10 | mistake | Proactively pipeline independent parallel work instead of waiting passively on one Colab run |

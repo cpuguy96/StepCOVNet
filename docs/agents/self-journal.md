@@ -44,6 +44,7 @@ Create `docs/agents/journal/YYYY-MM-DD/JRN-YYYYMMDD-NN.md` (with frontmatter or 
 
 | ID | Timestamp | Category | Title |
 | -- | --------- | -------- | ----- |
+| [JRN-20261215-04](journal/2026-12-15/JRN-20261215-04.md) | 2026-12-16T05:36:00Z | steering | Independent Neon pipeline audit fixes & mechanical pre-launch Champion config-diff gate |
 | [JRN-20261215-03](journal/2026-12-15/JRN-20261215-03.md) | 2026-12-15T15:46:00Z | steering | Lock single-source perf policies and cross-module invariants against recurring regressions |
 | [JRN-20261215-02](journal/2026-12-15/JRN-20261215-02.md) | 2026-12-15T15:12:30Z | steering | Remove --ignore-tags from watch_run_perf and forbid anomaly watcher tag suppression |
 | [JRN-20261215-01](journal/2026-12-15/JRN-20261215-01.md) | 2026-12-15T14:32:00Z | steering | Enforce Colab exec OS timeouts, watcher log-stall detection, and anomaly re-attachment |
@@ -63,5 +64,4 @@ Create `docs/agents/journal/YYYY-MM-DD/JRN-YYYYMMDD-NN.md` (with frontmatter or 
 | [JRN-20261213-05](journal/2026-12-13/JRN-20261213-05.md) | 2026-12-13 15:35:00 | steering | Generic Pro-medium grader policy in configs/agent_eval.json, mechanical resolved-model verification, and eval-harness RSI |
 | [JRN-20261213-04](journal/2026-12-13/JRN-20261213-04.md) | 2026-12-13 15:16:00 | fix | Enforce hardware-floor audit upfront at feature-authoring time + fix GPU/val loops |
 | [JRN-20261213-03](journal/2026-12-13/JRN-20261213-03.md) | 2026-12-13 14:43:00 | mistake | Never report Ep 2-3 as clean while [PERF WARNING] banners fire; fix --reuse-session SSD cache bypass, parallel song prefetch, and DeltaNet O(log N) scan |
-| [JRN-20261213-02](journal/2026-12-13/JRN-20261213-02.md) | 2026-12-13 14:00:00 | mistake | Require config-diff audit before cloning training waves so proven knobs like `beat_grid_jitter_max_frames` are never silently dropped |
 *(Older entries archived in [journal/INDEX_ARCHIVE.md](journal/INDEX_ARCHIVE.md).)*

@@ -1,5 +1,3 @@
-"""Regression tests for scripts/colab_e2e_eval_job.py preset override merging."""
-
 from __future__ import annotations
 
 import importlib.util

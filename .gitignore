@@ -197,6 +197,7 @@ configs/**
 scripts/*
 !scripts/README.md
 !scripts/audit_and_ingest_packs.py
+!scripts/audit_config_vs_champion.py
 !scripts/audit_corpus_diversity.py
 !scripts/audit_generated_charts.py
 !scripts/backfill_rolls.py
