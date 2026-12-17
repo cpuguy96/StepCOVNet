@@ -638,7 +638,7 @@ class ItgptDatasetsTest(unittest.TestCase):
             )
         )
 
-    def test_lazy_dual_ssl_ssd_cache_keeps_os_page_cache_on_eviction(self) -> None:
+    def test_lazy_dual_ssl_ssd_cache_advises_dontneed_on_eviction(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             root = pathlib.Path(tmpdir)
             cache = ddcl_dataset_cache.LazyMertBeatCache(max_songs=1)
@@ -693,17 +693,18 @@ class ItgptDatasetsTest(unittest.TestCase):
 
             self.assertIsInstance(arr0_ssd, np.memmap)
             np.testing.assert_array_equal(arr0_ssd, arr0)
-            # Source .mert/.muq files are advised DONTNEED; on high-RAM hosts SSD cache files stay warm.
+            # Both source .mert/.muq files and evicted SSD memmaps are advised DONTNEED
+            # unconditionally so OS page-cache bloat never stalls high-RAM hosts.
             self.assertTrue(
                 any(
                     p.suffix == ".npy" and p.parent == root
                     for p in dontneed_after_build
                 )
             )
-            self.assertNotIn(ssd_paths[0], dontneed_after_build)
-            self.assertNotIn(ssd_paths[1], dontneed_paths)
+            self.assertIn(ssd_paths[0], dontneed_after_build)
+            self.assertIn(ssd_paths[1], dontneed_paths)
 
-            # On constrained-RAM hosts (<=20 GiB), evicting a memmap advises DONTNEED on the SSD file.
+            # On constrained-RAM hosts (<=20 GiB), evicting a memmap also advises DONTNEED.
             constrained_dontneed: list[pathlib.Path] = []
             with (
                 mock.patch.object(

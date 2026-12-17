@@ -119,6 +119,18 @@ class Stage1LocalityRepeatsTest(unittest.TestCase):
             ),
             6,
         )
+        # Very large multi-genre corpora (>=16x working set) use 10x block reuse
+        # so sustained ~95 MB/s GCE disk bandwidth stays hidden behind GPU compute.
+        self.assertEqual(
+            trainers.resolve_song_locality_repeats(
+                dual48, 2243, song_locality_songs=89
+            ),
+            10,
+        )
+        self.assertEqual(
+            trainers.resolve_song_locality_repeats(tri48, 2243, song_locality_songs=59),
+            10,
+        )
         self.assertEqual(
             trainers.resolve_song_locality_repeats(
                 dual48, 400, song_locality_songs=160

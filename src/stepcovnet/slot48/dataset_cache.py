@@ -198,14 +198,10 @@ class LazyMertBeatCache(ssl_cache.BoundedArrayLruCache):
                 self._inflight.pop(song_key, None)
             own_ev.set()
             if evicted:
-                mem_gib = resolve_facade_hook(
-                    "read_system_ram_gib", read_system_ram_gib, "_read_system_ram_gib"
-                )()
-                if mem_gib is not None and mem_gib <= CONSTRAINED_RAM_GIB:
-                    for ev_arr in evicted:
-                        ev_filename = getattr(ev_arr, "filename", None)
-                        if isinstance(ev_arr, np.memmap) and ev_filename:
-                            advise_file_dontneed(ev_filename)
+                for ev_arr in evicted:
+                    ev_filename = getattr(ev_arr, "filename", None)
+                    if isinstance(ev_arr, np.memmap) and ev_filename:
+                        advise_file_dontneed(ev_filename)
 
 
 def extract_lazy_chart_meta(
@@ -504,6 +500,24 @@ def resolve_data_root(dataset_config: config.DdclDatasetConfig) -> str:
 MIN_BEAT_CACHE_FREE_BYTES = 15 * 1024 * 1024 * 1024
 CONSTRAINED_RAM_GIB = 20.0
 CONSTRAINED_RAM_MAX_SONGS = 64
+HIGH_RAM_RESIDENT_GIB = 40.0
+
+
+def should_materialize_lazy_ssl_in_ram(split: str = "train") -> bool:
+    """Return True when lazy train SSL blocks should stay in anonymous RAM.
+
+    On ``>= 40 GiB`` hosts (e.g. 52 GiB Colab L4 / T4-high-mem), keeping the
+    bounded ``LazyMertBeatCache`` working set in anonymous RAM instead of
+    evictable file-backed ``np.memmap`` prevents OS page-cache pressure from
+    evicting active ``curr_block`` pages and stalling ``itgpt-batch-copy`` in
+    ``folio_wait_bit_common`` disk page faults across block repeats.
+    """
+    if str(split).strip().lower() != "train":
+        return False
+    mem_gib = resolve_facade_hook(
+        "read_system_ram_gib", read_system_ram_gib, "_read_system_ram_gib"
+    )()
+    return mem_gib is not None and mem_gib >= HIGH_RAM_RESIDENT_GIB
 
 
 def read_system_ram_gib() -> float | None:
@@ -681,10 +695,11 @@ def effective_lazy_cache_size(
             return int(requested)
         stream_cap = max(8, CONSTRAINED_RAM_MAX_SONGS // streams)
         return min(int(requested), stream_cap)
-    if mem_gib is not None and streams >= 2:
+    if mem_gib is not None and (streams >= 2 or mem_gib >= HIGH_RAM_RESIDENT_GIB):
         # Reserve PyTorch/Inductor/CUDA pinned buffers + val LRU budget; on
-        # >=40/>=48 GiB hosts where val retains up to 32/72 songs in RAM
-        # (~4-8 GiB), deduct that budget from train so combined RSS stays <78%.
+        # >=40/>=48 GiB hosts where train SSL arrays materialize in anonymous
+        # heap RAM (keep_in_ram=True) and val retains up to 32/72 songs (~4-8 GiB),
+        # bound both single-SSL and multi-SSL caches so combined RSS stays <78%.
         base_reserve_gib = (
             35.0 if mem_gib >= 48.0 else (31.0 if mem_gib >= 40.0 else 27.4)
         )
@@ -732,6 +747,7 @@ def make_lazy_song_loader(
     mert_cache_suffix: str,
     mert_cache_dtype: str = constants.MERT_CACHE_DTYPE_FLOAT32,
     beat_cache_dir: pathlib.Path | None = None,
+    keep_in_ram: bool = False,
 ) -> Callable[[int], np.ndarray]:
     """Build a per-song lazy MERT loader backed by ``cache`` and local-SSD cache."""
     mert_path = pathlib.Path(audio_key).with_suffix(mert_cache_suffix)
@@ -760,13 +776,19 @@ def make_lazy_song_loader(
     def _load_full_song() -> np.ndarray:
         if ssd_path is not None and ssd_path.is_file():
             try:
-                cached = np.load(ssd_path, mmap_mode="r")
+                cached = (
+                    np.load(ssd_path, allow_pickle=False)
+                    if keep_in_ram
+                    else np.load(ssd_path, mmap_mode="r", allow_pickle=False)
+                )
                 if (
                     cached.ndim >= 3
                     and cached.shape[0] >= expected_beats
                     and cached.shape[1] == n_frames
                     and cached.dtype == expected_dtype
                 ):
+                    if keep_in_ram:
+                        advise_file_dontneed(ssd_path)
                     return cached
             except (OSError, ValueError):
                 pass
@@ -796,8 +818,11 @@ def make_lazy_song_loader(
                     with tmp_path.open("wb") as handle:
                         np.save(handle, tensor)
                     tmp_path.replace(ssd_path)
+                    if keep_in_ram:
+                        advise_file_dontneed(ssd_path)
+                        return tensor
                     try:
-                        return np.load(ssd_path, mmap_mode="r")
+                        return np.load(ssd_path, mmap_mode="r", allow_pickle=False)
                     except (OSError, ValueError):
                         pass
             except OSError:
@@ -878,6 +903,7 @@ __all__ = [
     "CONSTRAINED_RAM_GIB",
     "CONSTRAINED_RAM_MAX_SONGS",
     "DdclChart",
+    "HIGH_RAM_RESIDENT_GIB",
     "LazyMertBeatCache",
     "MIN_BEAT_CACHE_FREE_BYTES",
     "beat_mert_cache_path",
@@ -893,6 +919,7 @@ __all__ = [
     "resolve_beat_mert_cache_dir",
     "resolve_data_root",
     "resolve_facade_hook",
+    "should_materialize_lazy_ssl_in_ram",
     "slice_or_pad_transient",
     "val_lazy_cache_cap",
 ]

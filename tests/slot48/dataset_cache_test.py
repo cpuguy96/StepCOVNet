@@ -266,3 +266,40 @@ class DatasetCacheModuleTest(unittest.TestCase):
                 cache_dir.mkdir(parents=True, exist_ok=True)
                 (cache_dir / "existing_tri_abc.npy").write_bytes(b"0")
                 self.assertEqual(dataset_cache.resolve_beat_mert_cache_dir(), cache_dir)
+
+    def test_should_materialize_lazy_ssl_in_ram_and_evict_dontneed_on_high_ram(
+        self,
+    ) -> None:
+        with mock.patch.object(datasets, "_read_system_ram_gib", return_value=52.0):
+            self.assertTrue(dataset_cache.should_materialize_lazy_ssl_in_ram("train"))
+            self.assertFalse(dataset_cache.should_materialize_lazy_ssl_in_ram("val"))
+            # Single-SSL must also be host-RAM capped when keep_in_ram is active.
+            capped_1s = dataset_cache.effective_lazy_cache_size(
+                1024,
+                has_ssd_cache=True,
+                n_ssl_streams=1,
+                n_frames_per_beat=48,
+                split="train",
+            )
+            self.assertLess(capped_1s, 1024)
+            self.assertGreaterEqual(capped_1s, 128)
+        with mock.patch.object(datasets, "_read_system_ram_gib", return_value=15.0):
+            self.assertFalse(dataset_cache.should_materialize_lazy_ssl_in_ram("train"))
+
+        # Evicted memmaps must call advise_file_dontneed even on high-RAM hosts.
+        with tempfile.TemporaryDirectory() as tmpdir:
+            p1 = pathlib.Path(tmpdir) / "s1.npy"
+            p2 = pathlib.Path(tmpdir) / "s2.npy"
+            np.save(p1, np.ones((4, 4, 4), dtype=np.float16))
+            np.save(p2, np.ones((4, 4, 4), dtype=np.float16))
+            dropped: list[object] = []
+            with (
+                mock.patch.object(datasets, "_read_system_ram_gib", return_value=52.0),
+                mock.patch.object(
+                    dataset_cache, "advise_file_dontneed", side_effect=dropped.append
+                ),
+            ):
+                cache = dataset_cache.LazyMertBeatCache(max_songs=1)
+                cache.get_or_load("s1", lambda: np.load(p1, mmap_mode="r"))
+                cache.get_or_load("s2", lambda: np.load(p2, mmap_mode="r"))
+            self.assertEqual([str(p) for p in dropped], [str(p1)])

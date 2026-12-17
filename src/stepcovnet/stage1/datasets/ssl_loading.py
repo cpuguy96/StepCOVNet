@@ -175,6 +175,7 @@ def _make_lazy_dual_ssl_loader(
     beat_cache_dir: pathlib.Path | None,
     preserve_primary_layers: bool = False,
     tertiary_cache_suffix: str = "",
+    keep_in_ram: bool = False,
 ) -> Callable[[int], np.ndarray]:
     """Build a per-song lazy Dual/Tri-SSL loader backed by LRU + optional local SSD."""
     primary_path = pathlib.Path(audio_key).with_suffix(primary_cache_suffix)
@@ -209,13 +210,19 @@ def _make_lazy_dual_ssl_loader(
     def _load_full_song() -> np.ndarray:
         if ssd_path is not None and ssd_path.is_file():
             try:
-                cached = np.load(ssd_path, mmap_mode="r", allow_pickle=False)
+                cached = (
+                    np.load(ssd_path, allow_pickle=False)
+                    if keep_in_ram
+                    else np.load(ssd_path, mmap_mode="r", allow_pickle=False)
+                )
                 if (
                     cached.ndim >= 3
                     and cached.shape[0] >= expected_beats
                     and cached.shape[1] == n_frames
                     and cached.dtype == expected_dtype
                 ):
+                    if keep_in_ram:
+                        ddcl_dataset_cache.advise_file_dontneed(ssd_path)
                     return cached
             except (OSError, ValueError):
                 pass
@@ -279,6 +286,9 @@ def _make_lazy_dual_ssl_loader(
             if tertiary_path is not None:
                 ddcl_dataset_cache.advise_file_dontneed(tertiary_path)
         if wrote_ssd and ssd_path is not None:
+            if keep_in_ram:
+                ddcl_dataset_cache.advise_file_dontneed(ssd_path)
+                return tensor
             try:
                 return np.load(ssd_path, mmap_mode="r", allow_pickle=False)
             except (OSError, ValueError):
@@ -597,6 +607,9 @@ def load_split_charts(
                                 beat_cache_dir=beat_cache_dir,
                                 preserve_primary_layers=dataset_config.preserve_primary_layers,
                                 tertiary_cache_suffix=dataset_config.tertiary_mert_cache_suffix,
+                                keep_in_ram=ddcl_dataset_cache.should_materialize_lazy_ssl_in_ram(
+                                    split
+                                ),
                             )
                             if sub_beat_times is not None
                             else None

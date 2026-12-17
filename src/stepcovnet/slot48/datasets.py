@@ -14,6 +14,7 @@ shutil = dataset_cache.shutil
 # Public constants & cache/chart symbols re-exported from cohesive siblings.
 CONSTRAINED_RAM_GIB = dataset_cache.CONSTRAINED_RAM_GIB
 CONSTRAINED_RAM_MAX_SONGS = dataset_cache.CONSTRAINED_RAM_MAX_SONGS
+HIGH_RAM_RESIDENT_GIB = dataset_cache.HIGH_RAM_RESIDENT_GIB
 MIN_BEAT_CACHE_FREE_BYTES = dataset_cache.MIN_BEAT_CACHE_FREE_BYTES
 DdclChart = dataset_cache.DdclChart
 LazyMertBeatCache = dataset_cache.LazyMertBeatCache
@@ -29,6 +30,7 @@ make_lazy_song_loader = dataset_cache.make_lazy_song_loader
 read_system_ram_gib = dataset_cache.read_system_ram_gib
 resolve_beat_mert_cache_dir = dataset_cache.resolve_beat_mert_cache_dir
 resolve_data_root = dataset_cache.resolve_data_root
+should_materialize_lazy_ssl_in_ram = dataset_cache.should_materialize_lazy_ssl_in_ram
 slice_or_pad_transient = dataset_cache.slice_or_pad_transient
 val_lazy_cache_cap = dataset_cache.val_lazy_cache_cap
 
@@ -200,6 +202,7 @@ __all__ = [
     "CONSTRAINED_RAM_GIB",
     "CONSTRAINED_RAM_MAX_SONGS",
     "DdclChart",
+    "HIGH_RAM_RESIDENT_GIB",
     "LazyMertBeatCache",
     "MIN_BEAT_CACHE_FREE_BYTES",
     "beat_mert_cache_path",
@@ -219,6 +222,7 @@ __all__ = [
     "resolve_beat_mert_cache_dir",
     "resolve_data_root",
     "sample_train_batch",
+    "should_materialize_lazy_ssl_in_ram",
     "slice_or_pad_transient",
     "val_lazy_cache_cap",
     "windows_for_indices",

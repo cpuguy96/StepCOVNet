@@ -476,6 +476,9 @@ def load_split_charts(
                             mert_cache_suffix=dataset_config.mert_cache_suffix,
                             mert_cache_dtype=dataset_config.mert_cache_dtype,
                             beat_cache_dir=beat_cache_dir,
+                            keep_in_ram=dataset_cache.should_materialize_lazy_ssl_in_ram(
+                                split
+                            ),
                         )
                 else:
                     spec = features.load_mert_features(

@@ -182,6 +182,53 @@ def test_lazy_dual_ssl_loader_returns_memmap_on_ssd_write_and_read() -> None:
             assert isinstance(reloaded, np.memmap)
             np.testing.assert_array_equal(reloaded, written)
 
+            # keep_in_ram=True materializes anonymous RAM arrays and drops SSD file pages.
+            dontneed_paths: list[object] = []
+            with mock.patch.object(
+                dataset_cache,
+                "advise_file_dontneed",
+                side_effect=dontneed_paths.append,
+            ):
+                cache3 = dataset_cache.LazyMertBeatCache(max_songs=4)
+                loader3 = ssl_loading._make_lazy_dual_ssl_loader(
+                    cache=cache3,
+                    song_key="s1",
+                    audio_key=str(audio),
+                    beat_times=beat_times,
+                    n_frames=4,
+                    primary_cache_suffix=".prim.npy",
+                    secondary_cache_suffix=".sec.npy",
+                    mert_cache_dtype="float16",
+                    beat_cache_dir=ssd_dir,
+                    preserve_primary_layers=False,
+                    keep_in_ram=True,
+                )
+                ram_hit = loader3(2)
+                assert not isinstance(ram_hit, np.memmap)
+                np.testing.assert_array_equal(ram_hit, written)
+                assert any(str(p).startswith(str(ssd_dir)) for p in dontneed_paths)
+
+                ssd_dir2 = tmp / "ssd_ram_miss"
+                dontneed_paths.clear()
+                cache4 = dataset_cache.LazyMertBeatCache(max_songs=4)
+                loader4 = ssl_loading._make_lazy_dual_ssl_loader(
+                    cache=cache4,
+                    song_key="s1",
+                    audio_key=str(audio),
+                    beat_times=beat_times,
+                    n_frames=4,
+                    primary_cache_suffix=".prim.npy",
+                    secondary_cache_suffix=".sec.npy",
+                    mert_cache_dtype="float16",
+                    beat_cache_dir=ssd_dir2,
+                    preserve_primary_layers=False,
+                    keep_in_ram=True,
+                )
+                ram_miss = loader4(2)
+                assert not isinstance(ram_miss, np.memmap)
+                np.testing.assert_array_equal(ram_miss, written)
+                assert any(str(p).startswith(str(ssd_dir2)) for p in dontneed_paths)
+
 
 def test_pack_charts_reusable_audio_buffer_zeros_padding_tail() -> None:
     from stepcovnet.stage1.datasets import packing, random_dataset  # noqa: PLC0415

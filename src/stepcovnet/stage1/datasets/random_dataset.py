@@ -569,7 +569,7 @@ class ItgptRandomChartDataset(data.IterableDataset[tuple[Any, ...]]):
         warmed_next_keys: set[str] = set()
         advised_next: set[str] = set()
         prefetch_workers = prefetch.resolve_song_prefetch_workers(self.batch_size)
-        lookahead_limit = max(12, prefetch_workers * 3)
+        lookahead_limit = max(24, prefetch_workers * 6)
         executor = concurrent.futures.ThreadPoolExecutor(
             max_workers=prefetch_workers,
             thread_name_prefix="itgpt-song-prefetch",
