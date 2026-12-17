@@ -11,6 +11,8 @@ Also load this skill when the user says **do it**, **go ahead**, **start it**, o
 
 ## Workflow (same turn)
 
+**Read-only until "do it":** Pure orientation queries (`what now?`, `what's next?`, `where are we?`, `status`) exist so the user can see the current state — run only read-only checks, present the **Answer template**, and do **not** edit files, launch diagnostics/runs, regenerate charts, or push until the user replies `do it` (or explicitly requests execution).
+
 1. Run status from repo root with the project venv (see [python-env.md](../../rules/python-env.md)):
 
    ```text

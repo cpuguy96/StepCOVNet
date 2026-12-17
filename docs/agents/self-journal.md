@@ -44,6 +44,7 @@ Create `docs/agents/journal/YYYY-MM-DD/JRN-YYYYMMDD-NN.md` (with frontmatter or 
 
 | ID | Timestamp | Category | Title |
 | -- | --------- | -------- | ----- |
+| [JRN-20261217-01](journal/2026-12-17/JRN-20261217-01.md) | 2026-12-17T14:52:00-06:00 | steering | Keep pure "what now?"/"what's next?" orientation turns read-only until "do it" (exempt in rsi_hook.py + continuous-rsi.md + whats-next) |
 | [JRN-20261216-02](journal/2026-12-16/JRN-20261216-02.md) | 2026-12-16T22:20:07-06:00 | steering | Promote autoresearch experiment rigor into non-autoresearch research sessions |
 | [JRN-20261216-01](journal/2026-12-16/JRN-20261216-01.md) | 2026-12-16T13:59:00Z | steering | Require zero-context Pro subagent audit for own edits/runs & guard pre_submit against OOM-killing local training |
 | [JRN-20261215-04](journal/2026-12-15/JRN-20261215-04.md) | 2026-12-16T05:36:00Z | steering | Independent Neon pipeline audit fixes & mechanical pre-launch Champion config-diff gate |
@@ -63,5 +64,4 @@ Create `docs/agents/journal/YYYY-MM-DD/JRN-YYYYMMDD-NN.md` (with frontmatter or 
 | [JRN-20261213-08](journal/2026-12-13/JRN-20261213-08.md) | 2026-12-13 17:19:00 | steering | Prevent retry-and-dismiss on worker crashes and tactical-fix-only closure via mechanical pre_submit guard + rule/trigger updates |
 | [JRN-20261213-07](journal/2026-12-13/JRN-20261213-07.md) | 2026-12-13 16:31:00 | steering | Enforce upfront fused-kernel library checks (SDPA/fla)+CPU/TPU fallback and fix-not-suggest discipline |
 | [JRN-20261213-06](journal/2026-12-13/JRN-20261213-06.md) | 2026-12-13 16:01:00 | steering | Add per-case agent-eval telemetry, Pro-tier grader policy (configs/agent_eval.json), eval-harness RSI, and drive all 15 suites to 100% pass |
-| [JRN-20261213-05](journal/2026-12-13/JRN-20261213-05.md) | 2026-12-13 15:35:00 | steering | Generic Pro-medium grader policy in configs/agent_eval.json, mechanical resolved-model verification, and eval-harness RSI |
 *(Older entries archived in [journal/INDEX_ARCHIVE.md](journal/INDEX_ARCHIVE.md).)*

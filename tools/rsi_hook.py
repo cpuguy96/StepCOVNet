@@ -117,6 +117,12 @@ _DESTRUCTIVE_OR_CHOICE_RE = re.compile(
     r"\b(?:force[- ]push|reset\s+--hard|delete|drop\s+table|rm\s+-rf|choose\s+between)\b",
     re.IGNORECASE,
 )
+_WHATS_NEXT_QUERY_RE = re.compile(
+    r"^\s*(?:what\s+now|what['’]?s\s+next|what\s+is\s+next|"
+    r"what\s+(?:should\s+(?:we|i)\s+do|do\s+(?:we|i)\s+do|to\s+do)\s+(?:now|next)|"
+    r"where\s+are\s+we(?:\s+(?:at|now))?|project\s+status|status|orientation)\s*[?!.]*\s*$",
+    re.IGNORECASE,
+)
 _PASSIVE_TOOLS = frozenset({"schedule", "manage_task", "update_focus", "update_steps"})
 
 
@@ -162,6 +168,15 @@ def _current_turn_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
 def _is_user_input_row(row: dict[str, Any]) -> bool:
     """Return True when ``row`` is the user's message for the current turn."""
     return bool(row.get("type") == "USER_INPUT" or row.get("source") == "USER")
+
+
+def _is_whats_next_orientation_turn(rows: list[dict[str, Any]]) -> bool:
+    """Return True when the turn's user prompt is a pure read-only orientation query."""
+    for row in rows:
+        if _is_user_input_row(row):
+            text = str(row.get("content", "")).strip()
+            return bool(text and _WHATS_NEXT_QUERY_RE.match(text))
+    return False
 
 
 def _is_anomaly_scannable_row(row: dict[str, Any]) -> bool:
@@ -243,6 +258,16 @@ def detect_anomalies_in_text(
                 hits.append("LOW_GPU_UTIL")
             break
     return hits
+
+
+def _turn_had_code_edit(rows: list[dict[str, Any]]) -> bool:
+    """Return True when any tool call in ``rows`` invoked an edit/write tool."""
+    for row in rows:
+        if row.get("type") == "PLANNER_RESPONSE":
+            for call in row.get("tool_calls") or []:
+                if isinstance(call, dict) and str(call.get("name", "")) in _EDIT_TOOLS:
+                    return True
+    return False
 
 
 def _latest_tool_name_by_step(rows: list[dict[str, Any]]) -> dict[int, str]:
@@ -460,9 +485,18 @@ def handle_stop(payload: dict[str, Any]) -> dict[str, Any]:
             break
 
     prose_reply = _INLINE_CODE_SPAN_RE.sub("", final_reply) if final_reply else ""
+    cmd_map = _latest_tool_command_by_step(rows)
+    tool_name_map = _latest_tool_name_by_step(rows)
+    had_code_edit = _turn_had_code_edit(rows) or any(
+        name in _EDIT_TOOLS for name in tool_name_map.values()
+    )
+    is_read_only_whats_next = (
+        _is_whats_next_orientation_turn(rows) and not had_code_edit
+    )
 
     if (
-        prose_reply
+        not is_read_only_whats_next
+        and prose_reply
         and _ASK_INSTEAD_OF_ACT_RE.search(prose_reply)
         and not _DESTRUCTIVE_OR_CHOICE_RE.search(prose_reply)
     ):
@@ -475,11 +509,9 @@ def handle_stop(payload: dict[str, Any]) -> dict[str, Any]:
             ),
         }
 
-    cmd_map = _latest_tool_command_by_step(rows)
-    tool_name_map = _latest_tool_name_by_step(rows)
-    had_code_edit = any(name in _EDIT_TOOLS for name in tool_name_map.values())
     if (
-        prose_reply
+        not is_read_only_whats_next
+        and prose_reply
         and not had_code_edit
         and _DEFER_INSTEAD_OF_ACT_RE.search(prose_reply)
         and not _DESTRUCTIVE_OR_CHOICE_RE.search(prose_reply)
