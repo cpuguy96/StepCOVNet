@@ -55,6 +55,11 @@ def init_batched_rate_controllers(
             if rd is not None
             else s1_rc_gate_default
         )
+        row_stream_jd = (
+            sampling.validate_stream_jump_damping(float(rd["stream_jump_damping"]))
+            if (rd is not None and "stream_jump_damping" in rd)
+            else None
+        )
         use_nk_rc = bool(row_rc and not row_greedy)
         rate_ctrls.append(
             sampling.NoteKindRateController.for_difficulty(
@@ -64,6 +69,8 @@ def init_batched_rate_controllers(
                 s1_hold_start_probs=ch.s1_hold_start_probs,
                 s1_hold_rate_control=row_s1_rc,
                 s1_hold_rc_gate=row_s1_rc_gate,
+                times_sec=ch.times_sec,
+                stream_jump_damping=row_stream_jd,
             )
             if (use_nk_rc or row_cd > 0.0)
             else None

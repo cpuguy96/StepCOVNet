@@ -93,6 +93,7 @@ def validate_decoding_knobs(
     slot_gate: float,
     slot_gate_width: float,
     rate_control_bands: str,
+    stream_jump_damping: float = 0.0,
     s1_hold_rate_control: float = 0.0,
     s1_hold_rc_gate: float = 0.0,
     crossover_penalty: float = 0.0,
@@ -158,6 +159,7 @@ def validate_decoding_knobs(
             f"selection_s1_slot_prob_gate_width must be finite and > 0.0, got {slot_gate_width!r}"
         )
     sampling.validate_rate_control_bands(rate_control_bands)
+    sampling.validate_stream_jump_damping(stream_jump_damping)
     sampling.validate_s1_hold_rate_control(s1_hold_rate_control)
     sampling.validate_s1_hold_rc_gate(s1_hold_rc_gate)
     if not math.isfinite(float(crossover_penalty)):
@@ -225,6 +227,9 @@ def validate_cli_args(
                 )
             ),
             rate_control_bands=str(getattr(args, "selection_rate_control_bands", "v4")),
+            stream_jump_damping=float(
+                getattr(args, "selection_stream_jump_damping", 0.0)
+            ),
             s1_hold_rate_control=float(
                 getattr(args, "selection_s1_hold_rate_control", 0.0)
             ),
@@ -369,6 +374,7 @@ def load_sweep_configs(
             slot_gate=cfg.selection_s1_slot_prob_gate,
             slot_gate_width=cfg.selection_s1_slot_prob_gate_width,
             rate_control_bands=cfg.selection_rate_control_bands,
+            stream_jump_damping=cfg.selection_stream_jump_damping,
             s1_hold_rate_control=cfg.selection_s1_hold_rate_control,
             s1_hold_rc_gate=cfg.selection_s1_hold_rc_gate,
             crossover_penalty=cfg.selection_crossover_penalty,

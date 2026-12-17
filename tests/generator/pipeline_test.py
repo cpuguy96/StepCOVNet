@@ -131,6 +131,7 @@ class PipelineTest(unittest.TestCase):
         # s1_hold_end_probs / s1_hold_end_alpha / s1_hold_end_center roundtrip.
         captured_he_kw: dict[str, object] = {}
         captured_he_chart: list[object] = []
+        captured_stream_damp: list[tuple[float, float]] = []
 
         def _fake_single_he(*_a: object, **kw: object) -> tuple[np.ndarray, object]:
             if isinstance(kw.get("out_hold_probs"), dict):
@@ -147,6 +148,9 @@ class PipelineTest(unittest.TestCase):
         ) -> np.ndarray:
             captured_he_chart.append(ch)
             captured_he_kw.update(kw)
+            captured_stream_damp.append(
+                selection_eval.sampling.get_active_stream_jump_damping()
+            )
             return np.array([1, 4], dtype=np.int64)
 
         with (
@@ -173,9 +177,15 @@ class PipelineTest(unittest.TestCase):
                 arrow_model=arrow_wrap,
                 s1_hold_end_alpha=1.5,
                 s1_hold_end_center=0.68,
+                selection_stream_jump_damping=0.5,
             )
         self.assertAlmostEqual(float(captured_he_kw["s1_hold_end_alpha"]), 1.5)
         self.assertAlmostEqual(float(captured_he_kw["s1_hold_end_center"]), 0.68)
+        self.assertEqual(len(captured_stream_damp), 1)
+        self.assertAlmostEqual(captured_stream_damp[0][0], 0.5)
+        self.assertEqual(
+            selection_eval.sampling.get_active_stream_jump_damping()[0], 0.0
+        )
         np.testing.assert_allclose(
             captured_he_chart[0].s1_hold_end_probs,  # type: ignore[attr-defined]
             np.array([0.35, 0.91], dtype=np.float32),

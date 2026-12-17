@@ -39,6 +39,7 @@ def cand_decoding_overrides(cfg: types.E2eDecodingConfig) -> dict[str, Any]:
         "s1_slot_prob_gate": float(cfg.selection_s1_slot_prob_gate),
         "s1_slot_prob_gate_width": float(cfg.selection_s1_slot_prob_gate_width),
         "rate_control_bands": str(cfg.selection_rate_control_bands),
+        "stream_jump_damping": float(cfg.selection_stream_jump_damping),
         "s1_hold_rate_control": float(cfg.selection_s1_hold_rate_control),
         "s1_hold_rc_gate": float(cfg.selection_s1_hold_rc_gate),
         "note_kind_rate_control": bool(cfg.selection_rate_control),

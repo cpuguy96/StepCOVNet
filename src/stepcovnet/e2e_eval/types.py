@@ -157,6 +157,9 @@ class E2eDecodingConfig:
         selection_rate_control_bands: Rate-control band preset (``"v4"`` default,
             ``"cp0"`` reverted, or ``"cp0_hihold"`` / ``"cp0_hihold2"`` with
             relaxed ``hold_max``).
+        selection_stream_jump_damping: Interior-stream (``dt_prev < 180 ms``
+            and ``dt_next < 180 ms``) jump-floor damping strength in
+            ``[0.0, 1.0]`` for ``NoteKindRateController`` (default ``0.0``).
         selection_s1_hold_rate_control: Blend weight in ``[0.0, 1.0]`` adapting
             ``NoteKindRateController`` hold bands to chart ``mean(s1_hold_start_probs)``
             (``0.0`` disables).
@@ -231,6 +234,7 @@ class E2eDecodingConfig:
     selection_s1_slot_prob_gate: float = 0.0
     selection_s1_slot_prob_gate_width: float = sampling.DEFAULT_S1_SLOT_PROB_GATE_WIDTH
     selection_rate_control_bands: str = "v4"
+    selection_stream_jump_damping: float = 0.0
     selection_s1_hold_rate_control: float = 0.0
     selection_s1_hold_rc_gate: float = 0.0
     selection_precision: str | None = "auto"

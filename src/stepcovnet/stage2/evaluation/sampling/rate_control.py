@@ -19,15 +19,20 @@ __all__ = [
     "CP0_PAD_NOTE_KIND_BANDS",
     "DEFAULT_PAD_HOLD_TAP_CAPS",
     "DEFAULT_PAD_NOTE_KIND_BANDS",
+    "DEFAULT_STREAM_JUMP_DT_SEC",
     "NoteKindRateController",
     "VALID_RATE_CONTROL_BANDS",
+    "get_active_stream_jump_damping",
     "get_s1_hold_prob_at_step",
     "rate_control_bands_scope",
     "resolve_pad_rate_control_spec",
     "resolve_s1_hold_rate_bands",
+    "resolve_stream_jump_min",
+    "stream_jump_damping_scope",
     "validate_rate_control_bands",
     "validate_s1_hold_rate_control",
     "validate_s1_hold_rc_gate",
+    "validate_stream_jump_damping",
 ]
 
 
@@ -163,6 +168,93 @@ def validate_s1_hold_rc_gate(gate: float) -> float:
     return g
 
 
+DEFAULT_STREAM_JUMP_DT_SEC: float = 0.180
+
+_ACTIVE_STREAM_JUMP_DAMPING: contextvars.ContextVar[tuple[float, float]] = (
+    contextvars.ContextVar(
+        "_ACTIVE_STREAM_JUMP_DAMPING",
+        default=(0.0, DEFAULT_STREAM_JUMP_DT_SEC),
+    )
+)
+
+
+def validate_stream_jump_damping(strength: float) -> float:
+    """Validate stream-density jump-floor damping strength in ``[0.0, 1.0]``."""
+    s = float(strength)
+    if not math.isfinite(s) or not (0.0 <= s <= 1.0):
+        raise ValueError(
+            f"stream_jump_damping must be finite and in [0.0, 1.0], got {strength!r}"
+        )
+    return s
+
+
+def get_active_stream_jump_damping() -> tuple[float, float]:
+    """Return active ``(strength, fast_dt_sec)`` stream jump-floor damping settings."""
+    return _ACTIVE_STREAM_JUMP_DAMPING.get()
+
+
+@contextlib.contextmanager
+def stream_jump_damping_scope(
+    strength: float = 0.0,
+    *,
+    fast_dt_sec: float = DEFAULT_STREAM_JUMP_DT_SEC,
+) -> Iterator[tuple[float, float]]:
+    """Temporarily bind stream-density-aware jump-floor damping in this context."""
+    s = validate_stream_jump_damping(strength)
+    dt = float(fast_dt_sec)
+    if not math.isfinite(dt) or dt <= 0.0:
+        raise ValueError(f"fast_dt_sec must be finite and > 0.0, got {fast_dt_sec!r}")
+    val = (s, dt)
+    token = _ACTIVE_STREAM_JUMP_DAMPING.set(val)
+    try:
+        yield val
+    finally:
+        _ACTIVE_STREAM_JUMP_DAMPING.reset(token)
+
+
+def resolve_stream_jump_min(
+    base_jump_min: float,
+    times_sec: np.ndarray | None,
+    *,
+    fast_dt_sec: float = DEFAULT_STREAM_JUMP_DT_SEC,
+    strength: float = 0.0,
+) -> float:
+    """Scale ``base_jump_min`` by the chart's fraction of non-interior-stream steps.
+
+    Steps with both ``dt_prev < fast_dt_sec`` and ``dt_next < fast_dt_sec`` are
+    treated as interior stamina-stream steps (``1.74%`` GT jump rate vs.
+    ``10.13%`` on gallop landings and ``8.88%`` on slow steps in AllPAD 94v).
+    Gallop landings (``dt_prev < fast_dt_sec <= dt_next``), stream entries, and
+    slow charts remain untouched. At ``strength == 0.0`` or when no interior
+    stream steps exist, ``base_jump_min`` is returned bit-exact unchanged.
+    """
+    s = validate_stream_jump_damping(strength)
+    base_lo = float(base_jump_min)
+    if s == 0.0 or base_lo <= 0.0 or times_sec is None:
+        return base_lo
+    arr = np.asarray(times_sec, dtype=np.float64).reshape(-1)
+    if arr.size < 3:
+        return base_lo
+    dt = float(fast_dt_sec)
+    if not math.isfinite(dt) or dt <= 0.0:
+        raise ValueError(f"fast_dt_sec must be finite and > 0.0, got {fast_dt_sec!r}")
+    diffs = np.diff(arr)
+    dp = diffs[:-1]
+    dn = diffs[1:]
+    n_interior = int(
+        np.sum(
+            np.isfinite(dp)
+            & np.isfinite(dn)
+            & (dp > 0.0)
+            & (dn > 0.0)
+            & (dp < dt)
+            & (dn < dt)
+        )
+    )
+    non_stream_frac = float(arr.size - n_interior) / float(arr.size)
+    return float(base_lo * ((1.0 - s) + s * non_stream_frac))
+
+
 def get_s1_hold_prob_at_step(
     s1_hold_probs: np.ndarray | None,
     t_idx: int,
@@ -247,6 +339,8 @@ class NoteKindRateController:
     crossover_deadband: float = 0.0
     crossover_min_raw_prob: float = guards.DEFAULT_CROSSOVER_MIN_RAW_PROB
     s1_hold_rc_gate: float = 0.0
+    stream_jump_damping: float = 0.0
+    min_jump_gap_sec: float = DEFAULT_STREAM_JUMP_DT_SEC
     apply_note_kind: bool = True
     steps: int = 0
     n_holds: int = 0
@@ -266,6 +360,15 @@ class NoteKindRateController:
         )
         self.crossover_min_raw_prob = float(self.crossover_min_raw_prob)
         self.s1_hold_rc_gate = validate_s1_hold_rc_gate(self.s1_hold_rc_gate)
+        self.stream_jump_damping = validate_stream_jump_damping(
+            self.stream_jump_damping
+        )
+        mjg = float(self.min_jump_gap_sec)
+        if not math.isfinite(mjg) or mjg <= 0.0:
+            raise ValueError(
+                f"min_jump_gap_sec must be finite and > 0.0, got {self.min_jump_gap_sec!r}"
+            )
+        self.min_jump_gap_sec = mjg
 
     @classmethod
     def for_difficulty(
@@ -278,6 +381,9 @@ class NoteKindRateController:
         s1_hold_start_probs: np.ndarray | None = None,
         s1_hold_rate_control: float = 0.0,
         s1_hold_rc_gate: float = 0.0,
+        times_sec: np.ndarray | None = None,
+        stream_jump_damping: float | None = None,
+        fast_stream_dt_sec: float | None = None,
     ) -> NoteKindRateController:
         """Construct a controller configured for ``difficulty``."""
         (h_min, h_max), (j_min, j_max), tap_cap = resolve_pad_rate_control_spec(
@@ -288,6 +394,21 @@ class NoteKindRateController:
             h_max,
             s1_hold_start_probs,
             strength=s1_hold_rate_control,
+        )
+        ctx_damp, ctx_dt = _ACTIVE_STREAM_JUMP_DAMPING.get()
+        eff_damp = validate_stream_jump_damping(
+            ctx_damp if stream_jump_damping is None else stream_jump_damping
+        )
+        eff_dt = float(ctx_dt if fast_stream_dt_sec is None else fast_stream_dt_sec)
+        if not math.isfinite(eff_dt) or eff_dt <= 0.0:
+            raise ValueError(
+                f"fast_stream_dt_sec must be finite and > 0.0, got {eff_dt!r}"
+            )
+        j_min = resolve_stream_jump_min(
+            j_min,
+            times_sec,
+            fast_dt_sec=eff_dt,
+            strength=eff_damp,
         )
         c_min, c_max = guards.resolve_pad_crossover_band(difficulty)
         return cls(
@@ -300,6 +421,8 @@ class NoteKindRateController:
             crossover_max=c_max,
             crossover_deadband=guards.validate_crossover_deadband(crossover_deadband),
             s1_hold_rc_gate=validate_s1_hold_rc_gate(s1_hold_rc_gate),
+            stream_jump_damping=eff_damp,
+            min_jump_gap_sec=eff_dt,
             apply_note_kind=bool(apply_note_kind),
         )
 
@@ -338,6 +461,8 @@ class NoteKindRateController:
         foot_state: hold_state.FootStanceState | None = None,
         step_beat: float | None = None,
         step_time_sec: float | None = None,
+        dt_prev_sec: float | None = None,
+        dt_next_sec: float | None = None,
         legal_mask: np.ndarray | None = None,
         precomputed_crossed_mask: np.ndarray | None = None,
         s1_hold_prob: float | None = None,
@@ -371,6 +496,19 @@ class NoteKindRateController:
                 hp_f = float(s1_hold_prob)
                 if not math.isfinite(hp_f) or hp_f < self.s1_hold_rc_gate:
                     h_delta = 0.0
+
+            if (
+                j_delta > 0.0
+                and self.stream_jump_damping > 0.0
+                and self.min_jump_gap_sec > 0.0
+                and dt_prev_sec is not None
+                and dt_next_sec is not None
+                and math.isfinite(dt_prev_sec)
+                and math.isfinite(dt_next_sec)
+                and 0.0 < dt_prev_sec < self.min_jump_gap_sec
+                and 0.0 < dt_next_sec < self.min_jump_gap_sec
+            ):
+                j_delta *= 1.0 - self.stream_jump_damping
 
             if h_delta > 0.0 or j_delta > 0.0:
                 raw_probs = guards._compute_raw_probs(logits)

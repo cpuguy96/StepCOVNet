@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "name": "fast",
-  "version": "2026.12.14-solo-holdact-kdv13",
+  "version": "2026.12.17-solo-holdact-kdv13-stamina",
   "description": "Fast 1m+1m HoldAct + Roll solo preset (s1_unet_deltanet_omar_muq_48f_stems48_holdact_kdv10 + k4_deltanet_kdv13, low VRAM).",
   "stage1": {
     "models": [
@@ -46,6 +46,7 @@
       "selection_doublestep_penalty": 3.0,
       "selection_fast_jack_penalty": 1.5,
       "selection_fast_jump_overlap_penalty": 2.0,
+      "selection_stream_jump_damping": 0.5,
       "selection_s1_hold_prior_alpha": 2.4,
       "selection_s1_hold_prior_center": 0.48,
       "selection_s1_hold_prior_per_diff": false,

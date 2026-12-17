@@ -39,6 +39,7 @@ def _make_sample_preset() -> presets.GenerationPreset:
                 "selection_crossover_penalty": 0.25,
                 "selection_crossover_deadband": 0.0,
                 "selection_rate_control_bands": "cp0_hihold2",
+                "selection_stream_jump_damping": 0.5,
                 "selection_s1_hold_prior_per_diff": True,
                 "selection_roll_threshold": 0.45,
             },

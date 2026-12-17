@@ -2,7 +2,7 @@
   "schema_version": 1,
   "name": "champion",
   "version": "2026.12.17-44k-bal3fam-kindcal",
-  "description": "EXP-20261217-01 4/4 suite champion: 44.1 kHz full-bandwidth 3-family Stage-1 + Clean MultiGenre 8m Stage-2 kind-calibrated MetaStacker (AllPAD 0.9154, OOD Cute 0.9137, OOD Sweet3 0.9189, Blind MG OOD 0.8855).",
+  "description": "EXP-20261217-01/02 4/4 suite champion: 44.1 kHz full-bandwidth 3-family Stage-1 + Clean MultiGenre 8m Stage-2 kind-calibrated MetaStacker + interior-stream jump-floor damping 0.5 (AllPAD 0.9158, OOD Cute 0.9135, OOD Sweet3 0.9193, Blind MG OOD 0.8857).",
   "stage1": {
     "models": [
       {
@@ -122,6 +122,7 @@
       "selection_doublestep_penalty": 3.0,
       "selection_fast_jack_penalty": 1.5,
       "selection_fast_jump_overlap_penalty": 2.0,
+      "selection_stream_jump_damping": 0.5,
       "selection_greedy": false,
       "selection_hold_bias": 0.0,
       "selection_hold_lookahead": 0,

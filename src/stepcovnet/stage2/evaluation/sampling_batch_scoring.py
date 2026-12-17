@@ -173,6 +173,22 @@ def _apply_rate_controllers_batched(
                     not math.isfinite(hp) or hp < rc.s1_hold_rc_gate
                 ):
                     hd = 0.0
+            if (
+                jd > 0.0
+                and rc.stream_jump_damping > 0.0
+                and rc.min_jump_gap_sec > 0.0
+                and ch.times_sec is not None
+                and 0 < t < int(ch.times_sec.shape[0]) - 1
+            ):
+                dt_prev = float(ch.times_sec[t] - ch.times_sec[t - 1])
+                dt_next = float(ch.times_sec[t + 1] - ch.times_sec[t])
+                if (
+                    math.isfinite(dt_prev)
+                    and math.isfinite(dt_next)
+                    and 0.0 < dt_prev < rc.min_jump_gap_sec
+                    and 0.0 < dt_next < rc.min_jump_gap_sec
+                ):
+                    jd *= 1.0 - rc.stream_jump_damping
             h_deltas[i], j_deltas[i] = hd, jd
             if hd > 0.0 or jd > 0.0:
                 need_prob_rows.append(i)

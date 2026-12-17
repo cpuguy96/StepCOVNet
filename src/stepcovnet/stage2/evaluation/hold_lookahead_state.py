@@ -361,6 +361,16 @@ def score_chart_step_logprobs(
             foot_state=foot_state,
             step_beat=float(chart.beats[t_idx]),
             step_time_sec=float(chart.times_sec[t_idx]),
+            dt_prev_sec=(
+                float(chart.times_sec[t_idx] - chart.times_sec[t_idx - 1])
+                if t_idx > 0
+                else None
+            ),
+            dt_next_sec=(
+                float(chart.times_sec[t_idx + 1] - chart.times_sec[t_idx])
+                if t_idx + 1 < n_steps
+                else None
+            ),
             legal_mask=legal if enforce_validity else None,
             precomputed_crossed_mask=precomputed_crossed_mask
             if rate_ctrl.crossover_deadband > 0.0

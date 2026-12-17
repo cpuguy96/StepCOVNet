@@ -155,6 +155,7 @@ def prepare_freerun_chart_state(
                 s1_hold_start_probs=chart.s1_hold_start_probs,
                 s1_hold_rate_control=s1_rc_strength,
                 s1_hold_rc_gate=s1_rc_gate,
+                times_sec=chart.times_sec,
             )
             if (eff_nk or cd_val > 0.0)
             else None
@@ -333,6 +334,16 @@ def commit_freerun_step_choices(
                 foot_state=st.foot_state,
                 step_beat=float(st.chart.beats[t_idx]),
                 step_time_sec=float(st.chart.times_sec[t_idx]),
+                dt_prev_sec=(
+                    float(st.chart.times_sec[t_idx] - st.chart.times_sec[t_idx - 1])
+                    if t_idx > 0
+                    else None
+                ),
+                dt_next_sec=(
+                    float(st.chart.times_sec[t_idx + 1] - st.chart.times_sec[t_idx])
+                    if t_idx + 1 < st.n_steps
+                    else None
+                ),
                 legal_mask=rc_legal,
                 s1_hold_prob=(
                     sampling.get_s1_hold_prob_at_step(

@@ -239,6 +239,7 @@ def generate_output_data(
     selection_doublestep_penalty: float = 3.0,
     selection_fast_jack_penalty: float = 0.0,
     selection_fast_jump_overlap_penalty: float = 0.0,
+    selection_stream_jump_damping: float = 0.0,
     selection_s1_hold_prior_alpha: float = sampling.DEFAULT_S1_HOLD_PRIOR_ALPHA,
     selection_s1_hold_prior_center: float = sampling.DEFAULT_S1_HOLD_PRIOR_CENTER,
     selection_s1_hold_prior_per_diff: bool = False,
@@ -424,9 +425,12 @@ def generate_output_data(
     )
 
     if pack_mode:
-        with sampling.fast_transition_guard_scope(
-            fast_jack_penalty=selection_fast_jack_penalty,
-            fast_jump_overlap_penalty=selection_fast_jump_overlap_penalty,
+        with (
+            sampling.fast_transition_guard_scope(
+                fast_jack_penalty=selection_fast_jack_penalty,
+                fast_jump_overlap_penalty=selection_fast_jump_overlap_penalty,
+            ),
+            sampling.stream_jump_damping_scope(selection_stream_jump_damping),
         ):
             return pipeline_pack.generate_pack_output_data(
                 audio_path=audio_path,
@@ -599,9 +603,12 @@ def generate_output_data(
         raise ValueError("Failed to predict any onsets for the audio file.")
 
     preloaded = preload_fn(audio_path, arrow_model, use_mert_cache=use_mert_cache)
-    with sampling.fast_transition_guard_scope(
-        fast_jack_penalty=selection_fast_jack_penalty,
-        fast_jump_overlap_penalty=selection_fast_jump_overlap_penalty,
+    with (
+        sampling.fast_transition_guard_scope(
+            fast_jack_penalty=selection_fast_jack_penalty,
+            fast_jump_overlap_penalty=selection_fast_jump_overlap_penalty,
+        ),
+        sampling.stream_jump_damping_scope(selection_stream_jump_damping),
     ):
         challenge_notes = predict_notes_for_onsets(
             onsets,

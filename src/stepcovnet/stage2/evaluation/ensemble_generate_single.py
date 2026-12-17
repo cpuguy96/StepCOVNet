@@ -225,6 +225,7 @@ def generate_chart_ensemble_autoregressive(
                 s1_hold_start_probs=ref_chart.s1_hold_start_probs,
                 s1_hold_rate_control=s1_rc_val,
                 s1_hold_rc_gate=s1_rc_gate_val,
+                times_sec=ref_chart.times_sec,
             )
             if (use_nk_rc or cd_val > 0.0)
             else None
@@ -326,6 +327,16 @@ def generate_chart_ensemble_autoregressive(
                         foot_state=foot_state,
                         step_beat=float(ref_chart.beats[t]),
                         step_time_sec=float(ref_chart.times_sec[t]),
+                        dt_prev_sec=(
+                            float(ref_chart.times_sec[t] - ref_chart.times_sec[t - 1])
+                            if t > 0
+                            else None
+                        ),
+                        dt_next_sec=(
+                            float(ref_chart.times_sec[t + 1] - ref_chart.times_sec[t])
+                            if t + 1 < n
+                            else None
+                        ),
                         legal_mask=rc_legal,
                         s1_hold_prob=(
                             sampling.get_s1_hold_prob_at_step(

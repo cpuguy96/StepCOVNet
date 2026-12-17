@@ -486,6 +486,15 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
+        "--selection_stream_jump_damping",
+        type=float,
+        default=0.0,
+        help=(
+            "Interior-stream (< 180 ms both sides) jump-floor damping strength "
+            "in [0.0, 1.0] for NoteKindRateController (default 0.0 disables)."
+        ),
+    )
+    parser.add_argument(
         "--selection_s1_hold_rate_control",
         type=float,
         default=0.0,

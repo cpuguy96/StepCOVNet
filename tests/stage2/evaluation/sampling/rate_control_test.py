@@ -1,6 +1,41 @@
 from __future__ import annotations
 
-from stepcovnet.stage2.evaluation.sampling import rate_control
+import types
+
+import numpy as np
+import pytest
+
+from stepcovnet.e2e_eval import eval_cli, eval_cli_helpers
+from stepcovnet.e2e_eval import types as e2e_types
+from stepcovnet.generator import cli as generator_cli
+from stepcovnet.stage2 import constants, hold_state
+from stepcovnet.stage2.evaluation import sampling, sampling_batch_scoring
+from stepcovnet.stage2.evaluation.sampling import guards, rate_control
+
+
+def _build_k4_perm_tables() -> list[np.ndarray]:
+    """Return 256-class index permutations for Klein-4 symmetries (id, LR, DU, rot180)."""
+    digits = constants.ARROW_TO_DIGITS  # (256, 4) in [L, D, U, R]
+    perms = ((0, 1, 2, 3), (3, 1, 2, 0), (0, 2, 1, 3), (3, 2, 1, 0))
+    lookup = {tuple(int(v) for v in digits[c]): c for c in range(digits.shape[0])}
+    tables: list[np.ndarray] = []
+    for p in perms:
+        idx = np.array(
+            [
+                lookup[
+                    (
+                        int(digits[c, p[0]]),
+                        int(digits[c, p[1]]),
+                        int(digits[c, p[2]]),
+                        int(digits[c, p[3]]),
+                    )
+                ]
+                for c in range(digits.shape[0])
+            ],
+            dtype=np.int64,
+        )
+        tables.append(idx)
+    return tables
 
 
 def test_rate_control_bands_scope_and_validation() -> None:
@@ -8,3 +43,232 @@ def test_rate_control_bands_scope_and_validation() -> None:
     with rate_control.rate_control_bands_scope("cp0"):
         spec = rate_control.resolve_pad_rate_control_spec("hard")
         assert isinstance(spec, tuple) and len(spec) == 3
+
+
+def test_stream_jump_damping_validation_and_scope() -> None:
+    assert rate_control.get_active_stream_jump_damping() == (
+        0.0,
+        rate_control.DEFAULT_STREAM_JUMP_DT_SEC,
+    )
+    assert rate_control.validate_stream_jump_damping(0.0) == 0.0
+    assert rate_control.validate_stream_jump_damping(1.0) == 1.0
+    for bad in (-0.1, 1.1, float("nan"), float("inf")):
+        with pytest.raises(ValueError, match="stream_jump_damping"):
+            rate_control.validate_stream_jump_damping(bad)
+
+    with (
+        pytest.raises(ValueError, match="fast_dt_sec"),
+        rate_control.stream_jump_damping_scope(0.5, fast_dt_sec=0.0),
+    ):
+        pass
+
+    for bad_gap in (0.0, -0.1, float("nan"), float("inf")):
+        with pytest.raises(ValueError, match="min_jump_gap_sec"):
+            sampling.NoteKindRateController(
+                hold_min=0.02,
+                hold_max=0.10,
+                jump_min=0.04,
+                jump_max=0.08,
+                min_jump_gap_sec=bad_gap,
+            )
+
+    with rate_control.stream_jump_damping_scope(0.75, fast_dt_sec=0.16):
+        assert rate_control.get_active_stream_jump_damping() == (0.75, 0.16)
+    assert rate_control.get_active_stream_jump_damping() == (
+        0.0,
+        rate_control.DEFAULT_STREAM_JUMP_DT_SEC,
+    )
+
+
+def test_resolve_stream_jump_min_targets_interior_stream_and_edge_cases() -> None:
+    dts = [0.15, 0.15, 0.15, 0.30, 0.15, 0.15, 0.15, 0.15, 0.30]
+    times = np.concatenate([[0.0], np.cumsum(dts)])
+
+    assert rate_control.resolve_stream_jump_min(0.04, times, strength=0.0) == 0.04
+    assert rate_control.resolve_stream_jump_min(
+        0.04, times, fast_dt_sec=0.18, strength=1.0
+    ) == pytest.approx(0.04 * 0.5)
+    assert rate_control.resolve_stream_jump_min(
+        0.04, times, fast_dt_sec=0.18, strength=0.5
+    ) == pytest.approx(0.04 * (0.5 + 0.5 * 0.5))
+
+    # Pure gallop chart (alternating 0.12s / 0.35s): 0 interior stream steps -> unchanged
+    gallop_times = np.concatenate([[0.0], np.cumsum([0.12, 0.35] * 6)])
+    assert rate_control.resolve_stream_jump_min(
+        0.04, gallop_times, fast_dt_sec=0.18, strength=1.0
+    ) == pytest.approx(0.04)
+
+    # Edge cases: None, short (<3), NaN/inf, and duplicate/non-monotonic timestamps (dt <= 0)
+    assert rate_control.resolve_stream_jump_min(0.04, None, strength=1.0) == 0.04
+    assert rate_control.resolve_stream_jump_min(
+        0.04, np.array([0.0, 0.10]), strength=1.0
+    ) == pytest.approx(0.04)
+    assert rate_control.resolve_stream_jump_min(
+        0.04, np.array([0.0, float("nan"), 0.1, float("inf")]), strength=1.0
+    ) == pytest.approx(0.04)
+    # Duplicate (dt=0) and decreasing (dt<0) intervals must NOT count as interior stream
+    assert rate_control.resolve_stream_jump_min(
+        0.04, np.array([0.0, 0.1, 0.1, 0.2, 0.3]), fast_dt_sec=0.18, strength=1.0
+    ) == pytest.approx(0.04 * (4.0 / 5.0))
+    assert rate_control.resolve_stream_jump_min(
+        0.04, np.array([0.5, 0.4, 0.3, 0.2, 0.1]), fast_dt_sec=0.18, strength=1.0
+    ) == pytest.approx(0.04)
+
+
+def test_stream_jump_damping_parity_boundaries_partial_strength_and_k4() -> None:
+    dts = [0.15, 0.15, 0.15, 0.15, 0.40, 0.15, 0.15, 0.15, 0.15]
+    times = np.concatenate([[0.0], np.cumsum(dts)])
+    beats = np.arange(times.size, dtype=np.float64) * 0.5
+    delta_beat_next = np.full(times.size, 0.5, dtype=np.float64)
+    dummy_chart = types.SimpleNamespace(
+        delta_beat_next=delta_beat_next,
+        s1_hold_start_probs=None,
+        beats=beats,
+        times_sec=times,
+    )
+
+    rng = np.random.default_rng(7)
+    base_logits = rng.normal(scale=0.5, size=(constants.N_ARROW_CLASSES,)).astype(
+        np.float32
+    )
+    holding = np.zeros((constants.N_PANELS,), dtype=np.float32)
+
+    def _run_pair(
+        strength: float, n_jumps: int, t_step: int
+    ) -> tuple[np.ndarray, np.ndarray]:
+        with rate_control.stream_jump_damping_scope(strength, fast_dt_sec=0.18):
+            rc_s = sampling.NoteKindRateController.for_difficulty(
+                "challenge", times_sec=times
+            )
+            rc_b = sampling.NoteKindRateController.for_difficulty(
+                "challenge", times_sec=times
+            )
+        for rc in (rc_s, rc_b):
+            rc.steps = 100
+            rc.n_jumps = n_jumps
+            rc.n_holds = 10
+        out_s = rc_s.apply(
+            base_logits,
+            holding=holding,
+            delta_beat_next=0.5,
+            step_beat=float(beats[t_step]),
+            step_time_sec=float(times[t_step]),
+            dt_prev_sec=(
+                float(times[t_step] - times[t_step - 1]) if t_step > 0 else None
+            ),
+            dt_next_sec=(
+                float(times[t_step + 1] - times[t_step])
+                if t_step + 1 < times.size
+                else None
+            ),
+        )
+        logits_v = base_logits[None, :].copy()
+        sampling_batch_scoring._apply_rate_controllers_batched(
+            logits_v,
+            row_indices=np.array([0], dtype=np.int64),
+            ref_charts=[dummy_chart],  # type: ignore[list-item]
+            t=t_step,
+            rate_ctrls=[rc_b],
+            holding_mat=holding[None, :],
+            foot_states=[hold_state.FootStanceState()],
+            legal_np=np.ones((1, constants.N_ARROW_CLASSES), dtype=bool),
+            crossed_full_np=None,
+            hold_bits=np.array([0], dtype=np.int64),
+            enforce_validity=True,
+        )
+        return out_s, logits_v[0]
+
+    # Single vs batched parity across strength in {0.0, 0.5, 1.0} and all regimes
+    # (t=0 boundary, t=2 interior, t=4 gallop, t=5 entry, t=9 end boundary)
+    for strength in (0.0, 0.5, 1.0):
+        for t_step in (0, 2, 4, 5, times.size - 1):
+            out_s, out_b = _run_pair(strength, n_jumps=0, t_step=t_step)
+            np.testing.assert_allclose(out_b, out_s, rtol=0.0, atol=1e-6)
+
+    # Interior step (t=2): strength=1.0 -> zero boost; strength=0.5 -> half of undamped boost
+    out_d0, _ = _run_pair(0.0, n_jumps=0, t_step=2)
+    out_d05, _ = _run_pair(0.5, n_jumps=0, t_step=2)
+    out_d1, _ = _run_pair(1.0, n_jumps=0, t_step=2)
+    jump_delta_d1 = (
+        out_d1[guards._PURE_JUMP_CLASS] - base_logits[guards._PURE_JUMP_CLASS]
+    )
+    jump_delta_d05 = (
+        out_d05[guards._PURE_JUMP_CLASS] - base_logits[guards._PURE_JUMP_CLASS]
+    )
+    jump_delta_d0 = (
+        out_d0[guards._PURE_JUMP_CLASS] - base_logits[guards._PURE_JUMP_CLASS]
+    )
+    np.testing.assert_allclose(jump_delta_d1, 0.0, atol=1e-6)
+    assert float(jump_delta_d05.min()) > 0.0
+    assert float(jump_delta_d05.max()) < float(jump_delta_d0.min())
+
+    # Gallop landing (t=4), stream entry (t=5), and boundaries (t=0, n-1) retain boost
+    for t_edge in (0, 4, 5, times.size - 1):
+        out_edge, _ = _run_pair(1.0, n_jumps=0, t_step=t_edge)
+        edge_delta = (
+            out_edge[guards._PURE_JUMP_CLASS] - base_logits[guards._PURE_JUMP_CLASS]
+        )
+        assert float(edge_delta.min()) > 0.0
+
+    # Upper-bound suppression (negative j_delta) is exactly invariant across damping & batched
+    cap_d0_s, cap_d0_b = _run_pair(0.0, n_jumps=50, t_step=2)
+    cap_d1_s, cap_d1_b = _run_pair(1.0, n_jumps=50, t_step=2)
+    np.testing.assert_allclose(cap_d1_s, cap_d0_s, rtol=0.0, atol=1e-6)
+    np.testing.assert_allclose(cap_d1_b, cap_d0_b, rtol=0.0, atol=1e-6)
+    assert float((cap_d1_s - base_logits)[guards._PURE_JUMP_CLASS].max()) < 0.0
+
+    # Exact Klein-4 equivariance under stream_jump_damping=0.5
+    with rate_control.stream_jump_damping_scope(0.5, fast_dt_sec=0.18):
+        rc_k4 = sampling.NoteKindRateController.for_difficulty(
+            "challenge", times_sec=times
+        )
+    rc_k4.steps = 100
+    rc_k4.n_jumps = 0
+    rc_k4.n_holds = 10
+    ref_out = rc_k4.apply(
+        base_logits,
+        holding=holding,
+        delta_beat_next=0.5,
+        dt_prev_sec=0.15,
+        dt_next_sec=0.15,
+    )
+    for perm in _build_k4_perm_tables():
+        perm_out = rc_k4.apply(
+            base_logits[perm],
+            holding=holding,
+            delta_beat_next=0.5,
+            dt_prev_sec=0.15,
+            dt_next_sec=0.15,
+        )
+        np.testing.assert_allclose(perm_out, ref_out[perm], rtol=0.0, atol=1e-6)
+
+
+def test_cli_and_e2e_decoding_config_wire_stream_jump_damping() -> None:
+    gen_args = generator_cli.PARSER.parse_args(
+        ["--audio_path", "a.ogg", "--selection_stream_jump_damping", "0.5"]
+    )
+    assert gen_args.selection_stream_jump_damping == pytest.approx(0.5)
+
+    e2e_parser = eval_cli.build_parser()
+    e2e_args = e2e_parser.parse_args(
+        [
+            "--training_index_paths",
+            "idx.json",
+            "--selection_stream_jump_damping",
+            "0.5",
+        ]
+    )
+    assert e2e_args.selection_stream_jump_damping == pytest.approx(0.5)
+    cfg = e2e_types.E2eDecodingConfig(selection_stream_jump_damping=0.5)
+    assert cfg.selection_stream_jump_damping == pytest.approx(0.5)
+
+    with pytest.raises(ValueError, match="stream_jump_damping"):
+        eval_cli_helpers.validate_decoding_knobs(
+            alpha=0.0,
+            center=0.5,
+            nk_temp=1.0,
+            slot_gate=0.0,
+            slot_gate_width=0.15,
+            rate_control_bands="v4",
+            stream_jump_damping=1.5,
+        )

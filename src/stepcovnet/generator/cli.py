@@ -448,6 +448,15 @@ PARSER.add_argument(
     ),
 )
 PARSER.add_argument(
+    "--selection_stream_jump_damping",
+    type=float,
+    default=0.0,
+    help=(
+        "Interior-stream (< 180 ms both sides) jump-floor damping strength in "
+        "[0.0, 1.0] for NoteKindRateController (default 0.0 disables)."
+    ),
+)
+PARSER.add_argument(
     "--selection_s1_hold_prior_alpha",
     type=float,
     default=sampling.DEFAULT_S1_HOLD_PRIOR_ALPHA,
@@ -757,6 +766,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         sampling.validate_s1_hold_rate_control(args.selection_s1_hold_rate_control)
         sampling.validate_s1_hold_rc_gate(args.selection_s1_hold_rc_gate)
+        sampling.validate_stream_jump_damping(args.selection_stream_jump_damping)
     except ValueError as exc:
         PARSER.error(str(exc))
     try:
@@ -857,6 +867,7 @@ def main(argv: list[str] | None = None) -> int:
         selection_doublestep_penalty=args.selection_doublestep_penalty,
         selection_fast_jack_penalty=args.selection_fast_jack_penalty,
         selection_fast_jump_overlap_penalty=args.selection_fast_jump_overlap_penalty,
+        selection_stream_jump_damping=args.selection_stream_jump_damping,
         selection_s1_hold_prior_alpha=args.selection_s1_hold_prior_alpha,
         selection_s1_hold_prior_center=args.selection_s1_hold_prior_center,
         selection_s1_hold_prior_per_diff=args.selection_s1_hold_prior_per_diff,
