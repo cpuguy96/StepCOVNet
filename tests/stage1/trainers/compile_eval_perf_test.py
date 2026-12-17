@@ -267,10 +267,11 @@ def test_compile_placement_blocks_covers_transient_hold_event_and_bidelta_prep_f
     assert isinstance(blk0, arch_families.AdaLNZeroBiDeltaBlock)
     assert blk0.delta_fwd._compiled_prep is not None
     assert blk0.delta_fwd._compiled_finish_output is not None
-    assert blk0.delta_fwd._compiled_scan is not None
+    # WY scan must stay eager so SM 7.5 GPUs (no fla-core) avoid Kogge-Stone recompile storms.
+    assert blk0.delta_fwd._compiled_scan is None
     assert blk0.delta_bwd._compiled_prep is not None
     assert blk0.delta_bwd._compiled_finish_output is not None
-    assert blk0.delta_bwd._compiled_scan is blk0.delta_fwd._compiled_scan
+    assert blk0.delta_bwd._compiled_scan is None
     assert all(dyn is None for _, dyn in compiled_fns)
     n_compiled_first = len(compiled_fns)
     with (

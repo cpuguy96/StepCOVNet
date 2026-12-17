@@ -24,6 +24,7 @@ from stepcovnet.stage2 import (
     models,
     teacher_bundle_io,
 )
+from stepcovnet.stage2.datasets import chart as chart_ds
 
 LOW_RAM_BYTES = 24 * 1024**3
 LOW_RAM_LAZY_CACHE_CAP = 48
@@ -99,7 +100,7 @@ def _clear_charts_aux_cache(charts: Sequence[datasets.SelectionChart]) -> None:
     seen_caches: set[int] = set()
     for ch in charts:
         ch._aux_cache.clear()
-        ch._motif_v3_cand_cache.clear()
+        chart_ds.clear_motif_v3_cache(ch)
         ch._motif_index_cache = None
         ch._ddcl_mert_pooled_cache = None
         ch._mert_accent_cache = None

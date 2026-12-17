@@ -104,7 +104,8 @@ class Stage1LocalityRepeatsTest(unittest.TestCase):
             trainers.resolve_song_locality_repeats(tri48, 400, song_locality_songs=160),
             4,
         )
-        # Dual-SSL 48f -> 3x; Dual-SSL 24f -> 2x; Single-SSL 24f -> 1x.
+        # Dual-SSL 48f far exceeding working set -> 6x; moderate excess -> 3x;
+        # Dual-SSL 24f -> 2x; Single-SSL 24f -> 1x.
         dual48 = config.ItgptDatasetConfig(
             training_index_path="idx.json",
             audio_feature_type="mert",
@@ -115,6 +116,12 @@ class Stage1LocalityRepeatsTest(unittest.TestCase):
         self.assertEqual(
             trainers.resolve_song_locality_repeats(
                 dual48, 1800, song_locality_songs=160
+            ),
+            6,
+        )
+        self.assertEqual(
+            trainers.resolve_song_locality_repeats(
+                dual48, 400, song_locality_songs=160
             ),
             3,
         )

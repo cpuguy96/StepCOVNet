@@ -40,23 +40,30 @@ class ItgptRmsNorm(nn.Module):
             Normalized tensor with the same shape and dtype as ``inputs``.
         """
         in_dtype = inputs.dtype
+        x_fp32 = inputs.float()
+        # Exact-zero tokens (from zero-grounded silence_negative or padding) have
+        # d(RMSNorm)/dx = 1/sqrt(eps) = 1e3, which compounds to 1e15 per Conformer
+        # block (>1e38 Inf/NaN across 4+ blocks in bf16). Using `ne(0.0).any()`
+        # keeps exact-zero rows at 0.0 with zero grad while preserving IEEE-754
+        # NaN propagation (`NaN != 0.0` is True) and bit-identical non-zero rows.
+        nonzero = x_fp32.ne(0.0).any(dim=-1, keepdim=True)
         if (
             not torch.compiler.is_compiling()
             and hasattr(nn_func, "rms_norm")
             and not runtime.is_tpu_device(inputs.device)
         ):
-            return nn_func.rms_norm(
-                inputs.float(),
+            out = nn_func.rms_norm(
+                x_fp32,
                 (self.d_model,),
                 self.scale.float(),
                 self.epsilon,
-            ).to(in_dtype)
-        x_fp32 = inputs.float()
+            )
+            return torch.where(nonzero, out, 0.0).to(in_dtype)
         rms = torch.sqrt(
             torch.mean(x_fp32 * x_fp32, dim=-1, keepdim=True) + self.epsilon
         )
         out = (x_fp32 / rms) * self.scale.float()
-        return out.to(in_dtype)
+        return torch.where(nonzero, out, 0.0).to(in_dtype)
 
 
 class ItgptFFN(nn.Module):

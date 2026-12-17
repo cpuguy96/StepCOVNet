@@ -196,16 +196,34 @@ def format_perf_meta_line(
 
 
 def query_host_ram_pressure() -> tuple[float, float] | None:
-    """Return ``(process_rss_gib, total_ram_gib)`` on Linux/POSIX hosts, or None."""
+    """Return ``(non_reclaimable_rss_gib, total_ram_gib)`` on Linux/POSIX hosts, or None.
+
+    Prefers ``RssAnon + RssShmem`` over ``VmRSS`` when available in
+    ``/proc/self/status`` so clean file-backed page cache from read-only
+    ``mmap_mode="r"`` caches (``RssFile``, immediately kernel-reclaimable)
+    does not trigger false-positive OOM SIGKILL warnings.
+    """
     try:
         rss_kib: int | None = None
+        rss_anon_kib: int | None = None
+        rss_shmem_kib = 0
         with pathlib.Path("/proc/self/status").open(encoding="utf-8") as fh:
             for line in fh:
                 if line.startswith("VmRSS:"):
                     parts = line.split()
                     if len(parts) >= 2:
                         rss_kib = int(parts[1])
-                    break
+                elif line.startswith("RssAnon:"):
+                    parts = line.split()
+                    if len(parts) >= 2:
+                        rss_anon_kib = int(parts[1])
+                elif line.startswith("RssShmem:"):
+                    parts = line.split()
+                    if len(parts) >= 2:
+                        rss_shmem_kib = int(parts[1])
+        effective_kib = (
+            (rss_anon_kib + rss_shmem_kib) if rss_anon_kib is not None else rss_kib
+        )
         total_kib: int | None = None
         with pathlib.Path("/proc/meminfo").open(encoding="utf-8") as fh:
             for line in fh:
@@ -214,9 +232,12 @@ def query_host_ram_pressure() -> tuple[float, float] | None:
                     if len(parts) >= 2:
                         total_kib = int(parts[1])
                     break
-        if rss_kib is None or total_kib is None or total_kib <= 0:
+        if effective_kib is None or total_kib is None or total_kib <= 0:
             return None
-        return (float(rss_kib) / float(1024**2), float(total_kib) / float(1024**2))
+        return (
+            float(effective_kib) / float(1024**2),
+            float(total_kib) / float(1024**2),
+        )
     except (OSError, ValueError):
         return None
 

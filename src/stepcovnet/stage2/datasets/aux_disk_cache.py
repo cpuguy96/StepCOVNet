@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import contextlib
+import ctypes
+import gc
 import hashlib
 import json
 import os
@@ -22,8 +24,45 @@ from stepcovnet.stage2.datasets import chart as chart_mod
 
 AUX_CACHE_ENV_VAR = "STEPCOVNET_AUX_CACHE_DIR"
 MIN_POOLED_CACHE_FREE_BYTES = 8 * 1024 * 1024 * 1024
+_POOLED_MMAP_RAM_FRACTION = 0.40
+_POOLED_MMAP_MIN_BYTES = 2 * 1024 * 1024 * 1024
 _CACHE_SCHEMA_VERSION = 1
 _DISABLE_ENV_VALUES = frozenset({"0", "false", "no", "off", "disable", "disabled"})
+
+
+def _available_ram_bytes() -> int | None:
+    """Return available host RAM in bytes, or ``None`` if unavailable."""
+    try:
+        with pathlib.Path("/proc/meminfo").open(encoding="utf-8") as handle:
+            for line in handle:
+                if line.startswith("MemAvailable:"):
+                    parts = line.split()
+                    if len(parts) >= 2:
+                        return int(parts[1]) * 1024
+    except OSError:
+        pass
+    try:
+        pages = os.sysconf("SC_AVPHYS_PAGES")
+        page_size = os.sysconf("SC_PAGE_SIZE")
+        if pages > 0 and page_size > 0:
+            return int(pages) * int(page_size)
+    except (AttributeError, OSError, ValueError):
+        pass
+    return None
+
+
+def _should_mmap_pooled(pooled_path: pathlib.Path) -> bool:
+    """Use read-only ``mmap`` when ``.pooled.npy`` is >=2 GiB or >40% of available RAM."""
+    try:
+        size_bytes = int(pooled_path.stat().st_size)
+    except OSError:
+        return False
+    if size_bytes >= _POOLED_MMAP_MIN_BYTES:
+        return True
+    avail = _available_ram_bytes()
+    if avail is None or avail <= 0:
+        return False
+    return size_bytes > int(avail * _POOLED_MMAP_RAM_FRACTION)
 
 
 def _default_cache_dir() -> pathlib.Path:
@@ -371,6 +410,8 @@ def _load_pooled_bundle(
     pooled_path: pathlib.Path,
     charts: Sequence[chart_mod.SelectionChart],
     dataset_config: config.SelectionDatasetConfig,
+    *,
+    force_mmap: bool = False,
 ) -> bool:
     """Load and validate ``.pooled.npy``, populating ``_ddcl_mert_pooled_cache``."""
     if not pooled_path.is_file():
@@ -383,8 +424,13 @@ def _load_pooled_bundle(
     )
     r_key = int(dataset_config.audio_radius)
 
+    use_mmap = force_mmap or _should_mmap_pooled(pooled_path)
     try:
-        pooled_all = np.load(pooled_path, allow_pickle=False)
+        pooled_all = np.load(
+            pooled_path,
+            mmap_mode="r" if use_mmap else None,
+            allow_pickle=False,
+        )
     except (OSError, ValueError, EOFError):
         return False
 
@@ -401,7 +447,8 @@ def _load_pooled_bundle(
     for i, chart in enumerate(charts):
         start, end = int(offsets[i]), int(offsets[i + 1])
         slc = pooled_all[start:end]
-        slc.setflags(write=False)
+        if slc.flags.writeable:
+            slc.setflags(write=False)
         chart._ddcl_mert_pooled_cache = (r_key, slc)
     return True
 
@@ -599,6 +646,17 @@ def save_cached_aux(
 
                         _atomic_write(pooled_path, _stream_pooled)
                         pooled_saved = True
+                        if _should_mmap_pooled(pooled_path):
+                            del pooled_parts
+                            if _load_pooled_bundle(
+                                pooled_path,
+                                charts,
+                                dataset_config,
+                                force_mmap=True,
+                            ):
+                                gc.collect()
+                                with contextlib.suppress(OSError, AttributeError):
+                                    ctypes.CDLL("libc.so.6").malloc_trim(0)
                     except OSError:
                         pooled_saved = False
 

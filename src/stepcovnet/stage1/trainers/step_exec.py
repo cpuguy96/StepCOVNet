@@ -396,6 +396,9 @@ def run_train_epoch(
     raw_model.train()
     optimizer.zero_grad(set_to_none=True)
     train_loss_accum = torch.zeros((), device=target_device, dtype=torch.float32)
+    finite_step_count = torch.zeros((), device=target_device, dtype=torch.int64)
+    accum_loss_finite: torch.Tensor | None = None
+    skipped_nonfinite_microsteps = 0
     counters = TrainEpochCounters(global_step=global_step)
     t_wait0 = time.perf_counter()
 
@@ -540,7 +543,18 @@ def run_train_epoch(
                 training=raw_model.training,
             )
 
-            train_loss_accum = train_loss_accum + loss.detach().float()
+            loss_det = loss.detach().float()
+            loss_finite = torch.isfinite(loss_det)
+            if not is_tpu:
+                accum_loss_finite = (
+                    loss_finite
+                    if accum_loss_finite is None
+                    else (accum_loss_finite & loss_finite)
+                )
+            train_loss_accum = train_loss_accum + torch.where(
+                loss_finite, loss_det, torch.zeros_like(loss_det)
+            )
+            finite_step_count = finite_step_count + loss_finite.to(torch.int64)
             scaled_loss = loss if grad_accum == 1 else loss / float(grad_accum)
             if use_grad_scaler:
                 scaler.scale(scaled_loss).backward()
@@ -556,6 +570,7 @@ def run_train_epoch(
                 else True
             )
             if counters.accum_count >= grad_accum or is_last_step:
+                skip_nonfinite_step = False
                 if use_grad_scaler:
                     if clipnorm > 0.0:
                         scaler.unscale_(optimizer)
@@ -564,19 +579,46 @@ def run_train_epoch(
                     scaler.update()
                 else:
                     if clipnorm > 0.0:
-                        runtime.clip_grad_norm(
+                        grad_norm = runtime.clip_grad_norm(
                             raw_model.parameters(), clipnorm, target_device
                         )
-                    runtime.optimizer_step(
-                        optimizer,
-                        target_device,
-                        barrier=(should_sync and ema is None),
-                    )
+                    elif not is_tpu:
+                        grad_norm = runtime.clip_grad_norm(
+                            raw_model.parameters(), float("inf"), target_device
+                        )
+                    else:
+                        grad_norm = None
+                    if not is_tpu:
+                        step_finite = accum_loss_finite
+                        if grad_norm is not None:
+                            grad_ok = torch.isfinite(grad_norm)
+                            step_finite = (
+                                grad_ok
+                                if step_finite is None
+                                else (step_finite & grad_ok)
+                            )
+                        skip_nonfinite_step = step_finite is not None and not bool(
+                            step_finite.item()
+                        )
+                    if skip_nonfinite_step:
+                        skipped_nonfinite_microsteps += counters.accum_count
+                        print(
+                            f"[PERF WARNING] epoch {epoch_num} step {step_in_epoch + 1}: "
+                            "non-finite loss/grad without GradScaler; skipping optimizer step.",
+                            flush=True,
+                        )
+                    else:
+                        runtime.optimizer_step(
+                            optimizer,
+                            target_device,
+                            barrier=(should_sync and ema is None),
+                        )
                 optimizer.zero_grad(set_to_none=True)
-                if ema is not None:
+                if ema is not None and not skip_nonfinite_step:
                     ema.update(raw_model)
                     if (not is_tpu) or should_sync:
                         runtime.mark_step(target_device)
+                accum_loss_finite = None
                 counters.accum_count = 0
             elif is_tpu and should_sync:
                 runtime.mark_step(target_device)
@@ -587,9 +629,21 @@ def run_train_epoch(
     t_sync0 = time.perf_counter()
     if is_tpu:
         runtime.synchronize(target_device)
-    mean_train_loss = float(train_loss_accum.detach().cpu().item()) / float(
-        steps_per_epoch
-    )
+    finite_steps = int(finite_step_count.detach().cpu().item())
+    loss_nonfinite_steps = int(steps_per_epoch) - finite_steps
+    nonfinite_steps = max(loss_nonfinite_steps, skipped_nonfinite_microsteps)
+    if nonfinite_steps > 0:
+        print(
+            f"[PERF WARNING] epoch {epoch_num}: {nonfinite_steps}/{steps_per_epoch} "
+            "non-finite training steps detected (possible fp16 overflow — prefer bf16/L4 or fp32).",
+            flush=True,
+        )
+    if finite_steps <= 0 or nonfinite_steps * 10 > int(steps_per_epoch):
+        mean_train_loss = float("nan")
+    else:
+        mean_train_loss = float(train_loss_accum.detach().cpu().item()) / float(
+            finite_steps
+        )
     counters.gpu_s += time.perf_counter() - t_sync0
     return (
         mean_train_loss,

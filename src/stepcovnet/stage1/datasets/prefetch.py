@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import contextlib
+import mmap
 import os
 from collections.abc import Sequence
 
@@ -191,8 +193,19 @@ def compute_acoustic_balanced_chart_weights(
                             preserve_fp16=True,
                         )
                         if isinstance(raw_ssl, np.ndarray) and raw_ssl.shape[0] > 0:
+                            mm_obj = getattr(raw_ssl, "_mmap", None)
+                            if mm_obj is not None and hasattr(mm_obj, "madvise"):
+                                with contextlib.suppress(
+                                    AttributeError, OSError, ValueError
+                                ):
+                                    mm_obj.madvise(mmap.MADV_RANDOM)
                             stride = max(1, int(raw_ssl.shape[0]) // 64)
                             sampled = np.asarray(raw_ssl[::stride], dtype=np.float32)
+                            if mm_obj is not None and hasattr(mm_obj, "madvise"):
+                                with contextlib.suppress(
+                                    AttributeError, OSError, ValueError
+                                ):
+                                    mm_obj.madvise(mmap.MADV_DONTNEED)
                             if sampled.ndim == 3:
                                 sampled = sampled.mean(axis=1)
                             if sampled.ndim == 2 and sampled.shape[0] > 0:

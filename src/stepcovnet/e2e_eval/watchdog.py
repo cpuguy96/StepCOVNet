@@ -50,6 +50,7 @@ class LivePerfWatchdog:
         self.warm_s1_s: list[float] = []
         self.warm_s2_ms_per_step: list[float] = []
         self.warm_s2_ms_per_step_per_chart: list[float] = []
+        self.warm_s2_per_chart_by_bucket: dict[int, list[float]] = {}
         self.vram_low_events = 0
         self.slow_events = 0
         self.quality_events = 0
@@ -154,15 +155,27 @@ class LivePerfWatchdog:
             is_cuda = getattr(device, "type", None) == "cuda"
             ms_per_step_chart = ms_per_step / float(max(1, n_charts_flat))
             is_abs_slow = is_cuda and (ms_per_step > 80.0 or s2_s > 90.0)
+            bucket_key = int(bucket_len)
+            bucket_hist = self.warm_s2_per_chart_by_bucket.get(bucket_key, [])
             med_chart = (
-                statistics.median(self.warm_s2_ms_per_step_per_chart)
-                if not is_abs_slow and len(self.warm_s2_ms_per_step_per_chart) >= 2
+                statistics.median(bucket_hist)
+                if not is_abs_slow and len(bucket_hist) >= 2
+                else None
+            )
+            med_step = (
+                statistics.median(self.warm_s2_ms_per_step)
+                if not is_abs_slow and len(self.warm_s2_ms_per_step) >= 2
                 else None
             )
             is_rel_slow = (
                 med_chart is not None
                 and ms_per_step > 25.0
                 and ms_per_step_chart > 3.0 * med_chart
+            ) or (
+                med_chart is None
+                and med_step is not None
+                and ms_per_step > 25.0
+                and ms_per_step > 2.5 * med_step
             )
             if is_abs_slow or is_rel_slow:
                 vram_sfx = f" {vram_str}" if vram_str else ""
@@ -174,14 +187,22 @@ class LivePerfWatchdog:
                         flush=True,
                     )
                 else:
-                    assert med_chart is not None
-                    print(
-                        f"[PERF WARNING] Phase2 rate spike on {song_key}: "
-                        f"{ms_per_step:.1f}ms/step ({ms_per_step_chart:.2f}ms/step/ch "
-                        f"vs warm median {med_chart:.2f}ms/step/ch, "
-                        f"charts={n_charts_flat}, s2={s2_s:.1f}s{vram_sfx})",
-                        flush=True,
-                    )
+                    if med_chart is not None:
+                        print(
+                            f"[PERF WARNING] Phase2 rate spike on {song_key}: "
+                            f"{ms_per_step:.1f}ms/step ({ms_per_step_chart:.2f}ms/step/ch "
+                            f"vs warm median {med_chart:.2f}ms/step/ch, "
+                            f"charts={n_charts_flat}, L={bucket_len}, s2={s2_s:.1f}s{vram_sfx})",
+                            flush=True,
+                        )
+                    else:
+                        assert med_step is not None
+                        print(
+                            f"[PERF WARNING] Phase2 rate spike on {song_key}: "
+                            f"{ms_per_step:.1f}ms/step (vs warm median {med_step:.1f}ms/step, "
+                            f"charts={n_charts_flat}, L={bucket_len}, s2={s2_s:.1f}s{vram_sfx})",
+                            flush=True,
+                        )
                 release_cuda_stage_cache(device)
                 self.slow_events += 1
                 self.consecutive_slow += 1
@@ -189,6 +210,9 @@ class LivePerfWatchdog:
                 self.consecutive_slow = 0
                 self.warm_s2_ms_per_step.append(ms_per_step)
                 self.warm_s2_ms_per_step_per_chart.append(ms_per_step_chart)
+                self.warm_s2_per_chart_by_bucket.setdefault(bucket_key, []).append(
+                    ms_per_step_chart
+                )
             if max_sec_per_song > 0.0 and (
                 s2_s > max_sec_per_song or self.consecutive_slow >= 2
             ):

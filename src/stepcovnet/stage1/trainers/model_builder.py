@@ -15,7 +15,6 @@ from stepcovnet.slot48 import placement_common as pc
 from stepcovnet.stage1 import audio_context, config, constants
 from stepcovnet.stage1.models import families as arch_families
 from stepcovnet.stage1.models.baselines import itgpt as models
-from stepcovnet.stage2.models.families import deltanet
 
 
 def build_optimizer(
@@ -442,12 +441,9 @@ def compile_placement_blocks(model: nn.Module) -> None:
             for block in block_list:
                 block.compile(dynamic=None)
 
-    shared_deltanet_scan: Any = None
-
     def _compile_bidelta_submodules(
         blk: arch_families.AdaLNZeroBiDeltaBlock,
     ) -> None:
-        nonlocal shared_deltanet_scan
         blk.conv.compile(dynamic=None)
         blk.ffn.compile(dynamic=None)
         for branch in (blk.delta_fwd, blk.delta_bwd):
@@ -457,13 +453,10 @@ def compile_placement_blocks(model: nn.Module) -> None:
                 branch._compiled_finish_output = torch.compile(
                     branch._finish_output_impl, dynamic=None
                 )
-            if getattr(branch, "_compiled_scan", None) is None:
-                if shared_deltanet_scan is None:
-                    shared_deltanet_scan = torch.compile(
-                        deltanet._chunked_wy_deltanet_scan,
-                        dynamic=None,
-                    )
-                branch._compiled_scan = shared_deltanet_scan
+            # Keep _chunked_wy_deltanet_scan eager: on SM 8.0+ fla-core runs
+            # before _compiled_scan anyway, and on SM 7.5 (T4/RTX 2080) compiling
+            # the dynamic Kogge-Stone while-loop triggers ~20x 450 KB AOT graph
+            # recompiles (30+ min stall) vs 4.4 ms eager cuBLAS WY.
 
     blocks = getattr(model, "blocks", None)
     if isinstance(blocks, nn.ModuleList):
@@ -706,7 +699,9 @@ def resolve_song_locality_repeats(
     n_frames = int(dataset_config.n_frames_per_beat)
     if n_ssl_streams >= 3 and n_frames >= 48:
         return 6 if int(n_train_songs) >= 4 * int(song_locality_songs) else 4
-    if n_ssl_streams >= 3 or (n_ssl_streams >= 2 and n_frames >= 48):
+    if n_ssl_streams >= 2 and n_frames >= 48:
+        return 6 if int(n_train_songs) >= 4 * int(song_locality_songs) else 3
+    if n_ssl_streams >= 3:
         return 3
     if n_ssl_streams >= 2 or n_frames >= 48:
         return 2

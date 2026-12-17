@@ -228,7 +228,14 @@ def _score_checkpoints_on_charts(
     batch_size: int,
 ) -> list[list[np.ndarray]]:
     per_model_probs: list[list[np.ndarray]] = []
-    for ckpt_path in checkpoints:
+    total_ckpts = len(checkpoints)
+    for idx, ckpt_path in enumerate(checkpoints, start=1):
+        t0 = time.monotonic()
+        print(
+            f"[teacher_cache] Scoring checkpoint {idx}/{total_ckpts}: {ckpt_path} "
+            f"(charts={len(charts)}, batch_size={int(batch_size)})...",
+            flush=True,
+        )
         model = load_stage1_model(ckpt_path, device=target_device)
         preds, _, _ = evaluation.predict_charts_slots_and_holds(
             model,
@@ -239,6 +246,11 @@ def _score_checkpoints_on_charts(
             amp_dtype=amp_dtype,
             batch_size=int(batch_size),
             include_hold_probs=False,
+        )
+        print(
+            f"[teacher_cache] Scored checkpoint {idx}/{total_ckpts} in "
+            f"{time.monotonic() - t0:.1f}s: {ckpt_path}",
+            flush=True,
         )
         per_model_probs.append(preds)
         del model

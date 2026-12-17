@@ -179,3 +179,44 @@ class WatchdogTest(unittest.TestCase):
             max_sec_per_song=0.0,
         )
         self.assertEqual(wd.slow_events, 1)
+
+    def test_watchdog_larger_bucket_half_batch_does_not_false_alert(self) -> None:
+        fake_cuda = types.SimpleNamespace(type="cuda")
+        wd = watchdog.LivePerfWatchdog()
+        for idx in (1, 2):
+            wd.record_phase2(
+                idx,
+                3,
+                f"pack/l1024_{idx}",
+                s2_s=12.0,
+                audio_s=90.0,
+                max_steps=500,
+                n_charts_flat=32,
+                bucket_len=1024,
+                graph_captures_delta=0,
+                nonfinite_delta=0,
+                max_streak=5,
+                max_fast_jack=0.1,
+                device=fake_cuda,
+                progress=False,
+                max_sec_per_song=0.0,
+            )
+        # Half-full L=1536 tail batch running at normal 40ms/step (<2.5x of 24ms)
+        wd.record_phase2(
+            3,
+            3,
+            "pack/l1536_tail",
+            s2_s=40.0,
+            audio_s=90.0,
+            max_steps=1000,
+            n_charts_flat=16,
+            bucket_len=1536,
+            graph_captures_delta=0,
+            nonfinite_delta=0,
+            max_streak=5,
+            max_fast_jack=0.1,
+            device=fake_cuda,
+            progress=False,
+            max_sec_per_song=0.0,
+        )
+        self.assertEqual(wd.slow_events, 0)

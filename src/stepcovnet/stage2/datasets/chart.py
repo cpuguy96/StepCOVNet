@@ -2,7 +2,13 @@
 
 from __future__ import annotations
 
+import collections
 import dataclasses
+import functools
+import os
+import pathlib
+import threading
+import weakref
 from collections.abc import Callable, Sequence
 from typing import Any
 
@@ -10,6 +16,105 @@ import numpy as np
 
 from stepcovnet.stage2 import config, constants, hold_state, motif
 from stepcovnet.stage2.datasets import audio
+
+_MOTIF_V3_MAX_CACHE_BYTES_CEILING = int(3.5 * 1024**3)
+_MOTIF_V3_MIN_CACHE_BYTES = int(512 * 1024**2)
+_MOTIF_V3_RAM_FRACTION = 0.15
+_MOTIF_V3_LRU_LOCK = threading.Lock()
+_MOTIF_V3_LRU: collections.OrderedDict[
+    tuple[int, tuple[Any, ...]], tuple[weakref.ref[SelectionChart], int]
+] = collections.OrderedDict()
+_MOTIF_V3_LRU_BYTES = 0
+
+
+@functools.lru_cache(maxsize=1)
+def _host_mem_total_bytes() -> int | None:
+    try:
+        with pathlib.Path("/proc/meminfo").open(encoding="utf-8") as handle:
+            for line in handle:
+                if line.startswith("MemTotal:"):
+                    parts = line.split()
+                    if len(parts) >= 2:
+                        return int(parts[1]) * 1024
+                    break
+    except (OSError, ValueError):
+        return None
+    return None
+
+
+def _motif_v3_cache_budget_bytes() -> int:
+    """Return process-wide byte budget for ``SelectionChart._motif_v3_cand_cache``.
+
+    Caps non-reclaimable ``RssAnon`` growth when pre-warming is skipped on
+    large multi-genre corpora (~8.75 GiB uncapped), preventing Linux OOM
+    ``SIGKILL`` on <=16 GiB WSL hosts while preserving hot-chart cache hits.
+    """
+    override = os.environ.get("STEPCOVNET_MOTIF_V3_CACHE_MB", "").strip()
+    if override:
+        try:
+            return max(0, int(float(override) * 1024 * 1024))
+        except ValueError:
+            pass
+    total_bytes = _host_mem_total_bytes()
+    if total_bytes is None or total_bytes <= 0:
+        return _MOTIF_V3_MAX_CACHE_BYTES_CEILING
+    return min(
+        _MOTIF_V3_MAX_CACHE_BYTES_CEILING,
+        max(_MOTIF_V3_MIN_CACHE_BYTES, int(total_bytes * _MOTIF_V3_RAM_FRACTION)),
+    )
+
+
+def _motif_v3_entry_nbytes(
+    entry: tuple[np.ndarray, np.ndarray, np.ndarray],
+) -> int:
+    return int(sum(int(arr.nbytes) for arr in entry))
+
+
+def _motif_v3_cache_record(
+    chart: SelectionChart,
+    key: tuple[Any, ...],
+    entry: tuple[np.ndarray, np.ndarray, np.ndarray],
+) -> None:
+    """Store ``entry`` on ``chart`` under a process-wide LRU byte cap."""
+    global _MOTIF_V3_LRU_BYTES
+    budget = _motif_v3_cache_budget_bytes()
+    nbytes = _motif_v3_entry_nbytes(entry)
+    if budget <= 0 or nbytes > budget:
+        return
+    lru_key = (id(chart), key)
+    with _MOTIF_V3_LRU_LOCK:
+        prev = _MOTIF_V3_LRU.pop(lru_key, None)
+        if prev is not None:
+            _MOTIF_V3_LRU_BYTES = max(0, _MOTIF_V3_LRU_BYTES - prev[1])
+        while _MOTIF_V3_LRU and (_MOTIF_V3_LRU_BYTES + nbytes) > budget:
+            (_, old_key), (old_ref, old_bytes) = _MOTIF_V3_LRU.popitem(last=False)
+            _MOTIF_V3_LRU_BYTES = max(0, _MOTIF_V3_LRU_BYTES - old_bytes)
+            old_chart = old_ref()
+            if old_chart is not None:
+                old_chart._motif_v3_cand_cache.pop(old_key, None)
+        chart._motif_v3_cand_cache[key] = entry
+        _MOTIF_V3_LRU[lru_key] = (weakref.ref(chart), nbytes)
+        _MOTIF_V3_LRU_BYTES += nbytes
+
+
+def _motif_v3_cache_touch(chart: SelectionChart, key: tuple[Any, ...]) -> None:
+    lru_key = (id(chart), key)
+    with _MOTIF_V3_LRU_LOCK:
+        if lru_key in _MOTIF_V3_LRU:
+            _MOTIF_V3_LRU.move_to_end(lru_key)
+
+
+def clear_motif_v3_cache(chart: SelectionChart) -> None:
+    """Clear ``chart._motif_v3_cand_cache`` and update process-wide LRU accounting."""
+    global _MOTIF_V3_LRU_BYTES
+    cid = id(chart)
+    with _MOTIF_V3_LRU_LOCK:
+        keys = list(chart._motif_v3_cand_cache.keys())
+        chart._motif_v3_cand_cache.clear()
+        for key in keys:
+            prev = _MOTIF_V3_LRU.pop((cid, key), None)
+            if prev is not None:
+                _MOTIF_V3_LRU_BYTES = max(0, _MOTIF_V3_LRU_BYTES - prev[1])
 
 
 @dataclasses.dataclass
@@ -454,6 +559,7 @@ class SelectionChart:
         if mode_corr == constants.GROUNDING_NONE:
             cached = self._motif_v3_cand_cache.get(key)
             if cached is not None:
+                _motif_v3_cache_touch(self, key)
                 return cached
         motif_idx = self.get_motif_index(
             min_lag_beats=dataset_config.motif_min_lag_beats,
@@ -473,7 +579,7 @@ class SelectionChart:
             beats=self.beats,
         )
         if mode_corr == constants.GROUNDING_NONE:
-            self._motif_v3_cand_cache[key] = result
+            _motif_v3_cache_record(self, key, result)
         return result
 
 

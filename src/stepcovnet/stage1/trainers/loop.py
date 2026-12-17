@@ -494,7 +494,14 @@ def train_placement(
         except (RuntimeError, AssertionError):
             cuda_total_vram_gib = None
     constrained_vram = cuda_total_vram_gib is not None and cuda_total_vram_gib <= 10.5
-    val_eval_batch_size = 8 if is_tpu else (2 if constrained_vram else 4)
+    tight_trissl_vram = (
+        cuda_total_vram_gib is not None
+        and cuda_total_vram_gib <= 16.5
+        and int(tertiary_feature_dim) > 0
+    )
+    val_eval_batch_size = (
+        8 if is_tpu else (2 if (constrained_vram or tight_trissl_vram) else 4)
+    )
     last_completed_epoch = start_epoch
 
     buffers = loss_step.build_criterion_buffers(criterion, raw_model)
@@ -638,10 +645,14 @@ def train_placement(
                 if eval_every > 0 and (
                     epoch_num % eval_every == 0 or epoch_num == total_epochs
                 ):
-                    if constrained_vram or (
-                        cuda_total_vram_gib is not None
-                        and torch.cuda.memory_reserved(target_device)
-                        > 0.78 * cuda_total_vram_gib * float(1024**3)
+                    if (
+                        constrained_vram
+                        or tight_trissl_vram
+                        or (
+                            cuda_total_vram_gib is not None
+                            and torch.cuda.memory_reserved(target_device)
+                            > 0.70 * cuda_total_vram_gib * float(1024**3)
+                        )
                     ):
                         torch.cuda.empty_cache()
                     (

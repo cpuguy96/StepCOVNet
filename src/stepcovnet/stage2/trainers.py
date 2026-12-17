@@ -132,7 +132,7 @@ def train_selection(
         include_motif_v3=include_motif_v3,
         motif_v3_top_k=motif_v3_k,
         include_ddcl_mert_pooled=include_ddcl_pooled,
-        save_pooled_to_disk=(not is_tpu),
+        save_pooled_to_disk=True,
     )
     if val_charts:
         val_prewarm_cfg = dataclasses.replace(ds_cfg, mirror_augment=False)
@@ -142,7 +142,7 @@ def train_selection(
             include_motif_v3=include_motif_v3,
             motif_v3_top_k=motif_v3_k,
             include_ddcl_mert_pooled=include_ddcl_pooled,
-            save_pooled_to_disk=(not is_tpu),
+            save_pooled_to_disk=True,
         )
 
     out_dir = (

@@ -672,6 +672,107 @@ class SelectionDatasetsAuxFeaturesTest(unittest.TestCase):
             self.assertIn("[selection_aux] warmed ", out)
             self.assertIn(" songs (", out)
 
+    def test_pooled_cache_uses_readonly_mmap_when_ram_tight(self) -> None:
+        """Large `.pooled.npy` bundles use read-only mmap when host RAM is tight."""
+        import gc
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            idx_path = _write_synthetic_selection_dataset(
+                root, with_mel=False, with_mert=True, mert_dim=_SMALL_MERT_DIM
+            )
+            cache_dir = root / "aux_cache"
+            ds = config.SelectionDatasetConfig(
+                training_index_path=str(idx_path),
+                data_root=str(root),
+                audio_feature_type="mert",
+                audio_radius=2,
+                audio_cache_dtype="float16",
+                use_mert_accent_input=True,
+                use_sustain_to_next_input=True,
+                use_motif_input=False,
+            )
+            with mock.patch.dict(
+                os.environ, {aux_disk_cache.AUX_CACHE_ENV_VAR: str(cache_dir)}
+            ):
+                charts_ref = loader.load_selection_split(ds, split="train")
+                aux_features.precompute_selection_aux(
+                    charts_ref, ds, include_ddcl_mert_pooled=True, num_workers=1
+                )
+                ref_arrays = [
+                    c._ddcl_mert_pooled_cache[1].copy()
+                    for c in charts_ref
+                    if c._ddcl_mert_pooled_cache is not None
+                ]
+                self.assertEqual(len(ref_arrays), len(charts_ref))
+
+                charts_mmap = loader.load_selection_split(ds, split="train")
+                with mock.patch.object(
+                    aux_disk_cache, "_available_ram_bytes", return_value=1024
+                ):
+                    aux_features.precompute_selection_aux(
+                        charts_mmap, ds, include_ddcl_mert_pooled=True, num_workers=1
+                    )
+                for ch, ref in zip(charts_mmap, ref_arrays, strict=True):
+                    self.assertIsNotNone(ch._ddcl_mert_pooled_cache)
+                    arr = ch._ddcl_mert_pooled_cache[1]  # type: ignore[index]
+                    self.assertIsInstance(arr, np.memmap)
+                    self.assertFalse(arr.flags.writeable)
+                    np.testing.assert_array_equal(arr, ref)
+                    ch._ddcl_mert_pooled_cache = None
+                del charts_mmap
+                gc.collect()
+
+    def test_motif_v3_cand_cache_evicts_under_lru_byte_budget(self) -> None:
+        from stepcovnet.stage2.datasets import chart as chart_mod
+
+        chart_mod._MOTIF_V3_LRU.clear()
+        chart_mod._MOTIF_V3_LRU_BYTES = 0
+
+        def _make_chart(idx: int) -> chart_mod.SelectionChart:
+            n = 16
+            return chart_mod.SelectionChart(
+                song_key=f"b/s{idx}",
+                difficulty="hard",
+                meter=8,
+                bpm=140.0,
+                density=2.0,
+                times_sec=np.linspace(0.0, 4.0, n, dtype=np.float32),
+                beats=np.linspace(0.0, 8.0, n, dtype=np.float32),
+                arrow_codes=np.arange(n, dtype=np.int64) % 4,
+                delta_beat_prev=np.full(n, 0.5, dtype=np.float32),
+                delta_beat_next=np.full(n, 0.5, dtype=np.float32),
+                beat_phase=np.zeros(n, dtype=np.float32),
+                hold_states=np.zeros((n, 4), dtype=np.float32),
+                audio_path="",
+            )
+
+        c1, c2, c3 = _make_chart(1), _make_chart(2), _make_chart(3)
+        entry = (
+            np.zeros((16, 4, 8), dtype=np.float32),
+            np.zeros((16, 4, 4), dtype=np.int64),
+            np.zeros((16, 4), dtype=np.bool_),
+        )
+        one_bytes = chart_mod._motif_v3_entry_nbytes(entry)
+        with mock.patch.object(
+            chart_mod, "_motif_v3_cache_budget_bytes", return_value=int(one_bytes * 2.1)
+        ):
+            chart_mod._motif_v3_cache_record(c1, ("k",), entry)
+            chart_mod._motif_v3_cache_record(c2, ("k",), entry)
+            chart_mod._motif_v3_cache_touch(c1, ("k",))
+            chart_mod._motif_v3_cache_record(c3, ("k",), entry)
+            self.assertIn(("k",), c1._motif_v3_cand_cache)
+            self.assertNotIn(("k",), c2._motif_v3_cand_cache)
+            self.assertIn(("k",), c3._motif_v3_cand_cache)
+            self.assertLessEqual(chart_mod._MOTIF_V3_LRU_BYTES, int(one_bytes * 2.1))
+            chart_mod.clear_motif_v3_cache(c1)
+            self.assertEqual(len(c1._motif_v3_cand_cache), 0)
+            self.assertEqual(chart_mod._MOTIF_V3_LRU_BYTES, one_bytes)
+            chart_mod.clear_motif_v3_cache(c3)
+            self.assertEqual(chart_mod._MOTIF_V3_LRU_BYTES, 0)
+        chart_mod._MOTIF_V3_LRU.clear()
+        chart_mod._MOTIF_V3_LRU_BYTES = 0
+
 
 if __name__ == "__main__":
     unittest.main()
