@@ -267,45 +267,86 @@ def build_f4_e2e_ood_and_anatomy(
         "top8_kdv13\n+Roll",
         "HoldAct\nRecal",
         "Tri-SSL\nBal8m",
-        "+s1jit06\n(Champ)",
+        "+s1jit06\n(12-13)",
+        "44k+MG\nkindcal",
     ]
-    allpad = np.array([0.9125, 0.9139, 0.9134, 0.9144, 0.91494, 0.91506])
-    cute = np.array([0.9099, 0.9109, 0.9111, 0.9120, 0.91333, 0.91390])
-    sweet3 = np.array([0.9115, 0.9152, 0.9149, 0.9160, 0.91706, 0.91801])
+    allpad_hist = np.array([0.9125, 0.9139, 0.9134, 0.9144, 0.91494, 0.91506])
+    cute_hist = np.array([0.9099, 0.9109, 0.9111, 0.9120, 0.91333, 0.91390])
+    sweet3_hist = np.array([0.9115, 0.9152, 0.9149, 0.9160, 0.91706, 0.91801])
+    # Paired HEAD repro (x=5) -> Promoted 44k+MG kindcal (x=6)
+    allpad_pair = np.array([0.91485, 0.91544])
+    cute_pair = np.array([0.91336, 0.91368])
+    sweet3_pair = np.array([0.91831, 0.91888])
     x1 = np.arange(len(milestones))
+    x_hist = x1[:6]
+    x_pair = x1[5:]
 
     ax1.plot(
-        x1,
-        sweet3,
+        x_hist,
+        sweet3_hist,
         marker="D",
         linewidth=2.2,
-        markersize=6.2,
+        markersize=6.0,
         color=PALETTE["teal"],
         label="Blind OOD Sweet3 (32ch)",
     )
     ax1.plot(
-        x1,
-        allpad,
+        x_hist,
+        allpad_hist,
         marker="o",
         linewidth=2.2,
-        markersize=6.5,
+        markersize=6.2,
         color=PALETTE["navy"],
         label="ID AllPAD 94v+2 (104ch)",
     )
     ax1.plot(
-        x1,
-        cute,
+        x_hist,
+        cute_hist,
         marker="s",
         linewidth=2.2,
-        markersize=6.2,
+        markersize=6.0,
         color=PALETTE["vermilion"],
         label="Blind OOD Cute (90ch)",
     )
+    # Paired HEAD repro (hollow marker at x=5) -> Promoted champion (filled marker at x=6)
+    for pair_vals, mkr, col in [
+        (sweet3_pair, "D", PALETTE["teal"]),
+        (allpad_pair, "o", PALETTE["navy"]),
+        (cute_pair, "s", PALETTE["vermilion"]),
+    ]:
+        ax1.plot(
+            x_pair,
+            pair_vals,
+            linestyle="--",
+            linewidth=2.0,
+            color=col,
+            zorder=4,
+        )
+        ax1.scatter(
+            [x_pair[0]],
+            [pair_vals[0]],
+            marker=mkr,
+            s=34,
+            facecolors="#FFFFFF",
+            edgecolors=col,
+            linewidths=1.4,
+            zorder=5,
+        )
+        ax1.scatter(
+            [x_pair[1]],
+            [pair_vals[1]],
+            marker=mkr,
+            s=42,
+            facecolors=col,
+            edgecolors="#0F172A",
+            linewidths=0.7,
+            zorder=6,
+        )
 
     ax1.axvspan(-0.35, 0.45, color="#FEE2E2", alpha=0.55, zorder=0)
     ax1.text(
         0.05,
-        0.9183,
+        0.9193,
         "XO/Candle\nFAIL",
         ha="center",
         va="top",
@@ -314,28 +355,40 @@ def build_f4_e2e_ood_and_anatomy(
         color="#991B1B",
     )
 
-    for arr, col, dy in [
-        (sweet3, PALETTE["teal"], 0.00035),
-        (allpad, PALETTE["navy"], 0.00035),
-        (cute, PALETTE["vermilion"], -0.00075),
+    for val, col, dy, txt in [
+        (sweet3_pair[1], PALETTE["teal"], 0.00038, "0.9189 (+5.7b)"),
+        (allpad_pair[1], PALETTE["navy"], 0.00038, "0.9154 (+5.8b)"),
+        (cute_pair[1], PALETTE["vermilion"], -0.00062, "0.9137 (+3.2b)"),
     ]:
         ax1.text(
-            x1[-1] - 0.05,
-            arr[-1] + dy,
-            f"{arr[-1]:.4f}",
+            x1[-1] + 0.04,
+            val + dy,
+            txt,
             ha="right",
             va="bottom" if dy > 0 else "top",
-            fontsize=7.8,
+            fontsize=7.3,
             fontweight="bold",
             color=col,
         )
 
+    ax1.text(
+        2.55,
+        0.9189,
+        "Blind MG OOD (198ch): 0.8855 (+1.2b)\n(+21b ev20, 2-4x fewer ds; dashed=paired repro)",
+        ha="center",
+        va="top",
+        fontsize=6.8,
+        fontweight="bold",
+        color=PALETTE["navy"],
+        bbox={"boxstyle": "round,pad=0.22", "fc": "#EFF6FF", "ec": PALETTE["blue"]},
+    )
+
     ax1.set_xticks(x1)
-    ax1.set_xticklabels(milestones)
-    ax1.set_xlim(-0.35, 5.35)
-    ax1.set_ylim(0.9090, 0.9193)
+    ax1.set_xticklabels(milestones, fontsize=7.8)
+    ax1.set_xlim(-0.35, 6.48)
+    ax1.set_ylim(0.9090, 0.9202)
     ax1.set_ylabel("M-e2e-11g Composite e2e_score")
-    ax1.set_title("(a) 11-Guardrail ID & Blind OOD Sweep (3/3 Records)")
+    ax1.set_title("(a) 11-Guardrail ID & Blind OOD Sweep (4/4 Paired Sweep)")
     ax1.grid(True, alpha=0.55)
     ax1.legend(loc="lower right", frameon=True, facecolor="#FFFFFF", framealpha=0.94)
 
@@ -384,7 +437,7 @@ def build_f4_e2e_ood_and_anatomy(
         ax2.text(
             x2[idx],
             0.766,
-            f"Bar:{sb:.0f}%\n8/8:{un:.0f}%",
+            f"Bar:{sb:.1f}%\n8/8:{un:.0f}%",
             ha="center",
             va="bottom",
             fontsize=6.9,

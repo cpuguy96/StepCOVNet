@@ -1,7 +1,7 @@
 \section{Discussion}
 \label{sec:discussion}
 
-Our controlled ablations and forensic audits distill six setup-independent empirical laws for automatic rhythm-game choreography:
+Our controlled ablations and forensic audits distill seven setup-independent empirical laws for automatic rhythm-game choreography:
 
 \paragraph{1. Audio Grounding Must Be Verified by Distribution-Preserving Permutation.}
 Using \texttt{zeros} alone confounds OOD activation collapse (in Conv/LSTM models) with graceful prior fallback (in RMSNorm Transformers). Within-chart permutation (\texttt{shuffle}) preserves marginal feature statistics across every architecture, exposing both Stage-1 log-mel DDCL's $6.6\times$ grounding gap and Stage-2 reference ITGPT's complete audio blindness ($+0.09\,$pp \texttt{HoldAcc}).
@@ -20,3 +20,6 @@ On Easy and Medium charts, a human charter must choose \emph{which} subset of mu
 
 \paragraph{6. Pack Sync Hygiene Is Load-Bearing at $\pm 20\,$ms.}
 Community ITG packs split across a $9\,$ms timing convention ($27/39$ packs at ITG2 $-9\,$ms vs.\ $12/39$ at Null). Auditing and correcting pack sync before feature extraction is essential to prevent $\pm 20\,$ms label blur and unlock stem/SSL scaling.
+
+\paragraph{7. Zero-Knob Cross-Genre Generalization Requires Gentle Balancing \& 3-Family Diversity.}
+Expanding to multi-genre dance packs (\texttt{D-mg-train}) with $44.1\,$kHz full-bandwidth + 3-band drum-split stems reveals a sharp balancing curve: aggressive reweighting (\texttt{abp=0.5, oct=0.35, hold\_neg\_w=4.0}) dilutes DDR/ITG recall ($-19$ to $-28\,$bps), while zero balancing (\texttt{abp=0.0, oct=0.0}) drops $-69\,$bps F1 by Epoch~10. Gentle \texttt{abp=0.15, oct=0.10, hold\_neg\_w=1.0} paired with 3-family Stage-1 diversity (3 \texttt{UNet-DeltaNet}, 3 \texttt{Axial2D}, 2 \texttt{Conformer}; dropping the second Conformer loses $-65\,$bps \texttt{KindAcc} on \texttt{Blind MG OOD}) and a kind-calibrated Clean MultiGenre Stage-2 MetaStacker ($0.7264$ \texttt{228v} OOF NLL, $100\%$ SLSQP weight) sweeps all $4/4$ suites with zero genre/vocal inference knobs. Remaining cross-genre gaps trace directly to $20$--$50\,$ms beat-grid/sync offsets ($13/86$ tracks) and pack-specific hold density ($15.63\%$ GT vs.\ $5.49\%$ predicted).

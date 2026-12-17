@@ -8,7 +8,7 @@ numbers in ``docs/research/PAPER_LEDGER.md`` and ``PAPER_OUTLINE.md``:
   and Stage-2 audio-grounding (``none`` vs ``shuffle``) analysis.
 - ``F3_scaling_and_raw_audio``: Multi-pack data scaling curves and raw-audio
   Beat This! vs oracle ``.sm`` beat-grid robustness.
-- ``F4_e2e_ood_and_anatomy``: ID + Dual-Pack Blind OOD ``M-e2e-11g``
+- ``F4_e2e_ood_and_anatomy``: ID + Triple-Suite Blind OOD ``M-e2e-11g``
   progression and Stage-1 Easy/Medium empirical Bayes error anatomy.
 """
 
@@ -32,6 +32,8 @@ from tools.paper_figures_plots import (
     build_f4_e2e_ood_and_anatomy,
     save_fig,
 )
+
+CHAMPION_VERSION = "2026.12.17-44k-bal3fam-kindcal"
 
 FIGURE_STEMS = (
     "F1_pipeline",
@@ -157,7 +159,7 @@ def build_f1_pipeline(out_dir: pathlib.Path) -> tuple[pathlib.Path, pathlib.Path
     ax.text(
         0.5,
         0.96,
-        "StepCOVNet End-to-End Raw-Audio Chart Generation Pipeline (2026.12.13-trissl-bal8m-s1jit06)",
+        f"StepCOVNet End-to-End Raw-Audio Chart Generation Pipeline ({CHAMPION_VERSION})",
         ha="center",
         va="center",
         fontsize=11.0,
@@ -173,7 +175,7 @@ def build_f1_pipeline(out_dir: pathlib.Path) -> tuple[pathlib.Path, pathlib.Path
         0.18,
         h_top,
         "1. Raw Audio Input",
-        "MP3 / OGG / WAV\nZero .sm beat grid\n5-difficulty request\n(density-conditioned)",
+        "MP3 / OGG / WAV\nZero .sm beat grid\n5-difficulty request\n(zero genre/vocal knobs)",
         facecolor="#F1F5F9",
         edgecolor=PALETTE["slate"],
     )
@@ -194,8 +196,8 @@ def build_f1_pipeline(out_dir: pathlib.Path) -> tuple[pathlib.Path, pathlib.Path
         y_top,
         0.38,
         h_top,
-        "3. Beat-Aligned 48f Feature Stack (1x Extract)",
-        "Tri-SSL: OMAR-RQ + MuQ + MERT (L2,6,10,16)\n32-ch spectral48 transients + 24-ch HT Demucs stems48\nBeatThis beat/downbeat activations (48 frames/beat)\nShared zero-copy across all 5 chart difficulties",
+        "3. Beat-Aligned 48f / 44.1 kHz Stack (1x)",
+        "Tri-SSL: OMAR-RQ + MuQ + MERT (L2,6,10,16)\n44.1 kHz spectral48 + 3-band drum stems48 (1x HDemucs)\nBeatThis beat/downbeat activations (48 frames/beat)\nShared zero-copy across all 5 chart difficulties",
         facecolor="#ECFDF5",
         edgecolor=PALETTE["teal"],
     )
@@ -207,8 +209,8 @@ def build_f1_pipeline(out_dir: pathlib.Path) -> tuple[pathlib.Path, pathlib.Path
         y_bot,
         0.295,
         h_bot,
-        "4. Stage-1 Placement (s1_trissl_bal8m)",
-        "3x Tri-SSL kdv10 (48.2%) + 3x Pure-GT (34.3%)\n+ 2x HoldAct (17.5%, hold_w=0.5/0.5)\nUNet-DeltaNet, Conformer, Axial2D (8m)\nOOF BCE 0.0408 | Hold j_hs 0.6744 | Sil=0",
+        "4. Stage-1 Placement (44k-bal3fam 8m)",
+        "3 UNet-DeltaNet, 3 Axial2D, 2 Conformer (8m)\n4x 48f (2 KD + 2 HoldAct, hold_w=0.5/0.5)\n+ 3x 44k (abp=0.15, oct=0.10) + 1x Tri-SSL 44k\nHold j_hs 0.6744 | Sil=0 | 32nd <100 BPM",
         facecolor="#FFF7ED",
         edgecolor=PALETTE["vermilion"],
     )
@@ -218,8 +220,8 @@ def build_f1_pipeline(out_dir: pathlib.Path) -> tuple[pathlib.Path, pathlib.Path
         y_bot,
         0.325,
         h_bot,
-        "5. Stage-2 Selection (top8_kdv13 + s1jit06)",
-        "4 Klein-4 families: DeltaNet, GLA, ITGPT, DDCL\nCausal Motif v2 + hdur_only + 2m Roll head\ns1jit06 Causal GRU MetaStacker (OOF 0.7344)\nMBR Beam=4 + uniform HoldAct priors (a=2.4)",
+        "5. Stage-2 Selection (MG 8m + kindcal)",
+        "4 Klein-4 families: DeltaNet, GLA, ITGPT, DDCL\nCausal Motif v2 + hdur_only + Clean MG 8m\nkindcal s1jit15_ss15 MetaStacker (228v OOF 0.7264)\nMBR Beam=4 + uniform HoldAct priors (a=2.4)",
         facecolor="#FDF2F8",
         edgecolor=PALETTE["purple"],
     )
@@ -230,7 +232,7 @@ def build_f1_pipeline(out_dir: pathlib.Path) -> tuple[pathlib.Path, pathlib.Path
         0.225,
         h_bot,
         "6. .sm Export & M-e2e-11g",
-        "Playable 5-diff StepMania .sm\n11/11 Guardrails PASS (3/3)\nID AllPAD: 0.9151 (Viol=0)\nOOD Cute: 0.9139 | Sweet3: 0.9180",
+        "Playable 5-diff StepMania .sm\n11/11 Guardrails PASS (4/4)\nAllPAD 0.9154 | Cute 0.9137\nSweet3 0.9189 | MG OOD 0.8855",
         facecolor="#F0FDF4",
         edgecolor=PALETTE["navy"],
     )
