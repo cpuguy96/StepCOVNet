@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import pathlib
+
 import numpy as np
 import pytest
 import torch
@@ -189,3 +191,56 @@ def test_impulse_channels_for_transient_dim_all_variants() -> None:
     assert len(imp84) == 20 + 16 + 6
     assert max(imp84) < 84
     assert stems48.impulse_channels_for_transient_dim(999) == ()
+
+
+def test_stems_separation_cache_shares_single_pass_across_22k_and_44k(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import soundfile as sf
+
+    sr = stems48.STEMS48_44K_SR
+    t = np.arange(sr, dtype=np.float32) / float(sr)
+    wav = (0.4 * np.sin(2.0 * np.pi * 220.0 * t)).astype(np.float32)
+    audio_file = tmp_path / "song.wav"
+    sf.write(str(audio_file), wav, sr)
+
+    sep_calls = {"n": 0}
+
+    def _fake_sep(
+        wav_44k: torch.Tensor, device: torch.device, *, batch_size: int = 8
+    ) -> torch.Tensor:
+        del device, batch_size
+        sep_calls["n"] += 1
+        mono = wav_44k.mean(dim=0)
+        return torch.stack(
+            [mono, mono * 0.5, mono * 0.25, mono * 0.1], dim=0
+        ).contiguous()
+
+    monkeypatch.setattr(stems48, "separate_four_stems", _fake_sep)
+    stems48.clear_stems_separation_cache()
+    try:
+        f24, _ = stems48.extract_stems48_frame_features(audio_file, device="cpu")
+        f36, _ = stems48.extract_stems48_44k_frame_features(audio_file, device="cpu")
+        assert f24.shape[1] == 24
+        assert f36.shape[1] == 36
+        assert sep_calls["n"] == 1
+        stems48.clear_stems_separation_cache()
+        f36_uncached, _ = stems48.extract_stems48_44k_frame_features(
+            audio_file, device="cpu"
+        )
+        assert sep_calls["n"] == 2
+        np.testing.assert_allclose(f36, f36_uncached, rtol=1e-6, atol=1e-6)
+
+        # Overwriting the audio file (different size/mtime) invalidates the cache.
+        wav2 = (0.3 * np.sin(2.0 * np.pi * 440.0 * t[: sr // 2])).astype(np.float32)
+        sf.write(str(audio_file), wav2, sr)
+        stems48.extract_stems48_frame_features(audio_file, device="cpu")
+        assert sep_calls["n"] == 3
+
+        # Passing preloaded waveform y= bypasses the file cache.
+        stems48.extract_stems48_frame_features(
+            audio_file, y=wav2, y_sr=sr, device="cpu"
+        )
+        assert sep_calls["n"] == 4
+    finally:
+        stems48.clear_stems_separation_cache()

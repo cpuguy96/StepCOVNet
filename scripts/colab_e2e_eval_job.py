@@ -77,6 +77,19 @@ def _build_eval_cmd(
         ]
     if suite.get("cache_dir"):
         cmd += ["--cache_dir", str(suite["cache_dir"])]
+    extra_args = [str(x) for x in suite.get("extra_args", [])]
+    has_seeds_override = any(
+        a == "--seeds" or a.startswith("--seeds=") for a in extra_args
+    )
+    raw_seeds = suite.get("seeds")
+    if raw_seeds is not None and not has_seeds_override:
+        if isinstance(raw_seeds, (str, bytes, bool)):
+            raise ValueError(
+                f"suite['seeds'] must be a list/tuple of ints or an int, got {type(raw_seeds).__name__}"
+            )
+        seeds_list = [raw_seeds] if isinstance(raw_seeds, int) else list(raw_seeds)
+        if seeds_list:
+            cmd += ["--seeds", *[str(int(s)) for s in seeds_list]]
 
     s1 = preset["stage1"]
     s1_models = s1["models"]
@@ -121,8 +134,8 @@ def _build_eval_cmd(
         else:
             cmd += [opt, str(val)]
 
-    for extra in suite.get("extra_args", []):
-        cmd.append(str(extra))
+    for extra in extra_args:
+        cmd.append(extra)
     return cmd
 
 

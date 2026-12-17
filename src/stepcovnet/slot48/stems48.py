@@ -10,6 +10,8 @@ from __future__ import annotations
 
 import math
 import os
+import pathlib
+import threading
 from typing import Any
 
 import librosa
@@ -426,6 +428,29 @@ def impulse_channels_for_transient_dim(transient_dim: int) -> tuple[int, ...]:
     return ()
 
 
+_LAST_SEP_LOCK = threading.Lock()
+_LAST_SEP_CACHE: tuple[tuple[str, int, int, str], np.ndarray, np.ndarray] | None = None
+
+
+def clear_stems_separation_cache() -> None:
+    """Drop the single-song 44.1 kHz HDemucs separation cache."""
+    global _LAST_SEP_CACHE
+    with _LAST_SEP_LOCK:
+        _LAST_SEP_CACHE = None
+
+
+def _audio_file_cache_key(
+    audio_path: str | os.PathLike[str],
+    device_type: str,
+) -> tuple[str, int, int, str] | None:
+    try:
+        p = pathlib.Path(audio_path).resolve()
+        st = p.stat()
+    except OSError:
+        return None
+    return (str(p), int(st.st_mtime_ns), int(st.st_size), str(device_type))
+
+
 def extract_stems48_frame_features(
     audio_path: str | os.PathLike[str],
     *,
@@ -467,22 +492,13 @@ def extract_stems48_frame_features(
         ``(n_frames, 24|36)`` (float32) and ``frame_times`` shape ``(n_frames,)``
         (float64 seconds).
     """
+    global _LAST_SEP_CACHE
     use_44k = bool(fullband)
     feat_dim = STEMS48_44K_FEATURE_DIM if use_44k else STEMS48_FEATURE_DIM
     n_mels = STEMS48_44K_N_MELS if use_44k else STEMS48_N_MELS
     n_sharp = STEMS48_44K_N_FFT_SHARP if use_44k else STEMS48_N_FFT_SHARP
     n_harm = STEMS48_44K_N_FFT_HARM if use_44k else STEMS48_N_FFT_HARM
     actual_sr = int(sr)
-    if y is None:
-        stereo_44k = _load_stereo_44k(audio_path)
-    else:
-        stereo_44k = _to_stereo_44k(y, actual_sr if y_sr is None else int(y_sr))
-
-    if stereo_44k.size == 0 or float(np.max(np.abs(stereo_44k))) < 1e-6:
-        empty_t = np.zeros(1, dtype=np.float64)
-        empty_f = np.zeros((1, feat_dim), dtype=np.float32)
-        return empty_f, empty_t
-
     if device is None:
         target_dev = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     else:
@@ -490,16 +506,55 @@ def extract_stems48_frame_features(
     if target_dev.type not in ("cuda", "cpu"):
         target_dev = torch.device("cpu")
 
-    wav_44k_t = torch.from_numpy(stereo_44k).to(device=target_dev, dtype=torch.float32)
-    stems_44k = separate_four_stems(wav_44k_t, target_dev, batch_size=int(batch_chunks))
+    cache_key = (
+        _audio_file_cache_key(audio_path, target_dev.type) if y is None else None
+    )
+    cached_hit: tuple[np.ndarray, np.ndarray] | None = None
+    if cache_key is not None:
+        with _LAST_SEP_LOCK:
+            if _LAST_SEP_CACHE is not None and _LAST_SEP_CACHE[0] == cache_key:
+                cached_hit = (_LAST_SEP_CACHE[1], _LAST_SEP_CACHE[2])
+    if cached_hit is not None:
+        mix_44k_np, stems_44k_np = cached_hit
+        stems_44k = torch.from_numpy(stems_44k_np).to(
+            device=target_dev, dtype=torch.float32
+        )
+        mix_44k_t = torch.from_numpy(mix_44k_np).to(
+            device=target_dev, dtype=torch.float32
+        )
+    else:
+        if y is None:
+            stereo_44k = _load_stereo_44k(audio_path)
+        else:
+            stereo_44k = _to_stereo_44k(y, actual_sr if y_sr is None else int(y_sr))
+
+        if stereo_44k.size == 0 or float(np.max(np.abs(stereo_44k))) < 1e-6:
+            empty_t = np.zeros(1, dtype=np.float64)
+            empty_f = np.zeros((1, feat_dim), dtype=np.float32)
+            return empty_f, empty_t
+
+        wav_44k_t = torch.from_numpy(stereo_44k).to(
+            device=target_dev, dtype=torch.float32
+        )
+        stems_44k = separate_four_stems(
+            wav_44k_t, target_dev, batch_size=int(batch_chunks)
+        )
+        mix_44k_t = wav_44k_t.mean(dim=0)
+        if cache_key is not None:
+            with _LAST_SEP_LOCK:
+                _LAST_SEP_CACHE = (
+                    cache_key,
+                    mix_44k_t.detach().cpu().numpy(),
+                    stems_44k.detach().cpu().numpy(),
+                )
     if actual_sr != STEMS48_SEP_SR:
         stems_sr = _resample_tensor(stems_44k, STEMS48_SEP_SR, actual_sr)
         mix_sr = _resample_tensor(
-            wav_44k_t.mean(dim=0, keepdim=True), STEMS48_SEP_SR, actual_sr
+            mix_44k_t.unsqueeze(0), STEMS48_SEP_SR, actual_sr
         ).squeeze(0)
     else:
         stems_sr = stems_44k
-        mix_sr = wav_44k_t.mean(dim=0)
+        mix_sr = mix_44k_t
 
     hop = int(hop_length)
     win_sharp = torch.hann_window(n_sharp, periodic=True, device=target_dev)
@@ -767,6 +822,7 @@ __all__ = [
     "STEMS48_SEP_SR",
     "STEMS48_SR",
     "align_stems48_features_to_beats",
+    "clear_stems_separation_cache",
     "compute_beat_synced_stems48_44k_features",
     "compute_beat_synced_stems48_features",
     "extract_stems48_44k_frame_features",

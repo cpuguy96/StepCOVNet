@@ -66,6 +66,57 @@ class ColabE2eEvalJobTest(unittest.TestCase):
             },
         )
 
+    def test_build_eval_cmd_forwards_suite_seeds_without_duplicating_extra_args(
+        self,
+    ) -> None:
+        mod = _load_module()
+        preset = {
+            "stage1": {"models": [{"path": "s1.pt", "weight": 1.0}]},
+            "stage2": {"models": [{"path": "s2.pt", "weight": 1.0}]},
+        }
+        suite = {
+            "name": "allpad_2seed",
+            "training_index_paths": ["data/final_data/training_index.json"],
+            "split": "val",
+            "modes": ["e2e"],
+            "seeds": [42, 137],
+        }
+        cmd = mod._build_eval_cmd(
+            preset, suite, pathlib.Path("out.json"), device="cuda"
+        )
+        idx = cmd.index("--seeds")
+        self.assertEqual(cmd[idx : idx + 3], ["--seeds", "42", "137"])
+
+        suite_with_override = {**suite, "extra_args": ["--seeds", "7", "9"]}
+        cmd_override = mod._build_eval_cmd(
+            preset, suite_with_override, pathlib.Path("out.json"), device="cuda"
+        )
+        self.assertEqual(cmd_override.count("--seeds"), 1)
+        idx2 = cmd_override.index("--seeds")
+        self.assertEqual(cmd_override[idx2 : idx2 + 3], ["--seeds", "7", "9"])
+
+        suite_eq_override = {**suite, "extra_args": ["--seeds=7"]}
+        cmd_eq = mod._build_eval_cmd(
+            preset, suite_eq_override, pathlib.Path("out.json"), device="cuda"
+        )
+        self.assertNotIn("--seeds", cmd_eq)
+        self.assertIn("--seeds=7", cmd_eq)
+
+        cmd_scalar = mod._build_eval_cmd(
+            preset, {**suite, "seeds": 42}, pathlib.Path("out.json"), device="cuda"
+        )
+        idx3 = cmd_scalar.index("--seeds")
+        self.assertEqual(cmd_scalar[idx3 : idx3 + 2], ["--seeds", "42"])
+
+        for bad_seeds in ("42", True):
+            with self.assertRaises(ValueError):
+                mod._build_eval_cmd(
+                    preset,
+                    {**suite, "seeds": bad_seeds},
+                    pathlib.Path("out.json"),
+                    device="cuda",
+                )
+
 
 if __name__ == "__main__":
     unittest.main()
