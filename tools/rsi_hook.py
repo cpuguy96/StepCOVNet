@@ -123,6 +123,9 @@ _WHATS_NEXT_QUERY_RE = re.compile(
     r"where\s+are\s+we(?:\s+(?:at|now))?|project\s+status|status|orientation)\s*[?!.]*\s*$",
     re.IGNORECASE,
 )
+_USER_REQUEST_TAG_RE = re.compile(
+    r"<USER_REQUEST>\s*(.*?)\s*</USER_REQUEST>", re.DOTALL | re.I
+)
 _PASSIVE_TOOLS = frozenset({"schedule", "manage_task", "update_focus", "update_steps"})
 
 
@@ -156,25 +159,29 @@ def _tail_transcript_rows(transcript_path: str) -> list[dict[str, Any]]:
     return rows
 
 
+def _is_user_input_row(row: dict[str, Any]) -> bool:
+    """Return True when ``row`` is the user's message for the current turn."""
+    return bool(
+        row.get("type") == "USER_INPUT" or str(row.get("source", "")).startswith("USER")
+    )
+
+
 def _current_turn_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Slice ``rows`` to steps starting at the most recent ``USER_INPUT``."""
     last_user_idx = -1
     for idx, row in enumerate(rows):
-        if row.get("type") == "USER_INPUT" or row.get("source") == "USER":
+        if _is_user_input_row(row):
             last_user_idx = idx
     return rows[last_user_idx:] if last_user_idx >= 0 else rows[-25:]
-
-
-def _is_user_input_row(row: dict[str, Any]) -> bool:
-    """Return True when ``row`` is the user's message for the current turn."""
-    return bool(row.get("type") == "USER_INPUT" or row.get("source") == "USER")
 
 
 def _is_whats_next_orientation_turn(rows: list[dict[str, Any]]) -> bool:
     """Return True when the turn's user prompt is a pure read-only orientation query."""
     for row in rows:
         if _is_user_input_row(row):
-            text = str(row.get("content", "")).strip()
+            raw = str(row.get("content", ""))
+            match = _USER_REQUEST_TAG_RE.search(raw)
+            text = (match.group(1) if match else raw).strip()
             return bool(text and _WHATS_NEXT_QUERY_RE.match(text))
     return False
 
@@ -262,12 +269,12 @@ def detect_anomalies_in_text(
 
 def _turn_had_code_edit(rows: list[dict[str, Any]]) -> bool:
     """Return True when any tool call in ``rows`` invoked an edit/write tool."""
-    for row in rows:
-        if row.get("type") == "PLANNER_RESPONSE":
-            for call in row.get("tool_calls") or []:
-                if isinstance(call, dict) and str(call.get("name", "")) in _EDIT_TOOLS:
-                    return True
-    return False
+    return any(
+        isinstance(c, dict) and str(c.get("name", "")) in _EDIT_TOOLS
+        for r in rows
+        if r.get("type") == "PLANNER_RESPONSE"
+        for c in (r.get("tool_calls") or [])
+    )
 
 
 def _latest_tool_name_by_step(rows: list[dict[str, Any]]) -> dict[int, str]:

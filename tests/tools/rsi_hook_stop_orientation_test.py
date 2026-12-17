@@ -187,3 +187,80 @@ def test_stop_hook_allows_read_only_whats_next_orientation_reply(
     )
     assert blocked["decision"] == "continue"
     assert "ACT-DONT-ASK" in blocked["reason"]
+
+
+def test_stop_hook_unwraps_antigravity_user_request_xml_envelope(
+    tmp_path: pathlib.Path,
+) -> None:
+    transcript = tmp_path / "transcript.jsonl"
+    wrapped_orientation = (
+        "<USER_REQUEST>\nwhat now?\n</USER_REQUEST>\n"
+        "<ADDITIONAL_METADATA>\n"
+        "The current local time is: 2026-12-17T15:35:36-06:00.\n"
+        "</ADDITIONAL_METADATA>"
+    )
+    _write_transcript(
+        transcript,
+        [
+            {
+                "step_index": 659,
+                "type": "USER_INPUT",
+                "source": "USER_EXPLICIT",
+                "content": wrapped_orientation,
+            },
+            {
+                "step_index": 663,
+                "type": "PLANNER_RESPONSE",
+                "source": "MODEL",
+                "content": (
+                    "## Now\nInspect rendered PDF pages.\n\n"
+                    '## If you say "do it"\nI will:\n1. Render pages.\n'
+                ),
+            },
+        ],
+    )
+    assert (
+        rsi_hook.dispatch_hook(
+            {
+                "hookEventName": "Stop",
+                "terminationReason": "NO_TOOL_CALL",
+                "continuationActive": False,
+                "transcriptPath": str(transcript),
+            }
+        )
+        == {}
+    )
+
+    wrapped_compound = (
+        "<USER_REQUEST>\nwhat now? also fix bug X\n</USER_REQUEST>\n"
+        "<ADDITIONAL_METADATA>\n"
+        "The current local time is: 2026-12-17T15:35:36-06:00.\n"
+        "</ADDITIONAL_METADATA>"
+    )
+    _write_transcript(
+        transcript,
+        [
+            {
+                "step_index": 659,
+                "type": "USER_INPUT",
+                "source": "USER_EXPLICIT",
+                "content": wrapped_compound,
+            },
+            {
+                "step_index": 663,
+                "type": "PLANNER_RESPONSE",
+                "source": "MODEL",
+                "content": 'Say "do it" and I will fix bug X.',
+            },
+        ],
+    )
+    blocked = rsi_hook.dispatch_hook(
+        {
+            "hookEventName": "Stop",
+            "terminationReason": "NO_TOOL_CALL",
+            "continuationActive": False,
+            "transcriptPath": str(transcript),
+        }
+    )
+    assert blocked["decision"] == "continue"
+    assert "ACT-DONT-ASK" in blocked["reason"]
