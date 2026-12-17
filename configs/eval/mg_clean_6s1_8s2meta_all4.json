@@ -1,0 +1,190 @@
+{
+  "preset_path": "configs/generation/champion.json",
+  "preset_overrides": {
+    "stage1": {
+      "models": [
+        {
+          "path": "experiments/colab/s1_conformer_omar_muq_192d6l_44k_octave_jit0_multigenre_l4/best_slot_f1.pt",
+          "weight": 0.175,
+          "hold_weight": 0.0
+        },
+        {
+          "path": "experiments/colab/s1_conformer_trissl_192d6l_44k_octave_jit0_multigenre_l4/best_slot_f1.pt",
+          "weight": 0.175,
+          "hold_weight": 0.0
+        },
+        {
+          "path": "experiments/colab/s1_axial2d_omar_muq_192d6l_44k_octave_jit0_sc_multigenre_l4/best_slot_f1.pt",
+          "weight": 0.175,
+          "hold_weight": 0.0
+        },
+        {
+          "path": "experiments/colab/s1_unet_deltanet_trissl_256d8l_44k_octave_jit0_sc_multigenre_l4/best_slot_f1.pt",
+          "weight": 0.175,
+          "hold_weight": 0.0
+        },
+        {
+          "path": "experiments/colab/s1_axial2d_omar_muq_192d6l_44k_octave_jit0_sc_holdact_multigenre_l4/best_slot_f1.pt",
+          "weight": 0.15,
+          "hold_weight": 0.5
+        },
+        {
+          "path": "experiments/colab/s1_unet_deltanet_omar_muq_256d8l_44k_octave_jit0_sc_holdact_multigenre_l4/best_slot_f1.pt",
+          "weight": 0.15,
+          "hold_weight": 0.5
+        }
+      ]
+    },
+    "stage2": {
+      "models": [
+        {
+          "path": "experiments/colab/k4_itgpt_muq_512d12l_cross4_hdur_clean_kd_multigenre_tpu/best_ema.pt",
+          "weight": 0.207
+        },
+        {
+          "path": "experiments/colab/k4_deltanet_muq_512d12l_hdur_clean_kd_multigenre_l4/best_ema.pt",
+          "weight": 0.195
+        },
+        {
+          "path": "experiments/colab/k4_gla_cross4_muq_512d12l_hdur_clean_octave_multigenre_tpu/best_ema.pt",
+          "weight": 0.1658
+        },
+        {
+          "path": "experiments/colab/k4_ddcl_attn2_2048u_muq_hdur_clean_kd_multigenre_local/best_ema.pt",
+          "weight": 0.1439
+        },
+        {
+          "path": "experiments/colab/k4_itgpt_muq_512d12l_cross4_hdur_clean_octave_multigenre_tpu/best_ema.pt",
+          "weight": 0.1028
+        },
+        {
+          "path": "experiments/colab/k4_itgpt_muq_512d12l_cross4_hdur_s123_clean_octave_multigenre_tpu/best_ema.pt",
+          "weight": 0.095
+        },
+        {
+          "path": "experiments/colab/k4_ddcl_attn2_2048u_muq_hdur_clean_octave_multigenre_local/best_ema.pt",
+          "weight": 0.0479
+        },
+        {
+          "path": "experiments/colab/k4_ddcl_mert_2048u_hdur_clean_octave_multigenre_l4/best_ema.pt",
+          "weight": 0.0426
+        }
+      ],
+      "meta_stacker_path": "experiments/meta/meta_stacker_mg_clean_s1jit06_nll.pt"
+    }
+  },
+  "suites": [
+    {
+      "name": "mg_clean_allpad",
+      "training_index_paths": [
+        "data/final_data/training_index.json",
+        "data/literature_fraxtil_orig/training_index_standard.json"
+      ],
+      "split": "val",
+      "exclude_bundles": [
+        "mizuki_s_simfiles"
+      ],
+      "exclude_difficulties": [
+        "edit"
+      ],
+      "modes": [
+        "e2e",
+        "oracle_grid",
+        "oracle_onsets"
+      ],
+      "cache_dir": "experiments/e2e/_s1_cache",
+      "extra_knobs": {
+        "s1_vocal_boost": 0.0,
+        "s1_riff_boost": 0.0
+      },
+      "extra_args": [
+        "--progress"
+      ]
+    },
+    {
+      "name": "mg_clean_ood_cute",
+      "training_index_paths": [
+        "data/literature_fraxtil_exp/training_index_standard.json"
+      ],
+      "split": "train",
+      "exclude_bundles": [
+        "fraxtil_s_arrow_arrangements",
+        "fraxtil_s_beast_beats",
+        "sweet_arrows_and_hella_steps_vol_1",
+        "sweet_arrows_and_hella_steps_vol_2",
+        "sweet_arrows_and_hella_steps_vol_3",
+        "tsunamix_iii"
+      ],
+      "exclude_difficulties": [
+        "edit"
+      ],
+      "modes": [
+        "e2e",
+        "oracle_grid",
+        "oracle_onsets"
+      ],
+      "cache_dir": "experiments/e2e/_s1_cache",
+      "extra_knobs": {
+        "s1_vocal_boost": 0.0,
+        "s1_riff_boost": 0.0
+      },
+      "extra_args": [
+        "--progress"
+      ]
+    },
+    {
+      "name": "mg_clean_ood_sweet3",
+      "training_index_paths": [
+        "data/literature_fraxtil_exp/training_index_standard.json"
+      ],
+      "split": "train",
+      "exclude_bundles": [
+        "fraxtil_s_arrow_arrangements",
+        "fraxtil_s_beast_beats",
+        "fraxtil_s_cute_charts",
+        "sweet_arrows_and_hella_steps_vol_1",
+        "sweet_arrows_and_hella_steps_vol_2",
+        "tsunamix_iii"
+      ],
+      "exclude_difficulties": [
+        "edit"
+      ],
+      "modes": [
+        "e2e",
+        "oracle_grid",
+        "oracle_onsets"
+      ],
+      "cache_dir": "experiments/e2e/_s1_cache",
+      "extra_knobs": {
+        "s1_vocal_boost": 0.0,
+        "s1_riff_boost": 0.0
+      },
+      "extra_args": [
+        "--progress"
+      ]
+    },
+    {
+      "name": "mg_clean_ood_multigenre",
+      "training_index_paths": [
+        "data/ood_multigenre/training_index_clean.json"
+      ],
+      "split": "train",
+      "exclude_difficulties": [
+        "edit"
+      ],
+      "modes": [
+        "e2e",
+        "oracle_grid",
+        "oracle_onsets"
+      ],
+      "cache_dir": "experiments/e2e/_s1_cache",
+      "extra_knobs": {
+        "s1_vocal_boost": 0.0,
+        "s1_riff_boost": 0.0
+      },
+      "extra_args": [
+        "--progress"
+      ]
+    }
+  ]
+}

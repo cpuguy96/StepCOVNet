@@ -1,0 +1,38 @@
+{
+  "output_relpath": "data/stage1_kd_teacher_mg_clean_jit0/train_probs.npz",
+  "summary_relpath": "data/stage1_kd_teacher_mg_clean_jit0/summary.json",
+  "batch_size": 8,
+  "blend_mode": "probs",
+  "groups": [
+    {
+      "name": "dual_ssl_4m",
+      "config": "configs/stage1/s1_conformer_omar_muq_192d6l_44k_octave_jit0_multigenre_l4.json",
+      "weight": 0.65,
+      "checkpoints": [
+        "data/s1_clean_6m_jit0_ckpts/s1_conformer_omar_muq_192d6l_44k_octave_jit0_multigenre_l4/best_slot_f1.pt",
+        "data/s1_clean_6m_jit0_ckpts/s1_axial2d_omar_muq_192d6l_44k_octave_jit0_sc_multigenre_l4/best_slot_f1.pt",
+        "data/s1_clean_6m_jit0_ckpts/s1_axial2d_omar_muq_192d6l_44k_octave_jit0_sc_holdact_multigenre_l4/best_slot_f1.pt",
+        "data/s1_clean_6m_jit0_ckpts/s1_unet_deltanet_omar_muq_256d8l_44k_octave_jit0_sc_holdact_multigenre_l4/best_slot_f1.pt"
+      ],
+      "checkpoint_weights": [
+        0.175,
+        0.175,
+        0.15,
+        0.15
+      ]
+    },
+    {
+      "name": "tri_ssl_2m",
+      "config": "configs/stage1/s1_conformer_trissl_192d6l_44k_octave_jit0_multigenre_l4.json",
+      "weight": 0.35,
+      "checkpoints": [
+        "data/s1_clean_6m_jit0_ckpts/s1_conformer_trissl_192d6l_44k_octave_jit0_multigenre_l4/best_slot_f1.pt",
+        "data/s1_clean_6m_jit0_ckpts/s1_unet_deltanet_trissl_256d8l_44k_octave_jit0_sc_multigenre_l4/best_slot_f1.pt"
+      ],
+      "checkpoint_weights": [
+        0.175,
+        0.175
+      ]
+    }
+  ]
+}
