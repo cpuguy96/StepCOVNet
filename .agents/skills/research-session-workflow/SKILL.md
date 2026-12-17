@@ -1,6 +1,6 @@
 ---
 name: research-session-workflow
-description: Starts a research session and logs EXP and NOTE entries with timestamps. Use when beginning research work, logging experiments, or writing discussion notes. Promote findings to PAPER_OUTLINE only when drafting the paper.
+description: Starts and governs non-autoresearch ML research, training, retraining, corpus/feature upgrades, and multi-model waves, enforcing autoresearch experiment rigor (canary falsification, E2E gates, Plateau Auto-Pivot, orthogonal exploration, incremental EXP/NOTE logging with timestamps). Promote findings to PAPER_OUTLINE only when drafting the paper.
 ---
 
 # Research session workflow
@@ -20,7 +20,16 @@ Tag changes by pipeline stage: `pre` | `model` | `post` | `metric` | `train`.
 
 Plan docs with JSON/schemas: [docs-and-research.md](../../rules/docs-and-research.md) and [DATASET_PREP_PIPELINE.md §6.3](../../../docs/research/DATASET_PREP_PIPELINE.md#63-schema-versions-and-field-rationale).
 
-**Config-diff audit before cloning a new wave/corpus:** Whenever cloning an existing training config onto a new corpus or wave, diff its `model` and `run` fields against prior winning configs and the config dataclass so proven augmentations or heads (e.g. `beat_grid_jitter_max_frames` enabled in W18/W19) are never silently reset to `0`/`false` by template inertia.
+**Config-diff audit before cloning a new wave/corpus:** Whenever cloning an existing training config onto a new corpus or wave, diff its `model` and `run` fields against prior winning configs and the config dataclass (plus `scripts/audit_config_vs_champion.py`, never `--allow-config-drift`) so proven augmentations or heads are never silently reset by template inertia.
+
+## Experiment discipline (autoresearch rigor in ad-hoc sessions)
+
+Every non-autoresearch ML training, retraining, corpus/feature upgrade, or multi-model wave follows the same core empirical discipline as [autoresearch](../autoresearch/SKILL.md):
+
+1. **Falsify on 1–2 canaries before scaling (no big-bang waves):** Never queue a full multi-model or KD wave (`>= 3` models) blindly before proving the changes win. Isolate causal factors when feasible and run **1–2 fast canary runs** gated on real downstream **E2E delta vs. frozen Champion** before committing remaining slots.
+2. **Pre-launch evidence & 30s CPU falsification:** Cite measured headroom (error breakdown, OOF weights, prior deltas) before every GPU/TPU launch, avoid unmotivated seed repeats, and falsify on saved logits or worst-3 songs on CPU (~30s) when feasible before spending GPU compute.
+3. **Plateau Auto-Pivot & early abort:** Inspect Ep 2–3 telemetry and abort dominated runs early. When **`>= 3` consecutive runs gain `< +10 bps`** on the primary E2E/val metric, immediately halt repeating/cloning the same recipe or KD generation — **do not just re-slice or re-run the same stalled levers**; pivot to a **structural Tier-C / loss / data / exposure-bias fix** targeting the #1 attribution bottleneck before launching further canaries.
+4. **Orthogonal exploration lane & incremental checkpoints:** On multi-GPU waves, reserve at least one lane for diagnosing or fixing the #1 error slice rather than spending every GPU replicating existing ensemble slots. Even without an explicit user deadline, enforce an E2E falsification checkpoint after the canary and log `EXP-…` incrementally plus a 4-question wave audit every 3–5 runs — never defer evaluation or logging until a big-bang wave finishes.
 
 ## Log experiment (`EXP-YYYYMMDD-NN`)
 

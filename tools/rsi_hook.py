@@ -52,7 +52,8 @@ _ANOMALY_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     (
         "OOM_OR_SIGKILL",
         re.compile(
-            r"\bOut of memory\b|\bKilled process\b|\bSIGKILL\b|exit(?:ed with)? code 137\b",
+            r"\bOut of memory\b|\bKilled process\b|\bSIGKILL\b|exit(?:ed with)? code 137\b"
+            r"|\bRESOURCE_EXHAUSTED\b|\bRuntimeProgramAllocationFailure\b",
             re.IGNORECASE,
         ),
     ),

@@ -5,7 +5,7 @@ Open **one** relevant doc or skill below per task. Do not load multiple index fi
 | If the task is… | Start at |
 | --------------- | -------- |
 | **What's next / status / orientation** | [whats-next](.agents/skills/whats-next/SKILL.md) → [EXPERIMENT_LOG.md](docs/research/EXPERIMENT_LOG.md) § Current phase |
-| **Research** (experiments, design, logging) | [docs/research/README.md](docs/research/README.md) · [research-session-workflow](.agents/skills/research-session-workflow/SKILL.md) |
+| **Research & ad-hoc training waves** (experiments, retraining, logging) | [docs/research/README.md](docs/research/README.md) · [research-session-workflow](.agents/skills/research-session-workflow/SKILL.md) |
 | **Autoresearch** (goal + budget loop) | [autoresearch](.agents/skills/autoresearch/SKILL.md) |
 | **Paper draft / citations** | [PAPER_LEDGER.md](docs/research/PAPER_LEDGER.md) · [paper.bib](docs/research/paper.bib) · [PAPER_OUTLINE.md](docs/research/PAPER_OUTLINE.md) |
 | **DDC / DDCL / ITGPT placement** | [placement_fraxtil.json](configs/baselines/placement_fraxtil.json) · [ddcl_placement_fraxtil.json](configs/baselines/ddcl_placement_fraxtil.json) · [itgpt_placement_fraxtil_orig_128ep.json](configs/baselines/itgpt_placement_fraxtil_orig_128ep.json) |

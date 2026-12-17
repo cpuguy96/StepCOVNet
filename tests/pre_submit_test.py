@@ -125,6 +125,42 @@ class PreSubmitTest(unittest.TestCase):
         ):
             pre_submit.main([*base_argv, "--skip-test-diff-check"])
 
+    def test_main_blocks_heavy_checks_under_active_training_low_ram(self) -> None:
+        argv = ["--fast", "--skip-ruff", "--skip-file-size", "--skip-test-diff-check"]
+        with (
+            mock.patch.object(
+                pre_submit,
+                "_find_active_local_training_pids",
+                return_value=[(99999, "train_selection.py")],
+            ),
+            mock.patch.object(
+                pre_submit,
+                "_get_available_memory_bytes",
+                return_value=int(3.5 * 1024**3),
+            ),
+            mock.patch.object(pre_submit, "_run_step") as mock_run,
+            self.assertRaises(SystemExit) as ctx,
+        ):
+            pre_submit.main(argv)
+        self.assertEqual(ctx.exception.code, 1)
+        mock_run.assert_not_called()
+
+        with (
+            mock.patch.object(
+                pre_submit,
+                "_find_active_local_training_pids",
+                return_value=[(99999, "train_selection.py")],
+            ),
+            mock.patch.object(
+                pre_submit,
+                "_get_available_memory_bytes",
+                return_value=int(3.5 * 1024**3),
+            ),
+            mock.patch.object(pre_submit, "_run_step") as mock_run,
+        ):
+            pre_submit.main([*argv, "--allow-under-training"])
+        mock_run.assert_called_once()
+
     def test_default_python_never_picks_exe_on_linux_and_build_step_env(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)

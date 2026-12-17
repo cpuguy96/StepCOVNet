@@ -69,3 +69,19 @@ def test_watch_run_perf_forbids_tag_suppression_flags(
     src = pathlib.Path(watch_run_perf.__file__).read_text(encoding="utf-8")
     for forbidden in ("--ignore-tags", "--suppress-tags", "--skip-perf"):
         assert forbidden not in src
+
+
+def test_watch_run_perf_exits_one_on_tpu_xla_oom(
+    tmp_path: pathlib.Path, capsys
+) -> None:
+    log_file = tmp_path / "tpu_oom.log"
+    log_file.write_text(
+        "ExecutionTask failed: RESOURCE_EXHAUSTED: RuntimeProgramAllocationFailure\n",
+        encoding="utf-8",
+    )
+    rc = watch_run_perf.watch_log(
+        log_file, interval_s=0.05, max_seconds=1.0, from_start=True
+    )
+    assert rc == 1
+    out = capsys.readouterr().out
+    assert "OOM_OR_SIGKILL" in out

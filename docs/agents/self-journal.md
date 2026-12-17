@@ -44,6 +44,8 @@ Create `docs/agents/journal/YYYY-MM-DD/JRN-YYYYMMDD-NN.md` (with frontmatter or 
 
 | ID | Timestamp | Category | Title |
 | -- | --------- | -------- | ----- |
+| [JRN-20261216-02](journal/2026-12-16/JRN-20261216-02.md) | 2026-12-16T22:20:07-06:00 | steering | Promote autoresearch experiment rigor into non-autoresearch research sessions |
+| [JRN-20261216-01](journal/2026-12-16/JRN-20261216-01.md) | 2026-12-16T13:59:00Z | steering | Require zero-context Pro subagent audit for own edits/runs & guard pre_submit against OOM-killing local training |
 | [JRN-20261215-04](journal/2026-12-15/JRN-20261215-04.md) | 2026-12-16T05:36:00Z | steering | Independent Neon pipeline audit fixes & mechanical pre-launch Champion config-diff gate |
 | [JRN-20261215-03](journal/2026-12-15/JRN-20261215-03.md) | 2026-12-15T15:46:00Z | steering | Lock single-source perf policies and cross-module invariants against recurring regressions |
 | [JRN-20261215-02](journal/2026-12-15/JRN-20261215-02.md) | 2026-12-15T15:12:30Z | steering | Remove --ignore-tags from watch_run_perf and forbid anomaly watcher tag suppression |
@@ -62,6 +64,4 @@ Create `docs/agents/journal/YYYY-MM-DD/JRN-YYYYMMDD-NN.md` (with frontmatter or 
 | [JRN-20261213-07](journal/2026-12-13/JRN-20261213-07.md) | 2026-12-13 16:31:00 | steering | Enforce upfront fused-kernel library checks (SDPA/fla)+CPU/TPU fallback and fix-not-suggest discipline |
 | [JRN-20261213-06](journal/2026-12-13/JRN-20261213-06.md) | 2026-12-13 16:01:00 | steering | Add per-case agent-eval telemetry, Pro-tier grader policy (configs/agent_eval.json), eval-harness RSI, and drive all 15 suites to 100% pass |
 | [JRN-20261213-05](journal/2026-12-13/JRN-20261213-05.md) | 2026-12-13 15:35:00 | steering | Generic Pro-medium grader policy in configs/agent_eval.json, mechanical resolved-model verification, and eval-harness RSI |
-| [JRN-20261213-04](journal/2026-12-13/JRN-20261213-04.md) | 2026-12-13 15:16:00 | fix | Enforce hardware-floor audit upfront at feature-authoring time + fix GPU/val loops |
-| [JRN-20261213-03](journal/2026-12-13/JRN-20261213-03.md) | 2026-12-13 14:43:00 | mistake | Never report Ep 2-3 as clean while [PERF WARNING] banners fire; fix --reuse-session SSD cache bypass, parallel song prefetch, and DeltaNet O(log N) scan |
 *(Older entries archived in [journal/INDEX_ARCHIVE.md](journal/INDEX_ARCHIVE.md).)*

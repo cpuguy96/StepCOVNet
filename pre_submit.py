@@ -14,6 +14,13 @@ DEFAULT_WARN_TEST_SECONDS = 60.0
 _XDIST_BYTES_PER_WORKER = int(2.5 * 1024**3)
 _XDIST_OS_RESERVE_BYTES = int(3.0 * 1024**3)
 _XDIST_AVAIL_HEADROOM_BYTES = int(1.5 * 1024**3)
+_LOCAL_TRAINING_MIN_AVAIL_BYTES = int(6.0 * 1024**3)
+_LOCAL_TRAINING_SCRIPTS = (
+    "train_selection.py",
+    "train_itgpt_placement.py",
+    "train_ddcl_placement.py",
+    "train_ddc_placement.py",
+)
 
 
 def _get_total_memory_bytes() -> int | None:
@@ -65,6 +72,55 @@ def _resolve_xdist_workers() -> str:
         if ram_cap < cpu_count:
             return str(ram_cap)
     return "auto"
+
+
+def _find_active_local_training_pids() -> list[tuple[int, str]]:
+    """Return ``[(pid, script_name)]`` for active local training processes on Linux."""
+    proc = pathlib.Path("/proc")
+    if not proc.is_dir():
+        return []
+    me = os.getpid()
+    found: list[tuple[int, str]] = []
+    for entry in proc.iterdir():
+        if not entry.name.isdigit():
+            continue
+        pid = int(entry.name)
+        if pid == me:
+            continue
+        try:
+            raw = (entry / "cmdline").read_bytes()
+        except OSError:
+            continue
+        if not raw:
+            continue
+        cmdline = raw.decode("utf-8", errors="ignore").replace("\x00", " ")
+        for script in _LOCAL_TRAINING_SCRIPTS:
+            if script in cmdline and "python" in cmdline.lower():
+                found.append((pid, script))
+                break
+    return found
+
+
+def _guard_local_training_ram_pressure() -> None:
+    """Refuse heavy local checks when live training leaves <6 GiB RAM available."""
+    active = _find_active_local_training_pids()
+    if not active:
+        return
+    avail = _get_available_memory_bytes()
+    if avail is None or avail >= _LOCAL_TRAINING_MIN_AVAIL_BYTES:
+        return
+    avail_gib = avail / float(1024**3)
+    procs = ", ".join(f"{script}(pid={pid})" for pid, script in active)
+    print(
+        f"Error: active local training detected ({procs}) with only "
+        f"{avail_gib:.2f} GiB MemAvailable (< 6.0 GiB); refusing to launch "
+        "memory-heavy pyright/pytest to avoid OOM-killing training.\n"
+        "Wait for training to finish, pass --skip-pyright --skip-tests, or "
+        "override with --allow-under-training.",
+        file=sys.stderr,
+        flush=True,
+    )
+    raise SystemExit(1)
 
 
 def _repo_root() -> pathlib.Path:
@@ -379,6 +435,14 @@ def main(argv: list[str] | None = None) -> None:
             "seconds (0 disables)."
         ),
     )
+    parser.add_argument(
+        "--allow-under-training",
+        action="store_true",
+        help=(
+            "Allow memory-heavy pyright/pytest even when an active local "
+            "training job leaves <6 GiB MemAvailable."
+        ),
+    )
     args = parser.parse_args(argv)
     if args.fast:
         args.skip_install = True
@@ -410,6 +474,11 @@ def main(argv: list[str] | None = None) -> None:
                 flush=True,
             )
             raise SystemExit(1)
+
+    if not args.allow_under_training and (
+        not args.skip_pyright or not args.skip_tests or not args.skip_nbmake
+    ):
+        _guard_local_training_ram_pressure()
 
     if not args.skip_install:
         _run_step(
