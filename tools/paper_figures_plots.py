@@ -268,15 +268,15 @@ def build_f4_e2e_ood_and_anatomy(
         "HoldAct\nRecal",
         "Tri-SSL\nBal8m",
         "+s1jit06\n(12-13)",
-        "44k+MG\nkindcal",
+        "44k+MG\nkindcal+sjd",
     ]
     allpad_hist = np.array([0.9125, 0.9139, 0.9134, 0.9144, 0.91494, 0.91506])
     cute_hist = np.array([0.9099, 0.9109, 0.9111, 0.9120, 0.91333, 0.91390])
     sweet3_hist = np.array([0.9115, 0.9152, 0.9149, 0.9160, 0.91706, 0.91801])
-    # Paired HEAD repro (x=5) -> Promoted 44k+MG kindcal (x=6)
-    allpad_pair = np.array([0.91485, 0.91544])
-    cute_pair = np.array([0.91336, 0.91368])
-    sweet3_pair = np.array([0.91831, 0.91888])
+    # Paired HEAD repro (x=5) -> Promoted 44k+MG kindcal + sjd0.5 (x=6)
+    allpad_pair = np.array([0.91485, 0.91579])
+    cute_pair = np.array([0.91336, 0.91354])
+    sweet3_pair = np.array([0.91831, 0.91926])
     x1 = np.arange(len(milestones))
     x_hist = x1[:6]
     x_pair = x1[5:]
@@ -356,9 +356,9 @@ def build_f4_e2e_ood_and_anatomy(
     )
 
     for val, col, dy, txt in [
-        (sweet3_pair[1], PALETTE["teal"], 0.00038, "0.9189 (+5.7b)"),
-        (allpad_pair[1], PALETTE["navy"], 0.00038, "0.9154 (+5.8b)"),
-        (cute_pair[1], PALETTE["vermilion"], -0.00062, "0.9137 (+3.2b)"),
+        (sweet3_pair[1], PALETTE["teal"], 0.00038, "0.9193 (+9.5b)"),
+        (allpad_pair[1], PALETTE["navy"], 0.00038, "0.9158 (+9.4b)"),
+        (cute_pair[1], PALETTE["vermilion"], -0.00062, "0.9135 (+1.8b)"),
     ]:
         ax1.text(
             x1[-1] + 0.04,
@@ -374,7 +374,7 @@ def build_f4_e2e_ood_and_anatomy(
     ax1.text(
         2.55,
         0.9189,
-        "Blind MG OOD (198ch): 0.8855 (+1.2b)\n(+21b ev20, 2-4x fewer ds; dashed=paired repro)",
+        "Blind MG OOD (198ch): 0.8857 (+3.2b)\n(+21b ev20, -16% fjack; dashed=paired repro)",
         ha="center",
         va="top",
         fontsize=6.8,
@@ -386,7 +386,7 @@ def build_f4_e2e_ood_and_anatomy(
     ax1.set_xticks(x1)
     ax1.set_xticklabels(milestones, fontsize=7.8)
     ax1.set_xlim(-0.35, 6.48)
-    ax1.set_ylim(0.9090, 0.9202)
+    ax1.set_ylim(0.9090, 0.9206)
     ax1.set_ylabel("M-e2e-11g Composite e2e_score")
     ax1.set_title("(a) 11-Guardrail ID & Blind OOD Sweep (4/4 Paired Sweep)")
     ax1.grid(True, alpha=0.55)

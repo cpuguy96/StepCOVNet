@@ -221,7 +221,7 @@ def build_f1_pipeline(out_dir: pathlib.Path) -> tuple[pathlib.Path, pathlib.Path
         0.325,
         h_bot,
         "5. Stage-2 Selection (MG 8m + kindcal)",
-        "4 Klein-4 families: DeltaNet, GLA, ITGPT, DDCL\nCausal Motif v2 + hdur_only + Clean MG 8m\nkindcal s1jit15_ss15 MetaStacker (228v OOF 0.7264)\nMBR Beam=4 + uniform HoldAct priors (a=2.4)",
+        "4 Klein-4 families: DeltaNet, GLA, ITGPT, DDCL\nCausal Motif v2 + hdur_only + Clean MG 8m\nkindcal s1jit15_ss15 MetaStacker (228v OOF 0.7264)\nMBR Beam=4 + HoldAct (a=2.4) + stream jump damp 0.5",
         facecolor="#FDF2F8",
         edgecolor=PALETTE["purple"],
     )
@@ -232,7 +232,7 @@ def build_f1_pipeline(out_dir: pathlib.Path) -> tuple[pathlib.Path, pathlib.Path
         0.225,
         h_bot,
         "6. .sm Export & M-e2e-11g",
-        "Playable 5-diff StepMania .sm\n11/11 Guardrails PASS (4/4)\nAllPAD 0.9154 | Cute 0.9137\nSweet3 0.9189 | MG OOD 0.8855",
+        "Playable 5-diff StepMania .sm\n11/11 Guardrails PASS (4/4)\nAllPAD 0.9158 | Cute 0.9135\nSweet3 0.9193 | MG OOD 0.8857",
         facecolor="#F0FDF4",
         edgecolor=PALETTE["navy"],
     )
