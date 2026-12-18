@@ -1,0 +1,132 @@
+from __future__ import annotations
+
+import pathlib
+import tempfile
+
+import numpy as np
+import pytest
+
+from stepcovnet.stage2 import constants
+from tools import logit_sandbox_io, logit_sandbox_opt
+
+
+def _make_cache(
+    tmp_path: pathlib.Path, *, overconfident: bool = False
+) -> logit_sandbox_io.Stage2Cache:
+    rng = np.random.default_rng(7)
+    n_models, n_songs, steps_per_song = 4, 6, 40
+    n_steps = n_songs * steps_per_song
+    n_classes = constants.N_ARROW_CLASSES
+    jump_idx = int(np.flatnonzero(np.asarray(constants.IS_JUMP_CLASS))[0])
+    hs_idx = int(np.flatnonzero(np.asarray(constants.IS_HOLD_START_CLASS))[0])
+    targets = rng.integers(0, 16, size=n_steps, dtype=np.int64)
+    targets[::7] = jump_idx
+    targets[::11] = hs_idx
+
+    song_ids = np.repeat([f"song_{i}" for i in range(n_songs)], steps_per_song)
+    chart_ids = np.repeat(np.arange(n_songs, dtype=np.int64), steps_per_song)
+    chart_densities = np.array([0.22, 0.35, 1.2, 1.5, 1.8, 2.1], dtype=np.float64)
+
+    logits = rng.normal(0.0, 0.4, size=(n_models, n_steps, n_classes)).astype(
+        np.float32
+    )
+    scale = 4.5 if overconfident else 2.6
+    rows = np.arange(n_steps)
+    logits[0, rows, targets] += scale
+    logits[1, rows, targets] += np.where(rows % 2 == 0, 1.2, 3.2)
+    logits[2, rows, targets] += 0.3
+    logits[3] = logits[0] + rng.normal(0.0, 1.2, size=logits[0].shape).astype(
+        np.float32
+    )
+
+    bundle = tmp_path / "synthetic_opt.npz"
+    np.savez(
+        bundle,
+        model_names=np.array([f"m{i}" for i in range(n_models)]),
+        logits=logits,
+        targets=targets,
+        song_ids=song_ids,
+        chart_ids=chart_ids,
+        chart_densities=chart_densities,
+    )
+    return logit_sandbox_io.load_stage2_bundle_npz(bundle)
+
+
+def test_make_song_cv_folds_has_zero_song_leakage() -> None:
+    song_ids = np.array(["a"] * 10 + ["b"] * 9 + ["c"] * 8 + ["d"] * 7 + ["e"] * 6)
+    folds = logit_sandbox_opt.make_song_cv_folds(song_ids, n_folds=5)
+    assert len(folds) == 5
+    seen_val: list[int] = []
+    for tr_idx, va_idx in folds:
+        assert set(song_ids[tr_idx]).isdisjoint(set(song_ids[va_idx]))
+        seen_val.extend(va_idx.tolist())
+    assert sorted(seen_val) == list(range(song_ids.size))
+    with pytest.raises(ValueError, match="at least 2"):
+        logit_sandbox_opt.make_song_cv_folds(np.array(["only"] * 5), n_folds=5)
+
+
+@pytest.mark.parametrize("method", ["slsqp", "dirichlet", "nelder_mead"])
+def test_fit_simplex_weights_nll_prefers_strong_model(method: str) -> None:
+    p_true = np.array(
+        [[0.85, 0.80, 0.90, 0.75, 0.88, 0.82], [0.10, 0.15, 0.05, 0.20, 0.12, 0.18]],
+        dtype=np.float64,
+    )
+    w = logit_sandbox_opt.fit_simplex_weights_nll(p_true, method=method, seed=1)
+    assert np.isclose(w.sum(), 1.0, atol=1e-6)
+    assert np.all(w >= 0.0)
+    assert w[0] > 0.85
+
+
+def test_fit_simplex_weights_l2_and_validation() -> None:
+    p_true = np.array([[0.8, 0.8, 0.7], [0.4, 0.3, 0.5]], dtype=np.float64)
+    w_free = logit_sandbox_opt.fit_simplex_weights_nll(p_true, l2_reg=0.0)
+    w_reg = logit_sandbox_opt.fit_simplex_weights_nll(p_true, l2_reg=10.0)
+    assert abs(w_reg[0] - 0.5) < abs(w_free[0] - 0.5)
+    np.testing.assert_allclose(
+        logit_sandbox_opt.fit_simplex_weights_nll(p_true[:1]), np.array([1.0])
+    )
+    with pytest.raises(ValueError, match="Unsupported"):
+        logit_sandbox_opt.fit_simplex_weights_nll(p_true, method="invalid")
+
+
+def test_blend_pruning_and_low_density_calibration() -> None:
+    with tempfile.TemporaryDirectory() as td:
+        cache = _make_cache(pathlib.Path(td), overconfident=True)
+        blend = logit_sandbox_opt.optimize_stage2_blend_cv(cache, n_folds=3)
+        assert blend["n_models"] == 4
+        assert blend["metrics_at_mean_weights"]["n_steps"] == cache.n_steps
+        pruning = logit_sandbox_opt.prune_ensemble_pareto(cache, n_folds=3)
+        assert len(pruning["frontier"]) == 4
+        assert pruning["frontier"][0]["speedup_vs_full"] == pytest.approx(4.0)
+        assert pruning["frontier"][-1]["speedup_vs_full"] == pytest.approx(1.0)
+        w = np.array([blend["mean_oof_weights"][n] for n in cache.model_names])
+        cal = logit_sandbox_opt.sweep_low_density_calibration_cv(cache, w, n_folds=3)
+        assert cal["status"] == "ok"
+        assert cal["n_steps"] == 80
+        empty_cal = logit_sandbox_opt.sweep_low_density_calibration_cv(
+            cache, w, max_eff_td=0.01
+        )
+        assert empty_cal["status"] == "no_low_density_steps"
+
+
+def test_optimize_stage1_blend_cv_separates_onset_and_hold() -> None:
+    n = 60
+    song_ids = np.repeat(["s0", "s1", "s2", "s3"], 15)
+    y_on = (np.arange(n) % 3 == 0).astype(np.float64)
+    y_hd = (np.arange(n) % 4 == 0).astype(np.float64)
+    s1_cache = logit_sandbox_io.Stage1Cache(
+        model_names=("s1_m0", "s1_m1"),
+        onset_probs=np.stack(
+            [np.where(y_on == 1, 0.9, 0.1), np.where(y_on == 1, 0.55, 0.45)]
+        ),
+        onset_targets=y_on,
+        song_ids=song_ids,
+        hold_probs=np.stack(
+            [np.where(y_hd == 1, 0.55, 0.45), np.where(y_hd == 1, 0.92, 0.08)]
+        ),
+        hold_targets=y_hd,
+        hold_song_ids=song_ids,
+    )
+    res = logit_sandbox_opt.optimize_stage1_blend_cv(s1_cache, n_folds=4)
+    assert res["onset"]["mean_oof_weights"]["s1_m0"] > 0.9
+    assert res["hold"]["mean_oof_weights"]["s1_m1"] > 0.9
