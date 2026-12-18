@@ -89,6 +89,7 @@ class DdcClstmPlacementModel(nn.Module):
         lstm_layers: int = constants.LSTM_LAYERS,
         dropout_rate: float = constants.DROPOUT_RATE,
         dnn_sizes: tuple[int, ...] = constants.DNN_SIZES,
+        use_rnn_proj: bool = True,
     ) -> None:
         super().__init__()
         if lstm_layers < 1:
@@ -99,23 +100,28 @@ class DdcClstmPlacementModel(nn.Module):
         self.lstm_layers = int(lstm_layers)
         self.dropout_rate = float(dropout_rate)
         self.dnn_sizes = tuple(int(w) for w in dnn_sizes)
+        self.use_rnn_proj = bool(use_rnn_proj)
 
         self.ddc_cnn = DdcPerFrameCNN()
         cnn_out_dim = 7 * 8 * constants.CNN_FILTERS[1]  # 1120
-        self.rnn_proj = nn.Linear(
-            cnn_out_dim + constants.N_DIFFICULTIES, self.lstm_units
-        )
-        _init_xavier_uniform(self.rnn_proj)
+        merged_dim = cnn_out_dim + constants.N_DIFFICULTIES
+        if self.use_rnn_proj:
+            self.rnn_proj: nn.Linear | None = nn.Linear(merged_dim, self.lstm_units)
+            _init_xavier_uniform(self.rnn_proj)
+            first_lstm_in = self.lstm_units
+        else:
+            self.rnn_proj = None
+            first_lstm_in = merged_dim
 
         self.lstms = nn.ModuleList(
             [
                 nn.LSTM(
-                    input_size=self.lstm_units,
+                    input_size=first_lstm_in if idx == 0 else self.lstm_units,
                     hidden_size=self.lstm_units,
                     num_layers=1,
                     batch_first=True,
                 )
-                for _ in range(self.lstm_layers)
+                for idx in range(self.lstm_layers)
             ]
         )
         self.lstm_dropouts = nn.ModuleList(
@@ -147,7 +153,7 @@ class DdcClstmPlacementModel(nn.Module):
         merged = torch.cat(
             [conv_flat, inputs["difficulty"].to(conv_flat.dtype)], dim=-1
         )
-        hidden = self.rnn_proj(merged)
+        hidden = self.rnn_proj(merged) if self.rnn_proj is not None else merged
         for lstm, drop in zip(self.lstms, self.lstm_dropouts, strict=True):
             hidden, _ = lstm(hidden)
             hidden = drop(hidden)
@@ -175,12 +181,15 @@ class DdcClstmPlacementModel(nn.Module):
         Returns:
             JSON-serializable constructor kwargs mapping.
         """
-        return {
+        cfg: dict[str, object] = {
             "lstm_units": self.lstm_units,
             "lstm_layers": self.lstm_layers,
             "dropout_rate": self.dropout_rate,
             "dnn_sizes": list(self.dnn_sizes),
         }
+        if not self.use_rnn_proj:
+            cfg["use_rnn_proj"] = False
+        return cfg
 
 
 def build_clstm_placement_model(
@@ -189,6 +198,7 @@ def build_clstm_placement_model(
     lstm_layers: int = constants.LSTM_LAYERS,
     dropout_rate: float = constants.DROPOUT_RATE,
     dnn_sizes: tuple[int, ...] = constants.DNN_SIZES,
+    use_rnn_proj: bool = True,
 ) -> DdcClstmPlacementModel:
     """Build the PyTorch DDC C-LSTM placement network.
 
@@ -197,6 +207,8 @@ def build_clstm_placement_model(
         lstm_layers: Number of stacked LSTM layers.
         dropout_rate: Dropout after each LSTM and dense layer.
         dnn_sizes: Fully-connected hidden widths.
+        use_rnn_proj: Insert linear projection to ``lstm_units`` before LSTM stack;
+            set ``False`` for paper-faithful direct ``1125``-d LSTM input.
 
     Returns:
         Instantiated :class:`DdcClstmPlacementModel`.
@@ -206,4 +218,5 @@ def build_clstm_placement_model(
         lstm_layers=lstm_layers,
         dropout_rate=dropout_rate,
         dnn_sizes=tuple(dnn_sizes),
+        use_rnn_proj=use_rnn_proj,
     )

@@ -145,6 +145,7 @@ def train_placement(
         lstm_layers=experiment.model.lstm_layers,
         dropout_rate=experiment.model.dropout_rate,
         dnn_sizes=tuple(experiment.model.dnn_sizes),
+        use_rnn_proj=(experiment.model.use_rnn_proj and not experiment.paper_faithful),
     ).to(target_device)
 
     optimizer = torch.optim.SGD(

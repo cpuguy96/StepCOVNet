@@ -24,6 +24,11 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--batch_size", type=int, default=None)
     parser.add_argument("--steps_per_epoch", type=int, default=None)
     parser.add_argument("--model_output_dir", type=str, default=None)
+    parser.add_argument(
+        "--paper_faithful",
+        action="store_true",
+        help="Disable rnn_proj and default batch_size to 256 (paper settings)",
+    )
     return parser
 
 
@@ -39,6 +44,8 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     wsl_gpu.guard_pytorch_gpu_job(__file__)
     experiment = config.PlacementExperimentConfig.from_json(args.config)
+    if args.paper_faithful:
+        experiment.apply_paper_faithful()
     if args.epochs is not None:
         experiment.run.epoch = args.epochs
     if args.batch_size is not None:

@@ -51,6 +51,7 @@ class PlacementModelConfig(_DataclassConfigMixin):
         lstm_layers: Number of stacked LSTM layers.
         dropout_rate: Dropout after LSTM and dense layers.
         dnn_sizes: Fully-connected hidden widths.
+        use_rnn_proj: Linear projection before LSTM (``False`` matches paper).
     """
 
     lstm_units: int = constants.LSTM_UNITS
@@ -59,6 +60,7 @@ class PlacementModelConfig(_DataclassConfigMixin):
     dnn_sizes: list[int] = dataclasses.field(
         default_factory=lambda: list(constants.DNN_SIZES)
     )
+    use_rnn_proj: bool = True
 
     def __post_init__(self) -> None:
         """Validate model hyperparameters.
@@ -117,6 +119,7 @@ class PlacementExperimentConfig(_DataclassConfigMixin):
         dataset: Data loading and batching.
         model: C-LSTM widths.
         run: Optimizer and artifact paths.
+        paper_faithful: Opt-in flag to use ``batch_size=256`` and ``use_rnn_proj=False``.
     """
 
     dataset: PlacementDatasetConfig
@@ -124,6 +127,17 @@ class PlacementExperimentConfig(_DataclassConfigMixin):
         default_factory=PlacementModelConfig
     )
     run: PlacementRunConfig = dataclasses.field(default_factory=PlacementRunConfig)
+    paper_faithful: bool = False
+
+    def __post_init__(self) -> None:
+        if self.paper_faithful:
+            self.apply_paper_faithful()
+
+    def apply_paper_faithful(self) -> None:
+        """Enable paper-faithful settings (no ``rnn_proj``, ``batch_size=256``)."""
+        self.paper_faithful = True
+        self.dataset.batch_size = constants.PAPER_BATCH_SIZE
+        self.model.use_rnn_proj = False
 
     @classmethod
     def from_dict(cls, data: dict) -> PlacementExperimentConfig:
@@ -139,4 +153,5 @@ class PlacementExperimentConfig(_DataclassConfigMixin):
             dataset=PlacementDatasetConfig.from_dict(data["dataset"]),
             model=PlacementModelConfig.from_dict(data.get("model") or {}),
             run=PlacementRunConfig.from_dict(data.get("run") or {}),
+            paper_faithful=bool(data.get("paper_faithful", False)),
         )

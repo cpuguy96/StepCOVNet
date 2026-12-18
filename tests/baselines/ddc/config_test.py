@@ -5,7 +5,7 @@ import pathlib
 import tempfile
 import unittest
 
-from stepcovnet.baselines.ddc import config
+from stepcovnet.baselines.ddc import config, constants
 
 
 class DdcConfigTest(unittest.TestCase):
@@ -54,6 +54,34 @@ class DdcConfigTest(unittest.TestCase):
             config.PlacementRunConfig(epoch=0)
         with self.assertRaises(ValueError):
             config.PlacementRunConfig(learning_rate=0.0)
+
+    def test_paper_faithful_opt_in_and_default_unchanged(self):
+        default_exp = config.PlacementExperimentConfig(
+            dataset=config.PlacementDatasetConfig(training_index_path="x"),
+        )
+        self.assertFalse(default_exp.paper_faithful)
+        self.assertTrue(default_exp.model.use_rnn_proj)
+        self.assertEqual(default_exp.dataset.batch_size, 32)
+
+        full = config.PlacementExperimentConfig.from_json(
+            "configs/baselines/placement_fraxtil.json"
+        )
+        self.assertFalse(full.paper_faithful)
+        self.assertTrue(full.model.use_rnn_proj)
+        self.assertEqual(full.dataset.batch_size, 32)
+
+        paper_exp = config.PlacementExperimentConfig(
+            dataset=config.PlacementDatasetConfig(training_index_path="x"),
+            paper_faithful=True,
+        )
+        self.assertTrue(paper_exp.paper_faithful)
+        self.assertFalse(paper_exp.model.use_rnn_proj)
+        self.assertEqual(paper_exp.dataset.batch_size, constants.PAPER_BATCH_SIZE)
+
+        loaded = config.PlacementExperimentConfig.from_dict(paper_exp.as_dict())
+        self.assertTrue(loaded.paper_faithful)
+        self.assertFalse(loaded.model.use_rnn_proj)
+        self.assertEqual(loaded.dataset.batch_size, constants.PAPER_BATCH_SIZE)
 
 
 if __name__ == "__main__":

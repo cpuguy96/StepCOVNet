@@ -96,6 +96,58 @@ class DdcModelsTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             models.build_clstm_placement_model(lstm_units=0)
 
+    def test_clstm_paper_faithful_no_rnn_proj_and_default_unchanged(self) -> None:
+        torch.manual_seed(123)
+        default_m = models.build_clstm_placement_model(
+            lstm_units=16,
+            lstm_layers=2,
+            dropout_rate=0.0,
+            dnn_sizes=(8,),
+        )
+        self.assertIsNotNone(default_m.rnn_proj)
+        self.assertEqual(default_m.lstms[0].input_size, 16)
+        self.assertNotIn("use_rnn_proj", default_m.model_config())
+
+        torch.manual_seed(123)
+        explicit_old = models.build_clstm_placement_model(
+            lstm_units=16,
+            lstm_layers=2,
+            dropout_rate=0.0,
+            dnn_sizes=(8,),
+            use_rnn_proj=True,
+        )
+        audio = torch.randn(
+            1, 5, constants.CONTEXT_FRAMES, constants.N_MELS, constants.N_CHANNELS
+        )
+        diff = torch.zeros(1, 5, constants.N_DIFFICULTIES)
+        diff[..., 0] = 1.0
+        default_m.eval()
+        explicit_old.eval()
+        with torch.no_grad():
+            torch.testing.assert_close(
+                default_m.forward_logits({"audio": audio, "difficulty": diff}),
+                explicit_old.forward_logits({"audio": audio, "difficulty": diff}),
+                rtol=0.0,
+                atol=0.0,
+            )
+
+        paper_m = models.build_clstm_placement_model(
+            lstm_units=16,
+            lstm_layers=2,
+            dropout_rate=0.0,
+            dnn_sizes=(8,),
+            use_rnn_proj=False,
+        )
+        self.assertIsNone(paper_m.rnn_proj)
+        expected_in = 7 * 8 * constants.CNN_FILTERS[1] + constants.N_DIFFICULTIES
+        self.assertEqual(paper_m.lstms[0].input_size, expected_in)
+        self.assertEqual(paper_m.lstms[1].input_size, 16)
+        self.assertFalse(paper_m.model_config()["use_rnn_proj"])
+        paper_m.eval()
+        with torch.no_grad():
+            out = paper_m({"audio": audio, "difficulty": diff})
+        self.assertEqual(tuple(out.shape), (1, 5, 1))
+
 
 if __name__ == "__main__":
     unittest.main()
