@@ -1,0 +1,120 @@
+#!/usr/bin/env python3
+"""CLI runner for eval-time adversarial audio invariance gating on ID canaries."""
+
+from __future__ import annotations
+
+import argparse
+import collections.abc as cabc
+import json
+import pathlib
+import sys
+
+from stepcovnet.e2e_eval import adversarial_audio, dataset, types
+from stepcovnet.generator import preset_loading, presets
+
+
+def _build_parser() -> argparse.ArgumentParser:
+    """Return argument parser for adversarial audio invariance gating."""
+    p = argparse.ArgumentParser(
+        description="ID-only adversarial audio invariance gate."
+    )
+    p.add_argument("--suite-name", default="allpad_mg_id_canary")
+    p.add_argument(
+        "--training-index", dest="training_indices", action="append", default=[]
+    )
+    p.add_argument("--split", choices=("train", "val"), default="val")
+    p.add_argument(
+        "--max-songs", type=int, default=adversarial_audio.DEFAULT_CANARY_SONGS
+    )
+    p.add_argument("--seed", type=int, default=42)
+    p.add_argument("--preset", default=None)
+    p.add_argument("--mode", default=types.MODE_E2E)
+    p.add_argument("--device", default="cpu")
+    p.add_argument("--transforms", default="")
+    p.add_argument("--dry-run", action="store_true")
+    p.add_argument("--clip-sec", type=float, default=8.0)
+    p.add_argument(
+        "--sample-rate", type=int, default=adversarial_audio.DEFAULT_SAMPLE_RATE
+    )
+    p.add_argument("--max-ev20-drop", type=float, default=0.05)
+    p.add_argument("--max-hold-f1-drop", type=float, default=0.08)
+    p.add_argument("--max-jump-f1-drop", type=float, default=0.08)
+    p.add_argument("--max-abs-density-delta", type=float, default=0.08)
+    p.add_argument("--min-invariance-score", type=float, default=0.85)
+    p.add_argument("--out-json", default=None)
+    p.add_argument("--out-md", default=None)
+    p.add_argument("--fail-on-warn", action="store_true")
+    return p
+
+
+def main(argv: cabc.Sequence[str] | None = None) -> int:
+    """Run adversarial audio invariance CLI and emit Markdown / JSON reports."""
+    args = _build_parser().parse_args(list(argv) if argv is not None else None)
+    adversarial_audio.validate_id_only_suite(
+        args.suite_name, training_index_paths=args.training_indices
+    )
+    thresholds = adversarial_audio.InvarianceThresholds(
+        max_ev20_drop=float(args.max_ev20_drop),
+        max_hold_f1_drop=float(args.max_hold_f1_drop),
+        max_jump_f1_drop=float(args.max_jump_f1_drop),
+        max_abs_density_delta=float(args.max_abs_density_delta),
+        min_invariance_score=float(args.min_invariance_score),
+    )
+    tx_filter = [
+        x.strip() for x in str(args.transforms).split(",") if x.strip()
+    ] or None
+    audio_map = None
+    if args.training_indices:
+        songs = dataset.load_e2e_song_groups(args.training_indices, split=args.split)
+    elif args.dry_run:
+        songs, audio_map = adversarial_audio.build_synthetic_canary_songs(
+            args.max_songs,
+            clip_sec=float(args.clip_sec),
+            sample_rate=int(args.sample_rate),
+        )
+    else:
+        raise ValueError("Provide --training-index or pass --dry-run.")
+    onset_model = arrow_model = None
+    if not args.dry_run:
+        if not args.preset:
+            raise ValueError("Provide --preset for real evaluation or pass --dry-run.")
+        gen_preset = presets.load_preset(args.preset)
+        onset_model = preset_loading.load_preset_stage1_model(
+            gen_preset, device=args.device
+        )
+        arrow_model = preset_loading.load_preset_stage2_model(
+            gen_preset, device=args.device
+        )
+    report = adversarial_audio.run_adversarial_invariance_gate(
+        songs,
+        suite_name=args.suite_name,
+        training_index_paths=args.training_indices,
+        audio_by_song=audio_map,
+        transform_filter=tx_filter,
+        thresholds=thresholds,
+        max_songs=int(args.max_songs),
+        seed=int(args.seed),
+        mode=args.mode,
+        onset_model=onset_model,
+        arrow_model=arrow_model,
+        device=args.device,
+        dry_run=bool(args.dry_run),
+        clip_sec=float(args.clip_sec) if args.dry_run else 0.0,
+    )
+    md = adversarial_audio.render_invariance_markdown(report)
+    if args.out_json:
+        out_j = pathlib.Path(args.out_json)
+        out_j.parent.mkdir(parents=True, exist_ok=True)
+        out_j.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+    if args.out_md:
+        out_m = pathlib.Path(args.out_md)
+        out_m.parent.mkdir(parents=True, exist_ok=True)
+        out_m.write_text(md, encoding="utf-8")
+    print(md, end="")
+    if args.fail_on_warn and report["verdict"] != adversarial_audio.VERDICT_PASS:
+        return 2
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))
