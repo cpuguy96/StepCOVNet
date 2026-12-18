@@ -84,7 +84,7 @@ class AuditSwarmBurnTest(unittest.TestCase):
                             "input_tokens": 10000,
                             "cache_read_tokens": 220000,
                             "output_tokens": 500,
-                            "model": "gemini-4-hydrogen-high",
+                            "model": "gemini-4-helium-high",
                         }
                     )
                     + "\n",
@@ -191,7 +191,7 @@ class AuditSwarmBurnTest(unittest.TestCase):
                             "input_tokens": fi,
                             "cache_read_tokens": cr,
                             "output_tokens": 200,
-                            "model": "gemini-4-hydrogen-high",
+                            "model": "gemini-4-helium-high",
                         }
                     )
                     + "\n",
@@ -267,7 +267,7 @@ class AuditSwarmBurnTest(unittest.TestCase):
                             "input_tokens": fi,
                             "cache_read_tokens": cr,
                             "output_tokens": out,
-                            "model": "gemini-4-hydrogen-low",
+                            "model": "gemini-4-helium-low",
                         }
                     )
                     + "\n",

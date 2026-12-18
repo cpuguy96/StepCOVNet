@@ -8,7 +8,7 @@
     "tier": "pro",
     "effort": "medium",
     "required_model_substrings": ["pro", "neon"],
-    "forbidden_model_substrings": ["flash", "hydrogen", "lite", "mini"],
+    "forbidden_model_substrings": ["flash", "helium", "hydrogen", "lite", "mini"],
     "required_effort_substrings": [],
     "backend_defaults": {
       "gemini": "gemini-2.5-pro",

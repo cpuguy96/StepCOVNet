@@ -735,10 +735,10 @@ class ScoreAndHillClimbDiffTest(unittest.TestCase):
                 "baseline telemetry on all matched cases (2/3", out_base_miss.getvalue()
             )
 
-            # Hydrogen xhigh or wrong-effort grader fails --strict grader policy check.
+            # Helium xhigh or wrong-effort grader fails --strict grader policy check.
             bad_grader = copy.deepcopy(good)
             bad_grader["behavior_predictions"]["b-1"]["grader_telemetry"] = {
-                "model": "gemini-4-hydrogen-tiered-xhigh",
+                "model": "gemini-4-helium-tiered-xhigh",
                 "turns": 1,
             }
             bad_grader_p = root / "bad_grader.json"

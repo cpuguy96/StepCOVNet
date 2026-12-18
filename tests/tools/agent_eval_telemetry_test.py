@@ -302,8 +302,8 @@ class TelemetrySummaryAndEfficiencyDiffTest(unittest.TestCase):
 
     def test_grader_model_policy_resolution_and_validation(self) -> None:
         live_models = [
-            "gemini-4-hydrogen-tiered-high",
-            "gemini-4-hydrogen-tiered-xhigh",
+            "gemini-4-helium-tiered-high",
+            "gemini-4-helium-tiered-xhigh",
             "gemini-4-neon-high",
             "gemini-4-neon-medium",
         ]
@@ -323,8 +323,8 @@ class TelemetrySummaryAndEfficiencyDiffTest(unittest.TestCase):
         self.assertEqual(
             tele_mod.validate_grader_model("gemini-2.5-pro", effort="medium"), []
         )
-        hydro_errs = tele_mod.validate_grader_model("gemini-4-hydrogen-tiered-xhigh")
-        self.assertTrue(any("forbidden" in e for e in hydro_errs))
+        helium_errs = tele_mod.validate_grader_model("gemini-4-helium-tiered-xhigh")
+        self.assertTrue(any("forbidden" in e for e in helium_errs))
         flash_errs = tele_mod.validate_grader_model("gemini-2.5-flash")
         self.assertTrue(any("forbidden" in e for e in flash_errs))
 
