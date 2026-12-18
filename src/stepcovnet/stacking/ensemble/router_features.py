@@ -22,8 +22,15 @@ def build_rich_meta_router_cols(
     chart: datasets.SelectionChart,
     per_model_probs: Sequence[np.ndarray],
     dataset_config: config.SelectionDatasetConfig | None = None,
+    *,
+    rich_router_feature_version: int = 1,
 ) -> list[np.ndarray]:
     """Build causal Klein-4 invariant rich step features for the OOF meta-router."""
+    ver = int(rich_router_feature_version)
+    if ver not in (1, 2):
+        raise ValueError(
+            f"rich_router_feature_version must be 1 or 2, got {rich_router_feature_version}"
+        )
     n = chart.n_steps
     n_models = max(1, len(per_model_probs))
     cols: list[np.ndarray] = []
@@ -147,14 +154,27 @@ def build_rich_meta_router_cols(
         ]
     )
 
-    fs = hold_state.compute_causal_foot_stance(chart.arrow_codes, chart.beats).astype(
-        np.float32
-    )
     step_pos = np.arange(n, dtype=np.float32)
+    if ver >= 2:
+        fs = (
+            chart.foot_stance
+            if chart.foot_stance is not None
+            else hold_state.compute_causal_foot_stance(
+                chart.arrow_codes, chart.beats, chart.times_sec
+            )
+        ).astype(np.float32)
+        fs_has_last = (fs[:, 0] + fs[:, 1]).astype(np.float32)
+        fs_k4_stats = (fs[:, 11:15].sum(axis=-1) / 2.0).astype(np.float32)
+    else:
+        fs = hold_state.compute_causal_foot_stance(
+            chart.arrow_codes, chart.beats
+        ).astype(np.float32)
+        fs_has_last = (fs[:, 8] + fs[:, 9]).astype(np.float32)
+        fs_k4_stats = (fs[:, 10:14].sum(axis=-1) / 2.0).astype(np.float32)
     cols.extend(
         [
-            (fs[:, 8] + fs[:, 9]).astype(np.float32),
-            (fs[:, 10:14].sum(axis=-1) / 2.0).astype(np.float32),
+            fs_has_last,
+            fs_k4_stats,
             (step_pos / max(1.0, float(n - 1))).astype(np.float32),
             (step_pos == 0.0).astype(np.float32),
         ]
@@ -168,11 +188,15 @@ def build_meta_router_features(
     *,
     rich_features: bool = False,
     dataset_config: config.SelectionDatasetConfig | None = None,
+    rich_router_feature_version: int = 1,
 ) -> np.ndarray:
     """Build label-free per-step rhythm and per-model uncertainty features."""
     if rich_features:
         cols = build_rich_meta_router_cols(
-            chart, per_model_probs, dataset_config=dataset_config
+            chart,
+            per_model_probs,
+            dataset_config=dataset_config,
+            rich_router_feature_version=rich_router_feature_version,
         )
         return np.stack(cols, axis=-1).astype(np.float32, copy=False)
 

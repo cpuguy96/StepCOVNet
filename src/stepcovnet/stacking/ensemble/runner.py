@@ -254,6 +254,7 @@ def evaluate_selection_ensemble(
     meta_router_folds: int = 5,
     meta_router_l2: float = 0.01,
     meta_router_rich_features: bool = False,
+    rich_router_feature_version: int = 1,
     meta_router_temp_scale: bool = False,
     meta_router_hybrid: bool = False,
     meta_router_mlp: bool = False,
@@ -283,6 +284,7 @@ def evaluate_selection_ensemble(
     top16_cand_hgb_weight: float = 0.20,
     top16_cand_hgb_geo: bool = False,
     top16_cand_regime_feats: bool = False,
+    top16_cand_guard_mv3_prev_cont: bool = False,
     top16_cand_slsqp_heads: bool = False,
     top16_cand_seq_neural: bool = False,
     top16_cand_seq_epochs: int = 30,
@@ -386,6 +388,11 @@ def evaluate_selection_ensemble(
         raise ValueError("top16_cand_mlp_hidden and top16_cand_mlp_epochs must be >= 1")
     if int(top16_cand_seq_epochs) < 1 or int(top16_cand_seq_dim) < 1:
         raise ValueError("top16_cand_seq_epochs and top16_cand_seq_dim must be >= 1")
+    if int(rich_router_feature_version) not in (1, 2):
+        raise ValueError(
+            "rich_router_feature_version must be 1 or 2, "
+            f"got {rich_router_feature_version}"
+        )
 
     norm_weights = common.normalize_weights(len(checkpoint_paths), weights)
     target_device = (
@@ -582,6 +589,7 @@ def evaluate_selection_ensemble(
                 cand_v3=bool(top16_cand_v3),
                 cand_weighted_family_feats=bool(cand_weighted_family_feats),
                 cand_regime_feats=bool(top16_cand_regime_feats),
+                cand_guard_mv3_prev_cont=bool(top16_cand_guard_mv3_prev_cont),
                 cand_slsqp_heads=bool(top16_cand_slsqp_heads),
                 model_families=report["model_types"],
                 cand_mlp_hidden=int(top16_cand_mlp_hidden),
@@ -623,6 +631,7 @@ def evaluate_selection_ensemble(
                 l2_reg=meta_router_l2,
                 blend_mode=blend_mode,
                 rich_features=meta_router_rich_features,
+                rich_router_feature_version=int(rich_router_feature_version),
                 temp_scale=meta_router_temp_scale,
                 hybrid=meta_router_hybrid,
                 mlp=meta_router_mlp,
@@ -653,6 +662,7 @@ def evaluate_selection_ensemble(
                 top16_cand_hgb_weight=float(top16_cand_hgb_weight),
                 top16_cand_hgb_geo=bool(top16_cand_hgb_geo),
                 top16_cand_regime_feats=bool(top16_cand_regime_feats),
+                top16_cand_guard_mv3_prev_cont=bool(top16_cand_guard_mv3_prev_cont),
                 top16_cand_slsqp_heads=bool(top16_cand_slsqp_heads),
                 top16_cand_seq_neural=bool(top16_cand_seq_neural),
                 top16_cand_seq_epochs=int(top16_cand_seq_epochs),
@@ -705,6 +715,7 @@ def evaluate_selection_ensemble(
                 cand_v3=bool(top16_cand_v3),
                 cand_weighted_family_feats=bool(cand_weighted_family_feats),
                 cand_regime_feats=bool(top16_cand_regime_feats),
+                cand_guard_mv3_prev_cont=bool(top16_cand_guard_mv3_prev_cont),
                 cand_slsqp_heads=bool(top16_cand_slsqp_heads),
                 model_families=report["model_types"],
                 cand_mlp_hidden=int(top16_cand_mlp_hidden),
@@ -746,6 +757,7 @@ def evaluate_selection_ensemble(
                 l2_reg=meta_router_l2,
                 blend_mode=blend_mode,
                 rich_features=meta_router_rich_features,
+                rich_router_feature_version=int(rich_router_feature_version),
                 temp_scale=meta_router_temp_scale,
                 hybrid=meta_router_hybrid,
                 mlp=meta_router_mlp,
@@ -776,6 +788,7 @@ def evaluate_selection_ensemble(
                 top16_cand_hgb_weight=float(top16_cand_hgb_weight),
                 top16_cand_hgb_geo=bool(top16_cand_hgb_geo),
                 top16_cand_regime_feats=bool(top16_cand_regime_feats),
+                top16_cand_guard_mv3_prev_cont=bool(top16_cand_guard_mv3_prev_cont),
                 top16_cand_slsqp_heads=bool(top16_cand_slsqp_heads),
                 top16_cand_seq_neural=bool(top16_cand_seq_neural),
                 top16_cand_seq_epochs=int(top16_cand_seq_epochs),

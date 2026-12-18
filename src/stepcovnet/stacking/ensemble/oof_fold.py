@@ -447,6 +447,7 @@ def build_hierarchical_family_fold_inputs(
     collapse_mode: str,
     rich_features: bool,
     dataset_config: config.SelectionDatasetConfig | None,
+    rich_router_feature_version: int = 1,
 ) -> tuple[
     list[list[np.ndarray]],
     list[list[np.ndarray]],
@@ -501,6 +502,7 @@ def build_hierarchical_family_fold_inputs(
             f_probs,
             rich_features=rich_features,
             dataset_config=dataset_config,
+            rich_router_feature_version=rich_router_feature_version,
         )
 
     fam_prior_w = [

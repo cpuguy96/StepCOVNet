@@ -155,6 +155,16 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
+        "--rich_router_feature_version",
+        type=int,
+        default=1,
+        choices=(1, 2),
+        help=(
+            "Rich meta-router feature schema version: 1 = legacy foot_stance "
+            "slices (default), 2 = Klein-4 invariant foot_stance slices."
+        ),
+    )
+    parser.add_argument(
         "--meta_router_temp_scale",
         action="store_true",
         default=False,
@@ -409,6 +419,15 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
+        "--top16_cand_guard_mv3_prev_cont",
+        action="store_true",
+        default=False,
+        help=(
+            "Only compute cand_in_mv3_cont when dataset_config.use_motif_v3_prev_cont "
+            "is enabled (prevents reading regular motif slots -2: as continuation)."
+        ),
+    )
+    parser.add_argument(
         "--top16_cand_slsqp_heads",
         action="store_true",
         default=False,
@@ -502,6 +521,7 @@ def main(argv: list[str] | None = None) -> int:
         meta_router_folds=args.meta_router_folds,
         meta_router_l2=args.meta_router_l2,
         meta_router_rich_features=bool(args.meta_router_rich_features),
+        rich_router_feature_version=int(args.rich_router_feature_version),
         meta_router_temp_scale=bool(args.meta_router_temp_scale),
         meta_router_hybrid=bool(args.meta_router_hybrid),
         meta_router_mlp=bool(args.meta_router_mlp),
@@ -530,6 +550,7 @@ def main(argv: list[str] | None = None) -> int:
         top16_cand_hgb_weight=args.top16_cand_hgb_weight,
         top16_cand_hgb_geo=bool(args.top16_cand_hgb_geo),
         top16_cand_regime_feats=bool(args.top16_cand_regime_feats),
+        top16_cand_guard_mv3_prev_cont=bool(args.top16_cand_guard_mv3_prev_cont),
         top16_cand_slsqp_heads=bool(args.top16_cand_slsqp_heads),
         top16_cand_seq_neural=bool(args.top16_cand_seq_neural),
         top16_cand_seq_epochs=args.top16_cand_seq_epochs,

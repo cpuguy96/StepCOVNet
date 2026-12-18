@@ -96,6 +96,59 @@ class RouterFeaturesTest(unittest.TestCase):
             atol=1e-6,
         )
 
+    def test_rich_router_feature_version_default_and_v2_k4_invariance(self) -> None:
+        from stepcovnet.stage2 import hold_state
+
+        codes = np.array([64, 16, 4, 1, 64, 1, 0, 8], dtype=np.int64)
+        n_steps = len(codes)
+
+        def _make_ch(c: np.ndarray) -> datasets.SelectionChart:
+            return datasets.SelectionChart(
+                song_key="s_k4",
+                difficulty="Challenge",
+                meter=10,
+                bpm=140.0,
+                density=4.0,
+                times_sec=np.linspace(0.0, 1.4, n_steps, dtype=np.float64),
+                beats=np.linspace(0.0, 2.8, n_steps, dtype=np.float64),
+                arrow_codes=c,
+                delta_beat_prev=np.full((n_steps,), 0.4, dtype=np.float32),
+                delta_beat_next=np.full((n_steps,), 0.4, dtype=np.float32),
+                beat_phase=np.zeros((n_steps,), dtype=np.float32),
+                hold_states=hold_state.compute_causal_hold_states(c),
+                audio_path="",
+            )
+
+        ch0 = _make_ch(codes)
+        p0 = np.full(
+            (n_steps, constants.N_ARROW_CLASSES),
+            1.0 / constants.N_ARROW_CLASSES,
+            dtype=np.float32,
+        )
+        f_default = router_features.build_meta_router_features(
+            ch0, [p0], rich_features=True
+        )
+        f_v1 = router_features.build_meta_router_features(
+            ch0, [p0], rich_features=True, rich_router_feature_version=1
+        )
+        np.testing.assert_array_equal(f_default, f_v1)
+
+        f_v2_m0 = router_features.build_meta_router_features(
+            ch0, [p0], rich_features=True, rich_router_feature_version=2
+        )
+        for mode in (1, 2, 3):
+            ch_m = _make_ch(constants.MIRROR_TABLES[mode, codes])
+            p_m = p0[:, constants.MIRROR_TABLES[mode]]
+            f_v2_m = router_features.build_meta_router_features(
+                ch_m, [p_m], rich_features=True, rich_router_feature_version=2
+            )
+            np.testing.assert_allclose(f_v2_m0, f_v2_m, atol=1e-5)
+
+        with self.assertRaises(ValueError):
+            router_features.build_meta_router_features(
+                ch0, [p0], rich_features=True, rich_router_feature_version=3
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

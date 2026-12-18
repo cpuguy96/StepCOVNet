@@ -121,6 +121,7 @@ def build_top16_cand_features(
     knn_temp: float = 0.05,
     cand_v3: bool = False,
     cand_regime_feats: bool = False,
+    cand_guard_mv3_prev_cont: bool = False,
     model_families: Sequence[str] | None = None,
     collect_family_ctx_out: dict[str, Any] | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
@@ -265,7 +266,9 @@ def build_top16_cand_features(
                 .astype(np.float32)
             )
             cand_in_mv3_k0 = match_4d[:, :, 0, :].any(axis=-1).astype(np.float32)
-            if ct.shape[1] > 2:
+            if ct.shape[1] > 2 and (
+                not cand_guard_mv3_prev_cont or eff_ds.use_motif_v3_prev_cont
+            ):
                 cand_in_mv3_cont = (
                     match_4d[:, :, -2:, :].any(axis=(2, 3)).astype(np.float32)
                 )

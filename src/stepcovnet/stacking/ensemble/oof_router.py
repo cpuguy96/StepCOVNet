@@ -31,6 +31,7 @@ def evaluate_oof_meta_router(
     l2_reg: float = 0.01,
     blend_mode: str = "probs",
     rich_features: bool = False,
+    rich_router_feature_version: int = 1,
     temp_scale: bool = False,
     hybrid: bool = False,
     mlp: bool = False,
@@ -59,6 +60,7 @@ def evaluate_oof_meta_router(
     top16_cand_hgb_weight: float = 0.20,
     top16_cand_hgb_geo: bool = False,
     top16_cand_regime_feats: bool = False,
+    top16_cand_guard_mv3_prev_cont: bool = False,
     top16_cand_slsqp_heads: bool = False,
     top16_cand_seq_neural: bool = False,
     top16_cand_seq_epochs: int = 30,
@@ -126,6 +128,11 @@ def evaluate_oof_meta_router(
         raise ValueError(f"bias_l2_reg must be >= 0, got {bias_l2_reg}")
     if not 0.0 <= float(hier_blend) <= 1.0:
         raise ValueError(f"hier_blend must be in [0, 1], got {hier_blend}")
+    if int(rich_router_feature_version) not in (1, 2):
+        raise ValueError(
+            "rich_router_feature_version must be 1 or 2, "
+            f"got {rich_router_feature_version}"
+        )
     eff_prob_alpha = float(prob_temp_alpha)
     if cal_prob and eff_prob_alpha == 0.0:
         eff_prob_alpha = 1.0
@@ -180,6 +187,7 @@ def evaluate_oof_meta_router(
                     p_list,
                     rich_features=rich_features,
                     dataset_config=dataset_config,
+                    rich_router_feature_version=int(rich_router_feature_version),
                 )
             )
         else:
@@ -258,6 +266,7 @@ def evaluate_oof_meta_router(
                     collapse_mode=eff_collapse_mode,
                     rich_features=rich_features,
                     dataset_config=dataset_config,
+                    rich_router_feature_version=int(rich_router_feature_version),
                 )
             )
             fold_family_weights.append(w_fam_map)
@@ -339,6 +348,7 @@ def evaluate_oof_meta_router(
             cand_v3=bool(top16_cand_v3),
             cand_weighted_family_feats=bool(cand_weighted_family_feats),
             cand_regime_feats=bool(top16_cand_regime_feats),
+            cand_guard_mv3_prev_cont=bool(top16_cand_guard_mv3_prev_cont),
             cand_slsqp_heads=bool(top16_cand_slsqp_heads),
             model_families=model_families,
             cand_mlp_hidden=int(top16_cand_mlp_hidden),
@@ -360,6 +370,7 @@ def evaluate_oof_meta_router(
     report["l2_reg"] = float(l2_reg)
     report["blend_mode"] = "hybrid" if hybrid else blend_mode
     report["rich_features"] = bool(rich_features)
+    report["rich_router_feature_version"] = int(rich_router_feature_version)
     report["temp_scale"] = bool(temp_scale)
     report["hybrid"] = bool(hybrid)
     report["mlp"] = bool(mlp)
@@ -376,6 +387,7 @@ def evaluate_oof_meta_router(
     report["top16_cand_hgb_weight"] = float(top16_cand_hgb_weight)
     report["top16_cand_hgb_geo"] = bool(top16_cand_hgb_geo)
     report["top16_cand_regime_feats"] = bool(top16_cand_regime_feats)
+    report["top16_cand_guard_mv3_prev_cont"] = bool(top16_cand_guard_mv3_prev_cont)
     report["top16_cand_slsqp_heads"] = bool(top16_cand_slsqp_heads)
     report["top16_cand_seq_neural"] = bool(top16_cand_seq_neural)
     report["top16_cand_seq_epochs"] = int(top16_cand_seq_epochs)

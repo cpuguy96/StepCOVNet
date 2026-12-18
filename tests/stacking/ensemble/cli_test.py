@@ -23,6 +23,21 @@ class CliTest(unittest.TestCase):
         )
         self.assertEqual(args.checkpoints, ["a.pt", "b.pt"])
         self.assertEqual(args.blend_mode, "logits")
+        self.assertEqual(args.rich_router_feature_version, 1)
+        self.assertFalse(args.top16_cand_guard_mv3_prev_cont)
+
+        args_opt = parser.parse_args(
+            [
+                "--checkpoints",
+                "a.pt",
+                "b.pt",
+                "--rich_router_feature_version",
+                "2",
+                "--top16_cand_guard_mv3_prev_cont",
+            ]
+        )
+        self.assertEqual(args_opt.rich_router_feature_version, 2)
+        self.assertTrue(args_opt.top16_cand_guard_mv3_prev_cont)
 
         with tempfile.TemporaryDirectory() as tmp:
             out_json = pathlib.Path(tmp) / "ens.json"

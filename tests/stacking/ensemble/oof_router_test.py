@@ -49,6 +49,51 @@ class OofRouterTest(unittest.TestCase):
         self.assertIn("micro", rep)
         self.assertEqual(rep["n_folds"], 2)
 
+    def test_oof_router_wires_rich_v2_and_cand_guard_mv3_prev_cont(self) -> None:
+        charts = [_toy_chart("s0"), _toy_chart("s1"), _toy_chart("s2")]
+        m_logits = np.zeros((4, constants.N_ARROW_CLASSES), dtype=np.float32)
+        m_logits[:, 1] = 2.0
+        per_logits = [[m_logits.copy(), m_logits.copy()] for _ in charts]
+
+        rep_default = oof_router.evaluate_oof_meta_router(
+            charts,
+            per_logits,
+            [0.5, 0.5],
+            n_folds=2,
+            l2_reg=0.05,
+            rich_features=True,
+            top16_cand_stacker="lin",
+            top16_cand_mlp_epochs=1,
+        )
+        rep_explicit = oof_router.evaluate_oof_meta_router(
+            charts,
+            per_logits,
+            [0.5, 0.5],
+            n_folds=2,
+            l2_reg=0.05,
+            rich_features=True,
+            rich_router_feature_version=1,
+            top16_cand_stacker="lin",
+            top16_cand_mlp_epochs=1,
+            top16_cand_guard_mv3_prev_cont=False,
+        )
+        self.assertEqual(rep_default["micro"], rep_explicit["micro"])
+
+        rep_v2 = oof_router.evaluate_oof_meta_router(
+            charts,
+            per_logits,
+            [0.5, 0.5],
+            n_folds=2,
+            l2_reg=0.05,
+            rich_features=True,
+            rich_router_feature_version=2,
+            top16_cand_stacker="lin",
+            top16_cand_mlp_epochs=1,
+            top16_cand_guard_mv3_prev_cont=True,
+        )
+        self.assertEqual(rep_v2["rich_router_feature_version"], 2)
+        self.assertTrue(rep_v2["top16_cand_guard_mv3_prev_cont"])
+
 
 if __name__ == "__main__":
     unittest.main()

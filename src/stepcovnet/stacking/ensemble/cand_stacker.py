@@ -38,6 +38,7 @@ def apply_oof_top16_cand_stacker(
     cand_v3: bool = False,
     cand_weighted_family_feats: bool = False,
     cand_regime_feats: bool = False,
+    cand_guard_mv3_prev_cont: bool = False,
     cand_slsqp_heads: bool = False,
     model_families: Sequence[str] | None = None,
     cand_mlp_hidden: int = 32,
@@ -113,6 +114,7 @@ def apply_oof_top16_cand_stacker(
             top_k=top_k,
             cand_v3=cand_v3,
             cand_regime_feats=cand_regime_feats,
+            cand_guard_mv3_prev_cont=cand_guard_mv3_prev_cont,
             model_families=model_families,
             collect_family_ctx_out=fam_ctx if use_w_fam else None,
         )
