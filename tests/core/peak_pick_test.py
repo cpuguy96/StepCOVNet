@@ -73,6 +73,39 @@ class DdcPeakPickTest(unittest.TestCase):
         self.assertEqual(counts.false_positives, 0)
         self.assertEqual(counts.false_negatives, 0)
 
+    def test_find_salience_peaks_plateau_dedupe_opt_in(self):
+        # Flat plateau of 6 ones: Hamming(5) produces identical maxima at indices 4 and 5.
+        salience = np.array([0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 0.0, 0.0])
+        legacy_peaks = peak_pick.find_salience_peaks(salience, threshold=0.5)
+        self.assertEqual(list(legacy_peaks), [4, 5])
+
+        deduped_peaks = peak_pick.find_salience_peaks(
+            salience, threshold=0.5, dedupe_plateaus=True
+        )
+        self.assertEqual(len(deduped_peaks), 1)
+        self.assertIn(int(deduped_peaks[0]), (4, 5))
+
+        times = peak_pick.peak_times_sec(salience, threshold=0.5, dedupe_plateaus=True)
+        self.assertEqual(times.size, 1)
+        self.assertEqual(times.dtype, np.float64)
+
+    def test_match_onsets_optimal_opt_in_and_default_unchanged(self):
+        pred = np.array([0.095, 0.115], dtype=np.float64)
+        gt = np.array([0.08, 0.10], dtype=np.float64)
+
+        # Default greedy mode preserves exact legacy behavior (0.095 steals 0.10).
+        greedy = peak_pick.match_onsets(pred, gt, tolerance_sec=0.02)
+        self.assertEqual(
+            (greedy.true_positives, greedy.false_positives, greedy.false_negatives),
+            (1, 1, 1),
+        )
+
+        # Optimal two-pointer matching finds both valid pairs.
+        opt = peak_pick.match_onsets(pred, gt, tolerance_sec=0.02, optimal=True)
+        self.assertEqual(
+            (opt.true_positives, opt.false_positives, opt.false_negatives), (2, 0, 0)
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

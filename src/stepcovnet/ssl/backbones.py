@@ -126,6 +126,7 @@ def extract_chunked_ssl_from_audio(
     min_chunk_samples: int,
     chunk_seconds: float,
     chunk_fn: typing.Callable[[np.ndarray], np.ndarray],
+    align_endpoint: bool = False,
 ) -> np.ndarray:
     """Chunk long audio uniformly, run ``chunk_fn``, and resample to 100 Hz hop grid.
 
@@ -151,7 +152,9 @@ def extract_chunked_ssl_from_audio(
         chunks.append(np.asarray(chunk_fn(chunk), dtype=np.float32))
     merged = chunks[0] if len(chunks) == 1 else np.concatenate(chunks, axis=0)
     n_frames = mel_onset.onset_frame_count(audio_path)
-    return ssl_cache.resample_features_to_frame_count(merged, n_frames)
+    return ssl_cache.resample_features_to_frame_count(
+        merged, n_frames, align_endpoint=align_endpoint
+    )
 
 
 def omar_rq_chunk_features(
@@ -239,6 +242,7 @@ def extract_omar_rq_features_from_audio(
     device: str = "cpu",
     chunk_seconds: float = ssl_cache.MERT_CHUNK_SECONDS,
     model: object = None,
+    align_endpoint: bool = False,
 ) -> np.ndarray:
     """Extract OMAR-RQ features from an audio file resampled to the 100 Hz hop grid.
 
@@ -249,6 +253,7 @@ def extract_omar_rq_features_from_audio(
         device: Torch device string for inference.
         chunk_seconds: Chunk duration in seconds for bounded memory on long files.
         model: Optional pre-loaded OMAR-RQ model instance.
+        align_endpoint: When True, align resampling endpoint to ``span_sec``.
 
     Returns:
         Float32 array on the HOP_COEFF grid with shape ``(time_steps, dim)``.
@@ -269,6 +274,7 @@ def extract_omar_rq_features_from_audio(
         chunk_fn=lambda chunk: omar_rq_chunk_features(
             chunk, model=loaded_model, layers=layers, device=device
         ),
+        align_endpoint=align_endpoint,
     )
 
 
@@ -280,6 +286,7 @@ def extract_muq_features_from_audio(
     device: str = "cpu",
     chunk_seconds: float = ssl_cache.MERT_CHUNK_SECONDS,
     model: object = None,
+    align_endpoint: bool = False,
 ) -> np.ndarray:
     """Extract MuQ hidden states from an audio file resampled to the 100 Hz hop grid.
 
@@ -290,6 +297,7 @@ def extract_muq_features_from_audio(
         device: Torch device string for inference.
         chunk_seconds: Chunk duration in seconds for bounded memory on long files.
         model: Optional pre-loaded MuQ model instance.
+        align_endpoint: When True, align resampling endpoint to ``span_sec``.
 
     Returns:
         Float32 array on the HOP_COEFF grid with shape ``(time_steps, dim)``.
@@ -309,6 +317,7 @@ def extract_muq_features_from_audio(
         chunk_fn=lambda chunk: muq_chunk_features(
             chunk, model=loaded_model, layers=layers, device=device
         ),
+        align_endpoint=align_endpoint,
     )
 
 
@@ -322,6 +331,7 @@ def extract_and_save_omar_rq_features(
     device: str = "cpu",
     chunk_seconds: float = ssl_cache.MERT_CHUNK_SECONDS,
     model: object = None,
+    align_endpoint: bool = False,
 ) -> str:
     """Extract OMAR-RQ features from audio and save them to disk.
 
@@ -334,6 +344,7 @@ def extract_and_save_omar_rq_features(
         device: Torch device string for inference.
         chunk_seconds: Chunk duration in seconds.
         model: Optional pre-loaded OMAR-RQ model instance.
+        align_endpoint: When True, align resampling endpoint to ``span_sec``.
 
     Returns:
         Written ``output_path`` string.
@@ -345,6 +356,7 @@ def extract_and_save_omar_rq_features(
         device=device,
         chunk_seconds=chunk_seconds,
         model=model,
+        align_endpoint=align_endpoint,
     )
     return ssl_mert.save_mert_features(features, output_path, save_fp16=save_fp16)
 
@@ -359,6 +371,7 @@ def extract_and_save_muq_features(
     device: str = "cpu",
     chunk_seconds: float = ssl_cache.MERT_CHUNK_SECONDS,
     model: object = None,
+    align_endpoint: bool = False,
 ) -> str:
     """Extract MuQ features from audio and save them to disk.
 
@@ -371,6 +384,7 @@ def extract_and_save_muq_features(
         device: Torch device string for inference.
         chunk_seconds: Chunk duration in seconds.
         model: Optional pre-loaded MuQ model instance.
+        align_endpoint: When True, align resampling endpoint to ``span_sec``.
 
     Returns:
         Written ``output_path`` string.
@@ -382,6 +396,7 @@ def extract_and_save_muq_features(
         device=device,
         chunk_seconds=chunk_seconds,
         model=model,
+        align_endpoint=align_endpoint,
     )
     return ssl_mert.save_mert_features(features, output_path, save_fp16=save_fp16)
 
@@ -393,6 +408,7 @@ def load_or_extract_2d_cached(
     model_name: str,
     layers: tuple[int, ...],
     extractor: typing.Callable[[], np.ndarray],
+    align_endpoint: bool = False,
 ) -> np.ndarray:
     """Read a valid float32 cache entry if present, else compute and store.
 
@@ -402,6 +418,7 @@ def load_or_extract_2d_cached(
         model_name: Model repository identifier included in the cache key.
         layers: Extracted layer indices included in the cache key.
         extractor: Zero-argument callable computing ``(time, dim)`` features on miss.
+        align_endpoint: Whether endpoint-aligned resampling was enabled.
 
     Returns:
         Float32 2-D feature array ``(time, dim)``.
@@ -415,6 +432,7 @@ def load_or_extract_2d_cached(
                 model_name=model_name,
                 layers=layers,
                 stack_layers=False,
+                align_endpoint=align_endpoint,
             )
             if cache_path.is_file():
                 try:
@@ -445,6 +463,7 @@ def load_or_extract_omar_rq_features_cached(
     device: str = "cpu",
     chunk_seconds: float = ssl_cache.MERT_CHUNK_SECONDS,
     model: object = None,
+    align_endpoint: bool = False,
 ) -> np.ndarray:
     """Load OMAR-RQ features from SHA-256 disk cache, or extract and cache them.
 
@@ -456,6 +475,7 @@ def load_or_extract_omar_rq_features_cached(
         device: Torch device string for inference.
         chunk_seconds: Chunk duration in seconds.
         model: Optional pre-loaded OMAR-RQ model.
+        align_endpoint: When True, align resampling endpoint to ``span_sec``.
 
     Returns:
         Float32 feature array on the 100 Hz hop grid.
@@ -465,6 +485,7 @@ def load_or_extract_omar_rq_features_cached(
         cache_dir=cache_dir,
         model_name=model_name,
         layers=layers,
+        align_endpoint=align_endpoint,
         extractor=lambda: extract_omar_rq_features_from_audio(
             audio_path,
             model_name=model_name,
@@ -472,6 +493,7 @@ def load_or_extract_omar_rq_features_cached(
             device=device,
             chunk_seconds=chunk_seconds,
             model=model,
+            align_endpoint=align_endpoint,
         ),
     )
 
@@ -485,6 +507,7 @@ def load_or_extract_muq_features_cached(
     device: str = "cpu",
     chunk_seconds: float = ssl_cache.MERT_CHUNK_SECONDS,
     model: object = None,
+    align_endpoint: bool = False,
 ) -> np.ndarray:
     """Load MuQ features from SHA-256 disk cache, or extract and cache them.
 
@@ -496,6 +519,7 @@ def load_or_extract_muq_features_cached(
         device: Torch device string for inference.
         chunk_seconds: Chunk duration in seconds.
         model: Optional pre-loaded MuQ model.
+        align_endpoint: When True, align resampling endpoint to ``span_sec``.
 
     Returns:
         Float32 feature array on the 100 Hz hop grid.
@@ -505,6 +529,7 @@ def load_or_extract_muq_features_cached(
         cache_dir=cache_dir,
         model_name=model_name,
         layers=layers,
+        align_endpoint=align_endpoint,
         extractor=lambda: extract_muq_features_from_audio(
             audio_path,
             model_name=model_name,
@@ -512,6 +537,7 @@ def load_or_extract_muq_features_cached(
             device=device,
             chunk_seconds=chunk_seconds,
             model=model,
+            align_endpoint=align_endpoint,
         ),
     )
 

@@ -113,6 +113,11 @@ PARSER.add_argument(
     action="store_true",
     help="Skip audio files whose output .mert.npy already exists.",
 )
+PARSER.add_argument(
+    "--align_endpoint",
+    action="store_true",
+    help="Align SSL resampling endpoint to the final target frame without extrapolation.",
+)
 
 
 def _full_argv(argv: list[str] | None) -> list[str]:
@@ -443,6 +448,9 @@ def _extract_pending_jobs(
     extracted = 0
     failed: list[tuple[str, str]] = []
     pending_total = len(pending_jobs)
+    align_kwargs = (
+        {"align_endpoint": True} if getattr(args, "align_endpoint", False) else {}
+    )
     for index, (audio_path, output_path, label) in enumerate(pending_jobs, start=1):
         started = time.perf_counter()
         try:
@@ -456,6 +464,7 @@ def _extract_pending_jobs(
                     device=args.device,
                     chunk_seconds=args.chunk_seconds,
                     model=model,
+                    **align_kwargs,
                 )
             elif backbone == ssl_features.SSL_BACKBONE_MUQ:
                 saved_path = ssl_features.extract_and_save_muq_features(
@@ -467,6 +476,7 @@ def _extract_pending_jobs(
                     device=args.device,
                     chunk_seconds=args.chunk_seconds,
                     model=model,
+                    **align_kwargs,
                 )
             else:
                 saved_path = ssl_features.extract_and_save_mert_features(
@@ -481,6 +491,7 @@ def _extract_pending_jobs(
                     chunk_seconds=args.chunk_seconds,
                     model=model,
                     processor=processor,
+                    **align_kwargs,
                 )
         except Exception as exc:
             _log(f"[{index}/{pending_total}] FAIL  {label}  {exc}")

@@ -176,6 +176,8 @@ def resample_features_to_frame_count(
     features: np.ndarray,
     n_frames: int,
     hop_sec: float = constants.HOP_COEFF,
+    *,
+    align_endpoint: bool = False,
 ) -> np.ndarray:
     """Linearly resample features onto a fixed number of onset time steps.
 
@@ -186,6 +188,10 @@ def resample_features_to_frame_count(
         features: Source features with shape ``(time_steps, feature_dim)``.
         n_frames: Target number of time steps (for example mel STFT frame count).
         hop_sec: Target frame spacing in seconds.
+        align_endpoint: When True, include ``span_sec`` as the final source
+            timestamp (``endpoint=True``) so the last frame interpolates without
+            extrapolating past the final source frame. Default False preserves
+            legacy cached feature outputs.
 
     Returns:
         Resampled features with shape ``(n_frames, feature_dim)``, float32.
@@ -207,7 +213,7 @@ def resample_features_to_frame_count(
         return features[:1].astype(np.float32)
 
     span_sec = (n_frames - 1) * hop_sec
-    src_times = np.linspace(0.0, span_sec, n_src, endpoint=False)
+    src_times = np.linspace(0.0, span_sec, n_src, endpoint=bool(align_endpoint))
     tgt_times = np.arange(n_frames, dtype=np.float64) * hop_sec
     resampled = interpolate.interp1d(
         src_times,
@@ -223,6 +229,8 @@ def resample_stacked_features_to_frame_count(
     features: np.ndarray,
     n_frames: int,
     hop_sec: float = constants.HOP_COEFF,
+    *,
+    align_endpoint: bool = False,
 ) -> np.ndarray:
     """Linearly resample stacked multi-layer features onto ``n_frames`` steps.
 
@@ -230,6 +238,7 @@ def resample_stacked_features_to_frame_count(
         features: Source features with shape ``(time_steps, n_layers, feature_dim)``.
         n_frames: Target number of time steps.
         hop_sec: Target frame spacing in seconds.
+        align_endpoint: Forwarded to :func:`resample_features_to_frame_count`.
 
     Returns:
         Resampled float32 array with shape ``(n_frames, n_layers, feature_dim)``.
@@ -243,7 +252,9 @@ def resample_stacked_features_to_frame_count(
         )
     n_src, n_layers, feature_dim = features.shape
     flat = features.reshape(n_src, n_layers * feature_dim)
-    resampled = resample_features_to_frame_count(flat, n_frames, hop_sec=hop_sec)
+    resampled = resample_features_to_frame_count(
+        flat, n_frames, hop_sec=hop_sec, align_endpoint=align_endpoint
+    )
     return resampled.reshape(max(1, int(n_frames)), n_layers, feature_dim)
 
 
@@ -307,6 +318,7 @@ def mert_hash_cache_path(
     layer: int = DEFAULT_MERT_LAYER,
     layers: tuple[int, ...] | None = None,
     stack_layers: bool = False,
+    align_endpoint: bool = False,
 ) -> pathlib.Path:
     """Resolve the deterministic audio-hash cache path for extracted MERT features.
 
@@ -321,6 +333,7 @@ def mert_hash_cache_path(
         layer: Single hidden-state layer used when ``layers`` is None.
         layers: Optional tuple of hidden-state layer indices.
         stack_layers: Whether layers are kept stacked rather than averaged.
+        align_endpoint: Whether endpoint-aligned resampling was enabled.
 
     Returns:
         Path to the cache file under ``cache_dir``.
@@ -328,6 +341,8 @@ def mert_hash_cache_path(
     audio_hash = audio_file_sha256(audio_path)
     selected = layers if layers is not None else (int(layer),)
     cfg_payload = f"{model_name}|layers={','.join(str(int(i)) for i in selected)}|stack={int(bool(stack_layers))}"
+    if align_endpoint:
+        cfg_payload += "|align_endpoint=1"
     cfg_hash = hashlib.sha256(cfg_payload.encode("utf-8")).hexdigest()
     return (
         pathlib.Path(cache_dir) / f"{audio_hash[:16]}_{cfg_hash[:12]}{MERT_FILE_SUFFIX}"

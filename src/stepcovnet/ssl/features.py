@@ -109,6 +109,7 @@ def load_or_extract_ssl_features_cached(
     cache_dir: str | pathlib.Path | None = None,
     mert_layers: tuple[int, ...] | None = None,
     device: str = "cpu",
+    align_endpoint: bool = False,
 ) -> np.ndarray:
     """Dispatch SHA-256 cached SSL extraction by ``cache_suffix`` backbone.
 
@@ -119,6 +120,7 @@ def load_or_extract_ssl_features_cached(
         cache_dir: Optional SHA-256 cache directory override.
         mert_layers: Layer indices used when ``cache_suffix`` maps to MERT.
         device: Torch device string when extraction is required.
+        align_endpoint: When True, align resampling endpoint to ``span_sec``.
 
     Returns:
         Float32 2-D array ``(time_steps, dim)`` on the 100 Hz hop grid.
@@ -129,18 +131,21 @@ def load_or_extract_ssl_features_cached(
             audio_path,
             cache_dir=cache_dir,
             device=device,
+            align_endpoint=align_endpoint,
         )
     if backbone == SSL_BACKBONE_MUQ:
         return load_or_extract_muq_features_cached(
             audio_path,
             cache_dir=cache_dir,
             device=device,
+            align_endpoint=align_endpoint,
         )
     return load_or_extract_mert_features_cached(
         audio_path,
         cache_dir=cache_dir,
         layers=mert_layers,
         device=device,
+        align_endpoint=align_endpoint,
     )
 
 

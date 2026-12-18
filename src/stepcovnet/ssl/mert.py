@@ -199,6 +199,7 @@ def extract_mert_features_from_audio(
     chunk_seconds: float = ssl_cache.MERT_CHUNK_SECONDS,
     model: object = None,
     processor: object = None,
+    align_endpoint: bool = False,
 ) -> np.ndarray:
     """Extract MERT hidden states from an audio file, resampled to the onset grid.
 
@@ -269,8 +270,12 @@ def extract_mert_features_from_audio(
 
     n_frames = mel_onset.onset_frame_count(audio_path)
     if stack_layers:
-        return ssl_cache.resample_stacked_features_to_frame_count(merged, n_frames)
-    return ssl_cache.resample_features_to_frame_count(merged, n_frames)
+        return ssl_cache.resample_stacked_features_to_frame_count(
+            merged, n_frames, align_endpoint=align_endpoint
+        )
+    return ssl_cache.resample_features_to_frame_count(
+        merged, n_frames, align_endpoint=align_endpoint
+    )
 
 
 def save_mert_features(
@@ -319,6 +324,7 @@ def extract_and_save_mert_features(
     chunk_seconds: float = ssl_cache.MERT_CHUNK_SECONDS,
     model: object = None,
     processor: object = None,
+    align_endpoint: bool = False,
 ) -> str:
     """Extract MERT features from audio and write them to disk.
 
@@ -334,23 +340,26 @@ def extract_and_save_mert_features(
         chunk_seconds: Chunk length for long audio.
         model: Optional pre-loaded MERT model.
         processor: Optional matching feature extractor.
+        align_endpoint: Forwarded to :func:`extract_mert_features_from_audio`.
 
     Returns:
         The output path written.
     """
+    extract_kwargs: dict[str, object] = {
+        "model_name": model_name,
+        "layer": layer,
+        "layers": layers,
+        "stack_layers": stack_layers,
+        "device": device,
+        "chunk_seconds": chunk_seconds,
+        "model": model,
+        "processor": processor,
+    }
+    if align_endpoint:
+        extract_kwargs["align_endpoint"] = True
     features = ssl_cache.resolve_facade_hook(
         "extract_mert_features_from_audio", extract_mert_features_from_audio
-    )(
-        audio_path,
-        model_name=model_name,
-        layer=layer,
-        layers=layers,
-        stack_layers=stack_layers,
-        device=device,
-        chunk_seconds=chunk_seconds,
-        model=model,
-        processor=processor,
-    )
+    )(audio_path, **extract_kwargs)
     return save_mert_features(
         features,
         output_path,
@@ -371,6 +380,7 @@ def load_or_extract_mert_features_cached(
     chunk_seconds: float = ssl_cache.MERT_CHUNK_SECONDS,
     model: object = None,
     processor: object = None,
+    align_endpoint: bool = False,
 ) -> np.ndarray:
     """Load MERT features from an audio-hash cache, or extract and cache them.
 
@@ -386,6 +396,7 @@ def load_or_extract_mert_features_cached(
         chunk_seconds: Maximum chunk length in seconds for long files.
         model: Optional pre-loaded MERT model.
         processor: Optional matching feature extractor.
+        align_endpoint: When True, align resampling endpoint to ``span_sec``.
 
     Returns:
         Float32 feature array on the HOP_COEFF grid.
@@ -401,6 +412,7 @@ def load_or_extract_mert_features_cached(
                 layer=layer,
                 layers=layers,
                 stack_layers=stack_layers,
+                align_endpoint=align_endpoint,
             )
             if cache_path.is_file():
                 try:
@@ -415,19 +427,21 @@ def load_or_extract_mert_features_cached(
                 except (OSError, ValueError):
                     pass
 
+    extract_kwargs: dict[str, object] = {
+        "model_name": model_name,
+        "layer": layer,
+        "layers": layers,
+        "stack_layers": stack_layers,
+        "device": device,
+        "chunk_seconds": chunk_seconds,
+        "model": model,
+        "processor": processor,
+    }
+    if align_endpoint:
+        extract_kwargs["align_endpoint"] = True
     features = ssl_cache.resolve_facade_hook(
         "extract_mert_features_from_audio", extract_mert_features_from_audio
-    )(
-        audio_path,
-        model_name=model_name,
-        layer=layer,
-        layers=layers,
-        stack_layers=stack_layers,
-        device=device,
-        chunk_seconds=chunk_seconds,
-        model=model,
-        processor=processor,
-    )
+    )(audio_path, **extract_kwargs)
     if cache_path is not None:
         with contextlib.suppress(OSError):
             ssl_cache.save_mert_features_atomic(

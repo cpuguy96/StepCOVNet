@@ -147,3 +147,48 @@ class SslCacheModuleTest(unittest.TestCase):
         with contextlib.redirect_stdout(buf3):
             cache.get_or_load("omar_rq", "m3", "cpu", _make_loader("omar_rq", "m3"))
         self.assertEqual(buf3.getvalue(), "")
+
+    def test_resample_align_endpoint_opt_in_and_default_unchanged(self) -> None:
+        feats = np.array([[0.0, 1.0], [2.0, 3.0]], dtype=np.float32)
+        legacy = ssl_cache.resample_features_to_frame_count(feats, 4)
+        # Legacy endpoint=False extrapolates the last frame past [0, 0.015].
+        np.testing.assert_allclose(legacy[-1], np.array([4.0, 5.0], dtype=np.float32))
+
+        aligned = ssl_cache.resample_features_to_frame_count(
+            feats, 4, align_endpoint=True
+        )
+        np.testing.assert_allclose(
+            aligned,
+            np.array(
+                [
+                    [0.0, 1.0],
+                    [2.0 / 3.0, 5.0 / 3.0],
+                    [4.0 / 3.0, 7.0 / 3.0],
+                    [2.0, 3.0],
+                ],
+                dtype=np.float32,
+            ),
+            rtol=1e-5,
+            atol=1e-5,
+        )
+
+        stacked = np.stack([feats, feats + 10.0], axis=1)
+        stacked_legacy = ssl_cache.resample_stacked_features_to_frame_count(stacked, 4)
+        np.testing.assert_allclose(stacked_legacy[:, 0, :], legacy)
+        stacked_aligned = ssl_cache.resample_stacked_features_to_frame_count(
+            stacked, 4, align_endpoint=True
+        )
+        np.testing.assert_allclose(stacked_aligned[:, 0, :], aligned)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            audio = pathlib.Path(tmpdir) / "song.ogg"
+            audio.write_bytes(b"stepcovnet-audio")
+            h_default = ssl_cache.mert_hash_cache_path(audio, cache_dir=tmpdir)
+            h_explicit_false = ssl_cache.mert_hash_cache_path(
+                audio, cache_dir=tmpdir, align_endpoint=False
+            )
+            h_aligned = ssl_cache.mert_hash_cache_path(
+                audio, cache_dir=tmpdir, align_endpoint=True
+            )
+            self.assertEqual(h_default, h_explicit_false)
+            self.assertNotEqual(h_default, h_aligned)

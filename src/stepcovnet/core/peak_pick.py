@@ -77,11 +77,40 @@ def hamming_smooth(
     return np.convolve(flat, window, mode="same")
 
 
+def _pick_plateau_rep(run: list[int], flat: np.ndarray) -> int:
+    if len(run) == 1:
+        return run[0]
+    best_val = max(float(flat[i]) for i in run)
+    tied = [i for i in run if float(flat[i]) >= best_val - 1e-12]
+    return tied[len(tied) // 2]
+
+
+def _collapse_plateau_peaks(
+    kept: list[int],
+    flat: np.ndarray,
+    smoothed: np.ndarray,
+) -> list[int]:
+    if len(kept) <= 1:
+        return kept
+    collapsed: list[int] = []
+    run: list[int] = [kept[0]]
+    for idx in kept[1:]:
+        prev = run[-1]
+        if idx == prev + 1 and abs(float(smoothed[idx] - smoothed[prev])) <= 1e-12:
+            run.append(idx)
+        else:
+            collapsed.append(_pick_plateau_rep(run, flat))
+            run = [idx]
+    collapsed.append(_pick_plateau_rep(run, flat))
+    return collapsed
+
+
 def find_salience_peaks(
     salience: np.ndarray,
     *,
     threshold: float,
     width: int = HAMMING_WIDTH,
+    dedupe_plateaus: bool = False,
 ) -> np.ndarray:
     """Return frame indices of Hamming-smoothed local maxima above ``threshold``.
 
@@ -92,6 +121,9 @@ def find_salience_peaks(
         salience: Onset probabilities, shape ``(time,)``.
         threshold: Minimum unsmoothed salience to keep a peak.
         width: Hamming window length in frames.
+        dedupe_plateaus: When True, collapse contiguous equal-height smoothed
+            plateau peaks into a single representative frame per plateau. Default
+            False preserves legacy ``argrelextrema(..., greater_equal)`` output.
 
     Returns:
         Integer frame indices, sorted ascending.
@@ -102,6 +134,8 @@ def find_salience_peaks(
     smoothed = hamming_smooth(flat, width=width)
     peak_indices = signal.argrelextrema(smoothed, np.greater_equal, order=1)[0]
     kept = [int(index) for index in peak_indices if flat[index] >= threshold]
+    if dedupe_plateaus:
+        kept = _collapse_plateau_peaks(kept, flat, smoothed)
     return np.asarray(kept, dtype=np.int64)
 
 
@@ -111,6 +145,7 @@ def peak_times_sec(
     threshold: float,
     hop_sec: float = HOP_SEC,
     width: int = HAMMING_WIDTH,
+    dedupe_plateaus: bool = False,
 ) -> np.ndarray:
     """Return Hamming peak-pick times in seconds.
 
@@ -119,12 +154,49 @@ def peak_times_sec(
         threshold: Minimum unsmoothed salience to keep a peak.
         hop_sec: Frame hop in seconds.
         width: Hamming window length in frames.
+        dedupe_plateaus: Forwarded to :func:`find_salience_peaks`.
 
     Returns:
         Sorted peak times in seconds.
     """
-    frames = find_salience_peaks(salience, threshold=threshold, width=width)
+    frames = find_salience_peaks(
+        salience,
+        threshold=threshold,
+        width=width,
+        dedupe_plateaus=dedupe_plateaus,
+    )
     return frames.astype(np.float64) * float(hop_sec)
+
+
+def _match_onsets_optimal(
+    pred: np.ndarray,
+    gt: np.ndarray,
+    tolerance_sec: float,
+) -> int:
+    """Exact maximum-cardinality 1-1 matching in O(N + M) via sorted two-pointer."""
+    true_positives = 0
+    i = 0
+    j = 0
+    n_pred = int(pred.size)
+    n_gt = int(gt.size)
+    while i < n_pred and j < n_gt:
+        p = float(pred[i])
+        g = float(gt[j])
+        if not np.isfinite(p):
+            i += 1
+            continue
+        if not np.isfinite(g):
+            j += 1
+            continue
+        if g < p - tolerance_sec:
+            j += 1
+        elif g > p + tolerance_sec:
+            i += 1
+        else:
+            true_positives += 1
+            i += 1
+            j += 1
+    return true_positives
 
 
 def match_onsets(
@@ -132,13 +204,16 @@ def match_onsets(
     gt_times: np.ndarray,
     *,
     tolerance_sec: float = ALIGN_TOLERANCE_SEC,
+    optimal: bool = False,
 ) -> OnsetMatchCounts:
-    """Greedy 1-1 match of predicted times to ground truth within ``tolerance``.
+    """1-1 match of predicted times to ground truth within ``tolerance``.
 
     Args:
         pred_times: Predicted onset times in seconds.
         gt_times: Ground-truth onset times in seconds.
         tolerance_sec: Maximum |pred − gt| for a true positive (DDC: 20 ms).
+        optimal: When True, use exact maximum-cardinality sorted two-pointer
+            matching instead of legacy greedy ``pred``-order matching.
 
     Returns:
         Match counts for this chart.
@@ -154,15 +229,18 @@ def match_onsets(
         return OnsetMatchCounts(0, 0, int(gt.size))
     if gt.size == 0:
         return OnsetMatchCounts(0, int(pred.size), 0)
-    used = np.zeros((gt.size,), dtype=bool)
-    true_positives = 0
-    for time_sec in pred:
-        diffs = np.abs(gt - time_sec)
-        diffs[used] = np.inf
-        best = int(np.argmin(diffs))
-        if np.isfinite(diffs[best]) and diffs[best] <= tolerance_sec:
-            used[best] = True
-            true_positives += 1
+    if optimal:
+        true_positives = _match_onsets_optimal(pred, gt, float(tolerance_sec))
+    else:
+        used = np.zeros((gt.size,), dtype=bool)
+        true_positives = 0
+        for time_sec in pred:
+            diffs = np.abs(gt - time_sec)
+            diffs[used] = np.inf
+            best = int(np.argmin(diffs))
+            if np.isfinite(diffs[best]) and diffs[best] <= tolerance_sec:
+                used[best] = True
+                true_positives += 1
     false_positives = int(pred.size) - true_positives
     false_negatives = int(gt.size) - true_positives
     return OnsetMatchCounts(true_positives, false_positives, false_negatives)

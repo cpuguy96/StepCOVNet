@@ -229,3 +229,41 @@ class ExtractMertFeaturesScriptTest(unittest.TestCase):
         self.assertTrue(bootstrap_argv[0].endswith("extract_mert_features.py"))
         self.assertIn("--device=cuda", bootstrap_argv[1:])
         self.assertEqual(mock_bootstrap.call_args.kwargs.get("dispatch"), "mert")
+
+    def test_main_align_endpoint_flag_opt_in(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            data_dir = pathlib.Path(tmpdir) / "data"
+            out_dir = pathlib.Path(tmpdir) / "mert"
+            data_dir.mkdir(parents=True, exist_ok=True)
+            (data_dir / "song.mp3").write_bytes(b"audio")
+            (data_dir / "song.txt").write_text("TITLE test\nBPM 120\nNOTES\n")
+
+            argv = [
+                f"--data_dir={data_dir}",
+                f"--output_dir={out_dir}",
+                "--align_endpoint",
+            ]
+            with (
+                mock.patch.object(
+                    wsl_gpu,
+                    "maybe_dispatch_for_mert_extract",
+                    return_value=False,
+                    autospec=True,
+                ),
+                mock.patch.object(sys, "argv", argv),
+                mock.patch.object(
+                    ssl_features,
+                    "_load_mert_model",
+                    return_value=_MERT_LOAD_RETURN,
+                    autospec=True,
+                ),
+                mock.patch.object(
+                    ssl_features,
+                    "extract_and_save_mert_features",
+                    return_value=str(out_dir / "song.mert.npy"),
+                    autospec=True,
+                ) as mock_extract,
+            ):
+                ssl_extract_cli.main(argv)
+            mock_extract.assert_called_once()
+            self.assertTrue(mock_extract.call_args.kwargs.get("align_endpoint"))
