@@ -601,7 +601,11 @@ def predict_itgpt_pack_from_audio(
             tuple[dict[str, torch.Tensor], torch.Tensor, tuple[Any, ...]],
         ]
         | None
-    ) = {} if (not s1_shift_tta and not s1_bar_phase_tta) else None
+    ) = (
+        ensemble.make_shared_inputs_cache(target_device)
+        if (not s1_shift_tta and not s1_bar_phase_tta)
+        else None
+    )
 
     def _predict_member_pack(
         member_model: Any,
@@ -839,6 +843,8 @@ def predict_itgpt_pack_from_audio(
                             )
                     jump_weight_sum += w_jump
         if probs_acc_list is None:
+            if shared_inputs_cache is not None:
+                shared_inputs_cache.clear()
             raise ValueError(
                 "OnsetEnsembleModelWrapper must have at least one positive weight"
             )
@@ -926,6 +932,9 @@ def predict_itgpt_pack_from_audio(
             jump_per_preset = single_jump_aux.get("jump_probs")
         if loaders.resolve_member_hold_end_active_loss_weight(itgpt_model) <= 0.0:
             he_per_preset = None
+
+    if shared_inputs_cache is not None:
+        shared_inputs_cache.clear()
 
     if extra_riff_idx:
         boosted_probs = list(probs_per_preset[: len(difficulties)])

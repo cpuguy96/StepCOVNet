@@ -254,6 +254,7 @@ def evaluate_e2e_pipeline(
             stage_helpers.set_onset_model_device(onset_model, "cpu")
             offloaded_stage1 = True
             stage_helpers.release_beat_this_cuda_cache()
+            stage_helpers.release_hdemucs_cuda_cache()
         ssl_features.release_cached_ssl_models(intentional=True)
         watchdog_mod.release_cuda_stage_cache(target_device)
         if is_cuda:
@@ -303,6 +304,7 @@ def evaluate_e2e_pipeline(
         )
     finally:
         if offloaded_stage2:
+            stage_helpers.release_hdemucs_cuda_cache()
             ssl_features.release_cached_ssl_models(intentional=True)
             stage_helpers.set_arrow_model_device(arrow_model, target_device)
         if offloaded_stage1:
@@ -506,6 +508,7 @@ def evaluate_e2e_decoding_sweep(
             stage_helpers.set_onset_model_device(onset_model, "cpu")
             offloaded_stage1 = True
             stage_helpers.release_beat_this_cuda_cache()
+            stage_helpers.release_hdemucs_cuda_cache()
         ssl_features.release_cached_ssl_models(intentional=True)
         watchdog_mod.release_cuda_stage_cache(target_device)
         if is_cuda:
@@ -561,6 +564,7 @@ def evaluate_e2e_decoding_sweep(
         )
     finally:
         if offloaded_stage2:
+            stage_helpers.release_hdemucs_cuda_cache()
             ssl_features.release_cached_ssl_models(intentional=True)
             stage_helpers.set_arrow_model_device(arrow_model, target_device)
         if offloaded_stage1:

@@ -566,6 +566,7 @@ song_stage2_sort_key = stage2_packing.song_stage2_sort_key
 set_onset_model_device = stage2_packing.set_onset_model_device
 set_arrow_model_device = stage2_packing.set_arrow_model_device
 release_beat_this_cuda_cache = stage2_packing.release_beat_this_cuda_cache
+release_hdemucs_cuda_cache = stage2_packing.release_hdemucs_cuda_cache
 resolve_stage2_batch_size = stage2_packing.resolve_stage2_batch_size
 group_phase2_superbatches = stage2_packing.group_phase2_superbatches
 resolve_arrow_ensemble_size = stage2_packing.resolve_arrow_ensemble_size
@@ -731,6 +732,7 @@ def resolve_phase1_for_songs(
 __all__ = [
     "group_phase2_superbatches",
     "release_beat_this_cuda_cache",
+    "release_hdemucs_cuda_cache",
     "resolve_arrow_ensemble_size",
     "resolve_grid_for_mode",
     "resolve_grid_target_density",

@@ -14,6 +14,7 @@ from stepcovnet.stage1.inference import audio_cache, decoding, loaders
 
 __all__ = [
     "hold_end_pool_member_flags",
+    "make_shared_inputs_cache",
     "predict_member_presets",
     "prepare_member_inputs",
     "resolve_ensemble_hmm_params",
@@ -26,6 +27,57 @@ __all__ = [
 
 _CONSTRAINED_PACK_VRAM_BYTES = 10 * 1024**3
 _CONSTRAINED_PACK_BEAT_BUDGET = 1024
+
+
+class _SingleEntryInputsCache(dict[tuple[Any, ...], Any]):
+    """Bounded 1-entry GPU tensor cache that evicts prior signatures on miss."""
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__()
+        if args or kwargs:
+            self.update(*args, **kwargs)
+
+    def __setitem__(self, key: tuple[Any, ...], value: Any) -> None:
+        if key not in self and self:
+            self.clear()
+        super().__setitem__(key, value)
+
+    def setdefault(self, key: tuple[Any, ...], default: Any = None) -> Any:
+        if key in self:
+            return self[key]
+        self[key] = default
+        return default
+
+    def update(self, *args: Any, **kwargs: Any) -> None:
+        other: dict[Any, Any] = dict(*args, **kwargs)
+        for key, value in other.items():
+            self[key] = value
+
+    def __ior__(self, other: Any) -> _SingleEntryInputsCache:
+        self.update(other)
+        return self
+
+    def copy(self) -> _SingleEntryInputsCache:
+        return _SingleEntryInputsCache(self)
+
+
+def make_shared_inputs_cache(
+    device: torch.device,
+    *,
+    total_vram_bytes: int | None = None,
+) -> dict[tuple[Any, ...], Any]:
+    """Return a shared Stage-1 prefix input cache bounded on ``<=10 GiB`` CUDA GPUs."""
+    if device.type != "cuda":
+        return {}
+    vram_bytes = total_vram_bytes
+    if vram_bytes is None:
+        try:
+            vram_bytes = int(torch.cuda.get_device_properties(device).total_memory)
+        except Exception:
+            return _SingleEntryInputsCache()
+    if vram_bytes <= _CONSTRAINED_PACK_VRAM_BYTES:
+        return _SingleEntryInputsCache()
+    return {}
 
 
 def _resolve_pack_inference_batch_size(

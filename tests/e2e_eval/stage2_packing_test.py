@@ -145,3 +145,65 @@ def test_group_phase2_superbatches_coalesces_cute_and_keeps_cpu_unmerged() -> No
         device=torch.device("cpu"),
     )
     assert [g[0] for g in cpu_groups] == [1024, 1024, 1024, 1536]
+
+
+def test_set_arrow_model_device_cpu_evicts_fused_and_static_runners() -> None:
+    """Offloading Stage-2 to CPU evicts only owned fused and per-model CUDA runners."""
+    from stepcovnet.stage2.evaluation import static_runners
+
+    mod = torch.nn.Linear(4, 4)
+    other_mod = torch.nn.Linear(4, 4)
+
+    class _Member:
+        def __init__(self, m: torch.nn.Module) -> None:
+            self.model = m
+
+    class _Wrapper:
+        def __init__(self, m: torch.nn.Module) -> None:
+            self.members = (_Member(m),)
+            self.meta_stacker = None
+
+    wrapper = _Wrapper(mod)
+    owned_key = ("test_fused_owned", 1024, (id(mod),))
+    other_key = ("test_fused_other", 1024, (id(other_mod),))
+    prev_evictions = static_runners.STATIC_STEP_RUNNER_STATS["evictions"]
+    static_runners.FUSED_ENSEMBLE_RUNNER_CACHE[owned_key] = object()  # type: ignore[assignment]
+    static_runners.FUSED_ENSEMBLE_RUNNER_CACHE[other_key] = object()  # type: ignore[assignment]
+    static_runners.STATIC_STEP_RUNNER_CACHE[mod] = {(4, 1024): object()}  # type: ignore[assignment]
+    try:
+        moved = stage2_packing.set_arrow_model_device(wrapper, "cpu")
+        assert moved is True
+        assert owned_key not in static_runners.FUSED_ENSEMBLE_RUNNER_CACHE
+        assert other_key in static_runners.FUSED_ENSEMBLE_RUNNER_CACHE
+        assert not static_runners.STATIC_STEP_RUNNER_CACHE.get(mod)
+        assert (
+            static_runners.STATIC_STEP_RUNNER_STATS["evictions"] == prev_evictions + 2
+        )
+    finally:
+        static_runners.FUSED_ENSEMBLE_RUNNER_CACHE.pop(owned_key, None)
+        static_runners.FUSED_ENSEMBLE_RUNNER_CACHE.pop(other_key, None)
+        static_runners.STATIC_STEP_RUNNER_CACHE.pop(mod, None)
+        static_runners.STATIC_STEP_RUNNER_STATS["evictions"] = prev_evictions
+
+
+def test_devices_match_treats_unindexed_cuda_as_wildcard() -> None:
+    """Unindexed ``torch.device('cuda')`` matches indexed ``cuda:0`` without churn."""
+    assert stage2_packing._devices_match(torch.device("cuda", 0), torch.device("cuda"))
+    assert stage2_packing._devices_match(torch.device("cuda"), torch.device("cuda", 0))
+    assert not stage2_packing._devices_match(
+        torch.device("cuda", 0), torch.device("cuda", 1)
+    )
+    assert not stage2_packing._devices_match(torch.device("cpu"), torch.device("cuda"))
+
+
+def test_release_hdemucs_cuda_cache_clears_model_and_sep_cache() -> None:
+    """Releasing HDemucs cache after Phase-1 drops cached stem model references."""
+    from stepcovnet.slot48 import stems48
+
+    stems48._HDEMUCS_CACHE["cuda:0"] = torch.nn.Linear(2, 2)
+    try:
+        cleared = stage2_packing.release_hdemucs_cuda_cache()
+        assert cleared >= 1
+        assert not stems48._HDEMUCS_CACHE
+    finally:
+        stems48._HDEMUCS_CACHE.clear()

@@ -442,6 +442,14 @@ def clear_stems_separation_cache() -> None:
         _LAST_SEP_CACHE = None
 
 
+def release_hdemucs_cache() -> int:
+    """Clear cached HDemucs stem-separation models and waveform separation cache."""
+    cleared = len(_HDEMUCS_CACHE)
+    _HDEMUCS_CACHE.clear()
+    clear_stems_separation_cache()
+    return cleared
+
+
 def _audio_file_cache_key(
     audio_path: str | os.PathLike[str],
     device_type: str,
@@ -855,5 +863,6 @@ __all__ = [
     "extract_stems48_frame_features",
     "impulse_channels_for_stems48_dim",
     "impulse_channels_for_transient_dim",
+    "release_hdemucs_cache",
     "separate_four_stems",
 ]

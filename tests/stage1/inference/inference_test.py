@@ -2367,6 +2367,36 @@ class InferenceTest(unittest.TestCase):
             5,
         )
 
+    def test_make_shared_inputs_cache_bounds_constrained_cuda_vram(self):
+        cuda_dev = torch.device("cuda", 0)
+        cpu_dev = torch.device("cpu")
+        constrained = ensemble.make_shared_inputs_cache(
+            cuda_dev, total_vram_bytes=10 * 1024**3
+        )
+        constrained[("sig_a",)] = "val_a"
+        constrained[("sig_b",)] = "val_b"
+        self.assertEqual(list(constrained.keys()), [("sig_b",)])
+        constrained.update({("sig_c",): "val_c", ("sig_d",): "val_d"})
+        self.assertEqual(list(constrained.keys()), [("sig_d",)])
+        constrained.setdefault(("sig_e",), "val_e")
+        self.assertEqual(list(constrained.keys()), [("sig_e",)])
+        constrained |= {("sig_f",): "val_f"}
+        self.assertEqual(list(constrained.keys()), [("sig_f",)])
+
+        large = ensemble.make_shared_inputs_cache(
+            cuda_dev, total_vram_bytes=24 * 1024**3
+        )
+        large[("sig_a",)] = "val_a"
+        large[("sig_b",)] = "val_b"
+        self.assertEqual(len(large), 2)
+
+        cpu_cache = ensemble.make_shared_inputs_cache(
+            cpu_dev, total_vram_bytes=8 * 1024**3
+        )
+        cpu_cache[("sig_a",)] = "val_a"
+        cpu_cache[("sig_b",)] = "val_b"
+        self.assertEqual(len(cpu_cache), 2)
+
 
 if __name__ == "__main__":
     unittest.main()

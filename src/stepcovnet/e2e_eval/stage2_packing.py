@@ -5,6 +5,7 @@ from __future__ import annotations
 import collections
 import collections.abc
 import contextlib
+import gc
 from typing import Any
 
 import numpy as np
@@ -13,6 +14,8 @@ import torch
 from stepcovnet import runtime
 from stepcovnet.beat_tracking.beat_this import model as beat_this_model
 from stepcovnet.e2e_eval import types
+from stepcovnet.slot48 import stems48 as stems48_mod
+from stepcovnet.stage2.evaluation import static_runners
 
 DEFAULT_INDUCTOR_MIN_TOTAL_STEPS = 4096
 DEFAULT_INDUCTOR_LONG_SEQ_MIN_STEPS = 3072
@@ -52,36 +55,163 @@ def set_onset_model_device(onset_model: Any, target: Any) -> None:
         to_fn(target)
 
 
+def _devices_match(actual: torch.device, target: torch.device) -> bool:
+    """Return True when ``actual`` matches ``target`` (treating unindexed CUDA as wildcard)."""
+    if actual.type != target.type:
+        return False
+    if target.index is None or actual.index is None:
+        return True
+    return actual.index == target.index
+
+
 def _move_module_if_needed(module: torch.nn.Module, target: torch.device) -> bool:
     """Move ``module`` to ``target`` only when any parameter/buffer sits elsewhere."""
     tensors = (*module.parameters(), *module.buffers())
-    if not tensors or all(t.device == target for t in tensors):
+    if not tensors or all(_devices_match(t.device, target) for t in tensors):
         return False
     module.to(target)
     return True
 
 
-def set_arrow_model_device(arrow_model: Any, target: Any) -> bool:
+def _collect_arrow_modules(arrow_model: Any) -> list[torch.nn.Module]:
+    """Return all ``nn.Module`` instances owned by ``arrow_model``."""
+    modules: list[torch.nn.Module] = []
+    if arrow_model is None:
+        return modules
+    if isinstance(arrow_model, torch.nn.Module):
+        modules.append(arrow_model)
+        return modules
+    members = getattr(arrow_model, "members", None)
+    if members is not None:
+        for member in members:
+            modules.extend(_collect_arrow_modules(member))
+        meta_stacker = getattr(arrow_model, "meta_stacker", None)
+        if isinstance(meta_stacker, torch.nn.Module):
+            modules.append(meta_stacker)
+        return modules
+    inner = getattr(arrow_model, "model", None)
+    if isinstance(inner, torch.nn.Module):
+        modules.append(inner)
+        return modules
+    if (
+        isinstance(arrow_model, tuple)
+        and arrow_model
+        and isinstance(arrow_model[0], torch.nn.Module)
+    ):
+        modules.append(arrow_model[0])
+    return modules
+
+
+def _fused_entry_references_modules(
+    key: Any, runner: Any, module_ids: set[int]
+) -> bool:
+    """Return True if a fused runner cache key or runner owns any module in ``module_ids``."""
+    models_list = getattr(runner, "models_list", None)
+    if models_list is not None:
+        for item in models_list:
+            mdl = item[0] if isinstance(item, tuple) and item else item
+            if id(mdl) in module_ids:
+                return True
+    if isinstance(key, tuple):
+        if (
+            len(key) > 2
+            and isinstance(key[2], tuple)
+            and any(mid in module_ids for mid in key[2])
+        ):
+            return True
+        if (
+            len(key) > 3
+            and isinstance(key[3], tuple)
+            and key[3]
+            and key[3][0] in module_ids
+        ):
+            return True
+    return False
+
+
+def _resolve_modules_cuda_device(modules: list[torch.nn.Module]) -> torch.device | None:
+    """Return the first CUDA device holding any parameter/buffer in ``modules``."""
+    for mod in modules:
+        for tensor in (*mod.parameters(), *mod.buffers()):
+            if tensor.device.type == "cuda":
+                return tensor.device
+    return None
+
+
+def _evict_arrow_cuda_runners(arrow_model: Any) -> int:
+    """Evict cached Stage-2 fused/static CUDA runners owned by ``arrow_model``."""
+    modules = _collect_arrow_modules(arrow_model)
+    if not modules:
+        return 0
+    module_ids = {id(m) for m in modules}
+    matching_fused_keys = [
+        k
+        for k, runner in list(static_runners.FUSED_ENSEMBLE_RUNNER_CACHE.items())
+        if _fused_entry_references_modules(k, runner, module_ids)
+    ]
+    evicted = 0
+    evicted_compiled = False
+    for key in matching_fused_keys:
+        popped = static_runners.FUSED_ENSEMBLE_RUNNER_CACHE.pop(key, None)
+        if popped is not None:
+            if bool(getattr(popped, "use_compile", False)):
+                evicted_compiled = True
+            del popped
+            evicted += 1
+    for mod in modules:
+        per_model_cache = static_runners.STATIC_STEP_RUNNER_CACHE.get(mod)
+        if not per_model_cache:
+            continue
+        evicted += len(per_model_cache)
+        per_model_cache.clear()
+    if evicted > 0:
+        static_runners.STATIC_STEP_RUNNER_STATS["evictions"] += evicted
+        gc.collect()
+        cuda_dev = _resolve_modules_cuda_device(modules)
+        if cuda_dev is not None and torch.cuda.is_available():
+            torch.cuda.empty_cache()
+            critically_low = not static_runners._has_vram_headroom(
+                cuda_dev, min_free_gb=1.0, max_reserved_frac=0.85
+            )
+            if evicted_compiled and critically_low:
+                with contextlib.suppress(Exception):
+                    torch.compiler.reset()
+                gc.collect()
+                torch.cuda.empty_cache()
+    return evicted
+
+
+def set_arrow_model_device(
+    arrow_model: Any,
+    target: Any,
+    *,
+    _evict_runners: bool = True,
+) -> bool:
     """Move loaded Stage-2 selection modules between GPU and CPU cleanly."""
     if arrow_model is None:
         return False
     target_dev = runtime.resolve_device(target) if isinstance(target, str) else target
     if not isinstance(target_dev, torch.device):
         return False
-    moved = False
+    evicted = 0
+    if _evict_runners and target_dev.type == "cpu":
+        evicted = _evict_arrow_cuda_runners(arrow_model)
+    moved = evicted > 0
     if isinstance(arrow_model, torch.nn.Module):
-        return _move_module_if_needed(arrow_model, target_dev)
+        return _move_module_if_needed(arrow_model, target_dev) or moved
     members = getattr(arrow_model, "members", None)
     if members is not None:
         for member in members:
-            if set_arrow_model_device(member, target_dev):
+            if set_arrow_model_device(member, target_dev, _evict_runners=False):
                 moved = True
         meta_stacker = getattr(arrow_model, "meta_stacker", None)
         if isinstance(meta_stacker, torch.nn.Module):
             ensure_eval_fn = getattr(meta_stacker, "ensure_eval_on_device", None)
             if target_dev.type != "cpu" and callable(ensure_eval_fn):
                 tensors = (*meta_stacker.parameters(), *meta_stacker.buffers())
-                if tensors and not all(t.device == target_dev for t in tensors):
+                if tensors and not all(
+                    _devices_match(t.device, target_dev) for t in tensors
+                ):
                     ensure_eval_fn(target_dev)
                     moved = True
             elif _move_module_if_needed(meta_stacker, target_dev):
@@ -89,14 +219,14 @@ def set_arrow_model_device(arrow_model: Any, target: Any) -> bool:
         return moved
     inner = getattr(arrow_model, "model", None)
     if isinstance(inner, torch.nn.Module):
-        return _move_module_if_needed(inner, target_dev)
+        return _move_module_if_needed(inner, target_dev) or moved
     if (
         isinstance(arrow_model, tuple)
         and arrow_model
         and isinstance(arrow_model[0], torch.nn.Module)
     ):
-        return _move_module_if_needed(arrow_model[0], target_dev)
-    return False
+        return _move_module_if_needed(arrow_model[0], target_dev) or moved
+    return moved
 
 
 def release_beat_this_cuda_cache() -> None:
@@ -106,6 +236,11 @@ def release_beat_this_cuda_cache() -> None:
         if fn is not None and callable(getattr(fn, "cache_clear", None)):
             with contextlib.suppress(Exception):
                 fn.cache_clear()
+
+
+def release_hdemucs_cuda_cache() -> int:
+    """Clear cached HDemucs stem-separation models to free GPU VRAM after Phase-1."""
+    return int(stems48_mod.release_hdemucs_cache())
 
 
 def resolve_stage2_batch_size(
@@ -513,6 +648,7 @@ __all__ = [
     "compute_bucket_step_totals",
     "group_phase2_superbatches",
     "release_beat_this_cuda_cache",
+    "release_hdemucs_cuda_cache",
     "resolve_arrow_ensemble_size",
     "resolve_stage2_batch_size",
     "set_arrow_model_device",
