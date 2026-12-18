@@ -373,8 +373,13 @@ def prune_ensemble_pareto(
 
     Returns:
         Pareto summary including per-``k`` frontier rows and ``recommended_k``.
+
+    Raises:
+        ValueError: If ``cache`` has zero models.
     """
     m = cache.n_models
+    if m == 0:
+        raise ValueError("Cannot prune an empty Stage2Cache (0 models)")
     best_by_k: dict[int, dict[str, Any]] = {}
 
     def _fit_sub(sub: list[int], tag: str) -> dict[str, Any]:
@@ -424,7 +429,7 @@ def prune_ensemble_pareto(
                 "speedup_vs_full": float(m) / float(k),
                 "oof_nll": float(e["oof_nll"]),
                 "delta_vs_best_nll": float(e["oof_nll"] - best_nll),
-                "oof_top1": float(met["top1"]),
+                "top1_at_mean_weights": float(met["top1"]),
                 "jump_nll": float(met["jump_nll"]),
                 "hold_start_nll": float(met["hold_start_nll"]),
                 "is_pareto_optimal": bool(is_p),
@@ -509,13 +514,26 @@ def sweep_low_density_calibration_cv(
     sel_nll, sel_ece = _eval_t(sel_t, rows)
     hs_mask = np.asarray(constants.IS_HOLD_START_CLASS, dtype=bool)
     p_hs, y_hs = np.sum(pmix[:, hs_mask], axis=-1), hs_mask[low_y]
-    thr_grid = []
-    for thr in thresholds:
-        ph = p_hs >= float(thr)
-        tp = float(np.sum(ph & y_hs))
-        f1 = (2.0 * tp) / max(float(np.sum(ph) + np.sum(y_hs)), 1.0)
-        thr_grid.append({"hold_threshold": float(thr), "hold_start_f1": f1})
-    best_thr = max(thr_grid, key=lambda r: r["hold_start_f1"])
+
+    def _thr_f1(thr: float, sub: np.ndarray) -> float:
+        ph = p_hs[sub] >= thr
+        ys = y_hs[sub]
+        return (2.0 * float(np.sum(ph & ys))) / max(float(np.sum(ph) + np.sum(ys)), 1.0)
+
+    thr_grid = [
+        {"hold_threshold": float(t), "hold_start_f1": _thr_f1(float(t), rows)}
+        for t in thresholds
+    ]
+    if n_songs >= 2:
+        thrs, f1s = [], []
+        for tr, va in make_song_cv_folds(low_s, n_folds=n_folds):
+            bthr = float(max(thresholds, key=lambda t: _thr_f1(float(t), tr)))
+            thrs.append(bthr)
+            f1s.append(_thr_f1(bthr, va))
+        sel_thr, cv_f1 = float(np.median(thrs)), float(np.mean(f1s))
+    else:
+        best_thr = max(thr_grid, key=lambda r: r["hold_start_f1"])
+        sel_thr, cv_f1 = best_thr["hold_threshold"], best_thr["hold_start_f1"]
     return {
         "max_eff_td": float(max_eff_td),
         "n_steps": int(low.size),
@@ -528,8 +546,8 @@ def sweep_low_density_calibration_cv(
         "selected_temp_ece": sel_ece,
         "cv_oof_nll": cv_nll,
         "delta_nll_vs_temp1": sel_nll - base_nll,
-        "best_hold_start_threshold": best_thr["hold_threshold"],
-        "best_hold_start_f1": best_thr["hold_start_f1"],
+        "best_hold_start_threshold": sel_thr,
+        "best_hold_start_f1": cv_f1,
         "temperature_grid": t_grid,
         "threshold_grid": thr_grid,
     }

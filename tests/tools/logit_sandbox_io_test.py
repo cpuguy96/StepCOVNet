@@ -23,6 +23,17 @@ from tools import logit_sandbox_io
         "data/ood_multigenre/index.json",
         "experiments/e2e/champion/eval_e2e_multigenre.json",
         "song_with_OOD_tag",
+        "cute100",
+        "ood198",
+        "sweet_3",
+        "mg_198",
+        "sweetarrows",
+        "mgood",
+        "blind_mg",
+        "blind_suite",
+        "sweetArrows",
+        "mgOod",
+        "evalE2eMultigenre",
     ],
 )
 def test_ood_firewall_blocks_blind_paths(bad_path: str) -> None:
@@ -143,3 +154,49 @@ def test_load_stage2_bundle_and_stage1_member_caches() -> None:
         assert s1_cache.onset_probs.shape == (1, 12)
         with pytest.raises(ValueError, match="at least one"):
             logit_sandbox_io.load_stage1_member_caches([])
+
+        # Reject distinct OOD song in hold_song_ids.
+        p_ood_h = tmp / "s1_hold_ood.npz"
+        np.savez(
+            p_ood_h,
+            onset_probs=np.full(4, 0.5),
+            onset_targets=np.array([0, 1, 0, 1], dtype=np.float64),
+            song_ids=np.array(["s0", "s0", "s1", "s1"]),
+            hold_probs=np.full(4, 0.5),
+            hold_targets=np.array([0, 1, 0, 1], dtype=np.float64),
+            hold_song_ids=np.array(["s0", "cute100", "s1", "s1"]),
+        )
+        with pytest.raises(logit_sandbox_io.OodFirewallError):
+            logit_sandbox_io.load_stage1_member_caches([p_ood_h])
+
+        # Reject misaligned onset_targets, song_ids, and hold_targets.
+        p_bad_y = tmp / "s1_bad_y.npz"
+        np.savez(
+            p_bad_y,
+            onset_probs=np.full(12, 0.5),
+            onset_targets=1.0 - y,
+            song_ids=sids,
+        )
+        with pytest.raises(ValueError, match="onset_targets mismatch"):
+            logit_sandbox_io.load_stage1_member_caches([p0, p_bad_y])
+        p_bad_s = tmp / "s1_bad_s.npz"
+        np.savez(
+            p_bad_s,
+            onset_probs=np.full(12, 0.5),
+            onset_targets=y,
+            song_ids=sids[::-1],
+        )
+        with pytest.raises(ValueError, match="song_ids mismatch"):
+            logit_sandbox_io.load_stage1_member_caches([p0, p_bad_s])
+        p_bad_h = tmp / "s1_bad_h.npz"
+        np.savez(
+            p_bad_h,
+            onset_probs=np.full(12, 0.5),
+            onset_targets=y,
+            song_ids=sids,
+            hold_probs=np.full(12, 0.5),
+            hold_targets=1.0 - y,
+            hold_song_ids=sids,
+        )
+        with pytest.raises(ValueError, match="hold_targets mismatch"):
+            logit_sandbox_io.load_stage1_member_caches([p0, p_bad_h])

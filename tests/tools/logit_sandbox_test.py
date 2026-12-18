@@ -73,6 +73,18 @@ def test_build_report_champion_parity_and_markdown() -> None:
         assert report["champion_parity"]["champion_metrics"]["nll"] == pytest.approx(
             direct["nll"], abs=1e-9
         )
+        assert report["champion_parity"]["partial_match"] is False
+        assert report["champion_parity"]["champion_model_count"] == 2
+        dup_json = tmp / "dup_champ.json"
+        dup_json.write_text(
+            '{"stage2": {"models": ['
+            f'{{"path": "models/{name_a}/a.pt", "weight": 0.5}}, '
+            f'{{"path": "models/{name_a}/b.pt", "weight": 0.5}}'
+            "]}}",
+            encoding="utf-8",
+        )
+        with pytest.raises(ValueError, match="Duplicate champion"):
+            logit_sandbox.load_champion_stage2_weights(dup_json, cache.model_names)
         md = logit_sandbox.render_markdown_report(report)
         assert "# Logit Sandbox Report" in md
         assert "Champion Weight Parity" in md

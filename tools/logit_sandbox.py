@@ -78,17 +78,23 @@ def load_champion_stage2_weights(
 
     Returns:
         Tuple of normalized weight vector and matched ``{name: weight}`` map.
+
+    Raises:
+        ValueError: If duplicate champion model folder names exist.
     """
     data = json.loads(pathlib.Path(champion_path).read_text(encoding="utf-8"))
-    cmap = {
-        pathlib.Path(e["path"]).parent.name: float(e["weight"])
-        for e in data.get("stage2", {}).get("models", [])
-    }
+    cmap: dict[str, float] = {}
+    for entry in data.get("stage2", {}).get("models", []):
+        folder = pathlib.Path(entry["path"]).parent.name
+        if folder in cmap:
+            raise ValueError(f"Duplicate champion stage2 model folder: {folder!r}")
+        cmap[folder] = float(entry["weight"])
+    ordered_folders = sorted(cmap.items(), key=lambda kv: (-len(kv[0]), kv[0]))
     raw = np.zeros(len(model_names), dtype=np.float64)
     matched: dict[str, float] = {}
     for i, name in enumerate(model_names):
-        for folder, weight in cmap.items():
-            if name.startswith(folder):
+        for folder, weight in ordered_folders:
+            if name == folder or name.startswith(f"{folder}_"):
                 raw[i], matched[name] = weight, weight
                 break
     return logit_sandbox_opt.normalize_simplex(raw), matched
@@ -132,12 +138,16 @@ def build_sandbox_report(
     mean_w = np.array([full_cv["mean_oof_weights"][n] for n in cache.model_names])
     parity = None
     if champion_path is not None and pathlib.Path(champion_path).is_file():
+        champ_cfg = json.loads(pathlib.Path(champion_path).read_text(encoding="utf-8"))
+        champ_total = len(champ_cfg.get("stage2", {}).get("models", []))
         cw, matched = load_champion_stage2_weights(champion_path, cache.model_names)
         if matched:
             cm = evaluate_stage2_predictions(cache, cw)
             parity = {
                 "champion_path": str(champion_path),
                 "matched_models": len(matched),
+                "champion_model_count": champ_total,
+                "partial_match": len(matched) < champ_total,
                 "matched_weights": matched,
                 "champion_metrics": cm,
                 "delta_nll_optimized_vs_champion": float(
@@ -208,14 +218,14 @@ def render_markdown_report(report: dict[str, Any]) -> str:
         f"Recommended `k={pr['recommended_k']}` (≤ +{pr['tolerance_nll']:.4f} NLL "
         f"vs best `{pr['best_oof_nll']:.6f}`).",
         "",
-        "| k | Speedup | OOF NLL | Δ vs Best | Top-1 | Jump NLL | HoldS NLL | Pareto |",
+        "| k | Speedup | OOF NLL | Δ vs Best | Top-1@MeanW | Jump NLL | HoldS NLL | Pareto |",
         "|---:|---:|---:|---:|---:|---:|---:|:---:|",
     ]
     for r in pr["frontier"]:
         mk = "yes" if r["is_pareto_optimal"] else ""
         lines.append(
             f"| {r['k']} | {r['speedup_vs_full']:.2f}x | {r['oof_nll']:.6f} | "
-            f"{r['delta_vs_best_nll']:+.6f} | {r['oof_top1']:.5f} | "
+            f"{r['delta_vs_best_nll']:+.6f} | {r['top1_at_mean_weights']:.5f} | "
             f"{r['jump_nll']:.5f} | {r['hold_start_nll']:.5f} | {mk} |"
         )
     cal = report["low_eff_td_calibration"]

@@ -21,9 +21,17 @@ DEFAULT_OOD_TOKENS: tuple[str, ...] = (
     "sweet3",
     "mg_ood",
     "blind_ood",
+    "ood_multigenre",
     "ood",
     "eval_e2e_multigenre",
 )
+_DEFAULT_OOD_RE = re.compile(
+    r"(?<![a-z])(?:"
+    r"cute|sweet_?arrows|sweet_?3|mg_?ood|mg_198|blind_?(?:ood|mg|suite)|"
+    r"ood_?multigenre|ood|eval_?e2e_?multigenre"
+    r")(?![a-z])"
+)
+_CAMEL_RE = re.compile(r"([a-z0-9])([A-Z])")
 PROB_CLIP = 1e-12
 
 
@@ -126,9 +134,13 @@ def assert_not_ood_path(
     """
     if allow_outer_promotion_gate:
         return
-    escaped = [re.escape(tok.lower()) for tok in ood_tokens if tok]
-    pattern = re.compile(rf"(?<![a-z0-9])(?:{'|'.join(escaped)})(?![a-z0-9])")
-    match = pattern.search(str(value).lower())
+    normalized = _CAMEL_RE.sub(r"\1_\2", str(value)).lower()
+    if ood_tokens is DEFAULT_OOD_TOKENS:
+        pattern = _DEFAULT_OOD_RE
+    else:
+        escaped = [re.escape(tok.lower()) for tok in ood_tokens if tok]
+        pattern = re.compile(rf"(?<![a-z])(?:{'|'.join(escaped)})(?![a-z])")
+    match = pattern.search(normalized)
     if match is not None:
         raise OodFirewallError(
             f"Blind OOD firewall blocked {context} {str(value)!r} "
@@ -507,18 +519,30 @@ def load_stage1_member_caches(
             st = np.asarray(d["song_ids"], dtype=str).reshape(-1)
             if y_on is None:
                 y_on, s_on = yt, st
-            elif yt.shape != y_on.shape:
-                raise ValueError(f"{p.name}: onset_targets shape mismatch")
+            elif yt.shape != y_on.shape or not np.array_equal(yt, y_on):
+                raise ValueError(f"{p.name}: onset_targets mismatch")
+            elif s_on is None or st.shape != s_on.shape or not np.array_equal(st, s_on):
+                raise ValueError(f"{p.name}: song_ids mismatch")
             if "hold_probs" in d.files or "hold_logits" in d.files:
                 hk = "hold_probs" if "hold_probs" in d.files else "hold_logits"
                 hold_list.append(_to_binary_probs(d[hk]).reshape(-1))
-                if y_hd is None and "hold_targets" in d.files:
-                    y_hd = np.asarray(d["hold_targets"], dtype=np.float64).reshape(-1)
-                    s_hd = (
+                if "hold_targets" in d.files:
+                    yh = np.asarray(d["hold_targets"], dtype=np.float64).reshape(-1)
+                    sh = (
                         np.asarray(d["hold_song_ids"], dtype=str).reshape(-1)
                         if "hold_song_ids" in d.files
                         else st
                     )
+                    if y_hd is None:
+                        y_hd, s_hd = yh, sh
+                    elif yh.shape != y_hd.shape or not np.array_equal(yh, y_hd):
+                        raise ValueError(f"{p.name}: hold_targets mismatch")
+                    elif (
+                        s_hd is None
+                        or sh.shape != s_hd.shape
+                        or not np.array_equal(sh, s_hd)
+                    ):
+                        raise ValueError(f"{p.name}: hold_song_ids mismatch")
             else:
                 all_hold = False
     assert y_on is not None and s_on is not None
@@ -528,6 +552,13 @@ def load_stage1_member_caches(
             allow_outer_promotion_gate=allow_outer_promotion_gate,
             context="stage1_song_id",
         )
+    if s_hd is not None:
+        for sid in np.unique(s_hd):
+            assert_not_ood_path(
+                str(sid),
+                allow_outer_promotion_gate=allow_outer_promotion_gate,
+                context="stage1_hold_song_id",
+            )
     has_hd = all_hold and len(hold_list) == len(names) and y_hd is not None
     return Stage1Cache(
         tuple(names),

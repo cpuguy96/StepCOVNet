@@ -97,8 +97,22 @@ def test_blend_pruning_and_low_density_calibration() -> None:
         assert blend["metrics_at_mean_weights"]["n_steps"] == cache.n_steps
         pruning = logit_sandbox_opt.prune_ensemble_pareto(cache, n_folds=3)
         assert len(pruning["frontier"]) == 4
+        assert "top1_at_mean_weights" in pruning["frontier"][0]
         assert pruning["frontier"][0]["speedup_vs_full"] == pytest.approx(4.0)
         assert pruning["frontier"][-1]["speedup_vs_full"] == pytest.approx(1.0)
+        empty_cache = logit_sandbox_io.Stage2Cache(
+            (),
+            (),
+            (),
+            np.zeros((0, 0)),
+            np.zeros(0, dtype=np.int64),
+            np.zeros(0, dtype=str),
+            np.zeros(0, dtype=np.int64),
+            np.zeros(0),
+            np.zeros(0),
+        )
+        with pytest.raises(ValueError, match="empty Stage2Cache"):
+            logit_sandbox_opt.prune_ensemble_pareto(empty_cache)
         w = np.array([blend["mean_oof_weights"][n] for n in cache.model_names])
         cal = logit_sandbox_opt.sweep_low_density_calibration_cv(cache, w, n_folds=3)
         assert cal["status"] == "ok"
