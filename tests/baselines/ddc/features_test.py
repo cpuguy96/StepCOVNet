@@ -3,6 +3,7 @@ from __future__ import annotations
 import pathlib
 import tempfile
 import unittest
+from unittest import mock
 
 import numpy as np
 import soundfile
@@ -46,6 +47,33 @@ class DdcFeaturesTest(unittest.TestCase):
         np.testing.assert_array_equal(span[0], windows[2])
         with self.assertRaises(ValueError):
             features.context_windows_span(scored, 18, 5, radius=2)
+
+    def test_context_windows_span_slices_without_full_spec_pad(self):
+        rng = np.random.default_rng(1)
+        spec = rng.normal(size=(40, constants.N_MELS, constants.N_CHANNELS)).astype(
+            np.float32
+        )
+        full = features.context_windows(spec, radius=3)
+        with mock.patch("numpy.pad", wraps=np.pad) as mock_pad:
+            interior = features.context_windows_span(spec, 10, 6, radius=3)
+            self.assertEqual(mock_pad.call_count, 0)
+        np.testing.assert_array_equal(interior, full[10:16])
+
+        with mock.patch("numpy.pad", wraps=np.pad) as mock_pad:
+            left = features.context_windows_span(spec, 0, 5, radius=3)
+            right = features.context_windows_span(spec, 34, 6, radius=3)
+            self.assertTrue(
+                all(
+                    call.args[0].shape[0] < spec.shape[0]
+                    for call in mock_pad.call_args_list
+                )
+            )
+        np.testing.assert_array_equal(left, full[0:5])
+        np.testing.assert_array_equal(right, full[34:40])
+        np.testing.assert_array_equal(
+            features.context_windows_span(spec, 5, 4, radius=0),
+            features.context_windows(spec, radius=0)[5:9],
+        )
 
     def test_context_windows_rejects_bad_rank(self):
         with self.assertRaises(ValueError):

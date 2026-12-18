@@ -11,7 +11,7 @@ import unittest
 from typing import Any
 
 from stepcovnet import e2e_eval
-from tools import campaign_ratchet
+from tools import campaign_ratchet, campaign_ratchet_types
 
 
 def _jwrite(path: pathlib.Path, obj: Any) -> pathlib.Path:
@@ -491,6 +491,17 @@ class CampaignRatchetTest(unittest.TestCase):
             self.assertEqual(recs[0].log_path, str(p_new))
             self.assertNotEqual(recs[0].log_path, str(p_old))
             self.assertAlmostEqual(recs[0].steady_s_ep, 34.1, places=1)
+
+    def test_infer_stage_bucket_distinguishes_ddc_and_ddcl_placement_from_selection(
+        self,
+    ) -> None:
+        infer = campaign_ratchet_types.infer_stage_bucket
+        self.assertEqual(infer(None, "ddcl_mert_placement_fraxtil"), "stage1")
+        self.assertEqual(infer(None, "ddc_placement_fraxtil"), "stage1")
+        self.assertEqual(infer("ddcl_placement", "custom_run"), "stage1")
+        self.assertEqual(infer(None, "ddcl_selection_fraxtil_orig"), "stage2")
+        self.assertEqual(infer(None, "ddc_selection_fraxtil_orig"), "stage2")
+        self.assertEqual(infer(None, "ddcl_r2"), "stage2")
 
 
 if __name__ == "__main__":

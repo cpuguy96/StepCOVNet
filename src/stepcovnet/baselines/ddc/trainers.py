@@ -98,6 +98,22 @@ def _write_eval_report(
     pc.write_eval_report(path, payload, echo=True)
 
 
+def _resolve_epoch_steps(
+    configured: int,
+    charts: list[datasets.PlacementChart],
+    *,
+    batch_size: int,
+    nunroll: int,
+) -> int:
+    """Resolve explicit or ``-1`` (cover-generator) step count."""
+    if int(configured) == -1:
+        total_windows = sum(
+            max(0, c.last_onset - nunroll + 2 - c.first_onset) for c in charts
+        )
+        return max(1, (total_windows + batch_size - 1) // batch_size)
+    return max(1, int(configured))
+
+
 def train_placement(
     experiment: config.PlacementExperimentConfig,
     *,
@@ -140,8 +156,18 @@ def train_placement(
     writer = pc.open_summary_writer(experiment.run, tensorboard_run_log_dir)
 
     train_rng = np.random.default_rng(experiment.run.seed)
-    steps_per_epoch = max(1, int(experiment.run.steps_per_epoch))
-    val_steps = max(1, int(experiment.run.validation_steps))
+    steps_per_epoch = _resolve_epoch_steps(
+        experiment.run.steps_per_epoch,
+        train_charts,
+        batch_size=experiment.dataset.batch_size,
+        nunroll=experiment.dataset.nunroll,
+    )
+    val_steps = _resolve_epoch_steps(
+        experiment.run.validation_steps,
+        val_charts,
+        batch_size=experiment.dataset.batch_size,
+        nunroll=experiment.dataset.nunroll,
+    )
     clipnorm = float(experiment.run.clipnorm)
     best_val_loss: float | None = None
 

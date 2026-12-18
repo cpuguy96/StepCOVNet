@@ -271,7 +271,7 @@ def sample_train_batch(
         ValueError: If no chart has a valid window of length ``nunroll``.
     """
     eligible = [
-        chart for chart in charts if valid_window_starts(chart, nunroll).size > 0
+        chart for chart in charts if chart.last_onset - nunroll + 1 >= chart.first_onset
     ]
     if not eligible:
         raise ValueError("no charts have a valid DDC unroll window")
@@ -292,8 +292,8 @@ def sample_train_batch(
     target_batch = np.zeros((batch_size, nunroll, 1), dtype=np.float32)
     for row in range(batch_size):
         chart = eligible[int(rng.integers(0, len(eligible)))]
-        starts = valid_window_starts(chart, nunroll)
-        start = int(starts[int(rng.integers(0, starts.size))])
+        n_starts = chart.last_onset - nunroll + 2 - chart.first_onset
+        start = chart.first_onset + int(rng.integers(0, n_starts))
         audio, difficulty, target = extract_unroll_window(chart, start, nunroll)
         audio_batch[row] = audio
         difficulty_batch[row] = difficulty

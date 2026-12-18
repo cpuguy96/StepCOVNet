@@ -249,6 +249,43 @@ class DdcDatasetsTest(unittest.TestCase):
         self.assertEqual(loaded, [chart])
         load_chart.assert_called_once()
 
+    def test_sample_train_batch_avoids_valid_start_arange_allocations(self):
+        rng_spec = np.random.default_rng(7)
+        spec = rng_spec.normal(size=(120, 80, 3)).astype(np.float32)
+        target = np.zeros((120,), dtype=np.float32)
+        target[12] = 1.0
+        target[105] = 1.0
+        chart = datasets.PlacementChart(
+            song_key="bundle/song",
+            difficulty="hard",
+            spec=spec,
+            target=target,
+            gt_times=np.array([0.12, 1.05], dtype=np.float64),
+            first_onset=12,
+            last_onset=105,
+        )
+        # Reference draws using valid_window_starts + extract_unroll_window
+        ref_rng = np.random.default_rng(123)
+        starts = datasets.valid_window_starts(chart, 32)
+        ref_audio = []
+        for _ in range(4):
+            _ = int(ref_rng.integers(0, 1))
+            start = int(starts[int(ref_rng.integers(0, starts.size))])
+            a, _, _ = datasets.extract_unroll_window(chart, start, 32)
+            ref_audio.append(a)
+
+        with mock.patch(
+            "stepcovnet.baselines.ddc.datasets.valid_window_starts",
+            side_effect=AssertionError("should not allocate start arrays"),
+        ):
+            inputs, _ = datasets.sample_train_batch(
+                [chart],
+                batch_size=4,
+                nunroll=32,
+                rng=np.random.default_rng(123),
+            )
+        np.testing.assert_array_equal(inputs["audio"], np.stack(ref_audio, axis=0))
+
 
 if __name__ == "__main__":
     unittest.main()

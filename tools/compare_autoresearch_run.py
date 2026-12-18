@@ -99,8 +99,10 @@ def _load_arm1_baseline(
         gr = _read_json(grounding_path)
         none_c = gr.get("conditions", {}).get("none", {})
         zeros_c = gr.get("conditions", {}).get("zeros", {})
-        baseline["ev20ms"] = gr.get("event_f1_drop_zeros") or none_c.get(
-            "micro_event_f1"
+        baseline["ev20ms"] = (
+            none_c["micro_event_f1"]
+            if none_c.get("micro_event_f1") is not None
+            else gr.get("event_f1_drop_zeros")
         )
         baseline["delta_shuf"] = gr.get("slot_f1_drop_shuffle")
         baseline["zeros_n_pred"] = zeros_c.get("n_pred")
@@ -168,7 +170,11 @@ def _collect_stage1_best(forensics_dir: pathlib.Path) -> dict[str, Any]:
                 "f1_exact": f1,
                 "f1_max": none_c.get("slot_f1_max"),
                 "err": err,
-                "ev20ms": gr.get("event_f1_drop_zeros") or none_c.get("micro_event_f1"),
+                "ev20ms": (
+                    none_c["micro_event_f1"]
+                    if none_c.get("micro_event_f1") is not None
+                    else gr.get("event_f1_drop_zeros")
+                ),
                 "delta_shuf": gr.get("slot_f1_drop_shuffle"),
                 "zeros_n_pred": zeros_c.get("n_pred"),
                 "source": str(gr_path),
@@ -370,6 +376,29 @@ def _render_markdown(
     ]
 
     if burn_after is not None:
+
+        def _fmt_mhr(d: dict[str, Any], key: str) -> str:
+            val = d.get(key)
+            return "-" if val is None else f"{float(val) / 1e6:.2f}M/hr"
+
+        def _fmt_khr(d: dict[str, Any], key: str, unit: str = "K/hr") -> str:
+            val = d.get(key)
+            return "-" if val is None else f"{float(val) / 1e3:.1f}{unit}"
+
+        def _fmt_calls(d: dict[str, Any]) -> str:
+            val = d.get("calls_per_hr")
+            return "-" if val is None else f"{float(val):.1f}/hr"
+
+        def _fmt_cache(d: dict[str, Any]) -> str:
+            val = d.get("cache_read_per_hr")
+            if val is None:
+                return "-"
+            return f"{float(val) / 1e6:.2f}M/hr (`{d.get('cache_hit_pct', '-')}%`)"
+
+        def _fmt_pct(d: dict[str, Any], key: str) -> str:
+            val = d.get(key)
+            return "-" if val is None else f"{float(val):.1f}%"
+
         warns_b = burn_before.get("burn_warns")
         warns_a = burn_after.get("burn_warns")
         warns_row = (
@@ -377,19 +406,31 @@ def _render_markdown(
             if warns_b is not None and warns_a is not None
             else f"| **`[BURN-WARN]` Flags** | `-` | `{warns_a}` | `-` |"
         )
+        w_b = burn_before.get("watcher_share_pct")
+        w_a = burn_after.get("watcher_share_pct")
+        w_delta = (
+            f"{float(w_a) - float(w_b):+.1f} pp"
+            if w_b is not None and w_a is not None
+            else "-"
+        )
+        p_b = burn_before.get("poll_calls")
+        p_a = burn_after.get("poll_calls")
+        p_delta = (
+            f"{int(p_a) - int(p_b):+d}" if p_b is not None and p_a is not None else "-"
+        )
         lines.extend(
             [
                 "| Swarm Behavior Metric | Before (`burn_before`) | After (Live Window) | Change (`Δ`) |",
                 "| --- | --- | --- | --- |",
-                f"| **Weighted Token Burn (`eq/hr`)** | `{float(burn_before['eq_per_hr'] or 0.0) / 1e6:.2f}M/hr` | **`{float(burn_after['eq_per_hr'] or 0.0) / 1e6:.2f}M/hr`** | **`{_fmt_pct_change(burn_after['eq_per_hr'], burn_before['eq_per_hr'])}`** |",
-                f"| **LLM Calls / Hour** | `{burn_before['calls_per_hr']:.1f}/hr` | **`{burn_after['calls_per_hr']:.1f}/hr`** | `{_fmt_pct_change(burn_after['calls_per_hr'], burn_before['calls_per_hr'])}` |",
-                f"| **Fresh Input / Hour** | `{float(burn_before['fresh_in_per_hr'] or 0.0) / 1e6:.2f}M/hr` | **`{float(burn_after['fresh_in_per_hr'] or 0.0) / 1e6:.2f}M/hr`** | `{_fmt_pct_change(burn_after['fresh_in_per_hr'], burn_before['fresh_in_per_hr'])}` |",
-                f"| **Cache Read / Hour (`Hit %`)** | `{float(burn_before['cache_read_per_hr'] or 0.0) / 1e6:.2f}M/hr` (`{burn_before.get('cache_hit_pct', '-')}%`) | **`{float(burn_after['cache_read_per_hr'] or 0.0) / 1e6:.2f}M/hr`** (`{burn_after.get('cache_hit_pct', '-')}%`) | `{_fmt_pct_change(burn_after['cache_read_per_hr'], burn_before['cache_read_per_hr'])}` |",
-                f"| **Output Tokens / Hour** | `{float(burn_before['output_per_hr'] or 0.0) / 1e3:.1f}K/hr` | **`{float(burn_after['output_per_hr'] or 0.0) / 1e3:.1f}K/hr`** | `{_fmt_pct_change(burn_after['output_per_hr'], burn_before['output_per_hr'])}` |",
-                f"| **Clean Lane Median `avgCtx`** | `{float(burn_before['lane_avg_ctx_med'] or 0.0) / 1e3:.1f}K` | **`{float(burn_after['lane_avg_ctx_med'] or 0.0) / 1e3:.1f}K`** | `{_fmt_pct_change(burn_after['lane_avg_ctx_med'], burn_before['lane_avg_ctx_med'])}` |",
-                f"| **Analyst `avgCtx`** | `{float(burn_before['analyst_avg_ctx'] or 0.0) / 1e3:.1f}K` | **`{float(burn_after['analyst_avg_ctx'] or 0.0) / 1e3:.1f}K`** | `{_fmt_pct_change(burn_after['analyst_avg_ctx'], burn_before['analyst_avg_ctx'])}` |",
-                f"| **Watcher Share (`monitor`+`perf-watch`)** | `{burn_before['watcher_share_pct']:.1f}%` | **`{burn_after['watcher_share_pct']:.1f}%`** | `{burn_after['watcher_share_pct'] - burn_before['watcher_share_pct']:+.1f} pp` |",
-                f"| **Lane Poll Calls (`schedule`/`manage_task`)** | `{burn_before['poll_calls']}` | `{burn_after['poll_calls']}` | `{burn_after['poll_calls'] - burn_before['poll_calls']:+d}` |",
+                f"| **Weighted Token Burn (`eq/hr`)** | `{_fmt_mhr(burn_before, 'eq_per_hr')}` | **`{_fmt_mhr(burn_after, 'eq_per_hr')}`** | **`{_fmt_pct_change(burn_after.get('eq_per_hr'), burn_before.get('eq_per_hr'))}`** |",
+                f"| **LLM Calls / Hour** | `{_fmt_calls(burn_before)}` | **`{_fmt_calls(burn_after)}`** | `{_fmt_pct_change(burn_after.get('calls_per_hr'), burn_before.get('calls_per_hr'))}` |",
+                f"| **Fresh Input / Hour** | `{_fmt_mhr(burn_before, 'fresh_in_per_hr')}` | **`{_fmt_mhr(burn_after, 'fresh_in_per_hr')}`** | `{_fmt_pct_change(burn_after.get('fresh_in_per_hr'), burn_before.get('fresh_in_per_hr'))}` |",
+                f"| **Cache Read / Hour (`Hit %`)** | {_fmt_cache(burn_before)} | **{_fmt_cache(burn_after)}** | `{_fmt_pct_change(burn_after.get('cache_read_per_hr'), burn_before.get('cache_read_per_hr'))}` |",
+                f"| **Output Tokens / Hour** | `{_fmt_khr(burn_before, 'output_per_hr')}` | **`{_fmt_khr(burn_after, 'output_per_hr')}`** | `{_fmt_pct_change(burn_after.get('output_per_hr'), burn_before.get('output_per_hr'))}` |",
+                f"| **Clean Lane Median `avgCtx`** | `{_fmt_khr(burn_before, 'lane_avg_ctx_med', 'K')}` | **`{_fmt_khr(burn_after, 'lane_avg_ctx_med', 'K')}`** | `{_fmt_pct_change(burn_after.get('lane_avg_ctx_med'), burn_before.get('lane_avg_ctx_med'))}` |",
+                f"| **Analyst `avgCtx`** | `{_fmt_khr(burn_before, 'analyst_avg_ctx', 'K')}` | **`{_fmt_khr(burn_after, 'analyst_avg_ctx', 'K')}`** | `{_fmt_pct_change(burn_after.get('analyst_avg_ctx'), burn_before.get('analyst_avg_ctx'))}` |",
+                f"| **Watcher Share (`monitor`+`perf-watch`)** | `{_fmt_pct(burn_before, 'watcher_share_pct')}` | **`{_fmt_pct(burn_after, 'watcher_share_pct')}`** | `{w_delta}` |",
+                f"| **Lane Poll Calls (`schedule`/`manage_task`)** | `{p_b if p_b is not None else '-'}` | `{p_a if p_a is not None else '-'}` | `{p_delta}` |",
                 warns_row,
                 "",
             ]

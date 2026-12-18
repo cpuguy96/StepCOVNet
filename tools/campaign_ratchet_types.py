@@ -210,12 +210,18 @@ def infer_stage_bucket(stage: str | None, run_name: str) -> str | None:
         ``"stage1"``, ``"stage2"``, or ``None`` when stage cannot be inferred.
     """
     low_stage = str(stage or "").strip().lower()
-    if low_stage.startswith(("s1", "stage1", "itgpt", "onset", "placement")):
+    if low_stage.startswith(("s1", "stage1", "itgpt", "onset", "placement")) or (
+        low_stage.startswith(("ddcl", "ddc"))
+        and ("placement" in low_stage or "onset" in low_stage)
+    ):
         return "stage1"
     if low_stage.startswith(("s2", "stage2", "sel")):
         return "stage2"
     low_name = run_name.strip().lower()
-    if low_name.startswith(("s1_", "stage1_", "itgpt_", "onset_", "placement_")):
+    if low_name.startswith(("s1_", "stage1_", "itgpt_", "onset_", "placement_")) or (
+        low_name.startswith(("ddcl_", "ddc_"))
+        and ("placement" in low_name or "onset" in low_name)
+    ):
         return "stage1"
     if low_name.startswith(("s2_", "stage2_", "k4_", "ddcl_", "ddc_", "sel_", "gla_")):
         return "stage2"

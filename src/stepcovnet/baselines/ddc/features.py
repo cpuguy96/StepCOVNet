@@ -118,8 +118,19 @@ def context_windows_span(
     if start < 0 or length < 1 or start + length > n_frames:
         raise ValueError(f"span [{start}, {start + length}) is outside [0, {n_frames})")
     window = radius * 2 + 1
-    padded = np.pad(spec, ((radius, radius), (0, 0), (0, 0)), mode="constant")
-    region = padded[start : start + length + window - 1]
+    raw_start = start - radius
+    raw_end = start + length + radius
+    src_start = max(0, raw_start)
+    src_end = min(n_frames, raw_end)
+    region = spec[src_start:src_end]
+    pad_left = src_start - raw_start
+    pad_right = raw_end - src_end
+    if pad_left or pad_right:
+        region = np.pad(
+            region,
+            ((pad_left, pad_right), (0, 0), (0, 0)),
+            mode="constant",
+        )
     view = stride_tricks.sliding_window_view(region, window, axis=0)
     return np.moveaxis(view, -1, 1).astype(np.float32, copy=False)
 

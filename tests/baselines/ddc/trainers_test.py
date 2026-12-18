@@ -131,6 +131,50 @@ class DdcTrainersTest(unittest.TestCase):
             self.assertEqual(len(run_dirs), 1)
             self.assertTrue(run_dirs[0].name.endswith("-smoke"))
 
+    def test_negative_one_steps_covers_valid_windows(self) -> None:
+        chart = _synthetic_chart()  # first=10, last=70, nunroll=32 -> 30 windows
+        report = mock.Mock()
+        report.as_dict.return_value = {"f_score_c": 0.1, "f_score_m": 0.2}
+        with tempfile.TemporaryDirectory() as tmpdir:
+            experiment = config.PlacementExperimentConfig(
+                dataset=config.PlacementDatasetConfig(
+                    training_index_path=str(pathlib.Path(tmpdir) / "missing.json"),
+                    batch_size=2,
+                    nunroll=32,
+                ),
+                model=config.PlacementModelConfig(
+                    lstm_units=8,
+                    lstm_layers=1,
+                    dropout_rate=0.0,
+                    dnn_sizes=[8],
+                ),
+                run=config.PlacementRunConfig(
+                    epoch=1,
+                    steps_per_epoch=-1,
+                    validation_steps=-1,
+                    model_output_dir=str(pathlib.Path(tmpdir) / "models"),
+                    callback_root_dir=str(pathlib.Path(tmpdir) / "callbacks"),
+                    model_name="smoke",
+                ),
+            )
+            with (
+                mock.patch(
+                    "stepcovnet.baselines.ddc.datasets.load_split_charts",
+                    return_value=[chart],
+                ),
+                mock.patch(
+                    "stepcovnet.baselines.ddc.datasets.sample_train_batch",
+                    wraps=datasets.sample_train_batch,
+                ) as mock_sample,
+                mock.patch(
+                    "stepcovnet.baselines.ddc.trainers.evaluation.evaluate_placement",
+                    return_value=report,
+                ),
+            ):
+                trainers.train_placement(experiment, device="cpu")
+            # 15 train batches + 15 val batches = 30 batches total (not 1 + 1 = 2)
+            self.assertEqual(mock_sample.call_count, 30)
+
 
 if __name__ == "__main__":
     unittest.main()
