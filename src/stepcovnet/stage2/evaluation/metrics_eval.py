@@ -179,6 +179,7 @@ def evaluate_selection_charts(
     eval_chart_batch_size: int = 16,
     tpu_itgpt_window_batch_size: int = 8,
     ddcl_target_steps: int = 1,
+    full_left_context: bool = False,
 ) -> dict[str, Any]:
     """Evaluate a step selection model across ``charts`` on ``M-sel-acc`` + validity.
 
@@ -211,6 +212,10 @@ def evaluate_selection_charts(
             (``128`` on TPU/CPU).
         tpu_itgpt_window_batch_size: Static TPU batch size for batched ITGPT
             sliding-window evaluation (default ``8``).
+        ddcl_target_steps: Number of trailing steps scored per DDCL window
+            (default ``1``).
+        full_left_context: When True, advance ITGPT sliding windows without
+            overwriting earlier high-context step logits.
 
     Returns:
         Nested evaluation report dictionary.
@@ -234,6 +239,7 @@ def evaluate_selection_charts(
         tpu_itgpt_window_batch_size=tpu_itgpt_window_batch_size,
         on_chart_logits=acc.add_chart,
         ddcl_target_steps=ddcl_target_steps,
+        full_left_context=full_left_context,
     )
     return acc.finalize()
 
@@ -254,6 +260,7 @@ def evaluate_selection_charts_k4_and_m0(
     tpu_itgpt_window_batch_size: int = 8,
     capture_logits: bool = False,
     ddcl_target_steps: int = 1,
+    full_left_context: bool = False,
 ) -> tuple[
     dict[str, Any],
     dict[str, Any],
@@ -280,6 +287,8 @@ def evaluate_selection_charts_k4_and_m0(
         capture_logits: When True, also return aligned per-chart ``(k4, m0)``
             logit arrays for corpus breakdown slicing.
         ddcl_target_steps: Number of trailing steps scored per DDCL window.
+        full_left_context: When True, advance ITGPT sliding windows without
+            overwriting earlier high-context step logits.
 
     Returns:
         Tuple ``(k4_report, m0_report, k4_logits, m0_logits)``.
@@ -327,6 +336,7 @@ def evaluate_selection_charts_k4_and_m0(
         tpu_itgpt_window_batch_size=tpu_itgpt_window_batch_size,
         on_chart_logits=_on_chart,
         ddcl_target_steps=ddcl_target_steps,
+        full_left_context=full_left_context,
     )
     return k4_acc.finalize(), m0_acc.finalize(), k4_logits, m0_logits
 
@@ -349,6 +359,7 @@ def evaluate_selection_charts_with_ema(
     eval_chart_batch_size: int = 16,
     tpu_itgpt_window_batch_size: int = 8,
     ddcl_target_steps: int = 1,
+    full_left_context: bool = False,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """Evaluate both live and EMA weights while sharing device-resident batches.
 
@@ -373,6 +384,9 @@ def evaluate_selection_charts_with_ema(
         precision: Optional inference precision.
         eval_chart_batch_size: Chart/view batch size budget.
         tpu_itgpt_window_batch_size: Static TPU ITGPT window batch size.
+        ddcl_target_steps: Number of trailing steps scored per DDCL window.
+        full_left_context: When True, advance ITGPT sliding windows without
+            overwriting earlier high-context step logits.
 
     Returns:
         Tuple ``(raw_report, ema_report)`` identical in structure to
@@ -399,6 +413,7 @@ def evaluate_selection_charts_with_ema(
             precision=precision,
             eval_chart_batch_size=eval_chart_batch_size,
             tpu_itgpt_window_batch_size=tpu_itgpt_window_batch_size,
+            full_left_context=full_left_context,
         )
         with ema.average_parameters(target_mod):
             runtime.synchronize(device)
@@ -417,6 +432,7 @@ def evaluate_selection_charts_with_ema(
                 precision=precision,
                 eval_chart_batch_size=eval_chart_batch_size,
                 tpu_itgpt_window_batch_size=tpu_itgpt_window_batch_size,
+                full_left_context=full_left_context,
             )
         return raw_report, ema_report
 
@@ -445,6 +461,7 @@ def evaluate_selection_charts_with_ema(
             ema_swapper=swapper,
             on_ema_chart_logits=ema_acc.add_chart,
             ddcl_target_steps=ddcl_target_steps,
+            full_left_context=full_left_context,
         )
     finally:
         swapper.release()
@@ -461,6 +478,7 @@ def diagnose_selection_grounding(
     precision: str | None = None,
     precomputed_none: dict[str, Any] | None = None,
     ddcl_target_steps: int = 1,
+    full_left_context: bool = False,
 ) -> dict[str, Any]:
     """Run ``M-grounding`` (``none``, ``shuffle``, ``zeros``) on step selection.
 
@@ -475,6 +493,8 @@ def diagnose_selection_grounding(
         precomputed_none: Optional precomputed uncorrupted ``"none"`` report to
             reuse instead of re-evaluating clean validation logits.
         ddcl_target_steps: Number of trailing steps scored per DDCL window.
+        full_left_context: When True, advance ITGPT sliding windows without
+            overwriting earlier high-context step logits.
 
     Returns:
         Dictionary containing full reports for each mode plus ``none - corrupt``
@@ -495,6 +515,7 @@ def diagnose_selection_grounding(
                 seed=seed,
                 precision=precision,
                 ddcl_target_steps=ddcl_target_steps,
+                full_left_context=full_left_context,
             )
         )
         for mode in constants.VALID_GROUNDING_MODES

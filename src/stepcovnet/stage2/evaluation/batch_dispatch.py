@@ -82,6 +82,7 @@ def emit_single_pair_logits(
     on_chart_logits: Callable[
         [int, datasets.SelectionChart, np.ndarray, np.ndarray], None
     ],
+    full_left_context: bool = False,
 ) -> None:
     """Evaluate single-chart fallback pairs and emit logits via callback."""
     for c_idx, chart in single_pairs:
@@ -98,6 +99,7 @@ def emit_single_pair_logits(
                 keep_step0=k4_tta_keep_step0,
                 precision=precision,
                 tpu_itgpt_window_batch_size=tpu_itgpt_window_batch_size,
+                full_left_context=full_left_context,
             )
             on_chart_logits(c_idx, chart, final_logits, m0_logits)
         else:
@@ -111,6 +113,7 @@ def emit_single_pair_logits(
                 ddcl_batch_size=ddcl_batch_size,
                 precision=precision,
                 tpu_itgpt_window_batch_size=tpu_itgpt_window_batch_size,
+                full_left_context=full_left_context,
             )
             on_chart_logits(c_idx, chart, logits, logits)
 
@@ -139,6 +142,7 @@ def dispatch_charts_logits_batched(
     ]
     | None = None,
     ddcl_target_steps: int = 1,
+    full_left_context: bool = False,
 ) -> None:
     """Evaluate ``charts`` in batches and stream ``(idx, chart, final, m0)`` logits."""
     if not charts:
@@ -255,6 +259,7 @@ def dispatch_charts_logits_batched(
             window_batch_size=tpu_itgpt_window_batch_size,
             pad_to_ctx=True,
             on_chart_logits=emit_live_logits,
+            full_left_context=full_left_context,
         )
         return
 
@@ -316,6 +321,7 @@ def dispatch_charts_logits_batched(
                 window_batch_size=eff_bs,
                 pad_to_ctx=False,
                 on_chart_logits=emit_live_logits,
+                full_left_context=full_left_context,
             )
             if has_dual_ema:
                 assert ema_swapper is not None and emit_ema_logits is not None
@@ -337,6 +343,7 @@ def dispatch_charts_logits_batched(
                         window_batch_size=eff_bs,
                         pad_to_ctx=False,
                         on_chart_logits=emit_ema_logits,
+                        full_left_context=full_left_context,
                     )
         else:
             eval_common.resolve_facade_hook(
@@ -355,6 +362,7 @@ def dispatch_charts_logits_batched(
                 ddcl_batch_size=ddcl_batch_size,
                 tpu_itgpt_window_batch_size=tpu_itgpt_window_batch_size,
                 on_chart_logits=emit_live_logits,
+                full_left_context=full_left_context,
             )
             if has_dual_ema:
                 assert ema_swapper is not None and emit_ema_logits is not None
@@ -375,6 +383,7 @@ def dispatch_charts_logits_batched(
                         ddcl_batch_size=ddcl_batch_size,
                         tpu_itgpt_window_batch_size=tpu_itgpt_window_batch_size,
                         on_chart_logits=emit_ema_logits,
+                        full_left_context=full_left_context,
                     )
 
 
@@ -395,6 +404,7 @@ def predict_charts_logits_batched(
     seed: int = 42,
     tpu_itgpt_window_batch_size: int = 8,
     ddcl_target_steps: int = 1,
+    full_left_context: bool = False,
 ) -> list[np.ndarray]:
     """Run batched teacher-forced inference across ``charts`` returning ordered logits.
 
@@ -422,6 +432,8 @@ def predict_charts_logits_batched(
         tpu_itgpt_window_batch_size: Static TPU ITGPT window batch size.
         ddcl_target_steps: Number of trailing steps scored per DDCL window
             (default ``1``; set ``> 1`` on non-TPU for multi-target speedup).
+        full_left_context: When True, advance ITGPT sliding windows without
+            overwriting earlier high-context step logits.
 
     Returns:
         List of float32 arrays, one ``(chart.n_steps, 256)`` array per chart
@@ -455,6 +467,7 @@ def predict_charts_logits_batched(
         tpu_itgpt_window_batch_size=tpu_itgpt_window_batch_size,
         on_chart_logits=_collect,
         ddcl_target_steps=ddcl_target_steps,
+        full_left_context=full_left_context,
     )
     resolved: list[np.ndarray] = []
     for arr in outputs:
@@ -479,6 +492,7 @@ def predict_charts_logits_single_and_k4_batched(
     seed: int = 42,
     tpu_itgpt_window_batch_size: int = 8,
     ddcl_target_steps: int = 1,
+    full_left_context: bool = False,
 ) -> tuple[list[np.ndarray], list[np.ndarray]]:
     """Return both canonical ``m=0`` and K4-TTA logits in one batched pass.
 
@@ -515,6 +529,7 @@ def predict_charts_logits_single_and_k4_batched(
         tpu_itgpt_window_batch_size=tpu_itgpt_window_batch_size,
         on_chart_logits=_collect,
         ddcl_target_steps=ddcl_target_steps,
+        full_left_context=full_left_context,
     )
     resolved_single: list[np.ndarray] = []
     resolved_k4: list[np.ndarray] = []

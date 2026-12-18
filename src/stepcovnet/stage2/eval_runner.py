@@ -82,6 +82,7 @@ def evaluate_loaded_model(
     freerun_hold_chain_penalty: float = 3.0,
     freerun_streak_penalty: float = 1.5,
     freerun_hold_dur_decode_weight: float = 0.0,
+    full_left_context: bool = False,
 ) -> dict[str, Any]:
     """Run requested eval passes once on ``model`` + ``charts``."""
     report: dict[str, Any] = {
@@ -118,6 +119,7 @@ def evaluate_loaded_model(
                 precision=precision,
                 precomputed_none=precomputed_none,
                 ddcl_target_steps=eff_ddcl_target_steps,
+                full_left_context=full_left_context,
             )
         grounding_logits = {}
         if precomputed_none_logits is not None:
@@ -144,6 +146,7 @@ def evaluate_loaded_model(
                 precision=precision,
                 precomputed_none=precomputed_none,
                 ddcl_target_steps=eff_ddcl_target_steps,
+                full_left_context=full_left_context,
             )
         finally:
             evaluation.evaluate_selection_charts = orig_eval_charts
@@ -160,6 +163,7 @@ def evaluate_loaded_model(
             precision=precision,
             capture_logits=corpus_breakdown,
             ddcl_target_steps=eff_ddcl_target_steps,
+            full_left_context=full_left_context,
         )
         report["eval"] = m0_rep
         report["k4_tta"] = k4_rep
@@ -186,6 +190,7 @@ def evaluate_loaded_model(
                     seed=seed,
                     precision=precision,
                     ddcl_target_steps=eff_ddcl_target_steps,
+                    full_left_context=full_left_context,
                 ),
             )
         else:
@@ -197,6 +202,7 @@ def evaluate_loaded_model(
                 seed=seed,
                 precision=precision,
                 ddcl_target_steps=eff_ddcl_target_steps,
+                full_left_context=full_left_context,
             )
 
         if k4_tta:
@@ -305,6 +311,7 @@ def evaluate_loaded_model(
             experiment,
             device=device,
             precision=precision,
+            full_left_context=full_left_context,
         )
         if roll_rep is not None:
             report["roll_eval"] = roll_rep

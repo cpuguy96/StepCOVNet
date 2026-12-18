@@ -235,6 +235,7 @@ def predict_itgpt_chart_batch(
     cand_valid_seqs: np.ndarray | None = None,
     window_batch_size: int = 16,
     tpu_window_batch_size: int = 8,
+    full_left_context: bool = False,
 ) -> np.ndarray:
     """Run teacher-forced ITGPT inference on ``B`` aligned chart views ``(B, N, ...)``."""
     b_cnt, n_steps = int(prev_seqs.shape[0]), int(prev_seqs.shape[1])
@@ -260,7 +261,9 @@ def predict_itgpt_chart_batch(
             tpu_window_batch_size=tpu_window_batch_size,
         )
 
-    windows = compute_itgpt_sliding_windows(n_steps, ctx)
+    windows = compute_itgpt_sliding_windows(
+        n_steps, ctx, full_left_context=full_left_context
+    )
     prev_wins = np.concatenate([prev_seqs[:, s:e] for s, e, _ in windows], axis=0)
     aux_wins = np.concatenate([aux_seqs[:, s:e] for s, e, _ in windows], axis=0)
     aud_wins = (
@@ -308,7 +311,9 @@ def predict_itgpt_chart_batch(
     return all_logits
 
 
-def compute_itgpt_sliding_windows(n_steps: int, ctx: int) -> list[tuple[int, int, int]]:
+def compute_itgpt_sliding_windows(
+    n_steps: int, ctx: int, *, full_left_context: bool = False
+) -> list[tuple[int, int, int]]:
     """Return overlapping ``(start, end, write_from)`` sliding windows for ``n_steps``."""
     if n_steps <= ctx:
         return [(0, n_steps, 0)] if n_steps > 0 else []
@@ -316,15 +321,24 @@ def compute_itgpt_sliding_windows(n_steps: int, ctx: int) -> list[tuple[int, int
     stride = max(1, ctx // 2)
     pos = 0
     while pos < n_steps:
-        end = min(n_steps, pos + ctx)
-        start = max(0, end - ctx)
-        write_from = 0 if pos == 0 else (pos - start)
-        windows.append((start, end, write_from))
-        if end == n_steps:
-            break
-        pos = start + stride
-        if pos <= start:
+        if full_left_context:
+            end = min(n_steps, ctx if pos == 0 else pos + stride)
+            start = max(0, end - ctx)
+            write_from = 0 if pos == 0 else (pos - start)
+            windows.append((start, end, write_from))
+            if end == n_steps:
+                break
             pos = end
+        else:
+            end = min(n_steps, pos + ctx)
+            start = max(0, end - ctx)
+            write_from = 0 if pos == 0 else (pos - start)
+            windows.append((start, end, write_from))
+            if end == n_steps:
+                break
+            pos = start + stride
+            if pos <= start:
+                pos = end
     return windows
 
 
@@ -345,6 +359,7 @@ def dispatch_itgpt_charts_window_batched(
     on_chart_logits: Callable[
         [int, datasets.SelectionChart, np.ndarray, np.ndarray], None
     ],
+    full_left_context: bool = False,
 ) -> None:
     """Pack ITGPT sliding windows across charts into ``(win_bs, ctx)`` batches."""
     if not non_empty:
@@ -435,7 +450,9 @@ def dispatch_itgpt_charts_window_batched(
     for c_pos, (c_idx, chart) in enumerate(non_empty):
         n = int(chart.n_steps)
         c_seed = int(seed) + int(c_idx)
-        windows = compute_itgpt_sliding_windows(n, ctx)
+        windows = compute_itgpt_sliding_windows(
+            n, ctx, full_left_context=full_left_context
+        )
         active_logits[c_pos] = (
             c_idx,
             chart,

@@ -143,6 +143,37 @@ def _resolve_mert_sidecar_path(
     return npy_path
 
 
+def _candidate_source_roots(
+    dataset_config: config.SelectionDatasetConfig,
+) -> list[tuple[pathlib.Path, str]]:
+    """Return ``(resolved_root, raw_root)`` pairs ordered longest-first."""
+    raw_roots: list[str] = []
+    if dataset_config.data_root:
+        raw_roots.append(dataset_config.data_root)
+    for _, extra_root in dataset_config.extra_sources:
+        if extra_root:
+            raw_roots.append(extra_root)
+    pairs = [(pathlib.Path(root).resolve(), root) for root in raw_roots]
+    pairs.sort(key=lambda item: len(str(item[0])), reverse=True)
+    return pairs
+
+
+def _resolve_chart_data_root(
+    audio_path: str,
+    dataset_config: config.SelectionDatasetConfig,
+    candidate_roots: Sequence[tuple[pathlib.Path, str]],
+) -> str:
+    """Resolve the source root matching ``audio_path`` across primary and ``extra_sources``."""
+    if not dataset_config.extra_sources:
+        return dataset_config.data_root
+    if audio_path and candidate_roots:
+        audio_res = pathlib.Path(audio_path).resolve()
+        for root_res, raw_root in candidate_roots:
+            if audio_res.is_relative_to(root_res):
+                return raw_root
+    return dataset_config.data_root
+
+
 def build_cache_key(
     charts: Sequence[chart_mod.SelectionChart],
     dataset_config: config.SelectionDatasetConfig,
@@ -176,22 +207,31 @@ def build_cache_key(
 
     mirror_root = os.environ.get("STEPCOVNET_MERT_MIRROR_DIR", "").strip()
     is_mert = dataset_config.audio_feature_type == constants.AUDIO_TYPE_MERT
-    seen_songs: set[str] = set()
+    candidate_roots = (
+        _candidate_source_roots(dataset_config)
+        if (is_mert and dataset_config.extra_sources)
+        else []
+    )
+    seen_songs: set[tuple[str, str]] = set()
     audio_stats: list[list[Any]] = []
     any_file_on_disk = False
 
     for chart in charts:
-        if chart.song_key in seen_songs:
+        song_ident = (chart.song_key, chart.audio_path)
+        if song_ident in seen_songs:
             continue
-        seen_songs.add(chart.song_key)
+        seen_songs.add(song_ident)
         entry_stats: list[Any] = [chart.song_key, list(_stat_file(chart.audio_path))]
         if entry_stats[-1][1] is not None:
             any_file_on_disk = True
         if is_mert:
+            chart_root = _resolve_chart_data_root(
+                chart.audio_path, dataset_config, candidate_roots
+            )
             primary_npy = _resolve_mert_sidecar_path(
                 chart.audio_path,
                 features_dir=dataset_config.mert_features_dir,
-                data_root=dataset_config.data_root,
+                data_root=chart_root,
                 suffix=dataset_config.mert_file_suffix,
                 mirror_root=mirror_root,
             )
@@ -203,7 +243,7 @@ def build_cache_key(
                 sec_npy = _resolve_mert_sidecar_path(
                     chart.audio_path,
                     features_dir=dataset_config.mert_features_dir,
-                    data_root=dataset_config.data_root,
+                    data_root=chart_root,
                     suffix=dataset_config.secondary_mert_file_suffix,
                     mirror_root=mirror_root,
                 )

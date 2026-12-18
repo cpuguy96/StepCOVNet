@@ -163,6 +163,15 @@ def build_eval_parser() -> argparse.ArgumentParser:
         help="Preserve canonical m=0 logits at step t=0 when --k4_tta is set.",
     )
     parser.add_argument(
+        "--full_left_context",
+        action="store_true",
+        default=False,
+        help=(
+            "Advance ITGPT sliding windows without overwriting earlier "
+            "high-context step logits."
+        ),
+    )
+    parser.add_argument(
         "--corpus_breakdown",
         action="store_true",
         default=False,
@@ -256,6 +265,7 @@ def main(argv: list[str] | None = None) -> int:
             k4_tta_keep_step0=bool(args.k4_tta_keep_step0),
             corpus_breakdown=bool(args.corpus_breakdown),
             freerun_model=model,
+            full_left_context=bool(args.full_left_context),
         )
         print_eval_report(report, k4_tta_blend_mode=args.k4_tta_blend_mode)
         if args.output_json:
@@ -377,6 +387,7 @@ def main(argv: list[str] | None = None) -> int:
                     corpus_breakdown=bool(args.corpus_breakdown),
                     corpora=corpora,
                     freerun_model=active_model,
+                    full_left_context=bool(args.full_left_context),
                 )
                 if device.type == "tpu":
                     del active_eval_model, active_model

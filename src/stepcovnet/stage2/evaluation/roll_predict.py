@@ -72,6 +72,7 @@ def _predict_single_model_roll_probs(
     *,
     device: torch.device,
     amp_dtype: torch.dtype | None,
+    full_left_context: bool = False,
 ) -> np.ndarray | None:
     """Run one parallel sliding-window pass and return ``(N, 4)`` sigmoid roll probs."""
     n = int(codes.shape[0])
@@ -101,7 +102,9 @@ def _predict_single_model_roll_probs(
         cf_seq, ct_seq, cv_seq = dec_chart.get_motif_v3_candidates(ds, mirror_mode=0)
 
     ctx = max(1, int(ds.context_len))
-    windows = itgpt_eval.compute_itgpt_sliding_windows(n, ctx)
+    windows = itgpt_eval.compute_itgpt_sliding_windows(
+        n, ctx, full_left_context=full_left_context
+    )
     out_probs = np.zeros((n, constants.N_PANELS), dtype=np.float32)
 
     was_training = model.training
@@ -154,6 +157,7 @@ def predict_chart_roll_probs(
     *,
     device: torch.device,
     precision: str | None = "auto",
+    full_left_context: bool = False,
 ) -> np.ndarray | None:
     """Compute weighted ``(N, 4)`` roll probabilities across roll-capable members.
 
@@ -184,6 +188,7 @@ def predict_chart_roll_probs(
             codes_arr,
             device=device,
             amp_dtype=amp_dtype,
+            full_left_context=full_left_context,
         )
         if probs_m is None:
             continue
@@ -346,6 +351,7 @@ def evaluate_roll_head(
     device: torch.device,
     precision: str | None = "auto",
     thresholds: Sequence[float] = DEFAULT_ROLL_CALIBRATION_THRESHOLDS,
+    full_left_context: bool = False,
 ) -> dict[str, Any] | None:
     """Evaluate a checkpoint's ``roll_head`` over sustain-head panels on ``charts``."""
     if not model_has_roll_head(model):
@@ -366,6 +372,7 @@ def evaluate_roll_head(
             ch.arrow_codes,
             device=device,
             precision=precision,
+            full_left_context=full_left_context,
         )
         if probs is None:
             continue

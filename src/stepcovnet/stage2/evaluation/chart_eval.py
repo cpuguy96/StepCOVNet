@@ -35,6 +35,7 @@ def predict_chart_logits(
     precision: str | None = None,
     itgpt_window_batch_size: int = 16,
     tpu_itgpt_window_batch_size: int = 8,
+    full_left_context: bool = False,
 ) -> np.ndarray:
     """Run teacher-forced inference on one chart, returning ``(N, 256)`` float32 logits.
 
@@ -56,6 +57,8 @@ def predict_chart_logits(
         itgpt_window_batch_size: Maximum sliding windows batched per ITGPT pass.
         tpu_itgpt_window_batch_size: Static TPU ITGPT window batch size
             (default ``8``).
+        full_left_context: When True, advance ITGPT sliding windows without
+            overwriting earlier high-context step logits.
 
     Returns:
         Float32 array of shape ``(chart.n_steps, 256)``.
@@ -193,6 +196,7 @@ def predict_chart_logits(
         ),
         window_batch_size=itgpt_window_batch_size,
         tpu_window_batch_size=tpu_itgpt_window_batch_size,
+        full_left_context=full_left_context,
     )[0]
 
 
@@ -211,6 +215,7 @@ def predict_chart_logits_k4_with_m0(
     precision: str | None = None,
     itgpt_window_batch_size: int = 16,
     tpu_itgpt_window_batch_size: int = 8,
+    full_left_context: bool = False,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Run K4-TTA on one chart and return ``(blended_logits, canonical_m0_logits)``."""
     modes = tuple(int(m) for m in mirror_modes)
@@ -246,6 +251,7 @@ def predict_chart_logits_k4_with_m0(
                     precision=precision,
                     itgpt_window_batch_size=itgpt_window_batch_size,
                     tpu_itgpt_window_batch_size=tpu_itgpt_window_batch_size,
+                    full_left_context=full_left_context,
                 ),
                 m,
             )
@@ -380,6 +386,7 @@ def predict_chart_logits_k4_with_m0(
                     cand_valid_seqs=cv_seqs,
                     window_batch_size=itgpt_window_batch_size,
                     tpu_window_batch_size=tpu_itgpt_window_batch_size,
+                    full_left_context=full_left_context,
                 )
 
         unmirrored = [
@@ -415,6 +422,7 @@ def predict_chart_logits_k4_tta(
     precision: str | None = None,
     itgpt_window_batch_size: int = 16,
     tpu_itgpt_window_batch_size: int = 8,
+    full_left_context: bool = False,
 ) -> np.ndarray:
     """Run 4-way Klein-4 equivariant TTA averaging on one chart.
 
@@ -442,6 +450,8 @@ def predict_chart_logits_k4_tta(
         itgpt_window_batch_size: Maximum sliding windows batched per ITGPT pass.
         tpu_itgpt_window_batch_size: Static TPU ITGPT window batch size
             (default ``8``).
+        full_left_context: When True, advance ITGPT sliding windows without
+            overwriting earlier high-context step logits.
 
     Returns:
         Canonical float32 array of shape ``(chart.n_steps, 256)``.
@@ -463,6 +473,7 @@ def predict_chart_logits_k4_tta(
         precision=precision,
         itgpt_window_batch_size=itgpt_window_batch_size,
         tpu_itgpt_window_batch_size=tpu_itgpt_window_batch_size,
+        full_left_context=full_left_context,
     )
     return blended
 

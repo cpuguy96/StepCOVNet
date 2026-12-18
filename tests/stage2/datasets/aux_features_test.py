@@ -773,6 +773,75 @@ class SelectionDatasetsAuxFeaturesTest(unittest.TestCase):
         chart_mod._MOTIF_V3_LRU.clear()
         chart_mod._MOTIF_V3_LRU_BYTES = 0
 
+    def test_aux_disk_cache_invalidates_extra_sources_mert_sidecar(self) -> None:
+        """``build_cache_key`` stats MERT sidecars relative to each ``extra_sources`` root."""
+        from stepcovnet.stage2.datasets import chart as chart_mod
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            root_a = root / "corpus_a"
+            root_b = root / "corpus_b"
+            mert_dir = root / "mert_features"
+
+            audio_a = root_a / "bundle_a" / "song_a" / "song_a.ogg"
+            audio_b = root_b / "bundle_b" / "song_b" / "song_b.ogg"
+            audio_a.parent.mkdir(parents=True, exist_ok=True)
+            audio_b.parent.mkdir(parents=True, exist_ok=True)
+            audio_a.write_bytes(b"")
+            audio_b.write_bytes(b"")
+
+            mert_a = mert_dir / "bundle_a" / "song_a" / "song_a.mert.npy"
+            mert_b = mert_dir / "bundle_b" / "song_b" / "song_b.mert.npy"
+            mert_a.parent.mkdir(parents=True, exist_ok=True)
+            mert_b.parent.mkdir(parents=True, exist_ok=True)
+            np.save(mert_a, np.ones((64, _SMALL_MERT_DIM), dtype=np.float32))
+            np.save(mert_b, np.ones((64, _SMALL_MERT_DIM), dtype=np.float32))
+
+            n = 8
+
+            def _make_chart(
+                song_key: str, audio_path: pathlib.Path
+            ) -> chart_mod.SelectionChart:
+                return chart_mod.SelectionChart(
+                    song_key=song_key,
+                    difficulty="hard",
+                    meter=8,
+                    bpm=120.0,
+                    density=2.0,
+                    times_sec=np.linspace(0.05, 0.5, n, dtype=np.float64),
+                    beats=np.linspace(0.1, 1.0, n, dtype=np.float64),
+                    arrow_codes=np.zeros(n, dtype=np.int64),
+                    delta_beat_prev=np.full(n, 0.25, dtype=np.float32),
+                    delta_beat_next=np.full(n, 0.25, dtype=np.float32),
+                    beat_phase=np.zeros(n, dtype=np.float32),
+                    hold_states=np.zeros((n, 4), dtype=np.float32),
+                    audio_path=str(audio_path),
+                )
+
+            charts = [
+                _make_chart("bundle_a/song_a", audio_a),
+                _make_chart("bundle_b/song_b", audio_b),
+            ]
+            ds_cfg = config.SelectionDatasetConfig(
+                training_index_path=str(root_a / "index.json"),
+                data_root=str(root_a),
+                extra_sources=((str(root_b / "index.json"), str(root_b)),),
+                audio_feature_type="mert",
+                mert_features_dir=str(mert_dir),
+                audio_radius=2,
+                use_mert_accent_input=True,
+                use_sustain_to_next_input=True,
+                use_motif_input=False,
+            )
+
+            key_before = aux_disk_cache.build_cache_key(charts, ds_cfg, motif_k=4)
+            self.assertIsNotNone(key_before)
+
+            # Mutate the extra_sources MERT sidecar (both size and mtime change).
+            np.save(mert_b, np.full((80, _SMALL_MERT_DIM), 2.0, dtype=np.float32))
+            key_after = aux_disk_cache.build_cache_key(charts, ds_cfg, motif_k=4)
+            self.assertNotEqual(key_after, key_before)
+
 
 if __name__ == "__main__":
     unittest.main()
