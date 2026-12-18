@@ -113,6 +113,7 @@ _DEFER_INSTEAD_OF_ACT_RE = re.compile(
 )
 _INLINE_CODE_SPAN_RE = re.compile(r"`[^`\n]+`")
 _ADVISORY_LINE_RE = re.compile(r"If any xdist worker crashed \('worker gwN crashed'")
+_DIFF_OR_CODE_LISTING_LINE_RE = re.compile(r"^\s*\d*\s*[+\-|]\s")
 _GREP_LISTING_LINE_RE = re.compile(r"^\s*(?:[^\s:]+:)?\d+[:-]")
 _EDIT_TOOLS = frozenset({"edit_file", "write_file"})
 _DESTRUCTIVE_OR_CHOICE_RE = re.compile(
@@ -212,7 +213,7 @@ def _strip_diff_and_code_listing_lines(text: str) -> str:
     """Drop ruff/git diff preview lines so source literals don't false-fire."""
     cleaned: list[str] = []
     for line in text.splitlines():
-        if re.match(r"^\s*\d*\s*[+-|]\s", line):
+        if _DIFF_OR_CODE_LISTING_LINE_RE.match(line):
             continue
         cleaned.append(line)
     return "\n".join(cleaned)

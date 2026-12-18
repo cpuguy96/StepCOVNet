@@ -702,8 +702,24 @@ def test_detect_anomalies_ignores_git_diff_lines() -> None:
         "diff --git a/tools/watch_run_perf.py b/tools/watch_run_perf.py\n"
         '+    print("[PERF WARNING] synthetic test string")\n'
         "-    print('RuntimeError: Connection was lost.')\n"
+        "  42 | print('[PERF WARNING] ruff preview line')\n"
     )
     assert rsi_hook.detect_anomalies_in_text(diff_out, command_hint="git diff") == []
+
+
+def test_strip_diff_lines_only_strips_plus_minus_or_pipe_markers() -> None:
+    # Regression test for CodeQL py/overly-large-range (`[+-|]` matched ASCII 43..124).
+    mixed_out = (
+        "diff --git a/foo.py b/foo.py\n"
+        '+    print("[PERF WARNING] diff addition")\n'
+        "-    print('RuntimeError: Connection was lost.')\n"
+        "  12 | print('[PERF WARNING] code listing')\n"
+        "E [PERF WARNING] non-diff error line starting with letter\n"
+        "1 x RuntimeError: Connection was lost.\n"
+    )
+    hits = rsi_hook.detect_anomalies_in_text(mixed_out, command_hint="git diff")
+    assert "PERF_WARNING" in hits
+    assert "COLAB_CONN_LOST" in hits
 
 
 def test_detect_anomalies_ignores_pre_submit_advisory_banner() -> None:
