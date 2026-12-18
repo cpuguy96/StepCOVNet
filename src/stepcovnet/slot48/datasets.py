@@ -77,12 +77,15 @@ def windows_for_indices(
     stream_fwd = []
     stream_bwd = []
     memlen = chart.memlen
-    audio_pad = 0.0 if chart.beat_audio.ndim == 3 else None
+    beat_audio = chart.beat_audio
+    stream = chart.stream
+    audio_pad = 0.0 if beat_audio.ndim == 3 else float(np.min(beat_audio))
+    stream_pad = float(np.min(stream))
     for beat_idx in beat_idxs:
         idx = int(beat_idx)
         audio_fwd.append(
             features.window_at_beat(
-                chart.beat_audio,
+                beat_audio,
                 memlen,
                 idx,
                 reverse=False,
@@ -91,7 +94,7 @@ def windows_for_indices(
         )
         audio_bwd.append(
             features.window_at_beat(
-                chart.beat_audio,
+                beat_audio,
                 memlen,
                 idx,
                 reverse=True,
@@ -99,11 +102,15 @@ def windows_for_indices(
             )
         )
         stream_fwd.append(
-            features.window_at_beat(chart.stream, memlen, idx, reverse=False)
+            features.window_at_beat(
+                stream, memlen, idx, reverse=False, pad_value=stream_pad
+            )
         )
         stream_bwd.append(
             np.flip(
-                features.window_at_beat(chart.stream, memlen, idx, reverse=True),
+                features.window_at_beat(
+                    stream, memlen, idx, reverse=True, pad_value=stream_pad
+                ),
                 axis=0,
             )
         )

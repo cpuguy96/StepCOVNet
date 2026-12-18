@@ -53,6 +53,7 @@ _LEXER_RULES: tuple[tuple[re.Pattern[str], MSDToken, MSDToken], ...] = (
     (re.compile(r":"), MSDToken.TEXT, MSDToken.NEXT_COMPONENT),
     (re.compile(r";"), MSDToken.TEXT, MSDToken.END_PARAMETER),
     (re.compile(r"(?s)\\."), MSDToken.TEXT, MSDToken.ESCAPE),
+    (re.compile(r"\\"), MSDToken.TEXT, MSDToken.TEXT),
     (re.compile(r"//[^\r\n]*"), MSDToken.COMMENT, MSDToken.COMMENT),
     (re.compile(r"/"), MSDToken.TEXT, MSDToken.TEXT),
 )

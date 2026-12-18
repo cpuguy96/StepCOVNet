@@ -90,17 +90,36 @@ def beats_to_audio_tensor(
     Raises:
         ValueError: If ``beat_times`` has fewer than two entries.
     """
+    if spec.ndim != 3:
+        raise ValueError(f"spec must have rank 3, got shape {spec.shape}")
+    if n_frames < 1:
+        raise ValueError(f"n_frames must be at least 1, got {n_frames}")
     times = np.asarray(beat_times, dtype=np.float64).reshape(-1)
     if times.size < 2:
         raise ValueError("beat_times must include an exclusive end time")
     n_beats = times.size - 1
-    stacked = [
-        resample_beat_audio(
-            spec, float(times[i]), float(times[i + 1]), n_frames=n_frames
-        )
-        for i in range(n_beats)
-    ]
-    return np.stack(stacked, axis=0).astype(np.float32)
+    n_mel_frames = int(spec.shape[0])
+    fill_val = np.asarray(np.log(multiscale_logmel.LOG_EPS), dtype=spec.dtype).astype(
+        np.float32
+    )
+    if n_mel_frames == 0:
+        return np.full((n_beats, n_frames) + spec.shape[1:], fill_val, dtype=np.float32)
+
+    starts = (times[:-1] * float(constants.FRAME_RATE)).astype(np.int64)
+    ends = np.maximum(
+        (times[1:] * float(constants.FRAME_RATE)).astype(np.int64), starts + 1
+    )
+    steps = (ends - starts).astype(np.float64) / float(n_frames)
+    frame_idxs = (
+        starts[:, None]
+        + np.arange(n_frames, dtype=np.float64)[None, :] * steps[:, None]
+    ).astype(int)
+    valid = (frame_idxs >= 0) & (frame_idxs < n_mel_frames)
+    clipped = np.clip(frame_idxs, 0, n_mel_frames - 1)
+    out = spec[clipped].astype(np.float32, copy=True)
+    if not bool(valid.all()):
+        out[~valid] = fill_val
+    return out
 
 
 def zscore_beats(beat_audio: np.ndarray) -> np.ndarray:
@@ -889,21 +908,37 @@ def beats_to_beat_activations_tensor(
     Raises:
         ValueError: If ``beat_times`` has fewer than two entries.
     """
+    if activations.ndim != 2:
+        raise ValueError(f"activations must have rank 2, got shape {activations.shape}")
+    if n_frames < 1:
+        raise ValueError(f"n_frames must be at least 1, got {n_frames}")
+    if frame_rate < 1:
+        raise ValueError(f"frame_rate must be at least 1, got {frame_rate}")
     times = np.asarray(beat_times, dtype=np.float64).reshape(-1)
     if times.size < 2:
         raise ValueError("beat_times must include an exclusive end time")
     n_beats = times.size - 1
-    stacked = [
-        resample_beat_activations(
-            activations,
-            float(times[i]),
-            float(times[i + 1]),
-            n_frames=n_frames,
-            frame_rate=frame_rate,
-        )
-        for i in range(n_beats)
-    ]
-    return np.stack(stacked, axis=0).astype(np.float32)
+    n_channels = int(activations.shape[1])
+    if activations.shape[0] < 1:
+        return np.zeros((n_beats, n_frames, n_channels), dtype=np.float32)
+
+    src_times = np.arange(activations.shape[0], dtype=np.float64) / float(frame_rate)
+    t0 = times[:-1]
+    t1 = np.maximum(times[1:], t0 + 1.0 / float(frame_rate))
+    step = (t1 - t0) / float(n_frames)
+    query_times = (
+        t0[:, None] + np.arange(n_frames, dtype=np.float64)[None, :] * step[:, None]
+    ).reshape(-1)
+    out = np.empty((n_beats * n_frames, n_channels), dtype=np.float32)
+    for ch in range(n_channels):
+        out[:, ch] = np.interp(
+            query_times,
+            src_times,
+            activations[:, ch].astype(np.float64),
+            left=0.0,
+            right=0.0,
+        ).astype(np.float32)
+    return out.reshape(n_beats, n_frames, n_channels)
 
 
 load_or_compute_logmel = multiscale_logmel.load_or_compute_ddc_logmel

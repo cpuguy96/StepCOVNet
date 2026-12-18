@@ -494,3 +494,24 @@ def test_trainer_config_builder_and_compile_fullgraph(arch: str) -> None:
         assert torch.allclose(eager_out, comp_out, atol=1e-5, rtol=1e-5)
     finally:
         torch._dynamo.reset()
+
+
+def test_align_transient_features_to_beats_empty_and_impulse_max() -> None:
+    """Verify impulse channels take bin max and sparse/empty bins interpolate cleanly."""
+    n_stft = 80
+    frame_times = np.arange(n_stft, dtype=np.float64) * 0.01  # 10 ms hop
+    feats = np.zeros((n_stft, 32), dtype=np.float32)
+    # Put a sharp spike on impulse ch 8 inside beat 1 bin 0 [0.40, 0.425) at t=0.41s (idx 41)
+    # and a steady ramp on energy ch 0 across empty/nonempty bins.
+    feats[:, 0] = np.linspace(0.0, 8.0, n_stft, dtype=np.float32)
+    feats[41, 8] = 5.0
+    beat_times = np.array([0.0, 0.4, 0.8, 1.2], dtype=np.float64)
+    aligned = extract_transient_features.align_transient_features_to_beats(
+        feats, frame_times, beat_times, n_frames_per_beat=16
+    )
+    assert aligned.shape == (3, 16, 32)
+    assert aligned.dtype == np.float16
+    # Beat 1 bin 0 covers [0.40, 0.425) -> includes frame 41 (0.41s) with spike 5.0
+    assert float(aligned[1, 0, 8]) == pytest.approx(5.0, abs=1e-2)
+    # Beat 2 bin 0 covers [0.80, 0.825) -> beyond frame_times[-1]=0.79 -> zeroed
+    assert float(aligned[2, 0, 0]) == 0.0

@@ -143,10 +143,18 @@ def choose_simfile(pack_dir: pathlib.Path) -> str:
     Raises:
         FileNotFoundError: If no simfile is present in ``pack_dir``.
     """
-    ssc_files = sorted(path.name for path in pack_dir.glob("*.ssc") if path.is_file())
+    ssc_files = sorted(
+        path.name
+        for path in pack_dir.iterdir()
+        if path.is_file() and path.suffix.lower() == ".ssc"
+    )
     if ssc_files:
         return ssc_files[0]
-    sm_files = sorted(path.name for path in pack_dir.glob("*.sm") if path.is_file())
+    sm_files = sorted(
+        path.name
+        for path in pack_dir.iterdir()
+        if path.is_file() and path.suffix.lower() == ".sm"
+    )
     if sm_files:
         return sm_files[0]
     raise FileNotFoundError(f"no simfile in pack directory: {pack_dir}")

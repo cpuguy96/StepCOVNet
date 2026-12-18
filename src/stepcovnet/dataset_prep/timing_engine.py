@@ -48,8 +48,9 @@ class TimingData:
             Resolved ``TimingData`` instance.
         """
         source = msd_parser.select_timing_source(sim, chart)
+        bpms_raw = source.bpms if source is sim or source.bpms else sim.bpms
         return cls(
-            bpms=msd_parser.parse_beat_values(source.bpms),
+            bpms=msd_parser.parse_beat_values(bpms_raw),
             stops=msd_parser.parse_beat_values(source.stops),
             delays=msd_parser.parse_beat_values(source.delays),
             warps=msd_parser.parse_beat_values(source.warps),
@@ -105,9 +106,13 @@ class TimingEngine:
 
     def __init__(self, timing_data: TimingData) -> None:
         self.timing_data = timing_data
-        if not timing_data.bpms:
+        bpms = sorted(timing_data.bpms, key=lambda ev: ev.beat)
+        stops = sorted(timing_data.stops, key=lambda ev: ev.beat)
+        delays = sorted(timing_data.delays, key=lambda ev: ev.beat)
+        warps = sorted(timing_data.warps, key=lambda ev: ev.beat)
+        if not bpms:
             raise ValueError("timing data has no BPM segments")
-        first_bpm = timing_data.bpms[0]
+        first_bpm = bpms[0]
         if first_bpm.beat != 0:
             raise ValueError("first BPM change should be on beat 0")
 
@@ -122,15 +127,15 @@ class TimingEngine:
             )
         ]
 
-        warp_starts, warp_ends = self._coalesce_warps(timing_data.warps)
+        warp_starts, warp_ends = self._coalesce_warps(warps)
         event_streams = (
             (warp_starts, EventTag.WARP),
             (warp_ends, EventTag.WARP_END),
-            (timing_data.bpms[1:], EventTag.BPM),
-            (timing_data.delays, EventTag.DELAY),
-            (timing_data.delays, EventTag.DELAY_END),
-            (timing_data.stops, EventTag.STOP),
-            (timing_data.stops, EventTag.STOP_END),
+            (bpms[1:], EventTag.BPM),
+            (delays, EventTag.DELAY),
+            (delays, EventTag.DELAY_END),
+            (stops, EventTag.STOP),
+            (stops, EventTag.STOP_END),
         )
         chronological = heapq.merge(
             *(
@@ -250,14 +255,15 @@ def iter_chart_notes(
 
     for player, player_block in enumerate(raw_notes.split("&")):
         for measure_idx, measure in enumerate(player_block.split(",")):
-            lines = measure.strip().splitlines()
+            lines = [
+                stripped
+                for raw_line in measure.splitlines()
+                if (stripped := raw_line.strip())
+            ]
             subdivision = len(lines)
             if subdivision == 0:
                 continue
-            for line_idx, raw_line in enumerate(lines):
-                stripped = raw_line.strip()
-                if not stripped:
-                    continue
+            for line_idx, stripped in enumerate(lines):
                 cleaned, keysounds = strip_keysound_indices(stripped)
                 beat = fractions.Fraction(
                     measure_idx * 4 * subdivision + line_idx * 4,

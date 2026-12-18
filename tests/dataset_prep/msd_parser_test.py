@@ -22,3 +22,20 @@ class MsdParserModuleTest(unittest.TestCase):
         bvs = msd_parser.parse_beat_values(params[1].value)
         self.assertEqual(len(bvs), 2)
         self.assertEqual(bvs[1].beat, fractions.Fraction(4, 1))
+
+    def test_lex_msd_trailing_backslash_terminates(self) -> None:
+        import signal
+
+        def _timeout(_signum, _frame):
+            raise TimeoutError("lex_msd infinite loop on trailing backslash")
+
+        old_handler = signal.signal(signal.SIGALRM, _timeout)
+        signal.alarm(2)
+        try:
+            params = list(msd_parser.parse_msd("#TITLE:Truncated\\"))
+        finally:
+            signal.alarm(0)
+            signal.signal(signal.SIGALRM, old_handler)
+        self.assertEqual(len(params), 1)
+        self.assertEqual(params[0].key, "TITLE")
+        self.assertEqual(params[0].value, "Truncated\\")

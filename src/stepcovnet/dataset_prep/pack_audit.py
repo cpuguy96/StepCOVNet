@@ -122,22 +122,23 @@ def _file_sha256(path: pathlib.Path) -> str:
     return h.hexdigest()
 
 
-def _iter_protected_chart_paths(root: pathlib.Path) -> list[pathlib.Path]:
-    """Return chart JSON paths under ``root``, preferring ``training_index.json``."""
-    idx_path = root / "training_index.json"
+def _iter_protected_chart_paths(ref_path: pathlib.Path) -> list[pathlib.Path]:
+    """Return deduplicated chart JSON paths under ``ref_path``, preferring manifests."""
+    idx_path = ref_path if ref_path.is_file() else ref_path / "training_index.json"
     if idx_path.is_file():
         try:
             idx_obj = training_index.load_training_index(idx_path)
-            paths = [
-                root / pathlib.Path(e.chart_relpath)
-                for e in idx_obj.entries
-                if e.chart_relpath
-            ]
+            out_root = training_index.resolve_output_dir(idx_obj, idx_path)
+            unique_rels = dict.fromkeys(
+                e.chart_relpath for e in idx_obj.entries if e.chart_relpath
+            )
+            paths = [out_root / pathlib.Path(rel) for rel in unique_rels]
             if paths:
                 return paths
         except (OSError, ValueError, json.JSONDecodeError):
             pass
-    return sorted(root.rglob("*.chart.json"))
+    scan_root = ref_path.parent if ref_path.is_file() else ref_path
+    return sorted(scan_root.rglob("*.chart.json"))
 
 
 def collect_protected_song_keys(
@@ -161,10 +162,9 @@ def collect_protected_song_keys(
     hashes: set[str] = set()
     for ref in reference_roots:
         p = pathlib.Path(ref)
-        root = p.parent if p.is_file() else p
-        if not root.is_dir():
+        if not p.exists():
             continue
-        for chart_path in _iter_protected_chart_paths(root):
+        for chart_path in _iter_protected_chart_paths(p):
             try:
                 raw = json.loads(chart_path.read_text(encoding="utf-8"))
             except (OSError, ValueError, json.JSONDecodeError):
@@ -182,7 +182,7 @@ def collect_protected_song_keys(
                 )
                 if len(t_slug) >= 4:
                     titles.add(t_slug)
-                if len(at_slug) >= 6:
+                if len(t_slug) >= 2 and len(at_slug) >= 6:
                     titles.add(at_slug)
             audio_name = str(raw.get("audio_filename", "") or "")
             if audio_name:
@@ -443,7 +443,7 @@ def audit_prepared_corpus_packs(
         if (
             nid.lower() in prot_ids
             or (len(t_slug) >= 4 and t_slug in prot_titles)
-            or (len(at_slug) >= 6 and at_slug in prot_titles)
+            or (len(t_slug) >= 2 and len(at_slug) >= 6 and at_slug in prot_titles)
             or audio_sha in prot_hashes
         ):
             reasons.append("protected_overlap")

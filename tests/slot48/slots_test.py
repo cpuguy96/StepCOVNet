@@ -42,6 +42,23 @@ class DdclSlotsTest(unittest.TestCase):
         self.assertEqual(float(matrix[0, 24]), 1.0)
         self.assertEqual(float(matrix[1, 0]), 1.0)
 
+    def test_slot_index_and_matrix_just_below_beat_boundary(self):
+        # Beats in [k - 1e-9, k) snap beat_idx up to k; slot_index must also yield 0 (not 47).
+        beat_near_4 = 4.0 - 5e-10
+        self.assertEqual(slots.slot_index(beat_near_4), 0)
+        # 130 BPM: beat 4 is at t = 4 * 60 / 130; nudge -2e-10 s so times_to_beats_array < 4.0
+        segments = _constant_bpm(130.0)
+        t_near_4 = 4.0 * 60.0 / 130.0 - 2e-10
+        matrix = slots.times_to_slot_matrix(np.array([0.0, t_near_4]), 0.0, segments)
+        self.assertEqual(matrix.shape, (5, 48))
+        self.assertEqual(float(matrix[4, 0]), 1.0)
+        self.assertEqual(float(matrix[4, 47]), 0.0)
+        ev_matrix = slots.event_times_to_slot_matrix(
+            np.array([t_near_4]), 0.0, segments, n_beats=5
+        )
+        self.assertEqual(float(ev_matrix[4, 0]), 1.0)
+        self.assertEqual(float(ev_matrix[4, 47]), 0.0)
+
     def test_upsample_rhythm_bits_matches_ddcl_util(self):
         # label_to_vect_dict("1010", force_max_len=48) places 1s at 0,24.
         pattern = slots.upsample_rhythm_bits([1, 0, 1, 0], n_slots=48)
@@ -114,6 +131,38 @@ class DdclFeaturesTest(unittest.TestCase):
     def test_resample_rejects_bad_rank(self):
         with self.assertRaises(ValueError):
             features.resample_beat_audio(np.zeros((10, 80)), 0.0, 0.1)
+
+    def test_vectorized_beat_audio_and_activations_match_per_beat(self):
+        rng = np.random.default_rng(7)
+        spec = rng.standard_normal((120, 8, 3)).astype(np.float32)
+        act = rng.random((60, 2), dtype=np.float32)
+        beat_times = np.array([-0.1, 0.0, 0.37, 0.37, 0.91, 1.5], dtype=np.float64)
+
+        got_audio = features.beats_to_audio_tensor(spec, beat_times, n_frames=12)
+        exp_audio = np.stack(
+            [
+                features.resample_beat_audio(
+                    spec, float(beat_times[i]), float(beat_times[i + 1]), n_frames=12
+                )
+                for i in range(beat_times.size - 1)
+            ],
+            axis=0,
+        ).astype(np.float32)
+        np.testing.assert_array_equal(got_audio, exp_audio)
+
+        got_act = features.beats_to_beat_activations_tensor(
+            act, beat_times, n_frames=12
+        )
+        exp_act = np.stack(
+            [
+                features.resample_beat_activations(
+                    act, float(beat_times[i]), float(beat_times[i + 1]), n_frames=12
+                )
+                for i in range(beat_times.size - 1)
+            ],
+            axis=0,
+        ).astype(np.float32)
+        np.testing.assert_allclose(got_act, exp_act, rtol=1e-6, atol=1e-6)
 
 
 if __name__ == "__main__":

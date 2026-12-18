@@ -449,6 +449,29 @@ class DdclDatasetsTest(unittest.TestCase):
             self.assertEqual(float(charts[0].hold_start_slots[0, 0]), 1.0)
             self.assertEqual(float(charts[0].hold_end_slots[2, 0]), 1.0)
 
+    def test_windows_for_indices_resolves_lazy_beat_audio_once(self) -> None:
+        calls = 0
+        arr = np.ones((8, 4, 3), dtype=np.float32)
+
+        def _loader() -> np.ndarray:
+            nonlocal calls
+            calls += 1
+            return arr
+
+        chart = datasets.DdclChart(
+            song_key="b/lazy",
+            difficulty="hard",
+            meter=8,
+            beat_audio=np.empty(0, dtype=np.float32),
+            stream=np.zeros((8, constants.STREAM_DIM), dtype=np.float32),
+            slots=np.zeros((8, constants.N_SLOTS), dtype=np.float32),
+            memlen=1,
+            _beat_audio_loader=_loader,
+        )
+        out = datasets.windows_for_indices(chart, np.arange(8, dtype=np.int64))
+        self.assertEqual(out["audio_fwd"].shape, (8, 2, 4, 3))
+        self.assertEqual(calls, 1)
+
 
 if __name__ == "__main__":
     unittest.main()

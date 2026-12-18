@@ -272,7 +272,8 @@ def slot_index(fractional_beat: float, n_slots: int = constants.N_SLOTS) -> int:
     """
     if n_slots < 1:
         raise ValueError(f"n_slots must be at least 1, got {n_slots}")
-    frac = float(fractional_beat) - np.floor(float(fractional_beat))
+    adjusted = float(fractional_beat) + 1e-9
+    frac = adjusted - np.floor(adjusted)
     if frac < 0.0:
         frac += 1.0
     return int(np.floor(frac * n_slots + 1e-9)) % n_slots

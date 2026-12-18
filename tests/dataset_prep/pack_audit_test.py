@@ -232,3 +232,57 @@ def test_pack_audit_detects_itg2_shift_and_protected_overlap(
     assert shifted_raw["charts"][0]["times_sec"][0] == pytest.approx(0.509)
     clean_loaded = training_index.load_training_index(clean_idx_path)
     assert len(clean_loaded.entries) == 3
+
+
+def test_collect_protected_song_keys_file_ref_dedupe_and_empty_title(
+    tmp_path: pathlib.Path,
+) -> None:
+    prot_root = tmp_path / "prot"
+    e1 = _write_prepared_song(
+        prot_root, "pack", "untitled_a", title="", artist="Konami"
+    )
+    e2 = _write_prepared_song(
+        prot_root,
+        "pack",
+        "other_song",
+        title="Other Song",
+        artist="ArtistB",
+        tone_hz=2200.0,
+    )
+    # Multi-chart entries for the same song should be deduped and explicit index path respected.
+    e1_dup = training_index.TrainingIndexEntry(
+        split="train",
+        normalized_bundle=e1.normalized_bundle,
+        normalized_id=e1.normalized_id,
+        chart_index=1,
+        output_relpath=e1.output_relpath,
+        difficulty="challenge",
+        meter=12,
+        num_steps=10,
+        audio_relpath=e1.audio_relpath,
+        chart_relpath=e1.chart_relpath,
+    )
+    custom_idx_dir = tmp_path / "manifests"
+    custom_idx_dir.mkdir()
+    custom_idx_path = custom_idx_dir / "custom_protected.json"
+    idx = training_index.TrainingIndex(
+        schema_version=prep_constants.SCHEMA_VERSION,
+        output_dir=str(prot_root),
+        split_policy=training_index.SPLIT_POLICY_STRATIFIED_SONG_V1,
+        split_seed=42,
+        val_fraction=0.0,
+        created_at="2026-12-14T00:00:00Z",
+        counts=training_index.counts_from_entries([e1, e1_dup, e2]),
+        entries=[e1, e1_dup, e2],
+    )
+    training_index.save_training_index(idx, custom_idx_path)
+
+    paths = pack_audit._iter_protected_chart_paths(custom_idx_path)
+    assert len(paths) == 2
+    ids, titles, hashes = pack_audit.collect_protected_song_keys([custom_idx_path])
+    assert "untitled_a" in ids
+    assert "other_song" in ids
+    assert "othersong" in titles
+    # Empty title must NOT register "konami::" and cause false collisions on other untitled songs.
+    assert "konami::" not in titles
+    assert len(hashes) == 2

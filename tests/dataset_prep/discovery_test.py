@@ -20,6 +20,16 @@ class DiscoveryHelpersTest(unittest.TestCase):
             _touch(pack / "chart.ssc")
             self.assertEqual(discovery.choose_simfile(pack), "chart.ssc")
 
+    def test_choose_simfile_case_insensitive_extensions(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            pack = pathlib.Path(tmpdir) / "pack"
+            pack.mkdir()
+            _touch(pack / "Song.SM")
+            self.assertTrue(discovery.is_pack_dir(pack))
+            self.assertEqual(discovery.choose_simfile(pack), "Song.SM")
+            _touch(pack / "Chart.SSC")
+            self.assertEqual(discovery.choose_simfile(pack), "Chart.SSC")
+
     def test_is_pack_dir_false_for_empty_directory(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             pack = pathlib.Path(tmpdir) / "pack"

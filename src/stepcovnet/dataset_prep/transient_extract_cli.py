@@ -381,14 +381,32 @@ def align_transient_features_to_beats(
     right = np.searchsorted(frame_times, bin_ends, side="left")
     n_bins = bin_starts.shape[0]
 
-    aligned = np.empty((n_bins, n_feat), dtype=np.float32)
-    src64 = frame_features.astype(np.float64, copy=False)
-    for ch in range(n_feat):
-        aligned[:, ch] = np.interp(
-            bin_mids, frame_times, src64[:, ch], left=0.0, right=0.0
-        ).astype(np.float32)
-
     nonempty = right > left
+    aligned = np.zeros((n_bins, n_feat), dtype=np.float32)
+    src64 = frame_features.astype(np.float64, copy=False)
+
+    empty_mask = ~nonempty
+    if np.any(empty_mask):
+        em_idx = np.flatnonzero(empty_mask)
+        em_mids = bin_mids[em_idx]
+        n_f = int(src64.shape[0])
+        if n_f == 1:
+            t0 = float(frame_times[0])
+            in_b = (em_mids >= t0) & (em_mids <= t0)
+            aligned[em_idx] = np.where(in_b[:, None], src64[0:1], 0.0).astype(
+                np.float32
+            )
+        else:
+            r_idx = np.searchsorted(frame_times, em_mids, side="right")
+            in_b = (em_mids >= frame_times[0]) & (em_mids <= frame_times[-1])
+            i0 = np.clip(r_idx - 1, 0, n_f - 2)
+            i1 = i0 + 1
+            dt = np.maximum(frame_times[i1] - frame_times[i0], 1e-12)
+            alpha = np.clip((em_mids - frame_times[i0]) / dt, 0.0, 1.0)[:, None]
+            vals = ((1.0 - alpha) * src64[i0] + alpha * src64[i1]).astype(np.float32)
+            vals[~in_b] = 0.0
+            aligned[em_idx] = vals
+
     if np.any(nonempty):
         ne_idx = np.flatnonzero(nonempty)
         l_ne = left[ne_idx]
@@ -400,14 +418,23 @@ def align_transient_features_to_beats(
         mean_vals = ((cumsum[r_ne] - cumsum[l_ne]) / counts).astype(np.float32)
         aligned[ne_idx] = mean_vals
 
-        for ch in _IMPULSE_CHANNEL_INDICES:
-            col = frame_features[:, ch]
-            peaks = aligned[ne_idx, ch]
-            for pos, (lo, hi) in enumerate(
-                zip(l_ne.tolist(), r_ne.tolist(), strict=True)
-            ):
-                peaks[pos] = float(np.max(col[lo:hi]))
-            aligned[ne_idx, ch] = peaks
+        max_w = int(np.max(r_ne - l_ne))
+        imp_idx = np.asarray(_IMPULSE_CHANNEL_INDICES, dtype=np.int64)
+        if max_w <= 64:
+            offs = np.arange(max_w, dtype=np.int64)[None, :]
+            g_idx = np.minimum(l_ne[:, None] + offs, r_ne[:, None] - 1)
+            aligned[np.ix_(ne_idx, imp_idx)] = np.max(
+                frame_features[:, imp_idx][g_idx], axis=1
+            ).astype(np.float32, copy=False)
+        else:
+            for ch in _IMPULSE_CHANNEL_INDICES:
+                col = frame_features[:, ch]
+                peaks = aligned[ne_idx, ch]
+                for pos, (lo, hi) in enumerate(
+                    zip(l_ne.tolist(), r_ne.tolist(), strict=True)
+                ):
+                    peaks[pos] = float(np.max(col[lo:hi]))
+                aligned[ne_idx, ch] = peaks
 
     out = aligned.reshape(n_beats, n_sub, n_feat)
     out = np.clip(out, -65000.0, 65000.0)
