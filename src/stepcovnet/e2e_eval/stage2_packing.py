@@ -173,7 +173,11 @@ def _evict_arrow_cuda_runners(arrow_model: Any) -> int:
             critically_low = not static_runners._has_vram_headroom(
                 cuda_dev, min_free_gb=1.0, max_reserved_frac=0.85
             )
-            if evicted_compiled and critically_low:
+            snap = static_runners.cuda_vram_snapshot(cuda_dev)
+            constrained_compiled_leak = (
+                snap is not None and snap[3] <= 10.5 and snap[0] >= 0.4
+            )
+            if evicted_compiled and (critically_low or constrained_compiled_leak):
                 with contextlib.suppress(Exception):
                     torch.compiler.reset()
                 gc.collect()

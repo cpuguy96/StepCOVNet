@@ -148,3 +148,34 @@ def test_cuda_steady_gpu_skips_saturated_long_epoch_but_flags_real_slowdowns() -
         gpu_util_pct=90.0,
     )
     assert any("CUDA steady-state GPU time" in w for w in warns_eager)
+
+    # Once Ep 2 confirms saturated CUDA, Ep 4 (where gpu_util_pct is not re-sampled)
+    # must stay quiet via warned_flags instead of firing a delayed false positive.
+    shared_flags: set[str] = set()
+    ep2_warns = perf.collect_epoch_perf_warnings(
+        epoch_num=2,
+        device=cuda,
+        data_s=0.7,
+        gpu_s=124.7,
+        val_s=3.5,
+        steps_per_epoch=800,
+        amp_dtype=torch.bfloat16,
+        compiled=True,
+        gpu_util_pct=100.0,
+        warned_flags=shared_flags,
+    )
+    assert ep2_warns == []
+    ep4_warns = perf.collect_epoch_perf_warnings(
+        epoch_num=4,
+        device=cuda,
+        data_s=0.6,
+        gpu_s=122.7,
+        val_s=3.5,
+        steps_per_epoch=800,
+        amp_dtype=torch.bfloat16,
+        compiled=True,
+        gpu_util_pct=None,
+        warned_flags=shared_flags,
+        prior_min_steady_gpu_s=122.3,
+    )
+    assert ep4_warns == []

@@ -196,6 +196,43 @@ def test_devices_match_treats_unindexed_cuda_as_wildcard() -> None:
     assert not stage2_packing._devices_match(torch.device("cpu"), torch.device("cuda"))
 
 
+def test_evict_arrow_cuda_runners_resets_compiler_on_constrained_gpu_leak() -> None:
+    """On <=10.5 GiB GPUs, evicting compiled fused runners resets Inductor if >=0.4G lingers."""
+    from stepcovnet.stage2.evaluation import static_runners
+
+    mod = torch.nn.Linear(4, 4)
+    owned_key = ("test_compiled_leak", 1024, (id(mod),))
+
+    class _CompiledRunner:
+        use_compile = True
+
+    prev_evictions = static_runners.STATIC_STEP_RUNNER_STATS["evictions"]
+    static_runners.FUSED_ENSEMBLE_RUNNER_CACHE[owned_key] = _CompiledRunner()  # type: ignore[assignment]
+    try:
+        with (
+            mock.patch.object(
+                stage2_packing,
+                "_resolve_modules_cuda_device",
+                return_value=torch.device("cuda", 0),
+            ),
+            mock.patch.object(torch.cuda, "is_available", return_value=True),
+            mock.patch.object(torch.cuda, "empty_cache"),
+            mock.patch.object(static_runners, "_has_vram_headroom", return_value=True),
+            mock.patch.object(
+                static_runners,
+                "cuda_vram_snapshot",
+                return_value=(0.56, 0.80, 5.5, 8.0),
+            ),
+            mock.patch.object(torch.compiler, "reset") as mock_reset,
+        ):
+            evicted = stage2_packing._evict_arrow_cuda_runners(mod)
+        assert evicted == 1
+        mock_reset.assert_called_once()
+    finally:
+        static_runners.FUSED_ENSEMBLE_RUNNER_CACHE.pop(owned_key, None)
+        static_runners.STATIC_STEP_RUNNER_STATS["evictions"] = prev_evictions
+
+
 def test_release_hdemucs_cuda_cache_clears_model_and_sep_cache() -> None:
     """Releasing HDemucs cache after Phase-1 drops cached stem model references."""
     from stepcovnet.slot48 import stems48

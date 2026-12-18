@@ -373,16 +373,18 @@ def collect_epoch_perf_warnings(
         device.type == "cuda"
         and int(epoch_num) >= steady_ep
         and float(gpu_s) > float(cuda_steady_gpu_threshold_s)
-        and not cuda_saturated_long_epoch
         and "cuda_steady_gpu" not in seen
     ):
-        warnings.append(
-            f"[PERF WARNING] epoch {int(epoch_num)}: CUDA steady-state GPU time "
-            f"{gpu_s:.1f}s > {cuda_steady_gpu_threshold_s:.1f}s "
-            f"({ms_per_step:.1f}ms/step; check batch_size, compile, mixed precision, "
-            "or kernel fusion)."
-        )
-        seen.add("cuda_steady_gpu")
+        if cuda_saturated_long_epoch:
+            seen.add("cuda_steady_gpu")
+        else:
+            warnings.append(
+                f"[PERF WARNING] epoch {int(epoch_num)}: CUDA steady-state GPU time "
+                f"{gpu_s:.1f}s > {cuda_steady_gpu_threshold_s:.1f}s "
+                f"({ms_per_step:.1f}ms/step; check batch_size, compile, mixed precision, "
+                "or kernel fusion)."
+            )
+            seen.add("cuda_steady_gpu")
 
     if (
         device_mod.resolve_facade_attr("is_tpu_device", device_mod.is_tpu_device)(
