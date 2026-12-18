@@ -8,10 +8,12 @@ import collections.abc
 import datetime
 import json
 import pathlib
+import sys
 from typing import Any
 
 from stepcovnet import e2e_eval
 from tools import (
+    campaign_ratchet_archive,
     campaign_ratchet_engine,
     campaign_ratchet_io,
     campaign_ratchet_meta,
@@ -20,6 +22,7 @@ from tools import (
     common,
 )
 
+ARCHIVE_SUBCOMMANDS = campaign_ratchet_archive.ARCHIVE_SUBCOMMANDS
 DEFAULT_COLAB_ROOTS = campaign_ratchet_io.DEFAULT_COLAB_ROOTS
 DEFAULT_E2E_ROOTS = campaign_ratchet_io.DEFAULT_E2E_ROOTS
 DEFAULT_NOISE_TOL = campaign_ratchet_io.DEFAULT_NOISE_TOL
@@ -31,20 +34,28 @@ MetaWarning = campaign_ratchet_meta.MetaWarning
 REPO = campaign_ratchet_io.REPO
 RatchetAxisSummary = campaign_ratchet_io.RatchetAxisSummary
 TrainPerfRecord = campaign_ratchet_io.TrainPerfRecord
+add_node = campaign_ratchet_archive.add_node
 audit_meta_invariants = campaign_ratchet_meta.audit_meta_invariants
+backfill_from_exp = campaign_ratchet_archive.backfill_from_exp
 compare_e2e_pareto = campaign_ratchet_engine.compare_e2e_pareto
 compute_axis_summary = campaign_ratchet_engine.compute_axis_summary
 evaluate_meta_harness_health = campaign_ratchet_meta.evaluate_meta_harness_health
 format_markdown_report = campaign_ratchet_report.format_markdown_report
+load_archive = campaign_ratchet_archive.load_archive
 load_e2e_run_record = campaign_ratchet_io.load_e2e_run_record
 load_harness_spec = campaign_ratchet_spec.load_harness_spec
+pick_parent = campaign_ratchet_archive.pick_parent
+save_archive = campaign_ratchet_archive.save_archive
 scan_e2e_runs = campaign_ratchet_io.scan_e2e_runs
 scan_train_logs = campaign_ratchet_io.scan_train_logs
+summarize_archive = campaign_ratchet_archive.summarize_archive
+summarize_sibling_failures = campaign_ratchet_archive.summarize_sibling_failures
 verify_harness_integrity = campaign_ratchet_meta.verify_harness_integrity
 
 _UNSET = object()
 
 __all__ = [
+    "ARCHIVE_SUBCOMMANDS",
     "DEFAULT_COLAB_ROOTS",
     "DEFAULT_E2E_ROOTS",
     "DEFAULT_NOISE_TOL",
@@ -56,17 +67,24 @@ __all__ = [
     "REPO",
     "RatchetAxisSummary",
     "TrainPerfRecord",
+    "add_node",
     "audit_meta_invariants",
+    "backfill_from_exp",
     "build_campaign_ledger",
     "compare_e2e_pareto",
     "compute_axis_summary",
     "evaluate_meta_harness_health",
     "format_markdown_report",
+    "load_archive",
     "load_e2e_run_record",
     "load_harness_spec",
     "main",
+    "pick_parent",
+    "save_archive",
     "scan_e2e_runs",
     "scan_train_logs",
+    "summarize_archive",
+    "summarize_sibling_failures",
     "verify_harness_integrity",
 ]
 
@@ -239,7 +257,12 @@ def build_campaign_ledger(
 
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Domain-agnostic RSI Meta-Harness: ratchet, Pareto diff & self-audit."
+        description="Domain-agnostic RSI Meta-Harness: ratchet, Pareto diff & self-audit.",
+        epilog=(
+            "Lineage archive subcommands: "
+            + ", ".join(ARCHIVE_SUBCOMMANDS)
+            + " (pass as first argument, e.g. `campaign_ratchet.py summary`)."
+        ),
     )
     parser.add_argument(
         "--spec", default="", help="Optional declarative harness spec JSON."
@@ -341,7 +364,10 @@ def _build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     """CLI entrypoint for :mod:`tools.campaign_ratchet`."""
-    args = _build_parser().parse_args(argv)
+    eff_argv = list(sys.argv[1:] if argv is None else argv)
+    if eff_argv and eff_argv[0] in ARCHIVE_SUBCOMMANDS:
+        return campaign_ratchet_archive.main(eff_argv)
+    args = _build_parser().parse_args(eff_argv)
     spec = load_harness_spec(args.spec)
     eff_since_hours = (
         0.0

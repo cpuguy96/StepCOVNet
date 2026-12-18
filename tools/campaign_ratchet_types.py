@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import collections.abc
 import dataclasses
 import datetime
+import math
 import pathlib
+import re
 from typing import Any
 
 E2E_DECODE_FLOOR_S = 0.5
@@ -19,8 +22,61 @@ DEFAULT_COLAB_ROOTS: tuple[str, ...] = (
 )
 REPO = pathlib.Path(__file__).resolve().parents[1]
 GENERIC_METRICS_SCHEMA = "rsi_metrics_v1"
+ARCHIVE_SCHEMA_VERSION = 1
+DEFAULT_ARCHIVE_PATH = "_tmp/campaign_archive.json"
+VALID_ARCHIVE_STATUSES: tuple[str, ...] = (
+    "kept",
+    "stepping_stone",
+    "falsified",
+    "promoted",
+)
+INNER_METRIC_KEYS: tuple[str, ...] = (
+    "id_allpad",
+    "id_mg134",
+    "hold_f1",
+    "jump_f1",
+    "sec_per_chart_decode",
+    "adv_stability",
+)
+BLIND_OOD_METRIC_TOKENS: tuple[str, ...] = (
+    "cute",
+    "sweet_arrows",
+    "sweet3",
+    "mg_ood",
+    "ood",
+)
+_BLIND_OOD_RE = re.compile(
+    r"(?:^|[^a-z0-9])(eval_e2e_multigenre|ood_multigenre|sweet_arrows|mg_ood|sweet3|cute|ood)(?:$|[^a-z0-9])"
+)
+_CAMEL_RE = re.compile(r"([a-z0-9])([A-Z])")
+ARCHIVE_CELL_SPECS: tuple[tuple[str, str, float], ...] = (
+    ("id_allpad", "allpad", 0.002),
+    ("id_mg134", "mg134", 0.002),
+    ("hold_f1", "hold", 0.02),
+    ("jump_f1", "jump", 0.02),
+)
+ARCHIVE_COMPOSITE_WEIGHTS: dict[str, float] = {
+    "id_allpad": 0.30,
+    "id_mg134": 0.25,
+    "hold_f1": 0.15,
+    "jump_f1": 0.15,
+    "adv_stability": 0.05,
+    "sec_per_chart_decode": 0.10,
+}
+ARCHIVE_STATUS_RANK: dict[str, int] = {
+    "promoted": 3,
+    "kept": 2,
+    "stepping_stone": 1,
+}
 
 __all__ = [
+    "ARCHIVE_CELL_SPECS",
+    "ARCHIVE_COMPOSITE_WEIGHTS",
+    "ARCHIVE_SCHEMA_VERSION",
+    "ARCHIVE_STATUS_RANK",
+    "ArchiveNode",
+    "BLIND_OOD_METRIC_TOKENS",
+    "DEFAULT_ARCHIVE_PATH",
     "DEFAULT_COLAB_ROOTS",
     "DEFAULT_E2E_ROOTS",
     "DEFAULT_NOISE_TOL",
@@ -28,11 +84,23 @@ __all__ = [
     "E2E_DECODE_FLOOR_S",
     "E2eRunRecord",
     "GENERIC_METRICS_SCHEMA",
+    "INNER_METRIC_KEYS",
     "REPO",
     "RatchetAxisSummary",
     "TrainPerfRecord",
+    "VALID_ARCHIVE_STATUSES",
+    "cell_key_for_node",
+    "coerce_finite_float",
+    "compute_map_elites",
     "infer_stage_bucket",
+    "is_blind_ood_metric",
+    "latency_bucket",
+    "metric_utility",
+    "node_composite_score",
     "parse_iso_utc",
+    "safe_inner_metrics",
+    "summarize_sibling_failures",
+    "validate_inner_metrics",
 ]
 
 
@@ -183,6 +251,206 @@ class RatchetAxisSummary:
     def as_dict(self) -> dict[str, Any]:
         """Serialize axis summary to a JSON-compatible dictionary."""
         return dataclasses.asdict(self)
+
+
+@dataclasses.dataclass(frozen=True)
+class ArchiveNode:
+    """Immutable experiment lineage node stored in the BFTS/MAP-Elites archive.
+
+    Attributes:
+        run_id: Unique experiment or run identifier.
+        parent_id: Parent ``run_id`` or ``None`` for root nodes.
+        hypothesis: Concise testable hypothesis statement.
+        axis_family: Orthogonal research axis family (e.g. ``"tri_ssl"``).
+        phase: Stage/phase tag (e.g. ``"model + train + eval"``).
+        status: One of ``"kept"``, ``"stepping_stone"``, ``"falsified"``, ``"promoted"``.
+        metrics: Strictly inner-search numeric metrics (no Blind OOD keys).
+        failure_reason: Concise reason for falsification or partial regression.
+        children_count: Number of direct child experiments recorded in archive.
+        commit_sha: Optional git commit hash associated with the run.
+        timestamp_utc: ISO-8601 UTC timestamp string.
+        outer_promotion_gate: True when node carries read-only Blind OOD gate data.
+        outer_promotion_metrics: Read-only Blind OOD metrics excluded from selection.
+    """
+
+    run_id: str
+    parent_id: str | None
+    hypothesis: str
+    axis_family: str
+    phase: str
+    status: str
+    metrics: dict[str, float]
+    failure_reason: str
+    children_count: int
+    commit_sha: str
+    timestamp_utc: str
+    outer_promotion_gate: bool = False
+    outer_promotion_metrics: dict[str, float] = dataclasses.field(default_factory=dict)
+
+    def as_dict(self) -> dict[str, Any]:
+        """Serialize lineage archive node to a JSON-compatible dictionary."""
+        return dataclasses.asdict(self)
+
+
+def is_blind_ood_metric(name: str) -> bool:
+    """Return True if ``name`` references a protected Blind OOD suite or metric."""
+    norm = _CAMEL_RE.sub(r"\1_\2", str(name or "").strip()).lower()
+    return bool(norm and _BLIND_OOD_RE.search(norm))
+
+
+def coerce_finite_float(key: str, value: Any) -> float:
+    """Coerce ``value`` to a finite float, rejecting booleans and NaN/Inf."""
+    if isinstance(value, bool):
+        raise ValueError(f"Metric {key!r} must be numeric, got bool.")
+    try:
+        num = float(value)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"Metric {key!r} must be numeric, got {value!r}.") from exc
+    if not math.isfinite(num):
+        raise ValueError(f"Metric {key!r} must be finite, got {value!r}.")
+    return num
+
+
+def validate_inner_metrics(
+    metrics: collections.abc.Mapping[str, Any] | None,
+    *,
+    outer_promotion_gate: bool = False,
+) -> tuple[dict[str, float], dict[str, float]]:
+    """Validate metrics and segregate/block Blind OOD keys."""
+    inner: dict[str, float] = {}
+    outer: dict[str, float] = {}
+    for raw_k, raw_v in (metrics or {}).items():
+        key = str(raw_k).strip()
+        if not key or raw_v is None:
+            continue
+        num = coerce_finite_float(key, raw_v)
+        if is_blind_ood_metric(key):
+            if not outer_promotion_gate:
+                raise ValueError(
+                    f"Blind OOD metric {key!r} forbidden in inner-search selection; "
+                    "set outer_promotion_gate=True."
+                )
+            outer[key] = num
+        else:
+            inner[key] = num
+    return inner, outer
+
+
+def latency_bucket(sec_per_chart_decode: float | None) -> str:
+    """Return discrete latency bucket label for ``sec_per_chart_decode``."""
+    if sec_per_chart_decode is None:
+        return "unknown"
+    v = float(sec_per_chart_decode)
+    return "fast" if v < 1.0 else ("med" if v < 2.5 else "slow")
+
+
+def safe_inner_metrics(node: collections.abc.Mapping[str, Any]) -> dict[str, float]:
+    """Extract only finite non-OOD numeric metrics from a raw archive node dict."""
+    clean: dict[str, float] = {}
+    for k, v in (node.get("metrics") or {}).items():
+        key = str(k).strip()
+        if not key or v is None or is_blind_ood_metric(key):
+            continue
+        try:
+            num = float(v)
+        except (TypeError, ValueError):
+            continue
+        if math.isfinite(num):
+            clean[key] = num
+    return clean
+
+
+def cell_key_for_node(node: collections.abc.Mapping[str, Any]) -> str:
+    """Return MAP-Elites cell key across ID, hold, jump, and latency buckets."""
+    m = safe_inner_metrics(node)
+    parts = [
+        f"{lbl}=na"
+        if k not in m
+        else f"{lbl}={round(math.floor(m[k] / st) * st, 4):.4f}"
+        for k, lbl, st in ARCHIVE_CELL_SPECS
+    ]
+    return "|".join([*parts, f"lat={latency_bucket(m.get('sec_per_chart_decode'))}"])
+
+
+def metric_utility(key: str, val: float) -> float:
+    """Return higher-is-better utility for an inner-search metric."""
+    return 1.0 / (1.0 + max(0.0, val)) if key == "sec_per_chart_decode" else val
+
+
+def node_composite_score(node: collections.abc.Mapping[str, Any]) -> float:
+    """Return weighted inner-search composite score for an archive node."""
+    m = safe_inner_metrics(node)
+    tw = sum(w for k, w in ARCHIVE_COMPOSITE_WEIGHTS.items() if k in m)
+    if tw <= 0.0:
+        return 0.0
+    return (
+        sum(
+            w * metric_utility(k, m[k])
+            for k, w in ARCHIVE_COMPOSITE_WEIGHTS.items()
+            if k in m
+        )
+        / tw
+    )
+
+
+def compute_map_elites(archive: collections.abc.Mapping[str, Any]) -> dict[str, str]:
+    """Return sorted ``{cell_key: run_id}`` champions over non-falsified nodes."""
+    best: dict[str, tuple[tuple[float, int, str, str], str]] = {}
+    for n in archive.get("nodes", []):
+        st = str(n.get("status", ""))
+        if st == "falsified":
+            continue
+        cell = cell_key_for_node(n)
+        rank = (
+            node_composite_score(n),
+            ARCHIVE_STATUS_RANK.get(st, 0),
+            str(n.get("timestamp_utc", "")),
+            str(n.get("run_id", "")),
+        )
+        if cell not in best or rank > best[cell][0]:
+            best[cell] = (rank, str(n["run_id"]))
+    return {k: best[k][1] for k in sorted(best)}
+
+
+def summarize_sibling_failures(
+    archive: collections.abc.Mapping[str, Any], parent_id: str | None
+) -> dict[str, Any]:
+    """Return structured summary of falsified children under ``parent_id``."""
+    if not parent_id:
+        return {
+            "parent_id": None,
+            "n_total_children": 0,
+            "n_falsified": 0,
+            "failures": [],
+            "summary_text": "No parent specified.",
+        }
+    kids = [n for n in archive.get("nodes", []) if n.get("parent_id") == parent_id]
+    fails = [
+        {
+            "run_id": str(c["run_id"]),
+            "axis_family": str(c.get("axis_family", "general")),
+            "phase": str(c.get("phase", "")),
+            "hypothesis": str(c.get("hypothesis", "")),
+            "failure_reason": str(c.get("failure_reason", "")),
+        }
+        for c in kids
+        if str(c.get("status", "")) == "falsified"
+    ]
+    text = (
+        "\n".join(
+            f"- {f['run_id']} [{f['axis_family']}]: {f['failure_reason'] or f['hypothesis'] or 'falsified'}"
+            for f in fails
+        )
+        if fails
+        else f"No falsified children under {parent_id}."
+    )
+    return {
+        "parent_id": parent_id,
+        "n_total_children": len(kids),
+        "n_falsified": len(fails),
+        "failures": fails,
+        "summary_text": text,
+    }
 
 
 def parse_iso_utc(raw: str | None) -> datetime.datetime | None:
