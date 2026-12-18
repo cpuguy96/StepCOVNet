@@ -147,7 +147,11 @@ def _band_peaks(
     if not bool(np.any(mask)):
         return np.zeros(0, dtype=np.float64)
     band_db = librosa.power_to_db(spec[mask] ** 2 + 1e-10)
-    env = librosa.onset.onset_strength(S=band_db, sr=sr, hop_length=hop_length)
+    # ``spec`` is already STFT-centered; ``center=True`` (librosa's default) shifts
+    # precomputed ``S`` right by ``n_fft // (2 * hop_length)`` (~40 ms at hop=220).
+    env = librosa.onset.onset_strength(
+        S=band_db, sr=sr, hop_length=hop_length, center=False
+    )
     if env.size < 8:
         return np.zeros(0, dtype=np.float64)
     std = float(np.std(env))
