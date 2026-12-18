@@ -89,6 +89,20 @@ class SelectionGlaBlocksTest(unittest.TestCase):
             torch.cat(k4_steps, dim=1), full, atol=1e-4, rtol=1e-4
         )
 
+    def test_local_causal_attention_dynamic_kv_non_mult8_head_dim_parity(self) -> None:
+        torch.manual_seed(23)
+        local = blocks._LocalCausalAttention(
+            d_model=20, n_heads=4, window_size=3, dropout=0.0
+        ).eval()
+        x = torch.randn(2, 6, 20)
+        full = local(x)
+        kv = None
+        steps = []
+        for t in range(6):
+            y_t, kv = local.forward_step(x[:, t : t + 1], kv, pos_idx=t)
+            steps.append(y_t)
+        torch.testing.assert_close(torch.cat(steps, dim=1), full, atol=1e-5, rtol=1e-5)
+
 
 if __name__ == "__main__":
     unittest.main()

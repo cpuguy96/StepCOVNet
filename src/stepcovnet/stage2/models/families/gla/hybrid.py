@@ -298,6 +298,8 @@ class GlaHybridSelectionModel(base._BaseGlaSelectionModel):
     ) -> dict[str, Any]:
         """Precompute non-autoregressive encoders and allocate empty recurrent states."""
         _ = audio_valid_mask, max_cache_len
+        b = int(aux.shape[0])
+        target_dtype = dtype or self.step_emb.weight.dtype
         cache = self._init_base_freerun_cache(
             aux,
             step_audio=step_audio,
@@ -305,11 +307,24 @@ class GlaHybridSelectionModel(base._BaseGlaSelectionModel):
             biaudio_ctx=biaudio_ctx,
             valid_mask=valid_mask,
             step_pos=self.step_pos,
-            target_dtype=dtype or self.step_emb.weight.dtype,
+            target_dtype=target_dtype,
             max_steps=max_steps,
             static_cache=static_cache,
         )
-        cache["layer_states"] = [None] * len(self.layers)
+        if static_cache:
+            layer_states: list[Any] = []
+            for blk in self.layers:
+                mixer = cast(Any, blk).mixer
+                if isinstance(mixer, layers.ChunkedGatedLinearAttention):
+                    layer_states.append(mixer.init_static_state(b, device=aux.device))
+                else:
+                    layer_states.append(
+                        mixer.init_static_kv(b, device=aux.device, dtype=target_dtype)
+                    )
+            cache["layer_states"] = layer_states
+        else:
+            cache["layer_states"] = [None] * len(self.layers)
+        cache["static_cache"] = bool(static_cache)
         return cache
 
     def slice_freerun_cache(
@@ -328,7 +343,7 @@ class GlaHybridSelectionModel(base._BaseGlaSelectionModel):
         aux_step: torch.Tensor,
         cache: dict[str, Any],
         *,
-        step_idx: int,
+        step_idx: int | torch.Tensor,
         step_aux: torch.Tensor | None = None,
         motif_cand_feats: torch.Tensor | None = None,
         motif_cand_targets: torch.Tensor | None = None,
@@ -351,17 +366,19 @@ class GlaHybridSelectionModel(base._BaseGlaSelectionModel):
 
         aligned_audio_delta = cache.get("aligned_audio_delta")
         if aligned_audio_delta is not None:
-            h = h + aligned_audio_delta[:, step_idx : step_idx + 1, :].to(h.dtype)
+            h = h + models._select_step_slice(aligned_audio_delta, step_idx).to(h.dtype)
 
         aux_cond = step_aux_emb.to(h.dtype) if self.use_factored_step_input else None
         next_layer_states: list[Any] = []
         for block, state in zip(self.layers, cache["layer_states"], strict=True):
-            h, next_state = cast(Any, block).forward_step(h, aux_cond, state)
+            h, next_state = cast(Any, block).forward_step(
+                h, aux_cond, state, pos_idx=step_idx
+            )
             next_layer_states.append(next_state)
 
         biaudio_delta = cache.get("biaudio_delta")
         if biaudio_delta is not None:
-            h = h + biaudio_delta[:, step_idx : step_idx + 1, :].to(h.dtype)
+            h = h + models._select_step_slice(biaudio_delta, step_idx).to(h.dtype)
 
         h = self.final_norm(h)
         if self.aux_head_skip is not None:
@@ -391,12 +408,12 @@ class GlaHybridSelectionModel(base._BaseGlaSelectionModel):
             audio_ctx = cache.get("audio_ctx")
             b_ctx_mem = cache.get("b_ctx_mem")
             aud_ctx_step = (
-                audio_ctx[:, step_idx : step_idx + 1, :]
+                models._select_step_slice(audio_ctx, step_idx)
                 if audio_ctx is not None
                 else None
             )
             b_ctx_step = (
-                b_ctx_mem[:, step_idx : step_idx + 1, :]
+                models._select_step_slice(b_ctx_mem, step_idx)
                 if b_ctx_mem is not None
                 else None
             )
@@ -404,7 +421,7 @@ class GlaHybridSelectionModel(base._BaseGlaSelectionModel):
                 aux_s, audio_ctx=aud_ctx_step, b_ctx_mem=b_ctx_step, seq_len=1
             )
             h, mem_copy_delta, next_mem_state = self.causal_song_memory_head(
-                h, aud_for_mem, toks, memory_state=next_mem_state
+                h, aud_for_mem, toks, memory_state=next_mem_state, step_idx=step_idx
             )
             copy_delta = (
                 mem_copy_delta if copy_delta is None else (copy_delta + mem_copy_delta)

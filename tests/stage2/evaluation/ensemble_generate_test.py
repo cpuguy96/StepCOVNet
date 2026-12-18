@@ -182,6 +182,149 @@ class EnsembleGenerateTest(unittest.TestCase):
             self.assertTrue(bool(legal[int(code)]))
             holding = hold_state.update_hold_state(holding, int(code))
 
+    def test_batched_ensemble_forwards_weight_int8_to_prepare(self) -> None:
+        from unittest import mock  # noqa: PLC0415
+
+        from stepcovnet.stage2.evaluation import ensemble_prepare  # noqa: PLC0415
+
+        exp = config.SelectionExperimentConfig(
+            dataset=config.SelectionDatasetConfig(
+                training_index_path="idx.json",
+                audio_feature_type=constants.AUDIO_TYPE_NONE,
+                context_len=6,
+            ),
+            model=config.SelectionModelConfig(
+                model_type=constants.MODEL_TYPE_DDC,
+                lstm_units=8,
+                lstm_layers=1,
+            ),
+            run=config.SelectionRunConfig(),
+        )
+        m1 = models.build_selection_model(exp).eval()
+        ch = _toy_chart(4)
+        seen_weight_int8: list[bool] = []
+        orig_prepare = ensemble_prepare.prepare_ensemble_batch
+
+        def _spy_prepare(*args: object, **kwargs: object) -> object:
+            seen_weight_int8.append(bool(kwargs.get("weight_int8", False)))
+            return orig_prepare(*args, **kwargs)  # type: ignore[arg-type]
+
+        with mock.patch.object(
+            ensemble_prepare, "prepare_ensemble_batch", side_effect=_spy_prepare
+        ):
+            ensemble_generate.generate_charts_ensemble_autoregressive_batched(
+                [(m1, exp)],
+                [[ch]],
+                [1.0],
+                device=torch.device("cpu"),
+                greedy=True,
+                weight_int8=True,
+                compile_step=False,
+            )
+        self.assertEqual(seen_weight_int8, [True])
+
+    def test_single_chart_ensemble_applies_motif_prior_parity(self) -> None:
+        from stepcovnet.stage2 import motif  # noqa: PLC0415
+
+        class _MotifToyModel(torch.nn.Module):
+            supports_freerun_cache = True
+
+            def __init__(self) -> None:
+                super().__init__()
+                self.dummy = torch.nn.Parameter(torch.zeros(1))
+
+            def init_freerun_cache(
+                self, aux: torch.Tensor, **_kw: object
+            ) -> dict[str, object]:
+                return {"audio_ctx": torch.zeros((int(aux.shape[0]), 1, 2))}
+
+            def forward_step(
+                self,
+                prev_token: torch.Tensor,
+                aux_step: torch.Tensor,
+                cache: dict[str, object],
+                *,
+                step_idx: int = 0,
+                **_kw: object,
+            ) -> tuple[dict[str, torch.Tensor], dict[str, object]]:
+                _ = aux_step
+                b = int(prev_token.shape[0])
+                logits = torch.full(
+                    (b, constants.N_ARROW_CLASSES), -5.0, dtype=torch.float32
+                )
+                if step_idx == 0:
+                    logits[:, 64] = 3.0
+                elif step_idx == 1:
+                    logits[:, 16] = 3.0
+                else:
+                    logits[:, 64] = 2.0
+                    logits[:, 4] = 2.5
+                return {"logits": logits}, dict(cache)
+
+        exp = config.SelectionExperimentConfig(
+            dataset=config.SelectionDatasetConfig(
+                training_index_path="idx.json",
+                audio_feature_type=constants.AUDIO_TYPE_NONE,
+                context_len=6,
+            ),
+            model=config.SelectionModelConfig(
+                model_type=constants.MODEL_TYPE_ITGPT,
+                d_model=16,
+                n_heads=2,
+            ),
+            run=config.SelectionRunConfig(),
+        )
+        m1 = _MotifToyModel().eval()
+        n_steps = 4
+        m_idx = motif.CausalMotifIndex(
+            match_idx=np.array([-1, -1, 0, 1], dtype=np.int64),
+            match_sim=np.array([0.0, 0.0, 0.99, 0.99], dtype=np.float32),
+            match_beat_lag=np.zeros((n_steps,), dtype=np.float32),
+            cand_idx=np.array([[-1], [-1], [0], [1]], dtype=np.int64),
+            cand_sim=np.array([[0.0], [0.0], [0.99], [0.99]], dtype=np.float32),
+            cand_beat_lag=np.zeros((n_steps, 1), dtype=np.float32),
+        )
+
+        def _make_ch(alpha: float) -> datasets.SelectionChart:
+            ch = _toy_chart(n_steps)
+            ch.motif_prior_alpha = alpha
+            ch.motif_prior_min_sim = 0.78
+            ch._motif_index_cache = (
+                (4.0, 0.78, 4, None, motif.DEFAULT_MOTIF_FALLBACK_MIN_SIM),
+                m_idx,
+            )
+            return ch
+
+        ch_off = _make_ch(0.0)
+        ch_on = _make_ch(6.0)
+        base_s = ensemble_generate.generate_chart_ensemble_autoregressive(
+            [(m1, exp)],
+            [ch_off],
+            [1.0],
+            device=torch.device("cpu"),
+            greedy=True,
+            compile_step=False,
+        )
+        motif_s = ensemble_generate.generate_chart_ensemble_autoregressive(
+            [(m1, exp)],
+            [ch_on],
+            [1.0],
+            device=torch.device("cpu"),
+            greedy=True,
+            compile_step=False,
+        )
+        motif_b = ensemble_generate.generate_charts_ensemble_autoregressive_batched(
+            [(m1, exp)],
+            [[ch_on]],
+            [1.0],
+            device=torch.device("cpu"),
+            greedy=True,
+            compile_step=False,
+        )[0]
+        self.assertEqual(int(base_s[2]), 4)
+        self.assertEqual(int(motif_s[2]), 64)
+        np.testing.assert_array_equal(motif_s, motif_b)
+
 
 if __name__ == "__main__":
     unittest.main()

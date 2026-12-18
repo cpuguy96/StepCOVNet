@@ -202,6 +202,7 @@ def generate_charts_ensemble_autoregressive_batched(
             meta_stacker=meta_stacker,
             compile_step=eff_compile_step,
             compile_step_inductor=eff_compile_inductor,
+            weight_int8=weight_int8,
         )
         if prep is None:
             return [np.zeros(0, dtype=np.int64) for _ in chart_variants_per_chart]
@@ -461,6 +462,9 @@ def generate_charts_ensemble_autoregressive_batched(
                     s1_hold_prior_jump_guard=jump_guard_default,
                     s1_hold_end_alpha=he_alpha_default,
                     s1_hold_end_center=he_center_default,
+                    s1_jump_prior_alpha=s1_jump_prior_alpha,
+                    s1_jump_prior_center=s1_jump_prior_center,
+                    streak_penalty=streak_penalty,
                     hold_lookahead_top_m=top_m_la,
                     source_caches=source_caches,
                     row_decoding=row_decoding,

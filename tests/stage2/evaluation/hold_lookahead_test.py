@@ -477,6 +477,132 @@ class HoldLookaheadTest(unittest.TestCase):
         self.assertEqual(int(hold_codes[7]), rel_d)
         self.assertLessEqual(e2e_scoring.max_same_panel_streak(hold_codes), 6)
 
+    def test_hold_lookahead_respects_streak_penalty_and_s1_jump_prior(self) -> None:
+        class _StreakJumpLookaheadModel(torch.nn.Module):
+            supports_freerun_cache = True
+
+            def __init__(self) -> None:
+                super().__init__()
+                self.tap_l = _code("1000")
+                self.tap_r = _code("0001")
+                self.hold_l = _code("2000")
+                self.jump_lr = _code("1001")
+                self.dummy = torch.nn.Parameter(torch.zeros(1))
+
+            def init_freerun_cache(
+                self, aux: torch.Tensor, **_kw: object
+            ) -> dict[str, object]:
+                return {"audio_ctx": torch.zeros((int(aux.shape[0]), 1, 2))}
+
+            def forward_step(
+                self,
+                prev_token: torch.Tensor,
+                aux_step: torch.Tensor,
+                cache: dict[str, object],
+                *,
+                step_idx: int = 0,
+                **_kw: object,
+            ) -> tuple[dict[str, torch.Tensor], dict[str, object]]:
+                _ = (aux_step, prev_token)
+                b = int(prev_token.shape[0])
+                logits = torch.full(
+                    (b, constants.N_ARROW_CLASSES), -8.0, dtype=torch.float32
+                )
+                if step_idx < 6:
+                    logits[:, self.tap_l] = 4.0
+                elif step_idx == 6:
+                    # Streak of 6 tap_l prior to step 6:
+                    # tap_l (4.0) vs hold_l (3.9) diverge on next_hold_bits so lookahead triggers!
+                    # With streak_penalty=0.0, tap_l wins over tap_r (3.5).
+                    logits[:, self.tap_l] = 4.0
+                    logits[:, self.hold_l] = 3.9
+                    logits[:, self.tap_r] = 3.5
+                    logits[:, self.jump_lr] = 0.0
+                else:
+                    logits[:, self.tap_r] = 3.0
+                return {"logits": logits}, dict(cache)
+
+        dev = torch.device("cpu")
+        exp = _tiny_exp(constants.MODEL_TYPE_ITGPT)
+        mdl = _StreakJumpLookaheadModel().eval()
+        ch = _toy_chart("streak_jump", n_steps=9)
+        ch.s1_jump_probs = np.ones((9,), dtype=np.float32)
+
+        # 1) streak_penalty=0.0 must allow tap_l at step 6 even when hold_lookahead=2 triggers.
+        for fn_mode in ("batched", "single"):
+            if fn_mode == "batched":
+                codes_no_streak = (
+                    ensemble_generate.generate_charts_ensemble_autoregressive_batched(
+                        [(mdl, exp)],
+                        [[ch]],
+                        [1.0],
+                        blend_mode="logits",
+                        device=dev,
+                        greedy=True,
+                        repetition_penalty_base=1.0,
+                        streak_penalty=0.0,
+                        hold_lookahead=2,
+                        mbr_beam=4,
+                    )[0]
+                )
+            else:
+                codes_no_streak = (
+                    ensemble_generate.generate_chart_ensemble_autoregressive(
+                        [(mdl, exp)],
+                        [ch],
+                        [1.0],
+                        blend_mode="logits",
+                        device=dev,
+                        greedy=True,
+                        repetition_penalty_base=1.0,
+                        streak_penalty=0.0,
+                        hold_lookahead=2,
+                        mbr_beam=4,
+                    )
+                )
+            self.assertEqual(
+                int(codes_no_streak[6]),
+                mdl.tap_l,
+                f"{fn_mode} lookahead ignored streak_penalty=0.0",
+            )
+
+            # 2) Strong s1_jump_prior_alpha must boost jump_lr at step 6 even when lookahead is active.
+            if fn_mode == "batched":
+                codes_jump = (
+                    ensemble_generate.generate_charts_ensemble_autoregressive_batched(
+                        [(mdl, exp)],
+                        [[ch]],
+                        [1.0],
+                        blend_mode="logits",
+                        device=dev,
+                        greedy=True,
+                        repetition_penalty_base=1.0,
+                        s1_jump_prior_alpha=10.0,
+                        s1_jump_prior_center=0.0,
+                        hold_lookahead=2,
+                        mbr_beam=4,
+                    )[0]
+                )
+            else:
+                codes_jump = ensemble_generate.generate_chart_ensemble_autoregressive(
+                    [(mdl, exp)],
+                    [ch],
+                    [1.0],
+                    blend_mode="logits",
+                    device=dev,
+                    greedy=True,
+                    repetition_penalty_base=1.0,
+                    s1_jump_prior_alpha=10.0,
+                    s1_jump_prior_center=0.0,
+                    hold_lookahead=2,
+                    mbr_beam=4,
+                )
+            self.assertEqual(
+                int(codes_jump[6]),
+                mdl.jump_lr,
+                f"{fn_mode} lookahead dropped s1_jump_prior_alpha",
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -29,3 +29,21 @@ def test_causal_attn_block_static_kv_and_step_parity() -> None:
         )
         step_ys.append(y_t)
     assert torch.allclose(full_out, torch.cat(step_ys, dim=1), atol=1e-5, rtol=1e-5)
+
+
+def test_causal_attn_block_non_mult8_head_dim_parity() -> None:
+    """Verify ``K4DdclCausalAttnBlock`` matches step decoding for head_dim % 8 != 0."""
+    torch.manual_seed(1)
+    blk = k4_ddcl_blocks.K4DdclCausalAttnBlock(20, 4, dropout=0.0).eval()
+    bsz, steps = 2, 5
+    x = torch.randn(bsz * 4, steps, 20)
+    full_out = blk(x, batch_size=bsz)
+
+    kv_buf: tuple[torch.Tensor, torch.Tensor] | dict[str, torch.Tensor] | None = None
+    step_ys = []
+    for t in range(steps):
+        y_t, kv_buf = blk.forward_step(
+            x[:, t : t + 1], kv_buf, batch_size=bsz, pos_idx=t
+        )
+        step_ys.append(y_t)
+    assert torch.allclose(full_out, torch.cat(step_ys, dim=1), atol=1e-5, rtol=1e-5)

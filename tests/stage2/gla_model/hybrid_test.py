@@ -90,6 +90,71 @@ class SelectionGlaHybridTest(unittest.TestCase):
         sliced = m.slice_freerun_cache(cache, 1)
         self.assertEqual(sliced["audio_ctx"].shape[0], 1)
 
+    def test_gla_hybrid_static_cache_and_tensor_step_idx_parity(self) -> None:
+        torch.manual_seed(42)
+        m = hybrid.GlaHybridSelectionModel(
+            aux_dim=6,
+            audio_feature_type="mert",
+            context_len=8,
+            audio_radius=2,
+            d_model=16,
+            n_heads=4,
+            n_layers=3,
+            n_audio_layers=1,
+            window_size=3,
+            gla_chunk_size=4,
+            local_every=3,
+            cnn_hidden=8,
+            dropout=0.0,
+            audio_dropout=0.0,
+            use_rvq=False,
+            use_aligned_audio_fusion=True,
+            use_factored_step_input=True,
+            use_aux_head_skip=True,
+            aux_head_skip_dim=8,
+            audio_aux_indices=(0, 1, 2),
+            prophetnet_horizons=1,
+            mert_dim=8,
+            use_biaudio_encoder=True,
+            biaudio_layers=1,
+            use_causal_song_memory=True,
+            causal_song_memory_dim=8,
+            use_k4_equivariant_head=True,
+        ).eval()
+
+        bs, seq_len = 2, 6
+        prev_tokens = torch.randint(0, 256, (bs, seq_len))
+        aux = torch.rand(bs, seq_len, 6)
+        step_audio = torch.randn(bs, seq_len, 5, 8)
+        out = m(prev_tokens, aux, step_audio=step_audio)
+
+        audio_ctx, _ = m.encode_audio_context(step_audio, aux)
+        bi_ctx = m.encode_biaudio_context(aux, audio_ctx=audio_ctx)
+        cache = m.init_freerun_cache(
+            aux,
+            audio_ctx=audio_ctx,
+            biaudio_ctx=bi_ctx,
+            max_steps=seq_len,
+            static_cache=True,
+        )
+        self.assertIsInstance(cache["layer_states"][0], dict)
+        self.assertIn("state", cache["layer_states"][0])
+        self.assertIsInstance(cache["layer_states"][2], dict)
+        self.assertIn("step_of_slot", cache["layer_states"][2])
+
+        step_logits = []
+        for t in range(seq_len):
+            step_out, cache = m.forward_step(
+                prev_tokens[:, t],
+                aux[:, t],
+                cache,
+                step_idx=torch.tensor(t, dtype=torch.long),
+            )
+            step_logits.append(step_out["logits"])
+        torch.testing.assert_close(
+            torch.cat(step_logits, dim=1), out["logits"], atol=1e-4, rtol=1e-4
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

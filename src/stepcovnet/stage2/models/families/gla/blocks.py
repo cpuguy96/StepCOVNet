@@ -190,12 +190,13 @@ class _LocalCausalAttention(nn.Module):
         if int(k.shape[-2]) > self.window_size:
             k = k[:, :, -self.window_size :, :]
             v = v[:, :, -self.window_size :, :]
-        out = nn_func.scaled_dot_product_attention(
+        out = models._tpu_or_sdpa_attention(
             q,
             k,
             v,
             attn_mask=None,
-            dropout_p=self.dropout if self.training else 0.0,
+            dropout_p=self.dropout,
+            training=self.training,
         )
         out_flat = out.transpose(1, 2).reshape(b, seq_len, self.d_model)
         return self.out_drop(self.out_proj(out_flat)), (k, v)
@@ -263,6 +264,8 @@ class _CausalHybridBlock(nn.Module):
         x_step: torch.Tensor,
         cond_step: torch.Tensor | None = None,
         state: Any = None,
+        *,
+        pos_idx: int | torch.Tensor = 0,
     ) -> tuple[torch.Tensor, Any]:
         """Apply single-step FiLM + cached/recurrent mixer + FiLM + FFN."""
         h_in = (
@@ -270,7 +273,12 @@ class _CausalHybridBlock(nn.Module):
             if (self.film1 is not None and cond_step is not None)
             else x_step
         )
-        mix, next_state = self.mixer.forward_step(self.norm1(h_in), state)
+        if isinstance(self.mixer, _LocalCausalAttention):
+            mix, next_state = self.mixer.forward_step(
+                self.norm1(h_in), state, pos_idx=pos_idx
+            )
+        else:
+            mix, next_state = self.mixer.forward_step(self.norm1(h_in), state)
         x = x_step + mix
         h_ff = (
             self.film2(x, cond_step)

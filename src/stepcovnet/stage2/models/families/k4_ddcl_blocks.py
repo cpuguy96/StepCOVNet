@@ -112,11 +112,13 @@ class K4DdclCausalAttnBlock(nn.Module):
         )
         q = k4_itgpt_model.apply_rope(q, self.inv_freq)
         k = k4_itgpt_model.apply_rope(k, self.inv_freq)
-        attn_out = nn_func.scaled_dot_product_attention(
+        attn_out = models._tpu_or_sdpa_attention(
             q,
             k,
             v,
-            dropout_p=self.dropout if self.training else 0.0,
+            attn_mask=None,
+            dropout_p=self.dropout,
+            training=self.training,
             is_causal=True,
         )
         merged = (

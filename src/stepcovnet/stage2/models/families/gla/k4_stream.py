@@ -684,7 +684,7 @@ class K4StreamGlaSelectionModel(base._BaseGlaSelectionModel):
         if self.aux_head_skip is not None:
             h = h + self.aux_head_skip(aux_streams.to(h.dtype))
 
-        logits, next_mem_state = self._apply_k4_heads_step(
+        logits, next_mem_state, h = self._apply_k4_heads_step_with_hidden(
             h,
             toks,
             aux_s,

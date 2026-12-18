@@ -94,6 +94,72 @@ class FreerunStateTest(unittest.TestCase):
         freerun_state.advance_freerun_state(st, 4, 1)
         self.assertEqual(st.last_active_beat.shape, (4,))
 
+    def test_commit_freerun_step_choices_applies_motif_prior(self) -> None:
+        from stepcovnet.stage2 import motif  # noqa: PLC0415
+
+        ds = config.SelectionDatasetConfig(
+            training_index_path="idx.json",
+            audio_feature_type=constants.AUDIO_TYPE_NONE,
+            context_len=6,
+        )
+        mc = config.SelectionModelConfig(
+            model_type=constants.MODEL_TYPE_DDC,
+            lstm_units=8,
+            lstm_layers=1,
+        )
+        ch = _toy_chart(4)
+        ch.motif_prior_alpha = 6.0
+        ch.motif_prior_min_sim = 0.78
+        m_idx = motif.CausalMotifIndex(
+            match_idx=np.array([-1, -1, 0, 1], dtype=np.int64),
+            match_sim=np.array([0.0, 0.0, 0.99, 0.99], dtype=np.float32),
+            match_beat_lag=np.zeros((4,), dtype=np.float32),
+            cand_idx=np.array([[-1], [-1], [0], [1]], dtype=np.int64),
+            cand_sim=np.array([[0.0], [0.0], [0.99], [0.99]], dtype=np.float32),
+            cand_beat_lag=np.zeros((4, 1), dtype=np.float32),
+        )
+        ch._motif_index_cache = (
+            (4.0, 0.78, 4, None, motif.DEFAULT_MOTIF_FALLBACK_MIN_SIM),
+            m_idx,
+        )
+        st = freerun_state.prepare_freerun_chart_state(
+            0,
+            ch,
+            ds,
+            mc,
+            use_step_audio=False,
+            use_ddc_step_mert=False,
+            include_motif_v3=False,
+            motif_v3_k=1,
+            cand_slots=1,
+            cand_dim=1,
+            seed=42,
+        )
+        # Generated [64 (1000), 16 (0100)]: at t=2, j=0 (code 64) matches at sim=0.99;
+        # raw logits slightly prefer code 4 (0010) over 64 (1000) unless motif bonus applies.
+        freerun_state.advance_freerun_state(st, 64, 0)
+        freerun_state.advance_freerun_state(st, 16, 1)
+        logits_np = np.full((1, constants.N_ARROW_CLASSES), -5.0, dtype=np.float32)
+        logits_np[0, 64] = 2.0
+        logits_np[0, 4] = 2.5
+        freerun_state.commit_freerun_step_choices(
+            [st],
+            logits_np,
+            1,
+            2,
+            greedy=True,
+            temperature=1.0,
+            top_p=0.9,
+            kind_preserving_top_p=True,
+            hold_start_bias=0.0,
+            enforce_validity=True,
+            repetition_penalty_base=1.0,
+            hold_chain_penalty=0.0,
+            crossover_penalty=0.0,
+            doublestep_penalty=0.0,
+        )
+        self.assertEqual(st.generated[2], 64)
+
 
 if __name__ == "__main__":
     unittest.main()

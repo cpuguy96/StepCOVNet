@@ -275,7 +275,9 @@ def _fill_v3_candidate_row(
         row[55] = 1.0 if p12 else 0.0
         row[56] = 1.0 if p123 else 0.0
         if consec_du is not None and t_idx < len(consec_du) and j_cand < len(consec_du):
-            row[57] = 1.0 if int(consec_du[t_idx]) == int(consec_du[j_cand]) else 0.0
+            du_t = min(int(consec_du[t_idx]), 3)
+            du_j = min(int(consec_du[j_cand]), 3)
+            row[57] = 1.0 if du_t == du_j else 0.0
         if beats is not None and t_idx < len(beats) and j_cand < len(beats):
             b_diff = abs((float(beats[t_idx]) % 4.0) - (float(beats[j_cand]) % 4.0))
         else:

@@ -414,6 +414,7 @@ def commit_freerun_step_choices(
                 alpha=s1_jump_prior_alpha,
                 center=s1_jump_prior_center,
             ),
+            motif_chart=st.chart,
         )
         advance_freerun_state(
             st,

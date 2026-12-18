@@ -95,6 +95,68 @@ class SelectionGlaK4StreamTest(unittest.TestCase):
         sliced = m.slice_freerun_cache(cache, 1)
         self.assertEqual(sliced["audio_ctx"].shape[0], 1)
 
+    def test_k4_stream_gla_roll_logits_forward_step_parity(self) -> None:
+        torch.manual_seed(53)
+        m = k4_stream.K4StreamGlaSelectionModel(
+            aux_dim=10,
+            audio_feature_type="none",
+            context_len=8,
+            d_model=16,
+            n_heads=2,
+            stream_heads=2,
+            n_layers=3,
+            window_size=4,
+            gla_chunk_size=4,
+            local_every=3,
+            ff_mult=2,
+            dropout=0.0,
+            use_factored_step_input=True,
+            hold_state_slice=(2, 6),
+            use_motif_v3_attention=True,
+            use_motif_v3_pointer_copy=True,
+            motif_v3_dim=8,
+            motif_v3_cand_dim=16,
+            use_causal_song_memory=True,
+            causal_song_memory_dim=8,
+            use_roll_head=True,
+        ).eval()
+
+        bs, seq_len = 2, 5
+        prev_tokens = torch.randint(0, 256, (bs, seq_len))
+        aux = torch.rand(bs, seq_len, 10)
+        cf = torch.randn(bs, seq_len, 3, 16)
+        ct = torch.randint(0, 256, (bs, seq_len, 3, 4))
+        cv = torch.ones(bs, seq_len, 3, dtype=torch.bool)
+
+        out = m(
+            prev_tokens,
+            aux,
+            motif_cand_feats=cf,
+            motif_cand_targets=ct,
+            motif_cand_valid=cv,
+        )
+        cache = m.init_freerun_cache(aux, max_steps=seq_len, static_cache=True)
+        step_logits = []
+        step_rolls = []
+        for t in range(seq_len):
+            step_out, cache = m.forward_step(
+                prev_tokens[:, t],
+                aux[:, t],
+                cache,
+                step_idx=t,
+                motif_cand_feats=cf[:, t],
+                motif_cand_targets=ct[:, t],
+                motif_cand_valid=cv[:, t],
+            )
+            step_logits.append(step_out["logits"])
+            step_rolls.append(step_out["roll_logits"])
+        torch.testing.assert_close(
+            torch.cat(step_logits, dim=1), out["logits"], atol=1e-4, rtol=1e-4
+        )
+        torch.testing.assert_close(
+            torch.cat(step_rolls, dim=1), out["roll_logits"], atol=1e-4, rtol=1e-4
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

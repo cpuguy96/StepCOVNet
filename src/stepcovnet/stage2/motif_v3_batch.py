@@ -287,7 +287,8 @@ def fill_v3_candidates_step_batch(
             if m2 is not None:
                 feats_view[..., 56] = v_all & np.any(p12_mask & m2, axis=-1)
         feats_view[..., 57] = v_all & (
-            consec_du_mat[:, t_idx : t_idx + 1] == consec_du_mat[b_col, safe_j]
+            np.minimum(consec_du_mat[:, t_idx : t_idx + 1], 3)
+            == np.minimum(consec_du_mat[b_col, safe_j], 3)
         )
         b_diff = np.abs(
             bar_phase_pad[:, t_idx : t_idx + 1] - bar_phase_pad[b_col, safe_j]

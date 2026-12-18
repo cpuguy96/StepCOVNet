@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+from typing import Any
 
 import numpy as np
 
@@ -446,6 +447,7 @@ def score_step_logits(
     s1_hold_end_bias: float = 0.0,
     s1_jump_prior_bias: float = 0.0,
     hold_dur_release_bias: np.ndarray | None = None,
+    motif_chart: Any = None,
 ) -> np.ndarray:
     """Apply repetition, hold, playability penalties, and validity mask to step logits."""
     guard = validate_s1_hold_prior_jump_guard(s1_hold_prior_jump_guard)
@@ -461,6 +463,18 @@ def score_step_logits(
         if (enforce_validity or float(crossover_penalty) < 0.0)
         else None
     )
+    if motif_chart is not None and getattr(motif_chart, "motif_prior_alpha", 0.0) > 0.0:
+        from stepcovnet.stage2.evaluation import motif_prior  # noqa: PLC0415
+
+        if logits_v is raw_logits:
+            logits_v = logits_v.copy()
+        motif_prior.apply_motif_prior_row_inplace(
+            logits_v,
+            t_idx=t_idx,
+            generated=generated,
+            legal_mask=legal_mask if enforce_validity else None,
+            chart=motif_chart,
+        )
     if guard == "none":
         total_hold_bias = float(hold_start_bias) + float(s1_hold_prior_bias)
         if total_hold_bias != 0.0:
@@ -603,6 +617,7 @@ def finalize_step_choice(
     s1_hold_end_bias: float = 0.0,
     s1_jump_prior_bias: float = 0.0,
     hold_dur_release_bias: np.ndarray | None = None,
+    motif_chart: Any = None,
 ) -> int:
     """Apply repetition penalty, hold/playability penalties, legality mask, and sample one token."""
     logits_v = score_step_logits(
@@ -632,6 +647,7 @@ def finalize_step_choice(
         s1_hold_end_bias=s1_hold_end_bias,
         s1_jump_prior_bias=s1_jump_prior_bias,
         hold_dur_release_bias=hold_dur_release_bias,
+        motif_chart=motif_chart,
     )
     return decode.sample_from_logits(
         logits_v,

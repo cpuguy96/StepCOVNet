@@ -343,7 +343,7 @@ class _BaseGlaSelectionModel(models._BaseSeqSelectionModel):
             ),
         }
 
-    def _apply_k4_heads_step(
+    def _apply_k4_heads_step_with_hidden(
         self,
         h: torch.Tensor,
         toks: torch.Tensor,
@@ -359,7 +359,7 @@ class _BaseGlaSelectionModel(models._BaseSeqSelectionModel):
         motif_cand_feats: torch.Tensor | None = None,
         motif_cand_targets: torch.Tensor | None = None,
         motif_cand_valid: torch.Tensor | None = None,
-    ) -> tuple[torch.Tensor, Any]:
+    ) -> tuple[torch.Tensor, Any, torch.Tensor]:
         b = int(h.shape[0])
         copy_delta: torch.Tensor | None = None
         if self.motif_v3_head is not None and motif_cand_feats is not None:
@@ -443,4 +443,38 @@ class _BaseGlaSelectionModel(models._BaseSeqSelectionModel):
         logits = head(h).float()
         if copy_delta is not None:
             logits = logits + copy_delta
+        return logits, next_mem_state, h
+
+    def _apply_k4_heads_step(
+        self,
+        h: torch.Tensor,
+        toks: torch.Tensor,
+        aux_s: torch.Tensor,
+        cache: dict[str, Any],
+        *,
+        step_idx: int | torch.Tensor,
+        stream_dim: int,
+        cand_k4_perm: torch.Tensor,
+        cand_target_k4_perm: torch.Tensor,
+        k4_cls_table: torch.Tensor,
+        head: nn.Module,
+        motif_cand_feats: torch.Tensor | None = None,
+        motif_cand_targets: torch.Tensor | None = None,
+        motif_cand_valid: torch.Tensor | None = None,
+    ) -> tuple[torch.Tensor, Any]:
+        logits, next_mem_state, _ = self._apply_k4_heads_step_with_hidden(
+            h,
+            toks,
+            aux_s,
+            cache,
+            step_idx=step_idx,
+            stream_dim=stream_dim,
+            cand_k4_perm=cand_k4_perm,
+            cand_target_k4_perm=cand_target_k4_perm,
+            k4_cls_table=k4_cls_table,
+            head=head,
+            motif_cand_feats=motif_cand_feats,
+            motif_cand_targets=motif_cand_targets,
+            motif_cand_valid=motif_cand_valid,
+        )
         return logits, next_mem_state

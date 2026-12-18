@@ -11,7 +11,7 @@ import torch
 from torch import nn
 
 from stepcovnet.stage2 import config, constants, hold_state
-from stepcovnet.stage2.evaluation import hold_lookahead_core, motif_prior, sampling
+from stepcovnet.stage2.evaluation import hold_lookahead_core, sampling
 
 _NON_BATCH_CACHE_KEYS: frozenset[str] = frozenset(
     {
@@ -285,7 +285,25 @@ def beam_row_decoding_params(
     s1_hold_prior_jump_guard: str = sampling.DEFAULT_S1_HOLD_PRIOR_JUMP_GUARD,
     s1_hold_end_alpha: float = sampling.DEFAULT_S1_HOLD_END_ALPHA,
     s1_hold_end_center: float = sampling.DEFAULT_S1_HOLD_END_CENTER,
-) -> tuple[float, float, float, float, float, float, float, float, str, float, float]:
+    s1_jump_prior_alpha: float = sampling.DEFAULT_S1_JUMP_PRIOR_ALPHA,
+    s1_jump_prior_center: float = sampling.DEFAULT_S1_JUMP_PRIOR_CENTER,
+    streak_penalty: float = sampling.DEFAULT_STREAK_PENALTY,
+) -> tuple[
+    float,
+    float,
+    float,
+    float,
+    float,
+    float,
+    float,
+    float,
+    str,
+    float,
+    float,
+    float,
+    float,
+    float,
+]:
     """Resolve per-chart decoding parameters from optional ``rd`` override."""
     if rd is None:
         return (
@@ -300,6 +318,9 @@ def beam_row_decoding_params(
             s1_hold_prior_jump_guard,
             s1_hold_end_alpha,
             s1_hold_end_center,
+            s1_jump_prior_alpha,
+            s1_jump_prior_center,
+            streak_penalty,
         )
     return (
         float(rd.get("hold_start_bias", hold_start_bias)),
@@ -313,6 +334,9 @@ def beam_row_decoding_params(
         str(rd.get("s1_hold_prior_jump_guard", s1_hold_prior_jump_guard)),
         float(rd.get("s1_hold_end_alpha", s1_hold_end_alpha)),
         float(rd.get("s1_hold_end_center", s1_hold_end_center)),
+        float(rd.get("s1_jump_prior_alpha", s1_jump_prior_alpha)),
+        float(rd.get("s1_jump_prior_center", s1_jump_prior_center)),
+        float(rd.get("streak_penalty", streak_penalty)),
     )
 
 
@@ -338,6 +362,9 @@ def score_chart_step_logprobs(
     s1_hold_prior_jump_guard: str = sampling.DEFAULT_S1_HOLD_PRIOR_JUMP_GUARD,
     s1_hold_end_alpha: float = sampling.DEFAULT_S1_HOLD_END_ALPHA,
     s1_hold_end_center: float = sampling.DEFAULT_S1_HOLD_END_CENTER,
+    s1_jump_prior_alpha: float = sampling.DEFAULT_S1_JUMP_PRIOR_ALPHA,
+    s1_jump_prior_center: float = sampling.DEFAULT_S1_JUMP_PRIOR_CENTER,
+    streak_penalty: float = sampling.DEFAULT_STREAK_PENALTY,
     precomputed_legal_mask: np.ndarray | None = None,
     precomputed_crossed_mask: np.ndarray | None = None,
 ) -> tuple[np.ndarray, np.ndarray]:
@@ -394,6 +421,12 @@ def score_chart_step_logprobs(
         alpha=s1_hold_end_alpha,
         center=s1_hold_end_center,
     )
+    s1_jump_bias = sampling.compute_s1_jump_prior_delta(
+        getattr(chart, "s1_jump_probs", None),
+        t_idx,
+        alpha=s1_jump_prior_alpha,
+        center=s1_jump_prior_center,
+    )
     lv = sampling.score_step_logits(
         row_logits,
         generated=generated,
@@ -403,6 +436,7 @@ def score_chart_step_logprobs(
         s1_hold_prior_bias=s1_bias,
         s1_hold_prior_jump_guard=s1_hold_prior_jump_guard,
         s1_hold_end_bias=s1_he_bias,
+        s1_jump_prior_bias=s1_jump_bias,
         enforce_validity=enforce_validity,
         repetition_penalty_base=repetition_penalty_base,
         beats=chart.beats,
@@ -416,15 +450,9 @@ def score_chart_step_logprobs(
         precomputed_crossed_mask=precomputed_crossed_mask
         if crossover_penalty != 0.0
         else None,
+        streak_penalty=streak_penalty,
+        motif_chart=chart,
     )
-    if getattr(chart, "motif_prior_alpha", 0.0) > 0.0:
-        motif_prior.apply_motif_prior_row_inplace(
-            lv,
-            t_idx=t_idx,
-            generated=generated,
-            legal_mask=legal if enforce_validity else None,
-            chart=chart,
-        )
     return (
         hold_lookahead_core.log_softmax_legal(
             lv, legal, note_kind_temperature=note_kind_temperature

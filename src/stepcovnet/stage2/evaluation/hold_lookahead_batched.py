@@ -56,6 +56,9 @@ def _resolve_trig_group_choices(
     s1_hold_prior_jump_guard: str,
     s1_hold_end_alpha: float,
     s1_hold_end_center: float,
+    s1_jump_prior_alpha: float,
+    s1_jump_prior_center: float,
+    streak_penalty: float,
     row_decoding: Sequence[dict[str, Any] | None] | None,
 ) -> dict[int, int]:
     """Evaluate one surrogate-width group of triggered charts over ``H`` steps."""
@@ -193,21 +196,37 @@ def _resolve_trig_group_choices(
         per_chart_cands: dict[int, list[tuple[float, int, int, int]]] = {}
         for bi, orig_b in enumerate(beam_orig_b):
             rd = row_decoding[orig_b] if row_decoding is not None else None
-            r_hb, r_rep, r_hc, r_cr, r_ds, r_a, r_c, r_nk, r_jg, r_hea, r_hec = (
-                hold_lookahead_state.beam_row_decoding_params(
-                    rd,
-                    hold_start_bias=hold_start_bias,
-                    repetition_penalty_base=repetition_penalty_base,
-                    hold_chain_penalty=hold_chain_penalty,
-                    crossover_penalty=crossover_penalty,
-                    doublestep_penalty=doublestep_penalty,
-                    s1_hold_prior_alpha=s1_hold_prior_alpha,
-                    s1_hold_prior_center=s1_hold_prior_center,
-                    note_kind_temperature=note_kind_temperature,
-                    s1_hold_prior_jump_guard=s1_hold_prior_jump_guard,
-                    s1_hold_end_alpha=s1_hold_end_alpha,
-                    s1_hold_end_center=s1_hold_end_center,
-                )
+            (
+                r_hb,
+                r_rep,
+                r_hc,
+                r_cr,
+                r_ds,
+                r_a,
+                r_c,
+                r_nk,
+                r_jg,
+                r_hea,
+                r_hec,
+                r_ja,
+                r_jc,
+                r_sp,
+            ) = hold_lookahead_state.beam_row_decoding_params(
+                rd,
+                hold_start_bias=hold_start_bias,
+                repetition_penalty_base=repetition_penalty_base,
+                hold_chain_penalty=hold_chain_penalty,
+                crossover_penalty=crossover_penalty,
+                doublestep_penalty=doublestep_penalty,
+                s1_hold_prior_alpha=s1_hold_prior_alpha,
+                s1_hold_prior_center=s1_hold_prior_center,
+                note_kind_temperature=note_kind_temperature,
+                s1_hold_prior_jump_guard=s1_hold_prior_jump_guard,
+                s1_hold_end_alpha=s1_hold_end_alpha,
+                s1_hold_end_center=s1_hold_end_center,
+                s1_jump_prior_alpha=s1_jump_prior_alpha,
+                s1_jump_prior_center=s1_jump_prior_center,
+                streak_penalty=streak_penalty,
             )
             ch = prep.ref_charts[orig_b]
             lp_tau, leg_tau = hold_lookahead_state.score_chart_step_logprobs(
@@ -231,6 +250,9 @@ def _resolve_trig_group_choices(
                 s1_hold_prior_jump_guard=r_jg,
                 s1_hold_end_alpha=r_hea,
                 s1_hold_end_center=r_hec,
+                s1_jump_prior_alpha=r_ja,
+                s1_jump_prior_center=r_jc,
+                streak_penalty=r_sp,
                 precomputed_legal_mask=legal_tau[bi] if enforce_validity else None,
                 precomputed_crossed_mask=crossed_tau[bi],
             )
@@ -380,6 +402,9 @@ def resolve_batched_lookahead_choices(
     s1_hold_prior_jump_guard: str = sampling.DEFAULT_S1_HOLD_PRIOR_JUMP_GUARD,
     s1_hold_end_alpha: float = sampling.DEFAULT_S1_HOLD_END_ALPHA,
     s1_hold_end_center: float = sampling.DEFAULT_S1_HOLD_END_CENTER,
+    s1_jump_prior_alpha: float = sampling.DEFAULT_S1_JUMP_PRIOR_ALPHA,
+    s1_jump_prior_center: float = sampling.DEFAULT_S1_JUMP_PRIOR_CENTER,
+    streak_penalty: float = sampling.DEFAULT_STREAK_PENALTY,
     hold_lookahead_top_m: int = 0,
     source_caches: Sequence[dict[str, Any]] | None = None,
     row_decoding: Sequence[dict[str, Any] | None] | None = None,
@@ -434,21 +459,37 @@ def resolve_batched_lookahead_choices(
             hold_lookahead_margin=gate_b,
             mbr_mode="mbr" if mbr_b else "map",
         )
-        r_hb, r_rep, r_hc, r_cr, r_ds, r_a, r_c, r_nk, r_jg, r_hea, r_hec = (
-            hold_lookahead_state.beam_row_decoding_params(
-                rd,
-                hold_start_bias=hold_start_bias,
-                repetition_penalty_base=repetition_penalty_base,
-                hold_chain_penalty=hold_chain_penalty,
-                crossover_penalty=crossover_penalty,
-                doublestep_penalty=doublestep_penalty,
-                s1_hold_prior_alpha=s1_hold_prior_alpha,
-                s1_hold_prior_center=s1_hold_prior_center,
-                note_kind_temperature=note_kind_temperature,
-                s1_hold_prior_jump_guard=s1_hold_prior_jump_guard,
-                s1_hold_end_alpha=s1_hold_end_alpha,
-                s1_hold_end_center=s1_hold_end_center,
-            )
+        (
+            r_hb,
+            r_rep,
+            r_hc,
+            r_cr,
+            r_ds,
+            r_a,
+            r_c,
+            r_nk,
+            r_jg,
+            r_hea,
+            r_hec,
+            r_ja,
+            r_jc,
+            r_sp,
+        ) = hold_lookahead_state.beam_row_decoding_params(
+            rd,
+            hold_start_bias=hold_start_bias,
+            repetition_penalty_base=repetition_penalty_base,
+            hold_chain_penalty=hold_chain_penalty,
+            crossover_penalty=crossover_penalty,
+            doublestep_penalty=doublestep_penalty,
+            s1_hold_prior_alpha=s1_hold_prior_alpha,
+            s1_hold_prior_center=s1_hold_prior_center,
+            note_kind_temperature=note_kind_temperature,
+            s1_hold_prior_jump_guard=s1_hold_prior_jump_guard,
+            s1_hold_end_alpha=s1_hold_end_alpha,
+            s1_hold_end_center=s1_hold_end_center,
+            s1_jump_prior_alpha=s1_jump_prior_alpha,
+            s1_jump_prior_center=s1_jump_prior_center,
+            streak_penalty=streak_penalty,
         )
         ch = prep.ref_charts[b]
         lp_0, leg_0 = hold_lookahead_state.score_chart_step_logprobs(
@@ -472,6 +513,9 @@ def resolve_batched_lookahead_choices(
             s1_hold_prior_jump_guard=r_jg,
             s1_hold_end_alpha=r_hea,
             s1_hold_end_center=r_hec,
+            s1_jump_prior_alpha=r_ja,
+            s1_jump_prior_center=r_jc,
+            streak_penalty=r_sp,
             precomputed_legal_mask=legal_np[b] if enforce_validity else None,
             precomputed_crossed_mask=crossed_full_np[b],
         )
@@ -537,6 +581,9 @@ def resolve_batched_lookahead_choices(
                 s1_hold_prior_jump_guard=s1_hold_prior_jump_guard,
                 s1_hold_end_alpha=s1_hold_end_alpha,
                 s1_hold_end_center=s1_hold_end_center,
+                s1_jump_prior_alpha=s1_jump_prior_alpha,
+                s1_jump_prior_center=s1_jump_prior_center,
+                streak_penalty=streak_penalty,
                 row_decoding=row_decoding,
             )
         )

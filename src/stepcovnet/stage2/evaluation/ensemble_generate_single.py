@@ -306,6 +306,9 @@ def generate_chart_ensemble_autoregressive(
                     s1_hold_prior_jump_guard=jump_guard,
                     s1_hold_end_alpha=he_alpha_val,
                     s1_hold_end_center=he_center_val,
+                    s1_jump_prior_alpha=jp_alpha_val,
+                    s1_jump_prior_center=jp_center_val,
+                    streak_penalty=streak_penalty,
                     hold_lookahead_top_m=top_m_la,
                 )
                 if lookahead_active
@@ -388,6 +391,7 @@ def generate_chart_ensemble_autoregressive(
                         alpha=jp_alpha_val,
                         center=jp_center_val,
                     ),
+                    motif_chart=ref_chart,
                 )
             generated.append(code)
             holding = hold_state.update_hold_state(holding, code)
