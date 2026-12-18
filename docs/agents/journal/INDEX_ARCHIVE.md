@@ -6,6 +6,7 @@ Back to [self-journal.md](../self-journal.md).
 
 | ID | Timestamp | Category | Title |
 | -- | --------- | -------- | ----- |
+| [JRN-20261213-06](2026-12-13/JRN-20261213-06.md) | 2026-12-13 16:01:00 | steering | Add per-case agent-eval telemetry, Pro-tier grader policy (configs/agent_eval.json), eval-harness RSI, and drive all 15 suites to 100% pass |
 | [JRN-20261213-05](2026-12-13/JRN-20261213-05.md) | 2026-12-13 15:35:00 | steering | Generic Pro-medium grader policy in configs/agent_eval.json, mechanical resolved-model verification, and eval-harness RSI |
 | [JRN-20261213-04](2026-12-13/JRN-20261213-04.md) | 2026-12-13 15:16:00 | fix | Enforce hardware-floor audit upfront at feature-authoring time + fix GPU/val loops |
 | [JRN-20261213-03](2026-12-13/JRN-20261213-03.md) | 2026-12-13 14:43:00 | mistake | Never report Ep 2-3 as clean while [PERF WARNING] banners fire; fix --reuse-session SSD cache bypass, parallel song prefetch, and DeltaNet O(log N) scan |

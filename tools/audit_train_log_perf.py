@@ -332,6 +332,7 @@ def audit_train_log_perf(
     ep1_val_threshold_s: float = 180.0,
     ep1_gpu_threshold_s: float = 600.0,
     steady_gpu_threshold_s: float = 60.0,
+    cuda_saturated_max_ms_per_step: float = 300.0,
     tpu_steady_gpu_threshold_s: float = 110.0,
     low_gpu_util_threshold_pct: float = 50.0,
     baseline_log_path: str | pathlib.Path | None = None,
@@ -508,7 +509,30 @@ def audit_train_log_perf(
         float(statistics.median(steady_gpu_values)) if steady_gpu_values else 0.0
     )
     med_val_s = float(statistics.median(steady_val)) if steady_val else 0.0
-    if steady_gpu_values and med_gpu_s > eff_steady_gpu_threshold_s:
+    eff_ms_per_step = (
+        ms_per_step
+        if ms_per_step is not None
+        else (
+            1000.0 * med_gpu_s / float(meta_steps_per_epoch)
+            if meta_steps_per_epoch is not None and meta_steps_per_epoch > 0
+            else None
+        )
+    )
+    cuda_saturated_long_epoch = (
+        not is_tpu_log
+        and meta_device == "cuda"
+        and meta_compile == "true"
+        and meta_amp in ("bf16", "fp16")
+        and gpu_util_pct is not None
+        and gpu_util_pct >= max(75.0, float(low_gpu_util_threshold_pct))
+        and eff_ms_per_step is not None
+        and eff_ms_per_step <= float(cuda_saturated_max_ms_per_step)
+    )
+    if (
+        steady_gpu_values
+        and med_gpu_s > eff_steady_gpu_threshold_s
+        and not cuda_saturated_long_epoch
+    ):
         reasons.append(
             f"steady_gpu>{int(round(eff_steady_gpu_threshold_s))}s({med_gpu_s:.1f}s)"
         )

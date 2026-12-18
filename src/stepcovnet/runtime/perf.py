@@ -311,6 +311,7 @@ def collect_epoch_perf_warnings(
     gpu_util_pct: float | None = None,
     warned_flags: set[str] | None = None,
     cuda_steady_gpu_threshold_s: float = 60.0,
+    cuda_saturated_max_ms_per_step: float = 300.0,
     tpu_steady_gpu_threshold_s: float = 110.0,
     data_stall_ratio_threshold: float = 0.15,
     low_gpu_util_threshold_pct: float = 75.0,
@@ -361,10 +362,18 @@ def collect_epoch_perf_warnings(
         seen.add("val_gt_gpu")
 
     ms_per_step = 1000.0 * float(gpu_s) / float(max(1, int(steps_per_epoch)))
+    cuda_saturated_long_epoch = (
+        bool(compiled)
+        and amp_dtype in (torch.bfloat16, torch.float16)
+        and gpu_util_pct is not None
+        and float(gpu_util_pct) >= float(low_gpu_util_threshold_pct)
+        and ms_per_step <= float(cuda_saturated_max_ms_per_step)
+    )
     if (
         device.type == "cuda"
         and int(epoch_num) >= steady_ep
         and float(gpu_s) > float(cuda_steady_gpu_threshold_s)
+        and not cuda_saturated_long_epoch
         and "cuda_steady_gpu" not in seen
     ):
         warnings.append(

@@ -88,3 +88,63 @@ def test_load_mono_audio_cached_true_lru_eviction(tmp_path: pathlib.Path) -> Non
     assert loaded_names == []
     perf.load_mono_audio_cached(files[1], sr=16000, load_fn=_loader)
     assert loaded_names == ["song_1.wav"]
+
+
+def test_cuda_steady_gpu_skips_saturated_long_epoch_but_flags_real_slowdowns() -> None:
+    """Saturated compiled AMP long epochs skip >60s noise; real slowdowns still warn."""
+    cuda = torch.device("cuda")
+    # 800-step L4 run at 168 ms/step, 87% GPU util, bf16, compiled -> healthy, no warning.
+    warns_ok = perf.collect_epoch_perf_warnings(
+        epoch_num=3,
+        device=cuda,
+        data_s=0.9,
+        gpu_s=134.3,
+        val_s=3.5,
+        steps_per_epoch=800,
+        amp_dtype=torch.bfloat16,
+        compiled=True,
+        gpu_util_pct=87.0,
+    )
+    assert not any("CUDA steady-state GPU time" in w for w in warns_ok), warns_ok
+
+    # Same 134s but starved GPU (util 45%) -> must warn.
+    warns_starved = perf.collect_epoch_perf_warnings(
+        epoch_num=3,
+        device=cuda,
+        data_s=0.9,
+        gpu_s=134.3,
+        val_s=3.5,
+        steps_per_epoch=800,
+        amp_dtype=torch.bfloat16,
+        compiled=True,
+        gpu_util_pct=45.0,
+    )
+    assert any("CUDA steady-state GPU time" in w for w in warns_starved)
+
+    # High per-step latency (>300 ms/step) even at 90% util -> must warn.
+    warns_slow_step = perf.collect_epoch_perf_warnings(
+        epoch_num=3,
+        device=cuda,
+        data_s=0.5,
+        gpu_s=96.0,
+        val_s=3.5,
+        steps_per_epoch=100,
+        amp_dtype=torch.bfloat16,
+        compiled=True,
+        gpu_util_pct=90.0,
+    )
+    assert any("CUDA steady-state GPU time" in w for w in warns_slow_step)
+
+    # Uncompiled eager -> must warn.
+    warns_eager = perf.collect_epoch_perf_warnings(
+        epoch_num=3,
+        device=cuda,
+        data_s=0.9,
+        gpu_s=134.3,
+        val_s=3.5,
+        steps_per_epoch=800,
+        amp_dtype=torch.bfloat16,
+        compiled=False,
+        gpu_util_pct=90.0,
+    )
+    assert any("CUDA steady-state GPU time" in w for w in warns_eager)

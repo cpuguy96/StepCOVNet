@@ -144,6 +144,35 @@ class AuditTrainLogPerfTest(unittest.TestCase):
                     audit_train_log_perf.main([str(log_path), "--strict"]), 1
                 )
 
+    def test_saturated_long_epoch_cuda_over_60s_passes_without_false_positive(
+        self,
+    ) -> None:
+        """Compiled AMP CUDA runs with >=75% util and <=300 ms/step skip >60s noise."""
+        with tempfile.TemporaryDirectory() as tmp:
+            log_path = pathlib.Path(tmp) / "healthy_800step" / "train.log"
+            log_path.parent.mkdir(parents=True, exist_ok=True)
+            log_path.write_text(
+                "\n".join(
+                    [
+                        "[perf-meta] stage=itgpt device=cuda gpu_name=NVIDIA_L4 amp=bf16 compile=true batch_size=4 steps_per_epoch=800 params=11280980",
+                        "[ep 001/030] loss=2.70 val_loss=0.18 (396.0s data=4.8s gpu=385.0s val=6.2s)",
+                        "[ep 002/030] loss=1.08 val_loss=0.15 (202.6s data=0.5s gpu=122.6s val=79.4s)",
+                        "[perf-steady] ep=2 gpu_s=122.64 steps=800 ms_per_step=153.3 samples_per_s=26.1 gpu_util_pct=100 gpu_mem_pct=94 vram=14.05/22.03GiB(64%)",
+                        "[ep 003/030] loss=0.86 val_loss=0.14 (138.8s data=0.9s gpu=134.3s val=3.5s)",
+                        "[perf-steady] ep=3 gpu_s=134.33 steps=800 ms_per_step=167.9 samples_per_s=23.8 gpu_util_pct=87 gpu_mem_pct=88 vram=14.05/22.03GiB(64%)",
+                    ]
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            report = audit_train_log_perf.audit_train_log_perf(
+                log_path, auto_ratchet=False
+            )
+            self.assertEqual(report["status"], "PASS", report["reasons"])
+            self.assertFalse(
+                any(r.startswith("steady_gpu>") for r in report["reasons"])
+            )
+
     def test_sub60_cuda_roofline_checks_warn_only_on_cuda(self) -> None:
         """Flag sub-60s CUDA fp32/uncompiled/low_gpu_util while ignoring CPU or clean CUDA."""
         with tempfile.TemporaryDirectory() as tmp:
