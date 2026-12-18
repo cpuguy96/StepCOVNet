@@ -244,3 +244,74 @@ def test_stems_separation_cache_shares_single_pass_across_22k_and_44k(
         assert sep_calls["n"] == 4
     finally:
         stems48.clear_stems_separation_cache()
+
+
+def test_stems48_drops_unused_pow_s_and_falls_back_to_cpu_on_cuda_oom(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sr = 44100
+    t = np.arange(sr // 2, dtype=np.float32) / float(sr)
+    wav = (0.4 * np.sin(2.0 * np.pi * 220.0 * t)).astype(np.float32)
+
+    def _fake_sep(
+        wav_44k_t: torch.Tensor, _device: torch.device, batch_size: int = 8
+    ) -> torch.Tensor:
+        del batch_size
+        mono = wav_44k_t.mean(dim=0)
+        return torch.stack(
+            [mono, mono * 0.5, mono * 0.25, mono * 0.1], dim=0
+        ).contiguous()
+
+    monkeypatch.setattr(stems48, "separate_four_stems", _fake_sep)
+
+    # 1) Verify keep_pow_s is True only for drums (s_idx == 0) in 44k mode.
+    keep_flags: list[bool] = []
+    orig_stem_fn = stems48._compute_stem_6ch_features
+
+    def _spy_stem_fn(*args: object, **kwargs: object) -> tuple[object, object, object]:
+        keep_flags.append(bool(kwargs.get("keep_pow_s", True)))
+        return orig_stem_fn(*args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(stems48, "_compute_stem_6ch_features", _spy_stem_fn)
+    ref_feats, ref_times = stems48.extract_stems48_44k_frame_features(
+        "dummy.wav", y=wav, y_sr=sr, device="cpu"
+    )
+    assert keep_flags == [True, False, False, False]
+
+    # 2) Verify CUDA driver OOM during STFT falls back to CPU cleanly.
+    fake_cuda = torch.device("cuda")
+    empty_cache_calls = {"n": 0}
+    monkeypatch.setattr(
+        torch.cuda,
+        "empty_cache",
+        lambda: empty_cache_calls.__setitem__("n", empty_cache_calls["n"] + 1),
+    )
+
+    orig_to = torch.Tensor.to
+
+    def _cpu_alias_to(
+        self: torch.Tensor, *args: object, **kwargs: object
+    ) -> torch.Tensor:
+        if kwargs.get("device") == fake_cuda:
+            kwargs = {**kwargs, "device": torch.device("cpu")}
+        if args and args[0] == fake_cuda:
+            args = (torch.device("cpu"), *args[1:])
+        return orig_to(self, *args, **kwargs)  # type: ignore[arg-type]
+
+    orig_hann = torch.hann_window
+
+    def _fake_hann(window_length: int, *args: object, **kwargs: object) -> torch.Tensor:
+        if kwargs.get("device") == fake_cuda:
+            raise RuntimeError("CUDA driver error: out of memory")
+        return orig_hann(window_length, *args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(torch.Tensor, "to", _cpu_alias_to)
+    monkeypatch.setattr(torch, "hann_window", _fake_hann)
+    monkeypatch.setattr(stems48, "_compute_stem_6ch_features", orig_stem_fn)
+
+    fb_feats, fb_times = stems48.extract_stems48_44k_frame_features(
+        "dummy.wav", y=wav, y_sr=sr, device="cuda"
+    )
+    assert empty_cache_calls["n"] >= 2
+    np.testing.assert_allclose(fb_feats, ref_feats, rtol=1e-6, atol=1e-6)
+    np.testing.assert_allclose(fb_times, ref_times, rtol=1e-9, atol=1e-9)

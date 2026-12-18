@@ -258,8 +258,9 @@ def _compute_stem_6ch_features(
     win_sharp: torch.Tensor,
     win_harm: torch.Tensor,
     n_frames: int,
-) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-    """Compute 5 normalized channels, raw RMS, and sharp power STFT for one stem."""
+    keep_pow_s: bool = True,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor | None]:
+    """Compute 5 normalized channels, raw RMS, and optional sharp power STFT."""
     pad = n_fft_sharp // 2
     y_sq_pad = nn_func.pad(stem_mono * stem_mono, (pad, pad)).view(1, 1, -1)
     rms_raw = torch.sqrt(
@@ -288,6 +289,8 @@ def _compute_stem_6ch_features(
     pow_s = stft_s.abs().square()
     del stft_s
     mel_s = torch.matmul(mel_fb_sharp, pow_s).transpose(0, 1)[:n_frames]
+    ret_pow_s: torch.Tensor | None = pow_s if keep_pow_s else None
+    del pow_s
     if int(mel_s.shape[0]) < n_frames:
         mel_s = nn_func.pad(mel_s, (0, 0, 0, n_frames - int(mel_s.shape[0])))
     lm_s = torch.log1p(
@@ -326,7 +329,7 @@ def _compute_stem_6ch_features(
     stacked = torch.stack(
         [log_rms, flux_sharp, flux_harm, rms_pos_diff, rms_neg_diff], dim=1
     )
-    return stacked, rms_raw, pow_s
+    return stacked, rms_raw, ret_pow_s
 
 
 def _compute_drum_subband_features(
@@ -540,6 +543,7 @@ def extract_stems48_frame_features(
             wav_44k_t, target_dev, batch_size=int(batch_chunks)
         )
         mix_44k_t = wav_44k_t.mean(dim=0)
+        del wav_44k_t
         if cache_key is not None:
             with _LAST_SEP_LOCK:
                 _LAST_SEP_CACHE = (
@@ -547,130 +551,152 @@ def extract_stems48_frame_features(
                     mix_44k_t.detach().cpu().numpy(),
                     stems_44k.detach().cpu().numpy(),
                 )
-    if actual_sr != STEMS48_SEP_SR:
-        stems_sr = _resample_tensor(stems_44k, STEMS48_SEP_SR, actual_sr)
-        mix_sr = _resample_tensor(
-            mix_44k_t.unsqueeze(0), STEMS48_SEP_SR, actual_sr
-        ).squeeze(0)
-    else:
-        stems_sr = stems_44k
-        mix_sr = mix_44k_t
+        if target_dev.type == "cuda":
+            torch.cuda.empty_cache()
 
-    hop = int(hop_length)
-    win_sharp = torch.hann_window(n_sharp, periodic=True, device=target_dev)
-    win_harm = torch.hann_window(n_harm, periodic=True, device=target_dev)
-    mel_fb_sharp = torch.from_numpy(
-        spectral48._cached_mel_filterbank(actual_sr, n_sharp, n_mels)
-    ).to(device=target_dev, dtype=torch.float32)
-    mel_fb_harm = torch.from_numpy(
-        spectral48._cached_mel_filterbank(actual_sr, n_harm, n_mels)
-    ).to(device=target_dev, dtype=torch.float32)
+    def _compute_features_on_device(
+        stems_in: torch.Tensor,
+        mix_in: torch.Tensor,
+        feat_dev: torch.device,
+    ) -> tuple[np.ndarray, np.ndarray]:
+        if actual_sr != STEMS48_SEP_SR:
+            stems_sr = _resample_tensor(stems_in, STEMS48_SEP_SR, actual_sr)
+            mix_sr = _resample_tensor(
+                mix_in.unsqueeze(0), STEMS48_SEP_SR, actual_sr
+            ).squeeze(0)
+        else:
+            stems_sr = stems_in
+            mix_sr = mix_in
 
-    mix_stft_s = torch.stft(
-        mix_sr,
-        n_fft=n_sharp,
-        hop_length=hop,
-        win_length=n_sharp,
-        window=win_sharp,
-        center=True,
-        pad_mode="constant",
-        normalized=False,
-        onesided=True,
-        return_complex=True,
-    )
-    n_frames = int(mix_stft_s.shape[1])
-    frame_times = (np.arange(n_frames, dtype=np.float64) * float(hop)) / float(
-        actual_sr
-    )
+        hop = int(hop_length)
+        win_sharp = torch.hann_window(n_sharp, periodic=True, device=feat_dev)
+        win_harm = torch.hann_window(n_harm, periodic=True, device=feat_dev)
+        mel_fb_sharp = torch.from_numpy(
+            spectral48._cached_mel_filterbank(actual_sr, n_sharp, n_mels)
+        ).to(device=feat_dev, dtype=torch.float32)
+        mel_fb_harm = torch.from_numpy(
+            spectral48._cached_mel_filterbank(actual_sr, n_harm, n_mels)
+        ).to(device=feat_dev, dtype=torch.float32)
 
-    mix_mel_s = torch.matmul(mel_fb_sharp, mix_stft_s.abs().square()).sum(dim=0)
-    del mix_stft_s
-    pos_ms = mix_mel_s > 1e-12
-    med_flux_s = (
-        float(torch.median(mix_mel_s[pos_ms]).item())
-        if bool(pos_ms.any().item())
-        else 1.0
-    )
-
-    mix_stft_h = torch.stft(
-        mix_sr,
-        n_fft=n_harm,
-        hop_length=hop,
-        win_length=n_harm,
-        window=win_harm,
-        center=True,
-        pad_mode="constant",
-        normalized=False,
-        onesided=True,
-        return_complex=True,
-    )
-    mix_mel_h = torch.matmul(mel_fb_harm, mix_stft_h.abs().square()).sum(dim=0)
-    del mix_stft_h
-    pos_mh = mix_mel_h > 1e-12
-    med_flux_h = (
-        float(torch.median(mix_mel_h[pos_mh]).item())
-        if bool(pos_mh.any().item())
-        else 1.0
-    )
-
-    pad = n_sharp // 2
-    mix_rms = torch.sqrt(
-        nn_func.avg_pool1d(
-            nn_func.pad(mix_sr * mix_sr, (pad, pad)).view(1, 1, -1),
-            kernel_size=n_sharp,
-            stride=hop,
-        ).clamp_min(0.0)
-    ).view(-1)[:n_frames]
-    pos_r = mix_rms > 1e-6
-    med_mix_rms = (
-        float(torch.median(mix_rms[pos_r]).item()) if bool(pos_r.any().item()) else 1.0
-    )
-
-    stem_feats_list: list[torch.Tensor] = []
-    stem_rms_list: list[torch.Tensor] = []
-    drums_pow_s: torch.Tensor | None = None
-    for s_idx in range(STEMS48_N_STEMS):
-        f5, rms_s, pow_s = _compute_stem_6ch_features(
-            stems_sr[s_idx],
-            sr=actual_sr,
+        mix_stft_s = torch.stft(
+            mix_sr,
+            n_fft=n_sharp,
             hop_length=hop,
-            n_fft_sharp=n_sharp,
-            n_fft_harm=n_harm,
-            n_mels=n_mels,
-            med_mix_rms=med_mix_rms,
-            med_mix_flux_sharp=med_flux_s,
-            med_mix_flux_harm=med_flux_h,
-            mel_fb_sharp=mel_fb_sharp,
-            mel_fb_harm=mel_fb_harm,
-            win_sharp=win_sharp,
-            win_harm=win_harm,
-            n_frames=n_frames,
+            win_length=n_sharp,
+            window=win_sharp,
+            center=True,
+            pad_mode="constant",
+            normalized=False,
+            onesided=True,
+            return_complex=True,
         )
-        stem_feats_list.append(f5)
-        stem_rms_list.append(rms_s)
-        if s_idx == 0:
-            drums_pow_s = pow_s
+        n_frames = int(mix_stft_s.shape[1])
+        frame_times = (np.arange(n_frames, dtype=np.float64) * float(hop)) / float(
+            actual_sr
+        )
 
-    rms_sum = torch.stack(stem_rms_list, dim=0).sum(dim=0).clamp_min(1e-6)
-    out_blocks: list[torch.Tensor] = []
-    for s_idx in range(STEMS48_N_STEMS):
-        ratio = (stem_rms_list[s_idx] / rms_sum).unsqueeze(1)
-        out_blocks.append(torch.cat([stem_feats_list[s_idx], ratio], dim=1))
-    if use_44k and drums_pow_s is not None:
-        out_blocks.append(
-            _compute_drum_subband_features(
-                drums_pow_s,
+        mix_mel_s = torch.matmul(mel_fb_sharp, mix_stft_s.abs().square()).sum(dim=0)
+        del mix_stft_s
+        pos_ms = mix_mel_s > 1e-12
+        med_flux_s = (
+            float(torch.median(mix_mel_s[pos_ms]).item())
+            if bool(pos_ms.any().item())
+            else 1.0
+        )
+
+        mix_stft_h = torch.stft(
+            mix_sr,
+            n_fft=n_harm,
+            hop_length=hop,
+            win_length=n_harm,
+            window=win_harm,
+            center=True,
+            pad_mode="constant",
+            normalized=False,
+            onesided=True,
+            return_complex=True,
+        )
+        mix_mel_h = torch.matmul(mel_fb_harm, mix_stft_h.abs().square()).sum(dim=0)
+        del mix_stft_h
+        pos_mh = mix_mel_h > 1e-12
+        med_flux_h = (
+            float(torch.median(mix_mel_h[pos_mh]).item())
+            if bool(pos_mh.any().item())
+            else 1.0
+        )
+
+        pad = n_sharp // 2
+        mix_rms = torch.sqrt(
+            nn_func.avg_pool1d(
+                nn_func.pad(mix_sr * mix_sr, (pad, pad)).view(1, 1, -1),
+                kernel_size=n_sharp,
+                stride=hop,
+            ).clamp_min(0.0)
+        ).view(-1)[:n_frames]
+        pos_r = mix_rms > 1e-6
+        med_mix_rms = (
+            float(torch.median(mix_rms[pos_r]).item())
+            if bool(pos_r.any().item())
+            else 1.0
+        )
+
+        stem_feats_list: list[torch.Tensor] = []
+        stem_rms_list: list[torch.Tensor] = []
+        drum_subband_feats: torch.Tensor | None = None
+        for s_idx in range(STEMS48_N_STEMS):
+            want_drum_pow = use_44k and s_idx == 0
+            f5, rms_s, pow_s = _compute_stem_6ch_features(
+                stems_sr[s_idx],
                 sr=actual_sr,
+                hop_length=hop,
                 n_fft_sharp=n_sharp,
+                n_fft_harm=n_harm,
+                n_mels=n_mels,
+                med_mix_rms=med_mix_rms,
+                med_mix_flux_sharp=med_flux_s,
+                med_mix_flux_harm=med_flux_h,
+                mel_fb_sharp=mel_fb_sharp,
+                mel_fb_harm=mel_fb_harm,
+                win_sharp=win_sharp,
+                win_harm=win_harm,
                 n_frames=n_frames,
+                keep_pow_s=want_drum_pow,
             )
-        )
+            stem_feats_list.append(f5)
+            stem_rms_list.append(rms_s)
+            if want_drum_pow and pow_s is not None:
+                drum_subband_feats = _compute_drum_subband_features(
+                    pow_s,
+                    sr=actual_sr,
+                    n_fft_sharp=n_sharp,
+                    n_frames=n_frames,
+                )
+            del pow_s
 
-    feats_t = torch.cat(out_blocks, dim=1)
-    feats_t = torch.nan_to_num(feats_t, nan=0.0, posinf=64.0, neginf=0.0).to(
-        torch.float32
-    )
-    return feats_t.detach().cpu().numpy(), frame_times
+        rms_sum = torch.stack(stem_rms_list, dim=0).sum(dim=0).clamp_min(1e-6)
+        out_blocks: list[torch.Tensor] = []
+        for s_idx in range(STEMS48_N_STEMS):
+            ratio = (stem_rms_list[s_idx] / rms_sum).unsqueeze(1)
+            out_blocks.append(torch.cat([stem_feats_list[s_idx], ratio], dim=1))
+        if drum_subband_feats is not None:
+            out_blocks.append(drum_subband_feats)
+
+        feats_t = torch.cat(out_blocks, dim=1)
+        feats_t = torch.nan_to_num(feats_t, nan=0.0, posinf=64.0, neginf=0.0).to(
+            torch.float32
+        )
+        return feats_t.detach().cpu().numpy(), frame_times
+
+    try:
+        return _compute_features_on_device(stems_44k, mix_44k_t, target_dev)
+    except RuntimeError as exc:
+        if target_dev.type != "cuda" or "out of memory" not in str(exc).lower():
+            raise
+        stems_cpu = stems_44k.detach().cpu()
+        mix_cpu = mix_44k_t.detach().cpu()
+        del stems_44k, mix_44k_t
+        torch.cuda.empty_cache()
+        return _compute_features_on_device(stems_cpu, mix_cpu, torch.device("cpu"))
 
 
 def align_stems48_features_to_beats(
