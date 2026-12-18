@@ -18,3 +18,118 @@ def test_add_slot48_transient_logits_noop_when_none() -> None:
     beat_mask = torch.ones(2, 4, dtype=torch.bool)
     out = aux_heads.add_slot48_transient_logits(dummy, logits, h_sub24, None, beat_mask)
     assert torch.equal(out, logits)
+
+
+def test_hold_event_temporal_conv_padding_invariance() -> None:
+    """hold_event_temporal_conv=True must not leak padded-beat biases into real beats."""
+    from stepcovnet.stage1.models import families as arch_families
+
+    torch.manual_seed(0)
+    model = arch_families.build_arch_model(
+        arch_families.ARCH_CONFORMER,
+        d_model=16,
+        n_heads=2,
+        n_layers=1,
+        cnn_hidden=4,
+        dropout_rate=0.0,
+        drop_path_rate=0.0,
+        cond_dim=8,
+        d_skip=8,
+        feature_dim=16,
+        hold_event_head=True,
+        hold_event_temporal_conv=True,
+        hold_active_head=True,
+        use_audio_context=False,
+    )
+    with torch.no_grad():
+        for p in model.parameters():
+            p.add_(torch.randn_like(p) * 0.1)
+    model.eval()
+
+    audio = torch.randn(1, 16, 24, 16)
+    in_short = {
+        "audio": audio,
+        "bpm": torch.tensor([[140.0]]),
+        "difficulty": torch.tensor([[8.0]]),
+        "beat_mask": torch.ones(1, 16, dtype=torch.bool),
+    }
+    bm_long = torch.zeros(1, 32, dtype=torch.bool)
+    bm_long[:, :16] = True
+    in_long = {
+        "audio": torch.cat([audio, torch.randn(1, 16, 24, 16) * 50.0], dim=1),
+        "bpm": torch.tensor([[140.0]]),
+        "difficulty": torch.tensor([[8.0]]),
+        "beat_mask": bm_long,
+    }
+    with torch.no_grad():
+        logits_s, aux_s = model.forward_with_aux(in_short)
+        logits_l, aux_l = model.forward_with_aux(in_long)
+    assert aux_s is not None and aux_l is not None
+    assert torch.allclose(logits_s, logits_l[:, :16], atol=1e-5)
+    assert torch.allclose(
+        aux_s["hold_start_logits"], aux_l["hold_start_logits"][:, :16], atol=1e-5
+    )
+    assert torch.allclose(
+        aux_s["hold_end_logits"], aux_l["hold_end_logits"][:, :16], atol=1e-5
+    )
+    assert torch.allclose(
+        aux_s["active_hold_logits"], aux_l["active_hold_logits"][:, :16], atol=1e-5
+    )
+
+
+def test_beat_transition_logits_masked_on_padded_beats() -> None:
+    """beat_transition_logits must be zeroed on ~beat_mask even with non-zero padded audio."""
+    from stepcovnet.stage1.models import families as arch_families
+
+    torch.manual_seed(3)
+    model = arch_families.build_arch_model(
+        arch_families.ARCH_CONFORMER,
+        d_model=16,
+        n_heads=2,
+        n_layers=1,
+        cnn_hidden=4,
+        dropout_rate=0.0,
+        drop_path_rate=0.0,
+        cond_dim=8,
+        d_skip=8,
+        feature_dim=16,
+        beat_transition_head=True,
+        use_audio_context=False,
+    )
+    with torch.no_grad():
+        assert model.trans_head is not None
+        model.trans_head.weight.normal_(0.0, 0.5)
+    model.eval()
+
+    audio = torch.randn(1, 8, 24, 16)
+    bm = torch.zeros(1, 8, dtype=torch.bool)
+    bm[:, :4] = True
+    with torch.no_grad():
+        _, aux = model.forward_with_aux(
+            {
+                "audio": audio,
+                "bpm": torch.tensor([[140.0]]),
+                "difficulty": torch.tensor([[8.0]]),
+                "beat_mask": bm,
+            }
+        )
+    assert aux is not None
+    assert float(aux["beat_transition_logits"][:, 4:].abs().max().item()) == 0.0
+
+
+def test_aux_and_hold_heads_stay_fp32_under_autocast() -> None:
+    """ItgptBeatAuxHead and ItgptHoldEventHead must return float32 under autocast."""
+    from stepcovnet.stage1.models.baselines import encoders
+
+    torch.manual_seed(5)
+    h = torch.randn(2, 6, 32)
+    beat_aux = encoders.ItgptBeatAuxHead(32, 48).eval()
+    hold_head = encoders.ItgptHoldEventHead(
+        32, 48, temporal_conv=True, active_hold_head=True, jump_head=True
+    ).eval()
+    with torch.no_grad(), torch.amp.autocast("cpu", dtype=torch.bfloat16):
+        b_act, b_cnt, b_delta = beat_aux(h)
+        hs, he, act, jmp, h_delta = hold_head.forward_all(h)
+    for tensor in (b_act, b_cnt, b_delta, hs, he, act, jmp, h_delta):
+        assert tensor is not None
+        assert tensor.dtype == torch.float32

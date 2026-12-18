@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from typing import Any, cast
 
 import torch
 from torch import nn
@@ -719,6 +720,25 @@ class BaseStage1PlacementModel(nn.Module):
         draft_probs: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, dict[str, torch.Tensor] | None]:
         """Run model and return float32 logits plus optional aux dictionary."""
+        encode_fn = getattr(self, "encode_audio_prefix", None)
+        suffix_fn = getattr(self, "forward_from_audio_prefix", None)
+        if (
+            not self.training
+            and self.self_cond_prob > 0.0
+            and self.draft_proj is not None
+            and draft_probs is None
+            and callable(encode_fn)
+            and callable(suffix_fn)
+        ):
+            prefix = cast(Callable[[dict[str, torch.Tensor]], Any], encode_fn)(inputs)
+            return cast(
+                tuple[torch.Tensor, dict[str, torch.Tensor] | None],
+                suffix_fn(
+                    prefix,
+                    bpm=inputs["bpm"],
+                    difficulty=inputs["difficulty"],
+                ),
+            )
         return self._run_with_self_conditioning(
             inputs,
             lambda draft: self._forward_with_draft(inputs, draft),

@@ -150,12 +150,8 @@ def apply_vocal_boost_to_slot_probs(
         and float(target_density) >= 1.5
     ):
         rap_32nd = (6, 18, 30, 42)
-        base_set = (
-            set(allowed_slots)
-            if allowed_slots is not None
-            else set(onset_models.SLOTS_16TH_24TH)
-        )
-        updated_allowed = frozenset(base_set | set(rap_32nd))
+        if allowed_slots is not None:
+            updated_allowed = frozenset(set(allowed_slots) | set(rap_32nd))
         sub_32_mask = np.zeros_like(std_mask)
         sub_32_mask[:, rap_32nd] = True
         rap_hit = sub_32_mask & (vr >= 0.22) & (ps >= 1.15)

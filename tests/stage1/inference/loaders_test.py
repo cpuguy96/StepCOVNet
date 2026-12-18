@@ -107,3 +107,22 @@ def test_gap4_nms_suppresses_gap2_when_32nds_enabled() -> None:
     assert bool(kept_no_g2[0, 6]) and bool(kept_no_g2[0, 8])
     kept_g2 = decoding._apply_gap4_nms(active, probs, 0.70, include_gap2=True)
     assert bool(kept_g2[0, 6]) and not bool(kept_g2[0, 8])
+
+
+def test_onset_model_supports_hold_probs_handles_boolean_false_flag() -> None:
+    import torch
+
+    class _BoolHoldModel(torch.nn.Module):
+        def __init__(self, *, hold_flag: bool) -> None:
+            super().__init__()
+            self.hold_event_head = hold_flag
+            self.hold_event = torch.nn.Linear(2, 2) if hold_flag else None
+
+    no_hold = _BoolHoldModel(hold_flag=False)
+    with_hold = _BoolHoldModel(hold_flag=True)
+    assert not loaders.onset_model_supports_hold_probs(no_hold)
+    assert loaders.onset_model_supports_hold_probs(with_hold)
+    assert loaders.normalize_onset_hold_weights([no_hold, with_hold], [0.5, 0.5]) == (
+        0.0,
+        1.0,
+    )

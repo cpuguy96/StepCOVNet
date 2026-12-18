@@ -191,6 +191,16 @@ def predict_charts_slots_and_holds(
             )
             for chart in charts
         ]
+        if hmm_alpha > 0.0 and beat_hmm_params is not None:
+            preds = beat_hmm.blend_chart_prob_predictions(
+                charts,
+                preds,
+                *beat_hmm_params,
+                gamma=hmm_gamma,
+                alpha=hmm_alpha,
+                gamma_min=beat_hmm_gamma_min,
+                gamma_max=beat_hmm_gamma_max,
+            )
         return preds, None, None
 
     unwrapped = getattr(model, "_orig_mod", model)

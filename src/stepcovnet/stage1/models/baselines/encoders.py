@@ -13,6 +13,19 @@ from stepcovnet.stage1 import constants
 from stepcovnet.stage1.models.baselines import transformer
 
 
+def _fp32_linear(x: torch.Tensor, layer: nn.Linear) -> torch.Tensor:
+    """Apply ``layer`` strictly in float32 even inside an autocast context."""
+    dev_type = (
+        x.device.type if x.device.type in ("cuda", "cpu", "tpu", "xla") else "cpu"
+    )
+    with torch.amp.autocast(device_type=dev_type, enabled=False):
+        return nn_func.linear(
+            x.float(),
+            layer.weight.float(),
+            layer.bias.float() if layer.bias is not None else None,
+        )
+
+
 class ItgptBeatCNNEncoder(nn.Module):
     """ITGPT ``BeatCNNEncoder`` on ``(32, 80, 3)`` log-mel beats.
 
@@ -573,17 +586,8 @@ class ItgptBeatAuxHead(nn.Module):
             float32 with shapes ``(B, T)``, ``(B, T)``, and ``(B, T, n_slots)``.
         """
         feat = nn_func.gelu(self.hidden(self.norm(global_h)))
-        feat_fp32 = feat.float()
-        aux = nn_func.linear(
-            feat_fp32,
-            self.aux_proj.weight.float(),
-            self.aux_proj.bias.float() if self.aux_proj.bias is not None else None,
-        )
-        slot_delta = nn_func.linear(
-            feat_fp32,
-            self.gate_proj.weight.float(),
-            self.gate_proj.bias.float() if self.gate_proj.bias is not None else None,
-        )
+        aux = _fp32_linear(feat, self.aux_proj)
+        slot_delta = _fp32_linear(feat, self.gate_proj)
         return aux[..., 0], aux[..., 1], slot_delta
 
 
@@ -695,7 +699,9 @@ class ItgptHoldEventHead(nn.Module):
         self._compiled_forward_all: Any = None
 
     def _forward_all_impl(
-        self, global_h: torch.Tensor
+        self,
+        global_h: torch.Tensor,
+        beat_mask: torch.Tensor | None = None,
     ) -> tuple[
         torch.Tensor,
         torch.Tensor,
@@ -704,90 +710,117 @@ class ItgptHoldEventHead(nn.Module):
         torch.Tensor,
     ]:
         feat = nn_func.gelu(self.proj(self.norm(global_h)))
+        m_beat: torch.Tensor | None = None
+        if beat_mask is not None:
+            m_beat = beat_mask.to(dtype=feat.dtype).unsqueeze(-1)
+            feat = feat * m_beat
         if self.temporal_conv is not None and self.temporal_norm is not None:
             conv_out = self.temporal_conv(feat.transpose(1, 2)).transpose(1, 2)
+            if m_beat is not None:
+                conv_out = conv_out * m_beat
             feat = feat + nn_func.gelu(self.temporal_norm(conv_out))
-        feat_fp32 = feat.float()
-        hs_logits = nn_func.linear(
-            feat_fp32,
-            self.hold_start_head.weight.float(),
-            self.hold_start_head.bias.float()
-            if self.hold_start_head.bias is not None
-            else None,
+            if m_beat is not None:
+                feat = feat * m_beat
+        dev_type = (
+            feat.device.type
+            if feat.device.type in ("cuda", "cpu", "tpu", "xla")
+            else "cpu"
         )
-        he_logits = nn_func.linear(
-            feat_fp32,
-            self.hold_end_head.weight.float(),
-            self.hold_end_head.bias.float()
-            if self.hold_end_head.bias is not None
-            else None,
-        )
-        slot_delta = nn_func.linear(
-            feat_fp32,
-            self.slot_mod.weight.float(),
-            self.slot_mod.bias.float() if self.slot_mod.bias is not None else None,
-        )
-        active_logits: torch.Tensor | None = None
-        if (
-            self.active_hold_head is not None
-            and self.active_suppress_gate is not None
-            and self.release_boost_gate is not None
-        ):
-            active_logits = nn_func.linear(
+        with torch.amp.autocast(device_type=dev_type, enabled=False):
+            feat_fp32 = feat.float()
+            m_beat_f = (
+                beat_mask.to(dtype=torch.float32).unsqueeze(-1)
+                if beat_mask is not None
+                else None
+            )
+            hs_logits = nn_func.linear(
                 feat_fp32,
-                self.active_hold_head.weight.float(),
-                self.active_hold_head.bias.float()
-                if self.active_hold_head.bias is not None
+                self.hold_start_head.weight.float(),
+                self.hold_start_head.bias.float()
+                if self.hold_start_head.bias is not None
                 else None,
             )
-            p_active = torch.sigmoid(active_logits)
-            p_he = torch.sigmoid(he_logits)
-            batch_size, n_beats, n_slots = p_active.shape
-            flat_active = p_active.reshape(batch_size, n_beats * n_slots)
-            flat_prev = nn_func.pad(flat_active[:, :-1], (1, 0), value=0.0)
-            release_edge = nn_func.relu(flat_prev - flat_active).reshape(
-                batch_size, n_beats, n_slots
-            )
-            suppress_gate = nn_func.linear(
+            he_logits = nn_func.linear(
                 feat_fp32,
-                self.active_suppress_gate.weight.float(),
-                self.active_suppress_gate.bias.float()
-                if self.active_suppress_gate.bias is not None
+                self.hold_end_head.weight.float(),
+                self.hold_end_head.bias.float()
+                if self.hold_end_head.bias is not None
                 else None,
             )
-            release_gate = nn_func.linear(
+            slot_delta = nn_func.linear(
                 feat_fp32,
-                self.release_boost_gate.weight.float(),
-                self.release_boost_gate.bias.float()
-                if self.release_boost_gate.bias is not None
-                else None,
+                self.slot_mod.weight.float(),
+                self.slot_mod.bias.float() if self.slot_mod.bias is not None else None,
             )
-            slot_delta = (
-                slot_delta
-                - suppress_gate * p_active * (1.0 - p_he)
-                + release_gate * (p_he + release_edge)
-            )
-        jump_logits: torch.Tensor | None = None
-        if self.jump_head is not None:
-            jump_logits = nn_func.linear(
-                feat_fp32,
-                self.jump_head.weight.float(),
-                self.jump_head.bias.float()
-                if self.jump_head.bias is not None
-                else None,
-            )
+            active_logits: torch.Tensor | None = None
+            if (
+                self.active_hold_head is not None
+                and self.active_suppress_gate is not None
+                and self.release_boost_gate is not None
+            ):
+                active_logits = nn_func.linear(
+                    feat_fp32,
+                    self.active_hold_head.weight.float(),
+                    self.active_hold_head.bias.float()
+                    if self.active_hold_head.bias is not None
+                    else None,
+                )
+                p_active = torch.sigmoid(active_logits)
+                if m_beat_f is not None:
+                    p_active = p_active * m_beat_f
+                p_he = torch.sigmoid(he_logits)
+                batch_size, n_beats, n_slots = p_active.shape
+                flat_active = p_active.reshape(batch_size, n_beats * n_slots)
+                flat_prev = nn_func.pad(flat_active[:, :-1], (1, 0), value=0.0)
+                release_edge = nn_func.relu(flat_prev - flat_active).reshape(
+                    batch_size, n_beats, n_slots
+                )
+                suppress_gate = nn_func.linear(
+                    feat_fp32,
+                    self.active_suppress_gate.weight.float(),
+                    self.active_suppress_gate.bias.float()
+                    if self.active_suppress_gate.bias is not None
+                    else None,
+                )
+                release_gate = nn_func.linear(
+                    feat_fp32,
+                    self.release_boost_gate.weight.float(),
+                    self.release_boost_gate.bias.float()
+                    if self.release_boost_gate.bias is not None
+                    else None,
+                )
+                slot_delta = (
+                    slot_delta
+                    - suppress_gate * p_active * (1.0 - p_he)
+                    + release_gate * (p_he + release_edge)
+                )
+            if m_beat_f is not None:
+                slot_delta = slot_delta * m_beat_f
+            jump_logits: torch.Tensor | None = None
+            if self.jump_head is not None:
+                jump_logits = nn_func.linear(
+                    feat_fp32,
+                    self.jump_head.weight.float(),
+                    self.jump_head.bias.float()
+                    if self.jump_head.bias is not None
+                    else None,
+                )
         return hs_logits, he_logits, active_logits, jump_logits, slot_delta
 
     def _forward_full_impl(
-        self, global_h: torch.Tensor
+        self,
+        global_h: torch.Tensor,
+        beat_mask: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor | None, torch.Tensor]:
         hs_logits, he_logits, active_logits, _jump_logits, slot_delta = (
-            self._forward_all_impl(global_h)
+            self._forward_all_impl(global_h, beat_mask=beat_mask)
         )
         return hs_logits, he_logits, active_logits, slot_delta
 
     def forward_all(
-        self, global_h: torch.Tensor
+        self,
+        global_h: torch.Tensor,
+        beat_mask: torch.Tensor | None = None,
     ) -> tuple[
         torch.Tensor,
         torch.Tensor,
@@ -798,11 +831,16 @@ class ItgptHoldEventHead(nn.Module):
         """Compute hold-start, hold-end, optional active-hold/jump logits, and slot residual."""
         if self._compiled_forward_all is not None and not torch.compiler.is_compiling():
             runtime.mark_dynamic_dims(global_h, (0, 1))
+            if beat_mask is not None:
+                runtime.mark_dynamic_dims(beat_mask, (0, 1))
+                return self._compiled_forward_all(global_h, beat_mask=beat_mask)
             return self._compiled_forward_all(global_h)
-        return self._forward_all_impl(global_h)
+        return self._forward_all_impl(global_h, beat_mask=beat_mask)
 
     def forward_full(
-        self, global_h: torch.Tensor
+        self,
+        global_h: torch.Tensor,
+        beat_mask: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor | None, torch.Tensor]:
         """Compute hold-start, hold-end, optional active-hold logits, and slot residual.
 
@@ -815,6 +853,7 @@ class ItgptHoldEventHead(nn.Module):
 
         Args:
             global_h: Post-``conv_head`` beat features ``(B, T, d_model)``.
+            beat_mask: Optional boolean valid-beat mask ``(B, T)``.
 
         Returns:
             Tuple ``(hold_start_logits, hold_end_logits, active_hold_logits, slot_delta)``
@@ -826,22 +865,30 @@ class ItgptHoldEventHead(nn.Module):
             and not torch.compiler.is_compiling()
         ):
             runtime.mark_dynamic_dims(global_h, (0, 1))
+            if beat_mask is not None:
+                runtime.mark_dynamic_dims(beat_mask, (0, 1))
+                return self._compiled_forward_full(global_h, beat_mask=beat_mask)
             return self._compiled_forward_full(global_h)
-        return self._forward_full_impl(global_h)
+        return self._forward_full_impl(global_h, beat_mask=beat_mask)
 
     def forward(
-        self, global_h: torch.Tensor
+        self,
+        global_h: torch.Tensor,
+        beat_mask: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         """Compute hold-start/hold-end slot logits and zero-init residual.
 
         Args:
             global_h: Post-``conv_head`` beat features ``(B, T, d_model)``.
+            beat_mask: Optional boolean valid-beat mask ``(B, T)``.
 
         Returns:
             Tuple ``(hold_start_logits, hold_end_logits, slot_delta)`` in
             float32 with shape ``(B, T, n_slots)``.
         """
-        hs_logits, he_logits, _active_logits, slot_delta = self.forward_full(global_h)
+        hs_logits, he_logits, _active_logits, slot_delta = self.forward_full(
+            global_h, beat_mask=beat_mask
+        )
         return hs_logits, he_logits, slot_delta
 
 

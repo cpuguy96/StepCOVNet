@@ -421,6 +421,7 @@ def run_train_epoch(
             raw_hold_dur_targets = raw_inputs.pop("_hold_dur_targets", None)
             precomputed_real_counts = raw_inputs.pop("_real_beat_counts", None)
             if silence_neg_prob > 0.0:
+                prev_raw_audio = raw_inputs.get("audio")
                 real_beat_counts = (
                     list(precomputed_real_counts)
                     if precomputed_real_counts is not None
@@ -436,15 +437,17 @@ def run_train_epoch(
                     real_beat_counts=real_beat_counts,
                     teacher_probs=raw_teacher_probs,
                 )
-                if raw_hold_dur_targets is not None:
+                if (
+                    raw_hold_dur_targets is not None
+                    and raw_inputs.get("audio") is not prev_raw_audio
+                ):
                     raw_audio = raw_inputs["audio"]
                     silent_beats = (
                         raw_audio.abs().amax(dim=tuple(range(2, raw_audio.ndim))) == 0
                     )
-                    if bool(silent_beats.any()):
-                        raw_hold_dur_targets = raw_hold_dur_targets.masked_fill(
-                            silent_beats.unsqueeze(-1), -100
-                        )
+                    raw_hold_dur_targets = raw_hold_dur_targets.masked_fill(
+                        silent_beats.unsqueeze(-1), -100
+                    )
             preloaded_on_device = (
                 target_device.type == "cuda" and raw_mask.device == target_device
             )

@@ -136,7 +136,7 @@ def sample_hold_probs_at_times(
     if n_times == 0:
         return np.zeros((0,), dtype=np.float32)
     probs = np.asarray(hold_start_probs, dtype=np.float32)
-    adj_bt = np.asarray(grid.beat_times, dtype=np.float64).reshape(-1)
+    adj_bt = np.asarray(grid.beat_times_with_end, dtype=np.float64).reshape(-1)
     if (
         probs.ndim != 2
         or probs.shape[0] == 0
@@ -792,6 +792,7 @@ def apply_silence_and_quiet_gates(
     quiet_window_sec: float,
     out_hold_probs: dict[str, np.ndarray] | None = None,
     out_hold_end_probs: dict[str, np.ndarray] | None = None,
+    out_jump_probs: dict[str, np.ndarray] | None = None,
     out_slot_probs: dict[str, np.ndarray] | None = None,
 ) -> np.ndarray:
     """Apply legacy silence filter and/or relative quiet-gap gate, keeping probs aligned."""
@@ -826,6 +827,7 @@ def apply_silence_and_quiet_gates(
                 (out_hold_probs, "hold_start_probs"),
                 (out_hold_probs, "hold_end_probs"),
                 (out_hold_end_probs, "hold_end_probs"),
+                (out_jump_probs, "jump_probs"),
                 (out_slot_probs, "slot_probs"),
             ):
                 _align_probs_after_silence_filter(

@@ -225,6 +225,8 @@ def predict_itgpt_onsets_from_audio(
         predict_fn_kw["out_hold_probs"] = out_hold_probs
     if out_hold_end_probs is not None:
         predict_fn_kw["out_hold_end_probs"] = out_hold_end_probs
+    if out_jump_probs is not None:
+        predict_fn_kw["out_jump_probs"] = out_jump_probs
     if out_slot_probs is not None:
         predict_fn_kw["out_slot_probs"] = out_slot_probs
     if s1_shift_tta:
@@ -237,11 +239,6 @@ def predict_itgpt_onsets_from_audio(
         predict_fn_kw["s1_beat_vocab_blend_weight"] = blend_w
     if hmm_alpha > 0.0:
         predict_fn_kw["s1_beat_hmm_alpha"] = hmm_alpha
-        resolved_hmm_params = hmm_params.resolve_stage1_beat_hmm_params(
-            itgpt_model,
-            s1_beat_hmm_alpha=hmm_alpha,
-            explicit_params=beat_hmm_params,
-        )
         if resolved_hmm_params is not None:
             predict_fn_kw["beat_hmm_params"] = resolved_hmm_params
     elif beat_hmm_params is not None:
@@ -281,6 +278,7 @@ def predict_itgpt_onsets_from_audio(
         quiet_window_sec=quiet_win,
         out_hold_probs=out_hold_probs,
         out_hold_end_probs=out_hold_end_probs,
+        out_jump_probs=out_jump_probs,
         out_slot_probs=out_slot_probs,
     )
     return onset_times, grid

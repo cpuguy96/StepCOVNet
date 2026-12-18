@@ -465,6 +465,10 @@ class Stage1SubBeatUNetBiGRU(BaseSubBeatUNetFamily):
         super().__init__()
         if gru_layers < 1:
             raise ValueError(f"gru_layers must be >= 1, got {gru_layers}")
+        if use_global_song_style:
+            raise ValueError(
+                "use_global_song_style=True is not supported for Stage1SubBeatUNetBiGRU"
+            )
         self.gru_layers = int(gru_layers)
 
         self._init_subbeat_unet(

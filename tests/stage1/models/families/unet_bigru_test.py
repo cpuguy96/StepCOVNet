@@ -39,6 +39,21 @@ class UnetBigruTest(unittest.TestCase):
         self.assertEqual(tuple(logits.shape), (1, 2, 48))
         self.assertEqual(mdl.model_config()["arch"], "subbeat_unet_bigru")
 
+    def test_stage1_subbeat_unet_bigru_rejects_unsupported_global_song_style(
+        self,
+    ) -> None:
+        with self.assertRaises(ValueError):
+            unet_bigru.Stage1SubBeatUNetBiGRU(
+                d_sub24=8,
+                d_sub6=8,
+                d_beat=16,
+                gru_layers=1,
+                cnn_hidden=4,
+                cond_dim=8,
+                feature_dim=16,
+                use_global_song_style=True,
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

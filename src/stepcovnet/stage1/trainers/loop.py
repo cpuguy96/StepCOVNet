@@ -195,21 +195,6 @@ def train_placement(
                 flush=True,
             )
 
-    if getattr(raw_model, "beat_hmm_params", None) is None and any(
-        getattr(c, "slots", None) is not None and len(c.slots) > 0 for c in train_charts
-    ):
-        vocab_buf = getattr(raw_model, "beat_vocab_patterns", None)
-        vocab_arg = (
-            vocab_buf
-            if isinstance(vocab_buf, torch.Tensor)
-            and vocab_buf.numel() > 0
-            and float(vocab_buf.abs().sum().item()) > 0.0
-            else None
-        )
-        raw_model.beat_hmm_params = beat_hmm.mine_beat_vocab_transitions(  # type: ignore[attr-defined]
-            train_charts, vocab_patterns=vocab_arg
-        )
-
     flags = loss_step.compute_loss_flags(experiment)
 
     eval_model: nn.Module = raw_model
@@ -300,6 +285,11 @@ def train_placement(
         optimizer.load_state_dict(resume_state["optimizer_state_dict"])
         if ema is not None and "ema_state_dict" in resume_state:
             ema.load_state_dict(resume_state["ema_state_dict"], device=target_device)
+        resumed_hmm = checkpoints.deserialize_beat_hmm_params(
+            resume_state.get("beat_hmm_params")
+        )
+        if resumed_hmm is not None:
+            raw_model.beat_hmm_params = resumed_hmm  # type: ignore[attr-defined]
         start_epoch = int(resume_state.get("completed_epoch", 0))
         global_step = int(resume_state.get("global_step", 0))
         best_val_loss = resume_state.get("best_val_loss")
@@ -310,6 +300,21 @@ def train_placement(
             f"Resumed PyTorch ITGPT training from epoch {start_epoch} "
             f"(global_step={global_step})",
             flush=True,
+        )
+
+    if getattr(raw_model, "beat_hmm_params", None) is None and any(
+        getattr(c, "slots", None) is not None and len(c.slots) > 0 for c in train_charts
+    ):
+        vocab_buf = getattr(raw_model, "beat_vocab_patterns", None)
+        vocab_arg = (
+            vocab_buf
+            if isinstance(vocab_buf, torch.Tensor)
+            and vocab_buf.numel() > 0
+            and float(vocab_buf.abs().sum().item()) > 0.0
+            else None
+        )
+        raw_model.beat_hmm_params = beat_hmm.mine_beat_vocab_transitions(  # type: ignore[attr-defined]
+            train_charts, vocab_patterns=vocab_arg
         )
 
     tb_log_dir_fn = common.resolve_facade_hook(

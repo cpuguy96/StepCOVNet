@@ -703,3 +703,50 @@ def test_predict_clamps_lazy_block_songs_to_avoid_small_lru_thrashing() -> None:
     )
     assert len(preds) == len(charts)
     assert load_counts == {f"pack/small_lru_{i}": 1 for i in range(6)}
+
+
+def test_predict_charts_applies_beat_hmm_for_slot_predictor() -> None:
+    chart = _mini_chart(n_beats=4)
+
+    class _ZeroSlotPredictor:
+        def predict(self, inputs: object, verbose: int = 0) -> np.ndarray:
+            del verbose
+            audio = np.asarray(inputs["audio"], dtype=np.float32)  # type: ignore[index]
+            out = np.full(
+                (audio.shape[0], audio.shape[1], constants.N_SLOTS),
+                0.5,
+                dtype=np.float32,
+            )
+            return out
+
+    # Non-zero beat audio so beat_hmm does not gate it off.
+    chart_nz = ddcl_datasets.DdclChart(
+        song_key=chart.song_key,
+        difficulty=chart.difficulty,
+        meter=chart.meter,
+        beat_audio=np.ones_like(chart.beat_audio),
+        stream=chart.stream,
+        slots=chart.slots,
+        memlen=0,
+    )
+    vocab = np.zeros((2, constants.N_SLOTS), dtype=np.float64)
+    vocab[1, 0] = 1.0  # strong quarter-note pattern
+    log_uni = np.log(np.array([0.05, 0.95], dtype=np.float64))
+    log_trans = np.log(np.array([[0.1, 0.9], [0.05, 0.95]], dtype=np.float64))
+    hmm_params = (vocab, log_uni, log_trans)
+
+    raw_preds, _, _ = predict.predict_charts_slots_and_holds(
+        _ZeroSlotPredictor(),
+        [chart_nz],
+        max_beats=64,
+        beat_hmm_alpha=0.0,
+    )
+    hmm_preds, _, _ = predict.predict_charts_slots_and_holds(
+        _ZeroSlotPredictor(),
+        [chart_nz],
+        max_beats=64,
+        beat_hmm_alpha=0.5,
+        beat_hmm_gamma=1.0,
+        beat_hmm_params=hmm_params,
+    )
+    assert float(hmm_preds[0][0, 0]) > float(raw_preds[0][0, 0]) + 0.05

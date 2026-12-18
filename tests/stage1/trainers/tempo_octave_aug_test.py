@@ -343,3 +343,91 @@ def test_tempo_octave_half_subslot_offsets_and_beat_act_impulses() -> None:
     )
     assert float(dbl_in["beat_act"][0, 0, 0, 0].item()) == pytest.approx(1.0)
     assert float(dbl_in["beat_act"][0, 0, 1, 0].item()) == pytest.approx(0.0)
+
+
+class _SyncCounter(torch.overrides.TorchFunctionMode):
+    """Count tensor-to-host sync ops (.item, .tolist, .cpu, __bool__) on tensors."""
+
+    def __init__(self, watched_tensors: tuple[torch.Tensor, ...]) -> None:
+        super().__init__()
+        self._watched_ids = {id(t) for t in watched_tensors}
+        self.sync_calls = 0
+
+    def __torch_function__(self, func, types, args=(), kwargs=None):
+        kwargs = kwargs or {}
+        if func in (
+            torch.Tensor.item,
+            torch.Tensor.tolist,
+            torch.Tensor.__bool__,
+            torch.Tensor.cpu,
+        ):
+            self.sync_calls += 1
+        return func(*args, **kwargs)
+
+
+def test_tempo_octave_aug_avoids_per_sample_host_syncs() -> None:
+    """No D2H syncs when no sample triggers, and zero .item() syncs on active aug."""
+    inputs, slots, mask, hold_slots, tprobs, tmask, offsets, hdur = _make_batch(
+        bpm=160.0, density=2.0, n_beats=8, max_beats=12, transient_dim=84
+    )
+    # 4-ch hold_slots triggering collapsed 1-slot hold check in _halve_hold_slots_row.
+    hold4 = torch.zeros((1, 12, 48, 4), dtype=torch.float32)
+    hold4[0, 1, 12, 0] = 1.0
+    hold4[0, 1, 13, 1] = 1.0
+
+    # Find a seed where u >= 0.05 so no sample is selected.
+    skip_gen = torch.Generator().manual_seed(0)
+    with _SyncCounter((mask, inputs["bpm"], inputs["difficulty"])) as counter:
+        out_in, out_slots, *_ = tempo_octave_aug.apply_tempo_octave_aug(
+            inputs,
+            slots,
+            mask,
+            hold_slots=hold4,
+            teacher_probs=tprobs,
+            teacher_mask=tmask,
+            subslot_offsets=offsets,
+            hold_dur_targets=hdur,
+            prob=0.05,
+            generator=skip_gen,
+        )
+    assert out_in is inputs and out_slots is slots
+    # Only the CPU rand(B, 2).tolist() is allowed; zero syncs on input/mask/bpm tensors.
+    assert counter.sync_calls == 1
+
+    # Active half/double with modes=None: at most 1 batched cpu/tolist per needed tensor
+    # (u_vals + valid_counts + bpm_cpu + diff_cpu), zero per-sample .item() or bool().
+    item_calls = 0
+    orig_item = torch.Tensor.item
+    orig_bool = torch.Tensor.__bool__
+
+    def _count_item(self_t: torch.Tensor) -> int | float | bool:
+        nonlocal item_calls
+        item_calls += 1
+        return orig_item(self_t)
+
+    def _count_bool(self_t: torch.Tensor) -> bool:
+        nonlocal item_calls
+        item_calls += 1
+        return orig_bool(self_t)
+
+    from unittest import mock
+
+    with (
+        mock.patch.object(torch.Tensor, "item", _count_item),
+        mock.patch.object(torch.Tensor, "__bool__", _count_bool),
+    ):
+        _, _, _, out_h, _, out_tm, _, _ = tempo_octave_aug.apply_tempo_octave_aug(
+            inputs,
+            slots,
+            mask,
+            hold_slots=hold4,
+            teacher_probs=tprobs,
+            teacher_mask=tmask,
+            subslot_offsets=offsets,
+            hold_dur_targets=hdur,
+            prob=1.0,
+            generator=torch.Generator().manual_seed(0),
+        )
+    assert item_calls == 0
+    assert out_h is not None and float(out_h[0, 0, 30, 0].item()) == 0.0
+    assert out_tm is not None and int(out_tm[0].sum().item()) == 4

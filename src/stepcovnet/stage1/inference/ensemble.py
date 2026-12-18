@@ -169,13 +169,18 @@ def predict_member_presets(
         or (use_pack_batch_for_module and isinstance(member_model, torch.nn.Module))
     )
     if not need_batched:
+        slot_kw: dict[str, Any] = {
+            "max_beats": effective_max_beats,
+            "device": device,
+        }
+        if amp_dtype is not None:
+            slot_kw["amp_dtype"] = amp_dtype
         return (
             [
                 itgpt_eval.predict_chart_slots(
                     member_model,
                     sc,
-                    max_beats=effective_max_beats,
-                    device=device,
+                    **slot_kw,
                 )
                 for sc in charts
             ],

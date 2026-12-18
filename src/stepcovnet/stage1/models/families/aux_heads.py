@@ -114,7 +114,7 @@ def apply_aux_heads(
             }
         if self.hold_event is not None:
             hs_logits, he_logits, active_logits, jump_logits, hold_slot_delta = (
-                self.hold_event.forward_all(h_fp32)
+                self.hold_event.forward_all(h_fp32, beat_mask=beat_mask)
             )
             logits_fp32 = logits_fp32 + hold_slot_delta
             if aux is None:
@@ -160,6 +160,8 @@ def apply_aux_heads(
                     dtype=torch.float32
                 )
                 trans_logits = trans_logits * audio_nz
+            if beat_mask is not None:
+                trans_logits = trans_logits * beat_mask.to(dtype=torch.float32)
             aux["beat_transition_logits"] = trans_logits
         if self.global_style_refiner is not None:
             beat_mask_eff = (

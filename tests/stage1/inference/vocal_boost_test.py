@@ -98,3 +98,14 @@ def test_vocal_boost_lifts_rap_syllables_and_unlocks_halftime_32nds() -> None:
     )
     assert slots_fast == onset_models.SLOTS_16TH_24TH
     assert out_fast[2, 24] > 0.50
+
+    # allowed_slots=None (all 48 slots allowed) must remain None under half-time rap boost.
+    _, slots_none = vocal_boost.apply_vocal_boost_to_slot_probs(
+        probs,
+        stems,
+        strength=1.0,
+        target_density=3.0,
+        bpm=80.0,
+        allowed_slots=None,
+    )
+    assert slots_none is None

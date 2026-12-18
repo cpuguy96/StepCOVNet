@@ -117,7 +117,9 @@ def onset_model_supports_hold_probs(itgpt_model: Any) -> bool:
     if not isinstance(itgpt_model, torch.nn.Module):
         return False
     base = getattr(itgpt_model, "_orig_mod", itgpt_model)
-    return getattr(base, "hold_event_head", None) is not None
+    return bool(getattr(base, "hold_event_head", False)) or (
+        getattr(base, "hold_event", None) is not None
+    )
 
 
 def onset_model_supports_jump_probs(itgpt_model: Any) -> bool:

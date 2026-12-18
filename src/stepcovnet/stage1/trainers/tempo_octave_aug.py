@@ -166,13 +166,12 @@ def _halve_hold_slots_row(row: torch.Tensor, n_half: int) -> torch.Tensor:
             a1 = paired[:, :, 1, 2] > 0.5
             # Clear degenerate 1-slot holds collapsing onto one slot when no outer hold is open.
             collapsed = hs0 & he1 & (~a0) & (~a1)
-            if bool(collapsed.any()):
-                merged[:, :, 0] = torch.where(
-                    collapsed, torch.zeros_like(merged[:, :, 0]), merged[:, :, 0]
-                )
-                merged[:, :, 1] = torch.where(
-                    collapsed, torch.zeros_like(merged[:, :, 1]), merged[:, :, 1]
-                )
+            merged[:, :, 0] = torch.where(
+                collapsed, torch.zeros_like(merged[:, :, 0]), merged[:, :, 0]
+            )
+            merged[:, :, 1] = torch.where(
+                collapsed, torch.zeros_like(merged[:, :, 1]), merged[:, :, 1]
+            )
             hs_m = merged[:, :, 0] > 0.5
             he_m = merged[:, :, 1] > 0.5
             active_m = torch.where(
@@ -183,13 +182,12 @@ def _halve_hold_slots_row(row: torch.Tensor, n_half: int) -> torch.Tensor:
             merged[:, :, 2] = active_m.to(dtype=row.dtype)
         else:
             collapsed = hs0 & he1
-            if bool(collapsed.any()):
-                merged[:, :, 0] = torch.where(
-                    collapsed, torch.zeros_like(merged[:, :, 0]), merged[:, :, 0]
-                )
-                merged[:, :, 1] = torch.where(
-                    collapsed, torch.zeros_like(merged[:, :, 1]), merged[:, :, 1]
-                )
+            merged[:, :, 0] = torch.where(
+                collapsed, torch.zeros_like(merged[:, :, 0]), merged[:, :, 0]
+            )
+            merged[:, :, 1] = torch.where(
+                collapsed, torch.zeros_like(merged[:, :, 1]), merged[:, :, 1]
+            )
     out[:n_half] = merged
     return out
 
@@ -448,52 +446,92 @@ def apply_tempo_octave_aug(
             hold_dur_targets,
         )
 
-    valid_counts = (mask > 0.5).sum(dim=1).detach().cpu().tolist()
     bpm_tensor = inputs.get("bpm")
     diff_tensor = inputs.get("difficulty")
 
-    chosen_modes: list[int] = []
+    chosen_modes: list[int] = [OCTAVE_MODE_IDENTITY] * batch_size
     if modes is not None:
         if len(modes) != batch_size:
             raise ValueError(
                 f"modes length {len(modes)} must match batch size {batch_size}"
             )
-        for m_val in modes:
+        for b_idx, m_val in enumerate(modes):
             mi = int(m_val)
             if mi not in (OCTAVE_MODE_HALF, OCTAVE_MODE_IDENTITY, OCTAVE_MODE_DOUBLE):
                 raise ValueError(f"Invalid octave mode {m_val!r}; expected -1, 0, or 1")
-            chosen_modes.append(mi)
+            chosen_modes[b_idx] = mi
+        if all(m == OCTAVE_MODE_IDENTITY for m in chosen_modes):
+            return (
+                inputs,
+                slots,
+                mask,
+                hold_slots,
+                teacher_probs,
+                teacher_mask,
+                subslot_offsets,
+                hold_dur_targets,
+            )
+        valid_counts = (mask > 0.5).sum(dim=1).detach().cpu().tolist()
     else:
         u_vals = torch.rand(
             (batch_size, 2),
             device=torch.device("cpu"),
             generator=generator,
         ).tolist()
-        for b_idx in range(batch_size):
+        cand_indices = [
+            b_idx for b_idx in range(batch_size) if float(u_vals[b_idx][0]) < p
+        ]
+        if not cand_indices:
+            return (
+                inputs,
+                slots,
+                mask,
+                hold_slots,
+                teacher_probs,
+                teacher_mask,
+                subslot_offsets,
+                hold_dur_targets,
+            )
+        valid_counts = (mask > 0.5).sum(dim=1).detach().cpu().tolist()
+        if bpm_tensor is None:
+            bpm_cpu = None
+            bpm_scalar_vals = None
+        elif (
+            bpm_tensor.ndim <= 1
+            or int(bpm_tensor.reshape(batch_size, -1).shape[1]) == 1
+        ):
+            bpm_cpu = None
+            bpm_scalar_vals = (
+                bpm_tensor.detach().reshape(batch_size, -1)[:, 0].cpu().tolist()
+            )
+        else:
+            bpm_cpu = bpm_tensor.detach().cpu()
+            bpm_scalar_vals = None
+        diff_vals = (
+            diff_tensor.detach().reshape(batch_size, -1)[:, 0].cpu().tolist()
+            if diff_tensor is not None and difficulty_is_density
+            else None
+        )
+        for b_idx in cand_indices:
             n_val = int(valid_counts[b_idx])
-            bpm_val = (
-                _resolve_sample_bpm(bpm_tensor[b_idx], n_val)
-                if bpm_tensor is not None
-                else 0.0
-            )
-            dens_val = (
-                float(diff_tensor[b_idx].reshape(-1)[0].item())
-                if diff_tensor is not None
-                else 0.0
-            )
-            chosen_modes.append(
-                _choose_sample_mode(
-                    bpm_val=bpm_val,
-                    density_val=dens_val,
-                    n_valid=n_val,
-                    max_t=max_t,
-                    prob=p,
-                    half_min_bpm=float(half_min_bpm),
-                    double_max_bpm=float(double_max_bpm),
-                    difficulty_is_density=bool(difficulty_is_density),
-                    rand_u=float(u_vals[b_idx][0]),
-                    rand_tie=float(u_vals[b_idx][1]),
-                )
+            if bpm_scalar_vals is not None:
+                bpm_val = float(bpm_scalar_vals[b_idx])
+            elif bpm_cpu is not None:
+                bpm_val = _resolve_sample_bpm(bpm_cpu[b_idx], n_val)
+            else:
+                bpm_val = 0.0
+            dens_val = float(diff_vals[b_idx]) if diff_vals is not None else 0.0
+            chosen_modes[b_idx] = _choose_sample_mode(
+                bpm_val=bpm_val,
+                density_val=dens_val,
+                n_valid=n_val,
+                max_t=max_t,
+                prob=p,
+                half_min_bpm=float(half_min_bpm),
+                double_max_bpm=float(double_max_bpm),
+                difficulty_is_density=bool(difficulty_is_density),
+                rand_u=float(u_vals[b_idx][0]),
+                rand_tie=float(u_vals[b_idx][1]),
             )
 
     if all(m == OCTAVE_MODE_IDENTITY for m in chosen_modes):
@@ -576,12 +614,13 @@ def apply_tempo_octave_aug(
             out_mask[b_idx].zero_()
             out_mask[b_idx, :n_new] = 1.0
             if out_tmask is not None and teacher_mask is not None:
-                has_teacher = bool(
-                    (teacher_mask[b_idx, : 2 * n_new] > 0.5).any().item()
+                has_teacher = (
+                    (teacher_mask[b_idx, : 2 * n_new] > 0.5)
+                    .any()
+                    .to(dtype=out_tmask.dtype)
                 )
                 out_tmask[b_idx].zero_()
-                if has_teacher:
-                    out_tmask[b_idx, :n_new] = 1.0
+                out_tmask[b_idx, :n_new] = has_teacher
         else:
             n_src = min(n_val, max_t // 2)
             n_new = 2 * n_src
@@ -631,10 +670,11 @@ def apply_tempo_octave_aug(
             out_mask[b_idx].zero_()
             out_mask[b_idx, :n_new] = 1.0
             if out_tmask is not None and teacher_mask is not None:
-                has_teacher = bool((teacher_mask[b_idx, :n_src] > 0.5).any().item())
+                has_teacher = (
+                    (teacher_mask[b_idx, :n_src] > 0.5).any().to(dtype=out_tmask.dtype)
+                )
                 out_tmask[b_idx].zero_()
-                if has_teacher:
-                    out_tmask[b_idx, :n_new] = 1.0
+                out_tmask[b_idx, :n_new] = has_teacher
 
         if "beat_mask" in out_inputs:
             out_inputs["beat_mask"][b_idx] = out_mask[b_idx].to(
