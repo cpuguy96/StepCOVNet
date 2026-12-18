@@ -352,6 +352,7 @@ def apply_preset_to_cli_args(
         "onset_model_paths",
         "onset_weights",
         "onset_hold_weights",
+        "onset_jump_weights",
     }
     s2_model_keys = {
         "arrow_model_path",

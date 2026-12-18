@@ -791,3 +791,53 @@ class StageHelpersTest(unittest.TestCase):
                     beat_times=ora.beat_times,
                 )
             )
+
+    def test_oracle_onsets_subsets_ensemble_for_aux_only(self) -> None:
+        song, ora = self._he_cache_fixture()
+        ens = stage1_inference.OnsetEnsembleModelWrapper(
+            models=(torch.nn.Linear(2, 2), torch.nn.Linear(2, 2)),
+            weights=(0.5, 0.5),
+            hold_weights=(0.0, 1.0),
+        )
+        seen_models: list[object] = []
+
+        def _fake_pack(
+            _audio: str, model: object, **_kwargs: object
+        ) -> tuple[dict, object]:
+            seen_models.append(model)
+            return (
+                {"challenge:10:0": np.array([0.5, 1.0], dtype=np.float64)},
+                ora,
+            )
+
+        with (
+            mock.patch.object(
+                stage1_inference,
+                "onset_model_supports_hold_probs",
+                return_value=True,
+                autospec=True,
+            ),
+            mock.patch.object(
+                stage1_inference,
+                "predict_itgpt_pack_from_audio",
+                side_effect=_fake_pack,
+                autospec=True,
+            ),
+        ):
+            hold_out: list[np.ndarray | None] = []
+            stage_helpers.resolve_song_onsets_for_mode(
+                song,
+                mode=types.MODE_ORACLE_ONSETS,
+                grid=ora,
+                onset_model=ens,
+                decoding=types.E2eDecodingConfig(selection_s1_hold_prior_alpha=1.0),
+                cache=stage1_cache.E2eStage1Cache(None),
+                device=torch.device("cpu"),
+                out_hold_probs=hold_out,
+            )
+        self.assertEqual(len(seen_models), 1)
+        sub = seen_models[0]
+        self.assertIsInstance(sub, stage1_inference.OnsetEnsembleModelWrapper)
+        assert isinstance(sub, stage1_inference.OnsetEnsembleModelWrapper)
+        self.assertEqual(len(sub.models), 1)
+        self.assertIs(sub.models[0], ens.models[1])

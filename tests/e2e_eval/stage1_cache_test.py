@@ -454,3 +454,55 @@ class Stage1CacheTest(unittest.TestCase):
                     beat_grid_digest="custom_digest_v2",
                 )
             )
+
+    def test_onset_fingerprint_isolates_threshold_and_subslot_offset_scale(
+        self,
+    ) -> None:
+        self.assertEqual(
+            stage1_cache.extend_onset_fingerprint(
+                "fp1", threshold=0.5, subslot_offset_scale=0.0
+            ),
+            "fp1",
+        )
+        fp_thr = stage1_cache.extend_onset_fingerprint("fp1", threshold=0.45)
+        fp_sub = stage1_cache.extend_onset_fingerprint("fp1", subslot_offset_scale=0.5)
+        self.assertNotEqual(fp_thr, "fp1")
+        self.assertNotEqual(fp_sub, "fp1")
+        self.assertNotEqual(fp_thr, fp_sub)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            c_def = stage1_cache.E2eStage1Cache(
+                pathlib.Path(tmp), onset_fingerprint="fp1"
+            )
+            c_thr = stage1_cache.E2eStage1Cache(
+                pathlib.Path(tmp), onset_fingerprint="fp1", threshold=0.45
+            )
+            c_sub = stage1_cache.E2eStage1Cache(
+                pathlib.Path(tmp), onset_fingerprint="fp1", subslot_offset_scale=0.5
+            )
+            c_def.save_onsets(
+                np.array([0.5], dtype=np.float64),
+                song_key="p/s",
+                difficulty="challenge",
+                meter=9,
+                target_density=1.5,
+                beat_mode="e2e",
+            )
+            self.assertIsNone(
+                c_thr.load_onsets(
+                    song_key="p/s",
+                    difficulty="challenge",
+                    meter=9,
+                    target_density=1.5,
+                    beat_mode="e2e",
+                )
+            )
+            self.assertIsNone(
+                c_sub.load_onsets(
+                    song_key="p/s",
+                    difficulty="challenge",
+                    meter=9,
+                    target_density=1.5,
+                    beat_mode="e2e",
+                )
+            )

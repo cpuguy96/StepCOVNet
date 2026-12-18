@@ -171,6 +171,8 @@ def evaluate_e2e_pipeline(
         s1_gap4_nms_prob_cap=cfg.s1_gap4_nms_prob_cap,
         s1_quiet_rel_db=cfg.s1_quiet_rel_db,
         s1_quiet_window_sec=cfg.s1_quiet_window_sec,
+        threshold=cfg.threshold,
+        subslot_offset_scale=cfg.subslot_offset_scale,
     )
 
     t_total_start = time.monotonic()
@@ -413,6 +415,8 @@ def evaluate_e2e_decoding_sweep(
         s1_gap4_nms_prob_cap=base_cfg.s1_gap4_nms_prob_cap,
         s1_quiet_rel_db=base_cfg.s1_quiet_rel_db,
         s1_quiet_window_sec=base_cfg.s1_quiet_window_sec,
+        threshold=base_cfg.threshold,
+        subslot_offset_scale=base_cfg.subslot_offset_scale,
     )
 
     n_cand = len(decoding_configs)

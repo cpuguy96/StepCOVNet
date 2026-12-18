@@ -25,6 +25,8 @@ def extend_onset_fingerprint(
     s1_gap4_nms_prob_cap: float = 0.0,
     s1_quiet_rel_db: float | None = None,
     s1_quiet_window_sec: float = 0.25,
+    threshold: float = 0.5,
+    subslot_offset_scale: float = 0.0,
 ) -> str:
     """Return ``base_fingerprint`` isolated for non-default Stage-1 decoding options."""
     bar_phase = bool(s1_bar_phase_tta)
@@ -36,6 +38,8 @@ def extend_onset_fingerprint(
     gap4_cap = float(s1_gap4_nms_prob_cap)
     quiet_rel_db = None if s1_quiet_rel_db is None else float(s1_quiet_rel_db)
     quiet_win = float(s1_quiet_window_sec)
+    thr = float(threshold)
+    subslot_scale = float(subslot_offset_scale)
     if (
         not bar_phase
         and blend_w == 0.0
@@ -44,6 +48,8 @@ def extend_onset_fingerprint(
         and clamp_band == 0.0
         and gap4_cap == 0.0
         and quiet_rel_db is None
+        and thr == 0.5
+        and subslot_scale == 0.0
     ):
         return str(base_fingerprint)
     parts = [
@@ -62,6 +68,10 @@ def extend_onset_fingerprint(
     if quiet_rel_db is not None:
         parts.append(f"quiet_rel_db={quiet_rel_db:.8g}")
         parts.append(f"quiet_win={quiet_win:.8g}")
+    if thr != 0.5:
+        parts.append(f"thr={thr:.8g}")
+    if subslot_scale != 0.0:
+        parts.append(f"subslot={subslot_scale:.8g}")
     return types.hash_cache_key(parts)
 
 
@@ -105,6 +115,8 @@ class E2eStage1Cache:
         s1_gap4_nms_prob_cap: float = 0.0,
         s1_quiet_rel_db: float | None = None,
         s1_quiet_window_sec: float = 0.25,
+        threshold: float = 0.5,
+        subslot_offset_scale: float = 0.0,
     ) -> None:
         self.cache_dir = pathlib.Path(cache_dir) if cache_dir is not None else None
         self.onset_fingerprint = extend_onset_fingerprint(
@@ -118,6 +130,8 @@ class E2eStage1Cache:
             s1_gap4_nms_prob_cap=s1_gap4_nms_prob_cap,
             s1_quiet_rel_db=s1_quiet_rel_db,
             s1_quiet_window_sec=s1_quiet_window_sec,
+            threshold=threshold,
+            subslot_offset_scale=subslot_offset_scale,
         )
         self.cache_hits = 0
         self.cache_misses = 0

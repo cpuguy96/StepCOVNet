@@ -347,13 +347,22 @@ class _GeneratorApp:
         self.status_label.pack(side=tk.LEFT, padx=(16, 0), fill=tk.X, expand=True)
 
     def _on_preset_changed(self, selected: str) -> None:
-        """Refresh the preset summary label when ``preset_var`` changes."""
+        """Refresh preset summary and widget defaults when ``preset_var`` changes."""
         if not selected or selected == generator_presets.CUSTOM_PRESET_NAME:
             self.preset_summary_var.set("Custom .pt or default cached single models")
             return
         try:
             loaded = generator_presets.load_preset(selected)
             self.preset_summary_var.set(preset_loading.format_preset_summary(loaded))
+            kw = preset_loading.preset_generate_kwargs(loaded)
+            self.threshold_var.set(str(kw.get("threshold", 0.5)))
+            self.roll_threshold_var.set(str(kw.get("selection_roll_threshold", 0.5)))
+            self.beat_tracker_var.set(
+                str(kw.get("beat_tracker", beat_tracking.TRACKER_AUTO))
+            )
+            self.snap_beats_var.set(bool(kw.get("snap_beats", True)))
+            self.intro_notes_var.set(bool(kw.get("intro_notes", False)))
+            self.intro_holds_var.set(bool(kw.get("intro_holds", False)))
         except (FileNotFoundError, ValueError):
             self.preset_summary_var.set("Preset unavailable")
 

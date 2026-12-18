@@ -250,9 +250,15 @@ def resolve_song_onsets_for_mode(
                 include_subslot_offset=False,
                 beat_hmm_params=beat_hmm_params,
             )
+            oracle_onset_model = stage1_ensemble.subset_onset_model_for_aux_only(
+                onset_model,
+                want_holds=want_holds,
+                want_hold_ends=want_hold_ends,
+                want_jumps=want_jumps,
+            )
             stage1_inference.predict_itgpt_pack_from_audio(
                 song.audio_path,
-                onset_model,
+                oracle_onset_model,
                 difficulties=missed_presets,
                 beat_grid=grid,
                 beat_tracker=decoding.beat_tracker,

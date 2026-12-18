@@ -1,3 +1,4 @@
+import json
 import pathlib
 import queue
 import tempfile
@@ -571,6 +572,45 @@ class MainWindowTest(unittest.TestCase):
         self.assertFalse(self.app.intro_notes_var.get())
         self.assertFalse(self.app.intro_holds_var.get())
         self.assertEqual(self.app.status_var.get(), "")
+
+    def test_on_preset_changed_syncs_ui_fields_from_preset(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            pdir = pathlib.Path(tmp)
+            (pdir / "custom_ui.json").write_text(
+                json.dumps(
+                    {
+                        "schema_version": 1,
+                        "name": "custom_ui",
+                        "version": "1.0",
+                        "description": "Custom UI preset",
+                        "stage1": {
+                            "models": [{"path": "s1.pt", "weight": 1.0}],
+                            "threshold": 0.42,
+                            "extra_kwargs": {
+                                "beat_tracker": "librosa",
+                                "snap_beats": False,
+                            },
+                        },
+                        "stage2": {
+                            "models": [{"path": "s2.pt", "weight": 1.0}],
+                            "decoding": {
+                                "selection_roll_threshold": 0.35,
+                                "intro_notes": True,
+                                "intro_holds": True,
+                            },
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            with mock.patch.dict("os.environ", {"STEPCOVNET_PRESETS_DIR": str(pdir)}):
+                self.app._on_preset_changed("custom_ui")
+        self.assertEqual(self.app.threshold_var.get(), "0.42")
+        self.assertEqual(self.app.roll_threshold_var.get(), "0.35")
+        self.assertEqual(self.app.beat_tracker_var.get(), "librosa")
+        self.assertFalse(self.app.snap_beats_var.get())
+        self.assertTrue(self.app.intro_notes_var.get())
+        self.assertTrue(self.app.intro_holds_var.get())
 
     def test_run_btn_and_status_label_exist(self):
         self.assertIsNotNone(self.app.run_btn)

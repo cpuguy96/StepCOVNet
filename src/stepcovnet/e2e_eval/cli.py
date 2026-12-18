@@ -94,6 +94,8 @@ def _resolve_slot_probs_for_cli(
         s1_gap4_nms_prob_cap=decoding.s1_gap4_nms_prob_cap,
         s1_quiet_rel_db=decoding.s1_quiet_rel_db,
         s1_quiet_window_sec=decoding.s1_quiet_window_sec,
+        threshold=decoding.threshold,
+        subslot_offset_scale=decoding.subslot_offset_scale,
     )
     out: dict[str, dict[str, list[np.ndarray | None]]] = {}
     for song in song_groups:
@@ -117,6 +119,17 @@ def _resolve_slot_probs_for_cli(
                         device=device,
                         snap_to_onsets=decoding.snap_beats,
                     )
+                    if mode not in (
+                        e2e_eval.MODE_ORACLE_GRID,
+                        e2e_eval.MODE_ORACLE_ONSETS,
+                    ):
+                        cache.save_grid(
+                            grid,
+                            song_key=song.song_key,
+                            beat_mode=mode,
+                            beat_tracker=decoding.beat_tracker,
+                            snap_beats=decoding.snap_beats,
+                        )
                 resolved: list[np.ndarray | None] = []
                 missed_indices: list[int] = []
                 missed_presets: list[stage1_inference.DifficultyPreset] = []
@@ -174,24 +187,48 @@ def _resolve_slot_probs_for_cli(
                     if query_times_by_key:
                         pack_kw["query_times_by_difficulty"] = query_times_by_key
                     stage_helpers.append_s1_pack_kwargs(
-                        pack_kw, decoding, beat_hmm_params=beat_hmm_params
+                        pack_kw,
+                        decoding,
+                        include_subslot_offset=(mode != e2e_eval.MODE_ORACLE_ONSETS),
+                        beat_hmm_params=beat_hmm_params,
                     )
-                    stage1_inference.predict_itgpt_pack_from_audio(
-                        song.audio_path,
-                        onset_model,
-                        difficulties=missed_presets,
-                        beat_grid=grid,
-                        beat_tracker=decoding.beat_tracker,
-                        snap_beats=decoding.snap_beats,
-                        threshold=decoding.threshold,
-                        use_mert_cache=decoding.use_mert_cache,
-                        device=device,
-                        **pack_kw,
+                    onsets_by_key, _used_grid = (
+                        stage1_inference.predict_itgpt_pack_from_audio(
+                            song.audio_path,
+                            onset_model,
+                            difficulties=missed_presets,
+                            beat_grid=grid,
+                            beat_tracker=decoding.beat_tracker,
+                            snap_beats=decoding.snap_beats,
+                            threshold=decoding.threshold,
+                            use_mert_cache=decoding.use_mert_cache,
+                            device=device,
+                            **pack_kw,
+                        )
                     )
                     for chart_idx, preset in zip(
                         missed_indices, missed_presets, strict=True
                     ):
                         chart = song.charts[chart_idx]
+                        if (
+                            mode != e2e_eval.MODE_ORACLE_ONSETS
+                            and preset.name not in query_times_by_key
+                            and preset.name in onsets_by_key
+                        ):
+                            onset_arr = np.sort(
+                                np.asarray(
+                                    onsets_by_key[preset.name], dtype=np.float64
+                                ).reshape(-1)
+                            )
+                            cache.save_onsets(
+                                onset_arr,
+                                song_key=song.song_key,
+                                difficulty=chart.difficulty,
+                                meter=chart.meter,
+                                target_density=eff_densities[chart_idx],
+                                beat_mode=mode,
+                                beat_times=grid.beat_times,
+                            )
                         sp_arr = sp_by_key.get(preset.name)
                         if sp_arr is not None:
                             sp_arr = np.asarray(sp_arr, dtype=np.float32).reshape(-1)
@@ -410,7 +447,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                     _resolve_slot_probs_for_cli(
                         song_groups,
                         modes=args.modes,
-                        decoding=decoding,
+                        decoding=sweep_cfgs[0],
                         onset_model=onset_model,
                         cache_dir=args.cache_dir if args.cache_dir else None,
                         onset_fingerprint=fingerprint,

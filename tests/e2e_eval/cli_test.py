@@ -414,13 +414,13 @@ def test_eval_e2e_charts_cli_slot_prob_gate_plumbing() -> None:
                 "estimate_beats",
                 return_value=fake_grid,
                 autospec=True,
-            ),
+            ) as mock_est,
             mock.patch.object(
                 stage1_inference,
                 "predict_itgpt_pack_from_audio",
                 side_effect=_fake_pack_from_audio,
                 autospec=True,
-            ),
+            ) as mock_pack,
             mock.patch.object(
                 stage1_inference,
                 "predict_itgpt_onsets_for_mert",
@@ -477,6 +477,8 @@ def test_eval_e2e_charts_cli_slot_prob_gate_plumbing() -> None:
         assert captured_kw["selection_s1_hold_prior_jump_guard"] == "preserve_jump_odds"
         assert float(captured_kw["selection_s1_slot_prob_gate"]) == pytest.approx(0.78)
         assert "s1_slot_probs" in captured_kw
+        assert mock_est.call_count == 1
+        assert mock_pack.call_count == 1
 
 
 def test_eval_e2e_charts_main_end_to_end(capsys: pytest.CaptureFixture[str]) -> None:

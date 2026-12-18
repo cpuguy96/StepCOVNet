@@ -344,3 +344,46 @@ class PresetLoadingTest(unittest.TestCase):
             self.assertAlmostEqual(gen_kw["selection_crossover_penalty"], 0.25)
             self.assertEqual(gen_kw["selection_rate_control_bands"], "cp0_hihold2")
             self.assertEqual(gen_kw["s1_quiet_rel_db"], -18.0)
+
+    def test_apply_preset_with_jump_weights_clears_when_onset_overridden(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            preset = _make_sample_preset(root, with_hashes=False)
+            s1_with_jumps = tuple(
+                presets.ModelSpec(
+                    path=m.path,
+                    weight=m.weight,
+                    hold_weight=m.hold_weight,
+                    jump_weight=0.5,
+                )
+                for m in preset.stage1.models
+            )
+            preset_jw = presets.GenerationPreset(
+                schema_version=preset.schema_version,
+                name=preset.name,
+                version=preset.version,
+                description=preset.description,
+                stage1=presets.Stage1Spec(
+                    models=s1_with_jumps,
+                    threshold=preset.stage1.threshold,
+                    s1_quiet_rel_db=preset.stage1.s1_quiet_rel_db,
+                    s1_quiet_window_sec=preset.stage1.s1_quiet_window_sec,
+                    extra_kwargs=preset.stage1.extra_kwargs,
+                ),
+                stage2=preset.stage2,
+            )
+            argv = [
+                "--audio_path",
+                "song.ogg",
+                "--output_file",
+                "out.sm",
+                "--onset_model_path",
+                "custom_s1.pt",
+            ]
+            args = gen_cli.PARSER.parse_args(argv)
+            preset_loading.apply_preset_to_cli_args(
+                args, preset_jw, parser=gen_cli.PARSER, argv=argv, base_dir=root
+            )
+            self.assertEqual(args.onset_model_path, "custom_s1.pt")
+            self.assertIsNone(args.onset_model_paths)
+            self.assertIsNone(args.onset_jump_weights)
