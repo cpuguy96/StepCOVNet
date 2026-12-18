@@ -178,6 +178,8 @@ def build_model(
     )
     if resolved_preserve:
         common_kwargs["preserve_primary_layers"] = True
+    if bool(m_cfg.fp32_autocast_heads):
+        common_kwargs["fp32_autocast_heads"] = True
     arch_common_kwargs: dict[str, Any] = {
         **common_kwargs,
         "use_audio_context": m_cfg.use_audio_context,

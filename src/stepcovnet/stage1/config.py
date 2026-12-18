@@ -299,6 +299,10 @@ class ItgptModelConfig(_DataclassConfigMixin):
             predicting continuous sub-slot micro-offsets in ``[-0.5, +0.5]``
             slots via ``0.5 * tanh(...)`` (``False`` disables without extra
             params).
+        fp32_autocast_heads: If True, execute ``_reduce_ssl_layers`` frame
+            attention ``layer_gate`` and ``ItgptPlacementModel`` ``onset_head`` /
+            ``offset_head`` linear projections strictly in float32 under
+            ``torch.amp.autocast`` (``False`` preserves legacy AMP casting).
     """
 
     d_model: int = constants.D_MODEL
@@ -349,6 +353,7 @@ class ItgptModelConfig(_DataclassConfigMixin):
     use_hold_duration_head: bool = False
     use_frame_ssl_attention: bool = False
     subslot_offset_head: bool = False
+    fp32_autocast_heads: bool = False
 
     def __post_init__(self) -> None:
         """Validate model hyperparameters.

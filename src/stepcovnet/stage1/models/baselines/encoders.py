@@ -130,6 +130,7 @@ class ItgptBeatMertEncoder(nn.Module):
         secondary_feature_dim: int = 0,
         tertiary_feature_dim: int = 0,
         use_frame_ssl_attention: bool = False,
+        fp32_autocast_heads: bool = False,
     ) -> None:
         super().__init__()
         self.feature_dim = int(feature_dim)
@@ -163,6 +164,7 @@ class ItgptBeatMertEncoder(nn.Module):
             self.feature_dim - self.secondary_feature_dim - self.tertiary_feature_dim
         )
         self.use_frame_ssl_attention = bool(use_frame_ssl_attention)
+        self.fp32_autocast_heads = bool(fp32_autocast_heads)
         if self.n_mert_layers > 1:
             self.layer_logits: nn.Parameter | None = nn.Parameter(
                 torch.zeros(self.n_mert_layers, dtype=torch.float32)
@@ -245,13 +247,16 @@ class ItgptBeatMertEncoder(nn.Module):
         if self.layer_gate is not None and self.layer_norm is not None:
             prim_mean = hidden_4d[..., : self.primary_feature_dim].mean(dim=-2).float()
             normed = self.layer_norm(prim_mean)
-            gate_logits = nn_func.linear(
-                normed,
-                self.layer_gate.weight.float(),
-                self.layer_gate.bias.float()
-                if self.layer_gate.bias is not None
-                else None,
-            )
+            if self.fp32_autocast_heads:
+                gate_logits = _fp32_linear(normed, self.layer_gate)
+            else:
+                gate_logits = nn_func.linear(
+                    normed,
+                    self.layer_gate.weight.float(),
+                    self.layer_gate.bias.float()
+                    if self.layer_gate.bias is not None
+                    else None,
+                )
             attn = torch.softmax(
                 self.layer_logits.float().view(1, 1, self.n_mert_layers) + gate_logits,
                 dim=-1,

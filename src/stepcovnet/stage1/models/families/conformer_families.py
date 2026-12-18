@@ -69,6 +69,7 @@ class BaseConformerFamily(base_model.BaseStage1PlacementModel):
         subslot_offset_head: bool = False,
         use_hold_duration_head: bool = False,
         preserve_primary_layers: bool = False,
+        fp32_autocast_heads: bool = False,
     ) -> None:
         if d_model < 4 or n_heads < 1 or d_model % n_heads != 0:
             raise ValueError(f"n_heads must divide d_model, got {n_heads}, {d_model}")
@@ -134,6 +135,7 @@ class BaseConformerFamily(base_model.BaseStage1PlacementModel):
             subslot_offset_head=subslot_offset_head,
             use_hold_duration_head=use_hold_duration_head,
             preserve_primary_layers=preserve_primary_layers,
+            fp32_autocast_heads=fp32_autocast_heads,
         )
 
         self.sub_frontend = nn.ModuleList(
@@ -408,6 +410,7 @@ class Stage1Conformer(BaseConformerFamily):
         subslot_offset_head: bool = False,
         use_hold_duration_head: bool = False,
         preserve_primary_layers: bool = False,
+        fp32_autocast_heads: bool = False,
     ) -> None:
         super().__init__()
         self._init_conformer_family(
@@ -455,6 +458,7 @@ class Stage1Conformer(BaseConformerFamily):
             subslot_offset_head=subslot_offset_head,
             use_hold_duration_head=use_hold_duration_head,
             preserve_primary_layers=preserve_primary_layers,
+            fp32_autocast_heads=fp32_autocast_heads,
         )
 
     def model_config(self) -> dict[str, object]:
@@ -537,6 +541,7 @@ class Stage1BiGLAConformer(BaseConformerFamily):
         use_frame_ssl_attention: bool = False,
         subslot_offset_head: bool = False,
         preserve_primary_layers: bool = False,
+        fp32_autocast_heads: bool = False,
     ) -> None:
         super().__init__()
         self._init_conformer_family(
@@ -586,6 +591,7 @@ class Stage1BiGLAConformer(BaseConformerFamily):
             use_frame_ssl_attention=use_frame_ssl_attention,
             subslot_offset_head=subslot_offset_head,
             preserve_primary_layers=preserve_primary_layers,
+            fp32_autocast_heads=fp32_autocast_heads,
         )
 
     def model_config(self) -> dict[str, object]:
@@ -679,6 +685,7 @@ class Stage1DeltaConformer(BaseConformerFamily):
         use_frame_ssl_attention: bool = False,
         subslot_offset_head: bool = False,
         preserve_primary_layers: bool = False,
+        fp32_autocast_heads: bool = False,
     ) -> None:
         super().__init__()
         self._init_conformer_family(
@@ -728,6 +735,7 @@ class Stage1DeltaConformer(BaseConformerFamily):
             use_frame_ssl_attention=use_frame_ssl_attention,
             subslot_offset_head=subslot_offset_head,
             preserve_primary_layers=preserve_primary_layers,
+            fp32_autocast_heads=fp32_autocast_heads,
         )
 
     def model_config(self) -> dict[str, object]:

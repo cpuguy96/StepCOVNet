@@ -30,6 +30,7 @@ from stepcovnet.stage1.models.baselines.encoders import (
     ItgptConditionProj,
     ItgptConvHead,
     ItgptHoldEventHead,
+    _fp32_linear,
     forward_with_hold_probs,
 )
 from stepcovnet.stage1.models.baselines.transformer import (
@@ -152,6 +153,7 @@ class ItgptPlacementModel(nn.Module):
         use_frame_ssl_attention: bool = False,
         subslot_offset_head: bool = False,
         preserve_primary_layers: bool = False,
+        fp32_autocast_heads: bool = False,
     ) -> None:
         super().__init__()
         if d_model < 1 or n_heads < 1 or d_model % n_heads != 0:
@@ -242,6 +244,7 @@ class ItgptPlacementModel(nn.Module):
         self.use_frame_ssl_attention = bool(use_frame_ssl_attention)
         self.subslot_offset_head = bool(subslot_offset_head)
         self.preserve_primary_layers = bool(preserve_primary_layers)
+        self.fp32_autocast_heads = bool(fp32_autocast_heads)
 
         self.beat_cnn: ItgptBeatCNNEncoder | None = None
         self.beat_mert: ItgptBeatMertEncoder | None = None
@@ -257,6 +260,7 @@ class ItgptPlacementModel(nn.Module):
                 secondary_feature_dim=self.secondary_feature_dim,
                 tertiary_feature_dim=self.tertiary_feature_dim,
                 use_frame_ssl_attention=self.use_frame_ssl_attention,
+                fp32_autocast_heads=self.fp32_autocast_heads,
             )
         else:
             self.beat_cnn = ItgptBeatCNNEncoder(self.d_model, self.cnn_hidden)
@@ -475,12 +479,17 @@ class ItgptPlacementModel(nn.Module):
             global_h = block(global_h)
         global_h = global_h[:, 2:, :]
         global_h = self.conv_head(global_h)
-        # Keep onset head in fp32 for numerical stability under autocast.
-        logits = nn_func.linear(
-            global_h.float(),
-            self.onset_head.weight.float(),
-            self.onset_head.bias.float() if self.onset_head.bias is not None else None,
-        )
+        # Keep onset head in fp32 for numerical stability under autocast when opted in.
+        if self.fp32_autocast_heads:
+            logits = _fp32_linear(global_h, self.onset_head)
+        else:
+            logits = nn_func.linear(
+                global_h.float(),
+                self.onset_head.weight.float(),
+                self.onset_head.bias.float()
+                if self.onset_head.bias is not None
+                else None,
+            )
         aux: dict[str, torch.Tensor] | None = None
         if self.beat_aux is not None:
             beat_active_logit, beat_count_pred, slot_delta = self.beat_aux(global_h)
@@ -499,8 +508,10 @@ class ItgptPlacementModel(nn.Module):
         if self.offset_head is not None:
             if aux is None:
                 aux = {}
-            aux["subslot_offset"] = 0.5 * torch.tanh(
-                nn_func.linear(
+            offset_raw = (
+                _fp32_linear(global_h, self.offset_head)
+                if self.fp32_autocast_heads
+                else nn_func.linear(
                     global_h.float(),
                     self.offset_head.weight.float(),
                     self.offset_head.bias.float()
@@ -508,6 +519,7 @@ class ItgptPlacementModel(nn.Module):
                     else None,
                 )
             )
+            aux["subslot_offset"] = 0.5 * torch.tanh(offset_raw)
         return logits, aux
 
     def forward_with_aux(
@@ -608,6 +620,8 @@ class ItgptPlacementModel(nn.Module):
             cfg["subslot_offset_head"] = self.subslot_offset_head
         if self.preserve_primary_layers:
             cfg["preserve_primary_layers"] = self.preserve_primary_layers
+        if self.fp32_autocast_heads:
+            cfg["fp32_autocast_heads"] = self.fp32_autocast_heads
         return cfg
 
 
@@ -638,6 +652,7 @@ def build_itgpt_placement_model(
     use_frame_ssl_attention: bool = False,
     subslot_offset_head: bool = False,
     preserve_primary_layers: bool = False,
+    fp32_autocast_heads: bool = False,
 ) -> ItgptPlacementModel:
     """Build the PyTorch ITGPT placement network.
 
@@ -717,4 +732,5 @@ def build_itgpt_placement_model(
         use_frame_ssl_attention=use_frame_ssl_attention,
         subslot_offset_head=subslot_offset_head,
         preserve_primary_layers=preserve_primary_layers,
+        fp32_autocast_heads=fp32_autocast_heads,
     )

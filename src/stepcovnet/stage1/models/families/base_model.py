@@ -48,6 +48,7 @@ class BaseStage1PlacementModel(nn.Module):
     use_frame_ssl_attention: bool
     subslot_offset_head: bool
     preserve_primary_layers: bool
+    fp32_autocast_heads: bool
     offset_head: nn.Linear | None
     _compiled_extract_audio_context: (
         Callable[[torch.Tensor, torch.Tensor | None], tuple[torch.Tensor, torch.Tensor]]
@@ -165,6 +166,7 @@ class BaseStage1PlacementModel(nn.Module):
         subslot_offset_head: bool = False,
         use_hold_duration_head: bool = False,
         preserve_primary_layers: bool = False,
+        fp32_autocast_heads: bool = False,
     ) -> None:
         """Validate common placement arguments and build shared submodules.
 
@@ -265,6 +267,7 @@ class BaseStage1PlacementModel(nn.Module):
         self.subslot_offset_head = bool(subslot_offset_head)
         self.use_hold_duration_head = bool(use_hold_duration_head)
         self.preserve_primary_layers = bool(preserve_primary_layers)
+        self.fp32_autocast_heads = bool(fp32_autocast_heads)
         self.subbeat_frames_out = (
             self.n_frames_per_beat
             if self.audio_feature_type == ddcl_constants.AUDIO_FEATURE_MERT
@@ -285,6 +288,7 @@ class BaseStage1PlacementModel(nn.Module):
                 secondary_feature_dim=self.secondary_feature_dim,
                 tertiary_feature_dim=self.tertiary_feature_dim,
                 use_frame_ssl_attention=self.use_frame_ssl_attention,
+                fp32_autocast_heads=self.fp32_autocast_heads,
             )
         else:
             self.beat_cnn = encoders.ItgptBeatCNNEncoder(sub_width, self.cnn_hidden)
@@ -672,6 +676,8 @@ class BaseStage1PlacementModel(nn.Module):
             cfg["jump_event_head"] = self.jump_event_head
         if self.preserve_primary_layers:
             cfg["preserve_primary_layers"] = self.preserve_primary_layers
+        if self.fp32_autocast_heads:
+            cfg["fp32_autocast_heads"] = self.fp32_autocast_heads
         return cfg
 
     def _add_song_progress(
