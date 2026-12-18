@@ -66,6 +66,7 @@ def decode_pack_arrows_for_onsets(
     selection_s1_hold_rate_control: float = 0.0,
     selection_s1_hold_rc_gate: float = 0.0,
     selection_note_kind_temperature: float = 1.0,
+    selection_motif_alpha: float = 0.0,
     selection_precision: str | None = "auto",
     compile_selection_step: bool | None = None,
     compile_step_inductor: bool = False,
@@ -397,6 +398,18 @@ def decode_pack_arrows_for_onsets(
                         he_id = id(he_arr) if he_arr is not None else 0
                         jp_id = id(jp_arr) if jp_arr is not None else 0
                         sp_id = id(sp_arr) if sp_arr is not None else 0
+                        rd_row = (
+                            resolved_per_chart[orig_idx]
+                            if resolved_per_chart is not None
+                            else None
+                        )
+                        row_motif_alpha = (
+                            float(
+                                rd_row.get("motif_prior_alpha", selection_motif_alpha)
+                            )
+                            if rd_row is not None
+                            else float(selection_motif_alpha)
+                        )
                         base_chart_key = (
                             obytes,
                             item_audio_path,
@@ -409,6 +422,7 @@ def decode_pack_arrows_for_onsets(
                             he_id,
                             jp_id,
                             sp_id,
+                            round(row_motif_alpha, 6),
                         )
                         variants = []
                         for audio_key in member_audio_keys:
@@ -432,6 +446,7 @@ def decode_pack_arrows_for_onsets(
                                     s1_hold_start_probs=hp_arr,
                                     s1_hold_end_probs=he_arr,
                                     s1_jump_probs=jp_arr,
+                                    motif_prior_alpha=row_motif_alpha,
                                 )
                                 ch.s1_slot_probs = sp_arr
                                 chart_obj_cache[full_ckey] = ch
@@ -540,6 +555,7 @@ def decode_pack_arrows_for_onsets(
         selection_s1_hold_rc_gate=selection_s1_hold_rc_gate,
         selection_rate_control=selection_rate_control,
         selection_note_kind_temperature=selection_note_kind_temperature,
+        selection_motif_alpha=selection_motif_alpha,
         selection_weight_int8=selection_weight_int8,
         h_la=h_la,
         k_la=k_la,

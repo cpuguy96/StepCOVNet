@@ -295,6 +295,7 @@ def decode_pack_solo_chunks(
     selection_s1_hold_rc_gate: float,
     selection_rate_control: bool,
     selection_note_kind_temperature: float,
+    selection_motif_alpha: float = 0.0,
     selection_weight_int8: bool,
     h_la: int,
     k_la: int,
@@ -349,6 +350,9 @@ def decode_pack_solo_chunks(
                             norm_s1_jumps[orig_idx]
                             if norm_s1_jumps is not None
                             else None
+                        ),
+                        motif_prior_alpha=float(
+                            ovr.get("motif_prior_alpha", selection_motif_alpha)
                         ),
                     )
                     ch.s1_slot_probs = norm_s1_slots[orig_idx]

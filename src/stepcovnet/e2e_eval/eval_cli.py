@@ -458,6 +458,15 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
+        "--selection_motif_alpha",
+        type=float,
+        default=0.0,
+        help=(
+            "Inference-time Klein-4 audio-motif wave prior logit bonus scale in "
+            "[0.0, 6.0] (default 0.0 disables)."
+        ),
+    )
+    parser.add_argument(
         "--selection_s1_slot_prob_gate",
         type=float,
         default=0.0,

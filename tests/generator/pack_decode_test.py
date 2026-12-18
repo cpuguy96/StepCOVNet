@@ -441,3 +441,104 @@ class PackDecodeTest(unittest.TestCase):
         assert isinstance(solo_kw, dict)
         self.assertAlmostEqual(float(solo_kw["s1_jump_prior_alpha"]), 1.2)
         self.assertAlmostEqual(float(solo_kw["s1_jump_prior_center"]), 0.40)
+
+    def test_pack_decode_isolates_per_chart_motif_prior_alpha(self) -> None:
+        exp = selection_config.SelectionExperimentConfig(
+            dataset=selection_config.SelectionDatasetConfig(
+                training_index_path="dummy.json",
+                audio_feature_type="none",
+            ),
+            model=selection_config.SelectionModelConfig(),
+            run=selection_config.SelectionRunConfig(),
+        )
+        grid = beat_tracking.BeatGrid(
+            beat_times=np.array([0.0, 0.5, 1.0, 1.5], dtype=np.float64),
+            downbeat_times=np.array([0.0], dtype=np.float64),
+            bpm=120.0,
+            tracker="oracle",
+        )
+        wrap_solo = arrow_models.SelectionArrowModelWrapper(
+            model=nn.Linear(4, 4),
+            experiment=exp,
+        )
+        pre_solo = selection_audio.PreloadedSelectionAudio(
+            sel_pair=(wrap_solo.model, exp),
+            sel_ens=None,
+            song_audio=None,
+            song_audio_map=None,
+        )
+        seen_solo: list[float] = []
+
+        def _cap_solo(
+            _m: object, charts: list[object], _exp: object, **_kw: object
+        ) -> list[np.ndarray]:
+            seen_solo.extend(
+                float(getattr(c, "motif_prior_alpha", -1.0)) for c in charts
+            )
+            return [np.array([1, 4], dtype=np.int64) for _ in charts]
+
+        with mock.patch.object(
+            selection_eval,
+            "generate_charts_autoregressive_batched",
+            side_effect=_cap_solo,
+        ):
+            pack_decode.decode_pack_arrows_for_onsets(
+                [
+                    (np.array([0.5, 1.0], dtype=np.float64), "challenge", 10, 1.0),
+                    (np.array([0.5, 1.0], dtype=np.float64), "challenge", 10, 1.0),
+                ],
+                arrow_model=wrap_solo,
+                audio_path="song.ogg",
+                bpm=120,
+                beat_grid=grid,
+                preloaded_audio=pre_solo,
+                selection_motif_alpha=0.25,
+                per_chart_decoding=[
+                    {"motif_prior_alpha": 0.0},
+                    {"motif_prior_alpha": 1.5},
+                ],
+            )
+        self.assertEqual(sorted(seen_solo), [0.0, 1.5])
+
+        ens_wrap = arrow_models.SelectionEnsembleArrowModelWrapper(
+            members=(wrap_solo,), weights=(1.0,), blend_mode="probs"
+        )
+        akey = selection_audio.selection_audio_cache_key(exp)
+        pre_ens = selection_audio.PreloadedSelectionAudio(
+            sel_pair=None,
+            sel_ens=ens_wrap,
+            song_audio=None,
+            song_audio_map={akey: None},
+        )
+        seen_ens: list[float] = []
+
+        def _cap_ens(
+            _ms: object, charts: list[list[object]], _ws: object, **_kw: object
+        ) -> list[np.ndarray]:
+            seen_ens.extend(
+                float(getattr(v[0], "motif_prior_alpha", -1.0)) for v in charts
+            )
+            return [np.array([1, 4], dtype=np.int64) for _ in charts]
+
+        with mock.patch.object(
+            selection_eval,
+            "generate_charts_ensemble_autoregressive_batched",
+            side_effect=_cap_ens,
+        ):
+            pack_decode.decode_pack_arrows_for_onsets(
+                [
+                    (np.array([0.5, 1.0], dtype=np.float64), "challenge", 10, 1.0),
+                    (np.array([0.5, 1.0], dtype=np.float64), "challenge", 10, 1.0),
+                ],
+                arrow_model=ens_wrap,
+                audio_path="song.ogg",
+                bpm=120,
+                beat_grid=grid,
+                preloaded_audio=pre_ens,
+                selection_motif_alpha=0.0,
+                per_chart_decoding=[
+                    {"motif_prior_alpha": 0.0},
+                    {"motif_prior_alpha": 1.25},
+                ],
+            )
+        self.assertEqual(seen_ens, [0.0, 1.25])

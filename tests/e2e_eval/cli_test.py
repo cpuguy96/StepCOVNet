@@ -297,10 +297,19 @@ def test_eval_e2e_charts_cli_post_defaults() -> None:
             "-0.75",
             "--selection_crossover_deadband",
             "1.25",
+            "--selection_motif_alpha",
+            "0.75",
         ]
     )
     assert parsed_signed.selection_crossover_penalty == pytest.approx(-0.75)
     assert parsed_signed.selection_crossover_deadband == pytest.approx(1.25)
+    assert parsed_signed.selection_motif_alpha == pytest.approx(0.75)
+    from stepcovnet.e2e_eval import superbatch_sweep, types  # noqa: PLC0415
+
+    ovr = superbatch_sweep.cand_decoding_overrides(
+        types.E2eDecodingConfig(selection_motif_alpha=1.25)
+    )
+    assert ovr["motif_prior_alpha"] == pytest.approx(1.25)
     for band_preset in ("cp0", "cp0_hihold", "cp0_hihold2"):
         parsed_band = eval_e2e_charts._build_parser().parse_args(
             [
