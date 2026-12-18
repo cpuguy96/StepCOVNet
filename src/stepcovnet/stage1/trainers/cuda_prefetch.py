@@ -76,7 +76,14 @@ class _PinnedSlabPair:
         slab = self._slabs[slot]
         if slab is not None and int(slab.numel()) >= needed_bytes:
             return slab
-        alloc_bytes = min(self.max_slab_bytes, max(needed_bytes, _ALIGN_BYTES))
+        # Drop old slab reference before allocating and round up to the next
+        # power-of-2 bucket (clamped to max_slab_bytes) to match PyTorch's
+        # CachingHostAllocator buckets without stranding duplicate live slabs.
+        self._slabs[slot] = None
+        del slab
+        min_bytes = max(needed_bytes, _ALIGN_BYTES)
+        pow2_bytes = 1 << (min_bytes - 1).bit_length()
+        alloc_bytes = min(self.max_slab_bytes, max(min_bytes, pow2_bytes))
         new_slab = torch.empty(alloc_bytes, dtype=torch.uint8, pin_memory=True)
         self._slabs[slot] = new_slab
         return new_slab

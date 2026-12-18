@@ -88,6 +88,36 @@ class CudaPrefetchTest(unittest.TestCase):
             pool.release()
             self.assertEqual(pool._slabs, [None, None])
 
+    def test_pinned_slab_pair_rounds_pow2_and_releases_old_slab_before_grow(
+        self,
+    ) -> None:
+        pool = cuda_prefetch._PinnedSlabPair(max_slab_bytes=512)
+        alloc_sizes: list[int] = []
+        old_cleared_before_alloc: list[bool] = []
+
+        def _fake_empty(
+            n: int, dtype: torch.dtype = torch.uint8, pin_memory: bool = False
+        ) -> torch.Tensor:
+            del pin_memory
+            alloc_sizes.append(int(n))
+            old_cleared_before_alloc.append(pool._slabs[0] is None)
+            return torch.zeros(n, dtype=dtype)
+
+        with mock.patch("torch.empty", side_effect=_fake_empty):
+            # 48 bytes -> rounded up to next pow2 (64) to match CachingHostAllocator.
+            t_small = torch.arange(12, dtype=torch.float32)  # 48 bytes
+            pool.stage_batch_tensors(0, [t_small])
+            self.assertEqual(alloc_sizes, [64])
+            # 60 bytes still fits inside the 64-byte pow2 slab with zero reallocation.
+            t_med = torch.arange(15, dtype=torch.float32)  # 60 bytes
+            pool.stage_batch_tensors(0, [t_med])
+            self.assertEqual(alloc_sizes, [64])
+            # Growing past 64 bytes drops slot 0 reference BEFORE allocating new 128B slab.
+            t_grow = torch.arange(24, dtype=torch.float32)  # 96 bytes -> 128B pow2
+            pool.stage_batch_tensors(0, [t_grow])
+            self.assertEqual(alloc_sizes, [64, 128])
+            self.assertEqual(old_cleared_before_alloc, [True, True])
+
     def test_cuda_async_prefetcher_rejects_non_cuda_device(self) -> None:
         with self.assertRaisesRegex(ValueError, "requires CUDA"):
             cuda_prefetch.CudaAsyncBatchPrefetcher(iter([]), torch.device("cpu"))

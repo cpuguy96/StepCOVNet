@@ -281,8 +281,87 @@ def test_pack_charts_reusable_audio_buffer_zeros_padding_tail() -> None:
     assert b0[0]["audio"].data_ptr() != b1[0]["audio"].data_ptr()
     assert b0[0]["audio"].data_ptr() == b2[0]["audio"].data_ptr()
 
-    # Passing a torch.Tensor buffer preserves direct backing storage (for zero-copy pinned views).
+    # Pinned audio ring pre-sizes each slot once to corpus max padded length
+    # so short->long batches never leak intermediate CachingHostAllocator slabs.
     import torch  # noqa: PLC0415
+
+    ch_med = dataset_cache.DdclChart(
+        song_key="b/med",
+        difficulty="hard",
+        meter=8,
+        beat_audio=np.ones((100, 4, 6), dtype=np.float16),
+        stream=np.full((100, 2), 140.0, dtype=np.float32),
+        slots=np.zeros((100, 48), dtype=np.float32),
+        memlen=0,
+    )
+    alloc_sizes: list[int] = []
+
+    def _fake_pinned_empty(
+        n: int, dtype: torch.dtype = torch.uint8, pin_memory: bool = False
+    ) -> torch.Tensor:
+        assert pin_memory is True
+        alloc_sizes.append(int(n))
+        return torch.zeros(n, dtype=dtype)
+
+    ds_pin = random_dataset.ItgptRandomChartDataset(
+        [ch_short, ch_med],
+        max_beats=128,
+        seed=0,
+        batch_size=2,
+        reuse_audio_buffers=True,
+        pin_audio_buffers=True,
+    )
+    # Distinct padded lengths: ch_short -> 64, ch_med -> 128.
+    assert ds_pin._padded_lengths == [64, 128]
+    with (
+        mock.patch("torch.cuda.is_available", return_value=True),
+        mock.patch("torch.empty", side_effect=_fake_pinned_empty),
+    ):
+        # Pack short-only (64b) batches first, then long (128b) batches; each slot
+        # must allocate ONCE at the 128b ceiling with zero reallocation on growth.
+        ds_pin._pack_indices([0, 0])
+        ds_pin._pack_indices([0, 0])
+        ds_pin._pack_indices([1, 1])
+        ds_pin._pack_indices([1, 1])
+    expected_max_bytes = 2 * 128 * 4 * 6 * 2
+    assert alloc_sizes == [expected_max_bytes, expected_max_bytes]
+
+    # Respect max_pinned_audio_bytes cap and sticky RuntimeError fallback.
+    ds_capped = random_dataset.ItgptRandomChartDataset(
+        [ch_short, ch_med],
+        max_beats=128,
+        seed=0,
+        batch_size=2,
+        reuse_audio_buffers=True,
+        pin_audio_buffers=True,
+        max_pinned_audio_bytes=expected_max_bytes - 1,
+    )
+    with (
+        mock.patch("torch.cuda.is_available", return_value=True),
+        mock.patch("torch.empty") as mock_empty,
+    ):
+        ds_capped._pack_indices([0, 0])
+    mock_empty.assert_not_called()
+    assert isinstance(ds_capped._audio_ring[0], np.ndarray)
+
+    ds_oom = random_dataset.ItgptRandomChartDataset(
+        [ch_short, ch_med],
+        max_beats=128,
+        seed=0,
+        batch_size=2,
+        reuse_audio_buffers=True,
+        pin_audio_buffers=True,
+    )
+    with (
+        mock.patch("torch.cuda.is_available", return_value=True),
+        mock.patch("torch.empty", side_effect=RuntimeError("OOM")) as mock_oom,
+    ):
+        ds_oom._pack_indices([0, 0])
+        ds_oom._pack_indices([1, 1])
+    assert mock_oom.call_count == 1
+    assert ds_oom.pin_audio_buffers is False
+
+    # Passing a torch.Tensor buffer preserves direct backing storage (for zero-copy pinned views).
 
     t_buf = torch.full((2 * 64 * 4 * 6 * 2,), 0xFF, dtype=torch.uint8)
     packed_t = packing.pack_charts_tensors(

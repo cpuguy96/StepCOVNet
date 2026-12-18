@@ -376,6 +376,7 @@ def load_split_charts(
         dataset_config.lazy_mert_cache_size,
         has_ssd_cache=(beat_cache_dir is not None),
         split=split,
+        n_frames_per_beat=dataset_config.n_frames_per_beat,
     )
     if (
         use_lazy_mert

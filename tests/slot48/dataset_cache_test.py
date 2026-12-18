@@ -212,7 +212,7 @@ class DatasetCacheModuleTest(unittest.TestCase):
                     n_ssl_streams=3,
                     n_frames_per_beat=48,
                 ),
-                133,
+                90,
             )
         with (
             mock.patch.dict(

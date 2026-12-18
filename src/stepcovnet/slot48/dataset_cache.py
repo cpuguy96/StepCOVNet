@@ -704,7 +704,7 @@ def effective_lazy_cache_size(
             35.0 if mem_gib >= 48.0 else (31.0 if mem_gib >= 40.0 else 27.4)
         )
         usable_gib = max(0.0, float(mem_gib) - base_reserve_gib)
-        frame_mult = 1.35 if int(n_frames_per_beat) >= 48 else 1.0
+        frame_mult = 2.0 if int(n_frames_per_beat) >= 48 else 1.0
         per_song_gib = 0.10 * (float(streams) / 3.0) * frame_mult
         host_cap = max(64, int(usable_gib / per_song_gib))
         return min(int(requested), host_cap)
