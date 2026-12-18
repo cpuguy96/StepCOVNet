@@ -73,6 +73,29 @@ class RouterFeaturesTest(unittest.TestCase):
         )
         self.assertEqual(blended.shape, (4, constants.N_ARROW_CLASSES))
 
+    def test_build_rich_meta_router_cols_n_unique_matches_set_count(self) -> None:
+        ch = _toy_chart(n_steps=4)
+        p0 = np.full((4, constants.N_ARROW_CLASSES), 1e-4, dtype=np.float32)
+        p1 = p0.copy()
+        p2 = p0.copy()
+        # Step 0: all agree (1); step 1: 2 unique; step 2: 3 unique; step 3: all agree (1)
+        for p, cls_list in zip(
+            (p0, p1, p2),
+            ([1, 1, 1, 4], [1, 4, 4, 4], [1, 1, 16, 4]),
+            strict=True,
+        ):
+            for t_i, c_i in enumerate(cls_list):
+                p[t_i, c_i] = 0.9
+            p /= p.sum(axis=-1, keepdims=True)
+        cols = router_features.build_rich_meta_router_cols(ch, [p0, p1, p2])
+        # n_unique sits immediately after 3 * (4 + 5) = 27 per-model columns.
+        n_unique_col = cols[27]
+        np.testing.assert_allclose(
+            n_unique_col,
+            np.array([1.0 / 3.0, 2.0 / 3.0, 1.0, 1.0 / 3.0], dtype=np.float32),
+            atol=1e-6,
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

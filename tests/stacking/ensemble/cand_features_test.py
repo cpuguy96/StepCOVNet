@@ -61,6 +61,21 @@ class CandFeaturesTest(unittest.TestCase):
         )
         self.assertEqual(step_ctx.shape[0], 4)
 
+    def test_build_top16_cand_features_supports_full_vocab_top_k(self) -> None:
+        ch = _toy_chart(n_steps=4)
+        logits = np.zeros((4, constants.N_ARROW_CLASSES), dtype=np.float32)
+        logits[:, 1] = 2.0
+        x_cand, top_idx, _, gt_k, has_gt = cand_features.build_top16_cand_features(
+            [ch],
+            [logits],
+            [[logits, logits]],
+            top_k=constants.N_ARROW_CLASSES,
+        )
+        self.assertEqual(x_cand.shape[:2], (4, constants.N_ARROW_CLASSES))
+        self.assertEqual(top_idx.shape, (4, constants.N_ARROW_CLASSES))
+        self.assertTrue(np.all(has_gt))
+        self.assertTrue(np.all(gt_k == 0))
+
 
 if __name__ == "__main__":
     unittest.main()

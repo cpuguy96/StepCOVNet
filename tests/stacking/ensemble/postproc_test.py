@@ -1,11 +1,12 @@
 from __future__ import annotations
 
 import unittest
+from unittest import mock
 
 import numpy as np
 
 from stepcovnet.stacking.ensemble import postproc
-from stepcovnet.stage2 import constants, datasets
+from stepcovnet.stage2 import constants, datasets, hold_state
 
 
 def _toy_chart(song_key: str, n_steps: int = 4) -> datasets.SelectionChart:
@@ -70,6 +71,45 @@ class PostprocTest(unittest.TestCase):
 
         cal, _meta = postproc.apply_oof_causal_song_cal(charts, logits_seq, n_folds=2)
         self.assertEqual(len(cal), 3)
+
+    def test_apply_chart_valid_action_mask_uses_lut_and_matches_per_step(self) -> None:
+        rng = np.random.default_rng(7)
+        n_steps = 10
+        hold_states = rng.integers(0, 2, size=(n_steps, 4)).astype(np.float32)
+        ch = datasets.SelectionChart(
+            song_key="lut_song",
+            difficulty="Challenge",
+            meter=10,
+            bpm=140.0,
+            density=4.0,
+            times_sec=np.linspace(0.0, 2.0, n_steps, dtype=np.float64),
+            beats=np.linspace(0.0, 4.0, n_steps, dtype=np.float64),
+            arrow_codes=np.full((n_steps,), 4, dtype=np.int64),
+            delta_beat_prev=np.full((n_steps,), 0.5, dtype=np.float32),
+            delta_beat_next=np.full((n_steps,), 0.5, dtype=np.float32),
+            beat_phase=np.zeros((n_steps,), dtype=np.float32),
+            hold_states=hold_states,
+            audio_path="",
+        )
+        probs = rng.uniform(
+            0.01, 1.0, size=(n_steps, constants.N_ARROW_CLASSES)
+        ).astype(np.float32)
+        probs /= probs.sum(axis=-1, keepdims=True)
+        expected = np.empty_like(probs)
+        for t in range(n_steps):
+            legal = hold_state.valid_action_mask(
+                hold_states[t], is_last_step=(t == n_steps - 1)
+            )
+            masked_t = np.where(legal, probs[t], 0.0).astype(np.float32)
+            expected[t] = masked_t / max(float(masked_t.sum()), 1e-12)
+
+        with mock.patch.object(
+            hold_state,
+            "valid_action_mask",
+            side_effect=AssertionError("should use vectorized LUT"),
+        ):
+            actual = postproc.apply_chart_valid_action_mask(ch, probs)
+        np.testing.assert_allclose(actual, expected, atol=1e-6)
 
 
 if __name__ == "__main__":

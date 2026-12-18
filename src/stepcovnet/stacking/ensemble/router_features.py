@@ -47,9 +47,10 @@ def build_rich_meta_router_cols(
         argmaxes.append(probs.argmax(axis=-1))
 
     am_stack = np.stack(argmaxes, axis=-1)
-    n_unique = np.array([len(set(row)) for row in am_stack], dtype=np.float32) / float(
-        n_models
-    )
+    am_sorted = np.sort(am_stack, axis=-1)
+    n_unique = (1 + np.sum(am_sorted[:, 1:] != am_sorted[:, :-1], axis=-1)).astype(
+        np.float32
+    ) / float(n_models)
     cols.append(n_unique)
     for k in range(len(per_model_probs)):
         agree = (am_stack == am_stack[:, k : k + 1]).sum(axis=-1).astype(

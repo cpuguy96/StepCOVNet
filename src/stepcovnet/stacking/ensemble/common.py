@@ -58,7 +58,9 @@ def dataset_cache_key(
         split,
         ds_cfg.training_index_path,
         ds_cfg.data_root,
+        ds_cfg.extra_sources,
         ds_cfg.audio_feature_type,
+        ds_cfg.audio_cache_dtype,
         ds_cfg.mert_features_dir,
         ds_cfg.mert_file_suffix,
         ds_cfg.secondary_mert_file_suffix,
@@ -337,32 +339,44 @@ def logits_to_log_probs(logits: np.ndarray) -> np.ndarray:
     return (x - lse).astype(np.float32)
 
 
+def _eval_temp_grid_nll(
+    z: np.ndarray,
+    targets: np.ndarray,
+    temps: np.ndarray,
+    chunk_size: int = 8192,
+) -> np.ndarray:
+    """Evaluate exact mean NLL across ``temps`` in L3-sized row chunks."""
+    n_rows = int(targets.shape[0])
+    totals = np.zeros((temps.shape[0],), dtype=np.float64)
+    for start in range(0, n_rows, chunk_size):
+        end = min(n_rows, start + chunk_size)
+        z_c = z[start:end]
+        m_c = np.max(z_c, axis=-1, keepdims=True)
+        diff_c = z_c - m_c
+        idx_c = np.arange(end - start, dtype=np.int64)
+        delta_m_tgt = m_c[:, 0] - z_c[idx_c, targets[start:end]]
+        for t_i, temp in enumerate(temps):
+            t_f = float(temp)
+            lse_diff = np.log(np.sum(np.exp(diff_c / t_f), axis=-1))
+            totals[t_i] += float(np.sum(lse_diff + delta_m_tgt / t_f))
+    return totals / float(n_rows)
+
+
 def fit_temperature_scalar(logits: np.ndarray, targets: np.ndarray) -> float:
     """Fit scalar temperature T in [0.5, 2.5] minimizing NLL on train logits."""
     if targets.size == 0:
         return 1.0
     z = np.asarray(logits, dtype=np.float32)
-    idx = np.arange(targets.shape[0], dtype=np.int64)
-    best_t = 1.0
-    best_nll = float("inf")
-    for temp in np.linspace(0.50, 2.50, 101):
-        scaled = z / float(temp)
-        m = np.max(scaled, axis=-1, keepdims=True)
-        lse = m[:, 0] + np.log(np.sum(np.exp(scaled - m), axis=-1))
-        nll = float(np.mean(lse - scaled[idx, targets]))
-        if nll < best_nll:
-            best_nll = nll
-            best_t = float(temp)
+    coarse_temps = np.linspace(0.50, 2.50, 101)
+    coarse_nlls = _eval_temp_grid_nll(z, targets, coarse_temps)
+    best_t = float(coarse_temps[int(np.argmin(coarse_nlls))])
     lo = max(0.50, best_t - 0.03)
     hi = min(2.50, best_t + 0.03)
-    for temp in np.linspace(lo, hi, 31):
-        scaled = z / float(temp)
-        m = np.max(scaled, axis=-1, keepdims=True)
-        lse = m[:, 0] + np.log(np.sum(np.exp(scaled - m), axis=-1))
-        nll = float(np.mean(lse - scaled[idx, targets]))
-        if nll < best_nll:
-            best_nll = nll
-            best_t = float(temp)
+    fine_temps = np.linspace(lo, hi, 31)
+    fine_nlls = _eval_temp_grid_nll(z, targets, fine_temps)
+    best_fine_idx = int(np.argmin(fine_nlls))
+    if float(fine_nlls[best_fine_idx]) < float(np.min(coarse_nlls)):
+        best_t = float(fine_temps[best_fine_idx])
     return float(best_t)
 
 

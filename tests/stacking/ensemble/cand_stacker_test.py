@@ -1,11 +1,12 @@
 from __future__ import annotations
 
 import unittest
+from unittest import mock
 
 import numpy as np
 
 from stepcovnet.stacking.ensemble import cand_stacker
-from stepcovnet.stage2 import constants, datasets
+from stepcovnet.stage2 import constants, datasets, hold_state
 
 
 def _toy_chart(song_key: str, n_steps: int = 4) -> datasets.SelectionChart:
@@ -48,6 +49,34 @@ class CandStackerTest(unittest.TestCase):
             top_k=4,
             cand_mlp_epochs=2,
         )
+        self.assertEqual([a.shape for a in out], [a.shape for a in logits])
+
+    def test_apply_oof_top16_cand_stacker_seq_neural_uses_vectorized_mask_lut(
+        self,
+    ) -> None:
+        charts = [_toy_chart("s0", n_steps=4), _toy_chart("s1", n_steps=4)]
+        logits = [
+            np.zeros((4, constants.N_ARROW_CLASSES), dtype=np.float32) for _ in charts
+        ]
+        per_model = [[x.copy(), x.copy()] for x in logits]
+        with mock.patch.object(
+            hold_state,
+            "valid_action_mask",
+            side_effect=AssertionError("should use vectorized LUT"),
+        ):
+            out = cand_stacker.apply_oof_top16_cand_stacker(
+                charts,
+                logits,
+                per_model,
+                mode="none",
+                n_folds=2,
+                top_k=4,
+                apply_valid_action_mask=True,
+                cand_seq_neural=True,
+                cand_seq_epochs=1,
+                cand_seq_dim=8,
+                cand_seq_device="cpu",
+            )
         self.assertEqual([a.shape for a in out], [a.shape for a in logits])
 
 

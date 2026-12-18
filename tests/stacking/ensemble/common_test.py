@@ -83,6 +83,48 @@ class CommonTest(unittest.TestCase):
         assert corpora is not None
         self.assertEqual(len(corpora), 1)
 
+    def test_dataset_cache_key_distinguishes_extra_sources_and_cache_dtype(
+        self,
+    ) -> None:
+        ds_base = config.SelectionDatasetConfig(training_index_path="idx.json")
+        ds_extra = config.SelectionDatasetConfig(
+            training_index_path="idx.json",
+            extra_sources=(("other_idx.json", "other_root"),),
+        )
+        ds_fp32 = config.SelectionDatasetConfig(
+            training_index_path="idx.json",
+            audio_cache_dtype="float32",
+        )
+        self.assertNotEqual(
+            common.dataset_cache_key(ds_base, "val"),
+            common.dataset_cache_key(ds_extra, "val"),
+        )
+        self.assertNotEqual(
+            common.dataset_cache_key(ds_base, "val"),
+            common.dataset_cache_key(ds_fp32, "val"),
+        )
+
+    def test_fit_temperature_scalar_chunked_matches_exact_grid(self) -> None:
+        rng = np.random.default_rng(123)
+        n_rows = 9000
+        targets = rng.integers(
+            0, constants.N_ARROW_CLASSES, size=n_rows, dtype=np.int64
+        )
+        logits = rng.normal(scale=1.5, size=(n_rows, constants.N_ARROW_CLASSES)).astype(
+            np.float32
+        )
+        logits[np.arange(n_rows), targets] += 3.0
+        temp = common.fit_temperature_scalar(logits, targets)
+        self.assertAlmostEqual(
+            common.mean_ce_chunked(logits / temp, targets),
+            min(
+                common.mean_ce_chunked(logits / t, targets)
+                for t in np.linspace(0.50, 2.50, 21)
+            ),
+            delta=0.01,
+        )
+        self.assertTrue(0.50 <= temp <= 2.50)
+
 
 if __name__ == "__main__":
     unittest.main()

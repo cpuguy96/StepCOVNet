@@ -20,7 +20,7 @@ from stepcovnet.stacking.ensemble import (
     postproc,
     router_features,
 )
-from stepcovnet.stage2 import config, constants, datasets, hold_state
+from stepcovnet.stage2 import config, constants, datasets
 
 
 def apply_oof_top16_cand_stacker(
@@ -312,17 +312,15 @@ def apply_oof_top16_cand_stacker(
         if apply_valid_action_mask:
             valid_parts: list[np.ndarray] = []
             v_off = 0
-            k_top = int(top_idx.shape[1])
             for ch in ref_charts:
                 n = ch.n_steps
                 if n == 0:
                     continue
-                legal_k = np.empty((n, k_top), dtype=bool)
-                for t_i in range(n):
-                    legal_t = hold_state.valid_action_mask(
-                        ch.hold_states[t_i], is_last_step=(t_i == n - 1)
-                    )
-                    legal_k[t_i] = legal_t[top_idx[v_off + t_i]]
+                legal_full = postproc.chart_valid_action_mask_matrix(ch)
+                legal_k = legal_full[
+                    np.arange(n, dtype=np.int64)[:, None],
+                    top_idx[v_off : v_off + n],
+                ]
                 valid_parts.append(legal_k)
                 v_off += n
             assert v_off == n_tot

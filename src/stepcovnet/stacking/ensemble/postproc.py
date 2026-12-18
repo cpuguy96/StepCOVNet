@@ -15,6 +15,22 @@ from stepcovnet.stacking.ensemble import common
 from stepcovnet.stage2 import config, constants, datasets, hold_state
 
 
+def chart_valid_action_mask_matrix(chart: datasets.SelectionChart) -> np.ndarray:
+    """Return vectorized ``(N, 256)`` hold-validity boolean mask for ``chart``."""
+    n = chart.n_steps
+    if n == 0:
+        return np.zeros((0, constants.N_ARROW_CLASSES), dtype=bool)
+    h_bits = (
+        (chart.hold_states[:, 0] > 0.5).astype(np.int64)
+        | ((chart.hold_states[:, 1] > 0.5).astype(np.int64) << 1)
+        | ((chart.hold_states[:, 2] > 0.5).astype(np.int64) << 2)
+        | ((chart.hold_states[:, 3] > 0.5).astype(np.int64) << 3)
+    )
+    is_last = np.zeros((n,), dtype=np.int64)
+    is_last[-1] = 1
+    return hold_state.valid_action_mask_table()[h_bits, is_last, 0]
+
+
 def apply_chart_valid_action_mask(
     chart: datasets.SelectionChart, probs: np.ndarray
 ) -> np.ndarray:
@@ -22,11 +38,7 @@ def apply_chart_valid_action_mask(
     n = chart.n_steps
     if n == 0:
         return probs
-    legal = np.empty((n, constants.N_ARROW_CLASSES), dtype=bool)
-    for t in range(n):
-        legal[t] = hold_state.valid_action_mask(
-            chart.hold_states[t], is_last_step=(t == n - 1)
-        )
+    legal = chart_valid_action_mask_matrix(chart)
     masked = np.where(legal, probs, 0.0).astype(np.float32)
     row_sums = masked.sum(axis=-1, keepdims=True)
     safe_probs = np.where(
@@ -308,6 +320,7 @@ def apply_oof_causal_song_cal(
 
 
 __all__ = [
+    "chart_valid_action_mask_matrix",
     "apply_chart_valid_action_mask",
     "compute_chart_causal_knn_probs",
     "postproc_chart_logits_sequence",

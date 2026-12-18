@@ -168,7 +168,7 @@ def build_top16_cand_features(
             continue
         base_probs_all = common.logits_to_probs(base_l)
         base_lp_all = np.log(np.clip(base_probs_all, 1e-9, 1.0)).astype(np.float32)
-        top_idx = np.argpartition(-base_lp_all, k_val, axis=-1)[:, :k_val]
+        top_idx = np.argpartition(-base_lp_all, k_val - 1, axis=-1)[:, :k_val]
         row_idx = np.arange(n)[:, None]
         top_lp_raw = base_lp_all[row_idx, top_idx]
         ord_k = np.argsort(-top_lp_raw, axis=-1)
