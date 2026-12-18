@@ -59,6 +59,20 @@ class DdcPeakPickTest(unittest.TestCase):
         times = peak_pick.peak_times_sec(salience, threshold=0.2)
         self.assertAlmostEqual(float(times[0]), 0.05, places=5)
 
+    def test_peak_times_sec_preserves_float64_precision_past_16s(self):
+        # Frame 10002 -> 100.02s; float32 casts 100.02 to 100.02000427 > 100.02,
+        # which breaks exact 20 ms tolerance matching against gt=100.00s.
+        salience = np.zeros(10005, dtype=np.float64)
+        salience[10002] = 1.0
+        times = peak_pick.peak_times_sec(salience, threshold=0.5)
+        self.assertEqual(times.dtype, np.float64)
+        counts = peak_pick.match_onsets(
+            times, np.array([100.0], dtype=np.float64), tolerance_sec=0.02
+        )
+        self.assertEqual(counts.true_positives, 1)
+        self.assertEqual(counts.false_positives, 0)
+        self.assertEqual(counts.false_negatives, 0)
+
 
 if __name__ == "__main__":
     unittest.main()

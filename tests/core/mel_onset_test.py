@@ -1,0 +1,57 @@
+from __future__ import annotations
+
+import pathlib
+import tempfile
+import unittest
+from unittest import mock
+
+import librosa
+import numpy as np
+import soundfile as sf
+
+from stepcovnet.core import constants, mel_onset
+
+
+class MelOnsetTest(unittest.TestCase):
+    def test_audio_to_spectrogram_silent_audio_is_finite(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            wav_path = pathlib.Path(tmp) / "silent.wav"
+            sf.write(
+                str(wav_path),
+                np.zeros(constants.TARGET_SR, dtype=np.float32),
+                constants.TARGET_SR,
+            )
+            spec = mel_onset.audio_to_spectrogram(str(wav_path))
+            self.assertEqual(spec.shape[0], constants.N_MELS)
+            self.assertTrue(np.all(np.isfinite(spec)))
+
+    def test_onset_frame_count_avoids_full_melspectrogram_and_matches_shape(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            wav_path = pathlib.Path(tmp) / "tone.wav"
+            t = (
+                np.arange(constants.TARGET_SR // 2, dtype=np.float32)
+                / constants.TARGET_SR
+            )
+            sf.write(
+                str(wav_path),
+                0.5 * np.sin(2.0 * np.pi * 440.0 * t),
+                constants.TARGET_SR,
+            )
+            expected_frames = int(
+                mel_onset.audio_to_spectrogram(str(wav_path)).shape[1]
+            )
+            with mock.patch.object(
+                librosa.feature,
+                "melspectrogram",
+                side_effect=AssertionError(
+                    "onset_frame_count should not compute melspectrogram"
+                ),
+            ):
+                count = mel_onset.onset_frame_count(str(wav_path))
+            self.assertEqual(count, expected_frames)
+
+
+if __name__ == "__main__":
+    unittest.main()

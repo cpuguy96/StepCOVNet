@@ -83,6 +83,33 @@ class ArrowDistributionMatchMetricTest(unittest.TestCase):
         result = metric_256.result()
         self.assertAlmostEqual(float(result), 1.0, places=5)
 
+    def test_torch_tensor_argmax_avoids_full_float_logits_copy(self):
+        import torch
+
+        y_true = torch.tensor([[1, 2, 3]], dtype=torch.long)
+        y_pred = torch.zeros((1, 3, 256), dtype=torch.bfloat16)
+        y_pred[0, 0, 1] = 5.0
+        y_pred[0, 1, 2] = 5.0
+        y_pred[0, 2, 3] = 5.0
+
+        class _NoFloatLogitsTensor(torch.Tensor):
+            @staticmethod
+            def __new__(cls, data):
+                return torch.Tensor._make_subclass(cls, data)
+
+            def to(self, *args, **kwargs):
+                if kwargs.get("dtype") == torch.float32 or (
+                    args and args[0] == torch.float32
+                ):
+                    raise AssertionError(
+                        "Should take argmax before converting logits to float32"
+                    )
+                return super().to(*args, **kwargs)
+
+        metric_256 = metrics.ArrowDistributionMatchMetric()
+        metric_256.update_state(y_true, _NoFloatLogitsTensor(y_pred))
+        self.assertAlmostEqual(float(metric_256.result()), 1.0, places=5)
+
 
 class ArrowNoteKindDistributionMetricTest(unittest.TestCase):
     """Arrow codes: 0=empty, 1=0001 single, 5=0011 chord, 2=0002 hold_start, 3=0003 hold_end, 11=0023 hold_both."""

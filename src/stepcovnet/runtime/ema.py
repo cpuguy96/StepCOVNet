@@ -145,6 +145,11 @@ class ModelEMA:
     @torch.no_grad()
     def apply_shadow(self, model: nn.Module) -> None:
         """Swap EMA shadow weights into ``model`` and stash live weights."""
+        if self._backup:
+            raise RuntimeError(
+                "ModelEMA.apply_shadow called while shadow weights are already active; "
+                "call restore() first."
+            )
         self._backup = {}
         for name, param in model.named_parameters():
             if name in self.shadow:

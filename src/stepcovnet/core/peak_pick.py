@@ -124,7 +124,7 @@ def peak_times_sec(
         Sorted peak times in seconds.
     """
     frames = find_salience_peaks(salience, threshold=threshold, width=width)
-    return (frames.astype(np.float64) * hop_sec).astype(np.float32)
+    return frames.astype(np.float64) * float(hop_sec)
 
 
 def match_onsets(

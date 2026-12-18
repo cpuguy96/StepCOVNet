@@ -44,13 +44,14 @@ def load_mono_audio_cached(
         return np.asarray(y, dtype=np.float32), int(loaded_sr)
 
     with AUDIO_LOAD_LOCK:
-        cached = AUDIO_LOAD_CACHE.get(key)
+        cached = AUDIO_LOAD_CACHE.pop(key, None)
         if cached is not None:
+            AUDIO_LOAD_CACHE[key] = cached
             return cached
     y, loaded_sr = load_fn(audio_path, sr=int(sr), mono=True)
     result = (np.asarray(y, dtype=np.float32), int(loaded_sr))
     with AUDIO_LOAD_LOCK:
-        if len(AUDIO_LOAD_CACHE) >= MAX_AUDIO_LOAD_CACHE:
+        while len(AUDIO_LOAD_CACHE) >= MAX_AUDIO_LOAD_CACHE:
             oldest = next(iter(AUDIO_LOAD_CACHE))
             AUDIO_LOAD_CACHE.pop(oldest, None)
         AUDIO_LOAD_CACHE[key] = result

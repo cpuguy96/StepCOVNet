@@ -36,3 +36,18 @@ def test_model_ema_update_swap_and_serialization() -> None:
     reloaded.load_state_dict(tracker.state_dict())
     assert reloaded.momentum == 0.5
     assert torch.allclose(reloaded.shadow["weight"], torch.full((2, 3), 2.0))
+
+
+def test_model_ema_rejects_nested_apply_shadow() -> None:
+    """Calling apply_shadow twice without restore must not clobber live weights."""
+    net = nn.Linear(3, 2, bias=False)
+    with torch.no_grad():
+        net.weight.fill_(1.0)
+    tracker = ema.ModelEMA(net, momentum=0.5)
+    with torch.no_grad():
+        net.weight.fill_(3.0)
+    tracker.update(net)
+
+    with tracker.average_parameters(net), pytest.raises(RuntimeError, match="restore"):
+        tracker.apply_shadow(net)
+    assert torch.allclose(net.weight, torch.full_like(net.weight, 3.0))

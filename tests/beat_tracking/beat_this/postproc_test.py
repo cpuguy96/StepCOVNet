@@ -51,3 +51,20 @@ def test_spectrogram_split_predict_and_postprocess() -> None:
         beat_l, db_l, fps=50, sub_frame=True
     )
     assert beats.size >= 1 and downbeats.size >= 1
+
+
+def test_split_predict_aggregate_batches_uniform_chunks() -> None:
+    """Uniform multi-chunk spectrograms run in a single batched model forward call."""
+    calls: list[tuple[int, ...]] = []
+
+    class _CountingStubModel(_StubBeatModel):
+        def forward(self, x: torch.Tensor) -> dict[str, torch.Tensor]:
+            calls.append(tuple(x.shape))
+            return super().forward(x)
+
+    beat_l, db_l = beat_this_postproc.split_predict_aggregate(
+        torch.zeros((60, 128)), _CountingStubModel(), chunk_size=24, border_size=2
+    )
+    assert beat_l.shape == (60,) and db_l.shape == (60,)
+    assert len(calls) == 1
+    assert calls[0][0] > 1

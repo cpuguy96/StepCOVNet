@@ -112,13 +112,22 @@ class _BaseArrowJsdMetric:
         max_code: int,
         lookup_table: np.ndarray | None = None,
     ) -> None:
-        yt = _to_tensor(y_true, torch.long).detach().cpu().numpy()
-        yp = _to_tensor(y_pred, torch.float32).detach().cpu().numpy()
+        if isinstance(y_true, torch.Tensor):
+            yt_t = y_true.detach()
+            if yt_t.dtype != torch.long:
+                yt_t = yt_t.to(dtype=torch.long)
+            yt = yt_t.cpu().numpy()
+        else:
+            yt = np.asarray(y_true, dtype=np.int64)
         mask = yt != self.ignore_class
         if not np.any(mask):
             return
+        if isinstance(y_pred, torch.Tensor):
+            pred_argmax = y_pred.detach().argmax(dim=-1).cpu().numpy()
+        else:
+            pred_argmax = np.argmax(np.asarray(y_pred), axis=-1)
         true_codes = np.clip(yt[mask], 0, max_code)
-        pred_codes = np.clip(np.argmax(yp, axis=-1)[mask], 0, max_code)
+        pred_codes = np.clip(pred_argmax[mask], 0, max_code)
         self._accumulate_histograms(true_codes, pred_codes, lookup_table=lookup_table)
 
     def result(self) -> float:

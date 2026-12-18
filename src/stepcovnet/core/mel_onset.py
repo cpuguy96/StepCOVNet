@@ -30,7 +30,10 @@ def audio_to_spectrogram(audio_path: str) -> np.ndarray:
     if sr != _TARGET_SR:
         y = librosa.resample(y, orig_sr=sr, target_sr=_TARGET_SR)
 
-    y = y / np.max(np.abs(y))
+    if y.size > 0:
+        peak = float(np.max(np.abs(y)))
+        if peak > 0.0:
+            y = y / peak
 
     hop_length = int(round(_TARGET_SR * _HOP_COEFF))
     win_length = int(round(_TARGET_SR * _WIN_COEFF))
@@ -59,4 +62,10 @@ def onset_frame_count(audio_path: str) -> int:
     Returns:
         Number of time steps along the onset detection grid for this file.
     """
-    return int(audio_to_spectrogram(audio_path).shape[1])
+    y, sr = librosa.load(audio_path, sr=_TARGET_SR)
+    if sr != _TARGET_SR:
+        y = librosa.resample(y, orig_sr=sr, target_sr=_TARGET_SR)
+    if y.size == 0:
+        return 0
+    hop_length = int(round(_TARGET_SR * _HOP_COEFF))
+    return 1 + int(y.size) // hop_length

@@ -147,9 +147,16 @@ def split_predict_aggregate(
         spect, chunk_size=chunk_size, border_size=border_size, avoid_short_end=True
     )
     pred_chunks: list[dict[str, torch.Tensor]] = []
-    for chunk in chunks:
-        out = model(chunk.unsqueeze(0))
-        pred_chunks.append({"beat": out["beat"][0], "downbeat": out["downbeat"][0]})
+    if len(chunks) > 1 and all(c.shape == chunks[0].shape for c in chunks):
+        out = model(torch.stack(chunks, dim=0))
+        pred_chunks = [
+            {"beat": out["beat"][i], "downbeat": out["downbeat"][i]}
+            for i in range(len(chunks))
+        ]
+    else:
+        for chunk in chunks:
+            out = model(chunk.unsqueeze(0))
+            pred_chunks.append({"beat": out["beat"][0], "downbeat": out["downbeat"][0]})
     beat_logits, downbeat_logits = aggregate_prediction(
         pred_chunks,
         starts,
