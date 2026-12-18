@@ -230,3 +230,73 @@ class SuperbatchTest(unittest.TestCase):
         )
         self.assertAlmostEqual(float(ovr["s1_hold_end_alpha"]), 2.0)
         self.assertAlmostEqual(float(ovr["s1_hold_end_center"]), 0.65)
+
+    def test_sm_quantization_stats_from_beats_parity_and_single_lookup(self) -> None:
+        from stepcovnet.e2e_eval import diagnostics
+
+        grid = beat_tracking.BeatGrid(
+            beat_times=np.arange(0.0, 4.0, 0.5, dtype=np.float64),
+            downbeat_times=np.array([0.0, 2.0], dtype=np.float64),
+            bpm=120.0,
+            tracker="oracle",
+        )
+        for times in (
+            np.zeros((0,), dtype=np.float64),
+            np.array([-0.25, 0.0, 0.25, 0.501, 1.0], dtype=np.float64),
+        ):
+            beats = (
+                grid.times_to_beats(times)
+                if times.size > 0
+                else np.zeros((0,), dtype=np.float64)
+            )
+            self.assertEqual(
+                superbatch._sm_quantization_stats_from_beats(beats, grid.bpm),
+                diagnostics.compute_sm_quantization_stats(times, grid),
+            )
+
+        pred_times = np.array([0.5, 1.0, 1.5], dtype=np.float64)
+        pred_codes = np.array([1, 2, 4], dtype=np.int64)
+        chart = types.E2eChartGroundTruth(
+            song_key="pack/s",
+            normalized_id="s",
+            difficulty="challenge",
+            meter=10,
+            gt_times_sec=pred_times,
+            gt_arrow_codes=pred_codes,
+            n_gt_beats=8,
+            target_density=0.5,
+            gt_beats=np.array([1.0, 2.0, 3.0], dtype=np.float64),
+        )
+        song = types.E2eSongGroup(
+            song_key="pack/s",
+            normalized_id="s",
+            audio_path="s.ogg",
+            oracle_grid=grid,
+            gt_bpm=120.0,
+            charts=(chart,),
+        )
+        timings = {"scoring_s": 0.0, "mode_elapsed:e2e": 0.0}
+        records: dict[str, list[dict[str, object]]] = {"e2e": []}
+        counts: dict[str, dict[str, list[tuple[int, float, int]]]] = {
+            "e2e": {"pack/s": []}
+        }
+        orig_t2b = beat_tracking.BeatGrid.times_to_beats
+        call_count = 0
+
+        def _counting_t2b(
+            self_grid: beat_tracking.BeatGrid, times: np.ndarray
+        ) -> np.ndarray:
+            nonlocal call_count
+            call_count += 1
+            return orig_t2b(self_grid, times)
+
+        with mock.patch.object(beat_tracking.BeatGrid, "times_to_beats", _counting_t2b):
+            superbatch.score_decoded_chart_batch(
+                [(song, "e2e", 42, chart, grid)],
+                [(pred_times, pred_codes)],
+                first_seed=42,
+                timings=timings,
+                records_by_mode=records,  # type: ignore[arg-type]
+                counts_by_mode=counts,
+            )
+        self.assertEqual(call_count, 1)

@@ -11,7 +11,7 @@ from typing import Any
 import numpy as np
 
 from stepcovnet import beat_tracking, generator
-from stepcovnet.e2e_eval import diagnostics, scoring, superbatch_sweep, types
+from stepcovnet.e2e_eval import scoring, superbatch_sweep, types
 from stepcovnet.stage2.evaluation import sampling
 
 _ACTIVE_SLOT_PROBS_BY_SONG: contextvars.ContextVar[
@@ -33,6 +33,27 @@ def slot_probs_scope(
         yield
     finally:
         _ACTIVE_SLOT_PROBS_BY_SONG.reset(token)
+
+
+def _sm_quantization_stats_from_beats(
+    pred_beats: np.ndarray,
+    bpm: float,
+) -> dict[str, float | int]:
+    """Compute StepMania 192-tick/measure stats from precomputed ``pred_beats``."""
+    beats = np.asarray(pred_beats, dtype=np.float64).reshape(-1)
+    if beats.size == 0:
+        return {"sm_tick_collisions": 0, "sm_quant_mae_ms": 0.0}
+    min_beat = float(np.min(beats))
+    shift_measures = int(np.ceil(-min_beat / 4.0)) if min_beat < -1e-6 else 0
+    shifted_beats = beats + 4.0 * float(shift_measures)
+    ticks = np.maximum(0, np.rint(shifted_beats * 48.0).astype(int))
+    collisions = int(ticks.size - np.unique(ticks).size)
+    bpm_f = max(float(bpm), 1.0)
+    mae_ms = float(np.mean(np.abs(shifted_beats - ticks / 48.0) * (60000.0 / bpm_f)))
+    return {
+        "sm_tick_collisions": collisions,
+        "sm_quant_mae_ms": mae_ms,
+    }
 
 
 def score_decoded_chart_batch(
@@ -72,7 +93,7 @@ def score_decoded_chart_batch(
             pred_beats=pred_beats,
             gt_beats=chart.gt_beats,
         )
-        sm_stats = diagnostics.compute_sm_quantization_stats(pred_times, grid)
+        sm_stats = _sm_quantization_stats_from_beats(pred_beats, grid.bpm)
         rec.update(sm_stats)
         rec["song_key"] = song.song_key
         rec["difficulty"] = chart.difficulty

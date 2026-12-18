@@ -419,14 +419,56 @@ def _maybe_order_for_warm_graph_reuse(
         return groups
     # Skip descending reuse if any bucket would trigger TorchInductor on its own.
     steps_by_len: collections.Counter[int] = collections.Counter()
-    for bl, _cap, _flat, max_n, _items in groups:
-        steps_by_len[bl] += max_n
+    for bl, cap, flat, max_n, _items in groups:
+        n_subbatches = max(1, (int(flat) + max(1, int(cap)) - 1) // max(1, int(cap)))
+        steps_by_len[bl] += max_n * n_subbatches
     if any(st >= DEFAULT_INDUCTOR_MIN_TOTAL_STEPS for st in steps_by_len.values()):
         return groups
     max_len_bb = max(_padded_batch_bucket(g[2]) for g in groups if g[0] == max_len)
     if all(g[2] <= max_len_bb for g in groups):
         return sorted(groups, key=lambda g: (-g[0], -g[2], -g[3]))
     return groups
+
+
+def _order_bucket_lens_with_oversize(
+    all_lens: list[int],
+    pack_groups: collections.abc.Sequence[
+        tuple[int, int, int, int, list[types.Phase2Item]]
+    ],
+    ov_by_len: collections.abc.Mapping[
+        int,
+        collections.abc.Sequence[tuple[int, int, int, int, list[types.Phase2Item]]],
+    ],
+) -> list[int]:
+    """Return bucket lengths ordered descending when a small non-Inductor run can reuse one graph."""
+    n_total = len(pack_groups) + sum(len(v) for v in ov_by_len.values())
+    if not (2 <= n_total <= 4) or len(all_lens) < 2:
+        return all_lens
+    max_len = max(all_lens)
+    if max_len > 3072:
+        return all_lens
+    steps_by_len: collections.Counter[int] = collections.Counter()
+    max_bb_by_len: dict[int, int] = {}
+    max_chunk_b_other = 0
+    for bl, cap, flat, max_n, _items in (
+        *pack_groups,
+        *(entry for entries in ov_by_len.values() for entry in entries),
+    ):
+        eff_cap = max(1, int(cap))
+        n_subbatches = max(1, (int(flat) + eff_cap - 1) // eff_cap)
+        steps_by_len[bl] += int(max_n) * n_subbatches
+        chunk_b = min(eff_cap, int(flat))
+        bb = _padded_batch_bucket(chunk_b)
+        prev_bb = max_bb_by_len.get(bl, 0)
+        if bb > prev_bb:
+            max_bb_by_len[bl] = bb
+        if bl != max_len and chunk_b > max_chunk_b_other:
+            max_chunk_b_other = chunk_b
+    if any(st >= DEFAULT_INDUCTOR_MIN_TOTAL_STEPS for st in steps_by_len.values()):
+        return all_lens
+    if max_chunk_b_other <= max_bb_by_len.get(max_len, 0):
+        return sorted(all_lens, reverse=True)
+    return all_lens
 
 
 def group_phase2_superbatches(
@@ -460,15 +502,15 @@ def group_phase2_superbatches(
         by_bucket[(bucket_len, bucket_cap)].append((orig_idx, max_onsets, item))
 
     all_packable_bins: list[list[Any]] = []
-    oversize_groups: list[tuple[int, int, list[types.Phase2Item]]] = []
+    oversize_groups: list[tuple[int, int, int, int, list[types.Phase2Item]]] = []
     for bucket_len, bucket_cap in sorted(by_bucket.keys()):
         entries = by_bucket[(bucket_len, bucket_cap)]
-        oversize: list[tuple[int, types.Phase2Item]] = []
+        oversize: list[tuple[int, int, int, types.Phase2Item]] = []
         packable: list[tuple[int, int, int, types.Phase2Item]] = []
         for orig_idx, max_onsets, item in entries:
             song_flat = len(item[0].charts) * len(modes) * n_seeds * eff_variants
             if song_flat == 0 or song_flat > bucket_cap:
-                oversize.append((orig_idx, item))
+                oversize.append((song_flat, max_onsets, orig_idx, item))
             else:
                 packable.append((song_flat, orig_idx, max_onsets, item))
 
@@ -493,8 +535,10 @@ def group_phase2_superbatches(
 
         for cur_flat, bin_items in bins:
             all_packable_bins.append([bucket_len, bucket_cap, cur_flat, bin_items])
-        for _orig_idx, item in oversize:
-            oversize_groups.append((bucket_len, bucket_cap, [item]))
+        for song_flat, max_onsets, _orig_idx, item in oversize:
+            oversize_groups.append(
+                (bucket_len, bucket_cap, song_flat, max_onsets, [item])
+            )
 
     dev_obj = runtime.resolve_device(device) if isinstance(device, str) else device
     is_cuda = getattr(dev_obj, "type", None) == "cuda"
@@ -503,18 +547,19 @@ def group_phase2_superbatches(
     )
 
     pack_groups: list[tuple[int, int, int, int, list[types.Phase2Item]]] = []
+    pack_min_onsets: dict[int, int] = {}
     for bucket_len, bucket_cap, cur_flat, bin_items in coalesced_bins:
         bin_items.sort(key=lambda t: (t[1], t[2]))
-        max_n = max(t[1] for t in bin_items)
-        pack_groups.append(
-            (bucket_len, bucket_cap, cur_flat, max_n, [t[3] for t in bin_items])
-        )
+        max_n = bin_items[-1][1]
+        entry = (bucket_len, bucket_cap, cur_flat, max_n, [t[3] for t in bin_items])
+        pack_groups.append(entry)
+        pack_min_onsets[id(entry)] = bin_items[0][1]
 
     pack_groups.sort(
         key=lambda g: (
             g[0],
             -g[2],
-            min(song_stage2_sort_key(it[0], it[2])[1] for it in g[4]),
+            pack_min_onsets[id(g)],
         )
     )
     if is_cuda:
@@ -525,21 +570,30 @@ def group_phase2_superbatches(
     if not oversize_groups:
         return [(g[0], g[1], g[4]) for g in pack_groups]
 
-    # Interleave oversize groups back in ascending bucket_len order.
+    # On CUDA, emit oversize groups (chunked at bucket_cap) before smaller packed
+    # groups within the same bucket_len so pack_groups reuse the warm (cap, L) graph
+    # instead of capturing (24, L) -> evicting -> recompiling/capturing (32, L).
     combined: list[tuple[int, int, list[types.Phase2Item]]] = []
-    ov_by_len: dict[int, list[tuple[int, int, list[types.Phase2Item]]]] = (
+    ov_by_len: dict[int, list[tuple[int, int, int, int, list[types.Phase2Item]]]] = (
         collections.defaultdict(list)
     )
-    for bl, cap, items_l in oversize_groups:
-        ov_by_len[bl].append((bl, cap, items_l))
-    emitted_ov: set[int] = set()
+    for ov_entry in oversize_groups:
+        ov_by_len[ov_entry[0]].append(ov_entry)
     all_lens = sorted({g[0] for g in pack_groups} | set(ov_by_len.keys()))
+    if is_cuda:
+        all_lens = _order_bucket_lens_with_oversize(all_lens, pack_groups, ov_by_len)
+    emitted_ov: set[int] = set()
     for bl in all_lens:
+        if is_cuda and bl in ov_by_len and bl not in emitted_ov:
+            for ov_bl, ov_cap, _ov_flat, _ov_max, ov_items in ov_by_len[bl]:
+                combined.append((ov_bl, ov_cap, ov_items))
+            emitted_ov.add(bl)
         for g in pack_groups:
             if g[0] == bl:
                 combined.append((g[0], g[1], g[4]))
-        if bl in ov_by_len and bl not in emitted_ov:
-            combined.extend(ov_by_len[bl])
+        if (not is_cuda) and bl in ov_by_len and bl not in emitted_ov:
+            for ov_bl, ov_cap, _ov_flat, _ov_max, ov_items in ov_by_len[bl]:
+                combined.append((ov_bl, ov_cap, ov_items))
             emitted_ov.add(bl)
     return combined
 

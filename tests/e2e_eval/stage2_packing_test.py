@@ -244,3 +244,86 @@ def test_release_hdemucs_cuda_cache_clears_model_and_sep_cache() -> None:
         assert not stems48._HDEMUCS_CACHE
     finally:
         stems48._HDEMUCS_CACHE.clear()
+
+
+def test_group_phase2_superbatches_emits_oversize_before_packed_on_cuda() -> None:
+    """On CUDA, emit oversize (cap=32) groups before packed (n=24) groups per bucket_len."""
+    items = [
+        _mk_phase2_item("s1024_pack_a", 1, 500),
+        _mk_phase2_item("s1024_pack_b", 1, 700),
+        _mk_phase2_item("s1024_over", 5, 800),
+        _mk_phase2_item("s1536_pack_a", 1, 1200),
+        _mk_phase2_item("s1536_pack_b", 1, 1300),
+        _mk_phase2_item("s1536_over", 5, 1400),
+        _mk_phase2_item("s2048_pack_a", 1, 1700),
+        _mk_phase2_item("s2048_pack_b", 1, 1800),
+        _mk_phase2_item("s2048_over", 5, 1900),
+    ]
+    with (
+        mock.patch.object(torch.cuda, "is_available", return_value=True),
+        mock.patch.object(
+            torch.cuda, "mem_get_info", return_value=(7 * 1024**3, 8 * 1024**3)
+        ),
+    ):
+        cuda_groups = stage2_packing.group_phase2_superbatches(
+            items,  # type: ignore[arg-type]
+            modes=("e2e",),
+            n_seeds=2,
+            stage2_batch_size=0,
+            device=torch.device("cuda"),
+            n_variants=6,
+        )
+    # Within each bucket_len (1024, 1536, 2048), the 5-chart oversize song (60 flat)
+    # must precede the packed 2x1-chart group (24 flat) to avoid (24,L)->(32,L) churn.
+    by_len_flats: dict[int, list[int]] = {}
+    for bl, _cap, sb in cuda_groups:
+        n_flat = sum(len(s.charts) * 12 for s, _g, _o in sb)  # type: ignore[attr-defined]
+        by_len_flats.setdefault(bl, []).append(n_flat)
+    assert by_len_flats == {
+        1024: [60, 24],
+        1536: [60, 24],
+        2048: [60, 24],
+    }
+
+    cpu_groups = stage2_packing.group_phase2_superbatches(
+        items,  # type: ignore[arg-type]
+        modes=("e2e",),
+        n_seeds=2,
+        stage2_batch_size=32,
+        device=torch.device("cpu"),
+        n_variants=6,
+    )
+    cpu_by_len_flats: dict[int, list[int]] = {}
+    for bl, _cap, sb in cpu_groups:
+        n_flat = sum(len(s.charts) * 12 for s, _g, _o in sb)  # type: ignore[attr-defined]
+        cpu_by_len_flats.setdefault(bl, []).append(n_flat)
+    assert cpu_by_len_flats == {
+        1024: [24, 60],
+        1536: [24, 60],
+        2048: [24, 60],
+    }
+
+
+def test_group_phase2_superbatches_orders_small_oversize_run_descending_on_cuda() -> (
+    None
+):
+    """Small non-Inductor CUDA runs with an oversize song at max_len reuse one graph."""
+    items = [
+        _mk_phase2_item("s1024_pack", 2, 700),
+        _mk_phase2_item("s1536_over", 5, 1300),
+    ]
+    with (
+        mock.patch.object(torch.cuda, "is_available", return_value=True),
+        mock.patch.object(
+            torch.cuda, "mem_get_info", return_value=(7 * 1024**3, 8 * 1024**3)
+        ),
+    ):
+        groups = stage2_packing.group_phase2_superbatches(
+            items,  # type: ignore[arg-type]
+            modes=("e2e",),
+            n_seeds=2,
+            stage2_batch_size=0,
+            device=torch.device("cuda"),
+            n_variants=4,
+        )
+    assert [g[0] for g in groups] == [1536, 1024]
