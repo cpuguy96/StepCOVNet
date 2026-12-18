@@ -51,6 +51,16 @@ def _build_arrow_note_kind_table() -> torch.Tensor:
 
 
 _ARROW_NOTE_KIND_TABLE = _build_arrow_note_kind_table()
+_ARROW_CODES_256 = np.arange(constants.N_ARROW_TYPES, dtype=np.int32)
+_ARROW_TO_DIGITS_TABLE = np.stack(
+    (
+        (_ARROW_CODES_256 >> 6) & 3,
+        (_ARROW_CODES_256 >> 4) & 3,
+        (_ARROW_CODES_256 >> 2) & 3,
+        _ARROW_CODES_256 & 3,
+    ),
+    axis=1,
+).astype(np.int8)
 
 
 def _jsd_match_from_counts(
@@ -250,38 +260,38 @@ def compute_chart_validity_violations(
         ``(num_violations, num_hold_ends, examples)``.
     """
     codes = np.asarray(arrow_codes, dtype=np.int32).ravel()
-    seq_len = len(codes)
-    digits = np.zeros((seq_len, 4), dtype=np.int32)
-    for i in range(seq_len):
-        n = int(np.clip(codes[i], 0, 255))
-        digits[i, 0] = (n // 64) % 4
-        digits[i, 1] = (n // 16) % 4
-        digits[i, 2] = (n // 4) % 4
-        digits[i, 3] = n % 4
+    seq_len = int(codes.size)
+    if seq_len == 0:
+        return 0, 0, []
+    clipped = np.clip(codes, 0, 255)
+    digits = _ARROW_TO_DIGITS_TABLE[clipped]
     violations = 0
     hold_ends = 0
     examples: list[tuple[int, int, str]] = []
     for c in range(4):
         col = digits[:, c]
+        nz_idx = np.flatnonzero(col)
+        if nz_idx.size == 0:
+            continue
+        nz_vals = col[nz_idx].tolist()
+        nz_pos = nz_idx.tolist()
         run = 0
-        for i in range(seq_len):
-            run_prev = run
-            d = col[i]
+        for i, d in zip(nz_pos, nz_vals, strict=True):
             if d == 2:
-                if run_prev >= 1:
+                if run >= 1:
                     violations += 1
                     if len(examples) < max_examples:
                         examples.append((i, c, "nested_hold"))
                 run += 1
             elif d == 3:
                 hold_ends += 1
-                if run_prev < 1:
+                if run < 1:
                     violations += 1
                     if len(examples) < max_examples:
                         examples.append((i, c, "unmatched_3"))
                 else:
                     run -= 1
-            elif d == 1 and run_prev >= 1:
+            elif d == 1 and run >= 1:
                 violations += 1
                 if len(examples) < max_examples:
                     examples.append((i, c, "tap_during_hold"))

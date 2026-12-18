@@ -9,7 +9,7 @@ from typing import Any
 import numpy as np
 
 from stepcovnet import beat_tracking, generator
-from stepcovnet.e2e_eval import types
+from stepcovnet.e2e_eval import scoring, types
 
 
 def cand_decoding_overrides(cfg: types.E2eDecodingConfig) -> dict[str, Any]:
@@ -288,21 +288,22 @@ def evaluate_sweep_superbatch_impl(
     grouped_indices: list[list[int]] = [[] for _ in decoding_configs]
     for flat_i, c_idx in enumerate(flat_cand_idx):
         grouped_indices[c_idx].append(flat_i)
-    for c_idx, idxs in enumerate(grouped_indices):
-        if not idxs:
-            continue
-        cand_meta = [flat_meta[i] for i in idxs]
-        cand_decoded = [decoded_pack[i] for i in idxs]
-        st, fj = score_fn(
-            cand_meta,
-            cand_decoded,
-            first_seed=int(seeds_per_cand[c_idx][0]),
-            timings=timings_list[c_idx],
-            records_by_mode=records_list[c_idx],
-            counts_by_mode=counts_list[c_idx],
-        )
-        max_streak = max(max_streak, st)
-        max_fast_jack = max(max_fast_jack, fj)
+    with scoring.gt_stats_cache_scope():
+        for c_idx, idxs in enumerate(grouped_indices):
+            if not idxs:
+                continue
+            cand_meta = [flat_meta[i] for i in idxs]
+            cand_decoded = [decoded_pack[i] for i in idxs]
+            st, fj = score_fn(
+                cand_meta,
+                cand_decoded,
+                first_seed=int(seeds_per_cand[c_idx][0]),
+                timings=timings_list[c_idx],
+                records_by_mode=records_list[c_idx],
+                counts_by_mode=counts_list[c_idx],
+            )
+            max_streak = max(max_streak, st)
+            max_fast_jack = max(max_fast_jack, fj)
 
     max_steps = max((int(spec[0].size) for spec in flat_specs), default=0)
     return (dt_s2, len(flat_specs), max_steps, max_streak, max_fast_jack)

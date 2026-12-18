@@ -244,6 +244,64 @@ class ComputeChartValidityViolationsTest(unittest.TestCase):
         self.assertEqual(hold_ends, 0)
         self.assertIn((0, 0, "unterminated_hold"), examples)
 
+    def test_vectorized_validity_exact_parity_with_reference(self):
+        def _ref(
+            arrow_codes: np.ndarray, max_examples: int = 5
+        ) -> tuple[int, int, list[tuple[int, int, str]]]:
+            codes = np.asarray(arrow_codes, dtype=np.int32).ravel()
+            seq_len = len(codes)
+            digits = np.zeros((seq_len, 4), dtype=np.int32)
+            for i in range(seq_len):
+                n = int(np.clip(codes[i], 0, 255))
+                digits[i, 0] = (n // 64) % 4
+                digits[i, 1] = (n // 16) % 4
+                digits[i, 2] = (n // 4) % 4
+                digits[i, 3] = n % 4
+            violations = 0
+            hold_ends = 0
+            examples: list[tuple[int, int, str]] = []
+            for c in range(4):
+                run = 0
+                for i in range(seq_len):
+                    d = digits[i, c]
+                    if d == 2:
+                        if run >= 1:
+                            violations += 1
+                            if len(examples) < max_examples:
+                                examples.append((i, c, "nested_hold"))
+                        run += 1
+                    elif d == 3:
+                        hold_ends += 1
+                        if run < 1:
+                            violations += 1
+                            if len(examples) < max_examples:
+                                examples.append((i, c, "unmatched_3"))
+                        else:
+                            run -= 1
+                    elif d == 1 and run >= 1:
+                        violations += 1
+                        if len(examples) < max_examples:
+                            examples.append((i, c, "tap_during_hold"))
+                if run > 0:
+                    violations += 1
+                    if len(examples) < max_examples:
+                        examples.append((seq_len - 1, c, "unterminated_hold"))
+            return int(violations), int(hold_ends), examples
+
+        self.assertEqual(
+            metrics.compute_chart_validity_violations(np.array([], dtype=np.int32)),
+            (0, 0, []),
+        )
+        rng = np.random.default_rng(7)
+        for _ in range(25):
+            codes = rng.integers(
+                -10, 270, size=int(rng.integers(1, 200)), dtype=np.int32
+            )
+            self.assertEqual(
+                metrics.compute_chart_validity_violations(codes, max_examples=5),
+                _ref(codes, max_examples=5),
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

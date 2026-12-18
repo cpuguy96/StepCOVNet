@@ -76,6 +76,8 @@ def score_decoded_chart_batch(
     """Score decoded charts in a pack batch and accumulate mode records and counts."""
     max_streak = 0
     max_fast_jack = 0.0
+    scoped_gt_cache = scoring._ACTIVE_GT_STATS_CACHE.get()
+    gt_cache = scoped_gt_cache if scoped_gt_cache is not None else {}
     for (song, mode, seed_val, chart, grid), (pred_times, pred_codes) in zip(
         flat_meta, decoded_pack, strict=True
     ):
@@ -85,6 +87,15 @@ def score_decoded_chart_batch(
             if pred_times.size > 0
             else np.zeros((0,), dtype=np.float64)
         )
+        gt_key = (song.song_key, chart.difficulty, chart.meter, id(chart))
+        gt_stats = gt_cache.get(gt_key)
+        if gt_stats is None:
+            gt_stats = scoring.precompute_gt_chart_stats(
+                chart.gt_times_sec,
+                chart.gt_arrow_codes,
+                gt_beats=chart.gt_beats,
+            )
+            gt_cache[gt_key] = gt_stats
         rec = scoring.score_generated_chart(
             pred_times,
             pred_codes,
@@ -92,6 +103,7 @@ def score_decoded_chart_batch(
             chart.gt_arrow_codes,
             pred_beats=pred_beats,
             gt_beats=chart.gt_beats,
+            gt_stats=gt_stats,
         )
         sm_stats = _sm_quantization_stats_from_beats(pred_beats, grid.bpm)
         rec.update(sm_stats)

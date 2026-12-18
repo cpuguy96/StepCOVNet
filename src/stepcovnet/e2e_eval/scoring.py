@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import collections.abc
+import contextlib
+import contextvars
+import dataclasses
 from typing import Any
 
 import numpy as np
@@ -31,16 +34,19 @@ def max_same_panel_streak(arrow_codes: np.ndarray) -> int:
     digits = selection_constants.ARROW_TO_DIGITS[clipped]
     active = (digits == 1) | (digits == 2)
     counts = np.sum(active, axis=-1)
+    single_mask = counts == 1
+    if not np.any(single_mask):
+        return 0
+    panels = np.argmax(active, axis=-1)
 
     best = 0
     current = 0
-    prev_panel: int | None = None
-    for idx in range(arr.size):
-        if int(counts[idx]) != 1:
-            prev_panel = None
+    prev_panel = -1
+    for is_single, panel in zip(single_mask.tolist(), panels.tolist(), strict=True):
+        if not is_single:
+            prev_panel = -1
             current = 0
             continue
-        panel = int(np.argmax(active[idx]))
         if panel == prev_panel:
             current += 1
         else:
@@ -136,6 +142,92 @@ def binary_f1(tp: int, fp: int, fn: int) -> float:
     return float(2 * tp / denom) if denom > 0 else 0.0
 
 
+@dataclasses.dataclass(frozen=True)
+class GroundTruthChartStats:
+    """Cached ground-truth arrays and summary statistics reused across seeds/sweeps.
+
+    Attributes:
+        gt_times_sec: Stable-sorted ground-truth timestamps in seconds.
+        gt_arrow_codes: Clipped ground-truth arrow codes aligned with ``gt_times_sec``.
+        gt_erg: Precomputed ergonomics dictionary from ``hold_state``.
+        gt_choreo: Precomputed choreography dictionary from ``playability``.
+        gt_arrow_hist: Precomputed 256-bin float64 arrow histogram.
+        gt_kind_hist: Precomputed 6-bin float64 note-kind histogram.
+        gt_max_same_panel_streak: Precomputed maximum single-panel streak length.
+    """
+
+    gt_times_sec: np.ndarray
+    gt_arrow_codes: np.ndarray
+    gt_erg: dict[str, Any]
+    gt_choreo: dict[str, Any]
+    gt_arrow_hist: np.ndarray
+    gt_kind_hist: np.ndarray
+    gt_max_same_panel_streak: int
+
+
+_ACTIVE_GT_STATS_CACHE: contextvars.ContextVar[
+    dict[tuple[Any, ...], GroundTruthChartStats] | None
+] = contextvars.ContextVar("_ACTIVE_GT_STATS_CACHE", default=None)
+
+
+@contextlib.contextmanager
+def gt_stats_cache_scope() -> collections.abc.Iterator[
+    dict[tuple[Any, ...], GroundTruthChartStats]
+]:
+    """Bind a per-scope cache of :class:`GroundTruthChartStats` across sweeps/seeds."""
+    cache: dict[tuple[Any, ...], GroundTruthChartStats] = {}
+    token = _ACTIVE_GT_STATS_CACHE.set(cache)
+    try:
+        yield cache
+    finally:
+        _ACTIVE_GT_STATS_CACHE.reset(token)
+
+
+def precompute_gt_chart_stats(
+    gt_times_sec: np.ndarray,
+    gt_arrow_codes: np.ndarray,
+    *,
+    gt_beats: np.ndarray | None = None,
+) -> GroundTruthChartStats:
+    """Precompute ground-truth chart stats once for reuse across candidates and seeds."""
+    g_times = np.asarray(gt_times_sec, dtype=np.float64).reshape(-1)
+    g_codes = np.asarray(gt_arrow_codes, dtype=np.int64).reshape(-1)
+    if g_times.size != g_codes.size:
+        raise ValueError(
+            f"gt_times_sec ({g_times.size}) and gt_arrow_codes ({g_codes.size}) length mismatch"
+        )
+    g_beats = (
+        np.asarray(gt_beats, dtype=np.float64).reshape(-1)
+        if gt_beats is not None
+        else None
+    )
+    if g_times.size > 1 and np.any(np.diff(g_times) < 0.0):
+        g_order = np.argsort(g_times, kind="stable")
+        g_times = g_times[g_order]
+        g_codes = g_codes[g_order]
+        if g_beats is not None:
+            g_beats = g_beats[g_order]
+    g_codes = np.clip(g_codes, 0, selection_constants.N_ARROW_CLASSES - 1)
+    g_erg = hold_state.compute_sequence_ergonomics(g_codes, delta_beats_prev(g_beats))
+    g_choreo = playability.analyze_choreography(g_codes, beats=g_beats, times=g_times)
+    g_arrow_hist = np.bincount(
+        g_codes, minlength=selection_constants.N_ARROW_CLASSES
+    ).astype(np.float64)
+    g_kind_hist = np.bincount(
+        selection_constants.ARROW_TO_NOTE_KIND[g_codes],
+        minlength=selection_constants.N_NOTE_KINDS,
+    ).astype(np.float64)
+    return GroundTruthChartStats(
+        gt_times_sec=g_times,
+        gt_arrow_codes=g_codes,
+        gt_erg=g_erg,
+        gt_choreo=g_choreo,
+        gt_arrow_hist=g_arrow_hist,
+        gt_kind_hist=g_kind_hist,
+        gt_max_same_panel_streak=max_same_panel_streak(g_codes),
+    )
+
+
 def score_generated_chart(
     pred_times_sec: np.ndarray,
     pred_arrow_codes: np.ndarray,
@@ -144,6 +236,7 @@ def score_generated_chart(
     *,
     pred_beats: np.ndarray | None = None,
     gt_beats: np.ndarray | None = None,
+    gt_stats: GroundTruthChartStats | None = None,
 ) -> dict[str, Any]:
     """Score one generated chart against ground truth across timing, alignment, and playability.
 
@@ -154,6 +247,8 @@ def score_generated_chart(
         gt_arrow_codes: Ground-truth arrow codes ``0..255`` aligned with ``gt_times_sec``.
         pred_beats: Optional predicted beat positions aligned with ``pred_times_sec``.
         gt_beats: Optional ground-truth beat positions aligned with ``gt_times_sec``.
+        gt_stats: Optional precomputed :class:`GroundTruthChartStats` to skip
+            recomputing ground-truth ergonomics, choreography, and histograms.
 
     Returns:
         Dictionary of chart-level timing counts, matched musical alignment counts,
@@ -164,33 +259,29 @@ def score_generated_chart(
     """
     p_times = np.asarray(pred_times_sec, dtype=np.float64).reshape(-1)
     p_codes = np.asarray(pred_arrow_codes, dtype=np.int64).reshape(-1)
-    g_times = np.asarray(gt_times_sec, dtype=np.float64).reshape(-1)
-    g_codes = np.asarray(gt_arrow_codes, dtype=np.int64).reshape(-1)
     if p_times.size != p_codes.size:
         raise ValueError(
             f"pred_times_sec ({p_times.size}) and pred_arrow_codes ({p_codes.size}) length mismatch"
         )
-    if g_times.size != g_codes.size:
-        raise ValueError(
-            f"gt_times_sec ({g_times.size}) and gt_arrow_codes ({g_codes.size}) length mismatch"
-        )
-
-    p_order = np.argsort(p_times, kind="stable") if p_times.size > 1 else None
-    if p_order is not None:
+    if p_times.size > 1 and np.any(np.diff(p_times) < 0.0):
+        p_order = np.argsort(p_times, kind="stable")
         p_times = p_times[p_order]
         p_codes = p_codes[p_order]
         if pred_beats is not None:
             pred_beats = np.asarray(pred_beats, dtype=np.float64).reshape(-1)[p_order]
-
-    g_order = np.argsort(g_times, kind="stable") if g_times.size > 1 else None
-    if g_order is not None:
-        g_times = g_times[g_order]
-        g_codes = g_codes[g_order]
-        if gt_beats is not None:
-            gt_beats = np.asarray(gt_beats, dtype=np.float64).reshape(-1)[g_order]
-
     p_codes = np.clip(p_codes, 0, selection_constants.N_ARROW_CLASSES - 1)
-    g_codes = np.clip(g_codes, 0, selection_constants.N_ARROW_CLASSES - 1)
+
+    if gt_stats is None:
+        gt_stats = precompute_gt_chart_stats(
+            gt_times_sec, gt_arrow_codes, gt_beats=gt_beats
+        )
+    g_times = gt_stats.gt_times_sec
+    g_codes = gt_stats.gt_arrow_codes
+    g_erg = gt_stats.gt_erg
+    g_choreo = gt_stats.gt_choreo
+    g_arrow_hist = gt_stats.gt_arrow_hist
+    g_kind_hist = gt_stats.gt_kind_hist
+    g_max_streak = gt_stats.gt_max_same_panel_streak
 
     cnt20, p_idx20, g_idx20 = match_times_pair(p_times, g_times, tolerance_sec=0.020)
     cnt50, _p_idx50, _g_idx50 = match_times_pair(p_times, g_times, tolerance_sec=0.050)
@@ -233,24 +324,15 @@ def score_generated_chart(
     p_erg = hold_state.compute_sequence_ergonomics(
         p_codes, delta_beats_prev(pred_beats)
     )
-    g_erg = hold_state.compute_sequence_ergonomics(g_codes, delta_beats_prev(gt_beats))
     p_choreo = playability.analyze_choreography(
         p_codes, beats=pred_beats, times=p_times
     )
-    g_choreo = playability.analyze_choreography(g_codes, beats=gt_beats, times=g_times)
 
     p_arrow_hist = np.bincount(
         p_codes, minlength=selection_constants.N_ARROW_CLASSES
     ).astype(np.float64)
-    g_arrow_hist = np.bincount(
-        g_codes, minlength=selection_constants.N_ARROW_CLASSES
-    ).astype(np.float64)
     p_kind_hist = np.bincount(
         selection_constants.ARROW_TO_NOTE_KIND[p_codes],
-        minlength=selection_constants.N_NOTE_KINDS,
-    ).astype(np.float64)
-    g_kind_hist = np.bincount(
-        selection_constants.ARROW_TO_NOTE_KIND[g_codes],
         minlength=selection_constants.N_NOTE_KINDS,
     ).astype(np.float64)
 
@@ -301,7 +383,7 @@ def score_generated_chart(
         "candle_rate": float(p_choreo["candle_rate"]),
         "gt_candle_rate": float(g_choreo["candle_rate"]),
         "max_same_panel_streak": max_same_panel_streak(p_codes),
-        "gt_max_same_panel_streak": max_same_panel_streak(g_codes),
+        "gt_max_same_panel_streak": g_max_streak,
         "arrow_dist_match": jsd_similarity_from_counts(p_arrow_hist, g_arrow_hist),
         "note_kind_dist_match": jsd_similarity_from_counts(p_kind_hist, g_kind_hist),
         "pred_arrow_hist": p_arrow_hist,
@@ -469,12 +551,15 @@ def compute_e2e_score(summary: collections.abc.Mapping[str, Any]) -> dict[str, A
 
 
 __all__ = [
+    "GroundTruthChartStats",
     "binary_f1",
     "compute_e2e_score",
     "compute_pack_monotonicity",
     "delta_beats_prev",
+    "gt_stats_cache_scope",
     "jsd_similarity_from_counts",
     "match_times_pair",
     "max_same_panel_streak",
+    "precompute_gt_chart_stats",
     "score_generated_chart",
 ]

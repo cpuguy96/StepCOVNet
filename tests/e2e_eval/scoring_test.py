@@ -48,3 +48,115 @@ class ScoringTest(unittest.TestCase):
         )
         self.assertGreater(score["e2e_score"], 0.9)
         self.assertTrue(score["guardrails_pass"])
+
+    def test_gt_stats_cache_parity_and_streak_vectorized(self) -> None:
+        from unittest import mock
+
+        from stepcovnet import beat_tracking
+        from stepcovnet.e2e_eval import superbatch, types
+
+        rng = np.random.default_rng(9)
+        gt_times = np.array([1.5, 0.5, 1.0, 2.0, 2.5], dtype=np.float64)
+        gt_codes = np.array([16, 1, 1, 64, 5], dtype=np.int64)
+        gt_beats = gt_times * 2.0
+        pred_times = np.array([0.5, 1.0, 1.5, 2.0], dtype=np.float64)
+        pred_codes = np.array([1, 4, 16, 64], dtype=np.int64)
+        pred_beats = pred_times * 2.0
+
+        rec_uncached = scoring.score_generated_chart(
+            pred_times,
+            pred_codes,
+            gt_times,
+            gt_codes,
+            pred_beats=pred_beats,
+            gt_beats=gt_beats,
+        )
+        gt_stats = scoring.precompute_gt_chart_stats(
+            gt_times, gt_codes, gt_beats=gt_beats
+        )
+        rec_cached = scoring.score_generated_chart(
+            pred_times,
+            pred_codes,
+            gt_times,
+            gt_codes,
+            pred_beats=pred_beats,
+            gt_beats=gt_beats,
+            gt_stats=gt_stats,
+        )
+        self.assertEqual(rec_uncached.keys(), rec_cached.keys())
+        for k in rec_uncached:
+            if isinstance(rec_uncached[k], np.ndarray):
+                np.testing.assert_array_equal(rec_uncached[k], rec_cached[k])
+            else:
+                self.assertEqual(rec_uncached[k], rec_cached[k], k)
+
+        # Verify gt_stats_cache_scope deduplicates GT stats across multiple calls.
+        grid = beat_tracking.BeatGrid(
+            beat_times=np.arange(0.0, 4.0, 0.5, dtype=np.float64),
+            downbeat_times=np.array([0.0], dtype=np.float64),
+            bpm=120.0,
+            tracker="oracle",
+        )
+        chart = types.E2eChartGroundTruth(
+            song_key="p/s",
+            normalized_id="s",
+            difficulty="challenge",
+            meter=10,
+            gt_times_sec=gt_times,
+            gt_arrow_codes=gt_codes,
+            n_gt_beats=8,
+            target_density=1.0,
+            gt_beats=gt_beats,
+        )
+        song = types.E2eSongGroup(
+            song_key="p/s",
+            normalized_id="s",
+            audio_path="s.ogg",
+            oracle_grid=grid,
+            gt_bpm=120.0,
+            charts=(chart,),
+        )
+        timings = {"scoring_s": 0.0, "mode_elapsed:e2e": 0.0}
+        records: dict[str, list[dict[str, object]]] = {"e2e": []}
+        counts: dict[str, dict[str, list[tuple[int, float, int]]]] = {
+            "e2e": {"p/s": []}
+        }
+        with (
+            mock.patch.object(
+                scoring,
+                "precompute_gt_chart_stats",
+                wraps=scoring.precompute_gt_chart_stats,
+            ) as spy_pre,
+            scoring.gt_stats_cache_scope(),
+        ):
+            for seed_val in (1, 2, 3):
+                superbatch.score_decoded_chart_batch(
+                    [(song, "e2e", seed_val, chart, grid)],
+                    [(pred_times, pred_codes)],
+                    first_seed=1,
+                    timings=timings,
+                    records_by_mode=records,  # type: ignore[arg-type]
+                    counts_by_mode=counts,
+                )
+        self.assertEqual(spy_pre.call_count, 1)
+
+        # Verify streak helper matches reference loop on all-jump and random arrays.
+        from stepcovnet.stage2 import constants as selection_constants
+
+        self.assertEqual(scoring.max_same_panel_streak(np.array([5, 5, 5])), 0)
+        rand_codes = rng.integers(0, 256, size=64, dtype=np.int64)
+        digits = selection_constants.ARROW_TO_DIGITS[rand_codes]
+        active = (digits == 1) | (digits == 2)
+        counts_ref = np.sum(active, axis=-1)
+        best_ref = cur_ref = 0
+        prev_p: int | None = None
+        for idx in range(rand_codes.size):
+            if int(counts_ref[idx]) != 1:
+                prev_p = None
+                cur_ref = 0
+                continue
+            p_i = int(np.argmax(active[idx]))
+            cur_ref = cur_ref + 1 if p_i == prev_p else 1
+            prev_p = p_i
+            best_ref = max(best_ref, cur_ref)
+        self.assertEqual(scoring.max_same_panel_streak(rand_codes), best_ref)
