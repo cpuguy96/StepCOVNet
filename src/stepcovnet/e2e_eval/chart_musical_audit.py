@@ -14,16 +14,19 @@ from __future__ import annotations
 
 import collections
 import dataclasses
+import math
 import pathlib
 from typing import Any
 
 import librosa
 import numpy as np
 
+from stepcovnet.beat_tracking import lattice_halftime, onset_envelope
 from stepcovnet.dataset_prep import simfile_parser
 
 __all__ = [
     "ChartMusicalAuditReport",
+    "DEFAULT_MIN_ISOLATED_HIGH_ENERGY_FRAC",
     "audit_output_dir",
     "audit_simfile_path",
     "find_sibling_audio",
@@ -32,6 +35,10 @@ __all__ = [
 
 _AUDIO_EXTS: tuple[str, ...] = (".ogg", ".mp3", ".wav", ".flac", ".m4a")
 _ACTIVE_NOTE_CHARS: str = "124"
+DEFAULT_MIN_ISOLATED_HIGH_ENERGY_FRAC: float = 0.05
+_SUB_TEMPO_HALFTIME_BPM: float = 60.0
+_CANDIDATE_HALFTIME_BPM: float = 95.0
+_ACOUSTIC_HALFTIME_MAX_BPM: float = 110.0
 
 
 @dataclasses.dataclass(frozen=True)
@@ -143,6 +150,8 @@ def _band_peaks(
     delta: float,
 ) -> np.ndarray:
     """Detect normalized spectral-flux peaks in ``[f_lo, f_hi]`` Hz."""
+    if spec.ndim < 2 or spec.shape[1] == 0:
+        return np.zeros(0, dtype=np.float64)
     mask = (freqs >= float(f_lo)) & (freqs <= float(f_hi))
     if not bool(np.any(mask)):
         return np.zeros(0, dtype=np.float64)
@@ -188,12 +197,49 @@ def _coverage_pct(
 def _audit_audio_alignment(
     audio_path: pathlib.Path,
     note_times: np.ndarray,
+    *,
+    primary_bpm: float | None = None,
+    min_high_energy_frac: float = DEFAULT_MIN_ISOLATED_HIGH_ENERGY_FRAC,
 ) -> dict[str, Any]:
-    """Compute acoustic band coverage, intro/outro gaps, quiet notes, and energy correlation."""
+    """Compute acoustic coverage, intro/outro gaps, energy correlation, and half-time.
+
+    Args:
+        audio_path: Path to the song audio file.
+        note_times: Sorted active note timestamps in seconds.
+        primary_bpm: Optional initial simfile BPM used to acoustically verify
+            ``<= 110 BPM`` grids via ``lattice_halftime``.
+        min_high_energy_frac: Minimum ``5-11 kHz`` fraction of total STFT frame
+            power required for an isolated high-band peak to be counted (filters
+            sub-5% background shakers/shimmer). Must lie in ``[0.0, 1.0]``.
+
+    Returns:
+        Dictionary of acoustic coverage, timing gap, correlation, and half-time
+        verification statistics.
+
+    Raises:
+        ValueError: If ``min_high_energy_frac`` is non-finite or outside ``[0, 1]``.
+    """
+    min_frac = float(min_high_energy_frac)
+    if not math.isfinite(min_frac) or not (0.0 <= min_frac <= 1.0):
+        raise ValueError(
+            f"min_high_energy_frac must be finite in [0.0, 1.0], got {min_high_energy_frac!r}"
+        )
     y, sr_raw = librosa.load(str(audio_path), sr=22050, mono=True)
     sr = int(sr_raw)
     hop = 220
-    audio_dur = float(len(y)) / float(max(1, sr))
+    if y.size == 0 or sr <= 0:
+        return {
+            "kick_cov_pct": 0.0,
+            "mid_cov_pct": 0.0,
+            "isolated_high_cov_pct": 0.0,
+            "isolated_high_count": 0,
+            "energy_density_corr": 0.0,
+            "intro_gap_sec": 0.0,
+            "outro_gap_sec": 0.0,
+            "quiet_note_count": 0,
+            "is_acoustic_halftime": None,
+        }
+    audio_dur = float(len(y)) / float(sr)
     rms = librosa.feature.rms(y=y, frame_length=2048, hop_length=hop)[0]
     rms_t = np.arange(rms.size, dtype=np.float64) * (float(hop) / float(sr))
     rms_peak = float(np.max(rms)) if rms.size else 0.0
@@ -230,6 +276,45 @@ def _audit_audio_alignment(
         ],
         dtype=np.float64,
     )
+    hi_mask = (freqs >= 5000.0) & (freqs <= 11000.0)
+    if high_iso.size > 0 and bool(np.any(hi_mask)) and min_frac > 0.0:
+        spec_pow = np.asarray(spec, dtype=np.float64) ** 2
+        tot_e = np.sum(spec_pow, axis=0) + 1e-10
+        hi_frac = np.sum(spec_pow[hi_mask], axis=0) / tot_e
+        # Onset flux peaks land on the rising attack edge; measure the peak
+        # high-band energy fraction over [f, f + 2] (~0..+20 ms) of each hit.
+        hi_pad = np.pad(hi_frac, (0, 2), mode="edge")
+        hi_frac_peak = np.fmax(hi_pad[:-2], np.fmax(hi_pad[1:-1], hi_pad[2:]))
+        iso_frames = np.clip(
+            np.round(high_iso * (float(sr) / float(hop))).astype(np.int64),
+            0,
+            spec.shape[1] - 1,
+        )
+        high_iso = high_iso[hi_frac_peak[iso_frames] >= min_frac]
+
+    is_acoustic_halftime: bool | None = None
+    if (
+        primary_bpm is not None
+        and math.isfinite(primary_bpm)
+        and 0.0 < float(primary_bpm) <= _ACOUSTIC_HALFTIME_MAX_BPM
+    ):
+        if float(primary_bpm) < _SUB_TEMPO_HALFTIME_BPM:
+            is_acoustic_halftime = True
+        else:
+            # Match lattice.py 44.1 kHz sample rate for onset_envelope fixed windows
+            # and full-bandwidth > 2 kHz backbeat symmetry.
+            y_ht, sr_ht_raw = librosa.load(str(audio_path), sr=44100, mono=True)
+            sr_ht = int(sr_ht_raw)
+            if y_ht.size > 0 and sr_ht > 0:
+                env, env_times = onset_envelope.compute_attack_onset_envelope(
+                    y_ht, sr_ht
+                )
+                if env_times.size >= 64:
+                    is_acoustic_halftime = bool(
+                        lattice_halftime.should_double_halftime_track(
+                            float(primary_bpm), env, env_times, [], y_ht, sr_ht
+                        )
+                    )
 
     n_win = max(1, int(audio_dur // 4.0))
     win_rms: list[float] = []
@@ -263,6 +348,7 @@ def _audit_audio_alignment(
         "intro_gap_sec": intro_gap,
         "outro_gap_sec": outro_gap,
         "quiet_note_count": quiet_notes,
+        "is_acoustic_halftime": is_acoustic_halftime,
     }
 
 
@@ -273,8 +359,23 @@ def audit_simfile_path(
     difficulty: str = "Challenge",
     with_audio: bool = True,
     fast_jack_ms: float = 180.0,
+    min_high_energy_frac: float = DEFAULT_MIN_ISOLATED_HIGH_ENERGY_FRAC,
 ) -> ChartMusicalAuditReport:
-    """Audit a single `.sm` simfile for tempo, meter, acoustic, and playability issues."""
+    """Audit one `.sm` simfile for tempo, meter, acoustic, and playability issues.
+
+    Args:
+        sm_path: Path to the `.sm` simfile to audit.
+        audio_path: Optional explicit audio file path; auto-discovered when None.
+        difficulty: Target difficulty name to audit (falls back to last chart).
+        with_audio: When True, load sibling audio for acoustic band and half-time checks.
+        fast_jack_ms: Inter-step interval threshold in ms for fast single-panel jacks
+            and jump overlaps.
+        min_high_energy_frac: Minimum ``5-11 kHz`` spectral power fraction for
+            counting isolated high-band peaks.
+
+    Returns:
+        Structured :class:`ChartMusicalAuditReport` summarizing metrics and flags.
+    """
     path = pathlib.Path(sm_path)
     parsed = simfile_parser.load_simfile_path(path, encodings=("utf-8",))
     bpms = _parse_bpms(parsed)
@@ -330,10 +431,12 @@ def audit_simfile_path(
                 flags.append(
                     f"short_bpm_seg({bpms[idx][0]:.0f}->{bpms[idx + 1][0]:.0f}@{bpms[idx][1]:.1f})"
                 )
-    if bpms and bpms[0][1] < 95.0:
-        flags.append(f"half_time({bpms[0][1]:.1f}bpm)")
-    if bpms and bpms[0][1] > 220.0:
-        flags.append(f"very_fast_grid({bpms[0][1]:.1f}bpm)")
+    primary_bpm = bpms[0][1] if bpms else None
+    valid_bpm = (
+        primary_bpm is not None and math.isfinite(primary_bpm) and primary_bpm > 0.0
+    )
+    if valid_bpm and primary_bpm is not None and primary_bpm > 220.0:
+        flags.append(f"very_fast_grid({primary_bpm:.1f}bpm)")
     if len(meters) > 1 and any(
         meters[idx] >= meters[idx + 1] for idx in range(len(meters) - 1)
     ):
@@ -355,7 +458,22 @@ def audit_simfile_path(
 
     audio_stats: dict[str, Any] = {}
     if resolved_audio is not None:
-        audio_stats = _audit_audio_alignment(resolved_audio, note_times)
+        audio_stats = _audit_audio_alignment(
+            resolved_audio,
+            note_times,
+            primary_bpm=primary_bpm,
+            min_high_energy_frac=min_high_energy_frac,
+        )
+        ht_flag = audio_stats.get("is_acoustic_halftime")
+        if (
+            valid_bpm
+            and primary_bpm is not None
+            and (
+                ht_flag is True
+                or (ht_flag is None and primary_bpm < _CANDIDATE_HALFTIME_BPM)
+            )
+        ):
+            flags.append(f"half_time({primary_bpm:.1f}bpm)")
         if audio_stats["intro_gap_sec"] > 12.0:
             flags.append(f"late_start(+{audio_stats['intro_gap_sec']:.1f}s)")
         if audio_stats["outro_gap_sec"] > 6.0:
@@ -371,6 +489,10 @@ def audit_simfile_path(
             flags.append(
                 f"low_high_band_cov({audio_stats['isolated_high_cov_pct']:.1f}%/{audio_stats['isolated_high_count']})"
             )
+    elif (
+        valid_bpm and primary_bpm is not None and primary_bpm < _CANDIDATE_HALFTIME_BPM
+    ):
+        flags.append(f"half_time({primary_bpm:.1f}bpm)")
 
     return ChartMusicalAuditReport(
         sm_path=str(path),
@@ -405,12 +527,29 @@ def audit_output_dir(
     *,
     difficulty: str = "Challenge",
     with_audio: bool = True,
+    min_high_energy_frac: float = DEFAULT_MIN_ISOLATED_HIGH_ENERGY_FRAC,
 ) -> list[ChartMusicalAuditReport]:
-    """Audit all `.sm` files recursively under ``root_dir``."""
+    """Audit all `.sm` files recursively under ``root_dir``.
+
+    Args:
+        root_dir: Directory scanned recursively for `.sm` simfiles.
+        difficulty: Target difficulty name to audit per simfile.
+        with_audio: When True, include acoustic alignment and half-time checks.
+        min_high_energy_frac: Minimum ``5-11 kHz`` spectral power fraction for
+            counting isolated high-band peaks.
+
+    Returns:
+        List of :class:`ChartMusicalAuditReport` in sorted path order.
+    """
     root = pathlib.Path(root_dir)
     sm_files = sorted(root.rglob("*.sm"))
     return [
-        audit_simfile_path(sm, difficulty=difficulty, with_audio=with_audio)
+        audit_simfile_path(
+            sm,
+            difficulty=difficulty,
+            with_audio=with_audio,
+            min_high_energy_frac=min_high_energy_frac,
+        )
         for sm in sm_files
     ]
 
