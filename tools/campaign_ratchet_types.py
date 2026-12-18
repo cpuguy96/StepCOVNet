@@ -46,7 +46,17 @@ BLIND_OOD_METRIC_TOKENS: tuple[str, ...] = (
     "ood",
 )
 _BLIND_OOD_RE = re.compile(
-    r"(?:^|[^a-z0-9])(eval_e2e_multigenre|ood_multigenre|sweet_arrows|mg_ood|sweet3|cute|ood)(?:$|[^a-z0-9])"
+    r"(?:^|[^a-z])("
+    r"eval_e2e_multigenre|ood_multigenre|"
+    r"sweet_?arrows?|sweet_?3|"
+    r"mg_?ood|mg_?198|"
+    r"blind_?(?:mg|suite|ood)|"
+    r"cute|ood"
+    r")(?:$|[^a-z])"
+)
+_OOD_PROSE_RE = re.compile(
+    r"\b(?:cute|sweet_?3|sweet_?arrows?|mg[\s_]*ood|mg[\s_]*198|blind[\s_]*(?:mg|ood|suite)|eval_e2e_multigenre|ood_multigenre|ood)\b",
+    re.IGNORECASE,
 )
 _CAMEL_RE = re.compile(r"([a-z0-9])([A-Z])")
 ARCHIVE_CELL_SPECS: tuple[tuple[str, str, float], ...] = (
@@ -91,15 +101,19 @@ __all__ = [
     "VALID_ARCHIVE_STATUSES",
     "cell_key_for_node",
     "coerce_finite_float",
+    "compute_axis_bounds",
     "compute_map_elites",
+    "format_archive_summary",
     "infer_stage_bucket",
     "is_blind_ood_metric",
     "latency_bucket",
     "metric_utility",
     "node_composite_score",
     "parse_iso_utc",
+    "redact_ood_clauses",
     "safe_inner_metrics",
     "summarize_sibling_failures",
+    "sync_children_counts",
     "validate_inner_metrics",
 ]
 
@@ -366,7 +380,7 @@ def cell_key_for_node(node: collections.abc.Mapping[str, Any]) -> str:
     parts = [
         f"{lbl}=na"
         if k not in m
-        else f"{lbl}={round(math.floor(m[k] / st) * st, 4):.4f}"
+        else f"{lbl}={round(math.floor(m[k] / st + 1e-12) * st, 4):.4f}"
         for k, lbl, st in ARCHIVE_CELL_SPECS
     ]
     return "|".join([*parts, f"lat={latency_bucket(m.get('sec_per_chart_decode'))}"])
@@ -377,32 +391,55 @@ def metric_utility(key: str, val: float) -> float:
     return 1.0 / (1.0 + max(0.0, val)) if key == "sec_per_chart_decode" else val
 
 
-def node_composite_score(node: collections.abc.Mapping[str, Any]) -> float:
-    """Return weighted inner-search composite score for an archive node."""
+def compute_axis_bounds(
+    nodes: collections.abc.Sequence[collections.abc.Mapping[str, Any]],
+) -> dict[str, tuple[float, float]]:
+    """Compute per-axis ``(min, max)`` utility bounds across non-falsified nodes."""
+    bounds: dict[str, tuple[float, float]] = {}
+    for key in ARCHIVE_COMPOSITE_WEIGHTS:
+        vals = [
+            metric_utility(key, m[key])
+            for n in nodes
+            if str(n.get("status", "")) != "falsified"
+            and key in (m := safe_inner_metrics(n))
+        ]
+        if vals:
+            bounds[key] = (min(vals), max(vals))
+    return bounds
+
+
+def node_composite_score(
+    node: collections.abc.Mapping[str, Any],
+    axis_bounds: collections.abc.Mapping[str, tuple[float, float]] | None = None,
+) -> float:
+    """Return fixed-weight normalized composite score (missing axes score 0)."""
     m = safe_inner_metrics(node)
-    tw = sum(w for k, w in ARCHIVE_COMPOSITE_WEIGHTS.items() if k in m)
-    if tw <= 0.0:
-        return 0.0
-    return (
-        sum(
-            w * metric_utility(k, m[k])
-            for k, w in ARCHIVE_COMPOSITE_WEIGHTS.items()
-            if k in m
-        )
-        / tw
-    )
+    total = 0.0
+    for key, weight in ARCHIVE_COMPOSITE_WEIGHTS.items():
+        if key not in m:
+            continue
+        util = metric_utility(key, m[key])
+        if axis_bounds and key in axis_bounds:
+            lo, hi = axis_bounds[key]
+            norm = 1.0 if hi - lo <= 1e-12 else (util - lo) / (hi - lo)
+        else:
+            norm = util
+        total += weight * norm
+    return total
 
 
 def compute_map_elites(archive: collections.abc.Mapping[str, Any]) -> dict[str, str]:
     """Return sorted ``{cell_key: run_id}`` champions over non-falsified nodes."""
+    nodes = archive.get("nodes", [])
+    bounds = compute_axis_bounds(nodes)
     best: dict[str, tuple[tuple[float, int, str, str], str]] = {}
-    for n in archive.get("nodes", []):
+    for n in nodes:
         st = str(n.get("status", ""))
         if st == "falsified":
             continue
         cell = cell_key_for_node(n)
         rank = (
-            node_composite_score(n),
+            node_composite_score(n, bounds),
             ARCHIVE_STATUS_RANK.get(st, 0),
             str(n.get("timestamp_utc", "")),
             str(n.get("run_id", "")),
@@ -451,6 +488,57 @@ def summarize_sibling_failures(
         "failures": fails,
         "summary_text": text,
     }
+
+
+def redact_ood_clauses(text: str) -> str:
+    """Drop clauses mentioning Blind OOD suites/tokens so prose cannot leak scores."""
+    kept = [
+        c.strip()
+        for c in re.split(r"[;&|]+", str(text or ""))
+        if c.strip() and not _OOD_PROSE_RE.search(c)
+    ]
+    cleaned = "; ".join(kept)
+    if _OOD_PROSE_RE.search(cleaned):
+        return ""
+    return re.sub(r"\s+", " ", cleaned).strip()[:240]
+
+
+def sync_children_counts(archive: dict[str, Any]) -> dict[str, int]:
+    """Recompute and write ``children_count`` for all nodes in ``archive``."""
+    counts: dict[str, int] = {}
+    for n in archive.get("nodes", []):
+        if n.get("parent_id"):
+            counts[str(n["parent_id"])] = counts.get(str(n["parent_id"]), 0) + 1
+    for n in archive.get("nodes", []):
+        n["children_count"] = counts.get(str(n["run_id"]), 0)
+    return counts
+
+
+def format_archive_summary(summary: collections.abc.Mapping[str, Any]) -> str:
+    """Return concise Markdown representation of an archive summary dict."""
+    lines = [
+        f"## Campaign Lineage Archive (v{summary['schema_version']})",
+        f"- **Nodes:** {summary['n_nodes']} | **MAP-Elites cells:** {summary['n_elite_cells']}",
+        "- **Statuses:** "
+        + ", ".join(f"{k}={v}" for k, v in summary["status_counts"].items()),
+    ]
+    if summary.get("axis_family_counts"):
+        lines.append(
+            "- **Axis families:** "
+            + ", ".join(f"{k}={v}" for k, v in summary["axis_family_counts"].items())
+        )
+    if summary.get("axis_elites"):
+        lines.extend(
+            [
+                "\n| Inner Axis | Best Node | Value | Status |",
+                "| --- | --- | ---: | --- |",
+            ]
+        )
+        lines.extend(
+            f"| `{ax}` | `{it['run_id']}` | `{it['value']:.5f}` | `{it['status']}` |"
+            for ax, it in summary["axis_elites"].items()
+        )
+    return "\n".join(lines)
 
 
 def parse_iso_utc(raw: str | None) -> datetime.datetime | None:

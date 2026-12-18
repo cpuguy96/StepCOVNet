@@ -30,6 +30,14 @@ from tools import campaign_ratchet, campaign_ratchet_archive, campaign_ratchet_t
         "mgOod",
         "eval_e2e_multigenre",
         "ood_multigenre",
+        "cute100",
+        "ood198",
+        "sweet_3",
+        "mg_198",
+        "sweetarrows",
+        "mgood",
+        "blind_mg",
+        "blind_suite",
     ],
 )
 def test_blind_ood_firewall_rejects_inner_metrics_and_axes(metric_name: str) -> None:
@@ -52,7 +60,9 @@ def test_blind_ood_firewall_rejects_inner_metrics_and_axes(metric_name: str) -> 
         campaign_ratchet_archive.pick_parent(archive, target_axis=metric_name)
 
 
-@pytest.mark.parametrize("metric_name", ["good_metric", "mood_score", "id_allpad"])
+@pytest.mark.parametrize(
+    "metric_name", ["good_metric", "mood_score", "id_allpad", "id_mg134"]
+)
 def test_blind_ood_firewall_allows_non_ood_substrings(metric_name: str) -> None:
     assert not campaign_ratchet_archive.is_blind_ood_metric(metric_name)
     archive = campaign_ratchet_archive.create_empty_archive()
@@ -105,6 +115,18 @@ class CampaignRatchetArchiveTest(unittest.TestCase):
 
             path.write_text(json.dumps({"schema_version": 1, "nodes": {}}), "utf-8")
             with self.assertRaisesRegex(ValueError, "must be a list"):
+                campaign_ratchet_archive.load_archive(path)
+
+            path.write_text(
+                json.dumps(
+                    {
+                        "schema_version": 1,
+                        "nodes": [{"run_id": "bad", "metrics": {"cute100": 0.91}}],
+                    }
+                ),
+                "utf-8",
+            )
+            with self.assertRaisesRegex(ValueError, "Blind OOD"):
                 campaign_ratchet_archive.load_archive(path)
 
     def test_add_node_immutability_and_parent_constraints(self) -> None:
@@ -311,6 +333,56 @@ class CampaignRatchetArchiveTest(unittest.TestCase):
         self.assertIn("Campaign Lineage Archive", md)
         self.assertIn("`hold_f1`", md)
 
+    def test_ieee754_cell_boundary_and_composite_no_missing_inversion(self) -> None:
+        ck = campaign_ratchet_archive.cell_key_for_node(
+            {"metrics": {"id_allpad": 0.086}}
+        )
+        self.assertIn("allpad=0.0860", ck)
+
+        archive = campaign_ratchet_archive.create_empty_archive()
+        campaign_ratchet_archive.add_node(
+            archive,
+            run_id="more_eval_better",
+            axis_family="tri_ssl",
+            status="stepping_stone",
+            metrics={"id_allpad": 0.91641, "hold_f1": 0.38488, "jump_f1": 0.32109},
+        )
+        campaign_ratchet_archive.add_node(
+            archive,
+            run_id="less_eval_worse",
+            axis_family="tri_ssl",
+            status="stepping_stone",
+            metrics={"id_allpad": 0.91607},
+        )
+        picked = campaign_ratchet_archive.pick_parent(
+            archive, target_axis="composite", exploration_c=0.0
+        )
+        self.assertEqual(picked["run_id"], "more_eval_better")
+
+        # Unknown target_axis must raise instead of silently falling back.
+        with self.assertRaisesRegex(ValueError, "Unknown target_axis"):
+            campaign_ratchet_archive.pick_parent(archive, target_axis="not_an_axis")
+
+        # Missing-axis node (0.0) must not beat evaluated node with axis_norm == 0.0.
+        campaign_ratchet_archive.add_node(
+            archive,
+            run_id="hold_min_measured",
+            axis_family="hold_axis",
+            status="kept",
+            metrics={"id_allpad": 0.9100, "hold_f1": 0.20},
+        )
+        pick_hold = campaign_ratchet_archive.pick_parent(
+            archive, target_axis="hold_f1", exploration_c=0.0
+        )
+        self.assertEqual(pick_hold["run_id"], "more_eval_better")
+        # Stale stored children_count must be ignored in favor of live parent links.
+        archive["nodes"][0]["children_count"] = 999
+        pick_live = campaign_ratchet_archive.pick_parent(
+            archive, target_axis="hold_f1", exploration_c=0.5
+        )
+        self.assertEqual(pick_live["children_count"], 0)
+        self.assertEqual(pick_live["run_id"], "more_eval_better")
+
     def test_backfill_from_exp_fixture_and_repo_read_only(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             exp_dir = pathlib.Path(tmp)
@@ -322,12 +394,12 @@ class CampaignRatchetArchiveTest(unittest.TestCase):
                         "stage_tag: model + train",
                         "question: Does unreg Tri-SSL help?",
                         "status: FALSIFIED (stopped)",
-                        "outcome: AllPAD `0.91589 → 0.91565`, OOD Cute `0.99999`, Sweet3 `0.99999`",
+                        "outcome: AllPAD `0.91589 → 0.91565`; MG 134v `0.84997` HoldF1 `0.37571` JumpF1 `0.31907`; OOD Cute `0.99999`, Sweet3 `0.99999`",
                         "---",
                         "# EXP-20261218-01: Tri-SSL test",
                         "- **Date:** 2026-12-18 02:58:00",
                         "- **Parent:** [EXP-20261217-01](../2026-12-17/EXP-20261217-01.md)",
-                        "MG 134v `0.84997` HoldF1 `0.37571` JumpF1 `0.31907`",
+                        "| baseline_row | MG 134v `0.99900` HoldF1 `0.99900` |",
                     ]
                 ),
                 encoding="utf-8",
@@ -340,6 +412,8 @@ class CampaignRatchetArchiveTest(unittest.TestCase):
             self.assertEqual(node["axis_family"], "tri_ssl")
             self.assertAlmostEqual(node["metrics"]["id_allpad"], 0.91565)
             self.assertAlmostEqual(node["metrics"]["id_mg134"], 0.84997)
+            self.assertAlmostEqual(node["metrics"]["hold_f1"], 0.37571)
+            self.assertNotIn("0.99999", node["failure_reason"])
             for k in node["metrics"]:
                 self.assertFalse(campaign_ratchet_archive.is_blind_ood_metric(k))
 
@@ -349,9 +423,17 @@ class CampaignRatchetArchiveTest(unittest.TestCase):
 
         real_archive = campaign_ratchet_archive.backfill_from_exp()
         self.assertGreaterEqual(len(real_archive["nodes"]), 6)
+        by_id = {n["run_id"]: n for n in real_archive["nodes"]}
         for node in real_archive["nodes"]:
             for k in node["metrics"]:
                 self.assertFalse(campaign_ratchet_archive.is_blind_ood_metric(k))
+            low_reason = node["failure_reason"].lower()
+            for tok in ("cute", "sweet3", "mg ood", "blind mg", "0.88620", "ood"):
+                self.assertNotIn(tok, low_reason, f"{node['run_id']}: {low_reason}")
+        # Verify baseline rows from body tables are NOT misattributed to candidates.
+        self.assertNotIn("id_mg134", by_id["EXP-20261218-01"]["metrics"])
+        self.assertNotIn("hold_f1", by_id["EXP-20261218-02"]["metrics"])
+        self.assertNotIn("jump_f1", by_id["EXP-20261218-02"]["metrics"])
 
     def test_cli_via_campaign_ratchet_dispatch(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

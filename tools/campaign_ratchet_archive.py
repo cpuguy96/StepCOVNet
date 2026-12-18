@@ -25,11 +25,15 @@ validate_inner_metrics = campaign_ratchet_types.validate_inner_metrics
 latency_bucket = campaign_ratchet_types.latency_bucket
 cell_key_for_node = campaign_ratchet_types.cell_key_for_node
 compute_map_elites = campaign_ratchet_types.compute_map_elites
+format_archive_summary = campaign_ratchet_types.format_archive_summary
 summarize_sibling_failures = campaign_ratchet_types.summarize_sibling_failures
 _coerce_float = campaign_ratchet_types.coerce_finite_float
 _safe_metrics = campaign_ratchet_types.safe_inner_metrics
 _util = campaign_ratchet_types.metric_utility
 _comp_score = campaign_ratchet_types.node_composite_score
+_axis_bounds = campaign_ratchet_types.compute_axis_bounds
+_redact_ood_clauses = campaign_ratchet_types.redact_ood_clauses
+_sync_children_counts = campaign_ratchet_types.sync_children_counts
 ARCHIVE_SUBCOMMANDS = ("add-node", "pick-parent", "summary", "backfill-from-exp")
 DEFAULT_EXP_DIRS = (
     "docs/research/experiments/2026-12-16",
@@ -131,6 +135,13 @@ def load_archive(path: str | pathlib.Path = DEFAULT_ARCHIVE_PATH) -> dict[str, A
     if not isinstance(raw, dict):
         raise ValueError(f"Archive JSON at {target} must be an object.")
     _check_schema(raw)
+    for n in raw["nodes"]:
+        for k in n.get("metrics") or {}:
+            if is_blind_ood_metric(str(k)):
+                raise ValueError(
+                    f"Blind OOD metric {k!r} found in inner metrics of {n.get('run_id')!r}."
+                )
+    _sync_children_counts(raw)
     raw["elites"] = compute_map_elites(raw)
     return raw
 
@@ -209,12 +220,7 @@ def add_node(
         outer_promotion_metrics=outer,
     ).as_dict()
     archive["nodes"].append(node)
-    counts: dict[str, int] = {}
-    for n in archive["nodes"]:
-        if n.get("parent_id"):
-            counts[str(n["parent_id"])] = counts.get(str(n["parent_id"]), 0) + 1
-    for n in archive["nodes"]:
-        n["children_count"] = counts.get(str(n["run_id"]), 0)
+    _sync_children_counts(archive)
     archive["elites"] = compute_map_elites(archive)
     archive["updated_utc"] = _utc_now()
     return node
@@ -250,25 +256,38 @@ def pick_parent(
     ]
     if not cands:
         raise ValueError("No eligible non-falsified parent nodes in archive.")
+    nodes = archive.get("nodes", [])
+    known_fams = {str(n.get("axis_family", "general")) for n in nodes}
+    if axis != "composite" and axis not in INNER_METRIC_KEYS and axis not in known_fams:
+        raise ValueError(
+            f"Unknown target_axis {axis!r}; expected 'composite', an inner metric, or a known axis_family."
+        )
     fam_n: dict[str, int] = {}
     cell_n: dict[str, int] = {}
-    for n in archive.get("nodes", []):
+    live_children: dict[str, int] = {}
+    for n in nodes:
         fam = str(n.get("axis_family", "general"))
         fam_n[fam] = fam_n.get(fam, 0) + 1
         ck = cell_key_for_node(n)
         cell_n[ck] = cell_n.get(ck, 0) + 1
-    comp_norm = _minmax({str(n["run_id"]): _comp_score(n) for n in cands})
+        if n.get("parent_id"):
+            pid = str(n["parent_id"])
+            live_children[pid] = live_children.get(pid, 0) + 1
+    bounds = _axis_bounds(nodes)
+    comp_norm = _minmax({str(n["run_id"]): _comp_score(n, bounds) for n in cands})
+    has_axis: dict[str, bool] = {}
     if axis in INNER_METRIC_KEYS:
-        axis_norm = _minmax(
-            {
-                str(n["run_id"]): _util(axis, m[axis])
-                for n in cands
-                if axis in (m := _safe_metrics(n))
-            }
-        )
-        norms = {rid: axis_norm.get(rid, 0.5 * comp_norm[rid]) for rid in comp_norm}
+        axis_vals = {
+            str(n["run_id"]): _util(axis, m[axis])
+            for n in cands
+            if axis in (m := _safe_metrics(n))
+        }
+        axis_norm = _minmax(axis_vals)
+        norms = {rid: axis_norm.get(rid, 0.0) for rid in comp_norm}
+        has_axis = {rid: rid in axis_vals for rid in comp_norm}
     else:
         norms = comp_norm
+        has_axis = dict.fromkeys(comp_norm, True)
     ranked: list[dict[str, Any]] = []
     for n in cands:
         rid, fam, ck = (
@@ -276,7 +295,7 @@ def pick_parent(
             str(n.get("axis_family", "general")),
             cell_key_for_node(n),
         )
-        cc = max(0, int(n.get("children_count", 0)))
+        cc = live_children.get(rid, 0)
         nov = 0.5 / math.sqrt(max(1, fam_n.get(fam, 1))) + 0.5 / math.sqrt(
             max(1, cell_n.get(ck, 1))
         )
@@ -289,6 +308,7 @@ def pick_parent(
                 "status": str(n.get("status", "")),
                 "axis_family": fam,
                 "phase": str(n.get("phase", "")),
+                "has_target_axis": has_axis[rid],
                 "score": round(ns + exp_c * (nov / math.sqrt(1.0 + cc)), 6),
                 "norm_score": round(ns, 6),
                 "novelty": round(nov, 6),
@@ -297,7 +317,13 @@ def pick_parent(
             }
         )
     ranked.sort(
-        key=lambda r: (-r["score"], -r["norm_score"], r["children_count"], r["run_id"])
+        key=lambda r: (
+            -r["score"],
+            not r["has_target_axis"],
+            -r["norm_score"],
+            r["children_count"],
+            r["run_id"],
+        )
     )
     winner = dict(ranked[0])
     winner.update(
@@ -348,33 +374,6 @@ def summarize_archive(archive: collections.abc.Mapping[str, Any]) -> dict[str, A
     }
 
 
-def format_archive_summary(summary: collections.abc.Mapping[str, Any]) -> str:
-    """Return concise Markdown representation of an archive summary dict."""
-    lines = [
-        f"## Campaign Lineage Archive (v{summary['schema_version']})",
-        f"- **Nodes:** {summary['n_nodes']} | **MAP-Elites cells:** {summary['n_elite_cells']}",
-        "- **Statuses:** "
-        + ", ".join(f"{k}={v}" for k, v in summary["status_counts"].items()),
-    ]
-    if summary.get("axis_family_counts"):
-        lines.append(
-            "- **Axis families:** "
-            + ", ".join(f"{k}={v}" for k, v in summary["axis_family_counts"].items())
-        )
-    if summary.get("axis_elites"):
-        lines.extend(
-            [
-                "\n| Inner Axis | Best Node | Value | Status |",
-                "| --- | --- | ---: | --- |",
-            ]
-        )
-        lines.extend(
-            f"| `{ax}` | `{it['run_id']}` | `{it['value']:.5f}` | `{it['status']}` |"
-            for ax, it in summary["axis_elites"].items()
-        )
-    return "\n".join(lines)
-
-
 def _parse_exp_file(path: pathlib.Path) -> dict[str, Any]:
     text, run_id = path.read_text(encoding="utf-8"), path.stem
     fm_m = _FRONTMATTER_RE.match(text)
@@ -412,17 +411,19 @@ def _parse_exp_file(path: pathlib.Path) -> dict[str, Any]:
         (("tri-ssl", "mert_channel_dropout", "trissl"), "tri_ssl"),
     )
     family = next((lbl for ks, lbl in rules if any(k in low for k in ks)), "general")
-    headline, blob = f"{out}\n{raw_st}", f"{out}\n{text}"
+    # Extract strictly from structured frontmatter (never scan baseline body tables).
+    headline = f"{out}\n{fm.get('status', '')}" if fm else ""
     metrics: dict[str, float] = {}
-    if am := (
-        _ALLPAD_ARROW_RE.search(headline)
-        or _ALLPAD_ARROW_RE.search(text)
-        or _ALLPAD_VAL_RE.search(headline)
+    if headline and (
+        am := _ALLPAD_ARROW_RE.search(headline) or _ALLPAD_VAL_RE.search(headline)
     ):
         metrics["id_allpad"] = float(am.group(1))
-    for key, pats in _METRIC_PATTERNS.items():
-        if m := next((p.search(blob) for p in pats if p.search(blob)), None):
-            metrics[key] = float(m.group(1))
+    if headline:
+        for key, pats in _METRIC_PATTERNS.items():
+            if m := next(
+                (p.search(headline) for p in pats if p.search(headline)), None
+            ):
+                metrics[key] = float(m.group(1))
     ts = (
         (
             date_m.group(1).strip().replace(" ", "T")
@@ -440,14 +441,14 @@ def _parse_exp_file(path: pathlib.Path) -> dict[str, Any]:
     return {
         "run_id": run_id,
         "parent_id": parents[0] if parents else None,
-        "hypothesis": hyp,
+        "hypothesis": _redact_ood_clauses(hyp) or "(outer-gate question redacted)",
         "axis_family": family,
         "phase": fm.get("stage_tag")
         or (tags_m.group(1).replace("`", "").strip() if tags_m else ""),
         "status": status,
         "metrics": metrics,
         "failure_reason": (
-            re.sub(r"\s+", " ", out or raw_st).strip()[:240]
+            _redact_ood_clauses(out or raw_st)
             if status in ("falsified", "stepping_stone")
             else ""
         ),
