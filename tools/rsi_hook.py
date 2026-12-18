@@ -112,6 +112,8 @@ _DEFER_INSTEAD_OF_ACT_RE = re.compile(
     re.IGNORECASE,
 )
 _INLINE_CODE_SPAN_RE = re.compile(r"`[^`\n]+`")
+_ADVISORY_LINE_RE = re.compile(r"If any xdist worker crashed \('worker gwN crashed'")
+_GREP_LISTING_LINE_RE = re.compile(r"^\s*(?:[^\s:]+:)?\d+[:-]")
 _EDIT_TOOLS = frozenset({"edit_file", "write_file"})
 _DESTRUCTIVE_OR_CHOICE_RE = re.compile(
     r"\b(?:force[- ]push|reset\s+--hard|delete|drop\s+table|rm\s+-rf|choose\s+between)\b",
@@ -216,6 +218,24 @@ def _strip_diff_and_code_listing_lines(text: str) -> str:
     return "\n".join(cleaned)
 
 
+def _strip_advisory_and_grep_listing_lines(text: str, command_hint: str) -> str:
+    """Drop pre_submit advisory banners and ``grep -n`` source listings.
+
+    pre_submit prints a fixed "If any xdist worker crashed (... SIGKILL / OOM)"
+    hint on every pytest failure, and ``grep``/``rg`` over hook/test sources
+    echo the anomaly regex literals themselves; neither is a live anomaly.
+    """
+    is_grep = bool(re.search(r"(?:^|[\s;&|(])(?:grep|rg)\s", command_hint))
+    kept: list[str] = []
+    for line in text.splitlines():
+        if _ADVISORY_LINE_RE.search(line):
+            continue
+        if is_grep and _GREP_LISTING_LINE_RE.match(line):
+            continue
+        kept.append(line)
+    return "\n".join(kept)
+
+
 def detect_anomalies_in_text(
     text: str,
     *,
@@ -229,6 +249,7 @@ def detect_anomalies_in_text(
         or re.search(r"\bgit\s+(?:diff|show)\b", command_hint)
     ):
         text = _strip_diff_and_code_listing_lines(text)
+    text = _strip_advisory_and_grep_listing_lines(text, command_hint)
     hits: list[str] = []
     for label, pattern in _ANOMALY_PATTERNS:
         if label == "CRITICAL_EXIT_NONZERO":

@@ -706,6 +706,32 @@ def test_detect_anomalies_ignores_git_diff_lines() -> None:
     assert rsi_hook.detect_anomalies_in_text(diff_out, command_hint="git diff") == []
 
 
+def test_detect_anomalies_ignores_pre_submit_advisory_banner() -> None:
+    out = (
+        "FAILED tests/x_test.py::test_y - AssertionError\n"
+        "[PRE-SUBMIT FAILURE] pytest -n 4 exited 1 (MemAvailable=12.98 GiB).\n"
+        "  If any xdist worker crashed ('worker gwN crashed' / SIGKILL / OOM), "
+        "do NOT dismiss as transient/flaky.\n"
+    )
+    assert "OOM_OR_SIGKILL" not in rsi_hook.detect_anomalies_in_text(out)
+    real = out + "Killed process 1234 (python) total-vm:9GB\n"
+    assert "OOM_OR_SIGKILL" in rsi_hook.detect_anomalies_in_text(real)
+
+
+def test_detect_anomalies_ignores_grep_source_listings_only_for_grep() -> None:
+    listing = (
+        'tools/rsi_hook.py:76:            r"WDDM/VRAM spillover risk|OOM SIGKILL risk"\n'
+        '692:    assert "LOG_STALL" in rsi_hook.detect_anomalies_in_text(\n'
+    )
+    assert (
+        rsi_hook.detect_anomalies_in_text(listing, command_hint="grep -n LOG_STALL x")
+        == []
+    )
+    assert "LOG_STALL" in rsi_hook.detect_anomalies_in_text(
+        listing, command_hint="python run.py"
+    )
+
+
 def test_main_logs_unexpected_error_to_stderr(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
