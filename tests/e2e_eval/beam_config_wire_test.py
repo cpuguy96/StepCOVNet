@@ -1,5 +1,3 @@
-"""End-to-end wiring and single-vs-batched parity tests for Phase 1F beam_config."""
-
 from __future__ import annotations
 
 from unittest import mock

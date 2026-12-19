@@ -152,6 +152,7 @@ def test_full_cascade_pass_pick_parent_and_archive_cleanup() -> None:
             stage1_cmd=s1_cmd,
             stage2_cmd=s2_cmd,
             adversarial_cmd=adv_cmd,
+            stage0_timeout_sec=60.0,
             promote_on_pass=True,
         )
         result = worktree_evolve.run_cascade(cfg)
@@ -218,6 +219,7 @@ def test_stage0_fail_fast_falsifies_and_cleans_worktree() -> None:
                 f"import pathlib; pathlib.Path({str(marker)!r}).write_text('ran')",
             ],
             stage2_cmd=[sys.executable, "-c", "raise SystemExit(0)"],
+            stage0_timeout_sec=60.0,
         )
         result = worktree_evolve.run_cascade(cfg)
 
