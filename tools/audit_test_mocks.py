@@ -1,16 +1,19 @@
 #!/usr/bin/env python3
 """AST ratchet blocking new private-helper and un-specced mocks in ``tests/``.
 
-Scans ``tests/**/*_test.py`` for:
+Scans ``tests/**/*_test.py`` and ``tests/**/test_*.py`` for:
   1. ``private_patches``: ``monkeypatch.setattr`` (2- or 3-arg) or
      ``mock.patch`` / ``patch.object`` targeting an attribute starting with
      ``_`` (excluding dunder ``__...__``).
   2. ``unspecced_patches``: ``mock.patch`` / ``patch.object`` lacking
      ``autospec=True`` or ``spec_set=True`` (when not using positional ``new``,
      ``new=``, or ``new_callable=`` constant replacement).
+  3. ``unspecced_mocks``: bare or module-qualified ``Mock()`` / ``MagicMock()`` /
+     ``AsyncMock()`` calls with no positional ``spec`` argument and neither
+     ``spec=`` nor ``spec_set=`` keyword argument.
 
 Strict ratchet rules against ``configs/ci/mock_hygiene_baseline.json``:
-  - Files NOT in the baseline must have 0 private and 0 un-specced patches.
+  - Files NOT in the baseline must have 0 findings across all tracked kinds.
   - Files IN the baseline must have counts <= their baseline values.
 """
 
@@ -25,14 +28,20 @@ import sys
 
 REPO = pathlib.Path(__file__).resolve().parents[1]
 DEFAULT_BASELINE_REL = pathlib.PurePosixPath("configs/ci/mock_hygiene_baseline.json")
-_PREFILTER_TOKENS = ("patch", "setattr")
+_PREFILTER_TOKENS = ("patch", "setattr", "Mock(", "MagicMock(", "AsyncMock(")
 _SPECCED_KWARGS = frozenset({"autospec", "spec_set"})
 _SPEC_KWARGS = frozenset({"spec", "spec_set"})
 _DEFAULT_NAMES = frozenset({"DEFAULT"})
+_DEFAULT_MOCK_ALIASES = frozenset({"mock"})
 _MULTIPLE_META_KWARGS = frozenset(
     {"autospec", "spec", "spec_set", "create", "new_callable"}
 )
 _MOCK_FACTORY_NAMES = frozenset({"Mock", "MagicMock", "AsyncMock"})
+_UNSPECCED_MOCK_HINT = (
+    "missing spec; use unittest.mock.create_autospec(..., instance=True) "
+    "(preferred for functions/classes — validates method signatures recursively), "
+    "spec_set=/spec=, or types.SimpleNamespace(...) for plain data stubs"
+)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -52,12 +61,22 @@ class FileMockCounts:
 
     private_patches: int = 0
     unspecced_patches: int = 0
+    unspecced_mocks: int = 0
 
     def as_dict(self) -> dict[str, int]:
         return {
             "private_patches": self.private_patches,
             "unspecced_patches": self.unspecced_patches,
+            "unspecced_mocks": self.unspecced_mocks,
         }
+
+    @property
+    def as_tuple(self) -> tuple[int, int, int]:
+        return (self.private_patches, self.unspecced_patches, self.unspecced_mocks)
+
+    @property
+    def total(self) -> int:
+        return sum(self.as_tuple)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -93,25 +112,28 @@ def _kwarg_node(call: ast.Call, name: str) -> ast.AST | None:
     return None
 
 
-def _is_patch_func(node: ast.AST) -> bool:
-    """Return True for ``patch``, ``mock.patch``, or ``unittest.mock.patch``."""
-    return (isinstance(node, ast.Name) and node.id == "patch") or (
-        isinstance(node, ast.Attribute)
-        and node.attr == "patch"
-        and _is_mock_module(node.value)
-    )
+def _collect_mock_aliases(tree: ast.AST) -> frozenset[str]:
+    aliases = set(_DEFAULT_MOCK_ALIASES)
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            aliases.update(
+                a.asname
+                for a in node.names
+                if a.name in ("unittest.mock", "mock") and a.asname
+            )
+        elif isinstance(node, ast.ImportFrom) and node.module == "unittest":
+            aliases.update(
+                a.asname for a in node.names if a.name == "mock" and a.asname
+            )
+    return frozenset(aliases)
 
 
-def _is_monkeypatch_setattr(node: ast.AST) -> bool:
-    if not (isinstance(node, ast.Attribute) and node.attr == "setattr"):
-        return False
-    if isinstance(node.value, ast.Name) and node.value.id == "monkeypatch":
-        return True
-    return isinstance(node.value, ast.Attribute) and node.value.attr == "monkeypatch"
+def _is_falsy_constant(node: ast.AST) -> bool:
+    return isinstance(node, ast.Constant) and node.value in (False, None)
 
 
-def _is_mock_module(node: ast.AST) -> bool:
-    if isinstance(node, ast.Name) and node.id == "mock":
+def _is_mock_module(node: ast.AST, aliases: frozenset[str]) -> bool:
+    if isinstance(node, ast.Name) and node.id in aliases:
         return True
     return (
         isinstance(node, ast.Attribute)
@@ -121,45 +143,70 @@ def _is_mock_module(node: ast.AST) -> bool:
     )
 
 
-def _is_mock_symbol(node: ast.AST, names: frozenset[str]) -> bool:
+def _is_patch_func(node: ast.AST, aliases: frozenset[str]) -> bool:
+    """Return True for ``patch``, ``mock.patch``, or ``unittest.mock.patch``."""
+    return (isinstance(node, ast.Name) and node.id == "patch") or (
+        isinstance(node, ast.Attribute)
+        and node.attr == "patch"
+        and _is_mock_module(node.value, aliases)
+    )
+
+
+def _is_monkeypatch_setattr(node: ast.AST) -> bool:
+    if not (isinstance(node, ast.Attribute) and node.attr == "setattr"):
+        return False
+    return (isinstance(node.value, ast.Name) and node.value.id == "monkeypatch") or (
+        isinstance(node.value, ast.Attribute) and node.value.attr == "monkeypatch"
+    )
+
+
+def _is_mock_symbol(
+    node: ast.AST, names: frozenset[str], aliases: frozenset[str]
+) -> bool:
     if isinstance(node, ast.Name):
         return node.id in names
     return (
         isinstance(node, ast.Attribute)
         and node.attr in names
-        and _is_mock_module(node.value)
+        and _is_mock_module(node.value, aliases)
     )
 
 
 def _has_truthy_kwarg(call: ast.Call, names: frozenset[str]) -> bool:
     return any(
-        kw.arg in names
-        and not (isinstance(kw.value, ast.Constant) and kw.value.value in (False, None))
-        for kw in call.keywords
+        kw.arg in names and not _is_falsy_constant(kw.value) for kw in call.keywords
     )
 
 
-def _is_unspecced_mock_call(node: ast.AST) -> bool:
+def _has_spec_arg(call: ast.Call) -> bool:
+    if call.args and not _is_falsy_constant(call.args[0]):
+        return True
+    return _has_truthy_kwarg(call, _SPEC_KWARGS)
+
+
+def _is_unspecced_mock_call(node: ast.AST, aliases: frozenset[str]) -> bool:
     return (
         isinstance(node, ast.Call)
-        and _is_mock_symbol(node.func, _MOCK_FACTORY_NAMES)
-        and not _has_truthy_kwarg(node, _SPEC_KWARGS)
+        and _is_mock_symbol(node.func, _MOCK_FACTORY_NAMES, aliases)
+        and not _has_spec_arg(node)
     )
 
 
-def _has_spec_or_replacement(call: ast.Call, *, positional_new_idx: int) -> bool:
-    new_node = (
-        call.args[positional_new_idx]
-        if len(call.args) > positional_new_idx
-        else _kwarg_node(call, "new")
-    )
+def _patch_new_arg(call: ast.Call, pos_idx: int) -> ast.AST | None:
+    return call.args[pos_idx] if len(call.args) > pos_idx else _kwarg_node(call, "new")
+
+
+def _has_spec_or_replacement(
+    call: ast.Call, pos_idx: int, aliases: frozenset[str]
+) -> bool:
+    new_node = _patch_new_arg(call, pos_idx)
     if new_node is not None:
-        if _is_unspecced_mock_call(new_node):
+        if _is_unspecced_mock_call(new_node, aliases):
             return False
-        if not _is_mock_symbol(new_node, _DEFAULT_NAMES):
+        if not _is_mock_symbol(new_node, _DEFAULT_NAMES, aliases):
             return True
-    elif (nc_node := _kwarg_node(call, "new_callable")) is not None and (
-        not _is_mock_symbol(nc_node, _MOCK_FACTORY_NAMES)
+    elif (nc := _kwarg_node(call, "new_callable")) is not None and not _is_mock_symbol(
+        nc, _MOCK_FACTORY_NAMES, aliases
     ):
         return True
     return _has_truthy_kwarg(call, _SPECCED_KWARGS)
@@ -185,15 +232,24 @@ def _extract_setattr_target(node: ast.Call) -> tuple[str | None, str]:
 
 
 def _patch_findings(
-    rel: str, node: ast.Call, *, attr: str | None, detail: str, pos_idx: int
+    rel: str,
+    node: ast.Call,
+    attr: str | None,
+    detail: str,
+    pos_idx: int,
+    aliases: frozenset[str],
+    skip_mock_ids: set[int],
 ) -> list[MockFinding]:
     ln, col = node.lineno, node.col_offset
     out: list[MockFinding] = []
     if attr is not None and _is_private_attr(attr):
         out.append(MockFinding(rel, ln, col, "private_patches", detail))
-    if not _has_spec_or_replacement(node, positional_new_idx=pos_idx):
+    if not _has_spec_or_replacement(node, pos_idx, aliases):
         msg = f"{detail} missing autospec=True/spec_set=True"
         out.append(MockFinding(rel, ln, col, "unspecced_patches", msg))
+        new_node = _patch_new_arg(node, pos_idx)
+        if new_node is not None and _is_unspecced_mock_call(new_node, aliases):
+            skip_mock_ids.add(id(new_node))
     return out
 
 
@@ -201,10 +257,12 @@ def scan_source(source: str, rel_posix: str) -> list[MockFinding]:
     """AST-scan Python test source text for mock-hygiene anti-patterns."""
     if not any(tok in source for tok in _PREFILTER_TOKENS):
         return []
+    tree = ast.parse(source, filename=rel_posix)
+    aliases = _collect_mock_aliases(tree)
+    calls = [node for node in ast.walk(tree) if isinstance(node, ast.Call)]
     findings: list[MockFinding] = []
-    for node in ast.walk(ast.parse(source, filename=rel_posix)):
-        if not isinstance(node, ast.Call):
-            continue
+    skip_mock_ids: set[int] = set()
+    for node in calls:
         func, ln, col = node.func, node.lineno, node.col_offset
         if _is_monkeypatch_setattr(func):
             attr, detail = _extract_setattr_target(node)
@@ -212,27 +270,25 @@ def scan_source(source: str, rel_posix: str) -> list[MockFinding]:
                 findings.append(
                     MockFinding(rel_posix, ln, col, "private_patches", detail)
                 )
-        elif _is_patch_func(func):
-            raw = (
-                _str_constant(node.args[0])
-                if node.args
-                else _str_constant(_kwarg_node(node, "target"))
+        elif _is_patch_func(func, aliases):
+            raw = _str_constant(
+                node.args[0] if node.args else _kwarg_node(node, "target")
             )
             a = raw.rsplit(".", 1)[-1] if raw is not None else None
             d = f'patch("{raw or "<dynamic>"}")'
             findings.extend(
-                _patch_findings(rel_posix, node, attr=a, detail=d, pos_idx=1)
+                _patch_findings(rel_posix, node, a, d, 1, aliases, skip_mock_ids)
             )
-        elif isinstance(func, ast.Attribute) and _is_patch_func(func.value):
+        elif isinstance(func, ast.Attribute) and _is_patch_func(func.value, aliases):
             if func.attr == "object":
-                raw = (
-                    _str_constant(node.args[1])
+                raw = _str_constant(
+                    node.args[1]
                     if len(node.args) >= 2
-                    else _str_constant(_kwarg_node(node, "attribute"))
+                    else _kwarg_node(node, "attribute")
                 )
                 d = f'patch.object(..., "{raw or "<dynamic>"}")'
                 findings.extend(
-                    _patch_findings(rel_posix, node, attr=raw, detail=d, pos_idx=2)
+                    _patch_findings(rel_posix, node, raw, d, 2, aliases, skip_mock_ids)
                 )
             elif func.attr == "multiple":
                 has_spec = _has_truthy_kwarg(node, _SPECCED_KWARGS)
@@ -244,18 +300,25 @@ def scan_source(source: str, rel_posix: str) -> list[MockFinding]:
                         findings.append(
                             MockFinding(rel_posix, ln, col, "private_patches", d)
                         )
-                    if _is_unspecced_mock_call(kw.value) or (
-                        _is_mock_symbol(kw.value, _DEFAULT_NAMES) and not has_spec
+                    is_unspec = _is_unspecced_mock_call(kw.value, aliases)
+                    if is_unspec or (
+                        _is_mock_symbol(kw.value, _DEFAULT_NAMES, aliases)
+                        and not has_spec
                     ):
+                        if is_unspec:
+                            skip_mock_ids.add(id(kw.value))
+                        msg = f"{d} missing autospec=True/spec_set=True"
                         findings.append(
-                            MockFinding(
-                                rel_posix,
-                                ln,
-                                col,
-                                "unspecced_patches",
-                                f"{d} missing autospec=True/spec_set=True",
-                            )
+                            MockFinding(rel_posix, ln, col, "unspecced_patches", msg)
                         )
+    for node in calls:
+        if id(node) not in skip_mock_ids and _is_unspecced_mock_call(node, aliases):
+            detail = f"{ast.unparse(node.func)}(...) {_UNSPECCED_MOCK_HINT}"
+            findings.append(
+                MockFinding(
+                    rel_posix, node.lineno, node.col_offset, "unspecced_mocks", detail
+                )
+            )
     findings.sort(key=lambda f: (f.lineno, f.col, f.kind))
     return findings
 
@@ -288,6 +351,7 @@ def load_baseline(baseline_path: pathlib.Path) -> dict[str, FileMockCounts]:
         baseline[str(rel)] = FileMockCounts(
             private_patches=int(entry.get("private_patches", 0)),
             unspecced_patches=int(entry.get("unspecced_patches", 0)),
+            unspecced_mocks=int(entry.get("unspecced_mocks", 0)),
         )
     return baseline
 
@@ -300,8 +364,7 @@ def write_baseline(
     entries = [
         f"    {json.dumps(rel)}: {json.dumps(counts_by_file[rel].as_dict())}"
         for rel in sorted(counts_by_file)
-        if counts_by_file[rel].private_patches > 0
-        or counts_by_file[rel].unspecced_patches > 0
+        if counts_by_file[rel].total > 0
     ]
     if entries:
         body = '{\n  "version": 1,\n  "files": {\n' + ",\n".join(entries) + "\n  }\n}\n"
@@ -329,8 +392,11 @@ def audit_repo(
         if findings:
             priv = sum(1 for f in findings if f.kind == "private_patches")
             unspec = sum(1 for f in findings if f.kind == "unspecced_patches")
+            unspec_mock = sum(1 for f in findings if f.kind == "unspecced_mocks")
             counts_by_file[rel] = FileMockCounts(
-                private_patches=priv, unspecced_patches=unspec
+                private_patches=priv,
+                unspecced_patches=unspec,
+                unspecced_mocks=unspec_mock,
             )
             findings_by_file[rel] = findings
 
@@ -340,15 +406,9 @@ def audit_repo(
     for rel in all_keys:
         cur = counts_by_file.get(rel, FileMockCounts())
         base = baseline.get(rel, FileMockCounts())
-        if (
-            cur.private_patches > base.private_patches
-            or cur.unspecced_patches > base.unspecced_patches
-        ):
+        if any(c > b for c, b in zip(cur.as_tuple, base.as_tuple, strict=True)):
             regressions.append(rel)
-        elif (
-            cur.private_patches < base.private_patches
-            or cur.unspecced_patches < base.unspecced_patches
-        ):
+        elif any(c < b for c, b in zip(cur.as_tuple, base.as_tuple, strict=True)):
             improvements.append(rel)
 
     return RatchetResult(
@@ -408,6 +468,7 @@ def main(argv: list[str] | None = None) -> int:
 
     total_priv = sum(c.private_patches for c in result.counts_by_file.values())
     total_unspec = sum(c.unspecced_patches for c in result.counts_by_file.values())
+    total_unspec_mocks = sum(c.unspecced_mocks for c in result.counts_by_file.values())
 
     if args.update_baseline:
         if baseline_exists and result.regressions and not args.allow_increase:
@@ -420,26 +481,29 @@ def main(argv: list[str] | None = None) -> int:
         write_baseline(baseline_path, result.counts_by_file)
         print(
             f"Updated {baseline_path} ({len(result.counts_by_file)} files, "
-            f"private={total_priv}, unspecced={total_unspec})."
+            f"private={total_priv}, unspecced={total_unspec}, "
+            f"unspecced_mocks={total_unspec_mocks})."
         )
         return 0
 
     print(
         f"Checked {result.total_files} test files ({result.scanned_files} AST-parsed): "
-        f"private={total_priv}, unspecced={total_unspec} across "
+        f"private={total_priv}, unspecced={total_unspec}, "
+        f"unspecced_mocks={total_unspec_mocks} across "
         f"{len(result.counts_by_file)} legacy files."
     )
 
     if args.report and result.counts_by_file:
         ranked = sorted(
             result.counts_by_file.items(),
-            key=lambda kv: (-(kv[1].private_patches + kv[1].unspecced_patches), kv[0]),
+            key=lambda kv: (-kv[1].total, kv[0]),
         )[:15]
         print("\nTop legacy mock-hygiene files:")
         for rel, counts in ranked:
             print(
                 f"  {rel}: private={counts.private_patches}, "
-                f"unspecced={counts.unspecced_patches}"
+                f"unspecced={counts.unspecced_patches}, "
+                f"unspecced_mocks={counts.unspecced_mocks}"
             )
 
     if result.improvements:
@@ -455,7 +519,8 @@ def main(argv: list[str] | None = None) -> int:
             base = baseline.get(rel, FileMockCounts())
             print(
                 f"  {rel}: private {base.private_patches}->{cur.private_patches}, "
-                f"unspecced {base.unspecced_patches}->{cur.unspecced_patches}",
+                f"unspecced {base.unspecced_patches}->{cur.unspecced_patches}, "
+                f"unspecced_mocks {base.unspecced_mocks}->{cur.unspecced_mocks}",
                 file=sys.stderr,
             )
             for finding in result.findings_by_file.get(rel, []):

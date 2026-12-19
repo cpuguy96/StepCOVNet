@@ -77,7 +77,11 @@ def test_ratchet_blocks_new_file_and_baseline_increase_and_allows_decrease(
     )
     data = json.loads(baseline_path.read_text(encoding="utf-8"))
     assert data["files"] == {
-        "tests/legacy_test.py": {"private_patches": 0, "unspecced_patches": 1}
+        "tests/legacy_test.py": {
+            "private_patches": 0,
+            "unspecced_patches": 1,
+            "unspecced_mocks": 0,
+        }
     }
 
     # Exact match passes.
@@ -215,3 +219,158 @@ def test_scan_source_flags_kwarg_setattr_multiple_unspecced_new_and_test_prefix(
     _write(tmp_path / "tests" / "helper.py", "")
     rels = [p.relative_to(tmp_path).as_posix() for p in atm.iter_test_files(tmp_path)]
     assert rels == ["tests/a_test.py", "tests/test_b.py", "tests/test_both_test.py"]
+
+
+def test_scan_source_flags_unspecced_mocks_and_allows_specced_or_stubs() -> None:
+    sample = "\n".join(
+        [
+            "import types",
+            "import unittest.mock",
+            "import unittest.mock as _mock",
+            "from unittest import mock",
+            "from unittest.mock import AsyncMock, MagicMock, Mock, create_autospec",
+            "class MyClass: ...",
+            "def fn(x: int) -> int: return x",
+            "def t():",
+            "    Mock()",
+            "    MagicMock()",
+            "    AsyncMock()",
+            "    mock.Mock(return_value=1)",
+            "    unittest.mock.MagicMock()",
+            "    _mock.MagicMock()",
+            "    Mock(None)",
+            "    Mock(False)",
+            "    MagicMock(spec=None)",
+            "    AsyncMock(spec_set=False)",
+            "    create_autospec(fn)",
+            "    mock.create_autospec(MyClass, instance=True)",
+            "    Mock(MyClass)",
+            "    Mock(spec=MyClass)",
+            "    MagicMock(spec_set=MyClass)",
+            "    AsyncMock(spec_set=MyClass)",
+            "    types.SimpleNamespace(a=1)",
+            "    mock.patch('pkg.mod.fn', new=mock.create_autospec(MyClass, instance=True))",
+            "    mock.patch('pkg.mod.fn', new=MagicMock(MyClass))",
+            "    mock.patch('pkg.mod.fn', new=MagicMock())",
+        ]
+    )
+    findings = atm.scan_source(sample, "tests/mocks_test.py")
+    by_line = [(f.lineno, f.kind) for f in findings]
+    assert by_line == [
+        (9, "unspecced_mocks"),
+        (10, "unspecced_mocks"),
+        (11, "unspecced_mocks"),
+        (12, "unspecced_mocks"),
+        (13, "unspecced_mocks"),
+        (14, "unspecced_mocks"),
+        (15, "unspecced_mocks"),
+        (16, "unspecced_mocks"),
+        (17, "unspecced_mocks"),
+        (18, "unspecced_mocks"),
+        (28, "unspecced_patches"),
+    ]
+    mock_detail = findings[0].detail
+    assert "unittest.mock.create_autospec(..., instance=True)" in mock_detail
+    assert "spec_set=/spec=" in mock_detail
+    assert "types.SimpleNamespace(...)" in mock_detail
+
+
+def test_unspecced_mocks_ratchet_and_legacy_baseline_default_zero(
+    tmp_path: pathlib.Path,
+) -> None:
+    baseline_path = tmp_path / "configs" / "ci" / "mock_hygiene_baseline.json"
+    baseline_path.parent.mkdir(parents=True, exist_ok=True)
+    # Legacy schema omits "unspecced_mocks" -> must default to 0.
+    baseline_path.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "files": {
+                    "tests/legacy_test.py": {
+                        "private_patches": 1,
+                        "unspecced_patches": 0,
+                    }
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    legacy = _write(
+        tmp_path / "tests" / "legacy_test.py",
+        'def test_a(monkeypatch, mod):\n    monkeypatch.setattr(mod, "_priv", 1)\n',
+    )
+    # Exact match passes when unspecced_mocks is omitted from legacy baseline.
+    assert (
+        atm.main(["--repo-root", str(tmp_path), "--baseline", str(baseline_path)]) == 0
+    )
+
+    # Adding a bare Mock() fails because omitted unspecced_mocks defaults to 0.
+    _write(
+        legacy,
+        'from unittest.mock import Mock\ndef test_a(monkeypatch, mod):\n    monkeypatch.setattr(mod, "_priv", 1)\n    Mock()\n',
+    )
+    assert (
+        atm.main(["--repo-root", str(tmp_path), "--baseline", str(baseline_path)]) == 1
+    )
+
+    # Clean file with only bare Mock() fails even when not in baseline.
+    other = _write(
+        tmp_path / "tests" / "other_test.py",
+        "from unittest.mock import MagicMock\ndef test_b():\n    MagicMock()\n",
+    )
+    assert (
+        atm.main(
+            [
+                "--repo-root",
+                str(tmp_path),
+                "--baseline",
+                str(baseline_path),
+                "--update-baseline",
+                "--allow-increase",
+            ]
+        )
+        == 0
+    )
+    data = json.loads(baseline_path.read_text(encoding="utf-8"))
+    assert data["files"] == {
+        "tests/legacy_test.py": {
+            "private_patches": 1,
+            "unspecced_patches": 0,
+            "unspecced_mocks": 1,
+        },
+        "tests/other_test.py": {
+            "private_patches": 0,
+            "unspecced_patches": 0,
+            "unspecced_mocks": 1,
+        },
+    }
+    # Adding a second bare Mock() regresses.
+    _write(
+        other,
+        "from unittest.mock import MagicMock\ndef test_b():\n    MagicMock()\n    MagicMock()\n",
+    )
+    assert (
+        atm.main(["--repo-root", str(tmp_path), "--baseline", str(baseline_path)]) == 1
+    )
+    # Replacing with create_autospec allows ratcheting down.
+    _write(
+        other,
+        "from unittest.mock import create_autospec\nclass C: ...\ndef test_b():\n    create_autospec(C, instance=True)\n",
+    )
+    assert (
+        atm.main(["--repo-root", str(tmp_path), "--baseline", str(baseline_path)]) == 0
+    )
+    assert (
+        atm.main(
+            [
+                "--repo-root",
+                str(tmp_path),
+                "--baseline",
+                str(baseline_path),
+                "--update-baseline",
+            ]
+        )
+        == 0
+    )
+    updated = json.loads(baseline_path.read_text(encoding="utf-8"))
+    assert "tests/other_test.py" not in updated["files"]
