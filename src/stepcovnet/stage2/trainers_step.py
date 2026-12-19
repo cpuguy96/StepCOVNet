@@ -310,6 +310,7 @@ def compute_batch_losses(
         compute_fused_rdrop_loss_tail
     ),
     eff_ss_p: float = 0.0,
+    eff_jump_ss_boost: float = 0.0,
     hold_state_slice: tuple[int, int] | None = None,
     apply_history_dropout: bool = False,
     hold_dur_targets_t: torch.Tensor | None = None,
@@ -317,7 +318,7 @@ def compute_batch_losses(
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Compute scalar ``(total_loss, step0_loss)`` for a training batch with optional SS/R-Drop."""
     hold_seq: torch.Tensor | None = None
-    can_ss = float(eff_ss_p) > 0.0 and not (
+    can_ss = (float(eff_ss_p) > 0.0 or float(eff_jump_ss_boost) > 0.0) and not (
         is_ddcl and (targets_t.ndim == 1 or int(targets_t.shape[1]) <= 1)
     )
     if can_ss:
@@ -351,6 +352,7 @@ def compute_batch_losses(
                 is_ddcl=is_ddcl,
                 is_itgpt=is_itgpt,
                 hold_state_slice=hold_state_slice,
+                jump_phrase_ss_boost=float(eff_jump_ss_boost),
             )
         )
 
@@ -369,7 +371,11 @@ def compute_batch_losses(
         else None
     )
 
-    if apply_history_dropout and is_itgpt and mc_cfg.history_dropout_max > 0.0:
+    if (
+        apply_history_dropout
+        and is_itgpt
+        and (mc_cfg.history_dropout_max > 0.0 or mc_cfg.jump_history_dropout_prob > 0.0)
+    ):
         prev_t, step_aux_t, motif_cand_kwargs = (
             scheduled_sampling.apply_itgpt_history_dropout(
                 prev_t,
@@ -378,6 +384,8 @@ def compute_batch_losses(
                 history_dropout_max=mc_cfg.history_dropout_max,
                 history_dropout_warmup_steps=mc_cfg.history_dropout_warmup_steps,
                 global_step=global_step,
+                jump_history_dropout_prob=mc_cfg.jump_history_dropout_prob,
+                hold_state_slice=hold_state_slice,
             )
         )
 

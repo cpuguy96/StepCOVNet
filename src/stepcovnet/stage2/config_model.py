@@ -85,6 +85,10 @@ class SelectionModelConfig(_serde.DataclassConfigMixin):
             training (ITGPT: ``0.2``).
         history_dropout_warmup_steps: Optimizer steps to linearly ramp step
             history dropout from ``0`` to ``history_dropout_max``.
+        jump_history_dropout_prob: Independent dropout probability in ``[0, 1]``
+            applied to jump tokens in decoder history during ITGPT training
+            (50% constituent single-tap corruption, 50% ``START_TOKEN_ID`` mask;
+            ``0.0`` disables).
         mert_dim: Feature width for MERT audio embeddings (default
             ``constants.MERT_DIM`` = ``1024``).
         ddcl_mert_hidden_dim: Hidden width for each DDCL MERT bidirectional
@@ -186,6 +190,7 @@ class SelectionModelConfig(_serde.DataclassConfigMixin):
     prophetnet_horizons: int = constants.ITGPT_PROPHETNET_HORIZONS
     history_dropout_max: float = 0.2
     history_dropout_warmup_steps: int = 2000
+    jump_history_dropout_prob: float = 0.0
     mert_dim: int = constants.MERT_DIM
     ddcl_mert_hidden_dim: int = 256
     use_motif_v3_attention: bool = False
@@ -257,6 +262,14 @@ class SelectionModelConfig(_serde.DataclassConfigMixin):
                 ("ddcl_attn_layers", 0),
                 ("ddcl_attn_heads", 1),
             ),
+        )
+        self.jump_history_dropout_prob = float(self.jump_history_dropout_prob)
+        _serde.require_in_range(
+            "jump_history_dropout_prob",
+            self.jump_history_dropout_prob,
+            0.0,
+            1.0,
+            inclusive_high=True,
         )
         coerce_and_check_bounds(
             self,

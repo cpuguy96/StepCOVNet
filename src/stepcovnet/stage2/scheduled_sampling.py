@@ -12,6 +12,48 @@ _ARROW_DIGITS_PAD[: constants.N_ARROW_CLASSES] = constants.ARROW_TO_DIGITS
 _ARROW_DIGITS_CPU = torch.from_numpy(_ARROW_DIGITS_PAD)
 _ARROW_DIGITS_DEVICE_CACHE: dict[str, torch.Tensor] = {}
 
+_PANEL_BASE4_WEIGHTS = np.array([64, 16, 4, 1], dtype=np.int64)
+
+
+def _build_jump_tables_np() -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Build static jump indicator and constituent single-tap lookup tables.
+
+    Returns:
+        Tuple ``(is_jump_pad, constituent_taps_pad, is_jump_prob_vec)`` where:
+        - ``is_jump_pad`` is ``bool`` shape ``(258,)`` for ``(n_tap >= 2) & ~has_hs``.
+        - ``constituent_taps_pad`` is ``int64`` shape ``(258, 2)`` mapping jump
+          codes to ``[left_tap, right_tap]`` and other tokens to ``[tok, tok]``.
+        - ``is_jump_prob_vec`` is ``float32`` shape ``(256,)`` matching ``is_jump_pad``.
+    """
+    digits = constants.ARROW_TO_DIGITS
+    n_tap = np.sum(digits == 1, axis=-1)
+    has_hs = np.any(digits == 2, axis=-1)
+    is_jump_256 = (n_tap >= 2) & (~has_hs)
+    is_jump_pad = np.zeros((constants.VOCAB_SIZE,), dtype=np.bool_)
+    is_jump_pad[: constants.N_ARROW_CLASSES] = is_jump_256
+
+    constituent_taps = np.repeat(
+        np.arange(constants.VOCAB_SIZE, dtype=np.int64)[:, np.newaxis], 2, axis=1
+    )
+    for code in np.flatnonzero(is_jump_256):
+        tap_panels = np.flatnonzero(digits[code] == 1)
+        constituent_taps[code, 0] = int(_PANEL_BASE4_WEIGHTS[tap_panels[0]])
+        constituent_taps[code, 1] = int(_PANEL_BASE4_WEIGHTS[tap_panels[-1]])
+    return is_jump_pad, constituent_taps, is_jump_256.astype(np.float32)
+
+
+_IS_JUMP_MASK_NP, _JUMP_CONSTITUENT_TAPS_NP, _IS_JUMP_PROB_VEC_NP = (
+    _build_jump_tables_np()
+)
+_JUMP_TABLES_CPU = (
+    torch.from_numpy(_IS_JUMP_MASK_NP),
+    torch.from_numpy(_JUMP_CONSTITUENT_TAPS_NP),
+    torch.from_numpy(_IS_JUMP_PROB_VEC_NP),
+)
+_JUMP_TABLES_DEVICE_CACHE: dict[
+    str, tuple[torch.Tensor, torch.Tensor, torch.Tensor]
+] = {}
+
 
 def scheduled_sampling_prob(
     epoch: int,
@@ -127,6 +169,68 @@ def sample_gumbel_tokens(logits: torch.Tensor) -> torch.Tensor:
     return gumbel_logits.argmax(dim=-1)
 
 
+def get_jump_tables(
+    device: torch.device,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Return cached jump mask, constituent-tap LUT, and probability vector on ``device``.
+
+    Args:
+        device: Target PyTorch device.
+
+    Returns:
+        Tuple ``(is_jump_mask, constituent_taps, is_jump_prob_vec)`` with shapes
+        ``(258,)`` (bool), ``(258, 2)`` (int64), and ``(256,)`` (float32).
+    """
+    if device.type == "cpu":
+        return _JUMP_TABLES_CPU
+    key = str(device)
+    cached = _JUMP_TABLES_DEVICE_CACHE.get(key)
+    if cached is not None:
+        return cached
+    tables = tuple(t.to(device) for t in _JUMP_TABLES_CPU)
+    res = (tables[0], tables[1], tables[2])
+    _JUMP_TABLES_DEVICE_CACHE[key] = res
+    _JUMP_TABLES_DEVICE_CACHE[str(res[0].device)] = res
+    return res
+
+
+def _build_ss_prob_map(
+    logits_p1: torch.Tensor,
+    targets_seq: torch.Tensor,
+    *,
+    ss_p: float,
+    jump_phrase_ss_boost: float,
+    jump_prob_threshold: float,
+) -> torch.Tensor:
+    """Return per-position scheduled-sampling probabilities boosted on jump bursts.
+
+    Args:
+        logits_p1: Pass-1 logits ``(B, S, 256)`` aligned with ``targets_seq``.
+        targets_seq: Target class IDs ``(B, S)`` (``< 0`` padding ignored safely).
+        ss_p: Base replacement probability in ``[0, 1]``.
+        jump_phrase_ss_boost: Additive boost ``> 0`` on jump-burst positions.
+        jump_prob_threshold: Pass-1 marginal jump probability threshold.
+
+    Returns:
+        Float32 tensor of shape ``(B, S)`` with per-step replacement probabilities.
+    """
+    is_jump_mask, _taps, is_jump_prob_vec = get_jump_tables(logits_p1.device)
+    p_jump = torch.matmul(torch.softmax(logits_p1.float(), dim=-1), is_jump_prob_vec)
+    jump_burst_mask = p_jump >= float(jump_prob_threshold)
+    seq_len = int(targets_seq.shape[1])
+    if seq_len > 1:
+        prev_tgts = targets_seq[:, :-1]
+        prev_safe = prev_tgts.clamp(0, constants.VOCAB_SIZE - 1).to(torch.long)
+        prev_is_jump = (prev_tgts >= 0) & is_jump_mask[prev_safe]
+        pad_false = torch.zeros(
+            (int(targets_seq.shape[0]), 1), dtype=torch.bool, device=logits_p1.device
+        )
+        tgt_prev_jump = torch.cat([pad_false, prev_is_jump], dim=1)
+        jump_burst_mask = jump_burst_mask | tgt_prev_jump
+    boosted_p = min(1.0, float(ss_p) + float(jump_phrase_ss_boost))
+    return torch.where(jump_burst_mask, boosted_p, float(ss_p))
+
+
 def apply_scheduled_sampling_and_hold_refresh(
     logits_p1: torch.Tensor,
     prev_t: torch.Tensor,
@@ -138,6 +242,8 @@ def apply_scheduled_sampling_and_hold_refresh(
     is_ddcl: bool,
     is_itgpt: bool,
     hold_state_slice: tuple[int, int] | None,
+    jump_phrase_ss_boost: float = 0.0,
+    jump_prob_threshold: float = 0.15,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
     """Mix Pass-1 Gumbel-sampled predictions into ``prev_t`` and refresh hold state.
 
@@ -147,10 +253,16 @@ def apply_scheduled_sampling_and_hold_refresh(
         aux_t: Clean auxiliary feature tensor ``(B, L, A)``.
         step_aux_t: Clean decoder step-aux tensor ``(B, L, A)``.
         targets_t: Target class tensor ``(B, L)`` or ``(B, K)``.
-        eff_ss_p: Scheduled sampling replacement probability in ``(0, 1]``.
+        eff_ss_p: Base scheduled sampling replacement probability in ``[0, 1]``.
         is_ddcl: True when running a DDCL model.
         is_itgpt: True when running an ITGPT/GLA/DeltaNet sequence model.
         hold_state_slice: Optional ``(lo, hi)`` slice of hold-state aux columns.
+        jump_phrase_ss_boost: Optional additive replacement probability boost in
+            ``[0, 1]`` for steps where ``targets_t[t-1]`` is a jump or Pass-1
+            ``P(jump) >= jump_prob_threshold`` (``0.0`` keeps legacy behavior
+            bit-exact).
+        jump_prob_threshold: Pass-1 marginal jump probability threshold for
+            phrase-burst boosting (default ``0.15``).
 
     Returns:
         Tuple ``(prev_ss, aux_ss, step_aux_ss, new_hold)`` with refreshed hold
@@ -159,13 +271,25 @@ def apply_scheduled_sampling_and_hold_refresh(
     """
     pred_toks = sample_gumbel_tokens(logits_p1)
     ss_p = float(eff_ss_p)
+    j_boost = float(jump_phrase_ss_boost)
     if not is_ddcl:
         seq_len = int(prev_t.shape[1])
         pred_shifted = prev_t.clone()
         if seq_len > 1:
             pred_shifted[:, 1:] = pred_toks[:, :-1]
+        prob_thresh: float | torch.Tensor = (
+            _build_ss_prob_map(
+                logits_p1,
+                targets_t,
+                ss_p=ss_p,
+                jump_phrase_ss_boost=j_boost,
+                jump_prob_threshold=jump_prob_threshold,
+            )
+            if j_boost > 0.0
+            else ss_p
+        )
         ss_mask = (
-            (torch.rand(prev_t.shape, device=prev_t.device) < ss_p)
+            (torch.rand(prev_t.shape, device=prev_t.device) < prob_thresh)
             & (prev_t != constants.START_TOKEN_ID)
             & (prev_t != constants.BLANK_TOKEN_ID)
         )
@@ -177,8 +301,19 @@ def apply_scheduled_sampling_and_hold_refresh(
         tail_prev = prev_t[:, -k_tgt:]
         pred_tail = tail_prev.clone()
         pred_tail[:, 1:] = pred_toks[:, :-1]
+        tail_thresh: float | torch.Tensor = (
+            _build_ss_prob_map(
+                logits_p1,
+                targets_t,
+                ss_p=ss_p,
+                jump_phrase_ss_boost=j_boost,
+                jump_prob_threshold=jump_prob_threshold,
+            )
+            if j_boost > 0.0
+            else ss_p
+        )
         tail_mask = (
-            (torch.rand(tail_prev.shape, device=prev_t.device) < ss_p)
+            (torch.rand(tail_prev.shape, device=prev_t.device) < tail_thresh)
             & (tail_prev != constants.START_TOKEN_ID)
             & (tail_prev != constants.BLANK_TOKEN_ID)
         )
@@ -259,8 +394,10 @@ def apply_itgpt_history_dropout(
     history_dropout_max: float,
     history_dropout_warmup_steps: int,
     global_step: int,
+    jump_history_dropout_prob: float = 0.0,
+    hold_state_slice: tuple[int, int] | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor, dict[str, torch.Tensor]]:
-    """Apply linearly ramped step-history dropout to decoder inputs.
+    """Apply linearly ramped step-history dropout and optional jump-history dropout.
 
     Args:
         prev_t: Previous-token tensor ``(B, L)``.
@@ -269,28 +406,85 @@ def apply_itgpt_history_dropout(
         history_dropout_max: Maximum drop probability in ``[0, 1]``.
         history_dropout_warmup_steps: Linear ramp optimizer steps.
         global_step: Current global optimizer step.
+        jump_history_dropout_prob: Optional independent probability in ``[0, 1]``
+            to corrupt jump tokens in ``prev_t`` (50% constituent single tap,
+            50% ``START_TOKEN_ID`` mask; ``0.0`` keeps legacy behavior bit-exact).
+        hold_state_slice: Optional ``(lo, hi)`` hold-state column slice inside
+            ``step_aux_t`` refreshed after jump-history corruption.
 
     Returns:
         Tuple ``(prev_out, step_aux_out, motif_cand_out)``.
     """
     warm = max(1, int(history_dropout_warmup_steps))
     drop_p = float(history_dropout_max) * min(1.0, float(global_step) / float(warm))
-    if drop_p <= 0.0 or int(prev_t.shape[1]) <= 1:
+    jdrop_p = float(jump_history_dropout_prob)
+    if (drop_p <= 0.0 and jdrop_p <= 0.0) or int(prev_t.shape[1]) <= 1:
         return prev_t, step_aux_t, motif_cand_kwargs
-    drop_mask = torch.rand(prev_t.shape, device=prev_t.device) < drop_p
-    drop_mask[:, 0] = False
-    drop_mask = drop_mask & (prev_t != constants.START_TOKEN_ID)
-    prev_out = prev_t.masked_fill(drop_mask, constants.START_TOKEN_ID)
-    step_aux_out = step_aux_t.masked_fill(drop_mask.unsqueeze(-1), 0.0)
-    if "motif_cand_feats" not in motif_cand_kwargs:
-        return prev_out, step_aux_out, motif_cand_kwargs
-    cand_out = dict(motif_cand_kwargs)
-    cand_out["motif_cand_feats"] = motif_cand_kwargs["motif_cand_feats"].masked_fill(
-        drop_mask[:, :, None, None], 0.0
+
+    prev_out = prev_t
+    step_aux_out = step_aux_t
+    cand_out = motif_cand_kwargs
+    zero_mask: torch.Tensor | None = None
+
+    if drop_p > 0.0:
+        drop_mask = torch.rand(prev_t.shape, device=prev_t.device) < drop_p
+        drop_mask[:, 0] = False
+        drop_mask = drop_mask & (prev_t != constants.START_TOKEN_ID)
+        prev_out = prev_t.masked_fill(drop_mask, constants.START_TOKEN_ID)
+        step_aux_out = step_aux_t.masked_fill(drop_mask.unsqueeze(-1), 0.0)
+        zero_mask = drop_mask
+        if "motif_cand_feats" in cand_out:
+            cand_out = dict(cand_out)
+            cand_out["motif_cand_feats"] = cand_out["motif_cand_feats"].masked_fill(
+                drop_mask[:, :, None, None], 0.0
+            )
+            cand_out["motif_cand_valid"] = cand_out["motif_cand_valid"] & (
+                ~drop_mask.unsqueeze(-1)
+            )
+
+    if jdrop_p <= 0.0:
+        return prev_out, step_aux_out, cand_out
+
+    is_jump_mask, constituent_taps, _ = get_jump_tables(prev_out.device)
+    prev_safe = prev_out.clamp(0, constants.VOCAB_SIZE - 1).to(torch.long)
+    jdrop_mask = is_jump_mask[prev_safe] & (
+        torch.rand(prev_out.shape, device=prev_out.device) < jdrop_p
     )
-    cand_out["motif_cand_valid"] = motif_cand_kwargs["motif_cand_valid"] & (
-        ~drop_mask.unsqueeze(-1)
+    jdrop_mask[:, 0] = False
+    use_tap_mask = jdrop_mask & (
+        torch.rand(prev_out.shape, device=prev_out.device) < 0.5
     )
+    use_zero_mask = jdrop_mask & (~use_tap_mask)
+
+    pick_right = (torch.rand(prev_out.shape, device=prev_out.device) < 0.5).to(
+        torch.long
+    )
+    tap_pair = constituent_taps[prev_safe]
+    tap_corrupt = torch.gather(
+        tap_pair, dim=-1, index=pick_right.unsqueeze(-1)
+    ).squeeze(-1)
+    tap_corrupt = tap_corrupt.to(dtype=prev_out.dtype)
+    prev_out = torch.where(use_tap_mask, tap_corrupt, prev_out)
+    prev_out = prev_out.masked_fill(use_zero_mask, constants.START_TOKEN_ID)
+
+    all_zero_mask = use_zero_mask if zero_mask is None else (zero_mask | use_zero_mask)
+    if hold_state_slice is not None:
+        h_lo, h_hi = hold_state_slice
+        init_hold = step_aux_out[:, 0, h_lo:h_hi]
+        new_hold = compute_causal_hold_states_torch(prev_out, init_hold=init_hold)
+        step_aux_out = step_aux_out.clone()
+        step_aux_out[:, :, h_lo:h_hi] = new_hold.to(step_aux_out.dtype)
+    step_aux_out = step_aux_out.masked_fill(all_zero_mask.unsqueeze(-1), 0.0)
+
+    if "motif_cand_feats" in cand_out:
+        if cand_out is motif_cand_kwargs:
+            cand_out = dict(cand_out)
+        cand_out["motif_cand_feats"] = cand_out["motif_cand_feats"].masked_fill(
+            use_zero_mask[:, :, None, None], 0.0
+        )
+        cand_out["motif_cand_valid"] = cand_out["motif_cand_valid"] & (
+            ~use_zero_mask.unsqueeze(-1)
+        )
     return prev_out, step_aux_out, cand_out
 
 
@@ -299,6 +493,7 @@ __all__ = [
     "apply_scheduled_sampling_and_hold_refresh",
     "compute_causal_hold_states_torch",
     "get_arrow_digits_table",
+    "get_jump_tables",
     "resolve_hold_prior",
     "sample_gumbel_tokens",
     "scheduled_sampling_prob",

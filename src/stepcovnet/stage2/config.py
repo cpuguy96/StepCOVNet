@@ -114,6 +114,10 @@ class SelectionRunConfig(_serde.DataclassConfigMixin):
             ``[0, 1]`` for Pass-1 predicted history tokens (``0.0`` disables).
         train_ss_warmup_epochs: Linear warmup epochs over which scheduled
             sampling ramps from ``0`` to ``train_ss_prob``.
+        jump_phrase_ss_boost: Additive scheduled-sampling probability boost in
+            ``[0, 1]`` on jump-burst steps where ``targets_t[t-1]`` is a jump
+            or Pass-1 ``P(jump) >= 0.15`` (ramped with ``train_ss_warmup_epochs``;
+            ``0.0`` disables).
         stage1_dt_jitter_sec: Optional Gaussian Stage-1 onset timestamp jitter
             std in seconds (clipped to ``+-3*sigma``, ``0.0`` disables).
         hold_legal_loss_weight: Non-negative weight on 4-panel hold-state
@@ -169,6 +173,7 @@ class SelectionRunConfig(_serde.DataclassConfigMixin):
     compile_mode: str | None = None
     train_ss_prob: float = 0.0
     train_ss_warmup_epochs: int = 4
+    jump_phrase_ss_boost: float = 0.0
     stage1_dt_jitter_sec: float = 0.0
     hold_legal_loss_weight: float = 0.0
     hold_end_active_loss_weight: float = 0.0
@@ -239,6 +244,14 @@ class SelectionRunConfig(_serde.DataclassConfigMixin):
         _serde.require_in_range(
             "train_ss_prob",
             self.train_ss_prob,
+            0.0,
+            1.0,
+            inclusive_high=True,
+        )
+        self.jump_phrase_ss_boost = float(self.jump_phrase_ss_boost)
+        _serde.require_in_range(
+            "jump_phrase_ss_boost",
+            self.jump_phrase_ss_boost,
             0.0,
             1.0,
             inclusive_high=True,

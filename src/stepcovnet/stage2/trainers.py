@@ -260,6 +260,8 @@ def train_selection(
     if (
         float(run_cfg.note_kind_aux_loss_weight) > 0.0
         or float(run_cfg.train_ss_prob) > 0.0
+        or float(run_cfg.jump_phrase_ss_boost) > 0.0
+        or float(mc_cfg.jump_history_dropout_prob) > 0.0
         or float(run_cfg.hold_legal_loss_weight) > 0.0
         or float(run_cfg.hold_end_active_loss_weight) > 0.0
     ):
@@ -269,10 +271,17 @@ def train_selection(
             losses._get_note_kind_tables(cache_dev)
         if (
             float(run_cfg.train_ss_prob) > 0.0
+            or float(run_cfg.jump_phrase_ss_boost) > 0.0
+            or float(mc_cfg.jump_history_dropout_prob) > 0.0
             or float(run_cfg.hold_legal_loss_weight) > 0.0
             or float(run_cfg.hold_end_active_loss_weight) > 0.0
         ):
             scheduled_sampling.get_arrow_digits_table(cache_dev)
+        if (
+            float(run_cfg.jump_phrase_ss_boost) > 0.0
+            or float(mc_cfg.jump_history_dropout_prob) > 0.0
+        ):
+            scheduled_sampling.get_jump_tables(cache_dev)
     rdrop_w = float(run_cfg.rdrop_kl_weight)
     loss_tail_fn = _compile_step_tail_fn(
         _compute_loss_tail_impl, target_device, enable=compile_loss_tail
@@ -330,6 +339,11 @@ def train_selection(
             eff_ss_p = scheduled_sampling.scheduled_sampling_prob(
                 epoch,
                 run_cfg.train_ss_prob,
+                run_cfg.train_ss_warmup_epochs,
+            )
+            eff_jump_ss_boost = scheduled_sampling.scheduled_sampling_prob(
+                epoch,
+                run_cfg.jump_phrase_ss_boost,
                 run_cfg.train_ss_warmup_epochs,
             )
             tr_total_acc = torch.zeros((), dtype=torch.float32, device=target_device)
@@ -513,6 +527,7 @@ def train_selection(
                             rdrop_rng=rdrop_rng,
                             fused_rdrop_tail_fn=fused_rdrop_tail_fn,
                             eff_ss_p=eff_ss_p,
+                            eff_jump_ss_boost=eff_jump_ss_boost,
                             hold_state_slice=ds_cfg.hold_state_slice,
                             apply_history_dropout=True,
                             hold_dur_targets_t=hold_dur_targets_t,
