@@ -8,6 +8,7 @@ import json
 import math
 import pathlib
 import pickle
+import tempfile
 import zipfile
 from collections.abc import Sequence
 from typing import Any
@@ -51,9 +52,12 @@ def write_teacher_bundle(
     temperature: float,
     k4_tta: bool,
     blend_mode: str,
+    source_manifests: Sequence[str] = (),
 ) -> None:
-    """Serialize packed teacher chart entries to ``.npz`` or ``.pt``."""
+    """Atomically serialize packed teacher chart entries to ``.npz`` or ``.pt``."""
+    output_path = pathlib.Path(output_path)
     output_path.parent.mkdir(parents=True, exist_ok=True)
+    manifests_list = [str(m) for m in source_manifests if str(m).strip()]
     if output_path.suffix.lower() == ".npz":
         meta = {
             "format": "stepcovnet_teacher_kd_v1",
@@ -62,6 +66,7 @@ def write_teacher_bundle(
             "temperature": float(temperature),
             "k4_tta": bool(k4_tta),
             "blend_mode": str(blend_mode),
+            "source_manifests": manifests_list,
             "keys": [[sk, diff] for sk, diff, _, _ in entries],
         }
         arrays: dict[str, Any] = {"__meta__": np.array(json.dumps(meta))}
@@ -69,7 +74,20 @@ def write_teacher_bundle(
             if top_idx is not None:
                 arrays[f"idx_{idx}"] = top_idx
             arrays[f"prob_{idx}"] = top_probs
-        np.savez_compressed(output_path, **arrays)
+        with tempfile.NamedTemporaryFile(
+            dir=output_path.parent,
+            prefix=f".{output_path.stem}.",
+            suffix=".tmp.npz",
+            delete=False,
+        ) as handle:
+            tmp_path = pathlib.Path(handle.name)
+        try:
+            with tmp_path.open("wb") as handle:
+                np.savez_compressed(handle, **arrays)
+                handle.flush()
+            tmp_path.replace(output_path)
+        finally:
+            tmp_path.unlink(missing_ok=True)
         return
 
     charts_map: dict[tuple[str, str], dict[str, torch.Tensor]] = {}
@@ -90,9 +108,23 @@ def write_teacher_bundle(
         "temperature": float(temperature),
         "k4_tta": bool(k4_tta),
         "blend_mode": str(blend_mode),
+        "source_manifests": manifests_list,
         "charts": charts_map,
     }
-    torch.save(payload, output_path)
+    with tempfile.NamedTemporaryFile(
+        dir=output_path.parent,
+        prefix=f".{output_path.stem}.",
+        suffix=".tmp.pt",
+        delete=False,
+    ) as handle:
+        tmp_path = pathlib.Path(handle.name)
+    try:
+        with tmp_path.open("wb") as handle:
+            torch.save(payload, handle)
+            handle.flush()
+        tmp_path.replace(output_path)
+    finally:
+        tmp_path.unlink(missing_ok=True)
 
 
 def _teacher_micro_from_totals(totals: dict[str, float]) -> dict[str, float]:
@@ -223,6 +255,18 @@ def merge_teacher_bundles(
 
     k4_tta = all(bool(m.get("k4_tta", False)) for m in metas)
     blend_mode = str(metas[0].get("blend_mode", "probs"))
+    merged_manifests = list(
+        dict.fromkeys(
+            str(item)
+            for m in metas
+            for item in (m.get("source_manifests") or ())
+            if isinstance(item, str) and item.strip()
+        )
+    )
+    if str(dataset_config_path).strip():
+        cfg_s = str(dataset_config_path).strip()
+        if cfg_s not in merged_manifests:
+            merged_manifests.append(cfg_s)
     out_p = pathlib.Path(output_path)
     write_teacher_bundle(
         out_p,
@@ -231,6 +275,7 @@ def merge_teacher_bundles(
         temperature=temp,
         k4_tta=k4_tta,
         blend_mode=blend_mode,
+        source_manifests=merged_manifests,
     )
 
     merged_ckpts: list[str] = [str(p) for p in shard_paths]
@@ -283,10 +328,8 @@ class _CheckpointMetaUnpickler(pickle.Unpickler):
         return super().find_class(module_name, global_name)
 
 
-def _peek_checkpoint_meta(
-    ckpt_path: str | pathlib.Path,
-) -> tuple[str, int, str]:
-    """Read ``(mert_file_suffix, audio_radius, model_type)`` without loading weights."""
+def _read_checkpoint_exp_meta(ckpt_path: str | pathlib.Path) -> dict[str, Any] | None:
+    """Read ``experiment`` metadata dict from a zip checkpoint without weights."""
     try:
         with zipfile.ZipFile(pathlib.Path(ckpt_path), "r") as zf:
             pkl_name = next(
@@ -294,13 +337,7 @@ def _peek_checkpoint_meta(
             )
             obj = _CheckpointMetaUnpickler(io.BytesIO(zf.read(pkl_name))).load()
         exp_d = obj["experiment"]
-        ds_d = exp_d["dataset"]
-        m_d = exp_d.get("model", {})
-        return (
-            str(ds_d.get("mert_file_suffix", "")),
-            int(ds_d["audio_radius"]),
-            str(m_d.get("model_type", "")),
-        )
+        return exp_d if isinstance(exp_d, dict) else None
     except (
         OSError,
         zipfile.BadZipFile,
@@ -312,7 +349,52 @@ def _peek_checkpoint_meta(
         AttributeError,
         EOFError,
     ):
+        return None
+
+
+def _peek_checkpoint_meta(
+    ckpt_path: str | pathlib.Path,
+) -> tuple[str, int, str]:
+    """Read ``(mert_file_suffix, audio_radius, model_type)`` without loading weights."""
+    exp_d = _read_checkpoint_exp_meta(ckpt_path)
+    if exp_d is None:
         return ("", -1, "")
+    try:
+        ds_d = exp_d["dataset"]
+        m_d = exp_d.get("model", {})
+        return (
+            str(ds_d.get("mert_file_suffix", "")),
+            int(ds_d["audio_radius"]),
+            str(m_d.get("model_type", "")),
+        )
+    except (KeyError, TypeError, ValueError, AttributeError):
+        return ("", -1, "")
+
+
+def peek_checkpoint_aux_sig(
+    ckpt_path: str | pathlib.Path,
+) -> tuple[str, str, int, str, str, int]:
+    """Return full aux-cache signature tuple without loading model weights.
+
+    Tuple layout:
+    ``(mert_file_suffix, secondary_mert_file_suffix, audio_radius,
+       audio_feature_type, mert_features_dir, motif_version)``.
+    """
+    exp_d = _read_checkpoint_exp_meta(ckpt_path)
+    if exp_d is None:
+        return ("", "", -1, "", "", -1)
+    try:
+        ds_d = exp_d["dataset"]
+        return (
+            str(ds_d.get("mert_file_suffix", "")),
+            str(ds_d.get("secondary_mert_file_suffix", "")),
+            int(ds_d["audio_radius"]),
+            str(ds_d.get("audio_feature_type", "")),
+            str(ds_d.get("mert_features_dir", "")),
+            int(ds_d.get("motif_version", 1)),
+        )
+    except (KeyError, TypeError, ValueError, AttributeError):
+        return ("", "", -1, "", "", -1)
 
 
 def peek_checkpoint_audio_radius(ckpt_path: str | pathlib.Path) -> int:
@@ -416,12 +498,76 @@ def _group_exec_order(
     return groups
 
 
+def collect_ds_source_manifests(ds_cfg: config.SelectionDatasetConfig) -> list[str]:
+    """Return deduplicated corpus/bundle identifiers from a dataset config."""
+    raw: list[str] = []
+    if ds_cfg.training_index_path:
+        raw.append(str(ds_cfg.training_index_path))
+    for src in ds_cfg.extra_sources or ():
+        if src and len(src) >= 1 and src[0]:
+            raw.append(str(src[0]))
+    for bundle in ds_cfg.include_bundles or ():
+        if bundle:
+            raw.append(str(bundle))
+    return list(dict.fromkeys(s.strip() for s in raw if s.strip()))
+
+
+def pack_and_write_logits_bundle(
+    output_path: pathlib.Path,
+    ref_meta: Sequence[tuple[str, str, int, np.ndarray]],
+    accum: Sequence[np.ndarray],
+    *,
+    blend_mode: str,
+    top_k: int,
+    temperature: float,
+    k4_tta: bool,
+    source_manifests: Sequence[str] = (),
+) -> tuple[int, dict[str, float]]:
+    """Score, pack, and atomically write one accumulated logits/probs bundle."""
+    entries: list[tuple[str, str, np.ndarray | None, np.ndarray]] = []
+    totals = {
+        "n_steps": 0.0,
+        "loss_sum": 0.0,
+        "top1_hits": 0.0,
+        "top2_hits": 0.0,
+        "n_hold": 0.0,
+        "hold_hits": 0.0,
+    }
+    for c_idx, (ref_song, ref_diff, ref_steps, ref_codes) in enumerate(ref_meta):
+        if ref_steps == 0:
+            continue
+        blended_logits = (
+            np.log(np.clip(accum[c_idx], 1e-12, None)).astype(np.float32)
+            if blend_mode == "probs"
+            else accum[c_idx]
+        )
+        scores = evaluation.score_chart_logits(blended_logits, ref_codes)
+        for key in totals:
+            totals[key] += scores[key]
+        probs = logits_to_probs(blended_logits, temperature=temperature)
+        top_idx, top_probs = pack_chart_distribution(probs, top_k=top_k)
+        entries.append((ref_song, ref_diff, top_idx, top_probs))
+    write_teacher_bundle(
+        output_path,
+        entries,
+        top_k=int(top_k),
+        temperature=float(temperature),
+        k4_tta=bool(k4_tta),
+        blend_mode=blend_mode,
+        source_manifests=source_manifests,
+    )
+    return len(entries), totals
+
+
 __all__ = [
+    "collect_ds_source_manifests",
     "dataset_cache_key",
     "logits_to_probs",
     "merge_teacher_bundles",
     "override_corpus_fields",
+    "pack_and_write_logits_bundle",
     "pack_chart_distribution",
     "peek_checkpoint_audio_radius",
+    "peek_checkpoint_aux_sig",
     "write_teacher_bundle",
 ]

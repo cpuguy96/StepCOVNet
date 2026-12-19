@@ -72,7 +72,7 @@
     "batch_size": 8,
     "lazy_audio_cache_size": 384,
     "audio_cache_dtype": "float16",
-    "tempo_octave_aug_prob": 0.35
+    "tempo_octave_aug_prob": 0.0
   },
   "model": {
     "model_type": "k4_deltanet",
@@ -180,7 +180,7 @@
     "aleatoric_kd_t_min": 1.5,
     "aleatoric_kd_t_max": 2.0,
     "aleatoric_kd_gt_anchor_min": 0.5,
-    "mtp_loss_weight": 0.2,
+    "mtp_loss_weight": 0.0,
     "polyloss_eps": 0.5,
     "logit_adjust_tau": 0.0,
     "use_ema": true,

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import pathlib
+import tempfile
 import typing
 
 import numpy as np
@@ -531,7 +532,20 @@ def save_val_probs_npz(
         )
     out_path = pathlib.Path(path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    typing.cast(typing.Any, np.savez_compressed)(out_path, **payload)
+    with tempfile.NamedTemporaryFile(
+        dir=out_path.parent,
+        prefix=f".{out_path.stem}.",
+        suffix=".tmp.npz",
+        delete=False,
+    ) as handle:
+        tmp_path = pathlib.Path(handle.name)
+    try:
+        with tmp_path.open("wb") as handle:
+            typing.cast(typing.Any, np.savez_compressed)(handle, **payload)
+            handle.flush()
+        tmp_path.replace(out_path)
+    finally:
+        tmp_path.unlink(missing_ok=True)
     return out_path
 
 

@@ -418,9 +418,9 @@ def load_validated_phase3_bundle(
             allow_outer_promotion_gate=False,
             context="phase3_aleatoric_kd.source_manifests",
         )
-    for bundle_prefix in sorted({sk.split("/", 1)[0] for sk, _ in bundle.charts}):
+    for song_key in sorted({sk for sk, _ in bundle.charts}):
         ood_firewall.assert_inner_search_allowed(
-            bundle_prefix,
+            song_key,
             allow_outer_promotion_gate=False,
             context="phase3_aleatoric_kd.charts",
         )

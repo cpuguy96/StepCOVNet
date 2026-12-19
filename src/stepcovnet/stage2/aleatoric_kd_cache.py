@@ -5,21 +5,21 @@ from __future__ import annotations
 import collections.abc as cabc
 import concurrent.futures as cf
 import contextlib
+import dataclasses
 import hashlib
 import json
 import math
 import pathlib
 import tempfile
-import zipfile
 from typing import Any
 
 import numpy as np
 import torch
 
-from stepcovnet.e2e_eval import ood_firewall
 from stepcovnet.stacking import meta_stacker as ms_pkg
 from stepcovnet.stage2 import (
     aleatoric_kd,
+    aleatoric_kd_cache_guards,
     config,
     constants,
     datasets,
@@ -33,63 +33,19 @@ from stepcovnet.stage2 import (
 __all__ = [
     "build_phase3_bundle_from_shards",
     "resolve_teacher_shard_path",
+    "validate_checkpoint_eff_ds",
     "validate_distill_inputs",
 ]
 
-
-def _collect_dataset_config_targets(cfg_obj: Any) -> list[str]:
-    """Return manifest/source paths extracted from a dataset JSON object."""
-    ds = cfg_obj.get("dataset", cfg_obj) if isinstance(cfg_obj, dict) else None
-    if not isinstance(ds, dict):
-        return []
-    found = [
-        ds[k]
-        for k in ("training_index_path", "val_index_path", "data_root", "manifest")
-        if isinstance(ds.get(k), str) and ds[k].strip()
-    ]
-    seqs = [
-        ds.get(k) or ()
-        for k in (
-            "include_bundles",
-            "manifest_paths",
-            "training_index_paths",
-            "eval_suites",
-        )
-    ] + [p for p in (ds.get("extra_sources") or ()) if isinstance(p, (list, tuple))]
-    found.extend(
-        str(x) for seq in seqs for x in seq if isinstance(x, str) and x.strip()
-    )
-    return found
-
-
-def validate_distill_inputs(
-    paths: cabc.Sequence[str | pathlib.Path],
-    *,
-    dataset_config_path: str | pathlib.Path = "",
-    context: str = "phase3_distill",
-) -> list[str]:
-    """Enforce the Blind OOD firewall on manifest, config, and shard paths.
-
-    Args:
-        paths: Input shard, manifest, or output dataset paths.
-        dataset_config_path: Optional JSON dataset/experiment config path.
-        context: Caller label included in raised firewall errors.
-
-    Returns:
-        Deduplicated list of validated path strings.
-    """
-    items = [(str(x).strip(), context) for x in paths if str(x).strip()]
-    if cfg_text := str(dataset_config_path).strip():
-        ctx_cfg, cfg_p = f"{context}.config", pathlib.Path(cfg_text)
-        items.append((cfg_text, ctx_cfg))
-        if cfg_p.is_file():
-            raw = json.loads(cfg_p.read_text(encoding="utf-8"))
-            items.extend((t, ctx_cfg) for t in _collect_dataset_config_targets(raw))
-    for text, ctx in items:
-        ood_firewall.assert_inner_search_allowed(
-            text, allow_outer_promotion_gate=False, context=ctx
-        )
-    return list(dict.fromkeys(text for text, _ in items))
+_AUX_SIG_UNKNOWN = ("", "", -1, "", "", -1)
+_TEACHER_KD_FORMAT = aleatoric_kd_cache_guards.TEACHER_KD_FORMAT
+_collect_dataset_config_targets = (
+    aleatoric_kd_cache_guards._collect_dataset_config_targets
+)
+_is_valid_teacher_shard = aleatoric_kd_cache_guards._is_valid_teacher_shard
+_validate_shard_metas = aleatoric_kd_cache_guards._validate_shard_metas
+validate_checkpoint_eff_ds = aleatoric_kd_cache_guards.validate_checkpoint_eff_ds
+validate_distill_inputs = aleatoric_kd_cache_guards.validate_distill_inputs
 
 
 def _build_meta_stacker_refiner(
@@ -160,46 +116,34 @@ def build_phase3_bundle_from_shards(
     source_manifests: cabc.Sequence[str] = (),
     meta_stacker_fn: cabc.Callable[[str, str, np.ndarray, np.ndarray], np.ndarray]
     | None = None,
+    meta_stacker_path: str | pathlib.Path = "",
+    dataset_config_path: str | pathlib.Path = "",
+    split: str = "train",
+    device: str = "auto",
 ) -> dict[str, Any]:
-    """Blend per-teacher shards into a sparse top-K fp16 + JSD distill cache.
-
-    Args:
-        shard_paths: Paths to ``stepcovnet_teacher_kd_v1`` ``.npz`` shards.
-        output_path: Destination ``.npz`` path.
-        weights: Optional non-negative teacher weights matching ``shard_paths``.
-        top_k: Sparse top-K width (default ``16``).
-        temperature: Softmax temperature applied after blending (``> 0``).
-        source_manifests: Validated ID manifest/config identifiers.
-        meta_stacker_fn: Optional callback refining ensemble probs per chart.
-
-    Returns:
-        Summary metrics dictionary including ``jsd_mean``, ``jsd_p95``, and size.
-
-    Raises:
-        ValueError: If shards are empty, misaligned, or hyperparameters invalid.
-    """
+    """Blend per-teacher shards into a sparse top-K fp16 + JSD distill cache."""
     if not shard_paths or float(temperature) <= 0.0:
         raise ValueError("Need non-empty shard_paths and temperature > 0")
     temp = float(temperature)
     validated = validate_distill_inputs(
-        [*shard_paths, *source_manifests], context="phase3_distill.shards"
+        [*shard_paths, *source_manifests],
+        dataset_config_path=dataset_config_path,
+        context="phase3_distill.shards",
     )
     norm_w = evaluation.normalize_ensemble_weights(len(shard_paths), weights)
     opened = [np.load(pathlib.Path(p), allow_pickle=False) for p in shard_paths]
+    refiner = meta_stacker_fn
     try:
         metas = [json.loads(str(d["__meta__"].item())) for d in opened]
-        for i, meta in enumerate(metas):
-            for k in ("source_manifests", "manifest_paths", "training_index_paths"):
-                if isinstance(meta.get(k), list):
-                    validate_distill_inputs(
-                        meta[k], context=f"phase3_distill.shard{i}.{k}"
-                    )
-        ref_keys = metas[0]["keys"]
-        for i, meta in enumerate(metas[1:], start=1):
-            if meta["keys"] != ref_keys:
-                raise ValueError(
-                    f"Shard {i} keys mismatch shard 0 ({len(meta['keys'])} vs {len(ref_keys)})"
-                )
+        ref_keys = _validate_shard_metas(metas)
+        if refiner is None and str(meta_stacker_path).strip():
+            refiner = _build_meta_stacker_refiner(
+                meta_stacker_path,
+                dataset_config_path=dataset_config_path,
+                split=split,
+                weights=norm_w,
+                device=device,
+            )
         entries, all_jsd, all_ent, total_steps = [], [], [], 0
         for c_idx, pair in enumerate(ref_keys):
             sk, diff = str(pair[0]), str(pair[1]).strip().lower()
@@ -209,7 +153,7 @@ def build_phase3_bundle_from_shards(
             p_ens, jsd, ent = aleatoric_kd.compute_jsd_uncertainty_np(
                 mp, weights=norm_w
             )
-            tp = meta_stacker_fn(sk, diff, mp, p_ens) if meta_stacker_fn else p_ens
+            tp = refiner(sk, diff, mp, p_ens) if refiner else p_ens
             if not math.isclose(temp, 1.0):
                 tp = teacher_bundle_io.logits_to_probs(
                     np.log(np.clip(tp, 1e-12, None)).astype(np.float32),
@@ -227,12 +171,14 @@ def build_phase3_bundle_from_shards(
             all_ent.append(ent)
             total_steps += int(p_ens.shape[0])
     finally:
+        refiner = None
         for d in opened:
             d.close()
     cat_j = np.concatenate(all_jsd) if all_jsd else np.zeros((1,), np.float32)
     cat_e = np.concatenate(all_ent) if all_ent else np.zeros((1,), np.float32)
     jsd_p95, ent_p95 = float(np.percentile(cat_j, 95)), float(np.percentile(cat_e, 95))
-    k4_tta, used_ms = all(bool(m.get("k4_tta")) for m in metas), bool(meta_stacker_fn)
+    k4_tta = bool(metas[0].get("k4_tta", False))
+    used_ms = bool(meta_stacker_fn is not None or str(meta_stacker_path).strip())
     out_p = aleatoric_kd.write_phase3_distill_bundle(
         output_path,
         entries,
@@ -276,16 +222,7 @@ def resolve_teacher_shard_path(
     dataset_config_path: str | pathlib.Path = "",
     max_charts: int | None = None,
 ) -> pathlib.Path:
-    """Return a deterministic content-keyed shard path for one teacher checkpoint.
-
-    Args:
-        shard_dir: Directory storing cached per-teacher ``.npz`` shards.
-        ckpt_path: Path to the teacher checkpoint file.
-        split: Dataset split (``"train"`` or ``"val"``).
-        k4_tta: Whether K4 test-time augmentation is enabled.
-        dataset_config_path: Optional dataset config JSON path hashed into key.
-        max_charts: Optional chart cap included in the content key.
-    """
+    """Return a deterministic content-keyed shard path for one teacher checkpoint."""
     p = pathlib.Path(ckpt_path).resolve()
     st, ds_txt, ds_h = p.stat(), str(dataset_config_path).strip(), hashlib.sha256()
     if ds_txt and (ds_p := pathlib.Path(ds_txt)).is_file():
@@ -322,13 +259,14 @@ def resolve_teacher_shard_path(
     )
 
 
-def _peek_teacher_aux_sig(ckpt_path: str | pathlib.Path) -> tuple[str, int]:
-    """Return ``(mert_file_suffix, audio_radius)`` without loading full weights."""
+def _peek_teacher_aux_sig(
+    ckpt_path: str | pathlib.Path,
+) -> tuple[str, str, int, str, str, int]:
+    """Return full aux-cache signature tuple without loading full weights."""
     try:
-        suffix, radius, _ = teacher_cache._peek_checkpoint_meta(ckpt_path)
-        return (str(suffix), int(radius))
+        return teacher_bundle_io.peek_checkpoint_aux_sig(ckpt_path)
     except Exception:
-        return ("", -1)
+        return _AUX_SIG_UNKNOWN
 
 
 def _prefetch_selection_aux_disk_cache(
@@ -337,6 +275,7 @@ def _prefetch_selection_aux_disk_cache(
     split: str,
     dataset_config_path: str | pathlib.Path = "",
     max_charts: int | None = None,
+    lazy_audio_cache_size: int = 0,
 ) -> bool:
     """Warm and persist ``selection_aux`` disk cache for ``ckpt_path`` on CPU."""
     if teacher_cache.is_low_ram_host():
@@ -351,6 +290,12 @@ def _prefetch_selection_aux_disk_cache(
             else None
         )
         eff_ds = teacher_cache.override_corpus_fields(exp.dataset, override_ds)
+        eff_ds = dataclasses.replace(
+            eff_ds,
+            lazy_audio_cache_size=teacher_cache.resolve_lazy_audio_cache_size(
+                int(lazy_audio_cache_size), int(eff_ds.lazy_audio_cache_size)
+            ),
+        )
         charts = datasets.load_selection_split(eff_ds, split=split)
         if max_charts is not None:
             charts = charts[: int(max_charts)]
@@ -372,6 +317,21 @@ def _prefetch_selection_aux_disk_cache(
         return False
 
 
+def _group_pending_by_aux_sig(
+    pending: cabc.Sequence[int], checkpoints: cabc.Sequence[str]
+) -> list[tuple[tuple[str, str, int, str, str, int], list[int]]]:
+    """Sort pending indices by aux signature and group identical known signatures."""
+    items = [(i, _peek_teacher_aux_sig(checkpoints[i])) for i in pending]
+    items.sort(key=lambda pair: pair[1])
+    groups: list[tuple[tuple[str, str, int, str, str, int], list[int]]] = []
+    for idx, sig in items:
+        if groups and sig[2] >= 0 and groups[-1][0] == sig:
+            groups[-1][1].append(idx)
+        else:
+            groups.append((sig, [idx]))
+    return groups
+
+
 def _cache_or_reuse_teacher_shards(
     checkpoints: cabc.Sequence[str],
     *,
@@ -385,7 +345,14 @@ def _cache_or_reuse_teacher_shards(
     prefetch_next_aux: bool,
     persistent: bool,
 ) -> list[pathlib.Path]:
-    """Return paths to cached or reused teacher shards with optional aux prefetch."""
+    """Return paths to cached or reused teacher shards grouped by aux signature."""
+    override_ds = (
+        config.SelectionExperimentConfig.from_json(dataset_config_path).dataset
+        if str(dataset_config_path).strip()
+        else None
+    )
+    for ckpt in checkpoints:
+        validate_checkpoint_eff_ds(ckpt, override_ds=override_ds)
     shard_dir.mkdir(parents=True, exist_ok=True)
     shard_paths = [
         resolve_teacher_shard_path(
@@ -402,8 +369,7 @@ def _cache_or_reuse_teacher_shards(
     ]
     pending: list[int] = []
     for i, sp in enumerate(shard_paths):
-        ok = persistent and sp.is_file() and sp.stat().st_size > 0
-        if ok and zipfile.is_zipfile(sp):
+        if persistent and _is_valid_teacher_shard(sp):
             print(
                 f"[cache phase3 KD] shard HIT ({i + 1}/{len(checkpoints)}) -> {sp.name}",
                 flush=True,
@@ -412,41 +378,59 @@ def _cache_or_reuse_teacher_shards(
             pending.append(i)
     if not pending:
         return shard_paths
-    sigs = [_peek_teacher_aux_sig(checkpoints[i]) for i in pending]
+    groups = _group_pending_by_aux_sig(pending, checkpoints)
     pool = (
         cf.ThreadPoolExecutor(max_workers=1, thread_name_prefix="phase3_aux_prefetch")
-        if prefetch_next_aux and len(pending) > 1
+        if prefetch_next_aux and len(groups) > 1
         else None
     )
     fut: cf.Future[bool] | None = None
     try:
-        for pos, idx in enumerate(pending):
+        for g_pos, (_sig, g_indices) in enumerate(groups):
             if fut is not None:
                 with contextlib.suppress(Exception):
                     fut.result()
                 fut = None
-            if (
-                pool
-                and pos + 1 < len(pending)
-                and sigs[pos + 1] != sigs[pos]
-                and sigs[pos + 1][1] >= 0
-            ):
+            if pool and g_pos + 1 < len(groups) and groups[g_pos + 1][0][2] >= 0:
                 fut = pool.submit(
                     _prefetch_selection_aux_disk_cache,
-                    checkpoints[pending[pos + 1]],
+                    checkpoints[groups[g_pos + 1][1][0]],
                     split=split,
                     dataset_config_path=dataset_config_path,
                     max_charts=max_charts,
                 )
-            tp = shard_paths[idx]
-            with tempfile.NamedTemporaryFile(
-                dir=shard_dir, prefix=f".{tp.stem}.", suffix=".tmp.npz", delete=False
-            ) as f:
-                tmp_p = pathlib.Path(f.name)
-            try:
+            if len(g_indices) == 1:
+                idx = g_indices[0]
+                tp = shard_paths[idx]
+                with tempfile.NamedTemporaryFile(
+                    dir=shard_dir,
+                    prefix=f".{tp.stem}.",
+                    suffix=".tmp.npz",
+                    delete=False,
+                ) as f:
+                    tmp_p = pathlib.Path(f.name)
+                try:
+                    teacher_cache.cache_selection_teacher_logits(
+                        [checkpoints[idx]],
+                        tmp_p,
+                        k4_tta=k4_tta,
+                        split=split,
+                        dataset_config_path=dataset_config_path,
+                        top_k=constants.N_ARROW_CLASSES,
+                        temperature=1.0,
+                        device=device,
+                        max_charts=max_charts,
+                        batch_size=batch_size,
+                    )
+                    tmp_p.replace(tp)
+                finally:
+                    tmp_p.unlink(missing_ok=True)
+            else:
+                g_ckpts = [checkpoints[i] for i in g_indices]
+                g_outs = [shard_paths[i] for i in g_indices]
                 teacher_cache.cache_selection_teacher_logits(
-                    [checkpoints[idx]],
-                    tmp_p,
+                    g_ckpts,
+                    g_outs[0],
                     k4_tta=k4_tta,
                     split=split,
                     dataset_config_path=dataset_config_path,
@@ -455,10 +439,8 @@ def _cache_or_reuse_teacher_shards(
                     device=device,
                     max_charts=max_charts,
                     batch_size=batch_size,
+                    shard_output_paths=g_outs,
                 )
-                tmp_p.replace(tp)
-            finally:
-                tmp_p.unlink(missing_ok=True)
     finally:
         if fut is not None:
             with contextlib.suppress(Exception):

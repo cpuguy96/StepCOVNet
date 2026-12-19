@@ -16,6 +16,7 @@ import numpy as np
 import torch
 
 from stepcovnet import runtime
+from stepcovnet.e2e_eval import ood_firewall
 from stepcovnet.stage2 import (
     config,
     constants,
@@ -32,13 +33,16 @@ LOW_RAM_LAZY_CACHE_CAP = 48
 _group_exec_order = teacher_bundle_io._group_exec_order
 _partition_charts_by_song_budget = teacher_bundle_io._partition_charts_by_song_budget
 _peek_checkpoint_meta = teacher_bundle_io._peek_checkpoint_meta
+_read_checkpoint_exp_meta = teacher_bundle_io._read_checkpoint_exp_meta
 _teacher_micro_from_totals = teacher_bundle_io._teacher_micro_from_totals
+collect_ds_source_manifests = teacher_bundle_io.collect_ds_source_manifests
 dataset_cache_key = teacher_bundle_io.dataset_cache_key
 logits_to_probs = teacher_bundle_io.logits_to_probs
 merge_teacher_bundles = teacher_bundle_io.merge_teacher_bundles
 override_corpus_fields = teacher_bundle_io.override_corpus_fields
 pack_chart_distribution = teacher_bundle_io.pack_chart_distribution
 peek_checkpoint_audio_radius = teacher_bundle_io.peek_checkpoint_audio_radius
+peek_checkpoint_aux_sig = teacher_bundle_io.peek_checkpoint_aux_sig
 write_teacher_bundle = teacher_bundle_io.write_teacher_bundle
 
 
@@ -143,6 +147,7 @@ def cache_selection_teacher_logits(
     prewarm_workers: int = 0,
     os_mod: Any = os,
     is_low_ram_fn: Any = None,
+    shard_output_paths: Sequence[str | pathlib.Path] | None = None,
 ) -> dict[str, Any]:
     """Evaluate teacher checkpoints one at a time (model-major) and write KD bundle."""
     k_val = int(top_k)
@@ -157,6 +162,13 @@ def cache_selection_teacher_logits(
         raise ValueError(
             f"blend_mode must be in {evaluation.VALID_ENSEMBLE_BLEND_MODES}, "
             f"got {blend_mode!r}"
+        )
+    if shard_output_paths is not None and len(shard_output_paths) != len(
+        checkpoint_paths
+    ):
+        raise ValueError(
+            f"shard_output_paths length ({len(shard_output_paths)}) must match "
+            f"checkpoint_paths length ({len(checkpoint_paths)})"
         )
 
     norm_weights = evaluation.normalize_ensemble_weights(len(checkpoint_paths), weights)
@@ -186,6 +198,9 @@ def cache_selection_teacher_logits(
     last_prewarmed_radius: dict[tuple[Any, ...], int] = {}
     ref_meta: list[tuple[str, str, int, np.ndarray]] = []
     accum: list[np.ndarray] = []
+    collected_manifests: list[str] = (
+        [str(dataset_config_path).strip()] if str(dataset_config_path).strip() else []
+    )
     n_models = len(checkpoint_paths)
     t_all = time.monotonic()
 
@@ -232,6 +247,15 @@ def cache_selection_teacher_logits(
                     os_mod=os_mod,
                 ),
             )
+            ds_manifests = collect_ds_source_manifests(eff_ds)
+            for item_m in ds_manifests:
+                ood_firewall.assert_inner_search_allowed(
+                    item_m,
+                    allow_outer_promotion_gate=False,
+                    context="teacher_cache.checkpoint",
+                )
+                if item_m not in collected_manifests:
+                    collected_manifests.append(item_m)
             cache_key = dataset_cache_key(eff_ds, split)
             eff_ddcl_target_steps = evaluation.resolve_effective_ddcl_target_steps(
                 int(ddcl_target_steps), exp, target_device
@@ -347,6 +371,17 @@ def cache_selection_teacher_logits(
             log_stride = max(1, n_chunks // 10)
             model_dt: dict[int, float] = {it[0]: 0.0 for it in sub}
             charts_done = 0
+            per_model_accums: dict[int, list[np.ndarray]] = (
+                {
+                    it[0]: [
+                        np.zeros((rm[2], constants.N_ARROW_CLASSES), dtype=np.float32)
+                        for rm in ref_meta
+                    ]
+                    for it in sub
+                }
+                if shard_output_paths is not None
+                else {}
+            )
 
             for chunk_pos, (orig_indices, chunk_charts) in enumerate(song_chunks):
                 if chunk_precompute_aux:
@@ -369,7 +404,16 @@ def cache_selection_teacher_logits(
                     t_m = time.monotonic()
                     if swap_cuda:
                         mdl.to(target_device)
-                    weight_m = float(norm_weights[m_idx])
+                    weight_m = (
+                        1.0
+                        if shard_output_paths is not None
+                        else float(norm_weights[m_idx])
+                    )
+                    target_accum = (
+                        per_model_accums[m_idx]
+                        if shard_output_paths is not None
+                        else accum
+                    )
                     per_chart_logits = evaluation.predict_charts_logits_batched(
                         mdl,
                         chunk_charts,
@@ -388,11 +432,11 @@ def cache_selection_teacher_logits(
                         if ch.n_steps == 0:
                             continue
                         if blend_mode == "probs":
-                            accum[orig_idx] += weight_m * logits_to_probs(
+                            target_accum[orig_idx] += weight_m * logits_to_probs(
                                 logits_m, temperature=1.0
                             )
                         else:
-                            accum[orig_idx] += weight_m * logits_m.astype(
+                            target_accum[orig_idx] += weight_m * logits_m.astype(
                                 np.float32, copy=False
                             )
                     del per_chart_logits
@@ -423,6 +467,28 @@ def cache_selection_teacher_logits(
                         flush=True,
                     )
 
+            if shard_output_paths is not None:
+                for m_idx, _, _, _, eff_ds_m, _, _ in sub:
+                    cfg_items: list[str] = (
+                        [str(dataset_config_path).strip()]
+                        if str(dataset_config_path).strip()
+                        else []
+                    )
+                    s_manifests: list[str] = list(
+                        dict.fromkeys(
+                            [*cfg_items, *collect_ds_source_manifests(eff_ds_m)]
+                        )
+                    )
+                    teacher_bundle_io.pack_and_write_logits_bundle(
+                        pathlib.Path(shard_output_paths[m_idx]),
+                        ref_meta,
+                        per_model_accums.pop(m_idx),
+                        blend_mode=blend_mode,
+                        top_k=k_val,
+                        temperature=temp,
+                        k4_tta=k4_tta,
+                        source_manifests=s_manifests,
+                    )
             if n_chunks > 1 or (n_models > 1 and low_ram_check()):
                 _clear_charts_aux_cache(m_charts)
                 last_prewarmed_radius.pop(cache_key, None)
@@ -461,40 +527,32 @@ def cache_selection_teacher_logits(
     chart_cache.clear()
     gc.collect()
 
-    entries: list[tuple[str, str, np.ndarray | None, np.ndarray]] = []
-    totals = {
-        "n_steps": 0.0,
-        "loss_sum": 0.0,
-        "top1_hits": 0.0,
-        "top2_hits": 0.0,
-        "n_hold": 0.0,
-        "hold_hits": 0.0,
-    }
-
-    for c_idx, (ref_song, ref_diff, ref_steps, ref_codes) in enumerate(ref_meta):
-        if ref_steps == 0:
-            continue
-        blended_logits = (
-            np.log(np.clip(accum[c_idx], 1e-12, None)).astype(np.float32)
-            if blend_mode == "probs"
-            else accum[c_idx]
-        )
-        scores = evaluation.score_chart_logits(blended_logits, ref_codes)
-        for key in totals:
-            totals[key] += scores[key]
-
-        probs = logits_to_probs(blended_logits, temperature=temp)
-        top_idx, top_probs = pack_chart_distribution(probs, top_k=k_val)
-        entries.append((ref_song, ref_diff, top_idx, top_probs))
-
     out_p = pathlib.Path(output_path)
-    write_teacher_bundle(
+    if shard_output_paths is not None:
+        return {
+            "output_path": str(out_p),
+            "shard_paths": [str(p) for p in shard_output_paths],
+            "checkpoints": [str(p) for p in checkpoint_paths],
+            "weights": list(norm_weights),
+            "blend_mode": blend_mode,
+            "k4_tta": bool(k4_tta),
+            "amp": str(amp_dtype) if amp_dtype is not None else "fp32",
+            "split": split,
+            "top_k": k_val,
+            "temperature": temp,
+            "n_charts": sum(1 for rm in ref_meta if rm[2] > 0),
+            "n_steps": sum(int(rm[2]) for rm in ref_meta),
+            "source_manifests": collected_manifests,
+        }
+    n_entries, totals = teacher_bundle_io.pack_and_write_logits_bundle(
         out_p,
-        entries,
+        ref_meta,
+        accum,
+        blend_mode=blend_mode,
         top_k=k_val,
         temperature=temp,
         k4_tta=k4_tta,
-        blend_mode=blend_mode,
+        source_manifests=collected_manifests,
     )
     return {
         "output_path": str(out_p),
@@ -510,7 +568,7 @@ def cache_selection_teacher_logits(
         "split": split,
         "top_k": k_val,
         "temperature": temp,
-        "n_charts": len(entries),
+        "n_charts": n_entries,
         "n_steps": int(totals["n_steps"]),
         "teacher_micro": _teacher_micro_from_totals(totals),
     }

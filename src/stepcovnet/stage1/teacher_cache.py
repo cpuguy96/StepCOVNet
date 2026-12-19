@@ -22,6 +22,7 @@ from stepcovnet.stage1 import (
     datasets,
     evaluation,
     teacher_cache_blend,
+    teacher_cache_guard,
     teacher_cache_io,
     trainers,
 )
@@ -448,6 +449,15 @@ def run_cache_teacher_probs(
     if has_single and not str(config_path).strip():
         raise ValueError("--config is required when using --checkpoints")
 
+    teacher_cache_guard.validate_stage1_teacher_inputs(
+        config_path=config_path,
+        checkpoints=checkpoints,
+        groups=groups,
+        groups_json=groups_json,
+        input_bundles=input_bundles,
+        val_verify_npz=val_verify_npz,
+    )
+
     t0 = time.perf_counter()
     if has_bundles:
         assert input_bundles is not None
@@ -552,9 +562,7 @@ def run_cache_teacher_probs(
         **cal_meta,
     }
     if summary_json.strip():
-        out_json = pathlib.Path(summary_json)
-        out_json.parent.mkdir(parents=True, exist_ok=True)
-        out_json.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+        teacher_cache_guard.write_json_atomic(summary_json, report)
     return report
 
 

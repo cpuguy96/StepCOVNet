@@ -254,3 +254,82 @@ class CacheStage1TeacherProbsTest(unittest.TestCase):
                     checkpoints=[ckpt1],
                     output_path=cli_out,
                 )
+
+    def test_stage1_teacher_cache_ood_firewall_and_atomic_write(self) -> None:
+        from stepcovnet.e2e_eval import ood_firewall
+        from stepcovnet.stage1 import evaluation
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = pathlib.Path(tmpdir)
+            bad_cfg = tmp / "id_wrapper.json"
+            bad_cfg.write_text(
+                json.dumps(
+                    {
+                        "dataset": {
+                            "training_index_path": "data/ood_multigenre/training_index_clean.json"
+                        }
+                    }
+                ),
+                encoding="utf-8",
+            )
+            groups_json = tmp / "groups.json"
+            groups_json.write_text(
+                json.dumps(
+                    [
+                        {
+                            "config": str(bad_cfg),
+                            "checkpoints": [str(tmp / "c.pt")],
+                        }
+                    ]
+                ),
+                encoding="utf-8",
+            )
+            # --config with embedded OOD manifest
+            with self.assertRaises(ood_firewall.BlindOODFirewallError):
+                cache_script.run_cache_teacher_probs(
+                    config_path=bad_cfg,
+                    checkpoints=[tmp / "c.pt"],
+                    output_path=tmp / "out.npz",
+                )
+            # --input_bundles with embedded OOD song_key inside ID-named file
+            ood_chart = _synthetic_mert_chart(
+                "final_data/cute_secret_song", "Hard", 10, 12, seed=5
+            )
+            ood_bundle = evaluation.save_val_probs_npz(
+                tmp / "id_named_bundle.npz",
+                [ood_chart],
+                [np.full((12, constants.N_SLOTS), 0.1, dtype=np.float32)],
+            )
+            with self.assertRaises(ood_firewall.BlindOODFirewallError):
+                cache_script.run_cache_teacher_probs(
+                    input_bundles=[ood_bundle],
+                    output_path=tmp / "out.npz",
+                )
+            # --group pointing to OOD config
+            with self.assertRaises(ood_firewall.BlindOODFirewallError):
+                cache_script.run_cache_teacher_probs(
+                    groups=[f"{bad_cfg}::{tmp / 'c.pt'}"],
+                    output_path=tmp / "out.npz",
+                )
+            # --groups_json pointing to OOD config
+            with self.assertRaises(ood_firewall.BlindOODFirewallError):
+                cache_script.run_cache_teacher_probs(
+                    groups_json=groups_json,
+                    output_path=tmp / "out.npz",
+                )
+            # Atomic write leaves no stray .tmp.npz on os.replace failure.
+            clean_chart = _synthetic_mert_chart(
+                "final_data/clean_song", "Hard", 10, 12, seed=6
+            )
+            with (
+                mock.patch.object(
+                    pathlib.Path, "replace", side_effect=OSError("disk full")
+                ),
+                self.assertRaises(OSError),
+            ):
+                evaluation.save_val_probs_npz(
+                    tmp / "atomic_fail.npz",
+                    [clean_chart],
+                    [np.full((12, constants.N_SLOTS), 0.1, dtype=np.float32)],
+                )
+            self.assertEqual(list(tmp.glob("*.tmp.npz")), [])

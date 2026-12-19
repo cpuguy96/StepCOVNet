@@ -432,15 +432,34 @@ def test_phase3_shard_dir_resume_and_background_aux_prefetch() -> None:
         cached_calls: list[str] = []
         prefetched: list[str] = []
 
-        def _fake_cache(ckpts: list[str], out_p: pathlib.Path, **_: object) -> None:
-            cached_calls.append(str(ckpts[0]))
-            np.savez(pathlib.Path(out_p), ok=np.array([1], dtype=np.int8))
+        def _fake_cache(
+            ckpts: list[str],
+            out_p: pathlib.Path,
+            shard_output_paths: list[pathlib.Path] | None = None,
+            **_: object,
+        ) -> None:
+            targets = list(shard_output_paths) if shard_output_paths else [out_p]
+            cached_calls.append(",".join(str(c) for c in ckpts))
+            p_dummy = np.full((2, constants.N_ARROW_CLASSES), 0.0, dtype=np.float16)
+            p_dummy[:, 0] = 1.0
+            for tp in targets:
+                teacher_bundle_io.write_teacher_bundle(
+                    pathlib.Path(tp),
+                    [("final_data/song_a", "hard", None, p_dummy)],
+                    top_k=constants.N_ARROW_CLASSES,
+                    temperature=1.0,
+                    k4_tta=False,
+                    blend_mode="probs",
+                    source_manifests=["data/final_data/training_index_clean.json"],
+                )
 
-        def _fake_peek(ckpt: str | pathlib.Path) -> tuple[str, int]:
+        def _fake_peek(
+            ckpt: str | pathlib.Path,
+        ) -> tuple[str, str, int, str, str, int]:
             return (
-                (".mert_l2_6_10_16.npy", 5)
+                (".mert_l2_6_10_16.npy", "", 5, "mert", "", 3)
                 if "m_mert" in str(ckpt)
-                else (".muq.npy", 5)
+                else (".muq.npy", "", 5, "mert", "", 3)
             )
 
         def _fake_prefetch(ckpt: str | pathlib.Path, **_: object) -> bool:
@@ -475,9 +494,10 @@ def test_phase3_shard_dir_resume_and_background_aux_prefetch() -> None:
                 persistent=True,
             )
             assert len(s1) == 3 and all(p.is_file() for p in s1)
-            assert cached_calls == [str(c0), str(c1), str(c2)]
-            # Only c1 -> c2 changes (suffix, radius); c0 -> c1 shares (.muq.npy, 5).
-            assert prefetched == [str(c2)]
+            # Sorted & grouped by 6-tuple aux_sig: (.mert...) then (.muq...) grouped.
+            assert cached_calls == [str(c2), f"{c0},{c1}"]
+            # Only group[0] (.mert) -> group[1] (.muq) triggers prefetch for c0.
+            assert prefetched == [str(c0)]
 
             # Second run hits all 3 persistent shards with zero GPU/prefetch work.
             cached_calls.clear()
@@ -532,6 +552,24 @@ def test_phase3_shard_dir_resume_and_background_aux_prefetch() -> None:
             )
             assert s4 == s3
             assert cached_calls == [str(c0)]
+
+            # Readable zip missing __meta__ must NOT be treated as a shard hit.
+            cached_calls.clear()
+            np.savez(s4[1], ok=np.array([1], dtype=np.int8))
+            s5 = aleatoric_kd_cache._cache_or_reuse_teacher_shards(
+                [str(c0), str(c1), str(c2)],
+                shard_dir=shard_dir,
+                split="train",
+                k4_tta=False,
+                dataset_config_path="",
+                device="cpu",
+                max_charts=4,
+                batch_size=4,
+                prefetch_next_aux=True,
+                persistent=True,
+            )
+            assert s5 == s4
+            assert cached_calls == [str(c1)]
 
             # Referenced manifest change invalidates shard hash.
             idx_p = tmp_p / "training_index_clean.json"
@@ -621,4 +659,205 @@ def test_prefetch_selection_aux_writes_real_disk_cache(
         ]
         assert written, (
             "Expected _prefetch_selection_aux_disk_cache to write cache files"
+        )
+
+
+def test_ood_firewall_checkpoints_source_manifests_and_full_song_key() -> None:
+    from stepcovnet.e2e_eval import ood_firewall
+    from stepcovnet.stage2 import config, models, trainers_setup
+    from tests.stage2._cache_teacher_helpers import _make_experiment
+    from tests.stage2.selection_test import (
+        _SMALL_MERT_DIM,
+        _write_synthetic_selection_dataset,
+    )
+
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp_p = pathlib.Path(tmp)
+        root = tmp_p / "data"
+        root.mkdir(parents=True, exist_ok=True)
+        idx_path = _write_synthetic_selection_dataset(
+            root, with_mel=False, with_mert=True, mert_dim=_SMALL_MERT_DIM
+        )
+        base_exp = _make_experiment(idx_path, root, constants.MODEL_TYPE_DDCL, ctx=8)
+        mdl = models.build_selection_model(base_exp)
+
+        # 1) --checkpoints WITHOUT --dataset_config carrying OOD training_index_path / extra_sources.
+        bad_idx_exp = config.SelectionExperimentConfig(
+            dataset=config.SelectionDatasetConfig(
+                **{
+                    **base_exp.dataset.as_dict(),
+                    "training_index_path": "data/ood_multigenre/training_index_clean.json",
+                }
+            ),
+            model=base_exp.model,
+            run=base_exp.run,
+        )
+        bad_idx_ckpt = tmp_p / "teacher_id_name_a.pt"
+        models.save_selection_checkpoint(mdl, bad_idx_exp, bad_idx_ckpt)
+
+        bad_extra_exp = config.SelectionExperimentConfig(
+            dataset=config.SelectionDatasetConfig(
+                **{
+                    **base_exp.dataset.as_dict(),
+                    "extra_sources": [["data/cute/training_index.json", "data/cute"]],
+                }
+            ),
+            model=base_exp.model,
+            run=base_exp.run,
+        )
+        bad_extra_ckpt = tmp_p / "teacher_id_name_b.pt"
+        models.save_selection_checkpoint(mdl, bad_extra_exp, bad_extra_ckpt)
+
+        for ckpt in (bad_idx_ckpt, bad_extra_ckpt):
+            with pytest.raises(ood_firewall.BlindOODFirewallError):
+                aleatoric_kd_cache.validate_checkpoint_eff_ds(ckpt)
+            res = subprocess.run(
+                [
+                    sys.executable,
+                    str(_CACHE_SCRIPT),
+                    "--checkpoints",
+                    str(ckpt),
+                    "--device",
+                    "cpu",
+                    "--output",
+                    str(tmp_p / "blocked.npz"),
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            assert res.returncode != 0
+            assert "BlindOODFirewallError" in res.stderr
+
+        # 2) source_manifests round-trip in write_teacher_bundle (.npz and .pt).
+        p_ok = np.full((4, constants.N_ARROW_CLASSES), 0.0, dtype=np.float16)
+        p_ok[:, 0] = 1.0
+        manifests = ["data/final_data/training_index_clean.json"]
+        b_npz = tmp_p / "bundle_rt.npz"
+        b_pt = tmp_p / "bundle_rt.pt"
+        teacher_bundle_io.write_teacher_bundle(
+            b_npz,
+            [("final_data/song_a", "hard", None, p_ok)],
+            top_k=constants.N_ARROW_CLASSES,
+            temperature=1.0,
+            k4_tta=True,
+            blend_mode="probs",
+            source_manifests=manifests,
+        )
+        teacher_bundle_io.write_teacher_bundle(
+            b_pt,
+            [("final_data/song_a", "hard", None, p_ok)],
+            top_k=constants.N_ARROW_CLASSES,
+            temperature=1.0,
+            k4_tta=True,
+            blend_mode="probs",
+            source_manifests=manifests,
+        )
+        with np.load(b_npz, allow_pickle=False) as arc:
+            meta_npz = json.loads(str(arc["__meta__"].item()))
+        assert meta_npz["source_manifests"] == manifests
+        pt_payload = torch.load(b_pt, weights_only=False)
+        assert pt_payload["source_manifests"] == manifests
+
+        # 3) Full song_key OOD token inside an ID-named bundle prefix.
+        ood_song_shard = tmp_p / "id_shard_ood_song.npz"
+        teacher_bundle_io.write_teacher_bundle(
+            ood_song_shard,
+            [("final_data/cute_remix_song", "hard", None, p_ok)],
+            top_k=constants.N_ARROW_CLASSES,
+            temperature=1.0,
+            k4_tta=True,
+            blend_mode="probs",
+        )
+        with pytest.raises(ood_firewall.BlindOODFirewallError):
+            aleatoric_kd_cache.build_phase3_bundle_from_shards(
+                [ood_song_shard], tmp_p / "blocked_p3.npz"
+            )
+        p3_ood_song = tmp_p / "p3_ood_song.npz"
+        idx_u8, pr_f16 = aleatoric_kd.pack_sparse_teacher_probs(
+            p_ok.astype(np.float32), top_k=16
+        )
+        zeros_f16 = np.zeros((4,), dtype=np.float16)
+        aleatoric_kd.write_phase3_distill_bundle(
+            p3_ood_song,
+            [("final_data/sweet3_track", "hard", idx_u8, pr_f16, zeros_f16, zeros_f16)],
+            top_k=16,
+            n_teachers=1,
+        )
+        run_cfg = config.SelectionRunConfig(
+            use_aleatoric_kd=True, kd_teacher_logits_path=str(p3_ood_song)
+        )
+        with pytest.raises(ood_firewall.BlindOODFirewallError):
+            trainers_setup.load_validated_phase3_bundle([], run_cfg)
+
+        # 4) Mismatched shard metadata raises ValueError instead of silent all(...).
+        s_base = tmp_p / "s_base.npz"
+        teacher_bundle_io.write_teacher_bundle(
+            s_base,
+            [("final_data/song_a", "hard", None, p_ok)],
+            top_k=constants.N_ARROW_CLASSES,
+            temperature=1.0,
+            k4_tta=True,
+            blend_mode="probs",
+        )
+        for name, kw in (
+            ("temp", {"temperature": 2.0, "k4_tta": True, "blend_mode": "probs"}),
+            ("k4", {"temperature": 1.0, "k4_tta": False, "blend_mode": "probs"}),
+            ("blend", {"temperature": 1.0, "k4_tta": True, "blend_mode": "logits"}),
+        ):
+            s_bad = tmp_p / f"s_bad_{name}.npz"
+            teacher_bundle_io.write_teacher_bundle(
+                s_bad,
+                [("final_data/song_a", "hard", None, p_ok)],
+                top_k=constants.N_ARROW_CLASSES,
+                **kw,
+            )
+            with pytest.raises(ValueError, match="mismatch"):
+                aleatoric_kd_cache.build_phase3_bundle_from_shards(
+                    [s_base, s_bad], tmp_p / f"out_{name}.npz"
+                )
+        s_bad_topk = tmp_p / "s_bad_topk.npz"
+        teacher_bundle_io.write_teacher_bundle(
+            s_bad_topk,
+            [
+                (
+                    "final_data/song_a",
+                    "hard",
+                    idx_u8.astype(np.uint8),
+                    pr_f16.astype(np.float16),
+                )
+            ],
+            top_k=16,
+            temperature=1.0,
+            k4_tta=True,
+            blend_mode="probs",
+        )
+        with pytest.raises(ValueError, match="top_k mismatch"):
+            aleatoric_kd_cache.build_phase3_bundle_from_shards(
+                [s_base, s_bad_topk], tmp_p / "out_topk.npz"
+            )
+
+        # 5) _peek_teacher_aux_sig exposes full 6-tuple metadata.
+        exp_m = config.SelectionExperimentConfig(
+            dataset=config.SelectionDatasetConfig(
+                **{
+                    **base_exp.dataset.as_dict(),
+                    "secondary_mert_file_suffix": ".mert.npy",
+                    "mert_features_dir": "feats_alt",
+                    "motif_version": 2,
+                }
+            ),
+            model=base_exp.model,
+            run=base_exp.run,
+        )
+        ckpt_m = tmp_p / "teacher_full_sig.pt"
+        models.save_selection_checkpoint(mdl, exp_m, ckpt_m)
+        sig = aleatoric_kd_cache._peek_teacher_aux_sig(ckpt_m)
+        assert sig == (
+            exp_m.dataset.mert_file_suffix,
+            ".mert.npy",
+            int(exp_m.dataset.audio_radius),
+            exp_m.dataset.audio_feature_type,
+            "feats_alt",
+            2,
         )

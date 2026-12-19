@@ -97,23 +97,26 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("Provide exactly one of --shard_bundles or --checkpoints.")
 
     validated = aleatoric_kd_cache.validate_distill_inputs(
-        [*(args.manifests or ()), *(args.shard_bundles or ())],
+        [
+            *(args.manifests or ()),
+            *(args.shard_bundles or ()),
+            *(args.checkpoints or ()),
+        ],
         dataset_config_path=args.dataset_config,
         context="phase3_distill.cli",
     )
+    if str(args.meta_stacker).strip() and not str(args.dataset_config).strip():
+        parser.error(
+            "--meta_stacker requires --dataset_config for chart timing metadata."
+        )
     n_teachers = len(args.shard_bundles or args.checkpoints)
     norm_weights = evaluation.normalize_ensemble_weights(n_teachers, args.weights)
-    refiner = (
-        aleatoric_kd_cache._build_meta_stacker_refiner(
-            args.meta_stacker,
-            dataset_config_path=args.dataset_config,
-            split=args.split,
-            weights=norm_weights,
-            device=args.device,
-        )
-        if str(args.meta_stacker).strip()
-        else None
-    )
+    ms_kwargs = {
+        "meta_stacker_path": args.meta_stacker,
+        "dataset_config_path": args.dataset_config,
+        "split": args.split,
+        "device": args.device,
+    }
 
     if has_shards:
         report = aleatoric_kd_cache.build_phase3_bundle_from_shards(
@@ -123,7 +126,7 @@ def main(argv: list[str] | None = None) -> int:
             top_k=args.top_k,
             temperature=args.temperature,
             source_manifests=validated,
-            meta_stacker_fn=refiner,
+            **ms_kwargs,
         )
     elif str(args.shard_dir).strip():
         shard_paths = aleatoric_kd_cache._cache_or_reuse_teacher_shards(
@@ -145,7 +148,7 @@ def main(argv: list[str] | None = None) -> int:
             top_k=args.top_k,
             temperature=args.temperature,
             source_manifests=validated,
-            meta_stacker_fn=refiner,
+            **ms_kwargs,
         )
     else:
         with tempfile.TemporaryDirectory(prefix="phase3_kd_shards_") as tmp_dir:
@@ -168,7 +171,7 @@ def main(argv: list[str] | None = None) -> int:
                 top_k=args.top_k,
                 temperature=args.temperature,
                 source_manifests=validated,
-                meta_stacker_fn=refiner,
+                **ms_kwargs,
             )
 
     mb = report["bytes"] / (1024.0 * 1024.0)

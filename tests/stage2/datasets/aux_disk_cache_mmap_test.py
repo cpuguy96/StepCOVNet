@@ -182,7 +182,38 @@ def test_should_mmap_pooled_respects_env_overrides(
             {aux_disk_cache.POOLED_RAM_HEADROOM_GIB_ENV_VAR: "not-a-number"},
         ),
     ):
-        assert aux_disk_cache._should_mmap_pooled(target) is False
+        import pytest
+
+        with pytest.warns(UserWarning, match="Ignoring invalid"):
+            assert aux_disk_cache._should_mmap_pooled(target) is False
+    with (
+        mock.patch.object(pathlib.Path, "stat", return_value=fake_stat),
+        mock.patch.object(
+            aux_disk_cache, "_available_ram_bytes", return_value=40 * _GIB
+        ),
+        mock.patch.dict(
+            os.environ,
+            {aux_disk_cache.POOLED_RAM_HEADROOM_GIB_ENV_VAR: "-5"},
+        ),
+    ):
+        import pytest
+
+        with pytest.warns(UserWarning, match="Ignoring invalid"):
+            assert aux_disk_cache._should_mmap_pooled(target) is False
+    with (
+        mock.patch.object(pathlib.Path, "stat", return_value=fake_stat),
+        mock.patch.object(
+            aux_disk_cache, "_available_ram_bytes", return_value=40 * _GIB
+        ),
+        mock.patch.dict(
+            os.environ,
+            {aux_disk_cache.POOLED_MMAP_ENV_VAR: "maybe"},
+        ),
+    ):
+        import pytest
+
+        with pytest.warns(UserWarning, match="Ignoring unrecognized"):
+            assert aux_disk_cache._should_mmap_pooled(target) is False
 
 
 def test_load_pooled_bundle_drops_page_cache_only_for_ram_load(
@@ -259,3 +290,45 @@ def test_save_cached_aux_drops_page_cache_when_staying_in_ram(
     assert spy_advise.call_count == 1
     assert ch._ddcl_mert_pooled_cache is not None
     assert not isinstance(ch._ddcl_mert_pooled_cache[1], np.memmap)
+
+
+def test_save_cached_aux_casts_to_expected_dtype_and_overwrites_stale_pooled(
+    tmp_path: pathlib.Path,
+) -> None:
+    ch = _make_chart(8)
+    # In-memory array is float32, config expects float16.
+    ch._ddcl_mert_pooled_cache = (2, np.full((8, 2, 4), 2.0, dtype=np.float32))
+    ds_cfg = config.SelectionDatasetConfig(
+        training_index_path="unused.json",
+        data_root="unused",
+        audio_feature_type="mert",
+        audio_radius=2,
+        audio_cache_dtype="float16",
+    )
+    pooled_path = tmp_path / "k5.pooled.npy"
+    # Write a stale mismatched-dtype file first; save_cached_aux must overwrite it.
+    np.save(pooled_path, np.zeros((8, 2, 4), dtype=np.float32))
+    fake_usage = mock.Mock(free=50 * _GIB)
+    with (
+        mock.patch.object(aux_disk_cache.shutil, "disk_usage", return_value=fake_usage),
+        mock.patch.object(
+            aux_disk_cache, "_available_ram_bytes", return_value=32 * _GIB
+        ),
+    ):
+        _core_saved, pooled_saved = aux_disk_cache.save_cached_aux(
+            tmp_path,
+            "k5",
+            [ch],
+            ds_cfg,
+            motif_k=0,
+            need_pooled=True,
+        )
+    assert pooled_saved is True
+    saved = np.load(pooled_path, allow_pickle=False)
+    assert saved.dtype == np.float16
+    assert saved.shape == (8, 2, 4)
+
+    # _load_pooled_bundle unlinks stale shape-mismatched files.
+    np.save(pooled_path, np.zeros((3, 2, 4), dtype=np.float16))
+    assert aux_disk_cache._load_pooled_bundle(pooled_path, [ch], ds_cfg) is False
+    assert not pooled_path.exists()
