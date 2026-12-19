@@ -10,6 +10,7 @@ import torch
 from stepcovnet.stage2 import config, constants, datasets, models
 from stepcovnet.stage2.evaluation import (
     ensemble_generate,
+    ensemble_prepare,
     hold_lookahead,
     hold_lookahead_cache_copy,
     hold_lookahead_runner,
@@ -348,7 +349,9 @@ def test_duplicate_model_slots_never_share_runner_and_owned_error_evicts() -> No
 
     exp = _tiny_exp(constants.MODEL_TYPE_K4_ITGPT, context_len=4)
     mdl = models.build_selection_model(exp).eval()
-    fake_runner = mock.MagicMock()
+    fake_runner = mock.create_autospec(
+        hold_lookahead_runner.StaticLookaheadStepRunner, instance=True
+    )
     fake_runner.model = mdl
     fake_runner.cache = {"static_cache": True, "id": "owned"}
     fake_runner.load_from_cache.return_value = True
@@ -434,7 +437,9 @@ def test_duplicate_model_slots_never_share_runner_and_owned_error_evicts() -> No
                 hold_states=np.zeros((4, 4), dtype=np.float32),
                 audio_path="",
             )
-            fake_prep: Any = mock.MagicMock()
+            fake_prep: Any = mock.create_autospec(
+                ensemble_prepare.EnsembleBatchPrep, instance=True
+            )
             fake_prep.member_prepared = [mp]
             fake_prep.member_aux_gidx = [0]
             fake_prep.member_v3_gidx = [None]
@@ -633,9 +638,10 @@ def test_runner_pool_reuses_larger_cap_and_syncs_on_promotion() -> None:
     src_cache: dict[str, Any] = {"pos_offset": 0, "max_cache_len": 4}
     fake_cuda_dev: Any = torch.device("cuda", 0)
     created: list[Any] = []
+    runner_cls = hold_lookahead_runner.StaticLookaheadStepRunner
 
     def _fake_runner(*_a: Any, batch_cap: int, **_kw: Any) -> Any:
-        r = mock.MagicMock()
+        r = mock.create_autospec(runner_cls, instance=True)
         r.model = mdl
         r.batch_cap = batch_cap
         created.append(batch_cap)
@@ -866,7 +872,9 @@ def test_two_superbatch_cuda_runner_reuse_and_shape_change_parity() -> None:
 
 def test_evict_single_runner_cuda_cleanup_contract() -> None:
     mdl = torch.nn.Linear(4, 4)
-    fake_runner = mock.MagicMock()
+    fake_runner = mock.create_autospec(
+        hold_lookahead_runner.StaticLookaheadStepRunner, instance=True
+    )
     fake_runner.model = mdl
     hold_lookahead_runner.LOOKAHEAD_STEP_RUNNER_CACHE[mdl] = {
         (4, ("sig",)): fake_runner
@@ -904,7 +912,9 @@ def test_evict_single_runner_cuda_cleanup_contract() -> None:
         ("empty_cache", "cuda empty_cache failure"),
     ):
         mdl = torch.nn.Linear(4, 4)
-        fake_runner = mock.MagicMock()
+        fake_runner = mock.create_autospec(
+            hold_lookahead_runner.StaticLookaheadStepRunner, instance=True
+        )
         fake_runner.model = mdl
         hold_lookahead_runner.LOOKAHEAD_STEP_RUNNER_CACHE[mdl] = {
             (4, ("sig",)): fake_runner

@@ -6,6 +6,7 @@ import io
 import os
 import pathlib
 import tempfile
+import types
 import unittest
 from unittest import mock
 
@@ -491,7 +492,7 @@ class SelectionDatasetsAuxFeaturesTest(unittest.TestCase):
                     os.statvfs_result if hasattr(os, "statvfs_result") else tuple
                 )
                 del usage_tuple
-                fake_usage = mock.MagicMock(free=4 * 1024 * 1024 * 1024)
+                fake_usage = types.SimpleNamespace(free=4 * 1024 * 1024 * 1024)
                 with (
                     mock.patch.dict(
                         os.environ,

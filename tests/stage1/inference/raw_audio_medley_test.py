@@ -3,6 +3,7 @@ from __future__ import annotations
 import pathlib
 import queue
 import tempfile
+import types
 import unittest
 from unittest import mock
 
@@ -59,7 +60,7 @@ class ItgptRawAudioMedleyTest(unittest.TestCase):
             probs[:6, 0] = 0.9
             return probs
 
-        dummy_model = mock.Mock(n_frames_per_beat=24, max_beats=64)
+        dummy_model = types.SimpleNamespace(n_frames_per_beat=24, max_beats=64)
         with (
             mock.patch.object(
                 stage1_inference,
@@ -290,13 +291,13 @@ class ItgptRawAudioMedleyTest(unittest.TestCase):
                 mock.patch.object(
                     generate_script,
                     "_load_onset_model_auto",
-                    return_value=mock.Mock(),
+                    return_value=types.SimpleNamespace(),
                     autospec=True,
                 ),
                 mock.patch.object(
                     generate_script.generator,
                     "load_arrow_model_auto",
-                    return_value=mock.Mock(),
+                    return_value=types.SimpleNamespace(),
                     autospec=True,
                 ),
                 mock.patch.object(
@@ -347,13 +348,13 @@ class ItgptRawAudioMedleyTest(unittest.TestCase):
                 mock.patch.object(
                     stage1_inference,
                     "load_onset_model_auto",
-                    return_value=mock.Mock(),
+                    return_value=types.SimpleNamespace(),
                     autospec=True,
                 ),
                 mock.patch.object(
                     generate_ui_script.generator,
                     "load_arrow_model_auto",
-                    return_value=mock.Mock(),
+                    return_value=types.SimpleNamespace(),
                     autospec=True,
                 ),
                 mock.patch.object(

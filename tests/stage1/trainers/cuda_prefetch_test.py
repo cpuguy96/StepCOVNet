@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import types
 import unittest
 from unittest import mock
 
@@ -37,7 +38,7 @@ class CudaPrefetchTest(unittest.TestCase):
             mock.patch("torch.cuda.is_available", return_value=True, autospec=True),
             mock.patch(
                 "torch.cuda.get_device_properties",
-                return_value=mock.Mock(total_memory=4 * 1024**3),
+                return_value=types.SimpleNamespace(total_memory=4 * 1024**3),
                 autospec=True,
             ),
         ):
@@ -48,7 +49,7 @@ class CudaPrefetchTest(unittest.TestCase):
             mock.patch("torch.cuda.is_available", return_value=True, autospec=True),
             mock.patch(
                 "torch.cuda.get_device_properties",
-                return_value=mock.Mock(total_memory=8 * 1024**3),
+                return_value=types.SimpleNamespace(total_memory=8 * 1024**3),
                 autospec=True,
             ),
         ):

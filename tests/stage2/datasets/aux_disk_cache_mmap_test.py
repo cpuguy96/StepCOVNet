@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 import pathlib
+import types
 from unittest import mock
 
 import numpy as np
@@ -40,7 +41,7 @@ def test_should_mmap_pooled_keeps_large_bundle_in_ram_with_headroom(
     target = tmp_path / "bundle.pooled.npy"
     target.write_bytes(b"x")
     bundle_size = 13 * _GIB
-    fake_stat = mock.Mock(st_size=bundle_size)
+    fake_stat = types.SimpleNamespace(st_size=bundle_size)
     with (
         mock.patch.object(pathlib.Path, "stat", return_value=fake_stat, autospec=True),
         mock.patch.object(
@@ -85,7 +86,7 @@ def test_save_cached_aux_skips_mmap_reload_when_ram_headroom_suffices(
         audio_radius=2,
         audio_cache_dtype="float16",
     )
-    fake_usage = mock.Mock(free=50 * _GIB)
+    fake_usage = types.SimpleNamespace(free=50 * _GIB)
     with (
         mock.patch.object(
             aux_disk_cache.shutil, "disk_usage", return_value=fake_usage, autospec=True
@@ -129,7 +130,7 @@ def test_save_cached_aux_evicts_to_mmap_when_ram_headroom_is_low(
         audio_radius=2,
         audio_cache_dtype="float16",
     )
-    fake_usage = mock.Mock(free=50 * _GIB)
+    fake_usage = types.SimpleNamespace(free=50 * _GIB)
     with (
         mock.patch.object(
             aux_disk_cache.shutil, "disk_usage", return_value=fake_usage, autospec=True
@@ -157,7 +158,7 @@ def test_should_mmap_pooled_respects_env_overrides(
 ) -> None:
     target = tmp_path / "bundle.pooled.npy"
     target.write_bytes(b"x")
-    fake_stat = mock.Mock(st_size=13 * _GIB)
+    fake_stat = types.SimpleNamespace(st_size=13 * _GIB)
     with mock.patch.dict(os.environ, {aux_disk_cache.POOLED_MMAP_ENV_VAR: "1"}):
         assert aux_disk_cache._should_mmap_pooled(target) is True
         assert aux_disk_cache._should_mmap_pooled(target, already_in_ram=True) is True

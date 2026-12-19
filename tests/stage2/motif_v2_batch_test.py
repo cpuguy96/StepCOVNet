@@ -165,7 +165,9 @@ def test_batched_ensemble_generate_motif_v2_matches_single_chart_parity() -> Non
             audio_path="",
         )
         m_obj = _make_random_motif_index(rng, n_steps, top_k=4, with_no_match=False)
-        ch.get_motif_index = mock.MagicMock(return_value=m_obj)  # type: ignore[method-assign]
+        ch.get_motif_index = mock.create_autospec(  # type: ignore[method-assign]
+            ch.get_motif_index, return_value=m_obj
+        )
         return ch
 
     ch_a = _toy_chart(12)

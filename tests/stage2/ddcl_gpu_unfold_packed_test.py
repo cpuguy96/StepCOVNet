@@ -5,6 +5,7 @@ import functools
 import inspect
 import pathlib
 import tempfile
+import types
 import unittest
 from unittest import mock
 
@@ -376,7 +377,7 @@ class DdclGpuUnfoldPackedTest(unittest.TestCase):
                         np.testing.assert_allclose(got, expected, atol=1e-4, rtol=1e-4)
 
         # Verify <10 GiB CUDA caps all DDCL models (including lstm_units=1024) to 128 rows.
-        props_8g = mock.Mock(total_memory=8 * 1024**3)
+        props_8g = types.SimpleNamespace(total_memory=8 * 1024**3)
         mc_1024 = config.SelectionModelConfig(
             model_type=constants.MODEL_TYPE_DDCL,
             lstm_units=1024,

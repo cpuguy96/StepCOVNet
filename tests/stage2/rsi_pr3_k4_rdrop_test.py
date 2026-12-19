@@ -3,6 +3,7 @@ from __future__ import annotations
 import dataclasses
 import pathlib
 import tempfile
+import types
 import unittest
 
 import numpy as np
@@ -126,8 +127,7 @@ class RsiSpeedupPr3AndK4RdropTest(unittest.TestCase):
 
             fake_cuda = _mock.MagicMock(spec=torch.device)
             fake_cuda.type = "cuda"
-            fake_chart = _mock.MagicMock()
-            fake_chart.n_steps = 1200
+            fake_chart = types.SimpleNamespace(n_steps=1200)
             with (
                 _mock.patch.object(
                     evaluation.runtime, "is_tpu_device", return_value=False

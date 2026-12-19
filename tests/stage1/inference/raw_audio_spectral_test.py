@@ -57,7 +57,7 @@ class ItgptRawAudioSpectralTest(unittest.TestCase):
                 bpm=120.0,
                 tracker=beat_tracking.TRACKER_BEAT_THIS,
             )
-            dummy_model = mock.Mock(n_frames_per_beat=24, max_beats=64)
+            dummy_model = types.SimpleNamespace(n_frames_per_beat=24, max_beats=64)
 
             def _fake_slots(_model, synth_chart, **_kwargs):
                 n_b = synth_chart.n_beats
@@ -131,7 +131,7 @@ class ItgptRawAudioSpectralTest(unittest.TestCase):
         self.assertTrue(stage1_inference.needs_spectral48_transient(tr_m))
         self.assertFalse(
             stage1_inference.needs_spectral48_transient(
-                mock.Mock(n_frames_per_beat=24, max_beats=64)
+                types.SimpleNamespace(n_frames_per_beat=24, max_beats=64)
             )
         )
         self.assertTrue(

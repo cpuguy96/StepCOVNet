@@ -13,6 +13,7 @@ from stepcovnet.slot48 import constants as ddcl_constants
 from stepcovnet.slot48 import datasets as ddcl_datasets
 from stepcovnet.slot48 import placement_common as pc
 from stepcovnet.stage1 import config, constants, losses, trainers
+from stepcovnet.stage1.evaluation import types as eval_types
 
 
 def _make_synthetic_chart(
@@ -324,7 +325,7 @@ def test_train_placement_timing_losses_default_noop_and_active(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     charts = [_make_synthetic_chart(song_key=f"bundle/s_{i}") for i in range(2)]
-    report = mock.Mock()
+    report = mock.create_autospec(eval_types.Slot48EvalReport, instance=True)
     report.f1_at_05 = 0.5
     report.f1_max = 0.55
     report.best_threshold = 0.5

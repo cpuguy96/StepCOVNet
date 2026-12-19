@@ -13,6 +13,7 @@ from stepcovnet import runtime
 from stepcovnet.slot48 import constants as ddcl_constants
 from stepcovnet.slot48 import datasets as ddcl_datasets
 from stepcovnet.stage1 import config, constants, losses, trainers
+from stepcovnet.stage1.evaluation import types as eval_types
 from stepcovnet.stage1.models import families as arch_families
 
 
@@ -540,7 +541,7 @@ def test_tpu_full_step_cadence_transient_self_cond_and_fallback() -> None:
         _make_synthetic_chart(song_key=f"bundle/s_{i}", n_beats=16, with_transient=True)
         for i in range(2)
     ]
-    report = mock.Mock()
+    report = mock.create_autospec(eval_types.Slot48EvalReport, instance=True)
     report.f1_at_05 = 0.55
     report.f1_max = 0.60
     report.best_threshold = 0.45

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import pathlib
 import tempfile
+import types
 import unittest
 from unittest import mock
 
@@ -183,8 +184,8 @@ class SelectionTrainersSetupTest(unittest.TestCase):
         self.assertEqual(batches[0]["prev_tokens"].shape[0], 2)
 
         # Mocked teacher bundle mismatch raises clearly.
-        bad_bundle = mock.Mock()
-        bad_bundle.get.return_value = mock.Mock(n_steps=99)
+        bad_bundle = mock.create_autospec(datasets.TeacherKdBundle, instance=True)
+        bad_bundle.get.return_value = types.SimpleNamespace(n_steps=99)
         with (
             mock.patch.object(
                 datasets,

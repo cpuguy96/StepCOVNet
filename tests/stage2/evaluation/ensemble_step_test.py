@@ -275,7 +275,9 @@ def test_batched_ensemble_generate_motif_v3_matches_single_chart_parity() -> Non
             cand_sim=c_sim,
             cand_beat_lag=c_lag,
         )
-        ch.get_motif_index = mock.MagicMock(return_value=m_obj)  # type: ignore[method-assign]
+        ch.get_motif_index = mock.create_autospec(  # type: ignore[method-assign]
+            ch.get_motif_index, return_value=m_obj
+        )
 
     batched = ensemble_generate.generate_charts_ensemble_autoregressive_batched(
         [(m1, exp), (m2, exp)],
