@@ -501,6 +501,7 @@ def gather_static_cache_rows_in_place(
     device: torch.device,
     precomputed_idx_b: torch.Tensor | None = None,
     precomputed_idx_stream: torch.Tensor | None = None,
+    skip_song_tensors: bool = False,
 ) -> bool:
     """Reorder surviving beam rows in-place inside a static lookahead cache."""
     n_next = len(surv_parent)
@@ -522,36 +523,34 @@ def gather_static_cache_rows_in_place(
             return idx_b
         if rows == batch_cap * 4:
             if idx_stream is None:
-                idx_4 = (
+                i4 = (
                     idx_np[:, None] * 4 + np.arange(4, dtype=np.int64)[None, :]
                 ).reshape(-1)
-                idx_stream = torch.from_numpy(idx_4).to(device=device, dtype=torch.long)
+                idx_stream = torch.from_numpy(i4).to(device=device, dtype=torch.long)
             return idx_stream
         return None
 
-    for key in _STATIC_SONG_TENSOR_KEYS:
-        val = cache.get(key)
-        if isinstance(val, torch.Tensor):
-            idx = _get_idx(int(val.shape[0]))
-            if idx is None:
+    if not skip_song_tensors:
+        for key in _STATIC_SONG_TENSOR_KEYS:
+            val = cache.get(key)
+            if isinstance(val, torch.Tensor):
+                if (idx := _get_idx(int(val.shape[0]))) is None:
+                    return False
+                _gather_rows_in_place(val, idx)
+        paf = cache.get("precomputed_audio_feats")
+        if isinstance(paf, dict):
+            for pv in paf.values():
+                if (idx := _get_idx(int(pv.shape[0]))) is None:
+                    return False
+                _gather_rows_in_place(pv, idx)
+        for kv_pair in cache.get("cross_kv") or ():
+            if kv_pair is None:
+                continue
+            k_t, v_t = kv_pair
+            if (idx := _get_idx(int(k_t.shape[0]))) is None:
                 return False
-            _gather_rows_in_place(val, idx)
-    paf = cache.get("precomputed_audio_feats")
-    if isinstance(paf, dict):
-        for pv in paf.values():
-            idx = _get_idx(int(pv.shape[0]))
-            if idx is None:
-                return False
-            _gather_rows_in_place(pv, idx)
-    for kv_pair in cache.get("cross_kv") or ():
-        if kv_pair is None:
-            continue
-        k_t, v_t = kv_pair
-        idx = _get_idx(int(k_t.shape[0]))
-        if idx is None:
-            return False
-        _gather_rows_in_place(k_t, idx)
-        _gather_rows_in_place(v_t, idx)
+            _gather_rows_in_place(k_t, idx)
+            _gather_rows_in_place(v_t, idx)
     lstm_h = cache.get("lstm_hidden")
     if lstm_h is not None:
         idx = _get_idx(int(lstm_h[0].shape[1]))

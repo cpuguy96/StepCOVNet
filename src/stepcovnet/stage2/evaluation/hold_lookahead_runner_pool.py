@@ -20,7 +20,7 @@ from stepcovnet.stage2.evaluation import (
 
 _MIN_CAPTURE_FREE_GB = 0.50
 _HARD_CAPTURE_FREE_GB = 0.35
-_MAX_RUNNERS_PER_MODEL = 2
+_MAX_RUNNERS_PER_MODEL = 4
 
 
 def _cache_signature(
@@ -186,6 +186,8 @@ def evict_lookahead_runners(
                 evicted += 1
     if evicted > 0:
         stats["evictions"] += evicted
+        if device is not None and device.type == "cuda" and torch.cuda.is_available():
+            torch.cuda.synchronize(device)
         gc.collect()
         if device is not None and device.type == "cuda" and torch.cuda.is_available():
             torch.cuda.empty_cache()
@@ -209,6 +211,8 @@ def evict_single_lookahead_runner(
         stats["evictions"] += 1
         removed = True
     if removed:
+        if device is not None and device.type == "cuda" and torch.cuda.is_available():
+            torch.cuda.synchronize(device)
         gc.collect()
         if device is not None and device.type == "cuda" and torch.cuda.is_available():
             torch.cuda.empty_cache()
@@ -253,11 +257,8 @@ def get_or_create_lookahead_runner(
         use_compile=use_compile,
     )
     per_model = hold_lookahead_runner.LOOKAHEAD_STEP_RUNNER_CACHE.setdefault(mdl, {})
-    max_warm_cap = max(8, 2 * int(n_beams))
     warm_hits = [
-        (int(k[0]), k)
-        for k in per_model
-        if k[1] == sig and int(n_beams) <= int(k[0]) <= max_warm_cap
+        (int(k[0]), k) for k in per_model if k[1] == sig and int(n_beams) <= int(k[0])
     ]
     if warm_hits:
         _, hit_key = min(warm_hits)
@@ -266,14 +267,22 @@ def get_or_create_lookahead_runner(
         stats["hits"] += 1
         return runner
 
-    stale_keys = [k for k in per_model if int(k[1][0]) < int(bucket_len)]
+    beam_cap = hold_lookahead_runner.resolve_lookahead_beam_bucket(n_beams)
+    stale_keys = [
+        k
+        for k in per_model
+        if int(k[1][0]) < int(bucket_len) or (k[1] == sig and int(k[0]) < int(beam_cap))
+    ]
+    evicted_any = len(stale_keys)
     for k in stale_keys:
         per_model.pop(k, None)
         stats["evictions"] += 1
     while len(per_model) >= _MAX_RUNNERS_PER_MODEL:
         per_model.pop(next(iter(per_model)), None)
         stats["evictions"] += 1
-    if stale_keys:
+        evicted_any += 1
+    if evicted_any > 0:
+        torch.cuda.synchronize(device)
         gc.collect()
         torch.cuda.empty_cache()
 
@@ -285,7 +294,6 @@ def get_or_create_lookahead_runner(
             stats["fallbacks"] += 1
             return None
 
-    beam_cap = hold_lookahead_runner.resolve_lookahead_beam_bucket(n_beams)
     init_cache = _allocate_static_cache_from_src(
         mdl,
         ds,
@@ -443,6 +451,7 @@ def gather_lookahead_active_caches(
     device: torch.device,
     member_indices: Sequence[int] | None,
     step_idx: int | None = None,
+    skip_song_tensors: bool = False,
 ) -> tuple[list[dict[str, Any]], torch.Tensor | None]:
     """Reorder surviving beams in-place for runner-owned caches, dynamically otherwise."""
     if not any(r is not None for r in active_runners):
@@ -479,6 +488,7 @@ def gather_lookahead_active_caches(
                 n_prev=n_prev,
                 precomputed_idx_b=idx_b,
                 precomputed_idx_stream=r_stream,
+                skip_song_tensors=skip_song_tensors,
             ):
                 next_cs.append(r_obj.cache)
                 continue

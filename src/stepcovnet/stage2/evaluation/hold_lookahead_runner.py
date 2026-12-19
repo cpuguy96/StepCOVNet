@@ -200,6 +200,7 @@ class StaticLookaheadStepRunner:
         n_prev: int,
         precomputed_idx_b: torch.Tensor | None = None,
         precomputed_idx_stream: torch.Tensor | None = None,
+        skip_song_tensors: bool = False,
     ) -> bool:
         """Reorder active beams in-place inside ``self.cache`` without copying out."""
         return gather_static_cache_rows_in_place(
@@ -210,6 +211,7 @@ class StaticLookaheadStepRunner:
             device=self.device,
             precomputed_idx_b=precomputed_idx_b,
             precomputed_idx_stream=precomputed_idx_stream,
+            skip_song_tensors=skip_song_tensors,
         )
 
     def run_step(

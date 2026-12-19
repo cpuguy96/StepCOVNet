@@ -473,6 +473,9 @@ def _resolve_trig_group_choices(
             # Exact identity survival: reuse dynamic beam caches with zero copies.
             beam_caches, beam_meta_hidden = next_caches, next_meta_h
         else:
+            same_song = len(surv_parent) == len(beam_orig_b) and all(
+                beam_orig_b[p] == beam_orig_b[i] for i, p in enumerate(surv_parent)
+            )
             beam_caches, beam_meta_hidden = (
                 hold_lookahead_runner_pool.gather_lookahead_active_caches(
                     prep.member_prepared,
@@ -484,6 +487,7 @@ def _resolve_trig_group_choices(
                     device=device,
                     member_indices=member_indices,
                     step_idx=tau,
+                    skip_song_tensors=same_song,
                 )
             )
             del next_caches, next_meta_h

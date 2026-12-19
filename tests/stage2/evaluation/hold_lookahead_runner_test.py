@@ -607,3 +607,241 @@ def test_batched_lookahead_end_to_end_cpu_and_optional_cuda_graph() -> None:
             assert len(cg_cuda) == 1 and cg_cuda[0].shape == (10,)
         finally:
             hold_lookahead_runner_pool.evict_lookahead_runners(device=cuda)
+
+
+def test_runner_pool_reuses_larger_cap_and_syncs_on_promotion() -> None:
+    exp = _tiny_exp(constants.MODEL_TYPE_K4_ITGPT, context_len=4)
+    mdl = models.build_selection_model(exp).eval()
+    mp: dict[str, Any] = {
+        "model": mdl,
+        "exp": exp,
+        "ds": exp.dataset,
+        "mc": exp.model,
+        "include_motif_v3": False,
+        "cand_slots": 0,
+        "cand_dim": 0,
+    }
+    src_cache: dict[str, Any] = {"pos_offset": 0, "max_cache_len": 4}
+    fake_cuda_dev: Any = torch.device("cuda", 0)
+    created: list[Any] = []
+
+    def _fake_runner(*_a: Any, batch_cap: int, **_kw: Any) -> Any:
+        r = mock.MagicMock()
+        r.model = mdl
+        r.batch_cap = batch_cap
+        created.append(batch_cap)
+        return r
+
+    hold_lookahead_runner.LOOKAHEAD_STEP_RUNNER_CACHE.pop(mdl, None)
+    stats_before = hold_lookahead_runner.get_lookahead_step_runner_stats()
+    try:
+        with (
+            mock.patch.object(torch.cuda, "is_available", return_value=True),
+            mock.patch.object(torch.cuda, "synchronize", return_value=None) as spy_sync,
+            mock.patch.object(
+                torch.cuda, "empty_cache", return_value=None
+            ) as spy_empty,
+            mock.patch.object(
+                hold_lookahead_runner_pool,
+                "_allocate_static_cache_from_src",
+                return_value={"pos_offset": 0, "max_cache_len": 4},
+            ),
+            mock.patch.object(
+                hold_lookahead_runner,
+                "StaticLookaheadStepRunner",
+                side_effect=_fake_runner,
+            ),
+            mock.patch.object(
+                hold_lookahead_runner_pool.static_runners,
+                "cuda_vram_snapshot",
+                return_value=(1.0, 1.5, 6.0, 8.0),
+            ),
+        ):
+            r4 = hold_lookahead_runner_pool.get_or_create_lookahead_runner(
+                mp,
+                src_cache,
+                n_beams=4,
+                bucket_len=16,
+                device=fake_cuda_dev,
+                amp_dtype=None,
+                act_dtype=torch.float32,
+            )
+            assert r4 is not None and r4.batch_cap == 4
+            r32 = hold_lookahead_runner_pool.get_or_create_lookahead_runner(
+                mp,
+                src_cache,
+                n_beams=32,
+                bucket_len=16,
+                device=fake_cuda_dev,
+                amp_dtype=None,
+                act_dtype=torch.float32,
+            )
+            assert r32 is not None and r32.batch_cap == 32
+            assert spy_sync.call_count >= 1 and spy_empty.call_count >= 1
+            for req in (4, 8, 12, 20, 24, 32):
+                hit = hold_lookahead_runner_pool.get_or_create_lookahead_runner(
+                    mp,
+                    src_cache,
+                    n_beams=req,
+                    bucket_len=16,
+                    device=fake_cuda_dev,
+                    amp_dtype=None,
+                    act_dtype=torch.float32,
+                )
+                assert hit is r32
+        stats_after = hold_lookahead_runner.get_lookahead_step_runner_stats()
+        assert created == [4, 32]
+        assert stats_after["captures"] - stats_before["captures"] == 2
+        assert stats_after["evictions"] - stats_before["evictions"] == 1
+        assert stats_after["hits"] - stats_before["hits"] == 6
+    finally:
+        hold_lookahead_runner.LOOKAHEAD_STEP_RUNNER_CACHE.pop(mdl, None)
+
+
+def test_gather_static_cache_skip_song_tensors_exact_parity() -> None:
+    dev = torch.device("cpu")
+    torch.manual_seed(77)
+    n_steps, beam_cap = 8, 4
+    for mtype in (constants.MODEL_TYPE_K4_ITGPT, constants.MODEL_TYPE_K4_DELTANET):
+        exp = _tiny_exp(mtype, context_len=4, use_causal_song_memory=True)
+        mdl = models.build_selection_model(exp).eval()
+        song_aux = torch.randn((2, n_steps, exp.dataset.aux_dim))
+        aux = song_aux[[0, 0, 1, 1]]
+        sc = _init_pair(
+            mdl, mtype, aux, batch_size=beam_cap, n_steps=n_steps, static_cache=True
+        )
+        dc = _init_pair(
+            mdl, mtype, aux, batch_size=beam_cap, n_steps=n_steps, static_cache=False
+        )
+        for t in range(5):
+            tok_t = torch.tensor([[1], [2], [3], [4]], dtype=torch.long) + t
+            _, sc = mdl.forward_step(tok_t, aux[:, t : t + 1], sc, step_idx=t)  # type: ignore[operator]
+            _, dc = mdl.forward_step(tok_t, aux[:, t : t + 1], dc, step_idx=t)  # type: ignore[operator]
+        perm = [1, 1, 2, 3]
+        assert hold_lookahead_cache_copy.gather_static_cache_rows_in_place(
+            sc,
+            perm,
+            batch_cap=beam_cap,
+            n_prev=beam_cap,
+            device=dev,
+            skip_song_tensors=True,
+        )
+        dc_g = hold_lookahead_state.gather_freerun_cache(
+            mdl, exp, dc, perm, device=dev, step_idx=5
+        )
+        tok_5 = torch.tensor([[11], [12], [13], [14]], dtype=torch.long)
+        aux_5 = aux[perm, 5:6]
+        out_s, _ = mdl.forward_step(tok_5, aux_5, sc, step_idx=5)  # type: ignore[operator]
+        out_d, _ = mdl.forward_step(tok_5, aux_5, dc_g, step_idx=5)  # type: ignore[operator]
+        torch.testing.assert_close(
+            out_s["logits"], out_d["logits"], atol=1e-5, rtol=1e-5
+        )
+
+
+def test_two_superbatch_cuda_runner_reuse_and_shape_change_parity() -> None:
+    import gc
+
+    if not torch.cuda.is_available():
+        return
+    cuda = torch.device("cuda")
+    torch.manual_seed(909)
+    specs = [
+        (constants.MODEL_TYPE_K4_ITGPT, False),
+        (constants.MODEL_TYPE_K4_DELTANET, False),
+        (constants.MODEL_TYPE_K4_ITGPT, True),
+    ]
+    for mtype, use_compile in specs:
+        exp = _tiny_exp(mtype, context_len=4, use_causal_song_memory=True)
+        mdl = models.build_selection_model(exp).to(cuda).eval()
+        mp: dict[str, Any] = {
+            "model": mdl,
+            "exp": exp,
+            "ds": exp.dataset,
+            "mc": exp.model,
+            "include_motif_v3": False,
+            "cand_slots": 0,
+            "cand_dim": 0,
+        }
+        hold_lookahead_runner_pool.evict_lookahead_runners(device=cuda)
+        try:
+            for b_src, n_steps, bl, n_beams, steps_pre in (
+                (4, 12, 16, 4, 5),
+                (6, 14, 16, 8, 6),
+                (2, 20, 32, 4, 5),
+            ):
+                aux = torch.randn((b_src, bl, exp.dataset.aux_dim), device=cuda)
+                valid = torch.zeros((b_src, bl), device=cuda, dtype=torch.bool)
+                valid[:, :n_steps] = True
+                with torch.no_grad():
+                    sc = mdl.init_freerun_cache(
+                        aux,
+                        valid_mask=valid,
+                        max_cache_len=4,
+                        max_steps=bl,
+                        static_cache=True,
+                    )
+                    dc = mdl.init_freerun_cache(
+                        aux,
+                        valid_mask=valid,
+                        max_cache_len=4,
+                        max_steps=bl,
+                        static_cache=False,
+                    )
+                    for t in range(steps_pre):
+                        tok_t = torch.full((b_src, 1), 1 + t, device=cuda)
+                        _, sc = mdl.forward_step(
+                            tok_t, aux[:, t : t + 1], sc, step_idx=t
+                        )
+                        _, dc = mdl.forward_step(
+                            tok_t, aux[:, t : t + 1], dc, step_idx=t
+                        )
+                runner = hold_lookahead_runner_pool.get_or_create_lookahead_runner(
+                    mp,
+                    sc,
+                    n_beams=n_beams,
+                    bucket_len=bl,
+                    device=cuda,
+                    amp_dtype=None,
+                    act_dtype=torch.float32,
+                    use_compile=use_compile,
+                )
+                assert runner is not None
+                row_sel = [i % b_src for i in range(n_beams)]
+                idx_b = torch.tensor(row_sel, device=cuda, dtype=torch.long)
+                idx_4 = _k4_idx(row_sel).to(cuda)
+                assert runner.load_from_cache(
+                    sc,
+                    n_beams=n_beams,
+                    step_idx=steps_pre,
+                    row_indices_b=idx_b,
+                    row_indices_stream=idx_4,
+                )
+                tok_n = torch.arange(1, n_beams + 1, device=cuda).view(n_beams, 1)
+                with torch.no_grad():
+                    cg = runner.run_step(
+                        steps_pre,
+                        tok_n,
+                        aux[row_sel, steps_pre : steps_pre + 1],
+                        n_beams=n_beams,
+                    )
+                    dc_g = hold_lookahead_state.gather_freerun_cache(
+                        mdl, exp, dc, row_sel, device=cuda, step_idx=steps_pre
+                    )
+                    ref_o, _ = mdl.forward_step(
+                        tok_n,
+                        aux[row_sel, steps_pre : steps_pre + 1],
+                        dc_g,
+                        step_idx=steps_pre,
+                    )
+                ref = (
+                    ref_o["logits"][:, -1]
+                    if ref_o["logits"].ndim == 3
+                    else ref_o["logits"]
+                )
+                torch.testing.assert_close(cg, ref, atol=1e-4, rtol=1e-4)
+                torch.cuda.synchronize(cuda)
+                del aux, valid, sc, dc, dc_g, tok_n, cg, ref_o, ref
+                gc.collect()
+                torch.cuda.empty_cache()
+        finally:
+            hold_lookahead_runner_pool.evict_lookahead_runners(device=cuda)
