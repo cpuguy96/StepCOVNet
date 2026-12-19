@@ -30,6 +30,11 @@ VALID_STAGE1_EXTRA_KEYS: frozenset[str] = frozenset(
         "s1_gap4_nms_prob_cap",
         "s1_riff_boost",
         "s1_vocal_boost",
+        "joint_rerank_lambda",
+        "joint_rerank_top_m",
+        "joint_rerank_low",
+        "joint_rerank_high",
+        "joint_rerank_max_candidates",
     }
 )
 

@@ -193,6 +193,9 @@ def evaluate_e2e_pipeline(
     hold_probs_by_song: dict[str, dict[str, list[np.ndarray | None]]] = {}
     hold_end_probs_by_song: dict[str, dict[str, list[np.ndarray | None]]] = {}
     jump_probs_by_song: dict[str, dict[str, list[np.ndarray | None]]] = {}
+    slot_prob_grids_by_song: dict[str, dict[str, list[np.ndarray | None]]] | None = (
+        {} if float(cfg.joint_rerank_lambda) > 0.0 else None
+    )
     is_cuda = getattr(target_device, "type", None) == "cuda"
     needs_phase1_gpu = is_cuda and (
         any(m != types.MODE_ORACLE_ONSETS for m in modes)
@@ -219,6 +222,9 @@ def evaluate_e2e_pipeline(
             if offloaded_stage2:
                 watchdog_mod.release_cuda_stage_cache(target_device)
 
+        phase1_kw: dict[str, Any] = {}
+        if slot_prob_grids_by_song is not None:
+            phase1_kw["out_slot_prob_grids_by_song"] = slot_prob_grids_by_song
         phase1_items = stage_helpers.resolve_phase1_for_songs(
             song_groups,
             modes=modes,
@@ -233,6 +239,7 @@ def evaluate_e2e_pipeline(
             out_hold_end_probs_by_song=hold_end_probs_by_song,
             out_jump_probs_by_song=jump_probs_by_song,
             beat_hmm_params=hmm_params,
+            **phase1_kw,
         )
 
         silence_grounding: dict[str, Any] = {
@@ -299,6 +306,11 @@ def evaluate_e2e_pipeline(
                     hold_probs_by_song=hold_probs_by_song,
                     hold_end_probs_by_song=hold_end_probs_by_song,
                     jump_probs_by_song=jump_probs_by_song,
+                    **(
+                        {"slot_prob_grids_by_song": slot_prob_grids_by_song}
+                        if slot_prob_grids_by_song is not None
+                        else {}
+                    ),
                 )
             ),
         )

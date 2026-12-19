@@ -268,6 +268,11 @@ class E2eDecodingConfig:
     selection_hold_lookahead_diverse_kinds: bool = False
     selection_hold_lookahead_biomech_w: float = 0.0
     selection_hold_lookahead_motif_alpha: float = 0.0
+    joint_rerank_lambda: float = 0.0
+    joint_rerank_top_m: int = 2
+    joint_rerank_low: float = 0.35
+    joint_rerank_high: float = 0.65
+    joint_rerank_max_candidates: int = 8
     seed: int = 42
 
 

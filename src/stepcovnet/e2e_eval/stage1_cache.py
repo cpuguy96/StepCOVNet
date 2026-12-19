@@ -641,5 +641,72 @@ class E2eStage1Cache:
             beat_times=beat_times,
         )
 
+    def load_slot_prob_grid(
+        self,
+        *,
+        song_key: str,
+        difficulty: str,
+        meter: int,
+        target_density: float,
+        beat_mode: str,
+        beat_grid_digest: str = "",
+        beat_times: np.ndarray | collections.abc.Sequence[float] | None = None,
+    ) -> np.ndarray | None:
+        """Load cached 2D Stage-1 ``(B, 48)`` slot probability grid if present."""
+        path = self._chart_cache_path(
+            "slot_prob_grids",
+            song_key=song_key,
+            difficulty=difficulty,
+            meter=meter,
+            target_density=target_density,
+            beat_mode=beat_mode,
+            beat_grid_digest=beat_grid_digest,
+            beat_times=beat_times,
+        )
+        if path is None or not path.is_file():
+            self.cache_misses += 1
+            return None
+        try:
+            arr = np.asarray(np.load(path), dtype=np.float32)
+        except (OSError, ValueError):
+            self.cache_misses += 1
+            return None
+        if arr.ndim != 2:
+            self.cache_misses += 1
+            return None
+        self.cache_hits += 1
+        return arr
+
+    def save_slot_prob_grid(
+        self,
+        slot_prob_grid: np.ndarray,
+        *,
+        song_key: str,
+        difficulty: str,
+        meter: int,
+        target_density: float,
+        beat_mode: str,
+        beat_grid_digest: str = "",
+        beat_times: np.ndarray | collections.abc.Sequence[float] | None = None,
+    ) -> None:
+        """Persist a 2D Stage-1 ``(B, 48)`` slot probability grid to the disk cache."""
+        arr = np.asarray(slot_prob_grid, dtype=np.float32)
+        if arr.ndim != 2:
+            return
+        path = self._chart_cache_path(
+            "slot_prob_grids",
+            song_key=song_key,
+            difficulty=difficulty,
+            meter=meter,
+            target_density=target_density,
+            beat_mode=beat_mode,
+            beat_grid_digest=beat_grid_digest,
+            beat_times=beat_times,
+        )
+        if path is None:
+            return
+        path.parent.mkdir(parents=True, exist_ok=True)
+        np.save(path, arr)
+
 
 __all__ = ["E2eStage1Cache", "extend_onset_fingerprint"]

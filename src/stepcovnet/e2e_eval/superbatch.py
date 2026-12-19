@@ -11,7 +11,7 @@ from typing import Any
 import numpy as np
 
 from stepcovnet import beat_tracking, generator
-from stepcovnet.e2e_eval import scoring, superbatch_sweep, types
+from stepcovnet.e2e_eval import joint_rerank_scorer, scoring, superbatch_sweep, types
 from stepcovnet.stage2.evaluation import sampling
 
 _ACTIVE_SLOT_PROBS_BY_SONG: contextvars.ContextVar[
@@ -164,6 +164,10 @@ def evaluate_superbatch_with_decoding(
         str, collections.abc.Mapping[str, list[np.ndarray | None]]
     ]
     | None = None,
+    slot_prob_grids_by_song: collections.abc.Mapping[
+        str, collections.abc.Mapping[str, list[np.ndarray | None]]
+    ]
+    | None = None,
 ) -> tuple[float, int, int, int, float]:
     """Decode and score 1+ same-bucket songs in a single Stage-2 super-batch call."""
     eff_slot_by_song = (
@@ -205,6 +209,11 @@ def evaluate_superbatch_with_decoding(
             slot_probs_by_mode=(
                 eff_slot_by_song.get(song.song_key)
                 if eff_slot_by_song is not None
+                else None
+            ),
+            slot_prob_grids_by_mode=(
+                slot_prob_grids_by_song.get(song.song_key)
+                if slot_prob_grids_by_song is not None
                 else None
             ),
         )
@@ -250,6 +259,11 @@ def evaluate_superbatch_with_decoding(
             if eff_slot_by_song is not None
             else None
         )
+        song_slot_grids_by_mode = (
+            slot_prob_grids_by_song.get(song.song_key)
+            if slot_prob_grids_by_song is not None
+            else None
+        )
         for mode in modes:
             grid = grids_by_mode[mode]
             chart_onsets = onsets_by_mode[mode]
@@ -267,8 +281,13 @@ def evaluate_superbatch_with_decoding(
             mode_slots = (
                 song_slots_by_mode.get(mode) if song_slots_by_mode is not None else None
             )
+            mode_slot_grids = (
+                song_slot_grids_by_mode.get(mode)
+                if song_slot_grids_by_mode is not None
+                else None
+            )
             for chart_idx, chart in enumerate(song.charts):
-                onsets = chart_onsets[chart_idx]
+                orig_onsets = chart_onsets[chart_idx]
                 hp_i = (
                     mode_holds[chart_idx]
                     if mode_holds is not None and chart_idx < len(mode_holds)
@@ -291,8 +310,29 @@ def evaluate_superbatch_with_decoding(
                 )
                 sp_i = (
                     sp_raw
-                    if (sp_raw is not None and int(sp_raw.shape[0]) == int(onsets.size))
+                    if (
+                        sp_raw is not None
+                        and int(sp_raw.shape[0]) == int(orig_onsets.size)
+                    )
                     else None
+                )
+                onsets, hp_i, he_i, jp_i, sp_i = (
+                    joint_rerank_scorer.maybe_rerank_and_align_chart(
+                        mode=mode,
+                        cfg=cfg,
+                        chart_idx=chart_idx,
+                        chart=chart,
+                        song_audio_path=song.audio_path,
+                        grid=grid,
+                        arrow_model=arrow_model,
+                        preloaded=preloaded,
+                        mode_slot_grids=mode_slot_grids,
+                        orig_onsets=orig_onsets,
+                        hp_i=hp_i,
+                        he_i=he_i,
+                        jp_i=jp_i,
+                        sp_i=sp_i,
+                    )
                 )
                 for seed_val in seed_list:
                     flat_specs.append(
@@ -442,6 +482,8 @@ def evaluate_song_with_decoding(
     | None = None,
     slot_probs_by_mode: collections.abc.Mapping[str, list[np.ndarray | None]]
     | None = None,
+    slot_prob_grids_by_mode: collections.abc.Mapping[str, list[np.ndarray | None]]
+    | None = None,
 ) -> tuple[float, int, int, int, float]:
     """Decode and score one song across ``modes`` and ``seed_list`` in one Stage-2 call."""
     if not modes or not seed_list or not song.charts:
@@ -485,7 +527,12 @@ def evaluate_song_with_decoding(
         mode_slots = (
             eff_slot_by_mode.get(mode) if eff_slot_by_mode is not None else None
         )
-        for chart_idx, (chart, onsets) in enumerate(
+        mode_slot_grids = (
+            slot_prob_grids_by_mode.get(mode)
+            if slot_prob_grids_by_mode is not None
+            else None
+        )
+        for chart_idx, (chart, orig_onsets) in enumerate(
             zip(song.charts, chart_onsets, strict=True)
         ):
             hp_i = (
@@ -510,8 +557,28 @@ def evaluate_song_with_decoding(
             )
             sp_i = (
                 sp_raw
-                if (sp_raw is not None and int(sp_raw.shape[0]) == int(onsets.size))
+                if (
+                    sp_raw is not None and int(sp_raw.shape[0]) == int(orig_onsets.size)
+                )
                 else None
+            )
+            onsets, hp_i, he_i, jp_i, sp_i = (
+                joint_rerank_scorer.maybe_rerank_and_align_chart(
+                    mode=mode,
+                    cfg=cfg,
+                    chart_idx=chart_idx,
+                    chart=chart,
+                    song_audio_path=song.audio_path,
+                    grid=grid,
+                    arrow_model=arrow_model,
+                    preloaded=preloaded,
+                    mode_slot_grids=mode_slot_grids,
+                    orig_onsets=orig_onsets,
+                    hp_i=hp_i,
+                    he_i=he_i,
+                    jp_i=jp_i,
+                    sp_i=sp_i,
+                )
             )
             for seed_val in seed_list:
                 flat_specs.append(

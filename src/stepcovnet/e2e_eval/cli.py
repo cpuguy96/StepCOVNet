@@ -410,6 +410,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         selection_hold_lookahead_motif_alpha=float(
             getattr(args, "selection_hold_lookahead_motif_alpha", 0.0)
         ),
+        joint_rerank_lambda=float(getattr(args, "joint_rerank_lambda", 0.0)),
+        joint_rerank_top_m=int(getattr(args, "joint_rerank_top_m", 2)),
+        joint_rerank_low=float(getattr(args, "joint_rerank_low", 0.35)),
+        joint_rerank_high=float(getattr(args, "joint_rerank_high", 0.65)),
+        joint_rerank_max_candidates=int(
+            getattr(args, "joint_rerank_max_candidates", 8)
+        ),
         seed=int(args.seed),
     )
     fingerprint = _compute_onset_fingerprint(

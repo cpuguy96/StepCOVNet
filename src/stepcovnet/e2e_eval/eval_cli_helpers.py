@@ -115,6 +115,12 @@ def validate_decoding_knobs(
     s1_hold_prior_jump_guard: str = sampling.DEFAULT_S1_HOLD_PRIOR_JUMP_GUARD,
     s1_hold_end_alpha: float = sampling.DEFAULT_S1_HOLD_END_ALPHA,
     s1_hold_end_center: float = sampling.DEFAULT_S1_HOLD_END_CENTER,
+    threshold: float = 0.5,
+    joint_rerank_lambda: float = 0.0,
+    joint_rerank_top_m: int = 2,
+    joint_rerank_low: float = 0.35,
+    joint_rerank_high: float = 0.65,
+    joint_rerank_max_candidates: int = 8,
 ) -> None:
     """Validate Stage-1 and Stage-2 decoding knobs for CLI and sweep configs."""
     stage1_inference.validate_subslot_offset_scale(subslot_offset_scale)
@@ -176,6 +182,25 @@ def validate_decoding_knobs(
     selection_eval.validate_hold_lookahead_top_m(hold_lookahead_top_m)
     sampling.validate_s1_hold_prior_jump_guard(s1_hold_prior_jump_guard)
     sampling.validate_s1_hold_end_params(s1_hold_end_alpha, s1_hold_end_center)
+    jr_lam = float(joint_rerank_lambda)
+    if not math.isfinite(jr_lam) or jr_lam < 0.0:
+        raise ValueError(
+            f"joint_rerank_lambda must be finite and >= 0.0, got {joint_rerank_lambda!r}"
+        )
+    if int(joint_rerank_top_m) < 1:
+        raise ValueError(f"joint_rerank_top_m must be >= 1, got {joint_rerank_top_m!r}")
+    if not 1 <= int(joint_rerank_max_candidates) <= 8:
+        raise ValueError(
+            "joint_rerank_max_candidates must be in [1, 8], "
+            f"got {joint_rerank_max_candidates!r}"
+        )
+    jr_lo = float(joint_rerank_low)
+    jr_hi = float(joint_rerank_high)
+    if jr_lam > 0.0 and not (0.0 < jr_lo < float(threshold) < jr_hi < 1.0):
+        raise ValueError(
+            "must satisfy 0 < joint_rerank_low < threshold < joint_rerank_high < 1, "
+            f"got ({jr_lo}, {threshold}, {jr_hi})"
+        )
 
 
 def validate_cli_args(
@@ -272,6 +297,14 @@ def validate_cli_args(
             ),
             s1_hold_end_center=float(
                 getattr(args, "s1_hold_end_center", sampling.DEFAULT_S1_HOLD_END_CENTER)
+            ),
+            threshold=float(getattr(args, "threshold", 0.5)),
+            joint_rerank_lambda=float(getattr(args, "joint_rerank_lambda", 0.0)),
+            joint_rerank_top_m=int(getattr(args, "joint_rerank_top_m", 2)),
+            joint_rerank_low=float(getattr(args, "joint_rerank_low", 0.35)),
+            joint_rerank_high=float(getattr(args, "joint_rerank_high", 0.65)),
+            joint_rerank_max_candidates=int(
+                getattr(args, "joint_rerank_max_candidates", 8)
             ),
         )
     except ValueError as exc:
@@ -396,6 +429,12 @@ def load_sweep_configs(
             s1_hold_prior_jump_guard=cfg.selection_s1_hold_prior_jump_guard,
             s1_hold_end_alpha=cfg.s1_hold_end_alpha,
             s1_hold_end_center=cfg.s1_hold_end_center,
+            threshold=cfg.threshold,
+            joint_rerank_lambda=cfg.joint_rerank_lambda,
+            joint_rerank_top_m=cfg.joint_rerank_top_m,
+            joint_rerank_low=cfg.joint_rerank_low,
+            joint_rerank_high=cfg.joint_rerank_high,
+            joint_rerank_max_candidates=cfg.joint_rerank_max_candidates,
         )
         configs.append(cfg)
     return configs

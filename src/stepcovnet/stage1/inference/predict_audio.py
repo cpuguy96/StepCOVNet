@@ -305,6 +305,7 @@ def predict_itgpt_pack_from_audio(
     out_hold_end_probs: dict[str, np.ndarray] | None = None,
     out_jump_probs: dict[str, np.ndarray] | None = None,
     out_slot_probs: dict[str, np.ndarray] | None = None,
+    out_slot_prob_grids: dict[str, np.ndarray] | None = None,
     query_times_by_difficulty: collections.abc.Mapping[str, np.ndarray] | None = None,
     s1_shift_tta: bool = False,
     subslot_offset_scale: float = 0.0,
@@ -1016,4 +1017,12 @@ def predict_itgpt_pack_from_audio(
             out_slot_probs[preset.name] = decoding.sample_hold_probs_at_times(
                 probs_per_preset[p_idx], adj_grid, onset_times
             )
+        if out_slot_prob_grids is not None:
+            p_grid = np.asarray(probs_per_preset[p_idx], dtype=np.float32)
+            if left_pad > 0:
+                p_grid = p_grid[left_pad:]
+            if trim_start > 0 and p_grid.ndim == 2:
+                pad = np.zeros((trim_start, p_grid.shape[1]), dtype=np.float32)
+                p_grid = np.concatenate([pad, p_grid], axis=0)
+            out_slot_prob_grids[preset.name] = p_grid
     return onsets_by_difficulty, grid

@@ -745,6 +745,39 @@ def build_parser() -> argparse.ArgumentParser:
         default=0,
         help="Stage-2 max batch size (0 = auto B=32 on >=7.5 GiB CUDA for L=1024, B=16 for L>=2048).",
     )
+    parser.add_argument(
+        "--joint-rerank-lambda",
+        type=float,
+        default=0.0,
+        help=(
+            "Phase 2D joint Stage-1<->Stage-2 candidate onset reranker weight "
+            "(default: 0.0, disabled for bit-exact parity)."
+        ),
+    )
+    parser.add_argument(
+        "--joint-rerank-top-m",
+        type=int,
+        default=2,
+        help="Top-M highest-weight Stage-2 surrogate members for joint reranking (default: 2).",
+    )
+    parser.add_argument(
+        "--joint-rerank-low",
+        type=float,
+        default=0.35,
+        help="Lower exclusive bound of ambiguous Stage-1 slot band (default: 0.35).",
+    )
+    parser.add_argument(
+        "--joint-rerank-high",
+        type=float,
+        default=0.65,
+        help="Upper exclusive bound of ambiguous Stage-1 slot band (default: 0.65).",
+    )
+    parser.add_argument(
+        "--joint-rerank-max-candidates",
+        type=int,
+        default=8,
+        help="Max candidate onset trajectories per active 2-bar window (default: 8).",
+    )
     return parser
 
 
