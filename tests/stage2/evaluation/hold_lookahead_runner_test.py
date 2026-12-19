@@ -291,6 +291,206 @@ def test_copy_cache_graceful_fallback_on_mismatch_and_cpu_runner() -> None:
         )
 
 
+def test_seen_sos_ptrs_empty_layer_does_not_wipe_shared_kv_history() -> None:
+    shared_sos = torch.full((4,), -1, dtype=torch.long)
+    dst_cache: dict[str, Any] = {
+        "pos_offset": 0,
+        "max_cache_len": 4,
+        "pre_states": [
+            {
+                "k": torch.zeros((4, 1, 4, 2)),
+                "v": torch.zeros((4, 1, 4, 2)),
+                "step_of_slot": shared_sos,
+            },
+            {
+                "k": torch.zeros((4, 1, 4, 2)),
+                "v": torch.zeros((4, 1, 4, 2)),
+                "step_of_slot": shared_sos,
+            },
+        ],
+    }
+    src_kv = (torch.randn((2, 1, 2, 2)), torch.randn((2, 1, 2, 2)))
+    src_cache: dict[str, Any] = {
+        "pos_offset": 0,
+        "max_cache_len": 4,
+        "pre_states": [None, src_kv],
+    }
+    assert hold_lookahead_cache_copy.copy_cache_into_static(
+        dst_cache, src_cache, batch_cap=4, n_beams=2, step_idx=2
+    )
+    assert shared_sos.tolist() == [0, 1, -1, -1]
+    # Also verify dynamic l_dyn == 0 does not poison shared_sos.
+    src_empty_dyn: dict[str, Any] = {
+        "pos_offset": 0,
+        "max_cache_len": 4,
+        "pre_states": [(torch.zeros((2, 1, 0, 2)), torch.zeros((2, 1, 0, 2))), src_kv],
+    }
+    assert hold_lookahead_cache_copy.copy_cache_into_static(
+        dst_cache, src_empty_dyn, batch_cap=4, n_beams=2, step_idx=2
+    )
+    assert shared_sos.tolist() == [0, 1, -1, -1]
+    # Guard None entry in cross_kv and mem_s batch mismatch.
+    dst_cache["cross_kv"] = [None]
+    assert hold_lookahead_cache_copy.gather_static_cache_rows_in_place(
+        dst_cache, [1, 0], batch_cap=4, n_prev=2, device=torch.device("cpu")
+    )
+    dst_cache["mem_state"] = {"static": True, "prev_h": torch.zeros((2, 4))}
+    assert not hold_lookahead_cache_copy.gather_static_cache_rows_in_place(
+        dst_cache, [1, 0], batch_cap=4, n_prev=2, device=torch.device("cpu")
+    )
+
+
+def test_duplicate_model_slots_never_share_runner_and_owned_error_evicts() -> None:
+    from stepcovnet.stage2.evaluation import hold_lookahead_beam_step
+
+    exp = _tiny_exp(constants.MODEL_TYPE_K4_ITGPT, context_len=4)
+    mdl = models.build_selection_model(exp).eval()
+    fake_runner = mock.MagicMock()
+    fake_runner.model = mdl
+    fake_runner.cache = {"static_cache": True, "id": "owned"}
+    fake_runner.load_from_cache.return_value = True
+    fake_runner.run_step.side_effect = RuntimeError("boom")
+    mp = {
+        "model": mdl,
+        "exp": exp,
+        "ds": exp.dataset,
+        "mc": exp.model,
+        "include_motif_v3": False,
+        "cand_slots": 0,
+        "cand_dim": 0,
+    }
+    hold_lookahead_runner.LOOKAHEAD_STEP_RUNNER_CACHE[mdl] = {
+        (4, ("sig",)): fake_runner
+    }
+    try:
+        orig_to = torch.Tensor.to
+        fake_cuda_dev: Any = type("_FakeCuda", (), {"type": "cuda"})()
+        with (
+            mock.patch.object(torch.cuda, "is_available", return_value=True),
+            mock.patch.object(
+                hold_lookahead_runner_pool,
+                "get_or_create_lookahead_runner",
+                return_value=fake_runner,
+            ),
+            mock.patch.object(
+                hold_lookahead_state,
+                "gather_freerun_cache",
+                return_value={"static_cache": False, "id": "dyn"},
+            ),
+            mock.patch.object(
+                torch.Tensor,
+                "to",
+                lambda self, *a, **kw: orig_to(self, torch.device("cpu")),
+            ),
+            mock.patch.object(
+                torch,
+                "empty",
+                lambda shape, *a, **kw: torch.zeros(
+                    shape, dtype=kw.get("dtype", torch.float32)
+                ),
+            ),
+        ):
+            caches, _meta, runners = (
+                hold_lookahead_runner_pool.init_lookahead_beam_caches_and_runners(
+                    [mp, mp],
+                    [{"static_cache": False}, {"static_cache": False}],
+                    None,
+                    [0, 0],
+                    bucket_len=8,
+                    device=fake_cuda_dev,
+                    amp_dtype=None,
+                    act_dtype=torch.float32,
+                    step_idx=0,
+                    member_indices=(0, 1),
+                    enable_runners=True,
+                )
+            )
+            assert runners[0] is fake_runner and runners[1] is None
+            assert caches[0] is fake_runner.cache and caches[1]["id"] == "dyn"
+
+            # Verify run_step error when runner_owns_cache=True evicts & re-raises
+            # without feeding runner.cache into eager model.forward_step.
+            ch = datasets.SelectionChart(
+                song_key="err_t",
+                difficulty="Challenge",
+                meter=10,
+                bpm=140.0,
+                density=4.0,
+                times_sec=np.linspace(0.0, 1.0, 4, dtype=np.float64),
+                beats=np.linspace(0.0, 2.0, 4, dtype=np.float64),
+                arrow_codes=np.zeros((4,), dtype=np.int64),
+                delta_beat_prev=np.full((4,), 0.5, dtype=np.float32),
+                delta_beat_next=np.full((4,), 0.5, dtype=np.float32),
+                beat_phase=np.zeros((4,), dtype=np.float32),
+                hold_states=np.zeros((4, 4), dtype=np.float32),
+                audio_path="",
+            )
+            fake_prep: Any = mock.MagicMock()
+            fake_prep.member_prepared = [mp]
+            fake_prep.member_aux_gidx = [0]
+            fake_prep.member_v3_gidx = [None]
+            fake_prep.aux_groups = [
+                {
+                    "aux_step_np": np.zeros(
+                        (1, 1, exp.dataset.aux_dim), dtype=np.float32
+                    ),
+                    "aux_bases_b": [
+                        np.zeros((4, exp.dataset.aux_dim), dtype=np.float32)
+                    ],
+                    "hold_sl": None,
+                    "rec_sl": None,
+                    "mot_sl": None,
+                    "foot_sl": None,
+                    "motif_idxs": [None],
+                    "motif_min_sim": 0.0,
+                    "motif_version": 1,
+                }
+            ]
+            fake_prep.v3_groups = []
+            fake_prep.ref_charts = [ch]
+            fake_prep.bucket_len = 8
+            fake_prep.amp_dtype = None
+            fake_prep.act_dtype = torch.float32
+            fake_prep.n_steps_arr = np.array([4], dtype=np.int64)
+            fake_prep.beats_pad = np.zeros((1, 4), dtype=np.float64)
+            fake_prep.times_pad = np.zeros((1, 4), dtype=np.float64)
+            fake_prep.real_b_cnt = 1
+            fake_prep.b_cnt = 1
+            fake_prep.compile_step = True
+            with mock.patch.object(mdl, "forward_step") as spy_fwd:
+                active_r: list[Any] = [fake_runner]
+                try:
+                    hold_lookahead_beam_step.step_batched_beam_ensemble_logits(
+                        fake_prep,
+                        1,
+                        beam_orig_b=[0],
+                        beam_prev_tok=[1],
+                        beam_gen=[[1]],
+                        beam_consec_du=[[0]],
+                        beam_holding=[np.zeros((4,), dtype=np.float32)],
+                        beam_last_active=[np.zeros((4,), dtype=np.float64)],
+                        beam_has_active=[np.zeros((4,), dtype=bool)],
+                        beam_foot=[],
+                        beam_caches=[fake_runner.cache],
+                        beam_meta_hidden=None,
+                        weights=[1.0],
+                        weights_t=torch.ones((1, 1, 1)),
+                        blend_mode="logits",
+                        meta_stacker=None,
+                        device=fake_cuda_dev,
+                        need_crossed_mask=False,
+                        active_runners=active_r,
+                    )
+                    raise AssertionError("Expected RuntimeError from owned runner")
+                except RuntimeError as exc:
+                    assert "boom" in str(exc)
+                spy_fwd.assert_not_called()
+                assert active_r[0] is None
+                assert not hold_lookahead_runner.LOOKAHEAD_STEP_RUNNER_CACHE.get(mdl)
+    finally:
+        hold_lookahead_runner.LOOKAHEAD_STEP_RUNNER_CACHE.pop(mdl, None)
+
+
 def test_batched_lookahead_end_to_end_cpu_and_optional_cuda_graph() -> None:
     ch = datasets.SelectionChart(
         song_key="lr_e2e",
@@ -298,27 +498,27 @@ def test_batched_lookahead_end_to_end_cpu_and_optional_cuda_graph() -> None:
         meter=10,
         bpm=140.0,
         density=4.0,
-        times_sec=np.linspace(0.0, 1.4, 8, dtype=np.float64),
-        beats=np.linspace(0.0, 3.5, 8, dtype=np.float64),
-        arrow_codes=np.full((8,), 1, dtype=np.int64),
-        delta_beat_prev=np.full((8,), 0.5, dtype=np.float32),
-        delta_beat_next=np.full((8,), 0.5, dtype=np.float32),
-        beat_phase=np.zeros((8,), dtype=np.float32),
-        hold_states=np.zeros((8, 4), dtype=np.float32),
+        times_sec=np.linspace(0.0, 2.0, 10, dtype=np.float64),
+        beats=np.linspace(0.0, 4.5, 10, dtype=np.float64),
+        arrow_codes=np.full((10,), 1, dtype=np.int64),
+        delta_beat_prev=np.full((10,), 0.5, dtype=np.float32),
+        delta_beat_next=np.full((10,), 0.5, dtype=np.float32),
+        beat_phase=np.zeros((10,), dtype=np.float32),
+        hold_states=np.zeros((10, 4), dtype=np.float32),
         audio_path="",
     )
     torch.manual_seed(314)
     fams = (constants.MODEL_TYPE_K4_ITGPT, constants.MODEL_TYPE_K4_DDCL)
-    exps = [_tiny_exp(mt, context_len=4) for mt in fams]
+    exps = [_tiny_exp(mt, context_len=4, use_causal_song_memory=True) for mt in fams]
     mdls = [models.build_selection_model(e).eval() for e in exps]
     members = list(zip(mdls, exps, strict=True))
     kw: dict[str, Any] = {
         "greedy": True,
         "precision": "fp32",
-        "hold_lookahead": 2,
+        "hold_lookahead": 3,
         "mbr_beam": 4,
         "hold_lookahead_margin": 5.0,
-        "hold_lookahead_top_m": 1,
+        "hold_lookahead_top_m": 2,
     }
     cpu_out = ensemble_generate.generate_charts_ensemble_autoregressive_batched(
         members,
@@ -328,7 +528,7 @@ def test_batched_lookahead_end_to_end_cpu_and_optional_cuda_graph() -> None:
         compile_step=False,
         **kw,
     )
-    assert len(cpu_out) == 1 and cpu_out[0].shape == (8,)
+    assert len(cpu_out) == 1 and cpu_out[0].shape == (10,)
 
     if torch.cuda.is_available():
         cuda = torch.device("cuda")

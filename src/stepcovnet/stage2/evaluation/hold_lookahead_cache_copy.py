@@ -125,7 +125,6 @@ def _copy_kv_ring_entry(
     if src_entry is None:
         if sos_ptr not in seen_sos_ptrs:
             dst_sos.fill_(-1)
-            seen_sos_ptrs.add(sos_ptr)
         return True
     if isinstance(src_entry, dict) and "step_of_slot" in src_entry:
         sk_key = "k_buf" if "k_buf" in src_entry else "k"
@@ -188,7 +187,7 @@ def _copy_kv_ring_entry(
                         dtype=torch.long,
                     )
                     dst_sos.index_copy_(0, s_vals % cap, s_vals)
-                seen_sos_ptrs.add(sos_ptr)
+                    seen_sos_ptrs.add(sos_ptr)
         return True
     return False
 
@@ -385,9 +384,8 @@ def copy_cache_into_static(
         dst_v, src_v = dst_cache.get(key), src_cache.get(key)
         if dst_v is None and src_v is None:
             continue
-        if (dst_v is None) != (src_v is None):
+        if not isinstance(dst_v, torch.Tensor) or not isinstance(src_v, torch.Tensor):
             return False
-        assert isinstance(dst_v, torch.Tensor) and isinstance(src_v, torch.Tensor)
         picked = _pick_row_index(
             int(dst_v.shape[0]), batch_cap, row_indices_b, row_indices_stream, n_beams
         )
@@ -545,7 +543,10 @@ def gather_static_cache_rows_in_place(
             if idx is None:
                 return False
             _gather_rows_in_place(pv, idx)
-    for k_t, v_t in cache.get("cross_kv") or ():
+    for kv_pair in cache.get("cross_kv") or ():
+        if kv_pair is None:
+            continue
+        k_t, v_t = kv_pair
         idx = _get_idx(int(k_t.shape[0]))
         if idx is None:
             return False
@@ -586,8 +587,11 @@ def gather_static_cache_rows_in_place(
         mem_s = cache.get(mem_key)
         if isinstance(mem_s, dict) and mem_s.get("static", False):
             for mk in ("prev_h", "prev_aud", "k_buf", "v_buf", "arrow_buf"):
-                if mk in mem_s and isinstance(mem_s[mk], torch.Tensor):
-                    _gather_rows_in_place(mem_s[mk], idx_b)
+                mv = mem_s.get(mk)
+                if isinstance(mv, torch.Tensor):
+                    if int(mv.shape[0]) != batch_cap:
+                        return False
+                    _gather_rows_in_place(mv, idx_b)
     return True
 
 

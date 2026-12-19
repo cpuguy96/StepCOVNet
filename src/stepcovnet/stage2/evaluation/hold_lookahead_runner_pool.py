@@ -26,6 +26,7 @@ _MAX_RUNNERS_PER_MODEL = 2
 def _cache_signature(
     src_cache: dict[str, Any],
     *,
+    device: torch.device,
     bucket_len: int,
     max_cache_len: int | None,
     amp_dtype: torch.dtype | None,
@@ -56,6 +57,7 @@ def _cache_signature(
     )
     return (
         int(bucket_len),
+        str(device),
         max_cache_len,
         amp_dtype,
         act_dtype,
@@ -64,6 +66,7 @@ def _cache_signature(
         int(cand_slots),
         int(cand_dim),
         has_mask,
+        bool(src_cache.get("cross_kv_shared", False)),
         int(src_cache.get("pos_offset", 0)),
         paf_sig,
         int(bi.shape[-1]) if isinstance(bi, torch.Tensor) else 0,
@@ -189,6 +192,29 @@ def evict_lookahead_runners(
     return evicted
 
 
+def evict_single_lookahead_runner(
+    runner: hold_lookahead_runner.StaticLookaheadStepRunner,
+    *,
+    device: torch.device | None = None,
+) -> bool:
+    """Remove one failed runner instance from the module cache."""
+    cache = hold_lookahead_runner.LOOKAHEAD_STEP_RUNNER_CACHE
+    stats = hold_lookahead_runner.LOOKAHEAD_STEP_RUNNER_STATS
+    per_model = cache.get(runner.model)
+    if not per_model:
+        return False
+    removed = False
+    for k in [k for k, v in per_model.items() if v is runner]:
+        per_model.pop(k, None)
+        stats["evictions"] += 1
+        removed = True
+    if removed:
+        gc.collect()
+        if device is not None and device.type == "cuda" and torch.cuda.is_available():
+            torch.cuda.empty_cache()
+    return removed
+
+
 def get_or_create_lookahead_runner(
     mp: dict[str, Any],
     src_cache: dict[str, Any],
@@ -215,6 +241,7 @@ def get_or_create_lookahead_runner(
     stats = hold_lookahead_runner.LOOKAHEAD_STEP_RUNNER_STATS
     sig = _cache_signature(
         src_cache,
+        device=device,
         bucket_len=bucket_len,
         max_cache_len=src_cache.get("max_cache_len"),
         amp_dtype=amp_dtype,
@@ -350,6 +377,7 @@ def init_lookahead_beam_caches_and_runners(
     idx_b = torch.from_numpy(idx_np).to(device=device, dtype=torch.long)
     idx_stream: torch.Tensor | None = None
     beam_caches: list[dict[str, Any]] = []
+    used_runner_ids: set[int] = set()
     for pos_i, mi in enumerate(eff_indices):
         mp, src_c = member_prepared[mi], source_caches[mi]
         is_k4 = mp["exp"].model.model_type in constants.EXACT_K4_MODEL_TYPES
@@ -367,13 +395,18 @@ def init_lookahead_beam_caches_and_runners(
             amp_dtype=amp_dtype,
             act_dtype=act_dtype,
         )
-        if runner is not None and runner.load_from_cache(
-            src_c,
-            n_beams=n_beams,
-            step_idx=step_idx + 1,
-            row_indices_b=idx_b,
-            row_indices_stream=r_stream,
+        if (
+            runner is not None
+            and id(runner) not in used_runner_ids
+            and runner.load_from_cache(
+                src_c,
+                n_beams=n_beams,
+                step_idx=step_idx + 1,
+                row_indices_b=idx_b,
+                row_indices_stream=r_stream,
+            )
         ):
+            used_runner_ids.add(id(runner))
             active_runners[pos_i] = runner
             beam_caches.append(runner.cache)
             continue
@@ -461,6 +494,7 @@ def gather_lookahead_active_caches(
 
 __all__ = [
     "evict_lookahead_runners",
+    "evict_single_lookahead_runner",
     "gather_lookahead_active_caches",
     "get_or_create_lookahead_runner",
     "init_lookahead_beam_caches_and_runners",

@@ -152,6 +152,7 @@ def step_batched_beam_ensemble_logits(
         (n_beams, m_eff, constants.N_ARROW_CLASSES), device=device, dtype=torch.float32
     )
     next_caches: list[dict[str, Any]] = []
+    used_runner_ids: set[int] = {id(r) for r in (active_runners or ()) if r is not None}
     for pos_i, mi in enumerate(eff_indices):
         mp = prep.member_prepared[mi]
         aux_t = aux_t_by_grp[prep.member_aux_gidx[mi]]
@@ -172,7 +173,7 @@ def step_batched_beam_ensemble_logits(
             )
             runner_owns_cache = runner is not None and src_c is runner.cache
             if runner is None:
-                runner = hold_lookahead_runner_pool.get_or_create_lookahead_runner(
+                cand_r = hold_lookahead_runner_pool.get_or_create_lookahead_runner(
                     mp,
                     src_c,
                     n_beams=n_beams,
@@ -181,6 +182,9 @@ def step_batched_beam_ensemble_logits(
                     amp_dtype=prep.amp_dtype,
                     act_dtype=prep.act_dtype,
                 )
+                if cand_r is not None and id(cand_r) not in used_runner_ids:
+                    runner = cand_r
+                    used_runner_ids.add(id(runner))
             if runner is not None:
                 loaded_ok = runner_owns_cache or runner.load_from_cache(
                     src_c, n_beams=n_beams, step_idx=tau
@@ -213,13 +217,17 @@ def step_batched_beam_ensemble_logits(
                         hold_lookahead_runner.LOOKAHEAD_STEP_RUNNER_STATS[
                             "fallbacks"
                         ] += 1
+                        hold_lookahead_runner_pool.evict_single_lookahead_runner(
+                            runner, device=device
+                        )
+                        if active_runners is not None and pos_i < len(active_runners):
+                            active_runners[pos_i] = None
+                        if runner_owns_cache:
+                            # Do not feed a half-mutated static buffer to eager fallback.
+                            raise
                         step_l = None
                         nxt_c = None
-                if (
-                    step_l is None
-                    and active_runners is not None
-                    and pos_i < len(active_runners)
-                ):
+                elif active_runners is not None and pos_i < len(active_runners):
                     active_runners[pos_i] = None
         if step_l is None or nxt_c is None:
             skw: dict[str, Any] = {"step_idx": tau}
