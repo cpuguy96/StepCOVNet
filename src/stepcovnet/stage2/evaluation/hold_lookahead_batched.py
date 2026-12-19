@@ -450,17 +450,23 @@ def _resolve_trig_group_choices(
 
         if not surv_parent:
             break
-        beam_caches, beam_meta_hidden = (
-            hold_lookahead_state.gather_beam_caches_and_meta(
-                prep.member_prepared,
-                next_caches,
-                next_meta_h,
-                surv_parent,
-                device=device,
-                member_indices=member_indices,
+        if len(surv_parent) == len(beam_orig_b) and surv_parent == list(
+            range(len(beam_orig_b))
+        ):
+            # Exact identity survival: reuse dynamic beam caches with zero copies.
+            beam_caches, beam_meta_hidden = next_caches, next_meta_h
+        else:
+            beam_caches, beam_meta_hidden = (
+                hold_lookahead_state.gather_beam_caches_and_meta(
+                    prep.member_prepared,
+                    next_caches,
+                    next_meta_h,
+                    surv_parent,
+                    device=device,
+                    member_indices=member_indices,
+                )
             )
-        )
-        del next_caches, next_meta_h
+            del next_caches, next_meta_h
         beam_orig_b = nxt_orig_b
         beam_scores = nxt_scores
         beam_first_act = nxt_first_act

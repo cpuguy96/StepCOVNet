@@ -76,12 +76,53 @@ def _gather_tensor_or_nested(
     return val
 
 
+def _plan_static_kv_slots(
+    step_of_slot: torch.Tensor,
+    max_cache_len: int | None,
+    slot_plan_cache: dict[
+        tuple[int, int, int | None], tuple[torch.Tensor | None, int | None, int]
+    ]
+    | None = None,
+) -> tuple[torch.Tensor | None, int | None, int]:
+    """Return ``(ordered_slots, contig_s0, n_ord)`` for one ring-buffer pointer."""
+    eff_max = (
+        int(max_cache_len)
+        if max_cache_len is not None and int(max_cache_len) > 0
+        else None
+    )
+    ck = (id(step_of_slot), int(step_of_slot.data_ptr()), eff_max)
+    if slot_plan_cache is not None:
+        cached = slot_plan_cache.get(ck)
+        if cached is not None:
+            return cached
+    valid_idx = torch.nonzero(step_of_slot >= 0, as_tuple=False).squeeze(-1)
+    if int(valid_idx.numel()) == 0:
+        plan: tuple[torch.Tensor | None, int | None, int] = (None, None, 0)
+    else:
+        order = torch.argsort(step_of_slot.index_select(0, valid_idx))
+        ordered_slots = valid_idx.index_select(0, order)
+        if eff_max is not None and int(ordered_slots.numel()) > eff_max:
+            ordered_slots = ordered_slots[-eff_max:]
+        n_ord = int(ordered_slots.numel())
+        if n_ord == 1 or bool(torch.all(ordered_slots[1:] - ordered_slots[:-1] == 1)):
+            plan = (ordered_slots, int(ordered_slots[0].item()), n_ord)
+        else:
+            plan = (ordered_slots, None, n_ord)
+    if slot_plan_cache is not None:
+        slot_plan_cache[ck] = plan
+    return plan
+
+
 def _extract_dynamic_kv_from_static(
     entry: Any,
     idx_stream: torch.Tensor,
     *,
     max_cache_len: int | None = None,
     shared_step_of_slot: torch.Tensor | None = None,
+    slot_plan_cache: dict[
+        tuple[int, int, int | None], tuple[torch.Tensor | None, int | None, int]
+    ]
+    | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor] | None:
     """Convert one circular static KV ring buffer into a chronological dynamic ``(k, v)``."""
     if entry is None:
@@ -89,34 +130,23 @@ def _extract_dynamic_kv_from_static(
     if not isinstance(entry, dict) or "step_of_slot" not in entry:
         return _gather_tensor_or_nested(entry, idx_stream, batch_dim=0)
     step_of_slot = entry["step_of_slot"]
-    valid_idx = torch.nonzero(step_of_slot >= 0, as_tuple=False).squeeze(-1)
-    if int(valid_idx.numel()) == 0 and shared_step_of_slot is not None:
-        step_of_slot = shared_step_of_slot
-        valid_idx = torch.nonzero(step_of_slot >= 0, as_tuple=False).squeeze(-1)
-    if int(valid_idx.numel()) == 0:
+    ordered_slots, contig_s0, n_ord = _plan_static_kv_slots(
+        step_of_slot, max_cache_len, slot_plan_cache
+    )
+    if n_ord == 0 and shared_step_of_slot is not None:
+        ordered_slots, contig_s0, n_ord = _plan_static_kv_slots(
+            shared_step_of_slot, max_cache_len, slot_plan_cache
+        )
+    if n_ord == 0 or ordered_slots is None:
         return None
-    order = torch.argsort(step_of_slot.index_select(0, valid_idx))
-    ordered_slots = valid_idx.index_select(0, order)
-    if (
-        max_cache_len is not None
-        and int(max_cache_len) > 0
-        and int(ordered_slots.numel()) > int(max_cache_len)
-    ):
-        ordered_slots = ordered_slots[-int(max_cache_len) :]
     k_key = "k_buf" if "k_buf" in entry else "k"
     v_key = "v_buf" if "v_buf" in entry else "v"
     k_buf = entry[k_key]
     v_buf = entry[v_key]
-    n_ord = int(ordered_slots.numel())
-    if n_ord > 1 and bool(torch.all(ordered_slots[1:] - ordered_slots[:-1] == 1)):
-        s0 = int(ordered_slots[0].item())
-        s_end = s0 + n_ord
-        k_out = k_buf[:, :, s0:s_end, :].index_select(0, idx_stream).contiguous()
-        v_out = v_buf[:, :, s0:s_end, :].index_select(0, idx_stream).contiguous()
-    elif n_ord == 1:
-        s0 = int(ordered_slots[0].item())
-        k_out = k_buf[:, :, s0 : s0 + 1, :].index_select(0, idx_stream).contiguous()
-        v_out = v_buf[:, :, s0 : s0 + 1, :].index_select(0, idx_stream).contiguous()
+    if contig_s0 is not None:
+        s_end = contig_s0 + n_ord
+        k_out = k_buf[:, :, contig_s0:s_end, :].index_select(0, idx_stream).contiguous()
+        v_out = v_buf[:, :, contig_s0:s_end, :].index_select(0, idx_stream).contiguous()
     elif int(idx_stream.numel()) * int(k_buf.shape[2]) <= int(k_buf.shape[0]) * n_ord:
         k_out = (
             k_buf.index_select(0, idx_stream)
@@ -148,6 +178,10 @@ def _extract_dynamic_layer_state(
     *,
     max_cache_len: int | None = None,
     shared_step_of_slot: torch.Tensor | None = None,
+    slot_plan_cache: dict[
+        tuple[int, int, int | None], tuple[torch.Tensor | None, int | None, int]
+    ]
+    | None = None,
 ) -> Any:
     """Convert one static layer state (recurrent dict or KV ring buffer) to dynamic."""
     if isinstance(entry, dict):
@@ -159,11 +193,20 @@ def _extract_dynamic_layer_state(
                 idx_stream,
                 max_cache_len=max_cache_len,
                 shared_step_of_slot=shared_step_of_slot,
+                slot_plan_cache=slot_plan_cache,
             )
     return _gather_tensor_or_nested(entry, idx_stream, batch_dim=0)
 
 
-def _find_shared_step_of_slot(cache: dict[str, Any]) -> torch.Tensor | None:
+def _find_shared_step_of_slot(
+    cache: dict[str, Any],
+    *,
+    max_cache_len: int | None = None,
+    slot_plan_cache: dict[
+        tuple[int, int, int | None], tuple[torch.Tensor | None, int | None, int]
+    ]
+    | None = None,
+) -> torch.Tensor | None:
     """Find an active ``step_of_slot`` vector when layers share one circular pointer."""
     for key in _STREAM_CACHE_KEYS:
         val = cache.get(key)
@@ -172,11 +215,12 @@ def _find_shared_step_of_slot(cache: dict[str, Any]) -> torch.Tensor | None:
         for entry in val:
             if isinstance(entry, dict) and "step_of_slot" in entry:
                 sos = entry["step_of_slot"]
-                if (
-                    isinstance(sos, torch.Tensor)
-                    and int(torch.count_nonzero(sos >= 0)) > 0
-                ):
-                    return sos
+                if isinstance(sos, torch.Tensor):
+                    _, _, n_ord = _plan_static_kv_slots(
+                        sos, max_cache_len, slot_plan_cache
+                    )
+                    if n_ord > 0:
+                        return sos
     return None
 
 
@@ -221,6 +265,8 @@ def gather_freerun_cache(
     *,
     device: torch.device,
     step_idx: int | None = None,
+    precomputed_idx_b: torch.Tensor | None = None,
+    precomputed_idx_stream_k4: torch.Tensor | None = None,
 ) -> dict[str, Any]:
     """Gather batch rows ``row_indices`` from a dynamic or static ``freerun_cache``.
 
@@ -237,6 +283,10 @@ def gather_freerun_cache(
         device: Target compute device.
         step_idx: Current main-loop step index ``t >= 0`` (required when
             converting static causal-memory caches).
+        precomputed_idx_b: Optional device-resident ``int64`` batch index tensor
+            shared across ensemble members.
+        precomputed_idx_stream_k4: Optional device-resident ``int64`` 4-stream
+            index tensor shared across K4 ensemble members.
 
     Returns:
         New dynamic ``freerun_cache`` dictionary (``static_cache=False``) for
@@ -245,18 +295,37 @@ def gather_freerun_cache(
     _ = model
     is_static = bool(cache.get("static_cache", False))
     idx_np = np.asarray(row_indices, dtype=np.int64).reshape(-1)
-    idx_b = torch.from_numpy(idx_np).to(device=device, dtype=torch.long)
+    idx_b = (
+        precomputed_idx_b
+        if precomputed_idx_b is not None
+        else torch.from_numpy(idx_np).to(device=device, dtype=torch.long)
+    )
     is_k4 = experiment.model.model_type in constants.EXACT_K4_MODEL_TYPES
     if is_k4:
-        idx_4_np = (
-            idx_np[:, None] * 4 + np.arange(4, dtype=np.int64)[None, :]
-        ).reshape(-1)
-        idx_stream = torch.from_numpy(idx_4_np).to(device=device, dtype=torch.long)
+        if precomputed_idx_stream_k4 is not None:
+            idx_stream = precomputed_idx_stream_k4
+        else:
+            idx_4_np = (
+                idx_np[:, None] * 4 + np.arange(4, dtype=np.int64)[None, :]
+            ).reshape(-1)
+            idx_stream = torch.from_numpy(idx_4_np).to(device=device, dtype=torch.long)
     else:
         idx_stream = idx_b
     cross_shared = bool(cache.get("cross_kv_shared", False))
     max_cache_len = cache.get("max_cache_len")
-    shared_step_of_slot = _find_shared_step_of_slot(cache) if is_static else None
+    slot_plan_cache: (
+        dict[tuple[int, int, int | None], tuple[torch.Tensor | None, int | None, int]]
+        | None
+    ) = {} if is_static else None
+    shared_step_of_slot = (
+        _find_shared_step_of_slot(
+            cache,
+            max_cache_len=max_cache_len,
+            slot_plan_cache=slot_plan_cache,
+        )
+        if is_static
+        else None
+    )
     out: dict[str, Any] = {}
     for key, val in cache.items():
         if key == "static_cache":
@@ -273,6 +342,7 @@ def gather_freerun_cache(
                         idx_stream,
                         max_cache_len=max_cache_len,
                         shared_step_of_slot=shared_step_of_slot,
+                        slot_plan_cache=slot_plan_cache,
                     )
                     for entry in val
                 ]
@@ -554,6 +624,11 @@ def clone_rate_ctrl(
     """Copy a :class:`NoteKindRateController` including its NumPy arrays."""
     if rc is None:
         return None
+    if type(rc) is sampling.NoteKindRateController:
+        cloned = copy.copy(rc)
+        cloned.active_holds = rc.active_holds.copy()
+        cloned.taps_while_held = rc.taps_while_held.copy()
+        return cloned
     return copy.deepcopy(rc)
 
 
@@ -604,33 +679,47 @@ def gather_beam_caches_and_meta(
 ) -> tuple[list[dict[str, Any]], torch.Tensor | None]:
     """Gather ensemble member caches and meta hidden state for ``row_indices``."""
     if member_indices is None:
-        pairs = zip(member_prepared, caches, strict=True)
+        pairs = list(zip(member_prepared, caches, strict=True))
+    elif len(caches) == len(member_indices):
+        pairs = list(
+            zip((member_prepared[mi] for mi in member_indices), caches, strict=True)
+        )
     else:
-        if len(caches) == len(member_indices):
-            pairs = zip(
-                (member_prepared[mi] for mi in member_indices), caches, strict=True
-            )
-        else:
-            pairs = zip(
+        pairs = list(
+            zip(
                 (member_prepared[mi] for mi in member_indices),
                 (caches[mi] for mi in member_indices),
                 strict=True,
             )
+        )
+    idx_np = np.asarray(row_indices, dtype=np.int64).reshape(-1)
+    idx_b = torch.from_numpy(idx_np).to(device=device, dtype=torch.long)
+    need_k4 = any(
+        mp["exp"].model.model_type in constants.EXACT_K4_MODEL_TYPES for mp, _ in pairs
+    )
+    idx_stream_k4 = (
+        torch.from_numpy(
+            (idx_np[:, None] * 4 + np.arange(4, dtype=np.int64)[None, :]).reshape(-1)
+        ).to(device=device, dtype=torch.long)
+        if need_k4
+        else None
+    )
     next_caches = [
         gather_freerun_cache(
             mp["model"],
             mp["exp"],
             c,
-            row_indices,
+            idx_np,
             device=device,
             step_idx=step_idx,
+            precomputed_idx_b=idx_b,
+            precomputed_idx_stream_k4=idx_stream_k4,
         )
         for mp, c in pairs
     ]
     if meta_hidden is None:
         return next_caches, None
-    idx_t = torch.as_tensor(row_indices, device=device, dtype=torch.long)
-    return next_caches, meta_hidden[:, idx_t, :].contiguous()
+    return next_caches, meta_hidden[:, idx_b, :].contiguous()
 
 
 def advance_beam_step_state(

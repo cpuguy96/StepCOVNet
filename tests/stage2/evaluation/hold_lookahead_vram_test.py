@@ -109,6 +109,69 @@ def test_slice_first_static_kv_and_mem_extraction_bit_exact() -> None:
         assert torch.equal(got_m[4], ref_a)
 
 
+def test_slot_plan_cache_dedups_syncs_and_fast_clone_rate_ctrl() -> None:
+    from stepcovnet.stage2.evaluation import sampling
+
+    torch.manual_seed(7)
+    exp = _tiny_itgpt_exp()
+    shared_sos = torch.tensor([0, 1, 2, 3, -1, -1, -1, -1], dtype=torch.long)
+    layers = [
+        {
+            "k_buf": torch.randn((4, 2, 8, 4)),
+            "v_buf": torch.randn((4, 2, 8, 4)),
+            "step_of_slot": shared_sos,
+        }
+        for _ in range(6)
+    ]
+    static_cache = {
+        "static_cache": True,
+        "attn_kv_caches": layers,
+        "max_cache_len": 8,
+    }
+    real_nonzero = torch.nonzero
+    calls = {"n": 0}
+
+    def _counting_nonzero(*args: object, **kwargs: object) -> torch.Tensor:
+        calls["n"] += 1
+        return real_nonzero(*args, **kwargs)  # type: ignore[arg-type]
+
+    with mock.patch.object(torch, "nonzero", side_effect=_counting_nonzero):
+        gathered = hold_lookahead_state.gather_freerun_cache(
+            None,  # type: ignore[arg-type]
+            exp,
+            static_cache,
+            [0, 2, 2],
+            device=torch.device("cpu"),
+            step_idx=4,
+        )
+    # All 6 layers share one step_of_slot tensor -> planned exactly once!
+    assert calls["n"] == 1
+    assert gathered["static_cache"] is False
+    for idx, (k_out, v_out) in enumerate(gathered["attn_kv_caches"]):
+        assert torch.equal(
+            k_out,
+            layers[idx]["k_buf"][:, :, :4, :].index_select(0, torch.tensor([0, 2, 2])),
+        )
+        assert torch.equal(
+            v_out,
+            layers[idx]["v_buf"][:, :, :4, :].index_select(0, torch.tensor([0, 2, 2])),
+        )
+
+    rc = sampling.NoteKindRateController.for_difficulty("challenge")
+    rc.steps = 12
+    rc.active_holds[1] = True
+    rc.taps_while_held[2] = 3
+    cloned = hold_lookahead_state.clone_rate_ctrl(rc)
+    assert cloned is not None and cloned is not rc
+    assert cloned.steps == 12
+    assert np.array_equal(cloned.active_holds, rc.active_holds)
+    assert np.array_equal(cloned.taps_while_held, rc.taps_while_held)
+    cloned.active_holds[0] = True
+    cloned.taps_while_held[2] = 9
+    assert not bool(rc.active_holds[0])
+    assert int(rc.taps_while_held[2]) == 3
+
+
 def test_chunk_trig_specs_and_dynamic_vram_budget() -> None:
     specs = [(i, 4, 4, True, 0.0, None, None, None, None) for i in range(5)]
     chunks_8 = hold_lookahead_batched._chunk_trig_specs_by_beam_budget(specs, 8)
