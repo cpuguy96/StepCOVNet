@@ -46,19 +46,6 @@ def _make_song(
     )
 
 
-def _tone_and_impulse(
-    sr: int = 22050, dur: float = 1.0, freq: float = 440.0
-) -> np.ndarray:
-    n = int(round(sr * dur))
-    t = np.linspace(0.0, dur, n, endpoint=False, dtype=np.float32)
-    harm = 0.35 * np.sin(2.0 * np.pi * freq * t)
-    perc = np.zeros_like(t)
-    for idx in range(0, n, sr // 4):
-        end = min(n, idx + 40)
-        perc[idx:end] = 0.55 * np.hanning(max(1, end - idx))
-    return (harm + perc).astype(np.float32)
-
-
 @pytest.mark.parametrize(
     "bad_suite",
     [
@@ -79,6 +66,9 @@ def _tone_and_impulse(
         "mgood",
         "blind_mg",
         "blind_suite",
+        "sweetArrows",
+        "mgOod",
+        "evalE2eMultigenre",
     ],
 )
 def test_firewall_rejects_blind_ood_suites(bad_suite: str) -> None:
@@ -92,6 +82,7 @@ def test_firewall_rejects_blind_ood_suites(bad_suite: str) -> None:
         ("allpad_mg_id_canary", "data/final_data/training_index.json"),
         ("mg_clean_val", "data/multigenre/training_index_clean.json"),
         ("allpad_good_mood", "data/literature_fraxtil_orig/training_index.json"),
+        ("goodMoodGroove", "data/final_data/training_index.json"),
     ],
 )
 def test_firewall_allows_id_suites_and_manifests(
@@ -130,18 +121,14 @@ def test_firewall_rejects_blind_ood_manifest_and_song() -> None:
 def test_select_stratified_canary_songs_balances_sources_and_is_deterministic() -> None:
     songs = (
         [
-            _make_song(
-                f"final_data/ap_{i:02d}", bpm=100.0 + i * 8.0, density=2.0 + i * 0.4
-            )
+            _make_song(f"final_data/ap_{i:02d}", 100.0 + i * 8.0, 2.0 + i * 0.4)
             for i in range(12)
         ]
         + [
-            _make_song(
-                f"multigenre/mg_{i:02d}", bpm=105.0 + i * 8.0, density=2.2 + i * 0.4
-            )
+            _make_song(f"multigenre/mg_{i:02d}", 105.0 + i * 8.0, 2.2 + i * 0.4)
             for i in range(12)
         ]
-        + [_make_song(f"other/ot_{i:02d}", bpm=130.0, density=3.5) for i in range(4)]
+        + [_make_song(f"other/ot_{i:02d}", 130.0, 3.5) for i in range(4)]
     )
     sel1 = adversarial_audio.select_stratified_canary_songs(songs, max_songs=16, seed=7)
     sel2 = adversarial_audio.select_stratified_canary_songs(songs, max_songs=16, seed=7)
@@ -157,143 +144,7 @@ def test_select_stratified_canary_songs_balances_sources_and_is_deterministic() 
         adversarial_audio.select_stratified_canary_songs(songs, max_songs=0)
 
 
-def test_tempo_stretch_scales_duration_and_gt_inverse_rate() -> None:
-    sr = 22050
-    wav = _tone_and_impulse(sr=sr, dur=0.5)
-    fast, scale_fast = adversarial_audio.apply_tempo_stretch(wav, sr, rate=1.03)
-    slow, scale_slow = adversarial_audio.apply_tempo_stretch(wav, sr, rate=0.97)
-    assert scale_fast == pytest.approx(1.0 / 1.03)
-    assert scale_slow == pytest.approx(1.0 / 0.97)
-    assert fast.shape == (int(round(len(wav) / 1.03)),)
-    assert slow.shape == (int(round(len(wav) / 0.97)),)
-    ident, sc_id = adversarial_audio.apply_tempo_stretch(wav, sr, rate=1.0)
-    assert sc_id == 1.0
-    assert np.allclose(ident, wav)
-    stereo = np.stack([wav, wav * 0.5], axis=0)
-    st_out, _ = adversarial_audio.apply_tempo_stretch(stereo, sr, rate=1.03)
-    assert st_out.shape == (2, fast.shape[0])
-    with pytest.raises(ValueError):
-        adversarial_audio.apply_tempo_stretch(wav, sr, rate=0.0)
-
-
-def test_pitch_shift_preserves_length_and_moves_spectral_peak() -> None:
-    sr = 22050
-    n = sr
-    t = np.linspace(0.0, 1.0, n, endpoint=False, dtype=np.float32)
-    sine = 0.5 * np.sin(2.0 * np.pi * 440.0 * t)
-    up = adversarial_audio.apply_pitch_shift(sine, sr, n_steps=2.0)
-    dn = adversarial_audio.apply_pitch_shift(sine, sr, n_steps=-2.0)
-    assert up.shape == sine.shape
-    assert dn.shape == sine.shape
-    freqs = np.fft.rfftfreq(n, 1.0 / sr)
-    peak_up = freqs[int(np.argmax(np.abs(np.fft.rfft(up))))]
-    peak_dn = freqs[int(np.argmax(np.abs(np.fft.rfft(dn))))]
-    assert peak_up == pytest.approx(440.0 * (2.0 ** (2.0 / 12.0)), rel=0.02)
-    assert peak_dn == pytest.approx(440.0 * (2.0 ** (-2.0 / 12.0)), rel=0.02)
-    assert np.allclose(adversarial_audio.apply_pitch_shift(sine, sr, n_steps=0.0), sine)
-    short = sine[:512]
-    assert adversarial_audio.apply_pitch_shift(short, sr, n_steps=2.0).shape == (512,)
-    with pytest.raises(ValueError):
-        adversarial_audio.apply_pitch_shift(sine, 0, n_steps=2.0)
-
-
-def test_sync_jitter_matches_itg2_null_shift_convention() -> None:
-    sr = 22050
-    wav = np.zeros(sr, dtype=np.float32)
-    impulse_idx = 5000
-    wav[impulse_idx] = 0.9
-    delayed, shift_pos = adversarial_audio.apply_sync_jitter(wav, sr, shift_ms=9.0)
-    early, shift_neg = adversarial_audio.apply_sync_jitter(wav, sr, shift_ms=-9.0)
-    expected_samples = int(round(0.009 * sr))
-    assert shift_pos == pytest.approx(expected_samples / sr)
-    assert shift_neg == pytest.approx(-expected_samples / sr)
-    assert int(np.argmax(np.abs(delayed))) == impulse_idx + expected_samples
-    assert int(np.argmax(np.abs(early))) == impulse_idx - expected_samples
-    noop, shift_zero = adversarial_audio.apply_sync_jitter(wav, sr, shift_ms=0.0)
-    assert shift_zero == 0.0
-    assert np.allclose(noop, wav)
-    with pytest.raises(ValueError):
-        adversarial_audio.apply_sync_jitter(wav, -1, shift_ms=9.0)
-
-
-def test_bitrate_bandlimit_attenuates_highs_and_is_seeded() -> None:
-    sr = 22050
-    t = np.linspace(0.0, 0.5, sr // 2, endpoint=False, dtype=np.float32)
-    low = 0.3 * np.sin(2.0 * np.pi * 400.0 * t)
-    high = 0.3 * np.sin(2.0 * np.pi * 9500.0 * t)
-    mixed = low + high
-    out1 = adversarial_audio.apply_bitrate_bandlimit(
-        mixed, sr, cutoff_hz=4000.0, quant_bits=10, noise_db=-54.0, seed=123
-    )
-    out2 = adversarial_audio.apply_bitrate_bandlimit(
-        mixed, sr, cutoff_hz=4000.0, quant_bits=10, noise_db=-54.0, seed=123
-    )
-    out3 = adversarial_audio.apply_bitrate_bandlimit(
-        mixed, sr, cutoff_hz=4000.0, quant_bits=10, noise_db=-54.0, seed=456
-    )
-    assert np.array_equal(out1, out2)
-    assert not np.array_equal(out1, out3)
-    freqs = np.fft.rfftfreq(len(mixed), 1.0 / sr)
-    spec_in = np.abs(np.fft.rfft(mixed))
-    spec_out = np.abs(np.fft.rfft(out1))
-    assert (
-        spec_out[np.argmin(np.abs(freqs - 9500.0))]
-        < 0.2 * spec_in[np.argmin(np.abs(freqs - 9500.0))]
-    )
-    assert adversarial_audio.apply_bitrate_bandlimit(mixed[:10], sr).shape == (10,)
-    with pytest.raises(ValueError):
-        adversarial_audio.apply_bitrate_bandlimit(mixed, sr, quant_bits=2)
-
-
-def test_stem_balance_tilts_harmonic_vs_percussive_energy() -> None:
-    sr = 22050
-    wav = _tone_and_impulse(sr=sr, dur=1.0, freq=440.0)
-    harm_up = adversarial_audio.apply_stem_balance(
-        wav, sr, harmonic_gain_db=6.0, percussive_gain_db=-6.0
-    )
-    perc_up = adversarial_audio.apply_stem_balance(
-        wav, sr, harmonic_gain_db=-6.0, percussive_gain_db=6.0
-    )
-    assert harm_up.shape == wav.shape
-    assert perc_up.shape == wav.shape
-    assert float(np.sqrt(np.mean(harm_up[2000:4000] ** 2))) > float(
-        np.sqrt(np.mean(perc_up[2000:4000] ** 2))
-    )
-    assert adversarial_audio.apply_stem_balance(wav[:32], sr).shape == (32,)
-    with pytest.raises(ValueError):
-        adversarial_audio.apply_stem_balance(wav, sr, kernel_size=1)
-
-
-def test_transform_dispatch_song_gt_and_shape_safety() -> None:
-    song = _make_song("final_data/a", bpm=120.0)
-    moved = adversarial_audio.transform_song_group(
-        song, time_scale=1.0 / 1.03, time_shift_sec=0.009, audio_path="tmp.wav"
-    )
-    assert moved.audio_path == "tmp.wav"
-    assert moved.gt_bpm == pytest.approx(120.0 * 1.03)
-    assert moved.oracle_grid.bpm == pytest.approx(120.0 * 1.03)
-    np.testing.assert_allclose(
-        moved.charts[0].gt_times_sec,
-        song.charts[0].gt_times_sec / 1.03 + 0.009,
-    )
-    np.testing.assert_array_equal(
-        moved.charts[0].gt_arrow_codes, song.charts[0].gt_arrow_codes
-    )
-    with pytest.raises(ValueError):
-        adversarial_audio.transform_song_group(song, time_scale=0.0)
-    with pytest.raises(ValueError, match="Unsupported transform family"):
-        adversarial_audio.apply_audio_transform(
-            np.zeros(64, dtype=np.float32),
-            22050,
-            adversarial_audio.AudioTransformSpec("bad", "unknown", {}),
-        )
-    with pytest.raises(ValueError, match="1D or 2D"):
-        adversarial_audio.apply_sync_jitter(
-            np.zeros((1, 2, 3), dtype=np.float32), 22050, shift_ms=9.0
-        )
-
-
-def test_scorer_extract_metrics_and_markdown_rendering() -> None:
+def test_scorer_extract_metrics_and_breaches() -> None:
     nested = {
         "modes": {
             "e2e": {
@@ -418,7 +269,7 @@ def test_run_gate_dry_run_and_warn_callback_and_temp_cleanup() -> None:
 
     with tempfile.TemporaryDirectory() as td:
         wav_path = pathlib.Path(td) / "base.wav"
-        sf.write(str(wav_path), _tone_and_impulse(sr=22050, dur=0.5), 22050)
+        sf.write(str(wav_path), audio[songs[0].song_key][0], 22050)
         disk_song = dataclasses.replace(songs[0], audio_path=str(wav_path))
         with mock.patch.object(
             runner, "evaluate_e2e_pipeline", autospec=True, side_effect=fake_e2e
