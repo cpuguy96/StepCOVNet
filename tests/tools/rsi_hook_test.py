@@ -1029,6 +1029,11 @@ def test_blind_audit_shell_parsing_wrappers_quotes_and_comment_bypass(
         "python3 -c \"print('a; git commit -m x')\"",
         "cat <<'EOF'\ngit push origin HEAD\nEOF",
         "cat <<\\EOF\ngit push\nEOF",
+        "cat <<E\\OF\ngit push\nEOF",
+        'cat <<"E"OF\ngit push\nEOF',
+        "cat <<'E'OF\ngit push\nEOF",
+        "(git push --dry-run) 2>&1",
+        "{ git push --dry-run; } 2>&1",
     ):
         assert rsi_hook.dispatch_hook(_pre_tool_push_payload(transcript, safe_cmd)) == {
             "decision": "allow"
@@ -1048,7 +1053,15 @@ def test_blind_audit_shell_parsing_wrappers_quotes_and_comment_bypass(
         "x=$((1 << 4))\ngit push",
         "true & git push",
         "(git push)",
+        "(git push) 2>&1",
+        "(git push) >/dev/null",
+        "(cd repo && git push) 2>&1",
+        "{ git push; } 2>&1",
+        "(( 1 << 4 ))\ngit push",
         "cat <<\\EOF\nhi\nEOF\ngit push",
+        "cat <<E\\OF\nhi\nEOF\ngit push",
+        'cat <<"E"OF\nhi\nEOF\ngit push',
+        "cat <<'E'OF\nhi\nEOF\ngit push",
     ):
         out = rsi_hook.dispatch_hook(_pre_tool_push_payload(transcript, real_push))
         assert out["decision"] == "deny", real_push
@@ -1102,6 +1115,72 @@ def test_blind_audit_shell_parsing_wrappers_quotes_and_comment_bypass(
     )
     assert (
         rsi_hook.dispatch_hook(_pre_tool_push_payload(transcript))["decision"] == "deny"
+    )
+
+
+def test_shell_parse_subshell_arith_and_heredoc_edge_cases() -> None:
+    from tools import rsi_shell_parse  # noqa: PLC0415
+
+    assert rsi_shell_parse.split_shell_segments("(git push) 2>&1") == [
+        "git push",
+        "2>&1",
+    ]
+    assert rsi_shell_parse.split_shell_segments("(git push --dry-run) 2>&1") == [
+        "git push --dry-run",
+        "2>&1",
+    ]
+    assert rsi_shell_parse.split_shell_segments("echo $(git status)") == [
+        "echo $(git status)"
+    ]
+    assert rsi_shell_parse.split_shell_segments("arr=(a b) && git push") == [
+        "arr=(a b)",
+        "git push",
+    ]
+    assert rsi_shell_parse.split_shell_segments("case $x in a) echo 1 ;; esac") == [
+        "case $x in a) echo 1",
+        "esac",
+    ]
+    assert rsi_shell_parse.split_shell_segments("foo() { git push; }") == [
+        "foo() { git push"
+    ]
+    assert rsi_shell_parse.split_shell_segments("( (git push) ) 2>&1") == [
+        "git push",
+        "2>&1",
+    ]
+    assert rsi_shell_parse.needs_blind_audit_for_push("(git push) 2>&1") is True
+    assert rsi_shell_parse.needs_blind_audit_for_push("(git push) >/dev/null") is True
+    assert (
+        rsi_shell_parse.needs_blind_audit_for_push("(cd repo && git push) 2>&1") is True
+    )
+    assert rsi_shell_parse.is_git_commit_like_command("(git commit) 2>&1") is True
+    assert (
+        rsi_shell_parse.needs_blind_audit_for_push("(git push --dry-run) 2>&1") is False
+    )
+    assert rsi_shell_parse.needs_blind_audit_for_push("(( 1 << 4 ))\ngit push") is True
+    assert rsi_shell_parse.needs_blind_audit_for_push("((1<<4))\ngit push") is True
+    assert (
+        rsi_shell_parse.needs_blind_audit_for_push("cat <<E\\OF\nhi\nEOF\ngit push")
+        is True
+    )
+    assert (
+        rsi_shell_parse.needs_blind_audit_for_push('cat <<"E"OF\nhi\nEOF\ngit push')
+        is True
+    )
+    assert (
+        rsi_shell_parse.needs_blind_audit_for_push("cat <<'E'OF\nhi\nEOF\ngit push")
+        is True
+    )
+    assert (
+        rsi_shell_parse.needs_blind_audit_for_push("cat <<E\\OF\ngit push\nEOF")
+        is False
+    )
+    assert (
+        rsi_shell_parse.needs_blind_audit_for_push('cat <<"E"OF\ngit push\nEOF')
+        is False
+    )
+    assert (
+        rsi_shell_parse.needs_blind_audit_for_push("cat <<'E'OF\ngit push\nEOF")
+        is False
     )
 
 

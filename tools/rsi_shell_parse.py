@@ -49,9 +49,74 @@ _COMMIT_VALUE_OPTS = frozenset(
     }
 )
 _ENV_ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=(.*)$")
-_HEREDOC_OP_RE = re.compile(
-    r"<<(-?)\s*(?:\\([A-Za-z0-9_.-]+)|(['\"]?)([A-Za-z0-9_.-]+)\3)"
-)
+_ARITH_PREFIX_KEYWORDS = frozenset({"if", "elif", "while", "until", "!"})
+
+
+def _parse_heredoc_delimiter(cmd: str, pos: int) -> tuple[str, bool, int] | None:
+    """Parse ``<<[-] word`` at ``pos`` into ``(delimiter, strip_tabs, end)``."""
+    n = len(cmd)
+    i = pos + 2
+    strip_tabs = False
+    if i < n and cmd[i] == "-":
+        strip_tabs = True
+        i += 1
+    while i < n and cmd[i] in (" ", "\t"):
+        i += 1
+    delim_parts: list[str] = []
+    consumed_any = False
+    quote: str | None = None
+    while i < n:
+        ch = cmd[i]
+        if quote == "'":
+            if ch == "'":
+                quote = None
+            else:
+                delim_parts.append(ch)
+            i += 1
+            continue
+        if quote == '"':
+            if ch == "\\" and i + 1 < n:
+                nxt = cmd[i + 1]
+                if nxt == "\n":
+                    i += 2
+                    continue
+                if nxt in ('"', "\\", "$", "`"):
+                    delim_parts.append(nxt)
+                else:
+                    delim_parts.append(ch)
+                    delim_parts.append(nxt)
+                i += 2
+                continue
+            if ch == '"':
+                quote = None
+            else:
+                delim_parts.append(ch)
+            i += 1
+            continue
+        if ch in (" ", "\t", "\n", ";", "|", "&", "<", ">", "(", ")"):
+            break
+        if ch in ("'", '"'):
+            quote = ch
+            consumed_any = True
+            i += 1
+            continue
+        if ch == "\\":
+            if i + 1 >= n:
+                break
+            nxt = cmd[i + 1]
+            if nxt == "\n":
+                i += 2
+                continue
+            delim_parts.append(nxt)
+            consumed_any = True
+            i += 2
+            continue
+        delim_parts.append(ch)
+        consumed_any = True
+        i += 1
+    if not consumed_any or quote is not None:
+        return None
+    return ("".join(delim_parts), strip_tabs, i)
 
 
 def _strip_grouping_tokens(seg: str) -> str:
@@ -75,6 +140,8 @@ def split_shell_segments(cmd: str) -> list[str]:
     buf: list[str] = []
     quote: str | None = None
     arith_parens: list[int] = []
+    paren_stack: list[str] = []
+    brace_depth = 0
     pending_heredocs: list[tuple[str, bool]] = []
     i = 0
     n = len(cmd)
@@ -140,12 +207,58 @@ def split_shell_segments(cmd: str) -> list[str]:
             ch == "<"
             and i + 1 < n
             and cmd[i + 1] == "<"
-            and (m_hd := _HEREDOC_OP_RE.match(cmd, i))
+            and (parsed_hd := _parse_heredoc_delimiter(cmd, i)) is not None
         ):
-            delim = m_hd.group(2) or m_hd.group(4)
-            pending_heredocs.append((delim, m_hd.group(1) == "-"))
-            buf.append(m_hd.group(0))
-            i = m_hd.end()
+            delim, strip_tabs, hd_end = parsed_hd
+            pending_heredocs.append((delim, strip_tabs))
+            buf.append(cmd[i:hd_end])
+            i = hd_end
+            continue
+        if ch == "(":
+            if cmd.startswith("((", i) and (
+                not buf
+                or buf[-1].isspace()
+                or "".join(buf).strip() in _ARITH_PREFIX_KEYWORDS
+            ):
+                arith_parens.append(2)
+                buf.append("((")
+                i += 2
+                continue
+            is_non_subshell = bool(paren_stack and paren_stack[-1] == "other") or (
+                bool(buf) and not buf[-1].isspace()
+            )
+            if is_non_subshell:
+                paren_stack.append("other")
+                buf.append(ch)
+            else:
+                _flush()
+                paren_stack.append("subshell")
+            i += 1
+            continue
+        if ch == ")" and paren_stack:
+            kind = paren_stack.pop()
+            if kind == "subshell":
+                _flush()
+            else:
+                buf.append(ch)
+            i += 1
+            continue
+        if ch == "{" and (not paren_stack or paren_stack[-1] == "subshell"):
+            next_ch = cmd[i + 1] if i + 1 < n else ""
+            if (not buf or all(c.isspace() for c in buf)) and next_ch.isspace():
+                _flush()
+                brace_depth += 1
+                i += 1
+                continue
+        if (
+            ch == "}"
+            and brace_depth > 0
+            and (not paren_stack or paren_stack[-1] == "subshell")
+            and (not buf or buf[-1].isspace())
+        ):
+            _flush()
+            brace_depth -= 1
+            i += 1
             continue
         if ch in (";", "\n"):
             _flush()
