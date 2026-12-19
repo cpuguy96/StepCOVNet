@@ -275,6 +275,8 @@ scripts/*
 !scripts/mine_e2e_forensics.py
 !scripts/run_logit_sandbox.py
 !scripts/eval_adversarial_invariance.py
+!scripts/run_worktree_evolve.py
+!scripts/extract_struct_bar_features.py
 !scripts/compare_autoresearch_run.py
 !scripts/eval_agent_setup.py
 !scripts/run_agent_eval.py

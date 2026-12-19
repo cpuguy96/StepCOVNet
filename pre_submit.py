@@ -21,6 +21,8 @@ _LOCAL_TRAINING_SCRIPTS = (
     "train_ddcl_placement.py",
     "train_ddc_placement.py",
 )
+_NON_TRAINING_ARGV_MARKERS = ("colab_run_remote", "pytest", "watch_run_perf")
+_PYTHON_VALUE_FLAGS = frozenset({"-W", "-X"})
 
 
 def _get_total_memory_bytes() -> int | None:
@@ -74,6 +76,40 @@ def _resolve_xdist_workers() -> str:
     return "auto"
 
 
+def _match_local_training_script(argv: Sequence[str]) -> str | None:
+    """Return matched training script name when ``argv`` executes it locally."""
+    if not argv:
+        return None
+    exe = pathlib.PurePosixPath(argv[0].replace("\\", "/")).name.lower()
+    if not exe.startswith("python"):
+        return None
+    idx = 1
+    while idx < len(argv):
+        tok = argv[idx]
+        low = tok.lower()
+        if any(marker in low for marker in _NON_TRAINING_ARGV_MARKERS):
+            return None
+        if tok in ("-c", "-m"):
+            return None
+        if tok in _PYTHON_VALUE_FLAGS:
+            idx += 2
+            continue
+        if tok == "--":
+            idx += 1
+            break
+        if tok.startswith("-"):
+            idx += 1
+            continue
+        break
+    if idx >= len(argv):
+        return None
+    for tok in argv[idx + 1 :]:
+        if any(marker in tok.lower() for marker in _NON_TRAINING_ARGV_MARKERS):
+            return None
+    base = pathlib.PurePosixPath(argv[idx].replace("\\", "/")).name
+    return base if base in _LOCAL_TRAINING_SCRIPTS else None
+
+
 def _find_active_local_training_pids() -> list[tuple[int, str]]:
     """Return ``[(pid, script_name)]`` for active local training processes on Linux."""
     proc = pathlib.Path("/proc")
@@ -93,11 +129,12 @@ def _find_active_local_training_pids() -> list[tuple[int, str]]:
             continue
         if not raw:
             continue
-        cmdline = raw.decode("utf-8", errors="ignore").replace("\x00", " ")
-        for script in _LOCAL_TRAINING_SCRIPTS:
-            if script in cmdline and "python" in cmdline.lower():
-                found.append((pid, script))
-                break
+        argv = [
+            part.decode("utf-8", errors="ignore") for part in raw.split(b"\x00") if part
+        ]
+        script = _match_local_training_script(argv)
+        if script is not None:
+            found.append((pid, script))
     return found
 
 

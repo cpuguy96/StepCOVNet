@@ -246,6 +246,9 @@ class PreSubmitTest(unittest.TestCase):
 
         with (
             mock.patch.object(
+                pre_submit, "_find_active_local_training_pids", return_value=[]
+            ),
+            mock.patch.object(
                 pre_submit,
                 "_has_module",
                 side_effect=lambda _py, mod: mod != "torch",
@@ -267,6 +270,9 @@ class PreSubmitTest(unittest.TestCase):
         self.assertEqual(ctx.exception.code, 1)
 
         with (
+            mock.patch.object(
+                pre_submit, "_find_active_local_training_pids", return_value=[]
+            ),
             mock.patch.object(pre_submit, "_has_module", return_value=True),
             mock.patch.object(
                 pre_submit, "_resolve_xdist_workers", return_value="auto"
@@ -306,6 +312,9 @@ class PreSubmitTest(unittest.TestCase):
 
         seen_cmds.clear()
         with (
+            mock.patch.object(
+                pre_submit, "_find_active_local_training_pids", return_value=[]
+            ),
             mock.patch.object(pre_submit, "_has_module", return_value=True),
             mock.patch.object(
                 pre_submit, "_resolve_xdist_workers", return_value="auto"
@@ -360,6 +369,9 @@ class PreSubmitTest(unittest.TestCase):
             "/usr/bin/python3",
         ]
         with (
+            mock.patch.object(
+                pre_submit, "_find_active_local_training_pids", return_value=[]
+            ),
             mock.patch.object(pre_submit, "_has_module", return_value=True),
             mock.patch.object(
                 pre_submit, "_resolve_xdist_workers", return_value="auto"
@@ -413,6 +425,9 @@ class PreSubmitTest(unittest.TestCase):
 
         err_slow = io.StringIO()
         with (
+            mock.patch.object(
+                pre_submit, "_find_active_local_training_pids", return_value=[]
+            ),
             mock.patch.object(pre_submit, "_has_module", return_value=True),
             mock.patch.object(pre_submit, "_run_step"),
             mock.patch.object(pre_submit.time, "monotonic", side_effect=[10.0, 71.5]),
@@ -426,6 +441,9 @@ class PreSubmitTest(unittest.TestCase):
 
         err_fast = io.StringIO()
         with (
+            mock.patch.object(
+                pre_submit, "_find_active_local_training_pids", return_value=[]
+            ),
             mock.patch.object(pre_submit, "_has_module", return_value=True),
             mock.patch.object(pre_submit, "_run_step"),
             mock.patch.object(pre_submit.time, "monotonic", side_effect=[10.0, 69.0]),
@@ -436,6 +454,9 @@ class PreSubmitTest(unittest.TestCase):
 
         err_disabled = io.StringIO()
         with (
+            mock.patch.object(
+                pre_submit, "_find_active_local_training_pids", return_value=[]
+            ),
             mock.patch.object(pre_submit, "_has_module", return_value=True),
             mock.patch.object(pre_submit, "_run_step"),
             mock.patch.object(pre_submit.time, "monotonic", side_effect=[10.0, 200.0]),
@@ -643,6 +664,9 @@ class PreSubmitTest(unittest.TestCase):
         ]
         err = io.StringIO()
         with (
+            mock.patch.object(
+                pre_submit, "_find_active_local_training_pids", return_value=[]
+            ),
             mock.patch.object(pre_submit, "_has_module", return_value=True),
             mock.patch.object(pre_submit, "_run_step"),
             mock.patch.object(pre_submit, "_is_wsl_drvfs", return_value=True),
@@ -652,6 +676,93 @@ class PreSubmitTest(unittest.TestCase):
             pre_submit.main(base_args)
         self.assertIn("[HINT] Repo is on WSL /mnt/* (9P/v9fs)", err.getvalue())
         self.assertIn("bash scripts/wsl_setup_ext4_workspace.sh", err.getvalue())
+
+    def test_match_local_training_script_filters_remote_and_wrappers(self) -> None:
+        self.assertIsNone(
+            pre_submit._match_local_training_script(
+                [
+                    "bash",
+                    "scripts/colab_run_remote.sh",
+                    "--script",
+                    "scripts/train_itgpt_placement.py",
+                    "--python",
+                    "python3",
+                ]
+            )
+        )
+        self.assertIsNone(
+            pre_submit._match_local_training_script(
+                ["python3", "-c", "print('train_itgpt_placement.py')"]
+            )
+        )
+        self.assertIsNone(
+            pre_submit._match_local_training_script(
+                ["python3", "-m", "pytest", "tests/train_selection_test.py"]
+            )
+        )
+        self.assertIsNone(
+            pre_submit._match_local_training_script(
+                ["python3", "scripts/watch_run_perf.py", "train_itgpt_placement.py"]
+            )
+        )
+        self.assertIsNone(
+            pre_submit._match_local_training_script(
+                [
+                    "python3",
+                    "scripts/colab_run_remote.py",
+                    "--script",
+                    "scripts/train_selection.py",
+                ]
+            )
+        )
+        self.assertEqual(
+            pre_submit._match_local_training_script(
+                [
+                    "/venv/bin/python",
+                    "scripts/train_itgpt_placement.py",
+                    "--epochs",
+                    "5",
+                ]
+            ),
+            "train_itgpt_placement.py",
+        )
+        self.assertEqual(
+            pre_submit._match_local_training_script(
+                [
+                    "python3",
+                    "-u",
+                    "-W",
+                    "ignore",
+                    "scripts/train_selection.py",
+                    "-c",
+                    "cfg.json",
+                ]
+            ),
+            "train_selection.py",
+        )
+
+    def test_find_active_local_training_pids_parses_nul_argv(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            proc_root = pathlib.Path(tmp)
+            remote_pid = proc_root / "2001"
+            remote_pid.mkdir()
+            (remote_pid / "cmdline").write_bytes(
+                b"bash\x00scripts/colab_run_remote.sh\x00--script\x00"
+                b"scripts/train_itgpt_placement.py\x00--python\x00python3\x00"
+            )
+            local_pid = proc_root / "2002"
+            local_pid.mkdir()
+            (local_pid / "cmdline").write_bytes(
+                b"/venv/bin/python3\x00-u\x00scripts/train_itgpt_placement.py\x00"
+            )
+            orig_path = pre_submit.pathlib.Path
+
+            def _fake_path(arg: str | os.PathLike[str]) -> pathlib.Path:
+                return proc_root if str(arg) == "/proc" else orig_path(arg)
+
+            with mock.patch.object(pre_submit.pathlib, "Path", side_effect=_fake_path):
+                found = pre_submit._find_active_local_training_pids()
+            self.assertEqual(found, [(2002, "train_itgpt_placement.py")])
 
 
 if __name__ == "__main__":
