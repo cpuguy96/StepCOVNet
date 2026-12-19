@@ -96,7 +96,13 @@ class PreSubmitTest(unittest.TestCase):
             self.assertEqual(pre_submit.git_changed_paths(REPO_ROOT), [])
 
     def test_main_test_diff_check_gate_under_fast(self) -> None:
-        base_argv = ["--fast", "--skip-ruff", "--skip-file-size", "--skip-pyright"]
+        base_argv = [
+            "--fast",
+            "--skip-ruff",
+            "--skip-file-size",
+            "--skip-mock-hygiene",
+            "--skip-pyright",
+        ]
         with (
             mock.patch.object(
                 pre_submit,
@@ -126,7 +132,13 @@ class PreSubmitTest(unittest.TestCase):
             pre_submit.main([*base_argv, "--skip-test-diff-check"])
 
     def test_main_blocks_heavy_checks_under_active_training_low_ram(self) -> None:
-        argv = ["--fast", "--skip-ruff", "--skip-file-size", "--skip-test-diff-check"]
+        argv = [
+            "--fast",
+            "--skip-ruff",
+            "--skip-file-size",
+            "--skip-mock-hygiene",
+            "--skip-test-diff-check",
+        ]
         with (
             mock.patch.object(
                 pre_submit,
@@ -260,6 +272,7 @@ class PreSubmitTest(unittest.TestCase):
                     "--skip-install",
                     "--skip-ruff",
                     "--skip-file-size",
+                    "--skip-mock-hygiene",
                     "--skip-pyright",
                     "--skip-nbmake",
                     "--skip-test-diff-check",
@@ -284,6 +297,7 @@ class PreSubmitTest(unittest.TestCase):
                     "--skip-install",
                     "--skip-ruff",
                     "--skip-file-size",
+                    "--skip-mock-hygiene",
                     "--skip-pyright",
                     "--skip-nbmake",
                     "--skip-test-diff-check",
@@ -326,6 +340,7 @@ class PreSubmitTest(unittest.TestCase):
                     "--skip-install",
                     "--skip-ruff",
                     "--skip-file-size",
+                    "--skip-mock-hygiene",
                     "--skip-pyright",
                     "--skip-nbmake",
                     "--skip-test-diff-check",
@@ -361,6 +376,7 @@ class PreSubmitTest(unittest.TestCase):
             "--skip-install",
             "--skip-ruff",
             "--skip-file-size",
+            "--skip-mock-hygiene",
             "--skip-pyright",
             "--skip-nbmake",
             "--skip-test-diff-check",
@@ -415,6 +431,7 @@ class PreSubmitTest(unittest.TestCase):
             "--skip-install",
             "--skip-ruff",
             "--skip-file-size",
+            "--skip-mock-hygiene",
             "--skip-pyright",
             "--skip-nbmake",
             "--skip-test-diff-check",
@@ -549,7 +566,10 @@ class PreSubmitTest(unittest.TestCase):
             )
         self.assertEqual(
             seen_cmds,
-            [["/usr/bin/python3", "scripts/audit_file_sizes.py", "--changed"]],
+            [
+                ["/usr/bin/python3", "scripts/audit_file_sizes.py", "--changed"],
+                ["/usr/bin/python3", "scripts/audit_test_mocks.py"],
+            ],
         )
 
         seen_cmds.clear()
@@ -559,6 +579,7 @@ class PreSubmitTest(unittest.TestCase):
                     "--fast",
                     "--skip-ruff",
                     "--skip-file-size",
+                    "--skip-mock-hygiene",
                     "--skip-pyright",
                     "--skip-test-diff-check",
                     "--python",
@@ -655,6 +676,7 @@ class PreSubmitTest(unittest.TestCase):
             "--skip-install",
             "--skip-ruff",
             "--skip-file-size",
+            "--skip-mock-hygiene",
             "--skip-pyright",
             "--skip-nbmake",
             "--skip-test-diff-check",

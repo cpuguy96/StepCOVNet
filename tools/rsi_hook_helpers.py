@@ -1,0 +1,398 @@
+"""Stdlib-only helpers for ``tools.rsi_hook`` (transcript scan, anomaly & audit gates)."""
+
+from __future__ import annotations
+
+import json
+import os
+import pathlib
+import re
+from typing import Any
+
+TAIL_READ_BYTES = 262_144
+
+CMD_EXIT_RE = re.compile(r"Command exited with code (-?\d+)\.")
+TASK_RESULT_RE = re.compile(r'Task id "[^"]+" finished with result:')
+EPOCH_TIMING_RE = re.compile(r"\bdata=(\d+(?:\.\d+)?)s\s+gpu=(\d+(?:\.\d+)?)s\b")
+STEADY_GPU_UTIL_RE = re.compile(r"\[perf-steady\][^\n]*\bgpu_util_pct=(\d+)\b")
+DATA_STALL_MIN_SECONDS = 10.0
+DATA_STALL_MAX_RATIO = 0.15
+LOW_GPU_UTIL_THRESHOLD_PCT = 75
+
+_ANOMALY_DEFS: tuple[tuple[str, str, int], ...] = (
+    ("PERF_WARNING", r"\[PERF WARNING\]", 0),
+    (
+        "OOM_OR_SIGKILL",
+        r"\bOut of memory\b|\bKilled process\b|\bSIGKILL\b|exit(?:ed with)? code 137\b|\bRESOURCE_EXHAUSTED\b|\bRuntimeProgramAllocationFailure\b",
+        re.IGNORECASE,
+    ),
+    (
+        "WORKER_CRASH",
+        r"\bworker\s+['\"]?gw\d+['\"]?\s+crashed\b|\bnode down\b",
+        re.IGNORECASE,
+    ),
+    (
+        "RECOMPILE_OR_EAGER",
+        r"\brecompile_limit\b|\bfalling back to eager\b|\bcompile=false\b",
+        re.IGNORECASE,
+    ),
+    (
+        "VRAM_OR_RAM_CLIFF",
+        r"WDDM/VRAM spillover risk|OOM SIGKILL risk|\bgpu_spike\(",
+        re.IGNORECASE,
+    ),
+    ("LOG_STALL", r"\bLOG_STALL\b|\[STALE-LOG-WARN:", 0),
+    ("COLAB_CONN_LOST", r"RuntimeError:\s*Connection was lost\.", 0),
+    ("CRITICAL_EXIT_NONZERO", r"Command exited with code (?:[1-9]\d*|-\d+)\.", 0),
+)
+ANOMALY_PATTERNS = tuple((lbl, re.compile(pat, flg)) for lbl, pat, flg in _ANOMALY_DEFS)
+
+CRITICAL_CMD_HINTS = (
+    "train_",
+    "eval_",
+    "pre_submit",
+    "pytest",
+    "colab_run_remote",
+    "audit_train_log_perf",
+)
+
+ADVISORY_LINE_RE = re.compile(r"If any xdist worker crashed \('worker gwN crashed'")
+DIFF_OR_CODE_LISTING_LINE_RE = re.compile(r"^\s*\d*\s*[+\-|]\s")
+GREP_LISTING_LINE_RE = re.compile(r"^\s*(?:[^\s:]+:)?\d+[:-]")
+EDIT_TOOLS = frozenset({"edit_file", "write_file"})
+WHATS_NEXT_QUERY_RE = re.compile(
+    r"^\s*(?:what\s+now|what['’]?s\s+next|what\s+is\s+next|"
+    r"what\s+(?:should\s+(?:we|i)\s+do|do\s+(?:we|i)\s+do|to\s+do)\s+(?:now|next)|"
+    r"where\s+are\s+we(?:\s+(?:at|now))?|project\s+status|status|orientation)\s*[?!.]*\s*$",
+    re.IGNORECASE,
+)
+USER_REQUEST_TAG_RE = re.compile(
+    r"<USER_REQUEST>\s*(.*?)\s*</USER_REQUEST>", re.DOTALL | re.I
+)
+
+_CMD_SEGMENT_SPLIT_RE = re.compile(r"(?:&&|\|\||[;|\n])")
+_ENV_PREFIX = r"(?:[A-Za-z_][A-Za-z0-9_]*=\S+\s+)*"
+_GIT_OPTS = r"(?:-(?:C|c)\s+\S+\s+)*"
+_GIT_PUSH_SEG_RE = re.compile(rf"^\s*{_ENV_PREFIX}git\s+{_GIT_OPTS}push(?:\s|$)")
+_GIT_COMMIT_SEG_RE = re.compile(
+    rf"^\s*{_ENV_PREFIX}git\s+{_GIT_OPTS}(?:commit|cherry-pick|merge)(?:\s|$)"
+)
+_SKIP_PUSH_FLAG_RE = re.compile(r"(?:^|\s)(?:--dry-run|--help)(?:\s|$)")
+_SKIP_AUDIT_ENV_RE = re.compile(r"(?:^|\s)STEPCOVNET_SKIP_BLIND_AUDIT_HOOK=1(?:\s|$)")
+_CODE_PATH_RE = re.compile(
+    r"(?:(?:^|/)(?<!tests/)(?:src|scripts|tools|configs)/.+\.(?:py|json)|(?:^|/)pre_submit\.py)$"
+)
+_AUDIT_LINE_HINTS = (
+    "edit_file",
+    "write_file",
+    "invoke_subagent",
+    "commit",
+    "cherry-pick",
+    "merge",
+)
+
+
+def tail_transcript_rows(transcript_path: str) -> list[dict[str, Any]]:
+    """Read recent JSONL rows from the tail of ``transcript_path`` quickly."""
+    path = pathlib.Path(transcript_path) if transcript_path else None
+    if path is None or not path.is_file():
+        return []
+    try:
+        size = path.stat().st_size
+        with path.open("rb") as fh:
+            if size > TAIL_READ_BYTES:
+                fh.seek(size - TAIL_READ_BYTES)
+                fh.readline()
+            raw = fh.read().decode("utf-8", errors="replace")
+    except OSError:
+        return []
+    rows: list[dict[str, Any]] = []
+    for line in raw.splitlines():
+        if not (stripped := line.strip()):
+            continue
+        try:
+            obj = json.loads(stripped)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(obj, dict):
+            rows.append(obj)
+    return rows
+
+
+def is_user_input_row(row: dict[str, Any]) -> bool:
+    """Return True when ``row`` is the user's message for the current turn."""
+    return bool(
+        row.get("type") == "USER_INPUT" or str(row.get("source", "")).startswith("USER")
+    )
+
+
+def current_turn_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Slice ``rows`` to steps starting at the most recent ``USER_INPUT``."""
+    last_user_idx = -1
+    for idx, row in enumerate(rows):
+        if is_user_input_row(row):
+            last_user_idx = idx
+    return rows[last_user_idx:] if last_user_idx >= 0 else rows[-25:]
+
+
+def is_whats_next_orientation_turn(rows: list[dict[str, Any]]) -> bool:
+    """Return True when the turn's user prompt is a pure read-only orientation query."""
+    for row in rows:
+        if is_user_input_row(row):
+            raw = str(row.get("content", ""))
+            match = USER_REQUEST_TAG_RE.search(raw)
+            text = (match.group(1) if match else raw).strip()
+            return bool(text and WHATS_NEXT_QUERY_RE.match(text))
+    return False
+
+
+def is_command_or_task_output(row: dict[str, Any]) -> bool:
+    """Return True only for actual command/task outputs (never ``read_file``)."""
+    content = str(row.get("content", ""))
+    if not content:
+        return False
+    row_type = str(row.get("type", ""))
+    if row_type == "SYSTEM_MESSAGE":
+        return bool(TASK_RESULT_RE.search(content))
+    if row_type == "GENERIC":
+        if content.startswith("Created At:") and "Showing lines " in content[:240]:
+            return False
+        return bool(CMD_EXIT_RE.search(content) or "Log output:" in content)
+    return False
+
+
+def is_anomaly_scannable_row(row: dict[str, Any]) -> bool:
+    """Return True for command/task outputs or user-pasted logs."""
+    return is_command_or_task_output(row) or is_user_input_row(row)
+
+
+def _strip_diff_and_code_listing_lines(text: str) -> str:
+    return "\n".join(
+        ln for ln in text.splitlines() if not DIFF_OR_CODE_LISTING_LINE_RE.match(ln)
+    )
+
+
+def _strip_advisory_and_grep_listing_lines(text: str, command_hint: str) -> str:
+    is_grep = bool(re.search(r"(?:^|[\s;&|(])(?:grep|rg)\s", command_hint))
+    return "\n".join(
+        ln
+        for ln in text.splitlines()
+        if not ADVISORY_LINE_RE.search(ln)
+        and not (is_grep and GREP_LISTING_LINE_RE.match(ln))
+    )
+
+
+def detect_anomalies_in_text(text: str, *, command_hint: str = "") -> list[str]:
+    """Detect high-precision actionable anomalies in command/task output text."""
+    if (
+        "file would be reformatted" in text
+        or "files would be reformatted" in text
+        or "diff --git " in text
+        or re.search(r"\bgit\s+(?:diff|show)\b", command_hint)
+    ):
+        text = _strip_diff_and_code_listing_lines(text)
+    text = _strip_advisory_and_grep_listing_lines(text, command_hint)
+    hits: list[str] = []
+    for label, pattern in ANOMALY_PATTERNS:
+        if label == "CRITICAL_EXIT_NONZERO":
+            match = CMD_EXIT_RE.search(text)
+            if not match or (code := int(match.group(1))) == 0:
+                continue
+            if code == 137:
+                if "OOM_OR_SIGKILL" not in hits:
+                    hits.append("OOM_OR_SIGKILL")
+            elif command_hint and any(h in command_hint for h in CRITICAL_CMD_HINTS):
+                hits.append(f"EXIT_{code}")
+        elif pattern.search(text):
+            hits.append(label)
+    has_stall = any(
+        (d := float(m.group(1))) >= DATA_STALL_MIN_SECONDS
+        and (tot := d + float(m.group(2))) > 0.0
+        and (d / tot) > DATA_STALL_MAX_RATIO
+        for m in EPOCH_TIMING_RE.finditer(text)
+    )
+    if has_stall and "HIGH_DATA_STALL" not in hits:
+        hits.append("HIGH_DATA_STALL")
+    if (
+        any(
+            int(m.group(1)) < LOW_GPU_UTIL_THRESHOLD_PCT
+            for m in STEADY_GPU_UTIL_RE.finditer(text)
+        )
+        and "LOW_GPU_UTIL" not in hits
+    ):
+        hits.append("LOW_GPU_UTIL")
+    return hits
+
+
+def turn_had_code_edit(rows: list[dict[str, Any]]) -> bool:
+    """Return True when any tool call in ``rows`` invoked an edit/write tool."""
+    return any(
+        isinstance(c, dict) and str(c.get("name", "")) in EDIT_TOOLS
+        for r in rows
+        if r.get("type") == "PLANNER_RESPONSE"
+        for c in (r.get("tool_calls") or [])
+    )
+
+
+def latest_tool_name_by_step(rows: list[dict[str, Any]]) -> dict[int, str]:
+    """Map result ``step_index`` -> nearest preceding tool call name."""
+    name_map: dict[int, str] = {}
+    last_name = ""
+    for row in rows:
+        if row.get("type") == "PLANNER_RESPONSE":
+            calls = row.get("tool_calls") or []
+            if calls and isinstance(calls[-1], dict):
+                last_name = str(calls[-1].get("name", ""))
+        elif row.get("type") == "GENERIC":
+            step_idx = row.get("step_index")
+            if isinstance(step_idx, int):
+                name_map[step_idx] = last_name
+    return name_map
+
+
+def latest_tool_command_by_step(rows: list[dict[str, Any]]) -> dict[int, str]:
+    """Map result ``step_index`` -> nearest preceding ``run_command`` string."""
+    cmd_map: dict[int, str] = {}
+    last_cmd = ""
+    for row in rows:
+        if row.get("type") == "PLANNER_RESPONSE":
+            for call in row.get("tool_calls") or []:
+                if isinstance(call, dict) and call.get("name") == "run_command":
+                    args = call.get("args") or call.get("arguments") or {}
+                    if isinstance(args, dict):
+                        last_cmd = str(args.get("CommandLine", ""))
+        elif row.get("type") == "GENERIC":
+            step_idx = row.get("step_index")
+            if isinstance(step_idx, int):
+                cmd_map[step_idx] = last_cmd
+    return cmd_map
+
+
+def load_hook_state(state_path: pathlib.Path | None) -> dict[str, Any]:
+    if state_path is None or not state_path.is_file():
+        return {}
+    try:
+        data = json.loads(state_path.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, json.JSONDecodeError):
+        return {}
+
+
+def save_hook_state(state_path: pathlib.Path | None, state: dict[str, Any]) -> None:
+    if state_path is None:
+        return
+    try:
+        state_path.parent.mkdir(parents=True, exist_ok=True)
+        state_path.write_text(json.dumps(state, indent=2) + "\n", encoding="utf-8")
+    except OSError:
+        return
+
+
+def state_file(payload: dict[str, Any]) -> pathlib.Path | None:
+    art_dir = str(payload.get("artifactDirectoryPath", "")).strip()
+    return (
+        pathlib.Path(art_dir) / "scratch" / ".rsi_hook_state.json" if art_dir else None
+    )
+
+
+def is_code_edit_path(path: str) -> bool:
+    """Return True for ``.py``/``.json`` paths under code/config dirs or ``pre_submit.py``."""
+    norm = path.strip().replace("\\", "/")
+    return bool(norm and _CODE_PATH_RE.search(norm))
+
+
+def needs_blind_audit_for_push(cmd: str) -> bool:
+    """Return True when ``cmd`` runs a real ``git push`` without skip flags/env."""
+    if os.environ.get(
+        "STEPCOVNET_SKIP_BLIND_AUDIT_HOOK", ""
+    ).strip() == "1" or _SKIP_AUDIT_ENV_RE.search(cmd):
+        return False
+    return any(
+        _GIT_PUSH_SEG_RE.match(seg) and not _SKIP_PUSH_FLAG_RE.search(seg)
+        for seg in _CMD_SEGMENT_SPLIT_RE.split(cmd)
+    )
+
+
+def is_git_commit_like_command(cmd: str) -> bool:
+    """Return True when ``cmd`` executes ``git commit``, ``cherry-pick``, or ``merge``."""
+    return any(
+        _GIT_COMMIT_SEG_RE.match(seg) and not _SKIP_PUSH_FLAG_RE.search(seg)
+        for seg in _CMD_SEGMENT_SPLIT_RE.split(cmd)
+    )
+
+
+def _unquote_arg(value: Any) -> str:
+    """Decode Antigravity transcript args that double-encode strings as JSON."""
+    text = str(value).strip()
+    if len(text) >= 2 and text[0] == '"' and text[-1] == '"':
+        try:
+            decoded = json.loads(text)
+            return decoded if isinstance(decoded, str) else text[1:-1]
+        except json.JSONDecodeError:
+            return text[1:-1]
+    return text
+
+
+def _classify_audit_call(call: dict[str, Any]) -> str | None:
+    """Return ``"audit"``, a code-mod description, or ``None`` for one tool call."""
+    name = str(call.get("name", ""))
+    args = call.get("args") or call.get("arguments") or {}
+    if not isinstance(args, dict):
+        return None
+    if name in EDIT_TOOLS:
+        raw = args.get("Path") or args.get("TargetFile") or args.get("file_path") or ""
+        target = _unquote_arg(raw)
+        return f"{name}({target})" if is_code_edit_path(target) else None
+    if name == "run_command":
+        cmd = _unquote_arg(args.get("CommandLine", ""))
+        return (
+            f"run_command({cmd[:80]})"
+            if cmd and is_git_commit_like_command(cmd)
+            else None
+        )
+    if name == "invoke_subagent":
+        model = (
+            _unquote_arg(args.get("Model") or args.get("model") or "").strip().lower()
+        )
+        return "audit" if "pro" in model else None
+    return None
+
+
+def check_blind_audit_status(transcript_path: str) -> tuple[bool, int | None, str]:
+    """Scan transcript for latest code mod/commit vs ``pro`` subagent audit."""
+    path = pathlib.Path(transcript_path) if transcript_path else None
+    if path is None or not path.is_file():
+        return (True, None, "")
+    last_code_pos, last_audit_pos = (-1, -1), (-1, -1)
+    last_code_step: int | None = None
+    last_code_desc = ""
+    try:
+        with path.open("r", encoding="utf-8", errors="replace") as fh:
+            for row_idx, line in enumerate(fh):
+                if "PLANNER_RESPONSE" not in line or not any(
+                    h in line for h in _AUDIT_LINE_HINTS
+                ):
+                    continue
+                try:
+                    row = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                if not isinstance(row, dict) or row.get("type") != "PLANNER_RESPONSE":
+                    continue
+                step_idx = row.get("step_index")
+                step_num = step_idx if isinstance(step_idx, int) else row_idx
+                for call_idx, call in enumerate(row.get("tool_calls") or []):
+                    kind = (
+                        _classify_audit_call(call) if isinstance(call, dict) else None
+                    )
+                    if kind == "audit":
+                        last_audit_pos = (row_idx, call_idx)
+                    elif kind is not None:
+                        last_code_pos, last_code_step, last_code_desc = (
+                            (row_idx, call_idx),
+                            step_num,
+                            kind,
+                        )
+    except OSError:
+        return (True, None, "")
+    ok = last_code_pos == (-1, -1) or last_audit_pos > last_code_pos
+    return (ok, last_code_step, last_code_desc)

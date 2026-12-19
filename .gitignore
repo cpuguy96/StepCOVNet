@@ -181,6 +181,7 @@ configs/**
 !configs/agent_eval.json
 !configs/rsi_harness.json
 !configs/baselines/**
+!configs/ci/**
 !configs/eval/**
 !configs/extraction/**
 !configs/generation/**
@@ -200,6 +201,7 @@ scripts/*
 !scripts/audit_config_vs_champion.py
 !scripts/audit_corpus_diversity.py
 !scripts/audit_generated_charts.py
+!scripts/audit_test_mocks.py
 !scripts/backfill_rolls.py
 !scripts/backfill_timing_segments.py
 !scripts/build_generate_ui_binary.py

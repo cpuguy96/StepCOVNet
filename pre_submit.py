@@ -412,6 +412,11 @@ def main(argv: list[str] | None = None) -> None:
         help="Skip scripts/audit_file_sizes.py --changed soft-hint check.",
     )
     parser.add_argument(
+        "--skip-mock-hygiene",
+        action="store_true",
+        help="Skip scripts/audit_test_mocks.py AST ratchet check.",
+    )
+    parser.add_argument(
         "--skip-pyright",
         action="store_true",
         help="Skip pyright type check",
@@ -543,6 +548,14 @@ def main(argv: list[str] | None = None) -> None:
         _run_step(
             "File size soft hints (scripts/audit_file_sizes.py --changed)",
             [str(python), "scripts/audit_file_sizes.py", "--changed"],
+            cwd=root,
+            env=base_env,
+        )
+
+    if not args.skip_mock_hygiene:
+        _run_step(
+            "Mock hygiene AST ratchet (scripts/audit_test_mocks.py)",
+            [str(python), "scripts/audit_test_mocks.py"],
             cwd=root,
             env=base_env,
         )
