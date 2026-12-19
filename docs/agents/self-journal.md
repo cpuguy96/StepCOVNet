@@ -2,7 +2,7 @@
 
 Iterative improvements to agent behavior, process, and conventions on this project. **Not** a substitute for [EXPERIMENT_LOG.md](../research/EXPERIMENT_LOG.md) or [DISCUSSION_NOTES.md](../research/DISCUSSION_NOTES.md) — those hold research findings; this holds **how we work better**.
 
-**Order:** newest entries first (hot index `< 15 KB`, newest 20 rows below; detailed receipts live one per file in `docs/agents/journal/YYYY-MM-DD/JRN-YYYYMMDD-NN.md`; older rows archived in [journal/INDEX_ARCHIVE.md](journal/INDEX_ARCHIVE.md)).
+**Order:** newest entries first (hot index `< 25 KB`, newest 20 rows below; detailed receipts live one per file in `docs/agents/journal/YYYY-MM-DD/JRN-YYYYMMDD-NN.md`; older rows archived in [journal/INDEX_ARCHIVE.md](journal/INDEX_ARCHIVE.md)).
 
 **Same-turn promotion:** The journal is a receipt, not the fix. Every entry must cite an **Artifact** path (rule, skill, or code) created or updated **in the same turn** before the JRN is written. See [agent-maintenance skill](../../.agents/skills/agent-maintenance/SKILL.md).
 
@@ -45,6 +45,7 @@ Create `docs/agents/journal/YYYY-MM-DD/JRN-YYYYMMDD-NN.md` (with frontmatter or 
 
 | ID | Timestamp | Category | Title |
 | -- | --------- | -------- | ----- |
+| [JRN-20261219-03](journal/2026-12-19/JRN-20261219-03.md) | 2026-12-19 09:26:00 | fix | Close blind-audit RSI/CI gate loopholes, mocked-helper anti-pattern, and leaky eval cases |
 | [JRN-20261219-02](journal/2026-12-19/JRN-20261219-02.md) | 2026-12-19 09:08:00 | steering | Enforce mandatory Root cause (why missed) in JRN entries via CI gate |
 | [JRN-20261219-01](journal/2026-12-19/JRN-20261219-01.md) | 2026-12-19 09:03:00 | fix | Persistent Phase 3 teacher shards + background-thread aux prefetch |
 | [JRN-20261218-03](journal/2026-12-18/JRN-20261218-03.md) | 2026-12-18 11:28:00 | steering | Probe concurrent Colab provisioning first for independent post-canary models before serializing onto --reuse-session |
@@ -64,5 +65,4 @@ Create `docs/agents/journal/YYYY-MM-DD/JRN-YYYYMMDD-NN.md` (with frontmatter or 
 | [JRN-20261214-02](journal/2026-12-14/JRN-20261214-02.md) | 2026-12-14 01:32 CST | steering | Align live CPU data stall (>15%) and GPU util (<75%) alarms across perf.py and rsi_hook.py (incl. user-pasted logs) |
 | [JRN-20261214-01](journal/2026-12-14/JRN-20261214-01.md) | 2026-12-14 00:47:00 | steering | Block schedule-timer bypass of [RSI-HOOK:UNRESOLVED-ANOMALY] and eliminate 15x-37x fp16->fp32->fp16 Tri-SSL loader bottleneck |
 | [JRN-20261213-12](journal/2026-12-13/JRN-20261213-12.md) | 2026-12-13 19:05:00 | steering | Add mechanical CUDA peak-VRAM telemetry and >=88% WDDM spillover warning across all trainers after rationalizing Ep 3 [PERF WARNING] |
-| [JRN-20261213-11](journal/2026-12-13/JRN-20261213-11.md) | 2026-12-13 18:46:00 | steering | Fix val Tri-SSL <=20 GiB OOM & sibling split cap, de-compress continuous-rsi.md to plain English, and document Control-leakage eval confound |
 *(Older entries archived in [journal/INDEX_ARCHIVE.md](journal/INDEX_ARCHIVE.md).)*

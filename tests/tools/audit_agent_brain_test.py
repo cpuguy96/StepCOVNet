@@ -416,6 +416,55 @@ class AuditFixtureTest(unittest.TestCase):
                 any("unsharded legacy journal monolith" in e for e in errs), errs
             )
 
+    def test_validate_recent_journal_receipts_checks_root_cause_and_artifacts(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            real_art = root / "src" / "real.py"
+            real_art.parent.mkdir(parents=True)
+            real_art.write_text("# ok\n", encoding="utf-8")
+            jrn_dir = root / "docs" / "agents" / "journal" / "2026-12-19"
+            jrn_dir.mkdir(parents=True)
+
+            good = jrn_dir / "JRN-20261219-01.md"
+            good.write_text(
+                "| **Root cause** | Unit tests mocked the internal helper, masking a silent no-op cache write. |\n"
+                "| **Artifact** | `src/real.py` |\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(brain._validate_recent_journal_receipts(root), [])
+
+            # Legacy dates before cutoff are skipped.
+            old_dir = root / "docs" / "agents" / "journal" / "2026-12-18"
+            old_dir.mkdir(parents=True)
+            (old_dir / "JRN-20261218-01.md").write_text("# Legacy\n", encoding="utf-8")
+            self.assertEqual(brain._validate_recent_journal_receipts(root), [])
+
+            # Shallow root cause + broken artifact path fail.
+            bad = jrn_dir / "JRN-20261219-02.md"
+            bad.write_text(
+                "| **Root cause** | Too short excuse. |\n"
+                "| **Artifact** | `scripts/does_not_exist.py` |\n",
+                encoding="utf-8",
+            )
+            errs = brain._validate_recent_journal_receipts(root)
+            self.assertTrue(any("missing substantive" in e for e in errs), errs)
+            self.assertTrue(any("does not exist on disk" in e for e in errs), errs)
+
+            # Long non-causal boilerplate excuse without concrete mechanism fails.
+            boilerplate = jrn_dir / "JRN-20261219-03.md"
+            boilerplate.write_text(
+                "| **Root cause** | We forgot to handle this properly today and just missed this situation completely. |\n"
+                "| **Artifact** | `src/real.py` |\n",
+                encoding="utf-8",
+            )
+            errs2 = brain._validate_recent_journal_receipts(root)
+            self.assertTrue(
+                any("JRN-20261219-03.md" in e and "non-causal" in e for e in errs2),
+                errs2,
+            )
+
     def test_live_repo_passes_audit_agent_brain(self) -> None:
         out = io.StringIO()
         with contextlib.redirect_stdout(out):

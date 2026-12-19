@@ -13,7 +13,7 @@ from __future__ import annotations
 import pathlib
 import re
 
-from tools import common
+from tools import audit_journal_receipts, common
 
 REPO = pathlib.Path(__file__).resolve().parents[1]
 RULES_DIR = REPO / ".agents" / "rules"
@@ -28,6 +28,8 @@ HOT_LOG_REL_PATHS: tuple[pathlib.Path, ...] = (
     pathlib.Path("docs/agents/self-journal.md"),
 )
 MAX_HOT_LOG_BYTES = 25_000
+MIN_VALIDATED_JRN_DATE = audit_journal_receipts.MIN_VALIDATED_JRN_DATE
+MIN_ROOT_CAUSE_CHARS = audit_journal_receipts.MIN_ROOT_CAUSE_CHARS
 MAX_CURRENT_PHASE_LINES = 80
 MAX_ALWAYS_ON_RULES = 1
 MAX_ALWAYS_ON_TOTAL_BYTES = 1_000
@@ -59,6 +61,9 @@ HARNESS_LOCKIN_RE = re.compile(
     re.IGNORECASE,
 )
 HARDCODED_LOG_ID_RE = re.compile(r"\b(?:EXP|NOTE|JRN)-\d{8}-[A-Za-z0-9]+\b")
+_validate_recent_journal_receipts = (
+    audit_journal_receipts.validate_recent_journal_receipts
+)
 
 
 _parse_frontmatter = common.parse_frontmatter
@@ -471,6 +476,7 @@ def audit() -> int:
     errors.extend(_validate_context_budgets(rules, skills))
     errors.extend(_validate_hot_log_sizes(REPO))
     errors.extend(_validate_sharded_log_dirs(REPO))
+    errors.extend(_validate_recent_journal_receipts(REPO))
 
     repo_resolved = REPO.resolve()
     rules_resolved = RULES_DIR.resolve()
