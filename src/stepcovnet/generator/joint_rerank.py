@@ -474,6 +474,23 @@ def rank_candidate_scores(
     return by_idx[np.argsort(-scores[by_idx], kind="mergesort")].astype(np.int64)
 
 
+def _concat_history(
+    hist_codes: list[np.ndarray],
+    hist_beats: list[np.ndarray],
+    hist_times: list[np.ndarray],
+    *,
+    include_times: bool,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray | None]:
+    hc = np.concatenate(hist_codes) if hist_codes else np.zeros(0, np.int64)
+    hb = np.concatenate(hist_beats) if hist_beats else np.zeros(0, np.float64)
+    ht = (
+        (np.concatenate(hist_times) if hist_times else np.zeros(0, np.float64))
+        if include_times
+        else None
+    )
+    return hc, hb, ht
+
+
 def rerank_stage1_onsets(
     probs: np.ndarray,
     scorer: WindowBatchScorer,
@@ -488,7 +505,8 @@ def rerank_stage1_onsets(
 
     Args:
         probs: Stage-1 slot probabilities of shape ``(N_slots,)`` or ``(B, 48)``.
-        scorer: Batched Stage-2 scorer invoked once per active 2-bar window.
+        scorer: Batched Stage-2 scorer invoked once per active 2-bar window
+            and once per skipped inactive gap containing confident onsets.
         config: Reranking configuration (``max_candidates=1`` returns ``O_0``).
         times: Optional timestamps aligned with ``probs``.
         slot_db: Optional local audio level in dB aligned with ``probs``.
@@ -521,19 +539,57 @@ def rerank_stage1_onsets(
     hist_times: list[np.ndarray] = []
     cur_state, cur_hb, total_cands, total_illegal = playability.BioMechState(), 0, 0, 0
     win_results: list[WindowRerankResult] = []
+    prev_end = 0
+    has_times = flat_times is not None
     for win in active_windows:
+        if win.slot_start > prev_end:
+            gap_slots = prev_end + np.flatnonzero(
+                base_flat[prev_end : win.slot_start]
+            ).astype(np.int64)
+            if gap_slots.size > 0:
+                gap_beats = all_beats[gap_slots]
+                gap_times = flat_times[gap_slots] if flat_times is not None else None
+                hc, hb_a, ht = _concat_history(
+                    hist_codes, hist_beats, hist_times, include_times=has_times
+                )
+                gap_outs = scorer(
+                    [gap_slots],
+                    [gap_beats],
+                    [gap_times] if gap_times is not None else None,
+                    hc,
+                    hb_a,
+                    ht,
+                    cur_hb,
+                )
+                if len(gap_outs) != 1:
+                    raise ValueError(
+                        f"scorer returned {len(gap_outs)} for 1 gap trajectory"
+                    )
+                cur_state, cur_hb, _, _, gap_ill = evaluate_window_playability(
+                    gap_outs[0].arrow_codes,
+                    init_state=cur_state,
+                    init_hold_bits=cur_hb,
+                    beats=gap_beats,
+                    times=gap_times,
+                )
+                gap_total_ill = max(gap_ill, int(gap_outs[0].n_illegal_holds))
+                if enforce_legal and gap_total_ill > 0:
+                    raise ValueError(
+                        f"gap trajectory violated hold legality before window {win.window_index}"
+                    )
+                total_illegal += gap_total_ill
+                hist_codes.append(gap_outs[0].arrow_codes)
+                hist_beats.append(gap_beats)
+                if gap_times is not None:
+                    hist_times.append(gap_times)
         p_win = flat[win.slot_start : win.slot_end]
         slots_list = [
             win.slot_start + np.flatnonzero(m).astype(np.int64) for m in win.candidates
         ]
         beats_list = [all_beats[s] for s in slots_list]
         t_list = [flat_times[s] for s in slots_list] if flat_times is not None else None
-        hc = np.concatenate(hist_codes) if hist_codes else np.zeros(0, np.int64)
-        hb_a = np.concatenate(hist_beats) if hist_beats else np.zeros(0, np.float64)
-        ht = (
-            (np.concatenate(hist_times) if hist_times else np.zeros(0, np.float64))
-            if flat_times is not None
-            else None
+        hc, hb_a, ht = _concat_history(
+            hist_codes, hist_beats, hist_times, include_times=has_times
         )
         s2_outs = scorer(slots_list, beats_list, t_list, hc, hb_a, ht, cur_hb)
         if len(s2_outs) != len(win.candidates):
@@ -583,6 +639,7 @@ def rerank_stage1_onsets(
                 tuple(breakdowns),
             )
         )
+        prev_end = win.slot_end
     n_added = int(np.sum(selected_flat & ~base_flat))
     n_dropped = int(np.sum(~selected_flat & base_flat))
     dens = float(np.sum(selected_flat)) / float(max(int(np.sum(base_flat)), 1))

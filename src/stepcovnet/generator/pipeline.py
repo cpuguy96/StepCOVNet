@@ -25,7 +25,7 @@ from stepcovnet.generator import intro_notes as intro_notes_mod
 from stepcovnet.stage1 import inference as stage1_inference
 from stepcovnet.stage2 import config as selection_config
 from stepcovnet.stage2 import evaluation as selection_eval
-from stepcovnet.stage2.evaluation import sampling
+from stepcovnet.stage2.evaluation import hold_lookahead_biomech, sampling
 
 
 def safe_estimate_sample_preview(
@@ -90,6 +90,11 @@ def predict_notes_for_onsets(
     selection_mbr_mode: str = "mbr",
     selection_hold_lookahead_margin: float = 0.0,
     selection_hold_lookahead_diverse_hold_states: bool = False,
+    selection_hold_lookahead_beam_t_nk: float | None = None,
+    selection_hold_lookahead_trigger_kinds: bool = False,
+    selection_hold_lookahead_diverse_kinds: bool = False,
+    selection_hold_lookahead_biomech_w: float = 0.0,
+    selection_hold_lookahead_motif_alpha: float = 0.0,
     selection_motif_alpha: float = 0.0,
     selection_roll_threshold: float = selection_eval.DEFAULT_ROLL_THRESHOLD,
     seed: int,
@@ -142,6 +147,11 @@ def predict_notes_for_onsets(
             mbr_mode=selection_mbr_mode,
             hold_lookahead_margin=selection_hold_lookahead_margin,
             diverse_hold_states=selection_hold_lookahead_diverse_hold_states,
+            beam_note_kind_temperature=selection_hold_lookahead_beam_t_nk,
+            trigger_kinds=selection_hold_lookahead_trigger_kinds,
+            diverse_kinds=selection_hold_lookahead_diverse_kinds,
+            biomech_weight=selection_hold_lookahead_biomech_w,
+            beam_motif_alpha=selection_hold_lookahead_motif_alpha,
             motif_prior_alpha=selection_motif_alpha,
             roll_threshold=selection_roll_threshold,
             seed=seed,
@@ -193,6 +203,11 @@ def predict_notes_for_onsets(
         mbr_mode=selection_mbr_mode,
         hold_lookahead_margin=selection_hold_lookahead_margin,
         diverse_hold_states=selection_hold_lookahead_diverse_hold_states,
+        beam_note_kind_temperature=selection_hold_lookahead_beam_t_nk,
+        trigger_kinds=selection_hold_lookahead_trigger_kinds,
+        diverse_kinds=selection_hold_lookahead_diverse_kinds,
+        biomech_weight=selection_hold_lookahead_biomech_w,
+        beam_motif_alpha=selection_hold_lookahead_motif_alpha,
         motif_prior_alpha=selection_motif_alpha,
         roll_threshold=selection_roll_threshold,
         seed=seed,
@@ -261,6 +276,11 @@ def generate_output_data(
     selection_mbr_mode: str = "mbr",
     selection_hold_lookahead_margin: float = 0.0,
     selection_hold_lookahead_diverse_hold_states: bool = False,
+    selection_hold_lookahead_beam_t_nk: float | None = None,
+    selection_hold_lookahead_trigger_kinds: bool = False,
+    selection_hold_lookahead_diverse_kinds: bool = False,
+    selection_hold_lookahead_biomech_w: float = 0.0,
+    selection_hold_lookahead_motif_alpha: float = 0.0,
     intro_holds: bool = False,
     intro_notes: bool = False,
     selection_motif_alpha: float = 0.0,
@@ -381,6 +401,16 @@ def generate_output_data(
         hold_lookahead_margin=selection_hold_lookahead_margin,
         mbr_mode=selection_mbr_mode,
     )
+    beam_cfg = hold_lookahead_biomech.build_beam_config_from_kwargs(
+        beam_note_kind_temperature=selection_hold_lookahead_beam_t_nk,
+        trigger_kinds=selection_hold_lookahead_trigger_kinds,
+        diverse_kinds=selection_hold_lookahead_diverse_kinds,
+        biomech_weight=selection_hold_lookahead_biomech_w,
+        beam_motif_alpha=selection_hold_lookahead_motif_alpha,
+    )
+    eff_beam_cfg = (
+        None if hold_lookahead_biomech.is_default_beam_config(beam_cfg) else beam_cfg
+    )
     if not arrow_models.is_itgpt_placement_model(onset_model):
         raise ValueError(
             "Expected a beat-slot ITGPT placement onset model, got "
@@ -490,6 +520,7 @@ def generate_output_data(
                 mode_la=mode_la,
                 margin_la=margin_la,
                 selection_hold_lookahead_diverse_hold_states=selection_hold_lookahead_diverse_hold_states,
+                beam_config=eff_beam_cfg,
                 intro_holds=intro_holds,
                 intro_notes=intro_notes,
                 selection_motif_alpha=selection_motif_alpha,
@@ -658,6 +689,19 @@ def generate_output_data(
             selection_hold_lookahead_margin=margin_la,
             selection_hold_lookahead_diverse_hold_states=bool(
                 selection_hold_lookahead_diverse_hold_states
+            ),
+            selection_hold_lookahead_beam_t_nk=selection_hold_lookahead_beam_t_nk,
+            selection_hold_lookahead_trigger_kinds=bool(
+                selection_hold_lookahead_trigger_kinds
+            ),
+            selection_hold_lookahead_diverse_kinds=bool(
+                selection_hold_lookahead_diverse_kinds
+            ),
+            selection_hold_lookahead_biomech_w=float(
+                selection_hold_lookahead_biomech_w
+            ),
+            selection_hold_lookahead_motif_alpha=float(
+                selection_hold_lookahead_motif_alpha
             ),
             selection_motif_alpha=motif_alpha,
             selection_roll_threshold=selection_roll_threshold,

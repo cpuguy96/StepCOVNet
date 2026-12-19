@@ -281,3 +281,80 @@ def test_rerank_stage1_onsets_passthrough_flips_history_and_legality() -> None:
 
     with pytest.raises(ValueError, match="returned"):
         joint_rerank.rerank_stage1_onsets(probs, lambda *_args: [], config=cfg)
+
+
+def test_rerank_stage1_onsets_advances_state_across_inactive_gaps() -> None:
+    # 3 windows of 8 beats (bars 0..8, 8..16, 16..24):
+    # - Window 0 (0..384): unambiguous hold start L at bar 0 (leading gap before win 1)
+    # - Window 1 (384..768): active ambiguous slot at bar 8 -> emits hold start D (bits=1|2=3)
+    # - Window 2 (768..1152): skipped inactive window with confident hold-end D + hold-start U (bits=1|4=5)
+    # - Window 3 (1152..1536): active ambiguous slot at bar 24
+    probs = np.full((32, 48), 0.05, dtype=np.float64)
+    probs[0, 0] = 0.95  # leading confident onset (win 0)
+    probs[8, 0] = 0.52  # active win 1 (O_0 has onset -> hold start D)
+    probs[16, 0] = 0.95  # inactive gap (win 2) release D
+    probs[17, 0] = 0.95  # inactive gap (win 2) hold start U (bits=4)
+    probs[24, 0] = 0.48  # active win 3
+    times = np.arange(32 * 48, dtype=np.float64) * 0.01
+
+    _HOLD_START_D = _code((0, 2, 0, 0))
+    _HOLD_END_D = _code((0, 3, 0, 0))
+    _HOLD_START_U = _code((0, 0, 2, 0))
+
+    seen: list[tuple[int, int, list[int]]] = []
+
+    def _scorer_gap(
+        window_step_slots: list[np.ndarray],
+        window_beats: list[np.ndarray],
+        window_times: list[np.ndarray] | None,
+        history_codes: np.ndarray,
+        history_beats: np.ndarray,
+        history_times: np.ndarray | None,
+        init_hold_bits: int,
+    ) -> list[joint_rerank.CandidateStage2Output]:
+        del window_beats, window_times, history_beats, history_times
+        seen.append((len(window_step_slots), init_hold_bits, history_codes.tolist()))
+        call_idx = len(seen)
+        if call_idx == 1:
+            # Leading gap (win 0): starts L hold (bit 0 -> hold_bits=1).
+            return [_fixed_code_output([_HOLD_START_L])]
+        if call_idx == 2:
+            # Active win 1: O_0 (k=0, len=1) starts D (hold_bits=1|2=3).
+            return [
+                _fixed_code_output(
+                    [_HOLD_START_D] * len(s),
+                    logprob=-0.01 if k == 0 else -1.0,
+                )
+                for k, s in enumerate(window_step_slots)
+            ]
+        if call_idx == 3:
+            # Skipped inactive win 2: release D then start U (hold_bits=4).
+            return [_fixed_code_output([_HOLD_END_D, _HOLD_START_U])]
+        # Active win 3: must observe hold_bits=4 (NOT stale 2 or 0) and full history.
+        return [
+            _fixed_code_output([_TAP_L] * len(s), logprob=-0.1)
+            for s in window_step_slots
+        ]
+
+    cfg = joint_rerank.RerankConfig(max_candidates=2, lambda_s2=1.0)
+    res = joint_rerank.rerank_stage1_onsets(probs, _scorer_gap, config=cfg, times=times)
+    assert res.active_windows == 2
+    assert res.total_windows == 4
+    assert res.n_illegal_holds == 0
+    assert seen[0] == (1, 0, [])
+    assert seen[1] == (2, 1, [_HOLD_START_L])
+    assert seen[2] == (1, 3, [_HOLD_START_L, _HOLD_START_D])
+    # hold_bits after win 0 (1) -> win 1 (starts D => 1|2=3) -> win 2 (ends D => 1, starts U => 1|4=5)
+    assert seen[3] == (2, 5, [_HOLD_START_L, _HOLD_START_D, _HOLD_END_D, _HOLD_START_U])
+
+    # Illegal hold transition inside a skipped inactive gap raises when enforce_legal=True.
+    def _bad_gap_scorer(
+        window_step_slots: list[np.ndarray], *_args: object
+    ) -> list[joint_rerank.CandidateStage2Output]:
+        return [_fixed_code_output([_HOLD_END_L] * len(s)) for s in window_step_slots]
+
+    with pytest.raises(ValueError, match="gap trajectory violated hold legality"):
+        joint_rerank.rerank_stage1_onsets(probs, _bad_gap_scorer, config=cfg)
+
+    with pytest.raises(ValueError, match="1 gap trajectory"):
+        joint_rerank.rerank_stage1_onsets(probs, lambda *_args: [], config=cfg)

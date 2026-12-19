@@ -21,7 +21,7 @@ from stepcovnet.generator import intro_holds as intro_holds_mod
 from stepcovnet.generator import intro_notes as intro_notes_mod
 from stepcovnet.stage1 import inference as stage1_inference
 from stepcovnet.stage2 import evaluation as selection_eval
-from stepcovnet.stage2.evaluation import sampling
+from stepcovnet.stage2.evaluation import hold_lookahead_biomech, sampling
 
 
 def generate_pack_output_data(
@@ -83,6 +83,7 @@ def generate_pack_output_data(
     mode_la: str,
     margin_la: float,
     selection_hold_lookahead_diverse_hold_states: bool,
+    beam_config: hold_lookahead_biomech.LookaheadBeamConfig | None = None,
     intro_holds: bool,
     intro_notes: bool,
     selection_motif_alpha: float,
@@ -281,6 +282,7 @@ def generate_pack_output_data(
                 mbr_use_marginal=(mode_la == "mbr"),
                 hold_lookahead_margin=margin_la,
                 diverse_hold_states=bool(selection_hold_lookahead_diverse_hold_states),
+                beam_config=beam_config,
                 seeds=[int(seed) + p_idx for p_idx in range(len(presets))],
                 **ens_kw,
             )
@@ -374,6 +376,7 @@ def generate_pack_output_data(
                         diverse_hold_states=bool(
                             selection_hold_lookahead_diverse_hold_states
                         ),
+                        beam_config=beam_config,
                         seeds=[int(seed) + p_idx for p_idx in range(len(presets))],
                         **solo_ens_kw,
                     )

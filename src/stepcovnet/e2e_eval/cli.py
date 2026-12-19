@@ -6,6 +6,7 @@ import contextlib
 import json
 import os
 import pathlib
+import sys
 from collections.abc import Sequence
 from typing import Any
 
@@ -262,8 +263,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     _configure_inductor_env()
     wsl_gpu.bootstrap_gpu_script(SCRIPT_REL)
 
+    raw_argv = list(argv) if argv is not None else sys.argv[1:]
     parser = _build_parser()
-    args = parser.parse_args(list(argv) if argv is not None else None)
+    args = e2e_eval_cli.parse_args_with_preset(parser, raw_argv)
     _validate_cli_args(parser, args)
 
     wsl_gpu.guard_pytorch_gpu_job(str(pathlib.Path(SCRIPT_REL)))
@@ -561,6 +563,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 stage2_batch_size=int(args.stage2_batch_size),
                 metadata={
                     "training_index_paths": list(args.training_index_paths),
+                    "preset": args.preset,
                     "split": args.split,
                     "exclude_normalized_ids": sorted(excluded),
                     "exclude_bundles": sorted(excluded_bundles),

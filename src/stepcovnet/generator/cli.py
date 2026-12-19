@@ -14,7 +14,7 @@ from stepcovnet.generator import preset_loading
 from stepcovnet.generator import presets as generator_presets
 from stepcovnet.stage1 import inference as stage1_inference
 from stepcovnet.stage2 import evaluation as selection_eval
-from stepcovnet.stage2.evaluation import sampling
+from stepcovnet.stage2.evaluation import hold_lookahead_biomech, sampling
 
 __all__ = ["PARSER", "main"]
 
@@ -613,6 +613,51 @@ PARSER.add_argument(
     ),
 )
 PARSER.add_argument(
+    "--selection_hold_lookahead_beam_t_nk",
+    type=float,
+    default=None,
+    help=(
+        "Optional un-crushed note-kind temperature T_nk used solely inside "
+        "lookahead beam scoring (default None reuses caller T_nk)."
+    ),
+)
+PARSER.add_argument(
+    "--selection_hold_lookahead_trigger_kinds",
+    action="store_true",
+    default=False,
+    help=(
+        "Trigger lookahead on hold-state divergence OR raw jump probability "
+        "in [0.20, 0.80] (default False preserves hold-only triggering)."
+    ),
+)
+PARSER.add_argument(
+    "--selection_hold_lookahead_diverse_kinds",
+    action="store_true",
+    default=False,
+    help=(
+        "Reserve top-1 legal candidate per eligible note kind at the root "
+        "step of lookahead (default False)."
+    ),
+)
+PARSER.add_argument(
+    "--selection_hold_lookahead_biomech_w",
+    type=float,
+    default=0.0,
+    help=(
+        "Additive O(1) 2-foot biomechanics penalty weight inside lookahead "
+        "beam scoring (default 0.0 disables)."
+    ),
+)
+PARSER.add_argument(
+    "--selection_hold_lookahead_motif_alpha",
+    type=float,
+    default=0.0,
+    help=(
+        "Additive in-beam Klein-4 motif bonus scale inside lookahead beam "
+        "scoring (default 0.0 disables)."
+    ),
+)
+PARSER.add_argument(
     "--selection_roll_threshold",
     type=float,
     default=0.5,
@@ -776,6 +821,13 @@ def main(argv: list[str] | None = None) -> int:
             hold_lookahead_margin=args.selection_hold_lookahead_margin,
             mbr_mode=args.selection_mbr_mode,
         )
+        hold_lookahead_biomech.build_beam_config_from_kwargs(
+            beam_note_kind_temperature=args.selection_hold_lookahead_beam_t_nk,
+            trigger_kinds=args.selection_hold_lookahead_trigger_kinds,
+            diverse_kinds=args.selection_hold_lookahead_diverse_kinds,
+            biomech_weight=args.selection_hold_lookahead_biomech_w,
+            beam_motif_alpha=args.selection_hold_lookahead_motif_alpha,
+        )
     except ValueError as exc:
         PARSER.error(str(exc))
     gate = float(args.selection_s1_slot_prob_gate)
@@ -889,6 +941,13 @@ def main(argv: list[str] | None = None) -> int:
         selection_hold_lookahead_diverse_hold_states=(
             args.selection_hold_lookahead_diverse_hold_states
         ),
+        selection_hold_lookahead_beam_t_nk=args.selection_hold_lookahead_beam_t_nk,
+        selection_hold_lookahead_trigger_kinds=(
+            args.selection_hold_lookahead_trigger_kinds
+        ),
+        selection_hold_lookahead_diverse_kinds=args.selection_hold_lookahead_diverse_kinds,
+        selection_hold_lookahead_biomech_w=args.selection_hold_lookahead_biomech_w,
+        selection_hold_lookahead_motif_alpha=args.selection_hold_lookahead_motif_alpha,
         intro_holds=args.intro_holds,
         intro_notes=args.intro_notes,
         selection_roll_threshold=args.selection_roll_threshold,

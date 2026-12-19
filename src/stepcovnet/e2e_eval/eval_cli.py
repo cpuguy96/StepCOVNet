@@ -3,10 +3,15 @@
 from __future__ import annotations
 
 import argparse
+import pathlib
+from collections.abc import Sequence
+from typing import Any
 
 from stepcovnet import beat_tracking, e2e_eval
 from stepcovnet.dataset_prep import training_index
 from stepcovnet.e2e_eval import eval_cli_helpers as e2e_eval_cli_helpers
+from stepcovnet.generator import preset_loading
+from stepcovnet.generator import presets as generator_presets
 from stepcovnet.stage2 import evaluation as selection_eval
 from stepcovnet.stage2.evaluation import sampling
 
@@ -15,6 +20,36 @@ _validate_decoding_knobs = e2e_eval_cli_helpers.validate_decoding_knobs
 validate_cli_args = e2e_eval_cli_helpers.validate_cli_args
 print_summary = e2e_eval_cli_helpers.print_summary
 load_sweep_configs = e2e_eval_cli_helpers.load_sweep_configs
+
+
+class _SeedsAction(argparse.Action):
+    """Parse space- or comma-separated integer seeds into ``list[int]``."""
+
+    def __call__(
+        self,
+        parser: argparse.ArgumentParser,
+        namespace: argparse.Namespace,
+        values: Any,
+        option_string: str | None = None,
+    ) -> None:
+        """Populate ``namespace.<dest>`` with parsed integer seed values."""
+        del parser, option_string
+        parsed: list[int] = []
+        tokens = values if isinstance(values, list) else [values]
+        for token in tokens:
+            for part in str(token).split(","):
+                item = part.strip()
+                if not item:
+                    continue
+                try:
+                    parsed.append(int(item))
+                except ValueError as exc:
+                    raise argparse.ArgumentError(
+                        self, f"invalid int seed value: {item!r}"
+                    ) from exc
+        if not parsed:
+            raise argparse.ArgumentError(self, "expected at least one integer seed")
+        setattr(namespace, self.dest, parsed)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -88,6 +123,16 @@ def build_parser() -> argparse.ArgumentParser:
         type=str,
         default="",
         help="Optional output path to save the full JSON evaluation report.",
+    )
+    parser.add_argument(
+        "--preset",
+        type=str,
+        default=None,
+        help=(
+            "Generation model bundle preset name ('default', 'champion', 'fast') "
+            "or path to a preset JSON manifest under configs/generation/. "
+            "Explicit CLI flags override preset defaults."
+        ),
     )
     parser.add_argument(
         "--onset_model_path",
@@ -663,9 +708,12 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--seeds",
         nargs="+",
-        type=int,
+        action=_SeedsAction,
         default=None,
-        help="Optional list of random seeds averaged per chart (overrides --seed).",
+        help=(
+            "Optional list of random seeds averaged per chart "
+            "(space- or comma-separated; overrides --seed)."
+        ),
     )
     parser.add_argument(
         "--check_silence_fp",
@@ -700,10 +748,54 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def parse_args_with_preset(
+    parser: argparse.ArgumentParser,
+    argv: Sequence[str] | None = None,
+    *,
+    base_dir: pathlib.Path | None = None,
+) -> argparse.Namespace:
+    """Parse CLI args and apply ``--preset`` defaults without overriding explicit flags.
+
+    Args:
+        parser: E2E evaluation argument parser from :func:`build_parser`.
+        argv: Optional CLI token list.
+        base_dir: Optional base directory for resolving relative preset checkpoints.
+
+    Returns:
+        Parsed ``argparse.Namespace`` with preset defaults applied where not overridden.
+    """
+    raw_argv = list(argv) if argv is not None else []
+    args = parser.parse_args(raw_argv)
+    if args.preset:
+        try:
+            loaded_preset = generator_presets.load_preset(args.preset)
+            before_keys = set(vars(args))
+            preset_loading.apply_preset_to_cli_args(
+                args,
+                loaded_preset,
+                parser=parser,
+                argv=raw_argv,
+                base_dir=base_dir,
+            )
+            skipped = sorted(set(vars(args)) - before_keys)
+            for key in skipped:
+                delattr(args, key)
+            if skipped:
+                print(
+                    f"[e2e-preset] Loaded {loaded_preset.name!r} "
+                    f"(skipped non-E2E preset keys: {', '.join(skipped)})",
+                    flush=True,
+                )
+        except (FileNotFoundError, ValueError) as exc:
+            parser.error(str(exc))
+    return args
+
+
 __all__ = [
     "build_parser",
     "compute_onset_fingerprint",
     "load_sweep_configs",
+    "parse_args_with_preset",
     "print_summary",
     "validate_cli_args",
 ]
