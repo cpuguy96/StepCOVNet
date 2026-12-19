@@ -567,29 +567,28 @@ def extract_optional_struct_bar(
 
     target_device = runtime.resolve_device(device)
     phase1_cache = get_active_phase1_audio_cache()
-    cached_muq = (
+    muq_arr = (
         phase1_cache["raw_ssl"].get((str(audio_path), muq_suffix))
         if phase1_cache is not None
         else None
     )
-    if cached_muq is None:
+    if muq_arr is None:
         load_fn = runtime.facade.resolve_facade_hook(
             "stepcovnet.stage1.inference",
             "load_or_extract_mert_for_audio",
             load_or_extract_mert_for_audio,
         )
-        muq_arr: np.ndarray = load_fn(
-            audio_path,
-            mert_layers=mert_layers,
-            mert_cache_suffix=muq_suffix,
-            device="cuda" if target_device.type == "cuda" else "cpu",
-            use_mert_cache=use_mert_cache,
-            preserve_fp16=True,
-        )
+        load_kw: dict[str, Any] = {
+            "mert_layers": mert_layers,
+            "mert_cache_suffix": muq_suffix,
+            "device": "cuda" if target_device.type == "cuda" else "cpu",
+            "use_mert_cache": use_mert_cache,
+        }
+        if load_fn is load_or_extract_mert_for_audio:
+            load_kw["preserve_fp16"] = True
+        muq_arr = load_fn(audio_path, **load_kw)
         if phase1_cache is not None:
             phase1_cache["raw_ssl"][(str(audio_path), muq_suffix)] = muq_arr
-    else:
-        muq_arr = cached_muq
 
     stems_arr: np.ndarray | None = beat_stems48_44k
     if stems_arr is None and allow_oracle_sidecar:

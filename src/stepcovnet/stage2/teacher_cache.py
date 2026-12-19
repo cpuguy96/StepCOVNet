@@ -171,6 +171,10 @@ def cache_selection_teacher_logits(
             f"checkpoint_paths length ({len(checkpoint_paths)})"
         )
 
+    for ckpt_p in checkpoint_paths:
+        ood_firewall.assert_inner_search_allowed(
+            str(ckpt_p), allow_outer_promotion_gate=False, context="teacher_cache.ckpt"
+        )
     norm_weights = evaluation.normalize_ensemble_weights(len(checkpoint_paths), weights)
     target_device = (
         runtime.resolve_device(device) if isinstance(device, str) else device
@@ -261,15 +265,7 @@ def cache_selection_teacher_logits(
                 int(ddcl_target_steps), exp, target_device
             )
             loaded_group.append(
-                (
-                    m_idx,
-                    ckpt_path,
-                    mdl,
-                    exp,
-                    eff_ds,
-                    cache_key,
-                    eff_ddcl_target_steps,
-                )
+                (m_idx, ckpt_path, mdl, exp, eff_ds, cache_key, eff_ddcl_target_steps)
             )
 
         # Split further if resolved cache_key / audio_radius diverged after loading.
@@ -298,6 +294,10 @@ def cache_selection_teacher_logits(
                     gc.collect()
                     _trim_host_memory()
                 loaded_charts = datasets.load_selection_split(eff_ds0, split=split)
+                for sk in sorted({ch.song_key for ch in loaded_charts}):
+                    ood_firewall.assert_inner_search_allowed(
+                        sk, context="teacher_cache.charts"
+                    )
                 if max_charts is not None and max_charts > 0:
                     loaded_charts = loaded_charts[: int(max_charts)]
                 chart_cache[cache_key] = loaded_charts

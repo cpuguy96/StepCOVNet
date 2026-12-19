@@ -3,20 +3,23 @@
 from __future__ import annotations
 
 import dataclasses
-import io
 import json
 import math
 import pathlib
-import pickle
 import tempfile
-import zipfile
 from collections.abc import Sequence
 from typing import Any
 
 import numpy as np
 import torch
 
+from stepcovnet.stage2 import (
+    aleatoric_kd_cache_guards as _guards,
+)
 from stepcovnet.stage2 import config, constants, datasets, evaluation
+
+_CheckpointMetaUnpickler = _guards._CheckpointMetaUnpickler
+_read_checkpoint_exp_meta = _guards._read_checkpoint_exp_meta
 
 
 def logits_to_probs(logits: np.ndarray, *, temperature: float = 1.0) -> np.ndarray:
@@ -176,19 +179,18 @@ def merge_teacher_bundles(
     if temp <= 0.0:
         raise ValueError(f"temperature must be > 0, got {temperature}")
 
+    _guards.validate_distill_inputs(
+        [*shard_paths, *(shard_summaries or ())],
+        dataset_config_path=dataset_config_path,
+        context="merge_teacher_bundles",
+    )
     norm_shard_weights = evaluation.normalize_ensemble_weights(
         len(shard_paths), shard_weights
     )
     opened = [np.load(pathlib.Path(p), allow_pickle=False) for p in shard_paths]
     try:
         metas = [json.loads(str(d["__meta__"].item())) for d in opened]
-        ref_keys = metas[0]["keys"]
-        for s_idx, meta in enumerate(metas[1:], start=1):
-            if meta["keys"] != ref_keys:
-                raise ValueError(
-                    f"Shard {s_idx} keys do not match shard 0 "
-                    f"({len(meta['keys'])} vs {len(ref_keys)})"
-                )
+        ref_keys = _guards._validate_shard_metas(metas, require_matching_top_k=False)
 
         ref_map: dict[tuple[str, str], datasets.SelectionChart] = {}
         if str(dataset_config_path).strip():
@@ -316,40 +318,6 @@ def merge_teacher_bundles(
         "n_steps": int(total_steps),
         "teacher_micro": _teacher_micro_from_totals(totals),
     }
-
-
-class _CheckpointMetaUnpickler(pickle.Unpickler):
-    def persistent_load(self, pid: Any) -> Any:
-        return None
-
-    def find_class(self, module_name: str, global_name: str) -> Any:
-        if module_name == "torch._utils":
-            return lambda *_args, **_kwargs: None
-        return super().find_class(module_name, global_name)
-
-
-def _read_checkpoint_exp_meta(ckpt_path: str | pathlib.Path) -> dict[str, Any] | None:
-    """Read ``experiment`` metadata dict from a zip checkpoint without weights."""
-    try:
-        with zipfile.ZipFile(pathlib.Path(ckpt_path), "r") as zf:
-            pkl_name = next(
-                n for n in zf.namelist() if n.endswith("/data.pkl") or n == "data.pkl"
-            )
-            obj = _CheckpointMetaUnpickler(io.BytesIO(zf.read(pkl_name))).load()
-        exp_d = obj["experiment"]
-        return exp_d if isinstance(exp_d, dict) else None
-    except (
-        OSError,
-        zipfile.BadZipFile,
-        KeyError,
-        TypeError,
-        ValueError,
-        StopIteration,
-        pickle.UnpicklingError,
-        AttributeError,
-        EOFError,
-    ):
-        return None
 
 
 def _peek_checkpoint_meta(

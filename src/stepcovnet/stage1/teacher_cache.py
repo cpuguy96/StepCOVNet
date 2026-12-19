@@ -58,11 +58,7 @@ __all__ = [
 
 
 def build_parser() -> argparse.ArgumentParser:
-    """Build CLI argument parser for Stage-1 teacher probability caching.
-
-    Returns:
-        Configured argument parser.
-    """
+    """Build CLI argument parser for Stage-1 teacher probability caching."""
     parser = argparse.ArgumentParser(
         description=(
             "Evaluate homogeneous or heterogeneous Stage-1 placement checkpoints, "
@@ -186,15 +182,7 @@ def load_stage1_model(
     *,
     device: torch.device,
 ) -> nn.Module:
-    """Load any Stage-1 checkpoint (``ItgptPlacementModel`` or ``arch_families``).
-
-    Args:
-        path: Checkpoint ``.pt`` path.
-        device: Target inference device.
-
-    Returns:
-        Loaded PyTorch model in eval mode on ``device``.
-    """
+    """Load any Stage-1 checkpoint (``ItgptPlacementModel`` or ``arch_families``)."""
     return trainers.load_placement_model(path, device=device)
 
 
@@ -213,8 +201,7 @@ def _apply_constrained_ram_lazy_guard(dataset_cfg: config.ItgptDatasetConfig) ->
         dataset_cfg.lazy_mert_cache_size = _CONSTRAINED_RAM_TEACHER_LAZY_SONGS
         print(
             f"[teacher_cache] Auto-enabling lazy_mert_cache_size="
-            f"{_CONSTRAINED_RAM_TEACHER_LAZY_SONGS} on constrained {mem_gib:.1f} GiB host "
-            "to prevent eager MERT RAM OOM.",
+            f"{_CONSTRAINED_RAM_TEACHER_LAZY_SONGS} on {mem_gib:.1f} GiB host.",
             flush=True,
         )
 
@@ -228,12 +215,15 @@ def _score_checkpoints_on_charts(
     amp_dtype: torch.dtype | None,
     batch_size: int,
 ) -> list[list[np.ndarray]]:
+    teacher_cache_guard.validate_chart_song_keys(
+        charts, context="stage1_teacher_cache.charts"
+    )
     per_model_probs: list[list[np.ndarray]] = []
     total_ckpts = len(checkpoints)
     for idx, ckpt_path in enumerate(checkpoints, start=1):
         t0 = time.monotonic()
         print(
-            f"[teacher_cache] Scoring checkpoint {idx}/{total_ckpts}: {ckpt_path} "
+            f"[teacher_cache] Scoring {idx}/{total_ckpts}: {ckpt_path} "
             f"(charts={len(charts)}, batch_size={int(batch_size)})...",
             flush=True,
         )
@@ -249,7 +239,7 @@ def _score_checkpoints_on_charts(
             include_hold_probs=False,
         )
         print(
-            f"[teacher_cache] Scored checkpoint {idx}/{total_ckpts} in "
+            f"[teacher_cache] Scored {idx}/{total_ckpts} in "
             f"{time.monotonic() - t0:.1f}s: {ckpt_path}",
             flush=True,
         )
@@ -448,7 +438,6 @@ def run_cache_teacher_probs(
         )
     if has_single and not str(config_path).strip():
         raise ValueError("--config is required when using --checkpoints")
-
     teacher_cache_guard.validate_stage1_teacher_inputs(
         config_path=config_path,
         checkpoints=checkpoints,
@@ -508,6 +497,9 @@ def run_cache_teacher_probs(
             "precision": precision,
         }
 
+    teacher_cache_guard.validate_chart_song_keys(
+        charts, context="stage1_teacher_cache.charts"
+    )
     pre_calibration_probs: list[np.ndarray] | None = None
     cal_meta: dict[str, object] = {}
     final_probs = blended_probs
@@ -546,8 +538,7 @@ def run_cache_teacher_probs(
         and float(inactive_diff) != 0.0
     ):
         raise AssertionError(
-            "Active-slot calibration modified inactive slots: "
-            f"inactive_slot_max_abs_diff={inactive_diff}"
+            f"Active-slot calibration modified inactive slots: {inactive_diff}"
         )
 
     elapsed_sec = time.perf_counter() - t0

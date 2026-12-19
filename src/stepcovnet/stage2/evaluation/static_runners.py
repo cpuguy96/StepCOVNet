@@ -539,10 +539,11 @@ def evict_stale_fused_runners(
     evicted_compiled = False
     for k in evict_keys:
         popped = FUSED_ENSEMBLE_RUNNER_CACHE.pop(k, None)
-        if popped is not None and bool(getattr(popped, "use_compile", False)):
-            evicted_compiled = True
+        if popped is not None:
+            if bool(getattr(popped, "use_compile", False)):
+                evicted_compiled = True
+            evicted_fused += 1
         del popped
-        evicted_fused += 1
     evicted_static = evict_stale_static_runners(
         loaded_models, b_cnt=-1, bucket_len=-1, device=device
     )

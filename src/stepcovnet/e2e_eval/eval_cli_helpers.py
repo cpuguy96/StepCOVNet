@@ -90,10 +90,18 @@ def compute_onset_fingerprint(
     s1_gap4_nms_prob_cap: float = 0.0,
     s1_quiet_rel_db: float | None = None,
     s1_quiet_window_sec: float = 0.25,
+    struct_bar_flags: list[bool] | None = None,
 ) -> str:
     """Build a stable cache fingerprint for Stage-1 onset model + grid config."""
     resolved = []
-    struct_bar_flags = []
+    sb_flags: list[bool] = (
+        list(struct_bar_flags)
+        if struct_bar_flags is not None and len(struct_bar_flags) == len(onset_paths)
+        else []
+    )
+    reuse_sb = bool(sb_flags) or (
+        struct_bar_flags is not None and len(onset_paths) == 0
+    )
     for p in onset_paths:
         path = pathlib.Path(p)
         stat_tag = (
@@ -102,7 +110,8 @@ def compute_onset_fingerprint(
             else "missing"
         )
         resolved.append(f"{path.as_posix()}@{stat_tag}")
-        struct_bar_flags.append(_checkpoint_uses_struct_bar(path))
+        if not reuse_sb:
+            sb_flags.append(_checkpoint_uses_struct_bar(path))
     payload: dict[str, Any] = {
         "onset_paths": resolved,
         "onset_weights": [float(w) for w in onset_weights] if onset_weights else [],
@@ -110,8 +119,8 @@ def compute_onset_fingerprint(
         "beat_tracker": str(beat_tracker),
         "snap_beats": bool(snap_beats),
     }
-    if any(struct_bar_flags):
-        payload["struct_bar_models"] = struct_bar_flags
+    if any(sb_flags):
+        payload["struct_bar_models"] = sb_flags
     if onset_hold_weights:
         payload["onset_hold_weights"] = [float(w) for w in onset_hold_weights]
     if onset_jump_weights:

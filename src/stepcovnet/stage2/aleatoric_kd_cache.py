@@ -297,7 +297,7 @@ def _prefetch_selection_aux_disk_cache(
             ),
         )
         charts = datasets.load_selection_split(eff_ds, split=split)
-        if max_charts is not None:
+        if max_charts is not None and int(max_charts) > 0:
             charts = charts[: int(max_charts)]
         if eff_ds.audio_feature_type == constants.AUDIO_TYPE_MERT:
             datasets.precompute_selection_aux(

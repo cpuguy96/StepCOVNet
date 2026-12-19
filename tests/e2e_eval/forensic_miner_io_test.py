@@ -157,3 +157,29 @@ def test_e2e_decoding_config_cli_parity() -> None:
         ):
             wired_kwargs.update(kw.arg for kw in node.keywords if kw.arg is not None)
     assert wired_kwargs == fields
+
+
+def test_compute_onset_fp_reuses_struct_bar_flags(tmp_path: pathlib.Path) -> None:
+    from unittest import mock
+
+    import torch
+
+    from stepcovnet.e2e_eval import eval_cli_helpers
+
+    ckpt = tmp_path / "m_on.pt"
+    torch.save({"model_config": {"use_struct_bar": True}}, ckpt)
+    with mock.patch.object(
+        eval_cli_helpers,
+        "compute_onset_fingerprint",
+        wraps=eval_cli_helpers.compute_onset_fingerprint,
+        autospec=True,
+    ) as spy_fp:
+        fp, has_sb = forensic_miner_io._compute_onset_fp_and_struct_bar(
+            meta={"onset_model_paths": [str(ckpt)], "onset_weights": [1.0]},
+            dec={"threshold": 0.5, "beat_tracker": "beat_this", "snap_beats": False},
+            data_root=None,
+        )
+    assert has_sb is True
+    assert isinstance(fp, str) and len(fp) == 16
+    assert spy_fp.call_count == 1
+    assert spy_fp.call_args.kwargs.get("struct_bar_flags") == [True]

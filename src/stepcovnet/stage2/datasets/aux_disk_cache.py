@@ -265,6 +265,10 @@ def _load_pooled_bundle(
         or int(pooled_all.shape[1]) != 2
         or pooled_all.dtype != expected_dtype
     ):
+        mm = getattr(pooled_all, "_mmap", None)
+        if mm is not None:
+            with contextlib.suppress(OSError, ValueError):
+                mm.close()
         del pooled_all
         _unlink_stale_pooled(pooled_path)
         return False
@@ -343,14 +347,12 @@ def save_cached_aux(
                 out_dtype = _expected_pooled_dtype(dataset_config)
                 expected_shape = (total_rows, *tail_shape)
                 need_write = not pooled_path.is_file()
-                if not need_write and not _pooled_file_matches(
+                stale = not need_write and not _pooled_file_matches(
                     pooled_path,
                     expected_shape=expected_shape,
                     expected_dtype=out_dtype,
-                ):
-                    _unlink_stale_pooled(pooled_path)
-                    need_write = True
-                if need_write:
+                )
+                if need_write or stale:
                     pooled_nbytes = (
                         total_rows * int(np.prod(tail_shape)) * out_dtype.itemsize
                     )
@@ -361,6 +363,8 @@ def save_cached_aux(
                     if free_bytes > MIN_POOLED_CACHE_FREE_BYTES and free_bytes > (
                         pooled_nbytes + 1024 * 1024 * 1024
                     ):
+                        if stale:
+                            _unlink_stale_pooled(pooled_path)
                         try:
 
                             def _stream_pooled(f: Any) -> None:

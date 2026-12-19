@@ -7,6 +7,7 @@ import argparse
 import collections.abc as cabc
 import dataclasses
 import json
+import math
 import pathlib
 import sys
 import warnings
@@ -125,9 +126,11 @@ def main(argv: cabc.Sequence[str] | None = None) -> int:
     ] or None
     if args.dry_run:
         clip_sec = 8.0 if args.clip_sec is None else float(args.clip_sec)
+        if not math.isfinite(clip_sec) or clip_sec < 0.0:
+            raise ValueError(f"--clip-sec must be finite and >= 0.0, got {clip_sec!r}.")
     else:
         clip_sec = 0.0 if args.clip_sec is None else float(args.clip_sec)
-        if clip_sec > 0.0:
+        if not math.isfinite(clip_sec) or clip_sec != 0.0:
             raise ValueError(
                 f"Real E2E adversarial eval requires --clip-sec 0.0 (full audio), got {clip_sec!r}; "
                 "clipped WAVs would misalign with full ground-truth charts."

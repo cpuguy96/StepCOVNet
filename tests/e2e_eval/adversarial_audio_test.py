@@ -638,3 +638,26 @@ def test_build_preset_decoding_config_warns_non_default_and_rejects_unknown() ->
     )
     with pytest.raises(ValueError, match="totally_unknown_knob"):
         mod._build_preset_decoding_config(bad, seed=7)
+
+
+@pytest.mark.parametrize("bad_clip", [-1.0, float("nan"), float("inf")])
+def test_adversarial_clip_sec_rejects_nonfinite_and_negative(bad_clip: float) -> None:
+    songs, amap = adversarial_audio.build_synthetic_canary_songs(2, clip_sec=2.0)
+    with pytest.raises(ValueError, match="clip_sec"):
+        adversarial_audio.run_adversarial_invariance_gate(
+            songs, audio_by_song=amap, dry_run=True, clip_sec=bad_clip
+        )
+    mod = _load_eval_script()
+    with pytest.raises(ValueError, match="clip-sec"):
+        mod.main(["--dry-run", "--clip-sec", str(bad_clip)])
+    with pytest.raises(ValueError, match="clip-sec"):
+        mod.main(
+            [
+                "--training-index",
+                "data/final_data/training_index.json",
+                "--preset",
+                "champion",
+                "--clip-sec",
+                str(bad_clip),
+            ]
+        )

@@ -200,7 +200,7 @@ def test_sidecar_load_and_onthefly_compute_exact_parity(
         del mert_layers, device, mert_cache_dir
         assert mert_cache_suffix == ".muq.npy"
         assert use_mert_cache is False
-        assert preserve_fp16 is True
+        assert preserve_fp16 is False
         calls["muq"] += 1
         return muq_fp16
 
@@ -722,3 +722,81 @@ def test_runner_passes_use_struct_bar_to_stage1_cache(
     m_on = _build_tiny_conformer(use_struct_bar=True)
     runner.evaluate_e2e_pipeline([], m_on, object(), modes=("e2e",), device="cpu")
     assert seen_flags == [True]
+
+
+def test_extract_optional_struct_bar_preserve_fp16_guard(
+    tmp_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from unittest import mock
+
+    from stepcovnet.slot48 import features as ddcl_features
+
+    grid, muq_100hz, stems_beat = _make_synth_song_arrays(n_beats=8, bpm=120.0)
+    audio_path = _save_synth_song_sidecars(
+        tmp_path, grid, muq_100hz, stems_beat, write_struct_sidecar=False
+    )
+    muq_fp16 = np.load(audio_path.with_suffix(".muq.npy"))
+    stems_fp16 = np.load(audio_path.with_suffix(".stems48_44k.npy"))
+    m_on = _build_tiny_conformer(use_struct_bar=True)
+
+    # 1) Default load_or_extract_mert_for_audio receives preserve_fp16=True.
+    with (
+        mock.patch.object(
+            ddcl_features,
+            "load_mert_features",
+            wraps=ddcl_features.load_mert_features,
+            autospec=True,
+        ) as spy_load,
+        audio_cache.song_phase1_cache_scope(),
+    ):
+        sb_default = audio_cache.extract_optional_struct_bar(
+            str(audio_path),
+            grid,
+            m_on,
+            device="cpu",
+            use_mert_cache=False,
+            target_n_beats=grid.n_beats,
+            beat_stems48_44k=stems_fp16,
+        )
+        p1 = audio_cache.get_active_phase1_audio_cache()
+        assert p1 is not None
+        assert p1["raw_ssl"][(str(audio_path), ".muq.npy")].dtype == np.float16
+    assert sb_default is not None
+    assert spy_load.call_count == 1
+    assert spy_load.call_args.kwargs.get("preserve_fp16") is True
+
+    # 2) Custom facade hook lacking preserve_fp16 must not crash with TypeError.
+    custom_calls = 0
+
+    def _hook_without_preserve_fp16(
+        _path: str,
+        *,
+        mert_layers: tuple[int, ...],
+        mert_cache_suffix: str,
+        device: str,
+        use_mert_cache: bool,
+    ) -> np.ndarray:
+        nonlocal custom_calls
+        del mert_layers, device, use_mert_cache
+        assert mert_cache_suffix == ".muq.npy"
+        custom_calls += 1
+        return muq_fp16
+
+    monkeypatch.setattr(
+        stage1_inference,
+        "load_or_extract_mert_for_audio",
+        _hook_without_preserve_fp16,
+    )
+    sb_custom = audio_cache.extract_optional_struct_bar(
+        str(audio_path),
+        grid,
+        m_on,
+        device="cpu",
+        use_mert_cache=False,
+        target_n_beats=grid.n_beats,
+        beat_stems48_44k=stems_fp16,
+    )
+    assert custom_calls == 1
+    assert sb_custom is not None
+    np.testing.assert_array_equal(sb_custom, sb_default)

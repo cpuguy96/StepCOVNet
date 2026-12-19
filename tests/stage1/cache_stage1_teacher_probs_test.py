@@ -336,3 +336,54 @@ class CacheStage1TeacherProbsTest(unittest.TestCase):
                     [np.full((12, constants.N_SLOTS), 0.1, dtype=np.float32)],
                 )
             self.assertEqual(list(tmp.glob("*.tmp.npz")), [])
+
+    def test_stage1_teacher_cache_blocks_ood_song_key_before_scoring(self) -> None:
+        from stepcovnet.e2e_eval import ood_firewall
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = pathlib.Path(tmpdir)
+            cfg_path = tmp / "id_cfg.json"
+            exp_cfg = config.ItgptExperimentConfig(
+                dataset=config.ItgptDatasetConfig(
+                    training_index_path=str(tmp / "idx.json"),
+                    data_root=str(tmp),
+                    max_beats=64,
+                    audio_feature_type="mert",
+                    n_frames_per_beat=constants.CNN_FRAMES_OUT,
+                    mert_cache_dtype="float16",
+                ),
+                model=config.ItgptModelConfig(
+                    d_model=16, n_heads=2, n_enc_layers=1, cnn_hidden=4
+                ),
+                run=config.ItgptRunConfig(
+                    epoch=1, steps_per_epoch=1, model_output_dir=str(tmp / "out")
+                ),
+            )
+            cfg_path.write_text(json.dumps(exp_cfg.as_dict()), encoding="utf-8")
+            ood_chart = _synthetic_mert_chart(
+                "final_data/cute_secret_song", "Hard", 10, 12, seed=9
+            )
+            out_npz = tmp / "should_not_exist.npz"
+            with (
+                mock.patch.object(
+                    datasets,
+                    "load_split_charts",
+                    autospec=True,
+                    return_value=[ood_chart],
+                ),
+                mock.patch.object(
+                    cache_script,
+                    "load_stage1_model",
+                    autospec=True,
+                ) as spy_load,
+                self.assertRaises(ood_firewall.BlindOODFirewallError),
+            ):
+                cache_script.run_cache_teacher_probs(
+                    config_path=cfg_path,
+                    checkpoints=[tmp / "id_ckpt.pt"],
+                    output_path=out_npz,
+                    device="cpu",
+                    precision="fp32",
+                )
+            self.assertEqual(spy_load.call_count, 0)
+            self.assertFalse(out_npz.exists())

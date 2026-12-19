@@ -312,7 +312,7 @@ def _real_e2e_eval(
     allow_baseline_mert_cache: bool = False,
 ) -> dict[str, Any]:
     """Evaluate full unclipped audio; both baseline and perturbed disable MERT cache by default."""
-    if float(clip_sec) > 0.0:
+    if not math.isfinite(float(clip_sec)) or float(clip_sec) != 0.0:
         raise ValueError(
             f"Real E2E adversarial eval requires clip_sec=0.0 (full audio), got {clip_sec!r}; "
             "clipped WAVs would misalign with full ground-truth charts."
@@ -407,12 +407,14 @@ def run_adversarial_invariance_gate(
         )
     if not specs:
         raise ValueError("No adversarial audio transforms selected")
+    if not math.isfinite(float(clip_sec)) or float(clip_sec) < 0.0:
+        raise ValueError(f"clip_sec must be finite and >= 0.0, got {clip_sec!r}.")
     if (
         evaluator_fn is None
         and not dry_run
         and onset_model is not None
         and arrow_model is not None
-        and float(clip_sec) > 0.0
+        and float(clip_sec) != 0.0
     ):
         raise ValueError(
             f"Real E2E adversarial eval requires clip_sec=0.0 (full audio), got {clip_sec!r}; "

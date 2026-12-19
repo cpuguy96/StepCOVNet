@@ -146,4 +146,16 @@ def write_json_atomic(path: str | pathlib.Path, payload: dict[str, object]) -> N
         tmp_path.unlink(missing_ok=True)
 
 
-__all__ = ["validate_stage1_teacher_inputs", "write_json_atomic"]
+def validate_chart_song_keys(charts: Sequence[Any], *, context: str) -> None:
+    """Enforce Blind OOD firewall on loaded chart ``song_key`` values."""
+    for sk in sorted({str(getattr(ch, "song_key", "")) for ch in charts}):
+        ood_firewall.assert_inner_search_allowed(
+            sk, allow_outer_promotion_gate=False, context=context
+        )
+
+
+__all__ = [
+    "validate_chart_song_keys",
+    "validate_stage1_teacher_inputs",
+    "write_json_atomic",
+]

@@ -938,3 +938,252 @@ def test_ood_firewall_checkpoints_source_manifests_and_full_song_key() -> None:
                 persistent=True,
             )
         assert low_ram_calls == [str(p_a), str(p_b)]
+
+
+def test_audit_regressions_merge_guards_shard_idx_and_stage2_firewall() -> None:
+    from unittest import mock
+
+    from stepcovnet.e2e_eval import ood_firewall
+    from stepcovnet.stage2 import (
+        aleatoric_kd_cache_guards,
+        datasets,
+        models,
+    )
+    from stepcovnet.stage2.evaluation import static_runners
+    from tests.stage2._cache_teacher_helpers import _make_experiment
+    from tests.stage2.selection_test import (
+        _SMALL_MERT_DIM,
+        _write_synthetic_selection_dataset,
+    )
+
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp_p = pathlib.Path(tmp)
+        p_ok = np.full((3, constants.N_ARROW_CLASSES), 0.0, dtype=np.float16)
+        p_ok[:, 0] = 1.0
+        idx_u8, pr_f16 = aleatoric_kd.pack_sparse_teacher_probs(
+            p_ok.astype(np.float32), top_k=16
+        )
+
+        s0 = tmp_p / "id_s0.npz"
+        s1 = tmp_p / "id_s1.npz"
+        teacher_bundle_io.write_teacher_bundle(
+            s0,
+            [("final_data/song_a", "hard", None, p_ok)],
+            top_k=constants.N_ARROW_CLASSES,
+            temperature=1.0,
+            k4_tta=True,
+            blend_mode="probs",
+            source_manifests=["data/final_data/training_index_clean.json"],
+        )
+        # Different valid top_k is allowed when merging bundles.
+        teacher_bundle_io.write_teacher_bundle(
+            s1,
+            [("final_data/song_a", "hard", idx_u8, pr_f16)],
+            top_k=16,
+            temperature=1.0,
+            k4_tta=True,
+            blend_mode="probs",
+            source_manifests=["data/final_data/training_index_clean.json"],
+        )
+        merged_ok = tmp_p / "merged_ok.npz"
+        rep = teacher_bundle_io.merge_teacher_bundles([s0, s1], merged_ok, top_k=16)
+        assert rep["n_charts"] == 1 and merged_ok.is_file()
+
+        # merge_teacher_bundles rejects OOD source_manifests, config, and song_key.
+        s_ood_m = tmp_p / "id_sm.npz"
+        teacher_bundle_io.write_teacher_bundle(
+            s_ood_m,
+            [("final_data/song_a", "hard", None, p_ok)],
+            top_k=constants.N_ARROW_CLASSES,
+            temperature=1.0,
+            k4_tta=True,
+            blend_mode="probs",
+            source_manifests=["data/ood_multigenre/training_index_clean.json"],
+        )
+        with pytest.raises(ood_firewall.BlindOODFirewallError):
+            teacher_bundle_io.merge_teacher_bundles([s_ood_m], tmp_p / "no1.npz")
+        s_ood_k = tmp_p / "id_sk.npz"
+        teacher_bundle_io.write_teacher_bundle(
+            s_ood_k,
+            [("final_data/cute_song", "hard", None, p_ok)],
+            top_k=constants.N_ARROW_CLASSES,
+            temperature=1.0,
+            k4_tta=True,
+            blend_mode="probs",
+        )
+        with pytest.raises(ood_firewall.BlindOODFirewallError):
+            teacher_bundle_io.merge_teacher_bundles([s_ood_k], tmp_p / "no2.npz")
+        with pytest.raises(ood_firewall.BlindOODFirewallError):
+            teacher_bundle_io.merge_teacher_bundles(
+                [s0], tmp_p / "no3.npz", dataset_config_path="configs/sweet3_eval.json"
+            )
+
+        # merge_teacher_bundles rejects format / temperature / blend_mode / k4_tta mismatch.
+        for name, kw in (
+            ("temp", {"temperature": 2.0, "k4_tta": True, "blend_mode": "probs"}),
+            ("blend", {"temperature": 1.0, "k4_tta": True, "blend_mode": "logits"}),
+            ("k4", {"temperature": 1.0, "k4_tta": False, "blend_mode": "probs"}),
+        ):
+            sb = tmp_p / f"bad_{name}.npz"
+            teacher_bundle_io.write_teacher_bundle(
+                sb,
+                [("final_data/song_a", "hard", None, p_ok)],
+                top_k=constants.N_ARROW_CLASSES,
+                **kw,
+            )
+            with pytest.raises(ValueError, match="mismatch"):
+                teacher_bundle_io.merge_teacher_bundles(
+                    [s0, sb], tmp_p / f"m_{name}.npz"
+                )
+        s_bad_fmt = tmp_p / "bad_fmt.npz"
+        np.savez(
+            s_bad_fmt,
+            __meta__=np.array(
+                json.dumps(
+                    {
+                        "format": "wrong_fmt",
+                        "top_k": constants.N_ARROW_CLASSES,
+                        "keys": [["final_data/song_a", "hard"]],
+                    }
+                )
+            ),
+            prob_0=p_ok,
+        )
+        with pytest.raises(ValueError, match="format"):
+            teacher_bundle_io.merge_teacher_bundles([s_bad_fmt], tmp_p / "m_fmt.npz")
+
+        # _is_valid_teacher_shard rejects sparse shard missing idx_0.npy.
+        assert aleatoric_kd_cache_guards._is_valid_teacher_shard(s1) is True
+        s_missing_idx = tmp_p / "sparse_no_idx.npz"
+        np.savez(
+            s_missing_idx,
+            __meta__=np.array(
+                json.dumps(
+                    {
+                        "format": aleatoric_kd_cache_guards.TEACHER_KD_FORMAT,
+                        "top_k": 16,
+                        "n_classes": constants.N_ARROW_CLASSES,
+                        "keys": [["final_data/song_a", "hard"]],
+                    }
+                )
+            ),
+            prob_0=pr_f16,
+        )
+        assert aleatoric_kd_cache_guards._is_valid_teacher_shard(s_missing_idx) is False
+
+        # _validate_shard_metas checks data_root, extra_sources, eval_suites, manifest.
+        base_meta = {
+            "format": aleatoric_kd_cache_guards.TEACHER_KD_FORMAT,
+            "top_k": 256,
+            "keys": [["final_data/song_a", "hard"]],
+        }
+        for key, val in (
+            ("data_root", "data/ood_multigenre"),
+            ("extra_sources", [["data/final_data/a.json", "data/cute_root"]]),
+            ("eval_suites", ["sweet3"]),
+            ("manifest", "data/blind_mg/index.json"),
+        ):
+            with pytest.raises(ood_firewall.BlindOODFirewallError):
+                aleatoric_kd_cache_guards._validate_shard_metas(
+                    [{**base_meta, key: val}]
+                )
+
+        # Stage-2 teacher_cache validates ckpt_path and loaded chart.song_key before scoring.
+        root = tmp_p / "s2_data"
+        root.mkdir(parents=True, exist_ok=True)
+        idx_path = _write_synthetic_selection_dataset(
+            root, with_mel=False, with_mert=True, mert_dim=_SMALL_MERT_DIM
+        )
+        exp = _make_experiment(idx_path, root, constants.MODEL_TYPE_DDC, ctx=8)
+        mdl = models.build_selection_model(exp)
+        id_ckpt = tmp_p / "id_teacher.pt"
+        models.save_selection_checkpoint(mdl, exp, id_ckpt)
+        with pytest.raises(ood_firewall.BlindOODFirewallError):
+            teacher_cache.cache_selection_teacher_logits(
+                [tmp_p / "cute_teacher.pt"], tmp_p / "blocked_ckpt.npz", device="cpu"
+            )
+        import dataclasses
+
+        real_charts = datasets.load_selection_split(exp.dataset, split="val")
+        ood_chart = dataclasses.replace(
+            real_charts[0], song_key="final_data/cute_secret_song"
+        )
+        out_blocked = tmp_p / "blocked_song.npz"
+        with (
+            mock.patch.object(
+                datasets,
+                "load_selection_split",
+                autospec=True,
+                return_value=[ood_chart],
+            ),
+            pytest.raises(ood_firewall.BlindOODFirewallError),
+        ):
+            teacher_cache.cache_selection_teacher_logits(
+                [id_ckpt], out_blocked, split="val", device="cpu", use_amp=False
+            )
+        assert not out_blocked.exists()
+
+        # evict_stale_fused_runners counts only entries where pop() returned non-None.
+        class _PhantomCache(dict[tuple[object, ...], object]):
+            def keys(self):  # type: ignore[override]
+                return [("phantom", 1)]
+
+        orig_evictions = static_runners.STATIC_STEP_RUNNER_STATS["evictions"]
+        with mock.patch.object(
+            static_runners,
+            "FUSED_ENSEMBLE_RUNNER_CACHE",
+            _PhantomCache(),
+        ):
+            assert (
+                static_runners.evict_stale_fused_runners(
+                    None, [], device=torch.device("cpu")
+                )
+                == 0
+            )
+        assert static_runners.STATIC_STEP_RUNNER_STATS["evictions"] == orig_evictions
+
+        # prefetch respects max_charts <= 0 as unlimited (no empty slice).
+        with (
+            mock.patch.object(
+                teacher_cache, "is_low_ram_host", return_value=False, autospec=True
+            ),
+            mock.patch.object(
+                datasets, "precompute_selection_aux", autospec=True
+            ) as spy_pre,
+        ):
+            assert aleatoric_kd_cache._prefetch_selection_aux_disk_cache(
+                id_ckpt, split="val", max_charts=0
+            )
+        assert spy_pre.call_count == 1
+        assert len(spy_pre.call_args.args[0]) == len(real_charts)
+
+        # aux_disk_cache closes ._mmap before unlinking stale .pooled.npy and checks free_bytes.
+        from stepcovnet.stage2.datasets import aux_disk_cache
+
+        aux_dir = tmp_p / "aux_mmap"
+        aux_dir.mkdir()
+        pooled_p = aux_dir / "stale.pooled.npy"
+        np.save(pooled_p, np.zeros((2, 2, 4), dtype=np.float32))
+        assert not aux_disk_cache._load_pooled_bundle(
+            pooled_p, real_charts, exp.dataset, force_mmap=True
+        )
+        assert not pooled_p.exists()
+
+        # Re-create stale file and simulate low disk space: stale file must NOT be unlinked.
+        np.save(pooled_p, np.zeros((1, 1, 1), dtype=np.float32))
+        for ch in real_charts:
+            ch._ddcl_mert_pooled_cache = (
+                int(exp.dataset.audio_radius),
+                np.zeros((ch.n_steps, 2, 4), dtype=np.float32),
+            )
+        import shutil
+        from collections import namedtuple
+
+        usage = namedtuple("usage", ["total", "used", "free"])
+        with mock.patch.object(
+            shutil, "disk_usage", return_value=usage(10, 9, 1), autospec=True
+        ):
+            aux_disk_cache.save_cached_aux(
+                aux_dir, "stale", real_charts, exp.dataset, motif_k=4, need_pooled=True
+            )
+        assert pooled_p.is_file()
