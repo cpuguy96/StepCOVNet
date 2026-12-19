@@ -1294,3 +1294,24 @@ def test_blind_audit_tail_scan_under_10ms_on_2mb_transcript(
     assert step == 9999
     assert "src/stepcovnet/mod.py" in desc
     assert elapsed_ms < 10.0, f"tail scan took {elapsed_ms:.2f}ms"
+
+
+def test_nested_subshell_double_paren_and_for_arith_prefix() -> None:
+    for push_cmd in (
+        "((git push); true)",
+        "((git push) && true)",
+        "((true); git push)",
+        "((true) && git push)",
+        "((git push) | cat)",
+        "((git push) 2>&1)",
+        "((cd repo && git push) 2>&1)",
+        "for((i=0;i<1<<2;i++)); do true; done\ngit push",
+        "if true; then((1<<2)); fi\ngit push",
+    ):
+        assert rsi_hook._h.needs_blind_audit_for_push(push_cmd), push_cmd
+
+    for commit_cmd in (
+        "((git commit); true)",
+        "((true); git commit -m x)",
+    ):
+        assert rsi_hook._h.is_git_commit_like_command(commit_cmd), commit_cmd

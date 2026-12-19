@@ -49,7 +49,48 @@ _COMMIT_VALUE_OPTS = frozenset(
     }
 )
 _ENV_ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=(.*)$")
-_ARITH_PREFIX_KEYWORDS = frozenset({"if", "elif", "while", "until", "!"})
+_ARITH_PREFIX_KEYWORDS = frozenset(
+    {"if", "elif", "while", "until", "!", "for", "then", "do", "else"}
+)
+
+
+def _is_arith_double_paren(cmd: str, pos: int) -> bool:
+    """Return True if ``((`` at ``pos`` closes as bash ``((...))`` arithmetic."""
+    n = len(cmd)
+    j = pos + 2
+    depth = 2
+    in_sq = False
+    in_dq = False
+    while j < n:
+        c = cmd[j]
+        if in_sq:
+            if c == "'":
+                in_sq = False
+            j += 1
+            continue
+        if in_dq:
+            if c == "\\" and j + 1 < n:
+                j += 2
+                continue
+            if c == '"':
+                in_dq = False
+            j += 1
+            continue
+        if c == "\\" and j + 1 < n:
+            j += 2
+            continue
+        if c == "'":
+            in_sq = True
+        elif c == '"':
+            in_dq = True
+        elif c == "(":
+            depth += 1
+        elif c == ")":
+            depth -= 1
+            if depth == 1:
+                return j + 1 < n and cmd[j + 1] == ")"
+        j += 1
+    return False
 
 
 def _parse_heredoc_delimiter(cmd: str, pos: int) -> tuple[str, bool, int] | None:
@@ -215,10 +256,14 @@ def split_shell_segments(cmd: str) -> list[str]:
             i = hd_end
             continue
         if ch == "(":
-            if cmd.startswith("((", i) and (
-                not buf
-                or buf[-1].isspace()
-                or "".join(buf).strip() in _ARITH_PREFIX_KEYWORDS
+            if (
+                cmd.startswith("((", i)
+                and (
+                    not buf
+                    or buf[-1].isspace()
+                    or "".join(buf).strip() in _ARITH_PREFIX_KEYWORDS
+                )
+                and _is_arith_double_paren(cmd, i)
             ):
                 arith_parens.append(2)
                 buf.append("((")
