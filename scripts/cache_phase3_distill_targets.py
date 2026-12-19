@@ -5,6 +5,9 @@ from __future__ import annotations
 
 import argparse
 import collections.abc
+import concurrent.futures
+import contextlib
+import hashlib
 import json
 import math
 import pathlib
@@ -22,6 +25,7 @@ from stepcovnet.core import wsl_gpu  # noqa: E402
 wsl_gpu.bootstrap_gpu_script("scripts/cache_phase3_distill_targets.py")
 
 import numpy as np  # noqa: E402
+import torch  # noqa: E402
 
 from stepcovnet.e2e_eval import ood_firewall  # noqa: E402
 from stepcovnet.stacking import meta_stacker as ms_pkg  # noqa: E402
@@ -32,6 +36,7 @@ from stepcovnet.stage2 import (  # noqa: E402
     datasets,
     evaluation,
     hold_state,
+    models,
     teacher_bundle_io,
     teacher_cache,
 )
@@ -351,9 +356,187 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--device", default="auto")
     parser.add_argument("--batch_size", type=int, default=16)
     parser.add_argument("--max_charts", type=int, default=None)
+    parser.add_argument(
+        "--shard_dir",
+        default="",
+        help=(
+            "Optional persistent directory for content-keyed per-teacher shards "
+            "(enables pre-caching frozen teachers ahead of time and crash resume)."
+        ),
+    )
+    parser.add_argument(
+        "--prefetch_next_aux",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help=(
+            "Warm the next teacher's selection_aux disk cache on a background thread "
+            "while the GPU scores the current teacher (when feature suffix/radius differs)."
+        ),
+    )
     parser.add_argument("--output", required=True)
     parser.add_argument("--output_json", default="")
     return parser
+
+
+def resolve_teacher_shard_path(
+    shard_dir: str | pathlib.Path,
+    ckpt_path: str | pathlib.Path,
+    *,
+    split: str,
+    k4_tta: bool,
+    dataset_config_path: str | pathlib.Path = "",
+    max_charts: int | None = None,
+) -> pathlib.Path:
+    """Return a deterministic content-keyed shard path for one teacher checkpoint."""
+    p = pathlib.Path(ckpt_path).resolve()
+    st = p.stat()
+    ds_hash = ""
+    if str(dataset_config_path).strip():
+        ds_p = pathlib.Path(dataset_config_path)
+        if ds_p.is_file():
+            ds_hash = hashlib.sha256(ds_p.read_bytes()).hexdigest()[:16]
+    sig_payload = json.dumps(
+        {
+            "ckpt": str(p),
+            "size": int(st.st_size),
+            "mtime_ns": int(st.st_mtime_ns),
+            "split": str(split),
+            "k4_tta": bool(k4_tta),
+            "ds_hash": ds_hash,
+            "max_charts": max_charts,
+        },
+        sort_keys=True,
+    )
+    digest = hashlib.sha256(sig_payload.encode("utf-8")).hexdigest()[:12]
+    stem = f"{p.parent.name}_{p.stem}".replace(" ", "_")
+    return pathlib.Path(shard_dir) / f"{stem}_{digest}.npz"
+
+
+def _peek_teacher_aux_sig(ckpt_path: str | pathlib.Path) -> tuple[str, int]:
+    """Return ``(mert_file_suffix, audio_radius)`` without loading full weights."""
+    try:
+        suffix, radius, _ = teacher_cache._peek_checkpoint_meta(ckpt_path)
+        return (str(suffix), int(radius))
+    except Exception:
+        return ("", -1)
+
+
+def _prefetch_selection_aux_disk_cache(
+    ckpt_path: str | pathlib.Path,
+    *,
+    split: str,
+    dataset_config_path: str | pathlib.Path = "",
+) -> bool:
+    """Warm and persist the ``selection_aux`` disk cache for ``ckpt_path`` on CPU."""
+    try:
+        _, exp, _ = models.load_selection_checkpoint(
+            ckpt_path, device=torch.device("cpu")
+        )
+        override_ds = (
+            config.SelectionExperimentConfig.from_json(dataset_config_path).dataset
+            if str(dataset_config_path).strip()
+            else None
+        )
+        eff_ds = teacher_cache.override_corpus_fields(exp.dataset, override_ds)
+        charts = datasets.load_selection_split(eff_ds, split=split)
+        del charts
+        return True
+    except Exception:
+        return False
+
+
+def _cache_or_reuse_teacher_shards(
+    checkpoints: collections.abc.Sequence[str],
+    *,
+    shard_dir: pathlib.Path,
+    split: str,
+    k4_tta: bool,
+    dataset_config_path: str,
+    device: str,
+    max_charts: int | None,
+    batch_size: int,
+    prefetch_next_aux: bool,
+    persistent: bool,
+) -> list[pathlib.Path]:
+    """Cache missing teacher shards with optional background aux prefetch."""
+    shard_dir.mkdir(parents=True, exist_ok=True)
+    shard_paths = [
+        resolve_teacher_shard_path(
+            shard_dir,
+            ckpt,
+            split=split,
+            k4_tta=k4_tta,
+            dataset_config_path=dataset_config_path,
+            max_charts=max_charts,
+        )
+        if persistent
+        else shard_dir / f"teacher_{idx}.npz"
+        for idx, ckpt in enumerate(checkpoints)
+    ]
+    pending = [
+        idx
+        for idx, sp in enumerate(shard_paths)
+        if not (persistent and sp.is_file() and sp.stat().st_size > 0)
+    ]
+    for idx, sp in enumerate(shard_paths):
+        if idx not in pending:
+            print(
+                f"[cache phase3 KD] shard HIT ({idx + 1}/{len(checkpoints)}) -> {sp.name}",
+                flush=True,
+            )
+    if not pending:
+        return shard_paths
+
+    sigs = [_peek_teacher_aux_sig(checkpoints[i]) for i in pending]
+    pool = (
+        concurrent.futures.ThreadPoolExecutor(
+            max_workers=1, thread_name_prefix="phase3_aux_prefetch"
+        )
+        if prefetch_next_aux and len(pending) > 1
+        else None
+    )
+    prefetch_fut: concurrent.futures.Future[bool] | None = None
+    try:
+        for pos, idx in enumerate(pending):
+            if prefetch_fut is not None:
+                with contextlib.suppress(Exception):
+                    prefetch_fut.result()
+                prefetch_fut = None
+            if (
+                pool is not None
+                and pos + 1 < len(pending)
+                and sigs[pos + 1] != sigs[pos]
+                and sigs[pos + 1][1] >= 0
+            ):
+                next_ckpt = checkpoints[pending[pos + 1]]
+                prefetch_fut = pool.submit(
+                    _prefetch_selection_aux_disk_cache,
+                    next_ckpt,
+                    split=split,
+                    dataset_config_path=dataset_config_path,
+                )
+            target_p = shard_paths[idx]
+            tmp_p = target_p.with_name(f"{target_p.stem}.tmp{target_p.suffix}")
+            teacher_cache.cache_selection_teacher_logits(
+                [checkpoints[idx]],
+                tmp_p,
+                k4_tta=k4_tta,
+                split=split,
+                dataset_config_path=dataset_config_path,
+                top_k=constants.N_ARROW_CLASSES,
+                temperature=1.0,
+                device=device,
+                max_charts=max_charts,
+                batch_size=batch_size,
+            )
+            tmp_p.replace(target_p)
+    finally:
+        if prefetch_fut is not None:
+            with contextlib.suppress(Exception):
+                prefetch_fut.result()
+        if pool is not None:
+            pool.shutdown(wait=True)
+    return shard_paths
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -394,24 +577,42 @@ def main(argv: list[str] | None = None) -> int:
             source_manifests=validated,
             meta_stacker_fn=refiner,
         )
+    elif str(args.shard_dir).strip():
+        shard_paths = _cache_or_reuse_teacher_shards(
+            args.checkpoints,
+            shard_dir=pathlib.Path(args.shard_dir),
+            split=args.split,
+            k4_tta=bool(args.k4_tta),
+            dataset_config_path=args.dataset_config,
+            device=args.device,
+            max_charts=args.max_charts,
+            batch_size=args.batch_size,
+            prefetch_next_aux=bool(args.prefetch_next_aux),
+            persistent=True,
+        )
+        report = build_phase3_bundle_from_shards(
+            shard_paths,
+            args.output,
+            weights=norm_weights,
+            top_k=args.top_k,
+            temperature=args.temperature,
+            source_manifests=validated,
+            meta_stacker_fn=refiner,
+        )
     else:
         with tempfile.TemporaryDirectory(prefix="phase3_kd_shards_") as tmp_dir:
-            tmp_shards: list[pathlib.Path] = []
-            for idx, ckpt in enumerate(args.checkpoints):
-                shard_p = pathlib.Path(tmp_dir) / f"teacher_{idx}.npz"
-                teacher_cache.cache_selection_teacher_logits(
-                    [ckpt],
-                    shard_p,
-                    k4_tta=bool(args.k4_tta),
-                    split=args.split,
-                    dataset_config_path=args.dataset_config,
-                    top_k=constants.N_ARROW_CLASSES,
-                    temperature=1.0,
-                    device=args.device,
-                    max_charts=args.max_charts,
-                    batch_size=args.batch_size,
-                )
-                tmp_shards.append(shard_p)
+            tmp_shards = _cache_or_reuse_teacher_shards(
+                args.checkpoints,
+                shard_dir=pathlib.Path(tmp_dir),
+                split=args.split,
+                k4_tta=bool(args.k4_tta),
+                dataset_config_path=args.dataset_config,
+                device=args.device,
+                max_charts=args.max_charts,
+                batch_size=args.batch_size,
+                prefetch_next_aux=bool(args.prefetch_next_aux),
+                persistent=False,
+            )
             report = build_phase3_bundle_from_shards(
                 tmp_shards,
                 args.output,

@@ -409,3 +409,106 @@ def test_phase3_bundle_roundtrip_and_cache_cli_ood_firewall() -> None:
                 "BlindOODFirewallError" in bad_res.stderr
                 or "Blind OOD firewall" in bad_res.stderr
             )
+
+
+def test_phase3_shard_dir_resume_and_background_aux_prefetch() -> None:
+    import importlib.util
+    from unittest import mock
+
+    spec = importlib.util.spec_from_file_location(
+        "cache_phase3_distill_targets_mod", _CACHE_SCRIPT
+    )
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp_p = pathlib.Path(tmp)
+        c0 = tmp_p / "m_muq_a" / "best_ema.pt"
+        c1 = tmp_p / "m_muq_b" / "best_ema.pt"
+        c2 = tmp_p / "m_mert_c" / "best_ema.pt"
+        for p, body in ((c0, b"a" * 32), (c1, b"b" * 32), (c2, b"c" * 32)):
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_bytes(body)
+        shard_dir = tmp_p / "shards"
+        cached_calls: list[str] = []
+        prefetched: list[str] = []
+
+        def _fake_cache(ckpts: list[str], out_p: pathlib.Path, **_: object) -> None:
+            cached_calls.append(str(ckpts[0]))
+            pathlib.Path(out_p).write_bytes(b"fake_npz")
+
+        def _fake_peek(ckpt: str | pathlib.Path) -> tuple[str, int]:
+            return (
+                (".mert_l2_6_10_16.npy", 5)
+                if "m_mert" in str(ckpt)
+                else (".muq.npy", 5)
+            )
+
+        def _fake_prefetch(ckpt: str | pathlib.Path, **_: object) -> bool:
+            prefetched.append(str(ckpt))
+            return True
+
+        with (
+            mock.patch.object(
+                mod.teacher_cache,
+                "cache_selection_teacher_logits",
+                side_effect=_fake_cache,
+            ),
+            mock.patch.object(mod, "_peek_teacher_aux_sig", side_effect=_fake_peek),
+            mock.patch.object(
+                mod, "_prefetch_selection_aux_disk_cache", side_effect=_fake_prefetch
+            ),
+        ):
+            s1 = mod._cache_or_reuse_teacher_shards(
+                [str(c0), str(c1), str(c2)],
+                shard_dir=shard_dir,
+                split="train",
+                k4_tta=False,
+                dataset_config_path="",
+                device="cpu",
+                max_charts=4,
+                batch_size=4,
+                prefetch_next_aux=True,
+                persistent=True,
+            )
+            assert len(s1) == 3 and all(p.is_file() for p in s1)
+            assert cached_calls == [str(c0), str(c1), str(c2)]
+            # Only c1 -> c2 changes (suffix, radius); c0 -> c1 shares (.muq.npy, 5).
+            assert prefetched == [str(c2)]
+
+            # Second run hits all 3 persistent shards with zero GPU/prefetch work.
+            cached_calls.clear()
+            prefetched.clear()
+            s2 = mod._cache_or_reuse_teacher_shards(
+                [str(c0), str(c1), str(c2)],
+                shard_dir=shard_dir,
+                split="train",
+                k4_tta=False,
+                dataset_config_path="",
+                device="cpu",
+                max_charts=4,
+                batch_size=4,
+                prefetch_next_aux=True,
+                persistent=True,
+            )
+            assert s2 == s1
+            assert cached_calls == []
+            assert prefetched == []
+
+            # Updating c2 invalidates only c2's shard.
+            c2.write_bytes(b"c_updated" * 16)
+            s3 = mod._cache_or_reuse_teacher_shards(
+                [str(c0), str(c1), str(c2)],
+                shard_dir=shard_dir,
+                split="train",
+                k4_tta=False,
+                dataset_config_path="",
+                device="cpu",
+                max_charts=4,
+                batch_size=4,
+                prefetch_next_aux=True,
+                persistent=True,
+            )
+            assert s3[:2] == s1[:2] and s3[2] != s1[2]
+            assert cached_calls == [str(c2)]
