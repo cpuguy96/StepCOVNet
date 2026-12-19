@@ -364,7 +364,12 @@ def execute_stage_commands(
     outs: list[str] = []
     errs: list[str] = []
     metrics: dict[str, float] = {}
-    env = {**os.environ, "WORKTREE_EVOLVE_STAGE": stage}
+    wt_paths = [str(p) for p in (wt / "src", wt) if p.is_dir()]
+    env = {
+        **os.environ,
+        "WORKTREE_EVOLVE_STAGE": stage,
+        "PYTHONPATH": os.pathsep.join(wt_paths),
+    }
 
     def _fail(rc: int, reason: str, *, timed_out: bool = False) -> dict[str, Any]:
         return {
