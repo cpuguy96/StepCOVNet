@@ -56,7 +56,9 @@ def test_drop_path_nonzero_rates_share_compiled_graph_without_recompile() -> Non
         torch._dynamo.reset()
         compiled = torch.compile(fn, backend="eager")
         with (
-            mock.patch.object(torch, "rand", return_value=torch.full((4, 1, 1), 0.5)),
+            mock.patch.object(
+                torch, "rand", return_value=torch.full((4, 1, 1), 0.5), autospec=True
+            ),
             torch.no_grad(),
         ):
             x = torch.ones(4, 10, 8)
@@ -211,7 +213,7 @@ def test_compile_placement_blocks_compiles_bidelta_and_axial2d_inter_beat() -> N
             run=config.ItgptRunConfig(epoch=1),
         )
         model = model_builder.build_model(exp_cfg, feature_dim=32)
-        with mock.patch("torch.nn.Module.compile") as mock_compile:
+        with mock.patch("torch.nn.Module.compile", autospec=True) as mock_compile:
             model_builder.compile_placement_blocks(model)
             assert mock_compile.call_count > 0
             for call in mock_compile.call_args_list:
@@ -253,8 +255,8 @@ def test_compile_placement_blocks_covers_transient_hold_event_and_bidelta_prep_f
         return fn
 
     with (
-        mock.patch("torch.nn.Module.compile"),
-        mock.patch("torch.compile", side_effect=_spy_torch_compile),
+        mock.patch("torch.nn.Module.compile", autospec=True),
+        mock.patch("torch.compile", side_effect=_spy_torch_compile, autospec=True),
     ):
         model_builder.compile_placement_blocks(model)
 
@@ -275,8 +277,8 @@ def test_compile_placement_blocks_covers_transient_hold_event_and_bidelta_prep_f
     assert all(dyn is None for _, dyn in compiled_fns)
     n_compiled_first = len(compiled_fns)
     with (
-        mock.patch("torch.nn.Module.compile"),
-        mock.patch("torch.compile", side_effect=_spy_torch_compile),
+        mock.patch("torch.nn.Module.compile", autospec=True),
+        mock.patch("torch.compile", side_effect=_spy_torch_compile, autospec=True),
     ):
         model_builder.compile_placement_blocks(model)
     assert len(compiled_fns) == n_compiled_first
@@ -401,7 +403,7 @@ def test_fused_audio_context_and_novelty_parity_and_unet_enc6_dec6_compile() -> 
 
     with (
         mock.patch("torch.nn.Module.compile", new=_spy_mod_compile),
-        mock.patch("torch.compile", side_effect=lambda fn, **kw: fn),
+        mock.patch("torch.compile", side_effect=lambda fn, **kw: fn, autospec=True),
     ):
         model_builder.compile_placement_blocks(model)
 

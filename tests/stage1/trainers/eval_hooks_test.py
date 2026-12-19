@@ -112,7 +112,9 @@ class EvalHooksTest(unittest.TestCase):
         )
         with tempfile.TemporaryDirectory() as tmp:
             out_dir = pathlib.Path(tmp)
-            with mock.patch.object(evaluation, "evaluate_slot48", return_value=report):
+            with mock.patch.object(
+                evaluation, "evaluate_slot48", return_value=report, autospec=True
+            ):
                 eval_hooks.evaluate_final_checkpoints(
                     raw_model=mdl,
                     eval_model=mdl,

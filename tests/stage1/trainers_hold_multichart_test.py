@@ -73,10 +73,12 @@ class ItgptTrainersHoldMultichartTest(unittest.TestCase):
                 mock.patch(
                     "stepcovnet.stage1.trainers.datasets.load_split_charts",
                     return_value=[chart],
+                    autospec=True,
                 ),
                 mock.patch(
                     "stepcovnet.stage1.trainers.evaluation.evaluate_slot48",
                     side_effect=reports + [_mock_report(0.50, 0.55)] * 4,
+                    autospec=True,
                 ),
                 mock.patch(
                     "stepcovnet.stage1.trainers.evaluation.report_as_dict",
@@ -84,10 +86,12 @@ class ItgptTrainersHoldMultichartTest(unittest.TestCase):
                         **r.as_dict(),
                         "weights": weights,
                     },
+                    autospec=True,
                 ),
                 mock.patch(
                     "stepcovnet.stage1.trainers.save_checkpoint",
                     side_effect=_spy_save,
+                    autospec=True,
                 ),
                 contextlib.redirect_stdout(stdout_buf),
             ):
@@ -154,10 +158,12 @@ class ItgptTrainersHoldMultichartTest(unittest.TestCase):
                 mock.patch(
                     "stepcovnet.stage1.trainers.datasets.load_split_charts",
                     return_value=charts,
+                    autospec=True,
                 ),
                 mock.patch(
                     "stepcovnet.stage1.trainers.evaluation.evaluate_slot48",
                     return_value=report,
+                    autospec=True,
                 ),
                 mock.patch(
                     "stepcovnet.stage1.trainers.evaluation.report_as_dict",
@@ -165,6 +171,7 @@ class ItgptTrainersHoldMultichartTest(unittest.TestCase):
                         **r.as_dict(),
                         "weights": weights,
                     },
+                    autospec=True,
                 ),
             ):
                 trained = trainers.train_placement(experiment, device="cpu")
@@ -204,15 +211,26 @@ class ItgptTrainersHoldMultichartTest(unittest.TestCase):
                 return orig_zeros(*args, **kwargs)
 
             with (
-                mock.patch.object(runtime, "resolve_device", return_value=fake_tpu),
                 mock.patch.object(
-                    runtime, "prepare_model_for_tpu", side_effect=lambda m, d: m
+                    runtime, "resolve_device", return_value=fake_tpu, autospec=True
+                ),
+                mock.patch.object(
+                    runtime,
+                    "prepare_model_for_tpu",
+                    side_effect=lambda m, d: m,
+                    autospec=True,
                 ) as spy_prep,
                 mock.patch.object(
-                    runtime, "compile_for_device", side_effect=lambda m, d, **kw: m
+                    runtime,
+                    "compile_for_device",
+                    side_effect=lambda m, d, **kw: m,
+                    autospec=True,
                 ) as spy_compile,
                 mock.patch.object(
-                    trainers, "_compile_tpu_callable", side_effect=lambda fn, d: fn
+                    trainers,
+                    "_compile_tpu_callable",
+                    side_effect=lambda fn, d: fn,
+                    autospec=True,
                 ) as spy_tpu_fn,
                 mock.patch.object(
                     runtime,
@@ -222,27 +240,36 @@ class ItgptTrainersHoldMultichartTest(unittest.TestCase):
                         if dt is not None
                         else contextlib.nullcontext()
                     ),
+                    autospec=True,
                 ) as spy_ac,
                 mock.patch.object(
                     runtime,
                     "optimizer_step",
                     side_effect=lambda opt, d, **kw: opt.step(),
+                    autospec=True,
                 ) as spy_opt,
-                mock.patch.object(runtime, "synchronize") as spy_sync,
+                mock.patch.object(runtime, "synchronize", autospec=True) as spy_sync,
                 mock.patch.object(
                     torch.nn.Module, "to", autospec=True, side_effect=_cpu_to
                 ),
                 mock.patch.object(
-                    trainers, "_move_batch", side_effect=_tpu_sim_move_batch
+                    trainers,
+                    "_move_batch",
+                    side_effect=_tpu_sim_move_batch,
+                    autospec=True,
                 ),
-                mock.patch.object(torch, "zeros", side_effect=_cpu_zeros),
+                mock.patch.object(
+                    torch, "zeros", side_effect=_cpu_zeros, autospec=True
+                ),
                 mock.patch(
                     "stepcovnet.stage1.trainers.datasets.load_split_charts",
                     return_value=charts,
+                    autospec=True,
                 ),
                 mock.patch(
                     "stepcovnet.stage1.trainers.evaluation.evaluate_slot48",
                     return_value=report,
+                    autospec=True,
                 ),
                 mock.patch(
                     "stepcovnet.stage1.trainers.evaluation.report_as_dict",
@@ -250,6 +277,7 @@ class ItgptTrainersHoldMultichartTest(unittest.TestCase):
                         **r.as_dict(),
                         "weights": weights,
                     },
+                    autospec=True,
                 ),
             ):
                 experiment.run.model_output_dir = str(
@@ -365,10 +393,12 @@ class ItgptTrainersHoldMultichartTest(unittest.TestCase):
                         mock.patch(
                             "stepcovnet.stage1.trainers.datasets.load_split_charts",
                             return_value=charts,
+                            autospec=True,
                         ),
                         mock.patch(
                             "stepcovnet.stage1.trainers.evaluation.evaluate_slot48",
                             return_value=report,
+                            autospec=True,
                         ),
                         mock.patch(
                             "stepcovnet.stage1.trainers.evaluation.report_as_dict",
@@ -376,6 +406,7 @@ class ItgptTrainersHoldMultichartTest(unittest.TestCase):
                                 **r.as_dict(),
                                 "weights": weights,
                             },
+                            autospec=True,
                         ),
                     ):
                         trained = trainers.train_placement(experiment, device="cpu")
@@ -403,6 +434,7 @@ class ItgptTrainersHoldMultichartTest(unittest.TestCase):
                 mock.patch(
                     "stepcovnet.stage1.trainers.datasets.load_split_charts",
                     return_value=[_synthetic_chart()],
+                    autospec=True,
                 ),
                 self.assertRaises(ValueError),
             ):
@@ -428,6 +460,7 @@ class ItgptTrainersHoldMultichartTest(unittest.TestCase):
                 mock.patch(
                     "stepcovnet.stage1.trainers.datasets.load_split_charts",
                     return_value=[_synthetic_chart()],
+                    autospec=True,
                 ),
                 self.assertRaises(ValueError),
             ):

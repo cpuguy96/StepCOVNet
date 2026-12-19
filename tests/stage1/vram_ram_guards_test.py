@@ -23,11 +23,14 @@ def test_wsl_gpu_env_enables_cuda_expandable_segments() -> None:
 def test_cuda_async_prefetch_requires_12gib_for_wide_ssl() -> None:
     """Block GPU double-buffering of ~480 MiB Tri-SSL batches on <=10.5 GiB GPUs."""
     dev = torch.device("cuda", 0)
-    with mock.patch.object(torch.cuda, "is_available", return_value=True):
+    with mock.patch.object(
+        torch.cuda, "is_available", return_value=True, autospec=True
+    ):
         with mock.patch.object(
             torch.cuda,
             "get_device_properties",
             return_value=SimpleNamespace(total_memory=8 * 1024**3),
+            autospec=True,
         ):
             assert not cuda_prefetch.should_use_cuda_async_prefetch(
                 dev, feature_dim=2560
@@ -38,6 +41,7 @@ def test_cuda_async_prefetch_requires_12gib_for_wide_ssl() -> None:
             torch.cuda,
             "get_device_properties",
             return_value=SimpleNamespace(total_memory=24 * 1024**3),
+            autospec=True,
         ):
             assert cuda_prefetch.should_use_cuda_async_prefetch(dev, feature_dim=2560)
 

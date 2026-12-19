@@ -719,12 +719,20 @@ def test_train_placement_end_to_end_with_spec2b_options() -> None:
         )
         with (
             mock.patch.object(
-                datasets, "load_split_charts", return_value=[c_mid_24, c_dense]
+                datasets,
+                "load_split_charts",
+                return_value=[c_mid_24, c_dense],
+                autospec=True,
             ),
             mock.patch.object(
-                datasets, "build_dataloader", side_effect=_spy_build_dataloader
+                datasets,
+                "build_dataloader",
+                side_effect=_spy_build_dataloader,
+                autospec=True,
             ),
-            mock.patch.object(evaluation, "evaluate_slot48", return_value=report),
+            mock.patch.object(
+                evaluation, "evaluate_slot48", return_value=report, autospec=True
+            ),
         ):
             mdl = trainers.train_placement(exp, device="cpu")
         assert mdl is not None

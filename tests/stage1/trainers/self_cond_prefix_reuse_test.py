@@ -238,7 +238,9 @@ def test_single_encode_with_and_without_self_cond_and_hooks_off_when_disabled() 
 def test_cuda_loss_tail_compiled_only_when_requested() -> None:
     exp = _experiment("bigla_conformer", self_cond_prob=1.0)
     mdl = model_builder.build_model(exp, feature_dim=16)
-    with mock.patch.object(torch, "compile", side_effect=lambda fn, **_: fn) as spy:
+    with mock.patch.object(
+        torch, "compile", side_effect=lambda fn, **_: fn, autospec=True
+    ) as spy:
         _build_callables(exp, mdl, target_device=torch.device("cuda"))
         assert spy.call_count == 0
         _build_callables(

@@ -180,9 +180,13 @@ class Stage1LocalityRepeatsTest(unittest.TestCase):
                 ddcl_datasets,
                 "resolve_beat_mert_cache_dir",
                 return_value=pathlib.Path("/tmp/cache"),
+                autospec=True,
             ),
             mock.patch.object(
-                ddcl_datasets, "effective_lazy_cache_size", return_value=189
+                ddcl_datasets,
+                "effective_lazy_cache_size",
+                return_value=189,
+                autospec=True,
             ),
         ):
             win = trainers.resolve_song_locality_window(tri48)
@@ -277,7 +281,10 @@ class Stage1LocalityRepeatsTest(unittest.TestCase):
         )
         orig_collect = ds._collect_block_song_reps
         with mock.patch.object(
-            ds, "_collect_block_song_reps", wraps=orig_collect
+            ds,
+            "_collect_block_song_reps",
+            wraps=orig_collect,
+            autospec=True,
         ) as collect_spy:
             it = iter(ds)
             for _ in range(6):

@@ -59,10 +59,12 @@ class ItgptTrainersTest(unittest.TestCase):
                 mock.patch(
                     "stepcovnet.stage1.trainers.datasets.load_split_charts",
                     return_value=[chart],
+                    autospec=True,
                 ),
                 mock.patch(
                     "stepcovnet.stage1.trainers.evaluation.evaluate_slot48",
                     return_value=report,
+                    autospec=True,
                 ) as mock_eval,
                 mock.patch(
                     "stepcovnet.stage1.trainers.evaluation.report_as_dict",
@@ -70,6 +72,7 @@ class ItgptTrainersTest(unittest.TestCase):
                         **r.as_dict(),
                         "weights": weights,
                     },
+                    autospec=True,
                 ),
             ):
                 trainers.train_placement(experiment, device="cpu")
@@ -104,6 +107,7 @@ class ItgptTrainersTest(unittest.TestCase):
                 mock.patch(
                     "stepcovnet.stage1.trainers.datasets.load_split_charts",
                     return_value=[],
+                    autospec=True,
                 ),
                 self.assertRaises(ValueError),
             ):
@@ -112,6 +116,7 @@ class ItgptTrainersTest(unittest.TestCase):
                 mock.patch(
                     "stepcovnet.stage1.trainers.datasets.load_split_charts",
                     side_effect=[[_synthetic_chart()], []],
+                    autospec=True,
                 ),
                 self.assertRaises(ValueError),
             ):
@@ -163,10 +168,12 @@ class ItgptTrainersTest(unittest.TestCase):
                 mock.patch(
                     "stepcovnet.stage1.trainers.datasets.load_split_charts",
                     return_value=[mert_chart],
+                    autospec=True,
                 ),
                 mock.patch(
                     "stepcovnet.stage1.trainers.evaluation.evaluate_slot48",
                     return_value=report,
+                    autospec=True,
                 ) as mock_eval,
                 mock.patch(
                     "stepcovnet.stage1.trainers.evaluation.report_as_dict",
@@ -174,6 +181,7 @@ class ItgptTrainersTest(unittest.TestCase):
                         **r.as_dict(),
                         "weights": weights,
                     },
+                    autospec=True,
                 ),
             ):
                 model = trainers.train_placement(experiment, device="cpu")
@@ -306,10 +314,12 @@ class ItgptTrainersTest(unittest.TestCase):
                 mock.patch(
                     "stepcovnet.stage1.trainers.datasets.load_split_charts",
                     return_value=[chart],
+                    autospec=True,
                 ),
                 mock.patch(
                     "stepcovnet.stage1.trainers.evaluation.evaluate_slot48",
                     return_value=report,
+                    autospec=True,
                 ),
                 mock.patch(
                     "stepcovnet.stage1.trainers.evaluation.report_as_dict",
@@ -317,6 +327,7 @@ class ItgptTrainersTest(unittest.TestCase):
                         **r.as_dict(),
                         "weights": weights,
                     },
+                    autospec=True,
                 ),
             ):
                 trainers.train_placement(experiment, device="cpu")
@@ -388,6 +399,7 @@ class ItgptTrainersTest(unittest.TestCase):
                 mock.patch(
                     "stepcovnet.stage1.trainers.datasets.load_split_charts",
                     side_effect=[[train_chart], val_charts],
+                    autospec=True,
                 ),
                 mock.patch.object(
                     models.ItgptPlacementModel,
@@ -398,6 +410,7 @@ class ItgptTrainersTest(unittest.TestCase):
                 mock.patch(
                     "stepcovnet.stage1.trainers.evaluation.evaluate_slot48",
                     return_value=report,
+                    autospec=True,
                 ),
                 mock.patch(
                     "stepcovnet.stage1.trainers.evaluation.report_as_dict",
@@ -405,6 +418,7 @@ class ItgptTrainersTest(unittest.TestCase):
                         **r.as_dict(),
                         "weights": weights,
                     },
+                    autospec=True,
                 ),
             ):
                 trainers.train_placement(experiment, device="cpu")
@@ -487,10 +501,12 @@ class ItgptTrainersTest(unittest.TestCase):
                 mock.patch(
                     "stepcovnet.stage1.trainers.datasets.load_split_charts",
                     return_value=[chart],
+                    autospec=True,
                 ),
                 mock.patch(
                     "stepcovnet.stage1.trainers.evaluation.evaluate_slot48",
                     return_value=report,
+                    autospec=True,
                 ),
                 mock.patch(
                     "stepcovnet.stage1.trainers.evaluation.report_as_dict",
@@ -498,6 +514,7 @@ class ItgptTrainersTest(unittest.TestCase):
                         **r.as_dict(),
                         "weights": weights,
                     },
+                    autospec=True,
                 ),
             ):
                 model = trainers.train_placement(experiment, device="cpu")
@@ -555,10 +572,12 @@ class ItgptTrainersTest(unittest.TestCase):
                 mock.patch(
                     "stepcovnet.stage1.trainers.datasets.load_split_charts",
                     return_value=[chart],
+                    autospec=True,
                 ),
                 mock.patch(
                     "stepcovnet.stage1.trainers.evaluation.evaluate_slot48",
                     return_value=report,
+                    autospec=True,
                 ),
                 mock.patch(
                     "stepcovnet.stage1.trainers.evaluation.report_as_dict",
@@ -566,6 +585,7 @@ class ItgptTrainersTest(unittest.TestCase):
                         **r.as_dict(),
                         "weights": weights,
                     },
+                    autospec=True,
                 ),
                 mock.patch.object(
                     models.ItgptPlacementModel,

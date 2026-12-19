@@ -179,7 +179,10 @@ class StepExecTest(unittest.TestCase):
 
         with (
             mock.patch.object(
-                step_exec, "compute_batch_loss", side_effect=_capture_loss
+                step_exec,
+                "compute_batch_loss",
+                side_effect=_capture_loss,
+                autospec=True,
             ),
             mock.patch.object(torch.Tensor, "amax", _spy_amax),
         ):
@@ -226,7 +229,10 @@ class StepExecTest(unittest.TestCase):
 
         with (
             mock.patch.object(
-                step_exec, "compute_batch_loss", side_effect=_capture_loss
+                step_exec,
+                "compute_batch_loss",
+                side_effect=_capture_loss,
+                autospec=True,
             ),
             mock.patch.object(torch.Tensor, "any", _spy_any),
         ):

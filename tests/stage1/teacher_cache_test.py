@@ -211,7 +211,10 @@ class HeterogeneousTeacherCacheTest(unittest.TestCase):
             out_npz = tmp / "kdv6_probs.npz"
             summary_path = tmp / "kdv6_summary.json"
             with mock.patch.object(
-                datasets, "load_split_charts", side_effect=_fake_load
+                datasets,
+                "load_split_charts",
+                side_effect=_fake_load,
+                autospec=True,
             ):
                 report = teacher_cache.run_cache_teacher_probs(
                     groups_json=manifest_path,
@@ -274,7 +277,10 @@ class HeterogeneousTeacherCacheTest(unittest.TestCase):
                 str(cli_out),
             ]
             with mock.patch.object(
-                datasets, "load_split_charts", side_effect=_fake_load
+                datasets,
+                "load_split_charts",
+                side_effect=_fake_load,
+                autospec=True,
             ):
                 rc = teacher_cache.main(argv)
             self.assertEqual(rc, 0)
@@ -337,17 +343,22 @@ class HeterogeneousTeacherCacheTest(unittest.TestCase):
 
             with (
                 mock.patch.object(
-                    datasets, "load_split_charts", side_effect=_fake_load
+                    datasets,
+                    "load_split_charts",
+                    side_effect=_fake_load,
+                    autospec=True,
                 ),
                 mock.patch.object(
                     teacher_cache,
                     "load_stage1_model",
                     side_effect=AssertionError("Must not load models in bundle mode"),
+                    autospec=True,
                 ),
                 mock.patch.object(
                     evaluation,
                     "predict_charts_slots_and_holds",
                     side_effect=AssertionError("Must not run forward passes"),
+                    autospec=True,
                 ),
             ):
                 report = teacher_cache.run_cache_teacher_probs(
@@ -379,6 +390,7 @@ class HeterogeneousTeacherCacheTest(unittest.TestCase):
                 teacher_cache,
                 "load_stage1_model",
                 side_effect=AssertionError("Must not load models"),
+                autospec=True,
             ):
                 report_nocfg = teacher_cache.run_cache_teacher_probs(
                     input_bundles=[b1, b2],
@@ -515,7 +527,10 @@ class HeterogeneousTeacherCacheTest(unittest.TestCase):
             lazy_mert_cache_size=0,
         )
         with mock.patch.object(
-            teacher_cache.dataset_cache, "read_system_ram_gib", return_value=16.0
+            teacher_cache.dataset_cache,
+            "read_system_ram_gib",
+            return_value=16.0,
+            autospec=True,
         ):
             teacher_cache._apply_constrained_ram_lazy_guard(cfg)
         self.assertEqual(cfg.lazy_mert_cache_size, 24)
@@ -527,7 +542,10 @@ class HeterogeneousTeacherCacheTest(unittest.TestCase):
             lazy_mert_cache_size=0,
         )
         with mock.patch.object(
-            teacher_cache.dataset_cache, "read_system_ram_gib", return_value=64.0
+            teacher_cache.dataset_cache,
+            "read_system_ram_gib",
+            return_value=64.0,
+            autospec=True,
         ):
             teacher_cache._apply_constrained_ram_lazy_guard(cfg_large)
         self.assertEqual(cfg_large.lazy_mert_cache_size, 0)
@@ -539,7 +557,10 @@ class HeterogeneousTeacherCacheTest(unittest.TestCase):
             lazy_mert_cache_size=12,
         )
         with mock.patch.object(
-            teacher_cache.dataset_cache, "read_system_ram_gib", return_value=16.0
+            teacher_cache.dataset_cache,
+            "read_system_ram_gib",
+            return_value=16.0,
+            autospec=True,
         ):
             teacher_cache._apply_constrained_ram_lazy_guard(cfg_explicit)
         self.assertEqual(cfg_explicit.lazy_mert_cache_size, 12)

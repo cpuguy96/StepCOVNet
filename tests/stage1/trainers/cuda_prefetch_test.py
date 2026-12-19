@@ -34,20 +34,22 @@ class CudaPrefetchTest(unittest.TestCase):
             )
         )
         with (
-            mock.patch("torch.cuda.is_available", return_value=True),
+            mock.patch("torch.cuda.is_available", return_value=True, autospec=True),
             mock.patch(
                 "torch.cuda.get_device_properties",
                 return_value=mock.Mock(total_memory=4 * 1024**3),
+                autospec=True,
             ),
         ):
             self.assertFalse(
                 cuda_prefetch.should_use_cuda_async_prefetch(torch.device("cuda", 0))
             )
         with (
-            mock.patch("torch.cuda.is_available", return_value=True),
+            mock.patch("torch.cuda.is_available", return_value=True, autospec=True),
             mock.patch(
                 "torch.cuda.get_device_properties",
                 return_value=mock.Mock(total_memory=8 * 1024**3),
+                autospec=True,
             ),
         ):
             self.assertTrue(
@@ -63,6 +65,7 @@ class CudaPrefetchTest(unittest.TestCase):
             side_effect=lambda n, dtype=torch.uint8, pin_memory=False: torch.zeros(
                 n, dtype=dtype
             ),
+            autospec=True,
         ):
             staged = pool.stage_batch_tensors(0, [t1, t2])
             self.assertEqual(len(staged), 2)
@@ -81,7 +84,9 @@ class CudaPrefetchTest(unittest.TestCase):
             self.assertIsNone(pool._slabs[1])
             # Already-pinned contiguous tensors bypass slab copy (zero-copy passthrough).
             pinned_mock = torch.arange(8, dtype=torch.float32)
-            with mock.patch.object(torch.Tensor, "is_pinned", return_value=True):
+            with mock.patch.object(
+                torch.Tensor, "is_pinned", return_value=True, autospec=True
+            ):
                 passthru = pool.stage_batch_tensors(1, [pinned_mock])
             self.assertIs(passthru[0], pinned_mock)
             self.assertIsNone(pool._slabs[1])
@@ -103,7 +108,7 @@ class CudaPrefetchTest(unittest.TestCase):
             old_cleared_before_alloc.append(pool._slabs[0] is None)
             return torch.zeros(n, dtype=dtype)
 
-        with mock.patch("torch.empty", side_effect=_fake_empty):
+        with mock.patch("torch.empty", side_effect=_fake_empty, autospec=True):
             # 48 bytes -> rounded up to next pow2 (64) to match CachingHostAllocator.
             t_small = torch.arange(12, dtype=torch.float32)  # 48 bytes
             pool.stage_batch_tensors(0, [t_small])

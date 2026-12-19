@@ -90,12 +90,16 @@ class SubslotOffsetGatingTest(unittest.TestCase):
             stub = _OffsetMemberStub(offset_val=0.25, subslot_offset_loss_weight=None)
             with (
                 mock.patch.object(
-                    stage1_inference, "is_itgpt_checkpoint", return_value=True
+                    stage1_inference,
+                    "is_itgpt_checkpoint",
+                    return_value=True,
+                    autospec=True,
                 ),
                 mock.patch.object(
                     loaders.itgpt_trainers,
                     "load_placement_model",
                     return_value=stub,
+                    autospec=True,
                 ),
             ):
                 loaded = onset_models.load_onset_model_auto(ckpt, device="cpu")
@@ -114,12 +118,16 @@ class SubslotOffsetGatingTest(unittest.TestCase):
             stub_zero = _OffsetMemberStub(offset_val=0.1)
             with (
                 mock.patch.object(
-                    stage1_inference, "is_itgpt_checkpoint", return_value=True
+                    stage1_inference,
+                    "is_itgpt_checkpoint",
+                    return_value=True,
+                    autospec=True,
                 ),
                 mock.patch.object(
                     loaders.itgpt_trainers,
                     "load_placement_model",
                     return_value=stub_zero,
+                    autospec=True,
                 ),
             ):
                 loaded_zero = onset_models.load_onset_model_auto(
@@ -197,9 +205,13 @@ class SubslotOffsetGatingTest(unittest.TestCase):
                 onset_models,
                 "prepare_beat_ssl_for_onset_model",
                 return_value=(mert, {24: mert}, {(".mert_l2_6_10_16.npy", 24): mert}),
+                autospec=True,
             ),
             mock.patch.object(
-                onset_models, "extract_optional_spectral48", return_value=None
+                onset_models,
+                "extract_optional_spectral48",
+                return_value=None,
+                autospec=True,
             ),
         ):
             pack_mixed, _ = inference.predict_itgpt_pack_from_audio(

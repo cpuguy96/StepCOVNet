@@ -67,10 +67,12 @@ class ItgptTrainersRdropWorkersTest(unittest.TestCase):
                 mock.patch(
                     "stepcovnet.stage1.trainers.datasets.load_split_charts",
                     return_value=[chart],
+                    autospec=True,
                 ),
                 mock.patch(
                     "stepcovnet.stage1.trainers.evaluation.evaluate_slot48",
                     return_value=report,
+                    autospec=True,
                 ),
                 mock.patch(
                     "stepcovnet.stage1.trainers.evaluation.report_as_dict",
@@ -78,6 +80,7 @@ class ItgptTrainersRdropWorkersTest(unittest.TestCase):
                         **r.as_dict(),
                         "weights": weights,
                     },
+                    autospec=True,
                 ),
             ):
                 trained = trainers.train_placement(base_cfg, device="cpu")
@@ -95,6 +98,7 @@ class ItgptTrainersRdropWorkersTest(unittest.TestCase):
                 mock.patch(
                     "stepcovnet.stage1.trainers.datasets.load_split_charts",
                     return_value=[chart],
+                    autospec=True,
                 ),
                 self.assertRaises(FileNotFoundError),
             ):
@@ -183,10 +187,12 @@ class ItgptTrainersRdropWorkersTest(unittest.TestCase):
                     mock.patch(
                         "stepcovnet.stage1.trainers.datasets.load_split_charts",
                         return_value=[chart],
+                        autospec=True,
                     ),
                     mock.patch(
                         "stepcovnet.stage1.trainers.evaluation.evaluate_slot48",
                         return_value=report,
+                        autospec=True,
                     ),
                     mock.patch(
                         "stepcovnet.stage1.trainers.evaluation.report_as_dict",
@@ -194,6 +200,7 @@ class ItgptTrainersRdropWorkersTest(unittest.TestCase):
                             **r.as_dict(),
                             "weights": weights,
                         },
+                        autospec=True,
                     ),
                 ):
                     trained = trainers.train_placement(experiment, device="cpu")
@@ -269,7 +276,9 @@ class ItgptTrainersRdropWorkersTest(unittest.TestCase):
         self.assertTrue(torch.isfinite(logits).all())
 
     def test_resolve_train_num_workers_disables_workers_for_lazy_cache(self) -> None:
-        with mock.patch.object(runtime, "get_system_ram_gib", return_value=51.0):
+        with mock.patch.object(
+            runtime, "get_system_ram_gib", return_value=51.0, autospec=True
+        ):
             self.assertEqual(
                 trainers.resolve_train_num_workers(
                     torch.device("cuda"), 8, 0, platform="linux"
@@ -300,21 +309,27 @@ class ItgptTrainersRdropWorkersTest(unittest.TestCase):
                 ),
                 0,
             )
-        with mock.patch.object(runtime, "get_system_ram_gib", return_value=12.7):
+        with mock.patch.object(
+            runtime, "get_system_ram_gib", return_value=12.7, autospec=True
+        ):
             self.assertEqual(
                 trainers.resolve_train_num_workers(
                     torch.device("cuda"), 8, 0, platform="linux"
                 ),
                 0,
             )
-        with mock.patch.object(runtime, "get_system_ram_gib", return_value=36.0):
+        with mock.patch.object(
+            runtime, "get_system_ram_gib", return_value=36.0, autospec=True
+        ):
             self.assertEqual(
                 trainers.resolve_train_num_workers(
                     torch.device("cuda"), 8, 0, platform="linux"
                 ),
                 2,
             )
-        with mock.patch.object(runtime, "get_system_ram_gib", return_value=None):
+        with mock.patch.object(
+            runtime, "get_system_ram_gib", return_value=None, autospec=True
+        ):
             self.assertEqual(
                 trainers.resolve_train_num_workers(
                     torch.device("cuda"), 8, 0, platform="linux"
@@ -353,10 +368,12 @@ class ItgptTrainersRdropWorkersTest(unittest.TestCase):
                 mock.patch(
                     "stepcovnet.stage1.trainers.datasets.load_split_charts",
                     return_value=[chart],
+                    autospec=True,
                 ),
                 mock.patch(
                     "stepcovnet.stage1.trainers.evaluation.evaluate_slot48",
                     return_value=report,
+                    autospec=True,
                 ),
                 mock.patch(
                     "stepcovnet.stage1.trainers.evaluation.report_as_dict",
@@ -364,6 +381,7 @@ class ItgptTrainersRdropWorkersTest(unittest.TestCase):
                         **r.as_dict(),
                         "weights": weights,
                     },
+                    autospec=True,
                 ),
                 mock.patch.object(
                     trainers,
@@ -375,6 +393,7 @@ class ItgptTrainersRdropWorkersTest(unittest.TestCase):
                     trainers.datasets,
                     "build_dataloader",
                     wraps=trainers.datasets.build_dataloader,
+                    autospec=True,
                 ) as mock_loader,
             ):
                 trainers.train_placement(experiment, device="cpu")
@@ -413,10 +432,12 @@ class ItgptTrainersRdropWorkersTest(unittest.TestCase):
                 mock.patch(
                     "stepcovnet.stage1.trainers.datasets.load_split_charts",
                     return_value=[chart],
+                    autospec=True,
                 ),
                 mock.patch(
                     "stepcovnet.stage1.trainers.evaluation.evaluate_slot48",
                     return_value=report,
+                    autospec=True,
                 ),
                 mock.patch(
                     "stepcovnet.stage1.trainers.evaluation.report_as_dict",
@@ -424,6 +445,7 @@ class ItgptTrainersRdropWorkersTest(unittest.TestCase):
                         **r.as_dict(),
                         "weights": weights,
                     },
+                    autospec=True,
                 ),
             ):
                 trained = trainers.train_placement(experiment, device="cpu")
@@ -509,10 +531,12 @@ class ItgptTrainersRdropWorkersTest(unittest.TestCase):
                 mock.patch(
                     "stepcovnet.stage1.trainers.datasets.load_split_charts",
                     return_value=[chart_with_holds],
+                    autospec=True,
                 ),
                 mock.patch(
                     "stepcovnet.stage1.trainers.evaluation.evaluate_slot48",
                     return_value=report,
+                    autospec=True,
                 ),
                 mock.patch(
                     "stepcovnet.stage1.trainers.evaluation.report_as_dict",
@@ -520,6 +544,7 @@ class ItgptTrainersRdropWorkersTest(unittest.TestCase):
                         **r.as_dict(),
                         "weights": weights,
                     },
+                    autospec=True,
                 ),
             ):
                 trained = trainers.train_placement(experiment, device="cpu")
@@ -606,9 +631,13 @@ class ItgptTrainersRdropWorkersTest(unittest.TestCase):
                 ddcl_datasets,
                 "resolve_beat_mert_cache_dir",
                 return_value=pathlib.Path("/tmp/cache"),
+                autospec=True,
             ),
             mock.patch.object(
-                ddcl_datasets, "effective_lazy_cache_size", return_value=64
+                ddcl_datasets,
+                "effective_lazy_cache_size",
+                return_value=64,
+                autospec=True,
             ),
         ):
             win = trainers.resolve_song_locality_window(cfg_64)
@@ -645,10 +674,12 @@ class ItgptTrainersRdropWorkersTest(unittest.TestCase):
                 mock.patch(
                     "stepcovnet.stage1.trainers.datasets.load_split_charts",
                     return_value=[chart],
+                    autospec=True,
                 ),
                 mock.patch(
                     "stepcovnet.stage1.trainers.evaluation.evaluate_slot48",
                     return_value=report,
+                    autospec=True,
                 ),
                 mock.patch(
                     "stepcovnet.stage1.trainers.evaluation.report_as_dict",
@@ -656,16 +687,19 @@ class ItgptTrainersRdropWorkersTest(unittest.TestCase):
                         **r.as_dict(),
                         "weights": weights,
                     },
+                    autospec=True,
                 ),
                 mock.patch.object(
                     trainers,
                     "resolve_song_locality_window",
                     return_value=56,
+                    autospec=True,
                 ),
                 mock.patch.object(
                     trainers.datasets,
                     "build_dataloader",
                     wraps=trainers.datasets.build_dataloader,
+                    autospec=True,
                 ) as mock_loader,
             ):
                 trainers.train_placement(experiment, device="cpu")
@@ -732,10 +766,12 @@ class ItgptTrainersRdropWorkersTest(unittest.TestCase):
                 mock.patch(
                     "stepcovnet.stage1.trainers.datasets.load_split_charts",
                     return_value=[chart],
+                    autospec=True,
                 ),
                 mock.patch(
                     "stepcovnet.stage1.trainers.evaluation.evaluate_slot48",
                     return_value=report,
+                    autospec=True,
                 ),
                 mock.patch(
                     "stepcovnet.stage1.trainers.evaluation.report_as_dict",
@@ -743,16 +779,19 @@ class ItgptTrainersRdropWorkersTest(unittest.TestCase):
                         **r.as_dict(),
                         "weights": weights,
                     },
+                    autospec=True,
                 ),
                 mock.patch.object(
                     trainers,
                     "resolve_train_pin_memory",
                     return_value=False,
+                    autospec=True,
                 ) as mock_pin,
                 mock.patch.object(
                     trainers.datasets,
                     "build_dataloader",
                     wraps=trainers.datasets.build_dataloader,
+                    autospec=True,
                 ) as mock_loader,
             ):
                 trainers.train_placement(experiment, device="cpu")

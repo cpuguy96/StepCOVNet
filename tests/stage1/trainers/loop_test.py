@@ -71,8 +71,12 @@ class LoopTest(unittest.TestCase):
                 ),
             )
             with (
-                mock.patch.object(datasets, "load_split_charts", return_value=[chart]),
-                mock.patch.object(evaluation, "evaluate_slot48", return_value=report),
+                mock.patch.object(
+                    datasets, "load_split_charts", return_value=[chart], autospec=True
+                ),
+                mock.patch.object(
+                    evaluation, "evaluate_slot48", return_value=report, autospec=True
+                ),
             ):
                 mdl = trainers.train_placement(exp, device="cpu")
             self.assertIsNotNone(mdl)
@@ -140,8 +144,12 @@ class LoopTest(unittest.TestCase):
                 ),
             )
             with (
-                mock.patch.object(datasets, "load_split_charts", return_value=[chart]),
-                mock.patch.object(evaluation, "evaluate_slot48", return_value=report),
+                mock.patch.object(
+                    datasets, "load_split_charts", return_value=[chart], autospec=True
+                ),
+                mock.patch.object(
+                    evaluation, "evaluate_slot48", return_value=report, autospec=True
+                ),
             ):
                 mdl = trainers.train_placement(exp, device="cpu")
             self.assertIsNotNone(mdl)
@@ -223,8 +231,12 @@ class LoopTest(unittest.TestCase):
             )
 
             with (
-                mock.patch.object(datasets, "load_split_charts", return_value=[chart]),
-                mock.patch.object(evaluation, "evaluate_slot48", return_value=report),
+                mock.patch.object(
+                    datasets, "load_split_charts", return_value=[chart], autospec=True
+                ),
+                mock.patch.object(
+                    evaluation, "evaluate_slot48", return_value=report, autospec=True
+                ),
             ):
                 resumed_mdl = trainers.train_placement(exp, device="cpu")
 

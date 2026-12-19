@@ -19,7 +19,9 @@ class TransformerTest(unittest.TestCase):
         x_fp32 = torch.randn(2, 5, 16, dtype=torch.float32)
         x_bf16 = x_fp32.to(torch.bfloat16)
 
-        with mock.patch.object(nn_func, "rms_norm", wraps=nn_func.rms_norm) as spy_rms:
+        with mock.patch.object(
+            nn_func, "rms_norm", wraps=nn_func.rms_norm, autospec=True
+        ) as spy_rms:
             y_eager = norm(x_fp32)
             y_bf16 = norm(x_bf16)
         self.assertEqual(spy_rms.call_count, 2)
@@ -31,7 +33,10 @@ class TransformerTest(unittest.TestCase):
                 torch.compiler, "is_compiling", autospec=True, return_value=True
             ),
             mock.patch.object(
-                nn_func, "rms_norm", wraps=nn_func.rms_norm
+                nn_func,
+                "rms_norm",
+                wraps=nn_func.rms_norm,
+                autospec=True,
             ) as spy_compiling,
         ):
             y_comp = norm(x_fp32)
@@ -46,7 +51,9 @@ class TransformerTest(unittest.TestCase):
             mock.patch.object(
                 runtime, "is_tpu_device", autospec=True, return_value=True
             ),
-            mock.patch.object(nn_func, "rms_norm", wraps=nn_func.rms_norm) as spy_tpu,
+            mock.patch.object(
+                nn_func, "rms_norm", wraps=nn_func.rms_norm, autospec=True
+            ) as spy_tpu,
         ):
             y_tpu = norm(x_fp32)
         spy_tpu.assert_not_called()

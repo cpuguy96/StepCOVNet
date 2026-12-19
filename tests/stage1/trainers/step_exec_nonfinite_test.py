@@ -79,7 +79,8 @@ def _run_with_loss_fn(
     with mock.patch.object(
         step_exec,
         "compute_batch_loss",
-        side_effect=lambda **_kw: loss_fn(model),  # type: ignore[operator]
+        side_effect=lambda **_kw: loss_fn(model),  # type: ignore[operator],
+        autospec=True,
     ):
         mean_loss, _, _, _, _, _ = step_exec.run_train_epoch(
             epoch_num=1,

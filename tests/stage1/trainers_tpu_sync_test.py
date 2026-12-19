@@ -247,6 +247,7 @@ class ItgptTrainersTpuSyncTest(unittest.TestCase):
                 with mock.patch(
                     "stepcovnet.stage1.trainers.datasets.load_split_charts",
                     return_value=[mert_chart],
+                    autospec=True,
                 ):
                     trained_sc = trainers.train_placement(sc_run_exp, device="cpu")
                 assert trained_sc.draft_proj is not None
@@ -304,6 +305,7 @@ class ItgptTrainersTpuSyncTest(unittest.TestCase):
                 side_effect=lambda _ds, split: (
                     [mert_chart] if split == "train" else [rare_chart]
                 ),
+                autospec=True,
             ):
                 trained_v = trainers.train_placement(voc_exp, device="cpu")
             expected_v = trainers.losses.mine_beat_vocab_patterns([mert_chart], 6)
@@ -356,6 +358,7 @@ class ItgptTrainersTpuSyncTest(unittest.TestCase):
                 side_effect=lambda _ds, split: (
                     [mert_chart] if split == "train" else [rare_chart]
                 ),
+                autospec=True,
             ):
                 trained_m5 = trainers.train_placement(m5_exp, device="cpu")
             assert trained_m5.trans_head is not None
@@ -412,6 +415,7 @@ class ItgptTrainersTpuSyncTest(unittest.TestCase):
                     mock.patch(
                         "stepcovnet.stage1.trainers.datasets.load_split_charts",
                         return_value=[mert_chart],
+                        autospec=True,
                     ),
                     self.assertRaises(ValueError),
                 ):
@@ -500,20 +504,32 @@ class ItgptTrainersTpuSyncTest(unittest.TestCase):
                 ),
             )
             with (
-                mock.patch.object(runtime, "resolve_device", return_value=fake_tpu),
                 mock.patch.object(
-                    runtime, "prepare_model_for_tpu", side_effect=lambda m, d: m
+                    runtime, "resolve_device", return_value=fake_tpu, autospec=True
                 ),
                 mock.patch.object(
-                    runtime, "compile_for_device", side_effect=lambda m, d, **kw: m
+                    runtime,
+                    "prepare_model_for_tpu",
+                    side_effect=lambda m, d: m,
+                    autospec=True,
                 ),
                 mock.patch.object(
-                    trainers, "_compile_tpu_callable", side_effect=lambda fn, d: fn
+                    runtime,
+                    "compile_for_device",
+                    side_effect=lambda m, d, **kw: m,
+                    autospec=True,
+                ),
+                mock.patch.object(
+                    trainers,
+                    "_compile_tpu_callable",
+                    side_effect=lambda fn, d: fn,
+                    autospec=True,
                 ) as spy_tpu_fn,
                 mock.patch.object(
                     trainers,
                     "_apply_silence_negative_aug_impl",
                     side_effect=_spy_aug,
+                    autospec=True,
                 ),
                 mock.patch.object(
                     runtime,
@@ -523,28 +539,37 @@ class ItgptTrainersTpuSyncTest(unittest.TestCase):
                         if dt is not None
                         else contextlib.nullcontext()
                     ),
+                    autospec=True,
                 ),
                 mock.patch.object(
                     runtime,
                     "optimizer_step",
                     side_effect=lambda opt, d, **kw: opt.step(),
+                    autospec=True,
                 ) as spy_opt,
-                mock.patch.object(runtime, "mark_step") as spy_mark_step,
-                mock.patch.object(runtime, "synchronize"),
+                mock.patch.object(runtime, "mark_step", autospec=True) as spy_mark_step,
+                mock.patch.object(runtime, "synchronize", autospec=True),
                 mock.patch.object(
                     torch.nn.Module, "to", autospec=True, side_effect=_cpu_to
                 ),
                 mock.patch.object(
-                    trainers, "_move_batch", side_effect=_tpu_sim_move_batch
+                    trainers,
+                    "_move_batch",
+                    side_effect=_tpu_sim_move_batch,
+                    autospec=True,
                 ),
-                mock.patch.object(torch, "zeros", side_effect=_cpu_zeros),
+                mock.patch.object(
+                    torch, "zeros", side_effect=_cpu_zeros, autospec=True
+                ),
                 mock.patch(
                     "stepcovnet.stage1.trainers.datasets.load_split_charts",
                     return_value=charts,
+                    autospec=True,
                 ),
                 mock.patch(
                     "stepcovnet.stage1.trainers.evaluation.evaluate_slot48",
                     return_value=report,
+                    autospec=True,
                 ),
                 mock.patch(
                     "stepcovnet.stage1.trainers.evaluation.report_as_dict",
@@ -552,6 +577,7 @@ class ItgptTrainersTpuSyncTest(unittest.TestCase):
                         **r.as_dict(),
                         "weights": weights,
                     },
+                    autospec=True,
                 ),
             ):
                 trainers.train_placement(experiment, device="tpu")

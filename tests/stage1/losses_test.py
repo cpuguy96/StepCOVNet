@@ -332,6 +332,7 @@ class ItgptCalibratedLossesTest(unittest.TestCase):
             side_effect=AssertionError(
                 "compute_beat_vocab_targets must not call .item()"
             ),
+            autospec=True,
         ):
             y_vocab = losses.compute_beat_vocab_targets(targets, patterns)
         self.assertEqual(y_vocab.tolist(), [[0, 1, 5, 5]])

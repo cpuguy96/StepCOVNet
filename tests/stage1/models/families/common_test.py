@@ -67,7 +67,9 @@ class CommonTest(unittest.TestCase):
             mock.patch.object(
                 torch, "get_autocast_dtype", autospec=True, return_value=torch.float16
             ) as spy_dtype,
-            mock.patch.object(nn_func, "conv1d", wraps=nn_func.conv1d) as spy_conv1d,
+            mock.patch.object(
+                nn_func, "conv1d", wraps=nn_func.conv1d, autospec=True
+            ) as spy_conv1d,
         ):
             out = common.depthwise_conv1d(dw, x)
 

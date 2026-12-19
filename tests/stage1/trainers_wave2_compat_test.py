@@ -175,6 +175,7 @@ class ItgptTrainersWave2CompatTest(unittest.TestCase):
                 with mock.patch(
                     "stepcovnet.stage1.trainers.datasets.load_split_charts",
                     return_value=[mert_chart],
+                    autospec=True,
                 ):
                     trained = trainers.train_placement(experiment, device="cpu")
 
@@ -288,7 +289,9 @@ class ItgptTrainersWave2CompatTest(unittest.TestCase):
         )
         # TPU/XLA device must never trigger torch.compile(dynamic=True) / Inductor.
         with (
-            mock.patch.object(runtime, "is_tpu_device", return_value=True),
+            mock.patch.object(
+                runtime, "is_tpu_device", return_value=True, autospec=True
+            ),
             mock.patch.object(torch.nn.Module, "compile", autospec=True) as spy_compile,
         ):
             trainers.compile_placement_blocks(model)
@@ -300,7 +303,9 @@ class ItgptTrainersWave2CompatTest(unittest.TestCase):
         orig_threads = inductor_config.compile_threads
         try:
             inductor_config.compile_threads = 24
-            with mock.patch.object(runtime, "get_system_ram_gib", return_value=15.0):
+            with mock.patch.object(
+                runtime, "get_system_ram_gib", return_value=15.0, autospec=True
+            ):
                 effective = runtime.configure_inductor_for_host()
             self.assertEqual(effective, 2)
             self.assertEqual(inductor_config.compile_threads, 2)

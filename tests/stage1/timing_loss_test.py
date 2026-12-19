@@ -372,10 +372,12 @@ def test_train_placement_timing_losses_default_noop_and_active(
             mock.patch(
                 "stepcovnet.stage1.trainers.datasets.load_split_charts",
                 return_value=charts,
+                autospec=True,
             ),
             mock.patch(
                 "stepcovnet.stage1.trainers.evaluation.evaluate_slot48",
                 return_value=report,
+                autospec=True,
             ),
             mock.patch(
                 "stepcovnet.stage1.trainers.evaluation.report_as_dict",
@@ -383,6 +385,7 @@ def test_train_placement_timing_losses_default_noop_and_active(
                     **r.as_dict(),
                     "weights": weights,
                 },
+                autospec=True,
             ),
         ):
             trainers.train_placement(exp, device="cpu")

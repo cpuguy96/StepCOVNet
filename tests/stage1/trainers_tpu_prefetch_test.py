@@ -196,17 +196,26 @@ class ItgptTrainersTpuPrefetchTest(unittest.TestCase):
                 ),
             )
             with (
-                mock.patch.object(runtime, "resolve_device", return_value=fake_tpu),
                 mock.patch.object(
-                    runtime, "prepare_model_for_tpu", side_effect=lambda m, d: m
+                    runtime, "resolve_device", return_value=fake_tpu, autospec=True
                 ),
                 mock.patch.object(
-                    runtime, "compile_for_device", side_effect=lambda m, d, **kw: m
+                    runtime,
+                    "prepare_model_for_tpu",
+                    side_effect=lambda m, d: m,
+                    autospec=True,
+                ),
+                mock.patch.object(
+                    runtime,
+                    "compile_for_device",
+                    side_effect=lambda m, d, **kw: m,
+                    autospec=True,
                 ),
                 mock.patch.object(
                     trainers,
                     "_compile_tpu_callable",
                     side_effect=_inspect_tpu_compile,
+                    autospec=True,
                 ),
                 mock.patch.object(
                     losses.ItgptPlacementLoss,
@@ -218,6 +227,7 @@ class ItgptTrainersTpuPrefetchTest(unittest.TestCase):
                     losses,
                     "compute_beat_aux_loss",
                     side_effect=_spy_beat_aux_loss,
+                    autospec=True,
                 ),
                 mock.patch.object(
                     runtime,
@@ -227,28 +237,37 @@ class ItgptTrainersTpuPrefetchTest(unittest.TestCase):
                         if dt is not None
                         else contextlib.nullcontext()
                     ),
+                    autospec=True,
                 ),
                 mock.patch.object(
                     runtime,
                     "optimizer_step",
                     side_effect=lambda opt, d, **kw: opt.step(),
+                    autospec=True,
                 ),
-                mock.patch.object(runtime, "mark_step"),
-                mock.patch.object(runtime, "synchronize"),
+                mock.patch.object(runtime, "mark_step", autospec=True),
+                mock.patch.object(runtime, "synchronize", autospec=True),
                 mock.patch.object(
                     torch.nn.Module, "to", autospec=True, side_effect=_cpu_to
                 ),
                 mock.patch.object(
-                    trainers, "_move_batch", side_effect=_tpu_sim_move_batch
+                    trainers,
+                    "_move_batch",
+                    side_effect=_tpu_sim_move_batch,
+                    autospec=True,
                 ),
-                mock.patch.object(torch, "zeros", side_effect=_cpu_zeros),
+                mock.patch.object(
+                    torch, "zeros", side_effect=_cpu_zeros, autospec=True
+                ),
                 mock.patch(
                     "stepcovnet.stage1.trainers.datasets.load_split_charts",
                     return_value=charts,
+                    autospec=True,
                 ),
                 mock.patch(
                     "stepcovnet.stage1.trainers.evaluation.evaluate_slot48",
                     return_value=report,
+                    autospec=True,
                 ),
                 mock.patch(
                     "stepcovnet.stage1.trainers.evaluation.report_as_dict",
@@ -256,6 +275,7 @@ class ItgptTrainersTpuPrefetchTest(unittest.TestCase):
                         **r.as_dict(),
                         "weights": weights,
                     },
+                    autospec=True,
                 ),
             ):
                 trainers.train_placement(experiment, device="tpu")
@@ -355,10 +375,12 @@ class ItgptTrainersTpuPrefetchTest(unittest.TestCase):
                 mock.patch(
                     "stepcovnet.stage1.trainers.datasets.load_split_charts",
                     return_value=charts,
+                    autospec=True,
                 ),
                 mock.patch(
                     "stepcovnet.stage1.trainers.evaluation.evaluate_slot48",
                     return_value=report,
+                    autospec=True,
                 ),
                 mock.patch(
                     "stepcovnet.stage1.trainers.evaluation.report_as_dict",
@@ -366,6 +388,7 @@ class ItgptTrainersTpuPrefetchTest(unittest.TestCase):
                         **r.as_dict(),
                         "weights": weights,
                     },
+                    autospec=True,
                 ),
             ):
                 trainers.train_placement(experiment, device="cpu")
@@ -512,15 +535,26 @@ class ItgptTrainersTpuPrefetchTest(unittest.TestCase):
 
             with (
                 warnings.catch_warnings(record=True) as caught,
-                mock.patch.object(runtime, "resolve_device", return_value=fake_tpu),
                 mock.patch.object(
-                    runtime, "prepare_model_for_tpu", side_effect=lambda m, d: m
+                    runtime, "resolve_device", return_value=fake_tpu, autospec=True
                 ),
                 mock.patch.object(
-                    runtime, "compile_for_device", side_effect=lambda m, d, **kw: m
+                    runtime,
+                    "prepare_model_for_tpu",
+                    side_effect=lambda m, d: m,
+                    autospec=True,
                 ),
                 mock.patch.object(
-                    trainers, "_compile_tpu_callable", side_effect=_spy_tpu_compile
+                    runtime,
+                    "compile_for_device",
+                    side_effect=lambda m, d, **kw: m,
+                    autospec=True,
+                ),
+                mock.patch.object(
+                    trainers,
+                    "_compile_tpu_callable",
+                    side_effect=_spy_tpu_compile,
+                    autospec=True,
                 ),
                 mock.patch.object(
                     runtime,
@@ -530,29 +564,38 @@ class ItgptTrainersTpuPrefetchTest(unittest.TestCase):
                         if dt is not None
                         else contextlib.nullcontext()
                     ),
+                    autospec=True,
                 ),
                 mock.patch.object(
                     runtime,
                     "optimizer_step",
                     side_effect=lambda opt, d, **kw: opt.step(),
+                    autospec=True,
                 ),
-                mock.patch.object(runtime, "mark_step"),
-                mock.patch.object(runtime, "synchronize"),
+                mock.patch.object(runtime, "mark_step", autospec=True),
+                mock.patch.object(runtime, "synchronize", autospec=True),
                 mock.patch.object(
                     torch.nn.Module, "to", autospec=True, side_effect=_cpu_to
                 ),
                 mock.patch.object(torch.Tensor, "to", new=_cpu_tensor_to),
                 mock.patch.object(
-                    trainers, "_move_batch", side_effect=_tpu_sim_move_batch
+                    trainers,
+                    "_move_batch",
+                    side_effect=_tpu_sim_move_batch,
+                    autospec=True,
                 ),
-                mock.patch.object(torch, "zeros", side_effect=_cpu_zeros),
+                mock.patch.object(
+                    torch, "zeros", side_effect=_cpu_zeros, autospec=True
+                ),
                 mock.patch(
                     "stepcovnet.stage1.trainers.datasets.load_split_charts",
                     return_value=charts,
+                    autospec=True,
                 ),
                 mock.patch(
                     "stepcovnet.stage1.trainers.evaluation.evaluate_slot48",
                     return_value=report,
+                    autospec=True,
                 ) as spy_eval,
                 mock.patch(
                     "stepcovnet.stage1.trainers.evaluation.report_as_dict",
@@ -560,6 +603,7 @@ class ItgptTrainersTpuPrefetchTest(unittest.TestCase):
                         **r.as_dict(),
                         "weights": weights,
                     },
+                    autospec=True,
                 ),
             ):
                 warnings.simplefilter("always", UserWarning)

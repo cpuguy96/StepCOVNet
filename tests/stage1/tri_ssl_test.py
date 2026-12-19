@@ -469,7 +469,10 @@ class TriSslSupportTest(unittest.TestCase):
 
             val_charts = datasets.load_split_charts(exp.dataset, "val")
             with mock.patch.object(
-                datasets, "load_split_charts", wraps=datasets.load_split_charts
+                datasets,
+                "load_split_charts",
+                wraps=datasets.load_split_charts,
+                autospec=True,
             ) as mock_load:
                 teacher_cache_io.run_input_bundles_blend(
                     input_bundles=[bundle_path],
@@ -494,6 +497,7 @@ class TriSslSupportTest(unittest.TestCase):
                 ssl_features,
                 "load_or_extract_ssl_features_cached",
                 return_value=np.full((450, 10), 0.25, dtype=np.float32),
+                autospec=True,
             ) as mock_extract:
                 bt_primary, _, bt_by_sfx_nf = (
                     stage1_inference.prepare_beat_ssl_for_onset_model(
