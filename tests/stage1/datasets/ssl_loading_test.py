@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import pathlib
 import tempfile
+import types
 from unittest import mock
 
 import numpy as np
@@ -29,7 +30,9 @@ def test_lazy_dual_ssl_loader_preserves_page_cache_on_high_ram_when_ssd_full() -
         beat_times = np.array([0.0, 0.5, 1.0], dtype=np.float64)
 
         # High RAM + disk below floor -> skip POSIX_FADV_DONTNEED so OS caches raw .npy files.
-        low_disk = mock.Mock(free=dataset_cache.MIN_BEAT_CACHE_FREE_BYTES - 1)
+        low_disk = types.SimpleNamespace(
+            free=dataset_cache.MIN_BEAT_CACHE_FREE_BYTES - 1
+        )
         dontneed_high: list[object] = []
         with (
             mock.patch.object(
@@ -151,7 +154,9 @@ def test_lazy_dual_ssl_loader_returns_memmap_on_ssd_write_and_read() -> None:
         np.save(tmp / "song.sec.npy", np.full((100, 4), 2.0, dtype=np.float16))
         beat_times = np.array([0.0, 0.5, 1.0], dtype=np.float64)
         ssd_dir = tmp / "ssd"
-        plenty_disk = mock.Mock(free=dataset_cache.MIN_BEAT_CACHE_FREE_BYTES * 2)
+        plenty_disk = types.SimpleNamespace(
+            free=dataset_cache.MIN_BEAT_CACHE_FREE_BYTES * 2
+        )
         with mock.patch("shutil.disk_usage", return_value=plenty_disk, autospec=True):
             cache1 = dataset_cache.LazyMertBeatCache(max_songs=4)
             loader1 = ssl_loading._make_lazy_dual_ssl_loader(

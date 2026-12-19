@@ -13,6 +13,7 @@ from stepcovnet import runtime
 from stepcovnet.slot48 import constants as ddcl_constants
 from stepcovnet.slot48 import datasets as ddcl_datasets
 from stepcovnet.stage1 import config, constants, global_style, trainers
+from stepcovnet.stage1.evaluation import types as s1_eval_types
 from stepcovnet.stage1.models import families as arch_families
 
 MODERN_SIX_ARCHES = (
@@ -379,7 +380,7 @@ def test_config_and_trainer_warmstart_and_tpu_full_step() -> None:
         )
         for idx in range(2)
     ]
-    report = mock.Mock()
+    report = mock.create_autospec(s1_eval_types.Slot48EvalReport, instance=True)
     report.f1_at_05 = 0.50
     report.f1_max = 0.55
     report.best_threshold = 0.45

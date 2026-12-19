@@ -11,7 +11,7 @@ import torch
 from torch.nn import functional as nn_func
 
 from stepcovnet import runtime
-from stepcovnet.baselines.ddc import config, datasets, models, trainers
+from stepcovnet.baselines.ddc import config, datasets, evaluation, models, trainers
 
 
 def _synthetic_chart() -> datasets.PlacementChart:
@@ -79,7 +79,7 @@ class DdcTrainersTest(unittest.TestCase):
 
     def test_train_placement_writes_artifacts(self) -> None:
         chart = _synthetic_chart()
-        report = mock.Mock()
+        report = mock.create_autospec(evaluation.PlacementEvalReport, instance=True)
         report.as_dict.return_value = {"f_score_c": 0.1, "f_score_m": 0.2}
         with tempfile.TemporaryDirectory() as tmpdir:
             experiment = config.PlacementExperimentConfig(
@@ -135,7 +135,7 @@ class DdcTrainersTest(unittest.TestCase):
 
     def test_negative_one_steps_covers_valid_windows(self) -> None:
         chart = _synthetic_chart()  # first=10, last=70, nunroll=32 -> 30 windows
-        report = mock.Mock()
+        report = mock.create_autospec(evaluation.PlacementEvalReport, instance=True)
         report.as_dict.return_value = {"f_score_c": 0.1, "f_score_m": 0.2}
         with tempfile.TemporaryDirectory() as tmpdir:
             experiment = config.PlacementExperimentConfig(

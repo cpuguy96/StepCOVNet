@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import pathlib
 import tempfile
+import types
 import unittest
 from unittest import mock
 
@@ -226,7 +227,9 @@ class OnsetModelsTest(unittest.TestCase):
         self.assertFalse(onset_models.onset_model_supports_subslot_offset(m_off))
         self.assertTrue(onset_models.onset_model_supports_subslot_offset(m_on))
         self.assertFalse(
-            onset_models.onset_model_supports_subslot_offset(unittest.mock.Mock())
+            onset_models.onset_model_supports_subslot_offset(
+                types.SimpleNamespace(subslot_offset_head=True)
+            )
         )
         ens = onset_models.OnsetEnsembleModelWrapper(
             models=(m_off, m_on), weights=(0.5, 0.5)
@@ -244,7 +247,9 @@ class OnsetModelsTest(unittest.TestCase):
 
         m_off_24 = _Member(24, use_act=False)
         m_off_48 = _Member(48, use_act=False)
-        m_mock = mock.Mock(n_frames_per_beat=24)
+        m_mock = types.SimpleNamespace(
+            n_frames_per_beat=24, use_beat_this_activations=object()
+        )
         ens_off = onset_models.OnsetEnsembleModelWrapper(
             models=(m_off_24, m_off_48, m_mock), weights=(0.4, 0.4, 0.2)
         )

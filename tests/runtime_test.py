@@ -53,10 +53,22 @@ class RuntimeTests(unittest.TestCase):
         self,
     ) -> None:
         """Native TPU availability and sync use torch.accelerator instead of internal tpu API."""
-        fake_tpu_mod = mock.Mock()
-        fake_tpu_mod.is_available.side_effect = RuntimeError("internal only")
-        fake_tpu_mod.synchronize.side_effect = RuntimeError("internal only")
-        fake_acc = mock.Mock()
+
+        def _tpu_is_available() -> bool:
+            return False
+
+        def _tpu_synchronize() -> None:
+            return None
+
+        fake_tpu_mod = types.SimpleNamespace(
+            is_available=mock.create_autospec(
+                _tpu_is_available, side_effect=RuntimeError("internal only")
+            ),
+            synchronize=mock.create_autospec(
+                _tpu_synchronize, side_effect=RuntimeError("internal only")
+            ),
+        )
+        fake_acc = mock.create_autospec(torch.accelerator)
         fake_acc.is_available.return_value = True
         fake_acc.current_accelerator.return_value = types.SimpleNamespace(type="tpu")
         fake_tpu_dev = mock.Mock(spec=torch.device)
@@ -112,12 +124,24 @@ class RuntimeTests(unittest.TestCase):
         """Resolve explicit xla/tpu strings via mocked torch_xla module."""
         fake_xla = mock.Mock(spec=torch.device)
         fake_xla.type = "xla"
+
+        def _xla_device() -> torch.device:
+            return fake_xla
+
+        def _xla_sync() -> None:
+            return None
+
+        def _xla_optimizer_step(
+            optimizer: torch.optim.Optimizer, *, barrier: bool = False
+        ) -> None:
+            del optimizer, barrier
+
         fake_xla_mod = types.ModuleType("torch_xla")
-        fake_xla_mod.device = mock.Mock(return_value=fake_xla)  # type: ignore[attr-defined]
-        fake_xla_mod.sync = mock.Mock()  # type: ignore[attr-defined]
+        fake_xla_mod.device = mock.create_autospec(_xla_device, return_value=fake_xla)  # type: ignore[attr-defined]
+        fake_xla_mod.sync = mock.create_autospec(_xla_sync)  # type: ignore[attr-defined]
         fake_core_mod = types.ModuleType("torch_xla.core")
         fake_xm_mod = types.ModuleType("torch_xla.core.xla_model")
-        fake_xm_mod.optimizer_step = mock.Mock()  # type: ignore[attr-defined]
+        fake_xm_mod.optimizer_step = mock.create_autospec(_xla_optimizer_step)  # type: ignore[attr-defined]
 
         with (
             mock.patch.object(

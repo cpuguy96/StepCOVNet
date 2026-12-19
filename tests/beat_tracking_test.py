@@ -232,8 +232,9 @@ class BeatTrackerBackendsTest(unittest.TestCase):
                 librosa.__dict__,
                 {
                     "beat": types.SimpleNamespace(
-                        beat_track=mock.Mock(
-                            return_value=(np.array([150.0]), fake_beats)
+                        beat_track=mock.create_autospec(
+                            librosa.beat.beat_track,
+                            return_value=(np.array([150.0]), fake_beats),
                         )
                     )
                 },
@@ -445,8 +446,9 @@ class ItgptRawAudioGenerationTest(unittest.TestCase):
                 librosa.__dict__,
                 {
                     "beat": types.SimpleNamespace(
-                        beat_track=mock.Mock(
-                            return_value=(np.array([120.0]), fake_beats)
+                        beat_track=mock.create_autospec(
+                            librosa.beat.beat_track,
+                            return_value=(np.array([120.0]), fake_beats),
                         )
                     )
                 },

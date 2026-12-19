@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import pathlib
 import tempfile
+import types
 import unittest
 from unittest import mock
 
@@ -148,9 +149,11 @@ class DdcDatasetsTest(unittest.TestCase):
         spec = np.zeros((40, 80, 3), dtype=np.float32)
         times = np.array([0.10, 0.30], dtype=np.float64)
         entry = _entry("train", "song_a")
-        pack = mock.Mock()
-        pack.metadata.offset_sec = 0.0
-        pack.metadata.bpm_segments = [prep_models.BpmSegment(start_beat=0.0, bpm=120.0)]
+        pack = mock.create_autospec(prep_models.ParsedSongPack, instance=True)
+        pack.metadata = types.SimpleNamespace(
+            offset_sec=0.0,
+            bpm_segments=[prep_models.BpmSegment(start_beat=0.0, bpm=120.0)],
+        )
         with (
             mock.patch(
                 "stepcovnet.baselines.ddc.datasets.features.load_or_compute_ddc_logmel",
@@ -180,9 +183,11 @@ class DdcDatasetsTest(unittest.TestCase):
 
     def test_load_placement_chart_rejects_empty_onsets(self):
         spec = np.zeros((10, 80, 3), dtype=np.float32)
-        pack = mock.Mock()
-        pack.metadata.offset_sec = 0.0
-        pack.metadata.bpm_segments = [prep_models.BpmSegment(start_beat=0.0, bpm=120.0)]
+        pack = mock.create_autospec(prep_models.ParsedSongPack, instance=True)
+        pack.metadata = types.SimpleNamespace(
+            offset_sec=0.0,
+            bpm_segments=[prep_models.BpmSegment(start_beat=0.0, bpm=120.0)],
+        )
         with (
             mock.patch(
                 "stepcovnet.baselines.ddc.datasets.features.load_or_compute_ddc_logmel",

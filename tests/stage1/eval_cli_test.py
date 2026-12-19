@@ -8,7 +8,9 @@ from unittest import mock
 
 import numpy as np
 
+from stepcovnet.slot48 import dataset_cache as ddcl_dataset_cache
 from stepcovnet.stage1 import config, eval_cli
+from stepcovnet.stage1.evaluation import types as s1_eval_types
 
 
 class EvalItgptPlacementScriptTest(unittest.TestCase):
@@ -74,9 +76,11 @@ class EvalItgptPlacementScriptTest(unittest.TestCase):
             np.zeros((3,), dtype=np.float64),
             np.zeros((3, 3), dtype=np.float64),
         )
-        fake_chart = mock.Mock()
+        fake_chart = mock.create_autospec(ddcl_dataset_cache.DdclChart, instance=True)
         fake_chart.slots = np.zeros((4, 48), dtype=np.float32)
-        fake_report = mock.Mock()
+        fake_report = mock.create_autospec(
+            s1_eval_types.Slot48EvalReport, instance=True
+        )
         with tempfile.TemporaryDirectory() as tmpdir:
             tmp = pathlib.Path(tmpdir)
             cfg_path = tmp / "cfg.json"
@@ -176,7 +180,7 @@ class EvalItgptPlacementScriptTest(unittest.TestCase):
             np.zeros((3,), dtype=np.float64),
             np.zeros((3, 3), dtype=np.float64),
         )
-        fake_chart = mock.Mock()
+        fake_chart = mock.create_autospec(ddcl_dataset_cache.DdclChart, instance=True)
         fake_chart.n_beats = 4
         fake_chart.song_key = "pack/song"
         fake_chart.difficulty = "hard"
@@ -210,7 +214,9 @@ class EvalItgptPlacementScriptTest(unittest.TestCase):
                 hold_dur_head=None,
                 jump_event_head=False,
             )
-            fake_grounding = mock.Mock()
+            fake_grounding = mock.create_autospec(
+                s1_eval_types.AudioGroundingReport, instance=True
+            )
             fake_grounding.as_dict.return_value = {"zeros": {"n_pred": 0}}
             with (
                 mock.patch.object(

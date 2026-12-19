@@ -769,7 +769,9 @@ class ItgptDatasetsTest(unittest.TestCase):
                 mert_cache_dtype="float16",
                 beat_cache_dir=beat_dir,
             )
-            low_usage = mock.Mock(free=ddcl_dataset_cache.MIN_BEAT_CACHE_FREE_BYTES - 1)
+            low_usage = types.SimpleNamespace(
+                free=ddcl_dataset_cache.MIN_BEAT_CACHE_FREE_BYTES - 1
+            )
             with mock.patch("shutil.disk_usage", return_value=low_usage, autospec=True):
                 out = loader(2)
             self.assertEqual(out.shape, (2, 8, 8))

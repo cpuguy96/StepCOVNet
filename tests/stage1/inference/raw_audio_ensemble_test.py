@@ -165,13 +165,13 @@ class ItgptRawAudioEnsembleTest(unittest.TestCase):
                 np.testing.assert_allclose(pack_onsets[diff_name], [0.5])
 
     def test_cross_backbone_onset_ensemble_loads_each_suffix_once(self):
-        m_mert = mock.Mock(
+        m_mert = types.SimpleNamespace(
             n_frames_per_beat=24,
             max_beats=1024,
             use_transient_stream=False,
             mert_cache_suffix=".mert_l2_6_10_16.npy",
         )
-        m_omar = mock.Mock(
+        m_omar = types.SimpleNamespace(
             n_frames_per_beat=24,
             max_beats=1024,
             use_transient_stream=False,

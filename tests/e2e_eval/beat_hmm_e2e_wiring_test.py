@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import pathlib
 import tempfile
+import types
 import unittest
 from unittest import mock
 
@@ -663,7 +664,9 @@ class BeatHmmE2eWiringTest(unittest.TestCase):
                 mock.patch.object(
                     gen_pipeline.selection_audio,
                     "build_selection_chart_for_onsets",
-                    side_effect=lambda onsets, **_kw: mock.Mock(times_sec=onsets),
+                    side_effect=lambda onsets, **_kw: types.SimpleNamespace(
+                        times_sec=onsets
+                    ),
                     autospec=True,
                 ),
                 mock.patch.object(

@@ -148,12 +148,20 @@ class PresetLoadingTest(unittest.TestCase):
                 root, multi_stage1=False, multi_stage2=False, with_meta_stacker=False
             )
             bt_mod = SimpleNamespace(
-                load_onset_model_auto=mock.Mock(return_value="s1_solo"),
-                load_onset_models_auto=mock.Mock(return_value="s1_ens"),
+                load_onset_model_auto=mock.create_autospec(
+                    stage1_inference.load_onset_model_auto, return_value="s1_solo"
+                ),
+                load_onset_models_auto=mock.create_autospec(
+                    stage1_inference.load_onset_models_auto, return_value="s1_ens"
+                ),
             )
             gen_mod = SimpleNamespace(
-                load_arrow_model_auto=mock.Mock(return_value="s2_solo"),
-                load_arrow_models_auto=mock.Mock(return_value="s2_ens"),
+                load_arrow_model_auto=mock.create_autospec(
+                    generator.load_arrow_model_auto, return_value="s2_solo"
+                ),
+                load_arrow_models_auto=mock.create_autospec(
+                    generator.load_arrow_models_auto, return_value="s2_ens"
+                ),
             )
             self.assertEqual(
                 preset_loading.load_preset_stage1_model(
@@ -246,9 +254,8 @@ class PresetLoadingTest(unittest.TestCase):
             manifest = presets.save_preset(preset, root / "sample.json")
             out_sm = root / "out.sm"
 
-            fake_output = SimpleNamespace(
-                generate_sm_output=mock.Mock(return_value="#TITLE:Test;\n")
-            )
+            fake_output = mock.create_autospec(generator.OutputData, instance=True)
+            fake_output.generate_sm_output.return_value = "#TITLE:Test;\n"
             with (
                 mock.patch.object(
                     presets, "repo_root", return_value=root, autospec=True
@@ -306,17 +313,26 @@ class PresetLoadingTest(unittest.TestCase):
             out_sm = root / "ui_out.sm"
             rq: queue.Queue = queue.Queue()
 
-            fake_out = SimpleNamespace(
-                generate_sm_output=mock.Mock(return_value="#TITLE:UI;\n")
-            )
+            fake_out = mock.create_autospec(generator.OutputData, instance=True)
+            fake_out.generate_sm_output.return_value = "#TITLE:UI;\n"
             bt_mod = SimpleNamespace(
-                load_onset_model_auto=mock.Mock(return_value="s1_solo"),
-                load_onset_models_auto=mock.Mock(return_value="s1_ens"),
+                load_onset_model_auto=mock.create_autospec(
+                    stage1_inference.load_onset_model_auto, return_value="s1_solo"
+                ),
+                load_onset_models_auto=mock.create_autospec(
+                    stage1_inference.load_onset_models_auto, return_value="s1_ens"
+                ),
             )
             gen_mod = SimpleNamespace(
-                load_arrow_model_auto=mock.Mock(return_value="s2_solo"),
-                load_arrow_models_auto=mock.Mock(return_value="s2_ens"),
-                generate_output_data=mock.Mock(return_value=fake_out),
+                load_arrow_model_auto=mock.create_autospec(
+                    generator.load_arrow_model_auto, return_value="s2_solo"
+                ),
+                load_arrow_models_auto=mock.create_autospec(
+                    generator.load_arrow_models_auto, return_value="s2_ens"
+                ),
+                generate_output_data=mock.create_autospec(
+                    generator.generate_output_data, return_value=fake_out
+                ),
             )
             with mock.patch.object(
                 presets, "repo_root", return_value=root, autospec=True

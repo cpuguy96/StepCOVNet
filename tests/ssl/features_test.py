@@ -444,7 +444,7 @@ class OmarRqAndMuQBackbonesTest(unittest.TestCase):
                     )
                     for idx in range(13)
                 )
-                return mock.Mock(hidden_states=states)
+                return types.SimpleNamespace(hidden_states=states)
 
         with (
             mock.patch.object(
@@ -563,16 +563,33 @@ class SslModelCacheBehaviorTest(unittest.TestCase):
                     )
                     for idx in range(13)
                 )
-                return mock.Mock(hidden_states=states)
+                return types.SimpleNamespace(hidden_states=states)
+
+        def _fake_from_pretrained(
+            pretrained_model_name_or_path: str, *, trust_remote_code: bool = False
+        ) -> object:
+            del pretrained_model_name_or_path, trust_remote_code
+
+        def _fake_muq_from_pretrained(pretrained_model_name_or_path: str) -> object:
+            del pretrained_model_name_or_path
+
+        def _fake_get_model(*, model_id: str, device: str) -> object:
+            del model_id, device
 
         fake_wave = np.random.randn(24000).astype(np.float32)
         fake_hidden = np.ones((10, constants.MERT_HIDDEN_SIZE), dtype=np.float32)
-        mert_from_pretrained = mock.Mock(side_effect=lambda *a, **kw: _DummyModule())
-        proc_from_pretrained = mock.Mock(
-            side_effect=lambda *a, **kw: mock.Mock(spec=[])
+        mert_from_pretrained = mock.create_autospec(
+            _fake_from_pretrained, side_effect=lambda *a, **kw: _DummyModule()
         )
-        muq_from_pretrained = mock.Mock(side_effect=lambda *a, **kw: _DummyModule())
-        omar_get_model = mock.Mock(side_effect=lambda *a, **kw: _DummyModule())
+        proc_from_pretrained = mock.create_autospec(
+            _fake_from_pretrained, side_effect=lambda *a, **kw: mock.Mock(spec=[])
+        )
+        muq_from_pretrained = mock.create_autospec(
+            _fake_muq_from_pretrained, side_effect=lambda *a, **kw: _DummyModule()
+        )
+        omar_get_model = mock.create_autospec(
+            _fake_get_model, side_effect=lambda *a, **kw: _DummyModule()
+        )
 
         fake_transformers = types.SimpleNamespace(
             Wav2Vec2FeatureExtractor=types.SimpleNamespace(
@@ -663,8 +680,15 @@ class SslModelCacheBehaviorTest(unittest.TestCase):
             created_refs.append(weakref.ref(m))
             return m
 
+        def _fake_muq_from_pretrained(pretrained_model_name_or_path: str) -> object:
+            del pretrained_model_name_or_path
+
         fake_muq = types.SimpleNamespace(
-            MuQ=types.SimpleNamespace(from_pretrained=mock.Mock(side_effect=_make_muq))
+            MuQ=types.SimpleNamespace(
+                from_pretrained=mock.create_autospec(
+                    _fake_muq_from_pretrained, side_effect=_make_muq
+                )
+            )
         )
         with (
             _patch_sys_modules({"muq": fake_muq}),
