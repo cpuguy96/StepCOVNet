@@ -17,7 +17,14 @@ try:
 except ImportError:  # pragma: no cover - optional dependency guard
     threadpoolctl = None  # type: ignore[assignment]
 
-from stepcovnet.stage2 import config, constants, hold_state, motif, motif_audio
+from stepcovnet.stage2 import (
+    config,
+    constants,
+    hold_state,
+    motif,
+    motif_audio,
+    motif_index,
+)
 from stepcovnet.stage2.datasets import audio, aux_disk_cache
 from stepcovnet.stage2.datasets import chart as chart_mod
 
@@ -597,8 +604,10 @@ def precompute_selection_aux(
         if int(num_workers) > 0:
             eff_workers = int(num_workers)
         else:
+            avail_ram = aux_disk_cache._available_ram_bytes()
+            max_auto = 16 if (avail_ram is None or avail_ram >= 8 * 1024**3) else 8
             eff_workers = min(
-                8,
+                max_auto,
                 max(1, os.cpu_count() or 1),
                 max(1, int(dataset_config.lazy_audio_cache_size) // 4),
             )
@@ -617,22 +626,81 @@ def precompute_selection_aux(
                 if not need_any_audio:
                     return
 
-                first_chart: chart_mod.SelectionChart | None = None
-                first_audio: np.ndarray | None = None
-                song_frame_norms: np.ndarray | None = None
-                if need_accent:
-                    uncached_acc = [
+                uncached_acc = (
+                    [
                         c
                         for c in group
                         if c._mert_accent_cache is None
                         or c._mert_accent_cache[0] != r_cfg
                     ]
-                    if uncached_acc:
-                        first_chart = uncached_acc[0]
-                        first_audio = first_chart.load_song_audio()
-                        song_frame_norms = _compute_group_frame_norms(
-                            first_audio, uncached_acc
-                        )
+                    if need_accent
+                    else []
+                )
+                uncached_s2n = (
+                    [
+                        c
+                        for c in group
+                        if c._sustain_to_next_cache is None
+                        or c._sustain_to_next_cache[0] != r_cfg
+                    ]
+                    if need_s2n
+                    else []
+                )
+                uncached_motif = (
+                    [
+                        c
+                        for c in group
+                        if c._motif_index_cache is None
+                        or c._motif_index_cache[0] != motif_cache_key
+                    ]
+                    if need_motif
+                    else []
+                )
+                uncached_pooled = (
+                    [
+                        c
+                        for c in group
+                        if c._ddcl_mert_pooled_cache is None
+                        or c._ddcl_mert_pooled_cache[0] != r_cfg
+                    ]
+                    if need_pooled
+                    else []
+                )
+                if not (
+                    uncached_acc or uncached_s2n or uncached_motif or uncached_pooled
+                ):
+                    return
+
+                first_chart = (
+                    uncached_acc or uncached_motif or uncached_s2n or uncached_pooled
+                )[0]
+                raw_audio = first_chart.load_song_audio()
+                # Materialize mmap once sequentially into transient local RAM to avoid
+                # repeated 4KB page faults and cross-thread mmap_lock contention.
+                work_audio = (
+                    np.array(raw_audio, copy=True)
+                    if isinstance(raw_audio, np.memmap)
+                    else raw_audio
+                )
+                song_frame_norms = (
+                    _compute_group_frame_norms(work_audio, uncached_acc)
+                    if uncached_acc
+                    else None
+                )
+                song_motif_embs: np.ndarray | None = None
+                if (
+                    uncached_motif
+                    and work_audio is not None
+                    and work_audio.shape[0] > 0
+                    and (
+                        len(uncached_motif) >= 2
+                        or uncached_motif[0].n_steps * 5
+                        >= int(0.6 * int(work_audio.shape[0]))
+                    )
+                ):
+                    song_motif_embs = motif_index.compute_song_motif_embeddings(
+                        work_audio
+                    )
 
                 for chart in group:
                     miss_acc = need_accent and (
@@ -654,21 +722,16 @@ def precompute_selection_aux(
                     if not (miss_acc or miss_s2n or miss_motif or miss_pooled):
                         continue
 
-                    song_audio = (
-                        first_audio
-                        if (first_audio is not None and chart is first_chart)
-                        else chart.load_song_audio()
-                    )
+                    song_audio = work_audio
                     pre: np.ndarray | None = None
                     post: np.ndarray | None = None
 
                     if miss_acc:
-                        norms = song_frame_norms if song_audio is first_audio else None
                         acc, pre, post = motif_audio.compute_mert_accent_with_means(
                             song_audio,
                             chart.times_sec,
                             radius=r_cfg,
-                            precomputed_frame_norms=norms,
+                            precomputed_frame_norms=song_frame_norms,
                         )
                         acc.setflags(write=False)
                         chart._mert_accent_cache = (r_cfg, acc)
@@ -699,6 +762,7 @@ def precompute_selection_aux(
                             top_k=motif_cache_key[2],
                             fallback_min_lag_beats=motif_cache_key[3],
                             fallback_min_sim=motif_cache_key[4],
+                            precomputed_win_embs=song_motif_embs,
                         )
                         chart._motif_index_cache = (motif_cache_key, idx)
 
@@ -760,7 +824,9 @@ def precompute_selection_aux(
                 blas_ctx,
                 concurrent.futures.ThreadPoolExecutor(max_workers=eff_workers) as pool,
             ):
-                for _ in pool.map(_warm_song_group, song_groups):
+                futs = [pool.submit(_warm_song_group, grp) for grp in song_groups]
+                for fut in concurrent.futures.as_completed(futs):
+                    fut.result()
                     done_songs += 1
                     _maybe_log_progress()
         else:

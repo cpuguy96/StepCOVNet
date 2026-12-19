@@ -92,6 +92,41 @@ def _select_top_k_masked(
     return cand_idx, cand_sim
 
 
+def compute_song_motif_embeddings(
+    song_audio: np.ndarray,
+) -> np.ndarray:
+    """Precompute unit-normalized 11-frame boxcar phrase embeddings for every frame.
+
+    Uses contiguous float32 slice accumulation (zero ``(U, 11, D)`` fancy-index
+    temporary allocation) so multi-difficulty charts of the same song share one
+    exact ``(F, D_flat)`` lookup table.
+
+    Args:
+        song_audio: 100 Hz feature array shaped ``(F, D)`` or ``(F, L, D)``.
+
+    Returns:
+        Float32 array shaped ``(F, D_flat)`` with L2-normalized 11-frame means.
+    """
+    n_frames = int(song_audio.shape[0])
+    if n_frames == 0:
+        feat_dim = int(np.prod(song_audio.shape[1:])) if song_audio.ndim > 1 else 1
+        return np.zeros((0, feat_dim), dtype=np.float32)
+    pad_half = 5
+    win_len = 2 * pad_half + 1
+    f32 = np.asarray(song_audio, dtype=np.float32)
+    padded = np.empty((n_frames + 2 * pad_half, *f32.shape[1:]), dtype=np.float32)
+    padded[:pad_half] = f32[0]
+    padded[pad_half : pad_half + n_frames] = f32
+    padded[pad_half + n_frames :] = f32[-1]
+    win_mean = np.zeros_like(f32)
+    for off in range(win_len):
+        win_mean += padded[off : off + n_frames]
+    win_mean *= np.float32(1.0 / float(win_len))
+    if win_mean.ndim == 3:
+        win_mean = motif_audio._l2_normalize_rows(win_mean).reshape(n_frames, -1)
+    return motif_audio._l2_normalize_rows(win_mean)
+
+
 def compute_causal_motif_index(
     song_audio: np.ndarray | None,
     times_sec: np.ndarray,
@@ -109,6 +144,7 @@ def compute_causal_motif_index(
     hop_sec: float = constants.MEL_HOP_SEC,
     audio_corruption: str = constants.GROUNDING_NONE,
     corruption_seed: int = 0,
+    precomputed_win_embs: np.ndarray | None = None,
 ) -> CausalMotifIndex:
     """Find best strictly earlier phrase-MERT + rhythm-matched step(s) ``t' < t``.
 
@@ -180,7 +216,6 @@ def compute_causal_motif_index(
     if mode == constants.GROUNDING_SHUFFLE:
         perm = np.random.default_rng(int(corruption_seed)).permutation(n_steps)
 
-    # Deduplicate frame centers across the 5 beat offsets before gathering/normalizing.
     beat_secs = np.asarray(_MOTIF_BEAT_OFFSETS, dtype=np.float64) * sec_per_beat
     centers = np.clip(
         np.rint(
@@ -189,17 +224,26 @@ def compute_causal_motif_index(
         0,
         n_frames - 1,
     )
-    u_centers, inv_c = np.unique(centers, return_inverse=True)
-    u_grid = np.clip(
-        u_centers[:, np.newaxis] + win_offs[np.newaxis, :], 0, n_frames - 1
-    )
-    u_chunk = song_audio[u_grid].mean(axis=1, dtype=np.float32)
-    if u_chunk.ndim == 3:
-        u_chunk = motif_audio._l2_normalize_rows(u_chunk).reshape(
-            int(u_centers.shape[0]), -1
+    if (
+        precomputed_win_embs is not None
+        and int(precomputed_win_embs.shape[0]) == n_frames
+    ):
+        embs = precomputed_win_embs[centers]
+    else:
+        # Deduplicate centers and accumulate 11 offsets in-place (avoids (U,11,D) temp).
+        u_centers, inv_c = np.unique(centers, return_inverse=True)
+        u_acc = np.zeros(
+            (int(u_centers.shape[0]), *song_audio.shape[1:]), dtype=np.float32
         )
-    u_emb = motif_audio._l2_normalize_rows(u_chunk)
-    embs = u_emb[inv_c].reshape(len(_MOTIF_BEAT_OFFSETS), n_steps, -1)
+        for off in win_offs:
+            u_acc += song_audio[np.clip(u_centers + off, 0, n_frames - 1)]
+        u_acc *= np.float32(1.0 / float(len(win_offs)))
+        if u_acc.ndim == 3:
+            u_acc = motif_audio._l2_normalize_rows(u_acc).reshape(
+                int(u_centers.shape[0]), -1
+            )
+        u_emb = motif_audio._l2_normalize_rows(u_acc)
+        embs = u_emb[inv_c].reshape(len(_MOTIF_BEAT_OFFSETS), n_steps, -1)
     stacked = np.transpose(embs, (1, 0, 2)).reshape(n_steps, -1)
     if perm is not None:
         stacked = stacked[perm]
@@ -301,4 +345,5 @@ __all__ = [
     "DEFAULT_MOTIF_TOP_K",
     "DEFAULT_MOTIF_V3_TOP_K",
     "compute_causal_motif_index",
+    "compute_song_motif_embeddings",
 ]
