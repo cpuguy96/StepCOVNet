@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import logging
 import math
 import pathlib
 from typing import Any
@@ -15,6 +16,8 @@ from stepcovnet import e2e_eval
 from stepcovnet.stage1 import inference as stage1_inference
 from stepcovnet.stage2 import evaluation as selection_eval
 from stepcovnet.stage2.evaluation import sampling
+
+logger = logging.getLogger(__name__)
 
 
 def _checkpoint_uses_struct_bar(checkpoint_path: str | pathlib.Path) -> bool:
@@ -29,9 +32,19 @@ def _checkpoint_uses_struct_bar(checkpoint_path: str | pathlib.Path) -> bool:
         except TypeError:
             try:
                 payload = torch.load(path, map_location="cpu", weights_only=False)
-            except Exception:  # noqa: BLE001
+            except Exception as exc:  # noqa: BLE001
+                logger.warning(
+                    "Failed to inspect checkpoint metadata %s (%s); falling back to companion JSON.",
+                    path,
+                    exc,
+                )
                 payload = None
-        except Exception:  # noqa: BLE001
+        except Exception as exc:  # noqa: BLE001
+            logger.warning(
+                "Failed to inspect checkpoint metadata %s (%s); falling back to companion JSON.",
+                path,
+                exc,
+            )
             payload = None
         if isinstance(payload, dict):
             model_cfg = payload.get("model_config")

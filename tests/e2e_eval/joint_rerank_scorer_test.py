@@ -506,6 +506,14 @@ def test_truncated_history_preserves_hold_state_and_target_density() -> None:
         )
         == 3
     )
+    # Pre-truncated history whose first event on panel 0 is a hold_end (quaternary '3000' -> 192).
+    hold_end_code = 3 * (4**3)
+    assert (
+        joint_rerank_scorer._resolve_pre_trunc_hold_bits(
+            np.array([0, hold_end_code, 0], dtype=np.int64), keep=3, init_hold_bits=0
+        )
+        == 1
+    )
 
     # Verify build_stage2_window_scorer passes preserved hold_states after truncation.
     wrapper = _make_tiny_selection_wrapper(seed=9)

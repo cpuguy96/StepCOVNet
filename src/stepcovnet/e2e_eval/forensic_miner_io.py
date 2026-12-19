@@ -183,29 +183,45 @@ def _s1_decode_kwargs(d: collections.abc.Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
-def compute_onset_fingerprint_at_root(
+def _resolve_onset_paths_and_struct_bar(
+    onset_paths: collections.abc.Sequence[str],
+    data_root: pathlib.Path | None,
+) -> tuple[list[str], list[bool]]:
+    """Stat relative onset paths under ``data_root`` and check ``use_struct_bar`` once."""
+    resolved: list[str] = []
+    struct_bar_flags: list[bool] = []
+    for raw in onset_paths:
+        rel_p = pathlib.Path(raw)
+        stat_p = (
+            rel_p if (rel_p.is_absolute() or data_root is None) else data_root / rel_p
+        )
+        tag = (
+            f"{stat_p.stat().st_mtime_ns}:{stat_p.stat().st_size}"
+            if stat_p.is_file()
+            else "missing"
+        )
+        resolved.append(f"{rel_p.as_posix()}@{tag}")
+        struct_bar_flags.append(eval_cli_helpers._checkpoint_uses_struct_bar(stat_p))
+    return resolved, struct_bar_flags
+
+
+def _compute_onset_fp_and_struct_bar(
     *,
     meta: collections.abc.Mapping[str, Any],
     dec: collections.abc.Mapping[str, Any],
     data_root: pathlib.Path | None,
-) -> str:
-    """Compute a thread-safe Stage-1 onset fingerprint resolved at ``data_root``.
-
-    Matches :func:`stepcovnet.e2e_eval.eval_cli_helpers.compute_onset_fingerprint`
-    bit-for-bit without mutating the process working directory.
-
-    Args:
-        meta: Eval report ``metadata`` mapping with onset model paths/weights.
-        dec: Eval report ``decoding`` mapping with Stage-1 decoding parameters.
-        data_root: Optional root directory used to ``stat()`` relative paths.
-    """
+) -> tuple[str, bool]:
+    """Return ``(onset_fingerprint, any_use_struct_bar)`` without double-loading checkpoints."""
     s1_kw = _s1_decode_kwargs(dec)
     onset_paths = list(meta.get("onset_model_paths") or [])
     onset_weights = list(meta.get("onset_weights") or [])
     beat_tracker = str(dec.get("beat_tracker", "auto"))
     snap_beats = bool(dec.get("snap_beats", True))
     if data_root is None or data_root.resolve() == pathlib.Path.cwd().resolve():
-        return eval_cli_helpers.compute_onset_fingerprint(
+        struct_bar_flags = [
+            eval_cli_helpers._checkpoint_uses_struct_bar(p) for p in onset_paths
+        ]
+        fp = eval_cli_helpers.compute_onset_fingerprint(
             onset_paths=onset_paths,
             onset_weights=onset_weights,
             onset_hold_weights=meta.get("onset_hold_weights"),
@@ -214,18 +230,10 @@ def compute_onset_fingerprint_at_root(
             snap_beats=snap_beats,
             **s1_kw,
         )
-    resolved: list[str] = []
-    struct_bar_flags: list[bool] = []
-    for raw in onset_paths:
-        rel_p = pathlib.Path(raw)
-        stat_p = rel_p if rel_p.is_absolute() else data_root / rel_p
-        tag = (
-            f"{stat_p.stat().st_mtime_ns}:{stat_p.stat().st_size}"
-            if stat_p.is_file()
-            else "missing"
-        )
-        resolved.append(f"{rel_p.as_posix()}@{tag}")
-        struct_bar_flags.append(eval_cli_helpers._checkpoint_uses_struct_bar(stat_p))
+        return fp, any(struct_bar_flags)
+    resolved, struct_bar_flags = _resolve_onset_paths_and_struct_bar(
+        onset_paths, data_root
+    )
     fp_payload: dict[str, Any] = {
         "onset_paths": resolved,
         "onset_weights": [float(w) for w in onset_weights],
@@ -258,9 +266,32 @@ def compute_onset_fingerprint_at_root(
     if s1_kw["s1_quiet_rel_db"] is not None:
         fp_payload["s1_quiet_rel_db"] = float(s1_kw["s1_quiet_rel_db"])
         fp_payload["s1_quiet_window_sec"] = float(s1_kw["s1_quiet_window_sec"])
-    return hashlib.sha256(
+    fp = hashlib.sha256(
         json.dumps(fp_payload, sort_keys=True).encode("utf-8")
     ).hexdigest()[:16]
+    return fp, any(struct_bar_flags)
+
+
+def compute_onset_fingerprint_at_root(
+    *,
+    meta: collections.abc.Mapping[str, Any],
+    dec: collections.abc.Mapping[str, Any],
+    data_root: pathlib.Path | None,
+) -> str:
+    """Compute a thread-safe Stage-1 onset fingerprint resolved at ``data_root``.
+
+    Matches :func:`stepcovnet.e2e_eval.eval_cli_helpers.compute_onset_fingerprint`
+    bit-for-bit without mutating the process working directory.
+
+    Args:
+        meta: Eval report ``metadata`` mapping with onset model paths/weights.
+        dec: Eval report ``decoding`` mapping with Stage-1 decoding parameters.
+        data_root: Optional root directory used to ``stat()`` relative paths.
+    """
+    fp, _uses_sb = _compute_onset_fp_and_struct_bar(
+        meta=meta, dec=dec, data_root=data_root
+    )
+    return fp
 
 
 def maybe_build_s1_cache(
@@ -290,13 +321,28 @@ def maybe_build_s1_cache(
     if not s1_cache_dir.is_dir():
         return None, False
     dec, meta = payload.get("decoding") or {}, payload.get("metadata") or {}
-    fp = onset_fingerprint or (
-        compute_onset_fingerprint_at_root(meta=meta, dec=dec, data_root=data_root)
-        if meta.get("onset_model_paths")
-        else ""
-    )
+    onset_paths = list(meta.get("onset_model_paths") or [])
+    if onset_fingerprint:
+        fp = onset_fingerprint
+        use_struct_bar = any(
+            eval_cli_helpers._checkpoint_uses_struct_bar(
+                pathlib.Path(p)
+                if (pathlib.Path(p).is_absolute() or data_root is None)
+                else data_root / p
+            )
+            for p in onset_paths
+        )
+    elif onset_paths:
+        fp, use_struct_bar = _compute_onset_fp_and_struct_bar(
+            meta=meta, dec=dec, data_root=data_root
+        )
+    else:
+        fp, use_struct_bar = "", False
     cache = stage1_cache.E2eStage1Cache(
-        s1_cache_dir, onset_fingerprint=fp, **_s1_decode_kwargs(dec)
+        s1_cache_dir,
+        onset_fingerprint=fp,
+        use_struct_bar=use_struct_bar,
+        **_s1_decode_kwargs(dec),
     )
     return cache, True
 

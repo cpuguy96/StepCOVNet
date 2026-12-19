@@ -426,6 +426,40 @@ def test_real_eval_rejects_positive_clip_sec() -> None:
         )
 
 
+def _fake_gate_report() -> dict[str, object]:
+    return {
+        "schema_version": 1,
+        "created_utc": "2026-12-19T00:00:00Z",
+        "suite_name": "allpad_mg_id_canary",
+        "mode": types.MODE_E2E,
+        "dry_run": False,
+        "firewall_checked": True,
+        "synthetic_data_saved": False,
+        "seed": 123,
+        "n_songs": 1,
+        "song_keys": ["synth/00"],
+        "baseline_metrics": {
+            "ev_f1_20ms": 0.9,
+            "matched_hold_f1": 0.8,
+            "matched_jump_f1": 0.8,
+            "density_ratio": 1.0,
+        },
+        "thresholds": dataclasses.asdict(adversarial_audio.InvarianceThresholds()),
+        "transforms": [],
+        "invariance_score": 1.0,
+        "min_variant_score": 1.0,
+        "worst_variant": "none",
+        "verdict": adversarial_audio.VERDICT_PASS,
+        "breaches": [],
+        "total_elapsed_s": 0.01,
+        "timings": {
+            "baseline_eval_ms": 1.0,
+            "transform_ms_by_family": {},
+            "total_elapsed_s": 0.01,
+        },
+    }
+
+
 def test_cli_main_forwards_preset_decoding_config() -> None:
     mod = _load_eval_script()
     songs, _audio = adversarial_audio.build_synthetic_canary_songs(
@@ -459,19 +493,7 @@ def test_cli_main_forwards_preset_decoding_config() -> None:
 
     def fake_gate(*_args, **kwargs):
         captured.update(kwargs)
-        return {
-            "schema_version": 1,
-            "suite_name": "allpad_mg_id_canary",
-            "verdict": adversarial_audio.VERDICT_PASS,
-            "invariance_score": 1.0,
-            "min_variant_score": 1.0,
-            "worst_variant": "none",
-            "n_songs": 1,
-            "dry_run": False,
-            "total_elapsed_s": 0.01,
-            "transforms": [],
-            "breaches": [],
-        }
+        return _fake_gate_report()
 
     with (
         mock.patch.object(dataset, "load_e2e_song_groups", return_value=songs),
@@ -548,19 +570,7 @@ def test_cli_rejects_explicit_positive_clip_sec_and_supports_cache_opt_in() -> N
 
     def fake_gate(*_args, **kwargs):
         captured.update(kwargs)
-        return {
-            "schema_version": 1,
-            "suite_name": "allpad_mg_id_canary",
-            "verdict": adversarial_audio.VERDICT_PASS,
-            "invariance_score": 1.0,
-            "min_variant_score": 1.0,
-            "worst_variant": "none",
-            "n_songs": 1,
-            "dry_run": False,
-            "total_elapsed_s": 0.01,
-            "transforms": [],
-            "breaches": [],
-        }
+        return _fake_gate_report()
 
     champion = presets.load_preset("champion")
     with (

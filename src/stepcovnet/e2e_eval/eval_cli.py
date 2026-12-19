@@ -682,12 +682,30 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
+        "--inductor_min_bucket_count",
+        type=int,
+        default=4,
+        help=(
+            "Minimum super-batches in a bucket to trigger auto TorchInductor "
+            "compilation when step totals are absent (default 4)."
+        ),
+    )
+    parser.add_argument(
         "--inductor_long_seq_bucket_len",
         type=int,
         default=2048,
         help=(
             "Minimum Stage-2 bucket length to auto-compile with TorchInductor "
             "across >=2 super-batches (default 2048; <=0 disables)."
+        ),
+    )
+    parser.add_argument(
+        "--inductor_min_total_steps",
+        type=int,
+        default=4096,
+        help=(
+            "Minimum total autoregressive decode steps in a bucket required for "
+            "TorchInductor break-even (default 4096; <=0 falls back to bucket count)."
         ),
     )
     parser.add_argument(

@@ -132,6 +132,12 @@ def _resolve_pre_trunc_hold_bits(
     for p in range(stage2_constants.N_PANELS):
         if not bool(touched[p]):
             bits = (bits & ~(1 << p)) | (target_hb & (1 << p))
+        else:
+            # If the first hold event in a tail-only history is a hold_end (3),
+            # that panel must have been actively held entering raw_hc[-keep:].
+            ev_idx = np.flatnonzero((digits[:, p] == 2) | (digits[:, p] == 3))
+            if int(digits[int(ev_idx[0]), p]) == 3:
+                bits |= 1 << p
     return bits
 
 

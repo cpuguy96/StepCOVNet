@@ -194,10 +194,13 @@ def test_sidecar_load_and_onthefly_compute_exact_parity(
         mert_cache_suffix: str,
         device: str,
         use_mert_cache: bool,
+        mert_cache_dir: str | pathlib.Path | None = None,
+        preserve_fp16: bool = False,
     ) -> np.ndarray:
-        del mert_layers, device
+        del mert_layers, device, mert_cache_dir
         assert mert_cache_suffix == ".muq.npy"
         assert use_mert_cache is False
+        assert preserve_fp16 is True
         calls["muq"] += 1
         return muq_fp16
 

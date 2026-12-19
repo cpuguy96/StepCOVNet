@@ -584,6 +584,7 @@ def extract_optional_struct_bar(
             mert_cache_suffix=muq_suffix,
             device="cuda" if target_device.type == "cuda" else "cpu",
             use_mert_cache=use_mert_cache,
+            preserve_fp16=True,
         )
         if phase1_cache is not None:
             phase1_cache["raw_ssl"][(str(audio_path), muq_suffix)] = muq_arr
