@@ -12,7 +12,13 @@ import numpy as np
 import pytest
 import torch
 
-from stepcovnet.stage2 import aleatoric_kd, constants, teacher_bundle_io
+from stepcovnet.stage2 import (
+    aleatoric_kd,
+    aleatoric_kd_cache,
+    constants,
+    teacher_bundle_io,
+    teacher_cache,
+)
 
 _REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
 _CACHE_SCRIPT = _REPO_ROOT / "scripts" / "cache_phase3_distill_targets.py"
@@ -412,15 +418,7 @@ def test_phase3_bundle_roundtrip_and_cache_cli_ood_firewall() -> None:
 
 
 def test_phase3_shard_dir_resume_and_background_aux_prefetch() -> None:
-    import importlib.util
     from unittest import mock
-
-    spec = importlib.util.spec_from_file_location(
-        "cache_phase3_distill_targets_mod", _CACHE_SCRIPT
-    )
-    assert spec is not None and spec.loader is not None
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
 
     with tempfile.TemporaryDirectory() as tmp:
         tmp_p = pathlib.Path(tmp)
@@ -436,7 +434,7 @@ def test_phase3_shard_dir_resume_and_background_aux_prefetch() -> None:
 
         def _fake_cache(ckpts: list[str], out_p: pathlib.Path, **_: object) -> None:
             cached_calls.append(str(ckpts[0]))
-            pathlib.Path(out_p).write_bytes(b"fake_npz")
+            np.savez(pathlib.Path(out_p), ok=np.array([1], dtype=np.int8))
 
         def _fake_peek(ckpt: str | pathlib.Path) -> tuple[str, int]:
             return (
@@ -451,16 +449,20 @@ def test_phase3_shard_dir_resume_and_background_aux_prefetch() -> None:
 
         with (
             mock.patch.object(
-                mod.teacher_cache,
+                teacher_cache,
                 "cache_selection_teacher_logits",
                 side_effect=_fake_cache,
             ),
-            mock.patch.object(mod, "_peek_teacher_aux_sig", side_effect=_fake_peek),
             mock.patch.object(
-                mod, "_prefetch_selection_aux_disk_cache", side_effect=_fake_prefetch
+                aleatoric_kd_cache, "_peek_teacher_aux_sig", side_effect=_fake_peek
+            ),
+            mock.patch.object(
+                aleatoric_kd_cache,
+                "_prefetch_selection_aux_disk_cache",
+                side_effect=_fake_prefetch,
             ),
         ):
-            s1 = mod._cache_or_reuse_teacher_shards(
+            s1 = aleatoric_kd_cache._cache_or_reuse_teacher_shards(
                 [str(c0), str(c1), str(c2)],
                 shard_dir=shard_dir,
                 split="train",
@@ -480,7 +482,7 @@ def test_phase3_shard_dir_resume_and_background_aux_prefetch() -> None:
             # Second run hits all 3 persistent shards with zero GPU/prefetch work.
             cached_calls.clear()
             prefetched.clear()
-            s2 = mod._cache_or_reuse_teacher_shards(
+            s2 = aleatoric_kd_cache._cache_or_reuse_teacher_shards(
                 [str(c0), str(c1), str(c2)],
                 shard_dir=shard_dir,
                 split="train",
@@ -498,7 +500,7 @@ def test_phase3_shard_dir_resume_and_background_aux_prefetch() -> None:
 
             # Updating c2 invalidates only c2's shard.
             c2.write_bytes(b"c_updated" * 16)
-            s3 = mod._cache_or_reuse_teacher_shards(
+            s3 = aleatoric_kd_cache._cache_or_reuse_teacher_shards(
                 [str(c0), str(c1), str(c2)],
                 shard_dir=shard_dir,
                 split="train",
@@ -512,3 +514,111 @@ def test_phase3_shard_dir_resume_and_background_aux_prefetch() -> None:
             )
             assert s3[:2] == s1[:2] and s3[2] != s1[2]
             assert cached_calls == [str(c2)]
+
+            # Corrupted (non-zip) shard is re-cached instead of hitting.
+            cached_calls.clear()
+            s3[0].write_bytes(b"not_a_zip_file")
+            s4 = aleatoric_kd_cache._cache_or_reuse_teacher_shards(
+                [str(c0), str(c1), str(c2)],
+                shard_dir=shard_dir,
+                split="train",
+                k4_tta=False,
+                dataset_config_path="",
+                device="cpu",
+                max_charts=4,
+                batch_size=4,
+                prefetch_next_aux=True,
+                persistent=True,
+            )
+            assert s4 == s3
+            assert cached_calls == [str(c0)]
+
+            # Referenced manifest change invalidates shard hash.
+            idx_p = tmp_p / "training_index_clean.json"
+            idx_p.write_text('{"songs": ["a"]}', encoding="utf-8")
+            ds_cfg_p = tmp_p / "ds.json"
+            ds_cfg_p.write_text(
+                json.dumps({"dataset": {"training_index_path": str(idx_p)}}),
+                encoding="utf-8",
+            )
+            h1 = aleatoric_kd_cache.resolve_teacher_shard_path(
+                shard_dir, c0, split="train", k4_tta=False, dataset_config_path=ds_cfg_p
+            )
+            idx_p.write_text('{"songs": ["a", "b"]}', encoding="utf-8")
+            h2 = aleatoric_kd_cache.resolve_teacher_shard_path(
+                shard_dir, c0, split="train", k4_tta=False, dataset_config_path=ds_cfg_p
+            )
+            assert h1 != h2
+
+            # Failure during shard write cleans up the temporary .tmp.npz file.
+            c3 = tmp_p / "m_mert_fail" / "best_ema.pt"
+            c3.parent.mkdir(parents=True, exist_ok=True)
+            c3.write_bytes(b"fail" * 8)
+            with (
+                mock.patch.object(
+                    teacher_cache,
+                    "cache_selection_teacher_logits",
+                    side_effect=RuntimeError("boom"),
+                ),
+                pytest.raises(RuntimeError, match="boom"),
+            ):
+                aleatoric_kd_cache._cache_or_reuse_teacher_shards(
+                    [str(c3)],
+                    shard_dir=shard_dir,
+                    split="train",
+                    k4_tta=False,
+                    dataset_config_path="",
+                    device="cpu",
+                    max_charts=2,
+                    batch_size=2,
+                    prefetch_next_aux=False,
+                    persistent=True,
+                )
+            assert list(shard_dir.glob("*.tmp.npz")) == []
+
+
+def test_prefetch_selection_aux_writes_real_disk_cache(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from unittest import mock
+
+    from stepcovnet.stage2 import models
+    from stepcovnet.stage2.datasets import aux_disk_cache
+    from tests.stage2._cache_teacher_helpers import _make_experiment
+    from tests.stage2.selection_test import (
+        _SMALL_MERT_DIM,
+        _write_synthetic_selection_dataset,
+    )
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = pathlib.Path(tmp) / "data"
+        cache_dir = pathlib.Path(tmp) / "aux_cache"
+        root.mkdir(parents=True, exist_ok=True)
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        idx_path = _write_synthetic_selection_dataset(
+            root, with_mel=False, with_mert=True, mert_dim=_SMALL_MERT_DIM
+        )
+        exp = _make_experiment(idx_path, root, constants.MODEL_TYPE_DDCL, ctx=8)
+        mdl = models.build_selection_model(exp)
+        ckpt_p = pathlib.Path(tmp) / "ddcl_ckpt.pt"
+        models.save_selection_checkpoint(mdl, exp, ckpt_p, extra={"epoch": 1})
+        monkeypatch.setenv(aux_disk_cache.AUX_CACHE_ENV_VAR, str(cache_dir))
+
+        # Low-RAM host skips prefetch completely (no cache files written).
+        with mock.patch.object(teacher_cache, "is_low_ram_host", return_value=True):
+            assert not aleatoric_kd_cache._prefetch_selection_aux_disk_cache(
+                ckpt_p, split="train"
+            )
+        assert list(cache_dir.rglob("*")) == []
+
+        # Normal host runs real precompute_selection_aux and writes disk cache files.
+        with mock.patch.object(teacher_cache, "is_low_ram_host", return_value=False):
+            assert aleatoric_kd_cache._prefetch_selection_aux_disk_cache(
+                ckpt_p, split="train"
+            )
+        written = [
+            p for p in cache_dir.rglob("*") if p.is_file() and p.stat().st_size > 0
+        ]
+        assert written, (
+            "Expected _prefetch_selection_aux_disk_cache to write cache files"
+        )
