@@ -185,11 +185,13 @@ class InferenceTest(unittest.TestCase):
                 onset_models,
                 "prepare_beat_ssl_for_onset_model",
                 return_value=(mert, {24: mert}, {("mert", 24): mert}),
+                autospec=True,
             ),
             mock.patch.object(
                 onset_models,
                 "extract_optional_spectral48",
                 return_value=None,
+                autospec=True,
             ),
         ):
             onsets_by_diff, _ = inference.predict_itgpt_pack_from_audio(
@@ -221,16 +223,19 @@ class InferenceTest(unittest.TestCase):
                 onset_models,
                 "prepare_beat_ssl_for_onset_model",
                 return_value=(mert, {24: mert}, {("mert", 24): mert}),
+                autospec=True,
             ),
             mock.patch.object(
                 onset_models,
                 "extract_optional_spectral48",
                 return_value=None,
+                autospec=True,
             ),
             mock.patch.object(
                 decoding.onset_envelope,
                 "load_audio_rms_envelope",
                 return_value=np.ones((4,), dtype=np.float32),
+                autospec=True,
             ),
             mock.patch.object(
                 stage1_inference,
@@ -244,16 +249,19 @@ class InferenceTest(unittest.TestCase):
                     ),
                     np.array([0.5, 1.0, 1.5], dtype=np.float64),
                 )[-1],
+                autospec=True,
             ),
             mock.patch.object(
                 decoding.onset_envelope,
                 "filter_silent_onsets",
                 return_value=np.array([1.0], dtype=np.float64),
+                autospec=True,
             ),
             mock.patch.object(
                 decoding.onset_envelope,
                 "audible_mask_for_times",
                 return_value=np.array([False, True, False], dtype=bool),
+                autospec=True,
             ),
         ):
             filtered_t, _ = inference.predict_itgpt_onsets_from_audio(
@@ -378,6 +386,7 @@ class InferenceTest(unittest.TestCase):
             ensemble.itgpt_eval,
             "predict_charts_slots_and_holds",
             wraps=ensemble.itgpt_eval.predict_charts_slots_and_holds,
+            autospec=True,
         ) as spy_batched:
             times_off = inference.predict_itgpt_onsets_for_mert(
                 "tta_song",
@@ -403,6 +412,7 @@ class InferenceTest(unittest.TestCase):
             ensemble.itgpt_eval,
             "predict_charts_slots_and_holds",
             wraps=ensemble.itgpt_eval.predict_charts_slots_and_holds,
+            autospec=True,
         ) as spy_batched:
             times_on = inference.predict_itgpt_onsets_for_mert(
                 "tta_song",
@@ -468,16 +478,19 @@ class InferenceTest(unittest.TestCase):
                 onset_models,
                 "prepare_beat_ssl_for_onset_model",
                 return_value=(mert, {48: mert}, {(".mert.npy", 48): mert}),
+                autospec=True,
             ),
             mock.patch.object(
                 onset_models,
                 "extract_optional_spectral48",
                 return_value=transient,
+                autospec=True,
             ),
             mock.patch.object(
                 ensemble.itgpt_eval,
                 "predict_charts_slots_and_holds",
                 wraps=ensemble.itgpt_eval.predict_charts_slots_and_holds,
+                autospec=True,
             ) as spy_from_audio,
         ):
             t_audio, _ = inference.predict_itgpt_onsets_from_audio(
@@ -533,16 +546,19 @@ class InferenceTest(unittest.TestCase):
                 onset_models,
                 "prepare_beat_ssl_for_onset_model",
                 return_value=(mert24, {24: mert24}, {(".mert.npy", 24): mert24}),
+                autospec=True,
             ),
             mock.patch.object(
                 onset_models,
                 "extract_optional_spectral48",
                 return_value=transient,
+                autospec=True,
             ),
             mock.patch.object(
                 ensemble.itgpt_eval,
                 "predict_charts_slots_and_holds",
                 wraps=ensemble.itgpt_eval.predict_charts_slots_and_holds,
+                autospec=True,
             ) as spy_pack,
         ):
             pack_onsets, _ = inference.predict_itgpt_pack_from_audio(
@@ -757,11 +773,13 @@ class InferenceTest(unittest.TestCase):
                 onset_models,
                 "prepare_beat_ssl_for_onset_model",
                 return_value=(mert24, {24: mert24}, {(".mert.npy", 24): mert24}),
+                autospec=True,
             ),
             mock.patch.object(
                 onset_models,
                 "extract_optional_spectral48",
                 return_value=None,
+                autospec=True,
             ),
         ):
             audio_onsets, _ = inference.predict_itgpt_onsets_from_audio(
@@ -848,6 +866,7 @@ class InferenceTest(unittest.TestCase):
             ensemble.itgpt_eval,
             "predict_charts_slots_and_holds",
             wraps=ensemble.itgpt_eval.predict_charts_slots_and_holds,
+            autospec=True,
         ) as spy_off:
             base_times = inference.predict_itgpt_onsets_for_mert(
                 "bp",
@@ -871,6 +890,7 @@ class InferenceTest(unittest.TestCase):
             ensemble.itgpt_eval,
             "predict_charts_slots_and_holds",
             wraps=ensemble.itgpt_eval.predict_charts_slots_and_holds,
+            autospec=True,
         ) as spy_on:
             tta_pad_times = inference.predict_itgpt_onsets_for_mert(
                 "bp",
@@ -970,16 +990,19 @@ class InferenceTest(unittest.TestCase):
                 onset_models,
                 "prepare_beat_ssl_for_onset_model",
                 return_value=(mert_4, {24: mert_4}, {(".mert.npy", 24): mert_4}),
+                autospec=True,
             ),
             mock.patch.object(
                 onset_models,
                 "extract_optional_spectral48",
                 return_value=None,
+                autospec=True,
             ),
             mock.patch.object(
                 ensemble.itgpt_eval,
                 "predict_charts_slots_and_holds",
                 wraps=ensemble.itgpt_eval.predict_charts_slots_and_holds,
+                autospec=True,
             ) as spy_pack,
         ):
             pack_res, _ = inference.predict_itgpt_pack_from_audio(
@@ -1010,6 +1033,7 @@ class InferenceTest(unittest.TestCase):
             ensemble.itgpt_eval,
             "predict_charts_slots_and_holds",
             wraps=ensemble.itgpt_eval.predict_charts_slots_and_holds,
+            autospec=True,
         ) as spy_hmm:
             hmm_times = inference.predict_itgpt_onsets_for_mert(
                 "bp_hmm",
@@ -1185,6 +1209,7 @@ class InferenceTest(unittest.TestCase):
                 ensemble.itgpt_eval,
                 "predict_chart_slots",
                 return_value=silent_probs,
+                autospec=True,
             ):
                 zeros_times = inference.predict_itgpt_onsets_for_mert(
                     "silent_song",
@@ -1354,16 +1379,19 @@ class InferenceTest(unittest.TestCase):
                 regularize.backends.beat_this_model.librosa,
                 "load",
                 return_value=(np.zeros(44100 * 5, dtype=np.float32), 22050),
+                autospec=True,
             ),
             mock.patch.object(
                 regularize.backends.beat_this_model,
                 "predict_logits_from_waveform",
                 return_value=(beat_logits, db_logits),
+                autospec=True,
             ) as mock_bt_logits,
             mock.patch.object(
                 audio_cache.beat_this_model,
                 "predict_frame_activations_from_audio",
                 side_effect=AssertionError("must reuse phase1_cache['beat_this_act']"),
+                autospec=True,
             ),
             mock.patch.object(
                 onset_models,
@@ -1376,16 +1404,19 @@ class InferenceTest(unittest.TestCase):
                         (".mert_l2_6_10_16.npy", 24): mert24,
                     },
                 ),
+                autospec=True,
             ),
             mock.patch.object(
                 onset_models,
                 "extract_optional_spectral48",
                 return_value=None,
+                autospec=True,
             ),
             mock.patch.object(
                 ensemble.itgpt_eval,
                 "predict_charts_slots_and_holds",
                 side_effect=_spy_predict_batch,
+                autospec=True,
             ),
             onset_models.song_phase1_cache_scope(),
         ):
@@ -1455,21 +1486,25 @@ class InferenceTest(unittest.TestCase):
                     {48: mert48},
                     {(".mert_l2_6_10_16.npy", 48): mert48},
                 ),
+                autospec=True,
             ),
             mock.patch.object(
                 onset_models,
                 "extract_optional_spectral48",
                 return_value=None,
+                autospec=True,
             ),
             mock.patch.object(
                 audio_cache.beat_this_model,
                 "predict_frame_activations_from_audio",
                 return_value=np.full((300, 2), 0.3, dtype=np.float32),
+                autospec=True,
             ),
             mock.patch.object(
                 ensemble.itgpt_eval,
                 "predict_chart_slots",
                 side_effect=_spy_single,
+                autospec=True,
             ),
         ):
             _times, _ = inference.predict_itgpt_onsets_from_audio(
@@ -1660,9 +1695,13 @@ class InferenceTest(unittest.TestCase):
                 onset_models,
                 "prepare_beat_ssl_for_onset_model",
                 return_value=(mert24, {24: mert24}, {(".mert.npy", 24): mert24}),
+                autospec=True,
             ),
             mock.patch.object(
-                onset_models, "extract_optional_spectral48", return_value=None
+                onset_models,
+                "extract_optional_spectral48",
+                return_value=None,
+                autospec=True,
             ),
         ):
             pack_hp_none: dict[str, np.ndarray] = {}
@@ -1801,14 +1840,19 @@ class InferenceTest(unittest.TestCase):
                 onset_models,
                 "prepare_beat_ssl_for_onset_model",
                 return_value=(mert, {24: mert}, {(".mert.npy", 24): mert}),
+                autospec=True,
             ),
             mock.patch.object(
-                onset_models, "extract_optional_spectral48", return_value=None
+                onset_models,
+                "extract_optional_spectral48",
+                return_value=None,
+                autospec=True,
             ),
             mock.patch.object(
                 decoding.onset_envelope,
                 "load_audio_rms_envelope",
                 return_value=rms_env,
+                autospec=True,
             ) as mock_rms_load,
         ):
             # 1) Legacy parity when s1_quiet_rel_db=None: keeps all 3 onsets.
@@ -2043,11 +2087,13 @@ class InferenceTest(unittest.TestCase):
                 onset_models,
                 "prepare_beat_ssl_for_onset_model",
                 return_value=(mert, {24: mert}, {(".mert_l2_6_10_16.npy", 24): mert}),
+                autospec=True,
             ),
             mock.patch.object(
                 onset_models,
                 "extract_optional_spectral48",
                 return_value=None,
+                autospec=True,
             ),
         ):
             inference.predict_itgpt_pack_from_audio(
@@ -2100,16 +2146,19 @@ class InferenceTest(unittest.TestCase):
                 onset_models,
                 "prepare_beat_ssl_for_onset_model",
                 return_value=(mert, {24: mert}, {(".mert_l2_6_10_16.npy", 24): mert}),
+                autospec=True,
             ),
             mock.patch.object(
                 onset_models,
                 "extract_optional_spectral48",
                 return_value=None,
+                autospec=True,
             ),
             mock.patch.object(
                 decoding.onset_envelope,
                 "load_audio_rms_envelope",
                 return_value=(rms, rms_times, ref_rms),
+                autospec=True,
             ),
         ):
             filtered_t, _ = inference.predict_itgpt_onsets_from_audio(
@@ -2147,12 +2196,16 @@ class InferenceTest(unittest.TestCase):
             stub_mod.run_config = {}
             with (
                 mock.patch.object(
-                    stage1_inference, "is_itgpt_checkpoint", return_value=True
+                    stage1_inference,
+                    "is_itgpt_checkpoint",
+                    return_value=True,
+                    autospec=True,
                 ),
                 mock.patch.object(
                     loaders.itgpt_trainers,
                     "load_placement_model",
                     return_value=stub_mod,
+                    autospec=True,
                 ),
             ):
                 loaded_mod = onset_models.load_onset_model_auto(ckpt, device="cpu")
@@ -2256,9 +2309,13 @@ class InferenceTest(unittest.TestCase):
                 onset_models,
                 "prepare_beat_ssl_for_onset_model",
                 return_value=(mert, {24: mert}, {(".mert_l2_6_10_16.npy", 24): mert}),
+                autospec=True,
             ),
             mock.patch.object(
-                onset_models, "extract_optional_spectral48", return_value=None
+                onset_models,
+                "extract_optional_spectral48",
+                return_value=None,
+                autospec=True,
             ),
         ):
             inference.predict_itgpt_pack_from_audio(
@@ -2315,12 +2372,16 @@ class InferenceTest(unittest.TestCase):
             stub_mod = nn.Linear(2, 2)
             with (
                 mock.patch.object(
-                    stage1_inference, "is_itgpt_checkpoint", return_value=True
+                    stage1_inference,
+                    "is_itgpt_checkpoint",
+                    return_value=True,
+                    autospec=True,
                 ),
                 mock.patch.object(
                     loaders.itgpt_trainers,
                     "load_placement_model",
                     return_value=stub_mod,
+                    autospec=True,
                 ),
             ):
                 loaded = onset_models.load_onset_model_auto(ckpt, device="cpu")

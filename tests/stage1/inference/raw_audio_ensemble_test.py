@@ -53,12 +53,16 @@ class ItgptRawAudioEnsembleTest(unittest.TestCase):
         )
         with (
             mock.patch.object(
-                stage1_inference, "is_itgpt_checkpoint", return_value=True
+                stage1_inference,
+                "is_itgpt_checkpoint",
+                return_value=True,
+                autospec=True,
             ),
             mock.patch.object(
                 loaders.itgpt_trainers,
                 "load_placement_model",
                 side_effect=[m_tr, m_tr, m_base],
+                autospec=True,
             ),
         ):
             single = stage1_inference.load_onset_models_auto(["a.pt"], device="cpu")
@@ -99,22 +103,28 @@ class ItgptRawAudioEnsembleTest(unittest.TestCase):
 
         with (
             mock.patch.object(
-                beat_tracking, "estimate_beats", return_value=grid
+                beat_tracking,
+                "estimate_beats",
+                return_value=grid,
+                autospec=True,
             ) as mock_eb,
             mock.patch.object(
                 stage1_inference,
                 "load_or_extract_mert_for_audio",
                 return_value=fake_mert,
+                autospec=True,
             ) as mock_mert,
             mock.patch.object(
                 audio_cache.spectral48,
                 "compute_beat_synced_spectral48_features",
                 return_value=fake_tr,
+                autospec=True,
             ) as mock_spec,
             mock.patch.object(
                 ensemble.itgpt_eval,
                 "predict_chart_slots",
                 side_effect=_fake_predict,
+                autospec=True,
             ),
         ):
             onsets, out_grid = stage1_inference.predict_itgpt_onsets_from_audio(
@@ -189,16 +199,20 @@ class ItgptRawAudioEnsembleTest(unittest.TestCase):
             return probs
 
         with (
-            mock.patch.object(beat_tracking, "estimate_beats", return_value=grid),
+            mock.patch.object(
+                beat_tracking, "estimate_beats", return_value=grid, autospec=True
+            ),
             mock.patch.object(
                 stage1_inference,
                 "load_or_extract_mert_for_audio",
                 side_effect=_fake_load_ssl,
+                autospec=True,
             ) as mock_ssl,
             mock.patch.object(
                 ensemble.itgpt_eval,
                 "predict_chart_slots",
                 side_effect=_fake_predict,
+                autospec=True,
             ),
         ):
             onsets, _ = stage1_inference.predict_itgpt_onsets_from_audio(
@@ -283,7 +297,10 @@ class ItgptRawAudioEnsembleTest(unittest.TestCase):
         )
         presets = stage1_inference.DEFAULT_DIFFICULTY_PACK[:3]
         with mock.patch.object(
-            stage1_inference, "load_or_extract_mert_for_audio", return_value=fake_mert
+            stage1_inference,
+            "load_or_extract_mert_for_audio",
+            return_value=fake_mert,
+            autospec=True,
         ):
             pack_out, _ = stage1_inference.predict_itgpt_pack_from_audio(
                 "pack_parity.ogg",

@@ -126,19 +126,31 @@ def test_pack_and_single_inference_apply_riff_boost_uniformly() -> None:
     model = _ToyDualDensityModel()
     with (
         mock.patch.object(
-            beat_tracking.regularize, "estimate_beats", return_value=grid
+            beat_tracking.regularize,
+            "estimate_beats",
+            return_value=grid,
+            autospec=True,
         ),
         mock.patch.object(
             onset_models,
             "prepare_beat_ssl_for_onset_model",
             return_value=(beat_mert, {4: beat_mert}, {}),
+            autospec=True,
         ),
         mock.patch.object(
-            onset_models, "extract_optional_spectral48", return_value=None
+            onset_models,
+            "extract_optional_spectral48",
+            return_value=None,
+            autospec=True,
         ),
-        mock.patch.object(onset_models, "extract_optional_stems48", return_value=None),
         mock.patch.object(
-            onset_models, "extract_optional_beat_this_act", return_value=None
+            onset_models, "extract_optional_stems48", return_value=None, autospec=True
+        ),
+        mock.patch.object(
+            onset_models,
+            "extract_optional_beat_this_act",
+            return_value=None,
+            autospec=True,
         ),
     ):
         base_pack, _ = stage1_inference.predict_itgpt_pack_from_audio(

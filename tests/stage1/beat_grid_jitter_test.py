@@ -520,6 +520,7 @@ class BeatGridJitterTest(unittest.TestCase):
             trainers,
             "apply_beat_grid_jitter_aug",
             wraps=augmentation.apply_beat_grid_jitter_aug,
+            autospec=True,
         ) as spy_train_jit:
             loss_jit, val_jit = _run_once(2, rdrop=0.25, self_cond=1.0)
             self.assertEqual(spy_train_jit.call_count, 1)
@@ -531,6 +532,7 @@ class BeatGridJitterTest(unittest.TestCase):
             trainers,
             "apply_beat_grid_jitter_aug",
             wraps=augmentation.apply_beat_grid_jitter_aug,
+            autospec=True,
         ) as spy_jit:
             exp_val = config.ItgptExperimentConfig(
                 dataset=config.ItgptDatasetConfig(

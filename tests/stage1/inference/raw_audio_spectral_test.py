@@ -70,16 +70,20 @@ class ItgptRawAudioSpectralTest(unittest.TestCase):
                 return probs
 
             with (
-                mock.patch.object(beat_tracking, "estimate_beats", return_value=grid),
+                mock.patch.object(
+                    beat_tracking, "estimate_beats", return_value=grid, autospec=True
+                ),
                 mock.patch.object(
                     stage1_inference,
                     "load_or_extract_mert_for_audio",
                     return_value=np.ones((900, 16), dtype=np.float32),
+                    autospec=True,
                 ),
                 mock.patch.object(
                     ensemble.itgpt_eval,
                     "predict_chart_slots",
                     side_effect=_fake_slots,
+                    autospec=True,
                 ),
             ):
                 gated, _ = stage1_inference.predict_itgpt_pack_from_audio(
@@ -224,11 +228,13 @@ class ItgptRawAudioSpectralTest(unittest.TestCase):
                     stage1_inference,
                     "load_or_extract_mert_for_audio",
                     return_value=fake_mert,
+                    autospec=True,
                 ),
                 mock.patch.object(
                     ensemble.itgpt_eval,
                     "predict_chart_slots",
                     side_effect=_capture_slots,
+                    autospec=True,
                 ),
             ):
                 # 1. Single-chart trim case (db0_idx=2 -> 14 beats).
@@ -273,6 +279,7 @@ class ItgptRawAudioSpectralTest(unittest.TestCase):
                     spectral48,
                     "compute_beat_synced_spectral48_features",
                     wraps=spectral48.compute_beat_synced_spectral48_features,
+                    autospec=True,
                 ) as spy_s48:
                     stage1_inference.predict_itgpt_pack_from_audio(
                         str(wav_path),
@@ -293,6 +300,7 @@ class ItgptRawAudioSpectralTest(unittest.TestCase):
                 with mock.patch.object(
                     spectral48,
                     "compute_beat_synced_spectral48_features",
+                    autospec=True,
                 ) as mock_s48_off:
                     stage1_inference.predict_itgpt_onsets_from_audio(
                         str(wav_path),
@@ -335,11 +343,13 @@ class ItgptRawAudioSpectralTest(unittest.TestCase):
                         beat_tracking,
                         "estimate_beats",
                         return_value=grid_trim,
+                        autospec=True,
                     ),
                     mock.patch.object(
                         spectral48,
                         "extract_spectral48_frame_features",
                         wraps=spectral48.extract_spectral48_frame_features,
+                        autospec=True,
                     ) as spy_frames,
                 ):
                     eval_raw_audio_onset.evaluate_raw_audio_modes(
@@ -395,11 +405,14 @@ class ItgptRawAudioSpectralTest(unittest.TestCase):
             tracker=beat_tracking.TRACKER_BEAT_THIS,
         )
         with (
-            mock.patch.object(librosa, "load", return_value=(y_dummy, sr)),
+            mock.patch.object(
+                librosa, "load", return_value=(y_dummy, sr), autospec=True
+            ),
             mock.patch.object(
                 beat_tracking,
                 "compute_attack_onset_envelope",
                 return_value=(onset_env, env_times),
+                autospec=True,
             ),
         ):
             refined = beat_tracking.snap_beats_to_onsets(drifted_grid, "song.ogg")
@@ -434,11 +447,14 @@ class ItgptRawAudioSpectralTest(unittest.TestCase):
             tracker=beat_tracking.TRACKER_BEAT_THIS,
         )
         with (
-            mock.patch.object(librosa, "load", return_value=(y_dummy, sr)),
+            mock.patch.object(
+                librosa, "load", return_value=(y_dummy, sr), autospec=True
+            ),
             mock.patch.object(
                 beat_tracking,
                 "compute_attack_onset_envelope",
                 return_value=(env_medley, env_times),
+                autospec=True,
             ),
         ):
             medley_out = beat_tracking.snap_beats_to_onsets(grid_142, "medley.ogg")
@@ -472,11 +488,14 @@ class ItgptRawAudioSpectralTest(unittest.TestCase):
             tracker=beat_tracking.TRACKER_BEAT_THIS,
         )
         with (
-            mock.patch.object(librosa, "load", return_value=(y_dummy, sr)),
+            mock.patch.object(
+                librosa, "load", return_value=(y_dummy, sr), autospec=True
+            ),
             mock.patch.object(
                 beat_tracking,
                 "compute_attack_onset_envelope",
                 return_value=(_make_pulse_env(100.0, 1.0), env_times),
+                autospec=True,
             ),
         ):
             out_a = beat_tracking.snap_beats_to_onsets(g_100, "a.ogg")
@@ -487,11 +506,14 @@ class ItgptRawAudioSpectralTest(unittest.TestCase):
 
         # Case B: 100 BPM grid with weak half-beat attacks stays 100 BPM.
         with (
-            mock.patch.object(librosa, "load", return_value=(y_dummy, sr)),
+            mock.patch.object(
+                librosa, "load", return_value=(y_dummy, sr), autospec=True
+            ),
             mock.patch.object(
                 beat_tracking,
                 "compute_attack_onset_envelope",
                 return_value=(_make_pulse_env(100.0, 0.35), env_times),
+                autospec=True,
             ),
         ):
             out_b = beat_tracking.snap_beats_to_onsets(g_100, "b.ogg")
@@ -506,11 +528,14 @@ class ItgptRawAudioSpectralTest(unittest.TestCase):
             tracker=beat_tracking.TRACKER_BEAT_THIS,
         )
         with (
-            mock.patch.object(librosa, "load", return_value=(y_dummy, sr)),
+            mock.patch.object(
+                librosa, "load", return_value=(y_dummy, sr), autospec=True
+            ),
             mock.patch.object(
                 beat_tracking,
                 "compute_attack_onset_envelope",
                 return_value=(_make_pulse_env(128.0, 1.0), env_times),
+                autospec=True,
             ),
         ):
             out_c = beat_tracking.snap_beats_to_onsets(g_128, "c.ogg")

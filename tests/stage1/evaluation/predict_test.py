@@ -310,7 +310,10 @@ def test_shared_audio_prefix_skips_when_hold_fwd_patched() -> None:
     ).eval()
     orig_hold = itgpt_m.forward_with_hold_probs
     with mock.patch.object(
-        itgpt_m, "forward_with_hold_probs", wraps=orig_hold
+        itgpt_m,
+        "forward_with_hold_probs",
+        wraps=orig_hold,
+        autospec=True,
     ) as spy_hold:
         predict.predict_charts_slots_and_holds(
             itgpt_m, charts, max_beats=64, batch_size=2, include_hold_probs=True
@@ -503,7 +506,9 @@ def test_lazy_eval_prefetch_and_posix_fadvise_dontneed() -> None:
                 fadvise_events.append(advice)
                 real_fadvise(fd, offset, length, advice)
 
-            with mock.patch("os.posix_fadvise", side_effect=_spy_fadvise):
+            with mock.patch(
+                "os.posix_fadvise", side_effect=_spy_fadvise, autospec=True
+            ):
                 lazy_preds, _, _ = predict.predict_charts_slots_and_holds(
                     mdl, lazy_charts, max_beats=64, batch_size=2
                 )
@@ -569,6 +574,7 @@ def test_shared_inputs_cache_reuses_packed_prefix_tensors_with_exact_parity() ->
         predict.datasets,
         "pack_charts_tensors",
         wraps=predict.datasets.pack_charts_tensors,
+        autospec=True,
     ) as pack_spy:
         got_a, _, _ = predict.predict_charts_slots_and_holds(
             mdl_a,

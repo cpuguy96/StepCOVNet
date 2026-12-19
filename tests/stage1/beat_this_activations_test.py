@@ -110,7 +110,10 @@ class BeatThisActivationsTest(unittest.TestCase):
         wav = np.zeros((22050,), dtype=np.float32)
         dummy_bundle = (_DummyBeatThis().eval(), _DummySpect().eval())
         with mock.patch.object(
-            beat_this_model, "_load_cached_bundle", return_value=dummy_bundle
+            beat_this_model,
+            "_load_cached_bundle",
+            return_value=dummy_bundle,
+            autospec=True,
         ):
             probs = beat_this_model.predict_frame_activations_from_waveform(
                 wav, beat_this_model.BEAT_THIS_SR, device="cpu"
@@ -119,6 +122,7 @@ class BeatThisActivationsTest(unittest.TestCase):
                 beat_this_model.librosa,
                 "load",
                 return_value=(wav, beat_this_model.BEAT_THIS_SR),
+                autospec=True,
             ):
                 audio_probs = beat_this_model.predict_frame_activations_from_audio(
                     "dummy.ogg", device="cpu"
@@ -281,7 +285,9 @@ class BeatThisActivationsTest(unittest.TestCase):
         # Full-chart zeroing (rng.random() < prob and second < 0.5).
         rng_full = random.Random(0)
         # Ensure first two draws trigger aug and choose full-chart path cleanly.
-        with mock.patch.object(rng_full, "random", side_effect=[0.0, 0.0]):
+        with mock.patch.object(
+            rng_full, "random", side_effect=[0.0, 0.0], autospec=True
+        ):
             aug_in, aug_slots = trainers._apply_silence_negative_aug(
                 inputs_with, slots_t, mask_t, rng_full, 0.5
             )
@@ -292,8 +298,10 @@ class BeatThisActivationsTest(unittest.TestCase):
         # Partial-span zeroing (beat 0..4).
         rng_span = random.Random(0)
         with (
-            mock.patch.object(rng_span, "random", side_effect=[0.0, 0.9, 0.0]),
-            mock.patch.object(rng_span, "randint", return_value=4),
+            mock.patch.object(
+                rng_span, "random", side_effect=[0.0, 0.9, 0.0], autospec=True
+            ),
+            mock.patch.object(rng_span, "randint", return_value=4, autospec=True),
         ):
             span_in, _ = trainers._apply_silence_negative_aug(
                 inputs_with, slots_t, mask_t, rng_span, 0.5
@@ -507,6 +515,7 @@ class BeatThisActivationsTest(unittest.TestCase):
                 dataset_charts.features,
                 "load_beat_this_activations",
                 wraps=dataset_charts.features.load_beat_this_activations,
+                autospec=True,
             ) as mock_load_act:
                 charts = datasets.load_split_charts(cfg, "train")
                 self.assertEqual(mock_load_act.call_count, 1)

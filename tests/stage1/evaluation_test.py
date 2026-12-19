@@ -258,6 +258,7 @@ class ItgptEvaluationTest(unittest.TestCase):
             model,
             "forward_with_hold_probs",
             wraps=orig_hold_fwd,
+            autospec=True,
         ) as spy_hold_fwd:
             slot_rep_b2, hold_m_b2 = evaluation.evaluate_slot48_and_holds(
                 model,
@@ -398,7 +399,10 @@ class ItgptEvaluationTest(unittest.TestCase):
             return orig_fwd(inp)
 
         with mock.patch.object(
-            arch_model, "forward_with_hold_probs", side_effect=_spy_fwd
+            arch_model,
+            "forward_with_hold_probs",
+            side_effect=_spy_fwd,
+            autospec=True,
         ):
             zeroed = evaluation.corrupt_chart_audio(chart, "zeros", seed=0)
             preds, hs, he = evaluation.predict_charts_slots_and_holds(
@@ -468,7 +472,10 @@ class ItgptEvaluationTest(unittest.TestCase):
 
         aux_yes: dict[str, list[np.ndarray]] = {}
         with mock.patch.object(
-            m_yes, "forward_with_aux", wraps=m_yes.forward_with_aux
+            m_yes,
+            "forward_with_aux",
+            wraps=m_yes.forward_with_aux,
+            autospec=True,
         ) as spy_aux:
             preds_yes, hs_yes, he_yes = evaluation.predict_charts_slots_and_holds(
                 m_yes,

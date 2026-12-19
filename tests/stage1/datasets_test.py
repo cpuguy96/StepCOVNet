@@ -118,6 +118,7 @@ class ItgptDatasetsTest(unittest.TestCase):
         with mock.patch(
             "stepcovnet.slot48.datasets.load_split_charts",
             return_value=[chart],
+            autospec=True,
         ) as mock_load:
             loaded = datasets.load_split_charts(dataset_config, "train")
         self.assertEqual(loaded, [chart])
@@ -326,22 +327,32 @@ class ItgptDatasetsTest(unittest.TestCase):
         )
         with (
             mock.patch.object(
-                ddcl_datasets, "load_split_charts", return_value=[c0, c1, c2]
+                ddcl_datasets,
+                "load_split_charts",
+                return_value=[c0, c1, c2],
+                autospec=True,
             ),
             mock.patch.object(
                 ddcl_datasets,
                 "list_split_sources",
                 return_value=[("data/final_data", [entry, entry, entry])],
+                autospec=True,
             ),
             mock.patch.object(
                 ddcl_datasets.features,
                 "validate_dual_ssl_features",
                 return_value=((100, 1024), (100, 1024)),
+                autospec=True,
             ),
             mock.patch.object(
-                ddcl_datasets, "resolve_beat_mert_cache_dir", return_value=None
+                ddcl_datasets,
+                "resolve_beat_mert_cache_dir",
+                return_value=None,
+                autospec=True,
             ),
-            mock.patch.object(training_index, "song_key", return_value="pack/song"),
+            mock.patch.object(
+                training_index, "song_key", return_value="pack/song", autospec=True
+            ),
         ):
             loaded = datasets.load_split_charts(ds_cfg, "train")
 
@@ -671,7 +682,10 @@ class ItgptDatasetsTest(unittest.TestCase):
             dontneed_paths: list[pathlib.Path] = []
             with (
                 mock.patch.object(
-                    ddcl_datasets, "_read_system_ram_gib", return_value=52.0
+                    ddcl_datasets,
+                    "_read_system_ram_gib",
+                    return_value=52.0,
+                    autospec=True,
                 ),
                 mock.patch.object(
                     ddcl_dataset_cache,
@@ -679,6 +693,7 @@ class ItgptDatasetsTest(unittest.TestCase):
                     side_effect=lambda p: (
                         dontneed_paths.append(pathlib.Path(p)) or True
                     ),
+                    autospec=True,
                 ),
             ):
                 arr0 = loaders[0](2)
@@ -708,7 +723,10 @@ class ItgptDatasetsTest(unittest.TestCase):
             constrained_dontneed: list[pathlib.Path] = []
             with (
                 mock.patch.object(
-                    ddcl_datasets, "_read_system_ram_gib", return_value=15.0
+                    ddcl_datasets,
+                    "_read_system_ram_gib",
+                    return_value=15.0,
+                    autospec=True,
                 ),
                 mock.patch.object(
                     ddcl_dataset_cache,
@@ -716,6 +734,7 @@ class ItgptDatasetsTest(unittest.TestCase):
                     side_effect=lambda p: (
                         constrained_dontneed.append(pathlib.Path(p)) or True
                     ),
+                    autospec=True,
                 ),
             ):
                 _ = loaders[1](2)
@@ -751,7 +770,7 @@ class ItgptDatasetsTest(unittest.TestCase):
                 beat_cache_dir=beat_dir,
             )
             low_usage = mock.Mock(free=ddcl_dataset_cache.MIN_BEAT_CACHE_FREE_BYTES - 1)
-            with mock.patch("shutil.disk_usage", return_value=low_usage):
+            with mock.patch("shutil.disk_usage", return_value=low_usage, autospec=True):
                 out = loader(2)
             self.assertEqual(out.shape, (2, 8, 8))
             self.assertEqual(out.dtype, np.float16)
@@ -760,12 +779,12 @@ class ItgptDatasetsTest(unittest.TestCase):
     def test_resolve_song_prefetch_workers_scales_with_batch_size_and_cpus(
         self,
     ) -> None:
-        with mock.patch("os.cpu_count", return_value=12):
+        with mock.patch("os.cpu_count", return_value=12, autospec=True):
             self.assertEqual(datasets._resolve_song_prefetch_workers(1), 1)
             self.assertEqual(datasets._resolve_song_prefetch_workers(2), 2)
             self.assertEqual(datasets._resolve_song_prefetch_workers(4), 4)
             self.assertEqual(datasets._resolve_song_prefetch_workers(8), 4)
-        with mock.patch("os.cpu_count", return_value=1):
+        with mock.patch("os.cpu_count", return_value=1, autospec=True):
             self.assertEqual(datasets._resolve_song_prefetch_workers(4), 1)
 
 

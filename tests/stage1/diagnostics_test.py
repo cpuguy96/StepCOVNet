@@ -340,11 +340,13 @@ class ItgptDiagnosticsTest(unittest.TestCase):
                     real_model,
                     "forward_with_hold_probs",
                     wraps=real_model.forward_with_hold_probs,
+                    autospec=True,
                 ) as spy_hold,
                 mock.patch.object(
                     real_model,
                     "forward",
                     wraps=real_model.forward,
+                    autospec=True,
                 ) as spy_fwd,
             ):
                 rc3 = eval_itgpt_placement.main(

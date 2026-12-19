@@ -32,12 +32,15 @@ def test_lazy_dual_ssl_loader_preserves_page_cache_on_high_ram_when_ssd_full() -
         low_disk = mock.Mock(free=dataset_cache.MIN_BEAT_CACHE_FREE_BYTES - 1)
         dontneed_high: list[object] = []
         with (
-            mock.patch.object(dataset_cache, "read_system_ram_gib", return_value=52.0),
-            mock.patch("shutil.disk_usage", return_value=low_disk),
+            mock.patch.object(
+                dataset_cache, "read_system_ram_gib", return_value=52.0, autospec=True
+            ),
+            mock.patch("shutil.disk_usage", return_value=low_disk, autospec=True),
             mock.patch.object(
                 dataset_cache,
                 "advise_file_dontneed",
                 side_effect=dontneed_high.append,
+                autospec=True,
             ),
         ):
             cache = dataset_cache.LazyMertBeatCache(max_songs=4)
@@ -60,12 +63,15 @@ def test_lazy_dual_ssl_loader_preserves_page_cache_on_high_ram_when_ssd_full() -
         # Constrained RAM (<=20 GiB) -> drop raw pages even when SSD write is skipped.
         dontneed_low: list[object] = []
         with (
-            mock.patch.object(dataset_cache, "read_system_ram_gib", return_value=15.0),
-            mock.patch("shutil.disk_usage", return_value=low_disk),
+            mock.patch.object(
+                dataset_cache, "read_system_ram_gib", return_value=15.0, autospec=True
+            ),
+            mock.patch("shutil.disk_usage", return_value=low_disk, autospec=True),
             mock.patch.object(
                 dataset_cache,
                 "advise_file_dontneed",
                 side_effect=dontneed_low.append,
+                autospec=True,
             ),
         ):
             cache2 = dataset_cache.LazyMertBeatCache(max_songs=4)
@@ -146,7 +152,7 @@ def test_lazy_dual_ssl_loader_returns_memmap_on_ssd_write_and_read() -> None:
         beat_times = np.array([0.0, 0.5, 1.0], dtype=np.float64)
         ssd_dir = tmp / "ssd"
         plenty_disk = mock.Mock(free=dataset_cache.MIN_BEAT_CACHE_FREE_BYTES * 2)
-        with mock.patch("shutil.disk_usage", return_value=plenty_disk):
+        with mock.patch("shutil.disk_usage", return_value=plenty_disk, autospec=True):
             cache1 = dataset_cache.LazyMertBeatCache(max_songs=4)
             loader1 = ssl_loading._make_lazy_dual_ssl_loader(
                 cache=cache1,
@@ -188,6 +194,7 @@ def test_lazy_dual_ssl_loader_returns_memmap_on_ssd_write_and_read() -> None:
                 dataset_cache,
                 "advise_file_dontneed",
                 side_effect=dontneed_paths.append,
+                autospec=True,
             ):
                 cache3 = dataset_cache.LazyMertBeatCache(max_songs=4)
                 loader3 = ssl_loading._make_lazy_dual_ssl_loader(
@@ -314,8 +321,8 @@ def test_pack_charts_reusable_audio_buffer_zeros_padding_tail() -> None:
     # Distinct padded lengths: ch_short -> 64, ch_med -> 128.
     assert ds_pin._padded_lengths == [64, 128]
     with (
-        mock.patch("torch.cuda.is_available", return_value=True),
-        mock.patch("torch.empty", side_effect=_fake_pinned_empty),
+        mock.patch("torch.cuda.is_available", return_value=True, autospec=True),
+        mock.patch("torch.empty", side_effect=_fake_pinned_empty, autospec=True),
     ):
         # Pack short-only (64b) batches first, then long (128b) batches; each slot
         # must allocate ONCE at the 128b ceiling with zero reallocation on growth.
@@ -337,8 +344,8 @@ def test_pack_charts_reusable_audio_buffer_zeros_padding_tail() -> None:
         max_pinned_audio_bytes=expected_max_bytes - 1,
     )
     with (
-        mock.patch("torch.cuda.is_available", return_value=True),
-        mock.patch("torch.empty") as mock_empty,
+        mock.patch("torch.cuda.is_available", return_value=True, autospec=True),
+        mock.patch("torch.empty", autospec=True) as mock_empty,
     ):
         ds_capped._pack_indices([0, 0])
     mock_empty.assert_not_called()
@@ -353,8 +360,10 @@ def test_pack_charts_reusable_audio_buffer_zeros_padding_tail() -> None:
         pin_audio_buffers=True,
     )
     with (
-        mock.patch("torch.cuda.is_available", return_value=True),
-        mock.patch("torch.empty", side_effect=RuntimeError("OOM")) as mock_oom,
+        mock.patch("torch.cuda.is_available", return_value=True, autospec=True),
+        mock.patch(
+            "torch.empty", side_effect=RuntimeError("OOM"), autospec=True
+        ) as mock_oom,
     ):
         ds_oom._pack_indices([0, 0])
         ds_oom._pack_indices([1, 1])

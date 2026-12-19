@@ -256,7 +256,9 @@ class ItgptEvaluationRefinementTest(unittest.TestCase):
                 _log.append(draft_probs)
                 return _orig(inputs, draft_probs=draft_probs)
 
-            with mock.patch.object(mdl, "forward_with_aux", side_effect=_spy_fwd_aux):
+            with mock.patch.object(
+                mdl, "forward_with_aux", side_effect=_spy_fwd_aux, autospec=True
+            ):
                 p2_preds, hs2, he2 = evaluation.predict_charts_slots_and_holds(
                     mdl,
                     [chart],
@@ -280,7 +282,9 @@ class ItgptEvaluationRefinementTest(unittest.TestCase):
 
             # Zeros input stays invariant and keeps zeros_n_pred == 0 under passes >= 2.
             seen_drafts.clear()
-            with mock.patch.object(mdl, "forward_with_aux", side_effect=_spy_fwd_aux):
+            with mock.patch.object(
+                mdl, "forward_with_aux", side_effect=_spy_fwd_aux, autospec=True
+            ):
                 z_p2, _, _ = evaluation.predict_charts_slots_and_holds(
                     mdl,
                     [zeroed_chart],

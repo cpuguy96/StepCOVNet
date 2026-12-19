@@ -54,19 +54,23 @@ def test_predict_itgpt_onsets_from_audio_forwards_out_jump_probs() -> None:
             predict_audio.audio_cache,
             "load_or_extract_mert_for_audio",
             return_value=fake_mert,
+            autospec=True,
         ),
         mock.patch(
             "stepcovnet.stage1.inference.load_or_extract_mert_for_audio",
             return_value=fake_mert,
+            autospec=True,
         ),
         mock.patch.object(
             predict_audio.predict_mert.ensemble.itgpt_eval,
             "predict_chart_slots",
             side_effect=_fake_slots,
+            autospec=True,
         ),
         mock.patch.object(
             predict_audio.predict_mert.ensemble.itgpt_eval,
             "predict_charts_slots_and_holds",
+            autospec=True,
         ) as mock_pred,
     ):
 

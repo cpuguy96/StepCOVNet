@@ -215,6 +215,7 @@ class BeatCardHmmTest(unittest.TestCase):
             beat_hmm,
             "soft_forward_backward_hmm_probs",
             wraps=beat_hmm.soft_forward_backward_hmm_probs,
+            autospec=True,
         ) as spy_hmm:
             times_on = inference.predict_itgpt_onsets_for_mert(
                 "card_ens",
@@ -255,14 +256,19 @@ class BeatCardHmmTest(unittest.TestCase):
                 onset_models,
                 "prepare_beat_ssl_for_onset_model",
                 return_value=(mert, {24: mert}, {(".mert_l2_6_10_16.npy", 24): mert}),
+                autospec=True,
             ),
             mock.patch.object(
-                onset_models, "extract_optional_spectral48", return_value=None
+                onset_models,
+                "extract_optional_spectral48",
+                return_value=None,
+                autospec=True,
             ),
             mock.patch.object(
                 beat_hmm,
                 "soft_forward_backward_hmm_probs",
                 wraps=beat_hmm.soft_forward_backward_hmm_probs,
+                autospec=True,
             ) as spy_pack_hmm,
         ):
             pack_on, _ = inference.predict_itgpt_pack_from_audio(
@@ -381,35 +387,46 @@ class BeatCardHmmTest(unittest.TestCase):
             exp.to_json(cfg_path)
             with (
                 mock.patch.object(
-                    eval_cli, "resolve_model_path", return_value="dummy.pt"
+                    eval_cli,
+                    "resolve_model_path",
+                    return_value="dummy.pt",
+                    autospec=True,
                 ),
                 mock.patch.object(
                     eval_cli.trainers,
                     "load_placement_model",
                     return_value=SimpleNamespace(),
+                    autospec=True,
                 ),
                 mock.patch.object(
-                    eval_cli.datasets, "load_split_charts", return_value=[]
+                    eval_cli.datasets,
+                    "load_split_charts",
+                    return_value=[],
+                    autospec=True,
                 ),
                 mock.patch.object(
                     eval_cli.beat_hmm,
                     "mine_transitions_for_split",
                     return_value=sentinel_hmm,
+                    autospec=True,
                 ),
                 mock.patch.object(
                     eval_cli.evaluation,
                     "predict_charts_slots_and_holds",
                     return_value=([], None, None),
+                    autospec=True,
                 ) as spy_pred,
                 mock.patch.object(
                     eval_cli.evaluation,
                     "evaluate_slot48",
                     return_value=SimpleNamespace(),
+                    autospec=True,
                 ),
                 mock.patch.object(
                     eval_cli.evaluation,
                     "report_as_dict",
                     return_value={"f1_at_05": 0.5},
+                    autospec=True,
                 ),
             ):
                 rc = eval_cli.main(

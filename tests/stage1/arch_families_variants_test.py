@@ -77,11 +77,14 @@ class ArchFamiliesVariantsTest(unittest.TestCase):
         model.train()
         inp = _make_inputs(batch_size=1, n_beats=64, feature_dim=16)
         with (
-            mock.patch.object(runtime, "is_tpu_device", return_value=True) as spy_tpu,
+            mock.patch.object(
+                runtime, "is_tpu_device", return_value=True, autospec=True
+            ) as spy_tpu,
             mock.patch.object(
                 torch,
                 "randint",
                 side_effect=AssertionError("torch.randint/.item() must not run on TPU"),
+                autospec=True,
             ),
         ):
             logits, _ = model.forward_with_aux(inp)

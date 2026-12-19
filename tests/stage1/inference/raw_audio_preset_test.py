@@ -57,26 +57,31 @@ class ItgptRawAudioPresetTest(unittest.TestCase):
                     generate_ui_script.pretrained,
                     "resolve_onset_model_path",
                     return_value="/fake/onset.pt",
+                    autospec=True,
                 ),
                 mock.patch.object(
                     generate_ui_script.pretrained,
                     "resolve_arrow_model_path",
                     return_value="/fake/arrow.pt",
+                    autospec=True,
                 ),
                 mock.patch.object(
                     stage1_inference,
                     "load_onset_model_auto",
                     return_value=mock.Mock(),
+                    autospec=True,
                 ),
                 mock.patch.object(
                     generate_ui_script.generator,
                     "load_arrow_model_auto",
                     return_value=mock.Mock(),
+                    autospec=True,
                 ),
                 mock.patch.object(
                     generate_ui_script.generator,
                     "generate_output_data",
                     return_value=fake_out,
+                    autospec=True,
                 ) as mock_gen,
             ):
                 generate_ui_script._run_generation(
@@ -233,17 +238,22 @@ class ItgptRawAudioPresetTest(unittest.TestCase):
         dummy_model = mock.Mock(n_frames_per_beat=24, max_beats=64)
         with (
             mock.patch.object(
-                beat_tracking, "estimate_beats", return_value=grid
+                beat_tracking,
+                "estimate_beats",
+                return_value=grid,
+                autospec=True,
             ) as mock_beats,
             mock.patch.object(
                 stage1_inference,
                 "load_or_extract_mert_for_audio",
                 return_value=fake_mert,
+                autospec=True,
             ) as mock_mert,
             mock.patch.object(
                 ensemble.itgpt_eval,
                 "predict_chart_slots",
                 side_effect=fake_predict_chart_slots,
+                autospec=True,
             ) as mock_slots,
         ):
             onsets_by_diff, out_grid = stage1_inference.predict_itgpt_pack_from_audio(
@@ -315,6 +325,7 @@ class ItgptRawAudioPresetTest(unittest.TestCase):
             stage1_inference,
             "predict_itgpt_pack_from_audio",
             return_value=(fake_pack, grid),
+            autospec=True,
         ) as mock_pack:
             out = generator.generate_output_data(
                 audio_path="/songs/demo.ogg",
@@ -376,24 +387,31 @@ class ItgptRawAudioPresetTest(unittest.TestCase):
                     generate_script.pretrained,
                     "resolve_onset_model_path",
                     return_value="/fake/onset.pt",
+                    autospec=True,
                 ),
                 mock.patch.object(
                     generate_script.pretrained,
                     "resolve_arrow_model_path",
                     return_value="/fake/arrow.pt",
+                    autospec=True,
                 ),
                 mock.patch.object(
-                    generate_script, "_load_onset_model_auto", return_value=mock.Mock()
+                    generate_script,
+                    "_load_onset_model_auto",
+                    return_value=mock.Mock(),
+                    autospec=True,
                 ),
                 mock.patch.object(
                     generate_script.generator,
                     "load_arrow_model_auto",
                     return_value=mock.Mock(),
+                    autospec=True,
                 ),
                 mock.patch.object(
                     generate_script.generator,
                     "generate_output_data",
                     return_value=fake_out,
+                    autospec=True,
                 ) as mock_gen,
             ):
                 generate_script.main(
@@ -425,26 +443,31 @@ class ItgptRawAudioPresetTest(unittest.TestCase):
                     generate_ui_script.pretrained,
                     "resolve_onset_model_path",
                     return_value="/fake/onset.pt",
+                    autospec=True,
                 ),
                 mock.patch.object(
                     generate_ui_script.pretrained,
                     "resolve_arrow_model_path",
                     return_value="/fake/arrow.pt",
+                    autospec=True,
                 ),
                 mock.patch.object(
                     stage1_inference,
                     "load_onset_model_auto",
                     return_value=mock.Mock(),
+                    autospec=True,
                 ),
                 mock.patch.object(
                     generate_ui_script.generator,
                     "load_arrow_model_auto",
                     return_value=mock.Mock(),
+                    autospec=True,
                 ),
                 mock.patch.object(
                     generate_ui_script.generator,
                     "generate_output_data",
                     return_value=fake_out,
+                    autospec=True,
                 ) as mock_ui_gen,
             ):
                 generate_ui_script._run_generation(

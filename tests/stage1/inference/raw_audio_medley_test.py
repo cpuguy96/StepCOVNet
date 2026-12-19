@@ -65,21 +65,25 @@ class ItgptRawAudioMedleyTest(unittest.TestCase):
                 stage1_inference,
                 "load_or_extract_mert_for_audio",
                 return_value=fake_mert,
+                autospec=True,
             ) as mock_mert,
             mock.patch.object(
                 beat_tracking,
                 "estimate_beats",
                 return_value=raw_late_grid,
+                autospec=True,
             ) as mock_est,
             mock.patch.object(
                 beat_tracking,
                 "snap_beats_to_onsets",
                 return_value=oracle_grid,
+                autospec=True,
             ),
             mock.patch.object(
                 ensemble.itgpt_eval,
                 "predict_chart_slots",
                 side_effect=fake_predict,
+                autospec=True,
             ),
         ):
             report = eval_raw_audio_onset.evaluate_raw_audio_modes(
@@ -268,31 +272,38 @@ class ItgptRawAudioMedleyTest(unittest.TestCase):
 
             # CLI --output_dir exports playable folder and forwards use_mert_cache.
             with (
-                mock.patch.object(generate_script.wsl_gpu, "guard_pytorch_gpu_job"),
+                mock.patch.object(
+                    generate_script.wsl_gpu, "guard_pytorch_gpu_job", autospec=True
+                ),
                 mock.patch.object(
                     generate_script.pretrained,
                     "resolve_onset_model_path",
                     return_value=str(tmp / "onset.pt"),
+                    autospec=True,
                 ),
                 mock.patch.object(
                     generate_script.pretrained,
                     "resolve_arrow_model_path",
                     return_value=str(tmp / "arrow.pt"),
+                    autospec=True,
                 ),
                 mock.patch.object(
                     generate_script,
                     "_load_onset_model_auto",
                     return_value=mock.Mock(),
+                    autospec=True,
                 ),
                 mock.patch.object(
                     generate_script.generator,
                     "load_arrow_model_auto",
                     return_value=mock.Mock(),
+                    autospec=True,
                 ),
                 mock.patch.object(
                     generate_script.generator,
                     "generate_output_data",
                     return_value=dummy_out,
+                    autospec=True,
                 ) as mock_gen,
             ):
                 generate_script.main(
@@ -319,31 +330,37 @@ class ItgptRawAudioMedleyTest(unittest.TestCase):
                     generate_ui_script.pretrained,
                     "resolve_onset_model_path",
                     return_value=str(tmp / "onset.pt"),
+                    autospec=True,
                 ),
                 mock.patch.object(
                     generate_ui_script.pretrained,
                     "resolve_arrow_model_path",
                     return_value=str(tmp / "arrow.pt"),
+                    autospec=True,
                 ),
                 mock.patch.object(
                     stage1_inference,
                     "is_itgpt_checkpoint",
                     return_value=True,
+                    autospec=True,
                 ),
                 mock.patch.object(
                     stage1_inference,
                     "load_onset_model_auto",
                     return_value=mock.Mock(),
+                    autospec=True,
                 ),
                 mock.patch.object(
                     generate_ui_script.generator,
                     "load_arrow_model_auto",
                     return_value=mock.Mock(),
+                    autospec=True,
                 ),
                 mock.patch.object(
                     generate_ui_script.generator,
                     "generate_output_data",
                     return_value=dummy_out,
+                    autospec=True,
                 ),
             ):
                 generate_ui_script._run_generation(
@@ -608,6 +625,7 @@ class ItgptRawAudioMedleyTest(unittest.TestCase):
             stage1_inference,
             "load_or_extract_mert_for_audio",
             return_value=fake_mert,
+            autospec=True,
         ):
             rep_no_head = eval_raw_audio_onset.evaluate_raw_audio_modes(
                 [song],
@@ -649,16 +667,19 @@ class ItgptRawAudioMedleyTest(unittest.TestCase):
                     eval_raw_audio_onset.itgpt_trainers,
                     "load_placement_model",
                     return_value=mdl_on,
+                    autospec=True,
                 ),
                 mock.patch.object(
                     eval_raw_audio_onset,
                     "_load_song_groups",
                     return_value=[song],
+                    autospec=True,
                 ),
                 mock.patch.object(
                     stage1_inference,
                     "load_or_extract_mert_for_audio",
                     return_value=fake_mert,
+                    autospec=True,
                 ),
             ):
                 rc = eval_raw_audio_onset.main(

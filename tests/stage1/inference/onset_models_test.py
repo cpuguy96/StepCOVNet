@@ -119,6 +119,7 @@ class OnsetModelsTest(unittest.TestCase):
                 audio_cache.ddcl_features,
                 "load_mert_features",
                 wraps=audio_cache.ddcl_features.load_mert_features,
+                autospec=True,
             ) as spy_load:
                 primary, by_nf, by_sfx_nf = (
                     onset_models.prepare_beat_ssl_for_onset_model(
@@ -262,11 +263,13 @@ class OnsetModelsTest(unittest.TestCase):
                 ddcl_features,
                 "load_beat_this_activations",
                 side_effect=AssertionError("should not load sibling activations"),
+                autospec=True,
             ),
             mock.patch.object(
                 audio_cache.beat_this_model,
                 "predict_frame_activations_from_audio",
                 side_effect=AssertionError("should not run Beat This! fallback"),
+                autospec=True,
             ),
         ):
             self.assertIsNone(
@@ -326,6 +329,7 @@ class OnsetModelsTest(unittest.TestCase):
                 side_effect=AssertionError(
                     "sibling .beat_this_act.npy should avoid fallback"
                 ),
+                autospec=True,
             ):
                 out_sib = onset_models.extract_optional_beat_this_act(
                     str(audio_path), grid, mixed_ens, device="cpu"
@@ -359,11 +363,13 @@ class OnsetModelsTest(unittest.TestCase):
                 regularize.backends.beat_this_model.librosa,
                 "load",
                 return_value=(np.zeros(44100 * 4, dtype=np.float32), 22050),
+                autospec=True,
             ),
             mock.patch.object(
                 regularize.backends.beat_this_model,
                 "predict_logits_from_waveform",
                 return_value=(beat_logits, db_logits),
+                autospec=True,
             ) as mock_logits,
             mock.patch.object(
                 audio_cache.beat_this_model,
@@ -371,6 +377,7 @@ class OnsetModelsTest(unittest.TestCase):
                 side_effect=AssertionError(
                     "phase1_cache hit should avoid duplicate Beat This! call"
                 ),
+                autospec=True,
             ),
             onset_models.song_phase1_cache_scope(),
         ):
@@ -404,6 +411,7 @@ class OnsetModelsTest(unittest.TestCase):
             audio_cache.beat_this_model,
             "predict_frame_activations_from_audio",
             side_effect=[song_fallback, silence_fallback],
+            autospec=True,
         ) as mock_fb:
             with onset_models.song_phase1_cache_scope():
                 out_fb = onset_models.extract_optional_beat_this_act(
@@ -454,12 +462,16 @@ class OnsetModelsTest(unittest.TestCase):
 
         with (
             mock.patch.object(
-                stage1_inference, "is_itgpt_checkpoint", return_value=True
+                stage1_inference,
+                "is_itgpt_checkpoint",
+                return_value=True,
+                autospec=True,
             ),
             mock.patch.object(
                 loaders.itgpt_trainers,
                 "load_placement_model",
                 side_effect=[m_h1, m_h2],
+                autospec=True,
             ),
         ):
             ens = onset_models.load_onset_models_auto(
@@ -504,6 +516,7 @@ class OnsetModelsTest(unittest.TestCase):
             side_effect=lambda _ap, **kw: (
                 mert_4d if kw["mert_cache_suffix"] == ".mert_4d.npy" else muq_2d
             ),
+            autospec=True,
         ):
             p32, _, _ = onset_models.prepare_beat_ssl_for_onset_model(
                 "dummy.ogg",
@@ -558,6 +571,7 @@ class OnsetModelsTest(unittest.TestCase):
                 side_effect=lambda _ap, **kw: (
                     prim_4d if kw["mert_cache_suffix"] == ".prim_4d.npy" else sec_4d
                 ),
+                autospec=True,
             ):
                 fused, _, _ = onset_models.prepare_beat_ssl_for_onset_model(
                     "dummy.ogg",
@@ -649,6 +663,7 @@ class OnsetModelsTest(unittest.TestCase):
                 ddcl_features,
                 "beats_to_mert_tensor",
                 side_effect=_counting_b2m,
+                autospec=True,
             ):
                 p16, _, by16 = onset_models.prepare_beat_ssl_for_onset_model(
                     str(audio_p),

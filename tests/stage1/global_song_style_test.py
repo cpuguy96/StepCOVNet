@@ -470,15 +470,26 @@ def test_config_and_trainer_warmstart_and_tpu_full_step() -> None:
             return fn
 
         with (
-            mock.patch.object(runtime, "resolve_device", return_value=fake_tpu),
             mock.patch.object(
-                runtime, "prepare_model_for_tpu", side_effect=lambda m, d: m
+                runtime, "resolve_device", return_value=fake_tpu, autospec=True
             ),
             mock.patch.object(
-                runtime, "compile_for_device", side_effect=lambda m, d, **kw: m
+                runtime,
+                "prepare_model_for_tpu",
+                side_effect=lambda m, d: m,
+                autospec=True,
             ),
             mock.patch.object(
-                trainers, "_compile_tpu_callable", side_effect=_spy_compile
+                runtime,
+                "compile_for_device",
+                side_effect=lambda m, d, **kw: m,
+                autospec=True,
+            ),
+            mock.patch.object(
+                trainers,
+                "_compile_tpu_callable",
+                side_effect=_spy_compile,
+                autospec=True,
             ),
             mock.patch.object(
                 runtime,
@@ -488,28 +499,36 @@ def test_config_and_trainer_warmstart_and_tpu_full_step() -> None:
                     if dt is not None
                     else contextlib.nullcontext()
                 ),
+                autospec=True,
             ),
-            mock.patch.object(runtime, "clip_grad_norm", wraps=runtime.clip_grad_norm),
+            mock.patch.object(
+                runtime, "clip_grad_norm", wraps=runtime.clip_grad_norm, autospec=True
+            ),
             mock.patch.object(
                 runtime,
                 "optimizer_step",
                 side_effect=lambda opt, d, **kw: opt.step(),
+                autospec=True,
             ),
-            mock.patch.object(runtime, "mark_step"),
-            mock.patch.object(runtime, "synchronize"),
+            mock.patch.object(runtime, "mark_step", autospec=True),
+            mock.patch.object(runtime, "synchronize", autospec=True),
             mock.patch.object(
                 torch.nn.Module, "to", autospec=True, side_effect=_cpu_to
             ),
             mock.patch.object(torch.Tensor, "to", new=_cpu_tensor_to),
-            mock.patch.object(trainers, "_move_batch", side_effect=_tpu_sim_move_batch),
-            mock.patch.object(torch, "zeros", side_effect=_cpu_zeros),
+            mock.patch.object(
+                trainers, "_move_batch", side_effect=_tpu_sim_move_batch, autospec=True
+            ),
+            mock.patch.object(torch, "zeros", side_effect=_cpu_zeros, autospec=True),
             mock.patch(
                 "stepcovnet.stage1.trainers.datasets.load_split_charts",
                 return_value=charts,
+                autospec=True,
             ),
             mock.patch(
                 "stepcovnet.stage1.trainers.evaluation.evaluate_slot48",
                 return_value=report,
+                autospec=True,
             ),
             mock.patch(
                 "stepcovnet.stage1.trainers.evaluation.report_as_dict",
@@ -517,6 +536,7 @@ def test_config_and_trainer_warmstart_and_tpu_full_step() -> None:
                     **r.as_dict(),
                     "weights": weights,
                 },
+                autospec=True,
             ),
         ):
             trainers.train_placement(styled_exp, device="tpu")

@@ -75,15 +75,21 @@ class EvalPredictCachePolicyTest(unittest.TestCase):
 
         with (
             mock.patch.object(
-                ddcl_dataset_cache, "read_system_ram_gib", return_value=52.0
+                ddcl_dataset_cache,
+                "read_system_ram_gib",
+                return_value=52.0,
+                autospec=True,
             ),
             mock.patch.object(
-                ddcl_dataset_cache, "advise_charts_dontneed"
+                ddcl_dataset_cache,
+                "advise_charts_dontneed",
+                autospec=True,
             ) as mock_dontneed,
             mock.patch.object(
                 predict,
                 "should_drop_eval_page_cache",
                 wraps=predict.should_drop_eval_page_cache,
+                autospec=True,
             ) as mock_policy,
         ):
             predict.predict_charts_slots_and_holds(

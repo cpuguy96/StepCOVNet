@@ -72,6 +72,7 @@ class HmmParamsTest(unittest.TestCase):
                 beat_hmm,
                 "mine_transitions_for_split",
                 side_effect=AssertionError("must not read training data"),
+                autospec=True,
             ):
                 resolved = hmm_params.resolve_stage1_beat_hmm_params(
                     loaded,

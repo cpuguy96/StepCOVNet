@@ -771,10 +771,12 @@ class HoldStructureLossTest(unittest.TestCase):
                     mock.patch(
                         "stepcovnet.stage1.trainers.datasets.load_split_charts",
                         return_value=[chart],
+                        autospec=True,
                     ),
                     mock.patch(
                         "stepcovnet.stage1.trainers.evaluation.evaluate_slot48",
                         return_value=report,
+                        autospec=True,
                     ),
                     mock.patch(
                         "stepcovnet.stage1.trainers.evaluation.report_as_dict",
@@ -782,6 +784,7 @@ class HoldStructureLossTest(unittest.TestCase):
                             **r.as_dict(),
                             "weights": weights,
                         },
+                        autospec=True,
                     ),
                 ):
                     trained = trainers.train_placement(exp, device="cpu")

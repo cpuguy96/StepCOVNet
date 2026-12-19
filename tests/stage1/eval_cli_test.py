@@ -97,41 +97,49 @@ class EvalItgptPlacementScriptTest(unittest.TestCase):
                     eval_cli.config.ItgptExperimentConfig,
                     "from_json",
                     return_value=exp,
+                    autospec=True,
                 ),
                 mock.patch.object(
                     eval_cli,
                     "resolve_model_path",
                     return_value=str(tmp / "m.pt"),
+                    autospec=True,
                 ),
                 mock.patch.object(
                     eval_cli.trainers,
                     "load_placement_model",
                     return_value=fake_model,
+                    autospec=True,
                 ),
                 mock.patch.object(
                     eval_cli.datasets,
                     "load_split_charts",
                     return_value=[fake_chart],
+                    autospec=True,
                 ),
                 mock.patch.object(
                     eval_cli.beat_hmm,
                     "mine_transitions_for_split",
                     return_value=sentinel_hmm,
+                    autospec=True,
                 ) as spy_mine,
                 mock.patch.object(
                     eval_cli.evaluation,
                     "predict_charts_slots_and_holds",
                     return_value=([np.zeros((4, 48), dtype=np.float32)], None, None),
+                    autospec=True,
                 ) as spy_pred,
                 mock.patch.object(
                     eval_cli.evaluation,
                     "evaluate_slot48",
                     return_value=fake_report,
+                    autospec=True,
                 ),
                 mock.patch.object(
                     eval_cli.evaluation,
                     "report_as_dict",
                     return_value={"f1_at_05": 0.5},
+                    autospec=True,
                 ),
             ):
                 rc = eval_cli.main(
@@ -209,36 +217,43 @@ class EvalItgptPlacementScriptTest(unittest.TestCase):
                     eval_cli.config.ItgptExperimentConfig,
                     "from_json",
                     return_value=exp,
+                    autospec=True,
                 ),
                 mock.patch.object(
                     eval_cli,
                     "resolve_model_path",
                     return_value=str(tmp / "m.pt"),
+                    autospec=True,
                 ),
                 mock.patch.object(
                     eval_cli.trainers,
                     "load_placement_model",
                     return_value=fake_model,
+                    autospec=True,
                 ),
                 mock.patch.object(
                     eval_cli.datasets,
                     "load_split_charts",
                     return_value=[fake_chart],
+                    autospec=True,
                 ),
                 mock.patch.object(
                     eval_cli.beat_hmm,
                     "mine_transitions_for_split",
                     return_value=sentinel_hmm,
+                    autospec=True,
                 ),
                 mock.patch.object(
                     eval_cli.evaluation,
                     "predict_charts_slots_and_holds",
                     side_effect=_fake_predict,
+                    autospec=True,
                 ) as spy_pred,
                 mock.patch.object(
                     eval_cli.evaluation,
                     "evaluate_audio_grounding",
                     return_value=fake_grounding,
+                    autospec=True,
                 ) as spy_grounding,
             ):
                 rc = eval_cli.main(
