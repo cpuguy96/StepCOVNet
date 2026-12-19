@@ -399,32 +399,32 @@ def _cache_or_reuse_teacher_shards(
                     dataset_config_path=dataset_config_path,
                     max_charts=max_charts,
                 )
-            if len(g_indices) == 1:
-                idx = g_indices[0]
-                tp = shard_paths[idx]
-                with tempfile.NamedTemporaryFile(
-                    dir=shard_dir,
-                    prefix=f".{tp.stem}.",
-                    suffix=".tmp.npz",
-                    delete=False,
-                ) as f:
-                    tmp_p = pathlib.Path(f.name)
-                try:
-                    teacher_cache.cache_selection_teacher_logits(
-                        [checkpoints[idx]],
-                        tmp_p,
-                        k4_tta=k4_tta,
-                        split=split,
-                        dataset_config_path=dataset_config_path,
-                        top_k=constants.N_ARROW_CLASSES,
-                        temperature=1.0,
-                        device=device,
-                        max_charts=max_charts,
-                        batch_size=batch_size,
-                    )
-                    tmp_p.replace(tp)
-                finally:
-                    tmp_p.unlink(missing_ok=True)
+            if len(g_indices) == 1 or teacher_cache.is_low_ram_host():
+                for idx in g_indices:
+                    tp = shard_paths[idx]
+                    with tempfile.NamedTemporaryFile(
+                        dir=shard_dir,
+                        prefix=f".{tp.stem}.",
+                        suffix=".tmp.npz",
+                        delete=False,
+                    ) as f:
+                        tmp_p = pathlib.Path(f.name)
+                    try:
+                        teacher_cache.cache_selection_teacher_logits(
+                            [checkpoints[idx]],
+                            tmp_p,
+                            k4_tta=k4_tta,
+                            split=split,
+                            dataset_config_path=dataset_config_path,
+                            top_k=constants.N_ARROW_CLASSES,
+                            temperature=1.0,
+                            device=device,
+                            max_charts=max_charts,
+                            batch_size=batch_size,
+                        )
+                        tmp_p.replace(tp)
+                    finally:
+                        tmp_p.unlink(missing_ok=True)
             else:
                 g_ckpts = [checkpoints[i] for i in g_indices]
                 g_outs = [shard_paths[i] for i in g_indices]

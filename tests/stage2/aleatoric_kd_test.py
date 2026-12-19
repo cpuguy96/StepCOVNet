@@ -480,6 +480,7 @@ def test_phase3_shard_dir_resume_and_background_aux_prefetch() -> None:
                 "_prefetch_selection_aux_disk_cache",
                 side_effect=_fake_prefetch,
             ),
+            mock.patch.object(teacher_cache, "is_low_ram_host", return_value=False),
         ):
             s1 = aleatoric_kd_cache._cache_or_reuse_teacher_shards(
                 [str(c0), str(c1), str(c2)],
@@ -861,3 +862,61 @@ def test_ood_firewall_checkpoints_source_manifests_and_full_song_key() -> None:
             "feats_alt",
             2,
         )
+
+        # 6) collect_ds_source_manifests includes data_root and extra_sources[i][1].
+        from unittest import mock
+
+        ds_roots = config.SelectionDatasetConfig(
+            **{
+                **base_exp.dataset.as_dict(),
+                "training_index_path": "data/final_data/training_index_clean.json",
+                "data_root": "data/ood_multigenre",
+                "extra_sources": [
+                    ["data/final_data/other.json", "data/cute_root"],
+                ],
+                "include_bundles": ["final_data"],
+            }
+        )
+        collected = teacher_bundle_io.collect_ds_source_manifests(ds_roots)
+        assert "data/ood_multigenre" in collected
+        assert "data/cute_root" in collected
+        with pytest.raises(ood_firewall.BlindOODFirewallError):
+            aleatoric_kd_cache.validate_distill_inputs(collected)
+
+        # 7) Low-RAM host disables multi-model shard_output_paths grouping.
+        low_ram_calls: list[str] = []
+        p_a = tmp_p / "lr_a.pt"
+        p_b = tmp_p / "lr_b.pt"
+        models.save_selection_checkpoint(mdl, base_exp, p_a)
+        models.save_selection_checkpoint(mdl, base_exp, p_b)
+        with (
+            mock.patch.object(teacher_cache, "is_low_ram_host", return_value=True),
+            mock.patch.object(
+                teacher_cache,
+                "cache_selection_teacher_logits",
+                side_effect=lambda ckpts, out_p, **_: (
+                    low_ram_calls.append(",".join(str(c) for c in ckpts)),
+                    teacher_bundle_io.write_teacher_bundle(
+                        pathlib.Path(out_p),
+                        [("final_data/song_a", "hard", None, p_ok)],
+                        top_k=constants.N_ARROW_CLASSES,
+                        temperature=1.0,
+                        k4_tta=False,
+                        blend_mode="probs",
+                    ),
+                ),
+            ),
+        ):
+            aleatoric_kd_cache._cache_or_reuse_teacher_shards(
+                [str(p_a), str(p_b)],
+                shard_dir=tmp_p / "lr_shards",
+                split="train",
+                k4_tta=False,
+                dataset_config_path="",
+                device="cpu",
+                max_charts=2,
+                batch_size=2,
+                prefetch_next_aux=False,
+                persistent=True,
+            )
+        assert low_ram_calls == [str(p_a), str(p_b)]

@@ -283,6 +283,8 @@ def cache_selection_teacher_logits(
                 subgroups[-1].append(item)
             else:
                 subgroups.append([item])
+        if shard_output_paths is not None and low_ram_check():
+            subgroups = [[it] for sg in subgroups for it in sg]
 
         for sub in subgroups:
             _, _, _, exp0, eff_ds0, cache_key, _ = sub[0]

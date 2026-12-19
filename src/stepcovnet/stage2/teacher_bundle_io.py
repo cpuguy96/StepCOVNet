@@ -499,16 +499,16 @@ def _group_exec_order(
 
 
 def collect_ds_source_manifests(ds_cfg: config.SelectionDatasetConfig) -> list[str]:
-    """Return deduplicated corpus/bundle identifiers from a dataset config."""
+    """Return deduplicated corpus/root/bundle identifiers from a dataset config."""
     raw: list[str] = []
     if ds_cfg.training_index_path:
         raw.append(str(ds_cfg.training_index_path))
+    if ds_cfg.data_root:
+        raw.append(str(ds_cfg.data_root))
     for src in ds_cfg.extra_sources or ():
-        if src and len(src) >= 1 and src[0]:
-            raw.append(str(src[0]))
-    for bundle in ds_cfg.include_bundles or ():
-        if bundle:
-            raw.append(str(bundle))
+        if src:
+            raw.extend(str(item) for item in src[:2] if item)
+    raw.extend(str(b) for b in (ds_cfg.include_bundles or ()) if b)
     return list(dict.fromkeys(s.strip() for s in raw if s.strip()))
 
 
