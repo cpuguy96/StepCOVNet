@@ -11,7 +11,12 @@ import torch
 from stepcovnet import runtime
 from stepcovnet.stacking import meta_stacker as meta_stacker_mod
 from stepcovnet.stage2 import constants, hold_state, motif
-from stepcovnet.stage2.evaluation import ensemble_prepare
+from stepcovnet.stage2.evaluation import (
+    ensemble_prepare,
+    hold_lookahead_runner,
+    hold_lookahead_runner_pool,
+    hold_lookahead_state,
+)
 
 
 def step_batched_beam_ensemble_logits(
@@ -36,6 +41,8 @@ def step_batched_beam_ensemble_logits(
     need_crossed_mask: bool,
     member_indices: Sequence[int] | None = None,
     surrogate_weights_t: torch.Tensor | None = None,
+    active_runners: list[hold_lookahead_runner.StaticLookaheadStepRunner | None]
+    | None = None,
 ) -> tuple[
     np.ndarray, np.ndarray, np.ndarray, list[dict[str, Any]], torch.Tensor | None
 ]:
@@ -149,19 +156,85 @@ def step_batched_beam_ensemble_logits(
         mp = prep.member_prepared[mi]
         aux_t = aux_t_by_grp[prep.member_aux_gidx[mi]]
         vg_idx = prep.member_v3_gidx[mi]
-        skw: dict[str, Any] = {"step_idx": tau}
+        cf_t: torch.Tensor | None = None
+        ct_t: torch.Tensor | None = None
+        cv_t: torch.Tensor | None = None
         if vg_idx is not None:
             cf_t, ct_t, cv_t = v3_t_by_grp[vg_idx]
-            skw["motif_cand_feats"] = cf_t
-            skw["motif_cand_targets"] = ct_t
-            skw["motif_cand_valid"] = cv_t
-        with runtime.autocast_context(device, prep.amp_dtype):
-            out, nxt_c = cast(Any, mp["model"]).forward_step(
-                prev_tok_t, aux_t, beam_caches[pos_i], **skw
+        step_l: torch.Tensor | None = None
+        nxt_c: dict[str, Any] | None = None
+        src_c = beam_caches[pos_i]
+        if prep.compile_step and device.type == "cuda" and torch.cuda.is_available():
+            runner = (
+                active_runners[pos_i]
+                if active_runners is not None and pos_i < len(active_runners)
+                else None
             )
+            runner_owns_cache = runner is not None and src_c is runner.cache
+            if runner is None:
+                runner = hold_lookahead_runner_pool.get_or_create_lookahead_runner(
+                    mp,
+                    src_c,
+                    n_beams=n_beams,
+                    bucket_len=prep.bucket_len,
+                    device=device,
+                    amp_dtype=prep.amp_dtype,
+                    act_dtype=prep.act_dtype,
+                )
+            if runner is not None:
+                loaded_ok = runner_owns_cache or runner.load_from_cache(
+                    src_c, n_beams=n_beams, step_idx=tau
+                )
+                if loaded_ok:
+                    try:
+                        step_l = runner.run_step(
+                            tau,
+                            prev_tok_t,
+                            aux_t,
+                            n_beams=n_beams,
+                            cf_t=cf_t,
+                            ct_t=ct_t,
+                            cv_t=cv_t,
+                        )
+                        if active_runners is not None and pos_i < len(active_runners):
+                            active_runners[pos_i] = runner
+                            nxt_c = runner.cache
+                        else:
+                            # Isolate dynamic cache for callers outside batched rollout.
+                            nxt_c = hold_lookahead_state.gather_freerun_cache(
+                                mp["model"],
+                                mp["exp"],
+                                runner.cache,
+                                list(range(n_beams)),
+                                device=device,
+                                step_idx=tau,
+                            )
+                    except Exception:  # noqa: BLE001
+                        hold_lookahead_runner.LOOKAHEAD_STEP_RUNNER_STATS[
+                            "fallbacks"
+                        ] += 1
+                        step_l = None
+                        nxt_c = None
+                if (
+                    step_l is None
+                    and active_runners is not None
+                    and pos_i < len(active_runners)
+                ):
+                    active_runners[pos_i] = None
+        if step_l is None or nxt_c is None:
+            skw: dict[str, Any] = {"step_idx": tau}
+            if vg_idx is not None:
+                skw["motif_cand_feats"] = cf_t
+                skw["motif_cand_targets"] = ct_t
+                skw["motif_cand_valid"] = cv_t
+            with runtime.autocast_context(device, prep.amp_dtype):
+                out, nxt_c = cast(Any, mp["model"]).forward_step(
+                    prev_tok_t, aux_t, src_c, **skw
+                )
+            out_l = out["logits"]
+            step_l = out_l[:, -1] if out_l.ndim == 3 else out_l
+        assert step_l is not None and nxt_c is not None
         next_caches.append(nxt_c)
-        out_l = out["logits"]
-        step_l = out_l[:, -1] if out_l.ndim == 3 else out_l
         logits_stack[:, pos_i, :].copy_(
             step_l if step_l.dtype == torch.float32 else step_l.float()
         )

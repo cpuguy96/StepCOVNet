@@ -65,6 +65,7 @@ class EnsembleBatchPrep:
     generated_codes_pad: np.ndarray
     consec_du_pad: np.ndarray
     weight_int8: bool = False
+    compile_step: bool = False
 
 
 def resolve_warm_bucket_dims(
@@ -371,6 +372,7 @@ def prepare_ensemble_batch(
         generated_codes_pad=generated_codes_pad,
         consec_du_pad=consec_du_pad,
         weight_int8=bool(weight_int8),
+        compile_step=bool(compile_step),
     )
 
 

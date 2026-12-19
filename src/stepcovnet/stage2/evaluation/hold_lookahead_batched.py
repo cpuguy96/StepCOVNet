@@ -15,6 +15,7 @@ from stepcovnet.stage2.evaluation import (
     hold_lookahead_beam_step,
     hold_lookahead_biomech,
     hold_lookahead_core,
+    hold_lookahead_runner_pool,
     hold_lookahead_state,
     sampling,
 )
@@ -231,14 +232,20 @@ def _resolve_trig_group_choices(
             beam_rc.append(rc_c)
             beam_bio.append(nb_i)
 
-    beam_caches, beam_meta_hidden = hold_lookahead_state.gather_beam_caches_and_meta(
-        prep.member_prepared,
-        source_caches,
-        None if is_surrogate else meta_hidden_next,
-        beam_orig_b,
-        device=device,
-        step_idx=t,
-        member_indices=member_indices,
+    beam_caches, beam_meta_hidden, active_runners = (
+        hold_lookahead_runner_pool.init_lookahead_beam_caches_and_runners(
+            prep.member_prepared,
+            source_caches,
+            None if is_surrogate else meta_hidden_next,
+            beam_orig_b,
+            bucket_len=prep.bucket_len,
+            device=device,
+            amp_dtype=prep.amp_dtype,
+            act_dtype=prep.act_dtype,
+            step_idx=t,
+            member_indices=member_indices,
+            enable_runners=bool(prep.compile_step) and max_end_t >= t + 1,
+        )
     )
 
     finished_beams: dict[int, list[tuple[float, int]]] = {}
@@ -250,11 +257,13 @@ def _resolve_trig_group_choices(
             break
         if len(act_indices) < len(beam_orig_b):
             beam_caches, beam_meta_hidden = (
-                hold_lookahead_state.gather_beam_caches_and_meta(
+                hold_lookahead_runner_pool.gather_lookahead_active_caches(
                     prep.member_prepared,
                     beam_caches,
                     beam_meta_hidden,
                     act_indices,
+                    n_prev=len(beam_orig_b),
+                    active_runners=active_runners,
                     device=device,
                     member_indices=member_indices,
                 )
@@ -294,6 +303,7 @@ def _resolve_trig_group_choices(
                 need_crossed_mask=need_crossed_mask,
                 member_indices=member_indices,
                 surrogate_weights_t=sur_weights_t,
+                active_runners=active_runners,
             )
         )
 
@@ -457,11 +467,13 @@ def _resolve_trig_group_choices(
             beam_caches, beam_meta_hidden = next_caches, next_meta_h
         else:
             beam_caches, beam_meta_hidden = (
-                hold_lookahead_state.gather_beam_caches_and_meta(
+                hold_lookahead_runner_pool.gather_lookahead_active_caches(
                     prep.member_prepared,
                     next_caches,
                     next_meta_h,
                     surv_parent,
+                    n_prev=len(beam_orig_b),
+                    active_runners=active_runners,
                     device=device,
                     member_indices=member_indices,
                 )
