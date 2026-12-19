@@ -1307,6 +1307,12 @@ def test_nested_subshell_double_paren_and_for_arith_prefix() -> None:
         "((cd repo && git push) 2>&1)",
         "for((i=0;i<1<<2;i++)); do true; done\ngit push",
         "if true; then((1<<2)); fi\ngit push",
+        "if true; then for((i=0;i<1<<2;i++)); do true; done; fi\ngit push",
+        "if !((1<<2)); then true; fi\ngit push",
+        "time((1<<2))\ngit push",
+        "if true; then((git push); true); fi",
+        "!((git push); true)",
+        "for((i=0;i<1;i++)); do((git push); true); done",
     ):
         assert rsi_hook._h.needs_blind_audit_for_push(push_cmd), push_cmd
 

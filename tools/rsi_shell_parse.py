@@ -50,7 +50,7 @@ _COMMIT_VALUE_OPTS = frozenset(
 )
 _ENV_ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=(.*)$")
 _ARITH_PREFIX_KEYWORDS = frozenset(
-    {"if", "elif", "while", "until", "!", "for", "then", "do", "else"}
+    {"if", "elif", "while", "until", "!", "for", "then", "do", "else", "time"}
 )
 
 
@@ -256,13 +256,13 @@ def split_shell_segments(cmd: str) -> list[str]:
             i = hd_end
             continue
         if ch == "(":
+            buf_tokens = "".join(buf).split()
+            is_kw_prefix = bool(buf_tokens) and all(
+                t in _ARITH_PREFIX_KEYWORDS for t in buf_tokens
+            )
             if (
                 cmd.startswith("((", i)
-                and (
-                    not buf
-                    or buf[-1].isspace()
-                    or "".join(buf).strip() in _ARITH_PREFIX_KEYWORDS
-                )
+                and (not buf or buf[-1].isspace() or is_kw_prefix)
                 and _is_arith_double_paren(cmd, i)
             ):
                 arith_parens.append(2)
@@ -270,7 +270,7 @@ def split_shell_segments(cmd: str) -> list[str]:
                 i += 2
                 continue
             is_non_subshell = bool(paren_stack and paren_stack[-1] == "other") or (
-                bool(buf) and not buf[-1].isspace()
+                bool(buf) and not buf[-1].isspace() and not is_kw_prefix
             )
             if is_non_subshell:
                 paren_stack.append("other")
