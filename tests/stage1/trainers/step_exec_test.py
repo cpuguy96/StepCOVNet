@@ -165,7 +165,7 @@ class StepExecTest(unittest.TestCase):
             )
 
         # Case 1: silence_neg_prob=0.01 with rng.random() >= 0.01 -> must NOT call amax/any.
-        rng_skip = mock.Mock(spec=random.Random)
+        rng_skip = mock.create_autospec(random.Random, instance=True)
         rng_skip.random.return_value = 0.99
         amax_calls = 0
         orig_amax = torch.Tensor.amax

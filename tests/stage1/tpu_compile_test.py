@@ -546,7 +546,7 @@ def test_tpu_full_step_cadence_transient_self_cond_and_fallback() -> None:
     report.f1_max = 0.60
     report.best_threshold = 0.45
     report.as_dict.return_value = {"f1_at_05": 0.55, "f1_max": 0.60}
-    fake_tpu = mock.Mock(spec=torch.device)
+    fake_tpu = mock.create_autospec(torch.device, instance=True)
     fake_tpu.type = "tpu"
     cpu_dev = torch.device("cpu")
     orig_to = torch.nn.Module.to
@@ -716,7 +716,7 @@ def test_optimizer_step_compile_tpu_flag() -> None:
     param = torch.nn.Parameter(torch.tensor([1.0, 2.0]))
     param.grad = torch.tensor([0.1, 0.2])
     opt = torch.optim.AdamW([param], lr=1e-3)
-    fake_tpu = mock.Mock(spec=torch.device)
+    fake_tpu = mock.create_autospec(torch.device, instance=True)
     fake_tpu.type = "tpu"
 
     with (

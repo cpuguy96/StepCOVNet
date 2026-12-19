@@ -72,8 +72,8 @@ class MetaStackerCudaGraphTest(unittest.TestCase):
         w_t, nk_onehot, act_frac, rank_norm = mdl._ensure_gpu_meta_buffers(
             torch.device("cpu"), [0.5, 0.5]
         )
-        sentinel = mock.MagicMock(
-            spec=meta_stacker_cudagraph.MetaStackerCudaGraphRunner
+        sentinel = mock.create_autospec(
+            meta_stacker_cudagraph.MetaStackerCudaGraphRunner, instance=True
         )
 
         with mock.patch.object(
@@ -134,8 +134,8 @@ class MetaStackerCudaGraphTest(unittest.TestCase):
         w_t, nk_onehot, act_frac, rank_norm = mdl._ensure_gpu_meta_buffers(
             cpu, [0.5, 0.5]
         )
-        sentinel = mock.MagicMock(
-            spec=meta_stacker_cudagraph.MetaStackerCudaGraphRunner
+        sentinel = mock.create_autospec(
+            meta_stacker_cudagraph.MetaStackerCudaGraphRunner, instance=True
         )
         with mock.patch.object(
             meta_stacker_cudagraph,

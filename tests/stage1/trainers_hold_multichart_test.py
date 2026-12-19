@@ -186,7 +186,7 @@ class ItgptTrainersHoldMultichartTest(unittest.TestCase):
             self.assertEqual(cli_args.device, "tpu")
             self.assertEqual(cli_args.precision, "bf16")
 
-            fake_tpu = mock.Mock(spec=torch.device)
+            fake_tpu = mock.create_autospec(torch.device, instance=True)
             fake_tpu.type = "tpu"
             cpu_dev = torch.device("cpu")
             orig_to = torch.nn.Module.to

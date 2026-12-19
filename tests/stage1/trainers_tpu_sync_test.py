@@ -447,7 +447,7 @@ class ItgptTrainersTpuSyncTest(unittest.TestCase):
 
         charts = [_synthetic_chart(n_beats=6) for _ in range(3)]
         report = _mock_report(0.50, 0.55)
-        fake_tpu = mock.Mock(spec=torch.device)
+        fake_tpu = mock.create_autospec(torch.device, instance=True)
         fake_tpu.type = "tpu"
         cpu_dev = torch.device("cpu")
         orig_to = torch.nn.Module.to

@@ -88,7 +88,7 @@ class ItgptTrainersTpuPrefetchTest(unittest.TestCase):
     def test_tpu_rdrop_clones_chunk_views_to_owned_storage(self) -> None:
         charts = [_synthetic_chart(n_beats=6) for _ in range(2)]
         report = _mock_report(0.50, 0.55)
-        fake_tpu = mock.Mock(spec=torch.device)
+        fake_tpu = mock.create_autospec(torch.device, instance=True)
         fake_tpu.type = "tpu"
         cpu_dev = torch.device("cpu")
         orig_to = torch.nn.Module.to
@@ -436,7 +436,7 @@ class ItgptTrainersTpuPrefetchTest(unittest.TestCase):
         charts[1].slots[1, 12] = 1.0
         report = _mock_report(0.55, 0.60)
 
-        fake_tpu = mock.Mock(spec=torch.device)
+        fake_tpu = mock.create_autospec(torch.device, instance=True)
         fake_tpu.type = "tpu"
         cpu_dev = torch.device("cpu")
         orig_to = torch.nn.Module.to

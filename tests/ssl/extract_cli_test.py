@@ -2,6 +2,7 @@ import io
 import pathlib
 import sys
 import tempfile
+import types
 import unittest
 from unittest import mock
 
@@ -12,7 +13,7 @@ from stepcovnet.dataset_prep import pairing
 from stepcovnet.ssl import extract_cli as ssl_extract_cli
 from stepcovnet.ssl import features as ssl_features
 
-_MERT_LOAD_RETURN = (mock.Mock(spec=[]), mock.Mock(spec=[]))
+_MERT_LOAD_RETURN = (types.SimpleNamespace(), types.SimpleNamespace())
 
 
 class ExtractMertFeaturesScriptTest(unittest.TestCase):

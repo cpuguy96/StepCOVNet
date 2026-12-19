@@ -458,7 +458,7 @@ class SelectionTrainersStepTest(unittest.TestCase):
         )
         mdl_b.load_state_dict(mdl_a.state_dict())
 
-        fake_tpu = mock.Mock(spec=torch.device)
+        fake_tpu = mock.create_autospec(torch.device, instance=True)
         fake_tpu.type = "tpu"
         opt_a = trainers_setup.build_adamw_optimizer(mdl_a, run_cfg, fake_tpu)
         self.assertTrue(opt_a.defaults.get("foreach", False))

@@ -40,9 +40,9 @@ class RuntimeTests(unittest.TestCase):
         self.assertFalse(runtime.is_tpu_device(cpu))
         self.assertFalse(runtime.is_tpu_device(cuda))
 
-        fake_tpu = mock.Mock(spec=torch.device)
+        fake_tpu = mock.create_autospec(torch.device, instance=True)
         fake_tpu.type = "tpu"
-        fake_xla = mock.Mock(spec=torch.device)
+        fake_xla = mock.create_autospec(torch.device, instance=True)
         fake_xla.type = "xla"
         self.assertTrue(runtime.is_tpu_device(fake_tpu))
         self.assertFalse(runtime.is_xla_device(fake_tpu))
@@ -71,7 +71,7 @@ class RuntimeTests(unittest.TestCase):
         fake_acc = mock.create_autospec(torch.accelerator)
         fake_acc.is_available.return_value = True
         fake_acc.current_accelerator.return_value = types.SimpleNamespace(type="tpu")
-        fake_tpu_dev = mock.Mock(spec=torch.device)
+        fake_tpu_dev = mock.create_autospec(torch.device, instance=True)
         fake_tpu_dev.type = "tpu"
         with (
             mock.patch.object(torch, "tpu", fake_tpu_mod, create=True),
@@ -85,9 +85,9 @@ class RuntimeTests(unittest.TestCase):
 
     def test_resolve_amp_dtype_tpu_and_xla(self) -> None:
         """Both native TPU and XLA default to bfloat16 unless precision is fp32."""
-        fake_tpu = mock.Mock(spec=torch.device)
+        fake_tpu = mock.create_autospec(torch.device, instance=True)
         fake_tpu.type = "tpu"
-        fake_xla = mock.Mock(spec=torch.device)
+        fake_xla = mock.create_autospec(torch.device, instance=True)
         fake_xla.type = "xla"
         for dev in (fake_tpu, fake_xla):
             for mode in ("auto", "bf16", "fp16"):
@@ -103,7 +103,7 @@ class RuntimeTests(unittest.TestCase):
             torch.nn.LayerNorm(8),
         )
         orig_keys = list(net.state_dict().keys())
-        fake_tpu = mock.Mock(spec=torch.device)
+        fake_tpu = mock.create_autospec(torch.device, instance=True)
         fake_tpu.type = "tpu"
 
         runtime.prepare_model_for_tpu(net, fake_tpu)
@@ -122,7 +122,7 @@ class RuntimeTests(unittest.TestCase):
 
     def test_resolve_device_xla_and_tpu_with_mocked_torch_xla(self) -> None:
         """Resolve explicit xla/tpu strings via mocked torch_xla module."""
-        fake_xla = mock.Mock(spec=torch.device)
+        fake_xla = mock.create_autospec(torch.device, instance=True)
         fake_xla.type = "xla"
 
         def _xla_device() -> torch.device:
@@ -166,7 +166,7 @@ class RuntimeTests(unittest.TestCase):
             self.assertIs(runtime.resolve_device("tpu"), fake_xla)
             self.assertTrue(runtime.is_xla_available())
 
-            opt = mock.Mock(spec=torch.optim.Optimizer)
+            opt = mock.create_autospec(torch.optim.Optimizer, instance=True)
             runtime.optimizer_step(opt, fake_xla, barrier=False)
             fake_xm_mod.optimizer_step.assert_called_once_with(opt, barrier=False)
 
@@ -175,14 +175,14 @@ class RuntimeTests(unittest.TestCase):
 
     def test_autocast_context_passes_tpu_and_xla_device_type(self) -> None:
         """Verify autocast_context forwards tpu/xla device_type cleanly."""
-        fake_xla = mock.Mock(spec=torch.device)
+        fake_xla = mock.create_autospec(torch.device, instance=True)
         fake_xla.type = "xla"
         with mock.patch("torch.amp.autocast", autospec=True) as mock_ac:
             with runtime.autocast_context(fake_xla, torch.bfloat16):
                 pass
             mock_ac.assert_called_once_with(device_type="xla", dtype=torch.bfloat16)
 
-        fake_tpu = mock.Mock(spec=torch.device)
+        fake_tpu = mock.create_autospec(torch.device, instance=True)
         fake_tpu.type = "tpu"
         with mock.patch("torch.amp.autocast", autospec=True) as mock_ac:
             with runtime.autocast_context(fake_tpu, torch.bfloat16):
@@ -201,9 +201,9 @@ class RuntimeTests(unittest.TestCase):
 
     def test_mark_step_and_optimizer_step_synchronize_native_tpu(self) -> None:
         """Verify mark_step and barrier=True optimizer_step synchronize native TPU."""
-        fake_tpu = mock.Mock(spec=torch.device)
+        fake_tpu = mock.create_autospec(torch.device, instance=True)
         fake_tpu.type = "tpu"
-        opt = mock.Mock(spec=torch.optim.Optimizer)
+        opt = mock.create_autospec(torch.optim.Optimizer, instance=True)
 
         with mock.patch.object(runtime, "synchronize", autospec=True) as mock_sync:
             runtime.mark_step(fake_tpu)
@@ -264,7 +264,7 @@ class RuntimeTests(unittest.TestCase):
 
     def test_format_perf_meta_and_steady_lines(self) -> None:
         """Format startup [perf-meta] and epoch-2 [perf-steady] lines cleanly."""
-        fake_cuda = mock.Mock(spec=torch.device)
+        fake_cuda = mock.create_autospec(torch.device, instance=True)
         fake_cuda.type = "cuda"
         fake_cuda.index = 0
         with mock.patch.object(
@@ -309,7 +309,7 @@ class RuntimeTests(unittest.TestCase):
         with runtime.GpuUtilSampler(cpu_dev, enabled=True) as cpu_sampler:
             self.assertIsNone(cpu_sampler.peak_gpu_util_pct)
 
-        fake_cuda = mock.Mock(spec=torch.device)
+        fake_cuda = mock.create_autospec(torch.device, instance=True)
         fake_cuda.type = "cuda"
         fake_cuda.index = 0
         proc_ok = subprocess.CompletedProcess(
@@ -337,7 +337,7 @@ class RuntimeTests(unittest.TestCase):
 
     def test_collect_epoch_perf_warnings_covers_gt60_and_sub60_roofline(self) -> None:
         """Emit [PERF WARNING]s for >60s CUDA, fp32, uncompiled, <50% util, val>gpu, data stall, and TPU."""
-        fake_cuda = mock.Mock(spec=torch.device)
+        fake_cuda = mock.create_autospec(torch.device, instance=True)
         fake_cuda.type = "cuda"
         warned: set[str] = set()
         msgs = runtime.collect_epoch_perf_warnings(
@@ -411,7 +411,7 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(msgs_ep3, [])
 
         # TPU remat cliff warning works without CUDA warnings
-        fake_tpu = mock.Mock(spec=torch.device)
+        fake_tpu = mock.create_autospec(torch.device, instance=True)
         fake_tpu.type = "tpu"
         tpu_msgs = runtime.collect_epoch_perf_warnings(
             epoch_num=2,

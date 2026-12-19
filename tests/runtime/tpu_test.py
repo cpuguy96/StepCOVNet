@@ -27,7 +27,7 @@ def test_clip_grad_norm_cpu_and_prepare_model_for_tpu() -> None:
     norm = tpu.clip_grad_norm(net.parameters(), 1.0, cpu)
     assert float(norm) >= 0.0
 
-    fake_tpu = mock.Mock(spec=torch.device)
+    fake_tpu = mock.create_autospec(torch.device, instance=True)
     fake_tpu.type = "tpu"
     wrapped = tpu.prepare_model_for_tpu(net, fake_tpu)
     assert wrapped is net

@@ -386,7 +386,7 @@ def test_config_and_trainer_warmstart_and_tpu_full_step() -> None:
     report.best_threshold = 0.45
     report.as_dict.return_value = {"f1_at_05": 0.50, "f1_max": 0.55}
 
-    fake_tpu = mock.Mock(spec=torch.device)
+    fake_tpu = mock.create_autospec(torch.device, instance=True)
     fake_tpu.type = "tpu"
     cpu_dev = torch.device("cpu")
     orig_to = torch.nn.Module.to

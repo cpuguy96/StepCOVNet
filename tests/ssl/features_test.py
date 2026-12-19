@@ -16,7 +16,7 @@ from stepcovnet.core import constants, mel_onset
 from stepcovnet.dataset_prep import pairing
 from stepcovnet.ssl import features as ssl_features
 
-_MERT_LOAD_RETURN = (mock.Mock(spec=[]), mock.Mock(spec=[]))
+_MERT_LOAD_RETURN = (types.SimpleNamespace(), types.SimpleNamespace())
 
 
 class SslFeaturesTest(unittest.TestCase):
@@ -582,7 +582,7 @@ class SslModelCacheBehaviorTest(unittest.TestCase):
             _fake_from_pretrained, side_effect=lambda *a, **kw: _DummyModule()
         )
         proc_from_pretrained = mock.create_autospec(
-            _fake_from_pretrained, side_effect=lambda *a, **kw: mock.Mock(spec=[])
+            _fake_from_pretrained, side_effect=lambda *a, **kw: types.SimpleNamespace()
         )
         muq_from_pretrained = mock.create_autospec(
             _fake_muq_from_pretrained, side_effect=lambda *a, **kw: _DummyModule()

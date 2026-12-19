@@ -349,7 +349,7 @@ class PerfRsiAndDdclSpeedupTest(unittest.TestCase):
 
         # AdamW tries foreach=True on tpu and falls back cleanly on RuntimeError.
         tiny = torch.nn.Linear(4, 4)
-        fake_tpu = mock.MagicMock(spec=torch.device)
+        fake_tpu = mock.create_autospec(torch.device, instance=True)
         fake_tpu.type = "tpu"
         recorded_kwargs: list[dict[str, object]] = []
 

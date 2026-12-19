@@ -124,7 +124,7 @@ def test_mark_dynamic_dims_skips_compiling_and_tpu() -> None:
         compile_mod.mark_dynamic_dims(t, (0, 1))
     mark_mock.assert_not_called()
 
-    fake_tpu = mock.MagicMock(spec=torch.Tensor)
+    fake_tpu = mock.create_autospec(torch.Tensor, instance=True)
     fake_tpu.device = SimpleNamespace(type="xla")
     fake_tpu.ndim = 2
     with mock.patch.object(
