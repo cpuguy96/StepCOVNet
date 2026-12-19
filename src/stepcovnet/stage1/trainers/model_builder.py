@@ -180,6 +180,8 @@ def build_model(
         common_kwargs["preserve_primary_layers"] = True
     if bool(m_cfg.fp32_autocast_heads):
         common_kwargs["fp32_autocast_heads"] = True
+    if bool(m_cfg.use_struct_bar):
+        common_kwargs["use_struct_bar"] = True
     arch_common_kwargs: dict[str, Any] = {
         **common_kwargs,
         "use_audio_context": m_cfg.use_audio_context,
@@ -227,6 +229,16 @@ def build_model(
             "use_global_song_style=True is only supported for "
             "'unet_deltanet', 'deltanet_conformer', 'stage1_axial_2d', "
             "'bigla_conformer', 'conformer', and 'stage1_selective_ssm', "
+            f"got {arch!r}"
+        )
+    if m_cfg.use_struct_bar and arch not in (
+        constants.MODEL_ARCH_CONFORMER,
+        constants.MODEL_ARCH_BIGLA_CONFORMER,
+        constants.MODEL_ARCH_DELTANET_CONFORMER,
+    ):
+        raise ValueError(
+            "use_struct_bar=True is currently supported for "
+            "'conformer', 'bigla_conformer', and 'deltanet_conformer', "
             f"got {arch!r}"
         )
     if arch == constants.MODEL_ARCH_ITGPT:

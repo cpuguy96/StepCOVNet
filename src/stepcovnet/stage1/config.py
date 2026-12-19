@@ -68,6 +68,10 @@ class ItgptDatasetConfig(_DataclassConfigMixin):
         transient_cache_suffix: Optional sibling filename suffix for cached
             beat-aligned ``(n_beats, 24, 32)`` transient sidecar arrays
             (empty string disables).
+        use_struct_bar: If True, load precomputed ``(n_beats, 14)``
+            whole-song structural conditioning sidecar arrays.
+        struct_bar_cache_suffix: Sibling filename suffix for cached structural
+            conditioning arrays (default ``.struct_bar.npy``).
     """
 
     training_index_path: str
@@ -96,6 +100,8 @@ class ItgptDatasetConfig(_DataclassConfigMixin):
     beat_this_channels: str = constants.BEAT_THIS_CHANNELS_BOTH
     transient_cache_suffix: str = ""
     stems_cache_suffix: str = ""
+    use_struct_bar: bool = False
+    struct_bar_cache_suffix: str = ddcl_constants.STRUCT_BAR_CACHE_SUFFIX
 
     def __post_init__(self) -> None:
         """Validate dataset hyperparameters.
@@ -155,6 +161,10 @@ class ItgptDatasetConfig(_DataclassConfigMixin):
             )
         if self.stems_cache_suffix:
             _serde.require_npy_suffix("stems_cache_suffix", self.stems_cache_suffix)
+        if self.struct_bar_cache_suffix:
+            _serde.require_npy_suffix(
+                "struct_bar_cache_suffix", self.struct_bar_cache_suffix
+            )
         _serde.require_choice(
             "beat_this_channels",
             self.beat_this_channels,
@@ -303,6 +313,10 @@ class ItgptModelConfig(_DataclassConfigMixin):
             attention ``layer_gate`` and ``ItgptPlacementModel`` ``onset_head`` /
             ``offset_head`` linear projections strictly in float32 under
             ``torch.amp.autocast`` (``False`` preserves legacy AMP casting).
+        use_struct_bar: If True, add a zero-initialized projection of
+            ``inputs["struct_bar"]`` ``[B, T_beats, 14]`` ->
+            ``[B, T_beats, 1, d_model]`` into sub-beat representations
+            (``False`` disables without extra parameters).
     """
 
     d_model: int = constants.D_MODEL
@@ -354,6 +368,7 @@ class ItgptModelConfig(_DataclassConfigMixin):
     use_frame_ssl_attention: bool = False
     subslot_offset_head: bool = False
     fp32_autocast_heads: bool = False
+    use_struct_bar: bool = False
 
     def __post_init__(self) -> None:
         """Validate model hyperparameters.

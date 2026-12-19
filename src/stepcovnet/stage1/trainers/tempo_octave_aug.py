@@ -590,6 +590,17 @@ def apply_tempo_octave_aug(
                 out_inputs["song_progress"][b_idx] = _halve_progress_row(
                     inputs["song_progress"][b_idx], n_new
                 )
+            if "struct_bar" in out_inputs:
+                sb_row = inputs["struct_bar"][b_idx]
+                sb_out = torch.zeros_like(sb_row)
+                sb_out[:n_new] = (
+                    sb_row[: 2 * n_new]
+                    .reshape(n_new, 2, int(sb_row.shape[-1]))
+                    .to(dtype=torch.float32)
+                    .mean(dim=1)
+                    .to(dtype=sb_row.dtype)
+                )
+                out_inputs["struct_bar"][b_idx] = sb_out
             out_slots[b_idx] = _halve_slots_row(slots[b_idx], n_new, noisy_or=False)
             if out_hold is not None and hold_slots is not None:
                 out_hold[b_idx] = _halve_hold_slots_row(hold_slots[b_idx], n_new)
@@ -646,6 +657,11 @@ def apply_tempo_octave_aug(
                 out_inputs["song_progress"][b_idx] = _double_progress_row(
                     inputs["song_progress"][b_idx], n_src
                 )
+            if "struct_bar" in out_inputs:
+                sb_row = inputs["struct_bar"][b_idx]
+                sb_out = torch.zeros_like(sb_row)
+                sb_out[:n_new] = sb_row[:n_src].repeat_interleave(2, dim=0)
+                out_inputs["struct_bar"][b_idx] = sb_out
             out_slots[b_idx] = _double_slots_row(slots[b_idx], n_src)
             if out_hold is not None and hold_slots is not None:
                 out_hold[b_idx] = _double_hold_slots_row(hold_slots[b_idx], n_src)

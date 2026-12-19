@@ -421,6 +421,9 @@ def predict_charts_slots_and_holds(
                                 shared_prefix.array_buffer_identity(
                                     ch.beat_activations
                                 ),
+                                shared_prefix.array_buffer_identity(
+                                    getattr(ch, "struct_bar", None)
+                                ),
                             )
                             audio_groups.setdefault(ak, []).append(chart_i)
                         shared_groups = [

@@ -51,6 +51,10 @@ class DdclDatasetConfig(_DataclassConfigMixin):
         transient_cache_suffix: Optional sibling filename suffix for cached
             beat-aligned ``(n_beats, 24, 32)`` transient sidecar arrays
             (empty string disables).
+        use_struct_bar: If True, load precomputed ``(n_beats, 14)``
+            whole-song structural conditioning sidecar arrays.
+        struct_bar_cache_suffix: Sibling filename suffix for cached structural
+            conditioning arrays (default ``.struct_bar.npy``).
     """
 
     training_index_path: str
@@ -73,6 +77,8 @@ class DdclDatasetConfig(_DataclassConfigMixin):
     use_beat_this_activations: bool = False
     beat_this_cache_suffix: str = constants.BEAT_THIS_ACT_CACHE_SUFFIX
     transient_cache_suffix: str = ""
+    use_struct_bar: bool = False
+    struct_bar_cache_suffix: str = constants.STRUCT_BAR_CACHE_SUFFIX
 
     def __post_init__(self) -> None:
         """Validate dataset hyperparameters.
@@ -95,6 +101,10 @@ class DdclDatasetConfig(_DataclassConfigMixin):
         if self.transient_cache_suffix:
             _serde.require_npy_suffix(
                 "transient_cache_suffix", self.transient_cache_suffix
+            )
+        if self.struct_bar_cache_suffix:
+            _serde.require_npy_suffix(
+                "struct_bar_cache_suffix", self.struct_bar_cache_suffix
             )
         _serde.require_ge("lazy_mert_cache_size", self.lazy_mert_cache_size, 0)
         _serde.require_choice(

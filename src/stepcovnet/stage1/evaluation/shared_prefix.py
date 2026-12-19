@@ -135,12 +135,14 @@ def _charts_share_audio_inputs(
     ref_audio = c0.beat_audio
     ref_tr = getattr(c0, "transient_features", None)
     ref_act = c0.beat_activations
+    ref_sb = getattr(c0, "struct_bar", None)
     return all(
         c.song_key == c0.song_key
         and int(c.n_beats) == n_b
         and _same_audio_buffer(c.beat_audio, ref_audio)
         and _same_optional_buffer(getattr(c, "transient_features", None), ref_tr)
         and _same_optional_buffer(c.beat_activations, ref_act)
+        and _same_optional_buffer(getattr(c, "struct_bar", None), ref_sb)
         for c in charts[1:]
     )
 
@@ -355,6 +357,7 @@ def score_shared_prefix_charts(
     if shared_inputs_cache is not None and not datasets.is_lazy_chart(c0):
         tr = getattr(c0, "transient_features", None)
         ba = c0.beat_activations
+        sb = getattr(c0, "struct_bar", None)
         cache_key = (
             int(c0.n_beats),
             int(max_beats),
@@ -362,6 +365,7 @@ def score_shared_prefix_charts(
             array_buffer_identity(c0.beat_audio),
             array_buffer_identity(tr),
             array_buffer_identity(ba),
+            array_buffer_identity(sb),
             str(target_device),
             str(amp_dtype),
         )
@@ -386,12 +390,13 @@ def score_shared_prefix_charts(
         if shared_inputs_cache is not None and cache_key is not None:
             tr = getattr(c0, "transient_features", None)
             ba = c0.beat_activations
+            sb = getattr(c0, "struct_bar", None)
             # Keep strong references to source NumPy buffers while cached so
             # ephemeral TTA arrays cannot be freed and suffer an id() ABA collision.
             shared_inputs_cache[cache_key] = (
                 tensor_inputs_1,
                 mask_1,
-                (c0.beat_audio, tr, ba),
+                (c0.beat_audio, tr, ba, sb),
             )
     with runtime.autocast_context(target_device, amp_dtype):
         prefix = typing.cast(typing.Any, model).encode_audio_prefix(tensor_inputs_1)

@@ -21,6 +21,7 @@ from stepcovnet.slot48 import dataset_config as ddcl_config
 from stepcovnet.slot48 import datasets as ddcl_datasets
 from stepcovnet.slot48 import features as ddcl_features
 from stepcovnet.slot48 import slots as ddcl_slots
+from stepcovnet.slot48 import structure as ddcl_structure
 from stepcovnet.stage1 import config, constants
 
 __all__ = [
@@ -419,12 +420,15 @@ def load_split_charts(
         use_beat_this_activations=dataset_config.use_beat_this_activations,
         beat_this_cache_suffix=dataset_config.beat_this_cache_suffix,
         transient_cache_suffix=dataset_config.transient_cache_suffix,
+        use_struct_bar=dataset_config.use_struct_bar,
+        struct_bar_cache_suffix=dataset_config.struct_bar_cache_suffix,
     )
     has_transient = bool(dataset_config.transient_cache_suffix)
     has_stems = bool(dataset_config.stems_cache_suffix)
     has_secondary = bool(dataset_config.secondary_mert_cache_suffix)
     has_tertiary = bool(dataset_config.tertiary_mert_cache_suffix)
-    if not has_transient and not has_stems and not has_secondary:
+    has_struct_bar = bool(dataset_config.use_struct_bar)
+    if not has_transient and not has_stems and not has_secondary and not has_struct_bar:
         return ddcl_datasets.load_split_charts(ddcl_dataset, split)
 
     ddcl_base = dataclasses.replace(ddcl_dataset, transient_cache_suffix="")
@@ -525,6 +529,17 @@ def load_split_charts(
                                     only_tr, c.n_beats
                                 )
                             )
+
+            if has_struct_bar:
+                shared_sb = ddcl_structure.load_struct_bar_features(
+                    audio_key,
+                    cache_suffix=dataset_config.struct_bar_cache_suffix,
+                )
+                shared_sb.setflags(write=False)
+                for c in group_charts:
+                    c.struct_bar = ddcl_structure.slice_or_pad_struct_bar(
+                        shared_sb, c.n_beats
+                    )
 
             if has_secondary:
                 timing_subgroups: dict[

@@ -312,6 +312,7 @@ class DdclChart:
     )
     beat_activations: np.ndarray | None = None
     transient_features: np.ndarray | None = None
+    struct_bar: np.ndarray | None = None
     hold_start_slots: np.ndarray | None = None
     hold_end_slots: np.ndarray | None = None
     active_hold_slots: np.ndarray | None = None

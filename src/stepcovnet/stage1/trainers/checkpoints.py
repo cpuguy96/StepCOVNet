@@ -30,6 +30,7 @@ OPTIONAL_WARMSTART_PREFIXES = (
     "beat_aux.",
     "song_progress_proj.",
     "beat_act_proj.",
+    "struct_bar_proj.",
     "sub_ctx_proj.",
     "beat_ctx_proj.",
     "novelty_proj.",

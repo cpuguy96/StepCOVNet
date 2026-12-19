@@ -167,6 +167,7 @@ class BaseStage1PlacementModel(nn.Module):
         use_hold_duration_head: bool = False,
         preserve_primary_layers: bool = False,
         fp32_autocast_heads: bool = False,
+        use_struct_bar: bool = False,
     ) -> None:
         """Validate common placement arguments and build shared submodules.
 
@@ -268,6 +269,7 @@ class BaseStage1PlacementModel(nn.Module):
         self.use_hold_duration_head = bool(use_hold_duration_head)
         self.preserve_primary_layers = bool(preserve_primary_layers)
         self.fp32_autocast_heads = bool(fp32_autocast_heads)
+        self.use_struct_bar = bool(use_struct_bar)
         self.subbeat_frames_out = (
             self.n_frames_per_beat
             if self.audio_feature_type == ddcl_constants.AUDIO_FEATURE_MERT
@@ -303,6 +305,12 @@ class BaseStage1PlacementModel(nn.Module):
             self.beat_act_proj = nn.Linear(act_in_dim, sub_width)
             nn.init.zeros_(self.beat_act_proj.weight)
             nn.init.zeros_(self.beat_act_proj.bias)
+
+        self.struct_bar_proj: nn.Linear | None = None
+        if self.use_struct_bar:
+            self.struct_bar_proj = nn.Linear(ddcl_constants.STRUCT_BAR_DIM, sub_width)
+            nn.init.zeros_(self.struct_bar_proj.weight)
+            nn.init.zeros_(self.struct_bar_proj.bias)
 
         self.sub_ctx_proj = None
         self.beat_ctx_proj = None
@@ -548,6 +556,17 @@ class BaseStage1PlacementModel(nn.Module):
             )
             hidden = hidden + self.beat_act_proj(beat_act.to(hidden.dtype))
 
+        if self.struct_bar_proj is not None and "struct_bar" in inputs:
+            # [B, T_beats, 14] -> Linear -> [B, T_beats, 1, sub_width] broadcast over sub_frames.
+            raw_sb = inputs["struct_bar"].to(hidden.dtype)
+            sb_proj = self.struct_bar_proj(raw_sb).unsqueeze(2)
+            sb_add = sb_proj.expand(
+                batch_size, n_beats, sub_frames, self.struct_bar_proj.out_features
+            )
+            hidden = hidden + sb_add.reshape(
+                n_beat_rows, sub_frames, self.struct_bar_proj.out_features
+            )
+
         beat_ctx: torch.Tensor | tuple[torch.Tensor, torch.Tensor] | None = None
         if self.use_audio_context and self.sub_ctx_proj is not None:
             if self.use_acoustic_novelty and self.novelty_proj is not None:
@@ -678,6 +697,8 @@ class BaseStage1PlacementModel(nn.Module):
             cfg["preserve_primary_layers"] = self.preserve_primary_layers
         if self.fp32_autocast_heads:
             cfg["fp32_autocast_heads"] = self.fp32_autocast_heads
+        if self.use_struct_bar:
+            cfg["use_struct_bar"] = self.use_struct_bar
         return cfg
 
     def _add_song_progress(

@@ -128,7 +128,14 @@ def compute_batch_loss(
             training=True,
         )
         if not is_tpu:
-            for key in ("audio", "transient", "beat_act", "bpm", "song_progress"):
+            for key in (
+                "audio",
+                "transient",
+                "beat_act",
+                "struct_bar",
+                "bpm",
+                "song_progress",
+            ):
                 if key in inputs:
                     runtime.mark_dynamic_dims(inputs[key], (0, 1))
             runtime.mark_dynamic_dims(slots, (0, 1))
@@ -514,6 +521,7 @@ def run_train_epoch(
                     "beat_mask",
                     "transient",
                     "beat_act",
+                    "struct_bar",
                     "song_progress",
                 ):
                     if key in inputs:

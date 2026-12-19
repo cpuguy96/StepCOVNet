@@ -233,6 +233,21 @@ def pack_charts_numpy(
             dtype=first_transient.dtype,
         )
 
+    first_struct_bar = next(
+        (
+            getattr(chart, "struct_bar", None)
+            for chart in charts
+            if getattr(chart, "struct_bar", None) is not None
+        ),
+        None,
+    )
+    struct_bar: np.ndarray | None = None
+    if first_struct_bar is not None:
+        struct_bar = np.zeros(
+            (batch_size, padded, int(first_struct_bar.shape[1])),
+            dtype=np.float32,
+        )
+
     emit_hold_targets = bool(include_hold_targets or include_hold_context_targets)
     hold_channels = 4 if include_hold_context_targets else 2
     hold_slots: np.ndarray | None = (
@@ -317,6 +332,18 @@ def pack_charts_numpy(
             n_tr = min(usable, int(chart_transient.shape[0]))
             if n_tr > 0:
                 transient[idx, :n_tr] = chart_transient[:n_tr]
+        chart_struct_bar = getattr(chart, "struct_bar", None)
+        if struct_bar is not None and chart_struct_bar is not None and usable > 0:
+            if chart_struct_bar.ndim != 2 or int(chart_struct_bar.shape[1]) != int(
+                struct_bar.shape[2]
+            ):
+                raise ValueError(
+                    f"Mismatched struct_bar shape {chart_struct_bar.shape} "
+                    f"!= expected (T, {struct_bar.shape[2]})"
+                )
+            n_sb = min(usable, int(chart_struct_bar.shape[0]))
+            if n_sb > 0:
+                struct_bar[idx, :n_sb] = chart_struct_bar[:n_sb]
         if hold_slots is not None and usable > 0:
             if chart.hold_start_slots is not None:
                 hold_slots[idx, :usable, :, 0] = chart.hold_start_slots[:usable]
@@ -365,6 +392,8 @@ def pack_charts_numpy(
         inputs["beat_act"] = beat_act
     if transient is not None:
         inputs["transient"] = transient
+    if struct_bar is not None:
+        inputs["struct_bar"] = struct_bar
     if hold_dur_targets is not None:
         inputs["_hold_dur_targets"] = hold_dur_targets
     if subslot_offsets is not None:
