@@ -10,7 +10,9 @@ import torch
 from torch.nn import functional as nn_func
 
 from stepcovnet.core import metrics as core_metrics
-from stepcovnet.stage2 import constants, hold_state, playability
+from stepcovnet.stage2 import config, constants, datasets, hold_state, playability
+from stepcovnet.stage2.datasets import audio as ds_audio
+from stepcovnet.stage2.datasets import aux_features as ds_aux
 
 
 def _tile_optional(t: torch.Tensor | None, group_size: int) -> torch.Tensor | None:
@@ -361,11 +363,105 @@ def check_rollback_guard(
     return (len(reasons) == 0), reasons
 
 
+def load_step_audio(
+    chart: datasets.SelectionChart,
+    ds_cfg: config.SelectionDatasetConfig,
+    start: int,
+    end: int,
+    *,
+    pool_step_mert: bool,
+) -> np.ndarray | None:
+    """Load per-step audio windows for ``chart[start:end]`` when enabled."""
+    if ds_cfg.audio_feature_type == constants.AUDIO_TYPE_NONE:
+        return None
+    if pool_step_mert and ds_cfg.audio_feature_type == constants.AUDIO_TYPE_MERT:
+        return np.asarray(
+            chart.get_ddcl_mert_pooled(radius=ds_cfg.audio_radius)[start:end],
+            dtype=np.float32,
+        )
+    song_audio = chart.load_song_audio()
+    if song_audio is None:
+        return None
+    return np.asarray(
+        ds_audio.gather_step_audio_windows(
+            song_audio, chart.times_sec[start:end], radius=ds_cfg.audio_radius
+        ),
+        dtype=np.float32,
+    )
+
+
+def sample_rloo_chunk_batch(
+    charts: collections.abc.Sequence[datasets.SelectionChart],
+    ds_cfg: config.SelectionDatasetConfig,
+    rng: np.random.Generator,
+    *,
+    chart_weights: np.ndarray,
+    pool_step_mert: bool,
+) -> dict[str, np.ndarray]:
+    """Sample a chunk batch with exact ``beats``, ``times``, and ``step_aux``."""
+    bs, ctx = int(ds_cfg.batch_size), int(ds_cfg.context_len)
+    indices = rng.choice(len(charts), size=bs, replace=True, p=chart_weights)
+    prev_tokens = np.full((bs, ctx), constants.BLANK_TOKEN_ID, dtype=np.int64)
+    targets = np.full((bs, ctx), -100, dtype=np.int64)
+    valid_mask = np.zeros((bs, ctx), dtype=bool)
+    beats = np.zeros((bs, ctx), dtype=np.float64)
+    times = np.zeros((bs, ctx), dtype=np.float64)
+    aux_buf: np.ndarray | None = None
+    aud_buf: np.ndarray | None = None
+    for b_idx, c_idx in enumerate(indices):
+        chart = charts[int(c_idx)]
+        mode = (
+            int(rng.choice(ds_cfg.mirror_modes or constants.MIRROR_MODES))
+            if ds_cfg.mirror_augment
+            else 0
+        )
+        codes = chart.get_mirrored_arrow_codes(mode)
+        c_aux = np.asarray(
+            ds_aux.build_aux_features(chart, ds_cfg, mirror_mode=mode), dtype=np.float32
+        )
+        n = int(chart.n_steps)
+        start = 0 if n <= ctx else int(rng.integers(0, n - ctx + 1))
+        length = min(n, ctx)
+        end = start + length
+        if aux_buf is None:
+            aux_buf = np.zeros((bs, ctx, c_aux.shape[-1]), dtype=np.float32)
+        aux_buf[b_idx, :length] = c_aux[start:end]
+        targets[b_idx, :length] = codes[start:end]
+        valid_mask[b_idx, :length] = True
+        beats[b_idx, :length] = chart.beats[start:end]
+        times[b_idx, :length] = chart.times_sec[start:end]
+        if start == 0:
+            prev_tokens[b_idx, 0] = constants.START_TOKEN_ID
+            prev_tokens[b_idx, 1:length] = codes[: max(0, length - 1)]
+        else:
+            prev_tokens[b_idx, :length] = codes[start - 1 : end - 1]
+        aud = load_step_audio(chart, ds_cfg, start, end, pool_step_mert=pool_step_mert)
+        if aud is not None:
+            if aud_buf is None:
+                aud_buf = np.zeros((bs, ctx, *aud.shape[1:]), dtype=aud.dtype)
+            aud_buf[b_idx, :length] = aud
+    assert aux_buf is not None
+    batch: dict[str, np.ndarray] = {
+        "prev_tokens": prev_tokens,
+        "targets": targets,
+        "aux": aux_buf,
+        "step_aux": aux_buf,
+        "valid_mask": valid_mask,
+        "beats": beats,
+        "times": times,
+    }
+    if aud_buf is not None:
+        batch["step_audio"] = aud_buf
+    return batch
+
+
 __all__ = [
     "check_rollback_guard",
     "compute_ece_15bin",
     "count_hold_violations",
+    "load_step_audio",
     "rloo_kl_loss",
     "sample_legal_rollouts",
+    "sample_rloo_chunk_batch",
     "score_rollout_rewards",
 ]

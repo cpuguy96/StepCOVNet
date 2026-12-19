@@ -37,9 +37,9 @@ from stepcovnet.stage2 import (  # noqa: E402
     losses,
     models,
     rloo_lora,
+    rloo_rollout,
     trainers_setup,
 )
-from stepcovnet.stage2.datasets import audio as ds_audio  # noqa: E402
 from stepcovnet.stage2.datasets import aux_features as ds_aux  # noqa: E402
 
 
@@ -176,9 +176,8 @@ def rloo_train_step(
             group_size=group_size,
         )
 
-    if was_training:
-        model.train()
     optimizer.zero_grad(set_to_none=True)
+    # Keep eval() for logp_pi so base dropout matches logp_ref (exact kl=0 at init).
     logp_pi = _gather_token_logp(
         model,
         prev_actions,
@@ -189,6 +188,8 @@ def rloo_train_step(
         valid_mask=roll_vm,
         group_size=group_size,
     )
+    if was_training:
+        model.train()
     gt_out = model(
         prev_tok,
         aux_c,
@@ -240,31 +241,18 @@ def _extract_id_windows(
         )[:length]
         prev = np.empty((length,), dtype=np.int64)
         prev[0] = constants.START_TOKEN_ID
-        if length > 1:
-            prev[1:] = codes[:-1]
-        step_audio = None
-        if ds_cfg.audio_feature_type != constants.AUDIO_TYPE_NONE:
-            if (
-                pool_step_mert
-                and ds_cfg.audio_feature_type == constants.AUDIO_TYPE_MERT
-            ):
-                step_audio = np.asarray(
-                    chart.get_ddcl_mert_pooled(radius=ds_cfg.audio_radius),
-                    dtype=np.float32,
-                )[:length]
-            else:
-                song_audio = chart.load_song_audio()
-                if song_audio is not None:
-                    step_audio = np.asarray(
-                        ds_audio.gather_step_audio_windows(
-                            song_audio,
-                            chart.times_sec[:length],
-                            radius=ds_cfg.audio_radius,
-                        ),
-                        dtype=np.float32,
-                    )[:length]
+        prev[1:] = codes[: max(0, length - 1)]
+        step_audio = rloo_rollout.load_step_audio(
+            chart, ds_cfg, 0, length, pool_step_mert=pool_step_mert
+        )
         windows.append(
-            {"prev": prev, "tgt": codes, "aux": aux_arr, "step_audio": step_audio}
+            {
+                "prev": prev,
+                "tgt": codes,
+                "aux": aux_arr,
+                "step_aux": aux_arr,
+                "step_audio": step_audio,
+            }
         )
     return windows
 
@@ -299,14 +287,24 @@ def evaluate_id_windows(
         tgt = torch.from_numpy(win["tgt"]).unsqueeze(0).to(device)
         aux = torch.from_numpy(win["aux"]).unsqueeze(0).to(device)
         vm = torch.ones_like(tgt, dtype=torch.bool)
+        s_aux = (
+            torch.from_numpy(win["step_aux"]).unsqueeze(0).to(device)
+            if win.get("step_aux") is not None
+            else aux
+        )
         s_aud = (
             torch.from_numpy(win["step_audio"]).unsqueeze(0).to(device)
             if win["step_audio"] is not None
             else None
         )
-        logits = model(prev, aux, step_audio=s_aud, valid_mask=vm, return_future=False)[
-            "logits"
-        ].float()
+        logits = model(
+            prev,
+            aux,
+            step_aux=s_aux,
+            step_audio=s_aud,
+            valid_mask=vm,
+            return_future=False,
+        )["logits"].float()
         nll_sum += float(
             nn_func.cross_entropy(
                 logits.reshape(-1, logits.shape[-1]), tgt.reshape(-1), reduction="sum"
@@ -318,6 +316,7 @@ def evaluate_id_windows(
         acts, _, roll_vm = rloo_lora.sample_legal_rollouts(
             model,
             aux,
+            step_aux=s_aux,
             step_audio=s_aud,
             valid_mask=vm,
             group_size=1,
@@ -469,12 +468,11 @@ def main(argv: Sequence[str] | None = None) -> int:
             lr = _cosine_step_lr(step - 1, total_steps, float(args.lr), warmup_steps)
             for pg in optimizer.param_groups:
                 pg["lr"] = lr
-            raw = datasets.sample_sequence_batch(
+            raw = rloo_rollout.sample_rloo_chunk_batch(
                 train_charts,
                 sample_ds_cfg,
                 rng,
                 chart_weights=train_weights,
-                include_step_audio=True,
                 pool_step_mert=pool_mert,
             )
             stats = rloo_train_step(
@@ -483,10 +481,15 @@ def main(argv: Sequence[str] | None = None) -> int:
                 prev_tokens=torch.from_numpy(raw["prev_tokens"]).to(target_device),
                 targets=torch.from_numpy(raw["targets"]).to(target_device),
                 aux=torch.from_numpy(raw["aux"]).to(target_device),
+                step_aux=torch.from_numpy(raw["step_aux"]).to(target_device)
+                if "step_aux" in raw
+                else None,
                 valid_mask=torch.from_numpy(raw["valid_mask"]).to(target_device),
                 step_audio=torch.from_numpy(raw["step_audio"]).to(target_device)
                 if "step_audio" in raw
                 else None,
+                beats=raw.get("beats"),
+                times=raw.get("times"),
                 optimizer=optimizer,
                 group_size=int(args.group_size),
                 chunk_len=int(args.chunk_len),

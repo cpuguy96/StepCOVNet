@@ -140,6 +140,42 @@ def test_lora_orbit_head_opt_in_and_disable_exact() -> None:
     assert torch.max(torch.abs(merged_logits - active)).item() < 1e-5
 
 
+def test_train_selection_rloo_step0_kl_zero_with_dropout() -> None:
+    repo_root = pathlib.Path(__file__).resolve().parents[2]
+    code = (
+        "import importlib.util, torch\n"
+        "from stepcovnet.stage2 import constants, rloo_lora\n"
+        "from stepcovnet.stage2.models.families import k4_itgpt_model\n"
+        "spec = importlib.util.spec_from_file_location('tr', 'scripts/train_selection_rloo.py')\n"
+        "mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod)\n"
+        "torch.manual_seed(0)\n"
+        "m = k4_itgpt_model.K4StreamItgptSelectionModel(\n"
+        "    aux_dim=8, audio_feature_type=constants.AUDIO_TYPE_NONE, context_len=16,\n"
+        "    d_model=32, n_heads=4, stream_heads=2, n_pre_cross_layers=1,\n"
+        "    n_cross_layers=0, n_post_cross_layers=1, ff_mult=2, dropout=0.3, use_rvq=False)\n"
+        "m.train()\n"
+        "ads = rloo_lora.inject_lora(m, r=4, alpha=8.0, dropout=0.3)\n"
+        "opt = torch.optim.AdamW([p for p in m.parameters() if p.requires_grad], lr=1e-3)\n"
+        "prev = torch.randint(0, 256, (2, 12)); tgt = torch.randint(0, 256, (2, 12))\n"
+        "aux = torch.randn(2, 12, 8); vm = torch.ones(2, 12, dtype=torch.bool)\n"
+        "beats = torch.arange(12, dtype=torch.float64).unsqueeze(0).expand(2, 12) * 0.25\n"
+        "times = beats * 0.5\n"
+        "st = mod.rloo_train_step(m, ads, prev_tokens=prev, targets=tgt, aux=aux,\n"
+        "    step_aux=aux, valid_mask=vm, beats=beats, times=times, optimizer=opt,\n"
+        "    group_size=4, chunk_len=12, temp=1.0, beta_kl=0.05, lambda_ce=0.10)\n"
+        "assert st['kl'] == 0.0, f'expected kl==0.0 got {st[\"kl\"]}'\n"
+        "assert st['viol'] == 0.0 and m.training\n"
+    )
+    proc = subprocess.run(
+        [sys.executable, "-c", code],
+        cwd=str(repo_root),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
+
+
 def test_train_selection_rloo_cli_blocks_blind_ood() -> None:
     repo_root = pathlib.Path(__file__).resolve().parents[2]
     script = repo_root / "scripts" / "train_selection_rloo.py"
