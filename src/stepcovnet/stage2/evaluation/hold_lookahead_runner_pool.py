@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import gc
 from collections.abc import Sequence
 from typing import Any
@@ -21,6 +22,23 @@ from stepcovnet.stage2.evaluation import (
 _MIN_CAPTURE_FREE_GB = 0.50
 _HARD_CAPTURE_FREE_GB = 0.35
 _MAX_RUNNERS_PER_MODEL = 4
+
+
+def _sync_gc_empty_cache(device: torch.device | None) -> None:
+    """Drain queued CUDA work, collect evicted runners, and release cached VRAM.
+
+    Suppresses CUDA runtime errors during cleanup so eviction inside an
+    exception handler (or under CPU-only mocked-CUDA tests) never masks the
+    original error.
+    """
+    is_cuda = device is not None and device.type == "cuda" and torch.cuda.is_available()
+    if is_cuda:
+        with contextlib.suppress(RuntimeError):
+            torch.cuda.synchronize(device)
+    gc.collect()
+    if is_cuda:
+        with contextlib.suppress(RuntimeError):
+            torch.cuda.empty_cache()
 
 
 def _cache_signature(
@@ -186,11 +204,7 @@ def evict_lookahead_runners(
                 evicted += 1
     if evicted > 0:
         stats["evictions"] += evicted
-        if device is not None and device.type == "cuda" and torch.cuda.is_available():
-            torch.cuda.synchronize(device)
-        gc.collect()
-        if device is not None and device.type == "cuda" and torch.cuda.is_available():
-            torch.cuda.empty_cache()
+        _sync_gc_empty_cache(device)
     return evicted
 
 
@@ -211,11 +225,7 @@ def evict_single_lookahead_runner(
         stats["evictions"] += 1
         removed = True
     if removed:
-        if device is not None and device.type == "cuda" and torch.cuda.is_available():
-            torch.cuda.synchronize(device)
-        gc.collect()
-        if device is not None and device.type == "cuda" and torch.cuda.is_available():
-            torch.cuda.empty_cache()
+        _sync_gc_empty_cache(device)
     return removed
 
 
@@ -282,9 +292,7 @@ def get_or_create_lookahead_runner(
         stats["evictions"] += 1
         evicted_any += 1
     if evicted_any > 0:
-        torch.cuda.synchronize(device)
-        gc.collect()
-        torch.cuda.empty_cache()
+        _sync_gc_empty_cache(device)
 
     snap = static_runners.cuda_vram_snapshot(device)
     if snap is not None and snap[2] < _MIN_CAPTURE_FREE_GB:
