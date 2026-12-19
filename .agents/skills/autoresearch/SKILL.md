@@ -10,7 +10,8 @@ description: >-
 # Autoresearch (agent loop)
 
 **You** drive the research loop directly; harness scripts train, eval, and record numbers.  
-North star: [PIPELINE_ARCHITECTURE.md](../../../docs/research/PIPELINE_ARCHITECTURE.md) · Logging: [research-session-workflow](../research-session-workflow/SKILL.md) · Eval: [onset-evaluation](../onset-evaluation/SKILL.md) · Colab: [colab-gpu-stepcovnet](../colab-gpu-stepcovnet/SKILL.md) · WSL GPU: [wsl-gpu-stepcovnet](../wsl-gpu-stepcovnet/SKILL.md).
+North star: [PIPELINE_ARCHITECTURE.md](../../../docs/research/PIPELINE_ARCHITECTURE.md) · Logging: [research-session-workflow](../research-session-workflow/SKILL.md) · Eval: [onset-evaluation](../onset-evaluation/SKILL.md) · Colab: [colab-gpu-stepcovnet](../colab-gpu-stepcovnet/SKILL.md) · WSL GPU: [wsl-gpu-stepcovnet](../wsl-gpu-stepcovnet/SKILL.md).  
+RSI v2 CLIs (ID-only firewall): `scripts/mine_e2e_forensics.py`, `tools/campaign_ratchet_archive.py`, `tools/logit_sandbox.py`, `tools/worktree_evolve.py`, `scripts/eval_adversarial_invariance.py`, `scripts/cache_phase3_distill_targets.py`.
 
 ## One-prompt invocation
 
