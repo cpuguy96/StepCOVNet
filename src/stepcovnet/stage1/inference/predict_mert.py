@@ -46,6 +46,7 @@ def predict_itgpt_onsets_for_mert(
     beat_transient_84: np.ndarray | None = None,
     beat_act: np.ndarray | None = None,
     beat_act_by_n_frames: collections.abc.Mapping[int, np.ndarray] | None = None,
+    beat_struct_bar: np.ndarray | None = None,
     beat_mert_by_n_frames: dict[int, np.ndarray] | None = None,
     beat_mert_by_suffix_n_frames: (
         collections.abc.Mapping[tuple[str, int], np.ndarray] | None
@@ -224,6 +225,10 @@ def predict_itgpt_onsets_for_mert(
             beat_act = decoding.apply_beat_trim_or_pad(
                 beat_act, trim_start=trim_start, left_pad=left_pad
             )
+        if beat_struct_bar is not None:
+            beat_struct_bar = decoding.apply_beat_trim_or_pad(
+                beat_struct_bar, trim_start=trim_start, left_pad=left_pad
+            )
         if aligned_act_by_nf:
             aligned_act_by_nf = {
                 nf: decoding.apply_beat_trim_or_pad(
@@ -269,6 +274,7 @@ def predict_itgpt_onsets_for_mert(
         member_mert: np.ndarray,
         member_transient: np.ndarray | None,
         member_beat_act: np.ndarray | None = None,
+        member_struct_bar: np.ndarray | None = None,
         *,
         want_hold_flag: bool = True,
         want_subslot_flag: bool = True,
@@ -291,6 +297,7 @@ def predict_itgpt_onsets_for_mert(
             member_mert=member_mert,
             member_transient=member_transient,
             member_beat_act=member_beat_act,
+            member_struct_bar=member_struct_bar,
             max_beats=max_beats,
             device=device,
             amp_dtype=None,
@@ -403,6 +410,9 @@ def predict_itgpt_onsets_for_mert(
                     fallback_beat_act=beat_act,
                 )
             )
+            member_struct_bar = ensemble.resolve_member_struct_bar(
+                member, beat_struct_bar
+            )
             member_hmm_aux: dict[str, list[np.ndarray]] | None = (
                 {} if ((defer_hmm_to_ensemble and w_slot > 0.0) or need_jump) else None
             )
@@ -411,6 +421,7 @@ def predict_itgpt_onsets_for_mert(
                 member_mert,
                 member_transient,
                 member_beat_act,
+                member_struct_bar,
                 want_hold_flag=need_hold,
                 want_subslot_flag=off_pool_ok,
                 want_card_flag=(
@@ -548,6 +559,9 @@ def predict_itgpt_onsets_for_mert(
             beat_transient_48=beat_transient_48,
             beat_transient_84=beat_transient_84,
         )
+        single_struct_bar = ensemble.resolve_member_struct_bar(
+            itgpt_model, beat_struct_bar
+        )
         single_jump_aux: dict[str, list[np.ndarray]] | None = (
             {}
             if (
@@ -561,6 +575,7 @@ def predict_itgpt_onsets_for_mert(
             beat_mert,
             single_tr,
             single_beat_act,
+            single_struct_bar,
             want_jump_flag=single_jump_aux is not None,
             out_hmm_aux=single_jump_aux,
         )

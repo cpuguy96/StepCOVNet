@@ -371,6 +371,7 @@ def build_tta_charts(
     member_mert: np.ndarray,
     member_transient: np.ndarray | None,
     member_beat_act: np.ndarray | None = None,
+    member_struct_bar: np.ndarray | None = None,
     phases: tuple[int, ...],
     deltas: tuple[int, ...],
     tr_shift: int,
@@ -388,6 +389,11 @@ def build_tta_charts(
         phase_act = (
             apply_beat_trim_or_pad(member_beat_act, trim_start=0, left_pad=k)
             if member_beat_act is not None
+            else None
+        )
+        phase_sb = (
+            apply_beat_trim_or_pad(member_struct_bar, trim_start=0, left_pad=k)
+            if member_struct_bar is not None
             else None
         )
         phase_specs = [
@@ -423,6 +429,7 @@ def build_tta_charts(
                         memlen=0,
                         transient_features=shifted_tr,
                         beat_activations=shifted_act,
+                        struct_bar=phase_sb,
                     )
                 )
     return charts

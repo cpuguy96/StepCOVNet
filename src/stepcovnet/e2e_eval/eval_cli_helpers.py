@@ -15,6 +15,25 @@ from stepcovnet.stage2 import evaluation as selection_eval
 from stepcovnet.stage2.evaluation import sampling
 
 
+def _checkpoint_uses_struct_bar(checkpoint_path: str | pathlib.Path) -> bool:
+    """Return True if a checkpoint's companion JSON config enables ``use_struct_bar``."""
+    for cfg_path in stage1_inference.iter_checkpoint_config_candidates(checkpoint_path):
+        if not cfg_path.is_file():
+            continue
+        try:
+            payload = json.loads(cfg_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError, TypeError):
+            continue
+        if not isinstance(payload, dict):
+            continue
+        model_cfg = payload.get("model")
+        if isinstance(model_cfg, dict) and bool(model_cfg.get("use_struct_bar", False)):
+            return True
+        if bool(payload.get("use_struct_bar", False)):
+            return True
+    return False
+
+
 def compute_onset_fingerprint(
     *,
     onset_paths: list[str],
@@ -37,6 +56,7 @@ def compute_onset_fingerprint(
 ) -> str:
     """Build a stable cache fingerprint for Stage-1 onset model + grid config."""
     resolved = []
+    struct_bar_flags = []
     for p in onset_paths:
         path = pathlib.Path(p)
         stat_tag = (
@@ -45,6 +65,7 @@ def compute_onset_fingerprint(
             else "missing"
         )
         resolved.append(f"{path.as_posix()}@{stat_tag}")
+        struct_bar_flags.append(_checkpoint_uses_struct_bar(path))
     payload: dict[str, Any] = {
         "onset_paths": resolved,
         "onset_weights": [float(w) for w in onset_weights] if onset_weights else [],
@@ -52,6 +73,8 @@ def compute_onset_fingerprint(
         "beat_tracker": str(beat_tracker),
         "snap_beats": bool(snap_beats),
     }
+    if any(struct_bar_flags):
+        payload["struct_bar_models"] = struct_bar_flags
     if onset_hold_weights:
         payload["onset_hold_weights"] = [float(w) for w in onset_hold_weights]
     if onset_jump_weights:

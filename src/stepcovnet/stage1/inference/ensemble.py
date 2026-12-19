@@ -20,6 +20,7 @@ __all__ = [
     "resolve_ensemble_hmm_params",
     "resolve_ensemble_jump_weights",
     "resolve_ensemble_member_weights",
+    "resolve_member_struct_bar",
     "subslot_offset_pool_member_flags",
     "vocab_blend_member_flags",
 ]
@@ -113,6 +114,7 @@ def predict_member_presets(
     member_mert: np.ndarray,
     member_transient: np.ndarray | None,
     member_beat_act: np.ndarray | None = None,
+    member_struct_bar: np.ndarray | None = None,
     max_beats: int | None,
     device: torch.device,
     amp_dtype: torch.dtype | None,
@@ -203,6 +205,7 @@ def predict_member_presets(
         member_mert=member_mert,
         member_transient=member_transient,
         member_beat_act=member_beat_act,
+        member_struct_bar=member_struct_bar,
         phases=phases,
         deltas=deltas,
         tr_shift=tr_shift,
@@ -486,6 +489,14 @@ def resolve_ensemble_hmm_params(
         if params is not None:
             return params
     return None
+
+
+def resolve_member_struct_bar(
+    member: Any,
+    beat_struct_bar: np.ndarray | None,
+) -> np.ndarray | None:
+    """Return ``beat_struct_bar`` iff ``member`` enables ``use_struct_bar``."""
+    return beat_struct_bar if audio_cache.single_needs_struct_bar(member) else None
 
 
 def resolve_member_transient(

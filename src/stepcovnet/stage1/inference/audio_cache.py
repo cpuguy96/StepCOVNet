@@ -16,6 +16,7 @@ from stepcovnet.core import audio_cache as core_audio_cache
 from stepcovnet.core import pretrained
 from stepcovnet.slot48 import features as ddcl_features
 from stepcovnet.slot48 import spectral48, stems48
+from stepcovnet.slot48 import structure as ddcl_structure
 from stepcovnet.ssl import features as ssl_features
 from stepcovnet.stage1.inference import loaders
 
@@ -28,6 +29,7 @@ __all__ = [
     "extract_optional_spectral48_44k",
     "extract_optional_stems48",
     "extract_optional_stems48_44k",
+    "extract_optional_struct_bar",
     "get_active_phase1_audio_cache",
     "load_or_extract_mert_for_audio",
     "needs_beat_this_activations",
@@ -35,6 +37,7 @@ __all__ = [
     "needs_spectral48_transient",
     "needs_stems48_44k_transient",
     "needs_stems48_transient",
+    "needs_struct_bar",
     "prepare_beat_mert_for_onset_model",
     "prepare_beat_ssl_for_onset_model",
     "resolve_member_mert_suffix",
@@ -46,6 +49,7 @@ __all__ = [
     "single_needs_spectral48_transient",
     "single_needs_stems48_44k_transient",
     "single_needs_stems48_transient",
+    "single_needs_struct_bar",
     "song_phase1_cache_scope",
 ]
 
@@ -196,6 +200,29 @@ def needs_beat_this_activations(itgpt_model: Any) -> bool:
         members, (str, bytes, dict)
     ):
         return any(single_needs_beat_this_activations(m) for m in members)
+    return False
+
+
+def single_needs_struct_bar(model: Any) -> bool:
+    """Return True if a single Stage-1 model uses whole-song ``struct_bar`` conditioning."""
+    base = getattr(model, "_orig_mod", model)
+    raw = getattr(
+        model,
+        "use_struct_bar",
+        getattr(base, "use_struct_bar", False),
+    )
+    return bool(raw) if isinstance(raw, (bool, int, np.bool_)) else False
+
+
+def needs_struct_bar(itgpt_model: Any) -> bool:
+    """Return True if ``itgpt_model`` (or an ensemble member) needs ``struct_bar``."""
+    if single_needs_struct_bar(itgpt_model):
+        return True
+    members = getattr(itgpt_model, "models", ())
+    if isinstance(members, collections.abc.Iterable) and not isinstance(
+        members, (str, bytes, dict)
+    ):
+        return any(single_needs_struct_bar(m) for m in members)
     return False
 
 
@@ -452,6 +479,115 @@ def extract_optional_beat_this_act(
         ).astype(np.float32, copy=False)
         for nf in frame_counts
     }
+
+
+def extract_optional_struct_bar(
+    audio_path: str,
+    grid: beat_grid_mod.BeatGrid,
+    itgpt_model: Any,
+    *,
+    device: torch.device | str | None = None,
+    use_mert_cache: bool = True,
+    mert_layers: tuple[int, ...] = beat_grid_mod.DEFAULT_MERT_LAYERS,
+    cache_suffix: str = ddcl_structure.STRUCT_BAR_CACHE_SUFFIX,
+    muq_suffix: str = ddcl_structure.STRUCT_MUQ_CACHE_SUFFIX,
+    stems_suffix: str = ddcl_structure.STRUCT_STEMS_CACHE_SUFFIX,
+    muq_fps: float = ddcl_structure.STRUCT_MUQ_FPS,
+    target_n_beats: int | None = None,
+    beat_stems48_44k: np.ndarray | None = None,
+) -> np.ndarray | None:
+    """Load or compute ``(n_beats, 14)`` ``struct_bar`` features iff a model requests them.
+
+    When ``use_mert_cache=True`` and a sibling ``.struct_bar.npy`` sidecar exists,
+    loads it via :func:`ddcl_structure.load_struct_bar_features` and aligns it to
+    ``n_beats`` via :func:`ddcl_structure.slice_or_pad_struct_bar`. Otherwise
+    computes features on the fly from raw 100 Hz ``.muq`` frames (reusing
+    ``phase1_cache["raw_ssl"]`` when active) and beat-synced ``stems48_44k``
+    features (reusing ``beat_stems48_44k``, sibling ``.stems48_44k.npy`` when
+    caching is enabled, or ``phase1_cache["stems48_44k_frames"]``).
+    """
+    if not runtime.facade.resolve_facade_hook(
+        "stepcovnet.stage1.inference",
+        "needs_struct_bar",
+        needs_struct_bar,
+    )(itgpt_model):
+        return None
+    n_beats = int(grid.n_beats) if target_n_beats is None else int(target_n_beats)
+    if n_beats <= 0:
+        return np.zeros((0, ddcl_structure.STRUCT_BAR_DIM), dtype=np.float16)
+
+    audio_p = pathlib.Path(audio_path)
+    if use_mert_cache and audio_p.with_suffix(cache_suffix).is_file():
+        loaded = ddcl_structure.load_struct_bar_features(
+            audio_path, cache_suffix=cache_suffix
+        )
+        return ddcl_structure.slice_or_pad_struct_bar(loaded, n_beats)
+
+    target_device = runtime.resolve_device(device)
+    phase1_cache = get_active_phase1_audio_cache()
+    cached_muq = (
+        phase1_cache["raw_ssl"].get((str(audio_path), muq_suffix))
+        if phase1_cache is not None
+        else None
+    )
+    if cached_muq is None:
+        load_fn = runtime.facade.resolve_facade_hook(
+            "stepcovnet.stage1.inference",
+            "load_or_extract_mert_for_audio",
+            load_or_extract_mert_for_audio,
+        )
+        muq_arr: np.ndarray = load_fn(
+            audio_path,
+            mert_layers=mert_layers,
+            mert_cache_suffix=muq_suffix,
+            device="cuda" if target_device.type == "cuda" else "cpu",
+            use_mert_cache=use_mert_cache,
+        )
+        if phase1_cache is not None:
+            phase1_cache["raw_ssl"][(str(audio_path), muq_suffix)] = muq_arr
+    else:
+        muq_arr = cached_muq
+
+    stems_arr: np.ndarray | None = beat_stems48_44k
+    if stems_arr is None and use_mert_cache:
+        stems_path = audio_p.with_suffix(stems_suffix)
+        if stems_path.is_file():
+            stems_arr = np.load(stems_path, allow_pickle=False)
+    if stems_arr is None:
+        fn = stems48.compute_beat_synced_stems48_44k_features
+        if getattr(fn, "__module__", "") == stems48.__name__ and audio_p.is_file():
+            if phase1_cache is not None:
+                st_cache = phase1_cache.setdefault("stems48_44k_frames", {})
+                cached_frames = st_cache.get(str(audio_path))
+                if cached_frames is None:
+                    cached_frames = stems48.extract_stems48_44k_frame_features(
+                        audio_path, device=target_device
+                    )
+                    st_cache[str(audio_path)] = cached_frames
+                feats, f_times = cached_frames
+                stems_arr = stems48.align_stems48_features_to_beats(
+                    feats, f_times, grid.beat_times_with_end
+                ).astype(np.float32)
+            else:
+                stems_arr = fn(
+                    audio_path, grid.beat_times_with_end, device=target_device
+                ).astype(np.float32)
+        else:
+            stems_arr = fn(audio_path, grid.beat_times_with_end).astype(np.float32)
+
+    beat_times = (
+        grid.beat_times_with_end
+        if grid.beat_times_with_end.size >= n_beats + 1
+        else grid.beat_times
+    )
+    sb = ddcl_structure.compute_song_struct_bar_features(
+        muq_arr,
+        stems_arr,
+        beat_times,
+        muq_fps=muq_fps,
+        dtype=np.float16,
+    )
+    return ddcl_structure.slice_or_pad_struct_bar(sb, n_beats)
 
 
 def resolve_member_mert_suffix(model: Any, default_suffix: str) -> str:

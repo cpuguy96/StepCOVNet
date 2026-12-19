@@ -27,6 +27,7 @@ def extend_onset_fingerprint(
     s1_quiet_window_sec: float = 0.25,
     threshold: float = 0.5,
     subslot_offset_scale: float = 0.0,
+    use_struct_bar: bool = False,
 ) -> str:
     """Return ``base_fingerprint`` isolated for non-default Stage-1 decoding options."""
     bar_phase = bool(s1_bar_phase_tta)
@@ -40,6 +41,7 @@ def extend_onset_fingerprint(
     quiet_win = float(s1_quiet_window_sec)
     thr = float(threshold)
     subslot_scale = float(subslot_offset_scale)
+    struct_bar_flag = bool(use_struct_bar)
     if (
         not bar_phase
         and blend_w == 0.0
@@ -50,6 +52,7 @@ def extend_onset_fingerprint(
         and quiet_rel_db is None
         and thr == 0.5
         and subslot_scale == 0.0
+        and not struct_bar_flag
     ):
         return str(base_fingerprint)
     parts = [
@@ -72,6 +75,8 @@ def extend_onset_fingerprint(
         parts.append(f"thr={thr:.8g}")
     if subslot_scale != 0.0:
         parts.append(f"subslot={subslot_scale:.8g}")
+    if struct_bar_flag:
+        parts.append("struct_bar=1")
     return types.hash_cache_key(parts)
 
 
@@ -117,6 +122,7 @@ class E2eStage1Cache:
         s1_quiet_window_sec: float = 0.25,
         threshold: float = 0.5,
         subslot_offset_scale: float = 0.0,
+        use_struct_bar: bool = False,
     ) -> None:
         self.cache_dir = pathlib.Path(cache_dir) if cache_dir is not None else None
         self.onset_fingerprint = extend_onset_fingerprint(
@@ -132,6 +138,7 @@ class E2eStage1Cache:
             s1_quiet_window_sec=s1_quiet_window_sec,
             threshold=threshold,
             subslot_offset_scale=subslot_offset_scale,
+            use_struct_bar=use_struct_bar,
         )
         self.cache_hits = 0
         self.cache_misses = 0

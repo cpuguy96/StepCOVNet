@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import collections.abc
+import contextlib
 import pathlib
 from typing import Any
 
@@ -146,60 +147,83 @@ def predict_itgpt_onsets_from_audio(
         if (filter_silence or quiet_rel_db is not None)
         else None
     )
-    beat_mert, beat_mert_by_nf, beat_mert_by_suffix_nf = (
-        runtime.facade.resolve_facade_hook(
+    extract_cm = (
+        audio_cache.song_phase1_cache_scope()
+        if (
+            audio_cache.needs_struct_bar(itgpt_model)
+            and audio_cache.get_active_phase1_audio_cache() is None
+        )
+        else contextlib.nullcontext()
+    )
+    with extract_cm:
+        beat_mert, beat_mert_by_nf, beat_mert_by_suffix_nf = (
+            runtime.facade.resolve_facade_hook(
+                "stepcovnet.stage1.inference",
+                "prepare_beat_ssl_for_onset_model",
+                audio_cache.prepare_beat_ssl_for_onset_model,
+            )(
+                audio_path,
+                grid,
+                itgpt_model,
+                mert_layers=mert_layers,
+                mert_cache_suffix=mert_cache_suffix,
+                device="cuda" if target_device.type == "cuda" else "cpu",
+                use_mert_cache=use_mert_cache,
+            )
+        )
+        beat_transient = runtime.facade.resolve_facade_hook(
             "stepcovnet.stage1.inference",
-            "prepare_beat_ssl_for_onset_model",
-            audio_cache.prepare_beat_ssl_for_onset_model,
+            "extract_optional_spectral48",
+            audio_cache.extract_optional_spectral48,
+        )(audio_path, grid, itgpt_model, device=target_device)
+        beat_stems48 = runtime.facade.resolve_facade_hook(
+            "stepcovnet.stage1.inference",
+            "extract_optional_stems48",
+            audio_cache.extract_optional_stems48,
+        )(audio_path, grid, itgpt_model, device=target_device)
+        if (
+            vocal_boost_strength > 0.0
+            and beat_stems48 is None
+            and pathlib.Path(audio_path).is_file()
+        ):
+            beat_stems48 = stems48_mod.compute_beat_synced_stems48_features(
+                audio_path, grid.beat_times_with_end, device=target_device
+            ).astype(np.float32)
+        beat_transient_56 = (
+            np.concatenate([beat_transient, beat_stems48], axis=-1)
+            if beat_transient is not None and beat_stems48 is not None
+            else None
+        )
+        beat_transient_48 = audio_cache.extract_optional_spectral48_44k(
+            audio_path, grid, itgpt_model, device=target_device
+        )
+        beat_stems48_44k = audio_cache.extract_optional_stems48_44k(
+            audio_path, grid, itgpt_model, device=target_device
+        )
+        beat_transient_84 = (
+            np.concatenate([beat_transient_48, beat_stems48_44k], axis=-1)
+            if beat_transient_48 is not None and beat_stems48_44k is not None
+            else None
+        )
+        beat_struct_bar = runtime.facade.resolve_facade_hook(
+            "stepcovnet.stage1.inference",
+            "extract_optional_struct_bar",
+            audio_cache.extract_optional_struct_bar,
         )(
             audio_path,
             grid,
             itgpt_model,
-            mert_layers=mert_layers,
-            mert_cache_suffix=mert_cache_suffix,
-            device="cuda" if target_device.type == "cuda" else "cpu",
+            device=target_device,
             use_mert_cache=use_mert_cache,
+            mert_layers=mert_layers,
+            target_n_beats=int(beat_mert.shape[0]),
+            beat_stems48_44k=beat_stems48_44k,
         )
-    )
-    beat_transient = runtime.facade.resolve_facade_hook(
-        "stepcovnet.stage1.inference",
-        "extract_optional_spectral48",
-        audio_cache.extract_optional_spectral48,
-    )(audio_path, grid, itgpt_model, device=target_device)
-    beat_stems48 = runtime.facade.resolve_facade_hook(
-        "stepcovnet.stage1.inference",
-        "extract_optional_stems48",
-        audio_cache.extract_optional_stems48,
-    )(audio_path, grid, itgpt_model, device=target_device)
-    if (
-        vocal_boost_strength > 0.0
-        and beat_stems48 is None
-        and pathlib.Path(audio_path).is_file()
-    ):
-        beat_stems48 = stems48_mod.compute_beat_synced_stems48_features(
-            audio_path, grid.beat_times_with_end, device=target_device
-        ).astype(np.float32)
-    beat_transient_56 = (
-        np.concatenate([beat_transient, beat_stems48], axis=-1)
-        if beat_transient is not None and beat_stems48 is not None
-        else None
-    )
-    beat_transient_48 = audio_cache.extract_optional_spectral48_44k(
-        audio_path, grid, itgpt_model, device=target_device
-    )
-    beat_stems48_44k = audio_cache.extract_optional_stems48_44k(
-        audio_path, grid, itgpt_model, device=target_device
-    )
-    beat_transient_84 = (
-        np.concatenate([beat_transient_48, beat_stems48_44k], axis=-1)
-        if beat_transient_48 is not None and beat_stems48_44k is not None
-        else None
-    )
-    beat_act_by_nf = runtime.facade.resolve_facade_hook(
-        "stepcovnet.stage1.inference",
-        "extract_optional_beat_this_act",
-        audio_cache.extract_optional_beat_this_act,
-    )(audio_path, grid, itgpt_model, device=target_device)
+        beat_act_by_nf = runtime.facade.resolve_facade_hook(
+            "stepcovnet.stage1.inference",
+            "extract_optional_beat_this_act",
+            audio_cache.extract_optional_beat_this_act,
+        )(audio_path, grid, itgpt_model, device=target_device)
 
     predict_fn_kw: dict[str, Any] = {
         "difficulty": "generated",
@@ -219,6 +243,8 @@ def predict_itgpt_onsets_from_audio(
         predict_fn_kw["beat_transient_48"] = beat_transient_48
     if beat_transient_84 is not None:
         predict_fn_kw["beat_transient_84"] = beat_transient_84
+    if beat_struct_bar is not None:
+        predict_fn_kw["beat_struct_bar"] = beat_struct_bar
     if beat_act_by_nf is not None:
         predict_fn_kw["beat_act_by_n_frames"] = beat_act_by_nf
     if out_hold_probs is not None:
@@ -410,61 +436,84 @@ def predict_itgpt_pack_from_audio(
             rms_env = rms_cache[str(audio_path)]
         else:
             rms_env = onset_envelope.load_audio_rms_envelope(audio_path)
-    beat_mert, beat_mert_by_nf, beat_mert_by_suffix_nf = (
-        runtime.facade.resolve_facade_hook(
+    extract_cm = (
+        audio_cache.song_phase1_cache_scope()
+        if (
+            audio_cache.needs_struct_bar(itgpt_model)
+            and audio_cache.get_active_phase1_audio_cache() is None
+        )
+        else contextlib.nullcontext()
+    )
+    with extract_cm:
+        beat_mert, beat_mert_by_nf, beat_mert_by_suffix_nf = (
+            runtime.facade.resolve_facade_hook(
+                "stepcovnet.stage1.inference",
+                "prepare_beat_ssl_for_onset_model",
+                audio_cache.prepare_beat_ssl_for_onset_model,
+            )(
+                audio_path,
+                grid,
+                itgpt_model,
+                mert_layers=mert_layers,
+                mert_cache_suffix=mert_cache_suffix,
+                device="cuda" if target_device.type == "cuda" else "cpu",
+                use_mert_cache=use_mert_cache,
+                out_dtype=ssl_out_dtype,
+            )
+        )
+        beat_transient = runtime.facade.resolve_facade_hook(
             "stepcovnet.stage1.inference",
-            "prepare_beat_ssl_for_onset_model",
-            audio_cache.prepare_beat_ssl_for_onset_model,
+            "extract_optional_spectral48",
+            audio_cache.extract_optional_spectral48,
+        )(audio_path, grid, itgpt_model, device=target_device)
+        if (
+            use_audio_density_prior
+            and beat_transient is None
+            and audio_cache.needs_spectral48_44k_transient(itgpt_model)
+            and tuple(difficulties) == loaders.DEFAULT_DIFFICULTY_PACK
+            and pathlib.Path(audio_path).is_file()
+        ):
+            beat_transient = spectral48_mod.compute_beat_synced_spectral48_features(
+                audio_path, grid.beat_times_with_end, device=target_device
+            ).astype(np.float32)
+        beat_stems48 = runtime.facade.resolve_facade_hook(
+            "stepcovnet.stage1.inference",
+            "extract_optional_stems48",
+            audio_cache.extract_optional_stems48,
+        )(audio_path, grid, itgpt_model, device=target_device)
+        if (
+            vocal_boost_strength > 0.0
+            and beat_stems48 is None
+            and pathlib.Path(audio_path).is_file()
+        ):
+            beat_stems48 = stems48_mod.compute_beat_synced_stems48_features(
+                audio_path, grid.beat_times_with_end, device=target_device
+            ).astype(np.float32)
+        beat_transient_48 = audio_cache.extract_optional_spectral48_44k(
+            audio_path, grid, itgpt_model, device=target_device
+        )
+        beat_stems48_44k = audio_cache.extract_optional_stems48_44k(
+            audio_path, grid, itgpt_model, device=target_device
+        )
+        beat_struct_bar = runtime.facade.resolve_facade_hook(
+            "stepcovnet.stage1.inference",
+            "extract_optional_struct_bar",
+            audio_cache.extract_optional_struct_bar,
         )(
             audio_path,
             grid,
             itgpt_model,
-            mert_layers=mert_layers,
-            mert_cache_suffix=mert_cache_suffix,
-            device="cuda" if target_device.type == "cuda" else "cpu",
+            device=target_device,
             use_mert_cache=use_mert_cache,
-            out_dtype=ssl_out_dtype,
+            mert_layers=mert_layers,
+            target_n_beats=int(beat_mert.shape[0]),
+            beat_stems48_44k=beat_stems48_44k,
         )
-    )
-    beat_transient = runtime.facade.resolve_facade_hook(
-        "stepcovnet.stage1.inference",
-        "extract_optional_spectral48",
-        audio_cache.extract_optional_spectral48,
-    )(audio_path, grid, itgpt_model, device=target_device)
-    if (
-        use_audio_density_prior
-        and beat_transient is None
-        and audio_cache.needs_spectral48_44k_transient(itgpt_model)
-        and tuple(difficulties) == loaders.DEFAULT_DIFFICULTY_PACK
-        and pathlib.Path(audio_path).is_file()
-    ):
-        beat_transient = spectral48_mod.compute_beat_synced_spectral48_features(
-            audio_path, grid.beat_times_with_end, device=target_device
-        ).astype(np.float32)
-    beat_stems48 = runtime.facade.resolve_facade_hook(
-        "stepcovnet.stage1.inference",
-        "extract_optional_stems48",
-        audio_cache.extract_optional_stems48,
-    )(audio_path, grid, itgpt_model, device=target_device)
-    if (
-        vocal_boost_strength > 0.0
-        and beat_stems48 is None
-        and pathlib.Path(audio_path).is_file()
-    ):
-        beat_stems48 = stems48_mod.compute_beat_synced_stems48_features(
-            audio_path, grid.beat_times_with_end, device=target_device
-        ).astype(np.float32)
-    beat_transient_48 = audio_cache.extract_optional_spectral48_44k(
-        audio_path, grid, itgpt_model, device=target_device
-    )
-    beat_stems48_44k = audio_cache.extract_optional_stems48_44k(
-        audio_path, grid, itgpt_model, device=target_device
-    )
-    beat_act_by_nf = runtime.facade.resolve_facade_hook(
-        "stepcovnet.stage1.inference",
-        "extract_optional_beat_this_act",
-        audio_cache.extract_optional_beat_this_act,
-    )(audio_path, grid, itgpt_model, device=target_device)
+        beat_act_by_nf = runtime.facade.resolve_facade_hook(
+            "stepcovnet.stage1.inference",
+            "extract_optional_beat_this_act",
+            audio_cache.extract_optional_beat_this_act,
+        )(audio_path, grid, itgpt_model, device=target_device)
 
     song_key = pathlib.Path(audio_path).stem
     orig_n_beats = int(beat_mert.shape[0])
@@ -527,6 +576,13 @@ def predict_itgpt_pack_from_audio(
     adj_transient_84 = (
         np.concatenate([adj_transient_48, adj_stems48_44k], axis=-1)
         if adj_transient_48 is not None and adj_stems48_44k is not None
+        else None
+    )
+    adj_struct_bar = (
+        decoding.apply_beat_trim_or_pad(
+            beat_struct_bar, trim_start=trim_start, left_pad=left_pad
+        )
+        if beat_struct_bar is not None
         else None
     )
     aligned_act_by_nf = (
@@ -613,6 +669,7 @@ def predict_itgpt_pack_from_audio(
         member_mert: np.ndarray,
         member_transient: np.ndarray | None,
         member_beat_act: np.ndarray | None = None,
+        member_struct_bar: np.ndarray | None = None,
         *,
         want_hold_flag: bool = True,
         want_subslot_flag: bool = True,
@@ -638,6 +695,7 @@ def predict_itgpt_pack_from_audio(
             member_mert=member_mert,
             member_transient=member_transient,
             member_beat_act=member_beat_act,
+            member_struct_bar=member_struct_bar,
             max_beats=max_beats,
             device=target_device,
             amp_dtype=s1_amp_dtype,
@@ -740,6 +798,9 @@ def predict_itgpt_pack_from_audio(
                     aligned_act_by_nf=aligned_act_by_nf,
                 )
             )
+            member_struct_bar = ensemble.resolve_member_struct_bar(
+                member, adj_struct_bar
+            )
             member_hmm_aux: dict[str, list[np.ndarray]] | None = (
                 {} if ((defer_hmm_to_ensemble and w_slot > 0.0) or need_jump) else None
             )
@@ -749,6 +810,7 @@ def predict_itgpt_pack_from_audio(
                     member_mert,
                     member_transient,
                     member_beat_act,
+                    member_struct_bar,
                     want_hold_flag=need_hold,
                     want_subslot_flag=off_pool_ok,
                     want_card_flag=(
@@ -911,6 +973,7 @@ def predict_itgpt_pack_from_audio(
             beat_transient_48=adj_transient_48,
             beat_transient_84=adj_transient_84,
         )
+        single_adj_sb = ensemble.resolve_member_struct_bar(itgpt_model, adj_struct_bar)
         single_jump_aux: dict[str, list[np.ndarray]] | None = (
             {}
             if (
@@ -925,6 +988,7 @@ def predict_itgpt_pack_from_audio(
                 adj_beat_mert,
                 single_adj_tr,
                 single_beat_act,
+                single_adj_sb,
                 want_jump_flag=single_jump_aux is not None,
                 out_hmm_aux=single_jump_aux,
             )
