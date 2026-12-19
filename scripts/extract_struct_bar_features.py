@@ -4,6 +4,8 @@
 from __future__ import annotations
 
 import argparse
+import concurrent.futures
+import os
 import pathlib
 import sys
 import time
@@ -22,6 +24,8 @@ from stepcovnet.dataset_prep import (  # noqa: E402
     stems48_extract_cli,
 )
 from stepcovnet.slot48 import structure  # noqa: E402
+
+_DEFAULT_MAX_WORKERS = 8
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -115,6 +119,20 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Skip songs whose output sidecar already exists.",
     )
     parser.add_argument(
+        "--skip_missing_inputs",
+        action="store_true",
+        help="Skip songs missing required .muq.npy or .stems48_44k.npy sidecars.",
+    )
+    parser.add_argument(
+        "--workers",
+        type=int,
+        default=0,
+        help=(
+            "Parallel worker processes (0 = auto up to 8 CPU cores, "
+            "1 = sequential in-process)."
+        ),
+    )
+    parser.add_argument(
         "--limit",
         type=int,
         default=0,
@@ -130,6 +148,76 @@ def _resolve_output_path(
     if out_dir:
         return pathlib.Path(out_dir) / base.with_suffix(cache_suffix).name
     return base.with_suffix(cache_suffix)
+
+
+def _resolve_num_workers(requested: int, n_jobs: int) -> int:
+    """Resolve effective worker process count from CLI flag and pending job count."""
+    if n_jobs <= 1:
+        return 1
+    req = int(requested)
+    if req < 0:
+        raise ValueError(f"--workers must be >= 0, got {requested}")
+    if req == 0:
+        return min(max(1, os.cpu_count() or 1), _DEFAULT_MAX_WORKERS, n_jobs)
+    return min(req, n_jobs)
+
+
+def _init_worker() -> None:
+    """Clamp per-worker BLAS threading to prevent CPU oversubscription."""
+    for env_key in (
+        "OMP_NUM_THREADS",
+        "OPENBLAS_NUM_THREADS",
+        "MKL_NUM_THREADS",
+        "NUMEXPR_NUM_THREADS",
+    ):
+        os.environ.setdefault(env_key, "1")
+
+
+def _process_one_song(
+    audio_path: str,
+    chart_path: str,
+    out_path_str: str,
+    muq_suffix: str,
+    stems_suffix: str,
+    muq_fps: float,
+    causal: bool,
+    skip_missing_inputs: bool,
+) -> tuple[str, str]:
+    """Extract and atomically write one song's ``.struct_bar.npy`` sidecar."""
+    out_path = pathlib.Path(out_path_str)
+    t0 = time.perf_counter()
+    try:
+        if skip_missing_inputs:
+            base = pathlib.Path(audio_path)
+            if (
+                not base.with_suffix(muq_suffix).is_file()
+                or not base.with_suffix(stems_suffix).is_file()
+            ):
+                return "skipped", f"[SKIP] {audio_path}: missing muq or stems48 input"
+        pack = feature_extract.load_parsed_chart_json(pathlib.Path(chart_path))
+        beat_times, skip_reason = spectral48_extract_cli._resolve_song_beat_times(pack)
+        if skip_reason is not None:
+            return "skipped", f"[SKIP] {audio_path}: {skip_reason}"
+        if beat_times is None:
+            arr = np.zeros((1, structure.STRUCT_BAR_DIM), dtype=np.float16)
+        else:
+            arr = structure.extract_song_struct_bar_sidecar(
+                audio_path,
+                beat_times,
+                muq_suffix=muq_suffix,
+                stems_suffix=stems_suffix,
+                muq_fps=muq_fps,
+                causal=causal,
+            )
+        feature_extract.save_npy_atomic(arr, out_path)
+        dt = time.perf_counter() - t0
+        return (
+            "written",
+            f"[OK] {out_path.name} shape={tuple(int(d) for d in arr.shape)} "
+            f"dtype={arr.dtype} ({dt:.3f}s)",
+        )
+    except Exception as exc:  # noqa: BLE001
+        return "failed", f"[ERR] {audio_path}: {exc}"
 
 
 def _collect_jobs(args: argparse.Namespace) -> list[tuple[str, str]]:
@@ -164,47 +252,75 @@ def main(argv: Sequence[str] | None = None) -> int:
     written = 0
     skipped = 0
     failed = 0
+    pending: list[tuple[str, str, str]] = []
     for audio_path, chart_path in jobs:
         out_path = _resolve_output_path(audio_path, args.cache_suffix, args.out_dir)
         if args.skip_existing and out_path.is_file():
             skipped += 1
             continue
-        t0 = time.perf_counter()
-        try:
-            pack = feature_extract.load_parsed_chart_json(pathlib.Path(chart_path))
-            beat_times, skip_reason = spectral48_extract_cli._resolve_song_beat_times(
-                pack
-            )
-            if skip_reason is not None:
-                skipped += 1
-                print(f"[SKIP] {audio_path}: {skip_reason}", flush=True)
-                continue
-            if beat_times is None:
-                arr = np.zeros((1, structure.STRUCT_BAR_DIM), dtype=np.float16)
-            else:
-                arr = structure.extract_song_struct_bar_sidecar(
-                    audio_path,
-                    beat_times,
-                    muq_suffix=args.muq_suffix,
-                    stems_suffix=args.stems_suffix,
-                    muq_fps=float(args.muq_fps),
-                    causal=bool(args.causal),
-                )
-            feature_extract.save_npy_atomic(arr, out_path)
-            dt = time.perf_counter() - t0
+        pending.append((audio_path, chart_path, str(out_path)))
+
+    num_workers = _resolve_num_workers(int(args.workers), len(pending))
+    muq_fps = float(args.muq_fps)
+    causal = bool(args.causal)
+    skip_missing = bool(args.skip_missing_inputs)
+
+    def _record(status: str, message: str) -> None:
+        nonlocal written, skipped, failed
+        if status == "written":
             written += 1
-            print(
-                f"[OK] {out_path.name} shape={tuple(int(d) for d in arr.shape)} "
-                f"dtype={arr.dtype} ({dt:.3f}s)",
-                flush=True,
-            )
-        except Exception as exc:  # noqa: BLE001
+            print(message, flush=True)
+        elif status == "skipped":
+            skipped += 1
+            print(message, flush=True)
+        else:
             failed += 1
-            print(f"[ERR] {audio_path}: {exc}", file=sys.stderr, flush=True)
+            print(message, file=sys.stderr, flush=True)
+
+    if num_workers <= 1:
+        for audio_path, chart_path, out_path_str in pending:
+            status, message = _process_one_song(
+                audio_path,
+                chart_path,
+                out_path_str,
+                args.muq_suffix,
+                args.stems_suffix,
+                muq_fps,
+                causal,
+                skip_missing,
+            )
+            _record(status, message)
+    else:
+        print(
+            f"Processing {len(pending)} songs with workers={num_workers}...",
+            flush=True,
+        )
+        with concurrent.futures.ProcessPoolExecutor(
+            max_workers=num_workers,
+            initializer=_init_worker,
+        ) as pool:
+            futures = [
+                pool.submit(
+                    _process_one_song,
+                    audio_path,
+                    chart_path,
+                    out_path_str,
+                    args.muq_suffix,
+                    args.stems_suffix,
+                    muq_fps,
+                    causal,
+                    skip_missing,
+                )
+                for audio_path, chart_path, out_path_str in pending
+            ]
+            for fut in concurrent.futures.as_completed(futures):
+                status, message = fut.result()
+                _record(status, message)
 
     total_s = time.perf_counter() - t_start
     print(
-        f"Done: written={written} skipped={skipped} failed={failed} total={total_s:.3f}s",
+        f"Done: written={written} skipped={skipped} failed={failed} "
+        f"workers={num_workers} total={total_s:.3f}s",
         flush=True,
     )
     return 1 if failed > 0 else 0

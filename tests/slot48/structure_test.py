@@ -176,3 +176,95 @@ def test_song_struct_bar_broadcast_and_io_roundtrip() -> None:
             structure.extract_song_struct_bar_sidecar(
                 audio_path, beat_times_partial, muq_suffix=".mert.npy"
             )
+
+
+def test_extract_struct_bar_cli_parallel_matches_serial_and_skips_missing() -> None:
+    import json
+    import subprocess
+    import sys
+
+    from stepcovnet.dataset_prep import constants as prep_constants
+    from stepcovnet.dataset_prep import models as prep_models
+
+    script_path = (
+        pathlib.Path(__file__).resolve().parents[2]
+        / "scripts"
+        / "extract_struct_bar_features.py"
+    )
+    frames, beat_times = _make_two_section_muq(n_bars=4, dim=8)
+    stems = _make_stems(n_beats=len(beat_times))
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = pathlib.Path(tmp)
+        audio_paths: list[str] = []
+        chart_paths: list[str] = []
+        for idx in range(3):
+            song_id = f"song_{idx}"
+            audio_p = root / f"{song_id}.ogg"
+            chart_p = root / f"{song_id}.chart.json"
+            audio_p.write_bytes(b"")
+            pack = prep_models.ParsedSongPack(
+                schema_version=prep_constants.SCHEMA_VERSION,
+                normalized_bundle="b",
+                normalized_id=song_id,
+                source_pack_relpath=f"b/{song_id}",
+                source_simfile=f"{song_id}.sm",
+                metadata=prep_models.SimfileMetadata(
+                    title=song_id,
+                    artist="Artist",
+                    subtitle="",
+                    music_filename=audio_p.name,
+                    offset_sec=0.0,
+                    initial_bpm=120.0,
+                    bpm_segments=[prep_models.BpmSegment(0.0, 120.0)],
+                    selectable=True,
+                ),
+                charts=[],
+                default_chart_index=0,
+                available_charts=[],
+                audio_filename=audio_p.name,
+                audio_source="music_tag",
+                audio_resolved_relpath=audio_p.name,
+                warnings=[],
+            )
+            chart_p.write_text(json.dumps(pack.as_dict()), encoding="utf-8")
+            if idx < 2:
+                np.save(audio_p.with_suffix(".muq.npy"), frames.astype(np.float16))
+                np.save(
+                    audio_p.with_suffix(".stems48_44k.npy"), stems.astype(np.float16)
+                )
+            audio_paths.append(str(audio_p))
+            chart_paths.append(str(chart_p))
+
+        out_serial = root / "serial"
+        out_parallel = root / "parallel"
+        for out_dir, workers in ((out_serial, "1"), (out_parallel, "2")):
+            res = subprocess.run(
+                [
+                    sys.executable,
+                    str(script_path),
+                    "--audio_paths",
+                    *audio_paths,
+                    "--chart_paths",
+                    *chart_paths,
+                    "--out_dir",
+                    str(out_dir),
+                    "--skip_missing_inputs",
+                    "--workers",
+                    workers,
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            assert res.returncode == 0, res.stderr
+            assert "written=2 skipped=1 failed=0" in res.stdout
+        serial_files = sorted(out_serial.glob("*.struct_bar.npy"))
+        parallel_files = sorted(out_parallel.glob("*.struct_bar.npy"))
+        assert [p.name for p in serial_files] == [
+            "song_0.struct_bar.npy",
+            "song_1.struct_bar.npy",
+        ]
+        assert [p.name for p in parallel_files] == [p.name for p in serial_files]
+        for a, b in zip(serial_files, parallel_files, strict=True):
+            np.testing.assert_array_equal(np.load(a), np.load(b))

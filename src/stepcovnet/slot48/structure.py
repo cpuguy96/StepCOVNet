@@ -452,8 +452,9 @@ def extract_song_struct_bar_sidecar(
         raise FileNotFoundError(f"Missing MuQ sidecar file: {muq_path}")
     if not stems_path.is_file():
         raise FileNotFoundError(f"Missing stems48 sidecar file: {stems_path}")
-    muq_arr = np.load(muq_path, mmap_mode="r", allow_pickle=False)
-    stems_arr = np.load(stems_path, mmap_mode="r", allow_pickle=False)
+    # Sequential read avoids random 4 KiB page-fault storms on DrvFs/FUSE/NFS.
+    muq_arr = np.load(muq_path, allow_pickle=False)
+    stems_arr = np.load(stems_path, allow_pickle=False)
     return compute_song_struct_bar_features(
         muq_arr,
         stems_arr,
