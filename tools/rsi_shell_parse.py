@@ -49,7 +49,24 @@ _COMMIT_VALUE_OPTS = frozenset(
     }
 )
 _ENV_ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=(.*)$")
-_HEREDOC_OP_RE = re.compile(r"<<(-?)\s*(['\"]?)([A-Za-z0-9_.-]+)\2")
+_HEREDOC_OP_RE = re.compile(
+    r"<<(-?)\s*(?:\\([A-Za-z0-9_.-]+)|(['\"]?)([A-Za-z0-9_.-]+)\3)"
+)
+
+
+def _strip_grouping_tokens(seg: str) -> str:
+    """Strip unbalanced leading ``(``/``{`` and trailing ``)``/``}`` grouping tokens."""
+    seg = seg.strip()
+    while seg and seg[0] in ("(", "{"):
+        seg = seg[1:].lstrip()
+    while seg:
+        if (seg[-1] == ")" and seg.count(")") > seg.count("(")) or (
+            seg[-1] == "}" and seg.count("}") > seg.count("{")
+        ):
+            seg = seg[:-1].rstrip()
+        else:
+            break
+    return seg
 
 
 def split_shell_segments(cmd: str) -> list[str]:
@@ -57,12 +74,13 @@ def split_shell_segments(cmd: str) -> list[str]:
     segments: list[str] = []
     buf: list[str] = []
     quote: str | None = None
+    arith_parens: list[int] = []
     pending_heredocs: list[tuple[str, bool]] = []
     i = 0
     n = len(cmd)
 
     def _flush() -> None:
-        seg = "".join(buf).strip()
+        seg = _strip_grouping_tokens("".join(buf))
         if seg:
             segments.append(seg)
         buf.clear()
@@ -99,13 +117,33 @@ def split_shell_segments(cmd: str) -> list[str]:
             while i < n and cmd[i] != "\n":
                 i += 1
             continue
+        if cmd.startswith("$((", i):
+            arith_parens.append(2)
+            buf.append("$((")
+            i += 3
+            continue
+        if arith_parens:
+            if ch == "(":
+                arith_parens[-1] += 1
+            elif ch == ")":
+                arith_parens[-1] -= 1
+                if arith_parens[-1] == 0:
+                    arith_parens.pop()
+            buf.append(ch)
+            i += 1
+            continue
+        if cmd.startswith("<<<", i):
+            buf.append("<<<")
+            i += 3
+            continue
         if (
             ch == "<"
             and i + 1 < n
             and cmd[i + 1] == "<"
             and (m_hd := _HEREDOC_OP_RE.match(cmd, i))
         ):
-            pending_heredocs.append((m_hd.group(3), m_hd.group(1) == "-"))
+            delim = m_hd.group(2) or m_hd.group(4)
+            pending_heredocs.append((delim, m_hd.group(1) == "-"))
             buf.append(m_hd.group(0))
             i = m_hd.end()
             continue
@@ -123,13 +161,20 @@ def split_shell_segments(cmd: str) -> list[str]:
                             break
                 pending_heredocs.clear()
             continue
-        if ch in ("&", "|") and i + 1 < n and cmd[i + 1] == ch:
-            _flush()
-            i += 2
-            continue
+        if ch == "&":
+            prev_ch = cmd[i - 1] if i > 0 else ""
+            next_ch = cmd[i + 1] if i + 1 < n else ""
+            if next_ch == "&":
+                _flush()
+                i += 2
+                continue
+            if prev_ch not in (">", "<") and next_ch != ">":
+                _flush()
+                i += 1
+                continue
         if ch == "|":
             _flush()
-            i += 1
+            i += 2 if (i + 1 < n and cmd[i + 1] == "|") else 1
             continue
         buf.append(ch)
         i += 1

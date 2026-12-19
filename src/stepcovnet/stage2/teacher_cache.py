@@ -193,10 +193,13 @@ def cache_selection_teacher_logits(
         else is_low_ram_fn
     )
     override_ds: config.SelectionDatasetConfig | None = None
-    if str(dataset_config_path).strip():
-        override_ds = config.SelectionExperimentConfig.from_json(
-            dataset_config_path
-        ).dataset
+    if cfg_text := str(dataset_config_path).strip():
+        ood_firewall.assert_inner_search_allowed(
+            cfg_text,
+            allow_outer_promotion_gate=False,
+            context="teacher_cache.dataset_config",
+        )
+        override_ds = config.SelectionExperimentConfig.from_json(cfg_text).dataset
 
     chart_cache: dict[tuple[Any, ...], list[datasets.SelectionChart]] = {}
     last_prewarmed_radius: dict[tuple[Any, ...], int] = {}

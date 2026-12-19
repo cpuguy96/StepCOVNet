@@ -83,9 +83,10 @@ def handle_pre_tool_use(payload: dict[str, Any]) -> dict[str, Any]:
                 "reason": (
                     f"[RSI-HOOK:BLIND-AUDIT-REQUIRED] Code was modified/committed at "
                     f"step {last_step} ({last_desc}) with no subsequent zero-context "
-                    '`invoke_subagent(Model="pro", ...)` audit. Run a blind `pro` '
-                    "subagent audit over the diff before `git push` (or set "
-                    "`STEPCOVNET_SKIP_BLIND_AUDIT_HOOK=1` only for explicit overrides)."
+                    '`invoke_subagent(Model="pro", ...)` (routine) or '
+                    '`invoke_subagent(Model="Gemini Neon (High)", ...)` (high-stakes) '
+                    "audit. Run a blind subagent audit over the diff before `git push` "
+                    "(or set `STEPCOVNET_SKIP_BLIND_AUDIT_HOOK=1` only for explicit overrides)."
                 ),
             }
 

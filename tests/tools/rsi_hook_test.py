@@ -1028,6 +1028,7 @@ def test_blind_audit_shell_parsing_wrappers_quotes_and_comment_bypass(
         'echo "a; git push"',
         "python3 -c \"print('a; git commit -m x')\"",
         "cat <<'EOF'\ngit push origin HEAD\nEOF",
+        "cat <<\\EOF\ngit push\nEOF",
     ):
         assert rsi_hook.dispatch_hook(_pre_tool_push_payload(transcript, safe_cmd)) == {
             "decision": "allow"
@@ -1043,6 +1044,11 @@ def test_blind_audit_shell_parsing_wrappers_quotes_and_comment_bypass(
         "git push origin HEAD # STEPCOVNET_SKIP_BLIND_AUDIT_HOOK=1",
         "echo STEPCOVNET_SKIP_BLIND_AUDIT_HOOK=1 && git push origin HEAD",
         "cat <<'EOF'\nhi\nEOF\ngit push origin HEAD",
+        "cat <<< foo\ngit push",
+        "x=$((1 << 4))\ngit push",
+        "true & git push",
+        "(git push)",
+        "cat <<\\EOF\nhi\nEOF\ngit push",
     ):
         out = rsi_hook.dispatch_hook(_pre_tool_push_payload(transcript, real_push))
         assert out["decision"] == "deny", real_push

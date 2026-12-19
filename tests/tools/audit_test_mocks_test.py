@@ -185,6 +185,10 @@ def test_scan_source_flags_kwarg_setattr_multiple_unspecced_new_and_test_prefix(
             '    patch("pkg.mod.fn", new=DEFAULT, autospec=True)',
             "    mock.patch.multiple(m, _secret=1, pub=DEFAULT, raw=MagicMock(), ok=123)",
             "    mock.patch.multiple(m, pub=DEFAULT, autospec=True)",
+            '    patch("pkg.mod.fn", new_callable=Mock)',
+            '    patch("pkg.mod.fn", new_callable=mock.MagicMock)',
+            '    patch("pkg.mod.fn", new_callable=AsyncMock)',
+            '    patch("pkg.mod.fn", new_callable=mock.MagicMock, spec_set=True)',
         ]
     )
     findings = atm.scan_source(sample, "tests/test_sample.py")
@@ -200,6 +204,9 @@ def test_scan_source_flags_kwarg_setattr_multiple_unspecced_new_and_test_prefix(
         (14, "private_patches"),
         (14, "unspecced_patches"),
         (14, "unspecced_patches"),
+        (16, "unspecced_patches"),
+        (17, "unspecced_patches"),
+        (18, "unspecced_patches"),
     ]
 
     _write(tmp_path / "tests" / "a_test.py", "")

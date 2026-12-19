@@ -25,14 +25,18 @@ def _collect_config_targets(cfg_obj: Any) -> list[str]:
         if isinstance(ds.get(k), str) and ds[k].strip()
     ]
     seqs = [
-        ds.get(k) or ()
+        val
         for k in (
             "include_bundles",
             "manifest_paths",
             "training_index_paths",
             "eval_suites",
         )
-    ] + [p for p in (ds.get("extra_sources") or ()) if isinstance(p, (list, tuple))]
+        if isinstance(val := ds.get(k), (list, tuple))
+    ] + [
+        p if isinstance(p, (list, tuple)) else (p,)
+        for p in (ds.get("extra_sources") or ())
+    ]
     found.extend(
         str(x) for seq in seqs for x in seq if isinstance(x, str) and x.strip()
     )

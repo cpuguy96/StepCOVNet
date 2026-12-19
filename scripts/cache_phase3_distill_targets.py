@@ -101,6 +101,7 @@ def main(argv: list[str] | None = None) -> int:
             *(args.manifests or ()),
             *(args.shard_bundles or ()),
             *(args.checkpoints or ()),
+            *([args.meta_stacker] if str(args.meta_stacker).strip() else ()),
         ],
         dataset_config_path=args.dataset_config,
         context="phase3_distill.cli",

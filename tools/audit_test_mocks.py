@@ -158,7 +158,9 @@ def _has_spec_or_replacement(call: ast.Call, *, positional_new_idx: int) -> bool
             return False
         if not _is_mock_symbol(new_node, _DEFAULT_NAMES):
             return True
-    elif _kwarg_node(call, "new_callable") is not None:
+    elif (nc_node := _kwarg_node(call, "new_callable")) is not None and (
+        not _is_mock_symbol(nc_node, _MOCK_FACTORY_NAMES)
+    ):
         return True
     return _has_truthy_kwarg(call, _SPECCED_KWARGS)
 

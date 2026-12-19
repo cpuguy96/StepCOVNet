@@ -394,6 +394,14 @@ def test_phase3_bundle_roundtrip_and_cache_cli_ood_firewall() -> None:
             [
                 "--shard_bundles",
                 str(s0),
+                "--meta_stacker",
+                str(tmp_p / "ood_multigenre_stacker.pt"),
+                "--dataset_config",
+                str(tmp_p / "id_dummy.json"),
+            ],
+            [
+                "--shard_bundles",
+                str(s0),
                 "--dataset_config",
                 "configs/sweet3_eval.json",
             ],
@@ -1070,6 +1078,19 @@ def test_audit_regressions_merge_guards_shard_idx_and_stage2_firewall() -> None:
             prob_0=pr_f16,
         )
         assert aleatoric_kd_cache_guards._is_valid_teacher_shard(s_missing_idx) is False
+        with (
+            np.load(s_missing_idx, allow_pickle=False) as arc_bad,
+            pytest.raises(ValueError, match="expected 256"),
+        ):
+            teacher_bundle_io._reconstruct_chart_probs(arc_bad, 0)
+
+        # build_phase3_bundle_from_shards rejects OOD meta_stacker_path.
+        with pytest.raises(ood_firewall.BlindOODFirewallError):
+            aleatoric_kd_cache.build_phase3_bundle_from_shards(
+                [s0],
+                tmp_p / "blocked_ms.npz",
+                meta_stacker_path=tmp_p / "ood_multigenre_stacker.pt",
+            )
 
         # _validate_shard_metas checks data_root, extra_sources, eval_suites, manifest.
         base_meta = {
@@ -1101,6 +1122,13 @@ def test_audit_regressions_merge_guards_shard_idx_and_stage2_firewall() -> None:
         with pytest.raises(ood_firewall.BlindOODFirewallError):
             teacher_cache.cache_selection_teacher_logits(
                 [tmp_p / "cute_teacher.pt"], tmp_p / "blocked_ckpt.npz", device="cpu"
+            )
+        with pytest.raises(ood_firewall.BlindOODFirewallError):
+            teacher_cache.cache_selection_teacher_logits(
+                [id_ckpt],
+                tmp_p / "blocked_ds_cfg.npz",
+                dataset_config_path=str(tmp_p / "ood_multigenre_cfg.json"),
+                device="cpu",
             )
         import dataclasses
 

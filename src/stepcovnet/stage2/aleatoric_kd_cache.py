@@ -126,7 +126,11 @@ def build_phase3_bundle_from_shards(
         raise ValueError("Need non-empty shard_paths and temperature > 0")
     temp = float(temperature)
     validated = validate_distill_inputs(
-        [*shard_paths, *source_manifests],
+        [
+            *shard_paths,
+            *source_manifests,
+            *([meta_stacker_path] if str(meta_stacker_path).strip() else ()),
+        ],
         dataset_config_path=dataset_config_path,
         context="phase3_distill.shards",
     )

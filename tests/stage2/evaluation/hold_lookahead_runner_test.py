@@ -4,6 +4,7 @@ from typing import Any
 from unittest import mock
 
 import numpy as np
+import pytest
 import torch
 
 from stepcovnet.stage2 import config, constants, datasets, models
@@ -367,6 +368,8 @@ def test_duplicate_model_slots_never_share_runner_and_owned_error_evicts() -> No
         fake_cuda_dev: Any = type("_FakeCuda", (), {"type": "cuda"})()
         with (
             mock.patch.object(torch.cuda, "is_available", return_value=True),
+            mock.patch.object(torch.cuda, "synchronize", autospec=True),
+            mock.patch.object(torch.cuda, "empty_cache", autospec=True),
             mock.patch.object(
                 hold_lookahead_runner_pool,
                 "get_or_create_lookahead_runner",
@@ -847,10 +850,44 @@ def test_two_superbatch_cuda_runner_reuse_and_shape_change_parity() -> None:
             hold_lookahead_runner_pool.evict_lookahead_runners(device=cuda)
 
 
-def test_evict_single_runner_suppresses_cuda_cleanup_runtime_error() -> None:
-    for exc_type, msg in (
-        (RuntimeError, "No CUDA GPUs are available"),
-        (AssertionError, "Torch not compiled with CUDA enabled"),
+def test_evict_single_runner_cuda_cleanup_contract() -> None:
+    mdl = torch.nn.Linear(4, 4)
+    fake_runner = mock.MagicMock()
+    fake_runner.model = mdl
+    hold_lookahead_runner.LOOKAHEAD_STEP_RUNNER_CACHE[mdl] = {
+        (4, ("sig",)): fake_runner
+    }
+    try:
+        with (
+            mock.patch.object(torch.version, "cuda", None),
+            mock.patch.object(
+                torch.cuda, "is_available", autospec=True, return_value=True
+            ),
+            mock.patch.object(
+                torch.cuda,
+                "synchronize",
+                autospec=True,
+                side_effect=RuntimeError("No CUDA GPUs are available"),
+            ) as mock_sync,
+            mock.patch.object(
+                torch.cuda,
+                "empty_cache",
+                autospec=True,
+                side_effect=RuntimeError("No CUDA GPUs are available"),
+            ) as mock_empty,
+        ):
+            assert hold_lookahead_runner_pool.evict_single_lookahead_runner(
+                fake_runner, device=torch.device("cuda:0")
+            )
+            mock_sync.assert_not_called()
+            mock_empty.assert_not_called()
+        assert not hold_lookahead_runner.LOOKAHEAD_STEP_RUNNER_CACHE.get(mdl)
+    finally:
+        hold_lookahead_runner.LOOKAHEAD_STEP_RUNNER_CACHE.pop(mdl, None)
+
+    for fail_fn, msg in (
+        ("synchronize", "cuda sync failure"),
+        ("empty_cache", "cuda empty_cache failure"),
     ):
         mdl = torch.nn.Linear(4, 4)
         fake_runner = mock.MagicMock()
@@ -860,19 +897,25 @@ def test_evict_single_runner_suppresses_cuda_cleanup_runtime_error() -> None:
         }
         try:
             with (
-                mock.patch.object(torch.cuda, "is_available", return_value=True),
+                mock.patch.object(torch.version, "cuda", "12.4"),
+                mock.patch.object(
+                    torch.cuda, "is_available", autospec=True, return_value=True
+                ),
                 mock.patch.object(
                     torch.cuda,
                     "synchronize",
-                    side_effect=exc_type(msg),
+                    autospec=True,
+                    side_effect=RuntimeError(msg) if fail_fn == "synchronize" else None,
                 ),
                 mock.patch.object(
                     torch.cuda,
                     "empty_cache",
-                    side_effect=exc_type(msg),
+                    autospec=True,
+                    side_effect=RuntimeError(msg) if fail_fn == "empty_cache" else None,
                 ),
+                pytest.raises(RuntimeError, match=msg),
             ):
-                assert hold_lookahead_runner_pool.evict_single_lookahead_runner(
+                hold_lookahead_runner_pool.evict_single_lookahead_runner(
                     fake_runner, device=torch.device("cuda:0")
                 )
             assert not hold_lookahead_runner.LOOKAHEAD_STEP_RUNNER_CACHE.get(mdl)

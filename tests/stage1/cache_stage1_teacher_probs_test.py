@@ -305,6 +305,25 @@ class CacheStage1TeacherProbsTest(unittest.TestCase):
                     input_bundles=[ood_bundle],
                     output_path=tmp / "out.npz",
                 )
+            # --config with bare-string extra_sources and non-list sequence field
+            bare_extra_cfg = tmp / "bare_extra.json"
+            bare_extra_cfg.write_text(
+                json.dumps(
+                    {
+                        "dataset": {
+                            "include_bundles": "not_a_list",
+                            "extra_sources": ["data/ood_multigenre/index.json"],
+                        }
+                    }
+                ),
+                encoding="utf-8",
+            )
+            with self.assertRaises(ood_firewall.BlindOODFirewallError):
+                cache_script.run_cache_teacher_probs(
+                    config_path=bare_extra_cfg,
+                    checkpoints=[tmp / "c.pt"],
+                    output_path=tmp / "out.npz",
+                )
             # --group pointing to OOD config
             with self.assertRaises(ood_firewall.BlindOODFirewallError):
                 cache_script.run_cache_teacher_probs(

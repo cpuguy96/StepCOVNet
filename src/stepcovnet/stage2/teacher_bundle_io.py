@@ -147,6 +147,11 @@ def _reconstruct_chart_probs(npz_data: Any, chart_idx: int) -> np.ndarray:
     prob_arr = np.asarray(npz_data[f"prob_{chart_idx}"], dtype=np.float32)
     idx_key = f"idx_{chart_idx}"
     if idx_key not in npz_data:
+        if prob_arr.shape[-1] != constants.N_ARROW_CLASSES:
+            raise ValueError(
+                f"Dense shard chart {chart_idx} missing {idx_key!r} has "
+                f"{prob_arr.shape[-1]} classes, expected {constants.N_ARROW_CLASSES}"
+            )
         return prob_arr
     dense = np.zeros((prob_arr.shape[0], constants.N_ARROW_CLASSES), dtype=np.float32)
     np.put_along_axis(
