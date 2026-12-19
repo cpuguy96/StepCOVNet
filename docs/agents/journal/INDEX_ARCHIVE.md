@@ -6,6 +6,7 @@ Back to [self-journal.md](../self-journal.md).
 
 | ID | Timestamp | Category | Title |
 | -- | --------- | -------- | ----- |
+| [JRN-20261213-12](2026-12-13/JRN-20261213-12.md) | 2026-12-13 19:05:00 | steering | Add mechanical CUDA peak-VRAM telemetry and >=88% WDDM spillover warning across all trainers after rationalizing Ep 3 [PERF WARNING] |
 | [JRN-20261213-11](2026-12-13/JRN-20261213-11.md) | 2026-12-13 18:46:00 | steering | Fix val Tri-SSL <=20 GiB OOM & sibling split cap, de-compress continuous-rsi.md to plain English, and document Control-leakage eval confound |
 | [JRN-20261213-10](2026-12-13/JRN-20261213-10.md) | 2026-12-13 17:58:00 | steering | Generalize late-bug escape-ratchet across continuous-rsi.md and close local-vs-CI notebook/pre-push parity gap mechanically |
 | [JRN-20261213-09](2026-12-13/JRN-20261213-09.md) | 2026-12-13 17:27:00 | improvement | Add unprimed blind_pressure eval mode (Layer 3b) with anti-leakage validation and empirical 0/3 -> 3/3 A/B verification |

@@ -45,6 +45,7 @@ Create `docs/agents/journal/YYYY-MM-DD/JRN-YYYYMMDD-NN.md` (with frontmatter or 
 
 | ID | Timestamp | Category | Title |
 | -- | --------- | -------- | ----- |
+| [JRN-20261219-04](journal/2026-12-19/JRN-20261219-04.md) | 2026-12-19 10:49:00 | steering | Enforce blind pro/Neon PreToolUse push gate, mock-hygiene AST ratchet in CI, and 37.5x Phase 3 blend vectorization |
 | [JRN-20261219-03](journal/2026-12-19/JRN-20261219-03.md) | 2026-12-19 09:26:00 | fix | Close blind-audit RSI/CI gate loopholes, mocked-helper anti-pattern, and leaky eval cases |
 | [JRN-20261219-02](journal/2026-12-19/JRN-20261219-02.md) | 2026-12-19 09:08:00 | steering | Enforce mandatory Root cause (why missed) in JRN entries via CI gate |
 | [JRN-20261219-01](journal/2026-12-19/JRN-20261219-01.md) | 2026-12-19 09:03:00 | fix | Persistent Phase 3 teacher shards + background-thread aux prefetch |
@@ -64,5 +65,4 @@ Create `docs/agents/journal/YYYY-MM-DD/JRN-YYYYMMDD-NN.md` (with frontmatter or 
 | [JRN-20261214-03](journal/2026-12-14/JRN-20261214-03.md) | 2026-12-14 02:32 CST | steering | Add mid-run watch_run_perf.py anomaly wakeup, block prose perf deferrals in rsi_hook.py, and chunk fp32->fp16 SSL gather |
 | [JRN-20261214-02](journal/2026-12-14/JRN-20261214-02.md) | 2026-12-14 01:32 CST | steering | Align live CPU data stall (>15%) and GPU util (<75%) alarms across perf.py and rsi_hook.py (incl. user-pasted logs) |
 | [JRN-20261214-01](journal/2026-12-14/JRN-20261214-01.md) | 2026-12-14 00:47:00 | steering | Block schedule-timer bypass of [RSI-HOOK:UNRESOLVED-ANOMALY] and eliminate 15x-37x fp16->fp32->fp16 Tri-SSL loader bottleneck |
-| [JRN-20261213-12](journal/2026-12-13/JRN-20261213-12.md) | 2026-12-13 19:05:00 | steering | Add mechanical CUDA peak-VRAM telemetry and >=88% WDDM spillover warning across all trainers after rationalizing Ep 3 [PERF WARNING] |
 *(Older entries archived in [journal/INDEX_ARCHIVE.md](journal/INDEX_ARCHIVE.md).)*
