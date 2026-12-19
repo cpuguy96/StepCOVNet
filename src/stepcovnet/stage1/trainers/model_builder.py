@@ -231,15 +231,12 @@ def build_model(
             "'bigla_conformer', 'conformer', and 'stage1_selective_ssm', "
             f"got {arch!r}"
         )
-    if m_cfg.use_struct_bar and arch not in (
-        constants.MODEL_ARCH_CONFORMER,
-        constants.MODEL_ARCH_BIGLA_CONFORMER,
-        constants.MODEL_ARCH_DELTANET_CONFORMER,
-    ):
+    if m_cfg.use_struct_bar and arch == constants.MODEL_ARCH_ITGPT:
         raise ValueError(
-            "use_struct_bar=True is currently supported for "
-            "'conformer', 'bigla_conformer', and 'deltanet_conformer', "
-            f"got {arch!r}"
+            "use_struct_bar=True is not supported for legacy model_arch='itgpt'; "
+            "set model_arch to 'itgpt_v2', 'subbeat_unet_bigru', 'conformer', "
+            "'bigla_conformer', 'deltanet_conformer', 'unet_bigla', "
+            "'unet_deltanet', 'stage1_axial_2d', or 'stage1_selective_ssm'"
         )
     if arch == constants.MODEL_ARCH_ITGPT:
         if (

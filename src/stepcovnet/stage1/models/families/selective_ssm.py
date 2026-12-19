@@ -167,6 +167,7 @@ class Stage1SelectiveSSM(base_model.BaseStage1PlacementModel):
         subslot_offset_head: bool = False,
         preserve_primary_layers: bool = False,
         fp32_autocast_heads: bool = False,
+        use_struct_bar: bool = False,
     ) -> None:
         super().__init__()
         if d_model < 4 or n_heads < 1:
@@ -229,6 +230,7 @@ class Stage1SelectiveSSM(base_model.BaseStage1PlacementModel):
             subslot_offset_head=subslot_offset_head,
             preserve_primary_layers=preserve_primary_layers,
             fp32_autocast_heads=fp32_autocast_heads,
+            use_struct_bar=use_struct_bar,
         )
 
         self.sub_frontend = nn.ModuleList(

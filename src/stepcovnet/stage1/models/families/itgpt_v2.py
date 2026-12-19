@@ -87,6 +87,7 @@ class ItgptPlacementV2(base_model.BaseStage1PlacementModel):
         subslot_offset_head: bool = False,
         preserve_primary_layers: bool = False,
         fp32_autocast_heads: bool = False,
+        use_struct_bar: bool = False,
     ) -> None:
         super().__init__()
         if d_model < 1 or n_heads < 1 or d_model % n_heads != 0:
@@ -152,6 +153,7 @@ class ItgptPlacementV2(base_model.BaseStage1PlacementModel):
             subslot_offset_head=subslot_offset_head,
             preserve_primary_layers=preserve_primary_layers,
             fp32_autocast_heads=fp32_autocast_heads,
+            use_struct_bar=use_struct_bar,
         )
 
         self.early_bpm_film = common.ZeroInitFiLM(self.cond_dim, self.d_model)

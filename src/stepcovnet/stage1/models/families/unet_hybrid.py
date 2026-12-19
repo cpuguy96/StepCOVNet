@@ -61,6 +61,7 @@ class BaseHybridUNetMixer(unet_bigru.BaseSubBeatUNetFamily):
         subslot_offset_head: bool = False,
         preserve_primary_layers: bool = False,
         fp32_autocast_heads: bool = False,
+        use_struct_bar: bool = False,
     ) -> None:
         if n_heads < 1 or d_beat % n_heads != 0:
             raise ValueError(f"n_heads must divide d_beat, got {n_heads}, {d_beat}")
@@ -120,6 +121,7 @@ class BaseHybridUNetMixer(unet_bigru.BaseSubBeatUNetFamily):
             subslot_offset_head=subslot_offset_head,
             preserve_primary_layers=preserve_primary_layers,
             fp32_autocast_heads=fp32_autocast_heads,
+            use_struct_bar=use_struct_bar,
         )
         self._init_self_conditioning(
             beat_width=self.d_beat,
@@ -330,6 +332,7 @@ class Stage1HybridUNetBiGLA(BaseHybridUNetMixer):
         subslot_offset_head: bool = False,
         preserve_primary_layers: bool = False,
         fp32_autocast_heads: bool = False,
+        use_struct_bar: bool = False,
     ) -> None:
         super().__init__()
         self._init_hybrid_unet_mixer(
@@ -378,6 +381,7 @@ class Stage1HybridUNetBiGLA(BaseHybridUNetMixer):
             subslot_offset_head=subslot_offset_head,
             preserve_primary_layers=preserve_primary_layers,
             fp32_autocast_heads=fp32_autocast_heads,
+            use_struct_bar=use_struct_bar,
         )
 
 
@@ -446,6 +450,7 @@ class Stage1HybridUNetDeltaNet(BaseHybridUNetMixer):
         subslot_offset_head: bool = False,
         preserve_primary_layers: bool = False,
         fp32_autocast_heads: bool = False,
+        use_struct_bar: bool = False,
     ) -> None:
         super().__init__()
         self._init_hybrid_unet_mixer(
@@ -495,6 +500,7 @@ class Stage1HybridUNetDeltaNet(BaseHybridUNetMixer):
             subslot_offset_head=subslot_offset_head,
             preserve_primary_layers=preserve_primary_layers,
             fp32_autocast_heads=fp32_autocast_heads,
+            use_struct_bar=use_struct_bar,
         )
 
 
