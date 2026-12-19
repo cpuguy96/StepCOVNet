@@ -48,6 +48,10 @@ class ItgptRandomChartDataset(data.IterableDataset[tuple[Any, ...]]):
             ``[hold_start, hold_end, active_hold, jump]`` ``hold_slots``.
         include_subslot_offsets: Include ``inputs["_subslot_offsets"]`` targets.
         pad_buckets: Optional static pad bucket lengths (e.g. for TPU).
+        pad_align: Positive beat multiple when ``pad_buckets`` is omitted
+            (default ``constants.CHUNK_ALIGN == 64``).
+        bucket_width: Optional bucket width in beats when ``pad_buckets`` is
+            omitted (defaults to ``pad_align`` for tightest aligned bucketing).
         teacher_probs_per_chart: Optional sequence aligned with ``charts``
             holding per-chart cached teacher probabilities for Stage-1 KD.
         song_locality_songs: Optional working-set song block size (``> 0``) to
@@ -76,6 +80,8 @@ class ItgptRandomChartDataset(data.IterableDataset[tuple[Any, ...]]):
         include_subslot_offsets: bool = False,
         include_hold_dur_targets: bool = False,
         pad_buckets: Sequence[int] | None = None,
+        pad_align: int = constants.CHUNK_ALIGN,
+        bucket_width: int | None = None,
         teacher_probs_per_chart: Sequence[np.ndarray | None] | None = None,
         song_locality_songs: int = 0,
         song_locality_repeats: int = 1,
@@ -118,7 +124,14 @@ class ItgptRandomChartDataset(data.IterableDataset[tuple[Any, ...]]):
         self.include_hold_context_targets = bool(include_hold_context_targets)
         self.include_subslot_offsets = bool(include_subslot_offsets)
         self.include_hold_dur_targets = bool(include_hold_dur_targets)
+        if int(pad_align) < 1:
+            raise ValueError(f"pad_align must be >= 1, got {pad_align}")
+        resolved_bw = int(pad_align) if bucket_width is None else int(bucket_width)
+        if resolved_bw < 1:
+            raise ValueError(f"bucket_width must be >= 1, got {bucket_width}")
         self.pad_buckets = tuple(int(b) for b in pad_buckets) if pad_buckets else None
+        self.pad_align = int(pad_align)
+        self.bucket_width = resolved_bw
         self.teacher_probs_per_chart = (
             list(teacher_probs_per_chart)
             if teacher_probs_per_chart is not None
@@ -156,7 +169,10 @@ class ItgptRandomChartDataset(data.IterableDataset[tuple[Any, ...]]):
             self._chart_cdf = cdf
         self._padded_lengths = [
             packing.pad_length(
-                chart.n_beats, self.max_beats, pad_buckets=self.pad_buckets
+                chart.n_beats,
+                self.max_beats,
+                pad_buckets=self.pad_buckets,
+                pad_align=self.pad_align,
             )
             for chart in self.charts
         ]
@@ -170,7 +186,8 @@ class ItgptRandomChartDataset(data.IterableDataset[tuple[Any, ...]]):
                 key = (
                     padded_len
                     if self.pad_buckets is not None
-                    else (padded_len + 127) // 128
+                    or self.bucket_width <= self.pad_align
+                    else (padded_len + self.bucket_width - 1) // self.bucket_width
                 )
                 grouped.setdefault(key, []).append(idx)
             self._chart_to_bucket = [0] * len(self.charts)
@@ -236,7 +253,10 @@ class ItgptRandomChartDataset(data.IterableDataset[tuple[Any, ...]]):
                 if padded_beats is not None
                 else max(
                     packing.pad_length(
-                        ch.n_beats, self.max_beats, pad_buckets=self.pad_buckets
+                        ch.n_beats,
+                        self.max_beats,
+                        pad_buckets=self.pad_buckets,
+                        pad_align=self.pad_align,
                     )
                     for ch in batch_charts
                 )
@@ -300,6 +320,7 @@ class ItgptRandomChartDataset(data.IterableDataset[tuple[Any, ...]]):
             include_subslot_offsets=self.include_subslot_offsets,
             include_hold_dur_targets=self.include_hold_dur_targets,
             pad_buckets=self.pad_buckets if padded_beats is None else None,
+            pad_align=self.pad_align,
             teacher_probs=t_probs,
             audio_buffer=audio_buf,
             copy_executor=copy_executor,
@@ -339,8 +360,28 @@ class ItgptRandomChartDataset(data.IterableDataset[tuple[Any, ...]]):
         for idx in block_indices:
             block_buckets.setdefault(self._chart_to_bucket[idx], []).append(idx)
 
+        bucket_groups = [block_buckets[k] for k in sorted(block_buckets)]
+        if self.pad_buckets is None and len(bucket_groups) > 1:
+            # Merge undersized tail buckets with adjacent length buckets so
+            # batches avoid duplicate rows while keeping E[count_i] = 1.0 exact.
+            merged: list[list[int]] = []
+            carry: list[int] = []
+            for grp in bucket_groups:
+                cur = carry + grp
+                if len(cur) < self.batch_size:
+                    carry = cur
+                else:
+                    merged.append(cur)
+                    carry = []
+            if carry:
+                if merged:
+                    merged[-1].extend(carry)
+                else:
+                    merged.append(carry)
+            bucket_groups = merged
+
         batches: list[list[int]] = []
-        for bucket_indices in block_buckets.values():
+        for bucket_indices in bucket_groups:
             shuffled = [
                 bucket_indices[int(pos)] for pos in rng.permutation(len(bucket_indices))
             ]
@@ -791,6 +832,8 @@ def build_dataloader(
     include_subslot_offsets: bool = False,
     include_hold_dur_targets: bool = False,
     pad_buckets: Sequence[int] | None = None,
+    pad_align: int = constants.CHUNK_ALIGN,
+    bucket_width: int | None = None,
     teacher_probs_per_chart: Sequence[np.ndarray | None] | None = None,
     song_locality_songs: int = 0,
     song_locality_repeats: int = 1,
@@ -817,6 +860,10 @@ def build_dataloader(
         include_subslot_offsets: When True, include ``inputs["_subslot_offsets"]``
             continuous sub-slot offset targets.
         pad_buckets: Optional static pad bucket lengths (e.g. for TPU).
+        pad_align: Positive beat multiple when ``pad_buckets`` is omitted
+            (default ``constants.CHUNK_ALIGN == 64``).
+        bucket_width: Optional bucket width in beats when ``pad_buckets`` is
+            omitted (defaults to ``pad_align``).
         teacher_probs_per_chart: Optional per-chart teacher probability list
             aligned with ``charts`` for Stage-1 KD.
         song_locality_songs: Optional working-set song block size (``> 0``) to
@@ -846,6 +893,8 @@ def build_dataloader(
         include_subslot_offsets=include_subslot_offsets,
         include_hold_dur_targets=include_hold_dur_targets,
         pad_buckets=pad_buckets,
+        pad_align=pad_align,
+        bucket_width=bucket_width,
         teacher_probs_per_chart=teacher_probs_per_chart,
         song_locality_songs=song_locality_songs,
         song_locality_repeats=song_locality_repeats,

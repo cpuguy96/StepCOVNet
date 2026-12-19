@@ -16,7 +16,7 @@ from torch import nn
 from stepcovnet import runtime
 from stepcovnet.slot48 import constants as ddcl_constants
 from stepcovnet.slot48 import placement_common as pc
-from stepcovnet.stage1 import beat_hmm, config, datasets, losses
+from stepcovnet.stage1 import beat_hmm, config, constants, datasets, losses
 from stepcovnet.stage1.models.baselines import itgpt as models
 from stepcovnet.stage1.trainers import (
     checkpoints,
@@ -92,6 +92,12 @@ def train_placement(
         if is_tpu
         else None
     )
+    resolve_align_fn: Any = getattr(datasets_mod, "resolve_stage1_pad_align", None)
+    train_pad_align = (
+        int(resolve_align_fn(experiment.model.model_arch, is_tpu=is_tpu))
+        if resolve_align_fn is not None
+        else constants.CHUNK_ALIGN
+    )
 
     tpu_bucket_msg = (
         f", tpu_pad_buckets={tpu_pad_buckets}" if tpu_pad_buckets is not None else ""
@@ -100,7 +106,7 @@ def train_placement(
         f"PyTorch ITGPT training: device={target_device}, "
         f"precision={effective_precision} (amp_dtype={amp_dtype}), "
         f"tf32={tf32_enabled}, jit_compile={jit_enabled}, "
-        f"batch_size={experiment.dataset.batch_size}, "
+        f"batch_size={experiment.dataset.batch_size}, pad_align={train_pad_align}, "
         f"use_ema={experiment.run.use_ema}{tpu_bucket_msg}",
         flush=True,
     )
@@ -432,6 +438,8 @@ def train_placement(
         "pad_buckets": tpu_pad_buckets,
         "teacher_probs_per_chart": teacher_probs_per_chart,
     }
+    if train_pad_align != constants.CHUNK_ALIGN:
+        train_loader_kwargs["pad_align"] = train_pad_align
     if flags.use_hold_dur:
         train_loader_kwargs["include_hold_dur_targets"] = True
     if flags.include_hold_context_targets:

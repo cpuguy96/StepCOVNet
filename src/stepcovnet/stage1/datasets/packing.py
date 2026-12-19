@@ -14,8 +14,10 @@ from stepcovnet.slot48 import slots as ddcl_slots
 from stepcovnet.stage1 import constants
 
 TPU_STATIC_PAD_BUCKETS: tuple[int, ...] = (384, 512, 1024, 1536, 2048)
+DELTANET_PAD_ALIGN = 32
 
 __all__ = [
+    "DELTANET_PAD_ALIGN",
     "TPU_STATIC_PAD_BUCKETS",
     "compute_subslot_offset_targets",
     "pack_chart",
@@ -23,9 +25,33 @@ __all__ = [
     "pack_charts_numpy",
     "pack_charts_tensors",
     "pad_length",
+    "resolve_stage1_pad_align",
     "resolve_tpu_pad_buckets",
     "sample_weight",
 ]
+
+
+def resolve_stage1_pad_align(model_arch: str, *, is_tpu: bool = False) -> int:
+    """Return optimal temporal pad alignment (in beats) for a Stage-1 family.
+
+    Keeps ``CHUNK_ALIGN`` (64) on TPU (static XLA buckets), legacy ``itgpt``
+    (requires ``T % 64 == 0`` at ``level5``), and ``itgpt_v2`` (internally pads
+    to 64 beats). Uses ``32`` beats (matching ``gla_chunk_size=32``) on all
+    other CUDA/CPU families to cut padded HBM traffic without tail-chunk padding.
+
+    Args:
+        model_arch: Stage-1 ``model_arch`` identifier.
+        is_tpu: Whether training executes on TPU/XLA.
+
+    Returns:
+        Positive beat alignment divisor (``32`` or ``64``).
+    """
+    if is_tpu or str(model_arch) in (
+        constants.MODEL_ARCH_ITGPT,
+        constants.MODEL_ARCH_ITGPT_V2,
+    ):
+        return constants.CHUNK_ALIGN
+    return DELTANET_PAD_ALIGN
 
 
 def resolve_tpu_pad_buckets(max_beats: int) -> tuple[int, ...]:
@@ -50,8 +76,9 @@ def pad_length(
     max_beats: int,
     *,
     pad_buckets: Sequence[int] | None = None,
+    pad_align: int = constants.CHUNK_ALIGN,
 ) -> int:
-    """Return the padded beat count (multiple of 64, capped at ``max_beats``).
+    """Return the padded beat count aligned to ``pad_align``, capped at ``max_beats``.
 
     When ``pad_buckets`` is provided (e.g. static TPU compilation buckets),
     snaps ``min(n_beats, max_beats)`` up to the smallest bucket ``>= usable``
@@ -59,11 +86,16 @@ def pad_length(
 
     Args:
         n_beats: True integer-beat count.
-        max_beats: Inclusive cap (already a multiple of 64 in configs).
+        max_beats: Inclusive cap.
         pad_buckets: Optional sorted/unsorted static bucket lengths.
+        pad_align: Positive beat multiple when ``pad_buckets`` is omitted
+            (default ``CHUNK_ALIGN == 64``).
 
     Returns:
         Padded length.
+
+    Raises:
+        ValueError: If ``pad_align < 1`` when ``pad_buckets`` is omitted.
     """
     usable = min(int(n_beats), int(max_beats))
     if pad_buckets:
@@ -73,12 +105,11 @@ def pad_length(
                 return bucket
         if sorted_buckets:
             return sorted_buckets[-1]
-    aligned = (
-        (usable + constants.CHUNK_ALIGN - 1)
-        // constants.CHUNK_ALIGN
-        * constants.CHUNK_ALIGN
-    )
-    return max(constants.CHUNK_ALIGN, aligned)
+    align = int(pad_align)
+    if align < 1:
+        raise ValueError(f"pad_align must be >= 1, got {pad_align}")
+    aligned = ((usable + align - 1) // align) * align
+    return max(align, aligned)
 
 
 def compute_subslot_offset_targets(
@@ -151,6 +182,7 @@ def pack_charts_numpy(
     max_beats: int,
     padded_beats: int | None = None,
     pad_buckets: Sequence[int] | None = None,
+    pad_align: int = constants.CHUNK_ALIGN,
     difficulty_source: str = constants.DIFFICULTY_SOURCE_METER,
     include_hold_targets: bool = False,
     include_hold_context_targets: bool = False,
@@ -182,7 +214,12 @@ def pack_charts_numpy(
         int(padded_beats)
         if padded_beats is not None
         else max(
-            pad_length(chart.n_beats, max_beats, pad_buckets=pad_buckets)
+            pad_length(
+                chart.n_beats,
+                max_beats,
+                pad_buckets=pad_buckets,
+                pad_align=pad_align,
+            )
             for chart in charts
         )
     )
@@ -416,9 +453,10 @@ def pack_chart(
     include_subslot_offsets: bool = False,
     include_hold_dur_targets: bool = False,
     pad_buckets: Sequence[int] | None = None,
+    pad_align: int = constants.CHUNK_ALIGN,
     padded_beats: int | None = None,
 ) -> tuple[Any, ...]:
-    """Pad one chart to a 64-beat multiple (or static bucket length).
+    """Pad one chart to a ``pad_align``-beat multiple (or static bucket length).
 
     Preserves ``chart.beat_audio.dtype`` (e.g. ``float16`` when cached as
     float16) to avoid redundant CPU float32 upcasts.
@@ -435,6 +473,7 @@ def pack_chart(
         include_subslot_offsets: When True, store continuous sub-slot offset
             targets ``(1, padded, 48)`` under ``inputs["_subslot_offsets"]``.
         pad_buckets: Optional static pad bucket lengths.
+        pad_align: Positive beat multiple when ``pad_buckets`` is omitted.
         padded_beats: Optional explicit padded length override.
 
     Returns:
@@ -450,6 +489,7 @@ def pack_chart(
         max_beats=max_beats,
         padded_beats=padded_beats,
         pad_buckets=pad_buckets,
+        pad_align=pad_align,
         difficulty_source=difficulty_source,
         include_hold_targets=include_hold_targets,
         include_hold_context_targets=include_hold_context_targets,
@@ -483,6 +523,7 @@ def pack_charts_tensors(
     max_beats: int,
     padded_beats: int | None = None,
     pad_buckets: Sequence[int] | None = None,
+    pad_align: int = constants.CHUNK_ALIGN,
     difficulty_source: str = constants.DIFFICULTY_SOURCE_METER,
     include_hold_targets: bool = False,
     include_hold_context_targets: bool = False,
@@ -503,6 +544,7 @@ def pack_charts_tensors(
         max_beats: Length cap.
         padded_beats: Optional explicit padded length override.
         pad_buckets: Optional static pad bucket lengths.
+        pad_align: Positive beat multiple when ``pad_buckets`` is omitted.
         difficulty_source: Scalar conditioning signal (``"meter"`` or
             ``"density"``).
         include_hold_targets: When True, include ``hold_slots`` as 4th element.
@@ -530,6 +572,7 @@ def pack_charts_tensors(
         max_beats=max_beats,
         padded_beats=padded_beats,
         pad_buckets=pad_buckets,
+        pad_align=pad_align,
         difficulty_source=difficulty_source,
         include_hold_targets=include_hold_targets,
         include_hold_context_targets=include_hold_context_targets,
@@ -574,6 +617,7 @@ def pack_chart_tensors(
     include_subslot_offsets: bool = False,
     include_hold_dur_targets: bool = False,
     pad_buckets: Sequence[int] | None = None,
+    pad_align: int = constants.CHUNK_ALIGN,
     padded_beats: int | None = None,
     teacher_probs: np.ndarray | None = None,
 ) -> tuple[Any, ...]:
@@ -594,6 +638,7 @@ def pack_chart_tensors(
         include_subslot_offsets: When True, store continuous sub-slot offset
             targets ``(1, T, 48)`` under ``inputs["_subslot_offsets"]``.
         pad_buckets: Optional static pad bucket lengths.
+        pad_align: Positive beat multiple when ``pad_buckets`` is omitted.
         padded_beats: Optional explicit padded length override.
         teacher_probs: Optional cached teacher probabilities for ``chart``.
 
@@ -606,6 +651,7 @@ def pack_chart_tensors(
         max_beats=max_beats,
         padded_beats=padded_beats,
         pad_buckets=pad_buckets,
+        pad_align=pad_align,
         difficulty_source=difficulty_source,
         include_hold_targets=include_hold_targets,
         include_hold_context_targets=include_hold_context_targets,
