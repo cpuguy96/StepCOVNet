@@ -1,0 +1,411 @@
+from __future__ import annotations
+
+import ast
+import json
+import math
+import pathlib
+import subprocess
+import sys
+import tempfile
+
+import numpy as np
+import pytest
+import torch
+
+from stepcovnet.stage2 import aleatoric_kd, constants, teacher_bundle_io
+
+_REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
+_CACHE_SCRIPT = _REPO_ROOT / "scripts" / "cache_phase3_distill_targets.py"
+_MODULE_PATH = _REPO_ROOT / "src" / "stepcovnet" / "stage2" / "aleatoric_kd.py"
+
+
+def _make_one_hot(indices: list[int], n_classes: int = 8) -> np.ndarray:
+    arr = np.zeros((len(indices), n_classes), dtype=np.float32)
+    for row, cls in enumerate(indices):
+        arr[row, cls] = 1.0
+    return arr
+
+
+@pytest.mark.parametrize("n_teachers", [1, 2, 4, 8])
+def test_jsd_bounds_identical_and_disjoint(n_teachers: int) -> None:
+    n_classes = 8
+    base = np.full((3, n_classes), 1.0 / n_classes, dtype=np.float32)
+    identical = np.stack([base for _ in range(n_teachers)], axis=0)
+    p_ens, jsd, ent = aleatoric_kd.compute_jsd_uncertainty_np(identical)
+    assert np.allclose(p_ens, base, atol=1e-5)
+    assert np.allclose(jsd, 0.0, atol=1e-5)
+    assert np.allclose(ent, math.log(n_classes), atol=1e-4)
+
+    disjoint = np.stack(
+        [
+            _make_one_hot([m % n_classes, (m + 1) % n_classes], n_classes)
+            for m in range(n_teachers)
+        ],
+        axis=0,
+    )
+    _, jsd_d, _ = aleatoric_kd.compute_jsd_uncertainty_np(disjoint)
+    expected = math.log(n_teachers) if n_teachers > 1 else 0.0
+    assert np.all(jsd_d >= 0.0)
+    assert np.all(jsd_d <= expected + 1e-5)
+    assert np.allclose(jsd_d, expected, atol=1e-4)
+
+    p_t, j_t, e_t = aleatoric_kd.compute_jsd_uncertainty_torch(
+        torch.from_numpy(disjoint)
+    )
+    assert np.allclose(j_t.numpy(), jsd_d, atol=1e-5)
+    assert np.allclose(e_t.numpy(), expected, atol=1e-4)
+    assert p_t.shape == (2, n_classes)
+
+
+def test_jsd_weighted_mixture_and_validation() -> None:
+    m0 = _make_one_hot([0, 1], 4)
+    m1 = _make_one_hot([2, 1], 4)
+    members = np.stack([m0, m1], axis=0)
+    p_ens, jsd, _ = aleatoric_kd.compute_jsd_uncertainty_np(
+        members, weights=[0.75, 0.25]
+    )
+    assert math.isclose(float(p_ens[0, 0]), 0.75, rel_tol=1e-5)
+    assert math.isclose(float(p_ens[0, 2]), 0.25, rel_tol=1e-5)
+    expected_jsd_0 = -(0.75 * math.log(0.75) + 0.25 * math.log(0.25))
+    assert math.isclose(float(jsd[0]), expected_jsd_0, abs_tol=1e-4)
+    assert math.isclose(float(jsd[1]), 0.0, abs_tol=1e-5)
+
+    with pytest.raises(ValueError, match="Invalid teacher weights"):
+        aleatoric_kd.compute_jsd_uncertainty_np(members, weights=[-1.0, 2.0])
+    with pytest.raises(ValueError, match="rank must be in"):
+        aleatoric_kd.compute_jsd_uncertainty_torch(torch.ones((2,)))
+    with pytest.raises(ValueError, match="weights length"):
+        aleatoric_kd.compute_jsd_uncertainty_torch(torch.ones((2, 3, 4)), weights=[1.0])
+
+
+def test_aleatoric_weight_mapping_and_bounds() -> None:
+    n_teachers, n_classes = 8, constants.N_ARROW_CLASSES
+    max_jsd = math.log(n_teachers)
+    max_ent = math.log(n_classes)
+
+    jsd = np.array([0.0, 0.0, max_jsd, max_jsd], dtype=np.float32)
+    ent = np.array([0.0, max_ent, 0.0, max_ent], dtype=np.float32)
+    w_kd, w_tot, t_kd = aleatoric_kd.compute_aleatoric_kd_weights_np(
+        jsd, ent, n_teachers=n_teachers, n_classes=n_classes
+    )
+    # Crisp consensus: w_kd=0.65, w_tot=1.0, T=1.5
+    assert math.isclose(float(w_kd[0]), 0.65, abs_tol=1e-5)
+    assert math.isclose(float(w_tot[0]), 1.0, abs_tol=1e-5)
+    assert math.isclose(float(t_kd[0]), 1.5, abs_tol=1e-5)
+    # High-aleatoric consensus: w_kd=0.80, w_tot=1.0, T=2.0
+    assert math.isclose(float(w_kd[1]), 0.80, abs_tol=1e-5)
+    assert math.isclose(float(w_tot[1]), 1.0, abs_tol=1e-5)
+    assert math.isclose(float(t_kd[1]), 2.0, abs_tol=1e-5)
+    # High-epistemic disagreement: floor w_kd=0.35, attenuated w_tot=0.65
+    assert math.isclose(float(w_kd[2]), 0.35, abs_tol=1e-5)
+    assert math.isclose(float(w_tot[2]), 0.65, abs_tol=1e-5)
+    assert math.isclose(float(w_kd[3]), 0.35, abs_tol=1e-5)
+    assert math.isclose(float(w_tot[3]), 0.65, abs_tol=1e-5)
+
+    # Grid sweep across extremes (including out-of-scale values)
+    grid_j = torch.linspace(-1.0, max_jsd * 2.0, 25)
+    grid_e = torch.linspace(-1.0, max_ent * 2.0, 25)
+    jj, ee = torch.meshgrid(grid_j, grid_e, indexing="ij")
+    wk, wt, tk = aleatoric_kd.compute_aleatoric_kd_weights_torch(
+        jj, ee, n_teachers=n_teachers, n_classes=n_classes
+    )
+    assert torch.all((wk >= 0.35 - 1e-6) & (wk <= 0.80 + 1e-6))
+    assert torch.all((wt >= 0.65 - 1e-6) & (wt <= 1.0 + 1e-6))
+    assert torch.all((tk >= 1.5 - 1e-6) & (tk <= 2.0 + 1e-6))
+
+    with pytest.raises(ValueError, match="w_kd_min"):
+        aleatoric_kd.AleatoricKdConfig(w_kd_min=0.9, w_kd_base=0.65, w_kd_max=0.8)
+    with pytest.raises(ValueError, match="gt_anchor_min"):
+        aleatoric_kd.AleatoricKdConfig(gt_anchor_min=1.0)
+    with pytest.raises(ValueError, match="t_kd_min"):
+        aleatoric_kd.AleatoricKdConfig(t_kd_min=2.5, t_kd_max=1.5)
+
+
+def test_sparse_top16_pack_unpack_and_k4_equivariance() -> None:
+    rng = np.random.default_rng(7)
+    logits = rng.normal(0.0, 2.5, size=(2, 6, constants.N_ARROW_CLASSES)).astype(
+        np.float32
+    )
+    probs = np.exp(logits - logits.max(axis=-1, keepdims=True))
+    probs /= probs.sum(axis=-1, keepdims=True)
+
+    top_idx, top_probs = aleatoric_kd.pack_sparse_teacher_probs(probs, top_k=16)
+    assert top_idx.shape == (2, 6, 16)
+    assert top_probs.shape == (2, 6, 16)
+    assert top_idx.dtype == np.uint8
+    assert top_probs.dtype == np.float16
+    assert np.all(np.diff(top_probs.astype(np.float32), axis=-1) <= 1e-4)
+
+    unpacked = aleatoric_kd.unpack_sparse_teacher_probs(top_idx, top_probs)
+    assert unpacked.shape == probs.shape
+    assert np.allclose(unpacked.sum(axis=-1), 1.0, atol=1e-4)
+    # Top-16 entries match original within float16 quantization tolerance.
+    gathered_orig = np.take_along_axis(probs, top_idx.astype(np.int64), axis=-1)
+    gathered_rt = np.take_along_axis(unpacked, top_idx.astype(np.int64), axis=-1)
+    assert np.allclose(gathered_orig, gathered_rt, atol=2e-3)
+
+    # K4 equivariance across all 4 modes + involution check.
+    for mode in constants.MIRROR_MODES:
+        mirrored_dense = probs[..., constants.MIRROR_TABLES[mode]]
+        idx_m, pr_m = aleatoric_kd.pack_sparse_teacher_probs(mirrored_dense, top_k=16)
+        rt_from_mirrored = aleatoric_kd.unpack_sparse_teacher_probs(
+            idx_m, pr_m, mirror_mode=0
+        )
+        rt_mirrored_sparse = aleatoric_kd.unpack_sparse_teacher_probs(
+            top_idx, top_probs, mirror_mode=mode
+        )
+        assert np.allclose(rt_from_mirrored, rt_mirrored_sparse, atol=1e-5)
+
+        idx_twice = aleatoric_kd.apply_k4_mirror_sparse_indices_np(
+            aleatoric_kd.apply_k4_mirror_sparse_indices_np(top_idx, mode), mode
+        )
+        assert np.array_equal(idx_twice, top_idx)
+
+    # Torch batched per-example mirror mode parity.
+    mode_t = torch.tensor([0, 3], dtype=torch.long)
+    torch_unpacked = aleatoric_kd.unpack_sparse_teacher_probs_torch(
+        torch.from_numpy(top_idx),
+        torch.from_numpy(top_probs),
+        mirror_mode=mode_t.unsqueeze(-1).expand(2, 6),
+    )
+    ref_b0 = aleatoric_kd.unpack_sparse_teacher_probs(
+        top_idx[0], top_probs[0], mirror_mode=0
+    )
+    ref_b1 = aleatoric_kd.unpack_sparse_teacher_probs(
+        top_idx[1], top_probs[1], mirror_mode=3
+    )
+    assert np.allclose(torch_unpacked[0].numpy(), ref_b0, atol=1e-5)
+    assert np.allclose(torch_unpacked[1].numpy(), ref_b1, atol=1e-5)
+
+    with pytest.raises(ValueError, match="mirror_mode"):
+        aleatoric_kd.apply_k4_mirror_sparse_indices_np(top_idx, 99)
+
+
+def test_aleatoric_kd_loss_gradients_anchor_and_knob_sensitivity() -> None:
+    torch.manual_seed(11)
+    bsz, seq, n_cls = 2, 5, 16
+    logits = torch.randn(bsz, seq, n_cls, requires_grad=True)
+    teacher_probs = torch.softmax(torch.randn(bsz, seq, n_cls), dim=-1)
+    targets = torch.randint(0, n_cls, (bsz, seq))
+    targets[1, -2:] = -100
+
+    jsd_low = torch.zeros(bsz, seq)
+    jsd_high = torch.full((bsz, seq), math.log(8.0))
+    ent_low = torch.zeros(bsz, seq)
+    ent_high = torch.full((bsz, seq), math.log(n_cls))
+
+    out_crisp = aleatoric_kd.aleatoric_kd_loss(
+        logits, teacher_probs, targets, jsd=jsd_low, teacher_entropy=ent_low
+    )
+    out_ale = aleatoric_kd.aleatoric_kd_loss(
+        logits, teacher_probs, targets, jsd=jsd_low, teacher_entropy=ent_high
+    )
+    out_epi = aleatoric_kd.aleatoric_kd_loss(
+        logits, teacher_probs, targets, jsd=jsd_high, teacher_entropy=ent_low
+    )
+
+    assert torch.isfinite(out_crisp["loss"])
+    assert float(out_crisp["mean_w_gt"]) >= 0.50
+    assert float(out_ale["mean_w_gt"]) >= 0.50
+    assert float(out_epi["mean_w_gt"]) >= 0.50
+    # Monotonic w_kd across regimes without saturating GT anchor!
+    assert (
+        float(out_epi["mean_w_kd"])
+        < float(out_crisp["mean_w_kd"])
+        < float(out_ale["mean_w_kd"])
+    )
+    assert (
+        float(out_epi["mean_w_gt"])
+        > float(out_crisp["mean_w_gt"])
+        > float(out_ale["mean_w_gt"])
+    )
+    assert not torch.isclose(out_crisp["loss"], out_epi["loss"])
+    assert not torch.isclose(out_crisp["loss"], out_ale["loss"])
+
+    out_crisp["loss"].backward()
+    assert logits.grad is not None and torch.isfinite(logits.grad).all()
+    # Masked padding positions must receive exact zero gradient.
+    assert torch.allclose(logits.grad[1, -2:], torch.zeros_like(logits.grad[1, -2:]))
+
+    # gt_anchor_min=0.0 recovers exact unconstrained (1 - w_kd) * L_gt + w_kd * T^2 * KL.
+    out_raw = aleatoric_kd.aleatoric_kd_loss(
+        logits.detach(),
+        teacher_probs,
+        targets,
+        jsd=jsd_low,
+        teacher_entropy=ent_low,
+        config=aleatoric_kd.AleatoricKdConfig(gt_anchor_min=0.0),
+    )
+    expected_raw = out_raw["mean_w_tot"] * (
+        (1.0 - out_raw["mean_w_kd"]) * out_raw["gt_loss"]
+        + out_raw["mean_w_kd"] * out_raw["kl_loss"]
+    )
+    assert torch.isclose(out_raw["loss"], expected_raw, atol=1e-5)
+
+    # Varying polyloss_eps changes loss value.
+    out_ce = aleatoric_kd.aleatoric_kd_loss(
+        logits.detach(),
+        teacher_probs,
+        targets,
+        jsd=jsd_low,
+        teacher_entropy=ent_low,
+        config=aleatoric_kd.AleatoricKdConfig(polyloss_eps=0.0),
+    )
+    assert not torch.isclose(out_ce["gt_loss"], out_crisp["gt_loss"])
+
+
+def test_aleatoric_kd_module_is_tpu_xla_safe() -> None:
+    source = _MODULE_PATH.read_text(encoding="utf-8")
+    tree = ast.parse(source, filename=str(_MODULE_PATH))
+    forbidden_attrs = {"einsum", "einops"}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Attribute) and node.attr in forbidden_attrs:
+            pytest.fail(f"Found XLA-unsafe {node.attr} at line {node.lineno}")
+    for func in [n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)]:
+        if func.name == "load_phase3_distill_bundle":
+            continue
+        for node in ast.walk(func):
+            if (
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Attribute)
+                and node.func.attr == "item"
+            ):
+                pytest.fail(f"Found .item() in {func.name} at line {node.lineno}")
+
+
+def test_phase3_bundle_roundtrip_and_cache_cli_ood_firewall() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp_p = pathlib.Path(tmp)
+        bundle_p = tmp_p / "p3.npz"
+        rng = np.random.default_rng(3)
+        p_raw = np.exp(
+            rng.normal(size=(5, constants.N_ARROW_CLASSES)).astype(np.float32)
+        )
+        p_raw /= p_raw.sum(axis=-1, keepdims=True)
+        idx_u8, pr_f16 = aleatoric_kd.pack_sparse_teacher_probs(p_raw, top_k=16)
+        jsd_f16 = np.full((5,), 0.25, dtype=np.float16)
+        ent_f16 = np.full((5,), 1.1, dtype=np.float16)
+        aleatoric_kd.write_phase3_distill_bundle(
+            bundle_p,
+            [("final_data/song_a", "Hard", idx_u8, pr_f16, jsd_f16, ent_f16)],
+            top_k=16,
+            n_teachers=2,
+            jsd_p95=0.4,
+            entropy_p95=1.5,
+            source_manifests=("data/final_data/training_index_clean.json",),
+            weights=(0.6, 0.4),
+        )
+        loaded = aleatoric_kd.load_phase3_distill_bundle(bundle_p)
+        assert loaded.top_k == 16
+        assert loaded.n_teachers == 2
+        entry = loaded.get("final_data/song_a", "hard")
+        assert entry is not None and entry.n_steps == 5
+        assert np.array_equal(entry.top_k_indices, idx_u8)
+        assert np.array_equal(entry.top_k_probs, pr_f16)
+
+        # Build two valid ID shard bundles and run cache_phase3_distill_targets.py.
+        p1 = np.full((5, constants.N_ARROW_CLASSES), 0.0, dtype=np.float32)
+        p1[:, 0] = 0.8
+        p1[:, 1] = 0.2
+        p2 = np.full((5, constants.N_ARROW_CLASSES), 0.0, dtype=np.float32)
+        p2[:, 0] = 0.2
+        p2[:, 2] = 0.8
+        s0 = tmp_p / "id_shard_0.npz"
+        s1 = tmp_p / "id_shard_1.npz"
+        teacher_bundle_io.write_teacher_bundle(
+            s0,
+            [("final_data/song_a", "hard", None, p1.astype(np.float16))],
+            top_k=256,
+            temperature=1.0,
+            k4_tta=True,
+            blend_mode="probs",
+        )
+        teacher_bundle_io.write_teacher_bundle(
+            s1,
+            [("final_data/song_a", "hard", None, p2.astype(np.float16))],
+            top_k=256,
+            temperature=1.0,
+            k4_tta=True,
+            blend_mode="probs",
+        )
+        out_p = tmp_p / "phase3_out.npz"
+        out_json = tmp_p / "phase3_summary.json"
+        res = subprocess.run(
+            [
+                sys.executable,
+                str(_CACHE_SCRIPT),
+                "--shard_bundles",
+                str(s0),
+                str(s1),
+                "--weights",
+                "0.5",
+                "0.5",
+                "--manifests",
+                "data/final_data/training_index_clean.json",
+                "--top_k",
+                "16",
+                "--output",
+                str(out_p),
+                "--output_json",
+                str(out_json),
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert res.returncode == 0, res.stderr
+        summary = json.loads(out_json.read_text(encoding="utf-8"))
+        assert summary["format"] == aleatoric_kd.PHASE3_CACHE_FORMAT
+        assert summary["top_k"] == 16
+        assert summary["n_teachers"] == 2
+        assert summary["jsd_p95"] > 0.0
+        cached = aleatoric_kd.load_phase3_distill_bundle(out_p)
+        e0 = cached.get("final_data/song_a", "hard")
+        assert e0 is not None
+        assert e0.top_k_indices.dtype == np.uint8
+        assert e0.top_k_probs.dtype == np.float16
+        assert e0.jsd.dtype == np.float16
+
+        # Blind OOD firewall rejections via CLI subprocess.
+        bad_cfg = tmp_p / "id_wrapper.json"
+        bad_cfg.write_text(
+            json.dumps(
+                {
+                    "dataset": {
+                        "training_index_path": "data/final_data/training_index_clean.json",
+                        "extra_sources": [
+                            ["data/ood_multigenre/training_index_clean.json", ""]
+                        ],
+                    }
+                }
+            ),
+            encoding="utf-8",
+        )
+        for bad_args in (
+            ["--shard_bundles", str(s0), "--manifests", "data/cute/index.json"],
+            ["--shard_bundles", str(s0), "--dataset_config", str(bad_cfg)],
+            ["--shard_bundles", str(tmp_p / "blind_mg_shard.npz")],
+            [
+                "--shard_bundles",
+                str(s0),
+                "--dataset_config",
+                "configs/sweet3_eval.json",
+            ],
+        ):
+            bad_res = subprocess.run(
+                [
+                    sys.executable,
+                    str(_CACHE_SCRIPT),
+                    *bad_args,
+                    "--output",
+                    str(tmp_p / "nope.npz"),
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            assert bad_res.returncode != 0
+            assert (
+                "BlindOODFirewallError" in bad_res.stderr
+                or "Blind OOD firewall" in bad_res.stderr
+            )
