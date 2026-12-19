@@ -21,6 +21,17 @@ from stepcovnet.e2e_eval import ood_firewall
         ("blind_ood", "blind_ood"),
         ("data/ood_multigenre/training_index_clean.json", "ood"),
         ("evalOodReport.json", "ood"),
+        ("cute100", "cute"),
+        ("ood198", "ood"),
+        ("sweet_3", "sweet3"),
+        ("sweetarrows", "sweet_arrows"),
+        ("sweetArrows", "sweet_arrows"),
+        ("mgood", "mg_ood"),
+        ("mgOod", "mg_ood"),
+        ("mg_198", "mg_198"),
+        ("blind_mg", "blind_mg"),
+        ("blind_suite", "blind_suite"),
+        ("evalE2eMultigenre", "eval_e2e_multigenre"),
         ("experiments/e2e/champion/eval_e2e_multigenre.json", "eval_e2e_multigenre"),
         (pathlib.Path("C:\\data\\blind_ood\\manifest.json"), "blind_ood"),
     ],
@@ -46,6 +57,8 @@ def test_blocks_blind_ood_targets_and_matches_canonical_token(
         "data/final_data/training_index.json",
         "data/literature_fraxtil_orig/training_index_standard.json",
         "models/release/stage1/s1_conformer_trissl_44k_multigenre_l4/best.pt",
+        "data/multigenre/training_index_clean.json",
+        "fraxtil_s_arrow_arrangements/good_mood",
         "fraxtil_s_arrow_arrangements/good_morning",
         "itl_online_2026/woodland_execute_acute",
     ],
@@ -120,6 +133,37 @@ def test_allow_outer_promotion_gate_bypasses_block() -> None:
                 },
             },
             "by_bundle",
+        ),
+        (
+            "eval_e2e_id.json",
+            {
+                "run_name": "champ_eval",
+                "modes": {
+                    "e2e": {
+                        "per_chart": [
+                            {"song_key": "fraxtil_s_cute_charts/sun", "e2e_score": 0.9}
+                        ]
+                    }
+                },
+            },
+            "per_chart.bundle",
+        ),
+        (
+            "eval_e2e_id.json",
+            {
+                "run_name": "champ_eval",
+                "modes": {
+                    "e2e": {
+                        "charts": [
+                            {
+                                "chart_key": "sweet_arrows_v3/arch0wl:hard",
+                                "e2e_score": 0.7,
+                            }
+                        ]
+                    }
+                },
+            },
+            "charts.bundle",
         ),
         (
             "eval_e2e_multigenre.json",

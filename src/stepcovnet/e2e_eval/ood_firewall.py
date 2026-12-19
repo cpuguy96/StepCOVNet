@@ -31,6 +31,10 @@ BLIND_OOD_TOKENS: tuple[str, ...] = (
     "sweet3",
     "mg_ood",
     "blind_ood",
+    "blind_mg",
+    "blind_suite",
+    "mg_198",
+    "ood_multigenre",
     "ood",
 )
 
@@ -39,12 +43,17 @@ BLIND_OOD_TOKENS: tuple[str, ...] = (
 BLIND_OOD_SUITE_PATTERNS: tuple[str, ...] = ("eval_e2e_multigenre",)
 
 _CAMEL_BOUNDARY_RE = re.compile(r"([a-z0-9])([A-Z])")
-_TOKEN_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = tuple(
-    (
-        token,
-        re.compile(rf"(?:^|[^a-z]){re.escape(token)}(?:[^a-z]|$)"),
-    )
-    for token in BLIND_OOD_TOKENS
+_TOKEN_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("cute", re.compile(r"(?:^|[^a-z])cute(?:[^a-z]|$)")),
+    ("sweet_arrows", re.compile(r"(?:^|[^a-z])sweet_?arrows?(?:[^a-z]|$)")),
+    ("sweet3", re.compile(r"(?:^|[^a-z])sweet_?3(?:[^a-z]|$)")),
+    ("mg_ood", re.compile(r"(?:^|[^a-z])mg_?ood(?:[^a-z]|$)")),
+    ("blind_ood", re.compile(r"(?:^|[^a-z])blind_?ood(?:[^a-z]|$)")),
+    ("blind_mg", re.compile(r"(?:^|[^a-z])blind_?mg(?:[^a-z]|$)")),
+    ("blind_suite", re.compile(r"(?:^|[^a-z])blind_?suite(?:[^a-z]|$)")),
+    ("mg_198", re.compile(r"(?:^|[^a-z])mg_?198(?:[^a-z]|$)")),
+    ("ood_multigenre", re.compile(r"(?:^|[^a-z])ood_?multigenre(?:[^a-z]|$)")),
+    ("ood", re.compile(r"(?:^|[^a-z])ood(?:[^a-z]|$)")),
 )
 _PAYLOAD_SCALAR_KEYS: tuple[str, ...] = (
     "run_name",
@@ -83,13 +92,8 @@ def matched_blind_ood_tokens(path_or_name: str | pathlib.Path) -> tuple[str, ...
     normalized = _normalize_target(path_or_name)
     if not normalized:
         return ()
-    hits: list[str] = []
-    for token, pattern in _TOKEN_PATTERNS:
-        if pattern.search(normalized):
-            hits.append(token)
-    for suite_pat in BLIND_OOD_SUITE_PATTERNS:
-        if suite_pat in normalized:
-            hits.append(suite_pat)
+    hits = [token for token, pattern in _TOKEN_PATTERNS if pattern.search(normalized)]
+    hits.extend(pat for pat in BLIND_OOD_SUITE_PATTERNS if pat in normalized)
     return tuple(hits)
 
 
@@ -113,8 +117,7 @@ def assert_inner_search_allowed(
     Args:
         path_or_name: File path, manifest path, suite name, or run identifier.
         allow_outer_promotion_gate: Set ``True`` only for read-only outer
-            promotion verification. Must remain ``False`` during inner search,
-            forensic mining, hyperparameter tuning, and archive selection.
+            promotion verification. Must remain ``False`` during inner search.
         context: Optional caller label included in the error message.
 
     Raises:
@@ -132,6 +135,12 @@ def assert_inner_search_allowed(
         f"{str(path_or_name)!r} (matched: {', '.join(hits)}). "
         "Pass allow_outer_promotion_gate=True only for read-only outer promotion gates."
     )
+
+
+def _bundle_prefix(key: object) -> str | None:
+    """Return the bundle prefix before ``/`` when ``key`` looks like ``bundle/id``."""
+    text = str(key)
+    return text.split("/", 1)[0] if "/" in text else None
 
 
 def _iter_payload_targets(
@@ -164,13 +173,23 @@ def _iter_payload_targets(
                 continue
             per_song = mode_data.get("per_song")
             if isinstance(per_song, collections.abc.Mapping):
-                bundles = {
-                    str(song_key).split("/", 1)[0]
-                    for song_key in per_song
-                    if "/" in str(song_key)
-                }
-                for bundle in sorted(bundles):
+                for bundle in sorted(
+                    {b for k in per_song if (b := _bundle_prefix(k)) is not None}
+                ):
                     targets.append((f"modes.{mode_name}.per_song.bundle", bundle))
+            for list_key in ("per_chart", "charts"):
+                entries = mode_data.get(list_key)
+                if isinstance(entries, list):
+                    bundles = {
+                        b
+                        for item in entries
+                        if isinstance(item, collections.abc.Mapping)
+                        for fld in ("song_key", "chart_key")
+                        if item.get(fld)
+                        and (b := _bundle_prefix(item[fld])) is not None
+                    }
+                    for bundle in sorted(bundles):
+                        targets.append((f"modes.{mode_name}.{list_key}.bundle", bundle))
             by_bundle = mode_data.get("by_bundle")
             if isinstance(by_bundle, collections.abc.Mapping):
                 for bundle in sorted(str(k) for k in by_bundle):
@@ -205,13 +224,9 @@ def assert_inner_search_allowed_payload(
         return
     if source:
         assert_inner_search_allowed(
-            source,
-            allow_outer_promotion_gate=False,
-            context="source",
+            source, allow_outer_promotion_gate=False, context="source"
         )
     for field_label, value in _iter_payload_targets(payload):
         assert_inner_search_allowed(
-            value,
-            allow_outer_promotion_gate=False,
-            context=field_label,
+            value, allow_outer_promotion_gate=False, context=field_label
         )
