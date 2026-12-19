@@ -53,7 +53,7 @@ python scripts/generate.py \
   --output_dir "output/StepMania_Songs"
 ```
 
-Pass `--output_file song.sm` (or `.txt` for [`SMDataTools`](https://github.com/jhaco/SMDataTools)) for a single file instead of a folder, `--preset fast` for low-VRAM solo inference (`--list_presets` to inspect active bundles under `configs/generation/`), or `--intro_notes` to step audible bars 1–4 on songs with immediate bar-1 drops. Leaving `--preset` omitted falls back to auto-downloaded default single models.
+Pass `--output_file song.sm` (or `.txt` for [`SMDataTools`](https://github.com/jhaco/SMDataTools)) for a single file instead of a folder, or `--preset fast` for low-VRAM solo inference (`--list_presets` to inspect active bundles under `configs/generation/`). Leaving `--preset` omitted falls back to auto-downloaded default single models.
 
 **Desktop GUI / Windows Executable:**
 
@@ -203,7 +203,7 @@ StepCOVNet/
 Contributions are welcome! See **[CONTRIBUTING.md](CONTRIBUTING.md)** for development setup, architecture DAG boundaries, code style, and testing guidelines. Fork the repo, branch from `master`, and run the local CI gate before opening a PR:
 
 ```bash
-python pre_submit.py --fast                     # Quick static checks (ruff + pyright)
+python pre_submit.py --fast                     # Quick static checks (ruff, pyright, mock hygiene)
 python pre_submit.py --skip-install --no-cov    # Full CI mirror before push
 python scripts/install_git_hooks.py             # Tracked pre-push CI parity hook
 ```
