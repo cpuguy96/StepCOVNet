@@ -93,7 +93,9 @@ class DatasetCacheModuleTest(unittest.TestCase):
                     fadvise_calls.append(advice)
                     real_fadvise(fd, offset, length, advice)
 
-                with mock.patch("os.posix_fadvise", side_effect=_spy_fadvise):
+                with mock.patch(
+                    "os.posix_fadvise", side_effect=_spy_fadvise, autospec=True
+                ):
                     m1 = mmap_cache.get_or_load(
                         "s1", lambda: np.load(p1, mmap_mode="r")
                     )
@@ -126,7 +128,7 @@ class DatasetCacheModuleTest(unittest.TestCase):
                 beat_cache_dir=cache_dir,
             )
             low_usage = mock.Mock(free=dataset_cache.MIN_BEAT_CACHE_FREE_BYTES - 1)
-            with mock.patch("shutil.disk_usage", return_value=low_usage):
+            with mock.patch("shutil.disk_usage", return_value=low_usage, autospec=True):
                 out = loader(2)
             self.assertEqual(out.shape, (2, 4, 4))
             self.assertEqual(out.dtype, np.float16)
@@ -137,7 +139,9 @@ class DatasetCacheModuleTest(unittest.TestCase):
             mock.patch.dict(
                 os.environ, {"STEPCOVNET_LAZY_MERT_MAX_SONGS": ""}, clear=False
             ),
-            mock.patch.object(datasets, "_read_system_ram_gib", return_value=15.0),
+            mock.patch.object(
+                datasets, "_read_system_ram_gib", return_value=15.0, autospec=True
+            ),
         ):
             self.assertEqual(
                 dataset_cache.effective_lazy_cache_size(
@@ -179,7 +183,9 @@ class DatasetCacheModuleTest(unittest.TestCase):
             mock.patch.dict(
                 os.environ, {"STEPCOVNET_LAZY_MERT_MAX_SONGS": ""}, clear=False
             ),
-            mock.patch.object(datasets, "_read_system_ram_gib", return_value=53.0),
+            mock.patch.object(
+                datasets, "_read_system_ram_gib", return_value=53.0, autospec=True
+            ),
         ):
             self.assertEqual(
                 dataset_cache.effective_lazy_cache_size(
@@ -218,7 +224,9 @@ class DatasetCacheModuleTest(unittest.TestCase):
             mock.patch.dict(
                 os.environ, {"STEPCOVNET_LAZY_MERT_MAX_SONGS": ""}, clear=False
             ),
-            mock.patch.object(datasets, "_read_system_ram_gib", return_value=32.0),
+            mock.patch.object(
+                datasets, "_read_system_ram_gib", return_value=32.0, autospec=True
+            ),
         ):
             self.assertEqual(
                 dataset_cache.effective_lazy_cache_size(
@@ -230,7 +238,9 @@ class DatasetCacheModuleTest(unittest.TestCase):
             mock.patch.dict(
                 os.environ, {"STEPCOVNET_LAZY_MERT_MAX_SONGS": ""}, clear=False
             ),
-            mock.patch.object(datasets, "_read_system_ram_gib", return_value=44.0),
+            mock.patch.object(
+                datasets, "_read_system_ram_gib", return_value=44.0, autospec=True
+            ),
         ):
             self.assertEqual(
                 dataset_cache.effective_lazy_cache_size(
@@ -255,9 +265,12 @@ class DatasetCacheModuleTest(unittest.TestCase):
             }
             with (
                 mock.patch.dict(os.environ, env, clear=False),
-                mock.patch("shutil.disk_usage", return_value=low_usage),
+                mock.patch("shutil.disk_usage", return_value=low_usage, autospec=True),
                 mock.patch.object(
-                    dataset_cache.features, "is_windows_drvfs_path", return_value=False
+                    dataset_cache.features,
+                    "is_windows_drvfs_path",
+                    return_value=False,
+                    autospec=True,
                 ),
             ):
                 # Empty/missing cache directory still respects the disk-free floor.
@@ -270,7 +283,9 @@ class DatasetCacheModuleTest(unittest.TestCase):
     def test_should_materialize_lazy_ssl_in_ram_and_evict_dontneed_on_high_ram(
         self,
     ) -> None:
-        with mock.patch.object(datasets, "_read_system_ram_gib", return_value=52.0):
+        with mock.patch.object(
+            datasets, "_read_system_ram_gib", return_value=52.0, autospec=True
+        ):
             self.assertTrue(dataset_cache.should_materialize_lazy_ssl_in_ram("train"))
             self.assertFalse(dataset_cache.should_materialize_lazy_ssl_in_ram("val"))
             # Single-SSL must also be host-RAM capped when keep_in_ram is active.
@@ -283,7 +298,9 @@ class DatasetCacheModuleTest(unittest.TestCase):
             )
             self.assertLess(capped_1s, 1024)
             self.assertGreaterEqual(capped_1s, 128)
-        with mock.patch.object(datasets, "_read_system_ram_gib", return_value=15.0):
+        with mock.patch.object(
+            datasets, "_read_system_ram_gib", return_value=15.0, autospec=True
+        ):
             self.assertFalse(dataset_cache.should_materialize_lazy_ssl_in_ram("train"))
 
         # Evicted memmaps must call advise_file_dontneed even on high-RAM hosts.
@@ -294,9 +311,14 @@ class DatasetCacheModuleTest(unittest.TestCase):
             np.save(p2, np.ones((4, 4, 4), dtype=np.float16))
             dropped: list[object] = []
             with (
-                mock.patch.object(datasets, "_read_system_ram_gib", return_value=52.0),
                 mock.patch.object(
-                    dataset_cache, "advise_file_dontneed", side_effect=dropped.append
+                    datasets, "_read_system_ram_gib", return_value=52.0, autospec=True
+                ),
+                mock.patch.object(
+                    dataset_cache,
+                    "advise_file_dontneed",
+                    side_effect=dropped.append,
+                    autospec=True,
                 ),
             ):
                 cache = dataset_cache.LazyMertBeatCache(max_songs=1)

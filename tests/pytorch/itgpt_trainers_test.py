@@ -92,6 +92,7 @@ class PyTorchItgptTrainersTest(unittest.TestCase):
             with mock.patch(
                 "stepcovnet.stage1.trainers.datasets.load_split_charts",
                 return_value=[chart],
+                autospec=True,
             ):
                 trained = trainers.train_placement(experiment, device="cpu")
 
@@ -160,6 +161,7 @@ class PyTorchItgptTrainersTest(unittest.TestCase):
             with mock.patch(
                 "stepcovnet.stage1.trainers.datasets.load_split_charts",
                 return_value=[chart],
+                autospec=True,
             ):
                 trainers.train_placement(experiment, device="cpu")
 
@@ -215,6 +217,7 @@ class PyTorchItgptTrainersTest(unittest.TestCase):
             with mock.patch(
                 "stepcovnet.stage1.trainers.datasets.load_split_charts",
                 return_value=[chart],
+                autospec=True,
             ):
                 trainers.train_placement(experiment, device="cpu")
             self.assertTrue((model_dir / "resume_test.pt").is_file())
@@ -232,6 +235,7 @@ class PyTorchItgptTrainersTest(unittest.TestCase):
                 mock.patch(
                     "stepcovnet.stage1.trainers.datasets.load_split_charts",
                     return_value=[],
+                    autospec=True,
                 ),
                 self.assertRaises(ValueError),
             ):
@@ -240,6 +244,7 @@ class PyTorchItgptTrainersTest(unittest.TestCase):
                 mock.patch(
                     "stepcovnet.stage1.trainers.datasets.load_split_charts",
                     side_effect=[[_synthetic_chart()], []],
+                    autospec=True,
                 ),
                 self.assertRaises(ValueError),
             ):
@@ -280,6 +285,7 @@ class PyTorchItgptTrainersTest(unittest.TestCase):
             with mock.patch(
                 "stepcovnet.stage1.trainers.datasets.load_split_charts",
                 return_value=[chart],
+                autospec=True,
             ):
                 rc = train_cli.main(["--config", str(cfg_path), "--device", "cpu"])
             self.assertEqual(rc, 0)
@@ -287,6 +293,7 @@ class PyTorchItgptTrainersTest(unittest.TestCase):
             with mock.patch(
                 "stepcovnet.stage1.eval.datasets.load_split_charts",
                 return_value=[chart],
+                autospec=True,
             ):
                 eval_out = pathlib.Path(tmpdir) / "eval_out.json"
                 rc_eval = eval_cli.main(

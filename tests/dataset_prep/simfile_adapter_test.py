@@ -341,6 +341,7 @@ class ParseSongPackTest(unittest.TestCase):
             with unittest.mock.patch(
                 "stepcovnet.dataset_prep.simfile_adapter.simfile_parser.load_simfile_path",
                 side_effect=UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid"),
+                autospec=True,
             ):
                 result = simfile_adapter.parse_song_pack(
                     pack,

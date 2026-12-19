@@ -41,7 +41,9 @@ def test_compile_for_device_lr_and_cpu_state() -> None:
     assert not state["w"].requires_grad
     assert state["meta"] == [1, "ok"]
 
-    with mock.patch.object(runtime, "get_system_ram_gib", return_value=128.0):
+    with mock.patch.object(
+        runtime, "get_system_ram_gib", return_value=128.0, autospec=True
+    ):
         assert compile_mod.configure_inductor_for_host() is None
 
 

@@ -174,9 +174,14 @@ class SyncGenerationModelsTest(unittest.TestCase):
             self.assertEqual(sync_mod.main(["--verify", "--repo-root", str(root)]), 1)
             with (
                 mock.patch.object(
-                    sync_mod, "resolve_rclone_binary", return_value="/usr/bin/rclone"
+                    sync_mod,
+                    "resolve_rclone_binary",
+                    return_value="/usr/bin/rclone",
+                    autospec=True,
                 ),
-                mock.patch.object(sync_mod.subprocess, "run") as mock_run,
+                mock.patch.object(
+                    sync_mod.subprocess, "run", autospec=True
+                ) as mock_run,
             ):
                 rc = sync_mod.main(["--push", "--repo-root", str(root)])
                 self.assertEqual(rc, 1)
@@ -203,9 +208,14 @@ class SyncGenerationModelsTest(unittest.TestCase):
 
             with (
                 mock.patch.object(
-                    sync_mod, "resolve_rclone_binary", return_value="/usr/bin/rclone"
+                    sync_mod,
+                    "resolve_rclone_binary",
+                    return_value="/usr/bin/rclone",
+                    autospec=True,
                 ),
-                mock.patch.object(sync_mod.subprocess, "run", side_effect=_fake_rclone),
+                mock.patch.object(
+                    sync_mod.subprocess, "run", side_effect=_fake_rclone, autospec=True
+                ),
             ):
                 rc_push = sync_mod.main(
                     [
@@ -239,9 +249,14 @@ class SyncGenerationModelsTest(unittest.TestCase):
 
             with (
                 mock.patch.object(
-                    sync_mod, "resolve_rclone_binary", return_value="/usr/bin/rclone"
+                    sync_mod,
+                    "resolve_rclone_binary",
+                    return_value="/usr/bin/rclone",
+                    autospec=True,
                 ),
-                mock.patch.object(sync_mod.subprocess, "run", side_effect=_fake_pull),
+                mock.patch.object(
+                    sync_mod.subprocess, "run", side_effect=_fake_pull, autospec=True
+                ),
             ):
                 rc_pull = sync_mod.main(["--pull", "--repo-root", str(root)])
             self.assertEqual(rc_pull, 0)

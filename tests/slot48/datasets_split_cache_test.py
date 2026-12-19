@@ -35,9 +35,14 @@ class DdclDatasetsSplitCacheTest(unittest.TestCase):
                 np.save(local_mert, arr)
                 with (
                     mock.patch.object(
-                        features, "is_windows_drvfs_path", return_value=True
+                        features,
+                        "is_windows_drvfs_path",
+                        return_value=True,
+                        autospec=True,
                     ),
-                    mock.patch.object(np, "load", wraps=np.load) as spy_load,
+                    mock.patch.object(
+                        np, "load", wraps=np.load, autospec=True
+                    ) as spy_load,
                 ):
                     loaded = features.load_mert_features(
                         pathlib.Path(tmpdir) / "song.ogg", mmap=True
@@ -158,7 +163,9 @@ class DdclDatasetsSplitCacheTest(unittest.TestCase):
                     os.environ,
                     {"STEPCOVNET_EXT4_MERT_CACHE_DIR": str(ext4_dir)},
                 ),
-                mock.patch.object(datasets, "_read_system_ram_gib", return_value=15.0),
+                mock.patch.object(
+                    datasets, "_read_system_ram_gib", return_value=15.0, autospec=True
+                ),
             ):
                 charts_1 = datasets.load_split_charts(cfg, "train")
                 first_audio = charts_1[0].beat_audio.copy()
@@ -172,13 +179,16 @@ class DdclDatasetsSplitCacheTest(unittest.TestCase):
                     features,
                     "load_mert_features",
                     side_effect=AssertionError("should read Ext4 cache"),
+                    autospec=True,
                 ):
                     second_audio = charts_2[0].beat_audio
                 self.assertIsInstance(second_audio, np.memmap)
                 np.testing.assert_array_equal(second_audio, first_audio)
 
             # On <=20 GiB host with local-SSD cache, effective LRU size is capped at 64.
-            with mock.patch.object(datasets, "_read_system_ram_gib", return_value=15.0):
+            with mock.patch.object(
+                datasets, "_read_system_ram_gib", return_value=15.0, autospec=True
+            ):
                 self.assertEqual(
                     datasets._effective_lazy_cache_size(250, has_ssd_cache=True), 64
                 )
@@ -205,7 +215,10 @@ class DdclDatasetsSplitCacheTest(unittest.TestCase):
                 with (
                     mock.patch.dict(os.environ, clean_env, clear=True),
                     mock.patch.object(
-                        features, "is_windows_drvfs_path", return_value=False
+                        features,
+                        "is_windows_drvfs_path",
+                        return_value=False,
+                        autospec=True,
                     ),
                     mock.patch.object(
                         datasets.shutil,
@@ -213,9 +226,13 @@ class DdclDatasetsSplitCacheTest(unittest.TestCase):
                         return_value=datasets.shutil._ntuple_diskusage(  # type: ignore[attr-defined]
                             100 * 1024**3, 10 * 1024**3, 90 * 1024**3
                         ),
+                        autospec=True,
                     ),
                     mock.patch.object(
-                        datasets, "_read_system_ram_gib", return_value=12.7
+                        datasets,
+                        "_read_system_ram_gib",
+                        return_value=12.7,
+                        autospec=True,
                     ),
                 ):
                     self.assertEqual(
@@ -230,6 +247,7 @@ class DdclDatasetsSplitCacheTest(unittest.TestCase):
                         features,
                         "load_mert_features",
                         side_effect=AssertionError("should read SSD cache"),
+                        autospec=True,
                     ):
                         a2 = charts_col_2[0].beat_audio
                     np.testing.assert_array_equal(a2, a1)
@@ -273,7 +291,10 @@ class DdclDatasetsSplitCacheTest(unittest.TestCase):
                 with (
                     mock.patch.dict(os.environ, clean_env, clear=True),
                     mock.patch.object(
-                        features, "is_windows_drvfs_path", return_value=False
+                        features,
+                        "is_windows_drvfs_path",
+                        return_value=False,
+                        autospec=True,
                     ),
                     mock.patch.object(
                         datasets.shutil,
@@ -281,6 +302,7 @@ class DdclDatasetsSplitCacheTest(unittest.TestCase):
                         return_value=datasets.shutil._ntuple_diskusage(  # type: ignore[attr-defined]
                             20 * 1024**3, 10 * 1024**3, 10 * 1024**3
                         ),
+                        autospec=True,
                     ),
                 ):
                     self.assertEqual(

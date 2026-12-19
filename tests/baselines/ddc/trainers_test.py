@@ -107,10 +107,12 @@ class DdcTrainersTest(unittest.TestCase):
                 mock.patch(
                     "stepcovnet.baselines.ddc.datasets.load_split_charts",
                     return_value=[chart],
+                    autospec=True,
                 ),
                 mock.patch(
                     "stepcovnet.baselines.ddc.trainers.evaluation.evaluate_placement",
                     return_value=report,
+                    autospec=True,
                 ) as mock_eval,
             ):
                 trainers.train_placement(experiment, device="cpu")
@@ -161,14 +163,17 @@ class DdcTrainersTest(unittest.TestCase):
                 mock.patch(
                     "stepcovnet.baselines.ddc.datasets.load_split_charts",
                     return_value=[chart],
+                    autospec=True,
                 ),
                 mock.patch(
                     "stepcovnet.baselines.ddc.datasets.sample_train_batch",
                     wraps=datasets.sample_train_batch,
+                    autospec=True,
                 ) as mock_sample,
                 mock.patch(
                     "stepcovnet.baselines.ddc.trainers.evaluation.evaluate_placement",
                     return_value=report,
+                    autospec=True,
                 ),
             ):
                 trainers.train_placement(experiment, device="cpu")

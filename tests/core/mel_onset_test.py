@@ -48,6 +48,7 @@ class MelOnsetTest(unittest.TestCase):
                 side_effect=AssertionError(
                     "onset_frame_count should not compute melspectrogram"
                 ),
+                autospec=True,
             ):
                 count = mel_onset.onset_frame_count(str(wav_path))
             self.assertEqual(count, expected_frames)

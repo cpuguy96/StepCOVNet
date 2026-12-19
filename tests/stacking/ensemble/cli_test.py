@@ -69,7 +69,10 @@ class CliTest(unittest.TestCase):
                 },
             }
             with mock.patch.object(
-                cli.runner, "evaluate_selection_ensemble", return_value=fake_rep
+                cli.runner,
+                "evaluate_selection_ensemble",
+                return_value=fake_rep,
+                autospec=True,
             ):
                 rc = cli.main(
                     ["--checkpoints", "a.pt", "b.pt", "--output_json", str(out_json)]

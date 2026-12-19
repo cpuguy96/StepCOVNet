@@ -61,7 +61,9 @@ def test_clean_state_dict_checkpoint_roundtrip_and_prediction(
 
     with (
         mock.patch(
-            "torch.hub.load_state_dict_from_url", side_effect=OSError("offline")
+            "torch.hub.load_state_dict_from_url",
+            side_effect=OSError("offline"),
+            autospec=True,
         ),
         pytest.raises(beat_this_model.BeatThisCheckpointError),
     ):

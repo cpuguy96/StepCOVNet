@@ -80,6 +80,7 @@ class MetaStackerCudaGraphTest(unittest.TestCase):
             meta_stacker_cudagraph,
             "MetaStackerCudaGraphRunner",
             return_value=sentinel,
+            autospec=True,
         ) as ctor:
             r1 = meta_stacker_cudagraph.get_or_create_meta_cg_runner(
                 mdl,
@@ -125,7 +126,7 @@ class MetaStackerCudaGraphTest(unittest.TestCase):
         ).eval()
         cpu = torch.device("cpu")
         ver_before = mdl._apply_version
-        with mock.patch.object(mdl, "to", wraps=mdl.to) as spy_to:
+        with mock.patch.object(mdl, "to", wraps=mdl.to, autospec=True) as spy_to:
             mdl.ensure_eval_on_device(cpu)
             self.assertEqual(spy_to.call_count, 0)
             self.assertEqual(mdl._apply_version, ver_before)
@@ -140,6 +141,7 @@ class MetaStackerCudaGraphTest(unittest.TestCase):
             meta_stacker_cudagraph,
             "MetaStackerCudaGraphRunner",
             return_value=sentinel,
+            autospec=True,
         ):
             meta_stacker_cudagraph.get_or_create_meta_cg_runner(
                 mdl,

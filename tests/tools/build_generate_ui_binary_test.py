@@ -56,7 +56,9 @@ class BuildGenerateUiBinaryMainTest(unittest.TestCase):
         """When the spec file does not exist, main() exits with 1 and prints to stderr."""
         stderr = io.StringIO()
         with (
-            mock.patch.object(pathlib.Path, "is_file", return_value=False),
+            mock.patch.object(
+                pathlib.Path, "is_file", return_value=False, autospec=True
+            ),
             mock.patch.object(sys, "stderr", stderr),
             self.assertRaises(SystemExit) as cm,
         ):
@@ -68,7 +70,9 @@ class BuildGenerateUiBinaryMainTest(unittest.TestCase):
     def test_main_propagates_subprocess_return_code(self):
         """main() exits with the same return code as the PyInstaller subprocess."""
         with (
-            mock.patch.object(pathlib.Path, "is_file", return_value=True),
+            mock.patch.object(
+                pathlib.Path, "is_file", return_value=True, autospec=True
+            ),
             mock.patch.object(build_generate_ui_binary.os, "chdir", autospec=True),
             mock.patch.object(
                 build_generate_ui_binary.subprocess,
@@ -95,7 +99,9 @@ class BuildGenerateUiBinaryMainTest(unittest.TestCase):
     def test_main_exits_0_on_success(self):
         """When PyInstaller succeeds, main() exits with 0."""
         with (
-            mock.patch.object(pathlib.Path, "is_file", return_value=True),
+            mock.patch.object(
+                pathlib.Path, "is_file", return_value=True, autospec=True
+            ),
             mock.patch.object(build_generate_ui_binary.os, "chdir", autospec=True),
             mock.patch.object(
                 build_generate_ui_binary.subprocess,

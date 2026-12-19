@@ -179,7 +179,7 @@ class PlacementCommonTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
             model = _DummyWrappedModel()
-            with mock.patch("torch.save", side_effect=_spy_save):
+            with mock.patch("torch.save", side_effect=_spy_save, autospec=True):
                 ckpt = pc.save_checkpoint(model, root / "best_slot_f1.pt")
             self.assertTrue(ckpt.is_file())
             self.assertEqual(len(seen_paths), 1)

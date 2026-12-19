@@ -135,7 +135,10 @@ class PromoteChampionTest(unittest.TestCase):
             s1.write_bytes(b"solo-s1")
             s2.write_bytes(b"solo-s2")
             with mock.patch.object(
-                promote_champion.sync_generation_models, "main", return_value=0
+                promote_champion.sync_generation_models,
+                "main",
+                return_value=0,
+                autospec=True,
             ) as mock_sync:
                 rc = promote_champion.main(
                     [

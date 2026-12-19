@@ -54,12 +54,12 @@ class DdcFeaturesTest(unittest.TestCase):
             np.float32
         )
         full = features.context_windows(spec, radius=3)
-        with mock.patch("numpy.pad", wraps=np.pad) as mock_pad:
+        with mock.patch("numpy.pad", wraps=np.pad, autospec=True) as mock_pad:
             interior = features.context_windows_span(spec, 10, 6, radius=3)
             self.assertEqual(mock_pad.call_count, 0)
         np.testing.assert_array_equal(interior, full[10:16])
 
-        with mock.patch("numpy.pad", wraps=np.pad) as mock_pad:
+        with mock.patch("numpy.pad", wraps=np.pad, autospec=True) as mock_pad:
             left = features.context_windows_span(spec, 0, 5, radius=3)
             right = features.context_windows_span(spec, 34, 6, radius=3)
             self.assertTrue(

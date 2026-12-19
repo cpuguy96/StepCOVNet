@@ -34,6 +34,7 @@ class ParseRemoteAndResolveTest(unittest.TestCase):
             check_github_ci,
             "_run_git",
             side_effect=["git@github.com:o/r.git", "abcdef1234567890"],
+            autospec=True,
         ):
             repo, sha = check_github_ci.resolve_repo_and_sha(None, None)
         self.assertEqual(repo, "o/r")
@@ -345,11 +346,19 @@ class RunCheckWaitAndCliTest(unittest.TestCase):
         buf = io.StringIO()
         with (
             mock.patch.object(
-                check_github_ci, "fetch_github_json", side_effect=_fake_fetch
+                check_github_ci,
+                "fetch_github_json",
+                side_effect=_fake_fetch,
+                autospec=True,
             ),
-            mock.patch.object(check_github_ci.time, "sleep", side_effect=_fake_sleep),
             mock.patch.object(
-                check_github_ci.time, "monotonic", side_effect=lambda: now["t"]
+                check_github_ci.time, "sleep", side_effect=_fake_sleep, autospec=True
+            ),
+            mock.patch.object(
+                check_github_ci.time,
+                "monotonic",
+                side_effect=lambda: now["t"],
+                autospec=True,
             ),
             contextlib.redirect_stdout(buf),
         ):

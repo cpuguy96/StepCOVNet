@@ -221,6 +221,7 @@ class SslFeaturesTest(unittest.TestCase):
                 ssl_features,
                 "_mert_hidden_states_for_chunk",
                 side_effect=capture_chunk,
+                autospec=True,
             ),
             mock.patch.object(
                 mel_onset,
@@ -244,7 +245,9 @@ class SslFeaturesTest(unittest.TestCase):
             return real_import(name, globals, locals, fromlist, level)
 
         with (
-            mock.patch.object(builtins, "__import__", side_effect=fake_import),
+            mock.patch.object(
+                builtins, "__import__", side_effect=fake_import, autospec=True
+            ),
             self.assertRaises(ImportError),
         ):
             ssl_features._require_ssl_deps()
@@ -333,6 +336,7 @@ class MertHashCacheTest(unittest.TestCase):
                 ssl_features,
                 "extract_mert_features_from_audio",
                 return_value=expected,
+                autospec=True,
             ) as mock_extract:
                 first = ssl_features.load_or_extract_mert_features_cached(
                     str(audio),
@@ -477,16 +481,19 @@ class OmarRqAndMuQBackbonesTest(unittest.TestCase):
                     ssl_features,
                     "load_or_extract_omar_rq_features_cached",
                     return_value=omar_arr,
+                    autospec=True,
                 ) as mock_omar,
                 mock.patch.object(
                     ssl_features,
                     "load_or_extract_muq_features_cached",
                     return_value=muq_arr,
+                    autospec=True,
                 ) as mock_muq,
                 mock.patch.object(
                     ssl_features,
                     "load_or_extract_mert_features_cached",
                     return_value=mert_arr,
+                    autospec=True,
                 ) as mock_mert,
             ):
                 np.testing.assert_allclose(
@@ -585,6 +592,7 @@ class SslModelCacheBehaviorTest(unittest.TestCase):
                 ssl_features,
                 "_require_ssl_deps",
                 return_value=(torch, fake_transformers),
+                autospec=True,
             ),
             mock.patch.object(
                 librosa, "load", return_value=(fake_wave, 24000), autospec=True
@@ -596,6 +604,7 @@ class SslModelCacheBehaviorTest(unittest.TestCase):
                 ssl_features,
                 "_mert_hidden_states_for_chunk",
                 return_value=fake_hidden,
+                autospec=True,
             ),
         ):
             tmp = pathlib.Path(tmpdir)
@@ -659,8 +668,12 @@ class SslModelCacheBehaviorTest(unittest.TestCase):
         )
         with (
             _patch_sys_modules({"muq": fake_muq}),
-            mock.patch.object(torch.cuda, "is_available", return_value=True),
-            mock.patch.object(torch.cuda, "empty_cache") as mock_empty_cache,
+            mock.patch.object(
+                torch.cuda, "is_available", return_value=True, autospec=True
+            ),
+            mock.patch.object(
+                torch.cuda, "empty_cache", autospec=True
+            ) as mock_empty_cache,
         ):
             ssl_features.load_muq_model("muq-vram-test", "cuda")
             self.assertEqual(

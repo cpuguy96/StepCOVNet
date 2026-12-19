@@ -63,6 +63,7 @@ class CandStackerTest(unittest.TestCase):
             hold_state,
             "valid_action_mask",
             side_effect=AssertionError("should use vectorized LUT"),
+            autospec=True,
         ):
             out = cand_stacker.apply_oof_top16_cand_stacker(
                 charts,

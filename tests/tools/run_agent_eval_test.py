@@ -271,7 +271,10 @@ class RunAgentEvalTest(unittest.TestCase):
         with (
             mock.patch.dict("os.environ", {"OPENAI_API_KEY": "test-key"}),
             mock.patch.object(
-                agent_eval_backends, "_post_json", return_value=openai_resp
+                agent_eval_backends,
+                "_post_json",
+                return_value=openai_resp,
+                autospec=True,
             ),
         ):
             agent_eval_backends.run_openai_backend(
@@ -299,7 +302,10 @@ class RunAgentEvalTest(unittest.TestCase):
         with (
             mock.patch.dict("os.environ", {"ANTHROPIC_API_KEY": "test-key"}),
             mock.patch.object(
-                agent_eval_backends, "_post_json", return_value=anth_resp
+                agent_eval_backends,
+                "_post_json",
+                return_value=anth_resp,
+                autospec=True,
             ),
         ):
             agent_eval_backends.run_anthropic_backend(
@@ -331,7 +337,10 @@ class RunAgentEvalTest(unittest.TestCase):
         with (
             mock.patch.dict("os.environ", {"GEMINI_API_KEY": "test-key"}),
             mock.patch.object(
-                agent_eval_backends, "_post_json", return_value=gem_resp
+                agent_eval_backends,
+                "_post_json",
+                return_value=gem_resp,
+                autospec=True,
             ) as mock_gem_post,
         ):
             agent_eval_backends.run_gemini_backend(

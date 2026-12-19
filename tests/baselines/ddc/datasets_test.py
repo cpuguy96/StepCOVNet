@@ -155,14 +155,17 @@ class DdcDatasetsTest(unittest.TestCase):
             mock.patch(
                 "stepcovnet.baselines.ddc.datasets.features.load_or_compute_ddc_logmel",
                 return_value=spec,
+                autospec=True,
             ),
             mock.patch(
                 "stepcovnet.baselines.ddc.datasets.training_loader.load_chart_times_sec",
                 return_value=times,
+                autospec=True,
             ),
             mock.patch(
                 "stepcovnet.baselines.ddc.datasets.prep_models.load_parsed_song",
                 return_value=pack,
+                autospec=True,
             ),
         ):
             chart = datasets.load_placement_chart(
@@ -184,14 +187,17 @@ class DdcDatasetsTest(unittest.TestCase):
             mock.patch(
                 "stepcovnet.baselines.ddc.datasets.features.load_or_compute_ddc_logmel",
                 return_value=spec,
+                autospec=True,
             ),
             mock.patch(
                 "stepcovnet.baselines.ddc.datasets.training_loader.load_chart_times_sec",
                 return_value=np.array([99.0]),
+                autospec=True,
             ),
             mock.patch(
                 "stepcovnet.baselines.ddc.datasets.prep_models.load_parsed_song",
                 return_value=pack,
+                autospec=True,
             ),
             self.assertRaises(ValueError),
         ):
@@ -235,14 +241,17 @@ class DdcDatasetsTest(unittest.TestCase):
             mock.patch(
                 "stepcovnet.baselines.ddc.datasets.list_split_entries",
                 return_value=[entry],
+                autospec=True,
             ),
             mock.patch(
                 "stepcovnet.baselines.ddc.datasets.resolve_data_root",
                 return_value="/tmp/data",
+                autospec=True,
             ),
             mock.patch(
                 "stepcovnet.baselines.ddc.datasets.load_placement_chart",
                 return_value=chart,
+                autospec=True,
             ) as load_chart,
         ):
             loaded = datasets.load_split_charts(dataset_config, "train")
@@ -277,6 +286,7 @@ class DdcDatasetsTest(unittest.TestCase):
         with mock.patch(
             "stepcovnet.baselines.ddc.datasets.valid_window_starts",
             side_effect=AssertionError("should not allocate start arrays"),
+            autospec=True,
         ):
             inputs, _ = datasets.sample_train_batch(
                 [chart],

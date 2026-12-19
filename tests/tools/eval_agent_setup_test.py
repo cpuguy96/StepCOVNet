@@ -377,7 +377,9 @@ class ScoreAndHillClimbDiffTest(unittest.TestCase):
             cand_p.write_text(json.dumps(good), encoding="utf-8")
 
             with (
-                mock.patch.object(eval_mod, "validate_local_suites", return_value=[]),
+                mock.patch.object(
+                    eval_mod, "validate_local_suites", return_value=[], autospec=True
+                ),
                 contextlib.redirect_stdout(io.StringIO()) as out,
             ):
                 rc_fix = eval_mod.main(
@@ -400,7 +402,9 @@ class ScoreAndHillClimbDiffTest(unittest.TestCase):
             self.assertTrue(out_p.is_file())
 
             with (
-                mock.patch.object(eval_mod, "validate_local_suites", return_value=[]),
+                mock.patch.object(
+                    eval_mod, "validate_local_suites", return_value=[], autospec=True
+                ),
                 contextlib.redirect_stdout(io.StringIO()),
             ):
                 rc_reg = eval_mod.main(
@@ -429,7 +433,9 @@ class ScoreAndHillClimbDiffTest(unittest.TestCase):
                 encoding="utf-8",
             )
             with (
-                mock.patch.object(eval_mod, "validate_local_suites", return_value=[]),
+                mock.patch.object(
+                    eval_mod, "validate_local_suites", return_value=[], autospec=True
+                ),
                 contextlib.redirect_stdout(io.StringIO()) as out_empty,
             ):
                 rc_empty = eval_mod.main(
@@ -450,7 +456,9 @@ class ScoreAndHillClimbDiffTest(unittest.TestCase):
             partial_p = root / "partial.json"
             partial_p.write_text(json.dumps(partial), encoding="utf-8")
             with (
-                mock.patch.object(eval_mod, "validate_local_suites", return_value=[]),
+                mock.patch.object(
+                    eval_mod, "validate_local_suites", return_value=[], autospec=True
+                ),
                 contextlib.redirect_stdout(io.StringIO()) as out_part,
             ):
                 rc_partial = eval_mod.main(
@@ -467,7 +475,9 @@ class ScoreAndHillClimbDiffTest(unittest.TestCase):
             self.assertIn("full suite coverage", out_part.getvalue())
 
             with (
-                mock.patch.object(eval_mod, "validate_local_suites", return_value=[]),
+                mock.patch.object(
+                    eval_mod, "validate_local_suites", return_value=[], autospec=True
+                ),
                 contextlib.redirect_stdout(io.StringIO()),
             ):
                 rc_partial_ok = eval_mod.main(
@@ -598,7 +608,9 @@ class ScoreAndHillClimbDiffTest(unittest.TestCase):
             self.assertIn("attached telemetry for 1 case(s)", out_att.getvalue())
 
             with (
-                mock.patch.object(eval_mod, "validate_local_suites", return_value=[]),
+                mock.patch.object(
+                    eval_mod, "validate_local_suites", return_value=[], autospec=True
+                ),
                 contextlib.redirect_stdout(io.StringIO()) as out_worse,
             ):
                 rc_worse = eval_mod.main(
@@ -617,7 +629,9 @@ class ScoreAndHillClimbDiffTest(unittest.TestCase):
             self.assertIn("Efficiency regression detected", out_worse.getvalue())
 
             with (
-                mock.patch.object(eval_mod, "validate_local_suites", return_value=[]),
+                mock.patch.object(
+                    eval_mod, "validate_local_suites", return_value=[], autospec=True
+                ),
                 contextlib.redirect_stdout(io.StringIO()) as out_override,
             ):
                 rc_override = eval_mod.main(
@@ -637,7 +651,9 @@ class ScoreAndHillClimbDiffTest(unittest.TestCase):
             self.assertIn("FAIL (efficiency regressed", out_override.getvalue())
 
             with (
-                mock.patch.object(eval_mod, "validate_local_suites", return_value=[]),
+                mock.patch.object(
+                    eval_mod, "validate_local_suites", return_value=[], autospec=True
+                ),
                 contextlib.redirect_stdout(io.StringIO()) as out_better,
             ):
                 rc_better = eval_mod.main(
@@ -697,7 +713,9 @@ class ScoreAndHillClimbDiffTest(unittest.TestCase):
             missing_p = root / "missing_tele.json"
             missing_p.write_text(json.dumps(missing_tele), encoding="utf-8")
             with (
-                mock.patch.object(eval_mod, "validate_local_suites", return_value=[]),
+                mock.patch.object(
+                    eval_mod, "validate_local_suites", return_value=[], autospec=True
+                ),
                 contextlib.redirect_stdout(io.StringIO()) as out_miss,
             ):
                 rc_miss = eval_mod.main(
@@ -715,7 +733,9 @@ class ScoreAndHillClimbDiffTest(unittest.TestCase):
 
             # Partial baseline telemetry fails --strict --baseline.
             with (
-                mock.patch.object(eval_mod, "validate_local_suites", return_value=[]),
+                mock.patch.object(
+                    eval_mod, "validate_local_suites", return_value=[], autospec=True
+                ),
                 contextlib.redirect_stdout(io.StringIO()) as out_base_miss,
             ):
                 rc_base_miss = eval_mod.main(
@@ -744,7 +764,9 @@ class ScoreAndHillClimbDiffTest(unittest.TestCase):
             bad_grader_p = root / "bad_grader.json"
             bad_grader_p.write_text(json.dumps(bad_grader), encoding="utf-8")
             with (
-                mock.patch.object(eval_mod, "validate_local_suites", return_value=[]),
+                mock.patch.object(
+                    eval_mod, "validate_local_suites", return_value=[], autospec=True
+                ),
                 contextlib.redirect_stdout(io.StringIO()) as out_bg,
             ):
                 rc_bg = eval_mod.main(
@@ -768,7 +790,9 @@ class ScoreAndHillClimbDiffTest(unittest.TestCase):
             good_grader_p = root / "good_grader.json"
             good_grader_p.write_text(json.dumps(good_grader), encoding="utf-8")
             with (
-                mock.patch.object(eval_mod, "validate_local_suites", return_value=[]),
+                mock.patch.object(
+                    eval_mod, "validate_local_suites", return_value=[], autospec=True
+                ),
                 contextlib.redirect_stdout(io.StringIO()),
             ):
                 rc_gg = eval_mod.main(

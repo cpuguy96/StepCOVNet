@@ -39,7 +39,7 @@ class RegularizeTest(unittest.TestCase):
                 y[int(t * sr) : int(t * sr) + 64] = 0.8
             sf.write(str(wav), y, sr)
             with mock.patch.object(
-                regularize, "estimate_beats_librosa", return_value=grid
+                regularize, "estimate_beats_librosa", return_value=grid, autospec=True
             ):
                 est = regularize.estimate_beats(
                     str(wav),

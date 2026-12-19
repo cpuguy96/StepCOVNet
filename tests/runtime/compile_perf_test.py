@@ -69,7 +69,9 @@ def test_configure_inductor_for_host_sets_cache_and_disables_layout_opt(
         layout_optimization=True,
         triton=SimpleNamespace(mix_order_reduction=True),
     )
-    with mock.patch.object(runtime, "get_system_ram_gib", return_value=16.0):
+    with mock.patch.object(
+        runtime, "get_system_ram_gib", return_value=16.0, autospec=True
+    ):
         threads = compile_mod.configure_inductor_for_host(inductor_config=fake_cfg)
 
     assert threads == 2
@@ -104,14 +106,20 @@ def test_eager_compile_scope_bypasses_and_restores_compiled_execution() -> None:
 def test_mark_dynamic_dims_skips_compiling_and_tpu() -> None:
     """Skip mark_dynamic_dims on None, compiling traces, and XLA/TPU tensors."""
     t = torch.zeros(4, 16)
-    with mock.patch.object(torch._dynamo, "maybe_mark_dynamic") as mark_mock:
+    with mock.patch.object(
+        torch._dynamo, "maybe_mark_dynamic", autospec=True
+    ) as mark_mock:
         compile_mod.mark_dynamic_dims(None, (0, 1))
         compile_mod.mark_dynamic_dims(t, (0, -1, 5))
     assert [c.args for c in mark_mock.call_args_list] == [(t, 0), (t, 1)]
 
     with (
-        mock.patch.object(torch.compiler, "is_compiling", return_value=True),
-        mock.patch.object(torch._dynamo, "maybe_mark_dynamic") as mark_mock,
+        mock.patch.object(
+            torch.compiler, "is_compiling", return_value=True, autospec=True
+        ),
+        mock.patch.object(
+            torch._dynamo, "maybe_mark_dynamic", autospec=True
+        ) as mark_mock,
     ):
         compile_mod.mark_dynamic_dims(t, (0, 1))
     mark_mock.assert_not_called()
@@ -119,7 +127,9 @@ def test_mark_dynamic_dims_skips_compiling_and_tpu() -> None:
     fake_tpu = mock.MagicMock(spec=torch.Tensor)
     fake_tpu.device = SimpleNamespace(type="xla")
     fake_tpu.ndim = 2
-    with mock.patch.object(torch._dynamo, "maybe_mark_dynamic") as mark_mock:
+    with mock.patch.object(
+        torch._dynamo, "maybe_mark_dynamic", autospec=True
+    ) as mark_mock:
         compile_mod.mark_dynamic_dims(fake_tpu, (0, 1))
     mark_mock.assert_not_called()
 

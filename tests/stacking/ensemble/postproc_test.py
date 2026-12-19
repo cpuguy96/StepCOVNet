@@ -107,6 +107,7 @@ class PostprocTest(unittest.TestCase):
             hold_state,
             "valid_action_mask",
             side_effect=AssertionError("should use vectorized LUT"),
+            autospec=True,
         ):
             actual = postproc.apply_chart_valid_action_mask(ch, probs)
         np.testing.assert_allclose(actual, expected, atol=1e-6)

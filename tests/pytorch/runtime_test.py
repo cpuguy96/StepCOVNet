@@ -40,15 +40,23 @@ class RuntimeTest(unittest.TestCase):
         orig_cudnn = torch.backends.cudnn.allow_tf32
         try:
             with (
-                mock.patch("torch.cuda.is_available", return_value=True),
-                mock.patch("torch.cuda.get_device_capability", return_value=(7, 5)),
+                mock.patch("torch.cuda.is_available", return_value=True, autospec=True),
+                mock.patch(
+                    "torch.cuda.get_device_capability",
+                    return_value=(7, 5),
+                    autospec=True,
+                ),
             ):
                 self.assertFalse(
                     runtime.configure_cuda_performance(torch.device("cuda"))
                 )
             with (
-                mock.patch("torch.cuda.is_available", return_value=True),
-                mock.patch("torch.cuda.get_device_capability", return_value=(8, 9)),
+                mock.patch("torch.cuda.is_available", return_value=True, autospec=True),
+                mock.patch(
+                    "torch.cuda.get_device_capability",
+                    return_value=(8, 9),
+                    autospec=True,
+                ),
             ):
                 self.assertTrue(
                     runtime.configure_cuda_performance(torch.device("cuda"))
@@ -129,7 +137,10 @@ class RuntimeTest(unittest.TestCase):
                 else:
                     ref_shadow[n].mul_(0.95).add_(p.detach().float(), alpha=0.05)
         with mock.patch.object(
-            torch, "_foreach_mul_", side_effect=RuntimeError("unsupported")
+            torch,
+            "_foreach_mul_",
+            side_effect=RuntimeError("unsupported"),
+            autospec=True,
         ):
             ema.update(model)
         for n, ref in ref_shadow.items():
