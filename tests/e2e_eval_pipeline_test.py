@@ -106,6 +106,7 @@ def test_sm_quantization_perf_profile_multiseed_silence_and_sweep() -> None:
         stage1_inference,
         "predict_itgpt_onsets_for_mert",
         side_effect=_spy_silence_pred,
+        autospec=True,
     ):
         sil_act = e2e_eval.check_stage1_silence_fp(
             act_model, threshold=0.5, device="cpu"
@@ -416,7 +417,7 @@ def test_evaluate_e2e_live_telemetry_spike_quality_and_fail_fast(
             ]
 
         with (
-            mock.patch.object(time, "monotonic", side_effect=_fake_mono),
+            mock.patch.object(time, "monotonic", side_effect=_fake_mono, autospec=True),
             mock.patch.object(
                 beat_tracking, "estimate_beats", return_value=grid, autospec=True
             ),
@@ -665,9 +666,12 @@ def test_group_phase2_superbatches_bfd_and_l2048_cap() -> None:
         items, key=lambda it: e2e_eval._song_stage2_sort_key(it[0], it[2])
     )
     with (
-        mock.patch.object(torch.cuda, "is_available", return_value=True),
+        mock.patch.object(torch.cuda, "is_available", return_value=True, autospec=True),
         mock.patch.object(
-            torch.cuda, "mem_get_info", return_value=(7 * 1024**3, 8 * 1024**3)
+            torch.cuda,
+            "mem_get_info",
+            return_value=(7 * 1024**3, 8 * 1024**3),
+            autospec=True,
         ),
     ):
         groups = e2e_eval._group_phase2_superbatches(

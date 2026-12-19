@@ -56,11 +56,13 @@ class PipelineTest(unittest.TestCase):
                 generator.stage1_inference,
                 "predict_itgpt_onsets_from_audio",
                 return_value=(np.array([0.5, 1.0], dtype=np.float64), grid),
+                autospec=True,
             ),
             mock.patch.object(
                 selection_eval,
                 "generate_chart_autoregressive",
                 return_value=np.array([1, 4], dtype=np.int64),
+                autospec=True,
             ),
         ):
             out = generator.generate_output_data(
@@ -99,11 +101,13 @@ class PipelineTest(unittest.TestCase):
                 generator.stage1_inference,
                 "predict_itgpt_onsets_from_audio",
                 side_effect=_fake_single_onsets,
+                autospec=True,
             ),
             mock.patch.object(
                 selection_eval,
                 "generate_chart_autoregressive",
                 side_effect=_fake_gen_ar,
+                autospec=True,
             ),
         ):
             generator.generate_output_data(
@@ -161,16 +165,19 @@ class PipelineTest(unittest.TestCase):
                 generator.stage1_inference,
                 "onset_model_supports_hold_end_probs",
                 return_value=True,
+                autospec=True,
             ),
             mock.patch.object(
                 generator.stage1_inference,
                 "predict_itgpt_onsets_from_audio",
                 side_effect=_fake_single_he,
+                autospec=True,
             ),
             mock.patch.object(
                 selection_eval,
                 "generate_chart_autoregressive",
                 side_effect=_fake_gen_he,
+                autospec=True,
             ),
         ):
             generator.generate_output_data(
@@ -240,6 +247,7 @@ class PipelineTest(unittest.TestCase):
                 generator.stage1_inference,
                 "predict_itgpt_onsets_from_audio",
                 return_value=(np.array([0.5, 1.0], dtype=np.float64), grid),
+                autospec=True,
             ),
             mock.patch.object(
                 selection_decode,
@@ -247,6 +255,7 @@ class PipelineTest(unittest.TestCase):
                 side_effect=lambda *_a, **kw: (
                     single_calls.append(kw) or [("0.5", "0001"), ("1.0", "0010")]
                 ),
+                autospec=True,
             ),
         ):
             generator.generate_output_data(
@@ -285,6 +294,7 @@ class PipelineTest(unittest.TestCase):
                     {"Challenge": np.array([0.5, 1.0], dtype=np.float64)},
                     grid,
                 ),
+                autospec=True,
             ),
             mock.patch.object(
                 selection_eval,
@@ -292,6 +302,7 @@ class PipelineTest(unittest.TestCase):
                 side_effect=lambda *_a, **kw: (
                     pack_calls.append(kw) or [np.array([1, 4], dtype=np.int64)]
                 ),
+                autospec=True,
             ),
         ):
             generator.generate_output_data(
@@ -335,16 +346,29 @@ class PipelineTest(unittest.TestCase):
         # 3. generator.cli validates and forwards all 5 Phase 1F flags.
         cli_calls: list[dict[str, object]] = []
         with (
-            mock.patch.object(cli.wsl_gpu, "guard_pytorch_gpu_job", return_value=None),
             mock.patch.object(
-                cli.pretrained, "resolve_onset_model_path", return_value="s1.pt"
+                cli.wsl_gpu, "guard_pytorch_gpu_job", return_value=None, autospec=True
             ),
             mock.patch.object(
-                cli.pretrained, "resolve_arrow_model_path", return_value="s2.pt"
+                cli.pretrained,
+                "resolve_onset_model_path",
+                return_value="s1.pt",
+                autospec=True,
             ),
-            mock.patch.object(cli, "_load_onset_model_auto", return_value=_FakeOnset()),
             mock.patch.object(
-                generator, "load_arrow_model_auto", return_value=arrow_wrap
+                cli.pretrained,
+                "resolve_arrow_model_path",
+                return_value="s2.pt",
+                autospec=True,
+            ),
+            mock.patch.object(
+                cli, "_load_onset_model_auto", return_value=_FakeOnset(), autospec=True
+            ),
+            mock.patch.object(
+                generator,
+                "load_arrow_model_auto",
+                return_value=arrow_wrap,
+                autospec=True,
             ),
             mock.patch.object(
                 generator,
@@ -359,6 +383,7 @@ class PipelineTest(unittest.TestCase):
                         beat_grid=grid,
                     )
                 ),
+                autospec=True,
             ),
             mock.patch.object(pathlib.Path, "open", mock.mock_open()),
         ):

@@ -61,6 +61,7 @@ class PackDecodeTest(unittest.TestCase):
             selection_eval,
             "generate_charts_autoregressive_batched",
             return_value=[np.array([1, 4], dtype=np.int64)],
+            autospec=True,
         ):
             res = pack_decode.decode_pack_arrows_for_onsets(
                 [(np.array([0.5, 1.0], dtype=np.float64), "challenge", 10, 1.0)],
@@ -91,6 +92,7 @@ class PackDecodeTest(unittest.TestCase):
             selection_eval,
             "generate_charts_autoregressive_batched",
             side_effect=_capture_generate,
+            autospec=True,
         ):
             pack_decode.decode_pack_arrows_for_onsets(
                 [(np.array([1.0, 0.5], dtype=np.float64), "challenge", 10, 1.0)],
@@ -133,6 +135,7 @@ class PackDecodeTest(unittest.TestCase):
             selection_eval,
             "generate_chart_autoregressive",
             side_effect=_capture_solo,
+            autospec=True,
         ):
             pack_decode.decode_arrows_for_onsets(
                 np.array([1.0, 0.5], dtype=np.float64),
@@ -202,6 +205,7 @@ class PackDecodeTest(unittest.TestCase):
             selection_eval,
             "generate_charts_ensemble_autoregressive_batched",
             side_effect=_capture_ens,
+            autospec=True,
         ):
             pack_decode.decode_pack_arrows_for_onsets(
                 [
@@ -276,11 +280,13 @@ class PackDecodeTest(unittest.TestCase):
                 selection_audio,
                 "build_selection_chart_for_onsets",
                 wraps=selection_audio.build_selection_chart_for_onsets,
+                autospec=True,
             ) as build_spy,
             mock.patch.object(
                 selection_eval,
                 "generate_charts_ensemble_autoregressive_batched",
                 return_value=[np.array([1, 4], dtype=np.int64)] * 3,
+                autospec=True,
             ) as gen_mock,
         ):
             res = pack_decode.decode_pack_arrows_for_onsets(
@@ -343,6 +349,7 @@ class PackDecodeTest(unittest.TestCase):
             selection_eval,
             "generate_charts_autoregressive_batched",
             side_effect=_capture_batched,
+            autospec=True,
         ):
             pack_decode.decode_pack_arrows_for_onsets(
                 [(np.array([1.0, 0.5], dtype=np.float64), "challenge", 10, 1.0)],
@@ -381,6 +388,7 @@ class PackDecodeTest(unittest.TestCase):
             selection_eval,
             "generate_charts_ensemble_autoregressive_batched",
             side_effect=_capture_la,
+            autospec=True,
         ):
             pack_decode.decode_pack_arrows_for_onsets(
                 [(np.array([0.5, 1.0], dtype=np.float64), "challenge", 10, 1.0)],
@@ -416,6 +424,7 @@ class PackDecodeTest(unittest.TestCase):
             selection_eval,
             "generate_chart_autoregressive",
             side_effect=_capture_solo_single,
+            autospec=True,
         ):
             pack_decode.decode_arrows_for_onsets(
                 np.array([1.0, 0.5], dtype=np.float64),
@@ -481,6 +490,7 @@ class PackDecodeTest(unittest.TestCase):
             selection_eval,
             "generate_charts_autoregressive_batched",
             side_effect=_cap_solo,
+            autospec=True,
         ):
             pack_decode.decode_pack_arrows_for_onsets(
                 [
@@ -524,6 +534,7 @@ class PackDecodeTest(unittest.TestCase):
             selection_eval,
             "generate_charts_ensemble_autoregressive_batched",
             side_effect=_cap_ens,
+            autospec=True,
         ):
             pack_decode.decode_pack_arrows_for_onsets(
                 [

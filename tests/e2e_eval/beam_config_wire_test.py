@@ -252,6 +252,7 @@ def test_superbatch_and_pack_decode_forward_beam_config() -> None:
         selection_eval,
         "generate_charts_ensemble_autoregressive_batched",
         side_effect=_fake_batched,
+        autospec=True,
     ):
         for cfg in (cfg_default, cfg_enabled):
             timings = {"stage2_s": 0.0, "scoring_s": 0.0, "mode_elapsed:e2e": 0.0}
@@ -318,6 +319,7 @@ def test_superbatch_and_pack_decode_forward_beam_config() -> None:
         side_effect=lambda *_a, **kw: (
             solo_calls.append(kw) or (np.array([0.5, 1.0]), np.array([1, 4]))
         ),
+        autospec=True,
     ):
         pack_decode_solo.decode_arrows_for_onsets(
             np.array([0.5, 1.0]),

@@ -158,6 +158,7 @@ class BeatHmmE2eWiringTest(unittest.TestCase):
                     beat_hmm,
                     "mine_transitions_for_split",
                     side_effect=AssertionError("must not mine when alpha == 0.0"),
+                    autospec=True,
                 ) as spy_mine,
                 mock.patch.object(
                     onset_models,
@@ -167,22 +168,31 @@ class BeatHmmE2eWiringTest(unittest.TestCase):
                         {24: mert},
                         {(".mert_l2_6_10_16.npy", 24): mert},
                     ),
+                    autospec=True,
                 ),
                 mock.patch.object(
-                    onset_models, "extract_optional_spectral48", return_value=None
+                    onset_models,
+                    "extract_optional_spectral48",
+                    return_value=None,
+                    autospec=True,
                 ),
                 mock.patch.object(
-                    onset_models, "extract_optional_beat_this_act", return_value=None
+                    onset_models,
+                    "extract_optional_beat_this_act",
+                    return_value=None,
+                    autospec=True,
                 ),
                 mock.patch.object(
                     beat_tracking,
                     "estimate_beats",
                     return_value=songs[0].oracle_grid,
+                    autospec=True,
                 ),
                 mock.patch.object(
                     generator,
                     "preload_selection_audio_for_song",
                     return_value=preloaded,
+                    autospec=True,
                 ),
                 mock.patch.object(
                     generator,
@@ -194,6 +204,7 @@ class BeatHmmE2eWiringTest(unittest.TestCase):
                         )
                         for spec in pack_specs
                     ],
+                    autospec=True,
                 ),
             ):
                 report = e2e_eval.evaluate_e2e_pipeline(
@@ -215,6 +226,7 @@ class BeatHmmE2eWiringTest(unittest.TestCase):
                     beat_hmm,
                     "mine_transitions_for_split",
                     side_effect=AssertionError("must not mine when alpha == 0.0"),
+                    autospec=True,
                 ) as spy_mine_gen,
                 mock.patch.object(
                     stage1_inference,
@@ -223,6 +235,7 @@ class BeatHmmE2eWiringTest(unittest.TestCase):
                         np.array([0.5, 1.0], dtype=np.float64),
                         songs[0].oracle_grid,
                     ),
+                    autospec=True,
                 ),
             ):
                 resolved = hmm_params.resolve_stage1_beat_hmm_params(
@@ -277,11 +290,13 @@ class BeatHmmE2eWiringTest(unittest.TestCase):
                     beat_hmm,
                     "mine_transitions_for_split",
                     return_value=mined_hmm,
+                    autospec=True,
                 ) as spy_mine,
                 mock.patch.object(
                     beat_hmm,
                     "soft_forward_backward_hmm_probs",
                     wraps=beat_hmm.soft_forward_backward_hmm_probs,
+                    autospec=True,
                 ) as spy_hmm,
                 mock.patch.object(
                     onset_models,
@@ -291,22 +306,31 @@ class BeatHmmE2eWiringTest(unittest.TestCase):
                         {24: mert},
                         {(".mert_l2_6_10_16.npy", 24): mert},
                     ),
+                    autospec=True,
                 ),
                 mock.patch.object(
-                    onset_models, "extract_optional_spectral48", return_value=None
+                    onset_models,
+                    "extract_optional_spectral48",
+                    return_value=None,
+                    autospec=True,
                 ),
                 mock.patch.object(
-                    onset_models, "extract_optional_beat_this_act", return_value=None
+                    onset_models,
+                    "extract_optional_beat_this_act",
+                    return_value=None,
+                    autospec=True,
                 ),
                 mock.patch.object(
                     beat_tracking,
                     "estimate_beats",
                     return_value=songs[0].oracle_grid,
+                    autospec=True,
                 ),
                 mock.patch.object(
                     generator,
                     "preload_selection_audio_for_song",
                     return_value=preloaded,
+                    autospec=True,
                 ),
                 mock.patch.object(
                     generator,
@@ -318,6 +342,7 @@ class BeatHmmE2eWiringTest(unittest.TestCase):
                         )
                         for spec in pack_specs
                     ],
+                    autospec=True,
                 ),
             ):
                 report = e2e_eval.evaluate_e2e_pipeline(
@@ -384,12 +409,16 @@ class BeatHmmE2eWiringTest(unittest.TestCase):
             )
             with (
                 mock.patch.object(
-                    beat_hmm, "mine_transitions_for_split", return_value=mined_hmm
+                    beat_hmm,
+                    "mine_transitions_for_split",
+                    return_value=mined_hmm,
+                    autospec=True,
                 ) as spy_mine,
                 mock.patch.object(
                     beat_hmm,
                     "blend_chart_prob_predictions",
                     wraps=beat_hmm.blend_chart_prob_predictions,
+                    autospec=True,
                 ) as spy_blend,
                 mock.patch.object(
                     onset_models,
@@ -399,12 +428,19 @@ class BeatHmmE2eWiringTest(unittest.TestCase):
                         {24: mert},
                         {(".mert_l2_6_10_16.npy", 24): mert},
                     ),
+                    autospec=True,
                 ),
                 mock.patch.object(
-                    onset_models, "extract_optional_spectral48", return_value=None
+                    onset_models,
+                    "extract_optional_spectral48",
+                    return_value=None,
+                    autospec=True,
                 ),
                 mock.patch.object(
-                    onset_models, "extract_optional_beat_this_act", return_value=None
+                    onset_models,
+                    "extract_optional_beat_this_act",
+                    return_value=None,
+                    autospec=True,
                 ),
             ):
                 onsets_by_diff, _ = stage1_inference.predict_itgpt_pack_from_audio(
@@ -492,29 +528,46 @@ class BeatHmmE2eWiringTest(unittest.TestCase):
             )
             with (
                 mock.patch.object(
-                    stage1_inference, "load_onset_model_auto", return_value=model
+                    stage1_inference,
+                    "load_onset_model_auto",
+                    return_value=model,
+                    autospec=True,
                 ),
                 mock.patch.object(
-                    generator, "load_arrow_model_auto", return_value=object()
+                    generator,
+                    "load_arrow_model_auto",
+                    return_value=object(),
+                    autospec=True,
                 ),
                 mock.patch.object(
-                    e2e_eval, "load_e2e_song_groups", return_value=[song]
+                    e2e_eval,
+                    "load_e2e_song_groups",
+                    return_value=[song],
+                    autospec=True,
                 ),
                 mock.patch.object(
-                    beat_hmm, "mine_transitions_for_split", return_value=mined_hmm
+                    beat_hmm,
+                    "mine_transitions_for_split",
+                    return_value=mined_hmm,
+                    autospec=True,
                 ) as spy_mine,
                 mock.patch.object(
-                    beat_tracking, "estimate_beats", return_value=song.oracle_grid
+                    beat_tracking,
+                    "estimate_beats",
+                    return_value=song.oracle_grid,
+                    autospec=True,
                 ),
                 mock.patch.object(
                     stage1_inference,
                     "predict_itgpt_pack_from_audio",
                     side_effect=_fake_pack,
+                    autospec=True,
                 ),
                 mock.patch.object(
                     generator,
                     "preload_selection_audio_for_song",
                     return_value=preloaded,
+                    autospec=True,
                 ),
                 mock.patch.object(
                     generator,
@@ -526,6 +579,7 @@ class BeatHmmE2eWiringTest(unittest.TestCase):
                         )
                         for spec in pack_specs
                     ],
+                    autospec=True,
                 ),
             ):
                 rc = e2e_cli.main(
@@ -577,42 +631,52 @@ class BeatHmmE2eWiringTest(unittest.TestCase):
 
             with (
                 mock.patch.object(
-                    beat_hmm, "mine_transitions_for_split", return_value=mined_hmm
+                    beat_hmm,
+                    "mine_transitions_for_split",
+                    return_value=mined_hmm,
+                    autospec=True,
                 ) as spy_mine_gen,
                 mock.patch.object(
                     stage1_inference,
                     "predict_itgpt_pack_from_audio",
                     side_effect=_fake_gen_pack,
+                    autospec=True,
                 ),
                 mock.patch.object(
                     generator,
                     "preload_selection_audio_for_song",
                     return_value=preloaded_gen,
+                    autospec=True,
                 ),
                 mock.patch.object(
                     gen_pipeline.arrow_models,
                     "unpack_selection_arrow_ensemble",
                     return_value=None,
+                    autospec=True,
                 ),
                 mock.patch.object(
                     gen_pipeline.arrow_models,
                     "unpack_selection_arrow_model",
                     return_value=(object(), object()),
+                    autospec=True,
                 ),
                 mock.patch.object(
                     gen_pipeline.selection_audio,
                     "build_selection_chart_for_onsets",
                     side_effect=lambda onsets, **_kw: mock.Mock(times_sec=onsets),
+                    autospec=True,
                 ),
                 mock.patch.object(
                     gen_pipeline.selection_eval,
                     "generate_charts_autoregressive_batched",
                     return_value=[np.array([1, 4], dtype=np.int64)],
+                    autospec=True,
                 ),
                 mock.patch.object(
                     gen_pipeline.selection_audio,
                     "codes_to_note_rows",
                     return_value=[("0001", "1000"), ("0002", "0100")],
+                    autospec=True,
                 ),
             ):
                 out = generator.generate_output_data(

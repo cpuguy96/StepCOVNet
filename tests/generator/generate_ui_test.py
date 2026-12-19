@@ -384,16 +384,19 @@ class RunGenerationTest(unittest.TestCase):
                 generate_ui.pretrained,
                 "resolve_onset_model_path",
                 side_effect=lambda p: p or "/resolved/onset.pt",
+                autospec=True,
             ),
             mock.patch.object(
                 generate_ui.pretrained,
                 "resolve_arrow_model_path",
                 side_effect=lambda p: p or "/resolved/arrow.pt",
+                autospec=True,
             ),
             mock.patch.object(
                 stage1_inference,
                 "load_onset_model_auto",
                 side_effect=OSError("No such file"),
+                autospec=True,
             ),
         ):
             generate_ui._run_generation(
@@ -420,11 +423,13 @@ class RunGenerationTest(unittest.TestCase):
                 generate_ui.pretrained,
                 "resolve_onset_model_path",
                 side_effect=lambda p: p or "/resolved/onset.pt",
+                autospec=True,
             ),
             mock.patch.object(
                 generate_ui.pretrained,
                 "resolve_arrow_model_path",
                 side_effect=lambda p: p or "/resolved/arrow.pt",
+                autospec=True,
             ),
             mock.patch.object(
                 stage1_inference,
@@ -442,6 +447,7 @@ class RunGenerationTest(unittest.TestCase):
                 generate_ui.generator,
                 "generate_output_data",
                 side_effect=ValueError("Failed to predict any onsets"),
+                autospec=True,
             ),
         ):
             generate_ui._run_generation(
@@ -666,6 +672,7 @@ class CloseBehaviorTest(unittest.TestCase):
                 self.root,
                 "after_cancel",
                 side_effect=tk.TclError("invalid command name"),
+                autospec=True,
             ),
             mock.patch.object(self.root, "quit", autospec=True) as m_quit,
             mock.patch.object(self.root, "destroy", autospec=True) as m_destroy,

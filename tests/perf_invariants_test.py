@@ -56,7 +56,10 @@ class PerfInvariantsTest(unittest.TestCase):
                 shutil._ntuple_diskusage(100, 80, 20),
             ]
             with mock.patch.object(
-                dataset_cache.shutil, "disk_usage", side_effect=usage_seq
+                dataset_cache.shutil,
+                "disk_usage",
+                side_effect=usage_seq,
+                autospec=True,
             ):
                 evicted = dataset_cache.evict_beat_cache_for_space(
                     root, needed_bytes=5, min_free_bytes=10, min_age_seconds=60.0
@@ -78,6 +81,7 @@ class PerfInvariantsTest(unittest.TestCase):
                 dataset_cache.shutil,
                 "disk_usage",
                 return_value=shutil._ntuple_diskusage(100, 95, 5),
+                autospec=True,
             ):
                 evicted2 = dataset_cache.evict_beat_cache_for_space(
                     root,

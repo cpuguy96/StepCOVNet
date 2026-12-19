@@ -54,13 +54,22 @@ class RunnerTest(unittest.TestCase):
         ]
         with (
             mock.patch.object(
-                generator, "preload_selection_audio_for_song", return_value=preloaded
+                generator,
+                "preload_selection_audio_for_song",
+                return_value=preloaded,
+                autospec=True,
             ),
             mock.patch.object(
-                generator, "decode_pack_arrows_for_onsets", return_value=decoded
+                generator,
+                "decode_pack_arrows_for_onsets",
+                return_value=decoded,
+                autospec=True,
             ),
             mock.patch.object(
-                ssl_features, "release_cached_ssl_models", return_value=0
+                ssl_features,
+                "release_cached_ssl_models",
+                return_value=0,
+                autospec=True,
             ) as mock_release_ssl,
         ):
             report = runner.evaluate_e2e_pipeline(
@@ -150,13 +159,22 @@ class RunnerTest(unittest.TestCase):
 
         with (
             mock.patch.object(
-                generator, "preload_selection_audio_for_song", return_value=preloaded
+                generator,
+                "preload_selection_audio_for_song",
+                return_value=preloaded,
+                autospec=True,
             ),
             mock.patch.object(
-                generator, "decode_pack_arrows_for_onsets", side_effect=_fake_decode
+                generator,
+                "decode_pack_arrows_for_onsets",
+                side_effect=_fake_decode,
+                autospec=True,
             ) as decode_mock,
             mock.patch.object(
-                ssl_features, "release_cached_ssl_models", return_value=0
+                ssl_features,
+                "release_cached_ssl_models",
+                return_value=0,
+                autospec=True,
             ) as mock_release_ssl,
         ):
             reports = runner.evaluate_e2e_decoding_sweep(
@@ -239,13 +257,22 @@ class RunnerTest(unittest.TestCase):
 
         with (
             mock.patch.object(
-                generator, "preload_selection_audio_for_song", return_value=preloaded
+                generator,
+                "preload_selection_audio_for_song",
+                return_value=preloaded,
+                autospec=True,
             ),
             mock.patch.object(
-                generator, "decode_pack_arrows_for_onsets", side_effect=_fake_decode
+                generator,
+                "decode_pack_arrows_for_onsets",
+                side_effect=_fake_decode,
+                autospec=True,
             ) as decode_mock,
             mock.patch.object(
-                stage_helpers, "should_compile_step_inductor", side_effect=_spy_gate
+                stage_helpers,
+                "should_compile_step_inductor",
+                side_effect=_spy_gate,
+                autospec=True,
             ),
         ):
             # Singleton L=1536 super-batch stays pure CUDAGraph even with 10-model ensemble.
@@ -424,13 +451,22 @@ class RunnerTest(unittest.TestCase):
 
         with (
             mock.patch.object(
-                stage1_cache, "E2eStage1Cache", side_effect=_capture_cache
+                stage1_cache,
+                "E2eStage1Cache",
+                side_effect=_capture_cache,
+                autospec=True,
             ),
             mock.patch.object(
-                generator, "preload_selection_audio_for_song", return_value=preloaded
+                generator,
+                "preload_selection_audio_for_song",
+                return_value=preloaded,
+                autospec=True,
             ),
             mock.patch.object(
-                generator, "decode_pack_arrows_for_onsets", return_value=decoded
+                generator,
+                "decode_pack_arrows_for_onsets",
+                return_value=decoded,
+                autospec=True,
             ),
         ):
             runner.evaluate_e2e_pipeline(
@@ -505,21 +541,31 @@ class RunnerTest(unittest.TestCase):
                 return 1
 
             with (
-                mock.patch.object(runtime, "resolve_device", return_value=cuda_dev),
                 mock.patch.object(
-                    stage_helpers, "set_arrow_model_device", side_effect=_fake_set_arrow
+                    runtime, "resolve_device", return_value=cuda_dev, autospec=True
+                ),
+                mock.patch.object(
+                    stage_helpers,
+                    "set_arrow_model_device",
+                    side_effect=_fake_set_arrow,
+                    autospec=True,
                 ),
                 mock.patch.object(
                     stage_helpers,
                     "resolve_phase1_for_songs",
                     side_effect=RuntimeError("phase1 boom"),
+                    autospec=True,
                 ),
                 mock.patch.object(
                     ssl_features,
                     "release_cached_ssl_models",
                     side_effect=_fake_release_ssl,
+                    autospec=True,
                 ),
-                mock.patch("stepcovnet.e2e_eval.watchdog.release_cuda_stage_cache"),
+                mock.patch(
+                    "stepcovnet.e2e_eval.watchdog.release_cuda_stage_cache",
+                    autospec=True,
+                ),
                 self.assertRaisesRegex(RuntimeError, "phase1 boom"),
             ):
                 if fn_name == "evaluate_e2e_pipeline":

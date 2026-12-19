@@ -58,7 +58,10 @@ class SuperbatchTest(unittest.TestCase):
         ]
         with (
             mock.patch.object(
-                generator, "decode_pack_arrows_for_onsets", return_value=decoded
+                generator,
+                "decode_pack_arrows_for_onsets",
+                return_value=decoded,
+                autospec=True,
             ) as mock_decode,
             superbatch.slot_probs_scope(
                 {"pack/s": {"e2e": [np.array([0.92, 0.65], dtype=np.float32)]}}
@@ -202,7 +205,10 @@ class SuperbatchTest(unittest.TestCase):
         ]
         he_probs = np.array([0.82, 0.41], dtype=np.float32)
         with mock.patch.object(
-            generator, "decode_pack_arrows_for_onsets", return_value=decoded
+            generator,
+            "decode_pack_arrows_for_onsets",
+            return_value=decoded,
+            autospec=True,
         ) as mock_decode:
             superbatch.evaluate_song_with_decoding(
                 song,

@@ -182,11 +182,13 @@ class GeneratorPackE2ETest(unittest.TestCase):
                     generate_script.pretrained,
                     "resolve_onset_model_path",
                     return_value=str(root / "onset.pt"),
+                    autospec=True,
                 ),
                 mock.patch.object(
                     generate_script,
                     "_load_onset_model_auto",
                     return_value=onset_model,
+                    autospec=True,
                 ),
                 mock.patch.object(
                     generator.stage1_inference,
@@ -311,6 +313,7 @@ class GeneratorPackE2ETest(unittest.TestCase):
                     stage1_inference,
                     "load_onset_models_auto",
                     return_value=onset_ens,
+                    autospec=True,
                 ) as mock_load_onset_ens,
                 mock.patch.object(
                     generator.stage1_inference,
@@ -334,6 +337,7 @@ class GeneratorPackE2ETest(unittest.TestCase):
                     generator,
                     "generate_output_data",
                     wraps=generator.generate_output_data,
+                    autospec=True,
                 ) as mock_gen_out,
             ):
                 generate_script.main(
@@ -419,6 +423,7 @@ class GeneratorPackE2ETest(unittest.TestCase):
                     stage1_inference,
                     "load_onset_models_auto",
                     return_value=onset_ens,
+                    autospec=True,
                 ),
                 mock.patch.object(
                     generator.stage1_inference,

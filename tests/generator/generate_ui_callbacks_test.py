@@ -594,12 +594,17 @@ class SingleInstanceTest(unittest.TestCase):
     def test_returns_true_when_frozen_win32_first_instance(self):
         """When frozen on win32 and mutex is new (first instance), returns True and does not exit."""
         mock_kernel = _win32_kernel32_stub()
+        mock_user = _win32_user32_stub()
         with (
             mock.patch.object(sys, "frozen", True, create=True),
             mock.patch.object(sys, "platform", "win32"),
-            mock.patch.object(generate_ui.ctypes, "windll", create=True) as m_windll,
+            mock.patch.object(
+                generate_ui.ctypes,
+                "windll",
+                new=types.SimpleNamespace(kernel32=mock_kernel, user32=mock_user),
+                create=True,
+            ),
         ):
-            m_windll.kernel32 = mock_kernel
             result = generate_ui._try_single_instance_win32()
         self.assertTrue(result)
         mock_kernel.CreateMutexW.assert_called_once()
@@ -612,12 +617,15 @@ class SingleInstanceTest(unittest.TestCase):
         with (
             mock.patch.object(sys, "frozen", True, create=True),
             mock.patch.object(sys, "platform", "win32"),
-            mock.patch.object(generate_ui.ctypes, "windll", create=True) as m_windll,
+            mock.patch.object(
+                generate_ui.ctypes,
+                "windll",
+                new=types.SimpleNamespace(kernel32=mock_kernel, user32=mock_user),
+                create=True,
+            ),
+            self.assertRaises(SystemExit) as cm,
         ):
-            m_windll.kernel32 = mock_kernel
-            m_windll.user32 = mock_user
-            with self.assertRaises(SystemExit) as cm:
-                generate_ui._try_single_instance_win32()
+            generate_ui._try_single_instance_win32()
         self.assertEqual(cm.exception.code, 0)
         mock_kernel.CloseHandle.assert_called_once_with(12345)
         mock_user.MessageBoxW.assert_called_once()
@@ -633,10 +641,13 @@ class SingleInstanceTest(unittest.TestCase):
         with (
             mock.patch.object(sys, "frozen", True, create=True),
             mock.patch.object(sys, "platform", "win32"),
-            mock.patch.object(generate_ui.ctypes, "windll", create=True) as m_windll,
+            mock.patch.object(
+                generate_ui.ctypes,
+                "windll",
+                new=types.SimpleNamespace(kernel32=mock_kernel, user32=mock_user),
+                create=True,
+            ),
         ):
-            m_windll.kernel32 = mock_kernel
-            m_windll.user32 = mock_user
             result = generate_ui._try_single_instance_win32()
         self.assertTrue(result)
         mock_kernel.CreateMutexW.assert_called_once()

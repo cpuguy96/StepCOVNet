@@ -198,6 +198,7 @@ class BeatTrackerBackendsTest(unittest.TestCase):
                 np.array([0.5, 1.0, 1.5, 2.0], dtype=np.float64),
                 np.array([0.5, 2.5], dtype=np.float64),
             ),
+            autospec=True,
         ) as mock_pred:
             grid = beat_tracking.estimate_beats_beat_this("song.ogg", device="cpu")
         mock_pred.assert_called_once()
@@ -212,6 +213,7 @@ class BeatTrackerBackendsTest(unittest.TestCase):
                 beat_tracking.beat_this_model,
                 "predict_beats_from_audio",
                 return_value=(np.array([0.5]), np.zeros(0)),
+                autospec=True,
             ),
             self.assertRaises(ValueError),
         ):
@@ -224,6 +226,7 @@ class BeatTrackerBackendsTest(unittest.TestCase):
                 librosa,
                 "load",
                 return_value=(np.zeros(44100, dtype=np.float32), constants.TARGET_SR),
+                autospec=True,
             ),
             mock.patch.dict(
                 librosa.__dict__,
@@ -235,7 +238,9 @@ class BeatTrackerBackendsTest(unittest.TestCase):
                     )
                 },
             ),
-            mock.patch.object(beat_tracking, "beat_this_available", return_value=False),
+            mock.patch.object(
+                beat_tracking, "beat_this_available", return_value=False, autospec=True
+            ),
         ):
             grid = beat_tracking.estimate_beats(
                 "song.ogg", tracker=beat_tracking.TRACKER_AUTO
@@ -278,6 +283,7 @@ class BeatTrackerBackendsTest(unittest.TestCase):
             librosa,
             "load",
             return_value=(y_f32, sr),
+            autospec=True,
         ):
             snapped = beat_tracking.snap_beats_to_onsets(
                 late_grid, "song.ogg", max_shift_ms=35.0, step_ms=0.5
@@ -331,16 +337,21 @@ class ItgptRawAudioGenerationTest(unittest.TestCase):
 
         with (
             mock.patch.object(
-                beat_tracking, "estimate_beats", return_value=fake_grid
+                beat_tracking,
+                "estimate_beats",
+                return_value=fake_grid,
+                autospec=True,
             ) as mock_est,
             mock.patch.object(
                 stage1_inference,
                 "load_or_extract_mert_for_audio",
                 return_value=fake_mert,
+                autospec=True,
             ),
             mock.patch(
                 "stepcovnet.stage1.evaluation.predict_chart_slots",
                 return_value=fake_probs,
+                autospec=True,
             ),
         ):
             out = generator.generate_output_data(
@@ -422,11 +433,13 @@ class ItgptRawAudioGenerationTest(unittest.TestCase):
                 beat_tracking.beat_this_model,
                 "predict_beats_from_audio",
                 side_effect=beat_this_model.BeatThisCheckpointError("offline"),
+                autospec=True,
             ),
             mock.patch.object(
                 librosa,
                 "load",
                 return_value=(np.zeros(44100, dtype=np.float32), constants.TARGET_SR),
+                autospec=True,
             ),
             mock.patch.dict(
                 librosa.__dict__,

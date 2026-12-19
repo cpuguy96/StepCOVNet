@@ -120,11 +120,14 @@ class RuntimeTests(unittest.TestCase):
         fake_xm_mod.optimizer_step = mock.Mock()  # type: ignore[attr-defined]
 
         with (
-            mock.patch.object(runtime, "is_native_tpu_available", return_value=False),
+            mock.patch.object(
+                runtime, "is_native_tpu_available", return_value=False, autospec=True
+            ),
             mock.patch.object(
                 runtime.importlib.util,
                 "find_spec",
                 side_effect=lambda name: object() if name == "torch_xla" else None,
+                autospec=True,
             ),
             _patch_sys_modules(
                 {
@@ -150,14 +153,14 @@ class RuntimeTests(unittest.TestCase):
         """Verify autocast_context forwards tpu/xla device_type cleanly."""
         fake_xla = mock.Mock(spec=torch.device)
         fake_xla.type = "xla"
-        with mock.patch("torch.amp.autocast") as mock_ac:
+        with mock.patch("torch.amp.autocast", autospec=True) as mock_ac:
             with runtime.autocast_context(fake_xla, torch.bfloat16):
                 pass
             mock_ac.assert_called_once_with(device_type="xla", dtype=torch.bfloat16)
 
         fake_tpu = mock.Mock(spec=torch.device)
         fake_tpu.type = "tpu"
-        with mock.patch("torch.amp.autocast") as mock_ac:
+        with mock.patch("torch.amp.autocast", autospec=True) as mock_ac:
             with runtime.autocast_context(fake_tpu, torch.bfloat16):
                 pass
             mock_ac.assert_called_once_with(device_type="tpu", dtype=torch.bfloat16)
@@ -178,7 +181,7 @@ class RuntimeTests(unittest.TestCase):
         fake_tpu.type = "tpu"
         opt = mock.Mock(spec=torch.optim.Optimizer)
 
-        with mock.patch.object(runtime, "synchronize") as mock_sync:
+        with mock.patch.object(runtime, "synchronize", autospec=True) as mock_sync:
             runtime.mark_step(fake_tpu)
             mock_sync.assert_called_once_with(fake_tpu)
 
@@ -208,7 +211,10 @@ class RuntimeTests(unittest.TestCase):
         with (
             mock.patch.dict(os.environ, clean_env, clear=True),
             mock.patch.object(
-                runtime.importlib.util, "find_spec", return_value=object()
+                runtime.importlib.util,
+                "find_spec",
+                return_value=object(),
+                autospec=True,
             ),
             _patch_sys_modules({"torch_tpu": fake_tpu_mod}),
             mock.patch.object(runtime, "hasattr", _fake_hasattr, create=True),
@@ -221,7 +227,10 @@ class RuntimeTests(unittest.TestCase):
                 os.environ, {**clean_env, "TORCH_TPU_DEFER_AND_FUSE": "1"}, clear=True
             ),
             mock.patch.object(
-                runtime.importlib.util, "find_spec", return_value=object()
+                runtime.importlib.util,
+                "find_spec",
+                return_value=object(),
+                autospec=True,
             ),
             _patch_sys_modules({"torch_tpu": fake_tpu_mod}),
             mock.patch.object(runtime, "hasattr", _fake_hasattr, create=True),
@@ -234,7 +243,9 @@ class RuntimeTests(unittest.TestCase):
         fake_cuda = mock.Mock(spec=torch.device)
         fake_cuda.type = "cuda"
         fake_cuda.index = 0
-        with mock.patch.object(torch.cuda, "get_device_name", return_value="NVIDIA L4"):
+        with mock.patch.object(
+            torch.cuda, "get_device_name", return_value="NVIDIA L4", autospec=True
+        ):
             meta = runtime.format_perf_meta_line(
                 stage="itgpt",
                 device=fake_cuda,
@@ -280,11 +291,14 @@ class RuntimeTests(unittest.TestCase):
         proc_ok = subprocess.CompletedProcess(
             args=["nvidia-smi"], returncode=0, stdout="74, 38\n", stderr=""
         )
-        with mock.patch.object(subprocess, "run", return_value=proc_ok):
+        with mock.patch.object(subprocess, "run", return_value=proc_ok, autospec=True):
             self.assertEqual(runtime.query_cuda_utilization(fake_cuda), (74.0, 38.0))
 
         with mock.patch.object(
-            runtime, "query_cuda_utilization", return_value=(64.0, 29.0)
+            runtime,
+            "query_cuda_utilization",
+            return_value=(64.0, 29.0),
+            autospec=True,
         ):
             with runtime.GpuUtilSampler(
                 fake_cuda,

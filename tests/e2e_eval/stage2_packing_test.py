@@ -30,9 +30,12 @@ def test_should_compile_step_inductor_ensemble_break_even() -> None:
 def test_resolve_stage2_batch_size_supports_bucket_24() -> None:
     """Auto Stage-2 batch size uses 24 for 17..24 charts on >= 7.5 GiB CUDA."""
     with (
-        mock.patch.object(torch.cuda, "is_available", return_value=True),
+        mock.patch.object(torch.cuda, "is_available", return_value=True, autospec=True),
         mock.patch.object(
-            torch.cuda, "mem_get_info", return_value=(7 * 1024**3, 8 * 1024**3)
+            torch.cuda,
+            "mem_get_info",
+            return_value=(7 * 1024**3, 8 * 1024**3),
+            autospec=True,
         ),
     ):
         assert stage2_packing.resolve_stage2_batch_size(0, "cuda", 16) == 16
@@ -88,9 +91,12 @@ def test_group_phase2_superbatches_coalesces_sweet3_and_orders_for_warm_reuse() 
         _mk_phase2_item("s3072_00", 2, 2613),
     ]
     with (
-        mock.patch.object(torch.cuda, "is_available", return_value=True),
+        mock.patch.object(torch.cuda, "is_available", return_value=True, autospec=True),
         mock.patch.object(
-            torch.cuda, "mem_get_info", return_value=(7 * 1024**3, 8 * 1024**3)
+            torch.cuda,
+            "mem_get_info",
+            return_value=(7 * 1024**3, 8 * 1024**3),
+            autospec=True,
         ),
     ):
         groups = stage2_packing.group_phase2_superbatches(
@@ -118,9 +124,12 @@ def test_group_phase2_superbatches_coalesces_cute_and_keeps_cpu_unmerged() -> No
         *[_mk_phase2_item(f"c1536_{i:02d}", 5, 1300 + 50 * i) for i in range(3)],
     ]
     with (
-        mock.patch.object(torch.cuda, "is_available", return_value=True),
+        mock.patch.object(torch.cuda, "is_available", return_value=True, autospec=True),
         mock.patch.object(
-            torch.cuda, "mem_get_info", return_value=(7 * 1024**3, 8 * 1024**3)
+            torch.cuda,
+            "mem_get_info",
+            return_value=(7 * 1024**3, 8 * 1024**3),
+            autospec=True,
         ),
     ):
         cuda_groups = stage2_packing.group_phase2_superbatches(
@@ -214,16 +223,22 @@ def test_evict_arrow_cuda_runners_resets_compiler_on_constrained_gpu_leak() -> N
                 stage2_packing,
                 "_resolve_modules_cuda_device",
                 return_value=torch.device("cuda", 0),
+                autospec=True,
             ),
-            mock.patch.object(torch.cuda, "is_available", return_value=True),
-            mock.patch.object(torch.cuda, "empty_cache"),
-            mock.patch.object(static_runners, "_has_vram_headroom", return_value=True),
+            mock.patch.object(
+                torch.cuda, "is_available", return_value=True, autospec=True
+            ),
+            mock.patch.object(torch.cuda, "empty_cache", autospec=True),
+            mock.patch.object(
+                static_runners, "_has_vram_headroom", return_value=True, autospec=True
+            ),
             mock.patch.object(
                 static_runners,
                 "cuda_vram_snapshot",
                 return_value=(0.56, 0.80, 5.5, 8.0),
+                autospec=True,
             ),
-            mock.patch.object(torch.compiler, "reset") as mock_reset,
+            mock.patch.object(torch.compiler, "reset", autospec=True) as mock_reset,
         ):
             evicted = stage2_packing._evict_arrow_cuda_runners(mod)
         assert evicted == 1
@@ -260,9 +275,12 @@ def test_group_phase2_superbatches_emits_oversize_before_packed_on_cuda() -> Non
         _mk_phase2_item("s2048_over", 5, 1900),
     ]
     with (
-        mock.patch.object(torch.cuda, "is_available", return_value=True),
+        mock.patch.object(torch.cuda, "is_available", return_value=True, autospec=True),
         mock.patch.object(
-            torch.cuda, "mem_get_info", return_value=(7 * 1024**3, 8 * 1024**3)
+            torch.cuda,
+            "mem_get_info",
+            return_value=(7 * 1024**3, 8 * 1024**3),
+            autospec=True,
         ),
     ):
         cuda_groups = stage2_packing.group_phase2_superbatches(
@@ -313,9 +331,12 @@ def test_group_phase2_superbatches_orders_small_oversize_run_descending_on_cuda(
         _mk_phase2_item("s1536_over", 5, 1300),
     ]
     with (
-        mock.patch.object(torch.cuda, "is_available", return_value=True),
+        mock.patch.object(torch.cuda, "is_available", return_value=True, autospec=True),
         mock.patch.object(
-            torch.cuda, "mem_get_info", return_value=(7 * 1024**3, 8 * 1024**3)
+            torch.cuda,
+            "mem_get_info",
+            return_value=(7 * 1024**3, 8 * 1024**3),
+            autospec=True,
         ),
     ):
         groups = stage2_packing.group_phase2_superbatches(

@@ -44,6 +44,7 @@ class SelectionDecodeTest(unittest.TestCase):
             selection_eval,
             "generate_chart_autoregressive",
             return_value=np.array([1, 4], dtype=np.int64),
+            autospec=True,
         ):
             rows = selection_decode.predict_selection_arrows_for_onsets(
                 np.array([0.5, 1.0], dtype=np.float64),

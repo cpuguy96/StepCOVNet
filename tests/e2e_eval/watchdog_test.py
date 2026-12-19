@@ -107,8 +107,11 @@ class WatchdogTest(unittest.TestCase):
                 watchdog,
                 "cuda_vram_brief",
                 return_value=("vram=1.0/6.5G free=0.40/8.00G", 1.0, 6.5, 0.40),
+                autospec=True,
             ),
-            mock.patch.object(watchdog, "release_cuda_stage_cache") as mock_flush,
+            mock.patch.object(
+                watchdog, "release_cuda_stage_cache", autospec=True
+            ) as mock_flush,
         ):
             wd.record_phase1(
                 1,

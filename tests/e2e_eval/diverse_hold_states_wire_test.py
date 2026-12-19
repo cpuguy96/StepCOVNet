@@ -121,6 +121,7 @@ def test_superbatch_and_generator_forward_diverse_hold_states() -> None:
         selection_eval,
         "generate_charts_ensemble_autoregressive_batched",
         side_effect=_fake_batched,
+        autospec=True,
     ):
         for flag in (False, True):
             timings = {"stage2_s": 0.0, "scoring_s": 0.0, "mode_elapsed:e2e": 0.0}
@@ -164,6 +165,7 @@ def test_superbatch_and_generator_forward_diverse_hold_states() -> None:
         selection_eval,
         "generate_chart_ensemble_autoregressive",
         side_effect=_fake_single,
+        autospec=True,
     ):
         generator_pipeline.predict_notes_for_onsets(
             np.array([0.5, 1.0], dtype=np.float64),

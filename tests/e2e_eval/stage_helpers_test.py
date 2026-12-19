@@ -506,14 +506,19 @@ class StageHelpersTest(unittest.TestCase):
                     stage_helpers.onset_envelope,
                     "load_audio_rms_envelope",
                     side_effect=_fake_rms,
+                    autospec=True,
                 ),
                 mock.patch.object(
-                    stage_helpers, "resolve_grid_for_mode", return_value=ora
+                    stage_helpers,
+                    "resolve_grid_for_mode",
+                    return_value=ora,
+                    autospec=True,
                 ),
                 mock.patch.object(
                     stage_helpers,
                     "resolve_song_onsets_for_mode",
                     side_effect=_fake_resolve,
+                    autospec=True,
                 ),
             ):
                 items = stage_helpers.resolve_phase1_for_songs(

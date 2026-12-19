@@ -792,6 +792,7 @@ class GeneratorEndToEndTest(unittest.TestCase):
             side_effect=lambda *_a, mert_cache_suffix, **_kw: (
                 p_arr if mert_cache_suffix == ".mert_l2_6_10_16.npy" else s_arr
             ),
+            autospec=True,
         ):
             preloaded = generator.preload_selection_audio_for_song("song.ogg", ens)
         assert preloaded.song_audio_map is not None

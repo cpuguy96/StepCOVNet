@@ -126,6 +126,7 @@ class ScoringTest(unittest.TestCase):
                 scoring,
                 "precompute_gt_chart_stats",
                 wraps=scoring.precompute_gt_chart_stats,
+                autospec=True,
             ) as spy_pre,
             scoring.gt_stats_cache_scope(),
         ):

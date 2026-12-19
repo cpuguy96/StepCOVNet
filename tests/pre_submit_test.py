@@ -144,13 +144,15 @@ class PreSubmitTest(unittest.TestCase):
                 pre_submit,
                 "_find_active_local_training_pids",
                 return_value=[(99999, "train_selection.py")],
+                autospec=True,
             ),
             mock.patch.object(
                 pre_submit,
                 "_get_available_memory_bytes",
                 return_value=int(3.5 * 1024**3),
+                autospec=True,
             ),
-            mock.patch.object(pre_submit, "_run_step") as mock_run,
+            mock.patch.object(pre_submit, "_run_step", autospec=True) as mock_run,
             self.assertRaises(SystemExit) as ctx,
         ):
             pre_submit.main(argv)
@@ -162,13 +164,15 @@ class PreSubmitTest(unittest.TestCase):
                 pre_submit,
                 "_find_active_local_training_pids",
                 return_value=[(99999, "train_selection.py")],
+                autospec=True,
             ),
             mock.patch.object(
                 pre_submit,
                 "_get_available_memory_bytes",
                 return_value=int(3.5 * 1024**3),
+                autospec=True,
             ),
-            mock.patch.object(pre_submit, "_run_step") as mock_run,
+            mock.patch.object(pre_submit, "_run_step", autospec=True) as mock_run,
         ):
             pre_submit.main([*argv, "--allow-under-training"])
         mock_run.assert_called_once()
@@ -258,12 +262,16 @@ class PreSubmitTest(unittest.TestCase):
 
         with (
             mock.patch.object(
-                pre_submit, "_find_active_local_training_pids", return_value=[]
+                pre_submit,
+                "_find_active_local_training_pids",
+                return_value=[],
+                autospec=True,
             ),
             mock.patch.object(
                 pre_submit,
                 "_has_module",
                 side_effect=lambda _py, mod: mod != "torch",
+                autospec=True,
             ),
             self.assertRaises(SystemExit) as ctx,
         ):
@@ -284,13 +292,23 @@ class PreSubmitTest(unittest.TestCase):
 
         with (
             mock.patch.object(
-                pre_submit, "_find_active_local_training_pids", return_value=[]
+                pre_submit,
+                "_find_active_local_training_pids",
+                return_value=[],
+                autospec=True,
             ),
-            mock.patch.object(pre_submit, "_has_module", return_value=True),
             mock.patch.object(
-                pre_submit, "_resolve_xdist_workers", return_value="auto"
+                pre_submit, "_has_module", return_value=True, autospec=True
             ),
-            mock.patch.object(pre_submit, "_run_step", side_effect=_fake_run_step),
+            mock.patch.object(
+                pre_submit,
+                "_resolve_xdist_workers",
+                return_value="auto",
+                autospec=True,
+            ),
+            mock.patch.object(
+                pre_submit, "_run_step", side_effect=_fake_run_step, autospec=True
+            ),
         ):
             pre_submit.main(
                 [
@@ -327,13 +345,23 @@ class PreSubmitTest(unittest.TestCase):
         seen_cmds.clear()
         with (
             mock.patch.object(
-                pre_submit, "_find_active_local_training_pids", return_value=[]
+                pre_submit,
+                "_find_active_local_training_pids",
+                return_value=[],
+                autospec=True,
             ),
-            mock.patch.object(pre_submit, "_has_module", return_value=True),
             mock.patch.object(
-                pre_submit, "_resolve_xdist_workers", return_value="auto"
+                pre_submit, "_has_module", return_value=True, autospec=True
             ),
-            mock.patch.object(pre_submit, "_run_step", side_effect=_fake_run_step),
+            mock.patch.object(
+                pre_submit,
+                "_resolve_xdist_workers",
+                return_value="auto",
+                autospec=True,
+            ),
+            mock.patch.object(
+                pre_submit, "_run_step", side_effect=_fake_run_step, autospec=True
+            ),
         ):
             pre_submit.main(
                 [
@@ -386,13 +414,23 @@ class PreSubmitTest(unittest.TestCase):
         ]
         with (
             mock.patch.object(
-                pre_submit, "_find_active_local_training_pids", return_value=[]
+                pre_submit,
+                "_find_active_local_training_pids",
+                return_value=[],
+                autospec=True,
             ),
-            mock.patch.object(pre_submit, "_has_module", return_value=True),
             mock.patch.object(
-                pre_submit, "_resolve_xdist_workers", return_value="auto"
+                pre_submit, "_has_module", return_value=True, autospec=True
             ),
-            mock.patch.object(pre_submit, "_run_step", side_effect=_fake_run_step),
+            mock.patch.object(
+                pre_submit,
+                "_resolve_xdist_workers",
+                return_value="auto",
+                autospec=True,
+            ),
+            mock.patch.object(
+                pre_submit, "_run_step", side_effect=_fake_run_step, autospec=True
+            ),
         ):
             pre_submit.main(
                 [*common_flags, "--tests", "tests/stage1/", "tests/stage2/"]
@@ -443,11 +481,18 @@ class PreSubmitTest(unittest.TestCase):
         err_slow = io.StringIO()
         with (
             mock.patch.object(
-                pre_submit, "_find_active_local_training_pids", return_value=[]
+                pre_submit,
+                "_find_active_local_training_pids",
+                return_value=[],
+                autospec=True,
             ),
-            mock.patch.object(pre_submit, "_has_module", return_value=True),
-            mock.patch.object(pre_submit, "_run_step"),
-            mock.patch.object(pre_submit.time, "monotonic", side_effect=[10.0, 71.5]),
+            mock.patch.object(
+                pre_submit, "_has_module", return_value=True, autospec=True
+            ),
+            mock.patch.object(pre_submit, "_run_step", autospec=True),
+            mock.patch.object(
+                pre_submit.time, "monotonic", side_effect=[10.0, 71.5], autospec=True
+            ),
             contextlib.redirect_stderr(err_slow),
         ):
             pre_submit.main(base_args)
@@ -459,11 +504,18 @@ class PreSubmitTest(unittest.TestCase):
         err_fast = io.StringIO()
         with (
             mock.patch.object(
-                pre_submit, "_find_active_local_training_pids", return_value=[]
+                pre_submit,
+                "_find_active_local_training_pids",
+                return_value=[],
+                autospec=True,
             ),
-            mock.patch.object(pre_submit, "_has_module", return_value=True),
-            mock.patch.object(pre_submit, "_run_step"),
-            mock.patch.object(pre_submit.time, "monotonic", side_effect=[10.0, 69.0]),
+            mock.patch.object(
+                pre_submit, "_has_module", return_value=True, autospec=True
+            ),
+            mock.patch.object(pre_submit, "_run_step", autospec=True),
+            mock.patch.object(
+                pre_submit.time, "monotonic", side_effect=[10.0, 69.0], autospec=True
+            ),
             contextlib.redirect_stderr(err_fast),
         ):
             pre_submit.main(base_args)
@@ -472,11 +524,18 @@ class PreSubmitTest(unittest.TestCase):
         err_disabled = io.StringIO()
         with (
             mock.patch.object(
-                pre_submit, "_find_active_local_training_pids", return_value=[]
+                pre_submit,
+                "_find_active_local_training_pids",
+                return_value=[],
+                autospec=True,
             ),
-            mock.patch.object(pre_submit, "_has_module", return_value=True),
-            mock.patch.object(pre_submit, "_run_step"),
-            mock.patch.object(pre_submit.time, "monotonic", side_effect=[10.0, 200.0]),
+            mock.patch.object(
+                pre_submit, "_has_module", return_value=True, autospec=True
+            ),
+            mock.patch.object(pre_submit, "_run_step", autospec=True),
+            mock.patch.object(
+                pre_submit.time, "monotonic", side_effect=[10.0, 200.0], autospec=True
+            ),
             contextlib.redirect_stderr(err_disabled),
         ):
             pre_submit.main([*base_args, "--warn-test-seconds", "0"])
@@ -553,7 +612,9 @@ class PreSubmitTest(unittest.TestCase):
             del label, cwd, env
             seen_cmds.append(cmd)
 
-        with mock.patch.object(pre_submit, "_run_step", side_effect=_fake_run_step):
+        with mock.patch.object(
+            pre_submit, "_run_step", side_effect=_fake_run_step, autospec=True
+        ):
             pre_submit.main(
                 [
                     "--fast",
@@ -573,7 +634,9 @@ class PreSubmitTest(unittest.TestCase):
         )
 
         seen_cmds.clear()
-        with mock.patch.object(pre_submit, "_run_step", side_effect=_fake_run_step):
+        with mock.patch.object(
+            pre_submit, "_run_step", side_effect=_fake_run_step, autospec=True
+        ):
             pre_submit.main(
                 [
                     "--fast",
@@ -594,45 +657,69 @@ class PreSubmitTest(unittest.TestCase):
         }
         with mock.patch.dict(os.environ, base_env, clear=True):
             with (
-                mock.patch.object(os, "cpu_count", return_value=12),
+                mock.patch.object(os, "cpu_count", return_value=12, autospec=True),
                 mock.patch.object(
-                    pre_submit, "_get_total_memory_bytes", return_value=15 * 1024**3
+                    pre_submit,
+                    "_get_total_memory_bytes",
+                    return_value=15 * 1024**3,
+                    autospec=True,
                 ),
                 mock.patch.object(
-                    pre_submit, "_get_available_memory_bytes", return_value=None
+                    pre_submit,
+                    "_get_available_memory_bytes",
+                    return_value=None,
+                    autospec=True,
                 ),
             ):
                 self.assertEqual(pre_submit._resolve_xdist_workers(), "4")
 
             with (
-                mock.patch.object(os, "cpu_count", return_value=12),
+                mock.patch.object(os, "cpu_count", return_value=12, autospec=True),
                 mock.patch.object(
-                    pre_submit, "_get_total_memory_bytes", return_value=15 * 1024**3
+                    pre_submit,
+                    "_get_total_memory_bytes",
+                    return_value=15 * 1024**3,
+                    autospec=True,
                 ),
                 mock.patch.object(
-                    pre_submit, "_get_available_memory_bytes", return_value=7 * 1024**3
+                    pre_submit,
+                    "_get_available_memory_bytes",
+                    return_value=7 * 1024**3,
+                    autospec=True,
                 ),
             ):
                 self.assertEqual(pre_submit._resolve_xdist_workers(), "2")
 
             with (
-                mock.patch.object(os, "cpu_count", return_value=4),
+                mock.patch.object(os, "cpu_count", return_value=4, autospec=True),
                 mock.patch.object(
-                    pre_submit, "_get_total_memory_bytes", return_value=16 * 1024**3
+                    pre_submit,
+                    "_get_total_memory_bytes",
+                    return_value=16 * 1024**3,
+                    autospec=True,
                 ),
                 mock.patch.object(
-                    pre_submit, "_get_available_memory_bytes", return_value=13 * 1024**3
+                    pre_submit,
+                    "_get_available_memory_bytes",
+                    return_value=13 * 1024**3,
+                    autospec=True,
                 ),
             ):
                 self.assertEqual(pre_submit._resolve_xdist_workers(), "auto")
 
             with (
-                mock.patch.object(os, "cpu_count", return_value=12),
+                mock.patch.object(os, "cpu_count", return_value=12, autospec=True),
                 mock.patch.object(
-                    pre_submit, "_get_total_memory_bytes", return_value=None
+                    pre_submit,
+                    "_get_total_memory_bytes",
+                    return_value=None,
+                    autospec=True,
                 ),
                 mock.patch.object(
-                    pre_submit, "_get_available_memory_bytes", return_value=None
+                    pre_submit,
+                    "_get_available_memory_bytes",
+                    return_value=None,
+                    autospec=True,
                 ),
             ):
                 self.assertEqual(pre_submit._resolve_xdist_workers(), "auto")
@@ -646,10 +733,16 @@ class PreSubmitTest(unittest.TestCase):
         buf = io.StringIO()
         with (
             mock.patch.object(
-                pre_submit, "_get_available_memory_bytes", return_value=4 * 1024**3
+                pre_submit,
+                "_get_available_memory_bytes",
+                return_value=4 * 1024**3,
+                autospec=True,
             ),
             mock.patch.object(
-                pre_submit, "_get_total_memory_bytes", return_value=15 * 1024**3
+                pre_submit,
+                "_get_total_memory_bytes",
+                return_value=15 * 1024**3,
+                autospec=True,
             ),
             contextlib.redirect_stderr(buf),
         ):
@@ -687,12 +780,21 @@ class PreSubmitTest(unittest.TestCase):
         err = io.StringIO()
         with (
             mock.patch.object(
-                pre_submit, "_find_active_local_training_pids", return_value=[]
+                pre_submit,
+                "_find_active_local_training_pids",
+                return_value=[],
+                autospec=True,
             ),
-            mock.patch.object(pre_submit, "_has_module", return_value=True),
-            mock.patch.object(pre_submit, "_run_step"),
-            mock.patch.object(pre_submit, "_is_wsl_drvfs", return_value=True),
-            mock.patch.object(pre_submit.time, "monotonic", side_effect=[0.0, 75.0]),
+            mock.patch.object(
+                pre_submit, "_has_module", return_value=True, autospec=True
+            ),
+            mock.patch.object(pre_submit, "_run_step", autospec=True),
+            mock.patch.object(
+                pre_submit, "_is_wsl_drvfs", return_value=True, autospec=True
+            ),
+            mock.patch.object(
+                pre_submit.time, "monotonic", side_effect=[0.0, 75.0], autospec=True
+            ),
             contextlib.redirect_stderr(err),
         ):
             pre_submit.main(base_args)
@@ -782,7 +884,9 @@ class PreSubmitTest(unittest.TestCase):
             def _fake_path(arg: str | os.PathLike[str]) -> pathlib.Path:
                 return proc_root if str(arg) == "/proc" else orig_path(arg)
 
-            with mock.patch.object(pre_submit.pathlib, "Path", side_effect=_fake_path):
+            with mock.patch.object(
+                pre_submit.pathlib, "Path", side_effect=_fake_path, autospec=True
+            ):
                 found = pre_submit._find_active_local_training_pids()
             self.assertEqual(found, [(2002, "train_itgpt_placement.py")])
 

@@ -105,7 +105,10 @@ class SelectionAudioTest(unittest.TestCase):
             return p_arr if mert_cache_suffix == ".mert_l2_6_10_16.npy" else s_arr
 
         with mock.patch.object(
-            stage1_inference, "load_or_extract_mert_for_audio", side_effect=fake_loader
+            stage1_inference,
+            "load_or_extract_mert_for_audio",
+            side_effect=fake_loader,
+            autospec=True,
         ):
             audio_map = selection_audio.load_selection_song_audio_map(
                 "song.ogg",
@@ -142,6 +145,7 @@ class SelectionAudioTest(unittest.TestCase):
                     if mert_cache_suffix == ".mert_l2_6_10_16.npy"
                     else np.zeros((25, 6), dtype=np.float32)
                 ),
+                autospec=True,
             ),
             self.assertRaises(ValueError),
         ):
