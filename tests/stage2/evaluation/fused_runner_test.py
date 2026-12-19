@@ -266,6 +266,74 @@ class FusedRunnerTest(unittest.TestCase):
         finally:
             static_runners.FUSED_ENSEMBLE_RUNNER_CACHE.clear()
 
+    def test_trim_cuda_prefill_pool_if_high_respects_gib_units_and_cuda_guard(
+        self,
+    ) -> None:
+        gib = 1024**3
+        cuda_dev = torch.device("cuda")
+        cases = [
+            # (total_gb, reserved_gb, expect_empty_cache)
+            # 8.0 GiB <= 10.5 GiB clamps eff_frac to 0.55 (4.4 GiB < 4.6 GiB <= 5.2 GiB).
+            (8.0, 4.6, True),
+            # 22.5 GiB (L4) > 10.5 GiB respects max_frac=0.65 (12.375 < 13.5 <= 14.625).
+            (22.5, 13.5, False),
+            (22.5, 15.0, True),
+            # 40.0 GiB (A100) > 10.5 GiB respects max_frac=0.65 (22.0 < 24.0 <= 26.0).
+            (40.0, 24.0, False),
+        ]
+        for total_gb, reserved_gb, expect_trim in cases:
+            free_bytes = int((total_gb - reserved_gb) * gib)
+            total_bytes = int(total_gb * gib)
+            reserved_bytes = int(reserved_gb * gib)
+            with (
+                mock.patch("torch.cuda.is_available", autospec=True, return_value=True),
+                mock.patch(
+                    "torch.cuda.memory_allocated",
+                    autospec=True,
+                    return_value=int(reserved_bytes * 0.5),
+                ),
+                mock.patch(
+                    "torch.cuda.memory_reserved",
+                    autospec=True,
+                    return_value=reserved_bytes,
+                ),
+                mock.patch(
+                    "torch.cuda.mem_get_info",
+                    autospec=True,
+                    return_value=(free_bytes, total_bytes),
+                ),
+                mock.patch("torch.cuda.empty_cache", autospec=True) as mock_empty,
+            ):
+                fused_runner.trim_cuda_prefill_pool_if_high(cuda_dev, max_frac=0.65)
+            self.assertEqual(
+                mock_empty.called,
+                expect_trim,
+                msg=f"total={total_gb}GiB reserved={reserved_gb}GiB",
+            )
+
+        # Even if reserved exceeds threshold, skip empty_cache when CUDA is unavailable.
+        with (
+            mock.patch(
+                "torch.cuda.is_available",
+                autospec=True,
+                side_effect=[True, False],
+            ),
+            mock.patch(
+                "torch.cuda.memory_allocated", autospec=True, return_value=4 * gib
+            ),
+            mock.patch(
+                "torch.cuda.memory_reserved", autospec=True, return_value=6 * gib
+            ),
+            mock.patch(
+                "torch.cuda.mem_get_info",
+                autospec=True,
+                return_value=(2 * gib, 8 * gib),
+            ),
+            mock.patch("torch.cuda.empty_cache", autospec=True) as mock_empty,
+        ):
+            fused_runner.trim_cuda_prefill_pool_if_high(cuda_dev, max_frac=0.65)
+        mock_empty.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -339,12 +339,8 @@ def trim_cuda_prefill_pool_if_high(
         "_cuda_vram_snapshot", static_runners.cuda_vram_snapshot
     )(device)
     if snap is not None and snap[3] > 0.0:
-        eff_frac = (
-            min(float(max_frac), 0.55)
-            if snap[3] <= 10.5 * (1024**3)
-            else float(max_frac)
-        )
-        if snap[1] > eff_frac * snap[3]:
+        eff_frac = min(float(max_frac), 0.55) if snap[3] <= 10.5 else float(max_frac)
+        if snap[1] > eff_frac * snap[3] and torch.cuda.is_available():
             torch.cuda.empty_cache()
 
 

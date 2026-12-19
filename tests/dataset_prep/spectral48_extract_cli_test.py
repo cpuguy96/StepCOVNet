@@ -36,7 +36,7 @@ def test_spectral48_cli_parallel_uses_spawn_and_as_completed(
     )
 
     def _fake_process(
-        job: tuple[str, str, str, int, int, int],
+        job: tuple[str, str, str, int, int, int, bool],
     ) -> tuple[str, tuple[int, ...] | None, float, str | None, bool]:
         audio_path = job[0]
         if "bad_song" in audio_path:
@@ -66,7 +66,7 @@ def test_spectral48_cli_parallel_uses_spawn_and_as_completed(
         def submit(
             self,
             fn: object,
-            job: tuple[str, str, str, int, int, int],
+            job: tuple[str, str, str, int, int, int, bool],
         ) -> _ImmediateFuture:
             assert callable(fn)
             return _ImmediateFuture(fn(job))

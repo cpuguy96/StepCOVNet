@@ -186,6 +186,84 @@ class StaticRunnersTest(unittest.TestCase):
         finally:
             static_runners.FUSED_ENSEMBLE_RUNNER_CACHE.clear()
 
+    def test_evict_stale_fused_runners_does_not_double_count_static_evictions(
+        self,
+    ) -> None:
+        exp = config.SelectionExperimentConfig(
+            dataset=config.SelectionDatasetConfig(training_index_path="idx.json"),
+            model=config.SelectionModelConfig(model_type=constants.MODEL_TYPE_ITGPT),
+            run=config.SelectionRunConfig(),
+        )
+        mdl = torch.nn.Linear(2, 2)
+        k_s1 = (1, 8, torch.float32, False, 0, 1, False, 4)
+        k_s2 = (2, 16, torch.float32, False, 0, 1, False, 4)
+        k_f1 = (32, 1024, (id(mdl),))
+        static_runners.FUSED_ENSEMBLE_RUNNER_CACHE.clear()
+        static_runners.STATIC_STEP_RUNNER_CACHE.pop(mdl, None)
+        try:
+            # Mixed eviction: 1 fused + 2 static -> total 3, stats delta must be 3 (not 5).
+            static_runners.FUSED_ENSEMBLE_RUNNER_CACHE[k_f1] = object()
+            static_runners.STATIC_STEP_RUNNER_CACHE[mdl] = {
+                k_s1: cast(static_runners.StaticMemberStepRunner, object()),
+                k_s2: cast(static_runners.StaticMemberStepRunner, object()),
+            }
+            before = static_runners.STATIC_STEP_RUNNER_STATS["evictions"]
+            evicted = static_runners.evict_stale_fused_runners(
+                None, [(mdl, exp)], device=torch.device("cpu")
+            )
+            self.assertEqual(evicted, 3)
+            self.assertEqual(
+                static_runners.STATIC_STEP_RUNNER_STATS["evictions"] - before, 3
+            )
+
+            # Static-only eviction: 0 fused + 2 static -> delta must be 2 (not 4).
+            static_runners.STATIC_STEP_RUNNER_CACHE[mdl] = {
+                k_s1: cast(static_runners.StaticMemberStepRunner, object()),
+                k_s2: cast(static_runners.StaticMemberStepRunner, object()),
+            }
+            before_static_only = static_runners.STATIC_STEP_RUNNER_STATS["evictions"]
+            with mock.patch("gc.collect", autospec=True, return_value=0) as mock_gc:
+                evicted_static = static_runners.evict_stale_fused_runners(
+                    None, [(mdl, exp)], device=torch.device("cpu")
+                )
+            self.assertEqual(evicted_static, 2)
+            self.assertEqual(
+                static_runners.STATIC_STEP_RUNNER_STATS["evictions"]
+                - before_static_only,
+                2,
+            )
+            mock_gc.assert_called_once()
+        finally:
+            static_runners.FUSED_ENSEMBLE_RUNNER_CACHE.clear()
+            static_runners.STATIC_STEP_RUNNER_CACHE.pop(mdl, None)
+
+    def test_evict_stale_static_runners_guards_cuda_empty_cache(self) -> None:
+        exp = config.SelectionExperimentConfig(
+            dataset=config.SelectionDatasetConfig(training_index_path="idx.json"),
+            model=config.SelectionModelConfig(model_type=constants.MODEL_TYPE_ITGPT),
+            run=config.SelectionRunConfig(),
+        )
+        mdl = torch.nn.Linear(2, 2)
+        static_runners.STATIC_STEP_RUNNER_CACHE[mdl] = {
+            (1, 8, torch.float32, False, 0, 1, False, 4): cast(
+                static_runners.StaticMemberStepRunner, object()
+            )
+        }
+        try:
+            with (
+                mock.patch(
+                    "torch.cuda.is_available", autospec=True, return_value=False
+                ),
+                mock.patch("torch.cuda.empty_cache", autospec=True) as mock_empty,
+            ):
+                evicted = static_runners.evict_stale_static_runners(
+                    [(mdl, exp)], b_cnt=2, bucket_len=16, device=torch.device("cuda")
+                )
+            self.assertEqual(evicted, 1)
+            mock_empty.assert_not_called()
+        finally:
+            static_runners.STATIC_STEP_RUNNER_CACHE.pop(mdl, None)
+
 
 if __name__ == "__main__":
     unittest.main()

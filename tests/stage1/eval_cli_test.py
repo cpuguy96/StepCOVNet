@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import pathlib
 import tempfile
+import types
 import unittest
 from unittest import mock
 
@@ -84,8 +85,13 @@ class EvalItgptPlacementScriptTest(unittest.TestCase):
             exp = config.ItgptExperimentConfig(
                 dataset=config.ItgptDatasetConfig(training_index_path="idx.json"),
             )
-            fake_model = mock.Mock()
-            fake_model.beat_vocab_patterns = None
+            fake_model = types.SimpleNamespace(
+                beat_vocab_patterns=None,
+                hold_event_head=False,
+                use_hold_duration_head=False,
+                hold_dur_head=None,
+                jump_event_head=False,
+            )
             with (
                 mock.patch.object(
                     eval_cli.config.ItgptExperimentConfig,
@@ -153,6 +159,8 @@ class EvalItgptPlacementScriptTest(unittest.TestCase):
         self.assertIs(spy_pred.call_args.kwargs["beat_hmm_params"], sentinel_hmm)
         self.assertIsNone(spy_pred.call_args.kwargs["beat_hmm_gamma_min"])
         self.assertIsNone(spy_pred.call_args.kwargs["beat_hmm_gamma_max"])
+        self.assertIsNone(spy_pred.call_args.kwargs["out_aux"])
+        self.assertFalse(spy_pred.call_args.kwargs["include_hold_probs"])
 
     def test_dynamic_hmm_cli_args_and_npz_transition_probs(self) -> None:
         sentinel_hmm = (
@@ -187,8 +195,13 @@ class EvalItgptPlacementScriptTest(unittest.TestCase):
             exp = config.ItgptExperimentConfig(
                 dataset=config.ItgptDatasetConfig(training_index_path="idx.json"),
             )
-            fake_model = mock.Mock()
-            fake_model.beat_vocab_patterns = None
+            fake_model = types.SimpleNamespace(
+                beat_vocab_patterns=None,
+                hold_event_head=False,
+                use_hold_duration_head=False,
+                hold_dur_head=None,
+                jump_event_head=False,
+            )
             fake_grounding = mock.Mock()
             fake_grounding.as_dict.return_value = {"zeros": {"n_pred": 0}}
             with (

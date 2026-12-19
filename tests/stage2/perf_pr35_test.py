@@ -495,12 +495,23 @@ class PerfPr35Test(unittest.TestCase):
                 },
             }
             fake_fr = {
+                "n_charts": 1.0,
+                "n_steps": 100.0,
+                "enforce_validity": 0.0,
                 "hard_validity": 1.0,
-                "n_violations": 0,
+                "n_violations": 0.0,
                 "arrow_dist_match": 0.9,
                 "note_kind_dist_match": 0.9,
+                "pred_hold_start_rate": 0.05,
+                "gt_hold_start_rate": 0.05,
+                "pred_jump_rate": 0.1,
+                "gt_jump_rate": 0.1,
+                "pred_repeat_rate": 0.08,
+                "gt_repeat_rate": 0.08,
                 "pred_fast_jack_rate": 0.02,
                 "gt_fast_jack_rate": 0.02,
+                "pred_panel_entropy": 1.8,
+                "gt_panel_entropy": 1.8,
             }
 
             with (

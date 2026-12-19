@@ -468,7 +468,7 @@ def evict_stale_static_runners(
     if evicted > 0:
         STATIC_STEP_RUNNER_STATS["evictions"] += evicted
         gc.collect()
-        if device.type == "cuda":
+        if device.type == "cuda" and torch.cuda.is_available():
             torch.cuda.empty_cache()
     return evicted
 
@@ -535,19 +535,19 @@ def evict_stale_fused_runners(
         if overflow > 0:
             evict_keys.extend(kept_candidates[:overflow])
 
-    evicted = 0
+    evicted_fused = 0
     evicted_compiled = False
     for k in evict_keys:
         popped = FUSED_ENSEMBLE_RUNNER_CACHE.pop(k, None)
         if popped is not None and bool(getattr(popped, "use_compile", False)):
             evicted_compiled = True
         del popped
-        evicted += 1
-    evicted += evict_stale_static_runners(
+        evicted_fused += 1
+    evicted_static = evict_stale_static_runners(
         loaded_models, b_cnt=-1, bucket_len=-1, device=device
     )
-    if evicted > 0:
-        STATIC_STEP_RUNNER_STATS["evictions"] += evicted
+    if evicted_fused > 0:
+        STATIC_STEP_RUNNER_STATS["evictions"] += evicted_fused
         gc.collect()
         if device.type == "cuda" and torch.cuda.is_available():
             torch.cuda.empty_cache()
@@ -560,7 +560,7 @@ def evict_stale_fused_runners(
             gc.collect()
             if device.type == "cuda" and torch.cuda.is_available():
                 torch.cuda.empty_cache()
-    return evicted
+    return evicted_fused + evicted_static
 
 
 def alloc_pinned_host_pair(
