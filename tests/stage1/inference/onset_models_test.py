@@ -585,6 +585,98 @@ class OnsetModelsTest(unittest.TestCase):
             self.assertEqual(fused.ndim, 4)
             np.testing.assert_array_equal(fused, ref_fused)
 
+    def test_prepare_beat_ssl_preserve_fp16_and_memoizes_beat_sync(self) -> None:
+        import pathlib
+        import tempfile
+
+        grid = beat_grid.BeatGrid(
+            beat_times=np.array([0.0, 0.5, 1.0, 1.5, 2.0], dtype=np.float64),
+            downbeat_times=np.array([0.0], dtype=np.float64),
+            bpm=120.0,
+            tracker=beat_grid.TRACKER_LIBROSA,
+        )
+        rng = np.random.default_rng(123)
+        prim = rng.standard_normal((250, 8)).astype(np.float16)
+        sec = rng.standard_normal((250, 6)).astype(np.float16)
+        tert = rng.standard_normal((250, 4)).astype(np.float16)
+
+        class _SslMember:
+            def __init__(self, sfx: str, sec_sfx: str, tert_sfx: str) -> None:
+                self.n_frames_per_beat = 48
+                self.mert_cache_suffix = sfx
+                self.secondary_mert_cache_suffix = sec_sfx
+                self.tertiary_mert_cache_suffix = tert_sfx
+                self.preserve_primary_layers = True
+
+        ens = onset_models.OnsetEnsembleModelWrapper(
+            models=(
+                _SslMember(".omar_rq.npy", ".muq.npy", ".mert_t.npy"),
+                _SslMember(".omar_rq.npy", ".muq.npy", ""),
+            ),
+            weights=(0.5, 0.5),
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            audio_p = pathlib.Path(tmp) / "song.ogg"
+            audio_p.write_bytes(b"")
+            np.save(audio_p.with_suffix(".omar_rq.npy"), prim)
+            np.save(audio_p.with_suffix(".muq.npy"), sec)
+            np.save(audio_p.with_suffix(".mert_t.npy"), tert)
+
+            loaded_fp16 = onset_models.load_or_extract_mert_for_audio(
+                str(audio_p),
+                mert_cache_suffix=".omar_rq.npy",
+                preserve_fp16=True,
+                use_mert_cache=False,
+            )
+            self.assertEqual(loaded_fp16.dtype, np.float16)
+
+            loaded_fp32 = onset_models.load_or_extract_mert_for_audio(
+                str(audio_p),
+                mert_cache_suffix=".omar_rq.npy",
+                preserve_fp16=False,
+                use_mert_cache=False,
+            )
+            self.assertEqual(loaded_fp32.dtype, np.float32)
+
+            real_b2m = ddcl_features.beats_to_mert_tensor
+            calls = {"n": 0}
+
+            def _counting_b2m(*args: object, **kwargs: object) -> np.ndarray:
+                calls["n"] += 1
+                return real_b2m(*args, **kwargs)  # type: ignore[arg-type]
+
+            with mock.patch.object(
+                ddcl_features,
+                "beats_to_mert_tensor",
+                side_effect=_counting_b2m,
+            ):
+                p16, _, by16 = onset_models.prepare_beat_ssl_for_onset_model(
+                    str(audio_p),
+                    grid,
+                    ens,
+                    mert_layers=(2, 6, 10, 16),
+                    mert_cache_suffix=".omar_rq.npy",
+                    device="cpu",
+                    use_mert_cache=False,
+                    out_dtype=np.float16,
+                )
+            p32, _, by32 = onset_models.prepare_beat_ssl_for_onset_model(
+                str(audio_p),
+                grid,
+                ens,
+                mert_layers=(2, 6, 10, 16),
+                mert_cache_suffix=".omar_rq.npy",
+                device="cpu",
+                use_mert_cache=False,
+                out_dtype=np.float32,
+            )
+            # 3 unique suffixes synced once each (not 5 calls across Tri + Dual).
+            self.assertEqual(calls["n"], 3)
+            self.assertEqual(p16.dtype, np.float16)
+            for key in by16:
+                np.testing.assert_array_equal(by16[key], by32[key].astype(np.float16))
+            np.testing.assert_array_equal(p16, p32.astype(np.float16))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -10,8 +10,9 @@ import time
 from typing import Any
 
 import numpy as np
+import torch
 
-from stepcovnet import beat_tracking
+from stepcovnet import beat_tracking, runtime
 from stepcovnet.beat_tracking import onset_envelope
 from stepcovnet.e2e_eval import stage1_cache, stage2_packing, types
 from stepcovnet.e2e_eval import watchdog as watchdog_mod
@@ -609,10 +610,78 @@ def resolve_phase1_for_songs(
         if use_prefetch
         else None
     )
+
+    def _collect_ssl_suffixes(model_obj: Any) -> tuple[str, ...]:
+        if model_obj is None:
+            return ()
+        members = (
+            list(model_obj.models)
+            if isinstance(model_obj, stage1_inference.OnsetEnsembleModelWrapper)
+            and model_obj.models
+            else [model_obj]
+        )
+        seen: list[str] = []
+        default_sfx = beat_tracking.DEFAULT_MERT_CACHE_SUFFIX
+        for member in members:
+            for sfx in (
+                onset_models.resolve_member_mert_suffix(member, default_sfx),
+                onset_models.resolve_member_secondary_mert_suffix(member),
+                onset_models.resolve_member_tertiary_mert_suffix(member),
+            ):
+                if sfx and sfx not in seen:
+                    seen.append(sfx)
+        return tuple(seen)
+
+    prefetch_ssl_suffixes = _collect_ssl_suffixes(onset_model)
+    prefetch_44k_audio = bool(
+        onset_model is not None
+        and onset_models.needs_spectral48_44k_transient(onset_model)
+    )
+    prefetch_22k_audio = bool(
+        onset_model is not None and onset_models.needs_spectral48_transient(onset_model)
+    )
+    prefetch_preserve_fp16 = False
+    if prefetch_executor is not None and prefetch_ssl_suffixes:
+        with contextlib.suppress(Exception):
+            target_dev_obj = runtime.resolve_device(device)
+            prefetch_preserve_fp16 = bool(
+                target_dev_obj.type == "cuda"
+                and runtime.resolve_amp_dtype("auto", target_dev_obj) == torch.float16
+            )
+
+    def _prefetch_song_io(
+        audio_path: str,
+    ) -> tuple[tuple[np.ndarray, np.ndarray, float] | None, dict[str, np.ndarray]]:
+        rms_res = onset_envelope.load_audio_rms_envelope(audio_path)
+        ssl_res: dict[str, np.ndarray] = {}
+        base = pathlib.Path(audio_path)
+        for sfx in prefetch_ssl_suffixes:
+            if base.with_suffix(sfx).is_file():
+                with contextlib.suppress(Exception):
+                    ssl_res[sfx] = onset_models.load_or_extract_mert_for_audio(
+                        audio_path,
+                        mert_cache_suffix=sfx,
+                        device="cpu",
+                        use_mert_cache=decoding.use_mert_cache,
+                        preserve_fp16=prefetch_preserve_fp16,
+                    )
+        if prefetch_44k_audio:
+            with contextlib.suppress(Exception):
+                beat_tracking.load_mono_audio_cached(audio_path, sr=44100)
+        if prefetch_22k_audio:
+            with contextlib.suppress(Exception):
+                beat_tracking.load_mono_audio_cached(audio_path, sr=22050)
+        return rms_res, ssl_res
+
     pending_prefetch: (
         tuple[
             str,
-            concurrent.futures.Future[tuple[np.ndarray, np.ndarray, float] | None],
+            concurrent.futures.Future[
+                tuple[
+                    tuple[np.ndarray, np.ndarray, float] | None,
+                    dict[str, np.ndarray],
+                ]
+            ],
         ]
         | None
     ) = None
@@ -620,20 +689,19 @@ def resolve_phase1_for_songs(
     try:
         for song_idx, song in enumerate(song_groups, start=1):
             prefetched_rms: tuple[np.ndarray, np.ndarray, float] | None = None
+            prefetched_ssl: dict[str, np.ndarray] = {}
             if pending_prefetch is not None:
                 pf_path, pf_fut = pending_prefetch
                 pending_prefetch = None
                 if pf_path == str(song.audio_path):
                     with contextlib.suppress(Exception):
-                        prefetched_rms = pf_fut.result()
+                        prefetched_rms, prefetched_ssl = pf_fut.result()
             if prefetch_executor is not None and prev_had_miss and song_idx < n_total:
                 next_audio = song_groups[song_idx].audio_path
                 if next_audio and pathlib.Path(next_audio).is_file():
                     pending_prefetch = (
                         str(next_audio),
-                        prefetch_executor.submit(
-                            onset_envelope.load_audio_rms_envelope, next_audio
-                        ),
+                        prefetch_executor.submit(_prefetch_song_io, str(next_audio)),
                     )
             grids_by_mode: dict[str, beat_tracking.BeatGrid] = {}
             onsets_by_mode: dict[str, list[np.ndarray]] = {}
@@ -644,10 +712,13 @@ def resolve_phase1_for_songs(
             song_s1 = 0.0
             misses_before = int(cache.cache_misses)
             with onset_models.song_phase1_cache_scope():
-                if prefetched_rms is not None:
-                    phase1_cache = onset_models.get_active_phase1_audio_cache()
-                    if phase1_cache is not None:
+                phase1_cache = onset_models.get_active_phase1_audio_cache()
+                if phase1_cache is not None:
+                    if prefetched_rms is not None:
                         phase1_cache["rms_env"][str(song.audio_path)] = prefetched_rms
+                    for sfx, arr in prefetched_ssl.items():
+                        phase1_cache["raw_ssl"][(str(song.audio_path), sfx)] = arr
+                prefetched_ssl.clear()
                 for mode in modes:
                     t_bt = time.monotonic()
                     grid = resolve_grid_for_mode(

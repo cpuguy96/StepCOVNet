@@ -58,6 +58,7 @@ def load_or_extract_mert_for_audio(
     device: str = "cpu",
     use_mert_cache: bool = True,
     mert_cache_dir: str | pathlib.Path | None = None,
+    preserve_fp16: bool = False,
 ) -> np.ndarray:
     """Load sibling or audio-hash cached MERT features if present, else extract.
 
@@ -68,14 +69,18 @@ def load_or_extract_mert_for_audio(
         device: Device string for MERT extraction when uncached.
         use_mert_cache: Whether to read/write the shared audio-hash MERT cache.
         mert_cache_dir: Optional override directory for the shared MERT cache.
+        preserve_fp16: If True and sibling cache is ``float16``, keep ``float16``
+            to avoid redundant ``fp16 -> fp32 -> fp16`` copies.
 
     Returns:
-        2-D float32 MERT feature array of shape ``(n_frames, hidden_dim)``.
+        2-D (or 3-D) MERT feature array of shape ``(n_frames, [n_layers,] hidden_dim)``.
     """
     sibling = pathlib.Path(audio_path).with_suffix(mert_cache_suffix)
     if sibling.is_file():
         return ddcl_features.load_mert_features(
-            audio_path, cache_suffix=mert_cache_suffix
+            audio_path,
+            cache_suffix=mert_cache_suffix,
+            preserve_fp16=preserve_fp16,
         )
     cache_dir: str | pathlib.Path | None = None
     if use_mert_cache:
@@ -574,6 +579,7 @@ def prepare_beat_ssl_for_onset_model(
 
     raw_by_suffix: dict[str, np.ndarray] = {}
     raw_reduced_by_key: dict[tuple[str, bool, bool], np.ndarray] = {}
+    beat_by_key: dict[tuple[str, bool, bool, int], np.ndarray] = {}
     by_suffix_nf: dict[tuple[str, int], np.ndarray] = {}
     primary_sfx, primary_sec_sfx, primary_tert_sfx, primary_nf = pair_order[0]
     by_nf_primary: dict[int, np.ndarray] = {}
@@ -584,6 +590,7 @@ def prepare_beat_ssl_for_onset_model(
     )
     phase1_cache = get_active_phase1_audio_cache()
     eff_out_dtype = np.dtype(np.float32 if out_dtype is None else out_dtype)
+    want_fp16_load = eff_out_dtype == np.float16
 
     def _load_raw_ssl(sfx_name: str) -> np.ndarray:
         if sfx_name in raw_by_suffix:
@@ -594,17 +601,34 @@ def prepare_beat_ssl_for_onset_model(
             if ck in raw_cache:
                 raw_by_suffix[sfx_name] = raw_cache[ck]
                 return raw_by_suffix[sfx_name]
-        arr = load_fn(
-            audio_path,
-            mert_layers=mert_layers,
-            mert_cache_suffix=sfx_name,
-            device=device,
-            use_mert_cache=use_mert_cache,
-        )
+        load_kw: dict[str, Any] = {
+            "mert_layers": mert_layers,
+            "mert_cache_suffix": sfx_name,
+            "device": device,
+            "use_mert_cache": use_mert_cache,
+        }
+        if load_fn is load_or_extract_mert_for_audio:
+            load_kw["preserve_fp16"] = want_fp16_load
+        arr = load_fn(audio_path, **load_kw)
         raw_by_suffix[sfx_name] = arr
         if phase1_cache is not None:
             phase1_cache["raw_ssl"][(str(audio_path), sfx_name)] = arr
         return arr
+
+    def _beat_sync_ssl(sfx_name: str, *, reduce_layers: bool, nf: int) -> np.ndarray:
+        raw = _load_raw_ssl(sfx_name)
+        will_reduce = bool(reduce_layers and raw.ndim == 3)
+        narrow_to_fp16 = want_fp16_load and (will_reduce or raw.dtype == np.float32)
+        bk = (sfx_name, will_reduce, bool(narrow_to_fp16), int(nf))
+        cached_b = beat_by_key.get(bk)
+        if cached_b is not None:
+            return cached_b
+        prepped = _prep_raw_ssl(sfx_name, reduce_layers=reduce_layers)
+        synced = ddcl_features.beats_to_mert_tensor(
+            prepped, grid.beat_times_with_end, n_frames=nf
+        )
+        beat_by_key[bk] = synced
+        return synced
 
     def _prep_raw_ssl(sfx_name: str, *, reduce_layers: bool) -> np.ndarray:
         raw = _load_raw_ssl(sfx_name)
@@ -638,21 +662,12 @@ def prepare_beat_ssl_for_onset_model(
             all_same_3d_layers = raw_prim.ndim == 3 and all(
                 r.ndim == 3 and r.shape[1] == raw_prim.shape[1] for r in raw_extras
             )
-            prim_raw = _prep_raw_ssl(
-                sfx, reduce_layers=(not preserve and not all_same_3d_layers)
-            )
-            extra_raws = [
-                _prep_raw_ssl(s, reduce_layers=(not all_same_3d_layers))
-                for s in extra_suffixes
-            ]
-            prim_beats = ddcl_features.beats_to_mert_tensor(
-                prim_raw, grid.beat_times_with_end, n_frames=nf
+            prim_beats = _beat_sync_ssl(
+                sfx, reduce_layers=(not preserve and not all_same_3d_layers), nf=nf
             )
             extra_beats = [
-                ddcl_features.beats_to_mert_tensor(
-                    r, grid.beat_times_with_end, n_frames=nf
-                )
-                for r in extra_raws
+                _beat_sync_ssl(s, reduce_layers=(not all_same_3d_layers), nf=nf)
+                for s in extra_suffixes
             ]
             beat_arr = ddcl_features.fuse_beat_ssl_tensors(
                 prim_beats,
@@ -663,11 +678,7 @@ def prepare_beat_ssl_for_onset_model(
             )
             cache_key = _format_ssl_cache_key(sfx, sec_sfx, tert_sfx)
         else:
-            prim_beats = ddcl_features.beats_to_mert_tensor(
-                _prep_raw_ssl(sfx, reduce_layers=False),
-                grid.beat_times_with_end,
-                n_frames=nf,
-            )
+            prim_beats = _beat_sync_ssl(sfx, reduce_layers=False, nf=nf)
             beat_arr = prim_beats.astype(eff_out_dtype, copy=False)
             cache_key = sfx
         by_suffix_nf[(cache_key, nf)] = beat_arr
