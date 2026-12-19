@@ -323,7 +323,10 @@ class CacheStage1TeacherProbsTest(unittest.TestCase):
             )
             with (
                 mock.patch.object(
-                    pathlib.Path, "replace", side_effect=OSError("disk full")
+                    pathlib.Path,
+                    "replace",
+                    side_effect=OSError("disk full"),
+                    autospec=True,
                 ),
                 self.assertRaises(OSError),
             ):

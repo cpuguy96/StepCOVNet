@@ -496,16 +496,29 @@ def test_cli_main_forwards_preset_decoding_config() -> None:
         return _fake_gate_report()
 
     with (
-        mock.patch.object(dataset, "load_e2e_song_groups", return_value=songs),
-        mock.patch.object(presets, "load_preset", return_value=patched_preset),
         mock.patch.object(
-            preset_loading, "load_preset_stage1_model", return_value=object()
+            dataset, "load_e2e_song_groups", return_value=songs, autospec=True
         ),
         mock.patch.object(
-            preset_loading, "load_preset_stage2_model", return_value=object()
+            presets, "load_preset", return_value=patched_preset, autospec=True
         ),
         mock.patch.object(
-            adversarial_audio, "run_adversarial_invariance_gate", side_effect=fake_gate
+            preset_loading,
+            "load_preset_stage1_model",
+            return_value=object(),
+            autospec=True,
+        ),
+        mock.patch.object(
+            preset_loading,
+            "load_preset_stage2_model",
+            return_value=object(),
+            autospec=True,
+        ),
+        mock.patch.object(
+            adversarial_audio,
+            "run_adversarial_invariance_gate",
+            side_effect=fake_gate,
+            autospec=True,
         ),
     ):
         rc = mod.main(
@@ -574,16 +587,27 @@ def test_cli_rejects_explicit_positive_clip_sec_and_supports_cache_opt_in() -> N
 
     champion = presets.load_preset("champion")
     with (
-        mock.patch.object(dataset, "load_e2e_song_groups", return_value=songs),
-        mock.patch.object(presets, "load_preset", return_value=champion),
         mock.patch.object(
-            preset_loading, "load_preset_stage1_model", return_value=object()
+            dataset, "load_e2e_song_groups", return_value=songs, autospec=True
+        ),
+        mock.patch.object(presets, "load_preset", return_value=champion, autospec=True),
+        mock.patch.object(
+            preset_loading,
+            "load_preset_stage1_model",
+            return_value=object(),
+            autospec=True,
         ),
         mock.patch.object(
-            preset_loading, "load_preset_stage2_model", return_value=object()
+            preset_loading,
+            "load_preset_stage2_model",
+            return_value=object(),
+            autospec=True,
         ),
         mock.patch.object(
-            adversarial_audio, "run_adversarial_invariance_gate", side_effect=fake_gate
+            adversarial_audio,
+            "run_adversarial_invariance_gate",
+            side_effect=fake_gate,
+            autospec=True,
         ),
         pytest.warns(UserWarning, match="selection_fast_jack_penalty"),
     ):

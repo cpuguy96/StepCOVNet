@@ -144,22 +144,10 @@ def test_should_mmap_pooled_respects_env_overrides(
     target = tmp_path / "bundle.pooled.npy"
     target.write_bytes(b"x")
     fake_stat = mock.Mock(st_size=13 * _GIB)
-    with (
-        mock.patch.object(pathlib.Path, "stat", return_value=fake_stat),
-        mock.patch.object(
-            aux_disk_cache, "_available_ram_bytes", return_value=47 * _GIB
-        ),
-        mock.patch.dict(os.environ, {aux_disk_cache.POOLED_MMAP_ENV_VAR: "1"}),
-    ):
+    with mock.patch.dict(os.environ, {aux_disk_cache.POOLED_MMAP_ENV_VAR: "1"}):
         assert aux_disk_cache._should_mmap_pooled(target) is True
         assert aux_disk_cache._should_mmap_pooled(target, already_in_ram=True) is True
-    with (
-        mock.patch.object(pathlib.Path, "stat", return_value=fake_stat),
-        mock.patch.object(
-            aux_disk_cache, "_available_ram_bytes", return_value=6 * _GIB
-        ),
-        mock.patch.dict(os.environ, {aux_disk_cache.POOLED_MMAP_ENV_VAR: "0"}),
-    ):
+    with mock.patch.dict(os.environ, {aux_disk_cache.POOLED_MMAP_ENV_VAR: "0"}):
         assert aux_disk_cache._should_mmap_pooled(target) is False
     with (
         mock.patch.object(pathlib.Path, "stat", return_value=fake_stat),
@@ -268,14 +256,12 @@ def test_save_cached_aux_drops_page_cache_when_staying_in_ram(
         audio_radius=2,
         audio_cache_dtype="float16",
     )
-    fake_usage = mock.Mock(free=50 * _GIB)
     with (
-        mock.patch.object(aux_disk_cache.shutil, "disk_usage", return_value=fake_usage),
-        mock.patch.object(
-            aux_disk_cache, "_available_ram_bytes", return_value=32 * _GIB
+        mock.patch.dict(
+            os.environ, {aux_disk_cache.POOLED_RAM_HEADROOM_GIB_ENV_VAR: "0"}
         ),
         mock.patch.object(
-            aux_disk_cache, "_advise_dontneed", return_value=True
+            aux_disk_cache, "_advise_dontneed", return_value=True, autospec=True
         ) as spy_advise,
     ):
         _core_saved, pooled_saved = aux_disk_cache.save_cached_aux(
@@ -308,21 +294,14 @@ def test_save_cached_aux_casts_to_expected_dtype_and_overwrites_stale_pooled(
     pooled_path = tmp_path / "k5.pooled.npy"
     # Write a stale mismatched-dtype file first; save_cached_aux must overwrite it.
     np.save(pooled_path, np.zeros((8, 2, 4), dtype=np.float32))
-    fake_usage = mock.Mock(free=50 * _GIB)
-    with (
-        mock.patch.object(aux_disk_cache.shutil, "disk_usage", return_value=fake_usage),
-        mock.patch.object(
-            aux_disk_cache, "_available_ram_bytes", return_value=32 * _GIB
-        ),
-    ):
-        _core_saved, pooled_saved = aux_disk_cache.save_cached_aux(
-            tmp_path,
-            "k5",
-            [ch],
-            ds_cfg,
-            motif_k=0,
-            need_pooled=True,
-        )
+    _core_saved, pooled_saved = aux_disk_cache.save_cached_aux(
+        tmp_path,
+        "k5",
+        [ch],
+        ds_cfg,
+        motif_k=0,
+        need_pooled=True,
+    )
     assert pooled_saved is True
     saved = np.load(pooled_path, allow_pickle=False)
     assert saved.dtype == np.float16

@@ -471,16 +471,23 @@ def test_phase3_shard_dir_resume_and_background_aux_prefetch() -> None:
                 teacher_cache,
                 "cache_selection_teacher_logits",
                 side_effect=_fake_cache,
+                autospec=True,
             ),
             mock.patch.object(
-                aleatoric_kd_cache, "_peek_teacher_aux_sig", side_effect=_fake_peek
+                aleatoric_kd_cache,
+                "_peek_teacher_aux_sig",
+                side_effect=_fake_peek,
+                autospec=True,
             ),
             mock.patch.object(
                 aleatoric_kd_cache,
                 "_prefetch_selection_aux_disk_cache",
                 side_effect=_fake_prefetch,
+                autospec=True,
             ),
-            mock.patch.object(teacher_cache, "is_low_ram_host", return_value=False),
+            mock.patch.object(
+                teacher_cache, "is_low_ram_host", return_value=False, autospec=True
+            ),
         ):
             s1 = aleatoric_kd_cache._cache_or_reuse_teacher_shards(
                 [str(c0), str(c1), str(c2)],
@@ -589,31 +596,35 @@ def test_phase3_shard_dir_resume_and_background_aux_prefetch() -> None:
             )
             assert h1 != h2
 
-            # Failure during shard write cleans up the temporary .tmp.npz file.
-            c3 = tmp_p / "m_mert_fail" / "best_ema.pt"
-            c3.parent.mkdir(parents=True, exist_ok=True)
-            c3.write_bytes(b"fail" * 8)
-            with (
-                mock.patch.object(
-                    teacher_cache,
-                    "cache_selection_teacher_logits",
-                    side_effect=RuntimeError("boom"),
-                ),
-                pytest.raises(RuntimeError, match="boom"),
-            ):
-                aleatoric_kd_cache._cache_or_reuse_teacher_shards(
-                    [str(c3)],
-                    shard_dir=shard_dir,
-                    split="train",
-                    k4_tta=False,
-                    dataset_config_path="",
-                    device="cpu",
-                    max_charts=2,
-                    batch_size=2,
-                    prefetch_next_aux=False,
-                    persistent=True,
-                )
-            assert list(shard_dir.glob("*.tmp.npz")) == []
+        # Failure during shard write cleans up the temporary .tmp.npz file.
+        c3 = tmp_p / "m_mert_fail" / "best_ema.pt"
+        c3.parent.mkdir(parents=True, exist_ok=True)
+        c3.write_bytes(b"fail" * 8)
+        with (
+            mock.patch.object(
+                teacher_cache,
+                "cache_selection_teacher_logits",
+                side_effect=RuntimeError("boom"),
+                autospec=True,
+            ),
+            mock.patch.object(
+                teacher_cache, "is_low_ram_host", return_value=False, autospec=True
+            ),
+            pytest.raises(RuntimeError, match="boom"),
+        ):
+            aleatoric_kd_cache._cache_or_reuse_teacher_shards(
+                [str(c3)],
+                shard_dir=shard_dir,
+                split="train",
+                k4_tta=False,
+                dataset_config_path="",
+                device="cpu",
+                max_charts=2,
+                batch_size=2,
+                prefetch_next_aux=False,
+                persistent=True,
+            )
+        assert list(shard_dir.glob("*.tmp.npz")) == []
 
 
 def test_prefetch_selection_aux_writes_real_disk_cache(
@@ -644,14 +655,18 @@ def test_prefetch_selection_aux_writes_real_disk_cache(
         monkeypatch.setenv(aux_disk_cache.AUX_CACHE_ENV_VAR, str(cache_dir))
 
         # Low-RAM host skips prefetch completely (no cache files written).
-        with mock.patch.object(teacher_cache, "is_low_ram_host", return_value=True):
+        with mock.patch.object(
+            teacher_cache, "is_low_ram_host", return_value=True, autospec=True
+        ):
             assert not aleatoric_kd_cache._prefetch_selection_aux_disk_cache(
                 ckpt_p, split="train"
             )
         assert list(cache_dir.rglob("*")) == []
 
         # Normal host runs real precompute_selection_aux and writes disk cache files.
-        with mock.patch.object(teacher_cache, "is_low_ram_host", return_value=False):
+        with mock.patch.object(
+            teacher_cache, "is_low_ram_host", return_value=False, autospec=True
+        ):
             assert aleatoric_kd_cache._prefetch_selection_aux_disk_cache(
                 ckpt_p, split="train"
             )
@@ -890,7 +905,9 @@ def test_ood_firewall_checkpoints_source_manifests_and_full_song_key() -> None:
         models.save_selection_checkpoint(mdl, base_exp, p_a)
         models.save_selection_checkpoint(mdl, base_exp, p_b)
         with (
-            mock.patch.object(teacher_cache, "is_low_ram_host", return_value=True),
+            mock.patch.object(
+                teacher_cache, "is_low_ram_host", return_value=True, autospec=True
+            ),
             mock.patch.object(
                 teacher_cache,
                 "cache_selection_teacher_logits",
@@ -905,6 +922,7 @@ def test_ood_firewall_checkpoints_source_manifests_and_full_song_key() -> None:
                         blend_mode="probs",
                     ),
                 ),
+                autospec=True,
             ),
         ):
             aleatoric_kd_cache._cache_or_reuse_teacher_shards(

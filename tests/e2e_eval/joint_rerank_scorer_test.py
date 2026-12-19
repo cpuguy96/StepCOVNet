@@ -235,7 +235,9 @@ def test_lambda_zero_bit_exact_parity_skips_rerank() -> None:
         gt_beats=np.array([1.0], dtype=np.float64),
     )
     cfg = e2e_eval.E2eDecodingConfig(joint_rerank_lambda=0.0)
-    with mock.patch.object(joint_rerank_scorer, "rerank_chart_onsets") as mock_rerank:
+    with mock.patch.object(
+        joint_rerank_scorer, "rerank_chart_onsets", autospec=True
+    ) as mock_rerank:
         out_o, out_hp, out_he, out_jp, out_sp = (
             joint_rerank_scorer.maybe_rerank_and_align_chart(
                 mode=e2e_eval.MODE_E2E,
@@ -530,6 +532,7 @@ def test_truncated_history_preserves_hold_state_and_target_density() -> None:
         joint_rerank_scorer.batch_dispatch,
         "predict_charts_logits_batched",
         side_effect=_capture_batch,
+        autospec=True,
     ):
         scorer = joint_rerank_scorer.build_stage2_window_scorer(
             wrapper,
@@ -628,7 +631,10 @@ def test_maybe_rerank_and_align_chart_forwards_device() -> None:
     )
     cfg = e2e_eval.E2eDecodingConfig(joint_rerank_lambda=0.35)
     with mock.patch.object(
-        joint_rerank_scorer, "rerank_chart_onsets", return_value=(base_onsets, None)
+        joint_rerank_scorer,
+        "rerank_chart_onsets",
+        return_value=(base_onsets, None),
+        autospec=True,
     ) as mock_rr:
         joint_rerank_scorer.maybe_rerank_and_align_chart(
             mode=e2e_eval.MODE_E2E,
