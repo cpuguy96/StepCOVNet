@@ -181,6 +181,7 @@ def step_batched_beam_ensemble_logits(
                     device=device,
                     amp_dtype=prep.amp_dtype,
                     act_dtype=prep.act_dtype,
+                    use_compile=bool(prep.compile_step_inductor),
                 )
                 if cand_r is not None and id(cand_r) not in used_runner_ids:
                     runner = cand_r

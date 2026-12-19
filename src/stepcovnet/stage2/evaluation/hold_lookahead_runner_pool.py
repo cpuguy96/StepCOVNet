@@ -341,6 +341,8 @@ def init_lookahead_beam_caches_and_runners(
     step_idx: int,
     member_indices: Sequence[int] | None,
     enable_runners: bool,
+    peak_beams: int | None = None,
+    use_compile: bool = False,
 ) -> tuple[
     list[dict[str, Any]],
     torch.Tensor | None,
@@ -356,6 +358,7 @@ def init_lookahead_beam_caches_and_runners(
         None
     ] * len(eff_indices)
     n_beams = len(beam_orig_b)
+    alloc_beams = max(n_beams, int(peak_beams)) if peak_beams is not None else n_beams
     if not (
         enable_runners
         and device.type == "cuda"
@@ -389,11 +392,12 @@ def init_lookahead_beam_caches_and_runners(
         runner = get_or_create_lookahead_runner(
             mp,
             src_c,
-            n_beams=n_beams,
+            n_beams=alloc_beams,
             bucket_len=bucket_len,
             device=device,
             amp_dtype=amp_dtype,
             act_dtype=act_dtype,
+            use_compile=use_compile,
         )
         if (
             runner is not None
@@ -438,6 +442,7 @@ def gather_lookahead_active_caches(
     active_runners: list[hold_lookahead_runner.StaticLookaheadStepRunner | None],
     device: torch.device,
     member_indices: Sequence[int] | None,
+    step_idx: int | None = None,
 ) -> tuple[list[dict[str, Any]], torch.Tensor | None]:
     """Reorder surviving beams in-place for runner-owned caches, dynamically otherwise."""
     if not any(r is not None for r in active_runners):
@@ -447,6 +452,7 @@ def gather_lookahead_active_caches(
             cur_meta,
             row_sel,
             device=device,
+            step_idx=step_idx,
             member_indices=member_indices,
         )
     eff_indices = (
@@ -484,6 +490,7 @@ def gather_lookahead_active_caches(
                 cur_caches[pos_i],
                 row_sel,
                 device=device,
+                step_idx=step_idx,
                 precomputed_idx_b=idx_b,
                 precomputed_idx_stream_k4=r_stream,
             )

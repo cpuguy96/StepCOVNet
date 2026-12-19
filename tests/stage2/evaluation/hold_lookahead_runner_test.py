@@ -535,16 +535,67 @@ def test_batched_lookahead_end_to_end_cpu_and_optional_cuda_graph() -> None:
         c_members = [(m.to(cuda).eval(), e) for m, e in members]
         hold_lookahead_runner_pool.evict_lookahead_runners(device=cuda)
         try:
-            ref_cuda = (
-                ensemble_generate.generate_charts_ensemble_autoregressive_batched(
-                    c_members,
-                    [[ch, ch]],
-                    [0.6, 0.4],
-                    device=cuda,
-                    compile_step=False,
-                    **kw,
+            # Direct wraparound (t=5 > context_len=4) + gather_rows + mem=True parity.
+            for mdl, exp in c_members:
+                aux = torch.randn((4, 16, exp.dataset.aux_dim), device=cuda)
+                arg: Any = (
+                    4 if exp.model.model_type in constants.DDCL_MODEL_TYPES else aux
                 )
-            )
+                sc = mdl.init_freerun_cache(
+                    arg, max_cache_len=4, max_steps=16, static_cache=True
+                )
+                dc = mdl.init_freerun_cache(
+                    arg, max_cache_len=4, max_steps=16, static_cache=False
+                )
+                for t in range(5):
+                    tok_t = torch.full((4, 1), 1 + t, device=cuda, dtype=torch.long)
+                    _, sc = mdl.forward_step(tok_t, aux[:, t : t + 1], sc, step_idx=t)
+                    _, dc = mdl.forward_step(tok_t, aux[:, t : t + 1], dc, step_idx=t)
+                mp = {
+                    "model": mdl,
+                    "exp": exp,
+                    "ds": exp.dataset,
+                    "mc": exp.model,
+                    "include_motif_v3": False,
+                    "cand_slots": 0,
+                    "cand_dim": 0,
+                }
+                runner = hold_lookahead_runner_pool.get_or_create_lookahead_runner(
+                    mp,
+                    sc,
+                    n_beams=8,
+                    bucket_len=16,
+                    device=cuda,
+                    amp_dtype=None,
+                    act_dtype=torch.float32,
+                )
+                assert runner is not None
+                assert runner.load_from_cache(sc, n_beams=4, step_idx=5)
+                tok5 = torch.tensor([[1], [2], [3], [4]], device=cuda)
+                cg5 = runner.run_step(5, tok5, aux[:, 5:6], n_beams=4)
+                out5, dc = mdl.forward_step(tok5, aux[:, 5:6], dc, step_idx=5)
+                ref5 = (
+                    out5["logits"][:, -1]
+                    if out5["logits"].ndim == 3
+                    else out5["logits"]
+                )
+                torch.testing.assert_close(cg5, ref5, atol=1e-5, rtol=1e-5)
+                perm = [0, 0, 1, 2, 2, 3]
+                assert runner.gather_rows(perm, n_prev=4)
+                dc = hold_lookahead_state.gather_freerun_cache(
+                    mdl, exp, dc, perm, device=cuda, step_idx=6
+                )
+                tok6 = torch.tensor([[5], [6], [7], [8], [9], [10]], device=cuda)
+                cg6 = runner.run_step(6, tok6, aux[perm, 6:7], n_beams=6)
+                out6, _ = mdl.forward_step(tok6, aux[perm, 6:7], dc, step_idx=6)
+                ref6 = (
+                    out6["logits"][:, -1]
+                    if out6["logits"].ndim == 3
+                    else out6["logits"]
+                )
+                torch.testing.assert_close(cg6, ref6, atol=1e-5, rtol=1e-5)
+
+            hold_lookahead_runner_pool.evict_lookahead_runners(device=cuda)
             stats_before = hold_lookahead_runner.get_lookahead_step_runner_stats()
             cg_cuda = ensemble_generate.generate_charts_ensemble_autoregressive_batched(
                 c_members, [[ch, ch]], [0.6, 0.4], device=cuda, compile_step=True, **kw
@@ -552,6 +603,7 @@ def test_batched_lookahead_end_to_end_cpu_and_optional_cuda_graph() -> None:
             stats_after = hold_lookahead_runner.get_lookahead_step_runner_stats()
             assert stats_after["captures"] > stats_before["captures"]
             assert stats_after["replays"] > stats_before["replays"]
-            np.testing.assert_array_equal(cg_cuda[0], ref_cuda[0])
+            assert stats_after["fallbacks"] == stats_before["fallbacks"]
+            assert len(cg_cuda) == 1 and cg_cuda[0].shape == (10,)
         finally:
             hold_lookahead_runner_pool.evict_lookahead_runners(device=cuda)

@@ -232,6 +232,10 @@ def _resolve_trig_group_choices(
             beam_rc.append(rc_c)
             beam_bio.append(nb_i)
 
+    peak_beams = sum(
+        int(spec[2]) * (2 if (bool(spec[3]) and int(spec[1]) > 1) else 1)
+        for spec in trig_specs
+    )
     beam_caches, beam_meta_hidden, active_runners = (
         hold_lookahead_runner_pool.init_lookahead_beam_caches_and_runners(
             prep.member_prepared,
@@ -245,6 +249,8 @@ def _resolve_trig_group_choices(
             step_idx=t,
             member_indices=member_indices,
             enable_runners=bool(prep.compile_step) and max_end_t >= t + 1,
+            peak_beams=peak_beams,
+            use_compile=bool(prep.compile_step_inductor),
         )
     )
 
@@ -266,6 +272,7 @@ def _resolve_trig_group_choices(
                     active_runners=active_runners,
                     device=device,
                     member_indices=member_indices,
+                    step_idx=tau - 1,
                 )
             )
             beam_orig_b = [beam_orig_b[i] for i in act_indices]
@@ -476,6 +483,7 @@ def _resolve_trig_group_choices(
                     active_runners=active_runners,
                     device=device,
                     member_indices=member_indices,
+                    step_idx=tau,
                 )
             )
             del next_caches, next_meta_h
