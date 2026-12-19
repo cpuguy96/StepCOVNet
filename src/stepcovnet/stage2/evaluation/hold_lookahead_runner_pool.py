@@ -33,11 +33,11 @@ def _sync_gc_empty_cache(device: torch.device | None) -> None:
     """
     is_cuda = device is not None and device.type == "cuda" and torch.cuda.is_available()
     if is_cuda:
-        with contextlib.suppress(RuntimeError):
+        with contextlib.suppress(RuntimeError, AssertionError):
             torch.cuda.synchronize(device)
     gc.collect()
     if is_cuda:
-        with contextlib.suppress(RuntimeError):
+        with contextlib.suppress(RuntimeError, AssertionError):
             torch.cuda.empty_cache()
 
 

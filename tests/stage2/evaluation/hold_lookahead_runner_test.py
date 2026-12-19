@@ -848,29 +848,33 @@ def test_two_superbatch_cuda_runner_reuse_and_shape_change_parity() -> None:
 
 
 def test_evict_single_runner_suppresses_cuda_cleanup_runtime_error() -> None:
-    mdl = torch.nn.Linear(4, 4)
-    fake_runner = mock.MagicMock()
-    fake_runner.model = mdl
-    hold_lookahead_runner.LOOKAHEAD_STEP_RUNNER_CACHE[mdl] = {
-        (4, ("sig",)): fake_runner
-    }
-    try:
-        with (
-            mock.patch.object(torch.cuda, "is_available", return_value=True),
-            mock.patch.object(
-                torch.cuda,
-                "synchronize",
-                side_effect=RuntimeError("No CUDA GPUs are available"),
-            ),
-            mock.patch.object(
-                torch.cuda,
-                "empty_cache",
-                side_effect=RuntimeError("CUDA error"),
-            ),
-        ):
-            assert hold_lookahead_runner_pool.evict_single_lookahead_runner(
-                fake_runner, device=torch.device("cuda:0")
-            )
-        assert not hold_lookahead_runner.LOOKAHEAD_STEP_RUNNER_CACHE.get(mdl)
-    finally:
-        hold_lookahead_runner.LOOKAHEAD_STEP_RUNNER_CACHE.pop(mdl, None)
+    for exc_type, msg in (
+        (RuntimeError, "No CUDA GPUs are available"),
+        (AssertionError, "Torch not compiled with CUDA enabled"),
+    ):
+        mdl = torch.nn.Linear(4, 4)
+        fake_runner = mock.MagicMock()
+        fake_runner.model = mdl
+        hold_lookahead_runner.LOOKAHEAD_STEP_RUNNER_CACHE[mdl] = {
+            (4, ("sig",)): fake_runner
+        }
+        try:
+            with (
+                mock.patch.object(torch.cuda, "is_available", return_value=True),
+                mock.patch.object(
+                    torch.cuda,
+                    "synchronize",
+                    side_effect=exc_type(msg),
+                ),
+                mock.patch.object(
+                    torch.cuda,
+                    "empty_cache",
+                    side_effect=exc_type(msg),
+                ),
+            ):
+                assert hold_lookahead_runner_pool.evict_single_lookahead_runner(
+                    fake_runner, device=torch.device("cuda:0")
+                )
+            assert not hold_lookahead_runner.LOOKAHEAD_STEP_RUNNER_CACHE.get(mdl)
+        finally:
+            hold_lookahead_runner.LOOKAHEAD_STEP_RUNNER_CACHE.pop(mdl, None)
