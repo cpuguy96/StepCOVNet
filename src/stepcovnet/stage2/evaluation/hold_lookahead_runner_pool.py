@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import contextlib
 import gc
 from collections.abc import Sequence
 from typing import Any
@@ -25,20 +24,18 @@ _MAX_RUNNERS_PER_MODEL = 4
 
 
 def _sync_gc_empty_cache(device: torch.device | None) -> None:
-    """Drain queued CUDA work, collect evicted runners, and release cached VRAM.
-
-    Suppresses CUDA runtime errors during cleanup so eviction inside an
-    exception handler (or under CPU-only mocked-CUDA tests) never masks the
-    original error.
-    """
-    is_cuda = device is not None and device.type == "cuda" and torch.cuda.is_available()
+    """Drain queued CUDA work, collect evicted runners, and release cached VRAM."""
+    is_cuda = (
+        device is not None
+        and device.type == "cuda"
+        and torch.version.cuda is not None
+        and torch.cuda.is_available()
+    )
     if is_cuda:
-        with contextlib.suppress(RuntimeError, AssertionError):
-            torch.cuda.synchronize(device)
+        torch.cuda.synchronize(device)
     gc.collect()
     if is_cuda:
-        with contextlib.suppress(RuntimeError, AssertionError):
-            torch.cuda.empty_cache()
+        torch.cuda.empty_cache()
 
 
 def _cache_signature(

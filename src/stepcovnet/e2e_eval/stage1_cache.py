@@ -6,11 +6,33 @@ import collections.abc
 import hashlib
 import json
 import pathlib
+import tempfile
 
 import numpy as np
 
 from stepcovnet import beat_tracking
 from stepcovnet.e2e_eval import types
+
+
+def _atomic_save_npy(path: pathlib.Path, arr: np.ndarray) -> None:
+    """Atomically write ``arr`` to ``path`` via a sibling temp file and ``replace``."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path: pathlib.Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            dir=path.parent,
+            prefix=f".{path.stem}.",
+            suffix=".tmp.npy",
+            delete=False,
+        ) as tmp_file:
+            tmp_path = pathlib.Path(tmp_file.name)
+            np.save(tmp_file, arr)
+            tmp_file.flush()
+        tmp_path.replace(path)
+        tmp_path = None
+    finally:
+        if tmp_path is not None:
+            tmp_path.unlink(missing_ok=True)
 
 
 def extend_onset_fingerprint(
@@ -392,8 +414,7 @@ class E2eStage1Cache:
         )
         if path is None:
             return
-        path.parent.mkdir(parents=True, exist_ok=True)
-        np.save(path, np.asarray(onsets, dtype=np.float64).reshape(-1))
+        _atomic_save_npy(path, np.asarray(onsets, dtype=np.float64).reshape(-1))
 
     def _load_chart_float32(
         self,
@@ -453,8 +474,7 @@ class E2eStage1Cache:
         )
         if path is None:
             return
-        path.parent.mkdir(parents=True, exist_ok=True)
-        np.save(path, np.asarray(values, dtype=np.float32).reshape(-1))
+        _atomic_save_npy(path, np.asarray(values, dtype=np.float32).reshape(-1))
 
     def load_hold_probs(
         self,
@@ -712,8 +732,7 @@ class E2eStage1Cache:
         )
         if path is None:
             return
-        path.parent.mkdir(parents=True, exist_ok=True)
-        np.save(path, arr)
+        _atomic_save_npy(path, arr)
 
 
 __all__ = ["E2eStage1Cache", "extend_onset_fingerprint"]

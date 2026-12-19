@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import pathlib
 from typing import Any
 
@@ -9,7 +10,7 @@ import numpy as np
 import torch
 
 from stepcovnet import beat_tracking, runtime
-from stepcovnet.e2e_eval import types
+from stepcovnet.e2e_eval import joint_rerank_align, types
 from stepcovnet.generator import (
     arrow_models,
     joint_rerank,
@@ -23,9 +24,11 @@ from stepcovnet.stage2 import datasets as selection_datasets
 from stepcovnet.stage2 import hold_state
 from stepcovnet.stage2.evaluation import batch_dispatch
 
+logger = logging.getLogger(__name__)
 _SLOTS_PER_BEAT = int(stage1_constants.N_SLOTS)
 _DEFAULT_MAX_HISTORY_STEPS = 64
-_ALIGN_TIME_TOL_SEC = 1e-4
+_apply_window_deltas_to_onsets = joint_rerank_align.apply_window_deltas_to_onsets
+align_reranked_aux_probs = joint_rerank_align.align_reranked_aux_probs
 
 
 def _resolve_surrogate_members(
@@ -90,11 +93,65 @@ def _resolve_member_song_audio(
         return None
     key = selection_audio.selection_audio_cache_key(exp)
     if isinstance(preloaded_audio, dict):
-        return preloaded_audio.get(key)
+        if key in preloaded_audio:
+            return preloaded_audio[key]
+        logger.warning("Joint rerank missing preloaded_audio key %r.", key)
+        return None
     audio_map = getattr(preloaded_audio, "song_audio_map", None)
-    if isinstance(audio_map, dict) and key in audio_map:
-        return audio_map[key]
+    if isinstance(audio_map, dict):
+        if key in audio_map:
+            return audio_map[key]
+        logger.warning("Joint rerank missing song_audio_map key %r.", key)
+        return None
     return getattr(preloaded_audio, "song_audio", None)
+
+
+def _advance_hold_bits(codes: np.ndarray, init_hold_bits: int = 0) -> int:
+    """Advance a 4-panel hold bitmask across ``codes`` via the transition LUT."""
+    lut, bits = hold_state.hold_bits_next_table(), int(init_hold_bits) & 0xF
+    for ci in np.asarray(codes, dtype=np.int64).reshape(-1):
+        if 0 <= int(ci) < stage2_constants.N_ARROW_CLASSES:
+            bits = int(lut[bits, int(ci)])
+    return bits
+
+
+def _resolve_pre_trunc_hold_bits(
+    raw_hc: np.ndarray, keep: int, init_hold_bits: int
+) -> int:
+    """Recover the exact active 4-panel hold bitmask entering ``raw_hc[-keep:]``."""
+    target_hb = int(init_hold_bits) & 0xF
+    if keep <= 0:
+        return target_hb
+    bits = _advance_hold_bits(raw_hc[:-keep], 0) if keep < int(raw_hc.size) else 0
+    hc = raw_hc[-keep:]
+    valid = (hc >= 0) & (hc < stage2_constants.N_ARROW_CLASSES)
+    if not np.any(valid):
+        return target_hb
+    digits = stage2_constants.ARROW_TO_DIGITS[hc[valid]]
+    touched = np.any((digits == 2) | (digits == 3), axis=0)
+    for p in range(stage2_constants.N_PANELS):
+        if not bool(touched[p]):
+            bits = (bits & ~(1 << p)) | (target_hb & (1 << p))
+    return bits
+
+
+def _causal_hold_states_with_init(codes: np.ndarray, init_hold_bits: int) -> np.ndarray:
+    """Compute causal 4-panel hold states seeded with ``init_hold_bits``."""
+    bits = int(init_hold_bits) & 0xF
+    if bits == 0:
+        return hold_state.compute_causal_hold_states(codes)
+    arr = np.asarray(codes, dtype=np.int64).reshape(-1)
+    out = np.zeros((int(arr.shape[0]), stage2_constants.N_PANELS), dtype=np.float32)
+    lut, vec, cur = (
+        hold_state.hold_bits_next_table(),
+        hold_state.hold_bits_vec_table(),
+        bits,
+    )
+    for t, ci in enumerate(arr):
+        out[t] = vec[cur]
+        if 0 <= int(ci) < stage2_constants.N_ARROW_CLASSES:
+            cur = int(lut[cur, int(ci)])
+    return out
 
 
 def _log_softmax_2d(logits: np.ndarray) -> np.ndarray:
@@ -122,6 +179,7 @@ def _build_candidate_chart(
     song_audio: np.ndarray | None,
     use_foot_stance: bool,
     use_panel_recency: bool,
+    init_hold_bits: int = 0,
 ) -> selection_datasets.SelectionChart:
     """Build a causal ``SelectionChart`` joining history tail and candidate window."""
     times_sec = np.concatenate([hist_times, win_times]).astype(np.float64, copy=False)
@@ -137,20 +195,19 @@ def _build_candidate_chart(
             np.float32
         )
         dp[1:], dn[:-1] = diffs, diffs
-    span = max(1.0, float(beats[-1] - beats[0])) if n > 1 else 1.0
     return selection_datasets.SelectionChart(
         song_key=song_key,
         difficulty=difficulty,
         meter=meter,
         bpm=bpm_f,
-        density=float(n) / span if n > 0 else float(target_density),
+        density=float(target_density),
         times_sec=times_sec,
         beats=beats,
         arrow_codes=codes,
         delta_beat_prev=dp,
         delta_beat_next=dn,
         beat_phase=np.mod(beats, 1.0).astype(np.float32),
-        hold_states=hold_state.compute_causal_hold_states(codes),
+        hold_states=_causal_hold_states_with_init(codes, init_hold_bits),
         audio_path=audio_path,
         panel_recency=(
             hold_state.compute_causal_panel_recency(codes, beats)
@@ -268,6 +325,9 @@ def build_stage2_window_scorer(
                     raw_hb[-keep:] if keep else raw_hb[:0],
                     raw_ht[-keep:] if keep else raw_ht[:0],
                 )
+                pre_trunc_hb = _resolve_pre_trunc_hold_bits(
+                    raw_hc, keep, init_hold_bits
+                )
                 charts = [
                     _build_candidate_chart(
                         song_key=song_key,
@@ -284,6 +344,7 @@ def build_stage2_window_scorer(
                         song_audio=aud,
                         use_foot_stance=bool(exp.dataset.use_foot_stance_input),
                         use_panel_recency=bool(exp.dataset.use_panel_recency_input),
+                        init_hold_bits=pre_trunc_hb,
                     )
                     for wt, wb in zip(win_times_list, win_beats_list, strict=True)
                 ]
@@ -307,38 +368,6 @@ def build_stage2_window_scorer(
         return [o for o in outs if o is not None]
 
     return _score_window
-
-
-def _apply_window_deltas_to_onsets(
-    base_onsets: np.ndarray,
-    result: joint_rerank_types.RerankResult,
-    slot_times: np.ndarray,
-) -> np.ndarray:
-    """Apply only reranked add/drop deltas inside active windows onto ``base_onsets``."""
-    if result.n_added == 0 and result.n_dropped == 0:
-        return base_onsets
-    base_flat, sel_flat = result.base_mask.reshape(-1), result.selected_mask.reshape(-1)
-    dropped = np.flatnonzero(base_flat & ~sel_flat)
-    added = np.flatnonzero(sel_flat & ~base_flat)
-    kept = np.asarray(base_onsets, dtype=np.float64).reshape(-1)
-    if dropped.size > 0 and kept.size > 0:
-        drop_mask = np.zeros((kept.shape[0],), dtype=bool)
-        for s_idx in dropped:
-            t_target = float(slot_times[int(s_idx)])
-            pos = int(np.searchsorted(kept, t_target))
-            best_i, best_dt = -1, 0.025
-            for ci in (pos - 1, pos):
-                if 0 <= ci < kept.shape[0] and not drop_mask[ci]:
-                    dt = abs(float(kept[ci]) - t_target)
-                    if dt <= best_dt:
-                        best_dt, best_i = dt, ci
-            if best_i >= 0:
-                drop_mask[best_i] = True
-        kept = kept[~drop_mask]
-    if added.size > 0:
-        add_t = np.asarray(slot_times[added], dtype=np.float64)
-        return np.sort(np.concatenate([kept, add_t]) if kept.size > 0 else add_t)
-    return kept
 
 
 def rerank_chart_onsets(
@@ -405,64 +434,6 @@ def rerank_chart_onsets(
     return _apply_window_deltas_to_onsets(base_arr, res, slot_times), res
 
 
-def align_reranked_aux_probs(
-    orig_onsets: np.ndarray,
-    new_onsets: np.ndarray,
-    orig_probs: np.ndarray | None,
-    *,
-    slot_prob_grid: np.ndarray | None = None,
-    beat_grid: beat_tracking.BeatGrid | None = None,
-    default_value: float = 0.0,
-) -> np.ndarray | None:
-    """Re-align optional per-onset Stage-1 aux probability arrays after reranking."""
-    if orig_probs is None:
-        return None
-    orig_t = np.asarray(orig_onsets, dtype=np.float64).reshape(-1)
-    new_t = np.asarray(new_onsets, dtype=np.float64).reshape(-1)
-    src = np.asarray(orig_probs, dtype=np.float32).reshape(-1)
-    if orig_t.shape[0] == new_t.shape[0] and np.array_equal(orig_t, new_t):
-        return src
-    if src.shape[0] != orig_t.shape[0]:
-        return None
-    out = np.full((new_t.shape[0],), float(default_value), dtype=np.float32)
-    flat_grid: np.ndarray | None = None
-    if slot_prob_grid is not None and beat_grid is not None:
-        g = np.asarray(slot_prob_grid, dtype=np.float32)
-        if g.ndim == 2 and g.shape[1] == _SLOTS_PER_BEAT:
-            flat_grid = g.reshape(-1)
-    bt_end = (
-        np.asarray(beat_grid.beat_times_with_end, dtype=np.float64).reshape(-1)
-        if beat_grid is not None
-        else None
-    )
-    idx_grid = np.arange(bt_end.size, dtype=np.float64) if bt_end is not None else None
-    for i, t_val in enumerate(new_t):
-        matched = False
-        if orig_t.size > 0:
-            pos = int(np.searchsorted(orig_t, t_val))
-            for cand in (pos - 1, pos):
-                if (
-                    0 <= cand < orig_t.size
-                    and abs(float(orig_t[cand]) - float(t_val)) <= _ALIGN_TIME_TOL_SEC
-                ):
-                    out[i], matched = src[cand], True
-                    break
-        if (
-            not matched
-            and flat_grid is not None
-            and bt_end is not None
-            and idx_grid is not None
-        ):
-            s_idx = int(
-                round(
-                    float(np.interp(float(t_val), bt_end, idx_grid)) * _SLOTS_PER_BEAT
-                )
-            )
-            if 0 <= s_idx < flat_grid.size:
-                out[i] = flat_grid[s_idx]
-    return out
-
-
 def maybe_rerank_and_align_chart(
     *,
     mode: str,
@@ -479,6 +450,7 @@ def maybe_rerank_and_align_chart(
     he_i: np.ndarray | None,
     jp_i: np.ndarray | None,
     sp_i: np.ndarray | None,
+    device: str | torch.device | None = None,
 ) -> tuple[
     np.ndarray,
     np.ndarray | None,
@@ -513,6 +485,7 @@ def maybe_rerank_and_align_chart(
         p_high=cfg.joint_rerank_high,
         max_candidates=cfg.joint_rerank_max_candidates,
         precision=cfg.selection_precision,
+        device=device,
     )
     if rr_res is not None and (rr_res.n_added > 0 or rr_res.n_dropped > 0):
         return (

@@ -455,3 +455,189 @@ def test_noop_guards_and_stage1_cache_slot_prob_grid_roundtrip() -> None:
         assert loaded is not None
         assert loaded.shape == no_ambig.shape
         np.testing.assert_allclose(loaded, no_ambig)
+
+
+def test_truncated_history_preserves_hold_state_and_target_density() -> None:
+    from stepcovnet.generator import joint_rerank_types
+
+    # Panel 0 hold starts at step 0 (quaternary '2000' -> code 128), then idle steps.
+    hold_start_code = 2 * (4**3)
+    raw_hc = np.array([hold_start_code, 0, 0, 0], dtype=np.int64)
+    raw_hb = np.array([0.0, 0.5, 1.0, 1.5], dtype=np.float64)
+    pre_hb = joint_rerank_scorer._resolve_pre_trunc_hold_bits(
+        raw_hc, keep=2, init_hold_bits=1
+    )
+    assert pre_hb == 1
+    hs = joint_rerank_scorer._causal_hold_states_with_init(raw_hc[-2:], pre_hb)
+    assert np.all(hs[:, 0] == 1.0)
+    assert np.all(hs[:, 1:] == 0.0)
+
+    # Hold started before truncation on panel 0 stays active inside SelectionChart.
+    chart = joint_rerank_scorer._build_candidate_chart(
+        song_key="s",
+        audio_path="a.wav",
+        difficulty="challenge",
+        meter=10,
+        bpm_f=120.0,
+        target_density=4.25,
+        hist_times=raw_hb[-2:] * 0.5,
+        hist_beats=raw_hb[-2:],
+        hist_codes=raw_hc[-2:],
+        win_times=np.array([1.0, 1.25], dtype=np.float64),
+        win_beats=np.array([2.0, 2.5], dtype=np.float64),
+        song_audio=None,
+        use_foot_stance=False,
+        use_panel_recency=False,
+        init_hold_bits=pre_hb,
+    )
+    assert chart.density == pytest.approx(4.25)
+    assert np.all(chart.hold_states[:, 0] == 1.0)
+
+    # Pre-truncated history with non-zero init_hold_bits and empty tail (keep=0).
+    assert (
+        joint_rerank_scorer._resolve_pre_trunc_hold_bits(
+            np.array([0, 0], dtype=np.int64), keep=2, init_hold_bits=1
+        )
+        == 1
+    )
+    assert (
+        joint_rerank_scorer._resolve_pre_trunc_hold_bits(
+            raw_hc, keep=0, init_hold_bits=3
+        )
+        == 3
+    )
+
+    # Verify build_stage2_window_scorer passes preserved hold_states after truncation.
+    wrapper = _make_tiny_selection_wrapper(seed=9)
+    seen_charts: list[object] = []
+
+    def _capture_batch(_mdl: object, charts: list[object], _exp: object, **_kw: object):
+        seen_charts.extend(charts)
+        return [
+            np.zeros((len(c.beats), s2_constants.N_ARROW_CLASSES), np.float32)
+            for c in charts
+        ]  # type: ignore[attr-defined]
+
+    with mock.patch.object(
+        joint_rerank_scorer.batch_dispatch,
+        "predict_charts_logits_batched",
+        side_effect=_capture_batch,
+    ):
+        scorer = joint_rerank_scorer.build_stage2_window_scorer(
+            wrapper,
+            audio_path="dummy.wav",
+            bpm=120.0,
+            beat_grid=_make_grid(8, bpm=120.0),
+            difficulty="challenge",
+            meter=10,
+            target_density=4.25,
+            max_history_steps=2,
+            device="cpu",
+        )
+        assert scorer is not None
+        scorer(
+            [np.array([0])],
+            [np.array([2.0])],
+            [np.array([1.0])],
+            raw_hc,
+            raw_hb,
+            raw_hb * 0.5,
+            init_hold_bits=1,
+        )
+    assert len(seen_charts) == 1
+    sc = seen_charts[0]
+    assert sc.density == pytest.approx(4.25)  # type: ignore[attr-defined]
+    assert np.all(sc.hold_states[:, 0] == 1.0)  # type: ignore[attr-defined]
+
+    # Verify _apply_window_deltas_to_onsets uses local slot spacing and dedups adds.
+    # At 240 BPM (0.25s/beat, 48 slots/beat), slot spacing is ~5.2ms (tol ~2.65ms).
+    slot_times = np.arange(16, dtype=np.float64) * (0.25 / 48.0)
+    base_mask = np.zeros((1, 16), dtype=bool)
+    sel_mask = np.zeros((1, 16), dtype=bool)
+    base_mask[0, 2] = True  # slot 2 dropped; base onset is 20ms away -> must NOT drop!
+    sel_mask[0, 4] = (
+        True  # slot 4 added; base onset is already at slot 4 + 0.5ms -> dedup!
+    )
+    rr = joint_rerank_types.RerankResult(
+        selected_mask=sel_mask,
+        base_mask=base_mask,
+        active_windows=1,
+        total_windows=1,
+        candidates_evaluated=2,
+        n_added=1,
+        n_dropped=1,
+        density_ratio=1.0,
+        n_illegal_holds=0,
+        window_results=(),
+    )
+    far_base = np.sort(
+        np.array([slot_times[2] + 0.020, slot_times[4] + 0.0005], dtype=np.float64)
+    )
+    out = joint_rerank_scorer._apply_window_deltas_to_onsets(far_base, rr, slot_times)
+    # 20ms offset not dropped under ~2.65ms local tol; near-duplicate add skipped.
+    np.testing.assert_array_equal(out, far_base)
+    # True sub-half-slot match IS dropped cleanly.
+    exact_base = np.array([slot_times[2] + 0.001, slot_times[4] + 0.0005])
+    out_drop = joint_rerank_scorer._apply_window_deltas_to_onsets(
+        exact_base, rr, slot_times
+    )
+    np.testing.assert_array_equal(out_drop, np.array([slot_times[4] + 0.0005]))
+
+
+def test_resolve_member_song_audio_warns_on_missing_key(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    exp = _make_tiny_selection_wrapper(seed=6, use_audio=True).experiment
+    with caplog.at_level("WARNING", logger=joint_rerank_scorer.__name__):
+        assert joint_rerank_scorer._resolve_member_song_audio(exp, {}) is None
+    assert any("missing" in r.message for r in caplog.records)
+    caplog.clear()
+    preload = selection_audio.PreloadedSelectionAudio(
+        sel_pair=None,
+        sel_ens=None,
+        song_audio=np.zeros((4, 4), dtype=np.float32),
+        song_audio_map={"other_key": np.zeros((4, 4), dtype=np.float32)},
+    )
+    with caplog.at_level("WARNING", logger=joint_rerank_scorer.__name__):
+        assert joint_rerank_scorer._resolve_member_song_audio(exp, preload) is None
+    assert any("missing" in r.message for r in caplog.records)
+
+
+def test_maybe_rerank_and_align_chart_forwards_device() -> None:
+    grid = _make_grid(4)
+    probs = np.full((4, stage1_constants.N_SLOTS), 0.05, dtype=np.float32)
+    base_onsets = np.array([0.0], dtype=np.float64)
+    chart = e2e_eval.E2eChartGroundTruth(
+        song_key="s1",
+        normalized_id="s1",
+        difficulty="challenge",
+        meter=10,
+        gt_times_sec=base_onsets,
+        gt_arrow_codes=np.array([64], dtype=np.int64),
+        n_gt_beats=4,
+        target_density=1.0,
+        gt_beats=np.array([0.0], dtype=np.float64),
+    )
+    cfg = e2e_eval.E2eDecodingConfig(joint_rerank_lambda=0.35)
+    with mock.patch.object(
+        joint_rerank_scorer, "rerank_chart_onsets", return_value=(base_onsets, None)
+    ) as mock_rr:
+        joint_rerank_scorer.maybe_rerank_and_align_chart(
+            mode=e2e_eval.MODE_E2E,
+            cfg=cfg,
+            chart_idx=0,
+            chart=chart,
+            song_audio_path="dummy.wav",
+            grid=grid,
+            arrow_model=None,
+            preloaded=None,
+            mode_slot_grids=[probs],
+            orig_onsets=base_onsets,
+            hp_i=None,
+            he_i=None,
+            jp_i=None,
+            sp_i=None,
+            device="cuda:0",
+        )
+    mock_rr.assert_called_once()
+    assert mock_rr.call_args.kwargs["device"] == "cuda:0"

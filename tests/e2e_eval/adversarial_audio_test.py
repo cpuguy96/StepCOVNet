@@ -307,7 +307,7 @@ def test_run_gate_dry_run_and_warn_callback_and_temp_cleanup() -> None:
         assert len(observed_paths) == 2
         assert observed_paths[0] == wav_path
         assert not observed_paths[1].exists()
-        assert observed_cache_flags == [True, False]
+        assert observed_cache_flags == [False, False]
 
 
 def test_real_e2e_eval_mert_cache_policy() -> None:
@@ -368,6 +368,18 @@ def test_real_e2e_eval_mert_cache_policy() -> None:
         )
         adversarial_audio._real_e2e_eval(
             songs,
+            None,
+            audio,
+            onset_model=object(),
+            arrow_model=object(),
+            mode=types.MODE_E2E,
+            device="cpu",
+            seed=11,
+            decoding=types.E2eDecodingConfig(use_mert_cache=True),
+            allow_baseline_mert_cache=True,
+        )
+        adversarial_audio._real_e2e_eval(
+            songs,
             spec,
             audio,
             onset_model=object(),
@@ -379,8 +391,8 @@ def test_real_e2e_eval_mert_cache_policy() -> None:
                 use_mert_cache=True, selection_s1_hold_prior_alpha=2.4
             ),
         )
-    assert [c.use_mert_cache for c in seen] == [True, False, False, False]
-    assert seen[3].selection_s1_hold_prior_alpha == pytest.approx(2.4)
+    assert [c.use_mert_cache for c in seen] == [False, False, False, True, False]
+    assert seen[4].selection_s1_hold_prior_alpha == pytest.approx(2.4)
     assert all(c.seed == 11 for c in seen)
 
 
@@ -512,3 +524,83 @@ def test_cli_main_forwards_preset_decoding_config() -> None:
     assert dec.selection_note_kind_temperature == pytest.approx(
         champion.stage2.decoding["selection_note_kind_temperature"]
     )
+    assert captured["allow_baseline_mert_cache"] is False
+
+
+def test_cli_rejects_explicit_positive_clip_sec_and_supports_cache_opt_in() -> None:
+    mod = _load_eval_script()
+    songs, _audio = adversarial_audio.build_synthetic_canary_songs(
+        1, clip_sec=0.5, sample_rate=22050
+    )
+    with pytest.raises(ValueError, match="clip-sec"):
+        mod.main(
+            [
+                "--training-index",
+                "data/final_data/training_index.json",
+                "--preset",
+                "champion",
+                "--clip-sec",
+                "5.0",
+            ]
+        )
+
+    captured: dict[str, object] = {}
+
+    def fake_gate(*_args, **kwargs):
+        captured.update(kwargs)
+        return {
+            "schema_version": 1,
+            "suite_name": "allpad_mg_id_canary",
+            "verdict": adversarial_audio.VERDICT_PASS,
+            "invariance_score": 1.0,
+            "min_variant_score": 1.0,
+            "worst_variant": "none",
+            "n_songs": 1,
+            "dry_run": False,
+            "total_elapsed_s": 0.01,
+            "transforms": [],
+            "breaches": [],
+        }
+
+    champion = presets.load_preset("champion")
+    with (
+        mock.patch.object(dataset, "load_e2e_song_groups", return_value=songs),
+        mock.patch.object(presets, "load_preset", return_value=champion),
+        mock.patch.object(
+            preset_loading, "load_preset_stage1_model", return_value=object()
+        ),
+        mock.patch.object(
+            preset_loading, "load_preset_stage2_model", return_value=object()
+        ),
+        mock.patch.object(
+            adversarial_audio, "run_adversarial_invariance_gate", side_effect=fake_gate
+        ),
+        pytest.warns(UserWarning, match="selection_fast_jack_penalty"),
+    ):
+        rc = mod.main(
+            [
+                "--training-index",
+                "data/final_data/training_index.json",
+                "--preset",
+                "champion",
+                "--allow-baseline-mert-cache",
+            ]
+        )
+    assert rc == 0
+    assert captured["allow_baseline_mert_cache"] is True
+
+
+def test_build_preset_decoding_config_warns_non_default_and_rejects_unknown() -> None:
+    mod = _load_eval_script()
+    champion = presets.load_preset("champion")
+    with pytest.warns(UserWarning, match="selection_fast_jump_overlap_penalty"):
+        mod._build_preset_decoding_config(champion, seed=7)
+    bad = dataclasses.replace(
+        champion,
+        stage2=dataclasses.replace(
+            champion.stage2,
+            decoding={**champion.stage2.decoding, "totally_unknown_knob": 1.0},
+        ),
+    )
+    with pytest.raises(ValueError, match="totally_unknown_knob"):
+        mod._build_preset_decoding_config(bad, seed=7)

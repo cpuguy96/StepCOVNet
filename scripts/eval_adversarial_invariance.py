@@ -9,6 +9,7 @@ import dataclasses
 import json
 import pathlib
 import sys
+import warnings
 
 _SRC_ROOT = str(pathlib.Path(__file__).resolve().parents[1] / "src")
 if _SRC_ROOT not in sys.path:
@@ -16,6 +17,16 @@ if _SRC_ROOT not in sys.path:
 
 from stepcovnet.e2e_eval import adversarial_audio, dataset, types  # noqa: E402
 from stepcovnet.generator import preset_loading, presets  # noqa: E402
+
+_KNOWN_NON_E2E_DEFAULTS: dict[str, object] = {
+    "intro_holds": False,
+    "intro_notes": False,
+    "s1_riff_boost": 0.0,
+    "s1_vocal_boost": 0.0,
+    "selection_fast_jack_penalty": 0.0,
+    "selection_fast_jump_overlap_penalty": 0.0,
+    "selection_roll_threshold": 0.5,
+}
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -37,7 +48,8 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument("--device", default="cpu")
     p.add_argument("--transforms", default="")
     p.add_argument("--dry-run", action="store_true")
-    p.add_argument("--clip-sec", type=float, default=8.0)
+    p.add_argument("--clip-sec", type=float, default=None)
+    p.add_argument("--allow-baseline-mert-cache", action="store_true")
     p.add_argument(
         "--sample-rate", type=int, default=adversarial_audio.DEFAULT_SAMPLE_RATE
     )
@@ -55,12 +67,41 @@ def _build_parser() -> argparse.ArgumentParser:
 def _build_preset_decoding_config(
     gen_preset: presets.GenerationPreset, *, seed: int
 ) -> types.E2eDecodingConfig:
-    """Build an ``E2eDecodingConfig`` from ``gen_preset`` Stage-1/Stage-2 settings."""
+    """Build an ``E2eDecodingConfig`` from ``gen_preset`` Stage-1/Stage-2 settings.
+
+    Warns on any supported non-E2E preset key whose value differs from its
+    default and raises ``ValueError`` on unrecognized keys.
+    """
     valid_fields = {f.name for f in dataclasses.fields(types.E2eDecodingConfig)}
+    known_preset_keys = (
+        presets.VALID_DECODING_KEYS
+        | presets.VALID_STAGE1_EXTRA_KEYS
+        | {"threshold", "s1_quiet_rel_db", "s1_quiet_window_sec"}
+    )
     raw = dict(preset_loading.preset_generate_kwargs(gen_preset))
     for k, v in gen_preset.stage1.extra_kwargs.items():
         if k in presets.E2E_ONLY_STAGE1_EXTRA_KEYS:
             raw[k] = v
+    dropped_unknown = sorted(set(raw) - valid_fields - known_preset_keys)
+    if dropped_unknown:
+        raise ValueError(
+            f"Preset {gen_preset.name!r} contains unrecognized decoding key(s): "
+            f"{', '.join(dropped_unknown)}"
+        )
+    dropped_non_default: dict[str, object] = {}
+    for k in sorted(set(raw) - valid_fields):
+        val = raw[k]
+        default_val = _KNOWN_NON_E2E_DEFAULTS.get(k)
+        if val != default_val:
+            dropped_non_default[k] = val
+    if dropped_non_default:
+        details = ", ".join(f"{k}={v!r}" for k, v in dropped_non_default.items())
+        warnings.warn(
+            f"Preset {gen_preset.name!r} specifies non-default key(s) unsupported by "
+            f"E2eDecodingConfig that will be ignored: {details}",
+            UserWarning,
+            stacklevel=2,
+        )
     kwargs = {k: v for k, v in raw.items() if k in valid_fields}
     kwargs["seed"] = int(seed)
     return types.E2eDecodingConfig(**kwargs)
@@ -82,13 +123,22 @@ def main(argv: cabc.Sequence[str] | None = None) -> int:
     tx_filter = [
         x.strip() for x in str(args.transforms).split(",") if x.strip()
     ] or None
+    if args.dry_run:
+        clip_sec = 8.0 if args.clip_sec is None else float(args.clip_sec)
+    else:
+        clip_sec = 0.0 if args.clip_sec is None else float(args.clip_sec)
+        if clip_sec > 0.0:
+            raise ValueError(
+                f"Real E2E adversarial eval requires --clip-sec 0.0 (full audio), got {clip_sec!r}; "
+                "clipped WAVs would misalign with full ground-truth charts."
+            )
     audio_map = None
     if args.training_indices:
         songs = dataset.load_e2e_song_groups(args.training_indices, split=args.split)
     elif args.dry_run:
         songs, audio_map = adversarial_audio.build_synthetic_canary_songs(
             args.max_songs,
-            clip_sec=float(args.clip_sec),
+            clip_sec=clip_sec,
             sample_rate=int(args.sample_rate),
         )
     else:
@@ -120,8 +170,9 @@ def main(argv: cabc.Sequence[str] | None = None) -> int:
         arrow_model=arrow_model,
         device=args.device,
         dry_run=bool(args.dry_run),
-        clip_sec=float(args.clip_sec) if args.dry_run else 0.0,
+        clip_sec=clip_sec,
         decoding=decoding,
+        allow_baseline_mert_cache=bool(args.allow_baseline_mert_cache),
     )
     md = adversarial_audio.render_invariance_markdown(report)
     if args.out_json:

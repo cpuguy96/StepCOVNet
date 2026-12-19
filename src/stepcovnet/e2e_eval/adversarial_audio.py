@@ -309,22 +309,25 @@ def _real_e2e_eval(
     seed: int,
     decoding: types.E2eDecodingConfig | None = None,
     clip_sec: float = 0.0,
+    allow_baseline_mert_cache: bool = False,
 ) -> dict[str, Any]:
-    """Evaluate full unclipped audio via ``runner.evaluate_e2e_pipeline``.
-
-    Baseline (``spec is None``) preserves ``use_mert_cache`` (default ``True``)
-    to reuse disk features; perturbed runs force ``use_mert_cache=False``.
-    """
+    """Evaluate full unclipped audio; both baseline and perturbed disable MERT cache by default."""
     if float(clip_sec) > 0.0:
         raise ValueError(
             f"Real E2E adversarial eval requires clip_sec=0.0 (full audio), got {clip_sec!r}; "
             "clipped WAVs would misalign with full ground-truth charts."
         )
     if spec is None:
+        base_cache = bool(
+            allow_baseline_mert_cache
+            and (True if decoding is None else decoding.use_mert_cache)
+        )
         cfg = (
-            types.E2eDecodingConfig(seed=int(seed), use_mert_cache=True)
+            types.E2eDecodingConfig(seed=int(seed), use_mert_cache=base_cache)
             if decoding is None
-            else dataclasses.replace(decoding, seed=int(seed))
+            else dataclasses.replace(
+                decoding, seed=int(seed), use_mert_cache=base_cache
+            )
         )
         return runner.evaluate_e2e_pipeline(
             songs, onset_model, arrow_model, modes=(mode,), decoding=cfg, device=device
@@ -387,15 +390,9 @@ def run_adversarial_invariance_gate(
     dry_run: bool = False,
     clip_sec: float = 0.0,
     decoding: types.E2eDecodingConfig | None = None,
+    allow_baseline_mert_cache: bool = False,
 ) -> dict[str, Any]:
-    """Run eval-time adversarial audio invariance gate on an ID canary subset.
-
-    Returns:
-        JSON-serializable ``schema_version: 1`` gate report dict.
-
-    Raises:
-        ValueError: On Blind OOD violation, empty transforms, or missing evaluator.
-    """
+    """Run eval-time adversarial audio invariance gate on an ID canary subset."""
     t0 = time.perf_counter()
     validate_id_only_suite(
         suite_name, song_groups=song_groups, training_index_paths=training_index_paths
@@ -449,6 +446,7 @@ def run_adversarial_invariance_gate(
                 seed=seed,
                 decoding=decoding,
                 clip_sec=clip_sec,
+                allow_baseline_mert_cache=allow_baseline_mert_cache,
             )
 
         cb = _model_eval

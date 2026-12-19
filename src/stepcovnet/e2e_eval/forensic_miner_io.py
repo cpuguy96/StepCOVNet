@@ -215,6 +215,7 @@ def compute_onset_fingerprint_at_root(
             **s1_kw,
         )
     resolved: list[str] = []
+    struct_bar_flags: list[bool] = []
     for raw in onset_paths:
         rel_p = pathlib.Path(raw)
         stat_p = rel_p if rel_p.is_absolute() else data_root / rel_p
@@ -224,6 +225,7 @@ def compute_onset_fingerprint_at_root(
             else "missing"
         )
         resolved.append(f"{rel_p.as_posix()}@{tag}")
+        struct_bar_flags.append(eval_cli_helpers._checkpoint_uses_struct_bar(stat_p))
     fp_payload: dict[str, Any] = {
         "onset_paths": resolved,
         "onset_weights": [float(w) for w in onset_weights],
@@ -231,6 +233,8 @@ def compute_onset_fingerprint_at_root(
         "beat_tracker": beat_tracker,
         "snap_beats": snap_beats,
     }
+    if any(struct_bar_flags):
+        fp_payload["struct_bar_models"] = struct_bar_flags
     for key in ("onset_hold_weights", "onset_jump_weights"):
         if meta.get(key):
             fp_payload[key] = [float(w) for w in meta[key]]

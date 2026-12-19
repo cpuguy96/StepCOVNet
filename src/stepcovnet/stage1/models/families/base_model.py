@@ -556,7 +556,11 @@ class BaseStage1PlacementModel(nn.Module):
             )
             hidden = hidden + self.beat_act_proj(beat_act.to(hidden.dtype))
 
-        if self.struct_bar_proj is not None and "struct_bar" in inputs:
+        if self.struct_bar_proj is not None:
+            if "struct_bar" not in inputs:
+                raise ValueError(
+                    "Model has use_struct_bar=True but 'struct_bar' is missing from inputs."
+                )
             # [B, T_beats, 14] -> Linear -> [B, T_beats, 1, sub_width] broadcast over sub_frames.
             raw_sb = inputs["struct_bar"].to(hidden.dtype)
             sb_proj = self.struct_bar_proj(raw_sb).unsqueeze(2)

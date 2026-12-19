@@ -9,6 +9,8 @@ import math
 import pathlib
 from typing import Any
 
+import torch
+
 from stepcovnet import e2e_eval
 from stepcovnet.stage1 import inference as stage1_inference
 from stepcovnet.stage2 import evaluation as selection_eval
@@ -16,20 +18,42 @@ from stepcovnet.stage2.evaluation import sampling
 
 
 def _checkpoint_uses_struct_bar(checkpoint_path: str | pathlib.Path) -> bool:
-    """Return True if a checkpoint's companion JSON config enables ``use_struct_bar``."""
-    for cfg_path in stage1_inference.iter_checkpoint_config_candidates(checkpoint_path):
+    """Return True if a checkpoint's ``model_config`` or companion JSON enables ``use_struct_bar``."""
+    path = pathlib.Path(checkpoint_path)
+    if path.is_file():
+        payload: Any = None
+        try:
+            payload = torch.load(
+                path, map_location="cpu", weights_only=False, mmap=True
+            )
+        except TypeError:
+            try:
+                payload = torch.load(path, map_location="cpu", weights_only=False)
+            except Exception:  # noqa: BLE001
+                payload = None
+        except Exception:  # noqa: BLE001
+            payload = None
+        if isinstance(payload, dict):
+            model_cfg = payload.get("model_config")
+            if isinstance(model_cfg, dict):
+                return bool(model_cfg.get("use_struct_bar", False))
+            if "use_struct_bar" in payload:
+                return bool(payload.get("use_struct_bar", False))
+    for cfg_path in stage1_inference.iter_checkpoint_config_candidates(path):
         if not cfg_path.is_file():
             continue
         try:
-            payload = json.loads(cfg_path.read_text(encoding="utf-8"))
+            json_payload = json.loads(cfg_path.read_text(encoding="utf-8"))
         except (OSError, ValueError, TypeError):
             continue
-        if not isinstance(payload, dict):
+        if not isinstance(json_payload, dict):
             continue
-        model_cfg = payload.get("model")
-        if isinstance(model_cfg, dict) and bool(model_cfg.get("use_struct_bar", False)):
+        json_model_cfg = json_payload.get("model")
+        if isinstance(json_model_cfg, dict) and bool(
+            json_model_cfg.get("use_struct_bar", False)
+        ):
             return True
-        if bool(payload.get("use_struct_bar", False)):
+        if bool(json_payload.get("use_struct_bar", False)):
             return True
     return False
 

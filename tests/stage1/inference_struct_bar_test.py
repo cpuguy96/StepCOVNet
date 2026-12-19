@@ -26,6 +26,7 @@ def _make_grid(
     bpm: float = 120.0,
     first_beat: float = 0.0,
     first_downbeat_idx: int = 0,
+    tracker: str = "oracle",
 ) -> beat_grid_mod.BeatGrid:
     ibi = 60.0 / bpm
     beat_times = first_beat + np.arange(n_beats, dtype=np.float64) * ibi
@@ -34,7 +35,7 @@ def _make_grid(
         beat_times=beat_times,
         downbeat_times=db_times,
         bpm=bpm,
-        tracker="test",
+        tracker=tracker,
     )
 
 
@@ -546,3 +547,175 @@ def test_stage1_cache_fingerprint_isolates_struct_bar(tmp_path: pathlib.Path) ->
         snap_beats=False,
     )
     assert fp_off != fp_on
+
+
+def test_struct_bar_and_stems_sidecar_not_leaked_on_beat_this_or_mismatch(
+    tmp_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    oracle_grid, muq_100hz, stems_beat = _make_synth_song_arrays(n_beats=12, bpm=120.0)
+    audio_path = _save_synth_song_sidecars(
+        tmp_path, oracle_grid, muq_100hz, stems_beat, write_struct_sidecar=True
+    )
+    # Poison both sidecars with sentinel values so any accidental reuse is obvious.
+    np.save(
+        audio_path.with_suffix(".struct_bar.npy"),
+        np.full((12, ddcl_structure.STRUCT_BAR_DIM), 9.0, dtype=np.float16),
+    )
+    np.save(
+        audio_path.with_suffix(".stems48_44k.npy"),
+        np.full((12, 48, 36), 7.0, dtype=np.float16),
+    )
+    m_on = _build_tiny_conformer(use_struct_bar=True)
+    calls = {"stems": 0}
+
+    def _fake_stems(_path: str, beat_times: np.ndarray, **_kw: Any) -> np.ndarray:
+        calls["stems"] += 1
+        return np.zeros((beat_times.size - 1, 48, 36), dtype=np.float32)
+
+    monkeypatch.setattr(
+        stems48_mod, "compute_beat_synced_stems48_44k_features", _fake_stems
+    )
+    # 1) Raw-audio Beat This! grid MUST ignore sibling Oracle sidecars even with use_mert_cache=True.
+    bt_grid = _make_grid(n_beats=12, bpm=120.0, tracker="beat_this")
+    sb_bt = audio_cache.extract_optional_struct_bar(
+        str(audio_path),
+        bt_grid,
+        m_on,
+        device="cpu",
+        use_mert_cache=True,
+    )
+    assert sb_bt is not None
+    assert calls["stems"] == 1
+    assert not np.allclose(sb_bt.astype(np.float32), 9.0)
+
+    # 2) Oracle grid with mismatched beat count MUST also compute live instead of slice/pad.
+    short_oracle = _make_grid(n_beats=8, bpm=120.0, tracker="oracle")
+    sb_short = audio_cache.extract_optional_struct_bar(
+        str(audio_path),
+        short_oracle,
+        m_on,
+        device="cpu",
+        use_mert_cache=True,
+    )
+    assert sb_short is not None
+    assert sb_short.shape == (8, ddcl_structure.STRUCT_BAR_DIM)
+    assert calls["stems"] == 2
+    assert not np.allclose(sb_short.astype(np.float32), 9.0)
+
+    # 3) extract_optional_stems48_44k enforces the same Oracle-only + exact-length guard.
+    class _Stem:
+        transient_dim = 84
+
+    class _StemsModel:
+        use_transient_stream = True
+        transient_stem = _Stem()
+
+    stems_bt = audio_cache.extract_optional_stems48_44k(
+        str(audio_path), bt_grid, _StemsModel(), device="cpu", use_mert_cache=True
+    )
+    assert stems_bt is not None and calls["stems"] == 3
+    assert np.allclose(stems_bt, 0.0)
+    stems_short = audio_cache.extract_optional_stems48_44k(
+        str(audio_path), short_oracle, _StemsModel(), device="cpu", use_mert_cache=True
+    )
+    assert stems_short is not None and calls["stems"] == 4
+    assert stems_short.shape == (8, 48, 36)
+    stems_ok = audio_cache.extract_optional_stems48_44k(
+        str(audio_path), oracle_grid, _StemsModel(), device="cpu", use_mert_cache=True
+    )
+    assert stems_ok is not None and calls["stems"] == 4
+    assert np.allclose(stems_ok, 7.0)
+
+
+def test_model_raises_when_struct_bar_missing_from_inputs() -> None:
+    m_on = _build_tiny_conformer(use_struct_bar=True)
+    inputs = {
+        "audio": torch.randn(1, 4, 48, 8),
+        "bpm": torch.full((1, 1), 120.0),
+        "difficulty": torch.full((1, 1), 1.5),
+    }
+    with pytest.raises(ValueError, match="struct_bar"):
+        m_on(inputs)
+
+
+def test_checkpoint_uses_struct_bar_standalone_pt_without_json(
+    tmp_path: pathlib.Path,
+) -> None:
+    ckpt_on = tmp_path / "standalone_on.pt"
+    ckpt_off = tmp_path / "standalone_off.pt"
+    torch.save({"model_config": {"use_struct_bar": True}}, ckpt_on)
+    torch.save({"model_config": {}}, ckpt_off)
+    assert eval_cli_helpers._checkpoint_uses_struct_bar(ckpt_on) is True
+    assert eval_cli_helpers._checkpoint_uses_struct_bar(ckpt_off) is False
+    # Stale companion JSON must not override checkpoint model_config.
+    (tmp_path / "config.json").write_text(
+        json.dumps({"model": {"use_struct_bar": True}}), encoding="utf-8"
+    )
+    assert eval_cli_helpers._checkpoint_uses_struct_bar(ckpt_off) is False
+    fp_on = eval_cli_helpers.compute_onset_fingerprint(
+        onset_paths=[str(ckpt_on)],
+        onset_weights=None,
+        threshold=0.5,
+        beat_tracker="beat_this",
+        snap_beats=False,
+    )
+    fp_off = eval_cli_helpers.compute_onset_fingerprint(
+        onset_paths=[str(ckpt_off)],
+        onset_weights=None,
+        threshold=0.5,
+        beat_tracker="beat_this",
+        snap_beats=False,
+    )
+    assert fp_on != fp_off
+
+
+def test_stage1_cache_atomic_npy_write_and_cleanup_on_failure(
+    tmp_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    cache = stage1_cache.E2eStage1Cache(tmp_path, onset_fingerprint="fp_atomic")
+    grid_arr = np.linspace(0.0, 1.0, 96, dtype=np.float32).reshape(2, 48)
+    kw = {
+        "song_key": "s1",
+        "difficulty": "hard",
+        "meter": 9,
+        "target_density": 2.0,
+        "beat_mode": "e2e",
+    }
+    cache.save_slot_prob_grid(grid_arr, **kw)
+    cache.save_hold_probs(grid_arr[0], **kw)
+    cache.save_onsets(np.array([0.2, 0.5], dtype=np.float64), **kw)
+    assert list(tmp_path.rglob("*.tmp.npy")) == []
+    loaded = cache.load_slot_prob_grid(**kw)
+    assert loaded is not None
+    np.testing.assert_array_equal(loaded, grid_arr)
+
+    def _boom(_f: Any, _arr: Any) -> None:
+        raise OSError("simulated disk full")
+
+    monkeypatch.setattr(np, "save", _boom)
+    with pytest.raises(OSError, match="simulated disk full"):
+        cache.save_slot_prob_grid(np.zeros_like(grid_arr), **kw)
+    assert list(tmp_path.rglob("*.tmp.npy")) == []
+    after = cache.load_slot_prob_grid(**kw)
+    assert after is not None
+    np.testing.assert_array_equal(after, grid_arr)
+
+
+def test_runner_passes_use_struct_bar_to_stage1_cache(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from stepcovnet.e2e_eval import runner
+
+    seen_flags: list[bool] = []
+    orig_init = stage1_cache.E2eStage1Cache.__init__
+
+    def _spy_init(self: Any, *args: Any, **kwargs: Any) -> None:
+        seen_flags.append(bool(kwargs.get("use_struct_bar", False)))
+        orig_init(self, *args, **kwargs)
+
+    monkeypatch.setattr(stage1_cache.E2eStage1Cache, "__init__", _spy_init)
+    m_on = _build_tiny_conformer(use_struct_bar=True)
+    runner.evaluate_e2e_pipeline([], m_on, object(), modes=("e2e",), device="cpu")
+    assert seen_flags == [True]

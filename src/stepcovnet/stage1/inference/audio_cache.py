@@ -365,21 +365,55 @@ def extract_optional_spectral48_44k(
     return fn(audio_path, grid.beat_times_with_end).astype(np.float32)
 
 
+def _can_reuse_oracle_sidecar(
+    grid: beat_grid_mod.BeatGrid,
+    *,
+    use_mert_cache: bool,
+    is_oracle_grid: bool | None = None,
+) -> bool:
+    """Return True iff sibling Oracle-aligned sidecars may be reused for ``grid``."""
+    if not use_mert_cache:
+        return False
+    if is_oracle_grid is not None:
+        return bool(is_oracle_grid)
+    return str(getattr(grid, "tracker", "")).strip().lower() == "oracle"
+
+
 def extract_optional_stems48_44k(
     audio_path: str,
     grid: beat_grid_mod.BeatGrid,
     itgpt_model: Any,
     *,
     device: torch.device | str | None = None,
+    use_mert_cache: bool = False,
+    is_oracle_grid: bool | None = None,
+    stems_suffix: str = ddcl_structure.STRUCT_STEMS_CACHE_SUFFIX,
 ) -> np.ndarray | None:
-    """Compute beat-synced 36-ch 44.1 kHz stems48 features iff required."""
+    """Compute beat-synced 36-ch 44.1 kHz stems48 features iff required.
+
+    Reuses a sibling ``.stems48_44k.npy`` sidecar only when
+    ``use_mert_cache=True``, ``grid`` is verified as an Oracle grid, and the
+    sidecar matches ``(grid.n_beats, 48, 36)`` exactly. Otherwise computes live
+    from frame-level features aligned to ``grid.beat_times_with_end``.
+    """
     if not needs_stems48_44k_transient(itgpt_model):
         return None
-    fn = stems48.compute_beat_synced_stems48_44k_features
-    if (
-        getattr(fn, "__module__", "") == stems48.__name__
-        and pathlib.Path(audio_path).is_file()
+    audio_p = pathlib.Path(audio_path)
+    if _can_reuse_oracle_sidecar(
+        grid, use_mert_cache=use_mert_cache, is_oracle_grid=is_oracle_grid
     ):
+        stems_path = audio_p.with_suffix(stems_suffix)
+        if stems_path.is_file():
+            loaded = np.load(stems_path, allow_pickle=False)
+            if (
+                loaded.ndim == 3
+                and int(loaded.shape[0]) == int(grid.n_beats)
+                and int(loaded.shape[1]) == 48
+                and int(loaded.shape[2]) == stems48.STEMS48_44K_FEATURE_DIM
+            ):
+                return loaded.astype(np.float32, copy=False)
+    fn = stems48.compute_beat_synced_stems48_44k_features
+    if getattr(fn, "__module__", "") == stems48.__name__ and audio_p.is_file():
         phase1_cache = get_active_phase1_audio_cache()
         if phase1_cache is not None:
             st_cache = phase1_cache.setdefault("stems48_44k_frames", {})
@@ -488,6 +522,7 @@ def extract_optional_struct_bar(
     *,
     device: torch.device | str | None = None,
     use_mert_cache: bool = True,
+    is_oracle_grid: bool | None = None,
     mert_layers: tuple[int, ...] = beat_grid_mod.DEFAULT_MERT_LAYERS,
     cache_suffix: str = ddcl_structure.STRUCT_BAR_CACHE_SUFFIX,
     muq_suffix: str = ddcl_structure.STRUCT_MUQ_CACHE_SUFFIX,
@@ -498,13 +533,12 @@ def extract_optional_struct_bar(
 ) -> np.ndarray | None:
     """Load or compute ``(n_beats, 14)`` ``struct_bar`` features iff a model requests them.
 
-    When ``use_mert_cache=True`` and a sibling ``.struct_bar.npy`` sidecar exists,
-    loads it via :func:`ddcl_structure.load_struct_bar_features` and aligns it to
-    ``n_beats`` via :func:`ddcl_structure.slice_or_pad_struct_bar`. Otherwise
-    computes features on the fly from raw 100 Hz ``.muq`` frames (reusing
-    ``phase1_cache["raw_ssl"]`` when active) and beat-synced ``stems48_44k``
-    features (reusing ``beat_stems48_44k``, sibling ``.stems48_44k.npy`` when
-    caching is enabled, or ``phase1_cache["stems48_44k_frames"]``).
+    Sibling ``.struct_bar.npy`` and ``.stems48_44k.npy`` sidecars are reused
+    only when ``use_mert_cache=True``, ``grid`` is verified as an Oracle grid
+    (``is_oracle_grid=True`` or ``grid.tracker == "oracle"``), and the sidecar
+    beat count matches ``n_beats`` exactly. For raw-audio (e.g. Beat This!)
+    grids or length mismatches, computes live from ``.muq`` frames and
+    frame-level stems aligned to ``grid.beat_times_with_end``.
     """
     if not runtime.facade.resolve_facade_hook(
         "stepcovnet.stage1.inference",
@@ -516,12 +550,20 @@ def extract_optional_struct_bar(
     if n_beats <= 0:
         return np.zeros((0, ddcl_structure.STRUCT_BAR_DIM), dtype=np.float16)
 
+    allow_oracle_sidecar = _can_reuse_oracle_sidecar(
+        grid, use_mert_cache=use_mert_cache, is_oracle_grid=is_oracle_grid
+    )
     audio_p = pathlib.Path(audio_path)
-    if use_mert_cache and audio_p.with_suffix(cache_suffix).is_file():
+    if allow_oracle_sidecar and audio_p.with_suffix(cache_suffix).is_file():
         loaded = ddcl_structure.load_struct_bar_features(
             audio_path, cache_suffix=cache_suffix
         )
-        return ddcl_structure.slice_or_pad_struct_bar(loaded, n_beats)
+        if (
+            loaded.ndim == 2
+            and int(loaded.shape[0]) == n_beats
+            and int(loaded.shape[1]) == ddcl_structure.STRUCT_BAR_DIM
+        ):
+            return loaded.astype(np.float16, copy=False)
 
     target_device = runtime.resolve_device(device)
     phase1_cache = get_active_phase1_audio_cache()
@@ -549,10 +591,17 @@ def extract_optional_struct_bar(
         muq_arr = cached_muq
 
     stems_arr: np.ndarray | None = beat_stems48_44k
-    if stems_arr is None and use_mert_cache:
+    if stems_arr is None and allow_oracle_sidecar:
         stems_path = audio_p.with_suffix(stems_suffix)
         if stems_path.is_file():
-            stems_arr = np.load(stems_path, allow_pickle=False)
+            stems_cand = np.load(stems_path, allow_pickle=False)
+            if (
+                stems_cand.ndim == 3
+                and int(stems_cand.shape[0]) == n_beats
+                and int(stems_cand.shape[1]) == 48
+                and int(stems_cand.shape[2]) == stems48.STEMS48_44K_FEATURE_DIM
+            ):
+                stems_arr = stems_cand
     if stems_arr is None:
         fn = stems48.compute_beat_synced_stems48_44k_features
         if getattr(fn, "__module__", "") == stems48.__name__ and audio_p.is_file():

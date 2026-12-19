@@ -97,6 +97,7 @@ def _resolve_slot_probs_for_cli(
         s1_quiet_window_sec=decoding.s1_quiet_window_sec,
         threshold=decoding.threshold,
         subslot_offset_scale=decoding.subslot_offset_scale,
+        use_struct_bar=stage1_inference.needs_struct_bar(onset_model),
     )
     out: dict[str, dict[str, list[np.ndarray | None]]] = {}
     for song in song_groups:

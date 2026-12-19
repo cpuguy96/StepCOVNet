@@ -173,6 +173,7 @@ def evaluate_e2e_pipeline(
         s1_quiet_window_sec=cfg.s1_quiet_window_sec,
         threshold=cfg.threshold,
         subslot_offset_scale=cfg.subslot_offset_scale,
+        use_struct_bar=stage1_inference.needs_struct_bar(onset_model),
     )
 
     t_total_start = time.monotonic()
@@ -431,6 +432,7 @@ def evaluate_e2e_decoding_sweep(
         s1_quiet_window_sec=base_cfg.s1_quiet_window_sec,
         threshold=base_cfg.threshold,
         subslot_offset_scale=base_cfg.subslot_offset_scale,
+        use_struct_bar=stage1_inference.needs_struct_bar(onset_model),
     )
 
     n_cand = len(decoding_configs)
