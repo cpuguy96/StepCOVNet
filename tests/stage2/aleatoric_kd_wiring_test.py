@@ -121,6 +121,10 @@ def test_run_config_aleatoric_kd_defaults_and_validation() -> None:
         )
     with pytest.raises(ValueError, match="aleatoric_kd_t_min"):
         config.SelectionRunConfig(aleatoric_kd_t_min=2.5, aleatoric_kd_t_max=1.5)
+    with pytest.raises(ValueError, match="aleatoric_kd_w_tot_drop"):
+        config.SelectionRunConfig(aleatoric_kd_w_tot_drop=1.0)
+    with pytest.raises(ValueError, match="aleatoric_kd_gt_anchor_min"):
+        config.SelectionRunConfig(aleatoric_kd_gt_anchor_min=1.0)
 
 
 def test_bit_exact_off_mode_parity() -> None:
@@ -311,6 +315,55 @@ def test_load_validated_phase3_bundle_and_firewall() -> None:
                 ),
             )
 
+        # Stripped source_manifests still caught via chart bundle prefix.
+        bad_key_p = tmp_p / "bad_key_p3.npz"
+        aleatoric_kd.write_phase3_distill_bundle(
+            bad_key_p,
+            [
+                (
+                    "cute/hidden_song",
+                    ch.difficulty,
+                    entry.top_k_indices,
+                    entry.top_k_probs,
+                    entry.jsd,
+                    entry.entropy,
+                )
+            ],
+            source_manifests=(),
+        )
+        with pytest.raises(ood_firewall.BlindOODFirewallError):
+            trainers_setup.load_validated_phase3_bundle(
+                [ch],
+                config.SelectionRunConfig(
+                    use_aleatoric_kd=True, kd_teacher_logits_path=str(bad_key_p)
+                ),
+            )
+
+        # Malformed per-entry shape must raise ValueError.
+        bad_shape_p = tmp_p / "bad_shape_p3.npz"
+        aleatoric_kd.write_phase3_distill_bundle(
+            bad_shape_p,
+            [
+                (
+                    ch.song_key,
+                    ch.difficulty,
+                    entry.top_k_indices,
+                    entry.top_k_probs,
+                    entry.jsd[:-1],
+                    entry.entropy,
+                )
+            ],
+            top_k=16,
+            source_manifests=("data/final_data/training_index_clean.json",),
+        )
+        with pytest.raises(ValueError, match="shape mismatch"):
+            trainers_setup.load_validated_phase3_bundle(
+                [ch],
+                config.SelectionRunConfig(
+                    use_aleatoric_kd=True, kd_teacher_logits_path=str(bad_shape_p)
+                ),
+            )
+
 
 def test_sequence_batch_phase3_slicing_mirror_and_no_octave_aug() -> None:
     ch = _make_toy_chart(6)
@@ -373,9 +426,24 @@ def test_sequence_batch_phase3_slicing_mirror_and_no_octave_aug() -> None:
         assert np.array_equal(bm["teacher_top_k_indices"][0, :6], expected_idx)
         assert np.array_equal(bm["teacher_jsd"][0, :6], entry.jsd)
         # tempo_octave_aug must be disabled when phase3_bundle is active.
-        assert np.allclose(bm["aux"][0, :6, 0], batch_m0["aux"][0, :6, 0])
+        assert np.allclose(bm["aux"][0, :6, 0], ch.delta_beat_prev)
 
-    # Confirm non-zero octave aug would actually differ when bundle is None.
+    # Confirm non-zero octave aug actually modifies aux when phase3_bundle is None.
+    batch_no_p3 = datasets.sample_sequence_batch(
+        [ch],
+        config.SelectionDatasetConfig(
+            training_index_path="unused.json",
+            audio_feature_type=constants.AUDIO_TYPE_NONE,
+            context_len=8,
+            batch_size=1,
+            mirror_augment=False,
+            tempo_octave_aug_prob=1.0,
+        ),
+        np.random.default_rng(0),
+        include_step_audio=False,
+        phase3_bundle=None,
+    )
+    assert not np.allclose(batch_no_p3["aux"][0, :6, 0], ch.delta_beat_prev)
     assert ds_cfg.tempo_octave_aug_prob == 1.0
 
 
@@ -557,6 +625,189 @@ def test_aleatoric_loss_tail_aot_eager_fullgraph_compile() -> None:
     c_loss.backward()
     assert logits.grad is not None and torch.isfinite(logits.grad).all()
     assert torch.allclose(logits.grad[1, -1], torch.zeros_like(logits.grad[1, -1]))
+
+
+def test_partial_and_unmatched_phase3_rows_fall_back_to_pure_gt() -> None:
+    torch.manual_seed(29)
+    bsz, seq, n_cls, top_k = 2, 5, constants.N_ARROW_CLASSES, 16
+    logits = torch.randn(bsz, seq, n_cls, requires_grad=True)
+    targets = torch.randint(0, n_cls, (bsz, seq))
+    targets[1, -1] = -100
+    idx = torch.randint(0, n_cls, (bsz, seq, top_k), dtype=torch.uint8)
+    prob = torch.zeros((bsz, seq, top_k), dtype=torch.float16)
+    # Row 0 matched (valid teacher probs), row 1 unmatched (all-zero sparse rows).
+    prob[0] = 1.0 / float(top_k)
+    jsd = torch.full((bsz, seq), 0.2, dtype=torch.float16)
+    ent = torch.full((bsz, seq), 1.5, dtype=torch.float16)
+    cfg = aleatoric_kd.AleatoricKdConfig(polyloss_eps=0.5, label_smoothing=0.0)
+    opts = {
+        "config": cfg,
+        "n_teachers": 8,
+        "jsd_scale": math.log(8.0),
+        "entropy_scale": math.log(float(n_cls)),
+    }
+
+    mixed_loss, mixed_ce = trainers_loss_tail.compute_loss_tail(
+        logits,
+        targets,
+        future_logits=None,
+        future_targets_t=None,
+        horizon_weights=None,
+        vq_loss=None,
+        label_smoothing=0.0,
+        polyloss_eps=0.5,
+        logit_bias_t=None,
+        panel_aux_w=0.0,
+        note_kind_aux_w=0.0,
+        note_kind_class_weights=None,
+        kd_w=0.0,
+        teacher_probs_t=None,
+        kd_temperature=1.5,
+        aleatoric_batch={"idx": idx, "prob": prob, "jsd": jsd, "ent": ent},
+        aleatoric_opts=opts,
+    )
+    # Manual reference: row 0 via aleatoric_kd_loss (5 valid), row 1 via pure PolyLoss (4 valid).
+    d0 = aleatoric_kd.unpack_sparse_teacher_probs_torch(
+        idx[0:1], prob[0:1], n_classes=n_cls
+    )
+    kd_row0 = aleatoric_kd.aleatoric_kd_loss(
+        logits[0:1],
+        d0,
+        targets[0:1],
+        jsd=jsd[0:1],
+        teacher_entropy=ent[0:1],
+        n_teachers=8,
+        jsd_scale=opts["jsd_scale"],
+        entropy_scale=opts["entropy_scale"],
+        config=cfg,
+    )
+    lp1 = torch.log_softmax(logits[1:2].float(), dim=-1)
+    safe_t1 = torch.where(
+        targets[1:2] >= 0, targets[1:2], torch.zeros_like(targets[1:2])
+    )
+    lp_t1 = lp1.gather(-1, safe_t1.unsqueeze(-1)).squeeze(-1)
+    gt_row1_step = -lp_t1 + 0.5 * (1.0 - lp_t1.exp())
+    gt_row1_sum = (gt_row1_step * (targets[1:2] >= 0).float()).sum()
+    expected_loss = (kd_row0["loss"] * 5.0 + gt_row1_sum) / 9.0
+    expected_ce = (kd_row0["gt_loss"] * 5.0 + gt_row1_sum) / 9.0
+    assert torch.isclose(mixed_loss, expected_loss, atol=1e-5)
+    assert torch.isclose(mixed_ce, expected_ce, atol=1e-5)
+
+    # All-unmatched batch must equal pure PolyLoss/CE with zero bogus uniform KL.
+    zero_prob = torch.zeros_like(prob)
+    unm_loss, unm_ce = trainers_loss_tail.compute_loss_tail(
+        logits.detach(),
+        targets,
+        future_logits=None,
+        future_targets_t=None,
+        horizon_weights=None,
+        vq_loss=None,
+        label_smoothing=0.0,
+        polyloss_eps=0.5,
+        logit_bias_t=None,
+        panel_aux_w=0.0,
+        note_kind_aux_w=0.0,
+        note_kind_class_weights=None,
+        kd_w=0.0,
+        teacher_probs_t=None,
+        kd_temperature=1.5,
+        aleatoric_batch={"idx": idx, "prob": zero_prob, "jsd": jsd, "ent": ent},
+        aleatoric_opts=opts,
+    )
+    lp_all = torch.log_softmax(logits.detach().float(), dim=-1)
+    safe_all = torch.where(targets >= 0, targets, torch.zeros_like(targets))
+    lp_tgt_all = lp_all.gather(-1, safe_all.unsqueeze(-1)).squeeze(-1)
+    valid_all = (targets >= 0).float()
+    pure_gt = (
+        (-lp_tgt_all + 0.5 * (1.0 - lp_tgt_all.exp())) * valid_all
+    ).sum() / valid_all.sum()
+    assert torch.isclose(unm_loss, pure_gt, atol=1e-6)
+    assert torch.isclose(unm_ce, pure_gt, atol=1e-6)
+    mixed_loss.backward()
+    assert logits.grad is not None and torch.isfinite(logits.grad).all()
+    assert torch.allclose(logits.grad[1, -1], torch.zeros_like(logits.grad[1, -1]))
+
+
+def test_fused_vs_nonfused_k4_rdrop_aleatoric_parity() -> None:
+    torch.manual_seed(41)
+    ch = _make_toy_chart(8)
+    bundle = _make_synthetic_phase3_bundle([ch], top_k=16, jsd_val=0.15, ent_val=2.0)
+    ds_cfg = config.SelectionDatasetConfig(
+        training_index_path="unused.json",
+        audio_feature_type=constants.AUDIO_TYPE_NONE,
+        context_len=6,
+        batch_size=2,
+        mirror_augment=False,
+    )
+    raw = datasets.sample_sequence_batch(
+        [ch],
+        ds_cfg,
+        np.random.default_rng(6),
+        include_step_audio=False,
+        phase3_bundle=bundle,
+    )
+    prev_t = torch.from_numpy(raw["prev_tokens"])
+    aux_t = torch.from_numpy(raw["aux"])
+    targets_t = torch.from_numpy(raw["targets"])
+    a_batch = {
+        "idx": torch.from_numpy(raw["teacher_top_k_indices"]),
+        "prob": torch.from_numpy(raw["teacher_top_k_probs"]),
+        "jsd": torch.from_numpy(raw["teacher_jsd"]),
+        "ent": torch.from_numpy(raw["teacher_entropy"]),
+    }
+    mc_cfg = config.SelectionModelConfig(model_type=constants.MODEL_TYPE_K4_DELTANET)
+    model = _ToySeqModel(ds_cfg.aux_dim)
+    k4_mirror = trainers_step.K4BatchMirror(ds_cfg, torch.device("cpu"))
+    results: list[tuple[torch.Tensor, torch.Tensor]] = []
+    for fuse in (False, True):
+        r_cfg = config.SelectionRunConfig(
+            use_aleatoric_kd=True,
+            kd_kl_weight=0.0,
+            polyloss_eps=0.5,
+            rdrop_kl_weight=0.5,
+            k4_rdrop=True,
+            fuse_rdrop_batch=fuse,
+            panel_aux_loss_weight=0.0,
+            note_kind_aux_loss_weight=0.0,
+        )
+        a_opts = {
+            "config": trainers_setup.build_aleatoric_kd_config(r_cfg),
+            "n_teachers": bundle.n_teachers,
+            "jsd_scale": bundle.jsd_p95,
+            "entropy_scale": bundle.entropy_p95,
+        }
+        results.append(
+            trainers_step.compute_batch_losses(
+                model,
+                is_ddcl=False,
+                is_itgpt=False,
+                prev_t=prev_t,
+                aux_t=aux_t,
+                step_aux_t=aux_t,
+                targets_t=targets_t,
+                ddcl_kwargs={},
+                valid_t=None,
+                aud_t=None,
+                teacher_probs_t=None,
+                motif_cand_kwargs={},
+                future_targets_t=None,
+                logit_bias_t=None,
+                mc_cfg=mc_cfg,
+                run_cfg=r_cfg,
+                global_step=0,
+                total_opt_steps=10,
+                loss_tail_fn=trainers_loss_tail.compute_loss_tail,
+                rdrop_tail_fn=trainers_loss_tail.compute_rdrop_tail,
+                rdrop_w=0.5,
+                k4_mirror=k4_mirror,
+                rdrop_rng=np.random.default_rng(99),
+                fused_rdrop_tail_fn=trainers_loss_tail.compute_fused_rdrop_loss_tail,
+                aleatoric_batch=a_batch,
+                aleatoric_opts=a_opts,
+            )
+        )
+    assert torch.allclose(results[0][0], results[1][0], atol=1e-5)
+    assert torch.allclose(results[0][1], results[1][1], atol=1e-5)
 
 
 def test_train_selection_aleatoric_kd_export_surface() -> None:

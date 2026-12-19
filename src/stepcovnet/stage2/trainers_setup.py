@@ -403,11 +403,26 @@ def load_validated_phase3_bundle(
         context="phase3_aleatoric_kd",
     )
     bundle = aleatoric_kd.load_phase3_distill_bundle(run_cfg.kd_teacher_logits_path)
+    if bundle.n_classes != constants.N_ARROW_CLASSES:
+        raise ValueError(
+            f"Phase 3 KD n_classes must be {constants.N_ARROW_CLASSES}, "
+            f"got {bundle.n_classes}"
+        )
+    if not 1 <= bundle.top_k <= bundle.n_classes:
+        raise ValueError(
+            f"Phase 3 KD top_k must be in [1, {bundle.n_classes}], got {bundle.top_k}"
+        )
     for manifest in bundle.source_manifests:
         ood_firewall.assert_inner_search_allowed(
             manifest,
             allow_outer_promotion_gate=False,
             context="phase3_aleatoric_kd.source_manifests",
+        )
+    for bundle_prefix in sorted({sk.split("/", 1)[0] for sk, _ in bundle.charts}):
+        ood_firewall.assert_inner_search_allowed(
+            bundle_prefix,
+            allow_outer_promotion_gate=False,
+            context="phase3_aleatoric_kd.charts",
         )
     matched = 0
     for chart in train_charts:
@@ -418,6 +433,18 @@ def load_validated_phase3_bundle(
                     f"Phase 3 KD step count mismatch for ({chart.song_key}, "
                     f"{chart.difficulty}): chart has {chart.n_steps}, "
                     f"bundle has {entry.n_steps}"
+                )
+            exp_sparse = (entry.n_steps, bundle.top_k)
+            if (
+                entry.top_k_indices.shape != exp_sparse
+                or entry.top_k_probs.shape != exp_sparse
+                or entry.jsd.shape != (entry.n_steps,)
+                or entry.entropy.shape != (entry.n_steps,)
+            ):
+                raise ValueError(
+                    f"Phase 3 KD shape mismatch for ({chart.song_key}, "
+                    f"{chart.difficulty}): expected sparse {exp_sparse} and "
+                    f"jsd/entropy ({entry.n_steps},)"
                 )
             matched += 1
     if matched == 0:

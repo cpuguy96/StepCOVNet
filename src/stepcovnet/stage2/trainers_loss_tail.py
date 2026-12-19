@@ -50,7 +50,13 @@ def _compute_aleatoric_loss_tail(
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Compute sparse top-K + JSD aleatoric KD loss replacing step-0 CE."""
     opts = aleatoric_opts or {}
+    cfg = opts.get("config") or aleatoric_kd.AleatoricKdConfig()
     eff_logits = logits + logit_bias_t if logit_bias_t is not None else logits
+    has_teacher = aleatoric_batch["prob"].float().sum(dim=-1) > 0.0
+    valid = targets_t != -100
+    kd_mask = valid & has_teacher
+    gt_only_mask = valid & (~has_teacher)
+    kd_targets = torch.where(has_teacher, targets_t, torch.full_like(targets_t, -100))
     dense_p = aleatoric_kd.unpack_sparse_teacher_probs_torch(
         aleatoric_batch["idx"],
         aleatoric_batch["prob"],
@@ -61,16 +67,31 @@ def _compute_aleatoric_loss_tail(
     kd_out = aleatoric_kd.aleatoric_kd_loss(
         eff_logits,
         dense_p,
-        targets_t,
+        kd_targets,
         jsd=aleatoric_batch["jsd"],
         teacher_entropy=aleatoric_batch["ent"],
         n_teachers=int(opts.get("n_teachers", 1)),
         jsd_scale=opts.get("jsd_scale"),
         entropy_scale=opts.get("entropy_scale"),
-        config=opts.get("config"),
+        config=cfg,
     )
-    t_loss = kd_out["loss"]
-    s0_loss = kd_out["gt_loss"]
+    n_kd = kd_mask.float().sum()
+    denom = valid.float().sum().clamp(min=1.0)
+    lp_s = nn_func.log_softmax(eff_logits.float(), dim=-1)
+    safe_t = torch.where(
+        gt_only_mask, targets_t.to(torch.long), torch.zeros_like(targets_t)
+    )
+    lp_tgt = lp_s.gather(-1, safe_t.unsqueeze(-1)).squeeze(-1)
+    ce_gt = (
+        -lp_tgt
+        if cfg.label_smoothing == 0.0
+        else (1.0 - cfg.label_smoothing) * (-lp_tgt)
+        - cfg.label_smoothing * lp_s.mean(dim=-1)
+    )
+    gt_only_step = ce_gt + cfg.polyloss_eps * (1.0 - lp_tgt.exp())
+    gt_only_sum = (gt_only_step * gt_only_mask.float()).sum()
+    t_loss = (kd_out["loss"] * n_kd + gt_only_sum) / denom
+    s0_loss = (kd_out["gt_loss"] * n_kd + gt_only_sum) / denom
     if future_logits:
         fut_t_loss, _ = losses.compute_selection_loss(
             logits,
