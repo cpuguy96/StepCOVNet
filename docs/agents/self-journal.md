@@ -33,6 +33,7 @@ Create `docs/agents/journal/YYYY-MM-DD/JRN-YYYYMMDD-NN.md` (with frontmatter or 
 | **Timestamp**    | YYYY-MM-DD HH:MM:SS (system clock at write time) |
 | **Category**     | mistake \| fix \| convention \| skill-gap        |
 | **Summary**      | What happened                                    |
+| **Root cause**   | Why the agent and existing gates missed this in the first place (required; CI-enforced) |
 | **Artifact**     | Path(s) created or updated (required)            |
 | **Action taken** | One line: what the artifact enforces             |
 | **Related**      | EXP-…, NOTE-…, skill name                        |
@@ -44,6 +45,7 @@ Create `docs/agents/journal/YYYY-MM-DD/JRN-YYYYMMDD-NN.md` (with frontmatter or 
 
 | ID | Timestamp | Category | Title |
 | -- | --------- | -------- | ----- |
+| [JRN-20261219-02](journal/2026-12-19/JRN-20261219-02.md) | 2026-12-19 09:08:00 | steering | Enforce mandatory Root cause (why missed) in JRN entries via CI gate |
 | [JRN-20261219-01](journal/2026-12-19/JRN-20261219-01.md) | 2026-12-19 09:03:00 | fix | Persistent Phase 3 teacher shards + background-thread aux prefetch |
 | [JRN-20261218-03](journal/2026-12-18/JRN-20261218-03.md) | 2026-12-18 11:28:00 | steering | Probe concurrent Colab provisioning first for independent post-canary models before serializing onto --reuse-session |
 | [JRN-20261218-02](journal/2026-12-18/JRN-20261218-02.md) | 2026-12-18 10:42:00 | steering | Canary-to-scale warm-VM continuity on target slots & Hydrogen→Helium model-tier migration |
@@ -63,5 +65,4 @@ Create `docs/agents/journal/YYYY-MM-DD/JRN-YYYYMMDD-NN.md` (with frontmatter or 
 | [JRN-20261214-01](journal/2026-12-14/JRN-20261214-01.md) | 2026-12-14 00:47:00 | steering | Block schedule-timer bypass of [RSI-HOOK:UNRESOLVED-ANOMALY] and eliminate 15x-37x fp16->fp32->fp16 Tri-SSL loader bottleneck |
 | [JRN-20261213-12](journal/2026-12-13/JRN-20261213-12.md) | 2026-12-13 19:05:00 | steering | Add mechanical CUDA peak-VRAM telemetry and >=88% WDDM spillover warning across all trainers after rationalizing Ep 3 [PERF WARNING] |
 | [JRN-20261213-11](journal/2026-12-13/JRN-20261213-11.md) | 2026-12-13 18:46:00 | steering | Fix val Tri-SSL <=20 GiB OOM & sibling split cap, de-compress continuous-rsi.md to plain English, and document Control-leakage eval confound |
-| [JRN-20261213-10](journal/2026-12-13/JRN-20261213-10.md) | 2026-12-13 17:58:00 | steering | Generalize late-bug escape-ratchet across continuous-rsi.md and close local-vs-CI notebook/pre-push parity gap mechanically |
 *(Older entries archived in [journal/INDEX_ARCHIVE.md](journal/INDEX_ARCHIVE.md).)*

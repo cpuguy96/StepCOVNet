@@ -634,3 +634,29 @@ def test_hot_index_row_caps_and_no_archive_duplicates() -> None:
             + ", ".join(stale)
         )
     assert not errors, "Hot-index hygiene errors:\n" + "\n".join(errors)
+
+
+def test_new_journal_entries_include_root_cause() -> None:
+    """Enforce that JRN entries from 2026-12-19 onward explain why the miss occurred."""
+    jrn_root = REPO_ROOT / "docs/agents/journal"
+    rc_table_re = re.compile(
+        r"^\|\s*\*\*Root cause\*\*\s*\|\s*(.+?)\s*\|$",
+        re.IGNORECASE | re.MULTILINE,
+    )
+    rc_inline_re = re.compile(
+        r"^\*\*Root cause:?\*\*\s*(.+)$", re.IGNORECASE | re.MULTILINE
+    )
+    errors: list[str] = []
+    for path in sorted(jrn_root.glob("20*/JRN-*.md")):
+        date_dir = path.parent.name
+        if date_dir < "2026-12-19":
+            continue
+        text = _read_md_text(path)
+        m = rc_table_re.search(text) or rc_inline_re.search(text)
+        val = m.group(1).strip() if m else ""
+        if len(val) < 20:
+            errors.append(
+                f"{path.relative_to(REPO_ROOT).as_posix()}: missing substantive "
+                "`**Root cause**` explaining why the agent/gates missed this in the first place"
+            )
+    assert not errors, "Journal root-cause gate failed:\n" + "\n".join(errors)
