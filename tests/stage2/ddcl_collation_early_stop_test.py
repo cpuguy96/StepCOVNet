@@ -301,7 +301,10 @@ class EarlyStoppingPatienceTest(unittest.TestCase):
 
             out_full = root / "full_run"
             with _mock.patch.object(
-                evaluation, "evaluate_selection_charts", side_effect=_flat_eval
+                evaluation,
+                "evaluate_selection_charts",
+                side_effect=_flat_eval,
+                autospec=True,
             ):
                 sum_full = trainers.train_selection(
                     config.SelectionExperimentConfig(
@@ -355,6 +358,7 @@ class EarlyStoppingPatienceTest(unittest.TestCase):
                 evaluation,
                 "evaluate_selection_charts_with_ema",
                 side_effect=_es_eval_pair,
+                autospec=True,
             ):
                 sum_es = trainers.train_selection(
                     config.SelectionExperimentConfig(
@@ -415,7 +419,10 @@ class EarlyStoppingPatienceTest(unittest.TestCase):
 
             out_acc = root / "acc_reset_run"
             with _mock.patch.object(
-                evaluation, "evaluate_selection_charts", side_effect=_acc_eval
+                evaluation,
+                "evaluate_selection_charts",
+                side_effect=_acc_eval,
+                autospec=True,
             ):
                 sum_acc = trainers.train_selection(
                     config.SelectionExperimentConfig(

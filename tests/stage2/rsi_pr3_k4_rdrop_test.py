@@ -130,15 +130,16 @@ class RsiSpeedupPr3AndK4RdropTest(unittest.TestCase):
             fake_chart = types.SimpleNamespace(n_steps=1200)
             with (
                 _mock.patch.object(
-                    evaluation.runtime, "is_tpu_device", return_value=False
-                ),
-                _mock.patch.object(
-                    evaluation, "_resolve_eval_amp_dtype", return_value=None
+                    evaluation.runtime,
+                    "is_tpu_device",
+                    return_value=False,
+                    autospec=True,
                 ),
                 _mock.patch.object(
                     datasets,
                     "build_ddcl_step_examples",
                     side_effect=_record_bs,
+                    autospec=True,
                 ),
                 self.assertRaises(StopIteration),
             ):
@@ -413,16 +414,19 @@ class RsiSpeedupPr3AndK4RdropTest(unittest.TestCase):
                             evaluation,
                             "evaluate_selection_charts",
                             side_effect=_count_eval,
+                            autospec=True,
                         ),
                         _mock.patch.object(
                             evaluation,
                             "evaluate_selection_charts_with_ema",
                             side_effect=_count_eval_ema,
+                            autospec=True,
                         ),
                         _mock.patch.object(
                             datasets,
                             "precompute_selection_aux",
                             side_effect=_track_prewarm,
+                            autospec=True,
                         ),
                     ):
                         summary = trainers.train_selection(

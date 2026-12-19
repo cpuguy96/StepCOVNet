@@ -534,20 +534,32 @@ class TpuSpeedupPr8aTest(unittest.TestCase):
             )
             with (
                 _mock.patch.object(
-                    trainers.runtime, "is_tpu_device", return_value=True
+                    trainers.runtime,
+                    "is_tpu_device",
+                    return_value=True,
+                    autospec=True,
                 ),
                 _mock.patch.object(
-                    trainers.runtime, "resolve_amp_dtype", return_value=torch.bfloat16
+                    trainers.runtime,
+                    "resolve_amp_dtype",
+                    return_value=torch.bfloat16,
+                    autospec=True,
                 ),
-                _mock.patch.object(trainers.runtime, "prepare_model_for_tpu"),
-                _mock.patch.object(trainers.runtime, "synchronize"),
+                _mock.patch.object(
+                    trainers.runtime, "prepare_model_for_tpu", autospec=True
+                ),
+                _mock.patch.object(trainers.runtime, "synchronize", autospec=True),
                 _mock.patch.object(
                     trainers.runtime,
                     "optimizer_step",
                     side_effect=lambda opt, dev, **kw: opt.step(),
+                    autospec=True,
                 ),
                 _mock.patch.object(
-                    trainers, "_iter_prefetched_batches", side_effect=_spy_prefetch
+                    trainers,
+                    "_iter_prefetched_batches",
+                    side_effect=_spy_prefetch,
+                    autospec=True,
                 ),
                 _mock.patch.object(
                     evaluation,
@@ -563,6 +575,7 @@ class TpuSpeedupPr8aTest(unittest.TestCase):
                         },
                         "macro": {"top1_acc": 0.5},
                     },
+                    autospec=True,
                 ),
             ):
                 trainers.train_selection(
@@ -636,20 +649,32 @@ class TpuSpeedupPr8aTest(unittest.TestCase):
 
             with (
                 _mock.patch.object(
-                    trainers.runtime, "is_tpu_device", return_value=True
+                    trainers.runtime,
+                    "is_tpu_device",
+                    return_value=True,
+                    autospec=True,
                 ),
                 _mock.patch.object(
-                    trainers.runtime, "resolve_amp_dtype", return_value=torch.bfloat16
+                    trainers.runtime,
+                    "resolve_amp_dtype",
+                    return_value=torch.bfloat16,
+                    autospec=True,
                 ),
-                _mock.patch.object(trainers.runtime, "prepare_model_for_tpu"),
-                _mock.patch.object(trainers.runtime, "synchronize"),
+                _mock.patch.object(
+                    trainers.runtime, "prepare_model_for_tpu", autospec=True
+                ),
+                _mock.patch.object(trainers.runtime, "synchronize", autospec=True),
                 _mock.patch.object(
                     trainers.runtime,
                     "clip_grad_norm",
                     wraps=trainers.runtime.clip_grad_norm,
+                    autospec=True,
                 ) as spy_clip,
                 _mock.patch.object(
-                    trainers.runtime, "optimizer_step", side_effect=_spy_opt
+                    trainers.runtime,
+                    "optimizer_step",
+                    side_effect=_spy_opt,
+                    autospec=True,
                 ) as spy_opt,
                 _mock.patch.object(
                     evaluation,
@@ -665,6 +690,7 @@ class TpuSpeedupPr8aTest(unittest.TestCase):
                         },
                         "macro": {"top1_acc": 0.5},
                     },
+                    autospec=True,
                 ),
             ):
                 trainers.train_selection(
@@ -766,7 +792,7 @@ class TpuSpeedupPr8aTest(unittest.TestCase):
             "step_audio": np.ones((2, 8, 2, 16), dtype=np.float32),
         }
         with _mock.patch.object(
-            datasets, "sample_sequence_batch", return_value=raw_batch
+            datasets, "sample_sequence_batch", return_value=raw_batch, autospec=True
         ):
             ds_cfg = config.SelectionDatasetConfig(
                 training_index_path="unused.json",
