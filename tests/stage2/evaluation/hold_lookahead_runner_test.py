@@ -639,10 +639,15 @@ def test_runner_pool_reuses_larger_cap_and_syncs_on_promotion() -> None:
     stats_before = hold_lookahead_runner.get_lookahead_step_runner_stats()
     try:
         with (
-            mock.patch.object(torch.cuda, "is_available", return_value=True),
-            mock.patch.object(torch.cuda, "synchronize", return_value=None) as spy_sync,
+            mock.patch.object(torch.version, "cuda", "12.4"),
             mock.patch.object(
-                torch.cuda, "empty_cache", return_value=None
+                torch.cuda, "is_available", autospec=True, return_value=True
+            ),
+            mock.patch.object(
+                torch.cuda, "synchronize", autospec=True, return_value=None
+            ) as spy_sync,
+            mock.patch.object(
+                torch.cuda, "empty_cache", autospec=True, return_value=None
             ) as spy_empty,
             mock.patch.object(
                 hold_lookahead_runner_pool,

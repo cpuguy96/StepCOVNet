@@ -618,13 +618,16 @@ def test_aleatoric_loss_tail_aot_eager_fullgraph_compile() -> None:
         )
 
     compiled = torch.compile(_fn, backend="aot_eager", fullgraph=True)
-    ref_loss, ref_ce = _fn(logits, targets, idx, prob, jsd, ent)
-    c_loss, c_ce = compiled(logits, targets, idx, prob, jsd, ent)
-    assert torch.allclose(ref_loss, c_loss, atol=1e-5)
-    assert torch.allclose(ref_ce, c_ce, atol=1e-5)
-    c_loss.backward()
-    assert logits.grad is not None and torch.isfinite(logits.grad).all()
-    assert torch.allclose(logits.grad[1, -1], torch.zeros_like(logits.grad[1, -1]))
+    try:
+        ref_loss, ref_ce = _fn(logits, targets, idx, prob, jsd, ent)
+        c_loss, c_ce = compiled(logits, targets, idx, prob, jsd, ent)
+        assert torch.allclose(ref_loss, c_loss, atol=1e-5)
+        assert torch.allclose(ref_ce, c_ce, atol=1e-5)
+        c_loss.backward()
+        assert logits.grad is not None and torch.isfinite(logits.grad).all()
+        assert torch.allclose(logits.grad[1, -1], torch.zeros_like(logits.grad[1, -1]))
+    finally:
+        torch.compiler.reset()
 
 
 def test_partial_and_unmatched_phase3_rows_fall_back_to_pure_gt() -> None:

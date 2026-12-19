@@ -411,7 +411,10 @@ def test_struct_bar_model_builder_and_compile_fullgraph(arch: str) -> None:
         "struct_bar": torch.randn(2, 8, 14),
     }
     compiled = torch.compile(model, backend="aot_eager", fullgraph=True)
-    with torch.no_grad():
-        eager_out = model(inputs)
-        compiled_out = compiled(inputs)
-    assert torch.allclose(eager_out, compiled_out, atol=1e-5, rtol=1e-5)
+    try:
+        with torch.no_grad():
+            eager_out = model(inputs)
+            compiled_out = compiled(inputs)
+        assert torch.allclose(eager_out, compiled_out, atol=1e-5, rtol=1e-5)
+    finally:
+        torch.compiler.reset()
