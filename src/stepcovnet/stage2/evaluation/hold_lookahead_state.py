@@ -340,7 +340,7 @@ def beam_row_decoding_params(
     )
 
 
-def score_chart_step_logprobs(
+def _compute_chart_step_scored_logits(
     raw_logits: np.ndarray,
     *,
     chart: Any,
@@ -358,17 +358,16 @@ def score_chart_step_logprobs(
     doublestep_penalty: float,
     s1_hold_prior_alpha: float,
     s1_hold_prior_center: float,
-    note_kind_temperature: float,
-    s1_hold_prior_jump_guard: str = sampling.DEFAULT_S1_HOLD_PRIOR_JUMP_GUARD,
-    s1_hold_end_alpha: float = sampling.DEFAULT_S1_HOLD_END_ALPHA,
-    s1_hold_end_center: float = sampling.DEFAULT_S1_HOLD_END_CENTER,
-    s1_jump_prior_alpha: float = sampling.DEFAULT_S1_JUMP_PRIOR_ALPHA,
-    s1_jump_prior_center: float = sampling.DEFAULT_S1_JUMP_PRIOR_CENTER,
-    streak_penalty: float = sampling.DEFAULT_STREAK_PENALTY,
-    precomputed_legal_mask: np.ndarray | None = None,
-    precomputed_crossed_mask: np.ndarray | None = None,
+    s1_hold_prior_jump_guard: str,
+    s1_hold_end_alpha: float,
+    s1_hold_end_center: float,
+    s1_jump_prior_alpha: float,
+    s1_jump_prior_center: float,
+    streak_penalty: float,
+    precomputed_legal_mask: np.ndarray | None,
+    precomputed_crossed_mask: np.ndarray | None,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Score one step's logits with rate control, guards, and legality mask."""
+    """Compute pre-softmax step logits and legality mask shared by raw/beam scores."""
     is_last = t_idx == n_steps - 1
     legal = (
         precomputed_legal_mask
@@ -453,12 +452,78 @@ def score_chart_step_logprobs(
         streak_penalty=streak_penalty,
         motif_chart=chart,
     )
-    return (
-        hold_lookahead_core.log_softmax_legal(
-            lv, legal, note_kind_temperature=note_kind_temperature
-        ),
-        legal,
+    return lv, legal
+
+
+def score_chart_step_logprobs(
+    raw_logits: np.ndarray,
+    *,
+    chart: Any,
+    t_idx: int,
+    n_steps: int,
+    generated: list[int],
+    holding: np.ndarray,
+    foot_state: hold_state.FootStanceState,
+    rate_ctrl: sampling.NoteKindRateController | None,
+    hold_start_bias: float,
+    enforce_validity: bool,
+    repetition_penalty_base: float,
+    hold_chain_penalty: float,
+    crossover_penalty: float,
+    doublestep_penalty: float,
+    s1_hold_prior_alpha: float,
+    s1_hold_prior_center: float,
+    note_kind_temperature: float,
+    s1_hold_prior_jump_guard: str = sampling.DEFAULT_S1_HOLD_PRIOR_JUMP_GUARD,
+    s1_hold_end_alpha: float = sampling.DEFAULT_S1_HOLD_END_ALPHA,
+    s1_hold_end_center: float = sampling.DEFAULT_S1_HOLD_END_CENTER,
+    s1_jump_prior_alpha: float = sampling.DEFAULT_S1_JUMP_PRIOR_ALPHA,
+    s1_jump_prior_center: float = sampling.DEFAULT_S1_JUMP_PRIOR_CENTER,
+    streak_penalty: float = sampling.DEFAULT_STREAK_PENALTY,
+    precomputed_legal_mask: np.ndarray | None = None,
+    precomputed_crossed_mask: np.ndarray | None = None,
+    raw_out: list[np.ndarray] | None = None,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Score one step's logits with rate control, guards, and legality mask."""
+    lv, legal = _compute_chart_step_scored_logits(
+        raw_logits,
+        chart=chart,
+        t_idx=t_idx,
+        n_steps=n_steps,
+        generated=generated,
+        holding=holding,
+        foot_state=foot_state,
+        rate_ctrl=rate_ctrl,
+        hold_start_bias=hold_start_bias,
+        enforce_validity=enforce_validity,
+        repetition_penalty_base=repetition_penalty_base,
+        hold_chain_penalty=hold_chain_penalty,
+        crossover_penalty=crossover_penalty,
+        doublestep_penalty=doublestep_penalty,
+        s1_hold_prior_alpha=s1_hold_prior_alpha,
+        s1_hold_prior_center=s1_hold_prior_center,
+        s1_hold_prior_jump_guard=s1_hold_prior_jump_guard,
+        s1_hold_end_alpha=s1_hold_end_alpha,
+        s1_hold_end_center=s1_hold_end_center,
+        s1_jump_prior_alpha=s1_jump_prior_alpha,
+        s1_jump_prior_center=s1_jump_prior_center,
+        streak_penalty=streak_penalty,
+        precomputed_legal_mask=precomputed_legal_mask,
+        precomputed_crossed_mask=precomputed_crossed_mask,
     )
+    beam_lp = hold_lookahead_core.log_softmax_legal(
+        lv, legal, note_kind_temperature=note_kind_temperature
+    )
+    if raw_out is not None:
+        if abs(float(note_kind_temperature) - 1.0) <= 1e-12:
+            raw_out.append(beam_lp)
+        else:
+            raw_out.append(
+                hold_lookahead_core.log_softmax_legal(
+                    lv, legal, note_kind_temperature=1.0
+                )
+            )
+    return beam_lp, legal
 
 
 def clone_rate_ctrl(

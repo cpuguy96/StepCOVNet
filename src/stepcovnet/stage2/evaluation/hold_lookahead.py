@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from stepcovnet.stage2.evaluation import hold_lookahead_biomech
 from stepcovnet.stage2.evaluation.hold_lookahead_batched import (
     resolve_batched_lookahead_choices,
 )
@@ -24,7 +25,10 @@ from stepcovnet.stage2.evaluation.hold_lookahead_state import (
     validate_hold_lookahead_top_m,
 )
 
+LookaheadBeamConfig = hold_lookahead_biomech.LookaheadBeamConfig
+
 __all__ = [
+    "LookaheadBeamConfig",
     "NEXT_HOLD_BITS_LUT",
     "aggregate_mbr_or_map",
     "array_from_hold_bits",

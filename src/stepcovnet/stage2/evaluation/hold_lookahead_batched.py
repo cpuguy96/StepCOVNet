@@ -9,10 +9,11 @@ import numpy as np
 import torch
 
 from stepcovnet.stacking import meta_stacker as meta_stacker_mod
-from stepcovnet.stage2 import hold_state, motif
+from stepcovnet.stage2 import hold_state, motif, playability
 from stepcovnet.stage2.evaluation import (
     ensemble_prepare,
     hold_lookahead_beam_step,
+    hold_lookahead_biomech,
     hold_lookahead_core,
     hold_lookahead_state,
     sampling,
@@ -27,7 +28,19 @@ def _resolve_trig_group_choices(
     prep: ensemble_prepare.EnsembleBatchPrep,
     t: int,
     *,
-    trig_specs: Sequence[tuple[int, int, int, bool, float, np.ndarray, np.ndarray]],
+    trig_specs: Sequence[
+        tuple[
+            int,
+            int,
+            int,
+            bool,
+            float,
+            np.ndarray,
+            np.ndarray,
+            np.ndarray,
+            hold_lookahead_biomech.LookaheadBeamConfig,
+        ]
+    ],
     top_m_val: int,
     source_caches: Sequence[dict[str, Any]],
     rate_ctrls: Sequence[sampling.NoteKindRateController | None],
@@ -78,6 +91,7 @@ def _resolve_trig_group_choices(
     chart_root_cands: dict[int, np.ndarray] = {}
     chart_end_t: dict[int, int] = {}
     chart_cfg: dict[int, tuple[int, bool]] = {}
+    chart_beam_cfg: dict[int, hold_lookahead_biomech.LookaheadBeamConfig] = {}
     beam_orig_b: list[int] = []
     beam_scores: list[float] = []
     beam_first_act: list[int] = []
@@ -89,9 +103,10 @@ def _resolve_trig_group_choices(
     beam_has_active: list[np.ndarray] = []
     beam_foot: list[hold_state.FootStanceState] = []
     beam_rc: list[sampling.NoteKindRateController | None] = []
+    beam_bio: list[playability.BioMechState | None] = []
 
     max_end_t = t
-    for b, h_b, k_b, mbr_b, _gate_b, lp_0, cand_0 in trig_specs:
+    for b, h_b, k_b, mbr_b, _gate_b, lp_0, leg_0, cand_0, b_cfg in trig_specs:
         ch = prep.ref_charts[b]
         n_b = int(prep.n_steps_arr[b])
         end_t_b = min(n_b - 1, t + h_b)
@@ -99,8 +114,19 @@ def _resolve_trig_group_choices(
         chart_root_cands[b] = cand_0
         chart_end_t[b] = end_t_b
         chart_cfg[b] = (k_b, mbr_b)
+        chart_beam_cfg[b] = b_cfg
         b_beat = float(ch.beats[t])
         b_time = float(ch.times_sec[t])
+        cur_bio_b = (
+            hold_lookahead_biomech.build_initial_biomech_state(
+                generated_lists[b], ch.beats, ch.times_sec
+            )
+            if b_cfg.uses_biomech
+            else None
+        )
+        m_tgt_0, m_bon_0 = hold_lookahead_biomech.resolve_beam_motif_bonus(
+            t, generated_lists[b], lp_0, leg_0, ch, b_cfg
+        )
         for a_np in cand_0:
             a_i = int(a_np)
             nh, nlb, nha, nfs, rc_c = hold_lookahead_state.advance_beam_step_state(
@@ -113,8 +139,12 @@ def _resolve_trig_group_choices(
                 beat=b_beat,
                 time_sec=b_time,
             )
+            nb_i, r_bio_i = hold_lookahead_biomech.step_biomech_and_reward(
+                cur_bio_b, a_i, beat=b_beat, time_sec=b_time, cfg=b_cfg
+            )
+            r_mot_i = m_bon_0 if (m_tgt_0 is not None and a_i == m_tgt_0) else 0.0
             beam_orig_b.append(b)
-            beam_scores.append(float(lp_0[a_i]))
+            beam_scores.append(float(lp_0[a_i]) + r_bio_i + r_mot_i)
             beam_first_act.append(a_i)
             beam_prev_tok.append(a_i)
             beam_gen.append(generated_lists[b] + [a_i])
@@ -127,6 +157,7 @@ def _resolve_trig_group_choices(
             beam_has_active.append(nha)
             beam_foot.append(nfs)
             beam_rc.append(rc_c)
+            beam_bio.append(nb_i)
 
     beam_caches, beam_meta_hidden = hold_lookahead_state.gather_beam_caches_and_meta(
         prep.member_prepared,
@@ -167,6 +198,7 @@ def _resolve_trig_group_choices(
             beam_has_active = [beam_has_active[i] for i in act_indices]
             beam_foot = [beam_foot[i] for i in act_indices]
             beam_rc = [beam_rc[i] for i in act_indices]
+            beam_bio = [beam_bio[i] for i in act_indices]
 
         logits_tau, legal_tau, crossed_tau, next_caches, next_meta_h = (
             hold_lookahead_beam_step.step_batched_beam_ensemble_logits(
@@ -193,9 +225,12 @@ def _resolve_trig_group_choices(
             )
         )
 
-        per_chart_cands: dict[int, list[tuple[float, int, int, int]]] = {}
+        per_chart_cands: dict[
+            int, list[tuple[float, int, int, int, playability.BioMechState | None]]
+        ] = {}
         for bi, orig_b in enumerate(beam_orig_b):
             rd = row_decoding[orig_b] if row_decoding is not None else None
+            b_cfg = chart_beam_cfg[orig_b]
             (
                 r_hb,
                 r_rep,
@@ -246,7 +281,7 @@ def _resolve_trig_group_choices(
                 doublestep_penalty=r_ds,
                 s1_hold_prior_alpha=r_a,
                 s1_hold_prior_center=r_c,
-                note_kind_temperature=r_nk,
+                note_kind_temperature=b_cfg.resolve_beam_t_nk(r_nk),
                 s1_hold_prior_jump_guard=r_jg,
                 s1_hold_end_alpha=r_hea,
                 s1_hold_end_center=r_hec,
@@ -255,6 +290,9 @@ def _resolve_trig_group_choices(
                 streak_penalty=r_sp,
                 precomputed_legal_mask=legal_tau[bi] if enforce_validity else None,
                 precomputed_crossed_mask=crossed_tau[bi],
+            )
+            m_tgt_t, m_bon_t = hold_lookahead_biomech.resolve_beam_motif_bonus(
+                tau, beam_gen[bi], lp_tau, leg_tau, ch, b_cfg
             )
             k_b, _ = chart_cfg[orig_b]
             hb_tau = hold_lookahead_core.hold_bits_from_array(beam_holding[bi])
@@ -265,11 +303,23 @@ def _resolve_trig_group_choices(
                 beam_width=k_b,
                 diverse_hold_states=False,
             )
+            b_beat_t = float(ch.beats[tau])
+            b_time_t = float(ch.times_sec[tau])
             bucket = per_chart_cands.setdefault(orig_b, [])
             for a2_np in c_tau:
                 a2 = int(a2_np)
+                nb2, r_bio2 = hold_lookahead_biomech.step_biomech_and_reward(
+                    beam_bio[bi], a2, beat=b_beat_t, time_sec=b_time_t, cfg=b_cfg
+                )
+                r_mot2 = m_bon_t if (m_tgt_t is not None and a2 == m_tgt_t) else 0.0
                 bucket.append(
-                    (beam_scores[bi] + float(lp_tau[a2]), bi, beam_first_act[bi], a2)
+                    (
+                        beam_scores[bi] + float(lp_tau[a2]) + r_bio2 + r_mot2,
+                        bi,
+                        beam_first_act[bi],
+                        a2,
+                        nb2,
+                    )
                 )
 
         surv_parent: list[int] = []
@@ -284,20 +334,21 @@ def _resolve_trig_group_choices(
         nxt_has_active: list[np.ndarray] = []
         nxt_foot: list[hold_state.FootStanceState] = []
         nxt_rc: list[sampling.NoteKindRateController | None] = []
+        nxt_bio: list[playability.BioMechState | None] = []
 
         for orig_b, entries in per_chart_cands.items():
             k_b, mbr_b = chart_cfg[orig_b]
             end_t_b = chart_end_t[orig_b]
-            entries.sort(key=lambda item: -item[0])
+            entries.sort(key=lambda item: (-item[0], item[2], item[3]))
             cap = k_b * 2 if (mbr_b and tau < end_t_b) else k_b
             kept = entries[:cap]
             if tau == end_t_b:
-                finished_beams[orig_b] = [(sc, fa) for sc, _, fa, _ in kept]
+                finished_beams[orig_b] = [(sc, fa) for sc, _, fa, _, _ in kept]
                 continue
             ch = prep.ref_charts[orig_b]
             b_beat = float(ch.beats[tau])
             b_time = float(ch.times_sec[tau])
-            for sc, p_bi, fa, a2 in kept:
+            for sc, p_bi, fa, a2, nb2 in kept:
                 nh, nlb, nha, nfs, rc_c = hold_lookahead_state.advance_beam_step_state(
                     beam_holding[p_bi],
                     beam_last_active[p_bi],
@@ -323,6 +374,7 @@ def _resolve_trig_group_choices(
                 nxt_has_active.append(nha)
                 nxt_foot.append(nfs)
                 nxt_rc.append(rc_c)
+                nxt_bio.append(nb2)
 
         if not surv_parent:
             break
@@ -347,9 +399,10 @@ def _resolve_trig_group_choices(
         beam_has_active = nxt_has_active
         beam_foot = nxt_foot
         beam_rc = nxt_rc
+        beam_bio = nxt_bio
 
     decisions: dict[int, int] = {}
-    for b, _, _, mbr_b, _, _, cand_0 in trig_specs:
+    for b, _, _, mbr_b, _, _, _, cand_0, _ in trig_specs:
         pairs = finished_beams.get(b, [])
         if not pairs:
             decisions[b] = int(cand_0[0])
@@ -408,6 +461,7 @@ def resolve_batched_lookahead_choices(
     hold_lookahead_top_m: int = 0,
     source_caches: Sequence[dict[str, Any]] | None = None,
     row_decoding: Sequence[dict[str, Any] | None] | None = None,
+    beam_config: hold_lookahead_biomech.LookaheadBeamConfig | None = None,
 ) -> dict[int, int]:
     """Evaluate triggered charts' ``H``-step ``K``-beam lookahead in batches.
 
@@ -419,7 +473,20 @@ def resolve_batched_lookahead_choices(
         hold_lookahead_top_m
     )
     trig_by_top_m: dict[
-        int, list[tuple[int, int, int, bool, float, np.ndarray, np.ndarray]]
+        int,
+        list[
+            tuple[
+                int,
+                int,
+                int,
+                bool,
+                float,
+                np.ndarray,
+                np.ndarray,
+                np.ndarray,
+                hold_lookahead_biomech.LookaheadBeamConfig,
+            ]
+        ],
     ] = {}
     for b in range(real_b_cnt):
         if not active_mask[b] or bool(is_last_arr[b]):
@@ -491,6 +558,8 @@ def resolve_batched_lookahead_choices(
             s1_jump_prior_center=s1_jump_prior_center,
             streak_penalty=streak_penalty,
         )
+        b_cfg = hold_lookahead_biomech.resolve_row_beam_config(rd, beam_config)
+        raw_box: list[np.ndarray] | None = [] if b_cfg.uses_raw_log_probs else None
         ch = prep.ref_charts[b]
         lp_0, leg_0 = hold_lookahead_state.score_chart_step_logprobs(
             ens_logits_np[b],
@@ -509,7 +578,7 @@ def resolve_batched_lookahead_choices(
             doublestep_penalty=r_ds,
             s1_hold_prior_alpha=r_a,
             s1_hold_prior_center=r_c,
-            note_kind_temperature=r_nk,
+            note_kind_temperature=b_cfg.resolve_beam_t_nk(r_nk),
             s1_hold_prior_jump_guard=r_jg,
             s1_hold_end_alpha=r_hea,
             s1_hold_end_center=r_hec,
@@ -518,7 +587,9 @@ def resolve_batched_lookahead_choices(
             streak_penalty=r_sp,
             precomputed_legal_mask=legal_np[b] if enforce_validity else None,
             precomputed_crossed_mask=crossed_full_np[b],
+            raw_out=raw_box,
         )
+        lp_raw_0 = raw_box[0] if raw_box is not None else None
         hb_0 = hold_lookahead_core.hold_bits_from_array(holding_mat[b])
         cand_0 = hold_lookahead_core.select_lookahead_candidates(
             lp_0,
@@ -526,6 +597,9 @@ def resolve_batched_lookahead_choices(
             hb_0,
             beam_width=k_b,
             diverse_hold_states=diverse_b,
+            diverse_kinds=b_cfg.diverse_kinds,
+            raw_log_probs=lp_raw_0,
+            diverse_kind_min_prob=b_cfg.diverse_kind_min_prob,
         )
         if hold_lookahead_core.should_trigger_lookahead(
             lp_0,
@@ -533,9 +607,12 @@ def resolve_batched_lookahead_choices(
             hb_0,
             is_last_step=False,
             margin_gate=gate_b,
+            trigger_kinds=b_cfg.trigger_kinds,
+            raw_log_probs=lp_raw_0,
+            jump_trigger_range=(b_cfg.jump_trigger_lo, b_cfg.jump_trigger_hi),
         ):
             trig_by_top_m.setdefault(top_m_b, []).append(
-                (b, h_b, k_b, mbr_b, gate_b, lp_0, cand_0)
+                (b, h_b, k_b, mbr_b, gate_b, lp_0, leg_0, cand_0, b_cfg)
             )
 
     if not trig_by_top_m:

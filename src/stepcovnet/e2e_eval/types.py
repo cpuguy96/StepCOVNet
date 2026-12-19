@@ -192,6 +192,18 @@ class E2eDecodingConfig:
         selection_hold_lookahead_diverse_hold_states: Prefer one top candidate
             per distinct next hold state at the root lookahead step (``False``
             preserves baseline top-``K``).
+        selection_hold_lookahead_beam_t_nk: Optional un-crushed ``T_nk`` inside
+            lookahead beam scoring (``None`` preserves caller ``T_nk``).
+        selection_hold_lookahead_trigger_kinds: Trigger lookahead on hold-state
+            divergence OR raw jump probability in ``[0.20, 0.80]`` (``False``
+            preserves hold-only triggering).
+        selection_hold_lookahead_diverse_kinds: Reserve top-1 legal candidate
+            per eligible note kind at the root lookahead step (``False``
+            preserves baseline top-``K``).
+        selection_hold_lookahead_biomech_w: Additive O(1) 2-foot biomechanics
+            penalty weight inside lookahead beam (``0.0`` disables).
+        selection_hold_lookahead_motif_alpha: Additive in-beam Klein-4 motif
+            bonus scale inside lookahead beam (``0.0`` disables).
         seed: Random seed for Stage-2 selection decoding.
     """
 
@@ -251,6 +263,11 @@ class E2eDecodingConfig:
     selection_hold_lookahead_margin: float = 0.0
     selection_hold_lookahead_top_m: int = 0
     selection_hold_lookahead_diverse_hold_states: bool = False
+    selection_hold_lookahead_beam_t_nk: float | None = None
+    selection_hold_lookahead_trigger_kinds: bool = False
+    selection_hold_lookahead_diverse_kinds: bool = False
+    selection_hold_lookahead_biomech_w: float = 0.0
+    selection_hold_lookahead_motif_alpha: float = 0.0
     seed: int = 42
 
 

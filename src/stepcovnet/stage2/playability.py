@@ -2,11 +2,67 @@
 
 from __future__ import annotations
 
+import dataclasses
 import typing
 
 import numpy as np
 
 from stepcovnet.stage2 import constants
+
+FAST_CROSSOVER_MAX_SEC: float = 0.18
+
+
+@dataclasses.dataclass(frozen=True)
+class BioMechState:
+    """Immutable O(1) causal 2-foot state mirroring :func:`analyze_choreography`.
+
+    Attributes:
+        held_owner: Sorted ``(panel, foot_label)`` pairs for currently held panels.
+        foot_l_panel: Current panel index ``0..3`` for the left foot, or ``None``.
+        foot_r_panel: Current panel index ``0..3`` for the right foot, or ``None``.
+        last_foot: Foot used on the previous single step (``"L"``, ``"R"``, or ``None``).
+        prev_panel: Panel pressed on the previous single step, or ``None``.
+        prev_single_beat: Beat position of the previous single step, or ``None``.
+        prev_single_time: Timestamp in seconds of the previous single step, or ``None``.
+        single_tail: Up to 2 most recent consecutive single-step panels for candle detection.
+    """
+
+    held_owner: tuple[tuple[int, str], ...] = ()
+    foot_l_panel: int | None = None
+    foot_r_panel: int | None = None
+    last_foot: str | None = None
+    prev_panel: int | None = None
+    prev_single_beat: float | None = None
+    prev_single_time: float | None = None
+    single_tail: tuple[int, ...] = ()
+
+
+@dataclasses.dataclass(frozen=True)
+class BioMechTransition:
+    """Per-step 2-foot biomechanical transition flags emitted in O(1) time.
+
+    Attributes:
+        doublestep: Same foot pressed a different panel on consecutive single steps.
+        fast_jack: Same-panel repeat within the jack threshold.
+        slow_repeat: Same-panel same-foot repeat slower than the jack threshold.
+        footswitch: Same panel hit by alternating feet.
+        crossover: Left foot rests strictly right of right foot after the step.
+        fast_crossover: Crossover occurring with ``dt_prev < fast_crossover_max_sec``.
+        candle: Trailing 3 consecutive single steps form a candle triple.
+        is_jump: Step presses 2 or more panels simultaneously.
+        is_hand: Pressed panels plus active held panels total 3 or more.
+    """
+
+    doublestep: bool = False
+    fast_jack: bool = False
+    slow_repeat: bool = False
+    footswitch: bool = False
+    crossover: bool = False
+    fast_crossover: bool = False
+    candle: bool = False
+    is_jump: bool = False
+    is_hand: bool = False
+
 
 _PANEL_X: tuple[int, ...] = (-1, 0, 0, 1)  # Left=-1, Down=0, Up=0, Right=+1
 _CANDLE_TRIPLES: frozenset[tuple[int, int, int]] = frozenset(
@@ -249,6 +305,146 @@ def _is_crossed_stance(foot_panel: dict[str, int | None]) -> bool:
     if left_p is None or right_p is None:
         return False
     return _PANEL_X[left_p] > _PANEL_X[right_p]
+
+
+def step_biomech_transition(
+    state: BioMechState,
+    action_code: int,
+    *,
+    beat: float | None = None,
+    time_sec: float | None = None,
+    fast_crossover_max_sec: float = FAST_CROSSOVER_MAX_SEC,
+) -> tuple[BioMechState, BioMechTransition]:
+    """Advance :class:`BioMechState` by one arrow code in O(1) time.
+
+    Args:
+        state: Prior immutable biomechanical state.
+        action_code: StepMania arrow class code in ``0..255``.
+        beat: Optional beat position of the current step.
+        time_sec: Optional timestamp in seconds of the current step.
+        fast_crossover_max_sec: Time delta threshold (seconds) below which a
+            crossed stance is flagged as ``fast_crossover``.
+
+    Returns:
+        Tuple ``(next_state, transition_flags)`` matching
+        :func:`analyze_choreography` rules exactly.
+
+    Raises:
+        ValueError: If ``action_code`` lies outside ``0..255``.
+    """
+    code = int(action_code)
+    if code < 0 or code >= constants.N_ARROW_CLASSES:
+        raise ValueError(
+            f"action_code must lie in [0, {constants.N_ARROW_CLASSES - 1}], got {code}"
+        )
+    row = constants.ARROW_TO_DIGITS[code]
+    held_owner = dict(state.held_owner)
+    _apply_releases(row, held_owner)
+    pressed = [p for p in range(constants.N_PANELS) if int(row[p]) in (1, 2)]
+    if not pressed:
+        next_held = tuple(sorted(held_owner.items()))
+        if next_held == state.held_owner:
+            return state, BioMechTransition()
+        return dataclasses.replace(state, held_owner=next_held), BioMechTransition()
+
+    is_hand = (len(pressed) + len(held_owner)) >= 3
+    if len(pressed) >= 2:
+        if int(row[pressed[0]]) == 2:
+            held_owner[pressed[0]] = "L"
+        if int(row[pressed[-1]]) == 2:
+            held_owner[pressed[-1]] = "R"
+        for p_extra in pressed[1:-1]:
+            if int(row[p_extra]) == 2:
+                held_owner[p_extra] = "L" if p_extra <= 1 else "R"
+        return (
+            BioMechState(
+                held_owner=tuple(sorted(held_owner.items())),
+                foot_l_panel=pressed[0],
+                foot_r_panel=pressed[-1],
+                last_foot=None,
+                prev_panel=None,
+                prev_single_beat=None,
+                prev_single_time=None,
+                single_tail=(),
+            ),
+            BioMechTransition(is_jump=True, is_hand=is_hand),
+        )
+
+    panel = pressed[0]
+    delta_beats = (
+        float(beat) - state.prev_single_beat
+        if (beat is not None and state.prev_single_beat is not None)
+        else None
+    )
+    delta_times = (
+        float(time_sec) - state.prev_single_time
+        if (time_sec is not None and state.prev_single_time is not None)
+        else None
+    )
+    chosen = _choose_single_foot(
+        panel,
+        last_foot=state.last_foot,
+        prev_panel=state.prev_panel,
+        held_owner=held_owner,
+        delta_beats=delta_beats,
+        delta_times=delta_times,
+    )
+    doublestep = False
+    fast_jack = False
+    slow_repeat = False
+    footswitch = False
+    if state.last_foot is not None and state.prev_panel is not None:
+        if chosen == state.last_foot:
+            if panel == state.prev_panel:
+                if _is_jack_repeat(panel, delta_beats, delta_times):
+                    fast_jack = True
+                else:
+                    slow_repeat = True
+            else:
+                doublestep = True
+        elif panel == state.prev_panel:
+            footswitch = True
+
+    foot_l = panel if chosen == "L" else state.foot_l_panel
+    foot_r = panel if chosen == "R" else state.foot_r_panel
+    crossover = _is_crossed_stance({"L": foot_l, "R": foot_r})
+    fast_crossover = bool(
+        crossover
+        and delta_times is not None
+        and delta_times < float(fast_crossover_max_sec)
+    )
+    if int(row[panel]) == 2:
+        held_owner[panel] = chosen
+
+    candle = (
+        len(state.single_tail) == 2
+        and (state.single_tail[0], state.single_tail[1], panel) in _CANDLE_TRIPLES
+    )
+    next_tail = (state.single_tail + (panel,))[-2:]
+    next_state = BioMechState(
+        held_owner=tuple(sorted(held_owner.items())),
+        foot_l_panel=foot_l,
+        foot_r_panel=foot_r,
+        last_foot=chosen,
+        prev_panel=panel,
+        prev_single_beat=float(beat) if beat is not None else None,
+        prev_single_time=float(time_sec) if time_sec is not None else None,
+        single_tail=next_tail,
+    )
+    return (
+        next_state,
+        BioMechTransition(
+            doublestep=doublestep,
+            fast_jack=fast_jack,
+            slow_repeat=slow_repeat,
+            footswitch=footswitch,
+            crossover=crossover,
+            fast_crossover=fast_crossover,
+            candle=candle,
+            is_jump=False,
+            is_hand=is_hand,
+        ),
+    )
 
 
 def analyze_choreography(

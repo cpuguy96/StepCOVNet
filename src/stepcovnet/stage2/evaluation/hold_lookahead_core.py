@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 import numpy as np
 
-from stepcovnet.stage2 import constants, hold_state
-from stepcovnet.stage2.evaluation import sampling
+from stepcovnet.stage2 import constants, hold_state, playability
+from stepcovnet.stage2.evaluation import hold_lookahead_biomech, sampling
 
 
 def _build_next_hold_bits_lut() -> np.ndarray:
@@ -120,6 +122,9 @@ def select_lookahead_candidates(
     *,
     beam_width: int,
     diverse_hold_states: bool = False,
+    diverse_kinds: bool = False,
+    raw_log_probs: np.ndarray | None = None,
+    diverse_kind_min_prob: float = hold_lookahead_biomech.DEFAULT_DIVERSE_KIND_MIN_PROB,
 ) -> np.ndarray:
     """Select up to ``beam_width`` legal candidate actions ordered descending.
 
@@ -130,26 +135,38 @@ def select_lookahead_candidates(
         beam_width: Maximum number of candidates ``K >= 1``.
         diverse_hold_states: When True, pick the top-scoring legal action per
             distinct next hold state before taking top-``K``.
+        diverse_kinds: When True, reserve top-1 legal candidate per eligible
+            note kind (tap, jump, hold-start, release-only) with raw probability
+            ``>= diverse_kind_min_prob``, then fill remaining slots to ``K``.
+        raw_log_probs: Optional un-tempered float64 log-probabilities used for
+            ``diverse_kinds`` eligibility gating.
+        diverse_kind_min_prob: Minimum raw kind probability for reservation.
 
     Returns:
-        1D int64 array of candidate arrow class IDs ordered by score descending.
+        1D int64 array of candidate arrow class IDs ordered by score descending
+        with deterministic ``mergesort`` tie-breaking (smaller code first).
     """
     k = max(1, int(beam_width))
     legal_idx = np.flatnonzero(legal_mask)
     if legal_idx.size == 0:
         return np.array([int(np.argmax(log_probs))], dtype=np.int64)
-    if legal_idx.size <= k and not diverse_hold_states:
-        order = np.argsort(-log_probs[legal_idx], kind="mergesort")
-        return legal_idx[order].astype(np.int64)
-    if not diverse_hold_states:
-        sub = log_probs[legal_idx]
-        top_local = np.argpartition(-sub, k - 1)[:k]
-        cand = legal_idx[top_local]
-        order = np.argsort(-log_probs[cand], kind="mergesort")
-        return cand[order].astype(np.int64)
-
     order = np.argsort(-log_probs[legal_idx], kind="mergesort")
     sorted_legal = legal_idx[order]
+    if sorted_legal.size <= k and not diverse_hold_states and not diverse_kinds:
+        return sorted_legal.astype(np.int64)
+    if diverse_kinds:
+        return hold_lookahead_biomech.select_diverse_kind_candidates(
+            sorted_legal,
+            log_probs,
+            raw_log_probs,
+            beam_width=k,
+            diverse_hold_states=diverse_hold_states,
+            next_hb_row=NEXT_HOLD_BITS_LUT[int(hold_bits)],
+            min_kind_prob=diverse_kind_min_prob,
+        )
+    if not diverse_hold_states:
+        return sorted_legal[:k].astype(np.int64)
+
     next_hb_row = NEXT_HOLD_BITS_LUT[int(hold_bits)]
     seen_hb: set[int] = set()
     chosen: list[int] = []
@@ -171,8 +188,14 @@ def should_trigger_lookahead(
     *,
     is_last_step: bool,
     margin_gate: float = 0.0,
+    trigger_kinds: bool = False,
+    raw_log_probs: np.ndarray | None = None,
+    jump_trigger_range: tuple[float, float] = (
+        hold_lookahead_biomech.DEFAULT_JUMP_TRIGGER_LO,
+        hold_lookahead_biomech.DEFAULT_JUMP_TRIGGER_HI,
+    ),
 ) -> bool:
-    """Return True when hold-state lookahead should evaluate ``candidates``.
+    """Return True when lookahead should branch from ``candidates``.
 
     Args:
         log_probs: 1D log-probability vector of shape ``(256,)``.
@@ -181,6 +204,11 @@ def should_trigger_lookahead(
         is_last_step: Whether this step is the final step in the chart.
         margin_gate: Finite non-negative log-prob gap gate (``0.0`` triggers
             whenever any alternative candidate alters ``next_hold_bits``).
+        trigger_kinds: When True, also trigger when un-tempered jump mass lies
+            inside ``jump_trigger_range`` (union trigger ``hold_div OR jump``).
+        raw_log_probs: Optional un-tempered float64 log-probabilities used for
+            jump-probability triggering (defaults to ``log_probs``).
+        jump_trigger_range: Inclusive ``(lo, hi)`` raw jump probability band.
 
     Returns:
         True iff multi-step lookahead should branch from ``candidates``.
@@ -189,7 +217,14 @@ def should_trigger_lookahead(
         return False
     next_hb = NEXT_HOLD_BITS_LUT[int(hold_bits), candidates]
     diff_mask = next_hb != next_hb[0]
-    if not np.any(diff_mask):
+    has_hold_div = bool(np.any(diff_mask))
+    if trigger_kinds:
+        lo, hi = float(jump_trigger_range[0]), float(jump_trigger_range[1])
+        src_lp = raw_log_probs if raw_log_probs is not None else log_probs
+        p_jump = hold_lookahead_biomech.raw_jump_probability(src_lp)
+        if lo <= p_jump <= hi:
+            return True
+    if not has_hold_div:
         return False
     gate = float(margin_gate)
     if gate <= 0.0:
@@ -308,6 +343,8 @@ def decode_logits_constrained_hold_mbr(
     streak_penalty: float = sampling.DEFAULT_STREAK_PENALTY,
     note_kind_temperature: float = 1.0,
     enforce_validity: bool = True,
+    beam_config: hold_lookahead_biomech.LookaheadBeamConfig | None = None,
+    motif_chart: Any = None,
 ) -> np.ndarray:
     """Decode ``(N, 256)`` chart logits via constrained hold-state DP/MBR.
 
@@ -364,6 +401,13 @@ def decode_logits_constrained_hold_mbr(
     if n == 0:
         return np.zeros((0,), dtype=np.int64)
 
+    beam_cfg = (
+        hold_lookahead_biomech.LookaheadBeamConfig()
+        if beam_config is None
+        else beam_config.validated()
+    )
+    use_beam_cfg = not hold_lookahead_biomech.is_default_beam_config(beam_cfg)
+    beam_t_nk = beam_cfg.resolve_beam_t_nk(note_kind_temperature)
     has_hist_penalties = bool(
         repetition_penalty_base > 1.0
         or hold_chain_penalty > 0.0
@@ -372,6 +416,7 @@ def decode_logits_constrained_hold_mbr(
         or streak_penalty > 0.0
         or (s1_hold_end_probs is not None and float(s1_hold_end_alpha) != 0.0)
     )
+    use_fast_path = (not has_hist_penalties) and (not use_beam_cfg)
     base_lps = (
         None
         if has_hist_penalties
@@ -381,8 +426,25 @@ def decode_logits_constrained_hold_mbr(
             s1_hold_start_probs=s1_hold_start_probs,
             s1_hold_prior_alpha=s1_hold_prior_alpha,
             s1_hold_prior_center=s1_hold_prior_center,
-            note_kind_temperature=note_kind_temperature,
+            note_kind_temperature=beam_t_nk,
             s1_hold_prior_jump_guard=jump_guard,
+        )
+    )
+    raw_base_lps = (
+        None
+        if (has_hist_penalties or not beam_cfg.uses_raw_log_probs)
+        else (
+            base_lps
+            if abs(beam_t_nk - 1.0) <= 1e-12
+            else _precompute_chart_step_logprobs(
+                arr,
+                hold_start_bias=hold_start_bias,
+                s1_hold_start_probs=s1_hold_start_probs,
+                s1_hold_prior_alpha=s1_hold_prior_alpha,
+                s1_hold_prior_center=s1_hold_prior_center,
+                note_kind_temperature=1.0,
+                s1_hold_prior_jump_guard=jump_guard,
+            )
         )
     )
     mask_lut = hold_state._VALID_ACTION_MASK_LUT
@@ -390,22 +452,27 @@ def decode_logits_constrained_hold_mbr(
     generated: list[int] = []
     cur_hb = hold_bits_from_array(initial_holding) if initial_holding is not None else 0
     cur_fs = hold_state.FootStanceState()
+    cur_bio = playability.BioMechState()
+    need_gen_hist = has_hist_penalties or beam_cfg.uses_beam_motif
 
     def _step_score_and_mask(
         step_idx: int,
         hb_i: int,
         gen_hist: list[int],
         fs_obj: hold_state.FootStanceState,
+        t_nk_override: float | None = None,
     ) -> tuple[np.ndarray, np.ndarray]:
+        eff_t_nk = beam_t_nk if t_nk_override is None else float(t_nk_override)
         is_last = step_idx == n - 1
         legal = (
             mask_lut[hb_i, 1 if is_last else 0, 0]
             if enforce_validity
             else np.ones((constants.N_ARROW_CLASSES,), dtype=bool)
         )
-        if base_lps is not None:
-            row_lp = np.where(legal, base_lps[step_idx], -1e9)
-            return row_lp, legal
+        if base_lps is not None and abs(eff_t_nk - beam_t_nk) <= 1e-12:
+            return np.where(legal, base_lps[step_idx], -1e9), legal
+        if raw_base_lps is not None and abs(eff_t_nk - 1.0) <= 1e-12:
+            return np.where(legal, raw_base_lps[step_idx], -1e9), legal
         s1_bias = sampling.compute_s1_hold_prior_bias(
             s1_hold_start_probs,
             step_idx,
@@ -444,7 +511,7 @@ def decode_logits_constrained_hold_mbr(
         full_lp = log_softmax_legal(
             lv,
             _ALL_ARROW_CLASSES_MASK,
-            note_kind_temperature=note_kind_temperature,
+            note_kind_temperature=eff_t_nk,
         )
         return np.where(legal, full_lp, -1e9), legal
 
@@ -455,8 +522,20 @@ def decode_logits_constrained_hold_mbr(
             else cur_hb
         )
         lp_t, legal_t = _step_score_and_mask(t, hb_t, generated, cur_fs)
+        lp_raw_t = (
+            _step_score_and_mask(t, hb_t, generated, cur_fs, t_nk_override=1.0)[0]
+            if beam_cfg.uses_raw_log_probs
+            else None
+        )
+        lp_outer_t = (
+            _step_score_and_mask(
+                t, hb_t, generated, cur_fs, t_nk_override=note_kind_temperature
+            )[0]
+            if abs(beam_t_nk - float(note_kind_temperature)) > 1e-12
+            else lp_t
+        )
         if h_val <= 0 or k_val <= 1 or t == n - 1:
-            chosen = int(np.argmax(lp_t))
+            chosen = int(np.argmax(lp_outer_t))
         else:
             cand_0 = select_lookahead_candidates(
                 lp_t,
@@ -464,6 +543,9 @@ def decode_logits_constrained_hold_mbr(
                 hb_t,
                 beam_width=k_val,
                 diverse_hold_states=diverse_hold_states,
+                diverse_kinds=beam_cfg.diverse_kinds,
+                raw_log_probs=lp_raw_t,
+                diverse_kind_min_prob=beam_cfg.diverse_kind_min_prob,
             )
             if not should_trigger_lookahead(
                 lp_t,
@@ -471,35 +553,52 @@ def decode_logits_constrained_hold_mbr(
                 hb_t,
                 is_last_step=(t == n - 1),
                 margin_gate=gate_val,
+                trigger_kinds=beam_cfg.trigger_kinds,
+                raw_log_probs=lp_raw_t,
+                jump_trigger_range=(beam_cfg.jump_trigger_lo, beam_cfg.jump_trigger_hi),
             ):
-                chosen = int(cand_0[0])
+                chosen = int(np.argmax(lp_outer_t))
             else:
                 end_t = min(n - 1, t + h_val)
-                scores = lp_t[cand_0]
+                b_t = float(beats[t]) if beats is not None else None
+                ts_t = float(times_sec[t]) if times_sec is not None else None
+                m_tgt_0, m_bon_0 = hold_lookahead_biomech.resolve_beam_motif_bonus(
+                    t, generated, lp_t, legal_t, motif_chart, beam_cfg
+                )
+                init_scores: list[float] = []
+                init_bio: list[playability.BioMechState | None] = []
+                for a_np in cand_0:
+                    a_i = int(a_np)
+                    nb_i, r_bio_i = hold_lookahead_biomech.step_biomech_and_reward(
+                        cur_bio, a_i, beat=b_t, time_sec=ts_t, cfg=beam_cfg
+                    )
+                    r_mot_i = (
+                        m_bon_0 if (m_tgt_0 is not None and a_i == m_tgt_0) else 0.0
+                    )
+                    init_scores.append(float(lp_t[a_i]) + r_bio_i + r_mot_i)
+                    init_bio.append(nb_i)
+                scores = np.asarray(init_scores, dtype=np.float64)
                 beam_hb = NEXT_HOLD_BITS_LUT[hb_t, cand_0]
                 first_act = cand_0.copy()
                 beam_gen: list[list[int]] | None = (
-                    [generated + [int(a)] for a in cand_0]
-                    if has_hist_penalties
-                    else None
+                    [generated + [int(a)] for a in cand_0] if need_gen_hist else None
                 )
                 beam_fs: list[hold_state.FootStanceState] | None = (
                     [
-                        hold_state.update_foot_stance_state(
-                            cur_fs,
-                            int(a),
-                            float(beats[t]) if beats is not None else None,
-                            float(times_sec[t]) if times_sec is not None else None,
-                        )
+                        hold_state.update_foot_stance_state(cur_fs, int(a), b_t, ts_t)
                         for a in cand_0
                     ]
                     if has_hist_penalties
                     else None
                 )
+                beam_bio: list[playability.BioMechState | None] | None = (
+                    init_bio if beam_cfg.uses_biomech else None
+                )
                 for tau in range(t + 1, end_t + 1):
                     is_last_tau = tau == n - 1
                     n_b = int(scores.shape[0])
-                    if not has_hist_penalties:
+                    cap = k_val * 2 if (use_marginal and tau < end_t) else k_val
+                    if use_fast_path:
                         assert base_lps is not None
                         mt = (
                             mask_lut[beam_hb, 1 if is_last_tau else 0, 0]
@@ -507,31 +606,49 @@ def decode_logits_constrained_hold_mbr(
                             else np.ones((n_b, constants.N_ARROW_CLASSES), dtype=bool)
                         )
                         st = np.where(mt, base_lps[tau][None, :], -1e9)
-                        top_idx = np.argpartition(-st, k_val - 1, axis=1)[:, :k_val]
+                        top_idx = np.argsort(-st, axis=1, kind="mergesort")[:, :k_val]
                         cand_scores = scores[:, None] + np.take_along_axis(
                             st, top_idx, axis=1
                         )
                         cand_hb = NEXT_HOLD_BITS_LUT[beam_hb[:, None], top_idx]
                         cand_fa = np.broadcast_to(first_act[:, None], top_idx.shape)
                         flat_s = cand_scores.reshape(-1)
-                        cap = k_val * 2 if (use_marginal and tau < end_t) else k_val
+                        flat_fa = cand_fa.reshape(-1)
+                        flat_act = top_idx.reshape(-1)
                         if flat_s.size > cap:
-                            keep = np.argpartition(-flat_s, cap - 1)[:cap]
+                            keep = np.lexsort((flat_act, flat_fa, -flat_s))[:cap]
                         else:
-                            keep = np.arange(flat_s.size)
+                            keep = np.lexsort((flat_act, flat_fa, -flat_s))
                         scores = flat_s[keep]
                         beam_hb = cand_hb.reshape(-1)[keep]
-                        first_act = cand_fa.reshape(-1)[keep]
+                        first_act = flat_fa[keep]
                     else:
-                        assert beam_gen is not None and beam_fs is not None
+                        b_tau = float(beats[tau]) if beats is not None else None
+                        ts_tau = (
+                            float(times_sec[tau]) if times_sec is not None else None
+                        )
                         cand_s_l: list[float] = []
                         cand_hb_l: list[int] = []
                         cand_fa_l: list[int] = []
+                        cand_act_l: list[int] = []
                         cand_gen_l: list[list[int]] = []
                         cand_fs_l: list[hold_state.FootStanceState] = []
+                        cand_bio_l: list[playability.BioMechState | None] = []
                         for bi in range(n_b):
+                            b_gen_i = beam_gen[bi] if beam_gen is not None else []
+                            b_fs_i = beam_fs[bi] if beam_fs is not None else cur_fs
                             lp_tau, leg_tau = _step_score_and_mask(
-                                tau, int(beam_hb[bi]), beam_gen[bi], beam_fs[bi]
+                                tau, int(beam_hb[bi]), b_gen_i, b_fs_i
+                            )
+                            m_tgt_t, m_bon_t = (
+                                hold_lookahead_biomech.resolve_beam_motif_bonus(
+                                    tau,
+                                    b_gen_i,
+                                    lp_tau,
+                                    leg_tau,
+                                    motif_chart,
+                                    beam_cfg,
+                                )
                             )
                             c_tau = select_lookahead_candidates(
                                 lp_tau,
@@ -540,50 +657,80 @@ def decode_logits_constrained_hold_mbr(
                                 beam_width=k_val,
                                 diverse_hold_states=False,
                             )
+                            b_bio_i = beam_bio[bi] if beam_bio is not None else None
                             for a2_np in c_tau:
                                 a2 = int(a2_np)
-                                cand_s_l.append(float(scores[bi]) + float(lp_tau[a2]))
+                                nb2, r_bio2 = (
+                                    hold_lookahead_biomech.step_biomech_and_reward(
+                                        b_bio_i,
+                                        a2,
+                                        beat=b_tau,
+                                        time_sec=ts_tau,
+                                        cfg=beam_cfg,
+                                    )
+                                )
+                                r_mot2 = (
+                                    m_bon_t
+                                    if (m_tgt_t is not None and a2 == m_tgt_t)
+                                    else 0.0
+                                )
+                                cand_s_l.append(
+                                    float(scores[bi])
+                                    + float(lp_tau[a2])
+                                    + r_bio2
+                                    + r_mot2
+                                )
                                 cand_hb_l.append(
                                     int(NEXT_HOLD_BITS_LUT[int(beam_hb[bi]), a2])
                                 )
                                 cand_fa_l.append(int(first_act[bi]))
+                                cand_act_l.append(a2)
                                 if tau < end_t:
-                                    cand_gen_l.append(beam_gen[bi] + [a2])
-                                    cand_fs_l.append(
-                                        hold_state.update_foot_stance_state(
-                                            beam_fs[bi],
-                                            a2,
-                                            float(beats[tau])
-                                            if beats is not None
-                                            else None,
-                                            float(times_sec[tau])
-                                            if times_sec is not None
-                                            else None,
+                                    if need_gen_hist:
+                                        cand_gen_l.append(b_gen_i + [a2])
+                                    if has_hist_penalties:
+                                        cand_fs_l.append(
+                                            hold_state.update_foot_stance_state(
+                                                b_fs_i, a2, b_tau, ts_tau
+                                            )
                                         )
-                                    )
+                                    if beam_cfg.uses_biomech:
+                                        cand_bio_l.append(nb2)
                         cand_s_arr = np.asarray(cand_s_l, dtype=np.float64)
-                        cap = k_val * 2 if (use_marginal and tau < end_t) else k_val
-                        if cand_s_arr.size > cap:
-                            keep = np.argpartition(-cand_s_arr, cap - 1)[:cap]
-                        else:
-                            keep = np.arange(cand_s_arr.size)
+                        cand_fa_arr = np.asarray(cand_fa_l, dtype=np.int64)
+                        cand_act_arr = np.asarray(cand_act_l, dtype=np.int64)
+                        keep = np.lexsort((cand_act_arr, cand_fa_arr, -cand_s_arr))[
+                            :cap
+                        ]
                         scores = cand_s_arr[keep]
                         beam_hb = np.asarray(cand_hb_l, dtype=np.int64)[keep]
-                        first_act = np.asarray(cand_fa_l, dtype=np.int64)[keep]
+                        first_act = cand_fa_arr[keep]
                         if tau < end_t:
-                            beam_gen = [cand_gen_l[int(idx)] for idx in keep]
-                            beam_fs = [cand_fs_l[int(idx)] for idx in keep]
+                            if need_gen_hist:
+                                beam_gen = [cand_gen_l[int(idx)] for idx in keep]
+                            if has_hist_penalties:
+                                beam_fs = [cand_fs_l[int(idx)] for idx in keep]
+                            if beam_cfg.uses_biomech:
+                                beam_bio = [cand_bio_l[int(idx)] for idx in keep]
                 chosen = aggregate_mbr_or_map(
                     scores, first_act, cand_0, use_marginal=use_marginal
                 )
         out[t] = chosen
         cur_hb = int(NEXT_HOLD_BITS_LUT[hb_t, chosen])
-        if has_hist_penalties:
+        if need_gen_hist:
             generated.append(chosen)
+        if has_hist_penalties:
             cur_fs = hold_state.update_foot_stance_state(
                 cur_fs,
                 chosen,
                 float(beats[t]) if beats is not None else None,
                 float(times_sec[t]) if times_sec is not None else None,
+            )
+        if beam_cfg.uses_biomech:
+            cur_bio, _ = playability.step_biomech_transition(
+                cur_bio,
+                chosen,
+                beat=float(beats[t]) if beats is not None else None,
+                time_sec=float(times_sec[t]) if times_sec is not None else None,
             )
     return out

@@ -11,7 +11,7 @@ from stepcovnet.generator import (
     selection_decode_solo,
 )
 from stepcovnet.stage2 import evaluation as selection_eval
-from stepcovnet.stage2.evaluation import sampling
+from stepcovnet.stage2.evaluation import hold_lookahead_biomech, sampling
 
 resolve_selection_precision_and_compile = (
     selection_decode_solo.resolve_selection_precision_and_compile
@@ -75,6 +75,11 @@ def predict_selection_ensemble_arrow_codes_for_onsets(
     hold_lookahead_margin: float = 0.0,
     hold_lookahead_top_m: int = 0,
     diverse_hold_states: bool = False,
+    beam_note_kind_temperature: float | None = None,
+    trigger_kinds: bool = False,
+    diverse_kinds: bool = False,
+    biomech_weight: float = 0.0,
+    beam_motif_alpha: float = 0.0,
     motif_prior_alpha: float = 0.0,
     seed: int,
 ) -> tuple[np.ndarray, np.ndarray]:
@@ -86,6 +91,21 @@ def predict_selection_ensemble_arrow_codes_for_onsets(
         mbr_mode=mbr_mode,
     )
     top_m_la = selection_eval.validate_hold_lookahead_top_m(hold_lookahead_top_m)
+    beam_cfg = hold_lookahead_biomech.build_beam_config_from_kwargs(
+        beam_note_kind_temperature=beam_note_kind_temperature,
+        trigger_kinds=trigger_kinds,
+        diverse_kinds=diverse_kinds,
+        biomech_weight=biomech_weight,
+        beam_motif_alpha=beam_motif_alpha,
+    )
+    if not hold_lookahead_biomech.is_default_beam_config(beam_cfg):
+        raise NotImplementedError(
+            "Phase 1F beam_config forwarding requires ensemble_generate*.py "
+            "pass-through support (outside current file lease); call "
+            "hold_lookahead.{resolve_single_lookahead_choice,"
+            "resolve_batched_lookahead_choices,decode_logits_constrained_hold_mbr} "
+            "directly with beam_config=..."
+        )
     cd_val = sampling.validate_crossover_deadband(crossover_deadband)
     (
         sorted_onsets,
@@ -245,6 +265,11 @@ def predict_selection_ensemble_arrows_for_onsets(
     hold_lookahead_margin: float = 0.0,
     hold_lookahead_top_m: int = 0,
     diverse_hold_states: bool = False,
+    beam_note_kind_temperature: float | None = None,
+    trigger_kinds: bool = False,
+    diverse_kinds: bool = False,
+    biomech_weight: float = 0.0,
+    beam_motif_alpha: float = 0.0,
     motif_prior_alpha: float = 0.0,
     roll_threshold: float = selection_eval.DEFAULT_ROLL_THRESHOLD,
     seed: int,
@@ -298,6 +323,11 @@ def predict_selection_ensemble_arrows_for_onsets(
         hold_lookahead_margin=hold_lookahead_margin,
         hold_lookahead_top_m=hold_lookahead_top_m,
         diverse_hold_states=diverse_hold_states,
+        beam_note_kind_temperature=beam_note_kind_temperature,
+        trigger_kinds=trigger_kinds,
+        diverse_kinds=diverse_kinds,
+        biomech_weight=biomech_weight,
+        beam_motif_alpha=beam_motif_alpha,
         motif_prior_alpha=motif_prior_alpha,
         seed=seed,
     )
