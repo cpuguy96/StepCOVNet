@@ -147,6 +147,8 @@ def forward_step_loss(
     hold_prior_t: torch.Tensor | None = None,
     hold_dur_targets_t: torch.Tensor | None = None,
     roll_targets_t: torch.Tensor | None = None,
+    aleatoric_batch: dict[str, torch.Tensor] | None = None,
+    aleatoric_opts: dict[str, Any] | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     """Run one forward pass and compute selection loss + step-0 CE.
 
@@ -197,6 +199,11 @@ def forward_step_loss(
         )
     )
     fut_targets_arg = future_targets_t if is_ddcl else None
+    extra_aleatoric: dict[str, Any] = (
+        {"aleatoric_batch": aleatoric_batch, "aleatoric_opts": aleatoric_opts}
+        if aleatoric_batch is not None
+        else {}
+    )
     t_loss, s0_loss = loss_tail_fn(
         logits,
         targets_t,
@@ -224,6 +231,7 @@ def forward_step_loss(
         roll_targets_t=roll_targets_t,
         roll_w=float(run_cfg.roll_loss_weight),
         roll_pos_w=float(run_cfg.roll_pos_weight),
+        **extra_aleatoric,
     )
     return logits, t_loss, s0_loss
 
@@ -315,6 +323,8 @@ def compute_batch_losses(
     apply_history_dropout: bool = False,
     hold_dur_targets_t: torch.Tensor | None = None,
     roll_targets_t: torch.Tensor | None = None,
+    aleatoric_batch: dict[str, torch.Tensor] | None = None,
+    aleatoric_opts: dict[str, Any] | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Compute scalar ``(total_loss, step0_loss)`` for a training batch with optional SS/R-Drop."""
     hold_seq: torch.Tensor | None = None
@@ -413,6 +423,8 @@ def compute_batch_losses(
             hold_prior_t=hold_prior_t,
             hold_dur_targets_t=hold_dur_targets_t,
             roll_targets_t=roll_targets_t,
+            aleatoric_batch=aleatoric_batch,
+            aleatoric_opts=aleatoric_opts,
         )
         return total_loss, step0_loss
 
@@ -434,6 +446,16 @@ def compute_batch_losses(
         teacher_probs_t2 = (
             teacher_probs_t[..., k4_mirror.cls_perms[m_rdrop]]
             if teacher_probs_t is not None
+            else None
+        )
+        aleatoric_batch2 = (
+            {
+                **aleatoric_batch,
+                "idx": k4_mirror.cls_perms[m_rdrop][
+                    aleatoric_batch["idx"].to(torch.long)
+                ].to(aleatoric_batch["idx"].dtype),
+            }
+            if aleatoric_batch is not None
             else None
         )
         hold_prior_t2 = (
@@ -467,6 +489,7 @@ def compute_batch_losses(
         targets_t2 = targets_t
         future_targets_t2 = future_targets_t
         teacher_probs_t2 = teacher_probs_t
+        aleatoric_batch2 = aleatoric_batch
         hold_prior_t2 = hold_prior_t
         roll_targets_t2 = roll_targets_t
         cand_kw2 = motif_cand_kwargs
@@ -545,6 +568,17 @@ def compute_batch_losses(
             if (roll_targets_t is not None and roll_targets_t2 is not None)
             else None
         )
+        extra_aleatoric_cat: dict[str, Any] = (
+            {
+                "aleatoric_batch": {
+                    k: torch.cat([aleatoric_batch[k], aleatoric_batch2[k]], dim=0)
+                    for k in ("idx", "prob", "jsd", "ent")
+                },
+                "aleatoric_opts": aleatoric_opts,
+            }
+            if (aleatoric_batch is not None and aleatoric_batch2 is not None)
+            else {}
+        )
         return fused_rdrop_tail_fn(
             logits_cat,
             targets_cat,
@@ -575,6 +609,7 @@ def compute_batch_losses(
             roll_targets_t=roll_targets_cat,
             roll_w=float(run_cfg.roll_loss_weight),
             roll_pos_w=float(run_cfg.roll_pos_weight),
+            **extra_aleatoric_cat,
         )
 
     logits1, loss1, ce1 = forward_step_loss(
@@ -600,6 +635,8 @@ def compute_batch_losses(
         hold_prior_t=hold_prior_t,
         hold_dur_targets_t=hold_dur_targets_t,
         roll_targets_t=roll_targets_t,
+        aleatoric_batch=aleatoric_batch,
+        aleatoric_opts=aleatoric_opts,
     )
     logits2_raw, loss2, ce2 = forward_step_loss(
         train_model,
@@ -624,6 +661,8 @@ def compute_batch_losses(
         hold_prior_t=hold_prior_t2,
         hold_dur_targets_t=hold_dur_targets_t,
         roll_targets_t=roll_targets_t2,
+        aleatoric_batch=aleatoric_batch2,
+        aleatoric_opts=aleatoric_opts,
     )
     kl_term = rdrop_tail_fn(logits1, logits2_raw, kl_targets, cls_perm, rdrop_w)
     return 0.5 * (loss1 + loss2) + kl_term, 0.5 * (ce1 + ce2)

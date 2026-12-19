@@ -10,7 +10,7 @@ from torch.nn import functional as nn_func
 
 from stepcovnet import runtime
 from stepcovnet.core import hold_duration
-from stepcovnet.stage2 import config, constants, hold_losses, losses
+from stepcovnet.stage2 import aleatoric_kd, config, constants, hold_losses, losses
 
 
 def compile_step_tail_fn(
@@ -32,6 +32,73 @@ def compile_step_tail_fn(
         except Exception:  # noqa: BLE001
             return fn
     return fn
+
+
+def _compute_aleatoric_loss_tail(
+    logits: torch.Tensor,
+    targets_t: torch.Tensor,
+    aleatoric_batch: dict[str, torch.Tensor],
+    aleatoric_opts: dict[str, Any] | None,
+    *,
+    logit_bias_t: torch.Tensor | None,
+    future_logits: list[torch.Tensor] | None,
+    future_targets_t: torch.Tensor | None,
+    horizon_weights: list[float] | None,
+    vq_loss: torch.Tensor | None,
+    label_smoothing: float,
+    polyloss_eps: float,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Compute sparse top-K + JSD aleatoric KD loss replacing step-0 CE."""
+    opts = aleatoric_opts or {}
+    eff_logits = logits + logit_bias_t if logit_bias_t is not None else logits
+    dense_p = aleatoric_kd.unpack_sparse_teacher_probs_torch(
+        aleatoric_batch["idx"],
+        aleatoric_batch["prob"],
+        n_classes=int(eff_logits.shape[-1]),
+        mirror_mode=None,
+        fill_tail=True,
+    )
+    kd_out = aleatoric_kd.aleatoric_kd_loss(
+        eff_logits,
+        dense_p,
+        targets_t,
+        jsd=aleatoric_batch["jsd"],
+        teacher_entropy=aleatoric_batch["ent"],
+        n_teachers=int(opts.get("n_teachers", 1)),
+        jsd_scale=opts.get("jsd_scale"),
+        entropy_scale=opts.get("entropy_scale"),
+        config=opts.get("config"),
+    )
+    t_loss = kd_out["loss"]
+    s0_loss = kd_out["gt_loss"]
+    if future_logits:
+        fut_t_loss, _ = losses.compute_selection_loss(
+            logits,
+            targets_t,
+            future_logits=future_logits,
+            future_targets=future_targets_t,
+            horizon_weights=horizon_weights,
+            vq_loss=None,
+            label_smoothing=label_smoothing,
+            polyloss_eps=polyloss_eps,
+            logit_bias=logit_bias_t,
+        )
+        # Subtract horizon-0 loss so step-0 GT CE is never double-counted.
+        base_h0, _ = losses.compute_selection_loss(
+            logits,
+            targets_t,
+            future_logits=None,
+            future_targets=None,
+            horizon_weights=[horizon_weights[0]] if horizon_weights else None,
+            vq_loss=None,
+            label_smoothing=label_smoothing,
+            polyloss_eps=polyloss_eps,
+            logit_bias=logit_bias_t,
+        )
+        t_loss = t_loss + (fut_t_loss - base_h0)
+    if vq_loss is not None:
+        t_loss = t_loss + vq_loss.float()
+    return t_loss, s0_loss
 
 
 def compute_loss_tail(
@@ -62,8 +129,11 @@ def compute_loss_tail(
     roll_targets_t: torch.Tensor | None = None,
     roll_w: float = 0.0,
     roll_pos_w: float = 4.0,
+    aleatoric_batch: dict[str, torch.Tensor] | None = None,
+    aleatoric_opts: dict[str, Any] | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Compute scalar selection loss and step-0 CE from model logits."""
+    aleatoric_active = aleatoric_batch is not None
     need_hold = hold_prior_t is not None and (
         hold_legal_w > 0.0 or hold_end_active_w > 0.0
     )
@@ -75,7 +145,22 @@ def compute_loss_tail(
         n_classes = int(logits.shape[-1])
         log_probs = nn_func.log_softmax(logits.float().reshape(-1, n_classes), dim=-1)
 
-    if (
+    if aleatoric_active:
+        assert aleatoric_batch is not None
+        t_loss, s0_loss = _compute_aleatoric_loss_tail(
+            logits,
+            targets_t,
+            aleatoric_batch,
+            aleatoric_opts,
+            logit_bias_t=logit_bias_t,
+            future_logits=future_logits,
+            future_targets_t=future_targets_t,
+            horizon_weights=horizon_weights,
+            vq_loss=vq_loss,
+            label_smoothing=label_smoothing,
+            polyloss_eps=polyloss_eps,
+        )
+    elif (
         log_probs is not None
         and logit_bias_t is None
         and not future_logits
@@ -126,7 +211,7 @@ def compute_loss_tail(
                     class_weights=note_kind_class_weights,
                 )
             )
-    if kd_w > 0.0 and teacher_probs_t is not None:
+    if (not aleatoric_active) and kd_w > 0.0 and teacher_probs_t is not None:
         if log_probs is not None and float(kd_temperature) == 1.0:
             kd_term = losses.selection_kd_kl_from_log_probs(
                 log_probs, teacher_probs_t, targets_t
@@ -197,12 +282,20 @@ def compute_fused_rdrop_loss_tail(
     roll_targets_t: torch.Tensor | None = None,
     roll_w: float = 0.0,
     roll_pos_w: float = 4.0,
+    aleatoric_batch: dict[str, torch.Tensor] | None = None,
+    aleatoric_opts: dict[str, Any] | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Compute fused R-Drop selection loss + KL penalty sharing one ``log_softmax``."""
     b_sz = int(kl_targets.shape[0])
     ls = float(label_smoothing)
     eps = float(polyloss_eps)
-    if 0.0 <= ls < 1.0 and eps >= 0.0 and logit_bias_t is None and not future_logits:
+    if (
+        aleatoric_batch is None
+        and 0.0 <= ls < 1.0
+        and eps >= 0.0
+        and logit_bias_t is None
+        and not future_logits
+    ):
         n_classes = int(logits_cat.shape[-1])
         flat_logits = logits_cat.float().reshape(-1, n_classes)
         log_probs = nn_func.log_softmax(flat_logits, dim=-1)
@@ -304,6 +397,8 @@ def compute_fused_rdrop_loss_tail(
         roll_targets_t=roll_targets_t,
         roll_w=roll_w,
         roll_pos_w=roll_pos_w,
+        aleatoric_batch=aleatoric_batch,
+        aleatoric_opts=aleatoric_opts,
     )
     kl_term = compute_rdrop_tail(
         logits_cat[:b_sz], logits_cat[b_sz:], kl_targets, cls_perm, rdrop_w

@@ -16,7 +16,8 @@ import torch
 from torch import nn
 
 from stepcovnet import runtime
-from stepcovnet.stage2 import config, constants, datasets, models
+from stepcovnet.e2e_eval import ood_firewall
+from stepcovnet.stage2 import aleatoric_kd, config, constants, datasets, models
 
 
 def iter_prefetched_batches(
@@ -31,6 +32,7 @@ def iter_prefetched_batches(
     include_step_audio: bool = True,
     pool_step_mert: bool = False,
     teacher_bundle: datasets.TeacherKdBundle | None = None,
+    phase3_bundle: aleatoric_kd.Phase3DistillBundle | None = None,
     include_motif_v3: bool = False,
     motif_v3_top_k: int | None = None,
     mtp_horizons: int = 0,
@@ -60,6 +62,7 @@ def iter_prefetched_batches(
             batches (disabled for ``ddc_lstm`` unless ``use_ddc_step_mert=True``).
         pool_step_mert: Pre-pool step MERT windows to ``(B, L, 2, D)`` when True.
         teacher_bundle: Optional offline teacher KD bundle for distillation.
+        phase3_bundle: Optional Phase 3 sparse top-K + JSD distill bundle.
         include_motif_v3: Include Motif v3 candidate tensors when enabled.
         motif_v3_top_k: Optional override for Motif v3 candidate pool size ``K``.
         pin_memory: Pin host tensors for faster async H2D copies on CUDA.
@@ -109,6 +112,7 @@ def iter_prefetched_batches(
                         include_step_audio=include_step_audio,
                         pool_step_mert=pool_step_mert,
                         teacher_bundle=teacher_bundle,
+                        phase3_bundle=phase3_bundle,
                         include_motif_v3=include_motif_v3,
                         motif_v3_top_k=motif_v3_top_k,
                         stage1_dt_jitter_sec=stage1_dt_jitter_sec,
@@ -345,6 +349,92 @@ def load_validated_teacher_bundle(
     return teacher_bundle
 
 
+def build_aleatoric_kd_config(
+    run_cfg: config.SelectionRunConfig,
+) -> aleatoric_kd.AleatoricKdConfig:
+    """Construct :class:`aleatoric_kd.AleatoricKdConfig` from ``run_cfg``."""
+    return aleatoric_kd.AleatoricKdConfig(
+        w_kd_min=run_cfg.aleatoric_kd_w_min,
+        w_kd_base=run_cfg.aleatoric_kd_w_base,
+        w_kd_max=run_cfg.aleatoric_kd_w_max,
+        w_tot_drop=run_cfg.aleatoric_kd_w_tot_drop,
+        t_kd_min=run_cfg.aleatoric_kd_t_min,
+        t_kd_max=run_cfg.aleatoric_kd_t_max,
+        gt_anchor_min=run_cfg.aleatoric_kd_gt_anchor_min,
+        polyloss_eps=run_cfg.polyloss_eps,
+        label_smoothing=run_cfg.label_smoothing,
+    )
+
+
+def load_validated_phase3_bundle(
+    train_charts: list[datasets.SelectionChart],
+    run_cfg: config.SelectionRunConfig,
+    *,
+    is_ddcl: bool = False,
+) -> aleatoric_kd.Phase3DistillBundle | None:
+    """Load Phase 3 sparse distill bundle and enforce Blind OOD firewall + alignment.
+
+    Args:
+        train_charts: Loaded training charts.
+        run_cfg: Selection run configuration.
+        is_ddcl: True when training a DDCL model (currently unsupported).
+
+    Returns:
+        Loaded :class:`aleatoric_kd.Phase3DistillBundle`, or ``None`` when
+        ``use_aleatoric_kd`` is False.
+
+    Raises:
+        ValueError: If DDCL is requested, path is empty, zero charts match, or
+            any chart step count disagrees with the cached bundle.
+    """
+    if not run_cfg.use_aleatoric_kd:
+        return None
+    if is_ddcl:
+        raise ValueError(
+            "use_aleatoric_kd=True is currently supported for sequence models only"
+        )
+    if not run_cfg.kd_teacher_logits_path:
+        raise ValueError(
+            "kd_teacher_logits_path must be non-empty when use_aleatoric_kd=True"
+        )
+    ood_firewall.assert_inner_search_allowed(
+        run_cfg.kd_teacher_logits_path,
+        allow_outer_promotion_gate=False,
+        context="phase3_aleatoric_kd",
+    )
+    bundle = aleatoric_kd.load_phase3_distill_bundle(run_cfg.kd_teacher_logits_path)
+    for manifest in bundle.source_manifests:
+        ood_firewall.assert_inner_search_allowed(
+            manifest,
+            allow_outer_promotion_gate=False,
+            context="phase3_aleatoric_kd.source_manifests",
+        )
+    matched = 0
+    for chart in train_charts:
+        entry = bundle.get(chart.song_key, chart.difficulty)
+        if entry is not None:
+            if entry.n_steps != chart.n_steps:
+                raise ValueError(
+                    f"Phase 3 KD step count mismatch for ({chart.song_key}, "
+                    f"{chart.difficulty}): chart has {chart.n_steps}, "
+                    f"bundle has {entry.n_steps}"
+                )
+            matched += 1
+    if matched == 0:
+        raise ValueError(
+            "No training charts matched Phase 3 distill bundle: "
+            f"{run_cfg.kd_teacher_logits_path}"
+        )
+    print(
+        f"[selection] phase3 aleatoric KD bundle: matched {matched}/{len(train_charts)} "
+        f"train charts (top_k={bundle.top_k}, n_teachers={bundle.n_teachers}, "
+        f"jsd_p95={bundle.jsd_p95:.4f}, k4_tta={bundle.k4_tta}, "
+        f"meta_stacker={bundle.meta_stacker_used})",
+        flush=True,
+    )
+    return bundle
+
+
 def save_resume_checkpoint(
     resume_path: pathlib.Path,
     *,
@@ -442,9 +532,11 @@ def save_final_checkpoints_and_summary(
 
 __all__ = [
     "build_adamw_optimizer",
+    "build_aleatoric_kd_config",
     "cosine_lr",
     "iter_prefetched_batches",
     "load_init_weights",
+    "load_validated_phase3_bundle",
     "load_validated_teacher_bundle",
     "resolve_steps_per_epoch",
     "save_final_checkpoints_and_summary",

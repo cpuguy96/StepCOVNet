@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from typing import Any
 
 import numpy as np
 
@@ -79,6 +80,7 @@ def sample_sequence_batch(
     include_step_audio: bool = True,
     pool_step_mert: bool = False,
     teacher_bundle: teacher_kd.TeacherKdBundle | None = None,
+    phase3_bundle: Any = None,
     include_motif_v3: bool | None = None,
     motif_v3_top_k: int | None = None,
     stage1_dt_jitter_sec: float = 0.0,
@@ -105,6 +107,7 @@ def sample_sequence_batch(
             pre-pooled ``(B, L, 2, D)`` pre/post onset MERT means instead of full
             ``(B, L, W, D)`` windows.
         teacher_bundle: Optional offline teacher KD bundle for distillation.
+        phase3_bundle: Optional Phase 3 sparse top-K + JSD distill bundle.
         include_motif_v3: Include Motif v3 all-candidate tensors when True
             (defaults to ``use_motif_input and motif_version >= 3`` when ``None``).
         motif_v3_top_k: Optional override for Motif v3 candidate pool size ``K``.
@@ -138,6 +141,23 @@ def sample_sequence_batch(
         np.empty((bs, ctx, constants.N_ARROW_CLASSES), dtype=np.float32)
         if teacher_bundle is not None
         else None
+    )
+    p3_top_k = int(phase3_bundle.top_k) if phase3_bundle is not None else 0
+    p3_idx = (
+        np.zeros((bs, ctx, p3_top_k), dtype=np.uint8)
+        if phase3_bundle is not None
+        else None
+    )
+    p3_prob = (
+        np.zeros((bs, ctx, p3_top_k), dtype=np.float16)
+        if phase3_bundle is not None
+        else None
+    )
+    p3_jsd = (
+        np.zeros((bs, ctx), dtype=np.float16) if phase3_bundle is not None else None
+    )
+    p3_ent = (
+        np.zeros((bs, ctx), dtype=np.float16) if phase3_bundle is not None else None
     )
 
     use_v3 = (
@@ -186,7 +206,7 @@ def sample_sequence_batch(
         )
         octave_scale = (
             1.0
-            if teacher_bundle is not None
+            if (teacher_bundle is not None or phase3_bundle is not None)
             else aux_features.sample_tempo_octave_scale(chart.bpm, dataset_config, rng)
         )
         if octave_scale != 1.0:
@@ -274,6 +294,24 @@ def sample_sequence_batch(
             else:
                 teacher_probs[b_idx] = 0.0
         if (
+            phase3_bundle is not None
+            and p3_idx is not None
+            and p3_prob is not None
+            and p3_jsd is not None
+            and p3_ent is not None
+        ):
+            p3_entry = phase3_bundle.get(chart.song_key, chart.difficulty)
+            if p3_entry is not None:
+                idx_sub = np.asarray(p3_entry.top_k_indices[start:end], dtype=np.uint8)
+                if mode != 0:
+                    idx_sub = constants.MIRROR_TABLES[
+                        mode, idx_sub.astype(np.int64)
+                    ].astype(np.uint8)
+                p3_idx[b_idx, :length] = idx_sub
+                p3_prob[b_idx, :length] = p3_entry.top_k_probs[start:end]
+                p3_jsd[b_idx, :length] = p3_entry.jsd[start:end]
+                p3_ent[b_idx, :length] = p3_entry.entropy[start:end]
+        if (
             use_v3
             and cand_feats_batch is not None
             and cand_targets_batch is not None
@@ -348,6 +386,16 @@ def sample_sequence_batch(
         batch["roll_targets"] = roll_targets
     if teacher_probs is not None:
         batch["teacher_probs"] = teacher_probs
+    if (
+        p3_idx is not None
+        and p3_prob is not None
+        and p3_jsd is not None
+        and p3_ent is not None
+    ):
+        batch["teacher_top_k_indices"] = p3_idx
+        batch["teacher_top_k_probs"] = p3_prob
+        batch["teacher_jsd"] = p3_jsd
+        batch["teacher_entropy"] = p3_ent
     if (
         use_v3
         and cand_feats_batch is not None

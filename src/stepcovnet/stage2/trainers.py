@@ -26,9 +26,11 @@ from stepcovnet.stage2.trainers_eval import (
 )
 from stepcovnet.stage2.trainers_setup import (
     build_adamw_optimizer,
+    build_aleatoric_kd_config,
     cosine_lr,
     iter_prefetched_batches,
     load_init_weights,
+    load_validated_phase3_bundle,
     load_validated_teacher_bundle,
     resolve_steps_per_epoch,
     save_final_checkpoints_and_summary,
@@ -101,9 +103,19 @@ def train_selection(
     train_charts = datasets.load_selection_split(ds_cfg, split="train")
     val_charts = datasets.load_selection_split(ds_cfg, split="val")
     train_weights = datasets.chart_sampling_weights(train_charts)
-    teacher_bundle = load_validated_teacher_bundle(train_charts, run_cfg)
-
     is_ddcl = mc_cfg.model_type in constants.DDCL_MODEL_TYPES
+    teacher_bundle = load_validated_teacher_bundle(train_charts, run_cfg)
+    phase3_bundle = load_validated_phase3_bundle(train_charts, run_cfg, is_ddcl=is_ddcl)
+    aleatoric_opts: dict[str, Any] | None = (
+        {
+            "config": build_aleatoric_kd_config(run_cfg),
+            "n_teachers": phase3_bundle.n_teachers,
+            "jsd_scale": phase3_bundle.jsd_p95,
+            "entropy_scale": phase3_bundle.entropy_p95,
+        }
+        if phase3_bundle is not None
+        else None
+    )
     is_itgpt = mc_cfg.model_type in (
         constants.MODEL_TYPE_ITGPT,
         constants.MODEL_TYPE_GLA,
@@ -360,6 +372,7 @@ def train_selection(
                 include_step_audio=include_seq_audio,
                 pool_step_mert=bool(use_ddc_step_mert or pool_seq_mert),
                 teacher_bundle=teacher_bundle,
+                phase3_bundle=phase3_bundle,
                 include_motif_v3=include_motif_v3,
                 motif_v3_top_k=motif_v3_k,
                 mtp_horizons=eff_mtp_horizons,
@@ -479,6 +492,24 @@ def train_selection(
                         if "teacher_probs" in batch
                         else None
                     )
+                    aleatoric_batch: dict[str, torch.Tensor] | None = (
+                        {
+                            "idx": batch["teacher_top_k_indices"].to(
+                                target_device, non_blocking=True
+                            ),
+                            "prob": batch["teacher_top_k_probs"].to(
+                                target_device, non_blocking=True
+                            ),
+                            "jsd": batch["teacher_jsd"].to(
+                                target_device, non_blocking=True
+                            ),
+                            "ent": batch["teacher_entropy"].to(
+                                target_device, non_blocking=True
+                            ),
+                        }
+                        if "teacher_top_k_indices" in batch
+                        else None
+                    )
                     future_targets_t = (
                         batch["future_targets"].to(target_device, non_blocking=True)
                         if (
@@ -532,6 +563,8 @@ def train_selection(
                             apply_history_dropout=True,
                             hold_dur_targets_t=hold_dur_targets_t,
                             roll_targets_t=roll_targets_t,
+                            aleatoric_batch=aleatoric_batch,
+                            aleatoric_opts=aleatoric_opts,
                         )
 
                     if use_scaler:
@@ -587,6 +620,7 @@ def train_selection(
                             valid_t,
                             aud_t,
                             teacher_probs_t,
+                            aleatoric_batch,
                             future_targets_t,
                         )
                     gpu_s += time.perf_counter() - t_gpu0
@@ -711,6 +745,7 @@ __all__ = [
     "EpochEvalState",
     "K4BatchMirror",
     "build_adamw_optimizer",
+    "build_aleatoric_kd_config",
     "compile_step_tail_fn",
     "compute_batch_losses",
     "compute_loss_tail",
@@ -719,6 +754,7 @@ __all__ = [
     "forward_step_loss",
     "iter_prefetched_batches",
     "load_init_weights",
+    "load_validated_phase3_bundle",
     "load_validated_teacher_bundle",
     "resolve_steps_per_epoch",
     "resolve_train_valid_mask",

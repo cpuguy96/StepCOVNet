@@ -127,6 +127,16 @@ class SelectionRunConfig(_serde.DataclassConfigMixin):
             active holds (``0.0`` disables).
         hold_end_pos_weight: Positive class multiplier ``> 0`` applied to
             hold-release targets in the active-hold release CE loss.
+        use_aleatoric_kd: Enable Phase 3 pure-GT sparse top-K + JSD aleatoric
+            uncertainty KD using ``kd_teacher_logits_path`` (mutually exclusive
+            with ``kd_kl_weight > 0``).
+        aleatoric_kd_w_min: Minimum raw KD weight floor (default ``0.35``).
+        aleatoric_kd_w_base: Baseline raw KD weight for crisp consensus (``0.65``).
+        aleatoric_kd_w_max: Maximum raw KD weight for aleatoric consensus (``0.80``).
+        aleatoric_kd_w_tot_drop: Total-weight attenuation under peak JSD (``0.35``).
+        aleatoric_kd_t_min: Minimum KL softmax temperature (``1.5``).
+        aleatoric_kd_t_max: Maximum KL softmax temperature (``2.0``).
+        aleatoric_kd_gt_anchor_min: Minimum convex GT share (``0.50``).
     """
 
     epoch: int = 64
@@ -181,6 +191,14 @@ class SelectionRunConfig(_serde.DataclassConfigMixin):
     hold_dur_loss_weight: float = 0.0
     roll_loss_weight: float = 0.0
     roll_pos_weight: float = 4.0
+    use_aleatoric_kd: bool = False
+    aleatoric_kd_w_min: float = 0.35
+    aleatoric_kd_w_base: float = 0.65
+    aleatoric_kd_w_max: float = 0.80
+    aleatoric_kd_w_tot_drop: float = 0.35
+    aleatoric_kd_t_min: float = 1.5
+    aleatoric_kd_t_max: float = 2.0
+    aleatoric_kd_gt_anchor_min: float = 0.50
 
     def __post_init__(self) -> None:
         self.lr_schedule = str(self.lr_schedule).strip().lower()
@@ -272,6 +290,38 @@ class SelectionRunConfig(_serde.DataclassConfigMixin):
                     f"{self.note_kind_class_weights!r}"
                 )
         self.kd_teacher_logits_path = str(self.kd_teacher_logits_path).strip()
+        self.use_aleatoric_kd = bool(self.use_aleatoric_kd)
+        coerce_and_check_bounds(
+            self,
+            float,
+            _serde.require_in_range,
+            (
+                ("aleatoric_kd_w_tot_drop", 0.0, 1.0),
+                ("aleatoric_kd_gt_anchor_min", 0.0, 1.0),
+            ),
+        )
+        self.aleatoric_kd_w_min = float(self.aleatoric_kd_w_min)
+        self.aleatoric_kd_w_base = float(self.aleatoric_kd_w_base)
+        self.aleatoric_kd_w_max = float(self.aleatoric_kd_w_max)
+        self.aleatoric_kd_t_min = float(self.aleatoric_kd_t_min)
+        self.aleatoric_kd_t_max = float(self.aleatoric_kd_t_max)
+        if not (
+            0.0
+            <= self.aleatoric_kd_w_min
+            <= self.aleatoric_kd_w_base
+            <= self.aleatoric_kd_w_max
+            <= 1.0
+        ):
+            raise ValueError(
+                "Expected 0 <= aleatoric_kd_w_min <= aleatoric_kd_w_base <= "
+                "aleatoric_kd_w_max <= 1"
+            )
+        if not (0.0 < self.aleatoric_kd_t_min <= self.aleatoric_kd_t_max):
+            raise ValueError("Expected 0 < aleatoric_kd_t_min <= aleatoric_kd_t_max")
+        if self.use_aleatoric_kd and self.kd_kl_weight > 0.0:
+            raise ValueError(
+                "use_aleatoric_kd=True is mutually exclusive with kd_kl_weight > 0"
+            )
         self.k4_rdrop = bool(self.k4_rdrop)
         self.fuse_rdrop_batch = bool(self.fuse_rdrop_batch)
         self.tpu_compile_step_tail = bool(self.tpu_compile_step_tail)
