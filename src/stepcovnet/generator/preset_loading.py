@@ -93,7 +93,9 @@ def preset_generate_kwargs(preset: presets.GenerationPreset) -> dict[str, Any]:
         "s1_quiet_rel_db": preset.stage1.s1_quiet_rel_db,
         "s1_quiet_window_sec": preset.stage1.s1_quiet_window_sec,
     }
-    kwargs.update(preset.stage1.extra_kwargs)
+    for k, v in preset.stage1.extra_kwargs.items():
+        if k not in presets.E2E_ONLY_STAGE1_EXTRA_KEYS:
+            kwargs[k] = v
     kwargs.update(preset.stage2.decoding)
     return kwargs
 
@@ -345,6 +347,10 @@ def apply_preset_to_cli_args(
     """
     explicit = _explicit_cli_dests(parser, argv)
     defaults = preset_cli_defaults(preset, base_dir=base_dir)
+    known_dests = {action.dest for action in parser._actions}  # noqa: SLF001
+    for k, v in preset.stage1.extra_kwargs.items():
+        if k in presets.E2E_ONLY_STAGE1_EXTRA_KEYS and k in known_dests:
+            defaults[k] = v
     s1_overridden = bool(explicit & {"onset_model_path", "onset_model_paths"})
     s2_overridden = bool(explicit & {"arrow_model_path", "arrow_model_paths"})
     s1_model_keys = {

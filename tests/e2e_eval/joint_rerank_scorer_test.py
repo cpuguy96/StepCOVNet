@@ -1,3 +1,5 @@
+import argparse
+import inspect
 import json
 import pathlib
 import tempfile
@@ -7,7 +9,7 @@ import numpy as np
 import pytest
 import torch
 
-from stepcovnet import beat_tracking, e2e_eval
+from stepcovnet import beat_tracking, e2e_eval, generator
 from stepcovnet.e2e_eval import eval_cli, eval_cli_helpers, joint_rerank_scorer
 from stepcovnet.generator import arrow_models, preset_loading, selection_audio
 from stepcovnet.generator import presets as generator_presets
@@ -186,6 +188,14 @@ def test_preset_stage1_extra_kwargs_accepts_joint_rerank_keys() -> None:
             encoding="utf-8",
         )
         preset = generator_presets.load_preset(manifest)
+        gen_kw = preset_loading.preset_generate_kwargs(preset)
+        gen_sig = inspect.signature(generator.generate_output_data).parameters
+        assert expected.isdisjoint(gen_kw.keys())
+        assert set(gen_kw.keys()).issubset(gen_sig.keys())
+
+        cli_defaults = preset_loading.preset_cli_defaults(preset, base_dir=root)
+        assert expected.isdisjoint(cli_defaults.keys())
+
         parser = eval_cli.build_parser()
         args = parser.parse_args(["--training_index_paths", "dummy.json"])
         preset_loading.apply_preset_to_cli_args(
@@ -196,6 +206,14 @@ def test_preset_stage1_extra_kwargs_accepts_joint_rerank_keys() -> None:
         assert args.joint_rerank_low == pytest.approx(0.35)
         assert args.joint_rerank_high == pytest.approx(0.65)
         assert args.joint_rerank_max_candidates == 8
+
+        minimal_parser = argparse.ArgumentParser()
+        minimal_args = minimal_parser.parse_args([])
+        preset_loading.apply_preset_to_cli_args(
+            minimal_args, preset, parser=minimal_parser, argv=[], base_dir=root
+        )
+        for k in expected:
+            assert not hasattr(minimal_args, k)
 
 
 def test_lambda_zero_bit_exact_parity_skips_rerank() -> None:

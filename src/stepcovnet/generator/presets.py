@@ -17,25 +17,33 @@ CUSTOM_PRESET_NAME: str = "custom"
 PRESETS_ENV_VAR: str = "STEPCOVNET_PRESETS_DIR"
 _DEFAULT_MANIFEST_FILENAME: str = "default.json"
 
-VALID_STAGE1_EXTRA_KEYS: frozenset[str] = frozenset(
+E2E_ONLY_STAGE1_EXTRA_KEYS: frozenset[str] = frozenset(
     {
-        "beat_tracker",
-        "snap_beats",
-        "s1_bar_phase_tta",
-        "s1_beat_vocab_blend_weight",
-        "s1_beat_hmm_alpha",
-        "s1_beat_card_weight",
-        "s1_density_clamp_band",
-        "s1_density_clamp_max_shift",
-        "s1_gap4_nms_prob_cap",
-        "s1_riff_boost",
-        "s1_vocal_boost",
         "joint_rerank_lambda",
         "joint_rerank_top_m",
         "joint_rerank_low",
         "joint_rerank_high",
         "joint_rerank_max_candidates",
     }
+)
+
+VALID_STAGE1_EXTRA_KEYS: frozenset[str] = (
+    frozenset(
+        {
+            "beat_tracker",
+            "snap_beats",
+            "s1_bar_phase_tta",
+            "s1_beat_vocab_blend_weight",
+            "s1_beat_hmm_alpha",
+            "s1_beat_card_weight",
+            "s1_density_clamp_band",
+            "s1_density_clamp_max_shift",
+            "s1_gap4_nms_prob_cap",
+            "s1_riff_boost",
+            "s1_vocal_boost",
+        }
+    )
+    | E2E_ONLY_STAGE1_EXTRA_KEYS
 )
 
 VALID_DECODING_KEYS: frozenset[str] = frozenset(
@@ -596,6 +604,7 @@ __all__ = [
     "CUSTOM_PRESET_NAME",
     "DEFAULT_PRESET_ALIAS",
     "DEFAULT_PRESET_NAME",
+    "E2E_ONLY_STAGE1_EXTRA_KEYS",
     "GenerationPreset",
     "ModelSpec",
     "PRESETS_ENV_VAR",
