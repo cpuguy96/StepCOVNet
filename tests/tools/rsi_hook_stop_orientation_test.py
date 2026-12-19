@@ -264,3 +264,128 @@ def test_stop_hook_unwraps_antigravity_user_request_xml_envelope(
     )
     assert blocked["decision"] == "continue"
     assert "ACT-DONT-ASK" in blocked["reason"]
+
+
+def test_stop_hook_blocks_unpromoted_steering_critique_until_durable_and_jrn(
+    tmp_path: pathlib.Path,
+) -> None:
+    transcript = tmp_path / "steering_stop.jsonl"
+    stop_payload = {
+        "hookEventName": "Stop",
+        "terminationReason": "NO_TOOL_CALL",
+        "continuationActive": False,
+        "transcriptPath": str(transcript),
+    }
+
+    # 1. Terse behavioral critique + apology-only reply -> BLOCKED.
+    _write_transcript(
+        transcript,
+        [
+            {
+                "step_index": 1,
+                "type": "USER_INPUT",
+                "source": "USER_EXPLICIT",
+                "content": "<USER_REQUEST>\nyou just said you audited it and said it was clean\n</USER_REQUEST>",
+            },
+            {
+                "step_index": 2,
+                "type": "PLANNER_RESPONSE",
+                "source": "MODEL",
+                "content": "You're right, that was sloppy.",
+            },
+        ],
+    )
+    out = rsi_hook.dispatch_hook(stop_payload)
+    assert out["decision"] == "continue"
+    assert "[RSI-HOOK:STEERING-UNPROMOTED]" in out["reason"]
+
+    # 2. Tactical README.md fix only (no durable rule/hook + no JRN) -> BLOCKED.
+    _write_transcript(
+        transcript,
+        [
+            {
+                "step_index": 1,
+                "type": "USER_INPUT",
+                "source": "USER_EXPLICIT",
+                "content": "you just said you audited it and said it was clean",
+            },
+            {
+                "step_index": 2,
+                "type": "PLANNER_RESPONSE",
+                "tool_calls": [{"name": "edit_file", "args": {"Path": "README.md"}}],
+            },
+            {
+                "step_index": 3,
+                "type": "PLANNER_RESPONSE",
+                "source": "MODEL",
+                "content": "Fixed README.md.",
+            },
+        ],
+    )
+    out2 = rsi_hook.dispatch_hook(stop_payload)
+    assert out2["decision"] == "continue"
+    assert "[RSI-HOOK:STEERING-UNPROMOTED]" in out2["reason"]
+
+    # 3. Full Workflow A (durable artifact + JRN receipt) -> ALLOWED.
+    _write_transcript(
+        transcript,
+        [
+            {
+                "step_index": 1,
+                "type": "USER_INPUT",
+                "source": "USER_EXPLICIT",
+                "content": "you just were corrected and did nothing about it",
+            },
+            {
+                "step_index": 2,
+                "type": "PLANNER_RESPONSE",
+                "tool_calls": [
+                    {"name": "edit_file", "args": {"Path": "tools/rsi_hook.py"}}
+                ],
+            },
+            {
+                "step_index": 3,
+                "type": "PLANNER_RESPONSE",
+                "tool_calls": [
+                    {
+                        "name": "write_file",
+                        "args": {
+                            "Path": "docs/agents/journal/2026-12-19/JRN-20261219-05.md"
+                        },
+                    }
+                ],
+            },
+            {
+                "step_index": 4,
+                "type": "PLANNER_RESPONSE",
+                "source": "MODEL",
+                "content": "Promoted mechanical Stop hook + logged JRN-20261219-05.",
+            },
+        ],
+    )
+    assert rsi_hook.dispatch_hook(stop_payload) == {}
+
+    # 4. Normal non-critique task prompt -> ALLOWED (no false positive).
+    _write_transcript(
+        transcript,
+        [
+            {
+                "step_index": 1,
+                "type": "USER_INPUT",
+                "source": "USER_EXPLICIT",
+                "content": "fix the bug in README.md",
+            },
+            {
+                "step_index": 2,
+                "type": "PLANNER_RESPONSE",
+                "tool_calls": [{"name": "edit_file", "args": {"Path": "README.md"}}],
+            },
+            {
+                "step_index": 3,
+                "type": "PLANNER_RESPONSE",
+                "source": "MODEL",
+                "content": "Fixed README.md.",
+            },
+        ],
+    )
+    assert rsi_hook.dispatch_hook(stop_payload) == {}

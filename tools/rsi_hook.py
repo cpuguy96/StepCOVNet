@@ -247,6 +247,22 @@ def handle_stop(payload: dict[str, Any]) -> dict[str, Any]:
 
     if (
         not is_read_only_whats_next
+        and _h.turn_has_steering_critique(rows)
+        and not _h.turn_promoted_steering_jrn(rows)
+    ):
+        return {
+            "decision": "continue",
+            "reason": (
+                "[RSI-HOOK:STEERING-UNPROMOTED] User prompt contains a steering "
+                "correction or behavioral critique, but this turn did not promote "
+                "a durable artifact (.agents/, tools/, tests/, scripts/, src/) "
+                "AND write a JRN receipt (docs/agents/journal/YYYY-MM-DD/JRN-*.md). "
+                "Run agent-maintenance Workflow A in this same turn before stopping."
+            ),
+        }
+
+    if (
+        not is_read_only_whats_next
         and prose_reply
         and _ASK_INSTEAD_OF_ACT_RE.search(prose_reply)
         and not _DESTRUCTIVE_OR_CHOICE_RE.search(prose_reply)

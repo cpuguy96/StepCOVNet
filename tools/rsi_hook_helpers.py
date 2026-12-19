@@ -86,6 +86,18 @@ _AUDIT_MODEL_RE = re.compile(r"\b(?:pro|neon)\b")
 _CODE_PATH_RE = re.compile(
     r"(?:(?:^|/)(?:src|scripts|tools|configs)/.+\.(?:py|json)|(?:^|/)pre_submit\.py)$"
 )
+_STEERING_CRITIQUE_RE = re.compile(
+    r"\b(?:you\s+just\s+said|you\s+missed|you\s+forgot|you\s+should\s+have|"
+    r"why\s+didn['’]?t\s+you|why\s+do\s+you|why\s+did\s+you|again\s+you|"
+    r"remember\s+this|did\s+nothing\s+about|you\s+(?:just\s+)?were\s+corrected)\b",
+    re.IGNORECASE,
+)
+_JRN_PATH_RE = re.compile(
+    r"(?:^|/)docs/agents/journal/\d{4}-\d{2}-\d{2}/JRN-\d{8}-\d+\.md$"
+)
+_DURABLE_STEERING_ARTIFACT_RE = re.compile(
+    r"(?:^|/)(?:\.agents/|tools/|tests/|scripts/|src/|configs/|pre_submit\.py$)"
+)
 _AUDIT_LINE_HINTS = (
     "edit_file",
     "write_file",
@@ -139,15 +151,53 @@ def current_turn_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return rows[last_user_idx:] if last_user_idx >= 0 else rows[-25:]
 
 
-def is_whats_next_orientation_turn(rows: list[dict[str, Any]]) -> bool:
-    """Return True when the turn's user prompt is a pure read-only orientation query."""
+def _extract_turn_user_text(rows: list[dict[str, Any]]) -> str:
+    """Return unwrapped ``<USER_REQUEST>`` text for the current turn, or ``""``."""
     for row in rows:
         if is_user_input_row(row):
             raw = str(row.get("content", ""))
             match = USER_REQUEST_TAG_RE.search(raw)
-            text = (match.group(1) if match else raw).strip()
-            return bool(text and WHATS_NEXT_QUERY_RE.match(text))
-    return False
+            return (match.group(1) if match else raw).strip()
+    return ""
+
+
+def is_whats_next_orientation_turn(rows: list[dict[str, Any]]) -> bool:
+    """Return True when the turn's user prompt is a pure read-only orientation query."""
+    text = _extract_turn_user_text(rows)
+    return bool(text and WHATS_NEXT_QUERY_RE.match(text))
+
+
+def turn_has_steering_critique(rows: list[dict[str, Any]]) -> bool:
+    """Return True when the turn's user prompt is a steering correction or critique."""
+    text = _extract_turn_user_text(rows)
+    return bool(text and _STEERING_CRITIQUE_RE.search(text))
+
+
+def turn_promoted_steering_jrn(rows: list[dict[str, Any]]) -> bool:
+    """Return True when the turn edited both a durable artifact and a ``JRN-*.md``."""
+    wrote_jrn = False
+    wrote_durable = False
+    for row in rows:
+        if row.get("type") != "PLANNER_RESPONSE":
+            continue
+        for call in row.get("tool_calls") or []:
+            if (
+                not isinstance(call, dict)
+                or str(call.get("name", "")) not in EDIT_TOOLS
+            ):
+                continue
+            args = call.get("args") or call.get("arguments") or {}
+            if not isinstance(args, dict):
+                continue
+            raw_path = args.get("Path") or args.get("path") or ""
+            norm = _unquote_arg(raw_path).replace("\\", "/")
+            if norm.startswith("./"):
+                norm = norm[2:]
+            if _JRN_PATH_RE.search(norm):
+                wrote_jrn = True
+            elif _DURABLE_STEERING_ARTIFACT_RE.search(norm):
+                wrote_durable = True
+    return wrote_jrn and wrote_durable
 
 
 def is_command_or_task_output(row: dict[str, Any]) -> bool:
