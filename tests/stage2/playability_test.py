@@ -529,6 +529,141 @@ class PlayabilityTest(unittest.TestCase):
         self.assertLess(guarded_hs, unguarded_hs)
         self.assertEqual(int(guarded_dur["beats"]["buckets"]["<=0.5"]), 0)
 
+    def test_analyze_choreography_bit_exact_parity_with_step_biomech(self) -> None:
+        rng = np.random.default_rng(20261219)
+        for trial in range(40):
+            n = int(rng.integers(0, 120))
+            if trial % 4 == 0:
+                codes = rng.integers(0, sel_constants.N_ARROW_CLASSES, size=n)
+            else:
+                pool = [
+                    0,
+                    1,
+                    2,
+                    3,
+                    4,
+                    8,
+                    16,
+                    32,
+                    64,
+                    128,
+                    5,
+                    9,
+                    6,
+                    10,
+                    17,
+                    18,
+                    20,
+                    33,
+                    65,
+                    66,
+                    68,
+                    129,
+                    130,
+                    132,
+                    192,
+                ]
+                codes = rng.choice(pool, size=n).astype(np.int64)
+            mode = trial % 4
+            if mode == 0:
+                beats = np.cumsum(rng.choice([0.125, 0.25, 0.5, 0.75, 1.0], size=n))
+                times = beats * 0.45
+            elif mode == 1:
+                beats = np.cumsum(rng.choice([0.125, 0.25, 0.5, 0.75, 1.0], size=n))
+                times = None
+            elif mode == 2:
+                beats = None
+                times = np.cumsum(rng.uniform(0.05, 0.45, size=n))
+            else:
+                beats = None
+                times = None
+
+            actual = playability.analyze_choreography(codes, beats=beats, times=times)
+
+            st = playability.BioMechState()
+            n_active = n_single = n_trans = n_triples = 0
+            n_ds = n_fs = n_jack = n_slow = n_cross = n_candle = n_jump = n_hand = 0
+            prev_was_single = False
+            prev_single_len = 0
+            for i in range(n):
+                row = sel_constants.ARROW_TO_DIGITS[int(codes[i])]
+                pressed_cnt = int(np.sum((row == 1) | (row == 2)))
+                st, tr = playability.step_biomech_transition(
+                    st,
+                    int(codes[i]),
+                    beat=float(beats[i]) if beats is not None else None,
+                    time_sec=float(times[i]) if times is not None else None,
+                )
+                if pressed_cnt == 0:
+                    continue
+                n_active += 1
+                if tr.is_hand:
+                    n_hand += 1
+                if tr.is_jump:
+                    n_jump += 1
+                    prev_was_single = False
+                    prev_single_len = 0
+                    continue
+                n_single += 1
+                if prev_was_single:
+                    n_trans += 1
+                if tr.doublestep:
+                    n_ds += 1
+                if tr.footswitch:
+                    n_fs += 1
+                if tr.fast_jack:
+                    n_jack += 1
+                if tr.slow_repeat:
+                    n_slow += 1
+                if tr.crossover:
+                    n_cross += 1
+                prev_single_len += 1
+                if prev_single_len >= 3:
+                    n_triples += 1
+                if tr.candle:
+                    n_candle += 1
+                prev_was_single = True
+
+            self.assertEqual(actual["n_steps"], n)
+            self.assertEqual(actual["n_active_steps"], n_active)
+            self.assertEqual(actual["n_single_steps"], n_single)
+            self.assertEqual(actual["n_single_transitions"], n_trans)
+            self.assertEqual(actual["n_single_triples"], n_triples)
+            self.assertEqual(actual["n_doublesteps"], n_ds)
+            self.assertEqual(actual["n_footswitches"], n_fs)
+            self.assertEqual(actual["n_jacks"], n_jack)
+            self.assertEqual(actual["n_slow_repeats"], n_slow)
+            self.assertEqual(actual["n_crossovers"], n_cross)
+            self.assertEqual(actual["n_candles"], n_candle)
+            self.assertEqual(actual["n_jumps"], n_jump)
+            self.assertEqual(actual["n_hands"], n_hand)
+            self.assertEqual(
+                actual["doublestep_rate"],
+                float(n_ds / n_trans) if n_trans > 0 else 0.0,
+            )
+            self.assertEqual(
+                actual["footswitch_rate"],
+                float(n_fs / n_trans) if n_trans > 0 else 0.0,
+            )
+            self.assertEqual(
+                actual["jack_rate"],
+                float(n_jack / n_trans) if n_trans > 0 else 0.0,
+            )
+            self.assertEqual(
+                actual["slow_repeat_rate"],
+                float(n_slow / n_trans) if n_trans > 0 else 0.0,
+            )
+            self.assertEqual(
+                actual["crossover_rate"],
+                float(n_cross / n_single) if n_single > 0 else 0.0,
+            )
+            self.assertEqual(
+                actual["candle_rate"],
+                float(n_candle / n_triples) if n_triples > 0 else 0.0,
+            )
+            self.assertEqual(actual["jump_rate"], float(n_jump / n) if n > 0 else 0.0)
+            self.assertEqual(actual["hand_rate"], float(n_hand / n) if n > 0 else 0.0)
+
 
 if __name__ == "__main__":
     unittest.main()

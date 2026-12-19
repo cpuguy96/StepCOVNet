@@ -77,6 +77,78 @@ _FAST_JACK_MAX_BEATS = 0.25 + 1e-6
 _FAST_JACK_MAX_SEC = 0.15 + 1e-6
 _OUTER_JACK_MAX_BEATS = 0.5 + 1e-6
 _OUTER_JACK_MAX_SEC = 0.30 + 1e-6
+_POPCOUNT16: tuple[int, ...] = tuple(bin(i).count("1") for i in range(16))
+_PANEL_BIT: tuple[int, ...] = (1, 2, 4, 8)
+_INV_PANEL_BIT: tuple[int, ...] = (0xE, 0xD, 0xB, 0x7)
+_IS_OUTER_PANEL: tuple[bool, ...] = (True, False, False, True)
+
+
+def _build_choreo_tables() -> tuple[
+    tuple[int, ...],
+    tuple[int, ...],
+    tuple[int, ...],
+    tuple[bool, ...],
+    tuple[tuple[int, int, int, int, int] | None, ...],
+]:
+    """Precompute 256-entry arrow-code lookup tables for ``analyze_choreography``."""
+    rel_inv: list[int] = []
+    n_pressed: list[int] = []
+    single_panel: list[int] = []
+    single_is_hold: list[bool] = []
+    jump_info: list[tuple[int, int, int, int, int] | None] = []
+    for code in range(constants.N_ARROW_CLASSES):
+        row = constants.ARROW_TO_DIGITS[code]
+        rel_mask = 0
+        pressed: list[int] = []
+        for p in range(constants.N_PANELS):
+            d = int(row[p])
+            if d == 3:
+                rel_mask |= 1 << p
+            elif d in (1, 2):
+                pressed.append(p)
+        rel_inv.append((~rel_mask) & 0xF)
+        cnt = len(pressed)
+        n_pressed.append(cnt)
+        if cnt == 1:
+            p0 = pressed[0]
+            single_panel.append(p0)
+            single_is_hold.append(int(row[p0]) == 2)
+            jump_info.append(None)
+        elif cnt >= 2:
+            p0 = pressed[0]
+            plast = pressed[-1]
+            jl = (1 << p0) if int(row[p0]) == 2 else 0
+            jr = (1 << plast) if int(row[plast]) == 2 else 0
+            for p_extra in pressed[1:-1]:
+                if int(row[p_extra]) == 2:
+                    if p_extra <= 1:
+                        jl |= 1 << p_extra
+                    else:
+                        jr |= 1 << p_extra
+            j_clear = (~(jl | jr)) & 0xF
+            single_panel.append(-1)
+            single_is_hold.append(False)
+            jump_info.append((p0, plast, j_clear, jl, jr))
+        else:
+            single_panel.append(-1)
+            single_is_hold.append(False)
+            jump_info.append(None)
+    return (
+        tuple(rel_inv),
+        tuple(n_pressed),
+        tuple(single_panel),
+        tuple(single_is_hold),
+        tuple(jump_info),
+    )
+
+
+(
+    _REL_INV_MASK,
+    _N_PRESSED,
+    _SINGLE_PANEL,
+    _SINGLE_IS_HOLD,
+    _JUMP_INFO,
+) = _build_choreo_tables()
 
 
 def _as_valid_codes(arrow_codes: typing.Sequence[int] | np.ndarray) -> np.ndarray:
@@ -493,13 +565,36 @@ def analyze_choreography(
             "hand_rate": 0.0,
         }
 
-    digits = constants.ARROW_TO_DIGITS[codes]
-    held_owner: dict[int, str] = {}
-    foot_panel: dict[str, int | None] = {"L": None, "R": None}
-    last_foot: str | None = None
-    prev_panel: int | None = None
-    prev_single_idx: int | None = None
-    single_chain: list[int] = []
+    codes_list = codes.tolist()
+    beats_list = beat_arr.tolist() if beat_arr is not None else None
+    times_list = time_arr.tolist() if time_arr is not None else None
+    has_beats = beats_list is not None
+    has_times = times_list is not None
+
+    rel_inv_tbl = _REL_INV_MASK
+    n_pressed_tbl = _N_PRESSED
+    single_panel_tbl = _SINGLE_PANEL
+    single_hold_tbl = _SINGLE_IS_HOLD
+    jump_info_tbl = _JUMP_INFO
+    popcount16 = _POPCOUNT16
+    panel_bit_tbl = _PANEL_BIT
+    inv_bit_tbl = _INV_PANEL_BIT
+    is_outer_tbl = _IS_OUTER_PANEL
+    panel_x = _PANEL_X
+    fast_jack_beats = _FAST_JACK_MAX_BEATS
+    fast_jack_sec = _FAST_JACK_MAX_SEC
+    outer_jack_beats = _OUTER_JACK_MAX_BEATS
+    outer_jack_sec = _OUTER_JACK_MAX_SEC
+
+    held_l = 0
+    held_r = 0
+    foot_l = -1
+    foot_r = -1
+    last_foot = -1  # -1=None, 0=L, 1=R
+    prev_panel = -1
+    prev_single_idx = -1
+    tail2 = -1
+    tail1 = -1
 
     n_active_steps = 0
     n_single_steps = 0
@@ -514,70 +609,115 @@ def analyze_choreography(
     n_jumps = 0
     n_hands = 0
 
-    for t_idx in range(n_steps):
-        row = digits[t_idx]
-        _apply_releases(row, held_owner)
-        pressed = [p for p in range(constants.N_PANELS) if int(row[p]) in (1, 2)]
-        if not pressed:
+    for t_idx, code in enumerate(codes_list):
+        if code == 0:
+            continue
+        rm = rel_inv_tbl[code]
+        if rm != 0xF:
+            held_l &= rm
+            held_r &= rm
+        n_p = n_pressed_tbl[code]
+        if n_p == 0:
             continue
         n_active_steps += 1
-
-        if len(pressed) + len(held_owner) >= 3:
+        if n_p + popcount16[held_l | held_r] >= 3:
             n_hands += 1
 
-        if len(pressed) >= 2:
+        if n_p >= 2:
             n_jumps += 1
-            foot_panel["L"] = pressed[0]
-            foot_panel["R"] = pressed[-1]
-            if int(row[pressed[0]]) == 2:
-                held_owner[pressed[0]] = "L"
-            if int(row[pressed[-1]]) == 2:
-                held_owner[pressed[-1]] = "R"
-            for p_extra in pressed[1:-1]:
-                if int(row[p_extra]) == 2:
-                    held_owner[p_extra] = "L" if p_extra <= 1 else "R"
-            last_foot = None
-            prev_panel = None
-            prev_single_idx = None
-            single_chain.clear()
+            j_info = jump_info_tbl[code]
+            assert j_info is not None
+            foot_l, foot_r, j_clear, jl_set, jr_set = j_info
+            held_l = (held_l & j_clear) | jl_set
+            held_r = (held_r & j_clear) | jr_set
+            last_foot = -1
+            prev_panel = -1
+            prev_single_idx = -1
+            tail2 = -1
+            tail1 = -1
             continue
 
-        panel = pressed[0]
+        panel = single_panel_tbl[code]
         n_single_steps += 1
-        delta_beats, delta_times = _step_gap(t_idx, prev_single_idx, beat_arr, time_arr)
-        chosen = _choose_single_foot(
-            panel,
-            last_foot=last_foot,
-            prev_panel=prev_panel,
-            held_owner=held_owner,
-            delta_beats=delta_beats,
-            delta_times=delta_times,
-        )
-        if last_foot is not None and prev_panel is not None:
+        bit = panel_bit_tbl[panel]
+        inv_bit = inv_bit_tbl[panel]
+        l_pin = held_l & inv_bit
+        r_pin = held_r & inv_bit
+        is_repeat = last_foot >= 0 and panel == prev_panel
+        is_outer = is_outer_tbl[panel]
+        db = 0.0
+        dt = 0.0
+        if is_repeat:
+            if has_beats:
+                db = beats_list[t_idx] - beats_list[prev_single_idx]  # type: ignore[index]
+            elif has_times:
+                dt = times_list[t_idx] - times_list[prev_single_idx]  # type: ignore[index]
+
+        if l_pin and not r_pin:
+            chosen = 1
+        elif r_pin and not l_pin:
+            chosen = 0
+        elif last_foot < 0:
+            chosen = 0 if panel <= 1 else 1
+        elif is_repeat and (
+            is_outer
+            or (
+                db <= fast_jack_beats
+                if has_beats
+                else (dt <= fast_jack_sec if has_times else False)
+            )
+        ):
+            chosen = last_foot
+        else:
+            chosen = 1 - last_foot
+
+        if last_foot >= 0:
             n_single_transitions += 1
             if chosen == last_foot:
-                if panel == prev_panel:
-                    if _is_jack_repeat(panel, delta_beats, delta_times):
+                if is_repeat:
+                    if is_outer:
+                        is_jack = (
+                            db <= outer_jack_beats
+                            if has_beats
+                            else (dt <= outer_jack_sec if has_times else True)
+                        )
+                    else:
+                        is_jack = (
+                            db <= fast_jack_beats
+                            if has_beats
+                            else (dt <= fast_jack_sec if has_times else False)
+                        )
+                    if is_jack:
                         n_jacks += 1
                     else:
                         n_slow_repeats += 1
                 else:
                     n_doublesteps += 1
-            elif panel == prev_panel:
+            elif is_repeat:
                 n_footswitches += 1
 
-        foot_panel[chosen] = panel
-        if _is_crossed_stance(foot_panel):
+        if chosen == 0:
+            foot_l = panel
+        else:
+            foot_r = panel
+        if foot_l >= 0 and foot_r >= 0 and panel_x[foot_l] > panel_x[foot_r]:
             n_crossovers += 1
-        if int(row[panel]) == 2:
-            held_owner[panel] = chosen
+        if single_hold_tbl[code]:
+            if chosen == 0:
+                held_l |= bit
+                held_r &= inv_bit
+            else:
+                held_r |= bit
+                held_l &= inv_bit
 
-        single_chain.append(panel)
-        if len(single_chain) >= 3:
+        if tail2 >= 0:
             n_single_triples += 1
-            triple = (single_chain[-3], single_chain[-2], single_chain[-1])
-            if triple in _CANDLE_TRIPLES:
+            if (tail1 == 1 or tail1 == 2) and (
+                (tail2 == 0 and panel == 3) or (tail2 == 3 and panel == 0)
+            ):
                 n_candles += 1
+        tail2 = tail1
+        tail1 = panel
 
         last_foot = chosen
         prev_panel = panel

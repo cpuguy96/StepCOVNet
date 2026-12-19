@@ -15,7 +15,7 @@ from stepcovnet.generator import (
     selection_decode,
 )
 from stepcovnet.stage2 import evaluation as selection_eval
-from stepcovnet.stage2.evaluation import sampling
+from stepcovnet.stage2.evaluation import hold_lookahead_biomech, sampling
 
 _align_optional_prob_sequence = pack_decode_solo.align_optional_prob_sequence
 _align_chart_prob_array = pack_decode_solo.align_chart_prob_array
@@ -77,6 +77,11 @@ def decode_pack_arrows_for_onsets(
     selection_hold_lookahead_margin: float = 0.0,
     selection_hold_lookahead_top_m: int = 0,
     selection_hold_lookahead_diverse_hold_states: bool = False,
+    selection_hold_lookahead_beam_t_nk: float | None = None,
+    selection_hold_lookahead_trigger_kinds: bool = False,
+    selection_hold_lookahead_diverse_kinds: bool = False,
+    selection_hold_lookahead_biomech_w: float = 0.0,
+    selection_hold_lookahead_motif_alpha: float = 0.0,
     seeds: collections.abc.Sequence[int] | None = None,
     seed: int = 42,
     max_batch_size: int = 16,
@@ -154,6 +159,16 @@ def decode_pack_arrows_for_onsets(
         selection_hold_lookahead_top_m
     )
     diverse_la = bool(selection_hold_lookahead_diverse_hold_states)
+    beam_cfg = hold_lookahead_biomech.build_beam_config_from_kwargs(
+        beam_note_kind_temperature=selection_hold_lookahead_beam_t_nk,
+        trigger_kinds=selection_hold_lookahead_trigger_kinds,
+        diverse_kinds=selection_hold_lookahead_diverse_kinds,
+        biomech_weight=selection_hold_lookahead_biomech_w,
+        beam_motif_alpha=selection_hold_lookahead_motif_alpha,
+    )
+    eff_beam_cfg = (
+        None if hold_lookahead_biomech.is_default_beam_config(beam_cfg) else beam_cfg
+    )
     _align_optional_prob_sequence(
         s1_hold_start_probs, name="s1_hold_start_probs", n_charts=len(chart_specs)
     )
@@ -493,6 +508,7 @@ def decode_pack_arrows_for_onsets(
                             hold_lookahead_margin=margin_la,
                             hold_lookahead_top_m=top_m_la,
                             diverse_hold_states=diverse_la,
+                            beam_config=eff_beam_cfg,
                             seeds=[
                                 seed_per_idx[orig_idx] for orig_idx in chunk_indices
                             ],
@@ -562,6 +578,7 @@ def decode_pack_arrows_for_onsets(
         mode_la=mode_la,
         margin_la=margin_la,
         diverse_hold_states_la=diverse_la,
+        beam_config=eff_beam_cfg,
     )
 
 

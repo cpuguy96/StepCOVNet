@@ -571,6 +571,51 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
+        "--selection_hold_lookahead_beam_t_nk",
+        type=float,
+        default=None,
+        help=(
+            "Optional un-crushed note-kind temperature T_nk used solely inside "
+            "lookahead beam scoring (default None reuses caller T_nk)."
+        ),
+    )
+    parser.add_argument(
+        "--selection_hold_lookahead_trigger_kinds",
+        action="store_true",
+        default=False,
+        help=(
+            "Trigger lookahead on hold-state divergence OR raw jump probability "
+            "in [0.20, 0.80] (default False preserves hold-only triggering)."
+        ),
+    )
+    parser.add_argument(
+        "--selection_hold_lookahead_diverse_kinds",
+        action="store_true",
+        default=False,
+        help=(
+            "Reserve top-1 legal candidate per eligible note kind at the root "
+            "step of lookahead (default False)."
+        ),
+    )
+    parser.add_argument(
+        "--selection_hold_lookahead_biomech_w",
+        type=float,
+        default=0.0,
+        help=(
+            "Additive O(1) 2-foot biomechanics penalty weight inside lookahead "
+            "beam scoring (default 0.0 disables)."
+        ),
+    )
+    parser.add_argument(
+        "--selection_hold_lookahead_motif_alpha",
+        type=float,
+        default=0.0,
+        help=(
+            "Additive in-beam Klein-4 motif bonus scale inside lookahead beam "
+            "scoring (default 0.0 disables)."
+        ),
+    )
+    parser.add_argument(
         "--selection_precision",
         choices=("auto", "fp16", "bf16", "fp32"),
         default="auto",

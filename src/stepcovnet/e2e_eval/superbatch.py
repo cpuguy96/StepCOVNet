@@ -76,7 +76,7 @@ def score_decoded_chart_batch(
     """Score decoded charts in a pack batch and accumulate mode records and counts."""
     max_streak = 0
     max_fast_jack = 0.0
-    scoped_gt_cache = scoring._ACTIVE_GT_STATS_CACHE.get()
+    scoped_gt_cache = scoring.get_active_gt_stats_cache()
     gt_cache = scoped_gt_cache if scoped_gt_cache is not None else {}
     for (song, mode, seed_val, chart, grid), (pred_times, pred_codes) in zip(
         flat_meta, decoded_pack, strict=True
@@ -380,6 +380,17 @@ def evaluate_superbatch_with_decoding(
             selection_hold_lookahead_diverse_hold_states=(
                 cfg.selection_hold_lookahead_diverse_hold_states
             ),
+            selection_hold_lookahead_beam_t_nk=cfg.selection_hold_lookahead_beam_t_nk,
+            selection_hold_lookahead_trigger_kinds=(
+                cfg.selection_hold_lookahead_trigger_kinds
+            ),
+            selection_hold_lookahead_diverse_kinds=(
+                cfg.selection_hold_lookahead_diverse_kinds
+            ),
+            selection_hold_lookahead_biomech_w=cfg.selection_hold_lookahead_biomech_w,
+            selection_hold_lookahead_motif_alpha=(
+                cfg.selection_hold_lookahead_motif_alpha
+            ),
             seeds=flat_seeds,
             max_batch_size=max_batch_size,
             **hold_kw,
@@ -580,6 +591,17 @@ def evaluate_song_with_decoding(
             selection_hold_lookahead_top_m=cfg.selection_hold_lookahead_top_m,
             selection_hold_lookahead_diverse_hold_states=(
                 cfg.selection_hold_lookahead_diverse_hold_states
+            ),
+            selection_hold_lookahead_beam_t_nk=cfg.selection_hold_lookahead_beam_t_nk,
+            selection_hold_lookahead_trigger_kinds=(
+                cfg.selection_hold_lookahead_trigger_kinds
+            ),
+            selection_hold_lookahead_diverse_kinds=(
+                cfg.selection_hold_lookahead_diverse_kinds
+            ),
+            selection_hold_lookahead_biomech_w=cfg.selection_hold_lookahead_biomech_w,
+            selection_hold_lookahead_motif_alpha=(
+                cfg.selection_hold_lookahead_motif_alpha
             ),
             seeds=flat_seeds,
             max_batch_size=max_batch_size,

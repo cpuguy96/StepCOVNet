@@ -391,6 +391,23 @@ def main(argv: Sequence[str] | None = None) -> int:
         selection_hold_lookahead_diverse_hold_states=bool(
             getattr(args, "selection_hold_lookahead_diverse_hold_states", False)
         ),
+        selection_hold_lookahead_beam_t_nk=(
+            None
+            if getattr(args, "selection_hold_lookahead_beam_t_nk", None) is None
+            else float(args.selection_hold_lookahead_beam_t_nk)
+        ),
+        selection_hold_lookahead_trigger_kinds=bool(
+            getattr(args, "selection_hold_lookahead_trigger_kinds", False)
+        ),
+        selection_hold_lookahead_diverse_kinds=bool(
+            getattr(args, "selection_hold_lookahead_diverse_kinds", False)
+        ),
+        selection_hold_lookahead_biomech_w=float(
+            getattr(args, "selection_hold_lookahead_biomech_w", 0.0)
+        ),
+        selection_hold_lookahead_motif_alpha=float(
+            getattr(args, "selection_hold_lookahead_motif_alpha", 0.0)
+        ),
         seed=int(args.seed),
     )
     fingerprint = _compute_onset_fingerprint(

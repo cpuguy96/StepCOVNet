@@ -160,3 +160,21 @@ class ScoringTest(unittest.TestCase):
             prev_p = p_i
             best_ref = max(best_ref, cur_ref)
         self.assertEqual(scoring.max_same_panel_streak(rand_codes), best_ref)
+
+    def test_gt_stats_cache_getter_and_readonly_hists(self) -> None:
+        self.assertIsNone(scoring.get_active_gt_stats_cache())
+        gt_times = np.array([0.0, 0.5, 1.0], dtype=np.float64)
+        gt_codes = np.array([1, 4, 5], dtype=np.int64)
+        gt_stats = scoring.precompute_gt_chart_stats(gt_times, gt_codes)
+        self.assertFalse(gt_stats.gt_arrow_hist.flags.writeable)
+        self.assertFalse(gt_stats.gt_kind_hist.flags.writeable)
+        rec = scoring.score_generated_chart(
+            gt_times, gt_codes, gt_times, gt_codes, gt_stats=gt_stats
+        )
+        self.assertFalse(rec["gt_arrow_hist"].flags.writeable)
+        self.assertFalse(rec["gt_kind_hist"].flags.writeable)
+        with self.assertRaises(ValueError):
+            rec["gt_arrow_hist"][0] = 99.0
+        with scoring.gt_stats_cache_scope() as active:
+            self.assertIs(scoring.get_active_gt_stats_cache(), active)
+        self.assertIsNone(scoring.get_active_gt_stats_cache())

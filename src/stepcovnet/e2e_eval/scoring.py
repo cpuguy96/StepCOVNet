@@ -170,6 +170,11 @@ _ACTIVE_GT_STATS_CACHE: contextvars.ContextVar[
 ] = contextvars.ContextVar("_ACTIVE_GT_STATS_CACHE", default=None)
 
 
+def get_active_gt_stats_cache() -> dict[tuple[Any, ...], GroundTruthChartStats] | None:
+    """Return the active scoped GT stats cache, or ``None`` outside a scope."""
+    return _ACTIVE_GT_STATS_CACHE.get()
+
+
 @contextlib.contextmanager
 def gt_stats_cache_scope() -> collections.abc.Iterator[
     dict[tuple[Any, ...], GroundTruthChartStats]
@@ -217,6 +222,8 @@ def precompute_gt_chart_stats(
         selection_constants.ARROW_TO_NOTE_KIND[g_codes],
         minlength=selection_constants.N_NOTE_KINDS,
     ).astype(np.float64)
+    g_arrow_hist.setflags(write=False)
+    g_kind_hist.setflags(write=False)
     return GroundTruthChartStats(
         gt_times_sec=g_times,
         gt_arrow_codes=g_codes,
@@ -556,6 +563,7 @@ __all__ = [
     "compute_e2e_score",
     "compute_pack_monotonicity",
     "delta_beats_prev",
+    "get_active_gt_stats_cache",
     "gt_stats_cache_scope",
     "jsd_similarity_from_counts",
     "match_times_pair",

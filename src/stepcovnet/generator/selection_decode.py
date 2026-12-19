@@ -98,14 +98,9 @@ def predict_selection_ensemble_arrow_codes_for_onsets(
         biomech_weight=biomech_weight,
         beam_motif_alpha=beam_motif_alpha,
     )
-    if not hold_lookahead_biomech.is_default_beam_config(beam_cfg):
-        raise NotImplementedError(
-            "Phase 1F beam_config forwarding requires ensemble_generate*.py "
-            "pass-through support (outside current file lease); call "
-            "hold_lookahead.{resolve_single_lookahead_choice,"
-            "resolve_batched_lookahead_choices,decode_logits_constrained_hold_mbr} "
-            "directly with beam_config=..."
-        )
+    eff_beam_cfg = (
+        None if hold_lookahead_biomech.is_default_beam_config(beam_cfg) else beam_cfg
+    )
     cd_val = sampling.validate_crossover_deadband(crossover_deadband)
     (
         sorted_onsets,
@@ -211,6 +206,7 @@ def predict_selection_ensemble_arrow_codes_for_onsets(
             hold_lookahead_margin=margin_la,
             hold_lookahead_top_m=top_m_la,
             diverse_hold_states=bool(diverse_hold_states),
+            beam_config=eff_beam_cfg,
             seed=seed,
         )
     return selection_audio.filter_nonzero_arrow_codes(charts[0].times_sec, codes)

@@ -11,7 +11,7 @@ import numpy as np
 from stepcovnet import beat_tracking
 from stepcovnet.generator import arrow_models, selection_audio, selection_decode
 from stepcovnet.stage2 import evaluation as selection_eval
-from stepcovnet.stage2.evaluation import sampling
+from stepcovnet.stage2.evaluation import hold_lookahead_biomech, sampling
 
 
 def align_optional_prob_sequence(
@@ -96,6 +96,11 @@ def decode_arrows_for_onsets(
     selection_hold_lookahead_margin: float = 0.0,
     selection_hold_lookahead_top_m: int = 0,
     selection_hold_lookahead_diverse_hold_states: bool = False,
+    selection_hold_lookahead_beam_t_nk: float | None = None,
+    selection_hold_lookahead_trigger_kinds: bool = False,
+    selection_hold_lookahead_diverse_kinds: bool = False,
+    selection_hold_lookahead_biomech_w: float = 0.0,
+    selection_hold_lookahead_motif_alpha: float = 0.0,
     seed: int = 42,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Decode arrow codes for placed onset timestamps using Stage-2 selection."""
@@ -116,6 +121,13 @@ def decode_arrows_for_onsets(
         mbr_mode=selection_mbr_mode,
     )
     selection_eval.validate_hold_lookahead_top_m(selection_hold_lookahead_top_m)
+    hold_lookahead_biomech.build_beam_config_from_kwargs(
+        beam_note_kind_temperature=selection_hold_lookahead_beam_t_nk,
+        trigger_kinds=selection_hold_lookahead_trigger_kinds,
+        diverse_kinds=selection_hold_lookahead_diverse_kinds,
+        biomech_weight=selection_hold_lookahead_biomech_w,
+        beam_motif_alpha=selection_hold_lookahead_motif_alpha,
+    )
     raw_onsets = np.asarray(onsets, dtype=np.float64).reshape(-1)
     order = np.argsort(raw_onsets, kind="mergesort")
     onset_arr = raw_onsets[order]
@@ -193,6 +205,11 @@ def decode_arrows_for_onsets(
             hold_lookahead_margin=selection_hold_lookahead_margin,
             hold_lookahead_top_m=selection_hold_lookahead_top_m,
             diverse_hold_states=bool(selection_hold_lookahead_diverse_hold_states),
+            beam_note_kind_temperature=selection_hold_lookahead_beam_t_nk,
+            trigger_kinds=bool(selection_hold_lookahead_trigger_kinds),
+            diverse_kinds=bool(selection_hold_lookahead_diverse_kinds),
+            biomech_weight=float(selection_hold_lookahead_biomech_w),
+            beam_motif_alpha=float(selection_hold_lookahead_motif_alpha),
             seed=seed,
         )
     assert loaded.sel_pair is not None
@@ -246,6 +263,11 @@ def decode_arrows_for_onsets(
         mbr_mode=selection_mbr_mode,
         hold_lookahead_margin=selection_hold_lookahead_margin,
         diverse_hold_states=bool(selection_hold_lookahead_diverse_hold_states),
+        beam_note_kind_temperature=selection_hold_lookahead_beam_t_nk,
+        trigger_kinds=bool(selection_hold_lookahead_trigger_kinds),
+        diverse_kinds=bool(selection_hold_lookahead_diverse_kinds),
+        biomech_weight=float(selection_hold_lookahead_biomech_w),
+        beam_motif_alpha=float(selection_hold_lookahead_motif_alpha),
         seed=seed,
     )
 
@@ -302,6 +324,7 @@ def decode_pack_solo_chunks(
     mode_la: str,
     margin_la: float,
     diverse_hold_states_la: bool = False,
+    beam_config: hold_lookahead_biomech.LookaheadBeamConfig | None = None,
 ) -> list[tuple[np.ndarray, np.ndarray]]:
     """Decode solo Stage-2 model packs in length/override groups."""
     assert loaded.sel_pair is not None
@@ -365,6 +388,14 @@ def decode_pack_solo_chunks(
                     ovr.get("diverse_hold_states", diverse_hold_states_la)
                 )
                 if ovr_h > 0 and ovr_k > 1:
+                    ovr_beam_cfg = hold_lookahead_biomech.resolve_row_beam_config(
+                        ovr, beam_config
+                    )
+                    eff_ovr_beam_cfg = (
+                        None
+                        if hold_lookahead_biomech.is_default_beam_config(ovr_beam_cfg)
+                        else ovr_beam_cfg
+                    )
                     codes_list = (
                         selection_eval.generate_charts_ensemble_autoregressive_batched(
                             [(sel_model, sel_exp)],
@@ -481,6 +512,7 @@ def decode_pack_solo_chunks(
                             mbr_use_marginal=ovr_mbr,
                             hold_lookahead_margin=ovr_margin,
                             diverse_hold_states=ovr_diverse,
+                            beam_config=eff_ovr_beam_cfg,
                             seeds=[
                                 seed_per_idx[orig_idx] for orig_idx in chunk_indices
                             ],

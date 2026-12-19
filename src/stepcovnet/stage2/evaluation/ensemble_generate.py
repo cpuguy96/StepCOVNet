@@ -18,6 +18,7 @@ from stepcovnet.stage2.evaluation import (
     ensemble_prepare,
     ensemble_runners,
     ensemble_step,
+    hold_lookahead_biomech,
     sampling,
 )
 from stepcovnet.stage2.evaluation import hold_lookahead as hold_lookahead_mod
@@ -73,6 +74,7 @@ def generate_charts_ensemble_autoregressive_batched(
     hold_lookahead_margin: float = 0.0,
     diverse_hold_states: bool = False,
     hold_lookahead_top_m: int = 0,
+    beam_config: hold_lookahead_biomech.LookaheadBeamConfig | None = None,
 ) -> list[np.ndarray]:
     """Autoregressively decode multiple charts simultaneously with a weighted ensemble.
 
@@ -142,6 +144,9 @@ def generate_charts_ensemble_autoregressive_batched(
         diverse_hold_states: Prefer one candidate per distinct next hold state.
         hold_lookahead_top_m: Optional surrogate member cap ``M >= 0`` for
             ``H``-step lookahead rollouts (``0`` = all members).
+        beam_config: Optional Phase 1F :class:`LookaheadBeamConfig` controlling
+            in-beam ``T_nk``, kind-aware triggering/diversity, O(1) biomech
+            penalty, and Klein-4 motif critic (``None`` disables all).
 
     Returns:
         List of generated int64 arrow code arrays aligned with
@@ -161,6 +166,7 @@ def generate_charts_ensemble_autoregressive_batched(
         mbr_mode="mbr" if mbr_use_marginal else "map",
     )
     top_m_la = hold_lookahead_mod.validate_hold_lookahead_top_m(hold_lookahead_top_m)
+    beam_cfg = None if beam_config is None else beam_config.validated()
     cd_default = sampling.validate_crossover_deadband(crossover_deadband)
     jump_guard_default = sampling.validate_s1_hold_prior_jump_guard(
         s1_hold_prior_jump_guard
@@ -248,6 +254,7 @@ def generate_charts_ensemble_autoregressive_batched(
                 diverse_hold_states=diverse_hold_states,
                 top_m_la=top_m_la,
                 per_chart_decoding=per_chart_decoding,
+                beam_config=beam_cfg,
             )
 
         m_cnt = len(loaded_models)
@@ -468,6 +475,7 @@ def generate_charts_ensemble_autoregressive_batched(
                     hold_lookahead_top_m=top_m_la,
                     source_caches=source_caches,
                     row_decoding=row_decoding,
+                    beam_config=beam_cfg,
                 )
             ensemble_step.sample_step_and_advance_state(
                 prep,

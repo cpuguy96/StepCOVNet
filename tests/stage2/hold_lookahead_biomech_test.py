@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import pathlib
 from typing import Any
+from unittest import mock
 
 import numpy as np
 import pytest
@@ -9,7 +10,12 @@ import torch
 
 from stepcovnet.core import metrics
 from stepcovnet.e2e_eval import types as e2e_types
-from stepcovnet.generator import presets, selection_decode, selection_decode_solo
+from stepcovnet.generator import (
+    presets,
+    selection_audio,
+    selection_decode,
+    selection_decode_solo,
+)
 from stepcovnet.stage2 import (
     config,
     constants,
@@ -753,18 +759,43 @@ def test_presets_types_and_selection_decode_backward_compat() -> None:
             loaded = presets.load_preset(p_path)
             assert loaded.schema_version == presets.SCHEMA_VERSION
 
-    # Non-default Phase 1F flags fail explicitly in selection_decode* instead of silent drop.
-    with pytest.raises(NotImplementedError):
+    # Non-default Phase 1F flags now forward end-to-end through selection_decode*.
+    captured_ens: list[dict[str, Any]] = []
+    captured_solo: list[dict[str, Any]] = []
+
+    def _fake_ens(*_args: Any, **kwargs: Any) -> np.ndarray:
+        captured_ens.append(kwargs)
+        return np.array([1, 4], dtype=np.int64)
+
+    class _DummyWrap:
+        def __init__(self) -> None:
+            self.model = torch.nn.Linear(2, 2)
+            self.experiment = _tiny_exp()
+
+    class _DummyEns:
+        def __init__(self) -> None:
+            self.members = (_DummyWrap(),)
+            self.weights = (1.0,)
+            self.blend_mode = "logits"
+            self.meta_stacker = None
+
+    with mock.patch.object(
+        selection_decode.selection_eval,
+        "generate_chart_ensemble_autoregressive",
+        side_effect=_fake_ens,
+    ):
         selection_decode.predict_selection_ensemble_arrow_codes_for_onsets(
             np.array([0.0, 0.5]),
-            ensemble=None,  # type: ignore[arg-type]
+            ensemble=_DummyEns(),  # type: ignore[arg-type]
             audio_path="",
             bpm=120,
             beat_grid=None,
             difficulty="Challenge",
             meter=10,
             target_density=4.0,
-            song_audio_map={},
+            song_audio_map={
+                selection_audio.selection_audio_cache_key(_tiny_exp()): None
+            },
             greedy=True,
             temperature=1.0,
             top_p=0.95,
@@ -772,13 +803,36 @@ def test_presets_types_and_selection_decode_backward_compat() -> None:
             hold_start_bias=0.0,
             repetition_penalty_base=1.07,
             note_kind_rate_control=False,
+            hold_lookahead=2,
+            mbr_beam=4,
+            beam_note_kind_temperature=0.8,
             trigger_kinds=True,
+            diverse_kinds=True,
+            biomech_weight=0.5,
+            beam_motif_alpha=0.25,
             seed=42,
         )
-    with pytest.raises(NotImplementedError):
+    assert len(captured_ens) == 1
+    assert captured_ens[0]["beam_config"] == hold_lookahead_biomech.LookaheadBeamConfig(
+        beam_note_kind_temperature=0.8,
+        trigger_kinds=True,
+        diverse_kinds=True,
+        biomech_weight=0.5,
+        beam_motif_alpha=0.25,
+    )
+
+    def _fake_solo(*_args: Any, **kwargs: Any) -> np.ndarray:
+        captured_solo.append(kwargs)
+        return np.array([1, 4], dtype=np.int64)
+
+    with mock.patch.object(
+        selection_decode_solo.selection_eval,
+        "generate_chart_ensemble_autoregressive",
+        side_effect=_fake_solo,
+    ):
         selection_decode_solo.predict_selection_arrow_codes_for_onsets(
             np.array([0.0, 0.5]),
-            selection_model=None,  # type: ignore[arg-type]
+            selection_model=torch.nn.Linear(2, 2),
             selection_exp=_tiny_exp(),
             audio_path="",
             bpm=120,
@@ -794,6 +848,16 @@ def test_presets_types_and_selection_decode_backward_compat() -> None:
             hold_start_bias=0.0,
             repetition_penalty_base=1.07,
             note_kind_rate_control=False,
+            hold_lookahead=2,
+            mbr_beam=4,
             diverse_kinds=True,
+            biomech_weight=0.75,
             seed=42,
         )
+    assert len(captured_solo) == 1
+    assert captured_solo[0][
+        "beam_config"
+    ] == hold_lookahead_biomech.LookaheadBeamConfig(
+        diverse_kinds=True,
+        biomech_weight=0.75,
+    )

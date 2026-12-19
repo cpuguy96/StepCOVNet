@@ -50,6 +50,11 @@ def cand_decoding_overrides(cfg: types.E2eDecodingConfig) -> dict[str, Any]:
         "hold_lookahead_margin": float(cfg.selection_hold_lookahead_margin),
         "hold_lookahead_top_m": int(cfg.selection_hold_lookahead_top_m),
         "diverse_hold_states": bool(cfg.selection_hold_lookahead_diverse_hold_states),
+        "beam_note_kind_temperature": cfg.selection_hold_lookahead_beam_t_nk,
+        "trigger_kinds": bool(cfg.selection_hold_lookahead_trigger_kinds),
+        "diverse_kinds": bool(cfg.selection_hold_lookahead_diverse_kinds),
+        "biomech_weight": float(cfg.selection_hold_lookahead_biomech_w),
+        "beam_motif_alpha": float(cfg.selection_hold_lookahead_motif_alpha),
     }
 
 
@@ -268,6 +273,17 @@ def evaluate_sweep_superbatch_impl(
         selection_hold_lookahead_top_m=base_cfg.selection_hold_lookahead_top_m,
         selection_hold_lookahead_diverse_hold_states=(
             base_cfg.selection_hold_lookahead_diverse_hold_states
+        ),
+        selection_hold_lookahead_beam_t_nk=base_cfg.selection_hold_lookahead_beam_t_nk,
+        selection_hold_lookahead_trigger_kinds=(
+            base_cfg.selection_hold_lookahead_trigger_kinds
+        ),
+        selection_hold_lookahead_diverse_kinds=(
+            base_cfg.selection_hold_lookahead_diverse_kinds
+        ),
+        selection_hold_lookahead_biomech_w=base_cfg.selection_hold_lookahead_biomech_w,
+        selection_hold_lookahead_motif_alpha=(
+            base_cfg.selection_hold_lookahead_motif_alpha
         ),
         seeds=flat_seeds,
         max_batch_size=max_batch_size,

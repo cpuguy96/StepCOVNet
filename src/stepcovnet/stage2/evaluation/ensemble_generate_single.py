@@ -12,7 +12,12 @@ from torch import nn
 from stepcovnet.stacking import meta_stacker as meta_stacker_mod
 from stepcovnet.stage2 import config, constants, datasets, hold_state
 from stepcovnet.stage2 import weight_int8 as weight_int8_mod
-from stepcovnet.stage2.evaluation import ensemble_member, ensemble_prepare, sampling
+from stepcovnet.stage2.evaluation import (
+    ensemble_member,
+    ensemble_prepare,
+    hold_lookahead_biomech,
+    sampling,
+)
 from stepcovnet.stage2.evaluation import hold_lookahead as hold_lookahead_mod
 
 __all__ = [
@@ -64,6 +69,7 @@ def generate_chart_ensemble_autoregressive(
     hold_lookahead_margin: float = 0.0,
     diverse_hold_states: bool = False,
     hold_lookahead_top_m: int = 0,
+    beam_config: hold_lookahead_biomech.LookaheadBeamConfig | None = None,
     _batched_fn: Callable[..., list[np.ndarray]] | None = None,
 ) -> np.ndarray:
     """Autoregressively decode one chart with a weighted multi-model ensemble.
@@ -116,6 +122,9 @@ def generate_chart_ensemble_autoregressive(
             refinement per step.
         hold_lookahead_top_m: Optional surrogate member cap ``M >= 0`` for
             lookahead rollouts (``0`` = all members).
+        beam_config: Optional Phase 1F :class:`LookaheadBeamConfig` controlling
+            in-beam ``T_nk``, kind-aware triggering/diversity, O(1) biomech
+            penalty, and Klein-4 motif critic (``None`` disables all).
 
     Returns:
         Generated int64 arrow codes of shape ``(N,)``.
@@ -130,6 +139,7 @@ def generate_chart_ensemble_autoregressive(
         mbr_mode="mbr" if mbr_use_marginal else "map",
     )
     top_m_la = hold_lookahead_mod.validate_hold_lookahead_top_m(hold_lookahead_top_m)
+    beam_cfg = None if beam_config is None else beam_config.validated()
     lookahead_active = h_la > 0 and k_la > 1
     cache_mode = sampling.validate_freerun_cache_mode(freerun_cache_mode)
     if meta_stacker is not None and meta_stacker.n_models != len(loaded_models):
@@ -195,6 +205,7 @@ def generate_chart_ensemble_autoregressive(
             hold_lookahead_margin=margin_la,
             diverse_hold_states=diverse_hold_states,
             hold_lookahead_top_m=top_m_la,
+            beam_config=beam_cfg,
         )[0]
     ref_chart = chart_variants[0]
     n = ref_chart.n_steps
@@ -310,6 +321,7 @@ def generate_chart_ensemble_autoregressive(
                     s1_jump_prior_center=jp_center_val,
                     streak_penalty=streak_penalty,
                     hold_lookahead_top_m=top_m_la,
+                    beam_config=beam_cfg,
                 )
                 if lookahead_active
                 else None
@@ -458,10 +470,17 @@ def run_serial_fallback(
     diverse_hold_states: bool,
     top_m_la: int,
     per_chart_decoding: Sequence[dict[str, Any] | None] | None,
+    beam_config: hold_lookahead_biomech.LookaheadBeamConfig | None = None,
 ) -> list[np.ndarray]:
     """Run serial single-chart fallback when ``not prep.all_use_fast_step``."""
     for orig_i in prep.real_nonempty:
         rd = per_chart_decoding[orig_i] if per_chart_decoding is not None else None
+        row_beam_cfg = hold_lookahead_biomech.resolve_row_beam_config(rd, beam_config)
+        eff_row_beam_cfg = (
+            None
+            if hold_lookahead_biomech.is_default_beam_config(row_beam_cfg)
+            else row_beam_cfg
+        )
         prep.results[orig_i] = generate_chart_ensemble_autoregressive(
             loaded_models,
             prep.chart_variants_per_chart[orig_i],
@@ -601,6 +620,7 @@ def run_serial_fallback(
                 if rd is not None
                 else top_m_la
             ),
+            beam_config=eff_row_beam_cfg,
         )
     return [
         r if r is not None else np.zeros(0, dtype=np.int64)
