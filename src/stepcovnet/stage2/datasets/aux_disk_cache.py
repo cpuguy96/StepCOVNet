@@ -24,7 +24,7 @@ from stepcovnet.stage2.datasets import chart as chart_mod
 
 AUX_CACHE_ENV_VAR = "STEPCOVNET_AUX_CACHE_DIR"
 MIN_POOLED_CACHE_FREE_BYTES = 8 * 1024 * 1024 * 1024
-_POOLED_MMAP_RAM_FRACTION = 0.40
+_POOLED_RAM_HEADROOM_BYTES = 8 * 1024 * 1024 * 1024
 _POOLED_MMAP_MIN_BYTES = 2 * 1024 * 1024 * 1024
 _CACHE_SCHEMA_VERSION = 1
 _DISABLE_ENV_VALUES = frozenset({"0", "false", "no", "off", "disable", "disabled"})
@@ -51,18 +51,32 @@ def _available_ram_bytes() -> int | None:
     return None
 
 
-def _should_mmap_pooled(pooled_path: pathlib.Path) -> bool:
-    """Use read-only ``mmap`` when ``.pooled.npy`` is >=2 GiB or >40% of available RAM."""
+def _should_mmap_pooled(
+    pooled_path: pathlib.Path,
+    *,
+    already_in_ram: bool = False,
+) -> bool:
+    """Use read-only ``mmap`` when keeping ``.pooled.npy`` in RAM leaves <8 GiB free.
+
+    Args:
+        pooled_path: Path to the ``.pooled.npy`` bundle on disk.
+        already_in_ram: True when the pooled arrays are already resident in host
+            RAM (so ``MemAvailable`` already reflects their footprint).
+
+    Returns:
+        True if the bundle should be mapped read-only from disk instead of kept
+        or loaded directly in RAM.
+    """
     try:
         size_bytes = int(pooled_path.stat().st_size)
     except OSError:
         return False
-    if size_bytes >= _POOLED_MMAP_MIN_BYTES:
-        return True
     avail = _available_ram_bytes()
     if avail is None or avail <= 0:
-        return False
-    return size_bytes > int(avail * _POOLED_MMAP_RAM_FRACTION)
+        return (not already_in_ram) and (size_bytes >= _POOLED_MMAP_MIN_BYTES)
+    if already_in_ram:
+        return avail < _POOLED_RAM_HEADROOM_BYTES
+    return (avail - size_bytes) < _POOLED_RAM_HEADROOM_BYTES
 
 
 def _default_cache_dir() -> pathlib.Path:
@@ -686,7 +700,7 @@ def save_cached_aux(
 
                         _atomic_write(pooled_path, _stream_pooled)
                         pooled_saved = True
-                        if _should_mmap_pooled(pooled_path):
+                        if _should_mmap_pooled(pooled_path, already_in_ram=True):
                             del pooled_parts
                             if _load_pooled_bundle(
                                 pooled_path,
