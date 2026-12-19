@@ -277,6 +277,7 @@ scripts/*
 !scripts/eval_adversarial_invariance.py
 !scripts/run_worktree_evolve.py
 !scripts/extract_struct_bar_features.py
+!scripts/train_selection_rloo.py
 !scripts/compare_autoresearch_run.py
 !scripts/eval_agent_setup.py
 !scripts/run_agent_eval.py
