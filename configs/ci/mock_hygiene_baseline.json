@@ -110,7 +110,7 @@
     "tests/stage2/evaluation/ensemble_features_test.py": {"private_patches": 0, "unspecced_patches": 1},
     "tests/stage2/evaluation/ensemble_generate_test.py": {"private_patches": 0, "unspecced_patches": 1},
     "tests/stage2/evaluation/fused_runner_test.py": {"private_patches": 1, "unspecced_patches": 3},
-    "tests/stage2/evaluation/hold_lookahead_runner_test.py": {"private_patches": 1, "unspecced_patches": 14},
+    "tests/stage2/evaluation/hold_lookahead_runner_test.py": {"private_patches": 1, "unspecced_patches": 11},
     "tests/stage2/evaluation/hold_lookahead_vram_test.py": {"private_patches": 2, "unspecced_patches": 7},
     "tests/stage2/evaluation/static_runners_test.py": {"private_patches": 0, "unspecced_patches": 13},
     "tests/stage2/exposure_bias_hold_loss_test.py": {"private_patches": 0, "unspecced_patches": 4},
