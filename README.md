@@ -22,7 +22,7 @@
 | | |
 | :--- | :--- |
 | **Ready-to-play export** | Complete StepMania / ITGmania song folders (`.sm`, audio, `#JACKET` art, preview, `Beginner`–`Challenge`). |
-| **Built for pad play** | Musically timed holds, rolls & jumps, ergonomic footwork guardrails (`Viol=0`, `SMCol=0`, `Mono=1.000`), and zero impossible patterns. |
+| **Built for pad play** | Musically timed holds, rolls & jumps, ergonomic footwork guardrails, and verified conflict-free, playable patterns. |
 | **Zero-setup inference** | Built-in **Beat This!** beat tracking (`librosa` fallback), versioned `champion` & `fast` presets (`configs/generation/`), CLI, GUI, or Windows `.exe`. |
 | **Two-stage PyTorch stack** | Beat-aligned self-supervised audio & stem step placement → symmetry-aware autoregressive arrow selection (architecture & latest benchmarks in [paper/main.pdf](paper/main.pdf) and [EXPERIMENT_LOG.md](docs/research/EXPERIMENT_LOG.md)). |
 
