@@ -105,18 +105,40 @@ def _extract_dynamic_kv_from_static(
         ordered_slots = ordered_slots[-int(max_cache_len) :]
     k_key = "k_buf" if "k_buf" in entry else "k"
     v_key = "v_buf" if "v_buf" in entry else "v"
-    k_out = (
-        entry[k_key]
-        .index_select(0, idx_stream)
-        .index_select(2, ordered_slots)
-        .contiguous()
-    )
-    v_out = (
-        entry[v_key]
-        .index_select(0, idx_stream)
-        .index_select(2, ordered_slots)
-        .contiguous()
-    )
+    k_buf = entry[k_key]
+    v_buf = entry[v_key]
+    n_ord = int(ordered_slots.numel())
+    if n_ord > 1 and bool(torch.all(ordered_slots[1:] - ordered_slots[:-1] == 1)):
+        s0 = int(ordered_slots[0].item())
+        s_end = s0 + n_ord
+        k_out = k_buf[:, :, s0:s_end, :].index_select(0, idx_stream).contiguous()
+        v_out = v_buf[:, :, s0:s_end, :].index_select(0, idx_stream).contiguous()
+    elif n_ord == 1:
+        s0 = int(ordered_slots[0].item())
+        k_out = k_buf[:, :, s0 : s0 + 1, :].index_select(0, idx_stream).contiguous()
+        v_out = v_buf[:, :, s0 : s0 + 1, :].index_select(0, idx_stream).contiguous()
+    elif int(idx_stream.numel()) * int(k_buf.shape[2]) <= int(k_buf.shape[0]) * n_ord:
+        k_out = (
+            k_buf.index_select(0, idx_stream)
+            .index_select(2, ordered_slots)
+            .contiguous()
+        )
+        v_out = (
+            v_buf.index_select(0, idx_stream)
+            .index_select(2, ordered_slots)
+            .contiguous()
+        )
+    else:
+        k_out = (
+            k_buf.index_select(2, ordered_slots)
+            .index_select(0, idx_stream)
+            .contiguous()
+        )
+        v_out = (
+            v_buf.index_select(2, ordered_slots)
+            .index_select(0, idx_stream)
+            .contiguous()
+        )
     return (k_out, v_out)
 
 
@@ -175,19 +197,19 @@ def _extract_dynamic_mem_state(
         )
     prev_h = mem_s["prev_h"].index_select(0, idx_b).contiguous()
     prev_aud = mem_s["prev_aud"].index_select(0, idx_b).contiguous()
-    k_buf = mem_s["k_buf"].index_select(0, idx_b)
-    v_buf = mem_s["v_buf"].index_select(0, idx_b)
-    arrow_buf = mem_s["arrow_buf"].index_select(0, idx_b)
+    k_buf = mem_s["k_buf"]
+    v_buf = mem_s["v_buf"]
+    arrow_buf = mem_s["arrow_buf"]
     n_past = max(0, int(step_idx))
     if mem_s.get("has_null_slot0", False):
         n_past = min(n_past, int(arrow_buf.shape[1]), max(0, int(k_buf.shape[2]) - 1))
-        k_past = k_buf[:, :, 1 : 1 + n_past, :].contiguous()
-        v_past = v_buf[:, :, 1 : 1 + n_past, :].contiguous()
+        k_past = k_buf[:, :, 1 : 1 + n_past, :].index_select(0, idx_b).contiguous()
+        v_past = v_buf[:, :, 1 : 1 + n_past, :].index_select(0, idx_b).contiguous()
     else:
         n_past = min(n_past, int(arrow_buf.shape[1]), int(k_buf.shape[2]))
-        k_past = k_buf[:, :, :n_past, :].contiguous()
-        v_past = v_buf[:, :, :n_past, :].contiguous()
-    arrow_past = arrow_buf[:, :n_past].contiguous()
+        k_past = k_buf[:, :, :n_past, :].index_select(0, idx_b).contiguous()
+        v_past = v_buf[:, :, :n_past, :].index_select(0, idx_b).contiguous()
+    arrow_past = arrow_buf[:, :n_past].index_select(0, idx_b).contiguous()
     return (prev_h, prev_aud, k_past, v_past, arrow_past)
 
 

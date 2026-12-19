@@ -23,6 +23,78 @@ _step_batched_beam_ensemble_logits = (
     hold_lookahead_beam_step.step_batched_beam_ensemble_logits
 )
 
+_CONSTRAINED_VRAM_MAX_GB = 10.5
+_CONSTRAINED_MIN_ACTIVE_BEAMS = 8
+_CONSTRAINED_MAX_ACTIVE_BEAMS = 32
+_LARGE_CUDA_MAX_ACTIVE_BEAMS = 64
+_EST_BYTES_PER_BEAM_STEP_PER_MEMBER = 32 * 1024
+_EST_BASE_BYTES_PER_BEAM_PER_MEMBER = 24 * 1024 * 1024
+_VRAM_HEADROOM_RESERVE_BYTES = 1024**3
+
+
+def _resolve_max_active_beams(
+    device: torch.device,
+    override: int | None = None,
+    *,
+    step_idx: int = 0,
+    n_members: int = 1,
+) -> int:
+    """Return peak active-beam budget per chunk from live VRAM and ``step_idx``."""
+    if override is not None and int(override) > 0:
+        return int(override)
+    if device.type == "cuda" and torch.cuda.is_available():
+        try:
+            free_b, total_b = torch.cuda.mem_get_info(device)
+        except RuntimeError:
+            return _CONSTRAINED_MIN_ACTIVE_BEAMS
+        total_gb = float(total_b) / float(1024**3)
+        is_constrained = total_gb <= _CONSTRAINED_VRAM_MAX_GB
+        cap_hi = (
+            _CONSTRAINED_MAX_ACTIVE_BEAMS
+            if is_constrained
+            else _LARGE_CUDA_MAX_ACTIVE_BEAMS
+        )
+        usable_b = max(0, int(free_b) - _VRAM_HEADROOM_RESERVE_BYTES)
+        per_beam_b = max(1, int(n_members)) * (
+            _EST_BASE_BYTES_PER_BEAM_PER_MEMBER
+            + max(1, int(step_idx)) * _EST_BYTES_PER_BEAM_STEP_PER_MEMBER
+        )
+        est_beams = usable_b // per_beam_b
+        if est_beams >= cap_hi:
+            return cap_hi
+        if est_beams >= 16:
+            return 16
+        return _CONSTRAINED_MIN_ACTIVE_BEAMS
+    return 0
+
+
+def _chunk_trig_specs_by_beam_budget(
+    trig_specs: Sequence[Any],
+    max_active_beams: int,
+) -> list[list[Any]]:
+    """Partition independent triggered chart specs to bound peak ``B_trig * K`` VRAM."""
+    if max_active_beams <= 0 or len(trig_specs) <= 1:
+        return [list(trig_specs)]
+    chunks: list[list[Any]] = []
+    cur: list[Any] = []
+    cur_beams = 0
+    for spec in trig_specs:
+        # spec = (b, h_b, k_b, mbr_b, gate_b, lp_0, leg_0, cand_0, b_cfg)
+        h_b = int(spec[1])
+        k_b = int(spec[2])
+        mbr_b = bool(spec[3])
+        est_beams = k_b * (2 if (mbr_b and h_b > 1) else 1)
+        if cur and cur_beams + est_beams > max_active_beams:
+            chunks.append(cur)
+            cur = [spec]
+            cur_beams = est_beams
+        else:
+            cur.append(spec)
+            cur_beams += est_beams
+    if cur:
+        chunks.append(cur)
+    return chunks
+
 
 def _resolve_trig_group_choices(
     prep: ensemble_prepare.EnsembleBatchPrep,
@@ -388,6 +460,7 @@ def _resolve_trig_group_choices(
                 member_indices=member_indices,
             )
         )
+        del next_caches, next_meta_h
         beam_orig_b = nxt_orig_b
         beam_scores = nxt_scores
         beam_first_act = nxt_first_act
@@ -401,6 +474,7 @@ def _resolve_trig_group_choices(
         beam_rc = nxt_rc
         beam_bio = nxt_bio
 
+    del beam_caches, beam_meta_hidden
     decisions: dict[int, int] = {}
     for b, _, _, mbr_b, _, _, _, cand_0, _ in trig_specs:
         pairs = finished_beams.get(b, [])
@@ -625,43 +699,52 @@ def resolve_batched_lookahead_choices(
     )
     decisions: dict[int, int] = {}
     for top_m_g, grp_specs in trig_by_top_m.items():
-        decisions.update(
-            _resolve_trig_group_choices(
-                prep,
-                t,
-                trig_specs=grp_specs,
-                top_m_val=top_m_g,
-                source_caches=eff_source_caches,
-                rate_ctrls=rate_ctrls,
-                generated_lists=generated_lists,
-                consec_du_hists=consec_du_hists,
-                holding_mat=holding_mat,
-                last_active_mat=last_active_mat,
-                has_active_mat=has_active_mat,
-                foot_states=foot_states,
-                meta_hidden_next=meta_hidden_next,
-                weights=weights,
-                weights_t=weights_t,
-                blend_mode=blend_mode,
-                meta_stacker=meta_stacker,
-                device=device,
-                need_crossed_mask=need_crossed_mask,
-                hold_start_bias=hold_start_bias,
-                enforce_validity=enforce_validity,
-                repetition_penalty_base=repetition_penalty_base,
-                hold_chain_penalty=hold_chain_penalty,
-                crossover_penalty=crossover_penalty,
-                doublestep_penalty=doublestep_penalty,
-                s1_hold_prior_alpha=s1_hold_prior_alpha,
-                s1_hold_prior_center=s1_hold_prior_center,
-                note_kind_temperature=note_kind_temperature,
-                s1_hold_prior_jump_guard=s1_hold_prior_jump_guard,
-                s1_hold_end_alpha=s1_hold_end_alpha,
-                s1_hold_end_center=s1_hold_end_center,
-                s1_jump_prior_alpha=s1_jump_prior_alpha,
-                s1_jump_prior_center=s1_jump_prior_center,
-                streak_penalty=streak_penalty,
-                row_decoding=row_decoding,
-            )
+        eff_members = (
+            min(int(top_m_g), len(weights)) if int(top_m_g) > 0 else len(weights)
         )
+        max_active_beams = _resolve_max_active_beams(
+            device,
+            step_idx=t,
+            n_members=max(1, eff_members),
+        )
+        for spec_chunk in _chunk_trig_specs_by_beam_budget(grp_specs, max_active_beams):
+            decisions.update(
+                _resolve_trig_group_choices(
+                    prep,
+                    t,
+                    trig_specs=spec_chunk,
+                    top_m_val=top_m_g,
+                    source_caches=eff_source_caches,
+                    rate_ctrls=rate_ctrls,
+                    generated_lists=generated_lists,
+                    consec_du_hists=consec_du_hists,
+                    holding_mat=holding_mat,
+                    last_active_mat=last_active_mat,
+                    has_active_mat=has_active_mat,
+                    foot_states=foot_states,
+                    meta_hidden_next=meta_hidden_next,
+                    weights=weights,
+                    weights_t=weights_t,
+                    blend_mode=blend_mode,
+                    meta_stacker=meta_stacker,
+                    device=device,
+                    need_crossed_mask=need_crossed_mask,
+                    hold_start_bias=hold_start_bias,
+                    enforce_validity=enforce_validity,
+                    repetition_penalty_base=repetition_penalty_base,
+                    hold_chain_penalty=hold_chain_penalty,
+                    crossover_penalty=crossover_penalty,
+                    doublestep_penalty=doublestep_penalty,
+                    s1_hold_prior_alpha=s1_hold_prior_alpha,
+                    s1_hold_prior_center=s1_hold_prior_center,
+                    note_kind_temperature=note_kind_temperature,
+                    s1_hold_prior_jump_guard=s1_hold_prior_jump_guard,
+                    s1_hold_end_alpha=s1_hold_end_alpha,
+                    s1_hold_end_center=s1_hold_end_center,
+                    s1_jump_prior_alpha=s1_jump_prior_alpha,
+                    s1_jump_prior_center=s1_jump_prior_center,
+                    streak_penalty=streak_penalty,
+                    row_decoding=row_decoding,
+                )
+            )
     return decisions
