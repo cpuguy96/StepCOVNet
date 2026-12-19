@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import collections.abc as cabc
+import dataclasses
 import json
 import pathlib
 import sys
@@ -51,6 +52,20 @@ def _build_parser() -> argparse.ArgumentParser:
     return p
 
 
+def _build_preset_decoding_config(
+    gen_preset: presets.GenerationPreset, *, seed: int
+) -> types.E2eDecodingConfig:
+    """Build an ``E2eDecodingConfig`` from ``gen_preset`` Stage-1/Stage-2 settings."""
+    valid_fields = {f.name for f in dataclasses.fields(types.E2eDecodingConfig)}
+    raw = dict(preset_loading.preset_generate_kwargs(gen_preset))
+    for k, v in gen_preset.stage1.extra_kwargs.items():
+        if k in presets.E2E_ONLY_STAGE1_EXTRA_KEYS:
+            raw[k] = v
+    kwargs = {k: v for k, v in raw.items() if k in valid_fields}
+    kwargs["seed"] = int(seed)
+    return types.E2eDecodingConfig(**kwargs)
+
+
 def main(argv: cabc.Sequence[str] | None = None) -> int:
     """Run adversarial audio invariance CLI and emit Markdown / JSON reports."""
     args = _build_parser().parse_args(list(argv) if argv is not None else None)
@@ -79,6 +94,7 @@ def main(argv: cabc.Sequence[str] | None = None) -> int:
     else:
         raise ValueError("Provide --training-index or pass --dry-run.")
     onset_model = arrow_model = None
+    decoding: types.E2eDecodingConfig | None = None
     if not args.dry_run:
         if not args.preset:
             raise ValueError("Provide --preset for real evaluation or pass --dry-run.")
@@ -89,6 +105,7 @@ def main(argv: cabc.Sequence[str] | None = None) -> int:
         arrow_model = preset_loading.load_preset_stage2_model(
             gen_preset, device=args.device
         )
+        decoding = _build_preset_decoding_config(gen_preset, seed=int(args.seed))
     report = adversarial_audio.run_adversarial_invariance_gate(
         songs,
         suite_name=args.suite_name,
@@ -104,6 +121,7 @@ def main(argv: cabc.Sequence[str] | None = None) -> int:
         device=args.device,
         dry_run=bool(args.dry_run),
         clip_sec=float(args.clip_sec) if args.dry_run else 0.0,
+        decoding=decoding,
     )
     md = adversarial_audio.render_invariance_markdown(report)
     if args.out_json:

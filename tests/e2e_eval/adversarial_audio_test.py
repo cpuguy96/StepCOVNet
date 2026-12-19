@@ -1,4 +1,5 @@
 import dataclasses
+import importlib.util
 import pathlib
 import tempfile
 from unittest import mock
@@ -8,7 +9,23 @@ import pytest
 import soundfile as sf
 
 from stepcovnet import beat_tracking
-from stepcovnet.e2e_eval import adversarial_audio, runner, types
+from stepcovnet.e2e_eval import adversarial_audio, dataset, runner, types
+from stepcovnet.generator import preset_loading, presets
+
+
+def _load_eval_script():
+    script_path = (
+        pathlib.Path(__file__).resolve().parents[2]
+        / "scripts"
+        / "eval_adversarial_invariance.py"
+    )
+    spec = importlib.util.spec_from_file_location(
+        "eval_adversarial_invariance", script_path
+    )
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
 
 
 def _make_song(
@@ -253,8 +270,10 @@ def test_run_gate_dry_run_and_warn_callback_and_temp_cleanup() -> None:
         )
 
     observed_paths: list[pathlib.Path] = []
+    observed_cache_flags: list[bool] = []
 
-    def fake_e2e(sgs, _onset, _arrow, **_kwargs):
+    def fake_e2e(sgs, _onset, _arrow, **kwargs):
+        observed_cache_flags.append(bool(kwargs["decoding"].use_mert_cache))
         for s in sgs:
             p = pathlib.Path(s.audio_path)
             assert p.exists()
@@ -282,9 +301,214 @@ def test_run_gate_dry_run_and_warn_callback_and_temp_cleanup() -> None:
                 transform_filter=["sync_plus_9ms"],
                 onset_model=object(),
                 arrow_model=object(),
-                clip_sec=0.4,
+                clip_sec=0.0,
             )
         assert real_rep["verdict"] == adversarial_audio.VERDICT_PASS
         assert len(observed_paths) == 2
         assert observed_paths[0] == wav_path
         assert not observed_paths[1].exists()
+        assert observed_cache_flags == [True, False]
+
+
+def test_real_e2e_eval_mert_cache_policy() -> None:
+    songs, audio = adversarial_audio.build_synthetic_canary_songs(
+        1, clip_sec=0.5, sample_rate=22050
+    )
+    spec = adversarial_audio.DEFAULT_TRANSFORM_SPECS[0]
+    seen: list[types.E2eDecodingConfig] = []
+
+    def fake_e2e(_sgs, _onset, _arrow, **kwargs):
+        seen.append(kwargs["decoding"])
+        return {
+            "modes": {
+                "e2e": {
+                    "ev_f1_20ms": 0.9,
+                    "matched_hold_f1": 0.8,
+                    "matched_jump_f1": 0.8,
+                    "density_ratio": 1.0,
+                }
+            }
+        }
+
+    with mock.patch.object(
+        runner, "evaluate_e2e_pipeline", autospec=True, side_effect=fake_e2e
+    ):
+        adversarial_audio._real_e2e_eval(
+            songs,
+            None,
+            audio,
+            onset_model=object(),
+            arrow_model=object(),
+            mode=types.MODE_E2E,
+            device="cpu",
+            seed=11,
+            decoding=None,
+        )
+        adversarial_audio._real_e2e_eval(
+            songs,
+            None,
+            audio,
+            onset_model=object(),
+            arrow_model=object(),
+            mode=types.MODE_E2E,
+            device="cpu",
+            seed=11,
+            decoding=types.E2eDecodingConfig(use_mert_cache=False),
+        )
+        adversarial_audio._real_e2e_eval(
+            songs,
+            spec,
+            audio,
+            onset_model=object(),
+            arrow_model=object(),
+            mode=types.MODE_E2E,
+            device="cpu",
+            seed=11,
+            decoding=None,
+        )
+        adversarial_audio._real_e2e_eval(
+            songs,
+            spec,
+            audio,
+            onset_model=object(),
+            arrow_model=object(),
+            mode=types.MODE_E2E,
+            device="cpu",
+            seed=11,
+            decoding=types.E2eDecodingConfig(
+                use_mert_cache=True, selection_s1_hold_prior_alpha=2.4
+            ),
+        )
+    assert [c.use_mert_cache for c in seen] == [True, False, False, False]
+    assert seen[3].selection_s1_hold_prior_alpha == pytest.approx(2.4)
+    assert all(c.seed == 11 for c in seen)
+
+
+def test_real_eval_rejects_positive_clip_sec() -> None:
+    songs, audio = adversarial_audio.build_synthetic_canary_songs(
+        1, clip_sec=0.5, sample_rate=22050
+    )
+    with mock.patch.object(
+        adversarial_audio, "_load_disk_audio", autospec=True
+    ) as mock_load:
+        with pytest.raises(ValueError, match="clip_sec=0.0"):
+            adversarial_audio.run_adversarial_invariance_gate(
+                songs,
+                onset_model=object(),
+                arrow_model=object(),
+                clip_sec=0.4,
+            )
+        mock_load.assert_not_called()
+
+    with pytest.raises(ValueError, match="clip_sec=0.0"):
+        adversarial_audio._real_e2e_eval(
+            songs,
+            None,
+            audio,
+            onset_model=object(),
+            arrow_model=object(),
+            mode=types.MODE_E2E,
+            device="cpu",
+            seed=42,
+            clip_sec=0.4,
+        )
+
+
+def test_cli_main_forwards_preset_decoding_config() -> None:
+    mod = _load_eval_script()
+    songs, _audio = adversarial_audio.build_synthetic_canary_songs(
+        1, clip_sec=0.5, sample_rate=22050
+    )
+    champion = presets.load_preset("champion")
+    patched_preset = dataclasses.replace(
+        champion,
+        stage1=dataclasses.replace(
+            champion.stage1,
+            threshold=0.47,
+            s1_quiet_rel_db=-20.0,
+            s1_quiet_window_sec=0.3,
+            extra_kwargs={
+                **champion.stage1.extra_kwargs,
+                "joint_rerank_lambda": 0.25,
+                "joint_rerank_top_m": 3,
+            },
+        ),
+        stage2=dataclasses.replace(
+            champion.stage2,
+            decoding={
+                **champion.stage2.decoding,
+                "selection_mbr_beam": 6,
+                "selection_doublestep_penalty": 2.5,
+                "selection_stream_jump_damping": 0.65,
+            },
+        ),
+    )
+    captured: dict[str, object] = {}
+
+    def fake_gate(*_args, **kwargs):
+        captured.update(kwargs)
+        return {
+            "schema_version": 1,
+            "suite_name": "allpad_mg_id_canary",
+            "verdict": adversarial_audio.VERDICT_PASS,
+            "invariance_score": 1.0,
+            "min_variant_score": 1.0,
+            "worst_variant": "none",
+            "n_songs": 1,
+            "dry_run": False,
+            "total_elapsed_s": 0.01,
+            "transforms": [],
+            "breaches": [],
+        }
+
+    with (
+        mock.patch.object(dataset, "load_e2e_song_groups", return_value=songs),
+        mock.patch.object(presets, "load_preset", return_value=patched_preset),
+        mock.patch.object(
+            preset_loading, "load_preset_stage1_model", return_value=object()
+        ),
+        mock.patch.object(
+            preset_loading, "load_preset_stage2_model", return_value=object()
+        ),
+        mock.patch.object(
+            adversarial_audio, "run_adversarial_invariance_gate", side_effect=fake_gate
+        ),
+    ):
+        rc = mod.main(
+            [
+                "--training-index",
+                "data/final_data/training_index.json",
+                "--preset",
+                "champion",
+                "--seed",
+                "123",
+            ]
+        )
+
+    assert rc == 0
+    assert captured["clip_sec"] == 0.0
+    dec = captured["decoding"]
+    assert isinstance(dec, types.E2eDecodingConfig)
+    assert dec.seed == 123
+    assert dec.use_mert_cache is True
+    assert dec.threshold == pytest.approx(0.47)
+    assert dec.s1_quiet_rel_db == pytest.approx(-20.0)
+    assert dec.s1_quiet_window_sec == pytest.approx(0.3)
+    assert dec.joint_rerank_lambda == pytest.approx(0.25)
+    assert dec.joint_rerank_top_m == 3
+    assert dec.selection_s1_hold_prior_alpha == pytest.approx(
+        champion.stage2.decoding["selection_s1_hold_prior_alpha"]
+    )
+    assert (
+        dec.selection_rate_control is champion.stage2.decoding["selection_rate_control"]
+    )
+    assert (
+        dec.selection_rate_control_bands
+        == champion.stage2.decoding["selection_rate_control_bands"]
+    )
+    assert dec.selection_mbr_beam == 6
+    assert dec.selection_doublestep_penalty == pytest.approx(2.5)
+    assert dec.selection_stream_jump_damping == pytest.approx(0.65)
+    assert dec.selection_note_kind_temperature == pytest.approx(
+        champion.stage2.decoding["selection_note_kind_temperature"]
+    )

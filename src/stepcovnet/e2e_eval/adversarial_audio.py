@@ -308,17 +308,32 @@ def _real_e2e_eval(
     device: Any,
     seed: int,
     decoding: types.E2eDecodingConfig | None = None,
+    clip_sec: float = 0.0,
 ) -> dict[str, Any]:
-    """Evaluate via ``runner.evaluate_e2e_pipeline`` using ephemeral temp WAVs only."""
+    """Evaluate full unclipped audio via ``runner.evaluate_e2e_pipeline``.
+
+    Baseline (``spec is None``) preserves ``use_mert_cache`` (default ``True``)
+    to reuse disk features; perturbed runs force ``use_mert_cache=False``.
+    """
+    if float(clip_sec) > 0.0:
+        raise ValueError(
+            f"Real E2E adversarial eval requires clip_sec=0.0 (full audio), got {clip_sec!r}; "
+            "clipped WAVs would misalign with full ground-truth charts."
+        )
+    if spec is None:
+        cfg = (
+            types.E2eDecodingConfig(seed=int(seed), use_mert_cache=True)
+            if decoding is None
+            else dataclasses.replace(decoding, seed=int(seed))
+        )
+        return runner.evaluate_e2e_pipeline(
+            songs, onset_model, arrow_model, modes=(mode,), decoding=cfg, device=device
+        )
     cfg = (
         types.E2eDecodingConfig(seed=int(seed), use_mert_cache=False)
         if decoding is None
         else dataclasses.replace(decoding, seed=int(seed), use_mert_cache=False)
     )
-    if spec is None:
-        return runner.evaluate_e2e_pipeline(
-            songs, onset_model, arrow_model, modes=(mode,), decoding=cfg, device=device
-        )
     with tempfile.TemporaryDirectory(prefix="stepcovnet_adv_") as tmp:
         tmp_songs = []
         for idx, s in enumerate(songs):
@@ -395,6 +410,17 @@ def run_adversarial_invariance_gate(
         )
     if not specs:
         raise ValueError("No adversarial audio transforms selected")
+    if (
+        evaluator_fn is None
+        and not dry_run
+        and onset_model is not None
+        and arrow_model is not None
+        and float(clip_sec) > 0.0
+    ):
+        raise ValueError(
+            f"Real E2E adversarial eval requires clip_sec=0.0 (full audio), got {clip_sec!r}; "
+            "clipped WAVs would misalign with full ground-truth charts."
+        )
     canary = select_stratified_canary_songs(song_groups, max_songs=max_songs, seed=seed)
     base_audio = (
         _load_disk_audio(canary, clip_sec)
@@ -422,6 +448,7 @@ def run_adversarial_invariance_gate(
                 device=device,
                 seed=seed,
                 decoding=decoding,
+                clip_sec=clip_sec,
             )
 
         cb = _model_eval
