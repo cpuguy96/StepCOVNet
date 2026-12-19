@@ -11,6 +11,7 @@ import json
 import math
 import pathlib
 import tempfile
+import time
 from typing import Any
 
 import numpy as np
@@ -24,7 +25,6 @@ from stepcovnet.stage2 import (
     constants,
     datasets,
     evaluation,
-    hold_state,
     models,
     teacher_bundle_io,
     teacher_cache,
@@ -63,6 +63,7 @@ def _build_meta_stacker_refiner(
         )
     stacker, _ = ms_pkg.load_meta_stacker_checkpoint(meta_stacker_path, device=device)
     stacker.eval()
+    target_device = stacker.alpha.device
     exp_ds = config.SelectionExperimentConfig.from_json(dataset_config_path).dataset
     chart_map = {
         (ch.song_key, ch.difficulty.strip().lower()): ch
@@ -70,38 +71,40 @@ def _build_meta_stacker_refiner(
         if ch.n_steps > 0
     }
 
+    @torch.inference_mode()
     def _refine(
         sk: str, diff: str, m_probs: np.ndarray, _p_ens: np.ndarray
     ) -> np.ndarray:
         chart = chart_map.get((sk, diff))
         if chart is None:
             raise ValueError(f"MetaStacker chart metadata missing for ({sk}, {diff})")
-        n = int(m_probs.shape[1])
-        m_logits = np.log(np.clip(m_probs, 1e-12, None)).astype(np.float32)
-        beats = np.asarray(chart.beats, dtype=np.float32)
-        holding = np.zeros(constants.N_PANELS, dtype=np.int64)
-        foot, hidden = hold_state.FootStanceState(), None
-        out = np.empty((n, constants.N_ARROW_CLASSES), dtype=np.float32)
-        for t in range(n):
-            sb = float(beats[t]) if t < beats.shape[0] else None
-            rl, hidden = stacker.refine_step_logits(
-                m_logits[:, t, :],
-                weights=weights,
-                holding=holding,
-                is_last_step=(t == n - 1),
-                progress=float(t) / float(max(1, n - 1)),
-                delta_beat_prev=float(beats[t] - beats[t - 1]) if t > 0 else 0.0,
-                delta_beat_next=float(beats[t + 1] - beats[t]) if t + 1 < n else 0.0,
-                difficulty=diff,
-                foot_state=foot,
-                step_beat=sb,
-                hidden=hidden,
+        if int(m_probs.shape[0]) != int(stacker.n_models):
+            raise ValueError(
+                f"CausalEnsembleMetaStacker expects {stacker.n_models} models, "
+                f"got {m_probs.shape[0]}"
             )
-            out[t] = teacher_bundle_io.logits_to_probs(rl[None, :])[0]
-            code = int(chart.arrow_codes[t])
-            holding = hold_state.update_hold_state(holding, code)
-            foot = hold_state.update_foot_stance_state(foot, code, step_beat=sb)
-        return out
+        top_idx, base_lp_k, cand_xf, step_xf, cand_valid, base_lp_full = (
+            ms_pkg.build_chart_cand_features(
+                [m_probs[m] for m in range(m_probs.shape[0])],
+                chart,
+                weights=weights,
+                model_families=stacker.model_families,
+                model_backbones=stacker.model_backbones,
+                use_kind_calibration_features=stacker.use_kind_calibration_features,
+                stage1_aux_mode=stacker.stage1_aux_mode,
+                top_k=stacker.top_k,
+                scores_are_logits=False,
+            )
+        )
+        t_base = torch.from_numpy(base_lp_k).unsqueeze(0).to(target_device)
+        t_cand = torch.from_numpy(cand_xf).unsqueeze(0).to(target_device)
+        t_step = torch.from_numpy(step_xf).unsqueeze(0).to(target_device)
+        t_valid = torch.from_numpy(cand_valid).unsqueeze(0).to(target_device)
+        t_full = torch.from_numpy(base_lp_full).unsqueeze(0).to(target_device)
+        t_top_idx = torch.from_numpy(top_idx).unsqueeze(0).to(target_device)
+        delta_z = stacker.forward(t_base, t_cand, t_step, cand_valid_mask=t_valid)
+        refined_logits = stacker.apply_full_logits(t_full, t_top_idx, delta_z)
+        return torch.softmax(refined_logits[0], dim=-1).float().cpu().numpy()
 
     return _refine
 
@@ -149,6 +152,8 @@ def build_phase3_bundle_from_shards(
                 device=device,
             )
         entries, all_jsd, all_ent, total_steps = [], [], [], 0
+        n_charts = len(ref_keys)
+        t_blend0 = time.monotonic()
         for c_idx, pair in enumerate(ref_keys):
             sk, diff = str(pair[0]), str(pair[1]).strip().lower()
             mp = np.stack(
@@ -174,6 +179,14 @@ def build_phase3_bundle_from_shards(
             all_jsd.append(jsd)
             all_ent.append(ent)
             total_steps += int(p_ens.shape[0])
+            if (c_idx + 1) % 500 == 0 or (c_idx + 1) == n_charts:
+                elapsed = time.monotonic() - t_blend0
+                rate = (c_idx + 1) / max(elapsed, 1e-6)
+                print(
+                    f"[cache phase3 KD] blend {c_idx + 1}/{n_charts} charts "
+                    f"({total_steps} steps, {elapsed:.1f}s, {rate:.1f} ch/s)",
+                    flush=True,
+                )
     finally:
         refiner = None
         for d in opened:

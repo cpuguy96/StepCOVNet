@@ -1215,3 +1215,341 @@ def test_audit_regressions_merge_guards_shard_idx_and_stage2_firewall() -> None:
                 aux_dir, "stale", real_charts, exp.dataset, motif_k=4, need_pooled=True
             )
         assert pooled_p.is_file()
+
+
+@pytest.mark.parametrize("use_kind_cal", [False, True])
+def test_meta_stacker_refiner_matches_step_by_step_reference(
+    use_kind_cal: bool,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    import dataclasses
+
+    from stepcovnet.dataset_prep import constants as prep_constants
+    from stepcovnet.dataset_prep import models as prep_models
+    from stepcovnet.dataset_prep import training_index
+    from stepcovnet.stacking import meta_stacker as ms_pkg
+    from stepcovnet.stage2 import config, datasets, hold_state
+
+    rng = np.random.default_rng(42)
+    torch.manual_seed(42)
+    n_models = 3
+    weights = [0.5, 0.3, 0.2]
+    # Rich pattern covering taps, holds, double-holds, releases, jacks, jumps, crossovers.
+    rows = [
+        "1000",
+        "0100",
+        "0010",
+        "0001",
+        "0010",
+        "0010",
+        "0100",
+        "1001",
+        "2000",
+        "0010",
+        "0100",
+        "3000",
+        "0020",
+        "2000",
+        "0100",
+        "3030",
+        "0110",
+        "1000",
+        "0001",
+        "0100",
+        "0010",
+        "0001",
+        "1000",
+        "0100",
+        "0200",
+        "0010",
+        "0001",
+        "0300",
+        "1000",
+        "0010",
+        "0100",
+        "0001",
+    ]
+    # Variable beat gaps: 16ths, 8ths, quarters, and a long pause (120 BPM => 0.5s/beat).
+    beat_gaps = [
+        0.5,
+        0.25,
+        0.25,
+        0.5,
+        0.125,
+        0.125,
+        0.5,
+        1.0,
+        0.5,
+        0.5,
+        0.25,
+        0.5,
+        0.5,
+        0.25,
+        0.5,
+        1.0,
+        0.5,
+        0.25,
+        0.25,
+        0.25,
+        0.5,
+        0.5,
+        0.75,
+        0.5,
+        0.5,
+        0.25,
+        0.25,
+        0.5,
+        0.5,
+        0.25,
+        0.25,
+    ]
+    beats = np.concatenate([[0.0], np.cumsum(beat_gaps)]).astype(np.float64)
+    times = (0.5 * beats).tolist()
+    codes = [int(r, 4) for r in rows]
+    n_steps = len(codes)
+
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp_p = pathlib.Path(tmp)
+        root = tmp_p / "data"
+        idx_entries: list[training_index.TrainingIndexEntry] = []
+        song_diffs = [("song_h", "hard"), ("song_c", "challenge")]
+        for song_id, diff in song_diffs:
+            song_dir = root / "final_data" / song_id
+            song_dir.mkdir(parents=True, exist_ok=True)
+            (song_dir / f"{song_id}.ogg").write_bytes(b"")
+            p_chart = prep_models.ParsedChart(
+                summary=prep_models.ChartSummary(
+                    stepstype="dance-single",
+                    difficulty=diff,
+                    difficulty_kind="standard",
+                    meter=10 if diff == "hard" else 14,
+                    chart_name="",
+                    credit="",
+                    num_steps=n_steps,
+                ),
+                times_sec=times,
+                arrow_rows=rows,
+                column_codes=codes,
+            )
+            pack = prep_models.ParsedSongPack(
+                schema_version=prep_constants.SCHEMA_VERSION,
+                normalized_bundle="final_data",
+                normalized_id=song_id,
+                source_pack_relpath=f"final_data/{song_id}",
+                source_simfile=f"{song_id}.sm",
+                metadata=prep_models.SimfileMetadata(
+                    title=song_id,
+                    artist="test",
+                    subtitle="",
+                    music_filename=f"{song_id}.ogg",
+                    offset_sec=0.0,
+                    initial_bpm=120.0,
+                    bpm_segments=[prep_models.BpmSegment(start_beat=0.0, bpm=120.0)],
+                    selectable=True,
+                ),
+                charts=[p_chart],
+                default_chart_index=0,
+                available_charts=[],
+                audio_filename=f"{song_id}.ogg",
+                audio_source="music_tag",
+                audio_resolved_relpath=f"final_data/{song_id}/{song_id}.ogg",
+                warnings=[],
+            )
+            chart_rel = f"final_data/{song_id}/{song_id}.chart.json"
+            (root / chart_rel).write_text(json.dumps(pack.as_dict()), encoding="utf-8")
+            idx_entries.append(
+                training_index.TrainingIndexEntry(
+                    split="train",
+                    normalized_bundle="final_data",
+                    normalized_id=song_id,
+                    chart_index=0,
+                    output_relpath=f"final_data/{song_id}",
+                    chart_relpath=chart_rel,
+                    audio_relpath=f"final_data/{song_id}/{song_id}.ogg",
+                    difficulty=diff,
+                    meter=p_chart.summary.meter,
+                    num_steps=n_steps,
+                )
+            )
+        idx = training_index.TrainingIndex(
+            schema_version=prep_constants.SCHEMA_VERSION,
+            output_dir=str(root),
+            split_policy=training_index.SPLIT_POLICY_STRATIFIED_SONG_V1,
+            split_seed=0,
+            val_fraction=0.0,
+            created_at="2026-12-19T00:00:00Z",
+            counts=training_index.TrainingIndexCounts(
+                songs={"train": len(idx_entries)},
+                rows={"train": len(idx_entries)},
+            ),
+            entries=idx_entries,
+        )
+        idx_path = root / "training_index_clean.json"
+        idx_path.write_text(json.dumps(dataclasses.asdict(idx)), encoding="utf-8")
+        ds_cfg = config.SelectionDatasetConfig(
+            training_index_path=str(idx_path),
+            data_root=str(root),
+            audio_feature_type=constants.AUDIO_TYPE_NONE,
+        )
+        ds_cfg_p = tmp_p / "ds_cfg.json"
+        ds_cfg_p.write_text(json.dumps({"dataset": ds_cfg.as_dict()}), encoding="utf-8")
+
+        # Build a non-trivial MetaStacker with non-zero head, norm stats, and alpha != 1.
+        stacker = ms_pkg.CausalEnsembleMetaStacker(
+            n_models=n_models,
+            top_k=12,
+            seq_dim=24,
+            model_families=("ddcl", "itgpt", "ddcl"),
+            model_backbones=("mert", "muq", "mert"),
+            use_kind_calibration_features=use_kind_cal,
+            weights=weights,
+            dropout=0.2,
+        )
+        with torch.no_grad():
+            last_lin = stacker.head[-1]
+            assert isinstance(last_lin, torch.nn.Linear)
+            last_lin.weight.copy_(torch.randn_like(last_lin.weight) * 0.2)
+            last_lin.bias.copy_(torch.randn_like(last_lin.bias) * 0.1)
+            stacker.alpha.fill_(1.15)
+        stacker.set_normalization(
+            mu_xf=rng.normal(0.0, 0.3, size=(stacker.n_cand_feats,)).astype(np.float32),
+            sd_xf=rng.uniform(0.5, 2.0, size=(stacker.n_cand_feats,)).astype(
+                np.float32
+            ),
+            mu_sc=rng.normal(0.0, 0.3, size=(stacker.n_step_feats,)).astype(np.float32),
+            sd_sc=rng.uniform(0.5, 2.0, size=(stacker.n_step_feats,)).astype(
+                np.float32
+            ),
+        )
+        stacker_p = tmp_p / "meta_stacker_id.pt"
+        ms_pkg.save_meta_stacker_checkpoint(stacker_p, stacker)
+
+        refiner = aleatoric_kd_cache._build_meta_stacker_refiner(
+            stacker_p,
+            dataset_config_path=ds_cfg_p,
+            split="train",
+            weights=weights,
+            device="cpu",
+        )
+        loaded_stacker, _ = ms_pkg.load_meta_stacker_checkpoint(stacker_p, device="cpu")
+        loaded_stacker.eval()
+        chart_map = {
+            (ch.song_key, ch.difficulty.strip().lower()): ch
+            for ch in datasets.load_selection_split(ds_cfg, split="train")
+        }
+
+        m_logits = rng.normal(
+            0.0, 2.0, size=(n_models, n_steps, constants.N_ARROW_CLASSES)
+        ).astype(np.float32)
+        m_probs = np.exp(m_logits - m_logits.max(axis=-1, keepdims=True))
+        m_probs /= m_probs.sum(axis=-1, keepdims=True)
+        # Include exact zeros on tail classes to verify clip parity with log(clip(p, 1e-12)).
+        m_probs[:, :, 200:] = 0.0
+        m_probs /= m_probs.sum(axis=-1, keepdims=True)
+        p_ens = np.tensordot(
+            np.asarray(weights, dtype=np.float32), m_probs, axes=(0, 0)
+        )
+
+        for song_id, diff in song_diffs:
+            sk = f"final_data/{song_id}"
+            vec_out = refiner(sk, diff, m_probs, p_ens)
+
+            # Step-by-step reference using refine_step_logits.
+            ch = chart_map[(sk, diff)]
+            ref_logits = np.log(np.clip(m_probs, 1e-12, None)).astype(np.float32)
+            ch_beats = np.asarray(ch.beats, dtype=np.float32)
+            holding = np.zeros(constants.N_PANELS, dtype=np.int64)
+            foot, hidden = hold_state.FootStanceState(), None
+            ref_out = np.empty((n_steps, constants.N_ARROW_CLASSES), dtype=np.float32)
+            for t in range(n_steps):
+                sb = float(ch_beats[t]) if t < ch_beats.shape[0] else None
+                rl, hidden = loaded_stacker.refine_step_logits(
+                    ref_logits[:, t, :],
+                    weights=weights,
+                    holding=holding,
+                    is_last_step=(t == n_steps - 1),
+                    progress=float(t) / float(max(1, n_steps - 1)),
+                    delta_beat_prev=float(ch_beats[t] - ch_beats[t - 1])
+                    if t > 0
+                    else 0.0,
+                    delta_beat_next=float(ch_beats[t + 1] - ch_beats[t])
+                    if t + 1 < n_steps
+                    else 0.0,
+                    difficulty=diff,
+                    foot_state=foot,
+                    step_beat=sb,
+                    hidden=hidden,
+                )
+                ref_out[t] = teacher_bundle_io.logits_to_probs(rl[None, :])[0]
+                code = int(ch.arrow_codes[t])
+                holding = hold_state.update_hold_state(holding, code)
+                foot = hold_state.update_foot_stance_state(foot, code, step_beat=sb)
+
+            assert vec_out.shape == ref_out.shape
+            assert vec_out.dtype == np.float32
+            assert np.allclose(vec_out.sum(axis=-1), 1.0, atol=1e-5)
+            max_abs_diff = float(np.max(np.abs(vec_out - ref_out)))
+            assert max_abs_diff < 1e-4, f"max_abs_diff={max_abs_diff}"
+            # Ensure the residual head genuinely altered the ensemble distribution.
+            assert float(np.max(np.abs(vec_out - p_ens))) > 1e-3
+
+        # Wrong model count raises ValueError with clear message.
+        with pytest.raises(ValueError, match="expects 3 models"):
+            refiner("final_data/song_h", "hard", m_probs[:2], p_ens)
+
+        # End-to-end build_phase3_bundle_from_shards with meta_stacker_path + progress log.
+        shard_paths: list[pathlib.Path] = []
+        for m_idx in range(n_models):
+            sp = tmp_p / f"id_shard_{m_idx}.npz"
+            teacher_bundle_io.write_teacher_bundle(
+                sp,
+                [
+                    (f"final_data/{sid}", diff, None, m_probs[m_idx].astype(np.float16))
+                    for sid, diff in song_diffs
+                ],
+                top_k=constants.N_ARROW_CLASSES,
+                temperature=1.0,
+                k4_tta=False,
+                blend_mode="probs",
+            )
+            shard_paths.append(sp)
+        report = aleatoric_kd_cache.build_phase3_bundle_from_shards(
+            shard_paths,
+            tmp_p / "p3_ms_out.npz",
+            weights=weights,
+            meta_stacker_path=stacker_p,
+            dataset_config_path=ds_cfg_p,
+            split="train",
+            device="cpu",
+        )
+        assert report["meta_stacker_used"] is True
+        assert report["n_charts"] == 2
+        captured = capsys.readouterr().out
+        assert "[cache phase3 KD] blend 2/2 charts" in captured
+
+
+def test_build_phase3_bundle_logs_progress_every_500_charts(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp_p = pathlib.Path(tmp)
+        n_charts = 501
+        p_one = np.zeros((2, constants.N_ARROW_CLASSES), dtype=np.float16)
+        p_one[:, 0] = 1.0
+        shard_p = tmp_p / "id_many.npz"
+        teacher_bundle_io.write_teacher_bundle(
+            shard_p,
+            [(f"final_data/song_{i}", "hard", None, p_one) for i in range(n_charts)],
+            top_k=constants.N_ARROW_CLASSES,
+            temperature=1.0,
+            k4_tta=False,
+            blend_mode="probs",
+        )
+        report = aleatoric_kd_cache.build_phase3_bundle_from_shards(
+            [shard_p],
+            tmp_p / "p3_many.npz",
+        )
+        assert report["n_charts"] == n_charts
+        out = capsys.readouterr().out
+        assert "[cache phase3 KD] blend 500/501 charts" in out
+        assert "[cache phase3 KD] blend 501/501 charts" in out
