@@ -346,6 +346,7 @@ class PerfPr34Test(unittest.TestCase):
                     trainers.runtime,
                     "compile_for_device",
                     side_effect=lambda mod, *_a, **_kw: mod,
+                    autospec=True,
                 ) as m_compile,
                 contextlib.redirect_stdout(io.StringIO()),
             ):
@@ -383,12 +384,16 @@ class PerfPr34Test(unittest.TestCase):
             buf = io.StringIO()
             with (
                 mock.patch.object(
-                    trainers.time, "perf_counter", side_effect=_fake_perf_counter
+                    trainers.time,
+                    "perf_counter",
+                    side_effect=_fake_perf_counter,
+                    autospec=True,
                 ),
                 mock.patch.object(
                     evaluation,
                     "evaluate_selection_charts",
                     side_effect=_slow_eval,
+                    autospec=True,
                 ),
                 contextlib.redirect_stdout(buf),
             ):
@@ -482,6 +487,7 @@ class PerfPr34Test(unittest.TestCase):
                     selection_eval,
                     "_maybe_compile_eval_model",
                     side_effect=_counting_compile,
+                    autospec=True,
                 ),
                 contextlib.redirect_stdout(io.StringIO()),
             ):

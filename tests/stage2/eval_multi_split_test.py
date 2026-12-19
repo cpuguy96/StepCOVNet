@@ -373,12 +373,16 @@ class EvalMultiSplitAndCorpusBreakdownTest(unittest.TestCase):
 
             with (
                 mock.patch.object(
-                    datasets, "load_selection_split", side_effect=_spy_load
+                    datasets,
+                    "load_selection_split",
+                    side_effect=_spy_load,
+                    autospec=True,
                 ),
                 mock.patch.object(
                     selection_eval.evaluation,
                     "evaluate_selection_charts_k4_and_m0",
                     side_effect=_spy_eval,
+                    autospec=True,
                 ),
             ):
                 rc = selection_eval.main(

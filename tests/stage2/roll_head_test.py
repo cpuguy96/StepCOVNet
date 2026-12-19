@@ -412,7 +412,9 @@ class RollHeadTests(unittest.TestCase):
             models.save_selection_checkpoint(m2, exp_roll, p2)
             models.save_selection_checkpoint(m_plain, exp_plain, p3)
 
-            with mock.patch.object(datasets, "load_selection_split", return_value=[ch]):
+            with mock.patch.object(
+                datasets, "load_selection_split", return_value=[ch], autospec=True
+            ):
                 rc = ensemble_cli.main(
                     [
                         "--checkpoints",

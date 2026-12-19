@@ -171,6 +171,7 @@ class DdclGpuUnfoldPackedTest(unittest.TestCase):
             evaluation,
             "_dispatch_ddcl_charts_flattened",
             side_effect=functools.partial(orig_dispatch, _use_unfold_path=True),
+            autospec=True,
         ):
             raw_mt, ema_mt = evaluation.evaluate_selection_charts_with_ema(
                 model,
@@ -222,14 +223,19 @@ class DdclGpuUnfoldPackedTest(unittest.TestCase):
                     datasets,
                     "load_selection_split",
                     side_effect=[charts[:2], charts[2:]],
+                    autospec=True,
                 ),
                 mock.patch.object(
-                    evaluation, "evaluate_selection_charts", side_effect=_spy_eval
+                    evaluation,
+                    "evaluate_selection_charts",
+                    side_effect=_spy_eval,
+                    autospec=True,
                 ),
                 mock.patch.object(
                     evaluation,
                     "evaluate_selection_charts_with_ema",
                     side_effect=_spy_ema,
+                    autospec=True,
                 ),
             ):
                 trainers.train_selection(tr_exp, device="cpu")
@@ -377,9 +383,14 @@ class DdclGpuUnfoldPackedTest(unittest.TestCase):
             ddcl_attn_layers=0,
         )
         with (
-            mock.patch.object(torch.cuda, "is_available", return_value=True),
             mock.patch.object(
-                torch.cuda, "get_device_properties", return_value=props_8g
+                torch.cuda, "is_available", return_value=True, autospec=True
+            ),
+            mock.patch.object(
+                torch.cuda,
+                "get_device_properties",
+                return_value=props_8g,
+                autospec=True,
             ),
         ):
             self.assertEqual(
@@ -504,9 +515,13 @@ class DdclGpuUnfoldPackedTest(unittest.TestCase):
                         datasets,
                         "load_selection_split",
                         side_effect=[charts[:2], charts[2:]],
+                        autospec=True,
                     ),
                     mock.patch.object(
-                        evaluation, "evaluate_selection_charts", side_effect=_spy_eval
+                        evaluation,
+                        "evaluate_selection_charts",
+                        side_effect=_spy_eval,
+                        autospec=True,
                     ),
                 ):
                     trainers.train_selection(tr_exp, device="cpu")
@@ -543,11 +558,13 @@ class DdclGpuUnfoldPackedTest(unittest.TestCase):
                 evaluation,
                 "evaluate_selection_charts_k4_and_m0",
                 side_effect=_spy_k4_m0,
+                autospec=True,
             ),
             mock.patch.object(
                 evaluation,
                 "diagnose_selection_grounding",
                 side_effect=_spy_grounding,
+                autospec=True,
             ),
         ):
             rep = selection_eval._evaluate_loaded_model(

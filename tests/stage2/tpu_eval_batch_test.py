@@ -144,13 +144,17 @@ class TpuItgptStaticEvalBatchTest(unittest.TestCase):
                 tpu_calls_s: list[tuple[tuple[int, ...], np.ndarray | None]] = []
                 tpu_calls_k4: list[tuple[tuple[int, ...], np.ndarray | None]] = []
                 with mock.patch.object(
-                    evaluation.runtime, "is_tpu_device", return_value=True
+                    evaluation.runtime,
+                    "is_tpu_device",
+                    return_value=True,
+                    autospec=True,
                 ):
                     if not keep0:
                         with mock.patch.object(
                             m_eval,
                             "forward",
                             side_effect=_spy_itgpt_calls(m_eval, tpu_calls_s),
+                            autospec=True,
                         ):
                             tpu_single = evaluation.predict_chart_logits(
                                 m_eval,
@@ -173,6 +177,7 @@ class TpuItgptStaticEvalBatchTest(unittest.TestCase):
                         m_eval,
                         "forward",
                         side_effect=_spy_itgpt_calls(m_eval, tpu_calls_k4),
+                        autospec=True,
                     ):
                         tpu_k4 = evaluation.predict_chart_logits_k4_tta(
                             m_eval,
@@ -219,17 +224,22 @@ class TpuItgptStaticEvalBatchTest(unittest.TestCase):
                     eval_calls: list[tuple[tuple[int, ...], np.ndarray | None]] = []
                     with (
                         mock.patch.object(
-                            evaluation.runtime, "is_tpu_device", return_value=True
+                            evaluation.runtime,
+                            "is_tpu_device",
+                            return_value=True,
+                            autospec=True,
                         ),
                         mock.patch.object(
                             evaluation.runtime,
                             "compile_for_device",
                             side_effect=lambda mod, *_a, **_kw: mod,
+                            autospec=True,
                         ),
                         mock.patch.object(
                             m_eval,
                             "forward",
                             side_effect=_spy_itgpt_calls(m_eval, eval_calls),
+                            autospec=True,
                         ),
                     ):
                         rep_tpu = evaluation.evaluate_selection_charts(

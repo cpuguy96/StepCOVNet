@@ -210,7 +210,10 @@ class EnsembleGenerateTest(unittest.TestCase):
             return orig_prepare(*args, **kwargs)  # type: ignore[arg-type]
 
         with mock.patch.object(
-            ensemble_prepare, "prepare_ensemble_batch", side_effect=_spy_prepare
+            ensemble_prepare,
+            "prepare_ensemble_batch",
+            side_effect=_spy_prepare,
+            autospec=True,
         ):
             ensemble_generate.generate_charts_ensemble_autoregressive_batched(
                 [(m1, exp)],

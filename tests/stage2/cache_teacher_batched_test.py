@@ -328,6 +328,7 @@ class BatchedTeacherLogitsTest(unittest.TestCase):
                 models,
                 "load_selection_checkpoint",
                 side_effect=AssertionError("cache hit must not reload checkpoints"),
+                autospec=True,
             ):
                 rep_cached = runner.evaluate_selection_ensemble(
                     ckpt_paths,
@@ -411,7 +412,7 @@ class BatchedTeacherLogitsTest(unittest.TestCase):
             out_npz = root / "shared_kd.npz"
             orig_load = datasets.load_selection_split
             with mock.patch.object(
-                datasets, "load_selection_split", wraps=orig_load
+                datasets, "load_selection_split", wraps=orig_load, autospec=True
             ) as load_spy:
                 summary = teacher_cache_cli.cache_selection_teacher_logits(
                     [ckpt_a, ckpt_b],
@@ -457,7 +458,10 @@ class BatchedTeacherLogitsTest(unittest.TestCase):
             buf = io.StringIO()
             with (
                 mock.patch.object(
-                    evaluation, "predict_charts_logits_batched", side_effect=_spy_pred
+                    evaluation,
+                    "predict_charts_logits_batched",
+                    side_effect=_spy_pred,
+                    autospec=True,
                 ),
                 contextlib.redirect_stdout(buf),
             ):

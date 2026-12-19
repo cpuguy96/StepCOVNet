@@ -187,7 +187,10 @@ class SelectionTrainersSetupTest(unittest.TestCase):
         bad_bundle.get.return_value = mock.Mock(n_steps=99)
         with (
             mock.patch.object(
-                datasets, "load_teacher_kd_bundle", return_value=bad_bundle
+                datasets,
+                "load_teacher_kd_bundle",
+                return_value=bad_bundle,
+                autospec=True,
             ),
             self.assertRaises(ValueError),
         ):

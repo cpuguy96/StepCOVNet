@@ -183,6 +183,7 @@ class PerfRsiMertGlaTest(unittest.TestCase):
                 trainers.runtime,
                 "compile_for_device",
                 side_effect=RuntimeError("mock compile fail"),
+                autospec=True,
             ) as mock_comp:
                 trainers.train_selection(exp, device="cpu", precision="fp32")
             self.assertTrue(mock_comp.call_args.kwargs.get("enable"))
@@ -195,7 +196,7 @@ class PerfRsiMertGlaTest(unittest.TestCase):
                 reloaded, val_charts, exp, device=torch.device("cpu")
             )
             with mock.patch.object(
-                evaluation, "_should_pool_seq_mert", return_value=False
+                evaluation, "_should_pool_seq_mert", return_value=False, autospec=True
             ):
                 rep_raw = evaluation.evaluate_selection_charts(
                     reloaded, val_charts, exp, device=torch.device("cpu")
@@ -323,10 +324,13 @@ class PerfRsiMertGlaTest(unittest.TestCase):
 
                 with (
                     mock.patch.object(
-                        mdl, "encode_audio_context", side_effect=_spy_aud
+                        mdl, "encode_audio_context", side_effect=_spy_aud, autospec=True
                     ),
                     mock.patch.object(
-                        mdl, "encode_biaudio_context", side_effect=_spy_bi
+                        mdl,
+                        "encode_biaudio_context",
+                        side_effect=_spy_bi,
+                        autospec=True,
                     ),
                 ):
                     out_dedup = mdl(
@@ -472,19 +476,24 @@ class PerfRsiMertGlaTest(unittest.TestCase):
                 )
                 with (
                     mock.patch.object(
-                        trainers.runtime, "is_tpu_device", return_value=True
+                        trainers.runtime,
+                        "is_tpu_device",
+                        return_value=True,
+                        autospec=True,
                     ),
-                    mock.patch.object(trainers.runtime, "synchronize"),
-                    mock.patch.object(trainers.runtime, "mark_step"),
+                    mock.patch.object(trainers.runtime, "synchronize", autospec=True),
+                    mock.patch.object(trainers.runtime, "mark_step", autospec=True),
                     mock.patch.object(
                         trainers.runtime,
                         "compile_for_device",
                         side_effect=lambda m, _d, **_kw: m,
+                        autospec=True,
                     ),
                     mock.patch.object(
                         trainers,
                         "_compile_step_tail_fn",
                         side_effect=lambda fn, _d, **_kw: fn,
+                        autospec=True,
                     ),
                 ):
                     summary = trainers.train_selection(

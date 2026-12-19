@@ -430,7 +430,9 @@ class K4StreamItgptTest(unittest.TestCase):
         )
         self.assertLess(float((sdpa_causal - ref).abs().max().item()), 1e-5)
 
-        with mock.patch.object(runtime, "is_tpu_device", return_value=True):
+        with mock.patch.object(
+            runtime, "is_tpu_device", return_value=True, autospec=True
+        ):
             tpu_explicit = models._tpu_or_sdpa_attention(
                 q, k, v, attn_mask=explicit_mask, dropout_p=0.0, training=False
             )
@@ -669,7 +671,9 @@ class K4StreamItgptTest(unittest.TestCase):
             if p.grad is not None
         }
 
-        with mock.patch.object(runtime, "is_tpu_device", return_value=True):
+        with mock.patch.object(
+            runtime, "is_tpu_device", return_value=True, autospec=True
+        ):
             model.zero_grad(set_to_none=True)
             out_tpu = model(
                 prev_tokens,

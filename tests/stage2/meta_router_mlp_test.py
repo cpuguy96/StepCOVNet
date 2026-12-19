@@ -304,6 +304,7 @@ class MetaRouterMlpAndCacheOnlyTest(unittest.TestCase):
                 router_features,
                 "predict_fold_gate_weights",
                 side_effect=_capture_first,
+                autospec=True,
             ):
                 oof_router.evaluate_oof_meta_router(
                     src_charts,
@@ -338,6 +339,7 @@ class MetaRouterMlpAndCacheOnlyTest(unittest.TestCase):
                 ensemble,
                 "evaluate_oof_meta_router",
                 side_effect=AssertionError("cache_logits_only must skip OOF router"),
+                autospec=True,
             ):
                 rc = ensemble_cli.main(
                     [
@@ -368,6 +370,7 @@ class MetaRouterMlpAndCacheOnlyTest(unittest.TestCase):
                 models,
                 "load_selection_checkpoint",
                 side_effect=AssertionError("warm cache pass must not load checkpoints"),
+                autospec=True,
             ):
                 rep_hit = runner.evaluate_selection_ensemble(
                     ckpt_paths,

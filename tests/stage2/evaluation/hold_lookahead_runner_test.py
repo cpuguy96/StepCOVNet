@@ -277,7 +277,9 @@ def test_copy_cache_graceful_fallback_on_mismatch_and_cpu_runner() -> None:
         is None
     )
     # Stub module missing init_freerun_cache returns None even when CUDA is mocked on.
-    with mock.patch.object(torch.cuda, "is_available", return_value=True):
+    with mock.patch.object(
+        torch.cuda, "is_available", return_value=True, autospec=True
+    ):
         assert (
             hold_lookahead_runner_pool.get_or_create_lookahead_runner(
                 {"model": torch.nn.Linear(2, 2)},
@@ -367,18 +369,22 @@ def test_duplicate_model_slots_never_share_runner_and_owned_error_evicts() -> No
         orig_to = torch.Tensor.to
         fake_cuda_dev: Any = type("_FakeCuda", (), {"type": "cuda"})()
         with (
-            mock.patch.object(torch.cuda, "is_available", return_value=True),
+            mock.patch.object(
+                torch.cuda, "is_available", return_value=True, autospec=True
+            ),
             mock.patch.object(torch.cuda, "synchronize", autospec=True),
             mock.patch.object(torch.cuda, "empty_cache", autospec=True),
             mock.patch.object(
                 hold_lookahead_runner_pool,
                 "get_or_create_lookahead_runner",
                 return_value=fake_runner,
+                autospec=True,
             ),
             mock.patch.object(
                 hold_lookahead_state,
                 "gather_freerun_cache",
                 return_value={"static_cache": False, "id": "dyn"},
+                autospec=True,
             ),
             mock.patch.object(
                 torch.Tensor,
@@ -460,7 +466,7 @@ def test_duplicate_model_slots_never_share_runner_and_owned_error_evicts() -> No
             fake_prep.real_b_cnt = 1
             fake_prep.b_cnt = 1
             fake_prep.compile_step = True
-            with mock.patch.object(mdl, "forward_step") as spy_fwd:
+            with mock.patch.object(mdl, "forward_step", autospec=True) as spy_fwd:
                 active_r: list[Any] = [fake_runner]
                 try:
                     hold_lookahead_beam_step.step_batched_beam_ensemble_logits(
@@ -653,16 +659,19 @@ def test_runner_pool_reuses_larger_cap_and_syncs_on_promotion() -> None:
                 hold_lookahead_runner_pool,
                 "_allocate_static_cache_from_src",
                 return_value={"pos_offset": 0, "max_cache_len": 4},
+                autospec=True,
             ),
             mock.patch.object(
                 hold_lookahead_runner,
                 "StaticLookaheadStepRunner",
                 side_effect=_fake_runner,
+                autospec=True,
             ),
             mock.patch.object(
                 hold_lookahead_runner_pool.static_runners,
                 "cuda_vram_snapshot",
                 return_value=(1.0, 1.5, 6.0, 8.0),
+                autospec=True,
             ),
         ):
             r4 = hold_lookahead_runner_pool.get_or_create_lookahead_runner(

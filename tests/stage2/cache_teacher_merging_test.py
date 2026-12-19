@@ -37,7 +37,7 @@ class TeacherCacheMergingTest(unittest.TestCase):
         def _sysconf_low(name: str) -> int:
             return 4096 if name == "SC_PAGE_SIZE" else (15 * 1024**3) // 4096
 
-        with mock.patch.object(os, "sysconf", side_effect=_sysconf_low):
+        with mock.patch.object(os, "sysconf", side_effect=_sysconf_low, autospec=True):
             self.assertEqual(
                 teacher_cache_cli.resolve_lazy_audio_cache_size(0, 420),
                 48,
@@ -46,7 +46,7 @@ class TeacherCacheMergingTest(unittest.TestCase):
         def _sysconf_high(name: str) -> int:
             return 4096 if name == "SC_PAGE_SIZE" else (53 * 1024**3) // 4096
 
-        with mock.patch.object(os, "sysconf", side_effect=_sysconf_high):
+        with mock.patch.object(os, "sysconf", side_effect=_sysconf_high, autospec=True):
             self.assertEqual(
                 teacher_cache_cli.resolve_lazy_audio_cache_size(0, 420),
                 420,
@@ -97,9 +97,13 @@ class TeacherCacheMergingTest(unittest.TestCase):
                         evaluation,
                         "_dispatch_itgpt_charts_window_batched",
                         side_effect=_spy_win,
+                        autospec=True,
                     ),
                     mock.patch.object(
-                        evaluation, "_emit_single_pair_logits", side_effect=_spy_single
+                        evaluation,
+                        "_emit_single_pair_logits",
+                        side_effect=_spy_single,
+                        autospec=True,
                     ),
                 ):
                     got_single = evaluation.predict_charts_logits_batched(
@@ -176,9 +180,13 @@ class TeacherCacheMergingTest(unittest.TestCase):
                     teacher_cache_cli,
                     "is_low_ram_host",
                     return_value=False,
+                    autospec=True,
                 ),
                 mock.patch.object(
-                    datasets, "load_selection_split", side_effect=_spy_load
+                    datasets,
+                    "load_selection_split",
+                    side_effect=_spy_load,
+                    autospec=True,
                 ),
             ):
                 teacher_cache_cli.cache_selection_teacher_logits(
@@ -200,9 +208,13 @@ class TeacherCacheMergingTest(unittest.TestCase):
                     teacher_cache_cli,
                     "is_low_ram_host",
                     return_value=True,
+                    autospec=True,
                 ),
                 mock.patch.object(
-                    datasets, "load_selection_split", side_effect=_spy_load
+                    datasets,
+                    "load_selection_split",
+                    side_effect=_spy_load,
+                    autospec=True,
                 ),
             ):
                 teacher_cache_cli.cache_selection_teacher_logits(
@@ -251,7 +263,10 @@ class TeacherCacheMergingTest(unittest.TestCase):
             grouped_npz = root / "grouped.npz"
             ref_npz = root / "ref.npz"
             with mock.patch.object(
-                models, "load_selection_checkpoint", side_effect=_spy_load_ckpt
+                models,
+                "load_selection_checkpoint",
+                side_effect=_spy_load_ckpt,
+                autospec=True,
             ):
                 summary_grouped = teacher_cache_cli.cache_selection_teacher_logits(
                     ckpts,
@@ -278,6 +293,7 @@ class TeacherCacheMergingTest(unittest.TestCase):
                 teacher_cache,
                 "peek_checkpoint_audio_radius",
                 return_value=-1,
+                autospec=True,
             ):
                 teacher_cache_cli.cache_selection_teacher_logits(
                     ckpts,
@@ -660,9 +676,14 @@ class TeacherCacheMergingTest(unittest.TestCase):
                 return out
 
             with (
-                mock.patch.object(teacher_cache, "is_low_ram_host", return_value=False),
                 mock.patch.object(
-                    datasets, "precompute_selection_aux", side_effect=_spy_precompute
+                    teacher_cache, "is_low_ram_host", return_value=False, autospec=True
+                ),
+                mock.patch.object(
+                    datasets,
+                    "precompute_selection_aux",
+                    side_effect=_spy_precompute,
+                    autospec=True,
                 ),
             ):
                 summary = teacher_cache_cli.cache_selection_teacher_logits(
@@ -721,6 +742,7 @@ class TeacherCacheMergingTest(unittest.TestCase):
                 teacher_cache.evaluation,
                 "predict_charts_logits_batched",
                 side_effect=_spy_predict,
+                autospec=True,
             ):
                 s_shared = teacher_cache_cli.cache_selection_teacher_logits(
                     ckpts,
@@ -740,7 +762,10 @@ class TeacherCacheMergingTest(unittest.TestCase):
                         self.assertEqual(len(ch._motif_v3_cand_cache), 0)
                         self.assertEqual(len(ch._aux_cache), 0)
             with mock.patch.object(
-                teacher_cache, "peek_checkpoint_audio_radius", return_value=-1
+                teacher_cache,
+                "peek_checkpoint_audio_radius",
+                return_value=-1,
+                autospec=True,
             ):
                 s_solo = teacher_cache_cli.cache_selection_teacher_logits(
                     ckpts,
@@ -785,9 +810,14 @@ class TeacherCacheMergingTest(unittest.TestCase):
                 return orig_pre(charts, ds_cfg, **kwargs)
 
             with (
-                mock.patch.object(teacher_cache, "is_low_ram_host", return_value=True),
                 mock.patch.object(
-                    datasets, "precompute_selection_aux", side_effect=_spy_pre
+                    teacher_cache, "is_low_ram_host", return_value=True, autospec=True
+                ),
+                mock.patch.object(
+                    datasets,
+                    "precompute_selection_aux",
+                    side_effect=_spy_pre,
+                    autospec=True,
                 ),
             ):
                 summary = teacher_cache_cli.cache_selection_teacher_logits(

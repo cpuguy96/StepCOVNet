@@ -585,7 +585,7 @@ class ScheduledSamplingPhase2CATest(unittest.TestCase):
             seen_prev.append(p_in.detach().clone())
             return orig_fwd(p_in, a_in, **kwargs)
 
-        with mock.patch.object(mdl, "forward", side_effect=_spy):
+        with mock.patch.object(mdl, "forward", side_effect=_spy, autospec=True):
             # Base: both 0.0 -> single forward, clean prev_t.
             trainers_step.compute_batch_losses(
                 mdl,

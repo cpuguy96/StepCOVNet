@@ -42,25 +42,31 @@ def test_should_mmap_pooled_keeps_large_bundle_in_ram_with_headroom(
     bundle_size = 13 * _GIB
     fake_stat = mock.Mock(st_size=bundle_size)
     with (
-        mock.patch.object(pathlib.Path, "stat", return_value=fake_stat),
+        mock.patch.object(pathlib.Path, "stat", return_value=fake_stat, autospec=True),
         mock.patch.object(
-            aux_disk_cache, "_available_ram_bytes", return_value=47 * _GIB
+            aux_disk_cache,
+            "_available_ram_bytes",
+            return_value=47 * _GIB,
+            autospec=True,
         ),
     ):
         assert aux_disk_cache._should_mmap_pooled(target) is False
         assert aux_disk_cache._should_mmap_pooled(target, already_in_ram=True) is False
     with (
-        mock.patch.object(pathlib.Path, "stat", return_value=fake_stat),
+        mock.patch.object(pathlib.Path, "stat", return_value=fake_stat, autospec=True),
         mock.patch.object(
-            aux_disk_cache, "_available_ram_bytes", return_value=20 * _GIB
+            aux_disk_cache,
+            "_available_ram_bytes",
+            return_value=20 * _GIB,
+            autospec=True,
         ),
     ):
         assert aux_disk_cache._should_mmap_pooled(target) is True
         assert aux_disk_cache._should_mmap_pooled(target, already_in_ram=True) is False
     with (
-        mock.patch.object(pathlib.Path, "stat", return_value=fake_stat),
+        mock.patch.object(pathlib.Path, "stat", return_value=fake_stat, autospec=True),
         mock.patch.object(
-            aux_disk_cache, "_available_ram_bytes", return_value=6 * _GIB
+            aux_disk_cache, "_available_ram_bytes", return_value=6 * _GIB, autospec=True
         ),
     ):
         assert aux_disk_cache._should_mmap_pooled(target) is True
@@ -81,14 +87,20 @@ def test_save_cached_aux_skips_mmap_reload_when_ram_headroom_suffices(
     )
     fake_usage = mock.Mock(free=50 * _GIB)
     with (
-        mock.patch.object(aux_disk_cache.shutil, "disk_usage", return_value=fake_usage),
         mock.patch.object(
-            aux_disk_cache, "_available_ram_bytes", return_value=20 * _GIB
+            aux_disk_cache.shutil, "disk_usage", return_value=fake_usage, autospec=True
+        ),
+        mock.patch.object(
+            aux_disk_cache,
+            "_available_ram_bytes",
+            return_value=20 * _GIB,
+            autospec=True,
         ),
         mock.patch.object(
             aux_disk_cache,
             "_load_pooled_bundle",
             wraps=aux_disk_cache._load_pooled_bundle,
+            autospec=True,
         ) as spy_reload,
     ):
         _core_saved, pooled_saved = aux_disk_cache.save_cached_aux(
@@ -119,9 +131,11 @@ def test_save_cached_aux_evicts_to_mmap_when_ram_headroom_is_low(
     )
     fake_usage = mock.Mock(free=50 * _GIB)
     with (
-        mock.patch.object(aux_disk_cache.shutil, "disk_usage", return_value=fake_usage),
         mock.patch.object(
-            aux_disk_cache, "_available_ram_bytes", return_value=2 * _GIB
+            aux_disk_cache.shutil, "disk_usage", return_value=fake_usage, autospec=True
+        ),
+        mock.patch.object(
+            aux_disk_cache, "_available_ram_bytes", return_value=2 * _GIB, autospec=True
         ),
     ):
         _core_saved, pooled_saved = aux_disk_cache.save_cached_aux(
@@ -150,9 +164,12 @@ def test_should_mmap_pooled_respects_env_overrides(
     with mock.patch.dict(os.environ, {aux_disk_cache.POOLED_MMAP_ENV_VAR: "0"}):
         assert aux_disk_cache._should_mmap_pooled(target) is False
     with (
-        mock.patch.object(pathlib.Path, "stat", return_value=fake_stat),
+        mock.patch.object(pathlib.Path, "stat", return_value=fake_stat, autospec=True),
         mock.patch.object(
-            aux_disk_cache, "_available_ram_bytes", return_value=40 * _GIB
+            aux_disk_cache,
+            "_available_ram_bytes",
+            return_value=40 * _GIB,
+            autospec=True,
         ),
         mock.patch.dict(
             os.environ,
@@ -161,9 +178,12 @@ def test_should_mmap_pooled_respects_env_overrides(
     ):
         assert aux_disk_cache._should_mmap_pooled(target) is True
     with (
-        mock.patch.object(pathlib.Path, "stat", return_value=fake_stat),
+        mock.patch.object(pathlib.Path, "stat", return_value=fake_stat, autospec=True),
         mock.patch.object(
-            aux_disk_cache, "_available_ram_bytes", return_value=40 * _GIB
+            aux_disk_cache,
+            "_available_ram_bytes",
+            return_value=40 * _GIB,
+            autospec=True,
         ),
         mock.patch.dict(
             os.environ,
@@ -175,9 +195,12 @@ def test_should_mmap_pooled_respects_env_overrides(
         with pytest.warns(UserWarning, match="Ignoring invalid"):
             assert aux_disk_cache._should_mmap_pooled(target) is False
     with (
-        mock.patch.object(pathlib.Path, "stat", return_value=fake_stat),
+        mock.patch.object(pathlib.Path, "stat", return_value=fake_stat, autospec=True),
         mock.patch.object(
-            aux_disk_cache, "_available_ram_bytes", return_value=40 * _GIB
+            aux_disk_cache,
+            "_available_ram_bytes",
+            return_value=40 * _GIB,
+            autospec=True,
         ),
         mock.patch.dict(
             os.environ,
@@ -189,9 +212,12 @@ def test_should_mmap_pooled_respects_env_overrides(
         with pytest.warns(UserWarning, match="Ignoring invalid"):
             assert aux_disk_cache._should_mmap_pooled(target) is False
     with (
-        mock.patch.object(pathlib.Path, "stat", return_value=fake_stat),
+        mock.patch.object(pathlib.Path, "stat", return_value=fake_stat, autospec=True),
         mock.patch.object(
-            aux_disk_cache, "_available_ram_bytes", return_value=40 * _GIB
+            aux_disk_cache,
+            "_available_ram_bytes",
+            return_value=40 * _GIB,
+            autospec=True,
         ),
         mock.patch.dict(
             os.environ,
@@ -220,10 +246,13 @@ def test_load_pooled_bundle_drops_page_cache_only_for_ram_load(
     )
     with (
         mock.patch.object(
-            aux_disk_cache, "_available_ram_bytes", return_value=47 * _GIB
+            aux_disk_cache,
+            "_available_ram_bytes",
+            return_value=47 * _GIB,
+            autospec=True,
         ),
         mock.patch.object(
-            aux_disk_cache, "_advise_dontneed", return_value=True
+            aux_disk_cache, "_advise_dontneed", return_value=True, autospec=True
         ) as spy_advise,
     ):
         ok = aux_disk_cache._load_pooled_bundle(pooled_path, [ch], ds_cfg)
@@ -233,7 +262,7 @@ def test_load_pooled_bundle_drops_page_cache_only_for_ram_load(
     assert not isinstance(ch._ddcl_mert_pooled_cache[1], np.memmap)
 
     with mock.patch.object(
-        aux_disk_cache, "_advise_dontneed", return_value=True
+        aux_disk_cache, "_advise_dontneed", return_value=True, autospec=True
     ) as spy_advise_mmap:
         ok_mmap = aux_disk_cache._load_pooled_bundle(
             pooled_path, [ch], ds_cfg, force_mmap=True

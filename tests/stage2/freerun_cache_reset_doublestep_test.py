@@ -551,6 +551,7 @@ class FreerunCacheResetDoublestepTest(unittest.TestCase):
                 evaluation,
                 "_cuda_vram_snapshot",
                 return_value=(3.5, 6.0, 2.59, 8.59),
+                autospec=True,
             ):
                 triggered = evaluation._guard_cuda_vram_headroom(
                     [(mdl, exp)], b_cnt=16, bucket_len=2048, device=torch.device("cuda")
@@ -562,6 +563,7 @@ class FreerunCacheResetDoublestepTest(unittest.TestCase):
                 evaluation,
                 "_cuda_vram_snapshot",
                 side_effect=[(5.2, 7.8, 0.70, 8.59), (4.0, 4.5, 4.09, 8.59)],
+                autospec=True,
             ):
                 triggered = evaluation._guard_cuda_vram_headroom(
                     [(mdl, exp)], b_cnt=16, bucket_len=2048, device=torch.device("cuda")

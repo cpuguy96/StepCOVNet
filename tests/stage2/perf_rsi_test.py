@@ -281,7 +281,7 @@ class PerfRsiAndDdclSpeedupTest(unittest.TestCase):
             )
             with (
                 mock.patch.object(
-                    trainers.time, "perf_counter", side_effect=_fake_perf
+                    trainers.time, "perf_counter", side_effect=_fake_perf, autospec=True
                 ),
                 contextlib.redirect_stdout(buf_stall),
             ):
@@ -394,11 +394,15 @@ class PerfRsiAndDdclSpeedupTest(unittest.TestCase):
         def _id(x: torch.Tensor) -> torch.Tensor:
             return x
 
-        with mock.patch("torch.compile", return_value="compiled_fn") as mock_comp:
+        with mock.patch(
+            "torch.compile", return_value="compiled_fn", autospec=True
+        ) as mock_comp:
             out_fn = trainers._compile_step_tail_fn(_id, fake_tpu, enable=True)
             self.assertEqual(out_fn, "compiled_fn")
             self.assertEqual(mock_comp.call_args.kwargs.get("backend"), "tpu")
-        with mock.patch("torch.compile", side_effect=RuntimeError("compile fail")):
+        with mock.patch(
+            "torch.compile", side_effect=RuntimeError("compile fail"), autospec=True
+        ):
             self.assertIs(
                 trainers._compile_step_tail_fn(_id, fake_tpu, enable=True), _id
             )
@@ -500,20 +504,29 @@ class PerfRsiAndDdclSpeedupTest(unittest.TestCase):
 
             with (
                 mock.patch.object(
-                    losses, "_get_note_kind_tables", side_effect=_track_tables
+                    losses,
+                    "_get_note_kind_tables",
+                    side_effect=_track_tables,
+                    autospec=True,
                 ),
-                mock.patch.object(trainers.runtime, "is_tpu_device", return_value=True),
-                mock.patch.object(trainers.runtime, "synchronize"),
-                mock.patch.object(trainers.runtime, "mark_step") as mock_mark,
+                mock.patch.object(
+                    trainers.runtime, "is_tpu_device", return_value=True, autospec=True
+                ),
+                mock.patch.object(trainers.runtime, "synchronize", autospec=True),
+                mock.patch.object(
+                    trainers.runtime, "mark_step", autospec=True
+                ) as mock_mark,
                 mock.patch.object(
                     trainers.runtime,
                     "compile_for_device",
                     side_effect=lambda m, _d, **_kw: m,
+                    autospec=True,
                 ),
                 mock.patch.object(
                     trainers,
                     "_compile_step_tail_fn",
                     side_effect=_track_tail_comp,
+                    autospec=True,
                 ) as mock_tail_comp,
             ):
                 trainers.train_selection(exp, device="cpu", precision="fp32")
@@ -531,7 +544,9 @@ class PerfRsiAndDdclSpeedupTest(unittest.TestCase):
                     return "tpu"
 
             with mock.patch.dict(losses._NOTE_KIND_DEVICE_CACHE, {}, clear=True):
-                with mock.patch("torch.as_tensor", return_value=fake_tbl):
+                with mock.patch(
+                    "torch.as_tensor", return_value=fake_tbl, autospec=True
+                ):
                     res_pair = losses._get_note_kind_tables(_AliasDev())  # type: ignore[arg-type]
                 self.assertIs(losses._NOTE_KIND_DEVICE_CACHE["tpu"], res_pair)
                 self.assertIs(losses._NOTE_KIND_DEVICE_CACHE["cpu"], res_pair)
@@ -558,18 +573,22 @@ class PerfRsiAndDdclSpeedupTest(unittest.TestCase):
                 ),
             )
             with (
-                mock.patch.object(trainers.runtime, "is_tpu_device", return_value=True),
-                mock.patch.object(trainers.runtime, "synchronize"),
-                mock.patch.object(trainers.runtime, "mark_step"),
+                mock.patch.object(
+                    trainers.runtime, "is_tpu_device", return_value=True, autospec=True
+                ),
+                mock.patch.object(trainers.runtime, "synchronize", autospec=True),
+                mock.patch.object(trainers.runtime, "mark_step", autospec=True),
                 mock.patch.object(
                     trainers.runtime,
                     "compile_for_device",
                     side_effect=lambda m, _d, **_kw: m,
+                    autospec=True,
                 ),
                 mock.patch.object(
                     trainers,
                     "_compile_step_tail_fn",
                     side_effect=lambda fn, _d, **_kw: fn,
+                    autospec=True,
                 ) as mock_mtp_comp,
             ):
                 trainers.train_selection(exp_mtp, device="cpu", precision="fp32")

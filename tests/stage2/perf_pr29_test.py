@@ -232,8 +232,12 @@ class PerfPr29Test(unittest.TestCase):
             torch.backends.cudnn.deterministic = False
             torch.backends.cudnn.benchmark = False
             with (
-                mock.patch("torch.cuda.is_available", return_value=True),
-                mock.patch("torch.cuda.get_device_capability", return_value=(7, 5)),
+                mock.patch("torch.cuda.is_available", return_value=True, autospec=True),
+                mock.patch(
+                    "torch.cuda.get_device_capability",
+                    return_value=(7, 5),
+                    autospec=True,
+                ),
             ):
                 applied_tf32 = runtime.configure_cuda_performance(
                     torch.device("cuda:0")
@@ -244,8 +248,12 @@ class PerfPr29Test(unittest.TestCase):
             torch.backends.cudnn.deterministic = True
             torch.backends.cudnn.benchmark = False
             with (
-                mock.patch("torch.cuda.is_available", return_value=True),
-                mock.patch("torch.cuda.get_device_capability", return_value=(8, 0)),
+                mock.patch("torch.cuda.is_available", return_value=True, autospec=True),
+                mock.patch(
+                    "torch.cuda.get_device_capability",
+                    return_value=(8, 0),
+                    autospec=True,
+                ),
             ):
                 applied_tf32 = runtime.configure_cuda_performance(
                     torch.device("cuda:0")
@@ -257,10 +265,10 @@ class PerfPr29Test(unittest.TestCase):
             torch.backends.cudnn.benchmark = orig_bench
 
         mod = torch.nn.Linear(4, 4)
-        with mock.patch("torch.compile", return_value=mod) as m_compile:
+        with mock.patch("torch.compile", return_value=mod, autospec=True) as m_compile:
             runtime.compile_for_device(mod, cpu_dev, enable=True)
             m_compile.assert_called_once_with(mod)
-        with mock.patch("torch.compile", return_value=mod) as m_compile:
+        with mock.patch("torch.compile", return_value=mod, autospec=True) as m_compile:
             runtime.compile_for_device(
                 mod, torch.device("cuda:0"), enable=True, dynamic=True
             )
@@ -274,6 +282,7 @@ class PerfPr29Test(unittest.TestCase):
         with mock.patch(
             "torch.cuda.get_device_properties",
             return_value=types.SimpleNamespace(total_memory=40 * 1024**3),
+            autospec=True,
         ):
             self.assertEqual(
                 evaluation._resolve_dual_ema_cache_bytes(torch.device("cuda:0")),
@@ -282,6 +291,7 @@ class PerfPr29Test(unittest.TestCase):
         with mock.patch(
             "torch.cuda.get_device_properties",
             return_value=types.SimpleNamespace(total_memory=8 * 1024**3),
+            autospec=True,
         ):
             self.assertEqual(
                 evaluation._resolve_dual_ema_cache_bytes(torch.device("cuda:0")),

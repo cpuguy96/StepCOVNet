@@ -159,8 +159,8 @@ class FreerunCacheFusedRunnerTest(unittest.TestCase):
                 model_type=constants.MODEL_TYPE_ITGPT,
                 err_msg="fused reset_for_song parity mismatch on song 2",
             )
-            # Clear B=16, capture B=32 (17 charts), verify eager reuses B=32 for B_raw=18
-            # (same bucket=32) but re-captures exact B=16 for B_raw=3 instead of padding up.
+            # Clear B=16, capture B=24 (17 charts), verify eager reuses B=24 for B_raw=18
+            # and B_raw=3 (within max_warm_b=32).
             evaluation._FUSED_ENSEMBLE_RUNNER_CACHE.clear()
             fused_b32 = evaluation.generate_charts_ensemble_autoregressive_batched(
                 members,
@@ -192,7 +192,7 @@ class FreerunCacheFusedRunnerTest(unittest.TestCase):
                 fused_b18[0],
                 unfused_2[0],
                 model_type=constants.MODEL_TYPE_ITGPT,
-                err_msg="warm-B32 reuse parity mismatch on B_raw=18",
+                err_msg="warm-B24 reuse parity mismatch on B_raw=18",
             )
             small_inputs = [[c2, c2], [c1, c1], [c2, c2]]
             fused_b3 = evaluation.generate_charts_ensemble_autoregressive_batched(
@@ -209,7 +209,7 @@ class FreerunCacheFusedRunnerTest(unittest.TestCase):
             self.assertEqual(stats_end["captures"], caps_mid)
             self.assertGreater(stats_end["hits"], stats_b18["hits"])
             self.assertIn(
-                32, {int(k[0]) for k in evaluation._FUSED_ENSEMBLE_RUNNER_CACHE}
+                24, {int(k[0]) for k in evaluation._FUSED_ENSEMBLE_RUNNER_CACHE}
             )
             for idx_b, (got_arr, exp_arr) in enumerate(
                 zip(fused_b3, [unfused_2[0], unfused_1[0], unfused_2[0]], strict=True)
@@ -218,12 +218,14 @@ class FreerunCacheFusedRunnerTest(unittest.TestCase):
                     got_arr,
                     exp_arr,
                     model_type=constants.MODEL_TYPE_ITGPT,
-                    err_msg=f"eager B=16 parity mismatch at index {idx_b}",
+                    err_msg=f"warm-B24 parity mismatch at index {idx_b}",
                 )
             # Under compile_step_inductor=True, eager meta_stacker stays fused inside
-            # CUDAGraph (_fuse_tail_in_graph=True) and warm B=48 is reused for B_raw=17 (bucket=32).
+            # CUDAGraph (_fuse_tail_in_graph=True) and warm B=48 is reused for B_raw=17 (bucket=24).
             evaluation._FUSED_ENSEMBLE_RUNNER_CACHE.clear()
-            with mock.patch("torch.compile", side_effect=lambda fn, **kw: fn):
+            with mock.patch(
+                "torch.compile", side_effect=lambda fn, **kw: fn, autospec=True
+            ):
                 fused_b48 = evaluation.generate_charts_ensemble_autoregressive_batched(
                     members,
                     [[c1, c1] for _ in range(33)],
@@ -471,6 +473,7 @@ class FreerunCacheFusedRunnerTest(unittest.TestCase):
                 evaluation.fused_runner,
                 "FusedEnsembleStepRunner",
                 side_effect=lambda *a, **kw: orig_cls(*a, num_streams=1, **kw),
+                autospec=True,
             ):
                 codes_1s = evaluation.generate_charts_ensemble_autoregressive_batched(
                     members,

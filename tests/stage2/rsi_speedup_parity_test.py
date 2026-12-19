@@ -170,6 +170,7 @@ class RsiSpeedupParityTest(unittest.TestCase):
                 models,
                 "load_selection_checkpoint",
                 side_effect=AssertionError("cache hit must not reload checkpoints"),
+                autospec=True,
             ):
                 rep_cached_hit = runner.evaluate_selection_ensemble(
                     ckpt_paths,

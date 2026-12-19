@@ -783,6 +783,7 @@ def test_presets_types_and_selection_decode_backward_compat() -> None:
         selection_decode.selection_eval,
         "generate_chart_ensemble_autoregressive",
         side_effect=_fake_ens,
+        autospec=True,
     ):
         selection_decode.predict_selection_ensemble_arrow_codes_for_onsets(
             np.array([0.0, 0.5]),
@@ -829,6 +830,7 @@ def test_presets_types_and_selection_decode_backward_compat() -> None:
         selection_decode_solo.selection_eval,
         "generate_chart_ensemble_autoregressive",
         side_effect=_fake_solo,
+        autospec=True,
     ):
         selection_decode_solo.predict_selection_arrow_codes_for_onsets(
             np.array([0.0, 0.5]),

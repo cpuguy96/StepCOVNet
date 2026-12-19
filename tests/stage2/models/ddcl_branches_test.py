@@ -142,9 +142,14 @@ class SelectionModelsDdclBranchesTest(unittest.TestCase):
     def test_resolve_ddcl_audio_chunk_steps_bounds_constrained_cuda(self) -> None:
         fake_props = types.SimpleNamespace(total_memory=8 * (1024**3))
         with (
-            mock.patch.object(torch.cuda, "is_available", return_value=True),
             mock.patch.object(
-                torch.cuda, "get_device_properties", return_value=fake_props
+                torch.cuda, "is_available", return_value=True, autospec=True
+            ),
+            mock.patch.object(
+                torch.cuda,
+                "get_device_properties",
+                return_value=fake_props,
+                autospec=True,
             ),
         ):
             cs_tight = freerun_state.resolve_ddcl_audio_chunk_steps(

@@ -142,6 +142,7 @@ def test_build_member_prepared_skip_dynamic_step_parity_and_shared_norms() -> No
         motif_audio,
         "compute_song_frame_norms",
         side_effect=orig_norms_fn,
+        autospec=True,
     ) as norm_spy:
         prep = ensemble_prepare.prepare_ensemble_batch(
             [(m1, exp)],

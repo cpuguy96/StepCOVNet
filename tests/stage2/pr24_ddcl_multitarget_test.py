@@ -472,7 +472,10 @@ class Pr24DdclMultiTargetTest(unittest.TestCase):
             )
             with (
                 mock.patch.object(
-                    trainers.datasets, "load_teacher_kd_bundle", return_value=tb
+                    trainers.datasets,
+                    "load_teacher_kd_bundle",
+                    return_value=tb,
+                    autospec=True,
                 ),
                 contextlib.redirect_stdout(io.StringIO()),
             ):

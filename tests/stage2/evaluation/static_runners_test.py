@@ -116,10 +116,11 @@ class StaticRunnersTest(unittest.TestCase):
                     static_runners,
                     "cuda_vram_snapshot",
                     return_value=(1.5, 2.0, 4.5, 8.0),
+                    autospec=True,
                 ),
-                mock.patch("gc.collect", side_effect=_spy_gc),
-                mock.patch("torch.compiler.reset") as mock_reset,
-                mock.patch("torch.cuda.empty_cache"),
+                mock.patch("gc.collect", side_effect=_spy_gc, autospec=True),
+                mock.patch("torch.compiler.reset", autospec=True) as mock_reset,
+                mock.patch("torch.cuda.empty_cache", autospec=True),
             ):
                 evicted = static_runners.evict_stale_fused_runners(
                     k_same_bucket, [(mdl, exp)], device=torch.device("cuda")
@@ -137,9 +138,10 @@ class StaticRunnersTest(unittest.TestCase):
                     static_runners,
                     "cuda_vram_snapshot",
                     return_value=(1.5, 2.0, 4.5, 8.0),
+                    autospec=True,
                 ),
-                mock.patch("torch.compiler.reset") as mock_reset,
-                mock.patch("torch.cuda.empty_cache"),
+                mock.patch("torch.compiler.reset", autospec=True) as mock_reset,
+                mock.patch("torch.cuda.empty_cache", autospec=True),
             ):
                 evicted_asc = static_runners.evict_stale_fused_runners(
                     k_asc_bucket, [(mdl, exp)], device=torch.device("cuda")
@@ -156,9 +158,10 @@ class StaticRunnersTest(unittest.TestCase):
                     static_runners,
                     "cuda_vram_snapshot",
                     return_value=(4.5, 5.2, 1.8, 8.0),
+                    autospec=True,
                 ),
-                mock.patch("torch.compiler.reset") as mock_reset,
-                mock.patch("torch.cuda.empty_cache"),
+                mock.patch("torch.compiler.reset", autospec=True) as mock_reset,
+                mock.patch("torch.cuda.empty_cache", autospec=True),
             ):
                 evicted_mid = static_runners.evict_stale_fused_runners(
                     k_same_bucket, [(mdl, exp)], device=torch.device("cuda")
@@ -173,9 +176,10 @@ class StaticRunnersTest(unittest.TestCase):
                     static_runners,
                     "cuda_vram_snapshot",
                     return_value=(6.5, 7.2, 0.5, 8.0),
+                    autospec=True,
                 ),
-                mock.patch("torch.compiler.reset") as mock_reset,
-                mock.patch("torch.cuda.empty_cache"),
+                mock.patch("torch.compiler.reset", autospec=True) as mock_reset,
+                mock.patch("torch.cuda.empty_cache", autospec=True),
             ):
                 evicted_low = static_runners.evict_stale_fused_runners(
                     k_same_bucket, [(mdl, exp)], device=torch.device("cuda")

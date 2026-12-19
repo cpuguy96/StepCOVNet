@@ -149,7 +149,7 @@ class RsiSpeedupPr6DdclEvalAndCollationTest(unittest.TestCase):
                             return _orig(*args, **kwargs)
 
                         with mock.patch.object(
-                            m_eval, "forward", side_effect=_spy_forward
+                            m_eval, "forward", side_effect=_spy_forward, autospec=True
                         ):
                             rep_flat = evaluation.evaluate_selection_charts(
                                 m_eval,
@@ -201,15 +201,22 @@ class RsiSpeedupPr6DdclEvalAndCollationTest(unittest.TestCase):
                     )
                     with (
                         mock.patch.object(
-                            evaluation.runtime, "is_tpu_device", return_value=True
+                            evaluation.runtime,
+                            "is_tpu_device",
+                            return_value=True,
+                            autospec=True,
                         ),
                         mock.patch.object(
                             evaluation.runtime,
                             "compile_for_device",
                             side_effect=lambda mod, *_a, **_kw: mod,
+                            autospec=True,
                         ),
                         mock.patch.object(
-                            m_eval, "forward", side_effect=_spy_tpu_forward
+                            m_eval,
+                            "forward",
+                            side_effect=_spy_tpu_forward,
+                            autospec=True,
                         ),
                     ):
                         rep_tpu_flat = evaluation.evaluate_selection_charts(

@@ -266,7 +266,7 @@ class SelectionTrainersStepTest(unittest.TestCase):
         targets_3d = torch.randint(0, n_cls, (2 * b_sz, seq_len))
         teacher_3d = torch.softmax(torch.randn(2 * b_sz, seq_len, n_cls), dim=-1)
         with mock.patch.object(
-            nn_func, "log_softmax", wraps=nn_func.log_softmax
+            nn_func, "log_softmax", wraps=nn_func.log_softmax, autospec=True
         ) as spy_ls:
             trainers_step.compute_fused_rdrop_loss_tail(
                 logits_3d,
@@ -291,7 +291,7 @@ class SelectionTrainersStepTest(unittest.TestCase):
             self.assertEqual(spy_ls.call_count, 1)
 
         with mock.patch.object(
-            nn_func, "log_softmax", wraps=nn_func.log_softmax
+            nn_func, "log_softmax", wraps=nn_func.log_softmax, autospec=True
         ) as spy_ls_temp:
             trainers_step.compute_fused_rdrop_loss_tail(
                 logits_3d,
@@ -422,7 +422,7 @@ class SelectionTrainersStepTest(unittest.TestCase):
         targets = torch.randint(0, constants.N_ARROW_CLASSES, (2, 8))
         targets[:, -1] = -100
         with mock.patch.object(
-            nn_func, "log_softmax", wraps=nn_func.log_softmax
+            nn_func, "log_softmax", wraps=nn_func.log_softmax, autospec=True
         ) as spy_ls:
             tot, s0 = losses.compute_selection_loss(
                 logits, targets, label_smoothing=0.05, polyloss_eps=0.5
@@ -488,9 +488,9 @@ class SelectionTrainersStepTest(unittest.TestCase):
             torch.nn.utils.clip_grad_norm_(mdl_b.parameters(), 1.0)
 
             with (
-                mock.patch.object(runtime, "synchronize") as spy_sync,
+                mock.patch.object(runtime, "synchronize", autospec=True) as spy_sync,
                 mock.patch.object(
-                    runtime, "_try_tpu_compiled_adam_step"
+                    runtime, "_try_tpu_compiled_adam_step", autospec=True
                 ) as spy_comp_opt,
             ):
                 # Mode D calls optimizer.step() directly on TPU when compile_tpu=False.

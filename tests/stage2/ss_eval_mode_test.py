@@ -69,7 +69,9 @@ class ScheduledSamplingEvalModeTest(unittest.TestCase):
                 pass1_logits.append(out["logits"].detach().clone())
             return out
 
-        with mock.patch.object(ddcl_mdl, "forward", side_effect=_spy_forward):
+        with mock.patch.object(
+            ddcl_mdl, "forward", side_effect=_spy_forward, autospec=True
+        ):
             for seed in (11, 22):
                 torch.manual_seed(seed)
                 loss, _ = trainers_step.compute_batch_losses(
@@ -108,7 +110,7 @@ class ScheduledSamplingEvalModeTest(unittest.TestCase):
 
         # Also verify exception during Pass-1 restores model.training == True.
         with mock.patch.object(
-            ddcl_mdl, "forward", side_effect=RuntimeError("pass1_err")
+            ddcl_mdl, "forward", side_effect=RuntimeError("pass1_err"), autospec=True
         ):
             with self.assertRaises(RuntimeError):
                 trainers_step.compute_batch_losses(
@@ -174,7 +176,7 @@ class ScheduledSamplingEvalModeTest(unittest.TestCase):
                 it_p1.append(out["logits"].detach().clone())
             return out
 
-        with mock.patch.object(it_mdl, "forward", side_effect=_spy_it):
+        with mock.patch.object(it_mdl, "forward", side_effect=_spy_it, autospec=True):
             for seed in (33, 44):
                 torch.manual_seed(seed)
                 trainers_step.compute_batch_losses(

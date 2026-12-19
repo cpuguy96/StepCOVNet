@@ -498,7 +498,10 @@ class SelectionDatasetsAuxFeaturesTest(unittest.TestCase):
                         {aux_disk_cache.AUX_CACHE_ENV_VAR: str(low_cache_dir)},
                     ),
                     mock.patch.object(
-                        aux_disk_cache.shutil, "disk_usage", return_value=fake_usage
+                        aux_disk_cache.shutil,
+                        "disk_usage",
+                        return_value=fake_usage,
+                        autospec=True,
                     ),
                 ):
                     aux_features.precompute_selection_aux(
@@ -708,7 +711,10 @@ class SelectionDatasetsAuxFeaturesTest(unittest.TestCase):
 
                 charts_mmap = loader.load_selection_split(ds, split="train")
                 with mock.patch.object(
-                    aux_disk_cache, "_available_ram_bytes", return_value=1024
+                    aux_disk_cache,
+                    "_available_ram_bytes",
+                    return_value=1024,
+                    autospec=True,
                 ):
                     aux_features.precompute_selection_aux(
                         charts_mmap, ds, include_ddcl_mert_pooled=True, num_workers=1
@@ -755,7 +761,10 @@ class SelectionDatasetsAuxFeaturesTest(unittest.TestCase):
         )
         one_bytes = chart_mod._motif_v3_entry_nbytes(entry)
         with mock.patch.object(
-            chart_mod, "_motif_v3_cache_budget_bytes", return_value=int(one_bytes * 2.1)
+            chart_mod,
+            "_motif_v3_cache_budget_bytes",
+            return_value=int(one_bytes * 2.1),
+            autospec=True,
         ):
             chart_mod._motif_v3_cache_record(c1, ("k",), entry)
             chart_mod._motif_v3_cache_record(c2, ("k",), entry)

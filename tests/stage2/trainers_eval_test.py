@@ -74,6 +74,7 @@ class SelectionTrainersEvalTest(unittest.TestCase):
                 evaluation,
                 "evaluate_selection_charts_with_ema",
                 return_value=(_fake_report(1.0, 0.5), _fake_report(0.9, 0.6)),
+                autospec=True,
             ):
                 ran, _ = trainers_eval.run_epoch_validation_and_checkpoints(
                     mdl,
@@ -109,6 +110,7 @@ class SelectionTrainersEvalTest(unittest.TestCase):
                 evaluation,
                 "evaluate_selection_charts_with_ema",
                 return_value=(_fake_report(1.5, 0.4), _fake_report(1.4, 0.45)),
+                autospec=True,
             ):
                 trainers_eval.run_epoch_validation_and_checkpoints(
                     mdl,

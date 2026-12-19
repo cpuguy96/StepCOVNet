@@ -284,7 +284,7 @@ class ExposureBiasHoldLossTest(unittest.TestCase):
         # Single log_softmax check in both compute_loss_tail and compute_fused_rdrop_loss_tail.
         teacher = torch.softmax(torch.randn_like(logits_cat), dim=-1)
         with mock.patch.object(
-            nn_func, "log_softmax", wraps=nn_func.log_softmax
+            nn_func, "log_softmax", wraps=nn_func.log_softmax, autospec=True
         ) as spy_ls:
             trainers_step.compute_loss_tail(
                 logits_cat[:2],
@@ -310,7 +310,7 @@ class ExposureBiasHoldLossTest(unittest.TestCase):
             self.assertEqual(spy_ls.call_count, 1)
 
         with mock.patch.object(
-            nn_func, "log_softmax", wraps=nn_func.log_softmax
+            nn_func, "log_softmax", wraps=nn_func.log_softmax, autospec=True
         ) as spy_fused:
             trainers_step.compute_fused_rdrop_loss_tail(
                 logits_cat,
@@ -507,7 +507,7 @@ class ExposureBiasHoldLossTest(unittest.TestCase):
                 seen_step_aux.append(sa.detach().clone())
             return orig_forward(prev_in, aux_in, **kwargs)
 
-        with mock.patch.object(mdl, "forward", side_effect=_spy_forward):
+        with mock.patch.object(mdl, "forward", side_effect=_spy_forward, autospec=True):
             l_tf, _ = trainers_step.compute_batch_losses(
                 mdl,
                 is_ddcl=False,
@@ -703,6 +703,7 @@ class ExposureBiasHoldLossTest(unittest.TestCase):
                 chart,
                 "load_song_audio",
                 side_effect=AssertionError("dt jitter bypassed pooled MERT cache"),
+                autospec=True,
             ):
                 batch_cached = sequence_batch.sample_sequence_batch(
                     [chart],

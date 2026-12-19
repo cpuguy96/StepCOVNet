@@ -321,6 +321,7 @@ class PerfPr35Test(unittest.TestCase):
                         evaluation,
                         "_dispatch_charts_logits_batched",
                         side_effect=_make_dispatch_spy(calls, orig_dispatch),
+                        autospec=True,
                     ),
                     contextlib.redirect_stdout(io.StringIO()),
                 ):
@@ -397,6 +398,7 @@ class PerfPr35Test(unittest.TestCase):
                         evaluation,
                         "_dispatch_charts_logits_batched",
                         side_effect=_make_dispatch_spy(calls, orig_dispatch),
+                        autospec=True,
                     ),
                     contextlib.redirect_stdout(io.StringIO()),
                 ):
@@ -516,30 +518,40 @@ class PerfPr35Test(unittest.TestCase):
 
             with (
                 mock.patch.object(
-                    selection_eval.runtime, "resolve_device", return_value=cpu_dev
+                    selection_eval.runtime,
+                    "resolve_device",
+                    return_value=cpu_dev,
+                    autospec=True,
                 ),
                 mock.patch.object(
                     selection_eval.models,
                     "load_selection_checkpoint",
                     side_effect=_fake_load,
+                    autospec=True,
                 ),
                 mock.patch.object(
-                    selection_eval.datasets, "load_selection_split", return_value=[]
+                    selection_eval.datasets,
+                    "load_selection_split",
+                    return_value=[],
+                    autospec=True,
                 ),
                 mock.patch.object(
                     selection_eval,
                     "_maybe_compile_eval_model",
                     return_value=compiled_sentinel,
+                    autospec=True,
                 ),
                 mock.patch.object(
                     selection_eval.evaluation,
                     "evaluate_selection_charts",
                     return_value=fake_tf,
+                    autospec=True,
                 ) as m_tf,
                 mock.patch.object(
                     selection_eval.evaluation,
                     "evaluate_freerun_charts",
                     return_value=fake_fr,
+                    autospec=True,
                 ) as m_fr,
                 contextlib.redirect_stdout(io.StringIO()),
             ):
@@ -601,6 +613,7 @@ class PerfPr35Test(unittest.TestCase):
                     trainers.runtime,
                     "compile_for_device",
                     side_effect=_fake_compile,
+                    autospec=True,
                 ) as m_compile,
                 contextlib.redirect_stdout(io.StringIO()),
             ):
@@ -646,6 +659,7 @@ class PerfPr35Test(unittest.TestCase):
                     selection_eval.runtime,
                     "compile_for_device",
                     return_value=compiled_sentinel,
+                    autospec=True,
                 ) as m_compile,
                 contextlib.redirect_stdout(io.StringIO()),
             ):
@@ -720,7 +734,9 @@ class PerfPr35Test(unittest.TestCase):
                     calls += 1
                     return _orig(*args, **kwargs)
 
-                with mock.patch.object(mdl, "forward", side_effect=_counting_forward):
+                with mock.patch.object(
+                    mdl, "forward", side_effect=_counting_forward, autospec=True
+                ):
                     sgl_out, k4_out = (
                         evaluation.predict_charts_logits_single_and_k4_batched(
                             mdl,

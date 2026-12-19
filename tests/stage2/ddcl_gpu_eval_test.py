@@ -147,10 +147,11 @@ class DdclGpuEvalTest(unittest.TestCase):
             ddcl_attn_layers=0,
         )
         with (
-            mock.patch("torch.cuda.is_available", return_value=True),
+            mock.patch("torch.cuda.is_available", return_value=True, autospec=True),
             mock.patch(
                 "torch.cuda.get_device_properties",
                 return_value=types.SimpleNamespace(total_memory=15 * (1024**3)),
+                autospec=True,
             ),
         ):
             self.assertEqual(
@@ -172,10 +173,11 @@ class DdclGpuEvalTest(unittest.TestCase):
                 512,
             )
         with (
-            mock.patch("torch.cuda.is_available", return_value=True),
+            mock.patch("torch.cuda.is_available", return_value=True, autospec=True),
             mock.patch(
                 "torch.cuda.get_device_properties",
                 return_value=types.SimpleNamespace(total_memory=40 * (1024**3)),
+                autospec=True,
             ),
         ):
             self.assertEqual(
@@ -215,12 +217,16 @@ class DdclGpuEvalTest(unittest.TestCase):
         orig_dispatch = evaluation._dispatch_ddcl_charts_flattened
         with (
             mock.patch.object(
-                evaluation, "_resolve_dual_ema_cache_bytes", return_value=4096
+                evaluation,
+                "_resolve_dual_ema_cache_bytes",
+                return_value=4096,
+                autospec=True,
             ),
             mock.patch.object(
                 evaluation,
                 "_dispatch_ddcl_charts_flattened",
                 side_effect=functools.partial(orig_dispatch, _use_unfold_path=True),
+                autospec=True,
             ),
         ):
             raw_u, ema_u = evaluation.evaluate_selection_charts_with_ema(
@@ -236,12 +242,16 @@ class DdclGpuEvalTest(unittest.TestCase):
 
         with (
             mock.patch.object(
-                evaluation, "_resolve_dual_ema_cache_bytes", return_value=4096
+                evaluation,
+                "_resolve_dual_ema_cache_bytes",
+                return_value=4096,
+                autospec=True,
             ),
             mock.patch.object(
                 evaluation,
                 "_dispatch_ddcl_charts_flattened",
                 side_effect=functools.partial(orig_dispatch, _use_unfold_path=False),
+                autospec=True,
             ),
         ):
             raw_l, ema_l = evaluation.evaluate_selection_charts_with_ema(

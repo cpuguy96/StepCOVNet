@@ -299,7 +299,10 @@ class HoldLookaheadCudaGraphTest(unittest.TestCase):
             return orig_prepare(*args, **kwargs)
 
         with mock.patch.object(
-            ensemble_prepare, "prepare_ensemble_batch", side_effect=_spy_prepare
+            ensemble_prepare,
+            "prepare_ensemble_batch",
+            side_effect=_spy_prepare,
+            autospec=True,
         ):
             ref_codes = (
                 ensemble_generate.generate_charts_ensemble_autoregressive_batched(
@@ -353,7 +356,10 @@ class HoldLookaheadCudaGraphTest(unittest.TestCase):
             return None, False
 
         with mock.patch.object(
-            ensemble_runners, "setup_ensemble_runners", side_effect=_static_stub_setup
+            ensemble_runners,
+            "setup_ensemble_runners",
+            side_effect=_static_stub_setup,
+            autospec=True,
         ):
             stat_codes = (
                 ensemble_generate.generate_charts_ensemble_autoregressive_batched(

@@ -41,14 +41,18 @@ class BatchedFreerunAndInferenceParityTest(unittest.TestCase):
         self.assertIsNone(evaluation._resolve_eval_amp_dtype(cuda, None))
         self.assertIsNone(evaluation._resolve_eval_amp_dtype(cuda, "fp32"))
         with (
-            mock.patch.object(torch.cuda, "get_device_capability", return_value=(8, 9)),
-            mock.patch.object(torch.cuda, "is_bf16_supported", return_value=True),
+            mock.patch.object(
+                torch.cuda, "get_device_capability", return_value=(8, 9), autospec=True
+            ),
+            mock.patch.object(
+                torch.cuda, "is_bf16_supported", return_value=True, autospec=True
+            ),
         ):
             self.assertEqual(
                 evaluation._resolve_eval_amp_dtype(cuda, "auto"), torch.bfloat16
             )
         with mock.patch.object(
-            torch.cuda, "get_device_capability", return_value=(7, 5)
+            torch.cuda, "get_device_capability", return_value=(7, 5), autospec=True
         ):
             self.assertEqual(
                 evaluation._resolve_eval_amp_dtype(cuda, "auto"), torch.float16

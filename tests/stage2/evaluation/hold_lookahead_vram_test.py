@@ -135,7 +135,9 @@ def test_slot_plan_cache_dedups_syncs_and_fast_clone_rate_ctrl() -> None:
         calls["n"] += 1
         return real_nonzero(*args, **kwargs)  # type: ignore[arg-type]
 
-    with mock.patch.object(torch, "nonzero", side_effect=_counting_nonzero):
+    with mock.patch.object(
+        torch, "nonzero", side_effect=_counting_nonzero, autospec=True
+    ):
         gathered = hold_lookahead_state.gather_freerun_cache(
             None,  # type: ignore[arg-type]
             exp,
@@ -186,11 +188,12 @@ def test_chunk_trig_specs_and_dynamic_vram_budget() -> None:
 
     fake_cuda = torch.device("cuda", 0)
     with (
-        mock.patch.object(torch.cuda, "is_available", return_value=True),
+        mock.patch.object(torch.cuda, "is_available", return_value=True, autospec=True),
         mock.patch.object(
             torch.cuda,
             "mem_get_info",
             return_value=(int(3.5 * 1024**3), int(8.0 * 1024**3)),
+            autospec=True,
         ),
     ):
         assert (
@@ -206,11 +209,12 @@ def test_chunk_trig_specs_and_dynamic_vram_budget() -> None:
             == 16
         )
     with (
-        mock.patch.object(torch.cuda, "is_available", return_value=True),
+        mock.patch.object(torch.cuda, "is_available", return_value=True, autospec=True),
         mock.patch.object(
             torch.cuda,
             "mem_get_info",
             return_value=(int(1.4 * 1024**3), int(8.0 * 1024**3)),
+            autospec=True,
         ),
     ):
         assert (
@@ -234,7 +238,10 @@ def test_chunked_lookahead_matches_unchunked_and_single_bit_exact() -> None:
     )
     dev = torch.device("cpu")
     with mock.patch.object(
-        hold_lookahead_batched, "_resolve_max_active_beams", return_value=0
+        hold_lookahead_batched,
+        "_resolve_max_active_beams",
+        return_value=0,
+        autospec=True,
     ):
         unchunked = ensemble_generate.generate_charts_ensemble_autoregressive_batched(
             [(mdl, exp)],
@@ -250,7 +257,10 @@ def test_chunked_lookahead_matches_unchunked_and_single_bit_exact() -> None:
             compile_step=False,
         )
     with mock.patch.object(
-        hold_lookahead_batched, "_resolve_max_active_beams", return_value=8
+        hold_lookahead_batched,
+        "_resolve_max_active_beams",
+        return_value=8,
+        autospec=True,
     ):
         chunked = ensemble_generate.generate_charts_ensemble_autoregressive_batched(
             [(mdl, exp)],

@@ -415,7 +415,10 @@ class Pr26StructuralKdv5Test(unittest.TestCase):
 
             cpu_dev = torch.device("cpu")
             with mock.patch.object(
-                datasets, "build_ddcl_step_examples", side_effect=_counting_build
+                datasets,
+                "build_ddcl_step_examples",
+                side_effect=_counting_build,
+                autospec=True,
             ):
                 sep_raw = evaluation.evaluate_selection_charts(
                     mdl, val_charts, exp_ddcl, device=cpu_dev, seed=17, precision="fp32"

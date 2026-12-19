@@ -182,7 +182,7 @@ def test_batched_ensemble_generate_motif_v2_matches_single_chart_parity() -> Non
     # Compare vectorized motif_v2_batch vs scalar motif_features_for_step under
     # identical B=2 GEMM batching so B=1 GEMV vs B=2 GEMM rounding cannot flake.
     with mock.patch.object(
-        motif_v2_batch, "build_v2_group_step_features", return_value=None
+        motif_v2_batch, "build_v2_group_step_features", return_value=None, autospec=True
     ):
         batched_scalar = (
             ensemble_generate.generate_charts_ensemble_autoregressive_batched(

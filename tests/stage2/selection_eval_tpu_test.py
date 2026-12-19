@@ -242,7 +242,9 @@ class SelectionEnsembleAndTpuEvalTest(unittest.TestCase):
             q, k, v, attn_mask=bias, dropout_p=0.0, is_causal=False
         )
         with mock.patch(
-            "stepcovnet.stage2.models.runtime.is_tpu_device", return_value=True
+            "stepcovnet.stage2.models.runtime.is_tpu_device",
+            return_value=True,
+            autospec=True,
         ):
             tpu_out = models._tpu_or_sdpa_attention(
                 q, k, v, attn_mask=bias, dropout_p=0.0, training=False
@@ -389,10 +391,12 @@ class SelectionEnsembleAndTpuEvalTest(unittest.TestCase):
             mock.patch(
                 "stepcovnet.stage2.evaluation.runtime.is_tpu_device",
                 return_value=True,
+                autospec=True,
             ),
             mock.patch(
                 "stepcovnet.stage2.evaluation.runtime.autocast_context",
                 side_effect=lambda *_args, **_kwargs: contextlib.nullcontext(),
+                autospec=True,
             ),
         ):
             tpu_logits = evaluation.predict_chart_logits(

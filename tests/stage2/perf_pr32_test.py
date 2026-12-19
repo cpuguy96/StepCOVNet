@@ -139,7 +139,10 @@ class PerfPr32Test(unittest.TestCase):
         sentinel = torch.nn.Linear(4, 4)
         cuda_dev = torch.device("cuda")
         with mock.patch.object(
-            selection_eval.runtime, "compile_for_device", return_value=sentinel
+            selection_eval.runtime,
+            "compile_for_device",
+            return_value=sentinel,
+            autospec=True,
         ) as m_cmp:
             out_mod = selection_eval._maybe_compile_eval_model(
                 tiny, cuda_dev, enable=True
@@ -153,6 +156,7 @@ class PerfPr32Test(unittest.TestCase):
                 selection_eval.runtime,
                 "compile_for_device",
                 side_effect=RuntimeError("mock compile error"),
+                autospec=True,
             ),
             contextlib.redirect_stdout(buf),
         ):
@@ -201,21 +205,34 @@ class PerfPr32Test(unittest.TestCase):
         }
         with (
             mock.patch.object(
-                selection_eval.runtime, "resolve_device", return_value=cuda_dev
+                selection_eval.runtime,
+                "resolve_device",
+                return_value=cuda_dev,
+                autospec=True,
             ),
             mock.patch.object(
                 selection_eval.models,
                 "load_selection_checkpoint",
                 return_value=(tiny, dummy_exp, {}),
+                autospec=True,
             ),
             mock.patch.object(
-                selection_eval.datasets, "load_selection_split", return_value=[]
+                selection_eval.datasets,
+                "load_selection_split",
+                return_value=[],
+                autospec=True,
             ),
             mock.patch.object(
-                selection_eval.runtime, "compile_for_device", return_value=sentinel
+                selection_eval.runtime,
+                "compile_for_device",
+                return_value=sentinel,
+                autospec=True,
             ) as m_cli_cmp,
             mock.patch.object(
-                selection_eval, "_evaluate_loaded_model", return_value=fake_report
+                selection_eval,
+                "_evaluate_loaded_model",
+                return_value=fake_report,
+                autospec=True,
             ) as m_eval,
             contextlib.redirect_stdout(io.StringIO()),
         ):

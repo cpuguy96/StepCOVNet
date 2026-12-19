@@ -154,7 +154,9 @@ class FusedRunnerTest(unittest.TestCase):
             seen_batches.append(int(aux.shape[0]))
             return orig_biaudio(aux, *args, **kwargs)
 
-        with mock.patch.object(mdl, "encode_biaudio_context", side_effect=_spy_biaudio):
+        with mock.patch.object(
+            mdl, "encode_biaudio_context", side_effect=_spy_biaudio, autospec=True
+        ):
             ms = fused_runner.prefill_member_gpu_inputs(
                 prepared[0],
                 b_cnt=4,
@@ -250,8 +252,9 @@ class FusedRunnerTest(unittest.TestCase):
                         (5.8, 6.2, 0.7, 8.0),
                         (3.2, 3.6, 3.3, 8.0),
                     ],
+                    autospec=True,
                 ),
-                mock.patch("torch.cuda.empty_cache"),
+                mock.patch("torch.cuda.empty_cache", autospec=True),
             ):
                 flushed = fused_runner.guard_cuda_vram_headroom(
                     [],
