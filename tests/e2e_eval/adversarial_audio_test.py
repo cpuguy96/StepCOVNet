@@ -56,6 +56,8 @@ def _make_song(
         "sweet3",
         "s1_canary_44k_ood_sweet3",
         "mg_ood",
+        "mg_198",
+        "mg198",
         "ood",
         "ood_multigenre",
         "eval_e2e_multigenre",
@@ -172,7 +174,8 @@ def test_scorer_extract_metrics_and_breaches() -> None:
         },
     )
     assert bad["verdict"] == adversarial_audio.VERDICT_WARN
-    assert len(bad["breaches"]) == 4
+    assert len(bad["breaches"]) == 5
+    assert any("invariance_score=" in b for b in bad["breaches"])
 
 
 def test_run_gate_dry_run_and_warn_callback_and_temp_cleanup() -> None:

@@ -9,8 +9,12 @@ import json
 import pathlib
 import sys
 
-from stepcovnet.e2e_eval import adversarial_audio, dataset, types
-from stepcovnet.generator import preset_loading, presets
+_SRC_ROOT = str(pathlib.Path(__file__).resolve().parents[1] / "src")
+if _SRC_ROOT not in sys.path:
+    sys.path.insert(0, _SRC_ROOT)
+
+from stepcovnet.e2e_eval import adversarial_audio, dataset, types  # noqa: E402
+from stepcovnet.generator import preset_loading, presets  # noqa: E402
 
 
 def _build_parser() -> argparse.ArgumentParser:

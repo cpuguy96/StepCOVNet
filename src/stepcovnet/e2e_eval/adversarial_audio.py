@@ -60,7 +60,7 @@ _OOD_SUBSTRINGS = (
 _CAMEL_RE = re.compile(r"([a-z0-9])([A-Z])")
 _OOD_TOKEN_RE = re.compile(
     r"(?:^|[^a-z])(?:"
-    r"cute|sweet_?arrows|sweet_?3|mg_?ood|blind_?(?:mg|ood|suite)|ood"
+    r"cute|sweet_?arrows|sweet_?3|mg_?ood|mg_?198|blind_?(?:mg|ood|suite)|ood"
     r")(?:$|[^a-z])"
 )
 _CORE_KEYS = ("ev_f1_20ms", "matched_hold_f1", "matched_jump_f1", "density_ratio")
@@ -263,12 +263,17 @@ def score_transform_invariance(
         + w[2] * max(0.0, -d_j)
         + w[3] * abs(d_d)
     ) / max(sum(w), 1e-9)
+    score = max(0.0, min(1.0, 1.0 - drop))
+    if score < thresholds.min_invariance_score:
+        breaches.append(
+            f"invariance_score={score:.4f} < {thresholds.min_invariance_score:.4f}"
+        )
     return {
         "delta_ev20": d_ev,
         "delta_hold_f1": d_h,
         "delta_jump_f1": d_j,
         "delta_density": d_d,
-        "invariance_score": max(0.0, min(1.0, 1.0 - drop)),
+        "invariance_score": score,
         "verdict": VERDICT_PASS if not breaches else VERDICT_WARN,
         "breaches": breaches,
     }
@@ -302,9 +307,14 @@ def _real_e2e_eval(
     mode: str,
     device: Any,
     seed: int,
+    decoding: types.E2eDecodingConfig | None = None,
 ) -> dict[str, Any]:
     """Evaluate via ``runner.evaluate_e2e_pipeline`` using ephemeral temp WAVs only."""
-    cfg = types.E2eDecodingConfig(seed=int(seed), use_mert_cache=False)
+    cfg = (
+        types.E2eDecodingConfig(seed=int(seed), use_mert_cache=False)
+        if decoding is None
+        else dataclasses.replace(decoding, seed=int(seed), use_mert_cache=False)
+    )
     if spec is None:
         return runner.evaluate_e2e_pipeline(
             songs, onset_model, arrow_model, modes=(mode,), decoding=cfg, device=device
@@ -361,6 +371,7 @@ def run_adversarial_invariance_gate(
     device: Any = "cpu",
     dry_run: bool = False,
     clip_sec: float = 0.0,
+    decoding: types.E2eDecodingConfig | None = None,
 ) -> dict[str, Any]:
     """Run eval-time adversarial audio invariance gate on an ID canary subset.
 
@@ -410,6 +421,7 @@ def run_adversarial_invariance_gate(
                 mode=mode,
                 device=device,
                 seed=seed,
+                decoding=decoding,
             )
 
         cb = _model_eval
