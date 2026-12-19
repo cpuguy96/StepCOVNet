@@ -7,6 +7,7 @@ import ctypes
 import gc
 import hashlib
 import json
+import math
 import os
 import pathlib
 import shutil
@@ -23,11 +24,17 @@ from stepcovnet.stage2 import config, constants, motif
 from stepcovnet.stage2.datasets import chart as chart_mod
 
 AUX_CACHE_ENV_VAR = "STEPCOVNET_AUX_CACHE_DIR"
+POOLED_MMAP_ENV_VAR = "STEPCOVNET_POOLED_MMAP"
+POOLED_RAM_HEADROOM_GIB_ENV_VAR = "STEPCOVNET_POOLED_RAM_HEADROOM_GIB"
 MIN_POOLED_CACHE_FREE_BYTES = 8 * 1024 * 1024 * 1024
-_POOLED_RAM_HEADROOM_BYTES = 8 * 1024 * 1024 * 1024
+_POOLED_RAM_HEADROOM_BYTES = 16 * 1024 * 1024 * 1024
 _POOLED_MMAP_MIN_BYTES = 2 * 1024 * 1024 * 1024
+_POOLED_RAM_LOG_MIN_BYTES = 512 * 1024 * 1024
 _CACHE_SCHEMA_VERSION = 1
 _DISABLE_ENV_VALUES = frozenset({"0", "false", "no", "off", "disable", "disabled"})
+_ENABLE_ENV_VALUES = frozenset(
+    {"1", "true", "yes", "on", "enable", "enabled", "always"}
+)
 
 
 def _available_ram_bytes() -> int | None:
@@ -51,12 +58,54 @@ def _available_ram_bytes() -> int | None:
     return None
 
 
+def _pooled_ram_headroom_bytes() -> int:
+    """Return host RAM headroom floor for keeping ``.pooled.npy`` in RAM."""
+    raw = os.environ.get(POOLED_RAM_HEADROOM_GIB_ENV_VAR)
+    if raw is not None:
+        stripped = raw.strip()
+        if stripped:
+            try:
+                gib = float(stripped)
+            except ValueError:
+                gib = -1.0
+            if math.isfinite(gib) and gib >= 0.0:
+                return int(gib * float(1024**3))
+    return _POOLED_RAM_HEADROOM_BYTES
+
+
+def _advise_dontneed(path: pathlib.Path) -> bool:
+    """Drop OS page-cache pages for ``path`` via ``POSIX_FADV_DONTNEED``."""
+    fadvise = getattr(os, "posix_fadvise", None)
+    advice = getattr(os, "POSIX_FADV_DONTNEED", None)
+    if fadvise is None or advice is None:
+        return False
+    try:
+        fd = os.open(str(path), os.O_RDONLY)
+        try:
+            fadvise(fd, 0, 0, int(advice))
+        finally:
+            os.close(fd)
+        return True
+    except OSError:
+        return False
+
+
+def _malloc_trim() -> None:
+    """Run Python GC and best-effort glibc ``malloc_trim(0)``."""
+    gc.collect()
+    with contextlib.suppress(OSError, AttributeError):
+        ctypes.CDLL("libc.so.6").malloc_trim(0)
+
+
 def _should_mmap_pooled(
     pooled_path: pathlib.Path,
     *,
     already_in_ram: bool = False,
 ) -> bool:
-    """Use read-only ``mmap`` when keeping ``.pooled.npy`` in RAM leaves <8 GiB free.
+    """Use read-only ``mmap`` when keeping ``.pooled.npy`` leaves too little RAM.
+
+    Honors ``STEPCOVNET_POOLED_MMAP`` (``1`` forces mmap, ``0`` forces RAM)
+    and ``STEPCOVNET_POOLED_RAM_HEADROOM_GIB`` (default ``16 GiB`` headroom).
 
     Args:
         pooled_path: Path to the ``.pooled.npy`` bundle on disk.
@@ -67,16 +116,24 @@ def _should_mmap_pooled(
         True if the bundle should be mapped read-only from disk instead of kept
         or loaded directly in RAM.
     """
+    override = os.environ.get(POOLED_MMAP_ENV_VAR)
+    if override is not None:
+        low = override.strip().lower()
+        if low in _ENABLE_ENV_VALUES:
+            return True
+        if low in _DISABLE_ENV_VALUES or low == "never":
+            return False
     try:
         size_bytes = int(pooled_path.stat().st_size)
     except OSError:
         return False
+    headroom = _pooled_ram_headroom_bytes()
     avail = _available_ram_bytes()
     if avail is None or avail <= 0:
         return (not already_in_ram) and (size_bytes >= _POOLED_MMAP_MIN_BYTES)
     if already_in_ram:
-        return avail < _POOLED_RAM_HEADROOM_BYTES
-    return (avail - size_bytes) < _POOLED_RAM_HEADROOM_BYTES
+        return avail < headroom
+    return (avail - size_bytes) < headroom
 
 
 def _default_cache_dir() -> pathlib.Path:
@@ -478,6 +535,12 @@ def _load_pooled_bundle(
     )
     r_key = int(dataset_config.audio_radius)
 
+    try:
+        size_bytes = int(pooled_path.stat().st_size)
+    except OSError:
+        size_bytes = 0
+    avail_before = _available_ram_bytes()
+    headroom_bytes = _pooled_ram_headroom_bytes()
     use_mmap = force_mmap or _should_mmap_pooled(pooled_path)
     try:
         pooled_all = np.load(
@@ -487,6 +550,25 @@ def _load_pooled_bundle(
         )
     except (OSError, ValueError, EOFError):
         return False
+
+    dropped_page_cache = False
+    if not use_mmap:
+        dropped_page_cache = _advise_dontneed(pooled_path)
+        if size_bytes >= _POOLED_MMAP_MIN_BYTES:
+            _malloc_trim()
+    if size_bytes >= _POOLED_RAM_LOG_MIN_BYTES:
+        avail_str = (
+            f"{avail_before / float(1024**3):.2f}GiB"
+            if avail_before is not None
+            else "unknown"
+        )
+        print(
+            f"[selection_aux] pooled load mode={'mmap' if use_mmap else 'ram'} "
+            f"size={size_bytes / float(1024**3):.2f}GiB avail={avail_str} "
+            f"headroom={headroom_bytes / float(1024**3):.1f}GiB "
+            f"fadvise_dontneed={dropped_page_cache}",
+            flush=True,
+        )
 
     if (
         pooled_all.ndim < 3
@@ -708,9 +790,10 @@ def save_cached_aux(
                                 dataset_config,
                                 force_mmap=True,
                             ):
-                                gc.collect()
-                                with contextlib.suppress(OSError, AttributeError):
-                                    ctypes.CDLL("libc.so.6").malloc_trim(0)
+                                _malloc_trim()
+                        else:
+                            _advise_dontneed(pooled_path)
+                            _malloc_trim()
                     except OSError:
                         pooled_saved = False
 
@@ -720,6 +803,8 @@ def save_cached_aux(
 __all__ = [
     "AUX_CACHE_ENV_VAR",
     "MIN_POOLED_CACHE_FREE_BYTES",
+    "POOLED_MMAP_ENV_VAR",
+    "POOLED_RAM_HEADROOM_GIB_ENV_VAR",
     "build_cache_key",
     "resolve_cache_dir",
     "save_cached_aux",

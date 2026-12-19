@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import pathlib
 from unittest import mock
 
@@ -135,3 +136,126 @@ def test_save_cached_aux_evicts_to_mmap_when_ram_headroom_is_low(
     assert ch._ddcl_mert_pooled_cache is not None
     assert isinstance(ch._ddcl_mert_pooled_cache[1], np.memmap)
     ch._ddcl_mert_pooled_cache = None
+
+
+def test_should_mmap_pooled_respects_env_overrides(
+    tmp_path: pathlib.Path,
+) -> None:
+    target = tmp_path / "bundle.pooled.npy"
+    target.write_bytes(b"x")
+    fake_stat = mock.Mock(st_size=13 * _GIB)
+    with (
+        mock.patch.object(pathlib.Path, "stat", return_value=fake_stat),
+        mock.patch.object(
+            aux_disk_cache, "_available_ram_bytes", return_value=47 * _GIB
+        ),
+        mock.patch.dict(os.environ, {aux_disk_cache.POOLED_MMAP_ENV_VAR: "1"}),
+    ):
+        assert aux_disk_cache._should_mmap_pooled(target) is True
+        assert aux_disk_cache._should_mmap_pooled(target, already_in_ram=True) is True
+    with (
+        mock.patch.object(pathlib.Path, "stat", return_value=fake_stat),
+        mock.patch.object(
+            aux_disk_cache, "_available_ram_bytes", return_value=6 * _GIB
+        ),
+        mock.patch.dict(os.environ, {aux_disk_cache.POOLED_MMAP_ENV_VAR: "0"}),
+    ):
+        assert aux_disk_cache._should_mmap_pooled(target) is False
+    with (
+        mock.patch.object(pathlib.Path, "stat", return_value=fake_stat),
+        mock.patch.object(
+            aux_disk_cache, "_available_ram_bytes", return_value=40 * _GIB
+        ),
+        mock.patch.dict(
+            os.environ,
+            {aux_disk_cache.POOLED_RAM_HEADROOM_GIB_ENV_VAR: "30"},
+        ),
+    ):
+        assert aux_disk_cache._should_mmap_pooled(target) is True
+    with (
+        mock.patch.object(pathlib.Path, "stat", return_value=fake_stat),
+        mock.patch.object(
+            aux_disk_cache, "_available_ram_bytes", return_value=40 * _GIB
+        ),
+        mock.patch.dict(
+            os.environ,
+            {aux_disk_cache.POOLED_RAM_HEADROOM_GIB_ENV_VAR: "not-a-number"},
+        ),
+    ):
+        assert aux_disk_cache._should_mmap_pooled(target) is False
+
+
+def test_load_pooled_bundle_drops_page_cache_only_for_ram_load(
+    tmp_path: pathlib.Path,
+) -> None:
+    ch = _make_chart(8)
+    pooled_arr = ch._ddcl_mert_pooled_cache[1]  # type: ignore[index]
+    pooled_path = tmp_path / "k3.pooled.npy"
+    np.save(pooled_path, pooled_arr)
+    ds_cfg = config.SelectionDatasetConfig(
+        training_index_path="unused.json",
+        data_root="unused",
+        audio_feature_type="mert",
+        audio_radius=2,
+        audio_cache_dtype="float16",
+    )
+    with (
+        mock.patch.object(
+            aux_disk_cache, "_available_ram_bytes", return_value=47 * _GIB
+        ),
+        mock.patch.object(
+            aux_disk_cache, "_advise_dontneed", return_value=True
+        ) as spy_advise,
+    ):
+        ok = aux_disk_cache._load_pooled_bundle(pooled_path, [ch], ds_cfg)
+    assert ok is True
+    assert spy_advise.call_count == 1
+    assert ch._ddcl_mert_pooled_cache is not None
+    assert not isinstance(ch._ddcl_mert_pooled_cache[1], np.memmap)
+
+    with mock.patch.object(
+        aux_disk_cache, "_advise_dontneed", return_value=True
+    ) as spy_advise_mmap:
+        ok_mmap = aux_disk_cache._load_pooled_bundle(
+            pooled_path, [ch], ds_cfg, force_mmap=True
+        )
+    assert ok_mmap is True
+    assert spy_advise_mmap.call_count == 0
+    assert ch._ddcl_mert_pooled_cache is not None
+    assert isinstance(ch._ddcl_mert_pooled_cache[1], np.memmap)
+    ch._ddcl_mert_pooled_cache = None
+
+
+def test_save_cached_aux_drops_page_cache_when_staying_in_ram(
+    tmp_path: pathlib.Path,
+) -> None:
+    ch = _make_chart(8)
+    ds_cfg = config.SelectionDatasetConfig(
+        training_index_path="unused.json",
+        data_root="unused",
+        audio_feature_type="mert",
+        audio_radius=2,
+        audio_cache_dtype="float16",
+    )
+    fake_usage = mock.Mock(free=50 * _GIB)
+    with (
+        mock.patch.object(aux_disk_cache.shutil, "disk_usage", return_value=fake_usage),
+        mock.patch.object(
+            aux_disk_cache, "_available_ram_bytes", return_value=32 * _GIB
+        ),
+        mock.patch.object(
+            aux_disk_cache, "_advise_dontneed", return_value=True
+        ) as spy_advise,
+    ):
+        _core_saved, pooled_saved = aux_disk_cache.save_cached_aux(
+            tmp_path,
+            "k4",
+            [ch],
+            ds_cfg,
+            motif_k=0,
+            need_pooled=True,
+        )
+    assert pooled_saved is True
+    assert spy_advise.call_count == 1
+    assert ch._ddcl_mert_pooled_cache is not None
+    assert not isinstance(ch._ddcl_mert_pooled_cache[1], np.memmap)
