@@ -27,20 +27,17 @@ REPO = pathlib.Path(__file__).resolve().parents[1]
 DEFAULT_BASELINE_REL = pathlib.PurePosixPath("configs/ci/mock_hygiene_baseline.json")
 _PREFILTER_TOKENS = ("patch", "setattr")
 _SPECCED_KWARGS = frozenset({"autospec", "spec_set"})
-_REPLACEMENT_KWARGS = frozenset({"new", "new_callable"})
+_SPEC_KWARGS = frozenset({"spec", "spec_set"})
+_DEFAULT_NAMES = frozenset({"DEFAULT"})
+_MULTIPLE_META_KWARGS = frozenset(
+    {"autospec", "spec", "spec_set", "create", "new_callable"}
+)
+_MOCK_FACTORY_NAMES = frozenset({"Mock", "MagicMock", "AsyncMock"})
 
 
 @dataclasses.dataclass(frozen=True)
 class MockFinding:
-    """Single mock-hygiene violation discovered in a test file.
-
-    Attributes:
-        rel_posix: Repo-relative POSIX path to the test file.
-        lineno: 1-based source line number of the call expression.
-        col: 0-based column offset of the call expression.
-        kind: Either ``"private_patches"`` or ``"unspecced_patches"``.
-        detail: Concise human-readable description of the call target.
-    """
+    """Single mock-hygiene violation discovered in a test file."""
 
     rel_posix: str
     lineno: int
@@ -51,12 +48,7 @@ class MockFinding:
 
 @dataclasses.dataclass(frozen=True)
 class FileMockCounts:
-    """Per-file counts for tracked mock-hygiene anti-patterns.
-
-    Attributes:
-        private_patches: Count of private-helper (``_foo``) patches.
-        unspecced_patches: Count of un-specced ``patch`` / ``patch.object`` calls.
-    """
+    """Per-file counts for tracked mock-hygiene anti-patterns."""
 
     private_patches: int = 0
     unspecced_patches: int = 0
@@ -70,16 +62,7 @@ class FileMockCounts:
 
 @dataclasses.dataclass(frozen=True)
 class RatchetResult:
-    """Outcome of comparing scanned test files against a ratchet baseline.
-
-    Attributes:
-        total_files: Number of ``tests/**/*_test.py`` files discovered.
-        scanned_files: Number of files that required AST parsing.
-        counts_by_file: Mapping of repo-relative POSIX path to counts (non-zero only).
-        findings_by_file: Mapping of repo-relative POSIX path to findings list.
-        regressions: Sorted repo-relative paths exceeding their baseline counts.
-        improvements: Sorted repo-relative paths strictly below their baseline counts.
-    """
+    """Outcome of comparing scanned test files against a ratchet baseline."""
 
     total_files: int
     scanned_files: int
@@ -112,19 +95,11 @@ def _kwarg_node(call: ast.Call, name: str) -> ast.AST | None:
 
 def _is_patch_func(node: ast.AST) -> bool:
     """Return True for ``patch``, ``mock.patch``, or ``unittest.mock.patch``."""
-    if isinstance(node, ast.Name):
-        return node.id == "patch"
-    if isinstance(node, ast.Attribute) and node.attr == "patch":
-        if isinstance(node.value, ast.Name) and node.value.id == "mock":
-            return True
-        if (
-            isinstance(node.value, ast.Attribute)
-            and node.value.attr == "mock"
-            and isinstance(node.value.value, ast.Name)
-            and node.value.value.id == "unittest"
-        ):
-            return True
-    return False
+    return (isinstance(node, ast.Name) and node.id == "patch") or (
+        isinstance(node, ast.Attribute)
+        and node.attr == "patch"
+        and _is_mock_module(node.value)
+    )
 
 
 def _is_monkeypatch_setattr(node: ast.AST) -> bool:
@@ -135,135 +110,167 @@ def _is_monkeypatch_setattr(node: ast.AST) -> bool:
     return isinstance(node.value, ast.Attribute) and node.value.attr == "monkeypatch"
 
 
-def _has_spec_or_replacement(call: ast.Call, *, positional_new_idx: int) -> bool:
-    if len(call.args) > positional_new_idx:
+def _is_mock_module(node: ast.AST) -> bool:
+    if isinstance(node, ast.Name) and node.id == "mock":
         return True
-    for kw in call.keywords:
-        if kw.arg in _REPLACEMENT_KWARGS:
+    return (
+        isinstance(node, ast.Attribute)
+        and node.attr == "mock"
+        and isinstance(node.value, ast.Name)
+        and node.value.id == "unittest"
+    )
+
+
+def _is_mock_symbol(node: ast.AST, names: frozenset[str]) -> bool:
+    if isinstance(node, ast.Name):
+        return node.id in names
+    return (
+        isinstance(node, ast.Attribute)
+        and node.attr in names
+        and _is_mock_module(node.value)
+    )
+
+
+def _has_truthy_kwarg(call: ast.Call, names: frozenset[str]) -> bool:
+    return any(
+        kw.arg in names
+        and not (isinstance(kw.value, ast.Constant) and kw.value.value in (False, None))
+        for kw in call.keywords
+    )
+
+
+def _is_unspecced_mock_call(node: ast.AST) -> bool:
+    return (
+        isinstance(node, ast.Call)
+        and _is_mock_symbol(node.func, _MOCK_FACTORY_NAMES)
+        and not _has_truthy_kwarg(node, _SPEC_KWARGS)
+    )
+
+
+def _has_spec_or_replacement(call: ast.Call, *, positional_new_idx: int) -> bool:
+    new_node = (
+        call.args[positional_new_idx]
+        if len(call.args) > positional_new_idx
+        else _kwarg_node(call, "new")
+    )
+    if new_node is not None:
+        if _is_unspecced_mock_call(new_node):
+            return False
+        if not _is_mock_symbol(new_node, _DEFAULT_NAMES):
             return True
-        if kw.arg in _SPECCED_KWARGS and not (
-            isinstance(kw.value, ast.Constant) and kw.value.value in (False, None)
-        ):
-            return True
-    return False
+    elif _kwarg_node(call, "new_callable") is not None:
+        return True
+    return _has_truthy_kwarg(call, _SPECCED_KWARGS)
+
+
+def _extract_setattr_target(node: ast.Call) -> tuple[str | None, str]:
+    target_node = node.args[0] if len(node.args) >= 1 else _kwarg_node(node, "target")
+    name_node = node.args[1] if len(node.args) >= 2 else _kwarg_node(node, "name")
+    value_node = node.args[2] if len(node.args) >= 3 else _kwarg_node(node, "value")
+    if value_node is not None:
+        raw_attr = _str_constant(name_node)
+        return raw_attr, f'monkeypatch.setattr(..., "{raw_attr}", ...)'
+    raw_target = _str_constant(target_node)
+    if raw_target is not None and "." in raw_target:
+        return raw_target.rsplit(".", 1)[
+            -1
+        ], f'monkeypatch.setattr("{raw_target}", ...)'
+    kw_name = _kwarg_node(node, "name")
+    if kw_name is not None:
+        raw_attr = _str_constant(kw_name)
+        return raw_attr, f'monkeypatch.setattr(..., name="{raw_attr}")'
+    return None, ""
+
+
+def _patch_findings(
+    rel: str, node: ast.Call, *, attr: str | None, detail: str, pos_idx: int
+) -> list[MockFinding]:
+    ln, col = node.lineno, node.col_offset
+    out: list[MockFinding] = []
+    if attr is not None and _is_private_attr(attr):
+        out.append(MockFinding(rel, ln, col, "private_patches", detail))
+    if not _has_spec_or_replacement(node, positional_new_idx=pos_idx):
+        msg = f"{detail} missing autospec=True/spec_set=True"
+        out.append(MockFinding(rel, ln, col, "unspecced_patches", msg))
+    return out
 
 
 def scan_source(source: str, rel_posix: str) -> list[MockFinding]:
-    """AST-scan Python test source text for mock-hygiene anti-patterns.
-
-    Args:
-        source: UTF-8 source text of a test module.
-        rel_posix: Repo-relative POSIX path used in diagnostics.
-
-    Returns:
-        Sorted list of ``MockFinding`` entries for ``source``.
-    """
+    """AST-scan Python test source text for mock-hygiene anti-patterns."""
     if not any(tok in source for tok in _PREFILTER_TOKENS):
         return []
-    tree = ast.parse(source, filename=rel_posix)
     findings: list[MockFinding] = []
-    for node in ast.walk(tree):
+    for node in ast.walk(ast.parse(source, filename=rel_posix)):
         if not isinstance(node, ast.Call):
             continue
-        func = node.func
+        func, ln, col = node.func, node.lineno, node.col_offset
         if _is_monkeypatch_setattr(func):
-            target_attr: str | None = None
-            detail = ""
-            if len(node.args) == 2:
-                raw_target = _str_constant(node.args[0])
-                if raw_target is not None:
-                    target_attr = raw_target.rsplit(".", 1)[-1]
-                    detail = f'monkeypatch.setattr("{raw_target}", ...)'
-            elif len(node.args) >= 3:
-                raw_attr = _str_constant(node.args[1])
-                if raw_attr is not None:
-                    target_attr = raw_attr
-                    detail = f'monkeypatch.setattr(..., "{raw_attr}", ...)'
-            if target_attr is not None and _is_private_attr(target_attr):
+            attr, detail = _extract_setattr_target(node)
+            if attr is not None and _is_private_attr(attr):
                 findings.append(
-                    MockFinding(
-                        rel_posix=rel_posix,
-                        lineno=node.lineno,
-                        col=node.col_offset,
-                        kind="private_patches",
-                        detail=detail,
-                    )
+                    MockFinding(rel_posix, ln, col, "private_patches", detail)
                 )
-            continue
-
-        if _is_patch_func(func):
-            raw_target = (
+        elif _is_patch_func(func):
+            raw = (
                 _str_constant(node.args[0])
                 if node.args
                 else _str_constant(_kwarg_node(node, "target"))
             )
-            if raw_target is not None:
-                attr = raw_target.rsplit(".", 1)[-1]
-                if _is_private_attr(attr):
-                    findings.append(
-                        MockFinding(
-                            rel_posix=rel_posix,
-                            lineno=node.lineno,
-                            col=node.col_offset,
-                            kind="private_patches",
-                            detail=f'patch("{raw_target}")',
-                        )
-                    )
-            if not _has_spec_or_replacement(node, positional_new_idx=1):
-                label = raw_target or "<dynamic>"
-                findings.append(
-                    MockFinding(
-                        rel_posix=rel_posix,
-                        lineno=node.lineno,
-                        col=node.col_offset,
-                        kind="unspecced_patches",
-                        detail=f'patch("{label}") missing autospec=True/spec_set=True',
-                    )
-                )
-            continue
-
-        if (
-            isinstance(func, ast.Attribute)
-            and func.attr == "object"
-            and _is_patch_func(func.value)
-        ):
-            raw_attr = (
-                _str_constant(node.args[1])
-                if len(node.args) >= 2
-                else _str_constant(_kwarg_node(node, "attribute"))
+            a = raw.rsplit(".", 1)[-1] if raw is not None else None
+            d = f'patch("{raw or "<dynamic>"}")'
+            findings.extend(
+                _patch_findings(rel_posix, node, attr=a, detail=d, pos_idx=1)
             )
-            if raw_attr is not None and _is_private_attr(raw_attr):
-                findings.append(
-                    MockFinding(
-                        rel_posix=rel_posix,
-                        lineno=node.lineno,
-                        col=node.col_offset,
-                        kind="private_patches",
-                        detail=f'patch.object(..., "{raw_attr}")',
-                    )
+        elif isinstance(func, ast.Attribute) and _is_patch_func(func.value):
+            if func.attr == "object":
+                raw = (
+                    _str_constant(node.args[1])
+                    if len(node.args) >= 2
+                    else _str_constant(_kwarg_node(node, "attribute"))
                 )
-            if not _has_spec_or_replacement(node, positional_new_idx=2):
-                label = raw_attr or "<dynamic>"
-                findings.append(
-                    MockFinding(
-                        rel_posix=rel_posix,
-                        lineno=node.lineno,
-                        col=node.col_offset,
-                        kind="unspecced_patches",
-                        detail=f'patch.object(..., "{label}") missing autospec=True/spec_set=True',
-                    )
+                d = f'patch.object(..., "{raw or "<dynamic>"}")'
+                findings.extend(
+                    _patch_findings(rel_posix, node, attr=raw, detail=d, pos_idx=2)
                 )
-
+            elif func.attr == "multiple":
+                has_spec = _has_truthy_kwarg(node, _SPECCED_KWARGS)
+                for kw in node.keywords:
+                    if kw.arg is None or kw.arg in _MULTIPLE_META_KWARGS:
+                        continue
+                    d = f"patch.multiple(..., {kw.arg}=...)"
+                    if _is_private_attr(kw.arg):
+                        findings.append(
+                            MockFinding(rel_posix, ln, col, "private_patches", d)
+                        )
+                    if _is_unspecced_mock_call(kw.value) or (
+                        _is_mock_symbol(kw.value, _DEFAULT_NAMES) and not has_spec
+                    ):
+                        findings.append(
+                            MockFinding(
+                                rel_posix,
+                                ln,
+                                col,
+                                "unspecced_patches",
+                                f"{d} missing autospec=True/spec_set=True",
+                            )
+                        )
     findings.sort(key=lambda f: (f.lineno, f.col, f.kind))
     return findings
 
 
 def iter_test_files(repo_root: pathlib.Path) -> list[pathlib.Path]:
-    """Return sorted ``tests/**/*_test.py`` paths under ``repo_root``."""
+    """Return sorted ``tests/**/*_test.py`` and ``tests/**/test_*.py`` paths."""
     tests_dir = repo_root / "tests"
     if not tests_dir.is_dir():
         return []
-    return sorted(p for p in tests_dir.rglob("*_test.py") if p.is_file())
+    return sorted(
+        {
+            p
+            for pat in ("*_test.py", "test_*.py")
+            for p in tests_dir.rglob(pat)
+            if p.is_file()
+        }
+    )
 
 
 def load_baseline(baseline_path: pathlib.Path) -> dict[str, FileMockCounts]:

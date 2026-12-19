@@ -465,6 +465,28 @@ class AuditFixtureTest(unittest.TestCase):
                 errs2,
             )
 
+            # Real path containing "NN" (like src/INNER.py) must NOT be skipped;
+            # overly broad single words (code/path/config/rule) alone must fail causal check.
+            nn_jrn = jrn_dir / "JRN-20261219-04.md"
+            nn_jrn.write_text(
+                "| **Root cause** | The code path had a config rule issue that caused drift in output. |\n"
+                "| **Artifact** | `src/INNER.py`, `docs/agents/journal/JRN-YYYYMMDD-NN.md` |\n",
+                encoding="utf-8",
+            )
+            errs3 = brain._validate_recent_journal_receipts(root)
+            self.assertTrue(
+                any("JRN-20261219-04.md" in e and "non-causal" in e for e in errs3),
+                errs3,
+            )
+            self.assertTrue(
+                any("JRN-20261219-04.md" in e and "src/INNER.py" in e for e in errs3),
+                errs3,
+            )
+            self.assertFalse(
+                any("JRN-YYYYMMDD-NN.md" in e for e in errs3),
+                errs3,
+            )
+
     def test_live_repo_passes_audit_agent_brain(self) -> None:
         out = io.StringIO()
         with contextlib.redirect_stdout(out):

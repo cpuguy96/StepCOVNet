@@ -91,7 +91,8 @@ def handle_pre_tool_use(payload: dict[str, Any]) -> dict[str, Any]:
 
     if _POWERSHELL_RE.search(cmd):
         return {"decision": "allow"}
-    if _COLAB_EXEC_RE.search(cmd) and not _OS_TIMEOUT_RE.search(cmd):
+    segs = _h.split_shell_segments(cmd)
+    if any(_COLAB_EXEC_RE.search(s) and not _OS_TIMEOUT_RE.search(s) for s in segs):
         return {
             "decision": "deny",
             "reason": (

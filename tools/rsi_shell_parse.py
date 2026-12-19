@@ -1,0 +1,253 @@
+"""Stdlib-only quote/heredoc-aware shell splitter and git invocation parser."""
+
+from __future__ import annotations
+
+import os
+import pathlib
+import re
+import shlex
+
+_SKIP_PUSH_FLAGS = frozenset({"--dry-run", "--help", "-h", "-n"})
+_SKIP_COMMIT_FLAGS = frozenset({"--dry-run", "--help", "-h"})
+_GIT_VALUE_GLOBAL_OPTS = frozenset(
+    {
+        "-C",
+        "-c",
+        "--git-dir",
+        "--work-tree",
+        "--namespace",
+        "--super-prefix",
+        "--config-env",
+    }
+)
+_GIT_INFO_OPTS = frozenset({"--help", "-h", "--version", "-v"})
+_ENV_VALUE_OPTS = frozenset({"-u", "--unset", "-C", "--chdir", "-S", "--split-string"})
+_COMMIT_VALUE_OPTS = frozenset(
+    {
+        "-m",
+        "--message",
+        "-F",
+        "--file",
+        "-C",
+        "--reuse-message",
+        "-c",
+        "--reedit-message",
+        "--author",
+        "--date",
+        "--template",
+        "-t",
+        "--fixup",
+        "--squash",
+        "--cleanup",
+        "--trailer",
+        "--pathspec-from-file",
+        "--strategy",
+        "-s",
+        "--strategy-option",
+        "-X",
+        "--into-name",
+    }
+)
+_ENV_ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=(.*)$")
+_HEREDOC_OP_RE = re.compile(r"<<(-?)\s*(['\"]?)([A-Za-z0-9_.-]+)\2")
+
+
+def split_shell_segments(cmd: str) -> list[str]:
+    """Split shell command into segments, ignoring quotes, comments, and heredocs."""
+    segments: list[str] = []
+    buf: list[str] = []
+    quote: str | None = None
+    pending_heredocs: list[tuple[str, bool]] = []
+    i = 0
+    n = len(cmd)
+
+    def _flush() -> None:
+        seg = "".join(buf).strip()
+        if seg:
+            segments.append(seg)
+        buf.clear()
+
+    while i < n:
+        ch = cmd[i]
+        if quote == "'":
+            buf.append(ch)
+            if ch == "'":
+                quote = None
+            i += 1
+            continue
+        if quote == '"':
+            buf.append(ch)
+            if ch == "\\" and i + 1 < n:
+                buf.append(cmd[i + 1])
+                i += 2
+                continue
+            if ch == '"':
+                quote = None
+            i += 1
+            continue
+        if ch == "\\" and i + 1 < n:
+            buf.append(ch)
+            buf.append(cmd[i + 1])
+            i += 2
+            continue
+        if ch in ("'", '"'):
+            quote = ch
+            buf.append(ch)
+            i += 1
+            continue
+        if ch == "#" and (not buf or buf[-1].isspace()):
+            while i < n and cmd[i] != "\n":
+                i += 1
+            continue
+        if (
+            ch == "<"
+            and i + 1 < n
+            and cmd[i + 1] == "<"
+            and (m_hd := _HEREDOC_OP_RE.match(cmd, i))
+        ):
+            pending_heredocs.append((m_hd.group(3), m_hd.group(1) == "-"))
+            buf.append(m_hd.group(0))
+            i = m_hd.end()
+            continue
+        if ch in (";", "\n"):
+            _flush()
+            i += 1
+            if ch == "\n" and pending_heredocs:
+                for delim, strip_tabs in pending_heredocs:
+                    while i < n:
+                        nl = cmd.find("\n", i)
+                        line = cmd[i:] if nl == -1 else cmd[i:nl]
+                        i = n if nl == -1 else nl + 1
+                        cmp_line = line.lstrip("\t") if strip_tabs else line
+                        if cmp_line == delim:
+                            break
+                pending_heredocs.clear()
+            continue
+        if ch in ("&", "|") and i + 1 < n and cmd[i + 1] == ch:
+            _flush()
+            i += 2
+            continue
+        if ch == "|":
+            _flush()
+            i += 1
+            continue
+        buf.append(ch)
+        i += 1
+    _flush()
+    return segments
+
+
+def _tokenize_segment(seg: str) -> list[str]:
+    try:
+        return shlex.split(seg, comments=False, posix=True)
+    except ValueError:
+        return seg.split()
+
+
+def parse_git_invocation(seg: str) -> tuple[dict[str, str], str, list[str]] | None:
+    """Return ``(env_vars, subcmd, rest)`` if ``seg`` executes git, else ``None``."""
+    tokens = _tokenize_segment(seg)
+    env_vars: dict[str, str] = {}
+    i = 0
+    while i < len(tokens):
+        tok = tokens[i]
+        if m_env := _ENV_ASSIGN_RE.match(tok):
+            env_vars[tok.split("=", 1)[0]] = m_env.group(1)
+            i += 1
+            continue
+        if tok == "command":
+            i += 1
+            while i < len(tokens) and tokens[i].startswith("-") and tokens[i] != "--":
+                if "v" in tokens[i] or "V" in tokens[i]:
+                    return None
+                i += 1
+            if i < len(tokens) and tokens[i] == "--":
+                i += 1
+            continue
+        if tok == "env":
+            i += 1
+            while i < len(tokens):
+                et = tokens[i]
+                if et == "--":
+                    i += 1
+                    break
+                if et in _ENV_VALUE_OPTS:
+                    i += 2
+                    continue
+                if et.startswith("-"):
+                    i += 1
+                    continue
+                if m_env := _ENV_ASSIGN_RE.match(et):
+                    env_vars[et.split("=", 1)[0]] = m_env.group(1)
+                    i += 1
+                    continue
+                break
+            continue
+        break
+    if i >= len(tokens) or pathlib.PurePosixPath(tokens[i]).name != "git":
+        return None
+    i += 1
+    while i < len(tokens):
+        gt = tokens[i]
+        if gt in _GIT_INFO_OPTS:
+            return None
+        if gt in _GIT_VALUE_GLOBAL_OPTS:
+            i += 2
+            continue
+        if gt.startswith("-") and gt != "--":
+            i += 1
+            continue
+        return (env_vars, gt, tokens[i + 1 :])
+    return None
+
+
+def has_skip_flag(
+    args: list[str],
+    *,
+    skip_flags: frozenset[str],
+    value_opts: frozenset[str] = frozenset(),
+) -> bool:
+    """Return True if any non-message, pre-``--`` flag is in ``skip_flags``."""
+    i = 0
+    while i < len(args):
+        tok = args[i]
+        if tok == "--":
+            break
+        if tok in value_opts:
+            i += 2
+            continue
+        if tok in skip_flags:
+            return True
+        i += 1
+    return False
+
+
+def needs_blind_audit_for_push(cmd: str) -> bool:
+    """Return True when ``cmd`` runs a real ``git push`` without skip flags/env."""
+    if os.environ.get("STEPCOVNET_SKIP_BLIND_AUDIT_HOOK", "").strip() == "1":
+        return False
+    for seg in split_shell_segments(cmd):
+        parsed = parse_git_invocation(seg)
+        if parsed is None:
+            continue
+        env_vars, subcmd, rest = parsed
+        if subcmd != "push" or has_skip_flag(rest, skip_flags=_SKIP_PUSH_FLAGS):
+            continue
+        if env_vars.get("STEPCOVNET_SKIP_BLIND_AUDIT_HOOK", "").strip() == "1":
+            continue
+        return True
+    return False
+
+
+def is_git_commit_like_command(cmd: str) -> bool:
+    """Return True when ``cmd`` executes ``git commit``, ``cherry-pick``, or ``merge``."""
+    for seg in split_shell_segments(cmd):
+        parsed = parse_git_invocation(seg)
+        if parsed is None:
+            continue
+        _, subcmd, rest = parsed
+        if subcmd in {"commit", "cherry-pick", "merge"} and not has_skip_flag(
+            rest, skip_flags=_SKIP_COMMIT_FLAGS, value_opts=_COMMIT_VALUE_OPTS
+        ):
+            return True
+    return False

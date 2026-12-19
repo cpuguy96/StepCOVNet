@@ -3,12 +3,25 @@
 from __future__ import annotations
 
 import json
-import os
 import pathlib
 import re
 from typing import Any
 
+from tools.rsi_shell_parse import (
+    is_git_commit_like_command,
+    needs_blind_audit_for_push,
+    split_shell_segments,
+)
+
+__all__ = [
+    "is_git_commit_like_command",
+    "needs_blind_audit_for_push",
+    "split_shell_segments",
+]
+
 TAIL_READ_BYTES = 262_144
+AUDIT_CHUNK_BYTES = 262_144
+MAX_AUDIT_SCAN_BYTES = 1_048_576
 
 CMD_EXIT_RE = re.compile(r"Command exited with code (-?\d+)\.")
 TASK_RESULT_RE = re.compile(r'Task id "[^"]+" finished with result:')
@@ -69,17 +82,9 @@ USER_REQUEST_TAG_RE = re.compile(
     r"<USER_REQUEST>\s*(.*?)\s*</USER_REQUEST>", re.DOTALL | re.I
 )
 
-_CMD_SEGMENT_SPLIT_RE = re.compile(r"(?:&&|\|\||[;|\n])")
-_ENV_PREFIX = r"(?:[A-Za-z_][A-Za-z0-9_]*=\S+\s+)*"
-_GIT_OPTS = r"(?:-(?:C|c)\s+\S+\s+)*"
-_GIT_PUSH_SEG_RE = re.compile(rf"^\s*{_ENV_PREFIX}git\s+{_GIT_OPTS}push(?:\s|$)")
-_GIT_COMMIT_SEG_RE = re.compile(
-    rf"^\s*{_ENV_PREFIX}git\s+{_GIT_OPTS}(?:commit|cherry-pick|merge)(?:\s|$)"
-)
-_SKIP_PUSH_FLAG_RE = re.compile(r"(?:^|\s)(?:--dry-run|--help)(?:\s|$)")
-_SKIP_AUDIT_ENV_RE = re.compile(r"(?:^|\s)STEPCOVNET_SKIP_BLIND_AUDIT_HOOK=1(?:\s|$)")
+_AUDIT_MODEL_RE = re.compile(r"\b(?:pro|neon)\b")
 _CODE_PATH_RE = re.compile(
-    r"(?:(?:^|/)(?<!tests/)(?:src|scripts|tools|configs)/.+\.(?:py|json)|(?:^|/)pre_submit\.py)$"
+    r"(?:(?:^|/)(?:src|scripts|tools|configs)/.+\.(?:py|json)|(?:^|/)pre_submit\.py)$"
 )
 _AUDIT_LINE_HINTS = (
     "edit_file",
@@ -297,27 +302,11 @@ def state_file(payload: dict[str, Any]) -> pathlib.Path | None:
 def is_code_edit_path(path: str) -> bool:
     """Return True for ``.py``/``.json`` paths under code/config dirs or ``pre_submit.py``."""
     norm = path.strip().replace("\\", "/")
-    return bool(norm and _CODE_PATH_RE.search(norm))
-
-
-def needs_blind_audit_for_push(cmd: str) -> bool:
-    """Return True when ``cmd`` runs a real ``git push`` without skip flags/env."""
-    if os.environ.get(
-        "STEPCOVNET_SKIP_BLIND_AUDIT_HOOK", ""
-    ).strip() == "1" or _SKIP_AUDIT_ENV_RE.search(cmd):
+    if norm.startswith("./"):
+        norm = norm[2:]
+    if not norm or norm.startswith("tests/") or "/tests/" in norm:
         return False
-    return any(
-        _GIT_PUSH_SEG_RE.match(seg) and not _SKIP_PUSH_FLAG_RE.search(seg)
-        for seg in _CMD_SEGMENT_SPLIT_RE.split(cmd)
-    )
-
-
-def is_git_commit_like_command(cmd: str) -> bool:
-    """Return True when ``cmd`` executes ``git commit``, ``cherry-pick``, or ``merge``."""
-    return any(
-        _GIT_COMMIT_SEG_RE.match(seg) and not _SKIP_PUSH_FLAG_RE.search(seg)
-        for seg in _CMD_SEGMENT_SPLIT_RE.split(cmd)
-    )
+    return bool(_CODE_PATH_RE.search(norm))
 
 
 def _unquote_arg(value: Any) -> str:
@@ -353,46 +342,60 @@ def _classify_audit_call(call: dict[str, Any]) -> str | None:
         model = (
             _unquote_arg(args.get("Model") or args.get("model") or "").strip().lower()
         )
-        return "audit" if "pro" in model else None
+        return (
+            "audit"
+            if (model in {"pro", "neon"} or _AUDIT_MODEL_RE.search(model))
+            else None
+        )
     return None
 
 
 def check_blind_audit_status(transcript_path: str) -> tuple[bool, int | None, str]:
-    """Scan transcript for latest code mod/commit vs ``pro`` subagent audit."""
+    """Scan tail of transcript backward for latest code mod/commit vs ``pro`` audit."""
     path = pathlib.Path(transcript_path) if transcript_path else None
     if path is None or not path.is_file():
         return (True, None, "")
-    last_code_pos, last_audit_pos = (-1, -1), (-1, -1)
-    last_code_step: int | None = None
-    last_code_desc = ""
     try:
-        with path.open("r", encoding="utf-8", errors="replace") as fh:
-            for row_idx, line in enumerate(fh):
-                if "PLANNER_RESPONSE" not in line or not any(
-                    h in line for h in _AUDIT_LINE_HINTS
-                ):
-                    continue
-                try:
-                    row = json.loads(line)
-                except json.JSONDecodeError:
-                    continue
-                if not isinstance(row, dict) or row.get("type") != "PLANNER_RESPONSE":
-                    continue
-                step_idx = row.get("step_index")
-                step_num = step_idx if isinstance(step_idx, int) else row_idx
-                for call_idx, call in enumerate(row.get("tool_calls") or []):
-                    kind = (
-                        _classify_audit_call(call) if isinstance(call, dict) else None
-                    )
-                    if kind == "audit":
-                        last_audit_pos = (row_idx, call_idx)
-                    elif kind is not None:
-                        last_code_pos, last_code_step, last_code_desc = (
-                            (row_idx, call_idx),
-                            step_num,
-                            kind,
-                        )
+        pos = path.stat().st_size
+        bytes_read = 0
+        carry = b""
+        with path.open("rb") as fh:
+            while pos > 0 and bytes_read < MAX_AUDIT_SCAN_BYTES:
+                read_sz = min(AUDIT_CHUNK_BYTES, pos, MAX_AUDIT_SCAN_BYTES - bytes_read)
+                pos -= read_sz
+                fh.seek(pos)
+                chunk = fh.read(read_sz) + carry
+                bytes_read += read_sz
+                lines = chunk.split(b"\n")
+                if pos > 0 and bytes_read < MAX_AUDIT_SCAN_BYTES:
+                    carry = lines.pop(0)
+                else:
+                    carry = b""
+                for raw_line in reversed(lines):
+                    if not raw_line or b"PLANNER_RESPONSE" not in raw_line:
+                        continue
+                    line = raw_line.decode("utf-8", errors="replace")
+                    if not any(h in line for h in _AUDIT_LINE_HINTS):
+                        continue
+                    try:
+                        row = json.loads(line)
+                    except json.JSONDecodeError:
+                        continue
+                    if (
+                        not isinstance(row, dict)
+                        or row.get("type") != "PLANNER_RESPONSE"
+                    ):
+                        continue
+                    step_idx = row.get("step_index")
+                    step_num = step_idx if isinstance(step_idx, int) else 0
+                    for call in reversed(row.get("tool_calls") or []):
+                        if not isinstance(call, dict):
+                            continue
+                        kind = _classify_audit_call(call)
+                        if kind == "audit":
+                            return (True, None, "")
+                        if kind is not None:
+                            return (False, step_num, kind)
     except OSError:
         return (True, None, "")
-    ok = last_code_pos == (-1, -1) or last_audit_pos > last_code_pos
-    return (ok, last_code_step, last_code_desc)
+    return (True, None, "")

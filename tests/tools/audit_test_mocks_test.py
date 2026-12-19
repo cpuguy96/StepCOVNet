@@ -163,3 +163,48 @@ def test_live_repo_baseline_passes_under_two_seconds() -> None:
     )
     assert proc.returncode == 0, proc.stderr + proc.stdout
     assert "Checked " in proc.stdout
+
+
+def test_scan_source_flags_kwarg_setattr_multiple_unspecced_new_and_test_prefix(
+    tmp_path: pathlib.Path,
+) -> None:
+    sample = "\n".join(
+        [
+            "from unittest import mock",
+            "from unittest.mock import AsyncMock, DEFAULT, MagicMock, Mock, patch",
+            "def t(monkeypatch, m):",
+            '    monkeypatch.setattr(target=m, name="_priv", value=1)',
+            '    monkeypatch.setattr(m, name="_priv2", value=2)',
+            '    monkeypatch.setattr("pkg.mod.public", "_val")',
+            '    patch("pkg.mod.fn", new=Mock())',
+            '    patch("pkg.mod.fn", new=MagicMock())',
+            '    patch("pkg.mod.fn", new=AsyncMock())',
+            '    patch("pkg.mod.fn", new=DEFAULT)',
+            '    patch("pkg.mod.fn", MagicMock())',
+            '    patch("pkg.mod.fn", new=MagicMock(spec=object))',
+            '    patch("pkg.mod.fn", new=DEFAULT, autospec=True)',
+            "    mock.patch.multiple(m, _secret=1, pub=DEFAULT, raw=MagicMock(), ok=123)",
+            "    mock.patch.multiple(m, pub=DEFAULT, autospec=True)",
+        ]
+    )
+    findings = atm.scan_source(sample, "tests/test_sample.py")
+    by_line = [(f.lineno, f.kind) for f in findings]
+    assert by_line == [
+        (4, "private_patches"),
+        (5, "private_patches"),
+        (7, "unspecced_patches"),
+        (8, "unspecced_patches"),
+        (9, "unspecced_patches"),
+        (10, "unspecced_patches"),
+        (11, "unspecced_patches"),
+        (14, "private_patches"),
+        (14, "unspecced_patches"),
+        (14, "unspecced_patches"),
+    ]
+
+    _write(tmp_path / "tests" / "a_test.py", "")
+    _write(tmp_path / "tests" / "test_b.py", "")
+    _write(tmp_path / "tests" / "test_both_test.py", "")
+    _write(tmp_path / "tests" / "helper.py", "")
+    rels = [p.relative_to(tmp_path).as_posix() for p in atm.iter_test_files(tmp_path)]
+    assert rels == ["tests/a_test.py", "tests/test_b.py", "tests/test_both_test.py"]

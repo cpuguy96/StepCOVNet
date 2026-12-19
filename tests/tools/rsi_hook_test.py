@@ -1005,3 +1005,207 @@ def test_blind_audit_gate_decodes_double_quoted_antigravity_transcript_args(
     assert rsi_hook.dispatch_hook(_pre_tool_push_payload(transcript)) == {
         "decision": "allow"
     }
+
+
+def test_blind_audit_shell_parsing_wrappers_quotes_and_comment_bypass(
+    tmp_path: pathlib.Path,
+) -> None:
+    transcript = tmp_path / "t_shell.jsonl"
+    _write_transcript(
+        transcript,
+        [
+            {
+                "step_index": 1,
+                "type": "PLANNER_RESPONSE",
+                "tool_calls": [
+                    {"name": "edit_file", "args": {"Path": "src/stepcovnet/x.py"}}
+                ],
+            }
+        ],
+    )
+    # Quoted push/commit strings and heredoc bodies are never executed commands.
+    for safe_cmd in (
+        'echo "a; git push"',
+        "python3 -c \"print('a; git commit -m x')\"",
+        "cat <<'EOF'\ngit push origin HEAD\nEOF",
+    ):
+        assert rsi_hook.dispatch_hook(_pre_tool_push_payload(transcript, safe_cmd)) == {
+            "decision": "allow"
+        }
+
+    # Wrappers, full paths, global options, and comment-embedded skip env must ALL deny.
+    for real_push in (
+        "/usr/bin/git push origin HEAD",
+        "command git push origin HEAD",
+        "env FOO=1 git push origin HEAD",
+        "git --no-pager push origin HEAD",
+        "git -C /tmp -c core.autocrlf=false --git-dir=/tmp/.git push origin HEAD",
+        "git push origin HEAD # STEPCOVNET_SKIP_BLIND_AUDIT_HOOK=1",
+        "echo STEPCOVNET_SKIP_BLIND_AUDIT_HOOK=1 && git push origin HEAD",
+        "cat <<'EOF'\nhi\nEOF\ngit push origin HEAD",
+    ):
+        out = rsi_hook.dispatch_hook(_pre_tool_push_payload(transcript, real_push))
+        assert out["decision"] == "deny", real_push
+        assert "[RSI-HOOK:BLIND-AUDIT-REQUIRED]" in out["reason"], real_push
+
+    # Leading env assignment on the push segment itself IS allowed.
+    assert rsi_hook.dispatch_hook(
+        _pre_tool_push_payload(
+            transcript, "env STEPCOVNET_SKIP_BLIND_AUDIT_HOOK=1 git push origin HEAD"
+        )
+    ) == {"decision": "allow"}
+
+    # Quoted commit inside echo/python3 -c must NOT trigger blind audit; real wrappers and -n must.
+    _write_transcript(
+        transcript,
+        [
+            {
+                "step_index": 2,
+                "type": "PLANNER_RESPONSE",
+                "tool_calls": [
+                    {
+                        "name": "run_command",
+                        "args": {
+                            "CommandLine": "python3 -c \"print('a; git commit -m x')\""
+                        },
+                    }
+                ],
+            }
+        ],
+    )
+    assert rsi_hook.dispatch_hook(_pre_tool_push_payload(transcript)) == {
+        "decision": "allow"
+    }
+
+    _write_transcript(
+        transcript,
+        [
+            {
+                "step_index": 3,
+                "type": "PLANNER_RESPONSE",
+                "tool_calls": [
+                    {
+                        "name": "run_command",
+                        "args": {
+                            "CommandLine": '/usr/bin/git commit -n -m "--dry-run"'
+                        },
+                    }
+                ],
+            }
+        ],
+    )
+    assert (
+        rsi_hook.dispatch_hook(_pre_tool_push_payload(transcript))["decision"] == "deny"
+    )
+
+
+def test_blind_audit_ignores_tests_fixtures_and_repro_flash_model(
+    tmp_path: pathlib.Path,
+) -> None:
+    transcript = tmp_path / "t_paths.jsonl"
+    _write_transcript(
+        transcript,
+        [
+            {
+                "step_index": 1,
+                "type": "PLANNER_RESPONSE",
+                "tool_calls": [
+                    {
+                        "name": "edit_file",
+                        "args": {"Path": "tests/fixtures/configs/sample.json"},
+                    },
+                    {
+                        "name": "edit_file",
+                        "args": {"Path": "/repo/tests/fixtures/src/helper.py"},
+                    },
+                ],
+            }
+        ],
+    )
+    assert rsi_hook.dispatch_hook(_pre_tool_push_payload(transcript)) == {
+        "decision": "allow"
+    }
+
+    # Model name containing substring "pro" (like "repro-flash") must NOT count as pro audit.
+    _write_transcript(
+        transcript,
+        [
+            {
+                "step_index": 1,
+                "type": "PLANNER_RESPONSE",
+                "tool_calls": [
+                    {"name": "edit_file", "args": {"Path": "src/stepcovnet/foo.py"}}
+                ],
+            },
+            {
+                "step_index": 2,
+                "type": "PLANNER_RESPONSE",
+                "tool_calls": [
+                    {"name": "invoke_subagent", "args": {"Model": "repro-flash"}}
+                ],
+            },
+        ],
+    )
+    out = rsi_hook.dispatch_hook(_pre_tool_push_payload(transcript))
+    assert out["decision"] == "deny"
+    assert "[RSI-HOOK:BLIND-AUDIT-REQUIRED]" in out["reason"]
+
+    # Tiered high-stakes auditor model ("Gemini Neon (High)") satisfies the gate.
+    _write_transcript(
+        transcript,
+        [
+            {
+                "step_index": 1,
+                "type": "PLANNER_RESPONSE",
+                "tool_calls": [
+                    {"name": "edit_file", "args": {"Path": "src/stepcovnet/foo.py"}}
+                ],
+            },
+            {
+                "step_index": 2,
+                "type": "PLANNER_RESPONSE",
+                "tool_calls": [
+                    {
+                        "name": "invoke_subagent",
+                        "args": {"Model": "Gemini Neon (High)"},
+                    }
+                ],
+            },
+        ],
+    )
+    assert rsi_hook.dispatch_hook(_pre_tool_push_payload(transcript)) == {
+        "decision": "allow"
+    }
+
+
+def test_blind_audit_tail_scan_under_10ms_on_2mb_transcript(
+    tmp_path: pathlib.Path,
+) -> None:
+    import time  # noqa: PLC0415
+
+    transcript = tmp_path / "t_large.jsonl"
+    pad_row = (
+        json.dumps({"step_index": 1, "type": "GENERIC", "content": "x" * 900}) + "\n"
+    )
+    edit_row = (
+        json.dumps(
+            {
+                "step_index": 9999,
+                "type": "PLANNER_RESPONSE",
+                "tool_calls": [
+                    {"name": "edit_file", "args": {"Path": "src/stepcovnet/mod.py"}}
+                ],
+            }
+        )
+        + "\n"
+    )
+    transcript.write_text(pad_row * 2300 + edit_row, encoding="utf-8")
+    assert transcript.stat().st_size > 2_000_000
+
+    t0 = time.perf_counter()
+    ok, step, desc = rsi_hook._h.check_blind_audit_status(str(transcript))
+    elapsed_ms = (time.perf_counter() - t0) * 1000.0
+    assert not ok
+    assert step == 9999
+    assert "src/stepcovnet/mod.py" in desc
+    assert elapsed_ms < 10.0, f"tail scan took {elapsed_ms:.2f}ms"

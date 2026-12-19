@@ -154,6 +154,7 @@ class BeatHmmTest(unittest.TestCase):
             with mock.patch.object(
                 beat_hmm.datasets,
                 "load_split_charts",
+                autospec=True,
                 return_value=[chart],
             ) as spy_load:
                 vocab, _, _ = beat_hmm.mine_transitions_for_split(ds_cfg, split="train")

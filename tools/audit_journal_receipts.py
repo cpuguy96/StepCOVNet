@@ -18,12 +18,13 @@ _JRN_ART_RE = re.compile(
     re.I | re.M,
 )
 _JRN_CAUSAL_MECHANISM_RE = re.compile(
-    r"\b(?:gate|test|check|audit|hook|script|mock(?:ed|ing)?|assumption|config|template|"
-    r"schema|regex|firewall|ci|lint|validator|assertion|invariant|code|path|parser|"
+    r"\b(?:gate|test|check|audit|hook|script|mock(?:ed|ing)?|assumption|template|"
+    r"schema|regex|firewall|ci|lint|validator|assertion|invariant|parser|"
     r"loader|cach(?:e|ing)|helper|bypass(?:ed)?|mask(?:ed)?|roofline|checklist|policy|"
-    r"rule|skill|receipt|eval|suite|review|plann(?:er|ing)|verification|unmocked|side effect)s?\b",
+    r"skill|receipt|eval|suite|review|plann(?:er|ing)|verification|unmocked|side effect)s?\b",
     re.I,
 )
+_PLACEHOLDER_NN_RE = re.compile(r"YYYYMMDD-NN|\bNN\b")
 _JRN_BOILERPLATE_RE = re.compile(
     r"^(?:tbd|todo|n/?a|none|unknown|human error|oversight|we forgot|forgot|"
     r"missed this|just missed|accidentally|oops)\b",
@@ -58,14 +59,14 @@ def validate_recent_journal_receipts(
             _JRN_BOILERPLATE_RE.match(rc_val) and len(rc_val) < 60
         ):
             errors.append(
-                f"{rel}: non-causal/boilerplate `**Root cause**` (cite gate/test/mock/code)"
+                f"{rel}: non-causal/boilerplate `**Root cause**` (cite gate/test/mock/audit/hook)"
             )
         art_m = _JRN_ART_RE.search(text)
         art_val = (art_m.group(1) or art_m.group(2)).strip() if art_m else ""
         cands = [
             r.rstrip(".,;:)")
             for r in _JRN_ART_PATH_RE.findall(art_val)
-            if not any(tok in r for tok in ("...", "YYYY", "NN"))
+            if "..." not in r and "YYYY" not in r and not _PLACEHOLDER_NN_RE.search(r)
         ]
         for cand in cands:
             if not (repo_root / cand).exists():
