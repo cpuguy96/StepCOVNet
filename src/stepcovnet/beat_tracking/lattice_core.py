@@ -225,8 +225,8 @@ def onset_comb_profile(
     """
     ibi = 60.0 / max(float(bpm), 1e-6)
     n_bins = max(16, int(round(ibi / max(dt, 1e-6))))
-    bins = np.clip(
-        (np.mod(env_times, ibi) / ibi * n_bins).astype(np.int64), 0, n_bins - 1
+    bins = (
+        np.floor(np.mod(env_times, ibi) / ibi * n_bins + 1e-9).astype(np.int64) % n_bins
     )
     counts = np.maximum(1, np.bincount(bins, minlength=n_bins))
     acc = np.bincount(bins, weights=onset_env, minlength=n_bins) / counts
@@ -244,6 +244,7 @@ def quarter_comb_stats(
     dur: float,
     *,
     skip_silent: bool = False,
+    min_q_ratio: float = 0.0,
 ) -> tuple[int, int, float]:
     """Compute aligned quarter count and minimum quarter contrast across 4 quarters.
 
@@ -256,6 +257,8 @@ def quarter_comb_stats(
         anchor: Full-track comb peak phase offset in seconds.
         dur: Total track duration in seconds.
         skip_silent: When True, exclude near-silent breakdown quarters from counts.
+        min_q_ratio: Minimum per-quarter peak-to-mean contrast required to count
+            a quarter as rhythmically aligned (blocks flat non-silent breakdowns).
 
     Returns:
         Tuple ``(n_active_quarters, quarters_aligned, min_quarter_ratio)``.
@@ -275,18 +278,18 @@ def quarter_comb_stats(
         ):
             continue
         n_active += 1
-        bq = np.clip(
-            (np.mod(env_times[m_q], ibi) / ibi * n_bins).astype(np.int64),
-            0,
-            n_bins - 1,
+        bq = (
+            np.floor(np.mod(env_times[m_q], ibi) / ibi * n_bins + 1e-9).astype(np.int64)
+            % n_bins
         )
         cq = np.maximum(1, np.bincount(bq, minlength=n_bins))
         aq = np.bincount(bq, weights=onset_env[m_q], minlength=n_bins) / cq
         aq_s = 0.5 * aq + 0.25 * np.roll(aq, 1) + 0.25 * np.roll(aq, -1)
-        q_ratios.append(float(aq_s[best_bin]) / max(float(np.mean(aq_s)), 1e-6))
+        q_ratio = float(aq_s[best_bin]) / max(float(np.mean(aq_s)), 1e-6)
+        q_ratios.append(q_ratio)
         pk = (int(np.argmax(aq_s)) + 0.5) / n_bins * ibi
         diff = abs(((pk - anchor + 0.5 * ibi) % ibi) - 0.5 * ibi)
-        if diff <= 0.015:
+        if diff <= 0.015 and q_ratio >= min_q_ratio:
             q_ok += 1
     return n_active, q_ok, min(q_ratios) if q_ratios else 0.0
 

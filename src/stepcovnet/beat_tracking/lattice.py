@@ -118,6 +118,104 @@ def _recover_shattered_constant_bpm(
     )
 
 
+def _maybe_snap_constant_grid_integer_bpm(
+    beat_grid: beat_grid_mod.BeatGrid,
+    bt: np.ndarray,
+    cur_bpm: float,
+    cur_ratio: float,
+    onset_env: np.ndarray,
+    env_times: np.ndarray,
+    dt: float,
+    dur: float,
+) -> beat_grid_mod.BeatGrid | None:
+    """Snap a slightly drifted constant-BPM lattice onto its acoustic integer BPM.
+
+    Only applies to already-constant-BPM grids whose tracker tempo sits
+    ``0.015..0.04 BPM`` away from an integer tempo, when a local ``±0.08 BPM``
+    onset-comb scan peaks within ``±0.015 BPM`` of that integer with decisive
+    contrast gain (``>= max(2.40, 1.10 * cur_ratio)``), at least 3 aligned
+    active quarters, and beat-phase agreement with the existing tracker beats.
+    Already-integer grids, mid-song stop/warp bridges (``> 0.04 BPM``), and
+    genuine fractional tempos are left untouched.
+
+    Args:
+        beat_grid: Input constant-BPM :class:`BeatGrid`.
+        bt: 1-D array of input beat timestamps in seconds.
+        cur_bpm: Current tracker BPM of ``beat_grid``.
+        cur_ratio: Onset-comb peak-to-mean contrast at ``cur_bpm``.
+        onset_env: 1-D attack-onset envelope array.
+        env_times: 1-D timestamp grid corresponding to ``onset_env``.
+        dt: Frame spacing of ``env_times`` in seconds.
+        dur: Total duration of ``env_times`` in seconds.
+
+    Returns:
+        Integer-BPM :class:`BeatGrid` when confirmed, or ``None`` otherwise.
+    """
+    ibis = np.diff(bt)
+    if ibis.size < 8 or float(np.max(ibis) - np.min(ibis)) > 0.005:
+        return None
+    int_bpm = float(round(cur_bpm))
+    if not (60.0 <= int_bpm <= 250.0):
+        return None
+    if not (0.015 - 1e-6 <= abs(cur_bpm - int_bpm) <= 0.04 + 1e-6):
+        return None
+
+    # Scan slightly beyond [60, 250] so boundary clamping cannot fabricate a peak
+    # at 60.0 or 250.0 when the true fractional tempo lies just outside.
+    local_best_ratio, local_best_bpm = cur_ratio, cur_bpm
+    non_int_best_ratio = cur_ratio
+    for k in range(-16, 17):
+        b = cur_bpm + k * 0.005
+        if b < 59.5 or b > 260.0:
+            continue
+        r, _, _, _ = lattice_core.onset_comb_score(
+            onset_env, env_times, dt, b, dur, check_quarters=False
+        )
+        if r > local_best_ratio:
+            local_best_ratio, local_best_bpm = r, b
+        if abs(b - int_bpm) > 1e-4 and r > non_int_best_ratio:
+            non_int_best_ratio = r
+
+    if abs(local_best_bpm - int_bpm) > 0.015 + 1e-6:
+        return None
+
+    int_ratio, int_anchor, _, _ = lattice_core.onset_comb_score(
+        onset_env, env_times, dt, int_bpm, dur, check_quarters=False
+    )
+    if int_ratio < max(2.40, cur_ratio * 1.10) or int_ratio < 0.97 * non_int_best_ratio:
+        return None
+
+    acc_int, ibi_int = lattice_core.onset_comb_profile(
+        onset_env, env_times, dt, int_bpm
+    )
+    n_active_q, active_q_ok, _ = lattice_core.quarter_comb_stats(
+        onset_env,
+        env_times,
+        ibi_int,
+        acc_int.size,
+        int(np.argmax(acc_int)),
+        int_anchor,
+        dur,
+        skip_silent=True,
+        min_q_ratio=1.50,
+    )
+    if n_active_q < 3 or active_q_ok < 3:
+        return None
+
+    # Keep beat phase aligned with the tracker beats (median absolute residual
+    # catches ±0.5*ibi branch-cut straddling that cancels under signed median).
+    phase_resid = bt - (int_anchor + np.rint((bt - int_anchor) / ibi_int) * ibi_int)
+    if float(np.median(np.abs(phase_resid))) > 0.15 * ibi_int:
+        return None
+
+    return lattice_core.build_regularized_beat_grid(
+        beat_grid,
+        ibi_int,
+        int_anchor,
+        audio_duration_sec=dur,
+    )
+
+
 def refine_constant_bpm_from_onset_envelope(
     beat_grid: beat_grid_mod.BeatGrid,
     onset_env: np.ndarray,
@@ -210,6 +308,11 @@ def refine_constant_bpm_from_onset_envelope(
         abs(best_f_bpm - cur_bpm) > 0.015 and best_ratio >= max(3.0, cur_ratio * 1.25)
     ) or (is_jittery_single_tempo and best_ratio >= max(3.0, cur_ratio))
     if not (quarters_ok and tempo_gain_ok):
+        snapped_int = _maybe_snap_constant_grid_integer_bpm(
+            beat_grid, bt, cur_bpm, cur_ratio, onset_env, env_times, dt, dur
+        )
+        if snapped_int is not None:
+            return snapped_int
         return _recover_shattered_constant_bpm(
             beat_grid, bt, cur_bpm, onset_env, env_times, dt, dur
         )

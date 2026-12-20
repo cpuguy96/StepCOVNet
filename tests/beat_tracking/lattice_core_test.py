@@ -160,6 +160,51 @@ class LatticeCoreTest(unittest.TestCase):
         self.assertTrue(np.isclose(reg.downbeat_times, bt[2], atol=1e-9).any())
         self.assertFalse(np.isclose(reg.downbeat_times, bt[0], atol=1e-9).any())
 
+    def test_comb_profile_exact_dt_multiples_and_quarter_min_ratio_guard(
+        self,
+    ) -> None:
+        dur = 120.0
+        dt = 0.005
+        env_times = np.arange(0.0, dur, dt, dtype=np.float64)
+        # Exact dt=0.005 multiple (120.0 BPM, phase=0) must not lose peak ratio to
+        # IEEE-754 modulo binning aliasing relative to 119.995 BPM.
+        ibi_120 = 0.5
+        dist_120 = np.abs(((env_times + 0.5 * ibi_120) % ibi_120) - 0.5 * ibi_120)
+        env_120 = 0.30 + 2.00 * np.exp(-((dist_120 / 0.006) ** 2))
+        r_exact, _, _, _ = lattice_core.onset_comb_score(
+            env_120, env_times, dt, 120.0, dur, check_quarters=False
+        )
+        r_off, _, _, _ = lattice_core.onset_comb_score(
+            env_120, env_times, dt, 119.995, dur, check_quarters=False
+        )
+        # Pre-fix IEEE-754 modulo aliasing crushed r_exact to ~0.85 * r_off.
+        self.assertGreaterEqual(r_exact, 0.99 * r_off)
+
+        # Flat non-silent breakdown quarters (q_ratio=1.0) near anchor=0 must not
+        # count as aligned when min_q_ratio=1.50.
+        ibi_128 = 60.0 / 128.0
+        dist_128 = np.abs(
+            ((env_times - 0.002 + 0.5 * ibi_128) % ibi_128) - 0.5 * ibi_128
+        )
+        env_flat = 0.50 + 4.00 * np.exp(-((dist_128 / 0.010) ** 2))
+        env_flat[(env_times >= 30.0) & (env_times < 90.0)] = 0.50
+        acc, _ = lattice_core.onset_comb_profile(env_flat, env_times, dt, 128.0)
+        best_bin = int(np.argmax(acc))
+        anchor = (best_bin + 0.5) / acc.size * ibi_128
+        n_active, q_ok, _ = lattice_core.quarter_comb_stats(
+            env_flat,
+            env_times,
+            ibi_128,
+            acc.size,
+            best_bin,
+            anchor,
+            dur,
+            skip_silent=True,
+            min_q_ratio=1.50,
+        )
+        self.assertEqual(n_active, 4)
+        self.assertEqual(q_ok, 2)
+
 
 if __name__ == "__main__":
     unittest.main()
