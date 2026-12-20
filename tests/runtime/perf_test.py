@@ -179,3 +179,81 @@ def test_cuda_steady_gpu_skips_saturated_long_epoch_but_flags_real_slowdowns() -
         prior_min_steady_gpu_s=122.3,
     )
     assert ep4_warns == []
+
+
+def test_tpu_steady_gpu_skips_saturated_long_epoch_but_flags_real_remat() -> None:
+    """Compiled bf16 800-step TPU <=300ms/step skips noise; real remat cliffs warn."""
+    from unittest import mock
+
+    tpu_dev = mock.create_autospec(torch.device, instance=True)
+    tpu_dev.type = "tpu"
+    # 800-step compiled bf16 TPU at 182s (227.5ms/step <= 300ms) -> no false alarm.
+    warns_ok = perf.collect_epoch_perf_warnings(
+        epoch_num=2,
+        device=tpu_dev,
+        data_s=0.4,
+        gpu_s=182.0,
+        val_s=12.0,
+        steps_per_epoch=800,
+        amp_dtype=torch.bfloat16,
+        compiled=True,
+    )
+    assert not any("TPU steady-state" in w for w in warns_ok), warns_ok
+
+    # Real HBM remat cliff: 118.7s for 180 steps (659.4ms/step > 300ms) -> warns!
+    warns_remat = perf.collect_epoch_perf_warnings(
+        epoch_num=2,
+        device=tpu_dev,
+        data_s=0.3,
+        gpu_s=118.7,
+        val_s=6.0,
+        steps_per_epoch=180,
+        amp_dtype=torch.bfloat16,
+        compiled=True,
+    )
+    assert any(
+        "TPU steady-state step time" in w and "659.4ms/step" in w for w in warns_remat
+    ), warns_remat
+
+    # Uncompiled TPU above 110s still warns even when ms/step <= 300ms.
+    warns_eager = perf.collect_epoch_perf_warnings(
+        epoch_num=2,
+        device=tpu_dev,
+        data_s=0.3,
+        gpu_s=182.0,
+        val_s=12.0,
+        steps_per_epoch=800,
+        amp_dtype=torch.bfloat16,
+        compiled=False,
+    )
+    assert any("TPU steady-state step time" in w for w in warns_eager), warns_eager
+
+    # Multi-epoch sequence: healthy Ep 2 must NOT mark "tpu_remat" seen,
+    # so a degraded Ep 3 (>300ms/step) still emits a warning.
+    tpu_flags: set[str] = set()
+    ep2_tpu = perf.collect_epoch_perf_warnings(
+        epoch_num=2,
+        device=tpu_dev,
+        data_s=0.3,
+        gpu_s=182.0,
+        val_s=12.0,
+        steps_per_epoch=800,
+        amp_dtype=torch.bfloat16,
+        compiled=True,
+        warned_flags=tpu_flags,
+    )
+    assert ep2_tpu == []
+    assert "tpu_remat" not in tpu_flags
+    ep3_tpu = perf.collect_epoch_perf_warnings(
+        epoch_num=3,
+        device=tpu_dev,
+        data_s=0.3,
+        gpu_s=280.0,
+        val_s=12.0,
+        steps_per_epoch=800,
+        amp_dtype=torch.bfloat16,
+        compiled=True,
+        warned_flags=tpu_flags,
+    )
+    assert any("350.0ms/step" in w for w in ep3_tpu), ep3_tpu
+    assert "tpu_remat" in tpu_flags

@@ -57,7 +57,20 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--weights", nargs="+", type=float, default=None)
     parser.add_argument("--meta_stacker", default="")
     parser.add_argument("--manifests", nargs="+", default=())
-    parser.add_argument("--dataset_config", default="")
+    parser.add_argument(
+        "--dataset_config",
+        "--config",
+        dest="dataset_config",
+        default="",
+    )
+    parser.add_argument(
+        "--model_output_dir",
+        default="",
+        help=(
+            "Optional output directory (used by colab_run_remote.sh; sets "
+            "default --output/--output_json when omitted)."
+        ),
+    )
     parser.add_argument("--split", default="train", choices=("train", "val"))
     parser.add_argument("--top_k", type=int, default=aleatoric_kd.PHASE3_DEFAULT_TOP_K)
     parser.add_argument("--temperature", type=float, default=1.0)
@@ -82,7 +95,7 @@ def build_parser() -> argparse.ArgumentParser:
             "while the GPU scores the current teacher (when feature suffix/radius differs)."
         ),
     )
-    parser.add_argument("--output", required=True)
+    parser.add_argument("--output", default="")
     parser.add_argument("--output_json", default="")
     return parser
 
@@ -95,6 +108,14 @@ def main(argv: list[str] | None = None) -> int:
     has_ckpts = bool(args.checkpoints)
     if has_shards == has_ckpts:
         parser.error("Provide exactly one of --shard_bundles or --checkpoints.")
+    if not str(args.output).strip():
+        if str(args.model_output_dir).strip():
+            out_dir = pathlib.Path(args.model_output_dir)
+            args.output = str(out_dir / "mg_clean_phase3_top16_jsd.npz")
+            if not str(args.output_json).strip():
+                args.output_json = str(out_dir / "mg_clean_phase3_top16_jsd.json")
+        else:
+            parser.error("Provide --output (or --model_output_dir).")
 
     validated = aleatoric_kd_cache.validate_distill_inputs(
         [

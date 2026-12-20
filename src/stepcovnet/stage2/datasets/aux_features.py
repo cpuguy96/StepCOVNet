@@ -499,6 +499,7 @@ def precompute_selection_aux(
     motif_v3_top_k: int | None = None,
     include_ddcl_mert_pooled: bool = False,
     save_pooled_to_disk: bool = True,
+    force_mmap_pooled: bool = False,
     num_workers: int = 0,
     progress_every_songs: int = 250,
     progress_every_seconds: float = 120.0,
@@ -527,6 +528,9 @@ def precompute_selection_aux(
         motif_v3_top_k: Optional override for Motif v3 candidate pool size ``K``.
         include_ddcl_mert_pooled: Pre-warm ``(N, 2, D)`` pre-pooled chart MERT
             arrays when True and ``audio_feature_type == "mert"``.
+        save_pooled_to_disk: Persist pre-pooled MERT arrays to disk cache.
+        force_mmap_pooled: Force read-only ``mmap`` loading/eviction for
+            ``.pooled.npy`` (unless overridden by ``STEPCOVNET_POOLED_MMAP=0``).
         num_workers: Song-group worker threads (``0`` auto-selects up to 8).
     """
     if not charts:
@@ -581,6 +585,7 @@ def precompute_selection_aux(
             dataset_config,
             motif_k=motif_k,
             need_pooled=need_pooled,
+            force_mmap_pooled=force_mmap_pooled,
         )
 
     if need_any_audio and core_hit and (not need_pooled or pooled_hit):
@@ -843,6 +848,7 @@ def precompute_selection_aux(
                 dataset_config,
                 motif_k=motif_k,
                 need_pooled=bool(need_pooled and save_pooled_to_disk),
+                force_mmap_pooled=force_mmap_pooled,
             )
             elapsed = time.monotonic() - t_start
             print(

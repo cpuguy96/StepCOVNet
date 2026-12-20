@@ -73,17 +73,37 @@ def watch_log(
                     chunk = raw.decode("utf-8", errors="replace")
                     hits, lines, is_complete = scan_chunk(chunk)
                     if hits:
+                        total_lines = len(lines)
+                        shown = lines[:10]
+                        truncated = total_lines - len(shown)
                         print(
                             f"[watch-run-perf] ANOMALY ({', '.join(hits)}) in {log_path}:",
                             flush=True,
                         )
-                        for line in lines[:10]:
-                            print(f"  {line}", flush=True)
-                        print(
-                            "[watch-run-perf] Re-attach watch_run_perf.py after "
-                            "diagnosing/fixing so remaining epochs stay monitored.",
-                            flush=True,
-                        )
+                        if total_lines > 1:
+                            for idx, line in enumerate(shown, start=1):
+                                print(f"  [{idx}/{total_lines}] {line}", flush=True)
+                            if truncated > 0:
+                                print(
+                                    f"  ... (+{truncated} more anomaly line(s) "
+                                    f"truncated; inspect {log_path})",
+                                    flush=True,
+                                )
+                            print(
+                                f"[watch-run-perf] Address ALL {total_lines} anomaly "
+                                "line(s) above (do not fix only the first and ignore "
+                                "the rest) and re-attach watch_run_perf.py so "
+                                "remaining epochs stay monitored.",
+                                flush=True,
+                            )
+                        else:
+                            for line in shown:
+                                print(f"  {line}", flush=True)
+                            print(
+                                "[watch-run-perf] Re-attach watch_run_perf.py after "
+                                "diagnosing/fixing so remaining epochs stay monitored.",
+                                flush=True,
+                            )
                         return 1
                     if is_complete:
                         print(

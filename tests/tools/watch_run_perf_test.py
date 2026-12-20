@@ -85,3 +85,124 @@ def test_watch_run_perf_exits_one_on_tpu_xla_oom(
     assert rc == 1
     out = capsys.readouterr().out
     assert "OOM_OR_SIGKILL" in out
+
+
+def test_watch_run_perf_flags_slow_aux_warmup_but_allows_healthy_l4(
+    tmp_path: pathlib.Path, capsys
+) -> None:
+    slow_progress = tmp_path / "tpu_slow_aux.log"
+    slow_progress.write_text(
+        "[selection_aux] warmed 149/2243 songs (244.6s)\n", encoding="utf-8"
+    )
+    assert (
+        watch_run_perf.watch_log(
+            slow_progress, interval_s=0.05, max_seconds=1.0, from_start=True
+        )
+        == 1
+    )
+    assert "SLOW_AUX_WARMUP" in capsys.readouterr().out
+
+    slow_miss = tmp_path / "tpu_slow_miss.log"
+    slow_miss.write_text(
+        "[selection_aux] cache MISS (key=b04275acdd54, charts=8182, steps=3490861, "
+        "core_saved=True, pooled_saved=True, 4794.81s)\n",
+        encoding="utf-8",
+    )
+    assert (
+        watch_run_perf.watch_log(
+            slow_miss, interval_s=0.05, max_seconds=1.0, from_start=True
+        )
+        == 1
+    )
+    assert "SLOW_AUX_WARMUP" in capsys.readouterr().out
+
+    healthy_l4 = tmp_path / "l4_healthy_aux.log"
+    healthy_l4.write_text(
+        "[selection_aux] warmed 2243/2243 songs (163.9s)\n"
+        "[selection_aux] cache MISS (key=b04275acdd54, charts=8182, steps=3490861, "
+        "core_saved=True, pooled_saved=True, 207.52s)\n"
+        "[colab-remote] Remote training completed with exit code 0.\n",
+        encoding="utf-8",
+    )
+    assert (
+        watch_run_perf.watch_log(
+            healthy_l4, interval_s=0.05, max_seconds=1.0, from_start=True
+        )
+        == 0
+    )
+
+    # Unconditional >600s stall on done<50 or done==total (disk cache disabled).
+    extreme_low_done = tmp_path / "extreme_stall.log"
+    extreme_low_done.write_text(
+        "[selection_aux] warmed 25/2243 songs (650.0s)\n", encoding="utf-8"
+    )
+    assert (
+        watch_run_perf.watch_log(
+            extreme_low_done, interval_s=0.05, max_seconds=1.0, from_start=True
+        )
+        == 1
+    )
+    assert "SLOW_AUX_WARMUP" in capsys.readouterr().out
+
+    # Quoted Python literals in diffs/greps/tracebacks must NOT false-positive.
+    from tools import rsi_hook_helpers
+
+    diff_snippet = (
+        '    slow_progress.write_text("[selection_aux] warmed 149/2243 songs (244.6s)")\n'
+        'tests/tools/watch_run_perf_test.py: "[selection_aux] cache MISS (key=x, 4794.81s)"\n'
+    )
+    assert "SLOW_AUX_WARMUP" not in rsi_hook_helpers.detect_anomalies_in_text(
+        diff_snippet
+    )
+    # ReDoS guard: malformed 20k-digit line must return in <50ms.
+    t0 = time.monotonic()
+    assert "SLOW_AUX_WARMUP" not in rsi_hook_helpers.detect_anomalies_in_text(
+        "[selection_aux] cache MISS (" + "1" * 20000
+    )
+    assert (time.monotonic() - t0) < 0.05
+
+
+def test_watch_log_numbers_multiple_warnings_with_all_addressed_prompt(
+    tmp_path: pathlib.Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Multi-warning chunks enumerate [1/N]..[N/N] so secondary warnings are not dropped."""
+    multi_log = tmp_path / "multi_warn.log"
+    multi_log.write_text(
+        "[ep 019/030] tr_loss=0.90 (577.8s data=386.1s gpu=191.6s val=0.0s)\n"
+        "[PERF WARNING] epoch 19: CPU data stall 386.1s/577.8s (66.8% > 15%)\n"
+        "[PERF WARNING] epoch 19: TPU steady-state step time 191.6s > 110.0s\n",
+        encoding="utf-8",
+    )
+    assert (
+        watch_run_perf.watch_log(
+            multi_log, interval_s=0.05, max_seconds=1.0, from_start=True
+        )
+        == 1
+    )
+    out = capsys.readouterr().out
+    assert "[1/3]" in out and "[2/3]" in out and "[3/3]" in out
+    assert "Address ALL 3 anomaly line(s)" in out
+
+    # >10 anomaly lines report total count and explicit truncation notice.
+    many_log = tmp_path / "many_warn.log"
+    many_log.write_text(
+        "".join(f"[PERF WARNING] epoch {i}: test warning\n" for i in range(1, 13)),
+        encoding="utf-8",
+    )
+    assert (
+        watch_run_perf.watch_log(
+            many_log, interval_s=0.05, max_seconds=1.0, from_start=True
+        )
+        == 1
+    )
+    out_many = capsys.readouterr().out
+    assert "[1/12]" in out_many and "[10/12]" in out_many
+    assert "(+2 more anomaly line(s) truncated" in out_many
+    assert "Address ALL 12 anomaly line(s)" in out_many
+
+    # Broken newline inside cache MISS must not match across lines.
+    from tools import rsi_hook_helpers
+
+    assert "SLOW_AUX_WARMUP" not in rsi_hook_helpers.detect_anomalies_in_text(
+        "[selection_aux] cache MISS (key=x,\n700.0s)\n"
+    )

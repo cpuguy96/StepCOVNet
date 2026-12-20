@@ -27,6 +27,13 @@ _EAGER_FALLBACK_RE = re.compile(r"falling back to eager", re.IGNORECASE)
 _PERF_WARNING_RE = re.compile(r"\[PERF WARNING\]", re.IGNORECASE)
 _PERF_META_RE = re.compile(r"^\[perf-meta\]\s+(.*)$", re.MULTILINE)
 _PERF_STEADY_RE = re.compile(r"^\[perf-steady\]\s+(.*)$", re.MULTILINE)
+_AUX_EVENT_RE = re.compile(
+    r"(?:^|\r)[ \t]*\[selection_aux\][ \t]+(?:"
+    r"cache[ \t]+MISS[ \t]+\((?:[^)\r\n]*,[ \t]*)?(?P<miss_s>\d+(?:\.\d+)?)s\)"
+    r"|warmed[ \t]+(?P<done>\d+)/(?P<total>\d+)[ \t]+songs[ \t]+\((?P<elap_s>\d+(?:\.\d+)?)s\)"
+    r")",
+    re.MULTILINE,
+)
 
 GPU_ROOFLINE_FLOOR_S = 25.0
 TPU_ROOFLINE_FLOOR_S = 45.0
@@ -331,9 +338,11 @@ def audit_train_log_perf(
     data_ratio_threshold: float = 0.15,
     ep1_val_threshold_s: float = 180.0,
     ep1_gpu_threshold_s: float = 600.0,
+    aux_warmup_threshold_s: float = 600.0,
     steady_gpu_threshold_s: float = 60.0,
     cuda_saturated_max_ms_per_step: float = 300.0,
     tpu_steady_gpu_threshold_s: float = 110.0,
+    tpu_saturated_max_ms_per_step: float = 300.0,
     low_gpu_util_threshold_pct: float = 50.0,
     baseline_log_path: str | pathlib.Path | None = None,
     compare_dir: str | pathlib.Path | None = None,
@@ -359,10 +368,19 @@ def audit_train_log_perf(
             ``ep1_val>...`` (default ``180.0``).
         ep1_gpu_threshold_s: Maximum Epoch 1 GPU seconds before flagging
             ``ep1_gpu>...`` (default ``600.0``).
+        aux_warmup_threshold_s: Maximum pre-epoch ``[selection_aux]`` warmup or
+            cache-miss seconds before flagging ``aux_warmup>...`` (default
+            ``600.0``; in-progress projection warns at ``1.5x`` this ceiling).
         steady_gpu_threshold_s: Maximum steady-state CUDA GPU seconds per epoch
             before flagging ``steady_gpu>...`` (default ``60.0``).
+        cuda_saturated_max_ms_per_step: Maximum per-step milliseconds for
+            saturated compiled AMP CUDA long epochs before flagging
+            ``steady_gpu>...`` (default ``300.0``).
         tpu_steady_gpu_threshold_s: Maximum steady-state TPU seconds per epoch
             before flagging ``steady_gpu>...`` (default ``110.0``).
+        tpu_saturated_max_ms_per_step: Maximum median per-step milliseconds for
+            compiled ``bf16`` TPU long epochs before flagging
+            ``steady_gpu>...`` (default ``300.0``).
         low_gpu_util_threshold_pct: Minimum healthy CUDA GPU compute utilization
             percent when ``[perf-steady]`` reports ``gpu_util_pct`` (default ``50.0``).
         baseline_log_path: Optional explicit baseline ``train.log`` to compare against.
@@ -389,6 +407,24 @@ def audit_train_log_perf(
     recompile_hits = len(_RECOMPILE_RE.findall(text))
     eager_fallbacks = len(_EAGER_FALLBACK_RE.findall(text))
     perf_warnings = len(_PERF_WARNING_RE.findall(text))
+    aux_warmup_s = 0.0
+    aux_warmup_projected_s = 0.0
+    for m_aux in _AUX_EVENT_RE.finditer(text):
+        miss_raw = m_aux.group("miss_s")
+        if miss_raw is not None:
+            aux_warmup_s = max(aux_warmup_s, float(miss_raw))
+            aux_warmup_projected_s = 0.0
+            continue
+        done_n = int(m_aux.group("done"))
+        total_n = int(m_aux.group("total"))
+        elap_s = float(m_aux.group("elap_s"))
+        aux_warmup_s = max(aux_warmup_s, elap_s)
+        if total_n > 0 and done_n >= total_n:
+            aux_warmup_projected_s = 0.0
+        elif done_n >= 50 and total_n > done_n and elap_s >= 180.0:
+            aux_warmup_projected_s = max(
+                aux_warmup_projected_s, elap_s * total_n / done_n
+            )
     meta_matches = _PERF_META_RE.findall(text)
     meta = _parse_kv_tokens(meta_matches[-1]) if meta_matches else {}
     steady_matches = _PERF_STEADY_RE.findall(text)
@@ -464,6 +500,16 @@ def audit_train_log_perf(
         reasons.append(f"eager_fallback={eager_fallbacks}")
     if perf_warnings > 0:
         reasons.append(f"perf_warning={perf_warnings}")
+    aux_proj_limit_s = 1.5 * float(aux_warmup_threshold_s)
+    if aux_warmup_s > float(aux_warmup_threshold_s):
+        reasons.append(
+            f"aux_warmup>{int(round(float(aux_warmup_threshold_s)))}s({aux_warmup_s:.1f}s)"
+        )
+    elif aux_warmup_projected_s > aux_proj_limit_s:
+        reasons.append(
+            f"aux_warmup_projected>{int(round(aux_proj_limit_s))}s"
+            f"({aux_warmup_projected_s:.0f}s)"
+        )
     if ep1_rows and ep1_val_s > float(ep1_val_threshold_s):
         reasons.append(
             f"ep1_val>{int(round(float(ep1_val_threshold_s)))}s({ep1_val_s:.1f}s)"
@@ -509,14 +555,15 @@ def audit_train_log_perf(
         float(statistics.median(steady_gpu_values)) if steady_gpu_values else 0.0
     )
     med_val_s = float(statistics.median(steady_val)) if steady_val else 0.0
+    median_ms_per_step = (
+        1000.0 * med_gpu_s / float(meta_steps_per_epoch)
+        if meta_steps_per_epoch is not None and meta_steps_per_epoch > 0
+        else None
+    )
     eff_ms_per_step = (
-        ms_per_step
-        if ms_per_step is not None
-        else (
-            1000.0 * med_gpu_s / float(meta_steps_per_epoch)
-            if meta_steps_per_epoch is not None and meta_steps_per_epoch > 0
-            else None
-        )
+        max(ms_per_step, median_ms_per_step)
+        if (ms_per_step is not None and median_ms_per_step is not None)
+        else (median_ms_per_step if median_ms_per_step is not None else ms_per_step)
     )
     cuda_saturated_long_epoch = (
         not is_tpu_log
@@ -528,10 +575,18 @@ def audit_train_log_perf(
         and eff_ms_per_step is not None
         and eff_ms_per_step <= float(cuda_saturated_max_ms_per_step)
     )
+    tpu_saturated_long_epoch = (
+        is_tpu_log
+        and meta_compile == "true"
+        and meta_amp == "bf16"
+        and eff_ms_per_step is not None
+        and eff_ms_per_step <= float(tpu_saturated_max_ms_per_step)
+    )
     if (
         steady_gpu_values
         and med_gpu_s > eff_steady_gpu_threshold_s
         and not cuda_saturated_long_epoch
+        and not tpu_saturated_long_epoch
     ):
         reasons.append(
             f"steady_gpu>{int(round(eff_steady_gpu_threshold_s))}s({med_gpu_s:.1f}s)"
@@ -607,6 +662,8 @@ def audit_train_log_perf(
         "steady_epochs": len(steady),
         "ep1_gpu_s": ep1_gpu_s,
         "ep1_val_s": ep1_val_s,
+        "aux_warmup_s": aux_warmup_s,
+        "aux_warmup_projected_s": aux_warmup_projected_s,
         "recompile_limit_count": recompile_hits,
         "eager_fallback_count": eager_fallbacks,
         "perf_warning_count": perf_warnings,
@@ -644,6 +701,8 @@ def format_perf_audit_line(report: dict[str, Any]) -> str:
         f"eager_fallback={report['eager_fallback_count']} "
         f"perf_warning={report['perf_warning_count']}"
     )
+    if float(report.get("aux_warmup_s", 0.0)) > 0.0:
+        base += f" aux_warmup={float(report['aux_warmup_s']):.1f}s"
     if report.get("ms_per_step") is not None:
         base += f" ms/step={float(report['ms_per_step']):.1f}"
     if report.get("gpu_util_pct") is not None:

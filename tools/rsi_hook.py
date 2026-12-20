@@ -183,10 +183,12 @@ def handle_pre_invocation(payload: dict[str, Any]) -> dict[str, Any]:
         sig_str = ", ".join(newest_hits)
         msg = (
             f"[RSI-HOOK:LIVE-ANOMALY step={newest_step}] Actionable signal(s) detected "
-            f"in command output: {sig_str}. Do NOT rationalize as warmup/resume refill, "
-            "schedule a timer to wait it out, or ask permission — measure live state "
-            "immediately (vmstat / ps -T / micro-benchmark 1 cold item / nvidia-smi / "
-            "traceback), root-cause, fix mechanically, and verify before moving on."
+            f"in command output: {sig_str}. Account for EVERY distinct warning/signal "
+            "(never fix only the first and ignore the rest). Do NOT rationalize as "
+            "warmup/resume refill, schedule a timer to wait it out, or ask permission "
+            "— measure live state immediately (vmstat / ps -T / micro-benchmark 1 cold "
+            "item / nvidia-smi / traceback), root-cause, fix mechanically, and verify "
+            "before moving on."
         )
         injected.append({"systemMessage": {"systemMessage": msg}})
     if unwatched_step >= 0 and unwatched_log:
@@ -194,9 +196,10 @@ def handle_pre_invocation(payload: dict[str, Any]) -> dict[str, Any]:
         watch_msg = (
             f"[RSI-HOOK:WATCH-TRAINING step={unwatched_step}] Background training "
             "launched without a live anomaly watcher. Launch "
-            f"`python3 scripts/watch_run_perf.py {unwatched_log} --stall-seconds 600` "
-            "in the background so mid-run [PERF WARNING], data>15%, gpu_util<75%, "
-            "LOG_STALL, or OOM wakes you within 15s."
+            f"`python3 scripts/watch_run_perf.py {unwatched_log} --from-start "
+            "--stall-seconds 600` "
+            "in the background so early and mid-run [PERF WARNING], data>15%, "
+            "gpu_util<75%, LOG_STALL, or OOM wakes you within 15s."
         )
         injected.append({"systemMessage": {"systemMessage": watch_msg}})
     if rewatch_step >= 0 and rewatch_log:

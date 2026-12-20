@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import gc
 import inspect
 import json
 import math
@@ -503,6 +504,8 @@ def save_resume_checkpoint(
             resume_payload["best_ema_val_loss"] = best_ema_val_loss
             resume_payload["best_ema_val_acc"] = best_ema_val_acc
     torch.save(resume_payload, resume_path)
+    del resume_payload
+    gc.collect()
 
 
 def save_final_checkpoints_and_summary(

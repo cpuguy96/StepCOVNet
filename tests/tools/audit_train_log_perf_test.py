@@ -441,6 +441,177 @@ class AuditTrainLogPerfTest(unittest.TestCase):
             tpu_line = audit_train_log_perf.format_perf_audit_line(rep_tpu)
             self.assertIn("ratchet<=76.5s(floor=45s,+45.0s)", tpu_line)
 
+    def test_slow_aux_warmup_and_projected_warmup_warn(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            slow_miss = root / "slow_miss.log"
+            slow_miss.write_text(
+                "[selection_aux] warmed 2243/2243 songs (4269.5s)\n"
+                "[selection_aux] cache MISS (key=b04275acdd54, charts=8182, "
+                "steps=3490861, core_saved=True, pooled_saved=True, 4794.81s)\n",
+                encoding="utf-8",
+            )
+            rep_miss = audit_train_log_perf.audit_train_log_perf(
+                slow_miss, auto_ratchet=False
+            )
+            self.assertEqual(rep_miss["status"], "WARN")
+            self.assertAlmostEqual(float(rep_miss["aux_warmup_s"]), 4794.81, places=2)
+            self.assertTrue(
+                any(r.startswith("aux_warmup>600s") for r in rep_miss["reasons"])
+            )
+            self.assertIn(
+                "aux_warmup=4794.8s",
+                audit_train_log_perf.format_perf_audit_line(rep_miss),
+            )
+
+            slow_proj = root / "slow_proj.log"
+            slow_proj.write_text(
+                "[selection_aux] warmed 149/2243 songs (244.6s)\n",
+                encoding="utf-8",
+            )
+            rep_proj = audit_train_log_perf.audit_train_log_perf(
+                slow_proj, auto_ratchet=False
+            )
+            self.assertEqual(rep_proj["status"], "WARN")
+            self.assertTrue(
+                any(
+                    r.startswith("aux_warmup_projected>900s")
+                    for r in rep_proj["reasons"]
+                )
+            )
+
+            fast_l4 = root / "fast_l4.log"
+            fast_l4.write_text(
+                "[selection_aux] warmed 2243/2243 songs (163.9s)\n"
+                "[selection_aux] cache MISS (key=b04275acdd54, charts=8182, "
+                "steps=3490861, core_saved=True, pooled_saved=True, 207.52s)\n",
+                encoding="utf-8",
+            )
+            rep_fast = audit_train_log_perf.audit_train_log_perf(
+                fast_l4, auto_ratchet=False
+            )
+            self.assertEqual(rep_fast["status"], "PASS")
+
+            # Multi-block log: fast block-1 MISS must not mask slow block-2 warmup.
+            multi = root / "multi_block.log"
+            multi.write_text(
+                "[selection_aux] cache MISS (key=val, charts=228, 15.00s)\n"
+                "[selection_aux] warmed 149/2243 songs (244.6s)\n",
+                encoding="utf-8",
+            )
+            rep_multi = audit_train_log_perf.audit_train_log_perf(
+                multi, auto_ratchet=False
+            )
+            self.assertEqual(rep_multi["status"], "WARN")
+            self.assertTrue(
+                any(
+                    r.startswith("aux_warmup_projected>900s")
+                    for r in rep_multi["reasons"]
+                )
+            )
+
+            # Done==total without cache MISS (disk cache disabled) still warns >600s.
+            no_disk = root / "no_disk.log"
+            no_disk.write_text(
+                "[selection_aux] warmed 2243/2243 songs (4269.5s)\n",
+                encoding="utf-8",
+            )
+            rep_no_disk = audit_train_log_perf.audit_train_log_perf(
+                no_disk, auto_ratchet=False
+            )
+            self.assertEqual(rep_no_disk["status"], "WARN")
+            self.assertTrue(
+                any(r.startswith("aux_warmup>600s") for r in rep_no_disk["reasons"])
+            )
+
+    def test_tpu_saturated_long_epoch_passes_while_real_remat_cliff_warns(self) -> None:
+        """Compiled bf16 800-step TPU <=300ms/step passes; real remat >300ms/step warns."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            ok_log = root / "tpu_800_ok" / "train.log"
+            remat_log = root / "tpu_180_remat" / "train.log"
+            ok_log.parent.mkdir(parents=True, exist_ok=True)
+            remat_log.parent.mkdir(parents=True, exist_ok=True)
+
+            ok_log.write_text(
+                "\n".join(
+                    [
+                        "[perf-meta] stage=selection device=tpu gpu_name=tpu amp=bf16 compile=true batch_size=16 steps_per_epoch=800 params=15125286",
+                        "[ep 001/003] tr_ce=1.8 val_loss=1.2 (320.0s data=0.3s gpu=300.0s val=19.7s)",
+                        "[ep 002/003] tr_ce=1.4 val_loss=1.0 (196.0s data=0.3s gpu=183.0s val=12.7s)",
+                        "[perf-steady] ep=2 gpu_s=183.00 steps=800 ms_per_step=228.8 samples_per_s=69.9 gpu_util_pct=na gpu_mem_pct=na",
+                    ]
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            remat_log.write_text(
+                "\n".join(
+                    [
+                        "[perf-meta] stage=selection device=tpu gpu_name=tpu amp=bf16 compile=true batch_size=24 steps_per_epoch=180 params=15125286",
+                        "[ep 001/003] tr_ce=1.8 val_loss=1.2 (220.0s data=0.3s gpu=200.0s val=19.7s)",
+                        "[ep 002/003] tr_ce=1.4 val_loss=1.0 (126.0s data=0.3s gpu=118.7s val=7.0s)",
+                        "[perf-steady] ep=2 gpu_s=118.70 steps=180 ms_per_step=659.4 samples_per_s=36.4 gpu_util_pct=na gpu_mem_pct=na",
+                    ]
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            rep_ok = audit_train_log_perf.audit_train_log_perf(
+                ok_log, auto_ratchet=False
+            )
+            self.assertEqual(rep_ok["status"], "PASS", rep_ok)
+
+            rep_remat = audit_train_log_perf.audit_train_log_perf(
+                remat_log, auto_ratchet=False
+            )
+            self.assertEqual(rep_remat["status"], "WARN", rep_remat)
+            self.assertTrue(
+                any(r.startswith("steady_gpu>110s") for r in rep_remat["reasons"]),
+                rep_remat["reasons"],
+            )
+
+            # Healthy Ep 2 followed by Ep 3-6 degradation (>300ms/step median)
+            # must NOT be masked by Ep 2's [perf-steady] ms_per_step.
+            degraded_log = root / "tpu_800_degraded" / "train.log"
+            degraded_log.parent.mkdir(parents=True, exist_ok=True)
+            degraded_log.write_text(
+                "\n".join(
+                    [
+                        "[perf-meta] stage=selection device=tpu gpu_name=tpu amp=bf16 compile=true batch_size=16 steps_per_epoch=800 params=15125286",
+                        "[ep 001/006] tr_ce=1.8 val_loss=1.2 (320.0s data=0.3s gpu=300.0s val=19.7s)",
+                        "[ep 002/006] tr_ce=1.4 val_loss=1.0 (196.0s data=0.3s gpu=183.0s val=12.7s)",
+                        "[perf-steady] ep=2 gpu_s=183.00 steps=800 ms_per_step=228.8 samples_per_s=69.9 gpu_util_pct=na gpu_mem_pct=na",
+                        "[ep 003/006] tr_ce=1.3 val_loss=0.9 (345.0s data=0.3s gpu=340.0s val=4.7s)",
+                        "[ep 004/006] tr_ce=1.2 val_loss=0.9 (345.0s data=0.3s gpu=340.0s val=4.7s)",
+                        "[ep 005/006] tr_ce=1.1 val_loss=0.8 (345.0s data=0.3s gpu=340.0s val=4.7s)",
+                    ]
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            rep_deg = audit_train_log_perf.audit_train_log_perf(
+                degraded_log, auto_ratchet=False
+            )
+            self.assertEqual(rep_deg["status"], "WARN", rep_deg)
+            self.assertTrue(
+                any(r.startswith("steady_gpu>110s") for r in rep_deg["reasons"]),
+                rep_deg["reasons"],
+            )
+
+            # Disk-cache-disabled slow-start followed by fast completion (<=600s)
+            # resets aux_warmup_projected_s on done>=total and passes cleanly.
+            recovered_log = root / "no_disk_recovered.log"
+            recovered_log.write_text(
+                "[selection_aux] warmed 100/2243 songs (180.0s)\n"
+                "[selection_aux] warmed 2243/2243 songs (450.0s)\n",
+                encoding="utf-8",
+            )
+            rep_rec = audit_train_log_perf.audit_train_log_perf(
+                recovered_log, auto_ratchet=False
+            )
+            self.assertEqual(rep_rec["status"], "PASS", rep_rec)
+
 
 if __name__ == "__main__":
     unittest.main()

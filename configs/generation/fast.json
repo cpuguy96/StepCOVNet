@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
   "name": "fast",
-  "version": "2026.12.17-solo-holdact-kdv13-stamina",
-  "description": "Fast 1m+1m HoldAct + Roll solo preset (s1_unet_deltanet_omar_muq_48f_stems48_holdact_kdv10 + k4_deltanet_kdv13, low VRAM).",
+  "version": "2026.12.19-holdact-p3kd-jumpdrop",
+  "description": "Fast 1m+1m HoldAct + Phase 3 Aleatoric KD JumpDrop preset (s1_unet_deltanet_omar_muq_48f_stems48_holdact_kdv10 + k4_deltanet_phase3_aleatoric_kd_jumpdrop, low VRAM; AllPAD 0.9101, OOD Cute 0.9108, OOD Sweet3 0.9112, Blind MG OOD 0.8853).",
   "stage1": {
     "models": [
       {
@@ -23,9 +23,9 @@
   "stage2": {
     "models": [
       {
-        "path": "models/release/stage2/k4_deltanet_muq_512d12l_hdur_kdv13_padexp_l4/best_ema.pt",
+        "path": "models/release/stage2/k4_deltanet_muq_512d12l_hdur_phase3_aleatoric_kd_jumpdrop_multigenre_l4/best_ema.pt",
         "weight": 1.0,
-        "sha256": "b6e2ba39b3eca16f586d3c92be2e086ea2781c819e798c99b556a82e0c5d8091"
+        "sha256": "7aec840a389fa4adf25fc3652db4b4ee6b9e0e1f5c4e70fad6688f384d6703e9"
       }
     ],
     "blend_mode": "probs",

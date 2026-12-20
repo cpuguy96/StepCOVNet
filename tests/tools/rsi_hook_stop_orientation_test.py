@@ -389,3 +389,80 @@ def test_stop_hook_blocks_unpromoted_steering_critique_until_durable_and_jrn(
         ],
     )
     assert rsi_hook.dispatch_hook(stop_payload) == {}
+
+    # 5. "why didn't rsi catch this?" without durable artifact + JRN -> BLOCKED.
+    _write_transcript(
+        transcript,
+        [
+            {
+                "step_index": 1,
+                "type": "USER_INPUT",
+                "source": "USER_EXPLICIT",
+                "content": "<USER_REQUEST>\nwhy didn't rsi catch this?\n</USER_REQUEST>",
+            },
+            {
+                "step_index": 2,
+                "type": "PLANNER_RESPONSE",
+                "source": "MODEL",
+                "content": "Because it only watched epoch lines.",
+            },
+        ],
+    )
+    blocked_rsi = rsi_hook.dispatch_hook(stop_payload)
+    assert blocked_rsi["decision"] == "continue"
+    assert "STEERING-UNPROMOTED" in blocked_rsi["reason"]
+
+    # 6. Non-steering system/test/model-gate questions must NOT false-positive on Stop.
+    for benign in (
+        "<USER_REQUEST>\nwhy didn't the test pass?\n</USER_REQUEST>",
+        "<USER_REQUEST>\nwhy didn't the system use the disk cache?\n</USER_REQUEST>",
+        "<USER_REQUEST>\nwhy didn't the gate trigger on slot_prob?\n</USER_REQUEST>",
+    ):
+        _write_transcript(
+            transcript,
+            [
+                {
+                    "step_index": 1,
+                    "type": "USER_INPUT",
+                    "source": "USER_EXPLICIT",
+                    "content": benign,
+                },
+                {
+                    "step_index": 2,
+                    "type": "PLANNER_RESPONSE",
+                    "source": "MODEL",
+                    "content": "Explained the technical cause.",
+                },
+            ],
+        )
+        assert rsi_hook.dispatch_hook(stop_payload) == {}
+
+    # 7. "you once again didn't catch this" and sibling critiques must trigger Stop.
+    for critique in (
+        "<USER_REQUEST>\nyou once again didn't catch this\n</USER_REQUEST>",
+        "<USER_REQUEST>\nyou still didn't spot the second warning\n</USER_REQUEST>",
+        "<USER_REQUEST>\nyou did not catch this\n</USER_REQUEST>",
+        "<USER_REQUEST>\nyou ignored the second warning\n</USER_REQUEST>",
+        "<USER_REQUEST>\nwhy did rsi miss this?\n</USER_REQUEST>",
+        "<USER_REQUEST>\nwhy didn't the rsi gate catch it?\n</USER_REQUEST>",
+    ):
+        _write_transcript(
+            transcript,
+            [
+                {
+                    "step_index": 1,
+                    "type": "USER_INPUT",
+                    "source": "USER_EXPLICIT",
+                    "content": critique,
+                },
+                {
+                    "step_index": 2,
+                    "type": "PLANNER_RESPONSE",
+                    "source": "MODEL",
+                    "content": "Sorry, I will look at it now.",
+                },
+            ],
+        )
+        res = rsi_hook.dispatch_hook(stop_payload)
+        assert res["decision"] == "continue"
+        assert "STEERING-UNPROMOTED" in res["reason"]

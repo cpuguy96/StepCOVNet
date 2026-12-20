@@ -1130,6 +1130,9 @@ env = os.environ.copy()
 env["STEPCOVNET_FORCE_GPU"] = "1"
 env["STEPCOVNET_NO_WSL"] = "1"
 env["PYTHONUNBUFFERED"] = "1"
+aux_cache_dir = pathlib.Path({str(work)!r}) / "data" / "selection_aux_cache" / "v1"
+if aux_cache_dir.is_dir():
+    env.setdefault("STEPCOVNET_AUX_CACHE_DIR", str(aux_cache_dir))
 if os.environ.get("TPU_ACCELERATOR_TYPE", "").strip() or os.environ.get("PJRT_DEVICE", "").strip() == "TPU":
     os.makedirs("/content/xla_cache", exist_ok=True)
     env.setdefault("XLA_PERSISTENT_CACHE_PATH", "/content/xla_cache")

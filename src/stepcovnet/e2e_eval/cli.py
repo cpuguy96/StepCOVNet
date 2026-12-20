@@ -24,7 +24,9 @@ from stepcovnet.stage2 import weight_int8
 __all__ = [
     "SCRIPT_REL",
     "default_inductor_cache_dir",
+    "default_stage1_cache_dir",
     "main",
+    "resolve_cli_cache_dir",
 ]
 
 SCRIPT_REL = "scripts/eval_e2e_charts.py"
@@ -47,6 +49,79 @@ def default_inductor_cache_dir() -> str:
     return str(
         pathlib.Path(__file__).resolve().parents[3] / "_tmp" / "torchinductor_cache"
     )
+
+
+def default_stage1_cache_dir(*, repo_root: pathlib.Path | None = None) -> str:
+    """Return canonical Stage-1 beat/onset cache directory inside the repository."""
+    root = (
+        pathlib.Path(repo_root)
+        if repo_root is not None
+        else pathlib.Path(__file__).resolve().parents[3]
+    )
+    return str(root / "experiments" / "e2e" / "_s1_cache")
+
+
+def resolve_cli_cache_dir(
+    raw_cache_dir: str | None,
+    training_index_paths: Sequence[str],
+    *,
+    repo_root: pathlib.Path | None = None,
+    cwd: pathlib.Path | None = None,
+) -> str | None:
+    """Resolve CLI ``--cache_dir`` (handling ``'auto'`` and disable tokens).
+
+    Args:
+        raw_cache_dir: Raw ``--cache_dir`` argument (``'auto'``, disable token,
+            or explicit directory path).
+        training_index_paths: Manifest paths passed to ``--training_index_paths``.
+        repo_root: Optional repository root override for testing.
+        cwd: Optional working directory used to anchor relative manifest paths
+            (defaults to ``Path.cwd()``).
+
+    Returns:
+        Resolved cache directory string, or ``None`` when caching is disabled.
+    """
+    text = (raw_cache_dir or "").strip()
+    if text.lower() in ("", "none", "off", "false"):
+        return None
+    if text.lower() != "auto":
+        return text
+    if not training_index_paths:
+        return None
+    raw_root = (
+        pathlib.Path(repo_root)
+        if repo_root is not None
+        else pathlib.Path(__file__).resolve().parents[3]
+    )
+    root = pathlib.Path(os.path.normpath(str(raw_root.absolute())))
+    raw_cwd = pathlib.Path(cwd) if cwd is not None else pathlib.Path.cwd()
+    base_cwd = pathlib.Path(os.path.normpath(str(raw_cwd.absolute())))
+    logical_data_root = root / "data"
+    resolved_data_root = logical_data_root.resolve()
+    for raw_path in training_index_paths:
+        p = pathlib.Path(raw_path)
+        joined = p if p.is_absolute() else (base_cwd / p)
+        logical_cand = pathlib.Path(os.path.normpath(str(joined)))
+        if not logical_cand.is_file():
+            return None
+        resolved_cand = logical_cand.resolve()
+        if not (
+            logical_cand.is_relative_to(logical_data_root)
+            or resolved_cand.is_relative_to(resolved_data_root)
+        ):
+            return None
+    return default_stage1_cache_dir(repo_root=root)
+
+
+def _resolve_and_log_cli_cache_dir(
+    raw_cache_dir: str | None,
+    training_index_paths: Sequence[str],
+) -> str | None:
+    """Resolve CLI ``--cache_dir`` and log once when ``'auto'`` activates."""
+    resolved = resolve_cli_cache_dir(raw_cache_dir, training_index_paths)
+    if resolved is not None and (raw_cache_dir or "").strip().lower() == "auto":
+        print(f"[e2e-cache] Auto-using Stage-1 cache: {resolved}")
+    return resolved
 
 
 _default_inductor_cache_dir = default_inductor_cache_dir
@@ -466,6 +541,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         need_slot_probs = any(
             float(c.selection_s1_slot_prob_gate) > 0.0 for c in sweep_cfgs
         )
+        resolved_cache_dir = _resolve_and_log_cli_cache_dir(
+            args.cache_dir, args.training_index_paths
+        )
         offloaded_s2 = False
         try:
             if need_slot_probs and device.type == "cuda":
@@ -479,7 +557,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                         modes=args.modes,
                         decoding=sweep_cfgs[0],
                         onset_model=onset_model,
-                        cache_dir=args.cache_dir if args.cache_dir else None,
+                        cache_dir=resolved_cache_dir,
                         onset_fingerprint=fingerprint,
                         device=device,
                         beat_hmm_params=hmm_params,
@@ -497,7 +575,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                     modes=args.modes,
                     seeds=args.seeds,
                     device=device,
-                    cache_dir=args.cache_dir if args.cache_dir else None,
+                    cache_dir=resolved_cache_dir,
                     onset_fingerprint=fingerprint,
                     run_name_prefix=run_name or "sweep",
                     progress=bool(args.progress),
@@ -533,6 +611,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         onset_model, hmm_params
     )
     need_slot_probs = float(decoding.selection_s1_slot_prob_gate) > 0.0
+    resolved_cache_dir = _resolve_and_log_cli_cache_dir(
+        args.cache_dir, args.training_index_paths
+    )
     offloaded_s2 = False
     try:
         if need_slot_probs and device.type == "cuda":
@@ -546,7 +627,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                     modes=args.modes,
                     decoding=decoding,
                     onset_model=onset_model,
-                    cache_dir=args.cache_dir if args.cache_dir else None,
+                    cache_dir=resolved_cache_dir,
                     onset_fingerprint=fingerprint,
                     device=device,
                     beat_hmm_params=hmm_params,
@@ -565,7 +646,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 seeds=args.seeds,
                 check_silence_fp=bool(args.check_silence_fp),
                 device=device,
-                cache_dir=args.cache_dir if args.cache_dir else None,
+                cache_dir=resolved_cache_dir,
                 onset_fingerprint=fingerprint,
                 run_name=run_name,
                 progress=bool(args.progress),

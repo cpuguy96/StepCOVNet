@@ -313,6 +313,7 @@ def collect_epoch_perf_warnings(
     cuda_steady_gpu_threshold_s: float = 60.0,
     cuda_saturated_max_ms_per_step: float = 300.0,
     tpu_steady_gpu_threshold_s: float = 110.0,
+    tpu_saturated_max_ms_per_step: float = 300.0,
     data_stall_ratio_threshold: float = 0.15,
     low_gpu_util_threshold_pct: float = 75.0,
     steady_epoch: int = 2,
@@ -386,6 +387,12 @@ def collect_epoch_perf_warnings(
             )
             seen.add("cuda_steady_gpu")
 
+    tpu_saturated_long_epoch = (
+        bool(compiled)
+        and amp_dtype == torch.bfloat16
+        and int(steps_per_epoch) > 0
+        and ms_per_step <= float(tpu_saturated_max_ms_per_step)
+    )
     if (
         device_mod.resolve_facade_attr("is_tpu_device", device_mod.is_tpu_device)(
             device
@@ -393,10 +400,12 @@ def collect_epoch_perf_warnings(
         and int(epoch_num) >= steady_ep
         and float(gpu_s) > float(tpu_steady_gpu_threshold_s)
         and "tpu_remat" not in seen
+        and not tpu_saturated_long_epoch
     ):
         warnings.append(
             f"[PERF WARNING] epoch {int(epoch_num)}: TPU steady-state step time "
-            f"{gpu_s:.1f}s > {tpu_steady_gpu_threshold_s:.1f}s (possible HBM remat "
+            f"{gpu_s:.1f}s > {tpu_steady_gpu_threshold_s:.1f}s "
+            f"({ms_per_step:.1f}ms/step; possible HBM remat "
             "cliff; consider smaller batch_size/d_model/num_layers or CUDA lane)."
         )
         seen.add("tpu_remat")

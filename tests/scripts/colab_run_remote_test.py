@@ -42,6 +42,7 @@ class ColabRunRemoteTests(unittest.TestCase):
         self.assertIn('--standard-mem) HIGH_MEM="0"; shift ;;', text)
         self.assertIn("Bearer REDACTED", text)
         self.assertIn("token=REDACTED", text)
+        self.assertIn('env.setdefault("STEPCOVNET_AUX_CACHE_DIR"', text)
 
     @unittest.skipIf(
         sys.platform == "win32"

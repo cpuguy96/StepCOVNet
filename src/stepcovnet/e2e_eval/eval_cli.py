@@ -109,8 +109,13 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--cache_dir",
         type=str,
-        default="",
-        help="Optional directory caching beat grids and Stage-1 onset predictions.",
+        default="auto",
+        help=(
+            "Directory caching beat grids and Stage-1 onset predictions. "
+            "Defaults to 'auto' (reuses experiments/e2e/_s1_cache for existing "
+            "manifests under data/; disabled for temp/external manifests). "
+            "Pass 'none' or '' to disable."
+        ),
     )
     parser.add_argument(
         "--run_name",

@@ -45,6 +45,8 @@ Create `docs/agents/journal/YYYY-MM-DD/JRN-YYYYMMDD-NN.md` (with frontmatter or 
 
 | ID | Timestamp | Category | Title |
 | -- | --------- | -------- | ----- |
+| [JRN-20261219-07](journal/2026-12-19/JRN-20261219-07.md) | 2026-12-19 23:59:00 | steering | Close multi-warning blind spot, TPU steady-state alarm fatigue, and TPU mmap/page-cache OOM+stall gaps |
+| [JRN-20261219-06](journal/2026-12-19/JRN-20261219-06.md) | 2026-12-19 22:10:00 | steering | Add SLOW_AUX_WARMUP and aux_warmup>600s mechanical RSI gates after 79-min TPU V5E1 warmup blind spot |
 | [JRN-20261219-05](journal/2026-12-19/JRN-20261219-05.md) | 2026-12-19 16:34:00 | steering | Enforce [RSI-HOOK:STEERING-UNPROMOTED] on Stop and verified-read integrity after unpromoted false-audit critique |
 | [JRN-20261219-04](journal/2026-12-19/JRN-20261219-04.md) | 2026-12-19 10:49:00 | steering | Enforce blind pro/Neon PreToolUse push gate, mock-hygiene AST ratchet in CI, and 37.5x Phase 3 blend vectorization |
 | [JRN-20261219-03](journal/2026-12-19/JRN-20261219-03.md) | 2026-12-19 09:26:00 | fix | Close blind-audit RSI/CI gate loopholes, mocked-helper anti-pattern, and leaky eval cases |
@@ -63,6 +65,4 @@ Create `docs/agents/journal/YYYY-MM-DD/JRN-YYYYMMDD-NN.md` (with frontmatter or 
 | [JRN-20261214-06](journal/2026-12-14/JRN-20261214-06.md) | 2026-12-14 16:38 CST | steering | Add automated musical and pad-playability audit CLI so chart blind spots are caught before human playtesting |
 | [JRN-20261214-05](journal/2026-12-14/JRN-20261214-05.md) | 2026-12-14 14:25 CST | steering | Block indirect menu-permission fishing in Stop hook instead of asking user to pick non-destructive follow-ups |
 | [JRN-20261214-04](journal/2026-12-14/JRN-20261214-04.md) | 2026-12-14 02:40 CST | steering | Lock perf thresholds across modules, auto-warn on fp32 non-MERT SSL archives, auto-prompt watch_run_perf, and guard peak RAM allocations in CI |
-| [JRN-20261214-03](journal/2026-12-14/JRN-20261214-03.md) | 2026-12-14 02:32 CST | steering | Add mid-run watch_run_perf.py anomaly wakeup, block prose perf deferrals in rsi_hook.py, and chunk fp32->fp16 SSL gather |
-| [JRN-20261214-02](journal/2026-12-14/JRN-20261214-02.md) | 2026-12-14 01:32 CST | steering | Align live CPU data stall (>15%) and GPU util (<75%) alarms across perf.py and rsi_hook.py (incl. user-pasted logs) |
 *(Older entries archived in [journal/INDEX_ARCHIVE.md](journal/INDEX_ARCHIVE.md).)*

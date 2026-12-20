@@ -27,9 +27,21 @@ CMD_EXIT_RE = re.compile(r"Command exited with code (-?\d+)\.")
 TASK_RESULT_RE = re.compile(r'Task id "[^"]+" finished with result:')
 EPOCH_TIMING_RE = re.compile(r"\bdata=(\d+(?:\.\d+)?)s\s+gpu=(\d+(?:\.\d+)?)s\b")
 STEADY_GPU_UTIL_RE = re.compile(r"\[perf-steady\][^\n]*\bgpu_util_pct=(\d+)\b")
+AUX_WARMUP_PROGRESS_RE = re.compile(
+    r"(?:^|\r)[ \t]*\[selection_aux\][ \t]+warmed[ \t]+(\d+)/(\d+)[ \t]+songs[ \t]+\((\d+(?:\.\d+)?)s\)",
+    re.MULTILINE,
+)
+AUX_CACHE_MISS_RE = re.compile(
+    r"(?:^|\r)[ \t]*\[selection_aux\][ \t]+cache[ \t]+MISS[ \t]+\((?:[^)\r\n]*,[ \t]*)?(\d+(?:\.\d+)?)s\)",
+    re.MULTILINE,
+)
 DATA_STALL_MIN_SECONDS = 10.0
 DATA_STALL_MAX_RATIO = 0.15
 LOW_GPU_UTIL_THRESHOLD_PCT = 75
+AUX_WARMUP_MIN_ELAPSED_S = 180.0
+AUX_WARMUP_MIN_DONE = 50
+AUX_WARMUP_PROJECTED_MAX_S = 900.0
+AUX_CACHE_MISS_MAX_S = 600.0
 
 _ANOMALY_DEFS: tuple[tuple[str, str, int], ...] = (
     ("PERF_WARNING", r"\[PERF WARNING\]", 0),
@@ -87,8 +99,13 @@ _CODE_PATH_RE = re.compile(
     r"(?:(?:^|/)(?:src|scripts|tools|configs)/.+\.(?:py|json)|(?:^|/)pre_submit\.py)$"
 )
 _STEERING_CRITIQUE_RE = re.compile(
-    r"\b(?:you\s+just\s+said|you\s+missed|you\s+forgot|you\s+should\s+have|"
-    r"why\s+didn['’]?t\s+you|why\s+do\s+you|why\s+did\s+you|again\s+you|"
+    r"\b(?:you\s+just\s+said|"
+    r"you\s+(?:(?:once\s+)?again\s+|still\s+)?(?:missed|forgot|ignored|skipped|"
+    r"did(?:n['’]?t|\s+not)\s+(?:catch|see|spot|notice|fix))|"
+    r"you\s+should\s+have|once\s+again\s+you|"
+    r"why\s+did(?:n['’]?t|\s+not)\s+(?:you|rsi|(?:the\s+)?rsi\s+(?:gates?|system)|"
+    r"(?:the\s+)?(?:rsi\s+)?(?:hooks?|audits?|watchers?))|"
+    r"why\s+do\s+you|why\s+did\s+(?:you|rsi)|again\s+you|"
     r"remember\s+this|did\s+nothing\s+about|you\s+(?:just\s+)?were\s+corrected)\b",
     re.IGNORECASE,
 )
@@ -275,6 +292,21 @@ def detect_anomalies_in_text(text: str, *, command_hint: str = "") -> list[str]:
         and "LOW_GPU_UTIL" not in hits
     ):
         hits.append("LOW_GPU_UTIL")
+    slow_aux = any(
+        (elapsed := float(m.group(3))) > AUX_CACHE_MISS_MAX_S
+        or (
+            (done := int(m.group(1))) >= AUX_WARMUP_MIN_DONE
+            and (total := int(m.group(2))) > done
+            and elapsed >= AUX_WARMUP_MIN_ELAPSED_S
+            and (elapsed * total / done) > AUX_WARMUP_PROJECTED_MAX_S
+        )
+        for m in AUX_WARMUP_PROGRESS_RE.finditer(text)
+    ) or any(
+        float(m.group(1)) > AUX_CACHE_MISS_MAX_S
+        for m in AUX_CACHE_MISS_RE.finditer(text)
+    )
+    if slow_aux and "SLOW_AUX_WARMUP" not in hits:
+        hits.append("SLOW_AUX_WARMUP")
     return hits
 
 

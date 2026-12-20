@@ -6,6 +6,7 @@ import types
 from unittest import mock
 
 import numpy as np
+import pytest
 
 from stepcovnet.stage2 import config
 from stepcovnet.stage2.datasets import aux_disk_cache
@@ -341,3 +342,191 @@ def test_save_cached_aux_casts_to_expected_dtype_and_overwrites_stale_pooled(
     np.save(pooled_path, np.zeros((3, 2, 4), dtype=np.float16))
     assert aux_disk_cache._load_pooled_bundle(pooled_path, [ch], ds_cfg) is False
     assert not pooled_path.exists()
+
+
+def test_force_mmap_pooled_forces_mmap_even_with_ample_ram_and_respects_env_disable(
+    tmp_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv(aux_disk_cache.POOLED_MMAP_ENV_VAR, raising=False)
+    monkeypatch.delenv(aux_disk_cache.POOLED_MMAP_PREWARM_ENV_VAR, raising=False)
+    ch = _make_chart(8)
+    ds_cfg = config.SelectionDatasetConfig(
+        training_index_path="unused.json",
+        data_root="unused",
+        audio_feature_type="mert",
+        audio_radius=2,
+        audio_cache_dtype="float16",
+    )
+    fake_usage = types.SimpleNamespace(free=50 * _GIB)
+    with (
+        mock.patch.object(
+            aux_disk_cache.shutil, "disk_usage", return_value=fake_usage, autospec=True
+        ),
+        mock.patch.dict(
+            os.environ, {aux_disk_cache.POOLED_RAM_HEADROOM_GIB_ENV_VAR: "0"}
+        ),
+    ):
+        _core_saved, pooled_saved = aux_disk_cache.save_cached_aux(
+            tmp_path,
+            "tpu_force_mmap",
+            [ch],
+            ds_cfg,
+            motif_k=4,
+            need_pooled=True,
+            force_mmap_pooled=True,
+        )
+        assert pooled_saved is True
+        assert ch._ddcl_mert_pooled_cache is not None
+        assert isinstance(ch._ddcl_mert_pooled_cache[1].base, np.memmap)
+
+        ch._ddcl_mert_pooled_cache = None
+        core_hit, pooled_hit = aux_disk_cache.try_load_cached_aux(
+            tmp_path,
+            "tpu_force_mmap",
+            [ch],
+            ds_cfg,
+            motif_k=4,
+            need_pooled=True,
+            force_mmap_pooled=True,
+        )
+        assert core_hit is True and pooled_hit is True
+        assert ch._ddcl_mert_pooled_cache is not None
+        assert isinstance(ch._ddcl_mert_pooled_cache[1].base, np.memmap)
+
+        # Explicit STEPCOVNET_POOLED_MMAP=0 override still wins over force_mmap_pooled.
+        ch._ddcl_mert_pooled_cache = None
+        with mock.patch.dict(os.environ, {aux_disk_cache.POOLED_MMAP_ENV_VAR: "0"}):
+            _, pooled_hit_ram = aux_disk_cache.try_load_cached_aux(
+                tmp_path,
+                "tpu_force_mmap",
+                [ch],
+                ds_cfg,
+                motif_k=4,
+                need_pooled=True,
+                force_mmap_pooled=True,
+            )
+        assert pooled_hit_ram is True
+        assert ch._ddcl_mert_pooled_cache is not None
+        assert not isinstance(ch._ddcl_mert_pooled_cache[1].base, np.memmap)
+
+
+def test_mmap_page_cache_prewarm_policy_and_background_reader(
+    tmp_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv(aux_disk_cache.POOLED_MMAP_ENV_VAR, raising=False)
+    monkeypatch.delenv(aux_disk_cache.POOLED_MMAP_PREWARM_ENV_VAR, raising=False)
+    target = tmp_path / "warm.pooled.npy"
+    target.write_bytes(b"\x00" * 4096)
+
+    # Large file with >= 8 GiB headroom enables background sequential prewarm.
+    assert (
+        aux_disk_cache._should_prewarm_mmap_page_cache(
+            size_bytes=13 * _GIB, avail_bytes=42 * _GIB
+        )
+        is True
+    )
+    # Tight RAM (< 8 GiB headroom) skips prewarm so it never thrashes small hosts.
+    assert (
+        aux_disk_cache._should_prewarm_mmap_page_cache(
+            size_bytes=13 * _GIB, avail_bytes=16 * _GIB
+        )
+        is False
+    )
+    # Small files (< 2 GiB) skip background thread by default.
+    assert (
+        aux_disk_cache._should_prewarm_mmap_page_cache(
+            size_bytes=4096, avail_bytes=42 * _GIB
+        )
+        is False
+    )
+    # Unrecognized env value warns and falls back to headroom heuristic.
+    with (
+        mock.patch.dict(
+            os.environ, {aux_disk_cache.POOLED_MMAP_PREWARM_ENV_VAR: "maybe"}
+        ),
+        pytest.warns(UserWarning, match=aux_disk_cache.POOLED_MMAP_PREWARM_ENV_VAR),
+    ):
+        assert (
+            aux_disk_cache._should_prewarm_mmap_page_cache(
+                size_bytes=4096, avail_bytes=42 * _GIB
+            )
+            is False
+        )
+    # Explicit env override forces or disables prewarm.
+    with mock.patch.dict(os.environ, {aux_disk_cache.POOLED_MMAP_PREWARM_ENV_VAR: "0"}):
+        assert (
+            aux_disk_cache._should_prewarm_mmap_page_cache(
+                size_bytes=13 * _GIB, avail_bytes=42 * _GIB
+            )
+            is False
+        )
+    with mock.patch.dict(os.environ, {aux_disk_cache.POOLED_MMAP_PREWARM_ENV_VAR: "1"}):
+        thread = aux_disk_cache._spawn_mmap_page_cache_prewarm(
+            target, size_bytes=4096, avail_bytes=42 * _GIB
+        )
+        assert thread is not None
+        thread.join(timeout=5.0)
+        assert not thread.is_alive()
+
+    # Integration: invalid/stale .pooled.npy returns False, unlinks cleanly,
+    # and never launches a background prewarm thread.
+    ch = _make_chart(8)
+    ds_cfg = config.SelectionDatasetConfig(
+        training_index_path="unused.json",
+        data_root="unused",
+        audio_feature_type="mert",
+        audio_radius=2,
+        audio_cache_dtype="float16",
+    )
+    stale = tmp_path / "stale.pooled.npy"
+    np.save(stale, np.zeros((3, 2, 4), dtype=np.float16))
+    with (
+        mock.patch.dict(os.environ, {aux_disk_cache.POOLED_MMAP_PREWARM_ENV_VAR: "1"}),
+        mock.patch.object(
+            aux_disk_cache.threading,
+            "Thread",
+            wraps=aux_disk_cache.threading.Thread,
+            autospec=True,
+        ) as spy_thread,
+    ):
+        assert (
+            aux_disk_cache._load_pooled_bundle(stale, [ch], ds_cfg, force_mmap=True)
+            is False
+        )
+        assert not stale.exists()
+        assert spy_thread.call_count == 0
+
+    # Integration: save_cached_aux(..., force_mmap_pooled=True) reloads via mmap
+    # with allow_prewarm=False (no redundant re-read right after streaming write).
+    fake_usage = types.SimpleNamespace(free=50 * _GIB)
+    with (
+        mock.patch.object(
+            aux_disk_cache.shutil, "disk_usage", return_value=fake_usage, autospec=True
+        ),
+        mock.patch.dict(
+            os.environ,
+            {
+                aux_disk_cache.POOLED_RAM_HEADROOM_GIB_ENV_VAR: "0",
+                aux_disk_cache.POOLED_MMAP_PREWARM_ENV_VAR: "1",
+            },
+        ),
+        mock.patch.object(
+            aux_disk_cache.threading,
+            "Thread",
+            wraps=aux_disk_cache.threading.Thread,
+            autospec=True,
+        ) as spy_save_thread,
+    ):
+        _, saved = aux_disk_cache.save_cached_aux(
+            tmp_path,
+            "fresh_write",
+            [_make_chart(8)],
+            ds_cfg,
+            motif_k=4,
+            need_pooled=True,
+            force_mmap_pooled=True,
+        )
+        assert saved is True
+        assert spy_save_thread.call_count == 0

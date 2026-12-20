@@ -9,6 +9,7 @@ import math
 import os
 import pathlib
 import shutil
+import threading
 import warnings
 from collections.abc import Sequence
 from typing import Any
@@ -22,10 +23,13 @@ from stepcovnet.stage2.datasets import chart as chart_mod
 
 AUX_CACHE_ENV_VAR = "STEPCOVNET_AUX_CACHE_DIR"
 POOLED_MMAP_ENV_VAR = "STEPCOVNET_POOLED_MMAP"
+POOLED_MMAP_PREWARM_ENV_VAR = "STEPCOVNET_POOLED_MMAP_PREWARM"
 POOLED_RAM_HEADROOM_GIB_ENV_VAR = "STEPCOVNET_POOLED_RAM_HEADROOM_GIB"
 MIN_POOLED_CACHE_FREE_BYTES = 8 * 1024 * 1024 * 1024
 _POOLED_RAM_HEADROOM_BYTES = 16 * 1024 * 1024 * 1024
 _POOLED_MMAP_MIN_BYTES = 2 * 1024 * 1024 * 1024
+_POOLED_MMAP_PREWARM_HEADROOM_BYTES = 8 * 1024 * 1024 * 1024
+_POOLED_MMAP_PREWARM_CHUNK_BYTES = 8 * 1024 * 1024
 _POOLED_RAM_LOG_MIN_BYTES = 512 * 1024 * 1024
 _CACHE_SCHEMA_VERSION = _core._CACHE_SCHEMA_VERSION
 _DISABLE_ENV_VALUES = frozenset({"0", "false", "no", "off", "disable", "disabled"})
@@ -109,10 +113,85 @@ def _malloc_trim() -> None:
         ctypes.CDLL("libc.so.6").malloc_trim(0)
 
 
+def _should_prewarm_mmap_page_cache(
+    *,
+    size_bytes: int,
+    avail_bytes: int | None,
+) -> bool:
+    """Return True when background sequential page-cache warming is safe and useful.
+
+    Args:
+        size_bytes: Size of the ``.pooled.npy`` file in bytes.
+        avail_bytes: Available host RAM in bytes, or ``None`` if unavailable.
+
+    Returns:
+        ``True`` when sequential background warming should run.
+    """
+    override = os.environ.get(POOLED_MMAP_PREWARM_ENV_VAR)
+    if override is not None:
+        low = override.strip().lower()
+        if low:
+            if low in _DISABLE_ENV_VALUES or low == "never":
+                return False
+            if low in _ENABLE_ENV_VALUES:
+                return size_bytes > 0
+            warnings.warn(
+                f"Ignoring unrecognized {POOLED_MMAP_PREWARM_ENV_VAR}={override!r}; "
+                "falling back to RAM headroom heuristic.",
+                UserWarning,
+                stacklevel=2,
+            )
+    return (
+        size_bytes >= _POOLED_MMAP_MIN_BYTES
+        and avail_bytes is not None
+        and (avail_bytes - size_bytes) >= _POOLED_MMAP_PREWARM_HEADROOM_BYTES
+    )
+
+
+def _spawn_mmap_page_cache_prewarm(
+    pooled_path: pathlib.Path,
+    *,
+    size_bytes: int,
+    avail_bytes: int | None,
+) -> threading.Thread | None:
+    """Sequentially warm OS page cache for an mmap'd ``.pooled.npy`` in background.
+
+    Overlaps sequential disk reads with XLA/TorchInductor compilation without
+    allocating anonymous heap (uses a single reusable 8 MiB ``bytearray``).
+
+    Args:
+        pooled_path: Path to the validated ``.pooled.npy`` cache file.
+        size_bytes: File size in bytes.
+        avail_bytes: Available host RAM in bytes, or ``None`` if unavailable.
+
+    Returns:
+        Started daemon thread, or ``None`` if prewarming was skipped.
+    """
+    if not _should_prewarm_mmap_page_cache(
+        size_bytes=size_bytes, avail_bytes=avail_bytes
+    ):
+        return None
+
+    def _reader() -> None:
+        buf = bytearray(_POOLED_MMAP_PREWARM_CHUNK_BYTES)
+        with contextlib.suppress(OSError), pooled_path.open("rb") as handle:
+            while handle.readinto(buf):
+                pass
+
+    thread = threading.Thread(
+        target=_reader,
+        name="pooled-mmap-prewarm",
+        daemon=True,
+    )
+    thread.start()
+    return thread
+
+
 def _should_mmap_pooled(
     pooled_path: pathlib.Path,
     *,
     already_in_ram: bool = False,
+    force_mmap: bool = False,
 ) -> bool:
     """Use read-only ``mmap`` when keeping ``.pooled.npy`` leaves too little RAM."""
     override = os.environ.get(POOLED_MMAP_ENV_VAR)
@@ -129,6 +208,8 @@ def _should_mmap_pooled(
                 UserWarning,
                 stacklevel=2,
             )
+    if force_mmap:
+        return True
     try:
         size_bytes = int(pooled_path.stat().st_size)
     except OSError:
@@ -213,6 +294,7 @@ def _load_pooled_bundle(
     dataset_config: config.SelectionDatasetConfig,
     *,
     force_mmap: bool = False,
+    allow_prewarm: bool = True,
 ) -> bool:
     """Load and validate ``.pooled.npy``, unlinking stale shape/dtype mismatches."""
     if not pooled_path.is_file():
@@ -229,7 +311,7 @@ def _load_pooled_bundle(
         size_bytes = 0
     avail_before = _available_ram_bytes()
     headroom_bytes = _pooled_ram_headroom_bytes()
-    use_mmap = force_mmap or _should_mmap_pooled(pooled_path)
+    use_mmap = _should_mmap_pooled(pooled_path, force_mmap=force_mmap)
     try:
         pooled_all = np.load(
             pooled_path,
@@ -239,25 +321,6 @@ def _load_pooled_bundle(
     except (OSError, ValueError, EOFError):
         _unlink_stale_pooled(pooled_path)
         return False
-
-    dropped_page_cache = False
-    if not use_mmap:
-        dropped_page_cache = _advise_dontneed(pooled_path)
-        if size_bytes >= _POOLED_MMAP_MIN_BYTES:
-            _malloc_trim()
-    if size_bytes >= _POOLED_RAM_LOG_MIN_BYTES:
-        avail_str = (
-            f"{avail_before / float(1024**3):.2f}GiB"
-            if avail_before is not None
-            else "unknown"
-        )
-        print(
-            f"[selection_aux] pooled load mode={'mmap' if use_mmap else 'ram'} "
-            f"size={size_bytes / float(1024**3):.2f}GiB avail={avail_str} "
-            f"headroom={headroom_bytes / float(1024**3):.1f}GiB "
-            f"fadvise_dontneed={dropped_page_cache}",
-            flush=True,
-        )
 
     if (
         pooled_all.ndim < 3
@@ -272,6 +335,36 @@ def _load_pooled_bundle(
         del pooled_all
         _unlink_stale_pooled(pooled_path)
         return False
+
+    dropped_page_cache = False
+    prewarm_started = False
+    if not use_mmap:
+        dropped_page_cache = _advise_dontneed(pooled_path)
+        if size_bytes >= _POOLED_MMAP_MIN_BYTES:
+            _malloc_trim()
+    elif allow_prewarm:
+        prewarm_started = (
+            _spawn_mmap_page_cache_prewarm(
+                pooled_path,
+                size_bytes=size_bytes,
+                avail_bytes=avail_before,
+            )
+            is not None
+        )
+    if size_bytes >= _POOLED_RAM_LOG_MIN_BYTES:
+        avail_str = (
+            f"{avail_before / float(1024**3):.2f}GiB"
+            if avail_before is not None
+            else "unknown"
+        )
+        print(
+            f"[selection_aux] pooled load mode={'mmap' if use_mmap else 'ram'} "
+            f"size={size_bytes / float(1024**3):.2f}GiB avail={avail_str} "
+            f"headroom={headroom_bytes / float(1024**3):.1f}GiB "
+            f"fadvise_dontneed={dropped_page_cache}"
+            f"{' bg_prewarm=True' if prewarm_started else ''}",
+            flush=True,
+        )
 
     offsets = np.zeros(len(charts) + 1, dtype=np.int64)
     np.cumsum(expected_counts, out=offsets[1:])
@@ -292,6 +385,7 @@ def try_load_cached_aux(
     *,
     motif_k: int,
     need_pooled: bool,
+    force_mmap_pooled: bool = False,
 ) -> tuple[bool, bool]:
     """Attempt to restore precomputed aux/motif and pooled caches from ``cache_dir``."""
     core_path = cache_dir / f"{cache_key}.core.npz"
@@ -305,7 +399,12 @@ def try_load_cached_aux(
     pooled_hit = True
     if need_pooled:
         pooled_path = cache_dir / f"{cache_key}.pooled.npy"
-        pooled_hit = _load_pooled_bundle(pooled_path, charts, dataset_config)
+        pooled_hit = _load_pooled_bundle(
+            pooled_path,
+            charts,
+            dataset_config,
+            force_mmap=force_mmap_pooled,
+        )
     return core_hit, pooled_hit
 
 
@@ -317,6 +416,7 @@ def save_cached_aux(
     *,
     motif_k: int,
     need_pooled: bool,
+    force_mmap_pooled: bool = False,
 ) -> tuple[bool, bool]:
     """Persist computed aux/motif and optional pooled caches atomically to disk."""
     r_key = int(dataset_config.audio_radius)
@@ -386,13 +486,18 @@ def save_cached_aux(
 
                             _atomic_write(pooled_path, _stream_pooled)
                             pooled_saved = True
-                            if _should_mmap_pooled(pooled_path, already_in_ram=True):
+                            if _should_mmap_pooled(
+                                pooled_path,
+                                already_in_ram=True,
+                                force_mmap=force_mmap_pooled,
+                            ):
                                 del pooled_parts
                                 if _load_pooled_bundle(
                                     pooled_path,
                                     charts,
                                     dataset_config,
                                     force_mmap=True,
+                                    allow_prewarm=False,
                                 ):
                                     _malloc_trim()
                             else:
@@ -408,6 +513,7 @@ __all__ = [
     "AUX_CACHE_ENV_VAR",
     "MIN_POOLED_CACHE_FREE_BYTES",
     "POOLED_MMAP_ENV_VAR",
+    "POOLED_MMAP_PREWARM_ENV_VAR",
     "POOLED_RAM_HEADROOM_GIB_ENV_VAR",
     "build_cache_key",
     "resolve_cache_dir",

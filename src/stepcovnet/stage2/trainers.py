@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import dataclasses
+import gc
 import pathlib
 import time
 from typing import Any
@@ -145,6 +146,7 @@ def train_selection(
         motif_v3_top_k=motif_v3_k,
         include_ddcl_mert_pooled=include_ddcl_pooled,
         save_pooled_to_disk=True,
+        force_mmap_pooled=is_tpu,
     )
     if val_charts:
         val_prewarm_cfg = dataclasses.replace(ds_cfg, mirror_augment=False)
@@ -155,6 +157,7 @@ def train_selection(
             motif_v3_top_k=motif_v3_k,
             include_ddcl_mert_pooled=include_ddcl_pooled,
             save_pooled_to_disk=True,
+            force_mmap_pooled=is_tpu,
         )
 
     out_dir = (
@@ -239,6 +242,8 @@ def train_selection(
         eval_state.best_ema_val_acc = float(state.get("best_ema_val_acc", -1.0))
         eval_state.plateau_bad_evals = int(state.get("plateau_bad_evals", 0))
         eval_state.es_bad_evals = int(state.get("es_bad_evals", 0))
+        del state
+        gc.collect()
 
     n_params = sum(p.numel() for p in model.parameters())
     print(
@@ -437,6 +442,9 @@ def train_selection(
                                 motif_cand_kwargs["motif_cand_valid"] = (
                                     cv & m_keep_2d.bool()
                                 )
+                                del m_keep_2d
+                            del cf, cv
+                        del m_keep
 
                     step_aux_t = aux_t
 
@@ -454,6 +462,7 @@ def train_selection(
                                 fut_t = fut_t.float()
                             ddcl_kwargs["past_audio"] = past_t
                             ddcl_kwargs["future_audio"] = fut_t
+                            del past_t, fut_t
                         if "future_rhythm" in batch:
                             ddcl_kwargs["future_rhythm"] = batch["future_rhythm"].to(
                                 target_device, non_blocking=True
@@ -487,6 +496,7 @@ def train_selection(
                         if amp_dtype is None:
                             aud_dev = aud_dev.float()
                         aud_t = aud_dev
+                        del aud_cpu, aud_dev
                     teacher_probs_t = (
                         batch["teacher_probs"].to(target_device, non_blocking=True)
                         if "teacher_probs" in batch
@@ -612,6 +622,7 @@ def train_selection(
                     global_step += 1
                     if is_tpu:
                         del (
+                            batch,
                             prev_t,
                             aux_t,
                             step_aux_t,
@@ -622,6 +633,11 @@ def train_selection(
                             teacher_probs_t,
                             aleatoric_batch,
                             future_targets_t,
+                            hold_dur_targets_t,
+                            roll_targets_t,
+                            motif_cand_kwargs,
+                            total_loss,
+                            step0_loss,
                         )
                     gpu_s += time.perf_counter() - t_gpu0
                     t_wait0 = time.perf_counter()
@@ -660,6 +676,8 @@ def train_selection(
                 use_dual_ema=use_dual_ema,
                 state=eval_state,
             )
+            if is_tpu and should_eval:
+                gc.collect()
 
             if (epoch + 1) == 2:
                 print(
