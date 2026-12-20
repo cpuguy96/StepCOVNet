@@ -102,11 +102,39 @@ _STEERING_CRITIQUE_RE = re.compile(
     r"\b(?:you\s+just\s+said|"
     r"you\s+(?:(?:once\s+)?again\s+|still\s+)?(?:missed|forgot|ignored|skipped|"
     r"did(?:n['’]?t|\s+not)\s+(?:catch|see|spot|notice|fix))|"
+    r"you(?:\s+(?:are\s+(?:(?:once\s+)?again\s+|still\s+)?|(?:once\s+)?again\s+|(?:keep|kept)\s+)|['’]re\s+(?:(?:once\s+)?again\s+|still\s+)?)failing\s+to|"
+    r"you\s+(?:(?:once\s+)?again\s+|still\s+)?failed\s+to|"
     r"you\s+should\s+have|once\s+again\s+you|"
     r"why\s+did(?:n['’]?t|\s+not)\s+(?:you|rsi|(?:the\s+)?rsi\s+(?:gates?|system)|"
     r"(?:the\s+)?(?:rsi\s+)?(?:hooks?|audits?|watchers?))|"
     r"why\s+do\s+you|why\s+did\s+(?:you|rsi)|again\s+you|"
     r"remember\s+this|did\s+nothing\s+about|you\s+(?:just\s+)?were\s+corrected)\b",
+    re.IGNORECASE,
+)
+_READ_ONLY_DIAGNOSTIC_RE = re.compile(
+    r"(?:\bread[- ]only(?:\s*:|\s+(?:audit|check|diagnostic|diagnose|inspection|analysis|review|run|pass|mode)\b)"
+    r"|\b(?:diagnos(?:e|tic)|inspect|audit|check|investigate)\s+only\b"
+    r"|\b(?:do\s+not|don['’]t)\s+(?:edit|modify|change|fix|patch)\s+(?:any\s+)?(?:(?:code|files?|anything|it|this|that)\b|(?:src|tools|scripts)/)"
+    r"|\bwithout\s+(?:editing|modifying|changing|patching)\s+(?:any\s+)?(?:(?:code|files?|anything)\b|(?:src|tools|scripts)/))",
+    re.IGNORECASE,
+)
+_USER_ACTION_FIX_RE = re.compile(
+    r"(?:\bdo\s+it\b|\b(?:fix|patch|implement)\s+(?:any|the|this|that|it|bugs?)\b)",
+    re.IGNORECASE,
+)
+_USER_ACTION_NEG_PREFIX_RE = re.compile(
+    r"\b(?:do\s+not|don['’]t|not|never|without)\b",
+    re.IGNORECASE,
+)
+_USER_CLAUSE_SPLIT_RE = re.compile(r"[.;!?—–]| - ")
+_REAL_CODE_OR_CONFIG_PATH_RE = re.compile(
+    r"(?:\.(?:py|sh)$|"
+    r"(?:^|/)(?:configs|\.github)/.+\.(?:json|ya?ml|toml)$|"
+    r"(?:^|/)pyproject\.toml$)",
+    re.IGNORECASE,
+)
+_SCRATCH_OR_DOC_PATH_RE = re.compile(
+    r"(?:^|/)(?:_tmp|logs|experiments)/|\.(?:md|txt|rst)$",
     re.IGNORECASE,
 )
 _JRN_PATH_RE = re.compile(
@@ -184,6 +212,26 @@ def is_whats_next_orientation_turn(rows: list[dict[str, Any]]) -> bool:
     return bool(text and WHATS_NEXT_QUERY_RE.match(text))
 
 
+def _has_positive_action_fix_request(text: str) -> bool:
+    """Return True when ``text`` contains a non-negated fix/patch/do-it request."""
+    for match in _USER_ACTION_FIX_RE.finditer(text):
+        raw_prefix = text[max(0, match.start() - 48) : match.start()]
+        clause_prefix = _USER_CLAUSE_SPLIT_RE.split(raw_prefix)[-1]
+        if not _USER_ACTION_NEG_PREFIX_RE.search(clause_prefix):
+            return True
+    return False
+
+
+def is_read_only_diagnostic_turn(rows: list[dict[str, Any]]) -> bool:
+    """Return True when the user explicitly requested a read-only diagnostic turn."""
+    text = _extract_turn_user_text(rows)
+    return bool(
+        text
+        and _READ_ONLY_DIAGNOSTIC_RE.search(text)
+        and not _has_positive_action_fix_request(text)
+    )
+
+
 def turn_has_steering_critique(rows: list[dict[str, Any]]) -> bool:
     """Return True when the turn's user prompt is a steering correction or critique."""
     text = _extract_turn_user_text(rows)
@@ -206,7 +254,13 @@ def turn_promoted_steering_jrn(rows: list[dict[str, Any]]) -> bool:
             args = call.get("args") or call.get("arguments") or {}
             if not isinstance(args, dict):
                 continue
-            raw_path = args.get("Path") or args.get("path") or ""
+            raw_path = (
+                args.get("Path")
+                or args.get("path")
+                or args.get("TargetFile")
+                or args.get("file_path")
+                or ""
+            )
             norm = _unquote_arg(raw_path).replace("\\", "/")
             if norm.startswith("./"):
                 norm = norm[2:]
@@ -318,6 +372,39 @@ def turn_had_code_edit(rows: list[dict[str, Any]]) -> bool:
         if r.get("type") == "PLANNER_RESPONSE"
         for c in (r.get("tool_calls") or [])
     )
+
+
+def turn_had_non_doc_code_edit(rows: list[dict[str, Any]]) -> bool:
+    """Return True when an edit/write tool call targeted a real code/config path."""
+    for row in rows:
+        if row.get("type") != "PLANNER_RESPONSE":
+            continue
+        for call in row.get("tool_calls") or []:
+            if (
+                not isinstance(call, dict)
+                or str(call.get("name", "")) not in EDIT_TOOLS
+            ):
+                continue
+            args = call.get("args") or call.get("arguments") or {}
+            if not isinstance(args, dict):
+                return True
+            raw_path = (
+                args.get("Path")
+                or args.get("path")
+                or args.get("TargetFile")
+                or args.get("file_path")
+                or ""
+            )
+            norm = _unquote_arg(raw_path).replace("\\", "/")
+            if norm.startswith("./"):
+                norm = norm[2:]
+            if not norm:
+                return True
+            if _SCRATCH_OR_DOC_PATH_RE.search(norm):
+                continue
+            if _REAL_CODE_OR_CONFIG_PATH_RE.search(norm):
+                return True
+    return False
 
 
 def latest_tool_name_by_step(rows: list[dict[str, Any]]) -> dict[int, str]:

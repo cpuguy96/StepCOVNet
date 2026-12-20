@@ -111,6 +111,7 @@ Keep prose tight. Link configs and docs with repo-relative paths.
 - Follow [wsl-gpu-stepcovnet](../wsl-gpu-stepcovnet/SKILL.md): visible terminal, tee to `logs/<topic>_<run>.log`, one WSL GPU job at a time (check GPU lock first).
 - Follow [research-session-workflow](../research-session-workflow/SKILL.md): log `EXP-…` when a run finishes or aborts; update Current phase compact block if routing changes.
 - Reuse the same `model_output_dir` / `callback_root_dir` on reruns unless the user asked for a separate artifact tree.
+- **Auto-fix verified bugs:** Unless the user explicitly requested a read-only diagnostic (e.g. `"do not edit src/"`) or the target is a frozen/accepted baseline, if a diagnostic `"do it"` step uncovers a concrete, low-risk mechanical code/config bug (e.g. `0 CU`, verified zero false positives on the audited set + regression tests), treat **Done when** as a floor, not a stop sign — immediately patch, unit-test, and verify it in the same turn (per [continuous-rsi.md](../../rules/continuous-rsi.md)) instead of stopping after logging a `NOTE-…`.
 
 **After execution:** Report what ran, where logs/checkpoints landed, and whether **Done when** is satisfied or what remains.
 

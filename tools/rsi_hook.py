@@ -54,7 +54,86 @@ _DEFER_INSTEAD_OF_ACT_RE = re.compile(
     r"next refactor|biggest remaining [^\n]{0,40} win|left on the table)\b",
     re.IGNORECASE,
 )
-_INLINE_CODE_SPAN_RE = re.compile(r"`[^`\n]+`")
+_FILE_REF_SUFFIX_RE = r"(?::\d+(?:-\d+)?|#L\d+(?:-L?\d+)?)?"
+_UNFIXED_BUG_REPORT_RE = re.compile(
+    r"(?:\b(?:concrete|mechanical|isolated|proven)\s+(?:mechanical\s+|code\s+)?bug(?!\s+fix\b)"
+    rf"(?:\s+in\s+\S+\.(?:py|sh){_FILE_REF_SUFFIX_RE})?\b"
+    r"|\b0\s*CU\s+fix\b"
+    r"|\brouting\s+updated\s+to\b[^\n]{0,80}\b(?:fix|lock|patch)\b"
+    rf"|\b(?:found|isolated|caught)\s+(?:a\s+|an\s+|the\s+)?(?:concrete\s+|mechanical\s+)?(?:bug|defect)\s+in\s+\S+\.(?:py|sh){_FILE_REF_SUFFIX_RE})",
+    re.IGNORECASE,
+)
+_BUG_CLAUSE_SPLIT_RE = re.compile(r"\.(?=\s|$)|[;!?—–]| - ")
+_BUG_SENTENCE_SPLIT_RE = re.compile(r"\.(?=\s|$)|[;!—–]| - ")
+_PAST_FIX_VERBS = (
+    r"(?:fixed|resolved|shipped|landed|merged|closed|patched|eliminated|reverted|"
+    r"committed|pushed|verified|applied|cherry[- ]picked)"
+)
+_NEGATED_ACTION_BEFORE_RE = re.compile(
+    rf"(?:\bnot|n['’]t|\bnever|\byet\s+to)\s+(?:\w+\s+){{0,2}}{_PAST_FIX_VERBS}\b",
+    re.IGNORECASE,
+)
+_BUG_PREFIX_EXEMPT_RE = re.compile(
+    r"(?:\b(?:no|zero|never|without)\s+(?:(?:a|an|the|any|such|other|remaining|new|single)\s+){0,2}$"
+    r"|\b(?:no|zero)\s+evidence\s+of\s+(?:(?:a|an|the|any)\s+)?$"
+    r"|\bnot\s+(?:(?:a|an|the|any|single)\s+){1,2}$"
+    r"|\b(?:is|was|are|were)\s+not\s+(?:(?:a|an|the|any|single)\s+){0,2}$"
+    r"|\b(?:isn|wasn|aren|weren)['’]t\s+(?:(?:a|an|the|any|single)\s+){0,2}$"
+    r"|\bpreviously\s+$"
+    r"|(?:\bnot|n['’]t)\s+(?:have|find|contain|see|hit|trigger|introduce|leave|report|reproduce)\s+(?:(?:a|an|the|any|that|this|single)\s+){0,2}$"
+    rf"|\b(?:already\s+|previously\s+)?{_PAST_FIX_VERBS}"
+    r"(?::\s*|\s+(?:(?:a|an|the|that|this)\s+){0,2})$)",
+    re.IGNORECASE,
+)
+_BUG_SUFFIX_EXEMPT_RE = re.compile(
+    r"(?:^\s*(?:(?:is|was|has\s+been)\s+(?:already\s+)?(?:fixed|resolved|landed|merged|shipped|patched|closed|on\s+(?:main|master))"
+    r"|[:(,]\s*already\s+(?:fixed|resolved|landed|merged|shipped|patched|closed)"
+    r"|already\s+(?:fixed|resolved|landed|merged|shipped|patched|closed))\b"
+    r"|^\s+(?:and|then)\s+(?:fixed|resolved|landed|merged|shipped|patched)\s+(?:it|the\s+fix|this)\b(?!\s+for\b))",
+    re.IGNORECASE,
+)
+_FENCED_CODE_BLOCK_RE = re.compile(r"```.*?```", re.DOTALL)
+_INLINE_CODE_SPAN_RE = re.compile(r"`([^`\n]+)`")
+_SINGLE_FILE_TOKEN_RE = re.compile(
+    r"^([^\s`:]+\.(?:py|sh|json|ya?ml|toml))(?::\d+(?:-\d+)?|#L\d+(?:-L?\d+)?)?$",
+    re.I,
+)
+
+
+def _strip_code_preserving_filenames(text: str) -> str:
+    """Strip fenced/inline code while unwrapping single-token filename backticks."""
+    no_fences = _FENCED_CODE_BLOCK_RE.sub("", text)
+    return _INLINE_CODE_SPAN_RE.sub(
+        lambda m: (
+            fm.group(1) if (fm := _SINGLE_FILE_TOKEN_RE.match(m.group(1))) else ""
+        ),
+        no_fences,
+    )
+
+
+def _has_unfixed_bug_report(final_reply: str) -> bool:
+    """Return True if prose reports a concrete unfixed bug/0-CU fix outside negations."""
+    cleaned = _strip_code_preserving_filenames(final_reply)
+    for line in cleaned.splitlines():
+        for match in _UNFIXED_BUG_REPORT_RE.finditer(line):
+            raw_prefix = line[max(0, match.start() - 64) : match.start()]
+            prefix = _BUG_CLAUSE_SPLIT_RE.split(raw_prefix)[-1]
+            raw_suffix = line[match.end() : min(len(line), match.end() + 64)]
+            sentence_tail = _BUG_SENTENCE_SPLIT_RE.split(raw_suffix)[0]
+            suffix = _BUG_CLAUSE_SPLIT_RE.split(raw_suffix)[0]
+            if (
+                "?" not in sentence_tail
+                and not _NEGATED_ACTION_BEFORE_RE.search(prefix)
+                and (
+                    _BUG_PREFIX_EXEMPT_RE.search(prefix)
+                    or _BUG_SUFFIX_EXEMPT_RE.search(suffix)
+                )
+            ):
+                continue
+            return True
+    return False
+
+
 _DESTRUCTIVE_OR_CHOICE_RE = re.compile(
     r"\b(?:force[- ]push|reset\s+--hard|delete|drop\s+table|rm\s+-rf|choose\s+between)\b",
     re.IGNORECASE,
@@ -241,12 +320,17 @@ def handle_stop(payload: dict[str, Any]) -> dict[str, Any]:
     prose_reply = _INLINE_CODE_SPAN_RE.sub("", final_reply) if final_reply else ""
     cmd_map = _h.latest_tool_command_by_step(rows)
     tool_name_map = _h.latest_tool_name_by_step(rows)
-    had_code_edit = _h.turn_had_code_edit(rows) or any(
+    had_any_edit = _h.turn_had_code_edit(rows) or any(
         name in _h.EDIT_TOOLS for name in tool_name_map.values()
     )
-    is_read_only_whats_next = (
-        _h.is_whats_next_orientation_turn(rows) and not had_code_edit
+    had_non_doc_edit = _h.turn_had_non_doc_code_edit(rows) or (
+        not _h.turn_had_code_edit(rows)
+        and any(name in _h.EDIT_TOOLS for name in tool_name_map.values())
     )
+    is_read_only_whats_next = (
+        _h.is_whats_next_orientation_turn(rows) and not had_any_edit
+    )
+    is_read_only_diagnostic = _h.is_read_only_diagnostic_turn(rows)
 
     if (
         not is_read_only_whats_next
@@ -279,11 +363,13 @@ def handle_stop(payload: dict[str, Any]) -> dict[str, Any]:
             ),
         }
 
+    unfixed_bug_reported = bool(final_reply and _has_unfixed_bug_report(final_reply))
     if (
         not is_read_only_whats_next
+        and not is_read_only_diagnostic
         and prose_reply
-        and not had_code_edit
-        and _DEFER_INSTEAD_OF_ACT_RE.search(prose_reply)
+        and not had_non_doc_edit
+        and (_DEFER_INSTEAD_OF_ACT_RE.search(prose_reply) or unfixed_bug_reported)
         and not _DESTRUCTIVE_OR_CHOICE_RE.search(prose_reply)
     ):
         return {
