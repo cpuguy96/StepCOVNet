@@ -194,7 +194,7 @@ def resolve_ddcl_eval_batch_size(
     *,
     model_config: config.SelectionModelConfig | None = None,
 ) -> int:
-    """Resolve DDCL eval step-row batch size (1024 CUDA, <=256/64 low-VRAM K4-Attn, 128 host)."""
+    """Resolve DDCL eval step-row batch size (1024 CUDA, <=256/64 low-VRAM K4-Attn or wide >=1024u K4, 128 host)."""
     if ddcl_batch_size is not None:
         return max(1, int(ddcl_batch_size))
     if device.type != "cuda":
@@ -203,17 +203,19 @@ def resolve_ddcl_eval_batch_size(
     if (
         model_config is not None
         and model_config.model_type == constants.MODEL_TYPE_K4_DDCL
-        and int(model_config.ddcl_attn_layers) > 0
         and torch.cuda.is_available()
     ):
-        try:
-            total_mem = int(torch.cuda.get_device_properties(device).total_memory)
-        except (RuntimeError, TypeError, AttributeError):
-            total_mem = K4_DDCL_ATTN_LOW_VRAM_THRESHOLD_BYTES
-        if total_mem < K4_DDCL_ATTN_VERY_LOW_VRAM_THRESHOLD_BYTES:
-            eff = min(eff, K4_DDCL_ATTN_VERY_LOW_VRAM_BATCH_SIZE)
-        elif total_mem < K4_DDCL_ATTN_LOW_VRAM_THRESHOLD_BYTES:
-            eff = min(eff, K4_DDCL_ATTN_LOW_VRAM_BATCH_SIZE)
+        has_attn = int(model_config.ddcl_attn_layers) > 0
+        is_wide_k4 = int(model_config.lstm_units) >= 1024
+        if has_attn or is_wide_k4:
+            try:
+                total_mem = int(torch.cuda.get_device_properties(device).total_memory)
+            except (RuntimeError, TypeError, AttributeError):
+                total_mem = K4_DDCL_ATTN_LOW_VRAM_THRESHOLD_BYTES - 1
+            if total_mem < K4_DDCL_ATTN_VERY_LOW_VRAM_THRESHOLD_BYTES:
+                eff = min(eff, K4_DDCL_ATTN_VERY_LOW_VRAM_BATCH_SIZE)
+            elif total_mem < K4_DDCL_ATTN_LOW_VRAM_THRESHOLD_BYTES:
+                eff = min(eff, K4_DDCL_ATTN_LOW_VRAM_BATCH_SIZE)
     return eff
 
 

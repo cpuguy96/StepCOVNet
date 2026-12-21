@@ -186,6 +186,76 @@ class DdclGpuEvalTest(unittest.TestCase):
                 ),
                 1024,
             )
+        mc_wide_no_attn = config.SelectionModelConfig(
+            model_type=constants.MODEL_TYPE_K4_DDCL,
+            lstm_units=2048,
+            ddcl_attn_layers=0,
+        )
+        mc_wide_1024 = config.SelectionModelConfig(
+            model_type=constants.MODEL_TYPE_K4_DDCL,
+            lstm_units=1024,
+            ddcl_attn_layers=0,
+        )
+        with (
+            mock.patch("torch.cuda.is_available", return_value=True, autospec=True),
+            mock.patch(
+                "torch.cuda.get_device_properties",
+                return_value=types.SimpleNamespace(total_memory=8 * (1024**3)),
+                autospec=True,
+            ),
+        ):
+            self.assertEqual(
+                evaluation._resolve_ddcl_eval_batch_size(
+                    cuda_dev, None, model_config=exp.model
+                ),
+                64,
+            )
+            self.assertEqual(
+                evaluation._resolve_ddcl_eval_batch_size(
+                    cuda_dev, None, model_config=mc_wide_no_attn
+                ),
+                64,
+            )
+            self.assertEqual(
+                evaluation._resolve_ddcl_eval_batch_size(
+                    cuda_dev, None, model_config=mc_wide_1024
+                ),
+                64,
+            )
+            self.assertEqual(
+                evaluation._resolve_ddcl_eval_batch_size(
+                    cuda_dev, None, model_config=mc_no_attn
+                ),
+                1024,
+            )
+        with (
+            mock.patch("torch.cuda.is_available", return_value=True, autospec=True),
+            mock.patch(
+                "torch.cuda.get_device_properties",
+                return_value=types.SimpleNamespace(total_memory=15 * (1024**3)),
+                autospec=True,
+            ),
+        ):
+            self.assertEqual(
+                evaluation._resolve_ddcl_eval_batch_size(
+                    cuda_dev, None, model_config=mc_wide_no_attn
+                ),
+                256,
+            )
+        with (
+            mock.patch("torch.cuda.is_available", return_value=True, autospec=True),
+            mock.patch(
+                "torch.cuda.get_device_properties",
+                side_effect=RuntimeError("mock prop error"),
+                autospec=True,
+            ),
+        ):
+            self.assertEqual(
+                evaluation._resolve_ddcl_eval_batch_size(
+                    cuda_dev, None, model_config=mc_wide_no_attn
+                ),
+                256,
+            )
 
     def test_dual_ema_unfold_superchunks_parity(self) -> None:
         """evaluate_selection_charts_with_ema matches exact between unfold & legacy."""
