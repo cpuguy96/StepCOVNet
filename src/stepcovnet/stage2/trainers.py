@@ -279,6 +279,7 @@ def train_selection(
         or float(run_cfg.train_ss_prob) > 0.0
         or float(run_cfg.jump_phrase_ss_boost) > 0.0
         or float(mc_cfg.jump_history_dropout_prob) > 0.0
+        or float(mc_cfg.hold_history_dropout_prob) > 0.0
         or float(run_cfg.hold_legal_loss_weight) > 0.0
         or float(run_cfg.hold_end_active_loss_weight) > 0.0
     ):
@@ -290,6 +291,7 @@ def train_selection(
             float(run_cfg.train_ss_prob) > 0.0
             or float(run_cfg.jump_phrase_ss_boost) > 0.0
             or float(mc_cfg.jump_history_dropout_prob) > 0.0
+            or float(mc_cfg.hold_history_dropout_prob) > 0.0
             or float(run_cfg.hold_legal_loss_weight) > 0.0
             or float(run_cfg.hold_end_active_loss_weight) > 0.0
         ):
@@ -299,6 +301,8 @@ def train_selection(
             or float(mc_cfg.jump_history_dropout_prob) > 0.0
         ):
             scheduled_sampling.get_jump_tables(cache_dev)
+        if float(mc_cfg.hold_history_dropout_prob) > 0.0:
+            scheduled_sampling.get_hold_tables(cache_dev)
     rdrop_w = float(run_cfg.rdrop_kl_weight)
     loss_tail_fn = _compile_step_tail_fn(
         _compute_loss_tail_impl, target_device, enable=compile_loss_tail

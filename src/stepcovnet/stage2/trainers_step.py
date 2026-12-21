@@ -381,6 +381,25 @@ def compute_batch_losses(
         else None
     )
 
+    if apply_history_dropout and is_itgpt and mc_cfg.hold_history_dropout_prob > 0.0:
+        (
+            prev_t,
+            step_aux_t,
+            motif_cand_kwargs,
+            targets_t,
+            hold_dur_targets_t,
+            hold_prior_t,
+        ) = scheduled_sampling.apply_hold_history_dropout(
+            prev_t,
+            step_aux_t,
+            motif_cand_kwargs,
+            targets_t,
+            hold_history_dropout_prob=mc_cfg.hold_history_dropout_prob,
+            hold_state_slice=hold_state_slice,
+            hold_dur_targets_t=hold_dur_targets_t,
+            hold_prior_t=hold_prior_t,
+        )
+
     if (
         apply_history_dropout
         and is_itgpt

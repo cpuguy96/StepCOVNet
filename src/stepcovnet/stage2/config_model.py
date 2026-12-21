@@ -89,6 +89,12 @@ class SelectionModelConfig(_serde.DataclassConfigMixin):
             applied to jump tokens in decoder history during ITGPT training
             (50% constituent single-tap corruption, 50% ``START_TOKEN_ID`` mask;
             ``0.0`` disables).
+        hold_history_dropout_prob: Independent sequence-level probability in
+            ``[0, 1]`` to replace hold spans in decoder history with tap-only
+            history (``2 -> 1``, ``3 -> 0`` / ``START_TOKEN_ID``), refreshing
+            ``hold_state_slice`` and masking only steps whose active hold state
+            changed so non-overlapped ``HoldStart`` targets remain legally
+            supervised (``0.0`` disables bit-exact).
         mert_dim: Feature width for MERT audio embeddings (default
             ``constants.MERT_DIM`` = ``1024``).
         ddcl_mert_hidden_dim: Hidden width for each DDCL MERT bidirectional
@@ -191,6 +197,7 @@ class SelectionModelConfig(_serde.DataclassConfigMixin):
     history_dropout_max: float = 0.2
     history_dropout_warmup_steps: int = 2000
     jump_history_dropout_prob: float = 0.0
+    hold_history_dropout_prob: float = 0.0
     mert_dim: int = constants.MERT_DIM
     ddcl_mert_hidden_dim: int = 256
     use_motif_v3_attention: bool = False
@@ -267,6 +274,14 @@ class SelectionModelConfig(_serde.DataclassConfigMixin):
         _serde.require_in_range(
             "jump_history_dropout_prob",
             self.jump_history_dropout_prob,
+            0.0,
+            1.0,
+            inclusive_high=True,
+        )
+        self.hold_history_dropout_prob = float(self.hold_history_dropout_prob)
+        _serde.require_in_range(
+            "hold_history_dropout_prob",
+            self.hold_history_dropout_prob,
             0.0,
             1.0,
             inclusive_high=True,

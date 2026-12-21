@@ -5,7 +5,9 @@ from __future__ import annotations
 import numpy as np
 import torch
 
-from stepcovnet.stage2 import constants
+from stepcovnet.stage2 import constants, hold_history_dropout
+
+get_hold_tables = hold_history_dropout.get_hold_tables
 
 _ARROW_DIGITS_PAD = np.zeros((constants.VOCAB_SIZE, constants.N_PANELS), dtype=np.int64)
 _ARROW_DIGITS_PAD[: constants.N_ARROW_CLASSES] = constants.ARROW_TO_DIGITS
@@ -488,11 +490,45 @@ def apply_itgpt_history_dropout(
     return prev_out, step_aux_out, cand_out
 
 
+def apply_hold_history_dropout(
+    prev_t: torch.Tensor,
+    step_aux_t: torch.Tensor,
+    motif_cand_kwargs: dict[str, torch.Tensor],
+    targets_t: torch.Tensor,
+    *,
+    hold_history_dropout_prob: float,
+    hold_state_slice: tuple[int, int] | None = None,
+    hold_dur_targets_t: torch.Tensor | None = None,
+    hold_prior_t: torch.Tensor | None = None,
+) -> tuple[
+    torch.Tensor,
+    torch.Tensor,
+    dict[str, torch.Tensor],
+    torch.Tensor,
+    torch.Tensor | None,
+    torch.Tensor | None,
+]:
+    """Apply sequence-level tap-only hold-history dropout with legal target masking."""
+    return hold_history_dropout.apply_hold_history_dropout(
+        prev_t,
+        step_aux_t,
+        motif_cand_kwargs,
+        targets_t,
+        hold_history_dropout_prob=hold_history_dropout_prob,
+        compute_hold_states_fn=compute_causal_hold_states_torch,
+        hold_state_slice=hold_state_slice,
+        hold_dur_targets_t=hold_dur_targets_t,
+        hold_prior_t=hold_prior_t,
+    )
+
+
 __all__ = [
+    "apply_hold_history_dropout",
     "apply_itgpt_history_dropout",
     "apply_scheduled_sampling_and_hold_refresh",
     "compute_causal_hold_states_torch",
     "get_arrow_digits_table",
+    "get_hold_tables",
     "get_jump_tables",
     "resolve_hold_prior",
     "sample_gumbel_tokens",
