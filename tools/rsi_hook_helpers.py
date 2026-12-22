@@ -312,8 +312,18 @@ def _strip_advisory_and_grep_listing_lines(text: str, command_hint: str) -> str:
     )
 
 
+_BG_TASK_HEADER_RE = re.compile(
+    r"^(?:Created At:[^\n]*\n)?Tool is running as a background task\b"
+)
+_LOG_OUTPUT_LINE_RE = re.compile(r"^Log output:", re.MULTILINE)
+
+
 def detect_anomalies_in_text(text: str, *, command_hint: str = "") -> list[str]:
     """Detect high-precision actionable anomalies in command/task output text."""
+    if _BG_TASK_HEADER_RE.match(text):
+        m_log = _LOG_OUTPUT_LINE_RE.search(text)
+        if m_log is not None:
+            text = text[m_log.end() :]
     if (
         "file would be reformatted" in text
         or "files would be reformatted" in text

@@ -1413,3 +1413,26 @@ def test_pre_invocation_detects_slow_ci_and_unit_test_budget_warnings(
         msg = str(injected[0]["systemMessage"]["systemMessage"])
         assert "[RSI-HOOK:LIVE-ANOMALY" in msg, sample
         assert "SLOW_CI_OR_TEST_BUDGET" in msg, sample
+
+    # Background task echo of Task Description (e.g. git commit -m mentioning
+    # "Log output:" and "[WARN] slow CI run/job") must NOT fire, with or without
+    # a leading "Created At:" transcript line.
+    bg_echo = (
+        "Created At: 2026-12-21T22:06:44-06:00\n"
+        "Tool is running as a background task with task id: conv/task-1\n"
+        'Task Description: git commit -m "slice after Log output: for [WARN] slow CI run/job"\n'
+        "Log output:\n"
+        "=== Ruff check ===\nAll checks passed!\n"
+    )
+    assert rsi_hook.detect_anomalies_in_text(bg_echo) == []
+    bg_real = f"{bg_echo}[WARN] slow CI run: 3m 16s > 3m 0s budget\n"
+    assert rsi_hook.detect_anomalies_in_text(bg_real) == ["SLOW_CI_OR_TEST_BUDGET"]
+
+    # Non-background failing command output quoting both markers must still fire.
+    quoted_fail = (
+        "Command exited with code 1.\n\n"
+        "E   bg_echo = 'Tool is running as a background task...\\nLog output:\\n'\n"
+    )
+    assert rsi_hook.detect_anomalies_in_text(
+        quoted_fail, command_hint="pytest tests/tools/rsi_hook_test.py"
+    ) == ["EXIT_1"]
