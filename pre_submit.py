@@ -531,7 +531,7 @@ def main(argv: list[str] | None = None) -> None:
         "--no-cov",
         action="store_true",
         help=(
-            "Skip full-repo coverage (still checks 100% line+branch coverage on "
+            "Skip full-repo coverage (still checks 100%% line+branch coverage on "
             "changed src/stepcovnet/**/*.py files vs origin/master on full-suite "
             "runs unless --skip-changed-cov is passed)."
         ),
@@ -540,7 +540,7 @@ def main(argv: list[str] | None = None) -> None:
         "--skip-changed-cov",
         action="store_true",
         help=(
-            "Skip targeted 100% line+branch coverage check on changed "
+            "Skip targeted 100%% line+branch coverage check on changed "
             "src/stepcovnet/**/*.py files when --no-cov is set."
         ),
     )

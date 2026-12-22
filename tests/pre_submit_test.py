@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import ast
 import contextlib
 import io
 import os
 import pathlib
+import re
 import subprocess
 import sys
 import tempfile
@@ -1152,6 +1154,75 @@ class PreSubmitTest(unittest.TestCase):
                 pass_proc.returncode, 0, pass_proc.stdout + pass_proc.stderr
             )
             self.assertIn("100.00%", pass_proc.stdout)
+
+    def test_argparse_help_strings_have_no_unescaped_percent(self) -> None:
+        # Python 3.14 validates argparse help % formatting strictly; verify both
+        # pre_submit --help rendering and every add_argument(help=...) literal
+        # across pre_submit.py, src/, scripts/, and tools/.
+        help_buf = io.StringIO()
+        with (
+            mock.patch.object(sys, "argv", ["pre_submit.py", "--help"]),
+            contextlib.redirect_stdout(help_buf),
+            self.assertRaises(SystemExit) as ctx,
+        ):
+            pre_submit.main()
+        self.assertEqual(ctx.exception.code, 0)
+        self.assertIn("100%", help_buf.getvalue())
+
+        bad_pct = re.compile(r"%(?!\([A-Za-z_][A-Za-z0-9_]*\)[sdfr])")
+        roots = [
+            REPO_ROOT / "pre_submit.py",
+            REPO_ROOT / "src",
+            REPO_ROOT / "scripts",
+            REPO_ROOT / "tools",
+        ]
+        py_files: list[pathlib.Path] = []
+        for root in roots:
+            if root.is_file():
+                py_files.append(root)
+            elif root.is_dir():
+                py_files.extend(sorted(root.rglob("*.py")))
+
+        offenders: list[str] = []
+        for path in py_files:
+            tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+            for node in ast.walk(tree):
+                if not isinstance(node, ast.Call):
+                    continue
+                fn = node.func
+                fn_name = (
+                    fn.attr
+                    if isinstance(fn, ast.Attribute)
+                    else (fn.id if isinstance(fn, ast.Name) else "")
+                )
+                if fn_name != "add_argument":
+                    continue
+                for kw in node.keywords:
+                    if kw.arg != "help":
+                        continue
+                    val = kw.value
+                    parts: list[tuple[int, str]] = []
+                    if isinstance(val, ast.Constant) and isinstance(val.value, str):
+                        parts.append((val.lineno, val.value))
+                    elif isinstance(val, ast.JoinedStr):
+                        for item in val.values:
+                            if isinstance(item, ast.Constant) and isinstance(
+                                item.value, str
+                            ):
+                                parts.append((item.lineno, item.value))
+                    for lineno, text in parts:
+                        # Strip valid %% escapes first, matching argparse formatting.
+                        collapsed = text.replace("%%", "")
+                        if bad_pct.search(collapsed):
+                            rel = path.relative_to(REPO_ROOT)
+                            offenders.append(f"{rel}:{lineno}: {text!r}")
+
+        self.assertEqual(
+            offenders,
+            [],
+            "Unescaped '%' in argparse help string(s) (breaks Python 3.14):\n"
+            + "\n".join(offenders),
+        )
 
 
 if __name__ == "__main__":
