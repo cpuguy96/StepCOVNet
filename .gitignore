@@ -200,7 +200,9 @@ scripts/*
 !scripts/audit_and_ingest_packs.py
 !scripts/audit_config_vs_champion.py
 !scripts/audit_corpus_diversity.py
+!scripts/audit_coverage_ratchet.py
 !scripts/audit_generated_charts.py
+!scripts/audit_pragma_hygiene.py
 !scripts/audit_test_mocks.py
 !scripts/backfill_rolls.py
 !scripts/backfill_timing_segments.py

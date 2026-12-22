@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "tagged_files": [],
+  "files": {
+    "src/stepcovnet/stacking/ensemble/cache.py": 1,
+    "src/stepcovnet/stacking/ensemble/cand_features.py": 1,
+    "src/stepcovnet/stacking/ensemble/cand_hgb.py": 3,
+    "src/stepcovnet/stacking/ensemble/cand_seq.py": 1,
+    "src/stepcovnet/stacking/ensemble/cand_stacker.py": 1,
+    "src/stepcovnet/stacking/ensemble/cli.py": 1,
+    "src/stepcovnet/stacking/ensemble/common.py": 1,
+    "src/stepcovnet/stacking/ensemble/oof_fold.py": 1,
+    "src/stepcovnet/stacking/ensemble/oof_mlp_fit.py": 1,
+    "src/stepcovnet/stacking/ensemble/oof_router.py": 1,
+    "src/stepcovnet/stacking/ensemble/postproc.py": 1,
+    "src/stepcovnet/stacking/ensemble/router_features.py": 1,
+    "src/stepcovnet/stacking/ensemble/runner.py": 1,
+    "src/stepcovnet/stage2/datasets/aux_features.py": 1,
+    "src/stepcovnet/stage2/trainers_setup.py": 1
+  }
+}

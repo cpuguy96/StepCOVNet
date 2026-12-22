@@ -106,6 +106,7 @@ class PreSubmitTest(unittest.TestCase):
             "--skip-ruff",
             "--skip-file-size",
             "--skip-mock-hygiene",
+            "--skip-pragma-hygiene",
             "--skip-pyright",
         ]
         with (
@@ -142,6 +143,7 @@ class PreSubmitTest(unittest.TestCase):
             "--skip-ruff",
             "--skip-file-size",
             "--skip-mock-hygiene",
+            "--skip-pragma-hygiene",
             "--skip-test-diff-check",
         ]
         with (
@@ -286,6 +288,7 @@ class PreSubmitTest(unittest.TestCase):
                     "--skip-ruff",
                     "--skip-file-size",
                     "--skip-mock-hygiene",
+                    "--skip-pragma-hygiene",
                     "--skip-pyright",
                     "--skip-nbmake",
                     "--skip-test-diff-check",
@@ -321,6 +324,7 @@ class PreSubmitTest(unittest.TestCase):
                     "--skip-ruff",
                     "--skip-file-size",
                     "--skip-mock-hygiene",
+                    "--skip-pragma-hygiene",
                     "--skip-pyright",
                     "--skip-nbmake",
                     "--skip-test-diff-check",
@@ -374,6 +378,7 @@ class PreSubmitTest(unittest.TestCase):
                     "--skip-ruff",
                     "--skip-file-size",
                     "--skip-mock-hygiene",
+                    "--skip-pragma-hygiene",
                     "--skip-pyright",
                     "--skip-nbmake",
                     "--skip-test-diff-check",
@@ -410,6 +415,7 @@ class PreSubmitTest(unittest.TestCase):
             "--skip-ruff",
             "--skip-file-size",
             "--skip-mock-hygiene",
+            "--skip-pragma-hygiene",
             "--skip-pyright",
             "--skip-nbmake",
             "--skip-test-diff-check",
@@ -475,6 +481,7 @@ class PreSubmitTest(unittest.TestCase):
             "--skip-ruff",
             "--skip-file-size",
             "--skip-mock-hygiene",
+            "--skip-pragma-hygiene",
             "--skip-pyright",
             "--skip-nbmake",
             "--skip-test-diff-check",
@@ -635,6 +642,7 @@ class PreSubmitTest(unittest.TestCase):
             [
                 ["/usr/bin/python3", "scripts/audit_file_sizes.py", "--changed"],
                 ["/usr/bin/python3", "scripts/audit_test_mocks.py"],
+                ["/usr/bin/python3", "scripts/audit_pragma_hygiene.py"],
             ],
         )
 
@@ -648,6 +656,7 @@ class PreSubmitTest(unittest.TestCase):
                     "--skip-ruff",
                     "--skip-file-size",
                     "--skip-mock-hygiene",
+                    "--skip-pragma-hygiene",
                     "--skip-pyright",
                     "--skip-test-diff-check",
                     "--python",
@@ -655,6 +664,58 @@ class PreSubmitTest(unittest.TestCase):
                 ]
             )
         self.assertEqual(seen_cmds, [])
+
+    def test_coverage_ratchet_runs_only_on_full_coverage_run(self) -> None:
+        seen_cmds: list[list[str]] = []
+
+        def _fake_subprocess_run(cmd, **_kwargs):
+            seen_cmds.append(list(cmd))
+            return subprocess.CompletedProcess(args=cmd, returncode=0)
+
+        base_args = [
+            "--skip-install",
+            "--skip-ruff",
+            "--skip-file-size",
+            "--skip-mock-hygiene",
+            "--skip-pragma-hygiene",
+            "--skip-pyright",
+            "--skip-nbmake",
+            "--skip-test-diff-check",
+            "--allow-under-training",
+            "--python",
+            "/usr/bin/python3",
+        ]
+        with mock.patch.object(
+            pre_submit.subprocess,
+            "run",
+            side_effect=_fake_subprocess_run,
+            autospec=True,
+        ):
+            pre_submit.main(base_args)
+            self.assertEqual(
+                seen_cmds[-1],
+                ["/usr/bin/python3", "scripts/audit_coverage_ratchet.py"],
+            )
+            self.assertTrue(
+                any(
+                    cmd[1:3] == ["-m", "pytest"] and "--cov-report=xml" in cmd
+                    for cmd in seen_cmds
+                )
+            )
+            for extra in (
+                ["--tests", "tests/pre_submit_test.py"],
+                ["-k", "test_default_python"],
+                ["--no-cov"],
+            ):
+                seen_cmds.clear()
+                pre_submit.main([*base_args, *extra])
+                self.assertFalse(
+                    any(
+                        "audit_coverage_ratchet.py" in tok
+                        for cmd in seen_cmds
+                        for tok in cmd
+                    )
+                )
 
     def test_resolve_xdist_workers_caps_high_core_low_ram_host(self) -> None:
         base_env = {
@@ -775,6 +836,7 @@ class PreSubmitTest(unittest.TestCase):
             "--skip-ruff",
             "--skip-file-size",
             "--skip-mock-hygiene",
+            "--skip-pragma-hygiene",
             "--skip-pyright",
             "--skip-nbmake",
             "--skip-test-diff-check",

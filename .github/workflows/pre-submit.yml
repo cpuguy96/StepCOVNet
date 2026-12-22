@@ -50,6 +50,9 @@ jobs:
       - name: Mock hygiene AST ratchet
         run: python scripts/audit_test_mocks.py
 
+      - name: Pragma hygiene ratchet
+        run: python scripts/audit_pragma_hygiene.py
+
       - name: Pyright type check
         run: |
           pyright --pythonpath "$(which python)" --outputjson > "${RUNNER_TEMP}/pyright.json" || true
@@ -214,6 +217,9 @@ jobs:
           .venv/bin/coverage combine cov_shards/coverage_shard_*.dat
           .venv/bin/coverage report
           .venv/bin/coverage xml
+
+      - name: Coverage ratchet
+        run: python scripts/audit_coverage_ratchet.py
 
       - name: Send coverage to Codacy
         continue-on-error: true

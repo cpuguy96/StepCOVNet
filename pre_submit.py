@@ -412,6 +412,11 @@ def main(argv: list[str] | None = None) -> None:
         help="Skip scripts/audit_test_mocks.py AST ratchet check.",
     )
     parser.add_argument(
+        "--skip-pragma-hygiene",
+        action="store_true",
+        help="Skip scripts/audit_pragma_hygiene.py ratchet check.",
+    )
+    parser.add_argument(
         "--skip-pyright",
         action="store_true",
         help="Skip pyright type check",
@@ -592,6 +597,14 @@ def main(argv: list[str] | None = None) -> None:
                 env=base_env,
             )
 
+        if not args.skip_pragma_hygiene:
+            _run_step(
+                "Pragma hygiene ratchet (scripts/audit_pragma_hygiene.py)",
+                [str(python), "scripts/audit_pragma_hygiene.py"],
+                cwd=root,
+                env=base_env,
+            )
+
         if not args.skip_pyright:
             _run_step(
                 "Pyright type check",
@@ -663,6 +676,13 @@ def main(argv: list[str] | None = None) -> None:
                 and (root / "coverage.xml").is_file()
             ):
                 shutil.copy2(root / "coverage.xml", source_root / "coverage.xml")
+            if not args.tests and not args.test_expr and not args.no_cov:
+                _run_step(
+                    "Coverage ratchet (scripts/audit_coverage_ratchet.py)",
+                    [str(python), "scripts/audit_coverage_ratchet.py"],
+                    cwd=source_root,
+                    env=base_env,
+                )
             warn_limit = float(args.warn_test_seconds)
             if (
                 not args.tests
