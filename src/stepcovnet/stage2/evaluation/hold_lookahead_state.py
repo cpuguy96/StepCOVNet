@@ -10,7 +10,7 @@ import numpy as np
 import torch
 from torch import nn
 
-from stepcovnet.stage2 import config, constants, hold_state
+from stepcovnet.stage2 import config, constants, hold_state, playability
 from stepcovnet.stage2.evaluation import hold_lookahead_core, sampling
 
 _NON_BATCH_CACHE_KEYS: frozenset[str] = frozenset(
@@ -371,6 +371,8 @@ def beam_row_decoding_params(
     hold_chain_penalty: float,
     crossover_penalty: float,
     doublestep_penalty: float,
+    extreme_twist_penalty: float = 0.0,
+    facing_state: sampling.TorsoFacingState | playability.BioMechState | None = None,
     s1_hold_prior_alpha: float,
     s1_hold_prior_center: float,
     note_kind_temperature: float,
@@ -379,6 +381,8 @@ def beam_row_decoding_params(
     s1_hold_end_center: float = sampling.DEFAULT_S1_HOLD_END_CENTER,
     s1_jump_prior_alpha: float = sampling.DEFAULT_S1_JUMP_PRIOR_ALPHA,
     s1_jump_prior_center: float = sampling.DEFAULT_S1_JUMP_PRIOR_CENTER,
+    s2a_kind_pool_weight: float = sampling.DEFAULT_S2A_POOL_WEIGHT,
+    s2a_kind_pool_mode: str = sampling.DEFAULT_S2A_POOL_MODE,
     streak_penalty: float = sampling.DEFAULT_STREAK_PENALTY,
 ) -> tuple[
     float,
@@ -448,6 +452,8 @@ def _compute_chart_step_scored_logits(
     hold_chain_penalty: float,
     crossover_penalty: float,
     doublestep_penalty: float,
+    extreme_twist_penalty: float = 0.0,
+    facing_state: sampling.TorsoFacingState | playability.BioMechState | None = None,
     s1_hold_prior_alpha: float,
     s1_hold_prior_center: float,
     s1_hold_prior_jump_guard: str,
@@ -455,6 +461,8 @@ def _compute_chart_step_scored_logits(
     s1_hold_end_center: float,
     s1_jump_prior_alpha: float,
     s1_jump_prior_center: float,
+    s2a_kind_pool_weight: float = sampling.DEFAULT_S2A_POOL_WEIGHT,
+    s2a_kind_pool_mode: str = sampling.DEFAULT_S2A_POOL_MODE,
     streak_penalty: float,
     precomputed_legal_mask: np.ndarray | None,
     precomputed_crossed_mask: np.ndarray | None,
@@ -537,6 +545,11 @@ def _compute_chart_step_scored_logits(
         times_sec=chart.times_sec,
         crossover_penalty=crossover_penalty,
         doublestep_penalty=doublestep_penalty,
+        extreme_twist_penalty=extreme_twist_penalty,
+        facing_state=facing_state,
+        s2a_posteriors=getattr(chart, "stage2a_posteriors", None),
+        s2a_kind_pool_weight=s2a_kind_pool_weight,
+        s2a_kind_pool_mode=s2a_kind_pool_mode,
         precomputed_legal_mask=legal if enforce_validity else None,
         precomputed_crossed_mask=precomputed_crossed_mask
         if crossover_penalty != 0.0
@@ -563,6 +576,8 @@ def score_chart_step_logprobs(
     hold_chain_penalty: float,
     crossover_penalty: float,
     doublestep_penalty: float,
+    extreme_twist_penalty: float = 0.0,
+    facing_state: sampling.TorsoFacingState | playability.BioMechState | None = None,
     s1_hold_prior_alpha: float,
     s1_hold_prior_center: float,
     note_kind_temperature: float,
@@ -571,6 +586,8 @@ def score_chart_step_logprobs(
     s1_hold_end_center: float = sampling.DEFAULT_S1_HOLD_END_CENTER,
     s1_jump_prior_alpha: float = sampling.DEFAULT_S1_JUMP_PRIOR_ALPHA,
     s1_jump_prior_center: float = sampling.DEFAULT_S1_JUMP_PRIOR_CENTER,
+    s2a_kind_pool_weight: float = sampling.DEFAULT_S2A_POOL_WEIGHT,
+    s2a_kind_pool_mode: str = sampling.DEFAULT_S2A_POOL_MODE,
     streak_penalty: float = sampling.DEFAULT_STREAK_PENALTY,
     precomputed_legal_mask: np.ndarray | None = None,
     precomputed_crossed_mask: np.ndarray | None = None,
@@ -592,6 +609,8 @@ def score_chart_step_logprobs(
         hold_chain_penalty=hold_chain_penalty,
         crossover_penalty=crossover_penalty,
         doublestep_penalty=doublestep_penalty,
+        extreme_twist_penalty=extreme_twist_penalty,
+        facing_state=facing_state,
         s1_hold_prior_alpha=s1_hold_prior_alpha,
         s1_hold_prior_center=s1_hold_prior_center,
         s1_hold_prior_jump_guard=s1_hold_prior_jump_guard,
@@ -599,6 +618,8 @@ def score_chart_step_logprobs(
         s1_hold_end_center=s1_hold_end_center,
         s1_jump_prior_alpha=s1_jump_prior_alpha,
         s1_jump_prior_center=s1_jump_prior_center,
+        s2a_kind_pool_weight=s2a_kind_pool_weight,
+        s2a_kind_pool_mode=s2a_kind_pool_mode,
         streak_penalty=streak_penalty,
         precomputed_legal_mask=precomputed_legal_mask,
         precomputed_crossed_mask=precomputed_crossed_mask,

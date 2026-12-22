@@ -7,7 +7,7 @@ from typing import Any
 
 import numpy as np
 
-from stepcovnet.stage2 import constants, hold_state, motif
+from stepcovnet.stage2 import constants, hold_state, motif, playability
 from stepcovnet.stage2.evaluation import (
     sampling,
     sampling_batch_scoring,
@@ -249,6 +249,9 @@ def sample_step_and_advance_state_batched(
     s1_jump_prior_center: float = sampling.DEFAULT_S1_JUMP_PRIOR_CENTER,
     s2a_logodds_beta: float = sampling.DEFAULT_S2A_LOGODDS_BETA,
     s2a_kind_pool_weight: float = sampling.DEFAULT_S2A_POOL_WEIGHT,
+    s2a_kind_pool_mode: str = sampling.DEFAULT_S2A_POOL_MODE,
+    extreme_twist_penalty: float = 0.0,
+    facing_states: list[playability.BioMechState] | None = None,
     note_kind_temperature: float = 1.0,
     streak_penalty: float = sampling.DEFAULT_STREAK_PENALTY,
     row_decoding: Sequence[dict[str, Any] | None] | None = None,
@@ -282,6 +285,7 @@ def sample_step_and_advance_state_batched(
             "streak_penalty": streak_penalty,
             "crossover_penalty": crossover_penalty,
             "doublestep_penalty": doublestep_penalty,
+            "extreme_twist_penalty": extreme_twist_penalty,
             "s1_hold_prior_alpha": s1_hold_prior_alpha,
             "s1_hold_prior_center": s1_hold_prior_center,
             "s1_hold_prior_jump_guard": s1_hold_prior_jump_guard,
@@ -291,9 +295,18 @@ def sample_step_and_advance_state_batched(
             "s1_jump_prior_center": s1_jump_prior_center,
             "s2a_logodds_beta": s2a_logodds_beta,
             "s2a_kind_pool_weight": s2a_kind_pool_weight,
+            "s2a_kind_pool_mode": s2a_kind_pool_mode,
             "note_kind_temperature": note_kind_temperature,
         },
     )
+    need_facing = bool(np.any(cfg["extreme_twist_penalty"] > 0.0))
+    eff_facing: list[playability.BioMechState] | None = facing_states
+    if eff_facing is None and need_facing:
+        if tracker.biomech_states is None or len(tracker.biomech_states) != real_b_cnt:
+            tracker.biomech_states = [
+                playability.BioMechState() for _ in range(real_b_cnt)
+            ]
+        eff_facing = tracker.biomech_states
 
     codes_by_row = np.empty((active_rows.size,), dtype=np.int64)
     if forced_choices:
@@ -338,6 +351,11 @@ def sample_step_and_advance_state_batched(
             s1_jump_prior_center=cfg["s1_jump_prior_center"][sample_rows],
             s2a_logodds_beta=cfg["s2a_logodds_beta"][sample_rows],
             s2a_kind_pool_weight=cfg["s2a_kind_pool_weight"][sample_rows],
+            s2a_kind_pool_mode=[
+                cfg["s2a_kind_pool_mode"][b] for b in sample_rows.tolist()
+            ],
+            extreme_twist_penalty=cfg["extreme_twist_penalty"][sample_rows],
+            facing_states=eff_facing,
             tracker=tracker,
             streak_penalty=cfg["streak_penalty"][sample_rows],
         )
@@ -384,6 +402,10 @@ def sample_step_and_advance_state_batched(
         foot_states[b] = hold_state.update_foot_stance_state(
             foot_states[b], code, beat_t, time_t
         )
+        if eff_facing is not None:
+            eff_facing[b], _ = playability.step_biomech_transition(
+                eff_facing[b], code, beat=beat_t, time_sec=time_t
+            )
         rc = rate_ctrls[b]
         if rc is not None:
             sampling_batch_state.update_rate_controller_fast(

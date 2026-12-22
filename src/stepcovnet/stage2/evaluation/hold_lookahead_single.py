@@ -84,6 +84,8 @@ def resolve_single_lookahead_choice(
     hold_chain_penalty: float,
     crossover_penalty: float,
     doublestep_penalty: float,
+    extreme_twist_penalty: float = 0.0,
+    facing_state: playability.BioMechState | None = None,
     s1_hold_prior_alpha: float,
     s1_hold_prior_center: float,
     note_kind_temperature: float,
@@ -92,6 +94,8 @@ def resolve_single_lookahead_choice(
     s1_hold_end_center: float = sampling.DEFAULT_S1_HOLD_END_CENTER,
     s1_jump_prior_alpha: float = sampling.DEFAULT_S1_JUMP_PRIOR_ALPHA,
     s1_jump_prior_center: float = sampling.DEFAULT_S1_JUMP_PRIOR_CENTER,
+    s2a_kind_pool_weight: float = sampling.DEFAULT_S2A_POOL_WEIGHT,
+    s2a_kind_pool_mode: str = sampling.DEFAULT_S2A_POOL_MODE,
     streak_penalty: float = sampling.DEFAULT_STREAK_PENALTY,
     hold_lookahead_top_m: int = 0,
     beam_config: hold_lookahead_biomech.LookaheadBeamConfig | None = None,
@@ -115,6 +119,18 @@ def resolve_single_lookahead_choice(
         else beam_config.validated()
     )
     beam_t_nk = beam_cfg.resolve_beam_t_nk(note_kind_temperature)
+    et_pen_val = sampling.validate_extreme_twist_penalty(extreme_twist_penalty)
+    cur_facing_0 = (
+        facing_state
+        if facing_state is not None
+        else (
+            hold_lookahead_biomech.build_initial_biomech_state(
+                generated, ref_chart.beats, ref_chart.times_sec
+            )
+            if et_pen_val > 0.0
+            else None
+        )
+    )
     raw_box: list[np.ndarray] | None = [] if beam_cfg.uses_raw_log_probs else None
     lp_0, leg_0 = hold_lookahead_state.score_chart_step_logprobs(
         ens_logits,
@@ -131,6 +147,8 @@ def resolve_single_lookahead_choice(
         hold_chain_penalty=hold_chain_penalty,
         crossover_penalty=crossover_penalty,
         doublestep_penalty=doublestep_penalty,
+        extreme_twist_penalty=et_pen_val,
+        facing_state=cur_facing_0,
         s1_hold_prior_alpha=s1_hold_prior_alpha,
         s1_hold_prior_center=s1_hold_prior_center,
         note_kind_temperature=beam_t_nk,
@@ -139,6 +157,8 @@ def resolve_single_lookahead_choice(
         s1_hold_end_center=s1_hold_end_center,
         s1_jump_prior_alpha=s1_jump_prior_alpha,
         s1_jump_prior_center=s1_jump_prior_center,
+        s2a_kind_pool_weight=s2a_kind_pool_weight,
+        s2a_kind_pool_mode=s2a_kind_pool_mode,
         streak_penalty=streak_penalty,
         raw_out=raw_box,
     )
@@ -208,11 +228,15 @@ def resolve_single_lookahead_choice(
         b_beat = float(ref_chart.beats[t])
         b_time = float(ref_chart.times_sec[t])
         cur_bio = (
-            hold_lookahead_biomech.build_initial_biomech_state(
-                generated, ref_chart.beats, ref_chart.times_sec
+            cur_facing_0
+            if cur_facing_0 is not None
+            else (
+                hold_lookahead_biomech.build_initial_biomech_state(
+                    generated, ref_chart.beats, ref_chart.times_sec
+                )
+                if beam_cfg.uses_biomech
+                else None
             )
-            if beam_cfg.uses_biomech
-            else None
         )
         m_tgt_0, m_bon_0 = hold_lookahead_biomech.resolve_beam_motif_bonus(
             t, generated, lp_0, leg_0, ref_chart, beam_cfg
@@ -316,6 +340,8 @@ def resolve_single_lookahead_choice(
                     hold_chain_penalty=hold_chain_penalty,
                     crossover_penalty=crossover_penalty,
                     doublestep_penalty=doublestep_penalty,
+                    extreme_twist_penalty=et_pen_val,
+                    facing_state=b_bio,
                     s1_hold_prior_alpha=s1_hold_prior_alpha,
                     s1_hold_prior_center=s1_hold_prior_center,
                     note_kind_temperature=beam_t_nk,
@@ -324,6 +350,8 @@ def resolve_single_lookahead_choice(
                     s1_hold_end_center=s1_hold_end_center,
                     s1_jump_prior_alpha=s1_jump_prior_alpha,
                     s1_jump_prior_center=s1_jump_prior_center,
+                    s2a_kind_pool_weight=s2a_kind_pool_weight,
+                    s2a_kind_pool_mode=s2a_kind_pool_mode,
                     streak_penalty=streak_penalty,
                 )
                 m_tgt_t, m_bon_t = hold_lookahead_biomech.resolve_beam_motif_bonus(

@@ -13,7 +13,14 @@ from torch.nn import functional as nn_func
 
 from stepcovnet import runtime
 from stepcovnet.core import hold_duration
-from stepcovnet.stage2 import config, constants, datasets, hold_state, motif
+from stepcovnet.stage2 import (
+    config,
+    constants,
+    datasets,
+    hold_state,
+    motif,
+    playability,
+)
 from stepcovnet.stage2.evaluation import eval_common, sampling
 from stepcovnet.stage2.models.baselines import ddcl_branches
 
@@ -51,6 +58,9 @@ class FreeRunChartState:
     )
     active_hold_dur_valid: np.ndarray = dataclasses.field(
         default_factory=lambda: np.zeros((constants.N_PANELS,), dtype=bool)
+    )
+    biomech_state: playability.BioMechState = dataclasses.field(
+        default_factory=playability.BioMechState
     )
 
 
@@ -156,6 +166,7 @@ def prepare_freerun_chart_state(
                 s1_hold_rate_control=s1_rc_strength,
                 s1_hold_rc_gate=s1_rc_gate,
                 times_sec=chart.times_sec,
+                stage2a_posteriors=getattr(chart, "stage2a_posteriors", None),
             )
             if (eff_nk or cd_val > 0.0)
             else None
@@ -222,6 +233,7 @@ def advance_freerun_state(
     t_idx: int,
     *,
     hold_dur_probs_row: np.ndarray | None = None,
+    track_biomech: bool = False,
 ) -> None:
     """Append generated ``code`` and update causal hold/recency/stance state."""
     digits = constants.ARROW_TO_DIGITS[int(code)]
@@ -248,6 +260,13 @@ def advance_freerun_state(
         float(st.chart.beats[t_idx]),
         float(st.chart.times_sec[t_idx]),
     )
+    if track_biomech:
+        st.biomech_state, _ = playability.step_biomech_transition(
+            st.biomech_state,
+            code,
+            beat=float(st.chart.beats[t_idx]),
+            time_sec=float(st.chart.times_sec[t_idx]),
+        )
     if st.rate_ctrl is not None:
         st.rate_ctrl.update(
             code, is_crossover=hold_state.is_crossed_stance(st.foot_state)
@@ -299,6 +318,7 @@ def commit_freerun_step_choices(
     hold_chain_penalty: float = sampling.DEFAULT_HOLD_CHAIN_PENALTY,
     crossover_penalty: float = 0.0,
     doublestep_penalty: float = 0.0,
+    extreme_twist_penalty: float = 0.0,
     s1_hold_prior_alpha: float = sampling.DEFAULT_S1_HOLD_PRIOR_ALPHA,
     s1_hold_prior_center: float = sampling.DEFAULT_S1_HOLD_PRIOR_CENTER,
     s1_hold_prior_jump_guard: str = sampling.DEFAULT_S1_HOLD_PRIOR_JUMP_GUARD,
@@ -308,6 +328,7 @@ def commit_freerun_step_choices(
     s1_jump_prior_center: float = sampling.DEFAULT_S1_JUMP_PRIOR_CENTER,
     s2a_logodds_beta: float = sampling.DEFAULT_S2A_LOGODDS_BETA,
     s2a_kind_pool_weight: float = sampling.DEFAULT_S2A_POOL_WEIGHT,
+    s2a_kind_pool_mode: str = sampling.DEFAULT_S2A_POOL_MODE,
     note_kind_temperature: float = 1.0,
     streak_penalty: float = sampling.DEFAULT_STREAK_PENALTY,
     hold_dur_decode_weight: float = 0.0,
@@ -393,6 +414,10 @@ def commit_freerun_step_choices(
             times_sec=st.chart.times_sec,
             crossover_penalty=crossover_penalty,
             doublestep_penalty=doublestep_penalty,
+            extreme_twist_penalty=extreme_twist_penalty,
+            facing_state=st.biomech_state
+            if float(extreme_twist_penalty) > 0.0
+            else None,
             streak_penalty=streak_penalty,
             note_kind_temperature=note_kind_temperature,
             hold_dur_release_bias=hd_bias,
@@ -424,6 +449,7 @@ def commit_freerun_step_choices(
             ),
             s2a_posteriors=getattr(st.chart, "stage2a_posteriors", None),
             s2a_kind_pool_weight=s2a_kind_pool_weight,
+            s2a_kind_pool_mode=s2a_kind_pool_mode,
             motif_chart=st.chart,
         )
         advance_freerun_state(
@@ -433,6 +459,7 @@ def commit_freerun_step_choices(
             hold_dur_probs_row=(
                 hold_dur_probs_np[b] if hold_dur_probs_np is not None else None
             ),
+            track_biomech=(float(extreme_twist_penalty) > 0.0),
         )
         if prev_hist is not None:
             prev_hist[b, t_idx + 1] = code

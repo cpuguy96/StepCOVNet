@@ -7,7 +7,7 @@ from typing import Any
 
 import numpy as np
 
-from stepcovnet.stage2 import constants, hold_state, kind_planner
+from stepcovnet.stage2 import constants, hold_state, kind_planner, playability
 from stepcovnet.stage2.evaluation.sampling import decode, fast_transitions, guards
 
 __all__ = [
@@ -22,9 +22,11 @@ __all__ = [
     "DEFAULT_S1_SLOT_PROB_GATE_WIDTH",
     "DEFAULT_S2A_LOGODDS_BETA",
     "DEFAULT_S2A_LOGODDS_CLAMP",
+    "DEFAULT_S2A_POOL_MODE",
     "DEFAULT_S2A_POOL_WEIGHT",
     "VALID_MBR_MODES",
     "VALID_S1_HOLD_PRIOR_JUMP_GUARDS",
+    "VALID_S2A_POOL_MODES",
     "apply_s1_hold_prior_with_jump_guard",
     "apply_s1_jump_prior",
     "apply_s2a_kind_marginal_pool",
@@ -43,6 +45,7 @@ __all__ = [
     "validate_s1_hold_prior_jump_guard",
     "validate_s1_jump_prior_params",
     "validate_s2a_logodds_beta",
+    "validate_s2a_pool_mode",
     "validate_s2a_pool_weight",
 ]
 
@@ -64,6 +67,8 @@ DEFAULT_S1_SLOT_PROB_GATE_WIDTH: float = 0.15
 DEFAULT_S2A_LOGODDS_BETA: float = 0.0
 DEFAULT_S2A_LOGODDS_CLAMP: float = 4.0
 DEFAULT_S2A_POOL_WEIGHT: float = 0.0
+DEFAULT_S2A_POOL_MODE: str = "geo"
+VALID_S2A_POOL_MODES: tuple[str, ...] = ("geo", "linear")
 _POOL_PROB_EPS: float = 1e-12
 
 _ACTIVE_NOTE_KIND_IDX: np.ndarray = np.flatnonzero(
@@ -486,22 +491,37 @@ def validate_s2a_pool_weight(weight: float) -> float:
     return w
 
 
+def validate_s2a_pool_mode(pool_mode: str) -> str:
+    """Validate Stage-2A kind-marginal pooling mode (``"geo"`` or ``"linear"``)."""
+    norm = str(pool_mode).strip().lower()
+    if norm not in VALID_S2A_POOL_MODES:
+        raise ValueError(
+            f"s2a_kind_pool_mode must be one of {VALID_S2A_POOL_MODES}, got {pool_mode!r}"
+        )
+    return norm
+
+
 def apply_s2a_kind_marginal_pool(
     logits: np.ndarray,
     stage2a_posteriors: np.ndarray | None,
     t_idx: int,
     *,
     weight: float = DEFAULT_S2A_POOL_WEIGHT,
+    pool_mode: str = DEFAULT_S2A_POOL_MODE,
     valid_mask: np.ndarray | None = None,
     clamp: float = DEFAULT_S2A_LOGODDS_CLAMP,
 ) -> np.ndarray:
-    """Geometrically pool Stage-2 and Stage-2A active note-kind marginals.
+    """Pool Stage-2 and Stage-2A active note-kind marginals.
 
-    Computes ``Delta_k = weight * (log p_s2a(k) - log p_s2(k))`` renormalized
-    over the currently legal active note kinds, yielding exact log-linear
-    pooling ``p_fused(k) proportional to p_s2(k)**(1-w) * p_s2a(k)**w`` while
-    preserving Stage-2's within-kind arrow-panel distribution and avoiding
-    Product-of-Experts evidence double-counting.
+    Under ``pool_mode="geo"`` (default), computes log-linear pooling
+    ``Delta_k = weight * (log p_s2a(k) - log p_s2(k))`` yielding
+    ``p_fused(k) proportional to p_s2(k)**(1-w) * p_s2a(k)**w``.
+
+    Under ``pool_mode="linear"``, computes the exact probability mixture
+    ``p_fused(k) = (1 - w) * p_s2(k) + w * p_s2a(k)`` over legal active note
+    kinds (avoiding AM-GM shrinkage of minority jump/hold-start classes) and
+    applies the exact per-kind log-ratio shift ``log(p_fused(k) / p_s2(k))`` to
+    preserve Stage-2's within-kind arrow-panel distribution.
 
     Args:
         logits: 1D Stage-2 class logits of shape ``(256,)``.
@@ -509,12 +529,14 @@ def apply_s2a_kind_marginal_pool(
             4 columns hold ``log_p_kind``.
         t_idx: Current step index.
         weight: Convex pooling weight in ``[0.0, 1.0]`` (``0.0`` disables).
+        pool_mode: Pooling rule (``"geo"`` or ``"linear"``).
         valid_mask: Optional boolean legality mask over the 256 arrow classes.
         clamp: Symmetric bound on per-kind logit shift before scaling.
 
     Returns:
         Logit array with calibrated kind-marginal pooling applied.
     """
+    mode = validate_s2a_pool_mode(pool_mode)
     w = float(weight)
     if (
         stage2a_posteriors is None
@@ -536,19 +558,32 @@ def apply_s2a_kind_marginal_pool(
     if int(np.count_nonzero(active_mask)) < 2:
         return logits
     p_s2_sum = float(np.sum(p_s2_k[active_mask]))
-    lp_s2_act = np.log(np.maximum(p_s2_k[active_mask] / p_s2_sum, _POOL_PROB_EPS))
+    p_s2_act = np.maximum(p_s2_k[active_mask] / p_s2_sum, _POOL_PROB_EPS)
     lp_s2a_act = lp_s2a[active_mask]
     m_s2a = float(np.max(lp_s2a_act))
-    lse_s2a = m_s2a + math.log(
-        max(float(np.sum(np.exp(lp_s2a_act - m_s2a))), _POOL_PROB_EPS)
-    )
-    lp_s2a_norm = lp_s2a_act - lse_s2a
-    diff = lp_s2a_norm - lp_s2_act
+    exp_s2a = np.exp(lp_s2a_act - m_s2a)
+    s2a_sum = max(float(np.sum(exp_s2a)), _POOL_PROB_EPS)
     clamp_f = float(clamp)
-    if math.isfinite(clamp_f) and clamp_f > 0.0:
-        diff = np.clip(diff, -clamp_f, clamp_f)
     deltas = np.zeros((n_active,), dtype=np.float32)
-    deltas[active_mask] = (w * diff).astype(np.float32)
+    if mode == "linear":
+        p_s2_act = p_s2_act / float(np.sum(p_s2_act))
+        p_s2a_act = exp_s2a / s2a_sum
+        p_fused = (1.0 - w) * p_s2_act + w * p_s2a_act
+        p_fused = p_fused / max(float(np.sum(p_fused)), _POOL_PROB_EPS)
+        diff = np.log(np.maximum(p_fused, _POOL_PROB_EPS)) - np.log(
+            np.maximum(p_s2_act, _POOL_PROB_EPS)
+        )
+        if math.isfinite(clamp_f) and clamp_f > 0.0:
+            diff = np.clip(diff, -clamp_f, clamp_f)
+        deltas[active_mask] = diff.astype(np.float32)
+    else:
+        lp_s2_act = np.log(p_s2_act)
+        lse_s2a = m_s2a + math.log(s2a_sum)
+        lp_s2a_norm = lp_s2a_act - lse_s2a
+        diff = lp_s2a_norm - lp_s2_act
+        if math.isfinite(clamp_f) and clamp_f > 0.0:
+            diff = np.clip(diff, -clamp_f, clamp_f)
+        deltas[active_mask] = (w * diff).astype(np.float32)
     return apply_s2a_logodds_kind_deltas(logits, deltas)
 
 
@@ -611,6 +646,8 @@ def score_step_logits(
     times_sec: np.ndarray | None = None,
     crossover_penalty: float = 0.0,
     doublestep_penalty: float = 0.0,
+    extreme_twist_penalty: float = 0.0,
+    facing_state: guards.TorsoFacingState | playability.BioMechState | None = None,
     precomputed_legal_mask: np.ndarray | None = None,
     precomputed_crossed_mask: np.ndarray | None = None,
     streak_penalty: float = guards.DEFAULT_STREAK_PENALTY,
@@ -625,6 +662,7 @@ def score_step_logits(
     s2a_logodds_kind_deltas: np.ndarray | None = None,
     s2a_posteriors: np.ndarray | None = None,
     s2a_kind_pool_weight: float = DEFAULT_S2A_POOL_WEIGHT,
+    s2a_kind_pool_mode: str = DEFAULT_S2A_POOL_MODE,
     hold_dur_release_bias: np.ndarray | None = None,
     motif_chart: Any = None,
 ) -> np.ndarray:
@@ -699,6 +737,7 @@ def score_step_logits(
             s2a_posteriors,
             t_idx,
             weight=s2a_kind_pool_weight,
+            pool_mode=s2a_kind_pool_mode,
             valid_mask=legal_mask if enforce_validity else None,
         )
     if hold_dur_release_bias is not None and bool(np.any(np.asarray(holding) > 0.5)):
@@ -766,6 +805,25 @@ def score_step_logits(
             foot_state,
             penalty=doublestep_penalty,
         )
+    if float(extreme_twist_penalty) > 0.0 and facing_state is not None:
+        step_beat = (
+            float(beats[t_idx])
+            if beats is not None and 0 <= t_idx < int(beats.shape[0])
+            else None
+        )
+        step_time = (
+            float(times_sec[t_idx])
+            if times_sec is not None and 0 <= t_idx < int(times_sec.shape[0])
+            else None
+        )
+        logits_v = guards.apply_extreme_twist_penalty(
+            logits_v,
+            foot_state,
+            facing_state,
+            penalty=extreme_twist_penalty,
+            step_beat=step_beat,
+            step_time_sec=step_time,
+        )
     if enforce_validity:
         assert legal_mask is not None
         logits_v = np.where(legal_mask, logits_v, -1e9)
@@ -793,6 +851,8 @@ def finalize_step_choice(
     times_sec: np.ndarray | None = None,
     crossover_penalty: float = 0.0,
     doublestep_penalty: float = 0.0,
+    extreme_twist_penalty: float = 0.0,
+    facing_state: guards.TorsoFacingState | playability.BioMechState | None = None,
     precomputed_legal_mask: np.ndarray | None = None,
     precomputed_crossed_mask: np.ndarray | None = None,
     streak_penalty: float = guards.DEFAULT_STREAK_PENALTY,
@@ -808,6 +868,7 @@ def finalize_step_choice(
     s2a_logodds_kind_deltas: np.ndarray | None = None,
     s2a_posteriors: np.ndarray | None = None,
     s2a_kind_pool_weight: float = DEFAULT_S2A_POOL_WEIGHT,
+    s2a_kind_pool_mode: str = DEFAULT_S2A_POOL_MODE,
     hold_dur_release_bias: np.ndarray | None = None,
     motif_chart: Any = None,
 ) -> int:
@@ -827,6 +888,8 @@ def finalize_step_choice(
         times_sec=times_sec,
         crossover_penalty=crossover_penalty,
         doublestep_penalty=doublestep_penalty,
+        extreme_twist_penalty=extreme_twist_penalty,
+        facing_state=facing_state,
         precomputed_legal_mask=precomputed_legal_mask,
         precomputed_crossed_mask=precomputed_crossed_mask,
         streak_penalty=streak_penalty,
@@ -841,6 +904,7 @@ def finalize_step_choice(
         s2a_logodds_kind_deltas=s2a_logodds_kind_deltas,
         s2a_posteriors=s2a_posteriors,
         s2a_kind_pool_weight=s2a_kind_pool_weight,
+        s2a_kind_pool_mode=s2a_kind_pool_mode,
         hold_dur_release_bias=hold_dur_release_bias,
         motif_chart=motif_chart,
     )

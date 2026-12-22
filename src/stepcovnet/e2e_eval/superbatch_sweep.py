@@ -14,6 +14,7 @@ from stepcovnet.e2e_eval import scoring, types
 from stepcovnet.stage1 import inference as stage1_inference
 from stepcovnet.stage2 import kind_planner
 from stepcovnet.stage2 import kind_planner_features as kp_feat
+from stepcovnet.stage2.evaluation import sampling
 
 
 def resolve_song_muq_for_kind_planner(
@@ -65,6 +66,7 @@ def cand_decoding_overrides(cfg: types.E2eDecodingConfig) -> dict[str, Any]:
         "crossover_penalty": float(cfg.selection_crossover_penalty),
         "crossover_deadband": float(cfg.selection_crossover_deadband),
         "doublestep_penalty": float(cfg.selection_doublestep_penalty),
+        "extreme_twist_penalty": float(cfg.selection_extreme_twist_penalty),
         "hold_chain_penalty": float(cfg.selection_hold_chain_penalty),
         "streak_penalty": float(cfg.selection_streak_penalty),
         "hold_dur_decode_weight": float(cfg.selection_hold_dur_decode_weight),
@@ -78,6 +80,7 @@ def cand_decoding_overrides(cfg: types.E2eDecodingConfig) -> dict[str, Any]:
         "s1_jump_prior_center": float(cfg.selection_s1_jump_prior_center),
         "s2a_logodds_beta": float(cfg.selection_kind_planner_logodds_beta),
         "s2a_kind_pool_weight": float(cfg.selection_kind_planner_pool_weight),
+        "s2a_kind_pool_mode": str(cfg.selection_kind_planner_pool_mode),
         "motif_prior_alpha": float(cfg.selection_motif_alpha),
         "s1_slot_prob_gate": float(cfg.selection_s1_slot_prob_gate),
         "s1_slot_prob_gate_width": float(cfg.selection_s1_slot_prob_gate_width),
@@ -335,6 +338,17 @@ def evaluate_sweep_superbatch_impl(
     if float(base_cfg.selection_kind_planner_pool_weight) > 0.0:
         hold_kw["selection_kind_planner_pool_weight"] = (
             base_cfg.selection_kind_planner_pool_weight
+        )
+    if (
+        str(base_cfg.selection_kind_planner_pool_mode).strip().lower()
+        != sampling.DEFAULT_S2A_POOL_MODE
+    ):
+        hold_kw["selection_kind_planner_pool_mode"] = (
+            base_cfg.selection_kind_planner_pool_mode
+        )
+    if float(base_cfg.selection_extreme_twist_penalty) != 0.0:
+        hold_kw["selection_extreme_twist_penalty"] = (
+            base_cfg.selection_extreme_twist_penalty
         )
     decoded_pack = generator.decode_pack_arrows_for_onsets(
         flat_specs,

@@ -21,12 +21,19 @@ __all__ = [
     "DEFAULT_PAD_NOTE_KIND_BANDS",
     "DEFAULT_STREAM_JUMP_DT_SEC",
     "NoteKindRateController",
+    "S2A_ADAPTIVE_BANDS_NAME",
+    "S2A_ADAPTIVE_HOLD_MARGIN",
+    "S2A_ADAPTIVE_HOLD_MIN_WIDTH",
+    "S2A_ADAPTIVE_HUMAN_BOUNDS",
+    "S2A_ADAPTIVE_JUMP_MARGIN",
+    "S2A_ADAPTIVE_JUMP_MIN_WIDTH",
     "VALID_RATE_CONTROL_BANDS",
     "get_active_stream_jump_damping",
     "get_s1_hold_prob_at_step",
     "rate_control_bands_scope",
     "resolve_pad_rate_control_spec",
     "resolve_s1_hold_rate_bands",
+    "resolve_s2a_adaptive_bands",
     "resolve_stream_jump_min",
     "stream_jump_damping_scope",
     "validate_rate_control_bands",
@@ -95,6 +102,34 @@ CP0_HIHOLD2_PAD_NOTE_KIND_BANDS: dict[
 )
 
 
+S2A_ADAPTIVE_BANDS_NAME: str = "s2a_adaptive"
+S2A_ADAPTIVE_HOLD_MARGIN: float = 0.03
+S2A_ADAPTIVE_JUMP_MARGIN: float = 0.02
+S2A_ADAPTIVE_HOLD_MIN_WIDTH: float = 0.02
+S2A_ADAPTIVE_JUMP_MIN_WIDTH: float = 0.015
+_S2A_PROB_COL_JUMP: int = 1
+_S2A_PROB_COL_HOLD_START: int = 2
+_S2A_MIN_ACTIVE_KINDS: int = 4
+_S2A_SOFTMAX_EPS: float = 1e-12
+_UNKNOWN_DIFF_FALLBACK_BANDS: tuple[tuple[float, float], tuple[float, float]] = (
+    (0.030, 0.085),
+    (0.035, 0.075),
+)
+S2A_ADAPTIVE_HUMAN_BOUNDS: dict[
+    str, tuple[tuple[float, float], tuple[float, float]]
+] = {
+    "beginner": ((0.0, 0.08), (0.0, 0.06)),
+    "easy": ((0.01, 0.20), (0.005, 0.09)),
+    "medium": ((0.02, 0.30), (0.01, 0.12)),
+    "hard": ((0.02, 0.35), (0.015, 0.14)),
+    "challenge": ((0.015, 0.35), (0.015, 0.15)),
+}
+_S2A_ADAPTIVE_FALLBACK_HUMAN_BOUNDS: tuple[tuple[float, float], tuple[float, float]] = (
+    (0.015, 0.35),
+    (0.015, 0.15),
+)
+
+
 _RATE_CONTROL_BAND_TABLES: dict[
     str, dict[str, tuple[tuple[float, float], tuple[float, float]]]
 ] = {
@@ -102,6 +137,7 @@ _RATE_CONTROL_BAND_TABLES: dict[
     "cp0": CP0_PAD_NOTE_KIND_BANDS,
     "cp0_hihold": CP0_HIHOLD_PAD_NOTE_KIND_BANDS,
     "cp0_hihold2": CP0_HIHOLD2_PAD_NOTE_KIND_BANDS,
+    S2A_ADAPTIVE_BANDS_NAME: CP0_HIHOLD2_PAD_NOTE_KIND_BANDS,
 }
 
 
@@ -110,6 +146,7 @@ VALID_RATE_CONTROL_BANDS: tuple[str, ...] = (
     "cp0",
     "cp0_hihold",
     "cp0_hihold2",
+    S2A_ADAPTIVE_BANDS_NAME,
 )
 
 
@@ -302,18 +339,88 @@ def resolve_s1_hold_rate_bands(
     return float(eff_lo), float(eff_hi)
 
 
+def _clamp_adaptive_interval(
+    center: float,
+    *,
+    margin: float,
+    min_width: float,
+    floor: float,
+    ceiling: float,
+) -> tuple[float, float]:
+    """Build a bounded ``(lo, hi)`` interval around ``center`` within human limits."""
+    lo = float(np.clip(center - margin, floor, ceiling))
+    hi = float(np.clip(center + margin, floor, ceiling))
+    if hi < lo + min_width:
+        hi = min(ceiling, lo + min_width)
+        lo = max(floor, hi - min_width)
+    return lo, hi
+
+
+def resolve_s2a_adaptive_bands(
+    difficulty: str,
+    stage2a_posteriors: np.ndarray | None,
+) -> tuple[tuple[float, float], tuple[float, float]]:
+    """Compute song-adaptive ``((hold_min, hold_max), (jump_min, jump_max))`` bands.
+
+    Derives chart-level target hold-start and jump rates from Stage-2A's
+    full-song active-kind posteriors ``[log_p_tap, log_p_jump, log_p_hs, log_p_he, ...]``
+    and surrounds them with symmetric margins clamped to safe human chart
+    floors/ceilings per difficulty. Falls back cleanly to ``cp0_hihold2`` when
+    ``stage2a_posteriors`` is absent, malformed, or contains no finite rows.
+    """
+    key = str(difficulty).strip().lower()
+    fallback = CP0_HIHOLD2_PAD_NOTE_KIND_BANDS.get(key, _UNKNOWN_DIFF_FALLBACK_BANDS)
+    if stage2a_posteriors is None:
+        return fallback
+    arr = np.asarray(stage2a_posteriors, dtype=np.float64)
+    if arr.ndim != 2 or arr.shape[0] == 0 or arr.shape[1] < _S2A_MIN_ACTIVE_KINDS:
+        return fallback
+    cols = arr[:, :_S2A_MIN_ACTIVE_KINDS]
+    valid_rows = np.all(np.isfinite(cols), axis=1)
+    if not bool(np.any(valid_rows)):
+        return fallback
+    valid_cols = cols[valid_rows]
+    row_max = np.max(valid_cols, axis=1, keepdims=True)
+    exp_v = np.exp(valid_cols - row_max)
+    probs = exp_v / np.maximum(np.sum(exp_v, axis=1, keepdims=True), _S2A_SOFTMAX_EPS)
+    mean_jump = float(np.mean(probs[:, _S2A_PROB_COL_JUMP]))
+    mean_hs = float(np.mean(probs[:, _S2A_PROB_COL_HOLD_START]))
+    (h_floor, h_ceil), (j_floor, j_ceil) = S2A_ADAPTIVE_HUMAN_BOUNDS.get(
+        key, _S2A_ADAPTIVE_FALLBACK_HUMAN_BOUNDS
+    )
+    hold_band = _clamp_adaptive_interval(
+        mean_hs,
+        margin=S2A_ADAPTIVE_HOLD_MARGIN,
+        min_width=S2A_ADAPTIVE_HOLD_MIN_WIDTH,
+        floor=h_floor,
+        ceiling=h_ceil,
+    )
+    jump_band = _clamp_adaptive_interval(
+        mean_jump,
+        margin=S2A_ADAPTIVE_JUMP_MARGIN,
+        min_width=S2A_ADAPTIVE_JUMP_MIN_WIDTH,
+        floor=j_floor,
+        ceiling=j_ceil,
+    )
+    return hold_band, jump_band
+
+
 def resolve_pad_rate_control_spec(
     difficulty: str,
     *,
     bands: str | None = None,
+    stage2a_posteriors: np.ndarray | None = None,
 ) -> tuple[tuple[float, float], tuple[float, float], int]:
     """Return ``((hold_min, hold_max), (jump_min, jump_max), tap_cap)``."""
     key = str(difficulty).strip().lower()
     band_mode = validate_rate_control_bands(
         _ACTIVE_RATE_CONTROL_BANDS.get() if bands is None else bands
     )
-    band_table = _RATE_CONTROL_BAND_TABLES[band_mode]
-    hold_band, jump_band = band_table.get(key, ((0.030, 0.085), (0.035, 0.075)))
+    if band_mode == S2A_ADAPTIVE_BANDS_NAME:
+        hold_band, jump_band = resolve_s2a_adaptive_bands(key, stage2a_posteriors)
+    else:
+        band_table = _RATE_CONTROL_BAND_TABLES[band_mode]
+        hold_band, jump_band = band_table.get(key, _UNKNOWN_DIFF_FALLBACK_BANDS)
     tap_cap = DEFAULT_PAD_HOLD_TAP_CAPS.get(key, 3)
     return hold_band, jump_band, tap_cap
 
@@ -384,10 +491,13 @@ class NoteKindRateController:
         times_sec: np.ndarray | None = None,
         stream_jump_damping: float | None = None,
         fast_stream_dt_sec: float | None = None,
+        stage2a_posteriors: np.ndarray | None = None,
     ) -> NoteKindRateController:
         """Construct a controller configured for ``difficulty``."""
         (h_min, h_max), (j_min, j_max), tap_cap = resolve_pad_rate_control_spec(
-            difficulty, bands=bands
+            difficulty,
+            bands=bands,
+            stage2a_posteriors=stage2a_posteriors,
         )
         h_min, h_max = resolve_s1_hold_rate_bands(
             h_min,

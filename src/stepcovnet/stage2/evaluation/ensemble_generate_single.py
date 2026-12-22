@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 from collections.abc import Callable, Sequence
 from typing import Any
 
@@ -10,7 +11,7 @@ import torch
 from torch import nn
 
 from stepcovnet.stacking import meta_stacker as meta_stacker_mod
-from stepcovnet.stage2 import config, constants, datasets, hold_state
+from stepcovnet.stage2 import config, constants, datasets, hold_state, playability
 from stepcovnet.stage2 import weight_int8 as weight_int8_mod
 from stepcovnet.stage2.evaluation import (
     ensemble_member,
@@ -46,6 +47,7 @@ def generate_chart_ensemble_autoregressive(
     crossover_penalty: float = 0.0,
     crossover_deadband: float = 0.0,
     doublestep_penalty: float = 0.0,
+    extreme_twist_penalty: float = 0.0,
     s1_hold_prior_alpha: float = sampling.DEFAULT_S1_HOLD_PRIOR_ALPHA,
     s1_hold_prior_center: float = sampling.DEFAULT_S1_HOLD_PRIOR_CENTER,
     s1_hold_prior_jump_guard: str = sampling.DEFAULT_S1_HOLD_PRIOR_JUMP_GUARD,
@@ -55,6 +57,7 @@ def generate_chart_ensemble_autoregressive(
     s1_jump_prior_center: float = sampling.DEFAULT_S1_JUMP_PRIOR_CENTER,
     s2a_logodds_beta: float = sampling.DEFAULT_S2A_LOGODDS_BETA,
     s2a_kind_pool_weight: float = sampling.DEFAULT_S2A_POOL_WEIGHT,
+    s2a_kind_pool_mode: str = sampling.DEFAULT_S2A_POOL_MODE,
     s1_hold_rate_control: float = 0.0,
     s1_hold_rc_gate: float = 0.0,
     seed: int = 42,
@@ -159,6 +162,8 @@ def generate_chart_ensemble_autoregressive(
     )
     s2a_beta_val = sampling.validate_s2a_logodds_beta(s2a_logodds_beta)
     s2a_pool_val = sampling.validate_s2a_pool_weight(s2a_kind_pool_weight)
+    s2a_pool_mode_val = sampling.validate_s2a_pool_mode(s2a_kind_pool_mode)
+    et_pen_val = sampling.validate_extreme_twist_penalty(extreme_twist_penalty)
     s1_rc_val = sampling.validate_s1_hold_rate_control(s1_hold_rate_control)
     s1_rc_gate_val = sampling.validate_s1_hold_rc_gate(s1_hold_rc_gate)
     if compile_step and cache_mode == "auto":
@@ -186,6 +191,7 @@ def generate_chart_ensemble_autoregressive(
             crossover_penalty=crossover_penalty,
             crossover_deadband=cd_val,
             doublestep_penalty=doublestep_penalty,
+            extreme_twist_penalty=et_pen_val,
             s1_hold_prior_alpha=s1_hold_prior_alpha,
             s1_hold_prior_center=s1_hold_prior_center,
             s1_hold_prior_jump_guard=jump_guard,
@@ -195,6 +201,7 @@ def generate_chart_ensemble_autoregressive(
             s1_jump_prior_center=jp_center_val,
             s2a_logodds_beta=s2a_beta_val,
             s2a_kind_pool_weight=s2a_pool_val,
+            s2a_kind_pool_mode=s2a_pool_mode_val,
             s1_hold_rate_control=s1_rc_val,
             s1_hold_rc_gate=s1_rc_gate_val,
             seeds=[seed],
@@ -243,6 +250,7 @@ def generate_chart_ensemble_autoregressive(
                 s1_hold_rate_control=s1_rc_val,
                 s1_hold_rc_gate=s1_rc_gate_val,
                 times_sec=ref_chart.times_sec,
+                stage2a_posteriors=getattr(ref_chart, "stage2a_posteriors", None),
             )
             if (use_nk_rc or cd_val > 0.0)
             else None
@@ -252,6 +260,9 @@ def generate_chart_ensemble_autoregressive(
         last_active_beat = np.zeros((constants.N_PANELS,), dtype=np.float64)
         has_active = np.zeros((constants.N_PANELS,), dtype=bool)
         foot_state = hold_state.FootStanceState()
+        biomech_state: playability.BioMechState | None = (
+            playability.BioMechState() if et_pen_val > 0.0 else None
+        )
         meta_hidden: torch.Tensor | None = None
 
         for t in range(n):
@@ -351,6 +362,8 @@ def generate_chart_ensemble_autoregressive(
                     s1_hold_end_center=he_center_val,
                     s1_jump_prior_alpha=jp_alpha_val,
                     s1_jump_prior_center=jp_center_val,
+                    s2a_kind_pool_weight=s2a_pool_val,
+                    s2a_kind_pool_mode=s2a_pool_mode_val,
                     streak_penalty=streak_penalty,
                     hold_lookahead_top_m=top_m_la,
                     beam_config=beam_cfg,
@@ -414,6 +427,8 @@ def generate_chart_ensemble_autoregressive(
                     times_sec=ref_chart.times_sec,
                     crossover_penalty=crossover_penalty,
                     doublestep_penalty=doublestep_penalty,
+                    extreme_twist_penalty=et_pen_val,
+                    facing_state=biomech_state,
                     note_kind_temperature=note_kind_temperature,
                     s1_hold_prior_bias=sampling.compute_s1_hold_prior_bias(
                         ref_chart.s1_hold_start_probs,
@@ -443,6 +458,7 @@ def generate_chart_ensemble_autoregressive(
                     ),
                     s2a_posteriors=getattr(ref_chart, "stage2a_posteriors", None),
                     s2a_kind_pool_weight=s2a_pool_val,
+                    s2a_kind_pool_mode=s2a_pool_mode_val,
                     motif_chart=ref_chart,
                 )
             generated.append(code)
@@ -456,6 +472,13 @@ def generate_chart_ensemble_autoregressive(
                 float(ref_chart.beats[t]),
                 float(ref_chart.times_sec[t]),
             )
+            if biomech_state is not None:
+                biomech_state, _ = playability.step_biomech_transition(
+                    biomech_state,
+                    code,
+                    beat=float(ref_chart.beats[t]),
+                    time_sec=float(ref_chart.times_sec[t]),
+                )
             if rate_ctrl is not None:
                 rate_ctrl.update(
                     code, is_crossover=hold_state.is_crossed_stance(foot_state)
@@ -488,6 +511,7 @@ def run_serial_fallback(
     crossover_penalty: float,
     cd_default: float,
     doublestep_penalty: float,
+    extreme_twist_penalty: float = 0.0,
     s1_hold_prior_alpha: float,
     s1_hold_prior_center: float,
     jump_guard_default: str,
@@ -497,6 +521,7 @@ def run_serial_fallback(
     jp_center_default: float = sampling.DEFAULT_S1_JUMP_PRIOR_CENTER,
     s2a_beta_default: float = sampling.DEFAULT_S2A_LOGODDS_BETA,
     s2a_pool_default: float = sampling.DEFAULT_S2A_POOL_WEIGHT,
+    s2a_pool_mode_default: str = sampling.DEFAULT_S2A_POOL_MODE,
     s1_rc_default: float,
     s1_rc_gate_default: float,
     precision: str | None,
@@ -523,157 +548,173 @@ def run_serial_fallback(
             if hold_lookahead_biomech.is_default_beam_config(row_beam_cfg)
             else row_beam_cfg
         )
-        prep.results[orig_i] = generate_chart_ensemble_autoregressive(
-            loaded_models,
-            prep.chart_variants_per_chart[orig_i],
-            weights,
-            blend_mode=blend_mode,
-            device=device,
-            greedy=bool(rd.get("greedy", greedy)) if rd is not None else greedy,
-            temperature=(
-                float(rd.get("temperature", temperature))
-                if rd is not None
-                else temperature
-            ),
-            top_p=float(rd.get("top_p", top_p)) if rd is not None else top_p,
-            kind_preserving_top_p=(
-                bool(rd.get("kind_preserving_top_p", kind_preserving_top_p))
-                if rd is not None
-                else kind_preserving_top_p
-            ),
-            hold_start_bias=(
-                float(rd.get("hold_start_bias", hold_start_bias))
-                if rd is not None
-                else hold_start_bias
-            ),
-            enforce_validity=enforce_validity,
-            repetition_penalty_base=(
-                float(rd.get("repetition_penalty_base", repetition_penalty_base))
-                if rd is not None
-                else repetition_penalty_base
-            ),
-            hold_chain_penalty=(
-                float(rd.get("hold_chain_penalty", hold_chain_penalty))
-                if rd is not None
-                else hold_chain_penalty
-            ),
-            streak_penalty=(
-                float(rd.get("streak_penalty", streak_penalty))
-                if rd is not None
-                else streak_penalty
-            ),
-            crossover_penalty=(
-                float(rd.get("crossover_penalty", crossover_penalty))
-                if rd is not None
-                else crossover_penalty
-            ),
-            crossover_deadband=(
-                float(rd.get("crossover_deadband", cd_default))
-                if rd is not None
-                else cd_default
-            ),
-            doublestep_penalty=(
-                float(rd.get("doublestep_penalty", doublestep_penalty))
-                if rd is not None
-                else doublestep_penalty
-            ),
-            s1_hold_prior_alpha=(
-                float(rd.get("s1_hold_prior_alpha", s1_hold_prior_alpha))
-                if rd is not None
-                else s1_hold_prior_alpha
-            ),
-            s1_hold_prior_center=(
-                float(rd.get("s1_hold_prior_center", s1_hold_prior_center))
-                if rd is not None
-                else s1_hold_prior_center
-            ),
-            s1_hold_prior_jump_guard=(
-                str(rd.get("s1_hold_prior_jump_guard", jump_guard_default))
-                if rd is not None
-                else jump_guard_default
-            ),
-            s1_hold_end_alpha=(
-                float(rd.get("s1_hold_end_alpha", he_alpha_default))
-                if rd is not None
-                else he_alpha_default
-            ),
-            s1_hold_end_center=(
-                float(rd.get("s1_hold_end_center", he_center_default))
-                if rd is not None
-                else he_center_default
-            ),
-            s1_jump_prior_alpha=(
-                float(rd.get("s1_jump_prior_alpha", jp_alpha_default))
-                if rd is not None
-                else jp_alpha_default
-            ),
-            s1_jump_prior_center=(
-                float(rd.get("s1_jump_prior_center", jp_center_default))
-                if rd is not None
-                else jp_center_default
-            ),
-            s2a_logodds_beta=(
-                float(rd.get("s2a_logodds_beta", s2a_beta_default))
-                if rd is not None
-                else s2a_beta_default
-            ),
-            s2a_kind_pool_weight=(
-                float(rd.get("s2a_kind_pool_weight", s2a_pool_default))
-                if rd is not None
-                else s2a_pool_default
-            ),
-            s1_hold_rate_control=(
-                float(rd.get("s1_hold_rate_control", s1_rc_default))
-                if rd is not None
-                else s1_rc_default
-            ),
-            s1_hold_rc_gate=(
-                float(rd.get("s1_hold_rc_gate", s1_rc_gate_default))
-                if rd is not None
-                else s1_rc_gate_default
-            ),
-            seed=prep.resolved_seeds[orig_i],
-            precision=precision,
-            freerun_cache_mode=cache_mode,
-            note_kind_rate_control=(
-                bool(rd.get("note_kind_rate_control", note_kind_rate_control))
-                if rd is not None
-                else note_kind_rate_control
-            ),
-            note_kind_temperature=(
-                float(rd.get("note_kind_temperature", note_kind_temperature))
-                if rd is not None
-                else note_kind_temperature
-            ),
-            meta_stacker=meta_stacker,
-            compile_step=False,
-            weight_int8=weight_int8,
-            hold_lookahead=(
-                int(rd.get("hold_lookahead", h_la)) if rd is not None else h_la
-            ),
-            mbr_beam=(int(rd.get("mbr_beam", k_la)) if rd is not None else k_la),
-            mbr_use_marginal=(
-                bool(rd.get("mbr_use_marginal", mbr_use_marginal))
-                if rd is not None
-                else mbr_use_marginal
-            ),
-            hold_lookahead_margin=(
-                float(rd.get("hold_lookahead_margin", margin_la))
-                if rd is not None
-                else margin_la
-            ),
-            diverse_hold_states=(
-                bool(rd.get("diverse_hold_states", diverse_hold_states))
-                if rd is not None
-                else diverse_hold_states
-            ),
-            hold_lookahead_top_m=(
-                int(rd.get("hold_lookahead_top_m", top_m_la))
-                if rd is not None
-                else top_m_la
-            ),
-            beam_config=eff_row_beam_cfg,
+        row_bands_ctx = (
+            sampling.rate_control_bands_scope(str(rd["rate_control_bands"]))
+            if (rd is not None and "rate_control_bands" in rd)
+            else contextlib.nullcontext()
         )
+        with row_bands_ctx:
+            prep.results[orig_i] = generate_chart_ensemble_autoregressive(
+                loaded_models,
+                prep.chart_variants_per_chart[orig_i],
+                weights,
+                blend_mode=blend_mode,
+                device=device,
+                greedy=bool(rd.get("greedy", greedy)) if rd is not None else greedy,
+                temperature=(
+                    float(rd.get("temperature", temperature))
+                    if rd is not None
+                    else temperature
+                ),
+                top_p=float(rd.get("top_p", top_p)) if rd is not None else top_p,
+                kind_preserving_top_p=(
+                    bool(rd.get("kind_preserving_top_p", kind_preserving_top_p))
+                    if rd is not None
+                    else kind_preserving_top_p
+                ),
+                hold_start_bias=(
+                    float(rd.get("hold_start_bias", hold_start_bias))
+                    if rd is not None
+                    else hold_start_bias
+                ),
+                enforce_validity=enforce_validity,
+                repetition_penalty_base=(
+                    float(rd.get("repetition_penalty_base", repetition_penalty_base))
+                    if rd is not None
+                    else repetition_penalty_base
+                ),
+                hold_chain_penalty=(
+                    float(rd.get("hold_chain_penalty", hold_chain_penalty))
+                    if rd is not None
+                    else hold_chain_penalty
+                ),
+                streak_penalty=(
+                    float(rd.get("streak_penalty", streak_penalty))
+                    if rd is not None
+                    else streak_penalty
+                ),
+                crossover_penalty=(
+                    float(rd.get("crossover_penalty", crossover_penalty))
+                    if rd is not None
+                    else crossover_penalty
+                ),
+                crossover_deadband=(
+                    float(rd.get("crossover_deadband", cd_default))
+                    if rd is not None
+                    else cd_default
+                ),
+                doublestep_penalty=(
+                    float(rd.get("doublestep_penalty", doublestep_penalty))
+                    if rd is not None
+                    else doublestep_penalty
+                ),
+                extreme_twist_penalty=(
+                    float(rd.get("extreme_twist_penalty", extreme_twist_penalty))
+                    if rd is not None
+                    else extreme_twist_penalty
+                ),
+                s1_hold_prior_alpha=(
+                    float(rd.get("s1_hold_prior_alpha", s1_hold_prior_alpha))
+                    if rd is not None
+                    else s1_hold_prior_alpha
+                ),
+                s1_hold_prior_center=(
+                    float(rd.get("s1_hold_prior_center", s1_hold_prior_center))
+                    if rd is not None
+                    else s1_hold_prior_center
+                ),
+                s1_hold_prior_jump_guard=(
+                    str(rd.get("s1_hold_prior_jump_guard", jump_guard_default))
+                    if rd is not None
+                    else jump_guard_default
+                ),
+                s1_hold_end_alpha=(
+                    float(rd.get("s1_hold_end_alpha", he_alpha_default))
+                    if rd is not None
+                    else he_alpha_default
+                ),
+                s1_hold_end_center=(
+                    float(rd.get("s1_hold_end_center", he_center_default))
+                    if rd is not None
+                    else he_center_default
+                ),
+                s1_jump_prior_alpha=(
+                    float(rd.get("s1_jump_prior_alpha", jp_alpha_default))
+                    if rd is not None
+                    else jp_alpha_default
+                ),
+                s1_jump_prior_center=(
+                    float(rd.get("s1_jump_prior_center", jp_center_default))
+                    if rd is not None
+                    else jp_center_default
+                ),
+                s2a_logodds_beta=(
+                    float(rd.get("s2a_logodds_beta", s2a_beta_default))
+                    if rd is not None
+                    else s2a_beta_default
+                ),
+                s2a_kind_pool_weight=(
+                    float(rd.get("s2a_kind_pool_weight", s2a_pool_default))
+                    if rd is not None
+                    else s2a_pool_default
+                ),
+                s2a_kind_pool_mode=(
+                    str(rd.get("s2a_kind_pool_mode", s2a_pool_mode_default))
+                    if rd is not None
+                    else s2a_pool_mode_default
+                ),
+                s1_hold_rate_control=(
+                    float(rd.get("s1_hold_rate_control", s1_rc_default))
+                    if rd is not None
+                    else s1_rc_default
+                ),
+                s1_hold_rc_gate=(
+                    float(rd.get("s1_hold_rc_gate", s1_rc_gate_default))
+                    if rd is not None
+                    else s1_rc_gate_default
+                ),
+                seed=prep.resolved_seeds[orig_i],
+                precision=precision,
+                freerun_cache_mode=cache_mode,
+                note_kind_rate_control=(
+                    bool(rd.get("note_kind_rate_control", note_kind_rate_control))
+                    if rd is not None
+                    else note_kind_rate_control
+                ),
+                note_kind_temperature=(
+                    float(rd.get("note_kind_temperature", note_kind_temperature))
+                    if rd is not None
+                    else note_kind_temperature
+                ),
+                meta_stacker=meta_stacker,
+                compile_step=False,
+                weight_int8=weight_int8,
+                hold_lookahead=(
+                    int(rd.get("hold_lookahead", h_la)) if rd is not None else h_la
+                ),
+                mbr_beam=(int(rd.get("mbr_beam", k_la)) if rd is not None else k_la),
+                mbr_use_marginal=(
+                    bool(rd.get("mbr_use_marginal", mbr_use_marginal))
+                    if rd is not None
+                    else mbr_use_marginal
+                ),
+                hold_lookahead_margin=(
+                    float(rd.get("hold_lookahead_margin", margin_la))
+                    if rd is not None
+                    else margin_la
+                ),
+                diverse_hold_states=(
+                    bool(rd.get("diverse_hold_states", diverse_hold_states))
+                    if rd is not None
+                    else diverse_hold_states
+                ),
+                hold_lookahead_top_m=(
+                    int(rd.get("hold_lookahead_top_m", top_m_la))
+                    if rd is not None
+                    else top_m_la
+                ),
+                beam_config=eff_row_beam_cfg,
+            )
     return [
         r if r is not None else np.zeros(0, dtype=np.int64)
         for r in prep.results[: prep.real_n_total]

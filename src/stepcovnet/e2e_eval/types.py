@@ -136,6 +136,9 @@ class E2eDecodingConfig:
             crossover-rate deadband control (``0.0`` disables).
         selection_doublestep_penalty: Additive penalty on hold-coincident
             doublestep single steps.
+        selection_extreme_twist_penalty: Additive penalty on single-panel
+            presses triggering an involuntary ``>= 225°`` torso twist
+            (``0.0`` disables).
         selection_s1_hold_prior_alpha: Scaling weight for Stage-1 ``hold_event``
             sustain prior added to Stage-2 hold-start logits (``0.0`` disables).
         selection_s1_hold_prior_center: Centering probability threshold for the
@@ -155,8 +158,9 @@ class E2eDecodingConfig:
         selection_s1_slot_prob_gate_width: Linear transition width below
             ``selection_s1_slot_prob_gate``.
         selection_rate_control_bands: Rate-control band preset (``"v4"`` default,
-            ``"cp0"`` reverted, or ``"cp0_hihold"`` / ``"cp0_hihold2"`` with
-            relaxed ``hold_max``).
+            ``"cp0"`` reverted, ``"cp0_hihold"`` / ``"cp0_hihold2"`` with
+            relaxed ``hold_max``, or ``"s2a_adaptive"`` adapting around
+            Stage-2A chart-mean predicted hold/jump rates).
         selection_stream_jump_damping: Interior-stream (``dt_prev < 180 ms``
             and ``dt_next < 180 ms``) jump-floor damping strength in
             ``[0.0, 1.0]`` for ``NoteKindRateController`` (default ``0.0``).
@@ -232,6 +236,7 @@ class E2eDecodingConfig:
     selection_crossover_penalty: float = 0.0
     selection_crossover_deadband: float = 0.0
     selection_doublestep_penalty: float = 3.0
+    selection_extreme_twist_penalty: float = 0.0
     selection_hold_chain_penalty: float = sampling.DEFAULT_HOLD_CHAIN_PENALTY
     selection_streak_penalty: float = sampling.DEFAULT_STREAK_PENALTY
     selection_hold_dur_decode_weight: float = 0.0
@@ -246,6 +251,7 @@ class E2eDecodingConfig:
     selection_kind_planner_path: str | None = None
     selection_kind_planner_logodds_beta: float = sampling.DEFAULT_S2A_LOGODDS_BETA
     selection_kind_planner_pool_weight: float = sampling.DEFAULT_S2A_POOL_WEIGHT
+    selection_kind_planner_pool_mode: str = sampling.DEFAULT_S2A_POOL_MODE
     selection_kind_planner_keep_s1_priors: bool = False
     selection_motif_alpha: float = 0.0
     selection_s1_slot_prob_gate: float = 0.0

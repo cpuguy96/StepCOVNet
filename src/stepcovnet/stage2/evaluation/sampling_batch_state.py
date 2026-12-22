@@ -9,7 +9,7 @@ from typing import Any
 
 import numpy as np
 
-from stepcovnet.stage2 import constants, hold_state
+from stepcovnet.stage2 import constants, hold_state, playability
 from stepcovnet.stage2.evaluation import sampling
 
 VALID_ACTION_MASK_LUT = hold_state.valid_action_mask_table()
@@ -68,6 +68,7 @@ _FLOAT_DECODING_FIELDS: tuple[str, ...] = (
     "streak_penalty",
     "crossover_penalty",
     "doublestep_penalty",
+    "extreme_twist_penalty",
     "s1_hold_prior_alpha",
     "s1_hold_prior_center",
     "s1_hold_end_alpha",
@@ -79,6 +80,7 @@ _FLOAT_DECODING_FIELDS: tuple[str, ...] = (
     "note_kind_temperature",
 )
 _FLOAT_DECODING_FALLBACKS: dict[str, float] = {
+    "extreme_twist_penalty": 0.0,
     "streak_penalty": float(sampling.DEFAULT_STREAK_PENALTY),
     "s1_jump_prior_alpha": float(sampling.DEFAULT_S1_JUMP_PRIOR_ALPHA),
     "s1_jump_prior_center": float(sampling.DEFAULT_S1_JUMP_PRIOR_CENTER),
@@ -113,6 +115,7 @@ class BatchStepTracker:
     streak_len: np.ndarray = dataclasses.field(init=False)
     synced_steps: np.ndarray = dataclasses.field(init=False)
     cached_row_cfg: tuple[Any, ...] | None = None
+    biomech_states: list[playability.BioMechState] | None = None
 
     def __post_init__(self) -> None:
         self.hold_bits = np.zeros((self.b_cnt,), dtype=np.int64)
@@ -353,6 +356,10 @@ def resolve_batch_decoding_arrays(
         cfg["s1_hold_prior_jump_guard"] = [
             str(defaults["s1_hold_prior_jump_guard"])
         ] * real_b_cnt
+        dflt_pm = sampling.validate_s2a_pool_mode(
+            str(defaults.get("s2a_kind_pool_mode", sampling.DEFAULT_S2A_POOL_MODE))
+        )
+        cfg["s2a_kind_pool_mode"] = [dflt_pm] * real_b_cnt
     else:
         rds = [row_decoding[b] for b in range(real_b_cnt)]
         for k, dflt in float_defaults.items():
@@ -371,6 +378,15 @@ def resolve_batch_decoding_arrays(
             str(rd.get("s1_hold_prior_jump_guard", dflt_g))
             if rd is not None
             else dflt_g
+            for rd in rds
+        ]
+        dflt_pm = sampling.validate_s2a_pool_mode(
+            str(defaults.get("s2a_kind_pool_mode", sampling.DEFAULT_S2A_POOL_MODE))
+        )
+        cfg["s2a_kind_pool_mode"] = [
+            sampling.validate_s2a_pool_mode(str(rd.get("s2a_kind_pool_mode", dflt_pm)))
+            if rd is not None
+            else dflt_pm
             for rd in rds
         ]
     tracker.cached_row_cfg = (sig, cfg)

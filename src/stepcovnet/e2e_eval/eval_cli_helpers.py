@@ -192,11 +192,15 @@ def validate_decoding_knobs(
     joint_rerank_max_candidates: int = 8,
     s2a_logodds_beta: float = sampling.DEFAULT_S2A_LOGODDS_BETA,
     s2a_kind_pool_weight: float = sampling.DEFAULT_S2A_POOL_WEIGHT,
+    s2a_kind_pool_mode: str = sampling.DEFAULT_S2A_POOL_MODE,
+    extreme_twist_penalty: float = 0.0,
 ) -> None:
     """Validate Stage-1 and Stage-2 decoding knobs for CLI and sweep configs."""
     stage1_inference.validate_subslot_offset_scale(subslot_offset_scale)
     sampling.validate_s2a_logodds_beta(s2a_logodds_beta)
     sampling.validate_s2a_pool_weight(s2a_kind_pool_weight)
+    sampling.validate_s2a_pool_mode(s2a_kind_pool_mode)
+    sampling.validate_extreme_twist_penalty(extreme_twist_penalty)
     blend_w_f = float(s1_beat_vocab_blend_weight)
     if not math.isfinite(blend_w_f) or blend_w_f < 0.0:
         raise ValueError(
@@ -393,6 +397,16 @@ def validate_cli_args(
                     sampling.DEFAULT_S2A_POOL_WEIGHT,
                 )
             ),
+            s2a_kind_pool_mode=str(
+                getattr(
+                    args,
+                    "selection_kind_planner_pool_mode",
+                    sampling.DEFAULT_S2A_POOL_MODE,
+                )
+            ),
+            extreme_twist_penalty=float(
+                getattr(args, "selection_extreme_twist_penalty", 0.0)
+            ),
         )
     except ValueError as exc:
         parser.error(str(exc))
@@ -518,6 +532,8 @@ def load_sweep_configs(
             s1_hold_end_center=cfg.s1_hold_end_center,
             s2a_logodds_beta=cfg.selection_kind_planner_logodds_beta,
             s2a_kind_pool_weight=cfg.selection_kind_planner_pool_weight,
+            s2a_kind_pool_mode=cfg.selection_kind_planner_pool_mode,
+            extreme_twist_penalty=cfg.selection_extreme_twist_penalty,
             threshold=cfg.threshold,
             joint_rerank_lambda=cfg.joint_rerank_lambda,
             joint_rerank_top_m=cfg.joint_rerank_top_m,

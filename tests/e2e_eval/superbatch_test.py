@@ -617,3 +617,163 @@ class SuperbatchTest(unittest.TestCase):
             self.assertNotIn(
                 "selection_kind_planner_pool_weight", mock_decode.call_args.kwargs
             )
+            self.assertNotIn(
+                "selection_kind_planner_pool_mode", mock_decode.call_args.kwargs
+            )
+            self.assertNotIn(
+                "selection_extreme_twist_penalty", mock_decode.call_args.kwargs
+            )
+
+    def test_phase1_pool_mode_adaptive_bands_and_twist_cli_and_superbatch_plumbing(
+        self,
+    ) -> None:
+        from stepcovnet.e2e_eval import (  # noqa: PLC0415
+            eval_cli,
+            eval_cli_helpers,
+            superbatch_sweep,
+        )
+
+        parser = eval_cli.build_parser()
+        args = parser.parse_args(
+            [
+                "--training_index_paths",
+                "idx.json",
+                "--selection_kind_planner_pool_weight",
+                "0.4",
+                "--selection_kind_planner_pool_mode",
+                "linear",
+                "--selection_rate_control_bands",
+                "s2a_adaptive",
+                "--selection_extreme_twist_penalty",
+                "2.5",
+            ]
+        )
+        self.assertEqual(args.selection_kind_planner_pool_mode, "linear")
+        self.assertEqual(args.selection_rate_control_bands, "s2a_adaptive")
+        self.assertAlmostEqual(float(args.selection_extreme_twist_penalty), 2.5)
+        eval_cli_helpers.validate_cli_args(parser, args)
+
+        with self.assertRaisesRegex(ValueError, "s2a_kind_pool_mode"):
+            eval_cli_helpers.validate_decoding_knobs(
+                alpha=0.0,
+                center=0.5,
+                nk_temp=1.0,
+                slot_gate=0.0,
+                slot_gate_width=0.15,
+                rate_control_bands="s2a_adaptive",
+                s2a_kind_pool_mode="invalid",
+            )
+        with self.assertRaisesRegex(ValueError, "extreme_twist_penalty"):
+            eval_cli_helpers.validate_decoding_knobs(
+                alpha=0.0,
+                center=0.5,
+                nk_temp=1.0,
+                slot_gate=0.0,
+                slot_gate_width=0.15,
+                rate_control_bands="v4",
+                extreme_twist_penalty=-1.0,
+            )
+
+        cfg = types.E2eDecodingConfig(
+            selection_kind_planner_path="planner.pt",
+            selection_kind_planner_pool_weight=0.4,
+            selection_kind_planner_pool_mode="linear",
+            selection_rate_control_bands="s2a_adaptive",
+            selection_extreme_twist_penalty=2.5,
+        )
+        self.assertTrue(cfg.keep_s1_priors_with_kind_planner())
+        ovr = superbatch_sweep.cand_decoding_overrides(cfg)
+        self.assertEqual(ovr["s2a_kind_pool_mode"], "linear")
+        self.assertEqual(ovr["rate_control_bands"], "s2a_adaptive")
+        self.assertAlmostEqual(float(ovr["extreme_twist_penalty"]), 2.5)
+
+        grid = beat_tracking.BeatGrid(
+            beat_times=np.arange(0.0, 2.5, 0.5, dtype=np.float64),
+            downbeat_times=np.array([0.0], dtype=np.float64),
+            bpm=120.0,
+            tracker="oracle",
+        )
+        chart = types.E2eChartGroundTruth(
+            song_key="pack/s",
+            normalized_id="s",
+            difficulty="challenge",
+            meter=10,
+            gt_times_sec=np.array([0.5, 1.0], dtype=np.float64),
+            gt_arrow_codes=np.array([1, 4], dtype=np.int64),
+            n_gt_beats=5,
+            target_density=0.5,
+            gt_beats=np.array([1.0, 2.0], dtype=np.float64),
+        )
+        song = types.E2eSongGroup(
+            song_key="pack/s",
+            normalized_id="s",
+            audio_path="s.ogg",
+            oracle_grid=grid,
+            gt_bpm=120.0,
+            charts=(chart,),
+        )
+        preloaded = generator.PreloadedSelectionAudio(
+            sel_pair=None, sel_ens=None, song_audio=None, song_audio_map=None
+        )
+        timings = {"stage2_s": 0.0, "scoring_s": 0.0, "mode_elapsed:e2e": 0.0}
+        records: dict[str, list[dict[str, object]]] = {"e2e": []}
+        counts: dict[str, dict[str, list[tuple[int, float, int]]]] = {
+            "e2e": {"pack/s": []}
+        }
+        decoded = [
+            (np.array([0.5, 1.0], dtype=np.float64), np.array([1, 4], dtype=np.int64))
+        ]
+        s2a_out = (
+            np.array([0.2, 0.3], dtype=np.float32),
+            np.array([0.1, 0.2], dtype=np.float32),
+            np.array([0.05, 0.1], dtype=np.float32),
+            np.zeros((2, 5), dtype=np.float32),
+        )
+        captured: list[dict[str, object]] = []
+
+        def _stub_decode(*_a: object, **kw: object) -> object:
+            captured.append(dict(kw))
+            return decoded
+
+        with (
+            mock.patch.object(
+                superbatch_sweep,
+                "resolve_song_muq_for_kind_planner",
+                return_value=None,
+                autospec=True,
+            ),
+            mock.patch.object(
+                superbatch.kind_planner,
+                "predict_chart_kind_priors_and_posteriors",
+                return_value=s2a_out,
+                autospec=True,
+            ),
+            mock.patch.object(
+                generator,
+                "decode_pack_arrows_for_onsets",
+                new=_stub_decode,
+            ),
+        ):
+            superbatch.evaluate_song_with_decoding(
+                song,
+                modes=("e2e",),
+                cfg=cfg,
+                seed_list=(42,),
+                grids_by_mode={"e2e": grid},
+                onsets_by_mode={"e2e": [np.array([0.5, 1.0], dtype=np.float64)]},
+                preloaded=preloaded,
+                arrow_model=object(),
+                timings=timings,
+                records_by_mode=records,  # type: ignore[arg-type]
+                counts_by_mode=counts,
+                hold_probs_by_mode={"e2e": [np.array([0.7, 0.8], dtype=np.float32)]},
+            )
+            self.assertEqual(len(captured), 1)
+            kw = captured[0]
+            self.assertEqual(kw["selection_kind_planner_pool_mode"], "linear")
+            self.assertEqual(kw["selection_rate_control_bands"], "s2a_adaptive")
+            self.assertAlmostEqual(float(kw["selection_extreme_twist_penalty"]), 2.5)  # type: ignore[arg-type]
+            np.testing.assert_allclose(
+                kw["s1_hold_start_probs"][0],  # type: ignore[index]
+                np.array([0.7, 0.8], dtype=np.float32),
+            )

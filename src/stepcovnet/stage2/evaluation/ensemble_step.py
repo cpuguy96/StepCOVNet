@@ -10,7 +10,7 @@ import torch
 
 from stepcovnet import runtime
 from stepcovnet.stacking import meta_stacker as meta_stacker_mod
-from stepcovnet.stage2 import hold_state, motif_v2_batch, motif_v3_batch
+from stepcovnet.stage2 import hold_state, motif_v2_batch, motif_v3_batch, playability
 from stepcovnet.stage2.evaluation import (
     ensemble_prepare,
     sampling,
@@ -60,10 +60,16 @@ def init_batched_rate_controllers(
             if (rd is not None and "stream_jump_damping" in rd)
             else None
         )
+        row_bands = (
+            sampling.validate_rate_control_bands(str(rd["rate_control_bands"]))
+            if (rd is not None and "rate_control_bands" in rd)
+            else None
+        )
         use_nk_rc = bool(row_rc and not row_greedy)
         rate_ctrls.append(
             sampling.NoteKindRateController.for_difficulty(
                 ch.difficulty,
+                bands=row_bands,
                 crossover_deadband=row_cd,
                 apply_note_kind=use_nk_rc,
                 s1_hold_start_probs=ch.s1_hold_start_probs,
@@ -71,6 +77,7 @@ def init_batched_rate_controllers(
                 s1_hold_rc_gate=row_s1_rc_gate,
                 times_sec=ch.times_sec,
                 stream_jump_damping=row_stream_jd,
+                stage2a_posteriors=getattr(ch, "stage2a_posteriors", None),
             )
             if (use_nk_rc or row_cd > 0.0)
             else None
@@ -440,6 +447,9 @@ def sample_step_and_advance_state(
     s1_jump_prior_center: float = sampling.DEFAULT_S1_JUMP_PRIOR_CENTER,
     s2a_logodds_beta: float = sampling.DEFAULT_S2A_LOGODDS_BETA,
     s2a_kind_pool_weight: float = sampling.DEFAULT_S2A_POOL_WEIGHT,
+    s2a_kind_pool_mode: str = sampling.DEFAULT_S2A_POOL_MODE,
+    extreme_twist_penalty: float = 0.0,
+    facing_states: list[playability.BioMechState] | None = None,
     note_kind_temperature: float = 1.0,
     streak_penalty: float = sampling.DEFAULT_STREAK_PENALTY,
     row_decoding: Sequence[dict[str, Any] | None] | None = None,
@@ -482,6 +492,9 @@ def sample_step_and_advance_state(
         s1_jump_prior_center=s1_jump_prior_center,
         s2a_logodds_beta=s2a_logodds_beta,
         s2a_kind_pool_weight=s2a_kind_pool_weight,
+        s2a_kind_pool_mode=s2a_kind_pool_mode,
+        extreme_twist_penalty=extreme_twist_penalty,
+        facing_states=facing_states,
         note_kind_temperature=note_kind_temperature,
         streak_penalty=streak_penalty,
         row_decoding=row_decoding,

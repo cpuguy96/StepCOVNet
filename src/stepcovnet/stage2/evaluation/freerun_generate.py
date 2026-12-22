@@ -41,6 +41,7 @@ def generate_charts_autoregressive_batched(
     crossover_penalty: float = 0.0,
     crossover_deadband: float = 0.0,
     doublestep_penalty: float = 0.0,
+    extreme_twist_penalty: float = 0.0,
     s1_hold_prior_alpha: float = sampling.DEFAULT_S1_HOLD_PRIOR_ALPHA,
     s1_hold_prior_center: float = sampling.DEFAULT_S1_HOLD_PRIOR_CENTER,
     s1_hold_prior_jump_guard: str = sampling.DEFAULT_S1_HOLD_PRIOR_JUMP_GUARD,
@@ -50,6 +51,7 @@ def generate_charts_autoregressive_batched(
     s1_jump_prior_center: float = sampling.DEFAULT_S1_JUMP_PRIOR_CENTER,
     s2a_logodds_beta: float = sampling.DEFAULT_S2A_LOGODDS_BETA,
     s2a_kind_pool_weight: float = sampling.DEFAULT_S2A_POOL_WEIGHT,
+    s2a_kind_pool_mode: str = sampling.DEFAULT_S2A_POOL_MODE,
     s1_hold_rate_control: float = 0.0,
     s1_hold_rc_gate: float = 0.0,
     seeds: Sequence[int] | None = None,
@@ -125,6 +127,8 @@ def generate_charts_autoregressive_batched(
     )
     s2a_beta_val = sampling.validate_s2a_logodds_beta(s2a_logodds_beta)
     s2a_pool_val = sampling.validate_s2a_pool_weight(s2a_kind_pool_weight)
+    s2a_pool_mode_val = sampling.validate_s2a_pool_mode(s2a_kind_pool_mode)
+    et_pen_val = sampling.validate_extreme_twist_penalty(extreme_twist_penalty)
     cd_val = sampling.validate_crossover_deadband(crossover_deadband)
     s1_rc_strength = sampling.validate_s1_hold_rate_control(s1_hold_rate_control)
     s1_rc_gate = sampling.validate_s1_hold_rc_gate(s1_hold_rc_gate)
@@ -203,6 +207,7 @@ def generate_charts_autoregressive_batched(
             "hold_chain_penalty": hold_chain_penalty,
             "crossover_penalty": crossover_penalty,
             "doublestep_penalty": doublestep_penalty,
+            "extreme_twist_penalty": et_pen_val,
             "s1_hold_prior_alpha": s1_hold_prior_alpha,
             "s1_hold_prior_center": s1_hold_prior_center,
             "s1_hold_prior_jump_guard": jump_guard,
@@ -212,6 +217,7 @@ def generate_charts_autoregressive_batched(
             "s1_jump_prior_center": jp_center_val,
             "s2a_logodds_beta": s2a_beta_val,
             "s2a_kind_pool_weight": s2a_pool_val,
+            "s2a_kind_pool_mode": s2a_pool_mode_val,
             "note_kind_temperature": note_kind_temperature,
             "streak_penalty": streak_penalty,
             "hold_dur_decode_weight": hold_dur_decode_weight,
@@ -281,6 +287,7 @@ def generate_chart_autoregressive(
     crossover_penalty: float = 0.0,
     crossover_deadband: float = 0.0,
     doublestep_penalty: float = 0.0,
+    extreme_twist_penalty: float = 0.0,
     s1_hold_prior_alpha: float = sampling.DEFAULT_S1_HOLD_PRIOR_ALPHA,
     s1_hold_prior_center: float = sampling.DEFAULT_S1_HOLD_PRIOR_CENTER,
     s1_hold_prior_jump_guard: str = sampling.DEFAULT_S1_HOLD_PRIOR_JUMP_GUARD,
@@ -290,6 +297,7 @@ def generate_chart_autoregressive(
     s1_jump_prior_center: float = sampling.DEFAULT_S1_JUMP_PRIOR_CENTER,
     s2a_logodds_beta: float = sampling.DEFAULT_S2A_LOGODDS_BETA,
     s2a_kind_pool_weight: float = sampling.DEFAULT_S2A_POOL_WEIGHT,
+    s2a_kind_pool_mode: str = sampling.DEFAULT_S2A_POOL_MODE,
     s1_hold_rate_control: float = 0.0,
     s1_hold_rc_gate: float = 0.0,
     seed: int = 42,
@@ -372,6 +380,7 @@ def generate_chart_autoregressive(
         crossover_penalty=crossover_penalty,
         crossover_deadband=crossover_deadband,
         doublestep_penalty=doublestep_penalty,
+        extreme_twist_penalty=extreme_twist_penalty,
         s1_hold_prior_alpha=s1_hold_prior_alpha,
         s1_hold_prior_center=s1_hold_prior_center,
         s1_hold_prior_jump_guard=s1_hold_prior_jump_guard,
@@ -381,6 +390,7 @@ def generate_chart_autoregressive(
         s1_jump_prior_center=s1_jump_prior_center,
         s2a_logodds_beta=s2a_logodds_beta,
         s2a_kind_pool_weight=s2a_kind_pool_weight,
+        s2a_kind_pool_mode=s2a_kind_pool_mode,
         s1_hold_rate_control=s1_hold_rate_control,
         s1_hold_rc_gate=s1_hold_rc_gate,
         seed=seed,

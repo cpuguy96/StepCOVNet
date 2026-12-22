@@ -7,7 +7,7 @@ from collections.abc import Sequence
 
 import numpy as np
 
-from stepcovnet.stage2 import constants, datasets, hold_state
+from stepcovnet.stage2 import constants, datasets, hold_state, playability
 from stepcovnet.stage2.evaluation import motif_prior, sampling, sampling_batch_state
 
 _SINGLE_TAP_IDX: np.ndarray = np.flatnonzero(constants.IS_SINGLE_TAP_CLASS)
@@ -337,6 +337,11 @@ def score_step_logits_batched(
     s1_jump_prior_center: np.ndarray | None = None,
     s2a_logodds_beta: np.ndarray | None = None,
     s2a_kind_pool_weight: np.ndarray | None = None,
+    s2a_kind_pool_mode: Sequence[str] | None = None,
+    extreme_twist_penalty: np.ndarray | None = None,
+    facing_states: (
+        Sequence[sampling.TorsoFacingState | playability.BioMechState | None] | None
+    ) = None,
 ) -> np.ndarray:
     """Vectorize rate-control and ``score_step_logits`` across active batch rows."""
     b_s = int(row_indices.shape[0])
@@ -497,11 +502,17 @@ def score_step_logits_batched(
             w_i = float(s2a_kind_pool_weight[i])
             if w_i > 0.0:
                 ch = ref_charts[b]
+                pm_i = (
+                    s2a_kind_pool_mode[i]
+                    if s2a_kind_pool_mode is not None
+                    else sampling.DEFAULT_S2A_POOL_MODE
+                )
                 logits_v[i] = sampling.apply_s2a_kind_marginal_pool(
                     logits_v[i],
                     getattr(ch, "stage2a_posteriors", None),
                     t,
                     weight=w_i,
+                    pool_mode=pm_i,
                     valid_mask=legal_np[b] if enforce_validity else None,
                 )
 
@@ -619,6 +630,30 @@ def score_step_logits_batched(
         dp = float(doublestep_penalty[row_i])
         if dp > 0.0:
             logits_v[row_i, dm] -= dp
+
+    if (
+        extreme_twist_penalty is not None
+        and facing_states is not None
+        and bool(np.any(extreme_twist_penalty > 0.0))
+    ):
+        for i, b in enumerate(rows_list):
+            et_pen = float(extreme_twist_penalty[i])
+            if et_pen <= 0.0:
+                continue
+            fs_b = facing_states[b]
+            if fs_b is None:
+                continue
+            ch = ref_charts[b]
+            t_mask = sampling.compute_extreme_twist_mask(
+                foot_states[b],
+                fs_b,
+                step_beat=float(ch.beats[t]) if t < int(ch.beats.shape[0]) else None,
+                step_time_sec=(
+                    float(ch.times_sec[t]) if t < int(ch.times_sec.shape[0]) else None
+                ),
+            )
+            if t_mask is not None:
+                logits_v[i, t_mask] -= np.float32(et_pen)
 
     ft_cfg = sampling.get_active_fast_transition_guard()
     if ft_cfg.is_active and t > 0:

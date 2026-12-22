@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import dataclasses
 import math
 from collections.abc import Sequence
 
 import numpy as np
 
-from stepcovnet.stage2 import constants, hold_state
+from stepcovnet.stage2 import constants, hold_state, playability
 
 __all__ = [
     "DEFAULT_CROSSOVER_MIN_RAW_PROB",
@@ -16,12 +17,17 @@ __all__ = [
     "DEFAULT_STREAK_HARD_CAP",
     "DEFAULT_STREAK_PENALTY",
     "DEFAULT_STREAK_SOFT_START",
+    "TorsoFacingState",
     "apply_crossover_penalty",
     "apply_doublestep_penalty",
+    "apply_extreme_twist_penalty",
     "apply_same_panel_streak_guard",
     "apply_short_hold_chain_guard",
+    "compute_extreme_twist_mask",
     "resolve_pad_crossover_band",
+    "update_torso_facing_state",
     "validate_crossover_deadband",
+    "validate_extreme_twist_penalty",
 ]
 
 
@@ -509,4 +515,301 @@ def apply_doublestep_penalty(
         return logits
     out = logits.copy()
     out[doublestep_mask] -= float(penalty)
+    return out
+
+
+@dataclasses.dataclass(frozen=True)
+class TorsoFacingState:
+    """Lightweight O(1) 2D torso-facing state mirroring ``playability._update_facing_state``.
+
+    Attributes:
+        facing_deg: Cumulative unwrapped 2D torso-facing angle in degrees.
+        spin_deg: Signed rotation accumulated since the last front/sideways reset.
+        prev_facing_delta_deg: Angular change in degrees of the previous single step.
+    """
+
+    facing_deg: float = 0.0
+    spin_deg: float = 0.0
+    prev_facing_delta_deg: float = 0.0
+
+
+def validate_extreme_twist_penalty(penalty: float) -> float:
+    """Validate that ``extreme_twist_penalty`` is finite and ``>= 0.0``."""
+    val = float(penalty)
+    if not math.isfinite(val) or val < 0.0:
+        raise ValueError(
+            f"extreme_twist_penalty must be finite and >= 0.0, got {penalty!r}"
+        )
+    return val
+
+
+def _extract_twist_context(
+    foot_state: hold_state.FootStanceState | None,
+    facing_state: TorsoFacingState | playability.BioMechState | None,
+) -> (
+    tuple[
+        int | None,
+        int | None,
+        str | None,
+        int | None,
+        tuple[tuple[int, str], ...],
+        float | None,
+        float | None,
+        float,
+        float,
+        float,
+    ]
+    | None
+):
+    """Extract unified stance and torso-facing context for twist evaluation."""
+    if facing_state is None:
+        return None
+    if isinstance(facing_state, playability.BioMechState):
+        return (
+            facing_state.foot_l_panel,
+            facing_state.foot_r_panel,
+            facing_state.last_foot,
+            facing_state.prev_panel,
+            facing_state.held_owner,
+            facing_state.prev_single_beat,
+            facing_state.prev_single_time,
+            facing_state.facing_deg,
+            facing_state.spin_deg,
+            facing_state.prev_facing_delta_deg,
+        )
+    if foot_state is None:
+        return None
+    return (
+        foot_state.foot_l_panel,
+        foot_state.foot_r_panel,
+        foot_state.last_foot,
+        foot_state.prev_panel,
+        foot_state.held_owner,
+        foot_state.prev_single_beat,
+        foot_state.prev_single_time,
+        facing_state.facing_deg,
+        facing_state.spin_deg,
+        facing_state.prev_facing_delta_deg,
+    )
+
+
+def _panel_single_foot_is_twist(
+    panel: int,
+    chosen: str,
+    *,
+    foot_l_panel: int | None,
+    foot_r_panel: int | None,
+    facing_deg: float,
+    spin_deg: float,
+    prev_facing_delta_deg: float,
+) -> bool:
+    foot_l = panel if chosen == "L" else foot_l_panel
+    foot_r = panel if chosen == "R" else foot_r_panel
+    _, _, _, is_twist = playability._update_facing_state(
+        foot_l if foot_l is not None else -1,
+        foot_r if foot_r is not None else -1,
+        facing_deg,
+        spin_deg,
+        prev_facing_delta_deg,
+    )
+    return is_twist
+
+
+def update_torso_facing_state(
+    facing_state: TorsoFacingState,
+    foot_state: hold_state.FootStanceState,
+    arrow_code: int,
+    step_beat: float | None = None,
+    step_time_sec: float | None = None,
+) -> TorsoFacingState:
+    """Advance :class:`TorsoFacingState` by one arrow code using ``playability`` physics.
+
+    Matches :func:`playability._update_facing_state` exactly: no-press steps
+    preserve state, jumps/hands reset to ``(0.0, 0.0, 0.0)``, and single-panel
+    presses unwrap the foot-line angle via ``playability._update_facing_state``.
+    """
+    code = int(arrow_code)
+    if not 0 <= code < constants.N_ARROW_CLASSES:
+        return facing_state
+    row = constants.ARROW_TO_DIGITS[code]
+    pressed = [p for p in range(constants.N_PANELS) if int(row[p]) in (1, 2)]
+    if not pressed:
+        return facing_state
+    if len(pressed) >= 2:
+        return TorsoFacingState()
+    panel = pressed[0]
+    held_owner = dict(foot_state.held_owner)
+    playability._apply_releases(row, held_owner)
+    delta_beats = (
+        float(step_beat) - foot_state.prev_single_beat
+        if (step_beat is not None and foot_state.prev_single_beat is not None)
+        else None
+    )
+    delta_times = (
+        float(step_time_sec) - foot_state.prev_single_time
+        if (step_time_sec is not None and foot_state.prev_single_time is not None)
+        else None
+    )
+    chosen = playability._choose_single_foot(
+        panel,
+        last_foot=foot_state.last_foot,
+        prev_panel=foot_state.prev_panel,
+        held_owner=held_owner,
+        delta_beats=delta_beats,
+        delta_times=delta_times,
+    )
+    foot_l = panel if chosen == "L" else foot_state.foot_l_panel
+    foot_r = panel if chosen == "R" else foot_state.foot_r_panel
+    next_facing, next_spin, delta_deg, _ = playability._update_facing_state(
+        foot_l if foot_l is not None else -1,
+        foot_r if foot_r is not None else -1,
+        facing_state.facing_deg,
+        facing_state.spin_deg,
+        facing_state.prev_facing_delta_deg,
+    )
+    return TorsoFacingState(
+        facing_deg=next_facing,
+        spin_deg=next_spin,
+        prev_facing_delta_deg=delta_deg,
+    )
+
+
+def compute_extreme_twist_mask(
+    foot_state: hold_state.FootStanceState | None,
+    facing_state: TorsoFacingState | playability.BioMechState | None,
+    *,
+    step_beat: float | None = None,
+    step_time_sec: float | None = None,
+) -> np.ndarray | None:
+    """Return boolean ``(256,)`` mask of single-panel presses causing ``extreme_twist``.
+
+    Runs in O(1) time (at most 4 calls to ``playability._update_facing_state``
+    with no active holds, and at most 12 calls with active holds) with zero
+    drift from :func:`playability.analyze_choreography`.
+    """
+    ctx = _extract_twist_context(foot_state, facing_state)
+    if ctx is None:
+        return None
+    (
+        foot_l_panel,
+        foot_r_panel,
+        last_foot,
+        prev_panel,
+        held_owner,
+        prev_single_beat,
+        prev_single_time,
+        facing_deg,
+        spin_deg,
+        prev_facing_delta_deg,
+    ) = ctx
+    if foot_l_panel is None or foot_r_panel is None:
+        return None
+
+    delta_beats = (
+        float(step_beat) - prev_single_beat
+        if (step_beat is not None and prev_single_beat is not None)
+        else None
+    )
+    delta_times = (
+        float(step_time_sec) - prev_single_time
+        if (step_time_sec is not None and prev_single_time is not None)
+        else None
+    )
+
+    twist_mask: np.ndarray | None = None
+    has_lr_hold = any(owner in ("L", "R") for _p, owner in held_owner)
+    if not has_lr_hold:
+        for panel in range(constants.N_PANELS):
+            chosen = playability._choose_single_foot(
+                panel,
+                last_foot=last_foot,
+                prev_panel=prev_panel,
+                held_owner={},
+                delta_beats=delta_beats,
+                delta_times=delta_times,
+            )
+            if _panel_single_foot_is_twist(
+                panel,
+                chosen,
+                foot_l_panel=foot_l_panel,
+                foot_r_panel=foot_r_panel,
+                facing_deg=facing_deg,
+                spin_deg=spin_deg,
+                prev_facing_delta_deg=prev_facing_delta_deg,
+            ):
+                if twist_mask is None:
+                    twist_mask = np.zeros((constants.N_ARROW_CLASSES,), dtype=bool)
+                twist_mask |= _PANEL_SINGLE_STEP_MASKS[panel]
+        return twist_mask
+
+    for panel in range(constants.N_PANELS):
+        p_mask = _PANEL_SINGLE_STEP_MASKS[panel]
+        pin_l_mask = np.zeros((constants.N_ARROW_CLASSES,), dtype=bool)
+        pin_r_mask = np.zeros((constants.N_ARROW_CLASSES,), dtype=bool)
+        for p_held, owner in held_owner:
+            if int(p_held) == panel:
+                continue
+            if owner == "L":
+                pin_l_mask |= _PIN_ALIVE_MASK[:, int(p_held)]
+            elif owner == "R":
+                pin_r_mask |= _PIN_ALIVE_MASK[:, int(p_held)]
+
+        unpinned_chosen = playability._choose_single_foot(
+            panel,
+            last_foot=last_foot,
+            prev_panel=prev_panel,
+            held_owner={},
+            delta_beats=delta_beats,
+            delta_times=delta_times,
+        )
+        choices = (
+            ("R", p_mask & pin_l_mask & (~pin_r_mask)),
+            ("L", p_mask & pin_r_mask & (~pin_l_mask)),
+            (unpinned_chosen, p_mask & (pin_l_mask == pin_r_mask)),
+        )
+        for chosen, sub_mask in choices:
+            if not bool(np.any(sub_mask)):
+                continue
+            if _panel_single_foot_is_twist(
+                panel,
+                chosen,
+                foot_l_panel=foot_l_panel,
+                foot_r_panel=foot_r_panel,
+                facing_deg=facing_deg,
+                spin_deg=spin_deg,
+                prev_facing_delta_deg=prev_facing_delta_deg,
+            ):
+                if twist_mask is None:
+                    twist_mask = np.zeros((constants.N_ARROW_CLASSES,), dtype=bool)
+                twist_mask |= sub_mask
+    return twist_mask
+
+
+def apply_extreme_twist_penalty(
+    logits: np.ndarray,
+    foot_state: hold_state.FootStanceState | None,
+    facing_state: TorsoFacingState | playability.BioMechState | None,
+    *,
+    penalty: float = 0.0,
+    step_beat: float | None = None,
+    step_time_sec: float | None = None,
+) -> np.ndarray:
+    """Subtract ``penalty`` from single-panel presses triggering ``extreme_twist``.
+
+    Preserves smooth ``45°``/``90°`` spins and returns to the front/sideways
+    window untouched, matching :func:`playability.analyze_choreography` exactly.
+    """
+    pen_f = validate_extreme_twist_penalty(penalty)
+    if pen_f <= 0.0:
+        return logits
+    twist_mask = compute_extreme_twist_mask(
+        foot_state,
+        facing_state,
+        step_beat=step_beat,
+        step_time_sec=step_time_sec,
+    )
+    if twist_mask is None:
+        return logits
+    out = logits.copy()
+    out[twist_mask] -= pen_f
     return out

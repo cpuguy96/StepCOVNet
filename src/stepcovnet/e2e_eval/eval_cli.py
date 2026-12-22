@@ -411,6 +411,15 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
+        "--selection_extreme_twist_penalty",
+        type=float,
+        default=0.0,
+        help=(
+            "Additive logit penalty on single-panel presses triggering an "
+            "involuntary >=225° torso twist (default 0.0 disables)."
+        ),
+    )
+    parser.add_argument(
         "--selection_hold_chain_penalty",
         type=float,
         default=sampling.DEFAULT_HOLD_CHAIN_PENALTY,
@@ -532,9 +541,19 @@ def build_parser() -> argparse.ArgumentParser:
         type=float,
         default=sampling.DEFAULT_S2A_POOL_WEIGHT,
         help=(
-            "Calibrated log-linear kind-marginal pooling weight lambda in [0, 1] for "
-            "lambda * (log p_s2a - log p_s2) over legal active note kinds "
+            "Calibrated kind-marginal pooling weight lambda in [0, 1] over "
+            "legal active note kinds "
             f"(default {sampling.DEFAULT_S2A_POOL_WEIGHT}, 0.0 disables)."
+        ),
+    )
+    parser.add_argument(
+        "--selection_kind_planner_pool_mode",
+        type=str,
+        choices=list(sampling.VALID_S2A_POOL_MODES),
+        default=sampling.DEFAULT_S2A_POOL_MODE,
+        help=(
+            "Stage-2A kind-marginal pooling mode: 'geo' (log-linear, default) "
+            "or 'linear' (exact probability mixture preserving minority classes)."
         ),
     )
     parser.add_argument(
@@ -581,7 +600,8 @@ def build_parser() -> argparse.ArgumentParser:
         default="v4",
         help=(
             "Note-kind rate control band preset ('v4' default, 'cp0' reverted, "
-            "'cp0_hihold' / 'cp0_hihold2' relaxed hold_max)."
+            "'cp0_hihold' / 'cp0_hihold2' relaxed hold_max, 's2a_adaptive' "
+            "song-adaptive around Stage-2A predicted hold/jump rates)."
         ),
     )
     parser.add_argument(

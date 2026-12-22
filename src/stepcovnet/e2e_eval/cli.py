@@ -431,6 +431,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         selection_crossover_penalty=float(args.selection_crossover_penalty),
         selection_crossover_deadband=float(args.selection_crossover_deadband),
         selection_doublestep_penalty=float(args.selection_doublestep_penalty),
+        selection_extreme_twist_penalty=float(
+            getattr(args, "selection_extreme_twist_penalty", 0.0)
+        ),
         selection_hold_chain_penalty=float(args.selection_hold_chain_penalty),
         selection_streak_penalty=float(args.selection_streak_penalty),
         selection_hold_dur_decode_weight=float(args.selection_hold_dur_decode_weight),
@@ -459,6 +462,13 @@ def main(argv: Sequence[str] | None = None) -> int:
                 args,
                 "selection_kind_planner_pool_weight",
                 sampling.DEFAULT_S2A_POOL_WEIGHT,
+            )
+        ),
+        selection_kind_planner_pool_mode=str(
+            getattr(
+                args,
+                "selection_kind_planner_pool_mode",
+                sampling.DEFAULT_S2A_POOL_MODE,
             )
         ),
         selection_kind_planner_keep_s1_priors=bool(

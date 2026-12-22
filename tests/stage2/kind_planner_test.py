@@ -790,6 +790,165 @@ def test_s2a_kind_marginal_pool_is_exact_geometric_mean_and_preserves_within_kin
     assert pooled_unclamped.shape == raw.shape
 
 
+def test_apply_s2a_kind_marginal_pool_linear_vs_geo_and_batched_parity() -> None:
+    import types  # noqa: PLC0415
+
+    from stepcovnet.stage2 import constants as s2_const  # noqa: PLC0415
+    from stepcovnet.stage2 import hold_state  # noqa: PLC0415
+    from stepcovnet.stage2.evaluation import (  # noqa: PLC0415
+        sampling,
+        sampling_batch_scoring,
+        sampling_batch_state,
+    )
+
+    rng = np.random.default_rng(123)
+    # Build logits where Stage-2 puts ~0.95 on tap, ~0.01 on jump, ~0.04 on hold_start
+    raw = rng.normal(scale=0.1, size=(s2_const.N_ARROW_CLASSES,)).astype(np.float32)
+    holding = np.zeros((s2_const.N_PANELS,), dtype=np.float32)
+    legal = hold_state.valid_action_mask(holding, is_last_step=False)
+    for c in np.flatnonzero(legal):
+        k = int(s2_const.ARROW_TO_NOTE_KIND[c])
+        if k == 0:
+            raw[c] += 2.0
+        elif k == 1:
+            raw[c] -= 3.2
+        elif k == 2:
+            raw[c] -= 1.6
+
+    # Measure exact Stage-2 legal marginals
+    pl_0 = np.where(legal, raw.astype(np.float64), -np.inf)
+    pl_0 -= np.max(pl_0[legal])
+    probs_s2 = np.exp(pl_0)
+    probs_s2[~legal] = 0.0
+    probs_s2 /= np.sum(probs_s2)
+    p_s2_k = sampling.NOTE_KIND_MASK_MAT[: s2_const.N_ACTIVE_NOTE_KINDS] @ probs_s2
+    assert p_s2_k[1] < 0.05  # minority jump
+    assert p_s2_k[3] == 0.0  # hold_end is illegal
+
+    # Stage-2A strongly favors jump (0.45) and hold_start (0.20), plus nonzero illegal hold_end (0.10)
+    p_s2a = np.array([0.25, 0.45, 0.20, 0.10], dtype=np.float64)
+    post = np.concatenate([np.log(p_s2a), np.array([0.5], dtype=np.float64)]).astype(
+        np.float32
+    )[None, :]
+    w = 0.5
+
+    def _kind_probs(logits_arr: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        p = np.where(legal, logits_arr.astype(np.float64), -np.inf)
+        p -= np.max(p[legal])
+        ex = np.exp(p)
+        ex[~legal] = 0.0
+        ex /= np.sum(ex)
+        return ex, sampling.NOTE_KIND_MASK_MAT[: s2_const.N_ACTIVE_NOTE_KINDS] @ ex
+
+    # 1. Exact linear mixture over legal active kinds & within-kind preservation
+    lin_logits = sampling.apply_s2a_kind_marginal_pool(
+        raw, post, 0, weight=w, pool_mode="linear", valid_mask=legal, clamp=0.0
+    )
+    geo_logits = sampling.apply_s2a_kind_marginal_pool(
+        raw, post, 0, weight=w, pool_mode="geo", valid_mask=legal, clamp=0.0
+    )
+    probs_lin, p_lin_k = _kind_probs(lin_logits)
+    _, p_geo_k = _kind_probs(geo_logits)
+
+    p_s2_ren = p_s2_k[:3] / np.sum(p_s2_k[:3])
+    p_s2a_ren = p_s2a[:3] / np.sum(p_s2a[:3])
+    expected_lin = (1.0 - w) * p_s2_ren + w * p_s2a_ren
+    expected_lin /= np.sum(expected_lin)
+    np.testing.assert_allclose(p_lin_k[:3], expected_lin, atol=1e-5)
+    assert p_lin_k[3] == 0.0  # illegal hold_end stays strictly 0
+
+    # 2. Minority jump class is strictly better preserved under linear than geo (AM-GM shrinkage)
+    assert p_lin_k[1] > p_geo_k[1] + 0.05
+
+    # 3. Within-kind arrow-panel distribution stays unchanged
+    tap_idx = np.flatnonzero((s2_const.ARROW_TO_NOTE_KIND == 0) & legal)
+    np.testing.assert_allclose(
+        probs_lin[tap_idx] / np.sum(probs_lin[tap_idx]),
+        probs_s2[tap_idx] / np.sum(probs_s2[tap_idx]),
+        atol=1e-6,
+    )
+
+    # 4. Exact agreement yields zero shift; validation rejects bad mode
+    p_agree = np.array([p_s2_k[0], p_s2_k[1], p_s2_k[2], 1e-6], dtype=np.float64)
+    p_agree /= np.sum(p_agree)
+    post_agree = np.concatenate(
+        [np.log(p_agree), np.array([0.0], dtype=np.float64)]
+    ).astype(np.float32)[None, :]
+    lin_same = sampling.apply_s2a_kind_marginal_pool(
+        raw, post_agree, 0, weight=0.7, pool_mode="LINEAR", valid_mask=legal
+    )
+    np.testing.assert_allclose(lin_same[legal], raw[legal], atol=1e-5)
+    with pytest.raises(ValueError, match="s2a_kind_pool_mode"):
+        sampling.validate_s2a_pool_mode("harmonic")
+
+    # 5. Single vs batched parity across ["linear", "geo"]
+    chart_dummy = types.SimpleNamespace(
+        beats=np.array([0.0], dtype=np.float64),
+        times_sec=np.array([0.0], dtype=np.float64),
+        delta_beat_next=np.array([1.0], dtype=np.float64),
+        s1_hold_start_probs=None,
+        s1_hold_end_probs=None,
+        s1_jump_probs=None,
+        stage2a_posteriors=post,
+        difficulty="hard",
+    )
+    ref_lin = sampling.score_step_logits(
+        raw,
+        generated=[],
+        holding=holding,
+        is_last_step=False,
+        hold_start_bias=0.0,
+        enforce_validity=True,
+        repetition_penalty_base=1.0,
+        s2a_posteriors=post,
+        s2a_kind_pool_weight=w,
+        s2a_kind_pool_mode="linear",
+        precomputed_legal_mask=legal,
+    )
+    ref_geo = sampling.score_step_logits(
+        raw,
+        generated=[],
+        holding=holding,
+        is_last_step=False,
+        hold_start_bias=0.0,
+        enforce_validity=True,
+        repetition_penalty_base=1.0,
+        s2a_posteriors=post,
+        s2a_kind_pool_weight=w,
+        s2a_kind_pool_mode="geo",
+        precomputed_legal_mask=legal,
+    )
+    batched_out = sampling_batch_scoring.score_step_logits_batched(
+        np.stack([raw, raw], axis=0),
+        row_indices=np.array([0, 1], dtype=np.int64),
+        ref_charts=[chart_dummy, chart_dummy],  # type: ignore[list-item]
+        t=0,
+        rate_ctrls=[None, None],
+        generated_lists=[[], []],
+        holding_mat=np.stack([holding, holding], axis=0),
+        is_last_arr=np.array([False, False], dtype=bool),
+        foot_states=[hold_state.FootStanceState(), hold_state.FootStanceState()],
+        legal_np=np.stack([legal, legal], axis=0),
+        crossed_full_np=None,
+        hold_start_bias=np.zeros((2,), dtype=np.float64),
+        enforce_validity=True,
+        repetition_penalty_base=np.ones((2,), dtype=np.float64),
+        hold_chain_penalty=np.zeros((2,), dtype=np.float64),
+        crossover_penalty=np.zeros((2,), dtype=np.float64),
+        doublestep_penalty=np.zeros((2,), dtype=np.float64),
+        s1_hold_prior_alpha=np.zeros((2,), dtype=np.float64),
+        s1_hold_prior_center=np.full((2,), 0.25, dtype=np.float64),
+        s1_hold_prior_jump_guard=["none", "none"],
+        s1_hold_end_alpha=np.zeros((2,), dtype=np.float64),
+        s1_hold_end_center=np.full((2,), 0.68, dtype=np.float64),
+        s2a_kind_pool_weight=np.array([w, w], dtype=np.float64),
+        s2a_kind_pool_mode=["linear", "geo"],
+        tracker=sampling_batch_state.BatchStepTracker(2),
+    )
+    np.testing.assert_allclose(batched_out[0], ref_lin, atol=1e-5)
+    np.testing.assert_allclose(batched_out[1], ref_geo, atol=1e-5)
+
+
 def test_predict_chart_kind_posteriors_and_gt_chart_all_branches(
     tmp_path: pathlib.Path,
 ) -> None:

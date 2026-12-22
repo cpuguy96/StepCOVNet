@@ -11,7 +11,7 @@ import torch
 from torch import nn
 
 from stepcovnet.stacking import meta_stacker as meta_stacker_mod
-from stepcovnet.stage2 import config, constants, datasets, hold_state
+from stepcovnet.stage2 import config, constants, datasets, hold_state, playability
 from stepcovnet.stage2 import weight_int8 as weight_int8_mod
 from stepcovnet.stage2.evaluation import (
     ensemble_generate_single,
@@ -48,6 +48,7 @@ def generate_charts_ensemble_autoregressive_batched(
     crossover_penalty: float = 0.0,
     crossover_deadband: float = 0.0,
     doublestep_penalty: float = 0.0,
+    extreme_twist_penalty: float = 0.0,
     s1_hold_prior_alpha: float = sampling.DEFAULT_S1_HOLD_PRIOR_ALPHA,
     s1_hold_prior_center: float = sampling.DEFAULT_S1_HOLD_PRIOR_CENTER,
     s1_hold_prior_jump_guard: str = sampling.DEFAULT_S1_HOLD_PRIOR_JUMP_GUARD,
@@ -57,6 +58,7 @@ def generate_charts_ensemble_autoregressive_batched(
     s1_jump_prior_center: float = sampling.DEFAULT_S1_JUMP_PRIOR_CENTER,
     s2a_logodds_beta: float = sampling.DEFAULT_S2A_LOGODDS_BETA,
     s2a_kind_pool_weight: float = sampling.DEFAULT_S2A_POOL_WEIGHT,
+    s2a_kind_pool_mode: str = sampling.DEFAULT_S2A_POOL_MODE,
     s1_hold_rate_control: float = 0.0,
     s1_hold_rc_gate: float = 0.0,
     seeds: Sequence[int] | None = None,
@@ -178,6 +180,8 @@ def generate_charts_ensemble_autoregressive_batched(
     )
     s2a_beta_default = sampling.validate_s2a_logodds_beta(s2a_logodds_beta)
     s2a_pool_default = sampling.validate_s2a_pool_weight(s2a_kind_pool_weight)
+    s2a_pool_mode_default = sampling.validate_s2a_pool_mode(s2a_kind_pool_mode)
+    et_pen_default = sampling.validate_extreme_twist_penalty(extreme_twist_penalty)
     s1_rc_default = sampling.validate_s1_hold_rate_control(s1_hold_rate_control)
     s1_rc_gate_default = sampling.validate_s1_hold_rc_gate(s1_hold_rc_gate)
     any_lookahead_active = (h_la > 0 and k_la > 1) or (
@@ -236,6 +240,7 @@ def generate_charts_ensemble_autoregressive_batched(
                 crossover_penalty=crossover_penalty,
                 cd_default=cd_default,
                 doublestep_penalty=doublestep_penalty,
+                extreme_twist_penalty=et_pen_default,
                 s1_hold_prior_alpha=s1_hold_prior_alpha,
                 s1_hold_prior_center=s1_hold_prior_center,
                 jump_guard_default=jump_guard_default,
@@ -245,6 +250,7 @@ def generate_charts_ensemble_autoregressive_batched(
                 jp_center_default=s1_jump_prior_center,
                 s2a_beta_default=s2a_beta_default,
                 s2a_pool_default=s2a_pool_default,
+                s2a_pool_mode_default=s2a_pool_mode_default,
                 s1_rc_default=s1_rc_default,
                 s1_rc_gate_default=s1_rc_gate_default,
                 precision=precision,
@@ -299,6 +305,18 @@ def generate_charts_ensemble_autoregressive_batched(
         last_active_mat = np.zeros((real_b_cnt, constants.N_PANELS), dtype=np.float64)
         has_active_mat = np.zeros((real_b_cnt, constants.N_PANELS), dtype=bool)
         foot_states = [hold_state.FootStanceState() for _ in range(real_b_cnt)]
+        need_facing_states = et_pen_default > 0.0 or (
+            row_decoding is not None
+            and any(
+                float((rd or {}).get("extreme_twist_penalty", et_pen_default)) > 0.0
+                for rd in row_decoding
+            )
+        )
+        facing_states: list[playability.BioMechState] | None = (
+            [playability.BioMechState() for _ in range(real_b_cnt)]
+            if need_facing_states
+            else None
+        )
         prev_tok_np = np.full((b_cnt, 1), constants.START_TOKEN_ID, dtype=np.int64)
         prev_tok_np[real_b_cnt:, 0] = constants.BLANK_TOKEN_ID
 
@@ -469,6 +487,8 @@ def generate_charts_ensemble_autoregressive_batched(
                     hold_chain_penalty=hold_chain_penalty,
                     crossover_penalty=crossover_penalty,
                     doublestep_penalty=doublestep_penalty,
+                    extreme_twist_penalty=et_pen_default,
+                    facing_states=facing_states,
                     s1_hold_prior_alpha=s1_hold_prior_alpha,
                     s1_hold_prior_center=s1_hold_prior_center,
                     note_kind_temperature=note_kind_temperature,
@@ -477,6 +497,8 @@ def generate_charts_ensemble_autoregressive_batched(
                     s1_hold_end_center=he_center_default,
                     s1_jump_prior_alpha=s1_jump_prior_alpha,
                     s1_jump_prior_center=s1_jump_prior_center,
+                    s2a_kind_pool_weight=s2a_pool_default,
+                    s2a_kind_pool_mode=s2a_pool_mode_default,
                     streak_penalty=streak_penalty,
                     hold_lookahead_top_m=top_m_la,
                     source_caches=source_caches,
@@ -520,6 +542,9 @@ def generate_charts_ensemble_autoregressive_batched(
                 s1_jump_prior_center=s1_jump_prior_center,
                 s2a_logodds_beta=s2a_beta_default,
                 s2a_kind_pool_weight=s2a_pool_default,
+                s2a_kind_pool_mode=s2a_pool_mode_default,
+                extreme_twist_penalty=et_pen_default,
+                facing_states=facing_states,
                 note_kind_temperature=note_kind_temperature,
                 row_decoding=row_decoding,
                 forced_choices=forced_choices,

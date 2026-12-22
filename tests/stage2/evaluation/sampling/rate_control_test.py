@@ -340,3 +340,93 @@ def test_rate_control_remaining_validation_and_edge_branches() -> None:
         crossover_deadband=0.2,
     )
     assert rc_zero._crossover_deadband_delta() == 0.0
+
+
+def test_s2a_adaptive_bands_adapt_up_down_clamp_and_fallback() -> None:
+    from stepcovnet.stage2.evaluation import ensemble_step  # noqa: PLC0415
+
+    assert "s2a_adaptive" in rate_control.VALID_RATE_CONTROL_BANDS
+    assert rate_control.validate_rate_control_bands("S2A_ADAPTIVE") == "s2a_adaptive"
+
+    cp0_hi2_h, cp0_hi2_j = rate_control.CP0_HIHOLD2_PAD_NOTE_KIND_BANDS["challenge"]
+
+    # Fallback cleanly to cp0_hihold2 when Stage-2A posteriors are missing or invalid
+    for bad_post in (
+        None,
+        np.zeros((0, 4), dtype=np.float32),
+        np.zeros((4, 2), dtype=np.float32),
+        np.full((4, 5), np.nan, dtype=np.float32),
+    ):
+        h_fb, j_fb, _ = rate_control.resolve_pad_rate_control_spec(
+            "challenge", bands="s2a_adaptive", stage2a_posteriors=bad_post
+        )
+        assert h_fb == cp0_hi2_h
+        assert j_fb == cp0_hi2_j
+
+    # Hold-heavy chart (p_hs=0.25, p_jump=0.10) adapts hold_min/max UP and jump UP
+    p_hold_heavy = np.array([0.55, 0.10, 0.25, 0.10], dtype=np.float64)
+    post_hold_heavy = np.tile(np.log(p_hold_heavy), (12, 1)).astype(np.float32)
+    h_hh, j_hh, _ = rate_control.resolve_pad_rate_control_spec(
+        "challenge", bands="s2a_adaptive", stage2a_posteriors=post_hold_heavy
+    )
+    assert h_hh[0] > cp0_hi2_h[0] + 0.15
+    assert h_hh[0] == pytest.approx(0.25 - rate_control.S2A_ADAPTIVE_HOLD_MARGIN)
+    assert h_hh[1] == pytest.approx(0.25 + rate_control.S2A_ADAPTIVE_HOLD_MARGIN)
+    assert j_hh[0] == pytest.approx(0.10 - rate_control.S2A_ADAPTIVE_JUMP_MARGIN)
+    assert j_hh[1] == pytest.approx(0.10 + rate_control.S2A_ADAPTIVE_JUMP_MARGIN)
+
+    # Tap-heavy chart (p_hs=0.005, p_jump=0.005) adapts hold_max & jump_max DOWN
+    p_tap_heavy = np.array([0.985, 0.005, 0.005, 0.005], dtype=np.float64)
+    post_tap_heavy = np.concatenate(
+        [np.tile(np.log(p_tap_heavy), (12, 1)), np.zeros((12, 1))], axis=1
+    ).astype(np.float32)
+    h_th, j_th, _ = rate_control.resolve_pad_rate_control_spec(
+        "challenge", bands="s2a_adaptive", stage2a_posteriors=post_tap_heavy
+    )
+    assert h_th[1] < cp0_hi2_h[1]
+    assert h_th[1] < h_hh[0]
+    assert j_th[1] < j_hh[0]
+    (h_floor, h_ceil), (j_floor, j_ceil) = rate_control.S2A_ADAPTIVE_HUMAN_BOUNDS[
+        "challenge"
+    ]
+    assert h_floor <= h_th[0] < h_th[1] <= h_ceil
+    assert j_floor <= j_th[0] < j_th[1] <= j_ceil
+
+    # Extreme predictions clamp safely inside human bounds
+    p_extreme = np.array([0.05, 0.45, 0.45, 0.05], dtype=np.float64)
+    post_extreme = np.tile(np.log(p_extreme), (8, 1)).astype(np.float32)
+    with rate_control.rate_control_bands_scope("s2a_adaptive"):
+        rc_ext = sampling.NoteKindRateController.for_difficulty(
+            "challenge", stage2a_posteriors=post_extreme
+        )
+    assert rc_ext.hold_max <= h_ceil
+    assert rc_ext.jump_max <= j_ceil
+
+    # ensemble_step.init_batched_rate_controllers honors per-row rate_control_bands
+    ch_hh = types.SimpleNamespace(
+        difficulty="challenge",
+        s1_hold_start_probs=None,
+        times_sec=np.linspace(0.0, 5.0, 12),
+        stage2a_posteriors=post_hold_heavy,
+    )
+    ch_th = types.SimpleNamespace(
+        difficulty="challenge",
+        s1_hold_start_probs=None,
+        times_sec=np.linspace(0.0, 5.0, 12),
+        stage2a_posteriors=post_tap_heavy,
+    )
+    prep_stub = types.SimpleNamespace(ref_charts=[ch_hh, ch_th], real_b_cnt=2)
+    ctrls = ensemble_step.init_batched_rate_controllers(
+        prep_stub,  # type: ignore[arg-type]
+        row_decoding=[
+            {"rate_control_bands": "s2a_adaptive", "note_kind_rate_control": True},
+            {"rate_control_bands": "s2a_adaptive", "note_kind_rate_control": True},
+        ],
+        note_kind_rate_control=True,
+        greedy=False,
+        cd_default=0.0,
+        s1_rc_default=0.0,
+        s1_rc_gate_default=0.0,
+    )
+    assert ctrls[0] is not None and ctrls[1] is not None
+    assert ctrls[0].hold_min > ctrls[1].hold_max

@@ -426,6 +426,15 @@ def evaluate_superbatch_with_decoding(
         hold_kw["selection_kind_planner_pool_weight"] = (
             cfg.selection_kind_planner_pool_weight
         )
+    if (
+        str(cfg.selection_kind_planner_pool_mode).strip().lower()
+        != sampling.DEFAULT_S2A_POOL_MODE
+    ):
+        hold_kw["selection_kind_planner_pool_mode"] = (
+            cfg.selection_kind_planner_pool_mode
+        )
+    if float(cfg.selection_extreme_twist_penalty) != 0.0:
+        hold_kw["selection_extreme_twist_penalty"] = cfg.selection_extreme_twist_penalty
     sjd_ctx = (
         sampling.stream_jump_damping_scope(cfg.selection_stream_jump_damping)
         if float(cfg.selection_stream_jump_damping) > 0.0
@@ -706,6 +715,15 @@ def evaluate_song_with_decoding(
         hold_kw["selection_kind_planner_pool_weight"] = (
             cfg.selection_kind_planner_pool_weight
         )
+    if (
+        str(cfg.selection_kind_planner_pool_mode).strip().lower()
+        != sampling.DEFAULT_S2A_POOL_MODE
+    ):
+        hold_kw["selection_kind_planner_pool_mode"] = (
+            cfg.selection_kind_planner_pool_mode
+        )
+    if float(cfg.selection_extreme_twist_penalty) != 0.0:
+        hold_kw["selection_extreme_twist_penalty"] = cfg.selection_extreme_twist_penalty
     sjd_ctx = (
         sampling.stream_jump_damping_scope(cfg.selection_stream_jump_damping)
         if float(cfg.selection_stream_jump_damping) > 0.0

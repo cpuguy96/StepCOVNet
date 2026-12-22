@@ -135,6 +135,8 @@ def _resolve_trig_group_choices(
     hold_chain_penalty: float,
     crossover_penalty: float,
     doublestep_penalty: float,
+    extreme_twist_penalty: float,
+    facing_states: Sequence[playability.BioMechState] | None,
     s1_hold_prior_alpha: float,
     s1_hold_prior_center: float,
     note_kind_temperature: float,
@@ -143,6 +145,8 @@ def _resolve_trig_group_choices(
     s1_hold_end_center: float,
     s1_jump_prior_alpha: float,
     s1_jump_prior_center: float,
+    s2a_kind_pool_weight: float,
+    s2a_kind_pool_mode: str,
     streak_penalty: float,
     row_decoding: Sequence[dict[str, Any] | None] | None,
 ) -> dict[int, int]:
@@ -189,12 +193,22 @@ def _resolve_trig_group_choices(
         chart_beam_cfg[b] = b_cfg
         b_beat = float(ch.beats[t])
         b_time = float(ch.times_sec[t])
+        rd_b = row_decoding[b] if row_decoding is not None else None
+        r_et = (
+            float(rd_b.get("extreme_twist_penalty", extreme_twist_penalty))
+            if rd_b is not None
+            else extreme_twist_penalty
+        )
         cur_bio_b = (
-            hold_lookahead_biomech.build_initial_biomech_state(
-                generated_lists[b], ch.beats, ch.times_sec
+            facing_states[b]
+            if facing_states is not None
+            else (
+                hold_lookahead_biomech.build_initial_biomech_state(
+                    generated_lists[b], ch.beats, ch.times_sec
+                )
+                if (b_cfg.uses_biomech or r_et > 0.0)
+                else None
             )
-            if b_cfg.uses_biomech
-            else None
         )
         m_tgt_0, m_bon_0 = hold_lookahead_biomech.resolve_beam_motif_bonus(
             t, generated_lists[b], lp_0, leg_0, ch, b_cfg
@@ -323,6 +337,21 @@ def _resolve_trig_group_choices(
                 streak_penalty=streak_penalty,
             )
             ch = prep.ref_charts[orig_b]
+            r_et = (
+                float(rd.get("extreme_twist_penalty", extreme_twist_penalty))
+                if rd is not None
+                else extreme_twist_penalty
+            )
+            r_pw = (
+                float(rd.get("s2a_kind_pool_weight", s2a_kind_pool_weight))
+                if rd is not None
+                else s2a_kind_pool_weight
+            )
+            r_pm = (
+                str(rd.get("s2a_kind_pool_mode", s2a_kind_pool_mode))
+                if rd is not None
+                else s2a_kind_pool_mode
+            )
             lp_tau, leg_tau = hold_lookahead_state.score_chart_step_logprobs(
                 logits_tau[bi],
                 chart=ch,
@@ -338,6 +367,8 @@ def _resolve_trig_group_choices(
                 hold_chain_penalty=r_hc,
                 crossover_penalty=r_cr,
                 doublestep_penalty=r_ds,
+                extreme_twist_penalty=r_et,
+                facing_state=beam_bio[bi],
                 s1_hold_prior_alpha=r_a,
                 s1_hold_prior_center=r_c,
                 note_kind_temperature=b_cfg.resolve_beam_t_nk(r_nk),
@@ -346,6 +377,8 @@ def _resolve_trig_group_choices(
                 s1_hold_end_center=r_hec,
                 s1_jump_prior_alpha=r_ja,
                 s1_jump_prior_center=r_jc,
+                s2a_kind_pool_weight=r_pw,
+                s2a_kind_pool_mode=r_pm,
                 streak_penalty=r_sp,
                 precomputed_legal_mask=legal_tau[bi] if enforce_validity else None,
                 precomputed_crossed_mask=crossed_tau[bi],
@@ -520,6 +553,8 @@ def resolve_batched_lookahead_choices(
     hold_chain_penalty: float,
     crossover_penalty: float,
     doublestep_penalty: float,
+    extreme_twist_penalty: float = 0.0,
+    facing_states: Sequence[playability.BioMechState] | None = None,
     s1_hold_prior_alpha: float,
     s1_hold_prior_center: float,
     note_kind_temperature: float,
@@ -528,6 +563,8 @@ def resolve_batched_lookahead_choices(
     s1_hold_end_center: float = sampling.DEFAULT_S1_HOLD_END_CENTER,
     s1_jump_prior_alpha: float = sampling.DEFAULT_S1_JUMP_PRIOR_ALPHA,
     s1_jump_prior_center: float = sampling.DEFAULT_S1_JUMP_PRIOR_CENTER,
+    s2a_kind_pool_weight: float = sampling.DEFAULT_S2A_POOL_WEIGHT,
+    s2a_kind_pool_mode: str = sampling.DEFAULT_S2A_POOL_MODE,
     streak_penalty: float = sampling.DEFAULT_STREAK_PENALTY,
     hold_lookahead_top_m: int = 0,
     source_caches: Sequence[dict[str, Any]] | None = None,
@@ -630,6 +667,21 @@ def resolve_batched_lookahead_choices(
             streak_penalty=streak_penalty,
         )
         b_cfg = hold_lookahead_biomech.resolve_row_beam_config(rd, beam_config)
+        r_et = (
+            float(rd.get("extreme_twist_penalty", extreme_twist_penalty))
+            if rd is not None
+            else extreme_twist_penalty
+        )
+        r_pw = (
+            float(rd.get("s2a_kind_pool_weight", s2a_kind_pool_weight))
+            if rd is not None
+            else s2a_kind_pool_weight
+        )
+        r_pm = (
+            str(rd.get("s2a_kind_pool_mode", s2a_kind_pool_mode))
+            if rd is not None
+            else s2a_kind_pool_mode
+        )
         raw_box: list[np.ndarray] | None = [] if b_cfg.uses_raw_log_probs else None
         ch = prep.ref_charts[b]
         lp_0, leg_0 = hold_lookahead_state.score_chart_step_logprobs(
@@ -647,6 +699,18 @@ def resolve_batched_lookahead_choices(
             hold_chain_penalty=r_hc,
             crossover_penalty=r_cr,
             doublestep_penalty=r_ds,
+            extreme_twist_penalty=r_et,
+            facing_state=(
+                facing_states[b]
+                if facing_states is not None
+                else (
+                    hold_lookahead_biomech.build_initial_biomech_state(
+                        generated_lists[b], ch.beats, ch.times_sec
+                    )
+                    if r_et > 0.0
+                    else None
+                )
+            ),
             s1_hold_prior_alpha=r_a,
             s1_hold_prior_center=r_c,
             note_kind_temperature=b_cfg.resolve_beam_t_nk(r_nk),
@@ -655,6 +719,8 @@ def resolve_batched_lookahead_choices(
             s1_hold_end_center=r_hec,
             s1_jump_prior_alpha=r_ja,
             s1_jump_prior_center=r_jc,
+            s2a_kind_pool_weight=r_pw,
+            s2a_kind_pool_mode=r_pm,
             streak_penalty=r_sp,
             precomputed_legal_mask=legal_np[b] if enforce_validity else None,
             precomputed_crossed_mask=crossed_full_np[b],
@@ -732,6 +798,8 @@ def resolve_batched_lookahead_choices(
                     hold_chain_penalty=hold_chain_penalty,
                     crossover_penalty=crossover_penalty,
                     doublestep_penalty=doublestep_penalty,
+                    extreme_twist_penalty=extreme_twist_penalty,
+                    facing_states=facing_states,
                     s1_hold_prior_alpha=s1_hold_prior_alpha,
                     s1_hold_prior_center=s1_hold_prior_center,
                     note_kind_temperature=note_kind_temperature,
@@ -740,6 +808,8 @@ def resolve_batched_lookahead_choices(
                     s1_hold_end_center=s1_hold_end_center,
                     s1_jump_prior_alpha=s1_jump_prior_alpha,
                     s1_jump_prior_center=s1_jump_prior_center,
+                    s2a_kind_pool_weight=s2a_kind_pool_weight,
+                    s2a_kind_pool_mode=s2a_kind_pool_mode,
                     streak_penalty=streak_penalty,
                     row_decoding=row_decoding,
                 )
