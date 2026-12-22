@@ -37,6 +37,15 @@ _HEAVY_NODEID_PREFIXES = (
     "tests/stage2/kind_planner_test.py",
     "tests/stage2/freerun_cache_e2e_test.py",
     "tests/stage2/freerun_cache_reset_doublestep_test.py",
+    "tests/stage1/teacher_cache_test.py",
+    "tests/stage1/arch_families_compile_selfcond_test.py",
+    "tests/stage1/trainers_wave2_compat_test.py",
+    "tests/stage2/datasets/aux_features_test.py",
+    "tests/stage2/perf_rsi_test.py",
+    "tests/stage2/causal_memory_head_test.py",
+    "tests/stage2/ddc_step_mert_test.py",
+    "tests/stage2/evaluation/static_runners_test.py",
+    "tests/stage2/offline_kd_speedups_test.py",
 )
 
 

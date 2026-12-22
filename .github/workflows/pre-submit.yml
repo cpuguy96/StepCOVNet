@@ -97,7 +97,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
 
     steps:
       - uses: actions/checkout@v7
@@ -120,7 +120,7 @@ jobs:
           uv pip install --python .venv/bin/python -e ".[dev]"
           echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
 
-      - name: Run Unit Tests (3.14, shard ${{ matrix.shard }}/10)
+      - name: Run Unit Tests (3.14, shard ${{ matrix.shard }}/12)
         id: unit_tests
         env:
           OMP_NUM_THREADS: "1"
@@ -130,7 +130,7 @@ jobs:
           if ! command -v xvfb-run >/dev/null 2>&1; then
             sudo apt-get update -qq && sudo apt-get install -y -qq xvfb
           fi
-          COVERAGE_FILE="coverage_shard_${{ matrix.shard }}.dat" xvfb-run -a pytest -n auto --dist=worksteal --shard-index=${{ matrix.shard }} --shard-count=10 tests/ --cov-report= --junitxml="${RUNNER_TEMP}/pytest-junit.xml" -o junit_family=xunit2
+          COVERAGE_FILE="coverage_shard_${{ matrix.shard }}.dat" xvfb-run -a pytest -n auto --dist=worksteal --shard-index=${{ matrix.shard }} --shard-count=12 tests/ --cov-report= --junitxml="${RUNNER_TEMP}/pytest-junit.xml" -o junit_family=xunit2
 
       - name: Emit Unit Test Failure Annotations
         if: ${{ failure() && steps.unit_tests.outcome == 'failure' }}
