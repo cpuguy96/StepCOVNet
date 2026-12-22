@@ -45,6 +45,7 @@ Create `docs/agents/journal/YYYY-MM-DD/JRN-YYYYMMDD-NN.md` (with frontmatter or 
 
 | ID | Timestamp | Category | Title |
 | -- | --------- | -------- | ----- |
+| [JRN-20261222-01](journal/2026-12-22/JRN-20261222-01.md) | 2026-12-22 02:05:30 | steering | Auto-authenticate check_github_ci via git credential fill, strip cross-host redirect auth, and skip green-job annotation storms on failed runs |
 | [JRN-20261221-03](journal/2026-12-21/JRN-20261221-03.md) | 2026-12-21 23:35:00 | steering | Autonomous WSL2 /mnt/* 9P EIO ext4 recovery and multi-worker pytest RAM cap |
 | [JRN-20261221-02](journal/2026-12-21/JRN-20261221-02.md) | 2026-12-21 22:50:00 | steering | Auto-mirror WSL /mnt/* pre_submit runs to isolated native ext4 shadow workspace |
 | [JRN-20261221-01](journal/2026-12-21/JRN-20261221-01.md) | 2026-12-21 22:05:00 | steering | Detect slow CI/unit-test budget warnings mechanically in RSI hook and cut CI shard runtimes under budget |
@@ -64,5 +65,4 @@ Create `docs/agents/journal/YYYY-MM-DD/JRN-YYYYMMDD-NN.md` (with frontmatter or 
 | [JRN-20261216-01](journal/2026-12-16/JRN-20261216-01.md) | 2026-12-16T13:59:00Z | steering | Require zero-context Pro subagent audit for own edits/runs & guard pre_submit against OOM-killing local training |
 | [JRN-20261215-04](journal/2026-12-15/JRN-20261215-04.md) | 2026-12-16T05:36:00Z | steering | Independent Neon pipeline audit fixes & mechanical pre-launch Champion config-diff gate |
 | [JRN-20261215-03](journal/2026-12-15/JRN-20261215-03.md) | 2026-12-15T15:46:00Z | steering | Lock single-source perf policies and cross-module invariants against recurring regressions |
-| [JRN-20261215-02](journal/2026-12-15/JRN-20261215-02.md) | 2026-12-15T15:12:30Z | steering | Remove --ignore-tags from watch_run_perf and forbid anomaly watcher tag suppression |
 *(Older entries archived in [journal/INDEX_ARCHIVE.md](journal/INDEX_ARCHIVE.md).)*

@@ -1,6 +1,7 @@
 import contextlib
 import io
 import json
+import subprocess
 import unittest
 import urllib.error
 from unittest import mock
@@ -463,6 +464,11 @@ class RunCheckWaitAndCliTest(unittest.TestCase):
         )
         self.assertEqual(rep_err["exit_code"], check_github_ci.EXIT_FAILURE)
         self.assertNotIn("annotations", rep_err["runs"][0]["jobs"][0])
+        self.assertIn("offline", rep_err["runs"][0]["jobs"][0]["annotations_note"])
+        self.assertIn(
+            "[annotations] Unable to fetch check-run annotations: ",
+            check_github_ci.format_status_report(rep_err),
+        )
 
     def test_duration_telemetry_and_slow_ci_warnings(self):
         sha_full = "1" * 40
@@ -707,76 +713,8 @@ class RunCheckWaitAndCliTest(unittest.TestCase):
             check_github_ci.format_status_report(pending_report),
         )
 
-    def test_fetchers_run_git_logs_and_validation_errors(self):
-        import subprocess
-
+    def test_run_git_logs_and_validation_errors(self):
         from tools import github_ci_report
-
-        class _FakeResp:
-            def __init__(self, body: bytes) -> None:
-                self._body = body
-
-            def read(self) -> bytes:
-                return self._body
-
-            def __enter__(self) -> object:
-                return self
-
-            def __exit__(self, *_args: object) -> None:
-                return None
-
-        with mock.patch.object(
-            check_github_ci.urllib.request,
-            "urlopen",
-            return_value=_FakeResp(b'{"ok": true}'),
-            autospec=True,
-        ):
-            self.assertEqual(
-                check_github_ci.fetch_github_json(
-                    "https://api.github.com/x", token="tok"
-                ),
-                {"ok": True},
-            )
-        with (
-            mock.patch.object(
-                check_github_ci.urllib.request,
-                "urlopen",
-                return_value=_FakeResp(b"[]"),
-                autospec=True,
-            ),
-            self.assertRaises(ValueError),
-        ):
-            check_github_ci.fetch_github_json("https://api.github.com/x")
-        with mock.patch.object(
-            check_github_ci.urllib.request,
-            "urlopen",
-            return_value=_FakeResp(b'[{"a": 1}, "skip"]'),
-            autospec=True,
-        ):
-            self.assertEqual(
-                check_github_ci.fetch_github_annotations("https://api.github.com/x"),
-                [{"a": 1}],
-            )
-        with (
-            mock.patch.object(
-                check_github_ci.urllib.request,
-                "urlopen",
-                return_value=_FakeResp(b"{}"),
-                autospec=True,
-            ),
-            self.assertRaises(ValueError),
-        ):
-            check_github_ci.fetch_github_annotations("https://api.github.com/x")
-        with mock.patch.object(
-            check_github_ci.urllib.request,
-            "urlopen",
-            return_value=_FakeResp(b"line1\nline2"),
-            autospec=True,
-        ):
-            self.assertEqual(
-                check_github_ci.fetch_github_text("https://api.github.com/x"),
-                "line1\nline2",
-            )
 
         with mock.patch.object(
             check_github_ci.subprocess,
@@ -1056,6 +994,78 @@ class RunCheckWaitAndCliTest(unittest.TestCase):
                 [{"annotation_level": "warning", "message": ""}]
             ),
             [],
+        )
+
+    def test_failed_run_skips_green_job_warning_annotations(self):
+        sha_full = "9" * 40
+        runs_url = f"https://api.github.com/repos/o/r/actions/runs?head_sha={sha_full}&per_page=20"
+        jobs_url = "https://api.github.com/repos/o/r/actions/runs/999/jobs"
+        fetched_ann_urls: list[str] = []
+
+        def _fake_json(url: str, *, timeout: float = 15.0, token: str | None = None):
+            del timeout, token
+            if url == runs_url:
+                return {
+                    "workflow_runs": [
+                        {
+                            "id": 999,
+                            "run_number": 99,
+                            "name": "Pre-Submit Checks",
+                            "head_sha": sha_full,
+                            "status": "completed",
+                            "conclusion": "failure",
+                            "html_url": "https://github.com/o/r/actions/runs/999",
+                            "jobs_url": jobs_url,
+                        }
+                    ]
+                }
+            if url == jobs_url:
+                return {
+                    "jobs": [
+                        {
+                            "id": 1001,
+                            "name": "unit-tests (1)",
+                            "status": "completed",
+                            "conclusion": "success",
+                            "steps": [],
+                        },
+                        {
+                            "id": 1002,
+                            "name": "coverage",
+                            "status": "completed",
+                            "conclusion": "failure",
+                            "steps": [
+                                {"name": "Coverage ratchet", "conclusion": "failure"}
+                            ],
+                        },
+                    ]
+                }
+            raise AssertionError(f"Unexpected URL: {url}")
+
+        def _fake_anns(url: str, *, timeout: float = 15.0, token: str | None = None):
+            del timeout, token
+            fetched_ann_urls.append(url)
+            return [
+                {
+                    "path": "tools/logit_sandbox_opt.py",
+                    "start_line": 484,
+                    "title": "Coverage ratchet",
+                    "message": "missed branches [484:483]",
+                }
+            ]
+
+        rep = check_github_ci.inspect_ci_status(
+            repo="o/r",
+            sha=sha_full,
+            fetcher=_fake_json,
+            annotations_fetcher=_fake_anns,
+        )
+        self.assertEqual(rep["exit_code"], check_github_ci.EXIT_FAILURE)
+        self.assertEqual(
+            fetched_ann_urls,
+            [
+                "https://api.github.com/repos/o/r/check-runs/1002/annotations?per_page=30"
+            ],
         )
 
 

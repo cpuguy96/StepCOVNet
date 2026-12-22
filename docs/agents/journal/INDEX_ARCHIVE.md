@@ -6,6 +6,7 @@ Back to [self-journal.md](../self-journal.md).
 
 | ID | Timestamp | Category | Title |
 | -- | --------- | -------- | ----- |
+| [JRN-20261215-02](2026-12-15/JRN-20261215-02.md) | 2026-12-15T15:12:30Z | steering | Remove --ignore-tags from watch_run_perf and forbid anomaly watcher tag suppression |
 | [JRN-20261215-01](2026-12-15/JRN-20261215-01.md) | 2026-12-15T14:32:00Z | steering | Enforce Colab exec OS timeouts, watcher log-stall detection, and anomaly re-attachment |
 | [JRN-20261214-06](2026-12-14/JRN-20261214-06.md) | 2026-12-14 16:38 CST | steering | Add automated musical and pad-playability audit CLI so chart blind spots are caught before human playtesting |
 | [JRN-20261214-05](2026-12-14/JRN-20261214-05.md) | 2026-12-14 14:25 CST | steering | Block indirect menu-permission fishing in Stop hook instead of asking user to pick non-destructive follow-ups |

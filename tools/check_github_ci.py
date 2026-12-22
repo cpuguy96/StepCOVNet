@@ -22,16 +22,14 @@ from __future__ import annotations
 import argparse
 import collections.abc
 import json
-import os
 import re
 import subprocess
 import sys
 import time
 import urllib.error
-import urllib.request
 from typing import Any
 
-from tools import github_ci_report
+from tools import github_ci_http, github_ci_report
 
 EXIT_SUCCESS = 0
 EXIT_FAILURE = 1
@@ -128,94 +126,13 @@ def resolve_repo_and_sha(repo: str | None, sha: str | None) -> tuple[str, str]:
     return resolved_repo, resolved_sha
 
 
-def _build_github_headers(*, token: str | None, accept: str) -> dict[str, str]:
-    headers = {
-        "Accept": accept,
-        "User-Agent": "stepcovnet-check-github-ci",
-        "X-GitHub-Api-Version": "2022-11-28",
-    }
-    auth_token = (
-        token or os.environ.get("GITHUB_TOKEN", "") or os.environ.get("GH_TOKEN", "")
-    ).strip()
-    if auth_token:
-        headers["Authorization"] = f"Bearer {auth_token}"
-    return headers
-
-
-def fetch_github_json(
-    url: str,
-    *,
-    timeout: float = 15.0,
-    token: str | None = None,
-) -> dict[str, Any]:
-    """Fetch and decode JSON from a GitHub REST API URL with a hard timeout.
-
-    Args:
-        url: Full HTTPS GitHub API endpoint URL.
-        timeout: Socket timeout in seconds.
-        token: Optional bearer token (defaults to ``GITHUB_TOKEN`` / ``GH_TOKEN``).
-
-    Returns:
-        Parsed JSON response object.
-
-    Raises:
-        ValueError: If the HTTP response is not a JSON object or fails to parse.
-        urllib.error.URLError: On network or HTTP error status.
-        TimeoutError: If the request exceeds ``timeout``.
-    """
-    req = urllib.request.Request(
-        url,
-        headers=_build_github_headers(
-            token=token, accept="application/vnd.github+json"
-        ),
-        method="GET",
-    )
-    with urllib.request.urlopen(req, timeout=float(timeout)) as resp:
-        payload = json.loads(resp.read().decode("utf-8"))
-    if not isinstance(payload, dict):
-        raise ValueError(
-            f"Expected JSON object from {url}, got {type(payload).__name__}"
-        )
-    return payload
-
-
-def fetch_github_annotations(
-    url: str,
-    *,
-    timeout: float = 15.0,
-    token: str | None = None,
-) -> list[dict[str, Any]]:
-    """Fetch check-run annotation entries (JSON array) from GitHub REST API."""
-    req = urllib.request.Request(
-        url,
-        headers=_build_github_headers(
-            token=token, accept="application/vnd.github+json"
-        ),
-        method="GET",
-    )
-    with urllib.request.urlopen(req, timeout=float(timeout)) as resp:
-        payload = json.loads(resp.read().decode("utf-8"))
-    if not isinstance(payload, list):
-        raise ValueError(f"Expected JSON list from {url}, got {type(payload).__name__}")
-    return [item for item in payload if isinstance(item, dict)]
-
-
-def fetch_github_text(
-    url: str,
-    *,
-    timeout: float = 15.0,
-    token: str | None = None,
-) -> str:
-    """Fetch raw text content (such as job logs when authorized) from GitHub."""
-    req = urllib.request.Request(
-        url,
-        headers=_build_github_headers(
-            token=token, accept="application/vnd.github+json"
-        ),
-        method="GET",
-    )
-    with urllib.request.urlopen(req, timeout=float(timeout)) as resp:
-        return resp.read().decode("utf-8", errors="replace")
+clear_cached_github_token = github_ci_http.clear_cached_github_token
+resolve_github_token = github_ci_http.resolve_github_token
+CrossHostAuthStripRedirectHandler = github_ci_http.CrossHostAuthStripRedirectHandler
+_build_github_headers = github_ci_http._build_github_headers
+fetch_github_json = github_ci_http.fetch_github_json
+fetch_github_annotations = github_ci_http.fetch_github_annotations
+fetch_github_text = github_ci_http.fetch_github_text
 
 
 _parse_iso_timestamp = github_ci_report._parse_iso_timestamp
@@ -442,7 +359,10 @@ def _build_parser() -> argparse.ArgumentParser:
         "--logs",
         action="store_true",
         default=False,
-        help="Include failed job log tails when GITHUB_TOKEN/GH_TOKEN is set.",
+        help=(
+            "Include failed job log tails when authenticated "
+            "(GITHUB_TOKEN, GH_TOKEN, or git credential fill)."
+        ),
     )
     parser.add_argument(
         "--log-lines",

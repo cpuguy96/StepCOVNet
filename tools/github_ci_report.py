@@ -193,7 +193,12 @@ def _summarize_run_jobs(
     latest_end: datetime.datetime | None = None
     run_status = str(run.get("status") or "")
 
-    for job in jobs_payload.get("jobs", []):
+    raw_jobs = list(jobs_payload.get("jobs", []))
+    run_failed = run.get("conclusion") in _FAILURE_CONCLUSIONS or any(
+        j.get("conclusion") in _FAILURE_CONCLUSIONS for j in raw_jobs
+    )
+
+    for job in raw_jobs:
         job_id = int(job.get("id") or 0)
         job_status = str(job.get("status") or "")
         conclusion = job.get("conclusion")
@@ -232,11 +237,23 @@ def _summarize_run_jobs(
                         ann_url, timeout=http_timeout, token=token
                     )
                     anns = _filter_failure_annotations(raw_anns)
-                except (urllib.error.URLError, TimeoutError, OSError, ValueError):
+                except (
+                    urllib.error.URLError,
+                    TimeoutError,
+                    OSError,
+                    ValueError,
+                ) as exc:
                     anns = []
+                    job_entry["annotations_note"] = (
+                        f"Unable to fetch check-run annotations: {exc}"
+                    )
                 if anns:
                     job_entry["annotations"] = anns
-            elif run_status == "completed" and job_status == "completed":
+            elif (
+                not run_failed
+                and run_status == "completed"
+                and job_status == "completed"
+            ):
                 try:
                     raw_anns = resolved_ann_fetcher(
                         ann_url, timeout=http_timeout, token=token
@@ -338,6 +355,8 @@ def format_status_report(
                 title = f"[{ann['title']}] " if ann.get("title") else ""
                 loc_prefix = f"{loc} - " if loc else ""
                 lines.append(f"      * {title}{loc_prefix}{ann.get('message', '')}")
+            if job.get("annotations_note"):
+                lines.append(f"      [annotations] {job['annotations_note']}")
             if job.get("log_note"):
                 lines.append(f"      [logs] {job['log_note']}")
             for log_line in job.get("log_tail") or []:
