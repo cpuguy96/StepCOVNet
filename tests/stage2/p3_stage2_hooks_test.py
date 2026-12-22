@@ -91,13 +91,19 @@ def test_run_config_validates_p3_hooks() -> None:
 
     with pytest.raises(ValueError, match="stage1_grid_drop_prob"):
         s2_cfg.SelectionRunConfig(stage1_grid_drop_prob=1.0)
+    with pytest.raises(ValueError, match="stage1_grid_drop_prob"):
+        s2_cfg.SelectionRunConfig(stage1_grid_drop_prob=float("nan"))
     with pytest.raises(ValueError, match="stream_entry_jump_weight"):
         s2_cfg.SelectionRunConfig(stream_entry_jump_weight=-0.1)
+    with pytest.raises(ValueError, match="stream_entry_jump_weight"):
+        s2_cfg.SelectionRunConfig(stream_entry_jump_weight=float("inf"))
     with pytest.raises(ValueError, match="downbeat_jump_weight"):
         s2_cfg.SelectionRunConfig(downbeat_jump_weight=-0.1)
+    with pytest.raises(ValueError, match="downbeat_jump_weight"):
+        s2_cfg.SelectionRunConfig(downbeat_jump_weight=float("nan"))
 
 
-def test_apply_stage1_grid_drop_aux_behaviors() -> None:
+def test_select_grid_drop_kept_rel_and_refresh_aux() -> None:
     l_c, d_c, hs_c, he_c, j_c = (
         _code("1000"),
         _code("0100"),
@@ -105,54 +111,160 @@ def test_apply_stage1_grid_drop_aux_behaviors() -> None:
         _code("3000"),
         _code("1001"),
     )
-    aux_base = np.zeros((6, 3), dtype=np.float32)
-    aux_base[:, 0] = 0.5
-    aux_base[:, 1] = 0.5
-
-    # Short sequence / drop_prob == 0 -> no-op
-    t_short = np.array([l_c, d_c], dtype=np.int64)
-    a_short = aux_base[:2].copy()
-    sequence_batch._apply_stage1_grid_drop_aux(
-        t_short, a_short, 2, 0.5, np.random.default_rng(0)
+    # Short / disabled -> None
+    assert (
+        sequence_batch._select_grid_drop_kept_rel(
+            np.array([l_c, d_c], dtype=np.int64), 0, 2, 0.5, np.random.default_rng(0)
+        )
+        is None
     )
-    assert t_short.tolist() == [l_c, d_c]
-
-    # No eligible interior tokens (all hold/jump)
-    t_prot = np.array([l_c, hs_c, he_c, j_c, d_c], dtype=np.int64)
-    a_prot = aux_base[:5].copy()
-    sequence_batch._apply_stage1_grid_drop_aux(
-        t_prot, a_prot, 5, 0.99, np.random.default_rng(1)
+    # No eligible interior tokens (holds, jumps, out-of-range)
+    t_prot = np.array([l_c, hs_c, 256, he_c, j_c, d_c], dtype=np.int64)
+    assert (
+        sequence_batch._select_grid_drop_kept_rel(
+            t_prot, 0, 6, 0.99, np.random.default_rng(1)
+        )
+        is None
     )
-    assert t_prot.tolist() == [l_c, hs_c, he_c, j_c, d_c]
-
-    # Tiny drop_prob triggers no-drop exit
+    # Tiny drop_prob -> None
     t_nd = np.array([l_c, d_c, l_c, d_c, l_c], dtype=np.int64)
-    a_nd = aux_base[:5].copy()
-    sequence_batch._apply_stage1_grid_drop_aux(
-        t_nd, a_nd, 5, 1e-9, np.random.default_rng(2)
+    assert (
+        sequence_batch._select_grid_drop_kept_rel(
+            t_nd, 0, 5, 1e-9, np.random.default_rng(2)
+        )
+        is None
     )
-    assert t_nd.tolist() == [l_c, d_c, l_c, d_c, l_c]
-
-    # Drops two adjacent interior pure taps while protecting boundaries & jump, merges dt
-    # (and keeps an adjacent pair [j_c, hs_c] to exercise b - a == 1)
+    # Active hold protects tap at idx 2 even though it's a pure tap
     t_mix = np.array([l_c, d_c, l_c, j_c, hs_c, d_c, l_c], dtype=np.int64)
-    a_mix = np.zeros((7, 3), dtype=np.float32)
-    a_mix[:, 0] = 0.5
-    a_mix[:, 1] = 0.5
-    sequence_batch._apply_stage1_grid_drop_aux(
-        t_mix, a_mix, 7, 0.999999, np.random.default_rng(3)
+    active_hold = np.array([False, False, True, False, False, False, False])
+    kept = sequence_batch._select_grid_drop_kept_rel(
+        t_mix,
+        0,
+        7,
+        0.999999,
+        np.random.default_rng(3),
+        active_hold_mask=active_hold,
     )
-    assert t_mix[0] == l_c
-    assert t_mix[1] == -100
-    assert t_mix[2] == -100
-    assert t_mix[3] == j_c
-    assert t_mix[4] == hs_c
-    assert t_mix[5] == -100
-    assert t_mix[6] == l_c
-    assert a_mix[0, 1] == pytest.approx(1.5)
-    assert a_mix[3, 0] == pytest.approx(1.5)
-    assert a_mix[4, 1] == pytest.approx(1.0)
-    assert a_mix[6, 0] == pytest.approx(1.0)
+    assert kept is not None
+    # Indices 1 and 5 dropped; 0, 2 (active hold), 3 (jump), 4 (hold start), 6 kept!
+    assert kept.tolist() == [0, 2, 3, 4, 6]
+
+    # End-to-end sample_sequence_batch with ALL dynamic aux features enabled
+    from stepcovnet.stage2 import datasets as s2_ds
+
+    codes = np.array([l_c, d_c, l_c, d_c, j_c, l_c, d_c, l_c], dtype=np.int64)
+    beats = np.arange(8, dtype=np.float64) * 0.5
+    times = np.arange(8, dtype=np.float64) * 0.25
+    chart = s2_ds.SelectionChart(
+        song_key="pack/s",
+        audio_path="",
+        difficulty="challenge",
+        meter=10,
+        bpm=120.0,
+        arrow_codes=codes,
+        beats=beats,
+        times_sec=times,
+        delta_beat_prev=np.full(8, 0.5, dtype=np.float32),
+        delta_beat_next=np.full(8, 0.5, dtype=np.float32),
+        beat_phase=np.mod(beats, 1.0).astype(np.float32),
+        hold_states=np.zeros((8, 4), dtype=np.float32),
+        density=4.0,
+    )
+    ds_cfg = s2_cfg.SelectionDatasetConfig(
+        training_index_path="",
+        audio_feature_type="none",
+        context_len=8,
+        batch_size=1,
+        mirror_augment=False,
+        use_beat_phase=True,
+        use_hold_state_input=True,
+        use_panel_recency_input=True,
+        use_difficulty_input=True,
+        use_density_input=True,
+        use_foot_stance_input=True,
+        use_future_rhythm_lookahead=True,
+    )
+    batch = sequence_batch.sample_sequence_batch(
+        [chart],
+        ds_cfg,
+        np.random.default_rng(7),
+        include_step_audio=False,
+        stage1_dt_jitter_sec=0.01,
+        stage1_grid_drop_prob=0.999999,
+    )
+    valid_n = int(batch["valid_mask"][0].sum())
+    # Boundaries (0, 7) + jump (4) survive; pure interior taps dropped
+    assert valid_n == 3
+    assert batch["targets"][0, :valid_n].tolist() == [l_c, j_c, l_c]
+    # prev_tokens strictly mirrors kept targets with START_TOKEN_ID at 0
+    assert batch["prev_tokens"][0, :valid_n].tolist() == [
+        s2_const.START_TOKEN_ID,
+        l_c,
+        j_c,
+    ]
+    # Zeroed padding beyond valid_n
+    assert not bool(batch["valid_mask"][0, valid_n:].any())
+    assert int(batch["targets"][0, valid_n:].max()) == -100
+    assert np.all(batch["prev_tokens"][0, valid_n:] == s2_const.BLANK_TOKEN_ID)
+    # Merged dt_prev/dt_next across dropped steps matches diff of kept beats
+    assert batch["aux"][0, 0, 1] == pytest.approx(2.0)
+    assert batch["aux"][0, 1, 0] == pytest.approx(2.0)
+
+    # Also cover all-False and all-True column offset branches in _refresh_dropped_aux_columns
+    ds_off = s2_cfg.SelectionDatasetConfig(
+        training_index_path="",
+        audio_feature_type="none",
+        use_beat_phase=False,
+        use_hold_state_input=False,
+        use_panel_recency_input=False,
+        use_difficulty_input=False,
+        use_density_input=False,
+        use_mert_accent_input=False,
+        use_motif_input=False,
+        use_foot_stance_input=False,
+        use_sustain_to_next_input=False,
+        use_future_rhythm_lookahead=False,
+    )
+    aux_off = np.zeros((3, ds_off.aux_dim), dtype=np.float32)
+    sequence_batch._refresh_dropped_aux_columns(
+        aux_off,
+        np.array([l_c, j_c, l_c], dtype=np.int64),
+        np.array([0.0, 2.0, 3.5], dtype=np.float64),
+        np.array([0.0, 1.0, 1.75], dtype=np.float64),
+        ds_off,
+        bound_prev_b=0.5,
+        bound_next_b=0.5,
+        octave_scale=1.0,
+    )
+    assert aux_off[0, 1] == pytest.approx(2.0)
+
+    ds_on = s2_cfg.SelectionDatasetConfig(
+        training_index_path="",
+        audio_feature_type="mert",
+        use_beat_phase=True,
+        use_hold_state_input=True,
+        use_panel_recency_input=True,
+        use_difficulty_input=True,
+        use_density_input=True,
+        use_mert_accent_input=True,
+        use_motif_input=True,
+        motif_version=3,
+        use_foot_stance_input=True,
+        use_sustain_to_next_input=True,
+        use_future_rhythm_lookahead=True,
+    )
+    aux_on = np.zeros((3, ds_on.aux_dim), dtype=np.float32)
+    sequence_batch._refresh_dropped_aux_columns(
+        aux_on,
+        np.array([l_c, j_c, l_c], dtype=np.int64),
+        np.array([0.0, 2.0, 3.5], dtype=np.float64),
+        np.array([0.0, 1.0, 1.75], dtype=np.float64),
+        ds_on,
+        bound_prev_b=0.5,
+        bound_next_b=0.5,
+        octave_scale=1.0,
+    )
+    assert aux_on[1, 0] == pytest.approx(2.0)
 
 
 def test_loss_tail_and_step_wire_jump_context_weights() -> None:
@@ -250,6 +362,17 @@ def test_loss_tail_and_step_wire_jump_context_weights() -> None:
     )
     assert float(rf_w.item()) > float(rf_base.item())
 
+    # DDCL shape slicing: 1D (B,) and 2D (B, K) targets against (B, T, F) aux
+    aux_ddcl = torch.tensor(
+        [[[0.25, 0.25, 0.5], [1.0, 0.25, 0.0], [1.0, 0.25, 0.0]]], dtype=torch.float32
+    )
+    assert trainers_step._slice_aux_for_targets(
+        aux_ddcl, torch.tensor([j_c]), is_ddcl=True
+    ).shape == (1, 3)
+    assert trainers_step._slice_aux_for_targets(
+        aux_ddcl, torch.tensor([[j_c, l_c]]), is_ddcl=True
+    ).shape == (1, 2, 3)
+
     # End-to-end trainers_step.compute_batch_losses for both rdrop=0 and rdrop>0
     class _Dummy(nn.Module):
         def forward(self, prev, aux_in, **kwargs):
@@ -309,5 +432,5 @@ def test_p3_canary_config_loads_cleanly() -> None:
     assert exp.run.jump_phrase_ss_boost == pytest.approx(0.25)
     assert exp.run.stage1_dt_jitter_sec == pytest.approx(0.015)
     assert exp.run.stage1_grid_drop_prob == pytest.approx(0.04)
-    assert exp.run.stream_entry_jump_weight == pytest.approx(2.0)
-    assert exp.run.downbeat_jump_weight == pytest.approx(1.5)
+    assert exp.run.stream_entry_jump_weight == pytest.approx(0.75)
+    assert exp.run.downbeat_jump_weight == pytest.approx(0.5)

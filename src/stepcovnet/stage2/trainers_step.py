@@ -20,6 +20,21 @@ from stepcovnet.stage2.trainers_loss_tail import (
 )
 
 
+def _slice_aux_for_targets(
+    aux_t: torch.Tensor,
+    targets_t: torch.Tensor,
+    *,
+    is_ddcl: bool,
+) -> torch.Tensor:
+    """Align ``(B, T, F)`` aux tensor with DDCL single- or multi-target shapes."""
+    if not is_ddcl:
+        return aux_t
+    if targets_t.ndim == 1:
+        return aux_t[:, -1, :]
+    k_len = int(targets_t.shape[1])
+    return aux_t[:, -k_len:, :]
+
+
 def _forward_model_outputs(
     train_model: nn.Module,
     *,
@@ -209,7 +224,9 @@ def forward_step_loss(
         float(run_cfg.stream_entry_jump_weight) > 0.0
         or float(run_cfg.downbeat_jump_weight) > 0.0
     ):
-        extra_aleatoric["aux_t"] = aux_t
+        extra_aleatoric["aux_t"] = _slice_aux_for_targets(
+            aux_t, targets_t, is_ddcl=is_ddcl
+        )
         extra_aleatoric["stream_entry_jump_weight"] = float(
             run_cfg.stream_entry_jump_weight
         )
@@ -615,7 +632,9 @@ def compute_batch_losses(
             float(run_cfg.stream_entry_jump_weight) > 0.0
             or float(run_cfg.downbeat_jump_weight) > 0.0
         ):
-            extra_aleatoric_cat["aux_t"] = aux_cat
+            extra_aleatoric_cat["aux_t"] = _slice_aux_for_targets(
+                aux_cat, targets_cat, is_ddcl=is_ddcl
+            )
             extra_aleatoric_cat["stream_entry_jump_weight"] = float(
                 run_cfg.stream_entry_jump_weight
             )

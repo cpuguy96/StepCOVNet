@@ -18,6 +18,7 @@ from stepcovnet.stage2 import (
     constants,
     datasets,
     losses,
+    losses_jump_ctx,
     models,
     scheduled_sampling,
 )
@@ -282,11 +283,18 @@ def train_selection(
         or float(mc_cfg.hold_history_dropout_prob) > 0.0
         or float(run_cfg.hold_legal_loss_weight) > 0.0
         or float(run_cfg.hold_end_active_loss_weight) > 0.0
+        or float(run_cfg.stream_entry_jump_weight) > 0.0
+        or float(run_cfg.downbeat_jump_weight) > 0.0
     ):
         first_param = next(model.parameters(), None)
         cache_dev = first_param.device if first_param is not None else target_device
         if float(run_cfg.note_kind_aux_loss_weight) > 0.0:
             losses._get_note_kind_tables(cache_dev)
+        if (
+            float(run_cfg.stream_entry_jump_weight) > 0.0
+            or float(run_cfg.downbeat_jump_weight) > 0.0
+        ):
+            losses_jump_ctx._get_is_jump_lut(cache_dev)
         if (
             float(run_cfg.train_ss_prob) > 0.0
             or float(run_cfg.jump_phrase_ss_boost) > 0.0

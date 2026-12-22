@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import dataclasses
+import math
 from typing import Any
 
 from stepcovnet.core import serde as _serde
@@ -279,7 +280,16 @@ class SelectionRunConfig(_serde.DataclassConfigMixin):
             1.0,
             inclusive_high=True,
         )
+        for _w_name in ("stream_entry_jump_weight", "downbeat_jump_weight"):
+            _w_val = float(getattr(self, _w_name))
+            if not math.isfinite(_w_val) or _w_val < 0.0:
+                raise ValueError(f"{_w_name} must be finite and >= 0.0, got {_w_val!r}")
         self.stage1_grid_drop_prob = float(self.stage1_grid_drop_prob)
+        if not math.isfinite(self.stage1_grid_drop_prob):
+            raise ValueError(
+                "stage1_grid_drop_prob must be finite and in [0.0, 1.0), "
+                f"got {self.stage1_grid_drop_prob!r}"
+            )
         _serde.require_in_range(
             "stage1_grid_drop_prob",
             self.stage1_grid_drop_prob,
