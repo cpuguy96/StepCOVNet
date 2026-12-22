@@ -202,6 +202,7 @@ scripts/*
 !scripts/audit_corpus_diversity.py
 !scripts/audit_coverage_ratchet.py
 !scripts/audit_generated_charts.py
+!scripts/audit_magic_math.py
 !scripts/audit_pragma_hygiene.py
 !scripts/audit_test_mocks.py
 !scripts/backfill_rolls.py

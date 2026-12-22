@@ -417,6 +417,11 @@ def main(argv: list[str] | None = None) -> None:
         help="Skip scripts/audit_pragma_hygiene.py ratchet check.",
     )
     parser.add_argument(
+        "--skip-magic-math",
+        action="store_true",
+        help="Skip scripts/audit_magic_math.py AST check.",
+    )
+    parser.add_argument(
         "--skip-pyright",
         action="store_true",
         help="Skip pyright type check",
@@ -601,6 +606,14 @@ def main(argv: list[str] | None = None) -> None:
             _run_step(
                 "Pragma hygiene ratchet (scripts/audit_pragma_hygiene.py)",
                 [str(python), "scripts/audit_pragma_hygiene.py"],
+                cwd=root,
+                env=base_env,
+            )
+
+        if not args.skip_magic_math:
+            _run_step(
+                "Magic math constant AST gate (scripts/audit_magic_math.py)",
+                [str(python), "scripts/audit_magic_math.py"],
                 cwd=root,
                 env=base_env,
             )

@@ -254,3 +254,56 @@ class PerfInvariantsTest(unittest.TestCase):
             (pathlib.Path.home() / ".cache").resolve(strict=False),
             msg="tests/conftest.py must isolate XDG_CACHE_HOME so pytest never pollutes ~/.cache/stepcovnet",
         )
+
+    def test_meta_stacker_stage1_aux_cpu_gpu_share_named_constants(self) -> None:
+        """CPU and GPU meta-stacker feature extractors must share named constants."""
+        import ast
+
+        from stepcovnet.stacking.meta_stacker import gpu_refine
+        from stepcovnet.stacking.meta_stacker_features import (
+            chart_features,
+            groups,
+            stage1_aux,
+            step_features,
+        )
+        from stepcovnet.stacking.meta_stacker_features import (
+            constants as feat_const,
+        )
+
+        # Verify direct binding equality between GPU refine and single-source constants.
+        self.assertEqual(gpu_refine.AUX_PROB_EPS, feat_const.AUX_PROB_EPS)
+        self.assertEqual(gpu_refine.AUX_LOGIT_SCALE, feat_const.AUX_LOGIT_SCALE)
+        self.assertEqual(gpu_refine.STAGE2A_LOGP_MIN, feat_const.STAGE2A_LOGP_MIN)
+        self.assertEqual(gpu_refine.STAGE2A_LOGIT_MAX, feat_const.STAGE2A_LOGIT_MAX)
+        self.assertEqual(gpu_refine.META_PROB_EPS, feat_const.META_PROB_EPS)
+        self.assertEqual(gpu_refine.META_NORM_EPS, feat_const.META_NORM_EPS)
+        self.assertEqual(gpu_refine.META_VAR_EPS, feat_const.META_VAR_EPS)
+        self.assertEqual(
+            gpu_refine._LOG_N_ACTIVE_NOTE_KINDS, feat_const._LOG_N_ACTIVE_NOTE_KINDS
+        )
+
+        # Verify no duplicated raw numeric eps/clamp/scale literals via AST inspection.
+        def _float_literals(mod: object) -> set[float]:
+            tree = ast.parse(inspect.getsource(mod))
+            return {
+                float(node.value)
+                for node in ast.walk(tree)
+                if isinstance(node, ast.Constant) and isinstance(node.value, float)
+            }
+
+        banned_aux_values = {12.0, 6.0, 1e-5, 1e-9, 1e-12, 1e-6}
+        for mod in (gpu_refine, stage1_aux):
+            found = _float_literals(mod) & banned_aux_values
+            self.assertEqual(
+                found,
+                set(),
+                msg=f"{mod.__name__} duplicated raw literal(s) {sorted(found)!r} instead of meta_stacker_features.constants",
+            )
+        banned_eps_values = {1e-9, 1e-12, 1e-6}
+        for mod in (chart_features, step_features, groups):
+            found = _float_literals(mod) & banned_eps_values
+            self.assertEqual(
+                found,
+                set(),
+                msg=f"{mod.__name__} duplicated raw literal(s) {sorted(found)!r} instead of meta_stacker_features.constants",
+            )

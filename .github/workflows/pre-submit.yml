@@ -53,6 +53,9 @@ jobs:
       - name: Pragma hygiene ratchet
         run: python scripts/audit_pragma_hygiene.py
 
+      - name: Magic math constant AST gate
+        run: python scripts/audit_magic_math.py
+
       - name: Pyright type check
         run: |
           pyright --pythonpath "$(which python)" --outputjson > "${RUNNER_TEMP}/pyright.json" || true

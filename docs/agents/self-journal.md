@@ -45,6 +45,7 @@ Create `docs/agents/journal/YYYY-MM-DD/JRN-YYYYMMDD-NN.md` (with frontmatter or 
 
 | ID | Timestamp | Category | Title |
 | -- | --------- | -------- | ----- |
+| [JRN-20261222-03](journal/2026-12-22/JRN-20261222-03.md) | 2026-12-22 01:40:23 | steering | Add catalog-independent magic-float AST gate in pre_submit/CI and deduplicate CPU/GPU MetaStacker constants |
 | [JRN-20261222-02](journal/2026-12-22/JRN-20261222-02.md) | 2026-12-22 01:18:00 | steering | Bound StepCOVNet SSD caches, isolate pytest XDG cache, auto-sync ext4 clone, and codify verified WSL2 VHDX reclaim |
 | [JRN-20261222-01](journal/2026-12-22/JRN-20261222-01.md) | 2026-12-22 02:05:30 | steering | Auto-authenticate check_github_ci via git credential fill, strip cross-host redirect auth, and skip green-job annotation storms on failed runs |
 | [JRN-20261221-03](journal/2026-12-21/JRN-20261221-03.md) | 2026-12-21 23:35:00 | steering | Autonomous WSL2 /mnt/* 9P EIO ext4 recovery and multi-worker pytest RAM cap |
@@ -64,5 +65,4 @@ Create `docs/agents/journal/YYYY-MM-DD/JRN-YYYYMMDD-NN.md` (with frontmatter or 
 | [JRN-20261217-01](journal/2026-12-17/JRN-20261217-01.md) | 2026-12-17T14:52:00-06:00 | steering | Keep pure "what now?"/"what's next?" orientation turns read-only until "do it" (exempt in rsi_hook.py + continuous-rsi.md + whats-next) |
 | [JRN-20261216-02](journal/2026-12-16/JRN-20261216-02.md) | 2026-12-16T22:20:07-06:00 | steering | Promote autoresearch experiment rigor into non-autoresearch research sessions |
 | [JRN-20261216-01](journal/2026-12-16/JRN-20261216-01.md) | 2026-12-16T13:59:00Z | steering | Require zero-context Pro subagent audit for own edits/runs & guard pre_submit against OOM-killing local training |
-| [JRN-20261215-04](journal/2026-12-15/JRN-20261215-04.md) | 2026-12-16T05:36:00Z | steering | Independent Neon pipeline audit fixes & mechanical pre-launch Champion config-diff gate |
 *(Older entries archived in [journal/INDEX_ARCHIVE.md](journal/INDEX_ARCHIVE.md).)*

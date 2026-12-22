@@ -6,6 +6,7 @@ Back to [self-journal.md](../self-journal.md).
 
 | ID | Timestamp | Category | Title |
 | -- | --------- | -------- | ----- |
+| [JRN-20261215-04](2026-12-15/JRN-20261215-04.md) | 2026-12-16T05:36:00Z | steering | Independent Neon pipeline audit fixes & mechanical pre-launch Champion config-diff gate |
 | [JRN-20261215-03](2026-12-15/JRN-20261215-03.md) | 2026-12-15T15:46:00Z | steering | Lock single-source perf policies and cross-module invariants against recurring regressions |
 | [JRN-20261215-02](2026-12-15/JRN-20261215-02.md) | 2026-12-15T15:12:30Z | steering | Remove --ignore-tags from watch_run_perf and forbid anomaly watcher tag suppression |
 | [JRN-20261215-01](2026-12-15/JRN-20261215-01.md) | 2026-12-15T14:32:00Z | steering | Enforce Colab exec OS timeouts, watcher log-stall detection, and anomaly re-attachment |

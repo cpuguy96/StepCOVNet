@@ -107,6 +107,7 @@ class PreSubmitTest(unittest.TestCase):
             "--skip-file-size",
             "--skip-mock-hygiene",
             "--skip-pragma-hygiene",
+            "--skip-magic-math",
             "--skip-pyright",
         ]
         with (
@@ -144,6 +145,7 @@ class PreSubmitTest(unittest.TestCase):
             "--skip-file-size",
             "--skip-mock-hygiene",
             "--skip-pragma-hygiene",
+            "--skip-magic-math",
             "--skip-test-diff-check",
         ]
         with (
@@ -289,6 +291,7 @@ class PreSubmitTest(unittest.TestCase):
                     "--skip-file-size",
                     "--skip-mock-hygiene",
                     "--skip-pragma-hygiene",
+                    "--skip-magic-math",
                     "--skip-pyright",
                     "--skip-nbmake",
                     "--skip-test-diff-check",
@@ -325,6 +328,7 @@ class PreSubmitTest(unittest.TestCase):
                     "--skip-file-size",
                     "--skip-mock-hygiene",
                     "--skip-pragma-hygiene",
+                    "--skip-magic-math",
                     "--skip-pyright",
                     "--skip-nbmake",
                     "--skip-test-diff-check",
@@ -379,6 +383,7 @@ class PreSubmitTest(unittest.TestCase):
                     "--skip-file-size",
                     "--skip-mock-hygiene",
                     "--skip-pragma-hygiene",
+                    "--skip-magic-math",
                     "--skip-pyright",
                     "--skip-nbmake",
                     "--skip-test-diff-check",
@@ -416,6 +421,7 @@ class PreSubmitTest(unittest.TestCase):
             "--skip-file-size",
             "--skip-mock-hygiene",
             "--skip-pragma-hygiene",
+            "--skip-magic-math",
             "--skip-pyright",
             "--skip-nbmake",
             "--skip-test-diff-check",
@@ -482,6 +488,7 @@ class PreSubmitTest(unittest.TestCase):
             "--skip-file-size",
             "--skip-mock-hygiene",
             "--skip-pragma-hygiene",
+            "--skip-magic-math",
             "--skip-pyright",
             "--skip-nbmake",
             "--skip-test-diff-check",
@@ -643,6 +650,7 @@ class PreSubmitTest(unittest.TestCase):
                 ["/usr/bin/python3", "scripts/audit_file_sizes.py", "--changed"],
                 ["/usr/bin/python3", "scripts/audit_test_mocks.py"],
                 ["/usr/bin/python3", "scripts/audit_pragma_hygiene.py"],
+                ["/usr/bin/python3", "scripts/audit_magic_math.py"],
             ],
         )
 
@@ -657,6 +665,7 @@ class PreSubmitTest(unittest.TestCase):
                     "--skip-file-size",
                     "--skip-mock-hygiene",
                     "--skip-pragma-hygiene",
+                    "--skip-magic-math",
                     "--skip-pyright",
                     "--skip-test-diff-check",
                     "--python",
@@ -678,6 +687,7 @@ class PreSubmitTest(unittest.TestCase):
             "--skip-file-size",
             "--skip-mock-hygiene",
             "--skip-pragma-hygiene",
+            "--skip-magic-math",
             "--skip-pyright",
             "--skip-nbmake",
             "--skip-test-diff-check",
@@ -837,6 +847,7 @@ class PreSubmitTest(unittest.TestCase):
             "--skip-file-size",
             "--skip-mock-hygiene",
             "--skip-pragma-hygiene",
+            "--skip-magic-math",
             "--skip-pyright",
             "--skip-nbmake",
             "--skip-test-diff-check",
