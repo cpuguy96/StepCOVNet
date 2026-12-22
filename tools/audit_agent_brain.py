@@ -148,8 +148,6 @@ def _broken_relative_links(
         ):
             continue
         target_part = href.split("#", 1)[0].strip()
-        if not target_part:
-            continue
         resolved = (source_path.parent / target_part).resolve()
         if not resolved.is_relative_to(repo_resolved) or not resolved.exists():
             broken.add(href)

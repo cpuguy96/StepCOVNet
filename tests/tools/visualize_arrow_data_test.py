@@ -143,3 +143,144 @@ class WriteSummaryCorrelationTest(unittest.TestCase):
                 summary,
                 msg=f"Note kind label {label!r} should appear in counts table",
             )
+
+    def test_main_and_empty_summary_paths(self) -> None:
+        import tempfile
+        from unittest import mock
+
+        import matplotlib
+
+        matplotlib.use("Agg")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            out_dir = pathlib.Path(tmp) / "out"
+            with mock.patch(
+                "sys.argv",
+                [
+                    "visualize_arrow_data.py",
+                    "--data_dir",
+                    str(TEST_DATA_DIR),
+                    "--output_dir",
+                    str(out_dir),
+                    "--no_show",
+                ],
+            ):
+                self.assertEqual(viz.main(), 0)
+            self.assertTrue((out_dir / "summary.txt").is_file())
+
+            empty_dir = pathlib.Path(tmp) / "empty"
+            empty_dir.mkdir()
+            with mock.patch(
+                "sys.argv",
+                ["visualize_arrow_data.py", "--data_dir", str(empty_dir), "--no_show"],
+            ):
+                self.assertEqual(viz.main(), 2)
+
+            empty_agg = {
+                "n_songs": 0,
+                "n_charts": 0,
+                "n_steps": 0,
+                "valid_charts": 0,
+                "invalid_charts": 0,
+                "all_arrow_codes": np.array([], dtype=np.int64),
+                "all_note_kinds": np.array([], dtype=np.int64),
+                "all_chord_sizes": np.array([], dtype=np.int64),
+                "steps_per_chart": np.array([], dtype=np.int64),
+                "violation_counts": np.array([], dtype=np.int32),
+                "column_activity": np.zeros(4, dtype=np.int64),
+                "bpms": np.array([], dtype=np.float64),
+                "chart_durations": np.array([], dtype=np.float64),
+                "inter_step_intervals": np.array([], dtype=np.float64),
+                "steps_per_second": np.array([], dtype=np.float64),
+                "per_step_time_norm": np.array([], dtype=np.float64),
+                "per_step_note_kind": np.array([], dtype=np.int64),
+                "per_step_interval": np.array([np.nan], dtype=np.float64),
+                "per_step_chord_size": np.array([], dtype=np.int64),
+            }
+            s_empty = viz.write_summary(empty_agg, output_path=None)
+            self.assertIn("N/A (no per-step data)", s_empty)
+            self.assertIn("N/A (no intervals)", s_empty)
+            empty_agg.pop("per_step_interval")
+            self.assertIn(
+                "interval bin x note kind): N/A",
+                viz.write_summary(empty_agg, output_path=None),
+            )
+            # Cover _parse_bpm error, _chord_sizes empty/zero, collect_aggregates bad chart & 1-step chart,
+            # and write_summary with violations.
+            self.assertIsNone(viz._parse_bpm(str(pathlib.Path(tmp) / "no_chart.txt")))
+            self.assertEqual(viz._chord_sizes(np.array([0, 0])).size, 0)
+            self.assertEqual(viz._cramers_v(np.array([[1.0, 2.0]])), 0.0)
+            data_edge = pathlib.Path(tmp) / "edge_data"
+            song_a = data_edge / "a"
+            song_a.mkdir(parents=True)
+            (song_a / "a.ogg").write_bytes(b"")
+            (song_a / "a.txt").write_text("bad chart\n", encoding="utf-8")
+            song_b = data_edge / "b"
+            song_b.mkdir(parents=True)
+            (song_b / "b.ogg").write_bytes(b"")
+            (song_b / "b.txt").write_text(
+                "TITLE B\nBPM 120\n0.5 0\n0.6 128\n", encoding="utf-8"
+            )
+            with (
+                mock.patch.object(
+                    viz.pairing,
+                    "list_audio_chart_pairs",
+                    return_value=[
+                        ("a.ogg", str(song_a / "a.txt")),
+                        ("b.ogg", str(song_b / "b.txt")),
+                    ],
+                    autospec=True,
+                ),
+                mock.patch.object(
+                    viz.charts,
+                    "parse_step_chart",
+                    side_effect=[
+                        ValueError("bad"),
+                        (np.array([0.5]), np.array([0])),
+                    ],
+                    autospec=True,
+                ),
+                mock.patch.object(
+                    viz.metrics,
+                    "compute_chart_validity_violations",
+                    return_value=(2, 0, []),
+                    autospec=True,
+                ),
+            ):
+                agg_e = viz.collect_aggregates(str(data_edge))
+                assert agg_e is not None
+                s_v = viz.write_summary(agg_e, output_path=None)
+                self.assertIn("Mean violations per chart", s_v)
+            # Also cover main() without --output_dir.
+            with mock.patch(
+                "sys.argv",
+                [
+                    "visualize_arrow_data.py",
+                    "--data_dir",
+                    str(TEST_DATA_DIR),
+                    "--no_show",
+                ],
+            ):
+                self.assertEqual(viz.main(), 0)
+            # Chart with missing BPM and empty steps (n_steps=0).
+            song_c = data_edge / "c"
+            song_c.mkdir(parents=True)
+            (song_c / "c.ogg").write_bytes(b"")
+            (song_c / "c.txt").write_text("TITLE C\nNOTBPM\n", encoding="utf-8")
+            with (
+                mock.patch.object(
+                    viz.pairing,
+                    "list_audio_chart_pairs",
+                    return_value=[("c.ogg", str(song_c / "c.txt"))],
+                    autospec=True,
+                ),
+                mock.patch.object(
+                    viz.charts,
+                    "parse_step_chart",
+                    return_value=(np.array([]), np.array([], dtype=np.int32)),
+                    autospec=True,
+                ),
+            ):
+                agg_c = viz.collect_aggregates(str(data_edge))
+                assert agg_c is not None
+                self.assertEqual(agg_c["bpms"].size, 0)

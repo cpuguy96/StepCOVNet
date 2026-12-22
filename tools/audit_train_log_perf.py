@@ -287,51 +287,6 @@ def _find_ratchet_baseline_details(
     return best_name, best_ms, float(cur_ms_per_sample) / best_ms, best_gpu_s
 
 
-def _find_ratchet_baseline(
-    log_path: pathlib.Path,
-    *,
-    meta_stage: str | None,
-    meta_device: str | None,
-    meta_gpu_name: str | None,
-    cur_params: int | None,
-    cur_med_gpu_s: float,
-    cur_ms_per_sample: float | None,
-    baseline_log_path: str | pathlib.Path | None,
-    compare_dir: str | pathlib.Path | None,
-    auto_ratchet: bool,
-) -> tuple[str | None, float | None, float | None]:
-    """Compare a run against an explicit baseline or fastest comparable sibling.
-
-    Args:
-        log_path: Current audited ``train.log`` path.
-        meta_stage: Parsed ``[perf-meta]`` stage label.
-        meta_device: Parsed ``[perf-meta]`` device type.
-        meta_gpu_name: Parsed ``[perf-meta]`` GPU device name.
-        cur_params: Parsed parameter count of the current model.
-        cur_med_gpu_s: Median steady-state GPU seconds for the current log.
-        cur_ms_per_sample: Current milliseconds per training sample, if known.
-        baseline_log_path: Optional explicit baseline ``train.log`` path.
-        compare_dir: Optional directory containing sibling ``<run>/train.log`` dirs.
-        auto_ratchet: Whether to scan comparable siblings when no baseline is given.
-
-    Returns:
-        ``(best_run_name, best_metric_val, cur_over_best_ratio)`` tuple.
-    """
-    best_name, best_metric, ratio, _best_gpu = _find_ratchet_baseline_details(
-        log_path,
-        meta_stage=meta_stage,
-        meta_device=meta_device,
-        meta_gpu_name=meta_gpu_name,
-        cur_params=cur_params,
-        cur_med_gpu_s=cur_med_gpu_s,
-        cur_ms_per_sample=cur_ms_per_sample,
-        baseline_log_path=baseline_log_path,
-        compare_dir=compare_dir,
-        auto_ratchet=auto_ratchet,
-    )
-    return best_name, best_metric, ratio
-
-
 def audit_train_log_perf(
     log_path: str | pathlib.Path,
     *,

@@ -205,3 +205,80 @@ def test_struct_bar_cli_serial_parallel_skip_and_fail(tmp_path: pathlib.Path) ->
         ]
     )
     assert rc_coll == 0
+
+
+def test_struct_bar_worker_init_and_none_beat_times_fallback(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from unittest import mock
+
+    # Cover _init_worker (163-169) via ProcessPoolExecutor initializer on a fake executor.
+    a0, c0 = _write_song(tmp_path, "s_init_0", with_inputs=True)
+    a1, c1 = _write_song(tmp_path, "s_init_1", with_inputs=True)
+    out_dir = tmp_path / "out_init"
+    for key in (
+        "OMP_NUM_THREADS",
+        "OPENBLAS_NUM_THREADS",
+        "MKL_NUM_THREADS",
+        "NUMEXPR_NUM_THREADS",
+    ):
+        monkeypatch.delenv(key, raising=False)
+
+    class _SyncPool:
+        def __init__(self, *, max_workers: int, initializer: object) -> None:
+            del max_workers
+            assert callable(initializer)
+            initializer()
+
+        def __enter__(self) -> _SyncPool:
+            return self
+
+        def __exit__(self, *args: object) -> None:
+            pass
+
+        def submit(self, fn: object, *args: object) -> object:
+            import concurrent.futures
+
+            fut: concurrent.futures.Future[object] = concurrent.futures.Future()
+            assert callable(fn)
+            fut.set_result(fn(*args))
+            return fut
+
+    with mock.patch.object(
+        struct_bar_extract_cli.concurrent.futures,
+        "ProcessPoolExecutor",
+        new=_SyncPool,
+    ):
+        rc_init = struct_bar_extract_cli.main(
+            [
+                "--audio_paths",
+                a0,
+                a1,
+                "--chart_paths",
+                c0,
+                c1,
+                "--out_dir",
+                str(out_dir),
+                "--workers",
+                "2",
+            ]
+        )
+    assert rc_init == 0
+    assert (out_dir / "s_init_0.struct_bar.npy").is_file()
+
+    # Cover skip_reason != None (198) via invalid non-positive BPM in chart JSON.
+    a2, c2 = _write_song(tmp_path, "s_badbpm", with_inputs=True, bpm=-1.0)
+    rc_skip = struct_bar_extract_cli.main(
+        [
+            "--audio_paths",
+            a2,
+            "--chart_paths",
+            c2,
+            "--out_dir",
+            str(out_dir),
+            "--workers",
+            "1",
+        ]
+    )
+    assert rc_skip == 0
+    assert not (out_dir / "s_badbpm.struct_bar.npy").exists()

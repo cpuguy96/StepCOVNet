@@ -193,10 +193,6 @@ class CudaAsyncBatchPrefetcher(Iterator[Any]):
     def _transfer_batch(
         self, raw_batch: tuple[Any, ...], slot: int
     ) -> tuple[tuple[Any, ...], torch.cuda.Event]:
-        prev_ev = self._slot_events[slot]
-        if prev_ev is not None:
-            prev_ev.synchronize()
-
         raw_inputs = dict(raw_batch[0])
         raw_slots = raw_batch[1]
         raw_mask = raw_batch[2]
@@ -293,8 +289,7 @@ class CudaAsyncBatchPrefetcher(Iterator[Any]):
             if isinstance(val, torch.Tensor):
                 val.record_stream(compute_stream)
         for item in gpu_batch[1:]:
-            if isinstance(item, torch.Tensor):
-                item.record_stream(compute_stream)
+            item.record_stream(compute_stream)
         return gpu_batch
 
     def close(self) -> None:

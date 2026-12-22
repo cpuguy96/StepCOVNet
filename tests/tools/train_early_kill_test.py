@@ -208,3 +208,20 @@ def test_cli_json_and_backtest_and_errors(capsys: pytest.CaptureFixture[str]) ->
             train_early_kill.evaluate_early_kill(
                 train_early_kill.parse_stage1_logs([log]), mode="invalid"
             )
+
+        # Cover missing_ep5, ep5_collapse, collapse12, missing_ep5_and_ep12, text backtest & text CLI.
+        empty_log = _write_log(root / "empty.log", [])
+        assert train_early_kill.main(["--log", str(empty_log), "--mode", "ep5"]) == 0
+        assert train_early_kill.main(["--log", str(empty_log), "--mode", "2stage"]) == 0
+        c5_path = root / "experiments" / "colab" / "s1_collapse5" / "train.log"
+        c5_path.parent.mkdir(parents=True, exist_ok=True)
+        c5_log = _write_log(
+            c5_path,
+            [_ep_line(3, 30, 1.0, 0.25), _ep_line(5, 30, 1.0, 0.25)],
+        )
+        assert train_early_kill.main(["--log", str(c5_log), "--mode", "2stage"]) == 2
+        c12_log = _write_log(root / "c12.log", [_ep_line(12, 30, 0.7, 0.25)])
+        assert train_early_kill.main(["--log", str(c12_log), "--mode", "2stage"]) == 2
+        assert train_early_kill.main(["--backtest", "--repo-root", str(root)]) == 0
+        out_bt = capsys.readouterr().out
+        assert "KILL" in out_bt

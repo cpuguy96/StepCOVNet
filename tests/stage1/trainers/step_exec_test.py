@@ -177,6 +177,7 @@ class StepExecTest(unittest.TestCase):
             amax_calls += 1
             return orig_amax(self_t, *args, **kwargs)  # type: ignore[arg-type]
 
+        _orig_zeros = torch.zeros
         with (
             mock.patch.object(
                 step_exec,
@@ -227,6 +228,7 @@ class StepExecTest(unittest.TestCase):
             any_calls += 1
             return orig_any(self_t, *args, **kwargs)  # type: ignore[arg-type]
 
+        _orig_zeros = torch.zeros
         with (
             mock.patch.object(
                 step_exec,
@@ -264,3 +266,357 @@ class StepExecTest(unittest.TestCase):
             )
         self.assertEqual(any_calls, 0)
         self.assertTrue(bool((captured_hdur[0] == -100).all().item()))
+
+    def test_compute_batch_loss_aug_fused_fallback_and_grad_scaler(self) -> None:
+        from unittest import mock
+
+        from stepcovnet import runtime
+
+        exp = config.ItgptExperimentConfig(
+            dataset=config.ItgptDatasetConfig(
+                training_index_path="dummy.json",
+                audio_feature_type="mert",
+                n_frames_per_beat=24,
+                max_beats=64,
+                batch_size=1,
+                difficulty_source="density",
+            ),
+            model=config.ItgptModelConfig(
+                model_arch="conformer",
+                d_model=16,
+                n_heads=2,
+                n_enc_layers=1,
+                cnn_hidden=4,
+            ),
+            run=config.ItgptRunConfig(
+                epoch=1,
+                steps_per_epoch=1,
+                low_density_pos_boost=1.5,
+                rdrop_kl_weight=0.0,
+            ),
+        )
+        import dataclasses
+
+        mdl = model_builder.build_model(exp, feature_dim=16)
+        crit = models.ItgptPlacementLoss()
+        flags = dataclasses.replace(
+            loss_step.compute_loss_flags(exp),
+            tempo_octave_aug_prob=1.0,
+            beat_grid_jitter_max_frames=1,
+        )
+        bufs = loss_step.build_criterion_buffers(crit, mdl)
+        callables = loss_step.build_step_callables(
+            mdl,
+            crit,
+            flags,
+            target_device=torch.device("cpu"),
+            eval_model=mdl,
+            forward_logits_fn=mdl.forward_logits,
+            forward_aux_fn=mdl.forward_with_aux,
+            forward_hold_fn=None,
+            buffers=bufs,
+        )
+        inputs = {
+            "audio": torch.ones((1, 4, 24, 16), dtype=torch.float32),
+            "bpm": torch.tensor([[120.0]], dtype=torch.float32),
+            "difficulty": torch.tensor([[1.0]], dtype=torch.float32),
+            "song_progress": torch.zeros((1, 4, 2), dtype=torch.float32),
+        }
+        slots = torch.zeros((1, 4, 48), dtype=torch.float32)
+        mask = torch.ones((1, 4), dtype=torch.float32)
+        sub_off = torch.zeros((1, 4, 48), dtype=torch.float32)
+        hdur = torch.full((1, 4, 48), -100, dtype=torch.long)
+
+        # Fused TPU fallback (315-326) + tempo octave + jitter via beat_grid_jitter_fn.
+        def _boom(*_a: object, **_kw: object) -> torch.Tensor:
+            raise RuntimeError("fused boom")
+
+        holder: list[object] = [_boom]
+        loss = step_exec.compute_batch_loss(
+            inputs=inputs,
+            slots=slots,
+            mask=mask,
+            hold_slots=None,
+            teacher_probs=None,
+            teacher_mask=None,
+            flags=flags,
+            callables=callables,
+            buffers=bufs,
+            target_device=torch.device("cpu"),
+            is_tpu=False,
+            amp_dtype=None,
+            self_cond_rng=random.Random(0),
+            forward_and_loss_holder=holder,
+            subslot_offsets=sub_off,
+            hold_dur_targets=hdur,
+            training=True,
+        )
+        self.assertIsNone(holder[0])
+        self.assertEqual(loss.ndim, 0)
+
+        # Fallback jitter (callables.beat_grid_jitter_fn is None) (149-160).
+        no_jit_callables = loss_step.CompiledStepCallables(
+            eval_model=mdl,
+            forward_logits_fn=mdl.forward_logits,
+            forward_aux_fn=mdl.forward_with_aux,
+            forward_hold_fn=None,
+            loss_from_outputs_fn=callables.loss_from_outputs_fn,
+            rdrop_tail_fn=callables.rdrop_tail_fn,
+            forward_and_loss_fn=None,
+            self_cond_step_fn=callables.self_cond_step_fn,
+            val_criterion_fn=crit,
+            beat_grid_jitter_fn=None,
+        )
+        loss2 = step_exec.compute_batch_loss(
+            inputs=inputs,
+            slots=slots,
+            mask=mask,
+            hold_slots=None,
+            teacher_probs=None,
+            teacher_mask=None,
+            flags=flags,
+            callables=no_jit_callables,
+            buffers=bufs,
+            target_device=torch.device("cpu"),
+            is_tpu=False,
+            amp_dtype=None,
+            self_cond_rng=random.Random(0),
+            forward_and_loss_holder=[None],
+            subslot_offsets=sub_off,
+            hold_dur_targets=hdur,
+            training=True,
+        )
+        self.assertEqual(loss2.ndim, 0)
+
+        # run_train_epoch with use_grad_scaler=True (571, 586-590), clipnorm=0.0,
+        # and grad_accum=2 + is_tpu sync mark_step (635).
+        opt = model_builder.build_optimizer(mdl, exp.run)
+        fake_scaler = mock.Mock(spec=["scale", "unscale_", "step", "update"])
+        fake_scaler.scale.side_effect = lambda x: x
+        batch = (
+            {
+                **inputs,
+                "_teacher_probs": torch.zeros((1, 4, 48), dtype=torch.float32),
+                "_teacher_mask": torch.ones((1, 4), dtype=torch.float32),
+                "_subslot_offsets": sub_off,
+                "_hold_dur_targets": hdur,
+            },
+            slots,
+            mask,
+        )
+        step_exec.run_train_epoch(
+            epoch_num=1,
+            steps_per_epoch=1,
+            train_iter=iter([batch]),
+            raw_model=mdl,
+            optimizer=opt,
+            scaler=fake_scaler,
+            ema=None,
+            experiment=exp,
+            flags=flags,
+            callables=callables,
+            buffers=bufs,
+            forward_and_loss_holder=[None],
+            target_device=torch.device("cpu"),
+            is_tpu=False,
+            amp_dtype=None,
+            audio_dtype=torch.float32,
+            use_grad_scaler=True,
+            silence_neg_prob=0.0,
+            silence_rng=random.Random(1),
+            self_cond_rng=random.Random(2),
+            grad_accum=1,
+            clipnorm=1.0,
+            tpu_sync_every=1,
+            global_step=0,
+        )
+        fake_scaler.step.assert_called_once_with(opt)
+        fake_scaler.update.assert_called_once_with()
+        # clipnorm=0.0 + is_tpu=True with grad_accum=2 (601, 635).
+        with mock.patch.object(runtime, "mark_step", autospec=True) as ms:
+            step_exec.run_train_epoch(
+                epoch_num=1,
+                steps_per_epoch=2,
+                train_iter=iter([batch, batch]),
+                raw_model=mdl,
+                optimizer=opt,
+                scaler=fake_scaler,
+                ema=None,
+                experiment=exp,
+                flags=flags,
+                callables=callables,
+                buffers=bufs,
+                forward_and_loss_holder=[None],
+                target_device=torch.device("cpu"),
+                is_tpu=True,
+                amp_dtype=None,
+                audio_dtype=torch.float32,
+                use_grad_scaler=False,
+                silence_neg_prob=0.0,
+                silence_rng=random.Random(1),
+                self_cond_rng=random.Random(2),
+                grad_accum=2,
+                clipnorm=0.0,
+                tpu_sync_every=1,
+                global_step=0,
+            )
+            self.assertTrue(ms.called)
+
+        # use_grad_scaler=True with clipnorm=0.0 (586->589).
+        step_exec.run_train_epoch(
+            epoch_num=1,
+            steps_per_epoch=1,
+            train_iter=iter([batch]),
+            raw_model=mdl,
+            optimizer=opt,
+            scaler=fake_scaler,
+            ema=None,
+            experiment=exp,
+            flags=flags,
+            callables=callables,
+            buffers=bufs,
+            forward_and_loss_holder=[None],
+            target_device=torch.device("cpu"),
+            is_tpu=False,
+            amp_dtype=None,
+            audio_dtype=torch.float32,
+            use_grad_scaler=True,
+            silence_neg_prob=0.0,
+            silence_rng=random.Random(1),
+            self_cond_rng=random.Random(2),
+            grad_accum=1,
+            clipnorm=0.0,
+            tpu_sync_every=1,
+            global_step=0,
+        )
+
+        # R-Drop + self-cond + remasked_pair + is_tpu=True (46, 211->224, 222-223).
+        flags_rd = dataclasses.replace(
+            flags,
+            tempo_octave_aug_prob=0.0,
+            beat_grid_jitter_max_frames=0,
+            rdrop_kl_weight=0.1,
+            self_cond_prob=1.0,
+            self_cond_dropout=0.0,
+            self_cond_mask_top_ratio=0.5,
+            self_cond_masked_loss_weight=2.0,
+        )
+        loss_rd = step_exec.compute_batch_loss(
+            inputs=inputs,
+            slots=slots,
+            mask=mask,
+            hold_slots=None,
+            teacher_probs=None,
+            teacher_mask=None,
+            flags=flags_rd,
+            callables=no_jit_callables,
+            buffers=bufs,
+            target_device=torch.device("cpu"),
+            is_tpu=True,
+            amp_dtype=None,
+            self_cond_rng=random.Random(0),
+            forward_and_loss_holder=[None],
+            subslot_offsets=sub_off,
+            hold_dur_targets=hdur,
+            training=True,
+        )
+        self.assertEqual(loss_rd.ndim, 0)
+
+        # R-Drop + self-cond with self_cond_masked_loss_weight == 1.0 (211->224).
+        flags_rd_nw = dataclasses.replace(flags_rd, self_cond_masked_loss_weight=1.0)
+        loss_rd_nw = step_exec.compute_batch_loss(
+            inputs=inputs,
+            slots=slots,
+            mask=mask,
+            hold_slots=None,
+            teacher_probs=None,
+            teacher_mask=None,
+            flags=flags_rd_nw,
+            callables=no_jit_callables,
+            buffers=bufs,
+            target_device=torch.device("cpu"),
+            is_tpu=False,
+            amp_dtype=None,
+            self_cond_rng=random.Random(0),
+            forward_and_loss_holder=[None],
+            subslot_offsets=sub_off,
+            hold_dur_targets=hdur,
+            training=True,
+        )
+        self.assertEqual(loss_rd_nw.ndim, 0)
+
+        # Cover preloaded_on_device CUDA branch (462-475) and grad_norm is None (604->611).
+        cuda_dev = torch.device("cuda", 0)
+
+        class _MaskWithCudaDev:
+            device = cuda_dev
+
+        batch_pre = (
+            {
+                **inputs,
+                "_teacher_probs": torch.zeros((1, 4, 48), dtype=torch.float32),
+                "_teacher_mask": torch.ones((1, 4), dtype=torch.float32),
+                "_subslot_offsets": sub_off,
+                "_hold_dur_targets": hdur,
+            },
+            slots,
+            _MaskWithCudaDev(),
+        )
+        orig_compute = step_exec.compute_batch_loss
+
+        def _fake_compute(**kw: object) -> torch.Tensor:
+            return orig_compute(
+                **{
+                    **kw,
+                    "mask": mask,
+                    "target_device": torch.device("cpu"),
+                }  # type: ignore[arg-type]
+            )
+
+        _orig_zeros = torch.zeros
+        with (
+            mock.patch.object(
+                step_exec,
+                "compute_batch_loss",
+                side_effect=_fake_compute,
+                autospec=True,
+            ),
+            mock.patch.object(
+                runtime, "clip_grad_norm", return_value=None, autospec=True
+            ),
+            mock.patch.object(runtime, "optimizer_step", autospec=True),
+            mock.patch.object(
+                torch,
+                "zeros",
+                side_effect=lambda *a, **kw: _orig_zeros(
+                    *a, **{k: v for k, v in kw.items() if k != "device"}
+                ),
+                autospec=True,
+            ),
+        ):
+            step_exec.run_train_epoch(
+                epoch_num=1,
+                steps_per_epoch=1,
+                train_iter=iter([batch_pre]),
+                raw_model=mdl,
+                optimizer=opt,
+                scaler=fake_scaler,
+                ema=None,
+                experiment=exp,
+                flags=flags,
+                callables=callables,
+                buffers=bufs,
+                forward_and_loss_holder=[None],
+                target_device=cuda_dev,
+                is_tpu=False,
+                amp_dtype=None,
+                audio_dtype=torch.float32,
+                use_grad_scaler=False,
+                silence_neg_prob=0.0,
+                silence_rng=random.Random(1),
+                self_cond_rng=random.Random(2),
+                grad_accum=1,
+                clipnorm=1.0,
+                tpu_sync_every=1,
+                global_step=0,
+            )

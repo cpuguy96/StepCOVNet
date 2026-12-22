@@ -186,6 +186,28 @@ class CacheTest(unittest.TestCase):
                 )
             self.assertEqual(mock_to.call_count, 2)
 
+            # Cover CUDA empty_cache() in finally block (192).
+            with (
+                mock.patch.object(meta_mdl, "to", autospec=True),
+                mock.patch.object(
+                    cache.evaluation,
+                    "predict_charts_logits_batched",
+                    return_value=[arr],
+                    autospec=True,
+                ),
+                mock.patch.object(
+                    cache.torch.cuda, "empty_cache", autospec=True
+                ) as m_empty,
+            ):
+                cache.collect_single_model_chart_logits(
+                    meta_mdl,
+                    exp,
+                    [ch],
+                    blend_mode="logits",
+                    device=torch.device("cuda", 0),
+                )
+            m_empty.assert_called_once_with()
+
 
 if __name__ == "__main__":
     unittest.main()

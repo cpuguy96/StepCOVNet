@@ -119,7 +119,7 @@ def compute_axis_summary(
     if stale_alarm:
         if runs_since_improvement >= int(stale_lit_ceiling):
             escalation_tag = "[ESCALATE: LITERATURE-OR-CEILING]"
-        elif runs_since_improvement >= int(stale_window):
+        else:
             escalation_tag = "[ESCALATE: TIER-B/C]"
     return campaign_ratchet_io.RatchetAxisSummary(
         axis=axis,
@@ -422,6 +422,6 @@ def build_all_axes(
                     ceiling_info=ceilings.get(m.id),
                     stale_lit_ceiling=spec.stale_lit_ceiling,
                 )
-                if ax is not None:
-                    axes.append(ax)
+                assert ax is not None
+                axes.append(ax)
     return axes

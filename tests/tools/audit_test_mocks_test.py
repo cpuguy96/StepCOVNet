@@ -374,3 +374,38 @@ def test_unspecced_mocks_ratchet_and_legacy_baseline_default_zero(
     )
     updated = json.loads(baseline_path.read_text(encoding="utf-8"))
     assert "tests/other_test.py" not in updated["files"]
+
+
+def test_audit_test_mocks_edge_branches(tmp_path: pathlib.Path, capsys) -> None:
+    # Non-string constant in setattr, missing tests dir, non-dict baseline entry, --report.
+    sample = "\n".join(
+        [
+            "def t(monkeypatch, m, attr_name):",
+            "    monkeypatch.setattr(m, attr_name, 1)",
+            "    monkeypatch.setattr(m, name=attr_name)",
+            "    monkeypatch.setattr(m)",
+        ]
+    )
+    assert atm.scan_source(sample, "tests/dyn_test.py") == []
+    assert atm.iter_test_files(tmp_path / "no_tests") == []
+    bad_base = tmp_path / "base.json"
+    bad_base.write_text(json.dumps({"files": {"bad": "not-a-dict"}}), encoding="utf-8")
+    assert atm.load_baseline(bad_base) == {}
+    _write(
+        tmp_path / "tests" / "rep_test.py",
+        "from unittest.mock import Mock\ndef test_r():\n    Mock()\n",
+    )
+    assert (
+        atm.main(
+            [
+                "--repo-root",
+                str(tmp_path),
+                "--baseline",
+                str(tmp_path / "missing.json"),
+                "--report",
+            ]
+        )
+        == 1
+    )
+    assert "Top legacy mock-hygiene files:" in capsys.readouterr().out
+    assert atm.load_baseline(tmp_path / "does_not_exist.json") == {}

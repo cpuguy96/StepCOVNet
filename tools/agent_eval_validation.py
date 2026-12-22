@@ -306,7 +306,7 @@ def validate_local_suites(
                 errors.append(
                     f"{label}: owner {owner!r} does not match skill directory {path.parent.parent.name!r}"
                 )
-        elif owner_type == "rule":
+        else:
             if owner not in all_rule_files:
                 errors.append(f"{label}: unknown owner rule {owner!r}")
             elif f"{path.stem}.md" != owner:

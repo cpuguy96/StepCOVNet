@@ -503,6 +503,86 @@ class CampaignRatchetTest(unittest.TestCase):
         self.assertEqual(infer(None, "ddc_selection_fraxtil_orig"), "stage2")
         self.assertEqual(infer(None, "ddcl_r2"), "stage2")
 
+    def test_defaults_and_engine_remaining_branches(self) -> None:
+        sp = campaign_ratchet.load_harness_spec()
+        self.assertEqual(sp.find_metric("nonexistent_axis"), (None, ""))
+        eng = campaign_ratchet.campaign_ratchet_engine
+        # at_target=True when neither roofline_floor nor ratchet_kind sets target.
+        ax = eng.compute_axis_summary(
+            [("r1", 1.0)],
+            axis="x",
+            cohort="allpad",
+            label="X",
+            direction="max",
+            unit="",
+            roofline_floor=None,
+            ratchet_kind="none",
+            stale_window=1,
+            improvement_tol=0.1,
+        )
+        self.assertIsNotNone(ax)
+        assert ax is not None
+        self.assertTrue(ax.at_target)
+        # stale_window >= runs_since_improvement < stale_lit_ceiling hits TIER-B/C tag.
+        ax_esc = eng.compute_axis_summary(
+            [("r1", 0.5), ("r2", 0.5), ("r3", 0.5)],
+            axis="x",
+            cohort="allpad",
+            label="X",
+            direction="max",
+            unit="",
+            roofline_floor=0.9,
+            ratchet_kind="none",
+            stale_window=2,
+            stale_lit_ceiling=5,
+            improvement_tol=0.01,
+        )
+        self.assertIsNotNone(ax_esc)
+        assert ax_esc is not None
+        self.assertEqual(ax_esc.escalation_tag, "[ESCALATE: TIER-B/C]")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            b_p = root / "b.json"
+            a_p = root / "a.json"
+            b_p.write_text(
+                json.dumps(
+                    {
+                        "schema_version": campaign_ratchet.campaign_ratchet_io.GENERIC_METRICS_SCHEMA,
+                        "run_name": "before",
+                        "guardrails_pass": False,
+                        "metrics": {"e2e_score": 0.8},
+                    }
+                ),
+                encoding="utf-8",
+            )
+            a_p.write_text(
+                json.dumps(
+                    {
+                        "schema_version": campaign_ratchet.campaign_ratchet_io.GENERIC_METRICS_SCHEMA,
+                        "run_name": "after",
+                        "guardrails_pass": True,
+                        "metrics": {"e2e_score": 0.85},
+                    }
+                ),
+                encoding="utf-8",
+            )
+            diff = eng.compare_e2e_pareto(b_p, a_p)
+            self.assertIn("guardrails_pass", diff["improved_axes"])
+            with self.assertRaisesRegex(ValueError, "Failed to load"):
+                eng.compare_e2e_pareto(root / "missing.json", a_p)
+            # burn cohort with non-numeric value skipped in compute_all_axes.
+            axes_b = eng.build_all_axes(
+                e2e_grouped={"allpad": [], "ood": []},
+                train_runs=[],
+                burn={"eq_per_hr": "not-num"},
+                stale_window=3,
+                noise_tol=0.001,
+                explicit_tol=False,
+                ceilings={},
+                spec=sp,
+            )
+            self.assertEqual(axes_b, [])
+
 
 if __name__ == "__main__":
     unittest.main()

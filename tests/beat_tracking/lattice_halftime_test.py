@@ -118,12 +118,13 @@ class LatticeHalftimeTest(unittest.TestCase):
             )
         )
 
-        # Short envelope (<16 comb bins) no longer crashes and stays in [0, 1].
-        short_sym = lattice_halftime.two_beat_highband_symmetry(
-            ehi_s[:10], thi_s[:10], float(thi_s[1] - thi_s[0]), 100.0, 0, 32
+        # Short envelope (<16 comb bins) yields 0.0 symmetry safely.
+        self.assertEqual(
+            lattice_halftime.two_beat_highband_symmetry(
+                ehi_s[:10], thi_s[:10], float(thi_s[1] - thi_s[0]), 100.0, 0, 32
+            ),
+            0.0,
         )
-        self.assertGreaterEqual(short_sym, 0.0)
-        self.assertLessEqual(short_sym, 1.0)
 
         # Alternating even/odd high-band levels break 2-beat bar symmetry.
         y_asym = np.zeros(n_samp, dtype=np.float32)

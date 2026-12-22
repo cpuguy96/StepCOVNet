@@ -237,3 +237,283 @@ def test_kind_planner_train_cli_long_seq_prefetch_and_preload(
     assert rc == 0
     assert (out_dir / "best_ema.pt").is_file()
     assert (out_dir / "best_kind_ema.pt").is_file()
+
+
+def test_kind_planner_train_cli_preload_and_cuda_branches(
+    tmp_path: pathlib.Path,
+) -> None:
+    import io
+
+    exp = s2_cfg.SelectionExperimentConfig(
+        dataset=s2_cfg.SelectionDatasetConfig(
+            training_index_path="data/final_data/training_index.json",
+            data_root="data/final_data",
+            audio_feature_type=constants.AUDIO_TYPE_NONE,
+        ),
+        model=s2_cfg.SelectionModelConfig(model_type=constants.MODEL_TYPE_K4_ITGPT),
+        run=s2_cfg.SelectionRunConfig(),
+    )
+    base_cfg = tmp_path / "base.json"
+    base_cfg.write_text(json.dumps(exp.as_dict()), encoding="utf-8")
+    pool_hi = _write_tiny_pool(tmp_path / "pool_hi")
+    pool_lo = _write_tiny_pool(tmp_path / "pool_lo")
+    out_hi = tmp_path / "out_hi"
+
+    orig_open = pathlib.Path.open
+    orig_device = torch.device
+    orig_to_m = torch.nn.Module.to
+    orig_to_t = torch.Tensor.to
+    orig_zeros = torch.zeros
+    orig_pin = torch.Tensor.pin_memory
+
+    def _meminfo_open(self_p: pathlib.Path, *a: object, **kw: object) -> object:
+        if str(self_p) == "/proc/meminfo":
+            return io.StringIO("Other: 1 kB\nMemAvailable: 33554432 kB\n")
+        return orig_open(self_p, *a, **kw)  # type: ignore[arg-type]
+
+    def _meminfo_no_key(self_p: pathlib.Path, *a: object, **kw: object) -> object:
+        if str(self_p) == "/proc/meminfo":
+            return io.StringIO("Other: 1 kB\n")
+        return orig_open(self_p, *a, **kw)  # type: ignore[arg-type]
+
+    fake_cuda_dev = orig_device("cuda", 0)
+
+    def _fake_m_to(
+        self_m: torch.nn.Module, *a: object, **kw: object
+    ) -> torch.nn.Module:
+        new_a = tuple(
+            orig_device("cpu") if isinstance(x, orig_device) and x.type == "cuda" else x
+            for x in a
+        )
+        new_kw = {
+            k: (
+                orig_device("cpu")
+                if isinstance(v, orig_device) and v.type == "cuda"
+                else v
+            )
+            for k, v in kw.items()
+        }
+        return orig_to_m(self_m, *new_a, **new_kw)  # type: ignore[arg-type]
+
+    def _fake_t_to(self_t: torch.Tensor, *a: object, **kw: object) -> torch.Tensor:
+        new_a = tuple(
+            orig_device("cpu") if isinstance(x, orig_device) and x.type == "cuda" else x
+            for x in a
+        )
+        new_kw = {
+            k: (
+                orig_device("cpu")
+                if isinstance(v, orig_device) and v.type == "cuda"
+                else v
+            )
+            for k, v in kw.items()
+        }
+        return orig_to_t(self_t, *new_a, **new_kw)  # type: ignore[arg-type]
+
+    def _fake_zeros(*a: object, **kw: object) -> torch.Tensor:
+        dev = kw.get("device")
+        if isinstance(dev, orig_device) and dev.type == "cuda":
+            kw["device"] = orig_device("cpu")
+        return orig_zeros(*a, **kw)  # type: ignore[arg-type]
+
+    orig_eval_pool = kind_planner_train_cli.evaluate_pool
+
+    def _cpu_eval_pool(*a: object, **kw: object) -> dict[str, dict[str, float]]:
+        kw["device"] = orig_device("cpu")
+        return orig_eval_pool(*a, **kw)  # type: ignore[arg-type]
+
+    del fake_cuda_dev
+    orig_matmul_tf32 = getattr(torch.backends.cuda.matmul, "allow_tf32", False)
+    orig_cudnn_tf32 = torch.backends.cudnn.allow_tf32
+    orig_load = torch.load
+    try:
+        with (
+            mock.patch.object(
+                s2_loader, "load_selection_split", return_value=[], autospec=True
+            ),
+            mock.patch.object(
+                kpf, "build_or_load_chart_pool", return_value=pool_hi, autospec=True
+            ),
+            mock.patch.object(
+                kind_planner_train_cli,
+                "evaluate_pool",
+                side_effect=_cpu_eval_pool,
+                autospec=True,
+            ),
+            mock.patch.object(pathlib.Path, "open", new=_meminfo_open),
+            mock.patch.object(
+                torch.cuda, "is_available", return_value=True, autospec=True
+            ),
+            mock.patch.object(torch.cuda, "manual_seed_all", autospec=True),
+            mock.patch.object(
+                torch.cuda, "get_device_capability", return_value=(8, 0), autospec=True
+            ),
+            mock.patch.object(
+                torch.cuda, "get_device_name", return_value="Fake GPU", autospec=True
+            ),
+            mock.patch.object(
+                torch.cuda, "is_bf16_supported", return_value=True, autospec=True
+            ),
+            mock.patch.object(
+                torch,
+                "load",
+                side_effect=lambda f, **kw: orig_load(
+                    f, **{**kw, "map_location": "cpu"}
+                ),
+                autospec=True,
+            ),
+            mock.patch.object(torch.cuda, "synchronize", autospec=True),
+            mock.patch.object(
+                torch.accelerator,
+                "current_accelerator",
+                return_value=None,
+                autospec=True,
+            ),
+            mock.patch.object(torch.nn.Module, "to", new=_fake_m_to),
+            mock.patch.object(torch.Tensor, "to", new=_fake_t_to),
+            mock.patch.object(torch, "zeros", new=_fake_zeros),
+            mock.patch.object(torch.Tensor, "pin_memory", new=lambda self_t: self_t),
+        ):
+            rc_hi = kind_planner_train_cli.main(
+                [
+                    "--base_config",
+                    str(base_cfg),
+                    "--output_dir",
+                    str(out_hi),
+                    "--use_stems48",
+                    "--d_model",
+                    "16",
+                    "--n_heads",
+                    "4",
+                    "--n_layers",
+                    "1",
+                    "--epochs",
+                    "1",
+                    "--batch_size",
+                    "2",
+                    "--rdrop_weight",
+                    "0.0",
+                    "--device",
+                    "cuda",
+                ]
+            )
+    finally:
+        torch.backends.cuda.matmul.allow_tf32 = orig_matmul_tf32
+        torch.backends.cudnn.allow_tf32 = orig_cudnn_tf32
+    assert rc_hi == 0
+    del orig_pin
+
+    # Cover MemAvailable missing branch (291->295) + use_stems48=False in preload (300->302).
+    with (
+        mock.patch.object(
+            s2_loader, "load_selection_split", return_value=[], autospec=True
+        ),
+        mock.patch.object(
+            kpf, "build_or_load_chart_pool", return_value=pool_lo, autospec=True
+        ),
+        mock.patch.object(pathlib.Path, "open", new=_meminfo_no_key),
+        mock.patch.object(
+            torch.cuda, "is_available", return_value=False, autospec=True
+        ),
+    ):
+        rc_lo = kind_planner_train_cli.main(
+            [
+                "--base_config",
+                str(base_cfg),
+                "--output_dir",
+                str(tmp_path / "out_lo"),
+                "--d_model",
+                "16",
+                "--n_heads",
+                "4",
+                "--n_layers",
+                "1",
+                "--epochs",
+                "1",
+                "--batch_size",
+                "2",
+                "--rdrop_weight",
+                "0.0",
+                "--device",
+                "cpu",
+            ]
+        )
+    assert rc_lo == 0
+
+    with (
+        mock.patch.object(
+            s2_loader, "load_selection_split", return_value=[], autospec=True
+        ),
+        mock.patch.object(
+            kpf, "build_or_load_chart_pool", return_value=pool_lo, autospec=True
+        ),
+        mock.patch.object(pathlib.Path, "open", new=_meminfo_open),
+        mock.patch.object(
+            torch.cuda, "is_available", return_value=False, autospec=True
+        ),
+    ):
+        rc_ns = kind_planner_train_cli.main(
+            [
+                "--base_config",
+                str(base_cfg),
+                "--output_dir",
+                str(tmp_path / "out_ns"),
+                "--d_model",
+                "16",
+                "--n_heads",
+                "4",
+                "--n_layers",
+                "1",
+                "--epochs",
+                "1",
+                "--batch_size",
+                "2",
+                "--rdrop_weight",
+                "0.0",
+                "--device",
+                "cpu",
+            ]
+        )
+    assert rc_ns == 0
+
+    # Cover OSError fallback on /proc/meminfo (307-308).
+    def _meminfo_oserror(self_p: pathlib.Path, *a: object, **kw: object) -> object:
+        if str(self_p) == "/proc/meminfo":
+            raise OSError("no procfs")
+        return orig_open(self_p, *a, **kw)  # type: ignore[arg-type]
+
+    with (
+        mock.patch.object(
+            s2_loader, "load_selection_split", return_value=[], autospec=True
+        ),
+        mock.patch.object(
+            kpf, "build_or_load_chart_pool", return_value=pool_lo, autospec=True
+        ),
+        mock.patch.object(pathlib.Path, "open", new=_meminfo_oserror),
+        mock.patch.object(
+            torch.cuda, "is_available", return_value=False, autospec=True
+        ),
+    ):
+        rc_err = kind_planner_train_cli.main(
+            [
+                "--base_config",
+                str(base_cfg),
+                "--output_dir",
+                str(tmp_path / "out_err"),
+                "--d_model",
+                "16",
+                "--n_heads",
+                "4",
+                "--n_layers",
+                "1",
+                "--epochs",
+                "1",
+                "--batch_size",
+                "2",
+                "--rdrop_weight",
+                "0.0",
+                "--device",
+                "cpu",
+            ]
+        )
+    assert rc_err == 0

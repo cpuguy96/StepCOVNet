@@ -91,10 +91,8 @@ def _build_note_kind_lookup() -> np.ndarray:
             kind = 4
         elif n1 == 1:
             kind = 1
-        elif n1 >= 2:
-            kind = 2
         else:
-            kind = 0
+            kind = 2
         table[n] = kind
     return table
 
@@ -140,8 +138,6 @@ def _cramers_v(contingency: np.ndarray) -> float:
     E[E == 0] = 1e-10
     chi2 = np.sum((C - E) ** 2 / E)
     min_dim = min(r - 1, c - 1)
-    if min_dim <= 0:
-        return 0.0
     return float(np.sqrt(chi2 / (n * min_dim)))
 
 
@@ -158,8 +154,7 @@ def _chord_sizes(cols: np.ndarray) -> np.ndarray:
         d2 = (n // 4) % 4
         d3 = n % 4
         count = sum(1 for d in (d0, d1, d2, d3) if d in (1, 2, 3))
-        if count >= 1:
-            sizes.append(min(count, 4))
+        sizes.append(min(count, 4))
     return np.array(sizes, dtype=np.int32) if sizes else np.array([], dtype=np.int32)
 
 
@@ -229,12 +224,12 @@ def collect_aggregates(data_dir: str):
         all_chord_sizes.extend(chord_sz.tolist())
 
         # Per-step arrays for timing vs arrow correlation
-        max_t = float(np.max(times)) + 1e-9
-        time_norm = times / max_t
-        per_step_time_norm.extend(time_norm.tolist())
-        per_step_arrow_code.extend(cols_flat.tolist())
-        per_step_note_kind.extend(kinds.tolist())
         if n_steps > 0:
+            max_t = float(np.max(times)) + 1e-9
+            time_norm = times / max_t
+            per_step_time_norm.extend(time_norm.tolist())
+            per_step_arrow_code.extend(cols_flat.tolist())
+            per_step_note_kind.extend(kinds.tolist())
             intervals = [np.nan] + (times[1:] - times[:-1]).tolist()
             per_step_interval.extend(intervals)
         for n in cols_flat:

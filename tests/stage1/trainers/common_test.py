@@ -52,3 +52,7 @@ class CommonTest(unittest.TestCase):
             out_p = pathlib.Path(tmp) / "eval.json"
             common.write_eval_report(report, out_p, weights="last")
             self.assertTrue(out_p.is_file())
+
+    def test_compile_tpu_callable_eager_on_cpu(self) -> None:
+        fn = lambda x: x + 1  # noqa: E731
+        self.assertIs(common.compile_tpu_callable(fn, torch.device("cpu")), fn)

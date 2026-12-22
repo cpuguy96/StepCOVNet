@@ -413,7 +413,7 @@ def synced_ext4_mirror(
                         continue
                     if child.is_symlink() or child.is_file():
                         child.unlink()
-                    elif child.is_dir():
+                    else:
                         shutil.rmtree(child)
                 all_files = _list_repo_files(src_resolved)
                 _cold_sync_files(src_resolved, mirror_root, all_files)

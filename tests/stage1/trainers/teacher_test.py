@@ -46,3 +46,52 @@ class TeacherTest(unittest.TestCase):
             self.assertEqual(matched, 1)
             self.assertIsNotNone(aligned[0])
             self.assertIsNone(aligned[1])
+
+    def test_load_teacher_probs_bundle_errors_and_3d_schema(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            with self.assertRaises(FileNotFoundError):
+                teacher.load_teacher_probs_bundle(root / "missing.npz")
+
+            # Missing onset_probs / probs key (44).
+            no_probs = root / "no_probs.npz"
+            np.savez(no_probs, n_beats=np.array([2], dtype=np.int64))
+            with self.assertRaisesRegex(ValueError, "onset_probs"):
+                teacher.load_teacher_probs_bundle(no_probs)
+
+            # Missing required metadata key (49).
+            no_meta = root / "no_meta.npz"
+            np.savez(
+                no_meta,
+                probs=np.zeros((2, 48), dtype=np.float16),
+                n_beats=np.array([2], dtype=np.int64),
+            )
+            with self.assertRaisesRegex(ValueError, "missing required key"):
+                teacher.load_teacher_probs_bundle(no_meta)
+
+            # Invalid ndim (84).
+            bad_dim = root / "bad_dim.npz"
+            np.savez(
+                bad_dim,
+                probs=np.zeros((2,), dtype=np.float16),
+                song_keys=np.array(["s"]),
+                difficulties=np.array(["Hard"]),
+                meters=np.array([8], dtype=np.int64),
+                n_beats=np.array([2], dtype=np.int64),
+            )
+            with self.assertRaisesRegex(ValueError, "2D or 3D"):
+                teacher.load_teacher_probs_bundle(bad_dim)
+
+            # 3D padded schema (74-82).
+            p3d = root / "t3d.npz"
+            np.savez(
+                p3d,
+                probs=np.ones((2, 4, 48), dtype=np.float16),
+                song_keys=np.array(["s1", "s2"]),
+                difficulties=np.array(["Hard", "Easy"]),
+                meters=np.array([8, 3], dtype=np.int64),
+                n_beats=np.array([2, 3], dtype=np.int64),
+            )
+            b3d = teacher.load_teacher_probs_bundle(p3d)
+            self.assertEqual(b3d[("s1", "hard", 8)].shape, (2, 48))
+            self.assertEqual(b3d[("s2", "easy", 3)].shape, (3, 48))

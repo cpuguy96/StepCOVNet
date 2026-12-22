@@ -37,3 +37,16 @@ def test_ensure_eval_switches_mode_and_refine_validates_model_count() -> None:
             delta_beat_next=0.0,
             difficulty="hard",
         )
+
+
+def test_ensure_eval_resolves_unindexed_cuda_device() -> None:
+    from unittest import mock
+
+    m = model.CausalEnsembleMetaStacker(n_models=2, top_k=4, seq_dim=8).to("meta")
+    with (
+        mock.patch.object(torch.cuda, "is_available", return_value=True, autospec=True),
+        mock.patch.object(torch.cuda, "current_device", return_value=0, autospec=True),
+        mock.patch.object(m, "to", autospec=True) as mock_to,
+    ):
+        m.ensure_eval_on_device(torch.device("cuda"))
+    mock_to.assert_called_once_with(torch.device("cuda", 0))

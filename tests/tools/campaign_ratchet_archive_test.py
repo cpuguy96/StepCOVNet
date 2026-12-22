@@ -507,3 +507,103 @@ class CampaignRatchetArchiveTest(unittest.TestCase):
                 )
             self.assertEqual(rc, 0)
             self.assertGreaterEqual(json.loads(bf_buf.getvalue())["n_nodes"], 6)
+
+            # Extra archive & types branch coverage.
+            arch_e = campaign_ratchet_archive.create_empty_archive()
+            campaign_ratchet_archive.add_node(
+                arch_e,
+                run_id="r_none",
+                status="kept",
+                metrics={"id_allpad": 0.9, "hold_f1": None},
+                outer_promotion_gate=True,
+                outer_promotion_metrics={"ood_cute": 0.8, "empty": None},
+            )
+            self.assertEqual(campaign_ratchet_archive._minmax({}), {})
+            campaign_ratchet_archive.add_node(
+                arch_e, run_id="r_worse", status="kept", metrics={"id_allpad": 0.5}
+            )
+            self.assertEqual(
+                campaign_ratchet_archive.summarize_archive(arch_e)["n_nodes"], 2
+            )
+            with self.assertRaisesRegex(ValueError, "key=value"):
+                campaign_ratchet.main(
+                    [
+                        "add-node",
+                        "--archive",
+                        str(arch_path),
+                        "--run-id",
+                        "badm",
+                        "--metric",
+                        "noeq",
+                    ]
+                )
+            # Types helpers: as_dict, coerce_finite_float error, safe_inner_metrics error,
+            # node_composite_score without bounds, redact_ood_clauses, parse_iso_utc edges.
+            ct = campaign_ratchet_archive.campaign_ratchet_types
+            rec_e = ct.E2eRunRecord(
+                run_name="r",
+                cohort="allpad",
+                started_utc="",
+                sort_key=("", 0.0, "r"),
+                report_path="p",
+                e2e_score=0.9,
+                ev_f1_20ms=0.8,
+                matched_note_kind_acc=0.7,
+                matched_k4_arrow_acc=0.2,
+                matched_hold_f1=0.3,
+                density_cal=1.0,
+                sec_per_chart_decode=1.0,
+                guardrails_pass=True,
+                eval_perf_status="PASS",
+            )
+            self.assertNotIn("sort_key", rec_e.as_dict())
+            rec_t = ct.TrainPerfRecord(
+                run_name="r",
+                log_path="l",
+                accelerator="gpu",
+                stage="s",
+                gpu_name="L4",
+                steady_s_ep=10.0,
+                gpu_util_pct=90.0,
+                status="PASS",
+                clean_compile=True,
+                sort_key=(0, "r"),
+            )
+            self.assertNotIn("sort_key", rec_t.as_dict())
+            with self.assertRaisesRegex(ValueError, "must be numeric"):
+                ct.coerce_finite_float("k", "abc")
+            self.assertEqual(
+                ct.safe_inner_metrics(
+                    {
+                        "metrics": {
+                            "id_allpad": "bad",
+                            "hold_f1": 0.5,
+                            "jump_f1": float("nan"),
+                        }
+                    }
+                ),
+                {"hold_f1": 0.5},
+            )
+            self.assertGreater(
+                ct.node_composite_score({"metrics": {"id_allpad": 0.9}}, None), 0.0
+            )
+            self.assertIsNone(ct.parse_iso_utc(""))
+            self.assertIsNone(ct.parse_iso_utc("not-a-date"))
+            self.assertIsNotNone(ct.parse_iso_utc("2026-12-01T12:00:00"))
+            self.assertEqual(
+                ct.format_archive_summary(
+                    {
+                        "schema_version": 1,
+                        "n_nodes": 0,
+                        "n_elite_cells": 0,
+                        "status_counts": {},
+                        "axis_family_counts": {},
+                        "axis_elites": {},
+                    }
+                ).count("Archive"),
+                1,
+            )
+            self.assertEqual(
+                ct.redact_ood_clauses("good detail; OOD Cute 0.99"), "good detail"
+            )
+            self.assertEqual(ct.redact_ood_clauses("OOD Cute 0.99"), "")

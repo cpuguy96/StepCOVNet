@@ -5,6 +5,7 @@ import json
 import pathlib
 import subprocess
 import sys
+from unittest import mock
 
 import pytest
 
@@ -1436,3 +1437,177 @@ def test_pre_invocation_detects_slow_ci_and_unit_test_budget_warnings(
     assert rsi_hook.detect_anomalies_in_text(
         quoted_fail, command_hint="pytest tests/tools/rsi_hook_test.py"
     ) == ["EXIT_1"]
+
+
+def test_rsi_hook_remaining_dispatch_and_edge_branches(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import io  # noqa: PLC0415
+
+    # PreToolUse early allows.
+    assert rsi_hook.handle_pre_tool_use({}) == {"decision": "allow"}
+    assert rsi_hook.handle_pre_tool_use(
+        {"toolCall": {"name": "run_command", "args": "bad"}}
+    ) == {"decision": "allow"}
+    assert rsi_hook.handle_pre_tool_use(
+        {"toolCall": {"name": "run_command", "args": {"CommandLine": ""}}}
+    ) == {"decision": "allow"}
+    # Unknown event dispatch.
+    assert rsi_hook.dispatch_hook({"hookEventName": "Unknown"}) == {}
+    # PreInvocation empty transcript.
+    assert rsi_hook.handle_pre_invocation({"transcriptPath": ""}) == {}
+    # PreInvocation watcher command containing .log + unwatched non-log + rewatch already covered.
+    tr = tmp_path / "tr_pi.jsonl"
+    _write_transcript(
+        tr,
+        [
+            {"step_index": 1, "type": "USER_INPUT", "source": "USER", "content": "go"},
+            {
+                "step_index": 2,
+                "type": "PLANNER_RESPONSE",
+                "source": "MODEL",
+                "tool_calls": [
+                    {
+                        "name": "run_command",
+                        "args": {
+                            "CommandLine": "python scripts/watch_run_perf.py /tmp/a.log"
+                        },
+                    }
+                ],
+            },
+            {
+                "step_index": 3,
+                "type": "GENERIC",
+                "source": "MODEL",
+                "content": "Tool is running as a background task",
+            },
+            {
+                "step_index": 4,
+                "type": "SYSTEM_MESSAGE",
+                "source": "SYSTEM",
+                "content": "watch_run_perf exited for /tmp/a.log",
+            },
+            {
+                "step_index": "not-int",  # type: ignore[dict-item]
+                "type": "GENERIC",
+                "content": "x",
+            },
+        ],
+    )
+    assert (
+        rsi_hook.handle_pre_invocation(
+            {"transcriptPath": str(tr), "conversationId": "c-pi"}
+        )
+        == {}
+    )
+    # 236->239: background train command without watcher & without task log URL.
+    # 243->246: watch_run_perf exited for /tmp/b.log then restarted at a later step.
+    tr2 = tmp_path / "tr_pi2.jsonl"
+    _write_transcript(
+        tr2,
+        [
+            {"step_index": 1, "type": "USER_INPUT", "source": "USER", "content": "go"},
+            {
+                "step_index": 2,
+                "type": "PLANNER_RESPONSE",
+                "source": "MODEL",
+                "tool_calls": [
+                    {
+                        "name": "run_command",
+                        "args": {"CommandLine": "python scripts/train_selection.py"},
+                    }
+                ],
+            },
+            {
+                "step_index": 3,
+                "type": "GENERIC",
+                "source": "MODEL",
+                "content": "started without log url",
+            },
+        ],
+    )
+    assert (
+        rsi_hook.handle_pre_invocation(
+            {"transcriptPath": str(tr2), "conversationId": "c-pi2"}
+        )
+        == {}
+    )
+    tr3 = tmp_path / "tr_pi3.jsonl"
+    _write_transcript(
+        tr3,
+        [
+            {"step_index": 1, "type": "USER_INPUT", "source": "USER", "content": "go"},
+            {
+                "step_index": 2,
+                "type": "SYSTEM_MESSAGE",
+                "source": "SYSTEM",
+                "content": "[watch-run-perf] ANOMALY (OOM) in /tmp/b.log: boom",
+            },
+            {
+                "step_index": 3,
+                "type": "PLANNER_RESPONSE",
+                "source": "MODEL",
+                "tool_calls": [
+                    {
+                        "name": "run_command",
+                        "args": {
+                            "CommandLine": "python scripts/watch_run_perf.py /tmp/b.log"
+                        },
+                    }
+                ],
+            },
+            {
+                "step_index": 4,
+                "type": "GENERIC",
+                "source": "MODEL",
+                "content": "watching again",
+            },
+        ],
+    )
+    assert (
+        rsi_hook.handle_pre_invocation(
+            {"transcriptPath": str(tr3), "conversationId": "c-pi3"}
+        )
+        == {}
+    )
+    # Stop early returns: wrong reason, empty transcript, non-PLANNER_RESPONSE rows, non-int step_index.
+    assert rsi_hook.handle_stop({"terminationReason": "OTHER"}) == {}
+    assert (
+        rsi_hook.handle_stop(
+            {"terminationReason": "NO_TOOL_CALL", "transcriptPath": ""}
+        )
+        == {}
+    )
+    tr_stop = tmp_path / "tr_stop.jsonl"
+    _write_transcript(
+        tr_stop,
+        [
+            {"step_index": 1, "type": "USER_INPUT", "source": "USER", "content": "hi"},
+            {
+                "step_index": "bad",
+                "type": "GENERIC",
+                "source": "MODEL",
+                "content": "ok",
+            },
+        ],
+    )
+    assert (
+        rsi_hook.handle_stop(
+            {"terminationReason": "NO_TOOL_CALL", "transcriptPath": str(tr_stop)}
+        )
+        == {}
+    )
+    # main(): disabled via env var, and non-dict JSON on stdin.
+    monkeypatch.setenv("STEPCOVNET_DISABLE_RSI_HOOKS", "1")
+    buf = io.StringIO()
+    with mock.patch.object(rsi_hook.sys, "stdout", buf):
+        assert rsi_hook.main() == 0
+    assert buf.getvalue().strip() == "{}"
+    monkeypatch.delenv("STEPCOVNET_DISABLE_RSI_HOOKS", raising=False)
+    buf2 = io.StringIO()
+    with (
+        mock.patch.object(rsi_hook.sys, "stdin", io.StringIO("[]")),
+        mock.patch.object(rsi_hook.sys, "stdout", buf2),
+    ):
+        assert rsi_hook.main() == 0
+    assert buf2.getvalue().strip() == "{}"

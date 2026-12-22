@@ -206,3 +206,74 @@ def test_watch_log_numbers_multiple_warnings_with_all_addressed_prompt(
     assert "SLOW_AUX_WARMUP" not in rsi_hook_helpers.detect_anomalies_in_text(
         "[selection_aux] cache MISS (key=x,\n700.0s)\n"
     )
+
+
+def test_watch_log_edge_branches(tmp_path: pathlib.Path) -> None:
+    from unittest import mock
+
+    # Missing file times out cleanly with stall_seconds=0.
+    missing = tmp_path / "missing.log"
+    assert (
+        watch_run_perf.watch_log(
+            missing, interval_s=0.05, max_seconds=0.05, stall_seconds=0.0
+        )
+        == 0
+    )
+    # Truncation resets offset, non-anomaly chunk continues, and OSError is tolerated.
+    log_file = tmp_path / "trunc.log"
+    log_file.write_text("0123456789\n", encoding="utf-8")
+
+    def _shrink() -> None:
+        time.sleep(0.06)
+        log_file.write_text("hi\n", encoding="utf-8")
+
+    t = threading.Thread(target=_shrink, daemon=True)
+    t.start()
+    assert (
+        watch_run_perf.watch_log(
+            log_file, interval_s=0.05, max_seconds=0.25, stall_seconds=0.0
+        )
+        == 0
+    )
+    t.join(timeout=2.0)
+
+    # OSError during stat/open is tolerated.
+    real_stat = pathlib.Path.stat
+    stat_calls = {"n": 0}
+
+    def _stat_flaky(self: pathlib.Path, *, follow_symlinks: bool = True) -> object:
+        stat_calls["n"] += 1
+        if stat_calls["n"] in (2, 4):
+            raise OSError("transient stat error")
+        return real_stat(self, follow_symlinks=follow_symlinks)
+
+    with mock.patch.object(
+        watch_run_perf.pathlib.Path,
+        "stat",
+        side_effect=_stat_flaky,
+        autospec=True,
+    ):
+        assert (
+            watch_run_perf.watch_log(
+                log_file, interval_s=0.05, max_seconds=0.05, stall_seconds=0.0
+            )
+            == 0
+        )
+    # main() happy path.
+    assert (
+        watch_run_perf.main(
+            [
+                str(log_file),
+                "--interval",
+                "0.05",
+                "--max-seconds",
+                "0.05",
+                "--stall-seconds",
+                "0",
+            ]
+        )
+        == 0
+    )
+    # scan_chunk with mixed lines (non-anomaly + anomaly).
+    hits, lines, done = watch_run_perf.scan_chunk("normal line\n[PERF WARNING] x\n")
+    assert hits and len(lines) == 1 and not done

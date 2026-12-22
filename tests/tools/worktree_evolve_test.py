@@ -567,3 +567,120 @@ def test_cli_with_spec_outputs_and_ood_exit_code(
         bad_rc = worktree_evolve.main(["--spec", str(bad_spec), "--no-archive"])
         assert bad_rc == 2
         assert "Blind OOD firewall" in capsys.readouterr().err
+
+
+def test_worktree_evolve_remaining_edge_branches() -> None:
+    from unittest import mock
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = pathlib.Path(tmp)
+        repo = root / "repo"
+        repo.mkdir()
+        _init_temp_repo(repo)
+        # Primary metric blind OOD firewall error.
+        with pytest.raises(ood_firewall.BlindOODFirewallError):
+            worktree_evolve._validate_config_firewall(
+                worktree_evolve.CascadeConfig(repo_root=repo, primary_metric="cute_f1")
+            )
+        # _generate_run_id & _resolve_parent ValueError when archive cannot pick parent.
+        rid = worktree_evolve._generate_run_id(
+            worktree_evolve.CascadeConfig(hypothesis="h")
+        )
+        assert rid.startswith("evolve-")
+        with mock.patch.object(
+            worktree_evolve.campaign_ratchet_archive,
+            "pick_parent",
+            side_effect=ValueError("none"),
+            autospec=True,
+        ):
+            pid, sel, pm = worktree_evolve._resolve_parent(
+                {"nodes": [{"run_id": "x"}]}, worktree_evolve.CascadeConfig()
+            )
+            assert pid is None and sel is None and pm == {}
+
+        # _apply_mutation: no mutation without allow_noop, missing patch_path, bad patch_path,
+        # mutate_fn raising, mutate_cmd failing.
+        assert (
+            worktree_evolve._apply_mutation(
+                repo, worktree_evolve.CascadeConfig(), None
+            ).status
+            == "failed"
+        )
+        assert (
+            worktree_evolve._apply_mutation(
+                repo, worktree_evolve.CascadeConfig(patch_path=root / "no.diff"), None
+            ).status
+            == "failed"
+        )
+        bad_diff = root / "bad.diff"
+        bad_diff.write_text("not a diff\n", encoding="utf-8")
+        assert (
+            worktree_evolve._apply_mutation(
+                repo, worktree_evolve.CascadeConfig(patch_path=bad_diff), None
+            ).status
+            == "failed"
+        )
+        assert (
+            worktree_evolve._apply_mutation(
+                repo,
+                worktree_evolve.CascadeConfig(),
+                lambda _wt: (_ for _ in ()).throw(RuntimeError("boom")),
+            ).status
+            == "failed"
+        )
+        assert (
+            worktree_evolve._apply_mutation(
+                repo,
+                worktree_evolve.CascadeConfig(
+                    mutate_cmd=[sys.executable, "-c", "raise SystemExit(1)"]
+                ),
+                None,
+            ).status
+            == "failed"
+        )
+
+        # Invalid base_ref raises ValueError.
+        with pytest.raises(ValueError, match="Cannot resolve base_ref"):
+            worktree_evolve.run_cascade(
+                worktree_evolve.CascadeConfig(
+                    repo_root=repo, base_ref="no-such-ref", archive_path=None
+                )
+            )
+        # git worktree add failure cleans up tmp_parent and raises ValueError.
+        with (
+            mock.patch.object(
+                worktree_evolve.worktree_evolve_helpers,
+                "run_git",
+                side_effect=[
+                    subprocess.CompletedProcess([], 0, "abc\n", ""),
+                    subprocess.CompletedProcess([], 1, "", "wt add fail"),
+                ],
+                autospec=True,
+            ),
+            pytest.raises(ValueError, match="git worktree add failed"),
+        ):
+            worktree_evolve.run_cascade(
+                worktree_evolve.CascadeConfig(repo_root=repo, archive_path=None)
+            )
+        # Direct mutate_cmd passing branch + main without output files.
+        ok_mut = worktree_evolve._apply_mutation(
+            repo,
+            worktree_evolve.CascadeConfig(
+                mutate_cmd=[sys.executable, "-c", "print('ok')"]
+            ),
+            None,
+        )
+        assert ok_mut.status == "passed"
+        rc_no_out = worktree_evolve.main(
+            [
+                "--repo-root",
+                str(repo),
+                "--no-archive",
+                "--allow-noop",
+                "--hypothesis",
+                "no out files",
+                "--format",
+                "markdown",
+            ]
+        )
+        assert rc_no_out == 0

@@ -431,3 +431,241 @@ def test_tempo_octave_aug_avoids_per_sample_host_syncs() -> None:
     assert item_calls == 0
     assert out_h is not None and float(out_h[0, 0, 30, 0].item()) == 0.0
     assert out_tm is not None and int(out_tm[0].sum().item()) == 4
+
+
+def test_tempo_octave_edge_branches() -> None:
+    """Cover remaining validation, empty, 2-ch hold, struct_bar, BPM, and mask branches."""
+    import pytest
+
+    inputs, slots, mask, _, _, _, _, _ = _make_batch(
+        bpm=120.0, density=2.0, n_beats=4, max_beats=8, transient_dim=84
+    )
+    # Invalid prob (421), modes length mismatch (455), invalid mode value (461).
+    with pytest.raises(ValueError, match="tempo_octave_aug_prob"):
+        tempo_octave_aug.apply_tempo_octave_aug(inputs, slots, mask, prob=1.5)
+    with pytest.raises(ValueError, match="modes length"):
+        tempo_octave_aug.apply_tempo_octave_aug(
+            inputs, slots, mask, prob=1.0, modes=[0, 1]
+        )
+    with pytest.raises(ValueError, match="Invalid octave mode"):
+        tempo_octave_aug.apply_tempo_octave_aug(
+            inputs, slots, mask, prob=1.0, modes=[99]
+        )
+
+    # Empty batch / max_t < 2 (438) & all-identity modes (464).
+    empty_in = {"audio": torch.zeros((0, 4, 24, 8), dtype=torch.float32)}
+    assert (
+        tempo_octave_aug.apply_tempo_octave_aug(
+            empty_in,
+            torch.zeros((0, 4, 48)),
+            torch.zeros((0, 4)),
+            prob=1.0,
+        )[0]
+        is empty_in
+    )
+    assert (
+        tempo_octave_aug.apply_tempo_octave_aug(
+            inputs, slots, mask, prob=1.0, modes=[0]
+        )[0]
+        is inputs
+    )
+
+    # Random sampling returning no candidates (485) & all-identity due to ineligible BPM (538).
+    g_no = torch.Generator().manual_seed(0)
+    assert (
+        tempo_octave_aug.apply_tempo_octave_aug(
+            inputs, slots, mask, prob=1e-9, generator=g_no
+        )[0]
+        is inputs
+    )
+    ineligible_in = {**inputs, "bpm": torch.tensor([[122.0]], dtype=torch.float32)}
+    assert (
+        tempo_octave_aug.apply_tempo_octave_aug(
+            ineligible_in,
+            slots,
+            mask,
+            prob=1.0,
+            half_min_bpm=200.0,
+            double_max_bpm=50.0,
+        )[0]
+        is ineligible_in
+    )
+
+    # Per-beat BPM tensor (508-509, 520, 300-314), 2-channel hold_slots (183-190),
+    # struct_bar (594-603, 661-664), beat_mask & mask keys (695-702),
+    # integer audio row (54), and BPM=0 per-beat fallback (289).
+    per_beat_in = {
+        "audio": torch.ones((1, 8, 24, 8), dtype=torch.int32),
+        "bpm": torch.full((1, 8), 122.0, dtype=torch.float32),
+        "difficulty": torch.tensor([[1.0]], dtype=torch.float32),
+        "struct_bar": torch.ones((1, 8, 4), dtype=torch.float32),
+        "beat_mask": mask.clone(),
+        "mask": mask.clone(),
+    }
+    hold2 = torch.zeros((1, 8, 48, 2), dtype=torch.float32)
+    hold2[0, 0, 0, 0] = 1.0
+    hold2[0, 0, 1, 1] = 1.0
+    tempo_octave_aug.apply_tempo_octave_aug(
+        per_beat_in,
+        slots,
+        mask,
+        hold_slots=hold2,
+        prob=1.0,
+        modes=[tempo_octave_aug.OCTAVE_MODE_HALF],
+    )
+    tempo_octave_aug.apply_tempo_octave_aug(
+        per_beat_in,
+        slots,
+        mask,
+        hold_slots=hold2,
+        prob=1.0,
+        modes=[tempo_octave_aug.OCTAVE_MODE_DOUBLE],
+    )
+    # Random selection with per-beat BPM, including all-zero BPM fallback (289) and missing bpm (522).
+    tempo_octave_aug.apply_tempo_octave_aug(
+        {**per_beat_in, "bpm": torch.zeros((1, 8), dtype=torch.float32)},
+        slots,
+        mask,
+        prob=1.0,
+    )
+    no_bpm_in = {k: v for k, v in inputs.items() if k != "bpm"}
+    tempo_octave_aug.apply_tempo_octave_aug(no_bpm_in, slots, mask, prob=1.0)
+    # Half/double with n_valid=1 (572, 639 with max_t=1? n_valid=0 skips both!).
+    zero_mask = torch.zeros_like(mask)
+    tempo_octave_aug.apply_tempo_octave_aug(
+        inputs, slots, zero_mask, prob=1.0, modes=[tempo_octave_aug.OCTAVE_MODE_HALF]
+    )
+    tempo_octave_aug.apply_tempo_octave_aug(
+        inputs, slots, zero_mask, prob=1.0, modes=[tempo_octave_aug.OCTAVE_MODE_DOUBLE]
+    )
+    # Random tie choosing DOUBLE when both half and double are eligible (347).
+    tempo_octave_aug.apply_tempo_octave_aug(
+        {**inputs, "bpm": torch.tensor([[122.0]], dtype=torch.float32)},
+        slots,
+        mask,
+        prob=1.0,
+        half_min_bpm=100.0,
+        double_max_bpm=150.0,
+        generator=torch.Generator().manual_seed(1),
+    )
+    # Impulse indices out-of-bounds skipped (58->60, 106->109) + 0-beat internal helpers (46, 86, 121, 140, 158, 234, 259, 274).
+    tr_bad = torch.ones((1, 8, 24, 1), dtype=torch.float32)
+    tempo_octave_aug.apply_tempo_octave_aug(
+        {**inputs, "transient": tr_bad},
+        slots,
+        mask,
+        prob=1.0,
+        modes=[tempo_octave_aug.OCTAVE_MODE_HALF],
+    )
+    tempo_octave_aug.apply_tempo_octave_aug(
+        {**inputs, "transient": tr_bad},
+        slots,
+        mask,
+        prob=1.0,
+        modes=[tempo_octave_aug.OCTAVE_MODE_DOUBLE],
+    )
+    # Direct boundary check for zero-beat rows via single-valid-beat half mode (n_half=0).
+    one_mask = torch.zeros_like(mask)
+    one_mask[0, 0] = 1.0
+    assert (
+        tempo_octave_aug.apply_tempo_octave_aug(
+            inputs, slots, one_mask, prob=1.0, modes=[tempo_octave_aug.OCTAVE_MODE_HALF]
+        )[0]["audio"].shape
+        == inputs["audio"].shape
+    )
+    # Scalar 0-D bpm (281-282, 297).
+    tempo_octave_aug.apply_tempo_octave_aug(
+        {**per_beat_in, "bpm": torch.tensor([120.0], dtype=torch.float32)},
+        slots,
+        mask,
+        prob=1.0,
+    )
+    # Double mode with teacher_probs, teacher_mask, subslot_offsets, hold_dur_targets,
+    # difficulty_is_density=False, and batch with mixed identity + half (567, 669..693).
+    tprobs = torch.full((2, 8, 48), 0.1, dtype=torch.float32)
+    tmask = torch.ones((2, 8), dtype=torch.float32)
+    offsets = torch.full((2, 8, 48), 0.1, dtype=torch.float32)
+    hdur = torch.zeros((2, 8, 48), dtype=torch.long)
+    in2 = {
+        "audio": torch.ones((2, 8, 24, 8), dtype=torch.float32),
+        "difficulty": torch.tensor([[1.0], [1.0]], dtype=torch.float32),
+    }
+    tempo_octave_aug.apply_tempo_octave_aug(
+        in2,
+        torch.zeros((2, 8, 48), dtype=torch.float32),
+        torch.ones((2, 8), dtype=torch.float32),
+        teacher_probs=tprobs,
+        teacher_mask=tmask,
+        subslot_offsets=offsets,
+        hold_dur_targets=hdur,
+        prob=1.0,
+        difficulty_is_density=False,
+        modes=[
+            tempo_octave_aug.OCTAVE_MODE_IDENTITY,
+            tempo_octave_aug.OCTAVE_MODE_DOUBLE,
+        ],
+    )
+    # Random sampling with low probability where one row is skipped (332).
+    tempo_octave_aug.apply_tempo_octave_aug(
+        in2,
+        torch.zeros((2, 8, 48), dtype=torch.float32),
+        torch.ones((2, 8), dtype=torch.float32),
+        prob=0.5,
+        generator=torch.Generator().manual_seed(2),
+    )
+    # Cover out-of-bounds impulse_indices (56->58, 102->105), 1-ch hold_slots (151->181),
+    # 1-beat double hold_slots (202->204), 0-valid-beat _scale_bpm_row (283->294, 290->294),
+    # and half mode with no hold_slots / no bpm / difficulty_is_density=False (597->601, 601->605).
+    from unittest import mock
+
+    from stepcovnet.slot48 import stems48
+
+    with mock.patch.object(
+        stems48,
+        "impulse_channels_for_transient_dim",
+        return_value=(999,),
+        autospec=True,
+    ):
+        tr_4d = torch.ones((1, 8, 24, 2), dtype=torch.float32)
+        tempo_octave_aug.apply_tempo_octave_aug(
+            {**in2, "audio": in2["audio"][:1], "transient": tr_4d},
+            torch.zeros((1, 8, 48), dtype=torch.float32),
+            torch.ones((1, 8), dtype=torch.float32),
+            hold_slots=torch.zeros((1, 8, 48, 1), dtype=torch.float32),
+            prob=1.0,
+            modes=[tempo_octave_aug.OCTAVE_MODE_HALF],
+            difficulty_is_density=False,
+        )
+        tempo_octave_aug.apply_tempo_octave_aug(
+            {**in2, "audio": in2["audio"][:1], "transient": tr_4d},
+            torch.zeros((1, 8, 48), dtype=torch.float32),
+            torch.ones((1, 8), dtype=torch.float32),
+            prob=1.0,
+            modes=[tempo_octave_aug.OCTAVE_MODE_DOUBLE],
+            difficulty_is_density=False,
+        )
+    # Random sampling with 1-D bpm tensor and 0.5x/2x tie logic + positive per-beat BPM median (270).
+    tempo_octave_aug.apply_tempo_octave_aug(
+        {
+            "audio": torch.ones((2, 8, 24, 8), dtype=torch.float32),
+            "bpm": torch.tensor([120.0, 120.0], dtype=torch.float32),
+        },
+        torch.zeros((2, 8, 48), dtype=torch.float32),
+        torch.ones((2, 8), dtype=torch.float32),
+        prob=0.5,
+        half_min_bpm=100.0,
+        double_max_bpm=150.0,
+        generator=torch.Generator().manual_seed(0),
+    )
+    tempo_octave_aug.apply_tempo_octave_aug(
+        {
+            "audio": torch.ones((2, 8, 24, 8), dtype=torch.float32),
+            "bpm": torch.full((2, 8), 122.0, dtype=torch.float32),
+        },
+        torch.zeros((2, 8, 48), dtype=torch.float32),
+        torch.ones((2, 8), dtype=torch.float32),
+        prob=1.0,
+        half_min_bpm=100.0,
+        double_max_bpm=150.0,
+        generator=torch.Generator().manual_seed(0),
+    )

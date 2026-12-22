@@ -9,7 +9,7 @@ import pytest
 from scipy import special
 
 from stepcovnet.stage2 import constants
-from tools import logit_sandbox
+from tools import logit_sandbox, logit_sandbox_io
 
 
 def test_build_report_champion_parity_and_markdown() -> None:
@@ -89,3 +89,31 @@ def test_build_report_champion_parity_and_markdown() -> None:
         assert "# Logit Sandbox Report" in md
         assert "Champion Weight Parity" in md
         assert "Pareto" in md
+        # Missing stage1 dir, unmatched champion model, stage1_cache included, no_low_density_steps md.
+        assert logit_sandbox.inspect_stage1_dir(tmp / "no_s1_dir")["exists"] is False
+        unmatched_champ = tmp / "unmatched_champ.json"
+        unmatched_champ.write_text(
+            '{"stage2": {"models": [{"path": "models/other/a.pt", "weight": 1.0}]}}',
+            encoding="utf-8",
+        )
+        s1_c = logit_sandbox_io.Stage1Cache(
+            model_names=("s1_m0",),
+            onset_probs=np.full((1, len(cache.targets)), 0.5),
+            onset_targets=np.zeros(len(cache.targets), dtype=np.float64),
+            song_ids=cache.song_ids,
+        )
+        rep2 = logit_sandbox.build_sandbox_report(
+            cache, n_folds=2, champion_path=unmatched_champ, stage1_cache=s1_c
+        )
+        assert rep2["champion_parity"] is None
+        assert "stage1_blend_cv" in rep2
+        rep2["low_eff_td_calibration"] = {
+            "max_eff_td": 0.5,
+            "status": "no_low_density_steps",
+        }
+        md2 = logit_sandbox.render_markdown_report(rep2)
+        assert "Status: no_low_density_steps" in md2
+        rep_no_champ = logit_sandbox.build_sandbox_report(
+            cache, n_folds=2, champion_path=tmp / "missing_champ.json"
+        )
+        assert rep_no_champ["champion_parity"] is None

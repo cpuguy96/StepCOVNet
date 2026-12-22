@@ -4,6 +4,8 @@ import json
 import pathlib
 import sys
 import tempfile
+import types
+from unittest import mock
 
 import pytest
 
@@ -154,3 +156,63 @@ def test_execute_stage_commands_skip_and_missing_exe() -> None:
         assert bad["status"] == "failed"
         assert bad["returncode"] == -1
         assert "failed to launch" in bad["failure_reason"]
+
+        # find_matching_tests: test file changed directly + missing source test file.
+        t_file = wt / "tests" / "foo_test.py"
+        t_file.parent.mkdir(parents=True)
+        t_file.write_text("", encoding="utf-8")
+        assert worktree_evolve_helpers.find_matching_tests(
+            wt, ["tests/foo_test.py", "tools/missing_mod.py"]
+        ) == ["tests/foo_test.py"]
+        # default_stage0_cmds includes ruff check when .py file exists and ruff is present.
+        py_f = wt / "a.py"
+        py_f.write_text("x = 1\n", encoding="utf-8")
+        with mock.patch.object(
+            worktree_evolve_helpers.shutil,
+            "which",
+            return_value="/usr/bin/ruff",
+            autospec=True,
+        ):
+            cmds0 = worktree_evolve_helpers.default_stage0_cmds(wt, ["a.py"])
+        assert any("ruff" in c[0] for c in cmds0)
+        # validate_metrics skips blank keys and blocks blind OOD metric.
+        assert worktree_evolve_helpers.validate_metrics(
+            {"  ": 1.0, "id_allpad": 0.9}, source="s"
+        ) == {"id_allpad": 0.9}
+        with pytest.raises(ood_firewall.BlindOODFirewallError):
+            worktree_evolve_helpers.validate_metrics({"cute_f1": 0.9}, source="s")
+        # execute_stage_commands deadline already exhausted on second command.
+        with mock.patch.object(
+            worktree_evolve_helpers.time,
+            "monotonic",
+            side_effect=[0.0, 100.0, 100.0],
+            autospec=True,
+        ):
+            t_out = worktree_evolve_helpers.execute_stage_commands(
+                "s1",
+                [[sys.executable, "-c", "print('ok')"]],
+                wt=wt,
+                changed=[],
+                timeout_s=1.0,
+            )
+            assert t_out["timed_out"] is True
+        # format_markdown_summary with kept worktree and failure_reason and no metrics.
+        res_obj = types.SimpleNamespace(
+            run_id="r1",
+            status="kept",
+            stage_reached="s1",
+            parent_id=None,
+            hypothesis="h",
+            base_commit_sha="abcdef123456",
+            changed_files=[],
+            total_duration_s=1.2,
+            delta_vs_parent=None,
+            primary_metric="id_allpad",
+            worktree_kept=True,
+            worktree_path=str(wt),
+            failure_reason="warn",
+            metrics={},
+            stages=[],
+        )
+        md = worktree_evolve_helpers.format_markdown_summary(res_obj)
+        assert "Kept worktree" in md and "Failure reason" in md

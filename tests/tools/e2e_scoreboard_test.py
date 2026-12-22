@@ -306,3 +306,146 @@ def test_paired_song_comparison_and_part2_telemetry(
         assert "NOTE-20261207-01" in out
         assert "`1/1` `PASS`" in out
         assert "Active Colab VM Lease Files:** `1`" in out
+
+        # Also cover --format json/jsonl on compare, --format jsonl on scan, missing mode error,
+        # bad train.log error path, and live audit_window FileNotFoundError fallback.
+        assert (
+            e2e_sb_script.main(
+                [
+                    "--compare-before",
+                    str(b_path),
+                    "--compare-after",
+                    str(a_path),
+                    "--format",
+                    "json",
+                    "--include-swarm-telemetry",
+                    "--burn-after",
+                    str(burn_after),
+                    "--exp-prefix",
+                    "EXP-20261207",
+                ]
+            )
+            == 0
+        )
+        assert "swarm_telemetry" in json.loads(capsys.readouterr().out)
+
+        assert (
+            e2e_sb_script.main(
+                [
+                    "--compare-before",
+                    str(b_path),
+                    "--compare-after",
+                    str(a_path),
+                    "--format",
+                    "jsonl",
+                ]
+            )
+            == 0
+        )
+        assert len(capsys.readouterr().out.strip().splitlines()) == 2
+
+        assert (
+            e2e_sb_script.main(
+                ["--roots", str(b_path), str(a_path), "--format", "jsonl"]
+            )
+            == 0
+        )
+        assert len(capsys.readouterr().out.strip().splitlines()) == 2
+
+        with pytest.raises(ValueError, match="Failed to load mode"):
+            e2e_sb_script.main(
+                [
+                    "--compare-before",
+                    str(b_path),
+                    "--compare-after",
+                    str(root / "missing.json"),
+                ]
+            )
+
+        from unittest import mock
+
+        (colab_run_dir / "bad_run").mkdir()
+        (colab_run_dir / "bad_run" / "train.log").write_text("", encoding="utf-8")
+        monkeypatch.setattr(e2e_sb_script, "COLAB_STATE_DIR", root / "no_state")
+        with (
+            mock.patch.object(
+                e2e_sb_script.audit_train_log_perf,
+                "audit_train_log_perf",
+                side_effect=RuntimeError("bad log"),
+                autospec=True,
+            ),
+            mock.patch.object(
+                e2e_sb_script.audit_swarm_burn,
+                "audit_window",
+                side_effect=FileNotFoundError("no brain"),
+                autospec=True,
+            ),
+        ):
+            assert (
+                e2e_sb_script.main(
+                    [
+                        "--compare-before",
+                        str(b_path),
+                        "--compare-after",
+                        str(a_path),
+                        "--include-swarm-telemetry",
+                        "--coordinator-id",
+                        "cid-1",
+                    ]
+                )
+                == 0
+            )
+        capsys.readouterr()
+        # Also cover: live audit_window succeeding, train.log with 0 steady epochs,
+        # compare --format json without --include-swarm-telemetry, and scan markdown format.
+        with (
+            mock.patch.object(
+                e2e_sb_script.audit_train_log_perf,
+                "audit_train_log_perf",
+                return_value={"steady_epochs": 0},
+                autospec=True,
+            ),
+            mock.patch.object(
+                e2e_sb_script.audit_swarm_burn,
+                "audit_window",
+                return_value={
+                    "totals": {"eq_per_hr": 100.0},
+                    "by_agent": {},
+                    "warnings": [],
+                },
+                autospec=True,
+            ),
+        ):
+            assert (
+                e2e_sb_script.main(
+                    [
+                        "--compare-before",
+                        str(b_path),
+                        "--compare-after",
+                        str(a_path),
+                        "--format",
+                        "json",
+                        "--include-swarm-telemetry",
+                        "--coordinator-id",
+                        "cid-1",
+                    ]
+                )
+                == 0
+            )
+        assert "swarm_telemetry" in json.loads(capsys.readouterr().out)
+        assert (
+            e2e_sb_script.main(
+                [
+                    "--compare-before",
+                    str(b_path),
+                    "--compare-after",
+                    str(a_path),
+                    "--format",
+                    "json",
+                ]
+            )
+            == 0
+        )
+        assert "swarm_telemetry" not in json.loads(capsys.readouterr().out)
+        assert e2e_sb_script.main(["--roots", str(b_path), str(a_path)]) == 0
+        assert "|" in capsys.readouterr().out

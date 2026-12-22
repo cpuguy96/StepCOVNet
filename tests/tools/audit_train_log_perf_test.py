@@ -5,6 +5,7 @@ import io
 import pathlib
 import tempfile
 import unittest
+from unittest import mock
 
 from tools import audit_train_log_perf
 
@@ -611,6 +612,161 @@ class AuditTrainLogPerfTest(unittest.TestCase):
                 recovered_log, auto_ratchet=False
             )
             self.assertEqual(rep_rec["status"], "PASS", rep_rec)
+
+    def test_audit_train_log_perf_edge_cases_and_json_cli(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            with self.assertRaises(FileNotFoundError):
+                audit_train_log_perf.audit_train_log_perf(root / "missing.log")
+
+            # Parsing edge cases.
+            self.assertEqual(
+                audit_train_log_perf._parse_kv_tokens("noeq a=1"), {"a": "1"}
+            )
+            self.assertIsNone(audit_train_log_perf._parse_optional_float("bad"))
+            self.assertIsNone(audit_train_log_perf._parse_optional_int("bad"))
+            self.assertAlmostEqual(
+                audit_train_log_perf._compute_ms_per_sample(
+                    med_gpu_s=10.0,
+                    ms_per_step=100.0,
+                    samples_per_s=None,
+                    batch_size=10,
+                    steps_per_epoch=None,
+                )
+                or 0.0,
+                10.0,
+            )
+
+            # Ep2 compile settle + gpu_spike + >6 val_gt_gpu & data_stall + first_slot_f1_val + explicit baseline edge cases + --json.
+            many_log = root / "many" / "train.log"
+            many_log.parent.mkdir(parents=True)
+            lines = [
+                "[perf-meta] stage=itgpt device=cuda gpu_name=L4 amp=bf16 compile=true batch_size=8 steps_per_epoch=10 params=1000",
+                "[ep 001/012] loss=2.0 val_loss=1.5 (800.0s data=1.0s gpu=601.0s val=198.0s)",
+                "[ep 002/012] loss=1.5 val_loss=1.2 val_slot_f1=0.5(0.5) (265.0s data=50.0s gpu=65.0s val=190.0s)",
+                "[ep 003/012] loss=1.4 val_loss=1.1 val_slot_f1=0.6(0.6) (60.0s data=20.0s gpu=10.0s val=30.0s)",
+                "[ep 004/012] loss=1.3 val_loss=1.0 (60.0s data=20.0s gpu=10.0s val=30.0s)",
+                "[ep 005/012] loss=1.2 val_loss=0.9 (60.0s data=20.0s gpu=10.0s val=30.0s)",
+                "[ep 006/012] loss=1.1 val_loss=0.9 (60.0s data=20.0s gpu=10.0s val=30.0s)",
+                "[ep 007/012] loss=1.0 val_loss=0.9 (60.0s data=20.0s gpu=10.0s val=30.0s)",
+                "[ep 008/012] loss=0.9 val_loss=0.9 (60.0s data=20.0s gpu=10.0s val=30.0s)",
+                "[ep 009/012] loss=0.9 val_loss=0.9 (60.0s data=20.0s gpu=10.0s val=30.0s)",
+                "[ep 010/012] loss=0.9 val_loss=0.9 val_slot_f1=0.7(0.7) (60.0s data=0.0s gpu=50.0s val=10.0s)",
+            ]
+            many_log.write_text("\n".join(lines) + "\n", encoding="utf-8")
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                rc = audit_train_log_perf.main(
+                    [str(many_log), "--json", "--baseline", str(many_log)]
+                )
+            self.assertEqual(rc, 0)
+            rep = audit_train_log_perf.audit_train_log_perf(
+                many_log, baseline_log_path=root / "missing_base.log"
+            )
+            self.assertTrue(any(r.startswith("ep1_val>") for r in rep["reasons"]))
+            self.assertTrue(any(r.startswith("ep1_gpu>") for r in rep["reasons"]))
+            self.assertTrue(
+                any(r.startswith("first_slot_f1_val>") for r in rep["reasons"])
+            )
+            self.assertTrue(any(",..." in r for r in rep["reasons"]))
+            self.assertTrue(any(r.startswith("gpu_spike(") for r in rep["reasons"]))
+
+            # Baseline with zero steady epochs and sibling scan edge cases.
+            empty_base = root / "empty_base" / "train.log"
+            empty_base.parent.mkdir(parents=True)
+            empty_base.write_text("", encoding="utf-8")
+            self.assertIsNone(
+                audit_train_log_perf.audit_train_log_perf(
+                    many_log, baseline_log_path=empty_base
+                )["ratchet_best_run"]
+            )
+            # Comparable sibling dir with non-steady, tiny gpu_s, missing ms_per_sample, and 10x params.
+            sib_root = root / "sibs"
+            for name, body in (
+                (
+                    "s_nosteady",
+                    "[perf-meta] stage=itgpt device=cuda gpu_name=L4 batch_size=8 steps_per_epoch=10 params=1000\n[ep 001/002] (5.0s data=0.1s gpu=4.0s val=0.9s)\n",
+                ),
+                (
+                    "s_tiny",
+                    "[perf-meta] stage=itgpt device=cuda gpu_name=L4 batch_size=8 steps_per_epoch=10 params=1000\n[ep 002/002] (2.0s data=0.1s gpu=1.0s val=0.9s)\n",
+                ),
+                (
+                    "s_noms",
+                    "[perf-meta] stage=itgpt device=cuda gpu_name=L4 params=1000\n[ep 002/002] (12.0s data=0.1s gpu=10.0s val=1.9s)\n",
+                ),
+                (
+                    "s_ok1",
+                    "[perf-meta] stage=itgpt device=cuda gpu_name=L4 batch_size=8 steps_per_epoch=10 params=1000\n[ep 002/002] (12.0s data=0.1s gpu=10.0s val=1.9s)\n",
+                ),
+                (
+                    "s_ok2",
+                    "[perf-meta] stage=itgpt device=cuda gpu_name=L4 batch_size=8 steps_per_epoch=10 params=1000\n[ep 002/002] (22.0s data=0.1s gpu=20.0s val=1.9s)\n",
+                ),
+            ):
+                p = sib_root / name / "train.log"
+                p.parent.mkdir(parents=True)
+                p.write_text(body, encoding="utf-8")
+            self.assertEqual(
+                audit_train_log_perf.audit_train_log_perf(
+                    many_log, compare_dir=sib_root
+                )["ratchet_best_run"],
+                "s_ok1",
+            )
+            self.assertIsNone(
+                audit_train_log_perf.audit_train_log_perf(
+                    many_log, compare_dir=root / "no_sib_dir"
+                )["ratchet_best_run"]
+            )
+            # Explicit baseline with ms_per_sample triggers ms_per_sample ratio path.
+            fast_ms_base = root / "fast_ms" / "train.log"
+            fast_ms_base.parent.mkdir()
+            fast_ms_base.write_text(
+                "[perf-meta] stage=itgpt device=cuda gpu_name=L4 batch_size=8 steps_per_epoch=10 params=1000\n"
+                "[ep 002/002] (12.0s data=0.1s gpu=10.0s val=1.9s)\n",
+                encoding="utf-8",
+            )
+            self.assertIsNotNone(
+                audit_train_log_perf.audit_train_log_perf(
+                    many_log, baseline_log_path=fast_ms_base
+                )["ratchet_ratio"]
+            )
+            # Sibling with 10x params skipped & OSError while reading sibling skipped.
+            big_sib = sib_root / "s_big" / "train.log"
+            big_sib.parent.mkdir()
+            big_sib.write_text(
+                "[perf-meta] stage=itgpt device=cuda gpu_name=L4 batch_size=8 steps_per_epoch=10 params=999999\n"
+                "[ep 002/002] (12.0s data=0.1s gpu=10.0s val=1.9s)\n",
+                encoding="utf-8",
+            )
+            real_audit = audit_train_log_perf.audit_train_log_perf
+
+            def _flaky_audit(lp: pathlib.Path, **kw: object) -> dict[str, object]:
+                if lp.parent.name == "s_tiny":
+                    raise OSError("unreadable")
+                return real_audit(lp, **kw)  # type: ignore[arg-type]
+
+            with mock.patch.object(
+                audit_train_log_perf,
+                "audit_train_log_perf",
+                side_effect=_flaky_audit,
+                autospec=True,
+            ):
+                self.assertEqual(
+                    real_audit(many_log, compare_dir=sib_root)["ratchet_best_run"],
+                    "s_ok1",
+                )
+            # Aux warmup progress with done < 50 (no projection) & ep2 val_s > gpu_s with recovery.
+            aux_log = root / "aux_short" / "train.log"
+            aux_log.parent.mkdir()
+            aux_log.write_text(
+                "[selection_aux] warmed 10/100 songs (200.0s)\n"
+                "[ep 002/003] loss=1.0 val_slot_f1=0.1 (10.0s data=0.1s gpu=5.0s val=4.9s)\n"
+                "[ep 003/003] loss=0.9 val_slot_f1=0.2 (0.0s data=0.1s gpu=5.0s val=0.5s)\n",
+                encoding="utf-8",
+            )
+            aux_rep = real_audit(aux_log, auto_ratchet=False)
+            self.assertEqual(aux_rep["steady_epochs"], 2)
 
 
 if __name__ == "__main__":

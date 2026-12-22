@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import collections.abc
 import datetime
-import os
 import urllib.error
 from typing import Any
 
@@ -188,9 +187,6 @@ def _summarize_run_jobs(
         raise ValueError("log_fetcher is required")
     resolved_ann_fetcher = annotations_fetcher
     resolved_log_fetcher = log_fetcher
-    auth_token = (
-        token or os.environ.get("GITHUB_TOKEN", "") or os.environ.get("GH_TOKEN", "")
-    ).strip()
 
     summarized: list[dict[str, Any]] = []
     earliest_start: datetime.datetime | None = None
@@ -252,28 +248,21 @@ def _summarize_run_jobs(
                     job_entry["warnings"] = warnings
 
         if include_logs and conclusion in _FAILURE_CONCLUSIONS and job_id > 0:
-            if not auth_token and log_fetcher is None:
-                job_entry["log_note"] = (
-                    "Set GITHUB_TOKEN or GH_TOKEN to download full Actions job logs."
+            log_url = f"https://api.github.com/repos/{repo}/actions/jobs/{job_id}/logs"
+            try:
+                raw_log = resolved_log_fetcher(
+                    log_url, timeout=http_timeout, token=token
                 )
-            else:
-                log_url = (
-                    f"https://api.github.com/repos/{repo}/actions/jobs/{job_id}/logs"
-                )
-                try:
-                    raw_log = resolved_log_fetcher(
-                        log_url, timeout=http_timeout, token=token
-                    )
-                    tail = raw_log.splitlines()[-max(1, int(log_lines)) :]
-                    if tail:
-                        job_entry["log_tail"] = tail
-                except (
-                    urllib.error.URLError,
-                    TimeoutError,
-                    OSError,
-                    ValueError,
-                ) as exc:
-                    job_entry["log_note"] = f"Unable to fetch job logs: {exc}"
+                tail = raw_log.splitlines()[-max(1, int(log_lines)) :]
+                if tail:
+                    job_entry["log_tail"] = tail
+            except (
+                urllib.error.URLError,
+                TimeoutError,
+                OSError,
+                ValueError,
+            ) as exc:
+                job_entry["log_note"] = f"Unable to fetch job logs: {exc}"
 
         summarized.append(job_entry)
 

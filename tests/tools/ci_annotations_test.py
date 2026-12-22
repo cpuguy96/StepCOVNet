@@ -123,6 +123,76 @@ E   AssertionError: k4_gla short auto!=off chart 1</failure>
             self.assertEqual(ok_rc, 0)
             self.assertEqual(ok_lines[-1], "pyright summary: 0 error(s), 0 warning(s)")
 
+    def test_ci_annotations_edge_cases_and_main_cli(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            # External absolute path, blank file, classname fallback, empty text.
+            self.assertIsNone(
+                ci_annotations.resolve_junit_test_file("", "NoTests", repo_root=root)
+            )
+            self.assertEqual(
+                ci_annotations.resolve_junit_test_file(
+                    "", "tests.pkg.mod.Test", repo_root=root
+                ),
+                "tests/pkg/mod.py",
+            )
+            outside = root.parent / "outside_file.py"
+            bad_xml = root / "bad.xml"
+            bad_xml.write_text("<broken", encoding="utf-8")
+            self.assertIn(
+                "unreadable JUnit XML",
+                ci_annotations.emit_junit_annotations(bad_xml, repo_root=root)[0],
+            )
+            ok_xml = root / "ok.xml"
+            ok_xml.write_text("<testsuites/>", encoding="utf-8")
+            self.assertEqual(
+                ci_annotations.emit_junit_annotations(ok_xml, repo_root=root), []
+            )
+            long_msg = "x" * 260
+            edge_xml = root / "edge.xml"
+            edge_xml.write_text(
+                f"<testsuites><testsuite>"
+                f'<testcase classname="a" name="t1" file="{outside}"><failure message=""/></testcase>'
+                f'<testcase classname="b" name="t2" file="  "><failure message="{long_msg}"/></testcase>'
+                f'<testcase classname="c" name="" file=""><failure message="m"/></testcase>'
+                f'<testcase classname="d" name="{"n" * 310}" file=""><failure message="m"/></testcase>'
+                f"</testsuite></testsuites>",
+                encoding="utf-8",
+            )
+            assert (
+                ci_annotations.main(
+                    [
+                        "junit",
+                        str(edge_xml),
+                        "--max-annotations",
+                        "2",
+                        "--repo-root",
+                        str(root),
+                    ]
+                )
+                == 0
+            )
+            assert ci_annotations._to_repo_relative("   ", root) == ""
+            assert (
+                ci_annotations.resolve_junit_test_file("   ", "NoTests", repo_root=root)
+                is None
+            )
+            assert "-k t2" in ci_annotations._build_repro_hint("", "t2")
+            assert "-k" not in ci_annotations._build_repro_hint("", "")
+
+            missing_py = root / "missing.json"
+            assert (
+                ci_annotations.emit_pyright_annotations(missing_py, repo_root=root)[1]
+                == 1
+            )
+            bad_py = root / "bad.json"
+            bad_py.write_text("{bad", encoding="utf-8")
+            assert (
+                ci_annotations.main(["pyright", str(bad_py), "--repo-root", str(root)])
+                == 1
+            )
+            assert ci_annotations.parse_junit_failures(missing_py, repo_root=root) == []
+
 
 if __name__ == "__main__":
     unittest.main()

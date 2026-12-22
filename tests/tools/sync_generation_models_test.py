@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import contextlib
 import hashlib
+import io
 import json
 import pathlib
 import subprocess
@@ -260,6 +262,234 @@ class SyncGenerationModelsTest(unittest.TestCase):
             ):
                 rc_pull = sync_mod.main(["--pull", "--repo-root", str(root)])
             self.assertEqual(rc_pull, 0)
+
+    def test_sync_generation_models_edge_branches(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            # _repo_root, empty path, conflicting sha256, duplicate same sha256, no sha check,
+            # empty preset dir, dry-run, mkdir failure, resolve_rclone_binary branches.
+            self.assertTrue(sync_mod._repo_root().is_dir())
+            with self.assertRaises(ValueError):
+                sync_mod._normalize_repo_rel_path("   ")
+            gen_dir = root / "configs" / "generation"
+            gen_dir.mkdir(parents=True)
+            self.assertEqual(sync_mod.main(["--repo-root", str(root)]), 0)
+            p_a = gen_dir / "a.json"
+            p_b = gen_dir / "b.json"
+            p_a.write_text(
+                json.dumps(
+                    {
+                        "schema_version": 1,
+                        "name": "a",
+                        "version": "v1",
+                        "stage1": {
+                            "models": [
+                                {"path": "m/x.pt", "weight": 1.0, "sha256": "aaa"}
+                            ]
+                        },
+                        "stage2": {
+                            "models": [
+                                {"path": "m/y.pt", "weight": 1.0, "sha256": "bbb"}
+                            ]
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            p_b.write_text(
+                json.dumps(
+                    {
+                        "schema_version": 1,
+                        "name": "b",
+                        "version": "v1",
+                        "stage1": {
+                            "models": [
+                                {"path": "m/x.pt", "weight": 1.0, "sha256": "ccc"}
+                            ]
+                        },
+                        "stage2": {
+                            "models": [
+                                {"path": "m/y.pt", "weight": 1.0, "sha256": "bbb"}
+                            ]
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            with self.assertRaises(ValueError):
+                sync_mod.collect_preset_checkpoints(presets_dir=gen_dir)
+
+            entry = sync_mod.CheckpointEntry(
+                rel_path="m/x.pt", sha256="aaa", presets=("a",)
+            )
+            (root / "m").mkdir()
+            (root / "m" / "x.pt").write_bytes(b"data")
+            res_nosh = sync_mod.verify_local_checkpoints(
+                [entry], repo_root=root, check_sha256=False
+            )
+            self.assertEqual(res_nosh[0].status, "OK")
+
+            with self.assertRaises(ValueError):
+                sync_mod.run_rclone_transfer(
+                    direction="sideways",
+                    entries=[entry],
+                    repo_root=root,
+                    remote="r:",
+                    rclone_bin="rclone",
+                )
+            self.assertEqual(
+                sync_mod.run_rclone_transfer(
+                    direction="push",
+                    entries=[],
+                    repo_root=root,
+                    remote="r:",
+                    rclone_bin="rclone",
+                ),
+                0,
+            )
+            with mock.patch.object(
+                sync_mod.subprocess,
+                "run",
+                return_value=subprocess.CompletedProcess([], 9),
+                autospec=True,
+            ):
+                self.assertEqual(
+                    sync_mod.run_rclone_transfer(
+                        direction="push",
+                        entries=[entry],
+                        repo_root=root,
+                        remote="r:",
+                        rclone_bin="rclone",
+                    ),
+                    9,
+                )
+            with mock.patch.object(
+                sync_mod.subprocess,
+                "run",
+                return_value=subprocess.CompletedProcess([], 0),
+                autospec=True,
+            ):
+                self.assertEqual(
+                    sync_mod.run_rclone_transfer(
+                        direction="pull",
+                        entries=[entry],
+                        repo_root=root,
+                        remote="r:",
+                        rclone_bin="rclone",
+                        dry_run=True,
+                    ),
+                    0,
+                )
+            # resolve_rclone_binary branches.
+            bin_file = root / "fake_rclone"
+            bin_file.write_text("", encoding="utf-8")
+            with mock.patch.object(
+                sync_mod.shutil, "which", return_value=str(bin_file), autospec=True
+            ):
+                self.assertEqual(
+                    sync_mod.resolve_rclone_binary("rclone"), str(bin_file)
+                )
+                self.assertEqual(sync_mod.resolve_rclone_binary(), str(bin_file))
+            with mock.patch.object(
+                sync_mod.shutil, "which", return_value=None, autospec=True
+            ):
+                self.assertEqual(
+                    sync_mod.resolve_rclone_binary(str(bin_file)), str(bin_file)
+                )
+                with self.assertRaises(FileNotFoundError):
+                    sync_mod.resolve_rclone_binary(str(root / "no_bin"))
+                with mock.patch.object(
+                    sync_mod.pathlib.Path, "home", return_value=root, autospec=True
+                ):
+                    with self.assertRaises(FileNotFoundError):
+                        sync_mod.resolve_rclone_binary()
+                    local_bin = root / ".local" / "bin" / "rclone"
+                    local_bin.parent.mkdir(parents=True)
+                    local_bin.write_text("", encoding="utf-8")
+                    self.assertEqual(sync_mod.resolve_rclone_binary(), str(local_bin))
+            # Pull dry_run exits cleanly without verifying.
+            p_b.unlink()
+            with (
+                mock.patch.object(
+                    sync_mod,
+                    "resolve_rclone_binary",
+                    return_value="rclone",
+                    autospec=True,
+                ),
+                mock.patch.object(
+                    sync_mod, "run_rclone_transfer", return_value=0, autospec=True
+                ),
+            ):
+                self.assertEqual(
+                    sync_mod.main(["--pull", "--dry-run", "--repo-root", str(root)]), 0
+                )
+            # Duplicate owner in same preset hits 120->122; push rc=0 prints completion.
+            (root / "m" / "z.pt").write_bytes(b"z")
+            (root / "m" / "w.pt").write_bytes(b"w")
+            z_sha = _sha256_bytes(b"z")
+            w_sha = _sha256_bytes(b"w")
+            dup_p = gen_dir / "dup.json"
+            dup_p.write_text(
+                json.dumps(
+                    {
+                        "schema_version": 1,
+                        "name": "dup",
+                        "version": "v1",
+                        "stage1": {
+                            "models": [
+                                {"path": "m/z.pt", "weight": 0.5, "sha256": z_sha},
+                                {"path": "m/z.pt", "weight": 0.5, "sha256": z_sha},
+                            ]
+                        },
+                        "stage2": {
+                            "models": [
+                                {"path": "m/w.pt", "weight": 1.0, "sha256": w_sha}
+                            ]
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            entries_dup = sync_mod.collect_preset_checkpoints(
+                ["dup"], presets_dir=gen_dir
+            )
+            self.assertEqual(len(entries_dup), 2)
+            with (
+                mock.patch.object(
+                    sync_mod,
+                    "resolve_rclone_binary",
+                    return_value="rclone",
+                    autospec=True,
+                ),
+                mock.patch.object(
+                    sync_mod, "run_rclone_transfer", return_value=0, autospec=True
+                ),
+                contextlib.redirect_stdout(io.StringIO()) as pbuf,
+            ):
+                self.assertEqual(
+                    sync_mod.main(
+                        ["--push", "--preset", "dup", "--repo-root", str(root)]
+                    ),
+                    0,
+                )
+            self.assertIn("Push complete", pbuf.getvalue())
+            with (
+                mock.patch.object(
+                    sync_mod,
+                    "resolve_rclone_binary",
+                    return_value="rclone",
+                    autospec=True,
+                ),
+                mock.patch.object(
+                    sync_mod, "run_rclone_transfer", return_value=3, autospec=True
+                ),
+            ):
+                self.assertEqual(
+                    sync_mod.main(
+                        ["--push", "--preset", "dup", "--repo-root", str(root)]
+                    ),
+                    3,
+                )
 
 
 if __name__ == "__main__":

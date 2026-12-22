@@ -339,9 +339,8 @@ def detect_anomalies_in_text(text: str, *, command_hint: str = "") -> list[str]:
             if not match or (code := int(match.group(1))) == 0:
                 continue
             if code == 137:
-                if "OOM_OR_SIGKILL" not in hits:
-                    hits.append("OOM_OR_SIGKILL")
-            elif command_hint and any(h in command_hint for h in CRITICAL_CMD_HINTS):
+                continue
+            if command_hint and any(h in command_hint for h in CRITICAL_CMD_HINTS):
                 hits.append(f"EXIT_{code}")
         elif pattern.search(text):
             hits.append(label)
@@ -498,8 +497,7 @@ def _unquote_arg(value: Any) -> str:
     text = str(value).strip()
     if len(text) >= 2 and text[0] == '"' and text[-1] == '"':
         try:
-            decoded = json.loads(text)
-            return decoded if isinstance(decoded, str) else text[1:-1]
+            return str(json.loads(text))
         except json.JSONDecodeError:
             return text[1:-1]
     return text

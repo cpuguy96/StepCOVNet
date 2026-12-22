@@ -128,6 +128,228 @@ class CudaPrefetchTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "requires CUDA"):
             cuda_prefetch.CudaAsyncBatchPrefetcher(iter([]), torch.device("cpu"))
 
+    def test_cpu_reachable_edge_fallbacks(self) -> None:
+        with (
+            mock.patch("torch.cuda.is_available", return_value=True, autospec=True),
+            mock.patch(
+                "torch.cuda.get_device_properties",
+                side_effect=RuntimeError("no device"),
+                autospec=True,
+            ),
+        ):
+            self.assertFalse(
+                cuda_prefetch.should_use_cuda_async_prefetch(torch.device("cuda", 0))
+            )
+
+        pool_zero = cuda_prefetch._PinnedSlabPair(max_slab_bytes=0)
+        t = torch.arange(4, dtype=torch.float32)
+        self.assertIs(pool_zero.stage_batch_tensors(0, [t])[0], t)
+
+        pool = cuda_prefetch._PinnedSlabPair(max_slab_bytes=128)
+        with mock.patch(
+            "torch.empty", side_effect=RuntimeError("pin failed"), autospec=True
+        ):
+            self.assertIs(pool.stage_batch_tensors(0, [t])[0], t)
+        with mock.patch(
+            "torch.empty",
+            side_effect=lambda n, dtype=torch.uint8, pin_memory=False: torch.zeros(
+                n, dtype=dtype
+            ),
+            autospec=True,
+        ):
+            empty_t = torch.zeros(0, dtype=torch.float32)
+            staged = pool.stage_batch_tensors(0, [empty_t, t])
+            self.assertIs(staged[0], empty_t)
+            self.assertTrue(torch.equal(staged[1], t))
+
+    def test_cuda_async_prefetcher_simulated_on_cpu(self) -> None:
+        import contextlib
+        import queue
+
+        class _FakeStream:
+            def __init__(self, device: object = None) -> None:
+                self.device = device
+                self.waited: list[object] = []
+
+            def wait_event(self, ev: object) -> None:
+                self.waited.append(ev)
+
+        class _FakeEvent:
+            def __init__(self) -> None:
+                self.recorded: list[object] = []
+                self.sync_count = 0
+
+            def record(self, stream: object) -> None:
+                self.recorded.append(stream)
+
+            def synchronize(self) -> None:
+                self.sync_count += 1
+
+        orig_to = torch.Tensor.to
+
+        def _fake_to(
+            self_t: torch.Tensor, *args: object, **kwargs: object
+        ) -> torch.Tensor:
+            if args and isinstance(args[0], torch.device) and args[0].type == "cuda":
+                kwargs.pop("non_blocking", None)
+                return orig_to(self_t, *args[1:], **kwargs)  # type: ignore[arg-type]
+            return orig_to(self_t, *args, **kwargs)  # type: ignore[arg-type]
+
+        def _batches():
+            yield (
+                {
+                    "audio": torch.ones((1, 2, 4), dtype=torch.float32),
+                    "meta": "ok",
+                    "_teacher_probs": torch.zeros((1, 2, 4), dtype=torch.float16),
+                    "_hold_dur_targets": torch.zeros((1, 2, 4), dtype=torch.int32),
+                },
+                torch.zeros((1, 2, 48), dtype=torch.float32),
+                torch.ones((1, 2), dtype=torch.float32),
+                torch.zeros((1, 2, 48, 4), dtype=torch.float32),
+            )
+            yield (
+                {"audio": torch.ones((1, 2, 4), dtype=torch.float32)},
+                torch.zeros((1, 2, 48), dtype=torch.float32),
+                torch.ones((1, 2), dtype=torch.float32),
+            )
+            yield (
+                {"audio": torch.ones((1, 2, 4), dtype=torch.float32)},
+                torch.zeros((1, 2, 48), dtype=torch.float32),
+                torch.ones((1, 2), dtype=torch.float32),
+            )
+
+        fake_compute = _FakeStream()
+        with (
+            mock.patch.object(torch.cuda, "Stream", new=_FakeStream),
+            mock.patch.object(torch.cuda, "Event", new=_FakeEvent),
+            mock.patch.object(
+                torch.cuda,
+                "stream",
+                side_effect=lambda s: contextlib.nullcontext(),
+                autospec=True,
+            ),
+            mock.patch.object(
+                torch.cuda,
+                "current_stream",
+                side_effect=lambda dev: fake_compute,
+                autospec=True,
+            ),
+            mock.patch.object(torch.Tensor, "to", new=_fake_to),
+            mock.patch.object(
+                torch.Tensor,
+                "record_stream",
+                new=lambda self_t, s: None,
+            ),
+        ):
+            pf = cuda_prefetch.CudaAsyncBatchPrefetcher(
+                _batches(),
+                torch.device("cuda", 0),
+                audio_dtype=torch.float16,
+                max_slab_bytes=0,
+            )
+            got = list(iter(pf))
+            self.assertEqual(len(got), 3)
+            self.assertEqual(got[0][0]["audio"].dtype, torch.float16)
+            self.assertEqual(got[0][0]["_teacher_probs"].dtype, torch.float32)
+            self.assertEqual(got[0][0]["_hold_dur_targets"].dtype, torch.long)
+            self.assertEqual(len(got[0]), 4)
+            self.assertEqual(len(got[1]), 3)
+            # Calling next after exhaustion raises StopIteration (281).
+            with self.assertRaises(StopIteration):
+                next(pf)
+            pf.close()
+
+            # Error propagation branch (273-274, 285-286).
+            def _bad_gen():
+                raise RuntimeError("boom")
+                yield
+
+            pf_err = cuda_prefetch.CudaAsyncBatchPrefetcher(
+                _bad_gen(),
+                torch.device("cuda", 0),
+                max_slab_bytes=0,
+            )
+            with self.assertRaisesRegex(RuntimeError, "boom"):
+                next(pf_err)
+            pf_err.close()
+
+            # _put_item full-queue retry & close drain + slot_event sync (185-191, 271-272, 304-315).
+            import threading
+
+            sent_ev = threading.Event()
+
+            def _many():
+                yield (
+                    {"audio": torch.zeros((1, 2, 4))},
+                    torch.zeros((1, 2, 48)),
+                    torch.ones((1, 2)),
+                )
+                sent_ev.set()
+                for _ in range(5):
+                    yield (
+                        {"audio": torch.zeros((1, 2, 4))},
+                        torch.zeros((1, 2, 48)),
+                        torch.ones((1, 2)),
+                    )
+
+            orig_put = queue.Queue.put
+            seen_full: set[int] = set()
+
+            def _full_once_put(
+                self_q: queue.Queue[object], item: object, *a: object, **kw: object
+            ) -> None:
+                if id(self_q) not in seen_full:
+                    seen_full.add(id(self_q))
+                    raise queue.Full
+                orig_put(self_q, item, *a, **kw)  # type: ignore[arg-type]
+
+            with mock.patch.object(
+                queue.Queue, "put", side_effect=_full_once_put, autospec=True
+            ):
+                pf_close = cuda_prefetch.CudaAsyncBatchPrefetcher(
+                    _many(),
+                    torch.device("cuda", 0),
+                    max_slab_bytes=0,
+                )
+                self.assertTrue(sent_ev.wait(timeout=1.0))
+                pf_close.close()
+
+            # Close deterministically right after item 1 is enqueued so _producer exits at loop guard (252->exit).
+            pf_holder: list[cuda_prefetch.CudaAsyncBatchPrefetcher] = []
+            stopped_ev = threading.Event()
+
+            def _put_then_close(
+                self_q: queue.Queue[object], item: object, *a: object, **kw: object
+            ) -> None:
+                orig_put(self_q, item, *a, **kw)  # type: ignore[arg-type]
+                if pf_holder and not stopped_ev.is_set():
+                    pf_holder[0].close()
+                    stopped_ev.set()
+
+            def _two_items():
+                yield (
+                    {"audio": torch.zeros((1, 2, 4))},
+                    torch.zeros((1, 2, 48)),
+                    torch.ones((1, 2)),
+                )
+                yield (
+                    {"audio": torch.zeros((1, 2, 4))},
+                    torch.zeros((1, 2, 48)),
+                    torch.ones((1, 2)),
+                )
+
+            with mock.patch.object(
+                queue.Queue, "put", side_effect=_put_then_close, autospec=True
+            ):
+                pf_stop = cuda_prefetch.CudaAsyncBatchPrefetcher(
+                    _two_items(),
+                    torch.device("cuda", 0),
+                    max_slab_bytes=0,
+                )
+                pf_holder.append(pf_stop)
+                self.assertTrue(stopped_ev.wait(timeout=1.0))
+                pf_stop.close()
+
 
 if __name__ == "__main__":
     unittest.main()

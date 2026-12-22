@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 import contextlib
+import copy
 import dataclasses
 import io
 import json
 import pathlib
 import tempfile
+import types
 import unittest
 from unittest import mock
 
@@ -389,6 +391,43 @@ class HarvestSelectionRunTest(unittest.TestCase):
                 harvest_selection_run.find_cached_k4_logits(
                     dest_run / "missing.pt", cache_dir, ref_charts, sig
                 )
+            # Corrupt/unreadable candidate npz returns None and continues (175->173).
+            bad_cand = cache_dir / f"{dest_run.name}_bad_k4_probs_000.npz"
+            bad_cand.write_bytes(b"not-a-valid-npz")
+            with (
+                mock.patch.object(
+                    harvest_selection_run.ensemble_cache,
+                    "try_load_cached_model_logits",
+                    return_value=None,
+                    autospec=True,
+                ),
+                self.assertRaises(FileNotFoundError),
+            ):
+                harvest_selection_run.find_cached_k4_logits(
+                    dest_run / "bad.pt", cache_dir, ref_charts, sig
+                )
+            # load_ref_charts with empty training_index_path & data_root skips setattr (141->140).
+            empty_ds = copy.deepcopy(exp.dataset)
+            empty_ds.training_index_path = ""
+            empty_ds.data_root = ""
+            with (
+                mock.patch.object(
+                    harvest_selection_run.ensemble_cache,
+                    "peek_checkpoint_experiment",
+                    return_value=types.SimpleNamespace(dataset=empty_ds),
+                    autospec=True,
+                ),
+                mock.patch.object(
+                    harvest_selection_run.datasets,
+                    "load_selection_split",
+                    return_value=ref_charts,
+                    autospec=True,
+                ),
+            ):
+                self.assertEqual(
+                    harvest_selection_run.load_ref_charts([dest_run / "best.pt"], root),
+                    ref_charts,
+                )
             with self.assertRaises(FileNotFoundError):
                 harvest_selection_run.load_ref_charts([dest_run / "missing.pt"], root)
 
@@ -403,6 +442,45 @@ class HarvestSelectionRunTest(unittest.TestCase):
             self.assertIn("--cache_logits_only", called_cmd)
             self.assertIn("--k4_tta_only", called_cmd)
             self.assertIn("cpu", called_cmd)
+            # sync_run_artifacts with no source dir & no pull_drive returns (dest, []).
+            _, copied_none = harvest_selection_run.sync_run_artifacts(
+                "missing_run_xyz", root
+            )
+            self.assertEqual(copied_none, [])
+            # format_summary_packet with swap_slsqp=None.
+            verdict_noswap = {
+                "run_name": "r",
+                "unique_checkpoints": [],
+                "duplicate_aliases": [],
+                "best_checkpoint_name": "b",
+                "solo_metrics": {
+                    "b": dict.fromkeys(harvest_selection_run._METRICS, 0.0)
+                },
+                "base_checkpoints": ["c0"],
+                "base_slsqp": {
+                    "weights": [1.0],
+                    "metrics": dict.fromkeys(harvest_selection_run._METRICS, 0.0),
+                },
+                "swap_slsqp": None,
+                "extended_slsqp": {
+                    "weights": [0.5, 0.5],
+                    "metrics": dict.fromkeys(harvest_selection_run._METRICS, 0.0),
+                    "delta_vs_base": dict.fromkeys(harvest_selection_run._METRICS, 0.0),
+                },
+            }
+            self.assertNotIn(
+                "swap", harvest_selection_run.format_summary_packet(verdict_noswap)
+            )
+            # CLI main() without --out_json.
+            buf2 = io.StringIO()
+            with contextlib.redirect_stdout(buf2):
+                self.assertEqual(
+                    harvest_selection_run.main(
+                        ["--run_name", run_name, "--skip_cache"], repo_root=root
+                    ),
+                    0,
+                )
+            self.assertIn("[harvest]", buf2.getvalue())
 
 
 if __name__ == "__main__":

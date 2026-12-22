@@ -84,7 +84,7 @@ def _build_single_press_code_entries() -> tuple[tuple[int, int, int], ...]:
 _SINGLE_PRESS_CODE_ENTRIES: tuple[tuple[int, int, int], ...] = (
     _build_single_press_code_entries()
 )
-_CROSSED_ROW_CACHE: dict[tuple[int, int, int, int, int], np.ndarray] = {}
+_CROSSED_ROW_CACHE_MAX = 4096
 _PANEL_X: tuple[int, ...] = (-1, 0, 0, 1)
 _FAST_JACK_MAX_BEATS = 0.25 + 1e-6
 _FAST_JACK_MAX_SEC = 0.15 + 1e-6

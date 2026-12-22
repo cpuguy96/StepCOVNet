@@ -269,3 +269,205 @@ class LossStepTest(unittest.TestCase):
         self.assertAlmostEqual(
             min_low, pure_loss + 0.25 * (full_loss - pure_loss), places=5
         )
+
+    def test_all_aux_and_timing_losses_plus_tpu_callables(self) -> None:
+        import types
+        from unittest import mock
+
+        from stepcovnet import runtime
+
+        exp = config.ItgptExperimentConfig(
+            dataset=config.ItgptDatasetConfig(
+                training_index_path="dummy.json",
+                audio_feature_type="mert",
+                n_frames_per_beat=24,
+                max_beats=64,
+                difficulty_source="density",
+            ),
+            model=config.ItgptModelConfig(
+                model_arch="conformer",
+                d_model=16,
+                n_heads=2,
+                n_enc_layers=1,
+                cnn_hidden=4,
+                hold_event_head=True,
+                hold_active_head=True,
+                jump_event_head=True,
+                subslot_offset_head=True,
+                use_hold_duration_head=True,
+                use_global_song_style=True,
+            ),
+            run=config.ItgptRunConfig(
+                epoch=1,
+                hold_end_slot_pos_weight=2.0,
+                low_density_pos_boost=1.5,
+                kd_loss_weight=0.2,
+                kd_density_gate_low=0.5,
+                kd_density_gate_high=2.0,
+                timing_kernel_dice_weight=0.1,
+                timing_emd_loss_weight=0.1,
+                timing_peak_sharpness_weight=0.1,
+                timing_local_ce_weight=0.1,
+                subslot_offset_loss_weight=0.1,
+                hold_dur_loss_weight=0.1,
+                draft_slot_loss_weight=0.1,
+                rdrop_kl_weight=0.0,
+            ),
+        )
+        import dataclasses
+
+        flags = dataclasses.replace(
+            loss_step.compute_loss_flags(exp),
+            self_cond_prob=0.5,
+            beat_grid_jitter_max_frames=1,
+        )
+        mdl = model_builder.build_model(exp, feature_dim=16)
+        crit = models.ItgptPlacementLoss(normalize_by_valid_beats=False)
+        bufs = loss_step.build_criterion_buffers(crit, mdl)
+        callables = loss_step.build_step_callables(
+            mdl,
+            crit,
+            flags,
+            target_device=torch.device("cpu"),
+            eval_model=mdl,
+            forward_logits_fn=mdl.forward_logits,
+            forward_aux_fn=mdl.forward_with_aux,
+            forward_hold_fn=None,
+            buffers=bufs,
+        )
+        self.assertIsNotNone(callables.beat_grid_jitter_fn)
+        assert callables.beat_grid_jitter_fn is not None
+        logits = torch.zeros((2, 4, 48), dtype=torch.float32, requires_grad=True)
+        slots = torch.zeros((2, 4, 48), dtype=torch.float32)
+        slots[0, 0, 0] = 1.0
+        mask = torch.ones((2, 4), dtype=torch.float32)
+        hold_slots = torch.zeros((2, 4, 48, 4), dtype=torch.float32)
+        hold_slots[0, 0, 0, 0] = 1.0
+        hold_slots[0, 0, 0, 3] = 1.0
+        from stepcovnet.core import hold_duration
+
+        aux = {
+            "active_hold_logits": torch.zeros((2, 4, 48)),
+            "jump_logits": torch.zeros((2, 4, 48)),
+            "draft_slot_logits": torch.zeros((2, 4, 48)),
+            "subslot_offset": torch.zeros((2, 4, 48)),
+            "hold_dur_logits": torch.zeros(
+                (2, 4, 48, hold_duration.HOLD_DUR_NUM_BUCKETS)
+            ),
+        }
+        hd_targets = torch.full((2, 4, 48), -100, dtype=torch.long)
+        hd_targets[0, 0, 0] = 1
+        loss = callables.loss_from_outputs_fn(
+            logits,
+            aux,
+            slots,
+            mask,
+            hold_slots,
+            torch.full((2, 4, 48), 0.2),
+            mask,
+            batch_subslot_offsets=torch.zeros((2, 4, 48)),
+            batch_hold_dur_targets=hd_targets,
+            batch_chart_density=None,
+        )
+        self.assertEqual(loss.ndim, 0)
+
+        # Call jitter step & TPU compile branch (757-771, 783-799).
+        callables.beat_grid_jitter_fn(
+            {"audio": torch.zeros((2, 4, 24, 16))},
+            torch.zeros((2, 4, 48)),
+            slots,
+        )
+        with mock.patch.object(
+            runtime,
+            "compile_tpu_callable",
+            side_effect=lambda fn, dev: fn,
+            autospec=True,
+        ):
+            tpu_dev = types.SimpleNamespace(type="tpu")
+            tpu_c = loss_step.build_step_callables(
+                mdl,
+                crit,
+                flags,
+                target_device=tpu_dev,  # type: ignore[arg-type]
+                eval_model=mdl,
+                forward_logits_fn=mdl.forward_logits,
+                forward_aux_fn=mdl.forward_with_aux,
+                forward_hold_fn=None,
+                buffers=bufs,
+            )
+            self.assertIsNotNone(tpu_c.forward_and_loss_fn)
+            # Call TPU forward_and_loss_fn (687) with aux forward enabled.
+            loss_tpu = tpu_c.forward_and_loss_fn(
+                {
+                    "audio": torch.zeros((2, 4, 24, 16)),
+                    "bpm": torch.tensor([[120.0], [120.0]]),
+                    "difficulty": torch.tensor([[1.0], [1.0]]),
+                    "song_progress": torch.zeros((2, 4, 2)),
+                },
+                slots,
+                mask,
+                hold_slots,
+                torch.full((2, 4, 48), 0.2),
+                mask,
+                None,
+                None,
+                batch_subslot_offsets=torch.zeros((2, 4, 48)),
+                batch_hold_dur_targets=hd_targets,
+            )
+            self.assertEqual(loss_tpu.ndim, 0)
+
+        # Validation errors for hold_active_loss_weight / jump_event_loss_weight (166, 174).
+        bad_ha = config.ItgptExperimentConfig(
+            dataset=exp.dataset,
+            model=config.ItgptModelConfig(
+                model_arch="conformer",
+                d_model=16,
+                n_heads=2,
+                n_enc_layers=1,
+                cnn_hidden=4,
+            ),
+            run=config.ItgptRunConfig(epoch=1, hold_active_loss_weight=0.5),
+        )
+        with self.assertRaisesRegex(ValueError, "hold_active_head"):
+            loss_step.compute_loss_flags(bad_ha)
+        bad_je = config.ItgptExperimentConfig(
+            dataset=exp.dataset,
+            model=bad_ha.model,
+            run=config.ItgptRunConfig(epoch=1, jump_event_loss_weight=0.5),
+        )
+        with self.assertRaisesRegex(ValueError, "jump_event_head"):
+            loss_step.compute_loss_flags(bad_je)
+
+        # hold_active + jump_event + normalize_by_valid_beats=True draft loss (453, 471, 579).
+        flags_hj = dataclasses.replace(
+            flags,
+            use_hold_active=True,
+            hold_active_loss_weight=0.2,
+            use_jump_event=True,
+            jump_event_loss_weight=0.2,
+        )
+        crit_norm = models.ItgptPlacementLoss(normalize_by_valid_beats=True)
+        bufs_norm = loss_step.build_criterion_buffers(crit_norm, mdl)
+        call_hj = loss_step.build_step_callables(
+            mdl,
+            crit_norm,
+            flags_hj,
+            target_device=torch.device("cpu"),
+            eval_model=mdl,
+            forward_logits_fn=mdl.forward_logits,
+            forward_aux_fn=mdl.forward_with_aux,
+            forward_hold_fn=None,
+            buffers=bufs_norm,
+        )
+        loss_hj = call_hj.loss_from_outputs_fn(
+            logits,
+            aux,
+            slots,
+            mask,
+            hold_slots,
+            torch.full((2, 4, 48), 0.2),
+            mask,
+            batch_subslot_offsets=torch.zeros((2, 4, 48)),
+            batch_hold_dur_targets=hd_targets,
+        )
+        self.assertEqual(loss_hj.ndim, 0)

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import functools
+
 import numpy as np
 
 from stepcovnet.stacking.meta_stacker_features import constants as feat_const
@@ -96,6 +98,31 @@ _ZERO_CROSSED_ROW: np.ndarray = np.zeros((constants.N_ARROW_CLASSES,), dtype=np.
 _ZERO_CROSSED_ROW.setflags(write=False)
 
 
+@functools.lru_cache(maxsize=feat_const._CROSSED_ROW_CACHE_MAX)
+def _cached_crossed_row(
+    l_mask: int,
+    r_mask: int,
+    base_4: int,
+    pinl_4: int,
+    pinr_4: int,
+) -> np.ndarray:
+    """Build and cache a read-only ``(256,)`` crossed-stance row for held ownership."""
+    row = np.zeros((constants.N_ARROW_CLASSES,), dtype=np.float32)
+    for code_i, panel, not_rel_mask in feat_const._SINGLE_PRESS_CODE_ENTRIES:
+        pl = (not_rel_mask & l_mask) != 0
+        pr = (not_rel_mask & r_mask) != 0
+        if pl and not pr:
+            is_c = (pinl_4 >> panel) & 1
+        elif pr and not pl:
+            is_c = (pinr_4 >> panel) & 1
+        else:
+            is_c = (base_4 >> panel) & 1
+        if is_c:
+            row[code_i] = 1.0
+    row.setflags(write=False)
+    return row
+
+
 def step_crossed_row(
     foot_state: hold_state.FootStanceState | None,
     step_beat: float | None,
@@ -120,26 +147,7 @@ def step_crossed_row(
     if l_mask == 0 and r_mask == 0:
         return feat_const._BASE_CROSSED_LUT[base_4]
 
-    cache_key = (l_mask, r_mask, base_4, pinl_4, pinr_4)
-    cached = feat_const._CROSSED_ROW_CACHE.get(cache_key)
-    if cached is not None:
-        return cached
-
-    row = np.zeros((constants.N_ARROW_CLASSES,), dtype=np.float32)
-    for code_i, panel, not_rel_mask in feat_const._SINGLE_PRESS_CODE_ENTRIES:
-        pl = (not_rel_mask & l_mask) != 0
-        pr = (not_rel_mask & r_mask) != 0
-        if pl and not pr:
-            is_c = (pinl_4 >> panel) & 1
-        elif pr and not pl:
-            is_c = (pinr_4 >> panel) & 1
-        else:
-            is_c = (base_4 >> panel) & 1
-        if is_c:
-            row[code_i] = 1.0
-    row.setflags(write=False)
-    feat_const._CROSSED_ROW_CACHE[cache_key] = row
-    return row
+    return _cached_crossed_row(l_mask, r_mask, base_4, pinl_4, pinr_4)
 
 
 def fill_step_crossed_row(

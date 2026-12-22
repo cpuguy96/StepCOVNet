@@ -494,6 +494,141 @@ class AuditFixtureTest(unittest.TestCase):
         self.assertEqual(code, 0, out.getvalue())
         self.assertIn("OK - agent setup clean.", out.getvalue())
 
+    def test_audit_agent_brain_remaining_edge_branches(self) -> None:
+        from tools import audit_journal_receipts
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            # Missing dirs return empty lists.
+            with self._patch_repo(root):
+                self.assertEqual(brain.load_rules(), [])
+                self.assertEqual(brain.load_skills(), [])
+                self.assertEqual(
+                    brain._validate_rules(
+                        [
+                            {
+                                "file": "x.md",
+                                "description": "d",
+                                "trigger": "model_decision",
+                                "always_apply": "false",
+                                "globs": "",
+                            }
+                        ]
+                    ),
+                    [],
+                )
+                self.assertEqual(
+                    brain._validate_context_budgets(
+                        [{"file": "missing.md", "always_apply": "false"}],
+                        [{"dir": "missing_skill"}],
+                    ),
+                    [],
+                )
+            # README skipped in rules dir, empty anchor skipped in links, broken link in hot log,
+            # nested & bad-kind sharded files, outside-repo path, and main().
+            rules = root / ".agents" / "rules"
+            rules.mkdir(parents=True)
+            (rules / "README.md").write_text("# readme\n", encoding="utf-8")
+            self.assertEqual(
+                brain._broken_relative_links(
+                    root / "a.md", "[x]( #sec ) [y](docs/a.md#)", root
+                ),
+                ["docs/a.md#"],
+            )
+            hot = root / "docs" / "research" / "EXPERIMENT_LOG.md"
+            hot.parent.mkdir(parents=True)
+            hot.write_text("[bad](nope.md)\n", encoding="utf-8")
+            self.assertTrue(
+                any(
+                    "broken relative link" in e
+                    for e in brain._validate_hot_log_sizes(root)
+                )
+            )
+            nested = root / "docs" / "research" / "experiments" / "a" / "b" / "c.md"
+            nested.parent.mkdir(parents=True)
+            nested.write_text("# n\n", encoding="utf-8")
+            bad_kind = (
+                root / "docs" / "research" / "experiments" / "2026-12-01" / "bad.md"
+            )
+            bad_kind.parent.mkdir(parents=True)
+            bad_kind.write_text("# b\n", encoding="utf-8")
+            sh_errs = brain._validate_sharded_log_dirs(root)
+            self.assertTrue(any("expected <YYYY-MM-DD>" in e for e in sh_errs))
+            self.assertTrue(any("invalid EXP filename" in e for e in sh_errs))
+
+            # Journal receipt broken markdown link & missing artifact.
+            jrn_dir = root / "docs" / "agents" / "journal" / "2026-12-20"
+            jrn_dir.mkdir(parents=True)
+            (jrn_dir / "JRN-20261220-01.md").write_text(
+                "| **Root cause** | Missing validator gate allowed broken markdown links to pass silently. |\n"
+                "| **Artifact** | [broken](no_such_file.md) |\n",
+                encoding="utf-8",
+            )
+            (jrn_dir / "JRN-20261220-02.md").write_text(
+                "| **Root cause** | Missing validator gate allowed empty artifact entries to pass silently. |\n"
+                "| **Artifact** | nothing here |\n",
+                encoding="utf-8",
+            )
+            j_errs = audit_journal_receipts.validate_recent_journal_receipts(root)
+            self.assertTrue(any("broken `**Artifact**` link" in e for e in j_errs))
+            self.assertTrue(any("missing repo-relative" in e for e in j_errs))
+
+            # External file in active markdown fallback + main() (use a clean repo root).
+            clean_root = root / "clean_main"
+            clean_root.mkdir()
+            ext_dir = root.parent / "ext_outside"
+            ext_dir.mkdir(exist_ok=True)
+            ext_md = ext_dir / "AGENTS.md"
+            ext_md.write_text("# ext\n", encoding="utf-8")
+            with (
+                mock.patch.object(brain, "REPO", clean_root),
+                mock.patch.object(brain, "AGENTS_MD", ext_md),
+                mock.patch.object(brain, "RULES_DIR", clean_root / ".agents" / "rules"),
+                mock.patch.object(
+                    brain, "SKILLS_DIR", clean_root / ".agents" / "skills"
+                ),
+                mock.patch.object(brain, "CLAUDE_MD", clean_root / "CLAUDE.md"),
+                mock.patch.object(brain, "PROJECT_LAYOUT", clean_root / "none.md"),
+                contextlib.redirect_stdout(io.StringIO()),
+                self.assertRaises(SystemExit) as ctx,
+            ):
+                brain.main()
+            self.assertEqual(ctx.exception.code, 0)
+            # Cover README.md skip in load_rules, anchor-only link skip, and missing AGENTS.md.
+            r_dir = clean_root / ".agents" / "rules"
+            r_dir.mkdir(parents=True)
+            (r_dir / "README.md").write_text("# readme\n", encoding="utf-8")
+            with mock.patch.object(brain, "RULES_DIR", r_dir):
+                self.assertEqual(brain.load_rules(), [])
+            self.assertEqual(
+                brain._broken_relative_links(ext_md, "[sec]( #heading )", clean_root),
+                [],
+            )
+            self.assertEqual(
+                brain._broken_relative_links(ext_md, "[sec](file.md#h)", clean_root),
+                ["file.md#h"],
+            )
+            with (
+                mock.patch.object(brain, "AGENTS_MD", clean_root / "no_agents.md"),
+                mock.patch.object(brain, "CLAUDE_MD", clean_root / "no_claude.md"),
+                mock.patch.object(brain, "RULES_DIR", clean_root / "no_rules"),
+                mock.patch.object(brain, "SKILLS_DIR", clean_root / "no_skills"),
+                mock.patch.object(brain, "PROJECT_LAYOUT", clean_root / "no_pl.md"),
+            ):
+                self.assertEqual(brain._active_markdown_files(), [])
+            # Valid markdown link in JRN receipt passes audit_journal_receipts 83->81 branch.
+            j_ok = clean_root / "docs" / "agents" / "journal" / "2026-12-20"
+            j_ok.mkdir(parents=True, exist_ok=True)
+            (clean_root / "valid_target.md").write_text("ok\n", encoding="utf-8")
+            (j_ok / "JRN-20261220-01.md").write_text(
+                "| **Root cause** | Concrete root cause description explaining the exact missing gate. |\n"
+                "| **Artifact** | [valid](../../../../valid_target.md) |\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(
+                audit_journal_receipts.validate_recent_journal_receipts(clean_root), []
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

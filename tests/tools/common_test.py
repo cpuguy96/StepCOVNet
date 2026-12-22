@@ -17,6 +17,13 @@ class ScriptsCommonTest(unittest.TestCase):
             common.parse_frontmatter(md),
             {"name": "demo", "description": "line1 line2"},
         )
+        md_skip = (
+            "---\n  indented_orphan\nname: demo\ndescription: >\n  a\n\n  b\n---\n"
+        )
+        self.assertEqual(
+            common.parse_frontmatter(md_skip),
+            {"name": "demo", "description": "a b"},
+        )
         self.assertEqual(common.parse_frontmatter("plain"), {})
 
         repo = pathlib.Path("/tmp/repo")
@@ -37,8 +44,11 @@ class ScriptsCommonTest(unittest.TestCase):
             good.write_text('{"k": 1}', encoding="utf-8")
             bad = tmp / "bad.json"
             bad.write_text("[1, 2]", encoding="utf-8")
+            corrupt = tmp / "corrupt.json"
+            corrupt.write_text("{bad", encoding="utf-8")
             self.assertEqual(common.read_json_dict(good), {"k": 1})
             self.assertIsNone(common.read_json_dict(bad))
+            self.assertIsNone(common.read_json_dict(corrupt))
             self.assertIsNone(common.read_json_dict(tmp / "missing.json"))
 
             arr = np.arange(6, dtype=np.float32)

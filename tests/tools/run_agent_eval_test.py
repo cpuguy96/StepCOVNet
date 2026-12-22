@@ -478,6 +478,437 @@ class RunAgentEvalTest(unittest.TestCase):
                 "| Blind pressure (Layer 3b) | 1 | 1 | 100.0% | unprimed |", md
             )
 
+    def test_agent_eval_backends_errors_and_post_json(self) -> None:
+        import urllib.error
+
+        from tools import agent_eval_backends
+
+        # Invalid JSON in braces fallback + brace-free error.
+        with self.assertRaises(ValueError):
+            agent_eval_backends.extract_json_object("{not: valid json}")
+        self.assertEqual(
+            agent_eval_backends.extract_json_object('prefix {"ok": 1} suffix'),
+            {"ok": 1},
+        )
+
+        # _post_json success, HTTPError, URLError.
+        class _Resp:
+            def read(self) -> bytes:
+                return b'{"ok": true}'
+
+            def __enter__(self) -> object:
+                return self
+
+            def __exit__(self, *_a: object) -> None:
+                return None
+
+        with mock.patch.object(
+            agent_eval_backends.urllib.request,
+            "urlopen",
+            return_value=_Resp(),
+            autospec=True,
+        ):
+            self.assertEqual(
+                agent_eval_backends._post_json("https://x", {}, {"a": 1}), {"ok": True}
+            )
+        with (
+            mock.patch.object(
+                agent_eval_backends.urllib.request,
+                "urlopen",
+                side_effect=urllib.error.HTTPError("u", 500, "err", {}, None),  # type: ignore[arg-type]
+                autospec=True,
+            ),
+            self.assertRaises(RuntimeError),
+        ):
+            agent_eval_backends._post_json("https://x", {}, {"a": 1})
+        with (
+            mock.patch.object(
+                agent_eval_backends.urllib.request,
+                "urlopen",
+                side_effect=urllib.error.URLError("down"),
+                autospec=True,
+            ),
+            self.assertRaises(RuntimeError),
+        ):
+            agent_eval_backends._post_json("https://x", {}, {"a": 1})
+
+        # run_cmd_backend with effort/role and non-zero exit.
+        with mock.patch.object(
+            run_agent_eval.subprocess,
+            "run",
+            return_value=subprocess.CompletedProcess([], 0, '{"a": 1}', ""),
+            autospec=True,
+        ) as m_run:
+            run_agent_eval.run_cmd_backend(
+                "p", {}, "cmd", cwd=pathlib.Path(), effort="high", role="grader"
+            )
+            self.assertEqual(m_run.call_args.kwargs["env"]["EVAL_MODEL_TIER"], "pro")
+        with (
+            mock.patch.object(
+                run_agent_eval.subprocess,
+                "run",
+                return_value=subprocess.CompletedProcess([], 2, "", "boom"),
+                autospec=True,
+            ),
+            self.assertRaises(RuntimeError),
+        ):
+            run_agent_eval.run_cmd_backend("p", {}, "cmd", cwd=pathlib.Path())
+
+        # Missing API keys raise RuntimeError.
+        with mock.patch.dict(
+            "os.environ",
+            {"OPENAI_API_KEY": "", "ANTHROPIC_API_KEY": "", "GEMINI_API_KEY": ""},
+        ):
+            with self.assertRaises(RuntimeError):
+                agent_eval_backends.run_openai_backend("p", {}, model="m")
+            with self.assertRaises(RuntimeError):
+                agent_eval_backends.run_anthropic_backend("p", {}, model="m")
+            with self.assertRaises(RuntimeError):
+                agent_eval_backends.run_gemini_backend("p", {}, model="m")
+
+        # Empty usage payloads + grader model fallback (mock public urlopen, not private _post_json).
+        class _JsonResp:
+            def __init__(self, payload: dict[str, object]) -> None:
+                self._raw = json.dumps(payload).encode("utf-8")
+
+            def read(self) -> bytes:
+                return self._raw
+
+            def __enter__(self) -> object:
+                return self
+
+            def __exit__(self, *_a: object) -> None:
+                return None
+
+        with (
+            mock.patch.dict(
+                "os.environ",
+                {
+                    "OPENAI_API_KEY": "k",
+                    "ANTHROPIC_API_KEY": "k",
+                    "GEMINI_API_KEY": "k",
+                },
+            ),
+            mock.patch.object(
+                agent_eval_backends.urllib.request,
+                "urlopen",
+                side_effect=[
+                    _JsonResp({"choices": [{"message": {"content": '{"x":1}'}}]}),
+                    _JsonResp({"content": [{"text": '{"x":1}'}]}),
+                    _JsonResp(
+                        {"candidates": [{"content": {"parts": [{"text": '{"x":1}'}]}}]}
+                    ),
+                ],
+                autospec=True,
+            ),
+        ):
+            agent_eval_backends.run_openai_backend("p", {}, model="m")
+            agent_eval_backends.run_anthropic_backend("p", {}, model="m")
+            agent_eval_backends.run_gemini_backend("p", {}, model="m")
+        self.assertEqual(
+            agent_eval_backends._default_grader_model_for_backend("cmd", "fallback"),
+            "fallback",
+        )
+        # _record_telemetry with empty dict leaves telemetry_out untouched.
+        out_t: dict[str, object] = {"keep": 1}
+        agent_eval_backends._record_telemetry(out_t, {})
+        self.assertEqual(out_t, {"keep": 1})
+
+    def test_run_agent_eval_cli_error_and_api_dispatch(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            # No suites found -> raises ValueError.
+            with self.assertRaises(ValueError):
+                run_agent_eval.main(["--repo-root", str(root), "--tag", "empty"])
+            # Build suite with grader model + --cases filter + --backend openai dispatch.
+            rules = root / ".agents" / "rules"
+            evals = rules / "evals"
+            evals.mkdir(parents=True)
+            (rules / "r.md").write_text(
+                "---\ndescription: d\ntrigger: model_decision\n---\n", encoding="utf-8"
+            )
+            (evals / "r.json").write_text(
+                json.dumps(
+                    {
+                        "schema_version": 1,
+                        "owner": "r.md",
+                        "owner_type": "rule",
+                        "trigger_cases": [
+                            {"id": "t1", "prompt": "p", "expected_rules": ["r.md"]}
+                        ],
+                        "behavior_cases": [
+                            {
+                                "id": "b1",
+                                "target": "r.md",
+                                "prompt": "p",
+                                "must_contain_any": [["ok"]],
+                                "rubric": ["crit"],
+                            }
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            with (
+                mock.patch.object(
+                    run_agent_eval.eval_agent_setup,
+                    "main",
+                    return_value=0,
+                    autospec=True,
+                ),
+                mock.patch.object(
+                    run_agent_eval,
+                    "run_openai_backend",
+                    return_value={
+                        "reason": "r",
+                        "rules": [],
+                        "skills": [],
+                        "response": "ok",
+                        "commands": [],
+                        "results": [],
+                    },
+                    autospec=True,
+                ),
+            ):
+                self.assertEqual(
+                    run_agent_eval.main(
+                        [
+                            "--repo-root",
+                            str(root),
+                            "--rule",
+                            "r.md",
+                            "--tag",
+                            "oa",
+                            "--backend",
+                            "openai",
+                            "--case-ids",
+                            "t1",
+                            "b1",
+                        ]
+                    ),
+                    0,
+                )
+            with (
+                mock.patch.object(
+                    run_agent_eval.eval_agent_setup,
+                    "main",
+                    return_value=0,
+                    autospec=True,
+                ),
+                mock.patch.object(
+                    run_agent_eval,
+                    "run_anthropic_backend",
+                    return_value={
+                        "reason": "r",
+                        "rules": [],
+                        "skills": [],
+                        "response": "ok",
+                        "commands": [],
+                        "results": [],
+                    },
+                    autospec=True,
+                ),
+            ):
+                self.assertEqual(
+                    run_agent_eval.main(
+                        [
+                            "--repo-root",
+                            str(root),
+                            "--rule",
+                            "r.md",
+                            "--tag",
+                            "an",
+                            "--backend",
+                            "anthropic",
+                        ]
+                    ),
+                    0,
+                )
+            with (
+                mock.patch.object(
+                    run_agent_eval.eval_agent_setup,
+                    "main",
+                    return_value=0,
+                    autospec=True,
+                ),
+                mock.patch.object(
+                    run_agent_eval,
+                    "run_gemini_backend",
+                    return_value={
+                        "reason": "r",
+                        "rules": [],
+                        "skills": [],
+                        "response": "ok",
+                        "commands": [],
+                        "results": [],
+                    },
+                    autospec=True,
+                ),
+            ):
+                self.assertEqual(
+                    run_agent_eval.main(
+                        [
+                            "--repo-root",
+                            str(root),
+                            "--rule",
+                            "r.md",
+                            "--tag",
+                            "gm",
+                            "--backend",
+                            "gemini",
+                        ]
+                    ),
+                    0,
+                )
+            # Direct _make_backend_caller dispatch for cmd (empty + real), openai, anthropic, gemini, unknown.
+            with self.assertRaisesRegex(ValueError, "--cmd is required"):
+                run_agent_eval._make_backend_caller(
+                    backend="cmd", cmd="  ", model="m", root=root
+                )
+            with self.assertRaisesRegex(ValueError, "Unsupported backend"):
+                run_agent_eval._make_backend_caller(
+                    backend="bogus", cmd="", model="m", root=root
+                )
+            with mock.patch.object(
+                run_agent_eval, "run_cmd_backend", return_value={"ok": 1}, autospec=True
+            ):
+                fn = run_agent_eval._make_backend_caller(
+                    backend="cmd", cmd="echo {}", model="m", root=root
+                )
+                self.assertEqual(fn("p", {}), {"ok": 1})
+            with mock.patch.object(
+                run_agent_eval,
+                "run_openai_backend",
+                return_value={"ok": 2},
+                autospec=True,
+            ):
+                fn = run_agent_eval._make_backend_caller(
+                    backend="openai", cmd="", model="m", root=root
+                )
+                self.assertEqual(fn("p", {}), {"ok": 2})
+            with mock.patch.object(
+                run_agent_eval,
+                "run_anthropic_backend",
+                return_value={"ok": 3},
+                autospec=True,
+            ):
+                fn = run_agent_eval._make_backend_caller(
+                    backend="anthropic", cmd="", model="m", root=root
+                )
+                self.assertEqual(fn("p", {}), {"ok": 3})
+            with mock.patch.object(
+                run_agent_eval,
+                "run_gemini_backend",
+                return_value={"ok": 4},
+                autospec=True,
+            ):
+                fn = run_agent_eval._make_backend_caller(
+                    backend="gemini", cmd="", model="m", root=root
+                )
+                self.assertEqual(fn("p", {}), {"ok": 4})
+            # _call_with_telemetry fallback when caller has no last_telemetry attribute.
+            out_t, tele_t = run_agent_eval._call_with_telemetry(
+                lambda _p, _s: {"x": 1}, "p", {}
+            )
+            self.assertEqual(out_t, {"x": 1})
+            self.assertIn("duration_ms", tele_t or {})
+            # --skill and --baseline CLI forwarding branches + no-telemetry _execute_bundle.
+            (root / ".agents" / "skills" / "sk1" / "evals").mkdir(parents=True)
+            (root / ".agents" / "skills" / "sk1" / "SKILL.md").write_text(
+                "---\nname: sk1\ndescription: d\n---\n", encoding="utf-8"
+            )
+            (root / ".agents" / "skills" / "sk1" / "evals" / "suite.json").write_text(
+                json.dumps(
+                    {
+                        "schema_version": 1,
+                        "owner": "sk1",
+                        "owner_type": "skill",
+                        "trigger_cases": [
+                            {"id": "st1", "prompt": "p", "expected_skills": ["sk1"]}
+                        ],
+                        "behavior_cases": [
+                            {"id": "sb1", "target": "sk1", "prompt": "p"}
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            base_p = root / "base.json"
+            base_p.write_text("{}", encoding="utf-8")
+            with (
+                mock.patch.object(
+                    run_agent_eval.eval_agent_setup,
+                    "main",
+                    return_value=0,
+                    autospec=True,
+                ) as smock,
+                mock.patch.object(
+                    run_agent_eval,
+                    "run_openai_backend",
+                    return_value={
+                        "reason": "r",
+                        "rules": [],
+                        "skills": [],
+                        "response": "ok",
+                        "commands": [],
+                    },
+                    autospec=True,
+                ),
+            ):
+                self.assertEqual(
+                    run_agent_eval.main(
+                        [
+                            "--repo-root",
+                            str(root),
+                            "--skill",
+                            "sk1",
+                            "--baseline",
+                            "base.json",
+                            "--tag",
+                            "sk",
+                            "--backend",
+                            "openai",
+                        ]
+                    ),
+                    0,
+                )
+            passed = smock.call_args[0][0]
+            self.assertIn("--skill", passed)
+            self.assertIn("--baseline", passed)
+            b_res = run_agent_eval._execute_bundle(
+                {
+                    "trigger_prompts": [{"id": "t0", "prompt": "p"}],
+                    "behavior_prompts": [
+                        {"id": "b0", "prompt": "p", "case": {"id": "b0"}}
+                    ],
+                },
+                call_candidate=lambda _p, _s: {"response": "ok", "commands": []},
+                call_grader=lambda _p, _s: {},
+                tag="no_t",
+                model="m",
+            )
+            with mock.patch.object(
+                run_agent_eval.agent_eval_telemetry,
+                "normalize_telemetry",
+                return_value=None,
+                autospec=True,
+            ):
+                b_res = run_agent_eval._execute_bundle(
+                    {
+                        "trigger_prompts": [{"id": "t0", "prompt": "p"}],
+                        "behavior_prompts": [
+                            {"id": "b0", "prompt": "p", "case": {"id": "b0"}}
+                        ],
+                    },
+                    call_candidate=lambda _p, _s: {"response": "ok", "commands": []},
+                    call_grader=lambda _p, _s: {},
+                    tag="no_t2",
+                    model="m",
+                )
+            self.assertNotIn("telemetry", b_res["trigger_predictions"]["t0"])
+            self.assertNotIn("telemetry", b_res["behavior_predictions"]["b0"])
+            self.assertNotIn("grader_telemetry", b_res["behavior_predictions"]["b0"])
+
 
 if __name__ == "__main__":
     unittest.main()

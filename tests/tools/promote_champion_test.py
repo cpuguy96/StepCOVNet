@@ -252,3 +252,136 @@ class PromoteChampionTest(unittest.TestCase):
     def test_promote_rejects_missing_sources(self):
         with tempfile.TemporaryDirectory() as tmp, self.assertRaises(SystemExit):
             promote_champion.main(["--name", "bad"], repo_root=pathlib.Path(tmp))
+
+    def test_promote_champion_remaining_branches(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            # External path fallback in _to_repo_relative.
+            ext = root.parent / "outside_ckpt.pt"
+            self.assertEqual(
+                promote_champion._to_repo_relative(str(ext), root=root), ext.as_posix()
+            )
+            # Empty paths / mismatched weights / hold_weights / jump_weights.
+            with self.assertRaises(ValueError):
+                promote_champion._build_model_specs(
+                    [], weights=None, hold_weights=None, root=root, compute_hashes=False
+                )
+            with self.assertRaises(ValueError):
+                promote_champion._build_model_specs(
+                    ["a.pt"],
+                    weights=[1.0, 2.0],
+                    hold_weights=None,
+                    root=root,
+                    compute_hashes=False,
+                )
+            with self.assertRaises(ValueError):
+                promote_champion._build_model_specs(
+                    ["a.pt"],
+                    weights=None,
+                    hold_weights=[1.0, 2.0],
+                    root=root,
+                    compute_hashes=False,
+                )
+            with self.assertRaises(ValueError):
+                promote_champion._build_model_specs(
+                    ["a.pt"],
+                    weights=None,
+                    hold_weights=None,
+                    jump_weights=[1.0, 2.0],
+                    root=root,
+                    compute_hashes=False,
+                )
+            # --no_sha256 skips hashing.
+            s1 = root / "s1.pt"
+            s2 = root / "s2.pt"
+            s1.write_bytes(b"abc")
+            s2.write_bytes(b"def")
+            # stage_release_checkpoint: samefile idempotent, same-bytes idempotent, overwrite diff bytes, copy2 fallback.
+            rel = promote_champion.stage_release_checkpoint(
+                str(s1), root=root, stage_subdir="stage1"
+            )
+            self.assertEqual(
+                promote_champion.stage_release_checkpoint(
+                    str(s1), root=root, stage_subdir="stage1"
+                ),
+                rel,
+            )
+            dst = root / rel
+            dst.unlink()
+            dst.write_bytes(b"abc")
+            self.assertEqual(
+                promote_champion.stage_release_checkpoint(
+                    str(s1), root=root, stage_subdir="stage1"
+                ),
+                rel,
+            )
+            dst.unlink()
+            dst.write_bytes(b"different")
+            with mock.patch.object(
+                promote_champion.os, "link", side_effect=OSError("EXDEV"), autospec=True
+            ):
+                self.assertEqual(
+                    promote_champion.stage_release_checkpoint(
+                        str(s1), root=root, stage_subdir="stage1"
+                    ),
+                    rel,
+                )
+            self.assertEqual(dst.read_bytes(), b"abc")
+            # E2E JSON missing paths + singular onset_model_path/arrow_model_path fallbacks.
+            bad_e2e = root / "bad.json"
+            bad_e2e.write_text(json.dumps({"metadata": {}}), encoding="utf-8")
+            with self.assertRaises(ValueError):
+                promote_champion.build_preset_from_e2e_json(
+                    bad_e2e, name="x", root=root
+                )
+            sing_e2e = root / "sing.json"
+            sing_e2e.write_text(
+                json.dumps(
+                    {
+                        "metadata": {
+                            "onset_model_path": str(s1),
+                            "arrow_model_path": str(s2),
+                        }
+                    }
+                ),
+                encoding="utf-8",
+            )
+            p_sing = promote_champion.build_preset_from_e2e_json(
+                sing_e2e, name="sing", root=root, compute_hashes=False
+            )
+            self.assertEqual(p_sing.stage1.models[0].sha256, "")
+            # --sync_models failure propagates exit code, --no_sha256 passes --skip-sha256.
+            with mock.patch.object(
+                promote_champion.sync_generation_models,
+                "main",
+                return_value=7,
+                autospec=True,
+            ) as m_sync:
+                rc = promote_champion.main(
+                    [
+                        "--name",
+                        "fast",
+                        "--onset_model_paths",
+                        str(s1),
+                        "--arrow_model_paths",
+                        str(s2),
+                        "--no_sha256",
+                        "--sync_models",
+                    ],
+                    repo_root=root,
+                )
+            self.assertEqual(rc, 7)
+            self.assertIn("--skip-sha256", m_sync.call_args.args[0])
+            # samefile() raising OSError falls through cleanly to sha256/unlink check.
+            with mock.patch.object(
+                promote_champion.pathlib.Path,
+                "samefile",
+                side_effect=OSError("bad"),
+                autospec=True,
+            ):
+                self.assertEqual(
+                    promote_champion.stage_release_checkpoint(
+                        str(s1), root=root, stage_subdir="stage1"
+                    ),
+                    rel,
+                )

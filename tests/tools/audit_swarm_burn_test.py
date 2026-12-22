@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import datetime
 import json
+import os
 import pathlib
 import tempfile
 import unittest
@@ -287,6 +288,287 @@ class AuditSwarmBurnTest(unittest.TestCase):
             warn_text = "\n".join(rep["warnings"])
             self.assertNotIn("monitor-9 watcher share", warn_text)
             self.assertIn("perf-watch-13 watcher share=", warn_text)
+
+    def test_audit_swarm_burn_cli_discovery_and_warnings(self) -> None:
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            brain = pathlib.Path(tmpdir)
+            coord_cid = "00000000-0000-0000-0000-000000000001"
+            stray_cid = "99999999-9999-9999-9999-999999999999"
+            ts = "2026-12-07T23:50:00Z"
+            coord_log = brain / coord_cid / ".system_generated/logs/transcript.jsonl"
+            coord_log.parent.mkdir(parents=True)
+            entries = [
+                "not-json",
+                json.dumps(
+                    {
+                        "created_at": "bad-ts",
+                        "input_tokens": 10,
+                        "output_tokens": 5,
+                    }
+                ),
+                json.dumps(
+                    {
+                        "created_at": ts,
+                        "input_tokens": 30000,
+                        "cache_read_tokens": 1000,
+                        "output_tokens": 100,
+                        "tool_calls": [
+                            {
+                                "name": "swarm",
+                                "arguments": '{"action":"add","name":"lane-a"}',
+                            },
+                            {"name": "swarm", "arguments": "{bad"},
+                            {"name": "swarm", "arguments": 123},
+                        ],
+                    }
+                ),
+                json.dumps(
+                    {
+                        "content": f"added member {stray_cid}",
+                    }
+                ),
+            ]
+            coord_log.write_text("\n".join(entries) + "\n", encoding="utf-8")
+            stray_log = brain / stray_cid / ".system_generated/logs/transcript.jsonl"
+            stray_log.parent.mkdir(parents=True)
+            stray_log.write_text(
+                "\n".join(
+                    [
+                        json.dumps({"content": "Swarm You are `lane-a`"}),
+                        "bad-json",
+                        json.dumps(
+                            {
+                                "created_at": ts,
+                                "input_tokens": 100,
+                                "cache_read_tokens": 1000,
+                                "output_tokens": 10,
+                                "tool_calls": [
+                                    {"name": "schedule"},
+                                    {"name": "read_file"},
+                                ],
+                            }
+                        ),
+                    ]
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            # Also an untracked recent worker dir discovered by scan fallback.
+            auto_cid = "88888888-8888-8888-8888-888888888888"
+            auto_log = brain / auto_cid / ".system_generated/logs/transcript.jsonl"
+            auto_log.parent.mkdir(parents=True)
+            auto_log.write_text(
+                json.dumps({"content": "StepCOVNet roster name `coder-auto`"}) + "\n",
+                encoding="utf-8",
+            )
+
+            out_json = brain / "out.json"
+            prev_json = brain / "prev.json"
+            prev_json.write_text(
+                json.dumps(
+                    {
+                        "totals": {
+                            "calls_per_hr": 1,
+                            "fresh_in_per_hr": 1,
+                            "cache_read_per_hr": 1,
+                            "output_per_hr": 1,
+                            "eq_per_hr": 1,
+                        }
+                    }
+                ),
+                encoding="utf-8",
+            )
+            with mock.patch(
+                "sys.argv",
+                [
+                    "audit_swarm_burn.py",
+                    "--brain-root",
+                    str(brain),
+                    "--since_iso",
+                    "2026-12-07T23:00:00Z",
+                    "--until_iso",
+                    "2026-12-08T00:00:00Z",
+                    "--out_json",
+                    str(out_json),
+                    "--compare_json",
+                    str(prev_json),
+                ],
+            ):
+                self.assertEqual(audit_swarm_burn.main(), 0)
+            self.assertTrue(out_json.is_file())
+            self.assertIsNone(audit_swarm_burn._parse_iso(None))
+            self.assertIsNone(audit_swarm_burn._parse_iso("not-a-date"))
+            with self.assertRaises(FileNotFoundError):
+                audit_swarm_burn._detect_coordinator_id(brain / "missing", "")
+            empty_brain = brain / "empty"
+            empty_brain.mkdir()
+            with self.assertRaises(FileNotFoundError):
+                audit_swarm_burn._detect_coordinator_id(empty_brain, "")
+
+            # Cover _watcher_burn_thresholds fallback/missing keys, _agent_ctx_limits fallback,
+            # naive ISO ts, non-transcript subdir, conversationId camelCase, coordinator calls>80,
+            # missing worker transcript, and main() without compare/out flags.
+            bad_h = brain / "bad_h.json"
+            bad_h.write_text("{bad", encoding="utf-8")
+            self.assertEqual(
+                audit_swarm_burn._watcher_burn_thresholds(bad_h),
+                (
+                    audit_swarm_burn.DEFAULT_MAX_WATCHER_SHARE_PCT,
+                    audit_swarm_burn.DEFAULT_MIN_WATCHER_EQ_PER_HR,
+                ),
+            )
+            empty_h = brain / "empty_h.json"
+            empty_h.write_text('{"meta_invariants":{}}', encoding="utf-8")
+            self.assertEqual(
+                audit_swarm_burn._watcher_burn_thresholds(empty_h),
+                (
+                    audit_swarm_burn.DEFAULT_MAX_WATCHER_SHARE_PCT,
+                    audit_swarm_burn.DEFAULT_MIN_WATCHER_EQ_PER_HR,
+                ),
+            )
+            self.assertIsNotNone(audit_swarm_burn._parse_iso("2026-12-07T23:50:00"))
+            self.assertEqual(
+                audit_swarm_burn._role_thresholds("custom-worker")[0], 150_000
+            )
+
+            no_tp = brain / "77777777-7777-7777-7777-777777777777"
+            no_tp.mkdir()
+            # Add camelCase conversationId + missing transcript + high coordinator calls (>80/h).
+            coord2 = "66666666-6666-6666-6666-666666666666"
+            c2_log = brain / coord2 / ".system_generated/logs/transcript.jsonl"
+            c2_log.parent.mkdir(parents=True)
+            c2_rows = [
+                json.dumps(
+                    {
+                        "created_at": ts,
+                        "input_tokens": 100,
+                        "cache_read_tokens": 100,
+                        "output_tokens": 10,
+                        "tool_calls": [
+                            {
+                                "name": "swarm",
+                                "arguments": {"action": "add", "name": "ghost"},
+                            }
+                        ],
+                    }
+                ),
+                json.dumps(
+                    {
+                        "content": json.dumps(
+                            {
+                                "name": "ghost",
+                                "conversationId": "44444444-4444-4444-4444-444444444444",
+                            }
+                        )
+                    }
+                ),
+            ]
+            c2_rows.extend(
+                json.dumps(
+                    {
+                        "created_at": ts,
+                        "input_tokens": 10,
+                        "cache_read_tokens": 10,
+                        "output_tokens": 1,
+                    }
+                )
+                for _ in range(90)
+            )
+            c2_log.write_text("\n".join(c2_rows) + "\n", encoding="utf-8")
+            with mock.patch(
+                "sys.argv",
+                [
+                    "audit_swarm_burn.py",
+                    "--brain-root",
+                    str(brain),
+                    "--coordinator-id",
+                    coord2,
+                    "--since_iso",
+                    "2026-12-07T23:00:00Z",
+                    "--until_iso",
+                    "2026-12-08T00:00:00Z",
+                ],
+            ):
+                self.assertEqual(audit_swarm_burn.main(), 0)
+            rep_c2 = audit_swarm_burn.audit_window(
+                brain,
+                coord2,
+                datetime.datetime(2026, 12, 7, 23, 0, tzinfo=datetime.UTC),
+                datetime.datetime(2026, 12, 8, 0, 0, tzinfo=datetime.UTC),
+            )
+            self.assertTrue(any("coordinator calls=" in w for w in rep_c2["warnings"]))
+            # Edge branches in _detect_coordinator_id & _discover_swarm_cids.
+            no_tp = brain / "22222222-2222-2222-2222-222222222222"
+            no_tp.mkdir()
+            with self.assertRaises(FileNotFoundError):
+                audit_swarm_burn._detect_coordinator_id(brain / "empty_brain", "")
+            em = brain / "empty_b"
+            (em / "22222222-2222-2222-2222-222222222222").mkdir(parents=True)
+            with self.assertRaises(FileNotFoundError):
+                audit_swarm_burn._detect_coordinator_id(em, "")
+            # Old dir skipped by mtime & worker dir without name regex.
+            c3 = "33333333-3333-3333-3333-333333333333"
+            old_d = brain / "44444444-4444-4444-4444-444444444444"
+            old_tp = old_d / ".system_generated/logs/transcript.jsonl"
+            old_tp.parent.mkdir(parents=True)
+            old_tp.write_text("swarm\n", encoding="utf-8")
+            os.utime(old_tp, (1_000_000_000, 1_000_000_000))
+            other_d = brain / "55555555-5555-5555-5555-555555555555"
+            other_tp = other_d / ".system_generated/logs/transcript.jsonl"
+            other_tp.parent.mkdir(parents=True)
+            other_tp.write_text('{"content": "unrelated session"}\n', encoding="utf-8")
+            fresh_ts = datetime.datetime(
+                2026, 12, 7, 23, 50, tzinfo=datetime.UTC
+            ).timestamp()
+            os.utime(other_tp, (fresh_ts, fresh_ts))
+            c3_tp = brain / c3 / ".system_generated/logs/transcript.jsonl"
+            c3_tp.parent.mkdir(parents=True)
+            c3_tp.write_text(
+                "\n".join(
+                    [
+                        json.dumps(
+                            {
+                                "tool_calls": [
+                                    "not-dict",
+                                    {
+                                        "name": "swarm",
+                                        "arguments": {
+                                            "action": "add",
+                                            "name": "lane-x",
+                                        },
+                                    },
+                                ]
+                            }
+                        ),
+                        json.dumps({"content": f'"{{"status":"killed"}}" {c3}'}),
+                        json.dumps(
+                            {"content": f'"{{"name":"x","conversation_id":"{c3}"}}"'}
+                        ),
+                        json.dumps({"content": f"status ok {old_d.name}"}),
+                        json.dumps(
+                            {
+                                "created_at": "2026-12-07T23:50:00Z",
+                                "input_tokens": 10,
+                                "tool_calls": ["bad", {"name": "read_file"}],
+                            }
+                        ),
+                    ]
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            cids, _ = audit_swarm_burn._discover_swarm_cids(
+                brain, c3, datetime.datetime(2026, 12, 7, 23, 0, tzinfo=datetime.UTC)
+            )
+            self.assertIn(c3, cids)
+            audit_swarm_burn.audit_window(
+                brain,
+                c3,
+                datetime.datetime(2026, 12, 7, 23, 0, tzinfo=datetime.UTC),
+                datetime.datetime(2026, 12, 8, 0, 0, tzinfo=datetime.UTC),
+            )
 
 
 if __name__ == "__main__":

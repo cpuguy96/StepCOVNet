@@ -3,6 +3,7 @@ from __future__ import annotations
 import contextlib
 import io
 import pathlib
+import subprocess
 import tempfile
 import unittest
 from unittest import mock
@@ -59,6 +60,71 @@ class SoftLimitAndDiscoveryTest(unittest.TestCase):
                     "tests/mod_test.py",
                 ],
             )
+            self.assertFalse(afs._is_target_python_rel(pathlib.Path("notes.txt")))
+
+            import subprocess
+
+            _write_lines(root / "src" / "new.py", 3)
+            with mock.patch.object(
+                afs.subprocess,
+                "run",
+                side_effect=[
+                    subprocess.CompletedProcess(
+                        [],
+                        0,
+                        "M  src/pkg/mod.py\nD  src/old.py\nR  src/a.py -> src/new.py\n"
+                        '?? docs/x.py\n?? src/missing.py\n?? ab\nM  ""\n',
+                        "",
+                    ),
+                    subprocess.CompletedProcess([], 0, "src/pkg/mod.py\n\n", ""),
+                    subprocess.CompletedProcess([], 0, "a\nb\n", ""),
+                    subprocess.CompletedProcess([], 1, "", ""),
+                ],
+                autospec=True,
+            ):
+                changed = afs.git_changed_python_files(root, diff_base="origin/master")
+                self.assertEqual(
+                    [p.relative_to(root).as_posix() for p in changed],
+                    ["src/new.py", "src/pkg/mod.py"],
+                )
+                self.assertEqual(afs.git_head_line_count(root, "src/pkg/mod.py"), 2)
+                self.assertIsNone(afs.git_head_line_count(root, "src/new.py"))
+
+            # Non-zero git status/diff exits + missing candidate + duplicate paths in iter_python_files.
+            with mock.patch.object(
+                afs.subprocess,
+                "run",
+                side_effect=[
+                    subprocess.CompletedProcess([], 1, "", ""),
+                    subprocess.CompletedProcess([], 1, "", ""),
+                ],
+                autospec=True,
+            ):
+                self.assertEqual(
+                    afs.git_changed_python_files(root, diff_base="origin/master"), []
+                )
+            with mock.patch.object(
+                afs.subprocess,
+                "run",
+                return_value=subprocess.CompletedProcess(
+                    [], 0, "M  src/pkg/mod.py\n", ""
+                ),
+                autospec=True,
+            ):
+                self.assertEqual(
+                    [
+                        p.relative_to(root).as_posix()
+                        for p in afs.git_changed_python_files(root)
+                    ],
+                    ["src/pkg/mod.py"],
+                )
+            fake_glob_dir = root / "dup_dir.py"
+            fake_glob_dir.mkdir()
+            with mock.patch.object(afs, "TARGET_DIRS", ("src", "src")):
+                dup_rels = [
+                    p.relative_to(root).as_posix() for p in afs.iter_python_files(root)
+                ]
+                self.assertEqual(len(dup_rels), len(set(dup_rels)))
 
 
 class SoftHintsAndCliTest(unittest.TestCase):
@@ -134,6 +200,46 @@ class SoftHintsAndCliTest(unittest.TestCase):
                 rc = afs.main(argv)
             self.assertEqual(rc, 0, out.getvalue())
             self.assertIn("Checked ", out.getvalue())
+        # Short git status line skipped & evaluate_files with HEAD delta when file exists in HEAD.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            big = root / "src" / "stepcovnet" / "big.py"
+            _write_lines(big, 700)
+            with mock.patch.object(
+                afs.subprocess,
+                "run",
+                side_effect=[
+                    subprocess.CompletedProcess(
+                        [], 0, "x\nM  src/stepcovnet/big.py\n", ""
+                    ),
+                    subprocess.CompletedProcess([], 0, "\n".join(["a"] * 600), ""),
+                ],
+                autospec=True,
+            ):
+                changed = afs.git_changed_python_files(root)
+                self.assertEqual(changed, [big])
+            with mock.patch.object(
+                afs.subprocess,
+                "run",
+                return_value=subprocess.CompletedProcess(
+                    [], 0, "\n".join(["a"] * 600), ""
+                ),
+                autospec=True,
+            ):
+                res = afs.evaluate_files(root, [big], include_head_delta=True)
+                self.assertEqual(res.hints[0].head_delta, 100)
+            with mock.patch.object(
+                afs.subprocess,
+                "run",
+                return_value=subprocess.CompletedProcess([], 128, "", "not in head"),
+                autospec=True,
+            ):
+                res_none = afs.evaluate_files(root, [big], include_head_delta=True)
+                self.assertIsNone(res_none.hints[0].head_delta)
+            out_zero = io.StringIO()
+            with contextlib.redirect_stdout(out_zero):
+                rc_zero = afs.main(["--repo-root", str(root), "--top", "0"])
+            self.assertEqual(rc_zero, 0)
 
 
 if __name__ == "__main__":

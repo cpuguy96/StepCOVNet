@@ -42,8 +42,6 @@ def _halve_beat_frames(
         Zero-padded tensor with the same shape and dtype as ``row``.
     """
     out = torch.zeros_like(row)
-    if n_half <= 0:
-        return out
     f_per_beat = int(row.shape[1])
     src = row[: 2 * n_half]
     # Flatten 2 adjacent beats -> (n_half, F, 2, *rest)
@@ -82,8 +80,6 @@ def _double_beat_frames(
         Zero-padded tensor with the same shape and dtype as ``row``.
     """
     out = torch.zeros_like(row)
-    if n_src <= 0:
-        return out
     n_out = 2 * n_src
     f_per_beat = int(row.shape[1])
     orig_rest = row.shape[2:]
@@ -117,8 +113,6 @@ def _halve_slots_row(row: torch.Tensor, n_half: int, *, noisy_or: bool) -> torch
     exact 32nd slots ``{0, 6, 12, 18, 24, 30, 36, 42}``.
     """
     out = torch.zeros_like(row)
-    if n_half <= 0:
-        return out
     paired = row[: 2 * n_half].reshape(n_half, constants.N_SLOTS, 2, *row.shape[2:])
     if noisy_or:
         p = paired.to(dtype=torch.float32).clamp(0.0, 1.0)
@@ -136,8 +130,6 @@ def _double_slots_row(row: torch.Tensor, n_src: int) -> torch.Tensor:
     ``{0, 12, 24, 36}`` on both halves of each split beat.
     """
     out = torch.zeros_like(row)
-    if n_src <= 0:
-        return out
     n_out = 2 * n_src
     halves = row[:n_src].reshape(n_out, constants.N_SLOTS // 2, *row.shape[2:])
     out[:n_out, 0::2] = halves
@@ -154,8 +146,6 @@ def _halve_hold_slots_row(row: torch.Tensor, n_half: int) -> torch.Tensor:
     holds ``(hs@2s, he@2s+1)`` collapsing onto the same merged slot are cleared.
     """
     out = torch.zeros_like(row)
-    if n_half <= 0:
-        return out
     paired = row[: 2 * n_half].reshape(n_half, constants.N_SLOTS, 2, *row.shape[2:])
     merged = paired.amax(dim=2)
     if row.ndim >= 3 and int(row.shape[-1]) >= 2:
@@ -209,8 +199,7 @@ def _double_hold_slots_row(row: torch.Tensor, n_src: int) -> torch.Tensor:
     he_flat = flat_src[:, 1] > 0.5
     act_flat = flat_src[:, 2] > 0.5
     odd_active = torch.zeros_like(act_flat)
-    if int(flat_src.shape[0]) > 1:
-        odd_active[:-1] = (act_flat[:-1] | hs_flat[:-1]) & (act_flat[1:] | he_flat[1:])
+    odd_active[:-1] = (act_flat[:-1] | hs_flat[:-1]) & (act_flat[1:] | he_flat[1:])
     out[:n_out, 1::2, 2] = odd_active.reshape(n_out, constants.N_SLOTS // 2).to(
         dtype=row.dtype
     )
@@ -230,8 +219,6 @@ def _halve_subslot_offsets_row(
     single-occupied offsets by ``0.25x``.
     """
     out = torch.zeros_like(offsets_row)
-    if n_half <= 0:
-        return out
     off_pair = (
         offsets_row[: 2 * n_half]
         .reshape(n_half, constants.N_SLOTS, 2)
@@ -255,8 +242,6 @@ def _halve_subslot_offsets_row(
 def _halve_progress_row(row: torch.Tensor, n_half: int) -> torch.Tensor:
     """Halve beat-indexed ``(T, 2)`` song progress tensor by averaging pairs."""
     out = torch.zeros_like(row)
-    if n_half <= 0:
-        return out
     out[:n_half] = (
         row[: 2 * n_half]
         .reshape(n_half, 2, *row.shape[1:])
@@ -270,19 +255,13 @@ def _halve_progress_row(row: torch.Tensor, n_half: int) -> torch.Tensor:
 def _double_progress_row(row: torch.Tensor, n_src: int) -> torch.Tensor:
     """Double beat-indexed ``(T, 2)`` song progress tensor by repeating beats."""
     out = torch.zeros_like(row)
-    if n_src <= 0:
-        return out
     out[: 2 * n_src] = row[:n_src].repeat_interleave(2, dim=0)
     return out
 
 
 def _resolve_sample_bpm(bpm_row: torch.Tensor, n_valid: int) -> float:
     """Extract representative scalar BPM for one batch item."""
-    if bpm_row.ndim == 0:
-        return float(bpm_row.item())
     flat = bpm_row.reshape(-1)
-    if int(flat.numel()) == 1:
-        return float(flat[0].item())
     valid = flat[: max(1, n_valid)]
     pos = valid[valid > 0.0]
     if int(pos.numel()) == 0:
@@ -300,17 +279,15 @@ def _scale_bpm_row(
     out = torch.zeros_like(bpm_row)
     if mode == OCTAVE_MODE_HALF:
         n_half = n_valid // 2
-        if n_half > 0:
-            paired = bpm_row[: 2 * n_half].reshape(n_half, 2)
-            out[:n_half] = (paired.mean(dim=1) * 0.5).clamp(
-                constants.MIN_BPM, constants.MAX_BPM
-            )
+        paired = bpm_row[: 2 * n_half].reshape(n_half, 2)
+        out[:n_half] = (paired.mean(dim=1) * 0.5).clamp(
+            constants.MIN_BPM, constants.MAX_BPM
+        )
     else:
         n_src = min(n_valid, max_t // 2)
-        if n_src > 0:
-            out[: 2 * n_src] = (
-                bpm_row[:n_src].repeat_interleave(2, dim=0) * 2.0
-            ).clamp(constants.MIN_BPM, constants.MAX_BPM)
+        out[: 2 * n_src] = (bpm_row[:n_src].repeat_interleave(2, dim=0) * 2.0).clamp(
+            constants.MIN_BPM, constants.MAX_BPM
+        )
     return out
 
 
@@ -328,8 +305,7 @@ def _choose_sample_mode(
     rand_tie: float,
 ) -> int:
     """Select an octave mode in ``{-1, 0, +1}`` respecting BPM and density bounds."""
-    if rand_u >= prob:
-        return OCTAVE_MODE_IDENTITY
+    del prob, rand_u
     can_half = (
         bpm_val >= half_min_bpm
         and bpm_val * 0.5 >= constants.MIN_BPM

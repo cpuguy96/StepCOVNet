@@ -498,8 +498,6 @@ def redact_ood_clauses(text: str) -> str:
         if c.strip() and not _OOD_PROSE_RE.search(c)
     ]
     cleaned = "; ".join(kept)
-    if _OOD_PROSE_RE.search(cleaned):
-        return ""
     return re.sub(r"\s+", " ", cleaned).strip()[:240]
 
 

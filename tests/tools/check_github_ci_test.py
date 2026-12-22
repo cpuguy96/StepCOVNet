@@ -707,6 +707,357 @@ class RunCheckWaitAndCliTest(unittest.TestCase):
             check_github_ci.format_status_report(pending_report),
         )
 
+    def test_fetchers_run_git_logs_and_validation_errors(self):
+        import subprocess
+
+        from tools import github_ci_report
+
+        class _FakeResp:
+            def __init__(self, body: bytes) -> None:
+                self._body = body
+
+            def read(self) -> bytes:
+                return self._body
+
+            def __enter__(self) -> object:
+                return self
+
+            def __exit__(self, *_args: object) -> None:
+                return None
+
+        with mock.patch.object(
+            check_github_ci.urllib.request,
+            "urlopen",
+            return_value=_FakeResp(b'{"ok": true}'),
+            autospec=True,
+        ):
+            self.assertEqual(
+                check_github_ci.fetch_github_json(
+                    "https://api.github.com/x", token="tok"
+                ),
+                {"ok": True},
+            )
+        with (
+            mock.patch.object(
+                check_github_ci.urllib.request,
+                "urlopen",
+                return_value=_FakeResp(b"[]"),
+                autospec=True,
+            ),
+            self.assertRaises(ValueError),
+        ):
+            check_github_ci.fetch_github_json("https://api.github.com/x")
+        with mock.patch.object(
+            check_github_ci.urllib.request,
+            "urlopen",
+            return_value=_FakeResp(b'[{"a": 1}, "skip"]'),
+            autospec=True,
+        ):
+            self.assertEqual(
+                check_github_ci.fetch_github_annotations("https://api.github.com/x"),
+                [{"a": 1}],
+            )
+        with (
+            mock.patch.object(
+                check_github_ci.urllib.request,
+                "urlopen",
+                return_value=_FakeResp(b"{}"),
+                autospec=True,
+            ),
+            self.assertRaises(ValueError),
+        ):
+            check_github_ci.fetch_github_annotations("https://api.github.com/x")
+        with mock.patch.object(
+            check_github_ci.urllib.request,
+            "urlopen",
+            return_value=_FakeResp(b"line1\nline2"),
+            autospec=True,
+        ):
+            self.assertEqual(
+                check_github_ci.fetch_github_text("https://api.github.com/x"),
+                "line1\nline2",
+            )
+
+        with mock.patch.object(
+            check_github_ci.subprocess,
+            "run",
+            return_value=subprocess.CompletedProcess([], 0, "abc\n", ""),
+            autospec=True,
+        ):
+            self.assertEqual(check_github_ci._run_git(["rev-parse", "HEAD"]), "abc")
+        with (
+            mock.patch.object(
+                check_github_ci.subprocess,
+                "run",
+                side_effect=OSError("no git"),
+                autospec=True,
+            ),
+            self.assertRaises(ValueError),
+        ):
+            check_github_ci._run_git(["rev-parse", "HEAD"])
+
+        with self.assertRaises(ValueError):
+            check_github_ci.resolve_repo_and_sha("noslash", "abc")
+        with (
+            mock.patch.object(
+                check_github_ci.subprocess,
+                "run",
+                return_value=subprocess.CompletedProcess([], 0, "\n", ""),
+                autospec=True,
+            ),
+            self.assertRaises(ValueError),
+        ):
+            check_github_ci.resolve_repo_and_sha("o/r", "")
+        self.assertEqual(
+            check_github_ci.run_check(["--repo", "noslash", "--sha", "abc"]),
+            check_github_ci.EXIT_ERROR,
+        )
+
+        # Cover github_ci_report edge branches and include_logs success/error.
+        self.assertIsNone(github_ci_report._parse_iso_timestamp(""))
+        self.assertIsNone(github_ci_report._parse_iso_timestamp("not-a-date"))
+        self.assertIsNone(
+            github_ci_report._parse_duration_seconds("bad", "2026-01-01T00:00:00Z")
+        )
+        self.assertEqual(github_ci_report._format_duration(None), "")
+        with self.assertRaises(ValueError):
+            github_ci_report._summarize_run_jobs(
+                {"id": 1},
+                repo="o/r",
+                http_timeout=1.0,
+                token=None,
+                fetcher=lambda *_a, **_k: {"jobs": []},
+            )
+        with self.assertRaises(ValueError):
+            github_ci_report._summarize_run_jobs(
+                {"id": 1},
+                repo="o/r",
+                http_timeout=1.0,
+                token=None,
+                fetcher=lambda *_a, **_k: {"jobs": []},
+                annotations_fetcher=lambda *_a, **_k: [],
+            )
+
+        jobs_log, wall = github_ci_report._summarize_run_jobs(
+            {"id": 1, "status": "in_progress"},
+            repo="o/r",
+            http_timeout=1.0,
+            token="tok",
+            fetcher=lambda *_a, **_k: {
+                "jobs": [
+                    {
+                        "id": 10,
+                        "name": "j1",
+                        "status": "completed",
+                        "conclusion": "failure",
+                        "steps": [],
+                    },
+                    {
+                        "id": 11,
+                        "name": "j2",
+                        "status": "completed",
+                        "conclusion": "failure",
+                        "steps": [],
+                    },
+                    {
+                        "id": 12,
+                        "name": "j3",
+                        "status": "completed",
+                        "conclusion": "success",
+                        "steps": [],
+                    },
+                ]
+            },
+            annotations_fetcher=lambda *_a, **_k: [
+                {"annotation_level": "warning", "message": "   "}
+            ],
+            log_fetcher=lambda url, **_k: (
+                "a\nb\nc" if "/10/" in url else (_ for _ in ()).throw(OSError("denied"))
+            ),
+            include_logs=True,
+            log_lines=2,
+        )
+        self.assertIsNone(wall)
+        self.assertEqual(jobs_log[0]["log_tail"], ["b", "c"])
+        self.assertIn("denied", jobs_log[1]["log_note"])
+        self.assertNotIn("warnings", jobs_log[2])
+
+        # Also cover empty runs formatting + log_tail / log_note rendering.
+        self.assertIn(
+            "no runs found",
+            github_ci_report.format_status_report(
+                {
+                    "repo": "o/r",
+                    "sha": "abc",
+                    "state": "pending",
+                    "exit_code": 2,
+                    "runs": [],
+                }
+            ),
+        )
+        rendered = github_ci_report.format_status_report(
+            {
+                "repo": "o/r",
+                "sha": "abc",
+                "state": "failure",
+                "exit_code": 1,
+                "runs": [
+                    {
+                        "id": 1,
+                        "name": "wf",
+                        "status": "completed",
+                        "conclusion": "failure",
+                        "wall_clock_sec": None,
+                        "html_url": "u",
+                        "jobs": [
+                            {
+                                "name": "j1",
+                                "status": "completed",
+                                "conclusion": "failure",
+                                "duration_sec": None,
+                                "failed_steps": [],
+                                "log_note": "n/a",
+                                "log_tail": ["boom"],
+                            }
+                        ],
+                    }
+                ],
+            }
+        )
+        self.assertIn("[logs] n/a", rendered)
+        self.assertIn("| boom", rendered)
+        # Cover --wait with --json suppressing intermediate prints + --wait polling unchanged fingerprint.
+        now = {"t": 0.0}
+        with contextlib.redirect_stdout(io.StringIO()):
+            rc_wait = check_github_ci.run_check(
+                [
+                    "--repo",
+                    "o/r",
+                    "--sha",
+                    "a" * 40,
+                    "--wait",
+                    "--poll-interval",
+                    "5",
+                    "--timeout",
+                    "10",
+                ],
+                fetcher=lambda *_a, **_k: {"workflow_runs": []},
+                sleep_fn=lambda dt: now.__setitem__("t", now["t"] + dt),
+                clock_fn=lambda: now["t"],
+            )
+        self.assertEqual(rc_wait, check_github_ci.EXIT_PENDING)
+        # Cover --wait hitting an older run_number ignored by _select_latest_runs_per_workflow.
+        self.assertEqual(
+            len(
+                github_ci_report._select_latest_runs_per_workflow(
+                    [
+                        {"name": "wf", "run_number": 5, "id": 2},
+                        {"name": "wf", "run_number": 4, "id": 1},
+                    ]
+                )
+            ),
+            1,
+        )
+        # Cover _summarize_run_jobs without explicit jobs_url + non-matching sha + all_workflows=True.
+        rep_all = check_github_ci.inspect_ci_status(
+            repo="o/r",
+            sha="a" * 40,
+            all_workflows=True,
+            fetcher=lambda url, **_k: (
+                {
+                    "workflow_runs": [
+                        {
+                            "id": 7,
+                            "name": "wf",
+                            "head_sha": "a" * 40,
+                            "status": "in_progress",
+                            "conclusion": None,
+                        }
+                    ]
+                }
+                if "actions/runs?" in url
+                else {"jobs": []}
+            ),
+        )
+        self.assertEqual(rep_all["exit_code"], check_github_ci.EXIT_PENDING)
+        # Cover log_fetcher returning empty text (tail falsy) and format_status_report empty warning message.
+        j_empty, _ = github_ci_report._summarize_run_jobs(
+            {"id": 1, "status": "completed"},
+            repo="o/r",
+            http_timeout=1.0,
+            token="t",
+            fetcher=lambda *_a, **_k: {
+                "jobs": [
+                    {
+                        "id": 9,
+                        "name": "j",
+                        "status": "completed",
+                        "conclusion": "failure",
+                        "steps": [],
+                    }
+                ]
+            },
+            annotations_fetcher=lambda *_a, **_k: [],
+            log_fetcher=lambda *_a, **_k: "",
+            include_logs=True,
+        )
+        self.assertNotIn("log_tail", j_empty[0])
+        self.assertIn(
+            "j1",
+            github_ci_report.format_status_report(
+                {
+                    "repo": "o/r",
+                    "sha": "a",
+                    "state": "success",
+                    "exit_code": 0,
+                    "runs": [
+                        {
+                            "id": 1,
+                            "name": "wf",
+                            "status": "completed",
+                            "conclusion": "success",
+                            "wall_clock_sec": 1.0,
+                            "html_url": "u",
+                            "jobs": [
+                                {
+                                    "name": "j1",
+                                    "status": "completed",
+                                    "conclusion": "success",
+                                    "duration_sec": 1.0,
+                                    "annotations": [
+                                        {
+                                            "path": "a.py",
+                                            "start_line": 3,
+                                            "message": "m",
+                                        },
+                                        {"path": "b.py", "message": "m2"},
+                                    ],
+                                    "warnings": [
+                                        {"message": "dup warn"},
+                                        {"message": "dup warn"},
+                                        {"message": ""},
+                                    ],
+                                },
+                                {
+                                    "name": "j2",
+                                    "status": "completed",
+                                    "conclusion": "success",
+                                    "duration_sec": 1.0,
+                                    "warnings": [{"message": "dup warn"}],
+                                },
+                            ],
+                        }
+                    ],
+                }
+            ),
+        )
+        self.assertEqual(
+            github_ci_report._extract_warning_annotations(
+                [{"annotation_level": "warning", "message": ""}]
+            ),
+            [],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

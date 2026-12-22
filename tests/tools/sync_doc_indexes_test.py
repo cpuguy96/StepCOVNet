@@ -153,3 +153,89 @@ class SyncDocIndexesTest(unittest.TestCase):
             "---\n# comment\nstage_tag: '`train`'\noutcome: \"ID 0.9149\"\n---\nbody\n"
         )
         self.assertEqual(fm, {"stage_tag": "`train`", "outcome": "ID 0.9149"})
+
+    def test_sync_doc_indexes_edge_cases(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = pathlib.Path(tmpdir)
+            _seed_mini_repo(root)
+            self.assertEqual(
+                sync_doc_indexes._sort_key_for_id("LEGACY", "EXP"), (0, 0, "LEGACY")
+            )
+            self.assertEqual(sync_doc_indexes._date_dir_from_id("LEGACY", "EXP"), "")
+
+            spec = sync_doc_indexes.TRACKS[0]
+            # Rewrite row without link keeps original.
+            self.assertEqual(
+                sync_doc_indexes._rewrite_row_for_location(
+                    "| EXP-20261201-01 | x |",
+                    spec,
+                    "EXP-20261201-01",
+                    "a.md",
+                    is_hot=True,
+                ),
+                "| EXP-20261201-01 | x |",
+            )
+            self.assertEqual(
+                sync_doc_indexes._rewrite_row_for_location(
+                    "| r |", spec, "EXP-20261201-01", None, is_hot=True
+                ),
+                "| r |",
+            )
+            # Missing header raises ValueError.
+            with self.assertRaises(ValueError):
+                sync_doc_indexes._split_hot_around_table("# no table\n", spec)
+
+            # Bold-field fallback + frontmatter EXP/NOTE/JRN + duplicate/non-ID rows + suffix + byte cap.
+            exp_hot = root / spec.hot_rel
+            exp_hot.write_text(
+                f"# H\n\n{spec.header_line}\n{spec.separator_line}\n"
+                "| [EXP-20261201-01](experiments/2026-12-01/EXP-20261201-01.md) | a | b | c | d |\n"
+                "| [EXP-20261201-01](experiments/2026-12-01/EXP-20261201-01.md) | dup | b | c | d |\n"
+                "| [EXP-20261130-01](experiments/2026-11-30/EXP-20261130-01.md) | idxonly | b | c | d |\n"
+                "| [LEGACY](old.md) | leg | b | c | d |\n"
+                "*(Older entries archived in [experiments/INDEX_ARCHIVE.md](experiments/INDEX_ARCHIVE.md).)*\n"
+                "\n## Trailing\n",
+                encoding="utf-8",
+            )
+            e_fm = root / "docs/research/experiments/2026-12-05/EXP-20261205-01.md"
+            e_fm.parent.mkdir(parents=True, exist_ok=True)
+            e_fm.write_text(
+                "---\nstage_tag: eval\nquestion: q\nstatus: ok\noutcome: o\n---\n# EXP-20261205-01: T\n",
+                encoding="utf-8",
+            )
+            e_stray = root / "docs/research/experiments/README.md"
+            e_stray.write_text("ignore\n", encoding="utf-8")
+            e_nonmatch = root / "docs/research/experiments/EXP-notes.md"
+            e_nonmatch.write_text("ignore\n", encoding="utf-8")
+            n_bold = root / "docs/research/notes/2026-12-02/NOTE-20261202-01.md"
+            n_bold.parent.mkdir(parents=True, exist_ok=True)
+            n_bold.write_text(
+                "# NOTE-20261202-01: Bold\n**Timestamp:** 2026-12-02 01:02:03\n",
+                encoding="utf-8",
+            )
+            j_plain = root / "docs/agents/journal/2026-12-02/JRN-20261202-01.md"
+            j_plain.parent.mkdir(parents=True, exist_ok=True)
+            j_plain.write_text(
+                "# JRN-20261202-01: Plain\n**Category:** fix\n", encoding="utf-8"
+            )
+            e_old = root / "docs/research/experiments/2026-12-01/EXP-20261201-01.md"
+            e_old.parent.mkdir(parents=True, exist_ok=True)
+            e_old.write_text("# EXP-20261201-01: Legacy\n", encoding="utf-8")
+
+            # Add oversized outcome entry to trigger max_hot_bytes break.
+            e_big = root / "docs/research/experiments/2026-12-04/EXP-20261204-01.md"
+            e_big.parent.mkdir(parents=True, exist_ok=True)
+            e_big.write_text(
+                f"---\nstage_tag: eval\nquestion: q\nstatus: ok\noutcome: {'x' * 25000}\n---\n",
+                encoding="utf-8",
+            )
+
+            self.assertEqual(sync_doc_indexes.main(["--repo-root", str(root)]), 0)
+            self.assertEqual(sync_doc_indexes.main(["--repo-root", str(root)]), 0)
+            self.assertIn("## Trailing", exp_hot.read_text(encoding="utf-8"))
+            self.assertIn(
+                "EXP-20261204-01",
+                (root / "docs/research/experiments/INDEX_ARCHIVE.md").read_text(
+                    encoding="utf-8"
+                ),
+            )

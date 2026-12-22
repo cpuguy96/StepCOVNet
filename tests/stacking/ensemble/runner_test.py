@@ -202,6 +202,43 @@ class RunnerTest(unittest.TestCase):
             self.assertNotIn("eval", rep_fr)
             self.assertIn("freerun_constrained", rep_fr)
 
+            # Cover CUDA gc.collect() + torch.cuda.empty_cache() (512, 514).
+            with (
+                mock.patch.object(
+                    runner.datasets,
+                    "load_selection_split",
+                    return_value=[ch1],
+                    autospec=True,
+                ),
+                mock.patch.object(
+                    runner.runtime,
+                    "resolve_device",
+                    return_value=torch.device("cuda", 0),
+                    autospec=True,
+                ),
+                mock.patch.object(
+                    torch.nn.Module,
+                    "to",
+                    new=lambda self_m, *a, **kw: self_m,
+                ),
+                mock.patch.object(
+                    torch.Tensor,
+                    "to",
+                    new=lambda self_t, *a, **kw: self_t,
+                ),
+                mock.patch.object(
+                    runner.torch.cuda, "empty_cache", autospec=True
+                ) as m_empty,
+            ):
+                rep_cuda = runner.evaluate_selection_ensemble(
+                    [p1, p2],
+                    split="val",
+                    device="cuda:0",
+                    include_freerun=False,
+                )
+            self.assertIn("eval", rep_cuda)
+            self.assertTrue(m_empty.called)
+
 
 if __name__ == "__main__":
     unittest.main()

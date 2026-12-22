@@ -327,6 +327,122 @@ class TelemetrySummaryAndEfficiencyDiffTest(unittest.TestCase):
         self.assertTrue(any("forbidden" in e for e in helium_errs))
         flash_errs = tele_mod.validate_grader_model("gemini-2.5-flash")
         self.assertTrue(any("forbidden" in e for e in flash_errs))
+        self.assertIsNone(tele_mod.resolve_pro_medium_model([]))
+        self.assertEqual(
+            tele_mod.resolve_pro_medium_model(["gemini-5-pro-high"]),
+            "gemini-5-pro-high",
+        )
+        # Validate non-pro / wrong-effort / missing-model / bad config edge cases.
+        self.assertTrue(tele_mod.validate_grader_model(""))
+        self.assertEqual(
+            tele_mod.validate_grader_model("gemini-2.5-pro", effort="low"), []
+        )
+        self.assertTrue(tele_mod.validate_grader_model("custom-model"))
+        with self.assertRaises(FileNotFoundError):
+            tele_mod.extract_transcript_telemetry(pathlib.Path("/no/such/file.jsonl"))
+        with tempfile.TemporaryDirectory() as tmp:
+            bad_cfg = pathlib.Path(tmp) / "bad.json"
+            bad_cfg.write_text("{bad", encoding="utf-8")
+            self.assertEqual(
+                tele_mod.load_eval_config(bad_cfg)["grader"]["tier"], "pro"
+            )
+            # Missing config falls back to defaults.
+            self.assertEqual(
+                tele_mod.load_eval_config(pathlib.Path(tmp) / "missing.json")["grader"][
+                    "tier"
+                ],
+                "pro",
+            )
+            # Non-dict JSON and partial sections.
+            list_cfg = pathlib.Path(tmp) / "list.json"
+            list_cfg.write_text("[]", encoding="utf-8")
+            self.assertEqual(
+                tele_mod.load_eval_config(list_cfg)["grader"]["tier"], "pro"
+            )
+            empty_obj_cfg = pathlib.Path(tmp) / "empty.json"
+            empty_obj_cfg.write_text("{}", encoding="utf-8")
+            self.assertEqual(
+                tele_mod.load_eval_config(empty_obj_cfg)["grader"]["tier"], "pro"
+            )
+            cand_only_cfg = pathlib.Path(tmp) / "cand.json"
+            cand_only_cfg.write_text(
+                json.dumps({"candidate": {"tier": "pro"}}), encoding="utf-8"
+            )
+            self.assertEqual(
+                tele_mod.load_eval_config(cand_only_cfg)["candidate"]["tier"], "pro"
+            )
+            # Required effort substring rejects missing effort in resolve & validate.
+            eff_cfg = pathlib.Path(tmp) / "eff.json"
+            eff_cfg.write_text(
+                json.dumps(
+                    {
+                        "grader": {
+                            "required_model_substrings": ["pro"],
+                            "forbidden_model_substrings": ["flash"],
+                            "required_effort_substrings": ["medium"],
+                        }
+                    }
+                ),
+                encoding="utf-8",
+            )
+            self.assertEqual(
+                tele_mod.resolve_pro_medium_model(
+                    [
+                        "",
+                        "gemini-2.5-flash",
+                        "custom-model",
+                        "gemini-2.5-pro-high",
+                        "gemini-2.5-pro-medium",
+                    ],
+                    config_path=eff_cfg,
+                ),
+                "gemini-2.5-pro-medium",
+            )
+            eff_errs = tele_mod.validate_grader_model(
+                "gemini-2.5-pro-high", effort="low", config_path=eff_cfg
+            )
+            self.assertTrue(any("required effort" in e for e in eff_errs))
+            # _parse_iso edge cases: empty/non-str, naive timestamp.
+            self.assertIsNone(tele_mod._parse_iso(None))
+            self.assertIsNotNone(tele_mod._parse_iso("2026-12-01T12:00:00"))
+            # normalize_telemetry edge cases: blank/bool tool count, model string.
+            norm = tele_mod.normalize_telemetry(
+                {
+                    "tool_calls_by_name": {"": 1, "read_file": 2, "bad": True},
+                    "model": "gemini-2.5-pro",
+                }
+            )
+            self.assertEqual(
+                norm,
+                {
+                    "tool_calls_by_name": {"read_file": 2},
+                    "tool_calls": 2,
+                    "model": "gemini-2.5-pro",
+                },
+            )
+            self.assertIsNone(
+                tele_mod.normalize_telemetry({"tool_calls_by_name": {"": 1}})
+            )
+            # Transcript with model string and non-dict tool_call entry.
+            tp_m = pathlib.Path(tmp) / "m.jsonl"
+            tp_m.write_text(
+                json.dumps(
+                    {
+                        "type": "PLANNER_RESPONSE",
+                        "model": "gemini-2.5-pro",
+                        "input_tokens": 10,
+                        "tool_calls": ["not-a-dict", {"name": "read_file"}],
+                    }
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(
+                tele_mod.extract_transcript_telemetry(tp_m)["model"], "gemini-2.5-pro"
+            )
+            empty_tp = pathlib.Path(tmp) / "e.jsonl"
+            empty_tp.write_text("", encoding="utf-8")
+            self.assertEqual(tele_mod.resolve_transcript_path(str(empty_tp)), empty_tp)
 
 
 if __name__ == "__main__":

@@ -129,8 +129,7 @@ def _discover_swarm_cids(
                     content,
                 ):
                     kname = km.group(1) or km.group(2)
-                    if kname:
-                        killed_names.add(kname)
+                    killed_names.add(kname)
             if '"name"' in content and "conversationId" in content:
                 for mm in re.finditer(
                     r'"name"\s*:\s*"([^"]+)"[^}]*?"conversationId"\s*:\s*"([0-9a-f-]{36})"',

@@ -200,3 +200,132 @@ def test_load_stage2_bundle_and_stage1_member_caches() -> None:
         )
         with pytest.raises(ValueError, match="hold_targets mismatch"):
             logit_sandbox_io.load_stage1_member_caches([p0, p_bad_h])
+
+
+def test_logit_sandbox_io_remaining_edge_branches() -> None:
+    import json
+    from unittest import mock
+
+    import torch
+
+    with tempfile.TemporaryDirectory() as td:
+        root = pathlib.Path(td)
+        # Custom ood_tokens branch.
+        logit_sandbox_io.assert_not_ood_path(
+            "secret_holdout", ood_tokens=("other",), allow_outer_promotion_gate=False
+        )
+        # _safe_path relative + _derive_model_name fallback.
+        assert (
+            logit_sandbox_io._safe_path("sub/a.json", root, False, "ctx")
+            == root / "sub/a.json"
+        )
+        assert (
+            logit_sandbox_io._derive_model_name(root / "plain_model.npz")
+            == "plain_model"
+        )
+
+        # load_stage2_manifest_charts: bad extension, .json, and .pt.
+        bad_ext = root / "m.txt"
+        bad_ext.write_text("", encoding="utf-8")
+        with pytest.raises(ValueError, match="Unsupported manifest"):
+            logit_sandbox_io.load_stage2_manifest_charts(bad_ext, repo_root=root)
+
+        ds_cfg = {
+            "training_index_path": "idx.json",
+            "data_root": "data",
+            "extra_sources": [["ei.json", "er"]],
+        }
+        j_src = root / "cfg.json"
+        j_src.write_text(json.dumps({"dataset": ds_cfg}), encoding="utf-8")
+        pt_src = root / "ckpt.pt"
+        torch.save({"experiment": {"dataset": ds_cfg}}, pt_src)
+        fake_chart = types.SimpleNamespace(song_key="pack/s0")
+        with mock.patch.object(
+            logit_sandbox_io.datasets,
+            "load_selection_split",
+            return_value=[fake_chart],
+            autospec=True,
+        ):
+            assert logit_sandbox_io.load_stage2_manifest_charts(
+                j_src, repo_root=root
+            ) == [fake_chart]
+            assert logit_sandbox_io.load_stage2_manifest_charts(
+                pt_src, repo_root=root
+            ) == [fake_chart]
+
+        # load_stage2_cache_dir: mismatched chart count & mismatched array shape.
+        ch = types.SimpleNamespace(
+            song_key="pack/s0", n_steps=4, arrow_codes=np.zeros(4, dtype=np.int64)
+        )
+        c_bad_cnt = root / "m_k4_probs_1.npz"
+        np.savez(
+            c_bad_cnt,
+            c0=np.zeros((4, constants.N_ARROW_CLASSES), dtype=np.float32),
+            c1=np.zeros((4, constants.N_ARROW_CLASSES), dtype=np.float32),
+        )
+        with pytest.raises(ValueError, match="expected 1 charts"):
+            logit_sandbox_io.load_stage2_cache_dir(root, [ch])
+        c_bad_cnt.unlink()
+        c_bad_sh = root / "m_k4_probs_2.npz"
+        np.savez(
+            c_bad_sh, c0=np.zeros((2, constants.N_ARROW_CLASSES), dtype=np.float32)
+        )
+        with pytest.raises(ValueError, match="shape"):
+            logit_sandbox_io.load_stage2_cache_dir(root, [ch])
+
+        # load_stage1_member_caches: hold_song_ids mismatch + missing hold_probs branch.
+        p1 = root / "s1_a.npz"
+        p2 = root / "s1_b.npz"
+        p3 = root / "s1_c.npz"
+        y = np.array([0, 1], dtype=np.float64)
+        np.savez(
+            p1,
+            onset_probs=np.array([0.2, 0.8]),
+            onset_targets=y,
+            song_ids=np.array(["s0", "s1"]),
+            hold_probs=np.array([0.3, 0.7]),
+            hold_targets=y,
+            hold_song_ids=np.array(["s0", "s1"]),
+        )
+        np.savez(
+            p2,
+            onset_probs=np.array([0.2, 0.8]),
+            onset_targets=y,
+            song_ids=np.array(["s0", "s1"]),
+            hold_probs=np.array([0.3, 0.7]),
+            hold_targets=y,
+            hold_song_ids=np.array(["s1", "s0"]),
+        )
+        with pytest.raises(ValueError, match="hold_song_ids mismatch"):
+            logit_sandbox_io.load_stage1_member_caches([p1, p2])
+        np.savez(
+            p3,
+            onset_probs=np.array([0.2, 0.8]),
+            onset_targets=y,
+            song_ids=np.array(["s0", "s1"]),
+        )
+        assert logit_sandbox_io.load_stage1_member_caches([p3]).hold_probs is None
+        # Hold entry without hold_targets skipped cleanly.
+        p4 = root / "s1_d.npz"
+        np.savez(
+            p4,
+            onset_probs=np.array([0.2, 0.8]),
+            onset_targets=y,
+            song_ids=np.array(["s0", "s1"]),
+            hold_probs=np.array([0.3, 0.7]),
+        )
+        assert logit_sandbox_io.load_stage1_member_caches([p4]).hold_targets is None
+        # Two matching hold_targets/hold_song_ids files hit 540->507 cleanly.
+        p5 = root / "s1_e.npz"
+        np.savez(
+            p5,
+            onset_probs=np.array([0.2, 0.8]),
+            onset_targets=y,
+            song_ids=np.array(["s0", "s1"]),
+            hold_probs=np.array([0.3, 0.7]),
+            hold_targets=y,
+            hold_song_ids=np.array(["s0", "s1"]),
+        )
+        assert (
+            logit_sandbox_io.load_stage1_member_caches([p1, p5]).hold_probs is not None
+        )

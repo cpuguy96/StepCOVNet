@@ -144,3 +144,49 @@ def test_optimize_stage1_blend_cv_separates_onset_and_hold() -> None:
     res = logit_sandbox_opt.optimize_stage1_blend_cv(s1_cache, n_folds=4)
     assert res["onset"]["mean_oof_weights"]["s1_m0"] > 0.9
     assert res["hold"]["mean_oof_weights"]["s1_m1"] > 0.9
+    # Empty ECE & evaluate_stage2_predictions + temperature scaling + Stage1 without hold + forward-only prune.
+    assert logit_sandbox_opt._ece(np.array([]), np.array([])) == 0.0
+    s2 = logit_sandbox_io.Stage2Cache(
+        model_names=("m0",),
+        model_paths=("m0.npz",),
+        log_probs=(np.log(np.full((4, 256), 1.0 / 256.0, dtype=np.float32)),),
+        p_true=np.full((1, 4), 1.0 / 256.0, dtype=np.float64),
+        targets=np.array([0, 1, 2, 3], dtype=np.int64),
+        song_ids=np.array(["s0", "s0", "s1", "s1"]),
+        chart_ids=np.array([0, 0, 0, 0], dtype=np.int64),
+        chart_densities=np.array([1.0]),
+        step_densities=np.array([1.0, 1.0, 1.0, 1.0]),
+    )
+    assert (
+        logit_sandbox_opt.evaluate_stage2_predictions(
+            s2, np.ones(1), indices=np.array([], dtype=np.int64)
+        )["n_steps"]
+        == 0.0
+    )
+    assert (
+        logit_sandbox_opt.evaluate_stage2_predictions(s2, np.ones(1), temperature=1.5)[
+            "n_steps"
+        ]
+        == 4.0
+    )
+    s1_no_hold = logit_sandbox_io.Stage1Cache(
+        model_names=("s1_m0",),
+        onset_probs=s1_cache.onset_probs[:1],
+        onset_targets=y_on,
+        song_ids=song_ids,
+    )
+    assert "hold" not in logit_sandbox_opt.optimize_stage1_blend_cv(
+        s1_no_hold, n_folds=2
+    )
+    assert (
+        logit_sandbox_opt.prune_ensemble_pareto(s2, n_folds=2, strategy="forward")[
+            "recommended_k"
+        ]
+        == 1
+    )
+    assert (
+        logit_sandbox_opt.prune_ensemble_pareto(s2, n_folds=2, strategy="backward")[
+            "recommended_k"
+        ]
+        == 1
+    )

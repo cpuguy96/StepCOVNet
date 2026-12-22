@@ -236,3 +236,12 @@ def test_multiline_inline_body_header_is_rejected() -> None:
         findings = audit_pragma_hygiene.scan_file(path, "src/inline.py")
         assert len(findings) == 1
         assert findings[0].is_header_line is True
+
+        single = _write(
+            root,
+            "src/single.py",
+            f"def g() -> int: return 1  {_NOCOVER} - defensive-unreachable: nope\n",
+        )
+        single_findings = audit_pragma_hygiene.scan_file(single, "src/single.py")
+        assert len(single_findings) == 1
+        assert single_findings[0].is_header_line is True
