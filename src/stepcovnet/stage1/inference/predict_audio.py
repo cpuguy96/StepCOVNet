@@ -466,16 +466,6 @@ def predict_itgpt_pack_from_audio(
             "extract_optional_spectral48",
             audio_cache.extract_optional_spectral48,
         )(audio_path, grid, itgpt_model, device=target_device)
-        if (
-            use_audio_density_prior
-            and beat_transient is None
-            and audio_cache.needs_spectral48_44k_transient(itgpt_model)
-            and tuple(difficulties) == loaders.DEFAULT_DIFFICULTY_PACK
-            and pathlib.Path(audio_path).is_file()
-        ):
-            beat_transient = spectral48_mod.compute_beat_synced_spectral48_features(
-                audio_path, grid.beat_times_with_end, device=target_device
-            ).astype(np.float32)
         beat_stems48 = runtime.facade.resolve_facade_hook(
             "stepcovnet.stage1.inference",
             "extract_optional_stems48",
@@ -598,12 +588,35 @@ def predict_itgpt_pack_from_audio(
 
     if (
         use_audio_density_prior
-        and beat_transient is not None
         and tuple(difficulties) == loaders.DEFAULT_DIFFICULTY_PACK
     ):
-        difficulties = density_prior.adapt_difficulty_pack(
-            difficulties, beat_transient, float(adj_grid.bpm)
+        audio_mult = (
+            density_prior.predict_density_multiplier(
+                audio_path, bpm=float(adj_grid.bpm)
+            )
+            if pathlib.Path(audio_path).is_file()
+            else None
         )
+        if audio_mult is not None:
+            difficulties = density_prior.scale_difficulty_pack_with_multiplier(
+                difficulties, audio_mult
+            )
+        else:
+            fallback_transient = beat_transient
+            if (
+                fallback_transient is None
+                and audio_cache.needs_spectral48_44k_transient(itgpt_model)
+                and pathlib.Path(audio_path).is_file()
+            ):
+                fallback_transient = (
+                    spectral48_mod.compute_beat_synced_spectral48_features(
+                        audio_path, grid.beat_times_with_end, device=target_device
+                    ).astype(np.float32)
+                )
+            if fallback_transient is not None:
+                difficulties = density_prior.adapt_difficulty_pack(
+                    difficulties, fallback_transient, float(adj_grid.bpm)
+                )
 
     n_beats = int(adj_beat_mert.shape[0])
     per_beat_bpm = adj_grid.per_beat_bpm()[:n_beats]

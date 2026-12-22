@@ -20,6 +20,15 @@ _ATTACK_MEL_FB_CACHE: dict[tuple[int, int, int, str], torch.Tensor] = {}
 
 _ATTACK_WINDOW_CACHE: dict[tuple[int, str], torch.Tensor] = {}
 
+DEFAULT_SAMPLE_LENGTH_SEC: float = 15.0
+SAMPLE_MIN_BAR_ALIGNED_SEC: float = 12.0
+SAMPLE_MAX_BAR_ALIGNED_SEC: float = 20.0
+SAMPLE_BEATS_PER_BAR: int = 4
+SAMPLE_PRIMARY_BAR_COUNTS: tuple[int, ...] = (8, 16)
+SAMPLE_FALLBACK_BAR_COUNTS: tuple[int, ...] = (4, 32)
+SAMPLE_ANCHOR_MATCH_TOL_SEC: float = 0.05
+SAMPLE_START_SNAP_MAX_SEC: float = 4.0
+
 
 def centered_rms_envelope(
     y_arr: np.ndarray,
@@ -321,22 +330,90 @@ def compute_highband_onset_envelope(
     return np.asarray(e_hi, dtype=np.float64), np.asarray(t_hi, dtype=np.float64)
 
 
+def _bar_aligned_sample_length_sec(
+    start_sec: float,
+    beat_grid: beat_grid_mod.BeatGrid,
+    *,
+    target_len_sec: float,
+    remaining_sec: float,
+) -> float | None:
+    """Return a bar-aligned preview length in seconds closest to ``target_len_sec``.
+
+    Prefers exact 8- or 16-bar durations within
+    ``[SAMPLE_MIN_BAR_ALIGNED_SEC, SAMPLE_MAX_BAR_ALIGNED_SEC]``, then falls
+    back to 4- or 32-bar durations in that window (extreme BPMs), and finally
+    to the closest fitting bar count in ``(8, 16, 4, 32)`` (e.g. 160-192 BPM
+    where 8 bars is ~11 s and 16 bars is ~22 s).
+
+    Args:
+        start_sec: Rounded preview start timestamp in seconds.
+        beat_grid: :class:`BeatGrid` supplying measure or beat boundaries.
+        target_len_sec: Desired preview duration in seconds.
+        remaining_sec: Remaining audio duration from ``start_sec`` to track end.
+
+    Returns:
+        Bar-aligned preview duration rounded to milliseconds, or ``None`` if no
+        exact measure boundary can be formed from ``beat_grid``.
+    """
+    if beat_grid.downbeat_times.size >= 2:
+        markers = beat_grid.downbeat_times
+        step = 1
+    else:
+        markers = beat_grid.beat_times
+        step = SAMPLE_BEATS_PER_BAR
+    start_idx = int(np.argmin(np.abs(markers - start_sec)))
+    if abs(float(markers[start_idx]) - start_sec) > SAMPLE_ANCHOR_MATCH_TOL_SEC:
+        return None
+
+    def _candidates(bar_counts: tuple[int, ...]) -> list[float]:
+        out: list[float] = []
+        for n_bars in bar_counts:
+            end_idx = start_idx + n_bars * step
+            if end_idx >= markers.size:
+                continue
+            cand_len = float(markers[end_idx]) - start_sec
+            if 1.0 <= cand_len <= remaining_sec + 1e-6:
+                out.append(cand_len)
+        return out
+
+    primary = _candidates(SAMPLE_PRIMARY_BAR_COUNTS)
+    fallback = _candidates(SAMPLE_FALLBACK_BAR_COUNTS)
+    for pool in (primary, fallback):
+        in_window = [
+            d
+            for d in pool
+            if SAMPLE_MIN_BAR_ALIGNED_SEC <= d <= SAMPLE_MAX_BAR_ALIGNED_SEC
+        ]
+        if in_window:
+            best = min(in_window, key=lambda d: abs(d - target_len_sec))
+            return round(min(best, remaining_sec), 3)
+    all_fitting = primary + fallback
+    if all_fitting:
+        best = min(all_fitting, key=lambda d: abs(d - target_len_sec))
+        return round(min(best, remaining_sec), 3)
+    return None
+
+
 def estimate_sample_preview(
     audio_path: str,
     *,
     beat_grid: beat_grid_mod.BeatGrid | None = None,
-    sample_length_sec: float = 15.0,
+    sample_length_sec: float = DEFAULT_SAMPLE_LENGTH_SEC,
 ) -> tuple[float, float]:
     """Estimate an energetic chorus-like preview window for StepMania ``#SAMPLESTART``.
 
     Scores sliding ``sample_length_sec`` windows using a blend of RMS loudness
     and onset strength, gently favoring the first major chorus zone (22%–55% of
-    the track) when multiple choruses have similar energy, and snaps the start
-    time to the nearest downbeat (or beat) when ``beat_grid`` is provided.
+    the track) when multiple choruses have similar energy, snaps the start
+    time to the nearest downbeat (or beat) when ``beat_grid`` is provided, and
+    when ``sample_length_sec`` falls inside
+    ``[SAMPLE_MIN_BAR_ALIGNED_SEC, SAMPLE_MAX_BAR_ALIGNED_SEC]`` snaps
+    ``#SAMPLELENGTH`` to an exact 8/16-bar (fallback 4/32-bar) boundary derived
+    from ``beat_grid`` clamped safely to the remaining track duration.
 
     Args:
         audio_path: Path to the source audio file.
-        beat_grid: Optional :class:`BeatGrid` for downbeat snapping.
+        beat_grid: Optional :class:`BeatGrid` for downbeat and length snapping.
         sample_length_sec: Desired preview duration in seconds (default ``15.0``).
 
     Returns:
@@ -417,11 +494,25 @@ def estimate_sample_preview(
         if feasible.size > 0:
             nearest_idx = int(np.argmin(np.abs(feasible - best_start)))
             nearest_t = float(feasible[nearest_idx])
-            if abs(nearest_t - best_start) <= 4.0:
+            if abs(nearest_t - best_start) <= SAMPLE_START_SNAP_MAX_SEC:
                 best_start = nearest_t
 
     best_start = float(np.clip(best_start, 0.0, max(0.0, duration - 1.0)))
-    return round(best_start, 3), round(max(1.0, eff_len), 3)
+    rounded_start = round(best_start, 3)
+    remaining_sec = max(0.0, duration - rounded_start)
+    if (
+        beat_grid is not None
+        and SAMPLE_MIN_BAR_ALIGNED_SEC <= req_len <= SAMPLE_MAX_BAR_ALIGNED_SEC
+    ):
+        aligned_len = _bar_aligned_sample_length_sec(
+            rounded_start,
+            beat_grid,
+            target_len_sec=req_len,
+            remaining_sec=remaining_sec,
+        )
+        if aligned_len is not None:
+            return rounded_start, aligned_len
+    return rounded_start, round(max(1.0, min(eff_len, remaining_sec)), 3)
 
 
 __all__ = [

@@ -785,7 +785,248 @@ class LatticeTest(unittest.TestCase):
                 snapped_0 = lattice.snap_beats_to_onsets(
                     grid_var_0, "zero.wav", per_section=True, refine_tempo=False
                 )
-                self.assertEqual(snapped_0.downbeat_times.size, 0)
+                # Beat 0 at 0.0 shifted to -0.015 is dropped; parity-preserving
+                # downbeats anchor onto original Beat 4 (index 3 of kept beats).
+                self.assertGreater(snapped_0.downbeat_times.size, 0)
+                self.assertAlmostEqual(
+                    float(snapped_0.anchor_time_sec),
+                    float(snapped_0.beat_times[3]),
+                    places=9,
+                )
+
+    def test_snap_beats_to_onsets_preserves_beat_zero_parity_on_dropped_leading_beats(
+        self,
+    ) -> None:
+        # 196 BPM half-note chart with negative oracle leading beat (-0.14 s),
+        # modeling tijdmachine: omitting Beat 0 must NOT flip odd/even parity.
+        ibi_196 = 60.0 / 196.0
+        bt_neg = -0.14 + np.arange(24, dtype=np.float64) * ibi_196
+        env_t = np.arange(-0.2, float(bt_neg[-1]) + 0.5, 0.001, dtype=np.float64)
+        env_m4 = np.zeros_like(env_t)
+        for t in bt_neg:
+            env_m4 += np.exp(-0.5 * ((env_t - (t - 0.004)) / 0.0015) ** 2)
+
+        with mock.patch.object(
+            beat_grid,
+            "load_mono_audio_cached",
+            return_value=(np.zeros(22050, dtype=np.float32), 22050),
+            autospec=True,
+        ):
+            with mock.patch.object(
+                beat_tracking,
+                "compute_attack_onset_envelope",
+                return_value=(env_m4, env_t),
+                autospec=True,
+            ):
+                # Case 1: Empty downbeats + 1 dropped negative beat -> anchor on Beat 4.
+                grid_neg_nodb = beat_grid.BeatGrid(
+                    beat_times=bt_neg,
+                    downbeat_times=np.zeros(0, dtype=np.float64),
+                    bpm=196.0,
+                    tracker=beat_grid.TRACKER_BEAT_THIS,
+                )
+                snapped = lattice.snap_beats_to_onsets(
+                    grid_neg_nodb, "tijd.wav", refine_tempo=False
+                )
+                self.assertGreaterEqual(float(snapped.beat_times[0]), 0.0)
+                self.assertAlmostEqual(
+                    float(snapped.anchor_time_sec),
+                    float(bt_neg[4] - 0.004),
+                    delta=0.001,
+                )
+                # Every even original beat (0, 2, 4, ...) maps to an even beat index.
+                mapped_even = snapped.times_to_beats(bt_neg[4::2] - 0.004)
+                np.testing.assert_allclose(
+                    np.mod(np.rint(mapped_even), 2), 0.0, atol=1e-9
+                )
+
+                # Case 2: Only Beat 0 in downbeats (dropped) -> reconstructed mod-4 phase.
+                grid_neg_db0 = beat_grid.BeatGrid(
+                    beat_times=bt_neg,
+                    downbeat_times=np.array([bt_neg[0]], dtype=np.float64),
+                    bpm=196.0,
+                    tracker=beat_grid.TRACKER_BEAT_THIS,
+                )
+                snapped_db0 = lattice.snap_beats_to_onsets(
+                    grid_neg_db0, "tijd_db0.wav", refine_tempo=False
+                )
+                self.assertAlmostEqual(
+                    float(snapped_db0.anchor_time_sec),
+                    float(bt_neg[4] - 0.004),
+                    delta=0.001,
+                )
+
+            # Case 3: Beat 0 sits at +0.002 s and shifts -0.004 s -> clamped to 0.0.
+            bt_near0 = 0.002 + np.arange(16, dtype=np.float64) * ibi_196
+            env_near0 = np.zeros_like(env_t)
+            for t in bt_near0:
+                env_near0 += np.exp(-0.5 * ((env_t - (t - 0.004)) / 0.0015) ** 2)
+            with mock.patch.object(
+                beat_tracking,
+                "compute_attack_onset_envelope",
+                return_value=(env_near0, env_t),
+                autospec=True,
+            ):
+                grid_near0 = beat_grid.BeatGrid(
+                    beat_times=bt_near0,
+                    downbeat_times=bt_near0[::4],
+                    bpm=196.0,
+                    tracker=beat_grid.TRACKER_BEAT_THIS,
+                )
+                snapped_near0 = lattice.snap_beats_to_onsets(
+                    grid_near0, "near0.wav", refine_tempo=False
+                )
+                self.assertEqual(snapped_near0.n_beats, grid_near0.n_beats)
+                self.assertEqual(float(snapped_near0.beat_times[0]), 0.0)
+                self.assertEqual(float(snapped_near0.downbeat_times[0]), 0.0)
+                # Uniform lift preserves exact ibi[0] across the whole grid.
+                np.testing.assert_allclose(
+                    np.diff(snapped_near0.beat_times), ibi_196, atol=1e-12
+                )
+
+            # Case 3b: Constant 120.000 BPM with Beat 0 shifted into [-tol, 0) keeps
+            # exact 0.500 s IBIs and [(0.0, 120.0)] in sm_bpm_segments() (no 120.031 drift).
+            bt_120 = 0.002 + np.arange(16, dtype=np.float64) * 0.5
+            env_120 = np.zeros_like(env_t)
+            for t in bt_120:
+                env_120 += np.exp(-0.5 * ((env_t - (t - 0.004)) / 0.0015) ** 2)
+            with mock.patch.object(
+                beat_tracking,
+                "compute_attack_onset_envelope",
+                return_value=(env_120, env_t),
+                autospec=True,
+            ):
+                grid_120 = beat_grid.BeatGrid(
+                    beat_times=bt_120,
+                    downbeat_times=bt_120[::4],
+                    bpm=120.0,
+                    tracker=beat_grid.TRACKER_BEAT_THIS,
+                )
+                snapped_120 = lattice.snap_beats_to_onsets(
+                    grid_120, "const120.wav", refine_tempo=False
+                )
+                self.assertEqual(float(snapped_120.beat_times[0]), 0.0)
+                np.testing.assert_allclose(
+                    np.diff(snapped_120.beat_times), 0.5, atol=1e-12
+                )
+                segs, _offset = snapped_120.sm_bpm_segments()
+                self.assertEqual(len(segs), 1)
+                self.assertAlmostEqual(segs[0][1], 120.0, places=6)
+
+            # Case 3c: Global snap path cleans near-duplicate beats (< 50 ms spacing).
+            bt_dup = np.array([0.10, 0.12, 0.60, 1.10, 1.60], dtype=np.float64)
+            env_dup = np.zeros_like(env_t)
+            for t in bt_dup:
+                env_dup += np.exp(-0.5 * ((env_t - (t + 0.005)) / 0.0015) ** 2)
+            with mock.patch.object(
+                beat_tracking,
+                "compute_attack_onset_envelope",
+                return_value=(env_dup, env_t),
+                autospec=True,
+            ):
+                grid_dup = beat_grid.BeatGrid(
+                    beat_times=bt_dup,
+                    downbeat_times=np.array([0.10], dtype=np.float64),
+                    bpm=120.0,
+                    tracker=beat_grid.TRACKER_BEAT_THIS,
+                )
+                snapped_dup = lattice.snap_beats_to_onsets(
+                    grid_dup, "dup.wav", refine_tempo=False
+                )
+                self.assertEqual(snapped_dup.n_beats, 4)
+                self.assertTrue(np.all(np.diff(snapped_dup.beat_times) > 0.05))
+
+            # Case 3d: Stray negative pre-beat before a near-zero Beat 0 drops the
+            # stray beat while lifting Beat 0 uniformly to 0.0 with exact IBI.
+            bt_stray = -0.498 + np.arange(10, dtype=np.float64) * 0.5
+            env_stray = np.zeros_like(env_t)
+            for t in bt_stray[1:]:
+                env_stray += np.exp(-0.5 * ((env_t - (t - 0.004)) / 0.0015) ** 2)
+            with mock.patch.object(
+                beat_tracking,
+                "compute_attack_onset_envelope",
+                return_value=(env_stray, env_t),
+                autospec=True,
+            ):
+                grid_stray = beat_grid.BeatGrid(
+                    beat_times=bt_stray,
+                    downbeat_times=np.zeros(0, dtype=np.float64),
+                    bpm=120.0,
+                    tracker=beat_grid.TRACKER_BEAT_THIS,
+                )
+                snapped_stray = lattice.snap_beats_to_onsets(
+                    grid_stray, "stray.wav", refine_tempo=False
+                )
+                self.assertEqual(float(snapped_stray.beat_times[0]), 0.0)
+                np.testing.assert_allclose(
+                    np.diff(snapped_stray.beat_times), 0.5, atol=1e-12
+                )
+
+            # Case 4: 4 dropped leading beats (0 mod 4) preserves parity with no DBs.
+            bt_drop4 = -1.6 + np.arange(12, dtype=np.float64) * 0.5
+            env_d4 = np.zeros_like(env_t)
+            for t in bt_drop4[4:]:
+                env_d4 += np.exp(-0.5 * ((env_t - (t - 0.004)) / 0.0015) ** 2)
+            with mock.patch.object(
+                beat_tracking,
+                "compute_attack_onset_envelope",
+                return_value=(env_d4, env_t),
+                autospec=True,
+            ):
+                grid_d4 = beat_grid.BeatGrid(
+                    beat_times=bt_drop4,
+                    downbeat_times=np.zeros(0, dtype=np.float64),
+                    bpm=120.0,
+                    tracker=beat_grid.TRACKER_BEAT_THIS,
+                )
+                snapped_d4 = lattice.snap_beats_to_onsets(
+                    grid_d4, "drop4.wav", refine_tempo=False
+                )
+                self.assertEqual(snapped_d4.downbeat_times.size, 0)
+                self.assertAlmostEqual(
+                    float(snapped_d4.beat_times[0]),
+                    float(bt_drop4[4] - 0.004),
+                    delta=0.001,
+                )
+
+            # Case 5: Short 3-beat grid dropping 1 beat falls back to mod-2 parity
+            # (keeps Beat 2 as anchor); 2-beat drop with 2 kept (0 mod 2) stays empty.
+            bt_short3 = np.array([-0.14, 0.20, 0.50], dtype=np.float64)
+            env_s3 = np.exp(-0.5 * ((env_t - 0.196) / 0.0015) ** 2) + np.exp(
+                -0.5 * ((env_t - 0.496) / 0.0015) ** 2
+            )
+            with mock.patch.object(
+                beat_tracking,
+                "compute_attack_onset_envelope",
+                return_value=(env_s3, env_t),
+                autospec=True,
+            ):
+                grid_s3 = beat_grid.BeatGrid(
+                    beat_times=bt_short3,
+                    downbeat_times=np.zeros(0, dtype=np.float64),
+                    bpm=200.0,
+                    tracker=beat_grid.TRACKER_BEAT_THIS,
+                )
+                snapped_s3 = lattice.snap_beats_to_onsets(
+                    grid_s3, "short3.wav", refine_tempo=False
+                )
+                self.assertAlmostEqual(
+                    float(snapped_s3.anchor_time_sec),
+                    float(bt_short3[2] - 0.004),
+                    delta=0.001,
+                )
+
+                bt_short4 = np.array([-0.60, -0.30, 0.20, 0.50], dtype=np.float64)
+                grid_s4 = beat_grid.BeatGrid(
+                    beat_times=bt_short4,
+                    downbeat_times=np.zeros(0, dtype=np.float64),
+                    bpm=200.0,
+                    tracker=beat_grid.TRACKER_BEAT_THIS,
+                )
+                snapped_s4 = lattice.snap_beats_to_onsets(
+                    grid_s4, "short4.wav", refine_tempo=False
+                )
+                self.assertEqual(snapped_s4.downbeat_times.size, 0)
 
 
 if __name__ == "__main__":

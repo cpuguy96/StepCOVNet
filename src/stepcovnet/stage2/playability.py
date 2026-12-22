@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import dataclasses
+import math
 import typing
 
 import numpy as np
@@ -10,6 +11,11 @@ import numpy as np
 from stepcovnet.stage2 import constants
 
 FAST_CROSSOVER_MAX_SEC: float = 0.18
+FULL_TURN_DEG: float = 360.0
+HALF_TURN_DEG: float = 180.0
+SIDEWAYS_NORMALIZE_WINDOW_DEG: float = 90.0
+SPIN_STEP_DEG: float = 90.0
+EXTREME_TWIST_DEG: float = 225.0
 
 
 @dataclasses.dataclass(frozen=True)
@@ -25,6 +31,13 @@ class BioMechState:
         prev_single_beat: Beat position of the previous single step, or ``None``.
         prev_single_time: Timestamp in seconds of the previous single step, or ``None``.
         single_tail: Up to 2 most recent consecutive single-step panels for candle detection.
+        facing_deg: Cumulative unwrapped 2D torso-facing angle in degrees (``0.0``
+            faces the screen; reset to ``0.0`` on jumps).
+        spin_deg: Signed rotation accumulated since the last front/sideways reset
+            (within ``±SIDEWAYS_NORMALIZE_WINDOW_DEG`` of ``0° mod 360°``; reset on
+            jumps and zero-span same-panel stances).
+        prev_facing_delta_deg: Angular change in degrees of the previous single step
+            (used to distinguish smooth 360° spins from involuntary twists).
     """
 
     held_owner: tuple[tuple[int, str], ...] = ()
@@ -35,6 +48,9 @@ class BioMechState:
     prev_single_beat: float | None = None
     prev_single_time: float | None = None
     single_tail: tuple[int, ...] = ()
+    facing_deg: float = 0.0
+    spin_deg: float = 0.0
+    prev_facing_delta_deg: float = 0.0
 
 
 @dataclasses.dataclass(frozen=True)
@@ -51,6 +67,9 @@ class BioMechTransition:
         candle: Trailing 3 consecutive single steps form a candle triple.
         is_jump: Step presses 2 or more panels simultaneously.
         is_hand: Pressed panels plus active held panels total 3 or more.
+        extreme_twist: Involuntary back-turned twist reaching ``>= 225°`` without
+            continuing a smooth ``45°``/``90°`` same-sign spin or unwinding into
+            the sideways-or-front window (``±90°``).
     """
 
     doublestep: bool = False
@@ -62,9 +81,12 @@ class BioMechTransition:
     candle: bool = False
     is_jump: bool = False
     is_hand: bool = False
+    extreme_twist: bool = False
 
 
 _PANEL_X: tuple[int, ...] = (-1, 0, 0, 1)  # Left=-1, Down=0, Up=0, Right=+1
+_PANEL_Y: tuple[int, ...] = (0, -1, 1, 0)  # Left=0, Down=-1, Up=+1, Right=0
+_ANGLE_TOL_DEG: float = 1e-6
 _CANDLE_TRIPLES: frozenset[tuple[int, int, int]] = frozenset(
     {
         (0, 1, 3),
@@ -355,6 +377,79 @@ def _is_crossed_stance(foot_panel: dict[str, int | None]) -> bool:
     return _PANEL_X[left_p] > _PANEL_X[right_p]
 
 
+def _wrap_angle_to_half_turn(angle_deg: float) -> float:
+    """Wrap an angle in degrees into ``(-180.0, 180.0]``.
+
+    Args:
+        angle_deg: Angle in degrees.
+
+    Returns:
+        Equivalent angle normalized to ``(-HALF_TURN_DEG, HALF_TURN_DEG]``.
+    """
+    wrapped = (angle_deg + HALF_TURN_DEG) % FULL_TURN_DEG - HALF_TURN_DEG
+    if wrapped <= -HALF_TURN_DEG:
+        wrapped += FULL_TURN_DEG
+    return wrapped
+
+
+def _update_facing_state(
+    foot_l: int,
+    foot_r: int,
+    facing_deg: float,
+    spin_deg: float,
+    prev_delta_deg: float,
+) -> tuple[float, float, float, bool]:
+    """Advance cumulative 2D torso-facing angle and flag involuntary extreme twists.
+
+    Computes the foot-line vector ``R - L`` on the 4-panel pad (``L=(-1,0)``,
+    ``D=(0,-1)``, ``U=(0,+1)``, ``R=(+1,0)``), unwraps the shortest signed step
+    delta onto ``facing_deg``, and distinguishes valid smooth ``45°``/``90°``
+    same-sign spins (and returns into the sideways-or-front window
+    ``abs(front_offset) <= 90°``) from awkward ``>= 225°`` back-turned twists,
+    abrupt flips, or stalls. Same-panel stances (``dx == 0 and dy == 0``) carry
+    no torso-line constraint, so ``facing_deg``, ``spin_deg``, and ``delta_deg``
+    all reset to ``0.0`` (matching jump resets and preserving
+    ``spin_deg ≡ facing_deg (mod 360°)``).
+
+    Args:
+        foot_l: Current left-foot panel index ``0..3`` or ``-1`` if unknown.
+        foot_r: Current right-foot panel index ``0..3`` or ``-1`` if unknown.
+        facing_deg: Prior cumulative unwrapped torso-facing angle in degrees.
+        spin_deg: Prior signed rotation accumulated since last front/sideways reset.
+        prev_delta_deg: Angular change in degrees of the preceding single step.
+
+    Returns:
+        Tuple ``(next_facing_deg, next_spin_deg, delta_deg, extreme_twist)``.
+    """
+    if foot_l < 0 or foot_r < 0:
+        return facing_deg, spin_deg, 0.0, False
+    dx = _PANEL_X[foot_r] - _PANEL_X[foot_l]
+    dy = _PANEL_Y[foot_r] - _PANEL_Y[foot_l]
+    if dx == 0 and dy == 0:
+        return 0.0, 0.0, 0.0, False
+
+    raw_deg = math.degrees(math.atan2(dy, dx))
+    delta_deg = _wrap_angle_to_half_turn(raw_deg - facing_deg)
+    if abs(abs(delta_deg) - HALF_TURN_DEG) <= _ANGLE_TOL_DEG and prev_delta_deg < 0.0:
+        delta_deg = -HALF_TURN_DEG
+    next_facing = facing_deg + delta_deg
+    next_spin = spin_deg + delta_deg
+
+    front_offset = _wrap_angle_to_half_turn(next_spin)
+    if abs(front_offset) <= SIDEWAYS_NORMALIZE_WINDOW_DEG + _ANGLE_TOL_DEG:
+        return next_facing, front_offset, delta_deg, False
+
+    if abs(next_spin) < EXTREME_TWIST_DEG - _ANGLE_TOL_DEG:
+        return next_facing, next_spin, delta_deg, False
+
+    is_smooth_spin = (
+        0.0 < abs(delta_deg) <= SPIN_STEP_DEG + _ANGLE_TOL_DEG
+        and 0.0 < abs(prev_delta_deg) <= SPIN_STEP_DEG + _ANGLE_TOL_DEG
+        and delta_deg * prev_delta_deg > 0.0
+    )
+    return next_facing, next_spin, delta_deg, not is_smooth_spin
+
+
 def step_biomech_transition(
     state: BioMechState,
     action_code: int,
@@ -414,6 +509,9 @@ def step_biomech_transition(
                 prev_single_beat=None,
                 prev_single_time=None,
                 single_tail=(),
+                facing_deg=0.0,
+                spin_deg=0.0,
+                prev_facing_delta_deg=0.0,
             ),
             BioMechTransition(is_jump=True, is_hand=is_hand),
         )
@@ -461,6 +559,13 @@ def step_biomech_transition(
         and delta_times is not None
         and delta_times < float(fast_crossover_max_sec)
     )
+    next_facing, next_spin, delta_deg, extreme_twist = _update_facing_state(
+        foot_l if foot_l is not None else -1,
+        foot_r if foot_r is not None else -1,
+        state.facing_deg,
+        state.spin_deg,
+        state.prev_facing_delta_deg,
+    )
     if int(row[panel]) == 2:
         held_owner[panel] = chosen
 
@@ -478,6 +583,9 @@ def step_biomech_transition(
         prev_single_beat=float(beat) if beat is not None else None,
         prev_single_time=float(time_sec) if time_sec is not None else None,
         single_tail=next_tail,
+        facing_deg=next_facing,
+        spin_deg=next_spin,
+        prev_facing_delta_deg=delta_deg,
     )
     return (
         next_state,
@@ -491,6 +599,7 @@ def step_biomech_transition(
             candle=candle,
             is_jump=False,
             is_hand=is_hand,
+            extreme_twist=extreme_twist,
         ),
     )
 
@@ -509,7 +618,8 @@ def analyze_choreography(
 
     Returns:
         Dictionary with step counts and rates for doublesteps, footswitches,
-        jacks, slow outer-panel repeats, crossovers, candles, jumps, and hands.
+        jacks, slow outer-panel repeats, crossovers, extreme twists, candles,
+        jumps, and hands.
     """
     codes = _as_valid_codes(arrow_codes)
     n_steps = int(codes.shape[0])
@@ -528,6 +638,7 @@ def analyze_choreography(
             "n_jacks": 0,
             "n_slow_repeats": 0,
             "n_crossovers": 0,
+            "n_extreme_twists": 0,
             "n_candles": 0,
             "n_jumps": 0,
             "n_hands": 0,
@@ -536,6 +647,7 @@ def analyze_choreography(
             "jack_rate": 0.0,
             "slow_repeat_rate": 0.0,
             "crossover_rate": 0.0,
+            "extreme_twist_rate": 0.0,
             "candle_rate": 0.0,
             "jump_rate": 0.0,
             "hand_rate": 0.0,
@@ -571,6 +683,9 @@ def analyze_choreography(
     prev_single_idx = -1
     tail2 = -1
     tail1 = -1
+    facing_deg = 0.0
+    spin_deg = 0.0
+    prev_facing_delta_deg = 0.0
 
     n_active_steps = 0
     n_single_steps = 0
@@ -581,6 +696,7 @@ def analyze_choreography(
     n_jacks = 0
     n_slow_repeats = 0
     n_crossovers = 0
+    n_extreme_twists = 0
     n_candles = 0
     n_jumps = 0
     n_hands = 0
@@ -611,6 +727,9 @@ def analyze_choreography(
             prev_single_idx = -1
             tail2 = -1
             tail1 = -1
+            facing_deg = 0.0
+            spin_deg = 0.0
+            prev_facing_delta_deg = 0.0
             continue
 
         panel = single_panel_tbl[code]
@@ -678,6 +797,11 @@ def analyze_choreography(
             foot_r = panel
         if foot_l >= 0 and foot_r >= 0 and panel_x[foot_l] > panel_x[foot_r]:
             n_crossovers += 1
+        facing_deg, spin_deg, prev_facing_delta_deg, is_twist = _update_facing_state(
+            foot_l, foot_r, facing_deg, spin_deg, prev_facing_delta_deg
+        )
+        if is_twist:
+            n_extreme_twists += 1
         if single_hold_tbl[code]:
             if chosen == 0:
                 held_l |= bit
@@ -710,6 +834,7 @@ def analyze_choreography(
         "n_jacks": n_jacks,
         "n_slow_repeats": n_slow_repeats,
         "n_crossovers": n_crossovers,
+        "n_extreme_twists": n_extreme_twists,
         "n_candles": n_candles,
         "n_jumps": n_jumps,
         "n_hands": n_hands,
@@ -726,6 +851,9 @@ def analyze_choreography(
         if n_single_transitions > 0
         else 0.0,
         "crossover_rate": float(n_crossovers / n_single_steps)
+        if n_single_steps > 0
+        else 0.0,
+        "extreme_twist_rate": float(n_extreme_twists / n_single_steps)
         if n_single_steps > 0
         else 0.0,
         "candle_rate": float(n_candles / n_single_triples)

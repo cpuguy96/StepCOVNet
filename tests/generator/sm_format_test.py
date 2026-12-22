@@ -5,9 +5,16 @@ import tempfile
 import unittest
 
 import numpy as np
+from PIL import Image
 
 from stepcovnet import beat_tracking, generator
+from stepcovnet.core import metrics
 from stepcovnet.generator import media, sm_format
+
+
+def _sm_lines_to_arrow_codes(lines: list[str]) -> np.ndarray:
+    codes = [int(line, 4) for line in lines]
+    return np.asarray(codes, dtype=np.int32)
 
 
 class SmFormatTest(unittest.TestCase):
@@ -191,3 +198,229 @@ class SmFormatTest(unittest.TestCase):
         )
         first_measure_lines = blocks.split("\n,\n", 1)[0].splitlines()
         self.assertEqual(len(first_measure_lines), sm_format.SM_MEASURE_DIVISORS[-1])
+
+    def test_duplicate_tick_merge_preserves_all_notes_and_holds(self) -> None:
+        # Distinct columns colliding on the same tick merge into a single row.
+        rows_cols = [
+            ("0.000", "1000"),
+            ("0.001", "0001"),  # tap + tap -> jump 1001
+            ("0.500", "2000"),
+            ("0.500", "0100"),  # hold head + tap -> 2100
+            ("1.000", "3000"),
+            ("1.001", "0010"),  # hold tail + tap -> 3010
+            ("1.500", "4000"),
+            ("1.500", "0001"),  # roll head + tap -> 4001
+            ("2.000", "3000"),
+        ]
+        body, _ = sm_format.format_sm_measures(
+            rows_cols, bpm=120.0, anchor_time_sec=0.0, beat_grid=None
+        )
+        lines = [ln for ln in body.replace("\n,\n", "\n").splitlines() if ln != "0000"]
+        self.assertEqual(lines, ["1001", "2100", "3010", "4001", "3000"])
+
+        # Same-column collisions preserve hold heads (2/4) and tails (3) over taps (1),
+        # close active holds cleanly when tail meets a new head, and collapse zero-length
+        # head+tail pairs (not in active hold) to taps (1).
+        rows_same = [
+            ("0.000", "1000"),
+            ("0.000", "2000"),  # hold head beats tap -> 2000
+            ("0.500", "1000"),
+            ("0.500", "3000"),  # hold tail beats tap -> 3000
+            ("1.000", "1000"),
+            ("1.000", "4000"),  # roll head beats tap -> 4000
+            ("1.500", "3000"),
+            ("1.500", "2000"),  # active hold closed cleanly -> 3000
+            ("2.000", "2000"),
+            ("2.000", "3000"),  # zero-length hold -> tap 1000
+        ]
+        body_same, _ = sm_format.format_sm_measures(
+            rows_same, bpm=120.0, anchor_time_sec=0.0, beat_grid=None
+        )
+        lines_same = [
+            ln for ln in body_same.replace("\n,\n", "\n").splitlines() if ln != "0000"
+        ]
+        self.assertEqual(lines_same, ["2000", "3000", "4000", "3000", "1000"])
+
+        # Roll head beats hold head on same column when no hold is active.
+        rows_rh = [("0.000", "2000"), ("0.000", "4000"), ("0.500", "3000")]
+        body_rh, _ = sm_format.format_sm_measures(
+            rows_rh, bpm=120.0, anchor_time_sec=0.0, beat_grid=None
+        )
+        lines_rh = [
+            ln for ln in body_rh.replace("\n,\n", "\n").splitlines() if ln != "0000"
+        ]
+        self.assertEqual(lines_rh, ["4000", "3000"])
+
+        # Regression: active hold tail+head collision closes hold cleanly and drops
+        # orphan tail at 1.000 -> zero validity violations.
+        rows_tail_head = [
+            ("0.000", "2000"),
+            ("0.500", "3000"),
+            ("0.500", "2000"),
+            ("1.000", "3000"),
+        ]
+        body_th, _ = sm_format.format_sm_measures(
+            rows_tail_head, bpm=120.0, anchor_time_sec=0.0, beat_grid=None
+        )
+        lines_th = [
+            ln for ln in body_th.replace("\n,\n", "\n").splitlines() if ln != "0000"
+        ]
+        self.assertEqual(lines_th, ["2000", "3000"])
+        viols_th, _, _ = metrics.compute_chart_validity_violations(
+            _sm_lines_to_arrow_codes(lines_th)
+        )
+        self.assertEqual(viols_th, 0)
+
+        # Regression: inactive ["1000", "3000"] keeps tap "1000" and drops orphan "3".
+        body_inact, _ = sm_format.format_sm_measures(
+            [("0.000", "1000"), ("0.000", "3000")],
+            bpm=120.0,
+            anchor_time_sec=0.0,
+            beat_grid=None,
+        )
+        lines_inact = [
+            ln for ln in body_inact.replace("\n,\n", "\n").splitlines() if ln != "0000"
+        ]
+        self.assertEqual(lines_inact, ["1000"])
+        viols_inact, _, _ = metrics.compute_chart_validity_violations(
+            _sm_lines_to_arrow_codes(lines_inact)
+        )
+        self.assertEqual(viols_inact, 0)
+
+        # Regression: active ["1000", "2000"] does not emit nested hold or tap during hold.
+        rows_act = [
+            ("0.000", "2000"),
+            ("0.500", "1000"),
+            ("0.500", "2000"),
+            ("1.000", "3000"),
+        ]
+        body_act, _ = sm_format.format_sm_measures(
+            rows_act, bpm=120.0, anchor_time_sec=0.0, beat_grid=None
+        )
+        lines_act = [
+            ln for ln in body_act.replace("\n,\n", "\n").splitlines() if ln != "0000"
+        ]
+        self.assertEqual(lines_act, ["2000", "3000"])
+        viols_act, _, _ = metrics.compute_chart_validity_violations(
+            _sm_lines_to_arrow_codes(lines_act)
+        )
+        self.assertEqual(viols_act, 0)
+
+        # Orphan tail-only chart collapses cleanly to empty measure.
+        body_orphan, _ = sm_format.format_sm_measures(
+            [("0.500", "3000")], bpm=120.0, anchor_time_sec=0.0, beat_grid=None
+        )
+        self.assertEqual(body_orphan, "0000\n0000\n0000\n0000")
+
+        # Lone tap arriving while hold is active is suppressed (0 tap_during_hold).
+        rows_tap_hold = [("0.000", "2000"), ("0.500", "1000"), ("1.000", "3000")]
+        body_tap_hold, _ = sm_format.format_sm_measures(
+            rows_tap_hold, bpm=120.0, anchor_time_sec=0.0, beat_grid=None
+        )
+        lines_tap_hold = [
+            ln
+            for ln in body_tap_hold.replace("\n,\n", "\n").splitlines()
+            if ln != "0000"
+        ]
+        self.assertEqual(lines_tap_hold, ["2000", "3000"])
+        viols_tap_hold, _, _ = metrics.compute_chart_validity_violations(
+            _sm_lines_to_arrow_codes(lines_tap_hold)
+        )
+        self.assertEqual(viols_tap_hold, 0)
+
+    def test_translit_metadata_radar_description_and_auto_pack_art(self) -> None:
+        self.assertEqual(sm_format.transliterate_to_ascii(""), "")
+        self.assertEqual(sm_format.transliterate_to_ascii("Plain ASCII"), "Plain ASCII")
+        self.assertEqual(
+            sm_format.transliterate_to_ascii("Café — Édition"), "Cafe - Edition"
+        )
+        self.assertEqual(
+            sm_format.transliterate_to_ascii("ハツネ ミク"), "hatsune miku"
+        )
+        self.assertEqual(sm_format.transliterate_to_ascii("さくらっきー"), "sakurakkii")
+
+        out = sm_format.OutputData(
+            title="Café — Édition",
+            subtitle="Über Mix",
+            artist="ハツネ ミク",
+            bpm=120,
+            notes={
+                "Challenge": [
+                    ("0.000", "1000"),
+                    ("0.500", "0001"),
+                    ("1.000", "2001"),
+                    ("2.000", "3000"),
+                ]
+            },
+            description="   ",
+        )
+        sm_text = out.generate_sm_output(music_filename="cafe.ogg")
+        self.assertIn("#TITLETRANSLIT:Cafe - Edition;", sm_text)
+        self.assertIn("#SUBTITLETRANSLIT:Uber Mix;", sm_text)
+        self.assertIn("#ARTISTTRANSLIT:hatsune miku;", sm_text)
+        self.assertIn(f"     {sm_format.DEFAULT_CHART_DESCRIPTION}:\n", sm_text)
+        self.assertNotIn("0.000,0.000,0.000,0.000,0.000:", sm_text)
+
+        # Custom description has colons sanitized so #NOTES: stays valid.
+        custom_desc = sm_format.OutputData(
+            title="Custom",
+            bpm=120,
+            notes={"Easy": [("0.000", "1000")]},
+            description="StepCOVNet: v2",
+        ).generate_sm_output(music_filename="c.ogg")
+        self.assertIn("     StepCOVNet, v2:\n", custom_desc)
+
+        # Exporting without sibling banner/background auto-renders banner.png and bg.png.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            src_audio = root / "cafe.ogg"
+            src_audio.write_bytes(b"OggS")
+            exp = sm_format.export_stepmania_song_folder(
+                out, audio_path=src_audio, output_dir=root / "pack"
+            )
+            self.assertIsNotNone(exp.banner_path)
+            self.assertIsNotNone(exp.background_path)
+            assert exp.banner_path is not None
+            assert exp.background_path is not None
+            self.assertTrue(exp.banner_path.is_file())
+            self.assertTrue(exp.background_path.is_file())
+            with Image.open(exp.banner_path) as bn_img:
+                self.assertEqual(bn_img.size, (418, 164))
+            with Image.open(exp.background_path) as bg_img:
+                self.assertEqual(bg_img.size, (1280, 720))
+            exported_sm = exp.sm_path.read_text(encoding="utf-8")
+            self.assertIn("#BANNER:banner.png;", exported_sm)
+            self.assertIn("#BACKGROUND:bg.png;", exported_sm)
+
+    def test_sibling_jacket_overrides_embedded_cover_in_auto_pack_art(self) -> None:
+        import io
+
+        def _solid_png(rgb: tuple[int, int, int]) -> bytes:
+            buf = io.BytesIO()
+            Image.new("RGB", (64, 64), rgb).save(buf, format="PNG")
+            return buf.getvalue()
+
+        embedded_blue = _solid_png((10, 40, 230))
+        sibling_red = _solid_png((230, 30, 20))
+        out = sm_format.OutputData(
+            title="Jacket Pref",
+            bpm=120,
+            notes={"Easy": [("0.000", "1000")]},
+            cover_art_bytes=embedded_blue,
+            cover_art_ext=".png",
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            audio = root / "track.ogg"
+            audio.write_bytes(b"OggS")
+            (root / "track-jacket.png").write_bytes(sibling_red)
+            exp = sm_format.export_stepmania_song_folder(
+                out, audio_path=audio, output_dir=root / "pack"
+            )
+            assert exp.banner_path is not None
+            with Image.open(exp.banner_path) as bn_img:
+                # Sample center of rendered cover thumbnail (left side of banner).
+                pixel = bn_img.getpixel((76, 80))
+                assert isinstance(pixel, tuple)
+                r, _g, b = pixel
+                self.assertGreater(r, b + 100)

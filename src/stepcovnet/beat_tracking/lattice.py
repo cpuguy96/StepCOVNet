@@ -26,6 +26,92 @@ _should_double_halftime_window = lattice_halftime.should_double_halftime_window
 _should_double_halftime_track = lattice_halftime.should_double_halftime_track
 _align_section_downbeats = lattice_halftime.align_section_downbeats
 
+BEAT_ZERO_CLAMP_TOL_SEC: float = 0.005
+BEATS_PER_MEASURE: int = 4
+MIN_SHIFT_EPS_SEC: float = 1e-6
+ZERO_SNAP_EPS_SEC: float = 1e-12
+
+
+def _near_zero_beat_lift_sec(times: np.ndarray) -> float:
+    """Return uniform non-negative lift shifting a near-zero beat to ``0.0``.
+
+    If the earliest beat in ``[-BEAT_ZERO_CLAMP_TOL_SEC, 0.0)`` exists, return
+    ``-t`` so callers can shift ALL beats and downbeats uniformly without
+    distorting ``ibi[0]`` or drifting ``BeatGrid.sm_bpm_segments()``.
+
+    Args:
+        times: 1-D array of shifted beat timestamps in seconds.
+
+    Returns:
+        Uniform lift in ``[0.0, BEAT_ZERO_CLAMP_TOL_SEC]`` seconds.
+    """
+    near_zero = times[(times < 0.0) & (times >= -BEAT_ZERO_CLAMP_TOL_SEC)]
+    if near_zero.size == 0:
+        return 0.0
+    return -float(near_zero[0])
+
+
+def _apply_uniform_lift(times: np.ndarray, lift_sec: float) -> np.ndarray:
+    """Shift timestamps uniformly by ``lift_sec`` and snap ``-eps`` roundoff to ``0.0``.
+
+    Args:
+        times: 1-D array of timestamps in seconds.
+        lift_sec: Non-negative uniform shift in seconds.
+
+    Returns:
+        Uniformly shifted timestamp array with sub-picosecond negative roundoff
+        snapped to exact ``0.0``.
+    """
+    out = times + lift_sec if lift_sec > 0.0 else times
+    return np.where((out < 0.0) & (out >= -ZERO_SNAP_EPS_SEC), 0.0, out)
+
+
+def _preserve_beat_zero_parity_downbeats(
+    orig_beats: np.ndarray,
+    orig_downbeats: np.ndarray,
+    raw_beats: np.ndarray,
+    kept_beats: np.ndarray,
+    kept_db: np.ndarray,
+) -> np.ndarray:
+    """Preserve Beat-0 odd/even parity and mod-4 bar phase when leading beats drop.
+
+    When shifting a :class:`BeatGrid` pushes one or more leading beats below
+    ``-BEAT_ZERO_CLAMP_TOL_SEC`` so they are omitted, ``kept_beats[0]`` advances
+    from original index ``0`` to ``n_dropped``. Non-empty ``kept_db`` already
+    sits on the original bar phase. Otherwise, when dropping leading beats
+    shifts the implied bar phase (or odd/even beat parity on sparse half-note
+    charts), synthesize downbeats on ``kept_beats`` aligned to the original
+    anchor's mod-4 phase (falling back to mod-2 parity on 2-3 beat grids).
+
+    Args:
+        orig_beats: Original beat timestamps before shifting.
+        orig_downbeats: Original downbeat timestamps before shifting.
+        raw_beats: Shifted beat timestamps after near-zero clamping.
+        kept_beats: Non-negative beat timestamps retained after dropping.
+        kept_db: Non-negative downbeat timestamps retained after dropping.
+
+    Returns:
+        Downbeat timestamps array preserving the original bar phase and parity.
+    """
+    if kept_db.size > 0:
+        return kept_db
+    n_dropped = int(np.sum(raw_beats < 0.0))
+    if n_dropped <= 0:
+        return kept_db
+    if orig_downbeats.size > 0 and orig_beats.size > 0:
+        orig_anchor_idx = int(np.argmin(np.abs(orig_beats - float(orig_downbeats[0]))))
+    else:
+        orig_anchor_idx = 0
+    bar_offset = (orig_anchor_idx - n_dropped) % BEATS_PER_MEASURE
+    if bar_offset == 0:
+        return kept_db
+    if bar_offset < kept_beats.size:
+        return kept_beats[bar_offset::BEATS_PER_MEASURE]
+    parity_offset = (orig_anchor_idx - n_dropped) % 2
+    if parity_offset != 0 and parity_offset < kept_beats.size:
+        return kept_beats[parity_offset::2]
+    return kept_db
+
 
 def _recover_shattered_constant_bpm(
     beat_grid: beat_grid_mod.BeatGrid,
@@ -393,7 +479,7 @@ def snap_beats_to_onsets(
                 best_shift = lattice_core.optimal_attack_shift_sec(
                     sec_bt, onset_env, env_times, shifts_sec, max_shift_sec
                 )
-                if abs(best_shift) >= 1e-6:
+                if abs(best_shift) >= MIN_SHIFT_EPS_SEC:
                     any_shift = True
                 new_bt[s:e_idx] = sec_bt + best_shift
                 if db.size > 0:
@@ -404,17 +490,25 @@ def snap_beats_to_onsets(
                         else float(sec_bt[-1]) + 1.0
                     )
                     sec_db = db[(db >= t_lo) & (db < t_hi)] + best_shift
-                    sec_db = sec_db[sec_db >= 0.0]
                     if sec_db.size > 0:
                         new_db_parts.append(sec_db)
             if not any_shift:
                 return beat_grid
-            cleaned_bt = beat_grid_mod.clean_beat_times(new_bt[new_bt >= 0.0])
+            lift_sec = _near_zero_beat_lift_sec(new_bt)
+            lifted_bt = _apply_uniform_lift(new_bt, lift_sec)
+            cleaned_bt = beat_grid_mod.clean_beat_times(lifted_bt[lifted_bt >= 0.0])
             if cleaned_bt.size >= 2:
-                cleaned_db = (
-                    beat_grid_mod.clean_beat_times(np.concatenate(new_db_parts))
-                    if new_db_parts
-                    else np.zeros(0, dtype=np.float64)
+                if new_db_parts:
+                    lifted_db = _apply_uniform_lift(
+                        np.concatenate(new_db_parts), lift_sec
+                    )
+                    cleaned_db = beat_grid_mod.clean_beat_times(
+                        lifted_db[lifted_db >= 0.0]
+                    )
+                else:
+                    cleaned_db = np.zeros(0, dtype=np.float64)
+                cleaned_db = _preserve_beat_zero_parity_downbeats(
+                    bt, db, lifted_bt, cleaned_bt, cleaned_db
                 )
                 return beat_grid_mod.BeatGrid(
                     beat_times=cleaned_bt,
@@ -426,13 +520,15 @@ def snap_beats_to_onsets(
     best_shift = lattice_core.optimal_attack_shift_sec(
         bt, onset_env, env_times, shifts_sec, max_shift_sec
     )
-    if abs(best_shift) < 1e-6:
+    if abs(best_shift) < MIN_SHIFT_EPS_SEC:
         return beat_grid
-    raw_beats = beat_grid.beat_times + best_shift
     # Preserve a genuine Beat 0 sitting right at t=0 that shifted slightly
-    # negative (within 5 ms), while still dropping stray negative pre-beats.
-    raw_beats = np.where((raw_beats < 0.0) & (raw_beats >= -0.005), 0.0, raw_beats)
-    kept_beats = raw_beats[raw_beats >= 0.0]
+    # negative (within BEAT_ZERO_CLAMP_TOL_SEC) by lifting ALL beats/downbeats
+    # uniformly so inter-beat intervals stay exact; drop stray pre-beats.
+    shifted_raw = beat_grid.beat_times + best_shift
+    lift_sec = _near_zero_beat_lift_sec(shifted_raw)
+    raw_beats = _apply_uniform_lift(shifted_raw, lift_sec)
+    kept_beats = beat_grid_mod.clean_beat_times(raw_beats[raw_beats >= 0.0])
     if kept_beats.size < 2:
         # Preserve strict monotonicity if fewer than 2 non-negative beats remain.
         shift_floor = float(np.min(beat_grid.beat_times))
@@ -445,12 +541,19 @@ def snap_beats_to_onsets(
         )
     else:
         shifted_beats = kept_beats
-        raw_db = beat_grid.downbeat_times + best_shift
-        raw_db = np.where((raw_db < 0.0) & (raw_db >= -0.005), 0.0, raw_db)
-        shifted_downbeats = (
-            raw_db[raw_db >= 0.0]
-            if beat_grid.downbeat_times.size > 0
-            else beat_grid.downbeat_times
+        if beat_grid.downbeat_times.size > 0:
+            raw_db = _apply_uniform_lift(
+                beat_grid.downbeat_times + best_shift, lift_sec
+            )
+            kept_db = beat_grid_mod.clean_beat_times(raw_db[raw_db >= 0.0])
+        else:
+            kept_db = beat_grid.downbeat_times
+        shifted_downbeats = _preserve_beat_zero_parity_downbeats(
+            beat_grid.beat_times,
+            beat_grid.downbeat_times,
+            raw_beats,
+            kept_beats,
+            kept_db,
         )
     return beat_grid_mod.BeatGrid(
         beat_times=shifted_beats,

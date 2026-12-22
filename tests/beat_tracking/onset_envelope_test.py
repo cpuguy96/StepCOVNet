@@ -308,6 +308,180 @@ class OnsetEnvelopeTest(unittest.TestCase):
             )
             self.assertGreaterEqual(s_mask, 0.0)
 
+    def test_estimate_sample_preview_bar_aligned_length_varied_bpms(self) -> None:
+        sr = 22050
+        dur = 120.0
+        t = np.arange(int(dur * sr), dtype=np.float32) / float(sr)
+        # Loud chorus zone inside [30%, 50%] of the track so #SAMPLESTART snaps there.
+        amp = np.where((t >= 36.0) & (t < 60.0), 0.8, 0.05).astype(np.float32)
+        y = amp * np.sin(2.0 * np.pi * 220.0 * t).astype(np.float32)
+
+        # (bpm, expected_bars): covers primary 8/16-bar window, extreme BPM 4/32-bar
+        # fallback, and the 160-192 BPM gap (174 BPM -> 8 bars = 11.034 s exact).
+        cases = (
+            (80.0, 4),
+            (128.0, 8),
+            (140.0, 8),
+            (174.0, 8),
+            (210.0, 16),
+            (390.0, 32),
+        )
+        with mock.patch.object(
+            beat_grid,
+            "load_mono_audio_cached",
+            return_value=(y, sr),
+            autospec=True,
+        ):
+            for bpm, expected_bars in cases:
+                with self.subTest(bpm=bpm):
+                    ibi = 60.0 / bpm
+                    bt = np.arange(0.123, dur - 0.1, ibi, dtype=np.float64)
+                    db = bt[::4]
+                    grid = beat_grid.BeatGrid(
+                        beat_times=bt,
+                        downbeat_times=db,
+                        bpm=bpm,
+                        tracker=beat_grid.TRACKER_BEAT_THIS,
+                    )
+                    start, length = onset_envelope.estimate_sample_preview(
+                        f"track_{bpm}.wav", beat_grid=grid, sample_length_sec=15.0
+                    )
+                    preview_end = start + length
+                    nearest_db_err_ms = float(np.min(np.abs(db - preview_end))) * 1000.0
+                    self.assertLessEqual(nearest_db_err_ms, 5.0)
+                    expected_len = expected_bars * 4.0 * ibi
+                    self.assertAlmostEqual(length, expected_len, delta=0.005)
+                    self.assertLessEqual(preview_end, dur + 1e-6)
+
+    def test_estimate_sample_preview_bar_aligned_variable_bpm_and_edge_cases(
+        self,
+    ) -> None:
+        sr = 22050
+        dur = 120.0
+        t = np.arange(int(dur * sr), dtype=np.float32) / float(sr)
+        amp = np.where((t >= 35.0) & (t < 60.0), 0.8, 0.05).astype(np.float32)
+        y = amp * np.sin(2.0 * np.pi * 220.0 * t).astype(np.float32)
+
+        # Variable-BPM grid: 120 BPM up to beat 80 (40 s), then 155 BPM thereafter.
+        ibi1 = 60.0 / 120.0
+        ibi2 = 60.0 / 155.0
+        bt1 = np.arange(0.0, 40.0, ibi1, dtype=np.float64)
+        bt2 = 40.0 + np.arange(0, 200, dtype=np.float64) * ibi2
+        bt2 = bt2[bt2 < dur - 0.1]
+        bt_var = np.concatenate([bt1, bt2])
+        db_var = bt_var[::4]
+        grid_var = beat_grid.BeatGrid(
+            beat_times=bt_var,
+            downbeat_times=db_var,
+            bpm=135.0,
+            tracker=beat_grid.TRACKER_BEAT_THIS,
+        )
+        grid_var_nodb = beat_grid.BeatGrid(
+            beat_times=bt_var,
+            downbeat_times=np.zeros(0, dtype=np.float64),
+            bpm=135.0,
+            tracker=beat_grid.TRACKER_BEAT_THIS,
+        )
+
+        with mock.patch.object(
+            beat_grid,
+            "load_mono_audio_cached",
+            return_value=(y, sr),
+            autospec=True,
+        ):
+            # Downbeats present across BPM transition: end lands within +/-5 ms of downbeat.
+            s_var, l_var = onset_envelope.estimate_sample_preview(
+                "var.wav", beat_grid=grid_var, sample_length_sec=15.0
+            )
+            self.assertLessEqual(
+                float(np.min(np.abs(db_var - (s_var + l_var)))) * 1000.0, 5.0
+            )
+            # Empty downbeats -> falls back to 4-beat spacing from start beat.
+            s_nodb, l_nodb = onset_envelope.estimate_sample_preview(
+                "var_nodb.wav", beat_grid=grid_var_nodb, sample_length_sec=15.0
+            )
+            start_i = int(np.argmin(np.abs(bt_var - s_nodb)))
+            end_i = int(np.argmin(np.abs(bt_var - (s_nodb + l_nodb))))
+            self.assertEqual((end_i - start_i) % 4, 0)
+            self.assertLessEqual(abs(bt_var[end_i] - (s_nodb + l_nodb)) * 1000.0, 5.0)
+
+            # Anchor far from any marker (> 0.05 s) -> falls back to unaligned req_len.
+            far_grid = beat_grid.BeatGrid(
+                beat_times=np.array([0.0, 110.0], dtype=np.float64),
+                downbeat_times=np.zeros(0, dtype=np.float64),
+                bpm=60.0,
+                tracker=beat_grid.TRACKER_LIBROSA,
+            )
+            _s_far, l_far = onset_envelope.estimate_sample_preview(
+                "far.wav", beat_grid=far_grid, sample_length_sec=15.0
+            )
+            self.assertEqual(l_far, 15.0)
+
+            # No candidate bar count fits remaining duration -> falls back safely.
+            tiny_grid = beat_grid.BeatGrid(
+                beat_times=np.arange(35.0, 41.0, 1.0, dtype=np.float64),
+                downbeat_times=np.array([35.0, 39.0], dtype=np.float64),
+                bpm=60.0,
+                tracker=beat_grid.TRACKER_BEAT_THIS,
+            )
+            _s_tiny, l_tiny = onset_envelope.estimate_sample_preview(
+                "tiny.wav", beat_grid=tiny_grid, sample_length_sec=15.0
+            )
+            self.assertEqual(l_tiny, 15.0)
+
+            # Downbeat candidates exist past remaining audio duration -> skipped safely.
+            over_bt = np.arange(0.0, 160.0, 0.5, dtype=np.float64)
+            over_grid = beat_grid.BeatGrid(
+                beat_times=over_bt,
+                downbeat_times=over_bt[::4],
+                bpm=120.0,
+                tracker=beat_grid.TRACKER_BEAT_THIS,
+            )
+            s_over, l_over = onset_envelope.estimate_sample_preview(
+                "over.wav", beat_grid=over_grid, sample_length_sec=15.0
+            )
+            self.assertLessEqual(s_over + l_over, dur + 1e-6)
+            # Direct check where a 4-bar marker sits past remaining audio end.
+            past_end_grid = beat_grid.BeatGrid(
+                beat_times=np.arange(10.0, 150.0, 1.0, dtype=np.float64),
+                downbeat_times=np.array(
+                    [
+                        _s_tiny,
+                        _s_tiny + 1.0,
+                        _s_tiny + 2.0,
+                        _s_tiny + 3.0,
+                        _s_tiny + 99.0,
+                    ],
+                    dtype=np.float64,
+                ),
+                bpm=60.0,
+                tracker=beat_grid.TRACKER_BEAT_THIS,
+            )
+            _s_pe, l_pe = onset_envelope.estimate_sample_preview(
+                "past_end.wav", beat_grid=past_end_grid, sample_length_sec=15.0
+            )
+            self.assertEqual(l_pe, 15.0)
+
+        # Track too short for 4 bars -> falls back safely clamped to remaining.
+        short_y = y[: sr * 18]
+        short_bt = np.arange(0.0, 17.5, 0.5, dtype=np.float64)
+        short_grid = beat_grid.BeatGrid(
+            beat_times=short_bt,
+            downbeat_times=short_bt[::4],
+            bpm=120.0,
+            tracker=beat_grid.TRACKER_BEAT_THIS,
+        )
+        with mock.patch.object(
+            beat_grid,
+            "load_mono_audio_cached",
+            return_value=(short_y, sr),
+            autospec=True,
+        ):
+            s_sh, l_sh = onset_envelope.estimate_sample_preview(
+                "short.wav", beat_grid=short_grid, sample_length_sec=15.0
+            )
+            self.assertLessEqual(s_sh + l_sh, 18.0 + 1e-6)
+
 
 if __name__ == "__main__":
     unittest.main()

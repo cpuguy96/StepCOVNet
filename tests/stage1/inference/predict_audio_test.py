@@ -469,3 +469,133 @@ def test_predict_audio_and_pack_ensemble_full_option_paths(tmp_path) -> None:
                 device="cpu",
                 s1_shift_tta=True,
             )
+
+
+def test_predict_itgpt_pack_skips_spectral48_when_audio_scaler_succeeds(
+    tmp_path,
+) -> None:
+    from unittest import mock
+
+    import numpy as np
+
+    from stepcovnet.beat_tracking import beat_grid
+    from stepcovnet.stage1.inference import loaders
+    from stepcovnet.stage1.models.families import conformer_families
+
+    audio = tmp_path / "track.wav"
+    audio.write_bytes(b"RIFF")
+    grid = beat_grid.BeatGrid(
+        beat_times=np.arange(8, dtype=np.float64) * 0.5,
+        downbeat_times=np.array([0.0, 2.0], dtype=np.float64),
+        bpm=120.0,
+        tracker="fake",
+    )
+    model = conformer_families.Stage1BiGLAConformer(
+        d_model=16,
+        n_heads=4,
+        n_layers=1,
+        d_skip=8,
+        conformer_interval=2,
+        gla_chunk_size=4,
+        n_frames_per_beat=24,
+        feature_dim=8,
+        hold_event_head=True,
+        jump_event_head=True,
+        dropout_rate=0.0,
+        drop_path_rate=0.0,
+    ).eval()
+    fake_mert = np.zeros((1000, 8), dtype=np.float32)
+
+    def _fake_pred(_m, charts, **_kwargs):
+        return (
+            [np.zeros((c.n_beats, 48), dtype=np.float32) for c in charts],
+            None,
+            None,
+        )
+
+    with (
+        mock.patch(
+            "stepcovnet.stage1.inference.load_or_extract_mert_for_audio",
+            return_value=fake_mert,
+            autospec=True,
+        ),
+        mock.patch(
+            "stepcovnet.stage1.inference.extract_optional_spectral48",
+            return_value=None,
+            autospec=True,
+        ),
+        mock.patch(
+            "stepcovnet.stage1.inference.extract_optional_stems48",
+            return_value=None,
+            autospec=True,
+        ),
+        mock.patch.object(
+            predict_audio.audio_cache,
+            "extract_optional_spectral48_44k",
+            return_value=None,
+            autospec=True,
+        ),
+        mock.patch.object(
+            predict_audio.audio_cache,
+            "extract_optional_stems48_44k",
+            return_value=None,
+            autospec=True,
+        ),
+        mock.patch(
+            "stepcovnet.stage1.inference.extract_optional_struct_bar",
+            return_value=None,
+            autospec=True,
+        ),
+        mock.patch(
+            "stepcovnet.stage1.inference.extract_optional_beat_this_act",
+            return_value=None,
+            autospec=True,
+        ),
+        mock.patch.object(
+            predict_audio.audio_cache,
+            "needs_spectral48_44k_transient",
+            return_value=True,
+            autospec=True,
+        ),
+        mock.patch.object(
+            predict_audio.predict_mert.ensemble.itgpt_eval,
+            "predict_charts_slots_and_holds",
+            side_effect=_fake_pred,
+            autospec=True,
+        ),
+        mock.patch.object(
+            predict_audio.spectral48_mod,
+            "compute_beat_synced_spectral48_features",
+            return_value=np.ones((8, 48, 32), dtype=np.float32),
+            autospec=True,
+        ) as mock_spec,
+        mock.patch.object(
+            predict_audio.density_prior,
+            "predict_density_multiplier",
+            return_value=0.92,
+            autospec=True,
+        ) as mock_mult,
+    ):
+        predict_audio.predict_itgpt_pack_from_audio(
+            str(audio),
+            model,
+            difficulties=loaders.DEFAULT_DIFFICULTY_PACK,
+            beat_grid=grid,
+            device="cpu",
+            use_audio_density_prior=True,
+        )
+        assert mock_mult.call_count == 1
+        assert mock_spec.call_count == 0
+
+        # When primary audio scaler returns None, spectral48 is computed lazily.
+        mock_mult.return_value = None
+        predict_audio.predict_itgpt_pack_from_audio(
+            str(audio),
+            model,
+            difficulties=loaders.DEFAULT_DIFFICULTY_PACK,
+            beat_grid=grid,
+            device="cpu",
+            use_audio_density_prior=True,
+        )
+        assert mock_mult.call_count == 2
+        assert mock_spec.call_count == 1

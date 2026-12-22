@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import types
+from typing import Any
 
 import numpy as np
 import pytest
@@ -25,13 +26,15 @@ def test_lookahead_beam_config_validation_and_helpers() -> None:
         bio.resolve_row_beam_config({"biomech_weight": 0.5}, None).biomech_weight == 0.5
     )
 
-    for bad_kw in (
+    bad_configs: tuple[dict[str, Any], ...] = (
         {"jump_trigger_lo": 0.8, "jump_trigger_hi": 0.2},
         {"diverse_kind_min_prob": 1.5},
         {"biomech_weight": -0.1},
         {"lambda_doublestep": -1.0},
+        {"lambda_extreme_twist": -1.0},
         {"beam_motif_min_sim": 2.0},
-    ):
+    )
+    for bad_kw in bad_configs:
         with pytest.raises(ValueError):
             bio.LookaheadBeamConfig(**bad_kw).validated()
 
@@ -98,13 +101,25 @@ def test_log_probs_diverse_kinds_biomech_and_motif_bonus() -> None:
     )
     assert cand_short.size == 1
 
-    # compute_biomech_reward zero weight and all 4 flags
+    # compute_biomech_reward zero weight and all 5 flags
     trans_all = playability.BioMechTransition(
-        doublestep=True, fast_jack=True, candle=True, fast_crossover=True
+        doublestep=True,
+        fast_jack=True,
+        candle=True,
+        fast_crossover=True,
+        extreme_twist=True,
     )
     assert bio.compute_biomech_reward(trans_all, bio.LookaheadBeamConfig()) == 0.0
     cfg_bio = bio.LookaheadBeamConfig(biomech_weight=1.0)
-    assert bio.compute_biomech_reward(trans_all, cfg_bio) < 0.0
+    assert bio.compute_biomech_reward(trans_all, cfg_bio) == pytest.approx(
+        -(
+            bio.DEFAULT_BIO_LAMBDA_DOUBLESTEP
+            + bio.DEFAULT_BIO_LAMBDA_FAST_JACK
+            + bio.DEFAULT_BIO_LAMBDA_CANDLE
+            + bio.DEFAULT_BIO_LAMBDA_FAST_CROSSOVER
+            + bio.DEFAULT_BIO_LAMBDA_EXTREME_TWIST
+        )
+    )
     st, r = bio.step_biomech_and_reward(None, 64, beat=0.0, time_sec=0.0, cfg=cfg_bio)
     assert st is not None and r <= 0.0
     warm = bio.build_initial_biomech_state(

@@ -127,3 +127,43 @@ def test_estimate_pack_meters_nudges_prev_down_when_cheaper() -> None:
         assert m["Easy"] < m["Medium"]
         best = m
     assert best is not None
+
+
+def _make_pattern_rows(
+    pattern: list[str], n_steps: int, dur_sec: float
+) -> list[tuple[str, str]]:
+    times = np.linspace(4.0, dur_sec, num=n_steps, dtype=np.float64)
+    return [(f"{t:.4f}", pattern[i % len(pattern)]) for i, t in enumerate(times)]
+
+
+def test_tech_heavy_charts_rate_strictly_higher_than_straight_stream() -> None:
+    # Equal NPS (~6.0 NPS over 120s at 150 BPM = 720 steps).
+    n_steps = 720
+    dur = 124.0
+    bpm = 150.0
+    # True straight alternating stream (0 crossovers, 0 jacks, 0 candles, 0 footswitches).
+    straight = _make_pattern_rows(["1000", "0001"], n_steps, dur)
+    fast_jacks = _make_pattern_rows(["1000", "1000", "0001", "0001"], n_steps, dur)
+    candles_and_xover = _make_pattern_rows(
+        ["1000", "0100", "0001", "0010"], n_steps, dur
+    )
+    # Pure crossover/fast-crossover drill (0 jacks, 0 candles, 0 footswitches).
+    pure_xover = _make_pattern_rows(["0100", "1000"], n_steps, dur)
+    footswitches = _make_pattern_rows(
+        ["0100", "0100", "0010", "0010"], n_steps=300, dur_sec=124.0
+    )
+    straight_slow = _make_pattern_rows(["1000", "0001"], n_steps=300, dur_sec=124.0)
+
+    raw_straight, _ = meter_estimator._score_chart_raw_meter(straight, bpm=bpm)
+    raw_jacks, _ = meter_estimator._score_chart_raw_meter(fast_jacks, bpm=bpm)
+    raw_xover, _ = meter_estimator._score_chart_raw_meter(pure_xover, bpm=bpm)
+    raw_candles, _ = meter_estimator._score_chart_raw_meter(candles_and_xover, bpm=bpm)
+    raw_fs, _ = meter_estimator._score_chart_raw_meter(footswitches, bpm=bpm)
+    raw_slow_straight, _ = meter_estimator._score_chart_raw_meter(
+        straight_slow, bpm=bpm
+    )
+
+    assert raw_xover > raw_straight
+    assert raw_jacks > raw_straight
+    assert raw_candles > raw_straight
+    assert raw_fs > raw_slow_straight

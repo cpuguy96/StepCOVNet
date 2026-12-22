@@ -513,6 +513,119 @@ def test_offline_mbr_beam_t_nk_biomech_and_motif_change_decisions() -> None:
     assert int(o2_on[1]) == _code("0300")
 
 
+def test_beam_scorer_prefers_clean_crossover_exit_over_extreme_twist() -> None:
+    tap_l = _code("1000")
+    tap_d = _code("0100")
+    tap_u = _code("0010")
+    tap_r = _code("0001")
+
+    # Normal crossover (not fast, not extreme twist) gets zero penalty.
+    cfg_bio = hold_lookahead_biomech.LookaheadBeamConfig(biomech_weight=1.0)
+    assert (
+        hold_lookahead_biomech.compute_biomech_reward(
+            playability.BioMechTransition(crossover=True, extreme_twist=False), cfg_bio
+        )
+        == 0.0
+    )
+    assert hold_lookahead_biomech.compute_biomech_reward(
+        playability.BioMechTransition(extreme_twist=True), cfg_bio
+    ) == pytest.approx(-hold_lookahead_biomech.DEFAULT_BIO_LAMBDA_EXTREME_TWIST)
+
+    # Sequence L -> D -> R -> U puts player at -225 deg (L on R, R on U).
+    # At step 4, stalling on R keeps the player twisted at -225 deg (extreme_twist=True),
+    # while L cleanly completes the 360 deg spin to -315 deg (+45 deg from front).
+    n = 6
+    logits = np.full((n, constants.N_ARROW_CLASSES), -10.0, dtype=np.float32)
+    logits[0, tap_l] = 5.0
+    logits[1, tap_d] = 5.0
+    logits[2, tap_r] = 5.0
+    logits[3, tap_u] = 5.0
+    logits[4, tap_r] = 3.10  # slight logit edge, but stalled at -225 deg!
+    logits[4, tap_l] = 2.80  # clean exit unwinding to +45 deg
+    logits[5, tap_r] = 4.0
+    beats = np.arange(n, dtype=np.float64) * 0.5
+    times = beats * 0.5  # 0.25s/step (> 0.18s fast_crossover window)
+
+    out_off = hold_lookahead_core.decode_logits_constrained_hold_mbr(
+        logits,
+        horizon=2,
+        beam_width=4,
+        use_marginal=False,
+        margin_gate=0.0,
+        beats=beats,
+        times_sec=times,
+        streak_penalty=0.0,
+        beam_config=hold_lookahead_biomech.LookaheadBeamConfig(biomech_weight=0.0),
+    )
+    out_on = hold_lookahead_core.decode_logits_constrained_hold_mbr(
+        logits,
+        horizon=2,
+        beam_width=4,
+        use_marginal=False,
+        margin_gate=0.0,
+        beats=beats,
+        times_sec=times,
+        streak_penalty=0.0,
+        beam_config=cfg_bio,
+    )
+    assert int(out_off[4]) == tap_r
+    assert int(out_on[4]) == tap_l
+    assert (
+        playability.analyze_choreography(out_off, beats=beats, times=times)[
+            "n_extreme_twists"
+        ]
+        >= 1
+    )
+    assert (
+        playability.analyze_choreography(out_on, beats=beats, times=times)[
+            "n_extreme_twists"
+        ]
+        == 0
+    )
+
+    # Also verify 2-step lookahead prefers clean crossover exit (L-D-R-D-R) over
+    # entering a stalled -225 deg back-turn (L-D-R-U-R).
+    logits_co = np.full((5, constants.N_ARROW_CLASSES), -10.0, dtype=np.float32)
+    logits_co[0, tap_l] = 5.0
+    logits_co[1, tap_d] = 5.0
+    logits_co[2, tap_r] = 5.0
+    logits_co[3, tap_u] = 3.05  # leads to stalled -225 deg twist on step 4!
+    logits_co[3, tap_d] = 2.85  # clean crossover exit!
+    logits_co[4, tap_r] = 5.0  # after U: stalled -225 deg twist; after D: -135 deg
+    beats_co = np.arange(5, dtype=np.float64) * 0.5
+    times_co = beats_co * 0.5
+    out_co_off = hold_lookahead_core.decode_logits_constrained_hold_mbr(
+        logits_co,
+        horizon=2,
+        beam_width=4,
+        use_marginal=False,
+        margin_gate=0.0,
+        beats=beats_co,
+        times_sec=times_co,
+        streak_penalty=0.0,
+        beam_config=hold_lookahead_biomech.LookaheadBeamConfig(biomech_weight=0.0),
+    )
+    out_co_on = hold_lookahead_core.decode_logits_constrained_hold_mbr(
+        logits_co,
+        horizon=2,
+        beam_width=4,
+        use_marginal=False,
+        margin_gate=0.0,
+        beats=beats_co,
+        times_sec=times_co,
+        streak_penalty=0.0,
+        beam_config=cfg_bio,
+    )
+    assert int(out_co_off[3]) == tap_u
+    assert int(out_co_on[3]) == tap_d
+    assert (
+        playability.analyze_choreography(out_co_on, beats=beats_co, times=times_co)[
+            "n_extreme_twists"
+        ]
+        == 0
+    )
+
+
 @pytest.mark.parametrize("horizon", [0, 4, 8])
 @pytest.mark.parametrize("beam_width", [4, 8])
 @pytest.mark.parametrize("diverse_kinds", [False, True])

@@ -200,6 +200,8 @@ class PlayabilityTest(unittest.TestCase):
         self.assertEqual(empty["doublestep_rate"], 0.0)
         self.assertEqual(empty["n_slow_repeats"], 0)
         self.assertEqual(empty["slow_repeat_rate"], 0.0)
+        self.assertEqual(empty["n_extreme_twists"], 0)
+        self.assertEqual(empty["extreme_twist_rate"], 0.0)
         empty_holds = playability.compute_hold_duration_distribution([])
         self.assertEqual(empty_holds["steps"]["count"], 0)
 
@@ -582,7 +584,8 @@ class PlayabilityTest(unittest.TestCase):
 
             st = playability.BioMechState()
             n_active = n_single = n_trans = n_triples = 0
-            n_ds = n_fs = n_jack = n_slow = n_cross = n_candle = n_jump = n_hand = 0
+            n_ds = n_fs = n_jack = n_slow = n_cross = n_twist = 0
+            n_candle = n_jump = n_hand = 0
             prev_was_single = False
             prev_single_len = 0
             for i in range(n):
@@ -617,6 +620,8 @@ class PlayabilityTest(unittest.TestCase):
                     n_slow += 1
                 if tr.crossover:
                     n_cross += 1
+                if tr.extreme_twist:
+                    n_twist += 1
                 prev_single_len += 1
                 if prev_single_len >= 3:
                     n_triples += 1
@@ -634,6 +639,7 @@ class PlayabilityTest(unittest.TestCase):
             self.assertEqual(actual["n_jacks"], n_jack)
             self.assertEqual(actual["n_slow_repeats"], n_slow)
             self.assertEqual(actual["n_crossovers"], n_cross)
+            self.assertEqual(actual["n_extreme_twists"], n_twist)
             self.assertEqual(actual["n_candles"], n_candle)
             self.assertEqual(actual["n_jumps"], n_jump)
             self.assertEqual(actual["n_hands"], n_hand)
@@ -656,6 +662,10 @@ class PlayabilityTest(unittest.TestCase):
             self.assertEqual(
                 actual["crossover_rate"],
                 float(n_cross / n_single) if n_single > 0 else 0.0,
+            )
+            self.assertEqual(
+                actual["extreme_twist_rate"],
+                float(n_twist / n_single) if n_single > 0 else 0.0,
             )
             self.assertEqual(
                 actual["candle_rate"],
@@ -693,6 +703,200 @@ class PlayabilityTest(unittest.TestCase):
             )["n_steps"],
             2,
         )
+
+    def test_torso_facing_crossovers_and_smooth_spins(self) -> None:
+        left = _code(left=1)
+        down = _code(down=1)
+        up = _code(up=1)
+        right = _code(right=1)
+
+        # Normal L-R alternation stays at 0 deg.
+        st = playability.BioMechState()
+        for c in (left, right, left, right):
+            st, tr = playability.step_biomech_transition(st, c)
+            self.assertEqual(st.facing_deg, 0.0)
+            self.assertFalse(tr.extreme_twist)
+
+        # Standard crossovers stay within +-135 deg with zero extreme twists.
+        crossovers = (
+            [left, down, right],
+            [left, down, right, down, left],
+            [right, up, left],
+            [right, up, left, up, right],
+            [left, up, right, up, left],
+            [right, down, left, down, right],
+        )
+        for seq in crossovers:
+            st = playability.BioMechState()
+            for c in seq:
+                st, tr = playability.step_biomech_transition(st, c)
+                self.assertLessEqual(abs(st.facing_deg), 135.0)
+                self.assertFalse(tr.extreme_twist)
+            summary = playability.analyze_choreography(seq)
+            self.assertEqual(summary["n_extreme_twists"], 0)
+            self.assertEqual(summary["extreme_twist_rate"], 0.0)
+
+        # All 4 smooth 360-deg spins unwind cleanly to +-360 deg without extreme twists.
+        spins = (
+            ([left, down, right, up, left, right], -360.0),
+            ([left, up, right, down, left, right], 360.0),
+            ([right, up, left, down, right, left], -360.0),
+            ([right, down, left, up, right, left], 360.0),
+        )
+        for seq, expected_final_deg in spins:
+            st = playability.BioMechState()
+            for c in seq:
+                st, tr = playability.step_biomech_transition(st, c)
+                self.assertFalse(tr.extreme_twist)
+            self.assertAlmostEqual(st.facing_deg, expected_final_deg)
+            summary = playability.analyze_choreography(seq)
+            self.assertEqual(summary["n_extreme_twists"], 0)
+
+        # Double 360-deg spin and spin followed by a normal crossover stay clean.
+        double_spin = [left, down, right, up, left, down, right, up, left]
+        self.assertEqual(
+            playability.analyze_choreography(double_spin)["n_extreme_twists"], 0
+        )
+        spin_then_cross = [left, down, right, up, left, right, down, right, down]
+        self.assertEqual(
+            playability.analyze_choreography(spin_then_cross)["n_extreme_twists"], 0
+        )
+
+    def test_torso_facing_extreme_twists_holds_and_jump_reset(self) -> None:
+        left = _code(left=1)
+        down = _code(down=1)
+        up = _code(up=1)
+        right = _code(right=1)
+        hold_up = _code(up=2)
+        rel_up = _code(up=3)
+
+        # Smooth 45-deg/90-deg continuation into sideways +-90 deg normalizes cleanly
+        # without flagging subsequent sideways steps (regression for Common World Domination).
+        sideways_spin = [left, down, right, up, down]
+        st = playability.BioMechState()
+        for c in sideways_spin:
+            st, tr = playability.step_biomech_transition(st, c)
+            self.assertFalse(tr.extreme_twist)
+        self.assertAlmostEqual(st.facing_deg, -270.0)
+        self.assertAlmostEqual(st.spin_deg, 90.0)
+        # Continuing sideways hovering at +-90 deg (D<->U) produces 0 extreme twists.
+        for c in (up, down, up, down, up):
+            st, tr = playability.step_biomech_transition(st, c)
+            self.assertFalse(tr.extreme_twist)
+        self.assertEqual(
+            playability.analyze_choreography(sideways_spin)["n_extreme_twists"], 0
+        )
+
+        # Genuine involuntary >=225 deg back-turned stalls and paused/abrupt twists flag True.
+        stall_res = playability.analyze_choreography([left, down, right, up, right])
+        self.assertEqual(stall_res["n_extreme_twists"], 1)
+        self.assertAlmostEqual(float(stall_res["extreme_twist_rate"]), 1.0 / 5.0)
+
+        pause_twist = [left, down, right, right, up]
+        st = playability.BioMechState()
+        flags = []
+        for c in pause_twist:
+            st, tr = playability.step_biomech_transition(st, c)
+            flags.append(tr.extreme_twist)
+        self.assertEqual(flags, [False, False, False, False, True])
+        self.assertAlmostEqual(st.facing_deg, -225.0)
+
+        hold_seq = [left, down, right, right, hold_up, rel_up]
+        st = playability.BioMechState()
+        for idx, c in enumerate(hold_seq):
+            st, tr = playability.step_biomech_transition(st, c)
+            if idx == 4:
+                self.assertTrue(tr.extreme_twist)
+                self.assertAlmostEqual(st.facing_deg, -225.0)
+                deg_before_rel = st.facing_deg
+            elif idx == 5:
+                self.assertFalse(tr.extreme_twist)
+                self.assertAlmostEqual(st.facing_deg, deg_before_rel)
+
+        # Reversing from -270 deg back into -225 deg after pause stays flagged.
+        rev_res = playability.analyze_choreography(
+            [left, down, right, right, up, right]
+        )
+        self.assertEqual(rev_res["n_extreme_twists"], 2)
+        self.assertAlmostEqual(float(rev_res["extreme_twist_rate"]), 2.0 / 6.0)
+
+        # Jumps cleanly reset cumulative facing_deg, spin_deg, and prev_facing_delta_deg.
+        for jump_code in (_code(left=1, right=1), _code(down=1, up=1)):
+            st = playability.BioMechState()
+            for c in (left, down, right, up):
+                st, _ = playability.step_biomech_transition(st, c)
+            self.assertAlmostEqual(st.facing_deg, -225.0)
+            st, tr_j = playability.step_biomech_transition(st, jump_code)
+            self.assertTrue(tr_j.is_jump)
+            self.assertFalse(tr_j.extreme_twist)
+            self.assertEqual(st.facing_deg, 0.0)
+            self.assertEqual(st.spin_deg, 0.0)
+            self.assertEqual(st.prev_facing_delta_deg, 0.0)
+            st, tr_after = playability.step_biomech_transition(st, down)
+            self.assertFalse(tr_after.extreme_twist)
+            st, tr_after2 = playability.step_biomech_transition(st, right)
+            self.assertFalse(tr_after2.extreme_twist)
+
+        # Zero-span same-panel stance (2,2) resets facing_deg, spin_deg, and delta_deg
+        # to 0.0 (preserving spin_deg == facing_deg mod 360) so footswitches on Up never
+        # desynchronize or unwrap into a bogus +225 deg twist on Easy charts.
+        st_easy = playability.BioMechState(
+            foot_l_panel=2,
+            foot_r_panel=1,
+            last_foot="L",
+            facing_deg=270.0,
+            spin_deg=180.0,
+            prev_facing_delta_deg=45.0,
+        )
+        st_easy, tr_ov = playability.step_biomech_transition(st_easy, up)
+        self.assertFalse(tr_ov.extreme_twist)
+        self.assertEqual(st_easy.facing_deg, 0.0)
+        self.assertEqual(st_easy.spin_deg, 0.0)
+        self.assertEqual(st_easy.prev_facing_delta_deg, 0.0)
+        st_easy, tr_after_ov = playability.step_biomech_transition(st_easy, left)
+        self.assertFalse(tr_after_ov.extreme_twist)
+        self.assertLessEqual(abs(st_easy.spin_deg), 180.0)
+
+        # Front-facing zero-crossover U-D-D-U-R ([4, 16, 16, 4, 1]) stays twist-free.
+        uddur = playability.analyze_choreography([up, down, down, up, right])
+        self.assertEqual(uddur["n_crossovers"], 0)
+        self.assertEqual(uddur["n_extreme_twists"], 0)
+        self.assertEqual(uddur["extreme_twist_rate"], 0.0)
+
+        # Negative-sign 180 flip followed by -45 deg into -225 deg still triggers twist
+        # because the 180 deg flip is not a smooth <=90 deg spin step.
+        st_neg_180 = playability.BioMechState(
+            foot_l_panel=3,
+            foot_r_panel=3,
+            last_foot="L",
+            facing_deg=0.0,
+            spin_deg=0.0,
+            prev_facing_delta_deg=-90.0,
+        )
+        st_neg_180, tr_flip = playability.step_biomech_transition(st_neg_180, left)
+        self.assertFalse(tr_flip.extreme_twist)
+        self.assertAlmostEqual(st_neg_180.facing_deg, -180.0)
+        st_neg_180, tr_over = playability.step_biomech_transition(st_neg_180, down)
+        self.assertTrue(tr_over.extreme_twist)
+        self.assertAlmostEqual(st_neg_180.facing_deg, -225.0)
+
+        # Same-sign 45 deg continuation into 225 deg from 180 deg is smooth (not flagged)
+        # and continuing another 45 deg into 270 deg normalizes sideways to -90 deg.
+        st_smooth_45 = playability.BioMechState(
+            foot_l_panel=3,
+            foot_r_panel=0,
+            last_foot="R",
+            facing_deg=180.0,
+            spin_deg=180.0,
+            prev_facing_delta_deg=45.0,
+        )
+        st_smooth_45, tr_225 = playability.step_biomech_transition(st_smooth_45, up)
+        self.assertFalse(tr_225.extreme_twist)
+        self.assertAlmostEqual(st_smooth_45.facing_deg, 225.0)
+        st_smooth_45, tr_270 = playability.step_biomech_transition(st_smooth_45, down)
+        self.assertFalse(tr_270.extreme_twist)
+        self.assertAlmostEqual(st_smooth_45.facing_deg, 270.0)
+        self.assertAlmostEqual(st_smooth_45.spin_deg, -90.0)
 
 
 if __name__ == "__main__":

@@ -104,3 +104,89 @@ def test_density_prior_malformed_and_edge_cases(tmp_path) -> None:
         density_prior, "load_song_density_prior", return_value=None, autospec=True
     ):
         assert density_prior.predict_song_pack_nps(spec, 120.0) is None
+
+
+def test_adapt_difficulty_pack_auto_single_authoritative_path(tmp_path) -> None:
+    import soundfile as sf
+
+    sr = 22050
+    t = np.linspace(0.0, 6.0, sr * 6, endpoint=False, dtype=np.float32)
+    wav = tmp_path / "song.wav"
+    sf.write(str(wav), (0.25 * np.sin(2.0 * np.pi * 220.0 * t)).astype(np.float32), sr)
+    spec = np.ones((8, 48, 32), dtype=np.float32)
+
+    # Primary audio scaler takes precedence when audio is readable (no double-scaling).
+    expected = density_prior.scale_difficulty_pack(
+        loaders.DEFAULT_DIFFICULTY_PACK, wav, bpm=140.0
+    )
+    auto_res = density_prior.adapt_difficulty_pack_auto(
+        loaders.DEFAULT_DIFFICULTY_PACK,
+        audio_path=wav,
+        spectral48=spec,
+        bpm=140.0,
+    )
+    assert auto_res == expected
+
+    # Missing audio falls back cleanly to spectral48 prior when provided.
+    missing = tmp_path / "missing.wav"
+    fb_expected = density_prior.adapt_difficulty_pack(
+        loaders.DEFAULT_DIFFICULTY_PACK, spec, bpm=140.0
+    )
+    fb_res = density_prior.adapt_difficulty_pack_auto(
+        loaders.DEFAULT_DIFFICULTY_PACK,
+        audio_path=missing,
+        spectral48=spec,
+        bpm=140.0,
+    )
+    assert fb_res == fb_expected
+
+    # Both missing/None -> unchanged default pack.
+    assert (
+        density_prior.adapt_difficulty_pack_auto(
+            loaders.DEFAULT_DIFFICULTY_PACK,
+            audio_path=missing,
+            spectral48=None,
+            bpm=140.0,
+        )
+        == loaders.DEFAULT_DIFFICULTY_PACK
+    )
+
+
+def test_extract_song_audio_features_m4a_fallback(tmp_path) -> None:
+    from unittest import mock
+
+    import soundfile as sf
+
+    fake_m4a = tmp_path / "song.m4a"
+    fake_m4a.write_bytes(b"fake-m4a-bytes")
+    sr = 22050
+    t = np.linspace(0.0, 6.0, sr * 6, endpoint=False, dtype=np.float32)
+    sine = 0.25 * np.sin(2.0 * np.pi * 220.0 * t)
+
+    with (
+        mock.patch.object(
+            sf, "info", side_effect=RuntimeError("unsupported format"), autospec=True
+        ),
+        mock.patch.object(
+            density_prior.beat_grid,
+            "load_mono_audio_cached",
+            return_value=(sine, sr),
+            autospec=True,
+        ),
+    ):
+        feats = density_prior.extract_song_audio_features(fake_m4a, bpm=140.0)
+    assert feats is not None and feats.shape == (27,)
+    assert np.all(np.isfinite(feats))
+
+    with (
+        mock.patch.object(
+            sf, "info", side_effect=RuntimeError("unsupported format"), autospec=True
+        ),
+        mock.patch.object(
+            density_prior.beat_grid,
+            "load_mono_audio_cached",
+            side_effect=RuntimeError("no decoder"),
+            autospec=True,
+        ),
+    ):
+        assert density_prior.extract_song_audio_features(fake_m4a, bpm=140.0) is None

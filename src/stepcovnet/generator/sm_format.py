@@ -7,15 +7,377 @@ import math
 import pathlib
 import re
 import shutil
+import unicodedata
 
 import numpy as np
 
 from stepcovnet import beat_tracking
-from stepcovnet.generator import media
+from stepcovnet.generator import groove_radar, media, pack_art
 
 SM_TICKS_PER_MEASURE = 192
 SM_MEASURE_DIVISORS = (4, 8, 12, 16, 24, 32, 48, 64, 192)
 UNSAFE_PATH_CHARS_RE = re.compile(r'[\\/:*?"<>|\x00-\x1f]+')
+DEFAULT_CHART_DESCRIPTION = "StepCOVNet"
+_NUM_COLUMNS = 4
+_HOLD_HEAD_CHARS = frozenset({"2", "4"})
+_HOLD_TAIL_CHAR = "3"
+_EMPTY_CHAR = "0"
+_TAP_CHAR = "1"
+_ROLL_HEAD_CHAR = "4"
+_HOLD_HEAD_CHAR = "2"
+_UNICODE_TRANSLIT_REPLACEMENTS: dict[str, str] = {
+    "ß": "ss",
+    "ẞ": "SS",
+    "æ": "ae",
+    "Æ": "AE",
+    "œ": "oe",
+    "Œ": "OE",
+    "ø": "o",
+    "Ø": "O",
+    "ł": "l",
+    "Ł": "L",
+    "đ": "d",
+    "Đ": "D",
+    "ð": "d",
+    "Ð": "D",
+    "þ": "th",
+    "Þ": "TH",
+    "–": "-",
+    "—": "-",
+    "―": "-",
+    "−": "-",
+    "“": '"',
+    "”": '"',
+    "„": '"',
+    "‘": "'",
+    "’": "'",
+    "‚": "'",
+    "…": "...",
+    "×": "x",
+    "・": " ",
+    "　": " ",
+    "〜": "~",
+    "～": "~",
+    "！": "!",
+    "？": "?",
+    "（": "(",
+    "）": ")",
+    "［": "[",
+    "］": "]",
+    "：": ":",
+    "；": ",",
+}
+_KANA_DIGRAPHS: dict[str, str] = {
+    "きゃ": "kya",
+    "きゅ": "kyu",
+    "きょ": "kyo",
+    "しゃ": "sha",
+    "しゅ": "shu",
+    "しょ": "sho",
+    "ちゃ": "cha",
+    "ちゅ": "chu",
+    "ちょ": "cho",
+    "にゃ": "nya",
+    "にゅ": "nyu",
+    "にょ": "nyo",
+    "ひゃ": "hya",
+    "ひゅ": "hyu",
+    "ひょ": "hyo",
+    "みゃ": "mya",
+    "みゅ": "myu",
+    "みょ": "myo",
+    "りゃ": "rya",
+    "りゅ": "ryu",
+    "りょ": "ryo",
+    "ぎゃ": "gya",
+    "ぎゅ": "gyu",
+    "ぎょ": "gyo",
+    "じゃ": "ja",
+    "じゅ": "ju",
+    "じょ": "jo",
+    "びゃ": "bya",
+    "びゅ": "byu",
+    "びょ": "byo",
+    "ぴゃ": "pya",
+    "ぴゅ": "pyu",
+    "ぴょ": "pyo",
+    "ふぁ": "fa",
+    "ふぃ": "fi",
+    "ふぇ": "fe",
+    "ふぉ": "fo",
+    "てぃ": "ti",
+    "でぃ": "di",
+}
+_KANA_SINGLES: dict[str, str] = {
+    "あ": "a",
+    "い": "i",
+    "う": "u",
+    "え": "e",
+    "お": "o",
+    "か": "ka",
+    "き": "ki",
+    "く": "ku",
+    "け": "ke",
+    "こ": "ko",
+    "さ": "sa",
+    "し": "shi",
+    "す": "su",
+    "せ": "se",
+    "そ": "so",
+    "た": "ta",
+    "ち": "chi",
+    "つ": "tsu",
+    "て": "te",
+    "と": "to",
+    "な": "na",
+    "に": "ni",
+    "ぬ": "nu",
+    "ね": "ne",
+    "の": "no",
+    "は": "ha",
+    "ひ": "hi",
+    "ふ": "fu",
+    "へ": "he",
+    "ほ": "ho",
+    "ま": "ma",
+    "み": "mi",
+    "む": "mu",
+    "め": "me",
+    "も": "mo",
+    "や": "ya",
+    "ゆ": "yu",
+    "よ": "yo",
+    "ら": "ra",
+    "り": "ri",
+    "る": "ru",
+    "れ": "re",
+    "ろ": "ro",
+    "わ": "wa",
+    "を": "wo",
+    "ん": "n",
+    "が": "ga",
+    "ぎ": "gi",
+    "ぐ": "gu",
+    "げ": "ge",
+    "ご": "go",
+    "ざ": "za",
+    "じ": "ji",
+    "ず": "zu",
+    "ぜ": "ze",
+    "ぞ": "zo",
+    "だ": "da",
+    "ぢ": "ji",
+    "づ": "zu",
+    "で": "de",
+    "ど": "do",
+    "ば": "ba",
+    "び": "bi",
+    "ぶ": "bu",
+    "べ": "be",
+    "ぼ": "bo",
+    "ぱ": "pa",
+    "ぴ": "pi",
+    "ぷ": "pu",
+    "ぺ": "pe",
+    "ぽ": "po",
+    "ぁ": "a",
+    "ぃ": "i",
+    "ぅ": "u",
+    "ぇ": "e",
+    "ぉ": "o",
+    "ゃ": "ya",
+    "ゅ": "yu",
+    "ょ": "yo",
+    "ゔ": "vu",
+}
+_VOWELS = frozenset({"a", "e", "i", "o", "u"})
+_MULTISPACE_RE = re.compile(r"\s+")
+
+
+def _katakana_to_hiragana(text: str) -> str:
+    """Convert Katakana code points into equivalent Hiragana code points.
+
+    Args:
+        text: Input Unicode text.
+
+    Returns:
+        Text with basic Katakana characters shifted to Hiragana.
+    """
+    out: list[str] = []
+    for ch in text:
+        code = ord(ch)
+        if 0x30A1 <= code <= 0x30F6:
+            out.append(chr(code - 0x60))
+        else:
+            out.append(ch)
+    return "".join(out)
+
+
+def _romanize_kana(text: str) -> str:
+    """Convert Japanese Hiragana/Katakana runs into ASCII Hepburn romaji.
+
+    Args:
+        text: Input Unicode text.
+
+    Returns:
+        Text with kana characters transliterated to ASCII romaji.
+    """
+    hira = _katakana_to_hiragana(text)
+    out: list[str] = []
+    idx = 0
+    length = len(hira)
+    geminate = False
+    while idx < length:
+        ch = hira[idx]
+        if ch == "っ":
+            geminate = True
+            idx += 1
+            continue
+        if ch == "ー":
+            if out and out[-1] and out[-1][-1] in _VOWELS:
+                out.append(out[-1][-1])
+            idx += 1
+            continue
+        romaji: str | None = None
+        if idx + 1 < length and hira[idx : idx + 2] in _KANA_DIGRAPHS:
+            romaji = _KANA_DIGRAPHS[hira[idx : idx + 2]]
+            idx += 2
+        elif ch in _KANA_SINGLES:
+            romaji = _KANA_SINGLES[ch]
+            idx += 1
+        if romaji is not None:
+            if geminate and romaji and romaji[0] not in _VOWELS:
+                out.append(romaji[0])
+            geminate = False
+            out.append(romaji)
+        else:
+            geminate = False
+            out.append(ch)
+            idx += 1
+    return "".join(out)
+
+
+def transliterate_to_ascii(value: str) -> str:
+    """Transliterate non-ASCII metadata text to clean ASCII using pure Python.
+
+    Handles Latin diacritics, ligatures, smart punctuation, fullwidth ASCII, and
+    Japanese Hiragana/Katakana via NFKD normalization and kana romaji lookup
+    with zero external APIs or dependencies.
+
+    Args:
+        value: Raw metadata string.
+
+    Returns:
+        Sanitized ASCII transliteration string (empty if nothing maps to ASCII).
+    """
+    if not value:
+        return ""
+    if value.isascii():
+        return sanitize_sm_tag(value)
+    replaced = "".join(_UNICODE_TRANSLIT_REPLACEMENTS.get(ch, ch) for ch in value)
+    kana_folded = _romanize_kana(replaced)
+    nfkd = unicodedata.normalize("NFKD", kana_folded)
+    ascii_bytes = nfkd.encode("ascii", errors="ignore").decode("ascii")
+    cleaned = "".join(ch if " " <= ch <= "~" else " " for ch in ascii_bytes)
+    cleaned = _MULTISPACE_RE.sub(" ", cleaned).strip()
+    return sanitize_sm_tag(cleaned)
+
+
+def _merge_tick_rows(events: list[str], active_holds: list[bool]) -> str:
+    """Merge colliding 4-column arrow rows at a single tick without dropping notes.
+
+    Preserves distinct columns independently, keeps hold/roll heads (``2``/``4``)
+    and active hold tails (``3``) over taps (``1``) on same-column collisions,
+    drops orphan tails (``3``) when no hold is active (letting ``1`` win when
+    colliding with an inactive ``3``), suppresses nested ``2``/``4`` heads when
+    a hold is already active, closes active holds cleanly when a tail collides
+    with a new head, and collapses zero-length same-tick head+tail pairs (when
+    not inside an active hold) to a tap (``1``).
+
+    Args:
+        events: List of 4-character StepMania arrow rows landing on one tick.
+        active_holds: Mutable per-column active hold flags updated in place.
+
+    Returns:
+        Merged 4-character StepMania arrow row string.
+    """
+    out_chars: list[str] = []
+    if len(events) == 1:
+        row = events[0]
+        for col in range(_NUM_COLUMNS):
+            ch = row[col]
+            if ch in _HOLD_HEAD_CHARS:
+                if active_holds[col]:
+                    out_chars.append(_EMPTY_CHAR)
+                else:
+                    active_holds[col] = True
+                    out_chars.append(ch)
+            elif ch == _HOLD_TAIL_CHAR:
+                if active_holds[col]:
+                    active_holds[col] = False
+                    out_chars.append(ch)
+                else:
+                    out_chars.append(_EMPTY_CHAR)
+            elif ch == _TAP_CHAR and active_holds[col]:
+                out_chars.append(_EMPTY_CHAR)
+            else:
+                out_chars.append(ch)
+        return "".join(out_chars)
+
+    for col in range(_NUM_COLUMNS):
+        chars = {ev[col] for ev in events if ev[col] != _EMPTY_CHAR}
+        if not chars:
+            out_chars.append(_EMPTY_CHAR)
+            continue
+        if len(chars) == 1:
+            ch = next(iter(chars))
+            if ch in _HOLD_HEAD_CHARS:
+                if active_holds[col]:
+                    out_chars.append(_EMPTY_CHAR)
+                else:
+                    active_holds[col] = True
+                    out_chars.append(ch)
+            elif ch == _HOLD_TAIL_CHAR:
+                if active_holds[col]:
+                    active_holds[col] = False
+                    out_chars.append(ch)
+                else:
+                    out_chars.append(_EMPTY_CHAR)
+            elif ch == _TAP_CHAR and active_holds[col]:
+                out_chars.append(_EMPTY_CHAR)
+            else:
+                out_chars.append(ch)
+            continue
+
+        has_tail = _HOLD_TAIL_CHAR in chars
+        has_roll = _ROLL_HEAD_CHAR in chars
+        has_hold = _HOLD_HEAD_CHAR in chars
+        if has_tail and (has_roll or has_hold):
+            if active_holds[col]:
+                chosen = _HOLD_TAIL_CHAR
+                active_holds[col] = False
+            else:
+                chosen = _TAP_CHAR
+        elif has_roll or has_hold:
+            if active_holds[col]:
+                chosen = _EMPTY_CHAR
+            else:
+                chosen = _ROLL_HEAD_CHAR if has_roll else _HOLD_HEAD_CHAR
+                active_holds[col] = True
+        elif has_tail:
+            if active_holds[col]:
+                chosen = _HOLD_TAIL_CHAR
+                active_holds[col] = False
+            elif _TAP_CHAR in chars:
+                chosen = _TAP_CHAR
+            else:
+                chosen = _EMPTY_CHAR
+        elif _TAP_CHAR in chars:
+            chosen = _EMPTY_CHAR if active_holds[col] else _TAP_CHAR
+        else:
+            chosen = sorted(chars)[0]
+        out_chars.append(chosen)
+    return "".join(out_chars)
 
 
 def format_sm_measures(
@@ -52,13 +414,24 @@ def format_sm_measures(
     sm_offset = -effective_anchor
 
     ticks = np.maximum(0, np.rint(beats * (SM_TICKS_PER_MEASURE / 4.0)).astype(int))
-    max_measure = int(np.max(ticks)) // SM_TICKS_PER_MEASURE
 
+    by_tick: dict[int, list[str]] = {}
+    for tick_np, arrow in zip(ticks, arrows, strict=True):
+        by_tick.setdefault(int(tick_np), []).append(arrow)
+
+    active_holds = [False] * _NUM_COLUMNS
     by_measure: dict[int, dict[int, str]] = {}
-    for tick, arrow in zip(ticks, arrows, strict=True):
-        m_idx = int(tick) // SM_TICKS_PER_MEASURE
-        pos = int(tick) % SM_TICKS_PER_MEASURE
-        by_measure.setdefault(m_idx, {})[pos] = arrow
+    for g_tick in sorted(by_tick):
+        merged_arrow = _merge_tick_rows(by_tick[g_tick], active_holds)
+        if merged_arrow == "0000":
+            continue
+        m_idx = g_tick // SM_TICKS_PER_MEASURE
+        pos = g_tick % SM_TICKS_PER_MEASURE
+        by_measure.setdefault(m_idx, {})[pos] = merged_arrow
+
+    if not by_measure:
+        return "0000\n0000\n0000\n0000", sm_offset
+    max_measure = max(by_measure)
 
     measure_blocks: list[str] = []
     for m_idx in range(max_measure + 1):
@@ -101,8 +474,14 @@ class OutputData:
         artist: Optional StepMania ``#ARTIST`` tag.
         genre: Optional StepMania ``#GENRE`` tag.
         jacket_filename: Optional StepMania ``#JACKET`` image filename.
+        banner_filename: Optional StepMania ``#BANNER`` image filename.
+        background_filename: Optional StepMania ``#BACKGROUND`` image filename.
+        cdtitle_filename: Optional StepMania ``#CDTITLE`` image filename.
+        bgchanges: Optional StepMania ``#BGCHANGES`` payload.
         cover_art_bytes: Optional raw image bytes extracted from audio tags.
         cover_art_ext: File extension (e.g. ``".jpg"``) for ``cover_art_bytes``.
+        description: Chart description written to ``#NOTES:`` (defaults to
+            ``"StepCOVNet"``).
     """
 
     title: str
@@ -123,6 +502,7 @@ class OutputData:
     bgchanges: str = ""
     cover_art_bytes: bytes | None = None
     cover_art_ext: str = ""
+    description: str = DEFAULT_CHART_DESCRIPTION
 
     def generate_txt_output(self) -> str:
         """Generate a formatted string representation of the step chart.
@@ -273,6 +653,18 @@ class OutputData:
             f"#SUBTITLE:{subtitle_tag};",
             f"#ARTIST:{artist_tag};",
         ]
+        if title_tag and not title_tag.isascii():
+            title_translit = transliterate_to_ascii(title_tag)
+            if title_translit:
+                header_lines.append(f"#TITLETRANSLIT:{title_translit};")
+        if subtitle_tag and not subtitle_tag.isascii():
+            subtitle_translit = transliterate_to_ascii(subtitle_tag)
+            if subtitle_translit:
+                header_lines.append(f"#SUBTITLETRANSLIT:{subtitle_translit};")
+        if artist_tag and not artist_tag.isascii():
+            artist_translit = transliterate_to_ascii(artist_tag)
+            if artist_translit:
+                header_lines.append(f"#ARTISTTRANSLIT:{artist_translit};")
         if genre_tag:
             header_lines.append(f"#GENRE:{genre_tag};")
         header_lines.append("#CREDIT:StepCOVNet;")
@@ -299,6 +691,9 @@ class OutputData:
         if bgchanges_raw.strip():
             header_lines.append(f"#BGCHANGES:{bgchanges_raw.strip()};")
         header = "\n".join(header_lines) + "\n"
+        desc_clean = sanitize_sm_tag(self.description).replace(":", ",")
+        if not desc_clean:
+            desc_clean = DEFAULT_CHART_DESCRIPTION
         note_blocks: list[str] = []
         for difficulty, rows in self.notes.items():
             chart_meter = (
@@ -313,13 +708,19 @@ class OutputData:
                 beat_grid=self.beat_grid,
                 shift_beats=shift_beats,
             )
+            radar = groove_radar.compute_groove_radar(
+                rows,
+                bpm=bpm_val,
+                anchor_time_sec=anchor_time,
+                beat_grid=self.beat_grid,
+            )
             note_blocks.append(
                 "\n#NOTES:\n"
                 "     dance-single:\n"
-                "     :\n"
+                f"     {desc_clean}:\n"
                 f"     {difficulty}:\n"
                 f"     {chart_meter}:\n"
-                "     0.000,0.000,0.000,0.000,0.000:\n"
+                f"     {radar.format_sm()}:\n"
                 f"{body}\n"
                 ";\n"
             )
@@ -350,6 +751,9 @@ class StepManiaFolderExport:
         sm_path: Path to the generated ``.sm`` simfile inside ``song_dir``.
         audio_path: Path to the audio file referenced by ``#MUSIC`` inside ``song_dir``.
         jacket_path: Optional path to extracted album art referenced by ``#JACKET``.
+        copied_media: Paths to sibling media files copied into ``song_dir``.
+        banner_path: Optional path to auto-rendered ``banner.png`` inside ``song_dir``.
+        background_path: Optional path to auto-rendered ``bg.png`` inside ``song_dir``.
     """
 
     song_dir: pathlib.Path
@@ -357,6 +761,8 @@ class StepManiaFolderExport:
     audio_path: pathlib.Path
     jacket_path: pathlib.Path | None = None
     copied_media: tuple[pathlib.Path, ...] = ()
+    banner_path: pathlib.Path | None = None
+    background_path: pathlib.Path | None = None
 
 
 def export_stepmania_song_folder(
@@ -419,19 +825,42 @@ def export_stepmania_song_folder(
 
     jacket_path: pathlib.Path | None = None
     jacket_name = output_data.jacket_filename
+    sibling_jacket_won = False
     if discovered is not None and discovered.jacket is not None:
         jacket_path = song_dir / discovered.jacket.name
         jacket_name = jacket_path.name
+        sibling_jacket_won = True
     elif output_data.cover_art_bytes and output_data.cover_art_ext:
         jacket_path = song_dir / f"jacket{output_data.cover_art_ext}"
         jacket_path.write_bytes(output_data.cover_art_bytes)
         jacket_name = jacket_path.name
+
+    existing_banner = output_data.banner_filename
+    if not existing_banner and discovered is not None and discovered.banner is not None:
+        existing_banner = discovered.banner.name
+    existing_bg = output_data.background_filename
+    if not existing_bg and discovered is not None and discovered.background is not None:
+        existing_bg = discovered.background.name
+    effective_artist = output_data.artist or (
+        discovered.artist if discovered is not None else ""
+    )
+    art_result = pack_art.ensure_pack_art(
+        song_dir,
+        title=output_data.title or src_audio.stem,
+        artist=effective_artist,
+        existing_banner=existing_banner,
+        existing_background=existing_bg,
+        cover_bytes=None if sibling_jacket_won else output_data.cover_art_bytes,
+        cover_path=jacket_path,
+    )
 
     sm_path = song_dir / f"{safe_name}.sm"
     sm_content = output_data.generate_sm_output(
         music_filename=dest_audio.name,
         meter=meter,
         jacket_filename=jacket_name,
+        banner_filename=art_result.banner_filename,
+        background_filename=art_result.background_filename,
         sibling_media=discovered,
     )
     sm_path.write_text(sm_content, encoding="utf-8")
@@ -441,6 +870,8 @@ def export_stepmania_song_folder(
         audio_path=dest_audio,
         jacket_path=jacket_path,
         copied_media=copied_media,
+        banner_path=art_result.banner_path,
+        background_path=art_result.background_path,
     )
 
 
@@ -470,6 +901,7 @@ def int_to_base4_string(n: int, min_digits: int = 1) -> str:
 
 
 __all__ = [
+    "DEFAULT_CHART_DESCRIPTION",
     "OutputData",
     "SM_MEASURE_DIVISORS",
     "SM_TICKS_PER_MEASURE",
@@ -480,4 +912,5 @@ __all__ = [
     "int_to_base4_string",
     "sanitize_sm_tag",
     "sanitize_song_folder_name",
+    "transliterate_to_ascii",
 ]

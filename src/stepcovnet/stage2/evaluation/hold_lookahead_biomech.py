@@ -20,6 +20,7 @@ DEFAULT_BIO_LAMBDA_DOUBLESTEP: float = 1.0
 DEFAULT_BIO_LAMBDA_FAST_JACK: float = 0.5
 DEFAULT_BIO_LAMBDA_CANDLE: float = 0.10
 DEFAULT_BIO_LAMBDA_FAST_CROSSOVER: float = 0.25
+DEFAULT_BIO_LAMBDA_EXTREME_TWIST: float = 0.75
 
 
 @dataclasses.dataclass(frozen=True)
@@ -42,6 +43,9 @@ class LookaheadBeamConfig:
         lambda_fast_jack: Penalty per fast same-panel jack inside ``R_bio``.
         lambda_candle: Penalty per candle triple inside ``R_bio``.
         lambda_fast_crossover: Penalty per fast crossover (``dt < 0.18s``) inside ``R_bio``.
+        lambda_extreme_twist: Penalty per involuntary extreme twist (``>= 225°``
+            without continuing a smooth 45°/90° spin or ±90° sideways unwind)
+            inside ``R_bio``.
         beam_motif_alpha: Scale ``alpha_m >= 0`` for additive in-beam Klein-4
             audio self-similarity bonus ``R_motif``.
         beam_motif_min_sim: Minimum cosine phrase similarity for ``R_motif``.
@@ -58,6 +62,7 @@ class LookaheadBeamConfig:
     lambda_fast_jack: float = DEFAULT_BIO_LAMBDA_FAST_JACK
     lambda_candle: float = DEFAULT_BIO_LAMBDA_CANDLE
     lambda_fast_crossover: float = DEFAULT_BIO_LAMBDA_FAST_CROSSOVER
+    lambda_extreme_twist: float = DEFAULT_BIO_LAMBDA_EXTREME_TWIST
     beam_motif_alpha: float = 0.0
     beam_motif_min_sim: float = motif_prior.DEFAULT_MOTIF_PRIOR_MIN_SIM
 
@@ -112,6 +117,7 @@ class LookaheadBeamConfig:
             ("lambda_fast_jack", self.lambda_fast_jack),
             ("lambda_candle", self.lambda_candle),
             ("lambda_fast_crossover", self.lambda_fast_crossover),
+            ("lambda_extreme_twist", self.lambda_extreme_twist),
         ):
             fv = float(val)
             if not math.isfinite(fv) or fv < 0.0:
@@ -135,6 +141,7 @@ class LookaheadBeamConfig:
             lambda_fast_jack=float(self.lambda_fast_jack),
             lambda_candle=float(self.lambda_candle),
             lambda_fast_crossover=float(self.lambda_fast_crossover),
+            lambda_extreme_twist=float(self.lambda_extreme_twist),
             beam_motif_alpha=alpha_m,
             beam_motif_min_sim=min_sim,
         )
@@ -287,6 +294,8 @@ def compute_biomech_reward(
         penalty += float(cfg.lambda_candle)
     if trans.fast_crossover:
         penalty += float(cfg.lambda_fast_crossover)
+    if trans.extreme_twist:
+        penalty += float(cfg.lambda_extreme_twist)
     return -w * penalty
 
 
@@ -415,6 +424,9 @@ def resolve_row_beam_config(
         lambda_fast_crossover=float(
             rd.get("lambda_fast_crossover", base.lambda_fast_crossover)
         ),
+        lambda_extreme_twist=float(
+            rd.get("lambda_extreme_twist", base.lambda_extreme_twist)
+        ),
         beam_motif_alpha=float(rd.get("beam_motif_alpha", base.beam_motif_alpha)),
         beam_motif_min_sim=float(rd.get("beam_motif_min_sim", base.beam_motif_min_sim)),
     ).validated()
@@ -462,6 +474,7 @@ def is_default_beam_config(cfg: LookaheadBeamConfig | None) -> bool:
 __all__ = [
     "DEFAULT_BIO_LAMBDA_CANDLE",
     "DEFAULT_BIO_LAMBDA_DOUBLESTEP",
+    "DEFAULT_BIO_LAMBDA_EXTREME_TWIST",
     "DEFAULT_BIO_LAMBDA_FAST_CROSSOVER",
     "DEFAULT_BIO_LAMBDA_FAST_JACK",
     "DEFAULT_DIVERSE_KIND_MIN_PROB",
