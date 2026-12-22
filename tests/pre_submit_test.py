@@ -18,6 +18,11 @@ import pre_submit
 
 
 class PreSubmitTest(unittest.TestCase):
+    def setUp(self) -> None:
+        patcher = mock.patch.dict(os.environ, {"STEPCOVNET_NO_EXT4_MIRROR": "1"})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
     def test_find_code_changes_without_tests(self) -> None:
         self.assertEqual(
             pre_submit.find_code_changes_without_tests(["src/stepcovnet/foo.py"]),

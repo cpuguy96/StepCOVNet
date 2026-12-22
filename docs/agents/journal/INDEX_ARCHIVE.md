@@ -6,6 +6,7 @@ Back to [self-journal.md](../self-journal.md).
 
 | ID | Timestamp | Category | Title |
 | -- | --------- | -------- | ----- |
+| [JRN-20261214-06](2026-12-14/JRN-20261214-06.md) | 2026-12-14 16:38 CST | steering | Add automated musical and pad-playability audit CLI so chart blind spots are caught before human playtesting |
 | [JRN-20261214-05](2026-12-14/JRN-20261214-05.md) | 2026-12-14 14:25 CST | steering | Block indirect menu-permission fishing in Stop hook instead of asking user to pick non-destructive follow-ups |
 | [JRN-20261214-04](2026-12-14/JRN-20261214-04.md) | 2026-12-14 02:40 CST | steering | Lock perf thresholds across modules, auto-warn on fp32 non-MERT SSL archives, auto-prompt watch_run_perf, and guard peak RAM allocations in CI |
 | [JRN-20261214-03](2026-12-14/JRN-20261214-03.md) | 2026-12-14 02:32 CST | steering | Add mid-run watch_run_perf.py anomaly wakeup, block prose perf deferrals in rsi_hook.py, and chunk fp32->fp16 SSL gather |
