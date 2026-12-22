@@ -1,14 +1,20 @@
 from __future__ import annotations
 
 import io
+import math
 import pathlib
 import tempfile
 import unittest
 from unittest import mock
 
-from PIL import Image, ImageFont
+import numpy as np
+import soundfile as sf
+from PIL import Image, ImageDraw, ImageFont
 
 from stepcovnet.generator import pack_art
+from stepcovnet.generator import pack_art_effects as fx
+from stepcovnet.generator import pack_art_motifs as motifs
+from stepcovnet.generator import pack_art_text as art_txt
 
 
 def _make_cover_png_bytes(
@@ -154,3 +160,143 @@ class PackArtTest(unittest.TestCase):
             pixel = bn.getpixel((76, 80))
             assert isinstance(pixel, tuple)
             self.assertGreater(pixel[0], pixel[2] + 100)
+
+    def test_effects_palettes_waveform_cjk_and_playfield_safe_bg(self) -> None:
+        self.assertTrue(all(not s.startswith("_") for s in fx.__all__))
+        for sym in fx.__all__:
+            self.assertTrue(hasattr(fx, sym), sym)
+        self.assertTrue(all(not s.startswith("_") for s in motifs.__all__))
+        for sym in motifs.__all__:
+            self.assertTrue(hasattr(motifs, sym), sym)
+        self.assertTrue(all(not s.startswith("_") for s in art_txt.__all__))
+        for sym in art_txt.__all__:
+            self.assertTrue(hasattr(art_txt, sym), sym)
+        self.assertEqual(len(fx.CURATED_PALETTES), 8)
+
+        # Deterministic palette selection.
+        p1 = fx.pick_palette("Everyday (Remix)|Rusko")
+        p2 = fx.pick_palette("Everyday (Remix)|Rusko")
+        self.assertEqual(p1, p2)
+
+        # Vibrant two-tone cover yields distinct extracted palette.
+        two_tone = Image.new("RGB", (64, 64), (20, 120, 245))
+        ImageDraw.Draw(two_tone).rectangle((32, 0, 64, 64), fill=(245, 70, 130))
+        cov_pal = fx.pick_palette("TwoTone|Art", cover=two_tone)
+        self.assertNotEqual(cov_pal.primary, cov_pal.secondary)
+
+        # Single-hue cover shifts secondary harmonically.
+        one_hue = Image.new("RGB", (64, 64), (240, 60, 60))
+        one_pal = fx.pick_palette("OneHue|Art", cover=one_hue)
+        self.assertNotEqual(one_pal.primary, one_pal.secondary)
+
+        # Grayscale cover falls back cleanly to curated palette.
+        gray_cov = Image.new("RGB", (64, 64), (120, 120, 120))
+        self.assertEqual(
+            fx.pick_palette("Gray|Art", cover=gray_cov),
+            fx.pick_palette("Gray|Art"),
+        )
+
+        # Real WAV waveform extraction + silent/corrupt/missing fallbacks.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            wav_path = root / "tone.wav"
+            sr = 8000
+            t = np.linspace(0.0, 2.0, sr * 2, endpoint=False, dtype=np.float32)
+            env = np.linspace(0.1, 1.0, t.size, dtype=np.float32)
+            sig = env * np.sin(2.0 * math.pi * 220.0 * t)
+            sf.write(str(wav_path), sig, sr)
+            real_wf = motifs.extract_waveform_envelope(wav_path, seed_text="tone|a")
+            self.assertEqual(real_wf.shape, (motifs.DEFAULT_WAVEFORM_BARS,))
+            self.assertTrue(np.isfinite(real_wf).all())
+            self.assertGreater(float(real_wf[-5:].mean()), float(real_wf[:5].mean()))
+
+            silent_path = root / "silent.wav"
+            sf.write(str(silent_path), np.zeros(sr, dtype=np.float32), sr)
+            silent_wf = motifs.extract_waveform_envelope(silent_path, seed_text="sil|a")
+            self.assertEqual(silent_wf.shape, (motifs.DEFAULT_WAVEFORM_BARS,))
+
+            corrupt_path = root / "bad.ogg"
+            corrupt_path.write_bytes(b"not audio")
+            bad_wf = motifs.extract_waveform_envelope(corrupt_path, seed_text="bad|a")
+            self.assertEqual(bad_wf.shape, (motifs.DEFAULT_WAVEFORM_BARS,))
+
+            # Ensure pack art handles BPM edge values, CJK titles, and real audio.
+            self.assertTrue(art_txt.contains_cjk("ハツネ ミク"))
+            self.assertFalse(art_txt.contains_cjk("Everyday (Remix)"))
+            for bpm_val in (174.0, 0.0, -10.0, float("nan"), None):
+                bn = pack_art.render_banner(
+                    "桜ミックス",
+                    artist="DJ Test",
+                    bpm=bpm_val,
+                    audio_path=wav_path,
+                )
+                self.assertEqual(bn.size, pack_art.BANNER_SIZE)
+
+            # Playfield-safe bg.png keeps center region dark (no giant center card).
+            bg = pack_art.render_background(
+                "Everyday (Remix)",
+                artist="Rusko",
+                bpm=174.0,
+                audio_path=wav_path,
+            )
+            arr = np.asarray(bg, dtype=np.float32)
+            center_mean_luma = float(arr[260:460, 440:840].mean())
+            self.assertLess(center_mean_luma, 75.0)
+            self.assertEqual(bg.size, pack_art.BACKGROUND_SIZE)
+
+            # Zero-size cover_fit fallback and apply_bloom zero-radius path.
+            blank = Image.new("RGB", (0, 0))
+            self.assertEqual(fx.cover_fit(blank, (16, 16)).size, (16, 16))
+            layer = Image.new("RGBA", (32, 32), (0, 0, 0, 0))
+            self.assertIs(fx.apply_bloom(layer, radius=0.0, intensity=0.5), layer)
+
+            # Ensure pack art returns immediately if both slots already exist.
+            res_skip = pack_art.ensure_pack_art(
+                root / "skip",
+                title="Skip",
+                existing_banner="b.png",
+                existing_background="g.png",
+                bpm=120.0,
+                audio_path=wav_path,
+            )
+            self.assertIsNone(res_skip.banner_path)
+            self.assertIsNone(res_skip.background_path)
+
+            # P1: Float WAV containing NaN/Inf samples falls back cleanly (no crash).
+            nan_path = root / "nan_inf.wav"
+            bad_sig = np.full(sr, np.nan, dtype=np.float32)
+            bad_sig[:100] = np.inf
+            bad_sig[100:200] = -np.inf
+            sf.write(str(nan_path), bad_sig, sr, subtype="FLOAT")
+            nan_wf = motifs.extract_waveform_envelope(nan_path, seed_text="nan|a")
+            self.assertEqual(nan_wf.shape, (motifs.DEFAULT_WAVEFORM_BARS,))
+            self.assertTrue(np.all(np.isfinite(nan_wf)))
+            self.assertEqual(
+                pack_art.render_banner(
+                    "NaN WAV", artist="Test", audio_path=nan_path
+                ).size,
+                pack_art.BANNER_SIZE,
+            )
+
+            # P2: Binary-search truncation handles 5,000-char strings fast.
+            draw = ImageDraw.Draw(Image.new("RGB", (200, 50)))
+            font = ImageFont.load_default(size=14)
+            long_text = "A" * 5000
+            truncated = art_txt.truncate_text(draw, long_text, font, max_width=100)
+            self.assertTrue(truncated.endswith("..."))
+            self.assertLessEqual(draw.textlength(truncated, font=font), 100)
+
+            # P2: format_eyebrow bounds extreme BPM values.
+            self.assertEqual(art_txt.format_eyebrow(0.001), "STEPCOVNET")
+            self.assertEqual(art_txt.format_eyebrow(1e9), "STEPCOVNET")
+            self.assertEqual(art_txt.format_eyebrow(174.0), "174 BPM  ·  STEPCOVNET")
+
+            # P2: DecompressionBombError is caught cleanly when loading cover art.
+            with mock.patch.object(
+                Image,
+                "open",
+                side_effect=Image.DecompressionBombError("too big"),
+                autospec=True,
+            ):
+                bn_bomb = pack_art.render_banner("Bomb", cover_bytes=b"fake")
+                self.assertEqual(bn_bomb.size, pack_art.BANNER_SIZE)

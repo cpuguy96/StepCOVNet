@@ -844,6 +844,11 @@ def export_stepmania_song_folder(
     effective_artist = output_data.artist or (
         discovered.artist if discovered is not None else ""
     )
+    effective_bpm = (
+        float(output_data.beat_grid.bpm)
+        if output_data.beat_grid is not None
+        else float(output_data.bpm)
+    )
     art_result = pack_art.ensure_pack_art(
         song_dir,
         title=output_data.title or src_audio.stem,
@@ -852,6 +857,8 @@ def export_stepmania_song_folder(
         existing_background=existing_bg,
         cover_bytes=None if sibling_jacket_won else output_data.cover_art_bytes,
         cover_path=jacket_path,
+        bpm=effective_bpm,
+        audio_path=dest_audio if dest_audio.is_file() else src_audio,
     )
 
     sm_path = song_dir / f"{safe_name}.sm"
