@@ -1,11 +1,14 @@
 from __future__ import annotations
 
+import pathlib
+import types as py_types
 from unittest import mock
 
 import numpy as np
 
 from stepcovnet import beat_tracking, generator
 from stepcovnet.e2e_eval import superbatch_sweep, types
+from stepcovnet.stage1 import inference as stage1_inference
 from stepcovnet.stage2 import kind_planner
 
 
@@ -32,19 +35,25 @@ def test_evaluate_sweep_superbatch_empty_and_all_priors() -> None:
     counts: list[dict[str, dict[str, list[tuple[int, float, int]]]]] = [{"e2e": {}}]
     cfg = types.E2eDecodingConfig(selection_kind_planner_path="fake_planner.pt")
 
-    res_empty = superbatch_sweep.evaluate_sweep_superbatch_impl(
-        [(empty_song, {"e2e": grid}, {"e2e": []})],
-        modes=("e2e",),
-        decoding_configs=(cfg,),
-        seeds_per_cand=((42,),),
-        preloaded_per_song=(preloaded,),
-        arrow_model=object(),
-        max_batch_size=8,
-        timings_list=timings,
-        records_list=records,  # type: ignore[arg-type]
-        counts_list=counts,
-        score_fn=lambda *_a, **_kw: (0, 0.0),
-    )
+    with mock.patch.object(
+        stage1_inference,
+        "load_or_extract_mert_for_audio",
+        return_value=np.zeros((10, 4), dtype=np.float16),
+        autospec=True,
+    ):
+        res_empty = superbatch_sweep.evaluate_sweep_superbatch_impl(
+            [(empty_song, {"e2e": grid}, {"e2e": []})],
+            modes=("e2e",),
+            decoding_configs=(cfg,),
+            seeds_per_cand=((42,),),
+            preloaded_per_song=(preloaded,),
+            arrow_model=object(),
+            max_batch_size=8,
+            timings_list=timings,
+            records_list=records,  # type: ignore[arg-type]
+            counts_list=counts,
+            score_fn=lambda *_a, **_kw: (0, 0.0),
+        )
     assert res_empty == (0.0, 0, 0, 0, 0.0)
 
     chart = types.E2eChartGroundTruth(
@@ -78,6 +87,12 @@ def test_evaluate_sweep_superbatch_empty_and_all_priors() -> None:
         {"e2e": {}},
     ]
     with (
+        mock.patch.object(
+            stage1_inference,
+            "load_or_extract_mert_for_audio",
+            return_value=np.zeros((10, 4), dtype=np.float16),
+            autospec=True,
+        ),
         mock.patch.object(
             kind_planner,
             "predict_chart_kind_priors",
@@ -113,3 +128,77 @@ def test_evaluate_sweep_superbatch_empty_and_all_priors() -> None:
     assert "s1_hold_end_probs" in mock_decode.call_args.kwargs
     assert "s1_jump_probs" in mock_decode.call_args.kwargs
     assert "s1_slot_probs" in mock_decode.call_args.kwargs
+
+
+def test_resolve_song_muq_for_kind_planner_all_paths(tmp_path: pathlib.Path) -> None:
+    audio = tmp_path / "track.ogg"
+    audio.write_bytes(b"")
+    arr_map = np.ones((8, 4), dtype=np.float32)
+    arr_pair = np.full((8, 4), 2.0, dtype=np.float32)
+    arr_ext = np.full((8, 4), 3.0, dtype=np.float16)
+
+    # 1) Preloaded song_audio_map hit.
+    pre_map = generator.PreloadedSelectionAudio(
+        sel_pair=None,
+        sel_ens=None,
+        song_audio=None,
+        song_audio_map={("mert", ".muq.npy"): arr_map},
+    )
+    assert (
+        superbatch_sweep.resolve_song_muq_for_kind_planner(
+            pre_map, str(audio), use_mert_cache=True
+        )
+        is arr_map
+    )
+
+    # 2) Preloaded song_audio_map miss + matching sel_pair hit.
+    ds_ok = py_types.SimpleNamespace(
+        audio_feature_type="mert",
+        mert_file_suffix=".muq.npy",
+        secondary_mert_file_suffix="",
+    )
+    pre_pair = generator.PreloadedSelectionAudio(
+        sel_pair=(None, py_types.SimpleNamespace(dataset=ds_ok)),  # type: ignore[arg-type]
+        sel_ens=None,
+        song_audio=arr_pair,
+        song_audio_map={},
+    )
+    assert (
+        superbatch_sweep.resolve_song_muq_for_kind_planner(
+            pre_pair, str(audio), use_mert_cache=True
+        )
+        is arr_pair
+    )
+
+    # 3) Non-matching sel_pair + missing sidecar falls back to SSL extraction.
+    ds_other = py_types.SimpleNamespace(
+        audio_feature_type="mert",
+        mert_file_suffix=".mert.npy",
+        secondary_mert_file_suffix="",
+    )
+    pre_miss = generator.PreloadedSelectionAudio(
+        sel_pair=(None, py_types.SimpleNamespace(dataset=ds_other)),  # type: ignore[arg-type]
+        sel_ens=None,
+        song_audio=arr_pair,
+        song_audio_map=None,
+    )
+    with mock.patch.object(
+        stage1_inference,
+        "load_or_extract_mert_for_audio",
+        return_value=arr_ext,
+        autospec=True,
+    ):
+        out = superbatch_sweep.resolve_song_muq_for_kind_planner(
+            pre_miss, str(audio), use_mert_cache=False
+        )
+    assert out is not None and out.dtype == np.float32
+    np.testing.assert_allclose(out, 3.0)
+
+    # 4) Preloaded is None + existing .muq.npy sidecar returns None (lazy disk load).
+    np.save(tmp_path / "track.muq.npy", arr_ext)
+    assert (
+        superbatch_sweep.resolve_song_muq_for_kind_planner(
+            None, str(audio), use_mert_cache=True
+        )
+        is None
+    )

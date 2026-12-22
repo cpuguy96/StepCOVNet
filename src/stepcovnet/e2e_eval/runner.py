@@ -26,6 +26,7 @@ from stepcovnet.e2e_eval import watchdog as watchdog_mod
 from stepcovnet.ssl import features as ssl_features
 from stepcovnet.stage1 import inference as stage1_inference
 from stepcovnet.stage2 import evaluation as selection_eval
+from stepcovnet.stage2 import kind_planner
 
 
 def _run_phase2_superbatches(
@@ -197,6 +198,12 @@ def evaluate_e2e_pipeline(
     slot_prob_grids_by_song: dict[str, dict[str, list[np.ndarray | None]]] | None = (
         {} if float(cfg.joint_rerank_lambda) > 0.0 else None
     )
+    want_kind_planner_stems48 = kind_planner.kind_planner_requires_stems48(
+        cfg.selection_kind_planner_path
+    )
+    stems48_44k_by_song: dict[str, dict[str, np.ndarray | None]] | None = (
+        {} if want_kind_planner_stems48 else None
+    )
     is_cuda = getattr(target_device, "type", None) == "cuda"
     needs_phase1_gpu = is_cuda and (
         any(m != types.MODE_ORACLE_ONSETS for m in modes)
@@ -205,6 +212,7 @@ def evaluate_e2e_pipeline(
         or float(cfg.selection_s1_jump_prior_alpha) != 0.0
         or float(cfg.selection_s1_hold_rate_control) > 0.0
         or float(cfg.selection_s1_hold_rc_gate) > 0.0
+        or want_kind_planner_stems48
         or bool(check_silence_fp)
     )
     offloaded_stage2 = False
@@ -226,6 +234,8 @@ def evaluate_e2e_pipeline(
         phase1_kw: dict[str, Any] = {}
         if slot_prob_grids_by_song is not None:
             phase1_kw["out_slot_prob_grids_by_song"] = slot_prob_grids_by_song
+        if stems48_44k_by_song is not None:
+            phase1_kw["out_stems48_44k_by_song"] = stems48_44k_by_song
         phase1_items = stage_helpers.resolve_phase1_for_songs(
             song_groups,
             modes=modes,
@@ -312,6 +322,7 @@ def evaluate_e2e_pipeline(
                         if slot_prob_grids_by_song is not None
                         else {}
                     ),
+                    stems48_44k_by_song=stems48_44k_by_song,
                 )
             ),
         )
@@ -459,6 +470,13 @@ def evaluate_e2e_decoding_sweep(
     hold_probs_by_song: dict[str, dict[str, list[np.ndarray | None]]] = {}
     hold_end_probs_by_song: dict[str, dict[str, list[np.ndarray | None]]] = {}
     jump_probs_by_song: dict[str, dict[str, list[np.ndarray | None]]] = {}
+    want_kind_planner_stems48 = any(
+        kind_planner.kind_planner_requires_stems48(c.selection_kind_planner_path)
+        for c in decoding_configs
+    )
+    stems48_44k_by_song: dict[str, dict[str, np.ndarray | None]] | None = (
+        {} if want_kind_planner_stems48 else None
+    )
     phase1_cfg = base_cfg
     for attr_name, positive_only in (
         ("selection_s1_hold_prior_alpha", False),
@@ -487,6 +505,7 @@ def evaluate_e2e_decoding_sweep(
         or float(phase1_cfg.selection_s1_jump_prior_alpha) != 0.0
         or float(phase1_cfg.selection_s1_hold_rate_control) > 0.0
         or float(phase1_cfg.selection_s1_hold_rc_gate) > 0.0
+        or want_kind_planner_stems48
     )
     offloaded_stage2 = False
     offloaded_stage1 = False
@@ -503,6 +522,9 @@ def evaluate_e2e_decoding_sweep(
             offloaded_stage2 = stage_helpers.set_arrow_model_device(arrow_model, "cpu")
             if offloaded_stage2:
                 watchdog_mod.release_cuda_stage_cache(target_device)
+        sweep_phase1_kw: dict[str, Any] = {}
+        if stems48_44k_by_song is not None:
+            sweep_phase1_kw["out_stems48_44k_by_song"] = stems48_44k_by_song
         phase1_items = stage_helpers.resolve_phase1_for_songs(
             song_groups,
             modes=modes,
@@ -517,6 +539,7 @@ def evaluate_e2e_decoding_sweep(
             out_hold_end_probs_by_song=hold_end_probs_by_song,
             out_jump_probs_by_song=jump_probs_by_song,
             beat_hmm_params=hmm_params,
+            **sweep_phase1_kw,
         )
         if is_cuda:
             stage_helpers.set_onset_model_device(onset_model, "cpu")
@@ -573,6 +596,7 @@ def evaluate_e2e_decoding_sweep(
                     hold_probs_by_song=hold_probs_by_song,
                     hold_end_probs_by_song=hold_end_probs_by_song,
                     jump_probs_by_song=jump_probs_by_song,
+                    stems48_44k_by_song=stems48_44k_by_song,
                 )
             ),
         )

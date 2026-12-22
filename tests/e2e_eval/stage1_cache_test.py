@@ -712,3 +712,100 @@ class Stage1CacheTest(unittest.TestCase):
                     beat_mode="e2e",
                 )
             )
+
+    def test_stems48_44k_cache_roundtrip_and_beat_grid_isolation(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            c1 = stage1_cache.E2eStage1Cache(
+                pathlib.Path(tmp), onset_fingerprint="fp_fast"
+            )
+            c2 = stage1_cache.E2eStage1Cache(
+                pathlib.Path(tmp), onset_fingerprint="fp_champ"
+            )
+            beats_pred = np.array([0.0, 0.5, 1.0, 1.5], dtype=np.float64)
+            beats_shifted = beats_pred + 0.03
+            stems_arr = (
+                np.arange(4 * 48 * 36, dtype=np.float32).reshape(4, 48, 36) / 1000.0
+            )
+            c1.save_stems48_44k(
+                stems_arr,
+                song_key="pack/song",
+                beat_mode="e2e",
+                beat_times=beats_pred,
+            )
+            # Shared across onset fingerprints when beat_times matches exactly.
+            loaded = c2.load_stems48_44k(
+                song_key="pack/song",
+                beat_mode="e2e",
+                beat_times=beats_pred,
+            )
+            self.assertIsNotNone(loaded)
+            assert loaded is not None
+            self.assertEqual(loaded.dtype, np.float16)
+            self.assertEqual(loaded.shape, (4, 48, 36))
+            np.testing.assert_allclose(loaded, stems_arr.astype(np.float16))
+            # Isolated when beat_times or beat_mode differs.
+            self.assertIsNone(
+                c2.load_stems48_44k(
+                    song_key="pack/song",
+                    beat_mode="e2e",
+                    beat_times=beats_shifted,
+                )
+            )
+            self.assertIsNone(
+                c2.load_stems48_44k(
+                    song_key="pack/song",
+                    beat_mode="oracle_grid",
+                    beat_times=beats_pred,
+                )
+            )
+            # Rejects mismatched beat count on save and truncated files on load.
+            c1.save_stems48_44k(
+                np.zeros((2, 48, 36), dtype=np.float16),
+                song_key="pack/bad_len",
+                beat_mode="e2e",
+                beat_times=beats_pred,
+            )
+            self.assertIsNone(
+                c1.load_stems48_44k(
+                    song_key="pack/bad_len",
+                    beat_mode="e2e",
+                    beat_times=beats_pred,
+                )
+            )
+            # Cover disabled cache, empty digest, invalid shape on save, corrupt/bad-shape on load.
+            disabled = stage1_cache.E2eStage1Cache(None, onset_fingerprint="fp")
+            self.assertIsNone(
+                disabled.load_stems48_44k(song_key="pack/song", beat_mode="e2e")
+            )
+            disabled.save_stems48_44k(
+                stems_arr,
+                song_key="pack/song",
+                beat_mode="e2e",
+                beat_times=beats_pred,
+            )
+            c1.save_stems48_44k(
+                np.zeros((4, 10, 36), dtype=np.float16),
+                song_key="pack/bad_shape",
+                beat_mode="e2e",
+                beat_times=beats_pred,
+            )
+            self.assertIsNone(
+                c1.load_stems48_44k(song_key="pack/no_digest", beat_mode="e2e")
+            )
+            st_p = c1._stems48_44k_path(
+                song_key="pack/corrupt", beat_mode="e2e", beat_times=beats_pred
+            )
+            assert st_p is not None
+            st_p.parent.mkdir(parents=True, exist_ok=True)
+            st_p.write_bytes(b"corrupt")
+            self.assertIsNone(
+                c1.load_stems48_44k(
+                    song_key="pack/corrupt", beat_mode="e2e", beat_times=beats_pred
+                )
+            )
+            np.save(st_p, np.zeros((4, 10, 36), dtype=np.float16))
+            self.assertIsNone(
+                c1.load_stems48_44k(
+                    song_key="pack/corrupt", beat_mode="e2e", beat_times=beats_pred
+                )
+            )

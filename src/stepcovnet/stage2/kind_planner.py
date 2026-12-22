@@ -505,6 +505,25 @@ def evaluate_note_kind_predictions(
 
 
 _PLANNER_CACHE: dict[tuple[str, str], BidirectionalNoteKindPlanner] = {}
+_PLANNER_USES_STEMS48_CACHE: dict[tuple[str, int, int], bool] = {}
+
+
+def kind_planner_requires_stems48(
+    ckpt_path: str | pathlib.Path | None,
+) -> bool:
+    """Return True if ``ckpt_path`` is a Stage-2A checkpoint with ``use_stems48=True``."""
+    if not ckpt_path:
+        return False
+    resolved = pathlib.Path(ckpt_path).resolve()
+    stat = resolved.stat()
+    meta_key = (str(resolved), int(stat.st_mtime_ns), int(stat.st_size))
+    cached_flag = _PLANNER_USES_STEMS48_CACHE.get(meta_key)
+    if cached_flag is not None:
+        return cached_flag
+    ckpt = torch.load(resolved, map_location="cpu", weights_only=True)
+    flag = bool(ckpt.get("model_cfg", {}).get("use_stems48", False))
+    _PLANNER_USES_STEMS48_CACHE[meta_key] = flag
+    return flag
 
 
 def load_kind_planner(
@@ -537,12 +556,14 @@ def predict_chart_kind_priors(
     target_density: float,
     device: str | torch.device | None = None,
     stems48: np.ndarray | None = None,
+    song_muq: np.ndarray | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Predict leak-free ``(p_hold_start, p_hold_end, p_jump)`` for one chart's onsets.
 
-    Uses only wall-clock 100 Hz ``.muq.npy`` + ``beat_grid``-derived beats/BPM.
-    When the checkpoint requires ``stems48``, callers must pass a ``beat_grid``-aligned
-    ``stems48`` array explicitly (never silently reading GT-grid disk caches).
+    Uses only wall-clock 100 Hz ``.muq.npy`` (preloaded ``song_muq`` or sibling file)
+    plus ``beat_grid``-derived beats/BPM. When the checkpoint requires ``stems48``,
+    callers must pass a ``beat_grid``-aligned ``stems48`` array explicitly (never
+    silently reading GT-grid disk caches).
     """
     t = np.asarray(times_sec, dtype=np.float64).reshape(-1)
     n = int(t.shape[0])
@@ -564,10 +585,17 @@ def predict_chart_kind_priors(
 
     beats = np.asarray(beat_grid.times_to_beats(t), dtype=np.float64)
     bpm = float(beat_grid.bpm)
-    muq_path = feat.resolve_muq_path(audio_path)
-    if muq_path is None:
-        raise FileNotFoundError(f"Missing .muq.npy for {audio_path}")
-    song_muq = np.load(muq_path, mmap_mode="r")
+    if song_muq is None:
+        muq_path = feat.resolve_muq_path(audio_path)
+        if muq_path is None:
+            raise FileNotFoundError(f"Missing .muq.npy for {audio_path}")
+        muq_arr: np.ndarray = np.load(muq_path, mmap_mode="r")
+    else:
+        muq_arr = (
+            np.asarray(song_muq, dtype=np.float32).mean(axis=1)
+            if song_muq.ndim == 3
+            else song_muq
+        )
 
     base_r = feat.extract_rhythm_features(
         beats,
@@ -577,22 +605,46 @@ def predict_chart_kind_priors(
         bpm=bpm,
         density=float(target_density),
     )
-    sus_r = feat.extract_muq_sustain_scalars(song_muq, t)
+    sus_r = feat.extract_muq_sustain_scalars(muq_arr, t)
     rhythm = np.concatenate([base_r, sus_r], axis=1)
 
-    n_frames = int(song_muq.shape[0])
+    n_frames = int(muq_arr.shape[0])
     f_idx = np.clip(
         np.rint(t / float(s2_const.MEL_HOP_SEC)).astype(np.int64),
         0,
         max(0, n_frames - 1),
     )
-    muq_feats = feat.extract_muq_unique_frames(song_muq, f_idx)
+    muq_feats = feat.extract_muq_unique_frames(muq_arr, f_idx)
 
     r_t = torch.from_numpy(rhythm)[None].to(dev)
     m_t = torch.from_numpy(muq_feats)[None].to(dev, dtype=r_t.dtype)
     s_t: torch.Tensor | None = None
     if model.cfg.use_stems48 and stems48 is not None:
-        st_feats = feat.extract_stems48_step_features(stems48, beats)
+        st_arr = np.asarray(stems48)
+        if (
+            st_arr.ndim != 3
+            or int(st_arr.shape[1]) != 48
+            or int(st_arr.shape[2]) != feat.STEMS48_44K_DIM
+        ):
+            raise ValueError(
+                f"Expected beat_grid-aligned stems48 shape (n_beats, 48, "
+                f"{feat.STEMS48_44K_DIM}), got {st_arr.shape!r}"
+            )
+        bt = getattr(beat_grid, "beat_times", None)
+        if bt is not None and len(bt) > 0:
+            if int(st_arr.shape[0]) != int(len(bt)):
+                raise ValueError(
+                    f"stems48 n_beats ({int(st_arr.shape[0])}) does not match "
+                    f"beat_grid.n_beats ({int(len(bt))}); pass beat_grid-aligned stems48."
+                )
+            # stems48 row 0 starts at beat_times[0], whereas times_to_beats() anchors beat 0 at downbeat[0]
+            stems_beats = np.asarray(
+                beat_grid.times_to_beats(t, anchor_time_sec=float(bt[0])),
+                dtype=np.float64,
+            )
+        else:
+            stems_beats = beats
+        st_feats = feat.extract_stems48_step_features(st_arr, stems_beats)
         s_t = torch.from_numpy(st_feats)[None].to(dev, dtype=r_t.dtype)
 
     valid = torch.ones((1, n), dtype=torch.bool, device=dev)

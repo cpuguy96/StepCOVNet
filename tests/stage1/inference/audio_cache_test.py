@@ -1,9 +1,13 @@
 from __future__ import annotations
 
+import pathlib
 import types
+from unittest import mock
 
 import numpy as np
 
+from stepcovnet import beat_tracking
+from stepcovnet.slot48 import stems48
 from stepcovnet.stage1.inference import audio_cache, ensemble
 
 
@@ -561,3 +565,78 @@ def test_extract_optional_features_and_ssl_caches(tmp_path) -> None:
             )
             is not None
         )
+
+
+def test_resolve_beat_synced_stems48_44k_blocks_gt_sidecar_and_reuses_phase1_cache(
+    tmp_path: pathlib.Path,
+) -> None:
+    audio_path = tmp_path / "track.ogg"
+    audio_path.write_bytes(b"fake")
+    gt_sidecar = np.full((4, 48, 36), 9.0, dtype=np.float16)
+    np.save(tmp_path / "track.stems48_44k.npy", gt_sidecar)
+
+    pred_grid = beat_tracking.BeatGrid(
+        beat_times=np.array([0.0, 0.5, 1.0, 1.5], dtype=np.float64),
+        downbeat_times=np.array([0.0], dtype=np.float64),
+        bpm=120.0,
+        tracker="beat_this",
+    )
+    oracle_grid = beat_tracking.BeatGrid(
+        beat_times=np.array([0.0, 0.5, 1.0, 1.5], dtype=np.float64),
+        downbeat_times=np.array([0.0], dtype=np.float64),
+        bpm=120.0,
+        tracker="oracle",
+    )
+    live_frames = np.full((200, 36), 2.5, dtype=np.float32)
+    live_times = np.linspace(0.0, 2.0, 200, dtype=np.float64)
+
+    with (
+        audio_cache.song_phase1_cache_scope(),
+        mock.patch.object(
+            stems48,
+            "extract_stems48_44k_frame_features",
+            return_value=(live_frames, live_times),
+            autospec=True,
+        ) as ext_mock,
+    ):
+        # Predicted BeatGrid MUST NEVER read GT-grid .stems48_44k.npy even with use_mert_cache=True.
+        out1 = audio_cache.resolve_beat_synced_stems48_44k(
+            str(audio_path),
+            pred_grid,
+            use_mert_cache=True,
+            is_oracle_grid=False,
+        )
+        # Second call inside the same phase1 scope must reuse cached frame features.
+        out2 = audio_cache.resolve_beat_synced_stems48_44k(
+            str(audio_path),
+            pred_grid,
+            use_mert_cache=True,
+            is_oracle_grid=False,
+        )
+        assert ext_mock.call_count == 1
+        assert out1.shape == (4, 48, 36)
+        assert out1.dtype == np.float16
+        np.testing.assert_allclose(out1, 2.5, atol=1e-2)
+        np.testing.assert_array_equal(out1, out2)
+
+        # Verified Oracle grid with use_mert_cache=True reuses matching sidecar directly.
+        out_oracle = audio_cache.resolve_beat_synced_stems48_44k(
+            str(audio_path),
+            oracle_grid,
+            use_mert_cache=True,
+        )
+        assert ext_mock.call_count == 1
+        np.testing.assert_allclose(out_oracle, 9.0, atol=1e-2)
+
+        # Mismatched Oracle sidecar shape falls back to live extraction (420->427).
+        np.save(
+            tmp_path / "track.stems48_44k.npy",
+            np.zeros((2, 48, 36), dtype=np.float16),
+        )
+        out_mismatch = audio_cache.resolve_beat_synced_stems48_44k(
+            str(audio_path),
+            oracle_grid,
+            use_mert_cache=True,
+        )
+        assert out_mismatch.shape == (4, 48, 36)
+        np.testing.assert_allclose(out_mismatch, 2.5, atol=1e-2)

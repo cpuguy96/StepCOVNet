@@ -734,5 +734,103 @@ class E2eStage1Cache:
             return
         _atomic_save_npy(path, arr)
 
+    def _stems48_44k_path(
+        self,
+        *,
+        song_key: str,
+        beat_mode: str,
+        beat_grid_digest: str = "",
+        beat_times: np.ndarray | collections.abc.Sequence[float] | None = None,
+    ) -> pathlib.Path | None:
+        if self.cache_dir is None:
+            return None
+        resolved_grid_digest = _resolve_beat_grid_digest(
+            beat_grid_digest=beat_grid_digest,
+            beat_times=beat_times,
+        )
+        parts = [song_key, beat_mode, "stems48_44k_v1"]
+        if resolved_grid_digest:
+            parts.append(resolved_grid_digest)
+        digest = types.hash_cache_key(parts)
+        return self.cache_dir / "stems48_44k" / f"{digest}.npy"
+
+    def load_stems48_44k(
+        self,
+        *,
+        song_key: str,
+        beat_mode: str,
+        beat_grid_digest: str = "",
+        beat_times: np.ndarray | collections.abc.Sequence[float] | None = None,
+    ) -> np.ndarray | None:
+        """Load cached ``(n_beats, 48, 36)`` beat-grid-aligned 44.1 kHz stems48.
+
+        Args:
+            song_key: Unique song identifier.
+            beat_mode: Evaluation mode name.
+            beat_grid_digest: Optional precomputed beat-grid digest.
+            beat_times: Optional beat timestamps hashed when ``beat_grid_digest`` is empty.
+
+        Returns:
+            Float16 array ``(n_beats, 48, 36)``, or ``None`` on cache miss.
+        """
+        path = self._stems48_44k_path(
+            song_key=song_key,
+            beat_mode=beat_mode,
+            beat_grid_digest=beat_grid_digest,
+            beat_times=beat_times,
+        )
+        if path is None or not path.is_file():
+            self.cache_misses += 1
+            return None
+        try:
+            arr = np.asarray(np.load(path, allow_pickle=False), dtype=np.float16)
+        except (OSError, ValueError, EOFError):
+            self.cache_misses += 1
+            return None
+        expected_beats = None if beat_times is None else int(len(beat_times))
+        if (
+            arr.ndim != 3
+            or int(arr.shape[1]) != 48
+            or int(arr.shape[2]) != 36
+            or (expected_beats is not None and int(arr.shape[0]) != expected_beats)
+        ):
+            self.cache_misses += 1
+            return None
+        self.cache_hits += 1
+        return arr
+
+    def save_stems48_44k(
+        self,
+        stems48: np.ndarray,
+        *,
+        song_key: str,
+        beat_mode: str,
+        beat_grid_digest: str = "",
+        beat_times: np.ndarray | collections.abc.Sequence[float] | None = None,
+    ) -> None:
+        """Persist beat-grid-aligned ``(n_beats, 48, 36)`` 44.1 kHz stems48 to cache.
+
+        Args:
+            stems48: Beat-aligned 36-ch 44.1 kHz stems array.
+            song_key: Unique song identifier.
+            beat_mode: Evaluation mode name.
+            beat_grid_digest: Optional precomputed beat-grid digest.
+            beat_times: Optional beat timestamps hashed when ``beat_grid_digest`` is empty.
+        """
+        arr = np.asarray(stems48, dtype=np.float16)
+        if arr.ndim != 3 or int(arr.shape[1]) != 48 or int(arr.shape[2]) != 36:
+            return
+        if beat_times is not None and int(arr.shape[0]) != int(len(beat_times)):
+            return
+        path = self._stems48_44k_path(
+            song_key=song_key,
+            beat_mode=beat_mode,
+            beat_grid_digest=beat_grid_digest,
+            beat_times=beat_times,
+        )
+        if path is None:
+            return
+        _atomic_save_npy(path, arr)
+
 
 __all__ = ["E2eStage1Cache", "extend_onset_fingerprint"]

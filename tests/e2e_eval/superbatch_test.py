@@ -403,7 +403,15 @@ class SuperbatchTest(unittest.TestCase):
             charts=(chart,),
         )
         counts["e2e"]["pack/s2"] = []
+        from stepcovnet.stage1 import inference as stage1_inference
+
         with (
+            mock.patch.object(
+                stage1_inference,
+                "load_or_extract_mert_for_audio",
+                return_value=np.zeros((10, 4), dtype=np.float16),
+                autospec=True,
+            ),
             mock.patch.object(
                 generator,
                 "decode_pack_arrows_for_onsets",

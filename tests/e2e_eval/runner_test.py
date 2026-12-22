@@ -838,3 +838,198 @@ class RunnerTest(unittest.TestCase):
                 modes=(types.MODE_E2E,),
                 device="cuda",
             )
+
+    def test_stage2a_stems48_live_handoff_pipeline_and_mixed_sweep(self) -> None:
+        import dataclasses
+        import pathlib
+        import tempfile
+
+        from stepcovnet.stage1 import inference as stage1_inference
+        from stepcovnet.stage2 import kind_planner as kp
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            audio_p = root / "demo.ogg"
+            audio_p.write_bytes(b"fake")
+            np.save(
+                root / "demo.muq.npy",
+                np.random.default_rng(3).standard_normal((250, 16)).astype(np.float16),
+            )
+            # Poisoned GT-grid sidecar on disk must NEVER be read in e2e mode.
+            np.save(
+                root / "demo.stems48_44k.npy",
+                np.full((6, 48, 36), 99.0, dtype=np.float16),
+            )
+
+            cfg_opt1 = kp.KindPlannerConfig(
+                d_model=16,
+                n_heads=4,
+                n_layers=1,
+                ffn_mult=2,
+                conv_kernel=3,
+                use_stems48=False,
+                muq_dim=32,
+            )
+            ckpt_opt1 = root / "opt1.pt"
+            torch.save(
+                {
+                    "model_state_dict": kp.BidirectionalNoteKindPlanner(
+                        cfg_opt1
+                    ).state_dict(),
+                    "model_cfg": dataclasses.asdict(cfg_opt1),
+                },
+                ckpt_opt1,
+            )
+
+            cfg_opt12 = kp.KindPlannerConfig(
+                d_model=16,
+                n_heads=4,
+                n_layers=1,
+                ffn_mult=2,
+                conv_kernel=3,
+                use_stems48=True,
+                muq_dim=32,
+                stems_dim=180,
+            )
+            ckpt_opt12 = root / "opt12.pt"
+            torch.save(
+                {
+                    "model_state_dict": kp.BidirectionalNoteKindPlanner(
+                        cfg_opt12
+                    ).state_dict(),
+                    "model_cfg": dataclasses.asdict(cfg_opt12),
+                },
+                ckpt_opt12,
+            )
+
+            pred_grid = beat_tracking.BeatGrid(
+                beat_times=np.arange(0.25, 3.25, 0.5, dtype=np.float64),
+                downbeat_times=np.array([0.75, 2.75], dtype=np.float64),
+                bpm=120.0,
+                tracker="beat_this",
+            )
+            gt_times = np.array([0.75, 1.25, 1.75, 2.25], dtype=np.float64)
+            chart = types.E2eChartGroundTruth(
+                song_key="pack/demo",
+                normalized_id="demo_hard",
+                difficulty="hard",
+                meter=9,
+                target_density=1.0,
+                n_gt_beats=6,
+                gt_times_sec=gt_times,
+                gt_beats=np.array([0.0, 1.0, 2.0, 3.0], dtype=np.float64),
+                gt_arrow_codes=np.array([1, 2, 4, 8], dtype=np.int64),
+            )
+            song = types.E2eSongGroup(
+                song_key="pack/demo",
+                normalized_id="demo",
+                audio_path=str(audio_p),
+                oracle_grid=pred_grid,
+                gt_bpm=120.0,
+                charts=(chart,),
+            )
+            preloaded = generator.PreloadedSelectionAudio(
+                sel_pair=None,
+                sel_ens=None,
+                song_audio=None,
+                song_audio_map=None,
+            )
+            live_stems = np.full((6, 48, 36), 1.25, dtype=np.float16)
+            seen_hold_priors: list[list[np.ndarray | None]] = []
+
+            def _fake_decode(specs, **_kw):
+                seen_hold_priors.append(list(_kw.get("s1_hold_start_probs", [])))
+                return [
+                    (
+                        np.asarray(s[0], dtype=np.float64),
+                        np.ones(len(s[0]), dtype=np.int64),
+                    )
+                    for s in specs
+                ]
+
+            cache_dir = root / "s1_cache"
+            with (
+                mock.patch.object(
+                    stage_helpers,
+                    "resolve_grid_for_mode",
+                    return_value=pred_grid,
+                    autospec=True,
+                ),
+                mock.patch.object(
+                    stage_helpers,
+                    "resolve_song_onsets_for_mode",
+                    return_value=[gt_times],
+                    autospec=True,
+                ),
+                mock.patch.object(
+                    stage1_inference,
+                    "resolve_beat_synced_stems48_44k",
+                    return_value=live_stems,
+                    autospec=True,
+                ) as stems_mock,
+                mock.patch.object(
+                    generator,
+                    "preload_selection_audio_for_song",
+                    return_value=preloaded,
+                    autospec=True,
+                ),
+                mock.patch.object(
+                    generator,
+                    "decode_pack_arrows_for_onsets",
+                    side_effect=_fake_decode,
+                    autospec=True,
+                ),
+            ):
+                # 1) Cold pipeline run computes live predicted-grid stems48_44k with is_oracle_grid=False.
+                rep = runner.evaluate_e2e_pipeline(
+                    [song],
+                    onset_model=object(),
+                    arrow_model=object(),
+                    modes=(types.MODE_E2E,),
+                    decoding=types.E2eDecodingConfig(
+                        selection_kind_planner_path=str(ckpt_opt12),
+                        selection_s1_hold_prior_alpha=5.0,
+                        s1_hold_end_alpha=2.5,
+                        selection_s1_jump_prior_alpha=3.0,
+                    ),
+                    cache_dir=cache_dir,
+                    device="cpu",
+                )
+                self.assertEqual(rep["n_songs"], 1)
+                self.assertEqual(stems_mock.call_count, 1)
+                self.assertIs(stems_mock.call_args.kwargs["is_oracle_grid"], False)
+
+                # 2) Mixed sweep comparing Option 1 vs Option 1+2 hits cached stems48_44k (0 extra calls)
+                # and delivers distinct Stage-2A priors to each arm.
+                seen_hold_priors.clear()
+                reps = runner.evaluate_e2e_decoding_sweep(
+                    [song],
+                    onset_model=object(),
+                    arrow_model=object(),
+                    decoding_configs=[
+                        types.E2eDecodingConfig(
+                            selection_kind_planner_path=str(ckpt_opt1),
+                            selection_s1_hold_prior_alpha=5.0,
+                            s1_hold_end_alpha=2.5,
+                            selection_s1_jump_prior_alpha=3.0,
+                        ),
+                        types.E2eDecodingConfig(
+                            selection_kind_planner_path=str(ckpt_opt12),
+                            selection_s1_hold_prior_alpha=5.0,
+                            s1_hold_end_alpha=2.5,
+                            selection_s1_jump_prior_alpha=3.0,
+                        ),
+                    ],
+                    modes=(types.MODE_E2E,),
+                    cache_dir=cache_dir,
+                    device="cpu",
+                )
+                self.assertEqual(len(reps), 2)
+                self.assertEqual(stems_mock.call_count, 1)
+                self.assertEqual(len(seen_hold_priors), 1)
+                self.assertEqual(len(seen_hold_priors[0]), 2)
+                p_arm0, p_arm1 = seen_hold_priors[0]
+                self.assertIsNotNone(p_arm0)
+                self.assertIsNotNone(p_arm1)
+                assert p_arm0 is not None and p_arm1 is not None
+                self.assertFalse(np.allclose(p_arm0, p_arm1))

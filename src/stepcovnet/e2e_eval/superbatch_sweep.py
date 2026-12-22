@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import collections.abc
+import pathlib
 import time
 from typing import Any
 
@@ -10,7 +11,45 @@ import numpy as np
 
 from stepcovnet import beat_tracking, generator
 from stepcovnet.e2e_eval import scoring, types
+from stepcovnet.stage1 import inference as stage1_inference
 from stepcovnet.stage2 import kind_planner
+from stepcovnet.stage2 import kind_planner_features as kp_feat
+
+
+def resolve_song_muq_for_kind_planner(
+    preloaded: generator.PreloadedSelectionAudio | None,
+    audio_path: str,
+    *,
+    use_mert_cache: bool,
+) -> np.ndarray | None:
+    """Resolve 100 Hz song MuQ features from preloaded Stage-2 audio or SSL cache."""
+    if preloaded is not None:
+        audio_map = getattr(preloaded, "song_audio_map", None)
+        if isinstance(audio_map, dict):
+            mapped = audio_map.get(("mert", ".muq.npy"))
+            if mapped is not None:
+                return mapped
+        sel_pair = getattr(preloaded, "sel_pair", None)
+        song_audio = getattr(preloaded, "song_audio", None)
+        if sel_pair is not None and song_audio is not None:
+            ds = getattr(sel_pair[1], "dataset", None)
+            if (
+                ds is not None
+                and getattr(ds, "audio_feature_type", None) == "mert"
+                and str(getattr(ds, "mert_file_suffix", "") or "").strip() == ".muq.npy"
+                and not str(getattr(ds, "secondary_mert_file_suffix", "") or "").strip()
+            ):
+                return song_audio
+    if kp_feat.resolve_muq_path(audio_path) is not None:
+        return None
+    return np.asarray(
+        stage1_inference.load_or_extract_mert_for_audio(
+            audio_path,
+            mert_cache_suffix=".muq.npy",
+            use_mert_cache=use_mert_cache,
+        ),
+        dtype=np.float32,
+    )
 
 
 def cand_decoding_overrides(cfg: types.E2eDecodingConfig) -> dict[str, Any]:
@@ -90,6 +129,10 @@ def evaluate_sweep_superbatch_impl(
         str, collections.abc.Mapping[str, list[np.ndarray | None]]
     ]
     | None = None,
+    stems48_44k_by_song: collections.abc.Mapping[
+        str, collections.abc.Mapping[str, np.ndarray | None]
+    ]
+    | None = None,
     score_fn: Any,
 ) -> tuple[float, int, int, int, float]:
     """Decode and score 1+ songs across all sweep candidates in packed super-batches."""
@@ -139,9 +182,27 @@ def evaluate_sweep_superbatch_impl(
             if slot_probs_by_song is not None
             else None
         )
+        song_stems48_by_mode = (
+            stems48_44k_by_song.get(song.song_key)
+            if stems48_44k_by_song is not None
+            else None
+        )
+        any_planner = any(bool(c.selection_kind_planner_path) for c in decoding_configs)
+        song_muq = (
+            resolve_song_muq_for_kind_planner(
+                preloaded, song.audio_path, use_mert_cache=base_cfg.use_mert_cache
+            )
+            if any_planner
+            else None
+        )
         for mode in modes:
             grid = grids_by_mode[mode]
             chart_onsets = onsets_by_mode[mode]
+            mode_stems48 = (
+                song_stems48_by_mode.get(mode)
+                if song_stems48_by_mode is not None
+                else None
+            )
             mode_holds = (
                 song_holds_by_mode.get(mode) if song_holds_by_mode is not None else None
             )
@@ -184,18 +245,33 @@ def evaluate_sweep_superbatch_impl(
                     if (sp_raw is not None and int(sp_raw.shape[0]) == int(onsets.size))
                     else None
                 )
-                if base_cfg.selection_kind_planner_path:
-                    hp_i, he_i, jp_i = kind_planner.predict_chart_kind_priors(
-                        base_cfg.selection_kind_planner_path,
-                        times_sec=onsets,
-                        beat_grid=grid,
-                        audio_path=song.audio_path,
-                        difficulty=chart.difficulty,
-                        meter=chart.meter,
-                        target_density=chart.target_density,
-                    )
+                planner_priors_cache: dict[
+                    str, tuple[np.ndarray, np.ndarray, np.ndarray]
+                ] = {}
                 for c_idx, cand_seeds in enumerate(seeds_per_cand):
                     cand_ovr = cand_ovrs[c_idx]
+                    cand_planner_path = decoding_configs[
+                        c_idx
+                    ].selection_kind_planner_path
+                    if cand_planner_path:
+                        planner_key = str(pathlib.Path(cand_planner_path).resolve())
+                        cached_priors = planner_priors_cache.get(planner_key)
+                        if cached_priors is None:
+                            cached_priors = kind_planner.predict_chart_kind_priors(
+                                cand_planner_path,
+                                times_sec=onsets,
+                                beat_grid=grid,
+                                audio_path=song.audio_path,
+                                difficulty=chart.difficulty,
+                                meter=chart.meter,
+                                target_density=chart.target_density,
+                                stems48=mode_stems48,
+                                song_muq=song_muq,
+                            )
+                            planner_priors_cache[planner_key] = cached_priors
+                        cand_hp, cand_he, cand_jp = cached_priors
+                    else:
+                        cand_hp, cand_he, cand_jp = hp_i, he_i, jp_i
                     for seed_val in cand_seeds:
                         flat_specs.append(
                             (
@@ -209,9 +285,9 @@ def evaluate_sweep_superbatch_impl(
                         flat_seeds.append(int(seed_val) + chart_idx)
                         flat_audio_paths.append(song.audio_path)
                         flat_preloaded.append(preloaded)
-                        flat_holds.append(hp_i)
-                        flat_hold_ends.append(he_i)
-                        flat_jumps.append(jp_i)
+                        flat_holds.append(cand_hp)
+                        flat_hold_ends.append(cand_he)
+                        flat_jumps.append(cand_jp)
                         flat_slots.append(sp_i)
                         flat_decoding.append(cand_ovr)
                         flat_cand_idx.append(c_idx)

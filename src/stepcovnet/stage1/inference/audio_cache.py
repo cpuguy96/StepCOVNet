@@ -40,6 +40,7 @@ __all__ = [
     "needs_struct_bar",
     "prepare_beat_mert_for_onset_model",
     "prepare_beat_ssl_for_onset_model",
+    "resolve_beat_synced_stems48_44k",
     "resolve_member_mert_suffix",
     "resolve_member_secondary_mert_suffix",
     "resolve_member_ssl_cache_key",
@@ -379,6 +380,74 @@ def _can_reuse_oracle_sidecar(
     return str(getattr(grid, "tracker", "")).strip().lower() == "oracle"
 
 
+def resolve_beat_synced_stems48_44k(
+    audio_path: str,
+    grid: beat_grid_mod.BeatGrid,
+    *,
+    device: torch.device | str | None = None,
+    use_mert_cache: bool = False,
+    is_oracle_grid: bool | None = None,
+    stems_suffix: str = ddcl_structure.STRUCT_STEMS_CACHE_SUFFIX,
+    dtype: Any = np.float16,
+) -> np.ndarray:
+    """Resolve beat-synced 36-ch 44.1 kHz ``stems48`` aligned strictly to ``grid``.
+
+    Reuses a sibling ``.stems48_44k.npy`` sidecar only when
+    ``use_mert_cache=True``, ``grid`` is verified as an Oracle grid, and the
+    sidecar matches ``(grid.n_beats, 48, 36)`` exactly. Otherwise computes live
+    from frame-level features (reusing the active Phase-1 Demucs frame cache
+    when populated) aligned to ``grid.beat_times_with_end``.
+
+    Args:
+        audio_path: Path to the song audio file.
+        grid: Predicted or oracle :class:`beat_grid_mod.BeatGrid`.
+        device: Optional torch device for live HDemucs extraction.
+        use_mert_cache: Allow Oracle-grid sidecar reuse when True.
+        is_oracle_grid: Optional explicit override for Oracle-grid eligibility.
+        stems_suffix: Sidecar suffix for verified Oracle-grid reuse.
+        dtype: Output NumPy dtype (default ``np.float16``).
+
+    Returns:
+        Array of shape ``(grid.n_beats, 48, 36)`` cast to ``dtype``.
+    """
+    audio_p = pathlib.Path(audio_path)
+    if _can_reuse_oracle_sidecar(
+        grid, use_mert_cache=use_mert_cache, is_oracle_grid=is_oracle_grid
+    ):
+        stems_path = audio_p.with_suffix(stems_suffix)
+        if stems_path.is_file():
+            loaded = np.load(stems_path, allow_pickle=False)
+            if (
+                loaded.ndim == 3
+                and int(loaded.shape[0]) == int(grid.n_beats)
+                and int(loaded.shape[1]) == 48
+                and int(loaded.shape[2]) == stems48.STEMS48_44K_FEATURE_DIM
+            ):
+                return loaded.astype(dtype, copy=False)
+    fn = stems48.compute_beat_synced_stems48_44k_features
+    if getattr(fn, "__module__", "") == stems48.__name__ and audio_p.is_file():
+        phase1_cache = get_active_phase1_audio_cache()
+        if phase1_cache is not None:
+            st_cache = phase1_cache.setdefault("stems48_44k_frames", {})
+            cached_frames = st_cache.get(str(audio_path))
+            if cached_frames is None:
+                cached_frames = stems48.extract_stems48_44k_frame_features(
+                    audio_path,
+                    device=device,
+                )
+                st_cache[str(audio_path)] = cached_frames
+            feats, f_times = cached_frames
+            return stems48.align_stems48_features_to_beats(
+                feats, f_times, grid.beat_times_with_end
+            ).astype(dtype, copy=False)
+        return fn(
+            audio_path,
+            grid.beat_times_with_end,
+            device=device,
+        ).astype(dtype, copy=False)
+    return fn(audio_path, grid.beat_times_with_end).astype(dtype, copy=False)
+
+
 def extract_optional_stems48_44k(
     audio_path: str,
     grid: beat_grid_mod.BeatGrid,
@@ -398,42 +467,15 @@ def extract_optional_stems48_44k(
     """
     if not needs_stems48_44k_transient(itgpt_model):
         return None
-    audio_p = pathlib.Path(audio_path)
-    if _can_reuse_oracle_sidecar(
-        grid, use_mert_cache=use_mert_cache, is_oracle_grid=is_oracle_grid
-    ):
-        stems_path = audio_p.with_suffix(stems_suffix)
-        if stems_path.is_file():
-            loaded = np.load(stems_path, allow_pickle=False)
-            if (
-                loaded.ndim == 3
-                and int(loaded.shape[0]) == int(grid.n_beats)
-                and int(loaded.shape[1]) == 48
-                and int(loaded.shape[2]) == stems48.STEMS48_44K_FEATURE_DIM
-            ):
-                return loaded.astype(np.float32, copy=False)
-    fn = stems48.compute_beat_synced_stems48_44k_features
-    if getattr(fn, "__module__", "") == stems48.__name__ and audio_p.is_file():
-        phase1_cache = get_active_phase1_audio_cache()
-        if phase1_cache is not None:
-            st_cache = phase1_cache.setdefault("stems48_44k_frames", {})
-            cached_frames = st_cache.get(str(audio_path))
-            if cached_frames is None:
-                cached_frames = stems48.extract_stems48_44k_frame_features(
-                    audio_path,
-                    device=device,
-                )
-                st_cache[str(audio_path)] = cached_frames
-            feats, f_times = cached_frames
-            return stems48.align_stems48_features_to_beats(
-                feats, f_times, grid.beat_times_with_end
-            ).astype(np.float32)
-        return fn(
-            audio_path,
-            grid.beat_times_with_end,
-            device=device,
-        ).astype(np.float32)
-    return fn(audio_path, grid.beat_times_with_end).astype(np.float32)
+    return resolve_beat_synced_stems48_44k(
+        audio_path,
+        grid,
+        device=device,
+        use_mert_cache=use_mert_cache,
+        is_oracle_grid=is_oracle_grid,
+        stems_suffix=stems_suffix,
+        dtype=np.float32,
+    )
 
 
 def extract_optional_beat_this_act(

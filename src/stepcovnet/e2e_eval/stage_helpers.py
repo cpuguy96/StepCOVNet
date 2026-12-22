@@ -645,6 +645,7 @@ def resolve_phase1_for_songs(
     out_jump_probs_by_song: dict[str, dict[str, list[np.ndarray | None]]] | None = None,
     out_slot_prob_grids_by_song: dict[str, dict[str, list[np.ndarray | None]]]
     | None = None,
+    out_stems48_44k_by_song: dict[str, dict[str, np.ndarray | None]] | None = None,
     beat_hmm_params: tuple[np.ndarray, np.ndarray, np.ndarray] | None = None,
 ) -> list[types.Phase2Item]:
     """Resolve BeatGrid + Stage-1 onsets for all songs before entering Stage-2."""
@@ -763,6 +764,7 @@ def resolve_phase1_for_songs(
             hold_ends_by_mode: dict[str, list[np.ndarray | None]] = {}
             jumps_by_mode: dict[str, list[np.ndarray | None]] = {}
             slot_grids_by_mode: dict[str, list[np.ndarray | None]] = {}
+            stems48_44k_by_mode: dict[str, np.ndarray | None] = {}
             song_bt = 0.0
             song_s1 = 0.0
             misses_before = int(cache.cache_misses)
@@ -829,6 +831,35 @@ def resolve_phase1_for_songs(
                         jumps_by_mode[mode] = mode_jumps
                     if mode_slot_grids is not None:
                         slot_grids_by_mode[mode] = mode_slot_grids
+                    if out_stems48_44k_by_song is not None:
+                        stems_arr = cache.load_stems48_44k(
+                            song_key=song.song_key,
+                            beat_mode=mode,
+                            beat_times=grid.beat_times,
+                        )
+                        if stems_arr is None:
+                            stems_arr = (
+                                stage1_inference.resolve_beat_synced_stems48_44k(
+                                    song.audio_path,
+                                    grid,
+                                    device=device,
+                                    use_mert_cache=decoding.use_mert_cache,
+                                    is_oracle_grid=(
+                                        mode
+                                        in (
+                                            types.MODE_ORACLE_GRID,
+                                            types.MODE_ORACLE_ONSETS,
+                                        )
+                                    ),
+                                )
+                            )
+                            cache.save_stems48_44k(
+                                stems_arr,
+                                song_key=song.song_key,
+                                beat_mode=mode,
+                                beat_times=grid.beat_times,
+                            )
+                        stems48_44k_by_mode[mode] = stems_arr
                     dt_s1 = time.monotonic() - t_s1
                     song_s1 += dt_s1
                     for target_timings in timings_targets:
@@ -855,6 +886,8 @@ def resolve_phase1_for_songs(
                 out_jump_probs_by_song[song.song_key] = jumps_by_mode
             if out_slot_prob_grids_by_song is not None:
                 out_slot_prob_grids_by_song[song.song_key] = slot_grids_by_mode
+            if out_stems48_44k_by_song is not None:
+                out_stems48_44k_by_song[song.song_key] = stems48_44k_by_mode
             phase1_items.append((song, grids_by_mode, onsets_by_mode))
     finally:
         if pending_prefetch is not None:

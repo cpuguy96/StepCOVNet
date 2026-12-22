@@ -357,7 +357,7 @@ def test_kind_planner_edge_cases_viterbi_and_stems_predict(
             meter=10,
             target_density=2.0,
             device="cpu",
-            stems48=np.zeros((2, 48, 36), dtype=np.float16),
+            stems48=np.zeros((real_grid.n_beats, 48, 36), dtype=np.float16),
         )
 
     audio_ok = tmp_path / "ok.ogg"
@@ -375,8 +375,187 @@ def test_kind_planner_edge_cases_viterbi_and_stems_predict(
         meter=10,
         target_density=2.0,
         device="cpu",
-        stems48=np.zeros((3, 48, 36), dtype=np.float16),
+        stems48=np.zeros((real_grid.n_beats, 48, 36), dtype=np.float16),
     )
     assert p_hs.shape == (3,)
     assert p_he.shape == (3,)
     assert p_jmp.shape == (3,)
+
+
+def test_kind_planner_requires_stems48_and_pickup_beat_alignment(
+    tmp_path: pathlib.Path,
+) -> None:
+    assert kp.kind_planner_requires_stems48(None) is False
+
+    audio_path = tmp_path / "pickup.ogg"
+    audio_path.write_bytes(b"")
+    muq = np.zeros((300, 16), dtype=np.float16)
+    np.save(tmp_path / "pickup.muq.npy", muq)
+
+    cfg_muq = kp.KindPlannerConfig(
+        d_model=16,
+        n_heads=4,
+        n_layers=1,
+        ffn_mult=2,
+        conv_kernel=3,
+        use_stems48=False,
+        muq_dim=32,
+    )
+    ckpt_muq = tmp_path / "muq_only.pt"
+    torch.save(
+        {
+            "model_state_dict": kp.BidirectionalNoteKindPlanner(cfg_muq).state_dict(),
+            "model_cfg": dataclasses.asdict(cfg_muq),
+        },
+        ckpt_muq,
+    )
+    assert kp.kind_planner_requires_stems48(ckpt_muq) is False
+
+    cfg_st = kp.KindPlannerConfig(
+        d_model=16,
+        n_heads=4,
+        n_layers=1,
+        ffn_mult=2,
+        conv_kernel=3,
+        use_stems48=True,
+        muq_dim=32,
+        stems_dim=180,
+    )
+    torch.manual_seed(0)
+    m_st = kp.BidirectionalNoteKindPlanner(cfg_st)
+    ckpt_st = tmp_path / "with_stems.pt"
+    torch.save(
+        {
+            "model_state_dict": m_st.state_dict(),
+            "model_cfg": dataclasses.asdict(cfg_st),
+        },
+        ckpt_st,
+    )
+    assert kp.kind_planner_requires_stems48(ckpt_st) is True
+
+    # Pickup grid: beat_times starts at 0.5s, first downbeat is beat index 2 (t=1.5s).
+    pickup_grid = beat_tracking.BeatGrid(
+        beat_times=np.arange(0.5, 4.5, 0.5, dtype=np.float64),
+        downbeat_times=np.array([1.5, 3.5], dtype=np.float64),
+        bpm=120.0,
+        tracker="beat_this",
+    )
+    times = np.array([1.5, 2.0, 2.5], dtype=np.float64)
+
+    # Wrong n_beats (e.g. GT-grid length mismatch) must fail closed.
+    with pytest.raises(ValueError, match="does not match beat_grid.n_beats"):
+        kp.predict_chart_kind_priors(
+            ckpt_st,
+            times_sec=times,
+            beat_grid=pickup_grid,
+            audio_path=audio_path,
+            difficulty="hard",
+            meter=10,
+            target_density=2.0,
+            device="cpu",
+            stems48=np.zeros((6, 48, 36), dtype=np.float16),
+        )
+
+    # Wrong channel shape must fail closed.
+    with pytest.raises(ValueError, match="Expected beat_grid-aligned stems48 shape"):
+        kp.predict_chart_kind_priors(
+            ckpt_st,
+            times_sec=times,
+            beat_grid=pickup_grid,
+            audio_path=audio_path,
+            difficulty="hard",
+            meter=10,
+            target_density=2.0,
+            device="cpu",
+            stems48=np.zeros((8, 48, 24), dtype=np.float16),
+        )
+
+    # Anchor alignment proof: t=1.5s is beat_times[2], NOT beat_times[0].
+    # Perturbing beat 0 alone (far before t=1.5s pre-window) must leave outputs identical,
+    # whereas perturbing beat 2 (at t=1.5s) must change the predictions.
+    stems_zero = np.zeros((8, 48, 36), dtype=np.float16)
+    stems_beat0 = stems_zero.copy()
+    stems_beat0[0, :24, :] = 5.0
+    stems_beat2 = stems_zero.copy()
+    stems_beat2[2, :24, :] = 5.0
+
+    p_zero = kp.predict_chart_kind_priors(
+        ckpt_st,
+        times_sec=times,
+        beat_grid=pickup_grid,
+        audio_path=audio_path,
+        difficulty="hard",
+        meter=10,
+        target_density=2.0,
+        device="cpu",
+        stems48=stems_zero,
+    )
+    p_b0 = kp.predict_chart_kind_priors(
+        ckpt_st,
+        times_sec=times,
+        beat_grid=pickup_grid,
+        audio_path=audio_path,
+        difficulty="hard",
+        meter=10,
+        target_density=2.0,
+        device="cpu",
+        stems48=stems_beat0,
+    )
+    p_b2 = kp.predict_chart_kind_priors(
+        ckpt_st,
+        times_sec=times,
+        beat_grid=pickup_grid,
+        audio_path=audio_path,
+        difficulty="hard",
+        meter=10,
+        target_density=2.0,
+        device="cpu",
+        stems48=stems_beat2,
+    )
+    for a, b in zip(p_zero, p_b0, strict=True):
+        np.testing.assert_allclose(a, b, atol=1e-6)
+    assert any(
+        not np.allclose(a, b, atol=1e-5) for a, b in zip(p_zero, p_b2, strict=True)
+    )
+
+    # Preloaded song_muq works even when no sibling .muq.npy exists on disk (e.g. raw OOD/user audio).
+    raw_audio = tmp_path / "no_sidecar.ogg"
+    raw_audio.write_bytes(b"")
+    p_preloaded = kp.predict_chart_kind_priors(
+        ckpt_muq,
+        times_sec=times,
+        beat_grid=pickup_grid,
+        audio_path=raw_audio,
+        difficulty="hard",
+        meter=10,
+        target_density=2.0,
+        device="cpu",
+        song_muq=muq,
+    )
+    for arr in p_preloaded:
+        assert arr.shape == (3,)
+        assert arr.dtype == np.float32
+        assert np.all((arr >= 0.0) & (arr <= 1.0))
+
+    # Empty beat_times fallback uses already-computed beats array directly (line 646).
+    import types as py_types
+
+    empty_bt_grid = py_types.SimpleNamespace(
+        beat_times=np.array([], dtype=np.float64),
+        downbeat_times=np.array([0.0], dtype=np.float64),
+        bpm=120.0,
+        times_to_beats=lambda t: np.asarray(t, dtype=np.float64) * 2.0,
+    )
+    p_fallback = kp.predict_chart_kind_priors(
+        ckpt_st,
+        times_sec=times,
+        beat_grid=empty_bt_grid,  # type: ignore[arg-type]
+        audio_path=raw_audio,
+        difficulty="hard",
+        meter=10,
+        target_density=2.0,
+        device="cpu",
+        stems48=stems_zero,
+        song_muq=muq,
+    )
+    assert all(arr.shape == (3,) for arr in p_fallback)
