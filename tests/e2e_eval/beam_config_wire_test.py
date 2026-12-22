@@ -457,3 +457,126 @@ def test_single_vs_batched_parity_and_default_zero_diff() -> None:
     )
     np.testing.assert_array_equal(p1f_b[0], p1f_s_a)
     np.testing.assert_array_equal(p1f_b[1], p1f_s_b)
+
+
+def test_solo_sweep_coalesces_into_single_batched_call_with_exact_parity() -> None:
+    torch.manual_seed(17)
+    exp = _tiny_exp()
+    mdl = models.build_selection_model(exp).eval()
+    onsets = np.linspace(0.5, 4.0, 10, dtype=np.float64)
+    grid = beat_tracking.BeatGrid(
+        beat_times=np.arange(0.0, 6.0, 0.5, dtype=np.float64),
+        downbeat_times=np.array([0.0, 2.0, 4.0], dtype=np.float64),
+        bpm=120.0,
+        tracker="beat_this",
+    )
+    loaded = selection_audio.PreloadedSelectionAudio(
+        sel_pair=(mdl, exp),
+        sel_ens=None,
+        song_audio=None,
+        song_audio_map=None,
+    )
+    ovrs = [
+        {"s1_hold_prior_alpha": 1.0, "s1_hold_prior_center": 0.4},
+        {"s1_hold_prior_alpha": 3.0, "s1_hold_prior_center": 0.4},
+        {
+            "s1_hold_prior_alpha": 3.0,
+            "s1_hold_prior_center": 0.4,
+            "s1_jump_prior_alpha": 2.0,
+        },
+        {
+            "s1_hold_prior_alpha": 5.0,
+            "s1_hold_prior_center": 0.4,
+            "s1_jump_prior_alpha": 3.0,
+        },
+    ]
+    hp = np.linspace(0.1, 0.9, 10, dtype=np.float32)
+    jp = np.linspace(0.2, 0.8, 10, dtype=np.float32)
+    base_kw = {
+        "loaded": loaded,
+        "bpm_per_idx": [120] * 4,
+        "grid_per_idx": [grid] * 4,
+        "seed_per_idx": [42] * 4,
+        "eff_chunk_size": 16,
+        "audio_path": "s.ogg",
+        "audio_paths": None,
+        "preloaded_audios": None,
+        "selection_precision": "fp32",
+        "compile_selection_step": False,
+        "selection_greedy": True,
+        "selection_temperature": 1.0,
+        "selection_top_p": 0.95,
+        "selection_kind_preserving_top_p": True,
+        "selection_hold_bias": 0.0,
+        "selection_rep_penalty": 1.07,
+        "selection_crossover_penalty": 0.0,
+        "selection_crossover_deadband": 0.0,
+        "selection_doublestep_penalty": 3.0,
+        "selection_hold_chain_penalty": 0.0,
+        "selection_streak_penalty": 0.0,
+        "selection_hold_dur_decode_weight": 0.0,
+        "selection_s1_hold_prior_alpha": 0.0,
+        "selection_s1_hold_prior_center": 0.5,
+        "default_jump_guard": "preserve_jump_odds",
+        "s1_hold_end_alpha": 0.0,
+        "s1_hold_end_center": 0.5,
+        "selection_s1_jump_prior_alpha": 0.0,
+        "selection_s1_jump_prior_center": 0.5,
+        "selection_s1_hold_rate_control": 0.0,
+        "selection_s1_hold_rc_gate": 0.0,
+        "selection_rate_control": False,
+        "selection_note_kind_temperature": 1.0,
+        "selection_weight_int8": False,
+        "h_la": 0,
+        "k_la": 4,
+        "mode_la": "mbr",
+        "margin_la": 0.0,
+    }
+    orig_fn = (
+        pack_decode_solo.selection_eval.generate_charts_ensemble_autoregressive_batched
+    )
+    call_batch_sizes: list[int] = []
+
+    def _spy(*a: object, **kw: object) -> object:
+        call_batch_sizes.append(len(a[1]))  # type: ignore[arg-type]
+        return orig_fn(*a, **kw)  # type: ignore[arg-type]
+
+    with mock.patch.object(
+        pack_decode_solo.selection_eval,
+        "generate_charts_ensemble_autoregressive_batched",
+        side_effect=_spy,
+        autospec=True,
+    ):
+        coalesced = pack_decode_solo.decode_pack_solo_chunks(
+            norm_specs=[(onsets, "hard", 8, 1.0)] * 4,
+            non_empty_indices=[0, 1, 2, 3],
+            resolved_bands=["v4"] * 4,
+            resolved_per_chart=ovrs,
+            cal_s1_holds=[hp] * 4,
+            norm_s1_hold_ends=[None] * 4,
+            norm_s1_slots=[None] * 4,
+            norm_s1_jumps=[jp] * 4,
+            results=[(np.zeros(0), np.zeros(0, dtype=np.int64))] * 4,
+            **base_kw,  # type: ignore[arg-type]
+        )
+    # Must coalesce all 4 distinct override arms into ONE single batched call
+    assert call_batch_sizes == [4]
+    # Exact parity against decoding each arm individually
+    for i, ovr in enumerate(ovrs):
+        solo_kw = dict(base_kw)
+        solo_kw["bpm_per_idx"] = [120]
+        solo_kw["grid_per_idx"] = [grid]
+        solo_kw["seed_per_idx"] = [42]
+        single = pack_decode_solo.decode_pack_solo_chunks(
+            norm_specs=[(onsets, "hard", 8, 1.0)],
+            non_empty_indices=[0],
+            resolved_bands=["v4"],
+            resolved_per_chart=[ovr],
+            cal_s1_holds=[hp],
+            norm_s1_hold_ends=[None],
+            norm_s1_slots=[None],
+            norm_s1_jumps=[jp],
+            results=[(np.zeros(0), np.zeros(0, dtype=np.int64))],
+            **solo_kw,  # type: ignore[arg-type]
+        )
+        np.testing.assert_array_equal(coalesced[i][1], single[0][1])

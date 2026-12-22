@@ -330,9 +330,128 @@ def decode_pack_solo_chunks(
     assert loaded.sel_pair is not None
     sel_model, sel_exp = loaded.sel_pair
     sel_dev = arrow_models.model_device(sel_model)
-    eff_precision, _ = selection_decode.resolve_selection_precision_and_compile(
-        sel_dev, selection_precision, compile_selection_step
+    eff_precision, eff_compile = (
+        selection_decode.resolve_selection_precision_and_compile(
+            sel_dev, selection_precision, compile_selection_step
+        )
     )
+
+    # Coalesce multi-arm sweeps (distinct per-chart overrides) into a single batched
+    # forward pass via generate_charts_ensemble_autoregressive_batched (matching the
+    # ensemble path) whenever hold_dur_decode_weight is disabled.
+    has_distinct_ovrs = (
+        resolved_per_chart is not None
+        and len(
+            {
+                tuple(sorted((resolved_per_chart[i] or {}).items()))
+                for i in non_empty_indices
+            }
+        )
+        > 1
+    )
+    any_hold_dur_w = float(selection_hold_dur_decode_weight) != 0.0 or (
+        resolved_per_chart is not None
+        and any(
+            float((resolved_per_chart[i] or {}).get("hold_dur_decode_weight", 0.0))
+            != 0.0
+            for i in non_empty_indices
+        )
+    )
+    if has_distinct_ovrs and not any_hold_dur_w and resolved_per_chart is not None:
+        band_groups: dict[str, list[int]] = {}
+        for orig_idx in non_empty_indices:
+            band_groups.setdefault(resolved_bands[orig_idx], []).append(orig_idx)
+        for band_mode, group_indices in band_groups.items():
+            with sampling.rate_control_bands_scope(band_mode):
+                for start in range(0, len(group_indices), eff_chunk_size):
+                    chunk_indices = group_indices[start : start + eff_chunk_size]
+                    charts = []
+                    for orig_idx in chunk_indices:
+                        row_ovr = resolved_per_chart[orig_idx] or {}
+                        ch = selection_audio.build_selection_chart_for_onsets(
+                            norm_specs[orig_idx][0],
+                            audio_path=(
+                                audio_paths[orig_idx]
+                                if audio_paths is not None
+                                else audio_path
+                            ),
+                            bpm=bpm_per_idx[orig_idx],
+                            beat_grid=grid_per_idx[orig_idx],
+                            difficulty=norm_specs[orig_idx][1],
+                            meter=norm_specs[orig_idx][2],
+                            target_density=norm_specs[orig_idx][3],
+                            song_audio=(
+                                preloaded_audios[orig_idx].song_audio
+                                if preloaded_audios is not None
+                                else loaded.song_audio
+                            ),
+                            s1_hold_start_probs=cal_s1_holds[orig_idx],
+                            s1_hold_end_probs=norm_s1_hold_ends[orig_idx],
+                            s1_jump_probs=(
+                                norm_s1_jumps[orig_idx]
+                                if norm_s1_jumps is not None
+                                else None
+                            ),
+                            motif_prior_alpha=float(
+                                row_ovr.get("motif_prior_alpha", selection_motif_alpha)
+                            ),
+                        )
+                        ch.s1_slot_probs = norm_s1_slots[orig_idx]
+                        charts.append(ch)
+                    codes_list = (
+                        selection_eval.generate_charts_ensemble_autoregressive_batched(
+                            [(sel_model, sel_exp)],
+                            [[ch] for ch in charts],
+                            [1.0],
+                            blend_mode="logits",
+                            device=sel_dev,
+                            greedy=selection_greedy,
+                            temperature=selection_temperature,
+                            top_p=selection_top_p,
+                            kind_preserving_top_p=selection_kind_preserving_top_p,
+                            hold_start_bias=selection_hold_bias,
+                            enforce_validity=True,
+                            repetition_penalty_base=selection_rep_penalty,
+                            crossover_penalty=selection_crossover_penalty,
+                            crossover_deadband=selection_crossover_deadband,
+                            doublestep_penalty=selection_doublestep_penalty,
+                            hold_chain_penalty=selection_hold_chain_penalty,
+                            streak_penalty=selection_streak_penalty,
+                            s1_hold_prior_alpha=selection_s1_hold_prior_alpha,
+                            s1_hold_prior_center=selection_s1_hold_prior_center,
+                            s1_hold_prior_jump_guard=default_jump_guard,
+                            s1_hold_end_alpha=s1_hold_end_alpha,
+                            s1_hold_end_center=s1_hold_end_center,
+                            s1_jump_prior_alpha=selection_s1_jump_prior_alpha,
+                            s1_jump_prior_center=selection_s1_jump_prior_center,
+                            s1_hold_rate_control=selection_s1_hold_rate_control,
+                            s1_hold_rc_gate=selection_s1_hold_rc_gate,
+                            note_kind_rate_control=selection_rate_control,
+                            note_kind_temperature=selection_note_kind_temperature,
+                            precision=eff_precision,
+                            compile_step=eff_compile,
+                            weight_int8=selection_weight_int8,
+                            hold_lookahead=h_la,
+                            mbr_beam=k_la,
+                            mbr_use_marginal=(mode_la == "mbr"),
+                            hold_lookahead_margin=margin_la,
+                            diverse_hold_states=diverse_hold_states_la,
+                            beam_config=beam_config,
+                            seeds=[
+                                seed_per_idx[orig_idx] for orig_idx in chunk_indices
+                            ],
+                            per_chart_decoding=[
+                                resolved_per_chart[orig_idx]
+                                for orig_idx in chunk_indices
+                            ],
+                        )
+                    )
+                    for k, orig_idx in enumerate(chunk_indices):
+                        results[orig_idx] = selection_audio.filter_nonzero_arrow_codes(
+                            charts[k].times_sec, codes_list[k]
+                        )
+        return results
+
     group_map: dict[tuple[str, tuple[tuple[str, Any], ...]], list[int]] = {}
     for orig_idx in non_empty_indices:
         rd = resolved_per_chart[orig_idx] if resolved_per_chart is not None else None

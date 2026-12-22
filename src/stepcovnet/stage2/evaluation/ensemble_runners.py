@@ -231,7 +231,9 @@ def setup_ensemble_runners(
                 fused_runner = None
     else:
         if compile_step and device.type == "cuda":
-            static_runners.evict_stale_fused_runners(None, loaded_models, device=device)
+            static_runners.evict_stale_fused_runners(
+                None, loaded_models, device=device, evict_static=False
+            )
             static_runners.evict_stale_static_runners(
                 loaded_models,
                 b_cnt=prep.b_cnt,
@@ -247,7 +249,9 @@ def setup_ensemble_runners(
 
     if fused_runner is None:
         if compile_step and device.type == "cuda" and m_cnt > 1:
-            static_runners.evict_stale_fused_runners(None, loaded_models, device=device)
+            static_runners.evict_stale_fused_runners(
+                None, loaded_models, device=device, evict_static=False
+            )
             static_runners.evict_stale_static_runners(
                 loaded_models,
                 b_cnt=prep.b_cnt,

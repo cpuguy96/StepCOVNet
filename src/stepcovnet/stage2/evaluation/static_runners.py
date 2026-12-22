@@ -503,6 +503,7 @@ def evict_stale_fused_runners(
     max_cached: int = 2,
     min_free_gb: float = 3.5,
     max_reserved_frac: float = 0.65,
+    evict_static: bool = True,
 ) -> int:
     """Keep up to ``max_cached`` LRU fused runners when VRAM allows and evict smaller buckets."""
     has_lru_headroom = _has_vram_headroom(
@@ -544,8 +545,12 @@ def evict_stale_fused_runners(
                 evicted_compiled = True
             evicted_fused += 1
         del popped
-    evicted_static = evict_stale_static_runners(
-        loaded_models, b_cnt=-1, bucket_len=-1, device=device
+    evicted_static = (
+        evict_stale_static_runners(
+            loaded_models, b_cnt=-1, bucket_len=-1, device=device
+        )
+        if evict_static
+        else 0
     )
     if evicted_fused > 0:
         STATIC_STEP_RUNNER_STATS["evictions"] += evicted_fused

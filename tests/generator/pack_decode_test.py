@@ -477,18 +477,21 @@ class PackDecodeTest(unittest.TestCase):
             song_audio_map=None,
         )
         seen_solo: list[float] = []
+        solo_calls = 0
 
         def _cap_solo(
-            _m: object, charts: list[object], _exp: object, **_kw: object
+            _ms: object, charts: list[list[object]], _ws: object, **_kw: object
         ) -> list[np.ndarray]:
+            nonlocal solo_calls
+            solo_calls += 1
             seen_solo.extend(
-                float(getattr(c, "motif_prior_alpha", -1.0)) for c in charts
+                float(getattr(v[0], "motif_prior_alpha", -1.0)) for v in charts
             )
             return [np.array([1, 4], dtype=np.int64) for _ in charts]
 
         with mock.patch.object(
             selection_eval,
-            "generate_charts_autoregressive_batched",
+            "generate_charts_ensemble_autoregressive_batched",
             side_effect=_cap_solo,
             autospec=True,
         ):
@@ -508,7 +511,8 @@ class PackDecodeTest(unittest.TestCase):
                     {"motif_prior_alpha": 1.5},
                 ],
             )
-        self.assertEqual(sorted(seen_solo), [0.0, 1.5])
+        self.assertEqual(solo_calls, 1)
+        self.assertEqual(seen_solo, [0.0, 1.5])
 
         ens_wrap = arrow_models.SelectionEnsembleArrowModelWrapper(
             members=(wrap_solo,), weights=(1.0,), blend_mode="probs"
