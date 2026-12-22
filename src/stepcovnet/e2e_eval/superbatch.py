@@ -364,7 +364,7 @@ def evaluate_superbatch_with_decoding(
                 )
                 post_i: np.ndarray | None = None
                 if cfg.selection_kind_planner_path:
-                    hp_i, he_i, jp_i, post_i = (
+                    s2a_hp, s2a_he, s2a_jp, post_i = (
                         kind_planner.predict_chart_kind_priors_and_posteriors(
                             cfg.selection_kind_planner_path,
                             times_sec=onsets,
@@ -377,6 +377,8 @@ def evaluate_superbatch_with_decoding(
                             song_muq=song_muq,
                         )
                     )
+                    if not cfg.keep_s1_priors_with_kind_planner():
+                        hp_i, he_i, jp_i = s2a_hp, s2a_he, s2a_jp
                 for seed_val in seed_list:
                     flat_specs.append(
                         (onsets, chart.difficulty, chart.meter, chart.target_density)
@@ -648,7 +650,7 @@ def evaluate_song_with_decoding(
             )
             post_i: np.ndarray | None = None
             if cfg.selection_kind_planner_path:
-                hp_i, he_i, jp_i, post_i = (
+                s2a_hp, s2a_he, s2a_jp, post_i = (
                     kind_planner.predict_chart_kind_priors_and_posteriors(
                         cfg.selection_kind_planner_path,
                         times_sec=onsets,
@@ -661,6 +663,8 @@ def evaluate_song_with_decoding(
                         song_muq=song_muq,
                     )
                 )
+                if not cfg.keep_s1_priors_with_kind_planner():
+                    hp_i, he_i, jp_i = s2a_hp, s2a_he, s2a_jp
             for seed_val in seed_list:
                 flat_specs.append(
                     (onsets, chart.difficulty, chart.meter, chart.target_density)

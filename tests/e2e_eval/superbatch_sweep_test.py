@@ -80,13 +80,22 @@ def test_evaluate_sweep_superbatch_empty_and_all_priors() -> None:
         charts=(chart,),
     )
     p2 = np.array([0.5, 0.5], dtype=np.float32)
+    s2a_p = np.array([0.8, 0.2], dtype=np.float32)
+    s2a_post = np.full((2, 5), 0.2, dtype=np.float32)
     onsets = np.array([0.5, 1.0], dtype=np.float64)
+    cfg_legacy = types.E2eDecodingConfig(selection_kind_planner_path="fake_planner.pt")
     timings2 = [
         {"stage2_s": 0.0, "mode_elapsed:e2e": 0.0},
         {"stage2_s": 0.0, "mode_elapsed:e2e": 0.0},
+        {"stage2_s": 0.0, "mode_elapsed:e2e": 0.0},
     ]
-    records2: list[dict[str, list[dict[str, object]]]] = [{"e2e": []}, {"e2e": []}]
+    records2: list[dict[str, list[dict[str, object]]]] = [
+        {"e2e": []},
+        {"e2e": []},
+        {"e2e": []},
+    ]
     counts2: list[dict[str, dict[str, list[tuple[int, float, int]]]]] = [
+        {"e2e": {}},
         {"e2e": {}},
         {"e2e": {}},
     ]
@@ -100,21 +109,24 @@ def test_evaluate_sweep_superbatch_empty_and_all_priors() -> None:
         mock.patch.object(
             kind_planner,
             "predict_chart_kind_priors_and_posteriors",
-            return_value=(p2, p2, p2, np.zeros((2, 5), dtype=np.float32)),
+            return_value=(s2a_p, s2a_p, s2a_p, s2a_post),
             autospec=True,
         ),
         mock.patch.object(
             generator,
             "decode_pack_arrows_for_onsets",
-            return_value=[(onsets, np.array([1, 4], dtype=np.int64))],
+            return_value=[
+                (onsets, np.array([1, 4], dtype=np.int64)),
+                (onsets, np.array([1, 4], dtype=np.int64)),
+            ],
             autospec=True,
         ) as mock_decode,
     ):
         res = superbatch_sweep.evaluate_sweep_superbatch_impl(
             [(song, {"e2e": grid}, {"e2e": [onsets]})],
             modes=("e2e",),
-            decoding_configs=(cfg, cfg),
-            seeds_per_cand=((42,), ()),
+            decoding_configs=(cfg, cfg_legacy, cfg),
+            seeds_per_cand=((42,), (42,), ()),
             preloaded_per_song=(preloaded,),
             arrow_model=object(),
             max_batch_size=8,
@@ -127,10 +139,26 @@ def test_evaluate_sweep_superbatch_empty_and_all_priors() -> None:
             slot_probs_by_song={"pack/s": {"e2e": [p2]}},
             score_fn=lambda *_a, **_kw: (2, 0.1),
         )
-    assert res[1:] == (1, 2, 2, 0.1)
-    assert "s1_hold_start_probs" in mock_decode.call_args.kwargs
-    assert "s1_hold_end_probs" in mock_decode.call_args.kwargs
-    assert "s1_jump_probs" in mock_decode.call_args.kwargs
+    assert res[1:] == (2, 2, 2, 0.1)
+    # Candidate 0 (pool_weight=0.4) keeps Stage-1 priors; candidate 1 (legacy) uses Stage-2A priors.
+    np.testing.assert_allclose(
+        mock_decode.call_args.kwargs["s1_hold_start_probs"][0], p2
+    )
+    np.testing.assert_allclose(
+        mock_decode.call_args.kwargs["s1_hold_start_probs"][1], s2a_p
+    )
+    np.testing.assert_allclose(mock_decode.call_args.kwargs["s1_hold_end_probs"][0], p2)
+    np.testing.assert_allclose(
+        mock_decode.call_args.kwargs["s1_hold_end_probs"][1], s2a_p
+    )
+    np.testing.assert_allclose(mock_decode.call_args.kwargs["s1_jump_probs"][0], p2)
+    np.testing.assert_allclose(mock_decode.call_args.kwargs["s1_jump_probs"][1], s2a_p)
+    np.testing.assert_allclose(
+        mock_decode.call_args.kwargs["stage2a_posteriors"][0], s2a_post
+    )
+    np.testing.assert_allclose(
+        mock_decode.call_args.kwargs["stage2a_posteriors"][1], s2a_post
+    )
     assert "s1_slot_probs" in mock_decode.call_args.kwargs
     assert "selection_kind_planner_logodds_beta" in mock_decode.call_args.kwargs
     assert "selection_kind_planner_pool_weight" in mock_decode.call_args.kwargs

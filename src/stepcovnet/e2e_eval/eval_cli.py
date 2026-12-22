@@ -538,6 +538,16 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
+        "--selection_kind_planner_keep_s1_priors",
+        action=argparse.BooleanOptionalAction,
+        default=False,
+        help=(
+            "Preserve Stage-1 (hold_start, hold_end, jump) priors instead of overwriting "
+            "them with Stage-2A probabilities when --selection_kind_planner_path is set "
+            "(also enabled automatically whenever pool_weight > 0 or logodds_beta > 0)."
+        ),
+    )
+    parser.add_argument(
         "--selection_motif_alpha",
         type=float,
         default=0.0,

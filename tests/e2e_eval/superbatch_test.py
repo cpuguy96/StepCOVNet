@@ -389,6 +389,10 @@ class SuperbatchTest(unittest.TestCase):
         hp = np.array([0.4, 0.6], dtype=np.float32)
         he = np.array([0.2, 0.8], dtype=np.float32)
         jp = np.array([0.1, 0.3], dtype=np.float32)
+        s2a_hp = np.array([0.75, 0.25], dtype=np.float32)
+        s2a_he = np.array([0.65, 0.35], dtype=np.float32)
+        s2a_jp = np.array([0.55, 0.45], dtype=np.float32)
+        s2a_post = np.full((2, 5), 0.2, dtype=np.float32)
         sp = np.array([0.9, 0.8], dtype=np.float32)
         decoded_pair = [
             (np.array([0.5, 1.0], dtype=np.float64), np.array([1, 4], dtype=np.int64)),
@@ -421,13 +425,14 @@ class SuperbatchTest(unittest.TestCase):
             mock.patch.object(
                 superbatch.kind_planner,
                 "predict_chart_kind_priors_and_posteriors",
-                return_value=(hp, he, jp, np.zeros((2, 5), dtype=np.float32)),
+                return_value=(s2a_hp, s2a_he, s2a_jp, s2a_post),
                 autospec=True,
             ) as mock_kp,
             superbatch.slot_probs_scope(
                 {"pack/s": {"e2e": [sp]}, "pack/s2": {"e2e": [sp]}}
             ),
         ):
+            # Calibrated pooling/logodds automatically preserves Stage-1 acoustic priors.
             cfg = types.E2eDecodingConfig(
                 selection_kind_planner_path="planner.pt",
                 selection_kind_planner_logodds_beta=0.3,
@@ -471,9 +476,10 @@ class SuperbatchTest(unittest.TestCase):
             )
             self.assertEqual(mock_kp.call_count, 2)
             kw_sb = mock_decode.call_args.kwargs
-            self.assertIn("s1_hold_start_probs", kw_sb)
-            self.assertIn("s1_hold_end_probs", kw_sb)
-            self.assertIn("s1_jump_probs", kw_sb)
+            np.testing.assert_allclose(kw_sb["s1_hold_start_probs"][0], hp)
+            np.testing.assert_allclose(kw_sb["s1_hold_end_probs"][0], he)
+            np.testing.assert_allclose(kw_sb["s1_jump_probs"][0], jp)
+            np.testing.assert_allclose(kw_sb["stage2a_posteriors"][0], s2a_post)
             self.assertIn("s1_slot_probs", kw_sb)
 
             mock_decode.reset_mock()
@@ -497,11 +503,92 @@ class SuperbatchTest(unittest.TestCase):
             )
             self.assertEqual(mock_kp.call_count, 1)
             kw_song = mock_decode.call_args.kwargs
-            self.assertIn("s1_hold_start_probs", kw_song)
-            self.assertIn("s1_jump_probs", kw_song)
+            np.testing.assert_allclose(kw_song["s1_hold_start_probs"][0], hp)
+            np.testing.assert_allclose(kw_song["s1_hold_end_probs"][0], he)
+            np.testing.assert_allclose(kw_song["s1_jump_probs"][0], jp)
+            np.testing.assert_allclose(kw_song["stage2a_posteriors"][0], s2a_post)
             self.assertIn("s1_slot_probs", kw_song)
             self.assertIn("selection_kind_planner_logodds_beta", kw_song)
             self.assertIn("selection_kind_planner_pool_weight", kw_song)
+
+            # Legacy mode (pool_weight=0, logodds_beta=0, keep_s1_priors=False) replaces
+            # s1_hold_start/end/jump probs with Stage-2A priors on both song & superbatch.
+            cfg_legacy = types.E2eDecodingConfig(
+                selection_kind_planner_path="planner.pt",
+            )
+            mock_decode.reset_mock()
+            mock_decode.return_value = decoded_pair
+            superbatch.evaluate_superbatch_with_decoding(
+                [
+                    (
+                        song,
+                        {"e2e": grid},
+                        {"e2e": [np.array([0.5, 1.0], dtype=np.float64)]},
+                    ),
+                    (
+                        song2,
+                        {"e2e": grid},
+                        {"e2e": [np.array([0.5, 1.0], dtype=np.float64)]},
+                    ),
+                ],
+                modes=("e2e",),
+                cfg=cfg_legacy,
+                seed_list=(42,),
+                preloaded_per_song=[preloaded, preloaded],
+                arrow_model=object(),
+                max_batch_size=16,
+                timings=timings,
+                records_by_mode=records,  # type: ignore[arg-type]
+                counts_by_mode=counts,
+                hold_probs_by_song={
+                    "pack/s": {"e2e": [hp]},
+                    "pack/s2": {"e2e": [hp]},
+                },
+                hold_end_probs_by_song={
+                    "pack/s": {"e2e": [he]},
+                    "pack/s2": {"e2e": [he]},
+                },
+                jump_probs_by_song={
+                    "pack/s": {"e2e": [jp]},
+                    "pack/s2": {"e2e": [jp]},
+                },
+            )
+            kw_sb_legacy = mock_decode.call_args.kwargs
+            np.testing.assert_allclose(kw_sb_legacy["s1_hold_start_probs"][0], s2a_hp)
+            np.testing.assert_allclose(kw_sb_legacy["s1_hold_end_probs"][0], s2a_he)
+            np.testing.assert_allclose(kw_sb_legacy["s1_jump_probs"][0], s2a_jp)
+            np.testing.assert_allclose(kw_sb_legacy["stage2a_posteriors"][0], s2a_post)
+
+            mock_decode.reset_mock()
+            mock_decode.return_value = decoded_pair[:1]
+            superbatch.evaluate_song_with_decoding(
+                song,
+                modes=("e2e",),
+                cfg=cfg_legacy,
+                seed_list=(42,),
+                grids_by_mode={"e2e": grid},
+                onsets_by_mode={"e2e": [np.array([0.5, 1.0], dtype=np.float64)]},
+                preloaded=preloaded,
+                arrow_model=object(),
+                timings=timings,
+                records_by_mode=records,  # type: ignore[arg-type]
+                counts_by_mode=counts,
+                hold_probs_by_mode={"e2e": [hp]},
+                hold_end_probs_by_mode={"e2e": [he]},
+                jump_probs_by_mode={"e2e": [jp]},
+            )
+            kw_song_legacy = mock_decode.call_args.kwargs
+            np.testing.assert_allclose(kw_song_legacy["s1_hold_start_probs"][0], s2a_hp)
+            np.testing.assert_allclose(kw_song_legacy["s1_hold_end_probs"][0], s2a_he)
+            np.testing.assert_allclose(kw_song_legacy["s1_jump_probs"][0], s2a_jp)
+
+            # Explicit keep_s1_priors=True preserves Stage-1 priors even when w=0, beta=0.
+            cfg_keep = types.E2eDecodingConfig(
+                selection_kind_planner_path="planner.pt",
+                selection_kind_planner_keep_s1_priors=True,
+            )
+            self.assertTrue(cfg_keep.keep_s1_priors_with_kind_planner())
+            self.assertFalse(cfg_legacy.keep_s1_priors_with_kind_planner())
 
             # Plain default config hits False branches for logodds_beta and pool_weight.
             mock_decode.reset_mock()

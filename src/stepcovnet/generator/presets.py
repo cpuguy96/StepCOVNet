@@ -75,6 +75,7 @@ VALID_DECODING_KEYS: frozenset[str] = frozenset(
         "selection_kind_planner_path",
         "selection_kind_planner_logodds_beta",
         "selection_kind_planner_pool_weight",
+        "selection_kind_planner_keep_s1_priors",
         "selection_s1_slot_prob_gate",
         "selection_s1_slot_prob_gate_width",
         "selection_s1_hold_rate_control",

@@ -461,6 +461,9 @@ def main(argv: Sequence[str] | None = None) -> int:
                 sampling.DEFAULT_S2A_POOL_WEIGHT,
             )
         ),
+        selection_kind_planner_keep_s1_priors=bool(
+            getattr(args, "selection_kind_planner_keep_s1_priors", False)
+        ),
         selection_motif_alpha=float(args.selection_motif_alpha),
         selection_s1_slot_prob_gate=float(args.selection_s1_slot_prob_gate),
         selection_s1_slot_prob_gate_width=float(args.selection_s1_slot_prob_gate_width),

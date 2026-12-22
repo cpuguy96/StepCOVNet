@@ -253,9 +253,8 @@ def evaluate_sweep_superbatch_impl(
                 ] = {}
                 for c_idx, cand_seeds in enumerate(seeds_per_cand):
                     cand_ovr = cand_ovrs[c_idx]
-                    cand_planner_path = decoding_configs[
-                        c_idx
-                    ].selection_kind_planner_path
+                    cand_cfg = decoding_configs[c_idx]
+                    cand_planner_path = cand_cfg.selection_kind_planner_path
                     if cand_planner_path:
                         planner_key = str(pathlib.Path(cand_planner_path).resolve())
                         cached_priors = planner_priors_cache.get(planner_key)
@@ -274,7 +273,11 @@ def evaluate_sweep_superbatch_impl(
                                 )
                             )
                             planner_priors_cache[planner_key] = cached_priors
-                        cand_hp, cand_he, cand_jp, cand_post = cached_priors
+                        s2a_hp, s2a_he, s2a_jp, cand_post = cached_priors
+                        if cand_cfg.keep_s1_priors_with_kind_planner():
+                            cand_hp, cand_he, cand_jp = hp_i, he_i, jp_i
+                        else:
+                            cand_hp, cand_he, cand_jp = s2a_hp, s2a_he, s2a_jp
                     else:
                         cand_hp, cand_he, cand_jp, cand_post = hp_i, he_i, jp_i, None
                     for seed_val in cand_seeds:

@@ -246,6 +246,7 @@ class E2eDecodingConfig:
     selection_kind_planner_path: str | None = None
     selection_kind_planner_logodds_beta: float = sampling.DEFAULT_S2A_LOGODDS_BETA
     selection_kind_planner_pool_weight: float = sampling.DEFAULT_S2A_POOL_WEIGHT
+    selection_kind_planner_keep_s1_priors: bool = False
     selection_motif_alpha: float = 0.0
     selection_s1_slot_prob_gate: float = 0.0
     selection_s1_slot_prob_gate_width: float = sampling.DEFAULT_S1_SLOT_PROB_GATE_WIDTH
@@ -277,6 +278,19 @@ class E2eDecodingConfig:
     joint_rerank_high: float = 0.65
     joint_rerank_max_candidates: int = 8
     seed: int = 42
+
+    def keep_s1_priors_with_kind_planner(self) -> bool:
+        """Return whether Stage-1 acoustic priors stay intact with Stage-2A.
+
+        Returns:
+            ``True`` when Stage-1 hold/jump priors should be preserved rather
+            than overwritten by Stage-2A probabilities.
+        """
+        return (
+            bool(self.selection_kind_planner_keep_s1_priors)
+            or float(self.selection_kind_planner_pool_weight) > 0.0
+            or float(self.selection_kind_planner_logodds_beta) > 0.0
+        )
 
 
 type Phase2Item = tuple[

@@ -106,7 +106,17 @@ def test_eval_e2e_charts_cli_post_defaults() -> None:
     assert parsed.selection_s1_hold_prior_per_diff is False
     assert parsed.selection_s1_hold_prior_jump_guard == "none"
     assert parsed.selection_s1_slot_prob_gate == pytest.approx(0.0)
+    assert parsed.selection_kind_planner_keep_s1_priors is False
     assert parsed.subslot_offset_scale == pytest.approx(0.0)
+
+    parsed_keep = eval_e2e_charts._build_parser().parse_args(
+        [
+            "--training_index_paths",
+            "dummy.json",
+            "--selection_kind_planner_keep_s1_priors",
+        ]
+    )
+    assert parsed_keep.selection_kind_planner_keep_s1_priors is True
 
     with pytest.raises(SystemExit):
         eval_e2e_charts.main(
