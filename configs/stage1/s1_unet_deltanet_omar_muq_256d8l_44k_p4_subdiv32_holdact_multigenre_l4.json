@@ -171,6 +171,8 @@
     "acoustic_balance_temperature": 0.5,
     "hold_active_loss_weight": 0.25,
     "subdiv_32nd_chart_mult": 1.75,
-    "high_density_chart_mult": 1.5
+    "high_density_chart_mult": 1.5,
+    "self_cond_phrase_block_prob": 0.35,
+    "self_cond_hard_anchor_prob": 0.25
   }
 }

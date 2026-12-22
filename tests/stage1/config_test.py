@@ -389,6 +389,17 @@ class ItgptConfigTest(unittest.TestCase):
             config.ItgptRunConfig(beat_cardinality_loss_weight=-0.1)
         with self.assertRaises(ValueError):
             config.ItgptRunConfig(self_cond_masked_loss_weight=0.9)
+        for bad_sc in (-0.1, 1.1, float("nan"), float("inf")):
+            with self.assertRaises(ValueError):
+                config.ItgptRunConfig(self_cond_phrase_block_prob=bad_sc)
+            with self.assertRaises(ValueError):
+                config.ItgptRunConfig(self_cond_hard_anchor_prob=bad_sc)
+        self.assertEqual(
+            config.ItgptRunConfig(
+                self_cond_phrase_block_prob=0.35, self_cond_hard_anchor_prob=0.25
+            ).self_cond_phrase_block_prob,
+            0.35,
+        )
         with self.assertRaises(ValueError):
             config.ItgptRunConfig(beat_transition_loss_weight=-0.1)
         with self.assertRaises(ValueError):

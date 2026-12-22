@@ -743,6 +743,8 @@ class ItgptRunConfig(_DataclassConfigMixin):
     beat_vocab_consistency_weight: float = 0.0
     beat_cardinality_loss_weight: float = 0.0
     self_cond_masked_loss_weight: float = 1.0
+    self_cond_phrase_block_prob: float = 0.0
+    self_cond_hard_anchor_prob: float = 0.0
     beat_transition_loss_weight: float = 0.0
     beat_vocab_focal_gamma: float = 0.0
     beat_transition_upweight: float = 0.0
@@ -916,6 +918,13 @@ class ItgptRunConfig(_DataclassConfigMixin):
         _serde.require_ge(
             "self_cond_masked_loss_weight", self.self_cond_masked_loss_weight, 1.0
         )
+        for _sc_name, _sc_val in (
+            ("self_cond_phrase_block_prob", self.self_cond_phrase_block_prob),
+            ("self_cond_hard_anchor_prob", self.self_cond_hard_anchor_prob),
+        ):
+            if not math.isfinite(float(_sc_val)):
+                raise ValueError(f"{_sc_name} must be finite, got {_sc_val!r}")
+            _serde.require_in_range(_sc_name, _sc_val, 0.0, 1.0, inclusive_high=True)
         _serde.require_ge(
             "beat_transition_loss_weight", self.beat_transition_loss_weight, 0.0
         )

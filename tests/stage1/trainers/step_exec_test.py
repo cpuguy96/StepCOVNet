@@ -500,6 +500,8 @@ class StepExecTest(unittest.TestCase):
             self_cond_dropout=0.0,
             self_cond_mask_top_ratio=0.5,
             self_cond_masked_loss_weight=2.0,
+            self_cond_phrase_block_prob=0.35,
+            self_cond_hard_anchor_prob=0.25,
         )
         loss_rd = step_exec.compute_batch_loss(
             inputs=inputs,
@@ -523,7 +525,12 @@ class StepExecTest(unittest.TestCase):
         self.assertEqual(loss_rd.ndim, 0)
 
         # R-Drop + self-cond with self_cond_masked_loss_weight == 1.0 (211->224).
-        flags_rd_nw = dataclasses.replace(flags_rd, self_cond_masked_loss_weight=1.0)
+        flags_rd_nw = dataclasses.replace(
+            flags_rd,
+            self_cond_masked_loss_weight=1.0,
+            self_cond_phrase_block_prob=0.0,
+            self_cond_hard_anchor_prob=0.0,
+        )
         loss_rd_nw = step_exec.compute_batch_loss(
             inputs=inputs,
             slots=slots,

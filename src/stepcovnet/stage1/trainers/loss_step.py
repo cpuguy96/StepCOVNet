@@ -50,6 +50,8 @@ class LossFlags:
     self_cond_dropout: float
     self_cond_mask_top_ratio: float
     self_cond_masked_loss_weight: float
+    self_cond_phrase_block_prob: float = 0.0
+    self_cond_hard_anchor_prob: float = 0.0
     hold_end_slot_pos_weight: float = 1.0
     inside_hold_fp_neg_weight: float = 1.0
     hold_event_jump_neg_weight: float = 1.0
@@ -236,6 +238,8 @@ def compute_loss_flags(experiment: config.ItgptExperimentConfig) -> LossFlags:
         self_cond_dropout=float(m_cfg.self_cond_dropout),
         self_cond_mask_top_ratio=float(m_cfg.self_cond_mask_top_ratio),
         self_cond_masked_loss_weight=float(r_cfg.self_cond_masked_loss_weight),
+        self_cond_phrase_block_prob=float(r_cfg.self_cond_phrase_block_prob),
+        self_cond_hard_anchor_prob=float(r_cfg.self_cond_hard_anchor_prob),
         hold_end_slot_pos_weight=hold_end_slot_pos_weight,
         inside_hold_fp_neg_weight=inside_hold_fp_neg_weight,
         hold_event_jump_neg_weight=hold_event_jump_neg_weight,
@@ -724,11 +728,18 @@ def build_step_callables(
             augmentation.build_self_cond_draft_probs,
             legacy_name="_build_self_cond_draft_probs",
         )
+        draft_kw: dict[str, Any] = {
+            "dropout_p": flags.self_cond_dropout,
+            "mask_top_ratio": flags.self_cond_mask_top_ratio,
+        }
+        if flags.self_cond_phrase_block_prob > 0.0:
+            draft_kw["phrase_block_prob"] = flags.self_cond_phrase_block_prob
+        if flags.self_cond_hard_anchor_prob > 0.0:
+            draft_kw["hard_anchor_prob"] = flags.self_cond_hard_anchor_prob
         draft_probs_out, remasked_out = draft_fn(
             draft_logits,
             step_inputs,
-            dropout_p=flags.self_cond_dropout,
-            mask_top_ratio=flags.self_cond_mask_top_ratio,
+            **draft_kw,
         )
         beat_lw_out: torch.Tensor | None = None
         if remasked_out is not None and flags.self_cond_masked_loss_weight > 1.0:

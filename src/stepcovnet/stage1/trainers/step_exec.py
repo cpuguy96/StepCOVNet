@@ -202,11 +202,18 @@ def compute_batch_loss(
                         inputs_pair,
                         prefix=pair_prefix,
                     )
+                draft_kw: dict[str, Any] = {
+                    "dropout_p": flags.self_cond_dropout,
+                    "mask_top_ratio": flags.self_cond_mask_top_ratio,
+                }
+                if flags.self_cond_phrase_block_prob > 0.0:
+                    draft_kw["phrase_block_prob"] = flags.self_cond_phrase_block_prob
+                if flags.self_cond_hard_anchor_prob > 0.0:
+                    draft_kw["hard_anchor_prob"] = flags.self_cond_hard_anchor_prob
                 draft_probs_pair, remasked_pair = draft_fn(
                     draft_logits_p,
                     inputs_pair,
-                    dropout_p=flags.self_cond_dropout,
-                    mask_top_ratio=flags.self_cond_mask_top_ratio,
+                    **draft_kw,
                 )
                 if (
                     remasked_pair is not None
