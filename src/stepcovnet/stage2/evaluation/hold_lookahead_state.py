@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import copy
 from collections.abc import Sequence
 from typing import Any
@@ -432,6 +433,17 @@ def beam_row_decoding_params(
     )
 
 
+def beam_row_guard_overrides(
+    rd: dict[str, Any] | None,
+) -> tuple[float | None, float | None]:
+    """Extract optional per-row ``(fourgram_rep_penalty, fast_jack_max_ms)`` overrides."""
+    if rd is None:
+        return None, None
+    fg = float(rd["fourgram_rep_penalty"]) if "fourgram_rep_penalty" in rd else None
+    fj_ms = float(rd["fast_jack_max_ms"]) if "fast_jack_max_ms" in rd else None
+    return fg, fj_ms
+
+
 def _compute_chart_step_scored_logits(
     raw_logits: np.ndarray,
     *,
@@ -460,6 +472,8 @@ def _compute_chart_step_scored_logits(
     s2a_kind_pool_weight: float = sampling.DEFAULT_S2A_POOL_WEIGHT,
     s2a_kind_pool_mode: str = sampling.DEFAULT_S2A_POOL_MODE,
     streak_penalty: float,
+    fourgram_rep_penalty: float | None = None,
+    fast_jack_max_ms: float | None = None,
     precomputed_legal_mask: np.ndarray | None,
     precomputed_crossed_mask: np.ndarray | None,
 ) -> tuple[np.ndarray, np.ndarray]:
@@ -522,37 +536,56 @@ def _compute_chart_step_scored_logits(
         alpha=s1_jump_prior_alpha,
         center=s1_jump_prior_center,
     )
-    lv = sampling.score_step_logits(
-        row_logits,
-        generated=generated,
-        holding=holding,
-        is_last_step=is_last,
-        hold_start_bias=float(hold_start_bias),
-        s1_hold_prior_bias=s1_bias,
-        s1_hold_prior_jump_guard=s1_hold_prior_jump_guard,
-        s1_hold_end_bias=s1_he_bias,
-        s1_jump_prior_bias=s1_jump_bias,
-        enforce_validity=enforce_validity,
-        repetition_penalty_base=repetition_penalty_base,
-        beats=chart.beats,
-        t_idx=t_idx,
-        hold_chain_penalty=hold_chain_penalty,
-        foot_state=foot_state,
-        times_sec=chart.times_sec,
-        crossover_penalty=crossover_penalty,
-        doublestep_penalty=doublestep_penalty,
-        extreme_twist_penalty=extreme_twist_penalty,
-        facing_state=facing_state,
-        s2a_posteriors=getattr(chart, "stage2a_posteriors", None),
-        s2a_kind_pool_weight=s2a_kind_pool_weight,
-        s2a_kind_pool_mode=s2a_kind_pool_mode,
-        precomputed_legal_mask=legal if enforce_validity else None,
-        precomputed_crossed_mask=precomputed_crossed_mask
-        if crossover_penalty != 0.0
-        else None,
-        streak_penalty=streak_penalty,
-        motif_chart=chart,
-    )
+    with contextlib.ExitStack() as guard_stack:
+        if fourgram_rep_penalty is not None:
+            guard_stack.enter_context(
+                sampling.fourgram_rep_guard_scope(
+                    penalty=float(fourgram_rep_penalty),
+                    window=sampling.get_active_fourgram_rep_guard().window,
+                )
+            )
+        if fast_jack_max_ms is not None:
+            ft_cur = sampling.get_active_fast_transition_guard()
+            guard_stack.enter_context(
+                sampling.fast_transition_guard_scope(
+                    fast_jack_penalty=ft_cur.fast_jack_penalty,
+                    fast_jump_overlap_penalty=ft_cur.fast_jump_overlap_penalty,
+                    max_dt_sec=(
+                        float(fast_jack_max_ms) / sampling.fourgram_guard.MS_PER_SEC
+                    ),
+                )
+            )
+        lv = sampling.score_step_logits(
+            row_logits,
+            generated=generated,
+            holding=holding,
+            is_last_step=is_last,
+            hold_start_bias=float(hold_start_bias),
+            s1_hold_prior_bias=s1_bias,
+            s1_hold_prior_jump_guard=s1_hold_prior_jump_guard,
+            s1_hold_end_bias=s1_he_bias,
+            s1_jump_prior_bias=s1_jump_bias,
+            enforce_validity=enforce_validity,
+            repetition_penalty_base=repetition_penalty_base,
+            beats=chart.beats,
+            t_idx=t_idx,
+            hold_chain_penalty=hold_chain_penalty,
+            foot_state=foot_state,
+            times_sec=chart.times_sec,
+            crossover_penalty=crossover_penalty,
+            doublestep_penalty=doublestep_penalty,
+            extreme_twist_penalty=extreme_twist_penalty,
+            facing_state=facing_state,
+            s2a_posteriors=getattr(chart, "stage2a_posteriors", None),
+            s2a_kind_pool_weight=s2a_kind_pool_weight,
+            s2a_kind_pool_mode=s2a_kind_pool_mode,
+            precomputed_legal_mask=legal if enforce_validity else None,
+            precomputed_crossed_mask=precomputed_crossed_mask
+            if crossover_penalty != 0.0
+            else None,
+            streak_penalty=streak_penalty,
+            motif_chart=chart,
+        )
     return lv, legal
 
 
@@ -585,6 +618,8 @@ def score_chart_step_logprobs(
     s2a_kind_pool_weight: float = sampling.DEFAULT_S2A_POOL_WEIGHT,
     s2a_kind_pool_mode: str = sampling.DEFAULT_S2A_POOL_MODE,
     streak_penalty: float = sampling.DEFAULT_STREAK_PENALTY,
+    fourgram_rep_penalty: float | None = None,
+    fast_jack_max_ms: float | None = None,
     precomputed_legal_mask: np.ndarray | None = None,
     precomputed_crossed_mask: np.ndarray | None = None,
     raw_out: list[np.ndarray] | None = None,
@@ -617,6 +652,8 @@ def score_chart_step_logprobs(
         s2a_kind_pool_weight=s2a_kind_pool_weight,
         s2a_kind_pool_mode=s2a_kind_pool_mode,
         streak_penalty=streak_penalty,
+        fourgram_rep_penalty=fourgram_rep_penalty,
+        fast_jack_max_ms=fast_jack_max_ms,
         precomputed_legal_mask=precomputed_legal_mask,
         precomputed_crossed_mask=precomputed_crossed_mask,
     )

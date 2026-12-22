@@ -10,6 +10,7 @@ from collections.abc import Iterator, Sequence
 
 import numpy as np
 
+from stepcovnet.stage2 import constants
 from stepcovnet.stage2.evaluation.sampling import fast_transitions
 
 MS_PER_SEC: float = 1000.0
@@ -152,7 +153,9 @@ class FourgramRingBuffer:
         keep = self.window + 3
         tail = generated[-keep:] if len(generated) > keep else generated
         for code in tail:
-            self.push(int(code))
+            ci = int(code)
+            if 0 <= ci < constants.N_ARROW_CLASSES:
+                self.push(ci)
 
     def matched_next_codes(self) -> dict[int, int] | None:
         """Return candidate next-code counts matching the current 3-step prefix."""

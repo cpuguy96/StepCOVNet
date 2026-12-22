@@ -10,6 +10,7 @@ from stepcovnet.stage2 import constants as s2_const
 from stepcovnet.stage2 import hold_state
 from stepcovnet.stage2.evaluation import (
     ensemble_generate_single,
+    hold_lookahead_state,
     sampling,
     sampling_batch_scoring,
 )
@@ -507,3 +508,84 @@ def test_run_serial_fallback_scopes_per_row_guards() -> None:
         )
     assert seen[0][1:] == (pytest.approx(1.25), pytest.approx(2.0), pytest.approx(0.13))
     assert seen[1][1:] == (pytest.approx(0.0), pytest.approx(2.0), pytest.approx(0.18))
+
+
+def test_fourgram_rebuild_ignores_special_tokens_and_lookahead_parity() -> None:
+    l_c, d_c, u_c, r_c = _code("1000"), _code("0100"), _code("0010"), _code("0001")
+    rb = fourgram_guard.FourgramRingBuffer(window=8)
+    rb.rebuild([-1, 256, l_c, d_c, u_c, r_c, l_c, d_c, u_c])
+    assert rb._n_seen == 7
+    assert rb.matched_next_codes() == {r_c: 1}
+
+    assert hold_lookahead_state.beam_row_guard_overrides(None) == (None, None)
+    assert hold_lookahead_state.beam_row_guard_overrides(
+        {"fourgram_rep_penalty": 1.25, "fast_jack_max_ms": 130.0}
+    ) == (1.25, 130.0)
+
+    seq = [l_c, d_c, u_c, r_c, l_c, d_c, u_c]
+    t_idx = len(seq)
+    beats = np.arange(t_idx + 1, dtype=np.float64) * 0.5
+    times = np.arange(t_idx + 1, dtype=np.float64) * 0.25
+    raw = np.linspace(-1.0, 1.0, s2_const.N_ARROW_CLASSES, dtype=np.float32)
+    holding = np.zeros((4,), dtype=np.float32)
+    legal_mask = np.ones((s2_const.N_ARROW_CLASSES,), dtype=bool)
+    ch = SimpleNamespace(
+        beats=beats,
+        times_sec=times,
+        delta_beat_next=np.full((t_idx + 1,), 0.5, dtype=np.float64),
+        s1_slot_probs=None,
+        s1_hold_start_probs=None,
+        s1_hold_end_probs=None,
+        s1_jump_probs=None,
+        s2a_posteriors=None,
+        stage2a_posteriors=None,
+        motif_chart=None,
+    )
+    with sampling.fourgram_rep_guard_scope(penalty=1.5, window=32):
+        lp_ovr, _ = hold_lookahead_state.score_chart_step_logprobs(
+            raw,
+            chart=ch,
+            t_idx=t_idx,
+            n_steps=t_idx + 1,
+            generated=seq,
+            holding=holding,
+            foot_state=hold_state.FootStanceState(),
+            rate_ctrl=None,
+            hold_start_bias=0.0,
+            enforce_validity=True,
+            repetition_penalty_base=1.0,
+            hold_chain_penalty=0.0,
+            crossover_penalty=0.0,
+            doublestep_penalty=0.0,
+            s1_hold_prior_alpha=0.0,
+            s1_hold_prior_center=0.25,
+            note_kind_temperature=1.0,
+            fourgram_rep_penalty=0.0,
+            fast_jack_max_ms=130.0,
+            precomputed_legal_mask=legal_mask,
+        )
+        lp_pen, _ = hold_lookahead_state.score_chart_step_logprobs(
+            raw,
+            chart=ch,
+            t_idx=t_idx,
+            n_steps=t_idx + 1,
+            generated=seq,
+            holding=holding,
+            foot_state=hold_state.FootStanceState(),
+            rate_ctrl=None,
+            hold_start_bias=0.0,
+            enforce_validity=True,
+            repetition_penalty_base=1.0,
+            hold_chain_penalty=0.0,
+            crossover_penalty=0.0,
+            doublestep_penalty=0.0,
+            s1_hold_prior_alpha=0.0,
+            s1_hold_prior_center=0.25,
+            note_kind_temperature=1.0,
+            fourgram_rep_penalty=1.5,
+            precomputed_legal_mask=legal_mask,
+        )
+    # Relative logprob drop on repeated 4-gram continuation r_c matches penalty=1.5 exactly
+    assert float(
+        (lp_ovr[r_c] - lp_ovr[l_c]) - (lp_pen[r_c] - lp_pen[l_c])
+    ) == pytest.approx(1.5, abs=1e-5)

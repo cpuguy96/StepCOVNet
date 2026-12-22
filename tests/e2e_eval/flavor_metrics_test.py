@@ -423,3 +423,39 @@ def test_superbatch_activates_fast_jack_max_ms_and_fourgram_scopes() -> None:
         (2.0, pytest.approx(0.18), pytest.approx(0.0)),
     ]
     assert sweep_per_chart == [(130.0, 1.5), (180.0, 0.0)]
+
+    # Default 180.0ms must override an outer 130ms scope (no silent inheritance)
+    nested_seen: list[float] = []
+    with (
+        sampling.fast_transition_guard_scope(fast_jack_penalty=2.0, max_dt_sec=0.13),
+        mock.patch.object(
+            superbatch.generator,
+            "decode_pack_arrows_for_onsets",
+            side_effect=lambda *a, **kw: (
+                nested_seen.append(
+                    sampling.get_active_fast_transition_guard().max_dt_sec
+                )
+                or [
+                    (
+                        np.array([0.5, 1.0], dtype=np.float64),
+                        np.array([_code("1000"), _code("0001")], dtype=np.int64),
+                    )
+                ]
+            ),
+            autospec=True,
+        ),
+    ):
+        superbatch.evaluate_song_with_decoding(
+            song,
+            modes=("e2e",),
+            grids_by_mode={"e2e": grid},
+            onsets_by_mode=item[2],
+            cfg=types.E2eDecodingConfig(selection_fast_jack_max_ms=180.0),
+            arrow_model=object(),
+            preloaded=preloaded,
+            seed_list=(42,),
+            timings=timings,
+            records_by_mode=records,
+            counts_by_mode=counts,
+        )
+    assert nested_seen == [pytest.approx(0.18)]

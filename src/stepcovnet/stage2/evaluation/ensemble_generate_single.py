@@ -558,7 +558,8 @@ def run_serial_fallback(
             if rd is not None and "fourgram_rep_penalty" in rd:
                 row_stack.enter_context(
                     sampling.fourgram_rep_guard_scope(
-                        penalty=float(rd["fourgram_rep_penalty"])
+                        penalty=float(rd["fourgram_rep_penalty"]),
+                        window=sampling.get_active_fourgram_rep_guard().window,
                     )
                 )
             if rd is not None and "fast_jack_max_ms" in rd:

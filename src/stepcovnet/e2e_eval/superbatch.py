@@ -440,18 +440,17 @@ def evaluate_superbatch_with_decoding(
             scope_stack.enter_context(
                 sampling.stream_jump_damping_scope(cfg.selection_stream_jump_damping)
             )
-        if float(cfg.selection_fast_jack_max_ms) != sampling.DEFAULT_FAST_JACK_MAX_MS:
-            ft_cur = sampling.get_active_fast_transition_guard()
-            scope_stack.enter_context(
-                sampling.fast_transition_guard_scope(
-                    fast_jack_penalty=ft_cur.fast_jack_penalty,
-                    fast_jump_overlap_penalty=ft_cur.fast_jump_overlap_penalty,
-                    max_dt_sec=(
-                        float(cfg.selection_fast_jack_max_ms)
-                        / sampling.fourgram_guard.MS_PER_SEC
-                    ),
-                )
+        ft_cur = sampling.get_active_fast_transition_guard()
+        scope_stack.enter_context(
+            sampling.fast_transition_guard_scope(
+                fast_jack_penalty=ft_cur.fast_jack_penalty,
+                fast_jump_overlap_penalty=ft_cur.fast_jump_overlap_penalty,
+                max_dt_sec=(
+                    float(cfg.selection_fast_jack_max_ms)
+                    / sampling.fourgram_guard.MS_PER_SEC
+                ),
             )
+        )
         if float(cfg.selection_fourgram_rep_penalty) > 0.0:
             scope_stack.enter_context(
                 sampling.fourgram_rep_guard_scope(
@@ -746,18 +745,17 @@ def evaluate_song_with_decoding(
             scope_stack.enter_context(
                 sampling.stream_jump_damping_scope(cfg.selection_stream_jump_damping)
             )
-        if float(cfg.selection_fast_jack_max_ms) != sampling.DEFAULT_FAST_JACK_MAX_MS:
-            ft_cur = sampling.get_active_fast_transition_guard()
-            scope_stack.enter_context(
-                sampling.fast_transition_guard_scope(
-                    fast_jack_penalty=ft_cur.fast_jack_penalty,
-                    fast_jump_overlap_penalty=ft_cur.fast_jump_overlap_penalty,
-                    max_dt_sec=(
-                        float(cfg.selection_fast_jack_max_ms)
-                        / sampling.fourgram_guard.MS_PER_SEC
-                    ),
-                )
+        ft_cur = sampling.get_active_fast_transition_guard()
+        scope_stack.enter_context(
+            sampling.fast_transition_guard_scope(
+                fast_jack_penalty=ft_cur.fast_jack_penalty,
+                fast_jump_overlap_penalty=ft_cur.fast_jump_overlap_penalty,
+                max_dt_sec=(
+                    float(cfg.selection_fast_jack_max_ms)
+                    / sampling.fourgram_guard.MS_PER_SEC
+                ),
             )
+        )
         if float(cfg.selection_fourgram_rep_penalty) > 0.0:
             scope_stack.enter_context(
                 sampling.fourgram_rep_guard_scope(

@@ -78,7 +78,7 @@ def count_spins(
             )
         times_list = t_arr.tolist()
 
-    rolls = 0
+    spins = 0
     run_len = 0
     run_dir = 0
     prev_pos = -1
@@ -91,7 +91,7 @@ def count_spins(
         panel = lut[code]
         if panel < 0:
             if run_len >= min_steps:
-                rolls += 1
+                spins += 1
             run_len = 0
             run_dir = 0
             prev_pos = -1
@@ -103,7 +103,7 @@ def count_spins(
 
         if prev_pos < 0 or not dt_ok:
             if run_len >= min_steps:
-                rolls += 1
+                spins += 1
             run_len = 1
             run_dir = 0
         else:
@@ -114,12 +114,12 @@ def count_spins(
                     run_dir = step_dir
                 else:
                     if run_len >= min_steps:
-                        rolls += 1
+                        spins += 1
                     run_len = 2
                     run_dir = step_dir
             else:
                 if run_len >= min_steps:
-                    rolls += 1
+                    spins += 1
                 run_len = 1
                 run_dir = 0
 
@@ -127,8 +127,8 @@ def count_spins(
         prev_time = cur_time
 
     if run_len >= min_steps:
-        rolls += 1
-    return rolls
+        spins += 1
+    return spins
 
 
 __all__ = [
