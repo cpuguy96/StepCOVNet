@@ -649,6 +649,245 @@ class SamplingBatchScoringTest(unittest.TestCase):
         )
         self.assertEqual(out_hi.shape, (1, 256))
 
+    def test_vectorized_s2a_logodds_and_pool_parity_and_edge_branches(self) -> None:
+        rng = np.random.default_rng(17)
+        p_a = np.array([0.55, 0.20, 0.18, 0.07], dtype=np.float64)
+        p_b = np.array([0.30, 0.40, 0.25, 0.05], dtype=np.float64)
+        post_ok_a = np.tile(
+            np.concatenate([np.log(p_a), [0.3]]).astype(np.float32), (4, 1)
+        )
+        post_ok_b = np.tile(
+            np.concatenate([np.log(p_b), [-0.2]]).astype(np.float32), (4, 1)
+        )
+        post_nan = post_ok_a.copy()
+        post_nan[1, 2] = np.nan
+        post_short = post_ok_a[:1]  # t=1 out of bounds
+
+        def _mk_chart(
+            post: np.ndarray | None, diff: str = "Challenge"
+        ) -> datasets.SelectionChart:
+            ch = datasets.SelectionChart(
+                song_key="s/p",
+                difficulty=diff,
+                meter=10,
+                bpm=120.0,
+                density=4.0,
+                times_sec=np.linspace(0.0, 1.0, 4, dtype=np.float64),
+                beats=np.linspace(0.0, 2.0, 4, dtype=np.float64),
+                arrow_codes=np.ones((4,), dtype=np.int64),
+                delta_beat_prev=np.full((4,), 0.5, dtype=np.float32),
+                delta_beat_next=np.full((4,), 0.5, dtype=np.float32),
+                beat_phase=np.zeros((4,), dtype=np.float32),
+                hold_states=np.zeros((4, 4), dtype=np.float32),
+                audio_path="",
+            )
+            ch.stage2a_posteriors = post
+            return ch
+
+        # Rows:
+        # 0: linear + logodds (active)
+        # 1: geo + logodds (active)
+        # 2: weight=0, beta=0 (inactive skip)
+        # 3: missing posterior (None)
+        # 4: out-of-bounds posterior (t=1 >= len=1)
+        # 5: NaN posterior
+        # 6: legal mask restricts to single active kind (< 2 active kinds)
+        charts = [
+            _mk_chart(post_ok_a),
+            _mk_chart(post_ok_b),
+            _mk_chart(post_ok_a),
+            _mk_chart(None),
+            _mk_chart(post_short),
+            _mk_chart(post_nan),
+            _mk_chart(post_ok_a),
+        ]
+        n = len(charts)
+        raw = rng.normal(scale=1.2, size=(n, 256)).astype(np.float32)
+        holding = np.zeros((n, 4), dtype=np.float32)
+        legal = np.stack(
+            [
+                hold_state.valid_action_mask(holding[i], is_last_step=False)
+                for i in range(n)
+            ],
+            axis=0,
+        )
+        legal[6] = False
+        legal[6, 1] = True  # single tap class only (< 2 active kinds)
+        betas = np.array([0.25, 0.35, 0.0, 0.2, 0.2, 0.2, 0.0], dtype=np.float64)
+        weights = np.array([0.5, 0.6, 0.0, 0.5, 0.5, 0.5, 0.5], dtype=np.float64)
+        modes = ["linear", "geo", "linear", "geo", "linear", "geo", "linear"]
+
+        for enforce_val in (True, False):
+            # Reference per-row scalar scoring via s1_priors
+            ref = np.empty_like(raw)
+            for i in range(n):
+                ref[i] = sampling.score_step_logits(
+                    raw[i],
+                    generated=[],
+                    holding=holding[i],
+                    is_last_step=False,
+                    hold_start_bias=0.0,
+                    enforce_validity=enforce_val,
+                    repetition_penalty_base=1.0,
+                    beats=charts[i].beats,
+                    times_sec=charts[i].times_sec,
+                    t_idx=1,
+                    s2a_logodds_kind_deltas=sampling.compute_s2a_logodds_kind_deltas(
+                        charts[i].stage2a_posteriors,
+                        1,
+                        beta=float(betas[i]),
+                        difficulty=charts[i].difficulty,
+                    ),
+                    s2a_posteriors=charts[i].stage2a_posteriors,
+                    s2a_kind_pool_weight=float(weights[i]),
+                    s2a_kind_pool_mode=modes[i],
+                    precomputed_legal_mask=legal[i],
+                )
+
+            batched = sampling_batch_scoring.score_step_logits_batched(
+                raw,
+                row_indices=np.arange(n, dtype=np.int64),
+                ref_charts=charts,
+                t=1,
+                rate_ctrls=[None] * n,
+                generated_lists=[[] for _ in range(n)],
+                holding_mat=holding,
+                is_last_arr=np.zeros(n, dtype=bool),
+                foot_states=[hold_state.FootStanceState() for _ in range(n)],
+                legal_np=legal,
+                crossed_full_np=None,
+                hold_start_bias=np.zeros(n),
+                enforce_validity=enforce_val,
+                repetition_penalty_base=np.ones(n),
+                hold_chain_penalty=np.zeros(n),
+                crossover_penalty=np.zeros(n),
+                doublestep_penalty=np.zeros(n),
+                s1_hold_prior_alpha=np.zeros(n),
+                s1_hold_prior_center=np.full(n, 0.25),
+                s1_hold_prior_jump_guard=["none"] * n,
+                s1_hold_end_alpha=np.zeros(n),
+                s1_hold_end_center=np.full(n, 0.68),
+                s2a_logodds_beta=betas,
+                s2a_kind_pool_weight=weights,
+                s2a_kind_pool_mode=modes,
+                tracker=sampling_batch_state.BatchStepTracker(n),
+            )
+            np.testing.assert_allclose(batched, ref, rtol=0.0, atol=1e-6)
+
+        # Early-exit branches: all missing/out-of-bounds, all NaN, all <2 active kinds,
+        # and default pool_modes=None
+        for edge_charts in (
+            [_mk_chart(None)],
+            [_mk_chart(post_nan)],
+        ):
+            out_e = sampling_batch_scoring.score_step_logits_batched(
+                raw[:1],
+                row_indices=np.array([0], dtype=np.int64),
+                ref_charts=edge_charts,
+                t=1,
+                rate_ctrls=[None],
+                generated_lists=[[]],
+                holding_mat=holding[:1],
+                is_last_arr=np.zeros(1, dtype=bool),
+                foot_states=[hold_state.FootStanceState()],
+                legal_np=legal[:1],
+                crossed_full_np=None,
+                hold_start_bias=np.zeros(1),
+                enforce_validity=True,
+                repetition_penalty_base=np.ones(1),
+                hold_chain_penalty=np.zeros(1),
+                crossover_penalty=np.zeros(1),
+                doublestep_penalty=np.zeros(1),
+                s1_hold_prior_alpha=np.zeros(1),
+                s1_hold_prior_center=np.full(1, 0.25),
+                s1_hold_prior_jump_guard=["none"],
+                s1_hold_end_alpha=np.zeros(1),
+                s1_hold_end_center=np.full(1, 0.68),
+                s2a_logodds_beta=np.array([0.2]),
+                s2a_kind_pool_weight=np.array([0.5]),
+                s2a_kind_pool_mode=None,
+                tracker=sampling_batch_state.BatchStepTracker(1),
+            )
+            np.testing.assert_allclose(
+                out_e[0], np.where(legal[0], raw[0], -1e9), atol=1e-6
+            )
+
+        out_1k = sampling_batch_scoring.score_step_logits_batched(
+            raw[6:7],
+            row_indices=np.array([0], dtype=np.int64),
+            ref_charts=[charts[6]],
+            t=1,
+            rate_ctrls=[None],
+            generated_lists=[[]],
+            holding_mat=holding[6:7],
+            is_last_arr=np.zeros(1, dtype=bool),
+            foot_states=[hold_state.FootStanceState()],
+            legal_np=legal[6:7],
+            crossed_full_np=None,
+            hold_start_bias=np.zeros(1),
+            enforce_validity=True,
+            repetition_penalty_base=np.ones(1),
+            hold_chain_penalty=np.zeros(1),
+            crossover_penalty=np.zeros(1),
+            doublestep_penalty=np.zeros(1),
+            s1_hold_prior_alpha=np.zeros(1),
+            s1_hold_prior_center=np.full(1, 0.25),
+            s1_hold_prior_jump_guard=["none"],
+            s1_hold_end_alpha=np.zeros(1),
+            s1_hold_end_center=np.full(1, 0.68),
+            s2a_kind_pool_weight=np.array([0.5]),
+            s2a_kind_pool_mode=["linear"],
+            tracker=sampling_batch_state.BatchStepTracker(1),
+        )
+        np.testing.assert_allclose(
+            out_1k[0], np.where(legal[6], raw[6], -1e9), atol=1e-6
+        )
+
+        # Single-mode batches (only geo, only linear) ensure both sel branches tested
+        for mode_s in ("geo", "linear"):
+            out_sm = sampling_batch_scoring.score_step_logits_batched(
+                raw[:1],
+                row_indices=np.array([0], dtype=np.int64),
+                ref_charts=[charts[0]],
+                t=1,
+                rate_ctrls=[None],
+                generated_lists=[[]],
+                holding_mat=holding[:1],
+                is_last_arr=np.zeros(1, dtype=bool),
+                foot_states=[hold_state.FootStanceState()],
+                legal_np=legal[:1],
+                crossed_full_np=None,
+                hold_start_bias=np.zeros(1),
+                enforce_validity=True,
+                repetition_penalty_base=np.ones(1),
+                hold_chain_penalty=np.zeros(1),
+                crossover_penalty=np.zeros(1),
+                doublestep_penalty=np.zeros(1),
+                s1_hold_prior_alpha=np.zeros(1),
+                s1_hold_prior_center=np.full(1, 0.25),
+                s1_hold_prior_jump_guard=["none"],
+                s1_hold_end_alpha=np.zeros(1),
+                s1_hold_end_center=np.full(1, 0.68),
+                s2a_kind_pool_weight=np.array([0.5]),
+                s2a_kind_pool_mode=[mode_s],
+                tracker=sampling_batch_state.BatchStepTracker(1),
+            )
+            ref_sm = sampling.score_step_logits(
+                raw[0],
+                generated=[],
+                holding=holding[0],
+                is_last_step=False,
+                hold_start_bias=0.0,
+                enforce_validity=True,
+                repetition_penalty_base=1.0,
+                s2a_posteriors=charts[0].stage2a_posteriors,
+                t_idx=1,
+                s2a_kind_pool_weight=0.5,
+                s2a_kind_pool_mode=mode_s,
+                precomputed_legal_mask=legal[0],
+            )
+            np.testing.assert_allclose(out_sm[0], ref_sm, rtol=0.0, atol=1e-6)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -7,7 +7,13 @@ from collections.abc import Sequence
 
 import numpy as np
 
-from stepcovnet.stage2 import constants, datasets, hold_state, playability
+from stepcovnet.stage2 import (
+    constants,
+    datasets,
+    hold_state,
+    kind_planner,
+    playability,
+)
 from stepcovnet.stage2.evaluation import motif_prior, sampling, sampling_batch_state
 
 _SINGLE_TAP_IDX: np.ndarray = np.flatnonzero(constants.IS_SINGLE_TAP_CLASS)
@@ -36,6 +42,19 @@ _NOT_RELEASE_MASKS: np.ndarray = (constants.ARROW_TO_DIGITS != 3).T.astype(np.fl
 _PANEL_RELEASE_MASKS: tuple[np.ndarray, ...] = tuple(
     constants.ARROW_TO_DIGITS[:, p] == 3 for p in range(constants.N_PANELS)
 )
+_N_ACTIVE_KINDS: int = kind_planner.N_ACTIVE_NOTE_KINDS
+_ACTIVE_NOTE_KIND_IDX: np.ndarray = np.flatnonzero(
+    constants.ARROW_TO_NOTE_KIND < _N_ACTIVE_KINDS
+)
+_ACTIVE_NOTE_KIND_IDS: np.ndarray = constants.ARROW_TO_NOTE_KIND[_ACTIVE_NOTE_KIND_IDX]
+_ACTIVE_NOTE_KIND_MASK_T: np.ndarray = sampling.NOTE_KIND_MASK_MAT[
+    :_N_ACTIVE_KINDS
+].T.astype(np.float64, copy=True)
+_S2A_LOG_TRAIN_PRIOR: np.ndarray = kind_planner.STAGE2A_LOG_TRAIN_KIND_PRIOR.astype(
+    np.float64
+)
+_S2A_DEFAULT_CLAMP: float = float(sampling.DEFAULT_S2A_LOGODDS_CLAMP)
+_S2A_POOL_PROB_EPS: float = 1e-12
 
 
 def apply_rep_penalty_row_inplace(
@@ -306,6 +325,151 @@ def _apply_s1_hold_prior_guarded_rows(
                     logits_v[row_i, _JUMP_MASK] += jump_shift
 
 
+def _apply_s2a_logodds_batched(
+    logits_v: np.ndarray,
+    *,
+    rows_list: Sequence[int],
+    ref_charts: Sequence[datasets.SelectionChart],
+    t: int,
+    betas: np.ndarray,
+) -> None:
+    """Apply Stage-2A prior-normalized log-odds deltas in-place in one vectorized op."""
+    idx_list: list[int] = []
+    lp_rows: list[np.ndarray] = []
+    beta_list: list[float] = []
+    for i, b in enumerate(rows_list):
+        beta_i = float(betas[i])
+        if not math.isfinite(beta_i) or beta_i <= 0.0:
+            continue
+        post = getattr(ref_charts[b], "stage2a_posteriors", None)
+        if post is None or t < 0 or t >= int(post.shape[0]):
+            continue
+        idx_list.append(i)
+        lp_rows.append(post[t, :_N_ACTIVE_KINDS])
+        beta_list.append(beta_i)
+    if not idx_list:
+        return
+    lp_mat = np.asarray(lp_rows, dtype=np.float64)
+    finite_ok = np.all(np.isfinite(lp_mat), axis=1)
+    if not bool(np.any(finite_ok)):
+        return
+    idx_arr = np.asarray(idx_list, dtype=np.int64)[finite_ok]
+    beta_arr = np.asarray(beta_list, dtype=np.float64)[finite_ok]
+    llr = np.clip(
+        lp_mat[finite_ok] - _S2A_LOG_TRAIN_PRIOR[None, :],
+        -_S2A_DEFAULT_CLAMP,
+        _S2A_DEFAULT_CLAMP,
+    )
+    deltas = (beta_arr[:, None] * llr).astype(np.float32)
+    logits_v[idx_arr[:, None], _ACTIVE_NOTE_KIND_IDX] += deltas[
+        :, _ACTIVE_NOTE_KIND_IDS
+    ]
+
+
+def _apply_s2a_kind_marginal_pool_batched(
+    logits_v: np.ndarray,
+    *,
+    rows_list: Sequence[int],
+    row_indices: np.ndarray,
+    ref_charts: Sequence[datasets.SelectionChart],
+    t: int,
+    weights: np.ndarray,
+    pool_modes: Sequence[str] | None,
+    legal_np: np.ndarray,
+    enforce_validity: bool,
+) -> None:
+    """Apply Stage-2A kind-marginal pooling (geo/linear) in-place via one matmul."""
+    idx_list: list[int] = []
+    lp_rows: list[np.ndarray] = []
+    w_list: list[float] = []
+    lin_list: list[bool] = []
+    for i, b in enumerate(rows_list):
+        raw_w = float(weights[i])
+        if raw_w <= 0.0:
+            continue
+        mode_i = sampling.validate_s2a_pool_mode(
+            pool_modes[i] if pool_modes is not None else sampling.DEFAULT_S2A_POOL_MODE
+        )
+        w_i = sampling.validate_s2a_pool_weight(raw_w)
+        post = getattr(ref_charts[b], "stage2a_posteriors", None)
+        if post is None or t < 0 or t >= int(post.shape[0]):
+            continue
+        idx_list.append(i)
+        lp_rows.append(post[t, :_N_ACTIVE_KINDS])
+        w_list.append(w_i)
+        lin_list.append(mode_i == "linear")
+    if not idx_list:
+        return
+    lp_mat = np.asarray(lp_rows, dtype=np.float64)
+    finite_ok = np.all(np.isfinite(lp_mat), axis=1)
+    if not bool(np.any(finite_ok)):
+        return
+    idx_arr = np.asarray(idx_list, dtype=np.int64)[finite_ok]
+    lp_f = lp_mat[finite_ok]
+    w_f = np.asarray(w_list, dtype=np.float64)[finite_ok]
+    is_lin_f = np.asarray(lin_list, dtype=bool)[finite_ok]
+    v_mask = legal_np[row_indices[idx_arr]] if enforce_validity else None
+    probs, ok = _compute_raw_probs_batched(logits_v[idx_arr], valid_mask=v_mask)
+    p_s2_k = probs @ _ACTIVE_NOTE_KIND_MASK_T
+    active_mask = p_s2_k > _S2A_POOL_PROB_EPS
+    row_ok = ok & (np.count_nonzero(active_mask, axis=1) >= 2)
+    if not bool(np.any(row_ok)):
+        return
+    idx_ok = idx_arr[row_ok]
+    act_ok = active_mask[row_ok]
+    lp_ok = lp_f[row_ok]
+    w_ok = w_f[row_ok]
+    is_lin_ok = is_lin_f[row_ok]
+    p_s2_masked = np.where(act_ok, p_s2_k[row_ok], 0.0)
+    p_s2_sum = np.maximum(
+        np.sum(p_s2_masked, axis=1, keepdims=True), _S2A_POOL_PROB_EPS
+    )
+    p_s2_act = np.where(
+        act_ok, np.maximum(p_s2_masked / p_s2_sum, _S2A_POOL_PROB_EPS), 0.0
+    )
+    lp_masked = np.where(act_ok, lp_ok, -np.inf)
+    m_s2a = np.max(lp_masked, axis=1, keepdims=True)
+    exp_s2a = np.where(act_ok, np.exp(lp_masked - m_s2a), 0.0)
+    s2a_sum = np.maximum(np.sum(exp_s2a, axis=1, keepdims=True), _S2A_POOL_PROB_EPS)
+    deltas = np.zeros((int(idx_ok.shape[0]), _N_ACTIVE_KINDS), dtype=np.float32)
+
+    lin_sel = np.flatnonzero(is_lin_ok)
+    if lin_sel.size > 0:
+        act_l = act_ok[lin_sel]
+        p2 = p_s2_act[lin_sel]
+        p2_norm = np.where(
+            act_l,
+            p2 / np.maximum(np.sum(p2, axis=1, keepdims=True), _S2A_POOL_PROB_EPS),
+            0.0,
+        )
+        pa = exp_s2a[lin_sel] / s2a_sum[lin_sel]
+        pf = (1.0 - w_ok[lin_sel, None]) * p2_norm + w_ok[lin_sel, None] * pa
+        pf = np.where(
+            act_l,
+            pf / np.maximum(np.sum(pf, axis=1, keepdims=True), _S2A_POOL_PROB_EPS),
+            0.0,
+        )
+        diff_l = np.log(np.maximum(pf, _S2A_POOL_PROB_EPS)) - np.log(
+            np.maximum(p2_norm, _S2A_POOL_PROB_EPS)
+        )
+        diff_l = np.clip(diff_l, -_S2A_DEFAULT_CLAMP, _S2A_DEFAULT_CLAMP)
+        deltas[lin_sel] = np.where(act_l, diff_l, 0.0).astype(np.float32)
+
+    geo_sel = np.flatnonzero(~is_lin_ok)
+    if geo_sel.size > 0:
+        act_g = act_ok[geo_sel]
+        lp2 = np.log(np.maximum(p_s2_act[geo_sel], _S2A_POOL_PROB_EPS))
+        lse_g = m_s2a[geo_sel] + np.log(s2a_sum[geo_sel])
+        diff_g = np.clip(
+            (lp_ok[geo_sel] - lse_g) - lp2, -_S2A_DEFAULT_CLAMP, _S2A_DEFAULT_CLAMP
+        )
+        deltas[geo_sel] = np.where(act_g, w_ok[geo_sel, None] * diff_g, 0.0).astype(
+            np.float32
+        )
+
+    logits_v[idx_ok[:, None], _ACTIVE_NOTE_KIND_IDX] += deltas[:, _ACTIVE_NOTE_KIND_IDS]
+
+
 def score_step_logits_batched(
     raw_logits: np.ndarray,
     *,
@@ -482,39 +646,26 @@ def score_step_logits_batched(
         )
 
     if s2a_logodds_beta is not None and bool(np.any(s2a_logodds_beta > 0.0)):
-        for i, b in enumerate(rows_list):
-            beta_i = float(s2a_logodds_beta[i])
-            if beta_i > 0.0:
-                ch = ref_charts[b]
-                k_deltas = sampling.compute_s2a_logodds_kind_deltas(
-                    getattr(ch, "stage2a_posteriors", None),
-                    t,
-                    beta=beta_i,
-                    difficulty=ch.difficulty,
-                )
-                if k_deltas is not None:
-                    logits_v[i] = sampling.apply_s2a_logodds_kind_deltas(
-                        logits_v[i], k_deltas
-                    )
+        _apply_s2a_logodds_batched(
+            logits_v,
+            rows_list=rows_list,
+            ref_charts=ref_charts,
+            t=t,
+            betas=s2a_logodds_beta,
+        )
 
     if s2a_kind_pool_weight is not None and bool(np.any(s2a_kind_pool_weight > 0.0)):
-        for i, b in enumerate(rows_list):
-            w_i = float(s2a_kind_pool_weight[i])
-            if w_i > 0.0:
-                ch = ref_charts[b]
-                pm_i = (
-                    s2a_kind_pool_mode[i]
-                    if s2a_kind_pool_mode is not None
-                    else sampling.DEFAULT_S2A_POOL_MODE
-                )
-                logits_v[i] = sampling.apply_s2a_kind_marginal_pool(
-                    logits_v[i],
-                    getattr(ch, "stage2a_posteriors", None),
-                    t,
-                    weight=w_i,
-                    pool_mode=pm_i,
-                    valid_mask=legal_np[b] if enforce_validity else None,
-                )
+        _apply_s2a_kind_marginal_pool_batched(
+            logits_v,
+            rows_list=rows_list,
+            row_indices=row_indices,
+            ref_charts=ref_charts,
+            t=t,
+            weights=s2a_kind_pool_weight,
+            pool_modes=s2a_kind_pool_mode,
+            legal_np=legal_np,
+            enforce_validity=enforce_validity,
+        )
 
     if hold_dur_release_bias is not None:
         for i, b in enumerate(rows_list):
