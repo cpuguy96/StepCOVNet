@@ -45,3 +45,151 @@ def test_self_cond_validation_and_audio_nonzero_fallback() -> None:
         audio_nonzero=None,
     )
     assert out.shape == (1, 2, 8)
+
+
+def test_self_cond_phrase_block_hard_anchor_and_phrase_lock() -> None:
+    import pytest
+
+    torch.manual_seed(0)
+    # Bounds & non-finite validation for new probabilities.
+    logits = torch.zeros(1, 4, 48)
+    inputs_s = {"audio": torch.ones(1, 4, 8)}
+    for bad in (-0.1, 1.1, float("nan"), float("inf")):
+        with pytest.raises(ValueError, match="self_cond_phrase_block_prob"):
+            self_cond.build_self_cond_draft_probs(
+                logits, inputs_s, phrase_block_prob=bad
+            )
+        with pytest.raises(ValueError, match="self_cond_hard_anchor_prob"):
+            self_cond.build_self_cond_draft_probs(
+                logits, inputs_s, hard_anchor_prob=bad
+            )
+        with pytest.raises(ValueError, match="phrase_sim_threshold"):
+            self_cond.build_self_cond_draft_probs(
+                logits, inputs_s, phrase_sim_threshold=bad
+            )
+
+    # Repeating 4/8/16-beat audio fixture (4D sub-beat frames).
+    seq_len = 32
+    audio = torch.randn(2, seq_len, 4, 6)
+    audio[:, 4:8] = audio[:, 0:4]
+    audio[:, 8:16] = audio[:, 0:8]
+    audio[:, 16:32] = audio[:, 0:16]
+    logits_32 = torch.full((2, seq_len, 48), 0.2)
+    inputs_4d = {"audio": audio, "beat_mask": torch.ones(2, seq_len, dtype=torch.bool)}
+
+    # Default no-op parity when new flags are 0.0 / False.
+    p_base, m_base = self_cond.build_self_cond_draft_probs(
+        logits_32, inputs_4d, mask_top_ratio=0.4
+    )
+    p_noop, m_noop = self_cond.build_self_cond_draft_probs(
+        logits_32,
+        inputs_4d,
+        mask_top_ratio=0.4,
+        phrase_block_prob=0.0,
+        hard_anchor_prob=0.0,
+        phrase_lock=False,
+    )
+    assert torch.equal(p_base, p_noop)
+    assert m_base is not None and m_noop is not None and torch.equal(m_base, m_noop)
+
+    # Phrase-block masking masks whole contiguous blocks and keeps block 0 anchored.
+    p_blk, m_blk = self_cond.build_self_cond_draft_probs(
+        logits_32,
+        inputs_4d,
+        mask_top_ratio=0.4,
+        phrase_block_prob=1.0,
+    )
+    assert m_blk is not None
+    assert int(m_blk.sum().item()) > 0
+    assert not bool(m_blk[:, 0].any().item())
+    # Masked beats are exactly zeroed in p_blk.
+    assert torch.equal(p_blk[m_blk], torch.zeros_like(p_blk[m_blk]))
+
+    # Hard-anchor Bernoulli sampling produces strictly binary {0, 1} drafts.
+    p_hard, m_hard = self_cond.build_self_cond_draft_probs(
+        logits_32,
+        inputs_4d,
+        mask_top_ratio=0.0,
+        hard_anchor_prob=1.0,
+    )
+    assert m_hard is None
+    assert bool(((p_hard == 0.0) | (p_hard == 1.0)).all().item())
+
+    # Phrase-block without audio (audio_nonzero passed) & 2D audio branch.
+    p_noaud, m_noaud = self_cond.build_self_cond_draft_probs(
+        logits_32,
+        {"beat_mask": torch.ones(2, seq_len, dtype=torch.bool)},
+        mask_top_ratio=0.4,
+        audio_nonzero=torch.ones(2, seq_len, dtype=torch.bool),
+        phrase_block_prob=1.0,
+        phrase_lock=True,
+    )
+    assert m_noaud is not None and p_noaud.shape == (2, seq_len, 48)
+
+    # 2D audio & seq_len <= lag (2 beats).
+    p_2d, m_2d = self_cond.build_self_cond_draft_probs(
+        torch.zeros(1, 2, 48),
+        {"audio": torch.ones(1, 2)},
+        mask_top_ratio=0.5,
+        phrase_block_prob=1.0,
+        phrase_lock=True,
+    )
+    assert m_2d is not None and p_2d.shape == (1, 2, 48)
+
+    # Phrase-lock alone (mask_top_ratio=0.0) masks later repeating beats & keeps beat 0..3.
+    p_lock, m_lock = self_cond.build_self_cond_draft_probs(
+        logits_32,
+        inputs_4d,
+        mask_top_ratio=0.0,
+        phrase_lock=True,
+        phrase_sim_threshold=0.85,
+    )
+    assert m_lock is not None
+    assert not bool(m_lock[:, 0:4].any().item())
+    assert bool(m_lock[:, 4:8].all().item())
+    assert torch.equal(p_lock[m_lock], torch.zeros_like(p_lock[m_lock]))
+
+    # Phrase-lock combined with mask_top_ratio > 0.0 merges masks cleanly.
+    _, m_both = self_cond.build_self_cond_draft_probs(
+        logits_32,
+        inputs_4d,
+        mask_top_ratio=0.25,
+        phrase_lock=True,
+        phrase_sim_threshold=0.85,
+    )
+    assert m_both is not None and bool(m_both[:, 4:8].all().item())
+
+    # All 3 block lengths (4, 8, 16) exercised across batch via manual_seed sweep.
+    for seed in range(5):
+        torch.manual_seed(seed)
+        _, m_var = self_cond.build_self_cond_draft_probs(
+            logits_32,
+            inputs_4d,
+            mask_top_ratio=0.4,
+            phrase_block_prob=1.0,
+        )
+        assert m_var is not None
+
+    # run_with_self_conditioning explicit draft_probs & training pass-through.
+    import types
+
+    seen: list[torch.Tensor | None] = []
+
+    def _fwd(
+        dp: torch.Tensor | None,
+    ) -> tuple[torch.Tensor, dict[str, torch.Tensor] | None]:
+        seen.append(dp)
+        return logits, None
+
+    dummy = types.SimpleNamespace(
+        self_cond_prob=1.0,
+        self_cond_mask_top_ratio=0.0,
+        draft_proj=object(),
+        training=True,
+        build_self_cond_draft_probs=self_cond.build_self_cond_draft_probs,
+    )
+    explicit_dp = torch.zeros_like(logits)
+    self_cond.run_with_self_conditioning(dummy, inputs_s, _fwd, draft_probs=explicit_dp)
+    assert seen[-1] is explicit_dp
+    self_cond.run_with_self_conditioning(dummy, inputs_s, _fwd, draft_probs=None)
+    assert seen[-1] is None

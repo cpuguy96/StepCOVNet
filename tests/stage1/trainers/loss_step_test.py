@@ -319,6 +319,8 @@ class LossStepTest(unittest.TestCase):
         flags = dataclasses.replace(
             loss_step.compute_loss_flags(exp),
             self_cond_prob=0.5,
+            self_cond_phrase_block_prob=0.35,
+            self_cond_hard_anchor_prob=0.25,
             beat_grid_jitter_max_frames=1,
         )
         mdl = model_builder.build_model(exp, feature_dim=16)
@@ -370,6 +372,33 @@ class LossStepTest(unittest.TestCase):
             batch_chart_density=None,
         )
         self.assertEqual(loss.ndim, 0)
+
+        # Call self_cond_step_fn with phrase_block_prob & hard_anchor_prob > 0 and == 0.
+        dp_out, _ = callables.self_cond_step_fn(
+            torch.zeros((2, 4, 48)),
+            {"audio": torch.ones((2, 4, 24, 16))},
+        )
+        self.assertEqual(dp_out.shape, (2, 4, 48))
+        c_sc_zero = loss_step.build_step_callables(
+            mdl,
+            crit,
+            dataclasses.replace(
+                flags,
+                self_cond_phrase_block_prob=0.0,
+                self_cond_hard_anchor_prob=0.0,
+            ),
+            target_device=torch.device("cpu"),
+            eval_model=mdl,
+            forward_logits_fn=mdl.forward_logits,
+            forward_aux_fn=mdl.forward_with_aux,
+            forward_hold_fn=None,
+            buffers=bufs,
+        )
+        dp_zero, _ = c_sc_zero.self_cond_step_fn(
+            torch.zeros((2, 4, 48)),
+            {"audio": torch.ones((2, 4, 24, 16))},
+        )
+        self.assertEqual(dp_zero.shape, (2, 4, 48))
 
         # Call jitter step & TPU compile branch (757-771, 783-799).
         callables.beat_grid_jitter_fn(

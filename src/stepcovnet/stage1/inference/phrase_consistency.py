@@ -6,7 +6,7 @@ import math
 
 import numpy as np
 
-DEFAULT_PHRASE_LAGS: tuple[int, ...] = (16, 32, 64)
+DEFAULT_PHRASE_LAGS: tuple[int, ...] = (4, 8, 16)
 DEFAULT_PHRASE_SIM_THRESHOLD: float = 0.85
 PHRASE_PROB_EPS: float = 1e-6
 PHRASE_NORM_EPS: float = 1e-8
@@ -66,7 +66,7 @@ def apply_phrase_consistency_to_slot_probs(
 ) -> np.ndarray:
     """Gently pool Stage-1 slot log-odds across acoustically repeating past bars.
 
-    For each beat ``t`` and lag ``L`` in ``lags`` (default ``(16, 32, 64)`` beats),
+    For each beat ``t`` and lag ``L`` in ``lags`` (default ``(4, 8, 16)`` beats),
     computes cosine similarity between ``beat_features[t]`` and
     ``beat_features[t - L]``. Whenever ``sim >= sim_threshold``, pools
     ``(1 - alpha) * logit(t) + alpha * sum_w(logit(t - L))``.

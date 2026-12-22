@@ -25,6 +25,7 @@ from stepcovnet.stage1.inference import (
 
 
 def test_validate_s1_phrase_consistency_bounds() -> None:
+    assert phrase_consistency.DEFAULT_PHRASE_LAGS == (4, 8, 16)
     assert phrase_consistency.validate_s1_phrase_consistency(0.0, 0.85) == (0.0, 0.85)
     assert phrase_consistency.validate_s1_phrase_consistency(1.0, 1.0) == (1.0, 1.0)
     for bad in (-0.1, 1.1, float("nan"), float("inf")):
@@ -113,6 +114,17 @@ def test_apply_phrase_consistency_pools_only_matching_repeating_lags() -> None:
         lags=(16, 32, 64),
     )
     assert no_match.shape == (8, 4)
+
+    # Default lags (4, 8, 16) beats match 1-bar (L=4) repeating motif immediately.
+    f_bar = rng.normal(size=(12, 2, 4)).astype(np.float32)
+    f_bar[4:8] = f_bar[0:4]
+    p_bar = np.full((12, 4), 0.2, dtype=np.float32)
+    p_bar[0:4, 0] = 0.9
+    out_bar = phrase_consistency.apply_phrase_consistency_to_slot_probs(
+        p_bar, f_bar, alpha=0.5, sim_threshold=0.85
+    )
+    assert np.all(out_bar[4:8, 0] > 0.5)
+    assert np.allclose(out_bar[0:4], p_bar[0:4], atol=0.0)
 
 
 def test_phrase_consistency_wired_in_e2e_eval_and_cache() -> None:

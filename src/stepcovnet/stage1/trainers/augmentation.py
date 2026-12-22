@@ -288,6 +288,8 @@ def build_self_cond_draft_probs(
     *,
     dropout_p: float,
     mask_top_ratio: float = 0.0,
+    phrase_block_prob: float = 0.0,
+    hard_anchor_prob: float = 0.0,
 ) -> tuple[torch.Tensor, torch.Tensor | None]:
     """Delegate Pass-1 draft probability and MaskGIT masking to ``arch_families``."""
     return arch_families.BaseStage1PlacementModel.build_self_cond_draft_probs(
@@ -295,6 +297,8 @@ def build_self_cond_draft_probs(
         inputs,
         dropout_p=dropout_p,
         mask_top_ratio=mask_top_ratio,
+        phrase_block_prob=phrase_block_prob,
+        hard_anchor_prob=hard_anchor_prob,
     )
 
 

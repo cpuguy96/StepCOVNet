@@ -73,6 +73,10 @@ class BaseStage1PlacementModel(nn.Module):
         dropout_p: float = 0.0,
         mask_top_ratio: float = 0.0,
         audio_nonzero: torch.Tensor | None = None,
+        phrase_block_prob: float = 0.0,
+        hard_anchor_prob: float = 0.0,
+        phrase_lock: bool = False,
+        phrase_sim_threshold: float = self_cond.PHRASE_REPEAT_SIM_THRESHOLD,
     ) -> tuple[torch.Tensor, torch.Tensor | None]:
         return self_cond.build_self_cond_draft_probs(
             logits,
@@ -80,6 +84,10 @@ class BaseStage1PlacementModel(nn.Module):
             dropout_p=dropout_p,
             mask_top_ratio=mask_top_ratio,
             audio_nonzero=audio_nonzero,
+            phrase_block_prob=phrase_block_prob,
+            hard_anchor_prob=hard_anchor_prob,
+            phrase_lock=phrase_lock,
+            phrase_sim_threshold=phrase_sim_threshold,
         )
 
     def _init_self_conditioning(
