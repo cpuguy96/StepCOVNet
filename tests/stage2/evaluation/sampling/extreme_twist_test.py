@@ -427,7 +427,195 @@ def test_lookahead_biomech_advances_without_reward_and_single_forwards_twist() -
             extreme_twist_penalty=3.5,
         )
     assert len(seen_calls) == 2
+    assert len(seen_calls) == 2
     assert seen_calls[0][0] == pytest.approx(3.5)
     assert seen_calls[0][1] == playability.BioMechState()
     assert seen_calls[1][0] == pytest.approx(3.5)
     assert seen_calls[1][1] == expected_bs
+
+
+def test_extreme_twist_edge_branches_for_full_coverage() -> None:
+    from stepcovnet.stage2.evaluation import freerun_state  # noqa: PLC0415
+
+    # 1. guards.py edge branches: None facing/foot states, TorsoFacingState path,
+    #    invalid arrow code, multi-panel twist without holds, unknown hold owner "?",
+    #    and apply_extreme_twist_penalty returning logits unchanged when twist_mask is None.
+    fs_anchored = hold_state.FootStanceState(
+        foot_l_panel=2,
+        foot_r_panel=1,
+        last_foot="R",
+        prev_panel=1,
+    )
+    ts_twist = guards.TorsoFacingState(
+        facing_deg=225.0,
+        spin_deg=225.0,
+        prev_facing_delta_deg=0.0,
+    )
+    assert guards.compute_extreme_twist_mask(fs_anchored, None) is None
+    assert guards.compute_extreme_twist_mask(None, ts_twist) is None
+    # TorsoFacingState with anchored foot_state triggers >=2 panels in the unheld loop (740->742)
+    fs_multi = hold_state.FootStanceState(
+        foot_l_panel=2,
+        foot_r_panel=0,
+        last_foot="R",
+        prev_panel=0,
+    )
+    ts_multi = guards.TorsoFacingState(
+        facing_deg=180.0,
+        spin_deg=180.0,
+        prev_facing_delta_deg=0.0,
+    )
+    mask_ts = guards.compute_extreme_twist_mask(
+        fs_multi, ts_multi, step_beat=1.0, step_time_sec=0.5
+    )
+    assert mask_ts is not None and int(np.count_nonzero(mask_ts)) > 0
+    # Out-of-range arrow code returns facing state unchanged
+    assert guards.update_torso_facing_state(ts_twist, fs_anchored, -1) is ts_twist
+    # Unknown hold owner "?" alongside "L" hits elif owner == "R": false branch (754->749)
+    fs_unknown = hold_state.FootStanceState(
+        foot_l_panel=2,
+        foot_r_panel=1,
+        last_foot="R",
+        prev_panel=1,
+        held_owner=((0, "L"), (1, "?")),
+    )
+    mask_unk = guards.compute_extreme_twist_mask(
+        fs_unknown, ts_twist, step_beat=1.0, step_time_sec=0.5
+    )
+    assert mask_unk is not None
+    # apply_extreme_twist_penalty returns same array when no twist candidates exist (812)
+    raw = np.zeros((constants.N_ARROW_CLASSES,), dtype=np.float32)
+    assert (
+        guards.apply_extreme_twist_penalty(
+            raw, None, playability.BioMechState(), penalty=3.0
+        )
+        is raw
+    )
+
+    # 2. sampling_batch_scoring.py mixed batch (et_pen <= 0.0 and facing_state is None)
+    bs_twist = playability.BioMechState(
+        foot_l_panel=2,
+        foot_r_panel=1,
+        last_foot="R",
+        prev_panel=1,
+        facing_deg=180.0,
+        spin_deg=180.0,
+        prev_facing_delta_deg=0.0,
+    )
+    holding = np.zeros((constants.N_PANELS,), dtype=np.float32)
+    legal = hold_state.valid_action_mask(holding, is_last_step=False)
+    ch = types.SimpleNamespace(
+        beats=np.array([0.0, 1.0], dtype=np.float64),
+        times_sec=np.array([0.0, 0.5], dtype=np.float64),
+        delta_beat_next=np.array([1.0, 1.0], dtype=np.float64),
+        s1_hold_start_probs=None,
+        s1_hold_end_probs=None,
+        s1_jump_probs=None,
+        stage2a_posteriors=None,
+        difficulty="challenge",
+    )
+    tracker3 = sampling_batch_state.BatchStepTracker(3)
+    scored3 = sampling_batch_scoring.score_step_logits_batched(
+        np.stack([raw, raw, raw], axis=0),
+        row_indices=np.array([0, 1, 2], dtype=np.int64),
+        ref_charts=[ch, ch, ch],  # type: ignore[list-item]
+        t=1,
+        rate_ctrls=[None, None, None],
+        generated_lists=[[], [], []],
+        holding_mat=np.stack([holding, holding, holding], axis=0),
+        is_last_arr=np.array([False, False, False], dtype=bool),
+        foot_states=[
+            hold_state.FootStanceState(),
+            hold_state.FootStanceState(),
+            hold_state.FootStanceState(),
+        ],
+        legal_np=np.stack([legal, legal, legal], axis=0),
+        crossed_full_np=None,
+        hold_start_bias=np.zeros((3,), dtype=np.float64),
+        enforce_validity=True,
+        repetition_penalty_base=np.ones((3,), dtype=np.float64),
+        hold_chain_penalty=np.zeros((3,), dtype=np.float64),
+        crossover_penalty=np.zeros((3,), dtype=np.float64),
+        doublestep_penalty=np.zeros((3,), dtype=np.float64),
+        s1_hold_prior_alpha=np.zeros((3,), dtype=np.float64),
+        s1_hold_prior_center=np.full((3,), 0.25, dtype=np.float64),
+        s1_hold_prior_jump_guard=["none", "none", "none"],
+        s1_hold_end_alpha=np.zeros((3,), dtype=np.float64),
+        s1_hold_end_center=np.full((3,), 0.68, dtype=np.float64),
+        extreme_twist_penalty=np.array([4.0, 0.0, 4.0], dtype=np.float64),
+        facing_states=[bs_twist, bs_twist, None],
+        tracker=tracker3,
+    )
+    assert np.any(scored3[0] < scored3[1])
+    np.testing.assert_allclose(scored3[2], scored3[1])
+
+    # 3. sampling_batch.py second call reuses already-initialized tracker.biomech_states (305->309)
+    tracker1 = sampling_batch_state.BatchStepTracker(1)
+    prep = types.SimpleNamespace(
+        real_b_cnt=1,
+        ref_charts=[ch],
+        generated_codes_pad=np.zeros((1, 2), dtype=np.int64),
+        consec_du_pad=np.zeros((1, 3), dtype=np.int64),
+    )
+    gen_lists: list[list[int]] = [[]]
+    holding_mat = holding[None, :].copy()
+    last_active_mat = np.zeros((1, constants.N_PANELS), dtype=np.float64)
+    has_active_mat = np.zeros((1, constants.N_PANELS), dtype=bool)
+    fs_list = [hold_state.FootStanceState()]
+    raw_tap = raw.copy()
+    raw_tap[_code(left=1)] = 3.0
+    for step_t in (0, 1):
+        sampling_batch.sample_step_and_advance_state_batched(
+            prep,
+            step_t,
+            ens_logits_np=raw_tap[None, :],
+            active_mask=np.array([True], dtype=bool),
+            is_last_arr=np.array([step_t == 1], dtype=bool),
+            rngs=[np.random.default_rng(0)],
+            rate_ctrls=[None],
+            generated_lists=gen_lists,
+            prev_tok_np=np.zeros((1, 1), dtype=np.int64),
+            consec_du_hists=[[0]],
+            holding_mat=holding_mat,
+            last_active_mat=last_active_mat,
+            has_active_mat=has_active_mat,
+            foot_states=fs_list,
+            legal_np=legal[None, :],
+            crossed_full_np=np.zeros((1, constants.N_ARROW_CLASSES), dtype=np.float32),
+            greedy=True,
+            temperature=1.0,
+            top_p=1.0,
+            kind_preserving_top_p=True,
+            hold_start_bias=0.0,
+            enforce_validity=True,
+            repetition_penalty_base=1.0,
+            hold_chain_penalty=0.0,
+            crossover_penalty=0.0,
+            doublestep_penalty=0.0,
+            extreme_twist_penalty=4.0,
+            tracker=tracker1,
+        )
+    assert tracker1.biomech_states is not None
+    assert tracker1.biomech_states[0].foot_l_panel == 0
+
+    # 4. freerun_state.py advance_freerun_state with track_biomech=True (line 264)
+    st = freerun_state.FreeRunChartState(
+        orig_idx=0,
+        chart=ch,  # type: ignore[arg-type]
+        n_steps=2,
+        aux_base=np.zeros((2, 1), dtype=np.float32),
+        step_audio_full=None,
+        motif_idx=None,
+        holding=holding.copy(),
+        last_active_beat=np.zeros((constants.N_PANELS,), dtype=np.float64),
+        has_active=np.zeros((constants.N_PANELS,), dtype=bool),
+        foot_state=hold_state.FootStanceState(),
+        generated=[],
+        rng=np.random.default_rng(0),
+        aux_hist=np.zeros((2, 1), dtype=np.float32),
+        cand_feats_hist=None,
+        cand_targets_hist=None,
+        cand_valid_hist=None,
+    )
+    freerun_state.advance_freerun_state(st, _code(left=1), 0, track_biomech=True)
+    assert st.biomech_state.foot_l_panel == 0

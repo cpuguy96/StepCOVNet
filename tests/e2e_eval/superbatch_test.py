@@ -777,3 +777,128 @@ class SuperbatchTest(unittest.TestCase):
                 kw["s1_hold_start_probs"][0],  # type: ignore[index]
                 np.array([0.7, 0.8], dtype=np.float32),
             )
+
+        # Also cover evaluate_superbatch_with_decoding (2 songs avoids single-song fast path)
+        # & evaluate_sweep_superbatch_impl forwarding non-default pool_mode and twist penalty.
+        chart2 = types.E2eChartGroundTruth(
+            song_key="pack/s2",
+            normalized_id="s2",
+            difficulty="challenge",
+            meter=10,
+            gt_times_sec=np.array([0.5, 1.0], dtype=np.float64),
+            gt_arrow_codes=np.array([1, 4], dtype=np.int64),
+            n_gt_beats=5,
+            target_density=0.5,
+            gt_beats=np.array([1.0, 2.0], dtype=np.float64),
+        )
+        song2 = types.E2eSongGroup(
+            song_key="pack/s2",
+            normalized_id="s2",
+            audio_path="s2.ogg",
+            oracle_grid=grid,
+            gt_bpm=120.0,
+            charts=(chart2,),
+        )
+        counts2: dict[str, dict[str, list[tuple[int, float, int]]]] = {
+            "e2e": {"pack/s": [], "pack/s2": []}
+        }
+        decoded2 = [decoded[0], decoded[0]]
+
+        def _stub_decode_pair(*_a: object, **kw: object) -> object:
+            captured.append(dict(kw))
+            return decoded2
+
+        captured.clear()
+        with (
+            mock.patch.object(
+                superbatch_sweep,
+                "resolve_song_muq_for_kind_planner",
+                return_value=None,
+                autospec=True,
+            ),
+            mock.patch.object(
+                superbatch.kind_planner,
+                "predict_chart_kind_priors_and_posteriors",
+                return_value=s2a_out,
+                autospec=True,
+            ),
+            mock.patch.object(
+                generator,
+                "decode_pack_arrows_for_onsets",
+                new=_stub_decode_pair,
+            ),
+        ):
+            superbatch.evaluate_superbatch_with_decoding(
+                [
+                    (
+                        song,
+                        {"e2e": grid},
+                        {"e2e": [np.array([0.5, 1.0], dtype=np.float64)]},
+                    ),
+                    (
+                        song2,
+                        {"e2e": grid},
+                        {"e2e": [np.array([0.5, 1.0], dtype=np.float64)]},
+                    ),
+                ],
+                modes=("e2e",),
+                cfg=cfg,
+                seed_list=(42,),
+                preloaded_per_song=[preloaded, preloaded],
+                arrow_model=object(),
+                max_batch_size=16,
+                timings=timings,
+                records_by_mode=records,  # type: ignore[arg-type]
+                counts_by_mode=counts2,
+            )
+            self.assertEqual(len(captured), 1)
+            self.assertEqual(captured[0]["selection_kind_planner_pool_mode"], "linear")
+            self.assertAlmostEqual(
+                float(captured[0]["selection_extreme_twist_penalty"]),  # type: ignore[arg-type]
+                2.5,
+            )
+
+        captured.clear()
+        with (
+            mock.patch.object(
+                superbatch_sweep,
+                "resolve_song_muq_for_kind_planner",
+                return_value=None,
+                autospec=True,
+            ),
+            mock.patch.object(
+                superbatch.kind_planner,
+                "predict_chart_kind_priors_and_posteriors",
+                return_value=s2a_out,
+                autospec=True,
+            ),
+            mock.patch.object(
+                generator,
+                "decode_pack_arrows_for_onsets",
+                new=_stub_decode,
+            ),
+        ):
+            superbatch.evaluate_sweep_superbatch(
+                [
+                    (
+                        song,
+                        {"e2e": grid},
+                        {"e2e": [np.array([0.5, 1.0], dtype=np.float64)]},
+                    ),
+                ],
+                modes=("e2e",),
+                decoding_configs=[cfg],
+                seeds_per_cand=[(42,)],
+                preloaded_per_song=[preloaded],
+                arrow_model=object(),
+                max_batch_size=16,
+                timings_list=[dict(timings)],
+                records_list=[{"e2e": []}],
+                counts_list=[{"e2e": {"pack/s": []}}],
+            )
+            self.assertEqual(len(captured), 1)
+            self.assertEqual(captured[0]["selection_kind_planner_pool_mode"], "linear")
+            self.assertAlmostEqual(
+                float(captured[0]["selection_extreme_twist_penalty"]),  # type: ignore[arg-type]
+                2.5,
+            )
