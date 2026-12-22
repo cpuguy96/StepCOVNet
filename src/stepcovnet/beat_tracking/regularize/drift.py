@@ -45,7 +45,7 @@ def has_sustained_local_drift(
     prev_val = 0.0
     for val in resid:
         val_f = float(val)
-        if abs(val_f) <= tol:
+        if not (abs(val_f) > tol):
             run_len = 0
             run_sign = 0
             prev_val = val_f

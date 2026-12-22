@@ -221,6 +221,27 @@ def test_sm_bpm_segments_preserves_beat_sync_across_spikes_and_ping_pongs() -> N
     tr_out = beat_grid._filter_transient_bpm_spikes(tr_segs, tr_bt)
     assert all(b <= 250.0 for _, _, b in tr_out)
 
+    # Leading + trailing spikes around a >= 4-beat plateau preserve projected
+    # plateau BPM and keep every opening plateau beat synced to < 5 ms.
+    lt_bt = _bt_from_bpms([370.0] * 2 + [120.0] * 12 + [370.0] * 2)
+    g_lt = beat_grid.BeatGrid(
+        beat_times=lt_bt,
+        downbeat_times=np.zeros(0, dtype=np.float64),
+        bpm=120.0,
+        tracker=beat_grid.TRACKER_BEAT_THIS,
+    )
+    lt_segs, lt_offset = g_lt.sm_bpm_segments(max_drift_sec=0.025)
+    assert all(b <= 250.0 for _, b in lt_segs)
+    assert np.isclose(lt_segs[0][1], 120.0, atol=1.0)
+    for b_idx in range(2, 14):
+        assert (
+            abs(_sm_beat_time(float(b_idx), lt_segs, lt_offset) - lt_bt[b_idx]) < 0.005
+        )
+    assert (
+        abs(_sm_beat_time(float(lt_bt.size - 1), lt_segs, lt_offset) - lt_bt[-1])
+        < 0.005
+    )
+
     # Trailing spike absorbing a short left neighbor (< 4 beats) in full.
     tr_short_segs = [(0, 12, 120.0), (12, 13, 77.0), (13, 15, 370.0)]
     tr_short_bt = _bt_from_bpms([120.0] * 12 + [77.0] + [370.0] * 2)
@@ -264,6 +285,7 @@ def test_has_sustained_local_drift_and_regularize_preservation() -> None:
         drift.has_sustained_local_drift(np.zeros(4), min_run_beats=0)
 
     assert not reg_grid.has_sustained_local_drift(np.array([0.08, 0.08, 0.08]))
+    assert not drift.has_sustained_local_drift(np.full(6, float("nan")))
     assert not reg_grid.has_sustained_local_drift(
         np.array([0.08, -0.08, 0.08, -0.08, 0.01, 0.02])
     )

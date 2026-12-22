@@ -94,13 +94,14 @@ def _filter_transient_bpm_spikes(
     segs: list[tuple[int, int, float]] = [
         (int(s_i), int(s_j), float(s_bpm)) for s_i, s_j, s_bpm in raw_segs
     ]
-    out: list[tuple[int, int, float]] = []
+    out: list[tuple[int, int, float, bool]] = []
     idx = 0
     n_segs = len(segs)
     min_plat = int(min_plateau_beats)
     while idx < n_segs:
         if not is_spike[idx]:
-            out.append(segs[idx])
+            s_i, s_j, s_bpm = segs[idx]
+            out.append((s_i, s_j, s_bpm, False))
             idx += 1
             continue
         run_end = idx
@@ -111,7 +112,7 @@ def _filter_transient_bpm_spikes(
             if p_j - p_i >= min_plat:
                 # Project the first stable plateau backward so all plateau beats
                 # align to 0.0 ms error when anchored at bt[p_j].
-                out.append((0, p_j, p_bpm))
+                out.append((0, p_j, p_bpm, True))
                 idx = run_end + 1
                 continue
         seg_i = segs[idx][0]
@@ -133,19 +134,22 @@ def _filter_transient_bpm_spikes(
                         _seg_bpm_from_times(bt, seg_j, r_j),
                     )
             elif out:
-                p_i, p_j, _p_bpm = out.pop()
+                p_i, p_j, p_bpm, p_proj = out.pop()
                 if p_j - p_i < min_plat:
                     seg_i = p_i
                 else:
                     p_j -= 1
                     seg_i -= 1
-                    out.append((p_i, p_j, _seg_bpm_from_times(bt, p_i, p_j)))
+                    # Keep projected plateau BPM when peeling its trailing beat
+                    # so unaligned bt[0] never corrupts opening plateau sync.
+                    new_bpm = p_bpm if p_proj else _seg_bpm_from_times(bt, p_i, p_j)
+                    out.append((p_i, p_j, new_bpm, p_proj))
             else:
                 break
             seg_bpm = _seg_bpm_from_times(bt, seg_i, seg_j)
-        out.append((seg_i, seg_j, seg_bpm))
+        out.append((seg_i, seg_j, seg_bpm, False))
         idx = run_end
-    return out
+    return [(s_i, s_j, s_bpm) for s_i, s_j, s_bpm, _proj in out]
 
 
 def load_mono_audio_cached(
