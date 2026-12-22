@@ -1321,3 +1321,95 @@ def test_nested_subshell_double_paren_and_for_arith_prefix() -> None:
         "((true); git commit -m x)",
     ):
         assert rsi_hook._h.is_git_commit_like_command(commit_cmd), commit_cmd
+
+
+def test_pre_invocation_detects_slow_ci_and_unit_test_budget_warnings(
+    tmp_path: pathlib.Path,
+) -> None:
+    transcript = tmp_path / "transcript.jsonl"
+    art_dir = tmp_path / "art"
+    # Clean CI output must NOT trigger SLOW_CI_OR_TEST_BUDGET.
+    _write_transcript(
+        transcript,
+        [
+            {
+                "step_index": 1,
+                "type": "USER_INPUT",
+                "source": "USER",
+                "content": "push",
+            },
+            {
+                "step_index": 2,
+                "type": "SYSTEM_MESSAGE",
+                "source": "SYSTEM",
+                "content": (
+                    'Task id "t-0" finished with result:\n'
+                    "Command exited with code 0.\n\n"
+                    "[github ci] repo=o/r sha=abc1234 state=success (exit=0)\n"
+                    "  run 1 (Pre-Submit Checks): completed/success [2m 10s]\n"
+                    "    - unit-tests (3.14, 1): completed/success (1m 35s)\n"
+                ),
+            },
+        ],
+    )
+    clean_out = rsi_hook.dispatch_hook(
+        {
+            "hookEventName": "PreInvocation",
+            "conversationId": "conv-ci-clean",
+            "transcriptPath": str(transcript),
+            "artifactDirectoryPath": str(art_dir),
+        }
+    )
+    assert clean_out == {}
+
+    # Actionable slow-CI and slow-unit-test warnings on exit 0 MUST fire on both
+    # background task SYSTEM_MESSAGE rows and synchronous GENERIC command rows.
+    for idx, (row_type, sample) in enumerate(
+        (
+            ("SYSTEM_MESSAGE", "[WARN] slow CI run: 4m 8s > 3m 0s budget"),
+            (
+                "SYSTEM_MESSAGE",
+                "[WARN] slow CI job unit-tests (3.14, 3): 3m 15s > 2m 30s budget",
+            ),
+            (
+                "GENERIC",
+                "[WARN] Unit tests took 264.4s (> 60s budget); inspect slowest tests above.",
+            ),
+        ),
+        start=1,
+    ):
+        prefix = (
+            'Task id "t-1" finished with result:\nCommand exited with code 0.\n\n'
+            if row_type == "SYSTEM_MESSAGE"
+            else "Command exited with code 0.\n\n"
+        )
+        _write_transcript(
+            transcript,
+            [
+                {
+                    "step_index": 1,
+                    "type": "USER_INPUT",
+                    "source": "USER",
+                    "content": "push",
+                },
+                {
+                    "step_index": idx + 10,
+                    "type": row_type,
+                    "source": "SYSTEM" if row_type == "SYSTEM_MESSAGE" else "MODEL",
+                    "content": f"{prefix}{sample}\n",
+                },
+            ],
+        )
+        out = rsi_hook.dispatch_hook(
+            {
+                "hookEventName": "PreInvocation",
+                "conversationId": f"conv-ci-slow-{idx}",
+                "transcriptPath": str(transcript),
+                "artifactDirectoryPath": str(art_dir),
+            }
+        )
+        injected = out.get("injectSteps", [])
+        assert len(injected) == 1, out
+        msg = str(injected[0]["systemMessage"]["systemMessage"])
+        assert "[RSI-HOOK:LIVE-ANOMALY" in msg, sample
+        assert "SLOW_CI_OR_TEST_BUDGET" in msg, sample

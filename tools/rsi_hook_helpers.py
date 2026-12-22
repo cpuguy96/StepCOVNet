@@ -46,6 +46,11 @@ AUX_CACHE_MISS_MAX_S = 600.0
 _ANOMALY_DEFS: tuple[tuple[str, str, int], ...] = (
     ("PERF_WARNING", r"\[PERF WARNING\]", 0),
     (
+        "SLOW_CI_OR_TEST_BUDGET",
+        r"\[WARN\]\s+(?:slow CI (?:run|job)|Unit tests took\b)",
+        0,
+    ),
+    (
         "OOM_OR_SIGKILL",
         r"\bOut of memory\b|\bKilled process\b|\bSIGKILL\b|exit(?:ed with)? code 137\b|\bRESOURCE_EXHAUSTED\b|\bRuntimeProgramAllocationFailure\b",
         re.IGNORECASE,

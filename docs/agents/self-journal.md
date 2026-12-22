@@ -45,6 +45,7 @@ Create `docs/agents/journal/YYYY-MM-DD/JRN-YYYYMMDD-NN.md` (with frontmatter or 
 
 | ID | Timestamp | Category | Title |
 | -- | --------- | -------- | ----- |
+| [JRN-20261221-01](journal/2026-12-21/JRN-20261221-01.md) | 2026-12-21 22:05:00 | steering | Detect slow CI/unit-test budget warnings mechanically in RSI hook and cut CI shard runtimes under budget |
 | [JRN-20261220-01](journal/2026-12-20/JRN-20261220-01.md) | 2026-12-20 09:10:24 | steering | Enforce same-turn auto-fix on verified bugs found during diagnostic Do-it turns and harden Stop hook + beat_tracking micro-drift snap |
 | [JRN-20261219-07](journal/2026-12-19/JRN-20261219-07.md) | 2026-12-19 23:59:00 | steering | Close multi-warning blind spot, TPU steady-state alarm fatigue, and TPU mmap/page-cache OOM+stall gaps |
 | [JRN-20261219-06](journal/2026-12-19/JRN-20261219-06.md) | 2026-12-19 22:10:00 | steering | Add SLOW_AUX_WARMUP and aux_warmup>600s mechanical RSI gates after 79-min TPU V5E1 warmup blind spot |
@@ -64,5 +65,4 @@ Create `docs/agents/journal/YYYY-MM-DD/JRN-YYYYMMDD-NN.md` (with frontmatter or 
 | [JRN-20261215-02](journal/2026-12-15/JRN-20261215-02.md) | 2026-12-15T15:12:30Z | steering | Remove --ignore-tags from watch_run_perf and forbid anomaly watcher tag suppression |
 | [JRN-20261215-01](journal/2026-12-15/JRN-20261215-01.md) | 2026-12-15T14:32:00Z | steering | Enforce Colab exec OS timeouts, watcher log-stall detection, and anomaly re-attachment |
 | [JRN-20261214-06](journal/2026-12-14/JRN-20261214-06.md) | 2026-12-14 16:38 CST | steering | Add automated musical and pad-playability audit CLI so chart blind spots are caught before human playtesting |
-| [JRN-20261214-05](journal/2026-12-14/JRN-20261214-05.md) | 2026-12-14 14:25 CST | steering | Block indirect menu-permission fishing in Stop hook instead of asking user to pick non-destructive follow-ups |
 *(Older entries archived in [journal/INDEX_ARCHIVE.md](journal/INDEX_ARCHIVE.md).)*
