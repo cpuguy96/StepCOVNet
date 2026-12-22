@@ -1,12 +1,9 @@
 {
   "version": 1,
-  "global_min_pct": 99.99,
+  "global_min_pct": 100.0,
   "locked_100_prefixes": [
     "src/stepcovnet",
     "tools"
   ],
-  "excluded_files": [
-    "tools/worktree_evolve.py",
-    "tools/worktree_evolve_helpers.py"
-  ]
+  "excluded_files": []
 }

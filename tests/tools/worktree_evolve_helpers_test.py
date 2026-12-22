@@ -181,6 +181,25 @@ def test_execute_stage_commands_skip_and_missing_exe() -> None:
         ) == {"id_allpad": 0.9}
         with pytest.raises(ood_firewall.BlindOODFirewallError):
             worktree_evolve_helpers.validate_metrics({"cute_f1": 0.9}, source="s")
+        with (
+            mock.patch.object(
+                ood_firewall,
+                "assert_inner_search_allowed_payload",
+                return_value=None,
+                autospec=True,
+            ),
+            mock.patch.object(
+                ood_firewall,
+                "assert_inner_search_allowed",
+                return_value=None,
+                autospec=True,
+            ),
+            pytest.raises(
+                ood_firewall.BlindOODFirewallError,
+                match=r"\[s\] Blind OOD metric 'cute_f1' is forbidden",
+            ),
+        ):
+            worktree_evolve_helpers.validate_metrics({"cute_f1": 0.9}, source="s")
         # execute_stage_commands deadline already exhausted on second command.
         with mock.patch.object(
             worktree_evolve_helpers.time,

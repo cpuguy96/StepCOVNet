@@ -577,9 +577,24 @@ def test_worktree_evolve_remaining_edge_branches() -> None:
         repo = root / "repo"
         repo.mkdir()
         _init_temp_repo(repo)
-        # Primary metric blind OOD firewall error.
+        # Primary metric blind OOD firewall error (both primary & defense-in-depth guard).
         with pytest.raises(ood_firewall.BlindOODFirewallError):
             worktree_evolve._validate_config_firewall(
+                worktree_evolve.CascadeConfig(repo_root=repo, primary_metric="cute_f1")
+            )
+        with (
+            mock.patch.object(
+                ood_firewall,
+                "assert_inner_search_allowed",
+                return_value=None,
+                autospec=True,
+            ),
+            pytest.raises(
+                ood_firewall.BlindOODFirewallError,
+                match=r"\[primary_metric\] Blind OOD metric",
+            ),
+        ):
+            worktree_evolve.run_cascade(
                 worktree_evolve.CascadeConfig(repo_root=repo, primary_metric="cute_f1")
             )
         # _generate_run_id & _resolve_parent ValueError when archive cannot pick parent.
