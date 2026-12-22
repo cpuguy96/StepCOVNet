@@ -82,17 +82,18 @@ def _decode_dt_beat(col_val: np.ndarray) -> np.ndarray:
     return np.maximum(np.expm1(col_val * DT_LOG_DIV), 0.0) / DT_BEAT_LOG_SCALE
 
 
-def _normalize_interpolated_phases(row: np.ndarray) -> None:
-    """Project averaged (sin, cos) cyclic phase columns back onto the unit circle."""
+def _normalize_interpolated_phases_batch(rows: np.ndarray) -> None:
+    """Project averaged ``(M, F)`` cyclic (sin, cos) phase cols onto the unit circle."""
     for sin_col, cos_col in _PHASE_PAIRS:
-        s_val = float(row[sin_col])
-        c_val = float(row[cos_col])
-        norm = math.hypot(s_val, c_val)
-        if norm > MIN_EPS:
-            row[sin_col] = s_val / norm
-            row[cos_col] = c_val / norm
-    angle = math.atan2(float(row[COL_SIN_BEAT_PHASE]), float(row[COL_COS_BEAT_PHASE]))
-    row[COL_BEAT_PHASE] = (angle / TWO_PI) % 1.0
+        s_val = rows[:, sin_col]
+        c_val = rows[:, cos_col]
+        norm = np.hypot(s_val, c_val)
+        good = norm > MIN_EPS
+        safe_norm = np.where(good, norm, 1.0)
+        rows[:, sin_col] = np.where(good, s_val / safe_norm, s_val)
+        rows[:, cos_col] = np.where(good, c_val / safe_norm, c_val)
+    angle = np.arctan2(rows[:, COL_SIN_BEAT_PHASE], rows[:, COL_COS_BEAT_PHASE])
+    rows[:, COL_BEAT_PHASE] = (angle / TWO_PI) % 1.0
 
 
 def _encode_dt_beat(dt_b: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -146,11 +147,11 @@ def apply_s1_grid_augmentation(
         return rhythm, muq, kind, hact, is_jmp, stems
 
     cur_r = np.array(rhythm, dtype=np.float32, copy=True)
-    cur_m = np.array(muq, copy=True)
-    cur_k = np.array(kind, dtype=np.int64, copy=True)
-    cur_h = np.array(hact, dtype=np.float32, copy=True)
-    cur_j = np.array(is_jmp, dtype=np.float32, copy=True)
-    cur_s = np.array(stems, copy=True) if stems is not None else None
+    cur_m = muq
+    cur_k = np.asarray(kind, dtype=np.int64)
+    cur_h = np.asarray(hact, dtype=np.float32)
+    cur_j = np.asarray(is_jmp, dtype=np.float32)
+    cur_s = stems
 
     if drop_prob > 0.0 and n > 1:
         eligible = (cur_k == 0) & (cur_h <= 0.0) & (cur_j <= 0.0)
@@ -179,37 +180,63 @@ def apply_s1_grid_augmentation(
             new_ps[0] = dt_prev_s[keep_idx[0]]
             new_nb[-1] = dt_next_b[keep_idx[-1]]
             new_ns[-1] = dt_next_s[keep_idx[-1]]
-            for out_i in range(new_n - 1):
-                a, b = int(keep_idx[out_i]), int(keep_idx[out_i + 1])
-                gap_b = float(np.sum(dt_next_b[a:b]))
-                gap_s = float(np.sum(dt_next_s[a:b]))
-                new_nb[out_i] = gap_b
-                new_pb[out_i + 1] = gap_b
-                new_ns[out_i] = gap_s
-                new_ps[out_i + 1] = gap_s
+            if new_n > 1:
+                cs_b = np.empty(n + 1, dtype=np.float64)
+                cs_b[0] = 0.0
+                np.cumsum(dt_next_b, out=cs_b[1:])
+                cs_s = np.empty(n + 1, dtype=np.float64)
+                cs_s[0] = 0.0
+                np.cumsum(dt_next_s, out=cs_s[1:])
+                gaps_b = (cs_b[keep_idx[1:]] - cs_b[keep_idx[:-1]]).astype(np.float32)
+                gaps_s = (cs_s[keep_idx[1:]] - cs_s[keep_idx[:-1]]).astype(np.float32)
+                new_nb[:-1] = gaps_b
+                new_pb[1:] = gaps_b
+                new_ns[:-1] = gaps_s
+                new_ps[1:] = gaps_s
             _write_dt_cols(cur_r, new_pb, new_nb, new_ps, new_ns)
 
     n = int(cur_r.shape[0])
     if insert_prob > 0.0 and n > 1 and n < max_len:
         budget = max_len - n
-        ins_gaps = np.flatnonzero(
+        ins_pos = np.flatnonzero(
             (cur_h[:-1] <= 0.0) & (rng.random(n - 1) < float(insert_prob))
         )
-        if ins_gaps.size > budget:
-            ins_gaps = ins_gaps[:budget]
-        if ins_gaps.size > 0:
-            ins_set = set(ins_gaps.tolist())
-            new_n = n + len(ins_set)
+        if ins_pos.size > budget:
+            ins_pos = ins_pos[:budget]
+        if ins_pos.size > 0:
+            n_ins = int(ins_pos.size)
+            new_n = n + n_ins
+            shift = np.zeros(n, dtype=np.int64)
+            shift[ins_pos + 1] = 1
+            src_dst = np.arange(n, dtype=np.int64) + np.cumsum(shift)
+            ins_dst = src_dst[ins_pos] + 1
+
             r_out = np.empty((new_n, cur_r.shape[1]), dtype=cur_r.dtype)
             m_out = np.empty((new_n, cur_m.shape[1]), dtype=cur_m.dtype)
             k_out = np.empty((new_n,), dtype=cur_k.dtype)
             h_out = np.empty((new_n,), dtype=cur_h.dtype)
             j_out = np.empty((new_n,), dtype=cur_j.dtype)
-            s_out = (
-                np.empty((new_n, cur_s.shape[1]), dtype=cur_s.dtype)
-                if cur_s is not None
-                else None
-            )
+            r_out[src_dst] = cur_r
+            m_out[src_dst] = cur_m
+            k_out[src_dst] = cur_k
+            h_out[src_dst] = cur_h
+            j_out[src_dst] = cur_j
+            r_ins = HALF_SCALE * (cur_r[ins_pos] + cur_r[ins_pos + 1])
+            _normalize_interpolated_phases_batch(r_ins)
+            r_out[ins_dst] = r_ins
+            m_out[ins_dst] = cur_m[ins_pos]
+            k_out[ins_dst] = 0
+            h_out[ins_dst] = 0.0
+            j_out[ins_dst] = 0.0
+            if cur_s is not None:
+                s_out: np.ndarray | None = np.empty(
+                    (new_n, cur_s.shape[1]), dtype=cur_s.dtype
+                )
+                s_out[src_dst] = cur_s
+                s_out[ins_dst] = cur_s[ins_pos]
+            else:
+                s_out = None
+
             dt_pb = _decode_dt_beat(cur_r[:, COL_LOG_DT_PREV_B])
             dt_nb = _decode_dt_beat(cur_r[:, COL_LOG_DT_NEXT_B])
             dt_ps = _decode_dt_sec(cur_r[:, COL_LOG_DT_PREV_S])
@@ -218,44 +245,27 @@ def apply_s1_grid_augmentation(
             out_nb = np.empty(new_n, dtype=np.float32)
             out_ps = np.empty(new_n, dtype=np.float32)
             out_ns = np.empty(new_n, dtype=np.float32)
-
-            dst = 0
-            for src in range(n):
-                r_out[dst] = cur_r[src]
-                m_out[dst] = cur_m[src]
-                k_out[dst] = cur_k[src]
-                h_out[dst] = cur_h[src]
-                j_out[dst] = cur_j[src]
-                if s_out is not None and cur_s is not None:
-                    s_out[dst] = cur_s[src]
-                out_pb[dst] = dt_pb[src]
-                out_nb[dst] = dt_nb[src]
-                out_ps[dst] = dt_ps[src]
-                out_ns[dst] = dt_ns[src]
-                if src in ins_set:
-                    frac = float(rng.uniform(INSERT_FRAC_LOW, INSERT_FRAC_HIGH))
-                    gap_b = float(dt_nb[src])
-                    gap_s = float(dt_ns[src])
-                    left_b, right_b = gap_b * frac, gap_b * (1.0 - frac)
-                    left_s, right_s = gap_s * frac, gap_s * (1.0 - frac)
-                    out_nb[dst] = left_b
-                    out_ns[dst] = left_s
-                    dst += 1
-                    r_out[dst] = HALF_SCALE * (cur_r[src] + cur_r[src + 1])
-                    _normalize_interpolated_phases(r_out[dst])
-                    m_out[dst] = cur_m[src]
-                    k_out[dst] = 0
-                    h_out[dst] = 0.0
-                    j_out[dst] = 0.0
-                    if s_out is not None and cur_s is not None:
-                        s_out[dst] = cur_s[src]
-                    out_pb[dst] = left_b
-                    out_nb[dst] = right_b
-                    out_ps[dst] = left_s
-                    out_ns[dst] = right_s
-                    dt_pb[src + 1] = right_b
-                    dt_ps[src + 1] = right_s
-                dst += 1
+            out_pb[src_dst] = dt_pb
+            out_nb[src_dst] = dt_nb
+            out_ps[src_dst] = dt_ps
+            out_ns[src_dst] = dt_ns
+            frac = rng.uniform(INSERT_FRAC_LOW, INSERT_FRAC_HIGH, size=n_ins).astype(
+                np.float32
+            )
+            gap_b = dt_nb[ins_pos]
+            gap_s = dt_ns[ins_pos]
+            left_b = gap_b * frac
+            right_b = gap_b * (1.0 - frac)
+            left_s = gap_s * frac
+            right_s = gap_s * (1.0 - frac)
+            out_nb[src_dst[ins_pos]] = left_b
+            out_ns[src_dst[ins_pos]] = left_s
+            out_pb[ins_dst] = left_b
+            out_nb[ins_dst] = right_b
+            out_ps[ins_dst] = left_s
+            out_ns[ins_dst] = right_s
+            out_pb[src_dst[ins_pos + 1]] = right_b
+            out_ps[src_dst[ins_pos + 1]] = right_s
             _write_dt_cols(r_out, out_pb, out_nb, out_ps, out_ns)
             cur_r, cur_m, cur_k, cur_h, cur_j, cur_s = (
                 r_out,
