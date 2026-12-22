@@ -185,6 +185,9 @@ class SelectionRunConfig(_serde.DataclassConfigMixin):
     train_ss_warmup_epochs: int = 4
     jump_phrase_ss_boost: float = 0.0
     stage1_dt_jitter_sec: float = 0.0
+    stage1_grid_drop_prob: float = 0.0
+    stream_entry_jump_weight: float = 0.0
+    downbeat_jump_weight: float = 0.0
     hold_legal_loss_weight: float = 0.0
     hold_end_active_loss_weight: float = 0.0
     hold_end_pos_weight: float = 1.0
@@ -233,6 +236,8 @@ class SelectionRunConfig(_serde.DataclassConfigMixin):
                 ("polyloss_eps", 0.0),
                 ("logit_adjust_tau", 0.0),
                 ("stage1_dt_jitter_sec", 0.0),
+                ("stream_entry_jump_weight", 0.0),
+                ("downbeat_jump_weight", 0.0),
                 ("hold_legal_loss_weight", 0.0),
                 ("hold_end_active_loss_weight", 0.0),
                 ("hold_dur_loss_weight", 0.0),
@@ -273,6 +278,14 @@ class SelectionRunConfig(_serde.DataclassConfigMixin):
             0.0,
             1.0,
             inclusive_high=True,
+        )
+        self.stage1_grid_drop_prob = float(self.stage1_grid_drop_prob)
+        _serde.require_in_range(
+            "stage1_grid_drop_prob",
+            self.stage1_grid_drop_prob,
+            0.0,
+            1.0,
+            inclusive_high=False,
         )
         self.note_kind_class_weights = tuple(
             float(weight) for weight in self.note_kind_class_weights

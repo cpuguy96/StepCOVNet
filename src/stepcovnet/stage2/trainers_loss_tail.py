@@ -10,7 +10,14 @@ from torch.nn import functional as nn_func
 
 from stepcovnet import runtime
 from stepcovnet.core import hold_duration
-from stepcovnet.stage2 import aleatoric_kd, config, constants, hold_losses, losses
+from stepcovnet.stage2 import (
+    aleatoric_kd,
+    config,
+    constants,
+    hold_losses,
+    losses,
+    losses_jump_ctx,
+)
 
 
 def compile_step_tail_fn(
@@ -152,13 +159,22 @@ def compute_loss_tail(
     roll_pos_w: float = 4.0,
     aleatoric_batch: dict[str, torch.Tensor] | None = None,
     aleatoric_opts: dict[str, Any] | None = None,
+    aux_t: torch.Tensor | None = None,
+    stream_entry_jump_weight: float = 0.0,
+    downbeat_jump_weight: float = 0.0,
+    use_beat_phase: bool = True,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Compute scalar selection loss and step-0 CE from model logits."""
     aleatoric_active = aleatoric_batch is not None
     need_hold = hold_prior_t is not None and (
         hold_legal_w > 0.0 or hold_end_active_w > 0.0
     )
-    need_log_probs_aux = panel_aux_w > 0.0 or note_kind_aux_w > 0.0 or need_hold
+    need_jmp_ctx = aux_t is not None and (
+        float(stream_entry_jump_weight) > 0.0 or float(downbeat_jump_weight) > 0.0
+    )
+    need_log_probs_aux = (
+        panel_aux_w > 0.0 or note_kind_aux_w > 0.0 or need_hold or need_jmp_ctx
+    )
     ls = float(label_smoothing)
     eps = float(polyloss_eps)
     log_probs: torch.Tensor | None = None
@@ -231,6 +247,15 @@ def compute_loss_tail(
                     targets_t,
                     class_weights=note_kind_class_weights,
                 )
+            )
+        if need_jmp_ctx and aux_t is not None:
+            t_loss = t_loss + losses_jump_ctx.jump_context_bonus_ce_from_log_probs(
+                log_probs,
+                targets_t,
+                aux_t,
+                stream_entry_jump_weight=float(stream_entry_jump_weight),
+                downbeat_jump_weight=float(downbeat_jump_weight),
+                use_beat_phase=use_beat_phase,
             )
     if (not aleatoric_active) and kd_w > 0.0 and teacher_probs_t is not None:
         if log_probs is not None and float(kd_temperature) == 1.0:
@@ -305,11 +330,18 @@ def compute_fused_rdrop_loss_tail(
     roll_pos_w: float = 4.0,
     aleatoric_batch: dict[str, torch.Tensor] | None = None,
     aleatoric_opts: dict[str, Any] | None = None,
+    aux_t: torch.Tensor | None = None,
+    stream_entry_jump_weight: float = 0.0,
+    downbeat_jump_weight: float = 0.0,
+    use_beat_phase: bool = True,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Compute fused R-Drop selection loss + KL penalty sharing one ``log_softmax``."""
     b_sz = int(kl_targets.shape[0])
     ls = float(label_smoothing)
     eps = float(polyloss_eps)
+    need_jmp_ctx = aux_t is not None and (
+        float(stream_entry_jump_weight) > 0.0 or float(downbeat_jump_weight) > 0.0
+    )
     if (
         aleatoric_batch is None
         and 0.0 <= ls < 1.0
@@ -349,6 +381,15 @@ def compute_fused_rdrop_loss_tail(
                     targets_cat,
                     class_weights=note_kind_class_weights,
                 )
+            )
+        if need_jmp_ctx and aux_t is not None:
+            t_loss = t_loss + losses_jump_ctx.jump_context_bonus_ce_from_log_probs(
+                log_probs,
+                targets_cat,
+                aux_t,
+                stream_entry_jump_weight=float(stream_entry_jump_weight),
+                downbeat_jump_weight=float(downbeat_jump_weight),
+                use_beat_phase=use_beat_phase,
             )
         if kd_w > 0.0 and teacher_probs_t is not None:
             if float(kd_temperature) == 1.0:
@@ -420,6 +461,10 @@ def compute_fused_rdrop_loss_tail(
         roll_pos_w=roll_pos_w,
         aleatoric_batch=aleatoric_batch,
         aleatoric_opts=aleatoric_opts,
+        aux_t=aux_t,
+        stream_entry_jump_weight=stream_entry_jump_weight,
+        downbeat_jump_weight=downbeat_jump_weight,
+        use_beat_phase=use_beat_phase,
     )
     kl_term = compute_rdrop_tail(
         logits_cat[:b_sz], logits_cat[b_sz:], kl_targets, cls_perm, rdrop_w

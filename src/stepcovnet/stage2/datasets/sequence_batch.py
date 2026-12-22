@@ -70,6 +70,48 @@ def _jitter_sliced_times_and_rhythm(
     return jittered_times, delta_prev, delta_next, beat_phase
 
 
+def _apply_stage1_grid_drop_aux(
+    targets_row: np.ndarray,
+    aux_row: np.ndarray,
+    length: int,
+    drop_prob: float,
+    rng: np.random.Generator,
+) -> None:
+    """Simulate Stage-1 missed taps by masking loss and merging neighbor ``dt`` (#12).
+
+    Preserves static ``(B, ctx)`` shapes for TPU/CUDA compatibility and leaves
+    hold-starts, hold-ends, jumps, blanks, and sequence boundaries untouched.
+    """
+    if length < 3 or drop_prob <= 0.0:
+        return
+    inner = targets_row[1 : length - 1]
+    eligible = (
+        (inner > 0)
+        & (inner < constants.N_ARROW_CLASSES)
+        & (~constants.IS_HOLD_CLASS[inner])
+        & (~constants.IS_JUMP_CLASS[inner])
+    )
+    if not bool(np.any(eligible)):
+        return
+    drop_inner = eligible & (rng.random(length - 2) < float(drop_prob))
+    if not bool(np.any(drop_inner)):
+        return
+    drop_mask = np.zeros((length,), dtype=bool)
+    drop_mask[1 : length - 1] = drop_inner
+    keep_idx = np.flatnonzero(~drop_mask)
+    dt_next = aux_row[:length, 1].astype(np.float64, copy=True)
+    for k_i in range(int(keep_idx.shape[0]) - 1):
+        a = int(keep_idx[k_i])
+        b = int(keep_idx[k_i + 1])
+        if b - a > 1:
+            merged = float(
+                np.clip(np.sum(dt_next[a:b]), 0.0, constants.MAX_DELTA_BEATS)
+            )
+            aux_row[a, 1] = merged
+            aux_row[b, 0] = merged
+    targets_row[np.flatnonzero(drop_mask)] = -100
+
+
 def sample_sequence_batch(
     charts: Sequence[chart_mod.SelectionChart],
     dataset_config: config.SelectionDatasetConfig,
@@ -84,6 +126,7 @@ def sample_sequence_batch(
     include_motif_v3: bool | None = None,
     motif_v3_top_k: int | None = None,
     stage1_dt_jitter_sec: float = 0.0,
+    stage1_grid_drop_prob: float = 0.0,
     include_hold_dur_targets: bool = False,
     include_roll_targets: bool = False,
 ) -> dict[str, np.ndarray]:
@@ -190,6 +233,7 @@ def sample_sequence_batch(
         dataset_config.audio_feature_type != constants.AUDIO_TYPE_NONE
     )
     jitter_sigma = max(0.0, float(stage1_dt_jitter_sec))
+    grid_drop_p = max(0.0, float(stage1_grid_drop_prob))
     step_audio_buf: np.ndarray | None = None
 
     for b_idx, c_idx in enumerate(indices):
@@ -276,6 +320,10 @@ def sample_sequence_batch(
             aux[b_idx, :length, 1] = j_dnext
             if dataset_config.use_beat_phase:
                 aux[b_idx, :length, 2] = j_bphase
+        if grid_drop_p > 0.0:
+            _apply_stage1_grid_drop_aux(
+                targets[b_idx], aux[b_idx], length, grid_drop_p, rng
+            )
 
         if length < ctx:
             prev_tokens[b_idx, length:] = constants.BLANK_TOKEN_ID
