@@ -8,46 +8,6 @@ from collections.abc import Sequence
 
 import pytest
 
-_HEAVY_NODEID_PREFIXES = (
-    "tests/stage1/arch_families_test.py",
-    "tests/stage1/new_arch_families_test.py",
-    "tests/stage2/perf_pr32_test.py",
-    "tests/stage1/tpu_compile_test.py",
-    "tests/stage1/transient_novelty_test.py",
-    "tests/stage2/perf_pr35_test.py",
-    "tests/stage2/perf_pr29_test.py",
-    "tests/stage2/k4_ddcl_test.py",
-    "tests/stage1/spectral48_test.py",
-    "tests/stage1/global_song_style_test.py",
-    "tests/stage2/ddcl_causalmem_test.py",
-    "tests/stage2/selection_test.py",
-    "tests/docs_integrity_test.py",
-    "tests/pytorch/itgpt_trainers_test.py",
-    "tests/stage2/perf_pr34_test.py",
-    "tests/stacking/ensemble_postproc_test.py",
-    "tests/stage1/trainers_test.py",
-    "tests/stage1/models_test.py",
-    "tests/stacking/seq_meta_stacker_test.py",
-    "tests/tools/audit_agent_brain_test.py",
-    "tests/stage2/meta_router_mlp_test.py",
-    "tests/stage2/aleatoric_kd_test.py",
-    "tests/stage2/tpu_speedup_test.py",
-    "tests/scripts/colab_run_remote_test.py",
-    "tests/stage2/rloo_lora_test.py",
-    "tests/stage2/kind_planner_test.py",
-    "tests/stage2/freerun_cache_e2e_test.py",
-    "tests/stage2/freerun_cache_reset_doublestep_test.py",
-    "tests/stage1/teacher_cache_test.py",
-    "tests/stage1/arch_families_compile_selfcond_test.py",
-    "tests/stage1/trainers_wave2_compat_test.py",
-    "tests/stage2/datasets/aux_features_test.py",
-    "tests/stage2/perf_rsi_test.py",
-    "tests/stage2/causal_memory_head_test.py",
-    "tests/stage2/ddc_step_mert_test.py",
-    "tests/stage2/evaluation/static_runners_test.py",
-    "tests/stage2/offline_kd_speedups_test.py",
-)
-
 
 def _rotated_shard_index(idx: int, shard_count: int) -> int:
     """Map an item index to a 0-based shard using cyclic row-shift rotation.
@@ -89,28 +49,20 @@ def pytest_addoption(parser: pytest.Parser) -> None:
 def partition_and_interleave_items(
     items: Sequence[pytest.Item],
     *,
-    heavy_prefixes: tuple[str, ...] = _HEAVY_NODEID_PREFIXES,
     n_buckets: int = 12,
     shard_index: int = 0,
     shard_count: int = 0,
 ) -> list[pytest.Item]:
-    """Shard items deterministically and interleave heavy compile tests across buckets."""
-    heavy = [it for it in items if it.nodeid.startswith(heavy_prefixes)]
-    light = [it for it in items if not it.nodeid.startswith(heavy_prefixes)]
-
+    """Shard items deterministically and interleave across xdist buckets."""
+    selected = list(items)
     if shard_count > 1:
         if not (1 <= shard_index <= shard_count):
             raise pytest.UsageError(
                 f"--shard-index must be in 1..{shard_count}, got {shard_index}"
             )
-        heavy = [
+        selected = [
             it
-            for idx, it in enumerate(heavy)
-            if _rotated_shard_index(idx, shard_count) == shard_index - 1
-        ]
-        light = [
-            it
-            for idx, it in enumerate(light)
+            for idx, it in enumerate(selected)
             if _rotated_shard_index(idx, shard_count) == shard_index - 1
         ]
     elif shard_count == 1 and shard_index not in (0, 1):
@@ -118,13 +70,11 @@ def partition_and_interleave_items(
             f"--shard-index must be 1 when --shard-count=1, got {shard_index}"
         )
 
-    if not heavy or not light or n_buckets <= 1:
-        return [*heavy, *light]
+    if not selected or n_buckets <= 1:
+        return selected
 
     buckets: list[list[pytest.Item]] = [[] for _ in range(n_buckets)]
-    for idx, it in enumerate(heavy):
-        buckets[idx % n_buckets].append(it)
-    for idx, it in enumerate(light):
+    for idx, it in enumerate(selected):
         buckets[idx % n_buckets].append(it)
     return [it for bucket in buckets for it in bucket]
 
@@ -132,7 +82,7 @@ def partition_and_interleave_items(
 def pytest_collection_modifyitems(
     config: pytest.Config, items: list[pytest.Item]
 ) -> None:
-    """Apply optional CI sharding and interleave heavy compile tests across workers."""
+    """Apply optional CI sharding and interleave collected tests across workers."""
     shard_index = int(config.getoption("--shard-index"))
     shard_count = int(config.getoption("--shard-count"))
     n_buckets = 4 if shard_count > 1 else 12
