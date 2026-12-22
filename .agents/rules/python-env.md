@@ -1,5 +1,5 @@
 ---
-description: Local Python executable selection (Windows venv vs local WSL CUDA), portable repo-relative paths, and _tmp/logs scratch hygiene. Apply when running local Python, pytest, lint, or creating local temp/log files; skip for remote Colab launches (colab-gpu-stepcovnet) or autonomous autoresearch loops.
+description: Local Python executable selection (Windows venv vs local WSL CUDA), portable repo-relative paths, WSL2 /mnt/* 9P EIO autonomous ext4 recovery & multi-worker pytest RAM caps, and _tmp/logs scratch hygiene. Apply when running local Python, pytest, lint, creating local temp/log files, or hitting WSL /mnt/* EIO / parallel-pytest OOMs; skip for remote Colab launches (colab-gpu-stepcovnet) or autonomous autoresearch loops.
 trigger: model_decision
 ---
 
@@ -18,4 +18,5 @@ trigger: model_decision
 
 - **Never commit machine-specific paths** (absolute Windows or WSL user-home / drive-mount paths) in tracked files; use repo-relative paths (`data/final_data`, `models_wsl/`, `callbacks/`).
 - **WSL2 fast native ext4 workspace:** On WSL2, clone/migrate the repo to native ext4 (`$HOME/StepCOVNet`) via `bash scripts/wsl_setup_ext4_workspace.sh` (avoids `/mnt/*` 9P overhead and auto-symlinks shared heavy asset dirs).
+- **WSL2 `/mnt/*` 9P `EIO` autonomous recovery & parallel-worker RAM cap:** When `/mnt/*` `git` or `git-credential-manager.exe` returns `Input/output error` (`EIO`), NEVER stop to tell the user to run `wsl --shutdown` — immediately re-test `timeout 10 "/mnt/c/Program Files/Git/mingw64/bin/git-credential-manager.exe" --version` and `GIT_TERMINAL_PROMPT=0 git -C "$HOME/StepCOVNet" ls-remote origin`, then pivot integration, commits, and pushes autonomously onto a clean native-ext4 clone (`dest="$HOME/StepCOVNet-<topic>"; git clone --shared "$HOME/StepCOVNet" "$dest" && git -C "$dest" remote set-url origin "$(git -C "$HOME/StepCOVNet" remote get-url origin)" && git -C "$dest" fetch origin`). In multi-agent / `/swarm` WSL2 runs, ban `pytest -n auto` in per-worker targeted runs (use single-process pytest) and cap full-suite `pre_submit.py` with `STEPCOVNET_PYTEST_WORKERS=2` so concurrent PyTorch workers never trigger WSL2 OOM kills that wedge `/mnt/*` 9P.
 - **Temp & capture paths:** Put disposable scratch under `_tmp/<topic>/` (delete when done) and command captures under `logs/<topic>_<run>.log`. Never create `tmp_*` or `_tmp_*` files at repo root or commit scratch artifacts.
