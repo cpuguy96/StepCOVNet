@@ -16,7 +16,8 @@ from typing import Any
 
 from stepcovnet.core import wsl_gpu
 
-wsl_gpu.bootstrap_gpu_script("scripts/train_selection_meta_stacker.py")
+if __name__ == "__main__":
+    wsl_gpu.bootstrap_gpu_script("scripts/train_selection_meta_stacker.py")
 
 import numpy as np  # noqa: E402
 

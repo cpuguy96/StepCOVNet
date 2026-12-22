@@ -1,12 +1,12 @@
 from __future__ import annotations
 
 import ast
+import importlib.util
 import json
 import math
 import pathlib
-import subprocess
-import sys
 import tempfile
+from types import ModuleType
 
 import numpy as np
 import pytest
@@ -23,6 +23,20 @@ from stepcovnet.stage2 import (
 _REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
 _CACHE_SCRIPT = _REPO_ROOT / "scripts" / "cache_phase3_distill_targets.py"
 _MODULE_PATH = _REPO_ROOT / "src" / "stepcovnet" / "stage2" / "aleatoric_kd.py"
+_CACHE_CLI_MOD: ModuleType | None = None
+
+
+def _load_cache_cli_module() -> ModuleType:
+    global _CACHE_CLI_MOD
+    if _CACHE_CLI_MOD is None:
+        spec = importlib.util.spec_from_file_location(
+            "cache_phase3_distill_targets_cli", _CACHE_SCRIPT
+        )
+        assert spec is not None and spec.loader is not None
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        _CACHE_CLI_MOD = mod
+    return _CACHE_CLI_MOD
 
 
 def _make_one_hot(indices: list[int], n_classes: int = 8) -> np.ndarray:
@@ -336,10 +350,9 @@ def test_phase3_bundle_roundtrip_and_cache_cli_ood_firewall() -> None:
         )
         out_p = tmp_p / "phase3_out.npz"
         out_json = tmp_p / "phase3_summary.json"
-        res = subprocess.run(
+        cache_cli = _load_cache_cli_module()
+        rc = cache_cli.main(
             [
-                sys.executable,
-                str(_CACHE_SCRIPT),
                 "--shard_bundles",
                 str(s0),
                 str(s1),
@@ -354,12 +367,9 @@ def test_phase3_bundle_roundtrip_and_cache_cli_ood_firewall() -> None:
                 str(out_p),
                 "--output_json",
                 str(out_json),
-            ],
-            capture_output=True,
-            text=True,
-            check=False,
+            ]
         )
-        assert res.returncode == 0, res.stderr
+        assert rc == 0
         summary = json.loads(out_json.read_text(encoding="utf-8"))
         assert summary["format"] == aleatoric_kd.PHASE3_CACHE_FORMAT
         assert summary["top_k"] == 16
@@ -372,7 +382,9 @@ def test_phase3_bundle_roundtrip_and_cache_cli_ood_firewall() -> None:
         assert e0.top_k_probs.dtype == np.float16
         assert e0.jsd.dtype == np.float16
 
-        # Blind OOD firewall rejections via CLI subprocess.
+        # Blind OOD firewall rejections via CLI main() (real argparse + firewall).
+        from stepcovnet.e2e_eval import ood_firewall
+
         bad_cfg = tmp_p / "id_wrapper.json"
         bad_cfg.write_text(
             json.dumps(
@@ -406,23 +418,8 @@ def test_phase3_bundle_roundtrip_and_cache_cli_ood_firewall() -> None:
                 "configs/sweet3_eval.json",
             ],
         ):
-            bad_res = subprocess.run(
-                [
-                    sys.executable,
-                    str(_CACHE_SCRIPT),
-                    *bad_args,
-                    "--output",
-                    str(tmp_p / "nope.npz"),
-                ],
-                capture_output=True,
-                text=True,
-                check=False,
-            )
-            assert bad_res.returncode != 0
-            assert (
-                "BlindOODFirewallError" in bad_res.stderr
-                or "Blind OOD firewall" in bad_res.stderr
-            )
+            with pytest.raises(ood_firewall.BlindOODFirewallError):
+                cache_cli.main([*bad_args, "--output", str(tmp_p / "nope.npz")])
 
 
 def test_phase3_shard_dir_resume_and_background_aux_prefetch() -> None:
@@ -732,26 +729,21 @@ def test_ood_firewall_checkpoints_source_manifests_and_full_song_key() -> None:
         bad_extra_ckpt = tmp_p / "teacher_id_name_b.pt"
         models.save_selection_checkpoint(mdl, bad_extra_exp, bad_extra_ckpt)
 
+        cache_cli = _load_cache_cli_module()
         for ckpt in (bad_idx_ckpt, bad_extra_ckpt):
             with pytest.raises(ood_firewall.BlindOODFirewallError):
                 aleatoric_kd_cache.validate_checkpoint_eff_ds(ckpt)
-            res = subprocess.run(
-                [
-                    sys.executable,
-                    str(_CACHE_SCRIPT),
-                    "--checkpoints",
-                    str(ckpt),
-                    "--device",
-                    "cpu",
-                    "--output",
-                    str(tmp_p / "blocked.npz"),
-                ],
-                capture_output=True,
-                text=True,
-                check=False,
-            )
-            assert res.returncode != 0
-            assert "BlindOODFirewallError" in res.stderr
+            with pytest.raises(ood_firewall.BlindOODFirewallError):
+                cache_cli.main(
+                    [
+                        "--checkpoints",
+                        str(ckpt),
+                        "--device",
+                        "cpu",
+                        "--output",
+                        str(tmp_p / "blocked.npz"),
+                    ]
+                )
 
         # 2) source_manifests round-trip in write_teacher_bundle (.npz and .pt).
         p_ok = np.full((4, constants.N_ARROW_CLASSES), 0.0, dtype=np.float16)

@@ -1143,6 +1143,7 @@ class ColabRunRemoteTests(unittest.TestCase):
             env["PATH"] = f"{bin_dir}:{env.get('PATH', '')}"
             env["TEST_EXEC_LOG"] = str(exec_log)
             env["TEST_RCLONE_CONF"] = str(rclone_conf)
+            env["COLAB_RETRY_SLEEP_SEC"] = "0"
 
             try:
                 rclone_conf.write_text(
@@ -1403,6 +1404,7 @@ class ColabRunRemoteTests(unittest.TestCase):
                 f"set -euo pipefail\n"
                 f"COLAB={str(fake_colab)!r}\n"
                 f"COLAB_GLOBAL=()\n"
+                f"COLAB_RETRY_SLEEP_SEC=0\n"
                 f"SESSION=s1\n"
                 f"{fn_src}\n"
                 f"colab_exec_retry 2 20 -f dummy.py\n"
@@ -1427,6 +1429,7 @@ class ColabRunRemoteTests(unittest.TestCase):
                 f"set -euo pipefail\n"
                 f"COLAB={str(fake_colab)!r}\n"
                 f"COLAB_GLOBAL=()\n"
+                f"COLAB_RETRY_SLEEP_SEC=0\n"
                 f"SESSION=s1\n"
                 f"{fn_src}\n"
                 f"colab_exec_retry 1 20 -f dummy.py\n"

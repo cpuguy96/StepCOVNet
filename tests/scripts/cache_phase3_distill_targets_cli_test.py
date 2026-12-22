@@ -1,11 +1,15 @@
 from __future__ import annotations
 
+import contextlib
+import importlib.util
+import io
 import json
 import pathlib
 import subprocess
 import sys
 
 import numpy as np
+import pytest
 
 from stepcovnet.stage2 import aleatoric_kd, constants, teacher_bundle_io
 
@@ -67,16 +71,14 @@ def test_cache_cli_accepts_config_and_model_output_dir(tmp_path: pathlib.Path) -
 
 
 def test_cache_cli_requires_output_or_model_output_dir(tmp_path: pathlib.Path) -> None:
-    res = subprocess.run(
-        [
-            sys.executable,
-            str(_CACHE_SCRIPT),
-            "--shard_bundles",
-            str(tmp_path / "missing.npz"),
-        ],
-        capture_output=True,
-        text=True,
-        check=False,
+    spec = importlib.util.spec_from_file_location(
+        "cache_phase3_distill_targets_cli_test_mod", _CACHE_SCRIPT
     )
-    assert res.returncode == 2
-    assert "--output" in res.stderr
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    err = io.StringIO()
+    with contextlib.redirect_stderr(err), pytest.raises(SystemExit) as exc_info:
+        mod.main(["--shard_bundles", str(tmp_path / "missing.npz")])
+    assert exc_info.value.code == 2
+    assert "--output" in err.getvalue()

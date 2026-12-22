@@ -1,8 +1,6 @@
 from __future__ import annotations
 
 import pathlib
-import subprocess
-import sys
 import unittest
 
 import numpy as np
@@ -482,25 +480,29 @@ class MetaStackerTrainingTest(unittest.TestCase):
         self.assertGreater(float(head_w.abs().sum().item()), 0.0)
 
     def test_train_selection_meta_stacker_cli_exposes_stage1_jitter_flags(self) -> None:
+        import contextlib
+        import importlib.util
+        import io
+
         repo_root = pathlib.Path(__file__).resolve().parents[2]
-        proc = subprocess.run(
-            [
-                sys.executable,
-                str(repo_root / "scripts" / "train_selection_meta_stacker.py"),
-                "--help",
-            ],
-            cwd=repo_root,
-            capture_output=True,
-            text=True,
-            check=False,
+        script = repo_root / "scripts" / "train_selection_meta_stacker.py"
+        spec = importlib.util.spec_from_file_location(
+            "train_selection_meta_stacker_cli_mod", script
         )
-        self.assertEqual(proc.returncode, 0, proc.stderr)
+        assert spec is not None and spec.loader is not None
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf), self.assertRaises(SystemExit) as exc:
+            mod.main(["--help"])
+        self.assertEqual(exc.exception.code, 0)
+        help_text = buf.getvalue()
         for flag in (
             "--stage1_dt_jitter_sec",
             "--stage1_onset_drop_prob",
             "--stage1_onset_insert_prob",
         ):
-            self.assertIn(flag, proc.stdout)
+            self.assertIn(flag, help_text)
 
     def test_rollout_chart_item_matches_step_reference_and_stochastic(self) -> None:
         codes = [128, 0, 192, 64, 16, 4, 65, 1]

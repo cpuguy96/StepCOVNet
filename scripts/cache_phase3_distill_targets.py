@@ -16,7 +16,8 @@ if str(_SRC_DIR) not in sys.path:
 
 from stepcovnet.core import wsl_gpu  # noqa: E402
 
-wsl_gpu.bootstrap_gpu_script("scripts/cache_phase3_distill_targets.py")
+if __name__ == "__main__":
+    wsl_gpu.bootstrap_gpu_script("scripts/cache_phase3_distill_targets.py")
 
 from stepcovnet.stage2 import (  # noqa: E402
     aleatoric_kd,

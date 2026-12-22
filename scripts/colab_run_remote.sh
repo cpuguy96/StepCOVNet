@@ -302,12 +302,13 @@ PYEOF
       echo "[colab-remote] ERROR: colab exec failed after ${max_attempts} attempts (rc=${rc})." >&2
       return "$rc"
     fi
+    local retry_sleep="${COLAB_RETRY_SLEEP_SEC:-5}"
     if [[ "$rc" -eq 125 ]]; then
-      echo "[colab-remote] WebSocket disconnected (attempt ${attempt}/${max_attempts}); reconnecting in 5s..."
+      echo "[colab-remote] WebSocket disconnected (attempt ${attempt}/${max_attempts}); reconnecting in ${retry_sleep}s..."
     else
-      echo "[colab-remote] Transient colab exec error (rc=${rc}); retrying (${attempt}/${max_attempts}) in 5s..."
+      echo "[colab-remote] Transient colab exec error (rc=${rc}); retrying (${attempt}/${max_attempts}) in ${retry_sleep}s..."
     fi
-    sleep 5
+    sleep "$retry_sleep"
     attempt=$((attempt + 1))
   done
 }
@@ -1232,7 +1233,7 @@ if [[ -n "$DATASETS" ]]; then
       break
     fi
     if (( boot_attempt < 3 )); then
-      sleep 5
+      sleep "${COLAB_RETRY_SLEEP_SEC:-5}"
     fi
   done
   if [[ "$boot_rc" -ne 0 ]]; then

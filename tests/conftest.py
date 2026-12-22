@@ -30,6 +30,13 @@ _HEAVY_NODEID_PREFIXES = (
     "tests/stacking/seq_meta_stacker_test.py",
     "tests/tools/audit_agent_brain_test.py",
     "tests/stage2/meta_router_mlp_test.py",
+    "tests/stage2/aleatoric_kd_test.py",
+    "tests/stage2/tpu_speedup_test.py",
+    "tests/scripts/colab_run_remote_test.py",
+    "tests/stage2/rloo_lora_test.py",
+    "tests/stage2/kind_planner_test.py",
+    "tests/stage2/freerun_cache_e2e_test.py",
+    "tests/stage2/freerun_cache_reset_doublestep_test.py",
 )
 
 
