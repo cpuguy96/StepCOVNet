@@ -45,6 +45,7 @@ Create `docs/agents/journal/YYYY-MM-DD/JRN-YYYYMMDD-NN.md` (with frontmatter or 
 
 | ID | Timestamp | Category | Title |
 | -- | --------- | -------- | ----- |
+| [JRN-20261222-05](journal/2026-12-22/JRN-20261222-05.md) | 2026-12-22 11:32:14 | fix | Scrub inherited GIT_DIR and repo-locator env vars across pre-push hook, pre_submit, and temp-repo tests |
 | [JRN-20261222-04](journal/2026-12-22/JRN-20261222-04.md) | 2026-12-22 09:58:44 | steering | Enforce local host RAM headroom, single-tenant GPU across all workloads, and offline-only execution |
 | [JRN-20261222-03](journal/2026-12-22/JRN-20261222-03.md) | 2026-12-22 01:40:23 | steering | Add catalog-independent magic-float AST gate in pre_submit/CI and deduplicate CPU/GPU MetaStacker constants |
 | [JRN-20261222-02](journal/2026-12-22/JRN-20261222-02.md) | 2026-12-22 01:18:00 | steering | Bound StepCOVNet SSD caches, isolate pytest XDG cache, auto-sync ext4 clone, and codify verified WSL2 VHDX reclaim |
@@ -64,5 +65,4 @@ Create `docs/agents/journal/YYYY-MM-DD/JRN-YYYYMMDD-NN.md` (with frontmatter or 
 | [JRN-20261218-02](journal/2026-12-18/JRN-20261218-02.md) | 2026-12-18 10:42:00 | steering | Canary-to-scale warm-VM continuity on target slots & Hydrogen→Helium model-tier migration |
 | [JRN-20261218-01](journal/2026-12-18/JRN-20261218-01.md) | 2026-12-18T00:18:07-06:00 | steering | Suppress >60s CUDA steady_gpu false positives on compiled AMP GPU-saturated long epochs (<=300 ms/step) |
 | [JRN-20261217-01](journal/2026-12-17/JRN-20261217-01.md) | 2026-12-17T14:52:00-06:00 | steering | Keep pure "what now?"/"what's next?" orientation turns read-only until "do it" (exempt in rsi_hook.py + continuous-rsi.md + whats-next) |
-| [JRN-20261216-02](journal/2026-12-16/JRN-20261216-02.md) | 2026-12-16T22:20:07-06:00 | steering | Promote autoresearch experiment rigor into non-autoresearch research sessions |
 *(Older entries archived in [journal/INDEX_ARCHIVE.md](journal/INDEX_ARCHIVE.md).)*

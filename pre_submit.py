@@ -25,6 +25,21 @@ _LOCAL_TRAINING_SCRIPTS = (
 )
 _NON_TRAINING_ARGV_MARKERS = ("colab_run_remote", "pytest", "watch_run_perf")
 _PYTHON_VALUE_FLAGS = frozenset({"-W", "-X"})
+_GIT_REPO_ENV_VARS: tuple[str, ...] = (
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_INDEX_FILE",
+    "GIT_COMMON_DIR",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+)
+
+
+def _scrub_git_repo_env(env: dict[str, str]) -> dict[str, str]:
+    """Remove Git repo-locator env vars so child processes respect their ``cwd``."""
+    for var in _GIT_REPO_ENV_VARS:
+        env.pop(var, None)
+    return env
 
 
 def _get_total_memory_bytes() -> int | None:
@@ -212,9 +227,11 @@ def git_changed_paths(root: pathlib.Path, *, diff_base: str | None = None) -> li
         Deduplicated list of repo-relative paths excluding pure deletions (or
         empty list if ``git`` is unavailable or exits non-zero).
     """
+    git_env = _scrub_git_repo_env(os.environ.copy())
     completed = subprocess.run(
         ["git", "status", "--porcelain", "-uall"],
         cwd=root,
+        env=git_env,
         stdin=subprocess.DEVNULL,
         capture_output=True,
         text=True,
@@ -241,6 +258,7 @@ def git_changed_paths(root: pathlib.Path, *, diff_base: str | None = None) -> li
         diff_proc = subprocess.run(
             ["git", "diff", "--name-only", "--diff-filter=ACMR", f"{diff_base}...HEAD"],
             cwd=root,
+            env=git_env,
             stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
@@ -296,7 +314,7 @@ def _build_step_env(
     *, for_tests: bool, allow_gpu: bool, root: pathlib.Path | None = None
 ) -> dict[str, str]:
     """Build subprocess env mirroring GitHub Actions CPU CI unless GPU opted in."""
-    env = os.environ.copy()
+    env = _scrub_git_repo_env(os.environ.copy())
     repo_root = root if root is not None else _repo_root()
     prefix_entries = [str(repo_root / "src"), str(repo_root)]
     existing_entries = [

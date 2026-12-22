@@ -11,11 +11,28 @@ import pytest
 
 from tools import pre_submit_ext4
 
+_GIT_REPO_ENV_VARS: tuple[str, ...] = (
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_INDEX_FILE",
+    "GIT_COMMON_DIR",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+)
+
+
+def _clean_git_env() -> dict[str, str]:
+    clean = os.environ.copy()
+    for var in _GIT_REPO_ENV_VARS:
+        clean.pop(var, None)
+    return clean
+
 
 def _git(repo: pathlib.Path, *args: str) -> str:
     proc = subprocess.run(
         ["git", *args],
         cwd=repo,
+        env=_clean_git_env(),
         stdin=subprocess.DEVNULL,
         capture_output=True,
         text=True,

@@ -6,10 +6,26 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+from unittest import mock
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
 POST_COMMIT_HOOK = REPO_ROOT / "scripts" / "git_hooks" / "post-commit"
 POST_MERGE_HOOK = REPO_ROOT / "scripts" / "git_hooks" / "post-merge"
+_GIT_REPO_ENV_VARS: tuple[str, ...] = (
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_INDEX_FILE",
+    "GIT_COMMON_DIR",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+)
+
+
+def _clean_git_env(env: dict[str, str] | None = None) -> dict[str, str]:
+    clean = dict(os.environ if env is None else env)
+    for var in _GIT_REPO_ENV_VARS:
+        clean.pop(var, None)
+    return clean
 
 
 def _git(repo: pathlib.Path, *args: str, env: dict[str, str] | None = None) -> str:
@@ -18,7 +34,7 @@ def _git(repo: pathlib.Path, *args: str, env: dict[str, str] | None = None) -> s
         check=True,
         capture_output=True,
         text=True,
-        env=env,
+        env=_clean_git_env(env),
     )
     return proc.stdout.strip()
 
@@ -39,7 +55,7 @@ class PostCommitMirrorHookTest(unittest.TestCase):
                 dst.chmod(0o755)
 
             env = {
-                **os.environ,
+                **_clean_git_env(),
                 "STEPCOVNET_MIRROR_SYNC_FOREGROUND": "1",
                 "GIT_AUTHOR_NAME": "Test",
                 "GIT_AUTHOR_EMAIL": "test@example.com",
@@ -58,7 +74,7 @@ class PostCommitMirrorHookTest(unittest.TestCase):
                 check=True,
                 capture_output=True,
                 text=True,
-                env=env,
+                env=_clean_git_env(env),
             )
             _git(mirror, "config", "core.hooksPath", str(hooks_dir), env=env)
             _git(primary, "config", "stepcovnet.mirrorRepo", str(mirror), env=env)
@@ -107,3 +123,35 @@ class PostCommitMirrorHookTest(unittest.TestCase):
                 _git(mirror, "rev-parse", "refs/remotes/local_mirror/master", env=env),
                 _git(primary, "rev-parse", "HEAD", env=env),
             )
+
+    def test_temp_repo_git_helper_never_mutates_sentinel_git_dir(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = pathlib.Path(tmpdir)
+            sentinel = root / "sentinel.git"
+            sentinel.mkdir()
+            _git(sentinel, "init", "--bare")
+            orig_config = (sentinel / "config").read_bytes()
+
+            repo = root / "temp_repo"
+            repo.mkdir()
+            hooks_dir = root / "hooks"
+            hooks_dir.mkdir()
+            polluted = {
+                "GIT_DIR": str(sentinel),
+                "GIT_WORK_TREE": str(root / "fake_wt"),
+                "GIT_INDEX_FILE": str(sentinel / "index"),
+                "GIT_COMMON_DIR": str(sentinel),
+                "GIT_OBJECT_DIRECTORY": str(sentinel / "objects"),
+                "GIT_ALTERNATE_OBJECT_DIRECTORIES": str(sentinel / "objects"),
+            }
+            with mock.patch.dict(os.environ, polluted, clear=False):
+                _git(repo, "init", "-b", "master")
+                _git(repo, "config", "core.hooksPath", str(hooks_dir))
+                _git(repo, "config", "user.name", "Test User")
+                _git(repo, "config", "user.email", "test@example.com")
+
+            self.assertEqual((sentinel / "config").read_bytes(), orig_config)
+            self.assertEqual(
+                _git(repo, "config", "--get", "core.hooksPath"), str(hooks_dir)
+            )
+            self.assertEqual(_git(repo, "config", "--get", "user.name"), "Test User")

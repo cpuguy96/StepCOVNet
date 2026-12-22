@@ -81,6 +81,13 @@ if [[ "$needs_nbmake" -eq 0 ]]; then
 fi
 
 echo "[pre-push] Running local CI parity gate before push ($GATE_SUMMARY)..."
+# Scrub Git repo-locator env vars exported to hooks so pre_submit.py and child
+# pytest temp-repo tests never mutate the host repository.
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES
+local_git_vars="$(git rev-parse --local-env-vars 2>/dev/null || true)"
+for var in $local_git_vars; do
+  unset "$var" || true
+done
 if [[ "$PY_BIN" == "__USE_WSL__" ]]; then
   WSL_REPO="$(wsl wslpath -a "$REPO_ROOT")"
   if ! wsl bash -lc "cd '$WSL_REPO' && \"\$HOME/stepcovnet-venv-wsl/bin/python\" pre_submit.py --skip-install --skip-test-diff-check --no-cov ${EXTRA_FLAGS[*]}" </dev/null; then

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import pathlib
 import subprocess
 import sys
@@ -12,11 +13,28 @@ import pytest
 from stepcovnet.e2e_eval import ood_firewall
 from tools import campaign_ratchet_archive, worktree_evolve
 
+_GIT_REPO_ENV_VARS: tuple[str, ...] = (
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_INDEX_FILE",
+    "GIT_COMMON_DIR",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+)
+
+
+def _clean_git_env() -> dict[str, str]:
+    clean = os.environ.copy()
+    for var in _GIT_REPO_ENV_VARS:
+        clean.pop(var, None)
+    return clean
+
 
 def _git(repo: pathlib.Path, *args: str) -> str:
     proc = subprocess.run(
         ["git", *args],
         cwd=str(repo),
+        env=_clean_git_env(),
         capture_output=True,
         text=True,
         encoding="utf-8",
@@ -437,9 +455,15 @@ def test_keep_winner_retains_worktree_only_on_kept_or_promoted() -> None:
                 subprocess.run(
                     ["git", "worktree", "remove", "--force", str(wt_path)],
                     cwd=str(repo),
+                    env=_clean_git_env(),
                     check=False,
                 )
-                subprocess.run(["git", "worktree", "prune"], cwd=str(repo), check=False)
+                subprocess.run(
+                    ["git", "worktree", "prune"],
+                    cwd=str(repo),
+                    env=_clean_git_env(),
+                    check=False,
+                )
 
 
 @pytest.mark.parametrize(
