@@ -445,6 +445,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         s1_hold_end_center=float(args.s1_hold_end_center),
         selection_s1_jump_prior_alpha=float(args.selection_s1_jump_prior_alpha),
         selection_s1_jump_prior_center=float(args.selection_s1_jump_prior_center),
+        selection_kind_planner_path=(
+            str(args.selection_kind_planner_path).strip()
+            if getattr(args, "selection_kind_planner_path", None)
+            else None
+        ),
         selection_motif_alpha=float(args.selection_motif_alpha),
         selection_s1_slot_prob_gate=float(args.selection_s1_slot_prob_gate),
         selection_s1_slot_prob_gate_width=float(args.selection_s1_slot_prob_gate_width),

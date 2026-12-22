@@ -247,6 +247,7 @@ scripts/*
 !scripts/train_ddc_placement.py
 !scripts/eval_ddcl_placement.py
 !scripts/train_ddcl_placement.py
+!scripts/train_kind_planner.py
 !scripts/eval_itgpt_placement.py
 !scripts/diagnose_zero_training.py
 !scripts/e2e_scoreboard.py

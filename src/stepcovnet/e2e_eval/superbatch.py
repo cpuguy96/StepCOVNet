@@ -12,6 +12,7 @@ import numpy as np
 
 from stepcovnet import beat_tracking, generator
 from stepcovnet.e2e_eval import joint_rerank_scorer, scoring, superbatch_sweep, types
+from stepcovnet.stage2 import kind_planner
 from stepcovnet.stage2.evaluation import sampling
 
 _ACTIVE_SLOT_PROBS_BY_SONG: contextvars.ContextVar[
@@ -334,6 +335,16 @@ def evaluate_superbatch_with_decoding(
                         sp_i=sp_i,
                     )
                 )
+                if cfg.selection_kind_planner_path:
+                    hp_i, he_i, jp_i = kind_planner.predict_chart_kind_priors(
+                        cfg.selection_kind_planner_path,
+                        times_sec=onsets,
+                        beat_grid=grid,
+                        audio_path=song.audio_path,
+                        difficulty=chart.difficulty,
+                        meter=chart.meter,
+                        target_density=chart.target_density,
+                    )
                 for seed_val in seed_list:
                     flat_specs.append(
                         (onsets, chart.difficulty, chart.meter, chart.target_density)
@@ -580,6 +591,16 @@ def evaluate_song_with_decoding(
                     sp_i=sp_i,
                 )
             )
+            if cfg.selection_kind_planner_path:
+                hp_i, he_i, jp_i = kind_planner.predict_chart_kind_priors(
+                    cfg.selection_kind_planner_path,
+                    times_sec=onsets,
+                    beat_grid=grid,
+                    audio_path=song.audio_path,
+                    difficulty=chart.difficulty,
+                    meter=chart.meter,
+                    target_density=chart.target_density,
+                )
             for seed_val in seed_list:
                 flat_specs.append(
                     (onsets, chart.difficulty, chart.meter, chart.target_density)

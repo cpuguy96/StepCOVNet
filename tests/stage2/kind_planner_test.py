@@ -1,0 +1,270 @@
+from __future__ import annotations
+
+import dataclasses
+import pathlib
+
+import numpy as np
+import pytest
+import torch
+
+from stepcovnet import beat_tracking
+from stepcovnet.stage2 import kind_planner as kp
+from stepcovnet.stage2 import kind_planner_features as kpf
+
+
+def test_rhythm_and_audio_features_have_zero_gt_arrow_leakage() -> None:
+    beats = np.array([0.0, 0.5, 1.0, 2.0, 2.25, 3.0], dtype=np.float64)
+    times = beats * 0.5
+    r1 = kpf.extract_rhythm_features(
+        beats, times, difficulty="hard", meter=10, bpm=120.0, density=2.0
+    )
+    assert r1.shape == (6, kpf.RHYTHM_BASE_DIM)
+    assert np.all(np.isfinite(r1))
+
+    song_muq = np.random.default_rng(0).standard_normal((250, 16)).astype(np.float16)
+    sus = kpf.extract_muq_sustain_scalars(song_muq, times)
+    assert sus.shape == (6, kpf.MUQ_SUSTAIN_SCALAR_DIM)
+    assert np.all(np.isfinite(sus))
+
+    uniq = np.array([0, 25, 50, 100, 112, 150], dtype=np.int64)
+    m = kpf.extract_muq_unique_frames(song_muq, uniq)
+    assert m.shape == (6, 32)
+    assert m.dtype == np.float16
+
+    stems = np.random.default_rng(1).standard_normal((6, 48, 36)).astype(np.float16)
+    s = kpf.extract_stems48_step_features(stems, beats)
+    assert s.shape == (6, kpf.STEMS_POOLED_DIM)
+    assert s.dtype == np.float16
+    assert np.all(np.isfinite(s))
+
+
+def test_bidirectional_planner_forward_backward_with_and_without_stems() -> None:
+    for use_stems in (False, True):
+        cfg = kp.KindPlannerConfig(
+            d_model=32,
+            n_heads=4,
+            n_layers=2,
+            ffn_mult=2,
+            conv_kernel=5,
+            dropout=0.1,
+            audio_dropout=0.1,
+            use_stems48=use_stems,
+            muq_dim=24,
+            stems_dim=30,
+        )
+        model = kp.BidirectionalNoteKindPlanner(cfg)
+        rhythm = torch.randn(2, 16, cfg.rhythm_dim)
+        muq = torch.randn(2, 16, cfg.muq_dim)
+        stems = torch.randn(2, 16, cfg.stems_dim) if use_stems else None
+        valid = torch.ones(2, 16, dtype=torch.bool)
+        valid[1, 11:] = False
+
+        out = model(rhythm, muq, valid_mask=valid, stems=stems)
+        assert out["kind_logits"].shape == (2, 16, 4)
+        assert out["hold_active_logits"].shape == (2, 16)
+        assert out["is_jump_logits"].shape == (2, 16)
+        loss = (
+            out["kind_logits"].sum()
+            + out["hold_active_logits"].sum()
+            + out["is_jump_logits"].sum()
+        )
+        loss.backward()
+        assert all(p.grad is not None for p in model.parameters() if p.requires_grad)
+
+
+def test_causal_planner_has_zero_future_leakage() -> None:
+    cfg = kp.KindPlannerConfig(
+        d_model=32,
+        n_heads=4,
+        n_layers=2,
+        ffn_mult=2,
+        conv_kernel=5,
+        dropout=0.0,
+        audio_dropout=0.0,
+        use_stems48=True,
+        causal=True,
+        muq_dim=24,
+        stems_dim=30,
+    )
+    model = kp.BidirectionalNoteKindPlanner(cfg).eval()
+    g = torch.Generator().manual_seed(0)
+    rhythm = torch.randn(2, 16, cfg.rhythm_dim, generator=g)
+    muq = torch.randn(2, 16, cfg.muq_dim, generator=g)
+    stems = torch.randn(2, 16, cfg.stems_dim, generator=g)
+    valid = torch.ones(2, 16, dtype=torch.bool)
+    valid[1, 13:] = False
+
+    rhythm2 = rhythm.clone()
+    muq2 = muq.clone()
+    stems2 = stems.clone()
+    rhythm2[:, 8:] = torch.randn_like(rhythm2[:, 8:])
+    muq2[:, 8:] = torch.randn_like(muq2[:, 8:])
+    stems2[:, 8:] = torch.randn_like(stems2[:, 8:])
+
+    with torch.no_grad():
+        o1 = model(rhythm, muq, valid_mask=valid, stems=stems)
+        o2 = model(rhythm2, muq2, valid_mask=valid, stems=stems2)
+    for k in ("kind_logits", "hold_active_logits", "is_jump_logits"):
+        assert torch.allclose(o1[k][:, :8], o2[k][:, :8], atol=1e-5)
+        assert not torch.allclose(o1[k][:, 8:], o2[k][:, 8:], atol=1e-3)
+
+
+def test_viterbi_enforces_legality_and_recovers_joint_hold_span() -> None:
+    # Step 0 tries to emit hold_end (illegal from free state); Step 4 tries to start dangling hold
+    logits = np.array(
+        [
+            [0.0, -2.0, -2.0, 5.0],  # illegal HE must be blocked -> Tap
+            [1.0, -2.0, 0.8, -3.0],  # marginal HS (slightly below Tap)
+            [2.0, -2.0, -3.0, -3.0],  # tap during active hold
+            [-1.0, -2.0, -3.0, 3.0],  # strong HE
+            [0.0, -2.0, 5.0, -3.0],  # dangling HS on last step must be blocked -> Tap
+        ],
+        dtype=np.float64,
+    )
+    # Strong hold_active signal across [1..3) should pull Step 1 -> HS and Step 3 -> HE
+    hold_active = np.array([-4.0, 4.0, 4.0, -4.0, -4.0], dtype=np.float64)
+    decoded = kp.viterbi_decode_note_kinds(logits, hold_active, w_hold_active=1.0)
+    assert decoded.tolist() == [0, 2, 0, 3, 0]
+
+    metrics = kp.evaluate_note_kind_predictions([decoded], [np.array([0, 2, 0, 3, 0])])
+    assert metrics["kind_acc"] == 1.0
+    assert metrics["hold_start_f1"] == 1.0
+    assert metrics["hold_end_f1"] == 1.0
+    assert metrics["illegal_he"] == 0.0
+    assert metrics["dangling_holds"] == 0.0
+
+
+def test_predict_chart_kind_priors_leak_free_and_blocks_missing_stems(
+    tmp_path: pathlib.Path,
+) -> None:
+    real_grid = beat_tracking.BeatGrid(
+        beat_times=np.arange(0.0, 4.0, 0.5, dtype=np.float64),
+        downbeat_times=np.array([0.0, 2.0], dtype=np.float64),
+        bpm=120.0,
+        tracker="beat_this",
+    )
+
+    audio_path = tmp_path / "song.ogg"
+    audio_path.write_bytes(b"")
+    muq = np.random.default_rng(7).standard_normal((250, 16)).astype(np.float16)
+    np.save(tmp_path / "song.muq.npy", muq)
+
+    # 1) MuQ-only checkpoint works purely from times_sec + beat_grid
+    cfg_muq = kp.KindPlannerConfig(
+        d_model=16,
+        n_heads=4,
+        n_layers=1,
+        ffn_mult=2,
+        conv_kernel=3,
+        use_stems48=False,
+        muq_dim=32,
+    )
+    m_muq = kp.BidirectionalNoteKindPlanner(cfg_muq)
+    ckpt_muq = tmp_path / "planner_muq.pt"
+    torch.save(
+        {
+            "model_state_dict": m_muq.state_dict(),
+            "model_cfg": dataclasses.asdict(cfg_muq),
+        },
+        ckpt_muq,
+    )
+    times = np.array([0.5, 1.0, 1.5, 2.0], dtype=np.float64)
+    p_hs, p_he, p_jmp = kp.predict_chart_kind_priors(
+        ckpt_muq,
+        times_sec=times,
+        beat_grid=real_grid,
+        audio_path=audio_path,
+        difficulty="hard",
+        meter=10,
+        target_density=2.0,
+        device="cpu",
+    )
+    for arr in (p_hs, p_he, p_jmp):
+        assert arr.shape == (4,)
+        assert arr.dtype == np.float32
+        assert np.all((arr >= 0.0) & (arr <= 1.0))
+
+    # 2) stems48 checkpoint MUST refuse implicit GT-grid disk load
+    cfg_st = kp.KindPlannerConfig(
+        d_model=16,
+        n_heads=4,
+        n_layers=1,
+        ffn_mult=2,
+        conv_kernel=3,
+        use_stems48=True,
+        muq_dim=32,
+        stems_dim=180,
+    )
+    m_st = kp.BidirectionalNoteKindPlanner(cfg_st)
+    ckpt_st = tmp_path / "planner_stems.pt"
+    torch.save(
+        {
+            "model_state_dict": m_st.state_dict(),
+            "model_cfg": dataclasses.asdict(cfg_st),
+        },
+        ckpt_st,
+    )
+    with pytest.raises(ValueError, match="requires stems48"):
+        kp.predict_chart_kind_priors(
+            ckpt_st,
+            times_sec=times,
+            beat_grid=real_grid,
+            audio_path=audio_path,
+            difficulty="hard",
+            meter=10,
+            target_density=2.0,
+            device="cpu",
+        )
+
+
+def test_non_causal_planner_is_padding_invariant() -> None:
+    cfg = kp.KindPlannerConfig(
+        d_model=32,
+        n_heads=4,
+        n_layers=2,
+        ffn_mult=2,
+        conv_kernel=5,
+        dropout=0.0,
+        audio_dropout=0.0,
+        use_stems48=False,
+        causal=False,
+        muq_dim=24,
+    )
+    model = kp.BidirectionalNoteKindPlanner(cfg).eval()
+    g = torch.Generator().manual_seed(123)
+    rhythm = torch.randn(1, 12, cfg.rhythm_dim, generator=g)
+    muq = torch.randn(1, 12, cfg.muq_dim, generator=g)
+    valid_short = torch.ones(1, 12, dtype=torch.bool)
+
+    rhythm_pad = torch.cat(
+        [rhythm, torch.randn(1, 6, cfg.rhythm_dim, generator=g) * 5.0], dim=1
+    )
+    muq_pad = torch.cat([muq, torch.randn(1, 6, cfg.muq_dim, generator=g) * 5.0], dim=1)
+    valid_pad = torch.cat([valid_short, torch.zeros(1, 6, dtype=torch.bool)], dim=1)
+
+    with torch.no_grad():
+        o_short = model(rhythm, muq, valid_mask=valid_short)
+        o_pad = model(rhythm_pad, muq_pad, valid_mask=valid_pad)
+    for k in ("kind_logits", "hold_active_logits", "is_jump_logits"):
+        assert torch.allclose(o_short[k], o_pad[k][:, :12], atol=1e-5)
+
+
+def test_viterbi_default_blocks_double_he_and_target_masks_empty_code() -> None:
+    # Default allow_stay_holding_on_he=False must forbid back-to-back HE without a new HS.
+    logits = np.array(
+        [
+            [-1.0, -2.0, 4.0, -3.0],  # HS
+            [-1.0, -2.0, -3.0, 4.0],  # HE (closes hold)
+            [0.0, -2.0, -3.0, 4.0],  # second HE must be blocked -> Tap
+        ],
+        dtype=np.float64,
+    )
+    decoded = kp.viterbi_decode_note_kinds(logits)
+    assert decoded.tolist() == [2, 3, 0]
+
+    # Empty/pad code (kind==4) maps to ignore_index=-100 instead of silently clipping to HE (3).
+    kind_4, _, _ = kpf.extract_note_kind_targets(
+        np.array([0, 1], dtype=np.int64), np.zeros((2, 4), dtype=np.float32)
+    )
+    assert int(kind_4[0]) == -100
+    assert int(kind_4[1]) in (0, 1, 2, 3)

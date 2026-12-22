@@ -508,6 +508,15 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
+        "--selection_kind_planner_path",
+        type=str,
+        default=None,
+        help=(
+            "Optional Stage-2A BidirectionalNoteKindPlanner checkpoint path supplying "
+            "full-song bidirectional (hold_start, hold_end, jump) priors."
+        ),
+    )
+    parser.add_argument(
         "--selection_motif_alpha",
         type=float,
         default=0.0,

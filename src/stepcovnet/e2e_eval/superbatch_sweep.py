@@ -10,6 +10,7 @@ import numpy as np
 
 from stepcovnet import beat_tracking, generator
 from stepcovnet.e2e_eval import scoring, types
+from stepcovnet.stage2 import kind_planner
 
 
 def cand_decoding_overrides(cfg: types.E2eDecodingConfig) -> dict[str, Any]:
@@ -183,6 +184,16 @@ def evaluate_sweep_superbatch_impl(
                     if (sp_raw is not None and int(sp_raw.shape[0]) == int(onsets.size))
                     else None
                 )
+                if base_cfg.selection_kind_planner_path:
+                    hp_i, he_i, jp_i = kind_planner.predict_chart_kind_priors(
+                        base_cfg.selection_kind_planner_path,
+                        times_sec=onsets,
+                        beat_grid=grid,
+                        audio_path=song.audio_path,
+                        difficulty=chart.difficulty,
+                        meter=chart.meter,
+                        target_density=chart.target_density,
+                    )
                 for c_idx, cand_seeds in enumerate(seeds_per_cand):
                     cand_ovr = cand_ovrs[c_idx]
                     for seed_val in cand_seeds:
