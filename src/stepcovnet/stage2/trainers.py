@@ -18,6 +18,7 @@ from stepcovnet.stage2 import (
     constants,
     datasets,
     losses,
+    losses_jump_ctx,
     models,
     scheduled_sampling,
 )
@@ -282,11 +283,18 @@ def train_selection(
         or float(mc_cfg.hold_history_dropout_prob) > 0.0
         or float(run_cfg.hold_legal_loss_weight) > 0.0
         or float(run_cfg.hold_end_active_loss_weight) > 0.0
+        or float(run_cfg.stream_entry_jump_weight) > 0.0
+        or float(run_cfg.downbeat_jump_weight) > 0.0
     ):
         first_param = next(model.parameters(), None)
         cache_dev = first_param.device if first_param is not None else target_device
         if float(run_cfg.note_kind_aux_loss_weight) > 0.0:
             losses._get_note_kind_tables(cache_dev)
+        if (
+            float(run_cfg.stream_entry_jump_weight) > 0.0
+            or float(run_cfg.downbeat_jump_weight) > 0.0
+        ):
+            losses_jump_ctx._get_is_jump_lut(cache_dev)
         if (
             float(run_cfg.train_ss_prob) > 0.0
             or float(run_cfg.jump_phrase_ss_boost) > 0.0
@@ -390,6 +398,7 @@ def train_selection(
                 tpu_bf16_audio=bool(is_tpu and amp_dtype == torch.bfloat16),
                 tpu_bf16_cand=bool(is_tpu and amp_dtype == torch.bfloat16),
                 stage1_dt_jitter_sec=float(run_cfg.stage1_dt_jitter_sec),
+                stage1_grid_drop_prob=float(run_cfg.stage1_grid_drop_prob),
                 include_hold_dur_targets=bool(mc_cfg.use_hold_duration_head),
                 include_roll_targets=bool(
                     mc_cfg.use_roll_head and float(run_cfg.roll_loss_weight) > 0.0
@@ -579,6 +588,7 @@ def train_selection(
                             roll_targets_t=roll_targets_t,
                             aleatoric_batch=aleatoric_batch,
                             aleatoric_opts=aleatoric_opts,
+                            use_beat_phase=bool(ds_cfg.use_beat_phase),
                         )
 
                     if use_scaler:

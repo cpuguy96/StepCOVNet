@@ -8,7 +8,7 @@ from typing import Any
 import numpy as np
 
 from stepcovnet.stage2 import config, constants
-from stepcovnet.stage2.datasets import audio, aux_features, teacher_kd
+from stepcovnet.stage2.datasets import audio, aux_features, grid_drop_aug, teacher_kd
 from stepcovnet.stage2.datasets import chart as chart_mod
 
 
@@ -84,6 +84,7 @@ def sample_sequence_batch(
     include_motif_v3: bool | None = None,
     motif_v3_top_k: int | None = None,
     stage1_dt_jitter_sec: float = 0.0,
+    stage1_grid_drop_prob: float = 0.0,
     include_hold_dur_targets: bool = False,
     include_roll_targets: bool = False,
 ) -> dict[str, np.ndarray]:
@@ -190,6 +191,7 @@ def sample_sequence_batch(
         dataset_config.audio_feature_type != constants.AUDIO_TYPE_NONE
     )
     jitter_sigma = max(0.0, float(stage1_dt_jitter_sec))
+    grid_drop_p = max(0.0, float(stage1_grid_drop_prob))
     step_audio_buf: np.ndarray | None = None
 
     for b_idx, c_idx in enumerate(indices):
@@ -226,36 +228,76 @@ def sample_sequence_batch(
             length = ctx
 
         end = start + length
-        targets[b_idx, :length] = codes[start:end]
+        active_hold_mask: np.ndarray | None = None
+        if grid_drop_p > 0.0 and getattr(chart, "hold_states", None) is not None:
+            active_hold_mask = np.any(
+                chart.hold_states > grid_drop_aug.ACTIVE_HOLD_THRESH, axis=-1
+            )
+        kept_rel = (
+            grid_drop_aug.select_grid_drop_kept_rel(
+                codes,
+                start,
+                end,
+                grid_drop_p,
+                rng,
+                active_hold_mask=active_hold_mask,
+            )
+            if grid_drop_p > 0.0
+            else None
+        )
+        kept_abs = (start + kept_rel) if kept_rel is not None else None
+        out_len = int(kept_abs.shape[0]) if kept_abs is not None else length
+        kept_codes = codes[kept_abs] if kept_abs is not None else codes[start:end]
+
+        targets[b_idx, :out_len] = kept_codes
         if hold_dur_targets is not None:
             if octave_scale != 1.0:
                 hold_dur_targets[b_idx, :] = -100
             else:
                 if chart.hold_dur_targets is not None:
-                    hold_dur_targets[b_idx, :length] = chart.hold_dur_targets[start:end]
-                if length < ctx:
-                    hold_dur_targets[b_idx, length:] = -100
+                    hd_src = (
+                        chart.hold_dur_targets[kept_abs]
+                        if kept_abs is not None
+                        else chart.hold_dur_targets[start:end]
+                    )
+                    hold_dur_targets[b_idx, :out_len] = hd_src
+                if out_len < ctx:
+                    hold_dur_targets[b_idx, out_len:] = -100
         if roll_targets is not None:
             chart_rolls = chart.get_mirrored_roll_targets(mode)
             if chart_rolls is not None:
-                roll_targets[b_idx, :length] = chart_rolls[start:end]
-            if length < ctx:
-                roll_targets[b_idx, length:] = 0.0
-        if start == 0:
-            prev_tokens[b_idx, 0] = constants.START_TOKEN_ID
-            if length > 1:
-                prev_tokens[b_idx, 1:length] = codes[0 : length - 1]
-        else:
-            prev_tokens[b_idx, :length] = codes[start - 1 : end - 1]
+                rt_src = (
+                    chart_rolls[kept_abs]
+                    if kept_abs is not None
+                    else chart_rolls[start:end]
+                )
+                roll_targets[b_idx, :out_len] = rt_src
+            if out_len < ctx:
+                roll_targets[b_idx, out_len:] = 0.0
+        prev_tokens[b_idx, 0] = (
+            constants.START_TOKEN_ID if start == 0 else codes[start - 1]
+        )
+        if out_len > 1:
+            prev_tokens[b_idx, 1:out_len] = kept_codes[:-1]
 
-        aux[b_idx, :length] = chart_aux[start:end]
-        valid_mask[b_idx, :length] = True
+        aux[b_idx, :out_len] = (
+            chart_aux[kept_abs] if kept_abs is not None else chart_aux[start:end]
+        )
+        valid_mask[b_idx, :out_len] = True
 
         jittered_times: np.ndarray | None = None
+        jittered_times_full: np.ndarray | None = None
         if jitter_sigma > 0.0:
-            jittered_times, j_dprev, j_dnext, j_bphase = (
+            jittered_times_full, j_dprev, j_dnext, j_bphase = (
                 _jitter_sliced_times_and_rhythm(chart, start, end, jitter_sigma, rng)
             )
+            if kept_rel is not None:
+                jittered_times = jittered_times_full[kept_rel]
+                j_dprev = j_dprev[kept_rel]
+                j_dnext = j_dnext[kept_rel]
+                j_bphase = j_bphase[kept_rel]
+            else:
+                jittered_times = jittered_times_full
             if octave_scale != 1.0:
                 j_dprev = np.clip(
                     j_dprev * octave_scale, 0.0, constants.MAX_DELTA_BEATS
@@ -263,34 +305,84 @@ def sample_sequence_batch(
                 j_dnext = np.clip(
                     j_dnext * octave_scale, 0.0, constants.MAX_DELTA_BEATS
                 ).astype(np.float32)
+                orig_beats = (
+                    chart.beats[kept_abs]
+                    if kept_abs is not None
+                    else chart.beats[start:end]
+                )
+                orig_times = (
+                    chart.times_sec[kept_abs]
+                    if kept_abs is not None
+                    else chart.times_sec[start:end]
+                )
                 j_bphase = np.mod(
                     (
-                        chart.beats[start:end]
-                        + (jittered_times - chart.times_sec[start:end])
+                        orig_beats
+                        + (jittered_times - orig_times)
                         * (max(1.0, float(chart.bpm)) / 60.0)
                     )
                     * octave_scale,
                     1.0,
                 ).astype(np.float32)
-            aux[b_idx, :length, 0] = j_dprev
-            aux[b_idx, :length, 1] = j_dnext
+            aux[b_idx, :out_len, 0] = j_dprev
+            aux[b_idx, :out_len, 1] = j_dnext
             if dataset_config.use_beat_phase:
-                aux[b_idx, :length, 2] = j_bphase
+                aux[b_idx, :out_len, 2] = j_bphase
+        if kept_abs is not None:
+            if jittered_times_full is not None and kept_rel is not None:
+                k_beats, bound_prev_b, bound_next_b = (
+                    grid_drop_aug.compute_jittered_beats_and_bounds(
+                        beats_slice=chart.beats[start:end],
+                        times_slice=chart.times_sec[start:end],
+                        jittered_times_slice=jittered_times_full,
+                        bpm=float(chart.bpm),
+                        kept_rel=kept_rel,
+                        start=start,
+                        end=end,
+                        n_total=n,
+                        orig_bound_prev_b=float(chart.delta_beat_prev[start]),
+                        orig_bound_next_b=float(chart.delta_beat_next[end - 1]),
+                    )
+                )
+                k_times = jittered_times
+                assert k_times is not None
+            else:
+                k_beats = chart.beats[kept_abs]
+                k_times = chart.times_sec[kept_abs]
+                bound_prev_b = float(chart.delta_beat_prev[start])
+                bound_next_b = float(chart.delta_beat_next[end - 1])
+            grid_drop_aug.refresh_dropped_aux_columns(
+                aux[b_idx],
+                chart.arrow_codes[kept_abs],
+                k_beats,
+                k_times,
+                dataset_config,
+                bound_prev_b=bound_prev_b,
+                bound_next_b=bound_next_b,
+                octave_scale=float(octave_scale),
+                mirror_mode=mode,
+                prefix_raw_codes=chart.arrow_codes[:start] if start > 0 else None,
+                prefix_beats=chart.beats[:start] if start > 0 else None,
+                prefix_times=chart.times_sec[:start] if start > 0 else None,
+            )
 
-        if length < ctx:
-            prev_tokens[b_idx, length:] = constants.BLANK_TOKEN_ID
-            targets[b_idx, length:] = -100
-            aux[b_idx, length:] = 0.0
-            valid_mask[b_idx, length:] = False
+        if out_len < ctx:
+            prev_tokens[b_idx, out_len:] = constants.BLANK_TOKEN_ID
+            targets[b_idx, out_len:] = -100
+            aux[b_idx, out_len:] = 0.0
+            valid_mask[b_idx, out_len:] = False
 
         if teacher_probs is not None and teacher_bundle is not None:
             kd_entry = teacher_bundle.get(chart.song_key, chart.difficulty)
             if kd_entry is not None:
-                teacher_probs[b_idx, :length] = teacher_kd.slice_teacher_probs(
+                tp_slice = teacher_kd.slice_teacher_probs(
                     kd_entry, start, end, mirror_mode=mode
                 )
-                if length < ctx:
-                    teacher_probs[b_idx, length:] = 0.0
+                teacher_probs[b_idx, :out_len] = (
+                    tp_slice[kept_rel] if kept_rel is not None else tp_slice
+                )
+                if out_len < ctx:
+                    teacher_probs[b_idx, out_len:] = 0.0
             else:
                 teacher_probs[b_idx] = 0.0
         if (
@@ -302,15 +394,37 @@ def sample_sequence_batch(
         ):
             p3_entry = phase3_bundle.get(chart.song_key, chart.difficulty)
             if p3_entry is not None:
-                idx_sub = np.asarray(p3_entry.top_k_indices[start:end], dtype=np.uint8)
+                idx_sub = np.asarray(
+                    p3_entry.top_k_indices[kept_abs]
+                    if kept_abs is not None
+                    else p3_entry.top_k_indices[start:end],
+                    dtype=np.uint8,
+                )
                 if mode != 0:
                     idx_sub = constants.MIRROR_TABLES[
                         mode, idx_sub.astype(np.int64)
                     ].astype(np.uint8)
-                p3_idx[b_idx, :length] = idx_sub
-                p3_prob[b_idx, :length] = p3_entry.top_k_probs[start:end]
-                p3_jsd[b_idx, :length] = p3_entry.jsd[start:end]
-                p3_ent[b_idx, :length] = p3_entry.entropy[start:end]
+                p3_idx[b_idx, :out_len] = idx_sub
+                p3_prob[b_idx, :out_len] = (
+                    p3_entry.top_k_probs[kept_abs]
+                    if kept_abs is not None
+                    else p3_entry.top_k_probs[start:end]
+                )
+                p3_jsd[b_idx, :out_len] = (
+                    p3_entry.jsd[kept_abs]
+                    if kept_abs is not None
+                    else p3_entry.jsd[start:end]
+                )
+                p3_ent[b_idx, :out_len] = (
+                    p3_entry.entropy[kept_abs]
+                    if kept_abs is not None
+                    else p3_entry.entropy[start:end]
+                )
+                if out_len < ctx:
+                    p3_idx[b_idx, out_len:] = 0
+                    p3_prob[b_idx, out_len:] = 0.0
+                    p3_jsd[b_idx, out_len:] = 0.0
+                    p3_ent[b_idx, out_len:] = 0.0
         if (
             use_v3
             and cand_feats_batch is not None
@@ -322,18 +436,38 @@ def sample_sequence_batch(
                 mirror_mode=mode,
                 top_k=eff_v3_k,
             )
-            cf_slice = cf[start:end]
+            cf_slice = cf[kept_abs] if kept_abs is not None else cf[start:end]
             if octave_scale != 1.0:
                 cf_slice = aux_features.apply_tempo_octave_to_motif_v3(
                     cf_slice, scale=octave_scale
                 )
-            cand_feats_batch[b_idx, :length] = cf_slice
-            cand_targets_batch[b_idx, :length] = ct[start:end]
-            cand_valid_batch[b_idx, :length] = cv[start:end]
-            if length < ctx:
-                cand_feats_batch[b_idx, length:] = 0.0
-                cand_targets_batch[b_idx, length:] = 0
-                cand_valid_batch[b_idx, length:] = False
+            cand_feats_batch[b_idx, :out_len] = cf_slice
+            cand_targets_batch[b_idx, :out_len] = (
+                ct[kept_abs] if kept_abs is not None else ct[start:end]
+            )
+            cand_valid_batch[b_idx, :out_len] = (
+                cv[kept_abs] if kept_abs is not None else cv[start:end]
+            )
+            if out_len < ctx:
+                cand_feats_batch[b_idx, out_len:] = 0.0
+                cand_targets_batch[b_idx, out_len:] = 0
+                cand_valid_batch[b_idx, out_len:] = False
+        if kept_abs is not None:
+            grid_drop_aug.mask_motif_after_drops(
+                aux[b_idx],
+                kept_abs,
+                dataset_config,
+                cand_feats=(
+                    cand_feats_batch[b_idx, :out_len]
+                    if cand_feats_batch is not None
+                    else None
+                ),
+                cand_valid=(
+                    cand_valid_batch[b_idx, :out_len]
+                    if cand_valid_batch is not None
+                    else None
+                ),
+            )
 
         if use_audio:
             if (
@@ -344,33 +478,35 @@ def sample_sequence_batch(
                 # is enabled: +/-10ms is sub-frame on 50-75Hz SSL windows, while
                 # bypassing the cache forces multi-GB raw .npy reloads per step
                 # and thrashes lazy_audio_cache_size on Dual-SSL TPU/L4 runs.
-                step_aud = chart.get_ddcl_mert_pooled(
+                m_pooled = chart.get_ddcl_mert_pooled(
                     radius=dataset_config.audio_radius
-                )[start:end]
-            elif jittered_times is not None:
-                song_audio = chart.load_song_audio()
-                assert song_audio is not None
-                step_aud = audio.gather_step_audio_windows(
-                    song_audio,
-                    jittered_times,
-                    radius=dataset_config.audio_radius,
+                )
+                step_aud = (
+                    m_pooled[kept_abs] if kept_abs is not None else m_pooled[start:end]
                 )
             else:
                 song_audio = chart.load_song_audio()
                 assert song_audio is not None
+                aud_times = (
+                    jittered_times
+                    if jittered_times is not None
+                    else (
+                        chart.times_sec[kept_abs]
+                        if kept_abs is not None
+                        else chart.times_sec[start:end]
+                    )
+                )
                 step_aud = audio.gather_step_audio_windows(
-                    song_audio,
-                    chart.times_sec[start:end],
-                    radius=dataset_config.audio_radius,
+                    song_audio, aud_times, radius=dataset_config.audio_radius
                 )
             if step_audio_buf is None:
                 step_audio_buf = np.empty(
                     (bs, ctx, *step_aud.shape[1:]), dtype=step_aud.dtype
                 )
             assert step_audio_buf is not None
-            step_audio_buf[b_idx, :length] = step_aud
-            if length < ctx:
-                step_audio_buf[b_idx, length:] = 0
+            step_audio_buf[b_idx, :out_len] = step_aud
+            if out_len < ctx:
+                step_audio_buf[b_idx, out_len:] = 0
 
     batch: dict[str, np.ndarray] = {
         "prev_tokens": prev_tokens,

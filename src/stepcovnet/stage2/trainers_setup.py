@@ -43,6 +43,7 @@ def iter_prefetched_batches(
     tpu_bf16_audio: bool = False,
     tpu_bf16_cand: bool = False,
     stage1_dt_jitter_sec: float = 0.0,
+    stage1_grid_drop_prob: float = 0.0,
     include_hold_dur_targets: bool = False,
     include_roll_targets: bool = False,
 ) -> Iterator[dict[str, torch.Tensor]]:
@@ -118,6 +119,7 @@ def iter_prefetched_batches(
                         include_motif_v3=include_motif_v3,
                         motif_v3_top_k=motif_v3_top_k,
                         stage1_dt_jitter_sec=stage1_dt_jitter_sec,
+                        stage1_grid_drop_prob=stage1_grid_drop_prob,
                         include_hold_dur_targets=include_hold_dur_targets,
                         include_roll_targets=include_roll_targets,
                     )

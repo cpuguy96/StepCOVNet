@@ -20,6 +20,21 @@ from stepcovnet.stage2.trainers_loss_tail import (
 )
 
 
+def _slice_aux_for_targets(
+    aux_t: torch.Tensor,
+    targets_t: torch.Tensor,
+    *,
+    is_ddcl: bool,
+) -> torch.Tensor:
+    """Align ``(B, T, F)`` aux tensor with DDCL single- or multi-target shapes."""
+    if not is_ddcl:
+        return aux_t
+    if targets_t.ndim == 1:
+        return aux_t[:, -1, :]
+    k_len = int(targets_t.shape[1])
+    return aux_t[:, -k_len:, :]
+
+
 def _forward_model_outputs(
     train_model: nn.Module,
     *,
@@ -149,6 +164,7 @@ def forward_step_loss(
     roll_targets_t: torch.Tensor | None = None,
     aleatoric_batch: dict[str, torch.Tensor] | None = None,
     aleatoric_opts: dict[str, Any] | None = None,
+    use_beat_phase: bool = True,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     """Run one forward pass and compute selection loss + step-0 CE.
 
@@ -204,6 +220,18 @@ def forward_step_loss(
         if aleatoric_batch is not None
         else {}
     )
+    if (
+        float(run_cfg.stream_entry_jump_weight) > 0.0
+        or float(run_cfg.downbeat_jump_weight) > 0.0
+    ):
+        extra_aleatoric["aux_t"] = _slice_aux_for_targets(
+            aux_t, targets_t, is_ddcl=is_ddcl
+        )
+        extra_aleatoric["stream_entry_jump_weight"] = float(
+            run_cfg.stream_entry_jump_weight
+        )
+        extra_aleatoric["downbeat_jump_weight"] = float(run_cfg.downbeat_jump_weight)
+        extra_aleatoric["use_beat_phase"] = bool(use_beat_phase)
     t_loss, s0_loss = loss_tail_fn(
         logits,
         targets_t,
@@ -325,6 +353,7 @@ def compute_batch_losses(
     roll_targets_t: torch.Tensor | None = None,
     aleatoric_batch: dict[str, torch.Tensor] | None = None,
     aleatoric_opts: dict[str, Any] | None = None,
+    use_beat_phase: bool = True,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Compute scalar ``(total_loss, step0_loss)`` for a training batch with optional SS/R-Drop."""
     hold_seq: torch.Tensor | None = None
@@ -444,6 +473,7 @@ def compute_batch_losses(
             roll_targets_t=roll_targets_t,
             aleatoric_batch=aleatoric_batch,
             aleatoric_opts=aleatoric_opts,
+            use_beat_phase=use_beat_phase,
         )
         return total_loss, step0_loss
 
@@ -598,6 +628,20 @@ def compute_batch_losses(
             if (aleatoric_batch is not None and aleatoric_batch2 is not None)
             else {}
         )
+        if (
+            float(run_cfg.stream_entry_jump_weight) > 0.0
+            or float(run_cfg.downbeat_jump_weight) > 0.0
+        ):
+            extra_aleatoric_cat["aux_t"] = _slice_aux_for_targets(
+                aux_cat, targets_cat, is_ddcl=is_ddcl
+            )
+            extra_aleatoric_cat["stream_entry_jump_weight"] = float(
+                run_cfg.stream_entry_jump_weight
+            )
+            extra_aleatoric_cat["downbeat_jump_weight"] = float(
+                run_cfg.downbeat_jump_weight
+            )
+            extra_aleatoric_cat["use_beat_phase"] = bool(use_beat_phase)
         return fused_rdrop_tail_fn(
             logits_cat,
             targets_cat,
@@ -656,6 +700,7 @@ def compute_batch_losses(
         roll_targets_t=roll_targets_t,
         aleatoric_batch=aleatoric_batch,
         aleatoric_opts=aleatoric_opts,
+        use_beat_phase=use_beat_phase,
     )
     logits2_raw, loss2, ce2 = forward_step_loss(
         train_model,
@@ -682,6 +727,7 @@ def compute_batch_losses(
         roll_targets_t=roll_targets_t2,
         aleatoric_batch=aleatoric_batch2,
         aleatoric_opts=aleatoric_opts,
+        use_beat_phase=use_beat_phase,
     )
     kl_term = rdrop_tail_fn(logits1, logits2_raw, kl_targets, cls_perm, rdrop_w)
     return 0.5 * (loss1 + loss2) + kl_term, 0.5 * (ce1 + ce2)
