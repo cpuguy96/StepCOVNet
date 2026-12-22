@@ -153,7 +153,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5]
+        shard: [1, 2, 3, 4, 5, 6, 7]
 
     steps:
       - uses: actions/checkout@v7
@@ -176,14 +176,14 @@ jobs:
           uv pip install --python .venv/bin/python -e ".[dev]"
           echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
 
-      - name: Run Unit Tests (3.13, shard ${{ matrix.shard }}/5)
+      - name: Run Unit Tests (3.13, shard ${{ matrix.shard }}/7)
         id: unit_tests
         env:
           OMP_NUM_THREADS: "1"
           MKL_NUM_THREADS: "1"
           OPENBLAS_NUM_THREADS: "1"
         run: |
-          pytest -n auto --dist=worksteal --no-cov --shard-index=${{ matrix.shard }} --shard-count=5 tests/ --junitxml="${RUNNER_TEMP}/pytest-junit.xml" -o junit_family=xunit2
+          pytest -n auto --dist=worksteal --no-cov --shard-index=${{ matrix.shard }} --shard-count=7 tests/ --junitxml="${RUNNER_TEMP}/pytest-junit.xml" -o junit_family=xunit2
 
       - name: Emit Unit Test Failure Annotations
         if: ${{ failure() && steps.unit_tests.outcome == 'failure' }}
