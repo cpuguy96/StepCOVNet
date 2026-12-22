@@ -443,9 +443,9 @@ PYEOF
     run_provision_attempt "$HIGH_MEM"
     if [[ -z "$TPU" && "$prov_rc" -ne 0 && "$HIGH_MEM" == "1" && "$FALLBACK_STANDARD_MEM" == "1" ]]; then
       local has_503="0"
-      if [[ -f "$COLAB_LOG_FILE" ]] && tail -n +"$((log_start_line + 1))" "$COLAB_LOG_FILE" | grep -Eq "503 Service Unavailable|Response: 503|HTTP[^0-9]*503"; then
+      if [[ -f "$COLAB_LOG_FILE" ]] && tail -n +"$((log_start_line + 1))" "$COLAB_LOG_FILE" | grep -E "503 Service Unavailable|Response: 503|HTTP(/[0-9.]+)?[^0-9]*503" >/dev/null; then
         has_503="1"
-      elif grep -Eq "503 Service Unavailable|Response: 503|HTTP[^0-9]*503" "$prov_out" "$prov_err" 2>/dev/null; then
+      elif grep -Eq "503 Service Unavailable|Response: 503|HTTP(/[0-9.]+)?[^0-9]*503" "$prov_out" "$prov_err" 2>/dev/null; then
         has_503="1"
       fi
       if [[ "$has_503" == "1" ]]; then
@@ -470,6 +470,18 @@ PYEOF
         if [[ -n "$diag" ]]; then
           echo "[colab-remote] Recent colab-cli log diagnostics ($COLAB_LOG_FILE):" >&2
           printf '%s\n' "$diag" >&2
+        fi
+      fi
+      if [[ -z "$TPU" ]]; then
+        local has_412="0"
+        if grep -Eqi "412 Precondition Failed|Response: 412|HTTP(/[0-9.]+)?[^0-9]*412|too many active sessions" "$prov_out" "$prov_err" 2>/dev/null; then
+          has_412="1"
+        elif [[ -f "$COLAB_LOG_FILE" ]] && tail -n +"$((log_start_line + 1))" "$COLAB_LOG_FILE" | grep -Ei "412 Precondition Failed|Response: 412|HTTP(/[0-9.]+)?[^0-9]*412|too many active sessions" >/dev/null; then
+          has_412="1"
+        fi
+        if [[ "$has_412" == "1" ]]; then
+          echo "[colab-remote] HINT: GPU provisioning hit HTTP 412 (variant=GPU typically shares one concurrent GPU slot across L4/T4/A100 on standard accounts)." >&2
+          echo "[colab-remote] HINT: Check '~/.local/bin/colab --auth=oauth2 sessions' / 'usage' for orphaned endpoints; TPU V5E1 uses the separate variant=TPU pool and stacks concurrently with 1 active GPU (--tpu V5E1 --extra-args \"--device tpu\" --state-config /tmp/colab_exp_<name>.json)." >&2
         fi
       fi
       exit "$prov_rc"

@@ -1647,3 +1647,113 @@ class ColabRunRemoteTests(unittest.TestCase):
                 "--datasets is required on a fresh Colab session", proc.stderr
             )
             self.assertFalse(new_called.exists())
+
+    @unittest.skipIf(
+        sys.platform == "win32"
+        or shutil.which("bash") is None
+        or shutil.which("timeout") is None,
+        "POSIX bash and timeout required",
+    )
+    def test_gpu_412_prints_separate_tpu_v5e1_pool_hint(self) -> None:
+        """Emit actionable variant=TPU V5E1 hint on GPU HTTP 412 via log or stderr only."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = pathlib.Path(tmpdir)
+            bin_dir = tmp / "bin"
+            bin_dir.mkdir()
+            log_file = tmp / "colab.log"
+            # Seed a stale pre-existing 412 line before log_start_line.
+            log_file.write_text(
+                "2026-12-21 colab_cli - WARNING - Response: 412 Precondition Failed\n",
+                encoding="utf-8",
+            )
+
+            _write_executable(
+                bin_dir / "colab",
+                "#!/usr/bin/env bash\n"
+                "while [[ $# -gt 0 ]]; do\n"
+                '  case "$1" in\n'
+                "    --auth|--config) shift 2 ;;\n"
+                "    *) break ;;\n"
+                "  esac\n"
+                "done\n"
+                'cmd="${1:-}"\n'
+                'case "$cmd" in\n'
+                '  status) echo "not found"; exit 1 ;;\n'
+                "  stop) exit 0 ;;\n"
+                "  new)\n"
+                '    case "${TEST_412_MODE:-stderr}" in\n'
+                "      log_large)\n"
+                '        echo "2026-12-22 colab_cli - WARNING - HTTP/1.1 412" >> "$COLAB_LOG_FILE"\n'
+                # >64 KiB padding after match guards against pipefail SIGPIPE on grep -q.
+                '        python3 -c "print(\'pad \' * 20000)" >> "$COLAB_LOG_FILE"\n'
+                "        exit 1\n"
+                "        ;;\n"
+                "      stderr_only)\n"
+                '        echo "Allocation refused: too many active sessions" >&2\n'
+                "        exit 1\n"
+                "        ;;\n"
+                "      non_412)\n"
+                '        echo "2026-12-22 colab_cli - WARNING - HTTP/1.1 503 Service Unavailable" >> "$COLAB_LOG_FILE"\n'
+                '        echo "Backend busy" >&2\n'
+                "        exit 1\n"
+                "        ;;\n"
+                "    esac\n"
+                "    ;;\n"
+                "  *) exit 0 ;;\n"
+                "esac\n",
+            )
+            _write_executable(bin_dir / "rclone", "#!/usr/bin/env bash\nexit 0\n")
+
+            def _run_case(
+                mode: str, *extra_args: str
+            ) -> subprocess.CompletedProcess[str]:
+                env = os.environ.copy()
+                env["PATH"] = f"{bin_dir}:{env.get('PATH', '')}"
+                env["COLAB_LOG_FILE"] = str(log_file)
+                env["TEST_412_MODE"] = mode
+                return subprocess.run(
+                    [
+                        "bash",
+                        str(_SCRIPT_PATH),
+                        "--session",
+                        f"test-{mode}",
+                        *extra_args,
+                        "--run-name",
+                        "test-r",
+                        "--config",
+                        _SAMPLE_CONFIG,
+                        "--allow-no-datasets",
+                    ],
+                    cwd=_REPO_ROOT,
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+
+            # 1. Non-412 GPU failure must ignore stale pre-existing 412 in log.
+            proc_503 = _run_case("non_412", "--gpu", "L4")
+            self.assertEqual(proc_503.returncode, 1, msg=proc_503.stderr)
+            self.assertNotIn("variant=GPU", proc_503.stderr)
+            self.assertNotIn("variant=TPU pool", proc_503.stderr)
+
+            # 2. Log-only bare HTTP/1.1 412 with >64 KiB trailing log (no SIGPIPE suppression).
+            proc_log = _run_case("log_large", "--gpu", "A100", "--standard-mem")
+            self.assertEqual(proc_log.returncode, 1, msg=proc_log.stderr)
+            self.assertIn("variant=GPU", proc_log.stderr)
+            self.assertIn("sessions", proc_log.stderr)
+            self.assertIn("variant=TPU pool", proc_log.stderr)
+            self.assertIn("--tpu V5E1", proc_log.stderr)
+            self.assertIn("--state-config", proc_log.stderr)
+
+            # 3. Stderr-only 412 message with clean log slice.
+            proc_stderr = _run_case("stderr_only", "--gpu", "T4")
+            self.assertEqual(proc_stderr.returncode, 1, msg=proc_stderr.stderr)
+            self.assertIn("variant=TPU pool", proc_stderr.stderr)
+            self.assertIn("--tpu V5E1", proc_stderr.stderr)
+
+            # 4. TPU 412 must not emit either GPU->TPU hint line.
+            proc_tpu = _run_case("stderr_only", "--tpu", "V5E1")
+            self.assertEqual(proc_tpu.returncode, 1, msg=proc_tpu.stderr)
+            self.assertNotIn("variant=GPU", proc_tpu.stderr)
+            self.assertNotIn("variant=TPU pool", proc_tpu.stderr)

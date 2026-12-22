@@ -177,3 +177,25 @@ def test_audit_config_vs_champion_edge_cases() -> None:
         )
         assert ref_s1 == "s1_ref"
         assert not any("seed" in d for d in diffs_s1)
+
+        # Stage2 itgpt train_ss_prob > 0.12 falsified knob ratchet.
+        errs_ss_bad, _, _ = audit_config_vs_champion.audit_config_dict(
+            {
+                "model": {"model_type": "itgpt"},
+                "run": {"train_ss_prob": 0.18},
+            },
+            config_name="k4_itgpt_high_ss",
+            champion_path=champ,
+            configs_root=cfgs,
+        )
+        assert any("STAGE2_FALSIFIED_ITGPT_SS" in e for e in errs_ss_bad)
+        errs_ss_ok, _, _ = audit_config_vs_champion.audit_config_dict(
+            {
+                "model": {"model_type": "itgpt"},
+                "run": {"train_ss_prob": 0.12},
+            },
+            config_name="k4_itgpt_ok_ss",
+            champion_path=champ,
+            configs_root=cfgs,
+        )
+        assert not any("STAGE2_FALSIFIED_ITGPT_SS" in e for e in errs_ss_ok)

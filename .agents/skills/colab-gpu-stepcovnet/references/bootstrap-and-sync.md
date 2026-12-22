@@ -39,7 +39,7 @@ bash scripts/colab_sync.sh push-data-glob \
 
 ## Parallel multi-accelerator chains & git worktrees
 
-Colab allows **1 active session per accelerator type** (`L4`, `T4`, `A100` standard-mem, `V5E1` TPU only — never `V6E1`), stacking concurrently across different types (`H100` is not entitled).
+Colab gates **`variant=GPU`** (`L4`, `T4`, `A100` standard-mem) and **`variant=TPU`** (`V5E1` TPU only — never `V6E1`) in **separate concurrent pools**, so **`1` active GPU session + `1` active `TPU V5E1` session stack concurrently**. Probing a 2nd GPU tier (`L4`/`T4`/`A100`) while one GPU VM is active typically returns `HTTP 412` on standard accounts and does **not** confirm a single-session cap or block provisioning a concurrent `TPU V5E1` VM (always inspect `colab --auth=oauth2 sessions` / `usage` for orphaned `[?]` endpoints too).
 
 - Give each concurrent run a unique `--session`, `--run-name`, and `--state-config /tmp/colab_exp_<name>.json`.
 - Isolate parallel code-changing chains in separate worktrees (`colab_run_remote.sh` uploads the calling worktree):

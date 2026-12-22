@@ -184,6 +184,14 @@ def audit_config_dict(
                 f"tempo_octave_aug_prob={oct_p} > 0 (offline teacher logits are 1.0x; "
                 "set tempo_octave_aug_prob=0.0 on KD configs)."
             )
+        model_type = str(md.get("model_type", "")).lower()
+        ss_prob = float(rn.get("train_ss_prob", 0.0) or 0.0)
+        if "itgpt" in model_type and ss_prob > 0.12:
+            errors.append(
+                f"STAGE2_FALSIFIED_ITGPT_SS: train_ss_prob={ss_prob} > 0.12 on "
+                f"{model_type} (EXP-20261208-01 proved 0.18 trails 0.12 by "
+                "107 bps val NLL; keep train_ss_prob <= 0.12 on itgpt)."
+            )
         if ref_cfg is not None:
             ref_steps = int(ref_cfg.get("run", {}).get("steps_per_epoch", 0) or 0)
             cand_steps = int(rn.get("steps_per_epoch", 0) or 0)

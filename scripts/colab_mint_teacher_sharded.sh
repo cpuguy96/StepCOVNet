@@ -216,7 +216,7 @@ for lane in lanes:
     if lane not in valid_lanes:
         raise SystemExit(f"Unsupported lane {lane!r}; expected one of {sorted(valid_lanes)}")
 if len(lanes) != len(set(lanes)):
-    raise SystemExit(f"Colab allows 1 session per accelerator type; duplicate lane in {lanes}")
+    raise SystemExit(f"Duplicate lane in {lanes} (note: Colab typically allows 1 active variant=GPU session across L4/T4/A100)")
 
 speed_weight = {"A100": 2.0, "L4": 1.0, "T4": 0.55}
 data_items = {x["Name"]: x for x in json.load(open(sys.argv[3], encoding="utf-8"))}
