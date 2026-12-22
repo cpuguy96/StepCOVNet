@@ -7,8 +7,8 @@ from typing import Any
 
 import numpy as np
 
-from stepcovnet.stage2 import config, constants, hold_state, motif
-from stepcovnet.stage2.datasets import audio, aux_features, teacher_kd
+from stepcovnet.stage2 import config, constants
+from stepcovnet.stage2.datasets import audio, aux_features, grid_drop_aug, teacher_kd
 from stepcovnet.stage2.datasets import chart as chart_mod
 
 
@@ -68,105 +68,6 @@ def _jitter_sliced_times_and_rhythm(
         )
     beat_phase = np.mod(jittered_beats, 1.0).astype(np.float32)
     return jittered_times, delta_prev, delta_next, beat_phase
-
-
-def _select_grid_drop_kept_rel(
-    codes: np.ndarray,
-    start: int,
-    end: int,
-    drop_prob: float,
-    rng: np.random.Generator,
-    *,
-    active_hold_mask: np.ndarray | None = None,
-) -> np.ndarray | None:
-    """Return sorted relative indices in ``[0, end - start)`` after dropping eligible taps.
-
-    Protects slice boundaries, blanks, out-of-range codes, holds, hold-ends,
-    active-hold spans, and jumps. Returns ``None`` when no step is dropped.
-    """
-    length = end - start
-    if length < 3 or drop_prob <= 0.0:
-        return None
-    inner = codes[start + 1 : end - 1]
-    in_bounds = (inner > 0) & (inner < constants.N_ARROW_CLASSES)
-    safe_inner = np.where(in_bounds, inner, 0)
-    eligible = (
-        in_bounds
-        & (~constants.IS_HOLD_CLASS[safe_inner])
-        & (~constants.IS_JUMP_CLASS[safe_inner])
-    )
-    if active_hold_mask is not None:
-        eligible = eligible & (~active_hold_mask[start + 1 : end - 1])
-    if not bool(np.any(eligible)):
-        return None
-    drop_inner = eligible & (rng.random(length - 2) < float(drop_prob))
-    if not bool(np.any(drop_inner)):
-        return None
-    keep_mask = np.ones((length,), dtype=bool)
-    keep_mask[1 : length - 1] = ~drop_inner
-    return np.flatnonzero(keep_mask)
-
-
-def _refresh_dropped_aux_columns(
-    aux_row: np.ndarray,
-    kept_codes: np.ndarray,
-    kept_beats: np.ndarray,
-    kept_times: np.ndarray,
-    dataset_config: config.SelectionDatasetConfig,
-    *,
-    bound_prev_b: float,
-    bound_next_b: float,
-    octave_scale: float,
-) -> None:
-    """Recompute dynamic rhythm, recency, stance, and lookahead aux cols after drops."""
-    new_len = int(kept_codes.shape[0])
-    dt_prev = np.empty((new_len,), dtype=np.float32)
-    dt_next = np.empty((new_len,), dtype=np.float32)
-    if new_len > 1:
-        diffs = np.clip(
-            np.diff(kept_beats) * octave_scale, 0.0, constants.MAX_DELTA_BEATS
-        ).astype(np.float32)
-        dt_prev[1:] = diffs
-        dt_next[:-1] = diffs
-    dt_prev[0] = float(
-        np.clip(bound_prev_b * octave_scale, 0.0, constants.MAX_DELTA_BEATS)
-    )
-    dt_next[-1] = float(
-        np.clip(bound_next_b * octave_scale, 0.0, constants.MAX_DELTA_BEATS)
-    )
-    aux_row[:new_len, 0] = dt_prev
-    aux_row[:new_len, 1] = dt_next
-
-    col = 2
-    if dataset_config.use_beat_phase:
-        col += 1
-    if dataset_config.use_hold_state_input:
-        col += constants.N_PANELS
-    if dataset_config.use_panel_recency_input:
-        pr = hold_state.compute_causal_panel_recency(kept_codes, kept_beats)
-        aux_row[:new_len, col : col + constants.N_PANELS] = pr.astype(
-            np.float32, copy=False
-        )
-        col += constants.N_PANELS
-    if dataset_config.use_difficulty_input:
-        col += 2
-    if dataset_config.use_density_input:
-        col += 1
-    if dataset_config.use_mert_accent_input:
-        col += constants.MERT_ACCENT_DIM
-    if dataset_config.use_motif_input:
-        col += int(dataset_config.motif_feature_dim)
-    if dataset_config.use_foot_stance_input:
-        fs = hold_state.compute_causal_foot_stance(kept_codes, kept_beats, kept_times)
-        aux_row[:new_len, col : col + constants.FOOT_STANCE_DIM] = fs.astype(
-            np.float32, copy=False
-        )
-        col += constants.FOOT_STANCE_DIM
-    if dataset_config.use_sustain_to_next_input:
-        col += constants.SUSTAIN_TO_NEXT_DIM
-    if dataset_config.use_future_rhythm_lookahead:
-        fr = motif.compute_future_rhythm_lookahead_features(dt_prev, dt_next)
-        aux_row[:new_len, col : col + fr.shape[1]] = fr
 
 
 def sample_sequence_batch(
@@ -329,9 +230,11 @@ def sample_sequence_batch(
         end = start + length
         active_hold_mask: np.ndarray | None = None
         if grid_drop_p > 0.0 and getattr(chart, "hold_states", None) is not None:
-            active_hold_mask = np.any(chart.hold_states > 0.5, axis=-1)
+            active_hold_mask = np.any(
+                chart.hold_states > grid_drop_aug.ACTIVE_HOLD_THRESH, axis=-1
+            )
         kept_rel = (
-            _select_grid_drop_kept_rel(
+            grid_drop_aug.select_grid_drop_kept_rel(
                 codes,
                 start,
                 end,
@@ -371,14 +274,11 @@ def sample_sequence_batch(
                 roll_targets[b_idx, :out_len] = rt_src
             if out_len < ctx:
                 roll_targets[b_idx, out_len:] = 0.0
-        if start == 0:
-            prev_tokens[b_idx, 0] = constants.START_TOKEN_ID
-            if out_len > 1:
-                prev_tokens[b_idx, 1:out_len] = kept_codes[:-1]
-        else:
-            prev_tokens[b_idx, 0] = codes[start - 1]
-            if out_len > 1:
-                prev_tokens[b_idx, 1:out_len] = kept_codes[:-1]
+        prev_tokens[b_idx, 0] = (
+            constants.START_TOKEN_ID if start == 0 else codes[start - 1]
+        )
+        if out_len > 1:
+            prev_tokens[b_idx, 1:out_len] = kept_codes[:-1]
 
         aux[b_idx, :out_len] = (
             chart_aux[kept_abs] if kept_abs is not None else chart_aux[start:end]
@@ -386,15 +286,18 @@ def sample_sequence_batch(
         valid_mask[b_idx, :out_len] = True
 
         jittered_times: np.ndarray | None = None
+        jittered_times_full: np.ndarray | None = None
         if jitter_sigma > 0.0:
-            jittered_times, j_dprev, j_dnext, j_bphase = (
+            jittered_times_full, j_dprev, j_dnext, j_bphase = (
                 _jitter_sliced_times_and_rhythm(chart, start, end, jitter_sigma, rng)
             )
             if kept_rel is not None:
-                jittered_times = jittered_times[kept_rel]
+                jittered_times = jittered_times_full[kept_rel]
                 j_dprev = j_dprev[kept_rel]
                 j_dnext = j_dnext[kept_rel]
                 j_bphase = j_bphase[kept_rel]
+            else:
+                jittered_times = jittered_times_full
             if octave_scale != 1.0:
                 j_dprev = np.clip(
                     j_dprev * octave_scale, 0.0, constants.MAX_DELTA_BEATS
@@ -426,21 +329,41 @@ def sample_sequence_batch(
             if dataset_config.use_beat_phase:
                 aux[b_idx, :out_len, 2] = j_bphase
         if kept_abs is not None:
-            k_beats = chart.beats[kept_abs]
-            k_times = (
-                jittered_times
-                if jittered_times is not None
-                else chart.times_sec[kept_abs]
-            )
-            _refresh_dropped_aux_columns(
+            if jittered_times_full is not None and kept_rel is not None:
+                k_beats, bound_prev_b, bound_next_b = (
+                    grid_drop_aug.compute_jittered_beats_and_bounds(
+                        beats_slice=chart.beats[start:end],
+                        times_slice=chart.times_sec[start:end],
+                        jittered_times_slice=jittered_times_full,
+                        bpm=float(chart.bpm),
+                        kept_rel=kept_rel,
+                        start=start,
+                        end=end,
+                        n_total=n,
+                        orig_bound_prev_b=float(chart.delta_beat_prev[start]),
+                        orig_bound_next_b=float(chart.delta_beat_next[end - 1]),
+                    )
+                )
+                k_times = jittered_times
+                assert k_times is not None
+            else:
+                k_beats = chart.beats[kept_abs]
+                k_times = chart.times_sec[kept_abs]
+                bound_prev_b = float(chart.delta_beat_prev[start])
+                bound_next_b = float(chart.delta_beat_next[end - 1])
+            grid_drop_aug.refresh_dropped_aux_columns(
                 aux[b_idx],
-                kept_codes,
+                chart.arrow_codes[kept_abs],
                 k_beats,
                 k_times,
                 dataset_config,
-                bound_prev_b=float(chart.delta_beat_prev[start]),
-                bound_next_b=float(chart.delta_beat_next[end - 1]),
+                bound_prev_b=bound_prev_b,
+                bound_next_b=bound_next_b,
                 octave_scale=float(octave_scale),
+                mirror_mode=mode,
+                prefix_raw_codes=chart.arrow_codes[:start] if start > 0 else None,
+                prefix_beats=chart.beats[:start] if start > 0 else None,
+                prefix_times=chart.times_sec[:start] if start > 0 else None,
             )
 
         if out_len < ctx:
@@ -529,6 +452,22 @@ def sample_sequence_batch(
                 cand_feats_batch[b_idx, out_len:] = 0.0
                 cand_targets_batch[b_idx, out_len:] = 0
                 cand_valid_batch[b_idx, out_len:] = False
+        if kept_abs is not None:
+            grid_drop_aug.mask_motif_after_drops(
+                aux[b_idx],
+                kept_abs,
+                dataset_config,
+                cand_feats=(
+                    cand_feats_batch[b_idx, :out_len]
+                    if cand_feats_batch is not None
+                    else None
+                ),
+                cand_valid=(
+                    cand_valid_batch[b_idx, :out_len]
+                    if cand_valid_batch is not None
+                    else None
+                ),
+            )
 
         if use_audio:
             if (
@@ -545,25 +484,20 @@ def sample_sequence_batch(
                 step_aud = (
                     m_pooled[kept_abs] if kept_abs is not None else m_pooled[start:end]
                 )
-            elif jittered_times is not None:
-                song_audio = chart.load_song_audio()
-                assert song_audio is not None
-                step_aud = audio.gather_step_audio_windows(
-                    song_audio,
-                    jittered_times,
-                    radius=dataset_config.audio_radius,
-                )
             else:
                 song_audio = chart.load_song_audio()
                 assert song_audio is not None
-                step_aud = audio.gather_step_audio_windows(
-                    song_audio,
-                    (
+                aud_times = (
+                    jittered_times
+                    if jittered_times is not None
+                    else (
                         chart.times_sec[kept_abs]
                         if kept_abs is not None
                         else chart.times_sec[start:end]
-                    ),
-                    radius=dataset_config.audio_radius,
+                    )
+                )
+                step_aud = audio.gather_step_audio_windows(
+                    song_audio, aud_times, radius=dataset_config.audio_radius
                 )
             if step_audio_buf is None:
                 step_audio_buf = np.empty(

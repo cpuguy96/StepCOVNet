@@ -55,6 +55,7 @@ def compute_stage2_jump_context_bonus(
     dt_next_b = aux[..., 1].float()
     is_stream_entry = (
         (dt_prev_b >= STREAM_ENTRY_MIN_PREV_BEATS)
+        & (dt_next_b > 0.0)
         & (dt_next_b <= STREAM_ENTRY_MAX_NEXT_BEATS)
     ).to(torch.float32)
 
