@@ -537,6 +537,33 @@ def test_kind_planner_requires_stems48_and_pickup_beat_alignment(
         assert arr.dtype == np.float32
         assert np.all((arr >= 0.0) & (arr <= 1.0))
 
+    # 3D preloaded song_muq (T, layers, D) collapses over layer axis=1 cleanly.
+    muq_nz = np.random.default_rng(7).standard_normal((300, 16)).astype(np.float32)
+    p_ref_2d = kp.predict_chart_kind_priors(
+        ckpt_muq,
+        times_sec=times,
+        beat_grid=pickup_grid,
+        audio_path=raw_audio,
+        difficulty="hard",
+        meter=10,
+        target_density=2.0,
+        device="cpu",
+        song_muq=muq_nz,
+    )
+    p_preloaded_3d = kp.predict_chart_kind_priors(
+        ckpt_muq,
+        times_sec=times,
+        beat_grid=pickup_grid,
+        audio_path=raw_audio,
+        difficulty="hard",
+        meter=10,
+        target_density=2.0,
+        device="cpu",
+        song_muq=np.stack([muq_nz - 1.0, muq_nz + 1.0], axis=1),
+    )
+    for a, b in zip(p_ref_2d, p_preloaded_3d, strict=True):
+        np.testing.assert_allclose(a, b, atol=1e-5)
+
     # Empty beat_times fallback uses already-computed beats array directly (line 646).
     import types as py_types
 

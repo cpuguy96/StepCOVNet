@@ -705,6 +705,22 @@ def test_ssl_loading_error_and_fallback_paths() -> None:
                 beat_cache_dir=ssd_dir3,
             )
             assert loader_w(2).shape == (2, 4, 8)
+        with mock.patch.object(
+            pathlib.Path, "mkdir", side_effect=OSError("ro"), autospec=True
+        ) as mock_mkdir:
+            loader_ro = ssl_loading._make_lazy_dual_ssl_loader(
+                cache=dataset_cache.LazyMertBeatCache(max_songs=2),
+                song_key="sw_ro",
+                audio_key=str(audio),
+                beat_times=beat_times,
+                n_frames=4,
+                primary_cache_suffix=".prim.npy",
+                secondary_cache_suffix=".sec.npy",
+                mert_cache_dtype="float16",
+                beat_cache_dir=ssd_dir3,
+            )
+            assert loader_ro(2).shape == (2, 4, 8)
+            assert mock_mkdir.call_count >= 1
 
 
 def test_load_split_charts_transient_stems_struct_and_mismatches() -> None:
