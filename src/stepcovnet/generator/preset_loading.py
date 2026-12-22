@@ -291,6 +291,11 @@ def load_preset_stage2_model(
         if verify_sha256:
             verify_file_sha256(resolved, spec.sha256)
         paths.append(str(resolved))
+    if verify_sha256 and (
+        kp_path := preset.stage2.decoding.get("selection_kind_planner_path")
+    ):
+        resolved_kp = presets.resolve_checkpoint_path(str(kp_path), base_dir=base_dir)
+        verify_file_sha256(resolved_kp, preset.stage2.kind_planner_sha256)
     if len(paths) == 1:
         return generator_mod.load_arrow_model_auto(paths[0], device=device)
     ms_path: str | None = None

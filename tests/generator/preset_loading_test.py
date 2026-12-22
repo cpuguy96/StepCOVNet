@@ -157,9 +157,63 @@ class PresetLoadingTest(unittest.TestCase):
                 ),
             )
             preset_loading.verify_preset_hashes(kp_preset, base_dir=root)
+            gen_stub = mock.Mock(
+                spec=["load_arrow_model_auto", "load_arrow_models_auto"]
+            )
+            preset_loading.load_preset_stage2_model(
+                kp_preset,
+                device="cpu",
+                generator_mod=gen_stub,
+                base_dir=root,
+                verify_sha256=True,
+            )
+            kp_ens_preset = presets.GenerationPreset(
+                schema_version=presets.SCHEMA_VERSION,
+                name="kp_ens",
+                version="v1",
+                description="d",
+                stage1=kp_preset.stage1,
+                stage2=presets.Stage2Spec(
+                    models=(
+                        presets.ModelSpec(
+                            path="ok_s2.pt",
+                            sha256=preset_loading.compute_file_sha256(s2_ok),
+                        ),
+                        presets.ModelSpec(
+                            path="ok_s2.pt",
+                            sha256=preset_loading.compute_file_sha256(s2_ok),
+                        ),
+                    ),
+                    kind_planner_sha256=kp_sha,
+                    decoding={"selection_kind_planner_path": "kp.pt"},
+                ),
+            )
+            preset_loading.load_preset_stage2_model(
+                kp_ens_preset,
+                device="cpu",
+                generator_mod=gen_stub,
+                base_dir=root,
+                verify_sha256=True,
+            )
             kp_file.write_bytes(b"tampered-kp")
             with self.assertRaisesRegex(ValueError, "SHA-256 mismatch"):
                 preset_loading.verify_preset_hashes(kp_preset, base_dir=root)
+            with self.assertRaisesRegex(ValueError, "SHA-256 mismatch"):
+                preset_loading.load_preset_stage2_model(
+                    kp_preset,
+                    device="cpu",
+                    generator_mod=gen_stub,
+                    base_dir=root,
+                    verify_sha256=True,
+                )
+            with self.assertRaisesRegex(ValueError, "SHA-256 mismatch"):
+                preset_loading.load_preset_stage2_model(
+                    kp_ens_preset,
+                    device="cpu",
+                    generator_mod=gen_stub,
+                    base_dir=root,
+                    verify_sha256=True,
+                )
 
             bad_file = pdir / "missing.json"
             bad_file.write_text(
