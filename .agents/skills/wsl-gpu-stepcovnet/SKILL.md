@@ -1,6 +1,6 @@
 ---
 name: wsl-gpu-stepcovnet
-description: Runs StepCOVNet GPU training and MERT extraction on Windows via WSL with PyTorch CUDA libraries. Use for train_*_placement, train_selection, extract_mert_features with cuda, or when PyTorch sees zero GPUs in WSL.
+description: Runs StepCOVNet local WSL CUDA workloads (training, eval, generation, MERT/stems48/SSL extraction, and ad-hoc GPU probes) with single-tenant GPU scheduling and PyTorch CUDA libraries, or troubleshoots PyTorch seeing zero GPUs in WSL.
 ---
 
 # WSL GPU (StepCOVNet)
@@ -29,7 +29,7 @@ python scripts/<script>.py <args>
 
 when the script calls `wsl_gpu.maybe_dispatch_for_training` (or MERT `--device=cuda` dispatch).
 
-Opt out: `STEPCOVNET_NO_WSL=1`.
+Opt out (CPU-only/debug only — never for training, eval, or MERT): `STEPCOVNET_NO_WSL=1`.
 
 ## GPU scheduling (one job at a time)
 
@@ -37,13 +37,13 @@ The WSL GPU is **single-tenant** for the agent:
 
 | Rule | Detail |
 | ---- | ------ |
-| **One training job** | Do not start a second WSL GPU **training** run while one is already active (train, overfit, MERT extract with `--device=cuda`). |
-| **No train + infer overlap** | Do not run GPU **training** and GPU **inference** (`eval_*`, `generate.py`) in **separate processes** at the same time. |
-| **Before launching** | `assert_wsl_gpu_free_for_training()` checks `nvidia-smi` **and** `logs/gpu_wsl.lock` (`stepcovnet.core.wsl_gpu_lock`). Windows dispatch acquires the lock before `wsl`; a second parallel launch fails on `O_EXCL`. Override: `STEPCOVNET_FORCE_GPU=1`. |
-| **Manual check** | `python -c "from stepcovnet.core import wsl_gpu; wsl_gpu.assert_wsl_gpu_free_for_training()"` |
-| **After training** | Offline decode/eval on GPU is fine **sequentially** once training has exited. |
+| **One GPU process at a time** | Do not start any second WSL CUDA process (training, `eval_*`, `generate.py`, `stems48`/SSL extraction, or ad-hoc GPU probes) while another GPU process is active — concurrent CUDA processes spill VRAM into WSL2 host RAM/swap. |
+| **Busy-GPU fallback** | When a GPU job is active, wait sequentially until `nvidia-smi` (both active compute PIDs and VRAM used, since `logs/gpu_wsl.lock` is per-clone) and `logs/gpu_wsl.lock` clear, or isolate lightweight probes to CPU inside WSL (`CUDA_VISIBLE_DEVICES=""` in the WSL shell or `--device=cpu`; native Windows `CUDA_VISIBLE_DEVICES=""` does not forward across `wsl.exe`) under [python-env.md](../../rules/python-env.md) RAM caps. |
+| **Before launching** | `assert_wsl_gpu_free_for_training()` checks `nvidia-smi` **and** `logs/gpu_wsl.lock` (`stepcovnet.core.wsl_gpu_lock`). Acquire the lock for ad-hoc GPU runs too so concurrent launches cannot race before CUDA init. Override: `STEPCOVNET_FORCE_GPU=1` (bypasses both `nvidia-smi` and lock; emergency only). |
+| **Manual check** | `"${STEPCOVNET_WSL_PYTHON:-$HOME/stepcovnet-venv-wsl/bin/python}" -c "from stepcovnet.core import wsl_gpu; wsl_gpu.assert_wsl_gpu_free_for_training()"` |
+| **After active GPU job exits** | Sequential offline decode/eval/probes on GPU are fine once the active GPU job has exited. |
 
-CPU scripts (pytest, lint, config edits) may run while a GPU job is active — they do not use the WSL CUDA device.
+CPU-only scripts (lint, config edits, native Windows non-torch pytest) may run while a GPU job is active; inside WSL (`stepcovnet-venv-wsl` has CUDA `torch`), run concurrent `pytest`/`pre_submit.py` with `CUDA_VISIBLE_DEVICES=""` and [python-env.md](../../rules/python-env.md) RAM headroom + `STEPCOVNET_PYTEST_WORKERS=2` caps.
 
 ## Manual WSL (debugging or already inside WSL)
 
