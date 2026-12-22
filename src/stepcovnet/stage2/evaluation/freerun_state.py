@@ -306,6 +306,8 @@ def commit_freerun_step_choices(
     s1_hold_end_center: float = sampling.DEFAULT_S1_HOLD_END_CENTER,
     s1_jump_prior_alpha: float = sampling.DEFAULT_S1_JUMP_PRIOR_ALPHA,
     s1_jump_prior_center: float = sampling.DEFAULT_S1_JUMP_PRIOR_CENTER,
+    s2a_logodds_beta: float = sampling.DEFAULT_S2A_LOGODDS_BETA,
+    s2a_kind_pool_weight: float = sampling.DEFAULT_S2A_POOL_WEIGHT,
     note_kind_temperature: float = 1.0,
     streak_penalty: float = sampling.DEFAULT_STREAK_PENALTY,
     hold_dur_decode_weight: float = 0.0,
@@ -414,6 +416,14 @@ def commit_freerun_step_choices(
                 alpha=s1_jump_prior_alpha,
                 center=s1_jump_prior_center,
             ),
+            s2a_logodds_kind_deltas=sampling.compute_s2a_logodds_kind_deltas(
+                getattr(st.chart, "stage2a_posteriors", None),
+                t_idx,
+                beta=s2a_logodds_beta,
+                difficulty=st.chart.difficulty,
+            ),
+            s2a_posteriors=getattr(st.chart, "stage2a_posteriors", None),
+            s2a_kind_pool_weight=s2a_kind_pool_weight,
             motif_chart=st.chart,
         )
         advance_freerun_state(

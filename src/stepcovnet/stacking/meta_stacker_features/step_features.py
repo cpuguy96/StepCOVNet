@@ -26,13 +26,17 @@ def _compute_kind_calibration_extras(
     k_val = int(top_idx.shape[0])
     nk_m = p_m @ feat_const._NOTE_KIND_ONEHOT.astype(np.float64)
     nk_base = np.clip(
-        base_p @ feat_const._NOTE_KIND_ONEHOT.astype(np.float64), 1e-9, 1.0
+        base_p @ feat_const._NOTE_KIND_ONEHOT.astype(np.float64),
+        feat_const.META_PROB_EPS,
+        1.0,
     )
     nk_base_lp = np.log(nk_base)
     cand_nk_oh = feat_const._NOTE_KIND_ONEHOT[top_idx].astype(np.float64)
 
     cand_nk_base = cand_nk_oh @ nk_base
-    cand_share_of_nk = np.exp(base_lp_k) / np.maximum(cand_nk_base, 1e-6)
+    cand_share_of_nk = np.exp(base_lp_k) / np.maximum(
+        cand_nk_base, feat_const.META_VAR_EPS
+    )
     nk_m_std_cand = cand_nk_oh @ nk_m.std(axis=0)
 
     if bb_weights is not None:
@@ -40,9 +44,9 @@ def _compute_kind_calibration_extras(
         p_bb_k = bb_w_f64 @ p_mk
         nk_bb = bb_w_f64 @ nk_m
         bb_cand_p_diff = p_bb_k[0] - p_bb_k[1]
-        bb_cand_lp_diff = np.log(np.clip(p_bb_k[0], 1e-9, 1.0)) - np.log(
-            np.clip(p_bb_k[1], 1e-9, 1.0)
-        )
+        bb_cand_lp_diff = np.log(
+            np.clip(p_bb_k[0], feat_const.META_PROB_EPS, 1.0)
+        ) - np.log(np.clip(p_bb_k[1], feat_const.META_PROB_EPS, 1.0))
         bb_nk_diff = nk_bb[0] - nk_bb[1]
         cand_bb_nk_diff = cand_nk_oh @ bb_nk_diff
         bb_nk_l1 = 0.5 * float(np.sum(np.abs(bb_nk_diff)))
@@ -115,8 +119,10 @@ def _extract_step_meta_features_from_dists(
     k_val = max(1, min(int(top_k), constants.N_ARROW_CLASSES))
 
     base_p = np.einsum("m,mc->c", w_arr, p_m)
-    base_p = base_p / max(float(base_p.sum()), 1e-12)
-    base_lp_full = np.log(np.clip(base_p, 1e-12, 1.0)).astype(np.float32)
+    base_p = base_p / max(float(base_p.sum()), feat_const.META_NORM_EPS)
+    base_lp_full = np.log(np.clip(base_p, feat_const.META_NORM_EPS, 1.0)).astype(
+        np.float32
+    )
 
     top_idx = np.argsort(-base_lp_full, kind="stable")[:k_val].astype(np.int64)
     base_lp_k = base_lp_full[top_idx].astype(np.float64)
@@ -205,7 +211,7 @@ def _extract_step_meta_features_from_dists(
         step_extra_parts.append(s1_step_extra)
     cand_xf = np.concatenate(cand_xf_parts, axis=-1).astype(np.float32)
 
-    base_p_clip = np.clip(base_p, 1e-9, 1.0)
+    base_p_clip = np.clip(base_p, feat_const.META_PROB_EPS, 1.0)
     mix_ent = float(
         -np.sum(base_p_clip * np.log(base_p_clip)) / feat_const._LOG_N_ARROW_CLASSES
     )
@@ -234,13 +240,13 @@ def _extract_step_meta_features_from_dists(
     hold_vec = np.asarray(holding, dtype=np.float32).reshape(constants.N_PANELS)
 
     top_w = np.exp(base_lp_k - np.max(base_lp_k))
-    top_w = top_w / max(float(top_w.sum()), 1e-12)
+    top_w = top_w / max(float(top_w.sum()), feat_const.META_NORM_EPS)
     pool_mean = np.sum(top_w[:, None] * cand_xf.astype(np.float64), axis=0)
     pool_var = np.sum(
         top_w[:, None] * (cand_xf.astype(np.float64) - pool_mean[None, :]) ** 2,
         axis=0,
     )
-    pool_std = np.sqrt(np.maximum(pool_var, 0.0) + 1e-6)
+    pool_std = np.sqrt(np.maximum(pool_var, 0.0) + feat_const.META_VAR_EPS)
 
     scalar_parts = [
         np.array(

@@ -446,6 +446,154 @@ class EnsembleGenerateTest(unittest.TestCase):
         self.assertEqual(len(all_empty), 1)
         self.assertEqual(all_empty[0].size, 0)
 
+    def test_s2a_kind_pool_weight_serial_and_batched_parity(self) -> None:
+        torch.manual_seed(0)
+        exp = config.SelectionExperimentConfig(
+            dataset=config.SelectionDatasetConfig(
+                training_index_path="idx.json",
+                audio_feature_type=constants.AUDIO_TYPE_NONE,
+                context_len=6,
+            ),
+            model=config.SelectionModelConfig(
+                model_type=constants.MODEL_TYPE_DDC,
+                lstm_units=8,
+                lstm_layers=1,
+            ),
+            run=config.SelectionRunConfig(),
+        )
+        m1 = models.build_selection_model(exp).eval()
+        ch = _toy_chart(6)
+        # Strong hold-start posterior on every step so pooling shifts tap -> hold-start.
+        post = np.full((6, 5), -10.0, dtype=np.float32)
+        post[:, 1] = -0.001
+        post[:, 4] = 8.0
+        ch.stage2a_posteriors = post
+
+        base_s = ensemble_generate.generate_chart_ensemble_autoregressive(
+            [(m1, exp)],
+            [ch],
+            [1.0],
+            device=torch.device("cpu"),
+            greedy=True,
+            s2a_kind_pool_weight=0.0,
+        )
+        pool_s = ensemble_generate.generate_chart_ensemble_autoregressive(
+            [(m1, exp)],
+            [ch],
+            [1.0],
+            device=torch.device("cpu"),
+            greedy=True,
+            s2a_kind_pool_weight=0.9,
+        )
+        pool_b = ensemble_generate.generate_charts_ensemble_autoregressive_batched(
+            [(m1, exp)],
+            [[ch]],
+            [1.0],
+            device=torch.device("cpu"),
+            greedy=True,
+            s2a_kind_pool_weight=0.9,
+        )[0]
+        np.testing.assert_array_equal(pool_s, pool_b)
+        self.assertFalse(np.array_equal(base_s, pool_s))
+
+        # Cover s2a_logodds_beta in serial + batched (including beta==0 and missing posteriors).
+        lo_s = ensemble_generate.generate_chart_ensemble_autoregressive(
+            [(m1, exp)],
+            [ch],
+            [1.0],
+            device=torch.device("cpu"),
+            greedy=True,
+            s2a_logodds_beta=0.5,
+        )
+        ch_nopost = _toy_chart(6)
+        lo_b = ensemble_generate.generate_charts_ensemble_autoregressive_batched(
+            [(m1, exp)],
+            [[ch], [ch_nopost], [ch]],
+            [1.0],
+            device=torch.device("cpu"),
+            greedy=True,
+            per_chart_decoding=[
+                {"s2a_logodds_beta": 0.5, "s2a_kind_pool_weight": 0.5},
+                {"s2a_logodds_beta": 0.5, "s2a_kind_pool_weight": 0.0},
+                {"s2a_logodds_beta": 0.0, "s2a_kind_pool_weight": 0.0},
+            ],
+        )
+        self.assertEqual(lo_s.shape, (6,))
+        self.assertEqual(len(lo_b), 3)
+
+        # Cover stage1_aux_mode="stage2a" and "probs_only" in serial and batched meta-stacker.
+        from stepcovnet.stacking import meta_stacker as ms_mod  # noqa: PLC0415
+
+        ms_s2a = ms_mod.CausalEnsembleMetaStacker(
+            n_models=1, stage1_aux_mode="stage2a"
+        ).eval()
+        with self.assertRaises(ValueError):
+            ensemble_generate.generate_chart_ensemble_autoregressive(
+                [(m1, exp)],
+                [ch_nopost],
+                [1.0],
+                device=torch.device("cpu"),
+                meta_stacker=ms_s2a,
+                compile_step=False,
+            )
+        with self.assertRaises(ValueError):
+            ensemble_generate.generate_charts_ensemble_autoregressive_batched(
+                [(m1, exp)],
+                [[ch_nopost]],
+                [1.0],
+                device=torch.device("cpu"),
+                meta_stacker=ms_s2a,
+                compile_step=False,
+            )
+        out_s2a_s = ensemble_generate.generate_chart_ensemble_autoregressive(
+            [(m1, exp)],
+            [ch],
+            [1.0],
+            device=torch.device("cpu"),
+            greedy=True,
+            meta_stacker=ms_s2a,
+            compile_step=False,
+        )
+        out_s2a_b = ensemble_generate.generate_charts_ensemble_autoregressive_batched(
+            [(m1, exp)],
+            [[ch], [_toy_chart(0)]],
+            [1.0],
+            device=torch.device("cpu"),
+            greedy=True,
+            meta_stacker=ms_s2a,
+            compile_step=False,
+        )
+        np.testing.assert_array_equal(out_s2a_s, out_s2a_b[0])
+        self.assertEqual(out_s2a_b[1].size, 0)
+
+        ms_probs = ms_mod.CausalEnsembleMetaStacker(
+            n_models=1, stage1_aux_mode="jump_hold"
+        ).eval()
+        ch_aux = _toy_chart(6)
+        ch_aux.s1_jump_probs = np.full((6,), 0.2, dtype=np.float32)
+        ch_aux.s1_hold_start_probs = np.full((6,), 0.3, dtype=np.float32)
+        ch_aux.s1_hold_end_probs = np.full((6,), 0.1, dtype=np.float32)
+        out_p_s = ensemble_generate.generate_chart_ensemble_autoregressive(
+            [(m1, exp)],
+            [ch_aux],
+            [1.0],
+            device=torch.device("cpu"),
+            greedy=True,
+            meta_stacker=ms_probs,
+            compile_step=False,
+        )
+        out_p_b = ensemble_generate.generate_charts_ensemble_autoregressive_batched(
+            [(m1, exp)],
+            [[ch_aux], [ch_nopost]],
+            [1.0],
+            device=torch.device("cpu"),
+            greedy=True,
+            meta_stacker=ms_probs,
+            compile_step=False,
+        )
+        np.testing.assert_array_equal(out_p_s, out_p_b[0])
+        self.assertEqual(out_p_b[1].shape, (6,))
+
 
 if __name__ == "__main__":
     unittest.main()

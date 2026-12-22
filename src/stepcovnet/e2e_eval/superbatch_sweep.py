@@ -76,6 +76,8 @@ def cand_decoding_overrides(cfg: types.E2eDecodingConfig) -> dict[str, Any]:
         "s1_hold_end_center": float(cfg.s1_hold_end_center),
         "s1_jump_prior_alpha": float(cfg.selection_s1_jump_prior_alpha),
         "s1_jump_prior_center": float(cfg.selection_s1_jump_prior_center),
+        "s2a_logodds_beta": float(cfg.selection_kind_planner_logodds_beta),
+        "s2a_kind_pool_weight": float(cfg.selection_kind_planner_pool_weight),
         "motif_prior_alpha": float(cfg.selection_motif_alpha),
         "s1_slot_prob_gate": float(cfg.selection_s1_slot_prob_gate),
         "s1_slot_prob_gate_width": float(cfg.selection_s1_slot_prob_gate_width),
@@ -147,6 +149,7 @@ def evaluate_sweep_superbatch_impl(
     flat_hold_ends: list[np.ndarray | None] = []
     flat_jumps: list[np.ndarray | None] = []
     flat_slots: list[np.ndarray | None] = []
+    flat_stage2a_posteriors: list[np.ndarray | None] = []
     flat_decoding: list[dict[str, Any] | None] = []
     flat_cand_idx: list[int] = []
     flat_meta: list[
@@ -246,7 +249,7 @@ def evaluate_sweep_superbatch_impl(
                     else None
                 )
                 planner_priors_cache: dict[
-                    str, tuple[np.ndarray, np.ndarray, np.ndarray]
+                    str, tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]
                 ] = {}
                 for c_idx, cand_seeds in enumerate(seeds_per_cand):
                     cand_ovr = cand_ovrs[c_idx]
@@ -257,21 +260,23 @@ def evaluate_sweep_superbatch_impl(
                         planner_key = str(pathlib.Path(cand_planner_path).resolve())
                         cached_priors = planner_priors_cache.get(planner_key)
                         if cached_priors is None:
-                            cached_priors = kind_planner.predict_chart_kind_priors(
-                                cand_planner_path,
-                                times_sec=onsets,
-                                beat_grid=grid,
-                                audio_path=song.audio_path,
-                                difficulty=chart.difficulty,
-                                meter=chart.meter,
-                                target_density=chart.target_density,
-                                stems48=mode_stems48,
-                                song_muq=song_muq,
+                            cached_priors = (
+                                kind_planner.predict_chart_kind_priors_and_posteriors(
+                                    cand_planner_path,
+                                    times_sec=onsets,
+                                    beat_grid=grid,
+                                    audio_path=song.audio_path,
+                                    difficulty=chart.difficulty,
+                                    meter=chart.meter,
+                                    target_density=chart.target_density,
+                                    stems48=mode_stems48,
+                                    song_muq=song_muq,
+                                )
                             )
                             planner_priors_cache[planner_key] = cached_priors
-                        cand_hp, cand_he, cand_jp = cached_priors
+                        cand_hp, cand_he, cand_jp, cand_post = cached_priors
                     else:
-                        cand_hp, cand_he, cand_jp = hp_i, he_i, jp_i
+                        cand_hp, cand_he, cand_jp, cand_post = hp_i, he_i, jp_i, None
                     for seed_val in cand_seeds:
                         flat_specs.append(
                             (
@@ -289,6 +294,7 @@ def evaluate_sweep_superbatch_impl(
                         flat_hold_ends.append(cand_he)
                         flat_jumps.append(cand_jp)
                         flat_slots.append(sp_i)
+                        flat_stage2a_posteriors.append(cand_post)
                         flat_decoding.append(cand_ovr)
                         flat_cand_idx.append(c_idx)
                         flat_meta.append((song, mode, int(seed_val), chart, grid))
@@ -317,6 +323,16 @@ def evaluate_sweep_superbatch_impl(
         )
     if any(sp is not None for sp in flat_slots):
         hold_kw["s1_slot_probs"] = flat_slots
+    if any(p is not None for p in flat_stage2a_posteriors):
+        hold_kw["stage2a_posteriors"] = flat_stage2a_posteriors
+    if float(base_cfg.selection_kind_planner_logodds_beta) > 0.0:
+        hold_kw["selection_kind_planner_logodds_beta"] = (
+            base_cfg.selection_kind_planner_logodds_beta
+        )
+    if float(base_cfg.selection_kind_planner_pool_weight) > 0.0:
+        hold_kw["selection_kind_planner_pool_weight"] = (
+            base_cfg.selection_kind_planner_pool_weight
+        )
     decoded_pack = generator.decode_pack_arrows_for_onsets(
         flat_specs,
         arrow_model=arrow_model,

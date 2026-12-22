@@ -64,6 +64,7 @@ class EnsembleBatchPrep:
     bar_phase_pad: np.ndarray
     generated_codes_pad: np.ndarray
     consec_du_pad: np.ndarray
+    s1_aux_pad: np.ndarray | None = None
     weight_int8: bool = False
     compile_step: bool = False
     compile_step_inductor: bool = False
@@ -328,6 +329,47 @@ def prepare_ensemble_batch(
     ) = build_step_metadata_arrays(
         ref_charts, real_b_cnt=real_b_cnt, b_cnt=b_cnt, max_n=max_n
     )
+    s1_aux_pad: np.ndarray | None = None
+    aux_mode = (
+        str(getattr(meta_stacker, "stage1_aux_mode", "none"))
+        if meta_stacker is not None
+        else "none"
+    )
+    if aux_mode != "none":
+        aux_in_dim = meta_stacker_mod.stage1_aux_input_dim(aux_mode)
+        s1_aux_pad = np.zeros((b_cnt, max_n, aux_in_dim), dtype=np.float32)
+        for b in range(real_b_cnt):
+            ch = ref_charts[b]
+            ns = int(ch.n_steps)
+            if aux_mode == "stage2a":
+                post = getattr(ch, "stage2a_posteriors", None)
+                if post is None:
+                    raise ValueError(
+                        "MetaStacker with stage1_aux_mode='stage2a' requires "
+                        "chart.stage2a_posteriors (pass selection_kind_planner_path)."
+                    )
+                s1_aux_pad[b, :ns] = meta_stacker_mod.sanitize_stage1_aux_array(
+                    post, expected_leading=(ns,), mode="stage2a"
+                )
+            else:
+                raw_aux = np.zeros((ns, aux_in_dim), dtype=np.float32)
+                if ch.s1_jump_probs is not None:
+                    raw_aux[:, 0] = np.asarray(ch.s1_jump_probs, dtype=np.float32)[:ns]
+                if ch.s1_hold_start_probs is not None:
+                    raw_aux[:, 1] = np.asarray(
+                        ch.s1_hold_start_probs, dtype=np.float32
+                    )[:ns]
+                if ch.s1_hold_end_probs is not None:
+                    raw_aux[:, 2] = np.asarray(ch.s1_hold_end_probs, dtype=np.float32)[
+                        :ns
+                    ]
+                s1_aux_pad[b, :ns] = meta_stacker_mod.sanitize_stage1_aux_array(
+                    raw_aux, expected_leading=(ns,), mode=aux_mode
+                )
+        base_tail_dim = int(cpu_tail_np.shape[1])
+        wide_tail = np.zeros((b_cnt, base_tail_dim + aux_in_dim), dtype=np.float32)
+        wide_tail[:, :base_tail_dim] = cpu_tail_np
+        cpu_tail_np = wide_tail
     bar_phase_pad = np.mod(beats_pad[:real_b_cnt], 4.0)
     generated_codes_pad = np.full((real_b_cnt, max_n), -1, dtype=np.int64)
     consec_du_pad = np.zeros((real_b_cnt, max_n + 1), dtype=np.int64)
@@ -372,6 +414,7 @@ def prepare_ensemble_batch(
         bar_phase_pad=bar_phase_pad,
         generated_codes_pad=generated_codes_pad,
         consec_du_pad=consec_du_pad,
+        s1_aux_pad=s1_aux_pad,
         weight_int8=bool(weight_int8),
         compile_step=bool(compile_step),
         compile_step_inductor=bool(compile_step_inductor),

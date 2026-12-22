@@ -33,7 +33,11 @@ def test_evaluate_sweep_superbatch_empty_and_all_priors() -> None:
     timings = [{"stage2_s": 0.0, "mode_elapsed:e2e": 0.0}]
     records: list[dict[str, list[dict[str, object]]]] = [{"e2e": []}]
     counts: list[dict[str, dict[str, list[tuple[int, float, int]]]]] = [{"e2e": {}}]
-    cfg = types.E2eDecodingConfig(selection_kind_planner_path="fake_planner.pt")
+    cfg = types.E2eDecodingConfig(
+        selection_kind_planner_path="fake_planner.pt",
+        selection_kind_planner_logodds_beta=0.3,
+        selection_kind_planner_pool_weight=0.4,
+    )
 
     with mock.patch.object(
         stage1_inference,
@@ -95,8 +99,8 @@ def test_evaluate_sweep_superbatch_empty_and_all_priors() -> None:
         ),
         mock.patch.object(
             kind_planner,
-            "predict_chart_kind_priors",
-            return_value=(p2, p2, p2),
+            "predict_chart_kind_priors_and_posteriors",
+            return_value=(p2, p2, p2, np.zeros((2, 5), dtype=np.float32)),
             autospec=True,
         ),
         mock.patch.object(
@@ -128,6 +132,32 @@ def test_evaluate_sweep_superbatch_empty_and_all_priors() -> None:
     assert "s1_hold_end_probs" in mock_decode.call_args.kwargs
     assert "s1_jump_probs" in mock_decode.call_args.kwargs
     assert "s1_slot_probs" in mock_decode.call_args.kwargs
+    assert "selection_kind_planner_logodds_beta" in mock_decode.call_args.kwargs
+    assert "selection_kind_planner_pool_weight" in mock_decode.call_args.kwargs
+
+    # Also cover plain E2eDecodingConfig (no planner, beta==0, pool_weight==0).
+    cfg_plain = types.E2eDecodingConfig()
+    with mock.patch.object(
+        generator,
+        "decode_pack_arrows_for_onsets",
+        return_value=[(onsets, np.array([1, 4], dtype=np.int64))],
+        autospec=True,
+    ) as mock_plain:
+        superbatch_sweep.evaluate_sweep_superbatch_impl(
+            [(song, {"e2e": grid}, {"e2e": [onsets]})],
+            modes=("e2e",),
+            decoding_configs=(cfg_plain,),
+            seeds_per_cand=((42,),),
+            preloaded_per_song=(preloaded,),
+            arrow_model=object(),
+            max_batch_size=8,
+            timings_list=[{"stage2_s": 0.0, "mode_elapsed:e2e": 0.0}],
+            records_list=[{"e2e": []}],  # type: ignore[arg-type]
+            counts_list=[{"e2e": {}}],
+            score_fn=lambda *_a, **_kw: (2, 0.1),
+        )
+    assert "selection_kind_planner_logodds_beta" not in mock_plain.call_args.kwargs
+    assert "selection_kind_planner_pool_weight" not in mock_plain.call_args.kwargs
 
 
 def test_resolve_song_muq_for_kind_planner_all_paths(tmp_path: pathlib.Path) -> None:

@@ -14,7 +14,30 @@ from torch.nn import functional as fn
 from stepcovnet.stage2 import constants as s2_const
 from stepcovnet.stage2 import kind_planner_features as feat
 
-N_ACTIVE_NOTE_KINDS = 4  # 0=single_tap, 1=jump_or_hand, 2=hold_start, 3=hold_end
+N_ACTIVE_NOTE_KINDS = (
+    s2_const.N_ACTIVE_NOTE_KINDS
+)  # 0=single_tap, 1=jump_or_hand, 2=hold_start, 3=hold_end
+STAGE2A_POSTERIOR_DIM = (
+    N_ACTIVE_NOTE_KINDS + 1
+)  # [log_p_tap, log_p_jump, log_p_hs, log_p_he, logit_hold_active]
+# Empirical 4-way active note-kind prior over the 8,182-chart (3,490,861-step) training pool
+STAGE2A_TRAIN_KIND_PRIOR: tuple[float, float, float, float] = (
+    0.831654,
+    0.036010,
+    0.075289,
+    0.057047,
+)
+STAGE2A_LOG_TRAIN_KIND_PRIOR: np.ndarray = np.log(
+    np.asarray(STAGE2A_TRAIN_KIND_PRIOR, dtype=np.float64)
+).astype(np.float32)
+STAGE2A_LOG_TRAIN_KIND_PRIOR.setflags(write=False)
+STAGE2A_TRAIN_KIND_PRIOR_BY_DIFF: dict[str, tuple[float, float, float, float]] = {
+    "beginner": (0.89202, 0.03902, 0.03810, 0.03086),
+    "easy": (0.84467, 0.02916, 0.07332, 0.05285),
+    "medium": (0.83838, 0.02837, 0.07709, 0.05617),
+    "hard": (0.83691, 0.03060, 0.07586, 0.05663),
+    "challenge": (0.81621, 0.04357, 0.07871, 0.06151),
+}
 
 
 @dataclasses.dataclass(frozen=True)
@@ -545,64 +568,43 @@ def load_kind_planner(
 
 
 @torch.no_grad()
-def predict_chart_kind_priors(
+def _forward_chart_kind_outputs(
     ckpt_path: str | pathlib.Path,
     *,
     times_sec: np.ndarray,
-    beat_grid: Any,
-    audio_path: str | pathlib.Path,
+    beats: np.ndarray,
+    bpm: float,
     difficulty: str,
     meter: float,
     target_density: float,
+    muq_arr: np.ndarray,
     device: str | torch.device | None = None,
     stems48: np.ndarray | None = None,
-    song_muq: np.ndarray | None = None,
+    stems_beats: np.ndarray | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Predict leak-free ``(p_hold_start, p_hold_end, p_jump)`` for one chart's onsets.
-
-    Uses only wall-clock 100 Hz ``.muq.npy`` (preloaded ``song_muq`` or sibling file)
-    plus ``beat_grid``-derived beats/BPM. When the checkpoint requires ``stems48``,
-    callers must pass a ``beat_grid``-aligned ``stems48`` array explicitly (never
-    silently reading GT-grid disk caches).
-    """
+    """Run one Stage-2A forward pass and return ``(log_p_kind, logit_hold_active, logit_is_jump)``."""
     t = np.asarray(times_sec, dtype=np.float64).reshape(-1)
     n = int(t.shape[0])
     if n == 0:
-        empty = np.zeros((0,), dtype=np.float32)
-        return empty, empty, empty
-
+        return (
+            np.zeros((0, N_ACTIVE_NOTE_KINDS), dtype=np.float32),
+            np.zeros((0,), dtype=np.float32),
+            np.zeros((0,), dtype=np.float32),
+        )
     dev = (
         torch.device(device)
         if device is not None
         else torch.device("cuda" if torch.cuda.is_available() else "cpu")
     )
     model = load_kind_planner(ckpt_path, dev)
-    if model.cfg.use_stems48 and stems48 is None:
-        raise ValueError(
-            "KindPlanner checkpoint requires stems48; pass beat_grid-aligned stems48 explicitly "
-            "(never load GT-grid .stems48_44k.npy during live E2E)."
-        )
 
-    beats = np.asarray(beat_grid.times_to_beats(t), dtype=np.float64)
-    bpm = float(beat_grid.bpm)
-    if song_muq is None:
-        muq_path = feat.resolve_muq_path(audio_path)
-        if muq_path is None:
-            raise FileNotFoundError(f"Missing .muq.npy for {audio_path}")
-        muq_arr: np.ndarray = np.load(muq_path, mmap_mode="r")
-    else:
-        muq_arr = (
-            np.asarray(song_muq, dtype=np.float32).mean(axis=1)
-            if song_muq.ndim == 3
-            else song_muq
-        )
-
+    b_arr = np.asarray(beats, dtype=np.float64).reshape(-1)
     base_r = feat.extract_rhythm_features(
-        beats,
+        b_arr,
         t,
         difficulty=difficulty,
         meter=float(meter),
-        bpm=bpm,
+        bpm=float(bpm),
         density=float(target_density),
     )
     sus_r = feat.extract_muq_sustain_scalars(muq_arr, t)
@@ -630,6 +632,122 @@ def predict_chart_kind_priors(
                 f"Expected beat_grid-aligned stems48 shape (n_beats, 48, "
                 f"{feat.STEMS48_44K_DIM}), got {st_arr.shape!r}"
             )
+        sb = (
+            np.asarray(stems_beats, dtype=np.float64).reshape(-1)
+            if stems_beats is not None
+            else b_arr
+        )
+        st_feats = feat.extract_stems48_step_features(st_arr, sb)
+        s_t = torch.from_numpy(st_feats)[None].to(dev, dtype=r_t.dtype)
+
+    valid = torch.ones((1, n), dtype=torch.bool, device=dev)
+    out = model(r_t, m_t, valid_mask=valid, stems=s_t)
+    log_p4 = (
+        fn.log_softmax(out["kind_logits"][0].float(), dim=-1)
+        .cpu()
+        .numpy()
+        .astype(np.float32, copy=False)
+    )
+    logit_ha = (
+        out["hold_active_logits"][0]
+        .float()
+        .cpu()
+        .numpy()
+        .astype(np.float32, copy=False)
+    )
+    logit_jmp = (
+        out["is_jump_logits"][0].float().cpu().numpy().astype(np.float32, copy=False)
+    )
+    return log_p4, logit_ha, logit_jmp
+
+
+def pack_stage2a_posteriors(
+    log_p_kind: np.ndarray,
+    logit_hold_active: np.ndarray,
+) -> np.ndarray:
+    """Pack ``(log_p_kind, logit_hold_active)`` into ``(N, 5)`` float32 posteriors."""
+    lp = np.asarray(log_p_kind, dtype=np.float32).reshape(-1, N_ACTIVE_NOTE_KINDS)
+    ha = np.asarray(logit_hold_active, dtype=np.float32).reshape(-1, 1)
+    if lp.shape[0] != ha.shape[0]:
+        raise ValueError(
+            f"log_p_kind length ({lp.shape[0]}) must match logit_hold_active ({ha.shape[0]})"
+        )
+    return np.concatenate([lp, ha], axis=-1).astype(np.float32, copy=False)
+
+
+@torch.no_grad()
+def predict_chart_kind_priors_and_posteriors(
+    ckpt_path: str | pathlib.Path,
+    *,
+    times_sec: np.ndarray,
+    beat_grid: Any,
+    audio_path: str | pathlib.Path,
+    difficulty: str,
+    meter: float,
+    target_density: float,
+    device: str | torch.device | None = None,
+    stems48: np.ndarray | None = None,
+    song_muq: np.ndarray | None = None,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Predict ``(p_hs, p_he, p_jump, posteriors_5d)`` in one Stage-2A forward pass.
+
+    Uses only wall-clock 100 Hz ``.muq.npy`` (preloaded ``song_muq`` or sibling file)
+    plus ``beat_grid``-derived beats/BPM. When the checkpoint requires ``stems48``,
+    callers must pass a ``beat_grid``-aligned ``stems48`` array explicitly (never
+    silently reading GT-grid disk caches).
+
+    ``posteriors_5d`` has shape ``(N, 5)`` containing
+    ``[log_p_tap, log_p_jump, log_p_hs, log_p_he, logit_hold_active]``.
+    """
+    t = np.asarray(times_sec, dtype=np.float64).reshape(-1)
+    n = int(t.shape[0])
+    if n == 0:
+        empty = np.zeros((0,), dtype=np.float32)
+        return (
+            empty,
+            empty,
+            empty,
+            np.zeros((0, STAGE2A_POSTERIOR_DIM), dtype=np.float32),
+        )
+
+    dev = (
+        torch.device(device)
+        if device is not None
+        else torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    )
+    model = load_kind_planner(ckpt_path, dev)
+    if model.cfg.use_stems48 and stems48 is None:
+        raise ValueError(
+            "KindPlanner checkpoint requires stems48; pass beat_grid-aligned stems48 explicitly "
+            "(never load GT-grid .stems48_44k.npy during live E2E)."
+        )
+
+    beats = np.asarray(beat_grid.times_to_beats(t), dtype=np.float64)
+    bpm = float(beat_grid.bpm)
+    if song_muq is None:
+        muq_path = feat.resolve_muq_path(audio_path)
+        if muq_path is None:
+            raise FileNotFoundError(f"Missing .muq.npy for {audio_path}")
+        muq_arr: np.ndarray = np.load(muq_path, mmap_mode="r")
+    else:
+        muq_arr = (
+            np.asarray(song_muq, dtype=np.float32).mean(axis=1)
+            if song_muq.ndim == 3
+            else song_muq
+        )
+
+    stems_beats = beats
+    if model.cfg.use_stems48 and stems48 is not None:
+        st_arr = np.asarray(stems48)
+        if (
+            st_arr.ndim != 3
+            or int(st_arr.shape[1]) != 48
+            or int(st_arr.shape[2]) != feat.STEMS48_44K_DIM
+        ):
+            raise ValueError(
+                f"Expected beat_grid-aligned stems48 shape (n_beats, 48, "
+                f"{feat.STEMS48_44K_DIM}), got {st_arr.shape!r}"
+            )
         bt = getattr(beat_grid, "beat_times", None)
         if bt is not None and len(bt) > 0:
             if int(st_arr.shape[0]) != int(len(bt)):
@@ -642,17 +760,148 @@ def predict_chart_kind_priors(
                 beat_grid.times_to_beats(t, anchor_time_sec=float(bt[0])),
                 dtype=np.float64,
             )
-        else:
-            stems_beats = beats
-        st_feats = feat.extract_stems48_step_features(st_arr, stems_beats)
-        s_t = torch.from_numpy(st_feats)[None].to(dev, dtype=r_t.dtype)
 
-    valid = torch.ones((1, n), dtype=torch.bool, device=dev)
-    out = model(r_t, m_t, valid_mask=valid, stems=s_t)
-    p4 = torch.softmax(out["kind_logits"][0].float(), dim=-1).cpu().numpy()
-    p_jmp = torch.sigmoid(out["is_jump_logits"][0].float()).cpu().numpy()
-    return (
-        p4[:, 2].astype(np.float32, copy=False),
-        p4[:, 3].astype(np.float32, copy=False),
-        p_jmp.astype(np.float32, copy=False),
+    log_p4, logit_ha, logit_jmp = _forward_chart_kind_outputs(
+        ckpt_path,
+        times_sec=t,
+        beats=beats,
+        bpm=bpm,
+        difficulty=difficulty,
+        meter=meter,
+        target_density=target_density,
+        muq_arr=muq_arr,
+        device=dev,
+        stems48=stems48,
+        stems_beats=stems_beats,
     )
+    p4 = np.exp(log_p4).astype(np.float32, copy=False)
+    p_jmp = (
+        1.0 / (1.0 + np.exp(-np.clip(logit_jmp.astype(np.float64), -40.0, 40.0)))
+    ).astype(np.float32)
+    posteriors = pack_stage2a_posteriors(log_p4, logit_ha)
+    return p4[:, 2], p4[:, 3], p_jmp, posteriors
+
+
+@torch.no_grad()
+def predict_chart_kind_posteriors(
+    ckpt_path: str | pathlib.Path,
+    *,
+    times_sec: np.ndarray,
+    beat_grid: Any,
+    audio_path: str | pathlib.Path,
+    difficulty: str,
+    meter: float,
+    target_density: float,
+    device: str | torch.device | None = None,
+    stems48: np.ndarray | None = None,
+    song_muq: np.ndarray | None = None,
+) -> np.ndarray:
+    """Predict leak-free ``(N, 5)`` ``[log_p_kind(4), logit_hold_active]`` posteriors."""
+    _, _, _, posteriors = predict_chart_kind_priors_and_posteriors(
+        ckpt_path,
+        times_sec=times_sec,
+        beat_grid=beat_grid,
+        audio_path=audio_path,
+        difficulty=difficulty,
+        meter=meter,
+        target_density=target_density,
+        device=device,
+        stems48=stems48,
+        song_muq=song_muq,
+    )
+    return posteriors
+
+
+@torch.no_grad()
+def predict_chart_kind_posteriors_for_gt_chart(
+    ckpt_path: str | pathlib.Path,
+    *,
+    times_sec: np.ndarray,
+    beats: np.ndarray,
+    bpm: float,
+    audio_path: str | pathlib.Path,
+    difficulty: str,
+    meter: float,
+    target_density: float,
+    device: str | torch.device | None = None,
+    song_muq: np.ndarray | None = None,
+    stems48: np.ndarray | None = None,
+) -> np.ndarray:
+    """Predict offline GT-grid ``(N, 5)`` ``[log_p_kind(4), logit_hold_active]`` posteriors.
+
+    Intended strictly for offline GT-grid Stage-2 validation/MetaStacker training where
+    charts carry GT ``beats`` aligned with sibling ``.stems48_44k.npy`` caches.
+    """
+    dev = (
+        torch.device(device)
+        if device is not None
+        else torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    )
+    model = load_kind_planner(ckpt_path, dev)
+    if song_muq is None:
+        muq_path = feat.resolve_muq_path(audio_path)
+        if muq_path is None:
+            raise FileNotFoundError(f"Missing .muq.npy for {audio_path}")
+        muq_arr: np.ndarray = np.load(muq_path, mmap_mode="r")
+    else:
+        muq_arr = (
+            np.asarray(song_muq, dtype=np.float32).mean(axis=1)
+            if song_muq.ndim == 3
+            else song_muq
+        )
+    eff_stems = stems48
+    if model.cfg.use_stems48 and eff_stems is None:
+        stems_path = feat.resolve_stems48_44k_path(audio_path)
+        if stems_path is None:
+            raise FileNotFoundError(f"Missing .stems48_44k.npy for {audio_path}")
+        eff_stems = np.load(stems_path, mmap_mode="r")
+    log_p4, logit_ha, _ = _forward_chart_kind_outputs(
+        ckpt_path,
+        times_sec=times_sec,
+        beats=beats,
+        bpm=bpm,
+        difficulty=difficulty,
+        meter=meter,
+        target_density=target_density,
+        muq_arr=muq_arr,
+        device=dev,
+        stems48=eff_stems,
+        stems_beats=beats,
+    )
+    return pack_stage2a_posteriors(log_p4, logit_ha)
+
+
+@torch.no_grad()
+def predict_chart_kind_priors(
+    ckpt_path: str | pathlib.Path,
+    *,
+    times_sec: np.ndarray,
+    beat_grid: Any,
+    audio_path: str | pathlib.Path,
+    difficulty: str,
+    meter: float,
+    target_density: float,
+    device: str | torch.device | None = None,
+    stems48: np.ndarray | None = None,
+    song_muq: np.ndarray | None = None,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Predict leak-free ``(p_hold_start, p_hold_end, p_jump)`` for one chart's onsets.
+
+    Uses only wall-clock 100 Hz ``.muq.npy`` (preloaded ``song_muq`` or sibling file)
+    plus ``beat_grid``-derived beats/BPM. When the checkpoint requires ``stems48``,
+    callers must pass a ``beat_grid``-aligned ``stems48`` array explicitly (never
+    silently reading GT-grid disk caches).
+    """
+    p_hs, p_he, p_jmp, _ = predict_chart_kind_priors_and_posteriors(
+        ckpt_path,
+        times_sec=times_sec,
+        beat_grid=beat_grid,
+        audio_path=audio_path,
+        difficulty=difficulty,
+        meter=meter,
+        target_density=target_density,
+        device=device,
+        stems48=stems48,
+        song_muq=song_muq,
+    )
+    return p_hs, p_he, p_jmp

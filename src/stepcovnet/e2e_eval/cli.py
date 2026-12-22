@@ -20,6 +20,7 @@ from stepcovnet.e2e_eval import stage1_cache, stage_helpers, superbatch, watchdo
 from stepcovnet.stage1 import inference as onset_models
 from stepcovnet.stage1 import inference as stage1_inference
 from stepcovnet.stage2 import weight_int8
+from stepcovnet.stage2.evaluation import sampling
 
 __all__ = [
     "SCRIPT_REL",
@@ -445,6 +446,20 @@ def main(argv: Sequence[str] | None = None) -> int:
             str(args.selection_kind_planner_path).strip()
             if getattr(args, "selection_kind_planner_path", None)
             else None
+        ),
+        selection_kind_planner_logodds_beta=float(
+            getattr(
+                args,
+                "selection_kind_planner_logodds_beta",
+                sampling.DEFAULT_S2A_LOGODDS_BETA,
+            )
+        ),
+        selection_kind_planner_pool_weight=float(
+            getattr(
+                args,
+                "selection_kind_planner_pool_weight",
+                sampling.DEFAULT_S2A_POOL_WEIGHT,
+            )
         ),
         selection_motif_alpha=float(args.selection_motif_alpha),
         selection_s1_slot_prob_gate=float(args.selection_s1_slot_prob_gate),

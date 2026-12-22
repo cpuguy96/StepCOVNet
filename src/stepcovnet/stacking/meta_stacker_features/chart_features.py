@@ -29,12 +29,14 @@ def _compute_kind_calibration_extras_seq(
     k_val = int(top_idx.shape[1])
     nk_oh_f64 = feat_const._NOTE_KIND_ONEHOT.astype(np.float64)
     nk_m = probs_all @ nk_oh_f64  # (M, T, 5)
-    nk_base = np.clip(base_p @ nk_oh_f64, 1e-9, 1.0)  # (T, 5)
+    nk_base = np.clip(base_p @ nk_oh_f64, feat_const.META_PROB_EPS, 1.0)  # (T, 5)
     nk_base_lp = np.log(nk_base)  # (T, 5)
     cand_nk_oh = nk_oh_f64[top_idx]  # (T, K, 5)
 
     cand_nk_base = np.einsum("tkf,tf->tk", cand_nk_oh, nk_base)
-    cand_share_of_nk = np.exp(base_lp_k) / np.maximum(cand_nk_base, 1e-6)
+    cand_share_of_nk = np.exp(base_lp_k) / np.maximum(
+        cand_nk_base, feat_const.META_VAR_EPS
+    )
     nk_m_std_cand = np.einsum("tkf,tf->tk", cand_nk_oh, nk_m.std(axis=0))
 
     if bb_weights is not None:
@@ -42,9 +44,9 @@ def _compute_kind_calibration_extras_seq(
         p_bb_k = np.einsum("gm,mtk->gtk", bb_w_f64, p_mk)
         nk_bb = np.einsum("gm,mtf->gtf", bb_w_f64, nk_m)
         bb_cand_p_diff = p_bb_k[0] - p_bb_k[1]
-        bb_cand_lp_diff = np.log(np.clip(p_bb_k[0], 1e-9, 1.0)) - np.log(
-            np.clip(p_bb_k[1], 1e-9, 1.0)
-        )
+        bb_cand_lp_diff = np.log(
+            np.clip(p_bb_k[0], feat_const.META_PROB_EPS, 1.0)
+        ) - np.log(np.clip(p_bb_k[1], feat_const.META_PROB_EPS, 1.0))
         bb_nk_diff = nk_bb[0] - nk_bb[1]
         cand_bb_nk_diff = np.einsum("tkf,tf->tk", cand_nk_oh, bb_nk_diff)
         bb_nk_l1 = 0.5 * np.sum(np.abs(bb_nk_diff), axis=-1)
@@ -177,18 +179,24 @@ def build_chart_static_features(
     if scores_are_logits:
         shifted = stacked - np.max(stacked, axis=-1, keepdims=True)
         exp_m = np.exp(shifted)
-        probs_all = exp_m / np.maximum(np.sum(exp_m, axis=-1, keepdims=True), 1e-12)
+        probs_all = exp_m / np.maximum(
+            np.sum(exp_m, axis=-1, keepdims=True), feat_const.META_NORM_EPS
+        )
     else:
         probs_all = np.maximum(stacked, 0.0)
         probs_all = probs_all / np.maximum(
-            np.sum(probs_all, axis=-1, keepdims=True), 1e-12
+            np.sum(probs_all, axis=-1, keepdims=True), feat_const.META_NORM_EPS
         )
-    probs_all = np.clip(probs_all, 1e-9, 1.0)
+    probs_all = np.clip(probs_all, feat_const.META_PROB_EPS, 1.0)
     lp_all = np.log(probs_all)
 
     base_p = np.einsum("m,mtc->tc", w_arr, probs_all)
-    base_p = base_p / np.maximum(base_p.sum(axis=-1, keepdims=True), 1e-12)
-    base_lp_full = np.log(np.clip(base_p, 1e-12, 1.0)).astype(np.float32)
+    base_p = base_p / np.maximum(
+        base_p.sum(axis=-1, keepdims=True), feat_const.META_NORM_EPS
+    )
+    base_lp_full = np.log(np.clip(base_p, feat_const.META_NORM_EPS, 1.0)).astype(
+        np.float32
+    )
 
     top_idx = np.argsort(-base_lp_full, axis=-1, kind="stable")[:, :k_val].astype(
         np.int64
@@ -278,7 +286,7 @@ def build_chart_static_features(
         step_extra_parts.append(s1_step_extra)
     cand_xf = np.concatenate(cand_xf_parts, axis=-1).astype(np.float32)
 
-    base_p_clip = np.clip(base_p, 1e-9, 1.0)
+    base_p_clip = np.clip(base_p, feat_const.META_PROB_EPS, 1.0)
     mix_ent = (
         -np.sum(base_p_clip * np.log(base_p_clip), axis=-1)
         / feat_const._LOG_N_ARROW_CLASSES
@@ -326,14 +334,16 @@ def build_chart_static_features(
     ).copy()
 
     top_w = np.exp(base_lp_k - np.max(base_lp_k, axis=-1, keepdims=True))
-    top_w = top_w / np.maximum(np.sum(top_w, axis=-1, keepdims=True), 1e-12)
+    top_w = top_w / np.maximum(
+        np.sum(top_w, axis=-1, keepdims=True), feat_const.META_NORM_EPS
+    )
     cand_f64 = cand_xf.astype(np.float64)
     pool_mean = np.sum(top_w[:, :, None] * cand_f64, axis=1)
     pool_var = np.sum(
         top_w[:, :, None] * (cand_f64 - pool_mean[:, None, :]) ** 2,
         axis=1,
     )
-    pool_std = np.sqrt(np.maximum(pool_var, 0.0) + 1e-6)
+    pool_std = np.sqrt(np.maximum(pool_var, 0.0) + feat_const.META_VAR_EPS)
 
     scalar_head = np.stack(
         [
@@ -503,7 +513,7 @@ def build_chart_cand_features(
     dyn_2 = cand_xf_seq[:, :, valid_col : crossed_col + 1].astype(np.float64)
     dyn_mean = np.sum(top_w_f64 * dyn_2, axis=1)
     dyn_var = np.sum(top_w_f64 * (dyn_2 - dyn_mean[:, None, :]) ** 2, axis=1)
-    dyn_std = np.sqrt(np.maximum(dyn_var, 0.0) + 1e-6)
+    dyn_std = np.sqrt(np.maximum(dyn_var, 0.0) + feat_const.META_VAR_EPS)
     step_xf_seq[:, pool_mean_off + valid_col : pool_mean_off + crossed_col + 1] = (
         dyn_mean.astype(np.float32)
     )

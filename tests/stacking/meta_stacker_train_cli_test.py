@@ -346,3 +346,81 @@ def test_meta_stacker_train_cli_defaults_hybrid_and_nll_selection(
             ]
         )
     assert rc_c == 0
+
+    # Stage-2A aux mode: missing planner raises ValueError; provided planner calls extractor.
+    with (
+        mock.patch.object(
+            ensemble_cache,
+            "peek_checkpoint_experiment",
+            return_value=exp,
+            autospec=True,
+        ),
+        mock.patch.object(
+            datasets, "load_selection_split", return_value=charts, autospec=True
+        ),
+        mock.patch.object(
+            ensemble_cache,
+            "try_load_cached_model_logits",
+            return_value=logits,
+            autospec=True,
+        ),
+        mock.patch.object(
+            meta_stacker,
+            "extract_stage2a_posteriors_for_charts",
+            return_value=[np.zeros((4, 5), dtype=np.float32) for _ in charts],
+            autospec=True,
+        ) as mock_ext_s2a,
+    ):
+        with pytest.raises(ValueError, match="stage2a_planner_checkpoint"):
+            meta_stacker_train_cli.main(
+                [
+                    "--checkpoints",
+                    str(ckpt_custom),
+                    "--stage1_aux_mode",
+                    "stage2a",
+                    "--cache_dir",
+                    str(cache_dir),
+                    "--output_checkpoint",
+                    str(out_ckpt),
+                    "--output_report",
+                    str(out_rep),
+                    "--top_k",
+                    "8",
+                    "--seq_dim",
+                    "16",
+                    "--epochs",
+                    "1",
+                    "--folds",
+                    "2",
+                    "--device",
+                    "cpu",
+                ]
+            )
+        rc_s2a = meta_stacker_train_cli.main(
+            [
+                "--checkpoints",
+                str(ckpt_custom),
+                "--stage1_aux_mode",
+                "stage2a",
+                "--stage2a_planner_checkpoint",
+                str(ckpt_custom),
+                "--cache_dir",
+                str(cache_dir),
+                "--output_checkpoint",
+                str(out_ckpt),
+                "--output_report",
+                str(out_rep),
+                "--top_k",
+                "8",
+                "--seq_dim",
+                "16",
+                "--epochs",
+                "1",
+                "--folds",
+                "2",
+                "--device",
+                "cpu",
+            ]
+        )
+        assert rc_s2a == 0
+        assert mock_ext_s2a.call_count == 1

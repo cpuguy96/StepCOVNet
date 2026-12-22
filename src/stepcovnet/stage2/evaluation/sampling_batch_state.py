@@ -74,12 +74,16 @@ _FLOAT_DECODING_FIELDS: tuple[str, ...] = (
     "s1_hold_end_center",
     "s1_jump_prior_alpha",
     "s1_jump_prior_center",
+    "s2a_logodds_beta",
+    "s2a_kind_pool_weight",
     "note_kind_temperature",
 )
 _FLOAT_DECODING_FALLBACKS: dict[str, float] = {
     "streak_penalty": float(sampling.DEFAULT_STREAK_PENALTY),
     "s1_jump_prior_alpha": float(sampling.DEFAULT_S1_JUMP_PRIOR_ALPHA),
     "s1_jump_prior_center": float(sampling.DEFAULT_S1_JUMP_PRIOR_CENTER),
+    "s2a_logodds_beta": float(sampling.DEFAULT_S2A_LOGODDS_BETA),
+    "s2a_kind_pool_weight": float(sampling.DEFAULT_S2A_POOL_WEIGHT),
 }
 _BOOL_DECODING_FIELDS: tuple[str, ...] = ("greedy", "kind_preserving_top_p")
 

@@ -172,6 +172,7 @@ MIRROR_TABLES: np.ndarray = _build_mirror_tables(ARROW_TO_DIGITS)
 BAG_OF_ARROWS_TABLE: np.ndarray = _build_bag_of_arrows_table(ARROW_TO_DIGITS)
 
 N_NOTE_KINDS = 5
+N_ACTIVE_NOTE_KINDS = N_NOTE_KINDS - 1  # single_tap, jump_or_hand, hold_start, hold_end
 NOTE_KIND_NAMES: tuple[str, ...] = (
     "single_tap",
     "jump_or_hand",

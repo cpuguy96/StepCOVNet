@@ -156,6 +156,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="Optional blend weights matching --stage1_hold_probs_npz.",
     )
     parser.add_argument(
+        "--stage2a_planner_checkpoint",
+        type=str,
+        default=None,
+        help="Stage-2A BidirectionalNoteKindPlanner checkpoint (.pt) for --stage1_aux_mode stage2a.",
+    )
+    parser.add_argument(
         "--cache_dir",
         type=str,
         default="_tmp/logits_cache_94v",
@@ -296,7 +302,22 @@ def main(argv: list[str] | None = None) -> int:
 
     stage1_aux_mode = meta_stacker.normalize_stage1_aux_mode(args.stage1_aux_mode)
     s1_aux_per_chart: list[np.ndarray] | None = None
-    if stage1_aux_mode != "none":
+    if stage1_aux_mode == "stage2a":
+        if not args.stage2a_planner_checkpoint:
+            raise ValueError(
+                "--stage1_aux_mode='stage2a' requires --stage2a_planner_checkpoint"
+            )
+        planner_ckpt = _resolve_repo_path(args.stage2a_planner_checkpoint)
+        print(
+            f"Extracting Stage-2A posteriors over {len(ref_charts)} charts from "
+            f"{planner_ckpt} (device={device})..."
+        )
+        s1_aux_per_chart = meta_stacker.extract_stage2a_posteriors_for_charts(
+            ref_charts,
+            planner_ckpt_path=planner_ckpt,
+            device=device,
+        )
+    elif stage1_aux_mode != "none":
         jump_npzs = [_resolve_repo_path(p) for p in (args.stage1_jump_probs_npz or [])]
         hold_npzs = [_resolve_repo_path(p) for p in (args.stage1_hold_probs_npz or [])]
         if not jump_npzs:
@@ -486,6 +507,7 @@ def main(argv: list[str] | None = None) -> int:
             "oof_metrics": best_metrics,
             "use_kind_calibration_features": bool(args.use_kind_calibration_features),
             "stage1_aux_mode": stage1_aux_mode,
+            "stage2a_planner_checkpoint": args.stage2a_planner_checkpoint,
             "model_backbones": list(model_backbones),
             "rollout_ss_prob": float(args.rollout_ss_prob),
             "stage1_dt_jitter_sec": float(args.stage1_dt_jitter_sec),
@@ -511,6 +533,7 @@ def main(argv: list[str] | None = None) -> int:
                     args.use_kind_calibration_features
                 ),
                 "stage1_aux_mode": stage1_aux_mode,
+                "stage2a_planner_checkpoint": args.stage2a_planner_checkpoint,
                 "model_backbones": list(model_backbones),
                 "rollout_ss_prob": float(args.rollout_ss_prob),
                 "stage1_dt_jitter_sec": float(args.stage1_dt_jitter_sec),

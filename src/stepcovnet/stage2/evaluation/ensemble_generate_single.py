@@ -53,6 +53,8 @@ def generate_chart_ensemble_autoregressive(
     s1_hold_end_center: float = sampling.DEFAULT_S1_HOLD_END_CENTER,
     s1_jump_prior_alpha: float = sampling.DEFAULT_S1_JUMP_PRIOR_ALPHA,
     s1_jump_prior_center: float = sampling.DEFAULT_S1_JUMP_PRIOR_CENTER,
+    s2a_logodds_beta: float = sampling.DEFAULT_S2A_LOGODDS_BETA,
+    s2a_kind_pool_weight: float = sampling.DEFAULT_S2A_POOL_WEIGHT,
     s1_hold_rate_control: float = 0.0,
     s1_hold_rc_gate: float = 0.0,
     seed: int = 42,
@@ -155,6 +157,8 @@ def generate_chart_ensemble_autoregressive(
     jp_alpha_val, jp_center_val = sampling.validate_s1_jump_prior_params(
         s1_jump_prior_alpha, s1_jump_prior_center
     )
+    s2a_beta_val = sampling.validate_s2a_logodds_beta(s2a_logodds_beta)
+    s2a_pool_val = sampling.validate_s2a_pool_weight(s2a_kind_pool_weight)
     s1_rc_val = sampling.validate_s1_hold_rate_control(s1_hold_rate_control)
     s1_rc_gate_val = sampling.validate_s1_hold_rc_gate(s1_hold_rc_gate)
     if compile_step and cache_mode == "auto":
@@ -189,6 +193,8 @@ def generate_chart_ensemble_autoregressive(
             s1_hold_end_center=he_center_val,
             s1_jump_prior_alpha=jp_alpha_val,
             s1_jump_prior_center=jp_center_val,
+            s2a_logodds_beta=s2a_beta_val,
+            s2a_kind_pool_weight=s2a_pool_val,
             s1_hold_rate_control=s1_rc_val,
             s1_hold_rc_gate=s1_rc_gate_val,
             seeds=[seed],
@@ -264,6 +270,31 @@ def generate_chart_ensemble_autoregressive(
             ]
             if meta_stacker is not None:
                 progress = float(t) / float(max(1, n - 1)) if n > 1 else 0.0
+                s1_aux_step: np.ndarray | None = None
+                aux_mode = str(getattr(meta_stacker, "stage1_aux_mode", "none"))
+                if aux_mode == "stage2a":
+                    post = getattr(ref_chart, "stage2a_posteriors", None)
+                    if post is None:
+                        raise ValueError(
+                            "MetaStacker with stage1_aux_mode='stage2a' requires "
+                            "chart.stage2a_posteriors (pass selection_kind_planner_path)."
+                        )
+                    s1_aux_step = np.asarray(post[t], dtype=np.float32)
+                elif aux_mode != "none":
+                    s1_aux_step = np.array(
+                        [
+                            float(ref_chart.s1_jump_probs[t])
+                            if ref_chart.s1_jump_probs is not None
+                            else 0.0,
+                            float(ref_chart.s1_hold_start_probs[t])
+                            if ref_chart.s1_hold_start_probs is not None
+                            else 0.0,
+                            float(ref_chart.s1_hold_end_probs[t])
+                            if ref_chart.s1_hold_end_probs is not None
+                            else 0.0,
+                        ],
+                        dtype=np.float32,
+                    )
                 ens_logits, meta_hidden = meta_stacker.refine_step_logits(
                     step_logits,
                     weights=weights,
@@ -276,6 +307,7 @@ def generate_chart_ensemble_autoregressive(
                     foot_state=foot_state,
                     step_beat=float(ref_chart.beats[t]),
                     step_time_sec=float(ref_chart.times_sec[t]),
+                    stage1_aux_probs=s1_aux_step,
                     hidden=meta_hidden,
                     device=device,
                 )
@@ -403,6 +435,14 @@ def generate_chart_ensemble_autoregressive(
                         alpha=jp_alpha_val,
                         center=jp_center_val,
                     ),
+                    s2a_logodds_kind_deltas=sampling.compute_s2a_logodds_kind_deltas(
+                        getattr(ref_chart, "stage2a_posteriors", None),
+                        t,
+                        beta=s2a_beta_val,
+                        difficulty=ref_chart.difficulty,
+                    ),
+                    s2a_posteriors=getattr(ref_chart, "stage2a_posteriors", None),
+                    s2a_kind_pool_weight=s2a_pool_val,
                     motif_chart=ref_chart,
                 )
             generated.append(code)
@@ -455,6 +495,8 @@ def run_serial_fallback(
     he_center_default: float,
     jp_alpha_default: float = sampling.DEFAULT_S1_JUMP_PRIOR_ALPHA,
     jp_center_default: float = sampling.DEFAULT_S1_JUMP_PRIOR_CENTER,
+    s2a_beta_default: float = sampling.DEFAULT_S2A_LOGODDS_BETA,
+    s2a_pool_default: float = sampling.DEFAULT_S2A_POOL_WEIGHT,
     s1_rc_default: float,
     s1_rc_gate_default: float,
     precision: str | None,
@@ -569,6 +611,16 @@ def run_serial_fallback(
                 float(rd.get("s1_jump_prior_center", jp_center_default))
                 if rd is not None
                 else jp_center_default
+            ),
+            s2a_logodds_beta=(
+                float(rd.get("s2a_logodds_beta", s2a_beta_default))
+                if rd is not None
+                else s2a_beta_default
+            ),
+            s2a_kind_pool_weight=(
+                float(rd.get("s2a_kind_pool_weight", s2a_pool_default))
+                if rd is not None
+                else s2a_pool_default
             ),
             s1_hold_rate_control=(
                 float(rd.get("s1_hold_rate_control", s1_rc_default))

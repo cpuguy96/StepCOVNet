@@ -115,6 +115,7 @@ def setup_ensemble_runners(
             tuple(prep.member_v3_gidx),
             bool(compile_step_inductor),
             bool(prep.weight_int8),
+            int(prep.cpu_tail_np.shape[1]),
         )
         cached_fused = static_runners.FUSED_ENSEMBLE_RUNNER_CACHE.get(fused_rkey)
         if cached_fused is not None:

@@ -55,6 +55,8 @@ def generate_charts_ensemble_autoregressive_batched(
     s1_hold_end_center: float = sampling.DEFAULT_S1_HOLD_END_CENTER,
     s1_jump_prior_alpha: float = sampling.DEFAULT_S1_JUMP_PRIOR_ALPHA,
     s1_jump_prior_center: float = sampling.DEFAULT_S1_JUMP_PRIOR_CENTER,
+    s2a_logodds_beta: float = sampling.DEFAULT_S2A_LOGODDS_BETA,
+    s2a_kind_pool_weight: float = sampling.DEFAULT_S2A_POOL_WEIGHT,
     s1_hold_rate_control: float = 0.0,
     s1_hold_rc_gate: float = 0.0,
     seeds: Sequence[int] | None = None,
@@ -174,6 +176,8 @@ def generate_charts_ensemble_autoregressive_batched(
     he_alpha_default, he_center_default = sampling.validate_s1_hold_end_params(
         s1_hold_end_alpha, s1_hold_end_center
     )
+    s2a_beta_default = sampling.validate_s2a_logodds_beta(s2a_logodds_beta)
+    s2a_pool_default = sampling.validate_s2a_pool_weight(s2a_kind_pool_weight)
     s1_rc_default = sampling.validate_s1_hold_rate_control(s1_hold_rate_control)
     s1_rc_gate_default = sampling.validate_s1_hold_rc_gate(s1_hold_rc_gate)
     any_lookahead_active = (h_la > 0 and k_la > 1) or (
@@ -239,6 +243,8 @@ def generate_charts_ensemble_autoregressive_batched(
                 he_center_default=he_center_default,
                 jp_alpha_default=s1_jump_prior_alpha,
                 jp_center_default=s1_jump_prior_center,
+                s2a_beta_default=s2a_beta_default,
+                s2a_pool_default=s2a_pool_default,
                 s1_rc_default=s1_rc_default,
                 s1_rc_gate_default=s1_rc_gate_default,
                 precision=precision,
@@ -512,6 +518,8 @@ def generate_charts_ensemble_autoregressive_batched(
                 s1_hold_end_center=he_center_default,
                 s1_jump_prior_alpha=s1_jump_prior_alpha,
                 s1_jump_prior_center=s1_jump_prior_center,
+                s2a_logodds_beta=s2a_beta_default,
+                s2a_kind_pool_weight=s2a_pool_default,
                 note_kind_temperature=note_kind_temperature,
                 row_decoding=row_decoding,
                 forced_choices=forced_choices,

@@ -335,6 +335,8 @@ def score_step_logits_batched(
     hold_dur_release_bias: np.ndarray | None = None,
     s1_jump_prior_alpha: np.ndarray | None = None,
     s1_jump_prior_center: np.ndarray | None = None,
+    s2a_logodds_beta: np.ndarray | None = None,
+    s2a_kind_pool_weight: np.ndarray | None = None,
 ) -> np.ndarray:
     """Vectorize rate-control and ``score_step_logits`` across active batch rows."""
     b_s = int(row_indices.shape[0])
@@ -473,6 +475,35 @@ def score_step_logits_batched(
         logits_v[nz_jb[:, None], _JUMP_IDX] += s1_jump_bias[nz_jb, None].astype(
             np.float32
         )
+
+    if s2a_logodds_beta is not None and bool(np.any(s2a_logodds_beta > 0.0)):
+        for i, b in enumerate(rows_list):
+            beta_i = float(s2a_logodds_beta[i])
+            if beta_i > 0.0:
+                ch = ref_charts[b]
+                k_deltas = sampling.compute_s2a_logodds_kind_deltas(
+                    getattr(ch, "stage2a_posteriors", None),
+                    t,
+                    beta=beta_i,
+                    difficulty=ch.difficulty,
+                )
+                if k_deltas is not None:
+                    logits_v[i] = sampling.apply_s2a_logodds_kind_deltas(
+                        logits_v[i], k_deltas
+                    )
+
+    if s2a_kind_pool_weight is not None and bool(np.any(s2a_kind_pool_weight > 0.0)):
+        for i, b in enumerate(rows_list):
+            w_i = float(s2a_kind_pool_weight[i])
+            if w_i > 0.0:
+                ch = ref_charts[b]
+                logits_v[i] = sampling.apply_s2a_kind_marginal_pool(
+                    logits_v[i],
+                    getattr(ch, "stage2a_posteriors", None),
+                    t,
+                    weight=w_i,
+                    valid_mask=legal_np[b] if enforce_validity else None,
+                )
 
     if hold_dur_release_bias is not None:
         for i, b in enumerate(rows_list):

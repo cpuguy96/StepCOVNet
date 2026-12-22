@@ -359,10 +359,23 @@ class PackDecodeTest(unittest.TestCase):
                 beat_grid=grid,
                 preloaded_audio=pre,
                 s1_jump_probs=[np.array([0.9, 0.2], dtype=np.float32)],
+                stage2a_posteriors=[
+                    np.array([[1.0, 0.0, 0.0, 0.0, 0.0], [2.0, 0.0, 0.0, 0.0, 0.0]])
+                ],
                 selection_s1_jump_prior_alpha=1.4,
                 selection_s1_jump_prior_center=0.35,
                 per_chart_decoding=[{"stream_jump_damping": 0.65}],
             )
+            with self.assertRaises(ValueError):
+                pack_decode.decode_pack_arrows_for_onsets(
+                    [(np.array([1.0, 0.5], dtype=np.float64), "challenge", 10, 1.0)],
+                    arrow_model=wrap,
+                    audio_path="song.ogg",
+                    bpm=120,
+                    beat_grid=grid,
+                    preloaded_audio=pre,
+                    stage2a_posteriors=[np.zeros((3, 5), dtype=np.float32)],
+                )
         ch0 = captured_batched["charts"][0]  # type: ignore[index]
         assert ch0.s1_jump_probs is not None
         np.testing.assert_allclose(

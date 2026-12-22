@@ -603,6 +603,36 @@ class HoldLookaheadTest(unittest.TestCase):
                 f"{fn_mode} lookahead dropped s1_jump_prior_alpha",
             )
 
+    def test_batched_lookahead_with_stage2a_meta_stacker(self) -> None:
+        torch.manual_seed(0)
+        dev = torch.device("cpu")
+        exp1 = _tiny_exp(constants.MODEL_TYPE_K4_ITGPT)
+        exp2 = _tiny_exp(constants.MODEL_TYPE_K4_GLA)
+        m1 = models.build_selection_model(exp1).eval()
+        m2 = models.build_selection_model(exp2).eval()
+        ms = meta_stacker.CausalEnsembleMetaStacker(
+            n_models=2, top_k=8, seq_dim=16, stage1_aux_mode="stage2a"
+        ).eval()
+
+        ch1 = _toy_chart("c1_s2a", n_steps=6)
+        ch2 = _toy_chart("c2_s2a", n_steps=5)
+        ch1.stage2a_posteriors = np.full((6, 5), -1.0, dtype=np.float32)
+        ch2.stage2a_posteriors = np.full((5, 5), -1.0, dtype=np.float32)
+
+        out = ensemble_generate.generate_charts_ensemble_autoregressive_batched(
+            [(m1, exp1), (m2, exp2)],
+            [[ch1, ch1], [ch2, ch2]],
+            [0.6, 0.4],
+            device=dev,
+            greedy=True,
+            meta_stacker=ms,
+            hold_lookahead=2,
+            mbr_beam=3,
+        )
+        self.assertEqual(len(out), 2)
+        self.assertEqual(out[0].shape, (6,))
+        self.assertEqual(out[1].shape, (5,))
+
 
 if __name__ == "__main__":
     unittest.main()

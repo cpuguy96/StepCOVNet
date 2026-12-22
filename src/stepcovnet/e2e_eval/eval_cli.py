@@ -513,7 +513,28 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help=(
             "Optional Stage-2A BidirectionalNoteKindPlanner checkpoint path supplying "
-            "full-song bidirectional (hold_start, hold_end, jump) priors."
+            "full-song bidirectional (hold_start, hold_end, jump) priors and "
+            "(log_p_kind, logit_hold_active) posteriors."
+        ),
+    )
+    parser.add_argument(
+        "--selection_kind_planner_logodds_beta",
+        type=float,
+        default=sampling.DEFAULT_S2A_LOGODDS_BETA,
+        help=(
+            "Prior-normalized log-odds fusion weight beta * (log p_s2a - log pi_train) "
+            "applied across the 4 active note kinds when Stage-2A posteriors are present "
+            f"(default {sampling.DEFAULT_S2A_LOGODDS_BETA}, 0.0 disables)."
+        ),
+    )
+    parser.add_argument(
+        "--selection_kind_planner_pool_weight",
+        type=float,
+        default=sampling.DEFAULT_S2A_POOL_WEIGHT,
+        help=(
+            "Calibrated log-linear kind-marginal pooling weight lambda in [0, 1] for "
+            "lambda * (log p_s2a - log p_s2) over legal active note kinds "
+            f"(default {sampling.DEFAULT_S2A_POOL_WEIGHT}, 0.0 disables)."
         ),
     )
     parser.add_argument(

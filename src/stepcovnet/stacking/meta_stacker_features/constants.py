@@ -14,20 +14,37 @@ DEFAULT_META_SEQ_DIM = 64
 
 _LOG_N_ARROW_CLASSES = math.log(float(constants.N_ARROW_CLASSES))
 _LOG_N_NOTE_KINDS = math.log(float(constants.N_NOTE_KINDS))
+_LOG_N_ACTIVE_NOTE_KINDS = math.log(float(constants.N_ACTIVE_NOTE_KINDS))
 _LOG1P_MAX_BEATS = math.log1p(float(constants.MAX_DELTA_BEATS))
 _KIND_CAL_CAND_EXTRA_DIM = 6
 _KIND_CAL_STEP_EXTRA_DIM = 15
-STAGE1_AUX_MODES: tuple[str, ...] = ("none", "jump", "jump_hold")
+STAGE1_AUX_MODES: tuple[str, ...] = ("none", "jump", "jump_hold", "stage2a")
 STAGE1_AUX_INPUT_DIM = 3
+STAGE2A_AUX_INPUT_DIM = constants.N_ACTIVE_NOTE_KINDS + 1
+AUX_PROB_EPS = 1e-5
+AUX_LOGIT_SCALE = 6.0
+STAGE2A_LOGP_MIN = -12.0
+STAGE2A_LOGIT_MAX = 12.0
+META_PROB_EPS = 1e-9
+META_NORM_EPS = 1e-12
+META_VAR_EPS = 1e-6
+_STAGE1_AUX_INPUT_DIM_BY_MODE: dict[str, int] = {
+    "none": 0,
+    "jump": STAGE1_AUX_INPUT_DIM,
+    "jump_hold": STAGE1_AUX_INPUT_DIM,
+    "stage2a": STAGE2A_AUX_INPUT_DIM,
+}
 _STAGE1_AUX_CAND_DIM: dict[str, int] = {
     "none": 0,
     "jump": 3,
     "jump_hold": 3,
+    "stage2a": 5,
 }
 _STAGE1_AUX_STEP_DIM: dict[str, int] = {
     "none": 0,
     "jump": 3,
     "jump_hold": 9,
+    "stage2a": 11,
 }
 
 _PRESS_DIGITS_MASK: np.ndarray = (constants.ARROW_TO_DIGITS == 1) | (
@@ -118,6 +135,11 @@ def normalize_stage1_aux_mode(mode: str | None) -> str:
             f"Unsupported stage1_aux_mode={mode!r}; expected one of {STAGE1_AUX_MODES}"
         )
     return key
+
+
+def stage1_aux_input_dim(mode: str | None) -> int:
+    """Return raw per-step input width for ``stage1_aux_mode``."""
+    return int(_STAGE1_AUX_INPUT_DIM_BY_MODE[normalize_stage1_aux_mode(mode)])
 
 
 def stage1_aux_cand_dim(mode: str | None) -> int:

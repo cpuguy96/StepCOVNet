@@ -420,8 +420,8 @@ class SuperbatchTest(unittest.TestCase):
             ) as mock_decode,
             mock.patch.object(
                 superbatch.kind_planner,
-                "predict_chart_kind_priors",
-                return_value=(hp, he, jp),
+                "predict_chart_kind_priors_and_posteriors",
+                return_value=(hp, he, jp, np.zeros((2, 5), dtype=np.float32)),
                 autospec=True,
             ) as mock_kp,
             superbatch.slot_probs_scope(
@@ -430,6 +430,8 @@ class SuperbatchTest(unittest.TestCase):
         ):
             cfg = types.E2eDecodingConfig(
                 selection_kind_planner_path="planner.pt",
+                selection_kind_planner_logodds_beta=0.3,
+                selection_kind_planner_pool_weight=0.4,
                 selection_stream_jump_damping=0.5,
             )
             superbatch.evaluate_superbatch_with_decoding(
@@ -498,3 +500,33 @@ class SuperbatchTest(unittest.TestCase):
             self.assertIn("s1_hold_start_probs", kw_song)
             self.assertIn("s1_jump_probs", kw_song)
             self.assertIn("s1_slot_probs", kw_song)
+            self.assertIn("selection_kind_planner_logodds_beta", kw_song)
+            self.assertIn("selection_kind_planner_pool_weight", kw_song)
+
+            # Plain default config hits False branches for logodds_beta and pool_weight.
+            mock_decode.reset_mock()
+            mock_decode.return_value = decoded_pair[:1]
+            superbatch.evaluate_superbatch_with_decoding(
+                [
+                    (
+                        song,
+                        {"e2e": grid},
+                        {"e2e": [np.array([0.5, 1.0], dtype=np.float64)]},
+                    ),
+                ],
+                modes=("e2e",),
+                cfg=types.E2eDecodingConfig(),
+                seed_list=(42,),
+                preloaded_per_song=[preloaded],
+                arrow_model=object(),
+                max_batch_size=16,
+                timings=timings,
+                records_by_mode=records,  # type: ignore[arg-type]
+                counts_by_mode=counts,
+            )
+            self.assertNotIn(
+                "selection_kind_planner_logodds_beta", mock_decode.call_args.kwargs
+            )
+            self.assertNotIn(
+                "selection_kind_planner_pool_weight", mock_decode.call_args.kwargs
+            )

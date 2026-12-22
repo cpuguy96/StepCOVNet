@@ -237,6 +237,7 @@ def evaluate_superbatch_with_decoding(
     flat_hold_ends: list[np.ndarray | None] = []
     flat_jumps: list[np.ndarray | None] = []
     flat_slots: list[np.ndarray | None] = []
+    flat_stage2a_posteriors: list[np.ndarray | None] = []
     flat_meta: list[
         tuple[
             types.E2eSongGroup,
@@ -361,17 +362,20 @@ def evaluate_superbatch_with_decoding(
                         sp_i=sp_i,
                     )
                 )
+                post_i: np.ndarray | None = None
                 if cfg.selection_kind_planner_path:
-                    hp_i, he_i, jp_i = kind_planner.predict_chart_kind_priors(
-                        cfg.selection_kind_planner_path,
-                        times_sec=onsets,
-                        beat_grid=grid,
-                        audio_path=song.audio_path,
-                        difficulty=chart.difficulty,
-                        meter=chart.meter,
-                        target_density=chart.target_density,
-                        stems48=mode_stems48,
-                        song_muq=song_muq,
+                    hp_i, he_i, jp_i, post_i = (
+                        kind_planner.predict_chart_kind_priors_and_posteriors(
+                            cfg.selection_kind_planner_path,
+                            times_sec=onsets,
+                            beat_grid=grid,
+                            audio_path=song.audio_path,
+                            difficulty=chart.difficulty,
+                            meter=chart.meter,
+                            target_density=chart.target_density,
+                            stems48=mode_stems48,
+                            song_muq=song_muq,
+                        )
                     )
                 for seed_val in seed_list:
                     flat_specs.append(
@@ -385,6 +389,7 @@ def evaluate_superbatch_with_decoding(
                     flat_hold_ends.append(he_i)
                     flat_jumps.append(jp_i)
                     flat_slots.append(sp_i)
+                    flat_stage2a_posteriors.append(post_i)
                     flat_meta.append((song, mode, int(seed_val), chart, grid))
 
     if not flat_specs:
@@ -409,6 +414,16 @@ def evaluate_superbatch_with_decoding(
         hold_kw["selection_s1_jump_prior_center"] = cfg.selection_s1_jump_prior_center
     if any(sp is not None for sp in flat_slots):
         hold_kw["s1_slot_probs"] = flat_slots
+    if any(p is not None for p in flat_stage2a_posteriors):
+        hold_kw["stage2a_posteriors"] = flat_stage2a_posteriors
+    if float(cfg.selection_kind_planner_logodds_beta) > 0.0:
+        hold_kw["selection_kind_planner_logodds_beta"] = (
+            cfg.selection_kind_planner_logodds_beta
+        )
+    if float(cfg.selection_kind_planner_pool_weight) > 0.0:
+        hold_kw["selection_kind_planner_pool_weight"] = (
+            cfg.selection_kind_planner_pool_weight
+        )
     sjd_ctx = (
         sampling.stream_jump_damping_scope(cfg.selection_stream_jump_damping)
         if float(cfg.selection_stream_jump_damping) > 0.0
@@ -541,6 +556,7 @@ def evaluate_song_with_decoding(
     flat_hold_ends: list[np.ndarray | None] = []
     flat_jumps: list[np.ndarray | None] = []
     flat_slots: list[np.ndarray | None] = []
+    flat_stage2a_posteriors: list[np.ndarray | None] = []
     flat_meta: list[
         tuple[
             types.E2eSongGroup,
@@ -630,17 +646,20 @@ def evaluate_song_with_decoding(
                     sp_i=sp_i,
                 )
             )
+            post_i: np.ndarray | None = None
             if cfg.selection_kind_planner_path:
-                hp_i, he_i, jp_i = kind_planner.predict_chart_kind_priors(
-                    cfg.selection_kind_planner_path,
-                    times_sec=onsets,
-                    beat_grid=grid,
-                    audio_path=song.audio_path,
-                    difficulty=chart.difficulty,
-                    meter=chart.meter,
-                    target_density=chart.target_density,
-                    stems48=mode_stems48,
-                    song_muq=song_muq,
+                hp_i, he_i, jp_i, post_i = (
+                    kind_planner.predict_chart_kind_priors_and_posteriors(
+                        cfg.selection_kind_planner_path,
+                        times_sec=onsets,
+                        beat_grid=grid,
+                        audio_path=song.audio_path,
+                        difficulty=chart.difficulty,
+                        meter=chart.meter,
+                        target_density=chart.target_density,
+                        stems48=mode_stems48,
+                        song_muq=song_muq,
+                    )
                 )
             for seed_val in seed_list:
                 flat_specs.append(
@@ -652,6 +671,7 @@ def evaluate_song_with_decoding(
                 flat_hold_ends.append(he_i)
                 flat_jumps.append(jp_i)
                 flat_slots.append(sp_i)
+                flat_stage2a_posteriors.append(post_i)
                 flat_meta.append((song, mode, int(seed_val), chart, grid))
 
     first_grid = grids_by_mode[modes[0]]
@@ -672,6 +692,16 @@ def evaluate_song_with_decoding(
         hold_kw["selection_s1_jump_prior_center"] = cfg.selection_s1_jump_prior_center
     if any(sp is not None for sp in flat_slots):
         hold_kw["s1_slot_probs"] = flat_slots
+    if any(p is not None for p in flat_stage2a_posteriors):
+        hold_kw["stage2a_posteriors"] = flat_stage2a_posteriors
+    if float(cfg.selection_kind_planner_logodds_beta) > 0.0:
+        hold_kw["selection_kind_planner_logodds_beta"] = (
+            cfg.selection_kind_planner_logodds_beta
+        )
+    if float(cfg.selection_kind_planner_pool_weight) > 0.0:
+        hold_kw["selection_kind_planner_pool_weight"] = (
+            cfg.selection_kind_planner_pool_weight
+        )
     sjd_ctx = (
         sampling.stream_jump_damping_scope(cfg.selection_stream_jump_damping)
         if float(cfg.selection_stream_jump_damping) > 0.0

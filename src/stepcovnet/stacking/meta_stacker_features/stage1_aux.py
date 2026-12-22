@@ -3,42 +3,66 @@
 from __future__ import annotations
 
 import collections.abc
+import math
 import pathlib
+from typing import Any
 
 import numpy as np
 
 from stepcovnet.stacking.meta_stacker_features import constants as feat_const
-from stepcovnet.stage2 import datasets
+from stepcovnet.stage2 import constants, datasets, kind_planner
 
 __all__ = [
     "align_stage1_npz_aux_probs",
     "compute_stage1_aux_extras_seq",
     "compute_stage1_aux_extras_step",
+    "extract_stage2a_posteriors_for_charts",
     "sanitize_stage1_aux_array",
 ]
 
-_PROB_EPS = 1e-5
-_LOGIT_SCALE = 6.0
-
 
 def _scaled_logit(probs: np.ndarray) -> np.ndarray:
-    """Map probabilities in ``[0, 1]`` to bounded log-odds divided by 6."""
-    p = np.clip(probs, _PROB_EPS, 1.0 - _PROB_EPS)
-    return np.log(p / (1.0 - p)) / _LOGIT_SCALE
+    """Map probabilities in ``[0, 1]`` to bounded scaled log-odds."""
+    p = np.clip(probs, feat_const.AUX_PROB_EPS, 1.0 - feat_const.AUX_PROB_EPS)
+    return np.log(p / (1.0 - p)) / feat_const.AUX_LOGIT_SCALE
 
 
 def sanitize_stage1_aux_array(
     stage1_aux_probs: np.ndarray | None,
     *,
     expected_leading: tuple[int, ...],
+    mode: str = "jump_hold",
 ) -> np.ndarray:
-    """Normalize optional Stage-1 ``(..., 3)`` ``[p_jump, p_hs, p_he]`` array."""
-    shape = (*expected_leading, feat_const.STAGE1_AUX_INPUT_DIM)
+    """Normalize optional Stage-1 ``(..., 3)`` or Stage-2A ``(..., 5)`` aux array."""
+    eff_mode = feat_const.normalize_stage1_aux_mode(mode)
+    in_dim = (
+        feat_const.stage1_aux_input_dim(eff_mode)
+        if eff_mode != "none"
+        else feat_const.STAGE1_AUX_INPUT_DIM
+    )
+    shape = (*expected_leading, in_dim)
     if stage1_aux_probs is None:
         return np.zeros(shape, dtype=np.float32)
     arr = np.asarray(stage1_aux_probs, dtype=np.float32)
     if arr.shape != shape:
         raise ValueError(f"Expected stage1_aux_probs shape {shape}, got {arr.shape}")
+    if eff_mode == "stage2a":
+        clean = np.nan_to_num(
+            arr,
+            nan=0.0,
+            posinf=feat_const.STAGE2A_LOGIT_MAX,
+            neginf=feat_const.STAGE2A_LOGP_MIN,
+        ).copy()
+        n_active = constants.N_ACTIVE_NOTE_KINDS
+        clean[..., :n_active] = np.clip(
+            clean[..., :n_active], feat_const.STAGE2A_LOGP_MIN, 0.0
+        )
+        clean[..., n_active] = np.clip(
+            clean[..., n_active],
+            -feat_const.STAGE2A_LOGIT_MAX,
+            feat_const.STAGE2A_LOGIT_MAX,
+        )
+        return clean.astype(np.float32, copy=False)
     return np.clip(np.nan_to_num(arr, nan=0.0, posinf=1.0, neginf=0.0), 0.0, 1.0)
 
 
@@ -57,12 +81,62 @@ def compute_stage1_aux_extras_step(
             np.zeros((k_val, 0), dtype=np.float32),
             np.zeros((0,), dtype=np.float32),
         )
-    aux = sanitize_stage1_aux_array(stage1_aux_probs, expected_leading=()).astype(
-        np.float64
-    )
+    aux = sanitize_stage1_aux_array(
+        stage1_aux_probs, expected_leading=(), mode=eff_mode
+    ).astype(np.float64)
     nk_oh = feat_const._NOTE_KIND_ONEHOT.astype(np.float64)
-    nk_base = np.clip(base_p @ nk_oh, 1e-9, 1.0)
+    nk_base = np.clip(base_p @ nk_oh, feat_const.META_PROB_EPS, 1.0)
     cand_nk_oh = nk_oh[top_idx]  # (K, 5)
+
+    if eff_mode == "stage2a":
+        nk_base_lp = np.log(nk_base)
+        n_active = constants.N_ACTIVE_NOTE_KINDS
+        lp4 = aux[:n_active]
+        ha_l = float(aux[n_active])
+        p4 = np.exp(lp4)
+        p4 = p4 / max(float(p4.sum()), feat_const.META_PROB_EPS)
+        ha_scaled = ha_l / feat_const.AUX_LOGIT_SCALE
+        ha_p = 1.0 / (1.0 + math.exp(-ha_l))
+        s2a_lp5 = np.array([lp4[0], lp4[1], lp4[2], lp4[3], 0.0], dtype=np.float64)
+        s2a_p5 = np.array([p4[0], p4[1], p4[2], p4[3], 0.0], dtype=np.float64)
+
+        cand_s2a_lp = cand_nk_oh @ s2a_lp5
+        cand_s2a_p = cand_nk_oh @ s2a_p5
+        cand_s2_lp = cand_nk_oh @ nk_base_lp
+        cand_s2_p = cand_nk_oh @ nk_base
+        cand_ha_signed = (cand_nk_oh[:, 2] - cand_nk_oh[:, 3]) * ha_scaled
+        cand_extra = np.stack(
+            [
+                cand_s2a_lp,
+                cand_s2a_p,
+                cand_s2a_lp - cand_s2_lp,
+                cand_s2a_p - cand_s2_p,
+                cand_ha_signed,
+            ],
+            axis=-1,
+        ).astype(np.float32)
+        s2a_ent = float(
+            -np.sum(p4 * np.log(np.clip(p4, feat_const.META_PROB_EPS, 1.0)))
+            / feat_const._LOG_N_ACTIVE_NOTE_KINDS
+        )
+        s2a_l1_gap = float(0.5 * np.sum(np.abs(p4 - nk_base[:n_active])))
+        step_extra = np.array(
+            [
+                lp4[0],
+                lp4[1],
+                lp4[2],
+                lp4[3],
+                ha_scaled,
+                ha_p,
+                lp4[2] - float(nk_base_lp[2]),
+                lp4[3] - float(nk_base_lp[3]),
+                lp4[1] - float(nk_base_lp[1]),
+                s2a_ent,
+                s2a_l1_gap,
+            ],
+            dtype=np.float32,
+        )
+        return cand_extra, step_extra
 
     p_jump, p_hs, p_he = float(aux[0]), float(aux[1]), float(aux[2])
     lj = float(_scaled_logit(np.asarray(p_jump, dtype=np.float64)))
@@ -77,7 +151,13 @@ def compute_stage1_aux_extras_step(
 
     lhs = float(_scaled_logit(np.asarray(p_hs, dtype=np.float64)))
     lhe = float(_scaled_logit(np.asarray(p_he, dtype=np.float64)))
-    p_tap = float(np.clip(1.0 - p_jump - p_hs - p_he, _PROB_EPS, 1.0 - _PROB_EPS))
+    p_tap = float(
+        np.clip(
+            1.0 - p_jump - p_hs - p_he,
+            feat_const.AUX_PROB_EPS,
+            1.0 - feat_const.AUX_PROB_EPS,
+        )
+    )
     ltap = float(_scaled_logit(np.asarray(p_tap, dtype=np.float64)))
     s1_nk = np.array([p_tap, p_jump, p_hs, p_he, 0.0], dtype=np.float64)
     s1_nk_logit = np.array([ltap, lj, lhs, lhe, 0.0], dtype=np.float64)
@@ -122,11 +202,66 @@ def compute_stage1_aux_extras_seq(
             np.zeros((n_steps, 0), dtype=np.float32),
         )
     aux = sanitize_stage1_aux_array(
-        stage1_aux_probs, expected_leading=(n_steps,)
+        stage1_aux_probs, expected_leading=(n_steps,), mode=eff_mode
     ).astype(np.float64)
     nk_oh = feat_const._NOTE_KIND_ONEHOT.astype(np.float64)
-    nk_base = np.clip(base_p @ nk_oh, 1e-9, 1.0)  # (T, 5)
+    nk_base = np.clip(base_p @ nk_oh, feat_const.META_PROB_EPS, 1.0)  # (T, 5)
     cand_nk_oh = nk_oh[top_idx]  # (T, K, 5)
+
+    if eff_mode == "stage2a":
+        nk_base_lp = np.log(nk_base)
+        n_active = constants.N_ACTIVE_NOTE_KINDS
+        lp4 = aux[:, :n_active]
+        ha_l = aux[:, n_active]
+        p4 = np.exp(lp4)
+        p4 = p4 / np.maximum(
+            np.sum(p4, axis=-1, keepdims=True), feat_const.META_PROB_EPS
+        )
+        ha_scaled = ha_l / feat_const.AUX_LOGIT_SCALE
+        ha_p = 1.0 / (1.0 + np.exp(-ha_l))
+        zeros_t = np.zeros((n_steps, 1), dtype=np.float64)
+        s2a_lp5 = np.concatenate([lp4, zeros_t], axis=-1)
+        s2a_p5 = np.concatenate([p4, zeros_t], axis=-1)
+
+        cand_s2a_lp = np.einsum("tkf,tf->tk", cand_nk_oh, s2a_lp5)
+        cand_s2a_p = np.einsum("tkf,tf->tk", cand_nk_oh, s2a_p5)
+        cand_s2_lp = np.einsum("tkf,tf->tk", cand_nk_oh, nk_base_lp)
+        cand_s2_p = np.einsum("tkf,tf->tk", cand_nk_oh, nk_base)
+        cand_ha_signed = (cand_nk_oh[:, :, 2] - cand_nk_oh[:, :, 3]) * ha_scaled[
+            :, None
+        ]
+        cand_extra = np.stack(
+            [
+                cand_s2a_lp,
+                cand_s2a_p,
+                cand_s2a_lp - cand_s2_lp,
+                cand_s2a_p - cand_s2_p,
+                cand_ha_signed,
+            ],
+            axis=-1,
+        ).astype(np.float32)
+        s2a_ent = (
+            -np.sum(p4 * np.log(np.clip(p4, feat_const.META_PROB_EPS, 1.0)), axis=-1)
+            / feat_const._LOG_N_ACTIVE_NOTE_KINDS
+        )
+        s2a_l1_gap = 0.5 * np.sum(np.abs(p4 - nk_base[:, :n_active]), axis=-1)
+        step_extra = np.stack(
+            [
+                lp4[:, 0],
+                lp4[:, 1],
+                lp4[:, 2],
+                lp4[:, 3],
+                ha_scaled,
+                ha_p,
+                lp4[:, 2] - nk_base_lp[:, 2],
+                lp4[:, 3] - nk_base_lp[:, 3],
+                lp4[:, 1] - nk_base_lp[:, 1],
+                s2a_ent,
+                s2a_l1_gap,
+            ],
+            axis=-1,
+        ).astype(np.float32)
+        return cand_extra, step_extra
 
     p_jump = aux[:, 0]
     p_hs = aux[:, 1]
@@ -149,7 +284,11 @@ def compute_stage1_aux_extras_seq(
 
     lhs = _scaled_logit(p_hs)
     lhe = _scaled_logit(p_he)
-    p_tap = np.clip(1.0 - p_jump - p_hs - p_he, _PROB_EPS, 1.0 - _PROB_EPS)
+    p_tap = np.clip(
+        1.0 - p_jump - p_hs - p_he,
+        feat_const.AUX_PROB_EPS,
+        1.0 - feat_const.AUX_PROB_EPS,
+    )
     ltap = _scaled_logit(p_tap)
     zeros_t = np.zeros((n_steps,), dtype=np.float64)
     s1_nk = np.stack([p_tap, p_jump, p_hs, p_he, zeros_t], axis=-1)  # (T, 5)
@@ -281,4 +420,40 @@ def align_stage1_npz_aux_probs(
             aux[:, 1] = np.clip(phs, 0.0, 1.0).astype(np.float32)
             aux[:, 2] = np.clip(phe, 0.0, 1.0).astype(np.float32)
         out.append(aux)
+    return out
+
+
+def extract_stage2a_posteriors_for_charts(
+    charts: collections.abc.Sequence[datasets.SelectionChart],
+    *,
+    planner_ckpt_path: str | pathlib.Path,
+    device: str | Any = "auto",
+) -> list[np.ndarray]:
+    """Extract offline GT-grid Stage-2A ``(T, 5)`` posteriors for ``charts``."""
+    from stepcovnet import runtime  # noqa: PLC0415
+
+    dev = runtime.resolve_device(device) if isinstance(device, str) else device
+    out: list[np.ndarray] = []
+    for ch in charts:
+        if int(ch.n_steps) == 0:
+            out.append(
+                np.zeros((0, feat_const.STAGE2A_AUX_INPUT_DIM), dtype=np.float32)
+            )
+            continue
+        post = kind_planner.predict_chart_kind_posteriors_for_gt_chart(
+            planner_ckpt_path,
+            times_sec=ch.times_sec,
+            beats=ch.beats,
+            bpm=float(ch.bpm),
+            audio_path=ch.audio_path,
+            difficulty=ch.difficulty,
+            meter=float(ch.meter),
+            target_density=float(ch.density),
+            device=dev,
+        )
+        out.append(
+            sanitize_stage1_aux_array(
+                post, expected_leading=(int(ch.n_steps),), mode="stage2a"
+            )
+        )
     return out

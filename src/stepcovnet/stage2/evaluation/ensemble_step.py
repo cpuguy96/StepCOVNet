@@ -216,6 +216,11 @@ def run_ensemble_step_logits(
         prep.cpu_tail_np[:, 1] = prep.db_prev_norm_pad[:, t]
         prep.cpu_tail_np[:, 2] = prep.db_next_norm_pad[:, t]
         prep.cpu_tail_np[:real_b_cnt, 3 : 3 + n_panels] = holding_mat[:real_b_cnt]
+        if prep.s1_aux_pad is not None:
+            base_tail_dim = 3 + n_panels + int(prep.diff_onehot.shape[1])
+            prep.cpu_tail_np[:real_b_cnt, base_tail_dim:] = prep.s1_aux_pad[
+                :real_b_cnt, t
+            ]
 
     if fused_runner is not None:
         ens_logits_t = fused_runner.run_step(
@@ -433,6 +438,8 @@ def sample_step_and_advance_state(
     s1_hold_end_center: float = sampling.DEFAULT_S1_HOLD_END_CENTER,
     s1_jump_prior_alpha: float = sampling.DEFAULT_S1_JUMP_PRIOR_ALPHA,
     s1_jump_prior_center: float = sampling.DEFAULT_S1_JUMP_PRIOR_CENTER,
+    s2a_logodds_beta: float = sampling.DEFAULT_S2A_LOGODDS_BETA,
+    s2a_kind_pool_weight: float = sampling.DEFAULT_S2A_POOL_WEIGHT,
     note_kind_temperature: float = 1.0,
     streak_penalty: float = sampling.DEFAULT_STREAK_PENALTY,
     row_decoding: Sequence[dict[str, Any] | None] | None = None,
@@ -473,6 +480,8 @@ def sample_step_and_advance_state(
         s1_hold_end_center=s1_hold_end_center,
         s1_jump_prior_alpha=s1_jump_prior_alpha,
         s1_jump_prior_center=s1_jump_prior_center,
+        s2a_logodds_beta=s2a_logodds_beta,
+        s2a_kind_pool_weight=s2a_kind_pool_weight,
         note_kind_temperature=note_kind_temperature,
         streak_penalty=streak_penalty,
         row_decoding=row_decoding,

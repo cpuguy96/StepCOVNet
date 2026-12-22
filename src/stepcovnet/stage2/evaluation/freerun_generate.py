@@ -48,6 +48,8 @@ def generate_charts_autoregressive_batched(
     s1_hold_end_center: float = sampling.DEFAULT_S1_HOLD_END_CENTER,
     s1_jump_prior_alpha: float = sampling.DEFAULT_S1_JUMP_PRIOR_ALPHA,
     s1_jump_prior_center: float = sampling.DEFAULT_S1_JUMP_PRIOR_CENTER,
+    s2a_logodds_beta: float = sampling.DEFAULT_S2A_LOGODDS_BETA,
+    s2a_kind_pool_weight: float = sampling.DEFAULT_S2A_POOL_WEIGHT,
     s1_hold_rate_control: float = 0.0,
     s1_hold_rc_gate: float = 0.0,
     seeds: Sequence[int] | None = None,
@@ -121,6 +123,8 @@ def generate_charts_autoregressive_batched(
     jp_alpha_val, jp_center_val = sampling.validate_s1_jump_prior_params(
         s1_jump_prior_alpha, s1_jump_prior_center
     )
+    s2a_beta_val = sampling.validate_s2a_logodds_beta(s2a_logodds_beta)
+    s2a_pool_val = sampling.validate_s2a_pool_weight(s2a_kind_pool_weight)
     cd_val = sampling.validate_crossover_deadband(crossover_deadband)
     s1_rc_strength = sampling.validate_s1_hold_rate_control(s1_hold_rate_control)
     s1_rc_gate = sampling.validate_s1_hold_rc_gate(s1_hold_rc_gate)
@@ -206,6 +210,8 @@ def generate_charts_autoregressive_batched(
             "s1_hold_end_center": he_center_val,
             "s1_jump_prior_alpha": jp_alpha_val,
             "s1_jump_prior_center": jp_center_val,
+            "s2a_logodds_beta": s2a_beta_val,
+            "s2a_kind_pool_weight": s2a_pool_val,
             "note_kind_temperature": note_kind_temperature,
             "streak_penalty": streak_penalty,
             "hold_dur_decode_weight": hold_dur_decode_weight,
@@ -282,6 +288,8 @@ def generate_chart_autoregressive(
     s1_hold_end_center: float = sampling.DEFAULT_S1_HOLD_END_CENTER,
     s1_jump_prior_alpha: float = sampling.DEFAULT_S1_JUMP_PRIOR_ALPHA,
     s1_jump_prior_center: float = sampling.DEFAULT_S1_JUMP_PRIOR_CENTER,
+    s2a_logodds_beta: float = sampling.DEFAULT_S2A_LOGODDS_BETA,
+    s2a_kind_pool_weight: float = sampling.DEFAULT_S2A_POOL_WEIGHT,
     s1_hold_rate_control: float = 0.0,
     s1_hold_rc_gate: float = 0.0,
     seed: int = 42,
@@ -371,6 +379,8 @@ def generate_chart_autoregressive(
         s1_hold_end_center=s1_hold_end_center,
         s1_jump_prior_alpha=s1_jump_prior_alpha,
         s1_jump_prior_center=s1_jump_prior_center,
+        s2a_logodds_beta=s2a_logodds_beta,
+        s2a_kind_pool_weight=s2a_kind_pool_weight,
         s1_hold_rate_control=s1_hold_rate_control,
         s1_hold_rc_gate=s1_hold_rc_gate,
         seed=seed,

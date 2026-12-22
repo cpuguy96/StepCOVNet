@@ -7,7 +7,7 @@ from typing import Any
 
 import numpy as np
 
-from stepcovnet.stage2 import constants, hold_state
+from stepcovnet.stage2 import constants, hold_state, kind_planner
 from stepcovnet.stage2.evaluation.sampling import decode, fast_transitions, guards
 
 __all__ = [
@@ -20,15 +20,21 @@ __all__ = [
     "DEFAULT_S1_JUMP_PRIOR_ALPHA",
     "DEFAULT_S1_JUMP_PRIOR_CENTER",
     "DEFAULT_S1_SLOT_PROB_GATE_WIDTH",
+    "DEFAULT_S2A_LOGODDS_BETA",
+    "DEFAULT_S2A_LOGODDS_CLAMP",
+    "DEFAULT_S2A_POOL_WEIGHT",
     "VALID_MBR_MODES",
     "VALID_S1_HOLD_PRIOR_JUMP_GUARDS",
     "apply_s1_hold_prior_with_jump_guard",
     "apply_s1_jump_prior",
+    "apply_s2a_kind_marginal_pool",
+    "apply_s2a_logodds_kind_deltas",
     "calibrate_s1_hold_start_probs",
     "compute_s1_hold_end_bias",
     "compute_s1_hold_prior_bias",
     "compute_s1_jump_prior_delta",
     "compute_s1_slot_confidence_gate",
+    "compute_s2a_logodds_kind_deltas",
     "finalize_step_choice",
     "resolve_s1_hold_prior_params",
     "score_step_logits",
@@ -36,6 +42,8 @@ __all__ = [
     "validate_s1_hold_end_params",
     "validate_s1_hold_prior_jump_guard",
     "validate_s1_jump_prior_params",
+    "validate_s2a_logodds_beta",
+    "validate_s2a_pool_weight",
 ]
 
 
@@ -53,6 +61,19 @@ VALID_S1_HOLD_PRIOR_JUMP_GUARDS: tuple[str, ...] = (
     "preserve_jump_odds",
 )
 DEFAULT_S1_SLOT_PROB_GATE_WIDTH: float = 0.15
+DEFAULT_S2A_LOGODDS_BETA: float = 0.0
+DEFAULT_S2A_LOGODDS_CLAMP: float = 4.0
+DEFAULT_S2A_POOL_WEIGHT: float = 0.0
+_POOL_PROB_EPS: float = 1e-12
+
+_ACTIVE_NOTE_KIND_IDX: np.ndarray = np.flatnonzero(
+    constants.ARROW_TO_NOTE_KIND < kind_planner.N_ACTIVE_NOTE_KINDS
+)
+_ACTIVE_NOTE_KIND_IDS: np.ndarray = constants.ARROW_TO_NOTE_KIND[_ACTIVE_NOTE_KIND_IDX]
+_LOG_TRAIN_KIND_PRIOR_BY_DIFF: dict[str, np.ndarray] = {
+    diff: np.log(np.asarray(vals, dtype=np.float64)).astype(np.float32)
+    for diff, vals in kind_planner.STAGE2A_TRAIN_KIND_PRIOR_BY_DIFF.items()
+}
 
 
 def validate_s1_hold_prior_jump_guard(jump_guard: str) -> str:
@@ -376,6 +397,161 @@ def apply_s1_jump_prior(logits: np.ndarray, delta: float) -> np.ndarray:
     return out
 
 
+def validate_s2a_logodds_beta(beta: float) -> float:
+    """Validate Stage-2A prior-normalized log-odds fusion weight ``beta >= 0``."""
+    beta_f = float(beta)
+    if not math.isfinite(beta_f) or beta_f < 0.0:
+        raise ValueError(f"s2a_logodds_beta must be finite and >= 0.0, got {beta!r}")
+    return beta_f
+
+
+def compute_s2a_logodds_kind_deltas(
+    stage2a_posteriors: np.ndarray | None,
+    t_idx: int,
+    *,
+    beta: float = DEFAULT_S2A_LOGODDS_BETA,
+    clamp: float = DEFAULT_S2A_LOGODDS_CLAMP,
+    difficulty: str | None = None,
+    per_diff_prior: bool = False,
+) -> np.ndarray | None:
+    """Compute prior-normalized log-odds shifts ``beta * (log p_s2a - log pi_train)``.
+
+    Args:
+        stage2a_posteriors: Optional ``(N, 5)`` array whose first 4 columns are
+            ``log_p_kind = log_softmax(kind_logits)`` for ``[tap, jump, hs, he]``.
+        t_idx: Current step index.
+        beta: Non-negative Product-of-Experts fusion weight (``0.0`` disables).
+        clamp: Symmetric bound on ``log p_s2a - log pi_train`` before scaling.
+        difficulty: Optional difficulty name when ``per_diff_prior=True``.
+        per_diff_prior: Use difficulty-conditioned training prior instead of global.
+
+    Returns:
+        Float32 array of shape ``(4,)`` or ``None`` when inactive.
+    """
+    beta_f = float(beta)
+    if (
+        stage2a_posteriors is None
+        or not math.isfinite(beta_f)
+        or beta_f <= 0.0
+        or t_idx < 0
+        or t_idx >= int(stage2a_posteriors.shape[0])
+    ):
+        return None
+    row = np.asarray(
+        stage2a_posteriors[t_idx, : kind_planner.N_ACTIVE_NOTE_KINDS],
+        dtype=np.float64,
+    )
+    if not bool(np.all(np.isfinite(row))):
+        return None
+    if per_diff_prior and difficulty is not None:
+        log_pi = _LOG_TRAIN_KIND_PRIOR_BY_DIFF.get(
+            str(difficulty).strip().lower(),
+            kind_planner.STAGE2A_LOG_TRAIN_KIND_PRIOR,
+        ).astype(np.float64)
+    else:
+        log_pi = kind_planner.STAGE2A_LOG_TRAIN_KIND_PRIOR.astype(np.float64)
+    llr = row - log_pi
+    clamp_f = float(clamp)
+    if math.isfinite(clamp_f) and clamp_f > 0.0:
+        llr = np.clip(llr, -clamp_f, clamp_f)
+    return (beta_f * llr).astype(np.float32)
+
+
+def apply_s2a_logodds_kind_deltas(
+    logits: np.ndarray,
+    kind_deltas: np.ndarray | None,
+) -> np.ndarray:
+    """Add 4-way active note-kind log-odds deltas across all 256 arrow classes."""
+    if kind_deltas is None:
+        return logits
+    d = np.asarray(kind_deltas, dtype=np.float32).reshape(-1)
+    if d.shape[0] != kind_planner.N_ACTIVE_NOTE_KINDS or not bool(
+        np.all(np.isfinite(d))
+    ):
+        return logits
+    if not bool(np.any(d != 0.0)):
+        return logits
+    out = logits.copy()
+    out[_ACTIVE_NOTE_KIND_IDX] += d[_ACTIVE_NOTE_KIND_IDS]
+    return out
+
+
+def validate_s2a_pool_weight(weight: float) -> float:
+    """Validate Stage-2A kind-marginal pooling weight ``weight in [0, 1]``."""
+    w = float(weight)
+    if not math.isfinite(w) or not (0.0 <= w <= 1.0):
+        raise ValueError(
+            f"s2a_kind_pool_weight must be finite and in [0.0, 1.0], got {weight!r}"
+        )
+    return w
+
+
+def apply_s2a_kind_marginal_pool(
+    logits: np.ndarray,
+    stage2a_posteriors: np.ndarray | None,
+    t_idx: int,
+    *,
+    weight: float = DEFAULT_S2A_POOL_WEIGHT,
+    valid_mask: np.ndarray | None = None,
+    clamp: float = DEFAULT_S2A_LOGODDS_CLAMP,
+) -> np.ndarray:
+    """Geometrically pool Stage-2 and Stage-2A active note-kind marginals.
+
+    Computes ``Delta_k = weight * (log p_s2a(k) - log p_s2(k))`` renormalized
+    over the currently legal active note kinds, yielding exact log-linear
+    pooling ``p_fused(k) proportional to p_s2(k)**(1-w) * p_s2a(k)**w`` while
+    preserving Stage-2's within-kind arrow-panel distribution and avoiding
+    Product-of-Experts evidence double-counting.
+
+    Args:
+        logits: 1D Stage-2 class logits of shape ``(256,)``.
+        stage2a_posteriors: Optional ``(N, 5)`` Stage-2A posteriors whose first
+            4 columns hold ``log_p_kind``.
+        t_idx: Current step index.
+        weight: Convex pooling weight in ``[0.0, 1.0]`` (``0.0`` disables).
+        valid_mask: Optional boolean legality mask over the 256 arrow classes.
+        clamp: Symmetric bound on per-kind logit shift before scaling.
+
+    Returns:
+        Logit array with calibrated kind-marginal pooling applied.
+    """
+    w = float(weight)
+    if (
+        stage2a_posteriors is None
+        or not math.isfinite(w)
+        or w <= 0.0
+        or t_idx < 0
+        or t_idx >= int(stage2a_posteriors.shape[0])
+    ):
+        return logits
+    n_active = kind_planner.N_ACTIVE_NOTE_KINDS
+    lp_s2a = np.asarray(stage2a_posteriors[t_idx, :n_active], dtype=np.float64)
+    if not bool(np.all(np.isfinite(lp_s2a))):
+        return logits
+    probs = guards._compute_raw_probs(logits, valid_mask=valid_mask)
+    if probs is None:
+        return logits
+    p_s2_k = decode.NOTE_KIND_MASK_MAT[:n_active] @ probs
+    active_mask = p_s2_k > _POOL_PROB_EPS
+    if int(np.count_nonzero(active_mask)) < 2:
+        return logits
+    p_s2_sum = float(np.sum(p_s2_k[active_mask]))
+    lp_s2_act = np.log(np.maximum(p_s2_k[active_mask] / p_s2_sum, _POOL_PROB_EPS))
+    lp_s2a_act = lp_s2a[active_mask]
+    m_s2a = float(np.max(lp_s2a_act))
+    lse_s2a = m_s2a + math.log(
+        max(float(np.sum(np.exp(lp_s2a_act - m_s2a))), _POOL_PROB_EPS)
+    )
+    lp_s2a_norm = lp_s2a_act - lse_s2a
+    diff = lp_s2a_norm - lp_s2_act
+    clamp_f = float(clamp)
+    if math.isfinite(clamp_f) and clamp_f > 0.0:
+        diff = np.clip(diff, -clamp_f, clamp_f)
+    deltas = np.zeros((n_active,), dtype=np.float32)
+    deltas[active_mask] = (w * diff).astype(np.float32)
+    return apply_s2a_logodds_kind_deltas(logits, deltas)
+
+
 VALID_MBR_MODES: tuple[str, ...] = ("mbr", "map")
 
 
@@ -446,6 +622,9 @@ def score_step_logits(
     s1_hold_prior_jump_guard: str = DEFAULT_S1_HOLD_PRIOR_JUMP_GUARD,
     s1_hold_end_bias: float = 0.0,
     s1_jump_prior_bias: float = 0.0,
+    s2a_logodds_kind_deltas: np.ndarray | None = None,
+    s2a_posteriors: np.ndarray | None = None,
+    s2a_kind_pool_weight: float = DEFAULT_S2A_POOL_WEIGHT,
     hold_dur_release_bias: np.ndarray | None = None,
     motif_chart: Any = None,
 ) -> np.ndarray:
@@ -512,6 +691,16 @@ def score_step_logits(
     jb = float(s1_jump_prior_bias)
     if jb != 0.0 and math.isfinite(jb):
         logits_v = apply_s1_jump_prior(logits_v, jb)
+    if s2a_logodds_kind_deltas is not None:
+        logits_v = apply_s2a_logodds_kind_deltas(logits_v, s2a_logodds_kind_deltas)
+    if s2a_posteriors is not None and float(s2a_kind_pool_weight) > 0.0:
+        logits_v = apply_s2a_kind_marginal_pool(
+            logits_v,
+            s2a_posteriors,
+            t_idx,
+            weight=s2a_kind_pool_weight,
+            valid_mask=legal_mask if enforce_validity else None,
+        )
     if hold_dur_release_bias is not None and bool(np.any(np.asarray(holding) > 0.5)):
         hd_arr = np.asarray(hold_dur_release_bias, dtype=np.float32).reshape(-1)
         if hd_arr.shape[0] == constants.N_PANELS:
@@ -616,6 +805,9 @@ def finalize_step_choice(
     s1_hold_prior_jump_guard: str = DEFAULT_S1_HOLD_PRIOR_JUMP_GUARD,
     s1_hold_end_bias: float = 0.0,
     s1_jump_prior_bias: float = 0.0,
+    s2a_logodds_kind_deltas: np.ndarray | None = None,
+    s2a_posteriors: np.ndarray | None = None,
+    s2a_kind_pool_weight: float = DEFAULT_S2A_POOL_WEIGHT,
     hold_dur_release_bias: np.ndarray | None = None,
     motif_chart: Any = None,
 ) -> int:
@@ -646,6 +838,9 @@ def finalize_step_choice(
         s1_hold_prior_jump_guard=s1_hold_prior_jump_guard,
         s1_hold_end_bias=s1_hold_end_bias,
         s1_jump_prior_bias=s1_jump_prior_bias,
+        s2a_logodds_kind_deltas=s2a_logodds_kind_deltas,
+        s2a_posteriors=s2a_posteriors,
+        s2a_kind_pool_weight=s2a_kind_pool_weight,
         hold_dur_release_bias=hold_dur_release_bias,
         motif_chart=motif_chart,
     )

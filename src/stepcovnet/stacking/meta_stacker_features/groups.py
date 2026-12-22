@@ -8,6 +8,8 @@ from typing import Any
 
 import numpy as np
 
+from stepcovnet.stacking.meta_stacker_features import constants as feat_const
+
 __all__ = [
     "compute_backbone_weights",
     "infer_model_backbone",
@@ -182,9 +184,13 @@ def normalize_model_distributions(
     if is_logits:
         shifted = mat - np.max(mat, axis=-1, keepdims=True)
         exp_m = np.exp(shifted)
-        probs = exp_m / np.maximum(np.sum(exp_m, axis=-1, keepdims=True), 1e-12)
+        probs = exp_m / np.maximum(
+            np.sum(exp_m, axis=-1, keepdims=True), feat_const.META_NORM_EPS
+        )
     else:
         probs = np.maximum(mat, 0.0)
-        probs = probs / np.maximum(np.sum(probs, axis=-1, keepdims=True), 1e-12)
-    clipped = np.clip(probs, 1e-9, 1.0)
+        probs = probs / np.maximum(
+            np.sum(probs, axis=-1, keepdims=True), feat_const.META_NORM_EPS
+        )
+    clipped = np.clip(probs, feat_const.META_PROB_EPS, 1.0)
     return clipped, np.log(clipped)

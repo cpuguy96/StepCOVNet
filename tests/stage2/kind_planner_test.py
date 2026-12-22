@@ -586,3 +586,373 @@ def test_kind_planner_requires_stems48_and_pickup_beat_alignment(
         song_muq=muq,
     )
     assert all(arr.shape == (3,) for arr in p_fallback)
+
+
+def test_posteriors_and_prior_normalized_logodds_fusion(
+    tmp_path: pathlib.Path,
+) -> None:
+    from stepcovnet.stage2 import constants as s2_const  # noqa: PLC0415
+    from stepcovnet.stage2.evaluation import sampling  # noqa: PLC0415
+
+    # Exact zero delta when Stage-2A matches training prior pi_train
+    pi_row = np.concatenate(
+        [kp.STAGE2A_LOG_TRAIN_KIND_PRIOR[None], np.zeros((1, 1), dtype=np.float32)],
+        axis=-1,
+    )
+    d_zero = sampling.compute_s2a_logodds_kind_deltas(pi_row, 0, beta=0.6)
+    assert d_zero is not None
+    np.testing.assert_allclose(d_zero, np.zeros(4, dtype=np.float32), atol=1e-6)
+
+    # Disabled when beta=0
+    assert sampling.compute_s2a_logodds_kind_deltas(pi_row, 0, beta=0.0) is None
+
+    # High hold_start prob (0.30 vs pi_train 0.0753) gives strictly positive HS shift
+    p_hi_hs = np.array([0.60, 0.04, 0.30, 0.06], dtype=np.float64)
+    post = np.concatenate(
+        [np.log(p_hi_hs)[None], np.array([[1.2]], dtype=np.float64)], axis=-1
+    ).astype(np.float32)
+    deltas = sampling.compute_s2a_logodds_kind_deltas(post, 0, beta=0.5)
+    assert deltas is not None and deltas.shape == (4,)
+    assert float(deltas[2]) > 0.5  # HS boosted (unlike fixed-center 0.48 suppression!)
+    assert float(deltas[0]) < 0.0  # Tap slightly reduced relative to prior
+
+    raw = np.zeros((s2_const.N_ARROW_CLASSES,), dtype=np.float32)
+    shifted = sampling.apply_s2a_logodds_kind_deltas(raw, deltas)
+    assert shifted[0] == 0.0  # empty class untouched
+    for k in range(4):
+        idx = np.flatnonzero(np.equal(s2_const.ARROW_TO_NOTE_KIND, k))
+        np.testing.assert_allclose(shifted[idx], deltas[k], atol=1e-6)
+
+    with pytest.raises(ValueError, match="s2a_logodds_beta"):
+        sampling.validate_s2a_logodds_beta(-0.1)
+
+    # predict_chart_kind_priors_and_posteriors matches predict_chart_kind_priors
+    audio_path = tmp_path / "post.ogg"
+    audio_path.write_bytes(b"")
+    muq = np.zeros((200, 16), dtype=np.float16)
+    np.save(tmp_path / "post.muq.npy", muq)
+    cfg = kp.KindPlannerConfig(
+        d_model=16,
+        n_heads=4,
+        n_layers=1,
+        ffn_mult=2,
+        conv_kernel=3,
+        use_stems48=False,
+        muq_dim=32,
+    )
+    ckpt = tmp_path / "post_muq.pt"
+    torch.save(
+        {
+            "model_state_dict": kp.BidirectionalNoteKindPlanner(cfg).state_dict(),
+            "model_cfg": dataclasses.asdict(cfg),
+        },
+        ckpt,
+    )
+    grid = beat_tracking.BeatGrid(
+        beat_times=np.arange(0.0, 4.0, 0.5, dtype=np.float64),
+        downbeat_times=np.array([0.0, 2.0], dtype=np.float64),
+        bpm=120.0,
+        tracker="beat_this",
+    )
+    times = np.array([0.5, 1.0, 1.5], dtype=np.float64)
+    hs1, he1, jmp1, post5 = kp.predict_chart_kind_priors_and_posteriors(
+        ckpt,
+        times_sec=times,
+        beat_grid=grid,
+        audio_path=audio_path,
+        difficulty="hard",
+        meter=10,
+        target_density=2.0,
+        device="cpu",
+    )
+    assert post5.shape == (3, kp.STAGE2A_POSTERIOR_DIM)
+    assert post5.dtype == np.float32
+    np.testing.assert_allclose(np.exp(post5[:, 2]), hs1, atol=1e-6)
+    np.testing.assert_allclose(np.exp(post5[:, 3]), he1, atol=1e-6)
+    np.testing.assert_allclose(np.sum(np.exp(post5[:, :4]), axis=-1), 1.0, atol=1e-5)
+    assert jmp1.shape == (3,)
+
+
+def test_s2a_kind_marginal_pool_is_exact_geometric_mean_and_preserves_within_kind() -> (
+    None
+):
+    """Calibrated log-linear pooling matches p_s2**(1-w) * p_s2a**w with zero double-counting."""
+    from stepcovnet.stage2 import constants as s2_const
+    from stepcovnet.stage2 import hold_state
+    from stepcovnet.stage2.evaluation import sampling
+
+    rng = np.random.default_rng(13)
+    raw = rng.normal(0.0, 1.5, size=(s2_const.N_ARROW_CLASSES,)).astype(np.float32)
+    # Legal mask where no hold is active (hold_end classes are illegal).
+    legal = hold_state.valid_action_mask(
+        np.zeros((s2_const.N_PANELS,), dtype=np.float32), is_last_step=False
+    )
+
+    # Compute Stage-2's current legal note-kind marginals over active kinds 0..3.
+    probs_s2 = np.zeros_like(raw, dtype=np.float64)
+    leg_logits = raw[legal].astype(np.float64)
+    leg_logits -= np.max(leg_logits)
+    leg_p = np.exp(leg_logits)
+    leg_p /= np.sum(leg_p)
+    probs_s2[legal] = leg_p
+    p_s2_k = sampling.NOTE_KIND_MASK_MAT[: s2_const.N_ACTIVE_NOTE_KINDS] @ probs_s2
+    assert p_s2_k[3] == 0.0  # hold_end illegal when free
+
+    # 1. Exact agreement (p_s2a == p_s2 over legal kinds) produces zero shift (no double-counting).
+    p_agree = np.array([p_s2_k[0], p_s2_k[1], p_s2_k[2], 1e-6], dtype=np.float64)
+    p_agree /= np.sum(p_agree)
+    post_agree = np.concatenate(
+        [np.log(p_agree), np.array([0.0], dtype=np.float64)]
+    ).astype(np.float32)[None, :]
+    pooled_same = sampling.apply_s2a_kind_marginal_pool(
+        raw, post_agree, 0, weight=0.6, valid_mask=legal
+    )
+    np.testing.assert_allclose(pooled_same[legal], raw[legal], atol=1e-5)
+
+    # 2. Geometric interpolation matches exact p_s2**(1-w) * p_s2a**w and preserves within-kind ratios.
+    p_s2a = np.array([0.50, 0.15, 0.30, 0.05], dtype=np.float64)
+    post = np.concatenate([np.log(p_s2a), np.array([1.2], dtype=np.float64)]).astype(
+        np.float32
+    )[None, :]
+    w = 0.5
+    pooled = sampling.apply_s2a_kind_marginal_pool(
+        raw, post, 0, weight=w, valid_mask=legal, clamp=10.0
+    )
+    probs_new = np.zeros_like(raw, dtype=np.float64)
+    pl = pooled[legal].astype(np.float64)
+    pl -= np.max(pl)
+    lp = np.exp(pl)
+    lp /= np.sum(lp)
+    probs_new[legal] = lp
+    p_new_k = sampling.NOTE_KIND_MASK_MAT[: s2_const.N_ACTIVE_NOTE_KINDS] @ probs_new
+
+    p_s2_ren = p_s2_k[:3] / np.sum(p_s2_k[:3])
+    p_s2a_ren = p_s2a[:3] / np.sum(p_s2a[:3])
+    expected = (p_s2_ren ** (1.0 - w)) * (p_s2a_ren**w)
+    expected /= np.sum(expected)
+    np.testing.assert_allclose(p_new_k[:3], expected, atol=1e-5)
+
+    # Within single-tap kind, relative arrow-panel probabilities must be unchanged.
+    tap_idx = np.flatnonzero((s2_const.ARROW_TO_NOTE_KIND == 0) & legal)
+    np.testing.assert_allclose(
+        probs_new[tap_idx] / np.sum(probs_new[tap_idx]),
+        probs_s2[tap_idx] / np.sum(probs_s2[tap_idx]),
+        atol=1e-6,
+    )
+
+    with pytest.raises(ValueError, match="s2a_kind_pool_weight"):
+        sampling.validate_s2a_pool_weight(1.5)
+    with pytest.raises(ValueError, match="s2a_kind_pool_weight"):
+        sampling.validate_s2a_pool_weight(-0.1)
+
+    # Edge cases in compute_s2a_logodds_kind_deltas / apply_s2a_logodds_kind_deltas /
+    # apply_s2a_kind_marginal_pool for 100% branch coverage.
+    post_nan = post.copy()
+    post_nan[0, 0] = np.nan
+    assert sampling.compute_s2a_logodds_kind_deltas(post_nan, 0, beta=0.5) is None
+    d_diff = sampling.compute_s2a_logodds_kind_deltas(
+        post, 0, beta=0.5, difficulty="challenge", per_diff_prior=True, clamp=0.0
+    )
+    assert d_diff is not None and d_diff.shape == (4,)
+    np.testing.assert_array_equal(
+        sampling.apply_s2a_logodds_kind_deltas(raw, None), raw
+    )
+    np.testing.assert_array_equal(
+        sampling.apply_s2a_logodds_kind_deltas(raw, np.array([1.0, 2.0])), raw
+    )
+    np.testing.assert_array_equal(
+        sampling.apply_s2a_logodds_kind_deltas(raw, np.zeros(4, dtype=np.float32)), raw
+    )
+    np.testing.assert_array_equal(
+        sampling.apply_s2a_kind_marginal_pool(raw, None, 0, weight=0.5), raw
+    )
+    np.testing.assert_array_equal(
+        sampling.apply_s2a_kind_marginal_pool(raw, post_nan, 0, weight=0.5), raw
+    )
+    all_false_mask = np.zeros_like(legal, dtype=bool)
+    np.testing.assert_array_equal(
+        sampling.apply_s2a_kind_marginal_pool(
+            raw, post, 0, weight=0.5, valid_mask=all_false_mask
+        ),
+        raw,
+    )
+    single_kind_mask = np.zeros_like(legal, dtype=bool)
+    single_kind_mask[1] = True  # only single tap legal (< 2 active kinds)
+    np.testing.assert_array_equal(
+        sampling.apply_s2a_kind_marginal_pool(
+            raw, post, 0, weight=0.5, valid_mask=single_kind_mask
+        ),
+        raw,
+    )
+    pooled_unclamped = sampling.apply_s2a_kind_marginal_pool(
+        raw, post, 0, weight=0.5, valid_mask=legal, clamp=0.0
+    )
+    assert pooled_unclamped.shape == raw.shape
+
+
+def test_predict_chart_kind_posteriors_and_gt_chart_all_branches(
+    tmp_path: pathlib.Path,
+) -> None:
+    with pytest.raises(ValueError, match="log_p_kind length"):
+        kp.pack_stage2a_posteriors(
+            np.zeros((2, 4), dtype=np.float32), np.zeros((3,), dtype=np.float32)
+        )
+
+    cfg_muq = kp.KindPlannerConfig(
+        d_model=16,
+        n_heads=4,
+        n_layers=1,
+        ffn_mult=2,
+        conv_kernel=3,
+        use_stems48=False,
+        muq_dim=32,
+    )
+    cfg_st = kp.KindPlannerConfig(
+        d_model=16,
+        n_heads=4,
+        n_layers=1,
+        ffn_mult=2,
+        conv_kernel=3,
+        use_stems48=True,
+        muq_dim=32,
+        stems_dim=kpf.STEMS_POOLED_DIM,
+    )
+    ckpt_muq = tmp_path / "gt_muq.pt"
+    ckpt_st = tmp_path / "gt_stems.pt"
+    torch.save(
+        {
+            "model_state_dict": kp.BidirectionalNoteKindPlanner(cfg_muq).state_dict(),
+            "model_cfg": dataclasses.asdict(cfg_muq),
+        },
+        ckpt_muq,
+    )
+    torch.save(
+        {
+            "model_state_dict": kp.BidirectionalNoteKindPlanner(cfg_st).state_dict(),
+            "model_cfg": dataclasses.asdict(cfg_st),
+        },
+        ckpt_st,
+    )
+
+    audio = tmp_path / "gt_song.ogg"
+    audio.write_bytes(b"")
+    muq = np.zeros((200, 16), dtype=np.float16)
+    stems = np.zeros((8, 48, kpf.STEMS48_44K_DIM), dtype=np.float16)
+    grid = beat_tracking.BeatGrid(
+        beat_times=np.arange(0.0, 4.0, 0.5, dtype=np.float64),
+        downbeat_times=np.array([0.0, 2.0], dtype=np.float64),
+        bpm=120.0,
+        tracker="beat_this",
+    )
+    times = np.array([0.5, 1.0, 1.5], dtype=np.float64)
+    beats = np.array([1.0, 2.0, 3.0], dtype=np.float64)
+
+    # Missing .muq.npy raises FileNotFoundError
+    with pytest.raises(FileNotFoundError, match="Missing .muq.npy"):
+        kp.predict_chart_kind_posteriors_for_gt_chart(
+            ckpt_muq,
+            times_sec=times,
+            beats=beats,
+            bpm=120.0,
+            audio_path=audio,
+            difficulty="hard",
+            meter=10,
+            target_density=2.0,
+            device="cpu",
+        )
+    np.save(tmp_path / "gt_song.muq.npy", muq)
+
+    # Empty times_sec returns (0, 5)
+    empty_post = kp.predict_chart_kind_posteriors_for_gt_chart(
+        ckpt_muq,
+        times_sec=np.zeros((0,), dtype=np.float64),
+        beats=np.zeros((0,), dtype=np.float64),
+        bpm=120.0,
+        audio_path=audio,
+        difficulty="hard",
+        meter=10,
+        target_density=2.0,
+        device="cpu",
+    )
+    assert empty_post.shape == (0, kp.STAGE2A_POSTERIOR_DIM)
+
+    # predict_chart_kind_posteriors wrapper + GT preloaded 2D/3D song_muq
+    p_wrap = kp.predict_chart_kind_posteriors(
+        ckpt_muq,
+        times_sec=times,
+        beat_grid=grid,
+        audio_path=audio,
+        difficulty="hard",
+        meter=10,
+        target_density=2.0,
+        device="cpu",
+    )
+    p_gt_2d = kp.predict_chart_kind_posteriors_for_gt_chart(
+        ckpt_muq,
+        times_sec=times,
+        beats=beats,
+        bpm=120.0,
+        audio_path=audio,
+        difficulty="hard",
+        meter=10,
+        target_density=2.0,
+        device="cpu",
+        song_muq=muq,
+    )
+    p_gt_3d = kp.predict_chart_kind_posteriors_for_gt_chart(
+        ckpt_muq,
+        times_sec=times,
+        beats=beats,
+        bpm=120.0,
+        audio_path=audio,
+        difficulty="hard",
+        meter=10,
+        target_density=2.0,
+        device="cpu",
+        song_muq=np.stack([muq, muq], axis=1),
+    )
+    assert p_wrap.shape == (3, kp.STAGE2A_POSTERIOR_DIM)
+    np.testing.assert_allclose(p_gt_2d, p_gt_3d, atol=1e-5)
+
+    # use_stems48 missing sidecar -> FileNotFoundError; bad explicit shape -> ValueError; present -> ok
+    with pytest.raises(FileNotFoundError, match="Missing .stems48_44k.npy"):
+        kp.predict_chart_kind_posteriors_for_gt_chart(
+            ckpt_st,
+            times_sec=times,
+            beats=beats,
+            bpm=120.0,
+            audio_path=audio,
+            difficulty="hard",
+            meter=10,
+            target_density=2.0,
+            device="cpu",
+        )
+    with pytest.raises(ValueError, match="stems48 shape"):
+        kp.predict_chart_kind_posteriors_for_gt_chart(
+            ckpt_st,
+            times_sec=times,
+            beats=beats,
+            bpm=120.0,
+            audio_path=audio,
+            difficulty="hard",
+            meter=10,
+            target_density=2.0,
+            device="cpu",
+            stems48=np.zeros((8, 12, 4), dtype=np.float16),
+        )
+    np.save(tmp_path / "gt_song.stems48_44k.npy", stems)
+    p_gt_st = kp.predict_chart_kind_posteriors_for_gt_chart(
+        ckpt_st,
+        times_sec=times,
+        beats=beats,
+        bpm=120.0,
+        audio_path=audio,
+        difficulty="hard",
+        meter=10,
+        target_density=2.0,
+        device="cpu",
+    )
+    assert p_gt_st.shape == (3, kp.STAGE2A_POSTERIOR_DIM)
+    # Second call exercises _PLANNER_USES_STEMS48_CACHE hit.
+    assert kp.kind_planner_requires_stems48(ckpt_st) is True
+    assert kp.kind_planner_requires_stems48(ckpt_st) is True

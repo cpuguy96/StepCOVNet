@@ -231,6 +231,7 @@ def test_setup_ensemble_runners_simulated_cuda_fused_and_fallback() -> None:
         tuple(prep.member_v3_gidx),
         False,
         False,
+        int(prep.cpu_tail_np.shape[1]),
     )
     with (
         mock.patch.object(

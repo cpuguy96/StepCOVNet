@@ -283,6 +283,7 @@ def decode_pack_solo_chunks(
     norm_s1_hold_ends: list[np.ndarray | None],
     norm_s1_slots: list[np.ndarray | None],
     norm_s1_jumps: list[np.ndarray | None] | None = None,
+    norm_s2a_posteriors: list[np.ndarray | None] | None = None,
     audio_path: str,
     audio_paths: collections.abc.Sequence[str] | None,
     preloaded_audios: collections.abc.Sequence[selection_audio.PreloadedSelectionAudio]
@@ -313,6 +314,8 @@ def decode_pack_solo_chunks(
     s1_hold_end_center: float,
     selection_s1_jump_prior_alpha: float = sampling.DEFAULT_S1_JUMP_PRIOR_ALPHA,
     selection_s1_jump_prior_center: float = sampling.DEFAULT_S1_JUMP_PRIOR_CENTER,
+    selection_kind_planner_logodds_beta: float = sampling.DEFAULT_S2A_LOGODDS_BETA,
+    selection_kind_planner_pool_weight: float = sampling.DEFAULT_S2A_POOL_WEIGHT,
     selection_s1_hold_rate_control: float,
     selection_s1_hold_rc_gate: float,
     selection_rate_control: bool,
@@ -397,6 +400,8 @@ def decode_pack_solo_chunks(
                             ),
                         )
                         ch.s1_slot_probs = norm_s1_slots[orig_idx]
+                        if norm_s2a_posteriors is not None:
+                            ch.stage2a_posteriors = norm_s2a_posteriors[orig_idx]
                         charts.append(ch)
                     codes_list = (
                         selection_eval.generate_charts_ensemble_autoregressive_batched(
@@ -424,6 +429,8 @@ def decode_pack_solo_chunks(
                             s1_hold_end_center=s1_hold_end_center,
                             s1_jump_prior_alpha=selection_s1_jump_prior_alpha,
                             s1_jump_prior_center=selection_s1_jump_prior_center,
+                            s2a_logodds_beta=selection_kind_planner_logodds_beta,
+                            s2a_kind_pool_weight=selection_kind_planner_pool_weight,
                             s1_hold_rate_control=selection_s1_hold_rate_control,
                             s1_hold_rc_gate=selection_s1_hold_rc_gate,
                             note_kind_rate_control=selection_rate_control,
@@ -498,6 +505,8 @@ def decode_pack_solo_chunks(
                         ),
                     )
                     ch.s1_slot_probs = norm_s1_slots[orig_idx]
+                    if norm_s2a_posteriors is not None:
+                        ch.stage2a_posteriors = norm_s2a_posteriors[orig_idx]
                     charts.append(ch)
                 ovr_h = int(ovr.get("hold_lookahead", h_la))
                 ovr_k = int(ovr.get("mbr_beam", k_la))
@@ -598,6 +607,18 @@ def decode_pack_solo_chunks(
                                 ovr.get(
                                     "s1_jump_prior_center",
                                     selection_s1_jump_prior_center,
+                                )
+                            ),
+                            s2a_logodds_beta=float(
+                                ovr.get(
+                                    "s2a_logodds_beta",
+                                    selection_kind_planner_logodds_beta,
+                                )
+                            ),
+                            s2a_kind_pool_weight=float(
+                                ovr.get(
+                                    "s2a_kind_pool_weight",
+                                    selection_kind_planner_pool_weight,
                                 )
                             ),
                             s1_hold_rate_control=float(
@@ -714,6 +735,18 @@ def decode_pack_solo_chunks(
                             ovr.get(
                                 "s1_jump_prior_center",
                                 selection_s1_jump_prior_center,
+                            )
+                        ),
+                        s2a_logodds_beta=float(
+                            ovr.get(
+                                "s2a_logodds_beta",
+                                selection_kind_planner_logodds_beta,
+                            )
+                        ),
+                        s2a_kind_pool_weight=float(
+                            ovr.get(
+                                "s2a_kind_pool_weight",
+                                selection_kind_planner_pool_weight,
                             )
                         ),
                         s1_hold_rate_control=float(

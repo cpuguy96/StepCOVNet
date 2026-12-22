@@ -3,6 +3,7 @@ from __future__ import annotations
 import pathlib
 import tempfile
 import unittest
+from unittest import mock
 
 import numpy as np
 import torch
@@ -56,7 +57,18 @@ class MetaStackerStage1AuxTest(unittest.TestCase):
         weights = (0.5, 0.3, 0.2)
         fams = ("k4_itgpt", "k4_deltanet", "k4_ddcl")
 
-        for mode in ("none", "jump", "jump_hold"):
+        for mode in ("none", "jump", "jump_hold", "stage2a"):
+            if mode == "stage2a":
+                raw_k = rng.normal(size=(chart.n_steps, 4)).astype(np.float32)
+                lp4 = raw_k - np.log(np.sum(np.exp(raw_k), axis=-1, keepdims=True))
+                ha = rng.normal(size=(chart.n_steps, 1)).astype(np.float32) * 2.0
+                aux_in: np.ndarray | None = np.concatenate([lp4, ha], axis=-1).astype(
+                    np.float32
+                )
+            elif mode != "none":
+                aux_in = s1_aux
+            else:
+                aux_in = None
             top_idx, base_k, cand_xf, step_xf, cand_valid, base_full = (
                 meta_stacker.build_chart_cand_features(
                     logits,
@@ -64,7 +76,7 @@ class MetaStackerStage1AuxTest(unittest.TestCase):
                     weights=weights,
                     model_families=fams,
                     stage1_aux_mode=mode,
-                    stage1_aux_probs=s1_aux if mode != "none" else None,
+                    stage1_aux_probs=aux_in,
                     top_k=12,
                     scores_are_logits=True,
                 )
@@ -86,7 +98,7 @@ class MetaStackerStage1AuxTest(unittest.TestCase):
                     weights=weights,
                     model_families=fams,
                     stage1_aux_mode=mode,
-                    stage1_aux_probs=s1_aux[t] if mode != "none" else None,
+                    stage1_aux_probs=aux_in[t] if aux_in is not None else None,
                     holding=holding,
                     is_last_step=(t == chart.n_steps - 1),
                     progress=float(t) / float(max(1, chart.n_steps - 1)),
@@ -120,7 +132,7 @@ class MetaStackerStage1AuxTest(unittest.TestCase):
         n_models = 3
         weights = (0.5, 0.3, 0.2)
         fams = ("k4_itgpt", "k4_deltanet", "k4_ddcl")
-        for mode in ("jump", "jump_hold"):
+        for mode in ("jump", "jump_hold", "stage2a"):
             torch.manual_seed(101)
             mdl = meta_stacker.CausalEnsembleMetaStacker(
                 n_models=n_models,
@@ -145,7 +157,11 @@ class MetaStackerStage1AuxTest(unittest.TestCase):
                 )
                 for _ in range(n_models)
             ]
-            s1_aux = np.array([0.72, 0.18, 0.04], dtype=np.float32)
+            s1_aux = (
+                np.array([-0.4, -2.5, -1.3, -2.8, 1.4], dtype=np.float32)
+                if mode == "stage2a"
+                else np.array([0.72, 0.18, 0.04], dtype=np.float32)
+            )
             holding = np.zeros((constants.N_PANELS,), dtype=np.float32)
             diff_oh = np.zeros((len(constants.DIFFICULTY_LABELS),), dtype=np.float32)
             diff_oh[3] = 1.0
@@ -199,7 +215,7 @@ class MetaStackerStage1AuxTest(unittest.TestCase):
         n_models = 2
         weights = (0.6, 0.4)
         fams = ("k4_itgpt", "k4_deltanet")
-        for mode in ("jump", "jump_hold"):
+        for mode in ("jump", "jump_hold", "stage2a"):
             items = []
             for idx in range(4):
                 ch = _make_dummy_chart(10, song_key=f"pack/song_{idx}")
@@ -209,7 +225,15 @@ class MetaStackerStage1AuxTest(unittest.TestCase):
                     ).astype(np.float32)
                     for _ in range(n_models)
                 ]
-                s1_aux = rng.uniform(0.0, 1.0, size=(ch.n_steps, 3)).astype(np.float32)
+                if mode == "stage2a":
+                    raw_k = rng.normal(size=(ch.n_steps, 4)).astype(np.float32)
+                    lp4 = raw_k - np.log(np.sum(np.exp(raw_k), axis=-1, keepdims=True))
+                    ha = rng.normal(size=(ch.n_steps, 1)).astype(np.float32)
+                    s1_aux = np.concatenate([lp4, ha], axis=-1).astype(np.float32)
+                else:
+                    s1_aux = rng.uniform(0.0, 1.0, size=(ch.n_steps, 3)).astype(
+                        np.float32
+                    )
                 top_idx, base_k, cand_xf, step_xf, cand_valid, base_full = (
                     meta_stacker.build_chart_cand_features(
                         m_list,
@@ -272,6 +296,28 @@ class MetaStackerStage1AuxTest(unittest.TestCase):
             self.assertEqual(len(by_ep), 2)
             self.assertEqual(val_out[0].shape, (10, constants.N_ARROW_CLASSES))
             self.assertTrue(np.all(np.isfinite(val_out[0])))
+
+    def test_extract_stage2a_posteriors_for_charts_handles_empty_and_real(self) -> None:
+        from stepcovnet.stage2 import kind_planner
+
+        ch_empty = _make_dummy_chart(0, "empty_s2a")
+        ch_real = _make_dummy_chart(6, "real_s2a")
+        fake_post = np.full((6, 5), -1.0, dtype=np.float32)
+        with mock.patch.object(
+            kind_planner,
+            "predict_chart_kind_posteriors_for_gt_chart",
+            return_value=fake_post,
+            autospec=True,
+        ) as mock_pred:
+            out = meta_stacker.extract_stage2a_posteriors_for_charts(
+                [ch_empty, ch_real],
+                planner_ckpt_path="fake_planner.pt",
+                device="cpu",
+            )
+        self.assertEqual(mock_pred.call_count, 1)
+        self.assertEqual(out[0].shape, (0, 5))
+        self.assertEqual(out[1].shape, (6, 5))
+        np.testing.assert_allclose(out[1], fake_post)
 
 
 if __name__ == "__main__":

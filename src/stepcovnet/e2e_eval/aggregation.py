@@ -258,6 +258,49 @@ def aggregate_mode_results(
         bnd: {"n_songs": len(bundle_songs[bnd]), **aggregate_subset_stats(items)}
         for bnd, items in sorted(by_bundle.items())
     }
+    by_gt_hs_slice: dict[str, dict[str, Any]] = {}
+    for slice_name, slice_recs in (
+        (
+            "hi_hs_12",
+            [
+                r
+                for r in chart_records
+                if float(r.get("gt_hold_start_rate", 0.0)) >= 0.12
+            ],
+        ),
+        (
+            "lo_hs_12",
+            [
+                r
+                for r in chart_records
+                if float(r.get("gt_hold_start_rate", 0.0)) < 0.12
+            ],
+        ),
+    ):
+        if not slice_recs:
+            continue
+        s_stats, s_payload, s_arrow_jsd = build_subset_score_payload(slice_recs)
+        s_score = scoring.compute_e2e_score(s_payload)
+        s_htp = sum(int(r.get("matched_hold_tp", 0)) for r in slice_recs)
+        s_hfp = sum(int(r.get("matched_hold_fp", 0)) for r in slice_recs)
+        s_hfn = sum(int(r.get("matched_hold_fn", 0)) for r in slice_recs)
+        s_jtp = sum(int(r.get("matched_jump_tp", 0)) for r in slice_recs)
+        s_jfp = sum(int(r.get("matched_jump_fp", 0)) for r in slice_recs)
+        s_jfn = sum(int(r.get("matched_jump_fn", 0)) for r in slice_recs)
+        by_gt_hs_slice[slice_name] = {
+            **s_stats,
+            "matched_hold_f1": scoring.binary_f1(s_htp, s_hfp, s_hfn),
+            "matched_jump_f1": scoring.binary_f1(s_jtp, s_jfp, s_jfn),
+            "hold_start_rate": float(s_payload["hold_start_rate"]),
+            "gt_hold_start_rate": float(s_payload["gt_hold_start_rate"]),
+            "jump_rate": float(s_payload["jump_rate"]),
+            "gt_jump_rate": float(s_payload["gt_jump_rate"]),
+            "arrow_dist_match": float(s_arrow_jsd),
+            "note_kind_dist_match": float(s_payload["note_kind_dist_match"]),
+            "style_match": float(s_score["style_match"]),
+            "e2e_score": float(s_score["e2e_score"]),
+        }
+    summary["by_gt_hs_slice"] = by_gt_hs_slice
     return summary
 
 

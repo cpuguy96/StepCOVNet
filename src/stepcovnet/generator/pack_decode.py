@@ -52,6 +52,7 @@ def decode_pack_arrows_for_onsets(
     s1_hold_end_probs: collections.abc.Sequence[np.ndarray | None] | None = None,
     s1_jump_probs: collections.abc.Sequence[np.ndarray | None] | None = None,
     s1_slot_probs: collections.abc.Sequence[np.ndarray | None] | None = None,
+    stage2a_posteriors: collections.abc.Sequence[np.ndarray | None] | None = None,
     selection_s1_hold_prior_alpha: float = sampling.DEFAULT_S1_HOLD_PRIOR_ALPHA,
     selection_s1_hold_prior_center: float = sampling.DEFAULT_S1_HOLD_PRIOR_CENTER,
     selection_s1_hold_prior_per_diff: bool = False,
@@ -60,6 +61,8 @@ def decode_pack_arrows_for_onsets(
     s1_hold_end_center: float = sampling.DEFAULT_S1_HOLD_END_CENTER,
     selection_s1_jump_prior_alpha: float = sampling.DEFAULT_S1_JUMP_PRIOR_ALPHA,
     selection_s1_jump_prior_center: float = sampling.DEFAULT_S1_JUMP_PRIOR_CENTER,
+    selection_kind_planner_logodds_beta: float = sampling.DEFAULT_S2A_LOGODDS_BETA,
+    selection_kind_planner_pool_weight: float = sampling.DEFAULT_S2A_POOL_WEIGHT,
     selection_s1_slot_prob_gate: float = 0.0,
     selection_s1_slot_prob_gate_width: float = sampling.DEFAULT_S1_SLOT_PROB_GATE_WIDTH,
     selection_rate_control_bands: str = "v4",
@@ -147,6 +150,8 @@ def decode_pack_arrows_for_onsets(
         selection_s1_hold_prior_jump_guard
     )
     sampling.validate_s1_hold_end_params(s1_hold_end_alpha, s1_hold_end_center)
+    sampling.validate_s2a_logodds_beta(selection_kind_planner_logodds_beta)
+    sampling.validate_s2a_pool_weight(selection_kind_planner_pool_weight)
     sampling.validate_s1_hold_rate_control(selection_s1_hold_rate_control)
     sampling.validate_s1_hold_rc_gate(selection_s1_hold_rc_gate)
     h_la, k_la, margin_la, mode_la = sampling.validate_hold_lookahead_options(
@@ -181,6 +186,9 @@ def decode_pack_arrows_for_onsets(
     _align_optional_prob_sequence(
         s1_slot_probs, name="s1_slot_probs", n_charts=len(chart_specs)
     )
+    _align_optional_prob_sequence(
+        stage2a_posteriors, name="stage2a_posteriors", n_charts=len(chart_specs)
+    )
     raw_spec_list = [
         (
             np.asarray(onsets, dtype=np.float64).reshape(-1),
@@ -195,6 +203,7 @@ def decode_pack_arrows_for_onsets(
     norm_s1_hold_ends: list[np.ndarray | None] = []
     norm_s1_jumps: list[np.ndarray | None] = []
     norm_s1_slots: list[np.ndarray | None] = []
+    norm_s2a_posteriors: list[np.ndarray | None] = []
     for idx, (raw_onsets, diff_i, meter_i, td_i) in enumerate(raw_spec_list):
         order = np.argsort(raw_onsets, kind="mergesort")
         sorted_onsets = raw_onsets[order]
@@ -227,6 +236,17 @@ def decode_pack_arrows_for_onsets(
                 name=f"s1_slot_probs[{idx}]",
             )
         )
+        raw_post = stage2a_posteriors[idx] if stage2a_posteriors is not None else None
+        if raw_post is None:
+            norm_s2a_posteriors.append(None)
+        else:
+            p_arr = np.asarray(raw_post, dtype=np.float32)
+            if p_arr.ndim != 2 or int(p_arr.shape[0]) != int(order.shape[0]):
+                raise ValueError(
+                    f"stage2a_posteriors[{idx}] shape {p_arr.shape!r} must match "
+                    f"({order.shape[0]}, D)"
+                )
+            norm_s2a_posteriors.append(p_arr[order])
     if beat_grids is not None and len(beat_grids) != len(norm_specs):
         raise ValueError(
             f"beat_grids length ({len(beat_grids)}) must match chart_specs ({len(norm_specs)})"
@@ -404,10 +424,12 @@ def decode_pack_arrows_for_onsets(
                         he_arr = norm_s1_hold_ends[orig_idx]
                         jp_arr = norm_s1_jumps[orig_idx]
                         sp_arr = norm_s1_slots[orig_idx]
+                        post_arr = norm_s2a_posteriors[orig_idx]
                         hp_id = id(hp_arr) if hp_arr is not None else 0
                         he_id = id(he_arr) if he_arr is not None else 0
                         jp_id = id(jp_arr) if jp_arr is not None else 0
                         sp_id = id(sp_arr) if sp_arr is not None else 0
+                        post_id = id(post_arr) if post_arr is not None else 0
                         rd_row = (
                             resolved_per_chart[orig_idx]
                             if resolved_per_chart is not None
@@ -432,6 +454,7 @@ def decode_pack_arrows_for_onsets(
                             he_id,
                             jp_id,
                             sp_id,
+                            post_id,
                             round(row_motif_alpha, 6),
                         )
                         variants = []
@@ -459,6 +482,7 @@ def decode_pack_arrows_for_onsets(
                                     motif_prior_alpha=row_motif_alpha,
                                 )
                                 ch.s1_slot_probs = sp_arr
+                                ch.stage2a_posteriors = post_arr
                                 chart_obj_cache[full_ckey] = ch
                             variants.append(ch)
                         chart_variants_per_chart.append(variants)
@@ -488,6 +512,8 @@ def decode_pack_arrows_for_onsets(
                             s1_hold_end_center=s1_hold_end_center,
                             s1_jump_prior_alpha=selection_s1_jump_prior_alpha,
                             s1_jump_prior_center=selection_s1_jump_prior_center,
+                            s2a_logodds_beta=selection_kind_planner_logodds_beta,
+                            s2a_kind_pool_weight=selection_kind_planner_pool_weight,
                             s1_hold_rate_control=selection_s1_hold_rate_control,
                             s1_hold_rc_gate=selection_s1_hold_rc_gate,
                             note_kind_rate_control=selection_rate_control,
@@ -533,6 +559,7 @@ def decode_pack_arrows_for_onsets(
         norm_s1_hold_ends=norm_s1_hold_ends,
         norm_s1_slots=norm_s1_slots,
         norm_s1_jumps=norm_s1_jumps,
+        norm_s2a_posteriors=norm_s2a_posteriors,
         audio_path=audio_path,
         audio_paths=audio_paths,
         preloaded_audios=preloaded_audios,
@@ -562,6 +589,8 @@ def decode_pack_arrows_for_onsets(
         s1_hold_end_center=s1_hold_end_center,
         selection_s1_jump_prior_alpha=selection_s1_jump_prior_alpha,
         selection_s1_jump_prior_center=selection_s1_jump_prior_center,
+        selection_kind_planner_logodds_beta=selection_kind_planner_logodds_beta,
+        selection_kind_planner_pool_weight=selection_kind_planner_pool_weight,
         selection_s1_hold_rate_control=selection_s1_hold_rate_control,
         selection_s1_hold_rc_gate=selection_s1_hold_rc_gate,
         selection_rate_control=selection_rate_control,

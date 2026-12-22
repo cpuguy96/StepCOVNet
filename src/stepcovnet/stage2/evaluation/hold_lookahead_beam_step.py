@@ -281,7 +281,11 @@ def step_batched_beam_ensemble_logits(
         tail_np[:, 1] = prep.db_prev_norm_pad[orig_arr, tau]
         tail_np[:, 2] = prep.db_next_norm_pad[orig_arr, tau]
         tail_np[:, 3 : 3 + constants.N_PANELS] = holding_tau
-        tail_np[:, 3 + constants.N_PANELS :] = prep.diff_onehot[orig_arr]
+        base_tail_dim = 3 + constants.N_PANELS + int(prep.diff_onehot.shape[1])
+        tail_np[:, 3 + constants.N_PANELS : base_tail_dim] = prep.diff_onehot[orig_arr]
+        s1_aux_pad = getattr(prep, "s1_aux_pad", None)
+        if s1_aux_pad is not None:
+            tail_np[:, base_tail_dim:] = s1_aux_pad[orig_arr, tau]
         ens_logits_t, next_meta_hidden = meta_stacker.refine_step_logits_batched(
             logits_stack,
             weights=weights,
