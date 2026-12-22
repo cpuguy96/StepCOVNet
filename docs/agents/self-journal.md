@@ -45,6 +45,7 @@ Create `docs/agents/journal/YYYY-MM-DD/JRN-YYYYMMDD-NN.md` (with frontmatter or 
 
 | ID | Timestamp | Category | Title |
 | -- | --------- | -------- | ----- |
+| [JRN-20261222-07](journal/2026-12-22/JRN-20261222-07.md) | 2026-12-22 12:08:50 | ci-parity | Close 100% line+branch coverage gaps on Phase-2/media/pack_art modules and add changed-file coverage gate under pre_submit --no-cov |
 | [JRN-20261222-06](journal/2026-12-22/JRN-20261222-06.md) | 2026-12-22 11:47:54 | steering | Add StepMania dimension/aspect-ratio Pass 3 sibling artwork discovery so unnamed banners are never recreated |
 | [JRN-20261222-05](journal/2026-12-22/JRN-20261222-05.md) | 2026-12-22 11:32:14 | fix | Scrub inherited GIT_DIR and repo-locator env vars across pre-push hook, pre_submit, and temp-repo tests |
 | [JRN-20261222-04](journal/2026-12-22/JRN-20261222-04.md) | 2026-12-22 09:58:44 | steering | Enforce local host RAM headroom, single-tenant GPU across all workloads, and offline-only execution |
@@ -64,5 +65,4 @@ Create `docs/agents/journal/YYYY-MM-DD/JRN-YYYYMMDD-NN.md` (with frontmatter or 
 | [JRN-20261219-01](journal/2026-12-19/JRN-20261219-01.md) | 2026-12-19 09:03:00 | fix | Persistent Phase 3 teacher shards + background-thread aux prefetch |
 | [JRN-20261218-03](journal/2026-12-18/JRN-20261218-03.md) | 2026-12-18 11:28:00 | steering | Probe concurrent Colab provisioning first for independent post-canary models before serializing onto --reuse-session |
 | [JRN-20261218-02](journal/2026-12-18/JRN-20261218-02.md) | 2026-12-18 10:42:00 | steering | Canary-to-scale warm-VM continuity on target slots & Hydrogen→Helium model-tier migration |
-| [JRN-20261218-01](journal/2026-12-18/JRN-20261218-01.md) | 2026-12-18T00:18:07-06:00 | steering | Suppress >60s CUDA steady_gpu false positives on compiled AMP GPU-saturated long epochs (<=300 ms/step) |
 *(Older entries archived in [journal/INDEX_ARCHIVE.md](journal/INDEX_ARCHIVE.md).)*

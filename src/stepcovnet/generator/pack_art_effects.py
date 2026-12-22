@@ -214,8 +214,6 @@ def _extract_cover_palette(cover: Image.Image) -> SongPalette | None:
     hist = np.bincount(bins, weights=weights, minlength=_COVER_HUE_BINS)
     dom_bin = int(np.argmax(hist))
     dom_w = float(hist[dom_bin])
-    if dom_w <= 0.0:
-        return None
     dom_h = (dom_bin + _HALF) / float(_COVER_HUE_BINS)
     dm = bins == dom_bin
     dom_s = float(np.average(vs[dm], weights=weights[dm]))

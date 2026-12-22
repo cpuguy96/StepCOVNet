@@ -9,10 +9,21 @@ import pathlib
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from collections.abc import Sequence
 
 DEFAULT_WARN_TEST_SECONDS = 60.0
+DEFAULT_CHANGED_COV_BASE = "origin/master"
+_CHANGED_COV_EXCLUDE_LINES: tuple[str, ...] = (
+    "pragma: no cover",
+    "def __repr__",
+    "raise AssertionError",
+    "raise NotImplementedError",
+    "if __name__ == .__main__.:",
+    "if TYPE_CHECKING:",
+    "@overload",
+)
 _XDIST_BYTES_PER_WORKER = int(2.5 * 1024**3)
 _XDIST_OS_RESERVE_BYTES = int(3.0 * 1024**3)
 _XDIST_AVAIL_HEADROOM_BYTES = int(1.5 * 1024**3)
@@ -273,6 +284,61 @@ def git_changed_paths(root: pathlib.Path, *, diff_base: str | None = None) -> li
     return paths
 
 
+def find_changed_src_paths(
+    changed_paths: Sequence[str], *, root: pathlib.Path
+) -> list[str]:
+    """Return sorted existing ``src/stepcovnet/**/*.py`` paths from ``changed_paths``.
+
+    Args:
+        changed_paths: Repo-relative modified or untracked paths.
+        root: Repository root used to filter out missing/deleted files.
+
+    Returns:
+        Sorted deduplicated list of existing ``src/stepcovnet/**/*.py`` POSIX paths.
+    """
+    result: set[str] = set()
+    for raw in changed_paths:
+        norm = raw.replace("\\", "/").lstrip("./")
+        if (
+            norm.endswith(".py")
+            and norm.startswith("src/stepcovnet/")
+            and (root / norm).is_file()
+        ):
+            result.add(norm)
+    return sorted(result)
+
+
+def _changed_cov_dirs(src_paths: Sequence[str]) -> list[str]:
+    """Return minimal sorted parent directories covering ``src_paths``."""
+    raw_dirs = sorted({pathlib.PurePosixPath(p).parent.as_posix() for p in src_paths})
+    minimal: list[str] = []
+    for directory in raw_dirs:
+        if any(directory.startswith(existing + "/") for existing in minimal):
+            continue
+        minimal.append(directory)
+    return minimal
+
+
+def _write_changed_cov_config(
+    tmp_dir: pathlib.Path, src_paths: Sequence[str]
+) -> pathlib.Path:
+    """Write a minimal ``coverage.py`` config enforcing 100% on ``src_paths`` only."""
+    cfg_path = tmp_dir / "changed_cov.ini"
+    include_block = "\n".join(f"    {path}" for path in src_paths)
+    exclude_block = "\n".join(f"    {line}" for line in _CHANGED_COV_EXCLUDE_LINES)
+    cfg_path.write_text(
+        "[run]\n"
+        "branch = true\n"
+        "relative_files = true\n"
+        "omit = */__pycache__/*\n"
+        "[report]\n"
+        f"include =\n{include_block}\n"
+        f"exclude_lines =\n{exclude_block}\n",
+        encoding="utf-8",
+    )
+    return cfg_path
+
+
 def _default_python(root: pathlib.Path) -> pathlib.Path:
     """Resolve the best local Python executable for the current host OS.
 
@@ -464,7 +530,19 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument(
         "--no-cov",
         action="store_true",
-        help="Pass --no-cov to pytest (faster iteration and matches Python 3.13 CI).",
+        help=(
+            "Skip full-repo coverage (still checks 100% line+branch coverage on "
+            "changed src/stepcovnet/**/*.py files vs origin/master on full-suite "
+            "runs unless --skip-changed-cov is passed)."
+        ),
+    )
+    parser.add_argument(
+        "--skip-changed-cov",
+        action="store_true",
+        help=(
+            "Skip targeted 100% line+branch coverage check on changed "
+            "src/stepcovnet/**/*.py files when --no-cov is set."
+        ),
     )
     parser.add_argument(
         "--allow-gpu",
@@ -681,7 +759,46 @@ def main(argv: list[str] | None = None) -> None:
                 pytest_cmd.append("--durations=5")
             if args.test_expr:
                 pytest_cmd.extend(["-k", str(args.test_expr)])
-            if args.no_cov:
+            changed_src_paths: list[str] = []
+            if (
+                args.no_cov
+                and not args.tests
+                and not args.test_expr
+                and not args.skip_changed_cov
+            ):
+                diff_base = args.diff_base or DEFAULT_CHANGED_COV_BASE
+                changed_src_paths = find_changed_src_paths(
+                    git_changed_paths(source_root, diff_base=diff_base),
+                    root=source_root,
+                )
+            if changed_src_paths:
+                cov_tmp = pathlib.Path(
+                    stack.enter_context(
+                        tempfile.TemporaryDirectory(prefix="stepcovnet_changed_cov_")
+                    )
+                )
+                cov_cfg = _write_changed_cov_config(cov_tmp, changed_src_paths)
+                pytest_cmd.extend(
+                    [
+                        "--override-ini=addopts=-v --tb=short --import-mode=importlib",
+                        f"--cov-config={cov_cfg}",
+                    ]
+                )
+                for cov_dir in _changed_cov_dirs(changed_src_paths):
+                    pytest_cmd.append(f"--cov={cov_dir}")
+                pytest_cmd.extend(
+                    [
+                        "--cov-branch",
+                        "--cov-report=term-missing",
+                        "--cov-fail-under=100",
+                    ]
+                )
+                print(
+                    f"[pre-submit] Targeted changed-file 100% coverage gate enabled "
+                    f"for {len(changed_src_paths)} file(s): {', '.join(changed_src_paths)}",
+                    flush=True,
+                )
+            elif args.no_cov:
                 pytest_cmd.append("--no-cov")
             else:
                 pytest_cmd.extend(["--cov-report=term", "--cov-report=xml"])

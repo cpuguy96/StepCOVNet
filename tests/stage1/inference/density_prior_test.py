@@ -190,3 +190,97 @@ def test_extract_song_audio_features_m4a_fallback(tmp_path) -> None:
         ),
     ):
         assert density_prior.extract_song_audio_features(fake_m4a, bpm=140.0) is None
+
+    # Empty or short m4a fallback returns None cleanly.
+    for fallback_audio, fallback_sr in (
+        (np.empty(0, dtype=np.float32), sr),
+        (np.zeros(sr // 2, dtype=np.float32), sr),
+    ):
+        with (
+            mock.patch.object(
+                sf,
+                "info",
+                side_effect=RuntimeError("unsupported format"),
+                autospec=True,
+            ),
+            mock.patch.object(
+                density_prior.beat_grid,
+                "load_mono_audio_cached",
+                return_value=(fallback_audio, fallback_sr),
+                autospec=True,
+            ),
+        ):
+            assert (
+                density_prior.extract_song_audio_features(fake_m4a, bpm=140.0) is None
+            )
+
+
+def test_density_prior_mono_feature_and_auto_pack_edge_cases(tmp_path) -> None:
+    import soundfile as sf
+
+    # Too short, bad sr, downsampling too short, NaN, too few frames, and non-finite full_dur.
+    assert density_prior._extract_mono_features(np.zeros(64), 22050, 120.0, 2.0) is None
+    assert (
+        density_prior._extract_mono_features(np.zeros(3000), 48000, 120.0, 2.0) is None
+    )
+    bad = np.zeros(8192, dtype=np.float32)
+    bad[0] = np.nan
+    assert density_prior._extract_mono_features(bad, 22050, 120.0, 2.0) is None
+    assert (
+        density_prior._extract_mono_features(
+            np.full(density_prior.N_FFT * 2, 0.2, dtype=np.float32), 22050, 120.0, 2.0
+        )
+        is None
+    )
+    sr_hi = 48000
+    t_hi = np.linspace(0.0, 2.0, sr_hi * 2, endpoint=False, dtype=np.float32)
+    sine_hi = 0.25 * np.sin(2.0 * np.pi * 220.0 * t_hi)
+    feats_hi = density_prior._extract_mono_features(sine_hi, sr_hi, 120.0, 2.0)
+    assert feats_hi is not None and feats_hi.shape == (27,)
+    assert (
+        density_prior._extract_mono_features(sine_hi, sr_hi, 120.0, float("inf"))
+        is None
+    )
+
+    # Short audio file (<= 1.0 s) returns None.
+    short_wav = tmp_path / "short.wav"
+    sf.write(str(short_wav), np.zeros(8000, dtype=np.float32), 22050)
+    assert density_prior.extract_song_audio_features(short_wav, bpm=120.0) is None
+
+    # Identity multiplier and empty pack paths.
+    assert (
+        density_prior.scale_difficulty_pack_with_multiplier(
+            loaders.DEFAULT_DIFFICULTY_PACK, 1.0
+        )
+        == loaders.DEFAULT_DIFFICULTY_PACK
+    )
+    assert (
+        density_prior.adapt_difficulty_pack_auto(
+            (), audio_path=None, spectral48=None, bpm=120.0
+        )
+        == ()
+    )
+    spec = np.ones((8, 48, 32), dtype=np.float32)
+    assert density_prior.adapt_difficulty_pack_auto(
+        loaders.DEFAULT_DIFFICULTY_PACK,
+        audio_path=None,
+        spectral48=spec,
+        bpm=120.0,
+    ) == density_prior.adapt_difficulty_pack(
+        loaders.DEFAULT_DIFFICULTY_PACK, spec, bpm=120.0
+    )
+
+    from unittest import mock
+
+    with mock.patch.object(
+        density_prior, "predict_density_multiplier", return_value=1.0, autospec=True
+    ):
+        assert (
+            density_prior.adapt_difficulty_pack_auto(
+                loaders.DEFAULT_DIFFICULTY_PACK,
+                audio_path=short_wav,
+                spectral48=spec,
+                bpm=120.0,
+            )
+            == loaders.DEFAULT_DIFFICULTY_PACK
+        )

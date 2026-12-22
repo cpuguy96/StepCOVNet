@@ -318,6 +318,33 @@ class GeneratorMediaTest(unittest.TestCase):
             self.assertIsNone(found_sm.jacket)
             self.assertIsNone(found_sm.background)
 
+            # Zero-dimension image returns None from _classify_image_by_size.
+            zero_img_path = d_sm / "zero.png"
+            zero_img_path.write_bytes(b"placeholder")
+            with mock.patch.object(
+                Image,
+                "open",
+                return_value=Image.new("RGB", (0, 0)),
+                autospec=True,
+            ):
+                self.assertIsNone(media._classify_image_by_size(zero_img_path))
+
+            # Symlink duplicate in Pass 3 is skipped once its resolved target is assigned.
+            d_sym = root / "pass3_symlink"
+            d_sym.mkdir()
+            a_sym = d_sym / "song.ogg"
+            a_sym.write_bytes(b"OggS")
+            real_bn = d_sym / "aaa_art.png"
+            _save_png(real_bn, (256, 80))
+            alias_bn = d_sym / "zzz_alias.png"
+            alias_bn.symlink_to(real_bn)
+            found_sym = media.discover_sibling_media(a_sym)
+            self.assertEqual(
+                found_sym.banner.name if found_sym.banner else None, "aaa_art.png"
+            )
+            self.assertIsNone(found_sym.background)
+            self.assertIsNone(found_sym.jacket)
+
 
 if __name__ == "__main__":
     unittest.main()

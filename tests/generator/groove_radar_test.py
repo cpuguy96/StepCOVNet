@@ -147,3 +147,5 @@ class GrooveRadarTest(unittest.TestCase):
         rows_fp = [(f"{0.03 + 0.5 * i:.6f}", "1000") for i in range(21)]
         radar_fp = groove_radar.compute_groove_radar(rows_fp, bpm=120.0)
         self.assertAlmostEqual(radar_fp.voltage, 0.200, places=6)
+
+        self.assertEqual(groove_radar._compute_peak_window_nps([], 10.0), 0.0)

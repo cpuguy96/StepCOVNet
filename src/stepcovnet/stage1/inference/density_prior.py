@@ -222,23 +222,17 @@ def _extract_mono_features(
     hf_flux_std = float(np.std(hf_flux))
 
     clip_dur = max(1.0, float(mono_f.size) / float(sr))
-    if flux.size >= 3:
-        f_med = float(np.median(flux))
-        f_sd = max(_EPS_PEAK, flux_std)
-        is_local_max = (flux[1:-1] > flux[:-2]) & (flux[1:-1] >= flux[2:])
-        onset_peak_rate = (
-            float(np.sum(is_local_max & (flux[1:-1] > (f_med + _ONSET_PEAK_Z * f_sd))))
-            / clip_dur
-        )
-        onset_strong_rate = (
-            float(
-                np.sum(is_local_max & (flux[1:-1] > (f_med + _ONSET_STRONG_Z * f_sd)))
-            )
-            / clip_dur
-        )
-    else:
-        onset_peak_rate = 0.0
-        onset_strong_rate = 0.0
+    f_med = float(np.median(flux))
+    f_sd = max(_EPS_PEAK, flux_std)
+    is_local_max = (flux[1:-1] > flux[:-2]) & (flux[1:-1] >= flux[2:])
+    onset_peak_rate = (
+        float(np.sum(is_local_max & (flux[1:-1] > (f_med + _ONSET_PEAK_Z * f_sd))))
+        / clip_dur
+    )
+    onset_strong_rate = (
+        float(np.sum(is_local_max & (flux[1:-1] > (f_med + _ONSET_STRONG_Z * f_sd))))
+        / clip_dur
+    )
 
     safe_bpm = (
         float(bpm)
@@ -357,8 +351,6 @@ def predict_density_multiplier(
         return None
     z = np.clip((feats - _FEATURE_MEAN) / _FEATURE_STD, -Z_CLIP, Z_CLIP)
     log_mult = _SCALER_INTERCEPT + float(np.dot(z, _SCALER_WEIGHTS))
-    if not math.isfinite(log_mult):
-        return None
     return float(np.clip(math.exp(log_mult), MIN_MULTIPLIER, MAX_MULTIPLIER))
 
 

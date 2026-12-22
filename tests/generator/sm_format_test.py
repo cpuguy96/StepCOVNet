@@ -338,6 +338,34 @@ class SmFormatTest(unittest.TestCase):
             sm_format.transliterate_to_ascii("ハツネ ミク"), "hatsune miku"
         )
         self.assertEqual(sm_format.transliterate_to_ascii("さくらっきー"), "sakurakkii")
+        self.assertEqual(sm_format.transliterate_to_ascii("キャラクター"), "kyarakutaa")
+        self.assertEqual(sm_format._romanize_kana("ー"), "")
+        self.assertEqual(sm_format._merge_tick_rows(["2000"], [True]), "0000")
+        self.assertEqual(sm_format._merge_tick_rows(["2000", "2000"], [True]), "0000")
+        self.assertEqual(sm_format._merge_tick_rows(["3000", "3000"], [False]), "0000")
+        self.assertEqual(sm_format._merge_tick_rows(["1000", "1000"], [True]), "0000")
+        self.assertEqual(sm_format._merge_tick_rows(["3000", "M000"], [False]), "0000")
+        self.assertEqual(sm_format._merge_tick_rows(["1000", "M000"], [False]), "1000")
+        self.assertEqual(sm_format._merge_tick_rows(["1000", "M000"], [True]), "0000")
+        self.assertEqual(sm_format._merge_tick_rows(["M000", "F000"], [False]), "F000")
+
+        # Sibling banner/background inheritance and non-ASCII kanji that transliterates to "".
+        sib_art = media.SiblingMedia(
+            banner=pathlib.Path("sib_bn.png"),
+            background=pathlib.Path("sib_bg.png"),
+        )
+        kanji_sm = sm_format.OutputData(
+            title="桜",
+            subtitle="月",
+            artist="風",
+            bpm=120,
+            notes={"Easy": [("0.000", "1000")]},
+        ).generate_sm_output(music_filename="k.ogg", sibling_media=sib_art)
+        self.assertIn("#BANNER:sib_bn.png;", kanji_sm)
+        self.assertIn("#BACKGROUND:sib_bg.png;", kanji_sm)
+        self.assertNotIn("#TITLETRANSLIT:", kanji_sm)
+        self.assertNotIn("#SUBTITLETRANSLIT:", kanji_sm)
+        self.assertNotIn("#ARTISTTRANSLIT:", kanji_sm)
 
         out = sm_format.OutputData(
             title="Café — Édition",

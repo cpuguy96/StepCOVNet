@@ -373,6 +373,9 @@ class PreSubmitTest(unittest.TestCase):
                 autospec=True,
             ),
             mock.patch.object(
+                pre_submit, "git_changed_paths", return_value=[], autospec=True
+            ),
+            mock.patch.object(
                 pre_submit, "_run_step", side_effect=_fake_run_step, autospec=True
             ),
         ):
@@ -493,6 +496,7 @@ class PreSubmitTest(unittest.TestCase):
             "--skip-nbmake",
             "--skip-test-diff-check",
             "--no-cov",
+            "--skip-changed-cov",
             "--python",
             "/usr/bin/python3",
         ]
@@ -695,11 +699,16 @@ class PreSubmitTest(unittest.TestCase):
             "--python",
             "/usr/bin/python3",
         ]
-        with mock.patch.object(
-            pre_submit.subprocess,
-            "run",
-            side_effect=_fake_subprocess_run,
-            autospec=True,
+        with (
+            mock.patch.object(
+                pre_submit.subprocess,
+                "run",
+                side_effect=_fake_subprocess_run,
+                autospec=True,
+            ),
+            mock.patch.object(
+                pre_submit, "git_changed_paths", return_value=[], autospec=True
+            ),
         ):
             pre_submit.main(base_args)
             self.assertEqual(
@@ -852,6 +861,7 @@ class PreSubmitTest(unittest.TestCase):
             "--skip-nbmake",
             "--skip-test-diff-check",
             "--no-cov",
+            "--skip-changed-cov",
             "--python",
             "/usr/bin/python3",
         ]
@@ -967,6 +977,181 @@ class PreSubmitTest(unittest.TestCase):
             ):
                 found = pre_submit._find_active_local_training_pids()
             self.assertEqual(found, [(2002, "train_itgpt_placement.py")])
+
+    def test_changed_file_coverage_gate_helpers_and_flags(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            a = root / "src" / "stepcovnet" / "pkg" / "a.py"
+            b = root / "src" / "stepcovnet" / "pkg" / "sub" / "b.py"
+            a.parent.mkdir(parents=True)
+            b.parent.mkdir(parents=True)
+            a.write_text("x = 1\n", encoding="utf-8")
+            b.write_text("y = 2\n", encoding="utf-8")
+
+            found = pre_submit.find_changed_src_paths(
+                [
+                    "src/stepcovnet/pkg/a.py",
+                    "src\\stepcovnet\\pkg\\sub\\b.py",
+                    "src/stepcovnet/pkg/missing.py",
+                    "src/stepcovnet/pkg/data.json",
+                    "tests/pkg/a_test.py",
+                    "scripts/tool.py",
+                ],
+                root=root,
+            )
+            self.assertEqual(
+                found,
+                ["src/stepcovnet/pkg/a.py", "src/stepcovnet/pkg/sub/b.py"],
+            )
+            self.assertEqual(
+                pre_submit._changed_cov_dirs(found),
+                ["src/stepcovnet/pkg"],
+            )
+
+            seen_cmds: list[list[str]] = []
+
+            def _fake_subprocess_run(cmd, **_kwargs):
+                seen_cmds.append(list(cmd))
+                return subprocess.CompletedProcess(args=cmd, returncode=0)
+
+            base_args = [
+                "--skip-install",
+                "--skip-ruff",
+                "--skip-file-size",
+                "--skip-mock-hygiene",
+                "--skip-pragma-hygiene",
+                "--skip-magic-math",
+                "--skip-pyright",
+                "--skip-nbmake",
+                "--skip-test-diff-check",
+                "--allow-under-training",
+                "--no-cov",
+                "--python",
+                "/usr/bin/python3",
+            ]
+            with (
+                mock.patch.object(
+                    pre_submit.subprocess,
+                    "run",
+                    side_effect=_fake_subprocess_run,
+                    autospec=True,
+                ),
+                mock.patch.object(
+                    pre_submit,
+                    "find_changed_src_paths",
+                    return_value=["src/stepcovnet/generator/groove_radar.py"],
+                    autospec=True,
+                ),
+                mock.patch.object(
+                    pre_submit,
+                    "git_changed_paths",
+                    return_value=["src/stepcovnet/generator/groove_radar.py"],
+                    autospec=True,
+                ) as mock_git,
+            ):
+                pre_submit.main(base_args)
+                mock_git.assert_called_once_with(
+                    pre_submit._repo_root(), diff_base="origin/master"
+                )
+                pytest_cmds = [c for c in seen_cmds if c[1:3] == ["-m", "pytest"]]
+                self.assertEqual(len(pytest_cmds), 1)
+                cmd = pytest_cmds[0]
+                self.assertNotIn("--no-cov", cmd)
+                self.assertIn("--cov=src/stepcovnet/generator", cmd)
+                self.assertIn("--cov-branch", cmd)
+                self.assertIn("--cov-report=term-missing", cmd)
+                self.assertIn("--cov-fail-under=100", cmd)
+                self.assertTrue(any(tok.startswith("--cov-config=") for tok in cmd))
+
+                seen_cmds.clear()
+                pre_submit.main([*base_args, "--skip-changed-cov"])
+                pytest_cmds = [c for c in seen_cmds if c[1:3] == ["-m", "pytest"]]
+                self.assertEqual(len(pytest_cmds), 1)
+                self.assertIn("--no-cov", pytest_cmds[0])
+                self.assertFalse(any(tok.startswith("--cov") for tok in pytest_cmds[0]))
+
+    def test_changed_file_coverage_gate_catches_uncovered_branch_unmocked(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            mod_dir = root / "src" / "stepcovnet_cov_probe"
+            mod_dir.mkdir(parents=True)
+            (mod_dir / "__init__.py").write_text("", encoding="utf-8")
+            mod_file = mod_dir / "sample.py"
+            mod_file.write_text(
+                "def classify(x: int) -> str:\n"
+                "    if x > 0:\n"
+                "        return 'pos'\n"
+                "    return 'nonpos'\n",
+                encoding="utf-8",
+            )
+            test_file = root / "sample_test.py"
+            test_file.write_text(
+                "from stepcovnet_cov_probe.sample import classify\n"
+                "def test_pos_only():\n"
+                "    assert classify(1) == 'pos'\n",
+                encoding="utf-8",
+            )
+            rel_mod = "src/stepcovnet_cov_probe/sample.py"
+            cov_cfg = pre_submit._write_changed_cov_config(root, [rel_mod])
+            env = os.environ.copy()
+            env["PYTHONPATH"] = str(root / "src")
+            env["CUDA_VISIBLE_DEVICES"] = ""
+
+            fail_proc = subprocess.run(
+                [
+                    sys.executable,
+                    "-m",
+                    "pytest",
+                    "-o",
+                    "addopts=-q",
+                    f"--cov-config={cov_cfg}",
+                    "--cov=src/stepcovnet_cov_probe",
+                    "--cov-branch",
+                    "--cov-report=term-missing",
+                    "--cov-fail-under=100",
+                    str(test_file),
+                ],
+                cwd=root,
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertNotEqual(fail_proc.returncode, 0)
+            self.assertIn("sample.py", fail_proc.stdout)
+            self.assertIn("4", fail_proc.stdout)
+
+            test_file.write_text(
+                "from stepcovnet_cov_probe.sample import classify\n"
+                "def test_both():\n"
+                "    assert classify(1) == 'pos'\n"
+                "    assert classify(0) == 'nonpos'\n",
+                encoding="utf-8",
+            )
+            pass_proc = subprocess.run(
+                [
+                    sys.executable,
+                    "-m",
+                    "pytest",
+                    "-o",
+                    "addopts=-q",
+                    f"--cov-config={cov_cfg}",
+                    "--cov=src/stepcovnet_cov_probe",
+                    "--cov-branch",
+                    "--cov-report=term-missing",
+                    "--cov-fail-under=100",
+                    str(test_file),
+                ],
+                cwd=root,
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(
+                pass_proc.returncode, 0, pass_proc.stdout + pass_proc.stderr
+            )
+            self.assertIn("100.00%", pass_proc.stdout)
 
 
 if __name__ == "__main__":

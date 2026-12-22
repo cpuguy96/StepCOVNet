@@ -113,6 +113,17 @@ class PackArtTest(unittest.TestCase):
             self.assertIsNone(res_keep.banner_path)
             self.assertIsNone(res_keep.background_path)
 
+            # Only generating missing banner when background already exists.
+            res_bn_only = pack_art.ensure_pack_art(
+                song_dir,
+                title="Banner Only",
+                existing_background="custom_bg.png",
+            )
+            self.assertEqual(res_bn_only.banner_filename, "banner.png")
+            self.assertEqual(res_bn_only.background_filename, "custom_bg.png")
+            self.assertIsNotNone(res_bn_only.banner_path)
+            self.assertIsNone(res_bn_only.background_path)
+
     def test_font_fallback_when_no_system_fonts_found(self) -> None:
         orig_load_default = ImageFont.load_default
         with (
@@ -244,11 +255,104 @@ class PackArtTest(unittest.TestCase):
             self.assertLess(center_mean_luma, 75.0)
             self.assertEqual(bg.size, pack_art.BACKGROUND_SIZE)
 
-            # Zero-size cover_fit fallback and apply_bloom zero-radius path.
+            # Zero-size cover_fit fallback and apply_bloom zero-radius / small-layer paths.
             blank = Image.new("RGB", (0, 0))
             self.assertEqual(fx.cover_fit(blank, (16, 16)).size, (16, 16))
             layer = Image.new("RGBA", (32, 32), (0, 0, 0, 0))
             self.assertIs(fx.apply_bloom(layer, radius=0.0, intensity=0.5), layer)
+            self.assertEqual(
+                fx.apply_bloom(layer, radius=2.0, intensity=0.5).size, (32, 32)
+            )
+            crest_no_rings = motifs.draw_four_arrow_crest(
+                (64, 64), (32, 32), 20.0, p1, show_rings=False
+            )
+            self.assertEqual(crest_no_rings.size, (64, 64))
+            # Single-bar harmonic fallback exercises peak == 0.0 guard.
+            self.assertEqual(motifs._harmonic_fallback_envelope("seed", 1).shape, (1,))
+            # Too-short WAV falls back to harmonic envelope.
+            short_wav = root / "short.wav"
+            sf.write(str(short_wav), np.zeros(4, dtype=np.float32), sr)
+            self.assertEqual(
+                motifs.extract_waveform_envelope(short_wav, seed_text="sh").shape,
+                (motifs.DEFAULT_WAVEFORM_BARS,),
+            )
+            # Overflowing float32 RMS samples fall back cleanly.
+            huge_wav = root / "huge.wav"
+            sf.write(
+                str(huge_wav),
+                np.full(sr, 1e30, dtype=np.float32),
+                sr,
+                subtype="FLOAT",
+            )
+            with np.errstate(over="ignore"):
+                self.assertEqual(
+                    motifs.extract_waveform_envelope(huge_wav, seed_text="hg").shape,
+                    (motifs.DEFAULT_WAVEFORM_BARS,),
+                )
+
+            # Empty/short reads from SoundFile trigger empty-chunk and short-mono fallbacks.
+            class _FakeSoundFile:
+                def __init__(self, data: np.ndarray) -> None:
+                    self._data = data
+                    self.samplerate = sr
+
+                def __enter__(self) -> _FakeSoundFile:
+                    return self
+
+                def __exit__(self, *_exc: object) -> bool:
+                    return False
+
+                def __len__(self) -> int:
+                    return sr
+
+                def seek(self, _offset: int) -> None:
+                    return None
+
+                def read(
+                    self, _frames: int, *, dtype: str, always_2d: bool
+                ) -> np.ndarray:
+                    del dtype, always_2d
+                    return self._data
+
+            for read_ret in (
+                np.empty((0, 1), dtype=np.float32),
+                np.zeros((1, 1), dtype=np.float32),
+            ):
+                with mock.patch.object(
+                    sf,
+                    "SoundFile",
+                    return_value=_FakeSoundFile(read_ret),
+                    autospec=True,
+                ):
+                    self.assertEqual(
+                        motifs.extract_waveform_envelope(
+                            wav_path, seed_text="rd"
+                        ).shape,
+                        (motifs.DEFAULT_WAVEFORM_BARS,),
+                    )
+            # Font loader handles OSError from truetype and TypeError from load_default(size=...).
+            fallback_font = ImageFont.load_default()
+
+            def _old_load_default(size=None):
+                if size is not None:
+                    raise TypeError("legacy pillow")
+                return fallback_font
+
+            with (
+                mock.patch.object(
+                    ImageFont,
+                    "truetype",
+                    side_effect=OSError("bad font"),
+                    autospec=True,
+                ),
+                mock.patch.object(
+                    ImageFont,
+                    "load_default",
+                    side_effect=_old_load_default,
+                    autospec=True,
+                ),
+            ):
+                self.assertIsNotNone(art_txt.load_font(18, weight="bold"))
 
             # Ensure pack art returns immediately if both slots already exist.
             res_skip = pack_art.ensure_pack_art(

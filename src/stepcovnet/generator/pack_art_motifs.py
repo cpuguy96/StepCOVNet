@@ -457,8 +457,6 @@ def extract_waveform_envelope(
     out = np.clip(
         _WAVE_MIN_BAR + (1.0 - _WAVE_MIN_BAR) * smoothed, _WAVE_MIN_BAR, 1.0
     ).astype(np.float32)
-    if not bool(np.all(np.isfinite(out))):
-        return _harmonic_fallback_envelope(seed_text, bars)
     return out
 
 

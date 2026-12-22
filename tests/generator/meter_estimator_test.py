@@ -167,3 +167,27 @@ def test_tech_heavy_charts_rate_strictly_higher_than_straight_stream() -> None:
     assert raw_jacks > raw_straight
     assert raw_candles > raw_straight
     assert raw_fs > raw_slow_straight
+
+
+def test_meter_estimator_jumps_holds_empty_tech_and_non_denser_clamp() -> None:
+    assert meter_estimator._compute_tech_rates([], [], 120.0) == (0.0, 0.0, 0.0, 0.0)
+    rows = [
+        ("0.0", "1001"),
+        ("0.5", "2000"),
+        ("1.0", "3000"),
+        ("1.5", "4000"),
+        ("2.0", "3000"),
+    ]
+    raw, count = meter_estimator._score_chart_raw_meter(rows, bpm=130.0)
+    assert count == 3
+    assert raw > 0.0
+
+    # Equal/fewer onsets with lower raw meter clamps up to previous difficulty meter.
+    meters = meter_estimator.estimate_pack_meters(
+        {
+            "Easy": _make_uniform_rows(300, 120.0, arrow="1001"),
+            "Medium": _make_uniform_rows(200, 120.0, arrow="1000"),
+        },
+        bpm=140.0,
+    )
+    assert meters["Medium"] == meters["Easy"]
