@@ -91,41 +91,55 @@ def _filter_transient_bpm_spikes(
     ]
     if not any(is_spike):
         return raw_segs
-    segs = [list(s) for s in raw_segs]
+    segs: list[tuple[int, int, float]] = [
+        (int(s_i), int(s_j), float(s_bpm)) for s_i, s_j, s_bpm in raw_segs
+    ]
     out: list[tuple[int, int, float]] = []
     idx = 0
     n_segs = len(segs)
+    min_plat = int(min_plateau_beats)
     while idx < n_segs:
         if not is_spike[idx]:
-            s_i, s_j, s_bpm = segs[idx]
-            out.append((int(s_i), int(s_j), float(s_bpm)))
+            out.append(segs[idx])
             idx += 1
             continue
         run_end = idx
         while run_end < n_segs and is_spike[run_end]:
             run_end += 1
         if not out and run_end < n_segs:
-            # Project the first stable plateau backward so all plateau beats
-            # align to 0.0 ms error when anchored at bt[p_j].
-            _p_i, p_j, p_bpm = segs[run_end]
-            out.append((0, int(p_j), float(p_bpm)))
-            idx = run_end + 1
-            continue
-        seg_i = int(segs[idx][0])
-        seg_j = int(segs[run_end - 1][1])
+            p_i, p_j, p_bpm = segs[run_end]
+            if p_j - p_i >= min_plat:
+                # Project the first stable plateau backward so all plateau beats
+                # align to 0.0 ms error when anchored at bt[p_j].
+                out.append((0, p_j, p_bpm))
+                idx = run_end + 1
+                continue
+        seg_i = segs[idx][0]
+        seg_j = segs[run_end - 1][1]
         seg_bpm = _seg_bpm_from_times(bt, seg_i, seg_j)
         while seg_bpm > max_b:
-            if run_end < n_segs and segs[run_end][1] - segs[run_end][0] > 1:
-                seg_j += 1
-                segs[run_end][0] = seg_j
-                segs[run_end][2] = _seg_bpm_from_times(
-                    bt, int(segs[run_end][0]), int(segs[run_end][1])
-                )
-            elif out and out[-1][1] - out[-1][0] > 1:
-                p_i, p_j, _p_bpm = out[-1]
-                p_j -= 1
-                seg_i -= 1
-                out[-1] = (p_i, p_j, _seg_bpm_from_times(bt, p_i, p_j))
+            if run_end < n_segs:
+                r_i, r_j, _r_bpm = segs[run_end]
+                if r_j - r_i < min_plat:
+                    # Absorb short bracketing segment in full (e.g. 1-beat 77 BPM
+                    # in a 77<->370 ping-pong) so no raw > max_bpm survives.
+                    seg_j = r_j
+                    run_end += 1
+                else:
+                    seg_j += 1
+                    segs[run_end] = (
+                        seg_j,
+                        r_j,
+                        _seg_bpm_from_times(bt, seg_j, r_j),
+                    )
+            elif out:
+                p_i, p_j, _p_bpm = out.pop()
+                if p_j - p_i < min_plat:
+                    seg_i = p_i
+                else:
+                    p_j -= 1
+                    seg_i -= 1
+                    out.append((p_i, p_j, _seg_bpm_from_times(bt, p_i, p_j)))
             else:
                 break
             seg_bpm = _seg_bpm_from_times(bt, seg_i, seg_j)

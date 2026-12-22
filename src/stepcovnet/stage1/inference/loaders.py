@@ -711,6 +711,8 @@ def fold_bpm_to_octave(bpm: float, *, ref_bpm: float = 140.0) -> float:
         raise ValueError(f"ref_bpm must be positive finite, got {ref_bpm}")
     lo = ref * CANONICAL_OCTAVE_MIN_RATIO
     hi = ref * CANONICAL_OCTAVE_MAX_RATIO
+    if not (lo > 0.0 and hi > lo and np.isfinite(hi)):
+        raise ValueError(f"ref_bpm out of finite octave range: {ref_bpm}")
     while val < lo:
         val *= 2.0
     while val >= hi:

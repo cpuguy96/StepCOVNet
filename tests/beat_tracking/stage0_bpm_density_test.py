@@ -180,6 +180,53 @@ def test_sm_bpm_segments_preserves_beat_sync_across_spikes_and_ping_pongs() -> N
         < 0.005
     )
 
+    # 1-beat 77<->370 ping-pong cases (interior, leading, trailing, all-alternating)
+    # must leave zero >250 BPM segments and preserve exact post-spike beat sync.
+    def _bt_from_bpms(bpms: list[float]) -> np.ndarray:
+        return np.concatenate([[0.0], np.cumsum([60.0 / b for b in bpms])])
+
+    pp_int_segs = [
+        (0, 12, 120.0),
+        (12, 13, 77.0),
+        (13, 15, 370.0),
+        (15, 16, 77.0),
+        (16, 28, 120.0),
+    ]
+    pp_int_bt = _bt_from_bpms(
+        [120.0] * 12 + [77.0] + [370.0] * 2 + [77.0] + [120.0] * 12
+    )
+    pp_int_out = beat_grid._filter_transient_bpm_spikes(pp_int_segs, pp_int_bt)
+    assert all(b <= 250.0 for _, _, b in pp_int_out)
+
+    pp_lead_segs = [(0, 1, 370.0), (1, 2, 77.0), (2, 14, 120.0)]
+    pp_lead_bt = _bt_from_bpms([370.0, 77.0] + [120.0] * 12)
+    pp_lead_out = beat_grid._filter_transient_bpm_spikes(pp_lead_segs, pp_lead_bt)
+    assert all(b <= 250.0 for _, _, b in pp_lead_out)
+
+    pp_alt_segs = [(0, 1, 77.0), (1, 2, 370.0), (2, 3, 77.0), (3, 4, 370.0)]
+    pp_alt_bt = _bt_from_bpms([77.0, 370.0, 77.0, 370.0])
+    pp_alt_out = beat_grid._filter_transient_bpm_spikes(pp_alt_segs, pp_alt_bt)
+    assert all(b <= 250.0 for _, _, b in pp_alt_out)
+    assert pp_alt_out[-1][1] == 4
+
+    # Interior spike peeling 1 beat from a long right plateau (>= 4 beats).
+    peel_segs = [(0, 1, 370.0), (1, 2, 77.0), (2, 3, 370.0), (3, 15, 120.0)]
+    peel_bt = _bt_from_bpms([370.0, 77.0, 370.0] + [120.0] * 12)
+    peel_out = beat_grid._filter_transient_bpm_spikes(peel_segs, peel_bt)
+    assert all(b <= 250.0 for _, _, b in peel_out)
+
+    # Trailing spike peeling 1 beat from a long left plateau (>= 4 beats).
+    tr_segs = [(0, 12, 120.0), (12, 14, 370.0)]
+    tr_bt = _bt_from_bpms([120.0] * 12 + [370.0] * 2)
+    tr_out = beat_grid._filter_transient_bpm_spikes(tr_segs, tr_bt)
+    assert all(b <= 250.0 for _, _, b in tr_out)
+
+    # Trailing spike absorbing a short left neighbor (< 4 beats) in full.
+    tr_short_segs = [(0, 12, 120.0), (12, 13, 77.0), (13, 15, 370.0)]
+    tr_short_bt = _bt_from_bpms([120.0] * 12 + [77.0] + [370.0] * 2)
+    tr_short_out = beat_grid._filter_transient_bpm_spikes(tr_short_segs, tr_short_bt)
+    assert all(b <= 250.0 for _, _, b in tr_short_out)
+
     # Unexpandable all-spike short run hits safe break without looping.
     tiny_bt = np.array([0.0, 0.2, 0.4], dtype=np.float64)
     tiny_out = beat_grid._filter_transient_bpm_spikes(
@@ -226,10 +273,32 @@ def test_has_sustained_local_drift_and_regularize_preservation() -> None:
     assert reg_grid.has_sustained_local_drift(
         np.array([0.0, -0.07, -0.08, -0.07, -0.09, -0.08, -0.07, 0.0])
     )
-    # Rapid ritardando crossing ±0.5*ibi wraps raw residuals, yet unwrap detects drift.
+    # Rapid ritardando crossing ±0.5*ibi wraps raw residuals, yet smooth step keeps run alive.
     rit_resid = np.array([0.0, 0.12, 0.18, 0.24, -0.20, -0.14, -0.08], dtype=np.float64)
     assert not drift.has_sustained_local_drift(rit_resid, ibi_sec=None)
     assert drift.has_sustained_local_drift(rit_resid, ibi_sec=0.5)
+    # Sign flip caused by zero-crossing jitter (not a wrap boundary) resets run.
+    assert not drift.has_sustained_local_drift(
+        np.array([0.08, 0.08, 0.08, -0.08, -0.08, -0.08], dtype=np.float64),
+        ibi_sec=0.5,
+    )
+
+    # Single spurious half-beat in a steady 80-beat song (+15 ms jitter) must NOT latch
+    # drift detection and must still regularize cleanly to 120 BPM.
+    rng = np.random.default_rng(7)
+    bt_spur = np.arange(80, dtype=np.float64) * 0.5 + rng.uniform(-0.015, 0.015, 80)
+    bt_spur = np.sort(np.insert(bt_spur, 40, 40 * 0.5 + 0.26))
+    g_spur = beat_grid.BeatGrid(
+        beat_times=bt_spur,
+        downbeat_times=bt_spur[::4],
+        bpm=120.0,
+        tracker=beat_grid.TRACKER_BEAT_THIS,
+    )
+    reg_spur = reg_grid.regularize_beat_grid(
+        g_spur, inlier_tol_sec=0.035, min_inlier_fraction=0.85
+    )
+    assert reg_spur is not g_spur
+    assert np.isclose(reg_spur.bpm, 120.0, atol=0.5)
 
     # Minor 4-beat +45 ms jitter on a 95%-inlier constant-tempo song STILL regularizes.
     bt_jitter = np.arange(80, dtype=np.float64) * 0.5
@@ -388,6 +457,9 @@ def test_octave_invariant_density_and_density_bpm_override() -> None:
             loaders.DEFAULT_DIFFICULTY_PACK[0].resolve_target_density(
                 120.0, density_bpm=bad
             )
+    for bad_ref in (1.5e308, 5e-324):
+        with pytest.raises(ValueError, match="out of finite octave range"):
+            loaders.fold_bpm_to_octave(120.0, ref_bpm=bad_ref)
 
     assert np.isclose(
         loaders.fold_bpm_to_octave(95.0, ref_bpm=140.0),
