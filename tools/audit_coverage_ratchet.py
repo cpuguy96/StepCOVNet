@@ -15,6 +15,7 @@ from __future__ import annotations
 import argparse
 import dataclasses
 import json
+import os
 import pathlib
 import re
 import sys
@@ -317,8 +318,14 @@ def main(argv: list[str] | None = None) -> int:
     )
     if report.failures:
         print("\n[COVERAGE-RATCHET FAILURE]", file=sys.stderr)
+        emit_gha = os.environ.get("GITHUB_ACTIONS") == "true"
         for msg in report.failures:
             print(f"  {msg}", file=sys.stderr)
+            if emit_gha:
+                escaped = (
+                    msg.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+                )
+                print(f"::error title=Coverage ratchet::{escaped}")
         return 1
     return 0
 

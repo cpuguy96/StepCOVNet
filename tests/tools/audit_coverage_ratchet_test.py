@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import json
+import os
 import pathlib
 import tempfile
+from unittest import mock
 
 from tools import audit_coverage_ratchet
 
@@ -174,15 +176,28 @@ def test_cli_missing_xml_pass_and_fail(capsys) -> None:
                 "</lines></class>"
             ),
         )
-        assert (
-            audit_coverage_ratchet.main(
-                ["--coverage-xml", str(bad_xml), "--config", str(cfg_path)]
+        with mock.patch.dict(os.environ, {"GITHUB_ACTIONS": "false"}):
+            assert (
+                audit_coverage_ratchet.main(
+                    ["--coverage-xml", str(bad_xml), "--config", str(cfg_path)]
+                )
+                == 1
             )
-            == 1
-        )
-        err = capsys.readouterr().err
-        assert "[COVERAGE-RATCHET FAILURE]" in err
-        assert "missed lines [2]" in err
+        captured_no_gha = capsys.readouterr()
+        assert "::error title=Coverage ratchet::" not in captured_no_gha.out
+
+        with mock.patch.dict(os.environ, {"GITHUB_ACTIONS": "true"}):
+            assert (
+                audit_coverage_ratchet.main(
+                    ["--coverage-xml", str(bad_xml), "--config", str(cfg_path)]
+                )
+                == 1
+            )
+        captured = capsys.readouterr()
+        assert "::error title=Coverage ratchet::" in captured.out
+        assert "50.00%25" in captured.out
+        assert "[COVERAGE-RATCHET FAILURE]" in captured.err
+        assert "missed lines [2]" in captured.err
 
         empty_xml = _write_xml(root / "empty.xml", "")
         assert (
