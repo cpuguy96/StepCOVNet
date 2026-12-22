@@ -105,6 +105,12 @@ from stepcovnet.stage1.inference.loaders import (
     resolve_member_subslot_offset_loss_weight,
     validate_subslot_offset_scale,
 )
+from stepcovnet.stage1.inference.phrase_consistency import (
+    DEFAULT_PHRASE_LAGS,
+    DEFAULT_PHRASE_SIM_THRESHOLD,
+    apply_phrase_consistency_to_slot_probs,
+    validate_s1_phrase_consistency,
+)
 from stepcovnet.stage1.inference.predict_audio import (
     predict_itgpt_onsets_from_audio,
     predict_itgpt_pack_from_audio,
@@ -123,6 +129,8 @@ from stepcovnet.stage1.inference.vocal_boost import (
 
 __all__ = [
     "DEFAULT_DIFFICULTY_PACK",
+    "DEFAULT_PHRASE_LAGS",
+    "DEFAULT_PHRASE_SIM_THRESHOLD",
     "DifficultyPreset",
     "OnsetEnsembleModelWrapper",
     "SLOTS_8TH",
@@ -132,6 +140,7 @@ __all__ = [
     "SLOW_BPM_32ND_UNLOCK_THRESHOLD",
     "align_inputs_to_downbeat_phase",
     "apply_beat_trim_or_pad",
+    "apply_phrase_consistency_to_slot_probs",
     "apply_riff_boost_to_slot_probs",
     "apply_silence_and_quiet_gates",
     "apply_vocal_boost_to_slot_probs",
@@ -216,6 +225,7 @@ __all__ = [
     "validate_s1_beat_card_weight",
     "validate_s1_blend_and_hmm",
     "validate_s1_density_clamp_and_nms",
+    "validate_s1_phrase_consistency",
     "validate_s1_quiet_gate",
     "validate_s1_riff_boost",
     "validate_s1_vocal_boost",

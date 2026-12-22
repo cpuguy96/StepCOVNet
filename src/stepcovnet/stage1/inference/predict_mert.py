@@ -18,6 +18,7 @@ from stepcovnet.stage1.inference import (
     ensemble,
     hmm_params,
     loaders,
+    phrase_consistency,
     riff_boost,
     vocal_boost,
 )
@@ -71,6 +72,8 @@ def predict_itgpt_onsets_for_mert(
     rms_env: tuple[np.ndarray, np.ndarray, float] | None = None,
     s1_riff_boost: float = 0.0,
     s1_vocal_boost: float = 0.0,
+    s1_phrase_consistency_alpha: float = 0.0,
+    s1_phrase_consistency_sim_threshold: float = phrase_consistency.DEFAULT_PHRASE_SIM_THRESHOLD,
     beat_stems48: np.ndarray | None = None,
 ) -> np.ndarray:
     """Run ITGPT slot prediction and timestamp decoding on precomputed beat MERT.
@@ -158,6 +161,9 @@ def predict_itgpt_onsets_for_mert(
     )
     riff_boost_strength = riff_boost.validate_s1_riff_boost(s1_riff_boost)
     vocal_boost_strength = vocal_boost.validate_s1_vocal_boost(s1_vocal_boost)
+    phrase_alpha, phrase_sim_thr = phrase_consistency.validate_s1_phrase_consistency(
+        s1_phrase_consistency_alpha, s1_phrase_consistency_sim_threshold
+    )
     resolved_hmm_params = (
         hmm_params.resolve_stage1_beat_hmm_params(
             itgpt_model,
@@ -603,6 +609,13 @@ def predict_itgpt_onsets_for_mert(
             target_density=target_density,
             bpm=float(grid.bpm),
             allowed_slots=eff_allowed_slots,
+        )
+    if phrase_alpha > 0.0:
+        probs = phrase_consistency.apply_phrase_consistency_to_slot_probs(
+            probs,
+            beat_mert,
+            alpha=phrase_alpha,
+            sim_threshold=phrase_sim_thr,
         )
     onset_times = decoding.decode_probs_with_fallback(
         probs,

@@ -88,6 +88,8 @@ def compute_onset_fingerprint(
     s1_density_clamp_band: float = 0.0,
     s1_density_clamp_max_shift: float = 0.8,
     s1_gap4_nms_prob_cap: float = 0.0,
+    s1_phrase_consistency_alpha: float = 0.0,
+    s1_phrase_consistency_sim_threshold: float = 0.85,
     s1_quiet_rel_db: float | None = None,
     s1_quiet_window_sec: float = 0.25,
     struct_bar_flags: list[bool] | None = None,
@@ -146,6 +148,12 @@ def compute_onset_fingerprint(
     gap4_cap = float(s1_gap4_nms_prob_cap)
     if gap4_cap != 0.0:
         payload["s1_gap4_nms_prob_cap"] = gap4_cap
+    phrase_alpha = float(s1_phrase_consistency_alpha)
+    if phrase_alpha != 0.0:
+        payload["s1_phrase_consistency_alpha"] = phrase_alpha
+        payload["s1_phrase_consistency_sim_threshold"] = float(
+            s1_phrase_consistency_sim_threshold
+        )
     if s1_quiet_rel_db is not None:
         payload["s1_quiet_rel_db"] = float(s1_quiet_rel_db)
         payload["s1_quiet_window_sec"] = float(s1_quiet_window_sec)
@@ -174,6 +182,8 @@ def validate_decoding_knobs(
     s1_density_clamp_band: float = 0.0,
     s1_density_clamp_max_shift: float = 0.8,
     s1_gap4_nms_prob_cap: float = 0.0,
+    s1_phrase_consistency_alpha: float = 0.0,
+    s1_phrase_consistency_sim_threshold: float = 0.85,
     s1_quiet_rel_db: float | None = None,
     s1_quiet_window_sec: float = 0.25,
     hold_lookahead: int = 0,
@@ -222,6 +232,10 @@ def validate_decoding_knobs(
         s1_density_clamp_band,
         s1_density_clamp_max_shift,
         s1_gap4_nms_prob_cap,
+    )
+    stage1_inference.validate_s1_phrase_consistency(
+        s1_phrase_consistency_alpha,
+        s1_phrase_consistency_sim_threshold,
     )
     stage1_inference.validate_s1_quiet_gate(s1_quiet_rel_db, s1_quiet_window_sec)
     alpha_f = float(alpha)
@@ -355,6 +369,12 @@ def validate_cli_args(
                 getattr(args, "s1_density_clamp_max_shift", 0.8)
             ),
             s1_gap4_nms_prob_cap=float(getattr(args, "s1_gap4_nms_prob_cap", 0.0)),
+            s1_phrase_consistency_alpha=float(
+                getattr(args, "s1_phrase_consistency_alpha", 0.0)
+            ),
+            s1_phrase_consistency_sim_threshold=float(
+                getattr(args, "s1_phrase_consistency_sim_threshold", 0.85)
+            ),
             s1_quiet_rel_db=(None if raw_q_db is None else float(raw_q_db)),
             s1_quiet_window_sec=float(getattr(args, "s1_quiet_window_sec", 0.25)),
             hold_lookahead=int(getattr(args, "selection_hold_lookahead", 0)),
@@ -538,6 +558,8 @@ def load_sweep_configs(
             s1_density_clamp_band=cfg.s1_density_clamp_band,
             s1_density_clamp_max_shift=cfg.s1_density_clamp_max_shift,
             s1_gap4_nms_prob_cap=cfg.s1_gap4_nms_prob_cap,
+            s1_phrase_consistency_alpha=cfg.s1_phrase_consistency_alpha,
+            s1_phrase_consistency_sim_threshold=cfg.s1_phrase_consistency_sim_threshold,
             s1_quiet_rel_db=cfg.s1_quiet_rel_db,
             s1_quiet_window_sec=cfg.s1_quiet_window_sec,
             hold_lookahead=cfg.selection_hold_lookahead,

@@ -227,6 +227,8 @@ class E2eDecodingConfig:
     s1_density_clamp_band: float = 0.0
     s1_density_clamp_max_shift: float = 0.8
     s1_gap4_nms_prob_cap: float = 0.0
+    s1_phrase_consistency_alpha: float = 0.0
+    s1_phrase_consistency_sim_threshold: float = 0.85
     s1_quiet_rel_db: float | None = None
     s1_quiet_window_sec: float = 0.25
     use_mert_cache: bool = True

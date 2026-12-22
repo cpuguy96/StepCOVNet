@@ -297,7 +297,7 @@ def run_rclone_transfer(
             str(max(1, int(transfers))),
             "--checkers",
             "8",
-            "--fast-list",
+            "--no-traverse",
             "--stats-one-line",
             "--stats",
             "10s",

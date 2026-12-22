@@ -24,6 +24,7 @@ from stepcovnet.stage1.inference import (
     ensemble,
     hmm_params,
     loaders,
+    phrase_consistency,
     predict_mert,
     riff_boost,
     vocal_boost,
@@ -70,6 +71,8 @@ def predict_itgpt_onsets_from_audio(
     s1_quiet_window_sec: float = 0.25,
     s1_riff_boost: float = 0.0,
     s1_vocal_boost: float = 0.0,
+    s1_phrase_consistency_alpha: float = 0.0,
+    s1_phrase_consistency_sim_threshold: float = phrase_consistency.DEFAULT_PHRASE_SIM_THRESHOLD,
 ) -> tuple[np.ndarray, beat_grid_mod.BeatGrid]:
     """Run Beat This! + MERT + ITGPT-MERT onset placement on raw audio.
 
@@ -119,6 +122,9 @@ def predict_itgpt_onsets_from_audio(
     )
     riff_boost_strength = riff_boost.validate_s1_riff_boost(s1_riff_boost)
     vocal_boost_strength = vocal_boost.validate_s1_vocal_boost(s1_vocal_boost)
+    phrase_alpha, phrase_sim_thr = phrase_consistency.validate_s1_phrase_consistency(
+        s1_phrase_consistency_alpha, s1_phrase_consistency_sim_threshold
+    )
     resolved_hmm_params = (
         hmm_params.resolve_stage1_beat_hmm_params(
             itgpt_model,
@@ -284,6 +290,9 @@ def predict_itgpt_onsets_from_audio(
     if vocal_boost_strength > 0.0 and beat_stems48 is not None:
         predict_fn_kw["s1_vocal_boost"] = vocal_boost_strength
         predict_fn_kw["beat_stems48"] = beat_stems48
+    if phrase_alpha > 0.0:
+        predict_fn_kw["s1_phrase_consistency_alpha"] = phrase_alpha
+        predict_fn_kw["s1_phrase_consistency_sim_threshold"] = phrase_sim_thr
     onset_times = runtime.facade.resolve_facade_hook(
         "stepcovnet.stage1.inference",
         "predict_itgpt_onsets_for_mert",
@@ -347,6 +356,8 @@ def predict_itgpt_pack_from_audio(
     s1_quiet_window_sec: float = 0.25,
     s1_riff_boost: float = 0.0,
     s1_vocal_boost: float = 0.0,
+    s1_phrase_consistency_alpha: float = 0.0,
+    s1_phrase_consistency_sim_threshold: float = phrase_consistency.DEFAULT_PHRASE_SIM_THRESHOLD,
     use_audio_density_prior: bool = True,
     out_target_densities: dict[str, float] | None = None,
 ) -> tuple[dict[str, np.ndarray], beat_grid_mod.BeatGrid]:
@@ -395,6 +406,9 @@ def predict_itgpt_pack_from_audio(
     )
     riff_boost_strength = riff_boost.validate_s1_riff_boost(s1_riff_boost)
     vocal_boost_strength = vocal_boost.validate_s1_vocal_boost(s1_vocal_boost)
+    phrase_alpha, phrase_sim_thr = phrase_consistency.validate_s1_phrase_consistency(
+        s1_phrase_consistency_alpha, s1_phrase_consistency_sim_threshold
+    )
     resolved_hmm_params = (
         hmm_params.resolve_stage1_beat_hmm_params(
             itgpt_model,
@@ -1050,6 +1064,14 @@ def predict_itgpt_pack_from_audio(
                     target_density=preset.resolve_target_density(adj_grid.bpm),
                     bpm=float(adj_grid.bpm),
                     allowed_slots=eff_allowed_slots,
+                )
+                probs_per_preset[p_idx] = probs
+            if phrase_alpha > 0.0:
+                probs = phrase_consistency.apply_phrase_consistency_to_slot_probs(
+                    probs,
+                    adj_beat_mert,
+                    alpha=phrase_alpha,
+                    sim_threshold=phrase_sim_thr,
                 )
                 probs_per_preset[p_idx] = probs
             preset_offsets = (
