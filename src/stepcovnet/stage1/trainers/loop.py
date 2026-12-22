@@ -451,7 +451,9 @@ def train_placement(
     chart_weights_arr: np.ndarray | None = None
     if experiment.run.density_subdiv_chart_sampling:
         chart_weights_arr = datasets_mod.compute_density_subdiv_chart_weights(
-            train_charts
+            train_charts,
+            subdiv_32nd_mult=float(experiment.run.subdiv_32nd_chart_mult),
+            high_density_mult=float(experiment.run.high_density_chart_mult),
         )
     if float(experiment.run.acoustic_balance_power) > 0.0:
         acoustic_w = datasets_mod.compute_acoustic_balanced_chart_weights(

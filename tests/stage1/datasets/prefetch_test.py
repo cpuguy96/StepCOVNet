@@ -68,6 +68,37 @@ def test_prefetch_edge_cases_and_weight_validation(tmp_path) -> None:
     w = prefetch.compute_density_subdiv_chart_weights([ch_24])  # type: ignore[list-item]
     assert float(w[0]) == 4.0
 
+    # Opt-in 32nd-rich and high-density (>= 2.8 spb) climax multipliers + bad mults.
+    for bad in (0.0, -1.0, float("nan"), float("inf")):
+        with pytest.raises(ValueError, match="positive finite"):
+            prefetch.compute_density_subdiv_chart_weights(
+                [ch_24],  # type: ignore[list-item]
+                subdiv_32nd_mult=bad,
+            )
+        with pytest.raises(ValueError, match="positive finite"):
+            prefetch.compute_density_subdiv_chart_weights(
+                [ch_24],  # type: ignore[list-item]
+                high_density_mult=bad,
+            )
+    slots_32nd_hi = np.zeros((4, 48), dtype=np.float32)
+    # 12 steps across 4 beats => 3.0 spb (>= 2.8), includes 32nd slot.
+    slots_32nd_hi[:, (0, 12, 24)] = 1.0
+    slots_32nd_hi[0, constants.INDICES_32ND[0]] = 1.0
+    ch_32_hi = types.SimpleNamespace(n_beats=4, slots=slots_32nd_hi)
+    w_opt = prefetch.compute_density_subdiv_chart_weights(
+        [ch_32_hi],  # type: ignore[list-item]
+        subdiv_32nd_mult=1.75,
+        high_density_mult=1.5,
+    )
+    assert np.isclose(float(w_opt[0]), 1.75 * 1.5)
+    # Plain chart with no 32nds and density < 2.8 leaves opt-in weights at 1.0.
+    w_plain = prefetch.compute_density_subdiv_chart_weights(
+        [ch_24],  # type: ignore[list-item]
+        subdiv_32nd_mult=1.75,
+        high_density_mult=1.5,
+    )
+    assert float(w_plain[0]) == 4.0
+
     # compute_acoustic_balanced_chart_weights errors & eager/3D/missing/bad-ssl/dup-song
     with pytest.raises(ValueError, match="non-empty"):
         prefetch.compute_acoustic_balanced_chart_weights([])
