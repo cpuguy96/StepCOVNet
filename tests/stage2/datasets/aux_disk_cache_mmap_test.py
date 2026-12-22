@@ -1215,3 +1215,74 @@ def test_save_cached_aux_prunes_stale_bundles_and_honors_xdg_cache_home(
         need_pooled=False,
     )
     assert c_hit is True and p_hit is True
+
+    # Same-key shrinking stale replacement (stale_bytes > incoming pooled_nbytes)
+    # must succeed when incoming fits max_cache_bytes, and OSError after stale
+    # unlink must re-sync the dir-size tracker rather than staying inflated.
+    shrink_dir = tmp_path / "shrink_cache"
+    shrink_dir.mkdir()
+    shrink_pooled = shrink_dir / "samekey.pooled.npy"
+    shrink_pooled.write_bytes(b"s" * 2048)
+    os.utime(shrink_pooled, (old_ts, old_ts))
+    disk_cache.reset_dir_size_tracker()
+    # Incoming pooled for 4 steps (~1000 bytes) fits 1500 B budget even though
+    # existing stale file is 2048 B (> budget).
+    tight_gib = str(1500 / float(1024**3))
+    with (
+        mock.patch.object(
+            aux_disk_cache.shutil, "disk_usage", return_value=fake_usage, autospec=True
+        ),
+        mock.patch.dict(
+            os.environ,
+            {aux_disk_cache.AUX_CACHE_MAX_GIB_ENV_VAR: tight_gib},
+        ),
+    ):
+        _, shrink_saved = aux_disk_cache.save_cached_aux(
+            shrink_dir,
+            "samekey",
+            [_make_chart(4)],
+            ds_cfg,
+            motif_k=4,
+            need_pooled=True,
+        )
+    assert shrink_saved is True
+    assert shrink_pooled.is_file()
+    assert shrink_pooled.stat().st_size < 2048
+
+    # Stale replacement write failure (OSError after unlink) must re-sync tracker.
+    fail_dir = tmp_path / "fail_cache"
+    fail_dir.mkdir()
+    fail_pooled = fail_dir / "failkey.pooled.npy"
+    fail_pooled.write_bytes(b"f" * 2048)
+    os.utime(fail_pooled, (old_ts, old_ts))
+    disk_cache.reset_dir_size_tracker()
+    with (
+        mock.patch.object(
+            aux_disk_cache.shutil, "disk_usage", return_value=fake_usage, autospec=True
+        ),
+        mock.patch.object(
+            aux_disk_cache.np_format,
+            "write_array_header_2_0",
+            side_effect=OSError("disk error"),
+            autospec=True,
+        ),
+        mock.patch.dict(
+            os.environ,
+            {aux_disk_cache.AUX_CACHE_MAX_GIB_ENV_VAR: budget_gib},
+        ),
+    ):
+        _, fail_saved = aux_disk_cache.save_cached_aux(
+            fail_dir,
+            "failkey",
+            [_make_chart(4)],
+            ds_cfg,
+            motif_k=4,
+            need_pooled=True,
+        )
+    assert fail_saved is False
+    assert not fail_pooled.exists()
+    tracked_key = disk_cache._tracker_key(fail_dir, (".core.npz", ".pooled.npy"))
+    tracked_bytes, _ = disk_cache._DIR_SIZE_TRACKER[tracked_key]
+    assert tracked_bytes == disk_cache.measure_dir_bytes(
+        fail_dir, suffixes=(".core.npz", ".pooled.npy")
+    )

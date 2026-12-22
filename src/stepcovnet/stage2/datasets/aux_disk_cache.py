@@ -473,11 +473,13 @@ def save_cached_aux(
                     pooled_nbytes = (
                         total_rows * int(np.prod(tail_shape)) * out_dtype.itemsize
                     )
+                    stale_bytes = disk_cache.safe_file_size(pooled_path) if stale else 0
+                    effective_max_bytes = max_cache_bytes + stale_bytes
                     fits_budget = False
                     if pooled_nbytes <= max_cache_bytes:
                         disk_cache.enforce_disk_cache_budget(
                             cache_dir,
-                            max_bytes=max(0, max_cache_bytes - pooled_nbytes),
+                            max_bytes=max(0, effective_max_bytes - pooled_nbytes),
                             suffixes=_AUX_CACHE_SUFFIXES,
                             protected_filenames=(core_path, pooled_path),
                         )
@@ -492,7 +494,7 @@ def save_cached_aux(
                             cache_dir,
                             pooled_nbytes,
                             min_free_bytes=MIN_POOLED_CACHE_FREE_BYTES,
-                            max_bytes=max_cache_bytes,
+                            max_bytes=effective_max_bytes,
                             suffixes=_AUX_CACHE_SUFFIXES,
                             free_bytes=free_bytes,
                         )
@@ -519,11 +521,17 @@ def save_cached_aux(
                                         )
 
                             _atomic_write(pooled_path, _stream_pooled)
-                            disk_cache.record_cache_write(
-                                cache_dir,
-                                disk_cache.safe_file_size(pooled_path) or pooled_nbytes,
-                                suffixes=_AUX_CACHE_SUFFIXES,
-                            )
+                            if stale:
+                                disk_cache.measure_dir_bytes(
+                                    cache_dir, suffixes=_AUX_CACHE_SUFFIXES
+                                )
+                            else:
+                                disk_cache.record_cache_write(
+                                    cache_dir,
+                                    disk_cache.safe_file_size(pooled_path)
+                                    or pooled_nbytes,
+                                    suffixes=_AUX_CACHE_SUFFIXES,
+                                )
                             pooled_saved = True
                             if _should_mmap_pooled(
                                 pooled_path,
@@ -544,6 +552,10 @@ def save_cached_aux(
                                 _malloc_trim()
                         except OSError:
                             pooled_saved = False
+                            if stale:
+                                disk_cache.measure_dir_bytes(
+                                    cache_dir, suffixes=_AUX_CACHE_SUFFIXES
+                                )
     if core_saved and not pooled_saved:
         disk_cache.enforce_disk_cache_budget(
             cache_dir,
