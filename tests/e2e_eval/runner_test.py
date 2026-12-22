@@ -49,9 +49,6 @@ class RunnerTest(unittest.TestCase):
             song_audio=None,
             song_audio_map=None,
         )
-        decoded = [
-            (np.array([0.5, 1.0], dtype=np.float64), np.array([1, 4], dtype=np.int64))
-        ]
         with (
             mock.patch.object(
                 generator,
@@ -62,7 +59,13 @@ class RunnerTest(unittest.TestCase):
             mock.patch.object(
                 generator,
                 "decode_pack_arrows_for_onsets",
-                return_value=decoded,
+                side_effect=lambda specs, **_kw: [
+                    (
+                        np.array([0.5, 1.0], dtype=np.float64),
+                        np.array([1, 4], dtype=np.int64),
+                    )
+                    for _ in specs
+                ],
                 autospec=True,
             ),
             mock.patch.object(
@@ -434,9 +437,6 @@ class RunnerTest(unittest.TestCase):
             song_audio=None,
             song_audio_map=None,
         )
-        decoded = [
-            (np.array([0.5, 1.0], dtype=np.float64), np.array([1, 4], dtype=np.int64))
-        ]
         cfg = types.E2eDecodingConfig(
             s1_quiet_rel_db=-18.0,
             s1_quiet_window_sec=0.35,
@@ -465,7 +465,13 @@ class RunnerTest(unittest.TestCase):
             mock.patch.object(
                 generator,
                 "decode_pack_arrows_for_onsets",
-                return_value=decoded,
+                side_effect=lambda specs, **_kw: [
+                    (
+                        np.array([0.5, 1.0], dtype=np.float64),
+                        np.array([1, 4], dtype=np.int64),
+                    )
+                    for _ in specs
+                ],
                 autospec=True,
             ),
         ):
@@ -589,4 +595,246 @@ class RunnerTest(unittest.TestCase):
                 events,
                 ["offload_arrow", "release_ssl:True", f"restore_arrow:{cuda_dev}"],
                 msg=fn_name,
+            )
+
+    def test_runner_validation_cuda_phase1_to_phase2_and_silence_fp_failure(
+        self,
+    ) -> None:
+        grid = beat_tracking.BeatGrid(
+            beat_times=np.arange(0.0, 2.5, 0.5, dtype=np.float64),
+            downbeat_times=np.array([0.0], dtype=np.float64),
+            bpm=120.0,
+            tracker="oracle",
+        )
+        chart = types.E2eChartGroundTruth(
+            song_key="pack/s",
+            normalized_id="s",
+            difficulty="challenge",
+            meter=10,
+            gt_times_sec=np.array([0.5, 1.0], dtype=np.float64),
+            gt_arrow_codes=np.array([1, 4], dtype=np.int64),
+            n_gt_beats=5,
+            target_density=0.5,
+            gt_beats=np.array([1.0, 2.0], dtype=np.float64),
+        )
+        song = types.E2eSongGroup(
+            song_key="pack/s",
+            normalized_id="s",
+            audio_path="s.ogg",
+            oracle_grid=grid,
+            gt_bpm=120.0,
+            charts=(chart,),
+        )
+        preloaded = generator.PreloadedSelectionAudio(
+            sel_pair=None, sel_ens=None, song_audio=None, song_audio_map=None
+        )
+        # Validation errors on evaluate_e2e_pipeline & evaluate_e2e_decoding_sweep.
+        with self.assertRaisesRegex(ValueError, "at least one mode"):
+            runner.evaluate_e2e_pipeline([song], object(), object(), modes=())
+        with self.assertRaisesRegex(ValueError, "Unsupported mode"):
+            runner.evaluate_e2e_pipeline([song], object(), object(), modes=("bad",))
+        with self.assertRaisesRegex(ValueError, "at least one config"):
+            runner.evaluate_e2e_decoding_sweep([song], object(), object(), [])
+        with self.assertRaisesRegex(ValueError, "at least one mode"):
+            runner.evaluate_e2e_decoding_sweep(
+                [song], object(), object(), [types.E2eDecodingConfig()], modes=()
+            )
+        with self.assertRaisesRegex(ValueError, "Unsupported mode"):
+            runner.evaluate_e2e_decoding_sweep(
+                [song], object(), object(), [types.E2eDecodingConfig()], modes=("bad",)
+            )
+
+        # Full CUDA happy path + joint_rerank_lambda > 0 + silence_fp FAIL.
+        cuda_dev = torch.device("cuda", 0)
+        with (
+            mock.patch.object(
+                runtime, "resolve_device", return_value=cuda_dev, autospec=True
+            ),
+            mock.patch.object(
+                stage_helpers,
+                "set_arrow_model_device",
+                return_value=True,
+                autospec=True,
+            ) as mock_set_arrow,
+            mock.patch.object(
+                stage_helpers, "set_onset_model_device", autospec=True
+            ) as mock_set_onset,
+            mock.patch.object(
+                stage_helpers, "release_beat_this_cuda_cache", autospec=True
+            ),
+            mock.patch.object(
+                stage_helpers, "release_hdemucs_cuda_cache", autospec=True
+            ),
+            mock.patch.object(
+                ssl_features, "release_cached_ssl_models", return_value=0, autospec=True
+            ),
+            mock.patch(
+                "stepcovnet.e2e_eval.watchdog.release_cuda_stage_cache", autospec=True
+            ),
+            mock.patch.object(
+                stage_helpers,
+                "resolve_phase1_for_songs",
+                return_value=[
+                    (
+                        song,
+                        {types.MODE_E2E: grid},
+                        {types.MODE_E2E: [np.array([0.5, 1.0], dtype=np.float64)]},
+                    )
+                ],
+                autospec=True,
+            ),
+            mock.patch.object(
+                runner.aggregation,
+                "aggregate_mode_results",
+                side_effect=[
+                    {"guardrail_failures": ["silence_fp"], "guardrails_pass": False},
+                    {"guardrail_failures": ["other"], "guardrails_pass": True},
+                    {"guardrail_failures": ["other"], "guardrails_pass": True},
+                    {"guardrail_failures": ["other"], "guardrails_pass": True},
+                ],
+                autospec=True,
+            ),
+            mock.patch.object(
+                runner.diagnostics,
+                "check_stage1_silence_fp",
+                return_value={"checked": True, "silence_n_pred": 3, "passed": False},
+                autospec=True,
+            ),
+            mock.patch.object(
+                generator,
+                "preload_selection_audio_for_song",
+                return_value=preloaded,
+                autospec=True,
+            ),
+            mock.patch.object(
+                generator,
+                "decode_pack_arrows_for_onsets",
+                side_effect=lambda specs, **_kw: [
+                    (
+                        np.array([0.5, 1.0], dtype=np.float64),
+                        np.array([1, 4], dtype=np.int64),
+                    )
+                    for _ in specs
+                ],
+                autospec=True,
+            ),
+            mock.patch.object(
+                runner.stage1_inference,
+                "resolve_stage1_beat_hmm_params",
+                return_value=None,
+                autospec=True,
+            ),
+        ):
+            rep = runner.evaluate_e2e_pipeline(
+                [song],
+                onset_model=object(),
+                arrow_model=object(),
+                modes=(types.MODE_E2E,),
+                decoding=types.E2eDecodingConfig(
+                    joint_rerank_lambda=0.3, s1_beat_hmm_alpha=0.2
+                ),
+                check_silence_fp=True,
+                device="cuda",
+            )
+            self.assertIn(
+                "silence_fp", rep["modes"][types.MODE_E2E]["guardrail_failures"]
+            )
+            self.assertFalse(rep["modes"][types.MODE_E2E]["guardrails_pass"])
+            rep2 = runner.evaluate_e2e_pipeline(
+                [song],
+                onset_model=object(),
+                arrow_model=object(),
+                modes=(types.MODE_E2E,),
+                check_silence_fp=True,
+                device="cuda",
+            )
+            self.assertIn(
+                "silence_fp", rep2["modes"][types.MODE_E2E]["guardrail_failures"]
+            )
+            # Sweep CUDA happy path with offloaded Stage-1 restored in finally.
+            reps = runner.evaluate_e2e_decoding_sweep(
+                [song],
+                onset_model=object(),
+                arrow_model=object(),
+                decoding_configs=[
+                    types.E2eDecodingConfig(s1_beat_hmm_alpha=0.2),
+                    types.E2eDecodingConfig(selection_hold_bias=0.3),
+                ],
+                modes=(types.MODE_E2E,),
+                device="cuda",
+            )
+            self.assertEqual(len(reps), 2)
+            # Offload + restore arrow for pipeline & sweep, and onset CPU + restore in finally.
+            self.assertGreaterEqual(mock_set_arrow.call_count, 4)
+            self.assertGreaterEqual(mock_set_onset.call_count, 4)
+
+        # CUDA pipeline & sweep when set_arrow_model_device returns False (no release_cuda_stage_cache on offload).
+        with (
+            mock.patch.object(
+                runtime, "resolve_device", return_value=cuda_dev, autospec=True
+            ),
+            mock.patch.object(
+                stage_helpers,
+                "set_arrow_model_device",
+                return_value=False,
+                autospec=True,
+            ),
+            mock.patch.object(stage_helpers, "set_onset_model_device", autospec=True),
+            mock.patch.object(
+                stage_helpers, "release_beat_this_cuda_cache", autospec=True
+            ),
+            mock.patch.object(
+                stage_helpers, "release_hdemucs_cuda_cache", autospec=True
+            ),
+            mock.patch.object(
+                ssl_features, "release_cached_ssl_models", return_value=0, autospec=True
+            ),
+            mock.patch(
+                "stepcovnet.e2e_eval.watchdog.release_cuda_stage_cache", autospec=True
+            ),
+            mock.patch.object(
+                stage_helpers,
+                "resolve_phase1_for_songs",
+                return_value=[
+                    (
+                        song,
+                        {types.MODE_E2E: grid},
+                        {types.MODE_E2E: [np.array([0.5, 1.0], dtype=np.float64)]},
+                    )
+                ],
+                autospec=True,
+            ),
+            mock.patch.object(
+                generator,
+                "preload_selection_audio_for_song",
+                return_value=preloaded,
+                autospec=True,
+            ),
+            mock.patch.object(
+                generator,
+                "decode_pack_arrows_for_onsets",
+                side_effect=lambda specs, **_kw: [
+                    (
+                        np.array([0.5, 1.0], dtype=np.float64),
+                        np.array([1, 4], dtype=np.int64),
+                    )
+                    for _ in specs
+                ],
+                autospec=True,
+            ),
+        ):
+            runner.evaluate_e2e_pipeline(
+                [song],
+                onset_model=object(),
+                arrow_model=object(),
+                modes=(types.MODE_E2E,),
+                device="cuda",
+            )
+            runner.evaluate_e2e_decoding_sweep(
+                [song],
+                onset_model=object(),
+                arrow_model=object(),
+                decoding_configs=[types.E2eDecodingConfig()],
+                modes=(types.MODE_E2E,),
+                device="cuda",
             )

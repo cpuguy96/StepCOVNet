@@ -48,3 +48,13 @@ class TimingDiagnosticsModuleTest(unittest.TestCase):
         )
         self.assertIn("raw", res.conditions)
         self.assertAlmostEqual(res.conditions["raw"].micro_event_f1, 1.0, places=5)
+
+    def test_empty_edge_cases(self) -> None:
+        scores = np.array([[0.9, 0.2], [0.1, 0.8]], dtype=np.float64)
+        self.assertEqual(int(timing_diagnostics.top_k_mask_flat(scores, 0).sum()), 0)
+        tgt_zero = np.zeros_like(scores)
+        self.assertEqual(
+            int(timing_diagnostics.top_k_mask_per_beat(scores, tgt_zero).sum()), 0
+        )
+        empty = np.zeros((0, 48), dtype=np.float64)
+        self.assertEqual(timing_diagnostics.mean_abs_beat_rank_drift(empty, empty), 0.0)

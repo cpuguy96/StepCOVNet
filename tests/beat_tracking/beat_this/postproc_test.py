@@ -68,3 +68,35 @@ def test_split_predict_aggregate_batches_uniform_chunks() -> None:
     assert beat_l.shape == (60,) and db_l.shape == (60,)
     assert len(calls) == 1
     assert calls[0][0] > 1
+
+
+def test_aggregate_keep_last_and_parabolic_edge_cases() -> None:
+    chunks = [
+        {"beat": torch.full((6,), 1.0), "downbeat": torch.full((6,), 0.0)},
+        {"beat": torch.full((6,), 2.0), "downbeat": torch.full((6,), 1.0)},
+    ]
+    starts = np.array([-1, 1], dtype=np.int64)
+    beat_full, db_full = beat_this_postproc.aggregate_prediction(
+        chunks,
+        starts,
+        full_size=6,
+        chunk_size=6,
+        border_size=1,
+        overlap_mode="keep_last",
+    )
+    assert beat_full.shape == (6,) and db_full.shape == (6,)
+    assert float(beat_full[3]) == 2.0
+
+    # Boundary frames and flat (non-concave) triplets stay unrefined.
+    logits = np.array([2.0, 2.0, 2.0, 2.0, 2.0], dtype=np.float64)
+    frames = np.array([0.0, 2.0, 4.0], dtype=np.float64)
+    refined = beat_this_postproc.refine_peak_frames_parabolic(frames, logits)
+    np.testing.assert_array_equal(refined, frames)
+
+    # Downbeat peaks without any beat peaks still return unique downbeat times.
+    no_beats = torch.full((20,), -2.0)
+    only_db = torch.full((20,), -2.0)
+    only_db[10] = 3.0
+    beats, downbeats = beat_this_postproc.postprocess_minimal(no_beats, only_db, fps=50)
+    assert beats.size == 0
+    assert downbeats.size == 1

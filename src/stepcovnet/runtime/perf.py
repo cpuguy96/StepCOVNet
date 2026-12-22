@@ -147,9 +147,7 @@ class GpuUtilSampler:
                 self.peak_mem_util_pct is None or mem_u > self.peak_mem_util_pct
             ):
                 self.peak_mem_util_pct = mem_u
-            if idx + 1 >= self._max_samples:
-                break
-            if self._stop_event.wait(self._interval_s):
+            if idx + 1 < self._max_samples and self._stop_event.wait(self._interval_s):
                 break
 
     def __enter__(self) -> GpuUtilSampler:

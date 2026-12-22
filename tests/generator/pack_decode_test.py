@@ -557,3 +557,95 @@ class PackDecodeTest(unittest.TestCase):
                 ],
             )
         self.assertEqual(seen_ens, [0.0, 1.25])
+
+    def test_pack_decode_solo_prob_alignment_validation(self) -> None:
+        exp = selection_config.SelectionExperimentConfig(
+            dataset=selection_config.SelectionDatasetConfig(
+                training_index_path="dummy.json",
+                audio_feature_type="none",
+            ),
+            model=selection_config.SelectionModelConfig(),
+            run=selection_config.SelectionRunConfig(),
+        )
+        wrap_solo = arrow_models.SelectionArrowModelWrapper(
+            model=nn.Linear(4, 4), experiment=exp
+        )
+        grid = beat_tracking.BeatGrid(
+            beat_times=np.arange(0.0, 4.0, 0.5, dtype=np.float64),
+            downbeat_times=np.array([0.0, 2.0], dtype=np.float64),
+            bpm=120.0,
+            tracker=beat_tracking.TRACKER_LIBROSA,
+        )
+        with self.assertRaisesRegex(ValueError, "length"):
+            pack_decode.decode_pack_arrows_for_onsets(
+                [(np.array([0.5, 1.0]), "challenge", 10, 1.0)],
+                arrow_model=wrap_solo,
+                audio_path="song.ogg",
+                bpm=120,
+                beat_grid=grid,
+                s1_hold_start_probs=[np.zeros(2), np.zeros(2)],
+            )
+        with self.assertRaisesRegex(ValueError, "length"):
+            pack_decode.decode_arrows_for_onsets(
+                np.array([0.5, 1.0]),
+                arrow_model=wrap_solo,
+                audio_path="song.ogg",
+                bpm=120,
+                beat_grid=grid,
+                difficulty="challenge",
+                meter=10,
+                target_density=1.0,
+                s1_hold_start_probs=np.zeros(5),
+            )
+
+        # Mismatched sequence args in decode_pack_arrows_for_onsets (231..247).
+        specs = [(np.array([0.5, 1.0]), "challenge", 10, 1.0)]
+        for kw in (
+            {"beat_grids": [grid, grid]},
+            {"seeds": [1, 2]},
+            {"audio_paths": ["a.ogg", "b.ogg"]},
+            {"preloaded_audios": []},
+            {"per_chart_decoding": [{}, {}]},
+        ):
+            with self.assertRaisesRegex(ValueError, "length"):
+                pack_decode.decode_pack_arrows_for_onsets(
+                    specs,
+                    arrow_model=wrap_solo,
+                    audio_path="song.ogg",
+                    bpm=120,
+                    beat_grid=grid,
+                    **kw,  # type: ignore[arg-type]
+                )
+
+        # All-empty onsets return empty results immediately (344).
+        empty_res = pack_decode.decode_pack_arrows_for_onsets(
+            [(np.zeros(0), "challenge", 10, 1.0)],
+            arrow_model=wrap_solo,
+            audio_path="song.ogg",
+            bpm=120,
+            beat_grid=grid,
+        )
+        self.assertEqual(empty_res[0][0].size, 0)
+
+        # Per-chart s1_hold_prior_jump_guard validated (262).
+        with mock.patch.object(
+            selection_eval,
+            "generate_charts_autoregressive_batched",
+            return_value=[np.array([1, 4], dtype=np.int64)],
+            autospec=True,
+        ):
+            out = pack_decode.decode_pack_arrows_for_onsets(
+                specs,
+                arrow_model=wrap_solo,
+                audio_path="song.ogg",
+                bpm=120,
+                beat_grid=grid,
+                preloaded_audio=selection_audio.PreloadedSelectionAudio(
+                    sel_pair=(wrap_solo.model, exp),
+                    sel_ens=None,
+                    song_audio=None,
+                    song_audio_map=None,
+                ),
+                per_chart_decoding=[{"s1_hold_prior_jump_guard": "none"}],
+            )
+        self.assertEqual(out[0][1].tolist(), [1, 4])

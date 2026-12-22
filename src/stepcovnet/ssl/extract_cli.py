@@ -435,13 +435,13 @@ def _extract_pending_jobs(
     _log(f"Loading {backbone} model ({model_name}) on {args.device}...")
     model_load_started = time.perf_counter()
     if backbone == ssl_features.SSL_BACKBONE_OMAR_RQ:
-        model = ssl_features._load_omar_rq_model(model_name, args.device)
+        model = ssl_features.load_omar_rq_model(model_name, args.device)
         processor = None
     elif backbone == ssl_features.SSL_BACKBONE_MUQ:
-        model = ssl_features._load_muq_model(model_name, args.device)
+        model = ssl_features.load_muq_model(model_name, args.device)
         processor = None
     else:
-        model, processor = ssl_features._load_mert_model(model_name, args.device)
+        model, processor = ssl_features.load_mert_model(model_name, args.device)
     _log(f"Model ready ({_format_duration(time.perf_counter() - model_load_started)}).")
     _log("")
 

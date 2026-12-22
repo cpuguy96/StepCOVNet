@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import argparse
 import json
 import pathlib
 import queue
@@ -403,3 +404,174 @@ class PresetLoadingTest(unittest.TestCase):
             self.assertEqual(args.onset_model_path, "custom_s1.pt")
             self.assertIsNone(args.onset_model_paths)
             self.assertIsNone(args.onset_jump_weights)
+
+    def test_preset_loading_single_model_empty_sha_and_overrides(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            p_a = root / "a.pt"
+            p_b = root / "b.pt"
+            p_a.write_bytes(b"aa")
+            p_b.write_bytes(b"bb")
+            # verify_file_sha256 with empty expected is a no-op (44).
+            preset_loading.verify_file_sha256(p_a, "   ")
+            # Single-model S1 + S2 without hold/jump weights, plus e2e-only key.
+            e2e_key = next(iter(presets.E2E_ONLY_STAGE1_EXTRA_KEYS))
+            single = presets.GenerationPreset(
+                schema_version=1,
+                name="single",
+                version="v1",
+                description="d",
+                stage1=presets.Stage1Spec(
+                    models=(presets.ModelSpec(path="a.pt", weight=1.0),),
+                    threshold=0.5,
+                    s1_quiet_rel_db=None,
+                    s1_quiet_window_sec=0.25,
+                    extra_kwargs={e2e_key: 0.1},
+                ),
+                stage2=presets.Stage2Spec(
+                    models=(presets.ModelSpec(path="b.pt", weight=1.0),),
+                    blend_mode="probs",
+                    meta_stacker_path=None,
+                    meta_stacker_sha256="",
+                    decoding={},
+                ),
+            )
+            defaults = preset_loading.preset_cli_defaults(single, base_dir=root)
+            self.assertEqual(defaults["onset_model_path"], str(p_a.resolve()))
+            self.assertEqual(defaults["arrow_model_path"], str(p_b.resolve()))
+            preset_loading.verify_preset_hashes(single, base_dir=root)
+            self.assertNotIn(e2e_key, preset_loading.preset_generate_kwargs(single))
+
+            # Multi-model S1 with no hold_weight/jump_weight -> None (142, 149).
+            multi_plain = presets.GenerationPreset(
+                schema_version=1,
+                name="multi",
+                version="v1",
+                description="d",
+                stage1=presets.Stage1Spec(
+                    models=(
+                        presets.ModelSpec(path="a.pt", weight=1.0),
+                        presets.ModelSpec(path="b.pt", weight=1.0),
+                    ),
+                    threshold=0.5,
+                    s1_quiet_rel_db=None,
+                    s1_quiet_window_sec=0.25,
+                    extra_kwargs={},
+                ),
+                stage2=single.stage2,
+            )
+            mp_def = preset_loading.preset_cli_defaults(multi_plain, base_dir=root)
+            self.assertIsNone(mp_def["onset_hold_weights"])
+            self.assertIsNone(mp_def["onset_jump_weights"])
+
+            # Empty argv and s2_overridden + e2e-only key in apply_preset_to_cli_args.
+            args = gen_cli.PARSER.parse_args(
+                ["--audio_path", "s.ogg", "--output_file", "o.sm"]
+            )
+            preset_loading.apply_preset_to_cli_args(
+                args, single, parser=gen_cli.PARSER, argv=None, base_dir=root
+            )
+            argv_s2 = [
+                "--audio_path",
+                "s.ogg",
+                "--output_file",
+                "o.sm",
+                "--arrow_model_path=custom_s2.pt",
+            ]
+            args2 = gen_cli.PARSER.parse_args(argv_s2)
+            preset_loading.apply_preset_to_cli_args(
+                args2, single, parser=gen_cli.PARSER, argv=argv_s2, base_dir=root
+            )
+            self.assertEqual(args2.arrow_model_path, "custom_s2.pt")
+
+            # Parser containing an E2E_ONLY_STAGE1_EXTRA_KEYS dest exercises line 353.
+            custom_parser = argparse.ArgumentParser()
+            custom_parser.add_argument(f"--{e2e_key}", type=float, default=0.0)
+            c_args = custom_parser.parse_args([])
+            preset_loading.apply_preset_to_cli_args(
+                c_args, single, parser=custom_parser, argv=[], base_dir=root
+            )
+            self.assertEqual(getattr(c_args, e2e_key), 0.1)
+
+            # preset_checkpoints_available without meta_stacker_path (73->79).
+            p_file = root / "single.json"
+            presets.save_preset(single, p_file)
+            self.assertTrue(
+                preset_loading.preset_checkpoints_available(p_file, base_dir=root)
+            )
+            # load_preset_stage1_model / stage2_model with verify_sha256=False (222, 277, 287).
+            bt_stub = mock.Mock(
+                spec=["load_onset_model_auto", "load_onset_models_auto"]
+            )
+            gen_stub = mock.Mock(
+                spec=["load_arrow_model_auto", "load_arrow_models_auto"]
+            )
+            preset_loading.load_preset_stage1_model(
+                single, device="cpu", beat_tracking_mod=bt_stub, base_dir=root
+            )
+            preset_loading.load_preset_stage2_model(
+                single, device="cpu", generator_mod=gen_stub, base_dir=root
+            )
+            # Multi-model S2 with meta_stacker_path and verify_sha256=False.
+            multi_s2 = presets.GenerationPreset(
+                schema_version=1,
+                name="ms2",
+                version="v1",
+                description="d",
+                stage1=single.stage1,
+                stage2=presets.Stage2Spec(
+                    models=(
+                        presets.ModelSpec(path="a.pt", weight=1.0),
+                        presets.ModelSpec(path="b.pt", weight=1.0),
+                    ),
+                    blend_mode="probs",
+                    meta_stacker_path="a.pt",
+                    meta_stacker_sha256="",
+                    decoding={},
+                ),
+            )
+            preset_loading.load_preset_stage2_model(
+                multi_s2,
+                device="cpu",
+                generator_mod=gen_stub,
+                base_dir=root,
+                verify_sha256=False,
+            )
+            bt_stub.load_onset_model_auto.assert_called_once()
+            gen_stub.load_arrow_models_auto.assert_called_once()
+            # Multi-model S2 without meta_stacker_path (283->290).
+            multi_no_ms = presets.GenerationPreset(
+                schema_version=1,
+                name="ms2noms",
+                version="v1",
+                description="d",
+                stage1=single.stage1,
+                stage2=presets.Stage2Spec(
+                    models=(
+                        presets.ModelSpec(path="a.pt", weight=1.0),
+                        presets.ModelSpec(path="b.pt", weight=1.0),
+                    ),
+                    blend_mode="probs",
+                    meta_stacker_path=None,
+                    meta_stacker_sha256="",
+                    decoding={},
+                ),
+            )
+            preset_loading.load_preset_stage2_model(
+                multi_no_ms,
+                device="cpu",
+                generator_mod=gen_stub,
+                base_dir=root,
+                verify_sha256=False,
+            )
+            # Unknown CLI flag token ignored (323->319).
+            args3 = gen_cli.PARSER.parse_args(
+                ["--audio_path", "s.ogg", "--output_file", "o.sm"]
+            )
+            preset_loading.apply_preset_to_cli_args(
+                args3,
+                single,
+                parser=gen_cli.PARSER,
+                argv=["--unknown-flag"],
+                base_dir=root,
+            )

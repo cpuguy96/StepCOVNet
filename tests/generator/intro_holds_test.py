@@ -98,6 +98,167 @@ class IntroHoldsTest(unittest.TestCase):
         self.assertLessEqual(counts["Beginner"], counts["Easy"])
         self.assertLessEqual(counts["Easy"], counts["Challenge"])
 
+    def test_intro_holds_boundary_and_fallback_branches(self) -> None:
+        # Anchor before bt[0] and after bt[-1] in beat_to_time_sec via prepend.
+        bt = np.array([2.0, 2.5, 3.0, 3.5, 4.0], dtype=np.float64)
+        grid_early = beat_tracking.BeatGrid(
+            beat_times=bt,
+            downbeat_times=np.array([1.0], dtype=np.float64),
+            bpm=120.0,
+            tracker="oracle",
+        )
+        grid_late = beat_tracking.BeatGrid(
+            beat_times=bt,
+            downbeat_times=np.array([5.0], dtype=np.float64),
+            bpm=120.0,
+            tracker="oracle",
+        )
+        t_rms = np.linspace(0.0, 12.0, 120)
+        rms = np.ones_like(t_rms) * 0.4
+        body_early = [("9.0", "1111")]
+        self.assertIsInstance(
+            intro_holds.prepend_intro_holds_to_rows(
+                body_early,
+                beat_grid=grid_early,
+                difficulty="Challenge",
+                rms_env=(rms, t_rms, 0.4),
+            ),
+            list,
+        )
+        # Sparse t_rms triggers i1 <= i0 nearest-bin fallback in window_rel_db.
+        sparse_env = (np.array([0.4, 0.4]), np.array([10.0, 20.0]), 0.4)
+        out_late = intro_holds.prepend_intro_holds_to_rows(
+            [("15.0", "1111")],
+            beat_grid=grid_late,
+            difficulty="Challenge",
+            rms_env=sparse_env,
+        )
+        self.assertTrue(len(out_late) >= 1)
+
+        # Empty note_rows, zero ref_rms, empty rms, latest_release < min_hold_beats.
+        self.assertEqual(
+            intro_holds.prepend_intro_holds_to_rows(
+                [], beat_grid=grid_early, difficulty="Easy", rms_env=(rms, t_rms, 0.4)
+            ),
+            [],
+        )
+        self.assertEqual(
+            intro_holds.prepend_intro_holds_to_rows(
+                body_early,
+                beat_grid=grid_early,
+                difficulty="Easy",
+                rms_env=(rms, t_rms, 0.0),
+            ),
+            body_early,
+        )
+        self.assertEqual(
+            intro_holds.prepend_intro_holds_to_rows(
+                body_early,
+                beat_grid=grid_early,
+                difficulty="Easy",
+                rms_env=(np.zeros(0), np.zeros(0), 0.4),
+            ),
+            body_early,
+        )
+        self.assertEqual(
+            intro_holds.prepend_intro_holds_to_rows(
+                body_early,
+                beat_grid=grid_early,
+                difficulty="Easy",
+                rms_env=(rms, t_rms, 0.4),
+                min_empty_beats=1.0,
+                release_margin_beats=20.0,
+            ),
+            body_early,
+        )
+        # latest_release < min_hold_beats inside _select_intro_start_beats / cap skip.
+        grid = _make_grid()
+        t_r = np.linspace(0.0, 24.0, 480)
+        r_hi = np.full_like(t_r, 0.02)
+        # Strong re-attack specifically at beat 2.0 (half-bar) while beat 0 is quiet.
+        t_b2 = 0.04 + 2.0 * 0.75
+        r_hi = np.where((t_r >= t_b2) & (t_r <= t_b2 + 1.2), 0.35, r_hi)
+        r_hi = np.where(t_r >= 12.0, 0.40, r_hi)
+        body = [("12.040000", "1111")]  # forbidden_last covers all 4 panels
+        added = intro_holds.prepend_intro_holds_to_rows(
+            body, beat_grid=grid, difficulty="Challenge", rms_env=(r_hi, t_r, 0.40)
+        )
+        self.assertEqual(added[-1], body[0])
+
+        # Force b_cap < b_start + min_hold_beats (via huge min_hold_beats after start?
+        # No, trigger via beat 0 and beat 2 both present with min_hold_beats=1.0 -> beat 2
+        # has b_cap < beat 2 + 1.0 when latest_release = 2.5). Also cover no hold_spans.
+        grid2 = _make_grid()
+        r_flat = np.ones_like(t_r) * 0.40
+        out_span = intro_holds.prepend_intro_holds_to_rows(
+            [("6.040000", "1000")],
+            beat_grid=grid2,
+            difficulty="Challenge",
+            rms_env=(r_flat, t_r, 0.40),
+            min_empty_beats=2.0,
+            min_hold_beats=1.0,
+            release_margin_beats=0.5,
+        )
+        self.assertTrue(len(out_span) >= 1)
+        # All holds skipped because b_cap < b_start + min_hold_beats? No, use
+        # max_hold_beats=0.0 so b_cap = b_start < b_start + min_hold_beats!
+        out_none = intro_holds.prepend_intro_holds_to_rows(
+            [("12.040000", "1000")],
+            beat_grid=grid2,
+            difficulty="Challenge",
+            rms_env=(r_flat, t_r, 0.40),
+            max_hold_beats=0.0,
+        )
+        self.assertEqual(out_none, [("12.040000", "1000")])
+        # target_idx > last in beat_to_time_sec (first note beyond beat_times[-1]).
+        grid_short = beat_tracking.BeatGrid(
+            beat_times=np.array([0.0, 0.5, 1.0], dtype=np.float64),
+            downbeat_times=np.array([0.0], dtype=np.float64),
+            bpm=120.0,
+            tracker="oracle",
+        )
+        out_ext = intro_holds.prepend_intro_holds_to_rows(
+            [("6.0", "1000")],
+            beat_grid=grid_short,
+            difficulty="Easy",
+            rms_env=(r_flat, t_r, 0.40),
+        )
+        self.assertTrue(len(out_ext) > 1)
+        # Cover t_end <= t_start + 1e-4 / t_end >= first_time_sec? Already tight.
+        # Ensure min_hold_beats > latest_release - 0.0 inside _select_intro_start_beats
+        # isn't possible without direct call; verify negative release_margin works cleanly.
+        out_m = intro_holds.prepend_intro_holds_to_rows(
+            [("12.040000", "1000")],
+            beat_grid=grid2,
+            difficulty="Easy",
+            rms_env=(np.full_like(t_r, 0.01), t_r, 0.40),
+        )
+        self.assertEqual(out_m, [("12.040000", "1000")])
+        # min_hold_beats=0.0, max_hold_beats=0.0 skips zero-length spans cleanly.
+        out_zero = intro_holds.prepend_intro_holds_to_rows(
+            [("12.040000", "1000")],
+            beat_grid=grid2,
+            difficulty="Easy",
+            rms_env=(r_flat, t_r, 0.40),
+            min_hold_beats=0.0,
+            max_hold_beats=0.0,
+        )
+        self.assertEqual(out_zero, [("12.040000", "1000")])
+        # release_margin_beats=0.0 with min_hold_beats=0.5, max_hold_beats=0.5
+        # puts t_end exactly on first_time_sec (hits line 242 continue).
+        t_first = intro_holds.beat_to_time_sec(8.5, grid2)
+        out_end = intro_holds.prepend_intro_holds_to_rows(
+            [(f"{t_first:.6f}", "1000")],
+            beat_grid=grid2,
+            difficulty="Easy",
+            rms_env=(r_flat, t_r, 0.40),
+            min_empty_beats=8.0,
+            min_hold_beats=0.5,
+            max_hold_beats=0.5,
+            release_margin_beats=0.0,
+        )
+        self.assertIsInstance(out_end, list)
+
 
 if __name__ == "__main__":
     unittest.main()

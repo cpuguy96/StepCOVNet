@@ -846,3 +846,555 @@ class StageHelpersTest(unittest.TestCase):
         assert isinstance(sub, stage1_inference.OnsetEnsembleModelWrapper)
         self.assertEqual(len(sub.models), 1)
         self.assertIs(sub.models[0], ens.models[1])
+
+    def test_stage_helpers_remaining_branches(self) -> None:
+        import pathlib
+        import types as py_types
+
+        ora = beat_tracking.BeatGrid(
+            beat_times=np.arange(0.0, 2.0, 0.5, dtype=np.float64),
+            downbeat_times=np.array([0.0], dtype=np.float64),
+            bpm=120.0,
+            tracker="oracle",
+        )
+        short_grid = py_types.SimpleNamespace(
+            beat_times=np.array([0.0], dtype=np.float64)
+        )
+        flat_grid = py_types.SimpleNamespace(
+            beat_times=np.array([0.0, 0.0], dtype=np.float64)
+        )
+        self.assertEqual(
+            stage_helpers.resolve_grid_target_density(
+                1.5,
+                oracle_grid=short_grid,
+                active_grid=ora,  # type: ignore[arg-type]
+            ),
+            1.5,
+        )
+        self.assertEqual(
+            stage_helpers.resolve_grid_target_density(
+                1.5,
+                oracle_grid=flat_grid,
+                active_grid=ora,  # type: ignore[arg-type]
+            ),
+            1.5,
+        )
+
+        chart = types.E2eChartGroundTruth(
+            song_key="pack/sh",
+            normalized_id="sh",
+            difficulty="challenge",
+            meter=10,
+            gt_times_sec=np.array([0.5, 1.0], dtype=np.float64),
+            gt_arrow_codes=np.array([1, 4], dtype=np.int64),
+            n_gt_beats=4,
+            target_density=1.0,
+            gt_beats=np.array([1.0, 2.0], dtype=np.float64),
+        )
+        song = types.E2eSongGroup(
+            song_key="pack/sh",
+            normalized_id="sh",
+            audio_path="sh.ogg",
+            oracle_grid=ora,
+            gt_bpm=120.0,
+            charts=(chart,),
+        )
+
+        # ORACLE_ONSETS with all aux heads (cache MISS -> save -> cache HIT) + slot grids cleared.
+        def _fake_pack_all(*_a: object, **kw: object) -> tuple[dict, object]:
+            if isinstance(kw.get("out_hold_probs"), dict):
+                kw["out_hold_probs"]["challenge:10:0"] = np.array(
+                    [0.2, 0.8], dtype=np.float32
+                )
+            if isinstance(kw.get("out_hold_end_probs"), dict):
+                kw["out_hold_end_probs"]["challenge:10:0"] = np.array(
+                    [0.7, 0.3], dtype=np.float32
+                )
+            if isinstance(kw.get("out_jump_probs"), dict):
+                kw["out_jump_probs"]["challenge:10:0"] = np.array(
+                    [0.1, 0.9], dtype=np.float32
+                )
+            if isinstance(kw.get("out_slot_prob_grids"), dict):
+                kw["out_slot_prob_grids"]["challenge:10:0"] = np.full(
+                    (4, 48), 0.5, dtype=np.float32
+                )
+            return {"challenge:10:0": np.array([0.5, 1.0], dtype=np.float64)}, ora
+
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            mock.patch.object(
+                stage1_inference,
+                "onset_model_supports_hold_probs",
+                return_value=True,
+                autospec=True,
+            ),
+            mock.patch.object(
+                stage1_inference,
+                "onset_model_supports_hold_end_probs",
+                return_value=True,
+                autospec=True,
+            ),
+            mock.patch.object(
+                stage1_inference,
+                "onset_model_supports_jump_probs",
+                return_value=True,
+                autospec=True,
+            ),
+            mock.patch.object(
+                stage1_inference,
+                "predict_itgpt_pack_from_audio",
+                side_effect=_fake_pack_all,
+                autospec=True,
+            ) as mock_pack,
+        ):
+            cache = stage1_cache.E2eStage1Cache(tmp, onset_fingerprint="fp_all")
+            dec = types.E2eDecodingConfig(
+                selection_s1_hold_prior_alpha=1.0,
+                s1_hold_end_alpha=1.0,
+                selection_s1_jump_prior_alpha=1.0,
+                joint_rerank_lambda=0.3,
+            )
+            hp_o: list[np.ndarray | None] = []
+            he_o: list[np.ndarray | None] = []
+            jp_o: list[np.ndarray | None] = []
+            sg_o: list[np.ndarray | None] = []
+            # ORACLE_ONSETS miss -> computes & saves hold/hold_end/jump, clears slot_grids.
+            stage_helpers.resolve_song_onsets_for_mode(
+                song,
+                mode=types.MODE_ORACLE_ONSETS,
+                grid=ora,
+                onset_model=object(),
+                decoding=dec,
+                cache=cache,
+                device=torch.device("cpu"),
+                out_hold_probs=hp_o,
+                out_hold_end_probs=he_o,
+                out_jump_probs=jp_o,
+                out_slot_prob_grids=sg_o,
+            )
+            self.assertEqual(sg_o, [None])
+            self.assertIsNotNone(hp_o[0])
+            self.assertIsNotNone(he_o[0])
+            self.assertIsNotNone(jp_o[0])
+            self.assertEqual(mock_pack.call_count, 1)
+
+            # Second ORACLE_ONSETS call is a full cache HIT.
+            stage_helpers.resolve_song_onsets_for_mode(
+                song,
+                mode=types.MODE_ORACLE_ONSETS,
+                grid=ora,
+                onset_model=object(),
+                decoding=dec,
+                cache=cache,
+                device=torch.device("cpu"),
+                out_hold_probs=hp_o,
+                out_hold_end_probs=he_o,
+                out_jump_probs=jp_o,
+            )
+            self.assertEqual(mock_pack.call_count, 1)
+
+            # MODE_E2E with all aux heads + slot_prob_grids: miss -> saves -> HIT!
+            stage_helpers.resolve_song_onsets_for_mode(
+                song,
+                mode=types.MODE_E2E,
+                grid=ora,
+                onset_model=object(),
+                decoding=dec,
+                cache=cache,
+                device=torch.device("cpu"),
+                out_hold_probs=hp_o,
+                out_hold_end_probs=he_o,
+                out_jump_probs=jp_o,
+                out_slot_prob_grids=sg_o,
+            )
+            self.assertEqual(mock_pack.call_count, 2)
+            self.assertIsNotNone(sg_o[0])
+            stage_helpers.resolve_song_onsets_for_mode(
+                song,
+                mode=types.MODE_E2E,
+                grid=ora,
+                onset_model=object(),
+                decoding=dec,
+                cache=cache,
+                device=torch.device("cpu"),
+                out_hold_probs=hp_o,
+                out_hold_end_probs=he_o,
+                out_jump_probs=jp_o,
+                out_slot_prob_grids=sg_o,
+            )
+            self.assertEqual(mock_pack.call_count, 2)
+
+            # Cached onsets with missing aux probs triggers query_times_by_difficulty & invalid 1D slot grid dropped.
+            cache2 = stage1_cache.E2eStage1Cache(tmp, onset_fingerprint="fp_q")
+            cache2.save_onsets(
+                np.array([0.5, 1.0], dtype=np.float64),
+                song_key=song.song_key,
+                difficulty=chart.difficulty,
+                meter=chart.meter,
+                target_density=chart.target_density,
+                beat_mode=types.MODE_E2E,
+                beat_times=ora.beat_times,
+            )
+
+            def _fake_pack_1d_sg(*_a: object, **kw: object) -> tuple[dict, object]:
+                if isinstance(kw.get("out_slot_prob_grids"), dict):
+                    kw["out_slot_prob_grids"]["challenge:10:0"] = np.zeros(
+                        (4,), dtype=np.float32
+                    )
+                return {}, ora
+
+            mock_pack.side_effect = _fake_pack_1d_sg
+            stage_helpers.resolve_song_onsets_for_mode(
+                song,
+                mode=types.MODE_E2E,
+                grid=ora,
+                onset_model=object(),
+                decoding=dec,
+                cache=cache2,
+                device=torch.device("cpu"),
+                out_hold_probs=hp_o,
+                out_hold_end_probs=he_o,
+                out_jump_probs=jp_o,
+                out_slot_prob_grids=sg_o,
+            )
+            self.assertEqual(sg_o, [None])
+            self.assertEqual(hp_o, [None])
+            self.assertEqual(he_o, [None])
+            self.assertEqual(jp_o, [None])
+
+            # ORACLE_ONSETS with want_holds=want_hold_ends=want_jumps=True but pack returns empty dicts.
+            cache_ora_e = stage1_cache.E2eStage1Cache(tmp, onset_fingerprint="fp_ora_e")
+            mock_pack.side_effect = lambda *_a, **_kw: ({}, ora)
+            stage_helpers.resolve_song_onsets_for_mode(
+                song,
+                mode=types.MODE_ORACLE_ONSETS,
+                grid=ora,
+                onset_model=object(),
+                decoding=dec,
+                cache=cache_ora_e,
+                device=torch.device("cpu"),
+                out_hold_probs=hp_o,
+                out_hold_end_probs=he_o,
+                out_jump_probs=jp_o,
+            )
+            self.assertEqual(hp_o, [None])
+            self.assertEqual(he_o, [None])
+            self.assertEqual(jp_o, [None])
+
+            # ORACLE_ONSETS with no aux outputs passed (out_* = None).
+            stage_helpers.resolve_song_onsets_for_mode(
+                song,
+                mode=types.MODE_ORACLE_ONSETS,
+                grid=ora,
+                onset_model=object(),
+                decoding=types.E2eDecodingConfig(),
+                cache=cache_ora_e,
+                device=torch.device("cpu"),
+            )
+
+            # ORACLE_ONSETS with only hold_end_probs requested (want_holds=False, out_hold_probs=None).
+            cache_ora_he = stage1_cache.E2eStage1Cache(
+                tmp, onset_fingerprint="fp_ora_he"
+            )
+            mock_pack.side_effect = _fake_pack_all
+            stage_helpers.resolve_song_onsets_for_mode(
+                song,
+                mode=types.MODE_ORACLE_ONSETS,
+                grid=ora,
+                onset_model=object(),
+                decoding=types.E2eDecodingConfig(s1_hold_end_alpha=1.0),
+                cache=cache_ora_he,
+                device=torch.device("cpu"),
+                out_hold_end_probs=he_o,
+            )
+            self.assertIsNotNone(he_o[0])
+
+            # ORACLE_ONSETS with cache hit on hold_probs + miss on hold_end/jump, and
+            # ORACLE_ONSETS with only hold_probs requested.
+            cache_ora_m = stage1_cache.E2eStage1Cache(tmp, onset_fingerprint="fp_ora_m")
+            cache_ora_m.save_hold_probs(
+                np.array([0.5, 0.5], dtype=np.float32),
+                song_key=song.song_key,
+                difficulty=chart.difficulty,
+                meter=chart.meter,
+                target_density=chart.target_density,
+                beat_mode=types.MODE_ORACLE_ONSETS,
+                beat_times=ora.beat_times,
+            )
+            stage_helpers.resolve_song_onsets_for_mode(
+                song,
+                mode=types.MODE_ORACLE_ONSETS,
+                grid=ora,
+                onset_model=object(),
+                decoding=types.E2eDecodingConfig(selection_s1_hold_prior_alpha=1.0),
+                cache=cache_ora_m,
+                device=torch.device("cpu"),
+                out_hold_probs=hp_o,
+            )
+            self.assertIsNotNone(hp_o[0])
+            stage_helpers.resolve_song_onsets_for_mode(
+                song,
+                mode=types.MODE_ORACLE_ONSETS,
+                grid=ora,
+                onset_model=object(),
+                decoding=dec,
+                cache=cache_ora_m,
+                device=torch.device("cpu"),
+                out_hold_probs=hp_o,
+                out_hold_end_probs=he_o,
+                out_jump_probs=jp_o,
+            )
+            self.assertIsNotNone(hp_o[0])
+
+            # Opportunistic hold_end/jump cache when pack returns wrong size (skipped).
+            cache3 = stage1_cache.E2eStage1Cache(tmp, onset_fingerprint="fp_opp")
+            mock_pack.side_effect = _fake_pack_all
+            stage_helpers.resolve_song_onsets_for_mode(
+                song,
+                mode=types.MODE_E2E,
+                grid=ora,
+                onset_model=object(),
+                decoding=types.E2eDecodingConfig(),
+                cache=cache3,
+                device=torch.device("cpu"),
+            )
+            # MODE_E2E with want_slot_grids=True when pack omits slot_prob_grids entry.
+            cache_nosg = stage1_cache.E2eStage1Cache(tmp, onset_fingerprint="fp_nosg")
+            mock_pack.side_effect = lambda *_a, **_kw: (
+                {"challenge:10:0": np.array([0.5, 1.0], dtype=np.float64)},
+                ora,
+            )
+            stage_helpers.resolve_song_onsets_for_mode(
+                song,
+                mode=types.MODE_E2E,
+                grid=ora,
+                onset_model=object(),
+                decoding=types.E2eDecodingConfig(joint_rerank_lambda=0.3),
+                cache=cache_nosg,
+                device=torch.device("cpu"),
+                out_slot_prob_grids=sg_o,
+            )
+            self.assertEqual(sg_o, [None])
+            self.assertIsNotNone(
+                cache3.load_jump_probs(
+                    song_key=song.song_key,
+                    difficulty=chart.difficulty,
+                    meter=chart.meter,
+                    target_density=chart.target_density,
+                    beat_mode=types.MODE_E2E,
+                    beat_times=ora.beat_times,
+                )
+            )
+
+            # Opportunistic cache skips when aux array is missing or wrong length.
+            cache4 = stage1_cache.E2eStage1Cache(tmp, onset_fingerprint="fp_opp_bad")
+
+            def _fake_pack_bad_aux(*_a: object, **kw: object) -> tuple[dict, object]:
+                if isinstance(kw.get("out_hold_end_probs"), dict):
+                    kw["out_hold_end_probs"]["challenge:10:0"] = np.array(
+                        [0.1], dtype=np.float32
+                    )
+                return {"challenge:10:0": np.array([0.5, 1.0], dtype=np.float64)}, ora
+
+            mock_pack.side_effect = _fake_pack_bad_aux
+            stage_helpers.resolve_song_onsets_for_mode(
+                song,
+                mode=types.MODE_E2E,
+                grid=ora,
+                onset_model=object(),
+                decoding=types.E2eDecodingConfig(),
+                cache=cache4,
+                device=torch.device("cpu"),
+            )
+            self.assertIsNone(
+                cache4.load_hold_end_probs(
+                    song_key=song.song_key,
+                    difficulty=chart.difficulty,
+                    meter=chart.meter,
+                    target_density=chart.target_density,
+                    beat_mode=types.MODE_E2E,
+                    beat_times=ora.beat_times,
+                )
+            )
+            cache5 = stage1_cache.E2eStage1Cache(tmp, onset_fingerprint="fp_opp_none")
+            mock_pack.side_effect = lambda *_a, **_kw: (
+                {"challenge:10:0": np.array([0.5, 1.0], dtype=np.float64)},
+                ora,
+            )
+            stage_helpers.resolve_song_onsets_for_mode(
+                song,
+                mode=types.MODE_E2E,
+                grid=ora,
+                onset_model=object(),
+                decoding=types.E2eDecodingConfig(),
+                cache=cache5,
+                device=torch.device("cpu"),
+            )
+            self.assertIsNone(
+                cache5.load_hold_end_probs(
+                    song_key=song.song_key,
+                    difficulty=chart.difficulty,
+                    meter=chart.meter,
+                    target_density=chart.target_density,
+                    beat_mode=types.MODE_E2E,
+                    beat_times=ora.beat_times,
+                )
+            )
+            cache6 = stage1_cache.E2eStage1Cache(tmp, onset_fingerprint="fp_opp_jpbad")
+
+            def _fake_pack_bad_jp(*_a: object, **kw: object) -> tuple[dict, object]:
+                if isinstance(kw.get("out_jump_probs"), dict):
+                    kw["out_jump_probs"]["challenge:10:0"] = np.array(
+                        [0.1], dtype=np.float32
+                    )
+                return {"challenge:10:0": np.array([0.5, 1.0], dtype=np.float64)}, ora
+
+            mock_pack.side_effect = _fake_pack_bad_jp
+            stage_helpers.resolve_song_onsets_for_mode(
+                song,
+                mode=types.MODE_E2E,
+                grid=ora,
+                onset_model=object(),
+                decoding=types.E2eDecodingConfig(),
+                cache=cache6,
+                device=torch.device("cpu"),
+            )
+            self.assertIsNone(
+                cache6.load_jump_probs(
+                    song_key=song.song_key,
+                    difficulty=chart.difficulty,
+                    meter=chart.meter,
+                    target_density=chart.target_density,
+                    beat_mode=types.MODE_E2E,
+                    beat_times=ora.beat_times,
+                )
+            )
+
+        # resolve_phase1_for_songs: prefetch SSL + 44k + 22k audio, None onset_model, out_slot_prob_grids_by_song,
+        # and pending prefetch cancellation when exiting early.
+        with tempfile.TemporaryDirectory() as tmp:
+            a1 = pathlib.Path(tmp) / "s1.ogg"
+            a2 = pathlib.Path(tmp) / "s2.ogg"
+            a1.write_bytes(b"1")
+            a2.write_bytes(b"2")
+            ssl_sfx = beat_tracking.DEFAULT_MERT_CACHE_SUFFIX
+            a2.with_suffix(ssl_sfx).write_bytes(b"ssl")
+            s1 = types.E2eSongGroup("p/s1", "s1", str(a1), ora, 120.0, (chart,))
+            s2 = types.E2eSongGroup("p/s2", "s2", str(a2), ora, 120.0, (chart,))
+            out_sg: dict[str, dict[str, list[np.ndarray | None]]] = {}
+            with (
+                mock.patch.object(
+                    stage_helpers.onset_envelope,
+                    "load_audio_rms_envelope",
+                    return_value=None,
+                    autospec=True,
+                ),
+                mock.patch.object(
+                    stage_helpers.onset_models,
+                    "needs_spectral48_44k_transient",
+                    return_value=True,
+                    autospec=True,
+                ),
+                mock.patch.object(
+                    stage_helpers.onset_models,
+                    "needs_spectral48_transient",
+                    return_value=True,
+                    autospec=True,
+                ),
+                mock.patch.object(
+                    stage_helpers.onset_models,
+                    "load_or_extract_mert_for_audio",
+                    return_value=np.zeros((2, 4), dtype=np.float32),
+                    autospec=True,
+                ),
+                mock.patch.object(
+                    stage_helpers.beat_tracking,
+                    "load_mono_audio_cached",
+                    return_value=(np.zeros((4,), dtype=np.float32), 22050),
+                    autospec=True,
+                ),
+                mock.patch.object(
+                    stage_helpers,
+                    "resolve_grid_for_mode",
+                    return_value=ora,
+                    autospec=True,
+                ),
+                mock.patch.object(
+                    stage_helpers,
+                    "resolve_song_onsets_for_mode",
+                    return_value=[np.array([0.5, 1.0])],
+                    autospec=True,
+                ),
+            ):
+                stage_helpers.resolve_phase1_for_songs(
+                    [s1, s2],
+                    modes=(types.MODE_E2E,),
+                    decoding=types.E2eDecodingConfig(),
+                    onset_model=object(),
+                    cache=stage1_cache.E2eStage1Cache(None),
+                    device=torch.device("cpu"),
+                    timings_targets=(
+                        {"beat_track_s": 0.0, "stage1_s": 0.0, "mode_elapsed:e2e": 0.0},
+                    ),
+                    out_slot_prob_grids_by_song=out_sg,
+                )
+            self.assertIn("p/s1", out_sg)
+            # Also cover get_active_phase1_audio_cache returning None and mismatched prefetch path.
+            with (
+                mock.patch.object(
+                    stage_helpers.onset_models,
+                    "get_active_phase1_audio_cache",
+                    return_value=None,
+                    autospec=True,
+                ),
+                mock.patch.object(
+                    stage_helpers,
+                    "resolve_grid_for_mode",
+                    return_value=ora,
+                    autospec=True,
+                ),
+                mock.patch.object(
+                    stage_helpers,
+                    "resolve_song_onsets_for_mode",
+                    return_value=[np.array([0.5, 1.0])],
+                    autospec=True,
+                ),
+            ):
+                stage_helpers.resolve_phase1_for_songs(
+                    [s1],
+                    modes=(types.MODE_E2E,),
+                    decoding=types.E2eDecodingConfig(),
+                    onset_model=object(),
+                    cache=stage1_cache.E2eStage1Cache(None),
+                    device=torch.device("cpu"),
+                    timings_targets=(
+                        {"beat_track_s": 0.0, "stage1_s": 0.0, "mode_elapsed:e2e": 0.0},
+                    ),
+                )
+            # Also cover onset_model=None and error cancelling pending prefetch.
+            with (
+                mock.patch.object(
+                    stage_helpers.onset_envelope,
+                    "load_audio_rms_envelope",
+                    return_value=None,
+                    autospec=True,
+                ),
+                mock.patch.object(
+                    stage_helpers,
+                    "resolve_grid_for_mode",
+                    side_effect=RuntimeError("boom"),
+                    autospec=True,
+                ),
+                self.assertRaisesRegex(RuntimeError, "boom"),
+            ):
+                stage_helpers.resolve_phase1_for_songs(
+                    [s1, s2],
+                    modes=(types.MODE_E2E,),
+                    decoding=types.E2eDecodingConfig(),
+                    onset_model=None,
+                    cache=stage1_cache.E2eStage1Cache(None),
+                    device=torch.device("cpu"),
+                    timings_targets=(
+                        {"beat_track_s": 0.0, "stage1_s": 0.0, "mode_elapsed:e2e": 0.0},
+                    ),
+                )

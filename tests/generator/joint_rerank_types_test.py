@@ -39,3 +39,16 @@ def test_rerank_config_defaults_and_dataclasses() -> None:
     win = joint_rerank_types.ActiveWindow(0, 0, 8, (2,), (mask,))
     assert win.window_index == 0
     assert win.ambiguous_slots == (2,)
+    assert (
+        joint_rerank_types.WindowBatchScorer.__call__(
+            object(),  # type: ignore[arg-type]
+            [],
+            [],
+            None,
+            np.zeros(0),
+            np.zeros(0),
+            None,
+            0,
+        )
+        is None
+    )

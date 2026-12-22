@@ -506,3 +506,209 @@ class Stage1CacheTest(unittest.TestCase):
                     beat_mode="e2e",
                 )
             )
+
+    def test_error_paths_disabled_cache_and_aux_methods(self) -> None:
+        from unittest import mock
+
+        disabled = stage1_cache.E2eStage1Cache(None, onset_fingerprint="fp")
+        disabled.save_grid(
+            beat_tracking.BeatGrid(
+                beat_times=np.array([0.0, 0.5], dtype=np.float64),
+                downbeat_times=np.array([0.0], dtype=np.float64),
+                bpm=120.0,
+                tracker="t",
+            ),
+            song_key="p/s",
+            beat_mode="e2e",
+            beat_tracker="auto",
+            snap_beats=True,
+        )
+        disabled.save_onsets(
+            np.array([0.5], dtype=np.float64),
+            song_key="p/s",
+            difficulty="challenge",
+            meter=9,
+            target_density=1.5,
+            beat_mode="e2e",
+        )
+        disabled.save_slot_prob_grid(
+            np.zeros((2, 48), dtype=np.float32),
+            song_key="p/s",
+            difficulty="challenge",
+            meter=9,
+            target_density=1.5,
+            beat_mode="e2e",
+        )
+        self.assertIsNone(
+            disabled.load_slot_prob_grid(
+                song_key="p/s",
+                difficulty="challenge",
+                meter=9,
+                target_density=1.5,
+                beat_mode="e2e",
+            )
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cache = stage1_cache.E2eStage1Cache(
+                pathlib.Path(tmp), onset_fingerprint="fp"
+            )
+            # Atomic save cleans up temp file when replace fails.
+            with (
+                mock.patch.object(
+                    pathlib.Path,
+                    "replace",
+                    side_effect=OSError("disk full"),
+                    autospec=True,
+                ),
+                self.assertRaisesRegex(OSError, "disk full"),
+            ):
+                cache.save_onsets(
+                    np.array([0.5], dtype=np.float64),
+                    song_key="p/s",
+                    difficulty="challenge",
+                    meter=9,
+                    target_density=1.5,
+                    beat_mode="e2e",
+                )
+            self.assertEqual(list(pathlib.Path(tmp).rglob("*.tmp.npy")), [])
+
+            # Private _hold_probs_path delegates cleanly.
+            self.assertIsNotNone(
+                cache._hold_probs_path(
+                    song_key="p/s",
+                    difficulty="challenge",
+                    meter=9,
+                    target_density=1.5,
+                    beat_mode="e2e",
+                )
+            )
+
+            # Corrupt grid JSON, onset npy, float32 aux npy, and slot_prob_grid npy.
+            grid_path = cache._grid_path(
+                song_key="p/bad",
+                beat_mode="e2e",
+                beat_tracker="auto",
+                snap_beats=True,
+            )
+            assert grid_path is not None
+            grid_path.parent.mkdir(parents=True, exist_ok=True)
+            grid_path.write_text("{bad json", encoding="utf-8")
+            self.assertIsNone(
+                cache.load_grid(
+                    song_key="p/bad",
+                    beat_mode="e2e",
+                    beat_tracker="auto",
+                    snap_beats=True,
+                )
+            )
+
+            onset_path = cache._chart_cache_path(
+                "onsets",
+                song_key="p/bad",
+                difficulty="challenge",
+                meter=9,
+                target_density=1.5,
+                beat_mode="e2e",
+            )
+            assert onset_path is not None
+            onset_path.parent.mkdir(parents=True, exist_ok=True)
+            onset_path.write_bytes(b"corrupt")
+            self.assertIsNone(
+                cache.load_onsets(
+                    song_key="p/bad",
+                    difficulty="challenge",
+                    meter=9,
+                    target_density=1.5,
+                    beat_mode="e2e",
+                )
+            )
+
+            hp_path = cache._hold_probs_path(
+                song_key="p/bad",
+                difficulty="challenge",
+                meter=9,
+                target_density=1.5,
+                beat_mode="e2e",
+            )
+            assert hp_path is not None
+            hp_path.parent.mkdir(parents=True, exist_ok=True)
+            hp_path.write_bytes(b"corrupt")
+            self.assertIsNone(
+                cache.load_hold_probs(
+                    song_key="p/bad",
+                    difficulty="challenge",
+                    meter=9,
+                    target_density=1.5,
+                    beat_mode="e2e",
+                )
+            )
+
+            # save/load jump_probs roundtrip.
+            jp = np.array([0.1, 0.9], dtype=np.float32)
+            cache.save_jump_probs(
+                jp,
+                song_key="p/j",
+                difficulty="challenge",
+                meter=9,
+                target_density=1.5,
+                beat_mode="e2e",
+            )
+            got_jp = cache.load_jump_probs(
+                song_key="p/j",
+                difficulty="challenge",
+                meter=9,
+                target_density=1.5,
+                beat_mode="e2e",
+            )
+            assert got_jp is not None
+            np.testing.assert_allclose(got_jp, jp, atol=1e-6)
+
+            # Non-2D save_slot_prob_grid is ignored; corrupt & 1D loads return None.
+            cache.save_slot_prob_grid(
+                np.zeros((4,), dtype=np.float32),
+                song_key="p/sg1d",
+                difficulty="challenge",
+                meter=9,
+                target_density=1.5,
+                beat_mode="e2e",
+            )
+            self.assertIsNone(
+                cache.load_slot_prob_grid(
+                    song_key="p/sg1d",
+                    difficulty="challenge",
+                    meter=9,
+                    target_density=1.5,
+                    beat_mode="e2e",
+                )
+            )
+            sg_path = cache._chart_cache_path(
+                "slot_prob_grids",
+                song_key="p/sg_bad",
+                difficulty="challenge",
+                meter=9,
+                target_density=1.5,
+                beat_mode="e2e",
+            )
+            assert sg_path is not None
+            sg_path.parent.mkdir(parents=True, exist_ok=True)
+            sg_path.write_bytes(b"corrupt")
+            self.assertIsNone(
+                cache.load_slot_prob_grid(
+                    song_key="p/sg_bad",
+                    difficulty="challenge",
+                    meter=9,
+                    target_density=1.5,
+                    beat_mode="e2e",
+                )
+            )
+            np.save(sg_path, np.zeros((4,), dtype=np.float32))
+            self.assertIsNone(
+                cache.load_slot_prob_grid(
+                    song_key="p/sg_bad",
+                    difficulty="challenge",
+                    meter=9,
+                    target_density=1.5,
+                    beat_mode="e2e",
+                )
+            )

@@ -1,0 +1,115 @@
+from __future__ import annotations
+
+from unittest import mock
+
+import numpy as np
+
+from stepcovnet import beat_tracking, generator
+from stepcovnet.e2e_eval import superbatch_sweep, types
+from stepcovnet.stage2 import kind_planner
+
+
+def test_evaluate_sweep_superbatch_empty_and_all_priors() -> None:
+    grid = beat_tracking.BeatGrid(
+        beat_times=np.arange(0.0, 2.5, 0.5, dtype=np.float64),
+        downbeat_times=np.array([0.0], dtype=np.float64),
+        bpm=120.0,
+        tracker="oracle",
+    )
+    preloaded = generator.PreloadedSelectionAudio(
+        sel_pair=None, sel_ens=None, song_audio=None, song_audio_map=None
+    )
+    empty_song = types.E2eSongGroup(
+        song_key="pack/empty",
+        normalized_id="empty",
+        audio_path="empty.ogg",
+        oracle_grid=grid,
+        gt_bpm=120.0,
+        charts=(),
+    )
+    timings = [{"stage2_s": 0.0, "mode_elapsed:e2e": 0.0}]
+    records: list[dict[str, list[dict[str, object]]]] = [{"e2e": []}]
+    counts: list[dict[str, dict[str, list[tuple[int, float, int]]]]] = [{"e2e": {}}]
+    cfg = types.E2eDecodingConfig(selection_kind_planner_path="fake_planner.pt")
+
+    res_empty = superbatch_sweep.evaluate_sweep_superbatch_impl(
+        [(empty_song, {"e2e": grid}, {"e2e": []})],
+        modes=("e2e",),
+        decoding_configs=(cfg,),
+        seeds_per_cand=((42,),),
+        preloaded_per_song=(preloaded,),
+        arrow_model=object(),
+        max_batch_size=8,
+        timings_list=timings,
+        records_list=records,  # type: ignore[arg-type]
+        counts_list=counts,
+        score_fn=lambda *_a, **_kw: (0, 0.0),
+    )
+    assert res_empty == (0.0, 0, 0, 0, 0.0)
+
+    chart = types.E2eChartGroundTruth(
+        song_key="pack/s",
+        normalized_id="s",
+        difficulty="challenge",
+        meter=10,
+        gt_times_sec=np.array([0.5, 1.0], dtype=np.float64),
+        gt_arrow_codes=np.array([1, 4], dtype=np.int64),
+        n_gt_beats=5,
+        target_density=0.5,
+        gt_beats=np.array([1.0, 2.0], dtype=np.float64),
+    )
+    song = types.E2eSongGroup(
+        song_key="pack/s",
+        normalized_id="s",
+        audio_path="s.ogg",
+        oracle_grid=grid,
+        gt_bpm=120.0,
+        charts=(chart,),
+    )
+    p2 = np.array([0.5, 0.5], dtype=np.float32)
+    onsets = np.array([0.5, 1.0], dtype=np.float64)
+    timings2 = [
+        {"stage2_s": 0.0, "mode_elapsed:e2e": 0.0},
+        {"stage2_s": 0.0, "mode_elapsed:e2e": 0.0},
+    ]
+    records2: list[dict[str, list[dict[str, object]]]] = [{"e2e": []}, {"e2e": []}]
+    counts2: list[dict[str, dict[str, list[tuple[int, float, int]]]]] = [
+        {"e2e": {}},
+        {"e2e": {}},
+    ]
+    with (
+        mock.patch.object(
+            kind_planner,
+            "predict_chart_kind_priors",
+            return_value=(p2, p2, p2),
+            autospec=True,
+        ),
+        mock.patch.object(
+            generator,
+            "decode_pack_arrows_for_onsets",
+            return_value=[(onsets, np.array([1, 4], dtype=np.int64))],
+            autospec=True,
+        ) as mock_decode,
+    ):
+        res = superbatch_sweep.evaluate_sweep_superbatch_impl(
+            [(song, {"e2e": grid}, {"e2e": [onsets]})],
+            modes=("e2e",),
+            decoding_configs=(cfg, cfg),
+            seeds_per_cand=((42,), ()),
+            preloaded_per_song=(preloaded,),
+            arrow_model=object(),
+            max_batch_size=8,
+            timings_list=timings2,
+            records_list=records2,  # type: ignore[arg-type]
+            counts_list=counts2,
+            hold_probs_by_song={"pack/s": {"e2e": [p2]}},
+            hold_end_probs_by_song={"pack/s": {"e2e": [p2]}},
+            jump_probs_by_song={"pack/s": {"e2e": [p2]}},
+            slot_probs_by_song={"pack/s": {"e2e": [p2]}},
+            score_fn=lambda *_a, **_kw: (2, 0.1),
+        )
+    assert res[1:] == (1, 2, 2, 0.1)
+    assert "s1_hold_start_probs" in mock_decode.call_args.kwargs
+    assert "s1_hold_end_probs" in mock_decode.call_args.kwargs
+    assert "s1_jump_probs" in mock_decode.call_args.kwargs
+    assert "s1_slot_probs" in mock_decode.call_args.kwargs

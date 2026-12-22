@@ -104,6 +104,75 @@ class BuildNameMapTest(unittest.TestCase):
             )
             self.assertIsNone(name_map.entries[0].reason)
 
+    def test_slugify_and_identity_fallback_edge_cases(self):
+        import unittest.mock
+
+        self.assertEqual(normalize.slugify("!!!"), "")
+        self.assertEqual(normalize.slugify("a" * 100), "a" * 64)
+        self.assertEqual(normalize.finalize_slug(""), ("", []))
+        self.assertEqual(
+            normalize.assign_unique_slug("x", {"x", "x_2"}),
+            "x_3",
+        )
+        # song_slug_from_identity falls back to folder then "song"
+        id_bad_title = normalize.PackIdentity(
+            title="!!!", artist="", title_source="title", warnings=[]
+        )
+        slug_folder, _ = normalize.song_slug_from_identity(id_bad_title, "b/MyFolder")
+        self.assertEqual(slug_folder, "myfolder")
+        slug_default, _ = normalize.song_slug_from_identity(id_bad_title, "b/!!!")
+        self.assertEqual(slug_default, "song")
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = pathlib.Path(tmpdir)
+            pack = root / "Bundle" / "!!!"
+            pack.mkdir(parents=True)
+            (pack / "chart.ssc").write_text(
+                "#TITLE:!!!;\n#TITLETRANSLIT:Romanized;\n#ARTIST:A;\n",
+                encoding="utf-8",
+            )
+            ident = normalize.read_pack_identity(root, "Bundle/!!!", "chart.ssc")
+            self.assertEqual(ident.title_source, "translit")
+            self.assertEqual(ident.title, "Romanized")
+
+            (pack / "empty.ssc").write_text("#TITLE:!!!;\n", encoding="utf-8")
+            ident_empty = normalize.read_pack_identity(root, "Bundle/!!!", "empty.ssc")
+            self.assertEqual(ident_empty.title_source, "folder")
+            self.assertIn("empty_title_slug_fallback", ident_empty.warnings)
+
+            ident_missing = normalize.read_pack_identity(
+                root, "Bundle/!!!", "missing.ssc"
+            )
+            self.assertIn("parse_error_slug_fallback", ident_missing.warnings)
+
+            with unittest.mock.patch(
+                "stepcovnet.dataset_prep.normalize.simfile_adapter.open_simfile",
+                side_effect=UnicodeDecodeError("utf-8", b"\xff", 0, 1, "bad"),
+                autospec=True,
+            ):
+                ident_enc = normalize.read_pack_identity(
+                    root, "Bundle/!!!", "chart.ssc"
+                )
+            self.assertIn("encoding_error_slug_fallback", ident_enc.warnings)
+
+            # build_name_map falls back when bundle name slugifies to empty
+            manifest = discovery.PacksManifest(
+                schema_version=discovery.constants.SCHEMA_VERSION,
+                input_dir=str(root),
+                discovery_mode=discovery.DiscoveryMode.MULTI_BUNDLE,
+                bundles=[
+                    discovery.BundleManifestEntry(
+                        source_bundle="!!!", bundle_relpath="!!!", pack_count=0
+                    )
+                ],
+                packs=[],
+                warnings=[],
+            )
+            nm = normalize.build_name_map(
+                manifest, config.PrepConfig(output_dir=str(root / "out"))
+            )
+            self.assertEqual(nm.entries, [])
+
 
 if __name__ == "__main__":
     unittest.main()

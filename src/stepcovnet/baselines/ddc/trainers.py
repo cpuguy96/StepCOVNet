@@ -251,11 +251,10 @@ def train_placement(
     )
     _write_eval_report(last_report, output_dir / LAST_EVAL_FILENAME, weights="last")
 
-    if best_path.is_file():
-        best_model = load_placement_model(best_path, device=target_device)
-        best_report = evaluation.evaluate_placement(
-            best_model, val_charts, seed=experiment.run.seed, device=target_device
-        )
-        _write_eval_report(best_report, output_dir / BEST_EVAL_FILENAME, weights="best")
-        print(f"saved {best_path}")
+    best_model = load_placement_model(best_path, device=target_device)
+    best_report = evaluation.evaluate_placement(
+        best_model, val_charts, seed=experiment.run.seed, device=target_device
+    )
+    _write_eval_report(best_report, output_dir / BEST_EVAL_FILENAME, weights="best")
+    print(f"saved {best_path}")
     return model

@@ -12,7 +12,7 @@ import random
 import sys
 import warnings
 from collections.abc import Iterator
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 import numpy as np
 import torch
@@ -273,10 +273,6 @@ def autocast_context(
     device_type = device.type if device.type in ("cuda", "cpu", "tpu", "xla") else "cpu"
     with torch.amp.autocast(device_type=device_type, dtype=amp_dtype):  # type: ignore[attr-defined]
         yield
-
-
-def _getattr_any(obj: Any, name: str, default: Any = None) -> Any:
-    return getattr(obj, name, default)
 
 
 __all__ = [

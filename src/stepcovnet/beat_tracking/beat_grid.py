@@ -258,13 +258,15 @@ class BeatGrid:
             t_beat0 = float(bt[-1]) + (idx_0 - float(n - 1)) * (60.0 / last_bpm)
             active_bpm = last_bpm
         else:
-            active_bpm = raw_segs[0][2]
-            t_beat0 = float(bt[0])
-            for s_i, s_j, s_bpm in raw_segs:
+            for s_i, s_j, s_bpm in raw_segs[:-1]:
                 if float(s_i) <= idx_0 <= float(s_j):
                     active_bpm = s_bpm
                     t_beat0 = float(bt[s_i]) + (idx_0 - float(s_i)) * (60.0 / s_bpm)
                     break
+            else:
+                s_i, _s_j, s_bpm = raw_segs[-1]
+                active_bpm = s_bpm
+                t_beat0 = float(bt[s_i]) + (idx_0 - float(s_i)) * (60.0 / s_bpm)
 
         sm_segments: list[tuple[float, float]] = [(0.0, float(active_bpm))]
         for s_i, _s_j, s_bpm in raw_segs:

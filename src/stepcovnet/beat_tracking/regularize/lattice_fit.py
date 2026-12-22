@@ -207,8 +207,6 @@ def _outlier_trimmed_seed_ibis(ibis: np.ndarray) -> tuple[float, list[float]] | 
     """Extract robust seed IBIs from the tight ``[15..85%]`` median cluster."""
     q15, q85 = np.percentile(ibis, [15.0, 85.0])
     trimmed = ibis[(ibis >= q15) & (ibis <= q85)]
-    if trimmed.size < 4:
-        return None
     med_trim = float(np.median(trimmed))
     if med_trim <= 1e-4:
         return None
@@ -231,8 +229,6 @@ def _outlier_trimmed_seed_ibis(ibis: np.ndarray) -> tuple[float, list[float]] | 
 
 def _has_zero_rubato_drift(signed_inliers: np.ndarray, cur_ibi: float) -> bool:
     """Reject drifting/rubato trajectories via quartile and midpoint residual checks."""
-    if signed_inliers.size < 8:
-        return False
     q_n = max(2, signed_inliers.size // 4)
     early_med = float(np.median(signed_inliers[:q_n]))
     late_med = float(np.median(signed_inliers[-q_n:]))
@@ -283,8 +279,6 @@ def has_multiple_steady_tempos(
         if sec_bt.size < 12:
             continue
         sec_ibis = np.diff(sec_bt)
-        if sec_ibis.size < 8:
-            continue
         med_raw = float(np.median(sec_ibis))
         if med_raw <= 1e-4:
             continue

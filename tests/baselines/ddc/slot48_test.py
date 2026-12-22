@@ -97,3 +97,22 @@ class DdcSlot48Test(unittest.TestCase):
     def test_empty_charts_raise(self):
         with self.assertRaises(ValueError):
             slot48.evaluate_peak_times_as_slot48([], [], seed=0)
+
+    def test_mismatched_pred_times_length_raises(self):
+        chart = _chart(np.array([0.0], dtype=np.float64))
+        with self.assertRaises(ValueError):
+            slot48.evaluate_peak_times_as_slot48([chart], [], seed=0)
+
+    def test_empty_gt_times_raises(self):
+        chart = _chart(np.zeros((0,), dtype=np.float64))
+        with self.assertRaises(ValueError):
+            slot48.evaluate_peak_times_as_slot48([chart], [np.zeros((0,))], seed=0)
+
+    def test_align_slot_matrices_validation(self):
+        valid = np.zeros((2, 48), dtype=np.float32)
+        with self.assertRaises(ValueError):
+            slot48.align_slot_matrices(np.zeros((2, 12), dtype=np.float32), valid)
+        with self.assertRaises(ValueError):
+            slot48.align_slot_matrices(valid, np.zeros((2, 12), dtype=np.float32))
+        with self.assertRaises(ValueError):
+            slot48.align_slot_matrices(valid, np.zeros((0, 48), dtype=np.float32))

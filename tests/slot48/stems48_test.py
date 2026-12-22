@@ -315,3 +315,187 @@ def test_stems48_drops_unused_pow_s_and_falls_back_to_cpu_on_cuda_oom(
     assert empty_cache_calls["n"] >= 2
     np.testing.assert_allclose(fb_feats, ref_feats, rtol=1e-6, atol=1e-6)
     np.testing.assert_allclose(fb_times, ref_times, rtol=1e-9, atol=1e-9)
+
+
+def test_stems48_public_edge_cases_and_torchaudio_module(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import sys
+    import types
+
+    import soundfile as sf
+
+    # Fake torchaudio installed in sys.modules via monkeypatch.setitem (never patch.dict).
+    class _FakeModel(torch.nn.Module):
+        def __init__(self) -> None:
+            super().__init__()
+            self.p = torch.nn.Parameter(torch.ones(1))
+
+        def forward(self, x: torch.Tensor) -> torch.Tensor:
+            b, c, t = x.shape
+            out = torch.zeros((b, 4, c, t), device=x.device, dtype=x.dtype)
+            out[:, 0] = x
+            return out
+
+    class _FakeBundle:
+        @staticmethod
+        def get_model() -> torch.nn.Module:
+            return _FakeModel()
+
+    class _FakeFunc:
+        @staticmethod
+        def resample(wav_t: torch.Tensor, orig_sr: int, target_sr: int) -> torch.Tensor:
+            new_len = max(
+                1, int(round(wav_t.shape[-1] * float(target_sr) / float(orig_sr)))
+            )
+            return torch.zeros((wav_t.shape[0], new_len), dtype=wav_t.dtype)
+
+    fake_ta = types.SimpleNamespace(
+        pipelines=types.SimpleNamespace(HDEMUCS_HIGH_MUSDB_PLUS=_FakeBundle()),
+        functional=_FakeFunc(),
+    )
+    stems48.release_hdemucs_cache()
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
+    monkeypatch.setitem(sys.modules, "torchaudio", fake_ta)
+    try:
+        # 1) Separate via fake torchaudio bundle (hits cache once, then reuses cached model).
+        wav_2ch = torch.full((2, 44100), 0.2, dtype=torch.float32)
+        out = stems48.separate_four_stems(wav_2ch, torch.device("cpu"))
+        assert out.shape == (4, 44100)
+        out2 = stems48.separate_four_stems(wav_2ch, torch.device("cpu"))
+        assert out2.shape == (4, 44100)
+        assert stems48.release_hdemucs_cache() >= 1
+
+        # Also cover missing torchaudio ImportError branch via sys.modules[name]=None.
+        monkeypatch.setitem(sys.modules, "torchaudio", None)
+        with pytest.raises(ImportError, match="torchaudio"):
+            stems48.separate_four_stems(wav_2ch, torch.device("cpu"))
+        monkeypatch.setitem(sys.modules, "torchaudio", fake_ta)
+        # Missing file key returns None cleanly; exact-length multi-chunk skips tail append.
+        wav_exact = torch.full((2, 44100 * 8), 0.2, dtype=torch.float32)
+        out_exact = stems48.separate_four_stems(
+            wav_exact, torch.device("cpu"), segment_sec=4.0, overlap=0.0, batch_size=2
+        )
+        assert out_exact.shape == (4, 44100 * 8)
+        stems48.extract_stems48_frame_features(
+            "unused.wav",
+            y=np.full(8000, 0.2, dtype=np.float32),
+            y_sr=44100,
+            device=None,
+        )
+
+        # 2) Same-sr waveform + stereo (N, 2) + mono (1, N) + 3-ch (3, N) + 3D ValueError.
+        wav_1d = np.full(8000, 0.2, dtype=np.float32)
+        f_def, _ = stems48.extract_stems48_frame_features(
+            "unused.wav", y=wav_1d, y_sr=44100, device=None
+        )
+        assert f_def.shape[1] == 24
+        stems48.extract_stems48_frame_features(
+            "unused.wav",
+            y=np.stack([wav_1d, wav_1d], axis=1),
+            y_sr=44100,
+            device="meta",
+        )
+        stems48.extract_stems48_frame_features(
+            "unused.wav", y=wav_1d[None, :], y_sr=44100, device="cpu"
+        )
+        stems48.extract_stems48_frame_features(
+            "unused.wav",
+            y=np.repeat(wav_1d[None, :], 3, axis=0),
+            y_sr=44100,
+            device="cpu",
+        )
+        with pytest.raises(ValueError, match="1D or 2D"):
+            stems48.extract_stems48_frame_features(
+                "unused.wav", y=np.zeros((2, 2, 2), dtype=np.float32), y_sr=44100
+            )
+
+        # 3) File loading: mono WAV, 2-ch WAV, 3-ch WAV, librosa 1D & 2D fallback, missing file.
+        mono_p = tmp_path / "mono.wav"
+        sf.write(str(mono_p), wav_1d, 22050)
+        stems48.extract_stems48_frame_features(mono_p, device="cpu")
+        stereo_p = tmp_path / "stereo.wav"
+        sf.write(str(stereo_p), np.stack([wav_1d, wav_1d], axis=1), 44100)
+        stems48.extract_stems48_frame_features(stereo_p, device="cpu")
+        tri_p = tmp_path / "tri.wav"
+        sf.write(str(tri_p), np.repeat(wav_1d[:, None], 3, axis=1), 44100)
+        stems48.extract_stems48_frame_features(tri_p, device="cpu")
+        bad_p = tmp_path / "bad.ogg"
+        bad_p.write_bytes(b"not audio")
+        monkeypatch.setattr(
+            stems48.librosa,
+            "load",
+            lambda *_a, **_kw: (wav_1d, 44100),
+        )
+        stems48.extract_stems48_frame_features(bad_p, device="cpu")
+        monkeypatch.setattr(
+            stems48.librosa,
+            "load",
+            lambda *_a, **_kw: (np.stack([wav_1d, wav_1d], axis=0), 44100),
+        )
+        stems48.extract_stems48_frame_features(tmp_path / "missing.ogg", device="cpu")
+
+        # 3b) Simulated CUDA path inside separate_four_stems (autocast branch).
+        orig_to = torch.Tensor.to
+        fake_cuda = torch.device("cuda")
+
+        def _cpu_alias_to(
+            self: torch.Tensor, *args: object, **kwargs: object
+        ) -> torch.Tensor:
+            if kwargs.get("device") == fake_cuda:
+                kwargs = {**kwargs, "device": torch.device("cpu")}
+            if args and args[0] == fake_cuda:
+                args = (torch.device("cpu"), *args[1:])
+            return orig_to(self, *args, **kwargs)  # type: ignore[arg-type]
+
+        class _NoopCtx:
+            def __enter__(self) -> None:
+                return None
+
+            def __exit__(self, *_a: object) -> None:
+                return None
+
+        monkeypatch.setattr(torch.Tensor, "to", _cpu_alias_to)
+        monkeypatch.setattr(torch.amp, "autocast", lambda *_a, **_kw: _NoopCtx())
+        stems48.release_hdemucs_cache()
+        out_cuda = stems48.separate_four_stems(wav_2ch, fake_cuda)
+        assert out_cuda.shape == (4, 44100)
+        monkeypatch.undo()
+        monkeypatch.setitem(sys.modules, "torchaudio", fake_ta)
+        monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
+
+        # 3c) Short avg_pool1d / stft padding branches via public 44k extractor.
+        from torch.nn import functional as nn_func
+
+        real_stft = torch.stft
+        real_avg = nn_func.avg_pool1d
+        # First sharp stft on mix sets n_frames; shorten stem stfts/pools by 2 frames.
+        seen_stft = {"n": 0}
+
+        def _short_stft(inp: torch.Tensor, *args: object, **kwargs: object):
+            out = real_stft(inp, *args, **kwargs)
+            seen_stft["n"] += 1
+            if seen_stft["n"] >= 3:
+                return out[:, :-2]
+            return out
+
+        def _short_avg(inp: torch.Tensor, *args: object, **kwargs: object):
+            return real_avg(inp, *args, **kwargs)[..., :-2]
+
+        monkeypatch.setattr(torch, "stft", _short_stft)
+        monkeypatch.setattr(nn_func, "avg_pool1d", _short_avg)
+        stems48.extract_stems48_44k_frame_features(
+            "unused.wav", y=wav_1d, y_sr=44100, device="cpu"
+        )
+
+        # 4) Non-OOM RuntimeError propagates cleanly.
+        def _boom(*_a: object, **_kw: object) -> torch.Tensor:
+            raise RuntimeError("unrelated error")
+
+        monkeypatch.setattr(torch, "hann_window", _boom)
+        with pytest.raises(RuntimeError, match="unrelated error"):
+            stems48.extract_stems48_frame_features(
+                "unused.wav", y=wav_1d, y_sr=44100, device="cpu"
+            )
+    finally:
+        stems48.release_hdemucs_cache()

@@ -49,8 +49,6 @@ def _refresh_timing_scalars(
 ) -> None:
     """Update ``progress``, ``delta_beat_prev``, and ``delta_beat_next`` columns."""
     n_eff = int(eff_chart.n_steps)
-    if n_eff == 0:
-        return
     if update_progress:
         step_xf[:, 0] = (
             np.arange(n_eff, dtype=np.float32) / float(max(1, n_eff - 1))
@@ -249,8 +247,7 @@ def _refresh_gt_dynamic_features(
         step_xf[t, 12:16] = hold_vec_lut[hold_bits]
 
         code = int(gt_codes[t])
-        if 0 <= code < constants.N_ARROW_CLASSES:
-            hold_bits = int(hold_next_lut[hold_bits, code])
+        hold_bits = int(hold_next_lut[hold_bits, code])
         foot_state = hold_state.update_foot_stance_state(foot_state, code, b_val, t_val)
 
     top_w_f64 = static.top_w.astype(np.float64)[:, :, None]

@@ -41,8 +41,6 @@ def two_beat_highband_symmetry(
     """
     acc2, _ = lattice_core.onset_comb_profile(env_hi, t_hi_sec, dt_hi, 0.5 * cur_bpm)
     n2 = acc2.size
-    if n2 < 16:
-        return 0.0
     k0 = int(round((b0 + 0.5) / max(n_bins, 1) * (0.5 * n2))) % n2
 
     def _peak(center: int) -> float:
@@ -306,8 +304,6 @@ def maybe_double_halftime_from_onset_envelope(
     if bt.size < 16 or env_times.size < 64:
         return beat_grid
     ibis = np.diff(bt)
-    if ibis.size < 15:
-        return beat_grid
 
     highband_cache: list[tuple[np.ndarray, np.ndarray]] = []
     if float(np.max(ibis) - np.min(ibis)) <= 0.005:

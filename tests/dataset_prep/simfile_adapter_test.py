@@ -460,3 +460,56 @@ class ParseSongPackTest(unittest.TestCase):
                     for item in result.pack.warnings
                 )
             )
+
+    def test_open_simfile_missing_raises_file_not_found(self):
+        with (
+            tempfile.TemporaryDirectory() as tmpdir,
+            self.assertRaises(FileNotFoundError),
+        ):
+            simfile_adapter.open_simfile(pathlib.Path(tmpdir) / "nope.ssc")
+
+    def test_open_simfile_wraps_parse_errors_as_value_error(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            sim_path = pathlib.Path(tmpdir) / "bad.ssc"
+            sim_path.write_text("#VERSION:0.83;\n#TITLE:Ok;", encoding="utf-8")
+            with (
+                unittest.mock.patch(
+                    "stepcovnet.dataset_prep.simfile_adapter.simfile_parser.load_simfile_path",
+                    side_effect=RuntimeError("boom"),
+                    autospec=True,
+                ),
+                self.assertRaises(ValueError),
+            ):
+                simfile_adapter.open_simfile(sim_path)
+
+    def test_parse_song_pack_parse_error_on_missing_simfile(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            pack = pathlib.Path(tmpdir) / "pack"
+            pack.mkdir()
+            result = simfile_adapter.parse_song_pack(
+                pack,
+                simfile_name="missing.ssc",
+                normalized_bundle="bundle",
+                normalized_id="missing",
+                source_pack_relpath="bundle/pack",
+            )
+            self.assertEqual(result.reason, pack_results.REASON_PARSE_ERROR)
+            self.assertTrue(result.warnings[0].startswith("parse_error:"))
+
+    def test_parse_song_pack_skips_if_parsed_chart_is_none(self):
+        sim_text = _single_chart_notes("0000\n0001\n0000\n0000\n,")
+        with tempfile.TemporaryDirectory() as tmpdir:
+            pack = _write_pack(pathlib.Path(tmpdir), sim_text=sim_text)
+            with unittest.mock.patch(
+                "stepcovnet.dataset_prep.simfile_adapter.encode_chart",
+                return_value=(None, [], None),
+                autospec=True,
+            ):
+                result = simfile_adapter.parse_song_pack(
+                    pack,
+                    simfile_name="chart.ssc",
+                    normalized_bundle="bundle",
+                    normalized_id="empty_res",
+                    source_pack_relpath="bundle/pack",
+                )
+            self.assertEqual(result.reason, pack_results.REASON_NO_EXPORTABLE_CHARTS)

@@ -3,6 +3,7 @@ from __future__ import annotations
 import pathlib
 import tempfile
 import unittest
+from unittest import mock
 
 import numpy as np
 import soundfile as sf
@@ -103,6 +104,209 @@ class OnsetEnvelopeTest(unittest.TestCase):
                 min_abs_db=None,
             )
             np.testing.assert_allclose(filtered, np.array([0.5, 2.5]))
+
+    def test_short_silent_error_and_empty_branches(self) -> None:
+        self.assertEqual(
+            onset_envelope.centered_rms_envelope(
+                np.zeros(0, dtype=np.float32), frame_length=257, hop_length=64
+            ).size,
+            0,
+        )
+        # Below 256 samples -> empty attack env; 256..511 -> RMS only (no STFT).
+        env_short, t_short = onset_envelope.compute_attack_onset_envelope(
+            np.zeros(100, dtype=np.float32), 22050
+        )
+        self.assertEqual(env_short.size, 0)
+        self.assertEqual(t_short.size, 0)
+        env_mid, t_mid = onset_envelope.compute_attack_onset_envelope(
+            np.linspace(0.0, 1.0, 300, dtype=np.float32), 22050
+        )
+        self.assertEqual(env_mid.shape, t_mid.shape)
+        self.assertGreater(env_mid.size, 0)
+
+        # Highband short waveform and min_hz above Nyquist.
+        hb_empty, _ = onset_envelope.compute_highband_onset_envelope(
+            np.zeros(100, dtype=np.float32), 22050
+        )
+        self.assertEqual(hb_empty.size, 0)
+        hb_nyq, _ = onset_envelope.compute_highband_onset_envelope(
+            np.zeros(1024, dtype=np.float32), 1000, min_hz=2000.0
+        )
+        self.assertEqual(hb_nyq.size, 0)
+
+        # Empty timestamps / empty rms_env / timestamp outside t_rms.
+        dummy_env = (
+            np.array([0.5, 0.5], dtype=np.float64),
+            np.array([0.0, 0.1], dtype=np.float64),
+            0.5,
+        )
+        self.assertEqual(
+            onset_envelope.audible_mask_for_times(
+                np.zeros(0, dtype=np.float64), dummy_env
+            ).size,
+            0,
+        )
+        all_true = onset_envelope.audible_mask_for_times(
+            np.array([0.5], dtype=np.float64),
+            (np.zeros(0), np.zeros(0), 1.0),
+        )
+        self.assertTrue(bool(all_true[0]))
+        out_of_range = onset_envelope.audible_mask_for_times(
+            np.array([-5.0], dtype=np.float64), dummy_env, half_window_sec=0.1
+        )
+        self.assertFalse(bool(out_of_range[0]))
+
+        # filter_silent_onsets empty and all-audible fast paths.
+        self.assertEqual(
+            onset_envelope.filter_silent_onsets(
+                np.zeros(0, dtype=np.float64), "missing.wav"
+            ).size,
+            0,
+        )
+        kept_all = onset_envelope.filter_silent_onsets(
+            np.array([0.05], dtype=np.float64), "missing.wav", rms_env=dummy_env
+        )
+        self.assertEqual(kept_all.tolist(), [0.05])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            bad = pathlib.Path(tmp) / "corrupt.wav"
+            bad.write_bytes(b"not audio")
+            with mock.patch.object(
+                beat_grid,
+                "load_mono_audio_cached",
+                side_effect=OSError("decode error"),
+                autospec=True,
+            ):
+                self.assertIsNone(onset_envelope.load_audio_rms_envelope(str(bad)))
+
+            silent = pathlib.Path(tmp) / "silent.wav"
+            sf.write(str(silent), np.zeros(4096, dtype=np.float32), 22050)
+            self.assertIsNone(onset_envelope.load_audio_rms_envelope(str(silent)))
+
+    def test_estimate_sample_preview_full_and_edge_cases(self) -> None:
+        sr = 22050
+        # Empty audio -> (0.0, req_len).
+        with mock.patch.object(
+            beat_grid,
+            "load_mono_audio_cached",
+            return_value=(np.zeros(0, dtype=np.float32), sr),
+            autospec=True,
+        ):
+            s0, l0 = onset_envelope.estimate_sample_preview(
+                "empty.wav", sample_length_sec=10.0
+            )
+        self.assertEqual((s0, l0), (0.0, 10.0))
+
+        # n_frames < 4 with low sr.
+        with mock.patch.object(
+            beat_grid,
+            "load_mono_audio_cached",
+            return_value=(np.ones(300, dtype=np.float32), 100),
+            autospec=True,
+        ):
+            s_tiny, _ = onset_envelope.estimate_sample_preview(
+                "lowsr.wav", sample_length_sec=1.0
+            )
+        self.assertEqual(s_tiny, 0.0)
+
+        # n_starts <= 1 branch: low sr=170 gives frame_sec=3.01s, so a 12s track
+        # has 4 frames (>= 4) and sample_length_sec=10.9s rounds to 4 win_frames.
+        with mock.patch.object(
+            beat_grid,
+            "load_mono_audio_cached",
+            return_value=(np.ones(170 * 12, dtype=np.float32), 170),
+            autospec=True,
+        ):
+            s_one, _ = onset_envelope.estimate_sample_preview(
+                "one.wav", sample_length_sec=10.9
+            )
+        self.assertEqual(s_one, 0.0)
+
+        # Full-length track (duration >= eff_len + 10.0) with loud chorus in middle.
+        dur = 26.0
+        t = np.arange(int(dur * sr), dtype=np.float32) / float(sr)
+        amp = np.where((t >= 8.0) & (t < 15.0), 0.8, 0.05).astype(np.float32)
+        y = amp * np.sin(2.0 * np.pi * 220.0 * t).astype(np.float32)
+        bt = np.arange(0.0, dur, 0.5, dtype=np.float64)
+        grid_db = beat_grid.BeatGrid(
+            beat_times=bt,
+            downbeat_times=bt[::4],
+            bpm=120.0,
+            tracker=beat_grid.TRACKER_LIBROSA,
+        )
+        grid_no_db = beat_grid.BeatGrid(
+            beat_times=bt,
+            downbeat_times=np.zeros(0, dtype=np.float64),
+            bpm=120.0,
+            tracker=beat_grid.TRACKER_LIBROSA,
+        )
+        with mock.patch.object(
+            beat_grid,
+            "load_mono_audio_cached",
+            return_value=(y, sr),
+            autospec=True,
+        ):
+            s_full, l_full = onset_envelope.estimate_sample_preview(
+                "full.wav", beat_grid=grid_db, sample_length_sec=5.0
+            )
+            self.assertGreater(s_full, 0.0)
+            self.assertEqual(l_full, 5.0)
+            # Short-duration branch (duration < eff_len + 10.0) without downbeats.
+            s_short, _ = onset_envelope.estimate_sample_preview(
+                "full.wav", beat_grid=grid_no_db, sample_length_sec=20.0
+            )
+            self.assertGreaterEqual(s_short, 0.0)
+            # Feasible anchors far away (> 4s) -> no snap.
+            far_grid = beat_grid.BeatGrid(
+                beat_times=np.array([0.0, 25.5], dtype=np.float64),
+                downbeat_times=np.zeros(0, dtype=np.float64),
+                bpm=2.35,
+                tracker=beat_grid.TRACKER_LIBROSA,
+            )
+            s_far, _ = onset_envelope.estimate_sample_preview(
+                "full.wav", beat_grid=far_grid, sample_length_sec=5.0
+            )
+            self.assertGreater(s_far, 4.0)
+            # Anchors all beyond feasible duration - eff_len + 0.5.
+            late_grid = beat_grid.BeatGrid(
+                beat_times=np.array([24.0, 25.0], dtype=np.float64),
+                downbeat_times=np.zeros(0, dtype=np.float64),
+                bpm=60.0,
+                tracker=beat_grid.TRACKER_LIBROSA,
+            )
+            s_late, _ = onset_envelope.estimate_sample_preview(
+                "full.wav", beat_grid=late_grid, sample_length_sec=5.0
+            )
+            self.assertGreater(s_late, 0.0)
+            # Trigger empty valid_mask fallback (min_start == max_start between ticks).
+            s_fb, _ = onset_envelope.estimate_sample_preview(
+                "full.wav", sample_length_sec=22.0
+            )
+            self.assertGreaterEqual(s_fb, 0.0)
+
+        # Shorter duration with beat_grid=None and dur < eff_len + 10.
+        with mock.patch.object(
+            beat_grid,
+            "load_mono_audio_cached",
+            return_value=(y[: sr * 6], sr),
+            autospec=True,
+        ):
+            s_none, _ = onset_envelope.estimate_sample_preview(
+                "short6.wav", beat_grid=None, sample_length_sec=2.0
+            )
+            self.assertGreaterEqual(s_none, 0.0)
+
+        # Trigger valid_mask all-False (0.80 * dur < eff_len and dur >= eff_len + 10).
+        with mock.patch.object(
+            beat_grid,
+            "load_mono_audio_cached",
+            return_value=(np.ones(sr * 60, dtype=np.float32), sr),
+            autospec=True,
+        ):
+            s_mask, _ = onset_envelope.estimate_sample_preview(
+                "mask.wav", sample_length_sec=50.0
+            )
+            self.assertGreaterEqual(s_mask, 0.0)
 
 
 if __name__ == "__main__":

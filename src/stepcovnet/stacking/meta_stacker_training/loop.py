@@ -240,7 +240,11 @@ def train_meta_stacker_fold(
                         ep_gpu_items[idx_it] = rolled_dict
 
                 prebuilt = batches.pack_gpu_batches(
-                    [it for it in ep_gpu_items if it is not None],
+                    [
+                        it
+                        for it in ep_gpu_items
+                        if it is not None and int(it["targets"].shape[0]) > 0
+                    ],
                     top_k=top_k,
                     f_cand=f_cand,
                     f_step=f_step,

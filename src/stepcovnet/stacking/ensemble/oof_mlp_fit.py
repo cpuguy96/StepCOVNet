@@ -115,8 +115,6 @@ def select_mlp_residual_scale_inner_cv(
     for in_f in range(in_folds):
         in_tr = [i for i in tr_idx if song_to_fold[ref_charts[i].song_key] != in_f]
         in_va = [i for i in tr_idx if song_to_fold[ref_charts[i].song_key] == in_f]
-        if not in_tr or not in_va:
-            continue
         in_temps = (
             fit_fold_temperatures(ref_charts, per_chart_model_logits, in_tr, n_models)
             if (blend_mode == "logits" or temp_scale)
@@ -196,8 +194,6 @@ def select_mlp_residual_scale_inner_cv(
             oof_lin.append(mlp_in.linear_logits(xt_va))
             oof_res.append(mlp_in.residual_logits(xt_va))
 
-    if not oof_lin:
-        return 1.0
     lin_all = torch.cat(oof_lin, dim=0)
     res_all = torch.cat(oof_res, dim=0)
     best_scale = 0.0

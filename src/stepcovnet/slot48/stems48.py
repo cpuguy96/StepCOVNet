@@ -82,8 +82,6 @@ def _resample_tensor(wav_t: torch.Tensor, orig_sr: int, target_sr: int) -> torch
     """Resample ``(..., N)`` waveform tensor via torchaudio or librosa fallback."""
     src_sr = int(orig_sr)
     dst_sr = int(target_sr)
-    if src_sr == dst_sr or int(wav_t.shape[-1]) == 0:
-        return wav_t
     ta = _optional_torchaudio()
     # Coprime / high-ratio sample rates (e.g., 44099 -> 44100 Hz, gcd=1) make
     # torchaudio.functional.resample allocate a huge polyphase filterbank (>12 GiB).

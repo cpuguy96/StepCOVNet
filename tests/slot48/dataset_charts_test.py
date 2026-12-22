@@ -208,3 +208,496 @@ class DatasetChartsModuleTest(unittest.TestCase):
         np.testing.assert_array_equal(
             chart.active_hold_slots, expected.reshape((2, 48))
         )
+
+    def test_load_ddcl_chart_edge_cases_and_split_branches(self) -> None:
+        from unittest import mock
+
+        from stepcovnet.slot48 import dataset_cache
+
+        pack = prep_models.ParsedSongPack(
+            schema_version=prep_constants.SCHEMA_VERSION,
+            normalized_bundle="b",
+            normalized_id="edge",
+            source_pack_relpath="b",
+            source_simfile="edge.sm",
+            metadata=prep_models.SimfileMetadata(
+                title="Edge",
+                artist="A",
+                subtitle="",
+                music_filename="edge.ogg",
+                offset_sec=0.0,
+                initial_bpm=120.0,
+                bpm_segments=[prep_models.BpmSegment(0.0, 120.0)],
+                selectable=True,
+            ),
+            charts=[
+                prep_models.ParsedChart(
+                    summary=prep_models.ChartSummary(
+                        stepstype="dance-single",
+                        difficulty="hard",
+                        difficulty_kind="standard",
+                        meter=8,
+                        chart_name="",
+                        credit="",
+                        num_steps=2,
+                    ),
+                    times_sec=[0.0, 0.5],
+                    arrow_rows=["2000", "3000"],
+                    column_codes=[0, 0],
+                )
+            ],
+            default_chart_index=0,
+            available_charts=[],
+            audio_filename="edge.ogg",
+            audio_source="music_tag",
+            audio_resolved_relpath="edge.ogg",
+            warnings=[],
+        )
+        bad_entry = training_index.TrainingIndexEntry(
+            split="train",
+            normalized_bundle="b",
+            normalized_id="edge",
+            chart_index=5,
+            output_relpath="b/edge",
+            difficulty="hard",
+            meter=8,
+            num_steps=2,
+            audio_relpath="b/edge/edge.ogg",
+            chart_relpath="b/edge/edge.chart.json",
+        )
+        entry = training_index.TrainingIndexEntry(
+            split="train",
+            normalized_bundle="b",
+            normalized_id="edge",
+            chart_index=0,
+            output_relpath="b/edge",
+            difficulty="hard",
+            meter=8,
+            num_steps=2,
+            audio_relpath="b/edge/edge.ogg",
+            chart_relpath="b/edge/edge.chart.json",
+        )
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = pathlib.Path(tmpdir)
+            sdir = root / "b" / "edge"
+            sdir.mkdir(parents=True)
+            audio = sdir / "edge.ogg"
+            audio.write_bytes(b"")
+            np.save(audio.with_suffix(".mert.npy"), np.ones((200, 4), np.float32))
+            np.save(
+                audio.with_suffix(".beat_this_act.npy"), np.ones((200, 2), np.float32)
+            )
+            np.save(audio.with_suffix(".tr.npy"), np.ones((2, 24, 4), np.float32))
+
+            with self.assertRaises(ValueError):
+                dataset_charts.load_ddcl_chart(
+                    bad_entry, str(root), memlen=0, pack=pack
+                )
+            with self.assertRaises(ValueError):
+                dataset_charts.load_ddcl_chart(
+                    entry,
+                    str(root),
+                    memlen=0,
+                    audio_feature_type="unknown",
+                    pack=pack,
+                )
+
+            # Shared beat_audio + shared beat_activations + shared transient.
+            ch_shared = dataset_charts.load_ddcl_chart(
+                entry,
+                str(root),
+                memlen=0,
+                audio_feature_type="mert",
+                n_frames_per_beat=4,
+                shared_beat_audio=np.ones((4, 4, 4), np.float32),
+                use_beat_this_activations=True,
+                shared_beat_activations=np.ones((4, 4, 2), np.float32),
+                transient_cache_suffix=".tr.npy",
+                shared_transient_features=np.ones((4, 24, 4), np.float32),
+                pack=pack,
+            )
+            self.assertEqual(ch_shared.n_beats, 2)
+
+            # Unshared MERT + unshared beat_this_activations + unshared transient.
+            with mock.patch.object(
+                dataset_charts.dataset_cache,
+                "load_transient_features_array",
+                return_value=np.ones((2, 24, 4), np.float32),
+                autospec=True,
+            ):
+                ch_mert = dataset_charts.load_ddcl_chart(
+                    entry,
+                    str(root),
+                    memlen=0,
+                    audio_feature_type="mert",
+                    n_frames_per_beat=4,
+                    use_beat_this_activations=True,
+                    transient_cache_suffix=".tr.npy",
+                    pack=pack,
+                )
+            self.assertEqual(ch_mert.n_beats, 2)
+
+            # Unshared logmel loads from disk via load_or_compute_logmel.
+            with mock.patch.object(
+                dataset_charts.features,
+                "load_or_compute_logmel",
+                return_value=np.zeros((200, 80, 3), np.float32),
+                autospec=True,
+            ):
+                ch_logmel = dataset_charts.load_ddcl_chart(
+                    entry,
+                    str(root),
+                    memlen=0,
+                    audio_feature_type="logmel",
+                    n_frames_per_beat=4,
+                    pack=pack,
+                )
+            self.assertEqual(ch_logmel.n_beats, 2)
+
+            # load_ddcl_chart with pack=None invokes prep_models.load_parsed_song.
+            with (
+                mock.patch.object(
+                    dataset_charts.prep_models,
+                    "load_parsed_song",
+                    return_value=pack,
+                    autospec=True,
+                ),
+                mock.patch.object(
+                    dataset_charts.features,
+                    "load_or_compute_logmel",
+                    return_value=np.zeros((200, 80, 3), np.float32),
+                    autospec=True,
+                ),
+            ):
+                ch_auto = dataset_charts.load_ddcl_chart(
+                    entry, str(root), memlen=0, n_frames_per_beat=4
+                )
+            self.assertEqual(ch_auto.n_beats, 2)
+
+            # load_split_charts with float16 MERT + beat_this + transient + split timing.
+            split_pack = prep_models.ParsedSongPack(
+                schema_version=prep_constants.SCHEMA_VERSION,
+                normalized_bundle="b",
+                normalized_id="edge",
+                source_pack_relpath="b",
+                source_simfile="edge.sm",
+                metadata=pack.metadata,
+                charts=[
+                    prep_models.ParsedChart(
+                        summary=pack.charts[0].summary,
+                        times_sec=[0.0, 0.5],
+                        arrow_rows=["2000", "3000"],
+                        column_codes=[0, 0],
+                        timing_segments=[prep_models.TimingSegment(0.0, 0.0, 120.0)],
+                    )
+                ],
+                default_chart_index=0,
+                available_charts=[],
+                audio_filename="edge.ogg",
+                audio_source="music_tag",
+                audio_resolved_relpath="edge.ogg",
+                warnings=[],
+            )
+            cfg = config.DdclDatasetConfig(
+                training_index_path=str(root / "idx.json"),
+                data_root=str(root),
+                audio_feature_type="mert",
+                mert_cache_dtype="float16",
+                n_frames_per_beat=4,
+                use_beat_this_activations=True,
+                transient_cache_suffix=".tr.npy",
+            )
+            with (
+                mock.patch.object(
+                    dataset_cache,
+                    "list_split_sources",
+                    return_value=[(str(root), [entry])],
+                    autospec=True,
+                ),
+                mock.patch.object(
+                    dataset_charts.prep_models,
+                    "load_parsed_song",
+                    return_value=split_pack,
+                    autospec=True,
+                ),
+                mock.patch.object(
+                    dataset_charts.dataset_cache,
+                    "load_transient_features_array",
+                    return_value=np.ones((2, 24, 4), np.float32),
+                    autospec=True,
+                ),
+            ):
+                loaded = dataset_charts.load_split_charts(cfg, "train")
+            self.assertEqual(len(loaded), 1)
+
+            # Non-split timing with float16 MERT + beat_this exercises shared_beat_audio fp16 cast.
+            with (
+                mock.patch.object(
+                    dataset_cache,
+                    "list_split_sources",
+                    return_value=[(str(root), [entry])],
+                    autospec=True,
+                ),
+                mock.patch.object(
+                    dataset_charts.prep_models,
+                    "load_parsed_song",
+                    return_value=pack,
+                    autospec=True,
+                ),
+                mock.patch.object(
+                    dataset_charts.dataset_cache,
+                    "load_transient_features_array",
+                    return_value=np.ones((2, 24, 4), np.float32),
+                    autospec=True,
+                ),
+            ):
+                loaded_f16 = dataset_charts.load_split_charts(cfg, "train")
+            self.assertEqual(loaded_f16[0].beat_audio.dtype, np.float16)
+
+            # Lazy MERT + beat_this_activations with beat_times=None branch.
+            ch_lazy_act = dataset_charts.load_ddcl_chart(
+                entry,
+                str(root),
+                memlen=0,
+                audio_feature_type="mert",
+                n_frames_per_beat=4,
+                lazy_beat_audio_loader=lambda n: np.zeros((n, 4, 4), np.float32),
+                use_beat_this_activations=True,
+                pack=pack,
+            )
+            self.assertIsNotNone(ch_lazy_act.beat_activations)
+
+            # Same-slot hold start/end (end <= start), negative canonical beat, and empty arrows.
+            canon_neg_pack = prep_models.ParsedSongPack(
+                schema_version=prep_constants.SCHEMA_VERSION,
+                normalized_bundle="b",
+                normalized_id="edge",
+                source_pack_relpath="b",
+                source_simfile="edge.sm",
+                metadata=pack.metadata,
+                charts=[
+                    prep_models.ParsedChart(
+                        summary=pack.charts[0].summary,
+                        times_sec=[0.0, 1.0, 1.0, 1.0],
+                        arrow_rows=["2000", "3000", "0200", "0300"],
+                        column_codes=[0, 0, 0, 0],
+                        timing_segments=[
+                            prep_models.TimingSegment(-2.0, 0.0, 120.0),
+                            prep_models.TimingSegment(0.0, 1.0, 120.0),
+                        ],
+                    )
+                ],
+                default_chart_index=0,
+                available_charts=[],
+                audio_filename="edge.ogg",
+                audio_source="music_tag",
+                audio_resolved_relpath="edge.ogg",
+                warnings=[],
+            )
+            ch_neg = dataset_charts.load_ddcl_chart(
+                entry,
+                str(root),
+                memlen=0,
+                audio_feature_type="mert",
+                n_frames_per_beat=4,
+                shared_beat_audio=np.ones((4, 4, 4), np.float32),
+                pack=canon_neg_pack,
+            )
+            assert ch_neg.active_hold_slots is not None
+            self.assertEqual(float(ch_neg.active_hold_slots.sum()), 0.0)
+
+            no_arrows_pack = prep_models.ParsedSongPack(
+                schema_version=prep_constants.SCHEMA_VERSION,
+                normalized_bundle="b",
+                normalized_id="edge",
+                source_pack_relpath="b",
+                source_simfile="edge.sm",
+                metadata=pack.metadata,
+                charts=[
+                    prep_models.ParsedChart(
+                        summary=pack.charts[0].summary,
+                        times_sec=[0.0, 0.5],
+                        arrow_rows=[],
+                        column_codes=[0, 0],
+                    )
+                ],
+                default_chart_index=0,
+                available_charts=[],
+                audio_filename="edge.ogg",
+                audio_source="music_tag",
+                audio_resolved_relpath="edge.ogg",
+                warnings=[],
+            )
+            ch_no_arrows = dataset_charts.load_ddcl_chart(
+                entry,
+                str(root),
+                memlen=0,
+                audio_feature_type="mert",
+                n_frames_per_beat=4,
+                shared_beat_audio=np.ones((4, 4, 4), np.float32),
+                pack=no_arrows_pack,
+            )
+            self.assertIsNone(ch_no_arrows.active_hold_slots)
+
+            # load_split_charts logmel path (song_beat_times is None).
+            cfg_logmel = config.DdclDatasetConfig(
+                training_index_path=str(root / "idx.json"),
+                data_root=str(root),
+                audio_feature_type="logmel",
+                n_frames_per_beat=4,
+                cache_features=False,
+            )
+            with (
+                mock.patch.object(
+                    dataset_cache,
+                    "list_split_sources",
+                    return_value=[(str(root), [entry])],
+                    autospec=True,
+                ),
+                mock.patch.object(
+                    dataset_charts.prep_models,
+                    "load_parsed_song",
+                    return_value=pack,
+                    autospec=True,
+                ),
+                mock.patch.object(
+                    dataset_charts.features,
+                    "load_or_compute_logmel",
+                    return_value=np.zeros((200, 80, 3), np.float32),
+                    autospec=True,
+                ),
+            ):
+                loaded_lm = dataset_charts.load_split_charts(cfg_logmel, "train")
+            self.assertEqual(len(loaded_lm), 1)
+
+            # Lazy MERT split timing (song_beat_times is None -> skips lazy_loader) + >100 songs.
+            cfg_lazy = config.DdclDatasetConfig(
+                training_index_path=str(root / "idx.json"),
+                data_root=str(root),
+                audio_feature_type="mert",
+                lazy_mert_cache_size=4,
+                n_frames_per_beat=4,
+            )
+            many_entries = [
+                training_index.TrainingIndexEntry(
+                    split="train",
+                    normalized_bundle="b",
+                    normalized_id=f"s{i}",
+                    chart_index=5 if i == 0 else 0,
+                    output_relpath=f"b/s{i}",
+                    difficulty="hard",
+                    meter=8,
+                    num_steps=2,
+                    audio_relpath="b/edge/edge.ogg",
+                    chart_relpath="b/edge/edge.chart.json",
+                )
+                for i in range(101)
+            ]
+            with (
+                mock.patch.object(
+                    dataset_cache,
+                    "list_split_sources",
+                    return_value=[(str(root), [entry])],
+                    autospec=True,
+                ),
+                mock.patch.object(
+                    dataset_charts.prep_models,
+                    "load_parsed_song",
+                    return_value=split_pack,
+                    autospec=True,
+                ),
+            ):
+                loaded_lazy_split = dataset_charts.load_split_charts(cfg_lazy, "train")
+            self.assertEqual(len(loaded_lazy_split), 1)
+
+            # >100 songs with verbose_songs=False (logmel) skips intermediate prints.
+            many_valid = [
+                training_index.TrainingIndexEntry(
+                    split="train",
+                    normalized_bundle="b",
+                    normalized_id=f"s{i}",
+                    chart_index=0,
+                    output_relpath=f"b/s{i}",
+                    difficulty="hard",
+                    meter=8,
+                    num_steps=2,
+                    audio_relpath="b/edge/edge.ogg",
+                    chart_relpath="b/edge/edge.chart.json",
+                )
+                for i in range(101)
+            ]
+            with (
+                mock.patch.object(
+                    dataset_cache,
+                    "list_split_sources",
+                    return_value=[(str(root), many_valid)],
+                    autospec=True,
+                ),
+                mock.patch.object(
+                    dataset_charts.prep_models,
+                    "load_parsed_song",
+                    return_value=pack,
+                    autospec=True,
+                ),
+                mock.patch.object(
+                    dataset_charts.features,
+                    "load_or_compute_logmel",
+                    return_value=np.zeros((200, 80, 3), np.float32),
+                    autospec=True,
+                ),
+            ):
+                loaded_many = dataset_charts.load_split_charts(cfg_logmel, "train")
+            self.assertEqual(len(loaded_many), 101)
+
+            # Out-of-range chart_index and empty times_sec inside load_split_charts.
+            empty_times_pack = prep_models.ParsedSongPack(
+                schema_version=prep_constants.SCHEMA_VERSION,
+                normalized_bundle="b",
+                normalized_id="edge",
+                source_pack_relpath="b",
+                source_simfile="edge.sm",
+                metadata=pack.metadata,
+                charts=[
+                    prep_models.ParsedChart(
+                        summary=pack.charts[0].summary,
+                        times_sec=[],
+                        arrow_rows=[],
+                        column_codes=[],
+                    )
+                ],
+                default_chart_index=0,
+                available_charts=[],
+                audio_filename="edge.ogg",
+                audio_source="music_tag",
+                audio_resolved_relpath="edge.ogg",
+                warnings=[],
+            )
+            stub_chart = loaded_many[0]
+            with (
+                mock.patch.object(
+                    dataset_cache,
+                    "list_split_sources",
+                    return_value=[(str(root), [many_entries[0], entry])],
+                    autospec=True,
+                ),
+                mock.patch.object(
+                    dataset_charts.prep_models,
+                    "load_parsed_song",
+                    return_value=empty_times_pack,
+                    autospec=True,
+                ),
+                mock.patch.object(
+                    dataset_charts,
+                    "load_ddcl_chart",
+                    return_value=stub_chart,
+                    autospec=True,
+                ),
+                mock.patch.object(
+                    dataset_charts.dataset_cache,
+                    "load_transient_features_array",
+                    return_value=np.ones((2, 24, 4), np.float32),
+                    autospec=True,
+                ),
+            ):
+                loaded_skip = dataset_charts.load_split_charts(cfg, "train")
+            self.assertEqual(len(loaded_skip), 2)

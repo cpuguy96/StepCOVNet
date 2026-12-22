@@ -53,6 +53,28 @@ class MelOnsetTest(unittest.TestCase):
                 count = mel_onset.onset_frame_count(str(wav_path))
             self.assertEqual(count, expected_frames)
 
+    def test_resample_and_empty_audio_branches(self) -> None:
+        tone_16k = np.sin(
+            2.0 * np.pi * 440.0 * np.arange(1600, dtype=np.float32) / 16000.0
+        )
+        with mock.patch.object(
+            librosa, "load", return_value=(tone_16k, 16000), autospec=True
+        ):
+            spec = mel_onset.audio_to_spectrogram("dummy.wav")
+            self.assertEqual(spec.shape[0], constants.N_MELS)
+            self.assertGreater(mel_onset.onset_frame_count("dummy.wav"), 0)
+
+        empty = np.zeros((0,), dtype=np.float32)
+        with mock.patch.object(
+            librosa,
+            "load",
+            return_value=(empty, constants.TARGET_SR),
+            autospec=True,
+        ):
+            spec_empty = mel_onset.audio_to_spectrogram("empty.wav")
+            self.assertEqual(spec_empty.shape[0], constants.N_MELS)
+            self.assertEqual(mel_onset.onset_frame_count("empty.wav"), 0)
+
 
 if __name__ == "__main__":
     unittest.main()

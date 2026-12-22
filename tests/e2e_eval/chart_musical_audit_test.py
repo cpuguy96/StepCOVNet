@@ -282,3 +282,238 @@ def test_audit_output_dir_forwarding_and_edge_cases(tmp_path: pathlib.Path) -> N
     )
     assert len(reports) == 1
     assert reports[0].song_name == "pack"
+
+
+def test_chart_musical_audit_remaining_branches(tmp_path: pathlib.Path) -> None:
+    import types
+    from unittest import mock
+
+    # find_sibling_audio: explicit music_tag hit, fallback ext glob, and miss.
+    sdir = tmp_path / "song_dir"
+    sdir.mkdir()
+    sm = sdir / "chart.sm"
+    sm.write_text("", encoding="utf-8")
+    assert chart_musical_audit.find_sibling_audio(sm, music_tag="missing.ogg") is None
+    tag_audio = sdir / "custom.wav"
+    tag_audio.write_bytes(b"x")
+    assert (
+        chart_musical_audit.find_sibling_audio(sm, music_tag="custom.wav") == tag_audio
+    )
+    assert chart_musical_audit.find_sibling_audio(sm, music_tag="nope.ogg") == tag_audio
+
+    # _parse_bpms edge cases: bad token, unparseable value, iterable of objects & tuples.
+    assert chart_musical_audit._parse_bpms(
+        types.SimpleNamespace(bpms="noeq,0=bad,4=120")
+    ) == [(4.0, 120.0)]
+    assert chart_musical_audit._parse_bpms(
+        types.SimpleNamespace(bpms=[types.SimpleNamespace(beat=0, value=100), (4, 140)])
+    ) == [(0.0, 100.0), (4.0, 140.0)]
+    assert chart_musical_audit._parse_bpms(types.SimpleNamespace(bpms=None)) == []
+
+    # _band_peaks guards: empty band mask, short envelope, constant envelope.
+    spec = np.ones((16, 4), dtype=np.float32)
+    freqs = np.linspace(0.0, 1000.0, 16)
+    assert (
+        chart_musical_audit._band_peaks(
+            spec, freqs, sr=22050, hop_length=220, f_lo=5000.0, f_hi=6000.0, delta=1.0
+        ).size
+        == 0
+    )
+    assert (
+        chart_musical_audit._band_peaks(
+            spec, freqs, sr=22050, hop_length=220, f_lo=0.0, f_hi=500.0, delta=1.0
+        ).size
+        == 0
+    )
+    flat_spec = np.ones((16, 32), dtype=np.float32)
+    assert (
+        chart_musical_audit._band_peaks(
+            flat_spec, freqs, sr=22050, hop_length=220, f_lo=0.0, f_hi=500.0, delta=1.0
+        ).size
+        == 0
+    )
+
+    # _extract_active_rows skips out-of-range column and all-zero row.
+    fake_chart = types.SimpleNamespace(difficulty="Challenge", meter=10)
+    fake_notes = [
+        types.SimpleNamespace(
+            note=types.SimpleNamespace(
+                beat=0.0, column=0, note_type=types.SimpleNamespace(value="1")
+            ),
+            time=0.5,
+        ),
+        types.SimpleNamespace(
+            note=types.SimpleNamespace(
+                beat=0.0, column=9, note_type=types.SimpleNamespace(value="1")
+            ),
+            time=0.5,
+        ),
+        types.SimpleNamespace(
+            note=types.SimpleNamespace(
+                beat=1.0, column=0, note_type=types.SimpleNamespace(value="0")
+            ),
+            time=1.0,
+        ),
+    ]
+    with mock.patch.object(
+        chart_musical_audit.simfile_parser,
+        "time_chart_notes",
+        return_value=fake_notes,
+        autospec=True,
+    ):
+        extracted = chart_musical_audit._extract_active_rows(object(), fake_chart)
+    assert extracted == [(0.0, 0.5, "1000")]
+
+    # Fast BPM (>220), late_start, early_end, quiet_notes, and energy_density_corr.
+    sr = 22050
+    dur = 28.0
+    t = np.arange(int(sr * dur), dtype=np.float32) / float(sr)
+    # Loud mid section (13..25s), very quiet intro/outro so intro/outro/quiet flags fire.
+    env = np.where((t >= 13.0) & (t <= 25.0), 0.7, 0.001).astype(np.float32)
+    y = env * np.sin(2.0 * np.pi * 440.0 * t)
+    wav = _write_wav(tmp_path / "env.wav", y, sr=sr)
+    # At 240 BPM, 1 measure = 1s; notes at 12..16s leave quiet intro note + early_end (25-16=9s>6s).
+    measures_fast = [
+        ["1000", "0100", "0010", "0001"] if i >= 12 and i < 16 else ["0000"] * 4
+        for i in range(18)
+    ]
+    sm_fast = _write_sm(
+        tmp_path / "fast.sm",
+        bpms="0.000=240.000",
+        charts=[("Challenge", 12, measures_fast)],
+    )
+    rep_fast = chart_musical_audit.audit_simfile_path(
+        sm_fast, audio_path=wav, with_audio=True
+    )
+    assert rep_fast.to_dict()["song_name"] == rep_fast.song_name
+    joined_fast = " ".join(rep_fast.flags)
+    assert "very_fast_grid" in joined_fast
+    assert "early_end" in joined_fast
+    # Notes strictly inside quiet tail trigger quiet_notes + late_start.
+    # At 240 BPM, 1 measure = 1s -> measures 25..26 -> t=25..27s (intro_gap=25-13=12s; use 26..27 for >12s).
+    measures_q = [["0000"] * 4 for _ in range(26)] + [["1000", "0100", "0010", "0001"]]
+    sm_q = _write_sm(
+        tmp_path / "quiet.sm",
+        bpms="0.000=240.000",
+        charts=[("Challenge", 12, measures_q)],
+    )
+    rep_q = chart_musical_audit.audit_simfile_path(
+        sm_q, audio_path=wav, with_audio=True
+    )
+    joined_q = " ".join(rep_q.flags)
+    assert "late_start" in joined_q
+    assert "quiet_notes" in joined_q
+
+    # Energy-density correlation branch (>=5 active 4s windows with variance in both).
+    # At 120 BPM, 1 measure = 2s; 14 measures = 28s.
+    env2 = (0.2 + 0.6 * (np.floor(t / 4.0) % 2)).astype(np.float32)
+    y2 = env2 * np.sin(2.0 * np.pi * 440.0 * t)
+    wav2 = _write_wav(tmp_path / "corr.wav", y2, sr=sr)
+    measures_corr = [
+        ["1000", "0100", "0010", "0001"]
+        if (i // 2) % 2 == 1
+        else ["1000", "0000", "0000", "0000"]
+        for i in range(14)
+    ]
+    sm_corr = _write_sm(
+        tmp_path / "corr.sm",
+        bpms="0.000=120.000",
+        charts=[("Challenge", 10, measures_corr)],
+    )
+    rep_corr = chart_musical_audit.audit_simfile_path(
+        sm_corr, audio_path=wav2, with_audio=True
+    )
+    assert rep_corr.energy_density_corr is not None
+    assert rep_corr.energy_density_corr > 0.35
+
+    # Sub-60 BPM with non-empty audio hits line 302 directly.
+    sm_sub = _write_sm(
+        tmp_path / "sub55.sm",
+        bpms="0.000=55.000",
+        charts=[("Challenge", 6, [["1000", "0100", "0010", "0001"]])],
+    )
+    rep_sub = chart_musical_audit.audit_simfile_path(
+        sm_sub, audio_path=wav, with_audio=True
+    )
+    assert any("half_time(55.0bpm)" in f for f in rep_sub.flags)
+
+    # Halftime BPM (80) with empty & very short (0.05s) audio envelopes skips acoustic verification safely.
+    empty_wav = _write_wav(tmp_path / "empty.wav", np.zeros(0, dtype=np.float32), sr=sr)
+    short_wav = _write_wav(
+        tmp_path / "short.wav", np.zeros(int(sr * 0.05), dtype=np.float32), sr=sr
+    )
+    sm_ht = _write_sm(
+        tmp_path / "ht.sm",
+        bpms="0.000=80.000",
+        charts=[("Challenge", 8, [["1000", "0100", "0010", "0001"]])],
+    )
+    for w_p in (empty_wav, short_wav):
+        rep_ht = chart_musical_audit.audit_simfile_path(
+            sm_ht, audio_path=w_p, with_audio=True
+        )
+        assert any("half_time" in f for f in rep_ht.flags)
+
+    # Empty 44.1 kHz load for halftime verification hits y_ht.size == 0 branch,
+    # and single-frame RMS hits empty 4s window continue branch.
+    orig_load = chart_musical_audit.librosa.load
+
+    def _empty_44k(path: str, **kw: object) -> tuple[np.ndarray, int]:
+        if kw.get("sr") == 44100:
+            return np.zeros(0, dtype=np.float32), 44100
+        return orig_load(path, **kw)  # type: ignore[arg-type]
+
+    with (
+        mock.patch.object(
+            chart_musical_audit.librosa, "load", side_effect=_empty_44k, autospec=True
+        ),
+        mock.patch.object(
+            chart_musical_audit.librosa.feature,
+            "rms",
+            return_value=np.array([[0.5]], dtype=np.float32),
+            autospec=True,
+        ),
+    ):
+        rep_ht_e = chart_musical_audit.audit_simfile_path(
+            sm_ht, audio_path=wav, with_audio=True
+        )
+        assert any("half_time" in f for f in rep_ht_e.flags)
+
+    # find_sibling_audio without music_tag.
+    assert chart_musical_audit.find_sibling_audio(sm) == tag_audio
+    # _parse_bpms empty iterable and non-str non-iterable.
+    assert chart_musical_audit._parse_bpms(types.SimpleNamespace(bpms=[])) == []
+    assert chart_musical_audit._parse_bpms(types.SimpleNamespace(bpms=123)) == []
+
+    # format_audit_report with clean audio report (no flags, with kick_cov_pct).
+    txt = chart_musical_audit.format_audit_report(
+        [
+            chart_musical_audit.ChartMusicalAuditReport(
+                sm_path="a.sm",
+                song_name="clean_audio",
+                audio_path="a.wav",
+                bpms=((0.0, 120.0),),
+                meters=(8,),
+                audited_difficulty="Challenge",
+                n_rows=4,
+                jump_pct=0.0,
+                hold_pct=0.0,
+                triplet_count=0,
+                fast_single_jacks=0,
+                fast_single_jack_pct=0.0,
+                fast_jump_overlaps=0,
+                fast_jump_overlap_pct=0.0,
+                max_mid_gap_sec=0.5,
+                kick_cov_pct=80.0,
+                mid_cov_pct=70.0,
+                isolated_high_cov_pct=90.0,
+                isolated_high_count=5,
+                energy_density_corr=0.6,
+                intro_gap_sec=1.0,
+                outro_gap_sec=1.0,
+                quiet_note_count=0,
+                flags=(),
+            )
+        ]
+    )
+    assert "cov[K=80.0%" in txt
+    assert "FLAGS:" not in txt

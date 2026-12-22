@@ -205,10 +205,9 @@ def build_active_windows(
         cands = _generate_window_candidates(
             base_mask[s0:s1], flat[s0:s1], top_local, config
         )
-        if len(cands) > 1:
-            active.append(
-                ActiveWindow(w_idx, s0, s1, tuple(int(s) for s in top_global), cands)
-            )
+        active.append(
+            ActiveWindow(w_idx, s0, s1, tuple(int(s) for s in top_global), cands)
+        )
     return active, total_windows
 
 

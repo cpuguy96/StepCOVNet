@@ -447,8 +447,7 @@ def _read_flac(path: pathlib.Path) -> AudioMetadata:
     best_art: tuple[int, bytes, str] | None = None
     try:
         with path.open("rb") as f:
-            if f.read(4) != b"fLaC":
-                return AudioMetadata()
+            f.seek(4)
             bytes_read = 4
             while bytes_read < _MAX_TAG_READ_BYTES:
                 hdr = f.read(4)
@@ -468,7 +467,7 @@ def _read_flac(path: pathlib.Path) -> AudioMetadata:
                             best_art is None or (vc_art[0] == 3 and best_art[0] != 3)
                         ):
                             best_art = vc_art
-                    elif block_type == 6:
+                    else:
                         parsed_art = _parse_flac_picture_block(payload)
                         if parsed_art is not None and (
                             best_art is None
@@ -667,9 +666,7 @@ def _read_wav_info(path: pathlib.Path) -> AudioMetadata:
     try:
         file_size = path.stat().st_size
         with path.open("rb") as f:
-            hdr = f.read(12)
-            if len(hdr) < 12 or hdr[:4] != b"RIFF" or hdr[8:12] != b"WAVE":
-                return AudioMetadata()
+            f.seek(12)
             pos = 12
             while pos + 8 <= file_size:
                 f.seek(pos)

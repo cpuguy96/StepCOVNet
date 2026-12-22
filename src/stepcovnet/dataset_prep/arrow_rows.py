@@ -59,14 +59,6 @@ def _count_non_encodable(
         stats.lift_notes_unencoded += 1
 
 
-def _apply_char_to_row(row: list[str], column: int, char: str) -> None:
-    if column < 0 or column > 3:
-        return
-    current = row[column]
-    if _ARROW_CHAR_RANK[char] > _ARROW_CHAR_RANK[current]:
-        row[column] = char
-
-
 def build_arrow_row_with_rolls(
     beat_notes: list[simfile_parser.Note],
 ) -> tuple[str | None, int]:

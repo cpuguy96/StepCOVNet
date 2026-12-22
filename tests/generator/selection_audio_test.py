@@ -1,16 +1,22 @@
 from __future__ import annotations
 
+import pathlib
+import tempfile
+import types
 import unittest
 from unittest import mock
 
 import numpy as np
+import pytest
 import torch
 from torch import nn
 
-from stepcovnet import beat_tracking
+from stepcovnet import beat_tracking, generator
+from stepcovnet.core import multiscale_logmel as ddc_features
 from stepcovnet.generator import arrow_models, selection_audio
 from stepcovnet.stage1 import inference as stage1_inference
 from stepcovnet.stage2 import config as selection_config
+from stepcovnet.stage2.evaluation import roll_predict
 
 
 class SelectionAudioTest(unittest.TestCase):
@@ -155,3 +161,126 @@ class SelectionAudioTest(unittest.TestCase):
                 device=torch.device("cpu"),
                 use_mert_cache=False,
             )
+
+    def test_selection_audio_edge_branches_and_rolls(self) -> None:
+        mert_exp = selection_config.SelectionExperimentConfig(
+            dataset=selection_config.SelectionDatasetConfig(
+                training_index_path="dummy.json",
+                audio_feature_type="mert",
+                mert_file_suffix=".mert.npy",
+            ),
+            model=selection_config.SelectionModelConfig(mert_dim=4),
+            run=selection_config.SelectionRunConfig(),
+        )
+        # 3D MERT output averaged across layers + custom beat_tracking loader hook (28, 84).
+        custom_bt = types.SimpleNamespace(
+            load_or_extract_mert_for_audio=lambda *_a, **_kw: np.ones(
+                (10, 2, 4), dtype=np.float32
+            ),
+            DEFAULT_MERT_CACHE_SUFFIX=".mert.npy",
+        )
+        with mock.patch.object(generator, "beat_tracking", custom_bt):
+            out_3d = selection_audio.load_selection_song_audio(
+                "s.ogg", mert_exp, device=torch.device("cpu"), use_mert_cache=False
+            )
+        assert out_3d is not None and out_3d.shape == (10, 4)
+
+        # Fallback loader when stage1_inference lacks attr (line 31).
+        with (
+            mock.patch.object(generator, "stage1_inference", types.SimpleNamespace()),
+            mock.patch.object(
+                stage1_inference,
+                "load_or_extract_mert_for_audio",
+                return_value=np.zeros((6, 4), dtype=np.float32),
+                autospec=True,
+            ),
+        ):
+            out_fb = selection_audio.load_selection_song_audio(
+                "s.ogg", mert_exp, device=torch.device("cpu"), use_mert_cache=False
+            )
+        assert out_fb is not None and out_fb.shape == (6, 4)
+
+        # Cached mel file load (line 62).
+        mel_exp = selection_config.SelectionExperimentConfig(
+            dataset=selection_config.SelectionDatasetConfig(
+                training_index_path="dummy.json",
+                audio_feature_type="mel",
+            ),
+            model=selection_config.SelectionModelConfig(),
+            run=selection_config.SelectionRunConfig(),
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            cache_file = pathlib.Path(tmp) / "mel.npy"
+            np.save(cache_file, np.zeros((5, 8), dtype=np.float32))
+            with mock.patch.object(
+                ddc_features,
+                "feature_cache_path",
+                return_value=cache_file,
+                autospec=True,
+            ):
+                mel_out = selection_audio.load_selection_song_audio(
+                    "s.ogg", mel_exp, device=torch.device("cpu"), use_mert_cache=True
+                )
+            assert mel_out is not None and mel_out.shape == (5, 8)
+
+        # Unsupported audio_feature_type raises ValueError (line 102).
+        bad_ds = selection_config.SelectionDatasetConfig(
+            training_index_path="dummy.json",
+            audio_feature_type="none",
+        )
+        object.__setattr__(bad_ds, "audio_feature_type", "unknown_type")
+        bad_exp = selection_config.SelectionExperimentConfig(
+            dataset=bad_ds,
+            model=selection_config.SelectionModelConfig(),
+            run=selection_config.SelectionRunConfig(),
+        )
+        with pytest.raises(ValueError, match="Unsupported"):
+            selection_audio.load_selection_song_audio(
+                "s.ogg", bad_exp, device=torch.device("cpu"), use_mert_cache=False
+            )
+
+        # Mismatched prob lengths and single-onset chart (147, 155, 163, 175->181).
+        onsets = np.array([0.5, 1.0], dtype=np.float64)
+        for kw in (
+            {"s1_hold_start_probs": np.zeros(5)},
+            {"s1_hold_end_probs": np.zeros(5)},
+            {"s1_jump_probs": np.zeros(5)},
+        ):
+            with pytest.raises(ValueError, match="length"):
+                selection_audio.build_selection_chart_for_onsets(
+                    onsets,
+                    audio_path="s.ogg",
+                    bpm=120,
+                    beat_grid=None,
+                    difficulty="easy",
+                    meter=5,
+                    target_density=1.0,
+                    song_audio=None,
+                    **kw,  # type: ignore[arg-type]
+                )
+        single = selection_audio.build_selection_chart_for_onsets(
+            np.array([0.5], dtype=np.float64),
+            audio_path="s.ogg",
+            bpm=120,
+            beat_grid=None,
+            difficulty="easy",
+            meter=5,
+            target_density=1.0,
+            song_audio=None,
+        )
+        self.assertEqual(single.times_sec.shape, (1,))
+
+        # codes_to_note_rows with roll_probs applies roll conversion (364-367).
+        with mock.patch.object(
+            roll_predict,
+            "apply_rolls_to_arrow_rows",
+            return_value=["4000"],
+            autospec=True,
+        ):
+            rows = selection_audio.codes_to_note_rows(
+                np.array([0.5], dtype=np.float64),
+                np.array([128], dtype=np.int64),
+                roll_probs=np.array([[0.9, 0.0, 0.0, 0.0]], dtype=np.float32),
+                roll_threshold=0.5,
+            )
+        self.assertEqual(rows, [("0.5", "4000")])

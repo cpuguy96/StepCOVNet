@@ -29,6 +29,18 @@ class DdclConfigTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             config.DdclDatasetConfig(training_index_path="x.json", batch_size=0)
 
+    def test_model_and_run_validation(self):
+        with self.assertRaises(ValueError):
+            config.DdclModelConfig(dense_sizes=[])
+        with self.assertRaises(ValueError):
+            config.DdclModelConfig(dense_sizes=[0])
+        with self.assertRaises(ValueError):
+            config.DdclRunConfig(epoch=4, lr_schedule="cosine", warmup_epochs=4)
+        with self.assertRaises(ValueError):
+            config.DdclRunConfig(ema_momentum=0.0)
+        with self.assertRaises(ValueError):
+            config.DdclRunConfig(ema_momentum=1.0)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -127,3 +127,19 @@ class AudioResolveTest(unittest.TestCase):
                     title="Song",
                 )
             )
+
+    def test_resolve_audio_heuristic_with_empty_music_tag(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            pack = pathlib.Path(tmpdir)
+            (pack / "alpha.ogg").write_bytes(b"a" * 5)
+            (pack / "beta.ogg").write_bytes(b"b" * 50)
+            result = audio_resolve.resolve_audio(
+                pack,
+                music_filename="",
+                simfile_name="alpha.ssc",
+                title="Other",
+            )
+            self.assertIsNotNone(result)
+            assert result is not None
+            self.assertEqual(result.audio_filename, "alpha.ogg")
+            self.assertEqual(result.warnings, ["audio_inferred_heuristic:beta.ogg"])

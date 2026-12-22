@@ -39,3 +39,13 @@ class AggregationTest(unittest.TestCase):
         self.assertIn("pack/song", summary["per_song"])
         self.assertIn("challenge", summary["by_difficulty"])
         self.assertIn("pack", summary["by_bundle"])
+
+        multi = aggregation.aggregate_mode_results(
+            [rec],
+            song_chart_counts={"pack/song": [(10, 1.0, 4)]},
+            elapsed_sec=1.0,
+            n_songs=1,
+            seeds=(42, 43),
+        )
+        self.assertEqual(multi["n_seeds"], 2)
+        self.assertAlmostEqual(multi["e2e_score_std"], 0.0)

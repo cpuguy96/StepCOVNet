@@ -47,8 +47,6 @@ def _weighted_quantile(values: np.ndarray, weights: np.ndarray, q: float) -> flo
     order = np.argsort(values, kind="stable")
     sv, sw = values[order], weights[order]
     tot = float(np.sum(sw))
-    if tot <= 0.0:
-        return float(np.quantile(sv, q))
     idx = int(np.searchsorted(np.cumsum(sw) / tot, float(q), side="left"))
     return float(sv[min(max(idx, 0), sv.size - 1)])
 

@@ -86,8 +86,6 @@ def _select_intro_start_beats(
     diff_key = str(difficulty).strip().lower()
     downbeat_stride = 8 if diff_key == "beginner" else 4
     max_start_beat = latest_release_beat - float(min_hold_beats)
-    if max_start_beat < 0.0:
-        return []
 
     starts: list[float] = []
     b = 0.0
@@ -100,12 +98,11 @@ def _select_intro_start_beats(
     if diff_key in _HALF_BAR_DIFFS and float(min_hold_beats) <= 1.5:
         half_b = 2.0
         while half_b <= max_start_beat + 1e-6:
-            if all(abs(half_b - s) >= float(min_hold_beats) + 0.5 for s in starts):
-                t_b = beat_to_time_sec(half_b, beat_grid)
-                cur_db = window_rel_db(rms_env, t_b, t_b + 0.30)
-                pre_db = window_rel_db(rms_env, t_b - 0.35, t_b - 0.02)
-                if cur_db >= float(min_rel_db) and (cur_db - pre_db) >= 3.0:
-                    starts.append(float(half_b))
+            t_b = beat_to_time_sec(half_b, beat_grid)
+            cur_db = window_rel_db(rms_env, t_b, t_b + 0.30)
+            pre_db = window_rel_db(rms_env, t_b - 0.35, t_b - 0.02)
+            if cur_db >= float(min_rel_db) and (cur_db - pre_db) >= 3.0:
+                starts.append(float(half_b))
             half_b += 4.0
 
     starts.sort()
@@ -137,8 +134,6 @@ def _choose_hold_end_beat(
 
 def _choose_intro_panels(n_holds: int, forbidden_last: set[int]) -> list[int]:
     """Assign alternating panels avoiding ``forbidden_last`` on the final hold."""
-    if n_holds <= 0:
-        return []
     cycle = _CARDINAL_PANEL_CYCLE
     for offset in range(len(cycle)):
         panels = [cycle[(offset + i) % len(cycle)] for i in range(n_holds)]

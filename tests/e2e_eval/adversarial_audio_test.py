@@ -647,3 +647,44 @@ def test_adversarial_clip_sec_rejects_nonfinite_and_negative(bad_clip: float) ->
                 str(bad_clip),
             ]
         )
+
+
+def test_adversarial_gate_blank_suite_disk_clip_and_agg_breach(
+    tmp_path: pathlib.Path,
+) -> None:
+    adversarial_audio.validate_id_only_suite("   ")
+    songs, amap = adversarial_audio.build_synthetic_canary_songs(
+        1, clip_sec=0.5, sample_rate=22050
+    )
+    wav_path = tmp_path / "song.wav"
+    w, sr = amap[songs[0].song_key]
+    sf.write(str(wav_path), w, sr)
+    disk_songs = [dataclasses.replace(songs[0], audio_path=str(wav_path))]
+
+    def _bad_eval(_sgs, sp, _amap):
+        if sp is None:
+            return {
+                "ev_f1_20ms": 0.9,
+                "matched_hold_f1": 0.9,
+                "matched_jump_f1": 0.9,
+                "density_ratio": 1.0,
+            }
+        return {
+            "ev_f1_20ms": 0.5,
+            "matched_hold_f1": 0.5,
+            "matched_jump_f1": 0.5,
+            "density_ratio": 1.4,
+        }
+
+    report = adversarial_audio.run_adversarial_invariance_gate(
+        disk_songs,
+        transform_specs=[
+            adversarial_audio.AudioTransformSpec(
+                "sync_0", "sync_jitter", {"shift_ms": 0.0}
+            )
+        ],
+        evaluator_fn=_bad_eval,
+        clip_sec=0.05,
+        thresholds=adversarial_audio.InvarianceThresholds(min_invariance_score=0.95),
+    )
+    assert any("aggregate invariance_score=" in b for b in report["breaches"])

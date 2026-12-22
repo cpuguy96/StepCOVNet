@@ -196,17 +196,13 @@ def _resolve_slot_probs_for_cli(
                         device=device,
                         snap_to_onsets=decoding.snap_beats,
                     )
-                    if mode not in (
-                        e2e_eval.MODE_ORACLE_GRID,
-                        e2e_eval.MODE_ORACLE_ONSETS,
-                    ):
-                        cache.save_grid(
-                            grid,
-                            song_key=song.song_key,
-                            beat_mode=mode,
-                            beat_tracker=decoding.beat_tracker,
-                            snap_beats=decoding.snap_beats,
-                        )
+                    cache.save_grid(
+                        grid,
+                        song_key=song.song_key,
+                        beat_mode=mode,
+                        beat_tracker=decoding.beat_tracker,
+                        snap_beats=decoding.snap_beats,
+                    )
                 resolved: list[np.ndarray | None] = []
                 missed_indices: list[int] = []
                 missed_presets: list[stage1_inference.DifficultyPreset] = []

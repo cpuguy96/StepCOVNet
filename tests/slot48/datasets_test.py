@@ -472,6 +472,23 @@ class DdclDatasetsTest(unittest.TestCase):
         self.assertEqual(out["audio_fwd"].shape, (8, 2, 4, 3))
         self.assertEqual(calls, 1)
 
+    def test_iter_window_batches_and_sample_batch_reject_bad_batch_size(self) -> None:
+        chart = datasets.DdclChart(
+            song_key="b/s",
+            difficulty="hard",
+            meter=8,
+            beat_audio=np.zeros((4, 4, 3), dtype=np.float32),
+            stream=np.zeros((4, constants.STREAM_DIM), dtype=np.float32),
+            slots=np.zeros((4, constants.N_SLOTS), dtype=np.float32),
+            memlen=1,
+        )
+        with self.assertRaises(ValueError):
+            list(datasets.iter_window_batches(chart, batch_size=0))
+        with self.assertRaises(ValueError):
+            datasets.sample_train_batch(
+                [chart], batch_size=0, rng=np.random.default_rng(0)
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

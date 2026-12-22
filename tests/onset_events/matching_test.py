@@ -236,6 +236,73 @@ class MatchingTest(unittest.TestCase):
         self.assertEqual(int(result.num_matches[0]), 2)
         self.assertTrue(result.pred_unmatched_mask[0, 1])
 
+    def test_match_onsets_nonfinite_with_unmatched_pred(self):
+        pred_times = np.array([0.5, np.nan, 10.0], dtype=np.float64)
+        gt_times = np.array([0.5, 1.0], dtype=np.float64)
+        gt_mask = np.array([1.0, 1.0], dtype=np.float64)
+
+        result = matching.match_onsets_numpy(pred_times, gt_times, gt_mask)
+
+        self.assertEqual(int(result.num_matches[0]), 1)
+        self.assertFalse(result.pred_unmatched_mask[0, 0])
+        self.assertTrue(result.pred_unmatched_mask[0, 1])
+        self.assertTrue(result.pred_unmatched_mask[0, 2])
+        self.assertTrue(result.gt_unmatched_mask[0, 1])
+
+    def test_match_onsets_split_tol_margin_rejects_out_of_tolerance_components(self):
+        # Just beyond tol=0.02 but inside split_tol=tol*(1+1e-12)+1e-15.
+        eps_outside = 0.02 + 1e-14
+        res_multi_gt = matching.match_onsets_numpy(
+            np.array([eps_outside], dtype=np.float64),
+            np.array([0.0, 0.0], dtype=np.float64),
+            np.array([1.0, 1.0], dtype=np.float64),
+            tolerance_sec=0.02,
+        )
+        self.assertEqual(int(res_multi_gt.num_matches[0]), 0)
+        self.assertTrue(res_multi_gt.pred_unmatched_mask[0, 0])
+        self.assertTrue(res_multi_gt.gt_unmatched_mask[0].all())
+
+        res_multi_pred = matching.match_onsets_numpy(
+            np.array([eps_outside, eps_outside], dtype=np.float64),
+            np.array([0.0], dtype=np.float64),
+            np.array([1.0], dtype=np.float64),
+            tolerance_sec=0.02,
+        )
+        self.assertEqual(int(res_multi_pred.num_matches[0]), 0)
+        self.assertTrue(res_multi_pred.pred_unmatched_mask[0].all())
+        self.assertTrue(res_multi_pred.gt_unmatched_mask[0, 0])
+
+    def test_assign_onset_pairs_ordered_no_valid_gt(self):
+        pred_times = np.array([0.5, 1.0], dtype=np.float64)
+        gt_times = np.array([0.5, 1.0], dtype=np.float64)
+        gt_mask = np.array([0.0, 0.0], dtype=np.float64)
+
+        result = matching.assign_onset_pairs_ordered_numpy(
+            pred_times, gt_times, gt_mask
+        )
+
+        self.assertEqual(int(result.num_matches[0]), 0)
+        self.assertTrue(result.pred_unmatched_mask[0].all())
+        self.assertFalse(result.gt_unmatched_mask[0].any())
+
+    def test_assign_onset_pairs_l1_matches_and_handles_empty_gt(self):
+        pred_times = np.array([[5.0, 1.0, 2.0], [0.5, 1.5, 2.5]], dtype=np.float64)
+        gt_times = np.array([[2.1, 0.9, 99.0], [1.0, 2.0, 3.0]], dtype=np.float64)
+        gt_mask = np.array([[1.0, 1.0, 0.0], [0.0, 0.0, 0.0]], dtype=np.float64)
+        pred_conf = np.ones_like(pred_times)
+
+        result = matching.assign_onset_pairs_l1_numpy(
+            pred_times, gt_times, gt_mask, pred_confidence=pred_conf
+        )
+
+        self.assertEqual(result.num_matches.tolist(), [2, 0])
+        self.assertEqual(result.matched_pred_indices[0, :2].tolist(), [1, 2])
+        self.assertEqual(result.matched_gt_indices[0, :2].tolist(), [1, 0])
+        self.assertTrue(result.pred_unmatched_mask[0, 0])
+        self.assertFalse(result.gt_unmatched_mask[0].any())
+        self.assertTrue(result.pred_unmatched_mask[1].all())
+        self.assertFalse(result.gt_unmatched_mask[1].any())
+
 
 if __name__ == "__main__":
     unittest.main()

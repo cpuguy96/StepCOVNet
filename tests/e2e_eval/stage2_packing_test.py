@@ -348,3 +348,325 @@ def test_group_phase2_superbatches_orders_small_oversize_run_descending_on_cuda(
             n_variants=4,
         )
     assert [g[0] for g in groups] == [1536, 1024]
+
+
+def test_stage2_packing_remaining_branches() -> None:
+    from stepcovnet.stage2.evaluation import static_runners
+
+    # set_onset_model_device: None, nn.Module, empty models tuple, .model, .to() callable.
+    stage2_packing.set_onset_model_device(None, "cpu")
+    lin = torch.nn.Linear(2, 2)
+    stage2_packing.set_onset_model_device(lin, "cpu")
+    stage2_packing.set_onset_model_device(type("_W", (), {"model": lin})(), "cpu")
+    stage2_packing.set_onset_model_device(
+        type("_E", (), {"models": (lin,), "members": ()})(), "cpu"
+    )
+    called_to: list[object] = []
+    stage2_packing.set_onset_model_device(
+        type("_To", (), {"to": lambda _s, t: called_to.append(t)})(), "cpu"
+    )
+    assert called_to == ["cpu"]
+    # Object with no model/models/members/to is a no-op.
+    stage2_packing.set_onset_model_device(object(), "cpu")
+
+    # _move_module_if_needed when parameter sits on another device.
+    class _FakeParamModule(torch.nn.Module):
+        def __init__(self) -> None:
+            super().__init__()
+            self.moved_to: list[torch.device] = []
+            self.p = torch.nn.Parameter(torch.zeros(2))
+
+        def to(self, *args: object, **_kw: object) -> _FakeParamModule:  # type: ignore[override]
+            self.moved_to.append(args[0])  # type: ignore[arg-type]
+            return self
+
+    fake_m = _FakeParamModule()
+    assert stage2_packing._move_module_if_needed(fake_m, torch.device("cuda", 0))
+    assert fake_m.moved_to == [torch.device("cuda", 0)]
+
+    # _collect_arrow_modules: None, nn.Module, meta_stacker, tuple(nn.Module, ...).
+    assert stage2_packing._collect_arrow_modules(None) == []
+    assert stage2_packing._collect_arrow_modules(lin) == [lin]
+    meta = torch.nn.Linear(2, 2)
+    ens_meta = type("_EM", (), {"members": (lin,), "meta_stacker": meta})()
+    assert stage2_packing._collect_arrow_modules(ens_meta) == [lin, meta]
+    assert stage2_packing._collect_arrow_modules((lin, object())) == [lin]
+
+    # _fused_entry_references_modules: runner.models_list (tuple, non-matching & direct), key[3] tuple.
+    m_id = id(lin)
+    other_lin = torch.nn.Linear(2, 2)
+    r_list = type("_RL", (), {"models_list": [(other_lin, 1), (lin, 1), object()]})()
+    assert stage2_packing._fused_entry_references_modules("k", r_list, {m_id})
+    r_nomatch = type("_RLN", (), {"models_list": [(other_lin, 1)]})()
+    assert not stage2_packing._fused_entry_references_modules("k", r_nomatch, {m_id})
+    assert stage2_packing._fused_entry_references_modules(
+        ("a", 1, (), (m_id,)), object(), {m_id}
+    )
+    assert not stage2_packing._fused_entry_references_modules(
+        "not_tuple", object(), {m_id}
+    )
+    assert not stage2_packing._fused_entry_references_modules(
+        ("a", 1, (), ()), object(), {m_id}
+    )
+
+    # _resolve_modules_cuda_device detects CUDA tensor.
+    cuda_t = torch.nn.Parameter(torch.zeros(1))
+    with mock.patch.object(
+        torch.Tensor,
+        "device",
+        new_callable=mock.PropertyMock,
+        return_value=torch.device("cuda", 0),
+    ):
+        assert stage2_packing._resolve_modules_cuda_device([lin]) == torch.device(
+            "cuda", 0
+        )
+    _ = cuda_t
+
+    # _evict_arrow_cuda_runners: empty runner cache + pop returning None + non-leaking compiled runner.
+    k_none = ("test_pop_none", 1024, (id(lin),))
+
+    class _FakeDict(dict):  # type: ignore[type-arg]
+        def pop(self, k: object, d: object = None) -> object:
+            super().pop(k, d)
+            return None
+
+    fake_cache = _FakeDict({k_none: type("_R", (), {"use_compile": True})()})
+    prev_ev = static_runners.STATIC_STEP_RUNNER_STATS["evictions"]
+    with (
+        mock.patch.object(static_runners, "FUSED_ENSEMBLE_RUNNER_CACHE", fake_cache),
+        mock.patch.object(static_runners, "STATIC_STEP_RUNNER_CACHE", {}),
+    ):
+        assert stage2_packing._evict_arrow_cuda_runners(lin) == 0
+    static_runners.STATIC_STEP_RUNNER_STATS["evictions"] = prev_ev
+
+    k_comp = ("test_comp_ok", 1024, (id(lin),))
+    static_runners.FUSED_ENSEMBLE_RUNNER_CACHE[k_comp] = type(  # type: ignore[assignment]
+        "_RC", (), {"use_compile": True}
+    )()
+    try:
+        with (
+            mock.patch.object(
+                torch.Tensor,
+                "device",
+                new_callable=mock.PropertyMock,
+                return_value=torch.device("cuda", 0),
+            ),
+            mock.patch.object(
+                torch.cuda, "is_available", return_value=True, autospec=True
+            ),
+            mock.patch.object(torch.cuda, "empty_cache", autospec=True),
+            mock.patch.object(
+                torch.cuda,
+                "mem_get_info",
+                return_value=(10 * 1024**3, 16 * 1024**3),
+                autospec=True,
+            ),
+            mock.patch.object(
+                torch.cuda,
+                "memory_reserved",
+                return_value=0,
+                autospec=True,
+            ),
+            mock.patch.object(
+                static_runners,
+                "cuda_vram_snapshot",
+                return_value=(0.1, 0.2, 10.0, 16.0),
+                autospec=True,
+            ),
+            mock.patch.object(torch.compiler, "reset", autospec=True) as mock_reset,
+        ):
+            assert stage2_packing._evict_arrow_cuda_runners(lin) == 1
+            mock_reset.assert_not_called()
+    finally:
+        static_runners.FUSED_ENSEMBLE_RUNNER_CACHE.pop(k_comp, None)
+        static_runners.STATIC_STEP_RUNNER_STATS["evictions"] = prev_ev
+
+    # set_arrow_model_device: None, non-device target, nn.Module, tuple, ensemble + meta_stacker.
+    assert stage2_packing.set_arrow_model_device(None, "cpu") is False
+    assert stage2_packing.set_arrow_model_device(lin, 123) is False
+    assert stage2_packing.set_arrow_model_device(lin, "cpu") is False
+    assert stage2_packing.set_arrow_model_device((lin,), "cpu") is False
+
+    class _MetaStacker(torch.nn.Module):
+        def __init__(self) -> None:
+            super().__init__()
+            self.w = torch.nn.Parameter(torch.zeros(1))
+            self.ensured: list[torch.device] = []
+
+        def ensure_eval_on_device(self, dev: torch.device) -> None:
+            self.ensured.append(dev)
+
+    ms = _MetaStacker()
+    fm = _FakeParamModule()
+    ens_ms = type("_EMS", (), {"members": (fm,), "meta_stacker": ms})()
+    assert (
+        stage2_packing.set_arrow_model_device(ens_ms, torch.device("cuda", 0)) is True
+    )
+    assert ms.ensured == [torch.device("cuda", 0)]
+
+    # meta_stacker with no parameters/buffers skips ensure_eval_on_device.
+    class _EmptyMetaStacker(torch.nn.Module):
+        def ensure_eval_on_device(self, dev: torch.device) -> None:
+            raise AssertionError(dev)
+
+    ens_ms_empty = type(
+        "_EMSE",
+        (),
+        {"members": (torch.nn.Module(),), "meta_stacker": _EmptyMetaStacker()},
+    )()
+    assert (
+        stage2_packing.set_arrow_model_device(ens_ms_empty, torch.device("cuda", 0))
+        is False
+    )
+    # meta_stacker already on target device (both ensure_eval_on_device and plain).
+    assert stage2_packing.set_arrow_model_device(ens_ms, torch.device("cpu")) is False
+    ms_cpu = torch.nn.Linear(2, 2)
+    ens_ms_cpu = type("_EMSC", (), {"members": (lin,), "meta_stacker": ms_cpu})()
+    assert (
+        stage2_packing.set_arrow_model_device(ens_ms_cpu, torch.device("cpu")) is False
+    )
+    ms2 = _FakeParamModule()
+    ens_ms2 = type("_EMS2", (), {"members": (lin,), "meta_stacker": ms2})()
+    with mock.patch.object(
+        torch.Tensor,
+        "device",
+        new_callable=mock.PropertyMock,
+        return_value=torch.device("cuda", 0),
+    ):
+        assert stage2_packing.set_arrow_model_device(ens_ms2, "cpu") is True
+
+    # release_beat_this_cuda_cache skips non-cache_clear attrs.
+    with mock.patch.object(
+        stage2_packing.beat_this_model, "load_cached_bundle", object()
+    ):
+        stage2_packing.release_beat_this_cuda_cache()
+
+    # resolve_stage2_batch_size: <7.5 GiB fallback and RuntimeError fallback.
+    with (
+        mock.patch.object(torch.cuda, "is_available", return_value=True, autospec=True),
+        mock.patch.object(
+            torch.cuda,
+            "mem_get_info",
+            return_value=(2 * 1024**3, 4 * 1024**3),
+            autospec=True,
+        ),
+    ):
+        assert stage2_packing.resolve_stage2_batch_size(0, "cuda", 20) == 16
+    with (
+        mock.patch.object(torch.cuda, "is_available", return_value=True, autospec=True),
+        mock.patch.object(
+            torch.cuda,
+            "mem_get_info",
+            side_effect=RuntimeError("no gpu"),
+            autospec=True,
+        ),
+    ):
+        assert stage2_packing.resolve_stage2_batch_size(0, "cuda", 20) == 16
+
+    # _padded_batch_bucket >32 and _estimate_bin_step_cost zero guard.
+    assert stage2_packing._padded_batch_bucket(40) == 48
+    assert stage2_packing._estimate_bin_step_cost(0, 10, 1024) == 0.0
+
+    # _coalesce_packable_bins: zero/full hi, non-improving pair (gain<=best_gain), backfill draining lo_bin to 0.
+    it_a = (4, 100, 0, object())
+    it_b = (4, 50, 1, object())
+    it_c = (4, 50, 2, object())
+    bins = [
+        [1024, 16, 0, []],
+        [2048, 16, 12, [(12, 200, 3, object())]],
+        [1024, 16, 8, [it_a, it_b]],
+        [1024, 16, 4, [it_c]],
+    ]
+    out_bins = stage2_packing._coalesce_packable_bins(bins)
+    assert all(b[2] > 0 for b in out_bins)
+    # Non-improving Pass 1 pair (tiny lo into high-cost hi) hits gain <= best_gain,
+    # and Pass 2 drains single-item lo_bin completely (rem_flat == 0).
+    bins_drain = [
+        [2048, 16, 12, [(12, 200, 0, object())]],
+        [1024, 16, 4, [(4, 50, 1, object())]],
+    ]
+    drained = stage2_packing._coalesce_packable_bins(bins_drain)
+    assert len(drained) == 1 and drained[0][2] == 16
+    # Pass 2 drains a lo_bin to rem_flat == 0 after a longer hi_bin steals its first item.
+    bins_two_stage_drain = [
+        [3072, 16, 12, [(12, 300, 0, object())]],
+        [2048, 16, 12, [(12, 200, 1, object())]],
+        [1024, 16, 8, [(4, 100, 2, object()), (4, 50, 3, object())]],
+    ]
+    drained2 = stage2_packing._coalesce_packable_bins(bins_two_stage_drain)
+    assert len(drained2) == 2 and all(b[2] == 16 for b in drained2)
+    # Truly non-improving Pass 1 (cost_after > cost_before) because lo_flat bumps padded batch bucket.
+    bins_no_gain = [
+        [2048, 32, 16, [(16, 200, 0, object())]],
+        [1024, 32, 1, [(1, 10, 1, object())]],
+    ]
+    kept_bins = stage2_packing._coalesce_packable_bins(bins_no_gain)
+    assert len(kept_bins) == 2
+
+    # _maybe_order_for_warm_graph_reuse guards: single distinct len, max_len > 3072,
+    # inductor-scale steps, and mismatched batch buckets.
+    g_same = [(1024, 16, 8, 100, []), (1024, 16, 8, 100, [])]
+    assert (
+        stage2_packing._maybe_order_for_warm_graph_reuse(g_same, has_oversize=False)
+        == g_same
+    )
+    g_huge = [(3584, 16, 8, 100, []), (1024, 16, 8, 100, [])]
+    assert (
+        stage2_packing._maybe_order_for_warm_graph_reuse(g_huge, has_oversize=False)
+        == g_huge
+    )
+    g_ind = [(1536, 16, 8, 5000, []), (1024, 16, 8, 100, [])]
+    assert (
+        stage2_packing._maybe_order_for_warm_graph_reuse(g_ind, has_oversize=False)
+        == g_ind
+    )
+    g_bb = [(1536, 32, 8, 100, []), (1024, 32, 24, 100, [])]
+    assert (
+        stage2_packing._maybe_order_for_warm_graph_reuse(g_bb, has_oversize=False)
+        == g_bb
+    )
+
+    # _order_bucket_lens_with_oversize guards: >3072, inductor steps, bb mismatch.
+    assert stage2_packing._order_bucket_lens_with_oversize(
+        [1024, 3584], [(1024, 16, 8, 100, [])], {3584: [(3584, 16, 20, 100, [])]}
+    ) == [1024, 3584]
+    assert stage2_packing._order_bucket_lens_with_oversize(
+        [1024, 1536], [(1024, 16, 8, 5000, [])], {1536: [(1536, 16, 20, 100, [])]}
+    ) == [1024, 1536]
+    assert stage2_packing._order_bucket_lens_with_oversize(
+        [1024, 1536], [(1024, 32, 24, 100, [])], {1536: [(1536, 16, 8, 100, [])]}
+    ) == [1024, 1536]
+    # Second entry with same bucket_len and smaller bb hits bb <= prev_bb.
+    assert stage2_packing._order_bucket_lens_with_oversize(
+        [1024, 1536],
+        [(1024, 32, 24, 100, []), (1024, 16, 8, 100, [])],
+        {1536: [(1536, 32, 24, 100, [])]},
+    ) == [1536, 1024]
+
+    # Exact-fit bin packing (slack == 0).
+    exact_items = [
+        _mk_phase2_item("ex1", 8, 500),
+        _mk_phase2_item("ex2", 8, 500),
+    ]
+    exact_groups = stage2_packing.group_phase2_superbatches(
+        exact_items,  # type: ignore[arg-type]
+        modes=("e2e",),
+        n_seeds=1,
+        stage2_batch_size=16,
+        device=torch.device("cpu"),
+    )
+    assert len(exact_groups) == 1
+
+    # resolve_arrow_ensemble_size when members has no __len__.
+    assert (
+        stage2_packing.resolve_arrow_ensemble_size(type("_N", (), {"members": 42})())
+        == 1
+    )
+
+    # should_compile_step_inductor with total_steps != None and min_total_steps=0.
+    assert stage2_packing.should_compile_step_inductor(
+        1024, 4, total_steps=10, min_total_steps=0
+    )
+    assert not stage2_packing.should_compile_step_inductor(
+        1024, 2, total_steps=10, min_total_steps=0
+    )

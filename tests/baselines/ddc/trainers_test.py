@@ -180,6 +180,61 @@ class DdcTrainersTest(unittest.TestCase):
             # 15 train batches + 15 val batches = 30 batches total (not 1 + 1 = 2)
             self.assertEqual(mock_sample.call_count, 30)
 
+    def test_train_placement_no_clip_no_writer_and_non_improving_epoch(self) -> None:
+        chart = _synthetic_chart()
+        report = mock.create_autospec(evaluation.PlacementEvalReport, instance=True)
+        report.as_dict.return_value = {"f_score_c": 0.1, "f_score_m": 0.2}
+        with tempfile.TemporaryDirectory() as tmpdir:
+            experiment = config.PlacementExperimentConfig(
+                dataset=config.PlacementDatasetConfig(
+                    training_index_path=str(pathlib.Path(tmpdir) / "missing.json"),
+                    batch_size=2,
+                    nunroll=32,
+                ),
+                model=config.PlacementModelConfig(
+                    lstm_units=4,
+                    lstm_layers=1,
+                    dropout_rate=0.0,
+                    dnn_sizes=[4],
+                ),
+                run=config.PlacementRunConfig(
+                    epoch=2,
+                    steps_per_epoch=1,
+                    validation_steps=1,
+                    clipnorm=0.0,
+                    model_output_dir=str(pathlib.Path(tmpdir) / "models"),
+                    callback_root_dir=str(pathlib.Path(tmpdir) / "callbacks"),
+                    model_name="noclip",
+                ),
+            )
+            with (
+                mock.patch(
+                    "stepcovnet.baselines.ddc.datasets.load_split_charts",
+                    return_value=[chart],
+                    autospec=True,
+                ),
+                mock.patch(
+                    "stepcovnet.baselines.ddc.trainers.pc.open_summary_writer",
+                    return_value=None,
+                    autospec=True,
+                ),
+                mock.patch(
+                    "stepcovnet.baselines.ddc.trainers.pc.eval_batch_loss",
+                    side_effect=[0.5, 1.0],
+                    autospec=True,
+                ),
+                mock.patch(
+                    "stepcovnet.baselines.ddc.trainers.evaluation.evaluate_placement",
+                    return_value=report,
+                    autospec=True,
+                ),
+            ):
+                trainers.train_placement(experiment, device="cpu")
+            ckpt = pathlib.Path(tmpdir) / "models" / "best.pt"
+            payload = torch.load(ckpt, map_location="cpu", weights_only=True)
+            self.assertEqual(payload["epoch"], 1)
+            self.assertAlmostEqual(payload["val_loss"], 0.5)
+
 
 if __name__ == "__main__":
     unittest.main()

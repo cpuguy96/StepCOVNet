@@ -177,3 +177,16 @@ class ChartsTest(unittest.TestCase):
             assert challenge is not None
             np.testing.assert_allclose(beginner, [0.25])
             np.testing.assert_allclose(challenge, [0.5])
+
+    def test_parse_step_chart_decodes_base4_arrows_and_rejects_invalid(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            valid_path = pathlib.Path(tmpdir) / "valid.txt"
+            _write_chart(valid_path, ["1000 0.5\n", "0123 1.0\n"])
+            times, cols = charts.parse_step_chart(valid_path, binary_timings=False)
+            np.testing.assert_allclose(times, [0.5, 1.0])
+            np.testing.assert_array_equal(cols, [int("1000", 4), int("0123", 4)])
+
+            bad_path = pathlib.Path(tmpdir) / "bad.txt"
+            _write_chart(bad_path, ["1040 0.5\n"])
+            with self.assertRaises(ValueError):
+                charts.parse_step_chart(bad_path, binary_timings=False)

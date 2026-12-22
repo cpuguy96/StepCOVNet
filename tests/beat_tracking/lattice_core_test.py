@@ -205,6 +205,67 @@ class LatticeCoreTest(unittest.TestCase):
         self.assertEqual(n_active, 4)
         self.assertEqual(q_ok, 2)
 
+    def test_edge_cases_for_dist_shift_quarters_and_grid_builder(self) -> None:
+        # ibi_b <= 1e-6 returns 1.0.
+        self.assertEqual(lattice_core.octave_folded_ibi_dist(0.5, 0.0), 1.0)
+
+        # Empty shifts or zero envelope in optimal_attack_shift_sec.
+        env_times = np.linspace(0.0, 4.0, 400, dtype=np.float64)
+        bt = np.array([1.0, 1.5, 2.0], dtype=np.float64)
+        self.assertEqual(
+            lattice_core.optimal_attack_shift_sec(
+                bt, np.zeros_like(env_times), env_times, np.zeros(0), 0.02
+            ),
+            0.0,
+        )
+        shifts = np.array([-0.01, 0.0, 0.01], dtype=np.float64)
+        self.assertEqual(
+            lattice_core.optimal_attack_shift_sec(
+                bt, np.zeros_like(env_times), env_times, shifts, 0.02
+            ),
+            -0.01,
+        )
+
+        # quarter_comb_stats skips an empty quarter when env_times has a gap.
+        gapped_t = np.concatenate([env_times[:100], env_times[220:]])
+        gapped_env = np.ones_like(gapped_t)
+        n_act, _, _ = lattice_core.quarter_comb_stats(
+            gapped_env, gapped_t, 0.5, 16, 0, 0.01, 4.0
+        )
+        self.assertEqual(n_act, 3)
+
+        # build_regularized_beat_grid: k_end - k_start < 1 returns input unchanged.
+        raw = beat_grid.BeatGrid(
+            beat_times=np.array([0.1, 0.6], dtype=np.float64),
+            downbeat_times=np.zeros(0, dtype=np.float64),
+            bpm=120.0,
+            tracker=beat_grid.TRACKER_LIBROSA,
+        )
+        self.assertIs(lattice_core.build_regularized_beat_grid(raw, 5.0, 0.1), raw)
+
+        # Downbeats all outside tolerance -> falls back to reg_beats[::4].
+        bt_long = np.arange(0.1, 5.1, 0.5, dtype=np.float64)
+        raw_bad_db = beat_grid.BeatGrid(
+            beat_times=bt_long,
+            downbeat_times=np.array([0.35, 2.35], dtype=np.float64),
+            bpm=120.0,
+            tracker=beat_grid.TRACKER_BEAT_THIS,
+        )
+        reg_bad_db = lattice_core.build_regularized_beat_grid(raw_bad_db, 0.5, 0.1)
+        np.testing.assert_allclose(
+            reg_bad_db.downbeat_times, reg_bad_db.beat_times[::4]
+        )
+
+        # Empty downbeat_times preserved as empty.
+        raw_no_db = beat_grid.BeatGrid(
+            beat_times=bt_long,
+            downbeat_times=np.zeros(0, dtype=np.float64),
+            bpm=120.0,
+            tracker=beat_grid.TRACKER_BEAT_THIS,
+        )
+        reg_no_db = lattice_core.build_regularized_beat_grid(raw_no_db, 0.5, 0.1)
+        self.assertEqual(reg_no_db.downbeat_times.size, 0)
+
 
 if __name__ == "__main__":
     unittest.main()

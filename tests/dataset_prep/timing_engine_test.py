@@ -97,3 +97,122 @@ class TimingEngineModuleTest(unittest.TestCase):
             f = simfile_parser.parse_beat(str(beat))
             self.assertEqual(eng_u.hittable(f), eng_s.hittable(f))
             self.assertAlmostEqual(eng_u.time_at(f), eng_s.time_at(f), places=9)
+
+    def test_timing_engine_edge_cases_and_canonical_segments(self) -> None:
+        import decimal
+
+        # Nested warp inside an earlier warp (warp_end <= ends[-1].beat)
+        nested = timing_engine.TimingData(
+            bpms=simfile_parser.parse_beat_values("0=120"),
+            stops=[],
+            delays=[],
+            warps=simfile_parser.parse_beat_values("2=4,3=1"),
+            offset=decimal.Decimal("0"),
+        )
+        segs = timing_engine.build_canonical_timing_segments(nested)
+        self.assertEqual(len(segs), 1)
+
+        # Leading keysound bracket without preceding note char
+        cleaned, ks = timing_engine.strip_keysound_indices("[5]1000")
+        self.assertEqual(cleaned, "1000")
+        self.assertEqual(ks, [None, None, None, None])
+
+        # Chart block with no notes raises ValueError
+        with self.assertRaises(ValueError):
+            list(
+                timing_engine.iter_chart_notes(
+                    simfile_parser.ParsedChartBlock(properties={})
+                )
+            )
+
+        # Negative/zero-only BPM raises ValueError
+        neg_only = timing_engine.TimingData(
+            bpms=simfile_parser.parse_beat_values("0=-120"),
+            stops=[],
+            delays=[],
+            warps=[],
+            offset=decimal.Decimal("0"),
+        )
+        with self.assertRaises(ValueError):
+            timing_engine.build_canonical_timing_segments(neg_only)
+
+        # Stop/warp causing negative time rewind followed by forward segment
+        rewind = timing_engine.TimingData(
+            bpms=simfile_parser.parse_beat_values("0=120,4=120,8=120"),
+            stops=simfile_parser.parse_beat_values("0=2.0,4=-1.0"),
+            delays=[],
+            warps=simfile_parser.parse_beat_values("2=1.0"),
+            offset=decimal.Decimal("0"),
+        )
+        segs_rw = timing_engine.build_canonical_timing_segments(rewind)
+        self.assertGreaterEqual(len(segs_rw), 1)
+
+        # Delay overlapping stop then beat resumes mid-segment after max_t
+        overlap_mid = timing_engine.TimingData(
+            bpms=simfile_parser.parse_beat_values("0=120,4=240,8=240"),
+            stops=simfile_parser.parse_beat_values("0=0.5,2=-5.0"),
+            delays=[],
+            warps=[],
+            offset=decimal.Decimal("0"),
+        )
+        segs_om = timing_engine.build_canonical_timing_segments(overlap_mid)
+        self.assertGreaterEqual(len(segs_om), 1)
+
+        # Equal-BPM contiguous segment with fractional gap (coalesced without shift)
+        neg_mid = timing_engine.TimingData(
+            bpms=simfile_parser.parse_beat_values("0=120,2=120,4=120"),
+            stops=simfile_parser.parse_beat_values("0=0.75"),
+            delays=[],
+            warps=[],
+            offset=decimal.Decimal("0"),
+        )
+        segs_nm = timing_engine.build_canonical_timing_segments(neg_mid)
+        self.assertEqual(len(segs_nm), 1)
+
+        # Negative stop that ends strictly before next beat inside a finite span (non-int b_resume)
+        rewind_span = timing_engine.TimingData(
+            bpms=simfile_parser.parse_beat_values("0=120,4=120"),
+            stops=simfile_parser.parse_beat_values("0=1.0,2=-0.35"),
+            delays=[],
+            warps=[],
+            offset=decimal.Decimal("0"),
+        )
+        self.assertGreaterEqual(
+            len(timing_engine.build_canonical_timing_segments(rewind_span)), 1
+        )
+
+        # Finite rewind span where t1 > max_t + 1e-4 yet b_resume >= b1 - 1e-4 (slow BPM)
+        rewind_short = timing_engine.TimingData(
+            bpms=simfile_parser.parse_beat_values("0=30,2=120"),
+            stops=simfile_parser.parse_beat_values("0=5.0,1=-1.99985"),
+            delays=[],
+            warps=[],
+            offset=decimal.Decimal("0"),
+        )
+        self.assertGreaterEqual(
+            len(timing_engine.build_canonical_timing_segments(rewind_short)), 1
+        )
+
+        # Rewind where final unbounded span starts behind max_t with fractional beat
+        rewind_tail = timing_engine.TimingData(
+            bpms=simfile_parser.parse_beat_values("0=120,2=120"),
+            stops=simfile_parser.parse_beat_values("1=1.35,2=-0.85"),
+            delays=[],
+            warps=[],
+            offset=decimal.Decimal("0"),
+        )
+        self.assertGreaterEqual(
+            len(timing_engine.build_canonical_timing_segments(rewind_tail)), 1
+        )
+
+        # Sub-beat fractional gap (0.25s at 120 BPM = 0.5 beats, int_drop == 0)
+        frac_gap = timing_engine.TimingData(
+            bpms=simfile_parser.parse_beat_values("0=120,2=150"),
+            stops=simfile_parser.parse_beat_values("0=0.25"),
+            delays=[],
+            warps=[simfile_parser.parse_beat_values("1=0.5")[0]],
+            offset=decimal.Decimal("0"),
+        )
+        self.assertGreaterEqual(
+            len(timing_engine.build_canonical_timing_segments(frac_gap)), 1
+        )

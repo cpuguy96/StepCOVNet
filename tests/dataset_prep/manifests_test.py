@@ -284,6 +284,204 @@ class ManifestMergeTest(unittest.TestCase):
         self.assertEqual(len(merged.entries), 1)
         self.assertEqual(merged.entries[0].result, pack_results.PACK_RESULT_EXPORTED)
 
+    def test_canonicalize_and_merge_root_edge_cases(self):
+        pack_nested = discovery.PackManifestEntry(
+            pack_relpath="other/p",
+            simfile="c.ssc",
+            source_bundle="B",
+            bundle_relpath="B",
+        )
+        self.assertEqual(manifests.canonicalize_pack_relpath(pack_nested), pack_nested)
+        pack_legacy = discovery.PackManifestEntry(
+            pack_relpath="folder_only",
+            simfile="c.ssc",
+            source_bundle="B",
+            bundle_relpath="B",
+        )
+        self.assertEqual(
+            manifests.canonicalize_pack_relpath(pack_legacy).pack_relpath,
+            "B/folder_only",
+        )
+        entry_nested = normalize.NameMapEntry(
+            normalized_bundle="b",
+            normalized_id="s",
+            output_relpath="b/s",
+            source_bundle="B",
+            source_pack="other/p",
+            source_simfile="c.ssc",
+            title="",
+            artist="",
+            audio_source="",
+            result=pack_results.PACK_RESULT_PENDING,
+            reason=None,
+            warnings=[],
+        )
+        self.assertEqual(manifests.canonicalize_source_pack(entry_nested), entry_nested)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = pathlib.Path(tmpdir)
+            a = root / "a"
+            sub = a / "sub"
+            other = root / "other"
+            self.assertEqual(
+                manifests.merge_raw_input_roots(str(a), str(sub)), str(a.resolve())
+            )
+            self.assertEqual(
+                manifests.merge_raw_input_roots(str(sub), str(a)), str(a.resolve())
+            )
+            self.assertEqual(
+                manifests.merge_raw_input_roots(str(a), str(other)),
+                str(other.resolve()),
+            )
+            self.assertEqual(manifests.load_worker_results(root / "missing"), [])
+
+            # Report handles error, pending, and unknown rows cleanly.
+            nm = normalize.NameMap(
+                schema_version=constants.SCHEMA_VERSION,
+                raw_input_root=str(a),
+                output_dir=str(root),
+                entries=[
+                    normalize.NameMapEntry(
+                        normalized_bundle="b",
+                        normalized_id="err",
+                        output_relpath="b/err",
+                        source_bundle="B",
+                        source_pack="B/err",
+                        source_simfile="c.ssc",
+                        title="",
+                        artist="",
+                        audio_source="",
+                        result=pack_results.PACK_RESULT_ERROR,
+                        reason=pack_results.REASON_IO_ERROR,
+                        warnings=[],
+                        message="boom",
+                    ),
+                    normalize.NameMapEntry(
+                        normalized_bundle="b",
+                        normalized_id="pend",
+                        output_relpath="b/pend",
+                        source_bundle="B",
+                        source_pack="B/pend",
+                        source_simfile="c.ssc",
+                        title="",
+                        artist="",
+                        audio_source="",
+                        result=pack_results.PACK_RESULT_PENDING,
+                        reason=None,
+                        warnings=[],
+                    ),
+                    normalize.NameMapEntry(
+                        normalized_bundle="b",
+                        normalized_id="unk",
+                        output_relpath="b/unk",
+                        source_bundle="B",
+                        source_pack="B/unk",
+                        source_simfile="c.ssc",
+                        title="",
+                        artist="",
+                        audio_source="",
+                        result="mystery",
+                        reason=None,
+                        warnings=[],
+                    ),
+                ],
+            )
+            rep = manifests.build_preprocess_report(
+                nm,
+                packs_manifest=None,
+                chart_skips=[],
+                started_at="t0",
+                finished_at="t1",
+                dry_run=False,
+            )
+            self.assertEqual(rep["counts"]["packs_errors"], 1)
+
+            # load_chart_skips + merge_chart_skips
+            import json
+
+            (root / "preprocess_report.json").write_text(
+                json.dumps(
+                    {
+                        "chart_skips": [
+                            {
+                                "output_relpath": "b/s",
+                                "difficulty": "hard",
+                                "reason": "r",
+                            }
+                        ]
+                    }
+                ),
+                encoding="utf-8",
+            )
+            loaded_skips = manifests.load_chart_skips(root)
+            merged_skips = manifests.merge_chart_skips(
+                loaded_skips,
+                [{"output_relpath": "b/s", "difficulty": "hard", "reason": "r"}],
+            )
+            self.assertEqual(len(merged_skips), 1)
+
+            # resolve_pack_for_worker_result misses non-matching bundle and pack
+            pm = discovery.PacksManifest(
+                schema_version=constants.SCHEMA_VERSION,
+                input_dir=str(root),
+                discovery_mode=discovery.DiscoveryMode.MULTI_BUNDLE,
+                bundles=[],
+                packs=[
+                    discovery.PackManifestEntry(
+                        pack_relpath="Other Bundle/song",
+                        simfile="c.ssc",
+                        source_bundle="Other Bundle",
+                        bundle_relpath="Other Bundle",
+                    )
+                ],
+                warnings=[],
+            )
+            self.assertIsNone(
+                manifests.resolve_pack_for_worker_result(
+                    {"normalized_bundle": "b", "source_pack": "b/x"}, pm
+                )
+            )
+            self.assertIsNone(
+                manifests.resolve_pack_for_worker_result(
+                    {"normalized_bundle": "other_bundle", "source_pack": "other/nope"},
+                    pm,
+                )
+            )
+            # supplement_name_map_from_worker_results when pack lookup returns None
+            supp = manifests.supplement_name_map_from_worker_results(
+                nm,
+                [
+                    {
+                        "normalized_bundle": "b",
+                        "normalized_id": "new_id",
+                        "output_relpath": "b/new_id",
+                        "source_pack": "b/new_id",
+                        "result": pack_results.PACK_RESULT_EXPORTED,
+                    }
+                ],
+                None,
+            )
+            self.assertTrue(any(e.normalized_id == "new_id" for e in supp.entries))
+
+            # merge_packs_manifest merges packs and bundles from both
+            pm2 = discovery.PacksManifest(
+                schema_version=constants.SCHEMA_VERSION,
+                input_dir=str(root),
+                discovery_mode=discovery.DiscoveryMode.MULTI_BUNDLE,
+                bundles=[
+                    discovery.BundleManifestEntry(
+                        source_bundle="Other Bundle",
+                        bundle_relpath="Other Bundle",
+                        pack_count=1,
+                    )
+                ],
+                packs=pm.packs,
+                warnings=["w1"],
+            )
+            pm_merged = manifests.merge_packs_manifest(pm, pm2)
+            self.assertEqual(len(pm_merged.bundles), 1)
+            self.assertEqual(pm_merged.warnings, ["w1"])
+
 
 if __name__ == "__main__":
     unittest.main()

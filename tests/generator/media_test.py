@@ -3,6 +3,7 @@ from __future__ import annotations
 import pathlib
 import tempfile
 import unittest
+from unittest import mock
 
 import numpy as np
 
@@ -121,6 +122,95 @@ class GeneratorMediaTest(unittest.TestCase):
             # Idempotent in-place copy succeeds without SameFileError.
             copied = media.copy_sibling_media(found, downloads)
             self.assertEqual([p.name for p in copied], ["sweatpants.mp4"])
+
+    def test_media_parsing_fallbacks_and_edge_branches(self) -> None:
+        # Missing parent folder returns empty SiblingMedia.
+        empty = media.discover_sibling_media("/nonexistent_dir_xyz/song.ogg")
+        self.assertEqual(empty.all_files(), ())
+        self.assertEqual(
+            media.format_bgchanges(empty, target_offset=0.0, target_bpm=120.0), ""
+        )
+
+        # Video at near-zero start_beat snaps to 0.0.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            src = root / "clip.ogg"
+            src.write_bytes(b"OggS")
+            vid = root / "clip.mp4"
+            vid.write_bytes(b"MP4")
+            (root / "misc.png").write_bytes(b"IMG")
+            (root / "clip-jacket.png").write_bytes(b"JK")
+            # Reference simfile with malformed OFFSET/BPMS/BGCHANGES + missing ref + -nosongbg-.
+            (root / "other_name.sm").write_text(
+                "#MUSIC:different.ogg;\n#OFFSET:bad;\n", encoding="utf-8"
+            )
+            (root / "clip.sm").write_text(
+                "#OFFSET:not-a-float;\n"
+                "#BPMS:noeq,bad=120,0=0,4=120,8=240;\n"
+                "#BGCHANGES:,\n"
+                "noeq,\n"
+                "bad=clip.mp4,\n"
+                "0=-nosongbg-,\n"
+                "0=missing.avi,\n"
+                "2=CLIP.MP4=1.000=0=0=0=StretchNoLoop====,\n"
+                "10=clip.mp4=1.500;\n",
+                encoding="utf-8",
+            )
+            found = media.discover_sibling_media(src)
+            self.assertEqual(len(found.ref_bgchanges), 2)
+            # Without ref_offset/ref_bpms, format_bgchanges preserves ev.beat.
+            bg_raw = media.format_bgchanges(found, target_offset=0.0, target_bpm=120.0)
+            self.assertIn("2.000=clip.mp4", bg_raw)
+            # With ref_offset & multi-segment ref_bpms (incl. duplicate beat & beat == b0).
+            sib_bpm = media.SiblingMedia(
+                videos=(vid,),
+                ref_offset=0.0,
+                ref_bpms=((4.0, 120.0), (4.0, 150.0), (8.0, 240.0)),
+                ref_bgchanges=found.ref_bgchanges,
+            )
+            bg_sync = media.format_bgchanges(
+                sib_bpm, target_offset=-0.01, target_bpm=120.0
+            )
+            self.assertIn("clip.mp4", bg_sync)
+            sib_mid = media.SiblingMedia(
+                videos=(vid,),
+                ref_offset=0.0,
+                ref_bpms=((0.0, 120.0), (2.0, 240.0)),
+                ref_bgchanges=found.ref_bgchanges[:1],
+            )
+            self.assertIn(
+                "clip.mp4",
+                media.format_bgchanges(sib_mid, target_offset=0.0, target_bpm=120.0),
+            )
+            # Video-only with tiny offset snaps start_beat to 0.000.
+            bg_zero = media.format_bgchanges(
+                media.SiblingMedia(videos=(vid,)), target_offset=-0.01, target_bpm=120.0
+            )
+            self.assertTrue(bg_zero.startswith("0.000="))
+
+            # Multiple unrelated .sm files return None for reference simfile.
+            d2 = root / "multi_sm"
+            d2.mkdir()
+            a2 = d2 / "track.ogg"
+            a2.write_bytes(b"OggS")
+            (d2 / "track_cdtitle.png").write_bytes(b"CD")
+            (d2 / "one.sm").write_text("#MUSIC:x.ogg;\n", encoding="utf-8")
+            (d2 / "two.sm").write_text("#MUSIC:y.ogg;\n", encoding="utf-8")
+            found2 = media.discover_sibling_media(a2)
+            self.assertIsNone(found2.ref_offset)
+            self.assertIsNotNone(found2.cdtitle)
+
+            # Empty .sm file (txt == "") and OSError while reading .sm.
+            d3 = root / "empty_sm"
+            d3.mkdir()
+            a3 = d3 / "empty.ogg"
+            a3.write_bytes(b"OggS")
+            (d3 / "empty.sm").write_text("", encoding="utf-8")
+            self.assertIsNone(media.discover_sibling_media(a3).ref_offset)
+            with mock.patch.object(
+                pathlib.Path, "read_text", side_effect=OSError("perm"), autospec=True
+            ):
+                self.assertIsNone(media.discover_sibling_media(a3).ref_offset)
 
 
 if __name__ == "__main__":

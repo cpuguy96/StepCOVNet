@@ -80,6 +80,18 @@ class CliTest(unittest.TestCase):
             self.assertEqual(rc, 0)
             self.assertTrue(out_json.is_file())
 
+            with mock.patch.object(
+                cli.roll_predict,
+                "run_roll_head_ensemble_cli",
+                return_value={},
+                autospec=True,
+            ) as mock_roll:
+                rc_roll = cli.main(
+                    ["--checkpoints", "a.pt", "b.pt", "--roll_head_only"]
+                )
+            self.assertEqual(rc_roll, 0)
+            mock_roll.assert_called_once()
+
 
 if __name__ == "__main__":
     unittest.main()

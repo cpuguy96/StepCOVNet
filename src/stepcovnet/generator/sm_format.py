@@ -63,12 +63,13 @@ def format_sm_measures(
     measure_blocks: list[str] = []
     for m_idx in range(max_measure + 1):
         events = by_measure.get(m_idx, {})
-        chosen_div = SM_TICKS_PER_MEASURE
-        for div in SM_MEASURE_DIVISORS:
+        for div in SM_MEASURE_DIVISORS[:-1]:
             step = SM_TICKS_PER_MEASURE // div
             if all(pos % step == 0 for pos in events):
                 chosen_div = div
                 break
+        else:
+            chosen_div = SM_MEASURE_DIVISORS[-1]
         step = SM_TICKS_PER_MEASURE // chosen_div
         rows = [events.get(r * step, "0000") for r in range(chosen_div)]
         measure_blocks.append("\n".join(rows))

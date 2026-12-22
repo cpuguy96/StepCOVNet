@@ -38,3 +38,20 @@ def test_different_seeds_change_model_init() -> None:
     weights_b = _first_weight(model_b)
 
     assert not np.allclose(weights_a, weights_b)
+
+
+def test_apply_training_seed_calls_cuda_seed_when_available() -> None:
+    from unittest import mock
+
+    import torch
+
+    with (
+        mock.patch.object(torch.cuda, "is_available", return_value=True, autospec=True),
+        mock.patch.object(torch.cuda, "manual_seed_all", autospec=True) as mock_seed,
+    ):
+        reproducibility.apply_training_seed(7)
+    mock_seed.assert_called_with(7)
+    with mock.patch.object(
+        torch.cuda, "is_available", return_value=False, autospec=True
+    ):
+        reproducibility.apply_training_seed(9)

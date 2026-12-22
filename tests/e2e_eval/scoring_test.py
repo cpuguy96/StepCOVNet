@@ -179,3 +179,45 @@ class ScoringTest(unittest.TestCase):
         with scoring.gt_stats_cache_scope() as active:
             self.assertIs(scoring.get_active_gt_stats_cache(), active)
         self.assertIsNone(scoring.get_active_gt_stats_cache())
+
+    def test_scoring_validation_unsorted_inputs_and_equal_monotonicity(self) -> None:
+        with self.assertRaises(ValueError):
+            scoring.precompute_gt_chart_stats(
+                np.array([0.0, 0.5]), np.array([1]), gt_beats=None
+            )
+        unsorted_gt = scoring.precompute_gt_chart_stats(
+            np.array([1.0, 0.5]), np.array([4, 1]), gt_beats=None
+        )
+        np.testing.assert_allclose(unsorted_gt.gt_times_sec, [0.5, 1.0])
+
+        with self.assertRaises(ValueError):
+            scoring.score_generated_chart(
+                np.array([0.0, 0.5]),
+                np.array([1]),
+                np.array([0.0]),
+                np.array([1]),
+            )
+        rec = scoring.score_generated_chart(
+            np.array([1.0, 0.5]),
+            np.array([4, 1]),
+            np.array([0.5, 1.0]),
+            np.array([1, 4]),
+            pred_beats=np.array([2.0, 1.0]),
+            gt_beats=np.array([1.0, 2.0]),
+        )
+        self.assertAlmostEqual(rec["ev_f1_20ms"], 1.0)
+        rec_no_beats = scoring.score_generated_chart(
+            np.array([1.0, 0.5]),
+            np.array([4, 1]),
+            np.array([0.5, 1.0]),
+            np.array([1, 4]),
+            pred_beats=None,
+            gt_beats=None,
+        )
+        self.assertAlmostEqual(rec_no_beats["ev_f1_20ms"], 1.0)
+
+        mono_eq = scoring.compute_pack_monotonicity(
+            {"pack/s": [(10, 2.0, 40), (10, 2.0, 35)]}
+        )
+        self.assertEqual(mono_eq["n_pairs"], 0)
+        self.assertEqual(mono_eq["pack_monotonicity_rate"], 1.0)

@@ -149,6 +149,81 @@ class RouterFeaturesTest(unittest.TestCase):
                 ch0, [p0], rich_features=True, rich_router_feature_version=3
             )
 
+    def test_router_features_slsqp_fallback_mlp_and_nk_logits_bias(self) -> None:
+        from unittest import mock
+
+        y_prob = np.full((4, 2), 0.5, dtype=np.float32)
+        self.assertEqual(
+            router_features.fit_fold_slsqp_weights(y_prob[:, :1]).tolist(), [1.0]
+        )
+        with mock.patch.object(router_features, "scipy_optimize", None):
+            w_fb = router_features.fit_fold_slsqp_weights(y_prob)
+        self.assertAlmostEqual(float(w_fb.sum()), 1.0, places=4)
+
+        import types
+
+        with mock.patch.object(
+            router_features.scipy_optimize,
+            "minimize",
+            return_value=types.SimpleNamespace(x=np.zeros((2,), dtype=np.float64)),
+            autospec=True,
+        ):
+            w_fb2 = router_features.fit_fold_slsqp_weights(y_prob)
+        self.assertAlmostEqual(float(w_fb2.sum()), 1.0, places=4)
+
+        gw = router_features.predict_gate_weights(
+            np.zeros((4, 2), dtype=np.float32),
+            np.zeros((2, 2), dtype=np.float32),
+            np.zeros((2,), dtype=np.float32),
+        )
+        np.testing.assert_allclose(gw, 0.5)
+
+        w = np.zeros((2, 2), dtype=np.float32)
+        b = np.zeros((2,), dtype=np.float32)
+        mlp = router_features.ResidualMlpMetaRouter(w, b, hidden_dim=4, dropout=0.0)
+        x = np.zeros((4, 2), dtype=np.float32)
+        out_zero = mlp(torch.from_numpy(x), residual_scale=0.0)
+        self.assertEqual(tuple(out_zero.shape), (4, 2))
+        gate = router_features.FoldGateModel(
+            w=w,
+            b=b,
+            mlp=mlp,
+            residual_scale=0.5,
+            theta_nk=np.zeros((constants.N_NOTE_KINDS, 2), dtype=np.float32),
+            nk_bias=np.zeros((constants.N_NOTE_KINDS,), dtype=np.float32),
+        )
+        logits = np.zeros((4, constants.N_ARROW_CLASSES), dtype=np.float32)
+        probs = np.full(
+            (4, constants.N_ARROW_CLASSES),
+            1.0 / constants.N_ARROW_CLASSES,
+            dtype=np.float32,
+        )
+        out_l = router_features.apply_fold_gate_to_chart(
+            x,
+            gate,
+            [logits, logits],
+            [probs, probs],
+            blend_mode="logits",
+            temps=[1.0, 1.0],
+        )
+        self.assertEqual(out_l.shape, (4, constants.N_ARROW_CLASSES))
+
+        gate_no_bias = router_features.FoldGateModel(
+            w=w,
+            b=b,
+            theta_nk=np.zeros((constants.N_NOTE_KINDS, 2), dtype=np.float32),
+            nk_bias=None,
+        )
+        out_nb = router_features.apply_fold_gate_to_chart(
+            x,
+            gate_no_bias,
+            [logits, logits],
+            [probs, probs],
+            blend_mode="logits",
+            temps=[1.0, 1.0],
+        )
+        self.assertEqual(out_nb.shape, (4, constants.N_ARROW_CLASSES))
+
 
 if __name__ == "__main__":
     unittest.main()

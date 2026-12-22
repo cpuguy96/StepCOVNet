@@ -376,8 +376,7 @@ def train_placement(
             writer.flush()
             writer.close()
 
-    if backup_dir.exists():
-        shutil.rmtree(backup_dir)
+    shutil.rmtree(backup_dir)
 
     final_ctx = (
         ema.average_parameters(model) if ema is not None else contextlib.nullcontext()

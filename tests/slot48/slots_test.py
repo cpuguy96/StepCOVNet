@@ -165,5 +165,133 @@ class DdclFeaturesTest(unittest.TestCase):
         np.testing.assert_allclose(got_act, exp_act, rtol=1e-6, atol=1e-6)
 
 
+class DdclSlotsCanonicalAndEdgeTest(unittest.TestCase):
+    def _canonical_ladder(self) -> list[prep_models.TimingSegment]:
+        return [
+            prep_models.TimingSegment(start_beat=0.0, start_time_sec=0.0, bpm=120.0),
+            prep_models.TimingSegment(start_beat=2.0, start_time_sec=1.0, bpm=240.0),
+        ]
+
+    def test_canonical_timing_ladder_round_trip_and_arrays(self) -> None:
+        segs = self._canonical_ladder()
+        self.assertAlmostEqual(slots.beat_to_time_sec(3.0, 0.0, segs), 1.25)
+        self.assertAlmostEqual(slots.time_to_beat(1.25, 0.0, segs), 3.0)
+        self.assertEqual(slots.times_to_beats_array(np.array([]), 0.0, segs).size, 0)
+        self.assertEqual(
+            slots.times_to_beats_array(np.array([]), 0.0, _constant_bpm()).size, 0
+        )
+        np.testing.assert_allclose(
+            slots.times_to_beats_array(np.array([0.0, 1.0, 1.25]), 0.0, segs),
+            [0.0, 2.0, 3.0],
+        )
+        matrix = slots.times_to_slot_matrix(np.array([0.0, 1.25]), 0.0, segs)
+        decoded = slots.occupied_center_times(matrix, 0.0, segs)
+        self.assertEqual(decoded.shape, (2,))
+        bt = slots.beat_times_sec(3, 0.0, segs)
+        np.testing.assert_allclose(bt, [0.0, 0.5, 1.0, 1.25])
+
+    def test_legacy_and_canonical_validation_errors(self) -> None:
+        bad_mixed = [
+            prep_models.TimingSegment(start_beat=0.0, start_time_sec=0.0, bpm=120.0),
+            prep_models.BpmSegment(start_beat=1.0, bpm=150.0),
+        ]
+        with self.assertRaises(TypeError):
+            slots.beat_to_time_sec(1.0, 0.0, bad_mixed)
+        with self.assertRaises(ValueError):
+            slots.beat_to_time_sec(
+                1.0,
+                0.0,
+                [prep_models.TimingSegment(0.0, 0.0, 0.0)],
+            )
+        with self.assertRaises(ValueError):
+            slots.beat_to_time_sec(1.0, 0.0, [prep_models.BpmSegment(0.0, 0.0)])
+        with self.assertRaises(ValueError):
+            slots.beat_to_time_sec(
+                4.0,
+                0.0,
+                [
+                    prep_models.BpmSegment(0.0, 120.0),
+                    prep_models.BpmSegment(1.0, 0.0),
+                ],
+            )
+        self.assertAlmostEqual(
+            slots.beat_to_time_sec(
+                3.0,
+                0.0,
+                [
+                    prep_models.BpmSegment(0.0, 120.0),
+                    prep_models.BpmSegment(1.0, 240.0),
+                    prep_models.BpmSegment(2.0, 120.0),
+                ],
+            ),
+            1.25,
+        )
+        with self.assertRaises(ValueError):
+            slots.time_to_beat(1.0, 0.0, [])
+        with self.assertRaises(ValueError):
+            slots.time_to_beat(1.0, 0.0, [prep_models.BpmSegment(0.0, 0.0)])
+        with self.assertRaises(ValueError):
+            slots.time_to_beat(
+                1.0,
+                0.0,
+                [
+                    prep_models.BpmSegment(0.0, 120.0),
+                    prep_models.BpmSegment(1.0, 0.0),
+                ],
+            )
+        self.assertAlmostEqual(
+            slots.time_to_beat(
+                1.25,
+                0.0,
+                [
+                    prep_models.BpmSegment(0.0, 120.0),
+                    prep_models.BpmSegment(1.0, 240.0),
+                    prep_models.BpmSegment(2.0, 120.0),
+                ],
+            ),
+            3.0,
+        )
+        with self.assertRaises(ValueError):
+            slots.times_to_beats_array(np.array([0.0]), 0.0, [])
+        with self.assertRaises(ValueError):
+            slots.bpm_at_beat(0.0, [])
+        with self.assertRaises(ValueError):
+            slots.upsample_rhythm_bits([1, 0], n_slots=0)
+        # len(bits) > n_slots exercises stride < 1 clamping.
+        dense = slots.upsample_rhythm_bits([1, 0, 1, 1, 0, 1], n_slots=4)
+        self.assertEqual(dense.shape, (4,))
+        with self.assertRaises(ValueError):
+            slots.slot_index(0.5, n_slots=0)
+        self.assertGreaterEqual(slots.slot_index(-0.25), 0)
+        # Canonical negative start_beat exercises negative beat_idx skip.
+        neg_canon = [
+            prep_models.TimingSegment(start_beat=-2.0, start_time_sec=0.0, bpm=120.0),
+            prep_models.TimingSegment(start_beat=0.0, start_time_sec=1.0, bpm=120.0),
+        ]
+        m_neg = slots.times_to_slot_matrix(np.array([0.0, 1.5]), 0.0, neg_canon)
+        self.assertEqual(m_neg.shape, (2, 48))
+        ev_oob = slots.event_times_to_slot_matrix(
+            np.array([99.0]), 0.0, _constant_bpm(), n_beats=2
+        )
+        self.assertEqual(float(ev_oob.sum()), 0.0)
+        with self.assertRaises(ValueError):
+            slots.occupied_center_times(np.zeros((2,)), 0.0, _constant_bpm())
+        with self.assertRaises(ValueError):
+            slots.beat_times_sec(0, 0.0, _constant_bpm())
+        bt_legacy = slots.beat_times_sec(2, 0.0, _constant_bpm())
+        np.testing.assert_allclose(bt_legacy, [0.0, 0.5, 1.0])
+        with self.assertRaises(ValueError):
+            slots.stream_features(0, 5, _constant_bpm())
+        # Legacy beat_to_time_sec & time_to_beat across a BPM change.
+        segs_leg = [
+            prep_models.BpmSegment(start_beat=0.0, bpm=120.0),
+            prep_models.BpmSegment(start_beat=2.0, bpm=240.0),
+        ]
+        self.assertAlmostEqual(slots.beat_to_time_sec(3.0, 0.0, segs_leg), 1.25)
+        self.assertAlmostEqual(slots.time_to_beat(1.25, 0.0, segs_leg), 3.0)
+        # Legacy exact beat time beyond last BPM segment returns cursor.
+        self.assertAlmostEqual(slots.time_to_beat(0.0, 0.0, segs_leg), 0.0)
+
+
 if __name__ == "__main__":
     unittest.main()

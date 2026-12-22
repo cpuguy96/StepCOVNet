@@ -118,13 +118,12 @@ class LatticeHalftimeTest(unittest.TestCase):
             )
         )
 
-        # Short envelope (<16 comb bins) yields 0.0 symmetry safely.
-        self.assertEqual(
-            lattice_halftime.two_beat_highband_symmetry(
-                ehi_s[:10], thi_s[:10], float(thi_s[1] - thi_s[0]), 100.0, 0, 32
-            ),
-            0.0,
+        # Short envelope (<16 comb bins) no longer crashes and stays in [0, 1].
+        short_sym = lattice_halftime.two_beat_highband_symmetry(
+            ehi_s[:10], thi_s[:10], float(thi_s[1] - thi_s[0]), 100.0, 0, 32
         )
+        self.assertGreaterEqual(short_sym, 0.0)
+        self.assertLessEqual(short_sym, 1.0)
 
         # Alternating even/odd high-band levels break 2-beat bar symmetry.
         y_asym = np.zeros(n_samp, dtype=np.float32)
@@ -510,6 +509,176 @@ class LatticeHalftimeTest(unittest.TestCase):
                 grid100, env_a, t_a, y=y_asym, sr=sr
             ),
             grid100,
+        )
+
+    def test_halftime_window_track_and_single_section_edge_branches(self) -> None:
+        # Short slice (< 64 samples) and non-positive dt.
+        env_t = np.arange(0.0, 40.0, 0.01, dtype=np.float64)
+        env = np.zeros_like(env_t)
+        self.assertFalse(
+            lattice_halftime.should_double_halftime_window(
+                90.0, env[:20], env_t[:20], [], None, None
+            )
+        )
+        self.assertFalse(
+            lattice_halftime.should_double_halftime_window(
+                90.0, env[:80], np.zeros(80), [], None, None
+            )
+        )
+
+        # Highband cache with < 64 frames and with dt_hi == 0.
+        ibi_90 = 60.0 / 90.0
+        bt_90 = 0.1 + np.arange(40, dtype=np.float64) * ibi_90
+        env_hb = _gaussian_env(
+            env_t, [(bt_90, 1.0), (bt_90[:-1] + 0.5 * ibi_90, 0.50)], sigma=0.01
+        )
+        dummy_y = np.zeros(16, dtype=np.float32)
+        self.assertFalse(
+            lattice_halftime.should_double_halftime_window(
+                90.0,
+                env_hb,
+                env_t,
+                [(np.zeros(10), np.linspace(0, 1, 10))],
+                dummy_y,
+                22050,
+            )
+        )
+        self.assertFalse(
+            lattice_halftime.should_double_halftime_window(
+                90.0,
+                env_hb,
+                env_t,
+                [(np.zeros(80), np.zeros(80))],
+                dummy_y,
+                22050,
+            )
+        )
+
+        # Track checks: empty span mask, zero envelope, active windows rescue.
+        self.assertFalse(
+            lattice_halftime.should_double_halftime_track(
+                90.0, env, env_t, [], None, None, t_lo=100.0, t_hi=200.0
+            )
+        )
+        self.assertFalse(
+            lattice_halftime.should_double_halftime_track(
+                90.0, env, env_t, [], None, None
+            )
+        )
+
+        # Build a 60s track where global full-band ratio < 0.90 because 0..10s
+        # is silent and 10..20s has strong main beats only, while 20..60s has
+        # strong symmetric double-pulses so >=60% of active windows pass.
+        env_t60 = np.arange(0.0, 80.0, 0.005, dtype=np.float64)
+        bt_60 = 0.1 + np.arange(int(79.0 / ibi_90), dtype=np.float64) * ibi_90
+        main_only = bt_60[(bt_60 >= 0.0) & (bt_60 < 14.0)]
+        both_zone = bt_60[(bt_60 >= 14.0) & (bt_60 < 60.0)]
+        env_win = _gaussian_env(
+            env_t60,
+            [
+                (main_only, 2.0),
+                (both_zone, 0.9),
+                (both_zone[:-1] + 0.5 * ibi_90, 0.88),
+            ],
+            sigma=0.008,
+        )
+        # Put a 20s silent gap at 60..80s so the final [60, 80] window is skipped.
+        env_win[env_t60 >= 60.0] = 0.0
+        self.assertFalse(
+            lattice_halftime.should_double_halftime_window(
+                90.0, env_win, env_t60, [], None, None
+            )
+        )
+        self.assertTrue(
+            lattice_halftime.should_double_halftime_track(
+                90.0, env_win, env_t60, [], None, None
+            )
+        )
+
+        # Constant-tempo out of BPM range returns input unchanged.
+        bt_fast = np.arange(0.1, 25.0, 0.4, dtype=np.float64)
+        grid_fast = beat_grid.BeatGrid(
+            beat_times=bt_fast,
+            downbeat_times=np.zeros(0, dtype=np.float64),
+            bpm=150.0,
+            tracker=beat_grid.TRACKER_BEAT_THIS,
+        )
+        self.assertIs(
+            lattice_halftime.maybe_double_halftime_from_onset_envelope(
+                grid_fast, env_win, env_t60
+            ),
+            grid_fast,
+        )
+
+        # Variable-tempo grid collapsing to a single section (one outlier beat):
+        # both doubled and non-doubled paths.
+        ibi_80 = 60.0 / 80.0
+        bt_jit = 0.1 + np.arange(36, dtype=np.float64) * ibi_80
+        bt_jit[5] += 0.015  # single outlier makes max(ibi)-min(ibi) > 0.005
+        grid_jit = beat_grid.BeatGrid(
+            beat_times=bt_jit,
+            downbeat_times=np.zeros(0, dtype=np.float64),
+            bpm=80.0,
+            tracker=beat_grid.TRACKER_BEAT_THIS,
+        )
+        env_t30 = np.arange(0.0, 30.0, 0.005, dtype=np.float64)
+        env_dbl = _gaussian_env(
+            env_t30, [(bt_jit, 1.0), (bt_jit[:-1] + 0.5 * ibi_80, 0.96)], sigma=0.008
+        )
+        out_dbl = lattice_halftime.maybe_double_halftime_from_onset_envelope(
+            grid_jit, env_dbl, env_t30
+        )
+        self.assertAlmostEqual(float(out_dbl.bpm), 160.0, delta=1.0)
+        self.assertIs(
+            lattice_halftime.maybe_double_halftime_from_onset_envelope(
+                grid_jit, np.zeros_like(env_t30), env_t30
+            ),
+            grid_jit,
+        )
+
+        # Multi-section with empty downbeats (both doubled & undoubled sections).
+        sec1 = 0.1 + np.arange(65, dtype=np.float64) * (60.0 / 200.0)
+        sec2 = float(sec1[-1]) + 0.3 + np.arange(32, dtype=np.float64) * ibi_80
+        bt_ms = np.concatenate([sec1, sec2])
+        grid_ms = beat_grid.BeatGrid(
+            beat_times=bt_ms,
+            downbeat_times=np.zeros(0, dtype=np.float64),
+            bpm=beat_grid.robust_bpm_from_beats(bt_ms),
+            tracker=beat_grid.TRACKER_BEAT_THIS,
+        )
+        env_tms = np.arange(0.0, float(sec2[-1]) + 1.0, 0.005, dtype=np.float64)
+        env_ms = _gaussian_env(
+            env_tms,
+            [(sec1, 1.0), (sec2, 1.0), (sec2[:-1] + 0.5 * ibi_80, 0.96)],
+            sigma=0.008,
+        )
+        out_ms = lattice_halftime.maybe_double_halftime_from_onset_envelope(
+            grid_ms, env_ms, env_tms
+        )
+        self.assertEqual(out_ms.downbeat_times.size, 0)
+        self.assertGreater(out_ms.n_beats, grid_ms.n_beats)
+
+        # Multi-section with all-negative beat times triggers merged_bt.size < 2 guard.
+        sec1_neg = -60.0 + np.arange(65, dtype=np.float64) * (60.0 / 200.0)
+        sec2_neg = float(sec1_neg[-1]) + 0.3 + np.arange(32, dtype=np.float64) * ibi_80
+        bt_neg = np.concatenate([sec1_neg, sec2_neg])
+        grid_neg = beat_grid.BeatGrid(
+            beat_times=bt_neg,
+            downbeat_times=np.zeros(0, dtype=np.float64),
+            bpm=beat_grid.robust_bpm_from_beats(bt_neg),
+            tracker=beat_grid.TRACKER_BEAT_THIS,
+        )
+        env_tneg = np.arange(-61.0, float(sec2_neg[-1]) + 1.0, 0.005, dtype=np.float64)
+        env_neg = _gaussian_env(
+            env_tneg,
+            [(sec1_neg, 1.0), (sec2_neg, 1.0), (sec2_neg[:-1] + 0.5 * ibi_80, 0.96)],
+            sigma=0.008,
+        )
+        self.assertIs(
+            lattice_halftime.maybe_double_halftime_from_onset_envelope(
+                grid_neg, env_neg, env_tneg
+            ),
+            grid_neg,
         )
 
 

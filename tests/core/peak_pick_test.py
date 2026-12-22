@@ -106,6 +106,43 @@ class DdcPeakPickTest(unittest.TestCase):
             (opt.true_positives, opt.false_positives, opt.false_negatives), (2, 0, 0)
         )
 
+    def test_plateau_dedupe_single_and_separated_and_optimal_edges(self):
+        # Single peak and separated equal-height peaks exercise _collapse_plateau_peaks branches.
+        single = np.zeros(9, dtype=np.float64)
+        single[4] = 1.0
+        self.assertEqual(
+            list(
+                peak_pick.find_salience_peaks(
+                    single, threshold=0.5, dedupe_plateaus=True
+                )
+            ),
+            [4],
+        )
+        two_sep = np.zeros(15, dtype=np.float64)
+        two_sep[3] = 1.0
+        two_sep[11] = 1.0
+        self.assertEqual(
+            list(
+                peak_pick.find_salience_peaks(
+                    two_sep, threshold=0.5, dedupe_plateaus=True
+                )
+            ),
+            [3, 11],
+        )
+        # Optimal matching handles non-finite values and unmatched early/late entries.
+        pred = np.array([0.1, 1.0, float("nan")], dtype=np.float64)
+        gt = np.array([0.0, 0.5, float("inf")], dtype=np.float64)
+        counts = peak_pick.match_onsets(pred, gt, tolerance_sec=0.02, optimal=True)
+        self.assertEqual(counts.true_positives, 0)
+        # Pred non-finite alone reaches the `not np.isfinite(p)` skip branch.
+        counts_nan = peak_pick.match_onsets(
+            np.array([float("nan")], dtype=np.float64),
+            np.array([0.0], dtype=np.float64),
+            tolerance_sec=0.02,
+            optimal=True,
+        )
+        self.assertEqual(counts_nan.true_positives, 0)
+
 
 if __name__ == "__main__":
     unittest.main()

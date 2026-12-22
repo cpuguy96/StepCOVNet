@@ -30,10 +30,22 @@ class _InnerCfg(_serde.DataclassConfigMixin):
 
 
 @dataclasses.dataclass
+class _NestedPlain:
+    tag: str
+
+
+@dataclasses.dataclass
 class _OuterCfg(_serde.DataclassConfigMixin):
     inner: _InnerCfg
     floats: tuple[float, ...] = ()
     labels: tuple[str, ...] = ()
+    meta: dict[str, str] = dataclasses.field(default_factory=dict)
+    fixed_floats: tuple[float, float] = (1.0, 2.0)
+    fixed_strs: tuple[str, str] = ("x", "y")
+    mixed: tuple[int, str] = (1, "a")
+    raw_bytes: tuple[bytes, ...] = ()
+    union_val: int | str | None = None
+    plain: _NestedPlain | None = None
 
 
 class SerdeTest(unittest.TestCase):
@@ -115,6 +127,30 @@ class SerdeTest(unittest.TestCase):
         )
         with self.assertRaises(ValueError):
             _serde.normalize_extra_sources([("a.json", "")], require_nonempty_root=True)
+        with self.assertRaises(ValueError):
+            _serde.normalize_extra_sources(["bad_str"])
+
+        raw_extra = {
+            "inner": {"pairs": [["a", "b"]]},
+            "meta": {"k": "v"},
+            "fixed_floats": [3, 4],
+            "fixed_strs": [1, 2],
+            "mixed": [5, "z"],
+            "raw_bytes": [b"a"],
+            "union_val": "hello",
+            "ignored_unknown_key": 99,
+        }
+        parsed = _OuterCfg.from_dict(raw_extra)
+        parsed.plain = _NestedPlain(tag="t")
+        dumped = parsed.as_dict()
+        self.assertEqual(dumped["meta"], {"k": "v"})
+        self.assertEqual(dumped["plain"], {"tag": "t"})
+        self.assertEqual(parsed.fixed_floats, (3.0, 4.0))
+        self.assertEqual(parsed.fixed_strs, ("1", "2"))
+        self.assertEqual(parsed.mixed, [5, "z"])
+        self.assertEqual(parsed.union_val, "hello")
+        with self.assertRaises(ValueError):
+            _OuterCfg.from_dict({"inner": {"pairs": ["not_a_pair"]}})
 
 
 if __name__ == "__main__":

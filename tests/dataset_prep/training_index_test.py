@@ -526,6 +526,100 @@ class PermanentHoldoutTest(unittest.TestCase):
             )
             self.assertEqual([entry.normalized_id for entry in val_entries], ["song_b"])
 
+    def test_training_index_validation_and_edge_cases(self):
+        with self.assertRaises(ValueError):
+            training_index.assign_stratified_song_splits(
+                {"b": ["s1"]}, val_fraction=1.0, seed=1
+            )
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = pathlib.Path(tmpdir)
+            with self.assertRaises(ValueError):
+                training_index.build_training_index(root)
+            with self.assertRaises(ValueError):
+                training_index.build_training_index(root, include_holdouts=True)
+
+            # build_training_index_subset rejects val_rows < 1 or excess val_rows.
+            entry_t = self._entry("train", "s1", 0, bundle="b")
+            entry_v = self._entry("val", "s2", 0, bundle="b")
+            idx = training_index.TrainingIndex(
+                schema_version=constants.SCHEMA_VERSION,
+                output_dir=tmpdir,
+                split_policy=training_index.SPLIT_POLICY_STRATIFIED_SONG_V1,
+                split_seed=1,
+                val_fraction=0.5,
+                created_at="2026-01-01T00:00:00Z",
+                counts=training_index.counts_from_entries([entry_t, entry_v]),
+                entries=[entry_t, entry_v],
+            )
+            idx_path = training_index.save_training_index(
+                idx, root / "training_index.json"
+            )
+            with self.assertRaises(ValueError):
+                training_index.build_training_index_subset(
+                    idx_path, train_rows=0, val_rows=1
+                )
+            with self.assertRaises(ValueError):
+                training_index.build_training_index_subset(
+                    idx_path, train_rows=1, val_rows=5
+                )
+            self.assertEqual(
+                training_index.unique_audio_relpaths([entry_t, entry_v]),
+                {"b/s1/s1.ogg", "b/s2/s2.ogg"},
+            )
+            self.assertTrue(training_index.manifest_split_enabled(idx_path, idx_path))
+            # rows_for_split when given a directory without index raises FileNotFoundError.
+            empty = root / "empty"
+            empty.mkdir()
+            with self.assertRaises(FileNotFoundError):
+                training_index.rows_for_split(empty, "train")
+
+            # Validation errors surfaced by build_training_index, subset, and filter.
+            import unittest.mock
+
+            with (
+                unittest.mock.patch(
+                    "stepcovnet.dataset_prep.training_index.validate_training_index",
+                    return_value=["forced"],
+                    autospec=True,
+                ),
+                self.assertRaises(ValueError),
+            ):
+                training_index.build_training_index_subset(
+                    idx_path, train_rows=1, val_rows=1
+                )
+            with (
+                unittest.mock.patch(
+                    "stepcovnet.dataset_prep.training_index.validate_training_index",
+                    return_value=["forced"],
+                    autospec=True,
+                ),
+                self.assertRaises(ValueError),
+            ):
+                training_index.filter_training_index(idx_path)
+            import shutil
+
+            src_song = _FIXTURES_ROOT / "itl_challenge_ssc" / "[01] Golden Song"
+            in_dir = root / "in" / "pack"
+            out_dir = root / "out"
+            in_dir.mkdir(parents=True)
+            shutil.copytree(src_song, in_dir / "song")
+            pipeline.run_preprocess(
+                config.PrepConfig(
+                    input_dir=str(root / "in"),
+                    output_dir=str(out_dir),
+                    overwrite=True,
+                )
+            )
+            with (
+                unittest.mock.patch(
+                    "stepcovnet.dataset_prep.training_index.validate_training_index",
+                    return_value=["forced"],
+                    autospec=True,
+                ),
+                self.assertRaises(ValueError),
+            ):
+                training_index.build_training_index(out_dir)
+
 
 if __name__ == "__main__":
     unittest.main()

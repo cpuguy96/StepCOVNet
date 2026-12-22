@@ -21,6 +21,25 @@ class PackResultsTest(unittest.TestCase):
             pack_results.PACK_RESULT_ERROR,
         )
 
+    def test_pack_entry_row_includes_optional_message(self):
+        row = pack_results.pack_entry_row(
+            source_pack="b/p",
+            normalized_bundle="b",
+            normalized_id="p",
+            reason=pack_results.REASON_NO_AUDIO,
+            warnings=["w1"],
+        )
+        self.assertNotIn("message", row)
+        err_row = pack_results.pack_entry_row(
+            source_pack="b/p",
+            normalized_bundle="b",
+            normalized_id="p",
+            reason=pack_results.REASON_IO_ERROR,
+            warnings=[],
+            message="disk full",
+        )
+        self.assertEqual(err_row["message"], "disk full")
+
 
 if __name__ == "__main__":
     unittest.main()

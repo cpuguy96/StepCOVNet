@@ -64,12 +64,24 @@ def test_resolve_facade_hook_supports_single_sequence_aliases_and_use_dict(
         )
         is _default
     )
+    assert (
+        facade_hooks.resolve_facade_hook(
+            "stepcovnet._fake_facade_a", "", _default, "missing_attr"
+        )
+        is _default
+    )
 
 
 def test_resolve_facade_attr_distinguishes_missing_vs_dict(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     sentinel = object()
+    assert (
+        facade_hooks.resolve_facade_attr(
+            "stepcovnet._missing_attr_facade", "obj", sentinel
+        )
+        is sentinel
+    )
     mod = types.ModuleType("stepcovnet._fake_attr_facade")
     mod.obj = None  # type: ignore[attr-defined]
     monkeypatch.setitem(__import__("sys").modules, "stepcovnet._fake_attr_facade", mod)
@@ -77,6 +89,12 @@ def test_resolve_facade_attr_distinguishes_missing_vs_dict(
     assert (
         facade_hooks.resolve_facade_attr(
             "stepcovnet._fake_attr_facade", "obj", sentinel, use_dict=True
+        )
+        is None
+    )
+    assert (
+        facade_hooks.resolve_facade_attr(
+            "stepcovnet._fake_attr_facade", "obj", sentinel, use_dict=False
         )
         is None
     )

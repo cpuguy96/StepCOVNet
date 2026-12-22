@@ -136,10 +136,7 @@ def _discover_from_filesystem(output_dir: pathlib.Path) -> list[TrainingChartRow
     for chart_path in sorted(output_dir.rglob("*.chart.json")):
         if any(part in _SKIP_DIR_NAMES for part in chart_path.parts):
             continue
-        try:
-            rel = chart_path.relative_to(output_dir)
-        except ValueError:
-            continue
+        rel = chart_path.relative_to(output_dir)
         if len(rel.parts) != 3:
             continue
         pack = _load_pack_from_chart_json(chart_path)

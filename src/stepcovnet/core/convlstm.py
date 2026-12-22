@@ -8,14 +8,6 @@ from torch import nn
 __all__ = ["ConvLSTM2d"]
 
 
-def _init_xavier_uniform(module: nn.Module) -> None:
-    """Apply Glorot/Xavier uniform weights and zero bias to Conv2d layers."""
-    if isinstance(module, (nn.Linear, nn.Conv1d, nn.Conv2d)):
-        nn.init.xavier_uniform_(module.weight)
-        if module.bias is not None:
-            nn.init.zeros_(module.bias)
-
-
 class ConvLSTM2d(nn.Module):
     """2D Convolutional LSTM with valid spatial convolutions.
 
@@ -57,7 +49,9 @@ class ConvLSTM2d(nn.Module):
             padding=(pad_h, pad_w),
             bias=False,
         )
-        _init_xavier_uniform(self.input_conv)
+        nn.init.xavier_uniform_(self.input_conv.weight)
+        assert self.input_conv.bias is not None
+        nn.init.zeros_(self.input_conv.bias)
         nn.init.orthogonal_(self.recurrent_conv.weight)
 
     def forward(self, inputs: torch.Tensor) -> torch.Tensor:

@@ -10,6 +10,7 @@ import unittest
 from unittest import mock
 
 import numpy as np
+import pytest
 
 from stepcovnet.slot48 import constants, dataset_cache, datasets
 
@@ -228,7 +229,7 @@ class DatasetCacheModuleTest(unittest.TestCase):
                 os.environ, {"STEPCOVNET_LAZY_MERT_MAX_SONGS": ""}, clear=False
             ),
             mock.patch.object(
-                datasets, "_read_system_ram_gib", return_value=32.0, autospec=True
+                datasets, "read_system_ram_gib", return_value=32.0, autospec=True
             ),
         ):
             self.assertEqual(
@@ -330,3 +331,662 @@ class DatasetCacheModuleTest(unittest.TestCase):
                 cache.get_or_load("s1", lambda: np.load(p1, mmap_mode="r"))
                 cache.get_or_load("s2", lambda: np.load(p2, mmap_mode="r"))
             self.assertEqual([str(p) for p in dropped], [str(p1)])
+
+    def test_fadvise_warm_mmap_cache_properties_and_extract_meta(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = pathlib.Path(tmpdir)
+            arr_path = root / "song.npy"
+            np.save(arr_path, np.ones((4, 4, 4), dtype=np.float16))
+            mm = np.load(arr_path, mmap_mode="r")
+
+            # Missing posix_fadvise returns False cleanly.
+            with mock.patch.object(dataset_cache.os, "posix_fadvise", None):
+                self.assertFalse(dataset_cache.advise_file_willneed(arr_path))
+                self.assertFalse(dataset_cache.advise_file_dontneed(arr_path))
+
+            # OSError during posix_fadvise returns False cleanly.
+            with mock.patch.object(
+                dataset_cache.os,
+                "posix_fadvise",
+                side_effect=OSError("unsupported"),
+                autospec=True,
+            ):
+                self.assertFalse(dataset_cache.advise_file_willneed(arr_path))
+
+            # Non-memmap / empty / non-contiguous warm_mmap_array branches + MADV absent.
+            dataset_cache.warm_mmap_array(np.ones((2, 2), dtype=np.float32))
+            dataset_cache.warm_mmap_array(mm.T)
+            with mock.patch.object(dataset_cache.mmap, "MADV_WILLNEED", None):
+                dataset_cache.warm_mmap_array(mm)
+
+            cache = dataset_cache.LazyMertBeatCache(max_songs=2)
+            self.assertEqual(cache.max_songs, 2)
+            cache.get_or_load("arr_plain", lambda: np.ones((2, 2), dtype=np.float32))
+            cache.get_or_load("m1", lambda: np.load(arr_path, mmap_mode="r"))
+            cache.prioritize_keys(["missing", "m1"])
+            self.assertEqual(
+                cache.active_filenames(), frozenset({str(arr_path.resolve())})
+            )
+
+            # extract_lazy_chart_meta and advise_charts_dontneed on eager memmap chart.
+            chart = dataset_cache.DdclChart(
+                song_key="b/m1",
+                difficulty="hard",
+                meter=8,
+                beat_audio=mm,
+                stream=np.zeros((4, 2), dtype=np.float32),
+                slots=np.zeros((4, constants.N_SLOTS), dtype=np.float32),
+                memlen=1,
+            )
+            self.assertEqual(chart.effective_timing_segments, ())
+            meta_cache, key, ssd_p, src_p = dataset_cache.extract_lazy_chart_meta(chart)
+            self.assertIsNone(meta_cache)
+            self.assertEqual(key, "b/m1")
+            self.assertEqual(ssd_p, arr_path)
+            self.assertEqual(src_p, ())
+            self.assertGreaterEqual(
+                dataset_cache.advise_charts_dontneed([chart, chart]), 0
+            )
+
+            # Lazy chart with empty beat_audio and no loader returns empty array.
+            empty_chart = dataset_cache.DdclChart(
+                song_key="b/empty",
+                difficulty="hard",
+                meter=8,
+                beat_audio=np.empty(0, dtype=np.float32),
+                stream=np.zeros((1, 2), dtype=np.float32),
+                slots=np.zeros((1, constants.N_SLOTS), dtype=np.float32),
+                memlen=0,
+            )
+            self.assertEqual(empty_chart.beat_audio.size, 0)
+
+    def test_ram_reader_cache_dir_and_eviction(self) -> None:
+        # read_system_ram_gib missing / unreadable / valid / malformed lines.
+        with mock.patch.object(
+            pathlib.Path, "is_file", return_value=False, autospec=True
+        ):
+            self.assertIsNone(dataset_cache.read_system_ram_gib())
+        with (
+            mock.patch.object(
+                pathlib.Path, "is_file", return_value=True, autospec=True
+            ),
+            mock.patch.object(
+                pathlib.Path, "read_text", side_effect=OSError("bad"), autospec=True
+            ),
+        ):
+            self.assertIsNone(dataset_cache.read_system_ram_gib())
+        with (
+            mock.patch.object(
+                pathlib.Path, "is_file", return_value=True, autospec=True
+            ),
+            mock.patch.object(
+                pathlib.Path,
+                "read_text",
+                return_value="SwapTotal: 1024 kB\nMemTotal: 16777216 kB\n",
+                autospec=True,
+            ),
+        ):
+            self.assertAlmostEqual(
+                dataset_cache.read_system_ram_gib() or 0.0, 16.0, places=3
+            )
+        with (
+            mock.patch.object(
+                pathlib.Path, "is_file", return_value=True, autospec=True
+            ),
+            mock.patch.object(
+                pathlib.Path, "read_text", return_value="MemTotal:\n", autospec=True
+            ),
+        ):
+            self.assertIsNone(dataset_cache.read_system_ram_gib())
+
+        # val_lazy_cache_cap(None) and effective_lazy_cache_size env/mid-RAM branches.
+        self.assertEqual(dataset_cache.val_lazy_cache_cap(None), 64)
+        self.assertEqual(
+            dataset_cache.effective_lazy_cache_size(0, has_ssd_cache=False), 0
+        )
+        with mock.patch.dict(
+            os.environ, {"STEPCOVNET_LAZY_MERT_MAX_SONGS": "12"}, clear=False
+        ):
+            self.assertEqual(
+                dataset_cache.effective_lazy_cache_size(64, has_ssd_cache=True), 12
+            )
+        with (
+            mock.patch.dict(
+                os.environ, {"STEPCOVNET_LAZY_MERT_MAX_SONGS": ""}, clear=False
+            ),
+            mock.patch.object(
+                datasets, "read_system_ram_gib", return_value=32.0, autospec=True
+            ),
+        ):
+            self.assertEqual(
+                dataset_cache.effective_lazy_cache_size(
+                    128, has_ssd_cache=True, n_ssl_streams=1
+                ),
+                128,
+            )
+
+        # resolve_beat_mert_cache_dir on non-posix, empty dir, and disk_usage OSError.
+        with tempfile.TemporaryDirectory() as tmpdir:
+            xdg = pathlib.Path(tmpdir)
+            cache_dir = xdg / "stepcovnet" / "mert_beats_cache" / "v1"
+            cache_dir.mkdir(parents=True)
+            base_env = {
+                "XDG_CACHE_HOME": str(xdg),
+                "STEPCOVNET_BEAT_MERT_CACHE": "",
+                "STEPCOVNET_WSL_EXT4_MERT_CACHE": "",
+                "STEPCOVNET_BEAT_MERT_CACHE_DIR": "",
+                "STEPCOVNET_EXT4_MERT_CACHE_DIR": "",
+            }
+            with (
+                mock.patch.dict(os.environ, base_env, clear=False),
+                mock.patch.object(dataset_cache.os, "name", "nt"),
+            ):
+                self.assertIsNone(dataset_cache.resolve_beat_mert_cache_dir())
+            with (
+                mock.patch.dict(os.environ, base_env, clear=False),
+                mock.patch.object(
+                    dataset_cache.features,
+                    "is_windows_drvfs_path",
+                    return_value=True,
+                    autospec=True,
+                ),
+            ):
+                self.assertIsNone(dataset_cache.resolve_beat_mert_cache_dir())
+            with (
+                mock.patch.dict(os.environ, base_env, clear=False),
+                mock.patch.object(
+                    dataset_cache.features,
+                    "is_windows_drvfs_path",
+                    return_value=False,
+                    autospec=True,
+                ),
+                mock.patch(
+                    "shutil.disk_usage", side_effect=OSError("no"), autospec=True
+                ),
+            ):
+                self.assertIsNone(dataset_cache.resolve_beat_mert_cache_dir())
+
+            # evict_beat_cache_for_space: enough space, OSError, skip hidden/protected/fresh,
+            # stall stop, and freed target stop.
+            enough = types.SimpleNamespace(
+                free=dataset_cache.MIN_BEAT_CACHE_FREE_BYTES + 1024
+            )
+            with mock.patch("shutil.disk_usage", return_value=enough, autospec=True):
+                self.assertEqual(
+                    dataset_cache.evict_beat_cache_for_space(cache_dir, 10), 0
+                )
+            with mock.patch(
+                "shutil.disk_usage", side_effect=OSError("e"), autospec=True
+            ):
+                self.assertEqual(
+                    dataset_cache.evict_beat_cache_for_space(cache_dir, 10), 0
+                )
+
+            old_t = time.time() - 3600.0
+            (cache_dir / ".hidden.npy").write_bytes(b"h")
+            prot = cache_dir / "prot.npy"
+            prot.write_bytes(b"p")
+            f1 = cache_dir / "f1.npy"
+            f2 = cache_dir / "f2.npy"
+            f3 = cache_dir / "f3.npy"
+            for idx, p in enumerate((f1, f2, f3)):
+                p.write_bytes(b"x")
+                os.utime(p, (old_t + idx, old_t + idx))
+            fresh = cache_dir / "fresh.npy"
+            fresh.write_bytes(b"f")
+
+            low = types.SimpleNamespace(free=100)
+            real_stat = pathlib.Path.stat
+
+            def _fail_f1_stat(self: pathlib.Path, *a: object, **kw: object):
+                if self.name == "f1.npy":
+                    raise OSError("stat")
+                return real_stat(self, *a, **kw)  # type: ignore[arg-type]
+
+            with (
+                mock.patch("shutil.disk_usage", return_value=low, autospec=True),
+                mock.patch.object(
+                    pathlib.Path, "stat", side_effect=_fail_f1_stat, autospec=True
+                ),
+            ):
+                self.assertEqual(
+                    dataset_cache.evict_beat_cache_for_space(
+                        cache_dir, 10, protected_filenames=[str(prot)], max_evict=1
+                    ),
+                    1,
+                )
+            f2.write_bytes(b"x")
+            os.utime(f2, (old_t + 1, old_t + 1))
+            with mock.patch("shutil.disk_usage", return_value=low, autospec=True):
+                evicted = dataset_cache.evict_beat_cache_for_space(
+                    cache_dir, 10, protected_filenames=[str(prot)], max_evict=3
+                )
+            self.assertEqual(evicted, 2)
+            self.assertTrue(prot.exists())
+            self.assertTrue(fresh.exists())
+            empty_dir = xdg / "empty_cache"
+            empty_dir.mkdir()
+            with mock.patch("shutil.disk_usage", return_value=low, autospec=True):
+                self.assertEqual(
+                    dataset_cache.evict_beat_cache_for_space(empty_dir, 10), 0
+                )
+
+            # Recreate and verify growing free space stops cleanly on reaching target.
+            f1.write_bytes(b"x")
+            os.utime(f1, (old_t, old_t))
+            f2.write_bytes(b"x")
+            os.utime(f2, (old_t + 1, old_t + 1))
+            usages = [
+                types.SimpleNamespace(free=100),
+                types.SimpleNamespace(free=200),
+                types.SimpleNamespace(
+                    free=dataset_cache.MIN_BEAT_CACHE_FREE_BYTES + 100
+                ),
+            ]
+            with mock.patch("shutil.disk_usage", side_effect=usages, autospec=True):
+                self.assertEqual(
+                    dataset_cache.evict_beat_cache_for_space(cache_dir, 10), 2
+                )
+            f1.write_bytes(b"x")
+            os.utime(f1, (old_t, old_t))
+            with mock.patch(
+                "shutil.disk_usage",
+                side_effect=[types.SimpleNamespace(free=100), OSError("gone")],
+                autospec=True,
+            ):
+                self.assertEqual(
+                    dataset_cache.evict_beat_cache_for_space(cache_dir, 10), 1
+                )
+            with (
+                mock.patch("shutil.disk_usage", return_value=low, autospec=True),
+                mock.patch.object(
+                    pathlib.Path, "glob", side_effect=OSError("glob"), autospec=True
+                ),
+            ):
+                self.assertEqual(
+                    dataset_cache.evict_beat_cache_for_space(cache_dir, 10), 0
+                )
+
+    def test_lazy_song_loader_ssd_cache_hit_corrupt_and_write_paths(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = pathlib.Path(tmpdir)
+            audio = root / "song.ogg"
+            audio.write_bytes(b"")
+            missing = root / "missing.ogg"
+            beat_times = np.array([0.0, 0.5, 1.0], dtype=np.float64)
+            cache_dir = root / "ssd"
+            self.assertIsNone(
+                dataset_cache.beat_mert_cache_path(
+                    cache_dir,
+                    song_key="s",
+                    mert_path=missing.with_suffix(".mert.npy"),
+                    n_frames=4,
+                    mert_cache_dtype="float32",
+                    beat_times=beat_times,
+                )
+            )
+
+            mert_path = audio.with_suffix(".mert.npy")
+            np.save(mert_path, np.ones((20, 4), dtype=np.float32))
+            high = types.SimpleNamespace(
+                free=dataset_cache.MIN_BEAT_CACHE_FREE_BYTES + 1024 * 1024
+            )
+
+            # 1) Write SSD cache with keep_in_ram=True, then read back as cache hit.
+            cache1 = dataset_cache.LazyMertBeatCache(max_songs=2)
+            loader1 = dataset_cache.make_lazy_song_loader(
+                cache=cache1,
+                song_key="s_ram",
+                audio_key=str(audio),
+                beat_times=beat_times,
+                n_frames=4,
+                mert_cache_suffix=".mert.npy",
+                mert_cache_dtype="float32",
+                beat_cache_dir=cache_dir,
+                keep_in_ram=True,
+            )
+            _, _, ssd_path, _ = dataset_cache.extract_lazy_chart_meta(
+                dataset_cache.DdclChart(
+                    song_key="s_ram",
+                    difficulty="hard",
+                    meter=8,
+                    beat_audio=np.empty(0, dtype=np.float32),
+                    stream=np.zeros((2, 2), dtype=np.float32),
+                    slots=np.zeros((2, constants.N_SLOTS), dtype=np.float32),
+                    memlen=0,
+                    _beat_audio_loader=loader1,
+                )
+            )
+            with mock.patch("shutil.disk_usage", return_value=high, autospec=True):
+                out1 = loader1(2)
+            self.assertEqual(out1.shape, (2, 4, 4))
+            assert ssd_path is not None and ssd_path.is_file()
+            cache2 = dataset_cache.LazyMertBeatCache(max_songs=2)
+            loader2 = dataset_cache.make_lazy_song_loader(
+                cache=cache2,
+                song_key="s_ram",
+                audio_key=str(audio),
+                beat_times=beat_times,
+                n_frames=4,
+                mert_cache_suffix=".mert.npy",
+                mert_cache_dtype="float32",
+                beat_cache_dir=cache_dir,
+                keep_in_ram=True,
+            )
+            out2 = loader2(2)
+            self.assertEqual(out2.shape, (2, 4, 4))
+            # Shape mismatch on SSD cache falls back cleanly to recompute.
+            np.save(ssd_path, np.ones((2, 2, 4), dtype=np.float32))
+            cache2b = dataset_cache.LazyMertBeatCache(max_songs=2)
+            loader2b = dataset_cache.make_lazy_song_loader(
+                cache=cache2b,
+                song_key="s_ram",
+                audio_key=str(audio),
+                beat_times=beat_times,
+                n_frames=4,
+                mert_cache_suffix=".mert.npy",
+                mert_cache_dtype="float32",
+                beat_cache_dir=cache_dir,
+                keep_in_ram=True,
+            )
+            with mock.patch("shutil.disk_usage", return_value=high, autospec=True):
+                self.assertEqual(loader2b(2).shape, (2, 4, 4))
+            # Also cover float16 SSD write with keep_in_ram=False.
+            cache2c = dataset_cache.LazyMertBeatCache(max_songs=2)
+            loader2c = dataset_cache.make_lazy_song_loader(
+                cache=cache2c,
+                song_key="s_f16",
+                audio_key=str(audio),
+                beat_times=beat_times,
+                n_frames=4,
+                mert_cache_suffix=".mert.npy",
+                mert_cache_dtype="float16",
+                beat_cache_dir=cache_dir,
+                keep_in_ram=False,
+            )
+            with mock.patch("shutil.disk_usage", return_value=high, autospec=True):
+                self.assertEqual(loader2c(2).dtype, np.float16)
+            # Object without _beat_audio_loader exercises AttributeError branch;
+            # plain lambda without __defaults__ exercises defaults-empty branch;
+            # wrapper with default arg pointing to loader1 exercises defaults branch.
+            self.assertEqual(
+                dataset_cache.extract_lazy_chart_meta(types.SimpleNamespace())[0],
+                None,
+            )
+            self.assertEqual(
+                dataset_cache.extract_lazy_chart_meta(
+                    types.SimpleNamespace(
+                        song_key="plain",
+                        _beat_audio_loader=lambda: np.zeros((1,)),
+                    )
+                )[0],
+                None,
+            )
+
+            def _wrapped_loader(inner=loader1) -> np.ndarray:
+                return inner(2)
+
+            self.assertIs(
+                dataset_cache.extract_lazy_chart_meta(
+                    types.SimpleNamespace(
+                        song_key="wrap",
+                        _beat_audio_loader=_wrapped_loader,
+                    )
+                )[0],
+                cache1,
+            )
+            # Missing path inside advise_charts_dontneed exercises False branch.
+            missing_loader = dataset_cache.make_lazy_song_loader(
+                cache=cache1,
+                song_key="s_miss",
+                audio_key=str(missing),
+                beat_times=beat_times,
+                n_frames=4,
+                mert_cache_suffix=".mert.npy",
+                beat_cache_dir=cache_dir,
+            )
+            self.assertEqual(
+                dataset_cache.advise_charts_dontneed(
+                    [
+                        types.SimpleNamespace(
+                            song_key="miss",
+                            _beat_audio_loader=missing_loader,
+                        )
+                    ]
+                ),
+                0,
+            )
+            # Non-memmap chart exercises advise_charts_dontneed skip path.
+            self.assertEqual(
+                dataset_cache.advise_charts_dontneed(
+                    [types.SimpleNamespace(song_key="x", beat_audio=np.zeros((1,)))]
+                ),
+                0,
+            )
+            dataset_cache.warm_mmap_array(np.empty((0,), dtype=np.float32))
+            mm_real = np.load(ssd_path, mmap_mode="r")
+            orig_filename = mm_real.filename
+            mm_real.filename = None
+            try:
+                dataset_cache.warm_mmap_array(mm_real)
+            finally:
+                mm_real.filename = orig_filename
+
+            # 2) Write SSD cache with keep_in_ram=False (memmap load-back) + OSError fallback.
+            ssd_path.unlink()
+            real_load = np.load
+
+            def _fail_mmap(p: object, *a: object, **kw: object):
+                if kw.get("mmap_mode") == "r" and pathlib.Path(str(p)) == ssd_path:
+                    raise OSError("mmap fail")
+                return real_load(p, *a, **kw)  # type: ignore[arg-type]
+
+            cache3 = dataset_cache.LazyMertBeatCache(max_songs=2)
+            loader3 = dataset_cache.make_lazy_song_loader(
+                cache=cache3,
+                song_key="s_ram",
+                audio_key=str(audio),
+                beat_times=beat_times,
+                n_frames=4,
+                mert_cache_suffix=".mert.npy",
+                mert_cache_dtype="float32",
+                beat_cache_dir=cache_dir,
+                keep_in_ram=False,
+            )
+            with (
+                mock.patch("shutil.disk_usage", return_value=high, autospec=True),
+                mock.patch("numpy.load", side_effect=_fail_mmap, autospec=True),
+            ):
+                self.assertEqual(loader3(2).shape, (2, 4, 4))
+
+            # 3) Corrupt existing SSD file falls back cleanly to recompute + mmap return.
+            ssd_path.write_bytes(b"corrupt")
+            cache4 = dataset_cache.LazyMertBeatCache(max_songs=2)
+            loader4 = dataset_cache.make_lazy_song_loader(
+                cache=cache4,
+                song_key="s_ram",
+                audio_key=str(audio),
+                beat_times=beat_times,
+                n_frames=4,
+                mert_cache_suffix=".mert.npy",
+                mert_cache_dtype="float32",
+                beat_cache_dir=cache_dir,
+                keep_in_ram=False,
+            )
+            with mock.patch("shutil.disk_usage", return_value=high, autospec=True):
+                self.assertEqual(loader4(2).shape, (2, 4, 4))
+
+            # 4) Write failure (OSError on tmp_path.open) unlinks safely and returns tensor.
+            ssd_path.unlink()
+            cache5 = dataset_cache.LazyMertBeatCache(max_songs=2)
+            loader5 = dataset_cache.make_lazy_song_loader(
+                cache=cache5,
+                song_key="s_wfail",
+                audio_key=str(audio),
+                beat_times=beat_times,
+                n_frames=4,
+                mert_cache_suffix=".mert.npy",
+                mert_cache_dtype="float32",
+                beat_cache_dir=cache_dir,
+                keep_in_ram=False,
+            )
+            real_open = pathlib.Path.open
+
+            def _fail_tmp_open(self: pathlib.Path, *a: object, **kw: object):
+                if ".tmp.npy" in self.name:
+                    raise OSError("disk full")
+                return real_open(self, *a, **kw)  # type: ignore[arg-type]
+
+            with (
+                mock.patch("shutil.disk_usage", return_value=high, autospec=True),
+                mock.patch.object(
+                    pathlib.Path, "open", side_effect=_fail_tmp_open, autospec=True
+                ),
+            ):
+                self.assertEqual(loader5(2).shape, (2, 4, 4))
+
+            # 5) mkdir OSError (before tmp_path assigned) returns tensor cleanly.
+            cache6 = dataset_cache.LazyMertBeatCache(max_songs=2)
+            loader6 = dataset_cache.make_lazy_song_loader(
+                cache=cache6,
+                song_key="s_mkfail",
+                audio_key=str(audio),
+                beat_times=beat_times,
+                n_frames=4,
+                mert_cache_suffix=".mert.npy",
+                mert_cache_dtype="float32",
+                beat_cache_dir=cache_dir,
+                keep_in_ram=False,
+            )
+            with mock.patch.object(
+                pathlib.Path, "mkdir", side_effect=OSError("ro"), autospec=True
+            ):
+                self.assertEqual(loader6(2).shape, (2, 4, 4))
+
+            # 6) Corrupt SSD cache + keep_in_ram=False + float32 also tests load fallback.
+            # (Already hit above; now hit keep_in_ram=True with float16 SSD write skip.)
+            cache7 = dataset_cache.LazyMertBeatCache(max_songs=2)
+            with mock.patch.object(
+                dataset_cache,
+                "resolve_beat_mert_cache_dir",
+                return_value=None,
+                autospec=True,
+            ):
+                loader7 = dataset_cache.make_lazy_song_loader(
+                    cache=cache7,
+                    song_key="s_f16_ram",
+                    audio_key=str(audio),
+                    beat_times=beat_times,
+                    n_frames=4,
+                    mert_cache_suffix=".mert.npy",
+                    mert_cache_dtype="float16",
+                    beat_cache_dir=None,
+                    keep_in_ram=True,
+                )
+            self.assertEqual(loader7(2).dtype, np.float16)
+
+            # load_transient_features_array valid, missing, and bad-shape paths.
+            with pytest.raises(FileNotFoundError):
+                dataset_cache.load_transient_features_array(audio, ".tr.npy")
+            tr_path = audio.with_suffix(".tr.npy")
+            np.save(
+                tr_path,
+                np.ones((3, constants.TRANSIENT_FRAMES_PER_BEAT, 4), dtype=np.float32),
+            )
+            assert dataset_cache.load_transient_features_array(
+                audio, ".tr.npy", expected_dim=4
+            ).shape == (3, constants.TRANSIENT_FRAMES_PER_BEAT, 4)
+            with pytest.raises(ValueError, match="expected shape"):
+                dataset_cache.load_transient_features_array(
+                    audio, ".tr.npy", expected_dim=8
+                )
+            bad_tr = audio.with_suffix(".bad_tr.npy")
+            np.save(bad_tr, np.ones((3, 2, 4), dtype=np.float32))
+            with pytest.raises(ValueError, match="expected shape"):
+                dataset_cache.load_transient_features_array(
+                    audio, ".bad_tr.npy", expected_dim=None
+                )
+
+    def test_list_split_sources_remaining_cap_and_empty_error(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = pathlib.Path(tmpdir)
+            from stepcovnet.dataset_prep import constants as prep_constants
+            from stepcovnet.dataset_prep import training_index
+            from stepcovnet.slot48 import dataset_config
+
+            def _write_idx(name: str, entries: list) -> pathlib.Path:
+                n_train = len([e for e in entries if e.split == "train"])
+                n_val = len([e for e in entries if e.split == "val"])
+                counts = training_index.TrainingIndexCounts(
+                    songs={"train": n_train, "val": n_val},
+                    rows={"train": n_train, "val": n_val},
+                )
+                idx = training_index.TrainingIndex(
+                    schema_version=prep_constants.SCHEMA_VERSION,
+                    output_dir=str(root),
+                    split_policy=training_index.SPLIT_POLICY_STRATIFIED_SONG_V1,
+                    split_seed=0,
+                    val_fraction=0.5,
+                    created_at="2026-01-01T00:00:00Z",
+                    counts=counts,
+                    entries=entries,
+                )
+                return training_index.save_training_index(idx, root / name)
+
+            e_val = training_index.TrainingIndexEntry(
+                split="val",
+                normalized_bundle="b",
+                normalized_id="sv",
+                chart_index=0,
+                output_relpath="b/sv",
+                difficulty="hard",
+                meter=8,
+                num_steps=10,
+                audio_relpath="b/sv/sv.ogg",
+                chart_relpath="b/sv/sv.chart.json",
+            )
+            e1 = training_index.TrainingIndexEntry(
+                split="train",
+                normalized_bundle="b",
+                normalized_id="s1",
+                chart_index=0,
+                output_relpath="b/s1",
+                difficulty="hard",
+                meter=8,
+                num_steps=10,
+                audio_relpath="b/s1/s1.ogg",
+                chart_relpath="b/s1/s1.chart.json",
+            )
+            e2 = training_index.TrainingIndexEntry(
+                split="train",
+                normalized_bundle="b",
+                normalized_id="s2",
+                chart_index=0,
+                output_relpath="b/s2",
+                difficulty="hard",
+                meter=8,
+                num_steps=10,
+                audio_relpath="b/s2/s2.ogg",
+                chart_relpath="b/s2/s2.chart.json",
+            )
+            p_empty_train = _write_idx("only_val.json", [e_val])
+            p1 = _write_idx("p1.json", [e1])
+            p2 = _write_idx("p2.json", [e2])
+
+            cfg_cap = dataset_config.DdclDatasetConfig(
+                training_index_path=str(p_empty_train),
+                data_root=str(root),
+                extra_sources=[[str(p1), str(root)], [str(p2), ""]],
+                max_train_songs=1,
+            )
+            sources = dataset_cache.list_split_sources(cfg_cap, "train")
+            self.assertEqual(len(sources), 1)
+            self.assertEqual(sources[0][1][0].normalized_id, "s1")
+
+            cfg_none = dataset_config.DdclDatasetConfig(
+                training_index_path=str(p1),
+                data_root=str(root),
+                extra_sources=[[str(p2), str(root)]],
+            )
+            with self.assertRaises(ValueError):
+                dataset_cache.list_split_sources(cfg_none, "val")

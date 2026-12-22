@@ -470,10 +470,26 @@ class MainEntryTest(unittest.TestCase):
             mock.patch.object(generate_ui, "_GeneratorApp", autospec=True) as m_app,
         ):
             rc = generate_ui.main()
-        self.assertEqual(rc, 0)
-        m_tk.assert_called_once_with()
-        m_app.assert_called_once_with(fake_root)
-        fake_root.mainloop.assert_called_once_with()
+            self.assertEqual(rc, 0)
+            m_tk.assert_called_once_with()
+            m_app.assert_called_once_with(fake_root)
+            fake_root.mainloop.assert_called_once_with()
+            with (
+                mock.patch.object(sys, "frozen", True, create=True),
+                mock.patch.object(sys, "platform", "win32"),
+                mock.patch.object(
+                    generate_ui.multiprocessing, "freeze_support", autospec=True
+                ),
+                mock.patch.object(
+                    generate_ui.ctypes,
+                    "windll",
+                    new=types.SimpleNamespace(
+                        kernel32=_win32_kernel32_stub(), user32=_win32_user32_stub()
+                    ),
+                    create=True,
+                ),
+            ):
+                self.assertEqual(generate_ui.main(), 0)
 
 
 class EnsureStderrStdoutForFrozenTest(unittest.TestCase):
@@ -695,6 +711,237 @@ class MainBlockTest(unittest.TestCase):
             if getattr(sys, "frozen", False) and sys.platform == "win32":
                 generate_ui.multiprocessing.freeze_support()
         m_freeze.assert_not_called()
+
+
+class UiRunnerAndAppEdgeCoverageTest(unittest.TestCase):
+    def test_ui_runner_validation_and_preset_branches(self) -> None:
+        from stepcovnet.generator import ui_runner
+
+        # validate_advanced_options branches (69, 76, 80-81, 83, 87, 91-92, 94).
+        self.assertFalse(ui_runner.validate_advanced_options("invalid", "", "")[0])
+        ok_def, val_def = ui_runner.validate_advanced_options("", "", "")
+        self.assertTrue(ok_def)
+        assert isinstance(val_def, tuple)
+        self.assertEqual(val_def[1:], (2.0, 0.5))
+        self.assertFalse(ui_runner.validate_advanced_options("auto", "abc", "0.5")[0])
+        self.assertFalse(ui_runner.validate_advanced_options("auto", "99", "0.5")[0])
+        self.assertFalse(ui_runner.validate_advanced_options("auto", "2.0", "bad")[0])
+        self.assertFalse(ui_runner.validate_advanced_options("auto", "2.0", "1.0")[0])
+
+        # validate_roll_threshold branches (103, 106-107, 112).
+        self.assertEqual(ui_runner.validate_roll_threshold(""), (True, 0.5))
+        self.assertFalse(ui_runner.validate_roll_threshold("nope")[0])
+        self.assertFalse(ui_runner.validate_roll_threshold("-0.1")[0])
+
+        # run_generation with preset + explicit onset/arrow overrides + export folder.
+        import queue
+
+        rq: queue.Queue[tuple[str, bool, str]] = queue.Queue()
+        fake_preset = types.SimpleNamespace(name="p")
+        presets_stub = mock.Mock(spec=["CUSTOM_PRESET_NAME", "load_preset"])
+        presets_stub.CUSTOM_PRESET_NAME = "Custom"
+        presets_stub.load_preset.return_value = fake_preset
+        preset_loading_stub = mock.Mock(
+            spec=[
+                "preset_generate_kwargs",
+                "load_preset_stage1_model",
+                "load_preset_stage2_model",
+            ]
+        )
+        preset_loading_stub.preset_generate_kwargs.return_value = {}
+        pretrained_stub = mock.Mock(
+            spec=["resolve_onset_model_path", "resolve_arrow_model_path"]
+        )
+        pretrained_stub.resolve_onset_model_path.return_value = "s1.pt"
+        pretrained_stub.resolve_arrow_model_path.return_value = "s2.pt"
+        bt_stub = mock.Mock(spec=["load_onset_model_auto"])
+        gen_stub = mock.Mock(
+            spec=[
+                "load_arrow_model_auto",
+                "generate_output_data",
+                "export_stepmania_song_folder",
+            ]
+        )
+        gen_stub.export_stepmania_song_folder.return_value = types.SimpleNamespace(
+            song_dir=pathlib.Path("/tmp/exported")
+        )
+        ui_runner.run_generation(
+            "a.ogg",
+            "Title",
+            120,
+            "s1.pt",
+            "s2.pt",
+            "/tmp/out_dir",
+            True,
+            rq,
+            preset="champ",
+            export_song_folder=True,
+            pretrained_mod=pretrained_stub,
+            beat_tracking_mod=bt_stub,
+            generator_mod=gen_stub,
+            presets_mod=presets_stub,
+            preset_loading_mod=preset_loading_stub,
+        )
+        self.assertEqual(rq.get_nowait(), ("generation", True, "/tmp/exported"))
+
+    def test_ui_app_error_paths_and_main_frozen_win32(self) -> None:
+        from stepcovnet.core import audio_metadata, pretrained
+
+        # Test _ensure_stdout_stderr_for_frozen + _on_preset_changed error + browse_audio meta
+        # + run_clicked validation errors + cache worker exceptions + main() frozen branch.
+        with (
+            mock.patch.object(sys, "stdout", None),
+            mock.patch.object(sys, "stderr", None),
+        ):
+            generate_ui._ensure_stdout_stderr_for_frozen()
+            generate_ui._close_stdout_stderr_fallbacks()
+
+        # Construct lightweight SimpleNamespace-backed instance to exercise error callbacks.
+        fake_root = mock.Mock(
+            spec=[
+                "title",
+                "geometry",
+                "minsize",
+                "protocol",
+                "bind_all",
+                "columnconfigure",
+                "rowconfigure",
+                "after",
+                "after_cancel",
+                "quit",
+                "destroy",
+                "mainloop",
+            ]
+        )
+        from stepcovnet.generator import ui_app
+
+        app = object.__new__(ui_app._GeneratorApp)
+
+        class _Var:
+            def __init__(self, v: object = "") -> None:
+                self._v = v
+
+            def get(self) -> object:
+                return self._v
+
+            def set(self, v: object) -> None:
+                self._v = v
+
+        app.preset_var = _Var("missing_preset")
+        app.preset_summary_var = _Var("")
+        app.audio_path_var = _Var("song.ogg")
+        app.song_title_var = _Var("")
+        app.bpm_var = _Var("120")
+        app.onset_model_var = _Var("")
+        app.arrow_model_var = _Var("")
+        app.output_path_var = _Var("out.sm")
+        app.beat_tracker_var = _Var("bad_tracker")
+        app.target_density_var = _Var("2.0")
+        app.threshold_var = _Var("0.5")
+        app.roll_threshold_var = _Var("-1.0")
+        app.status_var = _Var("")
+        app.status_label = mock.Mock(spec=["update_idletasks"])
+        app.refresh_cache_btn = mock.Mock(spec=["config"])
+        app.clear_cache_btn = mock.Mock(spec=["config"])
+        app.root = fake_root
+        app.result_queue = __import__("queue").Queue()
+        app._closing = False
+        app._poll_after_id = None
+
+        with (
+            mock.patch.object(
+                ui_app.generator_presets,
+                "load_preset",
+                side_effect=FileNotFoundError("no"),
+                autospec=True,
+            ),
+            mock.patch.object(ui_app.messagebox, "showerror", autospec=True) as err_m,
+            mock.patch.object(
+                ui_app.filedialog,
+                "askopenfilename",
+                return_value="track.ogg",
+                autospec=True,
+            ),
+            mock.patch.object(
+                audio_metadata,
+                "read_audio_metadata",
+                return_value=types.SimpleNamespace(title="Found Title"),
+                autospec=True,
+            ),
+            mock.patch.object(
+                pretrained,
+                "refresh_model_cache",
+                side_effect=RuntimeError("net"),
+                autospec=True,
+            ),
+            mock.patch.object(
+                pretrained,
+                "clear_model_cache",
+                side_effect=RuntimeError("perm"),
+                autospec=True,
+            ),
+        ):
+            app._on_preset_changed("missing_preset")
+            self.assertEqual(app.preset_summary_var.get(), "Preset unavailable")
+
+            app.browse_audio()
+            self.assertEqual(app.song_title_var.get(), "Found Title")
+
+            # Advanced validation error (479-481).
+            app.run_clicked()
+            self.assertTrue(err_m.called)
+
+            # Roll validation error (488-490).
+            app.beat_tracker_var.set("auto")
+            app.run_clicked()
+
+            # _poll_result with _closing=True inside Queue.Empty (537->539).
+            import queue as _q
+
+            orig_q = app.result_queue
+
+            class _ClosingQueue:
+                def get_nowait(self) -> tuple[str, bool, str]:
+                    app._closing = True
+                    raise _q.Empty
+
+            app._closing = False
+            app.result_queue = _ClosingQueue()  # type: ignore[assignment]
+            try:
+                app._poll_result()
+            finally:
+                app.result_queue = orig_q
+
+            # Cache worker error paths (570-571, 587-588).
+            app._closing = False
+            app.refresh_cache_clicked()
+            app.clear_cache_clicked()
+            # Drain both threads quickly.
+            for _ in range(2):
+                src, ok, _ = app.result_queue.get(timeout=2.0)
+                self.assertEqual((src, ok), ("cache", False))
+
+        # Test arrow dialog returning empty string (434->exit).
+        with mock.patch.object(
+            ui_app.filedialog, "askopenfilename", return_value="", autospec=True
+        ):
+            app.browse_arrow()
+
+        # Test _try_single_instance_win32 with falsy handle (661->663).
+        mk = _win32_kernel32_stub(mutex_handle=0, last_error=183)
+        mu = _win32_user32_stub()
+        with (
+            mock.patch.object(sys, "frozen", True, create=True),
+            mock.patch.object(sys, "platform", "win32"),
+            mock.patch.object(
+                generate_ui.ctypes,
+                "windll",
+                new=types.SimpleNamespace(kernel32=mk, user32=mu),
+                create=True,
+            ),
+            self.assertRaises(SystemExit),
+        ):
+            generate_ui._try_single_instance_win32()
 
 
 if __name__ == "__main__":

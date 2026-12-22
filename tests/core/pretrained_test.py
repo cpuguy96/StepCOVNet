@@ -530,3 +530,109 @@ class RefreshModelCacheTest(unittest.TestCase):
                 with self.assertRaises(ValueError) as ctx:
                     pretrained.refresh_model_cache()
                 self.assertIn("DEFAULT_ONSET_DRIVE_ID", str(ctx.exception))
+
+
+class PretrainedCacheEnvAndErrorsTest(unittest.TestCase):
+    def test_windows_cache_dir_and_mert_cache_env(self):
+        fake_home = pathlib.Path(tempfile.gettempdir()) / "win_home"
+        with (
+            mock.patch.object(os, "name", "nt"),
+            mock.patch.object(pathlib, "Path", pathlib.PurePosixPath),
+            mock.patch.dict(os.environ, {"LOCALAPPDATA": "/custom_app"}, clear=False),
+        ):
+            self.assertEqual(
+                pretrained.get_default_cache_dir(),
+                pathlib.PurePosixPath("/custom_app") / "stepcovnet",
+            )
+
+        class _FakePosixPath(pathlib.PurePosixPath):
+            @classmethod
+            def home(cls) -> pathlib.Path:
+                return fake_home
+
+        with (
+            mock.patch.object(os, "name", "nt"),
+            mock.patch.object(pathlib, "Path", _FakePosixPath),
+            mock.patch.dict(os.environ, {"LOCALAPPDATA": ""}, clear=False),
+        ):
+            self.assertEqual(
+                pretrained.get_default_cache_dir(), fake_home / "stepcovnet"
+            )
+
+        with mock.patch.dict(os.environ, {"STEPCOVNET_MERT_CACHE_DIR": "off"}):
+            self.assertIsNone(pretrained.get_default_mert_cache_dir())
+        with mock.patch.dict(os.environ, {}, clear=True):
+            self.assertEqual(
+                pretrained.get_default_mert_cache_dir(),
+                pretrained.get_default_cache_dir() / "mert_cache",
+            )
+        with tempfile.TemporaryDirectory() as tmpdir:
+            with mock.patch.dict(os.environ, {"STEPCOVNET_MERT_CACHE_DIR": tmpdir}):
+                self.assertEqual(
+                    pretrained.get_default_mert_cache_dir(), pathlib.Path(tmpdir)
+                )
+            with mock.patch.dict(os.environ, {"STEPCOVNET_MERT_CACHE_DIR": "  "}):
+                self.assertEqual(
+                    pretrained.get_default_mert_cache_dir(),
+                    pretrained.get_default_cache_dir() / "mert_cache",
+                )
+
+    def test_clear_mert_cache_and_missing_extracted_files(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            cache_dir = pathlib.Path(tmpdir)
+            with mock.patch.object(
+                pretrained,
+                "get_default_mert_cache_dir",
+                return_value=cache_dir / "absent",
+                autospec=True,
+            ):
+                self.assertEqual(pretrained.clear_mert_cache(), 0)
+
+            (cache_dir / "a.mert.npy").write_bytes(b"1")
+            (cache_dir / "sub.mert.npy").mkdir()
+            (cache_dir / "keep.txt").write_text("ok", encoding="utf-8")
+            with mock.patch.object(
+                pretrained,
+                "get_default_mert_cache_dir",
+                return_value=cache_dir,
+                autospec=True,
+            ):
+                self.assertEqual(pretrained.clear_mert_cache(), 1)
+            self.assertTrue((cache_dir / "keep.txt").is_file())
+
+            # Note: unreachable RuntimeError after successful extract is tested via
+            # zipfile containing valid .pt when gdown succeeds; simulate missing file
+            # after extraction by mocking Path.is_file only on the 2nd check for cached path.
+            onset_cached = cache_dir / pretrained._ONSET_FILENAME
+            arrow_cached = cache_dir / pretrained._ARROW_FILENAME
+            orig_is_file = pathlib.Path.is_file
+
+            def _make_zip(_url: str, output: str, **_kw: object) -> None:
+                with zipfile.ZipFile(output, "w") as zf:
+                    zf.writestr("model.pt", b"x")
+
+            def _hide_extracted(self: pathlib.Path) -> bool:
+                if self in (onset_cached, arrow_cached):
+                    return False
+                return orig_is_file(self)
+
+            with (
+                mock.patch.object(
+                    pretrained,
+                    "get_default_models_dir",
+                    return_value=cache_dir,
+                    autospec=True,
+                ),
+                mock.patch.object(pretrained, "DEFAULT_ONSET_DRIVE_ID", "id1"),
+                mock.patch.object(pretrained, "DEFAULT_ARROW_DRIVE_ID", "id2"),
+                mock.patch.object(
+                    pretrained.gdown, "download", side_effect=_make_zip, autospec=True
+                ),
+                mock.patch.object(
+                    pathlib.Path, "is_file", side_effect=_hide_extracted, autospec=True
+                ),
+            ):
+                with self.assertRaises(RuntimeError):
+                    pretrained.resolve_onset_model_path(None)
+                with self.assertRaises(RuntimeError):
+                    pretrained.resolve_arrow_model_path(None)

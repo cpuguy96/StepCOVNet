@@ -84,9 +84,6 @@ def apply_oof_top16_cand_stacker(
     eff_folds = max(2, min(int(n_folds), len(unique_songs)))
     song_to_fold = {sk: idx % eff_folds for idx, sk in enumerate(unique_songs)}
     song_to_int = {sk: idx for idx, sk in enumerate(unique_songs)}
-    chart_steps = [c.n_steps for c in ref_charts]
-    if sum(chart_steps) == 0:
-        return list(base_logits_list)
 
     fold_of_step = np.concatenate(
         [

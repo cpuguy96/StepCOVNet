@@ -223,3 +223,132 @@ class WatchdogTest(unittest.TestCase):
             max_sec_per_song=0.0,
         )
         self.assertEqual(wd.slow_events, 0)
+
+    def test_watchdog_cuda_error_phase1_slow_low_vram_and_med_step_spike(self) -> None:
+        fake_cuda = types.SimpleNamespace(type="cuda")
+        with mock.patch.object(
+            torch.cuda, "is_available", return_value=False, autospec=True
+        ):
+            watchdog.release_cuda_stage_cache(fake_cuda)
+        with (
+            mock.patch.object(
+                torch.cuda, "is_available", return_value=True, autospec=True
+            ),
+            mock.patch.object(
+                torch.cuda, "empty_cache", autospec=True
+            ) as mock_empty_cache,
+        ):
+            watchdog.release_cuda_stage_cache(fake_cuda)
+        mock_empty_cache.assert_called_once_with()
+
+        gib = 1024**3
+        with (
+            mock.patch.object(
+                torch.cuda, "is_available", return_value=True, autospec=True
+            ),
+            mock.patch.object(
+                torch.cuda, "memory_allocated", return_value=gib, autospec=True
+            ),
+            mock.patch.object(
+                torch.cuda, "memory_reserved", return_value=2 * gib, autospec=True
+            ),
+            mock.patch.object(
+                torch.cuda,
+                "mem_get_info",
+                return_value=(6 * gib, 8 * gib),
+                autospec=True,
+            ),
+        ):
+            vram_s, alloc_g, res_g, free_g = watchdog.cuda_vram_brief(fake_cuda)
+        self.assertEqual(vram_s, "vram=1.00/2.00G free=6.00/8.00G")
+        self.assertEqual((alloc_g, res_g, free_g), (1.0, 2.0, 6.0))
+        with (
+            mock.patch.object(
+                torch.cuda, "is_available", return_value=True, autospec=True
+            ),
+            mock.patch.object(
+                torch.cuda,
+                "memory_allocated",
+                side_effect=RuntimeError("no ctx"),
+                autospec=True,
+            ),
+        ):
+            self.assertEqual(
+                watchdog.cuda_vram_brief(fake_cuda), ("", None, None, None)
+            )
+
+        wd = watchdog.LivePerfWatchdog()
+        with mock.patch.object(
+            watchdog,
+            "cuda_vram_brief",
+            return_value=("vram=1.0/6.5G free=0.40/8.00G", 1.0, 6.5, 0.40),
+            autospec=True,
+        ):
+            wd.record_phase1(
+                1,
+                2,
+                "pack/slow_p1",
+                beat_s=1.0,
+                s1_s=20.0,
+                cache_hit=False,
+                device=fake_cuda,
+                progress=True,
+            )
+            wd.record_phase2(
+                1,
+                2,
+                "pack/capture",
+                s2_s=5.0,
+                audio_s=90.0,
+                max_steps=500,
+                n_charts_flat=16,
+                bucket_len=1024,
+                graph_captures_delta=1,
+                nonfinite_delta=0,
+                max_streak=5,
+                max_fast_jack=0.0,
+                device=fake_cuda,
+                progress=True,
+                max_sec_per_song=0.0,
+            )
+        self.assertEqual(wd.slow_events, 1)
+        self.assertEqual(wd.vram_low_events, 1)
+
+        wd2 = watchdog.LivePerfWatchdog()
+        for idx in (1, 2):
+            wd2.record_phase2(
+                idx,
+                3,
+                f"pack/warm_{idx}",
+                s2_s=6.0,
+                audio_s=90.0,
+                max_steps=500,
+                n_charts_flat=16,
+                bucket_len=1024,
+                graph_captures_delta=0,
+                nonfinite_delta=0,
+                max_streak=5,
+                max_fast_jack=0.0,
+                device=fake_cuda,
+                progress=False,
+                max_sec_per_song=0.0,
+            )
+        # New bucket L=1536 triggers med_step fallback (>2.5x of 12ms/step and >25ms/step).
+        wd2.record_phase2(
+            3,
+            3,
+            "pack/step_spike",
+            s2_s=35.0,
+            audio_s=90.0,
+            max_steps=500,
+            n_charts_flat=16,
+            bucket_len=1536,
+            graph_captures_delta=0,
+            nonfinite_delta=0,
+            max_streak=5,
+            max_fast_jack=0.0,
+            device=fake_cuda,
+            progress=False,
+            max_sec_per_song=0.0,
+        )
+        self.assertEqual(wd2.slow_events, 1)

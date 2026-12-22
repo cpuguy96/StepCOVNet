@@ -358,3 +358,54 @@ def test_rerank_stage1_onsets_advances_state_across_inactive_gaps() -> None:
 
     with pytest.raises(ValueError, match="1 gap trajectory"):
         joint_rerank.rerank_stage1_onsets(probs, lambda *_args: [], config=cfg)
+
+
+def test_joint_rerank_edge_branches_and_validation() -> None:
+    # Empty probs in build_active_windows.
+    wins, total = joint_rerank.build_active_windows(np.zeros((0,), dtype=np.float64))
+    assert wins == [] and total == 0
+
+    # Validation errors on select_top_m_surrogate_members / blend_surrogate_logprobs.
+    with pytest.raises(ValueError, match="top_m"):
+        joint_rerank.select_top_m_surrogate_members([1.0], top_m=0)
+    with pytest.raises(ValueError, match="non-empty"):
+        joint_rerank.select_top_m_surrogate_members([])
+    with pytest.raises(ValueError, match="weights"):
+        joint_rerank.blend_surrogate_logprobs([np.zeros((1, 256))], [1.0, 2.0])
+
+    # Empty breakdown list.
+    assert joint_rerank.rank_candidate_scores([]).size == 0
+
+    # max_candidates=8 with 2 ambiguous slots: one below all_add_threshold (0.35),
+    # one above all_drop_threshold (0.65) -> exercises lines 147->149, 149->146, 153->158.
+    p_ext = np.full((8, 48), 0.05, dtype=np.float64)
+    p_ext[0, 0] = 0.32
+    p_ext[1, 0] = 0.68
+    ext_wins, _ = joint_rerank.build_active_windows(
+        p_ext, config=joint_rerank.RerankConfig(max_candidates=8)
+    )
+    assert len(ext_wins) == 1
+
+    # Active window preceded by empty gap (all < threshold) skips gap scorer call
+    # AND legal fallback picks legal[0] when top-scoring candidate is illegal (622).
+    p_mix = np.full((16, 48), 0.05, dtype=np.float64)
+    p_mix[8, 0] = 0.90
+    p_mix[8, 12] = 0.55
+
+    def _top_illegal_second_legal(
+        window_step_slots: list[np.ndarray], *_args: object
+    ) -> list[joint_rerank.CandidateStage2Output]:
+        return [
+            _fixed_code_output([_HOLD_END_L] * len(s), logprob=0.0, entropy=0.0)
+            if idx == 0
+            else _fixed_code_output([_TAP_L] * len(s), logprob=-100.0, entropy=0.5)
+            for idx, s in enumerate(window_step_slots)
+        ]
+
+    res = joint_rerank.rerank_stage1_onsets(
+        p_mix,
+        _top_illegal_second_legal,
+        config=joint_rerank.RerankConfig(max_candidates=2, lambda_s2=1.0),
+    )
+    assert res.n_illegal_holds == 0
+    assert res.window_results[0].chosen_index == 1

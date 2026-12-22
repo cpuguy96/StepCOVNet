@@ -406,41 +406,40 @@ def fit_single_cal_hgb_oof(
             is_even_tr = np.isin(song_of_step[tr_pos], even_songs)
             in_a = np.flatnonzero(is_even_tr)
             in_b = np.flatnonzero(~is_even_tr)
-            if len(in_a) > 0 and len(in_b) > 0:
-                hgb_kw = {
-                    "target_mode": target_mode,
-                    "n_rounds": n_rounds,
-                    "step_lr": step_lr,
-                    "max_iter": int(max_iter),
-                    "learning_rate": 0.08,
-                    "max_leaf_nodes": 31,
-                    "min_samples_leaf": 200,
-                    "l2_regularization": l2_regularization,
-                    "max_features": max_features,
-                }
-                base_tr = base_top_lp[tr_pos]
-                gt_tr = gt_k[tr_pos]
-                d_b = fit_cand_hgb_fast_delta(
-                    x_tr_fold[in_a],
-                    base_tr[in_a],
-                    gt_tr[in_a],
-                    x_tr_fold[in_b],
-                    seed=int(seed) + fold_idx * 1009,
-                    **hgb_kw,
-                )
-                d_a = fit_cand_hgb_fast_delta(
-                    x_tr_fold[in_b],
-                    base_tr[in_b],
-                    gt_tr[in_b],
-                    x_tr_fold[in_a],
-                    seed=int(seed) + fold_idx * 1009 + 500,
-                    **hgb_kw,
-                )
-                alpha_best, beta_best = fit_cand_ab_lbfgs(
-                    np.concatenate([base_tr[in_b], base_tr[in_a]], axis=0),
-                    np.concatenate([d_b, d_a], axis=0),
-                    np.concatenate([gt_tr[in_b], gt_tr[in_a]], axis=0),
-                )
+            hgb_kw = {
+                "target_mode": target_mode,
+                "n_rounds": n_rounds,
+                "step_lr": step_lr,
+                "max_iter": int(max_iter),
+                "learning_rate": 0.08,
+                "max_leaf_nodes": 31,
+                "min_samples_leaf": 200,
+                "l2_regularization": l2_regularization,
+                "max_features": max_features,
+            }
+            base_tr = base_top_lp[tr_pos]
+            gt_tr = gt_k[tr_pos]
+            d_b = fit_cand_hgb_fast_delta(
+                x_tr_fold[in_a],
+                base_tr[in_a],
+                gt_tr[in_a],
+                x_tr_fold[in_b],
+                seed=int(seed) + fold_idx * 1009,
+                **hgb_kw,
+            )
+            d_a = fit_cand_hgb_fast_delta(
+                x_tr_fold[in_b],
+                base_tr[in_b],
+                gt_tr[in_b],
+                x_tr_fold[in_a],
+                seed=int(seed) + fold_idx * 1009 + 500,
+                **hgb_kw,
+            )
+            alpha_best, beta_best = fit_cand_ab_lbfgs(
+                np.concatenate([base_tr[in_b], base_tr[in_a]], axis=0),
+                np.concatenate([d_b, d_a], axis=0),
+                np.concatenate([gt_tr[in_b], gt_tr[in_a]], axis=0),
+            )
 
         d_va = fit_cand_hgb_fast_delta(
             x_tr_fold,

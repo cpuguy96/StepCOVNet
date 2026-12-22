@@ -35,6 +35,13 @@ class OnsetMetricNamesTest(unittest.TestCase):
         mn.publish_legacy_val_aliases(logs)
         self.assertEqual(logs["val_timing_match_teacher"], 1.0)
 
+    def test_canonical_name_and_tier_lookup(self) -> None:
+        self.assertEqual(mn.canonical_metric_name("overfit_gate"), mn.GATE_TEACHER)
+        self.assertEqual(mn.canonical_metric_name("custom_metric"), "custom_metric")
+        self.assertEqual(mn.tier_for_eval_key("timing_match"), "primary")
+        self.assertEqual(mn.tier_for_eval_key("event_f1"), "aux")
+        self.assertEqual(mn.tier_for_eval_key("unknown_field"), "diag")
+
 
 if __name__ == "__main__":
     unittest.main()

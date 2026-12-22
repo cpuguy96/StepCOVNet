@@ -301,6 +301,43 @@ class DdcDatasetsTest(unittest.TestCase):
             )
         np.testing.assert_array_equal(inputs["audio"], np.stack(ref_audio, axis=0))
 
+    def test_valid_window_starts_empty_when_too_short(self):
+        short = _synthetic_chart(n_frames=20, first=5, last=8)
+        starts = datasets.valid_window_starts(short, nunroll=32)
+        self.assertEqual(starts.size, 0)
+
+    def test_load_placement_chart_reuses_precomputed_spec(self):
+        spec = np.zeros((40, 80, 3), dtype=np.float32)
+        times = np.array([0.10, 0.30], dtype=np.float64)
+        entry = _entry("train", "song_a")
+        pack = mock.create_autospec(prep_models.ParsedSongPack, instance=True)
+        pack.metadata = types.SimpleNamespace(
+            offset_sec=0.0,
+            bpm_segments=[prep_models.BpmSegment(start_beat=0.0, bpm=120.0)],
+        )
+        with (
+            mock.patch(
+                "stepcovnet.baselines.ddc.datasets.features.load_or_compute_ddc_logmel",
+                side_effect=AssertionError("should reuse precomputed spec"),
+                autospec=True,
+            ),
+            mock.patch(
+                "stepcovnet.baselines.ddc.datasets.training_loader.load_chart_times_sec",
+                return_value=times,
+                autospec=True,
+            ),
+            mock.patch(
+                "stepcovnet.baselines.ddc.datasets.prep_models.load_parsed_song",
+                return_value=pack,
+                autospec=True,
+            ),
+        ):
+            chart = datasets.load_placement_chart(
+                entry, "/tmp/data", cache_features=False, spec=spec
+            )
+        self.assertIs(chart.spec, spec)
+        self.assertEqual(chart.n_frames, 40)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -155,9 +155,8 @@ def segment_beats_by_tempo(
     sections: list[tuple[int, int]] = []
     for idx, (s, _e_incl) in enumerate(runs):
         e_excl = runs[idx + 1][0] if idx + 1 < len(runs) else n
-        if e_excl > s:
-            sections.append((s, e_excl))
-    return sections if sections else [(0, n)]
+        sections.append((s, e_excl))
+    return sections
 
 
 def optimal_attack_shift_sec(

@@ -167,6 +167,45 @@ class CandFeaturesTest(unittest.TestCase):
         )
         self.assertGreater(float(x_cont_guarded[:, :, 23].sum()), 0.0)
 
+    def test_cand_features_empty_single_step_and_same_family(self) -> None:
+        ch_empty = _toy_chart(n_steps=0)
+        ch_one = _toy_chart(n_steps=1)
+        l0 = np.zeros((0, constants.N_ARROW_CLASSES), dtype=np.float32)
+        l1 = np.zeros((1, constants.N_ARROW_CLASSES), dtype=np.float32)
+        x_cand, top_idx, _, _, _ = cand_features.build_top16_cand_features(
+            [ch_empty, ch_one],
+            [l0, l1],
+            [[l0, l0], [l1, l1]],
+            top_k=4,
+            model_families=["itgpt", "itgpt"],
+            cand_v3=True,
+        )
+        self.assertEqual(x_cand.shape[:2], (1, 4))
+        self.assertEqual(top_idx.shape, (1, 4))
+        ctx = cand_features.build_cand_seq_step_context(
+            [ch_empty, ch_one],
+            x_cand,
+            [[l0, l0], [l1, l1]],
+            model_families=["itgpt", "itgpt"],
+        )
+        self.assertEqual(ctx.shape[0], 1)
+
+        # Explicitly seed an empty motif v3 candidate table to hit ct.shape[1] == 0.
+        ch_no_mv3 = _toy_chart(n_steps=2)
+        ds_mv3 = config.SelectionDatasetConfig(
+            training_index_path="", use_motif_input=True, motif_version=3, motif_top_k=4
+        )
+        ch_no_mv3._motif_v3_cand_cache[(0, 4, 4.0, 0.75, 2.0, False, False)] = (
+            np.zeros((2, 0, 2), dtype=np.float32),
+            np.zeros((2, 0, 4), dtype=np.int64),
+            np.zeros((2, 0), dtype=bool),
+        )
+        l2 = np.zeros((2, constants.N_ARROW_CLASSES), dtype=np.float32)
+        x_empty_mv3, _, _, _, _ = cand_features.build_top16_cand_features(
+            [ch_no_mv3], [l2], [[l2, l2]], dataset_config=ds_mv3, top_k=4
+        )
+        self.assertEqual(x_empty_mv3.shape[:2], (2, 4))
+
 
 if __name__ == "__main__":
     unittest.main()

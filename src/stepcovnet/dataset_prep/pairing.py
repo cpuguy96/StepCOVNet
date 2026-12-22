@@ -66,8 +66,6 @@ def list_unique_audio_paths(
         else:
             root = str(data_root)
         unique = sorted({audio_path for audio_path, _, _ in samples})
-        if not unique:
-            raise ValueError(f"no audio paths found under {data_ref!r}")
         return unique, root
 
     pairs = list_audio_chart_pairs(data_ref)

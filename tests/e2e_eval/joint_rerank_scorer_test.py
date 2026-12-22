@@ -655,3 +655,217 @@ def test_maybe_rerank_and_align_chart_forwards_device() -> None:
         )
     mock_rr.assert_called_once()
     assert mock_rr.call_args.kwargs["device"] == "cuda:0"
+
+
+def test_joint_rerank_scorer_remaining_edge_branches() -> None:
+    grid = _make_grid(4, bpm=120.0)
+    probs = np.full((4, stage1_constants.N_SLOTS), 0.05, dtype=np.float32)
+    probs[1, 0] = 0.49  # ambiguous slot
+    base_onsets = np.array([0.0], dtype=np.float64)
+
+    # Empty ensemble returns None scorer.
+    empty_ens = arrow_models.SelectionEnsembleArrowModelWrapper(
+        members=(), weights=(), blend_mode="probs"
+    )
+    assert (
+        joint_rerank_scorer.build_stage2_window_scorer(
+            empty_ens,
+            audio_path="dummy.wav",
+            bpm=120.0,
+            beat_grid=grid,
+            difficulty="challenge",
+            meter=10,
+            target_density=1.0,
+        )
+        is None
+    )
+    # None arrow_model returns None scorer.
+    assert (
+        joint_rerank_scorer.build_stage2_window_scorer(
+            None,
+            audio_path="dummy.wav",
+            bpm=120.0,
+            beat_grid=grid,
+            difficulty="challenge",
+            meter=10,
+            target_density=1.0,
+        )
+        is None
+    )
+
+    # Audio-requiring model with missing preloaded audio returns None -> rerank no-op.
+    audio_mdl = _make_tiny_selection_wrapper(seed=1, use_audio=True)
+    out_na, res_na = joint_rerank_scorer.rerank_chart_onsets(
+        probs,
+        base_onsets,
+        beat_grid=grid,
+        arrow_model=audio_mdl,
+        audio_path="dummy.wav",
+        difficulty="challenge",
+        meter=10,
+        target_density=1.0,
+        preloaded_audio=None,
+        lambda_s2=0.35,
+    )
+    assert res_na is None and np.array_equal(out_na, base_onsets)
+
+    # Bad grid shape returns base_onsets, None.
+    out_bad, res_bad = joint_rerank_scorer.rerank_chart_onsets(
+        np.zeros((2, 3), dtype=np.float32),
+        base_onsets,
+        beat_grid=grid,
+        arrow_model=audio_mdl,
+        audio_path="dummy.wav",
+        difficulty="challenge",
+        meter=10,
+        target_density=1.0,
+        lambda_s2=0.35,
+    )
+    assert res_bad is None and np.array_equal(out_bad, base_onsets)
+
+    # Dict preloaded audio lookup hit.
+    key = selection_audio.selection_audio_cache_key(audio_mdl.experiment)
+    aud_arr = np.zeros((20, 8), dtype=np.float32)
+    assert (
+        joint_rerank_scorer._resolve_member_song_audio(
+            audio_mdl.experiment, {key: aud_arr}
+        )
+        is aud_arr
+    )
+    # song_audio_map hit.
+    preload_map = selection_audio.PreloadedSelectionAudio(
+        sel_pair=None, sel_ens=None, song_audio=None, song_audio_map={key: aud_arr}
+    )
+    assert (
+        joint_rerank_scorer._resolve_member_song_audio(
+            audio_mdl.experiment, preload_map
+        )
+        is aud_arr
+    )
+
+    # _beats_to_times: empty, beat_grid=None, out-of-range high and low beats.
+    assert joint_rerank_scorer._beats_to_times(grid, np.array([]), 120.0).size == 0
+    np.testing.assert_allclose(
+        joint_rerank_scorer._beats_to_times(None, np.array([1.0, 2.0]), 120.0),
+        [0.5, 1.0],
+    )
+    ext = joint_rerank_scorer._beats_to_times(
+        grid, np.array([-1.0, 10.0], dtype=np.float64), 120.0
+    )
+    assert ext[0] < 0.0 and ext[1] > float(grid.beat_times_with_end[-1])
+
+    # _advance_hold_bits ignores out-of-range code; _resolve_pre_trunc_hold_bits with invalid codes.
+    assert (
+        joint_rerank_scorer._advance_hold_bits(np.array([-1, 999], dtype=np.int64), 2)
+        == 2
+    )
+    assert (
+        joint_rerank_scorer._resolve_pre_trunc_hold_bits(
+            np.array([-1, -2], dtype=np.int64), keep=2, init_hold_bits=5
+        )
+        == 5
+    )
+    # _causal_hold_states_with_init ignores out-of-range code.
+    hs_oob = joint_rerank_scorer._causal_hold_states_with_init(
+        np.array([999], dtype=np.int64), 1
+    )
+    assert hs_oob.shape == (1, 4) and hs_oob[0, 0] == 1.0
+    # _log_softmax_2d empty array.
+    assert joint_rerank_scorer._log_softmax_2d(np.zeros((0, 4))).shape == (0, 4)
+
+    # Window scorer edge cases: empty candidates, all-empty windows, device=str, window_times=None.
+    m_single = _make_tiny_selection_wrapper(seed=7)
+    with mock.patch.object(
+        joint_rerank_scorer.arrow_models,
+        "model_device",
+        return_value="cpu",
+        autospec=True,
+    ):
+        scorer = joint_rerank_scorer.build_stage2_window_scorer(
+            m_single,
+            audio_path="dummy.wav",
+            bpm=120.0,
+            beat_grid=grid,
+            difficulty="challenge",
+            meter=10,
+            target_density=1.0,
+            device=None,
+        )
+    assert scorer is not None
+    assert (
+        scorer(
+            [],
+            [],
+            None,
+            np.zeros((0,), dtype=np.int64),
+            np.zeros((0,), dtype=np.float64),
+            None,
+            0,
+        )
+        == []
+    )
+    empty_outs = scorer(
+        [np.zeros((0,), dtype=np.int64)],
+        [np.zeros((0,), dtype=np.float64)],
+        None,
+        np.zeros((0,), dtype=np.int64),
+        np.zeros((0,), dtype=np.float64),
+        None,
+        0,
+    )
+    assert len(empty_outs) == 1
+
+    # maybe_rerank_and_align_chart when rerank_chart_onsets actually adds a slot.
+    chart = e2e_eval.E2eChartGroundTruth(
+        song_key="s1",
+        normalized_id="s1",
+        difficulty="challenge",
+        meter=10,
+        gt_times_sec=base_onsets,
+        gt_arrow_codes=np.array([64], dtype=np.int64),
+        n_gt_beats=4,
+        target_density=1.0,
+        gt_beats=np.array([0.0], dtype=np.float64),
+    )
+    from stepcovnet.generator import joint_rerank_types
+
+    rr_add = joint_rerank_types.RerankResult(
+        selected_mask=np.array([True, True], dtype=bool),
+        base_mask=np.array([True, False], dtype=bool),
+        active_windows=1,
+        total_windows=1,
+        candidates_evaluated=2,
+        n_added=1,
+        n_dropped=0,
+        density_ratio=2.0,
+        n_illegal_holds=0,
+        window_results=(),
+    )
+    with mock.patch.object(
+        joint_rerank_scorer,
+        "rerank_chart_onsets",
+        return_value=(np.array([0.0, 0.5], dtype=np.float64), rr_add),
+        autospec=True,
+    ):
+        new_o, hp_o, he_o, jp_o, sp_o = (
+            joint_rerank_scorer.maybe_rerank_and_align_chart(
+                mode=e2e_eval.MODE_E2E,
+                cfg=e2e_eval.E2eDecodingConfig(joint_rerank_lambda=0.35),
+                chart_idx=0,
+                chart=chart,
+                song_audio_path="dummy.wav",
+                grid=grid,
+                arrow_model=m_single,
+                preloaded=None,
+                mode_slot_grids=[probs],
+                orig_onsets=base_onsets,
+                hp_i=np.array([0.5], dtype=np.float32),
+                he_i=np.array([0.4], dtype=np.float32),
+                jp_i=np.array([0.3], dtype=np.float32),
+                sp_i=np.array([0.9], dtype=np.float32),
+            )
+        )
+    assert new_o.shape == (2,)
+    assert (
+        hp_o is not None and he_o is not None and jp_o is not None and sp_o is not None
+    )

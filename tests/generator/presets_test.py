@@ -154,6 +154,117 @@ class PresetsManifestTest(unittest.TestCase):
             with self.assertRaises(FileNotFoundError):
                 presets.resolve_checkpoint_path("missing.pt", base_dir=pdir)
 
+    def test_presets_missing_edge_branches(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            pdir = pathlib.Path(tmp)
+            # default.json with blank preset falls back to DEFAULT_PRESET_NAME (218).
+            (pdir / "default.json").write_text('{"preset": "  "}', encoding="utf-8")
+            self.assertEqual(
+                presets.get_default_preset_name(pdir), presets.DEFAULT_PRESET_NAME
+            )
+            # Non-existent presets_dir returns [] (236).
+            self.assertEqual(presets.list_presets(pdir / "nope"), [])
+            # Empty preset string raises FileNotFoundError (263).
+            with self.assertRaises(FileNotFoundError):
+                presets.resolve_preset_path("   ", presets_dir=pdir)
+            # Absolute checkpoint path (existing and missing) (309-311).
+            ck = pdir / "abs.pt"
+            ck.write_bytes(b"ok")
+            self.assertEqual(presets.resolve_checkpoint_path(str(ck)), ck.resolve())
+            with self.assertRaises(FileNotFoundError):
+                presets.resolve_checkpoint_path(str(pdir / "no_abs.pt"))
+            # Validation errors in _parse_model_specs & _validate_extra_dict & load_preset.
+            bad_cases = [
+                ([], "must be a JSON object"),
+                (
+                    {
+                        "schema_version": 1,
+                        "stage1": "bad",
+                        "stage2": {"models": [{"path": "b.pt"}]},
+                    },
+                    "must define",
+                ),
+                (
+                    {
+                        "schema_version": 1,
+                        "stage1": {"models": []},
+                        "stage2": {"models": [{"path": "b.pt"}]},
+                    },
+                    "non-empty",
+                ),
+                (
+                    {
+                        "schema_version": 1,
+                        "stage1": {"models": [{"path": ""}]},
+                        "stage2": {"models": [{"path": "b.pt"}]},
+                    },
+                    "path",
+                ),
+                (
+                    {
+                        "schema_version": 1,
+                        "stage1": {"models": [{"path": "a.pt", "weight": -1.0}]},
+                        "stage2": {"models": [{"path": "b.pt"}]},
+                    },
+                    "weight",
+                ),
+                (
+                    {
+                        "schema_version": 1,
+                        "stage1": {"models": [{"path": "a.pt", "hold_weight": -1.0}]},
+                        "stage2": {"models": [{"path": "b.pt"}]},
+                    },
+                    "hold_weight",
+                ),
+                (
+                    {
+                        "schema_version": 1,
+                        "stage1": {"models": [{"path": "a.pt", "jump_weight": -1.0}]},
+                        "stage2": {"models": [{"path": "b.pt"}]},
+                    },
+                    "jump_weight",
+                ),
+                (
+                    {
+                        "schema_version": 1,
+                        "stage1": {"models": [{"path": "a.pt"}], "extra_kwargs": []},
+                        "stage2": {"models": [{"path": "b.pt"}]},
+                    },
+                    "JSON object",
+                ),
+            ]
+            for idx, (payload, pat) in enumerate(bad_cases):
+                fp = pdir / f"bad_{idx}.json"
+                fp.write_text(json.dumps(payload), encoding="utf-8")
+                with self.assertRaisesRegex(ValueError, pat):
+                    presets.load_preset(fp)
+            # preset_to_dict serializes jump_weight when set (509).
+            p_obj = presets.GenerationPreset(
+                schema_version=1,
+                name="jw",
+                version="v1",
+                description="d",
+                stage1=presets.Stage1Spec(
+                    models=(
+                        presets.ModelSpec(path="a.pt", weight=1.0, jump_weight=0.5),
+                    ),
+                    threshold=0.5,
+                    s1_quiet_rel_db=None,
+                    s1_quiet_window_sec=0.25,
+                    extra_kwargs={},
+                ),
+                stage2=presets.Stage2Spec(
+                    models=(presets.ModelSpec(path="b.pt", weight=1.0),),
+                    blend_mode="probs",
+                    meta_stacker_path=None,
+                    meta_stacker_sha256="",
+                    decoding={},
+                ),
+            )
+            d = presets.preset_to_dict(p_obj)
+            self.assertEqual(d["stage1"]["models"][0]["jump_weight"], 0.5)
+            self.assertNotIn("extra_kwargs", d["stage1"])
+
 
 @pytest.mark.parametrize("bad_blend", ["invalid", ""])
 def test_invalid_blend_mode_raises(tmp_path: pathlib.Path, bad_blend: str) -> None:
@@ -170,3 +281,15 @@ def test_invalid_blend_mode_raises(tmp_path: pathlib.Path, bad_blend: str) -> No
     )
     with pytest.raises(ValueError, match="blend_mode"):
         presets.load_preset(bad_file)
+
+
+def test_default_presets_dir_and_name_fallbacks(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv(presets.PRESETS_ENV_VAR, raising=False)
+    default_dir = presets.get_default_presets_dir()
+    assert default_dir.name == "generation"
+    assert presets.get_default_presets_dir(tmp_path) == (
+        tmp_path / "configs" / "generation"
+    )
+    assert presets.get_default_preset_name(tmp_path) == presets.DEFAULT_PRESET_NAME

@@ -345,6 +345,69 @@ class MetricsTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             metrics.event_onset_f1_numpy(pred_times, pred_confidence, gt_times, gt_mask)
 
+    def test_filter_predicted_onsets_validation_and_edge_cases(self):
+        times = np.array([2.0, 0.5], dtype=np.float32)
+        conf = np.array([0.8, 0.9], dtype=np.float32)
+
+        with self.assertRaises(ValueError):
+            metrics.filter_predicted_onsets_numpy(
+                times, conf, confidence_threshold=-0.1, min_onset_distance_ms=50.0
+            )
+        with self.assertRaises(ValueError):
+            metrics.filter_predicted_onsets_numpy(
+                times, conf, confidence_threshold=1.1, min_onset_distance_ms=50.0
+            )
+        with self.assertRaises(ValueError):
+            metrics.filter_predicted_onsets_numpy(
+                times, conf, confidence_threshold=0.5, min_onset_distance_ms=-1.0
+            )
+
+        empty_t, empty_c = metrics.filter_predicted_onsets_numpy(
+            np.array([], dtype=np.float32),
+            np.array([], dtype=np.float32),
+            confidence_threshold=0.5,
+            min_onset_distance_ms=50.0,
+        )
+        self.assertEqual(empty_t.size, 0)
+        self.assertEqual(empty_c.size, 0)
+
+        low_t, low_c = metrics.filter_predicted_onsets_numpy(
+            times,
+            np.array([0.1, 0.2], dtype=np.float32),
+            confidence_threshold=0.5,
+            min_onset_distance_ms=50.0,
+        )
+        self.assertEqual(low_t.size, 0)
+        self.assertEqual(low_c.size, 0)
+
+        unfiltered_t, unfiltered_c = metrics.filter_predicted_onsets_numpy(
+            times, conf, confidence_threshold=0.5, min_onset_distance_ms=0.0
+        )
+        np.testing.assert_allclose(unfiltered_t, [0.5, 2.0])
+        np.testing.assert_allclose(unfiltered_c, [0.9, 0.8])
+
+    def test_count_event_onset_errors_min_gap_all_filtered_out(self):
+        tp, fp, fn = metrics.count_event_onset_errors_numpy(
+            np.array([1.0, 2.0], dtype=np.float32),
+            np.array([0.1, 0.2], dtype=np.float32),
+            np.array([1.0, 2.0, 3.0], dtype=np.float32),
+            np.array([1.0, 1.0, 0.0], dtype=np.float32),
+            tolerance_sec=0.02,
+            confidence_threshold=0.5,
+            min_onset_distance_ms=50.0,
+        )
+        self.assertEqual((tp, fp, fn), (0, 0, 2))
+
+    def test_event_onset_f1_invalid_min_onset_distance_raises(self):
+        with self.assertRaises(ValueError):
+            metrics.event_onset_f1_numpy(
+                np.array([1.0], dtype=np.float32),
+                np.array([0.9], dtype=np.float32),
+                np.array([1.0], dtype=np.float32),
+                np.array([1.0], dtype=np.float32),
+                min_onset_distance_ms=-5.0,
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

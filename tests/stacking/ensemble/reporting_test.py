@@ -63,6 +63,82 @@ class EnsembleReportingTests(unittest.TestCase):
             dst = pathlib.Path(tmp) / "sub" / "report.json"
             reporting.write_report_json(eval_rep, str(dst))
             self.assertEqual(json.loads(dst.read_text(encoding="utf-8")), eval_rep)
+            reporting.write_report_json(eval_rep, "")
+
+        rich_rep = {
+            "model_types": ["k4_itgpt", "k4_deltanet"],
+            "blend_mode": "probs",
+            "weights": [0.5, 0.5],
+            "split": "val",
+            "k4_tta": {
+                "micro": {
+                    "n_charts": 2,
+                    "n_steps": 100,
+                    "loss": 0.70,
+                    "ppl": 2.01,
+                    "top1_acc": 0.75,
+                    "top2_acc": 0.91,
+                    "hold_acc": 0.68,
+                    "jump_acc": 0.50,
+                    "arrow_dist_match": 0.99,
+                },
+                "macro": {"loss": 0.70, "top1_acc": 0.75, "hold_acc": 0.68},
+                "causal_song_cal": {
+                    "micro": {"loss": 0.68, "top1_acc": 0.76, "hold_acc": 0.69}
+                },
+            },
+            "oof_meta_router": {
+                "n_folds": 2,
+                "n_songs": 4,
+                "rich_features": True,
+                "hybrid": False,
+                "temp_scale": True,
+                "cal_prob": True,
+                "mlp": True,
+                "top16_cand_stacker": "mlp",
+                "top16_cand_seq_neural": True,
+                "micro": {"loss": 0.69, "top1_acc": 0.75, "hold_acc": 0.67},
+                "macro": {"loss": 0.69, "top1_acc": 0.75},
+                "causal_song_cal": {
+                    "micro": {"loss": 0.67, "top1_acc": 0.77, "hold_acc": 0.70}
+                },
+            },
+            "freerun_constrained": {
+                "hard_validity": 1.0,
+                "n_violations": 0,
+                "arrow_dist_match": 0.98,
+                "note_kind_dist_match": 0.97,
+                "playability": {
+                    "pred_doublestep_rate": 0.01,
+                    "pred_footswitch_rate": 0.02,
+                    "pred_crossover_rate": 0.03,
+                },
+            },
+        }
+        buf3 = io.StringIO()
+        with contextlib.redirect_stdout(buf3):
+            reporting.print_ensemble_report(rich_rep)
+        out3 = buf3.getvalue()
+        self.assertIn("K4-TTA MICRO", out3)
+        self.assertIn("+CAUSAL_SONG_CAL", out3)
+        self.assertIn("[rich+T+cal_prob+mlp+mlp+seq_neural]", out3)
+        self.assertIn("FREERUN constrained", out3)
+
+        both_rep = {
+            "model_types": ["k4_itgpt"],
+            "blend_mode": "probs",
+            "weights": [1.0],
+            "split": "val",
+            "eval": eval_rep["eval"],
+            "k4_tta": {
+                "micro": eval_rep["eval"]["micro"],
+                "macro": eval_rep["eval"]["macro"],
+            },
+        }
+        buf4 = io.StringIO()
+        with contextlib.redirect_stdout(buf4):
+            reporting.print_ensemble_report(both_rep)
+        self.assertIn("K4-TTA MICRO: loss=0.7500 (+0.0000)", buf4.getvalue())
 
 
 if __name__ == "__main__":

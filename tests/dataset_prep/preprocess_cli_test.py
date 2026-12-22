@@ -43,6 +43,63 @@ class PreprocessDatasetCliTest(unittest.TestCase):
         loaded = preprocess_cli.prep_config_from_args(args)
         self.assertEqual(loaded, config.default_prep_config())
 
+    def test_all_cli_overrides_and_main_success_and_error(self) -> None:
+        args = preprocess_cli.build_parser().parse_args(
+            [
+                "--input-dir",
+                "in_d",
+                "--output-dir",
+                "out_d",
+                "--export-mode",
+                "export_all_singles",
+                "--max-steps-per-chart",
+                "500",
+                "--export-legacy-txt",
+                "--workers",
+                "2",
+                "--dry-run",
+                "--overwrite",
+                "--allow-over-cap",
+                "--limit",
+                "3",
+            ]
+        )
+        cfg = preprocess_cli.prep_config_from_args(args)
+        self.assertEqual(cfg.input_dir, "in_d")
+        self.assertEqual(cfg.output_dir, "out_d")
+        self.assertEqual(cfg.max_steps_per_chart, 500)
+        self.assertTrue(cfg.export_legacy_txt)
+        self.assertEqual(cfg.workers, 2)
+        self.assertTrue(cfg.dry_run)
+        self.assertTrue(cfg.overwrite)
+        self.assertTrue(cfg.allow_over_cap)
+        self.assertEqual(cfg.limit_packs, 3)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = pathlib.Path(tmpdir)
+            self.assertEqual(
+                preprocess_cli.main(["--config", str(root / "missing.json")]), 1
+            )
+            bundle = root / "Bundle" / "song"
+            bundle.mkdir(parents=True)
+            (bundle / "chart.ssc").write_text(
+                "#TITLE:S;\n#OFFSET:0.0;\n#BPMS:0.0=120.0;\n"
+                "#NOTEDATA:;\n#STEPSTYPE:dance-single;\n#DIFFICULTY:Hard;\n"
+                "#METER:5;\n#NOTES:\n1000\n0000\n0000\n0000\n,\n;\n",
+                encoding="utf-8",
+            )
+            (bundle / "song.ogg").write_bytes(b"a")
+            rc = preprocess_cli.main(
+                [
+                    "--input-dir",
+                    str(root / "Bundle"),
+                    "--output-dir",
+                    str(root / "out"),
+                    "--dry-run",
+                ]
+            )
+            self.assertEqual(rc, 0)
+
 
 if __name__ == "__main__":
     unittest.main()

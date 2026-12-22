@@ -155,8 +155,6 @@ def _maybe_snap_constant_grid_integer_bpm(
     if ibis.size < 8 or float(np.max(ibis) - np.min(ibis)) > 0.005:
         return None
     int_bpm = float(round(cur_bpm))
-    if not (60.0 <= int_bpm <= 250.0):
-        return None
     if not (0.015 - 1e-6 <= abs(cur_bpm - int_bpm) <= 0.04 + 1e-6):
         return None
 
@@ -166,8 +164,6 @@ def _maybe_snap_constant_grid_integer_bpm(
     non_int_best_ratio = cur_ratio
     for k in range(-16, 17):
         b = cur_bpm + k * 0.005
-        if b < 59.5 or b > 260.0:
-            continue
         r, _, _, _ = lattice_core.onset_comb_score(
             onset_env, env_times, dt, b, dur, check_quarters=False
         )

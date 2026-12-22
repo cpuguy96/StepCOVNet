@@ -392,3 +392,39 @@ def test_mine_e2e_forensics_rejects_blind_ood_and_bad_args(
         forensic_miner.mine_e2e_forensics([disguised_ood], bottom_k=0)
     with pytest.raises(ValueError, match="ceiling_quantile"):
         forensic_miner.mine_e2e_forensics([disguised_ood], ceiling_quantile=1.5)
+
+
+def test_mine_e2e_forensics_empty_records_zero_weights_and_no_diff_slices(
+    tmp_path: pathlib.Path,
+) -> None:
+    empty_eval = _write_json(
+        tmp_path / "eval_e2e_empty.json",
+        {"run_name": "empty_id", "modes": {"e2e": {"per_song": {}}}},
+    )
+    with pytest.raises(ValueError, match="No song or chart records"):
+        forensic_miner.mine_e2e_forensics([empty_eval])
+
+    zero_w_eval = _write_json(
+        tmp_path / "eval_e2e_zero.json",
+        {
+            "run_name": "zero_w_id",
+            "modes": {
+                "e2e": {
+                    "per_song": {
+                        "itl_pack/s0": {
+                            "n_charts": 0,
+                            "e2e_score": 0.5,
+                            "ev_f1_20ms": 0.5,
+                            "density_ratio": 1.0,
+                            "matched_note_kind_acc": 0.8,
+                        }
+                    },
+                    "by_difficulty": {"bad": "not-a-dict", "easy": {"n_charts": 0}},
+                }
+            },
+        },
+    )
+    report = forensic_miner.mine_e2e_forensics([zero_w_eval])
+    assert report["difficulty_slices"] == []
+    md = forensic_miner.format_forensic_markdown(report)
+    assert "## Difficulty Slices" not in md

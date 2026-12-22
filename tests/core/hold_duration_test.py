@@ -49,6 +49,38 @@ def test_hold_duration_buckets_and_loss() -> None:
     assert logits.grad is not None and torch.all(torch.isfinite(logits.grad))
 
 
+def test_hold_duration_edge_cases() -> None:
+    assert hold_duration.arrow_rows_to_codes([]).shape == (0,)
+    assert hold_duration.encode_hold_duration_bucket(0.0) == 0
+    assert hold_duration.encode_hold_duration_bucket(float("nan")) == 0
+    assert hold_duration.encode_hold_duration_bucket(10.0) == len(
+        hold_duration.HOLD_DUR_EDGES_BEATS
+    )
+    # Empty / mismatched beats returns all -100; orphan hold end is ignored.
+    assert np.all(
+        hold_duration.compute_hold_duration_targets_from_codes(
+            np.array([128], dtype=np.int64), np.array([], dtype=np.float64)
+        )
+        == -100
+    )
+    orphan = hold_duration.compute_hold_duration_targets_from_codes(
+        np.array([192], dtype=np.int64), np.array([1.0], dtype=np.float64)
+    )
+    assert orphan.tolist() == [-100]
+    # Wrong shape, zero sum, and elapsed past all bucket edges.
+    assert hold_duration.compute_hold_release_log_odds(np.ones((2,)), 1.0) == 0.0
+    assert (
+        hold_duration.compute_hold_release_log_odds(
+            np.zeros((hold_duration.HOLD_DUR_NUM_BUCKETS,)), 1.0
+        )
+        == 0.0
+    )
+    uniform = np.full((hold_duration.HOLD_DUR_NUM_BUCKETS,), 1.0 / 8.0)
+    assert hold_duration.compute_hold_release_log_odds(uniform, 20.0) == pytest.approx(
+        6.0
+    )
+
+
 def test_guard_cli_flags_and_sampling_release_bias() -> None:
     parser = e2e_cli._build_parser()
     defaults = parser.parse_args(["--training_index_paths", "idx.json"])

@@ -72,6 +72,64 @@ class CandSeqTest(unittest.TestCase):
         )
         self.assertEqual(blended.shape, (8, constants.N_ARROW_CLASSES))
 
+    def test_seq_oof_empty_chart_fold_x_fn_and_single_head_blend(self) -> None:
+        charts = [_toy_chart("s0", 0), _toy_chart("s1", 4), _toy_chart("s2", 4)]
+        x_cand = np.zeros((8, 4, 4), dtype=np.float32)
+        step_ctx = np.zeros((8, 3), dtype=np.float32)
+        top_idx = np.tile(np.arange(4, dtype=np.int64), (8, 1))
+        base_np = np.zeros((8, 4), dtype=np.float32)
+        gt_k = np.zeros((8,), dtype=np.int64)
+        has_gt = np.ones((8,), dtype=bool)
+        fold_of_step = np.array([0, 0, 0, 0, 1, 1, 1, 1], dtype=np.int64)
+
+        out = cand_seq.score_cand_seq_neural_oof(
+            charts,
+            x_cand,
+            step_ctx,
+            top_idx,
+            base_np,
+            gt_k,
+            has_gt,
+            fold_of_step,
+            2,
+            epochs=1,
+            seq_dim=8,
+            seq_device="cpu",
+            fold_x_fn=lambda _f, idx: x_cand[idx],
+        )
+        self.assertEqual(out.shape, (8, 4))
+
+        # Empty train fold skip + single-head passthrough + 3-fold with one empty fold.
+        head_lp = np.zeros((8, constants.N_ARROW_CLASSES), dtype=np.float32)
+        self.assertIs(
+            cand_seq.blend_oof_cand_heads_slsqp([head_lp], gt_k, fold_of_step, 2),
+            head_lp,
+        )
+        blended3 = cand_seq.blend_oof_cand_heads_slsqp(
+            [head_lp, head_lp], gt_k, fold_of_step, 3
+        )
+        self.assertEqual(blended3.shape, (8, constants.N_ARROW_CLASSES))
+        blended_all0 = cand_seq.blend_oof_cand_heads_slsqp(
+            [head_lp, head_lp], gt_k, np.zeros((8,), dtype=np.int64), 2
+        )
+        self.assertEqual(blended_all0.shape, (8, constants.N_ARROW_CLASSES))
+
+        out_skip = cand_seq.score_cand_seq_neural_oof(
+            charts,
+            x_cand,
+            step_ctx,
+            top_idx,
+            base_np,
+            gt_k,
+            has_gt,
+            np.zeros((8,), dtype=np.int64),
+            2,
+            epochs=1,
+            seq_dim=8,
+            seq_device="cpu",
+        )
+        np.testing.assert_array_equal(out_skip, base_np)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -112,6 +112,45 @@ class PostprocTest(unittest.TestCase):
             actual = postproc.apply_chart_valid_action_mask(ch, probs)
         np.testing.assert_allclose(actual, expected, atol=1e-6)
 
+    def test_postproc_empty_single_step_and_validation_errors(self) -> None:
+        ch_empty = _toy_chart("e0", 0)
+        ch_one = _toy_chart("e1", 1)
+        l0 = np.zeros((0, constants.N_ARROW_CLASSES), dtype=np.float32)
+        p0 = np.zeros((0, constants.N_ARROW_CLASSES), dtype=np.float32)
+        l1 = np.zeros((1, constants.N_ARROW_CLASSES), dtype=np.float32)
+        p1 = np.full(
+            (1, constants.N_ARROW_CLASSES),
+            1.0 / constants.N_ARROW_CLASSES,
+            dtype=np.float32,
+        )
+        assert postproc.chart_valid_action_mask_matrix(ch_empty).shape == (0, 256)
+        assert postproc.apply_chart_valid_action_mask(ch_empty, p0) is p0
+        np.testing.assert_allclose(
+            postproc.compute_chart_causal_knn_probs(ch_one, ch_one, p1), p1
+        )
+        out = postproc.postproc_chart_logits_sequence(
+            [ch_empty, ch_one],
+            [l0, l1],
+            apply_valid_action_mask=True,
+            knn_cache_lam=0.2,
+            feature_charts=[ch_empty, ch_one],
+        )
+        self.assertEqual(out[0].shape, (0, 256))
+        self.assertEqual(out[1].shape, (1, 256))
+
+        ch_two = _toy_chart("s2", 2)
+        l2 = np.zeros((2, constants.N_ARROW_CLASSES), dtype=np.float32)
+        with self.assertRaisesRegex(ValueError, ">= 2 unique songs"):
+            postproc.apply_oof_temperature_scaling([ch_two], [l2])
+        with self.assertRaisesRegex(ValueError, ">= 2 unique songs"):
+            postproc.apply_oof_causal_song_cal([ch_two], [l2])
+        cal_with_empty, _ = postproc.apply_oof_causal_song_cal(
+            [ch_empty, ch_one, _toy_chart("a", 2), _toy_chart("b", 2)],
+            [l0, l1, l2, l2],
+            n_folds=2,
+        )
+        self.assertEqual(cal_with_empty[0].shape, (0, 256))
+
 
 if __name__ == "__main__":
     unittest.main()

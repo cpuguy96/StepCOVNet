@@ -209,3 +209,144 @@ def test_stage1_acoustic_balanced_chart_weights_dedup_songs_and_audit_cli(
     assert (
         acoustic_balance.main(["--training_index_paths", str(idx_path), "--json"]) == 0
     )
+
+
+def test_acoustic_balance_edge_cases(tmp_path: pathlib.Path) -> None:
+    # Zero vector stays zero; 1D beat_audio / transient_features skipped gracefully.
+    sig_zero = acoustic_balance.extract_song_acoustic_signature(
+        beat_audio=np.zeros((2, 4), dtype=np.float32),
+        transient_features=np.zeros((2, 4), dtype=np.float32),
+        bpm=0.0,
+    )
+    assert sig_zero.shape == (14,)
+    assert float(np.linalg.norm(sig_zero)) == pytest.approx(1.0)
+    sig_1d = acoustic_balance.extract_song_acoustic_signature(
+        beat_audio=np.ones((4,), dtype=np.float32),
+        transient_features=np.ones((4,), dtype=np.float32),
+        bpm=120.0,
+    )
+    assert sig_1d.shape == (2,)
+    sig_empty_tr = acoustic_balance.extract_song_acoustic_signature(
+        beat_audio=np.ones((2, 4), dtype=np.float32),
+        transient_features=np.empty((0, 4), dtype=np.float32),
+        bpm=120.0,
+    )
+    assert sig_empty_tr.shape == (6,)
+
+    # Validation errors + degenerate inputs for compute_acoustic_density_weights.
+    with pytest.raises(ValueError, match="2D"):
+        acoustic_balance.compute_acoustic_density_weights(np.ones((3,)))
+    with pytest.raises(ValueError, match="temperature"):
+        acoustic_balance.compute_acoustic_density_weights(
+            np.ones((2, 2)), temperature=0.0
+        )
+    with pytest.raises(ValueError, match="max_weight_ratio"):
+        acoustic_balance.compute_acoustic_density_weights(
+            np.ones((2, 2)), max_weight_ratio=0.5
+        )
+    np.testing.assert_allclose(
+        acoustic_balance.compute_acoustic_density_weights(np.ones((1, 4))),
+        np.ones((1,)),
+    )
+    np.testing.assert_allclose(
+        acoustic_balance.compute_acoustic_density_weights(np.ones((3, 4))),
+        np.ones((3,)),
+    )
+
+    # Missing index raises ValueError.
+    with pytest.raises(ValueError, match="training_index.json"):
+        acoustic_balance.audit_corpus_acoustic_diversity([tmp_path / "missing_dir"])
+
+    # Corrupt sidecar, corrupt chart JSON, split filter, duplicate song across manifests,
+    # missing chart JSON, and differing signature dims.
+    def _make_entry(
+        bundle: str, song_id: str, split: str
+    ) -> training_index.TrainingIndexEntry:
+        sdir = tmp_path / bundle / song_id
+        sdir.mkdir(parents=True, exist_ok=True)
+        (sdir / f"{song_id}.ogg").write_bytes(b"")
+        return training_index.TrainingIndexEntry(
+            split=split,
+            normalized_bundle=bundle,
+            normalized_id=song_id,
+            chart_index=0,
+            output_relpath=f"{bundle}/{song_id}",
+            difficulty="hard",
+            meter=8,
+            num_steps=10,
+            audio_relpath=f"{bundle}/{song_id}/{song_id}.ogg",
+            chart_relpath=f"{bundle}/{song_id}/{song_id}.chart.json",
+        )
+
+    e_corrupt = _make_entry("p", "corrupt_song", "train")
+    models.chart_json_path(tmp_path, "p", "corrupt_song").write_text(
+        "{bad json", encoding="utf-8"
+    )
+    (tmp_path / "p" / "corrupt_song" / "corrupt_song.spectral48.npy").write_bytes(
+        b"not npy"
+    )
+
+    e_no_chart = _make_entry("p", "no_chart", "val")
+    e_ok = _make_entry("p", "ok_song", "train")
+    models.chart_json_path(tmp_path, "p", "ok_song").write_text(
+        json.dumps(["not_a_dict"]), encoding="utf-8"
+    )
+    np.save(
+        tmp_path / "p" / "ok_song" / "ok_song.spectral48.npy",
+        np.ones((2, 4, 3), dtype=np.float32),
+    )
+
+    e_ok2 = _make_entry("p", "ok_song_2", "train")
+    models.chart_json_path(tmp_path, "p", "ok_song_2").write_text(
+        json.dumps({"metadata": "not_a_dict"}), encoding="utf-8"
+    )
+    np.save(
+        tmp_path / "p" / "ok_song_2" / "ok_song_2.spectral48.npy",
+        np.ones((2, 4, 3), dtype=np.float32),
+    )
+
+    idx = training_index.TrainingIndex(
+        schema_version=prep_constants.SCHEMA_VERSION,
+        output_dir=str(tmp_path),
+        split_policy=training_index.SPLIT_POLICY_STRATIFIED_SONG_V1,
+        split_seed=1,
+        val_fraction=0.2,
+        created_at="2026-12-14T00:00:00Z",
+        counts=training_index.counts_from_entries([e_corrupt, e_no_chart, e_ok, e_ok2]),
+        entries=[e_corrupt, e_no_chart, e_ok, e_ok2],
+    )
+    idx_path = tmp_path / "training_index.json"
+    training_index.save_training_index(idx, idx_path)
+
+    # Single-song split (val only) skips pairwise cosine similarity; duplicate ref deduplicates.
+    rep_val = acoustic_balance.audit_corpus_acoustic_diversity([idx_path], split="val")
+    assert rep_val.total_songs == 1
+    assert rep_val.songs_with_features == 0
+
+    rep_dup = acoustic_balance.audit_corpus_acoustic_diversity(
+        [idx_path, idx_path], split="all"
+    )
+    assert rep_dup.total_songs == 4
+    assert rep_dup.songs_with_features == 2
+
+    # Only one song with features hits emb.shape[0] < 2 branch.
+    e_single = _make_entry("q", "single_feat", "train")
+    np.save(
+        tmp_path / "q" / "single_feat" / "single_feat.spectral48.npy",
+        np.ones((2, 4, 5), dtype=np.float32),
+    )
+    idx_single = training_index.TrainingIndex(
+        schema_version=prep_constants.SCHEMA_VERSION,
+        output_dir=str(tmp_path),
+        split_policy=training_index.SPLIT_POLICY_STRATIFIED_SONG_V1,
+        split_seed=1,
+        val_fraction=0.0,
+        created_at="2026-12-14T00:00:00Z",
+        counts=training_index.counts_from_entries([e_single]),
+        entries=[e_single],
+    )
+    idx_single_p = tmp_path / "idx_single.json"
+    training_index.save_training_index(idx_single, idx_single_p)
+    rep_single = acoustic_balance.audit_corpus_acoustic_diversity([idx_single_p])
+    assert rep_single.songs_with_features == 1
+    assert rep_single.mean_cosine_sim == 0.0

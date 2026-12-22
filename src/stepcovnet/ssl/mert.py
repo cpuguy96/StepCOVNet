@@ -256,17 +256,7 @@ def extract_mert_features_from_audio(
                 device=device,
             )
         )
-    if not chunks:
-        n_layers = len(layers) if layers is not None else 1
-        merged = (
-            np.zeros((0, n_layers, constants.MERT_HIDDEN_SIZE), dtype=np.float32)
-            if stack_layers
-            else np.zeros((0, constants.MERT_HIDDEN_SIZE), dtype=np.float32)
-        )
-    elif len(chunks) == 1:
-        merged = chunks[0]
-    else:
-        merged = np.concatenate(chunks, axis=0)
+    merged = chunks[0] if len(chunks) == 1 else np.concatenate(chunks, axis=0)
 
     n_frames = mel_onset.onset_frame_count(audio_path)
     if stack_layers:

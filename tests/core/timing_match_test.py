@@ -100,6 +100,31 @@ class TimingMatchTest(unittest.TestCase):
             ),
         )
 
+    def test_wrappers_and_empty_branches(self) -> None:
+        self.assertEqual(
+            timing_match.reference_times_from_mask(
+                np.array([1.0, 2.0]), np.array([0.0, 0.0])
+            ).size,
+            0,
+        )
+        self.assertEqual(
+            timing_match.timing_match_counts_numpy(
+                np.array([]), np.array([1.0, 2.0]), tolerance_sec=0.02
+            ),
+            (0, 2),
+        )
+        self.assertEqual(timing_match.timing_match_rate_from_counts(0, 0, 0), 0.0)
+
+        tol = np.array([0.02], dtype=np.float64)
+        pred = np.array([0.0, 1.0, 2.0], dtype=np.float64)
+        ref = np.array([0.01, 1.5, 2.0], dtype=np.float64)
+        m, r, p = timing_match.timing_match_wrapper(pred, ref, tol)
+        self.assertEqual((float(m), float(r), float(p)), (2.0, 3.0, 3.0))
+
+        mask = np.array([1.0, 0.0, 1.0], dtype=np.float32)
+        mt, rt, pt = timing_match.timing_match_teacher_wrapper(pred, ref, mask, tol)
+        self.assertEqual((float(mt), float(rt), float(pt)), (2.0, 2.0, 2.0))
+
 
 if __name__ == "__main__":
     unittest.main()

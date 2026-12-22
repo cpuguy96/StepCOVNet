@@ -14,17 +14,6 @@ from stepcovnet.stage1 import inference as _bt_inference
 from stepcovnet.stage1 import inference as _bt_models
 from stepcovnet.stage1 import inference as stage1_inference
 
-
-def _resolve_bt_hook(public_name: str, legacy_name: str, impl: Any) -> Any:
-    public_fn = getattr(beat_tracking, public_name, impl)
-    if public_fn is not impl:
-        return public_fn
-    legacy_fn = getattr(beat_tracking, legacy_name, impl)
-    if legacy_fn is not impl:
-        return legacy_fn
-    return impl
-
-
 BOTTLENECK_ACTIONS: dict[str, str] = {
     "beat_tracking": "Fix beat grid drift/octave/phase in src/stepcovnet/beat_tracking/ (raw-audio-onset)",
     "stage1_placement": "Improve Stage-1 onset model or threshold calibration (onset-detection / MuQ+MERT)",
@@ -227,12 +216,9 @@ def check_stage1_silence_fp(
             silent_shape = (n_beats, nf, n_layers, dim)
         else:
             silent_shape = (n_beats, nf, dim)
-        resolve_sfx = _resolve_bt_hook(
-            "resolve_member_mert_suffix",
-            "_resolve_member_mert_suffix",
-            _bt_models.resolve_member_mert_suffix,
+        sfx = _bt_models.resolve_member_mert_suffix(
+            m, beat_tracking.DEFAULT_MERT_CACHE_SUFFIX
         )
-        sfx = resolve_sfx(m, beat_tracking.DEFAULT_MERT_CACHE_SUFFIX)
         if nf not in by_nf:
             by_nf[nf] = np.zeros(silent_shape, dtype=np.float32)
         if (sfx, nf) not in by_suffix_nf:
@@ -249,14 +235,9 @@ def check_stage1_silence_fp(
         bpm=120.0,
         tracker="silence_check",
     )
-    needs_trans = _resolve_bt_hook(
-        "needs_spectral48_transient",
-        "_needs_spectral48_transient",
-        _bt_models.needs_spectral48_transient,
-    )
     silent_transient = (
         np.zeros((n_beats, 48, 32), dtype=np.float32)
-        if needs_trans(onset_model)
+        if _bt_models.needs_spectral48_transient(onset_model)
         else None
     )
     silent_transient_56 = (
@@ -274,21 +255,11 @@ def check_stage1_silence_fp(
         if _bt_models.needs_stems48_44k_transient(onset_model)
         else None
     )
-    needs_beat_act = _resolve_bt_hook(
-        "needs_beat_this_activations",
-        "_needs_beat_this_activations",
-        _bt_models.needs_beat_this_activations,
-    )
-    single_needs_beat_act = _resolve_bt_hook(
-        "single_needs_beat_this_activations",
-        "_single_needs_beat_this_activations",
-        _bt_models.single_needs_beat_this_activations,
-    )
     silent_beat_act_by_nf: dict[int, np.ndarray] | None = None
-    if needs_beat_act(onset_model):
+    if _bt_models.needs_beat_this_activations(onset_model):
         silent_beat_act_by_nf = {}
         for m in members:
-            if single_needs_beat_act(m):
+            if _bt_models.single_needs_beat_this_activations(m):
                 nf = int(getattr(m, "n_frames_per_beat", 24))
                 if nf not in silent_beat_act_by_nf:
                     silent_beat_act_by_nf[nf] = np.zeros(
@@ -298,11 +269,7 @@ def check_stage1_silence_fp(
             silent_beat_act_by_nf[primary_nf] = np.zeros(
                 (n_beats, primary_nf, 2), dtype=np.float32
             )
-    predict_onsets = _resolve_bt_hook(
-        "predict_itgpt_onsets_for_mert",
-        "_predict_itgpt_onsets_for_mert",
-        _bt_inference.predict_itgpt_onsets_for_mert,
-    )
+    predict_onsets = _bt_inference.predict_itgpt_onsets_for_mert
     extra_kw: dict[str, Any] = {}
     if silent_transient_56 is not None:
         extra_kw["beat_transient_56"] = silent_transient_56

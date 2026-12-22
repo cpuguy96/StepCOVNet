@@ -91,6 +91,29 @@ class BuildNullOnsetsTest(unittest.TestCase):
                 rng=np.random.default_rng(0),
             )
 
+    def test_single_gt_ioi_shuffle_and_no_grid_snap(self) -> None:
+        single = onset_null_baseline.build_null_onsets(
+            "ioi_shuffle",
+            np.array([0.5]),
+            duration_sec=10.0,
+            n_pred=3,
+            rng=np.random.default_rng(0),
+            hop_sec=0.0,
+        )
+        np.testing.assert_allclose(single, [0.5, 0.5, 0.5])
+
+    def test_null_counts_for_song_empty_pred_and_strongest_empty(self) -> None:
+        rows = onset_null_baseline.null_counts_for_song(
+            np.array([0.5, 1.0]),
+            duration_sec=2.0,
+            n_pred=0,
+            tolerance_sec=0.02,
+        )
+        self.assertTrue(
+            all(r.true_positives == 0 and r.false_negatives == 2 for r in rows)
+        )
+        self.assertEqual(onset_null_baseline.strongest_null({}), ("", 0.0))
+
 
 class NullFloorTest(unittest.TestCase):
     def test_dense_charts_give_hungarian_f1_a_high_chance_floor(self) -> None:

@@ -1,10 +1,15 @@
 from __future__ import annotations
 
+import io
 import pathlib
+import subprocess
+from types import SimpleNamespace
+from unittest import mock
 
 import numpy as np
 import torch
 
+from stepcovnet import runtime
 from stepcovnet.runtime import perf
 
 
@@ -257,3 +262,241 @@ def test_tpu_steady_gpu_skips_saturated_long_epoch_but_flags_real_remat() -> Non
     )
     assert any("350.0ms/step" in w for w in ep3_tpu), ep3_tpu
     assert "tpu_remat" in tpu_flags
+
+
+def test_load_mono_audio_cached_missing_and_stat_error(tmp_path: pathlib.Path) -> None:
+    def _loader(_p: object, *, sr: int, mono: bool) -> tuple[np.ndarray, int]:
+        del mono
+        return np.ones((2,), dtype=np.float32), sr
+
+    missing = tmp_path / "does_not_exist.wav"
+    arr, sr = perf.load_mono_audio_cached(missing, sr=8000, load_fn=_loader)
+    assert sr == 8000 and arr.shape == (2,)
+
+    existing = tmp_path / "stat_fail.wav"
+    existing.write_bytes(b"0")
+    with (
+        mock.patch.object(pathlib.Path, "is_file", return_value=True, autospec=True),
+        mock.patch.object(
+            pathlib.Path, "stat", side_effect=OSError("stat boom"), autospec=True
+        ),
+    ):
+        arr2, sr2 = perf.load_mono_audio_cached(existing, sr=8000, load_fn=_loader)
+    assert sr2 == 8000 and arr2.shape == (2,)
+
+
+def test_format_amp_name_and_query_cuda_utilization_edge_cases() -> None:
+    assert perf.format_amp_name(torch.float16) == "fp16"
+    assert perf.format_amp_name(None) == "fp32"
+    assert perf.format_amp_name(torch.bfloat16) == "bf16"
+
+    cuda_no_idx = torch.device("cuda")
+    with (
+        mock.patch.object(
+            torch.cuda, "is_available", return_value=False, autospec=True
+        ),
+        mock.patch.object(
+            subprocess, "run", side_effect=OSError("no nvidia-smi"), autospec=True
+        ),
+    ):
+        assert perf.query_cuda_utilization(cuda_no_idx) == (None, None)
+
+    for rc, stdout in (
+        (1, "50, 20\n"),
+        (0, "\n\n"),
+        (0, "only_one_col\n"),
+        (0, "bad, num\n"),
+    ):
+        proc = subprocess.CompletedProcess(
+            args=["nvidia-smi"], returncode=rc, stdout=stdout, stderr=""
+        )
+        with mock.patch.object(subprocess, "run", return_value=proc, autospec=True):
+            assert perf.query_cuda_utilization(torch.device("cuda", 0)) == (None, None)
+
+
+def test_gpu_util_sampler_early_stop_and_interval_stop() -> None:
+    cuda_dev = torch.device("cuda", 0)
+    # Exit immediately while waiting on initial_delay_s.
+    with (
+        mock.patch.object(
+            runtime, "query_cuda_utilization", return_value=(50.0, 25.0), autospec=True
+        ),
+        perf.GpuUtilSampler(
+            cuda_dev, enabled=True, initial_delay_s=5.0, interval_s=5.0, max_samples=2
+        ) as sampler,
+    ):
+        pass
+    assert sampler.peak_gpu_util_pct is None
+
+    # First sample succeeds, second wait stops early on __exit__.
+    with (
+        mock.patch.object(
+            runtime, "query_cuda_utilization", return_value=(55.0, 30.0), autospec=True
+        ),
+        perf.GpuUtilSampler(
+            cuda_dev, enabled=True, initial_delay_s=0.0, interval_s=5.0, max_samples=3
+        ) as sampler2,
+    ):
+        import time
+
+        deadline = time.monotonic() + 1.0
+        while sampler2.peak_gpu_util_pct is None and time.monotonic() < deadline:
+            time.sleep(0.005)
+    assert sampler2.peak_gpu_util_pct == 55.0
+    assert sampler2.peak_mem_util_pct == 30.0
+
+
+def test_query_host_ram_and_cuda_vram_pressure() -> None:
+    status_text = "VmRSS:\nVmRSS: 1024 kB\nRssAnon:\nRssAnon: 512 kB\nRssShmem:\nRssShmem: 256 kB\n"
+    meminfo_text = "Other: 1\nMemTotal: 1048576 kB\n"
+
+    def _fake_open(self_path: pathlib.Path, *_a: object, **_kw: object) -> io.StringIO:
+        if self_path.name == "status":
+            return io.StringIO(status_text)
+        return io.StringIO(meminfo_text)
+
+    with mock.patch.object(pathlib.Path, "open", side_effect=_fake_open, autospec=True):
+        res = perf.query_host_ram_pressure()
+    assert res is not None
+    assert res[0] == (512 + 256) / float(1024**2)
+    assert res[1] == 1.0
+
+    # Short MemTotal line -> None.
+    with mock.patch.object(
+        pathlib.Path,
+        "open",
+        side_effect=lambda self_p, *_a, **_kw: io.StringIO(
+            status_text if self_p.name == "status" else "MemTotal:\n"
+        ),
+        autospec=True,
+    ):
+        assert perf.query_host_ram_pressure() is None
+
+    # Missing MemTotal -> None.
+    with mock.patch.object(
+        pathlib.Path,
+        "open",
+        side_effect=lambda self_p, *_a, **_kw: io.StringIO(
+            status_text if self_p.name == "status" else "Other: 1\n"
+        ),
+        autospec=True,
+    ):
+        assert perf.query_host_ram_pressure() is None
+
+    # OSError -> None.
+    with mock.patch.object(
+        pathlib.Path, "open", side_effect=OSError("no proc"), autospec=True
+    ):
+        assert perf.query_host_ram_pressure() is None
+
+    # VRAM pressure: CPU -> None; zero total_memory -> None.
+    assert perf.query_cuda_vram_pressure(torch.device("cpu")) is None
+    cuda_dev = torch.device("cuda", 0)
+    with (
+        mock.patch.object(torch.cuda, "is_available", return_value=True, autospec=True),
+        mock.patch.object(
+            torch.cuda,
+            "get_device_properties",
+            return_value=SimpleNamespace(total_memory=0),
+            autospec=True,
+        ),
+    ):
+        assert perf.query_cuda_vram_pressure(cuda_dev) is None
+
+    # Positive + exception paths (works with CUDA_VISIBLE_DEVICES="").
+    gib = 1024**3
+    with (
+        mock.patch.object(torch.cuda, "is_available", return_value=True, autospec=True),
+        mock.patch.object(
+            torch.cuda,
+            "get_device_properties",
+            return_value=SimpleNamespace(total_memory=8 * gib),
+            autospec=True,
+        ),
+        mock.patch.object(
+            torch.cuda, "max_memory_reserved", return_value=7 * gib, autospec=True
+        ),
+        mock.patch.object(
+            torch.cuda, "memory_reserved", return_value=6 * gib, autospec=True
+        ),
+    ):
+        assert perf.query_cuda_vram_pressure(cuda_dev) == (7.0, 8.0)
+        warns = perf.collect_epoch_perf_warnings(
+            epoch_num=2,
+            device=cuda_dev,
+            data_s=0.1,
+            gpu_s=1.0,
+            val_s=0.1,
+            steps_per_epoch=10,
+            amp_dtype=torch.bfloat16,
+            compiled=True,
+            vram_spillover_ratio=0.80,
+            warned_flags=set(),
+        )
+        assert any("CUDA peak reserved VRAM" in w for w in warns)
+
+    with (
+        mock.patch.object(torch.cuda, "is_available", return_value=True, autospec=True),
+        mock.patch.object(
+            torch.cuda,
+            "get_device_properties",
+            side_effect=RuntimeError("no cuda"),
+            autospec=True,
+        ),
+    ):
+        assert perf.query_cuda_vram_pressure(cuda_dev) is None
+
+
+def test_collect_epoch_perf_warnings_host_ram_and_cuda_spike() -> None:
+    cuda_dev = torch.device("cuda", 0)
+    seen: set[str] = {"host_ram_oom_risk"}
+    # host_ram_oom_risk already seen -> skipped.
+    msgs_skip = perf.collect_epoch_perf_warnings(
+        epoch_num=3,
+        device=cuda_dev,
+        data_s=0.1,
+        gpu_s=100.0,
+        val_s=1.0,
+        steps_per_epoch=100,
+        amp_dtype=torch.bfloat16,
+        compiled=True,
+        warned_flags=seen,
+        prior_min_steady_gpu_s=20.0,
+        peak_vram_gib=1.0,
+        total_vram_gib=8.0,
+    )
+    assert any("CUDA GPU time spiked" in m for m in msgs_skip)
+    assert not any("host RSS" in m for m in msgs_skip)
+
+    # host_ram_oom_risk triggered via explicit args.
+    msgs_ram = perf.collect_epoch_perf_warnings(
+        epoch_num=2,
+        device=torch.device("cpu"),
+        data_s=0.1,
+        gpu_s=1.0,
+        val_s=0.1,
+        steps_per_epoch=10,
+        amp_dtype=None,
+        compiled=False,
+        host_rss_gib=15.0,
+        host_total_ram_gib=16.0,
+        warned_flags=set(),
+    )
+    assert any("OOM SIGKILL risk" in m for m in msgs_ram)
+
+    # query_host_ram_pressure returning None handled cleanly.
+    with mock.patch.object(
+        pathlib.Path, "open", side_effect=OSError("no proc"), autospec=True
+    ):
+        msgs_none = perf.collect_epoch_perf_warnings(
+            epoch_num=2,
+            device=torch.device("cpu"),
+            data_s=0.1,
+            gpu_s=1.0,
+            val_s=0.1,
+            steps_per_epoch=10,
+            amp_dtype=None,
+            compiled=False,
+            warned_flags=set(),
+        )
+    assert msgs_none == []

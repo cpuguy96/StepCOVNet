@@ -52,11 +52,15 @@ def test_benchmark_and_cli_smoke(capsys: pytest.CaptureFixture[str]) -> None:
     probs = np.full((16, 48), 0.05, dtype=np.float32)
     probs[::2, 0] = 0.85
     probs[1, 12] = 0.45
+    # Window with single ambiguous slot above threshold produces an empty candidate.
+    probs_empty_cand = np.full((8, 48), 0.05, dtype=np.float32)
+    probs_empty_cand[0, 0] = 0.55
 
     summary = joint_rerank_bench.benchmark_reranker(
-        [probs], config=joint_rerank_types.RerankConfig(max_candidates=4, top_m=2)
+        [probs, probs_empty_cand],
+        config=joint_rerank_types.RerankConfig(max_candidates=4, top_m=2),
     )
-    assert summary.n_charts == 1
+    assert summary.n_charts == 2
     assert summary.total_illegal_holds == 0
     assert summary.sec_per_chart < 0.40
 

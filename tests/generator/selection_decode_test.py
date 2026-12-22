@@ -4,11 +4,12 @@ import unittest
 from unittest import mock
 
 import numpy as np
+import pytest
 import torch
 from torch import nn
 
 from stepcovnet import beat_tracking
-from stepcovnet.generator import selection_decode
+from stepcovnet.generator import arrow_models, selection_audio, selection_decode
 from stepcovnet.stage2 import config as selection_config
 from stepcovnet.stage2 import evaluation as selection_eval
 
@@ -67,3 +68,123 @@ class SelectionDecodeTest(unittest.TestCase):
                 seed=42,
             )
         self.assertEqual(rows, [("0.5", "0001"), ("1.0", "0010")])
+
+    def test_solo_and_ensemble_validation_lookahead_and_roll_heads(self) -> None:
+        exp = selection_config.SelectionExperimentConfig(
+            dataset=selection_config.SelectionDatasetConfig(
+                training_index_path="dummy.json",
+                audio_feature_type="none",
+            ),
+            model=selection_config.SelectionModelConfig(),
+            run=selection_config.SelectionRunConfig(),
+        )
+        grid = beat_tracking.BeatGrid(
+            beat_times=np.array([0.0, 0.5, 1.0, 1.5], dtype=np.float64),
+            downbeat_times=np.array([0.0], dtype=np.float64),
+            bpm=120.0,
+            tracker="oracle",
+        )
+        mod = nn.Linear(4, 4)
+        wrap = arrow_models.SelectionArrowModelWrapper(model=mod, experiment=exp)
+        ens = arrow_models.SelectionEnsembleArrowModelWrapper(
+            members=(wrap,), weights=(1.0,)
+        )
+        akey = selection_audio.selection_audio_cache_key(exp)
+        onsets = np.array([0.5, 1.0], dtype=np.float64)
+        base_kw = {
+            "audio_path": "s.ogg",
+            "bpm": 120,
+            "beat_grid": grid,
+            "difficulty": "challenge",
+            "meter": 10,
+            "target_density": 1.0,
+            "greedy": True,
+            "temperature": 1.0,
+            "top_p": 0.95,
+            "kind_preserving_top_p": True,
+            "hold_start_bias": 0.0,
+            "repetition_penalty_base": 1.0,
+            "note_kind_rate_control": False,
+            "seed": 7,
+        }
+        # Solo mismatched prob lengths (60, 69, 78, 238).
+        for pkw in (
+            {"s1_hold_start_probs": np.zeros(5)},
+            {"s1_hold_end_probs": np.zeros(5)},
+            {"s1_slot_probs": np.zeros(5)},
+            {"s1_jump_probs": np.zeros(5)},
+        ):
+            with pytest.raises(ValueError, match="length"):
+                selection_decode.predict_selection_arrow_codes_for_onsets(
+                    onsets,
+                    selection_model=mod,
+                    selection_exp=exp,
+                    song_audio=None,
+                    **base_kw,  # type: ignore[arg-type]
+                    **pkw,  # type: ignore[arg-type]
+                )
+        # Solo lookahead (264) + solo roll head (461-476).
+        with (
+            mock.patch.object(
+                selection_eval,
+                "generate_chart_ensemble_autoregressive",
+                return_value=np.array([128, 1], dtype=np.int64),
+                autospec=True,
+            ),
+            mock.patch.object(
+                selection_eval, "model_has_roll_head", return_value=True, autospec=True
+            ),
+            mock.patch.object(
+                selection_eval,
+                "predict_chart_roll_probs",
+                return_value=np.zeros((2, 4), dtype=np.float32),
+                autospec=True,
+            ),
+        ):
+            rows_solo = selection_decode.predict_selection_arrows_for_onsets(
+                onsets,
+                selection_model=mod,
+                selection_exp=exp,
+                song_audio=None,
+                hold_lookahead=2,
+                mbr_beam=2,
+                roll_threshold=0.5,
+                **base_kw,  # type: ignore[arg-type]
+            )
+        self.assertEqual(len(rows_solo), 2)
+
+        # Ensemble jump_probs mismatch (139) + valid jump_probs + roll head (334-354).
+        with pytest.raises(ValueError, match="length"):
+            selection_decode.predict_selection_ensemble_arrow_codes_for_onsets(
+                onsets,
+                ensemble=ens,
+                song_audio_map={akey: None},
+                s1_jump_probs=np.zeros(5),
+                **base_kw,  # type: ignore[arg-type]
+            )
+        with (
+            mock.patch.object(
+                selection_eval,
+                "generate_chart_ensemble_autoregressive",
+                return_value=np.array([128, 4], dtype=np.int64),
+                autospec=True,
+            ),
+            mock.patch.object(
+                selection_eval, "model_has_roll_head", return_value=True, autospec=True
+            ),
+            mock.patch.object(
+                selection_eval,
+                "predict_chart_roll_probs",
+                return_value=np.zeros((2, 4), dtype=np.float32),
+                autospec=True,
+            ),
+        ):
+            rows_ens = selection_decode.predict_selection_ensemble_arrows_for_onsets(
+                onsets,
+                ensemble=ens,
+                song_audio_map={akey: None},
+                s1_jump_probs=np.array([0.2, 0.8], dtype=np.float32),
+                roll_threshold=0.5,
+                **base_kw,  # type: ignore[arg-type]
+            )
+        self.assertEqual(len(rows_ens), 2)

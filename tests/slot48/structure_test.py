@@ -268,3 +268,90 @@ def test_extract_struct_bar_cli_parallel_matches_serial_and_skips_missing() -> N
         assert [p.name for p in parallel_files] == [p.name for p in serial_files]
         for a, b in zip(serial_files, parallel_files, strict=True):
             np.testing.assert_array_equal(np.load(a), np.load(b))
+
+
+def test_structure_validation_and_edge_branches(tmp_path: pathlib.Path) -> None:
+    # pool_frames_to_bars empty, zero-norm, and non-finite beat_times.
+    assert structure.pool_frames_to_bars(
+        np.zeros((0, 4), np.float32), np.array([0.0, 0.5])
+    ).shape == (1, 4)
+    zero_embs = structure.pool_frames_to_bars(
+        np.zeros((200, 4), np.float32), np.array([0.0, 0.0, 0.0])
+    )
+    assert np.all(zero_embs == 0.0)
+
+    # self-similarity validation, empty, 1-bar, and <= top_k bars.
+    with pytest.raises(ValueError, match="2D"):
+        structure.compute_bar_self_similarity_features(np.zeros((4,)))
+    with pytest.raises(ValueError, match="min_lag"):
+        structure.compute_bar_self_similarity_features(np.zeros((2, 4)), min_lag=0)
+    with pytest.raises(ValueError, match="top_k"):
+        structure.compute_bar_self_similarity_features(np.zeros((2, 4)), top_k=0)
+    with pytest.raises(ValueError, match="half_width"):
+        structure.compute_bar_self_similarity_features(
+            np.ones((2, 4)), checkerboard_half_width=0
+        )
+    assert structure.compute_bar_self_similarity_features(
+        np.zeros((0, 4), np.float32)
+    ).shape == (0, 6)
+    one_bar = structure.compute_bar_self_similarity_features(
+        np.ones((1, 4), np.float32)
+    )
+    assert one_bar.shape == (1, 6)
+    assert float(one_bar[0, 2]) == 0.0
+    four_bars = structure.compute_bar_self_similarity_features(
+        np.ones((4, 4), np.float32)
+    )
+    assert four_bars.shape == (4, 6)
+
+    # energy & stem validation, empty, single-bar, and target_beats > src_beats.
+    with pytest.raises(ValueError, match="stems48"):
+        structure.compute_bar_energy_and_stem_features(np.zeros((2, 4)))
+    with pytest.raises(ValueError, match="beats_per_bar"):
+        structure.compute_bar_energy_and_stem_features(
+            np.zeros((2, 2, 20)), beats_per_bar=0
+        )
+    assert structure.compute_bar_energy_and_stem_features(
+        np.zeros((0, 2, 20), np.float32)
+    ).shape == (0, 8)
+    stems_1 = np.ones((2, 2, 20), np.float32)
+    e1 = structure.compute_bar_energy_and_stem_features(stems_1, n_beats=2)
+    assert float(e1[0, 3]) == 0.5
+    e_pad = structure.compute_bar_energy_and_stem_features(stems_1, n_beats=8)
+    assert e_pad.shape == (2, 8)
+
+    # broadcast_bar_to_beats validation & empty branches.
+    with pytest.raises(ValueError, match="bar_feats"):
+        structure.broadcast_bar_to_beats(np.zeros((2, 4)), 4)
+    with pytest.raises(ValueError, match="beats_per_bar"):
+        structure.broadcast_bar_to_beats(
+            np.zeros((2, structure.STRUCT_BAR_DIM)), 4, beats_per_bar=0
+        )
+    assert structure.broadcast_bar_to_beats(
+        np.zeros((2, structure.STRUCT_BAR_DIM)), 0
+    ).shape == (0, structure.STRUCT_BAR_DIM)
+    assert structure.broadcast_bar_to_beats(
+        np.zeros((0, structure.STRUCT_BAR_DIM)), 4
+    ).shape == (4, structure.STRUCT_BAR_DIM)
+
+    # extract_song_struct_bar_sidecar missing files & load/slice_or_pad validation.
+    audio = tmp_path / "song.ogg"
+    with pytest.raises(FileNotFoundError, match="MuQ"):
+        structure.extract_song_struct_bar_sidecar(audio, np.array([0.0]))
+    np.save(audio.with_suffix(".muq.npy"), np.ones((10, 4), np.float16))
+    with pytest.raises(FileNotFoundError, match="stems48"):
+        structure.extract_song_struct_bar_sidecar(audio, np.array([0.0]))
+    with pytest.raises(FileNotFoundError):
+        structure.load_struct_bar_features(audio)
+    bad_sb = audio.with_suffix(".struct_bar.npy")
+    np.save(bad_sb, np.zeros((4, 3), np.float16))
+    with pytest.raises(ValueError, match="expected shape"):
+        structure.load_struct_bar_features(audio)
+    with pytest.raises(ValueError, match="expected shape"):
+        structure.slice_or_pad_struct_bar(np.zeros((4, 3)), 4)
+    assert structure.slice_or_pad_struct_bar(
+        np.zeros((4, structure.STRUCT_BAR_DIM)), 0
+    ).shape == (0, structure.STRUCT_BAR_DIM)
+    assert structure.slice_or_pad_struct_bar(
+        np.zeros((0, structure.STRUCT_BAR_DIM)), 4
+    ).shape == (4, structure.STRUCT_BAR_DIM)

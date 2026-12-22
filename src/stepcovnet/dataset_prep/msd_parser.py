@@ -87,33 +87,37 @@ def lex_msd(text: str) -> collections.abc.Iterator[tuple[MSDToken, str]]:
     last_text: str | None = None
 
     while pos < length:
-        for regex, outside_tok, inside_tok in _LEXER_RULES:
+        for regex, outside_tok, inside_tok in _LEXER_RULES[:-1]:
             match = regex.match(text, pos)
-            if match is None:
-                continue
-            matched = match.group(0)
-            pos = match.end()
-            token = inside_tok if inside_parameter else outside_tok
+            if match is not None:
+                matched = match.group(0)
+                pos = match.end()
+                token = inside_tok if inside_parameter else outside_tok
+                break
+        else:
+            # Final rule matches a lone '/'.
+            matched = text[pos]
+            pos += 1
+            token = MSDToken.TEXT
 
-            # Recover from a missing ';' when a new '#' begins on the next line.
-            if (
-                matched == "#"
-                and token is MSDToken.TEXT
-                and last_text is not None
-                and last_text[-1] in "\r\n"
-            ):
-                token = MSDToken.START_PARAMETER
+        # Recover from a missing ';' when a new '#' begins on the next line.
+        if (
+            matched == "#"
+            and token is MSDToken.TEXT
+            and last_text is not None
+            and last_text[-1] in "\r\n"
+        ):
+            token = MSDToken.START_PARAMETER
 
-            if token is MSDToken.START_PARAMETER:
-                inside_parameter = True
-            elif token is MSDToken.END_PARAMETER:
-                inside_parameter = False
+        if token is MSDToken.START_PARAMETER:
+            inside_parameter = True
+        elif token is MSDToken.END_PARAMETER:
+            inside_parameter = False
 
-            if token is MSDToken.TEXT:
-                last_text = matched
+        if token is MSDToken.TEXT:
+            last_text = matched
 
-            yield token, matched
-            break
+        yield token, matched
 
 
 def parse_msd(
@@ -164,14 +168,13 @@ def parse_msd(
             inside_parameter = True
             components.append(io.StringIO())
         elif token is MSDToken.END_PARAMETER:
-            if inside_parameter:
-                yield complete_parameter()
+            yield complete_parameter()
         elif token is MSDToken.NEXT_COMPONENT:
-            if inside_parameter:
-                components.append(io.StringIO())
+            components.append(io.StringIO())
         elif token is MSDToken.ESCAPE:
             push_text(value[1])
-        elif token is MSDToken.COMMENT:
+        else:
+            # MSDToken.COMMENT
             pass
 
     if inside_parameter:

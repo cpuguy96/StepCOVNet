@@ -40,8 +40,6 @@ def _compute_active_hold_slots(
     n_slots = constants.N_SLOTS
     beats_count = max(0, int(n_beats))
     active_flat = np.zeros(beats_count * n_slots, dtype=np.float32)
-    if beats_count == 0 or times_sec.size == 0 or not row_strs:
-        return active_flat.reshape((beats_count, n_slots))
     beats = slots.times_to_beats_array(times_sec, offset_sec, chart_timing)
     total_slots = beats_count * n_slots
     open_start: list[int | None] = [None, None, None, None]
@@ -77,8 +75,6 @@ def _compute_hold_dur_slots(
     """Build ``(n_beats, 48)`` hold-duration bucket targets (``-100`` elsewhere)."""
     beats_count = max(0, int(n_beats))
     out = np.full((beats_count, constants.N_SLOTS), -100, dtype=np.int64)
-    if beats_count == 0 or times_sec.size == 0 or arrow_codes.size != times_sec.size:
-        return out
     beats = slots.times_to_beats_array(times_sec, offset_sec, chart_timing)
     row_targets = hold_duration.compute_hold_duration_targets_from_codes(
         arrow_codes, beats

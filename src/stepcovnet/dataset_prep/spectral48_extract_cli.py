@@ -35,7 +35,6 @@ extract_spectral48_frame_features = spectral48.extract_spectral48_frame_features
 
 # Private compat aliases preserved outside __all__ for existing callers.
 _IMPULSE_CHANNEL_INDICES = spectral48._IMPULSE_CHANNEL_INDICES
-_moving_average_1d = spectral48._moving_average_1d
 _song_median_log_mel = spectral48._song_median_log_mel
 
 __all__ = [

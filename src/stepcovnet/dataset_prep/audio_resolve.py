@@ -119,9 +119,7 @@ def _pick_inferred_audio(
     )
     winner = scored[0][3]
     runner_ups = [item[3].name for item in scored[1:4]]
-    warning = "audio_inferred_heuristic"
-    if runner_ups:
-        warning = f"audio_inferred_heuristic:{','.join(runner_ups)}"
+    warning = f"audio_inferred_heuristic:{','.join(runner_ups)}"
     return winner, [warning]
 
 

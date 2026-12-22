@@ -107,6 +107,25 @@ class ModelsSerializationTest(unittest.TestCase):
         ):
             models.load_parsed_song(tmpdir, "missing_bundle", "missing_id")
 
+    def test_resolve_timing_segments_prefers_chart_then_meta_then_bpm(self):
+        pack = _sample_song_pack()
+        meta_seg = models.TimingSegment(start_beat=0.0, start_time_sec=0.0, bpm=150.0)
+        chart_seg = models.TimingSegment(start_beat=0.0, start_time_sec=0.1, bpm=160.0)
+        self.assertEqual(
+            models.resolve_timing_segments(pack.metadata, pack.charts[0]),
+            tuple(pack.metadata.bpm_segments),
+        )
+        pack.metadata.timing_segments = [meta_seg]
+        self.assertEqual(
+            models.resolve_timing_segments(pack.metadata, pack.charts[0]),
+            (meta_seg,),
+        )
+        pack.charts[0].timing_segments = [chart_seg]
+        self.assertEqual(
+            models.resolve_timing_segments(pack.metadata, pack.charts[0]),
+            (chart_seg,),
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

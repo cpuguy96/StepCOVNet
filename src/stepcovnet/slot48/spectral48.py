@@ -97,18 +97,6 @@ def _song_median_log_mel(
     )
 
 
-def _moving_average_1d(x: np.ndarray, *, radius: int) -> np.ndarray:
-    """Compute edge-replicated centered moving average over ``[-radius, +radius]``."""
-    if x.size == 0 or radius <= 0:
-        return x.astype(np.float32, copy=True)
-    padded = np.pad(x.astype(np.float64), (radius, radius), mode="edge")
-    cumsum = np.concatenate([np.zeros(1, dtype=np.float64), np.cumsum(padded)])
-    width = float(2 * radius + 1)
-    return ((cumsum[2 * radius + 1 :] - cumsum[: -2 * radius - 1]) / width).astype(
-        np.float32
-    )
-
-
 @functools.lru_cache(maxsize=16)
 def _cached_band_mask_matrix(
     sr: int,

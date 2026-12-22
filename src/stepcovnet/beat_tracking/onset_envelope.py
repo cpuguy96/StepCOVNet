@@ -39,8 +39,6 @@ def centered_rms_envelope(
     cs[0] = 0.0
     np.cumsum(y_pad, out=cs[1:])
     starts = np.arange(0, y_pad.size - fl + 1, hl, dtype=np.int64)
-    if starts.size == 0:
-        return np.zeros(0, dtype=np.float64)
     return np.sqrt(np.maximum(0.0, (cs[starts + fl] - cs[starts]) / float(fl))).astype(
         np.float64
     )
@@ -99,8 +97,6 @@ def compute_attack_onset_envelope(
     rms_hop = 64
     rms = centered_rms_envelope(y_arr, frame_length=256, hop_length=rms_hop)
     n_rms = int(rms.size)
-    if n_rms < 4:
-        return np.zeros(0, dtype=np.float64), np.zeros(0, dtype=np.float64)
 
     log_rms = np.log(rms + 1e-4)
     k = 4  # ~5.8 ms pre/post comparison window at 44.1 kHz
@@ -135,23 +131,20 @@ def compute_attack_onset_envelope(
                 return_complex=True,
             ).abs()
             mel_t = torch.matmul(fb_t, spec_mag)
-            e_mel: np.ndarray | None = None
-            if int(mel_t.shape[1]) >= 3:
-                log_mel = torch.log1p(10.0 * mel_t.double())
-                e_mel = (
-                    torch.clamp(log_mel[:, 2:] - log_mel[:, :-2], min=0.0)
-                    .mean(dim=0)
-                    .cpu()
-                    .numpy()
-                )
-        if e_mel is not None and e_mel.size > 0:
-            t_mel = librosa.frames_to_time(
-                np.arange(1, 1 + e_mel.size), sr=sr, hop_length=mel_hop
+            log_mel = torch.log1p(10.0 * mel_t.double())
+            e_mel = (
+                torch.clamp(log_mel[:, 2:] - log_mel[:, :-2], min=0.0)
+                .mean(dim=0)
+                .cpu()
+                .numpy()
             )
-            e_mel_interp = np.interp(t_rms, t_mel, e_mel)
-            mel_std = float(np.std(e_mel_interp))
-            if mel_std > 1e-12:
-                env += 0.5 * (e_mel_interp / mel_std)
+        t_mel = librosa.frames_to_time(
+            np.arange(1, 1 + e_mel.size), sr=sr, hop_length=mel_hop
+        )
+        e_mel_interp = np.interp(t_rms, t_mel, e_mel)
+        mel_std = float(np.std(e_mel_interp))
+        if mel_std > 1e-12:
+            env += 0.5 * (e_mel_interp / mel_std)
 
     return env, t_rms
 
@@ -186,8 +179,6 @@ def load_audio_rms_envelope(
     rms = centered_rms_envelope(
         y_arr, frame_length=int(frame_length), hop_length=int(hop_length)
     )
-    if rms.size == 0:
-        return None
     t_rms = librosa.frames_to_time(
         np.arange(rms.size), sr=int(loaded_sr), hop_length=int(hop_length)
     ).astype(np.float64)
@@ -317,8 +308,6 @@ def compute_highband_onset_envelope(
             return_complex=True,
         ).abs()
         spec_hi = spec_mag[hi_mask]
-        if int(spec_hi.shape[1]) < 3:
-            return np.zeros(0, dtype=np.float64), np.zeros(0, dtype=np.float64)
         log_hi = torch.log1p(10.0 * spec_hi.double())
         e_hi = (
             torch.clamp(log_hi[:, 2:] - log_hi[:, :-2], min=0.0)
@@ -422,15 +411,14 @@ def estimate_sample_preview(
             if beat_grid.downbeat_times.size > 0
             else beat_grid.beat_times
         )
-        if anchors.size > 0:
-            feasible = anchors[
-                (anchors >= 0.0) & (anchors <= max(0.0, duration - eff_len + 0.5))
-            ]
-            if feasible.size > 0:
-                nearest_idx = int(np.argmin(np.abs(feasible - best_start)))
-                nearest_t = float(feasible[nearest_idx])
-                if abs(nearest_t - best_start) <= 4.0:
-                    best_start = nearest_t
+        feasible = anchors[
+            (anchors >= 0.0) & (anchors <= max(0.0, duration - eff_len + 0.5))
+        ]
+        if feasible.size > 0:
+            nearest_idx = int(np.argmin(np.abs(feasible - best_start)))
+            nearest_t = float(feasible[nearest_idx])
+            if abs(nearest_t - best_start) <= 4.0:
+                best_start = nearest_t
 
     best_start = float(np.clip(best_start, 0.0, max(0.0, duration - 1.0)))
     return round(best_start, 3), round(max(1.0, eff_len), 3)

@@ -217,12 +217,6 @@ def detect_intro_onset_times(
     intro_times = intro_times[keep]
     kept_beats = [b for b, ok in zip(selected_beats, keep, strict=True) if ok]
     n_intro = len(kept_beats)
-    if n_intro == 0:
-        return (
-            np.empty((0,), dtype=np.float64),
-            np.empty((0,), dtype=np.float32),
-            np.empty((0,), dtype=np.float32),
-        )
 
     slot_probs = np.full((n_intro,), 0.90, dtype=np.float32)
     hold_start_probs = np.full((n_intro,), 0.05, dtype=np.float32)

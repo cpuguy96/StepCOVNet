@@ -3,9 +3,11 @@ from __future__ import annotations
 import contextlib
 import io
 import pathlib
+import sys
 import tempfile
 import unittest
 import weakref
+from unittest import mock
 
 import numpy as np
 
@@ -192,3 +194,78 @@ class SslCacheModuleTest(unittest.TestCase):
             )
             self.assertEqual(h_default, h_explicit_false)
             self.assertNotEqual(h_default, h_aligned)
+
+    def test_bounded_array_lru_cache_clear_and_reentrant_insert(self) -> None:
+        cache = ssl_cache.BoundedArrayLruCache(max_songs=2)
+        first_arr = np.array([1.0], dtype=np.float32)
+        second_arr = np.array([2.0], dtype=np.float32)
+
+        def _reentrant_loader() -> np.ndarray:
+            stored = cache.get_or_load("k", lambda: first_arr.copy())
+            self.assertIs(stored.dtype, first_arr.dtype)
+            return second_arr.copy()
+
+        result = cache.get_or_load("k", _reentrant_loader)
+        np.testing.assert_allclose(result, first_arr)
+        self.assertEqual(cache.cached_song_count, 1)
+        cache.clear()
+        self.assertEqual(cache.cached_song_count, 0)
+
+    def test_resampling_edge_cases_and_atomic_save_errors(self) -> None:
+        single = np.array([[3.0, 4.0]], dtype=np.float32)
+        tiled = ssl_cache.resample_features_to_frame_count(single, 4)
+        self.assertEqual(tiled.shape, (4, 2))
+        np.testing.assert_allclose(tiled, np.tile(single, (4, 1)))
+
+        multi = np.array([[1.0, 2.0], [5.0, 6.0]], dtype=np.float32)
+        one_frame = ssl_cache.resample_features_to_frame_count(multi, 1)
+        np.testing.assert_allclose(one_frame, multi[:1])
+
+        with self.assertRaises(ValueError):
+            ssl_cache.resample_stacked_features_to_frame_count(multi, 4)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            out_path = pathlib.Path(tmpdir) / "bad.npy"
+            with self.assertRaises(ValueError):
+                ssl_cache.save_mert_features_atomic(
+                    np.zeros(4, dtype=np.float32), out_path, allow_3d=False
+                )
+            with (
+                mock.patch.object(
+                    pathlib.Path,
+                    "replace",
+                    side_effect=OSError("rename failed"),
+                    autospec=True,
+                ),
+                self.assertRaises(OSError),
+            ):
+                ssl_cache.save_mert_features_atomic(multi, out_path, allow_3d=False)
+            self.assertEqual(list(pathlib.Path(tmpdir).iterdir()), [])
+
+    def test_bounded_ssl_model_cache_device_edge_cases(self) -> None:
+        import torch
+
+        cache = ssl_cache.BoundedSslModelCache(max_models=2)
+        bundle_plain = object()
+        got = cache.get_or_load("mert", "plain", None, lambda _dev: bundle_plain)
+        self.assertIs(got, bundle_plain)
+        # Moving a plain bundle without .to() and skipping CPU entry on CUDA load.
+        cache.get_or_load("mert", "plain", "cuda", lambda _dev: bundle_plain)
+        cache.get_or_load("muq", "cpu-only", "cpu", lambda _dev: object())
+        cache.get_or_load("omar_rq", "cuda-only", "cuda", lambda _dev: object())
+
+        with mock.patch.object(
+            torch.cuda, "is_available", return_value=False, autospec=True
+        ):
+            self.assertEqual(cache.clear(intentional=True), 2)
+
+        cache.get_or_load("mert", "no-torch", "cpu", lambda _dev: object())
+        prev_torch = sys.modules.get("torch")
+        sys.modules["torch"] = None  # type: ignore[assignment]
+        try:
+            self.assertEqual(cache.clear(intentional=True), 1)
+        finally:
+            if prev_torch is None:
+                sys.modules.pop("torch", None)
+            else:
+                sys.modules["torch"] = prev_torch

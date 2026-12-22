@@ -20,3 +20,11 @@ def test_ddcl_dataset_config_normalizes_and_validates() -> None:
 def test_ddcl_dataset_config_rejects_bad_batch_size() -> None:
     with pytest.raises(ValueError, match="batch_size"):
         dataset_config.DdclDatasetConfig(training_index_path="idx.json", batch_size=0)
+
+
+def test_ddcl_dataset_config_allows_empty_struct_bar_suffix() -> None:
+    cfg = dataset_config.DdclDatasetConfig(
+        training_index_path="idx.json",
+        struct_bar_cache_suffix="",
+    )
+    assert cfg.struct_bar_cache_suffix == ""

@@ -105,6 +105,10 @@ def test_sync_jitter_matches_itg2_null_shift_convention() -> None:
     noop, shift_zero = adversarial_transforms.apply_sync_jitter(wav, sr, shift_ms=0.0)
     assert shift_zero == 0.0
     assert np.allclose(noop, wav)
+    shifted_past, _ = adversarial_transforms.apply_sync_jitter(
+        wav[:100], sr, shift_ms=-5000.0
+    )
+    assert np.all(shifted_past == 0.0)
     with pytest.raises(ValueError):
         adversarial_transforms.apply_sync_jitter(wav, -1, shift_ms=9.0)
 

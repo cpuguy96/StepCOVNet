@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from unittest import mock
 
+import librosa
 import numpy as np
 import pytest
 
@@ -180,3 +181,250 @@ def test_prepend_intro_onsets_to_pack_keeps_all_arrays_aligned() -> None:
         assert hold_probs[diff].size == n_tot
         assert hold_end_probs[diff].size == n_tot
         assert slot_probs[diff].size == n_tot
+
+
+def test_intro_notes_edge_and_loader_branches() -> None:
+    grid = _make_grid()
+    rms_env, oenv = _make_synth_intro_audio(grid, [(0.0, 10.0), (4.0, 10.0)])
+    drop = np.array([float(grid.beat_times[16])], dtype=np.float64)
+
+    # Empty existing onsets.
+    assert (
+        intro_notes.detect_intro_onset_times(
+            "s.wav",
+            beat_grid=grid,
+            difficulty="Easy",
+            existing_onset_times=np.zeros(0),
+            rms_env=rms_env,
+            onset_env=oenv,
+        )[0].size
+        == 0
+    )
+    # max_beat < 0.0 (margin larger than first_beat).
+    assert (
+        intro_notes.detect_intro_onset_times(
+            "s.wav",
+            beat_grid=grid,
+            difficulty="Easy",
+            existing_onset_times=drop,
+            rms_env=rms_env,
+            onset_env=oenv,
+            margin_beats=50.0,
+        )[0].size
+        == 0
+    )
+    # rms_env loader returns None.
+    with mock.patch.object(
+        onset_envelope, "load_audio_rms_envelope", return_value=None, autospec=True
+    ):
+        assert (
+            intro_notes.detect_intro_onset_times(
+                "s.wav",
+                beat_grid=grid,
+                difficulty="Easy",
+                existing_onset_times=drop,
+            )[0].size
+            == 0
+        )
+    # onset_env loader with empty audio and non-empty audio.
+    with (
+        mock.patch.object(
+            librosa,
+            "load",
+            return_value=(np.zeros(0, dtype=np.float32), 22050),
+            autospec=True,
+        ),
+        mock.patch.object(
+            onset_envelope,
+            "load_audio_rms_envelope",
+            return_value=rms_env,
+            autospec=True,
+        ),
+    ):
+        assert (
+            intro_notes.detect_intro_onset_times(
+                "s.wav",
+                beat_grid=grid,
+                difficulty="Easy",
+                existing_onset_times=drop,
+            )[0].size
+            == 0
+        )
+    # Non-empty librosa.load exercises onset_strength path.
+    wav = np.zeros(22050 * 4, dtype=np.float32)
+    wav[1000:1200] = 0.9
+    with (
+        mock.patch.object(librosa, "load", return_value=(wav, 22050), autospec=True),
+        mock.patch.object(
+            onset_envelope,
+            "load_audio_rms_envelope",
+            return_value=rms_env,
+            autospec=True,
+        ),
+    ):
+        t_ld, _, _ = intro_notes.detect_intro_onset_times(
+            "s.wav",
+            beat_grid=grid,
+            difficulty="Easy",
+            existing_onset_times=drop,
+        )
+        assert t_ld.ndim == 1
+
+    # No frames inside [0, first_time_sec).
+    assert (
+        intro_notes.detect_intro_onset_times(
+            "s.wav",
+            beat_grid=grid,
+            difficulty="Easy",
+            existing_onset_times=drop,
+            rms_env=rms_env,
+            onset_env=(np.ones(10, dtype=np.float32), np.linspace(50.0, 60.0, 10)),
+        )[0].size
+        == 0
+    )
+    # Flat envelope -> no peaks.
+    assert (
+        intro_notes.detect_intro_onset_times(
+            "s.wav",
+            beat_grid=grid,
+            difficulty="Easy",
+            existing_onset_times=drop,
+            rms_env=rms_env,
+            onset_env=(np.full(50, 0.1, dtype=np.float32), np.linspace(0.0, 12.0, 50)),
+        )[0].size
+        == 0
+    )
+    # Peak outside [-0.15, max_beat] and snapped > max_beat (grid_step=1.0, max_beat=15.5).
+    _, oenv_out = _make_synth_intro_audio(grid, [(15.6, 12.0), (16.5, 12.0)])
+    assert (
+        intro_notes.detect_intro_onset_times(
+            "s.wav",
+            beat_grid=grid,
+            difficulty="Beginner",
+            existing_onset_times=drop,
+            rms_env=rms_env,
+            onset_env=oenv_out,
+        )[0].size
+        == 0
+    )
+    # Peak at 15.49 with grid_step=1.0 snaps to 15.0; with max_beat=14.9 it skips.
+    # For snapped > max_beat (180): peak at 15.55 with margin=0.0? No: b_raw=14.6
+    # is <= max_beat=14.9 with margin=1.1, and rounds to 15.0 > 14.9!
+    _, oenv_rnd = _make_synth_intro_audio(grid, [(14.6, 12.0)])
+    assert (
+        intro_notes.detect_intro_onset_times(
+            "s.wav",
+            beat_grid=grid,
+            difficulty="Beginner",
+            existing_onset_times=drop,
+            rms_env=rms_env,
+            onset_env=oenv_rnd,
+            margin_beats=1.1,
+        )[0].size
+        == 0
+    )
+    # margin_beats=0.0 with peak just under first_beat snaps onto first_beat (183).
+    _, oenv_snap = _make_synth_intro_audio(grid, [(15.9, 12.0)])
+    assert (
+        intro_notes.detect_intro_onset_times(
+            "s.wav",
+            beat_grid=grid,
+            difficulty="Beginner",
+            existing_onset_times=drop,
+            rms_env=rms_env,
+            onset_env=oenv_snap,
+            margin_beats=0.0,
+        )[0].size
+        == 0
+    )
+    # Gap >= 1.5 beats where midpoint RMS is quiet keeps hold_start_prob=0.05 (234->230).
+    t_r = np.linspace(0.0, 24.0, 2400)
+    r_gap = np.where(t_r >= 12.0, 0.40, 0.005).astype(np.float32)
+    r_gap = np.where((t_r >= 0.0) & (t_r <= 0.35), 0.20, r_gap)
+    _, oenv_g = _make_synth_intro_audio(grid, [(0.0, 12.0)])
+    _, hs_g, _ = intro_notes.detect_intro_onset_times(
+        "s.wav",
+        beat_grid=grid,
+        difficulty="Challenge",
+        existing_onset_times=drop,
+        rms_env=(r_gap, t_r, 0.40),
+        onset_env=oenv_g,
+    )
+    assert hs_g.size == 1 and hs_g[0] == pytest.approx(0.05)
+
+    # Pack prepend: no eligible diffs, empty times, and jump_probs_by_diff aligned.
+    empty_pack: dict[str, np.ndarray] = {"Easy": np.zeros(0, dtype=np.float64)}
+    intro_notes.prepend_intro_onsets_to_pack(
+        "s.wav", beat_grid=grid, onsets_by_diff=empty_pack
+    )
+    assert empty_pack["Easy"].size == 0
+
+    pack_ok = {
+        "Easy": drop.copy(),
+        "Hard": np.zeros(0, dtype=np.float64),
+        "Medium": np.array([float(grid.beat_times[1])], dtype=np.float64),
+    }
+    jump_probs = {"Easy": np.array([0.4], dtype=np.float32)}
+    with (
+        mock.patch.object(
+            onset_envelope,
+            "load_audio_rms_envelope",
+            return_value=rms_env,
+            autospec=True,
+        ),
+        mock.patch.object(librosa, "load", return_value=(wav, 22050), autospec=True),
+    ):
+        # n_intro == 0 skips update cleanly.
+        intro_notes.prepend_intro_onsets_to_pack(
+            "s.wav",
+            beat_grid=grid,
+            onsets_by_diff=pack_ok,
+            jump_probs_by_diff=jump_probs,
+            min_rel_db=100.0,
+        )
+    assert pack_ok["Easy"].size == 1
+
+    # Non-zero n_intro updates jump_probs_by_diff.
+    pack_j = {"Easy": drop.copy()}
+    jp_j = {"Easy": np.array([0.4], dtype=np.float32)}
+    with (
+        mock.patch.object(
+            onset_envelope,
+            "load_audio_rms_envelope",
+            return_value=rms_env,
+            autospec=True,
+        ),
+        mock.patch.object(
+            librosa,
+            "load",
+            return_value=(np.zeros(0, dtype=np.float32), 22050),
+            autospec=True,
+        ),
+    ):
+        # Verify loader path returns empty safely inside pack too.
+        intro_notes.prepend_intro_onsets_to_pack(
+            "s.wav", beat_grid=grid, onsets_by_diff=pack_j, jump_probs_by_diff=jp_j
+        )
+    with (
+        mock.patch.object(
+            onset_envelope,
+            "load_audio_rms_envelope",
+            return_value=rms_env,
+            autospec=True,
+        ),
+        mock.patch.object(
+            intro_notes,
+            "detect_intro_onset_times",
+            return_value=(
+                np.array([0.04], dtype=np.float64),
+                np.array([0.5], dtype=np.float32),
+                np.array([0.9], dtype=np.float32),
+            ),
+            autospec=True,
+        ),
+        mock.patch.object(librosa, "load", return_value=(wav, 22050), autospec=True),
+    ):
+        intro_notes.prepend_intro_onsets_to_pack(
+            "s.wav", beat_grid=grid, onsets_by_diff=pack_j, jump_probs_by_diff=jp_j
+        )
+    assert jp_j["Easy"].size == 2

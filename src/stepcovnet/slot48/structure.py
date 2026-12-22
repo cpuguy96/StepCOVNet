@@ -107,8 +107,6 @@ def _compute_section_progress(
     """Return normalized bars elapsed since the last local novelty peak in ``[0, 1]``."""
     n_bars = int(novelty.shape[0])
     progress = np.zeros(n_bars, dtype=np.float32)
-    if n_bars == 0:
-        return progress
     med = float(np.median(novelty))
     std = float(np.std(novelty))
     thresh = med + 0.5 * std
@@ -269,7 +267,7 @@ def compute_bar_energy_and_stem_features(
         b1 = min(b0 + beats_per_bar, src_beats)
         if b0 < b1:
             bar_stem_energy[m] = beat_stem_energy[b0:b1].mean(axis=0)
-        elif src_beats > 0:
+        else:
             bar_stem_energy[m] = beat_stem_energy[src_beats - 1]
 
     bar_total = bar_stem_energy.sum(axis=1)  # (n_bars,)

@@ -117,6 +117,72 @@ class OofFoldTest(unittest.TestCase):
         self.assertEqual(len(fam_probs), 2)
         self.assertEqual(len(fam_feats), 2)
 
+    def test_eval_single_and_hybrid_oof_fold_with_mlp_and_prob_alpha(self) -> None:
+        charts = [_toy_chart("s0"), _toy_chart("s1")]
+        m_logits = np.zeros((4, constants.N_ARROW_CLASSES), dtype=np.float32)
+        m_probs = np.full(
+            (4, constants.N_ARROW_CLASSES),
+            1.0 / constants.N_ARROW_CLASSES,
+            dtype=np.float32,
+        )
+        per_logits = [[m_logits, m_logits], [m_logits, m_logits]]
+        per_probs = [[m_probs, m_probs], [m_probs, m_probs]]
+        feats = [
+            router_features.build_meta_router_features(
+                ch, p, rich_features=False, dataset_config=None
+            )
+            for ch, p in zip(charts, per_probs, strict=True)
+        ]
+
+        va_hyb, _hyb_temps, hyb_meta = oof_fold.eval_hybrid_meta_router_fold(
+            charts,
+            per_logits,
+            per_probs,
+            feats,
+            [0],
+            [1],
+            torch.zeros(2, dtype=torch.float32),
+            0.01,
+            False,
+            mlp=True,
+            mlp_hidden_dim=4,
+            mlp_dropout=0.0,
+            mlp_residual_scale=0.5,
+            seed=7,
+            note_kind=False,
+            prob_temp_alpha=1.0,
+            bias_l2_reg=0.0,
+        )
+        self.assertEqual(len(va_hyb), 1)
+        self.assertIn("mlp_scale_prob", hyb_meta)
+
+        va_out, f_temps, _, _, _ = oof_fold.eval_single_oof_fold(
+            ref_charts=charts,
+            per_chart_model_logits=per_logits,
+            chart_uncal_probs=per_probs,
+            chart_feats=feats,
+            tr_idx=[0],
+            va_idx=[1],
+            prior_bias=torch.zeros(2, dtype=torch.float32),
+            l2_reg=0.01,
+            bias_l2_reg=0.0,
+            slsqp_prior=False,
+            blend_mode="probs",
+            rich_features=False,
+            temp_scale=False,
+            hybrid=False,
+            mlp=False,
+            mlp_hidden_dim=4,
+            mlp_dropout=0.0,
+            mlp_residual_scale=0.0,
+            seed=7,
+            note_kind=False,
+            eff_prob_alpha=0.5,
+            oof_temperature=False,
+        )
+        self.assertEqual(len(va_out), 1)
+        self.assertEqual(len(f_temps), 2)
+
 
 if __name__ == "__main__":
     unittest.main()

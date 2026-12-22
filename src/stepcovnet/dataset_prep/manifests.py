@@ -251,7 +251,7 @@ def build_preprocess_report(
         if entry.result == pack_results.PACK_RESULT_SKIPPED:
             skipped += 1
             skipped_packs.append(row)
-        elif entry.result == pack_results.PACK_RESULT_ERROR:
+        else:
             errors += 1
             pack_errors.append(row)
 

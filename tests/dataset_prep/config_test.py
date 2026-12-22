@@ -62,6 +62,14 @@ class PrepConfigTest(unittest.TestCase):
         self.assertEqual(loaded.workers, 2)
         self.assertEqual(loaded.output_dir, "data/final_data")
 
+    def test_load_prep_config_json_without_export_mode_uses_default(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            path = pathlib.Path(tmpdir) / "prep.json"
+            path.write_text(json.dumps({"workers": 3}), encoding="utf-8")
+            loaded = config.load_prep_config_json(str(path))
+        self.assertEqual(loaded.workers, 3)
+        self.assertEqual(loaded.export_mode, config.ExportMode.EXPORT_ALL_SINGLES)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -120,6 +120,108 @@ class TrainingLoaderTest(unittest.TestCase):
             self.assertEqual(len(kept), 1)
             self.assertEqual(kept[0].normalized_id, "zombie_maker")
 
+    def test_discover_training_rows_missing_dir_and_filesystem_fallback(self):
+        import json
+
+        from stepcovnet.dataset_prep import constants, models
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = pathlib.Path(tmpdir)
+            self.assertEqual(training_loader.discover_training_rows(root / "nope"), [])
+            self.assertEqual(training_loader.discover_training_rows(root), [])
+
+            # Ignored _staging chart + malformed shallow chart + valid 3-part chart
+            staging = root / "_staging" / "s"
+            staging.mkdir(parents=True)
+            (staging / "s.chart.json").write_text("{}", encoding="utf-8")
+            shallow = root / "s.chart.json"
+            shallow.write_text("{}", encoding="utf-8")
+
+            song_dir = root / "b" / "song"
+            song_dir.mkdir(parents=True)
+            (song_dir / "song.ogg").write_bytes(b"ogg")
+            pack = models.ParsedSongPack(
+                schema_version=constants.SCHEMA_VERSION,
+                normalized_bundle="b",
+                normalized_id="song",
+                source_pack_relpath="b/song",
+                source_simfile="s.ssc",
+                metadata=models.SimfileMetadata(
+                    title="S",
+                    artist="A",
+                    subtitle="",
+                    music_filename="song.ogg",
+                    offset_sec=0.0,
+                    initial_bpm=128.0,
+                    bpm_segments=[models.BpmSegment(start_beat=0.0, bpm=128.0)],
+                    selectable=True,
+                ),
+                charts=[
+                    models.ParsedChart(
+                        summary=models.ChartSummary(
+                            stepstype="dance-single",
+                            difficulty="hard",
+                            difficulty_kind=constants.DIFFICULTY_KIND_STANDARD,
+                            meter=7,
+                            chart_name="",
+                            credit="",
+                            num_steps=1,
+                        ),
+                        times_sec=[0.5],
+                        arrow_rows=["1000"],
+                        column_codes=[64],
+                    )
+                ],
+                default_chart_index=0,
+                available_charts=[],
+                audio_filename="song.ogg",
+                audio_source=constants.AUDIO_SOURCE_MUSIC_TAG,
+                audio_resolved_relpath="song.ogg",
+                warnings=[],
+            )
+            chart_p = song_dir / "song.chart.json"
+            chart_p.write_text(json.dumps(pack.as_dict()), encoding="utf-8")
+
+            rows = training_loader.discover_training_rows(root)
+            self.assertEqual(len(rows), 1)
+            # name_map.json with only_exported=True skips non-exported entries.
+            from stepcovnet.dataset_prep import normalize, pack_results
+
+            nm = normalize.NameMap(
+                schema_version=constants.SCHEMA_VERSION,
+                raw_input_root=str(root),
+                output_dir=str(root),
+                entries=[
+                    normalize.NameMapEntry(
+                        normalized_bundle="b",
+                        normalized_id="song",
+                        output_relpath="b/song",
+                        source_bundle="B",
+                        source_pack="B/song",
+                        source_simfile="s.ssc",
+                        title="S",
+                        artist="A",
+                        audio_source="music_tag",
+                        result=pack_results.PACK_RESULT_SKIPPED,
+                        reason=pack_results.REASON_NO_AUDIO,
+                        warnings=[],
+                    )
+                ],
+            )
+            normalize.save_name_map(nm, root, merge=False)
+            self.assertEqual(
+                training_loader.discover_training_rows(root, only_exported=True), []
+            )
+            self.assertEqual(training_loader.load_chart_meter(root / "x.txt", 0), 0)
+            self.assertEqual(training_loader.load_chart_meter(chart_p, 0), 7)
+            self.assertEqual(training_loader.load_chart_bpm(chart_p), 128.0)
+            with self.assertRaises(IndexError):
+                training_loader.load_chart_meter(chart_p, 9)
+            with self.assertRaises(IndexError):
+                training_loader.load_chart_times_sec(chart_p, -1)
+            with self.assertRaises(IndexError):
+                training_loader.load_chart_column_codes(chart_p, 3)
+
 
 if __name__ == "__main__":
     unittest.main()

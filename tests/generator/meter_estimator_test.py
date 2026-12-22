@@ -64,3 +64,66 @@ def test_estimate_pack_meters_breaks_ties_for_strictly_denser_charts() -> None:
     meters = meter_estimator.estimate_pack_meters(notes_by_diff, bpm=80.0)
     ordered = [meters[k] for k in ("Beginner", "Easy", "Medium", "Hard", "Challenge")]
     assert all(a < b for a, b in zip(ordered, ordered[1:], strict=False))
+
+
+def test_meter_estimator_skips_invalid_rows_and_empty_windows() -> None:
+    rows = [
+        ("not-a-float", "1000"),
+        ("nan", "1000"),
+        ("0.0", "0000"),
+        ("10.0", "0000"),
+    ]
+    assert meter_estimator.estimate_chart_meter(rows, bpm=140.0, fallback_meter=6) == 6
+    # All-empty arrow rows with valid timestamps >= 4s -> nz.size == 0.
+    assert (
+        meter_estimator.estimate_chart_meter(
+            [("1.0", "1000"), ("2.0", "1000"), ("3.0", "1000"), ("5.0", "1000")],
+            bpm=140.0,
+        )
+        >= 1
+    )
+    # Invalid negative/non-finite timestamps with a valid active onset earlier.
+    mixed = [
+        ("5.0", "1000"),
+        ("2.0", "1000"),
+        ("bad", "1000"),
+        ("inf", "1000"),
+    ]
+    assert meter_estimator.estimate_chart_meter(mixed, bpm=140.0) >= 1
+    # Ensure window grid with zero hits (nz.size == 0) via 4+ rows all after end?
+    # Note: dur = max(onset_times), so grid + 4.0 covers max(onset_times) unless
+    # dur < 4.0 (handled early) or onset_times are negative!
+    neg_rows = [
+        ("-5.0", "1000"),
+        ("-4.0", "1000"),
+        ("-3.0", "1000"),
+        ("-2.0", "1000"),
+        ("5.0", "0000"),
+    ]
+    assert meter_estimator.estimate_chart_meter(neg_rows, bpm=140.0) >= 1
+
+
+def test_estimate_pack_meters_nudges_prev_down_when_cheaper() -> None:
+    # Construct two charts where prev rounds UP (e.g. 5.52 -> 6) and cur is
+    # slightly denser (5.92 -> 6) so nudging prev down to 5 costs less than
+    # nudging cur up to 7 (hits lines 195-196).
+    notes_by_diff = {
+        "Easy": _make_uniform_rows(195, 180.0),
+        "Medium": _make_uniform_rows(202, 180.0),
+    }
+    meters = meter_estimator.estimate_pack_meters(notes_by_diff, bpm=140.0)
+    assert meters["Easy"] < meters["Medium"]
+    # Also scan a small offset range via direct public call to guarantee
+    # cost_prev_down <= cost_cur_up executes with strictly increasing counts.
+    best = None
+    for n1 in range(180, 260, 5):
+        m = meter_estimator.estimate_pack_meters(
+            {
+                "Easy": _make_uniform_rows(n1, 180.0),
+                "Medium": _make_uniform_rows(n1 + 1, 180.0),
+            },
+            bpm=140.0,
+        )
+        assert m["Easy"] < m["Medium"]
+        best = m
+    assert best is not None

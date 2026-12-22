@@ -117,8 +117,6 @@ def _beat_to_audio_sec(
     offset: float,
     bpms: tuple[tuple[float, float], ...],
 ) -> float:
-    if not bpms:
-        return -offset
     if beat <= bpms[0][0]:
         return -offset + (beat - bpms[0][0]) * (60.0 / bpms[0][1])
     t = -offset
@@ -142,8 +140,6 @@ def _parse_bgchanges(
         if not line or "=" not in line:
             continue
         fields = [f.strip() for f in line.split("=")]
-        if len(fields) < 2:
-            continue
         try:
             beat = float(fields[0])
         except ValueError:

@@ -28,8 +28,6 @@ def _canonical_arrays(
     segments: TimingLadder,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Validate and unpack canonical ``TimingSegment`` sequence into float64 arrays."""
-    if not segments:
-        raise ValueError("bpm_segments must be non-empty")
     sb = np.empty((len(segments),), dtype=np.float64)
     st = np.empty((len(segments),), dtype=np.float64)
     bp = np.empty((len(segments),), dtype=np.float64)
@@ -251,9 +249,8 @@ def upsample_rhythm_bits(
     if stride < 1:
         stride = 1
     for index in range(0, n_slots, stride):
-        source = int(index / step)
-        if source < len(values):
-            out[index] = float(values[source])
+        source = min(len(values) - 1, int(index / step))
+        out[index] = float(values[source])
     return out
 
 
@@ -274,8 +271,6 @@ def slot_index(fractional_beat: float, n_slots: int = constants.N_SLOTS) -> int:
         raise ValueError(f"n_slots must be at least 1, got {n_slots}")
     adjusted = float(fractional_beat) + 1e-9
     frac = adjusted - np.floor(adjusted)
-    if frac < 0.0:
-        frac += 1.0
     return int(np.floor(frac * n_slots + 1e-9)) % n_slots
 
 
@@ -315,8 +310,6 @@ def times_to_slot_matrix(
         beat_idx = int(np.floor(beat + 1e-9))
         if beat_idx < 0:
             continue
-        if beat_idx >= n_beats:
-            beat_idx = n_beats - 1
         slots[beat_idx, slot_index(beat, n_slots=n_slots)] = 1.0
     return slots
 

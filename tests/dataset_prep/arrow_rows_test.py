@@ -134,3 +134,55 @@ class ArrowRowsTest(unittest.TestCase):
             ),
         ]
         self.assertIsNone(arrow_rows.build_arrow_row(beat_notes))
+
+    def test_encode_timed_chart_rows_with_rolls_and_attack_note(self):
+        timed_notes = [
+            simfile_parser.TimedNote(
+                time=1.0,
+                note=simfile_parser.Note(
+                    beat=fractions.Fraction(1),
+                    column=0,
+                    note_type=simfile_parser.NoteType.HOLD_HEAD,
+                ),
+            ),
+            simfile_parser.TimedNote(
+                time=1.0,
+                note=simfile_parser.Note(
+                    beat=fractions.Fraction(1),
+                    column=0,
+                    note_type=simfile_parser.NoteType.ROLL_HEAD,
+                ),
+            ),
+            simfile_parser.TimedNote(
+                time=1.0,
+                note=simfile_parser.Note(
+                    beat=fractions.Fraction(1),
+                    column=1,
+                    note_type=simfile_parser.NoteType.HOLD_HEAD,
+                ),
+            ),
+            simfile_parser.TimedNote(
+                time=1.0,
+                note=simfile_parser.Note(
+                    beat=fractions.Fraction(1),
+                    column=1,
+                    note_type=simfile_parser.NoteType.HOLD_HEAD,
+                ),
+            ),
+            simfile_parser.TimedNote(
+                time=2.0,
+                note=simfile_parser.Note(
+                    beat=fractions.Fraction(2),
+                    column=2,
+                    note_type=simfile_parser.NoteType.ATTACK,
+                ),
+            ),
+        ]
+        times_sec, rows, codes, roll_heads, stats = (
+            arrow_rows.encode_timed_chart_rows_with_rolls(timed_notes)
+        )
+        self.assertEqual(times_sec, [1.0])
+        self.assertEqual(rows, ["2200"])
+        self.assertEqual(codes, [int("2200", 4)])
+        self.assertEqual(roll_heads, [[0, 1]])
+        self.assertEqual(stats.beats_dropped_empty, 1)

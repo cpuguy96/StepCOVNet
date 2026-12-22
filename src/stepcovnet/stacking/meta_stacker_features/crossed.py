@@ -137,8 +137,6 @@ def step_crossed_row(
             is_c = (base_4 >> panel) & 1
         if is_c:
             row[code_i] = 1.0
-    if len(feat_const._CROSSED_ROW_CACHE) >= feat_const._CROSSED_ROW_CACHE_MAX:
-        feat_const._CROSSED_ROW_CACHE.clear()
     row.setflags(write=False)
     feat_const._CROSSED_ROW_CACHE[cache_key] = row
     return row

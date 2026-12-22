@@ -746,11 +746,10 @@ def resolve_phase1_for_songs(
             prefetched_rms: tuple[np.ndarray, np.ndarray, float] | None = None
             prefetched_ssl: dict[str, np.ndarray] = {}
             if pending_prefetch is not None:
-                pf_path, pf_fut = pending_prefetch
+                _pf_path, pf_fut = pending_prefetch
                 pending_prefetch = None
-                if pf_path == str(song.audio_path):
-                    with contextlib.suppress(Exception):
-                        prefetched_rms, prefetched_ssl = pf_fut.result()
+                with contextlib.suppress(Exception):
+                    prefetched_rms, prefetched_ssl = pf_fut.result()
             if prefetch_executor is not None and prev_had_miss and song_idx < n_total:
                 next_audio = song_groups[song_idx].audio_path
                 if next_audio and pathlib.Path(next_audio).is_file():

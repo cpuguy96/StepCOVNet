@@ -379,7 +379,6 @@ def decode_pack_arrows_for_onsets(
         ]
         # Deduplicate chart construction across members sharing audio keys, seeds, and sweeps.
         chart_obj_cache: dict[tuple[Any, ...], Any] = {}
-        onsets_bytes_by_idx: dict[int, bytes] = {}
         band_groups: dict[str, list[int]] = {}
         for orig_idx in non_empty_indices:
             band_groups.setdefault(resolved_bands[orig_idx], []).append(orig_idx)
@@ -400,11 +399,7 @@ def decode_pack_arrows_for_onsets(
                             if audio_paths is not None
                             else audio_path
                         )
-                        if orig_idx not in onsets_bytes_by_idx:
-                            onsets_bytes_by_idx[orig_idx] = norm_specs[orig_idx][
-                                0
-                            ].tobytes()
-                        obytes = onsets_bytes_by_idx[orig_idx]
+                        obytes = norm_specs[orig_idx][0].tobytes()
                         hp_arr = cal_s1_holds[orig_idx]
                         he_arr = norm_s1_hold_ends[orig_idx]
                         jp_arr = norm_s1_jumps[orig_idx]

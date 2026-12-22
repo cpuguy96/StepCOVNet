@@ -100,6 +100,92 @@ class CacheTest(unittest.TestCase):
         self.assertEqual(len(transposed), 1)
         self.assertEqual(len(transposed[0]), 2)
 
+    def test_try_load_cached_mismatch_and_k4_modes(self) -> None:
+        exp = config.SelectionExperimentConfig(
+            dataset=config.SelectionDatasetConfig(
+                training_index_path="idx.json",
+                audio_feature_type=constants.AUDIO_TYPE_NONE,
+                context_len=6,
+            ),
+            model=config.SelectionModelConfig(
+                model_type=constants.MODEL_TYPE_DDC,
+                lstm_units=8,
+                lstm_layers=1,
+            ),
+            run=config.SelectionRunConfig(),
+        )
+        ch = _toy_chart(n_steps=4)
+        ch2 = _toy_chart("s2", n_steps=4)
+        arr = np.zeros((4, constants.N_ARROW_CLASSES), dtype=np.float32)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            p_len = root / "len.npz"
+            cache.save_cached_model_logits(p_len, [arr])
+            self.assertIsNone(cache.try_load_cached_model_logits(p_len, [ch, ch2]))
+
+            p_key = root / "key.npz"
+            np.savez(p_key, wrong=arr)
+            self.assertIsNone(cache.try_load_cached_model_logits(p_key, [ch]))
+
+            p_shape = root / "shape.npz"
+            np.savez(
+                p_shape, c0=np.zeros((2, constants.N_ARROW_CLASSES), dtype=np.float32)
+            )
+            self.assertIsNone(cache.try_load_cached_model_logits(p_shape, [ch]))
+
+            p_bad = root / "bad.npz"
+            p_bad.write_bytes(b"not-a-valid-npz")
+            self.assertIsNone(cache.try_load_cached_model_logits(p_bad, [ch]))
+
+            mdl = models.build_selection_model(exp).eval()
+            s_out, k4_out = cache.collect_single_model_chart_logits(
+                mdl,
+                exp,
+                [ch],
+                blend_mode="logits",
+                device=torch.device("cpu"),
+                k4_tta=True,
+                return_single_view=True,
+                eval_chart_batch_size=4,
+            )
+            self.assertIsNotNone(s_out)
+            self.assertIsNotNone(k4_out)
+
+            s_only, k4_only = cache.collect_single_model_chart_logits(
+                mdl,
+                exp,
+                [ch],
+                blend_mode="logits",
+                device=torch.device("cpu"),
+                k4_tta=True,
+                return_single_view=False,
+                eval_chart_batch_size=4,
+            )
+            self.assertIsNone(s_only)
+            self.assertIsNotNone(k4_only)
+
+            from unittest import mock
+
+            meta_mdl = torch.nn.Linear(1, 1, device="meta")
+            with (
+                mock.patch.object(meta_mdl, "to", autospec=True) as mock_to,
+                mock.patch.object(
+                    cache.evaluation,
+                    "predict_charts_logits_batched",
+                    return_value=[arr],
+                    autospec=True,
+                ),
+            ):
+                cache.collect_single_model_chart_logits(
+                    meta_mdl,
+                    exp,
+                    [ch],
+                    blend_mode="logits",
+                    device=torch.device("cpu"),
+                )
+            self.assertEqual(mock_to.call_count, 2)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -110,6 +110,19 @@ class ArrowDistributionMatchMetricTest(unittest.TestCase):
         metric_256.update_state(y_true, _NoFloatLogitsTensor(y_pred))
         self.assertAlmostEqual(float(metric_256.result()), 1.0, places=5)
 
+    def test_torch_non_long_y_true_and_all_padding(self):
+        import torch
+
+        metric_256 = metrics.ArrowDistributionMatchMetric()
+        y_true_i32 = torch.tensor([[1, 2, 0]], dtype=torch.int32)
+        y_pred = _one_hot_pred(1, 3, 256, np.array([[1, 2, 0]]))
+        metric_256.update_state(y_true_i32, y_pred)
+        self.assertAlmostEqual(float(metric_256.result()), 1.0, places=5)
+
+        metric_pad = metrics.ArrowDistributionMatchMetric()
+        metric_pad.update_state(torch.zeros((1, 2), dtype=torch.long), y_pred[:, :2, :])
+        self.assertEqual(float(np.sum(metric_pad.true_counts)), 0.0)
+
 
 class ArrowNoteKindDistributionMetricTest(unittest.TestCase):
     """Arrow codes: 0=empty, 1=0001 single, 5=0011 chord, 2=0002 hold_start, 3=0003 hold_end, 11=0023 hold_both."""

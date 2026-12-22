@@ -184,10 +184,6 @@ class LazyMertBeatCache(ssl_cache.BoundedArrayLruCache):
             loaded = loader()
             loaded.setflags(write=False)
             with self._lock:
-                existing = self._cache.get(song_key)
-                if existing is not None:
-                    self._cache.move_to_end(song_key)
-                    return existing
                 self._cache[song_key] = loaded
                 while len(self._cache) > self._max_songs:
                     _, ev_arr = self._cache.popitem(last=False)
@@ -472,8 +468,7 @@ def list_split_sources(
                 for e in entries
             }
             remaining_songs = max(0, remaining_songs - len(unique_songs))
-        if entries:
-            results.append((root, entries))
+        results.append((root, entries))
     if not results:
         raise ValueError(
             f"no {split} rows in {dataset_config.training_index_path}"

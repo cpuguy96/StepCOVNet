@@ -68,8 +68,7 @@ def ensure_gpu_meta_buffers(
                 (len(self._gpu_fam_groups), self.n_models), dtype=np.float32
             )
             for fi, grp in enumerate(self._gpu_fam_groups):
-                if grp:
-                    fw_np[fi, grp] = 1.0 / float(len(grp))
+                fw_np[fi, grp] = 1.0 / float(len(grp))
             self._gpu_fam_weights = torch.from_numpy(fw_np).to(device=target_dev)
         else:
             self._gpu_fam_weights = None

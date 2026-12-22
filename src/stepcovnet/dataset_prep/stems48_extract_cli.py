@@ -21,8 +21,6 @@ from stepcovnet.dataset_prep import (
 from stepcovnet.dataset_prep import models as prep_models
 from stepcovnet.slot48 import stems48
 
-_AUDIO_EXTENSIONS = (".ogg", ".wav", ".mp3", ".flac")
-
 
 def _build_parser() -> argparse.ArgumentParser:
     """Build CLI argument parser for 48-slot 4-stem sidecar extraction."""

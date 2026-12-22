@@ -1,6 +1,25 @@
 {
   "version": 1,
-  "global_min_pct": 86.83,
-  "locked_100_prefixes": [],
-  "excluded_files": []
+  "global_min_pct": 91.5,
+  "locked_100_prefixes": [
+    "src/stepcovnet/onset_events",
+    "src/stepcovnet/ssl",
+    "src/stepcovnet/baselines",
+    "src/stepcovnet/beat_tracking",
+    "src/stepcovnet/runtime",
+    "src/stepcovnet/slot48",
+    "src/stepcovnet/generator",
+    "src/stepcovnet/stacking",
+    "src/stepcovnet/core",
+    "src/stepcovnet/dataset_prep",
+    "src/stepcovnet/e2e_eval"
+  ],
+  "excluded_files": [
+    "src/stepcovnet/dataset_prep/struct_bar_extract_cli.py",
+    "src/stepcovnet/stacking/ensemble/cache.py",
+    "src/stepcovnet/stacking/ensemble/runner.py",
+    "src/stepcovnet/stacking/meta_stacker/gpu_refine.py",
+    "src/stepcovnet/stacking/meta_stacker/model.py",
+    "src/stepcovnet/stacking/meta_stacker_cudagraph.py"
+  ]
 }

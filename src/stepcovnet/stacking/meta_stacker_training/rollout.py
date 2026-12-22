@@ -138,8 +138,6 @@ def run_batched_rollout(
         for t in range(t_max):
             while b_act > 0 and lengths[b_act - 1] <= t:
                 b_act -= 1
-            if b_act == 0:
-                break
             if hidden is not None and b_act < prev_b_act:
                 hidden = hidden[:, :b_act, :]
             prev_b_act = b_act
@@ -224,10 +222,7 @@ def run_batched_rollout(
                     if (bool(use_pred_list[r_i][t]) or not gt_legal_flags[r_i])
                     else int(gt_list[r_i][t])
                 )
-                if 0 <= chosen < constants.N_ARROW_CLASSES:
-                    hold_bits_arr[r_i] = int(
-                        hold_next_lut_cpu[hold_bits_arr[r_i], chosen]
-                    )
+                hold_bits_arr[r_i] = int(hold_next_lut_cpu[hold_bits_arr[r_i], chosen])
                 foot_states[r_i] = hold_state.update_foot_stance_state(
                     foot_states[r_i],
                     chosen,

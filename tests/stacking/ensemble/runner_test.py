@@ -87,6 +87,121 @@ class RunnerTest(unittest.TestCase):
             self.assertTrue(callable(runner.evaluate_selection_ensemble))
             self.assertFalse(p1.exists() and p2.exists())
 
+    def test_evaluate_selection_ensemble_validation_cache_k4_and_freerun(self) -> None:
+        exp = config.SelectionExperimentConfig(
+            dataset=config.SelectionDatasetConfig(
+                training_index_path="idx.json",
+                audio_feature_type=constants.AUDIO_TYPE_NONE,
+                context_len=6,
+            ),
+            model=config.SelectionModelConfig(
+                model_type=constants.MODEL_TYPE_DDC,
+                lstm_units=8,
+                lstm_layers=1,
+            ),
+            run=config.SelectionRunConfig(),
+        )
+        ch1 = _toy_chart("s1", 4)
+        ch2 = _toy_chart("s2", 4)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            p1 = root / "m1.pt"
+            p2 = root / "m2.pt"
+            m1 = models.build_selection_model(exp).eval()
+            m2 = models.build_selection_model(exp).eval()
+            models.save_selection_checkpoint(m1, exp, p1, extra={"epoch": 1})
+            models.save_selection_checkpoint(m2, exp, p2, extra={"epoch": 1})
+
+            for kwargs, msg in (
+                ({"cache_logits_only": True}, "cache_logits_only"),
+                ({"knn_cache_lam": 1.5}, "knn_cache_lam"),
+                ({"meta_router_prob_temp_alpha": 1.5}, "meta_router_prob_temp_alpha"),
+                ({"meta_router_bias_l2": -1.0}, "meta_router_bias_l2"),
+                ({"meta_router_hier_blend": 2.0}, "meta_router_hier_blend"),
+                ({"knn_k": 0}, "knn_k"),
+                ({"knn_temp": 0.0}, "knn_temp"),
+                ({"top16_cand_stacker": "bad"}, "top16_cand_stacker"),
+                ({"top16_cand_hgb_mode": "bad"}, "top16_cand_hgb_mode"),
+                ({"top16_cand_hgb_weight": 2.0}, "top16_cand_hgb_weight"),
+                ({"top16_cand_mlp_hidden": 0}, "top16_cand_mlp_hidden"),
+                ({"top16_cand_seq_dim": 0}, "top16_cand_seq_dim"),
+                ({"rich_router_feature_version": 9}, "rich_router_feature_version"),
+            ):
+                with self.assertRaisesRegex(ValueError, msg):
+                    runner.evaluate_selection_ensemble(
+                        [p1, p2], split="val", device="cpu", **kwargs
+                    )
+
+            from unittest import mock
+
+            cache_dir = root / "cache"
+            with mock.patch.object(
+                runner.datasets,
+                "load_selection_split",
+                return_value=[ch1, ch2],
+                autospec=True,
+            ):
+                rep_cache = runner.evaluate_selection_ensemble(
+                    [p1, p2],
+                    split="val",
+                    device="cpu",
+                    logits_cache_dir=str(cache_dir),
+                    cache_logits_only=True,
+                    k4_tta=True,
+                )
+                self.assertEqual(rep_cache["n_cached_written"], 4)
+                rep_hit = runner.evaluate_selection_ensemble(
+                    [p1, p2],
+                    split="val",
+                    device="cpu",
+                    logits_cache_dir=str(cache_dir),
+                    k4_tta=True,
+                    oof_temperature=True,
+                    oof_causal_song_cal=True,
+                    oof_meta_router=True,
+                    top16_cand_stacker="lin",
+                    top16_cand_mlp_epochs=1,
+                    include_freerun=True,
+                )
+            self.assertIn("eval", rep_hit)
+            self.assertIn("k4_tta", rep_hit)
+            self.assertIn("k4_tta_oof_meta_router", rep_hit)
+            self.assertIn("freerun_constrained", rep_hit)
+
+            # Empty chart inside freerun skips prediction cleanly; 16 charts hits gc.collect().
+            ch0 = _toy_chart("s_empty", 0)
+            sixteen = [_toy_chart(f"s_{i}", 2) for i in range(16)]
+            with mock.patch.object(
+                runner.datasets,
+                "load_selection_split",
+                return_value=[ch0, ch1],
+                autospec=True,
+            ):
+                rep_fr = runner.evaluate_selection_ensemble(
+                    [p1, p2],
+                    split="val",
+                    device="cpu",
+                    include_freerun=True,
+                    k4_tta=True,
+                    k4_tta_only=True,
+                )
+            with mock.patch.object(
+                runner.datasets,
+                "load_selection_split",
+                return_value=sixteen,
+                autospec=True,
+            ):
+                rep_gc = runner.evaluate_selection_ensemble(
+                    [p1, p2],
+                    split="val",
+                    device="cpu",
+                    include_freerun=False,
+                )
+            self.assertIn("eval", rep_gc)
+            self.assertIn("k4_tta", rep_fr)
+            self.assertNotIn("eval", rep_fr)
+            self.assertIn("freerun_constrained", rep_fr)
+
 
 if __name__ == "__main__":
     unittest.main()

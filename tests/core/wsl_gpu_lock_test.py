@@ -81,6 +81,124 @@ class WslGpuLockTest(unittest.TestCase):
             wsl_gpu_lock._release_registered_lock()
         self.assertIsNone(wsl_gpu_lock.read_lock())
 
+    def test_corrupt_stale_cross_platform_and_race_branches(self) -> None:
+        from stepcovnet.core import wsl_gpu
+
+        # Corrupt / non-dict lock files are treated as unreadable.
+        self._lock_path.parent.mkdir(parents=True, exist_ok=True)
+        self._lock_path.write_text("{bad json", encoding="utf-8")
+        self.assertIsNone(wsl_gpu_lock.read_lock())
+        self.assertFalse(wsl_gpu_lock.clear_stale_lock())
+        with self.assertRaises(RuntimeError):
+            wsl_gpu_lock.assert_gpu_lock_available()
+        self._lock_path.write_text("[1, 2, 3]", encoding="utf-8")
+        self.assertIsNone(wsl_gpu_lock.read_lock())
+        self._lock_path.unlink()
+
+        # Cross-platform pid checks (invalid pid, win32 holder on linux/win32, linux holder on win32).
+        self._lock_path.write_text(
+            '{"job":"old","pid":0,"platform":"linux","started_at":"t"}\n',
+            encoding="utf-8",
+        )
+        self.assertTrue(wsl_gpu_lock.clear_stale_lock())
+        self._lock_path.write_text(
+            '{"job":"old","pid":99999999,"platform":"linux","started_at":"t"}\n',
+            encoding="utf-8",
+        )
+        self.assertTrue(wsl_gpu_lock.clear_stale_lock())
+        self._lock_path.write_text(
+            '{"job":"win","pid":123,"platform":"win32","started_at":"t"}\n',
+            encoding="utf-8",
+        )
+        with mock.patch.object(
+            wsl_gpu, "is_windows", return_value=False, autospec=True
+        ):
+            self.assertFalse(wsl_gpu_lock.clear_stale_lock())
+        with (
+            mock.patch.object(wsl_gpu, "is_windows", return_value=True, autospec=True),
+            mock.patch.object(os, "kill", side_effect=OSError("gone"), autospec=True),
+        ):
+            self.assertTrue(wsl_gpu_lock.clear_stale_lock())
+        self._lock_path.write_text(
+            '{"job":"win","pid":123,"platform":"win32","started_at":"t"}\n',
+            encoding="utf-8",
+        )
+        with (
+            mock.patch.object(wsl_gpu, "is_windows", return_value=True, autospec=True),
+            mock.patch.object(os, "kill", autospec=True),
+        ):
+            self.assertFalse(wsl_gpu_lock.clear_stale_lock())
+        self._lock_path.write_text(
+            '{"job":"lin","pid":123,"platform":"linux","started_at":"t"}\n',
+            encoding="utf-8",
+        )
+        with (
+            mock.patch.object(wsl_gpu, "is_windows", return_value=True, autospec=True),
+            mock.patch.object(
+                wsl_gpu, "wsl_pid_is_alive", return_value=False, autospec=True
+            ),
+        ):
+            self.assertTrue(wsl_gpu_lock.clear_stale_lock())
+
+        # Unlink failure in clear_stale_lock returns False.
+        self._lock_path.write_text(
+            '{"job":"old","pid":0,"platform":"linux","started_at":"t"}\n',
+            encoding="utf-8",
+        )
+        with mock.patch.object(
+            pathlib.Path, "unlink", side_effect=OSError("busy"), autospec=True
+        ):
+            self.assertFalse(wsl_gpu_lock.clear_stale_lock())
+        self._lock_path.unlink(missing_ok=True)
+
+        # Force flag bypasses live lock check.
+        wsl_gpu_lock.acquire_gpu_lock("holder")
+        try:
+            wsl_gpu_lock.assert_gpu_lock_available(force=True)
+            # release_gpu_lock ignores mismatched pid / job.
+            with mock.patch.object(os, "getpid", return_value=1, autospec=True):
+                wsl_gpu_lock.release_gpu_lock("holder")
+            self.assertTrue(self._lock_path.is_file())
+            wsl_gpu_lock.release_gpu_lock("other_job")
+            self.assertTrue(self._lock_path.is_file())
+        finally:
+            wsl_gpu_lock.release_gpu_lock("holder")
+        wsl_gpu_lock.release_gpu_lock("none")
+
+        # FileExistsError race retry (busy vs cleared) via public os.open hook.
+        orig_open = os.open
+
+        def _exists_then_busy(path: str, flags: int, *args: int) -> int:
+            self._lock_path.write_text(
+                f'{{"job":"racer","pid":{os.getpid()},"platform":"linux","started_at":"t"}}\n',
+                encoding="utf-8",
+            )
+            raise FileExistsError("race")
+
+        with (
+            mock.patch.object(os, "open", side_effect=_exists_then_busy, autospec=True),
+            self.assertRaises(RuntimeError),
+        ):
+            wsl_gpu_lock.acquire_gpu_lock("me")
+        self._lock_path.unlink(missing_ok=True)
+
+        calls = {"n": 0}
+
+        def _race_then_succeed(path: str, flags: int, *args: int) -> int:
+            calls["n"] += 1
+            if calls["n"] == 1:
+                raise FileExistsError("transient")
+            return orig_open(path, flags, *args)
+
+        with mock.patch.object(
+            os, "open", side_effect=_race_then_succeed, autospec=True
+        ):
+            wsl_gpu_lock.acquire_gpu_lock("me")
+        self.assertEqual(calls["n"], 2)
+
+        # Calling registered release when no lock is registered is a safe no-op.
+        wsl_gpu_lock._release_registered_lock()
+
 
 if __name__ == "__main__":
     unittest.main()

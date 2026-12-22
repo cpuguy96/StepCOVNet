@@ -352,9 +352,7 @@ def build_canonical_timing_segments(
                 max_t = max(max_t, t1)
             continue
         if b1 <= b0 + 1e-12:
-            max_t = max(max_t, t0)
-            if math.isfinite(t1):
-                max_t = max(max_t, t1)
+            max_t = max(max_t, t0, t1)
             continue
         if not math.isfinite(b1):
             if t0 < max_t - 1e-12:

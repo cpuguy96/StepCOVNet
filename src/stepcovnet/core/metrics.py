@@ -13,14 +13,6 @@ _N_NOTE_KINDS = 6
 _EPS = 1e-7
 
 
-def _to_tensor(
-    value: torch.Tensor | np.ndarray | Any, dtype: torch.dtype
-) -> torch.Tensor:
-    if isinstance(value, torch.Tensor):
-        return value.to(dtype=dtype)
-    return torch.as_tensor(np.asarray(value), dtype=dtype)
-
-
 def _build_arrow_note_kind_table() -> torch.Tensor:
     """Build lookup table mapping arrow code (0..255) to note kind (0..5)."""
     table: list[int] = []
@@ -42,10 +34,8 @@ def _build_arrow_note_kind_table() -> torch.Tensor:
             kind = 4
         elif n1 == 1:
             kind = 1
-        elif n1 >= 2:
-            kind = 2
         else:
-            kind = 0
+            kind = 2
         table.append(kind)
     return torch.tensor(table, dtype=torch.long)
 

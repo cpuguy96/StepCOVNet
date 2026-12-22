@@ -1080,3 +1080,529 @@ def test_eval_e2e_cli_s1_hold_end_flags_and_roundtrip() -> None:
             captured_kw["s1_hold_end_probs"][0],
             np.array([0.8, 0.9, 0.4, 0.7], dtype=np.float32),
         )
+
+
+def test_cli_remaining_branches(capsys: pytest.CaptureFixture[str]) -> None:
+    from stepcovnet.e2e_eval import cli, stage1_cache, watchdog
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = pathlib.Path(tmp)
+        idx_path = e2e_eval_test._write_temp_manifest(
+            root,
+            manifest_name="training_index.json",
+            songs=[
+                (
+                    "pack_a",
+                    "song_alpha",
+                    [
+                        (
+                            "challenge",
+                            10,
+                            [0.5, 1.0, 1.5, 2.0],
+                            ["1000", "0100", "0010", "0001"],
+                        )
+                    ],
+                )
+            ],
+        )
+        onset_ckpt = root / "s1.pt"
+        onset_ckpt.write_bytes(b"s1")
+        arrow_ckpt = root / "s2.pt"
+        arrow_ckpt.write_bytes(b"s2")
+        fake_grid = beat_tracking.BeatGrid(
+            beat_times=np.array([0.0, 0.5, 1.0, 1.5, 2.0, 2.5], dtype=np.float64),
+            downbeat_times=np.array([0.0, 2.0], dtype=np.float64),
+            bpm=120.0,
+            tracker="beat_this",
+        )
+
+        # Auto cache dir log print when resolved non-None.
+        with mock.patch.object(
+            cli,
+            "resolve_cli_cache_dir",
+            return_value=str(root / "auto_c"),
+            autospec=True,
+        ):
+            assert cli._resolve_and_log_cli_cache_dir("auto", [str(idx_path)]) == str(
+                root / "auto_c"
+            )
+        assert "Auto-using Stage-1 cache" in capsys.readouterr().out
+
+        # Non-posix default_inductor_cache_dir fallback.
+        fake_root = pathlib.Path(tmp)
+
+        class _FakePath:
+            def __init__(self, _p: str) -> None:
+                self._p = fake_root / "src" / "stepcovnet" / "e2e_eval" / "cli.py"
+
+            def resolve(self) -> pathlib.Path:
+                return self._p
+
+        with (
+            mock.patch.object(cli.os, "name", "nt"),
+            mock.patch.object(cli.pathlib, "Path", _FakePath),
+        ):
+            assert cli.default_inductor_cache_dir().endswith("torchinductor_cache")
+
+        # Empty song_groups raises ValueError.
+        with (
+            mock.patch.object(
+                stage1_inference,
+                "load_onset_model_auto",
+                return_value=object(),
+                autospec=True,
+            ),
+            mock.patch.object(
+                cli.generator,
+                "load_arrow_model_auto",
+                return_value=e2e_eval_test._tiny_arrow_wrapper(),
+                autospec=True,
+            ),
+            mock.patch.object(
+                cli.e2e_eval, "load_e2e_song_groups", return_value=[], autospec=True
+            ),
+            pytest.raises(ValueError, match="No valid songs"),
+        ):
+            cli.main(
+                [
+                    "--training_index_paths",
+                    str(idx_path),
+                    "--onset_model_path",
+                    str(onset_ckpt),
+                    "--arrow_model_path",
+                    str(arrow_ckpt),
+                ]
+            )
+
+        # Weight int8 packing for both single wrapper and ensemble wrapper.
+        w_single = e2e_eval_test._tiny_arrow_wrapper()
+        w_ens = type("_Ens", (), {"members": (w_single,)})()
+        with (
+            mock.patch.object(
+                stage1_inference,
+                "load_onset_model_auto",
+                return_value=object(),
+                autospec=True,
+            ),
+            mock.patch.object(
+                cli.generator,
+                "load_arrow_model_auto",
+                return_value=w_ens,
+                autospec=True,
+            ),
+            mock.patch.object(
+                cli.weight_int8, "pack_selection_weight_int8", autospec=True
+            ) as mock_pack_int8,
+            mock.patch.object(
+                cli.e2e_eval,
+                "evaluate_e2e_pipeline",
+                return_value={
+                    "run_name": "r",
+                    "n_songs": 1,
+                    "n_charts": 1,
+                    "modes": {
+                        "e2e": {
+                            "guardrails_pass": True,
+                            "guardrail_failures": [],
+                            "e2e_score": 0.9,
+                            "ev_f1_20ms": 0.9,
+                            "ev_f1_50ms": 0.9,
+                            "matched_note_kind_acc": 0.9,
+                            "matched_k4_arrow_acc": 0.9,
+                            "arrow_dist_match": 0.9,
+                            "style_match": 0.9,
+                            "density_ratio": 1.0,
+                            "n_violations": 0,
+                            "pack_monotonicity_rate": 1.0,
+                            "sec_per_song": 1.0,
+                        }
+                    },
+                },
+                autospec=True,
+            ),
+        ):
+            assert (
+                cli.main(
+                    [
+                        "--training_index_paths",
+                        str(idx_path),
+                        "--onset_model_path",
+                        str(onset_ckpt),
+                        "--arrow_model_path",
+                        str(arrow_ckpt),
+                        "--selection_weight_int8",
+                    ]
+                )
+                == 0
+            )
+            mock_pack_int8.assert_called_once()
+        with (
+            mock.patch.object(
+                stage1_inference,
+                "load_onset_model_auto",
+                return_value=object(),
+                autospec=True,
+            ),
+            mock.patch.object(
+                cli.generator,
+                "load_arrow_model_auto",
+                return_value=w_single,
+                autospec=True,
+            ),
+            mock.patch.object(
+                cli.weight_int8, "pack_selection_weight_int8", autospec=True
+            ) as mock_pack_int8_s,
+            mock.patch.object(
+                cli.e2e_eval,
+                "evaluate_e2e_pipeline",
+                return_value={
+                    "run_name": "r",
+                    "n_songs": 1,
+                    "n_charts": 1,
+                    "modes": {
+                        "e2e": {
+                            "guardrails_pass": True,
+                            "guardrail_failures": [],
+                            "e2e_score": 0.9,
+                            "ev_f1_20ms": 0.9,
+                            "ev_f1_50ms": 0.9,
+                            "matched_note_kind_acc": 0.9,
+                            "matched_k4_arrow_acc": 0.9,
+                            "arrow_dist_match": 0.9,
+                            "style_match": 0.9,
+                            "density_ratio": 1.0,
+                            "n_violations": 0,
+                            "pack_monotonicity_rate": 1.0,
+                            "sec_per_song": 1.0,
+                        }
+                    },
+                },
+                autospec=True,
+            ),
+        ):
+            assert (
+                cli.main(
+                    [
+                        "--training_index_paths",
+                        str(idx_path),
+                        "--onset_model_path",
+                        str(onset_ckpt),
+                        "--arrow_model_path",
+                        str(arrow_ckpt),
+                        "--selection_weight_int8",
+                    ]
+                )
+                == 0
+            )
+            mock_pack_int8_s.assert_called_once()
+
+        # selection_weight_int8 with arrow_model having neither members nor model.
+        with (
+            mock.patch.object(
+                stage1_inference,
+                "load_onset_model_auto",
+                return_value=object(),
+                autospec=True,
+            ),
+            mock.patch.object(
+                cli.generator,
+                "load_arrow_model_auto",
+                return_value=object(),
+                autospec=True,
+            ),
+            mock.patch.object(
+                cli.e2e_eval,
+                "evaluate_e2e_pipeline",
+                return_value={
+                    "run_name": "r",
+                    "n_songs": 1,
+                    "n_charts": 1,
+                    "modes": {
+                        "e2e": {
+                            "guardrails_pass": True,
+                            "guardrail_failures": [],
+                            "e2e_score": 0.9,
+                            "ev_f1_20ms": 0.9,
+                            "ev_f1_50ms": 0.9,
+                            "matched_note_kind_acc": 0.9,
+                            "matched_k4_arrow_acc": 0.9,
+                            "arrow_dist_match": 0.9,
+                            "style_match": 0.9,
+                            "density_ratio": 1.0,
+                            "n_violations": 0,
+                            "pack_monotonicity_rate": 1.0,
+                            "sec_per_song": 1.0,
+                        }
+                    },
+                },
+                autospec=True,
+            ),
+        ):
+            assert (
+                cli.main(
+                    [
+                        "--training_index_paths",
+                        str(idx_path),
+                        "--onset_model_path",
+                        str(onset_ckpt),
+                        "--arrow_model_path",
+                        str(arrow_ckpt),
+                        "--selection_weight_int8",
+                    ]
+                )
+                == 0
+            )
+
+        # CUDA offload/restore in both sweep and single-run paths with slot probs.
+        import torch
+
+        sweep_cfg = root / "sw.json"
+        sweep_cfg.write_text(
+            json.dumps([{"selection_s1_slot_prob_gate": 0.7}]), encoding="utf-8"
+        )
+        rep = {
+            "run_name": "sw_0",
+            "n_songs": 1,
+            "n_charts": 1,
+            "modes": {
+                "e2e": {
+                    "guardrails_pass": True,
+                    "guardrail_failures": [],
+                    "e2e_score": 0.9,
+                    "ev_f1_20ms": 0.9,
+                    "ev_f1_50ms": 0.9,
+                    "matched_note_kind_acc": 0.9,
+                    "matched_k4_arrow_acc": 0.9,
+                    "arrow_dist_match": 0.9,
+                    "style_match": 0.9,
+                    "density_ratio": 1.0,
+                    "n_violations": 0,
+                    "pack_monotonicity_rate": 1.0,
+                    "sec_per_song": 1.0,
+                }
+            },
+        }
+        with (
+            mock.patch.object(
+                cli.runtime,
+                "resolve_device",
+                return_value=torch.device("cuda", 0),
+                autospec=True,
+            ),
+            mock.patch.object(
+                stage1_inference,
+                "load_onset_model_auto",
+                return_value=object(),
+                autospec=True,
+            ),
+            mock.patch.object(
+                cli.generator,
+                "load_arrow_model_auto",
+                return_value=w_single,
+                autospec=True,
+            ),
+            mock.patch.object(
+                cli.stage_helpers,
+                "set_arrow_model_device",
+                return_value=True,
+                autospec=True,
+            ) as mock_set_dev,
+            mock.patch.object(
+                watchdog, "release_cuda_stage_cache", autospec=True
+            ) as mock_rel_cuda,
+            mock.patch.object(
+                cli.beat_tracking,
+                "estimate_beats",
+                return_value=fake_grid,
+                autospec=True,
+            ),
+            mock.patch.object(
+                stage1_inference,
+                "predict_itgpt_pack_from_audio",
+                return_value=({}, fake_grid),
+                autospec=True,
+            ),
+            mock.patch.object(
+                cli.e2e_eval,
+                "evaluate_e2e_decoding_sweep",
+                return_value=[rep],
+                autospec=True,
+            ),
+            mock.patch.object(
+                cli.e2e_eval, "evaluate_e2e_pipeline", return_value=rep, autospec=True
+            ),
+        ):
+            assert (
+                cli.main(
+                    [
+                        "--training_index_paths",
+                        str(idx_path),
+                        "--onset_model_path",
+                        str(onset_ckpt),
+                        "--arrow_model_path",
+                        str(arrow_ckpt),
+                        "--sweep_config",
+                        str(sweep_cfg),
+                        "--device",
+                        "cuda",
+                    ]
+                )
+                == 0
+            )
+            assert (
+                cli.main(
+                    [
+                        "--training_index_paths",
+                        str(idx_path),
+                        "--onset_model_path",
+                        str(onset_ckpt),
+                        "--arrow_model_path",
+                        str(arrow_ckpt),
+                        "--selection_s1_slot_prob_gate",
+                        "0.7",
+                        "--device",
+                        "cuda",
+                    ]
+                )
+                == 0
+            )
+            assert mock_set_dev.call_count == 4
+            assert mock_rel_cuda.call_count == 2
+            mock_set_dev.return_value = False
+            assert (
+                cli.main(
+                    [
+                        "--training_index_paths",
+                        str(idx_path),
+                        "--onset_model_path",
+                        str(onset_ckpt),
+                        "--arrow_model_path",
+                        str(arrow_ckpt),
+                        "--sweep_config",
+                        str(sweep_cfg),
+                        "--device",
+                        "cuda",
+                    ]
+                )
+                == 0
+            )
+            assert (
+                cli.main(
+                    [
+                        "--training_index_paths",
+                        str(idx_path),
+                        "--onset_model_path",
+                        str(onset_ckpt),
+                        "--arrow_model_path",
+                        str(arrow_ckpt),
+                        "--selection_s1_slot_prob_gate",
+                        "0.7",
+                        "--device",
+                        "cuda",
+                    ]
+                )
+                == 0
+            )
+
+        # _resolve_slot_probs_for_cli: cache HITs, cached onsets + missing slot probs,
+        # and oracle_grid mode (no save_grid).
+        groups = e2e_eval.load_e2e_song_groups([str(idx_path)], split="val")
+        song = groups[0]
+        c_dir = root / "sp_cache"
+        cache = stage1_cache.E2eStage1Cache(c_dir, onset_fingerprint="fp")
+        cache.save_grid(
+            fake_grid,
+            song_key=song.song_key,
+            beat_mode="e2e",
+            beat_tracker="auto",
+            snap_beats=True,
+        )
+        ch = song.charts[0]
+        cache.save_onsets(
+            np.array([0.5, 1.0], dtype=np.float64),
+            song_key=song.song_key,
+            difficulty=ch.difficulty,
+            meter=ch.meter,
+            target_density=ch.target_density,
+            beat_mode="e2e",
+            beat_times=fake_grid.beat_times,
+        )
+        dec = e2e_eval.E2eDecodingConfig(selection_s1_slot_prob_gate=0.7)
+
+        def _fake_pack_sp(*_a: object, **kw: object) -> tuple[dict, object]:
+            kw["out_slot_probs"][f"{ch.difficulty}:{ch.meter}:0"] = np.array(
+                [0.8, 0.9], dtype=np.float32
+            )
+            return {f"{ch.difficulty}:{ch.meter}:0": np.array([0.5, 1.0])}, fake_grid
+
+        with mock.patch.object(
+            stage1_inference,
+            "predict_itgpt_pack_from_audio",
+            side_effect=_fake_pack_sp,
+            autospec=True,
+        ):
+            res1 = cli._resolve_slot_probs_for_cli(
+                [song],
+                modes=("e2e", e2e_eval.MODE_ORACLE_GRID),
+                decoding=dec,
+                onset_model=object(),
+                cache_dir=str(c_dir),
+                onset_fingerprint="fp",
+                device="cpu",
+            )
+            # Second call hits cached slot_probs cleanly.
+            res2 = cli._resolve_slot_probs_for_cli(
+                [song],
+                modes=("e2e", e2e_eval.MODE_ORACLE_GRID),
+                decoding=dec,
+                onset_model=object(),
+                cache_dir=str(c_dir),
+                onset_fingerprint="fp",
+                device="cpu",
+            )
+        assert res1[song.song_key]["e2e"][0] is not None
+        assert res2[song.song_key]["e2e"][0] is not None
+
+        # Empty sp_by_key skips save_slot_probs cleanly (and grid cache miss calls estimate_beats).
+        with (
+            mock.patch.object(
+                cli.beat_tracking,
+                "estimate_beats",
+                return_value=fake_grid,
+                autospec=True,
+            ),
+            mock.patch.object(
+                stage1_inference,
+                "predict_itgpt_pack_from_audio",
+                return_value=({}, fake_grid),
+                autospec=True,
+            ),
+        ):
+            res_empty = cli._resolve_slot_probs_for_cli(
+                [song],
+                modes=("e2e",),
+                decoding=dec,
+                onset_model=object(),
+                cache_dir=None,
+                onset_fingerprint="fp",
+                device="cpu",
+            )
+        assert res_empty[song.song_key]["e2e"] == [None]
+
+        # oracle_onsets mode misses -> does not save_onsets.
+        with mock.patch.object(
+            stage1_inference,
+            "predict_itgpt_pack_from_audio",
+            side_effect=_fake_pack_sp,
+            autospec=True,
+        ):
+            res_ora = cli._resolve_slot_probs_for_cli(
+                [song],
+                modes=(e2e_eval.MODE_ORACLE_ONSETS,),
+                decoding=dec,
+                onset_model=object(),
+                cache_dir=str(root / "ora_cache"),
+                onset_fingerprint="fp",
+                device="cpu",
+            )
+        assert res_ora[song.song_key][e2e_eval.MODE_ORACLE_ONSETS][0] is not None

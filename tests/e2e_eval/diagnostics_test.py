@@ -185,3 +185,124 @@ class DiagnosticsTest(unittest.TestCase):
             any("cuda_graph_thrashing" in w for w in thrash["warnings"]),
             thrash["warnings"],
         )
+
+    def test_check_stage1_silence_fp_multilayer_and_optional_heads(self) -> None:
+        import types
+        from unittest import mock
+
+        from stepcovnet.stage1 import inference as stage1_inference
+
+        m1 = types.SimpleNamespace(
+            n_frames_per_beat=24,
+            feature_dim=16,
+            secondary_feature_dim=4,
+            tertiary_feature_dim=2,
+            n_mert_layers=2,
+            preserve_primary_layers=True,
+            use_spectral48_transient=True,
+            use_stems48_transient=True,
+            use_spectral48_44k_transient=True,
+            use_stems48_44k_transient=True,
+            use_beat_this_activations=True,
+        )
+        m2 = types.SimpleNamespace(
+            n_frames_per_beat=24,
+            feature_dim=16,
+            secondary_feature_dim=0,
+            tertiary_feature_dim=0,
+            n_mert_layers=2,
+            preserve_primary_layers=False,
+            use_beat_this_activations=False,
+        )
+        wrapper = stage1_inference.OnsetEnsembleModelWrapper(
+            models=(m1, m2),  # type: ignore[arg-type]
+            weights=(0.5, 0.5),
+        )
+        captured: dict[str, object] = {}
+
+        def _fake_predict(*_a: object, **kw: object) -> np.ndarray:
+            captured.update(kw)
+            return np.zeros((0,), dtype=np.float64)
+
+        with (
+            mock.patch.object(
+                stage1_inference,
+                "predict_itgpt_onsets_for_mert",
+                side_effect=_fake_predict,
+                autospec=True,
+            ),
+            mock.patch.object(
+                stage1_inference,
+                "needs_beat_this_activations",
+                return_value=True,
+                autospec=True,
+            ),
+            mock.patch.object(
+                stage1_inference,
+                "single_needs_beat_this_activations",
+                return_value=False,
+                autospec=True,
+            ),
+            mock.patch.object(
+                stage1_inference,
+                "needs_stems48_transient",
+                return_value=True,
+                autospec=True,
+            ),
+            mock.patch.object(
+                stage1_inference,
+                "needs_spectral48_44k_transient",
+                return_value=True,
+                autospec=True,
+            ),
+            mock.patch.object(
+                stage1_inference,
+                "needs_stems48_44k_transient",
+                return_value=True,
+                autospec=True,
+            ),
+        ):
+            res = diagnostics.check_stage1_silence_fp(
+                wrapper,
+                s1_density_clamp_band=0.1,
+                s1_density_clamp_max_shift=0.5,
+                s1_gap4_nms_prob_cap=0.3,
+            )
+        self.assertTrue(res["passed"])
+        self.assertIn("beat_transient_56", captured)
+        self.assertIn("beat_transient_48", captured)
+        self.assertIn("beat_transient_84", captured)
+        self.assertIn("beat_act_by_n_frames", captured)
+        self.assertEqual(captured["s1_density_clamp_band"], 0.1)
+        self.assertEqual(captured["s1_gap4_nms_prob_cap"], 0.3)
+
+        # Also cover plain non-preserve multi-layer member, distinct cache_key, and
+        # two members sharing n_frames_per_beat with beat activations enabled.
+        with (
+            mock.patch.object(
+                stage1_inference,
+                "predict_itgpt_onsets_for_mert",
+                side_effect=_fake_predict,
+                autospec=True,
+            ),
+            mock.patch.object(
+                stage1_inference,
+                "needs_beat_this_activations",
+                return_value=True,
+                autospec=True,
+            ),
+            mock.patch.object(
+                stage1_inference,
+                "single_needs_beat_this_activations",
+                return_value=True,
+                autospec=True,
+            ),
+            mock.patch.object(
+                stage1_inference,
+                "resolve_member_ssl_cache_key",
+                return_value=".alt_ssl.npy",
+                autospec=True,
+            ),
+        ):
+            res2 = diagnostics.check_stage1_silence_fp(wrapper)
+        self.assertTrue(res2["passed"])

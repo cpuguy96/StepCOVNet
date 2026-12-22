@@ -188,18 +188,21 @@ def test_payload_firewall_allows_clean_id_payload() -> None:
             "training_index_paths": [
                 "data/final_data/training_index.json",
                 "data/literature_fraxtil_orig/training_index_standard.json",
+                123,
             ],
             "run_name": "inner_allpad",
         },
         "modes": {
+            "ignored_non_mapping": "not-a-dict",
             "e2e": {
                 "per_song": {
                     "itl_online_2026/1115_07_spooky_medium": {"e2e_score": 0.91},
                 },
                 "by_bundle": {"itl_online_2026": {"n_charts": 20}},
-            }
+            },
         },
     }
     ood_firewall.assert_inner_search_allowed_payload(
         payload, source="eval_e2e_allpad.json"
     )
+    ood_firewall.assert_inner_search_allowed_payload(payload)

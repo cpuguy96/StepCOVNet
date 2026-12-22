@@ -201,3 +201,31 @@ class TimingAndNotesTest(unittest.TestCase):
         )
         with self.assertRaises(ValueError):
             simfile_parser.TimingEngine(bad_start)
+
+    def test_load_simfile_path_errors(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            path = pathlib.Path(tmpdir) / "raw.ssc"
+            path.write_bytes(b"\xff\xfe\xfd")
+            with self.assertRaises(UnicodeDecodeError):
+                simfile_parser.load_simfile_path(path, encodings=("utf-8",))
+            with self.assertRaises(ValueError):
+                simfile_parser.load_simfile_path(path, encodings=())
+
+    def test_parse_simfile_text_ssc_multiple_notedata_blocks(self):
+        text = (
+            "#VERSION:0.83;\n"
+            "#TITLE:TwoCharts;\n"
+            "#DISPLAYBPM:120:180;\n"
+            "#NOTEDATA:;\n"
+            "#STEPSTYPE:dance-single;\n"
+            "#DIFFICULTY:Easy;\n"
+            "#METER:3;\n"
+            "#NOTES:\n1000\n0000\n0000\n0000\n;\n"
+            "#NOTEDATA:;\n"
+            "#STEPSTYPE:dance-single;\n"
+            "#DIFFICULTY:Hard;\n"
+            "#METER:8;\n"
+            "#NOTES:\n0100\n0000\n0000\n0000\n;\n"
+        )
+        sim = simfile_parser.parse_simfile_text(text)
+        self.assertEqual(len(sim.charts), 2)

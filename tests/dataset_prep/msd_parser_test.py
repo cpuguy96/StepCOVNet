@@ -39,3 +39,19 @@ class MsdParserModuleTest(unittest.TestCase):
         self.assertEqual(len(params), 1)
         self.assertEqual(params[0].key, "TITLE")
         self.assertEqual(params[0].value, "Truncated\\")
+
+    def test_edge_cases_lone_slash_delimiters_and_properties(self) -> None:
+        params = list(
+            msd_parser.parse_msd(
+                ":;#TITLE:a/b; // trailing comment\n",
+                strict=False,
+            )
+        )
+        self.assertEqual([(p.key, p.value) for p in params], [("TITLE", "a/b")])
+        self.assertEqual(msd_parser.MSDParameter(()).key, "")
+        self.assertEqual(msd_parser.MSDParameter(("ONLY",)).value, "")
+        bvs = msd_parser.parse_beat_values("0=120, ,4=140")
+        self.assertEqual(len(bvs), 2)
+        block = msd_parser.ParsedChartBlock(properties={"DESCRIPTION": "desc"})
+        self.assertEqual(block.description, "desc")
+        self.assertIsNone(block.notes)
