@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 import pathlib
+import sys
 import types
 from unittest import mock
 
@@ -933,12 +934,10 @@ def test_aux_disk_cache_and_core_remaining_branches(
     orig_stat = pathlib.Path.stat
 
     def _stat_raise_on_good2(self: pathlib.Path, *a: object, **kw: object):
-        if self == good_p2 and _stat_raise_on_good2.calls > 0:  # type: ignore[attr-defined]
+        if self == good_p2 and sys._getframe(1).f_code.co_name == "_load_pooled_bundle":
             raise OSError("stat fail")
-        _stat_raise_on_good2.calls += 1  # type: ignore[attr-defined]
         return orig_stat(self, *a, **kw)
 
-    _stat_raise_on_good2.calls = 0  # type: ignore[attr-defined]
     with mock.patch.object(pathlib.Path, "stat", _stat_raise_on_good2):
         assert aux_disk_cache._load_pooled_bundle(good_p2, [ch], ds_cfg) is True
     # _load_pooled_bundle with non-memmap bad array (mm is None)
