@@ -613,7 +613,7 @@ def predict_itgpt_onsets_for_mert(
     if phrase_alpha > 0.0:
         probs = phrase_consistency.apply_phrase_consistency_to_slot_probs(
             probs,
-            beat_mert,
+            beat_mert[: probs.shape[0]],
             alpha=phrase_alpha,
             sim_threshold=phrase_sim_thr,
         )

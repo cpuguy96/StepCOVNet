@@ -50,10 +50,17 @@ def test_apply_phrase_consistency_noop_and_validation() -> None:
         )
         is probs
     )
-    with pytest.raises(ValueError, match="non-empty 2D"):
+    empty_p = np.zeros((0, 4), dtype=np.float32)
+    assert (
         phrase_consistency.apply_phrase_consistency_to_slot_probs(
-            np.zeros((0, 4), dtype=np.float32),
-            np.zeros((0, 3), dtype=np.float32),
+            empty_p, np.zeros((0, 3), dtype=np.float32), alpha=0.2
+        )
+        is empty_p
+    )
+    with pytest.raises(ValueError, match="2D"):
+        phrase_consistency.apply_phrase_consistency_to_slot_probs(
+            np.zeros((4,), dtype=np.float32),
+            np.zeros((4, 3), dtype=np.float32),
             alpha=0.2,
         )
     with pytest.raises(ValueError, match="beat count"):
@@ -68,15 +75,18 @@ def test_apply_phrase_consistency_pools_only_matching_repeating_lags() -> None:
     feats = rng.normal(size=(n_beats, 2, 8)).astype(np.float32)
     # Make beats 16..19 acoustically repeat beats 0..3 (sim == 1.0).
     feats[16:20] = feats[0:4]
-    # Zero vector beat must never match anything.
+    # Zero vector, NaN, and ±inf rows must never match or emit warnings.
     feats[32] = 0.0
+    feats[33] = float("inf")
+    feats[34] = float("nan")
     feats[16] = feats[0]
-    feats[32] = 0.0
 
     probs = np.full((n_beats, 4), 0.2, dtype=np.float32)
     probs[0:4, 0] = 0.9  # strong past repeated phrase
+    probs[5, 0] = 0.0  # unmatched exact 0.0 must stay bit-exact 0.0
+    probs[5, 1] = 1.0  # unmatched exact 1.0 must stay bit-exact 1.0
+    probs[31, 0] = float("nan")  # NaN in non-matching lag must not poison beat 47
 
-    # Similarity threshold 0.99 with orthogonal random beats leaves non-matching beats untouched.
     out = phrase_consistency.apply_phrase_consistency_to_slot_probs(
         probs,
         feats,
@@ -87,9 +97,12 @@ def test_apply_phrase_consistency_pools_only_matching_repeating_lags() -> None:
     assert out.dtype == np.float32
     # Beats 16..19 get pulled upward toward logit(0.9) from logit(0.2).
     assert np.all(out[16:20, 0] > 0.5)
-    # Unmatched beats stay unchanged.
-    assert np.allclose(out[4:16], probs[4:16], atol=1e-6)
-    assert np.allclose(out[32], probs[32], atol=1e-6)
+    # Unmatched beats stay bit-exact unchanged (including exact 0.0 and 1.0).
+    assert out[5, 0] == 0.0
+    assert out[5, 1] == 1.0
+    assert np.isfinite(out[47, 0])
+    assert np.allclose(out[4:16], probs[4:16], atol=0.0)
+    assert np.allclose(out[32], probs[32], atol=0.0)
 
     # Impossible threshold -> no matches -> returns original object unchanged.
     no_match = phrase_consistency.apply_phrase_consistency_to_slot_probs(
@@ -240,12 +253,12 @@ def test_phrase_consistency_wired_in_e2e_eval_and_cache() -> None:
     assert spy_mert.call_args.kwargs["s1_phrase_consistency_alpha"] == 0.25
     assert spy_mert.call_args.kwargs["s1_phrase_consistency_sim_threshold"] == 0.90
 
-    # Exercise live phrase_consistency call sites in predict_mert & predict_audio pack.
-    n_beats = 32
+    # Exercise live phrase_consistency call sites (incl. n_beats=64, max_beats=32 truncation).
+    n_beats = 64
     mert_arr = np.ones((n_beats, 2, 4), dtype=np.float32)
-    probs_arr = np.full((n_beats, 48), 0.2, dtype=np.float32)
+    probs_arr = np.full((32, 48), 0.2, dtype=np.float32)
     probs_arr[0:4, 0] = 0.9
-    g32 = beat_tracking.BeatGrid(
+    g64 = beat_tracking.BeatGrid(
         beat_times=np.arange(n_beats, dtype=np.float64) * 0.5,
         downbeat_times=np.arange(0, n_beats, 4, dtype=np.float64) * 0.5,
         bpm=120.0,
@@ -268,18 +281,19 @@ def test_phrase_consistency_wired_in_e2e_eval_and_cache() -> None:
         predict_mert.predict_itgpt_onsets_for_mert(
             "song",
             mert_arr,
-            g32,
+            g64,
             mock.Mock(spec=[]),
             difficulty="Challenge",
             target_density=2.0,
             meter=10,
             threshold=0.5,
-            max_beats=None,
+            max_beats=32,
             device=torch.device("cpu"),
             s1_phrase_consistency_alpha=0.5,
             s1_phrase_consistency_sim_threshold=0.85,
         )
         assert spy_pc.call_count == 1
+        assert spy_pc.call_args.args[1].shape[0] == 32
         spy_pc.reset_mock()
         with (
             mock.patch.object(
@@ -329,7 +343,8 @@ def test_phrase_consistency_wired_in_e2e_eval_and_cache() -> None:
                 "song.ogg",
                 mock.Mock(spec=[]),
                 difficulties=(stage1_inference.DEFAULT_DIFFICULTY_PACK[0],),
-                beat_grid=g32,
+                beat_grid=g64,
+                max_beats=32,
                 filter_silence=False,
                 use_audio_density_prior=False,
                 device="cpu",
@@ -337,3 +352,4 @@ def test_phrase_consistency_wired_in_e2e_eval_and_cache() -> None:
                 s1_phrase_consistency_sim_threshold=0.85,
             )
         assert spy_pc.call_count == 1
+        assert spy_pc.call_args.args[1].shape[0] == 32

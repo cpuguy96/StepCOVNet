@@ -1069,7 +1069,7 @@ def predict_itgpt_pack_from_audio(
             if phrase_alpha > 0.0:
                 probs = phrase_consistency.apply_phrase_consistency_to_slot_probs(
                     probs,
-                    adj_beat_mert,
+                    adj_beat_mert[: probs.shape[0]],
                     alpha=phrase_alpha,
                     sim_threshold=phrase_sim_thr,
                 )

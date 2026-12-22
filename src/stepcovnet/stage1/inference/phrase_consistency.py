@@ -91,21 +91,22 @@ def apply_phrase_consistency_to_slot_probs(
         return probs
     p = np.asarray(probs, dtype=np.float32)
     feat = np.asarray(beat_features, dtype=np.float64)
-    if p.ndim != 2 or p.shape[0] == 0:
-        raise ValueError(
-            f"probs must be non-empty 2D (n_beats, n_slots), got {p.shape}"
-        )
+    if p.ndim != 2:
+        raise ValueError(f"probs must be 2D (n_beats, n_slots), got {p.shape}")
+    if p.shape[0] == 0:
+        return probs
     if feat.shape[0] != p.shape[0]:
         raise ValueError(
             f"beat_features beat count {feat.shape[0]} != probs beat count {p.shape[0]}"
         )
     n_beats = int(p.shape[0])
     flat = feat.reshape(n_beats, -1)
-    norms = np.linalg.norm(flat, axis=1, keepdims=True)
-    valid_row = norms[:, 0] > PHRASE_NORM_EPS
-    f_norm = np.where(
-        norms > PHRASE_NORM_EPS, flat / np.maximum(norms, PHRASE_NORM_EPS), 0.0
-    )
+    finite_row = np.all(np.isfinite(flat), axis=1)
+    safe_flat = np.where(finite_row[:, None], flat, 0.0)
+    norms = np.linalg.norm(safe_flat, axis=1, keepdims=True)
+    valid_row = finite_row & (norms[:, 0] > PHRASE_NORM_EPS)
+    f_norm = np.zeros_like(safe_flat, dtype=np.float64)
+    np.divide(safe_flat, norms, out=f_norm, where=valid_row[:, None])
 
     p_clip = np.clip(p.astype(np.float64), PHRASE_PROB_EPS, 1.0 - PHRASE_PROB_EPS)
     logits = np.log(p_clip / (1.0 - p_clip))
@@ -118,14 +119,18 @@ def apply_phrase_consistency_to_slot_probs(
         sim = np.sum(f_norm[lag:] * f_norm[:-lag], axis=1)
         match = valid_row[lag:] & valid_row[:-lag] & (sim >= eff_thr)
         w = np.where(match, sim, 0.0)
-        weighted_logit[lag:] += w[:, None] * logits[:-lag]
+        weighted_logit[lag:] += np.where(
+            match[:, None], sim[:, None] * logits[:-lag], 0.0
+        )
         weight_sum[lag:] += w
 
     has_match = weight_sum > 0.0
     if not bool(np.any(has_match)):
         return probs
     ref_logit = weighted_logit[has_match] / weight_sum[has_match, None]
-    blended = logits.copy()
-    blended[has_match] = (1.0 - eff_alpha) * logits[has_match] + eff_alpha * ref_logit
-    out = 1.0 / (1.0 + np.exp(-np.clip(blended, -PHRASE_LOGIT_CLIP, PHRASE_LOGIT_CLIP)))
-    return out.astype(np.float32)
+    blended = (1.0 - eff_alpha) * logits[has_match] + eff_alpha * ref_logit
+    out = p.copy()
+    out[has_match] = (
+        1.0 / (1.0 + np.exp(-np.clip(blended, -PHRASE_LOGIT_CLIP, PHRASE_LOGIT_CLIP)))
+    ).astype(np.float32)
+    return out
