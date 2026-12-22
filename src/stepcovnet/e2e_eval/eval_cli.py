@@ -310,6 +310,24 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
+        "--s1_phrase_consistency_alpha",
+        type=float,
+        default=0.0,
+        help=(
+            "Stage-1 multi-bar (L4/L8/L16) phrase self-consistency log-odds "
+            "blend in [0, 1] (default: 0.0, disabled)."
+        ),
+    )
+    parser.add_argument(
+        "--s1_phrase_consistency_sim_threshold",
+        type=float,
+        default=0.85,
+        help=(
+            "Minimum beat-feature cosine similarity in [0, 1] for "
+            "--s1_phrase_consistency_alpha (default: 0.85)."
+        ),
+    )
+    parser.add_argument(
         "--s1_quiet_rel_db",
         type=float,
         default=None,

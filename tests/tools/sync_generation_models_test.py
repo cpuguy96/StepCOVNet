@@ -236,6 +236,8 @@ class SyncGenerationModelsTest(unittest.TestCase):
             self.assertEqual(seen_cmds[1][1], "copy")
             self.assertEqual(seen_cmds[1][2], str(root.resolve()))
             self.assertEqual(seen_cmds[1][3], "gdrive:Test/release_models")
+            self.assertIn("--no-traverse", seen_cmds[1])
+            self.assertNotIn("--fast-list", seen_cmds[1])
 
             # Corrupt one local file -> --verify detects SHA_MISMATCH.
             (root / "models/selection/meta.pt").write_bytes(b"corrupted")

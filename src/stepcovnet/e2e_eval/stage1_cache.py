@@ -45,6 +45,8 @@ def extend_onset_fingerprint(
     s1_density_clamp_band: float = 0.0,
     s1_density_clamp_max_shift: float = 0.8,
     s1_gap4_nms_prob_cap: float = 0.0,
+    s1_phrase_consistency_alpha: float = 0.0,
+    s1_phrase_consistency_sim_threshold: float = 0.85,
     s1_quiet_rel_db: float | None = None,
     s1_quiet_window_sec: float = 0.25,
     threshold: float = 0.5,
@@ -59,6 +61,8 @@ def extend_onset_fingerprint(
     clamp_band = float(s1_density_clamp_band)
     clamp_max_shift = float(s1_density_clamp_max_shift)
     gap4_cap = float(s1_gap4_nms_prob_cap)
+    phrase_alpha = float(s1_phrase_consistency_alpha)
+    phrase_sim_thr = float(s1_phrase_consistency_sim_threshold)
     quiet_rel_db = None if s1_quiet_rel_db is None else float(s1_quiet_rel_db)
     quiet_win = float(s1_quiet_window_sec)
     thr = float(threshold)
@@ -71,6 +75,7 @@ def extend_onset_fingerprint(
         and card_w == 0.0
         and clamp_band == 0.0
         and gap4_cap == 0.0
+        and phrase_alpha == 0.0
         and quiet_rel_db is None
         and thr == 0.5
         and subslot_scale == 0.0
@@ -90,6 +95,9 @@ def extend_onset_fingerprint(
         parts.append(f"clamp_max={clamp_max_shift:.8g}")
     if gap4_cap != 0.0:
         parts.append(f"gap4_cap={gap4_cap:.8g}")
+    if phrase_alpha != 0.0:
+        parts.append(f"phrase_alpha={phrase_alpha:.8g}")
+        parts.append(f"phrase_sim={phrase_sim_thr:.8g}")
     if quiet_rel_db is not None:
         parts.append(f"quiet_rel_db={quiet_rel_db:.8g}")
         parts.append(f"quiet_win={quiet_win:.8g}")
@@ -140,6 +148,8 @@ class E2eStage1Cache:
         s1_density_clamp_band: float = 0.0,
         s1_density_clamp_max_shift: float = 0.8,
         s1_gap4_nms_prob_cap: float = 0.0,
+        s1_phrase_consistency_alpha: float = 0.0,
+        s1_phrase_consistency_sim_threshold: float = 0.85,
         s1_quiet_rel_db: float | None = None,
         s1_quiet_window_sec: float = 0.25,
         threshold: float = 0.5,
@@ -156,6 +166,8 @@ class E2eStage1Cache:
             s1_density_clamp_band=s1_density_clamp_band,
             s1_density_clamp_max_shift=s1_density_clamp_max_shift,
             s1_gap4_nms_prob_cap=s1_gap4_nms_prob_cap,
+            s1_phrase_consistency_alpha=s1_phrase_consistency_alpha,
+            s1_phrase_consistency_sim_threshold=s1_phrase_consistency_sim_threshold,
             s1_quiet_rel_db=s1_quiet_rel_db,
             s1_quiet_window_sec=s1_quiet_window_sec,
             threshold=threshold,

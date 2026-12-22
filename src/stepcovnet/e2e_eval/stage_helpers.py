@@ -107,6 +107,13 @@ def append_s1_pack_kwargs(
         )
     if float(decoding.s1_gap4_nms_prob_cap) > 0.0:
         pack_kw["s1_gap4_nms_prob_cap"] = float(decoding.s1_gap4_nms_prob_cap)
+    if float(decoding.s1_phrase_consistency_alpha) > 0.0:
+        pack_kw["s1_phrase_consistency_alpha"] = float(
+            decoding.s1_phrase_consistency_alpha
+        )
+        pack_kw["s1_phrase_consistency_sim_threshold"] = float(
+            decoding.s1_phrase_consistency_sim_threshold
+        )
     if decoding.s1_quiet_rel_db is not None:
         pack_kw["s1_quiet_rel_db"] = float(decoding.s1_quiet_rel_db)
         pack_kw["s1_quiet_window_sec"] = float(decoding.s1_quiet_window_sec)

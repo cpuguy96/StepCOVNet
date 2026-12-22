@@ -169,6 +169,8 @@ def _resolve_slot_probs_for_cli(
         s1_density_clamp_band=decoding.s1_density_clamp_band,
         s1_density_clamp_max_shift=decoding.s1_density_clamp_max_shift,
         s1_gap4_nms_prob_cap=decoding.s1_gap4_nms_prob_cap,
+        s1_phrase_consistency_alpha=decoding.s1_phrase_consistency_alpha,
+        s1_phrase_consistency_sim_threshold=decoding.s1_phrase_consistency_sim_threshold,
         s1_quiet_rel_db=decoding.s1_quiet_rel_db,
         s1_quiet_window_sec=decoding.s1_quiet_window_sec,
         threshold=decoding.threshold,
@@ -415,6 +417,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         s1_density_clamp_band=float(args.s1_density_clamp_band),
         s1_density_clamp_max_shift=float(args.s1_density_clamp_max_shift),
         s1_gap4_nms_prob_cap=float(args.s1_gap4_nms_prob_cap),
+        s1_phrase_consistency_alpha=float(args.s1_phrase_consistency_alpha),
+        s1_phrase_consistency_sim_threshold=float(
+            args.s1_phrase_consistency_sim_threshold
+        ),
         s1_quiet_rel_db=(
             None if args.s1_quiet_rel_db is None else float(args.s1_quiet_rel_db)
         ),
@@ -554,6 +560,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         s1_density_clamp_band=float(args.s1_density_clamp_band),
         s1_density_clamp_max_shift=float(args.s1_density_clamp_max_shift),
         s1_gap4_nms_prob_cap=float(args.s1_gap4_nms_prob_cap),
+        s1_phrase_consistency_alpha=float(args.s1_phrase_consistency_alpha),
+        s1_phrase_consistency_sim_threshold=float(
+            args.s1_phrase_consistency_sim_threshold
+        ),
         s1_quiet_rel_db=(
             None if args.s1_quiet_rel_db is None else float(args.s1_quiet_rel_db)
         ),
