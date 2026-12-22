@@ -60,49 +60,78 @@ def _weighted_median_bpm(segs: list[tuple[int, int, float]]) -> float:
     return float(ordered[min(idx, len(ordered) - 1)][2])
 
 
+def _seg_bpm_from_times(bt: np.ndarray, start_idx: int, end_idx: int) -> float:
+    """Compute exact elapsed-time-preserving BPM over ``[start_idx, end_idx]``."""
+    seg_ibi = max(
+        (float(bt[end_idx]) - float(bt[start_idx])) / float(end_idx - start_idx),
+        1e-4,
+    )
+    return 60.0 / seg_ibi
+
+
 def _filter_transient_bpm_spikes(
     raw_segs: list[tuple[int, int, float]],
+    bt: np.ndarray,
     *,
     min_plateau_beats: int = MIN_BPM_PLATEAU_BEATS,
     max_bpm: float = MAX_PLAUSIBLE_SEGMENT_BPM,
     spike_ratio: float = BPM_SPIKE_RATIO,
 ) -> list[tuple[int, int, float]]:
-    """Replace 1–3 beat extreme BPM spikes or octave ping-pongs with neighbor tempo."""
+    """Collapse 1–3 beat extreme BPM spikes or ping-pongs while preserving beat sync."""
     if len(raw_segs) <= 1:
         return raw_segs
     med_bpm = _weighted_median_bpm(raw_segs)
-    is_spike: list[bool] = []
-    for s_i, s_j, s_bpm in raw_segs:
-        span = s_j - s_i
-        outlier = (
-            s_bpm > float(max_bpm)
-            or s_bpm >= med_bpm * float(spike_ratio)
-            or s_bpm <= med_bpm / float(spike_ratio)
-        )
-        is_spike.append(span < int(min_plateau_beats) and outlier)
-    if not any(is_spike) or all(is_spike):
+    max_b = float(max_bpm)
+    lo_b = med_bpm / float(spike_ratio)
+    hi_b = med_bpm * float(spike_ratio)
+    is_spike = [
+        (s_j - s_i) < int(min_plateau_beats)
+        and (s_bpm > max_b or s_bpm >= hi_b or s_bpm <= lo_b)
+        for s_i, s_j, s_bpm in raw_segs
+    ]
+    if not any(is_spike):
         return raw_segs
-    filtered: list[tuple[int, int, float]] = []
-    last_good: float | None = None
-    for idx, (s_i, s_j, s_bpm) in enumerate(raw_segs):
+    segs = [list(s) for s in raw_segs]
+    out: list[tuple[int, int, float]] = []
+    idx = 0
+    n_segs = len(segs)
+    while idx < n_segs:
         if not is_spike[idx]:
-            last_good = float(s_bpm)
-            filtered.append((s_i, s_j, float(s_bpm)))
+            s_i, s_j, s_bpm = segs[idx]
+            out.append((int(s_i), int(s_j), float(s_bpm)))
+            idx += 1
             continue
-        if last_good is not None:
-            repl = last_good
-        else:
-            next_good = next(
-                (
-                    float(raw_segs[k][2])
-                    for k in range(idx + 1, len(raw_segs))
-                    if not is_spike[k]
-                ),
-                med_bpm,
-            )
-            repl = next_good
-        filtered.append((s_i, s_j, repl))
-    return filtered
+        run_end = idx
+        while run_end < n_segs and is_spike[run_end]:
+            run_end += 1
+        if not out and run_end < n_segs:
+            # Project the first stable plateau backward so all plateau beats
+            # align to 0.0 ms error when anchored at bt[p_j].
+            _p_i, p_j, p_bpm = segs[run_end]
+            out.append((0, int(p_j), float(p_bpm)))
+            idx = run_end + 1
+            continue
+        seg_i = int(segs[idx][0])
+        seg_j = int(segs[run_end - 1][1])
+        seg_bpm = _seg_bpm_from_times(bt, seg_i, seg_j)
+        while seg_bpm > max_b:
+            if run_end < n_segs and segs[run_end][1] - segs[run_end][0] > 1:
+                seg_j += 1
+                segs[run_end][0] = seg_j
+                segs[run_end][2] = _seg_bpm_from_times(
+                    bt, int(segs[run_end][0]), int(segs[run_end][1])
+                )
+            elif out and out[-1][1] - out[-1][0] > 1:
+                p_i, p_j, _p_bpm = out[-1]
+                p_j -= 1
+                seg_i -= 1
+                out[-1] = (p_i, p_j, _seg_bpm_from_times(bt, p_i, p_j))
+            else:
+                break
+            seg_bpm = _seg_bpm_from_times(bt, seg_i, seg_j)
+        out.append((seg_i, seg_j, seg_bpm))
+        idx = run_end
+    return out
 
 
 def load_mono_audio_cached(
@@ -300,7 +329,7 @@ class BeatGrid:
             raw_segs.append((i, best_j, 60.0 / seg_ibi))
             i = best_j
 
-        raw_segs = _filter_transient_bpm_spikes(raw_segs)
+        raw_segs = _filter_transient_bpm_spikes(raw_segs, bt)
 
         anchor_idx = float(
             self.times_to_beats(
@@ -311,9 +340,11 @@ class BeatGrid:
         idx_0 = anchor_idx - float(shift_beats)
 
         # Evaluate audio time and active BPM at continuous beat index idx_0.
+        # Anchor each segment at bt[s_j] so absorbed leading spikes preserve
+        # exact 0.0 ms sync on all plateau beats.
         if idx_0 <= 0.0:
-            first_bpm = raw_segs[0][2]
-            t_beat0 = float(bt[0]) + idx_0 * (60.0 / first_bpm)
+            _first_i, first_j, first_bpm = raw_segs[0]
+            t_beat0 = float(bt[first_j]) + (idx_0 - float(first_j)) * (60.0 / first_bpm)
             active_bpm = first_bpm
         elif idx_0 >= float(n - 1):
             last_bpm = raw_segs[-1][2]
@@ -323,12 +354,12 @@ class BeatGrid:
             for s_i, s_j, s_bpm in raw_segs[:-1]:
                 if float(s_i) <= idx_0 <= float(s_j):
                     active_bpm = s_bpm
-                    t_beat0 = float(bt[s_i]) + (idx_0 - float(s_i)) * (60.0 / s_bpm)
+                    t_beat0 = float(bt[s_j]) + (idx_0 - float(s_j)) * (60.0 / s_bpm)
                     break
             else:
-                s_i, _s_j, s_bpm = raw_segs[-1]
+                _s_i, s_j, s_bpm = raw_segs[-1]
                 active_bpm = s_bpm
-                t_beat0 = float(bt[s_i]) + (idx_0 - float(s_i)) * (60.0 / s_bpm)
+                t_beat0 = float(bt[s_j]) + (idx_0 - float(s_j)) * (60.0 / s_bpm)
 
         sm_segments: list[tuple[float, float]] = [(0.0, float(active_bpm))]
         for s_i, _s_j, s_bpm in raw_segs:

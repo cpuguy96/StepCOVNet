@@ -705,6 +705,10 @@ def fold_bpm_to_octave(bpm: float, *, ref_bpm: float = 140.0) -> float:
     """
     val = float(bpm)
     ref = float(ref_bpm)
+    if not (val > 0.0 and np.isfinite(val)):
+        raise ValueError(f"bpm must be positive finite, got {bpm}")
+    if not (ref > 0.0 and np.isfinite(ref)):
+        raise ValueError(f"ref_bpm must be positive finite, got {ref_bpm}")
     lo = ref * CANONICAL_OCTAVE_MIN_RATIO
     hi = ref * CANONICAL_OCTAVE_MAX_RATIO
     while val < lo:
@@ -815,15 +819,15 @@ class DifficultyPreset:
         Returns:
             Effective target average steps per beat.
         """
+        if density_bpm is not None and not (
+            float(density_bpm) > 0.0 and np.isfinite(density_bpm)
+        ):
+            raise ValueError(f"density_bpm must be positive finite, got {density_bpm}")
         bpm_val = float(bpm)
         if self.target_nps is not None and bpm_val > 0.0 and np.isfinite(bpm_val):
             eff_nps = float(self.target_nps)
             if float(self.bpm_nps_exponent) != 0.0:
-                if (
-                    density_bpm is not None
-                    and float(density_bpm) > 0.0
-                    and np.isfinite(density_bpm)
-                ):
+                if density_bpm is not None:
                     nps_bpm = float(density_bpm)
                 elif octave_invariant:
                     nps_bpm = fold_bpm_to_octave(bpm_val, ref_bpm=self.ref_bpm)

@@ -9,9 +9,9 @@ import pytest
 import torch
 
 from stepcovnet import beat_tracking
-from stepcovnet.beat_tracking import beat_grid, lattice_halftime, stops
+from stepcovnet.beat_tracking import beat_grid, lattice_halftime, onset_envelope, stops
 from stepcovnet.beat_tracking.beat_this import model as beat_this_model
-from stepcovnet.beat_tracking.regularize import backends
+from stepcovnet.beat_tracking.regularize import backends, drift
 from stepcovnet.beat_tracking.regularize import grid as reg_grid
 from stepcovnet.stage1.inference import loaders
 
@@ -30,7 +30,80 @@ def _pulse_env(
     return env
 
 
-def test_sm_bpm_segments_filters_transient_spikes_and_preserves_multi_tempo() -> None:
+def _sm_beat_time(
+    beat: float,
+    segs: list[tuple[float, float]],
+    sm_offset_sec: float,
+) -> float:
+    t = -float(sm_offset_sec)
+    for idx, (s_beat, s_bpm) in enumerate(segs):
+        if beat <= s_beat:
+            break
+        next_beat = segs[idx + 1][0] if idx + 1 < len(segs) else beat
+        end_beat = min(beat, next_beat)
+        t += (end_beat - s_beat) * (60.0 / float(s_bpm))
+    return t
+
+
+def _add_kick(y: np.ndarray, ts: np.ndarray, sr: int, amp: float = 0.9) -> None:
+    length = int(0.08 * sr)
+    lt = np.arange(length, dtype=np.float32) / sr
+    wave = (
+        amp
+        * np.sin(2.0 * np.pi * (55.0 + 120.0 * np.exp(-lt * 40.0)) * lt)
+        * np.exp(-lt * 30.0)
+    )
+    for t0 in ts:
+        i = int(float(t0) * sr)
+        if i >= 0 and i + length < y.size:
+            y[i : i + length] += wave
+
+
+def _add_snare(
+    y: np.ndarray, ts: np.ndarray, sr: int, amp: float = 0.5, seed: int = 9
+) -> None:
+    rng = np.random.default_rng(seed)
+    length = int(0.07 * sr)
+    lt = np.arange(length, dtype=np.float32) / sr
+    body = np.sin(2.0 * np.pi * 180.0 * lt) * np.exp(-lt * 40.0)
+    noise = rng.standard_normal(length).astype(np.float32) * np.exp(-lt * 35.0)
+    wave = amp * (0.5 * body + 0.5 * noise)
+    for t0 in ts:
+        i = int(float(t0) * sr)
+        if i >= 0 and i + length < y.size:
+            y[i : i + length] += wave
+
+
+def _add_hat(
+    y: np.ndarray, ts: np.ndarray, sr: int, amp: float = 0.25, seed: int = 1
+) -> None:
+    rng = np.random.default_rng(seed)
+    length = int(0.03 * sr)
+    lt = np.arange(length, dtype=np.float32) / sr
+    noise = rng.standard_normal(length).astype(np.float32)
+    noise = noise - np.convolve(noise, np.ones(5) / 5.0, mode="same")
+    wave = amp * noise * np.exp(-lt * 90.0)
+    for t0 in ts:
+        i = int(float(t0) * sr)
+        if i >= 0 and i + length < y.size:
+            y[i : i + length] += wave
+
+
+def _add_synth(y: np.ndarray, ts: np.ndarray, sr: int, amp: float = 0.6) -> None:
+    length = int(0.09 * sr)
+    lt = np.arange(length, dtype=np.float32) / sr
+    wave = (
+        amp
+        * (np.sin(2.0 * np.pi * 440.0 * lt) + 0.5 * np.sin(2.0 * np.pi * 880.0 * lt))
+        * np.exp(-lt * 28.0)
+    )
+    for t0 in ts:
+        i = int(float(t0) * sr)
+        if i >= 0 and i + length < y.size:
+            y[i : i + length] += wave
+
+
+def test_sm_bpm_segments_preserves_beat_sync_across_spikes_and_ping_pongs() -> None:
     # 120 BPM steady (12 beats), 2-beat extreme spike (~300 BPM / 0.2s IBI), then 120 BPM (12 beats).
     seg1 = np.arange(12, dtype=np.float64) * 0.5
     spike = seg1[-1] + np.array([0.2, 0.4], dtype=np.float64)
@@ -42,9 +115,12 @@ def test_sm_bpm_segments_filters_transient_spikes_and_preserves_multi_tempo() ->
         bpm=120.0,
         tracker=beat_grid.TRACKER_BEAT_THIS,
     )
-    segs, _ = g.sm_bpm_segments(max_drift_sec=0.025)
+    segs, offset = g.sm_bpm_segments(max_drift_sec=0.025)
     assert all(b <= 250.0 for _, b in segs)
     assert all(b >= 90.0 for _, b in segs)
+    # Every post-spike beat after the absorbed transition stays synced within < 5 ms.
+    for b_idx in range(16, bt.size):
+        assert abs(_sm_beat_time(float(b_idx), segs, offset) - bt[b_idx]) < 0.005
 
     # Leading 2-beat extreme spike followed by steady 120 BPM plateau.
     lead_bt = np.concatenate(
@@ -56,9 +132,60 @@ def test_sm_bpm_segments_filters_transient_spikes_and_preserves_multi_tempo() ->
         bpm=120.0,
         tracker=beat_grid.TRACKER_BEAT_THIS,
     )
-    lead_segs, _ = g_lead.sm_bpm_segments(max_drift_sec=0.025)
+    lead_segs, lead_offset = g_lead.sm_bpm_segments(max_drift_sec=0.025)
     assert len(lead_segs) == 1
     assert np.isclose(lead_segs[0][1], 120.0, atol=1.0)
+    # All plateau beats (index >= 2) match lead_bt to < 5 ms (0.0 ms exact).
+    for b_idx in range(2, lead_bt.size):
+        assert (
+            abs(_sm_beat_time(float(b_idx), lead_segs, lead_offset) - lead_bt[b_idx])
+            < 0.005
+        )
+
+    # Trailing 2-beat extreme spike expands left into preceding plateau.
+    trail_bt = np.concatenate(
+        [np.arange(13, dtype=np.float64) * 0.5, np.array([6.2, 6.4])]
+    )
+    g_trail = beat_grid.BeatGrid(
+        beat_times=trail_bt,
+        downbeat_times=np.zeros(0, dtype=np.float64),
+        bpm=120.0,
+        tracker=beat_grid.TRACKER_BEAT_THIS,
+    )
+    trail_segs, trail_offset = g_trail.sm_bpm_segments(max_drift_sec=0.025)
+    assert all(b <= 250.0 for _, b in trail_segs)
+    assert (
+        abs(
+            _sm_beat_time(float(trail_bt.size - 1), trail_segs, trail_offset)
+            - trail_bt[-1]
+        )
+        < 0.005
+    )
+
+    # 370-heavy 77<->370 ping-pong (all short segments) collapses without extreme BPM.
+    pp_ibis = np.array(
+        [60.0 / 77.0] * 2 + [60.0 / 370.0] * 3 + [60.0 / 77.0] * 2 + [60.0 / 370.0] * 3
+    )
+    pp_bt = np.concatenate([[0.0], np.cumsum(pp_ibis)])
+    g_pp = beat_grid.BeatGrid(
+        beat_times=pp_bt,
+        downbeat_times=np.zeros(0, dtype=np.float64),
+        bpm=145.0,
+        tracker=beat_grid.TRACKER_BEAT_THIS,
+    )
+    pp_segs, pp_offset = g_pp.sm_bpm_segments(max_drift_sec=0.025)
+    assert all(b <= 250.0 for _, b in pp_segs)
+    assert (
+        abs(_sm_beat_time(float(pp_bt.size - 1), pp_segs, pp_offset) - pp_bt[-1])
+        < 0.005
+    )
+
+    # Unexpandable all-spike short run hits safe break without looping.
+    tiny_bt = np.array([0.0, 0.2, 0.4], dtype=np.float64)
+    tiny_out = beat_grid._filter_transient_bpm_spikes(
+        [(0, 1, 300.0), (1, 2, 300.0)], tiny_bt
+    )
+    assert len(tiny_out) == 1
 
     # Genuine >= 4-beat multi-tempo transition (120 -> 180 BPM) is preserved.
     mt_bt = np.concatenate(
@@ -78,24 +205,46 @@ def test_sm_bpm_segments_filters_transient_spikes_and_preserves_multi_tempo() ->
     assert np.isclose(mt_segs[0][1], 120.0, atol=1.0)
     assert np.isclose(mt_segs[-1][1], 180.0, atol=1.0)
 
-    # All-spike edge case & single-segment fallback inside internal helper.
+    # Single-segment fallback and phase helper coverage.
     assert beat_grid._weighted_median_bpm([(0, 1, 120.0), (1, 1, 130.0)]) >= 120.0
-    assert len(beat_grid._filter_transient_bpm_spikes([(0, 2, 300.0)])) == 1
+    assert len(beat_grid._filter_transient_bpm_spikes([(0, 2, 300.0)], tiny_bt)) == 1
     phases = g.beat_phase_for_times(np.array([0.0, 0.25, 0.5]))
     assert phases.shape == (3,)
 
 
 def test_has_sustained_local_drift_and_regularize_preservation() -> None:
-    assert not reg_grid.has_sustained_local_drift(np.array([0.05, 0.05]))
+    with pytest.raises(ValueError, match="min_run_beats must be >= 1"):
+        drift.has_sustained_local_drift(np.zeros(4), min_run_beats=0)
+
+    assert not reg_grid.has_sustained_local_drift(np.array([0.08, 0.08, 0.08]))
     assert not reg_grid.has_sustained_local_drift(
-        np.array([0.05, -0.05, 0.05, -0.05, 0.01])
+        np.array([0.08, -0.08, 0.08, -0.08, 0.01, 0.02])
     )
     assert reg_grid.has_sustained_local_drift(
-        np.array([0.0, 0.05, 0.06, 0.05, 0.07, 0.0])
+        np.array([0.0, 0.07, 0.08, 0.07, 0.09, 0.08, 0.07, 0.0])
     )
     assert reg_grid.has_sustained_local_drift(
-        np.array([0.0, -0.05, -0.06, -0.05, -0.07, 0.0])
+        np.array([0.0, -0.07, -0.08, -0.07, -0.09, -0.08, -0.07, 0.0])
     )
+    # Rapid ritardando crossing ±0.5*ibi wraps raw residuals, yet unwrap detects drift.
+    rit_resid = np.array([0.0, 0.12, 0.18, 0.24, -0.20, -0.14, -0.08], dtype=np.float64)
+    assert not drift.has_sustained_local_drift(rit_resid, ibi_sec=None)
+    assert drift.has_sustained_local_drift(rit_resid, ibi_sec=0.5)
+
+    # Minor 4-beat +45 ms jitter on a 95%-inlier constant-tempo song STILL regularizes.
+    bt_jitter = np.arange(80, dtype=np.float64) * 0.5
+    bt_jitter[30:34] += 0.045
+    g_jitter = beat_grid.BeatGrid(
+        beat_times=bt_jitter,
+        downbeat_times=bt_jitter[::4],
+        bpm=120.0,
+        tracker=beat_grid.TRACKER_BEAT_THIS,
+    )
+    reg_jitter = reg_grid.regularize_beat_grid(
+        g_jitter, inlier_tol_sec=0.035, min_inlier_fraction=0.85
+    )
+    assert reg_jitter is not g_jitter
+    assert np.max(np.abs(np.diff(reg_jitter.beat_times) - 0.5)) < 1e-4
 
     # 80-beat 120 BPM track with a 6-beat sustained +80 ms shift (92.5% inliers).
     # Global static lattice must NOT flatten the sustained local drift.
@@ -110,38 +259,47 @@ def test_has_sustained_local_drift_and_regularize_preservation() -> None:
     reg = reg_grid.regularize_beat_grid(
         g_drift, inlier_tol_sec=0.035, min_inlier_fraction=0.85
     )
-    # Sustained drift beats are preserved (not flattened onto the 0.5s grid).
     assert np.max(np.abs(reg.beat_times[30:36] - bt[30:36])) < 0.05
 
 
-def test_halftime_sixteenth_pulse_guard_blocks_95bpm_groove() -> None:
-    # 95 BPM groove with strong uniform 16th-note pulse (quarter, 16th, 8th, 16th).
+def test_halftime_sixteenth_pulse_guard_real_audio_and_edge_cases() -> None:
     ibi_95 = 60.0 / 95.0
     env_t = np.arange(0.0, 32.0, 0.005, dtype=np.float64)
     beats = 0.1 + np.arange(int(31.0 / ibi_95), dtype=np.float64) * ibi_95
+
+    # 95 BPM groove with strong uniform 16th-note pulse blocks doubling.
     env_16th = _pulse_env(
         env_t,
         [
             (beats, 1.0),
-            (beats[:-1] + 0.25 * ibi_95, 0.85),
+            (beats[:-1] + 0.25 * ibi_95, 0.90),
             (beats[:-1] + 0.50 * ibi_95, 0.95),
-            (beats[:-1] + 0.75 * ibi_95, 0.85),
+            (beats[:-1] + 0.75 * ibi_95, 0.90),
         ],
     )
     assert not lattice_halftime.should_double_halftime_window(
         95.0, env_16th, env_t, [], None, None
     )
 
-    # True halftime 95 BPM (strong 8th half-beat, quiet 16th quarter-beats) still doubles.
-    env_half = _pulse_env(
+    # DC baseline must NOT falsely trip the 16th guard on a halftime track.
+    env_dc = 10.0 + _pulse_env(
+        env_t, [(beats, 1.0), (beats[:-1] + 0.50 * ibi_95, 0.95)]
+    )
+    assert lattice_halftime.should_double_halftime_window(
+        95.0, env_dc, env_t, [], None, None
+    )
+
+    # One-sided upbeat (strong q1, absent q3) must NOT falsely block doubling.
+    env_onesided = _pulse_env(
         env_t,
         [
             (beats, 1.0),
+            (beats[:-1] + 0.25 * ibi_95, 0.90),
             (beats[:-1] + 0.50 * ibi_95, 0.95),
         ],
     )
     assert lattice_halftime.should_double_halftime_window(
-        95.0, env_half, env_t, [], None, None
+        95.0, env_onesided, env_t, [], None, None
     )
 
     # Below 85 BPM (e.g. 76 BPM), 16th guard does not suppress doubling.
@@ -151,14 +309,59 @@ def test_halftime_sixteenth_pulse_guard_blocks_95bpm_groove() -> None:
         env_t,
         [
             (beats_76, 1.0),
-            (beats_76[:-1] + 0.25 * ibi_76, 0.85),
+            (beats_76[:-1] + 0.25 * ibi_76, 0.90),
             (beats_76[:-1] + 0.50 * ibi_76, 0.95),
-            (beats_76[:-1] + 0.75 * ibi_76, 0.85),
+            (beats_76[:-1] + 0.75 * ibi_76, 0.90),
         ],
     )
     assert lattice_halftime.should_double_halftime_window(
         76.0, env_76, env_t, [], None, None
     )
+
+    # Real compute_attack_onset_envelope: 190 BPM 4-on-the-floor + softer 8th hats
+    # tracked at 95 BPM MUST still double cleanly (via high-band or full-band).
+    sr = 44100
+    dur = 25.0
+    n_samples = int(sr * dur)
+    beats_a = 0.2 + np.arange(int((dur - 1.0) / ibi_95), dtype=np.float64) * ibi_95
+
+    y_190 = np.zeros(n_samples, dtype=np.float32)
+    _add_kick(y_190, beats_a, sr, 0.9)
+    _add_kick(y_190, beats_a[:-1] + 0.50 * ibi_95, sr, 0.9)
+    _add_hat(y_190, beats_a[:-1] + 0.25 * ibi_95, sr, 0.28, seed=1)
+    _add_hat(y_190, beats_a[:-1] + 0.75 * ibi_95, sr, 0.28, seed=2)
+    env_190, et_190 = onset_envelope.compute_attack_onset_envelope(y_190, sr)
+    assert lattice_halftime.should_double_halftime_window(
+        95.0, env_190, et_190, [], y_190, sr
+    )
+
+    # Also verify kick+snare+medium 8th-hat does not trip the 16th guard.
+    y_190_sn = np.zeros(n_samples, dtype=np.float32)
+    _add_kick(y_190_sn, beats_a, sr, 0.9)
+    _add_kick(y_190_sn, beats_a[:-1] + 0.50 * ibi_95, sr, 0.9)
+    _add_snare(y_190_sn, beats_a[:-1] + 0.50 * ibi_95, sr, 0.5)
+    _add_hat(y_190_sn, beats_a[:-1] + 0.25 * ibi_95, sr, 0.55, seed=1)
+    _add_hat(y_190_sn, beats_a[:-1] + 0.75 * ibi_95, sr, 0.55, seed=2)
+    env_sn, et_sn = onset_envelope.compute_attack_onset_envelope(y_190_sn, sr)
+    acc_sn, _ = lattice_halftime.lattice_core.onset_comb_profile(
+        env_sn, et_sn, float(et_sn[1] - et_sn[0]), 95.0
+    )
+    assert not lattice_halftime._has_strong_sixteenth_pulse(
+        acc_sn, int(np.argmax(acc_sn)), acc_sn.size
+    )
+
+    # Real compute_attack_onset_envelope: 95 BPM kick+snare + uniform 16th synth groove
+    # MUST be blocked from doubling.
+    y_95 = np.zeros(n_samples, dtype=np.float32)
+    _add_kick(y_95, beats_a, sr, 0.9)
+    _add_snare(y_95, beats_a[:-1] + 0.50 * ibi_95, sr, 0.7)
+    for frac in (0.0, 0.25, 0.50, 0.75):
+        _add_synth(y_95, beats_a[:-1] + frac * ibi_95, sr, 0.6)
+    env_95, et_95 = onset_envelope.compute_attack_onset_envelope(y_95, sr)
+    assert not lattice_halftime.should_double_halftime_window(
+        95.0, env_95, et_95, [], y_95, sr
+    )
+
     # Short beat grid (< 16 beats) returns input unchanged.
     short_bt = np.arange(8, dtype=np.float64) * 0.5
     short_grid = beat_grid.BeatGrid(
@@ -169,13 +372,23 @@ def test_halftime_sixteenth_pulse_guard_blocks_95bpm_groove() -> None:
     )
     assert (
         lattice_halftime.maybe_double_halftime_from_onset_envelope(
-            short_grid, env_half, env_t
+            short_grid, env_dc, env_t
         )
         is short_grid
     )
 
 
 def test_octave_invariant_density_and_density_bpm_override() -> None:
+    for bad in (0.0, -90.0, float("nan"), float("inf")):
+        with pytest.raises(ValueError, match="bpm must be positive finite"):
+            loaders.fold_bpm_to_octave(bad)
+        with pytest.raises(ValueError, match="ref_bpm must be positive finite"):
+            loaders.fold_bpm_to_octave(120.0, ref_bpm=bad)
+        with pytest.raises(ValueError, match="density_bpm must be positive finite"):
+            loaders.DEFAULT_DIFFICULTY_PACK[0].resolve_target_density(
+                120.0, density_bpm=bad
+            )
+
     assert np.isclose(
         loaders.fold_bpm_to_octave(95.0, ref_bpm=140.0),
         loaders.fold_bpm_to_octave(190.0, ref_bpm=140.0),
@@ -207,9 +420,15 @@ def test_detect_acoustic_stops_and_format_sm_stops() -> None:
         bpm=120.0,
         tracker="oracle",
     )
-    # Empty / mismatched / all-silent / all-active edge cases.
+    # Empty / mismatched / non-decreasing / all-silent / all-active edge cases.
     assert stops.detect_acoustic_stops(np.zeros(2), np.zeros(2), g) == []
     assert stops.detect_acoustic_stops(np.ones(10), np.ones(8), g) == []
+    with pytest.raises(ValueError, match="finite and non-decreasing"):
+        stops.detect_acoustic_stops(np.ones(4), np.array([0.0, 0.2, 0.1, 0.3]), g)
+    with pytest.raises(ValueError, match="finite and non-decreasing"):
+        stops.detect_acoustic_stops(
+            np.ones(4), np.array([0.0, float("nan"), 0.2, 0.3]), g
+        )
     assert stops.detect_acoustic_stops(np.zeros(20), np.arange(20) * 0.1, g) == []
     assert stops.detect_acoustic_stops(np.ones(20), np.arange(20) * 0.1, g) == []
     assert stops.format_sm_stops([]) == ""
@@ -236,8 +455,26 @@ def test_detect_acoustic_stops_and_format_sm_stops() -> None:
     formatted = stops.format_sm_stops(found)
     assert formatted.startswith("6.000=")
 
+    # NaN in pre- or post-flank safely disqualifies the pause.
+    env_nan_pre = np.ones_like(times, dtype=np.float64)
+    env_nan_pre[(times >= 3.0) & (times <= 3.4)] = 0.0
+    env_nan_pre[np.argmin(np.abs(times - 2.8))] = float("nan")
+    assert stops.detect_acoustic_stops(env_nan_pre, times, g) == []
+
+    env_nan_post = np.ones_like(times, dtype=np.float64)
+    env_nan_post[(times >= 3.0) & (times <= 3.4)] = 0.0
+    env_nan_post[np.argmin(np.abs(times - 3.6))] = float("nan")
+    assert stops.detect_acoustic_stops(env_nan_post, times, g) == []
+
+    # Negative snapped beat is ignored (StepMania #STOPS beats are non-negative).
+    assert (
+        stops.detect_acoustic_stops(
+            env_nan_pre * 0.0 + env, times, g, shift_beats=-10.0
+        )
+        == []
+    )
+
     # Duplicate snapped beat deduplication and missing post/pre flank guard.
-    # Both pauses sit within the same 1/4-beat window around t=0.50 (beat 1.0).
     t2 = np.array([0.0, 0.45, 0.48, 0.51, 0.53, 0.56, 0.59, 0.9], dtype=np.float64)
     e2 = np.array([1.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0], dtype=np.float64)
     dup_stops = stops.detect_acoustic_stops(
@@ -263,7 +500,6 @@ def test_detect_acoustic_stops_and_format_sm_stops() -> None:
 def test_beat_grid_estimate_beats_and_jump_weight_norm_coverage(
     tmp_path: pathlib.Path,
 ) -> None:
-    # beat_grid.py lines 145, 149, 151 validation branches.
     with pytest.raises(ValueError, match="at least 2 beats"):
         beat_grid.BeatGrid(np.array([0.0]), np.zeros(0), 120.0, "oracle")
     with pytest.raises(ValueError, match="strictly increasing"):
@@ -271,7 +507,6 @@ def test_beat_grid_estimate_beats_and_jump_weight_norm_coverage(
     with pytest.raises(ValueError, match="positive finite"):
         beat_grid.BeatGrid(np.array([0.0, 0.5]), np.zeros(0), 0.0, "oracle")
 
-    # regularize/grid.py lines 552, 559-573, 577->582.
     fake_grid = beat_grid.BeatGrid(
         beat_times=np.arange(16, dtype=np.float64) * 0.5,
         downbeat_times=np.arange(0, 16, 4, dtype=np.float64) * 0.5,
@@ -321,7 +556,6 @@ def test_beat_grid_estimate_beats_and_jump_weight_norm_coverage(
     ):
         assert reg_grid.estimate_beats("missing.ogg", tracker="auto").bpm == 120.0
 
-    # loaders.py line 431: jump-weight normalization with mixed jump-capable models.
     class _JumpMod(torch.nn.Module):
         jump_event_head = True
 

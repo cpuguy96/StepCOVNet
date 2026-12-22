@@ -39,13 +39,15 @@ def detect_acoustic_stops(
     times = np.asarray(env_times, dtype=np.float64).reshape(-1)
     if env.size < 4 or times.size != env.size:
         return []
-    pos = env[env > MIN_ACTIVE_ENV_EPS]
+    if not bool(np.all(np.isfinite(times))) or bool(np.any(np.diff(times) < 0.0)):
+        raise ValueError("env_times must be finite and non-decreasing")
+    pos = env[np.isfinite(env) & (env > MIN_ACTIVE_ENV_EPS)]
     if pos.size == 0:
         return []
     ref_energy = float(np.median(pos))
     silent_thr = ref_energy * float(silence_rel_threshold)
     flank_thr = ref_energy * float(active_flank_rel_threshold)
-    silent_mask = env <= silent_thr
+    silent_mask = np.isfinite(env) & (env <= silent_thr)
     if not bool(np.any(silent_mask)):
         return []
 
@@ -74,9 +76,11 @@ def detect_acoustic_stops(
         post_mask = (times > t_end) & (times <= t_end + flank_w)
         if not bool(np.any(pre_mask)) or not bool(np.any(post_mask)):
             continue
-        if float(np.mean(env[pre_mask])) < flank_thr:
+        pre_mean = float(np.mean(env[pre_mask]))
+        if not (np.isfinite(pre_mean) and pre_mean >= flank_thr):
             continue
-        if float(np.mean(env[post_mask])) < flank_thr:
+        post_mean = float(np.mean(env[post_mask]))
+        if not (np.isfinite(post_mean) and post_mean >= flank_thr):
             continue
         raw_stops.append((t_start, dur))
 
@@ -86,13 +90,13 @@ def detect_acoustic_stops(
     stop_times = np.asarray([s[0] for s in raw_stops], dtype=np.float64)
     beats = beat_grid.times_to_beats(stop_times, anchor_time_sec=anchor_time_sec)
     out: list[tuple[float, float]] = []
-    last_beat = -1.0
+    last_beat: float | None = None
     for beat_raw, (_t0, dur) in zip(beats, raw_stops, strict=True):
         snapped = (
             round((float(beat_raw) + float(shift_beats)) * STOP_SNAP_SUBDIV)
             / STOP_SNAP_SUBDIV
         )
-        if snapped <= last_beat:
+        if snapped < 0.0 or (last_beat is not None and snapped <= last_beat):
             continue
         out.append((float(snapped), float(dur)))
         last_beat = float(snapped)

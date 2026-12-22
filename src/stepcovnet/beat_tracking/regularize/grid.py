@@ -12,7 +12,11 @@ import torch
 from stepcovnet.beat_tracking import beat_grid as beat_grid_mod
 from stepcovnet.beat_tracking import lattice
 from stepcovnet.beat_tracking.beat_this import model as beat_this_model
-from stepcovnet.beat_tracking.regularize import backends, lattice_fit
+from stepcovnet.beat_tracking.regularize import backends, drift, lattice_fit
+
+SUSTAINED_DRIFT_TOL_SEC = drift.SUSTAINED_DRIFT_TOL_SEC
+SUSTAINED_DRIFT_MIN_BEATS = drift.SUSTAINED_DRIFT_MIN_BEATS
+has_sustained_local_drift = drift.has_sustained_local_drift
 
 __all__ = [
     "SUSTAINED_DRIFT_MIN_BEATS",
@@ -21,42 +25,6 @@ __all__ = [
     "has_sustained_local_drift",
     "regularize_beat_grid",
 ]
-
-SUSTAINED_DRIFT_TOL_SEC: float = 0.040
-SUSTAINED_DRIFT_MIN_BEATS: int = 4
-
-
-def has_sustained_local_drift(
-    signed_residuals_sec: np.ndarray,
-    *,
-    drift_tol_sec: float = SUSTAINED_DRIFT_TOL_SEC,
-    min_run_beats: int = SUSTAINED_DRIFT_MIN_BEATS,
-) -> bool:
-    """Return True when residuals show ``>= min_run_beats`` same-sign beats exceeding ``drift_tol_sec``."""
-    resid = np.asarray(signed_residuals_sec, dtype=np.float64).reshape(-1)
-    tol = float(drift_tol_sec)
-    req = int(min_run_beats)
-    if resid.size < req:
-        return False
-    run_len = 0
-    run_sign = 0
-    for val in resid:
-        if val > tol:
-            cur_sign = 1
-        elif val < -tol:
-            cur_sign = -1
-        else:
-            run_len = 0
-            run_sign = 0
-            continue
-        if cur_sign == run_sign:
-            run_len += 1
-        else:
-            run_sign = cur_sign
-            run_len = 1
-        if run_len >= req:
-            return True
-    return False
 
 
 def regularize_beat_grid(
@@ -154,7 +122,15 @@ def regularize_beat_grid(
         + 1
     )
     lattice_coverage = float(np.unique(k_all[inlier_mask]).size) / float(max(1, k_span))
-    sustained_drift = has_sustained_local_drift(signed_resid_all)
+    has_short_ibis = float(np.mean(ibis <= 0.60 * ibi)) >= 0.08
+    has_octave_jumps = octave_aware and has_short_ibis
+    eff_drift_tol = max(float(inlier_tol_sec), SUSTAINED_DRIFT_TOL_SEC)
+    sustained_drift = not has_octave_jumps and has_sustained_local_drift(
+        signed_resid_all,
+        drift_tol_sec=eff_drift_tol,
+        min_run_beats=SUSTAINED_DRIFT_MIN_BEATS,
+        ibi_sec=ibi,
+    )
     raw_global_ok = global_fit_ok and (
         inlier_fraction >= float(min_inlier_fraction)
         or (
@@ -438,7 +414,7 @@ def regularize_beat_grid(
         octave_aware
         and not trimmed_global_used
         and inlier_fraction < 0.95
-        and float(np.mean(ibis <= 0.60 * ibi)) >= 0.08
+        and has_short_ibis
     ):
         db_all = np.asarray(beat_grid.downbeat_times, dtype=np.float64).reshape(-1)
         oct_fit = lattice_fit.fit_octave_aware_global_lattice(
