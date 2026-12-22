@@ -238,6 +238,17 @@ class RollHeadTests(unittest.TestCase):
                 # Verify post-decode parallel roll probability prediction (including n > ctx sliding windows).
                 long_codes = codes * 3  # 18 > ctx=8
                 long_chart = _make_synthetic_chart(long_codes)
+                # Empty codes returns None cleanly (roll_predict.py:80)
+                self.assertIsNone(
+                    roll_predict.predict_chart_roll_probs(
+                        [(mdl2, exp2)],
+                        [long_chart],
+                        [1.0],
+                        np.zeros(0, dtype=np.int64),
+                        device=torch.device("cpu"),
+                        precision="fp32",
+                    )
+                )
                 probs = roll_predict.predict_chart_roll_probs(
                     [(mdl2, exp2)],
                     [long_chart],
@@ -443,6 +454,239 @@ class RollHeadTests(unittest.TestCase):
             self.assertAlmostEqual(
                 rep["members"][1]["normalized_weight"], 0.7, places=6
             )
+
+            # evaluate_roll_head: no roll head, empty chart, no sustain steps
+            self.assertIsNone(
+                roll_predict.evaluate_roll_head(
+                    m_plain, [ch], exp_plain, device=torch.device("cpu")
+                )
+            )
+            no_sus = _make_synthetic_chart([64, 16])
+            empty_ch = datasets.SelectionChart(
+                song_key="empty",
+                difficulty="Challenge",
+                meter=10,
+                bpm=120.0,
+                density=0.0,
+                times_sec=np.zeros((0,), dtype=np.float64),
+                beats=np.zeros((0,), dtype=np.float64),
+                arrow_codes=np.zeros((0,), dtype=np.int64),
+                delta_beat_prev=np.zeros((0,), dtype=np.float32),
+                delta_beat_next=np.zeros((0,), dtype=np.float32),
+                beat_phase=np.zeros((0,), dtype=np.float32),
+                hold_states=np.zeros((0, 4), dtype=np.float32),
+                audio_path="",
+            )
+            rep_empty = roll_predict.evaluate_roll_head(
+                m1, [empty_ch, no_sus], exp_roll, device=torch.device("cpu")
+            )
+            assert rep_empty is not None
+            self.assertEqual(rep_empty["n_sustain_panels"], 0)
+            rep_real = roll_predict.evaluate_roll_head(
+                m1, [ch], exp_roll, device=torch.device("cpu")
+            )
+            assert rep_real is not None
+            self.assertEqual(rep_real["n_sustain_panels"], 3)
+
+            # Edge cases for roll_predict: empty/mismatch/ties/train-mode/audio/v3/None-logits
+            self.assertIsNone(
+                roll_predict.predict_chart_roll_probs(
+                    [(m1, exp_roll)],
+                    [ch],
+                    [1.0],
+                    np.zeros((0,), dtype=np.int64),
+                    device=torch.device("cpu"),
+                )
+            )
+            self.assertIsNone(
+                roll_predict.predict_chart_roll_probs(
+                    [(m1, exp_roll)],
+                    [no_sus],
+                    [1.0],
+                    no_sus.arrow_codes,
+                    device=torch.device("cpu"),
+                )
+            )
+            self.assertIsNone(
+                roll_predict.predict_chart_roll_probs(
+                    [(m_plain, exp_plain)],
+                    [ch],
+                    [1.0],
+                    ch.arrow_codes,
+                    device=torch.device("cpu"),
+                )
+            )
+            self.assertEqual(
+                roll_predict.apply_rolls_to_arrow_rows(["2000"], None), ["2000"]
+            )
+            with self.assertRaises(ValueError):
+                roll_predict.apply_rolls_to_arrow_rows(
+                    ["2000"], np.zeros((2, 4), dtype=np.float32)
+                )
+            tied = roll_predict.compute_roll_metrics(
+                np.array([1.0, 0.0, 1.0]), np.array([0.5, 0.5, 0.2])
+            )
+            self.assertTrue(np.isfinite(tied["roc_auc"]))
+            all_pos = roll_predict.compute_roll_metrics(
+                np.array([1.0, 1.0]), np.array([0.5, 0.7])
+            )
+            self.assertTrue(np.isnan(all_pos["roc_auc"]))
+            empty_m = roll_predict.compute_roll_metrics(np.zeros((0,)), np.zeros((0,)))
+            self.assertTrue(np.isnan(empty_m["pr_auc"]))
+
+            # Train mode restore + model returning None roll_logits
+            class _RollNoneModel(torch.nn.Module):
+                def __init__(self) -> None:
+                    super().__init__()
+                    self.roll_head = torch.nn.Linear(1, 1)
+
+                def forward(self, *_a: object, **_kw: object) -> dict[str, object]:
+                    return {"roll_logits": None}
+
+            m_none = _RollNoneModel().train()
+            self.assertIsNone(
+                roll_predict.predict_chart_roll_probs(
+                    [(m_none, exp_roll)],
+                    [ch],
+                    [1.0],
+                    ch.arrow_codes,
+                    device=torch.device("cpu"),
+                )
+            )
+            self.assertTrue(m_none.training)
+            rep_none_prob = roll_predict.evaluate_roll_head(
+                m_none, [ch], exp_roll, device=torch.device("cpu")
+            )
+            assert rep_none_prob is not None
+            self.assertEqual(rep_none_prob["n_sustain_panels"], 0)
+
+            # Audio + motif_v3 candidate branch in _predict_single_model_roll_probs
+            class _RollCaptureModel(torch.nn.Module):
+                def __init__(self) -> None:
+                    super().__init__()
+                    self.roll_head = torch.nn.Linear(1, 1)
+                    self.seen_kw: dict[str, object] = {}
+
+                def forward(
+                    self, prev_t: torch.Tensor, _aux: torch.Tensor, **kw: object
+                ) -> dict[str, torch.Tensor]:
+                    self.seen_kw = kw
+                    return {
+                        "roll_logits": torch.zeros(
+                            (prev_t.shape[0], prev_t.shape[1], 4)
+                        )
+                    }
+
+            m_cap = _RollCaptureModel().eval()
+            ds_av3 = config.SelectionDatasetConfig(
+                training_index_path="dummy.json",
+                audio_feature_type=constants.AUDIO_TYPE_MERT,
+                context_len=8,
+                use_motif_input=True,
+                motif_version=3,
+            )
+            exp_av3 = config.SelectionExperimentConfig(
+                dataset=ds_av3, model=mc_roll, run=config.SelectionRunConfig()
+            )
+            ch_av3 = _make_synthetic_chart([128, 192, 130])
+            ch_av3._song_audio_loader = lambda: np.zeros((20, 4), dtype=np.float32)
+            with (
+                mock.patch.object(
+                    roll_predict.eval_common,
+                    "gather_itgpt_step_audio",
+                    return_value=np.zeros((3, 1, 4), dtype=np.float32),
+                    autospec=True,
+                ),
+                mock.patch.object(
+                    datasets.SelectionChart,
+                    "get_motif_v3_candidates",
+                    return_value=(
+                        np.zeros((3, 2, 4), dtype=np.float32),
+                        np.zeros((3, 2, 4), dtype=np.int64),
+                        np.zeros((3, 2), dtype=bool),
+                    ),
+                    autospec=True,
+                ),
+            ):
+                p_av3 = roll_predict.predict_chart_roll_probs(
+                    [(m_cap, exp_av3)],
+                    [ch_av3],
+                    [1.0],
+                    ch_av3.arrow_codes,
+                    device=torch.device("cpu"),
+                )
+            assert p_av3 is not None and "step_audio" in m_cap.seen_kw
+            assert "motif_cand_feats" in m_cap.seen_kw
+
+            # evaluate_roll_head_ensemble & CLI edge cases
+            with self.assertRaises(ValueError):
+                roll_predict.evaluate_roll_head_ensemble([])
+            with self.assertRaises(ValueError):
+                roll_predict.evaluate_roll_head_ensemble([p1], weights=[0.5, 0.5])
+            with mock.patch.object(
+                datasets,
+                "load_selection_split",
+                return_value=[empty_ch, no_sus, ch],
+                autospec=True,
+            ):
+                rep_max = roll_predict.evaluate_roll_head_ensemble(
+                    [p1], max_charts=2, device="cpu"
+                )
+            self.assertEqual(rep_max["n_charts"], 2)
+            self.assertEqual(rep_max["ensemble"]["n_sustain_panels"], 0)
+
+            with (
+                mock.patch.object(
+                    datasets, "load_selection_split", return_value=[ch], autospec=True
+                ),
+                mock.patch.object(
+                    roll_predict,
+                    "predict_chart_roll_probs",
+                    return_value=None,
+                    autospec=True,
+                ),
+            ):
+                rep_skip = roll_predict.evaluate_roll_head_ensemble([p1], device="cpu")
+            self.assertEqual(rep_skip["ensemble"]["n_sustain_panels"], 0)
+
+            # Target count mismatch across two checkpoints
+            ch_other = _make_synthetic_chart([128, 192])
+            with (
+                mock.patch.object(
+                    datasets,
+                    "load_selection_split",
+                    side_effect=[[ch], [ch_other]],
+                    autospec=True,
+                ),
+                self.assertRaises(ValueError),
+            ):
+                roll_predict.evaluate_roll_head_ensemble([p1, p2], device="cpu")
+
+            # No roll members + CLI with ensemble=None and output_json=""
+            rep_no_roll = roll_predict.run_roll_head_ensemble_cli(
+                [p3], device="cpu", output_json=""
+            )
+            self.assertIsNone(rep_no_roll["ensemble"])
+
+            # CUDA empty_cache path in finally
+            with (
+                mock.patch.object(
+                    models,
+                    "load_selection_checkpoint",
+                    return_value=(m_plain, exp_plain, {}),
+                    autospec=True,
+                ),
+                mock.patch.object(
+                    torch.cuda, "is_available", return_value=True, autospec=True
+                ),
+                mock.patch.object(
+                    torch.cuda, "empty_cache", autospec=True
+                ) as mock_empty,
+            ):
+                roll_predict.evaluate_roll_head_ensemble(
+                    [p3], device=torch.device("cuda")
+                )
+            mock_empty.assert_called_once()
 
 
 if __name__ == "__main__":

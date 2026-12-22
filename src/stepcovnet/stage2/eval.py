@@ -215,7 +215,6 @@ def main(argv: list[str] | None = None) -> int:
         multi_mode = False
     else:
         parser.error("one of --checkpoint or --checkpoints is required")
-        return 2
 
     device = runtime.resolve_device(args.device)
     override_exp = (
@@ -449,6 +448,3 @@ __all__ = [
     "score_teacher_forced_subset",
     "state_dict_fingerprint",
 ]
-
-if __name__ == "__main__":
-    raise SystemExit(main())

@@ -3,6 +3,7 @@ from __future__ import annotations
 import base64
 import pathlib
 import struct
+import sys
 import tempfile
 import unittest
 from unittest import mock
@@ -1003,22 +1004,23 @@ class AudioMetadataReaderTest(unittest.TestCase):
                     audio_metadata.AudioMetadata(),
                 )
 
-            # MP3 where stat() raises OSError inside _read_id3v1.
+            # MP3 where stat() raises OSError inside _read_id3v1 (Py3.12-3.14 safe).
             mp3_stat_err = tmp / "stat_err.mp3"
             mp3_stat_err.write_bytes(b"\xff\xfb\x90\x00" + b"\x00" * 16)
-            stat_calls = {"n": 0}
 
-            def _fail_second_stat(
+            def _fail_id3v1_stat(
                 self: pathlib.Path, *a: object, **kw: object
             ) -> object:
                 if self == mp3_stat_err:
-                    stat_calls["n"] += 1
-                    if stat_calls["n"] >= 2:
-                        raise OSError("stat failed")
+                    frame = sys._getframe(1)
+                    while frame is not None:
+                        if frame.f_code.co_name == "_read_id3v1":
+                            raise OSError("stat failed")
+                        frame = frame.f_back
                 return real_stat(self, *a, **kw)
 
             with mock.patch.object(
-                pathlib.Path, "stat", side_effect=_fail_second_stat, autospec=True
+                pathlib.Path, "stat", side_effect=_fail_id3v1_stat, autospec=True
             ):
                 self.assertEqual(
                     audio_metadata.read_audio_metadata(mp3_stat_err),

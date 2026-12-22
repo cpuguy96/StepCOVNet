@@ -20,7 +20,6 @@ panel_recency_features_batched = sampling_batch_state.panel_recency_features_bat
 apply_rep_penalty_row_inplace = sampling_batch_scoring.apply_rep_penalty_row_inplace
 score_step_logits_batched = sampling_batch_scoring.score_step_logits_batched
 
-_NOTE_KIND_MASK_T: np.ndarray = np.ascontiguousarray(sampling.NOTE_KIND_MASK_MAT.T)
 _NOTE_KIND_CLASS_ARRAYS: tuple[np.ndarray, ...] = tuple(
     np.asarray(idx, dtype=np.int64) for idx in constants.NOTE_KIND_CLASS_INDICES
 )
@@ -103,7 +102,7 @@ def sample_from_logits_batched(
     handled = np.zeros((stoch_idx.size,), dtype=bool)
     kp_pos = good_pos[kp_sub[good_pos]]
     if kp_pos.size > 0:
-        kind_probs = kind_src[kp_pos] @ _NOTE_KIND_MASK_T
+        kind_probs = kind_src[kp_pos] @ sampling.NOTE_KIND_MASK_MAT.T
         kp_tnk = t_nk_sub[kp_pos]
         need_scale = np.abs(kp_tnk - 1.0) > 1e-12
         if bool(np.any(need_scale)):

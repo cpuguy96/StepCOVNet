@@ -756,3 +756,359 @@ def test_predict_charts_applies_beat_hmm_for_slot_predictor() -> None:
         beat_hmm_params=hmm_params,
     )
     assert float(hmm_preds[0][0, 0]) > float(raw_preds[0][0, 0]) + 0.05
+
+
+def test_predict_charts_validation_errors_and_aux_hdur_branches() -> None:
+    import pytest
+
+    chart = _mini_chart(n_beats=4)
+
+    class _SimplePred:
+        def predict(self, inputs: object, verbose: int = 0) -> np.ndarray:
+            del verbose
+            audio = np.asarray(inputs["audio"], dtype=np.float32)  # type: ignore[index]
+            return np.zeros(
+                (audio.shape[0], audio.shape[1], constants.N_SLOTS), dtype=np.float32
+            )
+
+    assert predict.predict_charts_slots_and_holds(_SimplePred(), []) == ([], None, None)
+
+    with pytest.raises(ValueError, match="beat_hmm_alpha"):
+        predict.predict_charts_slots_and_holds(
+            _SimplePred(), [chart], beat_hmm_alpha=1.5
+        )
+    with pytest.raises(ValueError, match="beat_hmm_gamma"):
+        predict.predict_charts_slots_and_holds(
+            _SimplePred(), [chart], beat_hmm_gamma=-0.1
+        )
+    with pytest.raises(ValueError, match="beat_hmm_params"):
+        predict.predict_charts_slots_and_holds(
+            _SimplePred(), [chart], beat_hmm_alpha=0.5
+        )
+    with pytest.raises(ValueError, match="nn.Module"):
+        predict.predict_charts_slots_and_holds(
+            _SimplePred(), [chart], beat_vocab_blend_weight=0.5
+        )
+    with pytest.raises(ValueError, match="nn.Module"):
+        predict.predict_charts_slots_and_holds(
+            _SimplePred(), [chart], self_cond_passes=2
+        )
+
+    class _NoVocabModule(torch.nn.Module):
+        def forward(self, inputs: dict[str, torch.Tensor]) -> torch.Tensor:
+            audio = inputs["audio"]
+            return torch.zeros((audio.shape[0], audio.shape[1], constants.N_SLOTS))
+
+    with pytest.raises(ValueError, match="beat_vocab_size"):
+        predict.predict_charts_slots_and_holds(
+            _NoVocabModule(), [chart], beat_vocab_blend_weight=0.5
+        )
+
+    # Model with hold_dur_head emitting hold_dur_logits + None branch
+    class _HdurModule(torch.nn.Module):
+        use_hold_duration_head = True
+
+        def __init__(self, emit_hdur: bool) -> None:
+            super().__init__()
+            self.emit_hdur = emit_hdur
+            self.dummy = torch.nn.Parameter(torch.zeros(1))
+
+        def forward(self, inputs: dict[str, torch.Tensor]) -> torch.Tensor:
+            audio = inputs["audio"]
+            return torch.zeros((audio.shape[0], audio.shape[1], constants.N_SLOTS))
+
+        def forward_with_aux(
+            self, inputs: dict[str, torch.Tensor]
+        ) -> tuple[torch.Tensor, dict[str, torch.Tensor]]:
+            audio = inputs["audio"]
+            logits = torch.zeros((audio.shape[0], audio.shape[1], constants.N_SLOTS))
+            aux: dict[str, torch.Tensor] = {}
+            if self.emit_hdur:
+                aux["hold_dur_logits"] = torch.zeros(
+                    (audio.shape[0], audio.shape[1], constants.N_SLOTS, 8)
+                )
+            return logits, aux
+
+    out_aux: dict[str, list[np.ndarray]] = {}
+    predict.predict_charts_slots_and_holds(
+        _HdurModule(True), [chart], max_beats=64, out_aux=out_aux
+    )
+    assert "hold_dur_logits" in out_aux
+
+    out_aux_none: dict[str, list[np.ndarray]] = {}
+    predict.predict_charts_slots_and_holds(
+        _HdurModule(False), [chart], max_beats=64, out_aux=out_aux_none
+    )
+    assert "hold_dur_logits" not in out_aux_none
+
+    # Model with jump_event_head emitting jump_logits and omitting it
+    class _JumpModule(torch.nn.Module):
+        jump_event_head = True
+
+        def __init__(self, emit_jump: bool) -> None:
+            super().__init__()
+            self.emit_jump = emit_jump
+            self.dummy = torch.nn.Parameter(torch.zeros(1))
+
+        def forward(self, inputs: dict[str, torch.Tensor]) -> torch.Tensor:
+            audio = inputs["audio"]
+            return torch.zeros((audio.shape[0], audio.shape[1], constants.N_SLOTS))
+
+        def forward_with_aux(
+            self, inputs: dict[str, torch.Tensor]
+        ) -> tuple[torch.Tensor, dict[str, torch.Tensor]]:
+            audio = inputs["audio"]
+            logits = torch.zeros((audio.shape[0], audio.shape[1], constants.N_SLOTS))
+            aux = {"jump_logits": logits.clone()} if self.emit_jump else {}
+            return logits, aux
+
+    j_aux: dict[str, list[np.ndarray]] = {}
+    predict.predict_charts_slots_and_holds(
+        _JumpModule(True), [chart], max_beats=64, out_aux=j_aux
+    )
+    assert "jump_probs" in j_aux
+    j_none: dict[str, list[np.ndarray]] = {}
+    predict.predict_charts_slots_and_holds(
+        _JumpModule(False), [chart], max_beats=64, out_aux=j_none
+    )
+    assert "jump_probs" not in j_none
+
+
+def test_predict_charts_cuda_grouping_and_lazy_prefetch_cancel() -> None:
+    import pytest
+
+    if torch.cuda.is_available():
+        rng = np.random.default_rng(7)
+        audio_shared = rng.standard_normal((8, 24, 16)).astype(np.float16)
+        audio_solo = rng.standard_normal((8, 24, 16)).astype(np.float16)
+        c1 = _mert_chart(audio_shared, meter=4, difficulty="easy")
+        c2 = _mert_chart(audio_shared, meter=8, difficulty="hard")
+        c3 = _mert_chart(audio_solo, meter=6, difficulty="medium")
+        mdl = (
+            axial2d.Stage1Axial2DNet(
+                d_model=16,
+                n_heads=4,
+                n_layers=1,
+                d_skip=8,
+                n_frames_per_beat=24,
+                feature_dim=16,
+                dropout_rate=0.0,
+                drop_path_rate=0.0,
+            )
+            .cuda()
+            .eval()
+        )
+        # Triggers CUDA audio_groups (shared + singleton) + padded_len >= 512 clamp
+        preds, _, _ = predict.predict_charts_slots_and_holds(
+            mdl, [c1, c2, c3], max_beats=512, batch_size=2, pad_buckets=[512]
+        )
+        assert len(preds) == 3
+        # Shared-only (no singletons) also covers should_drop_eval_page_cache == False
+        preds_s, _, _ = predict.predict_charts_slots_and_holds(
+            mdl, [c1, c2], max_beats=64, batch_size=2
+        )
+        assert len(preds_s) == 2
+
+        # Lazy charts on CUDA with small host RAM and one chart lacking LRU cache
+        rng_l = rng
+        lazy_charts = []
+        for idx in range(3):
+            sk = f"pack/cuda_lazy_{idx}"
+            arr = rng_l.standard_normal((8, 24, 16)).astype(np.float16)
+
+            def _make_loader(_arr: np.ndarray = arr, _sk: str = sk):
+                def _resolve() -> np.ndarray:
+                    return _arr
+
+                _resolve._lazy_song_key = _sk  # type: ignore[attr-defined]
+                return _resolve
+
+            lazy_charts.append(
+                ddcl_datasets.DdclChart(
+                    song_key=sk,
+                    difficulty="easy",
+                    meter=4,
+                    beat_audio=np.empty(0, dtype=np.float16),
+                    stream=np.full(
+                        (8, ddcl_constants.STREAM_DIM), 120.0, dtype=np.float32
+                    ),
+                    slots=np.zeros((8, constants.N_SLOTS), dtype=np.float32),
+                    memlen=0,
+                    _beat_audio_loader=_make_loader(),
+                )
+            )
+        with mock.patch.object(
+            predict.runtime, "get_system_ram_gib", return_value=16.0, autospec=True
+        ):
+            preds_l, _, _ = predict.predict_charts_slots_and_holds(
+                mdl, [c1] + lazy_charts, max_beats=64, batch_size=4
+            )
+            assert len(preds_l) == 4
+            # Also cover lazy block where no chart exposes a positive-max_songs LRU cache (301->310)
+            # and should_drop_eval_page_cache returns False (615->382)
+            with mock.patch.object(
+                predict,
+                "should_drop_eval_page_cache",
+                return_value=False,
+                autospec=True,
+            ):
+                preds_ln, _, _ = predict.predict_charts_slots_and_holds(
+                    mdl, lazy_charts, max_beats=64, batch_size=4
+                )
+                assert len(preds_ln) == 3
+
+    # Trigger pending_prefetch.cancel() and empty next_warm_charts on CPU
+    cache2 = ddcl_dataset_cache.LazyMertBeatCache(max_songs=1)
+    lazy_cpu = []
+    for idx in range(3):
+        sk = f"pack/cancel_{idx}"
+        arr = np.zeros((4, 24, 16), dtype=np.float16)
+
+        def _make_loader2(_arr: np.ndarray = arr, _sk: str = sk):
+            def _resolve() -> np.ndarray:
+                return _arr
+
+            _resolve._lazy_cache = cache2  # type: ignore[attr-defined]
+            _resolve._lazy_song_key = _sk  # type: ignore[attr-defined]
+            return _resolve
+
+        lazy_cpu.append(
+            ddcl_datasets.DdclChart(
+                song_key=sk,
+                difficulty="easy",
+                meter=4,
+                beat_audio=np.empty(0, dtype=np.float16),
+                stream=np.full((4, ddcl_constants.STREAM_DIM), 120.0, dtype=np.float32),
+                slots=np.zeros((4, constants.N_SLOTS), dtype=np.float32),
+                memlen=0,
+                _beat_audio_loader=_make_loader2(),
+            )
+        )
+
+    class _BoomModule(torch.nn.Module):
+        def forward(self, inputs: dict[str, torch.Tensor]) -> torch.Tensor:
+            del inputs
+            raise RuntimeError("boom")
+
+    with (
+        mock.patch.object(
+            predict.shared_prefix,
+            "select_eval_prefetch_charts",
+            return_value=(frozenset(), []),
+            autospec=True,
+        ),
+        pytest.raises(RuntimeError, match="boom"),
+    ):
+        predict.predict_charts_slots_and_holds(
+            _BoomModule(), lazy_cpu, max_beats=64, batch_size=1
+        )
+
+    with (
+        mock.patch.object(
+            predict.shared_prefix,
+            "select_eval_prefetch_charts",
+            return_value=(frozenset(), [lazy_cpu[1]]),
+            autospec=True,
+        ),
+        pytest.raises(RuntimeError, match="boom"),
+    ):
+        predict.predict_charts_slots_and_holds(
+            _BoomModule(), lazy_cpu, max_beats=64, batch_size=1
+        )
+
+
+def test_predict_charts_cuda_grouping_lazy_block_and_chunking() -> None:
+    """Cover CUDA-only branches (291, 408-433, 558) safely under CPU-only CI."""
+
+    class _FakeCudaModel(torch.nn.Module):
+        def __init__(self) -> None:
+            super().__init__()
+            self.anchor = torch.nn.Parameter(torch.zeros(1))
+
+        def eval(self) -> _FakeCudaModel:
+            return self
+
+        def forward(self, inputs: dict[str, torch.Tensor]) -> torch.Tensor:
+            b, t = inputs["audio"].shape[:2]
+            return torch.zeros((b, t, constants.N_SLOTS), dtype=torch.float32)
+
+    orig_tensor_to = torch.Tensor.to
+    orig_mod_to = torch.nn.Module.to
+    shared_audio = np.zeros((512, 4), dtype=np.float32)
+    unique_audio = np.ones((512, 4), dtype=np.float32)
+
+    def _mk_chart(key: str, audio: np.ndarray, *, lazy: bool = False):
+        if lazy:
+            return ddcl_datasets.DdclChart(
+                song_key=key,
+                difficulty="easy",
+                meter=4,
+                beat_audio=np.empty(0, dtype=np.float16),
+                stream=np.full((4, ddcl_constants.STREAM_DIM), 120.0, dtype=np.float32),
+                slots=np.zeros((4, constants.N_SLOTS), dtype=np.float32),
+                memlen=0,
+                _beat_audio_loader=lambda: np.zeros((4, 4), dtype=np.float32),
+            )
+        return ddcl_datasets.DdclChart(
+            song_key=key,
+            difficulty="easy",
+            meter=4,
+            beat_audio=audio,
+            stream=np.full((512, ddcl_constants.STREAM_DIM), 120.0, dtype=np.float32),
+            slots=np.zeros((512, constants.N_SLOTS), dtype=np.float32),
+            memlen=0,
+        )
+
+    charts_shared = [
+        _mk_chart("s1", shared_audio),
+        _mk_chart("s1", shared_audio),
+        _mk_chart("s2", unique_audio),
+    ]
+    charts_lazy = [_mk_chart("l1", shared_audio, lazy=True)]
+
+    def _strip_dev_t(self_t: torch.Tensor, *args: object, **kw: object) -> torch.Tensor:
+        clean = {k: v for k, v in kw.items() if k not in ("device", "non_blocking")}
+        return orig_tensor_to(self_t, *args, **clean)  # type: ignore[arg-type]
+
+    def _strip_dev_m(self_m: torch.nn.Module, *args: object, **kw: object):
+        return orig_mod_to(self_m)
+
+    with (
+        mock.patch.object(torch.Tensor, "to", new=_strip_dev_t),
+        mock.patch.object(torch.nn.Module, "to", new=_strip_dev_m),
+        mock.patch.object(
+            predict.runtime, "get_system_ram_gib", return_value=32.0, autospec=True
+        ),
+        mock.patch.object(
+            predict.shared_prefix,
+            "can_share_song_audio_prefix",
+            return_value=False,
+            autospec=True,
+        ),
+    ):
+        preds_shared = predict.predict_charts_slots_and_holds(
+            _FakeCudaModel(),
+            charts_shared,
+            device=torch.device("cuda", 0),
+            max_beats=512,
+            batch_size=4,
+            pad_buckets=(512,),
+        )
+        assert len(preds_shared[0]) == 3
+        preds_all_shared = predict.predict_charts_slots_and_holds(
+            _FakeCudaModel(),
+            charts_shared[:2],
+            device=torch.device("cuda", 0),
+            max_beats=512,
+            batch_size=4,
+            pad_buckets=(512,),
+        )
+        assert len(preds_all_shared[0]) == 2
+        preds_lazy = predict.predict_charts_slots_and_holds(
+            _FakeCudaModel(),
+            charts_lazy,
+            device=torch.device("cuda", 0),
+            max_beats=64,
+            batch_size=2,
+        )
+        assert len(preds_lazy[0]) == 1

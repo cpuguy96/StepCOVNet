@@ -65,6 +65,8 @@ def test_torch_slot_predictor_and_slice_helpers() -> None:
     model = _DummyModel()
     model.train()
     predictor = types.TorchSlotPredictor(model)
+    predictor_cpu = types.TorchSlotPredictor(model, device=torch.device("cpu"))
+    assert predictor_cpu.device.type == "cpu"
     out = predictor.predict(
         {
             "audio": np.zeros((1, 4, 2), dtype=np.float32),
@@ -121,3 +123,8 @@ def test_torch_slot_predictor_and_slice_helpers() -> None:
     assert rep.as_dict()["metric"] == "audio_grounding_ablation"
 
     types.validate_eval_charts([_mini_chart()], max_beats=8)
+
+    import pytest
+
+    with pytest.raises(TypeError, match="Expected dict"):
+        predictor.predict("not-a-dict")

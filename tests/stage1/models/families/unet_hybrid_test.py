@@ -46,6 +46,25 @@ class UnetHybridTest(unittest.TestCase):
             logits, _aux = mdl.forward_with_aux(inputs)
             self.assertEqual(tuple(logits.shape), (1, 4, 48))
 
+        base_kw: dict[str, object] = {
+            "d_sub24": 8,
+            "d_sub6": 8,
+            "d_beat": 16,
+            "n_heads": 2,
+            "n_layers": 1,
+            "gla_chunk_size": 2,
+        }
+        for bad in (
+            {"n_heads": 3},
+            {"d_beat": 12, "n_heads": 4},
+            {"n_layers": 0},
+            {"drop_path_rate": 1.0},
+            {"conformer_interval": -1},
+            {"gla_chunk_size": 0},
+        ):
+            with self.assertRaises(ValueError):
+                unet_hybrid.Stage1HybridUNetBiGLA(**{**base_kw, **bad})  # type: ignore[arg-type]
+
 
 if __name__ == "__main__":
     unittest.main()

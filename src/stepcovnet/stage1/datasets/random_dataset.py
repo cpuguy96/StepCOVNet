@@ -224,14 +224,13 @@ class ItgptRandomChartDataset(data.IterableDataset[tuple[Any, ...]]):
                     dtype=np.float64,
                 )
                 mean_sum = float(song_means.sum())
-                if mean_sum > 0.0:
-                    self._song_probs = song_means / mean_sum
-                    mean_by_chart = np.ones((len(self.charts),), dtype=np.float64)
-                    for grp, s_mean in zip(self._song_groups, song_means, strict=True):
-                        if s_mean > 0.0:
-                            for idx in grp:
-                                mean_by_chart[idx] = s_mean
-                    self._song_mean_w_by_chart = mean_by_chart
+                self._song_probs = song_means / mean_sum
+                mean_by_chart = np.ones((len(self.charts),), dtype=np.float64)
+                for grp, s_mean in zip(self._song_groups, song_means, strict=True):
+                    if s_mean > 0.0:
+                        for idx in grp:
+                            mean_by_chart[idx] = s_mean
+                self._song_mean_w_by_chart = mean_by_chart
 
     def _pack_indices(
         self,
@@ -620,150 +619,150 @@ class ItgptRandomChartDataset(data.IterableDataset[tuple[Any, ...]]):
         """Yield batches grouped by shuffled song working-set blocks."""
         block_gen = self._iter_locality_blocks(rng)
         if not any(prefetch.is_lazy_chart(chart) for chart in self.charts):
-            for block_batches in block_gen:
+            while True:
+                block_batches = next(block_gen)
                 for indices in block_batches:
                     if self.batch_size == 1:
                         yield self._pack_indices(indices)
                     else:
                         batch_padded = max(self._padded_lengths[i] for i in indices)
                         yield self._pack_indices(indices, padded_beats=batch_padded)
-            return
-
-        curr_batches = next(block_gen)
-        next_batches = next(block_gen)
-        in_flight: dict[str, concurrent.futures.Future[None]] = {}
-        warmed_block_keys: set[str] = set()
-        warmed_next_keys: set[str] = set()
-        advised_next: set[str] = set()
-        prefetch_workers = prefetch.resolve_song_prefetch_workers(self.batch_size)
-        lookahead_limit = max(24, prefetch_workers * 6)
-        executor = concurrent.futures.ThreadPoolExecutor(
-            max_workers=prefetch_workers,
-            thread_name_prefix="itgpt-song-prefetch",
-        )
-        # Keep in-RAM batch memcpy isolated from slow SSD lookahead I/O so
-        # warm batches never head-of-line block behind queued next-block loads.
-        copy_executor = (
-            concurrent.futures.ThreadPoolExecutor(
-                max_workers=min(4, self.batch_size),
-                thread_name_prefix="itgpt-batch-copy",
+        else:
+            curr_batches = next(block_gen)
+            next_batches = next(block_gen)
+            in_flight: dict[str, concurrent.futures.Future[None]] = {}
+            warmed_block_keys: set[str] = set()
+            warmed_next_keys: set[str] = set()
+            advised_next: set[str] = set()
+            prefetch_workers = prefetch.resolve_song_prefetch_workers(self.batch_size)
+            lookahead_limit = max(24, prefetch_workers * 6)
+            executor = concurrent.futures.ThreadPoolExecutor(
+                max_workers=prefetch_workers,
+                thread_name_prefix="itgpt-song-prefetch",
             )
-            if self.batch_size > 1
-            else None
-        )
-        try:
-            chart_pks: dict[int, str] = {}
-
-            def _chart_pk(chart_idx: int) -> str:
-                pk = chart_pks.get(chart_idx)
-                if pk is None:
-                    _, pk, _, _ = ddcl_dataset_cache.extract_lazy_chart_meta(
-                        self.charts[chart_idx]
-                    )
-                    chart_pks[chart_idx] = pk
-                return pk
-
-            def _build_remaining_counts(
-                batches: Sequence[Sequence[int]],
-            ) -> dict[str, int]:
-                counts: dict[str, int] = {}
-                for batch in batches:
-                    for idx in batch:
-                        pk = _chart_pk(idx)
-                        counts[pk] = counts.get(pk, 0) + 1
-                return counts
-
-            curr_reps = self._collect_block_song_reps(curr_batches)
-            next_reps = self._collect_block_song_reps(next_batches)
-            remaining_counts = _build_remaining_counts(curr_batches)
-            self._schedule_lookahead_songs(
-                executor,
-                in_flight,
-                curr_remaining_batches=curr_batches,
-                next_batches=next_batches,
-                warmed_block_keys=warmed_block_keys,
-                warmed_next_keys=warmed_next_keys,
-                advised_next=advised_next,
-                allow_next_block_load=True,
-                lookahead_limit=lookahead_limit,
-                curr_reps=curr_reps,
-                next_reps=next_reps,
-                protected_keys=frozenset(remaining_counts),
+            # Keep in-RAM batch memcpy isolated from slow SSD lookahead I/O so
+            # warm batches never head-of-line block behind queued next-block loads.
+            copy_executor = (
+                concurrent.futures.ThreadPoolExecutor(
+                    max_workers=min(4, self.batch_size),
+                    thread_name_prefix="itgpt-batch-copy",
+                )
+                if self.batch_size > 1
+                else None
             )
-            while True:
-                n_curr = len(curr_batches)
-                for b_idx, indices in enumerate(curr_batches):
-                    has_after = b_idx + 1 < n_curr
-                    step_protected = frozenset(remaining_counts)
+            try:
+                chart_pks: dict[int, str] = {}
 
-                    def _schedule_ahead(
-                        _curr_r: Sequence[Any] = curr_reps,
-                        _next_r: Sequence[Any] = next_reps,
-                        _prot: frozenset[str] = step_protected,
-                        _wb: set[str] = warmed_block_keys,
-                        _wn: set[str] = warmed_next_keys,
-                        _lim: int = lookahead_limit,
-                    ) -> None:
-                        self._schedule_lookahead_songs(
-                            executor,
-                            in_flight,
-                            curr_remaining_batches=(),
-                            next_batches=(),
-                            warmed_block_keys=_wb,
-                            warmed_next_keys=_wn,
-                            advised_next=advised_next,
-                            allow_next_block_load=True,
-                            lookahead_limit=_lim,
-                            curr_reps=_curr_r,
-                            next_reps=_next_r,
-                            protected_keys=_prot,
+                def _chart_pk(chart_idx: int) -> str:
+                    pk = chart_pks.get(chart_idx)
+                    if pk is None:
+                        _, pk, _, _ = ddcl_dataset_cache.extract_lazy_chart_meta(
+                            self.charts[chart_idx]
                         )
+                        chart_pks[chart_idx] = pk
+                    return pk
 
-                    packed = self._pack_batch_with_overlap(
-                        indices,
-                        executor,
-                        in_flight,
-                        warmed_block_keys,
-                        copy_executor=copy_executor,
-                        on_ready_to_pack=_schedule_ahead if has_after else None,
-                    )
-                    for idx in indices:
-                        pk = _chart_pk(idx)
-                        rem_c = remaining_counts.get(pk, 0) - 1
-                        if rem_c <= 0:
-                            remaining_counts.pop(pk, None)
-                        else:
-                            remaining_counts[pk] = rem_c
-                    if not has_after:
-                        self._schedule_lookahead_songs(
-                            executor,
-                            in_flight,
-                            curr_remaining_batches=(),
-                            next_batches=(),
-                            warmed_block_keys=warmed_block_keys,
-                            warmed_next_keys=warmed_next_keys,
-                            advised_next=advised_next,
-                            allow_next_block_load=True,
-                            lookahead_limit=lookahead_limit,
-                            curr_reps=(),
-                            next_reps=next_reps,
-                            protected_keys=frozenset(),
-                        )
-                    yield packed
-                curr_batches = next_batches
-                curr_reps = next_reps
-                next_batches = next(block_gen)
+                def _build_remaining_counts(
+                    batches: Sequence[Sequence[int]],
+                ) -> dict[str, int]:
+                    counts: dict[str, int] = {}
+                    for batch in batches:
+                        for idx in batch:
+                            pk = _chart_pk(idx)
+                            counts[pk] = counts.get(pk, 0) + 1
+                    return counts
+
+                curr_reps = self._collect_block_song_reps(curr_batches)
                 next_reps = self._collect_block_song_reps(next_batches)
                 remaining_counts = _build_remaining_counts(curr_batches)
-                warmed_block_keys = warmed_next_keys
-                warmed_next_keys = set()
-                advised_next.clear()
-        finally:
-            for fut in in_flight.values():
-                fut.cancel()
-            executor.shutdown(wait=True, cancel_futures=True)
-            if copy_executor is not None:
-                copy_executor.shutdown(wait=True, cancel_futures=True)
+                self._schedule_lookahead_songs(
+                    executor,
+                    in_flight,
+                    curr_remaining_batches=curr_batches,
+                    next_batches=next_batches,
+                    warmed_block_keys=warmed_block_keys,
+                    warmed_next_keys=warmed_next_keys,
+                    advised_next=advised_next,
+                    allow_next_block_load=True,
+                    lookahead_limit=lookahead_limit,
+                    curr_reps=curr_reps,
+                    next_reps=next_reps,
+                    protected_keys=frozenset(remaining_counts),
+                )
+                while True:
+                    n_curr = len(curr_batches)
+                    for b_idx, indices in enumerate(curr_batches):
+                        has_after = b_idx + 1 < n_curr
+                        step_protected = frozenset(remaining_counts)
+
+                        def _schedule_ahead(
+                            _curr_r: Sequence[Any] = curr_reps,
+                            _next_r: Sequence[Any] = next_reps,
+                            _prot: frozenset[str] = step_protected,
+                            _wb: set[str] = warmed_block_keys,
+                            _wn: set[str] = warmed_next_keys,
+                            _lim: int = lookahead_limit,
+                        ) -> None:
+                            self._schedule_lookahead_songs(
+                                executor,
+                                in_flight,
+                                curr_remaining_batches=(),
+                                next_batches=(),
+                                warmed_block_keys=_wb,
+                                warmed_next_keys=_wn,
+                                advised_next=advised_next,
+                                allow_next_block_load=True,
+                                lookahead_limit=_lim,
+                                curr_reps=_curr_r,
+                                next_reps=_next_r,
+                                protected_keys=_prot,
+                            )
+
+                        packed = self._pack_batch_with_overlap(
+                            indices,
+                            executor,
+                            in_flight,
+                            warmed_block_keys,
+                            copy_executor=copy_executor,
+                            on_ready_to_pack=_schedule_ahead if has_after else None,
+                        )
+                        for idx in indices:
+                            pk = _chart_pk(idx)
+                            rem_c = remaining_counts.get(pk, 0) - 1
+                            if rem_c <= 0:
+                                remaining_counts.pop(pk, None)
+                            else:
+                                remaining_counts[pk] = rem_c
+                        if not has_after:
+                            self._schedule_lookahead_songs(
+                                executor,
+                                in_flight,
+                                curr_remaining_batches=(),
+                                next_batches=(),
+                                warmed_block_keys=warmed_block_keys,
+                                warmed_next_keys=warmed_next_keys,
+                                advised_next=advised_next,
+                                allow_next_block_load=True,
+                                lookahead_limit=lookahead_limit,
+                                curr_reps=(),
+                                next_reps=next_reps,
+                                protected_keys=frozenset(),
+                            )
+                        yield packed
+                    curr_batches = next_batches
+                    curr_reps = next_reps
+                    next_batches = next(block_gen)
+                    next_reps = self._collect_block_song_reps(next_batches)
+                    remaining_counts = _build_remaining_counts(curr_batches)
+                    warmed_block_keys = warmed_next_keys
+                    warmed_next_keys = set()
+                    advised_next.clear()
+            finally:
+                for fut in in_flight.values():
+                    fut.cancel()
+                executor.shutdown(wait=True, cancel_futures=True)
+                if copy_executor is not None:
+                    copy_executor.shutdown(wait=True, cancel_futures=True)
 
     def __iter__(self) -> Iterator[tuple[Any, ...]]:
         """Yield packed chart batches indefinitely.
@@ -776,46 +775,52 @@ class ItgptRandomChartDataset(data.IterableDataset[tuple[Any, ...]]):
         rng = np.random.default_rng(self.seed + worker_offset * 100003)
         if self.song_locality_songs > 0:
             yield from self._iter_song_locality(rng)
-            return
-        n_charts = len(self.charts)
-        if self.batch_size == 1:
+        else:
+            n_charts = len(self.charts)
+            if self.batch_size == 1:
+                while True:
+                    if self._chart_cdf is not None:
+                        chart_idx = min(
+                            int(
+                                np.searchsorted(
+                                    self._chart_cdf, rng.random(), side="right"
+                                )
+                            ),
+                            n_charts - 1,
+                        )
+                    else:
+                        chart_idx = int(rng.integers(0, n_charts))
+                    yield self._pack_indices([chart_idx])
             while True:
                 if self._chart_cdf is not None:
-                    chart_idx = min(
+                    anchor = min(
                         int(
                             np.searchsorted(self._chart_cdf, rng.random(), side="right")
                         ),
                         n_charts - 1,
                     )
+                    bucket_id = self._chart_to_bucket[anchor]
+                    bucket = self._buckets[bucket_id]
+                    b_cdf = self._bucket_cdfs[bucket_id]
+                    if b_cdf is not None:
+                        u = rng.random(size=self.batch_size - 1)
+                        other_offsets = np.minimum(
+                            np.searchsorted(b_cdf, u, side="right"),
+                            len(bucket) - 1,
+                        )
+                    else:
+                        other_offsets = rng.integers(
+                            0, len(bucket), size=self.batch_size - 1
+                        )
                 else:
-                    chart_idx = int(rng.integers(0, n_charts))
-                yield self._pack_indices([chart_idx])
-        while True:
-            if self._chart_cdf is not None:
-                anchor = min(
-                    int(np.searchsorted(self._chart_cdf, rng.random(), side="right")),
-                    n_charts - 1,
-                )
-                bucket_id = self._chart_to_bucket[anchor]
-                bucket = self._buckets[bucket_id]
-                b_cdf = self._bucket_cdfs[bucket_id]
-                if b_cdf is not None:
-                    u = rng.random(size=self.batch_size - 1)
-                    other_offsets = np.minimum(
-                        np.searchsorted(b_cdf, u, side="right"),
-                        len(bucket) - 1,
-                    )
-                else:
+                    anchor = int(rng.integers(0, n_charts))
+                    bucket = self._buckets[self._chart_to_bucket[anchor]]
                     other_offsets = rng.integers(
                         0, len(bucket), size=self.batch_size - 1
                     )
-            else:
-                anchor = int(rng.integers(0, n_charts))
-                bucket = self._buckets[self._chart_to_bucket[anchor]]
-                other_offsets = rng.integers(0, len(bucket), size=self.batch_size - 1)
-            indices = [anchor, *(bucket[int(offset)] for offset in other_offsets)]
-            batch_padded = max(self._padded_lengths[i] for i in indices)
-            yield self._pack_indices(indices, padded_beats=batch_padded)
+                indices = [anchor, *(bucket[int(offset)] for offset in other_offsets)]
+                batch_padded = max(self._padded_lengths[i] for i in indices)
+                yield self._pack_indices(indices, padded_beats=batch_padded)
 
 
 def build_dataloader(

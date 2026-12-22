@@ -256,9 +256,9 @@ class SelectiveSSM(nn.Module):
         common.init_linear_or_conv(self.out_proj)
         dt = torch.exp(torch.linspace(math.log(0.001), math.log(0.1), self.d_inner))
         inv_dt = dt + torch.log(-torch.expm1(-dt))
-        if self.dt_proj.bias is not None:
-            with torch.no_grad():
-                self.dt_proj.bias.copy_(inv_dt)
+        assert self.dt_proj.bias is not None
+        with torch.no_grad():
+            self.dt_proj.bias.copy_(inv_dt)
 
     def _prep(
         self,

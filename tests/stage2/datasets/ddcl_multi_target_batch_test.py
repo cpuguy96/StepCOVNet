@@ -162,6 +162,55 @@ class SelectionDatasetsDdclMultiTargetBatchTest(unittest.TestCase):
                 bufs_fill["teacher_probs"][:, -1], ref["teacher_probs"], atol=1e-6
             )
 
+            # Second fill into existing buffers + interior indices + missing KD + tempo octave + no audio + no v3
+            import dataclasses
+
+            interior = np.array([ch.n_steps // 2], dtype=np.int64)
+            ddcl_multi_target_batch._fill_ddcl_multi_target_examples(
+                ch,
+                interior,
+                ds_cfg,
+                out_bufs=bufs_fill,
+                offset=0,
+                total_rows=2,
+                k_tgt=4,
+                include_future_rhythm=True,
+                teacher_bundle=teacher_kd.TeacherKdBundle(charts={}),
+                use_v3=True,
+                eff_v3_k=3,
+                cand_slots=cand_slots,
+                cand_dim=config.effective_motif_v3_cand_dim(ds_cfg),
+                pool_ddcl_mert=False,
+                mtp_horizons=2,
+                tempo_octave_scale=2.0,
+            )
+            np.testing.assert_array_equal(bufs_fill["teacher_probs"][0, :4], 0.0)
+            # Interior index with valid teacher_bundle hits all_t_valid=True branch.
+            ddcl_multi_target_batch._fill_ddcl_multi_target_examples(
+                ch,
+                interior,
+                ds_cfg,
+                out_bufs=bufs_fill,
+                offset=0,
+                total_rows=2,
+                k_tgt=4,
+                teacher_bundle=bundle,
+                pool_ddcl_mert=False,
+            )
+            ds_no_aud = dataclasses.replace(
+                ds_cfg, audio_feature_type="none", use_motif_input=False
+            )
+            b_min = ddcl_multi_target_batch.sample_ddcl_multi_target_batch(
+                [ch],
+                ds_no_aud,
+                np.random.default_rng(1),
+                batch_size=2,
+                include_motif_v3=False,
+                target_steps=2,
+            )
+            self.assertNotIn("past_audio", b_min)
+            self.assertNotIn("motif_cand_feats", b_min)
+
 
 if __name__ == "__main__":
     unittest.main()

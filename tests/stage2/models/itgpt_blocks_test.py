@@ -47,6 +47,17 @@ class SelectionModelsItgptBlocksTest(unittest.TestCase):
             outs.append(y_t)
         torch.testing.assert_close(torch.cat(outs, dim=1), full, atol=1e-5, rtol=1e-5)
 
+        aux_1col = itgpt_blocks._BucketedAuxEncoder(aux_dim=1, d_model=8, dropout=0.0)
+        self.assertEqual(aux_1col(aux[:, :, :1]).shape, (2, 5, 8))
+
+        from unittest import mock
+
+        with mock.patch.object(
+            torch.compiler, "is_compiling", return_value=True, autospec=True
+        ):
+            comp_full = blk(x, cond)
+            self.assertEqual(comp_full.shape, (2, 5, 8))
+
 
 if __name__ == "__main__":
     unittest.main()

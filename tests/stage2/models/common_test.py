@@ -39,12 +39,19 @@ class SelectionModelsCommonTest(unittest.TestCase):
         self.assertEqual(out.shape, (2, 3, 6))
         out2, _ = common._run_lstm(lstm, x, hid)
         self.assertEqual(out2.shape, (2, 3, 6))
+        out3, _ = common._run_lstm(lstm, x, (hid[0].double(), hid[1].double()))
+        self.assertEqual(out3.shape, (2, 3, 6))
 
         a = torch.ones(2, 3, dtype=torch.float32)
         self.assertIs(common._match_audio_dtype(a, torch.float32), a)
         self.assertEqual(
             common._match_audio_dtype(a, torch.float16).dtype, torch.float16
         )
+        with torch.amp.autocast("cpu", dtype=torch.bfloat16):
+            a_f16 = torch.ones(2, 3, dtype=torch.float16)
+            self.assertEqual(
+                common._match_audio_dtype(a_f16, torch.float32).dtype, torch.bfloat16
+            )
 
         t = torch.arange(12).reshape(2, 3, 2)
         self.assertEqual(

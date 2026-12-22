@@ -325,6 +325,225 @@ class EvalItgptPlacementScriptTest(unittest.TestCase):
                     atol=1e-3,
                 )
 
+    def test_main_slices_decoding_breakdown_and_hold_metrics(self) -> None:
+        fake_chart = mock.create_autospec(ddcl_dataset_cache.DdclChart, instance=True)
+        fake_chart.n_beats = 4
+        fake_chart.song_key = "pack/song"
+        fake_chart.difficulty = "hard"
+        fake_chart.meter = 8
+        fake_chart.slots = np.zeros((4, 48), dtype=np.float32)
+        fake_report = mock.create_autospec(
+            s1_eval_types.Slot48EvalReport, instance=True
+        )
+        fake_breakdown = mock.create_autospec(
+            eval_cli.diagnostics.ErrorBreakdownReport, instance=True
+        )
+        fake_breakdown.as_dict.return_value = {"metric": "error_breakdown"}
+        fake_breakdown.format_text.return_value = "breakdown ok"
+        fake_model = types.SimpleNamespace(
+            beat_vocab_patterns=None,
+            hold_event_head=True,
+            use_hold_duration_head=False,
+            hold_dur_head=None,
+            jump_event_head=False,
+        )
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = pathlib.Path(tmpdir)
+            cfg_path = tmp / "cfg.json"
+            cfg_path.write_text("{}", encoding="utf-8")
+            exp = config.ItgptExperimentConfig(
+                dataset=config.ItgptDatasetConfig(training_index_path="idx.json"),
+                run=config.ItgptRunConfig(
+                    model_output_dir=str(tmp / "out"), model_name="m"
+                ),
+            )
+            with (
+                mock.patch.object(
+                    eval_cli.config.ItgptExperimentConfig,
+                    "from_json",
+                    return_value=exp,
+                    autospec=True,
+                ),
+                mock.patch.object(
+                    eval_cli,
+                    "resolve_model_path",
+                    return_value=str(tmp / "m.pt"),
+                    autospec=True,
+                ),
+                mock.patch.object(
+                    eval_cli.trainers,
+                    "load_placement_model",
+                    return_value=fake_model,
+                    autospec=True,
+                ),
+                mock.patch.object(
+                    eval_cli.datasets,
+                    "load_split_charts",
+                    return_value=[fake_chart],
+                    autospec=True,
+                ),
+                mock.patch.object(
+                    eval_cli.evaluation,
+                    "predict_charts_slots_and_holds",
+                    return_value=(
+                        [np.zeros((4, 48), dtype=np.float32)],
+                        [np.zeros((4, 48), dtype=np.float32)],
+                        [np.zeros((4, 48), dtype=np.float32)],
+                    ),
+                    autospec=True,
+                ),
+                mock.patch.object(
+                    eval_cli.evaluation,
+                    "score_hold_event_predictions",
+                    return_value={"hold_start_f1": 0.5},
+                    autospec=True,
+                ),
+                mock.patch.object(
+                    eval_cli.evaluation,
+                    "evaluate_slot48",
+                    return_value=fake_report,
+                    autospec=True,
+                ),
+                mock.patch.object(
+                    eval_cli.evaluation,
+                    "report_as_dict",
+                    return_value={"f1_at_05": 0.5},
+                    autospec=True,
+                ),
+                mock.patch.object(
+                    eval_cli.evaluation,
+                    "evaluate_slot48_slices",
+                    return_value={"metric": "M-slot48_slices"},
+                    autospec=True,
+                ),
+                mock.patch.object(
+                    eval_cli.evaluation,
+                    "evaluate_decoding_strategies",
+                    return_value={"metric": "M-slot48_decoding_strategies"},
+                    autospec=True,
+                ),
+                mock.patch.object(
+                    eval_cli.evaluation,
+                    "evaluate_audio_grounding",
+                    return_value=mock.create_autospec(
+                        s1_eval_types.AudioGroundingReport,
+                        instance=True,
+                        as_dict=lambda: {"zeros": {"n_pred": 0}},
+                    ),
+                    autospec=True,
+                ),
+                mock.patch.object(
+                    eval_cli.wsl_gpu,
+                    "guard_pytorch_gpu_job",
+                    autospec=True,
+                ) as spy_gpu_guard,
+                mock.patch.object(
+                    eval_cli.diagnostics,
+                    "error_breakdown_from_predictions",
+                    return_value=fake_breakdown,
+                    autospec=True,
+                ),
+            ):
+                # Default eval attaches hold_metrics and calls GPU guard for auto
+                self.assertEqual(eval_cli.main(["--config", str(cfg_path)]), 0)
+                spy_gpu_guard.assert_called_once()
+                # Grounding + error breakdown + output triggers hold_metrics + sibling path
+                g_out = tmp / "sub" / "g.json"
+                self.assertEqual(
+                    eval_cli.main(
+                        [
+                            "--config",
+                            str(cfg_path),
+                            "--device",
+                            "cpu",
+                            "--diagnose_grounding",
+                            "--error_breakdown",
+                            "--output",
+                            str(g_out),
+                        ]
+                    ),
+                    0,
+                )
+                self.assertTrue((tmp / "sub" / "eval_val_breakdown.json").is_file())
+                # Slice breakdown
+                self.assertEqual(
+                    eval_cli.main(
+                        [
+                            "--config",
+                            str(cfg_path),
+                            "--device",
+                            "cpu",
+                            "--slice_breakdown",
+                        ]
+                    ),
+                    0,
+                )
+                # Decoding strategies
+                self.assertEqual(
+                    eval_cli.main(
+                        [
+                            "--config",
+                            str(cfg_path),
+                            "--device",
+                            "cpu",
+                            "--diagnose_decoding",
+                        ]
+                    ),
+                    0,
+                )
+                # Breakdown output variants
+                bd_explicit = tmp / "bd.json"
+                self.assertEqual(
+                    eval_cli.main(
+                        [
+                            "--config",
+                            str(cfg_path),
+                            "--device",
+                            "cpu",
+                            "--error_breakdown",
+                            "--breakdown_output",
+                            str(bd_explicit),
+                        ]
+                    ),
+                    0,
+                )
+                self.assertTrue(bd_explicit.is_file())
+                bd_custom = tmp / "bd_custom.json"
+                self.assertEqual(
+                    eval_cli.main(
+                        [
+                            "--config",
+                            str(cfg_path),
+                            "--device",
+                            "cpu",
+                            "--error_breakdown",
+                            "--output",
+                            str(bd_custom),
+                        ]
+                    ),
+                    0,
+                )
+                self.assertTrue(bd_custom.is_file())
+                self.assertEqual(
+                    eval_cli.main(
+                        [
+                            "--config",
+                            str(cfg_path),
+                            "--device",
+                            "cpu",
+                            "--error_breakdown",
+                        ]
+                    ),
+                    0,
+                )
+                self.assertTrue(
+                    (
+                        pathlib.Path(exp.run.model_output_dir)
+                        / "eval_val_breakdown.json"
+                    ).is_file()
+                )
+
 
 if __name__ == "__main__":
     unittest.main()

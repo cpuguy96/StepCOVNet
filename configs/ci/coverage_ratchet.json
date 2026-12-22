@@ -1,19 +1,8 @@
 {
   "version": 1,
-  "global_min_pct": 94.82,
+  "global_min_pct": 99.99,
   "locked_100_prefixes": [
-    "src/stepcovnet/onset_events",
-    "src/stepcovnet/ssl",
-    "src/stepcovnet/baselines",
-    "src/stepcovnet/beat_tracking",
-    "src/stepcovnet/runtime",
-    "src/stepcovnet/slot48",
-    "src/stepcovnet/generator",
-    "src/stepcovnet/stacking",
-    "src/stepcovnet/core",
-    "src/stepcovnet/dataset_prep",
-    "src/stepcovnet/e2e_eval",
-    "src/stepcovnet/stage1/trainers",
+    "src/stepcovnet",
     "tools"
   ],
   "excluded_files": [

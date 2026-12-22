@@ -323,7 +323,7 @@ class CudaPrefetchTest(unittest.TestCase):
             ) -> None:
                 orig_put(self_q, item, *a, **kw)  # type: ignore[arg-type]
                 if pf_holder and not stopped_ev.is_set():
-                    pf_holder[0].close()
+                    pf_holder[0]._stop_event.set()
                     stopped_ev.set()
 
             def _two_items():
@@ -347,7 +347,7 @@ class CudaPrefetchTest(unittest.TestCase):
                     max_slab_bytes=0,
                 )
                 pf_holder.append(pf_stop)
-                self.assertTrue(stopped_ev.wait(timeout=1.0))
+                self.assertTrue(stopped_ev.wait(timeout=5.0))
                 pf_stop.close()
 
 

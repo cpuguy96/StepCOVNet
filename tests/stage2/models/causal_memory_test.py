@@ -42,6 +42,46 @@ class SelectionModelsCausalMemoryTest(unittest.TestCase):
         inc_seq = torch.stack(step_outs, dim=1)
         torch.testing.assert_close(inc_seq, out_seq, atol=1e-5, rtol=1e-5)
 
+        # Head-count divisor loop, validation guards, and legacy static state (has_null_slot0=False).
+        mem_div = causal_memory.FullSongCausalMemoryHead(
+            hidden_dim=8, audio_rhythm_dim=6, mem_dim=9, n_heads=4
+        )
+        self.assertEqual(mem_div.n_heads, 3)
+        with self.assertRaises(ValueError):
+            head(h, aud, prev_tokens, query_last_n=0)
+        with self.assertRaises(ValueError):
+            head(h, aud, prev_tokens, query_last_only=True, query_last_n=2)
+        with self.assertRaises(ValueError):
+            head(
+                h[:, :1],
+                aud[:, :1],
+                prev_tokens[:, :1],
+                memory_state=state,
+                query_last_only=True,
+            )
+        with self.assertRaises(ValueError):
+            head(h, aud, prev_tokens, query_last_n=2, query_h=h[:, :3])
+
+        legacy_state = {
+            "static": True,
+            "has_null_slot0": False,
+            "prev_h": torch.zeros(bs, 1, 8),
+            "prev_aud": torch.zeros(bs, 1, 6),
+            "k_buf": torch.zeros(bs, 2, seq_len, 4),
+            "v_buf": torch.zeros(bs, 2, seq_len, 4),
+            "arrow_buf": torch.zeros(bs, seq_len, dtype=torch.long),
+            "slots": torch.arange(seq_len, dtype=torch.long),
+        }
+        leg_out, leg_delta, _ = head(
+            h[:, :1],
+            aud[:, :1],
+            prev_tokens[:, :1],
+            memory_state=legacy_state,
+            step_idx=1,
+        )
+        self.assertEqual(leg_out.shape, (bs, 1, 8))
+        self.assertEqual(leg_delta.shape, (bs, 1, 256))
+
 
 if __name__ == "__main__":
     unittest.main()

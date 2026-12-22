@@ -37,7 +37,6 @@ __all__ = [
     "validate_distill_inputs",
 ]
 
-_AUX_SIG_UNKNOWN = ("", "", -1, "", "", -1)
 _TEACHER_KD_FORMAT = aleatoric_kd_cache_guards.TEACHER_KD_FORMAT
 _collect_dataset_config_targets = (
     aleatoric_kd_cache_guards._collect_dataset_config_targets
@@ -276,14 +275,7 @@ def resolve_teacher_shard_path(
     )
 
 
-def _peek_teacher_aux_sig(
-    ckpt_path: str | pathlib.Path,
-) -> tuple[str, str, int, str, str, int]:
-    """Return full aux-cache signature tuple without loading full weights."""
-    try:
-        return teacher_bundle_io.peek_checkpoint_aux_sig(ckpt_path)
-    except Exception:
-        return _AUX_SIG_UNKNOWN
+_peek_teacher_aux_sig = teacher_bundle_io.peek_checkpoint_aux_sig
 
 
 def _prefetch_selection_aux_disk_cache(

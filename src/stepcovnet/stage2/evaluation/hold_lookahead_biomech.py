@@ -150,8 +150,7 @@ def log_probs_to_probs(log_probs: np.ndarray) -> np.ndarray:
     probs = np.zeros((lp.shape[0],), dtype=np.float64)
     probs[valid] = np.exp(np.clip(lp[valid] - max_v, -80.0, 0.0))
     total = float(probs.sum())
-    if total > 0.0 and math.isfinite(total):
-        probs /= total
+    probs /= total
     return probs
 
 

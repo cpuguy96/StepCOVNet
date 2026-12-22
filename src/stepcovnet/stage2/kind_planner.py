@@ -82,10 +82,10 @@ def _masked_group_norm(
     diff = (y_f - mean) * m
     var = (diff * diff).sum(dim=(2, 3), keepdim=True) / denom
     out = ((y_f - mean) * torch.rsqrt(var + gn.eps)).view(bsz, d_model, seq_len)
-    if gn.weight is not None:
-        out = out * gn.weight.float().view(1, d_model, 1)
-    if gn.bias is not None:
-        out = out + gn.bias.float().view(1, d_model, 1)
+    assert gn.weight is not None and gn.bias is not None
+    out = out * gn.weight.float().view(1, d_model, 1) + gn.bias.float().view(
+        1, d_model, 1
+    )
     return (out * valid_mask.unsqueeze(1).to(dtype=torch.float32)).to(dtype=y.dtype)
 
 

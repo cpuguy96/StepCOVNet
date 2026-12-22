@@ -202,30 +202,6 @@ def _as_optional_1d_float(
     return arr
 
 
-def _step_gap(
-    idx: int,
-    prev_idx: int | None,
-    beats: np.ndarray | None,
-    times: np.ndarray | None,
-) -> tuple[float | None, float | None]:
-    """Compute beat and time deltas between ``prev_idx`` and ``idx``.
-
-    Args:
-        idx: Current step index.
-        prev_idx: Previous step index, or ``None``.
-        beats: Optional beat position array.
-        times: Optional timestamp array in seconds.
-
-    Returns:
-        Tuple ``(delta_beats, delta_times)``.
-    """
-    if prev_idx is None:
-        return None, None
-    db = float(beats[idx] - beats[prev_idx]) if beats is not None else None
-    dt = float(times[idx] - times[prev_idx]) if times is not None else None
-    return db, dt
-
-
 def _within_repeat_window(
     delta_beats: float | None,
     delta_times: float | None,

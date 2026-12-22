@@ -109,3 +109,46 @@ def test_vocal_boost_lifts_rap_syllables_and_unlocks_halftime_32nds() -> None:
         allowed_slots=None,
     )
     assert slots_none is None
+
+    # Invalid / empty stems48 array returns empty arrays cleanly
+    empty_ps, empty_vr = vocal_boost.compute_vocal_onset_scores(
+        np.empty((0, 48, 24), dtype=np.float32)
+    )
+    assert empty_ps.shape == (0, 48) and empty_vr.shape == (0, 48)
+
+    # Disabled strength returns input unchanged
+    out_off, _ = vocal_boost.apply_vocal_boost_to_slot_probs(
+        probs, stems, strength=0.0, target_density=2.0, bpm=120.0
+    )
+    np.testing.assert_allclose(out_off, probs)
+
+    # Shorter stems48 than probs clears trailing 32nd slots under half-time rap boost
+    long_probs = np.full((8, 48), 0.30, dtype=np.float32)
+    out_short, _ = vocal_boost.apply_vocal_boost_to_slot_probs(
+        long_probs, stems, strength=1.0, target_density=3.0, bpm=80.0
+    )
+    assert out_short[7, 6] == 0.0
+
+    # No standard slot >= 0.12 skips std lift cleanly
+    low_probs = np.full((6, 48), 0.01, dtype=np.float32)
+    out_low, _ = vocal_boost.apply_vocal_boost_to_slot_probs(
+        low_probs, stems, strength=1.0, target_density=2.0, bpm=140.0
+    )
+    assert np.all(out_low == 0.01)
+
+    # Half-time rap boost with mid vocal scores passes std gate (line 130) but fails rap_hit (163->170)
+    from unittest import mock
+
+    with mock.patch.object(
+        vocal_boost,
+        "compute_vocal_onset_scores",
+        return_value=(
+            np.full((6, 48), 1.0, dtype=np.float32),
+            np.full((6, 48), 0.20, dtype=np.float32),
+        ),
+        autospec=True,
+    ):
+        out_weak, _ = vocal_boost.apply_vocal_boost_to_slot_probs(
+            probs, stems, strength=1.0, target_density=3.0, bpm=80.0
+        )
+    assert np.all(out_weak[:, (6, 18, 30, 42)] == 0.0)

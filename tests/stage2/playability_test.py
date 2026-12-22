@@ -664,6 +664,36 @@ class PlayabilityTest(unittest.TestCase):
             self.assertEqual(actual["jump_rate"], float(n_jump / n) if n > 0 else 0.0)
             self.assertEqual(actual["hand_rate"], float(n_hand / n) if n > 0 else 0.0)
 
+    def test_playability_step_validation_nested_hold_and_no_gt_report(self) -> None:
+        from stepcovnet.stage2 import playability
+
+        # Invalid action_code raises ValueError.
+        with self.assertRaisesRegex(ValueError, "action_code"):
+            playability.step_biomech_transition(playability.BioMechState(), -1)
+        # First transition (prev_idx=None) and untimed deltas.
+        st0 = playability.BioMechState()
+        st1, _ = playability.step_biomech_transition(st0, 64, beat=0.0, time_sec=0.0)
+        st2, _ = playability.step_biomech_transition(st1, 16, beat=0.5, time_sec=0.25)
+        self.assertIsNotNone(st2)
+        # Nested hold start + completed hold with beats & times=None.
+        codes = np.array([128, 128, 192], dtype=np.int64)
+        hd = playability.compute_hold_duration_distribution(
+            codes, beats=None, times=None
+        )
+        self.assertEqual(hd["n_nested_holds"], 1)
+        self.assertEqual(hd["n_completed_holds"], 1)
+        # Report without gt_codes omits gt_* and confusion.
+        rep = playability.analyze_playability(codes)
+        self.assertNotIn("gt_choreography", rep)
+        self.assertNotIn("confusion", rep)
+        # Pairwise delta helper on prev_idx=None.
+        self.assertEqual(
+            playability.analyze_choreography(
+                np.array([64, 16], dtype=np.int64), beats=None, times=None
+            )["n_steps"],
+            2,
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

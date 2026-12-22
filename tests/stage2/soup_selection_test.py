@@ -274,6 +274,82 @@ class SoupSelectionCheckpointsTest(unittest.TestCase):
                     root / "bad_dual_soup.pt",
                 )
 
+            # 6. Validation errors: bad payload, empty state_dict, mismatched keys/shapes,
+            # empty soup inputs, and data_index/data_root overrides.
+            bad_fmt = root / "bad_fmt.pt"
+            torch.save({"format": "wrong"}, bad_fmt)
+            with self.assertRaisesRegex(ValueError, "stepcovnet_selection_v1"):
+                soup_selection_checkpoints.soup_selection_checkpoints(
+                    [bad_fmt], root / "x.pt"
+                )
+            empty_sd = root / "empty_sd.pt"
+            torch.save(
+                {
+                    "format": "stepcovnet_selection_v1",
+                    "experiment": exp_a.as_dict(),
+                    "state_dict": {},
+                },
+                empty_sd,
+            )
+            with self.assertRaisesRegex(ValueError, "empty state_dict"):
+                soup_selection_checkpoints.soup_selection_checkpoints(
+                    [empty_sd], root / "x.pt"
+                )
+            bad_keys = root / "bad_keys.pt"
+            sd_ref = torch.load(ckpts[0], map_location="cpu", weights_only=False)[
+                "state_dict"
+            ]
+            torch.save(
+                {
+                    "format": "stepcovnet_selection_v1",
+                    "experiment": exp_a.as_dict(),
+                    "state_dict": {"other_key": torch.zeros(1)},
+                },
+                bad_keys,
+            )
+            with self.assertRaisesRegex(ValueError, "keys differ"):
+                soup_selection_checkpoints.soup_selection_checkpoints(
+                    [ckpts[0], bad_keys], root / "x.pt"
+                )
+            bad_shape = root / "bad_shape.pt"
+            sd_shape = dict(sd_ref)
+            first_k = next(iter(sd_shape))
+            sd_shape[first_k] = torch.zeros(1)
+            torch.save(
+                {
+                    "format": "stepcovnet_selection_v1",
+                    "experiment": exp_a.as_dict(),
+                    "state_dict": sd_shape,
+                },
+                bad_shape,
+            )
+            with self.assertRaisesRegex(ValueError, "shape mismatch"):
+                soup_selection_checkpoints.soup_selection_checkpoints(
+                    [ckpts[0], bad_shape], root / "x.pt"
+                )
+            with self.assertRaisesRegex(ValueError, "checkpoint_paths"):
+                soup_selection_checkpoints.soup_selection_checkpoints([], root / "x.pt")
+            rep_max = soup_selection_checkpoints.soup_selection_checkpoints(
+                [ckpts[0]],
+                root / "ovr.pt",
+                run_eval=True,
+                data_index=str(idx_path),
+                data_root=str(root),
+                max_charts=1,
+            )
+            self.assertEqual(rep_max["eval"]["micro"]["n_charts"], 1)
+            ovr_res = soup_selection_checkpoints.soup_selection_checkpoints(
+                [ckpts[0]],
+                root / "ovr_ok.pt",
+                run_eval=True,
+                data_index=str(ds_cfg.training_index_path),
+                data_root=str(root),
+                max_charts=1,
+                device="cpu",
+                precision="fp32",
+            )
+            self.assertIn("eval", ovr_res)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -584,6 +584,170 @@ class SamplingBatchParityTest(unittest.TestCase):
             dt_ms, limit_ms, f"expected <{limit_ms:.1f} ms/step, got {dt_ms:.3f}"
         )
 
+    def test_sample_batch_edge_branches(self) -> None:
+        # Empty logits (43)
+        empty_out = sampling_batch.sample_from_logits_batched(
+            np.zeros((0, 256), dtype=np.float32),
+            [],
+            greedy=np.zeros(0, dtype=bool),
+            temperature=np.zeros(0),
+            top_p=np.zeros(0),
+            kind_preserving_top_p=np.zeros(0, dtype=bool),
+            note_kind_temperature=np.zeros(0),
+        )
+        self.assertEqual(empty_out.shape, (0,))
+        # All-invalid stochastic row (92)
+        all_inv = np.full((1, 256), -1e9, dtype=np.float32)
+        self.assertEqual(
+            sampling_batch.sample_from_logits_batched(
+                all_inv,
+                [np.random.default_rng(0)],
+                greedy=np.array([False]),
+                temperature=np.array([1.0]),
+                top_p=np.array([0.9]),
+                kind_preserving_top_p=np.array([True]),
+                note_kind_temperature=np.array([0.5]),
+            ).shape,
+            (1,),
+        )
+        # kp_sub=True with kind_total=0 (130->183), sub_ok=False (148), tp_k>=1.0 (157->172),
+        # and factored note_kind_temp fallback (197->192, 200->202)
+        from unittest import mock
+
+        lg = np.full((1, 256), -1e9, dtype=np.float32)
+        lg[0, 64] = 5.0
+        with mock.patch.object(
+            sampling_batch.sampling,
+            "NOTE_KIND_MASK_MAT",
+            np.zeros_like(sampling_batch.sampling.NOTE_KIND_MASK_MAT),
+        ):
+            out_kz = sampling_batch.sample_from_logits_batched(
+                lg,
+                [np.random.default_rng(0)],
+                greedy=np.array([False]),
+                temperature=np.array([1.0]),
+                top_p=np.array([0.9]),
+                kind_preserving_top_p=np.array([True]),
+                note_kind_temperature=np.array([0.5]),
+            )
+            self.assertEqual(int(out_kz[0]), 64)
+        # kp_sub=True with chosen kind having zero probs (148)
+        # + non-kp row with note_kind_temperature != 1 and factored sum=0 (197->192, 200->202)
+        bad_mask = np.zeros_like(sampling_batch.sampling.NOTE_KIND_MASK_MAT)
+        bad_mask[4, 64] = 1.0  # redirects tap mass to kind 4 (no tap classes)
+        with mock.patch.object(sampling_batch.sampling, "NOTE_KIND_MASK_MAT", bad_mask):
+            out_sub0 = sampling_batch.sample_from_logits_batched(
+                lg,
+                [np.random.default_rng(0)],
+                greedy=np.array([False]),
+                temperature=np.array([1.0]),
+                top_p=np.array([0.9]),
+                kind_preserving_top_p=np.array([True]),
+                note_kind_temperature=np.array([1.0]),
+            )
+            self.assertEqual(int(out_sub0[0]), 64)
+            out_fk = sampling_batch.sample_from_logits_batched(
+                lg,
+                [np.random.default_rng(0)],
+                greedy=np.array([False]),
+                temperature=np.array([1.0]),
+                top_p=np.array([1.0]),
+                kind_preserving_top_p=np.array([False]),
+                note_kind_temperature=np.array([0.5]),
+            )
+            self.assertEqual(int(out_fk[0]), 64)
+        # sample_step_and_advance_state_batched with active_rows empty (261) and t >= max_gen_len (365->369)
+        ch = _make_wave20d_charts(1, 2, seed=1)[0]
+
+        class _TinyPrep:
+            def __init__(self) -> None:
+                self.real_b_cnt = 1
+                self.b_cnt = 1
+                self.max_n = 2
+                self.ref_charts = [ch]
+                self.generated_codes_pad = np.full((1, 1), -1, dtype=np.int64)
+                self.consec_du_pad = np.zeros((1, 2), dtype=np.int64)
+
+        tp = _TinyPrep()
+        sampling_batch.sample_step_and_advance_state_batched(
+            tp,
+            0,
+            ens_logits_np=lg,
+            active_mask=np.array([False]),
+            is_last_arr=np.array([False]),
+            rngs=[np.random.default_rng(0)],
+            rate_ctrls=[None],
+            generated_lists=[[]],
+            prev_tok_np=np.full((1, 1), constants.START_TOKEN_ID, dtype=np.int64),
+            consec_du_hists=[[0]],
+            holding_mat=np.zeros((1, 4), dtype=np.float32),
+            last_active_mat=np.zeros((1, 4), dtype=np.float64),
+            has_active_mat=np.zeros((1, 4), dtype=bool),
+            foot_states=[hold_state.FootStanceState()],
+            legal_np=np.ones((1, 256), dtype=bool),
+            crossed_full_np=np.zeros((1, 256), dtype=np.float32),
+            greedy=True,
+            temperature=1.0,
+            top_p=1.0,
+            kind_preserving_top_p=False,
+            hold_start_bias=0.0,
+            enforce_validity=False,
+            repetition_penalty_base=1.0,
+            hold_chain_penalty=0.0,
+            crossover_penalty=0.0,
+            doublestep_penalty=0.0,
+        )
+        sampling_batch.sample_step_and_advance_state_batched(
+            tp,
+            1,
+            ens_logits_np=lg,
+            active_mask=np.array([True]),
+            is_last_arr=np.array([True]),
+            rngs=[np.random.default_rng(0)],
+            rate_ctrls=[None],
+            generated_lists=[[64]],
+            prev_tok_np=np.full((1, 1), 64, dtype=np.int64),
+            consec_du_hists=[[0, 0]],
+            holding_mat=np.zeros((1, 4), dtype=np.float32),
+            last_active_mat=np.zeros((1, 4), dtype=np.float64),
+            has_active_mat=np.zeros((1, 4), dtype=bool),
+            foot_states=[hold_state.FootStanceState()],
+            legal_np=np.ones((1, 256), dtype=bool),
+            crossed_full_np=np.zeros((1, 256), dtype=np.float32),
+            greedy=True,
+            temperature=1.0,
+            top_p=1.0,
+            kind_preserving_top_p=False,
+            hold_start_bias=0.0,
+            enforce_validity=False,
+            repetition_penalty_base=1.0,
+            hold_chain_penalty=0.0,
+            crossover_penalty=0.0,
+            doublestep_penalty=0.0,
+        )
+        # kp_sub=True with tp_k=1.0 (157->172) and kind_probs all ok
+        out_tp1 = sampling_batch.sample_from_logits_batched(
+            lg,
+            [np.random.default_rng(0)],
+            greedy=np.array([False]),
+            temperature=np.array([1.0]),
+            top_p=np.array([1.0]),
+            kind_preserving_top_p=np.array([True]),
+            note_kind_temperature=np.array([1.0]),
+        )
+        self.assertEqual(int(out_tp1[0]), 64)
+        # kp_sub=True with empty trig chunk (105->183)
+        out_nkp = sampling_batch.sample_from_logits_batched(
+            lg,
+            [np.random.default_rng(0)],
+            greedy=np.array([False]),
+            temperature=np.array([1.0]),
+            top_p=np.array([0.0]),
+            kind_preserving_top_p=np.array([False]),
+            note_kind_temperature=np.array([1.0]),
+        )
+        self.assertEqual(int(out_nkp[0]), 64)
+
 
 if __name__ == "__main__":
     unittest.main()

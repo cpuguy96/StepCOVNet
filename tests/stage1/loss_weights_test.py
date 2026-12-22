@@ -243,3 +243,45 @@ class LossWeightsModuleTest(unittest.TestCase):
                 mask_rare_fn_slots=True,
                 rare_fn_threshold=1.2,
             )
+
+    def test_loss_weights_edge_branches(self) -> None:
+        # match_fp32_device copy path (dtype mismatch)
+        bf = torch.zeros(4, dtype=torch.bfloat16)
+        ref = torch.zeros(4, dtype=torch.float32)
+        self.assertEqual(loss_weights.match_fp32_device(bf, ref).dtype, torch.float32)
+
+        # Short n_slots covers idx < n_slots False branches
+        w_short = loss_weights.grid_importance_weights(n_slots=1)
+        self.assertEqual(w_short.shape, (1,))
+        sw_short = loss_weights.subdivision_pos_weights(
+            n_slots=1,
+            quarter_pos_weight=2.0,
+            off16_pos_weight=2.0,
+            triplet24_pos_weight=2.0,
+            subdiv_32nd_pos_weight=2.0,
+            swung16_pos_weight=2.0,
+        )
+        self.assertEqual(sw_short.shape, (1,))
+
+        # KD rare-fn with n_slots=1 and chart_kd_scale
+        kd = loss_weights.compute_kd_bernoulli_loss(
+            torch.zeros(1, 2, 1),
+            torch.full((1, 2, 1), 0.5),
+            torch.ones(1, 2),
+            targets=torch.zeros(1, 2, 1),
+            mask_rare_fn_slots=True,
+            chart_kd_scale=torch.tensor([2.0]),
+        )
+        self.assertTrue(torch.isfinite(kd))
+
+        # compute_soft_ece_loss empty/negative error or validation if any
+        with self.assertRaises(ValueError):
+            loss_weights.compute_soft_ece_loss(
+                torch.zeros(1, 2, 48),
+                torch.zeros(1, 2, 48),
+                torch.ones(1, 2),
+                min_prob=0.9,
+                max_prob=0.1,
+            )
+        with self.assertRaises(ValueError):
+            loss_weights.smooth_l1(torch.zeros(2), torch.zeros(2), beta=0.0)

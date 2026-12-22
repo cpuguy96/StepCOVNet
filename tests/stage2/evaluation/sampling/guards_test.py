@@ -7,3 +7,57 @@ def test_resolve_pad_crossover_band_and_deadband_validation() -> None:
     lo, hi = guards.resolve_pad_crossover_band("hard")
     assert 0.0 <= lo <= hi <= 1.0
     assert guards.validate_crossover_deadband(0.05) == 0.05
+
+
+def test_guards_edge_cases_and_validation() -> None:
+    import numpy as np
+    import pytest
+
+    from stepcovnet.stage2 import hold_state
+
+    logits = np.zeros(256, dtype=np.float32)
+    # apply_same_panel_streak_guard with out-of-range last_code
+    assert (
+        guards.apply_same_panel_streak_guard(logits, [999], penalty=1.0, soft_start=1)
+        is logits
+    )
+    # _compute_raw_probs with all-masked and non-finite exp total
+    from unittest import mock
+
+    assert guards._compute_raw_probs(np.full(256, -1e9, dtype=np.float32)) is None
+    with mock.patch.object(
+        guards.np,
+        "exp",
+        return_value=np.full(256, np.inf, dtype=np.float64),
+        autospec=True,
+    ):
+        assert guards._compute_raw_probs(logits) is None
+    # apply_crossover_penalty validation & negative bonus with no candidates
+    with pytest.raises(ValueError, match="finite"):
+        guards.apply_crossover_penalty(
+            logits, hold_state.FootStanceState(), penalty=float("nan")
+        )
+    fs_held = hold_state.FootStanceState(
+        held_owner=((0, "L"),), prev_panel=1, last_foot="L"
+    )
+    assert (
+        guards.apply_crossover_penalty(
+            np.full(256, -1e9, dtype=np.float32),
+            fs_held,
+            penalty=-0.5,
+            min_raw_prob=0.9,
+        )
+        is not None
+    )
+    # Negative crossover_penalty with held_owner using valid_action_mask + out-of-range owner
+    fs_oob = hold_state.FootStanceState(held_owner=((9, "L"),))
+    out_oob = guards.apply_crossover_penalty(
+        logits, fs_oob, penalty=-0.5, min_raw_prob=0.0
+    )
+    assert out_oob.shape == (256,)
+    assert (
+        guards.apply_doublestep_penalty(
+            logits, hold_state.FootStanceState(), penalty=0.0
+        )
+        is logits
+    )

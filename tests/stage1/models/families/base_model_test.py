@@ -221,6 +221,126 @@ class BaseModelTest(unittest.TestCase):
         rebuilt = arch_families.build_arch_model(**cfg)
         self.assertTrue(rebuilt.fp32_autocast_heads)
 
+    def test_base_model_validation_errors_and_not_implemented(self) -> None:
+        from stepcovnet.stage1.models import families as arch_families
+
+        m = base_model.BaseStage1PlacementModel()
+        with self.assertRaises(NotImplementedError):
+            m.model_config()
+        with self.assertRaises(NotImplementedError):
+            m._forward_with_draft({}, None)
+
+        base_kw: dict[str, object] = {
+            "d_model": 16,
+            "n_heads": 2,
+            "n_layers": 1,
+            "d_skip": 8,
+            "feature_dim": 16,
+        }
+        bad_cases = [
+            {"secondary_feature_dim": -1},
+            {"tertiary_feature_dim": -1},
+            {"tertiary_feature_dim": 2},
+            {"secondary_feature_dim": 16},
+            {"hold_active_head": True},
+            {"jump_event_head": True},
+            {"beat_vocab_size": -1},
+        ]
+        for bad in bad_cases:
+            with self.assertRaises(ValueError):
+                arch_families.build_arch_model("conformer", **{**base_kw, **bad})
+
+        mdl = arch_families.build_arch_model("conformer", **base_kw)
+        with self.assertRaises(RuntimeError):
+            mdl.set_beat_vocab_patterns(torch.zeros(2, 48))
+
+        mdl_v = arch_families.build_arch_model(
+            "conformer", **{**base_kw, "beat_vocab_size": 2}
+        )
+        with self.assertRaises(ValueError):
+            mdl_v.set_beat_vocab_patterns(torch.zeros(5, 48))
+
+        mdl_sb = arch_families.build_arch_model(
+            "conformer", **{**base_kw, "use_struct_bar": True}
+        )
+        with self.assertRaises(ValueError):
+            mdl_sb.forward_with_aux(
+                {
+                    "audio": torch.zeros(1, 4, 24, 16),
+                    "bpm": torch.tensor([[120.0]]),
+                    "difficulty": torch.tensor([[8.0]]),
+                }
+            )
+        # use_hold_duration_head=True, missing beat_mert/beat_cnn, _compiled_extract_audio_context
+        mdl_hd = arch_families.build_arch_model(
+            "conformer",
+            **{
+                **base_kw,
+                "hold_event_head": True,
+                "use_hold_duration_head": True,
+                "use_audio_context": True,
+                "use_acoustic_novelty": False,
+                "use_beat_this_activations": True,
+                "beat_this_channels": "beat",
+            },
+        )
+        from stepcovnet.stage1 import audio_context
+
+        mdl_hd._compiled_extract_audio_context = lambda a, bm: (
+            torch.zeros(a.shape[0], a.shape[1], audio_context.BEAT_CONTEXT_DIM),
+            torch.zeros(
+                a.shape[0], a.shape[1], a.shape[2], audio_context.SUBBEAT_CONTEXT_DIM
+            ),
+        )
+        out_hd, aux_hd = mdl_hd.forward_with_aux(
+            {
+                "audio": torch.ones(1, 4, 24, 16),
+                "bpm": torch.tensor([[120.0]]),
+                "difficulty": torch.tensor([[8.0]]),
+                "beat_act": torch.zeros(1, 4, 24, 2),
+            }
+        )
+        self.assertEqual(out_hd.shape, (1, 4, 48))
+        assert aux_hd is not None and "hold_dur_logits" in aux_hd
+        self.assertTrue(mdl_hd.model_config()["use_hold_duration_head"])
+        # Pre-sliced 1-ch beat_act covers shape[-1] != 2 branch
+        out_hd1, _ = mdl_hd.forward_with_aux(
+            {
+                "audio": torch.ones(1, 4, 24, 16),
+                "bpm": torch.tensor([[120.0]]),
+                "difficulty": torch.tensor([[8.0]]),
+                "beat_act": torch.zeros(1, 4, 24, 1),
+            }
+        )
+        self.assertEqual(out_hd1.shape, (1, 4, 48))
+        mdl_no_mert = arch_families.build_arch_model("conformer", **base_kw)
+        mdl_no_mert.beat_mert = None
+        with self.assertRaises(RuntimeError):
+            mdl_no_mert.forward_with_aux(
+                {
+                    "audio": torch.zeros(1, 4, 24, 16),
+                    "bpm": torch.tensor([[120.0]]),
+                    "difficulty": torch.tensor([[8.0]]),
+                }
+            )
+        mdl_no_cnn = arch_families.build_arch_model(
+            "conformer",
+            d_model=16,
+            n_heads=2,
+            n_layers=1,
+            d_skip=8,
+            audio_feature_type="logmel",
+        )
+        mdl_no_cnn.beat_cnn = None
+        with self.assertRaises(RuntimeError):
+            mdl_no_cnn.forward_with_aux(
+                {
+                    "audio": torch.zeros(1, 4, 24, 16, 1),
+                    "bpm": torch.tensor([[120.0]]),
+                    "difficulty": torch.tensor([[8.0]]),
+                }
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

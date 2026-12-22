@@ -41,3 +41,71 @@ class EvalScoringModuleTest(unittest.TestCase):
         self.assertEqual(res, {"ok": True})
         self.assertEqual(called, 1)
         self.assertEqual(logits, [])
+
+    def test_infer_corpora_and_empty_freerun_and_breakdown_branches(self) -> None:
+        import numpy as np
+
+        from stepcovnet.stage2 import constants, datasets
+
+        ch_no_audio = datasets.SelectionChart(
+            song_key="fraxtil/song",
+            audio_path="",
+            difficulty="challenge",
+            meter=10,
+            bpm=120.0,
+            density=1.0,
+            times_sec=np.array([0.5], dtype=np.float64),
+            beats=np.array([1.0], dtype=np.float64),
+            delta_beat_prev=np.array([0.0], dtype=np.float32),
+            delta_beat_next=np.array([0.0], dtype=np.float32),
+            beat_phase=np.array([0.0], dtype=np.float32),
+            hold_states=np.zeros((1, 4), dtype=np.float32),
+            arrow_codes=np.array([1], dtype=np.int64),
+        )
+        ch_other = datasets.SelectionChart(
+            song_key="other/song",
+            audio_path="/unmatched/song.ogg",
+            difficulty="challenge",
+            meter=10,
+            bpm=120.0,
+            density=1.0,
+            times_sec=np.array([0.5], dtype=np.float64),
+            beats=np.array([1.0], dtype=np.float64),
+            delta_beat_prev=np.array([0.0], dtype=np.float32),
+            delta_beat_next=np.array([0.0], dtype=np.float32),
+            beat_phase=np.array([0.0], dtype=np.float32),
+            hold_states=np.zeros((1, 4), dtype=np.float32),
+            arrow_codes=np.array([1], dtype=np.int64),
+        )
+        from stepcovnet.stage2 import config as s2_cfg
+
+        ds_cfg = s2_cfg.SelectionDatasetConfig(
+            training_index_path="/tmp/custom_pack/index.json",
+            data_root="/tmp/custom_pack",
+            extra_sources=(("/known/index.json", "/known"),),
+        )
+        corpora = eval_scoring.resolve_chart_corpora([ch_no_audio, ch_other], ds_cfg)
+        self.assertEqual(corpora, ["fraxtil", "custom_pack"])
+
+        # Empty pred_codes in score_freerun_subset.
+        fr_empty = eval_scoring.score_freerun_subset(
+            [ch_no_audio],
+            [np.zeros((0,), dtype=np.int64)],
+            enforce_validity=False,
+        )
+        self.assertEqual(fr_empty["n_steps"], 0.0)
+
+        # build_corpus_breakdown with eval_logits=None and k4_logits=None.
+        br = eval_scoring.build_corpus_breakdown(
+            [ch_no_audio],
+            ["fraxtil"],
+            eval_logits=None,
+            k4_logits=None,
+            freerun_unconstrained_codes=None,
+            freerun_constrained_codes=None,
+            grounding_logits=None,
+        )
+        self.assertIn("fraxtil", br)
+        self.assertNotIn("eval", br["fraxtil"])
+        self.assertNotIn("k4_tta", br["fraxtil"])
+        _ = constants

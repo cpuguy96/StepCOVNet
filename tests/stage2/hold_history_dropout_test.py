@@ -45,6 +45,44 @@ class HoldHistoryDropoutTest(unittest.TestCase):
         self.assertEqual(int(hold_to_tap[64]), 64)
         self.assertEqual(int(hold_to_tap[80]), 80)
 
+        # Non-CPU device table caching (hit + miss) using a fake device object.
+        from stepcovnet.stage2 import hold_history_dropout
+
+        class _FakeDev:
+            type = "cuda"
+
+            def __str__(self) -> str:
+                return "fake_cuda:0"
+
+        orig_to = torch.Tensor.to
+        hold_history_dropout._HOLD_TABLES_DEVICE_CACHE.clear()
+        try:
+            with unittest.mock.patch.object(
+                torch.Tensor,
+                "to",
+                new=lambda self_t, *a, **kw: orig_to(self_t, "cpu"),
+            ):
+                t1 = hold_history_dropout.get_hold_tables(_FakeDev())  # type: ignore[arg-type]
+                t2 = hold_history_dropout.get_hold_tables(_FakeDev())  # type: ignore[arg-type]
+            self.assertIs(t1, t2)
+        finally:
+            hold_history_dropout._HOLD_TABLES_DEVICE_CACHE.clear()
+
+        # apply_hold_history_dropout with hold_state_slice=None.
+        prev_t = torch.tensor([[constants.START_TOKEN_ID, 128]], dtype=torch.long)
+        aux_t = torch.ones((1, 2, 4), dtype=torch.float32)
+        tgt_t = torch.tensor([[128, 16]], dtype=torch.long)
+        _, sa_ns, _, t_ns, _, _ = scheduled_sampling.apply_hold_history_dropout(
+            prev_t,
+            aux_t,
+            {},
+            tgt_t,
+            hold_history_dropout_prob=1.0,
+            hold_state_slice=None,
+        )
+        self.assertEqual(sa_ns.shape, aux_t.shape)
+        self.assertEqual(t_ns.shape, tgt_t.shape)
+
     def test_zero_prob_is_noop_and_full_prob_masks_only_active_hold_steps(self) -> None:
         start = constants.START_TOKEN_ID
         # t=0: prev=START, tgt=2000 (HoldStart L)     -> orig_hold=0, supervised

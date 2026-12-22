@@ -339,6 +339,131 @@ class SelectionScoreboardTest(unittest.TestCase):
             decoded = raw_bytes.getvalue().decode("utf-8")
             self.assertIn("Δshuf", decoded)
 
+    def test_stage2_scoreboard_edge_cases(self) -> None:
+        from stepcovnet.stage2 import scoreboard as sb
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            # Non-existent root is skipped gracefully.
+            self.assertEqual(sb.scan_runs([root / "missing"]), [])
+
+            # Run dir with empty run_meta timestamps and diverse eval JSON edge cases.
+            run_a = root / "run_a"
+            run_a.mkdir()
+            (run_a / "run_meta.json").write_text(
+                json.dumps({"started_utc": "", "finished_utc": "", "timestamp": ""}),
+                encoding="utf-8",
+            )
+            # Invalid micro (not dict).
+            (run_a / "eval_val_badmicro.json").write_text(
+                json.dumps({"eval": {"micro": "bad"}}), encoding="utf-8"
+            )
+            # Missing/non-finite top1_acc or bool.
+            (run_a / "eval_val_badtop1.json").write_text(
+                json.dumps({"eval": {"micro": {"top1_acc": True, "loss": 1.0}}}),
+                encoding="utf-8",
+            )
+            # Valid minimal row: no checkpoint, no macro, no ppl, grounding without deltas,
+            # freerun_constrained fallback, hold_acc=None, arrow_dist_match fallback from micro.
+            (run_a / "eval_val_minimal.json").write_text(
+                json.dumps(
+                    {
+                        "eval": {
+                            "micro": {
+                                "top1_acc": 0.5,
+                                "loss": 1.0,
+                                "arrow_dist_match": 0.8,
+                                "note_kind_dist_match": 0.9,
+                            }
+                        },
+                        "grounding": {"deltas": "bad"},
+                        "freerun_constrained": {"n_violations": 2.0},
+                    }
+                ),
+                encoding="utf-8",
+            )
+            # Valid row with empty checkpoint and stem not starting with eval_val_.
+            (run_a / "eval_val_.json").write_text(
+                json.dumps(
+                    {
+                        "checkpoint": "/",
+                        "eval": {
+                            "micro": {
+                                "top1_acc": 0.4,
+                                "loss": 1.2,
+                                "n_charts": 1,
+                            },
+                            "macro": {"top1_acc": 0.3},
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            rows = sb.scan_runs([root])
+            self.assertEqual(len(rows), 2)
+            # ckpt_filter skips non-matching rows.
+            self.assertEqual(len(sb.scan_runs([root], ckpt_filter="minimal")), 1)
+            # Format markdown covers _fmt_opt(None).
+            md = sb.format_markdown_table(rows)
+            self.assertIn("—", md)
+            # Untimed rows skipped in plateau_summary.
+            self.assertEqual(sb.plateau_summary(rows, window=1)["n_timed_runs"], 0)
+
+            # Duplicate run entries with hold_acc=None and non-None.
+            timed_rows = [
+                sb.SelectionScoreboardRow(
+                    run_name="r1",
+                    run_dir="r1",
+                    eval_file="a.json",
+                    ckpt="a",
+                    model_type="m",
+                    audio_feature_type="none",
+                    epoch=1,
+                    micro_top1=0.5,
+                    macro_top1=0.5,
+                    loss=1.0,
+                    ppl=2.7,
+                    hold_acc=None,
+                    started_utc="2026-01-01T00:00:00Z",
+                ),
+                sb.SelectionScoreboardRow(
+                    run_name="r1",
+                    run_dir="r1",
+                    eval_file="b.json",
+                    ckpt="b",
+                    model_type="m",
+                    audio_feature_type="none",
+                    epoch=2,
+                    micro_top1=0.6,
+                    macro_top1=0.5,
+                    loss=0.9,
+                    ppl=2.5,
+                    hold_acc=0.7,
+                    started_utc="2026-01-01T00:00:00Z",
+                ),
+                sb.SelectionScoreboardRow(
+                    run_name="r1",
+                    run_dir="r1",
+                    eval_file="c.json",
+                    ckpt="c",
+                    model_type="m",
+                    audio_feature_type="none",
+                    epoch=3,
+                    micro_top1=0.55,
+                    macro_top1=0.5,
+                    loss=0.95,
+                    ppl=2.6,
+                    hold_acc=None,
+                    started_utc="2026-01-01T00:00:00Z",
+                ),
+            ]
+            ps = sb.plateau_summary(timed_rows, window=1)
+            self.assertEqual(ps["n_timed_runs"], 1)
+            self.assertEqual(sb._as_int_like(2.6), 3)
+            self.assertIsNone(sb._as_int_like("x"))
+            self.assertIsNone(sb._as_float(float("nan")))
+
 
 if __name__ == "__main__":
     unittest.main()

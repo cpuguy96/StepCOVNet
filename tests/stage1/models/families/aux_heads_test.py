@@ -133,3 +133,82 @@ def test_aux_and_hold_heads_stay_fp32_under_autocast() -> None:
     for tensor in (b_act, b_cnt, b_delta, hs, he, act, jmp, h_delta):
         assert tensor is not None
         assert tensor.dtype == torch.float32
+
+
+def test_apply_aux_heads_trans_single_beat_card_and_hold_dur() -> None:
+    """Cover n_beats==1 transition, card_head, hold_dur_head, and audio fallback."""
+    from stepcovnet.core import hold_duration
+
+    dummy = types.SimpleNamespace(
+        beat_aux=None,
+        hold_event=None,
+        vocab_head=None,
+        card_head=torch.nn.Linear(8, 6),
+        trans_head=torch.nn.Linear(24, 1),
+        global_style_refiner=None,
+        offset_head=None,
+        hold_dur_head=torch.nn.Linear(8, 48 * hold_duration.HOLD_DUR_NUM_BUCKETS),
+    )
+    logits = torch.zeros(1, 1, 48)
+    h = torch.randn(1, 1, 8)
+    audio = torch.ones(1, 1, 4, 4)
+    _, aux = aux_heads.apply_aux_heads(
+        dummy, logits, h, audio=audio, beat_mask=torch.ones(1, 1, dtype=torch.bool)
+    )
+    assert aux is not None
+    assert aux["beat_transition_logits"].shape == (1, 1)
+    assert aux["beat_card_logits"].shape == (1, 1, 6)
+    assert aux["hold_dur_logits"].shape == (
+        1,
+        1,
+        48,
+        hold_duration.HOLD_DUR_NUM_BUCKETS,
+    )
+
+    # Also cover beat_mask=None and audio=None branches
+    dummy_no_card = types.SimpleNamespace(
+        beat_aux=None,
+        hold_event=None,
+        vocab_head=None,
+        card_head=None,
+        trans_head=torch.nn.Linear(24, 1),
+        global_style_refiner=None,
+        offset_head=None,
+        hold_dur_head=None,
+    )
+    _, aux2 = aux_heads.apply_aux_heads(dummy_no_card, logits, h)
+    assert aux2 is not None and "beat_transition_logits" in aux2
+
+    # Cover hold_dur_head with aux=None initially
+    dummy_hd = types.SimpleNamespace(
+        beat_aux=None,
+        hold_event=None,
+        vocab_head=None,
+        card_head=None,
+        trans_head=None,
+        global_style_refiner=None,
+        offset_head=None,
+        hold_dur_head=torch.nn.Linear(8, 48 * hold_duration.HOLD_DUR_NUM_BUCKETS),
+    )
+    _, aux_hd = aux_heads.apply_aux_heads(dummy_hd, logits, h)
+    assert aux_hd is not None and "hold_dur_logits" in aux_hd
+
+    # Cover _compiled_extract_acoustic_novelty branch in add_beat_audio_context
+    dummy_ctx = types.SimpleNamespace(
+        use_audio_context=False,
+        sub_ctx_proj=None,
+        beat_ctx_proj=None,
+        use_acoustic_novelty=True,
+        novelty_proj=torch.nn.Linear(25, 8),
+        _compiled_extract_acoustic_novelty=lambda a, bm: torch.zeros(
+            a.shape[0], a.shape[1], 25
+        ),
+    )
+    out_ctx = aux_heads.add_beat_audio_context(
+        dummy_ctx,
+        torch.zeros(1, 2, 8),
+        {"audio": torch.ones(1, 2, 4, 4)},
+        None,
+        torch.ones(1, 2, dtype=torch.bool),
+    )
+    assert out_ctx.shape == (1, 2, 8)

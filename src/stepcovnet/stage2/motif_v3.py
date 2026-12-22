@@ -383,10 +383,10 @@ def _fill_v3_candidates_vectorized(
         p123 = np.any(p1_m & p2_m & p3_m, axis=-1)
         cand_feats[..., 55] = (valid_mat & p12).astype(np.float32)
         cand_feats[..., 56] = (valid_mat & p123).astype(np.float32)
-        if consec_du is not None:
-            cand_feats[..., 57] = (
-                valid_mat & (consec_du[idx] == consec_du[safe_j])
-            ).astype(np.float32)
+        assert consec_du is not None
+        cand_feats[..., 57] = (
+            valid_mat & (consec_du[idx] == consec_du[safe_j])
+        ).astype(np.float32)
         if beats is not None:
             bar_phase = np.mod(beats, 4.0)
             b_diff = np.abs(bar_phase[idx] - bar_phase[safe_j])

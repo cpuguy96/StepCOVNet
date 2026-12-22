@@ -133,3 +133,82 @@ def test_klein4_mirrored_wave_lock_and_legality_guards() -> None:
     )
     assert applied == d_code
     assert logits_copy[d_code] > raw_logits[d_code]
+
+
+def test_motif_prior_edge_cases_and_fallback_errors() -> None:
+    raw_logits = np.zeros((constants.N_ARROW_CLASSES,), dtype=np.float32)
+    legal_mask = np.ones((constants.N_ARROW_CLASSES,), dtype=bool)
+    idx_1d = motif_index.CausalMotifIndex(
+        match_idx=np.array([-1, 0, 0], dtype=np.int64),
+        match_sim=np.array([0.0, 0.80, 0.90], dtype=np.float32),
+        match_beat_lag=np.zeros((3,), dtype=np.float32),
+    )
+    # Short generated history (< t_idx), zero src_code, sim below phrase-start min
+    assert motif_prior.compute_motif_step_bonus(
+        2, [64], raw_logits, legal_mask, idx_1d, alpha=1.0
+    ) == (None, 0.0, 0)
+    assert motif_prior.compute_motif_step_bonus(
+        2, [0, 64], raw_logits, legal_mask, idx_1d, alpha=1.0
+    ) == (None, 0.0, 0)
+    assert motif_prior.compute_motif_step_bonus(
+        1, [64], raw_logits, legal_mask, idx_1d, alpha=1.0
+    ) == (None, 0.0, 0)
+    # _is_legal_and_non_jack rejects code <= 0
+    assert (
+        motif_prior._is_legal_and_non_jack(
+            0, j_idx=0, generated=[64], legal_mask=legal_mask
+        )
+        is False
+    )
+    # Chart without callable get_motif_index or raising OSError safely returns None
+    assert (
+        motif_prior.apply_motif_prior_row_inplace(
+            raw_logits, t_idx=1, generated=[64], legal_mask=legal_mask, chart=None
+        )
+        is None
+    )
+    chart_err = types.SimpleNamespace(
+        motif_prior_alpha=1.0,
+        motif_prior_min_sim=0.78,
+        get_motif_index=lambda **_kw: (_ for _ in ()).throw(OSError("boom")),
+    )
+    assert (
+        motif_prior.apply_motif_prior_row_inplace(
+            raw_logits, t_idx=1, generated=[64], legal_mask=legal_mask, chart=chart_err
+        )
+        is None
+    )
+    # Phrase-start (lock_score=0, sim>=0.82) with all mirror candidates blocked,
+    # plus second lower-priority candidate not beating best_key (152->108).
+    cand_idx_ps = np.full((3, 2), -1, dtype=np.int64)
+    cand_sim_ps = np.zeros((3, 2), dtype=np.float32)
+    cand_idx_ps[2, :] = [0, 1]
+    cand_sim_ps[2, :] = [0.95, 0.85]
+    idx_ps = motif_index.CausalMotifIndex(
+        match_idx=cand_idx_ps[:, 0],
+        match_sim=cand_sim_ps[:, 0],
+        match_beat_lag=np.zeros((3,), dtype=np.float32),
+        cand_idx=cand_idx_ps,
+        cand_sim=cand_sim_ps,
+        cand_beat_lag=np.zeros((3, 2), dtype=np.float32),
+    )
+    blocked_all = np.zeros((constants.N_ARROW_CLASSES,), dtype=bool)
+    assert motif_prior.compute_motif_step_bonus(
+        2, [64, 16], raw_logits, blocked_all, idx_ps, alpha=1.0
+    ) == (None, 0.0, 0)
+    cand_idx_tie = np.full((4, 2), -1, dtype=np.int64)
+    cand_sim_tie = np.zeros((4, 2), dtype=np.float32)
+    cand_idx_tie[3, :] = [0, 1]
+    cand_sim_tie[3, :] = [0.95, 0.85]
+    idx_tie = motif_index.CausalMotifIndex(
+        match_idx=cand_idx_tie[:, 0],
+        match_sim=cand_sim_tie[:, 0],
+        match_beat_lag=np.zeros((4,), dtype=np.float32),
+        cand_idx=cand_idx_tie,
+        cand_sim=cand_sim_tie,
+        cand_beat_lag=np.zeros((4, 2), dtype=np.float32),
+    )
+    t_tie, _, _ = motif_prior.compute_motif_step_bonus(
+        3, [64, 16, 4], raw_logits, legal_mask, idx_tie, alpha=1.0
+    )
+    assert t_tie is not None

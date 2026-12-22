@@ -136,6 +136,71 @@ class SelectionTrainersEvalTest(unittest.TestCase):
             self.assertAlmostEqual(float(opt.param_groups[0]["lr"]), 5e-3)
             self.assertTrue(state.stopped_early)
 
+            # Non-eval epoch skips validation cleanly; EMA acc-only improvement skips best_ema.pt.
+            exp_skip = config.SelectionExperimentConfig(
+                dataset=exp.dataset,
+                model=exp.model,
+                run=config.SelectionRunConfig(
+                    epoch=4,
+                    eval_every_epochs=3,
+                    ema_decay=0.9,
+                    eval_ema_from_epoch=1,
+                ),
+            )
+            ran_skip, val_s = trainers_eval.run_epoch_validation_and_checkpoints(
+                mdl,
+                mdl,
+                [],
+                exp_skip,
+                epoch=1,
+                epoch_t0=0.0,
+                data_s=0.1,
+                gpu_s=0.2,
+                tr_total=1.0,
+                tr_ce=1.0,
+                cur_lr=1e-3,
+                target_device=torch.device("cpu"),
+                is_tpu=False,
+                out_dir=out_dir,
+                optimizer=opt,
+                writer=writer,
+                ema=ema,
+                use_dual_ema=True,
+                state=state,
+            )
+            self.assertFalse(ran_skip)
+            self.assertEqual(val_s, 0.0)
+
+            with mock.patch.object(
+                evaluation,
+                "evaluate_selection_charts_with_ema",
+                return_value=(_fake_report(2.0, 0.3), _fake_report(2.0, 0.99)),
+                autospec=True,
+            ):
+                ran_acc, _ = trainers_eval.run_epoch_validation_and_checkpoints(
+                    mdl,
+                    mdl,
+                    [],
+                    exp,
+                    epoch=2,
+                    epoch_t0=0.0,
+                    data_s=0.1,
+                    gpu_s=0.2,
+                    tr_total=1.0,
+                    tr_ce=1.0,
+                    cur_lr=1e-3,
+                    target_device=torch.device("cpu"),
+                    is_tpu=False,
+                    out_dir=out_dir,
+                    optimizer=opt,
+                    writer=writer,
+                    ema=ema,
+                    use_dual_ema=True,
+                    state=state,
+                )
+            self.assertTrue(ran_acc)
+            self.assertAlmostEqual(state.best_val_acc, 0.99)
+
 
 if __name__ == "__main__":
     unittest.main()

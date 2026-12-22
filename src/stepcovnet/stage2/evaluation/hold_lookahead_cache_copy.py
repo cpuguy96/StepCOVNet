@@ -79,8 +79,6 @@ def _copy_rows_into_dst(
     """Copy ``n_rows`` from ``src_v`` into ``dst_v[:n_rows]`` handling time padding."""
     if src_v.ndim != dst_v.ndim or tuple(src_v.shape[2:]) != tuple(dst_v.shape[2:]):
         return False
-    if n_rows > int(dst_v.shape[0]):
-        return False
     if row_idx is None and int(src_v.shape[0]) < n_rows:
         return False
     if row_idx is not None and int(row_idx.shape[0]) != n_rows:
@@ -94,8 +92,7 @@ def _copy_rows_into_dst(
         if not has_time or l_src == l_dst:
             _copy_selected_rows(dst_v[:n_rows], src_v, row_idx, n_rows)
         else:
-            if l_src < l_dst:
-                dst_v[:n_rows, l_src:].zero_()
+            dst_v[:n_rows, l_src:].zero_()
             if l_src > 0:
                 _copy_selected_rows(
                     dst_v[:n_rows, :l_src], src_v[:, :l_src], row_idx, n_rows

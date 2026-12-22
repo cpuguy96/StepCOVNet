@@ -132,6 +132,107 @@ class SelectionDatasetsSequenceBatchTest(unittest.TestCase):
                 self.assertNotIn("step_audio", no_aud)
                 self.assertNotIn("motif_cand_feats", no_aud)
 
+            # Cover jitter, tempo-octave, hold_dur_targets, roll_targets, phase3_bundle
+            # (hit + miss + mirror), 1-step chart, and mirror_augment=False.
+            import types
+
+            ds_full = dataclasses.replace(
+                ds_mert,
+                mirror_augment=True,
+                tempo_octave_aug_prob=1.0,
+                tempo_octave_half_min_bpm=40.0,
+                tempo_octave_double_max_bpm=300.0,
+            )
+            base_full = loader.load_selection_split(ds_full, split="train")[0]
+            ch_full = dataclasses.replace(
+                base_full,
+                bpm=120.0,
+                hold_dur_targets=np.zeros(base_full.n_steps, dtype=np.int64),
+                roll_targets=np.zeros((base_full.n_steps, 4), dtype=np.float32),
+            )
+            ch_one = _slice_selection_chart(ch_full, 1)
+            batch_oct = sequence_batch.sample_sequence_batch(
+                [ch_full, ch_one],
+                ds_full,
+                np.random.default_rng(11),
+                batch_size=8,
+                pool_step_mert=False,
+                stage1_dt_jitter_sec=0.01,
+                include_hold_dur_targets=True,
+                include_roll_targets=True,
+            )
+            self.assertIn("hold_dur_targets", batch_oct)
+            self.assertIn("roll_targets", batch_oct)
+            self.assertIn("step_audio", batch_oct)
+
+            # Without tempo octave + with hold_dur_targets + phase3_bundle (hit & miss)
+            ds_p3 = dataclasses.replace(
+                ds_mert,
+                tempo_octave_aug_prob=0.0,
+                mirror_augment=True,
+                mirror_modes=(1,),
+            )
+            p3_entry = types.SimpleNamespace(
+                top_k_indices=np.zeros((ch_full.n_steps, 2), dtype=np.uint8),
+                top_k_probs=np.full((ch_full.n_steps, 2), 0.5, dtype=np.float16),
+                jsd=np.zeros(ch_full.n_steps, dtype=np.float16),
+                entropy=np.zeros(ch_full.n_steps, dtype=np.float16),
+            )
+            p3_bundle = types.SimpleNamespace(
+                top_k=2,
+                get=lambda key, diff: (
+                    p3_entry
+                    if key == ch_full.song_key and diff == ch_full.difficulty
+                    else None
+                ),
+            )
+            ch_miss = dataclasses.replace(ch_full, song_key="other/song")
+            batch_p3 = sequence_batch.sample_sequence_batch(
+                [ch_full, ch_miss],
+                ds_p3,
+                np.random.default_rng(3),
+                batch_size=6,
+                pool_step_mert=True,
+                phase3_bundle=p3_bundle,
+                include_hold_dur_targets=True,
+                include_roll_targets=True,
+            )
+            self.assertIn("teacher_top_k_indices", batch_p3)
+            self.assertEqual(batch_p3["teacher_top_k_indices"].shape, (6, 16, 2))
+            # Jitter helper boundary branches (start > 0, end < n_total, length == 1).
+            jt = sequence_batch._jitter_sliced_times_and_rhythm(
+                ch_full, 2, 3, 0.005, np.random.default_rng(2)
+            )
+            self.assertEqual(jt[0].shape, (1,))
+            # Cover octave_scale==1.0 with jitter, use_beat_phase=False,
+            # hold_dur_targets=None on short chart, and phase3 mirror_mode==0.
+            ch_short_no_hd = dataclasses.replace(ch_one, hold_dur_targets=None)
+            ds_no_bp = dataclasses.replace(
+                ds_mert,
+                tempo_octave_aug_prob=0.0,
+                use_beat_phase=False,
+                mirror_augment=False,
+            )
+            b_nbp = sequence_batch.sample_sequence_batch(
+                [ch_full],
+                ds_no_bp,
+                np.random.default_rng(4),
+                batch_size=2,
+                stage1_dt_jitter_sec=0.005,
+                include_hold_dur_targets=True,
+                include_roll_targets=True,
+                phase3_bundle=p3_bundle,
+            )
+            self.assertIn("teacher_top_k_indices", b_nbp)
+            b_short = sequence_batch.sample_sequence_batch(
+                [ch_short_no_hd],
+                ds_no_bp,
+                np.random.default_rng(4),
+                batch_size=1,
+                include_hold_dur_targets=True,
+            )
+            self.assertEqual(b_short["hold_dur_targets"][0, -1], -100)
+
 
 if __name__ == "__main__":
     unittest.main()

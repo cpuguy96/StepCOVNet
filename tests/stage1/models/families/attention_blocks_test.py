@@ -43,6 +43,9 @@ class AttentionBlocksTest(unittest.TestCase):
         )
         self.assertEqual(tuple(out.shape), (2, 4, 16))
 
+        with self.assertRaises(ValueError):
+            attention_blocks.MaskedMultiHeadSelfAttention(6, 2, 0.0, use_rope=True)
+
 
 if __name__ == "__main__":
     unittest.main()

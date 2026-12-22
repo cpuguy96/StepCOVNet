@@ -662,6 +662,36 @@ class ItgptCalibratedLossesTest(unittest.TestCase):
         self.assertEqual(float(grad_delta[:, 2:, :].max().item()), 0.0)
         self.assertGreater(float(grad_delta[:, :2, [12, 8, 15, 39]].max().item()), 0.0)
 
+    def test_losses_validation_errors(self) -> None:
+        for bad_kw in (
+            {"label_smoothing": 1.0},
+            {"chart_density_loss_weight": -1.0},
+            {"soft_ece_min_prob": 0.8, "soft_ece_max_prob": 0.2},
+            {"asl_gamma_pos": -1.0},
+            {"asl_clip": 1.0},
+        ):
+            with self.assertRaises(ValueError):
+                losses.ItgptPlacementLoss(**bad_kw)  # type: ignore[arg-type]
+
+        z = torch.zeros(1, 2, 48)
+        m = torch.ones(1, 2)
+        h_tgt = torch.zeros(1, 2, 48, 4)
+        with self.assertRaises(ValueError):
+            losses.compute_hold_event_loss(z, z, h_tgt, m, jump_neg_weight=0.5)
+        with self.assertRaises(ValueError):
+            losses.compute_hold_event_loss(z, z, h_tgt, m, end_loss_mult=0.5)
+        with self.assertRaises(ValueError):
+            losses.compute_hold_active_loss(z, h_tgt, m, pos_weight=0.0)
+        with self.assertRaises(ValueError):
+            losses.compute_hold_active_loss(z, h_tgt, m, dice_weight=-1.0)
+        act_norm = losses.compute_hold_active_loss(
+            z, h_tgt, m, normalize_by_valid_beats=True, dice_weight=0.0
+        )
+        self.assertTrue(torch.isfinite(act_norm))
+        loss_fn = losses.ItgptPlacementLoss(inside_hold_fp_neg_weight=2.0)
+        with self.assertRaises(ValueError):
+            loss_fn(z, z, m, hold_slots=torch.zeros(1, 2, 48, 2))
+
 
 if __name__ == "__main__":
     unittest.main()

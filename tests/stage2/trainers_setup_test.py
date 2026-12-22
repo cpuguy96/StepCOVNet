@@ -202,6 +202,272 @@ class SelectionTrainersSetupTest(unittest.TestCase):
                 ),
             )
 
+    def test_trainers_setup_edge_cases(self) -> None:
+        from stepcovnet.stage2 import aleatoric_kd
+
+        charts = [_mini_chart(12)]
+        ds_cfg = config.SelectionDatasetConfig(
+            training_index_path="idx.json",
+            audio_feature_type="none",
+            batch_size=2,
+            context_len=6,
+            mirror_augment=False,
+        )
+        datasets.precompute_selection_aux(charts, ds_cfg)
+
+        # Early close drains queue & signals stop_event.
+        it = trainers_setup.iter_prefetched_batches(
+            charts,
+            ds_cfg,
+            np.random.default_rng(1),
+            datasets.chart_sampling_weights(charts),
+            steps_per_epoch=5,
+            is_ddcl=False,
+            include_step_audio=False,
+            pin_memory=False,
+            prefetch_size=2,
+        )
+        first = next(it)
+        self.assertIn("prev_tokens", first)
+        it.close()
+
+        # pin_memory=True exercises Tensor.pin_memory call (safe no-op fake on CPU).
+        orig_pin = torch.Tensor.pin_memory
+        with mock.patch.object(torch.Tensor, "pin_memory", new=lambda self_t: self_t):
+            pinned_batches = list(
+                trainers_setup.iter_prefetched_batches(
+                    charts,
+                    ds_cfg,
+                    np.random.default_rng(1),
+                    datasets.chart_sampling_weights(charts),
+                    steps_per_epoch=1,
+                    is_ddcl=False,
+                    include_step_audio=False,
+                    pin_memory=True,
+                    prefetch_size=1,
+                )
+            )
+        self.assertEqual(len(pinned_batches), 1)
+        _ = orig_pin
+
+        # Producer exception propagates wrapped in RuntimeError.
+        with (
+            mock.patch.object(
+                datasets,
+                "sample_sequence_batch",
+                side_effect=ValueError("boom"),
+                autospec=True,
+            ),
+            self.assertRaisesRegex(RuntimeError, "Batch prefetch worker failed"),
+        ):
+            list(
+                trainers_setup.iter_prefetched_batches(
+                    charts,
+                    ds_cfg,
+                    np.random.default_rng(1),
+                    datasets.chart_sampling_weights(charts),
+                    steps_per_epoch=1,
+                    is_ddcl=False,
+                    include_step_audio=False,
+                    pin_memory=False,
+                )
+            )
+
+        # resolve_steps_per_epoch for DDCL model.
+        ddcl_exp = config.SelectionExperimentConfig(
+            dataset=ds_cfg,
+            model=config.SelectionModelConfig(model_type="ddcl_convlstm"),
+            run=config.SelectionRunConfig(steps_per_epoch=0),
+        )
+        self.assertGreaterEqual(
+            trainers_setup.resolve_steps_per_epoch(charts, ddcl_exp), 1
+        )
+
+        # load_init_weights with extra key + zero compatible keys.
+        exp_small = config.SelectionExperimentConfig(
+            dataset=ds_cfg,
+            model=config.SelectionModelConfig(
+                model_type="ddc_lstm", lstm_units=8, lstm_layers=1
+            ),
+            run=config.SelectionRunConfig(),
+        )
+        mdl_small = models.build_selection_model(exp_small)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            ckpt_p = root / "init.pt"
+            models.save_selection_checkpoint(mdl_small, exp_small, ckpt_p)
+            fake_src = mock.create_autospec(torch.nn.Module, instance=True)
+            fake_src.state_dict.return_value = {"extra.weight": torch.zeros(1)}
+            with (
+                mock.patch.object(
+                    models,
+                    "load_selection_checkpoint",
+                    return_value=(fake_src, exp_small, {}),
+                    autospec=True,
+                ),
+                self.assertRaisesRegex(ValueError, "No compatible tensors"),
+            ):
+                trainers_setup.load_init_weights(mdl_small, str(ckpt_p))
+
+            # build_adamw_optimizer on simulated cuda: fused success, fused->foreach, foreach->plain.
+            class _FakeCudaDev:
+                type = "cuda"
+
+            with mock.patch.object(
+                torch.Tensor,
+                "is_cuda",
+                new_callable=mock.PropertyMock,
+                return_value=True,
+            ):
+                orig_adamw = torch.optim.AdamW
+
+                # Subclass AdamW preserving fused/foreach in __init__ signature.
+                class _FakeAdamWOk(orig_adamw):
+                    def __init__(
+                        self,
+                        params: object,
+                        lr: float = 1e-3,
+                        weight_decay: float = 0.0,
+                        fused: bool | None = None,
+                        foreach: bool | None = None,
+                    ) -> None:
+                        _ = fused, foreach
+                        super().__init__(
+                            params,  # type: ignore[arg-type]
+                            lr=lr,
+                            weight_decay=weight_decay,
+                        )
+
+                with mock.patch.object(torch.optim, "AdamW", new=_FakeAdamWOk):
+                    opt1 = trainers_setup.build_adamw_optimizer(
+                        mdl_small,
+                        exp_small.run,
+                        _FakeCudaDev(),  # type: ignore[arg-type]
+                    )
+                    self.assertIsInstance(opt1, orig_adamw)
+
+                class _FakeAdamWFallback(orig_adamw):
+                    def __init__(
+                        self,
+                        params: object,
+                        lr: float = 1e-3,
+                        weight_decay: float = 0.0,
+                        fused: bool | None = None,
+                        foreach: bool | None = None,
+                    ) -> None:
+                        if fused:
+                            raise RuntimeError("no fused")
+                        if foreach:
+                            raise RuntimeError("no foreach")
+                        super().__init__(
+                            params,  # type: ignore[arg-type]
+                            lr=lr,
+                            weight_decay=weight_decay,
+                        )
+
+                with mock.patch.object(torch.optim, "AdamW", new=_FakeAdamWFallback):
+                    opt2 = trainers_setup.build_adamw_optimizer(
+                        mdl_small,
+                        exp_small.run,
+                        _FakeCudaDev(),  # type: ignore[arg-type]
+                    )
+                    self.assertIsInstance(opt2, orig_adamw)
+
+                # AdamW signature without fused/foreach hits plain fallback branches.
+                class _FakeAdamWPlain(orig_adamw):
+                    def __init__(
+                        self,
+                        params: object,
+                        lr: float = 1e-3,
+                        weight_decay: float = 0.0,
+                    ) -> None:
+                        super().__init__(
+                            params,  # type: ignore[arg-type]
+                            lr=lr,
+                            weight_decay=weight_decay,
+                        )
+
+                with mock.patch.object(torch.optim, "AdamW", new=_FakeAdamWPlain):
+                    opt3 = trainers_setup.build_adamw_optimizer(
+                        mdl_small,
+                        exp_small.run,
+                        _FakeCudaDev(),  # type: ignore[arg-type]
+                    )
+                    self.assertIsInstance(opt3, orig_adamw)
+
+            # load_validated_teacher_bundle: zero matched charts raises ValueError.
+            empty_tb = mock.create_autospec(datasets.TeacherKdBundle, instance=True)
+            empty_tb.get.return_value = None
+            with (
+                mock.patch.object(
+                    datasets,
+                    "load_teacher_kd_bundle",
+                    return_value=empty_tb,
+                    autospec=True,
+                ),
+                self.assertRaisesRegex(ValueError, "No training charts matched"),
+            ):
+                trainers_setup.load_validated_teacher_bundle(
+                    charts,
+                    config.SelectionRunConfig(
+                        kd_kl_weight=0.5, kd_teacher_logits_path="teacher.npz"
+                    ),
+                )
+
+            # load_validated_phase3_bundle: bad n_classes, bad top_k, zero matched charts.
+            p3_path = str(root / "p3.npz")
+            with (
+                mock.patch.object(
+                    aleatoric_kd,
+                    "load_phase3_distill_bundle",
+                    return_value=aleatoric_kd.Phase3DistillBundle(
+                        charts={}, n_classes=10, top_k=2
+                    ),
+                    autospec=True,
+                ),
+                self.assertRaisesRegex(ValueError, "n_classes"),
+            ):
+                trainers_setup.load_validated_phase3_bundle(
+                    charts,
+                    config.SelectionRunConfig(
+                        use_aleatoric_kd=True, kd_teacher_logits_path=p3_path
+                    ),
+                )
+            with (
+                mock.patch.object(
+                    aleatoric_kd,
+                    "load_phase3_distill_bundle",
+                    return_value=aleatoric_kd.Phase3DistillBundle(
+                        charts={}, n_classes=constants.N_ARROW_CLASSES, top_k=0
+                    ),
+                    autospec=True,
+                ),
+                self.assertRaisesRegex(ValueError, "top_k"),
+            ):
+                trainers_setup.load_validated_phase3_bundle(
+                    charts,
+                    config.SelectionRunConfig(
+                        use_aleatoric_kd=True, kd_teacher_logits_path=p3_path
+                    ),
+                )
+            with (
+                mock.patch.object(
+                    aleatoric_kd,
+                    "load_phase3_distill_bundle",
+                    return_value=aleatoric_kd.Phase3DistillBundle(
+                        charts={}, n_classes=constants.N_ARROW_CLASSES, top_k=2
+                    ),
+                    autospec=True,
+                ),
+                self.assertRaisesRegex(ValueError, "No training charts matched"),
+            ):
+                trainers_setup.load_validated_phase3_bundle(
+                    charts,
+                    config.SelectionRunConfig(
+                        use_aleatoric_kd=True, kd_teacher_logits_path=p3_path
+                    ),
+                )
+
 
 if __name__ == "__main__":
     unittest.main()

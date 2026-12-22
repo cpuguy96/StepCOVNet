@@ -29,3 +29,7 @@ class ConfigModelModuleTest(unittest.TestCase):
         self.assertEqual(config_model.effective_motif_top_k(ds, mdl), 3)
         self.assertGreater(config_model.effective_motif_v3_num_candidates(ds, mdl), 0)
         self.assertGreater(config_model.effective_motif_v3_cand_dim(ds, mdl), 0)
+        with self.assertRaisesRegex(ValueError, "d_model"):
+            config_model.SelectionModelConfig(
+                model_type="k4_gla", d_model=12, n_heads=4
+            )

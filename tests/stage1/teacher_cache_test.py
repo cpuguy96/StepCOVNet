@@ -564,3 +564,442 @@ class HeterogeneousTeacherCacheTest(unittest.TestCase):
         ):
             teacher_cache._apply_constrained_ram_lazy_guard(cfg_explicit)
         self.assertEqual(cfg_explicit.lazy_mert_cache_size, 12)
+
+    def test_teacher_cache_blend_io_guard_error_paths(self) -> None:
+        from stepcovnet.stage1 import teacher_cache_blend, teacher_cache_guard
+
+        # blend validation errors
+        with self.assertRaises(ValueError):
+            teacher_cache_blend.accumulate_weighted_probs(
+                None, [], 1.0, blend_mode="probs"
+            )
+        with self.assertRaises(ValueError):
+            teacher_cache_blend.accumulate_weighted_probs(
+                None, [np.zeros((2, 48))], 1.0, blend_mode="bad"
+            )
+        with self.assertRaises(ValueError):
+            teacher_cache_blend.accumulate_weighted_probs(
+                [np.zeros((2, 48))], [], 1.0, blend_mode="probs"
+            )
+        with self.assertRaises(ValueError):
+            teacher_cache_blend.accumulate_weighted_probs(
+                [np.zeros((2, 48))], [np.zeros((3, 48))], 1.0, blend_mode="probs"
+            )
+        # weight <= 0 returns accum unchanged
+        buf = [np.zeros((2, 48), dtype=np.float64)]
+        self.assertIs(
+            teacher_cache_blend.accumulate_weighted_probs(buf, [np.ones((2, 48))], 0.0),
+            buf,
+        )
+        with self.assertRaises(ValueError):
+            teacher_cache_blend.finalize_blended_probs([])
+        with self.assertRaises(ValueError):
+            teacher_cache_blend.finalize_blended_probs(buf, blend_mode="bad")
+
+        # calibrate_active_slots_probs: empty, total_gt_pos >= n_active, tied logits
+        with self.assertRaises(ValueError):
+            teacher_cache_blend.calibrate_active_slots_probs([], [])
+        ch = _make_chart("p/s", "Easy", 5, 2)
+        ch.slots[:] = 1.0
+        cal_all = teacher_cache_blend.calibrate_active_slots_probs(
+            [np.full((2, 48), 0.2, dtype=np.float32)], [ch]
+        )
+        self.assertGreater(cal_all.logit_bias, 0.0)
+        ch_tie = _make_chart("p/t", "Easy", 5, 2)
+        ch_tie.slots[:] = 0.0
+        ch_tie.slots[0, 0] = 1.0
+        cal_tie = teacher_cache_blend.calibrate_active_slots_probs(
+            [np.full((2, 48), 0.5, dtype=np.float32)], [ch_tie]
+        )
+        self.assertIsInstance(cal_tie.logit_bias, float)
+
+        # verify_cached_bundle_parity errors
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = pathlib.Path(tmpdir)
+            npz_p = tmp / "b.npz"
+            np.savez(
+                npz_p,
+                onset_probs=np.zeros((2, 48), dtype=np.float16),
+                song_keys=np.array(["other/s"]),
+                difficulties=np.array(["easy"]),
+                meters=np.array([5], dtype=np.int32),
+                n_beats=np.array([2], dtype=np.int32),
+            )
+            with self.assertRaises(ValueError):
+                teacher_cache_blend.verify_cached_bundle_parity(
+                    npz_p, [ch], [np.zeros((2, 48), dtype=np.float32)]
+                )
+            # 3D bundle + missing key + bad dim errors in teacher_cache_io
+            npz_bad_key = tmp / "badk.npz"
+            np.savez(npz_bad_key, foo=np.zeros((1, 1)))
+            with self.assertRaises(ValueError):
+                teacher_cache_io.load_bundle_with_parity(npz_bad_key, [ch])
+            npz_3d = tmp / "b3d.npz"
+            np.savez(
+                npz_3d,
+                probs=np.zeros((1, 2, 48), dtype=np.float16),
+                targets=np.zeros((1, 2, 48), dtype=np.float16),
+                song_keys=np.array(["p/s"]),
+                difficulties=np.array(["easy"]),
+                meters=np.array([5], dtype=np.int32),
+                n_beats=np.array([2], dtype=np.int32),
+            )
+            aligned = teacher_cache_io.load_bundle_with_parity(npz_3d, [ch])
+            self.assertEqual(len(aligned), 1)
+            shells = teacher_cache_io.charts_from_teacher_bundle(npz_3d)
+            self.assertEqual(len(shells), 1)
+            with self.assertRaises(FileNotFoundError):
+                teacher_cache_io.load_bundle_with_parity(tmp / "nope.npz", [ch])
+            with self.assertRaises(FileNotFoundError):
+                teacher_cache_io.charts_from_teacher_bundle(tmp / "nope.npz")
+
+            # parse_group_spec & load_groups_manifest errors
+            for bad in (
+                "",
+                "{bad",
+                "[]",
+                "a::b::c::d",
+                "::ckpt",
+                "cfg::",
+                "cfg::c::",
+                "cfg::c::x",
+                "cfg::c::-1",
+            ):
+                with self.assertRaises(ValueError):
+                    teacher_cache_io.parse_group_spec(bad)
+            with self.assertRaises(FileNotFoundError):
+                teacher_cache_io.load_groups_manifest(tmp / "missing.json")
+            empty_g = tmp / "empty.json"
+            empty_g.write_text("[]", encoding="utf-8")
+            with self.assertRaises(ValueError):
+                teacher_cache_io.load_groups_manifest(empty_g)
+            bad_obj = tmp / "bad_obj.json"
+            bad_obj.write_text('{"x": 1}', encoding="utf-8")
+            with self.assertRaises(ValueError):
+                teacher_cache_io.load_groups_manifest(bad_obj)
+
+            # teacher_cache_guard: corrupt json and corrupt npz handled gracefully
+            bad_cfg = tmp / "bad.json"
+            bad_cfg.write_text("{corrupt", encoding="utf-8")
+            bad_npz = tmp / "corrupt.npz"
+            bad_npz.write_bytes(b"corrupt")
+            teacher_cache_guard.validate_stage1_teacher_inputs(
+                config_path=bad_cfg, input_bundles=[bad_npz]
+            )
+            teacher_cache_guard.validate_stage1_teacher_inputs(
+                groups=[
+                    f'{{"config": "{bad_cfg}", "checkpoints": ["a.pt"]}}'.replace(
+                        "\\", "\\\\"
+                    )
+                ]
+            )
+
+            # Extra teacher_cache_io error branches
+            ch_dup = _make_chart("p/s", "Easy", 5, 2)
+            with self.assertRaises(ValueError):
+                teacher_cache_io.build_reference_chart_index([])
+            with self.assertRaises(ValueError):
+                teacher_cache_io.build_reference_chart_index([ch, ch_dup])
+            ch_diff = _make_chart("p/other", "Easy", 5, 2)
+            with self.assertRaises(ValueError):
+                teacher_cache_io.align_charts_and_predictions(
+                    [ch], [ch_diff], [[np.zeros((2, 48))]], group_label="g1"
+                )
+            ch_nb = _make_chart("p/s", "Easy", 5, 3)
+            with self.assertRaises(ValueError):
+                teacher_cache_io.align_charts_and_predictions(
+                    [ch], [ch_nb], [[np.zeros((3, 48))]], group_label="g1"
+                )
+            with self.assertRaises(ValueError):
+                teacher_cache_io.align_charts_and_predictions(
+                    [ch], [ch], [[]], group_label="g1"
+                )
+            # parse_group_spec JSON mapping errors
+            for bad_j in (
+                '{"checkpoints": ["a.pt"]}',
+                '{"config": "c.json", "checkpoints": "a.pt"}',
+                '{"config": "c.json", "checkpoints": []}',
+                '{"config": "c.json", "checkpoints": ["a.pt"], "weight": -1}',
+                '{"config": "c.json", "checkpoints": ["a.pt"], "checkpoint_weights": "bad"}',
+                '{"config": "c.json", "checkpoints": ["a.pt"], "checkpoint_weights": [1.0]}',
+            ):
+                if 'checkpoint_weights": [1.0]' in bad_j:
+                    spec = teacher_cache_io.parse_group_spec(bad_j)
+                    self.assertEqual(spec.checkpoint_weights, (1.0,))
+                else:
+                    with self.assertRaises(ValueError):
+                        teacher_cache_io.parse_group_spec(bad_j)
+            with self.assertRaises(ValueError):
+                teacher_cache_io.resolve_group_specs(groups=[], groups_json="")
+            # load_bundle_with_parity: missing metadata, duplicate 3D key, bad ndim
+            npz_nometa = tmp / "nometa.npz"
+            np.savez(npz_nometa, probs=np.zeros((1, 2, 48)))
+            with self.assertRaises(ValueError):
+                teacher_cache_io.load_bundle_with_parity(npz_nometa, [ch])
+            npz_dup2d = tmp / "dup2d.npz"
+            np.savez(
+                npz_dup2d,
+                probs=np.zeros((4, 48), dtype=np.float16),
+                song_keys=np.array(["p/s", "p/s"]),
+                difficulties=np.array(["easy", "easy"]),
+                meters=np.array([5, 5], dtype=np.int32),
+                n_beats=np.array([2, 2], dtype=np.int32),
+            )
+            with self.assertRaises(ValueError):
+                teacher_cache_io.load_bundle_with_parity(npz_dup2d, [ch])
+            npz_dup3d = tmp / "dup3d.npz"
+            np.savez(
+                npz_dup3d,
+                probs=np.zeros((2, 2, 48), dtype=np.float16),
+                song_keys=np.array(["p/s", "p/s"]),
+                difficulties=np.array(["easy", "easy"]),
+                meters=np.array([5, 5], dtype=np.int32),
+                n_beats=np.array([2, 2], dtype=np.int32),
+            )
+            with self.assertRaises(ValueError):
+                teacher_cache_io.load_bundle_with_parity(npz_dup3d, [ch])
+            npz_4d = tmp / "b4d.npz"
+            np.savez(
+                npz_4d,
+                probs=np.zeros((1, 1, 2, 48), dtype=np.float16),
+                targets=np.zeros((1, 1, 2, 48), dtype=np.float16),
+                song_keys=np.array(["p/s"]),
+                difficulties=np.array(["easy"]),
+                meters=np.array([5], dtype=np.int32),
+                n_beats=np.array([2], dtype=np.int32),
+            )
+            with self.assertRaises(ValueError):
+                teacher_cache_io.load_bundle_with_parity(npz_4d, [ch])
+            with self.assertRaises(ValueError):
+                teacher_cache_io.charts_from_teacher_bundle(npz_4d)
+            npz_0 = tmp / "b0.npz"
+            np.savez(
+                npz_0,
+                targets=np.zeros((0, 48), dtype=np.float16),
+                song_keys=np.array([]),
+                difficulties=np.array([]),
+                meters=np.array([], dtype=np.int32),
+                n_beats=np.array([], dtype=np.int32),
+            )
+            with self.assertRaises(ValueError):
+                teacher_cache_io.charts_from_teacher_bundle(npz_0)
+            with self.assertRaises(ValueError):
+                teacher_cache_io.charts_from_teacher_bundle(npz_nometa)
+            # strip_chart_audio_payload
+            stripped = teacher_cache_io.strip_chart_audio_payload([ch])
+            self.assertEqual(stripped[0].beat_audio.size, 0)
+
+            # teacher_cache_guard extra branches (non-dict json, missing file, non-npz, npz without song_keys)
+            list_cfg = tmp / "list.json"
+            list_cfg.write_text("[]", encoding="utf-8")
+            nokey_npz = tmp / "nokey.npz"
+            np.savez(nokey_npz, foo=np.zeros((1,)))
+            teacher_cache_guard.validate_stage1_teacher_inputs(
+                config_path=list_cfg,
+                input_bundles=["", tmp / "missing.json", nokey_npz],
+            )
+            teacher_cache_guard.validate_stage1_teacher_inputs(
+                config_path=tmp / "does_not_exist.json"
+            )
+            # load_bundle_with_parity with explicit chart_offsets & run_input_bundles_blend empty charts
+            npz_off = tmp / "off.npz"
+            np.savez(
+                npz_off,
+                probs=np.zeros((2, 48), dtype=np.float16),
+                song_keys=np.array(["p/s"]),
+                difficulties=np.array(["easy"]),
+                meters=np.array([5], dtype=np.int32),
+                n_beats=np.array([2], dtype=np.int32),
+                chart_offsets=np.array([0, 2], dtype=np.int64),
+            )
+            self.assertEqual(
+                len(teacher_cache_io.load_bundle_with_parity(npz_off, [ch])), 1
+            )
+            # Mismatched chart keys vs ref_charts covers teacher_cache_io.py:422-424
+            with self.assertRaises(ValueError):
+                teacher_cache_io.load_bundle_with_parity(npz_off, [ch_diff])
+            cfg_b = tmp / "cfg_b.json"
+            cfg_b.write_text(
+                json.dumps({"dataset": {"training_index_path": "x.json"}}),
+                encoding="utf-8",
+            )
+            # teacher_cache.py:249 (cuda empty_cache), 291 (empty group_charts), 417 (bad blend_mode)
+            with self.assertRaises(ValueError):
+                teacher_cache.run_cache_teacher_probs(
+                    config_path=cfg_b,
+                    split="val",
+                    checkpoints=["a.pt"],
+                    output_path=tmp / "o.npz",
+                    blend_mode="bad",
+                )
+            with (
+                mock.patch.object(
+                    teacher_cache.datasets,
+                    "load_split_charts",
+                    return_value=[],
+                    autospec=True,
+                ),
+                self.assertRaises(ValueError),
+            ):
+                teacher_cache.run_cache_teacher_probs(
+                    config_path="",
+                    split="val",
+                    groups=[f"{cfg_b}::a.pt"],
+                    output_path=tmp / "o.npz",
+                    device="cpu",
+                )
+            with (
+                mock.patch.object(
+                    teacher_cache.torch.cuda, "empty_cache", autospec=True
+                ) as spy_ec,
+                mock.patch.object(
+                    teacher_cache.runtime,
+                    "resolve_device",
+                    return_value=torch.device("cuda", 0),
+                    autospec=True,
+                ),
+                mock.patch.object(
+                    teacher_cache,
+                    "load_stage1_model",
+                    return_value=torch.nn.Linear(2, 2),
+                    autospec=True,
+                ),
+                mock.patch.object(
+                    teacher_cache.evaluation,
+                    "predict_charts_slots_and_holds",
+                    return_value=([np.zeros((2, 48), dtype=np.float32)], None, None),
+                    autospec=True,
+                ),
+            ):
+                teacher_cache._score_checkpoints_on_charts(
+                    ["a.pt"],
+                    [ch],
+                    dataset_cfg=config.ItgptDatasetConfig(training_index_path="x.json"),
+                    target_device=torch.device("cuda", 0),
+                    amp_dtype=None,
+                    batch_size=1,
+                )
+                spy_ec.assert_called_once()
+            # teacher_cache_blend.py:134 (len mismatch), 418 (missing chart), 421 (shape mismatch), 474 (ref skip)
+            with self.assertRaises(ValueError):
+                teacher_cache_blend.accumulate_weighted_probs(
+                    [np.zeros((2, 48))],
+                    [np.zeros((2, 48)), np.zeros((2, 48))],
+                    1.0,
+                )
+            with (
+                mock.patch.object(
+                    teacher_cache_blend.teacher_loader,
+                    "align_teacher_probs_to_charts",
+                    return_value=([None], 1),
+                    autospec=True,
+                ),
+                self.assertRaises(ValueError),
+            ):
+                teacher_cache_blend.verify_cached_bundle_parity(
+                    npz_off, [ch], [np.zeros((2, 48), dtype=np.float32)]
+                )
+            with (
+                mock.patch.object(
+                    teacher_cache_blend.teacher_loader,
+                    "align_teacher_probs_to_charts",
+                    return_value=([np.zeros((3, 48), dtype=np.float32)], 1),
+                    autospec=True,
+                ),
+                self.assertRaises(ValueError),
+            ):
+                teacher_cache_blend.verify_cached_bundle_parity(
+                    npz_off, [ch], [np.zeros((2, 48), dtype=np.float32)]
+                )
+            # Pre-cal with inactive_max_err > 0 & reference_npz_path with None aligned ref
+            with (
+                mock.patch.object(
+                    teacher_cache_blend.teacher_loader,
+                    "load_teacher_probs_bundle",
+                    return_value={},
+                    autospec=True,
+                ),
+                mock.patch.object(
+                    teacher_cache_blend.teacher_loader,
+                    "align_teacher_probs_to_charts",
+                    side_effect=[
+                        ([np.full((2, 48), 0.25, dtype=np.float16)], 1),
+                        ([None], 0),
+                    ],
+                    autospec=True,
+                ),
+            ):
+                ver = teacher_cache_blend.verify_cached_bundle_parity(
+                    npz_off,
+                    [ch],
+                    [np.full((2, 48), 0.25, dtype=np.float32)],
+                    pre_calibration_probs=[np.zeros((2, 48), dtype=np.float32)],
+                    reference_npz_path=npz_off,
+                )
+                self.assertGreater(float(ver["inactive_slot_max_abs_diff"]), 0.0)
+            # teacher_cache_blend.py:300->332 (n_active==0), 333->342 (logit_bias==0.0), 431->443 (all active)
+            import dataclasses
+
+            ch_no_pos = dataclasses.replace(
+                ch, slots=np.zeros((2, 48), dtype=np.float32)
+            )
+            cal_none = teacher_cache_blend.calibrate_active_slots_probs(
+                [np.zeros((2, 48), dtype=np.float32)],
+                [ch_no_pos],
+                active_threshold=1e-4,
+            )
+            self.assertEqual(cal_none.n_active_slots, 0)
+            cal_zero_bias = teacher_cache_blend.calibrate_active_slots_probs(
+                [np.full((2, 48), 0.2, dtype=np.float32)],
+                [ch_no_pos],
+                active_threshold=1e-4,
+            )
+            self.assertEqual(cal_zero_bias.logit_bias, 0.0)
+            with (
+                mock.patch.object(
+                    teacher_cache_blend.teacher_loader,
+                    "load_teacher_probs_bundle",
+                    return_value={},
+                    autospec=True,
+                ),
+                mock.patch.object(
+                    teacher_cache_blend.teacher_loader,
+                    "align_teacher_probs_to_charts",
+                    return_value=([np.full((2, 48), 0.5, dtype=np.float16)], 1),
+                    autospec=True,
+                ),
+            ):
+                ver_all_act = teacher_cache_blend.verify_cached_bundle_parity(
+                    npz_off,
+                    [ch],
+                    [np.full((2, 48), 0.5, dtype=np.float32)],
+                    pre_calibration_probs=[np.full((2, 48), 0.5, dtype=np.float32)],
+                )
+                self.assertEqual(float(ver_all_act["inactive_slot_max_abs_diff"]), 0.0)
+            # Duplicate chart_offsets=True covered above; also bad JSON non-dict via parse_group_spec
+            with self.assertRaises(ValueError):
+                teacher_cache_io.parse_group_spec(
+                    '{"config": "c", "checkpoints": ["a.pt"], "weight": "bad"}'
+                )
+            # run_input_bundles_blend empty loaded charts raises ValueError
+            cfg_b = tmp / "cfg_b.json"
+            cfg_b.write_text(
+                json.dumps({"dataset": {"training_index_path": "x.json"}}),
+                encoding="utf-8",
+            )
+            with (
+                mock.patch.object(
+                    teacher_cache_io.datasets,
+                    "load_split_charts",
+                    return_value=[],
+                    autospec=True,
+                ),
+                self.assertRaises(ValueError),
+            ):
+                teacher_cache_io.run_input_bundles_blend(
+                    input_bundles=[npz_off],
+                    config_path=cfg_b,
+                    split="val",
+                    weights=[1.0],
+                    blend_mode="probs",
+                )

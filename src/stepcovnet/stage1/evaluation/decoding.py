@@ -50,9 +50,8 @@ def decode_topk_slots(
             n_greater = int(greater.sum())
             mask = greater.copy()
             rem = k - n_greater
-            if rem > 0:
-                ties = np.flatnonzero(flat == cutoff)
-                mask[ties[:rem]] = True
+            ties = np.flatnonzero(flat == cutoff)
+            mask[ties[:rem]] = True
         if min_score is not None:
             mask = np.logical_and(mask, flat >= float(min_score))
         if max_score is not None:

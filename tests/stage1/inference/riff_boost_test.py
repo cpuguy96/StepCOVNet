@@ -84,6 +84,12 @@ def test_validate_and_probe_resolution() -> None:
     assert riff_boost.resolve_riff_probe_density_and_meter(0.45, 2) is None
     probe = riff_boost.resolve_riff_probe_density_and_meter(1.84, 11)
     assert probe == pytest.approx((3.036, 13))
+    # Already at max ceiling -> returns None
+    assert riff_boost.resolve_riff_probe_density_and_meter(3.2, 13) is None
+    with pytest.raises(ValueError, match="shape"):
+        riff_boost.apply_riff_boost_to_slot_probs(
+            np.zeros((2, 48)), np.zeros((3, 48)), strength=1.0
+        )
 
 
 def test_dual_gate_preserves_flat_verses_and_boosts_riffs_and_breakdowns() -> None:

@@ -88,6 +88,46 @@ class SelectionMotifAudioTest(unittest.TestCase):
         )
         self.assertEqual(constants.MERT_ACCENT_DIM, motif_audio.MERT_ACCENT_DIM)
 
+    def test_empty_clipped_zscore_frame_norms_and_short_sustain_features(self) -> None:
+        self.assertEqual(
+            motif_audio._clipped_zscore(np.zeros((0,), dtype=np.float32)).size, 0
+        )
+        empty_song = np.zeros((0, 4), dtype=np.float32)
+        self.assertEqual(motif_audio.compute_song_frame_norms(empty_song).size, 0)
+        song = np.ones((20, 4), dtype=np.float32)
+        # Empty indices returns immediately; sparse indices (< 60%) hits sparse loop;
+        # dense indices (>= 60%) falls through to full-chunk loop.
+        self.assertEqual(
+            motif_audio.compute_song_frame_norms(
+                song, indices=np.zeros((0,), dtype=np.int64)
+            ).shape,
+            (20,),
+        )
+        dense_norms = motif_audio.compute_song_frame_norms(
+            song, indices=np.arange(15, dtype=np.int64), chunk_frames=8
+        )
+        np.testing.assert_allclose(dense_norms, 2.0, atol=1e-6)
+        sparse_norms = motif_audio.compute_song_frame_norms(
+            song, indices=np.array([0, 5], dtype=np.int64)
+        )
+        np.testing.assert_allclose(sparse_norms[[0, 5]], 2.0, atol=1e-6)
+
+        # n_steps == 1 and n_steps == 2 skip out[:-1, 3] / out[:-2, 4] slices.
+        s2n_1 = motif_audio.compute_sustain_to_next_features(
+            song,
+            np.array([0.1], dtype=np.float64),
+            np.array([0.0], dtype=np.float32),
+            np.array([0.5], dtype=np.float32),
+        )
+        self.assertEqual(s2n_1.shape, (1, motif_audio.SUSTAIN_TO_NEXT_DIM))
+        s2n_2 = motif_audio.compute_sustain_to_next_features(
+            song,
+            np.array([0.1, 0.2], dtype=np.float64),
+            np.array([0.0, 0.5], dtype=np.float32),
+            np.array([0.5, 0.0], dtype=np.float32),
+        )
+        self.assertEqual(s2n_2.shape, (2, motif_audio.SUSTAIN_TO_NEXT_DIM))
+
 
 if __name__ == "__main__":
     unittest.main()

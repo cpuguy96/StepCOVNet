@@ -5,9 +5,9 @@ from __future__ import annotations
 import argparse
 import json
 import pathlib
-import typing
+from typing import TYPE_CHECKING
 
-if typing.TYPE_CHECKING:
+if TYPE_CHECKING:
     import numpy as np
 
 from stepcovnet.core import wsl_gpu

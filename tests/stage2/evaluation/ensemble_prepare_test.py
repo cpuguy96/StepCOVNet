@@ -281,3 +281,182 @@ def test_resolve_warm_bucket_dims_reuses_l3072_for_l1024_on_cuda() -> None:
         assert (w_b, w_len) == (16, 3072)
     finally:
         static_runners.FUSED_ENSEMBLE_RUNNER_CACHE.pop(fake_key, None)
+
+
+def test_ensemble_prepare_static_cache_and_validation_errors() -> None:
+    """Cover warm bucket STATIC_STEP_RUNNER_CACHE lookup and all validation errors."""
+    exp = config.SelectionExperimentConfig(
+        dataset=config.SelectionDatasetConfig(
+            training_index_path="idx.json",
+            audio_feature_type=constants.AUDIO_TYPE_NONE,
+            context_len=6,
+        ),
+        model=config.SelectionModelConfig(
+            model_type=constants.MODEL_TYPE_DDC, lstm_units=8, lstm_layers=1
+        ),
+        run=config.SelectionRunConfig(),
+    )
+    m1 = models.build_selection_model(exp).eval()
+    dev = torch.device("cpu")
+    ch = _toy_chart(4)
+
+    static_runners.STATIC_STEP_RUNNER_CACHE[m1] = {(16, 1024, "k"): object()}
+    try:
+        # Empty cache dict for m1 hits 110->124 under CPU-only CI
+        static_runners.STATIC_STEP_RUNNER_CACHE[m1] = {}
+        wb0, wl0 = ensemble_prepare.resolve_warm_bucket_dims(
+            [(m1, exp)],
+            b_raw=8,
+            max_n=512,
+            compile_step=True,
+            compile_step_inductor=False,
+            device=torch.device("cuda"),
+        )
+        assert wb0 >= 8 and wl0 >= 512
+        static_runners.STATIC_STEP_RUNNER_CACHE[m1] = {(16, 1024, "k"): object()}
+        # Simulated CUDA prepare_ensemble_batch with b_raw=1 < batch_bucket=2 hits 273-287
+        import types
+        from unittest import mock
+
+        orig_to = torch.Tensor.to
+        orig_zeros = torch.zeros
+        orig_empty = torch.empty
+        orig_tensor = torch.tensor
+        fake_cuda = types.SimpleNamespace(type="cuda", index=0)
+        with (
+            mock.patch.object(
+                torch.cuda, "is_available", return_value=True, autospec=True
+            ),
+            mock.patch.object(
+                torch.Tensor,
+                "to",
+                lambda self, *a, **kw: orig_to(self, torch.device("cpu")),
+            ),
+            mock.patch(
+                "torch.zeros",
+                lambda shape, **kw: orig_zeros(shape, dtype=kw.get("dtype")),
+            ),
+            mock.patch(
+                "torch.empty",
+                lambda shape, **kw: orig_empty(shape, dtype=kw.get("dtype")),
+            ),
+            mock.patch(
+                "torch.tensor",
+                lambda data, **kw: orig_tensor(data, dtype=kw.get("dtype")),
+            ),
+        ):
+            prep_pad = ensemble_prepare.prepare_ensemble_batch(
+                [(m1, exp)],
+                [[ch]],
+                [1.0],
+                blend_mode="logits",
+                device=fake_cuda,  # type: ignore[arg-type]
+                seeds=[1],
+                seed=1,
+                precision="fp32",
+                cache_mode="auto",
+                meta_stacker=None,
+                compile_step=True,
+                compile_step_inductor=False,
+            )
+            assert prep_pad is not None and prep_pad.b_cnt >= 1
+        wb, wl = ensemble_prepare.resolve_warm_bucket_dims(
+            [(m1, exp)],
+            b_raw=8,
+            max_n=512,
+            compile_step=True,
+            compile_step_inductor=False,
+            device=torch.device("cuda"),
+        )
+        assert (wb, wl) == (16, 1024)
+        # Non-matching warm bucket (b_raw > 16) falls through to default bucket dims
+        wb2, wl2 = ensemble_prepare.resolve_warm_bucket_dims(
+            [(m1, exp)],
+            b_raw=20,
+            max_n=512,
+            compile_step=True,
+            compile_step_inductor=False,
+            device=torch.device("cuda"),
+        )
+        assert wb2 >= 20 and wl2 >= 512
+        # Second model missing warm bucket rejects warm reuse (1536 warm vs 1024 default)
+        m2 = models.build_selection_model(exp).eval()
+        static_runners.STATIC_STEP_RUNNER_CACHE[m1] = {(16, 1536, "k"): object()}
+        static_runners.STATIC_STEP_RUNNER_CACHE[m2] = {(32, 2048, "k"): object()}
+        try:
+            _wb3, wl3 = ensemble_prepare.resolve_warm_bucket_dims(
+                [(m1, exp), (m2, exp)],
+                b_raw=8,
+                max_n=256,
+                compile_step=True,
+                compile_step_inductor=False,
+                device=torch.device("cuda"),
+            )
+            assert wl3 == 1024
+        finally:
+            static_runners.STATIC_STEP_RUNNER_CACHE.pop(m2, None)
+    finally:
+        static_runners.STATIC_STEP_RUNNER_CACHE.pop(m1, None)
+
+    for kw in (
+        {"loaded_models": [], "weights": [], "chart_variants_per_chart": [[ch]]},
+        {
+            "loaded_models": [(m1, exp)],
+            "weights": [1.0],
+            "chart_variants_per_chart": [[ch, ch]],
+        },
+        {
+            "loaded_models": [(m1, exp)],
+            "weights": [1.0],
+            "chart_variants_per_chart": [[ch]],
+            "seeds": [1, 2],
+        },
+    ):
+        with pytest.raises(ValueError):
+            ensemble_prepare.prepare_ensemble_batch(
+                blend_mode="probs",
+                device=dev,
+                seed=0,
+                precision=None,
+                cache_mode="auto",
+                meta_stacker=None,
+                compile_step=False,
+                compile_step_inductor=False,
+                **{"seeds": None, **kw},
+            )
+    from unittest import mock
+
+    fake_stacker = mock.MagicMock(spec=["n_models"])
+    fake_stacker.n_models = 9
+    with pytest.raises(ValueError, match="meta_stacker expects"):
+        ensemble_prepare.prepare_ensemble_batch(
+            [(m1, exp)],
+            [[ch]],
+            [1.0],
+            blend_mode="probs",
+            device=dev,
+            seeds=None,
+            seed=0,
+            precision=None,
+            cache_mode="auto",
+            meta_stacker=fake_stacker,
+            compile_step=False,
+            compile_step_inductor=False,
+        )
+    assert (
+        ensemble_prepare.prepare_ensemble_batch(
+            [(m1, exp)],
+            [[_toy_chart(0)]],
+            [1.0],
+            blend_mode="probs",
+            device=dev,
+            seeds=None,
+            seed=0,
+            precision=None,
+            cache_mode="auto",
+            meta_stacker=None,
+            compile_step=False,
+            compile_step_inductor=False,
+        )
+        is None
+    )

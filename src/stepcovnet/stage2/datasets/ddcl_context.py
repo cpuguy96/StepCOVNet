@@ -61,8 +61,7 @@ def _fill_ddcl_future_rhythm(
         f_valid = (f_grid >= 0) & (f_grid < n)
         f_clipped = np.clip(f_grid, 0, max(0, n - 1))
         np.take(all_rhythm, f_clipped, axis=0, out=out)
-        if not np.all(f_valid):
-            out[~f_valid] = 0.0
+        out[~f_valid] = 0.0
 
 
 def build_ddcl_future_rhythm(
@@ -217,9 +216,8 @@ def _fill_ddcl_history_ctx(
             h_clipped = np.maximum(h_grid, 0)
             np.take(prev_seq, h_clipped, axis=0, out=prev_dst)
             np.take(chart_aux, h_clipped, axis=0, out=aux_dst)
-            if not np.all(h_valid):
-                prev_dst[~h_valid] = constants.BLANK_TOKEN_ID
-                aux_dst[~h_valid] = 0.0
+            prev_dst[~h_valid] = constants.BLANK_TOKEN_ID
+            aux_dst[~h_valid] = 0.0
     return codes, chart_aux
 
 

@@ -182,3 +182,34 @@ def test_pack_ffn_and_k4_ensemble_greedy_parity() -> None:
         or bool(getattr(mod, "use_weight_int8", False))
         for mod in m1.modules()
     )
+
+
+def test_weight_int8_edge_cases_and_scope_restore() -> None:
+    with pytest.raises(ValueError, match="Expected 2D weight tensor"):
+        weight_int8.quantize_per_channel_int8(torch.zeros(8))
+
+    w_int8, scales = weight_int8.quantize_per_channel_int8(torch.randn(16, 8))
+    empty_out = weight_int8.int8_weight_linear(torch.zeros(0, 8), w_int8, scales)
+    assert empty_out.shape == (0, 16)
+
+    for use_bias in (True, False):
+        lin = torch.nn.Linear(8, 16, bias=use_bias).eval()
+        wrapped = weight_int8.WeightInt8Linear(lin, keep_fp_weight=False).eval()
+        with torch.no_grad():
+            y = wrapped(torch.randn(2, 8))
+        assert y.shape == (2, 16)
+        restored = wrapped.unwrap()
+        assert isinstance(restored, torch.nn.Linear)
+        assert (restored.bias is not None) == use_bias
+
+    # K4EquivariantLinear already enabled before entering scope stays enabled on exit.
+    k4 = gla_model.K4EquivariantLinear(8, 16, bias=False).eval()
+    assert weight_int8.pack_selection_weight_int8(k4, enabled=False) == 0
+    assert (
+        weight_int8.pack_selection_weight_int8(k4, enabled=True, min_numel=10**9) == 0
+    )
+    k4.set_weight_int8(True)
+    with weight_int8.selection_weight_int8_scope([k4], enabled=True, min_numel=0):
+        assert k4.use_weight_int8 is True
+    assert k4.use_weight_int8 is True
+    k4.set_weight_int8(False)

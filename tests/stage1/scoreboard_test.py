@@ -218,6 +218,125 @@ class ItgptScoreboardTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             scoreboard.rank_rows([], sort_by="invalid")
 
+    def test_scoreboard_edge_branches_and_fallbacks(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp) / "plain_runs"
+            # Missing slot48 json, invalid json, missing f1 fields, non-dict json
+            (root / "empty").mkdir(parents=True)
+            (root / "bad_json").mkdir(parents=True)
+            (root / "bad_json" / "eval_val_slot48.json").write_text("{bad")
+            (root / "list_json").mkdir(parents=True)
+            (root / "list_json" / "eval_val_slot48.json").write_text("[]")
+            (root / "no_f1").mkdir(parents=True)
+            (root / "no_f1" / "eval_val_slot48.json").write_text('{"n_charts": 1}')
+
+            # Valid run with best_f1 + grounding keras model_path + non-numeric values
+            r1 = root / "keras_run"
+            r1.mkdir(parents=True)
+            (r1 / "eval_val_slot48_best_f1.json").write_text(
+                '{"f1_at_05": 0.5, "f1_max": 0.6, "false_positives": true, "false_negatives": "x"}'
+            )
+            (r1 / "eval_val_grounding_best_f1.json").write_text(
+                '{"model_path": "m.keras", "conditions": {"none": {"micro_event_f1": 0.4}}}'
+            )
+            (r1 / "eval_val_breakdown_best_f1.json").write_text(
+                '{"subdivision_f1": {"16th_off": 0.3, "24th": 0.2}, "section_f1": {"intro": 0.1}, "total_errors": 5}'
+            )
+            # Valid run with last + pt model_path
+            r2 = root / "pt_run"
+            r2.mkdir(parents=True)
+            (r2 / "eval_val_slot48.json").write_text('{"f1_at_05": 0.7, "f1_max": 0.8}')
+            (r2 / "eval_val_grounding_last.json").write_text('{"model_path": "m.pt"}')
+            rows = scoreboard.scan_runs([root])
+            self.assertEqual(len(rows), 2)
+            by_name = {r.run_name: r for r in rows}
+            self.assertEqual(by_name["keras_run"].framework, "keras")
+            self.assertEqual(by_name["keras_run"].total_errors, 5)
+            self.assertEqual(by_name["pt_run"].framework, "pytorch")
+            self.assertEqual(by_name["pt_run"].source, "plain_runs")
+            # Explicit weights filters
+            self.assertEqual(len(scoreboard.scan_runs([root], weights="best_f1")), 1)
+            self.assertEqual(len(scoreboard.scan_runs([root], weights="last")), 1)
+            self.assertEqual(len(scoreboard.scan_runs([root], weights="best")), 0)
+            # Non-dir child, corrupt json, .keras grounding, minimal breakdown, baseline exact/miss
+            (root / "stray_file.txt").write_text("x", encoding="utf-8")
+            run_k = root / "keras_run2"
+            run_k.mkdir()
+            (run_k / "eval_val_slot48_best_f1.json").write_text(
+                json.dumps(
+                    {
+                        "f1_at_05": 0.5,
+                        "f1_max": 0.6,
+                        "n_charts": 1,
+                        "n_beats": 10,
+                    }
+                ),
+                encoding="utf-8",
+            )
+            (run_k / "eval_val_grounding_best_f1.json").write_text(
+                json.dumps({"model_path": "m.keras", "conditions": {}}),
+                encoding="utf-8",
+            )
+            (run_k / "eval_val_breakdown_best_f1.json").write_text(
+                "{}", encoding="utf-8"
+            )
+            run_bad = root / "bad_json_run"
+            run_bad.mkdir()
+            (run_bad / "eval_val_slot48_best_f1.json").write_text(
+                "{corrupt", encoding="utf-8"
+            )
+            rows = scoreboard.scan_runs([root], weights="best_f1")
+            self.assertEqual(len(rows), 2)
+            md = scoreboard.format_markdown_table(rows, baseline_name="keras_run2")
+            self.assertIn("base", md)
+            md_miss = scoreboard.format_markdown_table(
+                rows, baseline_name="nonexistent"
+            )
+            self.assertIn("—", md_miss)
+            md_empty_bl = scoreboard.format_markdown_table(rows, baseline_name="")
+            self.assertIn("base", md_empty_bl)
+            md_ws_bl = scoreboard.format_markdown_table(rows, baseline_name="   ")
+            self.assertIn("—", md_ws_bl)
+            # Non-matching model_path extension & missing grounding/conditions & empty name filter
+            r_other = root / "other_ext"
+            r_other.mkdir()
+            (r_other / "eval_val_slot48_best_f1.json").write_text(
+                '{"f1_at_05": 0.4, "f1_max": 0.5}', encoding="utf-8"
+            )
+            (r_other / "eval_val_grounding_best_f1.json").write_text(
+                '{"model_path": "m.onnx", "conditions": "bad"}', encoding="utf-8"
+            )
+            rows_all = scoreboard.scan_runs([root], weights="best_f1")
+            self.assertEqual(len(rows_all), 3)
+            # _read_json OSError (pass directory instead of file) + ScoreboardRow.as_dict() (84) + empty grounding/sub_f1/framework (293->303, 329->336)
+            (root / "dir_as_json").mkdir()
+            (root / "dir_as_json" / "eval_val_slot48_best_f1.json").mkdir()
+            self.assertEqual(len(scoreboard.scan_runs([root], weights="best_f1")), 3)
+            self.assertEqual(rows_all[0].as_dict()["run_name"], rows_all[0].run_name)
+            r_no_g = root / "no_grounding"
+            r_no_g.mkdir()
+            (r_no_g / "eval_val_slot48_best_f1.json").write_text(
+                '{"f1_at_05": 0.3, "f1_max": 0.4, "framework": "pytorch"}',
+                encoding="utf-8",
+            )
+            (r_no_g / "eval_val_grounding_best_f1.json").write_text(
+                '{"framework": "pytorch", "conditions": {}}', encoding="utf-8"
+            )
+            r_fw = root / "fw_grounding"
+            r_fw.mkdir()
+            (r_fw / "eval_val_slot48_best_f1.json").write_text(
+                '{"f1_at_05": 0.2, "f1_max": 0.3}', encoding="utf-8"
+            )
+            (r_fw / "eval_val_grounding_best_f1.json").write_text(
+                '{"framework": "keras"}', encoding="utf-8"
+            )
+            r_bare = root / "bare_slot_only"
+            r_bare.mkdir()
+            (r_bare / "eval_val_slot48_best_f1.json").write_text(
+                '{"f1_at_05": 0.1, "f1_max": 0.2}', encoding="utf-8"
+            )
+            self.assertEqual(len(scoreboard.scan_runs([root], weights="best_f1")), 6)
+
 
 if __name__ == "__main__":
     unittest.main()

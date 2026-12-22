@@ -275,19 +275,18 @@ def compute_causal_motif_index(
         fallback_min_lag_beats
     ) < float(min_lag_beats):
         no_primary = cand_idx[:, 0] < 0
-        if np.any(no_primary):
-            fb_valid = (
-                no_primary[:, np.newaxis]
-                & rhythm_ok
-                & (beat_diff >= float(fallback_min_lag_beats))
-                & (beat_diff < float(min_lag_beats))
-            )
-            fb_thresh = max(float(min_sim), float(fallback_min_sim))
-            fb_idx, fb_sim = _select_top_k_masked(
-                sim_mat, fb_valid, min_sim=fb_thresh, top_k=k_cap
-            )
-            cand_idx[no_primary] = fb_idx[no_primary]
-            cand_sim[no_primary] = fb_sim[no_primary]
+        fb_valid = (
+            no_primary[:, np.newaxis]
+            & rhythm_ok
+            & (beat_diff >= float(fallback_min_lag_beats))
+            & (beat_diff < float(min_lag_beats))
+        )
+        fb_thresh = max(float(min_sim), float(fallback_min_sim))
+        fb_idx, fb_sim = _select_top_k_masked(
+            sim_mat, fb_valid, min_sim=fb_thresh, top_k=k_cap
+        )
+        cand_idx[no_primary] = fb_idx[no_primary]
+        cand_sim[no_primary] = fb_sim[no_primary]
 
     safe_cand = np.maximum(cand_idx, 0)
     raw_cand_lag = np.maximum(beats_arr[:, np.newaxis] - beats_arr[safe_cand], 0.0)

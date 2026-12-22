@@ -223,17 +223,14 @@ def fill_v2_features_step_batch(
         scores = np.where(q0, 2, scores)
         m_stars = np.where(q0, 0, m_stars)
 
-        if t_idx >= 2:
-            can_p2 = can_p1 & (c_idx >= 2)
-            if np.any(can_p2):
-                p2_t_grid = codes_mat[:, t_idx - 2 : t_idx - 1]
-                p2_j_grid = codes_mat[tables.b_col, np.where(can_p2, c_idx - 2, 0)]
-                for m_val, q_m in ((3, q3), (2, q2), (1, q1), (0, q0)):
-                    both_m = (
-                        can_p2 & q_m & (p2_t_grid == _MIRROR_TABLES[m_val, p2_j_grid])
-                    )
-                    scores = np.where(both_m, 3, scores)
-                    m_stars = np.where(both_m, m_val, m_stars)
+        can_p2 = can_p1 & (c_idx >= 2)
+        if np.any(can_p2):
+            p2_t_grid = codes_mat[:, t_idx - 2 : t_idx - 1]
+            p2_j_grid = codes_mat[tables.b_col, np.where(can_p2, c_idx - 2, 0)]
+            for m_val, q_m in ((3, q3), (2, q2), (1, q1), (0, q0)):
+                both_m = can_p2 & q_m & (p2_t_grid == _MIRROR_TABLES[m_val, p2_j_grid])
+                scores = np.where(both_m, 3, scores)
+                m_stars = np.where(both_m, m_val, m_stars)
 
     best_k = np.argmax(scores, axis=1)
     has_any_elig = scores[b_row, best_k] >= 0

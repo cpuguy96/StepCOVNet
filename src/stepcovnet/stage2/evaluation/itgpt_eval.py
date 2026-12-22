@@ -105,10 +105,10 @@ def run_itgpt_windows_batched(
             aux_chunk = eval_common.pad_batch_axis(
                 aux_chunk, pad_b, constant_values=0.0
             )
-            if valid_chunk is not None:
-                valid_chunk = eval_common.pad_batch_axis(
-                    valid_chunk, pad_b, constant_values=False
-                )
+            assert valid_chunk is not None
+            valid_chunk = eval_common.pad_batch_axis(
+                valid_chunk, pad_b, constant_values=False
+            )
             if aud_chunk is not None:
                 aud_chunk = eval_common.pad_batch_axis(
                     aud_chunk, pad_b, constant_values=0.0
@@ -320,7 +320,7 @@ def compute_itgpt_sliding_windows(
     windows: list[tuple[int, int, int]] = []
     stride = max(1, ctx // 2)
     pos = 0
-    while pos < n_steps:
+    while True:
         if full_left_context:
             end = min(n_steps, ctx if pos == 0 else pos + stride)
             start = max(0, end - ctx)
@@ -337,8 +337,6 @@ def compute_itgpt_sliding_windows(
             if end == n_steps:
                 break
             pos = start + stride
-            if pos <= start:
-                pos = end
     return windows
 
 

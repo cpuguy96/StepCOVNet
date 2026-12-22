@@ -30,3 +30,29 @@ class DdcFreerunModuleTest(unittest.TestCase):
             step_idx=0,
         )
         self.assertEqual(out["logits"].shape, (1, 256))
+
+        cache_static = ddc_freerun.init_ddc_freerun_cache(
+            m, batch_size=2, static_cache=True, max_steps=None
+        )
+        self.assertIsNone(cache_static["mem_state"])
+
+        m_mem = ddc.DdcSelectionModel(
+            aux_dim=4,
+            lstm_units=16,
+            lstm_layers=1,
+            dropout_rate=0.0,
+            use_causal_song_memory=True,
+            causal_song_memory_dim=8,
+        )
+        m_mem.eval()
+        c_mem = ddc_freerun.init_ddc_freerun_cache(
+            m_mem, batch_size=1, static_cache=True, max_steps=4
+        )
+        out_mem, _ = ddc_freerun.forward_ddc_step(
+            m_mem,
+            torch.zeros((1,), dtype=torch.long),
+            torch.zeros((1, 4), dtype=torch.float32),
+            c_mem,
+            step_idx=0,
+        )
+        self.assertEqual(out_mem["logits"].shape, (1, 256))

@@ -74,6 +74,13 @@ class MetricsEvalTest(unittest.TestCase):
         assert cap_k4 is not None and cap_m0 is not None
         self.assertEqual(len(cap_k4), 1)
         self.assertEqual(len(cap_m0), 1)
+        k4_nocap, m0_nocap, ck, cm = metrics_eval.evaluate_selection_charts_k4_and_m0(
+            mdl, charts, exp, device=dev, capture_logits=False
+        )
+        self.assertIn("micro", k4_nocap)
+        self.assertIn("micro", m0_nocap)
+        self.assertIsNone(ck)
+        self.assertIsNone(cm)
 
         ema = runtime.ModelEMA(mdl, momentum=0.9)
         raw_rep, ema_rep = metrics_eval.evaluate_selection_charts_with_ema(
@@ -86,6 +93,18 @@ class MetricsEvalTest(unittest.TestCase):
             mdl, charts, exp, device=dev, precomputed_none=rep
         )
         self.assertIn("loss_delta_shuffle", grounding["deltas"])
+
+        # TPU path in evaluate_selection_charts_with_ema.
+        from unittest import mock
+
+        with mock.patch.object(
+            metrics_eval.runtime, "is_tpu_device", return_value=True, autospec=True
+        ):
+            t_raw, t_ema = metrics_eval.evaluate_selection_charts_with_ema(
+                mdl, charts, exp, ema=ema, device=dev
+            )
+        self.assertIn("micro", t_raw)
+        self.assertIn("micro", t_ema)
 
 
 if __name__ == "__main__":

@@ -69,6 +69,97 @@ class FreerunGenerateTest(unittest.TestCase):
         )
         self.assertEqual(rep["n_charts"], 1)
 
+    def test_freerun_generate_edge_cases_and_tpu_fallback(self) -> None:
+        from unittest import mock
+
+        dev = torch.device("cpu")
+        exp_ddc = config.SelectionExperimentConfig(
+            dataset=config.SelectionDatasetConfig(
+                training_index_path="idx.json",
+                audio_feature_type=constants.AUDIO_TYPE_NONE,
+                context_len=4,
+            ),
+            model=config.SelectionModelConfig(
+                model_type=constants.MODEL_TYPE_DDC, lstm_units=8, lstm_layers=1
+            ),
+            run=config.SelectionRunConfig(),
+        )
+        mdl_ddc = models.build_selection_model(exp_ddc).eval()
+        ch = _toy_chart(5)
+        ch_empty = _toy_chart(0)
+
+        self.assertEqual(
+            freerun_generate.generate_charts_autoregressive_batched(
+                mdl_ddc, [], exp_ddc, device=dev
+            ),
+            [],
+        )
+        with self.assertRaises(ValueError):
+            freerun_generate.generate_charts_autoregressive_batched(
+                mdl_ddc, [ch], exp_ddc, device=dev, seeds=[1, 2]
+            )
+        out_mix = freerun_generate.generate_charts_autoregressive_batched(
+            mdl_ddc, [ch_empty, ch], exp_ddc, device=dev, weight_int8=True
+        )
+        self.assertEqual(out_mix[0].size, 0)
+        self.assertEqual(out_mix[1].size, 5)
+
+        exp_ddcl = config.SelectionExperimentConfig(
+            dataset=exp_ddc.dataset,
+            model=config.SelectionModelConfig(
+                model_type=constants.MODEL_TYPE_DDCL,
+                lstm_units=8,
+                lstm_layers=1,
+                convlstm_filters=(4, 4),
+            ),
+            run=exp_ddc.run,
+        )
+        mdl_ddcl = models.build_selection_model(exp_ddcl).eval()
+        out_ddcl = freerun_generate.generate_charts_autoregressive_batched(
+            mdl_ddcl, [ch], exp_ddcl, device=dev
+        )
+        self.assertEqual(out_ddcl[0].size, 5)
+
+        exp_it = config.SelectionExperimentConfig(
+            dataset=exp_ddc.dataset,
+            model=config.SelectionModelConfig(
+                model_type=constants.MODEL_TYPE_ITGPT,
+                d_model=16,
+                n_heads=2,
+                n_audio_layers=0,
+                n_pre_cross_layers=1,
+                n_cross_layers=0,
+                n_post_cross_layers=1,
+            ),
+            run=exp_ddc.run,
+        )
+        mdl_it = models.build_selection_model(exp_it).eval()
+        out_it = freerun_generate.generate_charts_autoregressive_batched(
+            mdl_it,
+            [_toy_chart(3), _toy_chart(6)],
+            exp_it,
+            device=dev,
+            freerun_cache_mode="off",
+        )
+        self.assertEqual([c.size for c in out_it], [3, 6])
+
+        with (
+            mock.patch.object(
+                freerun_generate.runtime,
+                "is_tpu_device",
+                return_value=True,
+                autospec=True,
+            ),
+            mock.patch.object(
+                mdl_ddc, "to", return_value=mdl_ddc, autospec=True
+            ) as spy_to,
+        ):
+            rep_tpu = freerun_generate.evaluate_freerun_charts(
+                mdl_ddc, [ch_empty, ch], exp_ddc, device=dev
+            )
+        self.assertEqual(rep_tpu["n_charts"], 1)
+        self.assertGreaterEqual(spy_to.call_count, 2)
+
 
 if __name__ == "__main__":
     unittest.main()

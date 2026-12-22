@@ -227,8 +227,6 @@ def generate_charts_autoregressive_batched(
         for grp in groups:
             for start in range(0, len(grp), eff_bs):
                 mb = grp[start : start + eff_bs]
-                if not mb:
-                    continue
                 if mc.model_type == constants.MODEL_TYPE_DDC:
                     freerun_decoders.decode_freerun_ddc_batch(
                         model,

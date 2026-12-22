@@ -527,3 +527,412 @@ def test_reusable_pack_and_chunked_fp32_gather_peak_allocation_budgets() -> None
     assert peak_gather < out.nbytes + 8 * 1024 * 1024, (
         f"chunked fp32->fp16 gather peaked at {peak_gather} bytes (out={out.nbytes})"
     )
+
+
+def test_ssl_loading_error_and_fallback_paths() -> None:
+    import pytest
+
+    cfg = config.ItgptDatasetConfig(training_index_path="idx.json")
+    assert ssl_loading.resolve_ssl_feature_layout([], cfg) == (
+        ssl_loading.ddcl_constants.MERT_FEATURE_DIM,
+        1,
+        0,
+    )
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        tmp = pathlib.Path(tmpdir)
+        audio = tmp / "song.ogg"
+        audio.write_bytes(b"")
+
+        # Corrupt file skipped in _warn_non_mert_fp32_streams
+        (tmp / "song.bad.npy").write_bytes(b"not-a-npy")
+        assert (
+            ssl_loading._warn_non_mert_fp32_streams(
+                audio, (".bad.npy",), np.dtype(np.float16), min_bytes=1
+            )
+            == []
+        )
+
+        # Missing & bad-shape sidecar
+        with pytest.raises(FileNotFoundError):
+            ssl_loading._load_transient_or_spectral48_array(audio, ".missing.npy")
+        bad_tr = tmp / "song.badtr.npy"
+        np.save(bad_tr, np.zeros((4, 10, 3), dtype=np.float32))
+        with pytest.raises(ValueError, match="expected shape"):
+            ssl_loading._load_transient_or_spectral48_array(audio, ".badtr.npy")
+        with pytest.raises(ValueError, match="expected shape"):
+            ssl_loading._load_transient_or_spectral48_array(
+                audio, ".badtr.npy", expected_dim=None
+            )
+
+        # _dual_ssl_ssd_cache_path returns None on missing files
+        assert (
+            ssl_loading._dual_ssl_ssd_cache_path(
+                tmp / "ssd",
+                song_key="s",
+                primary_path=tmp / "nope1.npy",
+                secondary_path=tmp / "nope2.npy",
+                n_frames=4,
+                mert_cache_dtype="float16",
+                beat_times=np.array([0.0, 0.5]),
+            )
+            is None
+        )
+
+        # Lazy loader: corrupt SSD cache, SSD write OSError, reload OSError, beat_cache_dir=None
+        prim = tmp / "song.prim.npy"
+        sec = tmp / "song.sec.npy"
+        np.save(prim, np.ones((100, 4), dtype=np.float16))
+        np.save(sec, np.ones((100, 4), dtype=np.float16))
+        beat_times = np.array([0.0, 0.5, 1.0], dtype=np.float64)
+
+        # beat_cache_dir=None
+        loader_nossd = ssl_loading._make_lazy_dual_ssl_loader(
+            cache=dataset_cache.LazyMertBeatCache(max_songs=2),
+            song_key="ns",
+            audio_key=str(audio),
+            beat_times=beat_times,
+            n_frames=4,
+            primary_cache_suffix=".prim.npy",
+            secondary_cache_suffix=".sec.npy",
+            mert_cache_dtype="float16",
+            beat_cache_dir=None,
+        )
+        assert loader_nossd(2).shape == (2, 4, 8)
+
+        # Pre-populate corrupt SSD file at resolved path and fail write with OSError
+        ssd_dir = tmp / "ssd_bad"
+        ssd_path = ssl_loading._dual_ssl_ssd_cache_path(
+            ssd_dir,
+            song_key="sb",
+            primary_path=prim,
+            secondary_path=sec,
+            n_frames=4,
+            mert_cache_dtype="float16",
+            beat_times=beat_times,
+        )
+        assert ssd_path is not None
+        ssd_path.parent.mkdir(parents=True, exist_ok=True)
+        ssd_path.write_bytes(b"corrupt")
+        plenty_disk = types.SimpleNamespace(
+            free=dataset_cache.MIN_BEAT_CACHE_FREE_BYTES * 2
+        )
+        with (
+            mock.patch("shutil.disk_usage", return_value=plenty_disk, autospec=True),
+            mock.patch.object(
+                pathlib.Path,
+                "replace",
+                side_effect=OSError("disk full"),
+                autospec=True,
+            ),
+        ):
+            loader_err = ssl_loading._make_lazy_dual_ssl_loader(
+                cache=dataset_cache.LazyMertBeatCache(max_songs=2),
+                song_key="sb",
+                audio_key=str(audio),
+                beat_times=beat_times,
+                n_frames=4,
+                primary_cache_suffix=".prim.npy",
+                secondary_cache_suffix=".sec.npy",
+                mert_cache_dtype="float16",
+                beat_cache_dir=ssd_dir,
+            )
+            assert loader_err(2).shape == (2, 4, 8)
+
+        # Pre-populate wrong-shape SSD file and fail final np.load reload
+        ssd_dir2 = tmp / "ssd_mismatch"
+        ssd_path2 = ssl_loading._dual_ssl_ssd_cache_path(
+            ssd_dir2,
+            song_key="sm",
+            primary_path=prim,
+            secondary_path=sec,
+            n_frames=4,
+            mert_cache_dtype="float16",
+            beat_times=beat_times,
+        )
+        assert ssd_path2 is not None
+        ssd_path2.parent.mkdir(parents=True, exist_ok=True)
+        np.save(ssd_path2, np.zeros((1, 2, 3), dtype=np.float32))
+        real_np_load = np.load
+
+        def _fail_ssd_reload(p, *args, **kwargs):
+            if str(p) == str(ssd_path2) and kwargs.get("mmap_mode") == "r":
+                raise OSError("reload failed")
+            return real_np_load(p, *args, **kwargs)
+
+        with (
+            mock.patch("shutil.disk_usage", return_value=plenty_disk, autospec=True),
+            mock.patch("numpy.load", side_effect=_fail_ssd_reload, autospec=True),
+        ):
+            loader_m = ssl_loading._make_lazy_dual_ssl_loader(
+                cache=dataset_cache.LazyMertBeatCache(max_songs=2),
+                song_key="sm",
+                audio_key=str(audio),
+                beat_times=beat_times,
+                n_frames=4,
+                primary_cache_suffix=".prim.npy",
+                secondary_cache_suffix=".sec.npy",
+                mert_cache_dtype="float16",
+                beat_cache_dir=ssd_dir2,
+            )
+            assert loader_m(2).shape == (2, 4, 8)
+        # Wrong-shape SSD file that does NOT raise covers 219->230; open() OSError with tmp_path=None covers 277->280
+        ssd_dir3 = tmp / "ssd_wrong_ok"
+        ssd_path3 = ssl_loading._dual_ssl_ssd_cache_path(
+            ssd_dir3,
+            song_key="sw",
+            primary_path=prim,
+            secondary_path=sec,
+            n_frames=4,
+            mert_cache_dtype="float16",
+            beat_times=beat_times,
+        )
+        assert ssd_path3 is not None
+        ssd_path3.parent.mkdir(parents=True, exist_ok=True)
+        np.save(ssd_path3, np.zeros((1, 2, 3), dtype=np.float32))
+        with mock.patch(
+            "shutil.disk_usage", side_effect=OSError("no stat"), autospec=True
+        ):
+            loader_w = ssl_loading._make_lazy_dual_ssl_loader(
+                cache=dataset_cache.LazyMertBeatCache(max_songs=2),
+                song_key="sw",
+                audio_key=str(audio),
+                beat_times=beat_times,
+                n_frames=4,
+                primary_cache_suffix=".prim.npy",
+                secondary_cache_suffix=".sec.npy",
+                mert_cache_dtype="float16",
+                beat_cache_dir=ssd_dir3,
+            )
+            assert loader_w(2).shape == (2, 4, 8)
+
+
+def test_load_split_charts_transient_stems_struct_and_mismatches() -> None:
+    import pytest
+
+    from stepcovnet.dataset_prep import models as prep_models
+    from stepcovnet.dataset_prep import training_index
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        tmp = pathlib.Path(tmpdir)
+        audio = tmp / "s.ogg"
+        audio.write_bytes(b"")
+        np.save(tmp / "s.tr.npy", np.ones((4, 48, 32), dtype=np.float32))
+        np.save(tmp / "s.stems.npy", np.ones((4, 48, 24), dtype=np.float32))
+        np.save(tmp / "s.sb.npy", np.ones((4, 14), dtype=np.float32))
+        np.save(tmp / "s.sec.npy", np.ones((100, 4), dtype=np.float16))
+
+        entry = training_index.TrainingIndexEntry(
+            normalized_bundle="pack",
+            normalized_id="s",
+            audio_relpath="s.ogg",
+            chart_relpath="s.ssc",
+            chart_index=0,
+            output_relpath="s.npz",
+            num_steps=4,
+            difficulty="hard",
+            meter=8,
+            split="val",
+        )
+        chart = dataset_cache.DdclChart(
+            song_key="pack/s",
+            difficulty="hard",
+            meter=8,
+            beat_audio=np.ones((4, 24, 4), dtype=np.float16),
+            stream=np.full((4, 2), 120.0, dtype=np.float32),
+            slots=np.zeros((4, 48), dtype=np.float32),
+            memlen=0,
+            offset_sec=0.0,
+            bpm_segments=(prep_models.BpmSegment(start_beat=0.0, bpm=120.0),),
+        )
+        cfg = config.ItgptDatasetConfig(
+            training_index_path=str(tmp / "idx.json"),
+            data_root=str(tmp),
+            audio_feature_type="mert",
+            n_frames_per_beat=24,
+            transient_cache_suffix=".tr.npy",
+            stems_cache_suffix=".stems.npy",
+            use_struct_bar=True,
+            struct_bar_cache_suffix=".sb.npy",
+            secondary_mert_cache_suffix=".sec.npy",
+            lazy_mert_cache_size=0,
+        )
+        with (
+            mock.patch.object(
+                ssl_loading.ddcl_datasets,
+                "load_split_charts",
+                return_value=[chart],
+                autospec=True,
+            ),
+            mock.patch.object(
+                ssl_loading.ddcl_datasets,
+                "list_split_sources",
+                return_value=[(str(tmp), [entry])],
+                autospec=True,
+            ),
+            mock.patch.object(
+                ssl_loading.ddcl_structure,
+                "load_struct_bar_features",
+                return_value=np.ones((4, 14), dtype=np.float32),
+                autospec=True,
+            ),
+        ):
+            # Force shared_fused to be skipped (mismatch beat_audio len) to cover fallback fuse
+            chart.beat_audio = np.ones((4, 24, 4), dtype=np.float16)
+            out = ssl_loading.load_split_charts(cfg, "val")
+            assert len(out) == 1
+            assert out[0].transient_features is not None
+            assert out[0].transient_features.shape[-1] == 56
+            assert out[0].struct_bar is not None
+            assert out[0].beat_audio.shape[-1] == 8
+
+            # Transient/stems frame mismatch (24 vs 48)
+            np.save(tmp / "s.stems.npy", np.ones((4, 24, 24), dtype=np.float32))
+            with pytest.raises(ValueError, match="frame mismatch"):
+                ssl_loading.load_split_charts(cfg, "val")
+
+        # Cover ssl_loading.py: 633->643 (lazy 0-beat chart),
+        # 700->711 (eager 0-beat chart), 702->711 + 732-759 (shared_fused skipped, fallback fuse with tertiary)
+        cfg_missing_tr = config.ItgptDatasetConfig(
+            training_index_path=str(tmp / "idx.json"),
+            data_root=str(tmp),
+            audio_feature_type="mert",
+            n_frames_per_beat=24,
+            secondary_mert_cache_suffix=".sec.npy",
+            tertiary_mert_cache_suffix=".sec.npy",
+            lazy_mert_cache_size=0,
+        )
+        chart_zero = dataset_cache.DdclChart(
+            song_key="pack/s",
+            difficulty="hard",
+            meter=8,
+            beat_audio=np.ones((0, 24, 4), dtype=np.float16),
+            stream=np.full((0, 2), 120.0, dtype=np.float32),
+            slots=np.zeros((0, 48), dtype=np.float32),
+            memlen=0,
+            offset_sec=0.0,
+            bpm_segments=(prep_models.BpmSegment(start_beat=0.0, bpm=120.0),),
+        )
+        with (
+            mock.patch.object(
+                ssl_loading.ddcl_datasets,
+                "load_split_charts",
+                return_value=[chart_zero],
+                autospec=True,
+            ),
+            mock.patch.object(
+                ssl_loading.ddcl_datasets,
+                "list_split_sources",
+                return_value=[(str(tmp), [entry])],
+                autospec=True,
+            ),
+            pytest.raises(ValueError, match="at least 1"),
+        ):
+            ssl_loading.load_split_charts(cfg_missing_tr, "val")
+        # Lazy 0-beat chart hits 633->643
+        np.save(tmp / "s.mert.npy", np.ones((100, 4), dtype=np.float16))
+        cfg_lazy_z = config.ItgptDatasetConfig(
+            training_index_path=str(tmp / "idx.json"),
+            data_root=str(tmp),
+            audio_feature_type="mert",
+            n_frames_per_beat=24,
+            secondary_mert_cache_suffix=".sec.npy",
+            lazy_mert_cache_size=2,
+        )
+        with (
+            mock.patch.object(
+                ssl_loading.ddcl_datasets,
+                "load_split_charts",
+                return_value=[chart_zero],
+                autospec=True,
+            ),
+            mock.patch.object(
+                ssl_loading.ddcl_datasets,
+                "list_split_sources",
+                return_value=[(str(tmp), [entry])],
+                autospec=True,
+            ),
+        ):
+            out_lz = ssl_loading.load_split_charts(cfg_lazy_z, "val")
+            assert len(out_lz) == 1
+        # Eager fallback fuse (702->711, 732-759) with tertiary SSL
+        chart_fb = dataset_cache.DdclChart(
+            song_key="pack/s",
+            difficulty="hard",
+            meter=8,
+            beat_audio=np.ones((4, 24, 4), dtype=np.float16),
+            stream=np.full((4, 2), 120.0, dtype=np.float32),
+            slots=np.zeros((4, 48), dtype=np.float32),
+            memlen=0,
+            offset_sec=0.0,
+            bpm_segments=(prep_models.BpmSegment(start_beat=0.0, bpm=120.0),),
+        )
+        with (
+            mock.patch.object(
+                ssl_loading.ddcl_datasets,
+                "load_split_charts",
+                return_value=[chart_fb],
+                autospec=True,
+            ),
+            mock.patch.object(
+                ssl_loading.ddcl_datasets,
+                "list_split_sources",
+                return_value=[(str(tmp), [entry])],
+                autospec=True,
+            ),
+            mock.patch.object(
+                ssl_loading.ddcl_features,
+                "beats_to_mert_tensor",
+                side_effect=[
+                    np.ones((5, 24, 4), dtype=np.float16),
+                    np.ones((5, 24, 4), dtype=np.float16),
+                    np.ones((4, 24, 4), dtype=np.float16),
+                    np.ones((4, 24, 4), dtype=np.float16),
+                ],
+                autospec=True,
+            ),
+        ):
+            out_fb = ssl_loading.load_split_charts(cfg_missing_tr, "val")
+            assert out_fb[0].beat_audio.shape == (4, 24, 12)
+
+        # Loaded chart count mismatches (fewer and more charts than entries)
+        with (
+            mock.patch.object(
+                ssl_loading.ddcl_datasets,
+                "load_split_charts",
+                return_value=[],
+                autospec=True,
+            ),
+            mock.patch.object(
+                ssl_loading.ddcl_datasets,
+                "list_split_sources",
+                return_value=[(str(tmp), [entry])],
+                autospec=True,
+            ),
+            pytest.raises(RuntimeError, match="count mismatch"),
+        ):
+            ssl_loading.load_split_charts(cfg, "val")
+
+        with (
+            mock.patch.object(
+                ssl_loading.ddcl_datasets,
+                "load_split_charts",
+                return_value=[chart, chart],
+                autospec=True,
+            ),
+            mock.patch.object(
+                ssl_loading.ddcl_datasets,
+                "list_split_sources",
+                return_value=[(str(tmp), [entry])],
+                autospec=True,
+            ),
+            mock.patch.object(
+                ssl_loading.ddcl_structure,
+                "load_struct_bar_features",
+                return_value=np.ones((4, 14), dtype=np.float32),
+                autospec=True,
+            ),
+            pytest.raises(RuntimeError, match="split manifest rows"),
+        ):
+            np.save(tmp / "s.stems.npy", np.ones((4, 48, 24), dtype=np.float32))
+            ssl_loading.load_split_charts(cfg, "val")

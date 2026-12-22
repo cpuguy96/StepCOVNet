@@ -482,6 +482,175 @@ class ItgptModelsTest(unittest.TestCase):
             float(torch.max(torch.abs(logits_pad_mut.grad[:, 2:, :])).item()), 0.0
         )
 
+    def test_baseline_encoder_and_itgpt_validation_and_config_flags(self) -> None:
+        from stepcovnet.stage1.models.baselines import encoders
+
+        with self.assertRaises(ValueError):
+            encoders.ItgptBeatMertEncoder(8, 8, tertiary_feature_dim=-1)
+        with self.assertRaises(ValueError):
+            encoders.ItgptBeatMertEncoder(8, 8, tertiary_feature_dim=2)
+        with self.assertRaises(ValueError):
+            encoders.ItgptBeatAuxHead(0, 48)
+        with self.assertRaises(ValueError):
+            encoders.ItgptBeatAuxHead(8, 0)
+        with self.assertRaises(ValueError):
+            encoders.ItgptBeatAuxHead(8, 48, hidden_dim=0)
+        with self.assertRaises(ValueError):
+            encoders.ItgptHoldEventHead(0, 48)
+        with self.assertRaises(ValueError):
+            encoders.ItgptHoldEventHead(8, 0)
+        with self.assertRaises(ValueError):
+            encoders.ItgptHoldEventHead(8, 48, hidden_dim=0)
+
+        # Compiled hold_event forward_all and forward_full branches
+        hh = encoders.ItgptHoldEventHead(16, 48, hidden_dim=8).eval()
+        h = torch.randn(1, 2, 16)
+        bm = torch.ones(1, 2, dtype=torch.bool)
+        hh._compiled_forward_all = hh._forward_all_impl
+        hh._compiled_forward_full = hh._forward_full_impl
+        self.assertEqual(len(hh.forward_all(h, beat_mask=bm)), 5)
+        self.assertEqual(len(hh.forward_all(h)), 5)
+        self.assertEqual(len(hh.forward_full(h, beat_mask=bm)), 4)
+        self.assertEqual(len(hh.forward_full(h)), 4)
+
+        # ItgptPlacementModel validation guards + missing encoder guards + model_config flags
+        base_kw: dict[str, object] = {"d_model": 16, "n_heads": 2, "n_enc_layers": 1}
+        for bad in (
+            {"audio_feature_type": "bad"},
+            {"feature_dim": 0},
+            {"secondary_feature_dim": -1},
+            {"tertiary_feature_dim": -1},
+            {"tertiary_feature_dim": 2},
+            {
+                "audio_feature_type": "mert",
+                "n_frames_per_beat": 24,
+                "feature_dim": 4,
+                "secondary_feature_dim": 4,
+            },
+            {"n_mert_layers": 0},
+            {"mert_time_mask_max_frames": -1},
+            {"mert_channel_dropout": 1.0},
+            {"difficulty_source": "bad"},
+            {"beat_this_channels": "bad"},
+        ):
+            with self.assertRaises(ValueError):
+                models.build_itgpt_placement_model(**{**base_kw, **bad})  # type: ignore[arg-type]
+
+        mdl_mert = models.build_itgpt_placement_model(
+            d_model=16,
+            n_heads=2,
+            n_enc_layers=1,
+            max_beats=constants.CHUNK_ALIGN,
+            audio_feature_type="mert",
+            n_frames_per_beat=constants.CNN_FRAMES_OUT,
+            feature_dim=16,
+            secondary_feature_dim=4,
+            tertiary_feature_dim=4,
+            use_frame_ssl_attention=True,
+            subslot_offset_head=True,
+            preserve_primary_layers=True,
+            use_beat_this_activations=True,
+            beat_this_channels=constants.BEAT_THIS_CHANNELS_DOWNBEAT,
+        ).eval()
+        cfg = mdl_mert.model_config()
+        self.assertEqual(cfg["secondary_feature_dim"], 4)
+        self.assertEqual(cfg["tertiary_feature_dim"], 4)
+        self.assertTrue(cfg["use_frame_ssl_attention"])
+        self.assertTrue(cfg["preserve_primary_layers"])
+        # Missing beat_mert guard
+        saved_mert = mdl_mert.beat_mert
+        mdl_mert.beat_mert = None
+        with self.assertRaises(RuntimeError):
+            mdl_mert.encode_audio_prefix(
+                {"audio": torch.zeros(1, constants.CHUNK_ALIGN, 24, 16)}
+            )
+        mdl_mert.beat_mert = saved_mert
+        # Pre-sliced 1-ch beat_act & offset_head with aux=None covers itgpt.py 413->418, 509->511
+        pref_1ch = mdl_mert.encode_audio_prefix(
+            {
+                "audio": torch.zeros(1, constants.CHUNK_ALIGN, 24, 16),
+                "beat_act": torch.zeros(1, constants.CHUNK_ALIGN, 24, 1),
+            }
+        )
+        mdl_mert.beat_aux = None
+        mdl_mert.hold_event = None
+        _, aux_off = mdl_mert.forward_from_audio_prefix(
+            pref_1ch,
+            bpm=torch.tensor([[120.0]]),
+            difficulty=torch.tensor([[8.0]]),
+        )
+        assert aux_off is not None and "subslot_offset" in aux_off
+        # Also run with hold_event present so aux is not None before offset_head (itgpt.py 509->511)
+        mdl_h = models.build_itgpt_placement_model(
+            d_model=16,
+            n_heads=2,
+            n_enc_layers=1,
+            max_beats=constants.CHUNK_ALIGN,
+            hold_event_head=True,
+            subslot_offset_head=True,
+        ).eval()
+        pref_h = mdl_h.encode_audio_prefix(
+            {
+                "audio": torch.zeros(
+                    1,
+                    constants.CHUNK_ALIGN,
+                    constants.N_FRAMES_PER_BEAT,
+                    constants.N_MELS,
+                    constants.N_CHANNELS,
+                )
+            }
+        )
+        _, aux_h = mdl_h.forward_from_audio_prefix(
+            pref_h,
+            bpm=torch.tensor([[120.0]]),
+            difficulty=torch.tensor([[8.0]]),
+        )
+        assert (
+            aux_h is not None
+            and "hold_start_logits" in aux_h
+            and "subslot_offset" in aux_h
+        )
+        # Missing beat_cnn guard
+        mdl_cnn = models.build_itgpt_placement_model(
+            d_model=16, n_heads=2, n_enc_layers=1, max_beats=constants.CHUNK_ALIGN
+        ).eval()
+        mdl_cnn.beat_cnn = None
+        with self.assertRaises(RuntimeError):
+            mdl_cnn.encode_audio_prefix(
+                {
+                    "audio": torch.zeros(
+                        1,
+                        constants.CHUNK_ALIGN,
+                        constants.N_FRAMES_PER_BEAT,
+                        constants.N_MELS,
+                        constants.N_CHANNELS,
+                    )
+                }
+            )
+
+        # Simulate CUDA chunked inference path (n_rows > 256) safely on CPU.
+        class _FakeCudaTag(torch.Tensor):
+            @staticmethod
+            def __new__(cls, data: torch.Tensor):
+                return torch.Tensor._make_subclass(cls, data)
+
+            @property
+            def device(self) -> torch.device:
+                return torch.device("cuda", 0)
+
+            @classmethod
+            def __torch_function__(cls, func, types, args=(), kwargs=None):
+                def _unwrap(x):
+                    return x.as_subclass(torch.Tensor) if isinstance(x, cls) else x
+
+                kw = {k: _unwrap(v) for k, v in (kwargs or {}).items()}
+                return func(*(_unwrap(a) for a in args), **kw)
+
+        mert_enc = encoders.ItgptBeatMertEncoder(feature_dim=8, d_model=16).eval()
+        with torch.no_grad():
+            out_chunked = mert_enc(_FakeCudaTag(torch.zeros(260, 4, 8)))
+        self.assertEqual(tuple(out_chunked.shape), (260, 4, 16))
+
 
 if __name__ == "__main__":
     unittest.main()

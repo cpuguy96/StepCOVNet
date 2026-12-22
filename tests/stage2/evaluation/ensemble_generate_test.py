@@ -328,6 +328,124 @@ class EnsembleGenerateTest(unittest.TestCase):
         self.assertEqual(int(motif_s[2]), 64)
         np.testing.assert_array_equal(motif_s, motif_b)
 
+    def test_batched_ensemble_validation_and_empty_charts(self) -> None:
+        exp = config.SelectionExperimentConfig(
+            dataset=config.SelectionDatasetConfig(
+                training_index_path="idx.json",
+                audio_feature_type=constants.AUDIO_TYPE_NONE,
+                context_len=6,
+            ),
+            model=config.SelectionModelConfig(
+                model_type=constants.MODEL_TYPE_DDC, lstm_units=8, lstm_layers=1
+            ),
+            run=config.SelectionRunConfig(),
+        )
+        m1 = models.build_selection_model(exp).eval()
+        ch = _toy_chart(4)
+        with self.assertRaises(ValueError):
+            ensemble_generate.generate_charts_ensemble_autoregressive_batched(
+                [(m1, exp)],
+                [[ch]],
+                [1.0],
+                device=torch.device("cpu"),
+                per_chart_decoding=[{}, {}],
+            )
+        out_empty = ensemble_generate.generate_charts_ensemble_autoregressive_batched(
+            [(m1, exp)], [], [1.0], device=torch.device("cpu")
+        )
+        self.assertEqual(out_empty, [])
+
+        # Single-chart empty, compile_step=True delegation, and meta_stacker mismatch
+        self.assertEqual(
+            ensemble_generate.generate_chart_ensemble_autoregressive(
+                [(m1, exp)], [_toy_chart(0)], [1.0], device=torch.device("cpu")
+            ).size,
+            0,
+        )
+        delegated = ensemble_generate.generate_chart_ensemble_autoregressive(
+            [(m1, exp)],
+            [ch],
+            [1.0],
+            device=torch.device("cpu"),
+            compile_step=True,
+            freerun_cache_mode="auto",
+        )
+        self.assertEqual(delegated.shape, (4,))
+        # Direct call with _batched_fn provided covers ensemble_generate_single.py:161->167
+        from stepcovnet.stage2.evaluation import ensemble_generate_single
+
+        delegated_direct = ensemble_generate_single.generate_chart_ensemble_autoregressive(
+            [(m1, exp)],
+            [ch],
+            [1.0],
+            device=torch.device("cpu"),
+            compile_step=True,
+            freerun_cache_mode="auto",
+            _batched_fn=ensemble_generate.generate_charts_ensemble_autoregressive_batched,
+        )
+        self.assertEqual(delegated_direct.shape, (4,))
+        from stepcovnet.stacking import meta_stacker as ms_mod
+
+        ms_bad = ms_mod.CausalEnsembleMetaStacker(n_models=2)
+        with self.assertRaises(ValueError):
+            ensemble_generate.generate_chart_ensemble_autoregressive(
+                [(m1, exp)],
+                [ch],
+                [1.0],
+                device=torch.device("cpu"),
+                meta_stacker=ms_bad,
+            )
+
+        # Single-chart with matching meta_stacker + serial fallback via ensemble_generate_single
+        ms_one = ms_mod.CausalEnsembleMetaStacker(n_models=1).eval()
+        single_ms = ensemble_generate.generate_chart_ensemble_autoregressive(
+            [(m1, exp)],
+            [ch],
+            [1.0],
+            device=torch.device("cpu"),
+            meta_stacker=ms_one,
+            compile_step=False,
+        )
+        self.assertEqual(single_ms.shape, (4,))
+        # Force serial fallback path inside generate_charts_ensemble_autoregressive_batched
+        from unittest import mock  # noqa: PLC0415
+
+        from stepcovnet.stage2.evaluation import ensemble_prepare  # noqa: PLC0415
+
+        orig_prep = ensemble_prepare.prepare_ensemble_batch
+
+        def _prep_serial(*a: object, **kw: object) -> object:
+            res = orig_prep(*a, **kw)  # type: ignore[arg-type]
+            if res is not None:
+                res.all_use_fast_step = False
+            return res
+
+        with mock.patch.object(
+            ensemble_prepare,
+            "prepare_ensemble_batch",
+            side_effect=_prep_serial,
+            autospec=True,
+        ):
+            serial_out = (
+                ensemble_generate.generate_charts_ensemble_autoregressive_batched(
+                    [(m1, exp)],
+                    [[ch]],
+                    [1.0],
+                    device=torch.device("cpu"),
+                    greedy=True,
+                    per_chart_decoding=[{"temperature": 0.9}],
+                    compile_step=False,
+                )
+            )
+        self.assertEqual(len(serial_out), 1)
+        self.assertEqual(serial_out[0].shape, (4,))
+        # All-empty charts -> prep is None path (line 214)
+        all_empty = ensemble_generate.generate_charts_ensemble_autoregressive_batched(
+            [(m1, exp)], [[_toy_chart(0)]], [1.0], device=torch.device("cpu")
+        )
+        self.assertEqual(len(all_empty), 1)
+        self.assertEqual(all_empty[0].size, 0)
+
 
 if __name__ == "__main__":
     unittest.main()

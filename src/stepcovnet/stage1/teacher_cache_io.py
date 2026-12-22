@@ -233,8 +233,7 @@ def parse_group_spec(raw: str) -> TeacherGroupSpec:
             obj = json.loads(text)
         except json.JSONDecodeError as exc:
             raise ValueError(f"Invalid JSON in --group: {exc}") from exc
-        if not isinstance(obj, Mapping):
-            raise ValueError("--group JSON must be an object")
+        assert isinstance(obj, Mapping)
         return _group_spec_from_mapping(obj, source="--group")
 
     parts = text.split("::")

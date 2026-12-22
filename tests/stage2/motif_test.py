@@ -496,6 +496,180 @@ class MotifAndAccentTest(unittest.TestCase):
                 atol=0.0,
             )
 
+    def test_motif_v2_prev1_prev2_all_mirror_orientations(self) -> None:
+        # Cover prev-1 DU/rot180/no-match and v1 fallback DU/rot180/exact/LR/none.
+        # L+D=80, R+U=5 (rot180 pair), D=16, U=4 (DU pair), L=64, R=1 (LR pair).
+        codes = np.array([16, 80, 64, 16, 4, 5, 1, 64, 16], dtype=np.int64)
+        n = len(codes)
+        # v1-only index (cand_idx=None) testing exact, LR, DU, rot180 prev-1 AND prev-2 alignments.
+        m_idx = np.full(n, -1, dtype=np.int64)
+        m_sim = np.zeros(n, dtype=np.float32)
+        m_lag = np.zeros(n, dtype=np.float32)
+        # t=4 (prev1=3:D=16, prev2=2:L=64), j=1 (prev1=0:D=16) -> exact prev1 only (j<2)
+        m_idx[4], m_sim[4], m_lag[4] = 1, 0.9, 3.0
+        # t=5 (prev1=4:U=4, prev2=3:D=16), j=3 (prev1=2:L=64) -> no prev1 match
+        m_idx[5], m_sim[5], m_lag[5] = 3, 0.9, 2.0
+        # t=6 (prev1=5:R+U=5, prev2=4:U=4), j=2 (prev1=1:L+D=80, prev2=0:D=16) -> rot180 prev1+prev2!
+        m_idx[6], m_sim[6], m_lag[6] = 2, 0.9, 4.0
+        # t=7 (prev1=6:R=1, prev2=5:R+U=5), j=3 (prev1=2:L=64, prev2=1:L+D=80) -> LR prev1, no prev2!
+        m_idx[7], m_sim[7], m_lag[7] = 3, 0.9, 4.0
+        # t=8 (prev1=7:L=64, prev2=6:R=1), j=5 (prev1=4:U=4) -> no match
+        m_idx[8], m_sim[8], m_lag[8] = 5, 0.9, 3.0
+        idx_v1 = motif.CausalMotifIndex(
+            match_idx=m_idx, match_sim=m_sim, match_beat_lag=m_lag
+        )
+        # t=5 with j=1 (prev1=0:D=16 vs 4:U=4 -> DU), j=2 (prev1=1:L+D=80 -> none).
+        vec_du = motif.motif_features_for_step(
+            5,
+            codes[:5].tolist(),
+            motif.CausalMotifIndex(
+                match_idx=np.array([-1, -1, -1, -1, -1, 1, 2, 3, 5], dtype=np.int64),
+                match_sim=m_sim,
+                match_beat_lag=m_lag,
+            ),
+            min_sim=0.75,
+            version=2,
+        )
+        self.assertEqual(vec_du[82], 1.0)
+        # Test exact, LR, DU, rot180 via prev-2 mismatch in v1 fallback.
+        for t_i, j_i, prev1_t, prev2_t, prev1_j, prev2_j, exp_col in (
+            (3, 2, 64, 16, 64, 1, 80),  # p1 exact (L), p2 mismatch (D vs R)
+            (3, 2, 1, 16, 64, 64, 81),  # p1 LR (R vs L), p2 mismatch (D vs L)
+            (3, 2, 4, 64, 16, 16, 82),  # p1 DU (U vs D), p2 mismatch (L vs D)
+            (3, 2, 5, 64, 80, 16, 83),  # p1 rot180 (R+U vs L+D), p2 mismatch (L vs D)
+            (3, 2, 4, 16, 16, 4, 82),  # p1+p2 DU match
+            (3, 2, 5, 4, 80, 16, 83),  # p1+p2 rot180 match
+        ):
+            c = np.array([prev2_j, prev1_j, prev2_t, prev1_t, 16], dtype=np.int64)
+            v = motif.motif_features_for_step(
+                4,
+                c[:4].tolist(),
+                motif.CausalMotifIndex(
+                    match_idx=np.array([-1, -1, -1, -1, 2], dtype=np.int64),
+                    match_sim=np.array([0, 0, 0, 0, 0.9], dtype=np.float32),
+                    match_beat_lag=np.array([0, 0, 0, 0, 2.0], dtype=np.float32),
+                ),
+                min_sim=0.75,
+                version=2,
+            )
+            self.assertEqual(v[exp_col], 1.0)
+            _ = (t_i, j_i)
+        # Also cover step 0..n on idx_v1 with no prev_valid (all match_idx == 0).
+        idx_j0 = motif.CausalMotifIndex(
+            match_idx=np.array([-1, 0, 0], dtype=np.int64),
+            match_sim=np.array([0.0, 0.9, 0.9], dtype=np.float32),
+            match_beat_lag=np.array([0.0, 1.0, 2.0], dtype=np.float32),
+        )
+        seq_j0 = motif.compute_motif_features_sequence(
+            np.array([64, 16, 4], dtype=np.int64), idx_j0, version=1
+        )
+        self.assertEqual(seq_j0.shape, (3, constants.MOTIF_FEATURE_DIM))
+        _ = idx_v1
+        # Direct v2 candidate list where k=0 has p1_2/p1_3 (score=1) and t=0 has no t-1.
+        seq_no_t1 = motif.compute_motif_features_sequence(
+            np.array([64, 16], dtype=np.int64),
+            motif.CausalMotifIndex(
+                match_idx=np.array([-1, 0], dtype=np.int64),
+                match_sim=np.array([0.0, 0.9], dtype=np.float32),
+                match_beat_lag=np.array([0.0, 1.0], dtype=np.float32),
+            ),
+            version=2,
+        )
+        self.assertEqual(seq_no_t1.shape, (2, constants.MOTIF_V2_FEATURE_DIM))
+        # Candidate scoring with prev1=DU (score 1, m=2) and prev1=rot180 (score 1, m=3).
+        c_arr = np.array([4, 80, 16, 5, 64], dtype=np.int64)
+        ci = np.full((5, 2), -1, dtype=np.int64)
+        cs = np.zeros((5, 2), dtype=np.float32)
+        cl = np.zeros((5, 2), dtype=np.float32)
+        ci[3, 0], cs[3, 0], cl[3, 0] = 1, 0.9, 2.0  # t-1=2(16) vs j-1=0(4) -> DU
+        ci[4, 0], cs[4, 0], cl[4, 0] = 2, 0.9, 2.0  # t-1=3(5) vs j-1=1(80) -> rot180
+        seq_cand = motif.compute_motif_features_sequence(
+            c_arr,
+            motif.CausalMotifIndex(
+                match_idx=ci[:, 0],
+                match_sim=cs[:, 0],
+                match_beat_lag=cl[:, 0],
+                cand_idx=ci,
+                cand_sim=cs,
+                cand_beat_lag=cl,
+            ),
+            version=2,
+        )
+        self.assertEqual(seq_cand[3, 82], 1.0)
+        self.assertEqual(seq_cand[4, 83], 1.0)
+
+        # Exact prev-1 + prev-2 match in v1 fallback (hits motif.py:307).
+        v_ex = motif.motif_features_for_step(
+            4,
+            [64, 16, 64, 16],
+            motif.CausalMotifIndex(
+                match_idx=np.array([-1, -1, -1, -1, 2], dtype=np.int64),
+                match_sim=np.array([0, 0, 0, 0, 0.9], dtype=np.float32),
+                match_beat_lag=np.array([0, 0, 0, 0, 2.0], dtype=np.float32),
+            ),
+            min_sim=0.75,
+            version=2,
+        )
+        self.assertEqual(v_ex[80], 1.0)
+        # Candidate scoring with prev-1 DU (m=2) & rot180 (m=3) and prev-2 mismatch
+        # hits motif.py:125->128, 133, 135.
+        for prev1_t, prev2_t, prev1_j, prev2_j, exp_col in (
+            (4, 16, 16, 1, 82),  # DU prev1 only, p2 D vs R mismatch
+            (5, 16, 80, 1, 83),  # rot180 prev1 only, p2 D vs R mismatch
+        ):
+            c_idx = np.full((5, 2), -1, dtype=np.int64)
+            c_idx[4, 0] = 2
+            c_sim = np.zeros((5, 2), dtype=np.float32)
+            c_sim[4, 0] = 0.9
+            c_lag = np.zeros((5, 2), dtype=np.float32)
+            c_lag[4, 0] = 2.0
+            v_cand = motif.motif_features_for_step(
+                4,
+                [prev2_j, prev1_j, prev2_t, prev1_t],
+                motif.CausalMotifIndex(
+                    match_idx=c_idx[:, 0],
+                    match_sim=c_sim[:, 0],
+                    match_beat_lag=c_lag[:, 0],
+                    cand_idx=c_idx,
+                    cand_sim=c_sim,
+                    cand_beat_lag=c_lag,
+                ),
+                min_sim=0.75,
+                version=2,
+            )
+            self.assertEqual(v_cand[exp_col], 1.0)
+        # Exercise motif._score_candidate_step DU (133), rot180 (135), and
+        # no-2-step-match fallthrough (125->128) via public motif_prior API.
+        from stepcovnet.stage2.evaluation import motif_prior
+
+        for prev1_t, prev2_t, prev1_j, prev2_j, exp_lock in (
+            (4, 16, 16, 1, 1),  # DU prev1 only, p2 D vs R mismatch
+            (5, 16, 80, 1, 1),  # rot180 prev1 only, p2 D vs R mismatch
+        ):
+            c_idx = np.full((5, 2), -1, dtype=np.int64)
+            c_idx[4, 0] = 2
+            c_sim = np.zeros((5, 2), dtype=np.float32)
+            c_sim[4, 0] = 0.9
+            c_lag = np.zeros((5, 2), dtype=np.float32)
+            c_lag[4, 0] = 2.0
+            _, _, lock = motif_prior.compute_motif_step_bonus(
+                4,
+                [prev2_j, prev1_j, prev2_t, prev1_t],
+                np.zeros(256, dtype=np.float32),
+                np.ones(256, dtype=bool),
+                motif.CausalMotifIndex(
+                    match_idx=c_idx[:, 0],
+                    match_sim=c_sim[:, 0],
+                    match_beat_lag=c_lag[:, 0],
+                    cand_idx=c_idx,
+                    cand_sim=c_sim,
+                    cand_beat_lag=c_lag,
+                ),
+                alpha=1.0,
+                min_sim=0.5,
+            )
+            self.assertEqual(lock, exp_lock)
+
 
 if __name__ == "__main__":
     unittest.main()

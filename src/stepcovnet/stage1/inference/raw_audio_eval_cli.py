@@ -255,30 +255,6 @@ def _estimate_grid_for_mode(
     """Produce a :class:`BeatGrid` for one song under the requested mode."""
     if mode == "oracle":
         return song.oracle_grid
-    if mode == "beat_this_raw":
-        return beat_tracking.estimate_beats(
-            song.audio_path,
-            tracker=beat_tracking.TRACKER_BEAT_THIS,
-            device=device,
-            regularize_tempo=False,
-            snap_to_onsets=False,
-        )
-    if mode == "beat_this_reg":
-        return beat_tracking.estimate_beats(
-            song.audio_path,
-            tracker=beat_tracking.TRACKER_BEAT_THIS,
-            device=device,
-            regularize_tempo=True,
-            snap_to_onsets=False,
-        )
-    if mode == "beat_this_full":
-        return beat_tracking.estimate_beats(
-            song.audio_path,
-            tracker=beat_tracking.TRACKER_BEAT_THIS,
-            device=device,
-            regularize_tempo=True,
-            snap_to_onsets=True,
-        )
     if mode == "librosa":
         return beat_tracking.estimate_beats(
             song.audio_path,
@@ -299,8 +275,6 @@ def _signed_timing_stats_ms(
     """Compute median signed offset, std, and early-to-late drift in ms."""
     pred = np.sort(np.asarray(pred_times, dtype=np.float64).reshape(-1))
     gt = np.sort(np.asarray(gt_times, dtype=np.float64).reshape(-1))
-    if pred.size == 0 or gt.size == 0:
-        return 0.0, 0.0, 0.0
     idx = np.searchsorted(gt, pred)
     pairs: list[tuple[float, float]] = []
     for t_p, k in zip(pred, idx, strict=True):
@@ -309,8 +283,6 @@ def _signed_timing_stats_ms(
             cands.append(float(t_p - gt[k - 1]))
         if k < gt.size:
             cands.append(float(t_p - gt[k]))
-        if not cands:
-            continue
         best = min(cands, key=abs)
         if abs(best) <= max_tol_sec:
             pairs.append((float(t_p), best * 1000.0))

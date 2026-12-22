@@ -90,6 +90,50 @@ class SelectionModelsDdcTest(unittest.TestCase):
         assert sub["biaudio_ctx"] is not None
         self.assertEqual(sub["biaudio_ctx"].shape[0], 1)
 
+    def test_ddc_token_emb_biaudio_heads_and_mert_window_branches(self) -> None:
+        m = ddc.DdcSelectionModel(
+            aux_dim=4,
+            lstm_units=16,
+            lstm_layers=1,
+            dropout_rate=0.0,
+            use_bag_of_arrows=False,
+            use_biaudio_encoder=True,
+            biaudio_layers=1,
+            biaudio_dim=18,
+            use_ddc_step_mert=True,
+            mert_dim=8,
+            ddc_step_mert_dim=8,
+            ddc_step_mert_dropout=0.0,
+        )
+        m.eval()
+        assert m.biaudio_encoder is not None
+        self.assertEqual(m.biaudio_encoder.n_heads, 3)
+        with self.assertRaises(ValueError):
+            m(torch.zeros((1, 3), dtype=torch.long), torch.zeros((1, 3, 4)))
+        emb = m.encode_step_mert(torch.randn(2, 3, 4, 8), torch.float32)
+        self.assertEqual(emb.shape, (2, 3, 8))
+
+    def test_ddc_minimal_and_memory_without_biaudio_branches(self) -> None:
+        m_min = ddc.DdcSelectionModel(
+            aux_dim=4, lstm_units=16, lstm_layers=1, dropout_rate=0.0
+        ).eval()
+        out_min = m_min(torch.zeros((1, 3), dtype=torch.long), torch.zeros((1, 3, 4)))
+        self.assertEqual(out_min["logits"].shape, (1, 3, 256))
+        self.assertNotIn("memory_state", out_min)
+
+        m_mem = ddc.DdcSelectionModel(
+            aux_dim=4,
+            lstm_units=16,
+            lstm_layers=1,
+            dropout_rate=0.0,
+            use_causal_song_memory=True,
+            causal_song_memory_dim=8,
+            use_biaudio_encoder=False,
+        ).eval()
+        out_mem = m_mem(torch.zeros((1, 3), dtype=torch.long), torch.zeros((1, 3, 4)))
+        self.assertEqual(out_mem["logits"].shape, (1, 3, 256))
+        self.assertIn("memory_state", out_mem)
+
 
 if __name__ == "__main__":
     unittest.main()

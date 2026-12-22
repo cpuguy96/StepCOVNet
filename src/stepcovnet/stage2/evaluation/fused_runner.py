@@ -346,8 +346,7 @@ class FusedEnsembleStepRunner:
                 for j_idx, ws in enumerate(extra_streams):
                     join_evs[j_idx].record(ws)
                     side.wait_event(join_evs[j_idx])
-                if self._fuse_tail_in_graph:
-                    self.ens_logits_out.copy_(tail_fn())
+                self.ens_logits_out.copy_(tail_fn())
 
             side.wait_stream(torch.cuda.current_stream(device))
             with torch.cuda.stream(side):

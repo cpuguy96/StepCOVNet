@@ -48,3 +48,99 @@ def test_freerun_cache_init_slice_and_step_parity() -> None:
         step_logits.append(out_t["logits"])
     cat_logits = torch.cat(step_logits, dim=1)
     assert torch.allclose(full_logits, cat_logits, atol=1e-5, rtol=1e-5)
+
+
+def test_k4_itgpt_freerun_heads_no_align_no_cross_and_no_layers() -> None:
+    """Cover valid_mask fallback, unfactored input, hold/roll heads, empty inv_freq, no layers."""
+    torch.manual_seed(3)
+    mdl_heads = k4_itgpt_model.K4StreamItgptSelectionModel(
+        aux_dim=6,
+        audio_feature_type=constants.AUDIO_TYPE_MERT,
+        context_len=8,
+        audio_radius=2,
+        d_model=16,
+        n_heads=2,
+        stream_heads=4,
+        n_audio_layers=1,
+        n_pre_cross_layers=1,
+        n_cross_layers=0,
+        n_post_cross_layers=0,
+        cnn_hidden=8,
+        dropout=0.0,
+        audio_dropout=0.0,
+        use_rvq=False,
+        use_aligned_audio_fusion=False,
+        use_factored_step_input=False,
+        mert_dim=8,
+        use_hold_duration_head=True,
+        use_roll_head=True,
+    ).eval()
+    aux = torch.randn(1, 3, 6)
+    vm = torch.tensor([[True, True, False]])
+    cache = k4_itgpt_freerun.init_k4_itgpt_freerun_cache(
+        mdl_heads,
+        aux,
+        step_audio=torch.randn(1, 3, 5, 8),
+        valid_mask=vm,
+        max_steps=3,
+    )
+    out_t, _ = k4_itgpt_freerun.forward_k4_itgpt_step(
+        mdl_heads,
+        torch.full((1, 1), constants.START_TOKEN_ID, dtype=torch.long),
+        aux[:, 0:1],
+        cache,
+        step_idx=0,
+    )
+    assert "hold_dur_logits" in out_t
+    assert "roll_logits" in out_t
+
+    # valid_mask fallback inside init_k4_itgpt_freerun_cache when n_cross_layers > 0.
+    mdl_cross = k4_itgpt_model.K4StreamItgptSelectionModel(
+        aux_dim=6,
+        audio_feature_type=constants.AUDIO_TYPE_MERT,
+        context_len=8,
+        audio_radius=2,
+        d_model=16,
+        n_heads=2,
+        stream_heads=2,
+        n_audio_layers=1,
+        n_pre_cross_layers=0,
+        n_cross_layers=1,
+        n_post_cross_layers=0,
+        cnn_hidden=8,
+        dropout=0.0,
+        audio_dropout=0.0,
+        use_rvq=False,
+        mert_dim=8,
+    ).eval()
+    cache_c = k4_itgpt_freerun.init_k4_itgpt_freerun_cache(
+        mdl_cross,
+        aux,
+        step_audio=torch.randn(1, 3, 5, 8),
+        valid_mask=vm,
+        max_steps=3,
+    )
+    assert cache_c["mem_mask_streams"] is not None
+
+    # No self-attention layers at all (ref_blk is None).
+    mdl_empty = k4_itgpt_model.K4StreamItgptSelectionModel(
+        aux_dim=6,
+        audio_feature_type=constants.AUDIO_TYPE_NONE,
+        context_len=8,
+        d_model=16,
+        n_heads=2,
+        stream_heads=2,
+        n_pre_cross_layers=0,
+        n_cross_layers=0,
+        n_post_cross_layers=0,
+        dropout=0.0,
+    ).eval()
+    cache_e = k4_itgpt_freerun.init_k4_itgpt_freerun_cache(mdl_empty, aux, max_steps=3)
+    out_e, _ = k4_itgpt_freerun.forward_k4_itgpt_step(
+        mdl_empty,
+        torch.full((1, 1), constants.START_TOKEN_ID, dtype=torch.long),
+        aux[:, 0:1],
+        cache_e,
+        step_idx=0,
+    )
+    assert out_e["logits"].shape == (1, 1, constants.N_ARROW_CLASSES)

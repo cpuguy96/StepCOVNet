@@ -112,8 +112,7 @@ def _download_zip_and_extract_checkpoint(
             with zf.open(member) as src:
                 output_path.write_bytes(src.read())
     finally:
-        if zip_path.exists():
-            zip_path.unlink(missing_ok=True)
+        zip_path.unlink(missing_ok=True)
 
 
 def _normalize_optional_path(provided_path: str | pathlib.Path | None) -> str | None:

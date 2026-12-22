@@ -38,6 +38,63 @@ class TrainItgptPlacementScriptTest(unittest.TestCase):
         )
         self.assertEqual(ft_args.init_weights, "models/pretrained.pt")
 
+    def test_main_overrides_and_resume_fresh(self) -> None:
+        from unittest import mock
+
+        from stepcovnet.stage1 import config
+
+        exp = config.ItgptExperimentConfig(
+            dataset=config.ItgptDatasetConfig(training_index_path="idx.json"),
+        )
+        with (
+            mock.patch.object(
+                train_cli.wsl_gpu, "guard_pytorch_gpu_job", autospec=True
+            ) as spy_gpu,
+            mock.patch.object(
+                train_cli.config.ItgptExperimentConfig,
+                "from_json",
+                return_value=exp,
+                autospec=True,
+            ),
+            mock.patch.object(
+                train_cli.trainers, "train_placement", autospec=True
+            ) as spy_train,
+        ):
+            rc = train_cli.main(
+                [
+                    "--config",
+                    "cfg.json",
+                    "--epochs",
+                    "5",
+                    "--steps_per_epoch",
+                    "10",
+                    "--model_output_dir",
+                    "out_dir",
+                    "--init_weights",
+                    "init.pt",
+                    "--fresh",
+                    "--precision",
+                    "fp32",
+                    "--compile",
+                ]
+            )
+            self.assertEqual(rc, 0)
+            spy_gpu.assert_called_once()
+            self.assertEqual(exp.run.epoch, 5)
+            self.assertEqual(exp.run.steps_per_epoch, 10)
+            self.assertEqual(exp.run.model_output_dir, "out_dir")
+            self.assertEqual(exp.run.init_weights_path, "init.pt")
+            self.assertFalse(exp.run.resume)
+            spy_train.assert_called_once()
+
+            rc2 = train_cli.main(
+                ["--config", "cfg.json", "--device", "cpu", "--resume"]
+            )
+            self.assertEqual(rc2, 0)
+            self.assertTrue(exp.run.resume)
+            rc3 = train_cli.main(["--config", "cfg.json", "--device", "cpu"])
+            self.assertEqual(rc3, 0)
+
 
 if __name__ == "__main__":
     unittest.main()

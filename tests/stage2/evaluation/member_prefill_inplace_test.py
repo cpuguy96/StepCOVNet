@@ -575,3 +575,294 @@ def test_p3_inplace_hit_copy_itgpt_k4_gla_and_k4_deltanet_parity() -> None:
         out_ref, _ = cast(Any, mdl).forward_step(tok, aux_s, ref_c, step_idx=0)
         out_dst, _ = cast(Any, mdl).forward_step(tok, aux_s, dst_c, step_idx=0)
         assert torch.equal(out_dst["logits"], out_ref["logits"]), model_type
+
+
+def test_member_prefill_inplace_edge_and_mismatch_paths() -> None:
+    # _copy_unpadded_into_static guards
+    dst_3d = torch.zeros((2, 4, 2))
+    assert not member_prefill_inplace._copy_unpadded_into_static(
+        torch.zeros((2,)), torch.zeros((2,)), None
+    )
+    assert not member_prefill_inplace._copy_unpadded_into_static(
+        dst_3d, torch.zeros((2, 5, 2)), None
+    )
+    assert not member_prefill_inplace._copy_unpadded_into_static(
+        dst_3d, torch.zeros((3, 2, 2)), None
+    )
+    assert not member_prefill_inplace._copy_unpadded_into_static(
+        dst_3d, torch.zeros((3, 2, 2)), torch.tensor([0])
+    )
+    assert member_prefill_inplace._copy_unpadded_into_static(
+        dst_3d, torch.zeros((2, 0, 2)), None
+    )
+    assert not member_prefill_inplace._copy_opt_unpadded({"k": dst_3d}, "k", None, None)
+
+    # _copy_seq_cache_in_place error & fallback branches
+    class _AlignedNoHelper(torch.nn.Module):
+        def __init__(self) -> None:
+            super().__init__()
+            self.aligned_audio_norm = torch.nn.Identity()
+            self.aligned_audio_proj = torch.nn.Identity()
+            self.aligned_audio_gate = torch.tensor(1.0)
+            self.aligned_audio_drop = torch.nn.Identity()
+            self.biaudio_gate = torch.tensor(1.0)
+            self.biaudio_proj = torch.nn.Identity()
+            self.biaudio_drop = torch.nn.Identity()
+
+    mdl_no_p = _AlignedNoHelper()
+    u_actx = torch.ones((2, 3, 2))
+    u_bi = torch.ones((2, 3, 2))
+    u_valid = torch.ones((2, 3), dtype=torch.bool)
+    assert not member_prefill_inplace._copy_seq_cache_in_place(
+        {"audio_ctx": torch.zeros((2, 2, 2))},
+        {"model": mdl_no_p, "unique_pre_audio_ctx": u_actx},
+        bucket_len=4,
+        act_dtype=torch.float32,
+        inv_idx=None,
+    )
+    assert not member_prefill_inplace._copy_seq_cache_in_place(
+        {"audio_ctx_mem": torch.zeros((2, 4, 2))},
+        {"model": mdl_no_p, "unique_pre_audio_ctx": None},
+        bucket_len=4,
+        act_dtype=torch.float32,
+        inv_idx=None,
+    )
+    assert not member_prefill_inplace._copy_seq_cache_in_place(
+        {"b_ctx_mem": torch.zeros((2, 4, 2))},
+        {"model": mdl_no_p, "unique_pre_biaudio_ctx": None},
+        bucket_len=4,
+        act_dtype=torch.float32,
+        inv_idx=None,
+    )
+    assert not member_prefill_inplace._copy_seq_cache_in_place(
+        {"aligned_audio_delta": torch.zeros((2, 4, 2))},
+        {"model": mdl_no_p, "unique_pre_audio_ctx": None},
+        bucket_len=4,
+        act_dtype=torch.float32,
+        inv_idx=None,
+    )
+    assert member_prefill_inplace._copy_seq_cache_in_place(
+        {"aligned_audio_delta": torch.zeros((2, 4, 2))},
+        {"model": mdl_no_p, "unique_pre_audio_ctx": u_actx},
+        bucket_len=4,
+        act_dtype=torch.float32,
+        inv_idx=None,
+    )
+    assert not member_prefill_inplace._copy_seq_cache_in_place(
+        {"aligned_audio_delta": torch.zeros((2, 4, 3))},
+        {"model": mdl_no_p, "unique_pre_audio_ctx": u_actx},
+        bucket_len=4,
+        act_dtype=torch.float32,
+        inv_idx=None,
+    )
+    assert not member_prefill_inplace._copy_seq_cache_in_place(
+        {"biaudio_delta": torch.zeros((2, 4, 2))},
+        {"model": mdl_no_p, "unique_pre_biaudio_ctx": None},
+        bucket_len=4,
+        act_dtype=torch.float32,
+        inv_idx=None,
+    )
+    assert not member_prefill_inplace._copy_seq_cache_in_place(
+        {"biaudio_delta": torch.zeros((2, 4, 3))},
+        {"model": mdl_no_p, "unique_pre_biaudio_ctx": u_bi},
+        bucket_len=4,
+        act_dtype=torch.float32,
+        inv_idx=None,
+    )
+    assert not member_prefill_inplace._copy_seq_cache_in_place(
+        {"mem_mask": torch.zeros((3, 1, 1, 3), dtype=torch.bool)},
+        {"model": mdl_no_p, "unique_valid_pad_t": u_valid},
+        bucket_len=4,
+        act_dtype=torch.float32,
+        inv_idx=None,
+    )
+    assert not member_prefill_inplace._copy_seq_cache_in_place(
+        {
+            "mem_mask_streams": torch.zeros((2, 1, 1, 3), dtype=torch.bool),
+            "mem_bias_streams": torch.zeros((2, 1, 1, 5)),
+        },
+        {"model": mdl_no_p, "unique_valid_pad_t": u_valid},
+        bucket_len=4,
+        act_dtype=torch.float32,
+        inv_idx=None,
+    )
+    assert not member_prefill_inplace._copy_seq_cache_in_place(
+        {"cross_kv": [(torch.zeros((2, 1, 4, 2)), torch.zeros((2, 1, 4, 2)))]},
+        {"model": mdl_no_p, "unique_pre_audio_ctx": None},
+        bucket_len=4,
+        act_dtype=torch.float32,
+        inv_idx=None,
+    )
+
+    class _CrossLayer:
+        def precompute_kv(self, x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+            return x, x
+
+    class _CrossModel(torch.nn.Module):
+        def __init__(self) -> None:
+            super().__init__()
+            self.cross_layers = [_CrossLayer()]
+
+    assert not member_prefill_inplace._copy_seq_cache_in_place(
+        {"cross_kv": [(torch.zeros((3, 4, 2)), torch.zeros((3, 4, 2)))]},
+        {"model": _CrossModel(), "unique_pre_audio_ctx": u_actx},
+        bucket_len=4,
+        act_dtype=torch.float32,
+        inv_idx=None,
+    )
+
+    # copy_ms_into_static_cache mismatches for DDCL / DDC / seq + param-free model
+    mc_ddcl = config.SelectionModelConfig(model_type=constants.MODEL_TYPE_K4_DDCL)
+    mc_ddc = config.SelectionModelConfig(model_type=constants.MODEL_TYPE_DDC)
+    mc_it = config.SelectionModelConfig(model_type=constants.MODEL_TYPE_ITGPT)
+    assert not member_prefill_inplace.copy_ms_into_static_cache(
+        {"precomputed_audio_feats": {"a": dst_3d}},
+        {"mc": mc_ddcl, "model": torch.nn.Identity()},
+        batch_size=2,
+        bucket_len=4,
+        act_dtype=torch.float32,
+    )
+    assert not member_prefill_inplace.copy_ms_into_static_cache(
+        {"precomputed_audio_feats": {"a": dst_3d}},
+        {
+            "mc": mc_ddcl,
+            "model": torch.nn.Identity(),
+            "unique_ddcl_pre_audio_feats": {"b": dst_3d},
+        },
+        batch_size=2,
+        bucket_len=4,
+        act_dtype=torch.float32,
+    )
+    assert not member_prefill_inplace.copy_ms_into_static_cache(
+        {"precomputed_audio_feats": {"a": dst_3d}},
+        {
+            "mc": mc_ddcl,
+            "model": torch.nn.Identity(),
+            "unique_ddcl_pre_audio_feats": {"a": torch.zeros((3, 4, 2))},
+        },
+        batch_size=2,
+        bucket_len=4,
+        act_dtype=torch.float32,
+    )
+    assert not member_prefill_inplace.copy_ms_into_static_cache(
+        {"biaudio_ctx": dst_3d},
+        {"mc": mc_ddcl, "model": torch.nn.Identity()},
+        batch_size=2,
+        bucket_len=4,
+        act_dtype=torch.float32,
+    )
+    assert not member_prefill_inplace.copy_ms_into_static_cache(
+        {"step_mert_emb": dst_3d},
+        {"mc": mc_ddc, "model": torch.nn.Identity()},
+        batch_size=2,
+        bucket_len=4,
+        act_dtype=torch.float32,
+    )
+    assert not member_prefill_inplace.copy_ms_into_static_cache(
+        {"biaudio_ctx": dst_3d},
+        {"mc": mc_ddc, "model": torch.nn.Identity()},
+        batch_size=2,
+        bucket_len=4,
+        act_dtype=torch.float32,
+    )
+    assert not member_prefill_inplace.copy_ms_into_static_cache(
+        {"audio_ctx": dst_3d},
+        {
+            "mc": mc_it,
+            "model": torch.nn.Identity(),
+            "unique_pre_audio_ctx": torch.zeros((3, 4, 2)),
+        },
+        batch_size=2,
+        bucket_len=4,
+        act_dtype=torch.float32,
+    )
+
+    # init_member_cache_padded static_cache=False branches
+    class _StubInit(torch.nn.Module):
+        def init_freerun_cache(self, *_a: Any, **_kw: Any) -> dict[str, Any]:
+            return {"kw": _kw}
+
+    ds = config.SelectionDatasetConfig(training_index_path="idx.json")
+    stub = _StubInit()
+    r_ddcl = member_prefill_inplace.init_member_cache_padded(
+        stub,
+        ds,
+        mc_ddcl,
+        batch_size=2,
+        bucket_len=4,
+        valid_pad_t=torch.ones((2, 4), dtype=torch.bool),
+        aux_pad_t=torch.zeros((2, 4, 2)),
+        pre_audio_ctx=None,
+        pre_biaudio_ctx=None,
+        ddc_pre_step_mert=None,
+        ddcl_pre_audio_feats=None,
+        device=torch.device("cpu"),
+        amp_dtype=None,
+        act_dtype=torch.float32,
+        static_cache=False,
+    )
+    assert "static_cache" not in r_ddcl["kw"]
+    r_ddc = member_prefill_inplace.init_member_cache_padded(
+        stub,
+        ds,
+        mc_ddc,
+        batch_size=2,
+        bucket_len=4,
+        valid_pad_t=torch.ones((2, 4), dtype=torch.bool),
+        aux_pad_t=torch.zeros((2, 4, 2)),
+        pre_audio_ctx=None,
+        pre_biaudio_ctx=None,
+        ddc_pre_step_mert=None,
+        ddcl_pre_audio_feats=None,
+        device=torch.device("cpu"),
+        amp_dtype=None,
+        act_dtype=torch.float32,
+        static_cache=False,
+    )
+    assert "static_cache" not in r_ddc["kw"]
+    r_k4 = member_prefill_inplace.init_member_cache_padded(
+        stub,
+        ds,
+        config.SelectionModelConfig(model_type=constants.MODEL_TYPE_K4_ITGPT),
+        batch_size=2,
+        bucket_len=4,
+        valid_pad_t=torch.ones((2, 4), dtype=torch.bool),
+        aux_pad_t=torch.zeros((2, 4, 2)),
+        pre_audio_ctx=None,
+        pre_biaudio_ctx=None,
+        ddc_pre_step_mert=None,
+        ddcl_pre_audio_feats=None,
+        device=torch.device("cpu"),
+        amp_dtype=None,
+        act_dtype=torch.float32,
+        static_cache=False,
+    )
+    assert "static_cache" not in r_k4["kw"]
+
+    # Cover _copy_unpadded_into_static l_src == l_dst (132->134), biaudio_delta mismatch (213), explicit device (272)
+    class _BiModel(torch.nn.Module):
+        def __init__(self) -> None:
+            super().__init__()
+            self.biaudio_gate = torch.tensor(1.0)
+            self.biaudio_proj = torch.nn.Identity()
+            self.biaudio_drop = torch.nn.Identity()
+
+    dst_bia = torch.zeros((2, 4, 4))
+    assert not member_prefill_inplace.copy_ms_into_static_cache(
+        {
+            "b_ctx_mem": torch.zeros((2, 4, 4)),
+            "biaudio_delta": torch.zeros((1, 4, 4)),
+        },
+        {
+            "mc": mc_it,
+            "model": _BiModel(),
+            "unique_pre_biaudio_ctx": dst_bia,
+        },
+        batch_size=2,
+        bucket_len=4,
+        act_dtype=torch.float32,
+        device=torch.device("cpu"),
+    )
+    assert member_prefill_inplace._copy_unpadded_into_static(
+        torch.zeros((2, 4, 2)), torch.ones((2, 4, 2)), None
+    )

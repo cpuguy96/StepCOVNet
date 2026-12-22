@@ -268,3 +268,115 @@ def test_viterbi_default_blocks_double_he_and_target_masks_empty_code() -> None:
     )
     assert int(kind_4[0]) == -100
     assert int(kind_4[1]) in (0, 1, 2, 3)
+
+
+def test_kind_planner_edge_cases_viterbi_and_stems_predict(
+    tmp_path: pathlib.Path,
+) -> None:
+    cfg_st = kp.KindPlannerConfig(
+        d_model=16,
+        n_heads=4,
+        n_layers=1,
+        ffn_mult=2,
+        conv_kernel=3,
+        use_stems48=True,
+        muq_dim=32,
+        stems_dim=kpf.STEMS_POOLED_DIM,
+    )
+    model_st = kp.BidirectionalNoteKindPlanner(cfg_st).eval()
+    with pytest.raises(ValueError, match="stems tensor is required"):
+        model_st(
+            torch.zeros(1, 4, cfg_st.rhythm_dim),
+            torch.zeros(1, 4, cfg_st.muq_dim),
+            valid_mask=torch.ones(1, 4, dtype=torch.bool),
+            stems=None,
+        )
+
+    assert kp.viterbi_decode_note_kinds(np.zeros((0, 4))).shape == (0,)
+    assert kp.viterbi_decode_note_kinds(
+        np.array([[0.0, 2.0, 1.0, 1.0]], dtype=np.float64)
+    ).tolist() == [1]
+
+    # Holding state chooses jump (1) when p1 > p0 and stays holding on HE when enabled.
+    logits_stay = np.array(
+        [
+            [-2.0, -2.0, 5.0, -3.0],
+            [-2.0, 4.0, -2.0, -3.0],
+            [-2.0, -2.0, -2.0, 5.0],
+            [-2.0, -2.0, -2.0, 5.0],
+        ],
+        dtype=np.float64,
+    )
+    dec_stay = kp.viterbi_decode_note_kinds(logits_stay, allow_stay_holding_on_he=True)
+    assert dec_stay.tolist() == [2, 1, 3, 3]
+
+    bad_metrics = kp.evaluate_note_kind_predictions(
+        [np.array([3, 2], dtype=np.int64)],
+        [np.array([0, 0], dtype=np.int64)],
+    )
+    assert bad_metrics["illegal_he"] == 1.0
+    assert bad_metrics["dangling_holds"] == 1.0
+
+    # Empty times_sec returns empty float32 arrays immediately.
+    real_grid = beat_tracking.BeatGrid(
+        beat_times=np.arange(0.0, 4.0, 0.5, dtype=np.float64),
+        downbeat_times=np.array([0.0, 2.0], dtype=np.float64),
+        bpm=120.0,
+        tracker="beat_this",
+    )
+    empty_out = kp.predict_chart_kind_priors(
+        tmp_path / "unused.pt",
+        times_sec=np.zeros((0,), dtype=np.float64),
+        beat_grid=real_grid,
+        audio_path=tmp_path / "missing.ogg",
+        difficulty="hard",
+        meter=10,
+        target_density=2.0,
+        device="cpu",
+    )
+    assert all(a.shape == (0,) and a.dtype == np.float32 for a in empty_out)
+
+    ckpt_st = tmp_path / "planner_st_ok.pt"
+    torch.save(
+        {
+            "model_state_dict": model_st.state_dict(),
+            "model_cfg": dataclasses.asdict(cfg_st),
+        },
+        ckpt_st,
+    )
+    # Missing .muq.npy raises FileNotFoundError (and hits cache on second call).
+    missing_audio = tmp_path / "no_muq.ogg"
+    missing_audio.write_bytes(b"")
+    with pytest.raises(FileNotFoundError, match="Missing .muq.npy"):
+        kp.predict_chart_kind_priors(
+            ckpt_st,
+            times_sec=np.array([0.5, 1.0], dtype=np.float64),
+            beat_grid=real_grid,
+            audio_path=missing_audio,
+            difficulty="hard",
+            meter=10,
+            target_density=2.0,
+            device="cpu",
+            stems48=np.zeros((2, 48, 36), dtype=np.float16),
+        )
+
+    audio_ok = tmp_path / "ok.ogg"
+    audio_ok.write_bytes(b"")
+    np.save(
+        tmp_path / "ok.muq.npy",
+        np.random.default_rng(3).standard_normal((250, 16)).astype(np.float16),
+    )
+    p_hs, p_he, p_jmp = kp.predict_chart_kind_priors(
+        ckpt_st,
+        times_sec=np.array([0.5, 1.0, 1.5], dtype=np.float64),
+        beat_grid=real_grid,
+        audio_path=audio_ok,
+        difficulty="hard",
+        meter=10,
+        target_density=2.0,
+        device="cpu",
+        stems48=np.zeros((3, 48, 36), dtype=np.float16),
+    )
+    assert p_hs.shape == (3,)
+    assert p_he.shape == (3,)
+    assert p_jmp.shape == (3,)

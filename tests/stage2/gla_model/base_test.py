@@ -19,6 +19,10 @@ class SelectionGlaBaseTest(unittest.TestCase):
         self.assertEqual(int(t_out[1, 0].item()), constants.VOCAB_SIZE - 1)
         self.assertEqual(a_out.shape, (2, 1, 6))
         self.assertIs(at_out, a_out)
+        _, _, at_step = base._BaseGlaSelectionModel._normalize_step_inputs(
+            toks_1d, aux_2d, aux_2d
+        )
+        self.assertEqual(at_step.shape, (2, 1, 6))
 
         step_pos = torch.arange(16, dtype=torch.float32).view(1, 4, 4)
         self.assertIsNone(
@@ -50,6 +54,10 @@ class SelectionGlaBaseTest(unittest.TestCase):
             cls._slice_state_entry((torch.zeros(3, 2), torch.ones(3, 1)), 2)[1].shape,
             (2, 1),
         )
+        mixed = cls._slice_state_entry({"t": torch.zeros(3, 2), "tag": "ok"}, 2)
+        self.assertEqual(mixed["t"].shape, (2, 2))
+        self.assertEqual(mixed["tag"], "ok")
+        self.assertEqual(cls._slice_state_entry(torch.zeros(3, 2), 2).shape, (2, 2))
 
     def test_init_shared_audio_and_heads_and_base_freerun_cache(self) -> None:
         torch.manual_seed(31)
@@ -134,6 +142,27 @@ class SelectionGlaBaseTest(unittest.TestCase):
         )
         self.assertEqual(logits.shape, (2, 1, 256))
         self.assertIsNotNone(next_mem)
+        logits_notgt, _ = m._apply_k4_heads_step(
+            torch.randn(2, 1, 4, 16),
+            torch.tensor([[1], [2]]),
+            aux[:, :1],
+            cache,
+            step_idx=0,
+            stream_dim=16,
+            cand_k4_perm=blocks.build_cand_k4_perm_table(16),
+            cand_target_k4_perm=torch.tensor(
+                [[0, 1, 2, 3], [2, 1, 0, 3], [0, 3, 2, 1], [2, 3, 0, 1]],
+                dtype=torch.long,
+            ),
+            k4_cls_table=torch.arange(256, dtype=torch.long)
+            .unsqueeze(0)
+            .expand(4, 256),
+            head=m.k4_head,
+            motif_cand_feats=torch.randn(2, 3, 16),
+            motif_cand_targets=None,
+            motif_cand_valid=None,
+        )
+        self.assertEqual(logits_notgt.shape, (2, 1, 256))
 
 
 if __name__ == "__main__":

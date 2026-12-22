@@ -520,6 +520,30 @@ class ItgptConfigTest(unittest.TestCase):
         round_trip = config.ItgptExperimentConfig.from_dict(exp.as_dict())
         self.assertEqual(round_trip.run.dice_slot_scope, "subdiv_grouped")
 
+        with self.assertRaises(ValueError):
+            config.ItgptDatasetConfig(
+                training_index_path="x.json",
+                audio_feature_type="logmel",
+                tertiary_mert_cache_suffix=".t.npy",
+            )
+        with self.assertRaises(ValueError):
+            config.ItgptDatasetConfig(
+                training_index_path="x.json",
+                audio_feature_type="mert",
+                n_frames_per_beat=24,
+                tertiary_mert_cache_suffix=".t.npy",
+            )
+        with_sb = config.ItgptDatasetConfig(
+            training_index_path="x.json",
+            struct_bar_cache_suffix=".sb.npy",
+        )
+        self.assertEqual(with_sb.struct_bar_cache_suffix, ".sb.npy")
+        no_sb = config.ItgptDatasetConfig(
+            training_index_path="x.json",
+            struct_bar_cache_suffix="",
+        )
+        self.assertEqual(no_sb.struct_bar_cache_suffix, "")
+
 
 if __name__ == "__main__":
     unittest.main()

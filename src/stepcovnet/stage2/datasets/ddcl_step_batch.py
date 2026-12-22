@@ -132,8 +132,7 @@ def _fill_ddcl_step_examples(
                         p_valid = (p_grid >= 0) & (p_grid < n)
                         p_clipped = np.clip(p_grid, 0, max(0, n - 1))
                         np.take(all_step_audio, p_clipped, axis=0, out=past_dst)
-                        if not np.all(p_valid):
-                            past_dst[~p_valid] = 0
+                        past_dst[~p_valid] = 0
 
                     f_grid = (
                         idx_arr[:, np.newaxis]
@@ -145,8 +144,7 @@ def _fill_ddcl_step_examples(
                         f_valid = (f_grid >= 0) & (f_grid < n)
                         f_clipped = np.clip(f_grid, 0, max(0, n - 1))
                         np.take(all_step_audio, f_clipped, axis=0, out=future_dst)
-                        if not np.all(f_valid):
-                            future_dst[~f_valid] = 0
+                        future_dst[~f_valid] = 0
             elif m == 1:
                 assert gathered is not None
                 t = int(idx_arr[0])

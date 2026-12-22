@@ -116,6 +116,23 @@ class SelectionModelsDdclTest(unittest.TestCase):
         assert sliced["precomputed_audio_feats"] is not None
         self.assertEqual(sliced["precomputed_audio_feats"]["past_feat"].shape[0], 1)
 
+    def test_ddcl_token_emb_and_target_steps_guard(self) -> None:
+        m = ddcl.DdclSelectionModel(
+            aux_dim=4,
+            audio_feature_type="none",
+            lstm_units=16,
+            lstm_layers=1,
+            use_bag_of_arrows=False,
+        )
+        m.eval()
+        self.assertIsNotNone(m.token_emb)
+        with self.assertRaises(ValueError):
+            m(
+                torch.zeros((1, 2), dtype=torch.long),
+                torch.zeros((1, 2, 4)),
+                target_steps=3,
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

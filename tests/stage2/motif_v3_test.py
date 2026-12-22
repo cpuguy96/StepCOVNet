@@ -274,6 +274,116 @@ class SelectionMotifV3Test(unittest.TestCase):
         )
         np.testing.assert_allclose(cf_bat[0], cf_seq[6], atol=1e-6)
 
+    def test_motif_v3_public_edge_cases(self) -> None:
+        # Out-of-range arrow code keeps prev_count unchanged.
+        self.assertEqual(motif_v3.update_consec_du(2, 999), 2)
+        self.assertEqual(motif_v3.update_consec_du(2, -1), 2)
+
+        # Two-step chart with include_prev_cont=True hits n_steps == 2 branch.
+        codes = np.array([64, 16], dtype=np.int64)
+        c_idx = np.array([[-1, -1], [0, -1]], dtype=np.int64)
+        c_sim = np.array([[0.0, 0.0], [1.0, 0.0]], dtype=np.float32)
+        c_lag = np.array([[0.0, 0.0], [0.0, 0.0]], dtype=np.float32)
+        idx = motif_index.CausalMotifIndex(
+            match_idx=c_idx[:, 0],
+            match_sim=c_sim[:, 0],
+            match_beat_lag=c_lag[:, 0],
+            cand_idx=c_idx,
+            cand_sim=c_sim,
+            cand_beat_lag=c_lag,
+        )
+        cf, ct, cv = motif_v3.compute_motif_v3_candidates_sequence(
+            codes,
+            idx,
+            min_sim=1.0,  # clamps denom < 1e-6
+            include_prev_cont=True,
+            include_rhythm_context=True,
+            beats=None,
+        )
+        self.assertEqual(cf.shape, (2, 4, motif_v3.MOTIF_V3_CAND_PLUS_DIM))
+        self.assertTrue(bool(cv[1, 0]))
+        self.assertEqual(ct.shape, (2, 4, 4))
+
+        # Step helper with sim > 1.0, lag <= 0, beats=None, short consec_du.
+        cf_s, _, _ = motif_v3.motif_v3_candidates_for_step(
+            1,
+            codes[:1],
+            motif_index.CausalMotifIndex(
+                match_idx=np.array([-1, 0], dtype=np.int64),
+                match_sim=np.array([0.0, 1.5], dtype=np.float32),
+                match_beat_lag=np.array([0.0, 0.0], dtype=np.float32),
+                cand_idx=c_idx,
+                cand_sim=np.array([[0.0, 0.0], [1.5, 0.0]], dtype=np.float32),
+                cand_beat_lag=c_lag,
+            ),
+            min_sim=0.5,
+            include_rhythm_context=True,
+            beats=None,
+            consec_du=[],
+        )
+        self.assertEqual(float(cf_s[0, 1]), 1.0)
+        self.assertEqual(float(cf_s[0, 2]), 0.0)
+
+        # Out-of-range code in sequence consec_du and full 2-step K4 match (no rem).
+        codes_4 = np.array([64, 16, 64, 16, 1], dtype=np.int64)
+        c4_idx = np.full((5, 1), -1, dtype=np.int64)
+        c4_idx[4, 0] = 2
+        idx_4 = motif_index.CausalMotifIndex(
+            match_idx=c4_idx[:, 0],
+            match_sim=np.full(5, 0.9, dtype=np.float32),
+            match_beat_lag=np.full(5, 1.0, dtype=np.float32),
+            cand_idx=c4_idx,
+            cand_sim=np.full((5, 1), 0.9, dtype=np.float32),
+            cand_beat_lag=np.full((5, 1), 1.0, dtype=np.float32),
+        )
+        _, _, cv4 = motif_v3.compute_motif_v3_candidates_sequence(
+            codes_4, idx_4, include_prev_cont=True, include_rhythm_context=True
+        )
+        self.assertTrue(bool(cv4[4, 0]))
+        codes_oob = np.array([999, 16, 4], dtype=np.int64)
+        self.assertEqual(
+            motif_v3._causal_consec_du_counts(codes_oob, 3).tolist(), [0, 0, 1]
+        )
+        self.assertEqual(motif_v3._causal_consec_du_counts(codes_oob, 0).shape, (0,))
+
+        # Scalar _scale_sim clamp (denom < 1e-6) and vectorized _resolve_m_star_seq
+        # both_prev=False (j_prev == 0) + all-matched (rem all False).
+        cf_clamp, _, _ = motif_v3.motif_v3_candidates_for_step(
+            1,
+            codes[:1],
+            idx,
+            min_sim=1.0,
+        )
+        self.assertEqual(float(cf_clamp[0, 1]), 0.0)
+        c_j0 = np.full((3, 1), -1, dtype=np.int64)
+        c_j0[1, 0] = 0
+        idx_j0 = motif_index.CausalMotifIndex(
+            match_idx=c_j0[:, 0],
+            match_sim=np.full(3, 0.9, dtype=np.float32),
+            match_beat_lag=np.full(3, 1.0, dtype=np.float32),
+            cand_idx=c_j0,
+            cand_sim=np.full((3, 1), 0.9, dtype=np.float32),
+            cand_beat_lag=np.full((3, 1), 1.0, dtype=np.float32),
+        )
+        motif_v3.compute_motif_v3_candidates_sequence(
+            np.array([64, 64, 16], dtype=np.int64), idx_j0, include_prev_cont=True
+        )
+        c_2m = np.full((5, 1), -1, dtype=np.int64)
+        c_2m[3, 0] = 1
+        idx_2m = motif_index.CausalMotifIndex(
+            match_idx=c_2m[:, 0],
+            match_sim=np.full(5, 0.9, dtype=np.float32),
+            match_beat_lag=np.full(5, 1.0, dtype=np.float32),
+            cand_idx=c_2m,
+            cand_sim=np.full((5, 1), 0.9, dtype=np.float32),
+            cand_beat_lag=np.full((5, 1), 1.0, dtype=np.float32),
+        )
+        motif_v3.compute_motif_v3_candidates_sequence(
+            np.array([16, 64, 16, 64, 1], dtype=np.int64),
+            idx_2m,
+            include_prev_cont=True,
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -76,11 +76,7 @@ def _infer_ckpt_label(data: dict[str, typing.Any], eval_path: pathlib.Path) -> s
         if stem:
             return stem
     stem = eval_path.stem
-    if stem.startswith("eval_val_"):
-        suffix = stem[len("eval_val_") :]
-        if suffix:
-            return suffix
-    return stem
+    return stem.removeprefix("eval_val_") or stem
 
 
 def _parse_eval_row(

@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import pathlib
 import tempfile
+import types
 import unittest
 from unittest import mock
 
@@ -11,10 +12,11 @@ import torch
 
 from stepcovnet.slot48 import constants as ddcl_constants
 from stepcovnet.slot48 import datasets as ddcl_datasets
-from stepcovnet.stage1 import config, constants, trainers
+from stepcovnet.stage1 import config, constants, soup, trainers
 from stepcovnet.stage1 import soup_cli as soup_script
 from stepcovnet.stage1.models import families as arch_families
 from stepcovnet.stage1.models.baselines import itgpt as models
+from stepcovnet.stage1.models.families import itgpt_v2 as models_v2
 
 
 def _synthetic_mert_chart(
@@ -379,6 +381,157 @@ class SoupItgptCheckpointsTest(unittest.TestCase):
             self.assertIn("slot_f1_drop_shuffle", report["grounding"])
             self.assertIn("error_breakdown", report)
             self.assertEqual(report["val_probs_path"], str(val_probs_npz))
+
+    def test_soup_validation_errors_and_cli_gpu_guard(self) -> None:
+        from stepcovnet.stage1 import soup_cli
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = pathlib.Path(tmpdir)
+            p_retired = tmp / "retired.pt"
+            torch.save(
+                {
+                    "model_config": {"early_film": True},
+                    "state_dict": {"a": torch.zeros(1)},
+                },
+                p_retired,
+            )
+            with self.assertRaises(ValueError):
+                soup.load_raw_itgpt_payload(p_retired)
+
+            p_nontensor = tmp / "nontensor.pt"
+            torch.save({"model_config": {}, "state_dict": {"a": "bad"}}, p_nontensor)
+            with self.assertRaises(ValueError):
+                soup.load_raw_itgpt_payload(p_nontensor)
+
+        ref = {"a": torch.zeros(2), "i": torch.zeros(2, dtype=torch.int64)}
+        diff_keys = {"b": torch.zeros(2), "i": torch.zeros(2, dtype=torch.int64)}
+        diff_kind = {
+            "a": torch.zeros(2, dtype=torch.int64),
+            "i": torch.zeros(2, dtype=torch.int64),
+        }
+        diff_int = {"a": torch.zeros(2), "i": torch.zeros(2, dtype=torch.int32)}
+        for bad_sd in (diff_keys, diff_kind, diff_int):
+            with self.assertRaises(ValueError):
+                soup.validate_soup_compatibility(
+                    "itgpt",
+                    {},
+                    ref,
+                    "itgpt",
+                    {},
+                    bad_sd,
+                    ref_path=pathlib.Path("a"),
+                    other_path=pathlib.Path("b"),
+                )
+
+        # CLI GPU guard when eval=True and device=auto
+        with (
+            mock.patch.object(
+                soup_cli.wsl_gpu, "guard_pytorch_gpu_job", autospec=True
+            ) as spy_gpu,
+            mock.patch.object(
+                soup_cli,
+                "soup_itgpt_checkpoints",
+                return_value={
+                    "model_arch": "itgpt",
+                    "soup_mode": "uniform",
+                    "soup_sources": ["a", "b"],
+                    "soup_weights": [0.5, 0.5],
+                    "output_path": "o.pt",
+                },
+                autospec=True,
+            ),
+        ):
+            rc = soup_cli.main(
+                [
+                    "--checkpoints",
+                    "a.pt",
+                    "b.pt",
+                    "--output",
+                    "o.pt",
+                    "--eval",
+                    "--config",
+                    "c.json",
+                ]
+            )
+            self.assertEqual(rc, 0)
+            spy_gpu.assert_called_once()
+
+        # Zero weight entry in average_state_dicts (191->190) & beat_hmm_params propagated from 2nd ckpt (278-281)
+        sd_a = {"w": torch.ones(2)}
+        sd_b = {"w": torch.full((2,), 5.0)}
+        avg = soup.average_state_dicts([sd_a, sd_b], weights=[0.0, 1.0])
+        torch.testing.assert_close(avg["w"], sd_b["w"])
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = pathlib.Path(tmpdir)
+            m0 = models_v2.ItgptPlacementV2(
+                d_model=16,
+                n_heads=2,
+                n_enc_layers=1,
+                cnn_hidden=4,
+                dropout_rate=0.0,
+                d_skip=8,
+                feature_dim=16,
+            )
+            p_a = tmp / "a.pt"
+            p_b = tmp / "b.pt"
+            out_s = tmp / "s.pt"
+            torch.save(
+                {"model_config": m0.model_config(), "state_dict": m0.state_dict()}, p_a
+            )
+            hmm_p = (
+                np.zeros((2, 48), dtype=np.float32),
+                np.zeros((2,), dtype=np.float64),
+                np.zeros((2, 2), dtype=np.float64),
+            )
+            from stepcovnet.stage1.trainers import checkpoints as ckpt_mod
+
+            torch.save(
+                {
+                    "model_config": m0.model_config(),
+                    "state_dict": m0.state_dict(),
+                    "beat_hmm_params": ckpt_mod.serialize_beat_hmm_params(hmm_p),
+                },
+                p_b,
+            )
+            soup.soup_itgpt_checkpoints([p_a, p_b], out_s)
+            saved_p = torch.load(out_s, map_location="cpu", weights_only=False)
+            self.assertIn("beat_hmm_params", saved_p)
+            # p_b first covers 272->282 ("beat_hmm_params" already in ref_extra)
+            soup.soup_itgpt_checkpoints([p_b, p_a], tmp / "s_ba.pt")
+            # Also cover soup.py:272->282 (no beat_hmm_params in any ckpt) and 334->344, 354->368, 368->376 (eval flags off)
+            p_c = tmp / "c.pt"
+            torch.save(
+                {"model_config": m0.model_config(), "state_dict": m0.state_dict()}, p_c
+            )
+            fake_ds = types.SimpleNamespace(
+                load_split_charts=lambda _cfg, _sp: [
+                    _synthetic_mert_chart("p/s", "hard", 8, 4, feature_dim=16)
+                ]
+            )
+            fake_exp = config.ItgptExperimentConfig(
+                model=config.ItgptModelConfig(model_arch="itgpt_v2"),
+                dataset=config.ItgptDatasetConfig(
+                    training_index_path=str(tmp / "idx.json"),
+                    max_beats=64,
+                ),
+            )
+            exp_path = tmp / "exp.json"
+            exp_path.write_text(json.dumps(fake_exp.as_dict()), encoding="utf-8")
+            res_min_eval = soup.soup_itgpt_checkpoints(
+                [p_a, p_c],
+                tmp / "s_min.pt",
+                config_path=exp_path,
+                run_eval=True,
+                datasets_mod=fake_ds,
+                diagnose_grounding=False,
+                error_breakdown=False,
+                save_val_probs=None,
+                device="cpu",
+            )
+            self.assertIn("eval", res_min_eval)
+            self.assertNotIn("val_probs_path", res_min_eval)
+            self.assertNotIn("grounding", res_min_eval)
+            self.assertNotIn("error_breakdown", res_min_eval)
 
 
 if __name__ == "__main__":

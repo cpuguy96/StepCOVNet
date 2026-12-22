@@ -189,13 +189,13 @@ class ItgptBeatMertEncoder(nn.Module):
                 self.tri_fusion_gate = nn.Linear(self.feature_dim, 3 * self.d_model)
                 transformer._init_linear_or_conv(self.tert_proj0)
                 transformer._init_linear_or_conv(self.tri_fusion_gate)
-                if self.tri_fusion_gate.bias is not None:
-                    nn.init.zeros_(self.tri_fusion_gate.bias)
+                assert self.tri_fusion_gate.bias is not None
+                nn.init.zeros_(self.tri_fusion_gate.bias)
             else:
                 self.fusion_gate = nn.Linear(self.feature_dim, self.d_model)
                 transformer._init_linear_or_conv(self.fusion_gate)
-                if self.fusion_gate.bias is not None:
-                    nn.init.zeros_(self.fusion_gate.bias)
+                assert self.fusion_gate.bias is not None
+                nn.init.zeros_(self.fusion_gate.bias)
         self.drop = nn.Dropout(self.dropout_rate)
         self.conv = nn.Conv1d(self.d_model, self.d_model, kernel_size=3, padding=1)
         self.proj1 = nn.Linear(self.d_model, self.d_model)
@@ -209,8 +209,8 @@ class ItgptBeatMertEncoder(nn.Module):
             )
             self.layer_gate = nn.Linear(self.primary_feature_dim, self.n_mert_layers)
             nn.init.zeros_(self.layer_gate.weight)
-            if self.layer_gate.bias is not None:
-                nn.init.zeros_(self.layer_gate.bias)
+            assert self.layer_gate.bias is not None
+            nn.init.zeros_(self.layer_gate.bias)
 
     def _sample_time_mask(self, hidden: torch.Tensor) -> torch.Tensor | None:
         """Sample contiguous beat-frame SpecAugment keep mask ``(N, L, 1)``."""
@@ -678,10 +678,10 @@ class ItgptHoldEventHead(nn.Module):
             transformer._init_linear_or_conv(self.temporal_conv)
         transformer._init_linear_or_conv(self.hold_start_head)
         transformer._init_linear_or_conv(self.hold_end_head)
-        if self.hold_start_head.bias is not None:
-            nn.init.constant_(self.hold_start_head.bias, float(prior_bias))
-        if self.hold_end_head.bias is not None:
-            nn.init.constant_(self.hold_end_head.bias, float(prior_bias))
+        assert self.hold_start_head.bias is not None
+        nn.init.constant_(self.hold_start_head.bias, float(prior_bias))
+        assert self.hold_end_head.bias is not None
+        nn.init.constant_(self.hold_end_head.bias, float(prior_bias))
         nn.init.zeros_(self.slot_mod.weight)
         nn.init.zeros_(self.slot_mod.bias)
         if (
@@ -690,16 +690,16 @@ class ItgptHoldEventHead(nn.Module):
             and self.release_boost_gate is not None
         ):
             transformer._init_linear_or_conv(self.active_hold_head)
-            if self.active_hold_head.bias is not None:
-                nn.init.constant_(self.active_hold_head.bias, float(active_prior_bias))
+            assert self.active_hold_head.bias is not None
+            nn.init.constant_(self.active_hold_head.bias, float(active_prior_bias))
             nn.init.zeros_(self.active_suppress_gate.weight)
             nn.init.zeros_(self.active_suppress_gate.bias)
             nn.init.zeros_(self.release_boost_gate.weight)
             nn.init.zeros_(self.release_boost_gate.bias)
         if self.jump_head is not None:
             transformer._init_linear_or_conv(self.jump_head)
-            if self.jump_head.bias is not None:
-                nn.init.constant_(self.jump_head.bias, float(jump_prior_bias))
+            assert self.jump_head.bias is not None
+            nn.init.constant_(self.jump_head.bias, float(jump_prior_bias))
         self._compiled_forward_full: Any = None
         self._compiled_forward_all: Any = None
 

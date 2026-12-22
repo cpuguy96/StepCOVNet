@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import unittest
+from unittest import mock
 
 import numpy as np
 import torch
@@ -165,3 +166,120 @@ class ZeroTrainingTests(unittest.TestCase):
 
         zero = zero_training.shift_mert_frames(chart, 0)
         np.testing.assert_allclose(zero.beat_audio, raw)
+
+    def test_zero_training_validation_and_error_paths(self) -> None:
+        import pathlib
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            p = pathlib.Path(tmpdir) / "bad.pt"
+            torch.save("not-a-dict", p)
+            with (
+                mock.patch.object(
+                    zero_training.trainers,
+                    "load_placement_model",
+                    return_value=torch.nn.Linear(1, 1),
+                    autospec=True,
+                ),
+                self.assertRaises(ValueError),
+            ):
+                zero_training.soup_model([p, p])
+            p_raw = pathlib.Path(tmpdir) / "raw_sd.pt"
+            torch.save({"a": torch.zeros(1)}, p_raw)
+            with (
+                mock.patch.object(
+                    zero_training.trainers,
+                    "load_placement_model",
+                    return_value=torch.nn.Linear(1, 1),
+                    autospec=True,
+                ),
+                self.assertRaises(RuntimeError),
+            ):
+                zero_training.soup_model([p_raw, p_raw])
+            # Valid 2-ckpt soup with "state_dict" wrapper
+            m_lin = torch.nn.Linear(2, 2)
+            p_ok = pathlib.Path(tmpdir) / "ok.pt"
+            torch.save({"state_dict": m_lin.state_dict()}, p_ok)
+            with mock.patch.object(
+                zero_training.trainers,
+                "load_placement_model",
+                return_value=torch.nn.Linear(2, 2),
+                autospec=True,
+            ):
+                souped = zero_training.soup_model([p_ok, p_ok], device="cpu")
+                self.assertFalse(souped.training)
+                souped_1 = zero_training.soup_model([p_ok], device="cpu")
+                self.assertFalse(souped_1.training)
+
+        self.assertEqual(
+            zero_training.group_meter_bucket(
+                _make_synthetic_chart(
+                    "p/s", meter=8, slots=np.zeros((2, 48), dtype=np.float32)
+                )
+            ),
+            "<=8",
+        )
+        self.assertEqual(
+            len(
+                zero_training.group_section_by_meter(
+                    _make_synthetic_chart(
+                        "p/s", meter=8, slots=np.zeros((2, 48), dtype=np.float32)
+                    )
+                )
+            ),
+            2,
+        )
+        # Missing group in held-out fold exercises `tuples is None: continue`
+        c_a = _make_synthetic_chart(
+            "p/a", meter=8, slots=np.zeros((2, 48), dtype=np.float32)
+        )
+        c_b = _make_synthetic_chart(
+            "p/b", meter=12, slots=np.zeros((2, 48), dtype=np.float32)
+        )
+        out_loso = zero_training.fit_loso_group_thresholds(
+            [c_a, c_b],
+            [np.zeros((2, 48)), np.zeros((2, 48))],
+            lambda ch: "g_a" if ch.song_key == "p/a" else "g_b",
+        )
+        self.assertEqual(len(out_loso), 2)
+        # 2D beat_audio raises ValueError in shift_mert_frames
+        c_2d = _make_synthetic_chart(
+            "p/s", meter=8, slots=np.zeros((2, 48), dtype=np.float32)
+        )
+        c_2d.beat_audio = np.ones((2, 4), dtype=np.float32)
+        with self.assertRaises(ValueError):
+            zero_training.shift_mert_frames(c_2d, 1)
+
+        with self.assertRaises(ValueError):
+            zero_training.soup_model([])
+        with self.assertRaises(ValueError):
+            zero_training.ensemble_probs([])
+        with self.assertRaises(ValueError):
+            zero_training.ensemble_probs([[np.zeros((2, 48))]], mode="bad")
+        with self.assertRaises(ValueError):
+            zero_training.ensemble_probs(
+                [[np.zeros((2, 48))], [np.zeros((2, 48)), np.zeros((2, 48))]]
+            )
+
+        self.assertEqual(zero_training.section_index(0).shape, (0,))
+        c = _make_synthetic_chart(
+            "p/s", meter=8, slots=np.zeros((4, 48), dtype=np.float32)
+        )
+        with self.assertRaises(ValueError):
+            zero_training.fit_loso_group_thresholds([c], [], lambda x: "g")
+        self.assertEqual(
+            zero_training.fit_loso_group_thresholds([], [], lambda x: "g"), []
+        )
+        with self.assertRaises(ValueError):
+            zero_training.fit_loso_group_thresholds(
+                [c], [np.zeros((4, 48))], lambda x: ["a"]
+            )
+        with self.assertRaises(ValueError):
+            zero_training.fit_loso_group_thresholds(
+                [c], [np.zeros((2, 48))], lambda x: "g"
+            )
+        # Empty grid defaults to [0.5]
+        res = zero_training.fit_loso_group_thresholds(
+            [c], [np.zeros((4, 48))], lambda x: "g", grid=[]
+        )
+        self.assertEqual(len(res), 1)

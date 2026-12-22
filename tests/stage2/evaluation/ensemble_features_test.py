@@ -236,3 +236,109 @@ def test_build_member_prepared_skip_dynamic_step_parity_and_shared_norms() -> No
             need_crossed_mask=False,
         )
         np.testing.assert_array_equal(aux_skip[0], aux_ref[0])
+
+
+def test_ensemble_features_aux_spec_key_and_raw_step_audio() -> None:
+    """Cover ``aux_spec_key`` with audio and raw non-pooled ``gather_step_audio_windows``."""
+    rng = np.random.default_rng(1)
+    song_aud = rng.standard_normal((200, 8)).astype(np.float32)
+    ch = datasets.SelectionChart(
+        song_key="pack/raw_aud",
+        difficulty="Challenge",
+        meter=10,
+        bpm=120.0,
+        density=4.0,
+        times_sec=np.linspace(0.1, 0.5, 4, dtype=np.float64),
+        beats=np.linspace(0.2, 1.0, 4, dtype=np.float64),
+        arrow_codes=np.ones((4,), dtype=np.int64),
+        delta_beat_prev=np.full((4,), 0.5, dtype=np.float32),
+        delta_beat_next=np.full((4,), 0.5, dtype=np.float32),
+        beat_phase=np.zeros((4,), dtype=np.float32),
+        hold_states=np.zeros((4, 4), dtype=np.float32),
+        audio_path="a.ogg",
+        _song_audio_loader=lambda: song_aud,
+    )
+    exp = config.SelectionExperimentConfig(
+        dataset=config.SelectionDatasetConfig(
+            training_index_path="idx.json",
+            audio_feature_type=constants.AUDIO_TYPE_MERT,
+            audio_radius=2,
+            context_len=6,
+        ),
+        model=config.SelectionModelConfig(
+            model_type=constants.MODEL_TYPE_ITGPT,
+            d_model=16,
+            n_heads=2,
+            n_audio_layers=1,
+            n_pre_cross_layers=1,
+            n_cross_layers=0,
+            n_post_cross_layers=0,
+            cnn_hidden=8,
+            mert_dim=8,
+            use_rvq=False,
+        ),
+        run=config.SelectionRunConfig(),
+    )
+    key = ensemble_features.aux_spec_key(exp.dataset, ch)
+    assert key[2] != 0
+    mdl = models.build_selection_model(exp).eval()
+    prepared, _, _ = ensemble_features.build_member_prepared(
+        [(mdl, exp)],
+        [[ch]],
+        real_nonempty=[0],
+        nonempty_orig=[0],
+        real_n_total=1,
+        shortest_orig=0,
+        cache_mode="auto",
+    )
+    assert len(prepared) == 1
+    # cache_mode="off" sets all_use_fast_step=False (line 245)
+    _, _, all_fast_off = ensemble_features.build_member_prepared(
+        [(mdl, exp)],
+        [[ch]],
+        real_nonempty=[0],
+        nonempty_orig=[0],
+        real_n_total=1,
+        shortest_orig=0,
+        cache_mode="off",
+    )
+    assert all_fast_off is False
+    # Different song_arr across charts covers 158->157
+    other_aud = rng.standard_normal((200, 8)).astype(np.float32)
+    ch_other = datasets.SelectionChart(
+        song_key="pack/other_aud",
+        difficulty="Challenge",
+        meter=10,
+        bpm=120.0,
+        density=4.0,
+        times_sec=np.linspace(0.1, 0.5, 4, dtype=np.float64),
+        beats=np.linspace(0.2, 1.0, 4, dtype=np.float64),
+        arrow_codes=np.ones((4,), dtype=np.int64),
+        delta_beat_prev=np.full((4,), 0.5, dtype=np.float32),
+        delta_beat_next=np.full((4,), 0.5, dtype=np.float32),
+        beat_phase=np.zeros((4,), dtype=np.float32),
+        hold_states=np.zeros((4, 4), dtype=np.float32),
+        audio_path="b.ogg",
+        _song_audio_loader=lambda: other_aud,
+    )
+    ds_acc = config.SelectionDatasetConfig(
+        training_index_path="idx.json",
+        audio_feature_type=constants.AUDIO_TYPE_MERT,
+        audio_radius=2,
+        context_len=6,
+        use_mert_accent_input=True,
+    )
+    exp_acc = config.SelectionExperimentConfig(
+        dataset=ds_acc, model=exp.model, run=exp.run
+    )
+    m_acc = models.build_selection_model(exp_acc).eval()
+    prep_acc, _, _ = ensemble_features.build_member_prepared(
+        [(m_acc, exp_acc)],
+        [[ch], [ch_other]],
+        real_nonempty=[0, 1],
+        nonempty_orig=[0, 1],
+        real_n_total=2,
+        shortest_orig=0,
+        cache_mode="auto",
+    )
+    assert len(prep_acc) == 1

@@ -157,6 +157,82 @@ class SelectionDatasetsChartTest(unittest.TestCase):
         )
         np.testing.assert_allclose(w_zero, [0.25, 0.75], atol=1e-7)
 
+    def test_roll_targets_budget_and_lru_edge_cases(self) -> None:
+        import gc
+        import io
+        import os
+        import pathlib
+        from unittest import mock
+
+        ch = _make_tiny_chart(4, with_audio=False)
+        self.assertIsNone(ch.get_mirrored_roll_targets(0))
+        rolls = np.arange(16, dtype=np.float32).reshape(4, 4)
+        ch.roll_targets = rolls
+        self.assertIs(ch.get_mirrored_roll_targets(0), rolls)
+        np.testing.assert_array_equal(
+            ch.get_mirrored_roll_targets(1), rolls[:, constants.MIRROR_PANEL_PERMS[1]]
+        )
+
+        # _host_mem_total_bytes edge cases (bad MemTotal, empty file, OSError).
+        for payload in ("MemTotal:\n", "Other: 1\n", ""):
+            chart._host_mem_total_bytes.cache_clear()
+            with mock.patch.object(
+                pathlib.Path, "open", return_value=io.StringIO(payload), autospec=True
+            ):
+                self.assertIsNone(chart._host_mem_total_bytes())
+        chart._host_mem_total_bytes.cache_clear()
+        with mock.patch.object(
+            pathlib.Path, "open", side_effect=OSError("no proc"), autospec=True
+        ):
+            self.assertIsNone(chart._host_mem_total_bytes())
+        chart._host_mem_total_bytes.cache_clear()
+
+        # _motif_v3_cache_budget_bytes env overrides and None total bytes.
+        with mock.patch.dict(os.environ, {"STEPCOVNET_MOTIF_V3_CACHE_MB": "16"}):
+            self.assertEqual(chart._motif_v3_cache_budget_bytes(), 16 * 1024 * 1024)
+        chart._host_mem_total_bytes.cache_clear()
+        with (
+            mock.patch.dict(os.environ, {"STEPCOVNET_MOTIF_V3_CACHE_MB": "notnum"}),
+            mock.patch.object(
+                pathlib.Path, "open", side_effect=OSError("no proc"), autospec=True
+            ),
+        ):
+            self.assertEqual(
+                chart._motif_v3_cache_budget_bytes(),
+                chart._MOTIF_V3_MAX_CACHE_BYTES_CEILING,
+            )
+        chart._host_mem_total_bytes.cache_clear()
+
+        # LRU record edge cases: oversized entry, overwrite same key, dead weakref,
+        # unknown touch key, and clear key absent from LRU.
+        chart._MOTIF_V3_LRU.clear()
+        chart._MOTIF_V3_LRU_BYTES = 0
+        entry = (
+            np.zeros((2, 2), dtype=np.float32),
+            np.zeros((2, 2), dtype=np.int64),
+            np.zeros((2,), dtype=np.bool_),
+        )
+        nbytes = chart._motif_v3_entry_nbytes(entry)
+        with mock.patch.dict(os.environ, {"STEPCOVNET_MOTIF_V3_CACHE_MB": "0"}):
+            chart._motif_v3_cache_record(ch, ("big",), entry)
+            self.assertEqual(ch._motif_v3_cand_cache, {})
+
+        with mock.patch.dict(
+            os.environ,
+            {"STEPCOVNET_MOTIF_V3_CACHE_MB": str(nbytes / (1024 * 1024))},
+        ):
+            dead_ch = _make_tiny_chart(2, with_audio=False)
+            chart._motif_v3_cache_record(dead_ch, ("k",), entry)
+            del dead_ch
+            gc.collect()
+            chart._motif_v3_cache_record(ch, ("k",), entry)
+            chart._motif_v3_cache_record(ch, ("k",), entry)
+            chart._motif_v3_cache_touch(ch, ("missing",))
+            ch._motif_v3_cand_cache[("orphan",)] = entry
+            chart.clear_motif_v3_cache(ch)
+        self.assertEqual(ch._motif_v3_cand_cache, {})
+        self.assertEqual(chart._MOTIF_V3_LRU_BYTES, 0)
+
 
 if __name__ == "__main__":
     unittest.main()

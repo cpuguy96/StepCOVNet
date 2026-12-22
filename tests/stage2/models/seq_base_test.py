@@ -107,6 +107,23 @@ class SelectionModelsSeqBaseTest(unittest.TestCase):
         self.assertEqual(len(out["future_logits"]), 1)
         self.assertEqual(out["future_logits"][0].shape, (bs, seq_len, 256))
 
+        # All-valid long batch + zero-length row + encode_biaudio_context with step_audio.
+        all_valid = torch.ones(bs, seq_len, dtype=torch.bool)
+        pos_all = m._slice_audio_pos(
+            m.audio_pos, seq_len, all_valid, dtype=torch.float32
+        )
+        self.assertEqual(pos_all.shape, (1, seq_len, 16))
+        one_empty = torch.zeros(bs, seq_len, dtype=torch.bool)
+        one_empty[0, :3] = True
+        pos_emp = m._slice_audio_pos(
+            m.audio_pos, seq_len, one_empty, dtype=torch.float32
+        )
+        self.assertEqual(pos_emp.shape, (bs, seq_len, 16))
+        bi_from_audio = m.encode_biaudio_context(
+            aux, step_audio=step_audio, valid_mask=all_valid
+        )
+        self.assertEqual(bi_from_audio.shape, (bs, seq_len, 16))
+
 
 if __name__ == "__main__":
     unittest.main()

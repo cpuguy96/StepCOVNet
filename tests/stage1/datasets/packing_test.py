@@ -41,3 +41,141 @@ def test_resolve_stage1_pad_align_across_families() -> None:
         constants.MODEL_ARCH_SUBBEAT_UNET_BIGRU,
     ):
         assert packing.resolve_stage1_pad_align(arch) == 32
+
+
+def test_pad_length_bucket_ceiling_and_subslot_edge_cases() -> None:
+    import numpy as np
+
+    from stepcovnet.dataset_prep import models as prep_models
+    from stepcovnet.slot48 import datasets as ddcl_datasets
+
+    assert packing.pad_length(100, 1024, pad_buckets=[16, 32]) == 32
+    assert packing.pad_length(100, 1024, pad_buckets=[0]) == 128
+
+    slots = np.zeros((4, 48), dtype=np.float32)
+    base = ddcl_datasets.DdclChart(
+        song_key="p/s",
+        difficulty="easy",
+        meter=5,
+        beat_audio=np.zeros((4, 4, 4), dtype=np.float16),
+        stream=np.full((4, 2), 120.0, dtype=np.float32),
+        slots=slots,
+        memlen=0,
+        offset_sec=0.0,
+        bpm_segments=(prep_models.BpmSegment(start_beat=0.0, bpm=120.0),),
+        gt_times_sec=np.array([100.0], dtype=np.float64),  # out of range
+    )
+    assert packing.compute_subslot_offset_targets(base).sum() == 0.0
+
+    # In-range onset on inactive slot (pos_mask all False)
+    inactive = ddcl_datasets.DdclChart(
+        song_key="p/s2",
+        difficulty="easy",
+        meter=5,
+        beat_audio=np.zeros((4, 4, 4), dtype=np.float16),
+        stream=np.full((4, 2), 120.0, dtype=np.float32),
+        slots=slots,
+        memlen=0,
+        offset_sec=0.0,
+        bpm_segments=(prep_models.BpmSegment(start_beat=0.0, bpm=120.0),),
+        gt_times_sec=np.array([0.0], dtype=np.float64),
+    )
+    assert packing.compute_subslot_offset_targets(inactive).sum() == 0.0
+
+    # Empty beats returned from times_to_beats_array
+    from unittest import mock
+
+    with mock.patch.object(
+        packing.ddcl_slots,
+        "times_to_beats_array",
+        return_value=np.empty((0,), dtype=np.float64),
+        autospec=True,
+    ):
+        assert packing.compute_subslot_offset_targets(inactive).sum() == 0.0
+
+
+def test_pack_charts_validation_optional_sidecars_and_errors() -> None:
+    import concurrent.futures
+    import dataclasses
+
+    import numpy as np
+    import torch
+
+    from stepcovnet.slot48 import datasets as ddcl_datasets
+
+    base = ddcl_datasets.DdclChart(
+        song_key="p/a",
+        difficulty="hard",
+        meter=8,
+        beat_audio=np.ones((4, 4, 4), dtype=np.float16),
+        stream=np.full((4, 2), 120.0, dtype=np.float32),
+        slots=np.zeros((4, 48), dtype=np.float32),
+        memlen=0,
+    )
+    with pytest.raises(ValueError, match="charts must be non-empty"):
+        packing.pack_charts_numpy([], max_beats=64)
+    with pytest.raises(ValueError, match="difficulty_source"):
+        packing.pack_charts_numpy([base], max_beats=64, difficulty_source="bad")
+    with pytest.raises(ValueError, match="teacher_probs length"):
+        packing.pack_charts_numpy([base], max_beats=64, teacher_probs=[])
+
+    zero_ch = dataclasses.replace(
+        base,
+        beat_audio=np.empty((0, 4, 4), dtype=np.float16),
+        stream=np.empty((0, 2), dtype=np.float32),
+        slots=np.empty((0, 48), dtype=np.float32),
+    )
+    tr_ok = np.ones((4, 4, 3), dtype=np.float32)
+    tr_empty = np.empty((0, 4, 3), dtype=np.float32)
+    sb_ok = np.ones((4, 5), dtype=np.float32)
+    sb_empty = np.empty((0, 5), dtype=np.float32)
+    hd_ok = np.full((4, 48), 2, dtype=np.int64)
+    c_full = dataclasses.replace(
+        base,
+        transient_features=tr_ok,
+        struct_bar=sb_ok,
+        hold_dur_slots=hd_ok,
+    )
+    c_empty_sc = dataclasses.replace(
+        base,
+        transient_features=tr_empty,
+        struct_bar=sb_empty,
+    )
+    inp, _, _, hold_t = packing.pack_charts_numpy(
+        [c_full, c_empty_sc, zero_ch],
+        max_beats=64,
+        include_hold_targets=True,
+        include_hold_context_targets=True,
+        include_hold_dur_targets=True,
+        teacher_probs=[None, np.empty((0, 48), dtype=np.float16), None],
+    )
+    assert "_hold_dur_targets" in inp
+    assert hold_t.shape[-1] == 4
+    assert int(inp["_hold_dur_targets"][0, 0, 0]) == 2
+
+    # struct_bar shape mismatch
+    c_bad_sb = dataclasses.replace(base, struct_bar=np.ones((4, 7), dtype=np.float32))
+    with pytest.raises(ValueError, match="struct_bar shape"):
+        packing.pack_charts_numpy([c_full, c_bad_sb], max_beats=64)
+
+    # Parallel audio copy with a 0-beat chart and a full-length chart
+    c_big1 = dataclasses.replace(
+        base, beat_audio=np.ones((64, 48, 3072), dtype=np.float16)
+    )
+    c_big0 = dataclasses.replace(
+        base,
+        beat_audio=np.empty((0, 48, 3072), dtype=np.float16),
+        stream=np.empty((0, 2), dtype=np.float32),
+        slots=np.empty((0, 48), dtype=np.float32),
+    )
+    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+        par_inp, _, _ = packing.pack_charts_numpy(
+            [c_big1, c_big0], max_beats=64, padded_beats=64, copy_executor=pool
+        )
+    assert par_inp["audio"].shape == (2, 64, 48, 3072)
+
+    # Non-contiguous tensor audio_buffer falls through cleanly
+    nc_buf = torch.zeros((4, 16), dtype=torch.uint8).t()
+    assert not nc_buf.is_contiguous()
+    inp_t, _, _ = packing.pack_charts_tensors([base], max_beats=64, audio_buffer=nc_buf)
+    assert inp_t["audio"].shape == (1, 64, 4, 4)

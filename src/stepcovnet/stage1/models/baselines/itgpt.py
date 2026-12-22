@@ -364,8 +364,8 @@ class ItgptPlacementModel(nn.Module):
         if self.subslot_offset_head:
             self.offset_head = nn.Linear(self.d_model, constants.N_SLOTS)
             nn.init.zeros_(self.offset_head.weight)
-            if self.offset_head.bias is not None:
-                nn.init.zeros_(self.offset_head.bias)
+            assert self.offset_head.bias is not None
+            nn.init.zeros_(self.offset_head.bias)
 
     def encode_audio_prefix(
         self, inputs: dict[str, torch.Tensor]

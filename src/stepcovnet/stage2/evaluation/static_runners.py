@@ -29,9 +29,12 @@ def inductor_freezing_context() -> Iterator[None]:
         dynamo_cfg.config.accumulated_cache_size_limit = max(
             256, int(dynamo_cfg.config.accumulated_cache_size_limit)
         )
-        with inductor_config.patch(freezing=False, fx_graph_cache=True):
-            yield
+        patch_cm: contextlib.AbstractContextManager[Any] = inductor_config.patch(
+            freezing=False, fx_graph_cache=True
+        )
     except Exception:  # noqa: BLE001
+        patch_cm = contextlib.nullcontext()
+    with patch_cm:
         yield
 
 

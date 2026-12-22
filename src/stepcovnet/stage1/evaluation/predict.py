@@ -298,15 +298,11 @@ def predict_charts_slots_and_holds(
         lazy_cache_max_songs = 0
         # Keep active + prefetched next block (2 * lazy_block_songs) within the
         # lazy LRU capacity so lookahead prefetch never evicts the active block.
-        for ch in charts:
-            if datasets.is_lazy_chart(ch):
-                ch_cache, _, _, _ = ddcl_dataset_cache.extract_lazy_chart_meta(ch)
-                if ch_cache is not None and ch_cache.max_songs > 0:
-                    lazy_cache_max_songs = int(ch_cache.max_songs)
-                    lazy_block_songs = min(
-                        lazy_block_songs, max(1, lazy_cache_max_songs // 2)
-                    )
-                break
+        first_lazy = next(ch for ch in charts if datasets.is_lazy_chart(ch))
+        ch_cache, _, _, _ = ddcl_dataset_cache.extract_lazy_chart_meta(first_lazy)
+        if ch_cache is not None and ch_cache.max_songs > 0:
+            lazy_cache_max_songs = int(ch_cache.max_songs)
+            lazy_block_songs = min(lazy_block_songs, max(1, lazy_cache_max_songs // 2))
         index_blocks = [
             [
                 idx

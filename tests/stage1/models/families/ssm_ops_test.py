@@ -38,6 +38,45 @@ class SsmOpsTest(unittest.TestCase):
         )
         self.assertEqual(tuple(out.shape), (1, 6, 16))
 
+        # Cover seq_len==0, valid_mask=None, 3D a_log, 2D d_skip, num_chunks==1
+        empty_u = torch.empty(1, 0, 8)
+        self.assertEqual(
+            ssm_ops.selective_ssm_recurrent_ref(
+                empty_u,
+                empty_u,
+                a_log,
+                torch.empty(1, 0, 4),
+                torch.empty(1, 0, 4),
+                d_skip,
+            ).shape[1],
+            0,
+        )
+        self.assertEqual(
+            ssm_ops.chunked_diagonal_ssm_scan(
+                empty_u,
+                empty_u,
+                a_log,
+                torch.empty(1, 0, 4),
+                torch.empty(1, 0, 4),
+                d_skip,
+            ).shape[1],
+            0,
+        )
+        y_3d = ssm_ops.selective_ssm_recurrent_ref(
+            u, delta, a_log.unsqueeze(0), b_in, c_out, d_skip.unsqueeze(0)
+        )
+        y_3d_c = ssm_ops.chunked_diagonal_ssm_scan(
+            u, delta, a_log.unsqueeze(0), b_in, c_out, d_skip.unsqueeze(0), chunk_size=8
+        )
+        self.assertTrue(torch.allclose(y_3d, y_3d_c, atol=1e-4))
+        empty_x = torch.empty(1, 0, 16)
+        self.assertEqual(fwd(empty_x).shape[1], 0)
+        ef, eb = ssm_ops.bidirectional_selective_ssm_forward(fwd, bwd, empty_x)
+        self.assertEqual(ef.shape[1], 0)
+        self.assertEqual(eb.shape[1], 0)
+        # Non-empty valid_mask=None covers _prep/_finish_output mask-free branches
+        self.assertEqual(tuple(fwd(torch.randn(1, 4, 16)).shape), (1, 4, 16))
+
 
 if __name__ == "__main__":
     unittest.main()

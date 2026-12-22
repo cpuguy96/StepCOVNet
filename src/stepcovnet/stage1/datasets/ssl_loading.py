@@ -521,14 +521,12 @@ def load_split_charts(
                         c.transient_features = shared_combined[: c.n_beats]
                 else:
                     only_tr = shared_tr if shared_tr is not None else shared_stems
-                    if only_tr is not None:
-                        only_tr.setflags(write=False)
-                        for c in group_charts:
-                            c.transient_features = (
-                                ddcl_datasets._slice_or_pad_transient(
-                                    only_tr, c.n_beats
-                                )
-                            )
+                    assert only_tr is not None
+                    only_tr.setflags(write=False)
+                    for c in group_charts:
+                        c.transient_features = ddcl_datasets._slice_or_pad_transient(
+                            only_tr, c.n_beats
+                        )
 
             if has_struct_bar:
                 shared_sb = ddcl_structure.load_struct_bar_features(

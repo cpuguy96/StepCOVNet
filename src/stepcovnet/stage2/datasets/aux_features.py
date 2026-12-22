@@ -402,9 +402,8 @@ def apply_tempo_octave_to_aux(
         col += constants.MERT_ACCENT_DIM
     if dataset_config.use_motif_input:
         m_dim = int(dataset_config.motif_feature_dim)
-        if m_dim >= 3:
-            v1 = out[:, col] > 0.5
-            out[:, col + 2], _ = _rescale_log1p_lag(out[:, col + 2], v1, sc)
+        v1 = out[:, col] > 0.5
+        out[:, col + 2], _ = _rescale_log1p_lag(out[:, col + 2], v1, sc)
         if m_dim >= 48:
             v2 = out[:, col + 44] > 0.5
             out[:, col + 47], _ = _rescale_log1p_lag(out[:, col + 47], v2, sc)
@@ -592,14 +591,14 @@ def precompute_selection_aux(
         for chart in charts:
             for mode in modes:
                 chart.get_mirrored_arrow_codes(mode)
-        if cache_key is not None:
-            elapsed = time.monotonic() - t_start
-            print(
-                f"[selection_aux] cache HIT (key={cache_key[:12]}, "
-                f"charts={len(charts)}, steps={total_steps}, "
-                f"pooled={need_pooled}, {elapsed:.2f}s)",
-                flush=True,
-            )
+        assert cache_key is not None
+        elapsed = time.monotonic() - t_start
+        print(
+            f"[selection_aux] cache HIT (key={cache_key[:12]}, "
+            f"charts={len(charts)}, steps={total_steps}, "
+            f"pooled={need_pooled}, {elapsed:.2f}s)",
+            flush=True,
+        )
     else:
         groups_by_song: dict[str, list[chart_mod.SelectionChart]] = {}
         for chart in charts:

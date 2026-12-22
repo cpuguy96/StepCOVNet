@@ -853,5 +853,192 @@ class SelectionDatasetsAuxFeaturesTest(unittest.TestCase):
             self.assertNotEqual(key_after, key_before)
 
 
+def test_aux_features_tempo_octave_and_precompute_edge_cases() -> None:
+    from stepcovnet.stage2.datasets import chart as chart_mod
+
+    n = 6
+    ch = chart_mod.SelectionChart(
+        song_key="b/s",
+        difficulty="hard",
+        meter=8,
+        bpm=120.0,
+        density=2.0,
+        times_sec=np.linspace(0.0, 2.5, n, dtype=np.float64),
+        beats=np.linspace(0.0, 5.0, n, dtype=np.float64),
+        arrow_codes=np.array([1, 4, 16, 64, 1, 4], dtype=np.int64),
+        delta_beat_prev=np.full(n, 1.0, dtype=np.float32),
+        delta_beat_next=np.full(n, 1.0, dtype=np.float32),
+        beat_phase=np.zeros(n, dtype=np.float32),
+        hold_states=np.zeros((n, 4), dtype=np.float32),
+        audio_path="",
+    )
+    ds_cfg = config.SelectionDatasetConfig(
+        training_index_path="idx.json",
+        audio_feature_type="none",
+        tempo_octave_aug_prob=1.0,
+        tempo_octave_half_min_bpm=100.0,
+        tempo_octave_double_max_bpm=160.0,
+        use_beat_phase=True,
+        use_hold_state_input=True,
+        use_panel_recency_input=True,
+        use_difficulty_input=True,
+        use_density_input=True,
+        use_mert_accent_input=False,
+        use_motif_input=True,
+        motif_version=3,
+        motif_top_k=2,
+        use_foot_stance_input=True,
+        use_sustain_to_next_input=False,
+        use_future_rhythm_lookahead=True,
+    )
+    rng = np.random.default_rng(0)
+    assert (
+        aux_features.sample_tempo_octave_scale(
+            120.0, dataclasses.replace(ds_cfg, tempo_octave_aug_prob=0.0), rng
+        )
+        == 1.0
+    )
+    assert aux_features.sample_tempo_octave_scale(0.0, ds_cfg, rng) == 1.0
+    assert aux_features.sample_tempo_octave_scale(120.0, ds_cfg, rng) in (0.5, 2.0)
+    assert aux_features.sample_tempo_octave_scale(220.0, ds_cfg, rng) == 0.5
+    assert aux_features.sample_tempo_octave_scale(80.0, ds_cfg, rng) == 2.0
+    ds_narrow = dataclasses.replace(
+        ds_cfg, tempo_octave_half_min_bpm=300.0, tempo_octave_double_max_bpm=50.0
+    )
+    assert aux_features.sample_tempo_octave_scale(120.0, ds_narrow, rng) == 1.0
+
+    cf_empty = np.empty((0, 2, 59), dtype=np.float32)
+    assert aux_features.apply_tempo_octave_to_motif_v3(cf_empty, scale=2.0).size == 0
+    cf = np.ones((2, 2, 59), dtype=np.float32) * 0.5
+    assert aux_features.apply_tempo_octave_to_motif_v3(cf, scale=0.5).shape == cf.shape
+
+    aux_in = aux_features.build_aux_features(ch, ds_cfg)
+    assert (
+        aux_features.apply_tempo_octave_to_aux(aux_in, ch, ds_cfg, scale=1.0) is aux_in
+    )
+    assert (
+        aux_features.apply_tempo_octave_to_aux(aux_in, ch, ds_cfg, scale=2.0).shape
+        == aux_in.shape
+    )
+
+    assert aux_features._compute_group_frame_norms(None, [ch]) is None
+    assert aux_features._compute_group_frame_norms(np.zeros((0, 4)), [ch]) is None
+    assert (
+        aux_features._compute_group_frame_norms(
+            np.ones((20, 4), dtype=np.float32), [ch]
+        )
+        is not None
+    )
+    ch0 = dataclasses.replace(
+        ch,
+        times_sec=np.empty(0, dtype=np.float64),
+        beats=np.empty(0, dtype=np.float64),
+        arrow_codes=np.empty(0, dtype=np.int64),
+    )
+    assert (
+        aux_features._compute_group_frame_norms(
+            np.ones((500, 4), dtype=np.float32), [ch0]
+        )
+        is None
+    )
+    assert (
+        aux_features._compute_group_frame_norms(
+            np.ones((500, 4), dtype=np.float32), [ch]
+        )
+        is not None
+    )
+
+    aux_features.precompute_selection_aux([ch], ds_cfg, num_workers=1)
+    assert ch._aux_cache
+    # skip_dynamic_cols=True hits already-cached full base_key.
+    assert aux_features.build_aux_features(
+        ch, ds_cfg, skip_dynamic_cols=True
+    ) is aux_features.build_aux_features(ch, ds_cfg, skip_dynamic_cols=False)
+    # apply_tempo_octave_to_motif_v3 with 55 cols (no rhythm context col 58).
+    cf55 = np.ones((2, 2, 55), dtype=np.float32) * 0.5
+    assert aux_features.apply_tempo_octave_to_motif_v3(cf55, scale=2.0).shape == (
+        2,
+        2,
+        55,
+    )
+    # apply_tempo_octave_to_aux with minimal flags and motif_version=1 (m_dim < 48).
+    ds_v1 = dataclasses.replace(
+        ds_cfg,
+        use_beat_phase=False,
+        use_motif_input=True,
+        motif_version=1,
+        motif_top_k=1,
+        use_foot_stance_input=False,
+        use_future_rhythm_lookahead=False,
+    )
+    a_v1 = aux_features.build_aux_features(ch, ds_v1)
+    assert (
+        aux_features.apply_tempo_octave_to_aux(a_v1, ch, ds_v1, scale=2.0).shape
+        == a_v1.shape
+    )
+    ds_no_m = dataclasses.replace(
+        ds_cfg,
+        use_beat_phase=False,
+        use_motif_input=False,
+    )
+    a_nm = aux_features.build_aux_features(ch, ds_no_m)
+    assert (
+        aux_features.apply_tempo_octave_to_aux(a_nm, ch, ds_no_m, scale=2.0).shape
+        == a_nm.shape
+    )
+    # precompute_selection_aux with num_workers=0, radius=0, v3_cap auto, and already-cached chart.
+    song_aud = np.ones((100, 4), dtype=np.float32)
+    ch_m = dataclasses.replace(
+        ch,
+        _song_audio_loader=lambda: song_aud,
+    )
+    ds_m = dataclasses.replace(
+        ds_cfg,
+        audio_feature_type="mert",
+        audio_radius=0,
+        use_mert_accent_input=False,
+        use_sustain_to_next_input=False,
+        use_motif_input=True,
+        motif_version=3,
+    )
+    with mock.patch.dict(os.environ, {aux_disk_cache.AUX_CACHE_ENV_VAR: "0"}):
+        aux_features.precompute_selection_aux(
+            [ch_m],
+            ds_m,
+            max_aux_cache_bytes=0,
+            max_v3_cache_bytes=None,
+            include_ddcl_mert_pooled=True,
+            num_workers=0,
+        )
+        # Second call hits already-cached chart skip path + pure non-audio early return.
+        aux_features.precompute_selection_aux(
+            [ch_m],
+            ds_m,
+            max_aux_cache_bytes=0,
+            max_v3_cache_bytes=None,
+            include_ddcl_mert_pooled=True,
+            num_workers=0,
+        )
+        # One cached + one uncached chart in same song hits line 728 skip branch.
+        ch_m2 = dataclasses.replace(ch_m, difficulty="easy")
+        aux_features.precompute_selection_aux(
+            [ch_m, ch_m2],
+            ds_m,
+            max_aux_cache_bytes=0,
+            max_v3_cache_bytes=0,
+            include_ddcl_mert_pooled=True,
+            num_workers=1,
+        )
+        # Pure non-audio config hits need_any_audio=False early return (line 632).
+        ds_pure = dataclasses.replace(
+            ds_cfg,
+            audio_feature_type="none",
+            use_mert_accent_input=False,
+            use_sustain_to_next_input=False,
+            use_motif_input=False,
+        )
+        aux_features.precompute_selection_aux([ch], ds_pure, num_workers=1)
+
+
 if __name__ == "__main__":
     unittest.main()

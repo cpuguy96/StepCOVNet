@@ -769,6 +769,23 @@ class ExposureBiasHoldLossTest(unittest.TestCase):
             self.assertTrue(np.isfinite(summary["best_val_loss"]))
             self.assertEqual(summary["epochs_completed"], 2)
 
+    def test_hold_losses_reject_non_positive_pos_weight(self) -> None:
+        panel_lp = torch.zeros((1, 4, 4))
+        panel_t = torch.zeros((1, 4), dtype=torch.long)
+        hold_p = torch.zeros((1, 4))
+        valid_f = torch.ones((1,))
+        with self.assertRaisesRegex(ValueError, "pos_weight"):
+            hold_losses.selection_hold_end_active_loss_from_panel_lp(
+                panel_lp, panel_t, hold_p, valid_f, pos_weight=0.0
+            )
+        with self.assertRaisesRegex(ValueError, "pos_weight"):
+            hold_losses.selection_roll_bce_loss(
+                torch.zeros((1, 4)),
+                torch.zeros((1,), dtype=torch.long),
+                torch.zeros((1, 4)),
+                pos_weight=0.0,
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -568,3 +568,93 @@ def test_deltanet_fla_capability_gate_and_fallback(
     assert deltanet._FLA_RUNTIME_DISABLED is True
     assert out_fb.shape == q.shape
     assert torch.isfinite(out_fb).all()
+
+
+def test_deltanet_optional_fla_import_guard_and_edge_paths(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Exercise optional fla ImportError, CUDA shmem cache, compiled hooks, and edges."""
+    import builtins
+    import importlib.util
+    import types
+
+    # 1. Optional `fla` ImportError branch via scoped builtins.__import__ guard.
+
+    orig_import = builtins.__import__
+
+    def _no_fla_import(name: str, *args: object, **kwargs: object) -> object:
+        if name == "fla" or name.startswith("fla."):
+            raise ImportError("simulated missing fla")
+        return orig_import(name, *args, **kwargs)  # type: ignore[arg-type]
+
+    tmp_name = "_stepcovnet_deltanet_no_fla_probe"
+    builtins.__import__ = _no_fla_import  # type: ignore[assignment]
+    try:
+        spec = importlib.util.spec_from_file_location(tmp_name, deltanet.__file__)
+        assert spec is not None and spec.loader is not None
+        probe_mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(probe_mod)
+        assert probe_mod._fla_gated_delta_rule is None
+    finally:
+        builtins.__import__ = orig_import
+
+    # 2. _cuda_shared_memory_per_block cache miss, hit, and exception fallback.
+    orig_shmem_cache = deltanet._CUDA_SHARED_MEM_CACHE
+    deltanet._CUDA_SHARED_MEM_CACHE = {}
+    try:
+        fake_props = types.SimpleNamespace(shared_memory_per_block_optin=98304)
+        monkeypatch.setattr(
+            torch.cuda, "get_device_properties", lambda _idx: fake_props
+        )
+        dev0 = torch.device("cuda", 0)
+        assert deltanet._cuda_shared_memory_per_block(dev0) == 98304
+        assert deltanet._cuda_shared_memory_per_block(dev0) == 98304
+
+        def _boom(_idx: int) -> object:
+            raise RuntimeError("no cuda")
+
+        monkeypatch.setattr(torch.cuda, "get_device_properties", _boom)
+        assert deltanet._cuda_shared_memory_per_block(torch.device("cuda", 1)) == 0
+    finally:
+        deltanet._CUDA_SHARED_MEM_CACHE = orig_shmem_cache
+
+    # 3. _resolve_tc_dtype under fp32 autocast falls through to input dtype check.
+    q_f32 = torch.randn(1, 2, 4, 8, dtype=torch.float32)
+    monkeypatch.setattr(torch, "is_autocast_enabled", lambda _dev=None: True)
+    monkeypatch.setattr(torch, "get_autocast_dtype", lambda _dev=None: torch.float32)
+    assert deltanet._resolve_tc_dtype(q_f32, q_f32) == ("cpu", torch.float32)
+    monkeypatch.undo()
+
+    # 4. _block_unitriangular_inv c <= 1 and _chunked_wy_deltanet_scan seq_len == 0.
+    eye1 = deltanet._block_unitriangular_inv(torch.zeros(1, 1, 1))
+    assert torch.equal(eye1, torch.ones(1, 1, 1))
+    empty_out = deltanet._chunked_wy_deltanet_scan(
+        torch.empty(1, 2, 0, 4),
+        torch.empty(1, 2, 0, 4),
+        torch.empty(1, 2, 0, 4),
+        torch.empty(1, 2, 0),
+        torch.empty(1, 2, 0),
+        chunk_size=4,
+    )
+    assert empty_out.shape == (1, 2, 0, 4)
+
+    # 5. Constructor divisibility validation.
+    with pytest.raises(ValueError, match="divisible by n_heads"):
+        deltanet.ChunkedGatedDeltaNet(d_model=10, n_heads=4)
+
+    # 6. Compiled prep / finish_output / scan dispatch branches.
+    layer = deltanet.ChunkedGatedDeltaNet(d_model=16, n_heads=2, chunk_size=4)
+    orig_disabled = deltanet._FLA_RUNTIME_DISABLED
+    deltanet._FLA_RUNTIME_DISABLED = True
+    layer._compiled_prep = layer._prep_impl
+    layer._compiled_finish_output = layer._finish_output_impl
+    layer._compiled_scan = deltanet._chunked_wy_deltanet_scan
+    try:
+        x_c = torch.randn(2, 6, 16)
+        out_c = layer(x_c, valid_mask=torch.ones(2, 6, dtype=torch.bool))
+        assert out_c.shape == (2, 6, 16)
+    finally:
+        deltanet._FLA_RUNTIME_DISABLED = orig_disabled
+        layer._compiled_prep = None
+        layer._compiled_finish_output = None
+        layer._compiled_scan = None

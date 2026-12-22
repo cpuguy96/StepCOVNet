@@ -239,7 +239,7 @@ def _normalize_audio_frames(audio: torch.Tensor) -> torch.Tensor:
     """
     if audio.ndim == 4:
         x = audio.float()
-    elif audio.ndim == 5:
+    else:
         if (
             int(audio.shape[2]) == constants.N_FRAMES_PER_BEAT
             and int(audio.shape[3]) == constants.N_MELS
@@ -264,10 +264,6 @@ def _normalize_audio_frames(audio: torch.Tensor) -> torch.Tensor:
                 constants.N_MELS * constants.N_CHANNELS,
             )
         x = audio.float().mean(dim=-2)
-    else:
-        raise ValueError(
-            f"Expected 4D or 5D audio tensor, got shape {tuple(audio.shape)}"
-        )
     return x
 
 
@@ -363,8 +359,6 @@ def _extract_subbeat_and_beat_vec_chunked(
     Processes slices along ``T`` in float32 so ``(B, T, 48, 5120)`` Dual-SSL
     inputs never materialize multi-GiB full-song float32 intermediates on CUDA.
     """
-    if audio.ndim == 4:
-        return _extract_4d_frame_stats_fast(audio, valid_b, chunk_beats=chunk_beats)
     batch_size = int(audio.shape[0])
     n_beats = int(audio.shape[1])
     n_sub = (

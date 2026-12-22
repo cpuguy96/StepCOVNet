@@ -56,3 +56,51 @@ def test_rope_primitives_and_static_kv_step_parity() -> None:
         )
         step_shared.append(y_t)
     assert torch.equal(cat_out, torch.cat(step_shared, dim=1))
+
+
+def test_rope_cuda_fp16_layernorm_empty_and_valid_mask_branches() -> None:
+    """Cover simulated CUDA fp16 LayerNorm, empty inv_freq, validation, empty seq, valid_mask."""
+    import pytest
+
+    class _FakeCudaTagTensor(torch.Tensor):
+        @property
+        def device(self) -> torch.device:  # type: ignore[override]
+            return torch.device("cuda", 0)
+
+        @classmethod
+        def __torch_function__(cls, func, types, args=(), kwargs=None):  # type: ignore[no-untyped-def]
+            del types
+            raw_args = tuple(
+                a.as_subclass(torch.Tensor) if isinstance(a, cls) else a for a in args
+            )
+            raw_kw = {
+                k: (v.as_subclass(torch.Tensor) if isinstance(v, cls) else v)
+                for k, v in (kwargs or {}).items()
+            }
+            return func(*raw_args, **raw_kw)
+
+    ln_f16 = k4_itgpt_rope.Bf16SafeLayerNorm(8).half()
+    x_f16 = torch.randn(1, 2, 8, dtype=torch.float16)
+    y_f16 = ln_f16(x_f16.as_subclass(_FakeCudaTagTensor))
+    assert y_f16.dtype == torch.float16
+    assert torch.isfinite(y_f16).all()
+
+    empty_inv = torch.empty(0)
+    x_noop = torch.randn(1, 2, 3, 4)
+    assert torch.equal(k4_itgpt_rope.apply_rope(x_noop, empty_inv), x_noop)
+    assert torch.equal(k4_itgpt_rope.apply_rope_at_pos(x_noop, empty_inv, 0), x_noop)
+
+    with pytest.raises(ValueError, match="divisible by n_heads"):
+        k4_itgpt_rope.K4RoPECausalSelfAttention(10, 4)
+
+    attn = k4_itgpt_rope.K4RoPECausalSelfAttention(16, 4, dropout=0.0).eval()
+    x4_empty = torch.empty(2, 0, 4, 16)
+    assert attn(x4_empty).shape == (2, 0, 4, 16)
+    x3_empty = torch.empty(2, 0, 16)
+    assert attn(x3_empty).shape == (2, 0, 16)
+
+    vm = torch.tensor([[True, True, False], [True, False, False]])
+    x4 = torch.randn(2, 3, 4, 16)
+    assert attn(x4, valid_mask=vm).shape == (2, 3, 4, 16)
+    x3 = torch.randn(2, 3, 16)
+    assert attn(x3, valid_mask=vm).shape == (2, 3, 16)

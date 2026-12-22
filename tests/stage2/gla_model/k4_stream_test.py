@@ -95,6 +95,36 @@ class SelectionGlaK4StreamTest(unittest.TestCase):
         sliced = m.slice_freerun_cache(cache, 1)
         self.assertEqual(sliced["audio_ctx"].shape[0], 1)
 
+        # Cross-attention without relative position bias (use_aligned_audio_fusion=False).
+        m_no_rp = k4_stream.K4StreamGlaSelectionModel(
+            aux_dim=6,
+            audio_feature_type="mert",
+            context_len=8,
+            audio_radius=2,
+            d_model=16,
+            n_heads=2,
+            stream_heads=2,
+            n_layers=2,
+            n_audio_layers=1,
+            window_size=4,
+            gla_chunk_size=4,
+            local_every=2,
+            ff_mult=2,
+            cnn_hidden=8,
+            dropout=0.0,
+            audio_dropout=0.0,
+            use_rvq=False,
+            use_aligned_audio_fusion=False,
+            mert_dim=8,
+            k4_gla_cross_every=1,
+        ).eval()
+        out_nr = m_no_rp(
+            torch.randint(0, 256, (1, 4)),
+            torch.rand(1, 4, 6),
+            step_audio=torch.randn(1, 4, 5, 8),
+        )
+        self.assertEqual(out_nr["logits"].shape, (1, 4, 256))
+
     def test_k4_stream_gla_roll_logits_forward_step_parity(self) -> None:
         torch.manual_seed(53)
         m = k4_stream.K4StreamGlaSelectionModel(
@@ -156,6 +186,66 @@ class SelectionGlaK4StreamTest(unittest.TestCase):
         torch.testing.assert_close(
             torch.cat(step_rolls, dim=1), out["roll_logits"], atol=1e-4, rtol=1e-4
         )
+
+    def test_k4_stream_gla_invalid_d_model_raises(self) -> None:
+        with self.assertRaises(ValueError):
+            k4_stream.K4StreamGlaSelectionModel(
+                aux_dim=6, audio_feature_type="none", d_model=14
+            )
+
+    def test_k4_stream_gla_minimal_no_cross_and_empty_seq(self) -> None:
+        m = k4_stream.K4StreamGlaSelectionModel(
+            aux_dim=6,
+            audio_feature_type="mert",
+            context_len=8,
+            audio_radius=2,
+            d_model=16,
+            n_heads=2,
+            stream_heads=2,
+            n_layers=1,
+            n_audio_layers=1,
+            window_size=4,
+            gla_chunk_size=4,
+            local_every=1,
+            ff_mult=2,
+            dropout=0.0,
+            use_rvq=False,
+            use_aligned_audio_fusion=False,
+            use_factored_step_input=False,
+            use_aux_head_skip=False,
+            mert_dim=8,
+            use_motif_v3_attention=True,
+            use_motif_v3_pointer_copy=True,
+            motif_v3_dim=8,
+            motif_v3_cand_dim=16,
+            k4_gla_cross_every=4,
+        ).eval()
+        m.bag_proj = None
+        m.step_pos = None
+        aux = torch.rand(1, 2, 6)
+        toks = torch.randint(0, 256, (1, 2))
+        actx = torch.randn(1, 2, 16)
+        out = m(
+            toks,
+            aux,
+            audio_ctx=actx,
+            motif_cand_feats=torch.randn(1, 2, 2, 16),
+            motif_cand_targets=None,
+            motif_cand_valid=None,
+            return_future=False,
+        )
+        self.assertEqual(out["logits"].shape, (1, 2, 256))
+        self.assertEqual(
+            m(
+                torch.empty(1, 0, dtype=torch.long),
+                torch.empty(1, 0, 6),
+                audio_ctx=torch.empty(1, 0, 16),
+            )["logits"].shape,
+            (1, 0, 256),
+        )
+        c = m.init_freerun_cache(aux, audio_ctx=actx, max_steps=2, static_cache=False)
+        so, _ = m.forward_step(toks[:, 0], aux[:, 0], c, step_idx=0)
+        self.assertEqual(so["logits"].shape, (1, 1, 256))
 
 
 if __name__ == "__main__":

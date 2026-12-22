@@ -138,3 +138,163 @@ def test_compute_ece_15bin_matches_reference_and_rollback_guard() -> None:
     )
     assert not bad
     assert set(reasons) == {"delta_ece", "delta_nll", "hold_viol"}
+
+
+def test_rloo_rollout_audio_chunk_batch_and_edge_cases() -> None:
+    from unittest import mock
+
+    from stepcovnet.stage2 import config, datasets
+
+    model = _build_tiny_model("k4_itgpt")
+    with pytest.raises(ValueError, match="group_size"):
+        rloo_rollout.sample_legal_rollouts(model, torch.randn(1, 4, 8), group_size=0)
+
+    # score_rollout_rewards with 2D valid, numpy beats/times, and all-masked row.
+    acts = torch.tensor([[[1, 4]], [[1, 4]]], dtype=torch.long)
+    tgts = torch.tensor([[1, 4], [-100, -100]], dtype=torch.long)
+    vm_2d = torch.ones((2, 2), dtype=torch.bool)
+    rew = rloo_rollout.score_rollout_rewards(
+        acts,
+        tgts,
+        np.array([[0.0, 0.5], [0.0, 0.5]], dtype=np.float64),
+        np.array([[0.0, 0.25], [0.0, 0.25]], dtype=np.float64),
+        vm_2d,
+    )
+    assert rew.shape == (2, 1)
+    assert float(rew[1, 0].item()) == 0.0
+    rew_none = rloo_rollout.score_rollout_rewards(acts, tgts, None, None, vm_2d)
+    assert rew_none.shape == (2, 1)
+
+    # count_hold_violations skips empty valid slice.
+    assert (
+        rloo_rollout.count_hold_violations(
+            torch.zeros((1, 1, 2), dtype=torch.long),
+            torch.zeros((1, 1, 2), dtype=torch.bool),
+        )
+        == 0
+    )
+
+    # compute_ece_15bin with explicit valid_mask.
+    ece_m = rloo_rollout.compute_ece_15bin(
+        torch.randn(4, 8),
+        torch.randint(0, 8, (4,)),
+        valid_mask=torch.tensor([True, True, False, False]),
+    )
+    assert 0.0 <= ece_m <= 1.0
+
+    # load_step_audio: none, pooled MERT, missing song audio, and raw audio windows.
+    ch = datasets.SelectionChart(
+        song_key="final_data/rloo",
+        difficulty="hard",
+        meter=8,
+        bpm=120.0,
+        density=2.0,
+        times_sec=np.array([0.0, 0.25, 0.5, 0.75], dtype=np.float64),
+        beats=np.array([0.0, 0.5, 1.0, 1.5], dtype=np.float64),
+        arrow_codes=np.array([1, 4, 16, 64], dtype=np.int64),
+        delta_beat_prev=np.full(4, 0.5, dtype=np.float32),
+        delta_beat_next=np.full(4, 0.5, dtype=np.float32),
+        beat_phase=np.zeros(4, dtype=np.float32),
+        hold_states=np.zeros((4, 4), dtype=np.float32),
+        audio_path="",
+    )
+    ds_none = config.SelectionDatasetConfig(
+        training_index_path="idx.json",
+        audio_feature_type=constants.AUDIO_TYPE_NONE,
+        batch_size=2,
+        context_len=2,
+    )
+    assert rloo_rollout.load_step_audio(ch, ds_none, 0, 2, pool_step_mert=False) is None
+
+    ds_mert = config.SelectionDatasetConfig(
+        training_index_path="idx.json",
+        audio_feature_type=constants.AUDIO_TYPE_MERT,
+        audio_radius=1,
+        batch_size=2,
+        context_len=2,
+    )
+    with mock.patch.object(
+        ch,
+        "get_ddcl_mert_pooled",
+        return_value=np.zeros((4, 2, 4), dtype=np.float32),
+        autospec=True,
+    ):
+        aud_p = rloo_rollout.load_step_audio(ch, ds_mert, 0, 2, pool_step_mert=True)
+        assert aud_p is not None and aud_p.shape == (2, 2, 4)
+    with mock.patch.object(ch, "load_song_audio", return_value=None, autospec=True):
+        assert (
+            rloo_rollout.load_step_audio(ch, ds_mert, 0, 2, pool_step_mert=False)
+            is None
+        )
+    with mock.patch.object(
+        ch,
+        "load_song_audio",
+        return_value=np.zeros((100, 4), dtype=np.float32),
+        autospec=True,
+    ):
+        aud_w = rloo_rollout.load_step_audio(ch, ds_mert, 0, 2, pool_step_mert=False)
+        assert aud_w is not None and aud_w.shape[0] == 2
+
+    # sample_rloo_chunk_batch covers start == 0, start > 0, and step_audio.
+    with mock.patch.object(
+        rloo_rollout,
+        "load_step_audio",
+        return_value=np.zeros((2, 3), dtype=np.float32),
+        autospec=True,
+    ):
+        batch = rloo_rollout.sample_rloo_chunk_batch(
+            [ch],
+            ds_mert,
+            np.random.default_rng(1),
+            chart_weights=np.array([1.0]),
+            pool_step_mert=False,
+        )
+    assert "step_audio" in batch and batch["step_audio"].shape == (2, 2, 3)
+    # Explicitly guarantee start > 0 branch (ctx=2 < n=8).
+    ch_long = datasets.SelectionChart(
+        song_key="final_data/rloo_long",
+        difficulty="hard",
+        meter=8,
+        bpm=120.0,
+        density=2.0,
+        times_sec=np.arange(8, dtype=np.float64) * 0.25,
+        beats=np.arange(8, dtype=np.float64) * 0.5,
+        arrow_codes=np.array([1, 4, 16, 64, 1, 4, 16, 64], dtype=np.int64),
+        delta_beat_prev=np.full(8, 0.5, dtype=np.float32),
+        delta_beat_next=np.full(8, 0.5, dtype=np.float32),
+        beat_phase=np.zeros(8, dtype=np.float32),
+        hold_states=np.zeros((8, 4), dtype=np.float32),
+        audio_path="",
+    )
+    ds_short_ctx = config.SelectionDatasetConfig(
+        training_index_path="idx.json",
+        audio_feature_type=constants.AUDIO_TYPE_NONE,
+        batch_size=8,
+        context_len=2,
+        mirror_augment=False,
+    )
+    batch_s = rloo_rollout.sample_rloo_chunk_batch(
+        [ch_long],
+        ds_short_ctx,
+        np.random.default_rng(42),
+        chart_weights=np.array([1.0]),
+        pool_step_mert=False,
+    )
+    assert np.any(batch_s["prev_tokens"][:, 0] != constants.START_TOKEN_ID)
+
+    # Also cover start == 0 (ctx >= n) and mirror_augment=False.
+    ds_full = config.SelectionDatasetConfig(
+        training_index_path="idx.json",
+        audio_feature_type=constants.AUDIO_TYPE_NONE,
+        batch_size=1,
+        context_len=8,
+        mirror_augment=False,
+    )
+    batch_full = rloo_rollout.sample_rloo_chunk_batch(
+        [ch],
+        ds_full,
+        np.random.default_rng(0),
+        chart_weights=np.array([1.0]),
+        pool_step_mert=False,
+    )
+    assert int(batch_full["prev_tokens"][0, 0]) == constants.START_TOKEN_ID

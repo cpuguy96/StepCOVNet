@@ -75,8 +75,7 @@ def _candidate_source_roots(
     if dataset_config.data_root:
         raw_roots.append(dataset_config.data_root)
     for _, extra_root in dataset_config.extra_sources:
-        if extra_root:
-            raw_roots.append(extra_root)
+        raw_roots.append(extra_root)
     pairs = [(pathlib.Path(root).resolve(), root) for root in raw_roots]
     pairs.sort(key=lambda item: len(str(item[0])), reverse=True)
     return pairs

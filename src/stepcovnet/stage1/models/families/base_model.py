@@ -403,8 +403,8 @@ class BaseStage1PlacementModel(nn.Module):
         if self.subslot_offset_head:
             self.offset_head = nn.Linear(beat_width, constants.N_SLOTS)
             nn.init.zeros_(self.offset_head.weight)
-            if self.offset_head.bias is not None:
-                nn.init.zeros_(self.offset_head.bias)
+            assert self.offset_head.bias is not None
+            nn.init.zeros_(self.offset_head.bias)
         self.hold_dur_head = None
         if self.use_hold_duration_head:
             self.hold_dur_head = nn.Linear(
@@ -412,8 +412,8 @@ class BaseStage1PlacementModel(nn.Module):
                 constants.N_SLOTS * hold_duration.HOLD_DUR_NUM_BUCKETS,
             )
             nn.init.zeros_(self.hold_dur_head.weight)
-            if self.hold_dur_head.bias is not None:
-                nn.init.zeros_(self.hold_dur_head.bias)
+            assert self.hold_dur_head.bias is not None
+            nn.init.zeros_(self.hold_dur_head.bias)
         self.draft_proj = None
         self.self_cond_prob = 0.0
         self.self_cond_dropout = 0.40

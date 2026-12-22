@@ -167,6 +167,80 @@ class SelectionDatasetsDdclStepBatchTest(unittest.TestCase):
             )
             self.assertEqual(mt_batch["targets"].shape, (3, 4))
 
+            # Cover m==0 with teacher_bundle, m==1 pooled t==0, m>1 pooled interior,
+            # m==1 sparse interior & tail, tempo_octave_scale != 1.0, and minimal sample_ddcl_batch.
+            bufs: dict[str, np.ndarray] = {}
+            ddcl_step_batch._fill_ddcl_step_examples(
+                ch_val,
+                np.empty(0, dtype=np.int64),
+                ds_mert,
+                out_bufs=bufs,
+                offset=0,
+                total_rows=2,
+                teacher_bundle=teacher_kd.TeacherKdBundle(charts={}),
+                use_v3=True,
+                eff_v3_k=4,
+                cand_slots=6,
+                cand_dim=config.effective_motif_v3_cand_dim(ds_mert),
+                pool_ddcl_mert=True,
+            )
+            mid = ch_val.n_steps // 2
+            ddcl_step_batch._fill_ddcl_step_examples(
+                ch_val,
+                np.array([0]),
+                ds_mert,
+                out_bufs=bufs,
+                offset=0,
+                total_rows=2,
+                pool_ddcl_mert=True,
+            )
+            ddcl_step_batch._fill_ddcl_step_examples(
+                ch_val,
+                np.array([mid, mid + 1]),
+                ds_mert,
+                out_bufs=bufs,
+                offset=0,
+                total_rows=2,
+                pool_ddcl_mert=True,
+                use_v3=True,
+                eff_v3_k=4,
+                cand_slots=6,
+                cand_dim=config.effective_motif_v3_cand_dim(ds_mert),
+                tempo_octave_scale=2.0,
+            )
+            self.assertEqual(
+                ddcl_step_batch.build_ddcl_step_examples(
+                    ch_val, np.array([mid]), ds_mert, pool_ddcl_mert=False
+                )["past_audio"].shape[0],
+                1,
+            )
+            self.assertEqual(
+                ddcl_step_batch.build_ddcl_step_examples(
+                    ch_val,
+                    np.array([ch_val.n_steps - 1]),
+                    ds_mert,
+                    pool_ddcl_mert=False,
+                )["future_audio"].shape[0],
+                1,
+            )
+            ds_min = dataclasses.replace(
+                ds_mert, audio_feature_type="none", use_motif_input=False
+            )
+            b_min = ddcl_step_batch.sample_ddcl_batch(
+                [ch_val],
+                ds_min,
+                np.random.default_rng(1),
+                batch_size=2,
+                include_future_rhythm=False,
+                teacher_bundle=None,
+                include_motif_v3=False,
+                mtp_horizons=0,
+            )
+            self.assertNotIn("future_rhythm", b_min)
+            self.assertNotIn("teacher_probs", b_min)
+            self.assertNotIn("motif_cand_feats", b_min)
+            self.assertNotIn("future_targets", b_min)
+
 
 if __name__ == "__main__":
     unittest.main()

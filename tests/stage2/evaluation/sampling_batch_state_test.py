@@ -161,6 +161,32 @@ class SamplingBatchStateTest(unittest.TestCase):
             [0.0, sampling.DEFAULT_STREAK_PENALTY, sampling.DEFAULT_STREAK_PENALTY],
         )
 
+    def test_tracker_and_rate_controller_oob_and_overflow_edges(self) -> None:
+        # sync_row_if_needed with beats=None, out-of-range token (146->154, 158->170)
+        tr = sampling_batch_state.BatchStepTracker(1)
+        tr.sync_row_if_needed(0, [999], np.zeros(4, dtype=np.float32), None)
+        self.assertEqual(int(tr.streak_panel[0]), -1)
+        # advance_row with out-of-range code (217-218)
+        tr.advance_row(0, 999, 1, 0.5)
+        self.assertEqual(int(tr.streak_len[0]), 0)
+        # _record_hold_step short_end_events > max_events truncation (line 191)
+        beats_long = np.arange(80, dtype=np.float64) * 0.01
+        for i in range(40):
+            tr.advance_row(0, 170, 2 * i, float(beats_long[2 * i]))
+            tr.advance_row(0, 255, 2 * i + 1, float(beats_long[2 * i + 1]))
+        self.assertLessEqual(len(tr.short_end_events[0]), 4 * 24)
+        # panel_recency_features_batched with no active panels (line 289)
+        rec = sampling_batch_state.panel_recency_features_batched(
+            np.zeros((2, 4)), np.zeros((2, 4), dtype=bool), np.zeros(2)
+        )
+        np.testing.assert_array_equal(rec, 1.0)
+        # update_rate_controller_fast with out-of-range code (301->exit)
+        rc = sampling.NoteKindRateController(
+            hold_min=0.0, hold_max=1.0, jump_min=0.0, jump_max=1.0
+        )
+        sampling_batch_state.update_rate_controller_fast(rc, 999, is_crossover=False)
+        self.assertEqual(rc.steps, 1)
+
 
 if __name__ == "__main__":
     unittest.main()

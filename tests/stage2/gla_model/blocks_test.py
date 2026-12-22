@@ -103,6 +103,16 @@ class SelectionGlaBlocksTest(unittest.TestCase):
             steps.append(y_t)
         torch.testing.assert_close(torch.cat(steps, dim=1), full, atol=1e-5, rtol=1e-5)
 
+        with self.assertRaises(ValueError):
+            blocks._LocalCausalAttention(d_model=15, n_heads=4)
+        self.assertEqual(local(torch.empty(2, 0, 16)).shape, (2, 0, 16))
+        k4_blk_empty = blocks._K4HybridBlock(
+            stream_dim=8,
+            mixer=layers.ChunkedGatedLinearAttention(8, 2, chunk_size=4, dropout=0.0),
+            dropout=0.0,
+        ).eval()
+        self.assertEqual(k4_blk_empty(torch.empty(2, 0, 4, 8)).shape, (2, 0, 4, 8))
+
 
 if __name__ == "__main__":
     unittest.main()

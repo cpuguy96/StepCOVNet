@@ -155,6 +155,41 @@ class SelectionGlaHybridTest(unittest.TestCase):
             torch.cat(step_logits, dim=1), out["logits"], atol=1e-4, rtol=1e-4
         )
 
+    def test_gla_hybrid_minimal_no_audio_local_only_and_empty_seq(self) -> None:
+        m = hybrid.GlaHybridSelectionModel(
+            aux_dim=4,
+            audio_feature_type="none",
+            context_len=8,
+            d_model=16,
+            n_heads=4,
+            n_layers=1,
+            window_size=4,
+            gla_chunk_size=4,
+            local_every=1,
+            dropout=0.0,
+            use_aligned_audio_fusion=False,
+            use_factored_step_input=False,
+            use_aux_head_skip=False,
+            use_biaudio_encoder=False,
+            use_causal_song_memory=False,
+            use_k4_equivariant_head=False,
+        ).eval()
+        m.bag_proj = None
+        m.step_pos = None
+        aux = torch.rand(1, 2, 4)
+        toks = torch.randint(0, 256, (1, 2))
+        out = m(toks, aux, return_future=False)
+        self.assertEqual(out["logits"].shape, (1, 2, 256))
+        out_empty = m(
+            torch.empty(1, 0, dtype=torch.long),
+            torch.empty(1, 0, 4),
+            return_future=False,
+        )
+        self.assertEqual(out_empty["logits"].shape, (1, 0, 256))
+        c = m.init_freerun_cache(aux, max_steps=2, static_cache=False)
+        step_out, _ = m.forward_step(toks[:, 0], aux[:, 0], c, step_idx=0)
+        self.assertEqual(step_out["logits"].shape, (1, 1, 256))
+
 
 if __name__ == "__main__":
     unittest.main()

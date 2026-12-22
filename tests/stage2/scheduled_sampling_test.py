@@ -656,6 +656,76 @@ class ScheduledSamplingPhase2CATest(unittest.TestCase):
             self.assertEqual(len(seen_prev), 2)
             self.assertFalse(torch.equal(seen_prev[1][:, 1:], prev_t[:, 1:]))
 
+    def test_scheduled_sampling_device_caches_and_edge_branches(self) -> None:
+        class _FakeDev:
+            type = "cuda"
+
+            def __str__(self) -> str:
+                return "fake_cuda_ss:0"
+
+        orig_to = torch.Tensor.to
+        scheduled_sampling._ARROW_DIGITS_DEVICE_CACHE.clear()
+        scheduled_sampling._JUMP_TABLES_DEVICE_CACHE.clear()
+        try:
+            with mock.patch.object(
+                torch.Tensor,
+                "to",
+                new=lambda self_t, *a, **kw: orig_to(self_t, "cpu"),
+            ):
+                d1 = scheduled_sampling.get_arrow_digits_table(_FakeDev())  # type: ignore[arg-type]
+                d2 = scheduled_sampling.get_arrow_digits_table(_FakeDev())  # type: ignore[arg-type]
+                j1 = scheduled_sampling.get_jump_tables(_FakeDev())  # type: ignore[arg-type]
+                j2 = scheduled_sampling.get_jump_tables(_FakeDev())  # type: ignore[arg-type]
+            self.assertIs(d1, d2)
+            self.assertIs(j1, j2)
+        finally:
+            scheduled_sampling._ARROW_DIGITS_DEVICE_CACHE.clear()
+            scheduled_sampling._JUMP_TABLES_DEVICE_CACHE.clear()
+
+        # seq_len == 1 with jump_phrase_ss_boost > 0.
+        prev_1 = torch.tensor([[constants.START_TOKEN_ID]], dtype=torch.long)
+        aux_1 = torch.zeros((1, 1, 4), dtype=torch.float32)
+        logits_1 = torch.zeros((1, 1, constants.N_ARROW_CLASSES), dtype=torch.float32)
+        tgt_1 = torch.tensor([[1]], dtype=torch.long)
+        p_out, _, _, _ = scheduled_sampling.apply_scheduled_sampling_and_hold_refresh(
+            logits_1,
+            prev_1,
+            aux_1,
+            aux_1.clone(),
+            tgt_1,
+            eff_ss_p=0.5,
+            is_ddcl=False,
+            is_itgpt=False,
+            hold_state_slice=(0, 4),
+            jump_phrase_ss_boost=0.5,
+        )
+        self.assertEqual(p_out.shape, (1, 1))
+
+        # is_ddcl=True with 1D targets_t skips tail replacement.
+        p_ddcl, _, _, _ = scheduled_sampling.apply_scheduled_sampling_and_hold_refresh(
+            logits_1[:, 0, :],
+            prev_1,
+            aux_1,
+            aux_1.clone(),
+            torch.tensor([1], dtype=torch.long),
+            eff_ss_p=0.5,
+            is_ddcl=True,
+            is_itgpt=False,
+            hold_state_slice=(0, 4),
+        )
+        self.assertTrue(torch.equal(p_ddcl, prev_1))
+
+        # resolve_hold_prior without hold_state_slice & DDCL 1D targets.
+        hp_seq = scheduled_sampling.resolve_hold_prior(
+            hold_seq=None,
+            prev_t=prev_1,
+            aux_t=aux_1,
+            targets_t=torch.tensor([1], dtype=torch.long),
+            is_ddcl=True,
+            hold_state_slice=None,
+        )
+        self.assertEqual(hp_seq.shape, (1, 4))
+
 
 if __name__ == "__main__":
     unittest.main()

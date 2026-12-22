@@ -36,3 +36,22 @@ def test_k4_ddcl_model_validation_and_forward() -> None:
     aux = torch.zeros(1, 4, 6)
     out = mdl(prev_toks, aux)
     assert out["logits"].shape == (1, constants.N_ARROW_CLASSES)
+
+    with pytest.raises(ValueError, match="fc_dims"):
+        k4_ddcl_model.K4StreamDdclSelectionModel(
+            aux_dim=6,
+            audio_feature_type=constants.AUDIO_TYPE_NONE,
+            lstm_units=16,
+            fc_dims=(12, 16),
+        )
+    with pytest.raises(ValueError, match="divisible by ddcl_attn_heads"):
+        k4_ddcl_model.K4StreamDdclSelectionModel(
+            aux_dim=6,
+            audio_feature_type=constants.AUDIO_TYPE_NONE,
+            lstm_units=20,
+            fc_dims=(16, 16),
+            ddcl_attn_layers=1,
+            ddcl_attn_heads=4,
+        )
+    with pytest.raises(ValueError, match="cannot exceed context length"):
+        mdl(prev_toks, aux, target_steps=10)

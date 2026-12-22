@@ -945,3 +945,722 @@ def test_evict_single_runner_cuda_cleanup_contract() -> None:
             assert not hold_lookahead_runner.LOOKAHEAD_STEP_RUNNER_CACHE.get(mdl)
         finally:
             hold_lookahead_runner.LOOKAHEAD_STEP_RUNNER_CACHE.pop(mdl, None)
+
+
+def test_lookahead_cache_copy_and_runner_edge_branches() -> None:
+    import contextlib
+
+    dev = torch.device("cpu")
+    # _pick_row_index None + _copy_rows_into_dst guards
+    dst = torch.zeros((4, 4, 2))
+    assert not hold_lookahead_cache_copy.copy_cache_into_static(
+        {"pos_offset": 0, "max_cache_len": 4, "audio_ctx": torch.zeros((3, 4, 2))},
+        {"pos_offset": 0, "max_cache_len": 4, "audio_ctx": torch.zeros((3, 4, 2))},
+        batch_cap=4,
+        n_beams=2,
+        step_idx=2,
+    )
+    assert not hold_lookahead_cache_copy.copy_cache_into_static(
+        {"pos_offset": 0, "max_cache_len": 4, "audio_ctx": dst},
+        {"pos_offset": 0, "max_cache_len": 4, "audio_ctx": torch.zeros((4, 4, 3))},
+        batch_cap=4,
+        n_beams=2,
+        step_idx=2,
+    )
+    assert not hold_lookahead_cache_copy.copy_cache_into_static(
+        {"pos_offset": 0, "max_cache_len": 4, "audio_ctx": dst},
+        {"pos_offset": 0, "max_cache_len": 4, "audio_ctx": torch.zeros((1, 4, 2))},
+        batch_cap=4,
+        n_beams=2,
+        step_idx=2,
+    )
+    assert not hold_lookahead_cache_copy.copy_cache_into_static(
+        {"pos_offset": 0, "max_cache_len": 4, "audio_ctx": dst},
+        {"pos_offset": 0, "max_cache_len": 4, "audio_ctx": torch.zeros((4, 4, 2))},
+        batch_cap=4,
+        n_beams=2,
+        step_idx=2,
+        row_indices_b=torch.tensor([0], dtype=torch.long),
+    )
+    assert not hold_lookahead_cache_copy.copy_cache_into_static(
+        {"pos_offset": 0, "max_cache_len": 4, "audio_ctx": dst},
+        {"pos_offset": 0, "max_cache_len": 4, "audio_ctx": torch.zeros((4, 5, 2))},
+        batch_cap=4,
+        n_beams=2,
+        step_idx=2,
+    )
+    assert hold_lookahead_cache_copy.copy_cache_into_static(
+        {"pos_offset": 0, "max_cache_len": 4, "audio_ctx": dst},
+        {"pos_offset": 0, "max_cache_len": 4, "audio_ctx": torch.zeros((4, 0, 2))},
+        batch_cap=4,
+        n_beams=2,
+        step_idx=2,
+    )
+    assert hold_lookahead_cache_copy.copy_cache_into_static(
+        {"pos_offset": 0, "max_cache_len": 4, "audio_ctx": dst},
+        {"pos_offset": 0, "max_cache_len": 4, "audio_ctx": torch.ones((4, 2, 2))},
+        batch_cap=4,
+        n_beams=2,
+        step_idx=2,
+    )
+    # KV ring error paths + static mem mismatch + stream state errors
+    kv_dst = {
+        "k": torch.zeros((4, 1, 4, 2)),
+        "v": torch.zeros((4, 1, 4, 2)),
+        "step_of_slot": torch.full((4,), -1, dtype=torch.long),
+    }
+    assert not hold_lookahead_cache_copy.copy_cache_into_static(
+        {"pos_offset": 0, "max_cache_len": 4, "pre_states": [kv_dst]},
+        {
+            "pos_offset": 0,
+            "max_cache_len": 4,
+            "pre_states": [
+                {
+                    "k": torch.zeros((4, 1, 3, 2)),
+                    "v": torch.zeros((4, 1, 3, 2)),
+                    "step_of_slot": torch.zeros((3,), dtype=torch.long),
+                }
+            ],
+        },
+        batch_cap=4,
+        n_beams=2,
+        step_idx=2,
+    )
+    assert not hold_lookahead_cache_copy.copy_cache_into_static(
+        {"pos_offset": 0, "max_cache_len": 4, "pre_states": [kv_dst]},
+        {"pos_offset": 0, "max_cache_len": 4, "pre_states": [("bad", "pair")]},
+        batch_cap=4,
+        n_beams=2,
+        step_idx=2,
+    )
+    assert not hold_lookahead_cache_copy.copy_cache_into_static(
+        {"pos_offset": 0, "max_cache_len": 4, "pre_states": [kv_dst]},
+        {
+            "pos_offset": 0,
+            "max_cache_len": 4,
+            "pre_states": [(torch.zeros((4, 1, 5, 2)), torch.zeros((4, 1, 5, 2)))],
+        },
+        batch_cap=4,
+        n_beams=2,
+        step_idx=5,
+    )
+    assert not hold_lookahead_cache_copy.copy_cache_into_static(
+        {"pos_offset": 0, "max_cache_len": 4, "pre_states": [kv_dst]},
+        {"pos_offset": 0, "max_cache_len": 4, "pre_states": ["bad"]},
+        batch_cap=4,
+        n_beams=2,
+        step_idx=2,
+    )
+    assert hold_lookahead_cache_copy.copy_cache_into_static(
+        {"pos_offset": 0, "max_cache_len": 4, "pre_states": [None]},
+        {"pos_offset": 0, "max_cache_len": 4, "pre_states": [None]},
+        batch_cap=4,
+        n_beams=2,
+        step_idx=2,
+    )
+    assert not hold_lookahead_cache_copy.copy_cache_into_static(
+        {"pos_offset": 0, "max_cache_len": 4, "pre_states": ["not_dict"]},
+        {"pos_offset": 0, "max_cache_len": 4, "pre_states": ["not_dict"]},
+        batch_cap=4,
+        n_beams=2,
+        step_idx=2,
+    )
+    assert not hold_lookahead_cache_copy.copy_cache_into_static(
+        {"pos_offset": 0, "max_cache_len": 4, "pre_states": [{}]},
+        {"pos_offset": 0, "max_cache_len": 4, "pre_states": [{}]},
+        batch_cap=4,
+        n_beams=2,
+        step_idx=2,
+    )
+    assert not hold_lookahead_cache_copy.copy_cache_into_static(
+        {
+            "pos_offset": 0,
+            "max_cache_len": 4,
+            "pre_states": [{"state": torch.zeros((3, 2))}],
+        },
+        {
+            "pos_offset": 0,
+            "max_cache_len": 4,
+            "pre_states": [{"state": torch.zeros((3, 2))}],
+        },
+        batch_cap=4,
+        n_beams=2,
+        step_idx=2,
+    )
+    assert not hold_lookahead_cache_copy.copy_cache_into_static(
+        {
+            "pos_offset": 0,
+            "max_cache_len": 4,
+            "pre_states": [{"state": torch.zeros((4, 2))}],
+        },
+        {
+            "pos_offset": 0,
+            "max_cache_len": 4,
+            "pre_states": [{"state": torch.zeros((4, 3))}],
+        },
+        batch_cap=4,
+        n_beams=2,
+        step_idx=2,
+    )
+    assert not hold_lookahead_cache_copy.copy_cache_into_static(
+        {"pos_offset": 0, "max_cache_len": 4, "pre_states": [kv_dst, kv_dst]},
+        {"pos_offset": 0, "max_cache_len": 4, "pre_states": [kv_dst]},
+        batch_cap=4,
+        n_beams=2,
+        step_idx=2,
+    )
+    assert not hold_lookahead_cache_copy.copy_cache_into_static(
+        {
+            "pos_offset": 0,
+            "max_cache_len": 4,
+            "pre_states": [{**kv_dst, "k": torch.zeros((3, 1, 4, 2))}],
+        },
+        {"pos_offset": 0, "max_cache_len": 4, "pre_states": [None]},
+        batch_cap=4,
+        n_beams=2,
+        step_idx=2,
+    )
+    # Mem state None, mismatch, dynamic 5-tuple bad len
+    mem_dst = {
+        "static": True,
+        "has_null_slot0": True,
+        "prev_h": torch.zeros((4, 2)),
+        "prev_aud": torch.zeros((4, 2)),
+        "k_buf": torch.zeros((4, 1, 4, 2)),
+        "v_buf": torch.zeros((4, 1, 4, 2)),
+        "arrow_buf": torch.zeros((4, 4), dtype=torch.long),
+    }
+    assert hold_lookahead_cache_copy.copy_cache_into_static(
+        {"pos_offset": 0, "max_cache_len": 4, "memory_state": mem_dst},
+        {"pos_offset": 0, "max_cache_len": 4, "memory_state": None},
+        batch_cap=4,
+        n_beams=2,
+        step_idx=2,
+    )
+    assert not hold_lookahead_cache_copy.copy_cache_into_static(
+        {"pos_offset": 0, "max_cache_len": 4, "memory_state": mem_dst},
+        {
+            "pos_offset": 0,
+            "max_cache_len": 4,
+            "memory_state": {"static": True, "has_null_slot0": False},
+        },
+        batch_cap=4,
+        n_beams=2,
+        step_idx=2,
+    )
+    assert not hold_lookahead_cache_copy.copy_cache_into_static(
+        {"pos_offset": 0, "max_cache_len": 4, "memory_state": mem_dst},
+        {
+            "pos_offset": 0,
+            "max_cache_len": 4,
+            "memory_state": (
+                torch.zeros((4, 2)),
+                torch.zeros((4, 2)),
+                torch.zeros((4, 1, 5, 2)),
+                torch.zeros((4, 1, 5, 2)),
+                torch.zeros((4, 5), dtype=torch.long),
+            ),
+        },
+        batch_cap=4,
+        n_beams=2,
+        step_idx=2,
+    )
+    assert not hold_lookahead_cache_copy.copy_cache_into_static(
+        {"pos_offset": 0, "max_cache_len": 4, "memory_state": mem_dst},
+        {"pos_offset": 0, "max_cache_len": 4, "memory_state": "bad"},
+        batch_cap=4,
+        n_beams=2,
+        step_idx=2,
+    )
+    assert not hold_lookahead_cache_copy.copy_cache_into_static(
+        {"pos_offset": 0, "max_cache_len": 4, "memory_state": {"static": False}},
+        {"pos_offset": 0, "max_cache_len": 4, "memory_state": None},
+        batch_cap=4,
+        n_beams=2,
+        step_idx=2,
+    )
+    # paf, cross_kv, lstm_hidden, list_key mismatch branches
+    assert not hold_lookahead_cache_copy.copy_cache_into_static(
+        {"pos_offset": 0, "max_cache_len": 4, "audio_ctx": "bad"},
+        {"pos_offset": 0, "max_cache_len": 4, "audio_ctx": dst},
+        batch_cap=4,
+        n_beams=2,
+        step_idx=2,
+    )
+    assert not hold_lookahead_cache_copy.copy_cache_into_static(
+        {"pos_offset": 0, "max_cache_len": 4, "precomputed_audio_feats": {"a": dst}},
+        {"pos_offset": 0, "max_cache_len": 4},
+        batch_cap=4,
+        n_beams=2,
+        step_idx=2,
+    )
+    assert not hold_lookahead_cache_copy.copy_cache_into_static(
+        {"pos_offset": 0, "max_cache_len": 4, "precomputed_audio_feats": {"a": dst}},
+        {"pos_offset": 0, "max_cache_len": 4, "precomputed_audio_feats": {"b": dst}},
+        batch_cap=4,
+        n_beams=2,
+        step_idx=2,
+    )
+    assert not hold_lookahead_cache_copy.copy_cache_into_static(
+        {"pos_offset": 0, "max_cache_len": 4, "precomputed_audio_feats": {"a": dst}},
+        {
+            "pos_offset": 0,
+            "max_cache_len": 4,
+            "precomputed_audio_feats": {"a": torch.zeros((4, 4, 3))},
+        },
+        batch_cap=4,
+        n_beams=2,
+        step_idx=2,
+    )
+    assert not hold_lookahead_cache_copy.copy_cache_into_static(
+        {"pos_offset": 0, "max_cache_len": 4, "cross_kv": [(dst, dst)]},
+        {"pos_offset": 0, "max_cache_len": 4},
+        batch_cap=4,
+        n_beams=2,
+        step_idx=2,
+    )
+    assert not hold_lookahead_cache_copy.copy_cache_into_static(
+        {"pos_offset": 0, "max_cache_len": 4, "cross_kv": [(dst, dst)]},
+        {"pos_offset": 0, "max_cache_len": 4, "cross_kv": [(dst, dst), (dst, dst)]},
+        batch_cap=4,
+        n_beams=2,
+        step_idx=2,
+    )
+    assert not hold_lookahead_cache_copy.copy_cache_into_static(
+        {"pos_offset": 0, "max_cache_len": 4, "cross_kv": [(dst, dst)]},
+        {
+            "pos_offset": 0,
+            "max_cache_len": 4,
+            "cross_kv": [(torch.zeros((4, 4, 3)), dst)],
+        },
+        batch_cap=4,
+        n_beams=2,
+        step_idx=2,
+    )
+    assert not hold_lookahead_cache_copy.copy_cache_into_static(
+        {
+            "pos_offset": 0,
+            "max_cache_len": 4,
+            "lstm_hidden": (torch.zeros((1, 4, 2)), torch.zeros((1, 4, 2))),
+        },
+        {"pos_offset": 0, "max_cache_len": 4},
+        batch_cap=4,
+        n_beams=2,
+        step_idx=2,
+    )
+    assert not hold_lookahead_cache_copy.copy_cache_into_static(
+        {
+            "pos_offset": 0,
+            "max_cache_len": 4,
+            "lstm_hidden": (torch.zeros((1, 4, 2)), torch.zeros((1, 4, 2))),
+        },
+        {
+            "pos_offset": 0,
+            "max_cache_len": 4,
+            "lstm_hidden": (torch.zeros((2, 4, 2)), torch.zeros((2, 4, 2))),
+        },
+        batch_cap=4,
+        n_beams=2,
+        step_idx=2,
+    )
+    assert not hold_lookahead_cache_copy.copy_cache_into_static(
+        {"pos_offset": 0, "max_cache_len": 4, "pre_states": "bad"},
+        {"pos_offset": 0, "max_cache_len": 4, "pre_states": []},
+        batch_cap=4,
+        n_beams=2,
+        step_idx=2,
+    )
+    # gather_static_cache_rows_in_place error branches
+    assert not hold_lookahead_cache_copy.gather_static_cache_rows_in_place(
+        {}, [], batch_cap=4, n_prev=0, device=dev
+    )
+    assert not hold_lookahead_cache_copy.gather_static_cache_rows_in_place(
+        {"audio_ctx": torch.zeros((3, 4, 2))}, [1, 0], batch_cap=4, n_prev=2, device=dev
+    )
+    assert not hold_lookahead_cache_copy.gather_static_cache_rows_in_place(
+        {"precomputed_audio_feats": {"a": torch.zeros((3, 4, 2))}},
+        [1, 0],
+        batch_cap=4,
+        n_prev=2,
+        device=dev,
+    )
+    assert not hold_lookahead_cache_copy.gather_static_cache_rows_in_place(
+        {"cross_kv": [(torch.zeros((3, 4, 2)), torch.zeros((3, 4, 2)))]},
+        [1, 0],
+        batch_cap=4,
+        n_prev=2,
+        device=dev,
+    )
+    assert not hold_lookahead_cache_copy.gather_static_cache_rows_in_place(
+        {"lstm_hidden": (torch.zeros((1, 3, 2)), torch.zeros((1, 3, 2)))},
+        [1, 0],
+        batch_cap=4,
+        n_prev=2,
+        device=dev,
+    )
+    assert not hold_lookahead_cache_copy.gather_static_cache_rows_in_place(
+        {"pre_states": ["bad"]}, [1, 0], batch_cap=4, n_prev=2, device=dev
+    )
+    assert not hold_lookahead_cache_copy.gather_static_cache_rows_in_place(
+        {"pre_states": [{}]}, [1, 0], batch_cap=4, n_prev=2, device=dev
+    )
+    assert not hold_lookahead_cache_copy.gather_static_cache_rows_in_place(
+        {"pre_states": [{"state": torch.zeros((3, 2))}]},
+        [1, 0],
+        batch_cap=4,
+        n_prev=2,
+        device=dev,
+    )
+    assert not hold_lookahead_cache_copy.gather_static_cache_rows_in_place(
+        {"pre_states": [{**kv_dst, "k": torch.zeros((3, 1, 4, 2))}]},
+        [1, 0],
+        batch_cap=4,
+        n_prev=2,
+        device=dev,
+    )
+    assert hold_lookahead_cache_copy.gather_static_cache_rows_in_place(
+        {"pre_states": [None]}, [1, 0], batch_cap=4, n_prev=2, device=dev
+    )
+
+    # StaticLookaheadStepRunner simulated CUDA capture + compile failure + run_step
+    class _FakeModel(torch.nn.Module):
+        def forward_step(
+            self,
+            tok: torch.Tensor,
+            _aux: torch.Tensor,
+            cache: dict[str, Any],
+            **_kw: Any,
+        ) -> tuple[dict[str, torch.Tensor], dict[str, Any]]:
+            return (
+                {"logits": torch.zeros((tok.shape[0], 1, constants.N_ARROW_CLASSES))},
+                cache,
+            )
+
+    class _FakeStream:
+        def __init__(self, device: object = None) -> None:
+            self.device = device
+
+        def wait_stream(self, _other: object) -> None:
+            pass
+
+        def synchronize(self) -> None:
+            pass
+
+    class _FakeGraph:
+        def replay(self) -> None:
+            pass
+
+    mdl = _FakeModel()
+    orig_to = torch.Tensor.to
+    orig_full = torch.full
+    orig_zeros = torch.zeros
+    fake_cuda_dev: Any = type("_FakeCuda", (), {"type": "cuda"})()
+    with (
+        mock.patch.object(torch.cuda, "is_available", return_value=True, autospec=True),
+        mock.patch.object(torch.cuda, "Stream", _FakeStream),
+        mock.patch.object(
+            torch.cuda, "current_stream", return_value=_FakeStream(), autospec=True
+        ),
+        mock.patch.object(torch.cuda, "stream", lambda _s: contextlib.nullcontext()),
+        mock.patch.object(torch.cuda, "CUDAGraph", _FakeGraph),
+        mock.patch.object(
+            torch.cuda, "graph", lambda _g, stream=None: contextlib.nullcontext()
+        ),
+        mock.patch.object(
+            torch, "compile", side_effect=RuntimeError("no compile"), autospec=True
+        ),
+        mock.patch.object(
+            torch, "full", lambda shape, fill, **_kw: orig_full(shape, fill)
+        ),
+        mock.patch.object(
+            torch,
+            "zeros",
+            lambda shape, **kw: orig_zeros(shape, dtype=kw.get("dtype")),
+        ),
+        mock.patch.object(
+            torch,
+            "empty",
+            lambda shape, **kw: orig_zeros(shape, dtype=kw.get("dtype")),
+        ),
+        mock.patch.object(
+            torch.Tensor,
+            "to",
+            lambda self, *a, **kw: orig_to(self, torch.device("cpu")),
+        ),
+    ):
+        r = hold_lookahead_runner.StaticLookaheadStepRunner(
+            mdl,
+            batch_cap=4,
+            bucket_len=4,
+            device=fake_cuda_dev,
+            amp_dtype=None,
+            act_dtype=torch.float32,
+            aux_dim=2,
+            include_motif_v3=True,
+            cand_slots=2,
+            cand_dim=3,
+            init_cache={},
+            use_compile=True,
+        )
+    out = r.run_step(
+        0,
+        torch.zeros((2, 1), dtype=torch.long),
+        torch.zeros((2, 1, 2), dtype=torch.float64),
+        n_beams=2,
+        cf_t=torch.zeros((2, 1, 2, 3), dtype=torch.float64),
+        ct_t=torch.zeros((2, 1, 2, 4), dtype=torch.long),
+        cv_t=torch.zeros((2, 1, 2), dtype=torch.bool),
+    )
+    assert out.shape == (2, constants.N_ARROW_CLASSES)
+    r._graph = None
+    assert r.run_step(
+        1,
+        torch.zeros((4, 1), dtype=torch.long),
+        torch.zeros((4, 1, 2)),
+        n_beams=4,
+        cf_t=torch.zeros((4, 1, 2, 3), dtype=torch.float32),
+    ).shape == (4, constants.N_ARROW_CLASSES)
+    with (
+        mock.patch.object(
+            torch.cuda, "is_available", return_value=False, autospec=True
+        ),
+        mock.patch.object(
+            torch, "full", lambda shape, fill, **_kw: orig_full(shape, fill)
+        ),
+        mock.patch.object(
+            torch,
+            "zeros",
+            lambda shape, **kw: orig_zeros(shape, dtype=kw.get("dtype")),
+        ),
+        mock.patch.object(
+            torch,
+            "empty",
+            lambda shape, **kw: orig_zeros(shape, dtype=kw.get("dtype")),
+        ),
+        mock.patch.object(
+            torch.Tensor,
+            "to",
+            lambda self, *a, **kw: orig_to(self, torch.device("cpu")),
+        ),
+    ):
+        r_no_cuda = hold_lookahead_runner.StaticLookaheadStepRunner(
+            mdl,
+            batch_cap=2,
+            bucket_len=4,
+            device=fake_cuda_dev,
+            amp_dtype=None,
+            act_dtype=torch.float32,
+            aux_dim=2,
+            include_motif_v3=False,
+            cand_slots=0,
+            cand_dim=0,
+            init_cache={},
+            use_compile=False,
+        )
+        assert r_no_cuda._graph is None
+    # Cover CPU-CI runner methods: no-motif _raw_step (130->134), use_compile=False capture (148->153),
+    # load_from_cache (186), and gather_rows (206)
+    with (
+        mock.patch.object(torch.cuda, "is_available", return_value=True, autospec=True),
+        mock.patch.object(torch.cuda, "Stream", _FakeStream),
+        mock.patch.object(
+            torch.cuda, "current_stream", return_value=_FakeStream(), autospec=True
+        ),
+        mock.patch.object(torch.cuda, "stream", lambda _s: contextlib.nullcontext()),
+        mock.patch.object(torch.cuda, "CUDAGraph", _FakeGraph),
+        mock.patch.object(
+            torch.cuda, "graph", lambda _g, stream=None: contextlib.nullcontext()
+        ),
+        mock.patch.object(
+            torch, "full", lambda shape, fill, **_kw: orig_full(shape, fill)
+        ),
+        mock.patch.object(
+            torch,
+            "zeros",
+            lambda shape, **kw: orig_zeros(shape, dtype=kw.get("dtype")),
+        ),
+        mock.patch.object(
+            torch,
+            "empty",
+            lambda shape, **kw: orig_zeros(shape, dtype=kw.get("dtype")),
+        ),
+        mock.patch.object(
+            torch.Tensor,
+            "to",
+            lambda self, *a, **kw: orig_to(self, torch.device("cpu")),
+        ),
+    ):
+        r_plain_cg = hold_lookahead_runner.StaticLookaheadStepRunner(
+            mdl,
+            batch_cap=2,
+            bucket_len=4,
+            device=fake_cuda_dev,
+            amp_dtype=None,
+            act_dtype=torch.float32,
+            aux_dim=2,
+            include_motif_v3=False,
+            cand_slots=0,
+            cand_dim=0,
+            init_cache={"pos_offset": 0, "max_cache_len": 4},
+            use_compile=False,
+        )
+        assert r_plain_cg.load_from_cache(
+            {"pos_offset": 0, "max_cache_len": 4}, n_beams=1, step_idx=0
+        )
+        assert r_plain_cg.gather_rows([0], n_prev=1)
+    # Close remaining hold_lookahead_cache_copy.py branches (83, 95, 126->128, 142->145, 180->191,
+    # 215, 263->282, 282->284, 321, 406->419, 414->406, 425->435, 429->425, 539, 542->546, 545, 552-553, 590->588)
+    assert not hold_lookahead_cache_copy.copy_cache_into_static(
+        {"pos_offset": 0, "max_cache_len": 4, "audio_ctx": torch.zeros((1, 4, 2))},
+        {"pos_offset": 0, "max_cache_len": 4, "audio_ctx": torch.zeros((2, 4, 2))},
+        batch_cap=4,
+        n_beams=2,
+        step_idx=2,
+    )
+    assert hold_lookahead_cache_copy.copy_cache_into_static(
+        {
+            "pos_offset": 0,
+            "max_cache_len": 4,
+            "audio_ctx": torch.zeros((4, 4, 2)),
+            "precomputed_audio_feats": {},
+        },
+        {
+            "pos_offset": 0,
+            "max_cache_len": 4,
+            "audio_ctx": torch.ones((4, 4, 2)),
+            "precomputed_audio_feats": {},
+        },
+        batch_cap=4,
+        n_beams=2,
+        step_idx=2,
+    )
+    # Shared step_of_slot pointer across 2 KV layers: static->static, dyn->static, and None second layer
+    sos_s = torch.tensor([0, 1, -1, -1], dtype=torch.long)
+    kv_s1 = {
+        "k": torch.zeros((4, 1, 4, 2)),
+        "v": torch.zeros((4, 1, 4, 2)),
+        "step_of_slot": sos_s,
+    }
+    kv_s2 = {
+        "k": torch.zeros((4, 1, 4, 2)),
+        "v": torch.zeros((4, 1, 4, 2)),
+        "step_of_slot": sos_s,
+    }
+    kv_src = {
+        "k": torch.ones((4, 1, 4, 2)),
+        "v": torch.ones((4, 1, 4, 2)),
+        "step_of_slot": sos_s.clone(),
+    }
+    assert hold_lookahead_cache_copy.copy_cache_into_static(
+        {"pos_offset": 0, "max_cache_len": 4, "pre_states": [kv_s1, kv_s2]},
+        {"pos_offset": 0, "max_cache_len": 4, "pre_states": [kv_src, kv_src]},
+        batch_cap=4,
+        n_beams=2,
+        step_idx=2,
+    )
+    assert hold_lookahead_cache_copy.copy_cache_into_static(
+        {"pos_offset": 0, "max_cache_len": 4, "pre_states": [kv_s1, kv_s2]},
+        {"pos_offset": 0, "max_cache_len": 4, "pre_states": [kv_src, None]},
+        batch_cap=4,
+        n_beams=2,
+        step_idx=2,
+    )
+    dyn_kv = (torch.ones((2, 1, 2, 2)), torch.ones((2, 1, 2, 2)))
+    assert hold_lookahead_cache_copy.copy_cache_into_static(
+        {"pos_offset": 0, "max_cache_len": 4, "pre_states": [kv_s1, kv_s2]},
+        {"pos_offset": 0, "max_cache_len": 4, "pre_states": [dyn_kv, dyn_kv]},
+        batch_cap=4,
+        n_beams=2,
+        step_idx=2,
+    )
+    # _copy_mem_state: src=None w/ has_null_slot0=False (215), dynamic n_past=0 (263->282), full n_past (282->284)
+    mem_no_null = {
+        "static": True,
+        "has_null_slot0": False,
+        "prev_h": torch.zeros((4, 2)),
+        "prev_aud": torch.zeros((4, 2)),
+        "k_buf": torch.zeros((4, 1, 4, 2)),
+        "v_buf": torch.zeros((4, 1, 4, 2)),
+        "arrow_buf": torch.zeros((4, 4), dtype=torch.long),
+    }
+    assert hold_lookahead_cache_copy.copy_cache_into_static(
+        {"pos_offset": 0, "max_cache_len": 4, "memory_state": mem_no_null},
+        {"pos_offset": 0, "max_cache_len": 4, "memory_state": None},
+        batch_cap=4,
+        n_beams=2,
+        step_idx=2,
+    )
+    assert hold_lookahead_cache_copy.copy_cache_into_static(
+        {"pos_offset": 0, "max_cache_len": 4, "memory_state": mem_dst},
+        {
+            "pos_offset": 0,
+            "max_cache_len": 4,
+            "memory_state": (
+                torch.zeros((4, 2)),
+                torch.zeros((4, 2)),
+                torch.zeros((4, 1, 0, 2)),
+                torch.zeros((4, 1, 0, 2)),
+                torch.zeros((4, 0), dtype=torch.long),
+            ),
+        },
+        batch_cap=4,
+        n_beams=2,
+        step_idx=0,
+    )
+    assert hold_lookahead_cache_copy.copy_cache_into_static(
+        {"pos_offset": 0, "max_cache_len": 4, "memory_state": mem_no_null},
+        {
+            "pos_offset": 0,
+            "max_cache_len": 4,
+            "memory_state": (
+                torch.zeros((4, 2)),
+                torch.zeros((4, 2)),
+                torch.zeros((4, 1, 4, 2)),
+                torch.zeros((4, 1, 4, 2)),
+                torch.zeros((4, 4), dtype=torch.long),
+            ),
+        },
+        batch_cap=4,
+        n_beams=2,
+        step_idx=4,
+    )
+    # _copy_stream_state_list with src_s=None (321) + copy_cache_into_static paf & cross_kv multi-item success
+    assert hold_lookahead_cache_copy.copy_cache_into_static(
+        {
+            "pos_offset": 0,
+            "max_cache_len": 4,
+            "pre_states": [{"state": torch.ones((4, 2))}],
+            "precomputed_audio_feats": {"a": torch.zeros((4, 4, 2))},
+            "cross_kv": [(torch.zeros((4, 4, 2)), torch.zeros((4, 4, 2)))],
+        },
+        {
+            "pos_offset": 0,
+            "max_cache_len": 4,
+            "pre_states": [None],
+            "precomputed_audio_feats": {"a": torch.ones((4, 4, 2))},
+            "cross_kv": [(torch.ones((4, 4, 2)), torch.ones((4, 4, 2)))],
+        },
+        batch_cap=4,
+        n_beams=2,
+        step_idx=2,
+    )
+    # gather_static_cache_rows_in_place valid song tensors (539, 545, 552-553) & empty paf (542->546) & non-tensor mem_s (590->588)
+    assert hold_lookahead_cache_copy.gather_static_cache_rows_in_place(
+        {
+            "audio_ctx": torch.zeros((4, 4, 2)),
+            "precomputed_audio_feats": {"a": torch.zeros((4, 4, 2))},
+            "cross_kv": [(torch.zeros((4, 4, 2)), torch.zeros((4, 4, 2)))],
+            "mem_state": {"static": True, "prev_h": "not_tensor"},
+        },
+        [1, 0],
+        batch_cap=4,
+        n_prev=2,
+        device=dev,
+    )
+    assert hold_lookahead_cache_copy.gather_static_cache_rows_in_place(
+        {"precomputed_audio_feats": {}},
+        [1, 0],
+        batch_cap=4,
+        n_prev=2,
+        device=dev,
+    )

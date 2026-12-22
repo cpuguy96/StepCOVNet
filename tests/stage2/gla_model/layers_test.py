@@ -123,6 +123,49 @@ class SelectionGlaLayersTest(unittest.TestCase):
         self.assertEqual(y_half.dtype, torch.float32)
         self.assertTrue(torch.isfinite(y_half).all())
 
+        # Eval weight-only INT8 cache hit, disable, and validation guards.
+        lin_tr = layers.K4EquivariantLinear(4, 4).train()
+        lin_tr.set_weight_int8(True, dtype=torch.float32)
+        lin_f = layers.K4EquivariantLinear(4, 4).eval()
+        head_f = layers.K4EquivariantHead(4).eval()
+        with torch.no_grad():
+            _ = lin_f(x)
+            _ = lin_f(x)
+            lin_f.set_weight_int8(True, dtype=torch.float32)
+            _ = lin_f(x)
+            _ = lin_f(x)
+            _ = lin_f._resolve_int8_params(torch.float32)
+            lin_f._eval_int8_val = None
+            _ = lin_f(x)
+            lin_f.set_weight_int8(False)
+            _ = lin_f(x)
+            _ = lin_f._resolve_linear_params(torch.float32)
+            _ = head_f(x)
+            _ = head_f(x)
+            _ = head_f._resolve_head_params(torch.float32)
+        # Grad-enabled _resolve_int8_params skips caching.
+        _ = lin_f._resolve_int8_params(torch.float32)
+        with self.assertRaises(ValueError):
+            layers.K4EquivariantLinear(0, 4)
+        with self.assertRaises(ValueError):
+            layers.K4EquivariantHead(0)
+        with self.assertRaises(ValueError):
+            head_f(torch.randn(2, 3))
+        with self.assertRaises(ValueError):
+            layers.K4EquivariantPanelRollHead(0)
+        roll_h = layers.K4EquivariantPanelRollHead(4)
+        with self.assertRaises(ValueError):
+            roll_h(torch.randn(2, 3))
+        with self.assertRaises(ValueError):
+            layers.ChunkedGatedLinearAttention(d_model=15, n_heads=4)
+        gla_a = layers.ChunkedGatedLinearAttention(16, 4, chunk_size=4).eval()
+        gla_b = layers.ChunkedGatedLinearAttention(16, 4, chunk_size=2).eval()
+        yf_mm, yb_mm = layers.bidirectional_chunked_gla_forward(
+            gla_a, gla_b, torch.randn(1, 4, 16)
+        )
+        self.assertEqual(yf_mm.shape, (1, 4, 16))
+        self.assertEqual(yb_mm.shape, (1, 4, 16))
+
 
 if __name__ == "__main__":
     unittest.main()

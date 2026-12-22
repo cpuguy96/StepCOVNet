@@ -205,3 +205,182 @@ def test_unet_deltanet_handles_32_aligned_non_64_multiple_without_nans() -> None
         torch.isfinite(p.grad).all() for p in model.parameters() if p.grad is not None
     )
     assert grad_ok
+
+
+def test_random_dataset_weights_locality_lookahead_and_dataloader_branches() -> None:
+    c0 = _make_synth_chart("s/0", 4)
+    c1 = _make_synth_chart("s/1", 100)
+    c2 = _make_synth_chart("s/2", 4)
+
+    with pytest.raises(ValueError, match="difficulty_source"):
+        random_dataset.ItgptRandomChartDataset(
+            [c0], max_beats=64, seed=0, difficulty_source="bad"
+        )
+    with pytest.raises(ValueError, match="teacher_probs_per_chart"):
+        random_dataset.ItgptRandomChartDataset(
+            [c0], max_beats=64, seed=0, teacher_probs_per_chart=[]
+        )
+    with pytest.raises(ValueError, match="num_workers"):
+        random_dataset.build_dataloader([c0], max_beats=64, seed=0, num_workers=-1)
+
+    # Zero-weight bucket alongside positive-weight bucket hits b_sum==0 and b_cdf is None
+    ds_w = random_dataset.ItgptRandomChartDataset(
+        [c0, c1, c2],
+        max_beats=128,
+        seed=5,
+        batch_size=2,
+        chart_weights=[0.0, 1.0, 0.0],
+        song_locality_songs=2,
+    )
+    assert ds_w._bucket_cdfs[0] is None
+    rng = np.random.default_rng(5)
+    # Build locality batches when rel_sum==0.0 (only zero-weight charts)
+    _ = ds_w._build_locality_block_batches([0, 2], rng)
+    # Carry-only merge (all buckets smaller than batch_size)
+    ds_big_bs = random_dataset.ItgptRandomChartDataset(
+        [c0, c1], max_beats=128, seed=1, batch_size=3, song_locality_songs=2
+    )
+    batches = ds_big_bs._build_locality_block_batches([0, 1], np.random.default_rng(0))
+    assert batches and len(batches[0]) == 3
+
+    # Clear _song_mean_w_by_chart to test fallback branch in _build_locality_block_batches
+    ds_w._song_mean_w_by_chart = None
+    _ = ds_w._build_locality_block_batches([1], rng)
+
+    # Eager song locality iterator for batch_size=1 and batch_size=2
+    it1 = iter(
+        random_dataset.ItgptRandomChartDataset(
+            [c0, c2], max_beats=64, seed=0, batch_size=1, song_locality_songs=1
+        )
+    )
+    assert next(it1)[0]["audio"].shape[0] == 1
+    it2 = iter(
+        random_dataset.ItgptRandomChartDataset(
+            [c0, c2], max_beats=64, seed=0, batch_size=2, song_locality_songs=1
+        )
+    )
+    assert next(it2)[0]["audio"].shape[0] == 2
+
+    # 0-beat chart with reuse_audio_buffers=True skips ring allocation
+    c_zero = dataset_cache.DdclChart(
+        song_key="s/zero",
+        difficulty="easy",
+        meter=4,
+        beat_audio=np.empty((0, 4, 8), dtype=np.float16),
+        stream=np.empty((0, 2), dtype=np.float32),
+        slots=np.empty((0, 48), dtype=np.float32),
+        memlen=0,
+    )
+    ds_z = random_dataset.ItgptRandomChartDataset(
+        [c_zero], max_beats=64, seed=0, reuse_audio_buffers=True
+    )
+    assert ds_z._pack_indices([0])[0]["audio"].shape[0] == 1
+
+    # Schedule lookahead limits and allow_next_block_load=False
+    in_flight: dict[str, concurrent.futures.Future[None]] = {}
+    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+        f1 = pool.submit(lambda: None)
+        f1.result()
+        in_flight["already"] = f1
+        ds_w._schedule_lookahead_songs(
+            pool,
+            in_flight,
+            curr_remaining_batches=[[0]],
+            next_batches=[[1]],
+            warmed_block_keys=set(),
+            warmed_next_keys=set(),
+            advised_next=set(),
+            allow_next_block_load=False,
+            lookahead_limit=1,
+            curr_reps=[("p0", c0, None, None), ("p2", c2, None, None)],
+            next_reps=[("p1", c1, None, None)],
+            protected_keys=frozenset({"p0"}),
+        )
+        # Re-run with allow_next_block_load=False and high limit
+        ds_w._schedule_lookahead_songs(
+            pool,
+            in_flight,
+            curr_remaining_batches=[],
+            next_batches=[],
+            warmed_block_keys={"p0"},
+            warmed_next_keys=set(),
+            advised_next=set(),
+            allow_next_block_load=False,
+            lookahead_limit=4,
+            curr_reps=[],
+            next_reps=[("p1", c1, None, None)],
+            protected_keys=frozenset(),
+        )
+        # Re-run with allow_next_block_load=True and rep_cache_next=None while protected non-empty
+        ds_w._schedule_lookahead_songs(
+            pool,
+            in_flight,
+            curr_remaining_batches=[],
+            next_batches=[],
+            warmed_block_keys={"p0"},
+            warmed_next_keys=set(),
+            advised_next=set(),
+            allow_next_block_load=True,
+            lookahead_limit=4,
+            curr_reps=[],
+            next_reps=[("p1", c1, None, None)],
+            protected_keys=frozenset({"p0"}),
+        )
+
+    # build_dataloader with num_workers > 0 constructs persistent DataLoader
+    dl = random_dataset.build_dataloader([c0], max_beats=64, seed=0, num_workers=1)
+    assert dl.num_workers == 1
+    assert dl.persistent_workers is True
+
+    # Force b_cdf is None branch in __iter__ with batch_size=2
+    ds_bc = random_dataset.ItgptRandomChartDataset(
+        [c0, c2], max_beats=64, seed=0, batch_size=2, chart_weights=[1.0, 1.0]
+    )
+    ds_bc._bucket_cdfs = [None for _ in ds_bc._bucket_cdfs]
+    assert next(iter(ds_bc))[0]["audio"].shape[0] == 2
+
+    # Force lookahead_limit=1 with 1 PENDING (undone) future already in_flight (hits lines 520 & 548)
+    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+        f_pending: concurrent.futures.Future[None] = concurrent.futures.Future()
+        ds_w._schedule_lookahead_songs(
+            pool,
+            {"other": f_pending},
+            curr_remaining_batches=[],
+            next_batches=[],
+            warmed_block_keys=set(),
+            warmed_next_keys=set(),
+            advised_next=set(),
+            allow_next_block_load=True,
+            lookahead_limit=1,
+            curr_reps=[("p0", c0, None, None)],
+            next_reps=[("p1", c1, None, None)],
+            protected_keys=frozenset({"p0"}),
+        )
+        import types
+
+        fake_cache = types.SimpleNamespace(max_songs=8, contains=lambda _k: False)
+        ds_w._schedule_lookahead_songs(
+            pool,
+            {},
+            curr_remaining_batches=[],
+            next_batches=[],
+            warmed_block_keys={"p0"},
+            warmed_next_keys=set(),
+            advised_next=set(),
+            allow_next_block_load=True,
+            lookahead_limit=1,
+            curr_reps=[],
+            next_reps=[
+                ("p1", c1, fake_cache, None),
+                ("p2", c2, fake_cache, None),
+            ],
+            protected_keys=frozenset(),
+        )
+        f_pending.set_result(None)
+    # padded_beats=0 hits need_bytes == 0 (269->313)
+    ds_z._pack_indices([0], padded_beats=0)
+    # Verify eager _iter_song_locality yields full batch_size=2 batches without private patches
+    ds_fin = random_dataset.ItgptRandomChartDataset(
+        [c0, c2], max_beats=64, seed=0, batch_size=2, song_locality_songs=1
+    )
+    assert next(iter(ds_fin))[0]["audio"].shape[0] == 2

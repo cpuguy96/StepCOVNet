@@ -151,3 +151,117 @@ def test_klein4_mirror_equivariance_and_scope_bit_exact_default() -> None:
             ):
                 assert base_out[_code(cand_str)] == lr_out[_code(_mirror_lr(cand_str))]
                 assert base_out[_code(cand_str)] == ud_out[_code(_mirror_ud(cand_str))]
+
+
+def test_fast_transitions_validation_and_empty_lookback() -> None:
+    import pytest
+
+    with pytest.raises(ValueError, match="finite and >= 0.0"):
+        sampling.validate_fast_transition_penalty(-1.0, name="p")
+    with (
+        pytest.raises(ValueError, match="max_dt_sec"),
+        sampling.fast_transition_guard_scope(max_dt_sec=0.0),
+    ):
+        pass
+    logits = np.zeros((constants.N_ARROW_CLASSES,), dtype=np.float32)
+    # Out-of-bounds t_idx and all-empty generated history return untouched.
+    np.testing.assert_array_equal(
+        sampling.apply_fast_transition_guards(
+            logits,
+            [_code("1000")],
+            np.array([0.0], dtype=np.float64),
+            5,
+            fast_jack_penalty=2.0,
+        ),
+        logits,
+    )
+    np.testing.assert_array_equal(
+        sampling.apply_fast_transition_guards(
+            logits,
+            [_code("0000")],
+            np.array([0.0, 0.1], dtype=np.float64),
+            1,
+            fast_jack_penalty=2.0,
+        ),
+        logits,
+    )
+    # No-op when inactive
+    np.testing.assert_array_equal(
+        sampling.apply_fast_transition_guards(
+            logits, [], np.array([0.0], dtype=np.float64), 0, fast_jack_penalty=0.0
+        ),
+        logits,
+    )
+    # Cover non-finite penalty, out-of-range dt (>= max_dt_sec), and inplace API.
+    with pytest.raises(ValueError, match="finite and >= 0.0"):
+        sampling.validate_fast_transition_penalty(float("nan"), name="p")
+    with (
+        pytest.raises(ValueError, match="max_dt_sec"),
+        sampling.fast_transition_guard_scope(max_dt_sec=float("inf")),
+    ):
+        pass
+    assert sampling.get_active_fast_transition_guard().is_active is False
+
+    inplace = np.zeros((constants.N_ARROW_CLASSES,), dtype=np.float32)
+    # Inactive no-op
+    sampling.apply_fast_transition_guards_inplace(
+        inplace, [], np.array([0.0], dtype=np.float64), 0, fast_jack_penalty=0.0
+    )
+    np.testing.assert_array_equal(inplace, 0.0)
+    # Too slow (prev_code is None branch)
+    sampling.apply_fast_transition_guards_inplace(
+        inplace,
+        [_code("1000")],
+        np.array([0.0, 0.5], dtype=np.float64),
+        1,
+        fast_jack_penalty=1.5,
+        fast_jump_overlap_penalty=2.0,
+    )
+    np.testing.assert_array_equal(inplace, 0.0)
+    # Active fast single-tap -> jack + overlapping jump penalized in place
+    sampling.apply_fast_transition_guards_inplace(
+        inplace,
+        [_code("1000")],
+        np.array([0.0, 0.12], dtype=np.float64),
+        1,
+        fast_jack_penalty=1.5,
+        fast_jump_overlap_penalty=2.0,
+    )
+    assert inplace[_code("1000")] == -1.5
+    assert inplace[_code("1001")] == -2.0
+    assert inplace[_code("0101")] == 0.0
+    # Jump prev -> fast_jack skips single-panel penalty while overlap still applies
+    inplace_j = np.zeros((constants.N_ARROW_CLASSES,), dtype=np.float32)
+    sampling.apply_fast_transition_guards_inplace(
+        inplace_j,
+        [_code("1100")],
+        np.array([0.0, 0.12], dtype=np.float64),
+        1,
+        fast_jack_penalty=1.5,
+        fast_jump_overlap_penalty=2.0,
+    )
+    assert inplace_j[_code("1000")] == -2.0
+    assert inplace_j[_code("0001")] == 0.0
+    # Only fast_jack_penalty (no overlap penalty) and vice versa
+    inplace_fj = np.zeros((constants.N_ARROW_CLASSES,), dtype=np.float32)
+    sampling.apply_fast_transition_guards_inplace(
+        inplace_fj,
+        [_code("1000")],
+        np.array([0.0, 0.12], dtype=np.float64),
+        1,
+        fast_jack_penalty=1.25,
+        fast_jump_overlap_penalty=0.0,
+    )
+    assert inplace_fj[_code("1000")] == -1.25
+    assert inplace_fj[_code("1001")] == 0.0
+    inplace_fjo = np.zeros((constants.N_ARROW_CLASSES,), dtype=np.float32)
+    sampling.apply_fast_transition_guards_inplace(
+        inplace_fjo,
+        [_code("1000")],
+        np.array([0.0, 0.12], dtype=np.float64),
+        1,
+        fast_jack_penalty=0.0,
+        fast_jump_overlap_penalty=1.75,
+    )
+    assert inplace_fjo[_code("1000")] == 0.0
+    assert inplace_fjo[_code("1001")] == -1.75

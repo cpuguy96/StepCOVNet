@@ -20,6 +20,9 @@ class FusedRunnerTest(unittest.TestCase):
         codes = np.array([1, 2, 2, 2, 3], dtype=np.int64)
         self.assertEqual(fused_runner.max_identical_run(codes), 3)
         self.assertEqual(
+            fused_runner.max_identical_run(np.array([1, 1, 2, 2], dtype=np.int64)), 2
+        )
+        self.assertEqual(
             fused_runner.max_identical_run(np.array([], dtype=np.int64)), 0
         )
 
@@ -336,6 +339,385 @@ class FusedRunnerTest(unittest.TestCase):
         ):
             fused_runner.trim_cuda_prefill_pool_if_high(cuda_dev, max_frac=0.65)
         mock_empty.assert_not_called()
+
+    def test_fused_ensemble_step_runner_simulated_cuda_capture_and_replay(
+        self,
+    ) -> None:
+        import contextlib
+        import types
+
+        class _FakeMember(torch.nn.Module):
+            def forward_step(
+                self,
+                tok: torch.Tensor,
+                _aux: torch.Tensor,
+                cache: dict[str, object],
+                **_kw: object,
+            ) -> tuple[dict[str, torch.Tensor], dict[str, object]]:
+                return (
+                    {
+                        "logits": torch.zeros(
+                            (tok.shape[0], 1, constants.N_ARROW_CLASSES)
+                        )
+                    },
+                    cache,
+                )
+
+        class _FakeStream:
+            def __init__(self, device: object = None) -> None:
+                self.device = device
+
+            def wait_stream(self, _other: object) -> None:
+                pass
+
+            def wait_event(self, _ev: object) -> None:
+                pass
+
+            def synchronize(self) -> None:
+                pass
+
+        class _FakeEvent:
+            def __init__(self, enable_timing: bool = False) -> None:
+                self.enable_timing = enable_timing
+
+            def record(self, _stream: object = None) -> None:
+                pass
+
+        class _FakeGraph:
+            def __init__(self) -> None:
+                self.replays = 0
+
+            def replay(self) -> None:
+                self.replays += 1
+
+        m1, m2 = _FakeMember(), _FakeMember()
+        fake_cuda = types.SimpleNamespace(type="cuda", index=0)
+        orig_to = torch.Tensor.to
+        orig_zeros = torch.zeros
+        orig_ones = torch.ones
+        orig_full = torch.full
+        orig_tensor = torch.tensor
+        with (
+            mock.patch("torch.cuda.Stream", _FakeStream),
+            mock.patch("torch.cuda.Event", _FakeEvent),
+            mock.patch(
+                "torch.cuda.current_stream", return_value=_FakeStream(), autospec=True
+            ),
+            mock.patch("torch.cuda.stream", lambda _s: contextlib.nullcontext()),
+            mock.patch("torch.cuda.CUDAGraph", _FakeGraph),
+            mock.patch(
+                "torch.cuda.graph", lambda _g, stream=None: contextlib.nullcontext()
+            ),
+            mock.patch(
+                "torch.compile", side_effect=RuntimeError("no compile"), autospec=True
+            ),
+            mock.patch.object(
+                static_runners,
+                "cuda_vram_snapshot",
+                return_value=(1.0, 2.0, 4.0, 8.0),
+                autospec=True,
+            ),
+            mock.patch(
+                "torch.zeros",
+                lambda shape, **kw: orig_zeros(shape, dtype=kw.get("dtype")),
+            ),
+            mock.patch("torch.full", lambda shape, fill, **_kw: orig_full(shape, fill)),
+            mock.patch(
+                "torch.empty",
+                lambda shape, **kw: orig_zeros(shape, dtype=kw.get("dtype")),
+            ),
+            mock.patch(
+                "torch.tensor",
+                lambda data, **kw: orig_tensor(data, dtype=kw.get("dtype")),
+            ),
+            mock.patch.object(
+                torch.Tensor,
+                "to",
+                lambda self, *a, **kw: orig_to(self, torch.device("cpu")),
+            ),
+        ):
+            runner = fused_runner.FusedEnsembleStepRunner(
+                models_list=[m1, m2],
+                member_caches=[{}, {}],
+                member_aux_gidx=[0, 0],
+                member_v3_gidx=[0, None],
+                aux_dims_by_grp=[2],
+                v3_specs_by_grp=[(2, 3)],
+                weights=[0.5, 0.5],
+                blend_mode="probs",
+                meta_stacker=None,
+                tail_dim=4,
+                batch_size=2,
+                bucket_len=4,
+                device=fake_cuda,  # type: ignore[arg-type]
+                amp_dtype=None,
+                act_dtype=torch.float32,
+                use_compile=True,
+                compile_member_mask=[True, False],
+            )
+        self.assertFalse(runner.reset_for_song([{}]))
+        self.assertTrue(runner.reset_for_song([{}, {}]))
+        runner.member_caches[0]["audio_ctx"] = torch.zeros((2, 4, 2))
+        self.assertFalse(
+            runner.reset_for_song([{"audio_ctx": torch.zeros((9, 4, 2))}, {}])
+        )
+        runner.member_caches[0].pop("audio_ctx", None)
+        out = runner.run_step(
+            0,
+            np.zeros((2, 1), dtype=np.int64),
+            [np.zeros((2, 1, 2), dtype=np.float32)],
+            [
+                (
+                    np.zeros((2, 1, 2, 3), dtype=np.float32),
+                    np.zeros((2, 1, 2, 4), dtype=np.int64),
+                    np.zeros((2, 1, 2), dtype=bool),
+                )
+            ],
+            legal_np=np.ones((2, constants.N_ARROW_CLASSES), dtype=bool),
+            crossed_np=np.zeros((2, constants.N_ARROW_CLASSES), dtype=np.float32),
+            tail_np=np.zeros((2, 4), dtype=np.float32),
+        )
+        self.assertEqual(tuple(out.shape), (2, constants.N_ARROW_CLASSES))
+        self.assertEqual(
+            runner.read_ens_logits_numpy().shape, (2, constants.N_ARROW_CLASSES)
+        )
+        # Non-fused tail fallback branch
+        runner._fuse_tail_in_graph = False
+        out_nf = runner.run_step(
+            1,
+            np.zeros((2, 1), dtype=np.int64),
+            [np.zeros((2, 1, 2), dtype=np.float32)],
+            [
+                (
+                    np.zeros((2, 1, 2, 3), dtype=np.float32),
+                    np.zeros((2, 1, 2, 4), dtype=np.int64),
+                    np.zeros((2, 1, 2), dtype=bool),
+                )
+            ],
+            legal_np=np.ones((2, constants.N_ARROW_CLASSES), dtype=bool),
+            crossed_np=np.zeros((2, constants.N_ARROW_CLASSES), dtype=np.float32),
+            tail_np=np.zeros((2, 4), dtype=np.float32),
+        )
+        self.assertEqual(tuple(out_nf.shape), (2, constants.N_ARROW_CLASSES))
+
+        # Meta-stacker + auto VRAM stream cap + low-free after warning
+        from stepcovnet.stacking import meta_stacker as ms_mod
+
+        ms_net = ms_mod.CausalEnsembleMetaStacker(n_models=2).eval()
+        orig_arange = torch.arange
+        with (
+            mock.patch("torch.cuda.Stream", _FakeStream),
+            mock.patch("torch.cuda.Event", _FakeEvent),
+            mock.patch(
+                "torch.cuda.current_stream", return_value=_FakeStream(), autospec=True
+            ),
+            mock.patch("torch.cuda.stream", lambda _s: contextlib.nullcontext()),
+            mock.patch("torch.cuda.CUDAGraph", _FakeGraph),
+            mock.patch(
+                "torch.cuda.graph", lambda _g, stream=None: contextlib.nullcontext()
+            ),
+            mock.patch(
+                "torch.compile", side_effect=RuntimeError("no compile"), autospec=True
+            ),
+            mock.patch.object(
+                static_runners,
+                "cuda_vram_snapshot",
+                return_value=(1.0, 2.0, 1.0, 8.0),
+                autospec=True,
+            ),
+            mock.patch(
+                "torch.zeros",
+                lambda shape, **kw: orig_zeros(shape, dtype=kw.get("dtype")),
+            ),
+            mock.patch(
+                "torch.ones",
+                lambda shape, **kw: orig_ones(shape, dtype=kw.get("dtype")),
+            ),
+            mock.patch(
+                "torch.full",
+                lambda shape, fill, **kw: orig_full(shape, fill, dtype=kw.get("dtype")),
+            ),
+            mock.patch(
+                "torch.empty",
+                lambda shape, **kw: orig_zeros(shape, dtype=kw.get("dtype")),
+            ),
+            mock.patch(
+                "torch.tensor",
+                lambda data, **kw: orig_tensor(data, dtype=kw.get("dtype")),
+            ),
+            mock.patch(
+                "torch.arange",
+                lambda *a, **kw: orig_arange(*a, dtype=kw.get("dtype")),
+            ),
+            mock.patch.object(
+                torch.Tensor,
+                "to",
+                lambda self, *a, **kw: orig_to(self, torch.device("cpu")),
+            ),
+            mock.patch.object(
+                ms_mod.CausalEnsembleMetaStacker,
+                "ensure_eval_on_device",
+                return_value=ms_net,
+                autospec=True,
+            ),
+        ):
+            runner_ms = fused_runner.FusedEnsembleStepRunner(
+                models_list=[m1, m2],
+                member_caches=[{}, {}],
+                member_aux_gidx=[0, 0],
+                member_v3_gidx=[None, None],
+                aux_dims_by_grp=[2],
+                v3_specs_by_grp=[],
+                weights=[0.5, 0.5],
+                blend_mode="logits",
+                meta_stacker=ms_net,
+                tail_dim=int(ms_net.cpu_tail_dim)
+                if hasattr(ms_net, "cpu_tail_dim")
+                else 12,
+                batch_size=2,
+                bucket_len=4,
+                device=fake_cuda,  # type: ignore[arg-type]
+                amp_dtype=None,
+                act_dtype=torch.float32,
+                use_compile=True,
+                num_streams=2,
+            )
+            self.assertEqual(runner_ms.batch_size, 2)
+            # Also exercise meta_stacker run_step + reset_for_song
+            runner_ms.reset_for_song([{}, {}])
+            runner_ms.run_step(
+                0,
+                np.zeros((2, 1), dtype=np.int64),
+                [np.zeros((2, 1, 2), dtype=np.float32)],
+                [],
+                legal_np=np.ones((2, constants.N_ARROW_CLASSES), dtype=bool),
+                crossed_np=np.zeros((2, constants.N_ARROW_CLASSES), dtype=np.float32),
+                tail_np=np.zeros(
+                    (
+                        2,
+                        int(ms_net.cpu_tail_dim)
+                        if hasattr(ms_net, "cpu_tail_dim")
+                        else 12,
+                    ),
+                    dtype=np.float32,
+                ),
+            )
+        gib = 1024**3
+        with (
+            mock.patch(
+                "torch.cuda.is_available",
+                side_effect=[True, False, False],
+                autospec=True,
+            ),
+            mock.patch(
+                "torch.cuda.memory_allocated", return_value=5 * gib, autospec=True
+            ),
+            mock.patch(
+                "torch.cuda.memory_reserved", return_value=6 * gib, autospec=True
+            ),
+            mock.patch(
+                "torch.cuda.mem_get_info",
+                return_value=(int(0.2 * gib), 8 * gib),
+                autospec=True,
+            ),
+            mock.patch("torch.cuda.empty_cache", autospec=True),
+        ):
+            self.assertTrue(
+                fused_runner.guard_cuda_vram_headroom(
+                    [], b_cnt=2, bucket_len=8, device=torch.device("cuda")
+                )
+            )
+        # Healthy VRAM returns False (469) & low VRAM with is_available=True calls empty_cache (484)
+        with (
+            mock.patch("torch.cuda.is_available", return_value=True, autospec=True),
+            mock.patch(
+                "torch.cuda.memory_allocated", return_value=1 * gib, autospec=True
+            ),
+            mock.patch(
+                "torch.cuda.memory_reserved", return_value=1 * gib, autospec=True
+            ),
+            mock.patch(
+                "torch.cuda.mem_get_info",
+                return_value=(5 * gib, 8 * gib),
+                autospec=True,
+            ),
+        ):
+            self.assertFalse(
+                fused_runner.guard_cuda_vram_headroom(
+                    [], b_cnt=2, bucket_len=8, device=torch.device("cuda")
+                )
+            )
+        with (
+            mock.patch("torch.cuda.is_available", return_value=True, autospec=True),
+            mock.patch(
+                "torch.cuda.memory_allocated", return_value=5 * gib, autospec=True
+            ),
+            mock.patch(
+                "torch.cuda.memory_reserved", return_value=6 * gib, autospec=True
+            ),
+            mock.patch(
+                "torch.cuda.mem_get_info",
+                return_value=(int(0.2 * gib), 8 * gib),
+                autospec=True,
+            ),
+            mock.patch("torch.cuda.empty_cache", autospec=True) as spy_empty,
+        ):
+            self.assertTrue(
+                fused_runner.guard_cuda_vram_headroom(
+                    [], b_cnt=2, bucket_len=8, device=torch.device("cuda")
+                )
+            )
+            spy_empty.assert_called_once()
+        # Non-meta logits blend + single stream (m_cnt=1)
+        with (
+            mock.patch("torch.cuda.Stream", _FakeStream),
+            mock.patch("torch.cuda.Event", _FakeEvent),
+            mock.patch(
+                "torch.cuda.current_stream", return_value=_FakeStream(), autospec=True
+            ),
+            mock.patch("torch.cuda.stream", lambda _s: contextlib.nullcontext()),
+            mock.patch("torch.cuda.CUDAGraph", _FakeGraph),
+            mock.patch(
+                "torch.cuda.graph", lambda _g, stream=None: contextlib.nullcontext()
+            ),
+            mock.patch(
+                "torch.zeros",
+                lambda shape, **kw: orig_zeros(shape, dtype=kw.get("dtype")),
+            ),
+            mock.patch("torch.full", lambda shape, fill, **_kw: orig_full(shape, fill)),
+            mock.patch(
+                "torch.empty",
+                lambda shape, **kw: orig_zeros(shape, dtype=kw.get("dtype")),
+            ),
+            mock.patch(
+                "torch.tensor",
+                lambda data, **kw: orig_tensor(data, dtype=kw.get("dtype")),
+            ),
+            mock.patch.object(
+                torch.Tensor,
+                "to",
+                lambda self, *a, **kw: orig_to(self, torch.device("cpu")),
+            ),
+        ):
+            runner_lg = fused_runner.FusedEnsembleStepRunner(
+                models_list=[m1],
+                member_caches=[{}],
+                member_aux_gidx=[0],
+                member_v3_gidx=[None],
+                aux_dims_by_grp=[2],
+                v3_specs_by_grp=[],
+                weights=[1.0],
+                blend_mode="logits",
+                meta_stacker=None,
+                tail_dim=4,
+                batch_size=2,
+                bucket_len=4,
+                device=fake_cuda,  # type: ignore[arg-type]
+                amp_dtype=None,
+                act_dtype=torch.float32,
+                use_compile=False,
+            )
+            self.assertEqual(runner_lg.batch_size, 2)
 
 
 if __name__ == "__main__":

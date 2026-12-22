@@ -237,21 +237,20 @@ def test_watch_log_edge_branches(tmp_path: pathlib.Path) -> None:
     )
     t.join(timeout=2.0)
 
-    # OSError during stat/open is tolerated.
-    real_stat = pathlib.Path.stat
-    stat_calls = {"n": 0}
-
-    def _stat_flaky(self: pathlib.Path, *, follow_symlinks: bool = True) -> object:
-        stat_calls["n"] += 1
-        if stat_calls["n"] in (2, 4):
-            raise OSError("transient stat error")
-        return real_stat(self, follow_symlinks=follow_symlinks)
-
-    with mock.patch.object(
-        watch_run_perf.pathlib.Path,
-        "stat",
-        side_effect=_stat_flaky,
-        autospec=True,
+    # OSError during initial stat() and loop stat() is tolerated (Py3.12-3.14 safe).
+    with (
+        mock.patch.object(
+            watch_run_perf.pathlib.Path,
+            "is_file",
+            return_value=True,
+            autospec=True,
+        ),
+        mock.patch.object(
+            watch_run_perf.pathlib.Path,
+            "stat",
+            side_effect=OSError("transient stat error"),
+            autospec=True,
+        ),
     ):
         assert (
             watch_run_perf.watch_log(

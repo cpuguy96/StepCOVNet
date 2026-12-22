@@ -272,3 +272,71 @@ def test_cli_and_e2e_decoding_config_wire_stream_jump_damping() -> None:
             rate_control_bands="v4",
             stream_jump_damping=1.5,
         )
+
+
+def test_rate_control_remaining_validation_and_edge_branches() -> None:
+    with pytest.raises(ValueError, match="fast_dt_sec"):
+        rate_control.resolve_stream_jump_min(
+            0.04, np.array([0.0, 0.2, 0.4]), fast_dt_sec=0.0, strength=0.5
+        )
+    assert rate_control.get_s1_hold_prob_at_step(np.array([0.2, 0.4]), 5) is None
+    with pytest.raises(ValueError, match="fast_stream_dt_sec"):
+        rate_control.NoteKindRateController.for_difficulty(
+            "hard", fast_stream_dt_sec=-1.0
+        )
+    rc = rate_control.NoteKindRateController(
+        hold_min=0.05,
+        hold_max=0.2,
+        jump_min=0.05,
+        jump_max=0.2,
+        prior_steps=0.0,
+        crossover_deadband=0.2,
+    )
+    assert rc._crossover_deadband_delta() == 0.0
+    logits = np.zeros(256, dtype=np.float32)
+    rc.steps = 100
+    rc.n_holds = 0
+    rc.n_jumps = 0
+    # h_delta > 0 and j_delta > 0 with _compute_raw_probs returning None
+    out_mask = rc.apply(
+        np.full(256, -1e9, dtype=np.float32),
+        holding=np.zeros(4, dtype=np.float32),
+        delta_beat_next=1.0,
+    )
+    assert out_mask.shape == (256,)
+    assert logits.shape == (256,)
+    # h_delta > 0 and j_delta > 0 suppressed by min_raw_hold_prob / min_raw_jump_prob (lines 521, 527)
+    rc_mr = rate_control.NoteKindRateController(
+        hold_min=0.2,
+        hold_max=0.3,
+        jump_min=0.2,
+        jump_max=0.3,
+        prior_steps=0.0,
+        min_raw_hold_prob=0.99,
+        min_raw_jump_prob=0.99,
+        crossover_deadband=0.2,
+    )
+    rc_mr.steps = 100
+    rc_mr.n_holds = 0
+    rc_mr.n_jumps = 0
+    tap_only = np.full(256, -1e9, dtype=np.float32)
+    tap_only[64] = 5.0
+    assert (
+        rc_mr.apply(
+            tap_only,
+            holding=np.zeros(4, dtype=np.float32),
+            delta_beat_next=1.0,
+        )
+        is tap_only
+    )
+    # _crossover_deadband_delta with denom == 0 (line 441)
+    rc_zero = rate_control.NoteKindRateController(
+        hold_min=0.0,
+        hold_max=1.0,
+        jump_min=0.0,
+        jump_max=1.0,
+        prior_steps=0.0,
+        crossover_min=0.1,
+        crossover_deadband=0.2,
+    )
+    assert rc_zero._crossover_deadband_delta() == 0.0

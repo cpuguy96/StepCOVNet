@@ -4,6 +4,7 @@ import json
 import os
 import pathlib
 import tempfile
+import types
 import unittest
 from unittest import mock
 
@@ -170,6 +171,271 @@ class HmmParamsTest(unittest.TestCase):
             np.testing.assert_allclose(attached[0], sample[0])
             np.testing.assert_allclose(attached[1], sample[1])
             np.testing.assert_allclose(attached[2], sample[2])
+
+    def test_hmm_params_wrapper_cache_env_and_fallback_branches(self) -> None:
+        from stepcovnet.stage1 import config as s1_config
+        from stepcovnet.stage1 import inference as s1_onset_models
+
+        sample = _make_sample_hmm()
+        # s1_beat_hmm_alpha <= 0 is a no-op returning explicit_params
+        self.assertIs(
+            hmm_params.resolve_stage1_beat_hmm_params(
+                object(), s1_beat_hmm_alpha=0.0, explicit_params=sample
+            ),
+            sample,
+        )
+        # explicit_params returned directly when alpha > 0
+        self.assertIs(
+            hmm_params.resolve_stage1_beat_hmm_params(
+                object(), s1_beat_hmm_alpha=0.5, explicit_params=sample
+            ),
+            sample,
+        )
+        # Empty wrapper returns None for dataset config and vocab patterns
+        empty_wrap = s1_onset_models.OnsetEnsembleModelWrapper(
+            models=(), weights=(), checkpoint_paths=()
+        )
+        self.assertIsNone(hmm_params.resolve_stage1_dataset_config(empty_wrap))
+        self.assertIsNone(hmm_params.resolve_stage1_vocab_patterns(empty_wrap))
+        self.assertIsNone(
+            hmm_params.resolve_stage1_beat_hmm_params(empty_wrap, s1_beat_hmm_alpha=0.5)
+        )
+        # attach_stage1_beat_hmm_params(None) and wrapper attachment
+        self.assertIs(
+            hmm_params.attach_stage1_beat_hmm_params(empty_wrap, None), empty_wrap
+        )
+        attached_w = hmm_params.attach_stage1_beat_hmm_params(empty_wrap, sample)
+        self.assertIs(attached_w.beat_hmm_params, sample)
+        self.assertIs(
+            hmm_params.attach_stage1_beat_hmm_params(attached_w, sample), attached_w
+        )
+        # Wrapper carrying attached params on itself or member
+        self.assertIs(
+            hmm_params.resolve_stage1_beat_hmm_params(
+                attached_w, s1_beat_hmm_alpha=0.5
+            ),
+            sample,
+        )
+        member_with_p = types.SimpleNamespace(
+            beat_hmm_params=sample, dataset_config=None
+        )
+        wrap_m = s1_onset_models.OnsetEnsembleModelWrapper(
+            models=(member_with_p,), weights=(1.0,), checkpoint_paths=()
+        )
+        self.assertIs(
+            hmm_params.resolve_stage1_beat_hmm_params(wrap_m, s1_beat_hmm_alpha=0.5),
+            sample,
+        )
+        # dataset_config directly as dataclass & mapping, soup_sources, numpy/zero vocab
+        ds_cfg = s1_config.ItgptDatasetConfig(training_index_path="idx.json")
+        obj_dc = types.SimpleNamespace(dataset_config=ds_cfg)
+        self.assertIs(hmm_params.resolve_stage1_dataset_config(obj_dc), ds_cfg)
+        obj_map = types.SimpleNamespace(
+            dataset_config={"training_index_path": "idx.json"}
+        )
+        self.assertEqual(
+            hmm_params.resolve_stage1_dataset_config(obj_map).training_index_path,  # type: ignore[union-attr]
+            "idx.json",
+        )
+        obj_np_v = types.SimpleNamespace(
+            beat_vocab_patterns=np.zeros((2, 48), dtype=np.float32)
+        )
+        self.assertIsNone(hmm_params.resolve_stage1_vocab_patterns(obj_np_v))
+        nz_vocab = np.zeros((2, 48), dtype=np.float32)
+        nz_vocab[1, 0] = 1.0
+        obj_nz_v = types.SimpleNamespace(beat_vocab_patterns=nz_vocab)
+        self.assertIsNotNone(hmm_params.resolve_stage1_vocab_patterns(obj_nz_v))
+        obj_nz_t = types.SimpleNamespace(beat_vocab_patterns=torch.from_numpy(nz_vocab))
+        self.assertIsNotNone(hmm_params.resolve_stage1_vocab_patterns(obj_nz_t))
+        obj_z_t = types.SimpleNamespace(beat_vocab_patterns=torch.zeros((2, 48)))
+        self.assertIsNone(hmm_params.resolve_stage1_vocab_patterns(obj_z_t))
+
+        # embed_beat_hmm_params_in_checkpoint error when params unresolvable
+        with tempfile.TemporaryDirectory() as tmp:
+            ckpt = pathlib.Path(tmp) / "unres.pt"
+            checkpoints.save_checkpoint(_build_tiny_itgpt(), ckpt)
+            with self.assertRaises(RuntimeError):
+                hmm_params.embed_beat_hmm_params_in_checkpoint(ckpt)
+            # Also test XDG_CACHE_HOME branch and corrupt disk cache via public env
+            xdg = pathlib.Path(tmp) / "xdg"
+            with mock.patch.dict(os.environ, {"XDG_CACHE_HOME": str(xdg)}):
+                os.environ.pop("STEPCOVNET_BEAT_HMM_CACHE_DIR", None)
+                m_cfg = types.SimpleNamespace(
+                    dataset_config=ds_cfg,
+                    beat_vocab_patterns=nz_vocab,
+                    beat_hmm_params=None,
+                )
+                self.assertIsNone(
+                    hmm_params.resolve_stage1_beat_hmm_params(
+                        m_cfg, s1_beat_hmm_alpha=0.5
+                    )
+                )
+
+            # Corrupt disk cache returns None and falls through gracefully
+            corrupt_dir = pathlib.Path(tmp) / "corrupt_cache"
+            corrupt_dir.mkdir()
+            with mock.patch.dict(
+                os.environ, {"STEPCOVNET_BEAT_HMM_CACHE_DIR": str(corrupt_dir)}
+            ):
+                m_cfg_c = types.SimpleNamespace(
+                    dataset_config=s1_config.ItgptDatasetConfig(
+                        training_index_path=str(pathlib.Path(tmp) / "nope.json")
+                    ),
+                    beat_vocab_patterns=nz_vocab,
+                    beat_hmm_params=None,
+                )
+                # Write a corrupt .npz matching any digest by testing save_disk_cache to a file path
+                bad_dir_file = pathlib.Path(tmp) / "not_a_dir"
+                bad_dir_file.write_text("x", encoding="utf-8")
+                with (
+                    mock.patch.dict(
+                        os.environ, {"STEPCOVNET_BEAT_HMM_CACHE_DIR": str(bad_dir_file)}
+                    ),
+                    mock.patch.object(
+                        beat_hmm,
+                        "mine_transitions_for_split",
+                        return_value=sample,
+                        autospec=True,
+                    ),
+                ):
+                    res_mined = hmm_params.resolve_stage1_beat_hmm_params(
+                        m_cfg_c, s1_beat_hmm_alpha=0.5
+                    )
+                    self.assertIs(res_mined, sample)
+                    # Cache hit on second call
+                    self.assertIs(
+                        hmm_params.resolve_stage1_beat_hmm_params(
+                            m_cfg_c, s1_beat_hmm_alpha=0.5
+                        ),
+                        sample,
+                    )
+
+            # config_path (valid & corrupt & non-dict & missing dataset), checkpoint_path, soup_sources
+            cfg_ok = pathlib.Path(tmp) / "cfg_ok.json"
+            cfg_ok.write_text(
+                json.dumps({"dataset": {"training_index_path": "ok.json"}}),
+                encoding="utf-8",
+            )
+            cfg_bad = pathlib.Path(tmp) / "cfg_bad.json"
+            cfg_bad.write_text("{bad", encoding="utf-8")
+            cfg_list = pathlib.Path(tmp) / "cfg_list.json"
+            cfg_list.write_text("[]", encoding="utf-8")
+            cfg_nods = pathlib.Path(tmp) / "cfg_nods.json"
+            cfg_nods.write_text('{"x": 1}', encoding="utf-8")
+            for p_bad in (cfg_bad, cfg_list, cfg_nods, pathlib.Path(tmp) / "miss.json"):
+                self.assertIsNone(
+                    hmm_params.resolve_stage1_dataset_config(
+                        types.SimpleNamespace(config_path=str(p_bad))
+                    )
+                )
+            ds_from_cfg = hmm_params.resolve_stage1_dataset_config(
+                types.SimpleNamespace(config_path=str(cfg_ok))
+            )
+            assert ds_from_cfg is not None
+            self.assertEqual(ds_from_cfg.training_index_path, "ok.json")
+            # soup_sources + ensemble checkpoint_paths
+            run_sub = pathlib.Path(tmp) / "rsub"
+            run_sub.mkdir()
+            (run_sub / "config.json").write_text(
+                json.dumps({"dataset": {"training_index_path": "soup.json"}}),
+                encoding="utf-8",
+            )
+            wrap_ens_ckpt = s1_onset_models.OnsetEnsembleModelWrapper(
+                models=(
+                    types.SimpleNamespace(
+                        checkpoint_path=str(pathlib.Path(tmp) / "none.pt"),
+                        soup_sources=[str(run_sub / "m.pt")],
+                    ),
+                ),
+                weights=(1.0,),
+                checkpoint_paths=(str(run_sub / "m.pt"),),
+            )
+            ds_ens = hmm_params.resolve_stage1_dataset_config(wrap_ens_ckpt)
+            assert ds_ens is not None
+            self.assertEqual(ds_ens.training_index_path, "soup.json")
+            # Wrapped _orig_mod vocab lookup + attach_stage1_beat_hmm_params on plain object
+            inner_v = types.SimpleNamespace(beat_vocab_patterns=nz_vocab)
+            outer_v = types.SimpleNamespace(_orig_mod=types.SimpleNamespace())
+            self.assertIsNone(hmm_params.resolve_stage1_vocab_patterns(outer_v))
+            outer_with_v = types.SimpleNamespace(
+                _orig_mod=inner_v, beat_hmm_params=None
+            )
+            self.assertIsNotNone(hmm_params.resolve_stage1_vocab_patterns(outer_with_v))
+            hmm_params.attach_stage1_beat_hmm_params(outer_with_v, sample)
+            self.assertIs(outer_with_v._orig_mod.beat_hmm_params, sample)
+            # existing file manifest stat tag
+            self.assertNotEqual(hmm_params._manifest_stat_tag(str(cfg_ok)), "missing")
+            # empty member list with _orig_mod
+            self.assertIsNone(
+                hmm_params.resolve_stage1_beat_hmm_params(
+                    s1_onset_models.OnsetEnsembleModelWrapper(
+                        models=(types.SimpleNamespace(),), weights=(1.0,)
+                    ),
+                    s1_beat_hmm_alpha=0.5,
+                )
+            )
+            # disk save failure (parent is a regular file) does not raise
+            with mock.patch.dict(
+                os.environ, {"STEPCOVNET_BEAT_HMM_CACHE_DIR": str(bad_dir_file)}
+            ):
+                hmm_params._save_disk_cache(("k", "v", 0), sample)
+            # Corrupt disk cache .npz file returns None (covers 65-66)
+            corrupt_dir2 = pathlib.Path(tmp) / "corrupt_npz"
+            corrupt_dir2.mkdir()
+            with mock.patch.dict(
+                os.environ, {"STEPCOVNET_BEAT_HMM_CACHE_DIR": str(corrupt_dir2)}
+            ):
+                ds_c = s1_config.ItgptDatasetConfig(
+                    training_index_path=str(pathlib.Path(tmp) / "no_idx.json")
+                )
+                ck = hmm_params._build_cache_key(ds_c, None)
+                bad_npz = hmm_params._disk_cache_path(ck)
+                bad_npz.write_bytes(b"not a zip")
+                self.assertIsNone(hmm_params._load_disk_cache(ck))
+                # Real unmocked miner path with valid disk cache save covers line 366
+                bad_npz.unlink()
+                from stepcovnet.slot48 import datasets as ddcl_ds
+
+                tiny_ch = ddcl_ds.DdclChart(
+                    song_key="p/s",
+                    difficulty="hard",
+                    meter=8,
+                    beat_audio=np.zeros((2, 4, 4), dtype=np.float32),
+                    stream=np.zeros((2, 2), dtype=np.float32),
+                    slots=np.zeros((2, 48), dtype=np.float32),
+                    memlen=0,
+                )
+                with mock.patch.object(
+                    beat_hmm.datasets,
+                    "load_split_charts",
+                    return_value=[tiny_ch],
+                    autospec=True,
+                ):
+                    hmm_params.clear_beat_hmm_params_cache()
+                    saved_ok = hmm_params.resolve_stage1_beat_hmm_params(
+                        types.SimpleNamespace(
+                            dataset_config=ds_c, beat_hmm_params=None
+                        ),
+                        s1_beat_hmm_alpha=0.5,
+                    )
+                    self.assertIsNotNone(saved_ok)
+                    self.assertTrue(bad_npz.is_file())
+            # Empty manifest path tag returns "" (covers 223)
+            self.assertEqual(hmm_params._manifest_stat_tag(""), "")
+            # Empty non-str soup_sources entry skipped (covers 174->173)
+            self.assertIsNone(
+                hmm_params.resolve_stage1_dataset_config(
+                    types.SimpleNamespace(soup_sources=[""])
+                )
+            )
+            # overwrite=True in embed_beat_hmm_params_in_checkpoint (covers 383->390)
+            ckpt_ow = pathlib.Path(tmp) / "ow.pt"
+            checkpoints.save_checkpoint(_build_tiny_itgpt(), ckpt_ow)
+            self.assertTrue(
+                hmm_params.embed_beat_hmm_params_in_checkpoint(
+                    ckpt_ow, params=sample, overwrite=True
+                )
+            )
 
 
 if __name__ == "__main__":

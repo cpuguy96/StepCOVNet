@@ -77,6 +77,50 @@ class SelectionModelsItgptAudioTest(unittest.TestCase):
         y_mel, _ = enc_mel(torch.randn(2, 3, 15, 80, 3))
         self.assertEqual(y_mel.shape, (2, 3, 8))
 
+        enc_full_mel = itgpt_audio.ItgptSelectionAudioEncoder(
+            audio_feature_type="mel",
+            d_model=64,
+            audio_radius=7,
+            cnn_hidden=16,
+            n_heads=3,
+            dropout=0.0,
+            audio_dropout=0.0,
+            use_rvq=True,
+            rvq_num_quantizers=2,
+            rvq_codebook_size=4,
+            use_small_audio_encoder=False,
+        )
+        y_full, vq_full = enc_full_mel(torch.randn(1, 2, 15, 80, 3))
+        self.assertEqual(y_full.shape, (1, 2, 64))
+        self.assertGreaterEqual(float(vq_full.item()), 0.0)
+
+        enc_full_mel_norvq = itgpt_audio.ItgptSelectionAudioEncoder(
+            audio_feature_type="mel",
+            d_model=100,
+            audio_radius=7,
+            cnn_hidden=16,
+            n_heads=3,
+            dropout=0.0,
+            audio_dropout=0.0,
+            use_rvq=False,
+            use_small_audio_encoder=False,
+        )
+        y_nr, vq_nr = enc_full_mel_norvq(torch.randn(1, 2, 15, 80, 3))
+        self.assertEqual(y_nr.shape, (1, 2, 100))
+        self.assertEqual(float(vq_nr.item()), 0.0)
+
+        enc_none = itgpt_audio.ItgptSelectionAudioEncoder(
+            audio_feature_type="none",
+            d_model=8,
+            audio_radius=2,
+            cnn_hidden=8,
+            n_heads=2,
+            dropout=0.0,
+            audio_dropout=0.0,
+            use_rvq=False,
+        )
+        self.assertIsNotNone(enc_none.out_proj)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import types
 from unittest import mock
 
 import numpy as np
@@ -308,3 +309,182 @@ def test_batched_ensemble_generate_motif_v3_matches_single_chart_parity() -> Non
     )
     np.testing.assert_array_equal(batched[0], single_a)
     np.testing.assert_array_equal(batched[1], single_b)
+
+
+def test_ensemble_step_nonfinite_and_collapse_diagnostics() -> None:
+    """Cover ``report_nonfinite_step_diagnostics`` and ``log_collapse_diagnostics_if_needed``."""
+    from stepcovnet.stage2.evaluation import fused_runner as fused_runner_mod
+
+    exp = config.SelectionExperimentConfig(
+        dataset=config.SelectionDatasetConfig(
+            training_index_path="idx.json",
+            audio_feature_type=constants.AUDIO_TYPE_NONE,
+            context_len=6,
+        ),
+        model=config.SelectionModelConfig(
+            model_type=constants.MODEL_TYPE_DDC, lstm_units=8, lstm_layers=1
+        ),
+        run=config.SelectionRunConfig(),
+    )
+    m1 = models.build_selection_model(exp).eval()
+    ch = _toy_chart(60)
+    prep = ensemble_prepare.prepare_ensemble_batch(
+        [(m1, exp)],
+        [[ch]],
+        [1.0],
+        blend_mode="logits",
+        device=torch.device("cpu"),
+        seeds=[0],
+        seed=0,
+        precision="fp32",
+        cache_mode="auto",
+        meta_stacker=None,
+        compile_step=False,
+        compile_step_inductor=False,
+    )
+    assert prep is not None
+    prep.member_prepared[0]["runner"] = None
+    nan_logits = np.full((1, constants.N_ARROW_CLASSES), np.nan, dtype=np.float32)
+    diag_t = torch.full((1, 1, constants.N_ARROW_CLASSES), float("nan"))
+    reported_m: set[int] = set()
+    flagged = ensemble_step.report_nonfinite_step_diagnostics(
+        prep,
+        0,
+        ens_logits_np=nan_logits,
+        diag_logits_src=diag_t,
+        crossed_full_np=np.zeros((1, constants.N_ARROW_CLASSES), dtype=np.float32),
+        fused_runner=None,
+        meta_stacker=None,
+        used_fused_hit=False,
+        compile_step_inductor=False,
+        reported_ens_nonfinite=False,
+        reported_nonfinite_members=reported_m,
+    )
+    assert flagged is True
+    assert 0 in reported_m
+
+    # Calling again skips duplicate warning logs cleanly.
+    flagged2 = ensemble_step.report_nonfinite_step_diagnostics(
+        prep,
+        1,
+        ens_logits_np=nan_logits,
+        diag_logits_src=diag_t,
+        crossed_full_np=np.zeros((1, constants.N_ARROW_CLASSES), dtype=np.float32),
+        fused_runner=None,
+        meta_stacker=None,
+        used_fused_hit=False,
+        compile_step_inductor=False,
+        reported_ens_nonfinite=True,
+        reported_nonfinite_members=reported_m,
+    )
+    assert flagged2 is True
+
+    # Collapse diagnostics triggers when generated chart repeats identical token >= 40 times.
+    prep.results[0] = np.full(60, 64, dtype=np.int64)
+    with mock.patch.object(
+        fused_runner_mod, "log_ensemble_collapse_diagnostic", autospec=True
+    ) as spy_log:
+        ensemble_step.log_collapse_diagnostics_if_needed(
+            prep,
+            reported_ens_nonfinite=True,
+            diag_member_tops=[[]],
+            diag_member_stds=[[]],
+            fused=None,
+        )
+    assert spy_log.call_count == 1
+    # Cover meta_stacker eager diag check inside report_nonfinite_step_diagnostics (lines 363-374)
+    # and runner.run_step path (line 256)
+    from stepcovnet.stacking import meta_stacker as ms_mod
+
+    ms_one = ms_mod.CausalEnsembleMetaStacker(n_models=1).eval()
+    ms_one._ensure_gpu_meta_buffers(torch.device("cpu"), [1.0])
+    fake_fr = types.SimpleNamespace(
+        logits_stack=torch.zeros((1, 1, constants.N_ARROW_CLASSES)),
+        legal_buf=torch.ones((1, constants.N_ARROW_CLASSES), dtype=torch.bool),
+        crossed_buf=torch.zeros((1, constants.N_ARROW_CLASSES)),
+        tail_buf=torch.zeros((1, 12)),
+        meta_hidden_buf=torch.zeros(
+            (ms_one.seq_gru.num_layers, 1, ms_one.seq_gru.hidden_size)
+        ),
+    )
+    assert (
+        ensemble_step.report_nonfinite_step_diagnostics(
+            prep,
+            0,
+            ens_logits_np=nan_logits,
+            diag_logits_src=torch.zeros((1, 1, constants.N_ARROW_CLASSES)),
+            crossed_full_np=np.zeros((1, constants.N_ARROW_CLASSES), dtype=np.float32),
+            fused_runner=fake_fr,  # type: ignore[arg-type]
+            meta_stacker=ms_one,
+            used_fused_hit=True,
+            compile_step_inductor=False,
+            reported_ens_nonfinite=False,
+            reported_nonfinite_members=set(),
+        )
+        is True
+    )
+    # Diverse chart (>=50) skips collapse diagnostic (498->492)
+    prep.results[0] = np.arange(60, dtype=np.int64) % constants.N_ARROW_CLASSES
+    with mock.patch.object(
+        fused_runner_mod, "log_ensemble_collapse_diagnostic", autospec=True
+    ) as spy_log2:
+        ensemble_step.log_collapse_diagnostics_if_needed(
+            prep,
+            reported_ens_nonfinite=False,
+            diag_member_tops=[[]],
+            diag_member_stds=[[]],
+            fused=None,
+        )
+    assert spy_log2.call_count == 0
+    # runner.run_step path (line 256)
+    prep.member_prepared[0]["runner"] = types.SimpleNamespace(
+        run_step=lambda *_a, **_kw: torch.zeros((1, constants.N_ARROW_CLASSES))
+    )
+    ens_r, _, _ = ensemble_step.run_ensemble_step_logits(
+        prep,
+        0,
+        fused_runner=None,
+        prev_tok_step_np=np.full((1, 1), constants.START_TOKEN_ID, dtype=np.int64),
+        aux_np_by_grp=[np.zeros((1, 1, exp.dataset.aux_dim), dtype=np.float32)],
+        v3_np_by_grp=[],
+        legal_np=np.ones((1, constants.N_ARROW_CLASSES), dtype=bool),
+        crossed_full_np=np.zeros((1, constants.N_ARROW_CLASSES), dtype=np.float32),
+        holding_mat=np.zeros((1, constants.N_PANELS), dtype=np.float32),
+        is_last_arr=np.array([False]),
+        foot_states=[hold_state.FootStanceState()],
+        logits_stack=torch.empty((1, 1, constants.N_ARROW_CLASSES)),
+        weights=[1.0],
+        weights_t=torch.tensor([[[1.0]]]),
+        blend_mode="logits",
+        meta_stacker=None,
+        meta_hidden=None,
+        device=torch.device("cpu"),
+    )
+    assert ens_r.shape == (1, constants.N_ARROW_CLASSES)
+    # Fused runner fast path (lines 221-230)
+    fake_fused = types.SimpleNamespace(
+        logits_stack=torch.zeros((1, 1, constants.N_ARROW_CLASSES)),
+        run_step=lambda *_a, **_kw: torch.zeros((1, constants.N_ARROW_CLASSES)),
+    )
+    ens_f, stack_f, _ = ensemble_step.run_ensemble_step_logits(
+        prep,
+        0,
+        fused_runner=fake_fused,  # type: ignore[arg-type]
+        prev_tok_step_np=np.full((1, 1), constants.START_TOKEN_ID, dtype=np.int64),
+        aux_np_by_grp=[np.zeros((1, 1, exp.dataset.aux_dim), dtype=np.float32)],
+        v3_np_by_grp=[],
+        legal_np=np.ones((1, constants.N_ARROW_CLASSES), dtype=bool),
+        crossed_full_np=np.zeros((1, constants.N_ARROW_CLASSES), dtype=np.float32),
+        holding_mat=np.zeros((1, constants.N_PANELS), dtype=np.float32),
+        is_last_arr=np.array([False]),
+        foot_states=[hold_state.FootStanceState()],
+        logits_stack=torch.empty((1, 1, constants.N_ARROW_CLASSES)),
+        weights=[1.0],
+        weights_t=torch.tensor([[[1.0]]]),
+        blend_mode="logits",
+        meta_stacker=None,
+        meta_hidden=None,
+        device=torch.device("cpu"),
+    )
+    assert ens_f.shape == (1, constants.N_ARROW_CLASSES)
+    assert stack_f is fake_fused.logits_stack

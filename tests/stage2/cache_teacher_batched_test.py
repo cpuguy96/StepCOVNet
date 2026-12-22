@@ -487,6 +487,47 @@ class BatchedTeacherLogitsTest(unittest.TestCase):
             self.assertIn("[cache teacher KD] [1/1] ddcl_convlstm", buf.getvalue())
             self.assertIn("ddcl_tgt=4 done in", buf.getvalue())
 
+    def test_teacher_cache_cli_errors_and_merge_dispatch(self) -> None:
+        with self.assertRaises(SystemExit):
+            teacher_cache_cli.main(["--output", "out.npz"])
+        with self.assertRaises(SystemExit):
+            teacher_cache_cli.main(
+                [
+                    "--checkpoints",
+                    "a.pt",
+                    "--merge_shards",
+                    "s.npz",
+                    "--output",
+                    "out.npz",
+                ]
+            )
+        with mock.patch.object(
+            teacher_cache_cli,
+            "merge_teacher_bundles",
+            return_value={
+                "split": "train",
+                "n_charts": 0,
+                "n_steps": 0,
+                "k4_tta": False,
+                "top_k": 16,
+                "bytes": 0,
+                "output_path": "merged.npz",
+                "teacher_micro": {
+                    "loss": 0.0,
+                    "ppl": 1.0,
+                    "top1_acc": 0.0,
+                    "top2_acc": 0.0,
+                    "hold_acc": 0.0,
+                },
+            },
+            autospec=True,
+        ) as mock_merge:
+            rc = teacher_cache_cli.main(
+                ["--merge_shards", "s1.npz", "--output", "merged.npz"]
+            )
+        self.assertEqual(rc, 0)
+        mock_merge.assert_called_once()
+
 
 if __name__ == "__main__":
     unittest.main()

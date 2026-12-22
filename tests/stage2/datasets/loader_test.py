@@ -572,6 +572,145 @@ class SelectionDatasetsLoaderTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 dual_val_chart.load_song_audio()
 
+    def test_loader_host_ram_mirror_roll_heads_and_cache_reuse(self) -> None:
+        from unittest import mock
+
+        with mock.patch.object(
+            loader.os, "sysconf", side_effect=OSError("unsupported"), autospec=True
+        ):
+            self.assertIsNone(loader._host_total_ram_gib())
+        with mock.patch.object(loader.os, "sysconf", return_value=0, autospec=True):
+            self.assertIsNone(loader._host_total_ram_gib())
+
+        self.assertEqual(
+            loader.resolve_host_capped_audio_cache_size(
+                100, n_charts=5000, split="train", host_total_gib=64.0
+            ),
+            100,
+        )
+        self.assertEqual(
+            loader.resolve_host_capped_audio_cache_size(
+                100, n_charts=100, split="val", host_total_gib=32.0
+            ),
+            48,
+        )
+        self.assertEqual(
+            loader.resolve_host_capped_audio_cache_size(
+                100, n_charts=100, split="train", host_total_gib=32.0
+            ),
+            100,
+        )
+        self.assertEqual(
+            loader.resolve_host_capped_audio_cache_size(
+                200, n_charts=5000, split="train", host_total_gib=32.0
+            ),
+            96,
+        )
+
+        # TimingSegment path in _compute_chart_beats
+        beats = loader._compute_chart_beats(
+            np.array([0.0, 0.5]),
+            0.0,
+            [prep_models.TimingSegment(start_beat=0.0, start_time_sec=0.0, bpm=120.0)],
+        )
+        np.testing.assert_allclose(beats, [0.0, 1.0], atol=1e-6)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp) / "final_data"
+            root.mkdir()
+            idx_path = _write_synthetic_selection_dataset(
+                root, with_mel=False, with_mert=True, mert_dim=4
+            )
+            # Duplicate chart entry on same song + roll_heads + 1-step second chart
+            tr_json = root / "pack" / "song_train" / "song_train.chart.json"
+            raw = json.loads(tr_json.read_text(encoding="utf-8"))
+            raw["charts"][0]["roll_heads"] = [[0, 1], [999, 1]]
+            raw["charts"].append(
+                {
+                    "summary": {
+                        "stepstype": "dance-single",
+                        "difficulty": "easy",
+                        "difficulty_kind": "standard",
+                        "meter": 2,
+                        "chart_name": "",
+                        "credit": "",
+                        "num_steps": 1,
+                    },
+                    "times_sec": [0.5],
+                    "arrow_rows": ["1000"],
+                    "column_codes": [64],
+                }
+            )
+            tr_json.write_text(json.dumps(raw), encoding="utf-8")
+            idx_raw = json.loads(idx_path.read_text(encoding="utf-8"))
+            e_dup = dict(idx_raw["entries"][0])
+            e_dup["chart_index"] = 1
+            e_dup["difficulty"] = "easy"
+            idx_raw["entries"].append(e_dup)
+            idx_path.write_text(json.dumps(idx_raw), encoding="utf-8")
+
+            ds_cfg = config.SelectionDatasetConfig(
+                training_index_path=str(idx_path),
+                data_root=str(root),
+                audio_feature_type="mert",
+                audio_cache_dtype="float32",
+            )
+            charts = loader.load_selection_split(ds_cfg, split="train")
+            self.assertEqual(len(charts), 2)
+            self.assertIsNotNone(charts[0].roll_targets)
+            # Mirror dir pointing elsewhere triggers ValueError and missing candidate fallback
+            import types
+
+            mirror_dir = pathlib.Path(tmp) / "mirror"
+            fake_os_nt = types.SimpleNamespace(
+                name="nt", environ={"STEPCOVNET_MERT_MIRROR_DIR": str(mirror_dir)}
+            )
+            with mock.patch.object(loader, "os", fake_os_nt):
+                aud = loader._load_mert_array(
+                    root / "pack" / "song_train" / "song_train.ogg",
+                    features_dir="",
+                    data_root=root,
+                    suffix=".mert.npy",
+                    cache_dtype=np.float32,
+                )
+            self.assertEqual(aud.shape[-1], 4)
+            with (
+                mock.patch.object(loader, "os", fake_os_nt),
+                mock.patch.object(
+                    pathlib.Path,
+                    "relative_to",
+                    side_effect=ValueError("outside root"),
+                    autospec=True,
+                ),
+            ):
+                aud2 = loader._load_mert_array(
+                    root / "pack" / "song_train" / "song_train.ogg",
+                    features_dir="",
+                    data_root=root,
+                    suffix=".mert.npy",
+                    cache_dtype=np.float32,
+                )
+            self.assertEqual(aud2.shape[-1], 4)
+            # Mirror hit loads from STEPCOVNET_MERT_MIRROR_DIR/<root.name>/<rel>.
+            mir_file = (
+                mirror_dir
+                / "final_data"
+                / "pack"
+                / "song_train"
+                / "song_train.mert.npy"
+            )
+            mir_file.parent.mkdir(parents=True, exist_ok=True)
+            np.save(mir_file, np.full((10, 4), 7.0, dtype=np.float32))
+            with mock.patch.object(loader, "os", fake_os_nt):
+                aud3 = loader._load_mert_array(
+                    root / "pack" / "song_train" / "song_train.ogg",
+                    features_dir="",
+                    data_root=root,
+                    suffix=".mert.npy",
+                    cache_dtype=np.float32,
+                )
+            np.testing.assert_allclose(aud3, 7.0)
+
 
 if __name__ == "__main__":
     unittest.main()

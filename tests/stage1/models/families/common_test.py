@@ -40,6 +40,7 @@ class CommonTest(unittest.TestCase):
 
         film = common.ZeroInitFiLM(8, 8)
         self.assertEqual(tuple(film(x, cond, torch.ones(1, 4)).shape), (1, 4, 8))
+        self.assertEqual(tuple(film(x, cond, None).shape), (1, 4, 8))
 
         blk = common.MaskedDilatedConvBlock(8, kernel_size=3, dilation=1, dropout=0.0)
         self.assertEqual(tuple(blk(x, torch.ones(1, 4, 1)).shape), (1, 4, 8))

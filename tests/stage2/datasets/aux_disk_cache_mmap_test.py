@@ -530,3 +530,569 @@ def test_mmap_page_cache_prewarm_policy_and_background_reader(
         )
         assert saved is True
         assert spy_save_thread.call_count == 0
+
+
+def test_aux_disk_cache_and_core_remaining_branches(
+    tmp_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import io
+    import shutil
+
+    from stepcovnet.stage2.datasets import aux_disk_cache_core as core
+
+    # _available_ram_bytes fallback when /proc/meminfo fails and sysconf fails or returns 0.
+    with (
+        mock.patch.object(
+            pathlib.Path, "open", side_effect=OSError("no meminfo"), autospec=True
+        ),
+        mock.patch.object(
+            aux_disk_cache.os,
+            "sysconf",
+            side_effect=OSError("no sysconf"),
+            autospec=True,
+        ),
+    ):
+        assert aux_disk_cache._available_ram_bytes() is None
+    with (
+        mock.patch.object(
+            pathlib.Path, "open", return_value=io.StringIO("Other: 1\n"), autospec=True
+        ),
+        mock.patch.object(
+            aux_disk_cache.os, "sysconf", return_value=1024, autospec=True
+        ),
+    ):
+        assert aux_disk_cache._available_ram_bytes() == 1024 * 1024
+
+    # _advise_dontneed missing posix_fadvise & OSError path.
+    with mock.patch.object(aux_disk_cache.os, "posix_fadvise", None, create=True):
+        assert aux_disk_cache._advise_dontneed(tmp_path / "missing") is False
+    assert aux_disk_cache._advise_dontneed(tmp_path / "missing") is False
+
+    # _should_prewarm_mmap_page_cache empty/unknown avail_bytes.
+    monkeypatch.delenv(aux_disk_cache.POOLED_MMAP_PREWARM_ENV_VAR, raising=False)
+    assert (
+        aux_disk_cache._should_prewarm_mmap_page_cache(
+            size_bytes=4 * _GIB, avail_bytes=None
+        )
+        is False
+    )
+
+    # _should_mmap_pooled stat OSError and avail=None.
+    monkeypatch.delenv(aux_disk_cache.POOLED_MMAP_ENV_VAR, raising=False)
+    assert aux_disk_cache._should_mmap_pooled(tmp_path / "missing.npy") is False
+    dummy = tmp_path / "dummy.npy"
+    dummy.write_bytes(b"x")
+    with (
+        mock.patch.object(
+            pathlib.Path,
+            "stat",
+            return_value=types.SimpleNamespace(st_mode=0o100644, st_size=4 * _GIB),
+            autospec=True,
+        ),
+        mock.patch.object(
+            pathlib.Path, "open", side_effect=OSError("no proc"), autospec=True
+        ),
+        mock.patch.object(aux_disk_cache.os, "sysconf", return_value=0, autospec=True),
+    ):
+        assert aux_disk_cache._should_mmap_pooled(dummy) is True
+        assert aux_disk_cache._should_mmap_pooled(dummy, already_in_ram=True) is False
+
+    # resolve_cache_dir when os.access returns False.
+    cache_d = tmp_path / "ro_cache"
+    cache_d.mkdir()
+    with (
+        mock.patch.dict(os.environ, {aux_disk_cache.AUX_CACHE_ENV_VAR: str(cache_d)}),
+        mock.patch.object(
+            aux_disk_cache.os, "access", return_value=False, autospec=True
+        ),
+    ):
+        assert aux_disk_cache.resolve_cache_dir() is None
+
+    # _pooled_file_matches v1.0, v3.0 fallback, and corrupt file.
+    v1_p = tmp_path / "v1.npy"
+    np.save(v1_p, np.zeros((4, 2), dtype=np.float16))
+    assert (
+        aux_disk_cache._pooled_file_matches(
+            v1_p, expected_shape=(4, 2), expected_dtype=np.dtype(np.float16)
+        )
+        is True
+    )
+    bad_p = tmp_path / "bad.npy"
+    bad_p.write_bytes(b"not-a-npy-file")
+    assert (
+        aux_disk_cache._pooled_file_matches(
+            bad_p, expected_shape=(4, 2), expected_dtype=np.dtype(np.float16)
+        )
+        is False
+    )
+    with mock.patch.object(
+        aux_disk_cache.np_format, "read_magic", return_value=(3, 0), autospec=True
+    ):
+        assert (
+            aux_disk_cache._pooled_file_matches(
+                v1_p, expected_shape=(4, 2), expected_dtype=np.dtype(np.float16)
+            )
+            is True
+        )
+
+    # _load_pooled_bundle missing file, stat OSError, corrupt file, wrong shape/dtype,
+    # and large-file malloc_trim/logging branch.
+    ch = _make_chart(8)
+    ds_cfg = config.SelectionDatasetConfig(
+        training_index_path="unused.json",
+        data_root="unused",
+        audio_feature_type="mert",
+        audio_radius=2,
+        audio_cache_dtype="float16",
+    )
+    assert (
+        aux_disk_cache._load_pooled_bundle(tmp_path / "nope.npy", [ch], ds_cfg) is False
+    )
+    corrupt_p = tmp_path / "corrupt.pooled.npy"
+    corrupt_p.write_bytes(b"bad")
+    assert aux_disk_cache._load_pooled_bundle(corrupt_p, [ch], ds_cfg) is False
+    assert not corrupt_p.exists()
+
+    good_p = tmp_path / "good.pooled.npy"
+    np.save(good_p, np.zeros((8, 2, 4), dtype=np.float16))
+    orig_open = pathlib.Path.open
+    with (
+        mock.patch.object(
+            pathlib.Path,
+            "stat",
+            return_value=types.SimpleNamespace(st_mode=0o100644, st_size=3 * _GIB),
+            autospec=True,
+        ),
+        mock.patch.object(
+            pathlib.Path,
+            "open",
+            side_effect=lambda self, *a, **kw: (
+                io.StringIO("MemAvailable: 31457280 kB\n")
+                if str(self) == "/proc/meminfo"
+                else orig_open(self, *a, **kw)
+            ),
+            autospec=True,
+        ),
+    ):
+        assert aux_disk_cache._load_pooled_bundle(good_p, [ch], ds_cfg) is True
+
+    # save_cached_aux with missing disk_usage OSError, write OSError, and empty/mismatched parts.
+    with mock.patch.object(
+        shutil, "disk_usage", side_effect=OSError("no df"), autospec=True
+    ):
+        _, saved = aux_disk_cache.save_cached_aux(
+            tmp_path, "df_err", [ch], ds_cfg, motif_k=0, need_pooled=True
+        )
+        assert saved is False
+    with (
+        mock.patch.object(
+            shutil,
+            "disk_usage",
+            return_value=types.SimpleNamespace(free=50 * _GIB),
+            autospec=True,
+        ),
+        mock.patch("os.replace", side_effect=OSError("full"), autospec=True),
+    ):
+        _, saved2 = aux_disk_cache.save_cached_aux(
+            tmp_path, "wr_err", [ch], ds_cfg, motif_k=0, need_pooled=True
+        )
+        assert saved2 is False
+
+    # Core module direct edge cases.
+    assert (
+        core._resolve_mert_sidecar_path(
+            "", features_dir="", data_root="", suffix=".mert.npy", mirror_root=""
+        )
+        == ""
+    )
+    assert core._resolve_mert_sidecar_path(
+        str(tmp_path / "b" / "s" / "s.ogg"),
+        features_dir="",
+        data_root="",
+        suffix=".mert.npy",
+        mirror_root=str(tmp_path / "mirror"),
+    ).endswith(".mert.npy")
+    with mock.patch.object(
+        pathlib.Path, "relative_to", side_effect=ValueError("no rel"), autospec=True
+    ):
+        assert core._resolve_mert_sidecar_path(
+            str(tmp_path / "b" / "s" / "s.ogg"),
+            features_dir="",
+            data_root=str(tmp_path),
+            suffix=".mert.npy",
+            mirror_root=str(tmp_path / "mirror"),
+        ).endswith(".mert.npy")
+    assert core._resolve_chart_data_root("x.ogg", ds_cfg, []) == ds_cfg.data_root
+    ds_extra = config.SelectionDatasetConfig(
+        training_index_path="unused.json",
+        data_root=str(tmp_path / "a"),
+        extra_sources=(("i.json", str(tmp_path / "b")),),
+        audio_feature_type="mert",
+    )
+    roots = core._candidate_source_roots(ds_extra)
+    assert core._resolve_chart_data_root(
+        str(tmp_path / "b" / "s.ogg"), ds_extra, roots
+    ) == str(tmp_path / "b")
+    assert core._resolve_chart_data_root(
+        str(tmp_path / "other" / "s.ogg"), ds_extra, roots
+    ) == str(tmp_path / "a")
+
+    # build_cache_key edge cases: empty charts, no audio caches, missing files on disk, dup songs.
+    assert core.build_cache_key([], ds_cfg, motif_k=0) is None
+    ds_no_cache = config.SelectionDatasetConfig(
+        training_index_path="unused.json", audio_feature_type="none"
+    )
+    assert core.build_cache_key([ch], ds_no_cache, motif_k=0) is None
+    ch_missing = chart_mod.SelectionChart(
+        song_key="b/missing",
+        difficulty="hard",
+        meter=8,
+        bpm=140.0,
+        density=2.0,
+        times_sec=ch.times_sec,
+        beats=ch.beats,
+        arrow_codes=ch.arrow_codes,
+        delta_beat_prev=ch.delta_beat_prev,
+        delta_beat_next=ch.delta_beat_next,
+        beat_phase=ch.beat_phase,
+        hold_states=ch.hold_states,
+        audio_path=str(tmp_path / "does_not_exist.ogg"),
+    )
+    assert core.build_cache_key([ch_missing], ds_cfg, motif_k=0) is None
+    # Duplicate song entry + mirror_root hit + secondary_mert_file_suffix hit.
+    mirror_dir = tmp_path / "mir"
+    mir_mert = mirror_dir / tmp_path.name / "b" / "s" / "s.mert.npy"
+    mir_mert.parent.mkdir(parents=True)
+    np.save(mir_mert, np.zeros((4, 2), dtype=np.float16))
+    s_aud = tmp_path / "b" / "s" / "s.ogg"
+    s_aud.parent.mkdir(parents=True)
+    s_aud.write_bytes(b"x")
+    s_mert = tmp_path / "b" / "s" / "s.mert.npy"
+    np.save(s_mert, np.zeros((4, 2), dtype=np.float16))
+    s_muq = tmp_path / "b" / "s" / "s.muq.npy"
+    np.save(s_muq, np.zeros((4, 2), dtype=np.float16))
+    assert core._resolve_mert_sidecar_path(
+        str(s_aud),
+        features_dir="",
+        data_root=str(tmp_path),
+        suffix=".mert.npy",
+        mirror_root=str(mirror_dir),
+    ) == str(mir_mert)
+    ch_s = chart_mod.SelectionChart(
+        song_key="b/s",
+        difficulty="hard",
+        meter=8,
+        bpm=140.0,
+        density=2.0,
+        times_sec=ch.times_sec,
+        beats=ch.beats,
+        arrow_codes=ch.arrow_codes,
+        delta_beat_prev=ch.delta_beat_prev,
+        delta_beat_next=ch.delta_beat_next,
+        beat_phase=ch.beat_phase,
+        hold_states=ch.hold_states,
+        audio_path=str(s_aud),
+    )
+    ds_dual = config.SelectionDatasetConfig(
+        training_index_path="unused.json",
+        data_root=str(tmp_path),
+        audio_feature_type="mert",
+        secondary_mert_file_suffix=".muq.npy",
+    )
+    assert core.build_cache_key([ch_s, ch_s], ds_dual, motif_k=0) is not None
+    # Core missing-coverage edge cases: short audio path, empty extra_sources,
+    # missing secondary sidecar, motif-only load, cand_idx=None save.
+    from stepcovnet.stage2 import motif as _motif
+
+    assert (
+        core._resolve_mert_sidecar_path(
+            "a.ogg", features_dir="", data_root="", suffix=".mert.npy", mirror_root=""
+        )
+        == "a.mert.npy"
+    )
+    ds_empty_roots = config.SelectionDatasetConfig(
+        training_index_path="unused.json",
+        data_root="",
+        extra_sources=(),
+        audio_feature_type="mert",
+    )
+    assert core._candidate_source_roots(ds_empty_roots) == []
+    assert core._resolve_chart_data_root("", ds_empty_roots, []) == ""
+    assert core._resolve_chart_data_root("", ds_extra, roots) == ds_extra.data_root
+    ds_dual_miss = config.SelectionDatasetConfig(
+        training_index_path="unused.json",
+        data_root=str(tmp_path),
+        audio_feature_type="mert",
+        secondary_mert_file_suffix=".missing.npy",
+    )
+    assert core.build_cache_key([ch_s], ds_dual_miss, motif_k=0) is not None
+    ds_motif_only = config.SelectionDatasetConfig(
+        training_index_path="unused.json",
+        audio_feature_type="mert",
+        use_mert_accent_input=False,
+        use_sustain_to_next_input=False,
+        use_motif_input=True,
+        motif_version=1,
+        motif_top_k=1,
+    )
+    motif_only_p = tmp_path / "motif_only.npz"
+    np.savez(
+        motif_only_p,
+        cache_key=np.asarray("k"),
+        radius=np.asarray(ds_motif_only.audio_radius, dtype=np.int64),
+        step_counts=np.asarray([ch.n_steps], dtype=np.int64),
+        motif_match_idx=np.zeros((ch.n_steps,), dtype=np.int64),
+        motif_match_sim=np.zeros((ch.n_steps,), dtype=np.float32),
+        motif_match_beat_lag=np.zeros((ch.n_steps,), dtype=np.float32),
+    )
+    assert (
+        core._load_core_bundle(motif_only_p, "k", [ch], ds_motif_only, motif_k=1)
+        is True
+    )
+    ch_no_cand = _make_chart(8)
+    ds_mk2 = config.SelectionDatasetConfig(
+        training_index_path="unused.json",
+        audio_feature_type="mert",
+        use_motif_input=True,
+        motif_version=2,
+        motif_top_k=2,
+    )
+    ch_no_cand._motif_index_cache = (
+        core._motif_cache_key(ds_mk2, 2),
+        _motif.CausalMotifIndex(
+            match_idx=np.zeros((8,), dtype=np.int64),
+            match_sim=np.zeros((8,), dtype=np.float32),
+            match_beat_lag=np.zeros((8,), dtype=np.float32),
+        ),
+    )
+    assert (
+        core._save_core_bundle(
+            tmp_path / "no_cand.npz",
+            "k",
+            [ch_no_cand],
+            ds_mk2,
+            motif_k=2,
+            step_counts=np.asarray([8], dtype=np.int64),
+        )
+        is False
+    )
+    # Extra aux_disk_cache branches: empty MemAvailable, sysconf<=0, whitespace env vars,
+    # v2.0 header check, stat OSError in _load_pooled_bundle, missing pooled parts,
+    # empty tail shapes, up-to-date file, 0-step chart write, and reload returns False.
+    with (
+        mock.patch.object(
+            pathlib.Path,
+            "open",
+            return_value=io.StringIO("MemAvailable:\n"),
+            autospec=True,
+        ),
+        mock.patch.object(aux_disk_cache.os, "sysconf", return_value=0, autospec=True),
+    ):
+        assert aux_disk_cache._available_ram_bytes() is None
+    with (
+        mock.patch.dict(
+            os.environ,
+            {
+                aux_disk_cache.POOLED_RAM_HEADROOM_GIB_ENV_VAR: "  ",
+                aux_disk_cache.POOLED_MMAP_PREWARM_ENV_VAR: "  ",
+                aux_disk_cache.POOLED_MMAP_ENV_VAR: "  ",
+            },
+        ),
+    ):
+        assert (
+            aux_disk_cache._pooled_ram_headroom_bytes()
+            == aux_disk_cache._POOLED_RAM_HEADROOM_BYTES
+        )
+        assert (
+            aux_disk_cache._should_prewarm_mmap_page_cache(
+                size_bytes=10, avail_bytes=10
+            )
+            is False
+        )
+        assert aux_disk_cache._should_mmap_pooled(tmp_path / "missing.npy") is False
+    v2_p = tmp_path / "v2.npy"
+    with v2_p.open("wb") as fh:
+        aux_disk_cache.np_format.write_array_header_2_0(
+            fh,
+            {
+                "descr": aux_disk_cache.np_format.dtype_to_descr(np.dtype(np.float16)),
+                "fortran_order": False,
+                "shape": (4, 2),
+            },
+        )
+    assert (
+        aux_disk_cache._pooled_file_matches(
+            v2_p, expected_shape=(4, 2), expected_dtype=np.dtype(np.float16)
+        )
+        is True
+    )
+    # stat OSError in _load_pooled_bundle
+    good_p2 = tmp_path / "good2.pooled.npy"
+    np.save(good_p2, np.zeros((8, 2, 4), dtype=np.float16))
+    orig_stat = pathlib.Path.stat
+
+    def _stat_raise_on_good2(self: pathlib.Path, *a: object, **kw: object):
+        if self == good_p2 and _stat_raise_on_good2.calls > 0:  # type: ignore[attr-defined]
+            raise OSError("stat fail")
+        _stat_raise_on_good2.calls += 1  # type: ignore[attr-defined]
+        return orig_stat(self, *a, **kw)
+
+    _stat_raise_on_good2.calls = 0  # type: ignore[attr-defined]
+    with mock.patch.object(pathlib.Path, "stat", _stat_raise_on_good2):
+        assert aux_disk_cache._load_pooled_bundle(good_p2, [ch], ds_cfg) is True
+    # _load_pooled_bundle with non-memmap bad array (mm is None)
+    bad_shape_p = tmp_path / "bad_shape.pooled.npy"
+    np.save(bad_shape_p, np.zeros((2, 2, 4), dtype=np.float16))
+    with mock.patch.dict(os.environ, {aux_disk_cache.POOLED_MMAP_ENV_VAR: "0"}):
+        assert aux_disk_cache._load_pooled_bundle(bad_shape_p, [ch], ds_cfg) is False
+    # save_cached_aux: missing pooled cache, empty tail_shapes, already-up-to-date file, 0-step chart.
+    ch_no_pool = _make_chart(8)
+    ch_no_pool._ddcl_mert_pooled_cache = None
+    assert (
+        aux_disk_cache.save_cached_aux(
+            tmp_path, "np", [ch_no_pool], ds_cfg, motif_k=0, need_pooled=True
+        )[1]
+        is False
+    )
+    ch_zero = _make_chart(0)
+    assert (
+        aux_disk_cache.save_cached_aux(
+            tmp_path, "zero", [ch_zero], ds_cfg, motif_k=0, need_pooled=True
+        )[1]
+        is False
+    )
+    # Already up-to-date pooled file skips rewrite.
+    uptodate_p = tmp_path / "uptodate.pooled.npy"
+    np.save(uptodate_p, ch._ddcl_mert_pooled_cache[1])  # type: ignore[index]
+    assert (
+        aux_disk_cache.save_cached_aux(
+            tmp_path, "uptodate", [ch], ds_cfg, motif_k=0, need_pooled=True
+        )[1]
+        is False
+    )
+    # Mix of 0-step and non-empty chart + reload returning False.
+    with (
+        mock.patch.object(
+            shutil,
+            "disk_usage",
+            return_value=types.SimpleNamespace(free=50 * _GIB),
+            autospec=True,
+        ),
+        mock.patch("numpy.load", side_effect=OSError("bad reload"), autospec=True),
+        mock.patch.dict(os.environ, {aux_disk_cache.POOLED_MMAP_ENV_VAR: "1"}),
+    ):
+        assert (
+            aux_disk_cache.save_cached_aux(
+                tmp_path,
+                "mix",
+                [ch_zero, ch],
+                ds_cfg,
+                motif_k=0,
+                need_pooled=True,
+                force_mmap_pooled=True,
+            )[1]
+            is True
+        )
+
+    # _load_core_bundle and _save_core_bundle validation/mismatch paths.
+    assert (
+        core._load_core_bundle(tmp_path / "m.npz", "k", [ch], ds_no_cache, motif_k=0)
+        is True
+    )
+    ds_all = config.SelectionDatasetConfig(
+        training_index_path="unused.json",
+        audio_feature_type="mert",
+        use_mert_accent_input=True,
+        use_sustain_to_next_input=True,
+        use_motif_input=True,
+        motif_version=1,
+        motif_top_k=1,
+    )
+    core_p = tmp_path / "bad_core.npz"
+    # Missing file
+    assert core._load_core_bundle(core_p, "k", [ch], ds_all, motif_k=1) is False
+    # Wrong cache_key, radius, step_counts, accent/s2n/motif shapes
+    base_npz = {
+        "cache_key": np.asarray("k"),
+        "radius": np.asarray(ds_all.audio_radius, dtype=np.int64),
+        "step_counts": np.asarray([ch.n_steps], dtype=np.int64),
+        "mert_accent": np.zeros((ch.n_steps, 6), dtype=np.float32),
+        "sustain_to_next": np.zeros((ch.n_steps, 6), dtype=np.float32),
+        "motif_match_idx": np.zeros((ch.n_steps,), dtype=np.int64),
+        "motif_match_sim": np.zeros((ch.n_steps,), dtype=np.float32),
+        "motif_match_beat_lag": np.zeros((ch.n_steps,), dtype=np.float32),
+    }
+    for key, bad_val in (
+        ("cache_key", np.asarray("wrong")),
+        ("radius", np.asarray(99, dtype=np.int64)),
+        ("step_counts", np.asarray([99], dtype=np.int64)),
+        ("mert_accent", np.zeros((1, 1), dtype=np.float32)),
+        ("sustain_to_next", np.zeros((1, 1), dtype=np.float32)),
+        ("motif_match_idx", np.zeros((1,), dtype=np.int64)),
+    ):
+        d = dict(base_npz)
+        d[key] = bad_val
+        np.savez(core_p, **d)
+        assert core._load_core_bundle(core_p, "k", [ch], ds_all, motif_k=1) is False
+
+    # Valid motif_k=1 round-trip
+    np.savez(core_p, **base_npz)
+    assert core._load_core_bundle(core_p, "k", [ch], ds_all, motif_k=1) is True
+
+    # _save_core_bundle missing parts & OSError paths
+    assert (
+        core._save_core_bundle(
+            tmp_path / "no.npz",
+            "k",
+            [ch],
+            ds_no_cache,
+            motif_k=0,
+            step_counts=np.asarray([8], dtype=np.int64),
+        )
+        is False
+    )
+    ch_empty = _make_chart(8)
+    for cfg_kw in (
+        {"use_mert_accent_input": True},
+        {"use_sustain_to_next_input": True},
+        {"use_motif_input": True},
+    ):
+        ds_m = config.SelectionDatasetConfig(
+            training_index_path="unused.json", audio_feature_type="mert", **cfg_kw
+        )
+        assert (
+            core._save_core_bundle(
+                tmp_path / "miss.npz",
+                "k",
+                [ch_empty],
+                ds_m,
+                motif_k=1,
+                step_counts=np.asarray([8], dtype=np.int64),
+            )
+            is False
+        )
+    # motif_k=1 save + OSError save
+    assert (
+        core._save_core_bundle(
+            tmp_path / "k1_save.npz",
+            "k",
+            [ch],
+            ds_all,
+            motif_k=1,
+            step_counts=np.asarray([8], dtype=np.int64),
+        )
+        is True
+    )
+    with mock.patch("os.replace", side_effect=OSError("disk full"), autospec=True):
+        assert (
+            core._save_core_bundle(
+                tmp_path / "err_save.npz",
+                "k",
+                [ch],
+                ds_all,
+                motif_k=1,
+                step_counts=np.asarray([8], dtype=np.int64),
+            )
+            is False
+        )

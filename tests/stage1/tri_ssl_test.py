@@ -333,7 +333,13 @@ class TriSslSupportTest(unittest.TestCase):
             secondary_feature_dim=6,
             tertiary_feature_dim=10,
             use_frame_ssl_attention=True,
-        ).eval()
+            mert_time_mask_max_frames=4,
+            mert_channel_dropout=0.1,
+        )
+        # Eager train pass covers tri-SSL time masking & channel dropout lines
+        out_packed_tr = enc_packed(torch.randn(2, 48, 2 * 8 + 6 + 10))
+        self.assertEqual(out_packed_tr.shape, (2, 48, 16))
+        enc_packed.eval()
         compiled_packed = torch.compile(enc_packed, fullgraph=True)
         with torch.no_grad():
             out_packed = compiled_packed(torch.randn(2, 48, 2 * 8 + 6 + 10))

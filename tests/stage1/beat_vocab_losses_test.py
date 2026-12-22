@@ -64,3 +64,40 @@ class BeatVocabLossesModuleTest(unittest.TestCase):
             slot_logits, logits, vocab, torch.zeros((1, 4, 8)), blend_weight=0.25
         )
         self.assertEqual(blended.shape, slot_logits.shape)
+
+    def test_beat_vocab_validation_and_single_beat_edge_cases(self) -> None:
+        with self.assertRaises(ValueError):
+            beat_vocab_losses.mine_beat_vocab_patterns([], vocab_size=0)
+        with self.assertRaises(ValueError):
+            beat_vocab_losses.mine_beat_vocab_patterns([], vocab_size=2)
+        tw = beat_vocab_losses.compute_beat_transition_weights(
+            torch.zeros(1, 1, 48),
+            torch.ones(1, 1),
+            torch.zeros(2, 48),
+            upweight=1.0,
+        )
+        self.assertEqual(tuple(tw.shape), (1, 1))
+        tloss = beat_vocab_losses.compute_beat_transition_loss(
+            torch.zeros(1, 1),
+            torch.zeros(1, 1, 48),
+            torch.ones(1, 1),
+            torch.zeros(2, 48),
+        )
+        self.assertEqual(float(tloss.item()), 0.0)
+        with self.assertRaises(ValueError):
+            beat_vocab_losses.apply_beat_vocab_decode_blend(
+                torch.zeros(1, 1, 48),
+                torch.zeros(1, 1, 3),
+                torch.zeros(2, 48),
+                torch.ones(1, 1, 1),
+                blend_weight=0.5,
+                vocab_temp=0.0,
+            )
+        z0 = beat_vocab_losses.apply_beat_vocab_decode_blend(
+            torch.zeros(1, 1, 48),
+            torch.zeros(1, 1, 3),
+            torch.zeros(2, 48),
+            torch.ones(1, 1, 1),
+            blend_weight=0.0,
+        )
+        self.assertEqual(tuple(z0.shape), (1, 1, 48))

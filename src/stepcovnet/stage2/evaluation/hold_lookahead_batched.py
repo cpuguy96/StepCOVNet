@@ -92,8 +92,7 @@ def _chunk_trig_specs_by_beam_budget(
         else:
             cur.append(spec)
             cur_beams += est_beams
-    if cur:
-        chunks.append(cur)
+    chunks.append(cur)
     return chunks
 
 
@@ -255,38 +254,9 @@ def _resolve_trig_group_choices(
     )
 
     finished_beams: dict[int, list[tuple[float, int]]] = {}
-    for tau in range(t + 1, max_end_t + 1):
-        act_indices = [
-            bi for bi, ob in enumerate(beam_orig_b) if tau <= chart_end_t[ob]
-        ]
-        if not act_indices:
-            break
-        if len(act_indices) < len(beam_orig_b):
-            beam_caches, beam_meta_hidden = (
-                hold_lookahead_runner_pool.gather_lookahead_active_caches(
-                    prep.member_prepared,
-                    beam_caches,
-                    beam_meta_hidden,
-                    act_indices,
-                    n_prev=len(beam_orig_b),
-                    active_runners=active_runners,
-                    device=device,
-                    member_indices=member_indices,
-                    step_idx=tau - 1,
-                )
-            )
-            beam_orig_b = [beam_orig_b[i] for i in act_indices]
-            beam_scores = [beam_scores[i] for i in act_indices]
-            beam_first_act = [beam_first_act[i] for i in act_indices]
-            beam_prev_tok = [beam_prev_tok[i] for i in act_indices]
-            beam_gen = [beam_gen[i] for i in act_indices]
-            beam_consec_du = [beam_consec_du[i] for i in act_indices]
-            beam_holding = [beam_holding[i] for i in act_indices]
-            beam_last_active = [beam_last_active[i] for i in act_indices]
-            beam_has_active = [beam_has_active[i] for i in act_indices]
-            beam_foot = [beam_foot[i] for i in act_indices]
-            beam_rc = [beam_rc[i] for i in act_indices]
-            beam_bio = [beam_bio[i] for i in act_indices]
+    tau = t
+    while True:
+        tau += 1
 
         logits_tau, legal_tau, crossed_tau, next_caches, next_meta_h = (
             hold_lookahead_beam_step.step_batched_beam_ensemble_logits(
@@ -507,10 +477,7 @@ def _resolve_trig_group_choices(
     del beam_caches, beam_meta_hidden
     decisions: dict[int, int] = {}
     for b, _, _, mbr_b, _, _, _, cand_0, _ in trig_specs:
-        pairs = finished_beams.get(b, [])
-        if not pairs:
-            decisions[b] = int(cand_0[0])
-            continue
+        pairs = finished_beams[b]
         scs = np.asarray([p[0] for p in pairs], dtype=np.float64)
         fas = np.asarray([p[1] for p in pairs], dtype=np.int64)
         decisions[b] = hold_lookahead_core.aggregate_mbr_or_map(

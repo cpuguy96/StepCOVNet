@@ -262,16 +262,14 @@ def build_ddcl_gpu_chart_payload(
             )
         )
         if all_step_audio is None:
-            if (
+            assert (
                 gathered is not None
                 and needed_sorted is not None
                 and len(needed_sorted) == n
                 and int(needed_sorted[0]) == 0
                 and int(needed_sorted[-1]) == n - 1
-            ):
-                all_step_audio = gathered
-            else:
-                return None
+            )
+            all_step_audio = gathered
         aud_t = eval_common.to_audio_tensor(all_step_audio, device, eval_amp)
         if k_steps > 1:
             pad_tail = (0, 0) * (aud_t.ndim - 1)

@@ -1,0 +1,299 @@
+from __future__ import annotations
+
+import pathlib
+from unittest import mock
+
+import numpy as np
+import pytest
+import torch
+
+from stepcovnet.stage2 import (
+    config,
+    constants,
+    datasets,
+    evaluation,
+    models,
+)
+from stepcovnet.stage2 import (
+    teacher_cache as tc,
+)
+
+
+def _chart(song_key: str, n_steps: int) -> datasets.SelectionChart:
+    return datasets.SelectionChart(
+        song_key=song_key,
+        difficulty="hard",
+        meter=8,
+        bpm=120.0,
+        density=2.0,
+        times_sec=np.arange(n_steps, dtype=np.float64) * 0.5,
+        beats=np.arange(n_steps, dtype=np.float64),
+        arrow_codes=np.ones((n_steps,), dtype=np.int64),
+        delta_beat_prev=np.zeros((n_steps,), dtype=np.float32),
+        delta_beat_next=np.zeros((n_steps,), dtype=np.float32),
+        beat_phase=np.zeros((n_steps,), dtype=np.float32),
+        hold_states=np.zeros((n_steps, 4), dtype=np.float32),
+        audio_path="",
+    )
+
+
+def test_teacher_cache_helpers_and_validation(tmp_path: pathlib.Path) -> None:
+    # is_low_ram_host exception fallback.
+    class _BadOs:
+        def sysconf(self, _name: str) -> int:
+            raise OSError("no sysconf")
+
+    assert tc.is_low_ram_host(os_mod=_BadOs()) is False
+
+    # _validate_aligned_charts mismatch errors.
+    ch = _chart("final_data/s1", 2)
+    ref = [("final_data/s1", "hard", 2, np.array([1, 1], dtype=np.int64))]
+    with pytest.raises(ValueError, match="loaded 0 charts"):
+        tc._validate_aligned_charts(ref, [], 1)
+    with pytest.raises(ValueError, match="Chart mismatch"):
+        tc._validate_aligned_charts(ref, [_chart("final_data/s1", 3)], 1)
+
+    # _trim_host_memory non-posix branch.
+    with mock.patch.object(tc.os, "name", "nt"):
+        tc._trim_host_memory()
+
+    # _clear_charts_aux_cache clears closure cache object and skips unbound cells.
+    class _FakeCache:
+        cached_song_count = 1
+
+        def __init__(self) -> None:
+            self.cleared = False
+
+        def clear(self) -> None:
+            self.cleared = True
+
+    fc = _FakeCache()
+
+    def _make_loader() -> object:
+        cache_obj = fc
+
+        def _load() -> None:
+            return None
+
+        def _unused_ref() -> object:
+            return cache_obj
+
+        if False:
+            unbound = 1
+        else:
+
+            def _bad_cell() -> int:
+                return unbound  # noqa: F821
+
+            _ = _bad_cell
+        _ = _unused_ref
+        return _load
+
+    # Construct closure explicitly containing fc, an int, and an unbound cell;
+    # share fc across two charts to hit duplicate seen_caches guard.
+    def _loader_with_fc() -> object:
+        non_cache = 123
+        if False:
+            unbound = 1
+
+        def _inner() -> object:
+            return (fc, non_cache, unbound)  # type: ignore[name-defined]
+
+        return _inner
+
+    ch2_dup = _chart("final_data/s2", 2)
+    ch._song_audio_loader = _loader_with_fc()  # type: ignore[method-assign]
+    ch2_dup._song_audio_loader = _loader_with_fc()  # type: ignore[method-assign]
+    tc._clear_charts_aux_cache([ch, ch2_dup])
+    assert fc.cleared is True
+
+    # cache_selection_teacher_logits parameter validation errors.
+    out_p = tmp_path / "out.npz"
+    with pytest.raises(ValueError, match="top_k"):
+        tc.cache_selection_teacher_logits(["a.pt"], out_p, top_k=0)
+    with pytest.raises(ValueError, match="temperature"):
+        tc.cache_selection_teacher_logits(["a.pt"], out_p, temperature=0.0)
+    with pytest.raises(ValueError, match="blend_mode"):
+        tc.cache_selection_teacher_logits(["a.pt"], out_p, blend_mode="bad")
+    with pytest.raises(ValueError, match="shard_output_paths length"):
+        tc.cache_selection_teacher_logits(
+            ["a.pt"], out_p, shard_output_paths=["s1.npz", "s2.npz"]
+        )
+
+
+def test_teacher_cache_multi_model_shards_low_ram_and_cuda_swap(
+    tmp_path: pathlib.Path,
+) -> None:
+    ds_mert_a = config.SelectionDatasetConfig(
+        training_index_path="final_data/idx_a.json",
+        audio_feature_type=constants.AUDIO_TYPE_MERT,
+        audio_radius=1,
+        lazy_audio_cache_size=1,
+    )
+    ds_mert_b = config.SelectionDatasetConfig(
+        training_index_path="final_data/idx_b.json",
+        audio_feature_type=constants.AUDIO_TYPE_MERT,
+        audio_radius=2,
+        lazy_audio_cache_size=1,
+    )
+    exp_a = config.SelectionExperimentConfig(
+        dataset=ds_mert_a,
+        model=config.SelectionModelConfig(model_type="ddc_lstm", lstm_units=8),
+        run=config.SelectionRunConfig(),
+    )
+    exp_b = config.SelectionExperimentConfig(
+        dataset=ds_mert_b,
+        model=config.SelectionModelConfig(model_type="ddc_lstm", lstm_units=8),
+        run=config.SelectionRunConfig(),
+    )
+    ch0 = _chart("final_data/zero", 0)
+    ch1 = _chart("final_data/s1", 2)
+    ch2 = _chart("final_data/s2", 2)
+
+    class _FakeDev:
+        type = "cuda"
+
+        def __str__(self) -> str:
+            return "cuda:0"
+
+    class _FakeMdl(torch.nn.Module):
+        def to(self, *_a: object, **_kw: object) -> _FakeMdl:
+            return self
+
+    # 1) Duplicate chart key error.
+    with (
+        mock.patch.object(
+            models,
+            "load_selection_checkpoint",
+            return_value=(_FakeMdl(), exp_a, {}),
+            autospec=True,
+        ),
+        mock.patch.object(
+            datasets,
+            "load_selection_split",
+            return_value=[ch1, ch1],
+            autospec=True,
+        ),
+        pytest.raises(ValueError, match="Duplicate chart key"),
+    ):
+        tc.cache_selection_teacher_logits(
+            ["final_data/m1.pt"], tmp_path / "dup.npz", device="cpu"
+        )
+
+    # 2) Two models on simulated CUDA with shard_output_paths, low_ram=True,
+    #    chunk_precompute_aux=True, zero-step chart, and cache eviction across backbones.
+    m1_p = tmp_path / "final_data_m1.pt"
+    m2_p = tmp_path / "final_data_m2.pt"
+    meta_payload = {
+        "experiment": {
+            "dataset": {"mert_file_suffix": ".mert.npy", "audio_radius": 1},
+            "model": {"model_type": "ddc_lstm"},
+        }
+    }
+    torch.save(meta_payload, m1_p)
+    torch.save(meta_payload, m2_p)
+    shard1 = tmp_path / "s1.npz"
+    shard2 = tmp_path / "s2.npz"
+    with (
+        mock.patch.object(
+            models,
+            "load_selection_checkpoint",
+            side_effect=[(_FakeMdl(), exp_a, {}), (_FakeMdl(), exp_b, {})],
+            autospec=True,
+        ),
+        mock.patch.object(
+            datasets,
+            "load_selection_split",
+            side_effect=[[ch0, ch1, ch2], [ch0, ch1, ch2]],
+            autospec=True,
+        ),
+        mock.patch.object(datasets, "precompute_selection_aux", autospec=True),
+        mock.patch.object(
+            evaluation,
+            "predict_charts_logits_batched",
+            side_effect=lambda _m, chs, *a, **kw: [
+                np.zeros((c.n_steps, constants.N_ARROW_CLASSES), dtype=np.float32)
+                for c in chs
+            ],
+            autospec=True,
+        ),
+        mock.patch.object(torch.cuda, "empty_cache", autospec=True) as mock_empty,
+    ):
+        rep = tc.cache_selection_teacher_logits(
+            [str(m1_p), str(m2_p)],
+            tmp_path / "unused.npz",
+            device=_FakeDev(),  # type: ignore[arg-type]
+            is_low_ram_fn=lambda: True,
+            shard_output_paths=[shard1, shard2],
+            use_amp=False,
+        )
+    assert rep["n_charts"] == 2
+    assert shard1.is_file() and shard2.is_file()
+    mock_empty.assert_called()
+
+    # 3) Model 1 populates last_prewarmed_radius (low_ram=False), model 2 shares
+    #    cache_key with different radius + chunk_precompute_aux=True (low_ram=True)
+    #    -> hits eviction 371-374.
+    import dataclasses
+
+    exp_a_big = dataclasses.replace(
+        exp_a, dataset=dataclasses.replace(exp_a.dataset, lazy_audio_cache_size=10)
+    )
+    exp_b_same_idx = dataclasses.replace(
+        exp_a,
+        dataset=dataclasses.replace(
+            exp_a.dataset, audio_radius=2, lazy_audio_cache_size=1
+        ),
+    )
+    m2_r2_p = tmp_path / "final_data_m2_r2.pt"
+    torch.save(
+        {
+            "experiment": {
+                "dataset": {"mert_file_suffix": ".mert.npy", "audio_radius": 2},
+                "model": {"model_type": "ddcl_convlstm"},
+            }
+        },
+        m2_r2_p,
+    )
+    # Flip low_ram_flag to True when model 2 loads (after model 1 exits line 497).
+    low_ram_flag = {"val": False}
+    load_seq = iter([(_FakeMdl(), exp_a_big, {}), (_FakeMdl(), exp_b_same_idx, {})])
+
+    def _load_and_flip(*_a: object, **_kw: object) -> object:
+        item = next(load_seq)
+        if item[1] is exp_b_same_idx:
+            low_ram_flag["val"] = True
+        return item
+
+    with (
+        mock.patch.object(
+            models,
+            "load_selection_checkpoint",
+            side_effect=_load_and_flip,
+            autospec=True,
+        ),
+        mock.patch.object(
+            datasets,
+            "load_selection_split",
+            side_effect=[[ch1, ch2]],
+            autospec=True,
+        ),
+        mock.patch.object(datasets, "precompute_selection_aux", autospec=True),
+        mock.patch.object(
+            evaluation,
+            "predict_charts_logits_batched",
+            side_effect=lambda _m, chs, *a, **kw: [
+                np.zeros((c.n_steps, constants.N_ARROW_CLASSES), dtype=np.float32)
+                for c in chs
+            ],
+            autospec=True,
+        ),
+    ):
+        rep_evict = tc.cache_selection_teacher_logits(
+            [str(m1_p), str(m2_r2_p)],
+            tmp_path / "evict.npz",
+            device="cpu",
+            is_low_ram_fn=lambda: low_ram_flag["val"],
+            use_amp=False,
+        )
+    assert rep_evict["n_charts"] == 2

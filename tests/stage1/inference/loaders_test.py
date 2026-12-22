@@ -126,3 +126,204 @@ def test_onset_model_supports_hold_probs_handles_boolean_false_flag() -> None:
         0.0,
         1.0,
     )
+
+
+def test_loaders_validation_checkpoints_and_metadata_extraction(tmp_path) -> None:
+    import json
+    import types
+    from unittest import mock
+
+    import pytest
+    import torch
+
+    from stepcovnet.beat_tracking import beat_grid
+
+    # is_itgpt_checkpoint: missing, corrupt, non-dict
+    assert not loaders.is_itgpt_checkpoint(tmp_path / "missing.pt")
+    bad = tmp_path / "bad.pt"
+    bad.write_bytes(b"not a torch file")
+    assert not loaders.is_itgpt_checkpoint(bad)
+    nd = tmp_path / "nd.pt"
+    torch.save([1, 2, 3], nd)
+    assert not loaders.is_itgpt_checkpoint(nd)
+
+    # Ensemble support checks with explicit weights & jump_weights
+    class _JumpHoldMod(torch.nn.Module):
+        def __init__(self) -> None:
+            super().__init__()
+            self.hold_event = types.SimpleNamespace(jump_head=torch.nn.Linear(2, 2))
+            self.jump_event_head = False
+            self.card_head = torch.nn.Linear(2, 2)
+            self.offset_head = torch.nn.Linear(2, 2)
+            self.run_config = {"hold_event_end_active_loss_weight": 0.5}
+
+    jm = _JumpHoldMod()
+    wrap_j = loaders.OnsetEnsembleModelWrapper(
+        models=(jm,), weights=(1.0,), jump_weights=(1.0,), hold_weights=(1.0,)
+    )
+    assert loaders.onset_model_supports_jump_probs(wrap_j)
+    assert loaders.onset_model_supports_jump_probs(
+        loaders.OnsetEnsembleModelWrapper(models=(jm,), weights=(1.0,))
+    )
+    assert not loaders.onset_model_supports_jump_probs(object())
+    assert loaders.onset_model_supports_hold_end_probs(wrap_j)
+    assert loaders.onset_model_supports_beat_card(wrap_j)
+    assert loaders.onset_model_supports_subslot_offset(wrap_j)
+    assert not loaders.onset_model_supports_beat_card(object())
+    assert not loaders.onset_model_supports_subslot_offset(object())
+    assert (
+        loaders.resolve_member_hold_end_active_neg_weight(
+            types.SimpleNamespace(
+                _orig_mod=types.SimpleNamespace(hold_event_end_active_neg_weight=3.0)
+            )
+        )
+        == 3.0
+    )
+    assert (
+        loaders.resolve_member_hold_end_active_loss_weight(
+            types.SimpleNamespace(
+                _orig_mod=types.SimpleNamespace(hold_event_end_active_loss_weight=0.7)
+            )
+        )
+        == 0.7
+    )
+    assert (
+        loaders.resolve_member_subslot_offset_loss_weight(
+            types.SimpleNamespace(
+                _orig_mod=types.SimpleNamespace(subslot_offset_loss_weight=0.4)
+            )
+        )
+        == 0.4
+    )
+    assert (
+        loaders.resolve_member_hold_end_active_loss_weight({"nested": {"a": 1}}) == 0.0
+    )
+    assert (
+        loaders.resolve_member_hold_end_active_loss_weight(
+            {"run": {"hold_event_end_active_loss_weight": 0.25}}
+        )
+        == 0.25
+    )
+    assert (
+        loaders.resolve_member_hold_end_active_loss_weight(
+            types.SimpleNamespace(
+                config=types.SimpleNamespace(hold_event_end_active_loss_weight=0.3)
+            )
+        )
+        == 0.3
+    )
+    assert loaders.resolve_member_hold_end_active_loss_weight(None) == 0.0
+
+    # normalize_onset_hold_weights / jump_weights edge cases
+    assert loaders.normalize_onset_hold_weights([object()], [1.0]) == (1.0,)
+    assert loaders.normalize_onset_jump_weights([object()], [1.0]) == (1.0,)
+    with pytest.raises(ValueError, match="onset_jump_weights"):
+        loaders.normalize_onset_jump_weights([jm, object()], [0.0, 1.0])
+
+    # load_onset_model_auto enriches weights from sibling config.json (skipping corrupt file)
+    run_dir = tmp_path / "run_x"
+    run_dir.mkdir()
+    ckpt = run_dir / "best.pt"
+    ckpt.write_bytes(b"ok")
+    (run_dir / "config.json").write_text("{corrupt", encoding="utf-8")
+    (run_dir / "experiment.json").write_text(
+        json.dumps(
+            {
+                "hold_event_end_active_loss_weight": 0.8,
+                "hold_event_end_active_neg_weight": 2.5,
+                "subslot_offset_loss_weight": 0.6,
+            }
+        ),
+        encoding="utf-8",
+    )
+    loaded_m = types.SimpleNamespace()
+    with (
+        mock.patch(
+            "stepcovnet.stage1.inference.is_itgpt_checkpoint",
+            return_value=True,
+            autospec=True,
+        ),
+        mock.patch.object(
+            loaders.itgpt_trainers,
+            "load_placement_model",
+            return_value=loaded_m,
+            autospec=True,
+        ),
+    ):
+        got = loaders.load_onset_model_auto(ckpt, device="cpu")
+        assert got.hold_event_end_active_loss_weight == 0.8
+        assert got.hold_event_end_active_neg_weight == 2.5
+        assert got.subslot_offset_loss_weight == 0.6
+        # load_onset_models_auto with str path and jump_weights/hold_weights
+        got_s = loaders.load_onset_models_auto(
+            ckpt, weights=[1.0], hold_weights=[1.0], jump_weights=[1.0], device="cpu"
+        )
+        assert got_s is loaded_m
+        got_l = loaders.load_onset_models_auto(
+            [ckpt], weights=[1.0], hold_weights=[1.0], jump_weights=[1.0], device="cpu"
+        )
+        assert got_l is loaded_m
+        # Single str path with hold_weights=None and jump_weights=None (517->519, 519->521)
+        got_s2 = loaders.load_onset_models_auto(ckpt, weights=[1.0], device="cpu")
+        assert got_s2 is loaded_m
+    # Duplicate candidate config paths (267->266) and load_onset_model_auto returning None (459->462)
+    with (
+        mock.patch.object(
+            loaders.itgpt_trainers,
+            "load_placement_model",
+            return_value=None,
+            autospec=True,
+        ),
+        mock.patch.object(
+            loaders.runtime.facade,
+            "resolve_facade_hook",
+            return_value=lambda _p: True,
+            autospec=True,
+        ),
+    ):
+        assert loaders.load_onset_model_auto(ckpt, device="cpu") is None
+    cands = loaders.iter_checkpoint_config_candidates("configs/stage1/x.pt")
+    assert len(cands) == len(set(cands))
+
+    # decode_itgpt_slots_to_times: subslot_offset shape mismatch & empty output
+    bt = np.array([0.0, 0.5, 1.0], dtype=np.float64)
+    grid = beat_grid.BeatGrid(
+        beat_times=bt,
+        downbeat_times=np.array([0.0], dtype=np.float64),
+        bpm=120.0,
+        tracker=beat_grid.TRACKER_LIBROSA,
+    )
+    with pytest.raises(ValueError, match="probs must be 2D"):
+        loaders.decode_itgpt_slots_to_times(np.zeros((2,)), grid)
+    with pytest.raises(ValueError, match="exceeds|only has"):
+        loaders.decode_itgpt_slots_to_times(np.zeros((5, 48)), grid)
+    with pytest.raises(ValueError, match="subslot_offsets shape"):
+        loaders.decode_itgpt_slots_to_times(
+            np.zeros((2, 48)),
+            grid,
+            subslot_offsets=np.zeros((2, 24)),
+            subslot_offset_scale=0.5,
+        )
+    assert loaders.decode_itgpt_slots_to_times(np.zeros((2, 48)), grid).size == 0
+
+    # DifficultyPreset validation errors
+    with pytest.raises(ValueError, match="name"):
+        loaders.DifficultyPreset(name="  ", meter=1, target_density=1.0)
+    with pytest.raises(ValueError, match="meter"):
+        loaders.DifficultyPreset(name="Hard", meter=0, target_density=1.0)
+    with pytest.raises(ValueError, match="target_density"):
+        loaders.DifficultyPreset(name="Hard", meter=1, target_density=0.0)
+    with pytest.raises(ValueError, match="target_nps"):
+        loaders.DifficultyPreset(
+            name="Hard", meter=1, target_density=1.0, target_nps=-1.0
+        )
+    with pytest.raises(ValueError, match="bpm_nps_exponent"):
+        loaders.DifficultyPreset(
+            name="Hard", meter=1, target_density=1.0, bpm_nps_exponent=float("nan")
+        )
+    with pytest.raises(ValueError, match="ref_bpm"):
+        loaders.DifficultyPreset(name="Hard", meter=1, target_density=1.0, ref_bpm=0.0)
+    with pytest.raises(ValueError, match="density bounds"):
+        loaders.DifficultyPreset(
+            name="Hard", meter=1, target_density=1.0, min_density=2.0, max_density=1.0
+        )

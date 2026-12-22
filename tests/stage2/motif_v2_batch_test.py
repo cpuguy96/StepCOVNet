@@ -199,3 +199,102 @@ def test_batched_ensemble_generate_motif_v2_matches_single_chart_parity() -> Non
         )
     np.testing.assert_array_equal(batched[0], batched_scalar[0])
     np.testing.assert_array_equal(batched[1], batched_scalar[1])
+
+
+def test_build_v2_group_batch_tables_and_step_features_edge_cases() -> None:
+    empty_idx = motif_index.CausalMotifIndex(
+        match_idx=np.zeros((0,), dtype=np.int64),
+        match_sim=np.zeros((0,), dtype=np.float32),
+        match_beat_lag=np.zeros((0,), dtype=np.float32),
+    )
+    assert (
+        motif_v2_batch.build_v2_group_batch_tables(
+            [None], real_b_cnt=1, max_n=4, min_sim=0.5
+        )
+        is None
+    )
+    assert (
+        motif_v2_batch.build_v2_group_batch_tables(
+            [empty_idx], real_b_cnt=0, max_n=4, min_sim=0.5
+        )
+        is None
+    )
+    tables_empty = motif_v2_batch.build_v2_group_batch_tables(
+        [empty_idx], real_b_cnt=1, max_n=4, min_sim=0.5
+    )
+    assert tables_empty is not None
+    assert bool(tables_empty.has_motif[0]) is True
+
+    # mot_sl is None -> returns None immediately.
+    assert (
+        motif_v2_batch.build_v2_group_step_features(
+            {"mot_sl": None},
+            0,
+            real_b_cnt=1,
+            max_n=4,
+            active_mask=np.array([True]),
+            generated_lists=[[]],
+            generated_codes_pad=np.full((1, 4), -1, dtype=np.int64),
+            step_cache={},
+        )
+        is None
+    )
+
+    # All motif_idxs None -> tables is None, caches and returns zeros.
+    grp_none = {
+        "mot_sl": slice(0, 84),
+        "motif_idxs": [None, None],
+        "motif_min_sim": 0.5,
+        "motif_version": 2,
+    }
+    cache_none: dict[tuple[object, ...], np.ndarray] = {}
+    out_none = motif_v2_batch.build_v2_group_step_features(
+        grp_none,
+        1,
+        real_b_cnt=2,
+        max_n=4,
+        active_mask=np.array([True, False]),
+        generated_lists=[[1], [1]],
+        generated_codes_pad=np.full((2, 4), -1, dtype=np.int64),
+        step_cache=cache_none,
+    )
+    assert out_none is not None
+    np.testing.assert_array_equal(out_none, 0.0)
+    # Second call hits step_cache.
+    out_cached = motif_v2_batch.build_v2_group_step_features(
+        grp_none,
+        1,
+        real_b_cnt=2,
+        max_n=4,
+        active_mask=np.array([True, False]),
+        generated_lists=[[1], [1]],
+        generated_codes_pad=np.full((2, 4), -1, dtype=np.int64),
+        step_cache=cache_none,
+    )
+    assert out_cached is out_none
+
+    # Fallback path when an active item has len(generated_lists[b]) < t,
+    # alongside an inactive item and a None motif index.
+    rng = np.random.default_rng(7)
+    m_obj = _make_random_motif_index(rng, 4, top_k=2, with_no_match=False)
+    grp_fb = {
+        "mot_sl": slice(0, 84),
+        "motif_idxs": [m_obj, None, m_obj],
+        "motif_min_sim": 0.0,
+        "motif_version": 2,
+    }
+    out_fb = motif_v2_batch.build_v2_group_step_features(
+        grp_fb,
+        2,
+        real_b_cnt=3,
+        max_n=4,
+        active_mask=np.array([True, True, False]),
+        generated_lists=[[1], [1, 2], [1, 2]],
+        generated_codes_pad=np.full((3, 4), -1, dtype=np.int64),
+        step_cache={},
+    )
+    assert out_fb is not None
+    expected_0 = motif.motif_features_for_step(2, [1], m_obj, min_sim=0.0, version=2)
+    np.testing.assert_array_equal(out_fb[0], expected_0)
+    np.testing.assert_array_equal(out_fb[1], 0.0)
+    np.testing.assert_array_equal(out_fb[2], 0.0)

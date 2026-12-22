@@ -57,3 +57,50 @@ def test_adapt_difficulty_pack_applies_prior_and_falls_back_cleanly() -> None:
         )
         == loaders.DEFAULT_DIFFICULTY_PACK
     )
+
+
+def test_density_prior_malformed_and_edge_cases(tmp_path) -> None:
+    missing = tmp_path / "missing.json"
+    assert density_prior.load_song_density_prior(missing) is None
+    bad_json = tmp_path / "bad.json"
+    bad_json.write_text("{corrupt", encoding="utf-8")
+    assert density_prior.load_song_density_prior(bad_json) is None
+    bad_schema = tmp_path / "schema.json"
+    bad_schema.write_text('{"x": 1}', encoding="utf-8")
+    assert density_prior.load_song_density_prior(bad_schema) is None
+
+    spec = np.ones((4, 48, 32), dtype=np.float32)
+    assert density_prior.extract_spectral48_summary(spec, bpm=0.0) is None
+    bad_spec = spec.copy()
+    bad_spec[0, 0, 0] = np.nan
+    assert density_prior.extract_spectral48_summary(bad_spec, bpm=120.0) is None
+    assert density_prior.predict_song_pack_nps(spec, 120.0, prior={"diffs": []}) is None
+    assert (
+        density_prior.predict_song_pack_nps(
+            spec, 120.0, prior={"diffs": {"beginner": "x"}}
+        )
+        is None
+    )
+    bad_entry = {"mean": [0.0], "std": [1.0], "weights": [0.0], "intercept": 0.0}
+    assert (
+        density_prior.predict_song_pack_nps(
+            spec, 120.0, prior={"diffs": {"beginner": bad_entry}}
+        )
+        is None
+    )
+    assert density_prior.predict_song_pack_nps(spec, 0.0, prior={"diffs": {}}) is None
+    # Non-matching preset name preserved untouched
+    custom_preset = loaders.DifficultyPreset("Custom", 5, 1.0)
+    prior = density_prior.load_song_density_prior()
+    assert prior is not None
+    adapted = density_prior.adapt_difficulty_pack(
+        [custom_preset], spec, 120.0, prior=prior
+    )
+    assert adapted == (custom_preset,)
+
+    from unittest import mock
+
+    with mock.patch.object(
+        density_prior, "load_song_density_prior", return_value=None, autospec=True
+    ):
+        assert density_prior.predict_song_pack_nps(spec, 120.0) is None

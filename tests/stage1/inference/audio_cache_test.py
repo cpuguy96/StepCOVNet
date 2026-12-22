@@ -101,3 +101,463 @@ def test_fullband_44k_transient_dim_detection_and_routing() -> None:
         )
         is None
     )
+
+
+def test_extract_optional_features_and_ssl_caches(tmp_path) -> None:
+    from unittest import mock
+
+    from stepcovnet.beat_tracking import beat_grid
+    from stepcovnet.slot48 import spectral48, stems48
+    from stepcovnet.slot48 import structure as ddcl_structure
+    from stepcovnet.stage1.inference import loaders
+
+    audio = tmp_path / "song.wav"
+    audio.write_bytes(b"RIFF")
+    grid_oracle = beat_grid.BeatGrid(
+        beat_times=np.array([0.0, 0.5, 1.0, 1.5], dtype=np.float64),
+        downbeat_times=np.array([0.0], dtype=np.float64),
+        bpm=120.0,
+        tracker="oracle",
+    )
+    grid_raw = beat_grid.BeatGrid(
+        beat_times=np.array([0.0, 0.5, 1.0, 1.5], dtype=np.float64),
+        downbeat_times=np.array([0.0], dtype=np.float64),
+        bpm=120.0,
+        tracker=beat_grid.TRACKER_LIBROSA,
+    )
+
+    def _m(
+        dim: int = 32,
+        *,
+        use_tr: bool = True,
+        use_act: bool = False,
+        use_sb: bool = False,
+        nf: int = 24,
+        sfx: str = ".m.npy",
+        sec: str = "",
+        tert: str = "",
+        preserve: bool = False,
+    ) -> types.SimpleNamespace:
+        return types.SimpleNamespace(
+            use_transient_stream=use_tr,
+            transient_stem=types.SimpleNamespace(transient_dim=dim),
+            use_beat_this_activations=use_act,
+            use_struct_bar=use_sb,
+            n_frames_per_beat=nf,
+            mert_cache_suffix=sfx,
+            secondary_mert_cache_suffix=sec,
+            tertiary_mert_cache_suffix=tert,
+            preserve_primary_layers=preserve,
+        )
+
+    # Non-iterable members & single_needs_* fallbacks
+    m_plain = types.SimpleNamespace(models="not_iterable")
+    assert not audio_cache.needs_stems48_transient(m_plain)
+    assert not audio_cache.needs_spectral48_transient(m_plain)
+    assert not audio_cache.needs_stems48_44k_transient(m_plain)
+    assert not audio_cache.needs_spectral48_44k_transient(m_plain)
+    assert not audio_cache.needs_beat_this_activations(m_plain)
+    assert not audio_cache.needs_struct_bar(m_plain)
+
+    # Ensemble queries for all flags
+    m_ens = types.SimpleNamespace(
+        models=(_m(32), _m(56, use_act=True, use_sb=True), _m(48), _m(84))
+    )
+    assert audio_cache.needs_spectral48_transient(m_ens)
+    assert audio_cache.needs_stems48_transient(m_ens)
+    assert audio_cache.needs_spectral48_44k_transient(m_ens)
+    assert audio_cache.needs_stems48_44k_transient(m_ens)
+    assert audio_cache.needs_beat_this_activations(m_ens)
+    assert audio_cache.needs_struct_bar(m_ens)
+
+    # Composite SSL cache keys (tertiary-only, sec+tert, sec-only)
+    assert (
+        audio_cache.resolve_member_ssl_cache_key(_m(sfx=".a", tert=".t"), ".d")
+        == ".a++.t"
+    )
+    assert (
+        audio_cache.resolve_member_ssl_cache_key(
+            _m(sfx=".a", sec=".s", tert=".t"), ".d"
+        )
+        == ".a+.s+.t"
+    )
+    assert (
+        audio_cache.resolve_member_ssl_cache_key(_m(sfx=".a", sec=".s"), ".d")
+        == ".a+.s"
+    )
+
+    # load_or_extract_mert_for_audio: use_mert_cache=False path
+    fake_raw = np.ones((200, 4), dtype=np.float32)
+    with mock.patch.object(
+        audio_cache.ssl_features,
+        "load_or_extract_ssl_features_cached",
+        return_value=fake_raw,
+        autospec=True,
+    ) as mock_ssl:
+        arr = audio_cache.load_or_extract_mert_for_audio(
+            str(audio), use_mert_cache=False
+        )
+        assert arr.shape == (200, 4)
+        assert mock_ssl.call_args.kwargs["cache_dir"] is None
+
+    # extract_optional_spectral48 / stems48 / spectral48_44k / stems48_44k
+    fake_frames_32 = (np.ones((20, 32), dtype=np.float32), np.linspace(0, 2, 20))
+    fake_frames_24 = (np.ones((20, 24), dtype=np.float32), np.linspace(0, 2, 20))
+    fake_frames_48 = (np.ones((20, 48), dtype=np.float32), np.linspace(0, 2, 20))
+    fake_frames_36 = (np.ones((20, 36), dtype=np.float32), np.linspace(0, 2, 20))
+    fake_y = np.zeros((2205,), dtype=np.float32)
+
+    assert (
+        audio_cache.extract_optional_spectral48_44k(str(audio), grid_raw, _m(32))
+        is None
+    )
+    assert (
+        audio_cache.extract_optional_stems48_44k(str(audio), grid_raw, _m(32)) is None
+    )
+
+    # Sidecar reuse for stems48_44k on oracle grid with use_mert_cache=True
+    st_path = audio.with_suffix(ddcl_structure.STRUCT_STEMS_CACHE_SUFFIX)
+    np.save(
+        st_path, np.ones((4, 48, stems48.STEMS48_44K_FEATURE_DIM), dtype=np.float32)
+    )
+    out_side = audio_cache.extract_optional_stems48_44k(
+        str(audio), grid_oracle, _m(84), use_mert_cache=True
+    )
+    assert out_side is not None and out_side.shape == (
+        4,
+        48,
+        stems48.STEMS48_44K_FEATURE_DIM,
+    )
+    # Explicit is_oracle_grid=True / False
+    out_side2 = audio_cache.extract_optional_stems48_44k(
+        str(audio), grid_raw, _m(84), use_mert_cache=True, is_oracle_grid=True
+    )
+    assert out_side2 is not None
+
+    with (
+        audio_cache.song_phase1_cache_scope(),
+        mock.patch.object(
+            audio_cache.beat_grid_mod,
+            "load_mono_audio_cached",
+            return_value=(fake_y, 22050),
+            autospec=True,
+        ),
+        mock.patch.object(
+            spectral48,
+            "extract_spectral48_frame_features",
+            return_value=fake_frames_32,
+            autospec=True,
+        ),
+        mock.patch.object(
+            stems48,
+            "extract_stems48_frame_features",
+            return_value=fake_frames_24,
+            autospec=True,
+        ),
+        mock.patch.object(
+            spectral48,
+            "extract_spectral48_44k_frame_features",
+            return_value=fake_frames_48,
+            autospec=True,
+        ),
+        mock.patch.object(
+            stems48,
+            "extract_stems48_44k_frame_features",
+            return_value=fake_frames_36,
+            autospec=True,
+        ),
+    ):
+        # Populate and hit phase1_cache for all 4 extractors
+        for _ in range(2):
+            assert (
+                audio_cache.extract_optional_spectral48(str(audio), grid_raw, _m(32))
+                is not None
+            )
+            assert (
+                audio_cache.extract_optional_stems48(str(audio), grid_raw, _m(56))
+                is not None
+            )
+            assert (
+                audio_cache.extract_optional_spectral48_44k(
+                    str(audio), grid_raw, _m(48)
+                )
+                is not None
+            )
+            assert (
+                audio_cache.extract_optional_stems48_44k(str(audio), grid_raw, _m(84))
+                is not None
+            )
+
+    # Non-phase1-cached direct paths for spectral48_44k and stems48_44k
+    with (
+        mock.patch.object(
+            audio_cache.beat_grid_mod,
+            "load_mono_audio_cached",
+            return_value=(fake_y, 44100),
+            autospec=True,
+        ),
+        mock.patch.object(
+            spectral48,
+            "compute_beat_synced_spectral48_44k_features",
+            return_value=np.zeros((4, 48, 48), dtype=np.float32),
+            autospec=True,
+        ),
+        mock.patch.object(
+            stems48,
+            "compute_beat_synced_stems48_44k_features",
+            return_value=np.zeros((4, 48, 36), dtype=np.float32),
+            autospec=True,
+        ),
+    ):
+        assert (
+            audio_cache.extract_optional_spectral48_44k(str(audio), grid_raw, _m(48))
+            is not None
+        )
+        assert (
+            audio_cache.extract_optional_stems48_44k(str(audio), grid_raw, _m(84))
+            is not None
+        )
+
+    # Non-file fallback for stems48_44k / spectral48_44k / spectral48 / stems48
+    missing_audio = str(tmp_path / "missing.wav")
+    with (
+        mock.patch.object(
+            spectral48,
+            "compute_beat_synced_spectral48_44k_features",
+            return_value=np.zeros((4, 48, 48), dtype=np.float32),
+            autospec=True,
+        ),
+        mock.patch.object(
+            stems48,
+            "compute_beat_synced_stems48_44k_features",
+            return_value=np.zeros((4, 48, 36), dtype=np.float32),
+            autospec=True,
+        ),
+    ):
+        assert (
+            audio_cache.extract_optional_spectral48_44k(missing_audio, grid_raw, _m(48))
+            is not None
+        )
+        assert (
+            audio_cache.extract_optional_stems48_44k(missing_audio, grid_raw, _m(84))
+            is not None
+        )
+
+    # extract_optional_beat_this_act fallback when no member reports single_needs_beat_this_activations
+    ens_act = loaders.OnsetEnsembleModelWrapper(
+        models=(_m(32, use_act=True, nf=24), _m(32, use_act=True, nf=24)),
+        weights=(0.5, 0.5),
+    )
+    with (
+        mock.patch.object(
+            audio_cache.ddcl_features,
+            "load_beat_this_activations",
+            side_effect=FileNotFoundError,
+            autospec=True,
+        ),
+        mock.patch.object(
+            audio_cache.beat_this_model,
+            "predict_frame_activations_from_audio",
+            return_value=np.zeros((100, 2), dtype=np.float32),
+            autospec=True,
+        ),
+        mock.patch(
+            "stepcovnet.stage1.inference.needs_beat_this_activations",
+            return_value=True,
+            autospec=True,
+        ),
+    ):
+        res_act = audio_cache.extract_optional_beat_this_act(
+            str(audio), grid_raw, ens_act, device="cpu"
+        )
+        assert res_act is not None and 24 in res_act
+        # Trigger line 487 (empty frame_counts)
+        res_act2 = audio_cache.extract_optional_beat_this_act(
+            str(audio), grid_raw, _m(32, use_act=False, nf=24), device="cpu"
+        )
+        assert res_act2 is not None and 24 in res_act2
+
+    # extract_optional_struct_bar: n_beats == 0, sidecar reuse, and phase1 stems48_44k cache
+    assert audio_cache.extract_optional_struct_bar(
+        str(audio), grid_raw, _m(use_sb=True), target_n_beats=0
+    ).shape == (0, ddcl_structure.STRUCT_BAR_DIM)
+    np.save(
+        audio.with_suffix(".muq.npy"),
+        np.ones((60, 4), dtype=np.float16),
+    )
+    with (
+        audio_cache.song_phase1_cache_scope(),
+        mock.patch.object(
+            stems48,
+            "extract_stems48_44k_frame_features",
+            return_value=fake_frames_36,
+            autospec=True,
+        ),
+        mock.patch.object(
+            audio_cache,
+            "load_or_extract_mert_for_audio",
+            return_value=np.ones((60, 4), dtype=np.float16),
+            autospec=True,
+        ),
+    ):
+        sb_oracle = audio_cache.extract_optional_struct_bar(
+            str(audio), grid_oracle, _m(use_sb=True), use_mert_cache=True
+        )
+        assert sb_oracle is not None and sb_oracle.shape == (
+            4,
+            ddcl_structure.STRUCT_BAR_DIM,
+        )
+        sb_live = audio_cache.extract_optional_struct_bar(
+            str(audio), grid_raw, _m(use_sb=True), use_mert_cache=False
+        )
+        assert sb_live is not None and sb_live.shape == (
+            4,
+            ddcl_structure.STRUCT_BAR_DIM,
+        )
+
+    # prepare_beat_ssl_for_onset_model: fp16 narrowing, 3D layers, duplicate pairs, phase1 raw_ssl hit
+    np.save(audio.with_suffix(".m.npy"), np.ones((100, 2, 4), dtype=np.float32))
+    np.save(audio.with_suffix(".s.npy"), np.ones((100, 2, 4), dtype=np.float32))
+    ens_ssl = loaders.OnsetEnsembleModelWrapper(
+        models=(
+            _m(sfx=".m.npy", sec=".s.npy", nf=24, preserve=False),
+            _m(sfx=".m.npy", sec=".s.npy", nf=24, preserve=True),
+        ),
+        weights=(0.5, 0.5),
+    )
+    with audio_cache.song_phase1_cache_scope():
+        p1, by_nf1, by_sn1 = audio_cache.prepare_beat_ssl_for_onset_model(
+            str(audio),
+            grid_raw,
+            ens_ssl,
+            mert_layers=(1,),
+            mert_cache_suffix=".m.npy",
+            device="cpu",
+            use_mert_cache=True,
+            out_dtype=np.float16,
+        )
+        assert (
+            p1.dtype == np.float16 and 24 in by_nf1 and (".m.npy+.s.npy", 24) in by_sn1
+        )
+        # Second call hits phase1 raw_ssl cache
+        p2, _, _ = audio_cache.prepare_beat_ssl_for_onset_model(
+            str(audio),
+            grid_raw,
+            ens_ssl,
+            mert_layers=(1,),
+            mert_cache_suffix=".m.npy",
+            device="cpu",
+            use_mert_cache=True,
+            out_dtype=np.float32,
+        )
+        assert p2.dtype == np.float32
+
+    # prepare_beat_mert_for_onset_model with ensemble wrapper
+    prim, nf_map = audio_cache.prepare_beat_mert_for_onset_model(
+        np.ones((100, 4), dtype=np.float32),
+        grid_raw,
+        loaders.OnsetEnsembleModelWrapper(
+            models=(_m(nf=24), _m(nf=48)), weights=(0.5, 0.5)
+        ),
+    )
+    assert prim.shape[1] == 24 and 48 in nf_map
+
+    # Non-phase1 stems48 / spectral48_44k / stems48_44k / struct_bar direct paths
+    with (
+        mock.patch.object(
+            audio_cache.beat_grid_mod,
+            "load_mono_audio_cached",
+            return_value=(fake_y, 44100),
+            autospec=True,
+        ),
+        mock.patch.object(
+            stems48,
+            "extract_stems48_frame_features",
+            return_value=fake_frames_24,
+            autospec=True,
+        ),
+        mock.patch.object(
+            spectral48,
+            "extract_spectral48_44k_frame_features",
+            return_value=fake_frames_48,
+            autospec=True,
+        ),
+        mock.patch.object(
+            stems48,
+            "extract_stems48_44k_frame_features",
+            return_value=fake_frames_36,
+            autospec=True,
+        ),
+        mock.patch.object(
+            audio_cache,
+            "load_or_extract_mert_for_audio",
+            return_value=np.ones((60, 4), dtype=np.float16),
+            autospec=True,
+        ),
+    ):
+        assert (
+            audio_cache.extract_optional_stems48(str(audio), grid_raw, _m(56))
+            is not None
+        )
+        assert (
+            audio_cache.extract_optional_spectral48_44k(str(audio), grid_raw, _m(48))
+            is not None
+        )
+        assert (
+            audio_cache.extract_optional_stems48_44k(str(audio), grid_raw, _m(84))
+            is not None
+        )
+        assert (
+            audio_cache.extract_optional_struct_bar(
+                str(audio), grid_raw, _m(use_sb=True), use_mert_cache=False
+            )
+            is not None
+        )
+        st_path.unlink(missing_ok=True)
+        assert (
+            audio_cache.extract_optional_stems48_44k(
+                str(audio), grid_oracle, _m(84), use_mert_cache=True
+            )
+            is not None
+        )
+        assert (
+            audio_cache.extract_optional_struct_bar(
+                str(audio), grid_oracle, _m(use_sb=True), use_mert_cache=True
+            )
+            is not None
+        )
+        # Duplicate n_frames in prepare_beat_mert_for_onset_model covers 899->898
+        p_d, nf_d = audio_cache.prepare_beat_mert_for_onset_model(
+            np.ones((100, 4), dtype=np.float32),
+            grid_raw,
+            loaders.OnsetEnsembleModelWrapper(
+                models=(_m(nf=24), _m(nf=24)), weights=(0.5, 0.5)
+            ),
+        )
+        assert p_d.shape[1] == 24 and list(nf_d.keys()) == [24]
+        # Single non-ensemble model in prepare_beat_mert_for_onset_model covers 896
+        p_s, nf_s = audio_cache.prepare_beat_mert_for_onset_model(
+            np.ones((100, 4), dtype=np.float32),
+            grid_raw,
+            _m(nf=24),
+        )
+        assert p_s.shape[1] == 24 and list(nf_s.keys()) == [24]
+        # phase1 cache hit for stems48_44k_frames inside struct_bar covers 611->616
+        with audio_cache.song_phase1_cache_scope():
+            assert (
+                audio_cache.extract_optional_stems48_44k(str(audio), grid_raw, _m(84))
+                is not None
+            )
+            assert (
+                audio_cache.extract_optional_struct_bar(
+                    str(audio), grid_raw, _m(use_sb=True), use_mert_cache=False
+                )
+                is not None
+            )
+        # Non-existent audio path falls back to fn(audio_path, beat_times) for stems48 (318)
+        assert (
+            audio_cache.extract_optional_stems48(
+                str(tmp_path / "missing.wav"), grid_raw, _m(56)
+            )
+            is not None
+        )

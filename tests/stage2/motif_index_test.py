@@ -113,6 +113,32 @@ class SelectionMotifIndexTest(unittest.TestCase):
                 song, times, beats, bp, dp, dn, bpm=120.0, audio_corruption="bad"
             )
 
+        # Empty similarity matrix branch in _select_top_k_masked.
+        e_idx, e_sim = motif_index._select_top_k_masked(
+            np.zeros((0, 0), dtype=np.float32),
+            np.zeros((0, 0), dtype=bool),
+            min_sim=0.5,
+            top_k=2,
+        )
+        self.assertEqual(e_idx.shape, (0, 2))
+        self.assertEqual(e_sim.shape, (0, 2))
+
+        # Fallback min lag when every row already has a primary match (no_primary all False).
+        fb_skip = motif_index.compute_causal_motif_index(
+            np.tile(base, (5, 1))[:900],
+            times,
+            beats,
+            bp,
+            dp,
+            dn,
+            bpm=120.0,
+            min_lag_beats=1.0,
+            min_sim=-1.0,
+            top_k=1,
+            fallback_min_lag_beats=0.5,
+        )
+        self.assertEqual(fb_skip.match_idx.shape, (len(beats),))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -224,6 +224,44 @@ class Axial2dTest(unittest.TestCase):
         finally:
             torch._dynamo.reset()
 
+    def test_axial2d_validation_and_default_masks(self) -> None:
+        bar = axial2d.PhaseAlignedBarConv(8, dilation=1, dropout=0.0)
+        h_2d = torch.randn(1, 4, 24, 8)
+        bm = torch.ones(1, 4, dtype=torch.bool)
+        self.assertEqual(tuple(bar(h_2d, bm).shape), (1, 4, 24, 8))
+
+        blk = axial2d.Axial2DBlock(8, 2, 8, dropout=0.0)
+        out = blk(
+            h_2d,
+            torch.randn(1, 8),
+            beat_mask=bm,
+            beat_attn_mask=torch.ones(1, 1, 4, 4, dtype=torch.bool),
+            win_attn_mask=torch.ones(4, 1, 24, 72, dtype=torch.bool),
+        )
+        self.assertEqual(tuple(out.shape), tuple(h_2d.shape))
+
+        base = {
+            "d_model": 16,
+            "n_heads": 2,
+            "n_layers": 1,
+            "d_skip": 8,
+            "gla_chunk_size": 2,
+        }
+        bad_cases = [
+            {"n_heads": 3},
+            {"d_model": 12, "n_heads": 4},  # head_dim=3 odd
+            {"n_layers": 0},
+            {"drop_path_rate": 1.0},
+            {"d_skip": 2},
+            {"conformer_interval": -1},
+            {"gla_chunk_size": 0},
+        ]
+        for bad in bad_cases:
+            with self.assertRaises(ValueError):
+                axial2d.Stage1Axial2DNet(**{**base, **bad})
+        sc_m = axial2d.Stage1Axial2DNet(**{**base, "self_cond_prob": 0.5})
+        self.assertEqual(sc_m.model_config()["self_cond_prob"], 0.5)
+
 
 if __name__ == "__main__":
     unittest.main()

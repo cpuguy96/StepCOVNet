@@ -39,6 +39,49 @@ class HoldStateLutTest(unittest.TestCase):
                 nxt_bits = int(next_lut[bits, code])
                 np.testing.assert_array_equal(vec_lut[nxt_bits], nxt_holding)
 
+    def test_mirror_validation_ergonomics_and_foot_stance_edges(self) -> None:
+        with self.assertRaises(ValueError):
+            hold_state.mirror_panel_features(np.zeros((2, 4), dtype=np.float32), 9)
+        with self.assertRaises(ValueError):
+            hold_state.mirror_class_distribution(np.zeros((256,), dtype=np.float32), 9)
+        with self.assertRaises(ValueError):
+            hold_state.mirror_class_distribution(np.zeros((4,), dtype=np.float32), 1)
+        with self.assertRaises(ValueError):
+            hold_state.mirror_foot_stance_features(np.zeros((15,), dtype=np.float32), 9)
+
+        empty_erg = hold_state.compute_sequence_ergonomics(np.array([], dtype=np.int64))
+        self.assertEqual(empty_erg["n_steps"], 0.0)
+        self.assertEqual(empty_erg["hard_validity"], 1.0)
+
+        one_erg = hold_state.compute_sequence_ergonomics(np.array([1], dtype=np.int64))
+        self.assertEqual(one_erg["same_panel_repeat_rate"], 0.0)
+        self.assertEqual(one_erg["fast_jack_rate"], 0.0)
+
+        rep_erg = hold_state.compute_sequence_ergonomics(
+            np.array([1, 1], dtype=np.int64)
+        )
+        self.assertEqual(rep_erg["same_panel_repeat_rate"], 1.0)
+        self.assertEqual(rep_erg["fast_jack_rate"], 1.0)
+
+        zero_erg = hold_state.compute_sequence_ergonomics(
+            np.array([0, 0], dtype=np.int64)
+        )
+        self.assertEqual(zero_erg["panel_entropy"], 0.0)
+
+        # Center-panel repeat with times_sec only exercises time-based fast jack check.
+        stance = hold_state.compute_causal_foot_stance(
+            np.array([1, 4, 4, 4], dtype=np.int64),
+            beats=None,
+            times_sec=np.array([0.0, 0.1, 0.2, 0.7], dtype=np.float64),
+        )
+        self.assertEqual(stance.shape, (4, constants.FOOT_STANCE_DIM))
+
+        # Out-of-range arrow code preserves stance while advancing step counters.
+        s0 = hold_state.FootStanceState(steps_since_jump=1, steps_since_hold_end=2)
+        s1 = hold_state.update_foot_stance_state(s0, 999)
+        self.assertEqual(s1.steps_since_jump, 2)
+        self.assertEqual(s1.steps_since_hold_end, 3)
+
 
 if __name__ == "__main__":
     unittest.main()

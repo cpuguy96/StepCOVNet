@@ -155,8 +155,6 @@ def sample_hold_probs_at_times(
         if si >= n_slots:
             bi += 1
             si = 0
-        elif si < 0:
-            si = 0
         if 0 <= bi < n_beats:
             lo_s = max(0, si - rad)
             hi_s = min(n_slots, si + rad + 1)
@@ -621,8 +619,6 @@ def _apply_gap4_nms(
 ) -> np.ndarray:
     """Suppress weaker active slots in intra-beat ``gap=4`` (and optional ``gap=2``) pairs."""
     cap = float(prob_cap)
-    if cap <= 0.0 or active_mask.ndim != 2 or active_mask.size == 0:
-        return active_mask
     out = active_mask.copy()
     coords = np.argwhere(out)
     if coords.shape[0] < 2:

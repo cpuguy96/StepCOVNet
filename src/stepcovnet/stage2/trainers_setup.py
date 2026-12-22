@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import gc
 import inspect
 import json
@@ -151,10 +152,8 @@ def iter_prefetched_batches(
     finally:
         stop_event.set()
         while not buf.empty():
-            try:
+            with contextlib.suppress(queue.Empty):
                 buf.get_nowait()
-            except queue.Empty:
-                break
         worker.join(timeout=5.0)
 
 

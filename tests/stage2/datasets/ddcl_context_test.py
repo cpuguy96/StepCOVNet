@@ -183,6 +183,30 @@ class SelectionDatasetsDdclContextTest(unittest.TestCase):
             self.assertIsNotNone(corr[0])
             np.testing.assert_array_equal(corr[0], 0.0)
 
+            # tempo_octave_scale != 1.0 + m==1 edge cases (t==0, t>=n)
+            fr_sc = np.empty((2, 4, 3), dtype=np.float32)
+            ddcl_context._fill_ddcl_future_rhythm(
+                ch, np.array([0, 2]), 4, fr_sc, tempo_octave_scale=2.0
+            )
+            self.assertEqual(fr_sc.shape, (2, 4, 3))
+            fr_t0 = np.empty((1, 4, 3), dtype=np.float32)
+            ddcl_context._fill_ddcl_future_rhythm(ch, np.array([0]), 4, fr_t0)
+            fr_oob = np.empty((1, 4, 3), dtype=np.float32)
+            ddcl_context._fill_ddcl_future_rhythm(ch, np.array([n + 2]), 4, fr_oob)
+            p_sc = np.empty((1, 8), dtype=np.int64)
+            a_sc = np.empty((1, 8, ds_cfg.aux_dim), dtype=np.float32)
+            ddcl_context._fill_ddcl_history_ctx(
+                ch,
+                np.array([2]),
+                ds_cfg,
+                p_sc,
+                a_sc,
+                mirror_mode=0,
+                audio_corruption="none",
+                corruption_seed=0,
+                tempo_octave_scale=2.0,
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

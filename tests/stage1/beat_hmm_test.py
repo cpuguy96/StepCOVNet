@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import itertools
 import tempfile
+import types
 import unittest
 from unittest import mock
 
@@ -413,6 +414,250 @@ class BeatHmmTest(unittest.TestCase):
                 self.assertIn("beat_transition_probs", loaded)
                 self.assertEqual(loaded["beat_transition_probs"].dtype, np.float16)
                 self.assertEqual(loaded["beat_transition_probs"].shape, (8,))
+
+    def test_beat_hmm_validation_and_edge_cases(self) -> None:
+        s = np.zeros((4, constants.N_SLOTS), dtype=np.float32)
+        s[0, 0] = 1.0
+        chart = _synthetic_chart(s, audio_val=0.5)
+        vocab = np.zeros((2, constants.N_SLOTS), dtype=np.float64)
+        vocab[1, 0] = 1.0
+        log_uni = np.log(np.array([0.5, 0.5], dtype=np.float64))
+        log_trans = np.log(np.array([[0.5, 0.5], [0.5, 0.5]], dtype=np.float64))
+
+        # mine_beat_vocab_transitions errors & empty chart skip & numpy vocab
+        with self.assertRaises(ValueError):
+            beat_hmm.mine_beat_vocab_transitions([])
+        with self.assertRaises(ValueError):
+            beat_hmm.mine_beat_vocab_transitions([chart], smoothing=0.0)
+        with self.assertRaises(ValueError):
+            beat_hmm.mine_beat_vocab_transitions(
+                [chart], vocab_patterns=np.zeros((2, 4))
+            )
+        with self.assertRaises(ValueError):
+            beat_hmm.mine_beat_vocab_transitions(
+                [chart], vocab_patterns=np.zeros((0, 48))
+            )
+        empty_ch = _synthetic_chart(np.empty((0, 48), dtype=np.float32))
+        one_beat_ch = _synthetic_chart(np.zeros((1, 48), dtype=np.float32))
+        v, lu, lt = beat_hmm.mine_beat_vocab_transitions(
+            [empty_ch, one_beat_ch, chart], vocab_patterns=torch.from_numpy(vocab)
+        )
+        self.assertEqual(v.shape, (2, 48))
+
+        # mine_transitions_for_split refuses non-train
+        from stepcovnet.stage1 import config as s1_config
+
+        with self.assertRaises(ValueError):
+            beat_hmm.mine_transitions_for_split(
+                s1_config.ItgptDatasetConfig(training_index_path="x.json"),
+                split="val",
+            )
+
+        # resolve_gamma_bounds & validate_beat_card_weight
+        with self.assertRaises(ValueError):
+            beat_hmm.resolve_gamma_bounds(-0.1, 0.2)
+        with self.assertRaises(ValueError):
+            beat_hmm.validate_beat_card_weight(-0.1)
+
+        # soft_forward_backward_hmm_probs validation & seq_len==0
+        with self.assertRaises(ValueError):
+            beat_hmm.soft_forward_backward_hmm_probs(
+                np.zeros((2, 4)), vocab, log_uni, log_trans
+            )
+        with self.assertRaises(ValueError):
+            beat_hmm.soft_forward_backward_hmm_probs(
+                np.zeros((2, 48)), vocab, log_uni, log_trans, gamma=-1.0
+            )
+        with self.assertRaises(ValueError):
+            beat_hmm.soft_forward_backward_hmm_probs(
+                np.zeros((2, 48)),
+                vocab,
+                log_uni,
+                log_trans,
+                same_pattern_probs=np.zeros((3,)),
+            )
+        with self.assertRaises(ValueError):
+            beat_hmm.soft_forward_backward_hmm_probs(
+                np.zeros((2, 48)),
+                vocab,
+                log_uni,
+                log_trans,
+                same_pattern_probs=np.array([np.nan, 0.5]),
+            )
+        with self.assertRaises(ValueError):
+            beat_hmm.soft_forward_backward_hmm_probs(
+                np.zeros((2, 48)),
+                vocab,
+                log_uni,
+                log_trans,
+                beat_card_logits=np.zeros((3, 2)),
+                beat_card_weight=0.5,
+            )
+        with self.assertRaises(ValueError):
+            beat_hmm.soft_forward_backward_hmm_probs(
+                np.zeros((2, 48)),
+                vocab,
+                log_uni,
+                log_trans,
+                beat_card_logits=np.array([[np.nan, 0.0], [0.0, 0.0]]),
+                beat_card_weight=0.5,
+            )
+        empty_out = beat_hmm.soft_forward_backward_hmm_probs(
+            np.empty((0, 48)),
+            vocab,
+            log_uni,
+            log_trans,
+            beat_card_logits=np.empty((0, 2)),
+            beat_card_weight=0.5,
+        )
+        self.assertEqual(empty_out.shape, (0, 48))
+
+        # soft_forward_backward_hmm_blend errors & alpha==0
+        raw = np.zeros((2, 48), dtype=np.float32)
+        with self.assertRaises(ValueError):
+            beat_hmm.soft_forward_backward_hmm_blend(
+                raw, vocab, log_uni, log_trans, alpha=1.5
+            )
+        with self.assertRaises(ValueError):
+            beat_hmm.soft_forward_backward_hmm_blend(
+                raw, vocab, log_uni, log_trans, gamma=-0.1
+            )
+        self.assertIs(
+            beat_hmm.soft_forward_backward_hmm_blend(
+                raw, vocab, log_uni, log_trans, alpha=0.0
+            ),
+            raw,
+        )
+        with self.assertRaises(ValueError):
+            beat_hmm.soft_forward_backward_hmm_blend(
+                np.zeros((2, 4)), vocab, log_uni, log_trans
+            )
+        with self.assertRaises(ValueError):
+            beat_hmm.soft_forward_backward_hmm_blend(
+                raw, vocab, log_uni, log_trans, audio_nonzero=np.ones((3,), dtype=bool)
+            )
+        with self.assertRaises(ValueError):
+            beat_hmm.soft_forward_backward_hmm_blend(
+                raw, vocab, log_uni, log_trans, same_pattern_probs=np.ones((3,))
+            )
+        with self.assertRaises(ValueError):
+            beat_hmm.soft_forward_backward_hmm_blend(
+                raw,
+                vocab,
+                log_uni,
+                log_trans,
+                same_pattern_probs=np.array([np.nan, 0.0]),
+            )
+        with self.assertRaises(ValueError):
+            beat_hmm.soft_forward_backward_hmm_blend(
+                raw,
+                vocab,
+                log_uni,
+                log_trans,
+                beat_card_logits=np.zeros((3, 2)),
+                beat_card_weight=0.5,
+            )
+
+        # blend_prob_array alpha==0 and empty
+        p_in = np.full((2, 48), 0.5, dtype=np.float32)
+        self.assertIs(
+            beat_hmm.blend_prob_array(p_in, vocab, log_uni, log_trans, alpha=0.0), p_in
+        )
+        self.assertEqual(
+            beat_hmm.blend_prob_array(
+                np.empty((0, 48)), vocab, log_uni, log_trans, alpha=0.5
+            ).shape,
+            (0, 48),
+        )
+
+        # apply_soft_hmm_prob_blend_flat validation errors
+        with self.assertRaises(ValueError):
+            beat_hmm.apply_soft_hmm_prob_blend_flat(
+                p_in, np.array([0]), vocab, log_uni, log_trans, alpha=0.5
+            )
+        with self.assertRaises(ValueError):
+            beat_hmm.apply_soft_hmm_prob_blend_flat(
+                p_in,
+                np.array([0, 2]),
+                vocab,
+                log_uni,
+                log_trans,
+                alpha=0.5,
+                same_pattern_probs=np.zeros((5,)),
+            )
+        with self.assertRaises(ValueError):
+            beat_hmm.apply_soft_hmm_prob_blend_flat(
+                p_in,
+                np.array([0, 2]),
+                vocab,
+                log_uni,
+                log_trans,
+                alpha=0.5,
+                beat_card_logits=np.zeros((5, 2)),
+                beat_card_weight=0.5,
+            )
+
+        # blend_chart_prob_predictions validation errors & chart without beat_audio
+        with self.assertRaises(ValueError):
+            beat_hmm.blend_chart_prob_predictions(
+                [chart], [], vocab, log_uni, log_trans
+            )
+        with self.assertRaises(ValueError):
+            beat_hmm.blend_chart_prob_predictions(
+                [chart], [p_in], vocab, log_uni, log_trans, same_pattern_probs=[]
+            )
+        with self.assertRaises(ValueError):
+            beat_hmm.blend_chart_prob_predictions(
+                [chart], [p_in], vocab, log_uni, log_trans, beat_card_logits=[]
+            )
+        no_audio_ch = types.SimpleNamespace(beat_audio=None)
+        out_na = beat_hmm.blend_chart_prob_predictions(
+            [no_audio_ch], [p_in], vocab, log_uni, log_trans, alpha=0.3
+        )
+        self.assertEqual(out_na[0].shape, (2, 48))
+        # Valid beat_card_logits with non-empty sequence covers 248, 328-333, 500->503, 506->512
+        card_out = beat_hmm.soft_forward_backward_hmm_probs(
+            np.zeros((2, 48), dtype=np.float64),
+            vocab,
+            log_uni,
+            log_trans,
+            beat_card_logits=np.zeros((2, 3), dtype=np.float64),
+            beat_card_weight=0.5,
+        )
+        self.assertEqual(card_out.shape, (2, 48))
+        # blend_prob_array without audio_nonzero covers 598; flat alpha=0 covers 627
+        b_no_nz = beat_hmm.blend_prob_array(p_in, vocab, log_uni, log_trans, alpha=0.3)
+        self.assertEqual(b_no_nz.shape, (2, 48))
+        b_flat_0 = beat_hmm.apply_soft_hmm_prob_blend_flat(
+            p_in, np.array([0, 2]), vocab, log_uni, log_trans, alpha=0.0
+        )
+        np.testing.assert_array_equal(b_flat_0, p_in)
+        # flat with valid card_logits covers 648->653
+        b_flat_c = beat_hmm.apply_soft_hmm_prob_blend_flat(
+            p_in,
+            np.array([0, 2]),
+            vocab,
+            log_uni,
+            log_trans,
+            alpha=0.3,
+            beat_card_logits=np.zeros((2, 3), dtype=np.float64),
+            beat_card_weight=0.5,
+        )
+        self.assertEqual(b_flat_c.shape, (2, 48))
+        # same_pattern_probs with audio_nonzero=None covers 500->503
+        b_sp_nonz = beat_hmm.soft_forward_backward_hmm_blend(
+            raw,
+            vocab,
+            log_uni,
+            log_trans,
+            alpha=0.3,
+            same_pattern_probs=np.array([0.2, 0.8], dtype=np.float64),
+        )
+        self.assertEqual(b_sp_nonz.shape, (2, 48))
+        out_a0 = beat_hmm.blend_chart_prob_predictions(
+            [no_audio_ch], [p_in], vocab, log_uni, log_trans, alpha=0.0
+        )
+        self.assertEqual(out_a0[0].shape, (2, 48))
 
 
 if __name__ == "__main__":

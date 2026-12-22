@@ -92,6 +92,28 @@ class SelectionModelsFactoryCheckpointTest(unittest.TestCase):
                 run=config.SelectionRunConfig(),
             )
 
+        bad_mert_exp = config.SelectionExperimentConfig(
+            dataset=config.SelectionDatasetConfig(
+                training_index_path="idx.json", audio_feature_type="none"
+            ),
+            model=config.SelectionModelConfig(model_type="ddc_lstm"),
+            run=config.SelectionRunConfig(),
+        )
+        bad_mert_exp.model.use_ddc_step_mert = True
+        with self.assertRaises(ValueError):
+            factory.build_selection_model(bad_mert_exp)
+
+        bad_type_exp = config.SelectionExperimentConfig(
+            dataset=config.SelectionDatasetConfig(
+                training_index_path="idx.json", audio_feature_type="none"
+            ),
+            model=config.SelectionModelConfig(model_type="ddc_lstm"),
+            run=config.SelectionRunConfig(),
+        )
+        bad_type_exp.model.model_type = "unknown_arch"
+        with self.assertRaises(ValueError):
+            factory.build_selection_model(bad_type_exp)
+
         exp = config.SelectionExperimentConfig(
             dataset=config.SelectionDatasetConfig(
                 training_index_path="idx.json", audio_feature_type="none"
@@ -123,6 +145,13 @@ class SelectionModelsFactoryCheckpointTest(unittest.TestCase):
             )
             with self.assertRaises(ValueError):
                 factory.load_selection_checkpoint(other)
+
+            ckpt_no_extra = pathlib.Path(tmp) / "model_no_extra.pt"
+            factory.save_selection_checkpoint(mdl, exp, ckpt_no_extra, extra=None)
+            _, _, extra_empty = factory.load_selection_checkpoint(
+                ckpt_no_extra, device="cpu"
+            )
+            self.assertEqual(extra_empty, {})
 
 
 if __name__ == "__main__":

@@ -75,6 +75,44 @@ class SubbeatEncoderTest(unittest.TestCase):
         )
         self.assertEqual(tuple(logits48.shape), (1, 2, 48))
 
+        # Validation error branches for frame mismatches and invalid n_frames
+        with self.assertRaises(ValueError):
+            enc(h_sub, torch.randn(1, 2, 10, 4), beat_mask)
+        with self.assertRaises(ValueError):
+            enc(h_sub48, torch.randn(1, 2, 10, 4), beat_mask)
+        with self.assertRaises(ValueError):
+            enc(torch.randn(2, 10, 8), transient, beat_mask)
+        with self.assertRaises(ValueError):
+            enc.slot48_logit_delta(
+                torch.randn(1, 2, 10, 8), torch.randn(1, 2, 48, 8), beat_mask
+            )
+        with self.assertRaises(ValueError):
+            subbeat_encoder.SubBeatSkipHead(8, 12, d_skip=4, n_frames=7)
+        with self.assertRaises(ValueError):
+            skip(
+                torch.randn(1, 2, 10, 8),
+                torch.randn(1, 2, 12),
+                beat_mask,
+            )
+        # h_sub48 with 24-frame transient repeats interleave
+        out48_r, _ = enc(h_sub48, transient, beat_mask)
+        self.assertEqual(tuple(out48_r.shape), (2, 48, 8))
+        # Compiled slot48 helpers (stubbed callable avoids slow inductor compile on CPU)
+        enc._compiled_encode_slot48 = lambda hs, tr, bm: enc._encode_with_slot48_impl(
+            hs, tr, bm
+        )
+        enc._compiled_slot48_logit_delta = lambda hs, tf, bm: (
+            enc._slot48_logit_delta_impl(hs, tf, bm)
+        )
+        c_out, c_f24, c_f48 = enc.encode_with_slot48(h_sub, transient48, beat_mask)
+        assert (
+            c_f48 is not None
+            and c_out.shape == (2, 24, 8)
+            and c_f24.shape == (1, 2, 24, 8)
+        )
+        c_delta = enc.slot48_logit_delta(c_f24, c_f48, beat_mask)
+        self.assertEqual(tuple(c_delta.shape), (1, 2, 48))
+
 
 if __name__ == "__main__":
     unittest.main()

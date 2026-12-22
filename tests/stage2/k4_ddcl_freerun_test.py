@@ -53,3 +53,58 @@ def test_init_slice_and_forward_step_parity() -> None:
     assert torch.allclose(
         full_logits, torch.stack(step_logits, dim=1), atol=1e-5, rtol=1e-5
     )
+
+
+def test_k4_ddcl_freerun_token_emb_prefill_no_attn_and_none_kv_slice() -> None:
+    """Cover use_bag_of_arrows=False prefill/step, static cache without attn, and None KV slice."""
+    torch.manual_seed(2)
+    mdl_emb = k4_ddcl_model.K4StreamDdclSelectionModel(
+        aux_dim=6,
+        audio_feature_type=constants.AUDIO_TYPE_NONE,
+        lstm_units=16,
+        lstm_layers=1,
+        lstm_dropout=0.0,
+        fc_dims=(16, 16),
+        fc_dropout=0.0,
+        use_bag_of_arrows=False,
+        ddcl_attn_layers=1,
+        ddcl_attn_heads=2,
+    ).eval()
+    cache = k4_ddcl_freerun.init_k4_ddcl_freerun_cache(
+        mdl_emb,
+        2,
+        max_cache_len=3,
+        max_steps=3,
+        static_cache=True,
+        prefill_blank_prefix=True,
+    )
+    out_t, _ = k4_ddcl_freerun.forward_k4_ddcl_step(
+        mdl_emb,
+        torch.full((2,), constants.START_TOKEN_ID, dtype=torch.long),
+        torch.zeros(2, 6),
+        cache,
+        step_idx=0,
+    )
+    assert out_t["logits"].shape == (2, constants.N_ARROW_CLASSES)
+
+    mdl_no_attn = k4_ddcl_model.K4StreamDdclSelectionModel(
+        aux_dim=6,
+        audio_feature_type=constants.AUDIO_TYPE_NONE,
+        lstm_units=16,
+        lstm_layers=1,
+        lstm_dropout=0.0,
+        fc_dims=(16, 16),
+        fc_dropout=0.0,
+        ddcl_attn_layers=0,
+        use_causal_song_memory=True,
+        causal_song_memory_dim=8,
+    ).eval()
+    cache_no_attn = k4_ddcl_freerun.init_k4_ddcl_freerun_cache(
+        mdl_no_attn, 2, max_steps=3, static_cache=True
+    )
+    assert cache_no_attn["attn_kv_caches"] == []
+    assert cache_no_attn["mem_state"] is not None
+
+    cache_none_kv = {**cache, "attn_kv_caches": [None]}
+    sliced_none = k4_ddcl_freerun.slice_k4_ddcl_freerun_cache(cache_none_kv, 1)
+    assert sliced_none["attn_kv_caches"] == [None]

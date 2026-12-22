@@ -132,6 +132,32 @@ class SelectionDatasetsAudioTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             audio.corrupt_step_audio(x, "bad_mode")
 
+    def test_dual_ssl_and_pooled_from_means_edge_cases(self) -> None:
+        a = np.ones((6, 3), dtype=np.float32)
+        b = np.ones((6, 2), dtype=np.float32)
+        with self.assertRaises(ValueError):
+            audio.concat_dual_ssl_arrays(a[0], b)
+        out = audio.concat_dual_ssl_arrays(a, b, dtype=None)
+        self.assertEqual(out.shape, (6, 5))
+
+        song = np.arange(20 * 4, dtype=np.float32).reshape(20, 4)
+        empty = audio.ddcl_mert_pooled_from_means(
+            song,
+            np.empty((0,), dtype=np.float64),
+            np.empty((0, 4), dtype=np.float32),
+            np.empty((0, 4), dtype=np.float32),
+            radius=2,
+        )
+        self.assertEqual(empty.shape, (0, 2, 4))
+        r0 = audio.ddcl_mert_pooled_from_means(
+            song,
+            np.array([0.05], dtype=np.float64),
+            np.zeros((1, 4), dtype=np.float32),
+            np.zeros((1, 4), dtype=np.float32),
+            radius=0,
+        )
+        self.assertEqual(r0.shape, (1, 2, 4))
+
 
 if __name__ == "__main__":
     unittest.main()

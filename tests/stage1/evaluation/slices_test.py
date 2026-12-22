@@ -14,7 +14,8 @@ def _slice_chart(
     """Build a synthetic chart for slice breakdown assertions."""
     slots = np.zeros((n_beats, constants.N_SLOTS), dtype=np.float32)
     slots[0, 0] = 1.0
-    slots[5, 24] = 1.0
+    if n_beats > 5:
+        slots[5, 24] = 1.0
     stream = np.zeros((n_beats, ddcl_constants.STREAM_DIM), dtype=np.float32)
     stream[:, 1] = 120.0
     return ddcl_datasets.DdclChart(
@@ -61,3 +62,21 @@ def test_evaluate_slot48_slices_partitions_overall_totals() -> None:
     assert set(by_pack.keys()) == {"pack_a", "pack_b"}  # type: ignore[arg-type]
     by_meter = res["by_meter"]  # type: ignore[assignment]
     assert set(by_meter.keys()) == {"<=8", "11-12"}  # type: ignore[arg-type]
+
+
+def test_evaluate_slot48_slices_single_beat_and_model_predict() -> None:
+    """Cover single-beat chart (no body/outro) and non-precomputed prediction path."""
+    chart = _slice_chart("solo", meter=9, n_beats=1)
+
+    class _ZeroPred:
+        def predict(self, inputs: object, verbose: int = 0) -> np.ndarray:
+            del verbose
+            assert isinstance(inputs, dict)
+            n = int(inputs["audio"].shape[1])
+            return np.zeros((1, n, constants.N_SLOTS), dtype=np.float32)
+
+    res = slices.evaluate_slot48_slices(_ZeroPred(), [chart], max_beats=16)
+    by_pos = res["by_position"]  # type: ignore[assignment]
+    assert list(by_pos.keys()) == ["intro_0_10"]  # type: ignore[attr-defined]
+    by_pack = res["by_pack"]  # type: ignore[assignment]
+    assert list(by_pack.keys()) == ["solo"]  # type: ignore[attr-defined]

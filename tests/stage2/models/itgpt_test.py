@@ -99,6 +99,48 @@ class SelectionModelsItgptTest(unittest.TestCase):
         assert sliced["audio_ctx_mem"] is not None
         self.assertEqual(sliced["audio_ctx_mem"].shape[0], 1)
 
+    def test_itgpt_pre_heads_divisor_loop(self) -> None:
+        m = itgpt.ItgptSelectionModel(
+            aux_dim=4,
+            audio_feature_type="none",
+            context_len=8,
+            d_model=64,
+            n_heads=6,
+            n_pre_cross_layers=1,
+            n_cross_layers=0,
+            n_post_cross_layers=0,
+            dropout=0.0,
+            use_rvq=False,
+        )
+        self.assertEqual(m.pre_heads, 2)
+        out_no_aud = m(torch.zeros((1, 3), dtype=torch.long), torch.zeros((1, 3, 4)))
+        self.assertEqual(out_no_aud["logits"].shape, (1, 3, 256))
+
+        m_no_align = itgpt.ItgptSelectionModel(
+            aux_dim=4,
+            audio_feature_type="mert",
+            context_len=8,
+            audio_radius=2,
+            d_model=16,
+            n_heads=2,
+            n_audio_layers=1,
+            n_pre_cross_layers=1,
+            n_cross_layers=1,
+            n_post_cross_layers=0,
+            cnn_hidden=8,
+            dropout=0.0,
+            audio_dropout=0.0,
+            use_rvq=False,
+            use_aligned_audio_fusion=False,
+            mert_dim=8,
+        ).eval()
+        out_na = m_no_align(
+            torch.zeros((1, 3), dtype=torch.long),
+            torch.zeros((1, 3, 4)),
+            step_audio=torch.randn(1, 3, 5, 8),
+        )
+        self.assertEqual(out_na["logits"].shape, (1, 3, 256))
+
 
 if __name__ == "__main__":
     unittest.main()

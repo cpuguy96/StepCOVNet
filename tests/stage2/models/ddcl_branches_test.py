@@ -8,7 +8,7 @@ import torch
 from torch.nn import functional as nn_func
 
 from stepcovnet.stage2.evaluation import freerun_state
-from stepcovnet.stage2.models.baselines import ddcl_branches
+from stepcovnet.stage2.models.baselines import ddcl, ddcl_branches
 
 
 class SelectionModelsDdclBranchesTest(unittest.TestCase):
@@ -161,6 +161,146 @@ class SelectionModelsDdclBranchesTest(unittest.TestCase):
             )
         self.assertGreaterEqual(cs_tight, 8)
         self.assertLessEqual(cs_tight, 20)
+
+    def test_ddcl_branches_edge_cases_and_validation(self) -> None:
+        bi = ddcl_branches.BidirectionalAudioRhythmEncoder(
+            audio_aux_dim=4, d_model=18, n_heads=4, n_layers=1, dropout=0.0
+        )
+        self.assertEqual(bi.n_heads, 3)
+
+        class _MiniMert(torch.nn.Module):
+            def __init__(self) -> None:
+                super().__init__()
+                self.cnn_encoder = None
+                self.past_branch = ddcl_branches._DdclStepMertBranch(8, 8, 0.0)
+                self.future_branch = ddcl_branches._DdclStepMertBranch(8, 8, 0.0)
+                self.future_rhythm_branch = ddcl_branches._DdclFutureRhythmBranch(
+                    3, 8, 0.0
+                )
+
+        mert_mod = _MiniMert()
+        empty = ddcl_branches.precompute_ddcl_padded_mert_features(
+            mert_mod,
+            aud_padded=torch.zeros(1, 2, 2, 8),
+            k_steps=1,
+            max_n=0,
+        )
+        self.assertEqual(empty["past_feat"].shape, (1, 0, 0))
+        with self.assertRaises(ValueError):
+            ddcl_branches._precompute_ddcl_audio_features(mert_mod)
+
+        class _MiniNoAudioRhy(torch.nn.Module):
+            def __init__(self) -> None:
+                super().__init__()
+                self.cnn_encoder = None
+                self.past_branch = None
+                self.future_branch = None
+                self.future_rhythm_branch = ddcl_branches._DdclFutureRhythmBranch(
+                    3, 8, 0.0
+                )
+
+        with self.assertRaises(ValueError):
+            ddcl_branches._precompute_ddcl_audio_features(_MiniNoAudioRhy())
+
+        cnn_mod = ddcl.DdclSelectionModel(
+            aux_dim=4,
+            audio_feature_type="mel",
+            audio_radius=3,
+            lstm_units=16,
+            lstm_layers=1,
+            fc_dims=(16, 16),
+            fc_dropout=0.0,
+            use_cnn_audio=True,
+            use_causal_song_memory=True,
+            causal_song_memory_dim=8,
+        )
+        cnn_mod.eval()
+        with self.assertRaises(ValueError):
+            ddcl_branches._precompute_ddcl_audio_features(cnn_mod)
+        past_mel = torch.randn(1, 2, 3, 7, 80, 3)
+        pre_cnn = ddcl_branches._precompute_ddcl_audio_features(
+            cnn_mod, past_audio_seq=past_mel, chunk_size=1
+        )
+        self.assertEqual(pre_cnn["cnn_feat"].shape[:2], (1, 2))
+        out_cnn = cnn_mod(
+            torch.zeros((1, 2), dtype=torch.long),
+            torch.zeros((1, 2, 4)),
+            precomputed_audio_feats={"cnn_feat": pre_cnn["cnn_feat"][:, -1]},
+        )
+        self.assertEqual(out_cnn["logits"].shape, (1, 256))
+
+        with self.assertRaises(ValueError):
+            ddcl_branches.resolve_ddcl_target_steps(
+                cnn_mod,
+                past_audio=None,
+                future_rhythm=None,
+                motif_cand_feats=None,
+                target_steps=0,
+            )
+        self.assertEqual(
+            ddcl_branches.resolve_ddcl_target_steps(
+                cnn_mod,
+                past_audio=None,
+                future_rhythm=None,
+                motif_cand_feats=None,
+                target_steps=None,
+                precomputed_audio_feats={"cnn_feat": torch.zeros(1, 3, 4)},
+            ),
+            3,
+        )
+        self.assertEqual(
+            ddcl_branches.resolve_ddcl_target_steps(
+                cnn_mod,
+                past_audio=None,
+                future_rhythm=torch.zeros(1, 4, 2, 3),
+                motif_cand_feats=None,
+                target_steps=None,
+            ),
+            4,
+        )
+        self.assertEqual(
+            ddcl_branches.resolve_ddcl_target_steps(
+                cnn_mod,
+                past_audio=None,
+                future_rhythm=None,
+                motif_cand_feats=torch.zeros(1, 5, 2, 10),
+                target_steps=None,
+            ),
+            5,
+        )
+        # 6D mel past_audio resolves trailing target steps (shape[1]).
+        self.assertEqual(
+            ddcl_branches.resolve_ddcl_target_steps(
+                cnn_mod,
+                past_audio=torch.zeros(1, 3, 2, 7, 80, 3),
+                future_rhythm=None,
+                motif_cand_feats=None,
+                target_steps=None,
+            ),
+            3,
+        )
+        # Single-target raw CNN audio path (no precomputed_audio_feats).
+        out_cnn_raw = cnn_mod(
+            torch.zeros((1, 2), dtype=torch.long),
+            torch.zeros((1, 2, 4)),
+            past_audio=torch.randn(1, 3, 7, 80, 3),
+        )
+        self.assertEqual(out_cnn_raw["logits"].shape, (1, 256))
+
+        # Audio-less single-target path with no copy delta.
+        none_mod = ddcl.DdclSelectionModel(
+            aux_dim=4,
+            audio_feature_type="none",
+            lstm_units=16,
+            lstm_layers=1,
+            fc_dims=(16, 16),
+            fc_dropout=0.0,
+        ).eval()
+        out_none = none_mod(
+            torch.zeros((1, 2), dtype=torch.long),
+            torch.zeros((1, 2, 4)),
+        )
+        self.assertEqual(out_none["logits"].shape, (1, 256))
 
 
 if __name__ == "__main__":

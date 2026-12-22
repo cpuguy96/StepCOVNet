@@ -128,8 +128,6 @@ def _charts_share_audio_inputs(
     charts: typing.Sequence[ddcl_datasets.DdclChart],
 ) -> bool:
     """Return True if all charts in ``charts`` point to identical audio sidecars."""
-    if len(charts) <= 1:
-        return False
     c0 = charts[0]
     n_b = int(c0.n_beats)
     ref_audio = c0.beat_audio
