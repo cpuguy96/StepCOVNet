@@ -245,17 +245,13 @@ def decode_pack_arrows_for_onsets(
                 name=f"s1_slot_probs[{idx}]",
             )
         )
-        raw_post = stage2a_posteriors[idx] if stage2a_posteriors is not None else None
-        if raw_post is None:
-            norm_s2a_posteriors.append(None)
-        else:
-            p_arr = np.asarray(raw_post, dtype=np.float32)
-            if p_arr.ndim != 2 or int(p_arr.shape[0]) != int(order.shape[0]):
-                raise ValueError(
-                    f"stage2a_posteriors[{idx}] shape {p_arr.shape!r} must match "
-                    f"({order.shape[0]}, D)"
-                )
-            norm_s2a_posteriors.append(p_arr[order])
+        norm_s2a_posteriors.append(
+            kind_planner_runtime.align_stage2a_posteriors(
+                stage2a_posteriors[idx] if stage2a_posteriors is not None else None,
+                order,
+                name=f"stage2a_posteriors[{idx}]",
+            )
+        )
     if beat_grids is not None and len(beat_grids) != len(norm_specs):
         raise ValueError(
             f"beat_grids length ({len(beat_grids)}) must match chart_specs ({len(norm_specs)})"

@@ -263,6 +263,32 @@ def generate_pack_output_data(
         )
         for preset in presets
     ]
+    aligned_slot_probs_by_diff: dict[str, np.ndarray | None] = {}
+    aligned_s2a_posteriors_by_diff: dict[str, np.ndarray | None] = {}
+    for preset in presets:
+        raw_onsets = np.asarray(onsets_by_diff[preset.name], dtype=np.float64).reshape(
+            -1
+        )
+        order = np.argsort(raw_onsets, kind="mergesort")
+        sp_raw = slot_probs_by_diff.get(preset.name)
+        if sp_raw is not None:
+            sp_arr = np.asarray(sp_raw, dtype=np.float32).reshape(-1)
+            if sp_arr.shape[0] != order.shape[0]:
+                raise ValueError(
+                    f"s1_slot_probs[{preset.name}] length ({sp_arr.shape[0]}) "
+                    f"must match onsets ({order.shape[0]})"
+                )
+            aligned_slot_probs_by_diff[preset.name] = sp_arr[order]
+        else:
+            aligned_slot_probs_by_diff[preset.name] = None
+        if s2a_posteriors_by_diff:
+            aligned_s2a_posteriors_by_diff[preset.name] = (
+                kind_planner_runtime.align_stage2a_posteriors(
+                    s2a_posteriors_by_diff.get(preset.name),
+                    order,
+                    name=f"stage2a_posteriors[{preset.name}]",
+                )
+            )
     if preloaded.sel_ens is not None:
         assert preloaded.song_audio_map is not None
         chart_variants_per_preset = []
@@ -287,9 +313,11 @@ def generate_pack_output_data(
                     s1_jump_probs=jump_probs_by_diff.get(preset.name),
                     motif_prior_alpha=motif_alpha,
                 )
-                ch.s1_slot_probs = slot_probs_by_diff.get(preset.name)
+                ch.s1_slot_probs = aligned_slot_probs_by_diff.get(preset.name)
                 if s2a_posteriors_by_diff:
-                    ch.stage2a_posteriors = s2a_posteriors_by_diff.get(preset.name)
+                    ch.stage2a_posteriors = aligned_s2a_posteriors_by_diff.get(
+                        preset.name
+                    )
                 variants.append(ch)
             chart_variants_per_preset.append(variants)
         ens_dev = arrow_models.model_device(preloaded.sel_ens)
@@ -395,9 +423,9 @@ def generate_pack_output_data(
                 s1_jump_probs=jump_probs_by_diff.get(preset.name),
                 motif_prior_alpha=motif_alpha,
             )
-            ch.s1_slot_probs = slot_probs_by_diff.get(preset.name)
+            ch.s1_slot_probs = aligned_slot_probs_by_diff.get(preset.name)
             if s2a_posteriors_by_diff:
-                ch.stage2a_posteriors = s2a_posteriors_by_diff.get(preset.name)
+                ch.stage2a_posteriors = aligned_s2a_posteriors_by_diff.get(preset.name)
             charts.append(ch)
         sel_dev = arrow_models.model_device(preloaded.sel_pair[0])
         eff_precision, _ = selection_decode.resolve_selection_precision_and_compile(

@@ -510,6 +510,18 @@ class KindPlannerForwardingTest(unittest.TestCase):
         self.assertAlmostEqual(float(solo_kw["s2a_logodds_beta"]), 0.1)
         self.assertAlmostEqual(float(solo_kw["s2a_kind_pool_weight"]), 0.3)
 
+        # Shared align_stage2a_posteriors rejects malformed <4-col Stage-2A arrays.
+        with self.assertRaisesRegex(ValueError, "stage2a_posteriors\\[0\\] shape"):
+            pack_decode.decode_pack_arrows_for_onsets(
+                [(np.array([1.0, 0.5], dtype=np.float64), "challenge", 10, 1.0)],
+                arrow_model=wrap,
+                audio_path="song.ogg",
+                bpm=120,
+                beat_grid=grid,
+                preloaded_audio=pre,
+                stage2a_posteriors=[np.zeros((2, 3), dtype=np.float32)],
+            )
+
     def test_pipeline_single_and_pack_keep_s1_priors_with_pool(self) -> None:
         exp = _make_exp()
         wrap = arrow_models.SelectionArrowModelWrapper(
@@ -655,3 +667,81 @@ class KindPlannerForwardingTest(unittest.TestCase):
         np.testing.assert_allclose(ch_single.s1_hold_start_probs, p_hs)
         assert ch_single.stage2a_posteriors is not None
         np.testing.assert_allclose(ch_single.stage2a_posteriors, post)
+
+    def test_pipeline_pack_sorts_slot_probs_and_stage2a_posteriors(self) -> None:
+        exp = _make_exp()
+        wrap = arrow_models.SelectionArrowModelWrapper(
+            model=nn.Linear(4, 4), experiment=exp
+        )
+        grid = _make_grid()
+        p_hs, p_he, p_jmp, post = _make_fake_s2a_outputs(2)
+        post[0, 0] = -0.15
+        post[1, 0] = -0.85
+        s2a_out = kind_planner_runtime.Stage2APackOutputs(
+            hold_start_probs_by_diff={"Challenge": p_hs},
+            hold_end_probs_by_diff={"Challenge": p_he},
+            jump_probs_by_diff={"Challenge": p_jmp},
+            posteriors_by_diff={"Challenge": post},
+            kind_probs_by_diff={"Challenge": np.exp(post[:, :4])},
+        )
+
+        def _fake_unsorted_pack(*_a: object, **kw: object) -> tuple[dict, object]:
+            out_sp = kw.get("out_slot_probs")
+            if isinstance(out_sp, dict):
+                out_sp["Challenge"] = np.array([0.9, 0.2], dtype=np.float32)
+            return {"Challenge": np.array([1.0, 0.5], dtype=np.float64)}, grid
+
+        pack_cap: dict[str, object] = {}
+
+        def _fake_gen_batch(
+            _m: object, charts: list[object], _e: object, **_kw: object
+        ) -> list[np.ndarray]:
+            pack_cap["charts"] = charts
+            return [np.array([1, 4], dtype=np.int64)]
+
+        with (
+            mock.patch.object(
+                generator.stage1_inference,
+                "predict_itgpt_pack_from_audio",
+                side_effect=_fake_unsorted_pack,
+                autospec=True,
+            ),
+            mock.patch.object(
+                kind_planner_runtime,
+                "predict_pack_stage2a_priors_and_posteriors",
+                return_value=s2a_out,
+                autospec=True,
+            ),
+            mock.patch.object(
+                selection_eval,
+                "generate_charts_autoregressive_batched",
+                side_effect=_fake_gen_batch,
+                autospec=True,
+            ),
+        ):
+            generator.generate_output_data(
+                audio_path="song.ogg",
+                song_title="Toy",
+                onset_model=_FakeOnset(),
+                arrow_model=wrap,
+                difficulties=[
+                    stage1_inference.DifficultyPreset(
+                        name="Challenge", meter=10, target_density=2.0
+                    )
+                ],
+                selection_s1_slot_prob_gate=0.5,
+                selection_kind_planner_path="s2a.pt",
+            )
+        ch_pack = pack_cap["charts"]
+        assert isinstance(ch_pack, list)
+        ch0 = ch_pack[0]
+        assert isinstance(ch0, selection_datasets.SelectionChart)
+        np.testing.assert_allclose(ch0.times_sec, np.array([0.5, 1.0]))
+        assert ch0.s1_slot_probs is not None
+        np.testing.assert_allclose(
+            ch0.s1_slot_probs, np.array([0.2, 0.9], dtype=np.float32)
+        )
+        assert ch0.stage2a_posteriors is not None
+        np.testing.assert_allclose(
+            ch0.stage2a_posteriors[:, 0], np.array([-0.85, -0.15], dtype=np.float32)
+        )
