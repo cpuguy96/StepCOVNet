@@ -127,6 +127,40 @@ class PresetLoadingTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "SHA-256 mismatch"):
                 preset_loading.verify_preset_hashes(preset, base_dir=root)
 
+            # Verify kind_planner_sha256 check in verify_preset_hashes (pass + mismatch).
+            kp_file = _write_dummy_ckpt(root, "kp.pt", b"kind-planner")
+            kp_sha = preset_loading.compute_file_sha256(kp_file)
+            s1_ok = _write_dummy_ckpt(root, "ok_s1.pt", b"ok-s1")
+            s2_ok = _write_dummy_ckpt(root, "ok_s2.pt", b"ok-s2")
+            kp_preset = presets.GenerationPreset(
+                schema_version=presets.SCHEMA_VERSION,
+                name="kp_test",
+                version="v1",
+                description="d",
+                stage1=presets.Stage1Spec(
+                    models=(
+                        presets.ModelSpec(
+                            path="ok_s1.pt",
+                            sha256=preset_loading.compute_file_sha256(s1_ok),
+                        ),
+                    ),
+                ),
+                stage2=presets.Stage2Spec(
+                    models=(
+                        presets.ModelSpec(
+                            path="ok_s2.pt",
+                            sha256=preset_loading.compute_file_sha256(s2_ok),
+                        ),
+                    ),
+                    kind_planner_sha256=kp_sha,
+                    decoding={"selection_kind_planner_path": "kp.pt"},
+                ),
+            )
+            preset_loading.verify_preset_hashes(kp_preset, base_dir=root)
+            kp_file.write_bytes(b"tampered-kp")
+            with self.assertRaisesRegex(ValueError, "SHA-256 mismatch"):
+                preset_loading.verify_preset_hashes(kp_preset, base_dir=root)
+
             bad_file = pdir / "missing.json"
             bad_file.write_text(
                 json.dumps(

@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
   "name": "champion",
-  "version": "2026.12.17-44k-bal3fam-kindcal",
-  "description": "EXP-20261217-01/02 4/4 suite champion: 44.1 kHz full-bandwidth 3-family Stage-1 + Clean MultiGenre 8m Stage-2 kind-calibrated MetaStacker + interior-stream jump-floor damping 0.5 (AllPAD 0.9158, OOD Cute 0.9135, OOD Sweet3 0.9193, Blind MG OOD 0.8857).",
+  "version": "2026.12.22-s2a-linear-tw30",
+  "description": "EXP-20261222-06 strict 5/5 suite champion: 44.1 kHz full-bandwidth 3-family Stage-1 + Clean MultiGenre 8m Stage-2 kind-calibrated MetaStacker + Stage-2A linear pool hybrid (w=0.50, b=0.15, alpha=4.8, he=1.0, T=0.30, tw=3.0; AllPAD 0.9168, OOD Cute 0.9138, OOD Sweet3 0.9188, Blind MG OOD 0.8878).",
   "stage1": {
     "models": [
       {
@@ -115,11 +115,12 @@
     "blend_mode": "probs",
     "meta_stacker_path": "models/release/meta/meta_stacker_mg_clean_kindcal_s1jit15_ss15_nll.pt",
     "decoding": {
-      "s1_hold_end_alpha": 0.5,
+      "s1_hold_end_alpha": 1.0,
       "s1_hold_end_center": 0.85,
       "selection_crossover_deadband": 0.0,
       "selection_crossover_penalty": 0.0,
       "selection_doublestep_penalty": 3.0,
+      "selection_extreme_twist_penalty": 3.0,
       "selection_fast_jack_penalty": 1.5,
       "selection_fast_jump_overlap_penalty": 2.0,
       "selection_stream_jump_damping": 0.5,
@@ -128,6 +129,11 @@
       "selection_hold_lookahead": 0,
       "selection_hold_lookahead_diverse_hold_states": false,
       "selection_hold_lookahead_margin": 0.0,
+      "selection_kind_planner_keep_s1_priors": true,
+      "selection_kind_planner_logodds_beta": 0.15,
+      "selection_kind_planner_path": "models/release/stage2a/stage2a_bi_conformer_muq_s42/best_ema.pt",
+      "selection_kind_planner_pool_mode": "linear",
+      "selection_kind_planner_pool_weight": 0.5,
       "selection_kind_preserving_top_p": true,
       "selection_mbr_beam": 4,
       "selection_mbr_mode": "mbr",
@@ -136,7 +142,7 @@
       "selection_rate_control_bands": "cp0_hihold2",
       "selection_rep_penalty": 1.07,
       "selection_roll_threshold": 0.5,
-      "selection_s1_hold_prior_alpha": 2.4,
+      "selection_s1_hold_prior_alpha": 4.8,
       "selection_s1_hold_prior_center": 0.48,
       "selection_s1_hold_prior_jump_guard": "preserve_jump_odds",
       "selection_s1_hold_prior_per_diff": false,
@@ -149,6 +155,7 @@
       "selection_temperature": 1.0,
       "selection_top_p": 0.95
     },
+    "kind_planner_sha256": "e29e7890a315ff22d064859c5c901b0e4183e36479e0f303e59594e9a887b6dd",
     "meta_stacker_sha256": "9d934bcf02b4fef743c20fbf4df8da21b6c4513084afbc1cbbfe9c2e7da68ed5"
   }
 }

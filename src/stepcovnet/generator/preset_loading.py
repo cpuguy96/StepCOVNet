@@ -204,6 +204,10 @@ def verify_preset_hashes(
             preset.stage2.meta_stacker_path, base_dir=base_dir
         )
         verify_file_sha256(ms_path, preset.stage2.meta_stacker_sha256)
+    kp_path = preset.stage2.decoding.get("selection_kind_planner_path")
+    if kp_path:
+        resolved_kp = presets.resolve_checkpoint_path(str(kp_path), base_dir=base_dir)
+        verify_file_sha256(resolved_kp, preset.stage2.kind_planner_sha256)
 
 
 def load_preset_stage1_model(

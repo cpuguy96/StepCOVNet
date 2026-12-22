@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
   "name": "fast",
-  "version": "2026.12.19-holdact-p3kd-jumpdrop",
-  "description": "Fast 1m+1m HoldAct + Phase 3 Aleatoric KD JumpDrop preset (s1_unet_deltanet_omar_muq_48f_stems48_holdact_kdv10 + k4_deltanet_phase3_aleatoric_kd_jumpdrop, low VRAM; AllPAD 0.9101, OOD Cute 0.9108, OOD Sweet3 0.9112, Blind MG OOD 0.8853).",
+  "version": "2026.12.22-s2a-linear-tw30",
+  "description": "Fast 1m+1m HoldAct + Phase 3 Aleatoric KD JumpDrop + Stage-2A linear pool (w=0.50, alpha=4.8, T=0.30, tw=3.0) preset — strict 5/5 sweep (AllPAD 0.9125, OOD Cute 0.9116, OOD Sweet3 0.9117, Blind MG OOD 0.8851).",
   "stage1": {
     "models": [
       {
@@ -30,6 +30,7 @@
     ],
     "blend_mode": "probs",
     "meta_stacker_path": null,
+    "kind_planner_sha256": "e29e7890a315ff22d064859c5c901b0e4183e36479e0f303e59594e9a887b6dd",
     "decoding": {
       "s1_hold_end_alpha": 0.5,
       "s1_hold_end_center": 0.85,
@@ -47,7 +48,13 @@
       "selection_fast_jack_penalty": 1.5,
       "selection_fast_jump_overlap_penalty": 2.0,
       "selection_stream_jump_damping": 0.5,
-      "selection_s1_hold_prior_alpha": 2.4,
+      "selection_extreme_twist_penalty": 3.0,
+      "selection_kind_planner_path": "models/release/stage2a/stage2a_bi_conformer_muq_s42/best_ema.pt",
+      "selection_kind_planner_pool_mode": "linear",
+      "selection_kind_planner_pool_weight": 0.5,
+      "selection_kind_planner_logodds_beta": 0.0,
+      "selection_kind_planner_keep_s1_priors": true,
+      "selection_s1_hold_prior_alpha": 4.8,
       "selection_s1_hold_prior_center": 0.48,
       "selection_s1_hold_prior_per_diff": false,
       "selection_s1_hold_prior_jump_guard": "preserve_jump_odds",

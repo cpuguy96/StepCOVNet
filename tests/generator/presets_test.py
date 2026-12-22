@@ -73,6 +73,34 @@ class PresetsManifestTest(unittest.TestCase):
         self.assertEqual(len(fast.stage1.models), 1)
         self.assertEqual(len(fast.stage2.models), 1)
         self.assertIsNone(fast.stage2.meta_stacker_path)
+        for preset in (champ, fast):
+            self.assertEqual(preset.version, "2026.12.22-s2a-linear-tw30")
+            self.assertEqual(
+                preset.stage2.kind_planner_sha256,
+                "e29e7890a315ff22d064859c5c901b0e4183e36479e0f303e59594e9a887b6dd",
+            )
+            self.assertEqual(
+                preset.stage2.decoding["selection_kind_planner_pool_mode"], "linear"
+            )
+            self.assertEqual(
+                preset.stage2.decoding["selection_kind_planner_pool_weight"], 0.5
+            )
+            self.assertTrue(
+                preset.stage2.decoding["selection_kind_planner_keep_s1_priors"]
+            )
+            self.assertEqual(
+                preset.stage2.decoding["selection_extreme_twist_penalty"], 3.0
+            )
+            self.assertEqual(
+                preset.stage2.decoding["selection_s1_hold_prior_alpha"], 4.8
+            )
+        self.assertEqual(
+            fast.stage2.decoding["selection_kind_planner_logodds_beta"], 0.0
+        )
+        self.assertEqual(
+            champ.stage2.decoding["selection_kind_planner_logodds_beta"], 0.15
+        )
+        self.assertEqual(champ.stage2.decoding["s1_hold_end_alpha"], 1.0)
 
     def test_save_load_roundtrip_and_default_pointer(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -258,12 +286,16 @@ class PresetsManifestTest(unittest.TestCase):
                     blend_mode="probs",
                     meta_stacker_path=None,
                     meta_stacker_sha256="",
-                    decoding={},
+                    kind_planner_sha256="abc123",
+                    decoding={
+                        "selection_kind_planner_path": "kp.pt",
+                    },
                 ),
             )
             d = presets.preset_to_dict(p_obj)
             self.assertEqual(d["stage1"]["models"][0]["jump_weight"], 0.5)
             self.assertNotIn("extra_kwargs", d["stage1"])
+            self.assertEqual(d["stage2"]["kind_planner_sha256"], "abc123")
 
 
 @pytest.mark.parametrize("bad_blend", ["invalid", ""])

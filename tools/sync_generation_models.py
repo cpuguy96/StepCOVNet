@@ -132,6 +132,9 @@ def collect_preset_checkpoints(
                 manifest.stage2.meta_stacker_sha256,
                 label,
             )
+        kp_path = manifest.stage2.decoding.get("selection_kind_planner_path")
+        if kp_path:
+            _record(str(kp_path), manifest.stage2.kind_planner_sha256, label)
 
     return [
         CheckpointEntry(

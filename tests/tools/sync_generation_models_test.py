@@ -454,6 +454,43 @@ class SyncGenerationModelsTest(unittest.TestCase):
                 ["dup"], presets_dir=gen_dir
             )
             self.assertEqual(len(entries_dup), 2)
+
+            # Collect and deduplicate stage2.decoding.selection_kind_planner_path.
+            kp_sha = _sha256_bytes(b"kp")
+            kp_p = gen_dir / "kp.json"
+            kp_p.write_text(
+                json.dumps(
+                    {
+                        "schema_version": 1,
+                        "name": "kp",
+                        "version": "v1",
+                        "stage1": {
+                            "models": [
+                                {"path": "m/z.pt", "weight": 1.0, "sha256": z_sha}
+                            ]
+                        },
+                        "stage2": {
+                            "models": [
+                                {"path": "m/w.pt", "weight": 1.0, "sha256": w_sha}
+                            ],
+                            "kind_planner_sha256": kp_sha,
+                            "decoding": {"selection_kind_planner_path": "m/kp.pt"},
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            kp_entries = sync_mod.collect_preset_checkpoints(
+                ["kp"], presets_dir=gen_dir
+            )
+            self.assertEqual(
+                [(e.rel_path, e.sha256) for e in kp_entries],
+                [
+                    ("m/kp.pt", kp_sha),
+                    ("m/w.pt", w_sha),
+                    ("m/z.pt", z_sha),
+                ],
+            )
             with (
                 mock.patch.object(
                     sync_mod,

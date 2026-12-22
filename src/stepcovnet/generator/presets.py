@@ -175,6 +175,7 @@ class Stage2Spec:
         blend_mode: Ensemble blend mode (``"probs"`` or ``"logits"``).
         meta_stacker_path: Optional ``CausalEnsembleMetaStacker`` checkpoint path.
         meta_stacker_sha256: Optional lowercase hex SHA-256 of the meta-stacker.
+        kind_planner_sha256: Optional lowercase hex SHA-256 of ``selection_kind_planner_path``.
         decoding: Validated Stage-2 decoding kwargs for ``generate_output_data``.
     """
 
@@ -182,6 +183,7 @@ class Stage2Spec:
     blend_mode: str = "probs"
     meta_stacker_path: str | None = None
     meta_stacker_sha256: str = ""
+    kind_planner_sha256: str = ""
     decoding: dict[str, Any] = dataclasses.field(default_factory=dict)
 
 
@@ -549,6 +551,7 @@ def load_preset(
         blend_mode=blend_mode,
         meta_stacker_path=meta_stacker_path,
         meta_stacker_sha256=str(raw_s2.get("meta_stacker_sha256", "")).strip().lower(),
+        kind_planner_sha256=str(raw_s2.get("kind_planner_sha256", "")).strip().lower(),
         decoding=s2_decoding,
     )
 
@@ -604,6 +607,8 @@ def preset_to_dict(preset: GenerationPreset) -> dict[str, Any]:
     }
     if preset.stage2.meta_stacker_sha256:
         stage2_dict["meta_stacker_sha256"] = preset.stage2.meta_stacker_sha256
+    if preset.stage2.kind_planner_sha256:
+        stage2_dict["kind_planner_sha256"] = preset.stage2.kind_planner_sha256
 
     return {
         "schema_version": preset.schema_version,
