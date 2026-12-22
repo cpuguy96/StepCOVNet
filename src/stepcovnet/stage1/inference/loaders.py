@@ -28,6 +28,7 @@ __all__ = [
     "SLOTS_16TH_24TH_32ND",
     "SLOW_BPM_32ND_UNLOCK_THRESHOLD",
     "decode_itgpt_slots_to_times",
+    "fold_bpm_to_octave",
     "is_itgpt_checkpoint",
     "iter_checkpoint_config_candidates",
     "load_onset_model_auto",
@@ -691,6 +692,28 @@ def decode_itgpt_slots_to_times(
     return np.sort(np.asarray(times, dtype=np.float64))
 
 
+CANONICAL_OCTAVE_MIN_RATIO: float = 2.0**-0.5
+CANONICAL_OCTAVE_MAX_RATIO: float = 2.0**0.5
+
+
+def fold_bpm_to_octave(bpm: float, *, ref_bpm: float = 140.0) -> float:
+    """Fold positive finite ``bpm`` by powers of 2 into ``[ref/sqrt(2), ref*sqrt(2))``.
+
+    Ensures ``fold_bpm_to_octave(B) == fold_bpm_to_octave(2 * B)`` so doubling
+    a song's tracked tempo never inflates its target physical NPS by
+    ``2 ** bpm_nps_exponent``.
+    """
+    val = float(bpm)
+    ref = float(ref_bpm)
+    lo = ref * CANONICAL_OCTAVE_MIN_RATIO
+    hi = ref * CANONICAL_OCTAVE_MAX_RATIO
+    while val < lo:
+        val *= 2.0
+    while val >= hi:
+        val *= 0.5
+    return val
+
+
 @dataclasses.dataclass(frozen=True)
 class DifficultyPreset:
     """Target StepMania difficulty metadata and step density for pack generation.
@@ -762,26 +785,54 @@ class DifficultyPreset:
                 "DifficultyPreset density bounds must satisfy 0 < min_density <= max_density"
             )
 
-    def resolve_target_density(self, bpm: float) -> float:
+    def resolve_target_density(
+        self,
+        bpm: float,
+        *,
+        octave_invariant: bool = False,
+        density_bpm: float | None = None,
+    ) -> float:
         """Resolve effective steps-per-beat target for a given song ``bpm``.
 
-        Uses a sub-linear BPM power law ``eff_nps = target_nps * (bpm / ref_bpm) ** bpm_nps_exponent``
+        Uses a sub-linear BPM power law ``eff_nps = target_nps * (nps_bpm / ref_bpm) ** bpm_nps_exponent``
         when ``target_nps`` is set (reducing to flat ``target_nps`` when
         ``bpm_nps_exponent == 0.0``).
 
+        Root cause of octave-doubling density bloat: when ``octave_invariant=False``
+        and a song's tracked BPM doubles ``B -> 2B``, ``eff_nps`` multiplies by
+        ``2 ** bpm_nps_exponent`` (``+28%`` Beginner up to ``+60%`` Easy/Medium).
+        Passing ``octave_invariant=True`` folds ``nps_bpm`` into the canonical
+        octave around ``ref_bpm`` so ``B`` and ``2B`` share identical physical NPS;
+        passing ``density_bpm`` uses a pre-doubling reference tempo directly.
+
         Args:
-            bpm: Song tempo in beats per minute.
+            bpm: Song tempo in beats per minute used for ``spb = eff_nps * 60 / bpm``.
+            octave_invariant: When True, fold ``bpm`` by powers of 2 around
+                ``self.ref_bpm`` before computing ``eff_nps``.
+            density_bpm: Optional explicit tempo for computing ``eff_nps``
+                (e.g. pre-doubling tempo before halftime grid doubling).
 
         Returns:
             Effective target average steps per beat.
         """
-        if self.target_nps is not None and float(bpm) > 0.0 and np.isfinite(bpm):
+        bpm_val = float(bpm)
+        if self.target_nps is not None and bpm_val > 0.0 and np.isfinite(bpm_val):
             eff_nps = float(self.target_nps)
             if float(self.bpm_nps_exponent) != 0.0:
-                eff_nps *= (float(bpm) / float(self.ref_bpm)) ** float(
+                if (
+                    density_bpm is not None
+                    and float(density_bpm) > 0.0
+                    and np.isfinite(density_bpm)
+                ):
+                    nps_bpm = float(density_bpm)
+                elif octave_invariant:
+                    nps_bpm = fold_bpm_to_octave(bpm_val, ref_bpm=self.ref_bpm)
+                else:
+                    nps_bpm = bpm_val
+                eff_nps *= (nps_bpm / float(self.ref_bpm)) ** float(
                     self.bpm_nps_exponent
                 )
-            raw_spb = eff_nps * 60.0 / float(bpm)
+            raw_spb = eff_nps * 60.0 / bpm_val
             return float(np.clip(raw_spb, self.min_density, self.max_density))
         return float(self.target_density)
 

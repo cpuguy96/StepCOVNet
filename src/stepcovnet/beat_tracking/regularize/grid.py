@@ -15,9 +15,48 @@ from stepcovnet.beat_tracking.beat_this import model as beat_this_model
 from stepcovnet.beat_tracking.regularize import backends, lattice_fit
 
 __all__ = [
+    "SUSTAINED_DRIFT_MIN_BEATS",
+    "SUSTAINED_DRIFT_TOL_SEC",
     "estimate_beats",
+    "has_sustained_local_drift",
     "regularize_beat_grid",
 ]
+
+SUSTAINED_DRIFT_TOL_SEC: float = 0.040
+SUSTAINED_DRIFT_MIN_BEATS: int = 4
+
+
+def has_sustained_local_drift(
+    signed_residuals_sec: np.ndarray,
+    *,
+    drift_tol_sec: float = SUSTAINED_DRIFT_TOL_SEC,
+    min_run_beats: int = SUSTAINED_DRIFT_MIN_BEATS,
+) -> bool:
+    """Return True when residuals show ``>= min_run_beats`` same-sign beats exceeding ``drift_tol_sec``."""
+    resid = np.asarray(signed_residuals_sec, dtype=np.float64).reshape(-1)
+    tol = float(drift_tol_sec)
+    req = int(min_run_beats)
+    if resid.size < req:
+        return False
+    run_len = 0
+    run_sign = 0
+    for val in resid:
+        if val > tol:
+            cur_sign = 1
+        elif val < -tol:
+            cur_sign = -1
+        else:
+            run_len = 0
+            run_sign = 0
+            continue
+        if cur_sign == run_sign:
+            run_len += 1
+        else:
+            run_sign = cur_sign
+            run_len = 1
+        if run_len >= req:
+            return True
+    return False
 
 
 def regularize_beat_grid(
@@ -105,7 +144,8 @@ def regularize_beat_grid(
         anchor_t = float(intercept)
 
     k_all = np.rint((bt - anchor_t) / ibi)
-    resid_all = np.abs(bt - (anchor_t + k_all * ibi))
+    signed_resid_all = bt - (anchor_t + k_all * ibi)
+    resid_all = np.abs(signed_resid_all)
     inlier_mask = resid_all <= float(inlier_tol_sec)
     inlier_fraction = float(np.mean(inlier_mask))
     k_span = (
@@ -114,13 +154,17 @@ def regularize_beat_grid(
         + 1
     )
     lattice_coverage = float(np.unique(k_all[inlier_mask]).size) / float(max(1, k_span))
-    global_accepted = global_fit_ok and (
+    sustained_drift = has_sustained_local_drift(signed_resid_all)
+    raw_global_ok = global_fit_ok and (
         inlier_fraction >= float(min_inlier_fraction)
         or (
             lattice_coverage >= float(min_inlier_fraction)
             and inlier_fraction >= float(min_inlier_fraction) - 0.08
         )
     )
+    if raw_global_ok and sustained_drift:
+        return beat_grid
+    global_accepted = raw_global_ok
     octave_global_used = False
     trimmed_global_used = False
 

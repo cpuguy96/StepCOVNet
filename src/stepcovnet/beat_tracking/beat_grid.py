@@ -44,6 +44,66 @@ DEFAULT_SILENCE_ABS_DB: float = -50.0
 
 DEFAULT_SILENCE_WINDOW_SEC: float = 0.15
 
+MIN_BPM_PLATEAU_BEATS: int = 4
+
+MAX_PLAUSIBLE_SEGMENT_BPM: float = 250.0
+
+BPM_SPIKE_RATIO: float = 1.6
+
+
+def _weighted_median_bpm(segs: list[tuple[int, int, float]]) -> float:
+    """Return beat-span-weighted median BPM across ``(start_idx, end_idx, bpm)`` segments."""
+    ordered = sorted(segs, key=lambda s: s[2])
+    weights = np.array([max(1, s[1] - s[0]) for s in ordered], dtype=np.float64)
+    cum = np.cumsum(weights)
+    idx = int(np.searchsorted(cum, cum[-1] * 0.5, side="left"))
+    return float(ordered[min(idx, len(ordered) - 1)][2])
+
+
+def _filter_transient_bpm_spikes(
+    raw_segs: list[tuple[int, int, float]],
+    *,
+    min_plateau_beats: int = MIN_BPM_PLATEAU_BEATS,
+    max_bpm: float = MAX_PLAUSIBLE_SEGMENT_BPM,
+    spike_ratio: float = BPM_SPIKE_RATIO,
+) -> list[tuple[int, int, float]]:
+    """Replace 1–3 beat extreme BPM spikes or octave ping-pongs with neighbor tempo."""
+    if len(raw_segs) <= 1:
+        return raw_segs
+    med_bpm = _weighted_median_bpm(raw_segs)
+    is_spike: list[bool] = []
+    for s_i, s_j, s_bpm in raw_segs:
+        span = s_j - s_i
+        outlier = (
+            s_bpm > float(max_bpm)
+            or s_bpm >= med_bpm * float(spike_ratio)
+            or s_bpm <= med_bpm / float(spike_ratio)
+        )
+        is_spike.append(span < int(min_plateau_beats) and outlier)
+    if not any(is_spike) or all(is_spike):
+        return raw_segs
+    filtered: list[tuple[int, int, float]] = []
+    last_good: float | None = None
+    for idx, (s_i, s_j, s_bpm) in enumerate(raw_segs):
+        if not is_spike[idx]:
+            last_good = float(s_bpm)
+            filtered.append((s_i, s_j, float(s_bpm)))
+            continue
+        if last_good is not None:
+            repl = last_good
+        else:
+            next_good = next(
+                (
+                    float(raw_segs[k][2])
+                    for k in range(idx + 1, len(raw_segs))
+                    if not is_spike[k]
+                ),
+                med_bpm,
+            )
+            repl = next_good
+        filtered.append((s_i, s_j, repl))
+    return filtered
+
 
 def load_mono_audio_cached(
     audio_path: str | pathlib.Path,
@@ -239,6 +299,8 @@ class BeatGrid:
             seg_ibi = max((bt[best_j] - bt[i]) / float(best_j - i), 1e-4)
             raw_segs.append((i, best_j, 60.0 / seg_ibi))
             i = best_j
+
+        raw_segs = _filter_transient_bpm_spikes(raw_segs)
 
         anchor_idx = float(
             self.times_to_beats(

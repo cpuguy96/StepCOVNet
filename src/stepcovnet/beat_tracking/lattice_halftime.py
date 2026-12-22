@@ -12,6 +12,32 @@ from stepcovnet.beat_tracking import (
     onset_envelope,
 )
 
+SIXTEENTH_GUARD_MIN_BPM: float = 85.0
+SIXTEENTH_GUARD_MAX_BPM: float = 110.0
+SIXTEENTH_MIN_QUARTER_RATIO: float = 0.45
+SIXTEENTH_MIN_TO_HALF_RATIO: float = 0.55
+
+
+def _has_strong_sixteenth_pulse(
+    acc_s: np.ndarray,
+    b0: int,
+    n_bins: int,
+    half_win: float,
+    *,
+    min_quarter_ratio: float = SIXTEENTH_MIN_QUARTER_RATIO,
+    min_to_half_ratio: float = SIXTEENTH_MIN_TO_HALF_RATIO,
+) -> bool:
+    """Return True when 16th-note quarter-beat bins rival main and half-beat energy."""
+    b_q1 = (b0 + n_bins // 4) % n_bins
+    b_q3 = (b0 + (3 * n_bins) // 4) % n_bins
+    q1_win = max(float(acc_s[(b_q1 + d) % n_bins]) for d in (-2, -1, 0, 1, 2))
+    q3_win = max(float(acc_s[(b_q3 + d) % n_bins]) for d in (-2, -1, 0, 1, 2))
+    q_mean = 0.5 * (q1_win + q3_win)
+    main_peak = max(float(acc_s[b0]), 1e-6)
+    return (q_mean / main_peak) >= float(min_quarter_ratio) and q_mean >= float(
+        min_to_half_ratio
+    ) * float(half_win)
+
 
 def two_beat_highband_symmetry(
     env_hi: np.ndarray,
@@ -99,6 +125,11 @@ def should_double_halftime_window(
     b0 = int(np.argmax(acc_s))
     b_half = (b0 + n_bins // 2) % n_bins
     half_win = max(float(acc_s[(b_half + d) % n_bins]) for d in (-2, -1, 0, 1, 2))
+    if (
+        SIXTEENTH_GUARD_MIN_BPM <= cur_bpm <= SIXTEENTH_GUARD_MAX_BPM
+        and _has_strong_sixteenth_pulse(acc_s, b0, n_bins, half_win)
+    ):
+        return False
     full_ratio = half_win / max(float(acc_s[b0]), 1e-6)
     if full_ratio >= 0.90:
         return True
