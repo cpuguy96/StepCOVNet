@@ -316,6 +316,7 @@ class CudaPrefetchTest(unittest.TestCase):
 
             # Close deterministically right after item 1 is enqueued so _producer exits at loop guard (252->exit).
             pf_holder: list[cuda_prefetch.CudaAsyncBatchPrefetcher] = []
+            ready_ev = threading.Event()
             stopped_ev = threading.Event()
 
             def _put_then_close(
@@ -327,6 +328,8 @@ class CudaPrefetchTest(unittest.TestCase):
                     stopped_ev.set()
 
             def _two_items():
+                if not ready_ev.wait(timeout=5.0):
+                    raise RuntimeError("timed out waiting for pf_holder setup")
                 yield (
                     {"audio": torch.zeros((1, 2, 4))},
                     torch.zeros((1, 2, 48)),
@@ -347,6 +350,7 @@ class CudaPrefetchTest(unittest.TestCase):
                     max_slab_bytes=0,
                 )
                 pf_holder.append(pf_stop)
+                ready_ev.set()
                 self.assertTrue(stopped_ev.wait(timeout=5.0))
                 pf_stop.close()
 
