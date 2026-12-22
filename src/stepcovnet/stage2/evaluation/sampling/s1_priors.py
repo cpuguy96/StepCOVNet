@@ -8,7 +8,12 @@ from typing import Any
 import numpy as np
 
 from stepcovnet.stage2 import constants, hold_state, kind_planner, playability
-from stepcovnet.stage2.evaluation.sampling import decode, fast_transitions, guards
+from stepcovnet.stage2.evaluation.sampling import (
+    decode,
+    fast_transitions,
+    fourgram_guard,
+    guards,
+)
 
 __all__ = [
     "DEFAULT_S1_HOLD_END_ALPHA",
@@ -823,6 +828,7 @@ def score_step_logits(
             step_beat=step_beat,
             step_time_sec=step_time,
         )
+    logits_v = fourgram_guard.apply_fourgram_rep_penalty(logits_v, generated)
     if enforce_validity:
         assert legal_mask is not None
         logits_v = np.where(legal_mask, logits_v, -1e9)

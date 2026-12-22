@@ -420,6 +420,25 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
+        "--selection_fast_jack_max_ms",
+        type=float,
+        default=sampling.DEFAULT_FAST_JACK_MAX_MS,
+        help=(
+            "Maximum inter-step interval in ms for fast-jack / fast-jump-overlap "
+            f"gating (default {sampling.DEFAULT_FAST_JACK_MAX_MS})."
+        ),
+    )
+    parser.add_argument(
+        "--selection_fourgram_rep_penalty",
+        type=float,
+        default=sampling.DEFAULT_FOURGRAM_REP_PENALTY,
+        help=(
+            "Additive logit penalty on repeating an exact 4-gram seen within the "
+            f"recent {sampling.DEFAULT_FOURGRAM_WINDOW}-step rolling window "
+            f"(default {sampling.DEFAULT_FOURGRAM_REP_PENALTY}; 0.0 disables)."
+        ),
+    )
+    parser.add_argument(
         "--selection_hold_chain_penalty",
         type=float,
         default=sampling.DEFAULT_HOLD_CHAIN_PENALTY,

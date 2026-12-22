@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import collections.abc
+import contextlib
 import pathlib
 import time
 from typing import Any
@@ -67,6 +68,7 @@ def cand_decoding_overrides(cfg: types.E2eDecodingConfig) -> dict[str, Any]:
         "crossover_deadband": float(cfg.selection_crossover_deadband),
         "doublestep_penalty": float(cfg.selection_doublestep_penalty),
         "extreme_twist_penalty": float(cfg.selection_extreme_twist_penalty),
+        "fourgram_rep_penalty": float(cfg.selection_fourgram_rep_penalty),
         "hold_chain_penalty": float(cfg.selection_hold_chain_penalty),
         "streak_penalty": float(cfg.selection_streak_penalty),
         "hold_dur_decode_weight": float(cfg.selection_hold_dur_decode_weight),
@@ -350,66 +352,84 @@ def evaluate_sweep_superbatch_impl(
         hold_kw["selection_extreme_twist_penalty"] = (
             base_cfg.selection_extreme_twist_penalty
         )
-    decoded_pack = generator.decode_pack_arrows_for_onsets(
-        flat_specs,
-        arrow_model=arrow_model,
-        audio_path=first_song.audio_path,
-        bpm=first_bpm,
-        beat_grid=first_grid,
-        beat_grids=flat_grids,
-        audio_paths=flat_audio_paths,
-        preloaded_audios=flat_preloaded,
-        use_mert_cache=base_cfg.use_mert_cache,
-        selection_greedy=base_cfg.selection_greedy,
-        selection_temperature=base_cfg.selection_temperature,
-        selection_note_kind_temperature=base_cfg.selection_note_kind_temperature,
-        selection_top_p=base_cfg.selection_top_p,
-        selection_kind_preserving_top_p=base_cfg.selection_kind_preserving_top_p,
-        selection_hold_bias=base_cfg.selection_hold_bias,
-        selection_rep_penalty=base_cfg.selection_rep_penalty,
-        selection_rate_control=base_cfg.selection_rate_control,
-        selection_crossover_penalty=base_cfg.selection_crossover_penalty,
-        selection_crossover_deadband=base_cfg.selection_crossover_deadband,
-        selection_doublestep_penalty=base_cfg.selection_doublestep_penalty,
-        selection_hold_chain_penalty=base_cfg.selection_hold_chain_penalty,
-        selection_streak_penalty=base_cfg.selection_streak_penalty,
-        selection_hold_dur_decode_weight=base_cfg.selection_hold_dur_decode_weight,
-        selection_s1_hold_prior_per_diff=base_cfg.selection_s1_hold_prior_per_diff,
-        selection_s1_hold_prior_jump_guard=base_cfg.selection_s1_hold_prior_jump_guard,
-        selection_s1_slot_prob_gate=base_cfg.selection_s1_slot_prob_gate,
-        selection_s1_slot_prob_gate_width=base_cfg.selection_s1_slot_prob_gate_width,
-        selection_rate_control_bands=base_cfg.selection_rate_control_bands,
-        selection_s1_hold_rate_control=base_cfg.selection_s1_hold_rate_control,
-        selection_s1_hold_rc_gate=base_cfg.selection_s1_hold_rc_gate,
-        selection_motif_alpha=base_cfg.selection_motif_alpha,
-        selection_precision=base_cfg.selection_precision,
-        compile_selection_step=base_cfg.compile_selection_step,
-        compile_step_inductor=compile_step_inductor,
-        selection_weight_int8=base_cfg.selection_weight_int8,
-        selection_hold_lookahead=base_cfg.selection_hold_lookahead,
-        selection_mbr_beam=base_cfg.selection_mbr_beam,
-        selection_mbr_mode=base_cfg.selection_mbr_mode,
-        selection_hold_lookahead_margin=base_cfg.selection_hold_lookahead_margin,
-        selection_hold_lookahead_top_m=base_cfg.selection_hold_lookahead_top_m,
-        selection_hold_lookahead_diverse_hold_states=(
-            base_cfg.selection_hold_lookahead_diverse_hold_states
-        ),
-        selection_hold_lookahead_beam_t_nk=base_cfg.selection_hold_lookahead_beam_t_nk,
-        selection_hold_lookahead_trigger_kinds=(
-            base_cfg.selection_hold_lookahead_trigger_kinds
-        ),
-        selection_hold_lookahead_diverse_kinds=(
-            base_cfg.selection_hold_lookahead_diverse_kinds
-        ),
-        selection_hold_lookahead_biomech_w=base_cfg.selection_hold_lookahead_biomech_w,
-        selection_hold_lookahead_motif_alpha=(
-            base_cfg.selection_hold_lookahead_motif_alpha
-        ),
-        seeds=flat_seeds,
-        max_batch_size=max_batch_size,
-        per_chart_decoding=flat_decoding,
-        **hold_kw,
+    ft_ctx = (
+        sampling.fast_transition_guard_scope(
+            fast_jack_penalty=sampling.get_active_fast_transition_guard().fast_jack_penalty,
+            fast_jump_overlap_penalty=sampling.get_active_fast_transition_guard().fast_jump_overlap_penalty,
+            max_dt_sec=(
+                float(base_cfg.selection_fast_jack_max_ms)
+                / sampling.fourgram_guard.MS_PER_SEC
+            ),
+        )
+        if float(base_cfg.selection_fast_jack_max_ms)
+        != sampling.DEFAULT_FAST_JACK_MAX_MS
+        else contextlib.nullcontext()
     )
+    with ft_ctx:
+        decoded_pack = generator.decode_pack_arrows_for_onsets(
+            flat_specs,
+            arrow_model=arrow_model,
+            audio_path=first_song.audio_path,
+            bpm=first_bpm,
+            beat_grid=first_grid,
+            beat_grids=flat_grids,
+            audio_paths=flat_audio_paths,
+            preloaded_audios=flat_preloaded,
+            use_mert_cache=base_cfg.use_mert_cache,
+            selection_greedy=base_cfg.selection_greedy,
+            selection_temperature=base_cfg.selection_temperature,
+            selection_note_kind_temperature=base_cfg.selection_note_kind_temperature,
+            selection_top_p=base_cfg.selection_top_p,
+            selection_kind_preserving_top_p=base_cfg.selection_kind_preserving_top_p,
+            selection_hold_bias=base_cfg.selection_hold_bias,
+            selection_rep_penalty=base_cfg.selection_rep_penalty,
+            selection_rate_control=base_cfg.selection_rate_control,
+            selection_crossover_penalty=base_cfg.selection_crossover_penalty,
+            selection_crossover_deadband=base_cfg.selection_crossover_deadband,
+            selection_doublestep_penalty=base_cfg.selection_doublestep_penalty,
+            selection_hold_chain_penalty=base_cfg.selection_hold_chain_penalty,
+            selection_streak_penalty=base_cfg.selection_streak_penalty,
+            selection_hold_dur_decode_weight=base_cfg.selection_hold_dur_decode_weight,
+            selection_s1_hold_prior_per_diff=base_cfg.selection_s1_hold_prior_per_diff,
+            selection_s1_hold_prior_jump_guard=base_cfg.selection_s1_hold_prior_jump_guard,
+            selection_s1_slot_prob_gate=base_cfg.selection_s1_slot_prob_gate,
+            selection_s1_slot_prob_gate_width=base_cfg.selection_s1_slot_prob_gate_width,
+            selection_rate_control_bands=base_cfg.selection_rate_control_bands,
+            selection_s1_hold_rate_control=base_cfg.selection_s1_hold_rate_control,
+            selection_s1_hold_rc_gate=base_cfg.selection_s1_hold_rc_gate,
+            selection_motif_alpha=base_cfg.selection_motif_alpha,
+            selection_precision=base_cfg.selection_precision,
+            compile_selection_step=base_cfg.compile_selection_step,
+            compile_step_inductor=compile_step_inductor,
+            selection_weight_int8=base_cfg.selection_weight_int8,
+            selection_hold_lookahead=base_cfg.selection_hold_lookahead,
+            selection_mbr_beam=base_cfg.selection_mbr_beam,
+            selection_mbr_mode=base_cfg.selection_mbr_mode,
+            selection_hold_lookahead_margin=base_cfg.selection_hold_lookahead_margin,
+            selection_hold_lookahead_top_m=base_cfg.selection_hold_lookahead_top_m,
+            selection_hold_lookahead_diverse_hold_states=(
+                base_cfg.selection_hold_lookahead_diverse_hold_states
+            ),
+            selection_hold_lookahead_beam_t_nk=(
+                base_cfg.selection_hold_lookahead_beam_t_nk
+            ),
+            selection_hold_lookahead_trigger_kinds=(
+                base_cfg.selection_hold_lookahead_trigger_kinds
+            ),
+            selection_hold_lookahead_diverse_kinds=(
+                base_cfg.selection_hold_lookahead_diverse_kinds
+            ),
+            selection_hold_lookahead_biomech_w=(
+                base_cfg.selection_hold_lookahead_biomech_w
+            ),
+            selection_hold_lookahead_motif_alpha=(
+                base_cfg.selection_hold_lookahead_motif_alpha
+            ),
+            seeds=flat_seeds,
+            max_batch_size=max_batch_size,
+            per_chart_decoding=flat_decoding,
+            **hold_kw,
+        )
     dt_s2 = time.monotonic() - t_s2
     n_cand = float(len(decoding_configs))
     per_cand_s2 = dt_s2 / n_cand

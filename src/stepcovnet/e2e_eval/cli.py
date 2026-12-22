@@ -434,6 +434,18 @@ def main(argv: Sequence[str] | None = None) -> int:
         selection_extreme_twist_penalty=float(
             getattr(args, "selection_extreme_twist_penalty", 0.0)
         ),
+        selection_fast_jack_max_ms=float(
+            getattr(
+                args, "selection_fast_jack_max_ms", sampling.DEFAULT_FAST_JACK_MAX_MS
+            )
+        ),
+        selection_fourgram_rep_penalty=float(
+            getattr(
+                args,
+                "selection_fourgram_rep_penalty",
+                sampling.DEFAULT_FOURGRAM_REP_PENALTY,
+            )
+        ),
         selection_hold_chain_penalty=float(args.selection_hold_chain_penalty),
         selection_streak_penalty=float(args.selection_streak_penalty),
         selection_hold_dur_decode_weight=float(args.selection_hold_dur_decode_weight),

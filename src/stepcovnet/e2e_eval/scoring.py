@@ -11,7 +11,7 @@ from typing import Any
 import numpy as np
 
 from stepcovnet.core import peak_pick
-from stepcovnet.e2e_eval import types
+from stepcovnet.e2e_eval import flavor_metrics, types
 from stepcovnet.onset_events import matching as onset_matching
 from stepcovnet.stage2 import constants as selection_constants
 from stepcovnet.stage2 import hold_state, playability
@@ -154,6 +154,8 @@ class GroundTruthChartStats:
         gt_arrow_hist: Precomputed 256-bin float64 arrow histogram.
         gt_kind_hist: Precomputed 6-bin float64 note-kind histogram.
         gt_max_same_panel_streak: Precomputed maximum single-panel streak length.
+        gt_fourgram_uniqueness: Precomputed unique 4-gram ratio across non-empty steps.
+        gt_roll_count: Precomputed total cyclic 4-panel rolls.
     """
 
     gt_times_sec: np.ndarray
@@ -163,6 +165,8 @@ class GroundTruthChartStats:
     gt_arrow_hist: np.ndarray
     gt_kind_hist: np.ndarray
     gt_max_same_panel_streak: int
+    gt_fourgram_uniqueness: float = 0.0
+    gt_roll_count: int = 0
 
 
 _ACTIVE_GT_STATS_CACHE: contextvars.ContextVar[
@@ -232,6 +236,8 @@ def precompute_gt_chart_stats(
         gt_arrow_hist=g_arrow_hist,
         gt_kind_hist=g_kind_hist,
         gt_max_same_panel_streak=max_same_panel_streak(g_codes),
+        gt_fourgram_uniqueness=flavor_metrics.fourgram_uniqueness(g_codes),
+        gt_roll_count=flavor_metrics.count_rolls(g_codes, g_times),
     )
 
 
@@ -389,6 +395,14 @@ def score_generated_chart(
         "gt_jack_rate": float(g_choreo["jack_rate"]),
         "candle_rate": float(p_choreo["candle_rate"]),
         "gt_candle_rate": float(g_choreo["candle_rate"]),
+        "extreme_twist_rate": float(p_choreo["extreme_twist_rate"]),
+        "gt_extreme_twist_rate": float(g_choreo["extreme_twist_rate"]),
+        "footswitch_rate": float(p_choreo["footswitch_rate"]),
+        "gt_footswitch_rate": float(g_choreo["footswitch_rate"]),
+        "fourgram_uniqueness": flavor_metrics.fourgram_uniqueness(p_codes),
+        "gt_fourgram_uniqueness": float(gt_stats.gt_fourgram_uniqueness),
+        "roll_count": flavor_metrics.count_rolls(p_codes, p_times),
+        "gt_roll_count": int(gt_stats.gt_roll_count),
         "max_same_panel_streak": max_same_panel_streak(p_codes),
         "gt_max_same_panel_streak": g_max_streak,
         "arrow_dist_match": jsd_similarity_from_counts(p_arrow_hist, g_arrow_hist),

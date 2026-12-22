@@ -251,6 +251,7 @@ def sample_step_and_advance_state_batched(
     s2a_kind_pool_weight: float = sampling.DEFAULT_S2A_POOL_WEIGHT,
     s2a_kind_pool_mode: str = sampling.DEFAULT_S2A_POOL_MODE,
     extreme_twist_penalty: float = 0.0,
+    fourgram_rep_penalty: float = 0.0,
     facing_states: list[playability.BioMechState] | None = None,
     note_kind_temperature: float = 1.0,
     streak_penalty: float = sampling.DEFAULT_STREAK_PENALTY,
@@ -286,6 +287,7 @@ def sample_step_and_advance_state_batched(
             "crossover_penalty": crossover_penalty,
             "doublestep_penalty": doublestep_penalty,
             "extreme_twist_penalty": extreme_twist_penalty,
+            "fourgram_rep_penalty": fourgram_rep_penalty,
             "s1_hold_prior_alpha": s1_hold_prior_alpha,
             "s1_hold_prior_center": s1_hold_prior_center,
             "s1_hold_prior_jump_guard": s1_hold_prior_jump_guard,
@@ -355,6 +357,7 @@ def sample_step_and_advance_state_batched(
                 cfg["s2a_kind_pool_mode"][b] for b in sample_rows.tolist()
             ],
             extreme_twist_penalty=cfg["extreme_twist_penalty"][sample_rows],
+            fourgram_rep_penalty=cfg["fourgram_rep_penalty"][sample_rows],
             facing_states=eff_facing,
             tracker=tracker,
             streak_penalty=cfg["streak_penalty"][sample_rows],
