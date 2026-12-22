@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import math
 from collections.abc import Callable
 from typing import Any
 
@@ -14,10 +13,14 @@ from stepcovnet.stage1 import audio_context, constants
 
 PHRASE_BLOCK_LENGTHS: tuple[int, int, int] = (4, 8, 16)
 PHRASE_REPEAT_SIM_THRESHOLD: float = 0.85
-PHRASE_REPEAT_MASK_BONUS: float = 10.0
+# Strictly above max 48-slot Bernoulli entropy (48 * ln(2) ~= 33.27) so block 0
+# stays anchored and repeated later blocks always outrank non-repeating blocks.
+NON_ANCHOR_BLOCK_OFFSET: float = 40.0
+PHRASE_REPEAT_MASK_BONUS: float = 40.0
 PHRASE_NORM_EPS: float = 1e-8
 
 __all__ = [
+    "NON_ANCHOR_BLOCK_OFFSET",
     "PHRASE_BLOCK_LENGTHS",
     "PHRASE_NORM_EPS",
     "PHRASE_REPEAT_MASK_BONUS",
@@ -32,7 +35,9 @@ __all__ = [
 def _validate_unit_prob(name: str, value: float) -> float:
     """Validate that ``value`` is finite and within ``[0.0, 1.0]``."""
     prob = float(value)
-    if not math.isfinite(prob) or not 0.0 <= prob <= 1.0:
+    # IEEE-754 chained comparison rejects NaN, ±inf, <0, and >1 without math.isfinite
+    # so torch.compile(fullgraph=True, dynamic=True) traces with zero graph breaks.
+    if not (0.0 <= prob <= 1.0):
         raise ValueError(f"{name} must be finite in [0.0, 1.0], got {value}")
     return prob
 
@@ -88,6 +93,8 @@ def _build_phrase_block_scores(
 ) -> torch.Tensor:
     """Score contiguous 4/8/16-beat phrase blocks so later repeats mask atomically."""
     batch_size, seq_len = active_bool.shape
+    if seq_len == 0:
+        return torch.zeros_like(beat_entropy)
     dev = active_bool.device
     active_f = active_bool.to(dtype=torch.float32)
     t_idx = torch.arange(seq_len, device=dev).unsqueeze(0)
@@ -128,11 +135,12 @@ def _build_phrase_block_scores(
         (batch_size, seq_len), dtype=torch.float32, device=dev
     ).scatter_add_(1, block_id, beat_score * active_f)
     blk_mean = (blk_sum / blk_cnt.clamp(min=1.0)).gather(1, block_id)
-    # Demote block 0 relative to later blocks so the earliest phrase stays anchored.
+    # Demote block 0 strictly below any non-anchor block (offset > 48*ln(2) ~= 33.27)
+    # so the earliest phrase stays anchored even when its entropy exceeds later blocks.
     anchor_offset = torch.where(
         block_id > 0,
-        torch.full_like(blk_mean, 1.0),
-        torch.full_like(blk_mean, 0.5),
+        torch.full_like(blk_mean, NON_ANCHOR_BLOCK_OFFSET),
+        torch.zeros_like(blk_mean),
     )
     return torch.where(
         active_bool,

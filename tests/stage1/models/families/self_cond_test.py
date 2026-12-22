@@ -115,6 +115,14 @@ def test_self_cond_phrase_block_hard_anchor_and_phrase_lock() -> None:
     assert m_hard is None
     assert bool(((p_hard == 0.0) | (p_hard == 1.0)).all().item())
 
+    # Dropout path (dropout_p > 0.0) scales/zeros draft entries.
+    p_drop, _ = self_cond.build_self_cond_draft_probs(
+        logits_32,
+        inputs_4d,
+        dropout_p=0.2,
+    )
+    assert p_drop.shape == (2, seq_len, 48)
+
     # Phrase-block without audio (audio_nonzero passed) & 2D audio branch.
     p_noaud, m_noaud = self_cond.build_self_cond_draft_probs(
         logits_32,
@@ -193,3 +201,49 @@ def test_self_cond_phrase_block_hard_anchor_and_phrase_lock() -> None:
     assert seen[-1] is explicit_dp
     self_cond.run_with_self_conditioning(dummy, inputs_s, _fwd, draft_probs=None)
     assert seen[-1] is None
+
+    # Regression (P1 #2): block 0 stays anchored even with max entropy (logit=0.0)
+    # when later blocks are confident (logit=8.0, near-zero entropy).
+    logits_b0_hi = torch.full((2, seq_len, 48), 8.0)
+    logits_b0_hi[:, :4, :] = 0.0
+    for seed in range(5):
+        torch.manual_seed(seed)
+        p_anc, m_anc = self_cond.build_self_cond_draft_probs(
+            logits_b0_hi,
+            inputs_4d,
+            mask_top_ratio=0.4,
+            phrase_block_prob=1.0,
+        )
+        assert m_anc is not None
+        assert not bool(m_anc[:, :4].any().item())
+        assert int(m_anc.sum().item()) > 0
+        assert torch.equal(p_anc[m_anc], torch.zeros_like(p_anc[m_anc]))
+
+    # Regression (P2): empty T=0 does not raise IndexError when phrase_block_prob > 0.
+    p_empty, m_empty = self_cond.build_self_cond_draft_probs(
+        torch.zeros(2, 0, 48),
+        {
+            "audio": torch.zeros(2, 0, 4, 6),
+            "beat_mask": torch.zeros(2, 0, dtype=torch.bool),
+        },
+        mask_top_ratio=0.4,
+        phrase_block_prob=1.0,
+    )
+    assert p_empty.shape == (2, 0, 48)
+    assert m_empty is not None and m_empty.shape == (2, 0)
+
+    # Regression (P1 #1): _validate_unit_prob traces with fullgraph=True, dynamic=True.
+    compiled_fn = torch.compile(
+        self_cond.build_self_cond_draft_probs,
+        fullgraph=True,
+        dynamic=True,
+    )
+    p_comp, m_comp = compiled_fn(
+        logits_32,
+        inputs_4d,
+        mask_top_ratio=0.4,
+        phrase_block_prob=1.0,
+        hard_anchor_prob=0.5,
+    )
+    assert p_comp.shape == (2, seq_len, 48)
+    assert m_comp is not None and m_comp.shape == (2, seq_len)
