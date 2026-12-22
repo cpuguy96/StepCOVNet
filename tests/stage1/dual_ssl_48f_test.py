@@ -428,6 +428,7 @@ class DualSslAnd48fTest(unittest.TestCase):
         )
         for arch in f48_arches:
             with self.subTest(arch=arch):
+                torch.manual_seed(0)
                 kw = _small_model_kwargs(
                     arch,
                     feature_dim=32,
@@ -497,10 +498,23 @@ class DualSslAnd48fTest(unittest.TestCase):
                     feature_dim=32,
                     n_frames=constants.N_SLOTS,
                 )
+                inp_long_perturbed = {
+                    k: (v.clone() if torch.is_tensor(v) else v)
+                    for k, v in inp_long.items()
+                }
+                inp_long_perturbed["audio"][:, 10:] = 1234.0
                 with torch.no_grad():
                     out_short = model.forward_logits(inp_short)[:, :10]
                     out_long = model.forward_logits(inp_long)[:, :10]
-                torch.testing.assert_close(out_short, out_long, atol=1e-5, rtol=1e-5)
+                    out_long_perturbed = model.forward_logits(inp_long_perturbed)[
+                        :, :10
+                    ]
+                # Exact zero leakage under extreme tail perturbation; cross-length
+                # float32 GEMM summation order varies by ~1.7e-5 (bigla_conformer).
+                torch.testing.assert_close(
+                    out_long, out_long_perturbed, atol=0.0, rtol=0.0
+                )
+                torch.testing.assert_close(out_short, out_long, atol=5e-5, rtol=1e-4)
 
         # Legacy ItgptPlacementModel remains 24f for MERT.
         with self.assertRaises(ValueError):

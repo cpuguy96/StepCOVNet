@@ -109,58 +109,64 @@ class SslMertModuleTest(unittest.TestCase):
         model = _FakeModel()
         wave = np.ones(16, dtype=np.float32)
 
-        with self.assertRaises(ValueError):
-            ssl_mert.mert_hidden_states_for_chunk(
-                wave,
+        with mock.patch.object(
+            ssl_features,
+            "require_ssl_deps",
+            return_value=(torch, types.ModuleType("transformers")),
+            autospec=True,
+        ):
+            with self.assertRaises(ValueError):
+                ssl_mert.mert_hidden_states_for_chunk(
+                    wave,
+                    model=model,
+                    processor=_FakeProcessor(False),
+                    layer=0,
+                    layers=(),
+                    device="cpu",
+                )
+
+            empty_stacked = ssl_mert.mert_hidden_states_for_chunk(
+                np.array([], dtype=np.float32),
                 model=model,
                 processor=_FakeProcessor(False),
                 layer=0,
-                layers=(),
+                layers=(0, 1),
+                stack_layers=True,
                 device="cpu",
             )
+            self.assertEqual(empty_stacked.shape, (0, 2, constants.MERT_HIDDEN_SIZE))
 
-        empty_stacked = ssl_mert.mert_hidden_states_for_chunk(
-            np.array([], dtype=np.float32),
-            model=model,
-            processor=_FakeProcessor(False),
-            layer=0,
-            layers=(0, 1),
-            stack_layers=True,
-            device="cpu",
-        )
-        self.assertEqual(empty_stacked.shape, (0, 2, constants.MERT_HIDDEN_SIZE))
+            out_mask = ssl_mert.mert_hidden_states_for_chunk(
+                wave,
+                model=model,
+                processor=_FakeProcessor(True),
+                layer=0,
+                layers=(0, 2),
+                stack_layers=True,
+                device="cpu",
+            )
+            self.assertTrue(model.seen_mask)
+            self.assertEqual(out_mask.shape, (4, 2, 3))
 
-        out_mask = ssl_mert.mert_hidden_states_for_chunk(
-            wave,
-            model=model,
-            processor=_FakeProcessor(True),
-            layer=0,
-            layers=(0, 2),
-            stack_layers=True,
-            device="cpu",
-        )
-        self.assertTrue(model.seen_mask)
-        self.assertEqual(out_mask.shape, (4, 2, 3))
-
-        out_nomask = ssl_mert.mert_hidden_states_for_chunk(
-            wave,
-            model=model,
-            processor=_FakeProcessor(False),
-            layer=1,
-            stack_layers=False,
-            device="cpu",
-        )
-        self.assertFalse(model.seen_mask)
-        self.assertEqual(out_nomask.shape, (4, 3))
-
-        with self.assertRaises(ValueError):
-            ssl_mert.mert_hidden_states_for_chunk(
+            out_nomask = ssl_mert.mert_hidden_states_for_chunk(
                 wave,
                 model=model,
                 processor=_FakeProcessor(False),
-                layer=10,
+                layer=1,
+                stack_layers=False,
                 device="cpu",
             )
+            self.assertFalse(model.seen_mask)
+            self.assertEqual(out_nomask.shape, (4, 3))
+
+            with self.assertRaises(ValueError):
+                ssl_mert.mert_hidden_states_for_chunk(
+                    wave,
+                    model=model,
+                    processor=_FakeProcessor(False),
+                    layer=10,
+                    device="cpu",
+                )
 
     def test_extract_save_and_cache_edge_cases(self) -> None:
         fake_stacked = np.ones((4, 2, 3), dtype=np.float32)
