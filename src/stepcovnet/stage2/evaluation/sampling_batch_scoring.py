@@ -503,6 +503,7 @@ def score_step_logits_batched(
     s2a_kind_pool_weight: np.ndarray | None = None,
     s2a_kind_pool_mode: Sequence[str] | None = None,
     extreme_twist_penalty: np.ndarray | None = None,
+    fast_jack_max_dt_sec: np.ndarray | None = None,
     fourgram_rep_penalty: np.ndarray | None = None,
     facing_states: (
         Sequence[sampling.TorsoFacingState | playability.BioMechState | None] | None
@@ -810,6 +811,11 @@ def score_step_logits_batched(
     ft_cfg = sampling.get_active_fast_transition_guard()
     if ft_cfg.is_active and t > 0:
         for i, b in enumerate(rows_list):
+            row_max_dt = (
+                float(fast_jack_max_dt_sec[i])
+                if fast_jack_max_dt_sec is not None
+                else ft_cfg.max_dt_sec
+            )
             sampling.apply_fast_transition_guards_inplace(
                 logits_v[i],
                 generated_lists[b],
@@ -817,14 +823,14 @@ def score_step_logits_batched(
                 t,
                 fast_jack_penalty=ft_cfg.fast_jack_penalty,
                 fast_jump_overlap_penalty=ft_cfg.fast_jump_overlap_penalty,
-                max_dt_sec=ft_cfg.max_dt_sec,
+                max_dt_sec=row_max_dt,
             )
 
     fg_cfg = sampling.get_active_fourgram_rep_guard()
-    fg_row_active = fourgram_rep_penalty is not None and bool(
-        np.any(fourgram_rep_penalty > 0.0)
-    )
-    if (fg_cfg.is_active or fg_row_active) and t >= 3:
+    fg_row_active = (
+        fourgram_rep_penalty is not None and bool(np.any(fourgram_rep_penalty > 0.0))
+    ) or (fourgram_rep_penalty is None and fg_cfg.is_active)
+    if fg_row_active and t >= 3:
         hit_rows: list[int] = []
         hit_cols: list[int] = []
         hit_vals: list[float] = []
@@ -834,16 +840,15 @@ def score_step_logits_batched(
                 sampling.FourgramRingBuffer(window=fg_cfg.window)
                 for _ in range(tracker.b_cnt)
             ]
-            for b_init in rows_list:
+            for b_init in range(tracker.b_cnt):
                 fg_bufs[b_init].rebuild(generated_lists[b_init])
             tracker.fourgram_buffers = fg_bufs
         for i, b in enumerate(rows_list):
-            row_pen = (
+            eff_pen = (
                 float(fourgram_rep_penalty[i])
                 if fourgram_rep_penalty is not None
-                else 0.0
+                else float(fg_cfg.penalty)
             )
-            eff_pen = row_pen if row_pen > 0.0 else float(fg_cfg.penalty)
             if eff_pen <= 0.0 or len(generated_lists[b]) < 3:
                 continue
             matches = fg_bufs[b].matched_next_codes()

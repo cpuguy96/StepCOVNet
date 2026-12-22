@@ -166,9 +166,48 @@ def test_apply_s1_grid_augmentation_behaviors() -> None:
     )
     assert r_nd.shape[0] == 4
 
-    # Insert respects max_len budget and populates synthetic tap (kind=0, hact=0, jmp=0)
+    # Insert respects max_len budget, skips active-hold gaps (cur_h[src] > 0), and normalizes phases
+    r_phase = pool.rhythm[:4].copy()
+    r_phase[:, kpa.COL_LOG_DT_PREV_B] = (
+        np.log1p(12.0 * kpa.DT_BEAT_LOG_SCALE) / kpa.DT_LOG_DIV
+    )
+    r_phase[:, kpa.COL_LOG_DT_NEXT_B] = (
+        np.log1p(12.0 * kpa.DT_BEAT_LOG_SCALE) / kpa.DT_LOG_DIV
+    )
+    r_phase[0, kpa.COL_SIN_BEAT_PHASE] = 0.0
+    r_phase[0, kpa.COL_COS_BEAT_PHASE] = 1.0
+    r_phase[1, kpa.COL_SIN_BEAT_PHASE] = 1.0
+    r_phase[1, kpa.COL_COS_BEAT_PHASE] = 0.0
+    r_phase[2, kpa.COL_SIN_BAR_PHASE] = 1.0
+    r_phase[2, kpa.COL_COS_BAR_PHASE] = 0.0
+    r_phase[3, kpa.COL_SIN_BAR_PHASE] = -1.0
+    r_phase[3, kpa.COL_COS_BAR_PHASE] = 0.0
     r_i, _, k_i, h_i, j_i, s_i = kpa.apply_s1_grid_augmentation(
-        pool.rhythm[:4],
+        r_phase,
+        pool.muq_unique[:4],
+        pool.kind[:4],
+        pool.hold_active[:4],  # index 1 has hact=1.0 -> gap 1->2 skipped
+        pool.is_jump[:4],
+        stems=pool.stems[:4],
+        max_len=8,
+        rng=np.random.default_rng(4),
+        insert_prob=0.999999,
+    )
+    assert r_i.shape[0] == 6
+    assert s_i is not None and s_i.shape[0] == 6
+    left_b = float(
+        np.expm1(r_i[0, kpa.COL_LOG_DT_NEXT_B] * kpa.DT_LOG_DIV) / kpa.DT_BEAT_LOG_SCALE
+    )
+    right_b = float(
+        np.expm1(r_i[1, kpa.COL_LOG_DT_NEXT_B] * kpa.DT_LOG_DIV) / kpa.DT_BEAT_LOG_SCALE
+    )
+    assert left_b + right_b == pytest.approx(12.0, rel=1e-4)
+    assert int(k_i[1]) == 0 and h_i[1] == 0.0 and j_i[1] == 0.0
+    assert np.hypot(
+        r_i[1, kpa.COL_SIN_BEAT_PHASE], r_i[1, kpa.COL_COS_BEAT_PHASE]
+    ) == pytest.approx(1.0)
+    r_cap, _, _, _, _, _ = kpa.apply_s1_grid_augmentation(
+        r_phase,
         pool.muq_unique[:4],
         pool.kind[:4],
         pool.hold_active[:4],
@@ -178,9 +217,7 @@ def test_apply_s1_grid_augmentation_behaviors() -> None:
         rng=np.random.default_rng(4),
         insert_prob=0.999999,
     )
-    assert r_i.shape[0] == 5
-    assert s_i is not None and s_i.shape[0] == 5
-    assert int(k_i[1]) == 0 and h_i[1] == 0.0 and j_i[1] == 0.0
+    assert r_cap.shape[0] == 5
 
     # Insert with stems=None and no-insert branch
     r_ni, _, _, _, _, s_ni = kpa.apply_s1_grid_augmentation(
@@ -210,7 +247,7 @@ def test_apply_s1_grid_augmentation_behaviors() -> None:
     )
     assert r_i2.shape[0] > 4 and s_i2 is None
 
-    # DT jitter modifies cols 0..5 cleanly
+    # DT jitter modifies cols 0..5 cleanly AND keeps dt_next[i] == dt_prev[i+1] symmetric
     r_orig = _make_rhythm(5, dt_prev_s=0.4, dt_next_s=0.4)
     r_jit, _, _, _, _, _ = kpa.apply_s1_grid_augmentation(
         r_orig,
@@ -225,6 +262,9 @@ def test_apply_s1_grid_augmentation_behaviors() -> None:
     )
     assert not np.allclose(
         r_jit[:, kpa.COL_LOG_DT_PREV_S], r_orig[:, kpa.COL_LOG_DT_PREV_S]
+    )
+    np.testing.assert_allclose(
+        r_jit[:-1, kpa.COL_LOG_DT_NEXT_S], r_jit[1:, kpa.COL_LOG_DT_PREV_S], atol=1e-6
     )
     assert np.all(r_jit[:, kpa.COL_DT_PREV_B] >= 0.0)
 

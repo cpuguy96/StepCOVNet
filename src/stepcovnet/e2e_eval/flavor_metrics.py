@@ -7,8 +7,8 @@ import numpy as np
 from stepcovnet.stage2 import constants as selection_constants
 
 FOURGRAM_LEN: int = 4
-ROLL_MIN_STEPS: int = 4
-ROLL_MAX_DT_SEC: float = 0.25
+SPIN_MIN_STEPS: int = 4
+SPIN_MAX_DT_SEC: float = 0.25
 
 # Clockwise perimeter position around the 4-panel DDR/ITG pad: L(0)->U(2)->R(3)->D(1).
 _PANEL_RING_POS: tuple[int, ...] = (0, 3, 1, 2)
@@ -43,24 +43,27 @@ def fourgram_uniqueness(arrow_codes: np.ndarray) -> float:
     return float(len(seen) / total)
 
 
-def count_rolls(
+def count_spins(
     arrow_codes: np.ndarray,
     times_sec: np.ndarray | None = None,
     *,
-    min_steps: int = ROLL_MIN_STEPS,
-    max_dt_sec: float = ROLL_MAX_DT_SEC,
+    min_steps: int = SPIN_MIN_STEPS,
+    max_dt_sec: float = SPIN_MAX_DT_SEC,
 ) -> int:
-    """Count contiguous cyclic 4-panel single-step rolls (e.g. ``L-D-R-U`` / ``L-U-R-D``).
+    """Count contiguous cyclic 4-panel perimeter spins (e.g. ``L-D-R-U`` / ``L-U-R-D``).
+
+    Distinct from StepMania ``'4'`` roll holds; counts maximal monotonic
+    clockwise or counter-clockwise single-step rotations around the 4-panel pad.
 
     Args:
         arrow_codes: 1D array of arrow class codes ``0..255``.
         times_sec: Optional timestamps aligned with ``arrow_codes``. When given,
             gaps strictly greater than ``max_dt_sec`` terminate the active run.
-        min_steps: Minimum consecutive cyclic single steps per roll (default 4).
-        max_dt_sec: Maximum inter-step interval in seconds within a roll (default 0.25).
+        min_steps: Minimum consecutive cyclic single steps per spin (default 4).
+        max_dt_sec: Maximum inter-step interval in seconds within a spin (default 0.25).
 
     Returns:
-        Total number of maximal cyclic rolls detected.
+        Total number of maximal cyclic 4-panel spins detected.
     """
     arr = np.asarray(arrow_codes, dtype=np.int64).reshape(-1)
     if arr.size < min_steps:
@@ -130,8 +133,8 @@ def count_rolls(
 
 __all__ = [
     "FOURGRAM_LEN",
-    "ROLL_MAX_DT_SEC",
-    "ROLL_MIN_STEPS",
-    "count_rolls",
+    "SPIN_MAX_DT_SEC",
+    "SPIN_MIN_STEPS",
+    "count_spins",
     "fourgram_uniqueness",
 ]

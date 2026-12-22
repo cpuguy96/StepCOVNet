@@ -43,45 +43,45 @@ def test_fourgram_uniqueness_cases() -> None:
     )
 
 
-def test_count_rolls_cases() -> None:
+def test_count_spins_cases() -> None:
     l_c, d_c, u_c, r_c = _code("1000"), _code("0100"), _code("0010"), _code("0001")
     j_c = _code("1001")
-    assert flavor_metrics.count_rolls(np.array([l_c, d_c, r_c])) == 0
+    assert flavor_metrics.count_spins(np.array([l_c, d_c, r_c])) == 0
 
     with pytest.raises(ValueError, match="length mismatch"):
-        flavor_metrics.count_rolls(
+        flavor_metrics.count_spins(
             np.array([l_c, d_c, r_c, u_c]), np.array([0.0, 0.1, 0.2])
         )
 
-    # CCW L-D-R-U (4 steps) at fast dt -> 1 roll (also hits trailing count)
+    # CCW L-D-R-U (4 steps) at fast dt -> 1 spin (also hits trailing count)
     ccw = np.array([l_c, d_c, r_c, u_c], dtype=np.int64)
     fast_t = np.array([0.0, 0.1, 0.2, 0.3], dtype=np.float64)
-    assert flavor_metrics.count_rolls(ccw, fast_t) == 1
-    assert flavor_metrics.count_rolls(ccw, None) == 1
+    assert flavor_metrics.count_spins(ccw, fast_t) == 1
+    assert flavor_metrics.count_spins(ccw, None) == 1
 
-    # CW L-U-R-D followed by jump, short roll, slow gap, reversal, and opposite jump
+    # CW L-U-R-D followed by jump, short spin, slow gap, reversal, and opposite jump
     seq = np.array(
         [
             l_c,
             u_c,
             r_c,
-            d_c,  # CW roll #1 (ended by jump)
-            j_c,  # non-single breaks completed roll
+            d_c,  # CW spin #1 (ended by jump)
+            j_c,  # non-single breaks completed spin
             l_c,
             d_c,  # short (length 2)
             j_c,  # non-single breaks incomplete run
             l_c,
             u_c,
             r_c,
-            d_c,  # CW roll #2 (ended by slow dt)
-            l_c,  # slow dt completes roll #2
+            d_c,  # CW spin #2 (ended by slow dt)
+            l_c,  # slow dt completes spin #2
             u_c,  # short
             r_c,  # slow dt breaks incomplete run
             l_c,
             d_c,
             r_c,
-            u_c,  # CCW roll #3 (ended by direction reversal)
-            r_c,  # reversal completes roll #3 and starts run_len=2
+            u_c,  # CCW spin #3 (ended by direction reversal)
+            r_c,  # reversal completes spin #3 and starts run_len=2
             d_c,  # continues reversed run (3)
             r_c,  # reversal breaks incomplete run
             l_c,  # opposite step (L->R is dir 2)
@@ -89,8 +89,8 @@ def test_count_rolls_cases() -> None:
             u_c,
             r_c,
             d_c,
-            l_c,  # CW roll #4 (ended by opposite jump)
-            r_c,  # dir 2 completes roll #4
+            l_c,  # CW spin #4 (ended by opposite jump)
+            r_c,  # dir 2 completes spin #4
         ],
         dtype=np.int64,
     )
@@ -108,7 +108,7 @@ def test_count_rolls_cases() -> None:
             0.9,
             1.0,
             1.1,
-            2.0,  # slow gap after roll #2
+            2.0,  # slow gap after spin #2
             2.1,
             3.0,  # slow gap after incomplete run
             3.1,
@@ -128,7 +128,7 @@ def test_count_rolls_cases() -> None:
         ],
         dtype=np.float64,
     )
-    assert flavor_metrics.count_rolls(seq, times) == 4
+    assert flavor_metrics.count_spins(seq, times) == 4
 
 
 def test_scoring_and_aggregation_emit_flavor_telemetry() -> None:
@@ -154,21 +154,30 @@ def test_scoring_and_aggregation_emit_flavor_telemetry() -> None:
     assert "footswitch_rate" in rec_a
     assert "gt_footswitch_rate" in rec_a
     assert rec_a["fourgram_uniqueness"] == pytest.approx(1.0)
-    assert rec_a["roll_count"] == 1
-    assert rec_a["gt_roll_count"] == 0
+    assert rec_a["spin_count"] == 1
+    assert rec_a["gt_spin_count"] == 0
 
     rec_a.update(song_key="pack/song_a", difficulty="Challenge", seed_value=42)
     rec_b = dict(rec_a)
     rec_b["song_key"] = "pack/song_b"
     rec_b["jump_rate"] = 0.0
-    rec_b["roll_count"] = 2
+    rec_b["spin_count"] = 2
 
     empty = aggregation.aggregate_mode_results(
         [], song_chart_counts={}, elapsed_sec=1.0, n_songs=0
     )
     assert empty["jump_rate_p10"] == 0.0
     assert empty["jump_rate_median"] == 0.0
-    assert empty["roll_count"] == 0
+    assert empty["spin_count"] == 0
+
+    rec_nan = dict(rec_a)
+    rec_nan["song_key"] = "pack/song_nan"
+    rec_nan["jump_rate"] = float("nan")
+    nan_summary = aggregation.aggregate_mode_results(
+        [rec_nan], song_chart_counts={}, elapsed_sec=1.0, n_songs=1
+    )
+    assert nan_summary["jump_rate_p10"] == 0.0
+    assert nan_summary["jump_rate_median"] == 0.0
 
     summary = aggregation.aggregate_mode_results(
         [rec_a, rec_b],
@@ -176,8 +185,8 @@ def test_scoring_and_aggregation_emit_flavor_telemetry() -> None:
         elapsed_sec=2.0,
         n_songs=2,
     )
-    assert summary["roll_count"] == 3
-    assert summary["gt_roll_count"] == 0
+    assert summary["spin_count"] == 3
+    assert summary["gt_spin_count"] == 0
     assert summary["fourgram_uniqueness"] == pytest.approx(1.0)
     assert "extreme_twist_rate" in summary
     assert "footswitch_rate" in summary
@@ -243,6 +252,7 @@ def test_cli_and_sweep_config_wire_fast_jack_ms_and_fourgram_penalty(
     assert cfgs[0].selection_fourgram_rep_penalty == pytest.approx(0.75)
 
     ov = superbatch_sweep.cand_decoding_overrides(cfgs[0])
+    assert ov["fast_jack_max_ms"] == pytest.approx(140.0)
     assert ov["fourgram_rep_penalty"] == pytest.approx(0.75)
     assert dataclasses.asdict(types.E2eDecodingConfig())[
         "selection_fast_jack_max_ms"
@@ -251,6 +261,7 @@ def test_cli_and_sweep_config_wire_fast_jack_ms_and_fourgram_penalty(
 
 def test_superbatch_activates_fast_jack_max_ms_and_fourgram_scopes() -> None:
     observed: list[tuple[float, float, float]] = []
+    sweep_per_chart: list[tuple[float, float]] = []
 
     grid = beat_tracking.BeatGrid(
         beat_times=np.arange(0.0, 2.5, 0.5, dtype=np.float64),
@@ -332,6 +343,14 @@ def test_superbatch_activates_fast_jack_max_ms_and_fourgram_scopes() -> None:
         ft = sampling.get_active_fast_transition_guard()
         fg = sampling.get_active_fourgram_rep_guard()
         observed.append((ft.fast_jack_penalty, ft.max_dt_sec, fg.penalty))
+        if kwargs.get("per_chart_decoding") is not None:
+            for rd in kwargs["per_chart_decoding"]:
+                sweep_per_chart.append(
+                    (
+                        float(rd["fast_jack_max_ms"]),
+                        float(rd["fourgram_rep_penalty"]),
+                    )
+                )
         return [
             (
                 np.array([0.5, 1.0], dtype=np.float64),
@@ -381,21 +400,26 @@ def test_superbatch_activates_fast_jack_max_ms_and_fourgram_scopes() -> None:
             records_by_mode=records,
             counts_by_mode=counts_2,
         )
+        cfg_arm2 = types.E2eDecodingConfig(
+            selection_fast_jack_max_ms=180.0,
+            selection_fourgram_rep_penalty=0.0,
+        )
         superbatch_sweep.evaluate_sweep_superbatch_impl(
             [item],
             modes=("e2e",),
-            decoding_configs=(cfg,),
-            seeds_per_cand=((42,),),
+            decoding_configs=(cfg, cfg_arm2),
+            seeds_per_cand=((42,), (42,)),
             preloaded_per_song=(preloaded,),
             arrow_model=object(),
             max_batch_size=8,
-            timings_list=[dict(timings)],
-            records_list=[{"e2e": []}],
-            counts_list=[{"e2e": {"pack/s1": []}}],
+            timings_list=[dict(timings), dict(timings)],
+            records_list=[{"e2e": []}, {"e2e": []}],
+            counts_list=[{"e2e": {"pack/s1": []}}, {"e2e": {"pack/s1": []}}],
             score_fn=superbatch.score_decoded_chart_batch,
         )
     assert observed == [
         (2.0, pytest.approx(0.13), pytest.approx(1.5)),
         (2.0, pytest.approx(0.13), pytest.approx(1.5)),
-        (2.0, pytest.approx(0.13), pytest.approx(0.0)),
+        (2.0, pytest.approx(0.18), pytest.approx(0.0)),
     ]
+    assert sweep_per_chart == [(130.0, 1.5), (180.0, 0.0)]

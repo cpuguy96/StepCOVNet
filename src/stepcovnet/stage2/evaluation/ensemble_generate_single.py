@@ -550,12 +550,29 @@ def run_serial_fallback(
             if hold_lookahead_biomech.is_default_beam_config(row_beam_cfg)
             else row_beam_cfg
         )
-        row_bands_ctx = (
-            sampling.rate_control_bands_scope(str(rd["rate_control_bands"]))
-            if (rd is not None and "rate_control_bands" in rd)
-            else contextlib.nullcontext()
-        )
-        with row_bands_ctx:
+        with contextlib.ExitStack() as row_stack:
+            if rd is not None and "rate_control_bands" in rd:
+                row_stack.enter_context(
+                    sampling.rate_control_bands_scope(str(rd["rate_control_bands"]))
+                )
+            if rd is not None and "fourgram_rep_penalty" in rd:
+                row_stack.enter_context(
+                    sampling.fourgram_rep_guard_scope(
+                        penalty=float(rd["fourgram_rep_penalty"])
+                    )
+                )
+            if rd is not None and "fast_jack_max_ms" in rd:
+                ft_cur = sampling.get_active_fast_transition_guard()
+                row_stack.enter_context(
+                    sampling.fast_transition_guard_scope(
+                        fast_jack_penalty=ft_cur.fast_jack_penalty,
+                        fast_jump_overlap_penalty=ft_cur.fast_jump_overlap_penalty,
+                        max_dt_sec=(
+                            float(rd["fast_jack_max_ms"])
+                            / sampling.fourgram_guard.MS_PER_SEC
+                        ),
+                    )
+                )
             prep.results[orig_i] = generate_chart_ensemble_autoregressive(
                 loaded_models,
                 prep.chart_variants_per_chart[orig_i],

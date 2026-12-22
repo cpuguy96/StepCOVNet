@@ -69,6 +69,7 @@ _FLOAT_DECODING_FIELDS: tuple[str, ...] = (
     "crossover_penalty",
     "doublestep_penalty",
     "extreme_twist_penalty",
+    "fast_jack_max_ms",
     "fourgram_rep_penalty",
     "s1_hold_prior_alpha",
     "s1_hold_prior_center",
@@ -82,6 +83,7 @@ _FLOAT_DECODING_FIELDS: tuple[str, ...] = (
 )
 _FLOAT_DECODING_FALLBACKS: dict[str, float] = {
     "extreme_twist_penalty": 0.0,
+    "fast_jack_max_ms": float(sampling.DEFAULT_FAST_JACK_MAX_MS),
     "fourgram_rep_penalty": 0.0,
     "streak_penalty": float(sampling.DEFAULT_STREAK_PENALTY),
     "s1_jump_prior_alpha": float(sampling.DEFAULT_S1_JUMP_PRIOR_ALPHA),
@@ -225,11 +227,11 @@ class BatchStepTracker:
             else:
                 self.streak_panel[b] = -1
                 self.streak_len[b] = 0
+            if self.fourgram_buffers is not None:
+                self.fourgram_buffers[b].push(code)
         else:
             self.streak_panel[b] = -1
             self.streak_len[b] = 0
-        if self.fourgram_buffers is not None:
-            self.fourgram_buffers[b].push(code)
         self.synced_steps[b] += 1
 
     def short_hold_chain_counts(

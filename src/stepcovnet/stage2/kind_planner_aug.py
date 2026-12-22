@@ -14,7 +14,19 @@ COL_LOG_DT_PREV_B: int = 2
 COL_LOG_DT_NEXT_B: int = 3
 COL_LOG_DT_PREV_S: int = 4
 COL_LOG_DT_NEXT_S: int = 5
+COL_BEAT_PHASE: int = 6
+COL_SIN_BEAT_PHASE: int = 7
+COL_COS_BEAT_PHASE: int = 8
+COL_SIN_BAR_PHASE: int = 9
 COL_COS_BAR_PHASE: int = 10
+COL_SIN_PHRASE_PHASE: int = 11
+COL_COS_PHRASE_PHASE: int = 12
+_PHASE_PAIRS: tuple[tuple[int, int], ...] = (
+    (COL_SIN_BEAT_PHASE, COL_COS_BEAT_PHASE),
+    (COL_SIN_BAR_PHASE, COL_COS_BAR_PHASE),
+    (COL_SIN_PHRASE_PHASE, COL_COS_PHRASE_PHASE),
+)
+TWO_PI: float = 2.0 * math.pi
 
 DT_BEAT_CLIP: float = 8.0
 DT_BEAT_LOG_SCALE: float = 4.0
@@ -66,7 +78,21 @@ def _encode_dt_sec(dt_s: np.ndarray) -> np.ndarray:
 
 
 def _decode_dt_beat(col_val: np.ndarray) -> np.ndarray:
-    return np.maximum(col_val * DT_BEAT_CLIP, 0.0)
+    """Decode unclipped beat-delta from log rhythm columns 2/3."""
+    return np.maximum(np.expm1(col_val * DT_LOG_DIV), 0.0) / DT_BEAT_LOG_SCALE
+
+
+def _normalize_interpolated_phases(row: np.ndarray) -> None:
+    """Project averaged (sin, cos) cyclic phase columns back onto the unit circle."""
+    for sin_col, cos_col in _PHASE_PAIRS:
+        s_val = float(row[sin_col])
+        c_val = float(row[cos_col])
+        norm = math.hypot(s_val, c_val)
+        if norm > MIN_EPS:
+            row[sin_col] = s_val / norm
+            row[cos_col] = c_val / norm
+    angle = math.atan2(float(row[COL_SIN_BEAT_PHASE]), float(row[COL_COS_BEAT_PHASE]))
+    row[COL_BEAT_PHASE] = (angle / TWO_PI) % 1.0
 
 
 def _encode_dt_beat(dt_b: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -132,8 +158,8 @@ def apply_s1_grid_augmentation(
         if bool(np.all(drop_mask)):
             drop_mask[0] = False
         if bool(np.any(drop_mask)):
-            dt_prev_b = _decode_dt_beat(cur_r[:, COL_DT_PREV_B])
-            dt_next_b = _decode_dt_beat(cur_r[:, COL_DT_NEXT_B])
+            dt_prev_b = _decode_dt_beat(cur_r[:, COL_LOG_DT_PREV_B])
+            dt_next_b = _decode_dt_beat(cur_r[:, COL_LOG_DT_NEXT_B])
             dt_prev_s = _decode_dt_sec(cur_r[:, COL_LOG_DT_PREV_S])
             dt_next_s = _decode_dt_sec(cur_r[:, COL_LOG_DT_NEXT_S])
             keep_idx = np.flatnonzero(~drop_mask)
@@ -166,7 +192,9 @@ def apply_s1_grid_augmentation(
     n = int(cur_r.shape[0])
     if insert_prob > 0.0 and n > 1 and n < max_len:
         budget = max_len - n
-        ins_gaps = np.flatnonzero(rng.random(n - 1) < float(insert_prob))
+        ins_gaps = np.flatnonzero(
+            (cur_h[:-1] <= 0.0) & (rng.random(n - 1) < float(insert_prob))
+        )
         if ins_gaps.size > budget:
             ins_gaps = ins_gaps[:budget]
         if ins_gaps.size > 0:
@@ -182,8 +210,8 @@ def apply_s1_grid_augmentation(
                 if cur_s is not None
                 else None
             )
-            dt_pb = _decode_dt_beat(cur_r[:, COL_DT_PREV_B])
-            dt_nb = _decode_dt_beat(cur_r[:, COL_DT_NEXT_B])
+            dt_pb = _decode_dt_beat(cur_r[:, COL_LOG_DT_PREV_B])
+            dt_nb = _decode_dt_beat(cur_r[:, COL_LOG_DT_NEXT_B])
             dt_ps = _decode_dt_sec(cur_r[:, COL_LOG_DT_PREV_S])
             dt_ns = _decode_dt_sec(cur_r[:, COL_LOG_DT_NEXT_S])
             out_pb = np.empty(new_n, dtype=np.float32)
@@ -214,6 +242,7 @@ def apply_s1_grid_augmentation(
                     out_ns[dst] = left_s
                     dst += 1
                     r_out[dst] = HALF_SCALE * (cur_r[src] + cur_r[src + 1])
+                    _normalize_interpolated_phases(r_out[dst])
                     m_out[dst] = cur_m[src]
                     k_out[dst] = 0
                     h_out[dst] = 0.0
@@ -238,16 +267,15 @@ def apply_s1_grid_augmentation(
             )
 
     if dt_jitter_sec > 0.0:
-        dt_pb = _decode_dt_beat(cur_r[:, COL_DT_PREV_B])
-        dt_nb = _decode_dt_beat(cur_r[:, COL_DT_NEXT_B])
+        dt_pb = _decode_dt_beat(cur_r[:, COL_LOG_DT_PREV_B])
+        dt_nb = _decode_dt_beat(cur_r[:, COL_LOG_DT_NEXT_B])
         dt_ps = _decode_dt_sec(cur_r[:, COL_LOG_DT_PREV_S])
         dt_ns = _decode_dt_sec(cur_r[:, COL_LOG_DT_NEXT_S])
-        j_prev = rng.normal(0.0, float(dt_jitter_sec), size=cur_r.shape[0]).astype(
-            np.float32
-        )
-        j_next = rng.normal(0.0, float(dt_jitter_sec), size=cur_r.shape[0]).astype(
-            np.float32
-        )
+        gap_noise = rng.normal(
+            0.0, float(dt_jitter_sec), size=cur_r.shape[0] + 1
+        ).astype(np.float32)
+        j_prev = gap_noise[:-1]
+        j_next = gap_noise[1:]
         new_ps = np.maximum(dt_ps + j_prev, 0.0)
         new_ns = np.maximum(dt_ns + j_next, 0.0)
         scale_p = np.where(dt_ps > MIN_EPS, new_ps / np.maximum(dt_ps, MIN_EPS), 1.0)

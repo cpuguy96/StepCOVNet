@@ -47,6 +47,14 @@ def aggregate_subset_stats(
     }
 
 
+def _finite_percentile_and_median(values: list[float]) -> tuple[float, float]:
+    arr = np.asarray(values, dtype=np.float64)
+    if not bool(np.any(np.isfinite(arr))):
+        return 0.0, 0.0
+    finite = arr[np.isfinite(arr)]
+    return float(np.nanpercentile(finite, 10)), float(np.nanmedian(finite))
+
+
 def _mean_rate(records: list[dict[str, Any]], key: str) -> float:
     return float(np.mean([float(r.get(key, 0.0)) for r in records])) if records else 0.0
 
@@ -181,8 +189,8 @@ def aggregate_mode_results(
         "gt_footswitch_rate": _mean_rate(chart_records, "gt_footswitch_rate"),
         "fourgram_uniqueness": _mean_rate(chart_records, "fourgram_uniqueness"),
         "gt_fourgram_uniqueness": _mean_rate(chart_records, "gt_fourgram_uniqueness"),
-        "roll_count": sum(int(r.get("roll_count", 0)) for r in chart_records),
-        "gt_roll_count": sum(int(r.get("gt_roll_count", 0)) for r in chart_records),
+        "spin_count": sum(int(r.get("spin_count", 0)) for r in chart_records),
+        "gt_spin_count": sum(int(r.get("gt_spin_count", 0)) for r in chart_records),
         "panel_entropy": _mean_rate(chart_records, "panel_entropy"),
         "gt_panel_entropy": _mean_rate(chart_records, "gt_panel_entropy"),
         "max_same_panel_streak": (
@@ -244,23 +252,21 @@ def aggregate_mode_results(
         s_score_dict = scoring.compute_e2e_score(payload)
         item_jumps = [float(r.get("jump_rate", 0.0)) for r in items]
         song_jump_rates.append(float(payload["jump_rate"]))
+        item_p10, item_med = _finite_percentile_and_median(item_jumps)
         song_entry = {
             **stats,
             "arrow_dist_match": s_arrow_jsd,
             "style_match": float(s_score_dict["style_match"]),
             "e2e_score": float(s_score_dict["e2e_score"]),
-            "jump_rate_p10": float(np.percentile(item_jumps, 10)),
-            "jump_rate_median": float(np.median(item_jumps)),
+            "jump_rate_p10": item_p10,
+            "jump_rate_median": item_med,
         }
         per_song[song_key] = song_entry
         song_rows.append({"song_key": song_key, **song_entry})
 
-    summary["jump_rate_p10"] = (
-        float(np.percentile(song_jump_rates, 10)) if song_jump_rates else 0.0
-    )
-    summary["jump_rate_median"] = (
-        float(np.median(song_jump_rates)) if song_jump_rates else 0.0
-    )
+    p10_all, med_all = _finite_percentile_and_median(song_jump_rates)
+    summary["jump_rate_p10"] = p10_all
+    summary["jump_rate_median"] = med_all
 
     song_rows.sort(
         key=lambda row: (
