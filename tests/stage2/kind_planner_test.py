@@ -880,6 +880,10 @@ def test_apply_s2a_kind_marginal_pool_linear_vs_geo_and_batched_parity() -> None
     np.testing.assert_allclose(lin_same[legal], raw[legal], atol=1e-5)
     with pytest.raises(ValueError, match="s2a_kind_pool_mode"):
         sampling.validate_s2a_pool_mode("harmonic")
+    with pytest.raises(ValueError, match="s2a_kind_pool_weight"):
+        sampling.apply_s2a_kind_marginal_pool(raw, post, 0, weight=1.5)
+    with pytest.raises(ValueError, match="s2a_kind_pool_weight"):
+        sampling.apply_s2a_kind_marginal_pool(raw, post, 0, weight=-0.1)
 
     # 5. Single vs batched parity across ["linear", "geo"]
     chart_dummy = types.SimpleNamespace(

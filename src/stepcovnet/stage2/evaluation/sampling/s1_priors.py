@@ -537,10 +537,9 @@ def apply_s2a_kind_marginal_pool(
         Logit array with calibrated kind-marginal pooling applied.
     """
     mode = validate_s2a_pool_mode(pool_mode)
-    w = float(weight)
+    w = validate_s2a_pool_weight(weight)
     if (
         stage2a_posteriors is None
-        or not math.isfinite(w)
         or w <= 0.0
         or t_idx < 0
         or t_idx >= int(stage2a_posteriors.shape[0])

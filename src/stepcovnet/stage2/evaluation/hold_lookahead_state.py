@@ -371,8 +371,6 @@ def beam_row_decoding_params(
     hold_chain_penalty: float,
     crossover_penalty: float,
     doublestep_penalty: float,
-    extreme_twist_penalty: float = 0.0,
-    facing_state: sampling.TorsoFacingState | playability.BioMechState | None = None,
     s1_hold_prior_alpha: float,
     s1_hold_prior_center: float,
     note_kind_temperature: float,
@@ -381,8 +379,6 @@ def beam_row_decoding_params(
     s1_hold_end_center: float = sampling.DEFAULT_S1_HOLD_END_CENTER,
     s1_jump_prior_alpha: float = sampling.DEFAULT_S1_JUMP_PRIOR_ALPHA,
     s1_jump_prior_center: float = sampling.DEFAULT_S1_JUMP_PRIOR_CENTER,
-    s2a_kind_pool_weight: float = sampling.DEFAULT_S2A_POOL_WEIGHT,
-    s2a_kind_pool_mode: str = sampling.DEFAULT_S2A_POOL_MODE,
     streak_penalty: float = sampling.DEFAULT_STREAK_PENALTY,
 ) -> tuple[
     float,

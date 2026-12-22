@@ -354,6 +354,8 @@ def generate_chart_ensemble_autoregressive(
                     hold_chain_penalty=hold_chain_penalty,
                     crossover_penalty=crossover_penalty,
                     doublestep_penalty=doublestep_penalty,
+                    extreme_twist_penalty=et_pen_val,
+                    facing_state=biomech_state,
                     s1_hold_prior_alpha=s1_hold_prior_alpha,
                     s1_hold_prior_center=s1_hold_prior_center,
                     note_kind_temperature=note_kind_temperature,

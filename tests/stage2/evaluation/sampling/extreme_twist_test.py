@@ -342,3 +342,92 @@ def test_extreme_twist_batched_parity_and_auto_tracking() -> None:
     assert tracker.biomech_states is not None
     assert len(tracker.biomech_states) == 1
     assert gen_lists[0] == [twist_code]
+
+
+def test_lookahead_biomech_advances_without_reward_and_single_forwards_twist() -> None:
+    from unittest import mock  # noqa: PLC0415
+
+    from stepcovnet.stage2.evaluation import (  # noqa: PLC0415
+        ensemble_generate_single,
+        ensemble_member,
+        hold_lookahead,
+        hold_lookahead_biomech,
+    )
+
+    cfg_zero = hold_lookahead_biomech.LookaheadBeamConfig(biomech_weight=0.0)
+    assert not cfg_zero.uses_biomech
+    # bio_state=None short-circuits cleanly
+    assert hold_lookahead_biomech.step_biomech_and_reward(
+        None, _code(left=1), beat=0.0, time_sec=0.0, cfg=cfg_zero
+    ) == (None, 0.0)
+    # Non-None bio_state must advance even when biomech_weight == 0.0 (extreme_twist rollout)
+    init_bs = playability.BioMechState()
+    nxt_bs, reward = hold_lookahead_biomech.step_biomech_and_reward(
+        init_bs, _code(left=1), beat=0.0, time_sec=0.0, cfg=cfg_zero
+    )
+    expected_bs, _ = playability.step_biomech_transition(
+        init_bs, _code(left=1), beat=0.0, time_sec=0.0
+    )
+    assert nxt_bs == expected_bs
+    assert reward == 0.0
+
+    # Verify generate_chart_ensemble_autoregressive forwards extreme_twist_penalty & facing_state
+    dummy_chart = types.SimpleNamespace(
+        n_steps=2,
+        difficulty="challenge",
+        beats=np.array([0.0, 1.0], dtype=np.float64),
+        times_sec=np.array([0.0, 0.5], dtype=np.float64),
+        delta_beat_next=np.array([1.0, 1.0], dtype=np.float64),
+        s1_hold_start_probs=None,
+        s1_hold_end_probs=None,
+        s1_jump_probs=None,
+        stage2a_posteriors=None,
+    )
+    import torch  # noqa: PLC0415
+
+    raw_logits = np.zeros((constants.N_ARROW_CLASSES,), dtype=np.float32)
+    raw_logits[_code(left=1)] = 3.0
+    seen_calls: list[tuple[float, object]] = []
+
+    def _capture_lookahead(*_a: object, **kw: object) -> int | None:
+        seen_calls.append(
+            (float(kw["extreme_twist_penalty"]), kw["facing_state"])  # type: ignore[arg-type]
+        )
+        return _code(left=1)
+
+    with (
+        mock.patch.object(
+            ensemble_member,
+            "init_ensemble_member_state",
+            return_value=object(),
+            autospec=True,
+        ),
+        mock.patch.object(
+            ensemble_member,
+            "step_ensemble_member_logits",
+            return_value=raw_logits,
+            autospec=True,
+        ),
+        mock.patch.object(
+            hold_lookahead,
+            "resolve_single_lookahead_choice",
+            side_effect=_capture_lookahead,
+            autospec=True,
+        ),
+    ):
+        ensemble_generate_single.generate_chart_ensemble_autoregressive(
+            [(torch.nn.Identity(), types.SimpleNamespace())],  # type: ignore[list-item]
+            [dummy_chart],  # type: ignore[list-item]
+            [1.0],
+            device=torch.device("cpu"),
+            greedy=True,
+            compile_step=False,
+            hold_lookahead=1,
+            mbr_beam=2,
+            extreme_twist_penalty=3.5,
+        )
+    assert len(seen_calls) == 2
+    assert seen_calls[0][0] == pytest.approx(3.5)
+    assert seen_calls[0][1] == playability.BioMechState()
+    assert seen_calls[1][0] == pytest.approx(3.5)
+    assert seen_calls[1][1] == expected_bs

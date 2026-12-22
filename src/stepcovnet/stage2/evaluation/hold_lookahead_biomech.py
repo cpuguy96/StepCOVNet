@@ -309,7 +309,15 @@ def step_biomech_and_reward(
 ) -> tuple[playability.BioMechState | None, float]:
     """Advance ``bio_state`` by ``action_code`` and return ``(next_state, R_bio)``."""
     if not cfg.uses_biomech:
-        return bio_state, 0.0
+        if bio_state is None:
+            return None, 0.0
+        nxt, _ = playability.step_biomech_transition(
+            bio_state,
+            action_code,
+            beat=beat,
+            time_sec=time_sec,
+        )
+        return nxt, 0.0
     cur = playability.BioMechState() if bio_state is None else bio_state
     nxt, trans = playability.step_biomech_transition(
         cur,
