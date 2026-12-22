@@ -223,3 +223,16 @@ def test_cli_write_baseline_and_ratchet_enforcement(capsys) -> None:
 
 def test_real_repo_pragma_baseline_passes() -> None:
     assert audit_pragma_hygiene.main([]) == 0
+
+
+def test_multiline_inline_body_header_is_rejected() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        root = pathlib.Path(tmp)
+        path = _write(
+            root,
+            "src/inline.py",
+            f"def f(\n    x: int,\n) -> int: return x  {_NOCOVER} - defensive-unreachable: nope\n",
+        )
+        findings = audit_pragma_hygiene.scan_file(path, "src/inline.py")
+        assert len(findings) == 1
+        assert findings[0].is_header_line is True

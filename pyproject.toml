@@ -100,7 +100,7 @@ markers = [
 # Coverage Configuration
 [tool.coverage.run]
 source_pkgs = ["stepcovnet"]
-source_dirs = ["scripts", "tools"]
+source_dirs = ["tools"]
 relative_files = true
 branch = true
 omit = ["*/__pycache__/*"]

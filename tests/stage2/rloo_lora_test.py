@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-import pathlib
-
 import pytest
 import torch
 from torch import nn
@@ -138,20 +136,9 @@ def test_lora_orbit_head_opt_in_and_disable_exact() -> None:
     assert torch.max(torch.abs(merged_logits - active)).item() < 1e-5
 
 
-def _load_train_selection_rloo_module():
-    import importlib.util
-
-    repo_root = pathlib.Path(__file__).resolve().parents[2]
-    script = repo_root / "scripts" / "train_selection_rloo.py"
-    spec = importlib.util.spec_from_file_location("train_selection_rloo_mod", script)
-    assert spec is not None and spec.loader is not None
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod
-
-
 def test_train_selection_rloo_step0_kl_zero_with_dropout() -> None:
-    mod = _load_train_selection_rloo_module()
+    from stepcovnet.stage2 import rloo_train_cli
+
     torch.manual_seed(0)
     m = k4_itgpt_model.K4StreamItgptSelectionModel(
         aux_dim=8,
@@ -176,7 +163,7 @@ def test_train_selection_rloo_step0_kl_zero_with_dropout() -> None:
     vm = torch.ones(2, 12, dtype=torch.bool)
     beats = torch.arange(12, dtype=torch.float64).unsqueeze(0).expand(2, 12) * 0.25
     times = beats * 0.5
-    st = mod.rloo_train_step(
+    st = rloo_train_cli.rloo_train_step(
         m,
         ads,
         prev_tokens=prev,
@@ -199,10 +186,10 @@ def test_train_selection_rloo_step0_kl_zero_with_dropout() -> None:
 
 def test_train_selection_rloo_cli_blocks_blind_ood() -> None:
     from stepcovnet.e2e_eval import ood_firewall
+    from stepcovnet.stage2 import rloo_train_cli
 
-    mod = _load_train_selection_rloo_module()
     with pytest.raises(ood_firewall.BlindOODFirewallError, match="Blind OOD firewall"):
-        mod.main(
+        rloo_train_cli.main(
             [
                 "--config",
                 "data/ood_multigenre/cfg.json",

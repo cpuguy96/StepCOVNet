@@ -37,28 +37,6 @@ _FORBIDDEN_STDLIB_FROM_IMPORTS: frozenset[str] = frozenset(
 )
 
 
-# Temporary allowlist for legacy thick scripts pending Wave 0B cleanup.
-_PENDING_THICK_SCRIPTS: frozenset[str] = frozenset(
-    {
-        "audit_generated_charts.py",
-        "build_training_index.py",
-        "build_training_index_subset.py",
-        "cache_phase3_distill_targets.py",
-        "check_chart_validity.py",
-        "colab_e2e_eval_job.py",
-        "colab_extract_job.py",
-        "diagnose_zero_training.py",
-        "eval_adversarial_invariance.py",
-        "extract_struct_bar_features.py",
-        "mine_e2e_forensics.py",
-        "run_logit_sandbox.py",
-        "train_kind_planner.py",
-        "train_selection_meta_stacker.py",
-        "train_selection_rloo.py",
-    }
-)
-
-
 def _is_sys_path_mutation(stmt: ast.stmt) -> bool:
     """Return True if ``stmt`` is a ``sys.path.insert/append(...)`` call."""
     return (
@@ -124,12 +102,8 @@ def _is_allowed_thin_launcher_stmt(stmt: ast.stmt, *, is_first: bool) -> bool:
 def test_scripts_are_thin_launchers() -> None:
     """Enforce every ``scripts/*.py`` file is a thin launcher (<=25 lines, no defs)."""
     scripts_dir = _REPO_ROOT / "scripts"
-    seen_scripts: set[str] = set()
     violations: list[str] = []
     for path in sorted(scripts_dir.glob("*.py")):
-        seen_scripts.add(path.name)
-        if path.name in _PENDING_THICK_SCRIPTS:
-            continue
         source = path.read_text(encoding="utf-8")
         lines = source.splitlines()
         rel = path.relative_to(_REPO_ROOT).as_posix()
@@ -148,13 +122,8 @@ def test_scripts_are_thin_launchers() -> None:
                     f"{type(stmt).__name__} in thin launcher"
                 )
 
-    stale_allowlist = sorted(_PENDING_THICK_SCRIPTS - seen_scripts)
     assert not violations, "Non-thin scripts found under scripts/:\n" + "\n".join(
         violations
-    )
-    assert not stale_allowlist, (
-        "Remove deleted scripts from _PENDING_THICK_SCRIPTS:\n"
-        + "\n".join(stale_allowlist)
     )
 
 

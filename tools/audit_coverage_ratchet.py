@@ -203,6 +203,17 @@ def evaluate_ratchet(
     Returns:
         Evaluated ``RatchetReport``.
     """
+    if not files:
+        return RatchetReport(
+            lines_valid=0,
+            lines_covered=0,
+            branches_valid=0,
+            branches_covered=0,
+            global_pct=0.0,
+            global_min_pct=config.global_min_pct,
+            locked_checked=0,
+            failures=["coverage.xml contained 0 class entries."],
+        )
     lines_valid = sum(f.lines_valid for f in files.values())
     lines_covered = sum(f.lines_covered for f in files.values())
     branches_valid = sum(f.branches_valid for f in files.values())

@@ -89,10 +89,17 @@ def _def_header_lines(source: str) -> set[int]:
         Set of line numbers spanning function and class header lines.
     """
     header_lines: set[int] = set()
+    source_lines = source.splitlines()
     tree = ast.parse(source)
     for node in ast.walk(tree):
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-            end_line = max(node.lineno, node.body[0].lineno - 1)
+            body_stmt = node.body[0]
+            if body_stmt.lineno == node.lineno:
+                end_line = node.lineno
+            elif ":" in source_lines[body_stmt.lineno - 1][: body_stmt.col_offset]:
+                end_line = body_stmt.lineno
+            else:
+                end_line = body_stmt.lineno - 1
             header_lines.update(range(node.lineno, end_line + 1))
     return header_lines
 

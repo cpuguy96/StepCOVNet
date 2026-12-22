@@ -1,5 +1,4 @@
 import dataclasses
-import importlib.util
 import pathlib
 import tempfile
 from unittest import mock
@@ -9,23 +8,14 @@ import pytest
 import soundfile as sf
 
 from stepcovnet import beat_tracking
-from stepcovnet.e2e_eval import adversarial_audio, dataset, runner, types
+from stepcovnet.e2e_eval import (
+    adversarial_audio,
+    adversarial_audio_cli,
+    dataset,
+    runner,
+    types,
+)
 from stepcovnet.generator import preset_loading, presets
-
-
-def _load_eval_script():
-    script_path = (
-        pathlib.Path(__file__).resolve().parents[2]
-        / "scripts"
-        / "eval_adversarial_invariance.py"
-    )
-    spec = importlib.util.spec_from_file_location(
-        "eval_adversarial_invariance", script_path
-    )
-    assert spec is not None and spec.loader is not None
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod
 
 
 def _make_song(
@@ -461,7 +451,6 @@ def _fake_gate_report() -> dict[str, object]:
 
 
 def test_cli_main_forwards_preset_decoding_config() -> None:
-    mod = _load_eval_script()
     songs, _audio = adversarial_audio.build_synthetic_canary_songs(
         1, clip_sec=0.5, sample_rate=22050
     )
@@ -521,7 +510,7 @@ def test_cli_main_forwards_preset_decoding_config() -> None:
             autospec=True,
         ),
     ):
-        rc = mod.main(
+        rc = adversarial_audio_cli.main(
             [
                 "--training-index",
                 "data/final_data/training_index.json",
@@ -563,12 +552,11 @@ def test_cli_main_forwards_preset_decoding_config() -> None:
 
 
 def test_cli_rejects_explicit_positive_clip_sec_and_supports_cache_opt_in() -> None:
-    mod = _load_eval_script()
     songs, _audio = adversarial_audio.build_synthetic_canary_songs(
         1, clip_sec=0.5, sample_rate=22050
     )
     with pytest.raises(ValueError, match="clip-sec"):
-        mod.main(
+        adversarial_audio_cli.main(
             [
                 "--training-index",
                 "data/final_data/training_index.json",
@@ -611,7 +599,7 @@ def test_cli_rejects_explicit_positive_clip_sec_and_supports_cache_opt_in() -> N
         ),
         pytest.warns(UserWarning, match="selection_fast_jack_penalty"),
     ):
-        rc = mod.main(
+        rc = adversarial_audio_cli.main(
             [
                 "--training-index",
                 "data/final_data/training_index.json",
@@ -625,10 +613,9 @@ def test_cli_rejects_explicit_positive_clip_sec_and_supports_cache_opt_in() -> N
 
 
 def test_build_preset_decoding_config_warns_non_default_and_rejects_unknown() -> None:
-    mod = _load_eval_script()
     champion = presets.load_preset("champion")
     with pytest.warns(UserWarning, match="selection_fast_jump_overlap_penalty"):
-        mod._build_preset_decoding_config(champion, seed=7)
+        adversarial_audio_cli.build_preset_decoding_config(champion, seed=7)
     bad = dataclasses.replace(
         champion,
         stage2=dataclasses.replace(
@@ -637,7 +624,7 @@ def test_build_preset_decoding_config_warns_non_default_and_rejects_unknown() ->
         ),
     )
     with pytest.raises(ValueError, match="totally_unknown_knob"):
-        mod._build_preset_decoding_config(bad, seed=7)
+        adversarial_audio_cli.build_preset_decoding_config(bad, seed=7)
 
 
 @pytest.mark.parametrize("bad_clip", [-1.0, float("nan"), float("inf")])
@@ -647,11 +634,10 @@ def test_adversarial_clip_sec_rejects_nonfinite_and_negative(bad_clip: float) ->
         adversarial_audio.run_adversarial_invariance_gate(
             songs, audio_by_song=amap, dry_run=True, clip_sec=bad_clip
         )
-    mod = _load_eval_script()
     with pytest.raises(ValueError, match="clip-sec"):
-        mod.main(["--dry-run", "--clip-sec", str(bad_clip)])
+        adversarial_audio_cli.main(["--dry-run", "--clip-sec", str(bad_clip)])
     with pytest.raises(ValueError, match="clip-sec"):
-        mod.main(
+        adversarial_audio_cli.main(
             [
                 "--training-index",
                 "data/final_data/training_index.json",

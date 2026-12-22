@@ -183,3 +183,12 @@ def test_cli_missing_xml_pass_and_fail(capsys) -> None:
         err = capsys.readouterr().err
         assert "[COVERAGE-RATCHET FAILURE]" in err
         assert "missed lines [2]" in err
+
+        empty_xml = _write_xml(root / "empty.xml", "")
+        assert (
+            audit_coverage_ratchet.main(
+                ["--coverage-xml", str(empty_xml), "--config", str(cfg_path)]
+            )
+            == 1
+        )
+        assert "0 class entries" in capsys.readouterr().err

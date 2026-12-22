@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import pathlib
 import unittest
 
 import numpy as np
@@ -481,20 +480,13 @@ class MetaStackerTrainingTest(unittest.TestCase):
 
     def test_train_selection_meta_stacker_cli_exposes_stage1_jitter_flags(self) -> None:
         import contextlib
-        import importlib.util
         import io
 
-        repo_root = pathlib.Path(__file__).resolve().parents[2]
-        script = repo_root / "scripts" / "train_selection_meta_stacker.py"
-        spec = importlib.util.spec_from_file_location(
-            "train_selection_meta_stacker_cli_mod", script
-        )
-        assert spec is not None and spec.loader is not None
-        mod = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(mod)
+        from stepcovnet.stacking import meta_stacker_train_cli
+
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf), self.assertRaises(SystemExit) as exc:
-            mod.main(["--help"])
+            meta_stacker_train_cli.main(["--help"])
         self.assertEqual(exc.exception.code, 0)
         help_text = buf.getvalue()
         for flag in (
