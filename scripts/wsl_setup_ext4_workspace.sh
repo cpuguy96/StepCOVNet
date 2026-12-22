@@ -132,6 +132,11 @@ EOF
 fi
 
 git -C "$DEST_ABS" config core.hookspath scripts/git_hooks
+if [[ "$SRC_ABS" != "$DEST_ABS" && -e "$SRC_ABS/.git" ]]; then
+  git -C "$SRC_ABS" config core.hookspath scripts/git_hooks
+  git -C "$DEST_ABS" config stepcovnet.mirrorRepo "$SRC_ABS"
+  git -C "$SRC_ABS" config stepcovnet.mirrorRepo "$DEST_ABS"
+fi
 
 if [[ "$NO_ENV" -eq 0 ]]; then
   if [[ "$REPOINT_ONLY" -eq 1 && -x "$STEPCOVNET_WSL_PYTHON" ]]; then
@@ -145,7 +150,7 @@ if [[ "$NO_ENV" -eq 0 ]]; then
 fi
 
 _fs_type="$(stat -f -c '%T' "$DEST_ABS" 2>/dev/null || echo unknown)"
-_win_unc="\\\\wsl\$\\${WSL_DISTRO_NAME:-Ubuntu}${DEST_ABS//\//\\}"
+_win_unc="\\\\wsl.localhost\\${WSL_DISTRO_NAME:-Ubuntu}${DEST_ABS//\//\\}"
 echo "Workspace: $DEST_ABS (fs: $_fs_type)"
 if [[ "$NO_ENV" -eq 0 && -x "$STEPCOVNET_WSL_PYTHON" ]]; then
   "$STEPCOVNET_WSL_PYTHON" -c "import stepcovnet; print('stepcovnet:', stepcovnet.__file__)"

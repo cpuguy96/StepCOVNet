@@ -12,8 +12,10 @@ from stepcovnet.slot48 import constants, dataset_cache, dataset_charts, features
 shutil = dataset_cache.shutil
 
 # Public constants & cache/chart symbols re-exported from cohesive siblings.
+BEAT_CACHE_MAX_GIB_ENV_VAR = dataset_cache.BEAT_CACHE_MAX_GIB_ENV_VAR
 CONSTRAINED_RAM_GIB = dataset_cache.CONSTRAINED_RAM_GIB
 CONSTRAINED_RAM_MAX_SONGS = dataset_cache.CONSTRAINED_RAM_MAX_SONGS
+DEFAULT_BEAT_CACHE_MAX_GIB = dataset_cache.DEFAULT_BEAT_CACHE_MAX_GIB
 HIGH_RAM_RESIDENT_GIB = dataset_cache.HIGH_RAM_RESIDENT_GIB
 MIN_BEAT_CACHE_FREE_BYTES = dataset_cache.MIN_BEAT_CACHE_FREE_BYTES
 DdclChart = dataset_cache.DdclChart
@@ -206,8 +208,10 @@ def sample_train_batch(
 
 
 __all__ = [
+    "BEAT_CACHE_MAX_GIB_ENV_VAR",
     "CONSTRAINED_RAM_GIB",
     "CONSTRAINED_RAM_MAX_SONGS",
+    "DEFAULT_BEAT_CACHE_MAX_GIB",
     "DdclChart",
     "HIGH_RAM_RESIDENT_GIB",
     "LazyMertBeatCache",

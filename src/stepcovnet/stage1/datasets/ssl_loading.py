@@ -8,12 +8,12 @@ import hashlib
 import os
 import pathlib
 import re
-import shutil
 import threading
 from collections.abc import Callable, Sequence
 
 import numpy as np
 
+from stepcovnet.core import disk_cache
 from stepcovnet.dataset_prep import training_index
 from stepcovnet.slot48 import constants as ddcl_constants
 from stepcovnet.slot48 import dataset_cache as ddcl_dataset_cache
@@ -222,6 +222,7 @@ def _make_lazy_dual_ssl_loader(
                     and cached.shape[1] == n_frames
                     and cached.dtype == expected_dtype
                 ):
+                    disk_cache.touch_cache_hit(ssd_path)
                     if keep_in_ram:
                         ddcl_dataset_cache.advise_file_dontneed(ssd_path)
                     return cached
@@ -262,9 +263,16 @@ def _make_lazy_dual_ssl_loader(
             tmp_path: pathlib.Path | None = None
             try:
                 ssd_path.parent.mkdir(parents=True, exist_ok=True)
-                free_bytes = shutil.disk_usage(ssd_path.parent).free
-                if free_bytes >= ddcl_dataset_cache.MIN_BEAT_CACHE_FREE_BYTES + int(
-                    tensor.nbytes
+                max_cache_bytes = disk_cache.resolve_cache_max_bytes(
+                    ddcl_dataset_cache.BEAT_CACHE_MAX_GIB_ENV_VAR,
+                    ddcl_dataset_cache.DEFAULT_BEAT_CACHE_MAX_GIB,
+                )
+                if disk_cache.can_write_to_cache(
+                    ssd_path.parent,
+                    int(tensor.nbytes),
+                    min_free_bytes=ddcl_dataset_cache.MIN_BEAT_CACHE_FREE_BYTES,
+                    max_bytes=max_cache_bytes,
+                    suffixes=(".npy",),
                 ):
                     tmp_path = ssd_path.with_name(
                         f".{ssd_path.name}.{os.getpid()}.{threading.get_ident()}.tmp.npy"
@@ -272,6 +280,11 @@ def _make_lazy_dual_ssl_loader(
                     with tmp_path.open("wb") as handle:
                         np.save(handle, tensor)
                     tmp_path.replace(ssd_path)
+                    disk_cache.record_cache_write(
+                        ssd_path.parent,
+                        disk_cache.safe_file_size(ssd_path) or int(tensor.nbytes),
+                        suffixes=(".npy",),
+                    )
                     wrote_ssd = True
             except OSError:
                 if tmp_path is not None:

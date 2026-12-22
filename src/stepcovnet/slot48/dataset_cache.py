@@ -18,6 +18,7 @@ from typing import Any
 import numpy as np
 
 from stepcovnet import runtime
+from stepcovnet.core import disk_cache
 from stepcovnet.dataset_prep import models as prep_models
 from stepcovnet.dataset_prep import training_index
 from stepcovnet.slot48 import constants, features
@@ -494,6 +495,8 @@ def resolve_data_root(dataset_config: config.DdclDatasetConfig) -> str:
 
 
 MIN_BEAT_CACHE_FREE_BYTES = 15 * 1024 * 1024 * 1024
+BEAT_CACHE_MAX_GIB_ENV_VAR = disk_cache.BEAT_MERT_CACHE_MAX_GIB_ENV_VAR
+DEFAULT_BEAT_CACHE_MAX_GIB = disk_cache.DEFAULT_BEAT_MERT_CACHE_MAX_GIB
 CONSTRAINED_RAM_GIB = 20.0
 CONSTRAINED_RAM_MAX_SONGS = 64
 HIGH_RAM_RESIDENT_GIB = 40.0
@@ -537,25 +540,36 @@ def resolve_beat_mert_cache_dir() -> pathlib.Path | None:
 
     Returns an existing populated cache directory even when free disk space is
     below ``MIN_BEAT_CACHE_FREE_BYTES`` so reused sessions keep read hits while
-    per-file write guards prevent additional disk growth.
+    per-file write guards prevent additional disk growth. Also prunes stale
+    entries exceeding ``STEPCOVNET_BEAT_MERT_CACHE_MAX_GIB`` once on startup.
     """
     if (
         os.environ.get("STEPCOVNET_BEAT_MERT_CACHE", "").strip() == "0"
         or os.environ.get("STEPCOVNET_WSL_EXT4_MERT_CACHE", "").strip() == "0"
     ):
         return None
+    max_bytes = disk_cache.resolve_cache_max_bytes(
+        BEAT_CACHE_MAX_GIB_ENV_VAR, DEFAULT_BEAT_CACHE_MAX_GIB
+    )
     for env_key in ("STEPCOVNET_BEAT_MERT_CACHE_DIR", "STEPCOVNET_EXT4_MERT_CACHE_DIR"):
         override = os.environ.get(env_key, "").strip()
         if override:
-            return pathlib.Path(override)
+            override_dir = pathlib.Path(override)
+            if override_dir.is_dir():
+                disk_cache.enforce_disk_cache_budget(
+                    override_dir, max_bytes=max_bytes, suffixes=(".npy",)
+                )
+            return override_dir
     if os.name != "posix":
         return None
-    xdg = os.environ.get("XDG_CACHE_HOME", "").strip()
-    cache_root = pathlib.Path(xdg) if xdg else (pathlib.Path.home() / ".cache")
+    cache_root = disk_cache.resolve_xdg_cache_dir()
     if features.is_windows_drvfs_path(cache_root):
         return None
     cache_dir = cache_root / "stepcovnet" / "mert_beats_cache" / "v1"
     if cache_dir.is_dir():
+        disk_cache.enforce_disk_cache_budget(
+            cache_dir, max_bytes=max_bytes, suffixes=(".npy",)
+        )
         with contextlib.suppress(OSError):
             if any(cache_dir.glob("*.npy")):
                 return cache_dir
@@ -783,6 +797,7 @@ def make_lazy_song_loader(
                     and cached.shape[1] == n_frames
                     and cached.dtype == expected_dtype
                 ):
+                    disk_cache.touch_cache_hit(ssd_path)
                     if keep_in_ram:
                         advise_file_dontneed(ssd_path)
                     return cached
@@ -806,14 +821,27 @@ def make_lazy_song_loader(
             tmp_path: pathlib.Path | None = None
             try:
                 ssd_path.parent.mkdir(parents=True, exist_ok=True)
-                free_bytes = shutil.disk_usage(ssd_path.parent).free
-                if free_bytes >= MIN_BEAT_CACHE_FREE_BYTES + int(tensor.nbytes):
+                max_cache_bytes = disk_cache.resolve_cache_max_bytes(
+                    BEAT_CACHE_MAX_GIB_ENV_VAR, DEFAULT_BEAT_CACHE_MAX_GIB
+                )
+                if disk_cache.can_write_to_cache(
+                    ssd_path.parent,
+                    int(tensor.nbytes),
+                    min_free_bytes=MIN_BEAT_CACHE_FREE_BYTES,
+                    max_bytes=max_cache_bytes,
+                    suffixes=(".npy",),
+                ):
                     tmp_path = ssd_path.with_name(
                         f".{ssd_path.name}.{os.getpid()}.{threading.get_ident()}.tmp.npy"
                     )
                     with tmp_path.open("wb") as handle:
                         np.save(handle, tensor)
                     tmp_path.replace(ssd_path)
+                    disk_cache.record_cache_write(
+                        ssd_path.parent,
+                        disk_cache.safe_file_size(ssd_path) or int(tensor.nbytes),
+                        suffixes=(".npy",),
+                    )
                     if keep_in_ram:
                         advise_file_dontneed(ssd_path)
                         return tensor
@@ -896,8 +924,10 @@ def slice_or_pad_transient(arr: np.ndarray, n_beats: int) -> np.ndarray:
 
 
 __all__ = [
+    "BEAT_CACHE_MAX_GIB_ENV_VAR",
     "CONSTRAINED_RAM_GIB",
     "CONSTRAINED_RAM_MAX_SONGS",
+    "DEFAULT_BEAT_CACHE_MAX_GIB",
     "DdclChart",
     "HIGH_RAM_RESIDENT_GIB",
     "LazyMertBeatCache",

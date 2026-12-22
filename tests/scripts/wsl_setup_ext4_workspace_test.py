@@ -94,6 +94,21 @@ class WslSetupExt4WorkspaceTests(unittest.TestCase):
             )
             self.assertEqual(hooks_proc.stdout.strip(), "scripts/git_hooks")
 
+            dest_mirror = subprocess.run(
+                ["git", "-C", str(dest), "config", "--get", "stepcovnet.mirrorRepo"],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            src_mirror = subprocess.run(
+                ["git", "-C", str(src), "config", "--get", "stepcovnet.mirrorRepo"],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(dest_mirror.stdout.strip(), str(src.resolve()))
+            self.assertEqual(src_mirror.stdout.strip(), str(dest.resolve()))
+
             self.assertTrue((dest / "data").is_symlink())
             self.assertTrue((dest / "output").is_symlink())
             self.assertEqual((dest / "data").resolve(), (src / "data").resolve())

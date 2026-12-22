@@ -70,7 +70,11 @@ git clone https://github.com/cpuguy96/StepCOVNet.git "$HOME/StepCOVNet"
 cd "$HOME/StepCOVNet" && bash scripts/wsl_setup_ext4_workspace.sh
 ```
 
-`scripts/wsl_setup_ext4_workspace.sh` links any existing `data/`, `models/`, `models_wsl/`, `experiments/`, `output/`, and `callbacks/` dirs (keeping them hidden via `.git/info/exclude`), configures `core.hookspath`, sets up the WSL venv, and prints the `\\wsl$\...` path for your Windows IDE.
+`scripts/wsl_setup_ext4_workspace.sh` links any existing `data/`, `models/`, `models_wsl/`, `experiments/`, `output/`, `callbacks/`, `trained_models/`, and `training_data/` dirs (keeping them hidden via `.git/info/exclude`), configures `core.hookspath` and bidirectional local `stepcovnet.mirrorRepo` on both clones (so WSL `git commit` / `git merge` hooks `scripts/git_hooks/post-commit` and `post-merge` auto-fast-forward the clean peer clone without clobbering WIP), sets up the WSL venv, and prints the UNC path (`\\wsl.localhost\<Distro>\home\<user>\StepCOVNet`) for your Windows IDE.
+
+### Reclaiming WSL2 `ext4.vhdx` space on Windows `C:\`
+
+Deleting files inside WSL frees space in ext4 (`df -h /`) without shrinking `ext4.vhdx` on `C:\`. Before advising Windows compaction, measure live host state (`GetCompressedFileSize` for actual allocated bytes, root block device `dev=$(basename "$(findmnt -no SOURCE /)") && cat /sys/block/$dev/queue/discard_zeroes_data`, `wsl.exe --version`, `wsl.exe -l -v` for exact distro name, and `wsl.exe --help` for exact `--set-sparse` flags — some WSL versions require `--allow-unsafe`, others reject it). When `discard_zeroes_data=0`, never advise `diskpart compact vdisk` (it only compacts literal zero blocks and silently frees 0 GB on ext4); instead use the verified rebuild flow: confirm `C:` has enough free space for `backup.tar` (clear `pip`/`uv` caches if needed), ensure `[user]\ndefault=<user>` is in `/etc/wsl.conf`, `wsl --shutdown`, `wsl --export <Distro> <abs_backup.tar>`, verify exit 0 + `tar -tf <abs_backup.tar> >/dev/null` + expected size relative to `df -h /`, `wsl --unregister <Distro>`, `wsl --import <Distro> <new_dir> <abs_backup.tar> --version 2`, enable sparse per `wsl.exe --help`, verify `whoami` plus home/repo/venv intact, then delete `<abs_backup.tar>`.
 
 ## Placement & onset scripts
 

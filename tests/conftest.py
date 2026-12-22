@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import atexit
 import contextlib
 import os
+import pathlib
+import tempfile
 from collections.abc import Sequence
 
 import pytest
@@ -99,6 +102,25 @@ def pytest_collection_modifyitems(
 # os.execvp) when run outside wsl_gpu_env.sh. Tests only cover CPU code paths.
 os.environ.setdefault("STEPCOVNET_NO_WSL", "1")
 os.environ.setdefault("STEPCOVNET_WSL_GPU_ENV", "1")
+
+# Isolate disk caches (mert_beats_cache, selection_aux_cache, beat_hmm_cache)
+# into a per-process temp dir so pytest never pollutes ~/.cache/stepcovnet/,
+# even when the host explicitly exports XDG_CACHE_HOME=~/.cache or runs xdist.
+_existing_xdg = os.environ.get("XDG_CACHE_HOME", "").strip()
+_default_user_cache = (pathlib.Path.home() / ".cache").resolve(strict=False)
+_needs_xdg_isolation = (
+    not _existing_xdg
+    or pathlib.Path(_existing_xdg).expanduser().resolve(strict=False)
+    == _default_user_cache
+    or bool(os.environ.get("PYTEST_XDIST_WORKER"))
+)
+if _needs_xdg_isolation:
+    _PYTEST_XDG_CACHE_DIR = tempfile.TemporaryDirectory(
+        prefix="stepcovnet_pytest_cache_",
+        ignore_cleanup_errors=True,
+    )
+    atexit.register(_PYTEST_XDG_CACHE_DIR.cleanup)
+    os.environ["XDG_CACHE_HOME"] = _PYTEST_XDG_CACHE_DIR.name
 
 with contextlib.suppress(ImportError, RuntimeError):
     import torch

@@ -1,0 +1,74 @@
+#!/usr/bin/env bash
+# Optional local mirror sync hook (activated only when `git config stepcovnet.mirrorRepo` is set).
+# Safely fast-forwards a sibling ext4/Windows clone after commit/merge when its worktree is clean,
+# without ever clobbering uncommitted WIP or blocking CI/other machines where mirrorRepo is unset.
+set -euo pipefail
+
+if [[ "${STEPCOVNET_MIRROR_SYNCING:-0}" == "1" ]]; then
+  exit 0
+fi
+
+MIRROR="$(git config --get stepcovnet.mirrorRepo 2>/dev/null || true)"
+if [[ -z "$MIRROR" || ! -e "$MIRROR/.git" ]]; then
+  exit 0
+fi
+
+SRC="$(git rev-parse --show-toplevel 2>/dev/null || true)"
+if [[ -z "$SRC" ]]; then
+  exit 0
+fi
+
+SRC_REAL="$(realpath -m "$SRC" 2>/dev/null || printf '%s' "$SRC")"
+MIRROR_REAL="$(realpath -m "$MIRROR" 2>/dev/null || printf '%s' "$MIRROR")"
+if [[ "$SRC_REAL" == "$MIRROR_REAL" ]]; then
+  exit 0
+fi
+
+BRANCH="$(git symbolic-ref --short HEAD 2>/dev/null || true)"
+if [[ -z "$BRANCH" ]]; then
+  exit 0
+fi
+
+_sync_mirror() {
+  export STEPCOVNET_MIRROR_SYNCING=1
+  # Scrub inherited GIT_* env vars (e.g. GIT_INDEX_FILE from `git commit -a`/`<path>`
+  # or worktrees) so all git -C "$MIRROR" calls strictly target "$MIRROR".
+  local var
+  for var in $(git rev-parse --local-env-vars 2>/dev/null || true); do
+    unset "$var" || true
+  done
+
+  local mirror_git_dir
+  mirror_git_dir="$(git -C "$MIRROR" rev-parse --git-common-dir 2>/dev/null || true)"
+  if [[ -z "$mirror_git_dir" ]]; then
+    return 0
+  fi
+  if [[ "$mirror_git_dir" != /* ]]; then
+    mirror_git_dir="$MIRROR/$mirror_git_dir"
+  fi
+  local lock_file="${mirror_git_dir}/stepcovnet_mirror_sync.lock"
+  exec 9>"$lock_file" 2>/dev/null || return 0
+  if command -v flock >/dev/null 2>&1; then
+    flock -n 9 || return 0
+  fi
+
+  git -C "$MIRROR" fetch --quiet "$SRC" "+refs/heads/${BRANCH}:refs/remotes/local_mirror/${BRANCH}" 2>/dev/null || return 0
+  local mirror_branch
+  mirror_branch="$(git -C "$MIRROR" symbolic-ref --short HEAD 2>/dev/null || true)"
+  if [[ "$mirror_branch" != "$BRANCH" ]]; then
+    return 0
+  fi
+  local status_out
+  status_out="$(git -C "$MIRROR" status --porcelain 2>/dev/null)" || return 0
+  if [[ -n "$status_out" ]]; then
+    return 0
+  fi
+  git -C "$MIRROR" merge --ff-only --quiet "refs/remotes/local_mirror/${BRANCH}" 2>/dev/null || true
+}
+
+if [[ "${STEPCOVNET_MIRROR_SYNC_FOREGROUND:-0}" == "1" ]]; then
+  _sync_mirror
+else
+  (_sync_mirror </dev/null >/dev/null 2>&1 &)
+fi
+exit 0

@@ -1,0 +1,3 @@
+#!/usr/bin/env bash
+# Mirror sync after merge/pull via sibling post-commit hook.
+exec "$(dirname "$0")/post-commit" "$@"

@@ -1095,3 +1095,123 @@ def test_aux_disk_cache_and_core_remaining_branches(
             )
             is False
         )
+
+
+def test_save_cached_aux_prunes_stale_bundles_and_honors_xdg_cache_home(
+    tmp_path: pathlib.Path,
+) -> None:
+    import time
+
+    from stepcovnet.core import disk_cache
+
+    disk_cache.reset_dir_size_tracker()
+    xdg_dir = tmp_path / "xdg"
+    with mock.patch.dict(
+        os.environ,
+        {"XDG_CACHE_HOME": str(xdg_dir), aux_disk_cache.AUX_CACHE_ENV_VAR: ""},
+    ):
+        resolved = aux_disk_cache.resolve_cache_dir()
+    assert resolved == xdg_dir / "stepcovnet" / "selection_aux_cache" / "v1"
+
+    cache_dir = tmp_path / "budget_cache"
+    cache_dir.mkdir()
+    stale_pooled = cache_dir / "oldkey.pooled.npy"
+    stale_core = cache_dir / "oldkey.core.npz"
+    old_ts = time.time() - 3600
+    for stale in (stale_pooled, stale_core):
+        stale.write_bytes(b"x" * 16_384)
+        os.utime(stale, (old_ts, old_ts))
+
+    ds_cfg = config.SelectionDatasetConfig(
+        training_index_path="", audio_radius=2, audio_cache_dtype="float16"
+    )
+    fake_usage = types.SimpleNamespace(free=50 * _GIB)
+    # 8 KiB budget forces eviction of both 16 KiB stale files before saving new bundle.
+    budget_gib = str(8192 / float(1024**3))
+    with (
+        mock.patch.object(
+            aux_disk_cache.shutil, "disk_usage", return_value=fake_usage, autospec=True
+        ),
+        mock.patch.dict(
+            os.environ,
+            {aux_disk_cache.AUX_CACHE_MAX_GIB_ENV_VAR: budget_gib},
+        ),
+    ):
+        _core_saved, pooled_saved = aux_disk_cache.save_cached_aux(
+            cache_dir,
+            "newkey",
+            [_make_chart(8)],
+            ds_cfg,
+            motif_k=4,
+            need_pooled=True,
+        )
+    assert pooled_saved is True
+    assert not stale_pooled.exists()
+    assert not stale_core.exists()
+    assert (cache_dir / "newkey.pooled.npy").is_file()
+
+    # Oversized incoming pooled payload (> max_cache_bytes) must NOT wipe
+    # existing stale bundles only to skip writing itself.
+    keep_stale = cache_dir / "keep_me.pooled.npy"
+    keep_stale.write_bytes(b"z" * 4096)
+    os.utime(keep_stale, (old_ts, old_ts))
+    tiny_gib = str(32 / float(1024**3))
+    with (
+        mock.patch.object(
+            aux_disk_cache.shutil, "disk_usage", return_value=fake_usage, autospec=True
+        ),
+        mock.patch.dict(
+            os.environ,
+            {aux_disk_cache.AUX_CACHE_MAX_GIB_ENV_VAR: tiny_gib},
+        ),
+    ):
+        _, oversized_saved = aux_disk_cache.save_cached_aux(
+            cache_dir,
+            "too_big",
+            [_make_chart(8)],
+            ds_cfg,
+            motif_k=4,
+            need_pooled=True,
+        )
+    assert oversized_saved is False
+    assert keep_stale.exists()
+
+    # Core-only save + load hits core touch_cache_hit, need_pooled=False, and core-only budget prune.
+    core_only_dir = tmp_path / "core_only_cache"
+    core_only_dir.mkdir()
+    ds_core = config.SelectionDatasetConfig(
+        training_index_path="",
+        audio_feature_type="mert",
+        audio_radius=2,
+        audio_cache_dtype="float16",
+        use_mert_accent_input=True,
+    )
+    from stepcovnet.stage2 import motif as motif_mod
+
+    ch_core = _make_chart(8)
+    ch_core._mert_accent_cache = (
+        2,
+        np.zeros((8, motif_mod.MERT_ACCENT_DIM), dtype=np.float32),
+    )
+    with mock.patch.object(
+        aux_disk_cache.shutil, "disk_usage", return_value=fake_usage, autospec=True
+    ):
+        c_saved, p_saved = aux_disk_cache.save_cached_aux(
+            core_only_dir,
+            "corekey",
+            [ch_core],
+            ds_core,
+            motif_k=0,
+            need_pooled=False,
+        )
+    assert c_saved is True and p_saved is False
+    ch_core._mert_accent_cache = None
+    c_hit, p_hit = aux_disk_cache.try_load_cached_aux(
+        core_only_dir,
+        "corekey",
+        [ch_core],
+        ds_core,
+        motif_k=0,
+        need_pooled=False,
+    )
+    assert c_hit is True and p_hit is True

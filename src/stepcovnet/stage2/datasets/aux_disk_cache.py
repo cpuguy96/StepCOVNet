@@ -17,11 +17,15 @@ from typing import Any
 import numpy as np
 from numpy.lib import format as np_format
 
+from stepcovnet.core import disk_cache
 from stepcovnet.stage2 import config
 from stepcovnet.stage2.datasets import aux_disk_cache_core as _core
 from stepcovnet.stage2.datasets import chart as chart_mod
 
 AUX_CACHE_ENV_VAR = "STEPCOVNET_AUX_CACHE_DIR"
+AUX_CACHE_MAX_GIB_ENV_VAR = disk_cache.AUX_CACHE_MAX_GIB_ENV_VAR
+DEFAULT_AUX_CACHE_MAX_GIB = disk_cache.DEFAULT_AUX_CACHE_MAX_GIB
+_AUX_CACHE_SUFFIXES = (".core.npz", ".pooled.npy")
 POOLED_MMAP_ENV_VAR = "STEPCOVNET_POOLED_MMAP"
 POOLED_MMAP_PREWARM_ENV_VAR = "STEPCOVNET_POOLED_MMAP_PREWARM"
 POOLED_RAM_HEADROOM_GIB_ENV_VAR = "STEPCOVNET_POOLED_RAM_HEADROOM_GIB"
@@ -225,7 +229,7 @@ def _should_mmap_pooled(
 
 def _default_cache_dir() -> pathlib.Path:
     """Return the default user cache directory for Stage-2 aux artifacts."""
-    return pathlib.Path.home() / ".cache" / "stepcovnet" / "selection_aux_cache" / "v1"
+    return disk_cache.resolve_xdg_cache_dir("stepcovnet", "selection_aux_cache", "v1")
 
 
 def resolve_cache_dir() -> pathlib.Path | None:
@@ -396,6 +400,8 @@ def try_load_cached_aux(
         dataset_config,
         motif_k=motif_k,
     )
+    if core_hit:
+        disk_cache.touch_cache_hit(core_path)
     pooled_hit = True
     if need_pooled:
         pooled_path = cache_dir / f"{cache_key}.pooled.npy"
@@ -405,6 +411,8 @@ def try_load_cached_aux(
             dataset_config,
             force_mmap=force_mmap_pooled,
         )
+        if pooled_hit:
+            disk_cache.touch_cache_hit(pooled_path)
     return core_hit, pooled_hit
 
 
@@ -422,6 +430,9 @@ def save_cached_aux(
     r_key = int(dataset_config.audio_radius)
     step_counts = np.asarray([c.n_steps for c in charts], dtype=np.int64)
     core_path = cache_dir / f"{cache_key}.core.npz"
+    max_cache_bytes = disk_cache.resolve_cache_max_bytes(
+        AUX_CACHE_MAX_GIB_ENV_VAR, DEFAULT_AUX_CACHE_MAX_GIB
+    )
     core_saved = _core._save_core_bundle(
         core_path,
         cache_key,
@@ -430,6 +441,12 @@ def save_cached_aux(
         motif_k=motif_k,
         step_counts=step_counts,
     )
+    if core_saved:
+        disk_cache.record_cache_write(
+            cache_dir,
+            disk_cache.safe_file_size(core_path),
+            suffixes=_AUX_CACHE_SUFFIXES,
+        )
     pooled_saved = False
     pooled_path = cache_dir / f"{cache_key}.pooled.npy"
     if need_pooled:
@@ -456,13 +473,30 @@ def save_cached_aux(
                     pooled_nbytes = (
                         total_rows * int(np.prod(tail_shape)) * out_dtype.itemsize
                     )
-                    try:
-                        free_bytes = int(shutil.disk_usage(cache_dir).free)
-                    except OSError:
-                        free_bytes = 0
-                    if free_bytes > MIN_POOLED_CACHE_FREE_BYTES and free_bytes > (
-                        pooled_nbytes + 1024 * 1024 * 1024
-                    ):
+                    fits_budget = False
+                    if pooled_nbytes <= max_cache_bytes:
+                        disk_cache.enforce_disk_cache_budget(
+                            cache_dir,
+                            max_bytes=max(0, max_cache_bytes - pooled_nbytes),
+                            suffixes=_AUX_CACHE_SUFFIXES,
+                            protected_filenames=(core_path, pooled_path),
+                        )
+                        try:
+                            free_bytes = int(shutil.disk_usage(cache_dir).free)
+                        except OSError:
+                            free_bytes = 0
+                        has_free_floor = free_bytes > MIN_POOLED_CACHE_FREE_BYTES and (
+                            free_bytes > (pooled_nbytes + 1024 * 1024 * 1024)
+                        )
+                        fits_budget = has_free_floor and disk_cache.can_write_to_cache(
+                            cache_dir,
+                            pooled_nbytes,
+                            min_free_bytes=MIN_POOLED_CACHE_FREE_BYTES,
+                            max_bytes=max_cache_bytes,
+                            suffixes=_AUX_CACHE_SUFFIXES,
+                            free_bytes=free_bytes,
+                        )
+                    if fits_budget:
                         if stale:
                             _unlink_stale_pooled(pooled_path)
                         try:
@@ -485,6 +519,11 @@ def save_cached_aux(
                                         )
 
                             _atomic_write(pooled_path, _stream_pooled)
+                            disk_cache.record_cache_write(
+                                cache_dir,
+                                disk_cache.safe_file_size(pooled_path) or pooled_nbytes,
+                                suffixes=_AUX_CACHE_SUFFIXES,
+                            )
                             pooled_saved = True
                             if _should_mmap_pooled(
                                 pooled_path,
@@ -505,12 +544,21 @@ def save_cached_aux(
                                 _malloc_trim()
                         except OSError:
                             pooled_saved = False
+    if core_saved and not pooled_saved:
+        disk_cache.enforce_disk_cache_budget(
+            cache_dir,
+            max_bytes=max_cache_bytes,
+            suffixes=_AUX_CACHE_SUFFIXES,
+            protected_filenames=(core_path, pooled_path),
+        )
 
     return core_saved, pooled_saved
 
 
 __all__ = [
     "AUX_CACHE_ENV_VAR",
+    "AUX_CACHE_MAX_GIB_ENV_VAR",
+    "DEFAULT_AUX_CACHE_MAX_GIB",
     "MIN_POOLED_CACHE_FREE_BYTES",
     "POOLED_MMAP_ENV_VAR",
     "POOLED_MMAP_PREWARM_ENV_VAR",

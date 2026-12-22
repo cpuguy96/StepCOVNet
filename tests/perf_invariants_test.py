@@ -220,3 +220,37 @@ class PerfInvariantsTest(unittest.TestCase):
             script,
             msg="cleanup() must preserve VM if archiving fails after successful training.",
         )
+
+    def test_disk_caches_enforce_bounded_size_caps_and_pytest_isolates_xdg_cache(
+        self,
+    ) -> None:
+        """All persistent StepCOVNet SSD caches must enforce max-size caps via disk_cache."""
+        from stepcovnet.stage1.datasets import ssl_loading
+        from stepcovnet.stage2.datasets import aux_disk_cache
+
+        for fn in (
+            dataset_cache.make_lazy_song_loader,
+            ssl_loading._make_lazy_dual_ssl_loader,
+            aux_disk_cache.save_cached_aux,
+        ):
+            src = inspect.getsource(fn)
+            self.assertIn(
+                "can_write_to_cache",
+                src,
+                msg=f"{fn.__module__}.{fn.__name__} must bound disk writes via core.disk_cache",
+            )
+        self.assertIn(
+            "enforce_disk_cache_budget",
+            inspect.getsource(dataset_cache.resolve_beat_mert_cache_dir),
+        )
+        self.assertIn(
+            "enforce_disk_cache_budget",
+            inspect.getsource(aux_disk_cache.save_cached_aux),
+        )
+        # Pytest conftest must isolate XDG_CACHE_HOME away from ~/.cache.
+        xdg = pathlib.Path(os.environ.get("XDG_CACHE_HOME", "")).resolve(strict=False)
+        self.assertNotEqual(
+            xdg,
+            (pathlib.Path.home() / ".cache").resolve(strict=False),
+            msg="tests/conftest.py must isolate XDG_CACHE_HOME so pytest never pollutes ~/.cache/stepcovnet",
+        )

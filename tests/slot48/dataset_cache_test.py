@@ -281,6 +281,23 @@ class DatasetCacheModuleTest(unittest.TestCase):
             ):
                 # Empty/missing cache directory still respects the disk-free floor.
                 self.assertIsNone(dataset_cache.resolve_beat_mert_cache_dir())
+                # Nested missing XDG_CACHE_HOME walks up to existing parent for disk_usage.
+                with mock.patch.dict(
+                    os.environ,
+                    {"XDG_CACHE_HOME": str(xdg / "missing_a" / "missing_b")},
+                    clear=False,
+                ):
+                    self.assertIsNone(dataset_cache.resolve_beat_mert_cache_dir())
+                # Non-existent override dir skips startup budget prune cleanly.
+                missing_override = xdg / "override_not_created"
+                with mock.patch.dict(
+                    os.environ,
+                    {"STEPCOVNET_BEAT_MERT_CACHE_DIR": str(missing_override)},
+                    clear=False,
+                ):
+                    self.assertEqual(
+                        dataset_cache.resolve_beat_mert_cache_dir(), missing_override
+                    )
                 # Once populated by an earlier run, reused sessions keep SSD read hits.
                 cache_dir.mkdir(parents=True, exist_ok=True)
                 (cache_dir / "existing_tri_abc.npy").write_bytes(b"0")
@@ -308,6 +325,59 @@ class DatasetCacheModuleTest(unittest.TestCase):
             datasets, "_read_system_ram_gib", return_value=15.0, autospec=True
         ):
             self.assertFalse(dataset_cache.should_materialize_lazy_ssl_in_ram("train"))
+
+    def test_beat_mert_cache_prunes_stale_files_and_caps_writes_by_max_gib(
+        self,
+    ) -> None:
+        from stepcovnet.core import disk_cache
+
+        disk_cache.reset_dir_size_tracker()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = pathlib.Path(tmpdir)
+            cache_dir = root / "beat_cache"
+            cache_dir.mkdir()
+            stale = cache_dir / "stale_old.npy"
+            stale.write_bytes(b"x" * 4096)
+            old_ts = time.time() - 3600
+            os.utime(stale, (old_ts, old_ts))
+
+            tiny_gib = str(1024 / float(1024**3))
+            env = {
+                "STEPCOVNET_BEAT_MERT_CACHE_DIR": str(cache_dir),
+                "STEPCOVNET_BEAT_MERT_CACHE": "",
+                "STEPCOVNET_WSL_EXT4_MERT_CACHE": "",
+                disk_cache.BEAT_MERT_CACHE_MAX_GIB_ENV_VAR: tiny_gib,
+            }
+            with mock.patch.dict(os.environ, env, clear=False):
+                resolved = dataset_cache.resolve_beat_mert_cache_dir()
+                self.assertEqual(resolved, cache_dir)
+                self.assertFalse(stale.exists())
+
+                # Hot loader respects max_bytes cap without evicting fresh files.
+                audio = root / "song.ogg"
+                audio.write_bytes(b"")
+                mert_path = root / "song.mert.npy"
+                np.save(mert_path, np.ones((20, 64), dtype=np.float32))
+                loader = dataset_cache.make_lazy_song_loader(
+                    cache=dataset_cache.LazyMertBeatCache(max_songs=2),
+                    song_key="song_cap",
+                    audio_key=str(audio),
+                    beat_times=np.array([0.0, 0.5, 1.0, 1.5], dtype=np.float64),
+                    n_frames=4,
+                    mert_cache_suffix=".mert.npy",
+                    mert_cache_dtype="float32",
+                    beat_cache_dir=cache_dir,
+                )
+                plenty_free = types.SimpleNamespace(
+                    free=dataset_cache.MIN_BEAT_CACHE_FREE_BYTES * 2
+                )
+                with mock.patch(
+                    "shutil.disk_usage", return_value=plenty_free, autospec=True
+                ):
+                    out = loader(2)
+                self.assertEqual(out.shape, (2, 4, 64))
+                # 3*4*64*4 = 3072 bytes > 1024 byte cap -> skipped writing to SSD.
+                self.assertEqual(list(cache_dir.glob("*.npy")), [])
 
         # Evicted memmaps must call advise_file_dontneed even on high-RAM hosts.
         with tempfile.TemporaryDirectory() as tmpdir:
