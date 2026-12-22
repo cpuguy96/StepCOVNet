@@ -33,7 +33,7 @@ from tools.paper_figures_plots import (
     save_fig,
 )
 
-CHAMPION_VERSION = "2026.12.17-44k-bal3fam-kindcal"
+CHAMPION_VERSION = "2026.12.22-s2a-linear-tw30"
 
 FIGURE_STEMS = (
     "F1_pipeline",

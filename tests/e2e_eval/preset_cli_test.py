@@ -24,6 +24,11 @@ def _mirror_preset_checkpoints(preset_name: str, base_dir: pathlib.Path) -> None
         mp = base_dir / loaded.stage2.meta_stacker_path
         mp.parent.mkdir(parents=True, exist_ok=True)
         mp.write_bytes(b"meta")
+    kp_path = loaded.stage2.decoding.get("selection_kind_planner_path")
+    if kp_path:
+        kp = base_dir / str(kp_path)
+        kp.parent.mkdir(parents=True, exist_ok=True)
+        kp.write_bytes(b"stage2a")
 
 
 def test_parse_args_with_preset_champion_populates_defaults(
@@ -73,10 +78,19 @@ def test_parse_args_with_preset_champion_populates_defaults(
     assert args.selection_stream_jump_damping == pytest.approx(0.5)
     assert args.selection_rate_control_bands == "cp0_hihold2"
     assert args.selection_s1_hold_prior_jump_guard == "preserve_jump_odds"
-    assert args.selection_s1_hold_prior_alpha == pytest.approx(2.4)
+    assert args.selection_s1_hold_prior_alpha == pytest.approx(4.8)
     assert args.selection_s1_hold_prior_center == pytest.approx(0.48)
-    assert args.s1_hold_end_alpha == pytest.approx(0.5)
+    assert args.s1_hold_end_alpha == pytest.approx(1.0)
     assert args.s1_hold_end_center == pytest.approx(0.85)
+    assert args.selection_kind_planner_path is not None
+    assert args.selection_kind_planner_path.endswith(
+        "stage2a_bi_conformer_muq_s42/best_ema.pt"
+    )
+    assert args.selection_kind_planner_pool_mode == "linear"
+    assert args.selection_kind_planner_pool_weight == pytest.approx(0.5)
+    assert args.selection_kind_planner_logodds_beta == pytest.approx(0.15)
+    assert args.selection_kind_planner_keep_s1_priors is True
+    assert args.selection_extreme_twist_penalty == pytest.approx(3.0)
     assert args.selection_doublestep_penalty == pytest.approx(3.0)
     assert args.selection_rep_penalty == pytest.approx(1.07)
     assert args.selection_mbr_beam == 4
@@ -137,7 +151,7 @@ def test_parse_args_with_preset_explicit_cli_overrides_win() -> None:
     assert args.selection_stream_jump_damping == pytest.approx(0.5)
     assert args.selection_rate_control_bands == "cp0_hihold2"
     assert args.selection_s1_hold_prior_jump_guard == "preserve_jump_odds"
-    assert args.s1_hold_end_alpha == pytest.approx(0.5)
+    assert args.s1_hold_end_alpha == pytest.approx(1.0)
     assert args.s1_hold_end_center == pytest.approx(0.85)
 
 
