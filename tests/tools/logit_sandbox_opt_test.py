@@ -190,3 +190,28 @@ def test_optimize_stage1_blend_cv_separates_onset_and_hold() -> None:
         ]
         == 1
     )
+
+
+def test_sweep_low_density_calibration_skips_zero_weight_models() -> None:
+    lp = np.log(np.full((4, 256), 1.0 / 256.0, dtype=np.float32))
+    s2_two = logit_sandbox_io.Stage2Cache(
+        model_names=("m0", "m1"),
+        model_paths=("m0.npz", "m1.npz"),
+        log_probs=(lp, lp),
+        p_true=np.full((2, 4), 1.0 / 256.0, dtype=np.float64),
+        targets=np.array([0, 1, 2, 3], dtype=np.int64),
+        song_ids=np.array(["s0", "s0", "s1", "s1"]),
+        chart_ids=np.array([0, 0, 0, 0], dtype=np.int64),
+        chart_densities=np.array([1.0]),
+        step_densities=np.array([1.0, 1.0, 1.0, 1.0]),
+    )
+    assert s2_two.n_models == 2
+    low_zero = logit_sandbox_opt.sweep_low_density_calibration_cv(
+        s2_two,
+        np.array([1.0, 0.0], dtype=np.float64),
+        max_eff_td=1e6,
+        temperatures=(0.5, 1.0),
+        n_folds=2,
+    )
+    assert low_zero["status"] == "ok"
+    assert low_zero["n_steps"] == s2_two.n_steps
