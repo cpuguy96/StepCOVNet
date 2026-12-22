@@ -1,5 +1,3 @@
-"""Comprehensive line + branch coverage tests for generator Stage-2A wiring."""
-
 from __future__ import annotations
 
 import pathlib

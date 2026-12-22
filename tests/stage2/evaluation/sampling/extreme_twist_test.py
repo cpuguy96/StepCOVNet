@@ -1,5 +1,3 @@
-"""Unit tests for O(1) per-step extreme_twist_penalty and playability parity."""
-
 from __future__ import annotations
 
 import types
