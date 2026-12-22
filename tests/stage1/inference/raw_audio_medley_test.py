@@ -141,7 +141,8 @@ class ItgptRawAudioMedleyTest(unittest.TestCase):
                 "synthetic.ogg", beat_grid=grid, sample_length_sec=15.0
             )
 
-        self.assertEqual(length_sec, 15.0)
+        # Bar-aligned #SAMPLELENGTH snaps 15.0s to 8 bars at 120 BPM (16.0s).
+        self.assertEqual(length_sec, 16.0)
         self.assertGreaterEqual(start_sec, 20.0)
         self.assertLessEqual(start_sec, 26.0)
         # Snapped cleanly onto an exact 2.0-second downbeat.
