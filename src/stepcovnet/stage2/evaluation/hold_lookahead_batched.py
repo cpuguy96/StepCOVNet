@@ -352,6 +352,7 @@ def _resolve_trig_group_choices(
                 if rd is not None
                 else s2a_kind_pool_mode
             )
+            r_fg, r_fj_ms = hold_lookahead_state.beam_row_guard_overrides(rd)
             lp_tau, leg_tau = hold_lookahead_state.score_chart_step_logprobs(
                 logits_tau[bi],
                 chart=ch,
@@ -380,6 +381,8 @@ def _resolve_trig_group_choices(
                 s2a_kind_pool_weight=r_pw,
                 s2a_kind_pool_mode=r_pm,
                 streak_penalty=r_sp,
+                fourgram_rep_penalty=r_fg,
+                fast_jack_max_ms=r_fj_ms,
                 precomputed_legal_mask=legal_tau[bi] if enforce_validity else None,
                 precomputed_crossed_mask=crossed_tau[bi],
             )
@@ -682,6 +685,7 @@ def resolve_batched_lookahead_choices(
             if rd is not None
             else s2a_kind_pool_mode
         )
+        r_fg, r_fj_ms = hold_lookahead_state.beam_row_guard_overrides(rd)
         raw_box: list[np.ndarray] | None = [] if b_cfg.uses_raw_log_probs else None
         ch = prep.ref_charts[b]
         lp_0, leg_0 = hold_lookahead_state.score_chart_step_logprobs(
@@ -722,6 +726,8 @@ def resolve_batched_lookahead_choices(
             s2a_kind_pool_weight=r_pw,
             s2a_kind_pool_mode=r_pm,
             streak_penalty=r_sp,
+            fourgram_rep_penalty=r_fg,
+            fast_jack_max_ms=r_fj_ms,
             precomputed_legal_mask=legal_np[b] if enforce_validity else None,
             precomputed_crossed_mask=crossed_full_np[b],
             raw_out=raw_box,

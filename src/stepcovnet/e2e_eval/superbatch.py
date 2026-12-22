@@ -435,12 +435,28 @@ def evaluate_superbatch_with_decoding(
         )
     if float(cfg.selection_extreme_twist_penalty) != 0.0:
         hold_kw["selection_extreme_twist_penalty"] = cfg.selection_extreme_twist_penalty
-    sjd_ctx = (
-        sampling.stream_jump_damping_scope(cfg.selection_stream_jump_damping)
-        if float(cfg.selection_stream_jump_damping) > 0.0
-        else contextlib.nullcontext()
-    )
-    with sjd_ctx:
+    with contextlib.ExitStack() as scope_stack:
+        if float(cfg.selection_stream_jump_damping) > 0.0:
+            scope_stack.enter_context(
+                sampling.stream_jump_damping_scope(cfg.selection_stream_jump_damping)
+            )
+        ft_cur = sampling.get_active_fast_transition_guard()
+        scope_stack.enter_context(
+            sampling.fast_transition_guard_scope(
+                fast_jack_penalty=ft_cur.fast_jack_penalty,
+                fast_jump_overlap_penalty=ft_cur.fast_jump_overlap_penalty,
+                max_dt_sec=(
+                    float(cfg.selection_fast_jack_max_ms)
+                    / sampling.fourgram_guard.MS_PER_SEC
+                ),
+            )
+        )
+        if float(cfg.selection_fourgram_rep_penalty) > 0.0:
+            scope_stack.enter_context(
+                sampling.fourgram_rep_guard_scope(
+                    penalty=cfg.selection_fourgram_rep_penalty
+                )
+            )
         decoded_pack = generator.decode_pack_arrows_for_onsets(
             flat_specs,
             arrow_model=arrow_model,
@@ -724,12 +740,28 @@ def evaluate_song_with_decoding(
         )
     if float(cfg.selection_extreme_twist_penalty) != 0.0:
         hold_kw["selection_extreme_twist_penalty"] = cfg.selection_extreme_twist_penalty
-    sjd_ctx = (
-        sampling.stream_jump_damping_scope(cfg.selection_stream_jump_damping)
-        if float(cfg.selection_stream_jump_damping) > 0.0
-        else contextlib.nullcontext()
-    )
-    with sjd_ctx:
+    with contextlib.ExitStack() as scope_stack:
+        if float(cfg.selection_stream_jump_damping) > 0.0:
+            scope_stack.enter_context(
+                sampling.stream_jump_damping_scope(cfg.selection_stream_jump_damping)
+            )
+        ft_cur = sampling.get_active_fast_transition_guard()
+        scope_stack.enter_context(
+            sampling.fast_transition_guard_scope(
+                fast_jack_penalty=ft_cur.fast_jack_penalty,
+                fast_jump_overlap_penalty=ft_cur.fast_jump_overlap_penalty,
+                max_dt_sec=(
+                    float(cfg.selection_fast_jack_max_ms)
+                    / sampling.fourgram_guard.MS_PER_SEC
+                ),
+            )
+        )
+        if float(cfg.selection_fourgram_rep_penalty) > 0.0:
+            scope_stack.enter_context(
+                sampling.fourgram_rep_guard_scope(
+                    penalty=cfg.selection_fourgram_rep_penalty
+                )
+            )
         decoded_pack = generator.decode_pack_arrows_for_onsets(
             flat_specs,
             arrow_model=arrow_model,

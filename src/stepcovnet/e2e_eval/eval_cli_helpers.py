@@ -194,6 +194,8 @@ def validate_decoding_knobs(
     s2a_kind_pool_weight: float = sampling.DEFAULT_S2A_POOL_WEIGHT,
     s2a_kind_pool_mode: str = sampling.DEFAULT_S2A_POOL_MODE,
     extreme_twist_penalty: float = 0.0,
+    fast_jack_max_ms: float = sampling.DEFAULT_FAST_JACK_MAX_MS,
+    fourgram_rep_penalty: float = sampling.DEFAULT_FOURGRAM_REP_PENALTY,
 ) -> None:
     """Validate Stage-1 and Stage-2 decoding knobs for CLI and sweep configs."""
     stage1_inference.validate_subslot_offset_scale(subslot_offset_scale)
@@ -201,6 +203,8 @@ def validate_decoding_knobs(
     sampling.validate_s2a_pool_weight(s2a_kind_pool_weight)
     sampling.validate_s2a_pool_mode(s2a_kind_pool_mode)
     sampling.validate_extreme_twist_penalty(extreme_twist_penalty)
+    sampling.validate_fast_jack_max_ms(fast_jack_max_ms)
+    sampling.validate_fourgram_rep_penalty(fourgram_rep_penalty)
     blend_w_f = float(s1_beat_vocab_blend_weight)
     if not math.isfinite(blend_w_f) or blend_w_f < 0.0:
         raise ValueError(
@@ -407,6 +411,20 @@ def validate_cli_args(
             extreme_twist_penalty=float(
                 getattr(args, "selection_extreme_twist_penalty", 0.0)
             ),
+            fast_jack_max_ms=float(
+                getattr(
+                    args,
+                    "selection_fast_jack_max_ms",
+                    sampling.DEFAULT_FAST_JACK_MAX_MS,
+                )
+            ),
+            fourgram_rep_penalty=float(
+                getattr(
+                    args,
+                    "selection_fourgram_rep_penalty",
+                    sampling.DEFAULT_FOURGRAM_REP_PENALTY,
+                )
+            ),
         )
     except ValueError as exc:
         parser.error(str(exc))
@@ -534,6 +552,8 @@ def load_sweep_configs(
             s2a_kind_pool_weight=cfg.selection_kind_planner_pool_weight,
             s2a_kind_pool_mode=cfg.selection_kind_planner_pool_mode,
             extreme_twist_penalty=cfg.selection_extreme_twist_penalty,
+            fast_jack_max_ms=cfg.selection_fast_jack_max_ms,
+            fourgram_rep_penalty=cfg.selection_fourgram_rep_penalty,
             threshold=cfg.threshold,
             joint_rerank_lambda=cfg.joint_rerank_lambda,
             joint_rerank_top_m=cfg.joint_rerank_top_m,

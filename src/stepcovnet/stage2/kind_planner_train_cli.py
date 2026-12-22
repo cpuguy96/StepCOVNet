@@ -21,6 +21,7 @@ from torch.nn import functional as fn
 
 from stepcovnet.stage2 import config as s2_cfg
 from stepcovnet.stage2 import kind_planner as kp
+from stepcovnet.stage2 import kind_planner_aug as kpa
 from stepcovnet.stage2 import kind_planner_features as kpf
 from stepcovnet.stage2.datasets import loader as s2_loader
 
@@ -42,10 +43,22 @@ def _collate_charts(
     max_len: int = 2048,
     training: bool = False,
     rng: np.random.Generator | None = None,
+    s1_grid_drop_prob: float = 0.0,
+    s1_grid_insert_prob: float = 0.0,
+    s1_dt_jitter_sec: float = 0.0,
 ) -> dict[str, torch.Tensor]:
     lengths = [min(pool.charts[i].length, max_len) for i in indices]
     bsz = len(indices)
     t_pad = _snap_bucket(max(lengths), max_len)
+    do_aug = (
+        training
+        and rng is not None
+        and (
+            float(s1_grid_drop_prob) > 0.0
+            or float(s1_grid_insert_prob) > 0.0
+            or float(s1_dt_jitter_sec) > 0.0
+        )
+    )
 
     rhythm = np.zeros((bsz, t_pad, kpf.RHYTHM_FEATURE_DIM), dtype=np.float32)
     muq = np.zeros((bsz, t_pad, kpf.MUQ_POOLED_DIM), dtype=np.float16)
@@ -72,13 +85,34 @@ def _collate_charts(
         else:
             start_rel, ln = 0, n
         s, e = meta.offset + start_rel, meta.offset + start_rel + ln
-        rhythm[row_i, :ln] = pool.rhythm[s:e]
-        muq[row_i, :ln] = pool.muq_unique[pool.muq_row_idx[s:e]]
-        if stems is not None:
-            stems[row_i, :ln] = pool.stems[s:e]
-        kind[row_i, :ln] = pool.kind[s:e]
-        hact[row_i, :ln] = pool.hold_active[s:e]
-        is_jmp[row_i, :ln] = pool.is_jump[s:e]
+        r_row = pool.rhythm[s:e]
+        m_row = pool.muq_unique[pool.muq_row_idx[s:e]]
+        s_row = pool.stems[s:e] if stems is not None else None
+        k_row = pool.kind[s:e]
+        h_row = pool.hold_active[s:e]
+        j_row = pool.is_jump[s:e]
+        if do_aug and rng is not None:
+            r_row, m_row, k_row, h_row, j_row, s_row = kpa.apply_s1_grid_augmentation(
+                r_row,
+                m_row,
+                k_row,
+                h_row,
+                j_row,
+                stems=s_row,
+                max_len=t_pad,
+                rng=rng,
+                drop_prob=s1_grid_drop_prob,
+                insert_prob=s1_grid_insert_prob,
+                dt_jitter_sec=s1_dt_jitter_sec,
+            )
+            ln = int(r_row.shape[0])
+        rhythm[row_i, :ln] = r_row
+        muq[row_i, :ln] = m_row
+        if stems is not None and s_row is not None:
+            stems[row_i, :ln] = s_row
+        kind[row_i, :ln] = k_row
+        hact[row_i, :ln] = h_row
+        is_jmp[row_i, :ln] = j_row
         valid[row_i, :ln] = True
 
     out = {
@@ -214,6 +248,8 @@ def _compute_batch_loss(
     rdrop_weight: float,
     hact_weight: float,
     jump_weight: float,
+    stream_entry_jump_weight: float = 0.0,
+    downbeat_jump_weight: float = 0.0,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     rhythm = batch["rhythm"].to(device, non_blocking=True)
     muq = batch["muq"].to(device, dtype=rhythm.dtype, non_blocking=True)
@@ -226,6 +262,20 @@ def _compute_batch_loss(
     hact = batch["hold_active"].to(device, non_blocking=True)
     is_jmp = batch["is_jump"].to(device, non_blocking=True)
     valid = batch["valid_mask"].to(device, non_blocking=True)
+    use_jmp_w = (
+        float(stream_entry_jump_weight) > 0.0 or float(downbeat_jump_weight) > 0.0
+    )
+    tok_w = (
+        kpa.compute_jump_context_weights(
+            rhythm,
+            is_jmp,
+            stream_entry_jump_weight=stream_entry_jump_weight,
+            downbeat_jump_weight=downbeat_jump_weight,
+        )
+        if use_jmp_w
+        else None
+    )
+    kind_valid = kind >= 0
 
     with torch.amp.autocast(
         device_type=device.type, dtype=amp_dtype, enabled=device.type == "cuda"
@@ -241,12 +291,42 @@ def _compute_batch_loss(
             k1, k2 = out2["kind_logits"].chunk(2, dim=0)
             h1, h2 = out2["hold_active_logits"].chunk(2, dim=0)
             j1, j2 = out2["is_jump_logits"].chunk(2, dim=0)
-            ce = 0.5 * (
-                fn.cross_entropy(k1.reshape(-1, 4), kind.reshape(-1), ignore_index=-100)
-                + fn.cross_entropy(
-                    k2.reshape(-1, 4), kind.reshape(-1), ignore_index=-100
+            if tok_w is not None:
+                ce1 = fn.cross_entropy(
+                    k1.reshape(-1, 4),
+                    kind.reshape(-1),
+                    ignore_index=-100,
+                    reduction="none",
+                ).reshape_as(kind)
+                ce2 = fn.cross_entropy(
+                    k2.reshape(-1, 4),
+                    kind.reshape(-1),
+                    ignore_index=-100,
+                    reduction="none",
+                ).reshape_as(kind)
+                ce = 0.5 * (
+                    kpa.weighted_masked_mean(ce1, tok_w, kind_valid)
+                    + kpa.weighted_masked_mean(ce2, tok_w, kind_valid)
                 )
-            )
+                j_l1 = fn.binary_cross_entropy_with_logits(j1, is_jmp, reduction="none")
+                j_l2 = fn.binary_cross_entropy_with_logits(j2, is_jmp, reduction="none")
+                jmp_loss = 0.5 * (
+                    kpa.weighted_masked_mean(j_l1, tok_w, valid)
+                    + kpa.weighted_masked_mean(j_l2, tok_w, valid)
+                )
+            else:
+                ce = 0.5 * (
+                    fn.cross_entropy(
+                        k1.reshape(-1, 4), kind.reshape(-1), ignore_index=-100
+                    )
+                    + fn.cross_entropy(
+                        k2.reshape(-1, 4), kind.reshape(-1), ignore_index=-100
+                    )
+                )
+                jmp_loss = 0.5 * (
+                    fn.binary_cross_entropy_with_logits(j1[valid], is_jmp[valid])
+                    + fn.binary_cross_entropy_with_logits(j2[valid], is_jmp[valid])
+                )
             lp1, lp2 = (
                 fn.log_softmax(k1.float(), dim=-1),
                 fn.log_softmax(k2.float(), dim=-1),
@@ -259,10 +339,6 @@ def _compute_batch_loss(
                 fn.binary_cross_entropy_with_logits(h1[valid], hact[valid])
                 + fn.binary_cross_entropy_with_logits(h2[valid], hact[valid])
             )
-            jmp_loss = 0.5 * (
-                fn.binary_cross_entropy_with_logits(j1[valid], is_jmp[valid])
-                + fn.binary_cross_entropy_with_logits(j2[valid], is_jmp[valid])
-            )
             loss = (
                 ce
                 + rdrop_weight * kl[valid].mean()
@@ -271,14 +347,29 @@ def _compute_batch_loss(
             )
         else:
             out = train_step_model(rhythm, muq, valid_mask=valid, stems=stems)
-            ce = fn.cross_entropy(
-                out["kind_logits"].reshape(-1, 4), kind.reshape(-1), ignore_index=-100
-            )
+            if tok_w is not None:
+                ce_tok = fn.cross_entropy(
+                    out["kind_logits"].reshape(-1, 4),
+                    kind.reshape(-1),
+                    ignore_index=-100,
+                    reduction="none",
+                ).reshape_as(kind)
+                ce = kpa.weighted_masked_mean(ce_tok, tok_w, kind_valid)
+                j_tok = fn.binary_cross_entropy_with_logits(
+                    out["is_jump_logits"], is_jmp, reduction="none"
+                )
+                jmp_loss = kpa.weighted_masked_mean(j_tok, tok_w, valid)
+            else:
+                ce = fn.cross_entropy(
+                    out["kind_logits"].reshape(-1, 4),
+                    kind.reshape(-1),
+                    ignore_index=-100,
+                )
+                jmp_loss = fn.binary_cross_entropy_with_logits(
+                    out["is_jump_logits"][valid], is_jmp[valid]
+                )
             ha_loss = fn.binary_cross_entropy_with_logits(
                 out["hold_active_logits"][valid], hact[valid]
-            )
-            jmp_loss = fn.binary_cross_entropy_with_logits(
-                out["is_jump_logits"][valid], is_jmp[valid]
             )
             loss = ce + hact_weight * ha_loss + jump_weight * jmp_loss
     return loss, ce
@@ -341,6 +432,11 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--rdrop_weight", type=float, default=0.3)
     parser.add_argument("--hact_weight", type=float, default=0.4)
     parser.add_argument("--jump_weight", type=float, default=0.2)
+    parser.add_argument("--s1_grid_drop_prob", type=float, default=0.0)
+    parser.add_argument("--s1_grid_insert_prob", type=float, default=0.0)
+    parser.add_argument("--s1_dt_jitter_sec", type=float, default=0.0)
+    parser.add_argument("--stream_entry_jump_weight", type=float, default=0.0)
+    parser.add_argument("--downbeat_jump_weight", type=float, default=0.0)
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--device", default="cuda")
     parser.add_argument("--compile", action="store_true")
@@ -358,6 +454,13 @@ def main(argv: cabc.Sequence[str] | None = None) -> int:
             for k, v in cfg_blob.items():
                 if hasattr(args, k):
                     setattr(args, k, v)
+    kpa.validate_s2a_aug_params(
+        s1_grid_drop_prob=float(args.s1_grid_drop_prob),
+        s1_grid_insert_prob=float(args.s1_grid_insert_prob),
+        s1_dt_jitter_sec=float(args.s1_dt_jitter_sec),
+        stream_entry_jump_weight=float(args.stream_entry_jump_weight),
+        downbeat_jump_weight=float(args.downbeat_jump_weight),
+    )
 
     random.seed(args.seed)
     np.random.seed(args.seed)
@@ -477,6 +580,9 @@ def main(argv: cabc.Sequence[str] | None = None) -> int:
             use_stems48=bool(args.use_stems48),
             training=True,
             rng=np.random.default_rng(seed_i),
+            s1_grid_drop_prob=float(args.s1_grid_drop_prob),
+            s1_grid_insert_prob=float(args.s1_grid_insert_prob),
+            s1_dt_jitter_sec=float(args.s1_dt_jitter_sec),
         )
         if device.type == "cuda":
             out_b = {k: v.pin_memory() for k, v in out_b.items()}
@@ -532,6 +638,8 @@ def main(argv: cabc.Sequence[str] | None = None) -> int:
                     rdrop_weight=float(args.rdrop_weight),
                     hact_weight=float(args.hact_weight),
                     jump_weight=float(args.jump_weight),
+                    stream_entry_jump_weight=float(args.stream_entry_jump_weight),
+                    downbeat_jump_weight=float(args.downbeat_jump_weight),
                 )
                 scaler.scale(loss).backward()
                 scaler.unscale_(optimizer)

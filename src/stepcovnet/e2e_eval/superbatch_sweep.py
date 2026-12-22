@@ -67,6 +67,8 @@ def cand_decoding_overrides(cfg: types.E2eDecodingConfig) -> dict[str, Any]:
         "crossover_deadband": float(cfg.selection_crossover_deadband),
         "doublestep_penalty": float(cfg.selection_doublestep_penalty),
         "extreme_twist_penalty": float(cfg.selection_extreme_twist_penalty),
+        "fast_jack_max_ms": float(cfg.selection_fast_jack_max_ms),
+        "fourgram_rep_penalty": float(cfg.selection_fourgram_rep_penalty),
         "hold_chain_penalty": float(cfg.selection_hold_chain_penalty),
         "streak_penalty": float(cfg.selection_streak_penalty),
         "hold_dur_decode_weight": float(cfg.selection_hold_dur_decode_weight),
@@ -394,14 +396,18 @@ def evaluate_sweep_superbatch_impl(
         selection_hold_lookahead_diverse_hold_states=(
             base_cfg.selection_hold_lookahead_diverse_hold_states
         ),
-        selection_hold_lookahead_beam_t_nk=base_cfg.selection_hold_lookahead_beam_t_nk,
+        selection_hold_lookahead_beam_t_nk=(
+            base_cfg.selection_hold_lookahead_beam_t_nk
+        ),
         selection_hold_lookahead_trigger_kinds=(
             base_cfg.selection_hold_lookahead_trigger_kinds
         ),
         selection_hold_lookahead_diverse_kinds=(
             base_cfg.selection_hold_lookahead_diverse_kinds
         ),
-        selection_hold_lookahead_biomech_w=base_cfg.selection_hold_lookahead_biomech_w,
+        selection_hold_lookahead_biomech_w=(
+            base_cfg.selection_hold_lookahead_biomech_w
+        ),
         selection_hold_lookahead_motif_alpha=(
             base_cfg.selection_hold_lookahead_motif_alpha
         ),

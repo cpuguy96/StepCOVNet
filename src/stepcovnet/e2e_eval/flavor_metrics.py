@@ -1,0 +1,140 @@
+"""Secondary choreography flavor telemetry helpers for E2E evaluation."""
+
+from __future__ import annotations
+
+import numpy as np
+
+from stepcovnet.stage2 import constants as selection_constants
+
+FOURGRAM_LEN: int = 4
+SPIN_MIN_STEPS: int = 4
+SPIN_MAX_DT_SEC: float = 0.25
+
+# Clockwise perimeter position around the 4-panel DDR/ITG pad: L(0)->U(2)->R(3)->D(1).
+_PANEL_RING_POS: tuple[int, ...] = (0, 3, 1, 2)
+_SINGLE_PANEL_LUT: tuple[int, ...] = tuple(
+    int(np.flatnonzero(press)[0]) if int(np.sum(press)) == 1 else -1
+    for press in (
+        (selection_constants.ARROW_TO_DIGITS == 1)
+        | (selection_constants.ARROW_TO_DIGITS == 2)
+    )
+)
+
+
+def fourgram_uniqueness(arrow_codes: np.ndarray) -> float:
+    """Return unique 4-grams divided by total 4-grams across non-empty steps.
+
+    Args:
+        arrow_codes: 1D array of arrow class codes ``0..255``.
+
+    Returns:
+        Ratio in ``[0.0, 1.0]``, or ``0.0`` when fewer than 4 non-empty steps exist.
+    """
+    arr = np.asarray(arrow_codes, dtype=np.int64).reshape(-1)
+    nonempty = [int(c) for c in arr.tolist() if int(c) != 0]
+    n_nonempty = len(nonempty)
+    if n_nonempty < FOURGRAM_LEN:
+        return 0.0
+    total = n_nonempty - FOURGRAM_LEN + 1
+    seen = {
+        (nonempty[i], nonempty[i + 1], nonempty[i + 2], nonempty[i + 3])
+        for i in range(total)
+    }
+    return float(len(seen) / total)
+
+
+def count_spins(
+    arrow_codes: np.ndarray,
+    times_sec: np.ndarray | None = None,
+    *,
+    min_steps: int = SPIN_MIN_STEPS,
+    max_dt_sec: float = SPIN_MAX_DT_SEC,
+) -> int:
+    """Count contiguous cyclic 4-panel perimeter spins (e.g. ``L-D-R-U`` / ``L-U-R-D``).
+
+    Distinct from StepMania ``'4'`` roll holds; counts maximal monotonic
+    clockwise or counter-clockwise single-step rotations around the 4-panel pad.
+
+    Args:
+        arrow_codes: 1D array of arrow class codes ``0..255``.
+        times_sec: Optional timestamps aligned with ``arrow_codes``. When given,
+            gaps strictly greater than ``max_dt_sec`` terminate the active run.
+        min_steps: Minimum consecutive cyclic single steps per spin (default 4).
+        max_dt_sec: Maximum inter-step interval in seconds within a spin (default 0.25).
+
+    Returns:
+        Total number of maximal cyclic 4-panel spins detected.
+    """
+    arr = np.asarray(arrow_codes, dtype=np.int64).reshape(-1)
+    if arr.size < min_steps:
+        return 0
+    clipped = np.clip(arr, 0, selection_constants.N_ARROW_CLASSES - 1).tolist()
+    times_list: list[float] | None = None
+    if times_sec is not None:
+        t_arr = np.asarray(times_sec, dtype=np.float64).reshape(-1)
+        if t_arr.size != arr.size:
+            raise ValueError(
+                f"times_sec ({t_arr.size}) and arrow_codes ({arr.size}) length mismatch"
+            )
+        times_list = t_arr.tolist()
+
+    spins = 0
+    run_len = 0
+    run_dir = 0
+    prev_pos = -1
+    prev_time = 0.0
+    max_dt = float(max_dt_sec)
+    lut = _SINGLE_PANEL_LUT
+    ring_pos = _PANEL_RING_POS
+
+    for idx, code in enumerate(clipped):
+        panel = lut[code]
+        if panel < 0:
+            if run_len >= min_steps:
+                spins += 1
+            run_len = 0
+            run_dir = 0
+            prev_pos = -1
+            continue
+
+        cur_pos = ring_pos[panel]
+        cur_time = times_list[idx] if times_list is not None else 0.0
+        dt_ok = times_list is None or prev_pos < 0 or (cur_time - prev_time) <= max_dt
+
+        if prev_pos < 0 or not dt_ok:
+            if run_len >= min_steps:
+                spins += 1
+            run_len = 1
+            run_dir = 0
+        else:
+            step_dir = (cur_pos - prev_pos) % 4
+            if step_dir in (1, 3):
+                if run_dir == 0 or step_dir == run_dir:
+                    run_len += 1
+                    run_dir = step_dir
+                else:
+                    if run_len >= min_steps:
+                        spins += 1
+                    run_len = 2
+                    run_dir = step_dir
+            else:
+                if run_len >= min_steps:
+                    spins += 1
+                run_len = 1
+                run_dir = 0
+
+        prev_pos = cur_pos
+        prev_time = cur_time
+
+    if run_len >= min_steps:
+        spins += 1
+    return spins
+
+
+__all__ = [
+    "FOURGRAM_LEN",
+    "SPIN_MAX_DT_SEC",
+    "SPIN_MIN_STEPS",
+    "count_spins",
+    "fourgram_uniqueness",
+]
