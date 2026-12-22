@@ -12,6 +12,7 @@ from stepcovnet.beat_tracking import onset_envelope
 from stepcovnet.core import audio_metadata
 from stepcovnet.generator import (
     arrow_models,
+    kind_planner_runtime,
     meter_estimator,
     selection_audio,
     selection_decode,
@@ -89,6 +90,12 @@ def generate_pack_output_data(
     selection_motif_alpha: float,
     selection_roll_threshold: float,
     seed: int,
+    selection_kind_planner_path: str | None = None,
+    selection_kind_planner_pool_weight: float = sampling.DEFAULT_S2A_POOL_WEIGHT,
+    selection_kind_planner_pool_mode: str = kind_planner_runtime.DEFAULT_S2A_POOL_MODE,
+    selection_kind_planner_logodds_beta: float = sampling.DEFAULT_S2A_LOGODDS_BETA,
+    selection_kind_planner_keep_s1_priors: bool = False,
+    selection_extreme_twist_penalty: float = kind_planner_runtime.DEFAULT_EXTREME_TWIST_PENALTY,
 ) -> sm_format.OutputData:
     """Generate a multi-difficulty StepMania pack in a single Stage-1/Stage-2 pass."""
     presets = (
@@ -188,6 +195,56 @@ def generate_pack_output_data(
     for preset in presets:
         if not onsets_by_diff[preset.name].shape[0]:
             raise ValueError("Failed to predict any onsets for the audio file.")
+    s2a_posteriors_by_diff: dict[str, np.ndarray] = {}
+    if selection_kind_planner_path:
+        s2a_dev = arrow_models.model_device(
+            preloaded.sel_ens
+            if preloaded.sel_ens is not None
+            else preloaded.sel_pair[0]  # type: ignore[index]
+        )
+        s2a_specs = [
+            (
+                preset.name,
+                onsets_by_diff[preset.name],
+                int(preset.meter),
+                target_densities_by_diff.get(
+                    preset.name, preset.resolve_target_density(float(bpm))
+                ),
+            )
+            for preset in presets
+        ]
+        s2a_out = kind_planner_runtime.predict_pack_stage2a_priors_and_posteriors(
+            selection_kind_planner_path,
+            chart_specs=s2a_specs,
+            beat_grid=beat_grid,
+            audio_path=audio_path,
+            preloaded=preloaded,
+            device=s2a_dev,
+            use_mert_cache=use_mert_cache,
+        )
+        s2a_posteriors_by_diff = s2a_out.posteriors_by_diff
+        hold_probs_by_diff, hold_end_probs_by_diff, jump_probs_by_diff = (
+            kind_planner_runtime.merge_stage2a_priors(
+                s2a_out,
+                hold_probs_by_diff=hold_probs_by_diff,
+                hold_end_probs_by_diff=hold_end_probs_by_diff,
+                jump_probs_by_diff=jump_probs_by_diff,
+                keep_s1_priors=selection_kind_planner_keep_s1_priors,
+                pool_weight=selection_kind_planner_pool_weight,
+                logodds_beta=selection_kind_planner_logodds_beta,
+            )
+        )
+    s2a_active = bool(
+        s2a_posteriors_by_diff
+        or float(selection_kind_planner_pool_weight) > 0.0
+        or float(selection_kind_planner_logodds_beta) > 0.0
+    )
+    need_opt_kw = bool(
+        s2a_active
+        or selection_kind_planner_pool_mode
+        != kind_planner_runtime.DEFAULT_S2A_POOL_MODE
+        or float(selection_extreme_twist_penalty) > 0.0
+    )
     cal_holds_by_diff = {
         preset.name: sampling.calibrate_s1_hold_start_probs(
             hold_probs_by_diff.get(preset.name),
@@ -231,6 +288,8 @@ def generate_pack_output_data(
                     motif_prior_alpha=motif_alpha,
                 )
                 ch.s1_slot_probs = slot_probs_by_diff.get(preset.name)
+                if s2a_posteriors_by_diff:
+                    ch.stage2a_posteriors = s2a_posteriors_by_diff.get(preset.name)
                 variants.append(ch)
             chart_variants_per_preset.append(variants)
         ens_dev = arrow_models.model_device(preloaded.sel_ens)
@@ -246,6 +305,17 @@ def generate_pack_output_data(
                 {"s1_hold_prior_alpha": a_i, "s1_hold_prior_center": c_i}
                 for a_i, c_i in prior_by_diff
             ]
+        if s2a_active:
+            ens_kw["s2a_logodds_beta"] = selection_kind_planner_logodds_beta
+            ens_kw["s2a_kind_pool_weight"] = selection_kind_planner_pool_weight
+        if need_opt_kw:
+            ens_kw.update(
+                kind_planner_runtime.optional_stage2_kwargs(
+                    selection_eval.generate_charts_ensemble_autoregressive_batched,
+                    s2a_kind_pool_mode=selection_kind_planner_pool_mode,
+                    extreme_twist_penalty=selection_extreme_twist_penalty,
+                )
+            )
         with sampling.rate_control_bands_scope(band_mode):
             codes_list = selection_eval.generate_charts_ensemble_autoregressive_batched(
                 loaded_pairs,
@@ -326,6 +396,8 @@ def generate_pack_output_data(
                 motif_prior_alpha=motif_alpha,
             )
             ch.s1_slot_probs = slot_probs_by_diff.get(preset.name)
+            if s2a_posteriors_by_diff:
+                ch.stage2a_posteriors = s2a_posteriors_by_diff.get(preset.name)
             charts.append(ch)
         sel_dev = arrow_models.model_device(preloaded.sel_pair[0])
         eff_precision, _ = selection_decode.resolve_selection_precision_and_compile(
@@ -339,6 +411,21 @@ def generate_pack_output_data(
                         {"s1_hold_prior_alpha": a_i, "s1_hold_prior_center": c_i}
                         for a_i, c_i in prior_by_diff
                     ]
+                if s2a_active:
+                    solo_ens_kw["s2a_logodds_beta"] = (
+                        selection_kind_planner_logodds_beta
+                    )
+                    solo_ens_kw["s2a_kind_pool_weight"] = (
+                        selection_kind_planner_pool_weight
+                    )
+                if need_opt_kw:
+                    solo_ens_kw.update(
+                        kind_planner_runtime.optional_stage2_kwargs(
+                            selection_eval.generate_charts_ensemble_autoregressive_batched,
+                            s2a_kind_pool_mode=selection_kind_planner_pool_mode,
+                            extreme_twist_penalty=selection_extreme_twist_penalty,
+                        )
+                    )
                 codes_list = (
                     selection_eval.generate_charts_ensemble_autoregressive_batched(
                         [(preloaded.sel_pair[0], preloaded.sel_pair[1])],
@@ -383,6 +470,22 @@ def generate_pack_output_data(
                 )
             elif selection_s1_hold_prior_per_diff:
                 codes_list = [np.zeros((0,), dtype=np.int64)] * len(presets)
+                solo_s2a_kw: dict[str, Any] = {}
+                if s2a_active:
+                    solo_s2a_kw["s2a_logodds_beta"] = (
+                        selection_kind_planner_logodds_beta
+                    )
+                    solo_s2a_kw["s2a_kind_pool_weight"] = (
+                        selection_kind_planner_pool_weight
+                    )
+                if need_opt_kw:
+                    solo_s2a_kw.update(
+                        kind_planner_runtime.optional_stage2_kwargs(
+                            selection_eval.generate_charts_autoregressive_batched,
+                            s2a_kind_pool_mode=selection_kind_planner_pool_mode,
+                            extreme_twist_penalty=selection_extreme_twist_penalty,
+                        )
+                    )
                 prior_groups: dict[tuple[float, float], list[int]] = {}
                 for p_idx, prior_key in enumerate(prior_by_diff):
                     prior_groups.setdefault(prior_key, []).append(p_idx)
@@ -416,10 +519,27 @@ def generate_pack_output_data(
                         note_kind_temperature=selection_note_kind_temperature,
                         precision=eff_precision,
                         seeds=[int(seed) + i for i in idxs],
+                        **solo_s2a_kw,
                     )
                     for sub_i, orig_p in enumerate(idxs):
                         codes_list[orig_p] = sub_codes[sub_i]
             else:
+                solo_s2a_kw = {}
+                if s2a_active:
+                    solo_s2a_kw["s2a_logodds_beta"] = (
+                        selection_kind_planner_logodds_beta
+                    )
+                    solo_s2a_kw["s2a_kind_pool_weight"] = (
+                        selection_kind_planner_pool_weight
+                    )
+                if need_opt_kw:
+                    solo_s2a_kw.update(
+                        kind_planner_runtime.optional_stage2_kwargs(
+                            selection_eval.generate_charts_autoregressive_batched,
+                            s2a_kind_pool_mode=selection_kind_planner_pool_mode,
+                            extreme_twist_penalty=selection_extreme_twist_penalty,
+                        )
+                    )
                 codes_list = selection_eval.generate_charts_autoregressive_batched(
                     preloaded.sel_pair[0],
                     charts,
@@ -449,6 +569,7 @@ def generate_pack_output_data(
                     note_kind_temperature=selection_note_kind_temperature,
                     precision=eff_precision,
                     seed=int(seed),
+                    **solo_s2a_kw,
                 )
         for p_idx, preset in enumerate(presets):
             roll_probs_p = (

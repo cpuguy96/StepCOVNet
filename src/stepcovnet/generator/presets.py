@@ -4,11 +4,40 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import math
 import os
 import pathlib
 from typing import Any
 
 from stepcovnet.stage2 import evaluation as selection_eval
+from stepcovnet.stage2.evaluation import sampling
+
+VALID_S2A_POOL_MODES: tuple[str, ...] = ("geo", "linear")
+DEFAULT_S2A_POOL_MODE: str = "geo"
+DEFAULT_EXTREME_TWIST_PENALTY: float = 0.0
+S2A_ADAPTIVE_BAND_NAME: str = "s2a_adaptive"
+
+
+def validate_s2a_pool_mode(mode: str) -> str:
+    """Validate Stage-2A note-kind pooling mode (``"geo"`` or ``"linear"``)."""
+    norm = str(mode).strip().lower()
+    if norm not in VALID_S2A_POOL_MODES:
+        raise ValueError(
+            f"selection_kind_planner_pool_mode must be one of "
+            f"{VALID_S2A_POOL_MODES}, got {mode!r}"
+        )
+    return norm
+
+
+def validate_extreme_twist_penalty(penalty: float) -> float:
+    """Validate non-negative finite per-step extreme-twist logit penalty."""
+    val = float(penalty)
+    if not math.isfinite(val) or val < 0.0:
+        raise ValueError(
+            f"selection_extreme_twist_penalty must be finite and >= 0.0, got {penalty!r}"
+        )
+    return val
+
 
 SCHEMA_VERSION: int = 1
 DEFAULT_PRESET_ALIAS: str = "default"
@@ -75,7 +104,9 @@ VALID_DECODING_KEYS: frozenset[str] = frozenset(
         "selection_kind_planner_path",
         "selection_kind_planner_logodds_beta",
         "selection_kind_planner_pool_weight",
+        "selection_kind_planner_pool_mode",
         "selection_kind_planner_keep_s1_priors",
+        "selection_extreme_twist_penalty",
         "selection_s1_slot_prob_gate",
         "selection_s1_slot_prob_gate_width",
         "selection_s1_hold_rate_control",
@@ -476,6 +507,43 @@ def load_preset(
         allowed=VALID_DECODING_KEYS,
         section="stage2.decoding",
     )
+    if "selection_kind_planner_path" in s2_decoding:
+        raw_kp = s2_decoding["selection_kind_planner_path"]
+        s2_decoding["selection_kind_planner_path"] = (
+            str(raw_kp).strip() if raw_kp else None
+        )
+    if (
+        "selection_kind_planner_pool_mode" in s2_decoding
+        and s2_decoding["selection_kind_planner_pool_mode"] is not None
+    ):
+        s2_decoding["selection_kind_planner_pool_mode"] = validate_s2a_pool_mode(
+            s2_decoding["selection_kind_planner_pool_mode"]
+        )
+    if (
+        "selection_kind_planner_pool_weight" in s2_decoding
+        and s2_decoding["selection_kind_planner_pool_weight"] is not None
+    ):
+        s2_decoding["selection_kind_planner_pool_weight"] = (
+            sampling.validate_s2a_pool_weight(
+                s2_decoding["selection_kind_planner_pool_weight"]
+            )
+        )
+    if (
+        "selection_kind_planner_logodds_beta" in s2_decoding
+        and s2_decoding["selection_kind_planner_logodds_beta"] is not None
+    ):
+        s2_decoding["selection_kind_planner_logodds_beta"] = (
+            sampling.validate_s2a_logodds_beta(
+                s2_decoding["selection_kind_planner_logodds_beta"]
+            )
+        )
+    if (
+        "selection_extreme_twist_penalty" in s2_decoding
+        and s2_decoding["selection_extreme_twist_penalty"] is not None
+    ):
+        s2_decoding["selection_extreme_twist_penalty"] = validate_extreme_twist_penalty(
+            s2_decoding["selection_extreme_twist_penalty"]
+        )
     stage2 = Stage2Spec(
         models=s2_models,
         blend_mode=blend_mode,
@@ -606,16 +674,20 @@ def set_default_preset(
 
 __all__ = [
     "CUSTOM_PRESET_NAME",
+    "DEFAULT_EXTREME_TWIST_PENALTY",
     "DEFAULT_PRESET_ALIAS",
     "DEFAULT_PRESET_NAME",
+    "DEFAULT_S2A_POOL_MODE",
     "E2E_ONLY_STAGE1_EXTRA_KEYS",
     "GenerationPreset",
     "ModelSpec",
     "PRESETS_ENV_VAR",
+    "S2A_ADAPTIVE_BAND_NAME",
     "SCHEMA_VERSION",
     "Stage1Spec",
     "Stage2Spec",
     "VALID_DECODING_KEYS",
+    "VALID_S2A_POOL_MODES",
     "VALID_STAGE1_EXTRA_KEYS",
     "get_default_preset_name",
     "get_default_presets_dir",
@@ -627,4 +699,6 @@ __all__ = [
     "resolve_preset_path",
     "save_preset",
     "set_default_preset",
+    "validate_extreme_twist_penalty",
+    "validate_s2a_pool_mode",
 ]

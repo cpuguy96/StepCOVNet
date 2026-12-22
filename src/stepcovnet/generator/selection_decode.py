@@ -7,6 +7,7 @@ import numpy as np
 from stepcovnet import beat_tracking
 from stepcovnet.generator import (
     arrow_models,
+    kind_planner_runtime,
     selection_audio,
     selection_decode_solo,
 )
@@ -50,6 +51,11 @@ def predict_selection_ensemble_arrow_codes_for_onsets(
     s1_hold_end_probs: np.ndarray | None = None,
     s1_jump_probs: np.ndarray | None = None,
     s1_slot_probs: np.ndarray | None = None,
+    stage2a_posteriors: np.ndarray | None = None,
+    s2a_logodds_beta: float = sampling.DEFAULT_S2A_LOGODDS_BETA,
+    s2a_kind_pool_weight: float = sampling.DEFAULT_S2A_POOL_WEIGHT,
+    s2a_kind_pool_mode: str = kind_planner_runtime.DEFAULT_S2A_POOL_MODE,
+    extreme_twist_penalty: float = kind_planner_runtime.DEFAULT_EXTREME_TWIST_PENALTY,
     s1_hold_prior_alpha: float = sampling.DEFAULT_S1_HOLD_PRIOR_ALPHA,
     s1_hold_prior_center: float = sampling.DEFAULT_S1_HOLD_PRIOR_CENTER,
     s1_hold_prior_per_diff: bool = False,
@@ -141,6 +147,19 @@ def predict_selection_ensemble_arrow_codes_for_onsets(
                 f"({sorted_onsets.shape[0]})"
             )
         aligned_jp = jp_arr[order]
+    sampling.validate_s2a_logodds_beta(s2a_logodds_beta)
+    sampling.validate_s2a_pool_weight(s2a_kind_pool_weight)
+    eff_pool_mode = kind_planner_runtime.validate_s2a_pool_mode(s2a_kind_pool_mode)
+    eff_twist_pen = kind_planner_runtime.validate_extreme_twist_penalty(
+        extreme_twist_penalty
+    )
+    aligned_s2a: np.ndarray | None = None
+    if stage2a_posteriors is not None:
+        raw_onsets = np.asarray(onsets, dtype=np.float64).reshape(-1)
+        order = np.argsort(raw_onsets, kind="mergesort")
+        aligned_s2a = kind_planner_runtime.align_stage2a_posteriors(
+            stage2a_posteriors, order
+        )
     charts = []
     for member in ensemble.members:
         ch = selection_audio.build_selection_chart_for_onsets(
@@ -160,11 +179,17 @@ def predict_selection_ensemble_arrow_codes_for_onsets(
             motif_prior_alpha=float(motif_prior_alpha),
         )
         ch.s1_slot_probs = aligned_sp
+        ch.stage2a_posteriors = aligned_s2a
         charts.append(ch)
     loaded_pairs = [(m.model, m.experiment) for m in ensemble.members]
     ens_dev = arrow_models.model_device(ensemble)
     eff_precision, eff_compile = resolve_selection_precision_and_compile(
         ens_dev, selection_precision, compile_selection_step
+    )
+    opt_kw = kind_planner_runtime.optional_stage2_kwargs(
+        selection_eval.generate_chart_ensemble_autoregressive,
+        s2a_kind_pool_mode=eff_pool_mode,
+        extreme_twist_penalty=eff_twist_pen,
     )
     with sampling.rate_control_bands_scope(band_mode):
         codes = selection_eval.generate_chart_ensemble_autoregressive(
@@ -192,6 +217,8 @@ def predict_selection_ensemble_arrow_codes_for_onsets(
             s1_hold_end_center=s1_hold_end_center,
             s1_jump_prior_alpha=s1_jump_prior_alpha,
             s1_jump_prior_center=s1_jump_prior_center,
+            s2a_logodds_beta=s2a_logodds_beta,
+            s2a_kind_pool_weight=s2a_kind_pool_weight,
             s1_hold_rate_control=s1_hold_rate_control,
             s1_hold_rc_gate=s1_hold_rc_gate,
             note_kind_rate_control=note_kind_rate_control,
@@ -208,6 +235,7 @@ def predict_selection_ensemble_arrow_codes_for_onsets(
             diverse_hold_states=bool(diverse_hold_states),
             beam_config=eff_beam_cfg,
             seed=seed,
+            **opt_kw,
         )
     return selection_audio.filter_nonzero_arrow_codes(charts[0].times_sec, codes)
 
@@ -237,6 +265,11 @@ def predict_selection_ensemble_arrows_for_onsets(
     s1_hold_end_probs: np.ndarray | None = None,
     s1_jump_probs: np.ndarray | None = None,
     s1_slot_probs: np.ndarray | None = None,
+    stage2a_posteriors: np.ndarray | None = None,
+    s2a_logodds_beta: float = sampling.DEFAULT_S2A_LOGODDS_BETA,
+    s2a_kind_pool_weight: float = sampling.DEFAULT_S2A_POOL_WEIGHT,
+    s2a_kind_pool_mode: str = kind_planner_runtime.DEFAULT_S2A_POOL_MODE,
+    extreme_twist_penalty: float = kind_planner_runtime.DEFAULT_EXTREME_TWIST_PENALTY,
     s1_hold_prior_alpha: float = sampling.DEFAULT_S1_HOLD_PRIOR_ALPHA,
     s1_hold_prior_center: float = sampling.DEFAULT_S1_HOLD_PRIOR_CENTER,
     s1_hold_prior_per_diff: bool = False,
@@ -295,6 +328,11 @@ def predict_selection_ensemble_arrows_for_onsets(
         s1_hold_end_probs=s1_hold_end_probs,
         s1_jump_probs=s1_jump_probs,
         s1_slot_probs=s1_slot_probs,
+        stage2a_posteriors=stage2a_posteriors,
+        s2a_logodds_beta=s2a_logodds_beta,
+        s2a_kind_pool_weight=s2a_kind_pool_weight,
+        s2a_kind_pool_mode=s2a_kind_pool_mode,
+        extreme_twist_penalty=extreme_twist_penalty,
         s1_hold_prior_alpha=s1_hold_prior_alpha,
         s1_hold_prior_center=s1_hold_prior_center,
         s1_hold_prior_per_diff=s1_hold_prior_per_diff,

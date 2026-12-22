@@ -74,6 +74,9 @@ def preset_checkpoints_available(
             presets.resolve_checkpoint_path(
                 loaded.stage2.meta_stacker_path, base_dir=base_dir
             )
+        kp_path = loaded.stage2.decoding.get("selection_kind_planner_path")
+        if kp_path:
+            presets.resolve_checkpoint_path(str(kp_path), base_dir=base_dir)
     except (FileNotFoundError, ValueError, OSError):
         return False
     return True
@@ -123,6 +126,13 @@ def preset_cli_defaults(
         for m in preset.stage2.models
     ]
     defaults: dict[str, Any] = preset_generate_kwargs(preset)
+    raw_kp_path = defaults.get("selection_kind_planner_path")
+    if raw_kp_path:
+        defaults["selection_kind_planner_path"] = str(
+            presets.resolve_checkpoint_path(str(raw_kp_path), base_dir=base_dir)
+        )
+    elif "selection_kind_planner_path" in defaults:
+        defaults["selection_kind_planner_path"] = None
     if len(s1_paths) == 1:
         defaults["onset_model_path"] = s1_paths[0]
         defaults["onset_model_paths"] = None

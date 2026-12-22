@@ -15,6 +15,7 @@ from stepcovnet.beat_tracking import onset_envelope
 from stepcovnet.core import audio_metadata
 from stepcovnet.generator import (
     arrow_models,
+    kind_planner_runtime,
     pipeline_pack,
     selection_audio,
     selection_decode,
@@ -69,6 +70,11 @@ def predict_notes_for_onsets(
     s1_hold_end_probs: np.ndarray | None = None,
     s1_jump_probs: np.ndarray | None = None,
     s1_slot_probs: np.ndarray | None = None,
+    stage2a_posteriors: np.ndarray | None = None,
+    selection_kind_planner_logodds_beta: float = sampling.DEFAULT_S2A_LOGODDS_BETA,
+    selection_kind_planner_pool_weight: float = sampling.DEFAULT_S2A_POOL_WEIGHT,
+    selection_kind_planner_pool_mode: str = kind_planner_runtime.DEFAULT_S2A_POOL_MODE,
+    selection_extreme_twist_penalty: float = kind_planner_runtime.DEFAULT_EXTREME_TWIST_PENALTY,
     selection_s1_hold_prior_alpha: float = sampling.DEFAULT_S1_HOLD_PRIOR_ALPHA,
     selection_s1_hold_prior_center: float = sampling.DEFAULT_S1_HOLD_PRIOR_CENTER,
     selection_s1_hold_prior_per_diff: bool = False,
@@ -126,6 +132,11 @@ def predict_notes_for_onsets(
             s1_hold_end_probs=s1_hold_end_probs,
             s1_jump_probs=s1_jump_probs,
             s1_slot_probs=s1_slot_probs,
+            stage2a_posteriors=stage2a_posteriors,
+            s2a_logodds_beta=selection_kind_planner_logodds_beta,
+            s2a_kind_pool_weight=selection_kind_planner_pool_weight,
+            s2a_kind_pool_mode=selection_kind_planner_pool_mode,
+            extreme_twist_penalty=selection_extreme_twist_penalty,
             s1_hold_prior_alpha=selection_s1_hold_prior_alpha,
             s1_hold_prior_center=selection_s1_hold_prior_center,
             s1_hold_prior_per_diff=selection_s1_hold_prior_per_diff,
@@ -182,6 +193,11 @@ def predict_notes_for_onsets(
         s1_hold_end_probs=s1_hold_end_probs,
         s1_jump_probs=s1_jump_probs,
         s1_slot_probs=s1_slot_probs,
+        stage2a_posteriors=stage2a_posteriors,
+        s2a_logodds_beta=selection_kind_planner_logodds_beta,
+        s2a_kind_pool_weight=selection_kind_planner_pool_weight,
+        s2a_kind_pool_mode=selection_kind_planner_pool_mode,
+        extreme_twist_penalty=selection_extreme_twist_penalty,
         s1_hold_prior_alpha=selection_s1_hold_prior_alpha,
         s1_hold_prior_center=selection_s1_hold_prior_center,
         s1_hold_prior_per_diff=selection_s1_hold_prior_per_diff,
@@ -266,6 +282,12 @@ def generate_output_data(
     selection_s1_slot_prob_gate: float = 0.0,
     selection_s1_slot_prob_gate_width: float = sampling.DEFAULT_S1_SLOT_PROB_GATE_WIDTH,
     selection_rate_control_bands: str = "v4",
+    selection_kind_planner_path: str | None = None,
+    selection_kind_planner_pool_weight: float = sampling.DEFAULT_S2A_POOL_WEIGHT,
+    selection_kind_planner_pool_mode: str = kind_planner_runtime.DEFAULT_S2A_POOL_MODE,
+    selection_kind_planner_logodds_beta: float = sampling.DEFAULT_S2A_LOGODDS_BETA,
+    selection_kind_planner_keep_s1_priors: bool = False,
+    selection_extreme_twist_penalty: float = kind_planner_runtime.DEFAULT_EXTREME_TWIST_PENALTY,
     selection_s1_hold_rate_control: float = 0.0,
     selection_s1_hold_rc_gate: float = 0.0,
     selection_note_kind_temperature: float = 1.0,
@@ -387,6 +409,14 @@ def generate_output_data(
     )
     sampling.validate_note_kind_temperature(selection_note_kind_temperature)
     band_mode = sampling.validate_rate_control_bands(selection_rate_control_bands)
+    sampling.validate_s2a_pool_weight(selection_kind_planner_pool_weight)
+    sampling.validate_s2a_logodds_beta(selection_kind_planner_logodds_beta)
+    s2a_pool_mode = kind_planner_runtime.validate_s2a_pool_mode(
+        selection_kind_planner_pool_mode
+    )
+    twist_penalty = kind_planner_runtime.validate_extreme_twist_penalty(
+        selection_extreme_twist_penalty
+    )
     s1_rc_strength = sampling.validate_s1_hold_rate_control(
         selection_s1_hold_rate_control
     )
@@ -510,6 +540,14 @@ def generate_output_data(
                 selection_s1_slot_prob_gate=selection_s1_slot_prob_gate,
                 selection_s1_slot_prob_gate_width=selection_s1_slot_prob_gate_width,
                 band_mode=band_mode,
+                selection_kind_planner_path=selection_kind_planner_path,
+                selection_kind_planner_pool_weight=selection_kind_planner_pool_weight,
+                selection_kind_planner_pool_mode=s2a_pool_mode,
+                selection_kind_planner_logodds_beta=selection_kind_planner_logodds_beta,
+                selection_kind_planner_keep_s1_priors=(
+                    selection_kind_planner_keep_s1_priors
+                ),
+                selection_extreme_twist_penalty=twist_penalty,
                 s1_rc_strength=s1_rc_strength,
                 s1_rc_gate=s1_rc_gate,
                 selection_note_kind_temperature=selection_note_kind_temperature,
@@ -634,6 +672,41 @@ def generate_output_data(
         raise ValueError("Failed to predict any onsets for the audio file.")
 
     preloaded = preload_fn(audio_path, arrow_model, use_mert_cache=use_mert_cache)
+    single_s2a_post: np.ndarray | None = None
+    eff_single_hs = single_hold_probs.get("hold_start_probs")
+    eff_single_he = single_hold_probs.get("hold_end_probs")
+    eff_single_jp = single_jump_probs.get("jump_probs")
+    if selection_kind_planner_path:
+        s2a_dev = arrow_models.model_device(
+            preloaded.sel_ens
+            if preloaded.sel_ens is not None
+            else preloaded.sel_pair[0]  # type: ignore[index]
+        )
+        s2a_out = kind_planner_runtime.predict_pack_stage2a_priors_and_posteriors(
+            selection_kind_planner_path,
+            chart_specs=[("challenge", onsets, int(meter), float(target_density))],
+            beat_grid=beat_grid,
+            audio_path=audio_path,
+            preloaded=preloaded,
+            device=s2a_dev,
+            use_mert_cache=use_mert_cache,
+        )
+        single_s2a_post = s2a_out.posteriors_by_diff.get("challenge")
+        hs_d = {"challenge": eff_single_hs} if eff_single_hs is not None else {}
+        he_d = {"challenge": eff_single_he} if eff_single_he is not None else {}
+        jp_d = {"challenge": eff_single_jp} if eff_single_jp is not None else {}
+        hs_d, he_d, jp_d = kind_planner_runtime.merge_stage2a_priors(
+            s2a_out,
+            hold_probs_by_diff=hs_d,
+            hold_end_probs_by_diff=he_d,
+            jump_probs_by_diff=jp_d,
+            keep_s1_priors=selection_kind_planner_keep_s1_priors,
+            pool_weight=selection_kind_planner_pool_weight,
+            logodds_beta=selection_kind_planner_logodds_beta,
+        )
+        eff_single_hs = hs_d.get("challenge")
+        eff_single_he = he_d.get("challenge")
+        eff_single_jp = jp_d.get("challenge")
     with (
         sampling.fast_transition_guard_scope(
             fast_jack_penalty=selection_fast_jack_penalty,
@@ -663,10 +736,15 @@ def generate_output_data(
             selection_crossover_penalty=selection_crossover_penalty,
             selection_crossover_deadband=selection_crossover_deadband,
             selection_doublestep_penalty=selection_doublestep_penalty,
-            s1_hold_start_probs=single_hold_probs.get("hold_start_probs"),
-            s1_hold_end_probs=single_hold_probs.get("hold_end_probs"),
-            s1_jump_probs=single_jump_probs.get("jump_probs"),
+            s1_hold_start_probs=eff_single_hs,
+            s1_hold_end_probs=eff_single_he,
+            s1_jump_probs=eff_single_jp,
             s1_slot_probs=single_slot_probs.get("slot_probs"),
+            stage2a_posteriors=single_s2a_post,
+            selection_kind_planner_logodds_beta=selection_kind_planner_logodds_beta,
+            selection_kind_planner_pool_weight=selection_kind_planner_pool_weight,
+            selection_kind_planner_pool_mode=s2a_pool_mode,
+            selection_extreme_twist_penalty=twist_penalty,
             selection_s1_hold_prior_alpha=selection_s1_hold_prior_alpha,
             selection_s1_hold_prior_center=selection_s1_hold_prior_center,
             selection_s1_hold_prior_per_diff=selection_s1_hold_prior_per_diff,

@@ -9,7 +9,12 @@ from typing import Any
 import numpy as np
 
 from stepcovnet import beat_tracking
-from stepcovnet.generator import arrow_models, selection_audio, selection_decode
+from stepcovnet.generator import (
+    arrow_models,
+    kind_planner_runtime,
+    selection_audio,
+    selection_decode,
+)
 from stepcovnet.stage2 import evaluation as selection_eval
 from stepcovnet.stage2.evaluation import hold_lookahead_biomech, sampling
 
@@ -73,6 +78,11 @@ def decode_arrows_for_onsets(
     s1_hold_end_probs: np.ndarray | None = None,
     s1_jump_probs: np.ndarray | None = None,
     s1_slot_probs: np.ndarray | None = None,
+    stage2a_posteriors: np.ndarray | None = None,
+    selection_kind_planner_logodds_beta: float = sampling.DEFAULT_S2A_LOGODDS_BETA,
+    selection_kind_planner_pool_weight: float = sampling.DEFAULT_S2A_POOL_WEIGHT,
+    selection_kind_planner_pool_mode: str = kind_planner_runtime.DEFAULT_S2A_POOL_MODE,
+    selection_extreme_twist_penalty: float = kind_planner_runtime.DEFAULT_EXTREME_TWIST_PENALTY,
     selection_s1_hold_prior_alpha: float = sampling.DEFAULT_S1_HOLD_PRIOR_ALPHA,
     selection_s1_hold_prior_center: float = sampling.DEFAULT_S1_HOLD_PRIOR_CENTER,
     selection_s1_hold_prior_per_diff: bool = False,
@@ -114,6 +124,14 @@ def decode_arrows_for_onsets(
     )
     sampling.validate_s1_hold_rate_control(selection_s1_hold_rate_control)
     sampling.validate_s1_hold_rc_gate(selection_s1_hold_rc_gate)
+    sampling.validate_s2a_logodds_beta(selection_kind_planner_logodds_beta)
+    sampling.validate_s2a_pool_weight(selection_kind_planner_pool_weight)
+    eff_pool_mode = kind_planner_runtime.validate_s2a_pool_mode(
+        selection_kind_planner_pool_mode
+    )
+    eff_twist_pen = kind_planner_runtime.validate_extreme_twist_penalty(
+        selection_extreme_twist_penalty
+    )
     sampling.validate_hold_lookahead_options(
         selection_hold_lookahead,
         selection_mbr_beam,
@@ -141,6 +159,9 @@ def decode_arrows_for_onsets(
     )
     aligned_jp = align_chart_prob_array(s1_jump_probs, order, name="s1_jump_probs")
     aligned_sp = align_chart_prob_array(s1_slot_probs, order, name="s1_slot_probs")
+    aligned_s2a = kind_planner_runtime.align_stage2a_posteriors(
+        stage2a_posteriors, order
+    )
     preload_fn = arrow_models.resolve_facade_hook(
         "preload_selection_audio_for_song",
         selection_audio.preload_selection_audio_for_song,
@@ -182,6 +203,11 @@ def decode_arrows_for_onsets(
             s1_hold_end_probs=aligned_he,
             s1_jump_probs=aligned_jp,
             s1_slot_probs=aligned_sp,
+            stage2a_posteriors=aligned_s2a,
+            s2a_logodds_beta=selection_kind_planner_logodds_beta,
+            s2a_kind_pool_weight=selection_kind_planner_pool_weight,
+            s2a_kind_pool_mode=eff_pool_mode,
+            extreme_twist_penalty=eff_twist_pen,
             s1_hold_prior_alpha=selection_s1_hold_prior_alpha,
             s1_hold_prior_center=selection_s1_hold_prior_center,
             s1_hold_prior_per_diff=selection_s1_hold_prior_per_diff,
@@ -241,6 +267,11 @@ def decode_arrows_for_onsets(
         s1_hold_end_probs=aligned_he,
         s1_jump_probs=aligned_jp,
         s1_slot_probs=aligned_sp,
+        stage2a_posteriors=aligned_s2a,
+        s2a_logodds_beta=selection_kind_planner_logodds_beta,
+        s2a_kind_pool_weight=selection_kind_planner_pool_weight,
+        s2a_kind_pool_mode=eff_pool_mode,
+        extreme_twist_penalty=eff_twist_pen,
         s1_hold_prior_alpha=selection_s1_hold_prior_alpha,
         s1_hold_prior_center=selection_s1_hold_prior_center,
         s1_hold_prior_per_diff=selection_s1_hold_prior_per_diff,
@@ -316,6 +347,8 @@ def decode_pack_solo_chunks(
     selection_s1_jump_prior_center: float = sampling.DEFAULT_S1_JUMP_PRIOR_CENTER,
     selection_kind_planner_logodds_beta: float = sampling.DEFAULT_S2A_LOGODDS_BETA,
     selection_kind_planner_pool_weight: float = sampling.DEFAULT_S2A_POOL_WEIGHT,
+    selection_kind_planner_pool_mode: str = kind_planner_runtime.DEFAULT_S2A_POOL_MODE,
+    selection_extreme_twist_penalty: float = kind_planner_runtime.DEFAULT_EXTREME_TWIST_PENALTY,
     selection_s1_hold_rate_control: float,
     selection_s1_hold_rc_gate: float,
     selection_rate_control: bool,
@@ -403,6 +436,11 @@ def decode_pack_solo_chunks(
                         if norm_s2a_posteriors is not None:
                             ch.stage2a_posteriors = norm_s2a_posteriors[orig_idx]
                         charts.append(ch)
+                    opt_kw = kind_planner_runtime.optional_stage2_kwargs(
+                        selection_eval.generate_charts_ensemble_autoregressive_batched,
+                        s2a_kind_pool_mode=selection_kind_planner_pool_mode,
+                        extreme_twist_penalty=selection_extreme_twist_penalty,
+                    )
                     codes_list = (
                         selection_eval.generate_charts_ensemble_autoregressive_batched(
                             [(sel_model, sel_exp)],
@@ -451,6 +489,7 @@ def decode_pack_solo_chunks(
                                 resolved_per_chart[orig_idx]
                                 for orig_idx in chunk_indices
                             ],
+                            **opt_kw,
                         )
                     )
                     for k, orig_idx in enumerate(chunk_indices):
@@ -523,6 +562,21 @@ def decode_pack_solo_chunks(
                         None
                         if hold_lookahead_biomech.is_default_beam_config(ovr_beam_cfg)
                         else ovr_beam_cfg
+                    )
+                    opt_kw = kind_planner_runtime.optional_stage2_kwargs(
+                        selection_eval.generate_charts_ensemble_autoregressive_batched,
+                        s2a_kind_pool_mode=str(
+                            ovr.get(
+                                "s2a_kind_pool_mode",
+                                selection_kind_planner_pool_mode,
+                            )
+                        ),
+                        extreme_twist_penalty=float(
+                            ovr.get(
+                                "extreme_twist_penalty",
+                                selection_extreme_twist_penalty,
+                            )
+                        ),
                     )
                     codes_list = (
                         selection_eval.generate_charts_ensemble_autoregressive_batched(
@@ -656,9 +710,25 @@ def decode_pack_solo_chunks(
                             seeds=[
                                 seed_per_idx[orig_idx] for orig_idx in chunk_indices
                             ],
+                            **opt_kw,
                         )
                     )
                 else:
+                    opt_kw = kind_planner_runtime.optional_stage2_kwargs(
+                        selection_eval.generate_charts_autoregressive_batched,
+                        s2a_kind_pool_mode=str(
+                            ovr.get(
+                                "s2a_kind_pool_mode",
+                                selection_kind_planner_pool_mode,
+                            )
+                        ),
+                        extreme_twist_penalty=float(
+                            ovr.get(
+                                "extreme_twist_penalty",
+                                selection_extreme_twist_penalty,
+                            )
+                        ),
+                    )
                     codes_list = selection_eval.generate_charts_autoregressive_batched(
                         sel_model,
                         charts,
@@ -772,6 +842,7 @@ def decode_pack_solo_chunks(
                         precision=eff_precision,
                         weight_int8=selection_weight_int8,
                         seeds=[seed_per_idx[orig_idx] for orig_idx in chunk_indices],
+                        **opt_kw,
                     )
                 for k, orig_idx in enumerate(chunk_indices):
                     results[orig_idx] = selection_audio.filter_nonzero_arrow_codes(

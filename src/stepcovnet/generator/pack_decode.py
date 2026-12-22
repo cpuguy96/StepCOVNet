@@ -10,6 +10,7 @@ import numpy as np
 from stepcovnet import beat_tracking
 from stepcovnet.generator import (
     arrow_models,
+    kind_planner_runtime,
     pack_decode_solo,
     selection_audio,
     selection_decode,
@@ -63,6 +64,8 @@ def decode_pack_arrows_for_onsets(
     selection_s1_jump_prior_center: float = sampling.DEFAULT_S1_JUMP_PRIOR_CENTER,
     selection_kind_planner_logodds_beta: float = sampling.DEFAULT_S2A_LOGODDS_BETA,
     selection_kind_planner_pool_weight: float = sampling.DEFAULT_S2A_POOL_WEIGHT,
+    selection_kind_planner_pool_mode: str = kind_planner_runtime.DEFAULT_S2A_POOL_MODE,
+    selection_extreme_twist_penalty: float = kind_planner_runtime.DEFAULT_EXTREME_TWIST_PENALTY,
     selection_s1_slot_prob_gate: float = 0.0,
     selection_s1_slot_prob_gate_width: float = sampling.DEFAULT_S1_SLOT_PROB_GATE_WIDTH,
     selection_rate_control_bands: str = "v4",
@@ -152,6 +155,12 @@ def decode_pack_arrows_for_onsets(
     sampling.validate_s1_hold_end_params(s1_hold_end_alpha, s1_hold_end_center)
     sampling.validate_s2a_logodds_beta(selection_kind_planner_logodds_beta)
     sampling.validate_s2a_pool_weight(selection_kind_planner_pool_weight)
+    default_pool_mode = kind_planner_runtime.validate_s2a_pool_mode(
+        selection_kind_planner_pool_mode
+    )
+    default_twist_pen = kind_planner_runtime.validate_extreme_twist_penalty(
+        selection_extreme_twist_penalty
+    )
     sampling.validate_s1_hold_rate_control(selection_s1_hold_rate_control)
     sampling.validate_s1_hold_rc_gate(selection_s1_hold_rc_gate)
     h_la, k_la, margin_la, mode_la = sampling.validate_hold_lookahead_options(
@@ -281,6 +290,12 @@ def decode_pack_arrows_for_onsets(
         if rd is not None and "s1_hold_prior_jump_guard" in rd:
             sampling.validate_s1_hold_prior_jump_guard(
                 str(rd["s1_hold_prior_jump_guard"])
+            )
+        if rd is not None and "s2a_kind_pool_mode" in rd:
+            kind_planner_runtime.validate_s2a_pool_mode(str(rd["s2a_kind_pool_mode"]))
+        if rd is not None and "extreme_twist_penalty" in rd:
+            kind_planner_runtime.validate_extreme_twist_penalty(
+                float(rd["extreme_twist_penalty"])
             )
         band_i = (
             sampling.validate_rate_control_bands(str(rd["rate_control_bands"]))
@@ -486,6 +501,11 @@ def decode_pack_arrows_for_onsets(
                                 chart_obj_cache[full_ckey] = ch
                             variants.append(ch)
                         chart_variants_per_chart.append(variants)
+                    ens_opt_kw = kind_planner_runtime.optional_stage2_kwargs(
+                        selection_eval.generate_charts_ensemble_autoregressive_batched,
+                        s2a_kind_pool_mode=default_pool_mode,
+                        extreme_twist_penalty=default_twist_pen,
+                    )
                     codes_list = (
                         selection_eval.generate_charts_ensemble_autoregressive_batched(
                             loaded_pairs,
@@ -541,6 +561,7 @@ def decode_pack_arrows_for_onsets(
                                 if resolved_per_chart is not None
                                 else None
                             ),
+                            **ens_opt_kw,
                         )
                     )
                     for k, orig_idx in enumerate(chunk_indices):
@@ -591,6 +612,8 @@ def decode_pack_arrows_for_onsets(
         selection_s1_jump_prior_center=selection_s1_jump_prior_center,
         selection_kind_planner_logodds_beta=selection_kind_planner_logodds_beta,
         selection_kind_planner_pool_weight=selection_kind_planner_pool_weight,
+        selection_kind_planner_pool_mode=default_pool_mode,
+        selection_extreme_twist_penalty=default_twist_pen,
         selection_s1_hold_rate_control=selection_s1_hold_rate_control,
         selection_s1_hold_rc_gate=selection_s1_hold_rc_gate,
         selection_rate_control=selection_rate_control,

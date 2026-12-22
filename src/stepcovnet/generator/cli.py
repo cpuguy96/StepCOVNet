@@ -547,11 +547,75 @@ PARSER.add_argument(
 PARSER.add_argument(
     "--selection_rate_control_bands",
     type=str,
-    choices=list(sampling.VALID_RATE_CONTROL_BANDS),
+    choices=list(
+        dict.fromkeys(
+            [
+                *sampling.VALID_RATE_CONTROL_BANDS,
+                generator_presets.S2A_ADAPTIVE_BAND_NAME,
+            ]
+        )
+    ),
     default="v4",
     help=(
         "Note-kind rate control band preset ('v4' default, 'cp0' reverted, "
-        "'cp0_hihold' / 'cp0_hihold2' relaxed hold_max)."
+        "'cp0_hihold' / 'cp0_hihold2' relaxed hold_max, 's2a_adaptive' "
+        "song-adaptive bounds from Stage-2A)."
+    ),
+)
+PARSER.add_argument(
+    "--selection_kind_planner_path",
+    type=str,
+    default=None,
+    help=(
+        "Optional Stage-2A BidirectionalNoteKindPlanner checkpoint path "
+        "(relative to repo root or absolute; disabled when omitted)."
+    ),
+)
+PARSER.add_argument(
+    "--selection_kind_planner_pool_weight",
+    type=float,
+    default=sampling.DEFAULT_S2A_POOL_WEIGHT,
+    help=(
+        "Stage-2A note-kind marginal pooling weight lambda in [0.0, 1.0] "
+        f"(default {sampling.DEFAULT_S2A_POOL_WEIGHT}, 0.0 disables)."
+    ),
+)
+PARSER.add_argument(
+    "--selection_kind_planner_pool_mode",
+    type=str,
+    choices=list(generator_presets.VALID_S2A_POOL_MODES),
+    default=generator_presets.DEFAULT_S2A_POOL_MODE,
+    help=(
+        "Stage-2A note-kind pooling mode: 'geo' (log-linear geometric) or "
+        "'linear' (probability mixture preserving minority classes)."
+    ),
+)
+PARSER.add_argument(
+    "--selection_kind_planner_logodds_beta",
+    type=float,
+    default=sampling.DEFAULT_S2A_LOGODDS_BETA,
+    help=(
+        "Prior-normalized Stage-2A log-odds fusion weight beta >= 0.0 "
+        f"(default {sampling.DEFAULT_S2A_LOGODDS_BETA}, 0.0 disables)."
+    ),
+)
+PARSER.add_argument(
+    "--selection_kind_planner_keep_s1_priors",
+    action=argparse.BooleanOptionalAction,
+    default=False,
+    help=(
+        "Preserve Stage-1 48f HoldAct priors instead of overwriting them with "
+        "Stage-2A priors (also enabled automatically when pool_weight > 0 or "
+        "logodds_beta > 0)."
+    ),
+)
+PARSER.add_argument(
+    "--selection_extreme_twist_penalty",
+    type=float,
+    default=generator_presets.DEFAULT_EXTREME_TWIST_PENALTY,
+    help=(
+        "Per-step additive logit penalty >= 0.0 on single-panel steps causing "
+        "an involuntary >= 225 deg extreme twist (default 0.0 disables)."
     ),
 )
 PARSER.add_argument(
@@ -812,6 +876,12 @@ def main(argv: list[str] | None = None) -> int:
         sampling.validate_s1_hold_rate_control(args.selection_s1_hold_rate_control)
         sampling.validate_s1_hold_rc_gate(args.selection_s1_hold_rc_gate)
         sampling.validate_stream_jump_damping(args.selection_stream_jump_damping)
+        sampling.validate_s2a_pool_weight(args.selection_kind_planner_pool_weight)
+        sampling.validate_s2a_logodds_beta(args.selection_kind_planner_logodds_beta)
+        generator_presets.validate_s2a_pool_mode(args.selection_kind_planner_pool_mode)
+        generator_presets.validate_extreme_twist_penalty(
+            args.selection_extreme_twist_penalty
+        )
     except ValueError as exc:
         PARSER.error(str(exc))
     try:
@@ -931,6 +1001,12 @@ def main(argv: list[str] | None = None) -> int:
         selection_s1_slot_prob_gate=args.selection_s1_slot_prob_gate,
         selection_s1_slot_prob_gate_width=args.selection_s1_slot_prob_gate_width,
         selection_rate_control_bands=args.selection_rate_control_bands,
+        selection_kind_planner_path=args.selection_kind_planner_path,
+        selection_kind_planner_pool_weight=args.selection_kind_planner_pool_weight,
+        selection_kind_planner_pool_mode=args.selection_kind_planner_pool_mode,
+        selection_kind_planner_logodds_beta=args.selection_kind_planner_logodds_beta,
+        selection_kind_planner_keep_s1_priors=args.selection_kind_planner_keep_s1_priors,
+        selection_extreme_twist_penalty=args.selection_extreme_twist_penalty,
         selection_s1_hold_rate_control=args.selection_s1_hold_rate_control,
         selection_s1_hold_rc_gate=args.selection_s1_hold_rc_gate,
         selection_note_kind_temperature=args.selection_note_kind_temperature,

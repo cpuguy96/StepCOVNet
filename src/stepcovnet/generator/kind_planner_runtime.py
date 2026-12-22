@@ -1,0 +1,306 @@
+"""Production Stage-2A Note-Kind Planner loading, feature reuse, and kwarg helpers."""
+
+from __future__ import annotations
+
+import collections.abc
+import dataclasses
+import inspect
+import pathlib
+from typing import Any
+
+import numpy as np
+import torch
+
+from stepcovnet import beat_tracking
+from stepcovnet.generator import presets, selection_audio
+from stepcovnet.stage1 import inference as stage1_inference
+from stepcovnet.stage2 import kind_planner
+from stepcovnet.stage2 import kind_planner_features as kp_feat
+from stepcovnet.stage2.evaluation import sampling
+
+VALID_S2A_POOL_MODES = presets.VALID_S2A_POOL_MODES
+DEFAULT_S2A_POOL_MODE = presets.DEFAULT_S2A_POOL_MODE
+DEFAULT_EXTREME_TWIST_PENALTY = presets.DEFAULT_EXTREME_TWIST_PENALTY
+S2A_ADAPTIVE_BAND_NAME = presets.S2A_ADAPTIVE_BAND_NAME
+validate_s2a_pool_mode = presets.validate_s2a_pool_mode
+validate_extreme_twist_penalty = presets.validate_extreme_twist_penalty
+
+
+@dataclasses.dataclass(frozen=True)
+class Stage2APackOutputs:
+    """Per-difficulty Stage-2A note-kind predictions aligned with placed onsets.
+
+    Attributes:
+        hold_start_probs_by_diff: ``(n_steps,)`` float32 hold-start probabilities.
+        hold_end_probs_by_diff: ``(n_steps,)`` float32 hold-end probabilities.
+        jump_probs_by_diff: ``(n_steps,)`` float32 jump probabilities.
+        posteriors_by_diff: ``(n_steps, 5)`` float32
+            ``[log_p_tap, log_p_jump, log_p_hs, log_p_he, logit_hold_active]``.
+        kind_probs_by_diff: ``(n_steps, 4)`` float32 normalized note-kind probs.
+    """
+
+    hold_start_probs_by_diff: dict[str, np.ndarray]
+    hold_end_probs_by_diff: dict[str, np.ndarray]
+    jump_probs_by_diff: dict[str, np.ndarray]
+    posteriors_by_diff: dict[str, np.ndarray]
+    kind_probs_by_diff: dict[str, np.ndarray]
+
+
+def rate_control_band_choices() -> list[str]:
+    """Return CLI choices for ``--selection_rate_control_bands`` incl. ``s2a_adaptive``."""
+    return list(
+        dict.fromkeys([*sampling.VALID_RATE_CONTROL_BANDS, S2A_ADAPTIVE_BAND_NAME])
+    )
+
+
+def should_keep_s1_priors(
+    *,
+    keep_s1_priors: bool = False,
+    pool_weight: float = sampling.DEFAULT_S2A_POOL_WEIGHT,
+    logodds_beta: float = sampling.DEFAULT_S2A_LOGODDS_BETA,
+) -> bool:
+    """Return whether Stage-1 acoustic priors stay intact alongside Stage-2A.
+
+    Matches :meth:`stepcovnet.e2e_eval.types.E2eDecodingConfig.keep_s1_priors_with_kind_planner`.
+    """
+    return bool(keep_s1_priors) or float(pool_weight) > 0.0 or float(logodds_beta) > 0.0
+
+
+def optional_stage2_kwargs(
+    target_fn: Any,
+    *,
+    s2a_kind_pool_mode: str = DEFAULT_S2A_POOL_MODE,
+    extreme_twist_penalty: float = DEFAULT_EXTREME_TWIST_PENALTY,
+) -> dict[str, Any]:
+    """Return Phase-1 Stage-2 kwargs accepted by ``target_fn``.
+
+    Raises:
+        ValueError: If a non-default knob is requested but ``target_fn`` does
+            not yet accept that keyword argument.
+    """
+    mode = validate_s2a_pool_mode(s2a_kind_pool_mode)
+    twist_pen = validate_extreme_twist_penalty(extreme_twist_penalty)
+    try:
+        params = inspect.signature(target_fn).parameters
+        has_var_kw = any(
+            p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()
+        )
+    except (TypeError, ValueError):
+        params = {}
+        has_var_kw = False
+
+    out: dict[str, Any] = {}
+    if "s2a_kind_pool_mode" in params or has_var_kw:
+        out["s2a_kind_pool_mode"] = mode
+    elif mode != DEFAULT_S2A_POOL_MODE:
+        raise ValueError(
+            f"{getattr(target_fn, '__name__', target_fn)} does not support "
+            f"s2a_kind_pool_mode={mode!r}."
+        )
+
+    if "extreme_twist_penalty" in params or has_var_kw:
+        out["extreme_twist_penalty"] = twist_pen
+    elif twist_pen > 0.0:
+        raise ValueError(
+            f"{getattr(target_fn, '__name__', target_fn)} does not support "
+            f"extreme_twist_penalty={twist_pen!r}."
+        )
+    return out
+
+
+def resolve_kind_planner_path(raw_path: str | None) -> str | None:
+    """Resolve an optional Stage-2A checkpoint path relative to the repo root."""
+    if raw_path is None:
+        return None
+    stripped = str(raw_path).strip()
+    if not stripped:
+        return None
+    return str(presets.resolve_checkpoint_path(stripped))
+
+
+def resolve_song_muq(
+    preloaded: selection_audio.PreloadedSelectionAudio | None,
+    audio_path: str,
+    *,
+    device: torch.device | str = "cpu",
+    use_mert_cache: bool = True,
+) -> np.ndarray | None:
+    """Reuse preloaded 100 Hz MuQ features, sibling ``.muq.npy``, or offline cache."""
+    if preloaded is not None:
+        audio_map = getattr(preloaded, "song_audio_map", None)
+        if isinstance(audio_map, dict):
+            mapped = audio_map.get(("mert", ".muq.npy"))
+            if mapped is not None:
+                return mapped
+        sel_pair = getattr(preloaded, "sel_pair", None)
+        song_audio = getattr(preloaded, "song_audio", None)
+        if sel_pair is not None and song_audio is not None:
+            ds = getattr(sel_pair[1], "dataset", None)
+            if (
+                ds is not None
+                and getattr(ds, "audio_feature_type", None) == "mert"
+                and str(getattr(ds, "mert_file_suffix", "") or "").strip() == ".muq.npy"
+                and not str(getattr(ds, "secondary_mert_file_suffix", "") or "").strip()
+            ):
+                return song_audio
+    if kp_feat.resolve_muq_path(audio_path) is not None:
+        return None
+    dev = torch.device(device)
+    dev_str = "cuda" if dev.type == "cuda" else "cpu"
+    return np.asarray(
+        stage1_inference.load_or_extract_mert_for_audio(
+            audio_path,
+            mert_cache_suffix=".muq.npy",
+            device=dev_str,
+            use_mert_cache=use_mert_cache,
+        ),
+        dtype=np.float32,
+    )
+
+
+def predict_pack_stage2a_priors_and_posteriors(
+    ckpt_path: str | pathlib.Path,
+    *,
+    chart_specs: collections.abc.Sequence[tuple[str, np.ndarray, int, float]],
+    beat_grid: beat_tracking.BeatGrid,
+    audio_path: str,
+    preloaded: selection_audio.PreloadedSelectionAudio | None = None,
+    device: torch.device | str | None = None,
+    use_mert_cache: bool = True,
+    stems48: np.ndarray | None = None,
+) -> Stage2APackOutputs:
+    """Load Stage-2A once and run single-pass inference across ``chart_specs``.
+
+    Reuses already-extracted song MuQ features from ``preloaded`` (or sibling
+    ``.muq.npy`` / local cache) and extracts beat-grid-aligned ``stems48_44k``
+    at most once when the checkpoint sets ``use_stems48=True``.
+    """
+    resolved = str(presets.resolve_checkpoint_path(str(ckpt_path)))
+    dev = (
+        torch.device(device)
+        if device is not None
+        else torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    )
+    # Warm/reuse module-level cache so the checkpoint loads exactly once.
+    kind_planner.load_kind_planner(resolved, dev)
+    needs_stems48 = kind_planner.kind_planner_requires_stems48(resolved)
+    eff_stems48 = stems48
+    if needs_stems48 and eff_stems48 is None:
+        eff_stems48 = stage1_inference.resolve_beat_synced_stems48_44k(
+            audio_path,
+            beat_grid,
+            device=dev,
+            use_mert_cache=use_mert_cache,
+            is_oracle_grid=False,
+        )
+    song_muq = resolve_song_muq(
+        preloaded,
+        audio_path,
+        device=dev,
+        use_mert_cache=use_mert_cache,
+    )
+
+    hs_by_diff: dict[str, np.ndarray] = {}
+    he_by_diff: dict[str, np.ndarray] = {}
+    jp_by_diff: dict[str, np.ndarray] = {}
+    post_by_diff: dict[str, np.ndarray] = {}
+    probs_by_diff: dict[str, np.ndarray] = {}
+    with torch.inference_mode():
+        for diff_name, onsets, meter, target_density in chart_specs:
+            p_hs, p_he, p_jmp, posteriors = (
+                kind_planner.predict_chart_kind_priors_and_posteriors(
+                    resolved,
+                    times_sec=onsets,
+                    beat_grid=beat_grid,
+                    audio_path=audio_path,
+                    difficulty=str(diff_name).strip().lower(),
+                    meter=int(meter),
+                    target_density=float(target_density),
+                    device=dev,
+                    stems48=eff_stems48,
+                    song_muq=song_muq,
+                )
+            )
+            hs_by_diff[diff_name] = p_hs
+            he_by_diff[diff_name] = p_he
+            jp_by_diff[diff_name] = p_jmp
+            post_by_diff[diff_name] = posteriors
+            probs_by_diff[diff_name] = (
+                np.exp(posteriors[:, : kind_planner.N_ACTIVE_NOTE_KINDS]).astype(
+                    np.float32, copy=False
+                )
+                if posteriors.shape[0] > 0
+                else np.zeros((0, kind_planner.N_ACTIVE_NOTE_KINDS), dtype=np.float32)
+            )
+    return Stage2APackOutputs(
+        hold_start_probs_by_diff=hs_by_diff,
+        hold_end_probs_by_diff=he_by_diff,
+        jump_probs_by_diff=jp_by_diff,
+        posteriors_by_diff=post_by_diff,
+        kind_probs_by_diff=probs_by_diff,
+    )
+
+
+def merge_stage2a_priors(
+    s2a: Stage2APackOutputs,
+    *,
+    hold_probs_by_diff: dict[str, np.ndarray],
+    hold_end_probs_by_diff: dict[str, np.ndarray],
+    jump_probs_by_diff: dict[str, np.ndarray],
+    keep_s1_priors: bool = False,
+    pool_weight: float = sampling.DEFAULT_S2A_POOL_WEIGHT,
+    logodds_beta: float = sampling.DEFAULT_S2A_LOGODDS_BETA,
+) -> tuple[dict[str, np.ndarray], dict[str, np.ndarray], dict[str, np.ndarray]]:
+    """Preserve Stage-1 48f priors when decoupled, else substitute Stage-2A priors."""
+    if should_keep_s1_priors(
+        keep_s1_priors=keep_s1_priors,
+        pool_weight=pool_weight,
+        logodds_beta=logodds_beta,
+    ):
+        return hold_probs_by_diff, hold_end_probs_by_diff, jump_probs_by_diff
+    return (
+        dict(s2a.hold_start_probs_by_diff),
+        dict(s2a.hold_end_probs_by_diff),
+        dict(s2a.jump_probs_by_diff),
+    )
+
+
+def align_stage2a_posteriors(
+    raw_posteriors: np.ndarray | None,
+    order: np.ndarray,
+    *,
+    name: str = "stage2a_posteriors",
+) -> np.ndarray | None:
+    """Validate and sort ``(n_steps, D)`` Stage-2A posteriors by ``order``."""
+    if raw_posteriors is None:
+        return None
+    p_arr = np.asarray(raw_posteriors, dtype=np.float32)
+    if (
+        p_arr.ndim != 2
+        or int(p_arr.shape[0]) != int(order.shape[0])
+        or int(p_arr.shape[1]) < kind_planner.N_ACTIVE_NOTE_KINDS
+    ):
+        raise ValueError(
+            f"{name} shape {p_arr.shape!r} must match "
+            f"({order.shape[0]}, >={kind_planner.N_ACTIVE_NOTE_KINDS})"
+        )
+    return p_arr[order]
+
+
+__all__ = [
+    "DEFAULT_EXTREME_TWIST_PENALTY",
+    "DEFAULT_S2A_POOL_MODE",
+    "S2A_ADAPTIVE_BAND_NAME",
+    "Stage2APackOutputs",
+    "VALID_S2A_POOL_MODES",
+    "align_stage2a_posteriors",
+    "merge_stage2a_priors",
+    "optional_stage2_kwargs",
+    "predict_pack_stage2a_priors_and_posteriors",
+    "rate_control_band_choices",
+    "resolve_kind_planner_path",
+    "resolve_song_muq",
+    "should_keep_s1_priors",
+    "validate_extreme_twist_penalty",
+    "validate_s2a_pool_mode",
+]
