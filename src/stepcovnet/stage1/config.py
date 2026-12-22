@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import dataclasses
+import math
 from collections.abc import Mapping
 from typing import Any
 
@@ -861,6 +862,12 @@ class ItgptRunConfig(_DataclassConfigMixin):
         )
         _serde.require_gt("subdiv_32nd_chart_mult", self.subdiv_32nd_chart_mult, 0.0)
         _serde.require_gt("high_density_chart_mult", self.high_density_chart_mult, 0.0)
+        for _mult_name, _mult_val in (
+            ("subdiv_32nd_chart_mult", self.subdiv_32nd_chart_mult),
+            ("high_density_chart_mult", self.high_density_chart_mult),
+        ):
+            if not math.isfinite(float(_mult_val)):
+                raise ValueError(f"{_mult_name} must be finite, got {_mult_val!r}")
         if self.grid_weight_24th is not None:
             _serde.require_gt("grid_weight_24th", self.grid_weight_24th, 0.0)
         if self.grid_weight_swung16 is not None:

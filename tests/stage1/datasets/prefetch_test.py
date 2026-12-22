@@ -47,6 +47,7 @@ def test_prefetch_edge_cases_and_weight_validation(tmp_path) -> None:
     import numpy as np
     import pytest
 
+    from stepcovnet.stage1 import config as s1_config
     from stepcovnet.stage1 import constants
 
     # is_lazy_chart without loader attribute
@@ -80,6 +81,15 @@ def test_prefetch_edge_cases_and_weight_validation(tmp_path) -> None:
                 [ch_24],  # type: ignore[list-item]
                 high_density_mult=bad,
             )
+    for bad_fin in (float("nan"), float("inf")):
+        with pytest.raises(ValueError, match="must be finite"):
+            s1_config.ItgptRunConfig(subdiv_32nd_chart_mult=bad_fin)
+        with pytest.raises(ValueError, match="must be finite"):
+            s1_config.ItgptRunConfig(high_density_chart_mult=bad_fin)
+    with pytest.raises(ValueError, match="subdiv_32nd_chart_mult"):
+        s1_config.ItgptRunConfig(subdiv_32nd_chart_mult=0.0)
+    with pytest.raises(ValueError, match="high_density_chart_mult"):
+        s1_config.ItgptRunConfig(high_density_chart_mult=-1.0)
     slots_32nd_hi = np.zeros((4, 48), dtype=np.float32)
     # 12 steps across 4 beats => 3.0 spb (>= 2.8), includes 32nd slot.
     slots_32nd_hi[:, (0, 12, 24)] = 1.0

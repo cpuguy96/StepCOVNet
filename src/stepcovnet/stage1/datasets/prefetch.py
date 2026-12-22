@@ -135,7 +135,7 @@ def compute_density_subdiv_chart_weights(
         ("subdiv_32nd_mult", subdiv_32nd_mult),
         ("high_density_mult", high_density_mult),
     ):
-        if not (float(mult_val) > 0.0 and np.isfinite(mult_val)):
+        if not (float(mult_val) > 0.0 and np.isfinite(float(mult_val))):
             raise ValueError(f"{mult_name} must be positive finite, got {mult_val!r}")
     weights = np.ones((len(charts),), dtype=np.float64)
     for idx, chart in enumerate(charts):
