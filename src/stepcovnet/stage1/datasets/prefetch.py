@@ -80,6 +80,10 @@ def is_song_warm(
     return song_key in warmed_keys
 
 
+DEFAULT_HIGH_DENSITY_MIN_SPB: float = 2.8
+DEFAULT_MIN_32ND_FRAC: float = 0.005
+
+
 def compute_density_subdiv_chart_weights(
     charts: Sequence[ddcl_datasets.DdclChart],
     *,
@@ -88,12 +92,17 @@ def compute_density_subdiv_chart_weights(
     density_mult: float = 2.0,
     min_24th_frac: float = 0.05,
     subdiv_24th_mult: float = 2.0,
+    min_32nd_frac: float = DEFAULT_MIN_32ND_FRAC,
+    subdiv_32nd_mult: float = 1.0,
+    high_density_min_spb: float = DEFAULT_HIGH_DENSITY_MIN_SPB,
+    high_density_mult: float = 1.0,
 ) -> np.ndarray:
-    """Compute per-chart sampling weights emphasizing low/mid-density and 24th-rich charts.
+    """Compute per-chart sampling weights emphasizing low/mid-density, climax, and 24th/32nd-rich charts.
 
-    Upweights charts whose mean step density falls in ``[min_density, max_density]``
-    and/or whose 24th-triplet slot share ``sum(slots[:, INDICES_24TH]) / total_steps``
-    meets ``min_24th_frac`` while keeping all weights strictly positive and bounded.
+    Upweights charts whose mean step density falls in ``[min_density, max_density]``,
+    whose 24th-triplet slot share meets ``min_24th_frac``, and (opt-in, default
+    ``1.0``) whose 32nd-note share meets ``min_32nd_frac`` or whose mean density
+    reaches ``high_density_min_spb`` climax headroom.
 
     Args:
         charts: Non-empty sequence of loaded DDCL charts.
@@ -103,20 +112,31 @@ def compute_density_subdiv_chart_weights(
         min_24th_frac: Minimum fraction of steps on 24th-triplet slots
             ``(8, 16, 32, 40)`` to qualify as 24th-rich (default ``0.05``).
         subdiv_24th_mult: Multiplicative weight for 24th-rich charts (default ``2.0``).
+        min_32nd_frac: Minimum fraction of steps on 32nd slots ``(6, 18, 30, 42)``
+            to qualify as 32nd-rich (default ``0.005``).
+        subdiv_32nd_mult: Opt-in multiplicative weight for 32nd-rich charts
+            (default ``1.0``, disabled).
+        high_density_min_spb: Lower steps-per-beat threshold for climax headroom
+            charts (default ``2.8``).
+        high_density_mult: Opt-in multiplicative weight for high-density climax
+            charts (default ``1.0``, disabled).
 
     Returns:
         Float64 array of positive sampling weights with shape ``(len(charts),)``.
 
     Raises:
-        ValueError: If ``charts`` is empty or multipliers are not positive.
+        ValueError: If ``charts`` is empty or multipliers are not positive finite.
     """
     if not charts:
         raise ValueError("charts must be non-empty")
-    if float(density_mult) <= 0.0 or float(subdiv_24th_mult) <= 0.0:
-        raise ValueError(
-            f"Multipliers must be positive, got density_mult={density_mult}, "
-            f"subdiv_24th_mult={subdiv_24th_mult}"
-        )
+    for mult_name, mult_val in (
+        ("density_mult", density_mult),
+        ("subdiv_24th_mult", subdiv_24th_mult),
+        ("subdiv_32nd_mult", subdiv_32nd_mult),
+        ("high_density_mult", high_density_mult),
+    ):
+        if not (float(mult_val) > 0.0 and np.isfinite(float(mult_val))):
+            raise ValueError(f"{mult_name} must be positive finite, got {mult_val!r}")
     weights = np.ones((len(charts),), dtype=np.float64)
     for idx, chart in enumerate(charts):
         n_beats = max(1, int(chart.n_beats))
@@ -125,11 +145,21 @@ def compute_density_subdiv_chart_weights(
         dens = total_steps / float(n_beats)
         count_24th = float(np.sum(slots[:, constants.INDICES_24TH]))
         frac_24th = count_24th / max(1.0, total_steps)
+        count_32nd = float(np.sum(slots[:, constants.INDICES_32ND]))
+        frac_32nd = count_32nd / max(1.0, total_steps)
         w = 1.0
         if float(min_density) <= dens <= float(max_density):
             w *= float(density_mult)
         if total_steps > 0.0 and frac_24th >= float(min_24th_frac):
             w *= float(subdiv_24th_mult)
+        if (
+            float(subdiv_32nd_mult) != 1.0
+            and total_steps > 0.0
+            and frac_32nd >= float(min_32nd_frac)
+        ):
+            w *= float(subdiv_32nd_mult)
+        if float(high_density_mult) != 1.0 and dens >= float(high_density_min_spb):
+            w *= float(high_density_mult)
         weights[idx] = w
     return weights
 
