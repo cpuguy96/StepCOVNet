@@ -424,3 +424,28 @@ class SmFormatTest(unittest.TestCase):
                 assert isinstance(pixel, tuple)
                 r, _g, b = pixel
                 self.assertGreater(r, b + 100)
+
+    def test_export_reuses_stem_named_ddr_banner_without_creating_banner_png(
+        self,
+    ) -> None:
+        out = sm_format.OutputData(
+            title="SANA MOLLETE NE ENTE",
+            bpm=120,
+            notes={"Easy": [("0.000", "1000")]},
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            src_dir = root / "src"
+            src_dir.mkdir()
+            audio = src_dir / "SANA MOLLETE NE ENTE.ogg"
+            audio.write_bytes(b"OggS")
+            Image.new("RGB", (256, 80), (20, 120, 200)).save(
+                src_dir / "SANA MOLLETE NE ENTE.png", format="PNG"
+            )
+            exp = sm_format.export_stepmania_song_folder(
+                out, audio_path=audio, output_dir=root / "pack"
+            )
+            sm_txt = exp.sm_path.read_text(encoding="utf-8")
+            self.assertIn("#BANNER:SANA MOLLETE NE ENTE.png;", sm_txt)
+            self.assertTrue((exp.song_dir / "SANA MOLLETE NE ENTE.png").is_file())
+            self.assertFalse((exp.song_dir / "banner.png").exists())

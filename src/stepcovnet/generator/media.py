@@ -7,9 +7,22 @@ import pathlib
 import re
 import shutil
 
+from PIL import Image
+
 AUDIO_EXTS = frozenset({".ogg", ".mp3", ".wav", ".flac", ".m4a", ".opus", ".aac"})
 IMAGE_EXTS = frozenset({".png", ".jpg", ".jpeg", ".webp", ".bmp"})
 VIDEO_EXTS = frozenset({".avi", ".mp4", ".mkv", ".webm", ".mpg", ".mpeg", ".mov"})
+
+MIN_BANNER_WIDTH = 200
+MIN_BANNER_HEIGHT = 50
+MIN_BANNER_ASPECT = 2.0
+MIN_JACKET_DIM = 200
+MIN_JACKET_ASPECT = 0.85
+MAX_JACKET_ASPECT = 1.15
+MIN_BG_WIDTH = 320
+MIN_BG_HEIGHT = 200
+MIN_BG_ASPECT = 1.2
+MAX_BG_ASPECT = 2.0
 
 _TAG_RE_CACHE: dict[str, re.Pattern[str]] = {}
 _NORM_RE = re.compile(r"[^a-z0-9]+")
@@ -207,6 +220,33 @@ def _classify_image(path: pathlib.Path) -> str | None:
     return None
 
 
+def _classify_image_by_size(path: pathlib.Path) -> str | None:
+    """Classify an unnamed sibling image from header dimensions only."""
+    try:
+        with Image.open(path) as img:
+            w, h = img.size
+    except (OSError, ValueError, SyntaxError, Image.DecompressionBombError):
+        return None
+    if w <= 0 or h <= 0:
+        return None
+    ratio = w / h
+    if w >= MIN_BANNER_WIDTH and h >= MIN_BANNER_HEIGHT and ratio >= MIN_BANNER_ASPECT:
+        return "banner"
+    if (
+        w >= MIN_JACKET_DIM
+        and h >= MIN_JACKET_DIM
+        and MIN_JACKET_ASPECT <= ratio <= MAX_JACKET_ASPECT
+    ):
+        return "jacket"
+    if (
+        w >= MIN_BG_WIDTH
+        and h >= MIN_BG_HEIGHT
+        and MIN_BG_ASPECT <= ratio < MAX_BG_ASPECT
+    ):
+        return "background"
+    return None
+
+
 def discover_sibling_media(audio_path: str | pathlib.Path) -> SiblingMedia:
     """Discover sibling artwork and videos next to ``audio_path``.
 
@@ -270,6 +310,10 @@ def discover_sibling_media(audio_path: str | pathlib.Path) -> SiblingMedia:
             return True
         return bool(stem_norm) and stem_norm in _norm(p.stem)
 
+    assigned: set[pathlib.Path] = {
+        p.resolve() for p in (banner, background, jacket, cdtitle) if p is not None
+    }
+    unclassified_images: list[pathlib.Path] = []
     for child in children:
         ext = child.suffix.lower()
         if not _matches_song(child):
@@ -278,15 +322,49 @@ def discover_sibling_media(audio_path: str | pathlib.Path) -> SiblingMedia:
             if child not in videos:
                 videos.append(child)
         elif ext in IMAGE_EXTS:
+            resolved_child = child.resolve()
+            if resolved_child in assigned:
+                continue
             role = _classify_image(child)
             if role == "banner" and banner is None:
                 banner = child
+                assigned.add(resolved_child)
             elif role == "background" and background is None:
                 background = child
+                assigned.add(resolved_child)
             elif role == "jacket" and jacket is None:
                 jacket = child
+                assigned.add(resolved_child)
             elif role == "cdtitle" and cdtitle is None:
                 cdtitle = child
+                assigned.add(resolved_child)
+            elif role is None:
+                unclassified_images.append(child)
+
+    # Pass 3: StepMania TidyUpData dimension/aspect-ratio fallback for still-missing slots.
+    if unclassified_images and (banner is None or background is None or jacket is None):
+        unclassified_images.sort(
+            key=lambda p: (
+                0 if (stem_norm and _norm(p.stem) == stem_norm) else 1,
+                p.name.lower(),
+            )
+        )
+        for child in unclassified_images:
+            if banner is not None and background is not None and jacket is not None:
+                break
+            resolved_child = child.resolve()
+            if resolved_child in assigned:
+                continue
+            role = _classify_image_by_size(child)
+            if role == "banner" and banner is None:
+                banner = child
+                assigned.add(resolved_child)
+            elif role == "background" and background is None:
+                background = child
+                assigned.add(resolved_child)
+            elif role == "jacket" and jacket is None:
+                jacket = child
+                assigned.add(resolved_child)
 
     return SiblingMedia(
         banner=banner,

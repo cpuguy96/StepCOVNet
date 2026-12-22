@@ -6,6 +6,7 @@ import unittest
 from unittest import mock
 
 import numpy as np
+from PIL import Image
 
 from stepcovnet import beat_tracking
 from stepcovnet.generator import media, sm_format
@@ -211,6 +212,111 @@ class GeneratorMediaTest(unittest.TestCase):
                 pathlib.Path, "read_text", side_effect=OSError("perm"), autospec=True
             ):
                 self.assertIsNone(media.discover_sibling_media(a3).ref_offset)
+
+    def test_dimension_fallback_classifies_unnamed_banner_bg_and_jacket(self) -> None:
+        def _save_png(path: pathlib.Path, size: tuple[int, int]) -> None:
+            Image.new("RGB", size, (40, 80, 120)).save(path, format="PNG")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            # Classic DDR layout: exact audio stem 256x80 banner without -bn/-banner token.
+            d1 = root / "sana"
+            d1.mkdir()
+            a1 = d1 / "SANA MOLLETE NE ENTE.ogg"
+            a1.write_bytes(b"OggS")
+            _save_png(d1 / "SANA MOLLETE NE ENTE.png", (256, 80))
+            _save_png(d1 / "SANA MOLLETE NE ENTE-bg.png", (320, 240))
+            _save_png(d1 / "SANA MOLLETE NE ENTE-jacket.png", (512, 512))
+            _save_png(d1 / "tiny_icon.png", (138, 70))
+            (d1 / "corrupt.png").write_bytes(b"not-a-valid-png")
+
+            found1 = media.discover_sibling_media(a1)
+            self.assertEqual(
+                found1.banner.name if found1.banner else None,
+                "SANA MOLLETE NE ENTE.png",
+            )
+            self.assertEqual(
+                found1.background.name if found1.background else None,
+                "SANA MOLLETE NE ENTE-bg.png",
+            )
+            self.assertEqual(
+                found1.jacket.name if found1.jacket else None,
+                "SANA MOLLETE NE ENTE-jacket.png",
+            )
+
+            # Tiny unnamed icon (138x70) is NOT misclassified as a banner.
+            d_icon = root / "icon_only"
+            d_icon.mkdir()
+            a_icon = d_icon / "track.ogg"
+            a_icon.write_bytes(b"OggS")
+            _save_png(d_icon / "icon.png", (138, 70))
+            self.assertIsNone(media.discover_sibling_media(a_icon).banner)
+
+            # Stem-matched unclassified image beats generic alphabetically-earlier image.
+            d_pref = root / "stem_pref"
+            d_pref.mkdir()
+            a_pref = d_pref / "zebra.ogg"
+            a_pref.write_bytes(b"OggS")
+            _save_png(d_pref / "aaa_other.png", (512, 160))
+            _save_png(d_pref / "zebra.png", (256, 80))
+            _save_png(d_pref / "scene.png", (640, 480))
+            _save_png(d_pref / "cover.png", (512, 512))
+            found_pref = media.discover_sibling_media(a_pref)
+            self.assertEqual(
+                found_pref.banner.name if found_pref.banner else None, "zebra.png"
+            )
+            self.assertEqual(
+                found_pref.background.name if found_pref.background else None,
+                "scene.png",
+            )
+            self.assertEqual(
+                found_pref.jacket.name if found_pref.jacket else None, "cover.png"
+            )
+
+            # Explicit -bn/-bg/-jacket tokens still win over unclassified images.
+            d_tok = root / "token_wins"
+            d_tok.mkdir()
+            a_tok = d_tok / "song.ogg"
+            a_tok.write_bytes(b"OggS")
+            _save_png(d_tok / "song.png", (256, 80))
+            _save_png(d_tok / "song-bn.png", (418, 164))
+            _save_png(d_tok / "art.png", (640, 480))
+            _save_png(d_tok / "song-bg.png", (1280, 720))
+            _save_png(d_tok / "sq.png", (512, 512))
+            _save_png(d_tok / "song-jacket.png", (512, 512))
+            found_tok = media.discover_sibling_media(a_tok)
+            self.assertEqual(
+                found_tok.banner.name if found_tok.banner else None, "song-bn.png"
+            )
+            self.assertEqual(
+                found_tok.background.name if found_tok.background else None,
+                "song-bg.png",
+            )
+            self.assertEqual(
+                found_tok.jacket.name if found_tok.jacket else None, "song-jacket.png"
+            )
+
+            # Pass 1 .sm tags win over Pass 3 and are never double-assigned to another slot.
+            d_sm = root / "pass1_dedup"
+            d_sm.mkdir()
+            a_sm = d_sm / "song.ogg"
+            a_sm.write_bytes(b"OggS")
+            _save_png(d_sm / "song.png", (512, 512))
+            _save_png(d_sm / "logo.png", (220, 220))
+            _save_png(d_sm / "fallback_bn.png", (418, 164))
+            (d_sm / "song.sm").write_text(
+                "#MUSIC:song.ogg;\n#BANNER:song.png;\n#CDTITLE:logo.png;\n",
+                encoding="utf-8",
+            )
+            found_sm = media.discover_sibling_media(a_sm)
+            self.assertEqual(
+                found_sm.banner.name if found_sm.banner else None, "song.png"
+            )
+            self.assertEqual(
+                found_sm.cdtitle.name if found_sm.cdtitle else None, "logo.png"
+            )
+            self.assertIsNone(found_sm.jacket)
+            self.assertIsNone(found_sm.background)
 
 
 if __name__ == "__main__":
