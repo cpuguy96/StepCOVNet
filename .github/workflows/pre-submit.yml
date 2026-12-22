@@ -88,22 +88,21 @@ jobs:
         if: ${{ failure() && steps.nbmake.outcome == 'failure' }}
         run: python scripts/ci_annotations.py junit "${RUNNER_TEMP}/nbmake-junit.xml"
 
-  unit-tests:
+  unit-tests-314:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
-        python-version: ["3.13", "3.14"]
-        shard: [1, 2, 3, 4, 5, 6]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8]
 
     steps:
       - uses: actions/checkout@v7
 
-      - name: Set up Python ${{ matrix.python-version }}
+      - name: Set up Python 3.14
         uses: actions/setup-python@v7
         with:
-          python-version: ${{ matrix.python-version }}
+          python-version: "3.14"
 
       - name: Set up uv & cache
         uses: astral-sh/setup-uv@v10.4.2
@@ -118,25 +117,20 @@ jobs:
           uv pip install --python .venv/bin/python -e ".[dev]"
           echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
 
-      - name: Run Unit Tests (shard ${{ matrix.shard }}/6)
+      - name: Run Unit Tests (3.14, shard ${{ matrix.shard }}/8)
         id: unit_tests
         env:
           OMP_NUM_THREADS: "1"
           MKL_NUM_THREADS: "1"
           OPENBLAS_NUM_THREADS: "1"
         run: |
-          if [[ "${{ matrix.python-version }}" == "3.14" ]]; then
-            COVERAGE_FILE="coverage_shard_${{ matrix.shard }}.dat" pytest -n auto --dist=worksteal --shard-index=${{ matrix.shard }} --shard-count=6 tests/ --cov-report= --junitxml="${RUNNER_TEMP}/pytest-junit.xml" -o junit_family=xunit2
-          else
-            pytest -n auto --dist=worksteal --no-cov --shard-index=${{ matrix.shard }} --shard-count=6 tests/ --junitxml="${RUNNER_TEMP}/pytest-junit.xml" -o junit_family=xunit2
-          fi
+          COVERAGE_FILE="coverage_shard_${{ matrix.shard }}.dat" pytest -n auto --dist=worksteal --shard-index=${{ matrix.shard }} --shard-count=8 tests/ --cov-report= --junitxml="${RUNNER_TEMP}/pytest-junit.xml" -o junit_family=xunit2
 
       - name: Emit Unit Test Failure Annotations
         if: ${{ failure() && steps.unit_tests.outcome == 'failure' }}
         run: python scripts/ci_annotations.py junit "${RUNNER_TEMP}/pytest-junit.xml"
 
       - name: Upload Coverage Shard
-        if: matrix.python-version == '3.14'
         uses: actions/upload-artifact@v7
         with:
           name: coverage-shard-${{ matrix.shard }}
@@ -144,8 +138,50 @@ jobs:
           retention-days: 1
           if-no-files-found: error
 
+  unit-tests-313:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6]
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up Python 3.13
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+
+      - name: Set up uv & cache
+        uses: astral-sh/setup-uv@v10.4.2
+        with:
+          enable-cache: true
+          cache-dependency-glob: "pyproject.toml"
+
+      - name: Install Dependencies
+        run: |
+          uv venv .venv --python "$(which python)"
+          uv pip install --python .venv/bin/python --index-url https://download.pytorch.org/whl/cpu torch
+          uv pip install --python .venv/bin/python -e ".[dev]"
+          echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
+
+      - name: Run Unit Tests (3.13, shard ${{ matrix.shard }}/6)
+        id: unit_tests
+        env:
+          OMP_NUM_THREADS: "1"
+          MKL_NUM_THREADS: "1"
+          OPENBLAS_NUM_THREADS: "1"
+        run: |
+          pytest -n auto --dist=worksteal --no-cov --shard-index=${{ matrix.shard }} --shard-count=6 tests/ --junitxml="${RUNNER_TEMP}/pytest-junit.xml" -o junit_family=xunit2
+
+      - name: Emit Unit Test Failure Annotations
+        if: ${{ failure() && steps.unit_tests.outcome == 'failure' }}
+        run: python scripts/ci_annotations.py junit "${RUNNER_TEMP}/pytest-junit.xml"
+
   coverage:
-    needs: unit-tests
+    needs: unit-tests-314
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
