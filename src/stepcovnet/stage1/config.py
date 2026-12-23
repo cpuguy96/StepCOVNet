@@ -680,6 +680,17 @@ class ItgptRunConfig(_DataclassConfigMixin):
         density_subdiv_chart_sampling: When True, pass opt-in ``chart_weights``
             upweighting ``0.4 <= dens <= 2.2`` and 24th-rich training charts
             to :class:`ItgptRandomChartDataset` (``False`` keeps uniform).
+        intro_crop_prob: Per-sample probability in ``[0, 1]`` of bar-aligned
+            random start-beat cropping during training (``0.0`` disables).
+        intro_crop_max_beats: Maximum leading beats cropped by
+            ``intro_crop_prob`` (rounded down to 4-beat bars; default ``32``).
+        audible_intro_neg_weight: Negative-loss beat weight in ``[0, 1]`` for
+            audible un-stepped intro beats strictly before ``first_gt_beat``
+            (``1.0`` disables).
+        audible_intro_max_beats: Maximum leading beat index eligible for
+            ``audible_intro_neg_weight`` (default ``32``).
+        audible_intro_rel_db: Audibility threshold in dB relative to song median
+            RMS for ``audible_intro_neg_weight`` (default ``-18.0``).
     """
 
     epoch: int = 8
@@ -780,6 +791,11 @@ class ItgptRunConfig(_DataclassConfigMixin):
     acoustic_balance_max_ratio: float = 4.0
     acoustic_balance_temperature: float = 0.50
     hold_dur_loss_weight: float = 0.0
+    intro_crop_prob: float = 0.0
+    intro_crop_max_beats: int = 32
+    audible_intro_neg_weight: float = 1.0
+    audible_intro_max_beats: int = 32
+    audible_intro_rel_db: float = -18.0
 
     def __post_init__(self) -> None:
         """Validate run hyperparameters.
@@ -999,6 +1015,29 @@ class ItgptRunConfig(_DataclassConfigMixin):
         _serde.require_gt(
             "acoustic_balance_temperature", self.acoustic_balance_temperature, 0.0
         )
+        _serde.require_in_range(
+            "intro_crop_prob",
+            self.intro_crop_prob,
+            0.0,
+            1.0,
+            inclusive_high=True,
+        )
+        _serde.require_ge("intro_crop_max_beats", self.intro_crop_max_beats, 0)
+        _serde.require_in_range(
+            "audible_intro_neg_weight",
+            self.audible_intro_neg_weight,
+            0.0,
+            1.0,
+            inclusive_high=True,
+        )
+        _serde.require_ge("audible_intro_max_beats", self.audible_intro_max_beats, 0)
+        if not math.isfinite(float(self.audible_intro_rel_db)) or (
+            float(self.audible_intro_rel_db) > 0.0
+        ):
+            raise ValueError(
+                "audible_intro_rel_db must be finite and <= 0.0, got "
+                f"{self.audible_intro_rel_db!r}"
+            )
 
 
 @dataclasses.dataclass

@@ -82,6 +82,11 @@ class LossFlags:
     jump_event_pos_weight: float = 6.0
     jump_event_dice_weight: float = 0.25
     use_jump_event: bool = False
+    intro_crop_prob: float = 0.0
+    intro_crop_max_beats: int = 32
+    audible_intro_neg_weight: float = 1.0
+    audible_intro_max_beats: int = 32
+    audible_intro_rel_db: float = -18.0
 
 
 @dataclasses.dataclass(frozen=True)
@@ -279,6 +284,11 @@ def compute_loss_flags(experiment: config.ItgptExperimentConfig) -> LossFlags:
         jump_event_pos_weight=jump_event_pos_weight,
         jump_event_dice_weight=jump_event_dice_weight,
         use_jump_event=use_jump_event,
+        intro_crop_prob=float(r_cfg.intro_crop_prob),
+        intro_crop_max_beats=int(r_cfg.intro_crop_max_beats),
+        audible_intro_neg_weight=float(r_cfg.audible_intro_neg_weight),
+        audible_intro_max_beats=int(r_cfg.audible_intro_max_beats),
+        audible_intro_rel_db=float(r_cfg.audible_intro_rel_db),
     )
 
 

@@ -15,6 +15,7 @@ from stepcovnet.stage1 import config
 from stepcovnet.stage1.trainers import (
     augmentation,
     common,
+    intro_aug,
     loss_step,
     model_builder,
     tempo_octave_aug,
@@ -98,6 +99,42 @@ def compute_batch_loss(
     training: bool = True,
 ) -> torch.Tensor:
     """Compute scalar step loss (supporting R-Drop, self-conditioning, and fused TPU)."""
+    if training and flags.intro_crop_prob > 0.0:
+        (
+            inputs,
+            slots,
+            mask,
+            hold_slots,
+            teacher_probs,
+            teacher_mask,
+            subslot_offsets,
+            hold_dur_targets,
+        ) = intro_aug.apply_intro_crop_aug(
+            inputs,
+            slots,
+            mask,
+            hold_slots=hold_slots,
+            teacher_probs=teacher_probs,
+            teacher_mask=teacher_mask,
+            subslot_offsets=subslot_offsets,
+            hold_dur_targets=hold_dur_targets,
+            prob=flags.intro_crop_prob,
+            max_beats=flags.intro_crop_max_beats,
+            difficulty_is_density=flags.difficulty_is_density,
+            training=True,
+        )
+        if not is_tpu:
+            for key in (
+                "audio",
+                "transient",
+                "beat_act",
+                "struct_bar",
+                "song_progress",
+            ):
+                if key in inputs:
+                    runtime.mark_dynamic_dims(inputs[key], (0, 1))
+            runtime.mark_dynamic_dims(slots, (0, 1))
+            runtime.mark_dynamic_dims(mask, (0, 1))
     if training and flags.tempo_octave_aug_prob > 0.0:
         octave_fn = common.resolve_facade_hook(
             "apply_tempo_octave_aug",
@@ -163,6 +200,18 @@ def compute_batch_loss(
                 if key in inputs:
                     runtime.mark_dynamic_dims(inputs[key], (0, 1))
             runtime.mark_dynamic_dims(subslot_offsets, (0, 1))
+    intro_beat_lw = (
+        intro_aug.compute_audible_intro_beat_weights(
+            inputs,
+            slots,
+            mask,
+            neg_weight=flags.audible_intro_neg_weight,
+            max_beats=flags.audible_intro_max_beats,
+            rel_db=flags.audible_intro_rel_db,
+        )
+        if training and flags.audible_intro_neg_weight < 1.0
+        else None
+    )
     loss_kw = dict(loss_step.tpu_loss_kwargs(target_device, buffers))
     if subslot_offsets is not None:
         loss_kw["batch_subslot_offsets"] = subslot_offsets
@@ -251,8 +300,10 @@ def compute_batch_loss(
                 aux2_d: dict[str, torch.Tensor] | None = aux2_map
             else:
                 aux1_d = aux2_d = None
+            eff_lw1 = intro_aug.combine_beat_loss_weights(beat_lw1, intro_beat_lw)
+            eff_lw2 = intro_aug.combine_beat_loss_weights(beat_lw2, intro_beat_lw)
             if not is_tpu:
-                for dyn_t in (logits1, logits2, beat_lw1, beat_lw2):
+                for dyn_t in (logits1, logits2, eff_lw1, eff_lw2):
                     runtime.mark_dynamic_dims(dyn_t, (0, 1))
                 for aux_map_d in (aux1_d, aux2_d):
                     for aux_val in (aux_map_d or {}).values():
@@ -265,7 +316,7 @@ def compute_batch_loss(
                 hold_slots,
                 teacher_probs,
                 teacher_mask,
-                beat_lw1,
+                eff_lw1,
                 **loss_kw,
             )
             loss2 = callables.loss_from_outputs_fn(
@@ -276,7 +327,7 @@ def compute_batch_loss(
                 hold_slots,
                 teacher_probs,
                 teacher_mask,
-                beat_lw2,
+                eff_lw2,
                 **loss_kw,
             )
             return (
@@ -305,6 +356,7 @@ def compute_batch_loss(
             draft_probs_step, beat_lw_step = callables.self_cond_step_fn(
                 draft_logits_s, inputs
             )
+        eff_lw_step = intro_aug.combine_beat_loss_weights(beat_lw_step, intro_beat_lw)
         fused_fn = forward_and_loss_holder[0]
         if fused_fn is not None:
             try:
@@ -315,7 +367,7 @@ def compute_batch_loss(
                     hold_slots,
                     teacher_probs,
                     teacher_mask,
-                    beat_lw_step,
+                    eff_lw_step,
                     draft_probs_step,
                     **loss_kw,
                 )
@@ -342,7 +394,7 @@ def compute_batch_loss(
             runtime.mark_dynamic_dims(logits1, (0, 1))
             for aux_val in (aux1 or {}).values():
                 runtime.mark_dynamic_dims(aux_val, (0, 1))
-            runtime.mark_dynamic_dims(beat_lw_step, (0, 1))
+            runtime.mark_dynamic_dims(eff_lw_step, (0, 1))
         return callables.loss_from_outputs_fn(
             logits1,
             aux1,
@@ -351,7 +403,7 @@ def compute_batch_loss(
             hold_slots,
             teacher_probs,
             teacher_mask,
-            beat_lw_step,
+            eff_lw_step,
             **loss_kw,
         )
 
