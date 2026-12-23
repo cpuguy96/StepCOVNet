@@ -461,12 +461,11 @@ def evaluate_superbatch_with_decoding(
                 ),
             )
         )
-        if float(cfg.selection_fourgram_rep_penalty) > 0.0:
-            scope_stack.enter_context(
-                sampling.fourgram_rep_guard_scope(
-                    penalty=cfg.selection_fourgram_rep_penalty
-                )
+        scope_stack.enter_context(
+            sampling.fourgram_rep_guard_scope(
+                penalty=cfg.selection_fourgram_rep_penalty
             )
+        )
         tg_cur = sampling.get_active_trill_guard()
         scope_stack.enter_context(
             sampling.trill_guard_scope(
@@ -784,12 +783,11 @@ def evaluate_song_with_decoding(
                 ),
             )
         )
-        if float(cfg.selection_fourgram_rep_penalty) > 0.0:
-            scope_stack.enter_context(
-                sampling.fourgram_rep_guard_scope(
-                    penalty=cfg.selection_fourgram_rep_penalty
-                )
+        scope_stack.enter_context(
+            sampling.fourgram_rep_guard_scope(
+                penalty=cfg.selection_fourgram_rep_penalty
             )
+        )
         tg_cur = sampling.get_active_trill_guard()
         scope_stack.enter_context(
             sampling.trill_guard_scope(

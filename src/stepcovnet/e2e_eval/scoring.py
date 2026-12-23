@@ -219,6 +219,10 @@ def precompute_gt_chart_stats(
         if gt_beats is not None
         else None
     )
+    if g_beats is not None and g_beats.size != g_times.size:
+        raise ValueError(
+            f"gt_beats ({g_beats.size}) and gt_times_sec ({g_times.size}) length mismatch"
+        )
     if g_times.size > 1 and np.any(np.diff(g_times) < 0.0):
         g_order = np.argsort(g_times, kind="stable")
         g_times = g_times[g_order]
@@ -240,9 +244,11 @@ def precompute_gt_chart_stats(
     gt_first_beat: float | None = None
     gt_intro_times: np.ndarray | None = None
     if g_beats is not None and g_beats.size > 0:
-        gt_first_beat = float(np.min(g_beats))
-        gt_intro_times = g_times[g_beats < INTRO_MAX_BEATS].copy()
-        gt_intro_times.setflags(write=False)
+        valid_gb = np.isfinite(g_beats)
+        if np.any(valid_gb):
+            gt_first_beat = float(np.min(g_beats[valid_gb]))
+            gt_intro_times = g_times[valid_gb & (g_beats < INTRO_MAX_BEATS)].copy()
+            gt_intro_times.setflags(write=False)
     return GroundTruthChartStats(
         gt_times_sec=g_times,
         gt_arrow_codes=g_codes,
@@ -294,12 +300,22 @@ def score_generated_chart(
         raise ValueError(
             f"pred_times_sec ({p_times.size}) and pred_arrow_codes ({p_codes.size}) length mismatch"
         )
+    p_beats_arr = (
+        np.asarray(pred_beats, dtype=np.float64).reshape(-1)
+        if pred_beats is not None
+        else None
+    )
+    if p_beats_arr is not None and p_beats_arr.size != p_times.size:
+        raise ValueError(
+            f"pred_beats ({p_beats_arr.size}) and pred_times_sec ({p_times.size}) length mismatch"
+        )
     if p_times.size > 1 and np.any(np.diff(p_times) < 0.0):
         p_order = np.argsort(p_times, kind="stable")
         p_times = p_times[p_order]
         p_codes = p_codes[p_order]
-        if pred_beats is not None:
-            pred_beats = np.asarray(pred_beats, dtype=np.float64).reshape(-1)[p_order]
+        if p_beats_arr is not None:
+            p_beats_arr = p_beats_arr[p_order]
+    pred_beats = p_beats_arr
     p_codes = np.clip(p_codes, 0, selection_constants.N_ARROW_CLASSES - 1)
 
     if gt_stats is None:
@@ -321,9 +337,13 @@ def score_generated_chart(
         gt_stats.gt_first_beat is not None
         and gt_stats.gt_first_beat < CHARTED_INTRO_MAX_FIRST_BEAT
     )
-    if gt_stats.gt_intro_times_sec is not None and pred_beats is not None:
-        p_beats_arr = np.asarray(pred_beats, dtype=np.float64).reshape(-1)
-        p_intro_times = p_times[p_beats_arr < INTRO_MAX_BEATS]
+    if gt_stats.gt_intro_times_sec is not None:
+        if p_beats_arr is not None:
+            p_intro_times = p_times[
+                np.isfinite(p_beats_arr) & (p_beats_arr < INTRO_MAX_BEATS)
+            ]
+        else:
+            p_intro_times = np.empty(0, dtype=np.float64)
         intro_cnt20, _, _ = match_times_pair(
             p_intro_times, gt_stats.gt_intro_times_sec, tolerance_sec=0.020
         )

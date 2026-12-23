@@ -739,3 +739,128 @@ def test_runner_sweep_partitions_fast_transition_groups_outside_superbatches(
         [(0.0, 0.0), (None, None)],
         [(0.75, 1.0), (0.75, 1.0)],
     ]
+
+
+def test_superbatch_fourgram_guard_zero_overrides_outer_scope() -> None:
+    onsets = np.array([0.5, 1.0], dtype=np.float64)
+    grid = beat_tracking.BeatGrid(
+        beat_times=np.array([0.0, 0.5, 1.0, 1.5], dtype=np.float64),
+        downbeat_times=np.array([0.0], dtype=np.float64),
+        bpm=120.0,
+        tracker="oracle",
+    )
+    chart = types.E2eChartGroundTruth(
+        song_key="pack/s1",
+        normalized_id="s1",
+        difficulty="Challenge",
+        meter=10,
+        gt_times_sec=onsets,
+        gt_arrow_codes=np.array([_code("1000"), _code("0001")], dtype=np.int64),
+        n_gt_beats=4,
+        target_density=0.5,
+        gt_beats=np.array([1.0, 2.0], dtype=np.float64),
+    )
+    song = types.E2eSongGroup(
+        song_key="pack/s1",
+        normalized_id="s1",
+        audio_path="s1.ogg",
+        oracle_grid=grid,
+        gt_bpm=120.0,
+        charts=(chart,),
+    )
+    preloaded = generator.PreloadedSelectionAudio(
+        sel_pair=None, sel_ens=None, song_audio=None, song_audio_map={}
+    )
+    seen_fg: list[float] = []
+
+    def _fake_decode(specs, **_kw):
+        seen_fg.append(sampling.get_active_fourgram_rep_guard().penalty)
+        return [
+            (onsets, np.array([_code("1000"), _code("0001")], dtype=np.int64))
+            for _ in specs
+        ]
+
+    cfg_zero = types.E2eDecodingConfig(selection_fourgram_rep_penalty=0.0)
+    with (
+        sampling.fourgram_rep_guard_scope(penalty=0.9),
+        mock.patch.object(
+            superbatch.generator,
+            "decode_pack_arrows_for_onsets",
+            side_effect=_fake_decode,
+            autospec=True,
+        ),
+    ):
+        superbatch.evaluate_superbatch_with_decoding(
+            [(song, {"e2e": grid}, {"e2e": [onsets]})],
+            modes=("e2e",),
+            cfg=cfg_zero,
+            seed_list=(42,),
+            preloaded_per_song=(preloaded,),
+            arrow_model=object(),
+            max_batch_size=8,
+            timings={"stage2_s": 0.0, "scoring_s": 0.0, "mode_elapsed:e2e": 0.0},
+            records_by_mode={"e2e": []},
+            counts_by_mode={"e2e": {"pack/s1": []}},
+        )
+        superbatch.evaluate_song_with_decoding(
+            song,
+            modes=("e2e",),
+            cfg=cfg_zero,
+            seed_list=(42,),
+            grids_by_mode={"e2e": grid},
+            onsets_by_mode={"e2e": [onsets]},
+            preloaded=preloaded,
+            arrow_model=object(),
+            timings={"stage2_s": 0.0, "scoring_s": 0.0, "mode_elapsed:e2e": 0.0},
+            records_by_mode={"e2e": []},
+            counts_by_mode={"e2e": {"pack/s1": []}},
+        )
+    assert seen_fg == [0.0, 0.0]
+
+
+def test_scoring_beats_validation_nan_and_missing_pred_beats_fns() -> None:
+    l_c, r_c = _code("1000"), _code("0001")
+    gt_t = np.array([0.5, 1.0, 10.0], dtype=np.float64)
+    gt_c = np.array([l_c, r_c, l_c], dtype=np.int64)
+    gt_b = np.array([1.0, 2.0, 20.0], dtype=np.float64)
+
+    with pytest.raises(ValueError, match="gt_beats"):
+        scoring.precompute_gt_chart_stats(gt_t, gt_c, gt_beats=np.array([1.0, 2.0]))
+
+    with pytest.raises(ValueError, match="pred_beats"):
+        scoring.score_generated_chart(
+            gt_t, gt_c, gt_t, gt_c, pred_beats=np.array([1.0]), gt_beats=gt_b
+        )
+
+    # All-NaN gt_beats -> gt_first_beat is None, no crash
+    nan_stats = scoring.precompute_gt_chart_stats(
+        gt_t, gt_c, gt_beats=np.array([np.nan, np.nan, np.nan])
+    )
+    assert nan_stats.gt_first_beat is None
+    assert nan_stats.gt_intro_times_sec is None
+
+    # Charted intro + pred_beats=None -> counts 2 GT intro FNs (not 0)
+    res_no_pb = scoring.score_generated_chart(
+        np.array([10.0], dtype=np.float64),
+        np.array([l_c], dtype=np.int64),
+        gt_t,
+        gt_c,
+        pred_beats=None,
+        gt_beats=gt_b,
+    )
+    assert res_no_pb["has_charted_intro"] is True
+    assert res_no_pb["intro_tp_20ms"] == 0
+    assert res_no_pb["intro_fp_20ms"] == 0
+    assert res_no_pb["intro_fn_20ms"] == 2
+
+    # Unsorted pred_times with matching pred_beats sorts both cleanly
+    res_unsorted = scoring.score_generated_chart(
+        np.array([10.0, 0.5, 1.0], dtype=np.float64),
+        np.array([l_c, l_c, r_c], dtype=np.int64),
+        gt_t,
+        gt_c,
+        pred_beats=np.array([20.0, 1.0, 2.0], dtype=np.float64),
+        gt_beats=gt_b,
+    )
+    assert res_unsorted["intro_tp_20ms"] == 2
+    assert res_unsorted["intro_fn_20ms"] == 0

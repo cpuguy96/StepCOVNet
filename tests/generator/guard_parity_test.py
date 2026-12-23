@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import pathlib
 import types
 from unittest import mock
@@ -12,7 +13,14 @@ import torch
 from torch import nn
 
 from stepcovnet import beat_tracking, generator
-from stepcovnet.generator import arrow_models, pipeline, pipeline_pack, presets
+from stepcovnet.generator import (
+    arrow_models,
+    pack_decode_solo,
+    pipeline,
+    pipeline_pack,
+    presets,
+    selection_audio,
+)
 from stepcovnet.generator import cli as gen_cli
 from stepcovnet.stage1 import inference as stage1_inference
 from stepcovnet.stage2 import config as selection_config
@@ -252,3 +260,137 @@ def test_generate_output_data_activates_fast_jack_max_ms_and_fourgram_guard_scop
             selection_fourgram_rep_penalty=0.9,
         )
     assert seen_single == [(0.5, 0.75, pytest.approx(0.135), 0.9)]
+
+
+def test_pack_decode_solo_fallback_applies_fast_jack_max_ms_and_fourgram_guard() -> (
+    None
+):
+    grid = beat_tracking.BeatGrid(
+        beat_times=np.array([0.0, 0.5, 1.0, 1.5], dtype=np.float64),
+        downbeat_times=np.array([0.0], dtype=np.float64),
+        bpm=120.0,
+        tracker="oracle",
+    )
+    onsets = np.array([0.5, 1.0], dtype=np.float64)
+    wrap = _make_arrow_wrap()
+    loaded = selection_audio.PreloadedSelectionAudio(
+        sel_pair=(wrap.model, wrap.experiment),
+        sel_ens=None,
+        song_audio=None,
+        song_audio_map={},
+    )
+    seen_guards: list[tuple[float, float, float]] = []
+
+    def _fake_batched(*_a: object, **_kw: object) -> list[np.ndarray]:
+        ft = sampling.get_active_fast_transition_guard()
+        fg = sampling.get_active_fourgram_rep_guard()
+        tg = sampling.get_active_trill_guard()
+        seen_guards.append((ft.max_dt_sec, fg.penalty, tg.penalty))
+        charts = _a[1]
+        assert isinstance(charts, list)
+        return [np.array([64, 1], dtype=np.int64) for _ in charts]
+
+    with mock.patch.object(
+        pack_decode_solo.selection_eval,
+        "generate_charts_autoregressive_batched",
+        side_effect=_fake_batched,
+        autospec=True,
+    ):
+        for ovr in (
+            {
+                "fast_jack_max_ms": 140.0,
+                "fourgram_rep_penalty": 0.35,
+                "trill_penalty": 0.9,
+            },
+            {},
+        ):
+            generator.decode_pack_arrows_for_onsets(
+                [(onsets, "Challenge", 10, 0.5)],
+                arrow_model=wrap,
+                audio_path="song.ogg",
+                bpm=120,
+                beat_grid=grid,
+                preloaded_audio=loaded,
+                per_chart_decoding=[ovr],
+                compile_selection_step=False,
+                selection_greedy=True,
+                seed=42,
+            )
+    assert seen_guards[0] == (
+        pytest.approx(0.14),
+        pytest.approx(0.35),
+        pytest.approx(0.9),
+    )
+    assert seen_guards[1] == (
+        pytest.approx(sampling.DEFAULT_FAST_JACK_MAX_MS / 1000.0),
+        0.0,
+        0.0,
+    )
+
+
+def test_presets_intro_weight_roundtrip_and_guard_validation(
+    tmp_path: pathlib.Path,
+) -> None:
+    s1 = tmp_path / "s1.pt"
+    s2 = tmp_path / "s2.pt"
+    s1.write_bytes(b"a")
+    s2.write_bytes(b"b")
+    payload = {
+        "schema_version": 1,
+        "name": "roundtrip",
+        "version": "v1",
+        "description": "test",
+        "stage1": {
+            "models": [
+                {"path": str(s1), "weight": 0.6, "intro_weight": 0.4},
+                {"path": str(s1), "weight": 0.4, "intro_weight": 0.6},
+            ]
+        },
+        "stage2": {
+            "models": [{"path": str(s2), "weight": 1.0}],
+            "decoding": {
+                "selection_fast_jack_penalty": 0.5,
+                "selection_fast_jump_overlap_penalty": 0.5,
+                "selection_fast_jack_max_ms": 140.0,
+                "selection_fourgram_rep_penalty": 0.25,
+                "selection_trill_penalty": 1.0,
+            },
+        },
+    }
+    p_path = tmp_path / "ok.json"
+    p_path.write_text(json.dumps(payload), encoding="utf-8")
+    loaded = presets.load_preset(p_path)
+    as_dict = presets.preset_to_dict(loaded)
+    assert as_dict["stage1"]["models"][0]["intro_weight"] == pytest.approx(0.4)
+    assert as_dict["stage1"]["models"][1]["intro_weight"] == pytest.approx(0.6)
+    out_path = tmp_path / "saved.json"
+    presets.save_preset(loaded, out_path)
+    reloaded = presets.load_preset(out_path)
+    assert [m.intro_weight for m in reloaded.stage1.models] == pytest.approx([0.4, 0.6])
+    assert reloaded.stage2.decoding["selection_fourgram_rep_penalty"] == pytest.approx(
+        0.25
+    )
+
+    for bad_key, bad_val, err_pat in (
+        ("selection_fast_jack_penalty", -0.1, "selection_fast_jack_penalty"),
+        (
+            "selection_fast_jump_overlap_penalty",
+            -0.5,
+            "selection_fast_jump_overlap_penalty",
+        ),
+        ("selection_fast_jack_max_ms", 0.0, "fast_jack_max_ms"),
+        ("selection_fourgram_rep_penalty", -0.2, "fourgram_rep_penalty"),
+    ):
+        bad_payload = json.loads(json.dumps(payload))
+        bad_payload["stage2"]["decoding"][bad_key] = bad_val
+        bp = tmp_path / f"bad_{bad_key}.json"
+        bp.write_text(json.dumps(bad_payload), encoding="utf-8")
+        with pytest.raises(ValueError, match=err_pat):
+            presets.load_preset(bp)
+
+    nan_iw = json.loads(json.dumps(payload))
+    nan_iw["stage1"]["models"][0]["intro_weight"] = float("inf")
+    np_path = tmp_path / "inf_iw.json"
+    np_path.write_text(json.dumps(nan_iw, allow_nan=True), encoding="utf-8")
+    with pytest.raises(ValueError, match="intro_weight"):
+        presets.load_preset(np_path)

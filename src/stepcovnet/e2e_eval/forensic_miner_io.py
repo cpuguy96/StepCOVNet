@@ -218,6 +218,7 @@ def _compute_onset_fp_and_struct_bar(
         onset_weights=onset_weights,
         onset_hold_weights=meta.get("onset_hold_weights"),
         onset_jump_weights=meta.get("onset_jump_weights"),
+        onset_intro_weights=meta.get("onset_intro_weights"),
         beat_tracker=beat_tracker,
         snap_beats=snap_beats,
         struct_bar_flags=struct_bar_flags,

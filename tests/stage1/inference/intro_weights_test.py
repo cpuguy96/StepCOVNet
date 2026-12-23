@@ -13,7 +13,7 @@ import torch
 
 from stepcovnet import beat_tracking
 from stepcovnet.e2e_eval import cli as e2e_cli
-from stepcovnet.e2e_eval import eval_cli, eval_cli_helpers
+from stepcovnet.e2e_eval import eval_cli, eval_cli_helpers, forensic_miner_io
 from stepcovnet.generator import cli as gen_cli
 from stepcovnet.generator import preset_loading, presets
 from stepcovnet.stage1.inference import (
@@ -580,3 +580,20 @@ def test_presets_preset_loading_and_cli_intro_weight_wiring(
             ]
         )
     assert "intro_weights" not in e2e_calls[-1]
+
+    # Verify forensic_miner_io.compute_onset_fingerprint_at_root matches bit-for-bit
+    meta_base = {
+        "onset_model_paths": [str(s1a), str(s1b)],
+        "onset_weights": [0.8, 0.2],
+    }
+    meta_iw = {**meta_base, "onset_intro_weights": [0.2, 0.8]}
+    dec_stub = {"threshold": 0.5, "beat_tracker": "auto", "snap_beats": True}
+    fp_fm_base = forensic_miner_io.compute_onset_fingerprint_at_root(
+        meta=meta_base, dec=dec_stub, data_root=None
+    )
+    fp_fm_iw = forensic_miner_io.compute_onset_fingerprint_at_root(
+        meta=meta_iw, dec=dec_stub, data_root=None
+    )
+    assert fp_fm_base == fp_none
+    assert fp_fm_iw == fp_iw
+    assert fp_fm_iw != fp_fm_base

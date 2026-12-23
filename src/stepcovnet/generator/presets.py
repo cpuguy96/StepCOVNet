@@ -406,9 +406,11 @@ def _parse_model_specs(raw_models: Any, *, section: str) -> tuple[ModelSpec, ...
             )
         raw_iw = entry.get("intro_weight")
         intro_weight = float(raw_iw) if raw_iw is not None else None
-        if intro_weight is not None and intro_weight < 0.0:
+        if intro_weight is not None and (
+            not math.isfinite(intro_weight) or intro_weight < 0.0
+        ):
             raise ValueError(
-                f"Preset '{section}.models[{idx}].intro_weight' must be >= 0."
+                f"Preset '{section}.models[{idx}].intro_weight' must be finite and >= 0."
             )
         specs.append(
             ModelSpec(
@@ -564,6 +566,33 @@ def load_preset(
         s2_decoding["selection_trill_penalty"] = sampling.validate_trill_penalty(
             s2_decoding["selection_trill_penalty"]
         )
+    for _ft_key in (
+        "selection_fast_jack_penalty",
+        "selection_fast_jump_overlap_penalty",
+    ):
+        if _ft_key in s2_decoding and s2_decoding[_ft_key] is not None:
+            _ft_val = float(s2_decoding[_ft_key])
+            if not math.isfinite(_ft_val) or _ft_val < 0.0:
+                raise ValueError(
+                    f"{_ft_key} must be finite and >= 0.0, got {s2_decoding[_ft_key]!r}"
+                )
+            s2_decoding[_ft_key] = _ft_val
+    if (
+        "selection_fast_jack_max_ms" in s2_decoding
+        and s2_decoding["selection_fast_jack_max_ms"] is not None
+    ):
+        s2_decoding["selection_fast_jack_max_ms"] = sampling.validate_fast_jack_max_ms(
+            s2_decoding["selection_fast_jack_max_ms"]
+        )
+    if (
+        "selection_fourgram_rep_penalty" in s2_decoding
+        and s2_decoding["selection_fourgram_rep_penalty"] is not None
+    ):
+        s2_decoding["selection_fourgram_rep_penalty"] = (
+            sampling.validate_fourgram_rep_penalty(
+                s2_decoding["selection_fourgram_rep_penalty"]
+            )
+        )
     stage2 = Stage2Spec(
         models=s2_models,
         blend_mode=blend_mode,
@@ -600,6 +629,8 @@ def preset_to_dict(preset: GenerationPreset) -> dict[str, Any]:
             out["hold_weight"] = spec.hold_weight
         if include_hold_weight and spec.jump_weight is not None:
             out["jump_weight"] = spec.jump_weight
+        if include_hold_weight and spec.intro_weight is not None:
+            out["intro_weight"] = spec.intro_weight
         if spec.sha256:
             out["sha256"] = spec.sha256
         return out

@@ -527,6 +527,25 @@ def decode_pack_solo_chunks(
             if "stream_jump_damping" in ovr
             else contextlib.nullcontext()
         )
+        ft_cur = sampling.get_active_fast_transition_guard()
+        ft_ctx = (
+            sampling.fast_transition_guard_scope(
+                fast_jack_penalty=ft_cur.fast_jack_penalty,
+                fast_jump_overlap_penalty=ft_cur.fast_jump_overlap_penalty,
+                max_dt_sec=(
+                    float(ovr["fast_jack_max_ms"]) / sampling.fourgram_guard.MS_PER_SEC
+                ),
+            )
+            if "fast_jack_max_ms" in ovr
+            else contextlib.nullcontext()
+        )
+        fg_ctx = (
+            sampling.fourgram_rep_guard_scope(
+                penalty=float(ovr["fourgram_rep_penalty"])
+            )
+            if "fourgram_rep_penalty" in ovr
+            else contextlib.nullcontext()
+        )
         tg_cur = sampling.get_active_trill_guard()
         trill_ctx = (
             sampling.trill_guard_scope(
@@ -537,7 +556,13 @@ def decode_pack_solo_chunks(
             if "trill_penalty" in ovr
             else contextlib.nullcontext()
         )
-        with sampling.rate_control_bands_scope(band_mode), sjd_ctx, trill_ctx:
+        with (
+            sampling.rate_control_bands_scope(band_mode),
+            sjd_ctx,
+            ft_ctx,
+            fg_ctx,
+            trill_ctx,
+        ):
             for start in range(0, len(group_indices), eff_chunk_size):
                 chunk_indices = group_indices[start : start + eff_chunk_size]
                 charts = []
