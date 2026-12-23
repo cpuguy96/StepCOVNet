@@ -881,6 +881,11 @@ class UiRunnerAndAppEdgeCoverageTest(unittest.TestCase):
                 autospec=True,
             ),
         ):
+            app._on_preset_changed("custom")
+            self.assertEqual(
+                app.preset_summary_var.get(),
+                "Custom .pt or default cached single models",
+            )
             app._on_preset_changed("missing_preset")
             self.assertEqual(app.preset_summary_var.get(), "Preset unavailable")
 

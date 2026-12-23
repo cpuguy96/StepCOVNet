@@ -1,5 +1,3 @@
-"""Tests for generate.py / preset parity on fast_jack_max_ms and fourgram_rep_penalty."""
-
 from __future__ import annotations
 
 import json

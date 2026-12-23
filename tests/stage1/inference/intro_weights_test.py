@@ -1,5 +1,3 @@
-"""Unit tests for optional Stage-1 ensemble intro-region (b < 16) weights."""
-
 from __future__ import annotations
 
 import json
