@@ -11,6 +11,7 @@ from stepcovnet.e2e_eval import (
     eval_cli,
     eval_cli_helpers,
     flavor_metrics,
+    runner,
     scoring,
     superbatch,
     superbatch_sweep,
@@ -628,3 +629,113 @@ def test_fast_transition_penalties_wired_in_cli_and_sweep() -> None:
             score_fn=superbatch.score_decoded_chart_batch,
         )
     assert seen_ft == [(1.5, 2.0), (0.5, 1.0)]
+
+
+def test_runner_sweep_partitions_fast_transition_groups_outside_superbatches(
+    tmp_path,
+) -> None:
+    onsets = np.array([0.5, 1.0], dtype=np.float64)
+    grid = beat_tracking.BeatGrid(
+        beat_times=np.array([0.0, 0.5, 1.0, 1.5], dtype=np.float64),
+        downbeat_times=np.array([0.0], dtype=np.float64),
+        bpm=120.0,
+        tracker="oracle",
+    )
+    chart = types.E2eChartGroundTruth(
+        song_key="pack/s1",
+        normalized_id="s1",
+        difficulty="Challenge",
+        meter=10,
+        gt_times_sec=onsets,
+        gt_arrow_codes=np.array([_code("1000"), _code("0001")], dtype=np.int64),
+        n_gt_beats=4,
+        target_density=0.5,
+        gt_beats=np.array([1.0, 2.0], dtype=np.float64),
+    )
+    song = types.E2eSongGroup(
+        song_key="pack/s1",
+        normalized_id="s1",
+        audio_path="s1.ogg",
+        oracle_grid=grid,
+        gt_bpm=120.0,
+        charts=(chart,),
+    )
+    preloaded = generator.PreloadedSelectionAudio(
+        sel_pair=None, sel_ens=None, song_audio=None, song_audio_map={}
+    )
+    seen_group_variants: list[int] = []
+    seen_eval_groups: list[list[tuple[float | None, float | None]]] = []
+
+    def _fake_group(items, **_kw):
+        seen_group_variants.append(int(_kw["n_variants"]))
+        return [(8, 2, list(items))]
+
+    def _fake_eval_sweep(items, **kw):
+        cfgs = kw["decoding_configs"]
+        seen_eval_groups.append(
+            [
+                (c.selection_fast_jack_penalty, c.selection_fast_jump_overlap_penalty)
+                for c in cfgs
+            ]
+        )
+        return (0.01, len(cfgs), 2, 0, 0.0)
+
+    cfgs = [
+        types.E2eDecodingConfig(
+            selection_fast_jack_penalty=0.0, selection_fast_jump_overlap_penalty=0.0
+        ),
+        types.E2eDecodingConfig(
+            selection_fast_jack_penalty=0.75, selection_fast_jump_overlap_penalty=1.0
+        ),
+        types.E2eDecodingConfig(
+            selection_fast_jack_penalty=0.75,
+            selection_fast_jump_overlap_penalty=1.0,
+            selection_rep_penalty=1.25,
+        ),
+        types.E2eDecodingConfig(),  # None -> inherits outer active guard (0.0, 0.0)
+    ]
+    with (
+        mock.patch.object(
+            runner.stage_helpers,
+            "resolve_phase1_for_songs",
+            return_value=[(song, {"e2e": grid}, {"e2e": [onsets]})],
+            autospec=True,
+        ),
+        mock.patch.object(
+            runner.stage_helpers,
+            "group_phase2_superbatches",
+            side_effect=_fake_group,
+            autospec=True,
+        ),
+        mock.patch.object(
+            runner.generator,
+            "preload_selection_audio_for_song",
+            return_value=preloaded,
+            autospec=True,
+        ),
+        mock.patch.object(
+            runner.superbatch,
+            "evaluate_sweep_superbatch",
+            side_effect=_fake_eval_sweep,
+            autospec=True,
+        ),
+    ):
+        reports = runner.evaluate_e2e_decoding_sweep(
+            [song],
+            onset_model=object(),
+            arrow_model=object(),
+            decoding_configs=cfgs,
+            modes=("e2e",),
+            seeds=(42,),
+            device="cpu",
+            cache_dir=tmp_path / "cache",
+            progress=False,
+        )
+    assert len(reports) == 4
+    # (0.0, 0.0) groups candidate 0 + candidate 3 (n_variants=2);
+    # (0.75, 1.0) groups candidate 1 + candidate 2 (n_variants=2).
+    assert seen_group_variants == [2, 2]
+    assert seen_eval_groups == [
+        [(0.0, 0.0), (None, None)],
+        [(0.75, 1.0), (0.75, 1.0)],
+    ]

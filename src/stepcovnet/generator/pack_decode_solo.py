@@ -372,9 +372,11 @@ def decode_pack_solo_chunks(
         )
     )
 
-    # Coalesce multi-arm sweeps (distinct per-chart overrides) into a single batched
-    # forward pass via generate_charts_ensemble_autoregressive_batched (matching the
-    # ensemble path) whenever hold_dur_decode_weight is disabled.
+    # Route multi-arm sweeps (distinct per-chart overrides) AND CUDA compiled
+    # solo models (with forward_step) through
+    # generate_charts_ensemble_autoregressive_batched so solo presets (e.g.
+    # `fast`) get StaticMemberStepRunner CUDAGraph+Inductor acceleration
+    # whenever hold_dur_decode_weight is disabled.
     has_distinct_ovrs = (
         resolved_per_chart is not None
         and len(
@@ -385,6 +387,11 @@ def decode_pack_solo_chunks(
         )
         > 1
     )
+    use_compiled_cuda_solo = (
+        sel_dev.type == "cuda"
+        and bool(eff_compile)
+        and hasattr(sel_model, "forward_step")
+    )
     any_hold_dur_w = float(selection_hold_dur_decode_weight) != 0.0 or (
         resolved_per_chart is not None
         and any(
@@ -393,7 +400,9 @@ def decode_pack_solo_chunks(
             for i in non_empty_indices
         )
     )
-    if has_distinct_ovrs and not any_hold_dur_w and resolved_per_chart is not None:
+    if (
+        (has_distinct_ovrs and resolved_per_chart is not None) or use_compiled_cuda_solo
+    ) and not any_hold_dur_w:
         band_groups: dict[str, list[int]] = {}
         for orig_idx in non_empty_indices:
             band_groups.setdefault(resolved_bands[orig_idx], []).append(orig_idx)
@@ -403,7 +412,11 @@ def decode_pack_solo_chunks(
                     chunk_indices = group_indices[start : start + eff_chunk_size]
                     charts = []
                     for orig_idx in chunk_indices:
-                        row_ovr = resolved_per_chart[orig_idx] or {}
+                        row_ovr = (
+                            (resolved_per_chart[orig_idx] or {})
+                            if resolved_per_chart is not None
+                            else {}
+                        )
                         ch = selection_audio.build_selection_chart_for_onsets(
                             norm_specs[orig_idx][0],
                             audio_path=(
@@ -485,10 +498,14 @@ def decode_pack_solo_chunks(
                             seeds=[
                                 seed_per_idx[orig_idx] for orig_idx in chunk_indices
                             ],
-                            per_chart_decoding=[
-                                resolved_per_chart[orig_idx]
-                                for orig_idx in chunk_indices
-                            ],
+                            per_chart_decoding=(
+                                [
+                                    resolved_per_chart[orig_idx]
+                                    for orig_idx in chunk_indices
+                                ]
+                                if resolved_per_chart is not None
+                                else None
+                            ),
                             **opt_kw,
                         )
                     )

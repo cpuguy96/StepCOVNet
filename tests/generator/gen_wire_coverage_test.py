@@ -528,6 +528,86 @@ class GenWireDecodeAndPipelineBranchesTest(unittest.TestCase):
                 margin_la=0.0,
             )
 
+        # Compiled CUDA solo model with forward_step routes via ensemble CUDA Graph path
+        # even when resolved_per_chart is None (single-arm fast preset).
+        class _CudaStepModel:
+            def forward_step(self, *_args: object, **_kwargs: object) -> object:
+                return None
+
+        assert pre_solo.sel_pair is not None
+        pre_cuda_solo = selection_audio.PreloadedSelectionAudio(
+            sel_pair=(_CudaStepModel(), pre_solo.sel_pair[1]),  # type: ignore[arg-type]
+            sel_ens=None,
+            song_audio=pre_solo.song_audio,
+            song_audio_map={},
+        )
+        with (
+            mock.patch.object(
+                pack_decode_solo.arrow_models,
+                "model_device",
+                return_value=torch.device("cuda"),
+                autospec=True,
+            ),
+            mock.patch.object(
+                selection_eval,
+                "generate_charts_ensemble_autoregressive_batched",
+                return_value=[np.array([1, 4], dtype=np.int64)],
+                autospec=True,
+            ) as mock_ens_solo,
+        ):
+            pack_decode_solo.decode_pack_solo_chunks(
+                loaded=pre_cuda_solo,
+                norm_specs=[
+                    (np.array([0.5, 1.0], dtype=np.float64), "challenge", 10, 1.0)
+                ],
+                non_empty_indices=[0],
+                resolved_bands=["v4"],
+                resolved_per_chart=None,
+                cal_s1_holds=[None],
+                norm_s1_hold_ends=[None],
+                norm_s1_slots=[None],
+                norm_s2a_posteriors=None,
+                audio_path="song.ogg",
+                audio_paths=None,
+                preloaded_audios=None,
+                bpm_per_idx=[120],
+                grid_per_idx=[grid],
+                seed_per_idx=[42],
+                eff_chunk_size=4,
+                results=[(np.zeros(0, dtype=np.float64), np.zeros(0, dtype=np.int64))],
+                selection_precision=None,
+                compile_selection_step=True,
+                selection_greedy=False,
+                selection_temperature=1.0,
+                selection_top_p=0.95,
+                selection_kind_preserving_top_p=True,
+                selection_hold_bias=0.0,
+                selection_rep_penalty=1.0,
+                selection_crossover_penalty=0.0,
+                selection_crossover_deadband=0.0,
+                selection_doublestep_penalty=0.0,
+                selection_hold_chain_penalty=0.0,
+                selection_streak_penalty=0.0,
+                selection_hold_dur_decode_weight=0.0,
+                selection_s1_hold_prior_alpha=0.0,
+                selection_s1_hold_prior_center=0.5,
+                default_jump_guard="none",
+                s1_hold_end_alpha=0.0,
+                s1_hold_end_center=0.5,
+                selection_s1_hold_rate_control=0.0,
+                selection_s1_hold_rc_gate=0.0,
+                selection_rate_control=False,
+                selection_note_kind_temperature=1.0,
+                selection_weight_int8=False,
+                h_la=0,
+                k_la=1,
+                mode_la="mbr",
+                margin_la=0.0,
+            )
+        assert mock_ens_solo.call_count == 1
+        assert mock_ens_solo.call_args.kwargs["per_chart_decoding"] is None
+        assert mock_ens_solo.call_args.kwargs["compile_step"] is True
+
     def test_pipeline_single_and_pack_extra_branches(self) -> None:
         exp = _make_exp()
         m1 = _FakeRollModel()
