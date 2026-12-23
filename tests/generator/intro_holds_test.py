@@ -99,20 +99,26 @@ class IntroHoldsTest(unittest.TestCase):
         self.assertLessEqual(counts["Easy"], counts["Challenge"])
 
     def test_intro_holds_boundary_and_fallback_branches(self) -> None:
-        # Anchor before bt[0] and after bt[-1] in beat_to_time_sec via prepend.
+        # Anchor before bt[0] and after bt[-1] (within beat-match tolerance) in
+        # beat_to_time_sec via prepend.
         bt = np.array([2.0, 2.5, 3.0, 3.5, 4.0], dtype=np.float64)
         grid_early = beat_tracking.BeatGrid(
             beat_times=bt,
-            downbeat_times=np.array([1.0], dtype=np.float64),
+            downbeat_times=np.array([1.9], dtype=np.float64),
             bpm=120.0,
             tracker="oracle",
         )
         grid_late = beat_tracking.BeatGrid(
             beat_times=bt,
-            downbeat_times=np.array([5.0], dtype=np.float64),
+            downbeat_times=np.array([4.1], dtype=np.float64),
             bpm=120.0,
             tracker="oracle",
         )
+        self.assertAlmostEqual(grid_early.anchor_time_sec, 1.9, places=6)
+        self.assertAlmostEqual(grid_late.anchor_time_sec, 4.1, places=6)
+        self.assertAlmostEqual(intro_holds.beat_to_time_sec(0.0, grid_early), 1.9)
+        self.assertAlmostEqual(intro_holds.beat_to_time_sec(-1.0, grid_early), 1.4)
+        self.assertAlmostEqual(intro_holds.beat_to_time_sec(0.0, grid_late), 4.1)
         t_rms = np.linspace(0.0, 12.0, 120)
         rms = np.ones_like(t_rms) * 0.4
         body_early = [("9.0", "1111")]

@@ -287,25 +287,21 @@ def git_changed_paths(root: pathlib.Path, *, diff_base: str | None = None) -> li
 def find_changed_src_paths(
     changed_paths: Sequence[str], *, root: pathlib.Path
 ) -> list[str]:
-    """Return sorted existing ``src/stepcovnet/**/*.py`` paths from ``changed_paths``.
+    """Return sorted existing 100%%-locked Python paths from ``changed_paths``.
+
+    Includes ``src/stepcovnet/**/*.py`` and ``tools/**/*.py`` (matching
+    ``configs/ci/coverage_ratchet.json``).
 
     Args:
         changed_paths: Repo-relative modified or untracked paths.
         root: Repository root used to filter out missing/deleted files.
 
     Returns:
-        Sorted deduplicated list of existing ``src/stepcovnet/**/*.py`` POSIX paths.
+        Sorted deduplicated list of existing locked POSIX paths.
     """
-    result: set[str] = set()
-    for raw in changed_paths:
-        norm = raw.replace("\\", "/").lstrip("./")
-        if (
-            norm.endswith(".py")
-            and norm.startswith("src/stepcovnet/")
-            and (root / norm).is_file()
-        ):
-            result.add(norm)
-    return sorted(result)
+    from tools import pre_submit_cov  # noqa: PLC0415
+
+    return pre_submit_cov.find_locked_changed_paths(changed_paths, root=root)
 
 
 def _changed_cov_dirs(src_paths: Sequence[str]) -> list[str]:
@@ -532,16 +528,17 @@ def main(argv: list[str] | None = None) -> None:
         action="store_true",
         help=(
             "Skip full-repo coverage (still checks 100%% line+branch coverage on "
-            "changed src/stepcovnet/**/*.py files vs origin/master on full-suite "
-            "runs unless --skip-changed-cov is passed)."
+            "changed locked src/stepcovnet and tools files plus direct/facade "
+            "reverse importers vs origin/master on full-suite runs unless "
+            "--skip-changed-cov is passed)."
         ),
     )
     parser.add_argument(
         "--skip-changed-cov",
         action="store_true",
         help=(
-            "Skip targeted 100%% line+branch coverage check on changed "
-            "src/stepcovnet/**/*.py files when --no-cov is set."
+            "Skip targeted 100%% line+branch coverage check on changed locked "
+            "files and their direct/facade reverse importers when --no-cov is set."
         ),
     )
     parser.add_argument(
@@ -772,19 +769,24 @@ def main(argv: list[str] | None = None) -> None:
                     root=source_root,
                 )
             if changed_src_paths:
+                from tools import pre_submit_cov  # noqa: PLC0415
+
+                cov_target_paths = pre_submit_cov.expand_with_reverse_importers(
+                    changed_src_paths, root=source_root
+                )
                 cov_tmp = pathlib.Path(
                     stack.enter_context(
                         tempfile.TemporaryDirectory(prefix="stepcovnet_changed_cov_")
                     )
                 )
-                cov_cfg = _write_changed_cov_config(cov_tmp, changed_src_paths)
+                cov_cfg = _write_changed_cov_config(cov_tmp, cov_target_paths)
                 pytest_cmd.extend(
                     [
                         "--override-ini=addopts=-v --tb=short --import-mode=importlib",
                         f"--cov-config={cov_cfg}",
                     ]
                 )
-                for cov_dir in _changed_cov_dirs(changed_src_paths):
+                for cov_dir in _changed_cov_dirs(cov_target_paths):
                     pytest_cmd.append(f"--cov={cov_dir}")
                 pytest_cmd.extend(
                     [
@@ -793,9 +795,13 @@ def main(argv: list[str] | None = None) -> None:
                         "--cov-fail-under=100",
                     ]
                 )
+                n_rev = len(cov_target_paths) - len(changed_src_paths)
                 print(
-                    f"[pre-submit] Targeted changed-file 100% coverage gate enabled "
-                    f"for {len(changed_src_paths)} file(s): {', '.join(changed_src_paths)}",
+                    f"[pre-submit] Targeted 100% coverage gate enabled for "
+                    f"{len(cov_target_paths)} file(s) "
+                    f"({len(changed_src_paths)} changed, "
+                    f"{n_rev} reverse importer(s)): "
+                    f"{', '.join(changed_src_paths)}",
                     flush=True,
                 )
             elif args.no_cov:

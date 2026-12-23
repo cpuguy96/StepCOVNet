@@ -45,6 +45,7 @@ Create `docs/agents/journal/YYYY-MM-DD/JRN-YYYYMMDD-NN.md` (with frontmatter or 
 
 | ID | Timestamp | Category | Title |
 | -- | --------- | -------- | ----- |
+| [JRN-20261223-01](journal/2026-12-23/JRN-20261223-01.md) | 2026-12-23 09:33:15 | ci-parity | Expand pre_submit --no-cov coverage gate to tools/ and reverse importers, fix intro_holds boundary test, and cap CI concurrency at 18 |
 | [JRN-20261222-11](journal/2026-12-22/JRN-20261222-11.md) | 2026-12-22 22:03:00 | steering | Replace sequential GPU E2E loops for Stage-1 decode knobs with 100x+ faster pure-CPU Stage-1 decode sweep CLI |
 | [JRN-20261222-10](journal/2026-12-22/JRN-20261222-10.md) | 2026-12-22 17:16:00 | steering | Enforce separate variant=GPU vs variant=TPU V5E1 concurrent Colab pools, GPU 412 diagnostic hint, and k4_itgpt train_ss_prob ratchet |
 | [JRN-20261222-09](journal/2026-12-22/JRN-20261222-09.md) | 2026-12-22 13:45:00 | steering | Enforce human-made StepMania pack export hygiene (sibling media/lyrics, clean #TITLE prefix stripping, and zero stray files in output/) |
@@ -64,5 +65,4 @@ Create `docs/agents/journal/YYYY-MM-DD/JRN-YYYYMMDD-NN.md` (with frontmatter or 
 | [JRN-20261219-06](journal/2026-12-19/JRN-20261219-06.md) | 2026-12-19 22:10:00 | steering | Add SLOW_AUX_WARMUP and aux_warmup>600s mechanical RSI gates after 79-min TPU V5E1 warmup blind spot |
 | [JRN-20261219-05](journal/2026-12-19/JRN-20261219-05.md) | 2026-12-19 16:34:00 | steering | Enforce [RSI-HOOK:STEERING-UNPROMOTED] on Stop and verified-read integrity after unpromoted false-audit critique |
 | [JRN-20261219-04](journal/2026-12-19/JRN-20261219-04.md) | 2026-12-19 10:49:00 | steering | Enforce blind pro/Neon PreToolUse push gate, mock-hygiene AST ratchet in CI, and 37.5x Phase 3 blend vectorization |
-| [JRN-20261219-03](journal/2026-12-19/JRN-20261219-03.md) | 2026-12-19 09:26:00 | fix | Close blind-audit RSI/CI gate loopholes, mocked-helper anti-pattern, and leaky eval cases |
 *(Older entries archived in [journal/INDEX_ARCHIVE.md](journal/INDEX_ARCHIVE.md).)*

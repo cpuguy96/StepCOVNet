@@ -62,6 +62,9 @@ jobs:
           python scripts/ci_annotations.py pyright "${RUNNER_TEMP}/pyright.json"
 
   notebooks:
+    # Keep initial workflow concurrency at 18 jobs (1 static + 10 py314 + 7 py313)
+    # so no unit-tests-314 shard stalls in the runner queue waiting for notebooks.
+    needs: static-checks
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -201,13 +204,8 @@ jobs:
         with:
           python-version: "3.14"
 
-      - name: Set up uv
-        uses: astral-sh/setup-uv@v10.4.2
-
       - name: Install coverage
-        run: |
-          uv venv .venv --python "$(which python)"
-          uv pip install --python .venv/bin/python coverage
+        run: python -m pip install --disable-pip-version-check -q coverage
 
       - name: Download Coverage Shards
         uses: actions/download-artifact@v8
@@ -218,8 +216,8 @@ jobs:
 
       - name: Combine & Export Coverage XML
         run: |
-          .venv/bin/coverage combine cov_shards/coverage_shard_*.dat
-          .venv/bin/coverage xml
+          coverage combine cov_shards/coverage_shard_*.dat
+          coverage xml
 
       - name: Coverage ratchet
         run: python scripts/audit_coverage_ratchet.py
