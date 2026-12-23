@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import pathlib
 import re
+import subprocess
 
 MIN_VALIDATED_JRN_DATE = "2026-12-19"
 MIN_ROOT_CAUSE_CHARS = 40
@@ -35,15 +36,49 @@ _JRN_ART_PATH_RE = re.compile(
 )
 
 
+def find_gitignored_paths(
+    repo_root: pathlib.Path, rel_paths: list[str]
+) -> frozenset[str]:
+    """Return the subset of ``rel_paths`` ignored by Git inside ``repo_root``.
+
+    Args:
+        repo_root: Repository root path.
+        rel_paths: Repo-relative POSIX paths to check in one batched git call.
+
+    Returns:
+        Frozenset of paths from ``rel_paths`` matched by ``git check-ignore``.
+    """
+    unique_paths = list(dict.fromkeys(rel_paths))
+    if not unique_paths or not (repo_root / ".git").exists():
+        return frozenset()
+    payload = ("\0".join(unique_paths) + "\0").encode("utf-8")
+    proc = subprocess.run(
+        ["git", "-C", str(repo_root), "check-ignore", "--stdin", "-z"],
+        input=payload,
+        capture_output=True,
+        check=False,
+        timeout=10,
+    )
+    if not proc.stdout:
+        return frozenset()
+    return frozenset(
+        item
+        for item in proc.stdout.decode("utf-8", errors="replace").split("\0")
+        if item
+    )
+
+
 def validate_recent_journal_receipts(
     repo_root: pathlib.Path, *, min_date: str = MIN_VALIDATED_JRN_DATE
 ) -> list[str]:
-    """Validate substantive ``**Root cause**`` and existing ``**Artifact**`` paths."""
+    """Validate substantive ``**Root cause**`` and tracked ``**Artifact**`` paths."""
     jrn_root = repo_root / "docs" / "agents" / "journal"
     if not jrn_root.is_dir():
         return []
     errors: list[str] = []
     repo_resolved = repo_root.resolve()
+    existing_cands: list[tuple[str, str]] = []
+    existing_links: list[tuple[str, str, str]] = []
     for path in sorted(jrn_root.glob("20*/JRN-*.md")):
         if path.parent.name < min_date:
             continue
@@ -73,6 +108,8 @@ def validate_recent_journal_receipts(
                 errors.append(
                     f"{rel}: broken `**Artifact**` path `{cand}` does not exist on disk"
                 )
+            else:
+                existing_cands.append((rel, cand))
         links = [
             h.strip().split("#", 1)[0].strip()
             for h in _MARKDOWN_LINK_RE.findall(art_val)
@@ -84,6 +121,26 @@ def validate_recent_journal_receipts(
                 errors.append(
                     f"{rel}: broken `**Artifact**` link `{target}` does not exist"
                 )
+            else:
+                existing_links.append(
+                    (rel, target, resolved.relative_to(repo_resolved).as_posix())
+                )
         if not cands and not links:
             errors.append(f"{rel}: missing repo-relative `**Artifact**` path(s)")
+
+    ignored = find_gitignored_paths(
+        repo_root,
+        [cand for _, cand in existing_cands]
+        + [rel_target for _, _, rel_target in existing_links],
+    )
+    for rel, cand in existing_cands:
+        if cand in ignored:
+            errors.append(
+                f"{rel}: gitignored `**Artifact**` path `{cand}` will not exist in CI checkout"
+            )
+    for rel, target, rel_target in existing_links:
+        if rel_target in ignored:
+            errors.append(
+                f"{rel}: gitignored `**Artifact**` link `{target}` will not exist in CI checkout"
+            )
     return errors
