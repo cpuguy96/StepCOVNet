@@ -217,6 +217,17 @@ def evaluate_e2e_pipeline(
         or want_kind_planner_stems48
         or bool(check_silence_fp)
     )
+    if needs_phase1_gpu and stage_helpers.phase1_is_fully_cached(
+        song_groups,
+        modes=modes,
+        decoding=cfg,
+        onset_model=onset_model,
+        cache=cache,
+        check_silence_fp=bool(check_silence_fp),
+        want_slot_grids=(slot_prob_grids_by_song is not None),
+        want_stems48_44k=want_kind_planner_stems48,
+    ):
+        needs_phase1_gpu = False
     offloaded_stage2 = False
     offloaded_stage1 = False
     hmm_params = (
@@ -511,6 +522,17 @@ def evaluate_e2e_decoding_sweep(
         or float(phase1_cfg.selection_s1_hold_rc_gate) > 0.0
         or want_kind_planner_stems48
     )
+    if needs_phase1_gpu and stage_helpers.phase1_is_fully_cached(
+        song_groups,
+        modes=modes,
+        decoding=phase1_cfg,
+        onset_model=onset_model,
+        cache=cache,
+        check_silence_fp=False,
+        want_slot_grids=False,
+        want_stems48_44k=want_kind_planner_stems48,
+    ):
+        needs_phase1_gpu = False
     offloaded_stage2 = False
     offloaded_stage1 = False
     hmm_params = (

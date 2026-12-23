@@ -60,8 +60,36 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--training_index_paths",
         nargs="+",
-        required=True,
+        default=None,
         help="One or more training_index*.json manifests to evaluate.",
+    )
+    parser.add_argument(
+        "--suite_specs",
+        nargs="+",
+        default=None,
+        help=(
+            "Named suites as NAME=PATH[,PATH2...] evaluated sequentially in one "
+            "process reusing loaded models and CUDA/Inductor caches. Mutually "
+            "exclusive with --training_index_paths; requires --suite_output_dir."
+        ),
+    )
+    parser.add_argument(
+        "--suite_output_dir",
+        type=str,
+        default="",
+        help=(
+            "Output directory for per-suite JSON reports and "
+            "multi_suite_summary.json when --suite_specs is set."
+        ),
+    )
+    parser.add_argument(
+        "--skip_existing_outputs",
+        action="store_true",
+        default=False,
+        help=(
+            "When --suite_specs is set, reuse existing valid per-suite JSON "
+            "outputs in --suite_output_dir instead of re-evaluating those suites."
+        ),
     )
     parser.add_argument(
         "--split",

@@ -644,6 +644,131 @@ compute_bucket_step_totals = stage2_packing.compute_bucket_step_totals
 should_compile_step_inductor = stage2_packing.should_compile_step_inductor
 
 
+def phase1_is_fully_cached(
+    song_groups: collections.abc.Sequence[types.E2eSongGroup],
+    *,
+    modes: collections.abc.Sequence[str],
+    decoding: types.E2eDecodingConfig,
+    onset_model: Any,
+    cache: stage1_cache.E2eStage1Cache,
+    check_silence_fp: bool = False,
+    want_slot_grids: bool = False,
+    want_stems48_44k: bool = False,
+) -> bool:
+    """Return True iff every Phase-1 artifact for ``song_groups`` hits ``cache``.
+
+    Restores ``cache.cache_hits`` and ``cache.cache_misses`` after probing so
+    Stage-1 cache telemetry stays exact during the real Phase-1 pass.
+    """
+    if cache.cache_dir is None or check_silence_fp:
+        return False
+    want_holds = (
+        float(decoding.selection_s1_hold_prior_alpha) != 0.0
+        or float(decoding.selection_s1_hold_rate_control) > 0.0
+        or float(decoding.selection_s1_hold_rc_gate) > 0.0
+    ) and stage1_inference.onset_model_supports_hold_probs(onset_model)
+    want_hold_ends = float(
+        decoding.s1_hold_end_alpha
+    ) != 0.0 and stage1_inference.onset_model_supports_hold_end_probs(onset_model)
+    want_jumps = float(
+        decoding.selection_s1_jump_prior_alpha
+    ) != 0.0 and stage1_inference.onset_model_supports_jump_probs(onset_model)
+    saved_hits = int(cache.cache_hits)
+    saved_misses = int(cache.cache_misses)
+    try:
+        for song in song_groups:
+            for mode in modes:
+                if mode in (types.MODE_ORACLE_GRID, types.MODE_ORACLE_ONSETS):
+                    grid = song.oracle_grid
+                else:
+                    grid = cache.load_grid(
+                        song_key=song.song_key,
+                        beat_mode=mode,
+                        beat_tracker=decoding.beat_tracker,
+                        snap_beats=decoding.snap_beats,
+                    )
+                    if grid is None:
+                        return False
+                if (
+                    want_stems48_44k
+                    and cache.load_stems48_44k(
+                        song_key=song.song_key,
+                        beat_mode=mode,
+                        beat_times=grid.beat_times,
+                    )
+                    is None
+                ):
+                    return False
+                for chart in song.charts:
+                    eff_td = resolve_grid_target_density(
+                        chart.target_density,
+                        oracle_grid=song.oracle_grid,
+                        active_grid=grid,
+                    )
+                    if mode == types.MODE_ORACLE_ONSETS:
+                        expected_n = int(chart.gt_times_sec.size)
+                    else:
+                        onsets = cache.load_onsets(
+                            song_key=song.song_key,
+                            difficulty=chart.difficulty,
+                            meter=chart.meter,
+                            target_density=eff_td,
+                            beat_mode=mode,
+                            beat_times=grid.beat_times,
+                        )
+                        if onsets is None:
+                            return False
+                        expected_n = int(onsets.size)
+                    if want_holds:
+                        hp = cache.load_hold_probs(
+                            song_key=song.song_key,
+                            difficulty=chart.difficulty,
+                            meter=chart.meter,
+                            target_density=eff_td,
+                            beat_mode=mode,
+                            beat_times=grid.beat_times,
+                        )
+                        if hp is None or int(hp.size) != expected_n:
+                            return False
+                    if want_hold_ends:
+                        he = cache.load_hold_end_probs(
+                            song_key=song.song_key,
+                            difficulty=chart.difficulty,
+                            meter=chart.meter,
+                            target_density=eff_td,
+                            beat_mode=mode,
+                            beat_times=grid.beat_times,
+                        )
+                        if he is None or int(he.size) != expected_n:
+                            return False
+                    if want_jumps:
+                        jp = cache.load_jump_probs(
+                            song_key=song.song_key,
+                            difficulty=chart.difficulty,
+                            meter=chart.meter,
+                            target_density=eff_td,
+                            beat_mode=mode,
+                            beat_times=grid.beat_times,
+                        )
+                        if jp is None or int(jp.size) != expected_n:
+                            return False
+                    if want_slot_grids and mode != types.MODE_ORACLE_ONSETS:
+                        sg = cache.load_slot_prob_grid(
+                            song_key=song.song_key,
+                            difficulty=chart.difficulty,
+                            meter=chart.meter,
+                            target_density=eff_td,
+                            beat_mode=mode,
+                            beat_times=grid.beat_times,
+                        )
+                        if sg is None:
+                            return False
+        return True
+    finally:
+        cache.cache_hits = saved_hits
+        cache.cache_misses = saved_misses
+
+
 def resolve_phase1_for_songs(
     song_groups: collections.abc.Sequence[types.E2eSongGroup],
     *,
@@ -915,6 +1040,7 @@ def resolve_phase1_for_songs(
 
 __all__ = [
     "group_phase2_superbatches",
+    "phase1_is_fully_cached",
     "release_beat_this_cuda_cache",
     "release_hdemucs_cuda_cache",
     "resolve_arrow_ensemble_size",

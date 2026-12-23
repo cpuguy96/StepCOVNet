@@ -15,6 +15,13 @@ from stepcovnet.e2e_eval.diagnostics import (
     compute_sm_quantization_stats,
     compute_stage_attribution,
 )
+from stepcovnet.e2e_eval.multi_suite import (
+    CANONICAL_4_SUITES,
+    CANONICAL_5_SUITES,
+    SuiteSpec,
+    parse_suite_specs,
+    run_multi_suite_eval,
+)
 from stepcovnet.e2e_eval.runner import (
     evaluate_e2e_decoding_sweep,
     evaluate_e2e_pipeline,
@@ -32,6 +39,7 @@ from stepcovnet.e2e_eval.scoring import (
 from stepcovnet.e2e_eval.stage1_cache import E2eStage1Cache
 from stepcovnet.e2e_eval.stage_helpers import (
     group_phase2_superbatches,
+    phase1_is_fully_cached,
     release_beat_this_cuda_cache,
     resolve_grid_for_mode,
     resolve_grid_target_density,
@@ -110,6 +118,8 @@ _song_stage2_sort_key = song_stage2_sort_key
 
 __all__ = [
     "BOTTLENECK_ACTIONS",
+    "CANONICAL_4_SUITES",
+    "CANONICAL_5_SUITES",
     "DEFAULT_E2E_MODES",
     "EPS",
     "E2eChartGroundTruth",
@@ -132,6 +142,7 @@ __all__ = [
     "MODE_ORACLE_ONSETS",
     "Phase2Item",
     "SCHEMA_VERSION",
+    "SuiteSpec",
     "VALID_E2E_MODES",
     "WEIGHT_ALIGNMENT",
     "WEIGHT_DENSITY",
@@ -159,6 +170,8 @@ __all__ = [
     "load_e2e_song_groups",
     "match_times_pair",
     "max_same_panel_streak",
+    "parse_suite_specs",
+    "phase1_is_fully_cached",
     "release_beat_this_cuda_cache",
     "release_cuda_stage_cache",
     "resolve_grid_for_mode",
@@ -166,6 +179,7 @@ __all__ = [
     "resolve_phase1_for_songs",
     "resolve_song_onsets_for_mode",
     "resolve_stage2_batch_size",
+    "run_multi_suite_eval",
     "score_decoded_chart_batch",
     "score_generated_chart",
     "set_arrow_model_device",

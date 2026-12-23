@@ -16,7 +16,13 @@ from stepcovnet import beat_tracking, e2e_eval, generator, runtime
 from stepcovnet.core import pretrained, wsl_gpu
 from stepcovnet.dataset_prep import feature_extract
 from stepcovnet.e2e_eval import eval_cli as e2e_eval_cli
-from stepcovnet.e2e_eval import stage1_cache, stage_helpers, superbatch, watchdog
+from stepcovnet.e2e_eval import (
+    multi_suite,
+    stage1_cache,
+    stage_helpers,
+    superbatch,
+    watchdog,
+)
 from stepcovnet.stage1 import inference as onset_models
 from stepcovnet.stage1 import inference as stage1_inference
 from stepcovnet.stage1.inference import member_cache as stage1_member_cache
@@ -330,29 +336,15 @@ def _resolve_slot_probs_for_cli(
     return out
 
 
-def main(argv: Sequence[str] | None = None) -> int:
-    """Run end-to-end chart evaluation CLI and optionally save JSON report.
-
-    Args:
-        argv: Optional CLI argument list.
-
-    Returns:
-        Process exit code.
-
-    Raises:
-        ValueError: If no valid songs or charts match the manifest filters.
-    """
-    _configure_inductor_env()
-    wsl_gpu.bootstrap_gpu_script(SCRIPT_REL)
-
-    raw_argv = list(argv) if argv is not None else sys.argv[1:]
-    parser = _build_parser()
-    args = e2e_eval_cli.parse_args_with_preset(parser, raw_argv)
-    _validate_cli_args(parser, args)
-
-    wsl_gpu.guard_pytorch_gpu_job(str(pathlib.Path(SCRIPT_REL)))
-    device = runtime.resolve_device(args.device)
-
+def _load_cli_models(
+    args: Any,
+    device: Any,
+    *,
+    hmm_alpha: float,
+) -> tuple[
+    Any, list[str], Any, list[str], tuple[np.ndarray, np.ndarray, np.ndarray] | None
+]:
+    """Load Stage-1 onset model(s), Stage-2 arrow model(s), and optional HMM params once."""
     if args.onset_model_paths:
         onset_paths = list(args.onset_model_paths)
         s1_load_kw: dict[str, Any] = {
@@ -400,24 +392,24 @@ def main(argv: Sequence[str] | None = None) -> int:
                 arrow_model.model, enabled=True, keep_fp_weight=False
             )
 
-    excluded = feature_extract.parse_excluded_ids(args.exclude_normalized_ids)
-    excluded_bundles = feature_extract.parse_excluded_ids(args.exclude_bundles)
-    excluded_difficulties = feature_extract.parse_excluded_ids(
-        args.exclude_difficulties
+    hmm_params = (
+        stage1_inference.resolve_stage1_beat_hmm_params(
+            onset_model,
+            s1_beat_hmm_alpha=hmm_alpha,
+            checkpoint_paths=onset_paths,
+        )
+        if float(hmm_alpha) > 0.0
+        else None
     )
-    song_groups = e2e_eval.load_e2e_song_groups(
-        args.training_index_paths,
-        split=args.split,
-        exclude_normalized_ids=excluded,
-        exclude_bundles=excluded_bundles,
-        exclude_difficulties=excluded_difficulties,
-        max_songs=int(args.max_songs),
-        difficulties=args.difficulties,
+    onset_model = stage1_inference.attach_stage1_beat_hmm_params(
+        onset_model, hmm_params
     )
-    if not song_groups:
-        raise ValueError("No valid songs/charts found for evaluation.")
+    return onset_model, onset_paths, arrow_model, arrow_paths, hmm_params
 
-    decoding = e2e_eval.E2eDecodingConfig(
+
+def _build_decoding_from_args(args: Any) -> e2e_eval.E2eDecodingConfig:
+    """Build :class:`e2e_eval.E2eDecodingConfig` from parsed CLI ``args``."""
+    return e2e_eval.E2eDecodingConfig(
         beat_tracker=args.beat_tracker,
         snap_beats=bool(args.snap_beats),
         threshold=float(args.threshold),
@@ -573,7 +565,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         ),
         seed=int(args.seed),
     )
-    fingerprint = _compute_onset_fingerprint(
+
+
+def _compute_cli_fingerprint(args: Any, onset_paths: list[str]) -> str:
+    """Compute Stage-1 cache fingerprint from CLI args and resolved onset paths."""
+    return _compute_onset_fingerprint(
         onset_paths=onset_paths,
         onset_weights=args.onset_weights,
         onset_hold_weights=args.onset_hold_weights,
@@ -599,31 +595,46 @@ def main(argv: Sequence[str] | None = None) -> int:
         ),
         s1_quiet_window_sec=float(args.s1_quiet_window_sec),
     )
-    run_name = args.run_name.strip()
-    if not run_name and args.output:
-        out_p = pathlib.Path(args.output)
-        run_name = out_p.parent.name if out_p.stem == "eval_e2e" else out_p.stem
 
-    if args.sweep_config:
-        sweep_cfgs = _load_sweep_configs(args.sweep_config, decoding)
-        sweep_hmm_alpha = float(sweep_cfgs[0].s1_beat_hmm_alpha)
-        hmm_params = (
-            stage1_inference.resolve_stage1_beat_hmm_params(
-                onset_model,
-                s1_beat_hmm_alpha=sweep_hmm_alpha,
-                checkpoint_paths=onset_paths,
-            )
-            if sweep_hmm_alpha > 0.0
-            else None
-        )
-        onset_model = stage1_inference.attach_stage1_beat_hmm_params(
-            onset_model, hmm_params
-        )
+
+def _evaluate_dataset_for_cli(
+    *,
+    training_index_paths: Sequence[str],
+    args: Any,
+    decoding: e2e_eval.E2eDecodingConfig,
+    sweep_cfgs: list[e2e_eval.E2eDecodingConfig] | None,
+    onset_model: Any,
+    onset_paths: list[str],
+    arrow_model: Any,
+    arrow_paths: list[str],
+    hmm_params: tuple[np.ndarray, np.ndarray, np.ndarray] | None,
+    fingerprint: str,
+    device: Any,
+    excluded: set[str],
+    excluded_bundles: set[str],
+    excluded_difficulties: set[str],
+    run_name: str,
+    output_path: pathlib.Path | None,
+) -> Any:
+    """Evaluate one dataset (single or sweep) reusing loaded models and writing JSON."""
+    song_groups = e2e_eval.load_e2e_song_groups(
+        training_index_paths,
+        split=args.split,
+        exclude_normalized_ids=excluded,
+        exclude_bundles=excluded_bundles,
+        exclude_difficulties=excluded_difficulties,
+        max_songs=int(args.max_songs),
+        difficulties=args.difficulties,
+    )
+    if not song_groups:
+        raise ValueError("No valid songs/charts found for evaluation.")
+
+    resolved_cache_dir = _resolve_and_log_cli_cache_dir(
+        args.cache_dir, training_index_paths
+    )
+    if sweep_cfgs is not None:
         need_slot_probs = any(
             float(c.selection_s1_slot_prob_gate) > 0.0 for c in sweep_cfgs
-        )
-        resolved_cache_dir = _resolve_and_log_cli_cache_dir(
-            args.cache_dir, args.training_index_paths
         )
         offloaded_s2 = False
         try:
@@ -675,26 +686,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
         for rep in ranked_reports:
             _print_summary(rep)
-        if args.output:
-            _write_sweep_reports(pathlib.Path(args.output), ranked_reports)
-        return 0
+        if output_path is not None:
+            _write_sweep_reports(output_path, ranked_reports)
+        return ranked_reports
 
-    hmm_params = (
-        stage1_inference.resolve_stage1_beat_hmm_params(
-            onset_model,
-            s1_beat_hmm_alpha=decoding.s1_beat_hmm_alpha,
-            checkpoint_paths=onset_paths,
-        )
-        if float(decoding.s1_beat_hmm_alpha) > 0.0
-        else None
-    )
-    onset_model = stage1_inference.attach_stage1_beat_hmm_params(
-        onset_model, hmm_params
-    )
     need_slot_probs = float(decoding.selection_s1_slot_prob_gate) > 0.0
-    resolved_cache_dir = _resolve_and_log_cli_cache_dir(
-        args.cache_dir, args.training_index_paths
-    )
     offloaded_s2 = False
     try:
         if need_slot_probs and device.type == "cuda":
@@ -734,7 +730,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 max_sec_per_song=float(args.max_sec_per_song),
                 stage2_batch_size=int(args.stage2_batch_size),
                 metadata={
-                    "training_index_paths": list(args.training_index_paths),
+                    "training_index_paths": list(training_index_paths),
                     "preset": args.preset,
                     "split": args.split,
                     "exclude_normalized_ids": sorted(excluded),
@@ -766,8 +762,134 @@ def main(argv: Sequence[str] | None = None) -> int:
             stage_helpers.set_arrow_model_device(arrow_model, device)
 
     _print_summary(report)
-    if args.output:
-        out_path = pathlib.Path(args.output)
-        out_path.parent.mkdir(parents=True, exist_ok=True)
-        out_path.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+    if output_path is not None:
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        output_path.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+    return report
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    """Run end-to-end chart evaluation CLI and optionally save JSON report.
+
+    Args:
+        argv: Optional CLI argument list.
+
+    Returns:
+        Process exit code.
+
+    Raises:
+        ValueError: If no valid songs or charts match the manifest filters.
+    """
+    _configure_inductor_env()
+    wsl_gpu.bootstrap_gpu_script(SCRIPT_REL)
+
+    raw_argv = list(argv) if argv is not None else sys.argv[1:]
+    parser = _build_parser()
+    args = e2e_eval_cli.parse_args_with_preset(parser, raw_argv)
+    _validate_cli_args(parser, args)
+
+    wsl_gpu.guard_pytorch_gpu_job(str(pathlib.Path(SCRIPT_REL)))
+    device = runtime.resolve_device(args.device)
+
+    excluded = feature_extract.parse_excluded_ids(args.exclude_normalized_ids)
+    excluded_bundles = feature_extract.parse_excluded_ids(args.exclude_bundles)
+    excluded_difficulties = feature_extract.parse_excluded_ids(
+        args.exclude_difficulties
+    )
+    decoding = _build_decoding_from_args(args)
+    sweep_cfgs = (
+        _load_sweep_configs(args.sweep_config, decoding) if args.sweep_config else None
+    )
+    eff_hmm_alpha = (
+        float(sweep_cfgs[0].s1_beat_hmm_alpha)
+        if sweep_cfgs is not None
+        else float(decoding.s1_beat_hmm_alpha)
+    )
+
+    if getattr(args, "suite_specs", None):
+        suite_specs = multi_suite.parse_suite_specs(args.suite_specs)
+        suite_out_dir = pathlib.Path(str(args.suite_output_dir).strip())
+        base_run_name = args.run_name.strip()
+        loaded_state: dict[str, Any] = {}
+
+        def _eval_one_suite(
+            suite: multi_suite.SuiteSpec, report_path: pathlib.Path
+        ) -> Any:
+            if not loaded_state:
+                (
+                    onset_model,
+                    onset_paths,
+                    arrow_model,
+                    arrow_paths,
+                    hmm_params,
+                ) = _load_cli_models(args, device, hmm_alpha=eff_hmm_alpha)
+                loaded_state.update(
+                    {
+                        "onset_model": onset_model,
+                        "onset_paths": onset_paths,
+                        "arrow_model": arrow_model,
+                        "arrow_paths": arrow_paths,
+                        "hmm_params": hmm_params,
+                        "fingerprint": _compute_cli_fingerprint(args, onset_paths),
+                    }
+                )
+            suite_run_name = (
+                f"{suite.name}_{base_run_name}" if base_run_name else suite.name
+            )
+            return _evaluate_dataset_for_cli(
+                training_index_paths=suite.training_index_paths,
+                args=args,
+                decoding=decoding,
+                sweep_cfgs=sweep_cfgs,
+                onset_model=loaded_state["onset_model"],
+                onset_paths=loaded_state["onset_paths"],
+                arrow_model=loaded_state["arrow_model"],
+                arrow_paths=loaded_state["arrow_paths"],
+                hmm_params=loaded_state["hmm_params"],
+                fingerprint=loaded_state["fingerprint"],
+                device=device,
+                excluded=excluded,
+                excluded_bundles=excluded_bundles,
+                excluded_difficulties=excluded_difficulties,
+                run_name=suite_run_name,
+                output_path=report_path,
+            )
+
+        multi_suite.run_multi_suite_eval(
+            suite_specs,
+            output_dir=suite_out_dir,
+            modes=args.modes,
+            skip_existing_outputs=bool(args.skip_existing_outputs),
+            is_sweep=(sweep_cfgs is not None),
+            expected_sweep_count=(len(sweep_cfgs) if sweep_cfgs is not None else 0),
+            eval_suite_fn=_eval_one_suite,
+        )
+        return 0
+
+    onset_model, onset_paths, arrow_model, arrow_paths, hmm_params = _load_cli_models(
+        args, device, hmm_alpha=eff_hmm_alpha
+    )
+    fingerprint = _compute_cli_fingerprint(args, onset_paths)
+    run_name = args.run_name.strip()
+    if not run_name and args.output:
+        out_p = pathlib.Path(args.output)
+        run_name = out_p.parent.name if out_p.stem == "eval_e2e" else out_p.stem
+    _evaluate_dataset_for_cli(
+        training_index_paths=args.training_index_paths,
+        args=args,
+        decoding=decoding,
+        sweep_cfgs=sweep_cfgs,
+        onset_model=onset_model,
+        onset_paths=onset_paths,
+        arrow_model=arrow_model,
+        arrow_paths=arrow_paths,
+        hmm_params=hmm_params,
+        fingerprint=fingerprint,
+        device=device,
+        excluded=excluded,
+        excluded_bundles=excluded_bundles,
+        excluded_difficulties=excluded_difficulties,
+        run_name=run_name,
+        output_path=(pathlib.Path(args.output) if args.output else None),
+    )
     return 0

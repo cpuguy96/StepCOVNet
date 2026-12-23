@@ -14,6 +14,7 @@ from typing import Any
 import torch
 
 from stepcovnet import e2e_eval
+from stepcovnet.e2e_eval import multi_suite
 from stepcovnet.stage1 import inference as stage1_inference
 from stepcovnet.stage1.inference import phrase_consistency
 from stepcovnet.stage2 import evaluation as selection_eval
@@ -332,7 +333,35 @@ def validate_decoding_knobs(
 def validate_cli_args(
     parser: argparse.ArgumentParser, args: argparse.Namespace
 ) -> None:
-    """Validate mutually exclusive CLI model arguments."""
+    """Validate mutually exclusive CLI model and suite arguments."""
+    has_single = bool(getattr(args, "training_index_paths", None))
+    raw_suites = getattr(args, "suite_specs", None)
+    has_suites = bool(raw_suites)
+    suite_out_dir = str(getattr(args, "suite_output_dir", "") or "").strip()
+    skip_existing = bool(getattr(args, "skip_existing_outputs", False))
+    if has_single and has_suites:
+        parser.error("Pass either --training_index_paths or --suite_specs, not both.")
+    if (
+        (hasattr(args, "training_index_paths") or hasattr(args, "suite_specs"))
+        and not has_single
+        and not has_suites
+    ):
+        parser.error("One of --training_index_paths or --suite_specs is required.")
+    if has_suites:
+        if not suite_out_dir:
+            parser.error("--suite_specs requires --suite_output_dir.")
+        if str(getattr(args, "output", "") or "").strip():
+            parser.error(
+                "Use --suite_output_dir instead of --output with --suite_specs."
+            )
+        try:
+            multi_suite.parse_suite_specs(raw_suites)
+        except ValueError as exc:
+            parser.error(str(exc))
+    elif suite_out_dir or skip_existing:
+        parser.error(
+            "--suite_output_dir and --skip_existing_outputs require --suite_specs."
+        )
     if args.onset_model_paths and args.onset_model_path:
         parser.error("Pass either --onset_model_path or --onset_model_paths, not both.")
     if args.onset_weights and not args.onset_model_paths:
