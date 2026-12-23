@@ -248,10 +248,11 @@ def test_sm_bpm_segments_preserves_beat_sync_across_spikes_and_ping_pongs() -> N
     tr_short_out = beat_grid._filter_transient_bpm_spikes(tr_short_segs, tr_short_bt)
     assert all(b <= 250.0 for _, _, b in tr_short_out)
 
-    # Unexpandable all-spike short run hits safe break without looping.
-    tiny_bt = np.array([0.0, 0.2, 0.4], dtype=np.float64)
+    # Unexpandable all-spike short run (med_bpm <= 250 with elapsed > 250) hits
+    # safe break without looping.
+    tiny_bt = _bt_from_bpms([240.0, 240.0, 400.0, 400.0])
     tiny_out = beat_grid._filter_transient_bpm_spikes(
-        [(0, 1, 300.0), (1, 2, 300.0)], tiny_bt
+        [(0, 2, 240.0), (2, 3, 400.0), (3, 4, 400.0)], tiny_bt
     )
     assert len(tiny_out) == 1
 
@@ -337,20 +338,21 @@ def test_has_sustained_local_drift_and_regularize_preservation() -> None:
     assert reg_jitter is not g_jitter
     assert np.max(np.abs(np.diff(reg_jitter.beat_times) - 0.5)) < 1e-4
 
-    # 80-beat 120 BPM track with a 6-beat sustained +80 ms shift (92.5% inliers).
-    # Global static lattice must NOT flatten the sustained local drift.
-    bt = np.arange(80, dtype=np.float64) * 0.5
-    bt[30:36] += 0.08
-    g_drift = beat_grid.BeatGrid(
-        beat_times=bt,
-        downbeat_times=bt[::4],
+    # Constant-tempo half-beat offbeat slip (2452_08 / xhroria pattern) must NOT
+    # shatter steady tracks — it still regularizes cleanly to 120.0 BPM.
+    bt_offbeat = np.arange(80, dtype=np.float64) * 0.5
+    bt_offbeat[30:42] += 0.24
+    g_offbeat = beat_grid.BeatGrid(
+        beat_times=bt_offbeat,
+        downbeat_times=bt_offbeat[::4],
         bpm=120.0,
         tracker=beat_grid.TRACKER_BEAT_THIS,
     )
-    reg = reg_grid.regularize_beat_grid(
-        g_drift, inlier_tol_sec=0.035, min_inlier_fraction=0.85
+    reg_off = reg_grid.regularize_beat_grid(
+        g_offbeat, inlier_tol_sec=0.035, min_inlier_fraction=0.85
     )
-    assert np.max(np.abs(reg.beat_times[30:36] - bt[30:36])) < 0.05
+    assert np.isclose(reg_off.bpm, 120.0, atol=0.1)
+    assert np.max(np.abs(np.diff(reg_off.beat_times) - 0.5)) < 1e-4
 
 
 def test_halftime_sixteenth_pulse_guard_real_audio_and_edge_cases() -> None:
@@ -370,6 +372,41 @@ def test_halftime_sixteenth_pulse_guard_real_audio_and_edge_cases() -> None:
     )
     assert not lattice_halftime.should_double_halftime_window(
         95.0, env_16th, env_t, [], None, None
+    )
+
+    # 87.5 BPM groove where both 16th-note quarters exceed the half-beat
+    # (q_min/main >= 0.40 and q_min >= half_rel, Love Is War pattern) blocks doubling.
+    ibi_875 = 60.0 / 87.5
+    beats_875 = 0.1 + np.arange(int(31.0 / ibi_875), dtype=np.float64) * ibi_875
+    env_875 = _pulse_env(
+        env_t,
+        [
+            (beats_875, 1.0),
+            (beats_875[:-1] + 0.25 * ibi_875, 0.50),
+            (beats_875[:-1] + 0.50 * ibi_875, 0.42),
+            (beats_875[:-1] + 0.75 * ibi_875, 0.55),
+        ],
+    )
+    assert not lattice_halftime.should_double_halftime_window(
+        87.5, env_875, env_t, [], None, None
+    )
+    # Near-boundary halftime track where q_min stays below half_rel still doubles.
+    env_875_ht = _pulse_env(
+        env_t,
+        [
+            (beats_875, 1.0),
+            (beats_875[:-1] + 0.25 * ibi_875, 0.45),
+            (beats_875[:-1] + 0.50 * ibi_875, 0.95),
+            (beats_875[:-1] + 0.75 * ibi_875, 0.45),
+        ],
+    )
+    assert lattice_halftime.should_double_halftime_window(
+        87.5, env_875_ht, env_t, [], None, None
+    )
+    # Guard handles small bin counts (< 12) and non-finite profiles safely.
+    assert not lattice_halftime._has_strong_sixteenth_pulse(np.ones(8), 0, 8)
+    assert not lattice_halftime._has_strong_sixteenth_pulse(
+        np.array([float("nan")] + [1.0] * 15, dtype=np.float64), 0, 16
     )
 
     # DC baseline must NOT falsely trip the 16th guard on a halftime track.
@@ -639,6 +676,16 @@ def test_beat_grid_estimate_beats_and_jump_weight_norm_coverage(
         pytest.warns(RuntimeWarning, match="Falling back to librosa"),
     ):
         assert reg_grid.estimate_beats("missing.ogg", tracker="auto").bpm == 120.0
+
+    with mock.patch.object(
+        backends, "estimate_beats_beat_this", return_value=fake_grid, autospec=True
+    ):
+        assert (
+            reg_grid.estimate_beats(
+                "missing.ogg", tracker=beat_grid.TRACKER_BEAT_THIS
+            ).bpm
+            == 120.0
+        )
 
     with (
         mock.patch.object(

@@ -16,6 +16,7 @@ SIXTEENTH_GUARD_MIN_BPM: float = 85.0
 SIXTEENTH_GUARD_MAX_BPM: float = 110.0
 SIXTEENTH_MIN_QUARTER_RATIO: float = 0.70
 SIXTEENTH_MIN_TO_HALF_RATIO: float = 0.75
+SIXTEENTH_DOMINANT_QUARTER_RATIO: float = 0.40
 
 
 def _has_strong_sixteenth_pulse(
@@ -25,8 +26,23 @@ def _has_strong_sixteenth_pulse(
     *,
     min_quarter_ratio: float = SIXTEENTH_MIN_QUARTER_RATIO,
     min_to_half_ratio: float = SIXTEENTH_MIN_TO_HALF_RATIO,
+    dominant_quarter_ratio: float = SIXTEENTH_DOMINANT_QUARTER_RATIO,
 ) -> bool:
-    """Return True when both 16th-note quarter-beat bins rival main and half-beat energy."""
+    """Return True when both 16th-note quarter-beat bins rival main and half-beat energy.
+
+    Args:
+        acc_s: Smoothed 1-beat onset comb profile array.
+        b0: Argmax main-beat bin index in ``acc_s``.
+        n_bins: Number of phase bins in ``acc_s`` (must be ``>= 12``).
+        min_quarter_ratio: Minimum ``q_min / main_peak`` ratio for uniform
+            16th-note grooves.
+        min_to_half_ratio: Minimum ``q_min / half_rel`` ratio for uniform
+            16th-note grooves.
+        dominant_quarter_ratio: Minimum ``q_min / main_peak`` ratio when both
+            16th-note bins exceed the half-beat peak (``q_min >= half_rel``).
+    """
+    if n_bins < 12 or acc_s.size < n_bins or not bool(np.all(np.isfinite(acc_s))):
+        return False
     acc_rel = np.maximum(acc_s - float(np.median(acc_s)), 0.0)
     b_q1 = (b0 + n_bins // 4) % n_bins
     b_q3 = (b0 + (3 * n_bins) // 4) % n_bins
@@ -36,9 +52,11 @@ def _has_strong_sixteenth_pulse(
     half_rel = max(float(acc_rel[(b_half + d) % n_bins]) for d in (-2, -1, 0, 1, 2))
     q_min = min(q1_win, q3_win)
     main_peak = max(float(acc_rel[b0]), 1e-6)
-    return (q_min / main_peak) >= float(min_quarter_ratio) and q_min >= float(
-        min_to_half_ratio
-    ) * half_rel
+    q_ratio = q_min / main_peak
+    return (
+        q_ratio >= float(min_quarter_ratio)
+        and q_min >= float(min_to_half_ratio) * half_rel
+    ) or (q_ratio >= float(dominant_quarter_ratio) and q_min >= half_rel)
 
 
 def two_beat_highband_symmetry(

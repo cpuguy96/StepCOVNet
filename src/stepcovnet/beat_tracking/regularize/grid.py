@@ -49,8 +49,9 @@ def regularize_beat_grid(
     global lattice unifies the song onto one musical constant-BPM grid. For
     genuine medleys and variable-tempo songs (when ``piecewise_sections`` is
     True), each contiguous constant-tempo section is regularized independently
-    (including per-section octave-flicker unification and ``> 250 BPM``
-    double-time folding) while leaving unstructured rubato sections untouched.
+    (including per-section octave-flicker unification, corroborated local
+    ritardando preservation, and ``> 250 BPM`` double-time folding) while
+    leaving unstructured rubato sections untouched.
 
     Args:
         beat_grid: Input :class:`BeatGrid`.
@@ -71,6 +72,45 @@ def regularize_beat_grid(
     Returns:
         Regularized :class:`BeatGrid` (global or piecewise-constant), or the
         original ``beat_grid`` if no section fits a clean tempo lattice.
+    """
+    return _regularize_beat_grid_impl(
+        beat_grid,
+        audio_duration_sec=audio_duration_sec,
+        inlier_tol_sec=inlier_tol_sec,
+        min_inlier_fraction=min_inlier_fraction,
+        integer_bpm_tol=integer_bpm_tol,
+        piecewise_sections=piecewise_sections,
+        octave_aware=octave_aware,
+        allow_drift_split=piecewise_sections,
+    )
+
+
+def _regularize_beat_grid_impl(
+    beat_grid: beat_grid_mod.BeatGrid,
+    *,
+    audio_duration_sec: float | None = None,
+    inlier_tol_sec: float = 0.035,
+    min_inlier_fraction: float = 0.85,
+    integer_bpm_tol: float = 0.03,
+    piecewise_sections: bool = True,
+    octave_aware: bool = True,
+    allow_drift_split: bool = True,
+) -> beat_grid_mod.BeatGrid:
+    """Implement :func:`regularize_beat_grid` with explicit drift-split control.
+
+    Args:
+        beat_grid: Input :class:`BeatGrid`.
+        audio_duration_sec: Optional audio duration for lattice extension.
+        inlier_tol_sec: Maximum beat residual (seconds) for an inlier.
+        min_inlier_fraction: Minimum inlier fraction required for lattice lock.
+        integer_bpm_tol: Maximum distance (BPM) for integer-BPM locking.
+        piecewise_sections: Whether multi-tempo section splitting is enabled.
+        octave_aware: Whether power-of-2 octave unification is enabled.
+        allow_drift_split: Whether corroborated local tempo-drift splitting is
+            enabled for this call.
+
+    Returns:
+        Regularized :class:`BeatGrid`, or ``beat_grid`` unchanged.
     """
     bt = np.asarray(beat_grid.beat_times, dtype=np.float64).reshape(-1)
     if bt.size < 8:
@@ -125,12 +165,6 @@ def regularize_beat_grid(
     has_short_ibis = float(np.mean(ibis <= 0.60 * ibi)) >= 0.08
     has_octave_jumps = octave_aware and has_short_ibis
     eff_drift_tol = max(float(inlier_tol_sec), SUSTAINED_DRIFT_TOL_SEC)
-    sustained_drift = not has_octave_jumps and has_sustained_local_drift(
-        signed_resid_all,
-        drift_tol_sec=eff_drift_tol,
-        min_run_beats=SUSTAINED_DRIFT_MIN_BEATS,
-        ibi_sec=ibi,
-    )
     raw_global_ok = global_fit_ok and (
         inlier_fraction >= float(min_inlier_fraction)
         or (
@@ -138,8 +172,22 @@ def regularize_beat_grid(
             and inlier_fraction >= float(min_inlier_fraction) - 0.08
         )
     )
-    if raw_global_ok and sustained_drift:
-        return beat_grid
+    if raw_global_ok and not has_octave_jumps:
+        drift_spans = drift.find_corroborated_tempo_drift_spans(
+            bt, ibi, anchor_t, drift_tol_sec=eff_drift_tol
+        )
+        if drift_spans:
+            if not allow_drift_split:
+                return beat_grid
+            return drift.regularize_around_drift_spans(
+                beat_grid,
+                drift_spans,
+                regularize_fn=regularize_beat_grid,
+                audio_duration_sec=audio_duration_sec,
+                inlier_tol_sec=inlier_tol_sec,
+                min_inlier_fraction=min_inlier_fraction,
+                integer_bpm_tol=integer_bpm_tol,
+            )
     global_accepted = raw_global_ok
     octave_global_used = False
     trimmed_global_used = False
@@ -177,7 +225,27 @@ def regularize_beat_grid(
                     bt, inlier_tol_sec=inlier_tol_sec
                 )
                 if trimmed_fit is not None:
-                    ibi, anchor_t = trimmed_fit
+                    t_ibi, t_anc = trimmed_fit
+                    trim_drift_spans = (
+                        drift.find_corroborated_tempo_drift_spans(
+                            bt, t_ibi, t_anc, drift_tol_sec=eff_drift_tol
+                        )
+                        if not has_octave_jumps
+                        else []
+                    )
+                    if trim_drift_spans:
+                        if not allow_drift_split:
+                            return beat_grid
+                        return drift.regularize_around_drift_spans(
+                            beat_grid,
+                            trim_drift_spans,
+                            regularize_fn=regularize_beat_grid,
+                            audio_duration_sec=audio_duration_sec,
+                            inlier_tol_sec=inlier_tol_sec,
+                            min_inlier_fraction=min_inlier_fraction,
+                            integer_bpm_tol=integer_bpm_tol,
+                        )
+                    ibi, anchor_t = t_ibi, t_anc
                     loose_tol = min(max(0.075, 2.2 * float(inlier_tol_sec)), 0.28 * ibi)
                     k_all = np.rint((bt - anchor_t) / ibi)
                     resid_all = np.abs(bt - (anchor_t + k_all * ibi))
@@ -232,13 +300,14 @@ def regularize_beat_grid(
                             tracker=beat_grid.tracker,
                         )
                         sec_min_inlier = min(0.75, float(min_inlier_fraction))
-                        sec_reg = regularize_beat_grid(
+                        sec_reg = _regularize_beat_grid_impl(
                             sec_grid,
                             inlier_tol_sec=inlier_tol_sec,
                             min_inlier_fraction=sec_min_inlier,
                             integer_bpm_tol=integer_bpm_tol,
                             piecewise_sections=False,
                             octave_aware=False,
+                            allow_drift_split=True,
                         )
                         sec_oct_fit: tuple[float, float] | None = None
                         if octave_aware and sec_reg is sec_grid:

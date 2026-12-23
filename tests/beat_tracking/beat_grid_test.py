@@ -85,11 +85,14 @@ class BeatGridTest(unittest.TestCase):
         self.assertEqual(len(segs_last), 1)
         self.assertAlmostEqual(off_last, -4.0, places=3)
 
-        # Force two adjacent raw segments with nearly identical BPM (< 0.05 diff)
+        # Force two adjacent >=4-beat plateaus with nearly identical BPM (< 0.05 diff)
         # by using a tiny max_drift_sec on a slightly perturbed plateau.
-        tiny_bt = np.array(
-            [0.0, 0.5000, 1.0000, 1.5000, 1.9000, 2.3000, 2.7000, 3.10005, 3.5001],
-            dtype=np.float64,
+        tiny_bt = np.concatenate(
+            [
+                np.arange(6, dtype=np.float64) * 0.5,
+                2.5 + np.arange(1, 7, dtype=np.float64) * 0.4,
+                4.9 + np.arange(1, 7, dtype=np.float64) * 0.40005,
+            ]
         )
         tiny_grid = beat_grid.BeatGrid(
             beat_times=tiny_bt,
@@ -100,6 +103,344 @@ class BeatGridTest(unittest.TestCase):
         segs_dedup, _ = tiny_grid.sm_bpm_segments(max_drift_sec=1e-5)
         for (_, b1), (_, b2) in zip(segs_dedup, segs_dedup[1:], strict=False):
             self.assertGreaterEqual(abs(b2 - b1), 0.05)
+
+    def test_sm_bpm_segments_filters_fast_bursts_slow_spikes_and_whiplash_jumps(
+        self,
+    ) -> None:
+        def _bt_from_bpms(bpms: list[float]) -> np.ndarray:
+            return np.concatenate([[0.0], np.cumsum([60.0 / b for b in bpms])])
+
+        def _sm_beat_time(
+            beat: float,
+            segs: list[tuple[float, float]],
+            sm_offset_sec: float,
+        ) -> float:
+            t = -float(sm_offset_sec)
+            for idx, (s_beat, s_bpm) in enumerate(segs):
+                if beat <= s_beat:
+                    break
+                next_beat = segs[idx + 1][0] if idx + 1 < len(segs) else beat
+                t += (min(beat, next_beat) - s_beat) * (60.0 / float(s_bpm))
+            return t
+
+        # Leading 6-beat >250 BPM double-time burst + oscillating short segments
+        # before a steady plateau: zero >250 BPM, zero <100 BPM dips, <5 ms sync.
+        brs_bt = _bt_from_bpms(
+            [297.0] * 6
+            + [362.0, 134.0, 370.0, 253.0]
+            + [149.0] * 3
+            + [366.0, 150.0, 296.0, 161.0, 77.8, 131.0, 156.0, 156.0]
+            + [140.4] * 4
+            + [243.9]
+            + [157.8] * 6
+            + [186.2, 239.0]
+            + [165.0] * 40
+        )
+        g_brs = beat_grid.BeatGrid(
+            beat_times=brs_bt,
+            downbeat_times=np.zeros(0, dtype=np.float64),
+            bpm=165.0,
+            tracker=beat_grid.TRACKER_BEAT_THIS,
+        )
+        brs_segs, brs_offset = g_brs.sm_bpm_segments(max_drift_sec=0.025)
+        self.assertTrue(all(100.0 <= b <= 250.0 for _, b in brs_segs))
+        for b_idx in range(36, brs_bt.size):
+            self.assertLess(
+                abs(_sm_beat_time(float(b_idx), brs_segs, brs_offset) - brs_bt[b_idx]),
+                0.005,
+            )
+
+        # Leading 2-beat spike before a slow (< lo_b) plateau skips backward projection.
+        slow_lead_bt = _bt_from_bpms([320.0, 320.0] + [80.0] * 6 + [160.0] * 24)
+        slow_lead_out = beat_grid._filter_transient_bpm_spikes(
+            [(0, 2, 320.0), (2, 8, 80.0), (8, 32, 160.0)], slow_lead_bt
+        )
+        self.assertTrue(all(b <= 250.0 for _, _, b in slow_lead_out))
+
+        # Isolated short whiplash jump inside [lo_b, max_b] (>= 1.35x both neighbors):
+        # right-closer (peel >4-beat & absorb 4-beat) and left-closer (peel & absorb).
+        for segs_in, bpms_in in (
+            (
+                [(0, 6, 140.0), (6, 7, 230.0), (7, 15, 160.0)],
+                [140.0] * 6 + [230.0] + [160.0] * 8,
+            ),
+            (
+                [(0, 6, 140.0), (6, 7, 230.0), (7, 11, 160.0), (11, 17, 150.0)],
+                [140.0] * 6 + [230.0] + [160.0] * 4 + [150.0] * 6,
+            ),
+            (
+                [(0, 8, 160.0), (8, 9, 230.0), (9, 15, 140.0)],
+                [160.0] * 8 + [230.0] + [140.0] * 6,
+            ),
+            (
+                [(0, 6, 150.0), (6, 10, 160.0), (10, 11, 230.0), (11, 17, 140.0)],
+                [150.0] * 6 + [160.0] * 4 + [230.0] + [140.0] * 6,
+            ),
+        ):
+            out_jump = beat_grid._filter_transient_bpm_spikes(
+                segs_in, _bt_from_bpms(bpms_in)
+            )
+            self.assertLess(max(b for _, _, b in out_jump), 200.0)
+
+        # 2-segment short cluster (total span < 4) whose merged BPM is smooth.
+        smooth_pair_out = beat_grid._filter_transient_bpm_spikes(
+            [(0, 6, 150.0), (6, 7, 175.0), (7, 8, 130.0), (8, 14, 150.0)],
+            _bt_from_bpms([150.0] * 6 + [175.0, 130.0] + [150.0] * 6),
+        )
+        self.assertEqual(len(smooth_pair_out), 3)
+
+        # Slow 1-beat spike (< lo_b) absorbs neighbor beats symmetrically.
+        slow_mid_out = beat_grid._filter_transient_bpm_spikes(
+            [(0, 6, 165.0), (6, 7, 70.0), (7, 13, 165.0)],
+            _bt_from_bpms([165.0] * 6 + [70.0] + [165.0] * 6),
+        )
+        self.assertGreaterEqual(min(b for _, _, b in slow_mid_out), 100.0)
+
+        # Fast >250 spike peeling >=2 beats from 4-beat right and left plateaus.
+        peel4_r_out = beat_grid._filter_transient_bpm_spikes(
+            [(0, 6, 140.0), (6, 9, 450.0), (9, 13, 180.0), (13, 21, 140.0)],
+            _bt_from_bpms([140.0] * 6 + [450.0] * 3 + [180.0] * 4 + [140.0] * 8),
+        )
+        self.assertTrue(all(b <= 250.0 for _, _, b in peel4_r_out))
+
+        peel4_l_out = beat_grid._filter_transient_bpm_spikes(
+            [(0, 8, 140.0), (8, 12, 180.0), (12, 15, 450.0)],
+            _bt_from_bpms([140.0] * 8 + [180.0] * 4 + [450.0] * 3),
+        )
+        self.assertTrue(all(b <= 250.0 for _, _, b in peel4_l_out))
+
+        # Genuine fast-tempo track (med_bpm > 250) preserves transitions untouched
+        # with exact beat sync across 260 -> 280 -> 340 BPM.
+        fast_bt = _bt_from_bpms([260.0] * 12 + [280.0] * 2 + [340.0] * 12)
+        g_fast = beat_grid.BeatGrid(
+            beat_times=fast_bt,
+            downbeat_times=np.zeros(0, dtype=np.float64),
+            bpm=260.0,
+            tracker=beat_grid.TRACKER_BEAT_THIS,
+        )
+        fast_segs, fast_off = g_fast.sm_bpm_segments(max_drift_sec=0.025)
+        self.assertEqual(len(fast_segs), 3)
+        for b_idx in range(fast_bt.size):
+            self.assertLess(
+                abs(_sm_beat_time(float(b_idx), fast_segs, fast_off) - fast_bt[b_idx]),
+                0.026,
+            )
+
+        # Smooth monotonic multi-step ramp (120 -> 130 -> 145 -> 160 BPM) is
+        # preserved untouched (never collapsed into a drifted average).
+        ramp_bt = _bt_from_bpms([120.0] * 20 + [130.0] * 3 + [145.0] * 3 + [160.0] * 20)
+        g_ramp = beat_grid.BeatGrid(
+            beat_times=ramp_bt,
+            downbeat_times=np.zeros(0, dtype=np.float64),
+            bpm=140.0,
+            tracker=beat_grid.TRACKER_BEAT_THIS,
+        )
+        ramp_segs, ramp_off = g_ramp.sm_bpm_segments(max_drift_sec=0.025)
+        self.assertEqual(len(ramp_segs), 4)
+        for b_idx in range(ramp_bt.size):
+            self.assertLess(
+                abs(_sm_beat_time(float(b_idx), ramp_segs, ramp_off) - ramp_bt[b_idx]),
+                0.026,
+            )
+
+        # Equal-BPM adjacent short segments exercise the zero-diff continue branch.
+        eq_bt = _bt_from_bpms([120.0] * 10 + [135.0] * 2 + [135.0] * 2 + [160.0] * 10)
+        eq_out = beat_grid._filter_transient_bpm_spikes(
+            [(0, 10, 120.0), (10, 12, 135.0), (12, 14, 135.0), (14, 24, 160.0)], eq_bt
+        )
+        self.assertEqual(len(eq_out), 4)
+
+        # min_plateau_beats=1 never divides by zero when absorbing 1-beat neighbors.
+        one_out = beat_grid._filter_transient_bpm_spikes(
+            [(0, 1, 120.0), (1, 2, 300.0)],
+            _bt_from_bpms([120.0, 300.0]),
+            min_plateau_beats=1,
+        )
+        self.assertEqual(len(one_out), 1)
+        self.assertLessEqual(one_out[0][2], 250.0)
+
+        # Strictly monotonic large tempo step (100 -> 150 -> 220 BPM) is NOT a
+        # whiplash extremum and stays preserved with exact beat sync.
+        mono_step_bt = _bt_from_bpms([100.0] * 10 + [150.0] * 2 + [220.0] * 10)
+        g_mono = beat_grid.BeatGrid(
+            beat_times=mono_step_bt,
+            downbeat_times=np.zeros(0, dtype=np.float64),
+            bpm=150.0,
+            tracker=beat_grid.TRACKER_BEAT_THIS,
+        )
+        mono_segs, mono_off = g_mono.sm_bpm_segments(max_drift_sec=0.025)
+        self.assertEqual(len(mono_segs), 3)
+        for b_idx in range(mono_step_bt.size):
+            self.assertLess(
+                abs(
+                    _sm_beat_time(float(b_idx), mono_segs, mono_off)
+                    - mono_step_bt[b_idx]
+                ),
+                0.005,
+            )
+
+        # Unflagged >=16-beat >250 BPM fast plateau is NEVER swallowed when a
+        # short >250 spike precedes it (peels slower side, or breaks if med==250).
+        fast_plat_bt = _bt_from_bpms([120.0] * 100 + [370.0] * 2 + [300.0] * 20)
+        fast_plat_out = beat_grid._filter_transient_bpm_spikes(
+            [(0, 100, 120.0), (100, 102, 370.0), (102, 122, 300.0)], fast_plat_bt
+        )
+        self.assertEqual(fast_plat_out[-1], (102, 122, 300.0))
+        self.assertLessEqual(fast_plat_out[1][2], 250.0)
+
+        fast_lead_bt = _bt_from_bpms([370.0] * 2 + [300.0] * 20 + [120.0] * 100)
+        fast_lead_out = beat_grid._filter_transient_bpm_spikes(
+            [(0, 2, 370.0), (2, 22, 300.0), (22, 122, 120.0)], fast_lead_bt
+        )
+        self.assertEqual(fast_lead_out[1], (2, 22, 300.0))
+        self.assertEqual(fast_lead_out[2], (22, 122, 120.0))
+
+        med250_bt = _bt_from_bpms([250.0] * 100 + [370.0] * 2 + [300.0] * 20)
+        med250_out = beat_grid._filter_transient_bpm_spikes(
+            [(0, 100, 250.0), (100, 102, 370.0), (102, 122, 300.0)], med250_bt
+        )
+        self.assertEqual(med250_out[0], (0, 100, 250.0))
+        self.assertEqual(med250_out[2], (102, 122, 300.0))
+
+        # Peeling a jittered near-250 BPM neighbor must NOT emit a newly-created
+        # >250 BPM remainder or strand a trailing >300 BPM spike (left & right paths).
+        bt_q_left = np.concatenate(
+            [
+                np.arange(40, dtype=np.float64) * 0.5,
+                np.array(
+                    [20.0, 20.232, 20.465, 20.698, 20.964, 21.126, 21.288],
+                    dtype=np.float64,
+                ),
+            ]
+        )
+        g_q_left = beat_grid.BeatGrid(
+            beat_times=bt_q_left,
+            downbeat_times=np.zeros(0, dtype=np.float64),
+            bpm=120.0,
+            tracker=beat_grid.TRACKER_BEAT_THIS,
+        )
+        q_left_segs, q_left_off = g_q_left.sm_bpm_segments(max_drift_sec=0.025)
+        self.assertTrue(all(b <= 250.0 for _, b in q_left_segs))
+        self.assertLess(
+            abs(
+                _sm_beat_time(float(bt_q_left.size - 1), q_left_segs, q_left_off)
+                - bt_q_left[-1]
+            ),
+            0.005,
+        )
+
+        # Right-path near-250 neighbor whose first beat is slow (249 -> 255 after peel):
+        # absorbed in full so no >250 remainder is created.
+        bt_q_right = _bt_from_bpms(
+            [120.0] * 15 + [370.0] * 2 + [220.0] + [258.0] * 4 + [120.0] * 20
+        )
+        q_right_out = beat_grid._filter_transient_bpm_spikes(
+            [
+                (0, 15, 120.0),
+                (15, 17, 370.0),
+                (17, 22, beat_grid._seg_bpm_from_times(bt_q_right, 17, 22)),
+                (22, 42, 120.0),
+            ],
+            bt_q_right,
+        )
+        self.assertTrue(all(b <= 250.0 for _, _, b in q_right_out))
+
+        # Whiplash slow dip flanked by jittered near-250 neighbors absorbs in full
+        # rather than emitting a >250 remainder (both right-closer and left-closer).
+        bt_jr = _bt_from_bpms(
+            [180.0] * 15 + [245.0] * 6 + [170.0] + [225.0] + [255.0] * 4
+        )
+        jr_out = beat_grid._filter_transient_bpm_spikes(
+            [
+                (0, 15, 180.0),
+                (15, 21, 245.0),
+                (21, 22, 170.0),
+                (22, 27, beat_grid._seg_bpm_from_times(bt_jr, 22, 27)),
+            ],
+            bt_jr,
+        )
+        self.assertTrue(all(b <= 250.0 for _, _, b in jr_out))
+
+        bt_jl = _bt_from_bpms(
+            [255.0] * 4 + [225.0] + [170.0] + [245.0] * 6 + [180.0] * 15
+        )
+        jl_out = beat_grid._filter_transient_bpm_spikes(
+            [
+                (0, 5, beat_grid._seg_bpm_from_times(bt_jl, 0, 5)),
+                (5, 6, 170.0),
+                (6, 12, 245.0),
+                (12, 27, 180.0),
+            ],
+            bt_jl,
+        )
+        self.assertTrue(all(b <= 250.0 for _, _, b in jl_out))
+
+        # Slow-run peel (need_slower=False) absorbs jittered <=250 neighbor in full
+        # instead of emitting a brand-new >250 BPM remainder (right & left paths).
+        for bpms_slow in (
+            [120.0] * 20 + [60.0] + [230.0] + [255.0] * 3 + [120.0] * 20,
+            [120.0] * 20 + [255.0] * 3 + [230.0] + [60.0],
+        ):
+            bt_s = _bt_from_bpms(bpms_slow)
+            g_s = beat_grid.BeatGrid(
+                beat_times=bt_s,
+                downbeat_times=np.zeros(0, dtype=np.float64),
+                bpm=120.0,
+                tracker=beat_grid.TRACKER_BEAT_THIS,
+            )
+            segs_s, _ = g_s.sm_bpm_segments(max_drift_sec=0.025)
+            self.assertTrue(all(b <= 250.0 for _, b in segs_s))
+
+        # Unflagged >=16-beat >250 BPM plateaus are never peeled by adjacent
+        # whiplash dips or slow spikes (and exact 250.0 neighbors absorb cleanly).
+        bt_sacred_whip = _bt_from_bpms(
+            [120.0] * 50 + [300.0] * 16 + [220.0] + [300.0] * 16
+        )
+        g_sw = beat_grid.BeatGrid(
+            beat_times=bt_sacred_whip,
+            downbeat_times=np.zeros(0, dtype=np.float64),
+            bpm=120.0,
+            tracker=beat_grid.TRACKER_BEAT_THIS,
+        )
+        sw_segs, _ = g_sw.sm_bpm_segments(max_drift_sec=0.025)
+        self.assertEqual(
+            [(round(b, 1), round(v, 1)) for b, v in sw_segs],
+            [(0.0, 120.0), (50.0, 300.0), (66.0, 220.0), (67.0, 300.0)],
+        )
+
+        bt_sacred_slow_r = _bt_from_bpms([120.0] * 50 + [70.0] + [300.0] * 16)
+        g_ssr = beat_grid.BeatGrid(
+            beat_times=bt_sacred_slow_r,
+            downbeat_times=np.zeros(0, dtype=np.float64),
+            bpm=120.0,
+            tracker=beat_grid.TRACKER_BEAT_THIS,
+        )
+        ssr_segs, _ = g_ssr.sm_bpm_segments(max_drift_sec=0.025)
+        self.assertEqual(round(ssr_segs[-1][0], 1), 51.0)
+        self.assertAlmostEqual(ssr_segs[-1][1], 300.0, places=2)
+
+        bt_sacred_slow_l = _bt_from_bpms([120.0] * 50 + [300.0] * 16 + [70.0])
+        g_ssl = beat_grid.BeatGrid(
+            beat_times=bt_sacred_slow_l,
+            downbeat_times=np.zeros(0, dtype=np.float64),
+            bpm=120.0,
+            tracker=beat_grid.TRACKER_BEAT_THIS,
+        )
+        ssl_segs, _ = g_ssl.sm_bpm_segments(max_drift_sec=0.025)
+        self.assertEqual(round(ssl_segs[1][0], 1), 50.0)
+        self.assertEqual(round(ssl_segs[2][0], 1), 66.0)
+
+        # Exact 250.0 BPM jittered neighbor (1 slow beat + 4 beats at 258 BPM
+        # averaging exactly 250.0 BPM) absorbs in full rather than emitting 258.0.
+        slow_250 = 60.0 / (5.0 * (60.0 / 250.0) - 4.0 * (60.0 / 258.0))
+        bt_eq250 = _bt_from_bpms(
+            [180.0] * 20 + [250.0] * 6 + [120.0] + [slow_250] + [258.0] * 4
+        )
+        eq250_out = beat_grid._filter_transient_bpm_spikes(
+            [(0, 20, 180.0), (20, 26, 250.0), (26, 27, 120.0), (27, 32, 250.0)],
+            bt_eq250,
+        )
+        self.assertTrue(all(b <= 250.0 + 1e-6 for _, _, b in eq250_out))
 
 
 if __name__ == "__main__":

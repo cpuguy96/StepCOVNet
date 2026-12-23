@@ -50,9 +50,17 @@ MAX_PLAUSIBLE_SEGMENT_BPM: float = 250.0
 
 BPM_SPIKE_RATIO: float = 1.6
 
+MAX_FAST_BURST_BEATS: int = 16
+
+NEIGHBOR_JUMP_RATIO: float = 1.35
+
 
 def _weighted_median_bpm(segs: list[tuple[int, int, float]]) -> float:
-    """Return beat-span-weighted median BPM across ``(start_idx, end_idx, bpm)`` segments."""
+    """Return beat-span-weighted median BPM across ``(start_idx, end_idx, bpm)`` segments.
+
+    Args:
+        segs: Non-empty list of ``(start_idx, end_idx, bpm)`` tuples.
+    """
     ordered = sorted(segs, key=lambda s: s[2])
     weights = np.array([max(1, s[1] - s[0]) for s in ordered], dtype=np.float64)
     cum = np.cumsum(weights)
@@ -61,12 +69,58 @@ def _weighted_median_bpm(segs: list[tuple[int, int, float]]) -> float:
 
 
 def _seg_bpm_from_times(bt: np.ndarray, start_idx: int, end_idx: int) -> float:
-    """Compute exact elapsed-time-preserving BPM over ``[start_idx, end_idx]``."""
+    """Compute exact elapsed-time-preserving BPM over ``[start_idx, end_idx]``.
+
+    Args:
+        bt: Strictly increasing 1-D beat timestamps in seconds.
+        start_idx: Start beat index (inclusive).
+        end_idx: End beat index (inclusive, ``end_idx > start_idx``).
+
+    Returns:
+        Elapsed-time-preserving tempo in BPM.
+    """
     seg_ibi = max(
         (float(bt[end_idx]) - float(bt[start_idx])) / float(end_idx - start_idx),
         1e-4,
     )
     return 60.0 / seg_ibi
+
+
+def _bpm_ratio(bpm_a: float, bpm_b: float) -> float:
+    """Return symmetric tempo ratio ``>= 1.0`` between two positive BPM values.
+
+    Args:
+        bpm_a: First tempo in BPM.
+        bpm_b: Second tempo in BPM.
+    """
+    return max(bpm_a / max(bpm_b, 1e-6), bpm_b / max(bpm_a, 1e-6))
+
+
+def _has_direction_reversal(
+    raw_segs: list[tuple[int, int, float]],
+    start_idx: int,
+    end_idx: int,
+) -> bool:
+    """Return True when a short segment run oscillates rather than ramping monotonically.
+
+    Args:
+        raw_segs: Full list of ``(start_idx, end_idx, bpm)`` segments.
+        start_idx: First segment index in the candidate short run.
+        end_idx: Exclusive end segment index of the candidate short run.
+    """
+    seq_lo = max(0, start_idx - 1)
+    seq_hi = min(len(raw_segs), end_idx + 1)
+    bpms = [raw_segs[k][2] for k in range(seq_lo, seq_hi)]
+    prev_dir = 0
+    for a, b in zip(bpms, bpms[1:], strict=False):
+        diff = b - a
+        if abs(diff) <= 1e-6:
+            continue
+        cur_dir = 1 if diff > 0.0 else -1
+        if prev_dir != 0 and cur_dir != prev_dir:
+            return True
+        prev_dir = cur_dir
+    return False
 
 
 def _filter_transient_bpm_spikes(
@@ -76,73 +130,222 @@ def _filter_transient_bpm_spikes(
     min_plateau_beats: int = MIN_BPM_PLATEAU_BEATS,
     max_bpm: float = MAX_PLAUSIBLE_SEGMENT_BPM,
     spike_ratio: float = BPM_SPIKE_RATIO,
+    max_fast_burst_beats: int = MAX_FAST_BURST_BEATS,
+    neighbor_jump_ratio: float = NEIGHBOR_JUMP_RATIO,
 ) -> list[tuple[int, int, float]]:
-    """Collapse 1–3 beat extreme BPM spikes or ping-pongs while preserving beat sync."""
+    """Collapse transient BPM spikes, fast double-time bursts, and short ping-pongs.
+
+    Preserves smooth monotonic multi-segment ramps and legitimate fast-tempo
+    tracks whose median tempo exceeds ``max_bpm``.
+
+    Args:
+        raw_segs: Raw ``(start_idx, end_idx, bpm)`` segments from greedy linear
+            segmentation.
+        bt: Strictly increasing 1-D beat timestamps in seconds.
+        min_plateau_beats: Minimum beat span for a stable tempo plateau.
+        max_bpm: Upper plausible segment BPM when track median ``<= max_bpm``.
+        spike_ratio: Multiplicative deviation ratio from median BPM marking an
+            extreme short spike.
+        max_fast_burst_beats: Maximum span for collapsing ``> max_bpm``
+            double-time bursts when track median ``<= max_bpm``.
+        neighbor_jump_ratio: Symmetric BPM jump ratio vs both adjacent segments
+            marking an isolated short whiplash glitch.
+
+    Returns:
+        Filtered ``(start_idx, end_idx, bpm)`` list preserving beat alignment.
+    """
     if len(raw_segs) <= 1:
         return raw_segs
     med_bpm = _weighted_median_bpm(raw_segs)
     max_b = float(max_bpm)
+    enforce_max_b = med_bpm <= max_b
     lo_b = med_bpm / float(spike_ratio)
     hi_b = med_bpm * float(spike_ratio)
-    is_spike = [
-        (s_j - s_i) < int(min_plateau_beats)
-        and (s_bpm > max_b or s_bpm >= hi_b or s_bpm <= lo_b)
+    min_plat = max(1, int(min_plateau_beats))
+    absorb_min_plat = max(2, min_plat)
+    max_fast = int(max_fast_burst_beats)
+    jump_ratio = float(neighbor_jump_ratio)
+    n_segs = len(raw_segs)
+
+    is_short = [(s_j - s_i) < min_plat for s_i, s_j, _ in raw_segs]
+    is_ext = [
+        (enforce_max_b and s_bpm > max_b and (s_j - s_i) < max_fast)
+        or (
+            (s_j - s_i) < min_plat
+            and ((enforce_max_b and s_bpm > max_b) or s_bpm >= hi_b or s_bpm <= lo_b)
+        )
         for s_i, s_j, s_bpm in raw_segs
     ]
-    if not any(is_spike):
+    is_jump = [
+        is_short[k]
+        and k > 0
+        and k + 1 < n_segs
+        and (raw_segs[k][2] - raw_segs[k - 1][2])
+        * (raw_segs[k][2] - raw_segs[k + 1][2])
+        > 0.0
+        and _bpm_ratio(raw_segs[k][2], raw_segs[k - 1][2]) >= jump_ratio
+        and _bpm_ratio(raw_segs[k][2], raw_segs[k + 1][2]) >= jump_ratio
+        for k in range(n_segs)
+    ]
+
+    flag = [False] * n_segs
+    idx = 0
+    while idx < n_segs:
+        if is_ext[idx] or is_short[idx]:
+            end = idx
+            trigger = False
+            while end < n_segs and (is_ext[end] or is_short[end]):
+                if is_ext[end] or is_jump[end]:
+                    trigger = True
+                end += 1
+            if trigger or (
+                (end - idx) >= 2 and _has_direction_reversal(raw_segs, idx, end)
+            ):
+                for k in range(idx, end):
+                    flag[k] = True
+            idx = end
+        else:
+            idx += 1
+
+    if not any(flag):
         return raw_segs
+
     segs: list[tuple[int, int, float]] = [
         (int(s_i), int(s_j), float(s_bpm)) for s_i, s_j, s_bpm in raw_segs
     ]
     out: list[tuple[int, int, float, bool]] = []
     idx = 0
-    n_segs = len(segs)
-    min_plat = int(min_plateau_beats)
     while idx < n_segs:
-        if not is_spike[idx]:
+        if not flag[idx]:
             s_i, s_j, s_bpm = segs[idx]
             out.append((s_i, s_j, s_bpm, False))
             idx += 1
             continue
         run_end = idx
-        while run_end < n_segs and is_spike[run_end]:
+        while run_end < n_segs and flag[run_end]:
             run_end += 1
-        if not out and run_end < n_segs:
-            p_i, p_j, p_bpm = segs[run_end]
-            if p_j - p_i >= min_plat:
-                # Project the first stable plateau backward so all plateau beats
-                # align to 0.0 ms error when anchored at bt[p_j].
-                out.append((0, p_j, p_bpm, True))
-                idx = run_end + 1
-                continue
         seg_i = segs[idx][0]
         seg_j = segs[run_end - 1][1]
         seg_bpm = _seg_bpm_from_times(bt, seg_i, seg_j)
-        while seg_bpm > max_b:
-            if run_end < n_segs:
+
+        too_fast = enforce_max_b and seg_bpm > max_b
+        if (
+            not out
+            and run_end < n_segs
+            and ((seg_j - seg_i) < min_plat or too_fast or seg_bpm < lo_b)
+        ):
+            _p_i, p_j, p_bpm = segs[run_end]
+            if lo_b <= p_bpm and (not enforce_max_b or p_bpm <= max_b):
+                # Project the first stable plateau backward so all plateau beats
+                # align to 0.0 ms error when anchored at bt[p_j].
+                out.append((seg_i, p_j, p_bpm, True))
+                idx = run_end + 1
+                continue
+
+        if (
+            (seg_j - seg_i) < min_plat
+            and lo_b <= seg_bpm
+            and (not enforce_max_b or seg_bpm <= max_b)
+            and out
+            and run_end < n_segs
+        ):
+            l_bpm = out[-1][2]
+            r_bpm = segs[run_end][2]
+            r_ok = not (enforce_max_b and r_bpm > max_b + 1e-6)
+            l_ok = not (enforce_max_b and l_bpm > max_b + 1e-6)
+            if (
+                (r_ok or l_ok)
+                and (seg_bpm - l_bpm) * (seg_bpm - r_bpm) > 0.0
+                and _bpm_ratio(seg_bpm, l_bpm) >= jump_ratio
+                and _bpm_ratio(seg_bpm, r_bpm) >= jump_ratio
+            ):
+                if r_ok and (
+                    not l_ok or _bpm_ratio(seg_bpm, r_bpm) <= _bpm_ratio(seg_bpm, l_bpm)
+                ):
+                    r_i, r_j, _r_bpm = segs[run_end]
+                    rem_bpm = (
+                        _seg_bpm_from_times(bt, seg_j + 1, r_j)
+                        if r_j - r_i > min_plat
+                        else 0.0
+                    )
+                    if r_j - r_i <= min_plat or (
+                        enforce_max_b and rem_bpm >= max_b - 1e-6
+                    ):
+                        seg_j = r_j
+                        run_end += 1
+                    else:
+                        seg_j += 1
+                        segs[run_end] = (seg_j, r_j, rem_bpm)
+                else:
+                    p_i, p_j, p_bpm, p_proj = out.pop()
+                    new_bpm = (
+                        (p_bpm if p_proj else _seg_bpm_from_times(bt, p_i, p_j - 1))
+                        if p_j - p_i > min_plat
+                        else 0.0
+                    )
+                    if p_j - p_i <= min_plat or (
+                        enforce_max_b and new_bpm >= max_b - 1e-6
+                    ):
+                        seg_i = p_i
+                    else:
+                        p_j -= 1
+                        seg_i -= 1
+                        out.append((p_i, p_j, new_bpm, p_proj))
+                seg_bpm = _seg_bpm_from_times(bt, seg_i, seg_j)
+
+        while (enforce_max_b and seg_bpm > max_b) or (
+            seg_bpm < lo_b and (seg_j - seg_i) < min_plat
+        ):
+            need_slower = enforce_max_b and seg_bpm > max_b
+            can_right = run_end < n_segs and (
+                (flag[run_end] or segs[run_end][2] < max_b - 1e-6)
+                if need_slower
+                else (
+                    segs[run_end][2] > lo_b + 1e-6
+                    and (not enforce_max_b or segs[run_end][2] <= max_b + 1e-6)
+                )
+            )
+            can_left = bool(out) and (
+                out[-1][2] < max_b - 1e-6
+                if need_slower
+                else (
+                    out[-1][2] > lo_b + 1e-6
+                    and (not enforce_max_b or out[-1][2] <= max_b + 1e-6)
+                )
+            )
+            if can_right:
                 r_i, r_j, _r_bpm = segs[run_end]
-                if r_j - r_i < min_plat:
-                    # Absorb short bracketing segment in full (e.g. 1-beat 77 BPM
-                    # in a 77<->370 ping-pong) so no raw > max_bpm survives.
+                rem_bpm = (
+                    _seg_bpm_from_times(bt, seg_j + 1, r_j)
+                    if r_j - r_i >= absorb_min_plat
+                    else 0.0
+                )
+                if r_j - r_i < absorb_min_plat or (
+                    enforce_max_b and rem_bpm >= max_b - 1e-6
+                ):
+                    # Absorb short bracketing segment (or near-max_b neighbor whose
+                    # post-peel remainder would exceed max_b) in full.
                     seg_j = r_j
                     run_end += 1
                 else:
                     seg_j += 1
-                    segs[run_end] = (
-                        seg_j,
-                        r_j,
-                        _seg_bpm_from_times(bt, seg_j, r_j),
-                    )
-            elif out:
+                    segs[run_end] = (seg_j, r_j, rem_bpm)
+            elif can_left:
                 p_i, p_j, p_bpm, p_proj = out.pop()
-                if p_j - p_i < min_plat:
+                new_bpm = (
+                    (p_bpm if p_proj else _seg_bpm_from_times(bt, p_i, p_j - 1))
+                    if p_j - p_i >= absorb_min_plat
+                    else 0.0
+                )
+                if p_j - p_i < absorb_min_plat or (
+                    enforce_max_b and new_bpm >= max_b - 1e-6
+                ):
                     seg_i = p_i
                 else:
                     p_j -= 1
                     seg_i -= 1
                     # Keep projected plateau BPM when peeling its trailing beat
                     # so unaligned bt[0] never corrupts opening plateau sync.
-                    new_bpm = p_bpm if p_proj else _seg_bpm_from_times(bt, p_i, p_j)
                     out.append((p_i, p_j, new_bpm, p_proj))
             else:
                 break
