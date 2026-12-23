@@ -353,6 +353,7 @@ def _resolve_trig_group_choices(
                 else s2a_kind_pool_mode
             )
             r_fg, r_fj_ms = hold_lookahead_state.beam_row_guard_overrides(rd)
+            r_fj, r_fjo = hold_lookahead_state.beam_row_fast_transition_overrides(rd)
             r_trill = hold_lookahead_state.beam_row_trill_penalty_override(rd)
             lp_tau, leg_tau = hold_lookahead_state.score_chart_step_logprobs(
                 logits_tau[bi],
@@ -383,6 +384,8 @@ def _resolve_trig_group_choices(
                 s2a_kind_pool_mode=r_pm,
                 streak_penalty=r_sp,
                 fourgram_rep_penalty=r_fg,
+                fast_jack_penalty=r_fj,
+                fast_jump_overlap_penalty=r_fjo,
                 fast_jack_max_ms=r_fj_ms,
                 trill_penalty=r_trill,
                 precomputed_legal_mask=legal_tau[bi] if enforce_validity else None,
@@ -688,6 +691,7 @@ def resolve_batched_lookahead_choices(
             else s2a_kind_pool_mode
         )
         r_fg, r_fj_ms = hold_lookahead_state.beam_row_guard_overrides(rd)
+        r_fj, r_fjo = hold_lookahead_state.beam_row_fast_transition_overrides(rd)
         r_trill = hold_lookahead_state.beam_row_trill_penalty_override(rd)
         raw_box: list[np.ndarray] | None = [] if b_cfg.uses_raw_log_probs else None
         ch = prep.ref_charts[b]
@@ -730,6 +734,8 @@ def resolve_batched_lookahead_choices(
             s2a_kind_pool_mode=r_pm,
             streak_penalty=r_sp,
             fourgram_rep_penalty=r_fg,
+            fast_jack_penalty=r_fj,
+            fast_jump_overlap_penalty=r_fjo,
             fast_jack_max_ms=r_fj_ms,
             trill_penalty=r_trill,
             precomputed_legal_mask=legal_np[b] if enforce_validity else None,

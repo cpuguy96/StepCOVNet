@@ -69,6 +69,8 @@ _FLOAT_DECODING_FIELDS: tuple[str, ...] = (
     "crossover_penalty",
     "doublestep_penalty",
     "extreme_twist_penalty",
+    "fast_jack_penalty",
+    "fast_jump_overlap_penalty",
     "fast_jack_max_ms",
     "fourgram_rep_penalty",
     "trill_penalty",
@@ -84,6 +86,8 @@ _FLOAT_DECODING_FIELDS: tuple[str, ...] = (
 )
 _FLOAT_DECODING_FALLBACKS: dict[str, float] = {
     "extreme_twist_penalty": 0.0,
+    "fast_jack_penalty": 0.0,
+    "fast_jump_overlap_penalty": 0.0,
     "fast_jack_max_ms": float(sampling.DEFAULT_FAST_JACK_MAX_MS),
     "fourgram_rep_penalty": 0.0,
     "trill_penalty": float(sampling.DEFAULT_TRILL_PENALTY),

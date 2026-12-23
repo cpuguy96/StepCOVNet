@@ -298,6 +298,8 @@ def sample_step_and_advance_state_batched(
             "crossover_penalty": crossover_penalty,
             "doublestep_penalty": doublestep_penalty,
             "extreme_twist_penalty": extreme_twist_penalty,
+            "fast_jack_penalty": float(ft_active.fast_jack_penalty),
+            "fast_jump_overlap_penalty": float(ft_active.fast_jump_overlap_penalty),
             "fast_jack_max_ms": float(
                 ft_active.max_dt_sec * sampling.fourgram_guard.MS_PER_SEC
             ),
@@ -372,6 +374,8 @@ def sample_step_and_advance_state_batched(
                 cfg["s2a_kind_pool_mode"][b] for b in sample_rows.tolist()
             ],
             extreme_twist_penalty=cfg["extreme_twist_penalty"][sample_rows],
+            fast_jack_penalty=cfg["fast_jack_penalty"][sample_rows],
+            fast_jump_overlap_penalty=cfg["fast_jump_overlap_penalty"][sample_rows],
             fast_jack_max_dt_sec=(
                 cfg["fast_jack_max_ms"][sample_rows]
                 / sampling.fourgram_guard.MS_PER_SEC

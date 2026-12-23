@@ -588,11 +588,10 @@ def test_fast_transition_penalties_wired_in_cli_and_sweep() -> None:
     preloaded = generator.PreloadedSelectionAudio(
         sel_pair=None, sel_ens=None, song_audio=None, song_audio_map={}
     )
-    seen_ft: list[tuple[float, float]] = []
+    seen_per_chart: list[list[dict[str, object]]] = []
 
-    def _fake_decode(specs, **_kw):
-        ft = sampling.get_active_fast_transition_guard()
-        seen_ft.append((ft.fast_jack_penalty, ft.fast_jump_overlap_penalty))
+    def _fake_decode(specs, **kw):
+        seen_per_chart.append(list(kw["per_chart_decoding"]))
         return [
             (onsets, np.array([_code("1000"), _code("0001")], dtype=np.int64))
             for _ in specs
@@ -606,6 +605,7 @@ def test_fast_transition_penalties_wired_in_cli_and_sweep() -> None:
         selection_fast_jack_penalty=0.5,
         selection_fast_jump_overlap_penalty=1.0,
     )
+    cfg_c = types.E2eDecodingConfig()  # None -> omits keys to inherit outer guard
     with mock.patch.object(
         superbatch.generator,
         "decode_pack_arrows_for_onsets",
@@ -615,20 +615,33 @@ def test_fast_transition_penalties_wired_in_cli_and_sweep() -> None:
         superbatch_sweep.evaluate_sweep_superbatch_impl(
             [(song, {"e2e": grid}, {"e2e": [onsets]})],
             modes=("e2e",),
-            decoding_configs=(cfg_a, cfg_b),
-            seeds_per_cand=((42,), (42,)),
+            decoding_configs=(cfg_a, cfg_b, cfg_c),
+            seeds_per_cand=((42,), (42,), (42,)),
             preloaded_per_song=(preloaded,),
             arrow_model=object(),
             max_batch_size=8,
             timings_list=[
                 {"stage2_s": 0.0, "scoring_s": 0.0, "mode_elapsed:e2e": 0.0},
                 {"stage2_s": 0.0, "scoring_s": 0.0, "mode_elapsed:e2e": 0.0},
+                {"stage2_s": 0.0, "scoring_s": 0.0, "mode_elapsed:e2e": 0.0},
             ],
-            records_list=[{"e2e": []}, {"e2e": []}],
-            counts_list=[{"e2e": {"pack/s1": []}}, {"e2e": {"pack/s1": []}}],
+            records_list=[{"e2e": []}, {"e2e": []}, {"e2e": []}],
+            counts_list=[
+                {"e2e": {"pack/s1": []}},
+                {"e2e": {"pack/s1": []}},
+                {"e2e": {"pack/s1": []}},
+            ],
             score_fn=superbatch.score_decoded_chart_batch,
         )
-    assert seen_ft == [(1.5, 2.0), (0.5, 1.0)]
+    # All three heterogeneous (fj, fjo) candidates fuse into ONE decode call.
+    assert len(seen_per_chart) == 1
+    assert len(seen_per_chart[0]) == 3
+    assert seen_per_chart[0][0]["fast_jack_penalty"] == pytest.approx(1.5)
+    assert seen_per_chart[0][0]["fast_jump_overlap_penalty"] == pytest.approx(2.0)
+    assert seen_per_chart[0][1]["fast_jack_penalty"] == pytest.approx(0.5)
+    assert seen_per_chart[0][1]["fast_jump_overlap_penalty"] == pytest.approx(1.0)
+    assert "fast_jack_penalty" not in seen_per_chart[0][2]
+    assert "fast_jump_overlap_penalty" not in seen_per_chart[0][2]
 
 
 def test_runner_sweep_partitions_fast_transition_groups_outside_superbatches(
@@ -732,13 +745,9 @@ def test_runner_sweep_partitions_fast_transition_groups_outside_superbatches(
             progress=False,
         )
     assert len(reports) == 4
-    # (0.0, 0.0) groups candidate 0 + candidate 3 (n_variants=2);
-    # (0.75, 1.0) groups candidate 1 + candidate 2 (n_variants=2).
-    assert seen_group_variants == [2, 2]
-    assert seen_eval_groups == [
-        [(0.0, 0.0), (None, None)],
-        [(0.75, 1.0), (0.75, 1.0)],
-    ]
+    # All 4 heterogeneous (fj, fjo) candidates fuse into ONE super-batch sweep pass.
+    assert seen_group_variants == [4]
+    assert seen_eval_groups == [[(0.0, 0.0), (0.75, 1.0), (0.75, 1.0), (None, None)]]
 
 
 def test_superbatch_fourgram_guard_zero_overrides_outer_scope() -> None:

@@ -503,6 +503,8 @@ def score_step_logits_batched(
     s2a_kind_pool_weight: np.ndarray | None = None,
     s2a_kind_pool_mode: Sequence[str] | None = None,
     extreme_twist_penalty: np.ndarray | None = None,
+    fast_jack_penalty: np.ndarray | None = None,
+    fast_jump_overlap_penalty: np.ndarray | None = None,
     fast_jack_max_dt_sec: np.ndarray | None = None,
     fourgram_rep_penalty: np.ndarray | None = None,
     trill_penalty: np.ndarray | None = None,
@@ -810,8 +812,27 @@ def score_step_logits_batched(
                 logits_v[i, t_mask] -= np.float32(et_pen)
 
     ft_cfg = sampling.get_active_fast_transition_guard()
-    if ft_cfg.is_active and t > 0:
+    ft_fj_active = (
+        fast_jack_penalty is not None and bool(np.any(fast_jack_penalty > 0.0))
+    ) or (fast_jack_penalty is None and ft_cfg.fast_jack_penalty > 0.0)
+    ft_fjo_active = (
+        fast_jump_overlap_penalty is not None
+        and bool(np.any(fast_jump_overlap_penalty > 0.0))
+    ) or (fast_jump_overlap_penalty is None and ft_cfg.fast_jump_overlap_penalty > 0.0)
+    if (ft_fj_active or ft_fjo_active) and t > 0:
         for i, b in enumerate(rows_list):
+            row_fj = (
+                float(fast_jack_penalty[i])
+                if fast_jack_penalty is not None
+                else ft_cfg.fast_jack_penalty
+            )
+            row_fjo = (
+                float(fast_jump_overlap_penalty[i])
+                if fast_jump_overlap_penalty is not None
+                else ft_cfg.fast_jump_overlap_penalty
+            )
+            if row_fj <= 0.0 and row_fjo <= 0.0:
+                continue
             row_max_dt = (
                 float(fast_jack_max_dt_sec[i])
                 if fast_jack_max_dt_sec is not None
@@ -822,8 +843,8 @@ def score_step_logits_batched(
                 generated_lists[b],
                 ref_charts[b].times_sec,
                 t,
-                fast_jack_penalty=ft_cfg.fast_jack_penalty,
-                fast_jump_overlap_penalty=ft_cfg.fast_jump_overlap_penalty,
+                fast_jack_penalty=row_fj,
+                fast_jump_overlap_penalty=row_fjo,
                 max_dt_sec=row_max_dt,
             )
 

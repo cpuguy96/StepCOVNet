@@ -453,6 +453,21 @@ def beam_row_trill_penalty_override(
     return float(rd["trill_penalty"])
 
 
+def beam_row_fast_transition_overrides(
+    rd: dict[str, Any] | None,
+) -> tuple[float | None, float | None]:
+    """Extract optional per-row ``(fast_jack_penalty, fast_jump_overlap_penalty)``."""
+    if rd is None:
+        return None, None
+    fj = float(rd["fast_jack_penalty"]) if "fast_jack_penalty" in rd else None
+    fjo = (
+        float(rd["fast_jump_overlap_penalty"])
+        if "fast_jump_overlap_penalty" in rd
+        else None
+    )
+    return fj, fjo
+
+
 def _compute_chart_step_scored_logits(
     raw_logits: np.ndarray,
     *,
@@ -482,6 +497,8 @@ def _compute_chart_step_scored_logits(
     s2a_kind_pool_mode: str = sampling.DEFAULT_S2A_POOL_MODE,
     streak_penalty: float,
     fourgram_rep_penalty: float | None = None,
+    fast_jack_penalty: float | None = None,
+    fast_jump_overlap_penalty: float | None = None,
     fast_jack_max_ms: float | None = None,
     trill_penalty: float | None = None,
     precomputed_legal_mask: np.ndarray | None,
@@ -554,14 +571,28 @@ def _compute_chart_step_scored_logits(
                     window=sampling.get_active_fourgram_rep_guard().window,
                 )
             )
-        if fast_jack_max_ms is not None:
+        if (
+            fast_jack_penalty is not None
+            or fast_jump_overlap_penalty is not None
+            or fast_jack_max_ms is not None
+        ):
             ft_cur = sampling.get_active_fast_transition_guard()
             guard_stack.enter_context(
                 sampling.fast_transition_guard_scope(
-                    fast_jack_penalty=ft_cur.fast_jack_penalty,
-                    fast_jump_overlap_penalty=ft_cur.fast_jump_overlap_penalty,
+                    fast_jack_penalty=(
+                        float(fast_jack_penalty)
+                        if fast_jack_penalty is not None
+                        else ft_cur.fast_jack_penalty
+                    ),
+                    fast_jump_overlap_penalty=(
+                        float(fast_jump_overlap_penalty)
+                        if fast_jump_overlap_penalty is not None
+                        else ft_cur.fast_jump_overlap_penalty
+                    ),
                     max_dt_sec=(
                         float(fast_jack_max_ms) / sampling.fourgram_guard.MS_PER_SEC
+                        if fast_jack_max_ms is not None
+                        else ft_cur.max_dt_sec
                     ),
                 )
             )
@@ -638,6 +669,8 @@ def score_chart_step_logprobs(
     s2a_kind_pool_mode: str = sampling.DEFAULT_S2A_POOL_MODE,
     streak_penalty: float = sampling.DEFAULT_STREAK_PENALTY,
     fourgram_rep_penalty: float | None = None,
+    fast_jack_penalty: float | None = None,
+    fast_jump_overlap_penalty: float | None = None,
     fast_jack_max_ms: float | None = None,
     trill_penalty: float | None = None,
     precomputed_legal_mask: np.ndarray | None = None,
@@ -673,6 +706,8 @@ def score_chart_step_logprobs(
         s2a_kind_pool_mode=s2a_kind_pool_mode,
         streak_penalty=streak_penalty,
         fourgram_rep_penalty=fourgram_rep_penalty,
+        fast_jack_penalty=fast_jack_penalty,
+        fast_jump_overlap_penalty=fast_jump_overlap_penalty,
         fast_jack_max_ms=fast_jack_max_ms,
         trill_penalty=trill_penalty,
         precomputed_legal_mask=precomputed_legal_mask,

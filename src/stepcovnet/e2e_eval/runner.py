@@ -27,7 +27,6 @@ from stepcovnet.ssl import features as ssl_features
 from stepcovnet.stage1 import inference as stage1_inference
 from stepcovnet.stage2 import evaluation as selection_eval
 from stepcovnet.stage2 import kind_planner
-from stepcovnet.stage2.evaluation import sampling
 
 
 def _run_phase2_superbatches(
@@ -565,84 +564,48 @@ def evaluate_e2e_decoding_sweep(
             tuple(int(s) for s in seeds) if seeds else (int(cand_cfg.seed),)
             for cand_cfg in decoding_configs
         ]
-        # Partition heterogeneous (fast_jack_penalty, fast_jump_overlap_penalty)
-        # candidates OUTSIDE the super-batch loop so every group keeps stable
-        # (batch_size, bucket_len) CUDAGraph / Inductor cache hits across songs
-        # and packs small groups across multiple songs per super-batch.
-        ft_cur = sampling.get_active_fast_transition_guard()
-        ft_cand_groups: dict[tuple[float, float], list[int]] = {}
-        for c_idx, cand_cfg in enumerate(decoding_configs):
-            ft_key = (
-                float(cand_cfg.selection_fast_jack_penalty)
-                if cand_cfg.selection_fast_jack_penalty is not None
-                else ft_cur.fast_jack_penalty,
-                float(cand_cfg.selection_fast_jump_overlap_penalty)
-                if cand_cfg.selection_fast_jump_overlap_penalty is not None
-                else ft_cur.fast_jump_overlap_penalty,
-            )
-            ft_cand_groups.setdefault(ft_key, []).append(c_idx)
-
-        for grp_idxs in ft_cand_groups.values():
-            grp_cfgs = [decoding_configs[i] for i in grp_idxs]
-            grp_seeds = [seeds_per_cand[i] for i in grp_idxs]
-            grp_timings = [timings_list[i] for i in grp_idxs]
-            grp_records = [records_list[i] for i in grp_idxs]
-            grp_counts = [counts_list[i] for i in grp_idxs]
-            max_n_seeds = max(len(s) for s in grp_seeds)
-            superbatches = stage_helpers.group_phase2_superbatches(
-                sorted_phase2,
-                modes=modes,
-                n_seeds=max_n_seeds,
-                stage2_batch_size=stage2_batch_size,
-                device=target_device,
-                n_variants=len(grp_idxs),
-            )
-
-            def _eval_grp(
-                sb_items: list[types.Phase2Item],
-                batch_cap: int,
-                preloaded_sb: list[generator.PreloadedSelectionAudio],
-                use_inductor: bool,
-                *,
-                _cfgs: list[types.E2eDecodingConfig] = grp_cfgs,
-                _seeds: list[tuple[int, ...]] = grp_seeds,
-                _timings: list[dict[str, float]] = grp_timings,
-                _records: list[dict[str, list[dict[str, Any]]]] = grp_records,
-                _counts: list[dict[str, dict[str, list[tuple[int, float, int]]]]] = (
-                    grp_counts
-                ),
-            ) -> tuple[float, int, int, int, float]:
-                return superbatch.evaluate_sweep_superbatch(
+        # Per-row (fast_jack_penalty, fast_jump_overlap_penalty, fast_jack_max_ms)
+        # overrides execute inside one fused super-batch pass across all arms.
+        max_n_seeds = max(len(s) for s in seeds_per_cand)
+        superbatches = stage_helpers.group_phase2_superbatches(
+            sorted_phase2,
+            modes=modes,
+            n_seeds=max_n_seeds,
+            stage2_batch_size=stage2_batch_size,
+            device=target_device,
+            n_variants=len(decoding_configs),
+        )
+        _run_phase2_superbatches(
+            superbatches,
+            modes=modes,
+            per_chart_repeats=sum(len(sc) for sc in seeds_per_cand),
+            arrow_model=arrow_model,
+            base_cfg=decoding_configs[0],
+            timings_targets=timings_list,
+            target_device=target_device,
+            watchdog=watchdog,
+            progress=progress,
+            max_sec_per_song=max_sec_per_song,
+            eval_fn=lambda sb_items, batch_cap, preloaded_sb, use_inductor: (
+                superbatch.evaluate_sweep_superbatch(
                     sb_items,
                     modes=modes,
-                    decoding_configs=_cfgs,
-                    seeds_per_cand=_seeds,
+                    decoding_configs=decoding_configs,
+                    seeds_per_cand=seeds_per_cand,
                     preloaded_per_song=preloaded_sb,
                     arrow_model=arrow_model,
                     max_batch_size=batch_cap,
-                    timings_list=_timings,
-                    records_list=_records,
-                    counts_list=_counts,
+                    timings_list=timings_list,
+                    records_list=records_list,
+                    counts_list=counts_list,
                     compile_step_inductor=use_inductor,
                     hold_probs_by_song=hold_probs_by_song,
                     hold_end_probs_by_song=hold_end_probs_by_song,
                     jump_probs_by_song=jump_probs_by_song,
                     stems48_44k_by_song=stems48_44k_by_song,
                 )
-
-            _run_phase2_superbatches(
-                superbatches,
-                modes=modes,
-                per_chart_repeats=sum(len(sc) for sc in grp_seeds),
-                arrow_model=arrow_model,
-                base_cfg=grp_cfgs[0],
-                timings_targets=grp_timings,
-                target_device=target_device,
-                watchdog=watchdog,
-                progress=progress,
-                max_sec_per_song=max_sec_per_song,
-                eval_fn=_eval_grp,
-            )
+            ),
+        )
     finally:
         if offloaded_stage2:
             stage_helpers.release_hdemucs_cuda_cache()
