@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import dataclasses
 import gc
+import math
 import pathlib
 import time
 from typing import Any
@@ -67,13 +68,39 @@ _resolve_train_valid_mask = resolve_train_valid_mask
 
 
 _POST_EP1_REWARM_DATA_FRAC = 0.15
+_POST_EP1_REWARM_MIN_TOTAL_S = 5.0
 
 
-def _maybe_rewarm_post_ep1_mmap(epoch: int, data_s: float, gpu_s: float) -> None:
-    """Trigger one-shot mmap page-cache rewarm after a data-stalled Epoch 1."""
-    if (epoch + 1) != 1:
+def _maybe_rewarm_post_ep1_mmap(
+    epoch: int,
+    data_s: float,
+    gpu_s: float,
+    *,
+    total_epochs: int,
+    stopped_early: bool = False,
+) -> None:
+    """Trigger one-shot mmap page-cache rewarm after a data-stalled Epoch 1.
+
+    Args:
+        epoch: Zero-based completed epoch index.
+        data_s: Cumulative CPU data-wait time in seconds for the epoch.
+        gpu_s: Cumulative accelerator step time in seconds for the epoch.
+        total_epochs: Total configured training epochs.
+        stopped_early: Whether early stopping ended training on this epoch.
+    """
+    if (epoch + 1) != 1 or total_epochs <= 1 or stopped_early:
         return
-    if (data_s / max(data_s + gpu_s, 1e-6)) <= _POST_EP1_REWARM_DATA_FRAC:
+    if (
+        not (math.isfinite(data_s) and math.isfinite(gpu_s))
+        or data_s < 0.0
+        or gpu_s < 0.0
+    ):
+        return
+    total_s = data_s + gpu_s
+    if (
+        total_s < _POST_EP1_REWARM_MIN_TOTAL_S
+        or (data_s / total_s) <= _POST_EP1_REWARM_DATA_FRAC
+    ):
         return
     rewarmed = aux_disk_cache.rewarm_active_pooled_mmap_if_needed()
     if rewarmed:
@@ -740,7 +767,13 @@ def train_selection(
                 warned_flags=perf_warned,
             ):
                 print(perf_msg, flush=True)
-            _maybe_rewarm_post_ep1_mmap(epoch, data_s, gpu_s)
+            _maybe_rewarm_post_ep1_mmap(
+                epoch,
+                data_s,
+                gpu_s,
+                total_epochs=int(run_cfg.epoch),
+                stopped_early=eval_state.stopped_early,
+            )
 
             should_save_resume = (
                 ((epoch + 1) % max(1, int(run_cfg.save_resume_every_epochs)) == 0)

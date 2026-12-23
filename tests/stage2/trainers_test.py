@@ -1,12 +1,15 @@
 from __future__ import annotations
 
+import os
 import pathlib
 from unittest import mock
 
 import numpy as np
+import pytest
 import torch
 
 from stepcovnet.stage2 import config, constants, datasets, trainers
+from stepcovnet.stage2.datasets import aux_disk_cache
 
 
 def _tiny_chart(n_steps: int = 8) -> datasets.SelectionChart:
@@ -584,11 +587,11 @@ def test_trainers_3d_motif_dropout_and_scaler_and_tpu_cast_paths(
 
 def test_maybe_rewarm_post_ep1_mmap_triggers_only_on_stalled_ep1(
     tmp_path: pathlib.Path,
-    capsys: object,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    import os
-
-    from stepcovnet.stage2.datasets import aux_disk_cache
+    monkeypatch.delenv(aux_disk_cache.POOLED_MMAP_ENV_VAR, raising=False)
+    monkeypatch.delenv(aux_disk_cache.POOLED_MMAP_PREWARM_ENV_VAR, raising=False)
 
     ch = _tiny_chart(8)
     pooled_arr = np.full((8, 2, 4), 1.0, dtype=np.float16)
@@ -607,29 +610,38 @@ def test_maybe_rewarm_post_ep1_mmap_triggers_only_on_stalled_ep1(
     aux_disk_cache._ACTIVE_POOLED_MMAPS.clear()
     aux_disk_cache._ACTIVE_PREWARM_THREADS.clear()
     try:
-        # Ep 2 or low data stall -> no-op.
-        trainers._maybe_rewarm_post_ep1_mmap(epoch=1, data_s=10.0, gpu_s=1.0)
-        trainers._maybe_rewarm_post_ep1_mmap(epoch=0, data_s=0.1, gpu_s=10.0)
+        # Ep 2, final single epoch, early stop, non-finite, negative, sub-5s, low ratio -> no-op.
+        trainers._maybe_rewarm_post_ep1_mmap(1, 10.0, 1.0, total_epochs=5)
+        trainers._maybe_rewarm_post_ep1_mmap(0, 10.0, 1.0, total_epochs=1)
+        trainers._maybe_rewarm_post_ep1_mmap(
+            0, 10.0, 1.0, total_epochs=5, stopped_early=True
+        )
+        for bad_d, bad_g in (
+            (float("nan"), 5.0),
+            (float("inf"), 5.0),
+            (-1.0, 10.0),
+            (5.0, -1.0),
+            (1.0, 1.0),
+            (0.5, 10.0),
+        ):
+            trainers._maybe_rewarm_post_ep1_mmap(0, bad_d, bad_g, total_epochs=5)
         # Stalled Ep 1 with no active mmap -> silent no-op.
-        trainers._maybe_rewarm_post_ep1_mmap(epoch=0, data_s=5.0, gpu_s=5.0)
-        assert capsys.readouterr().out == ""  # type: ignore[attr-defined]
+        trainers._maybe_rewarm_post_ep1_mmap(0, 5.0, 5.0, total_epochs=5)
+        assert capsys.readouterr().out == ""
 
         # Stalled Ep 1 with active mmap -> spawns rewarm and logs filename.
         assert aux_disk_cache._load_pooled_bundle(
-            pooled_path,
-            [ch],
-            ds_cfg,
-            force_mmap=True,
-            allow_prewarm=False,
+            pooled_path, [ch], ds_cfg, force_mmap=True, allow_prewarm=False
         )
         with mock.patch.dict(
             os.environ, {aux_disk_cache.POOLED_MMAP_PREWARM_ENV_VAR: "1"}
         ):
-            trainers._maybe_rewarm_post_ep1_mmap(epoch=0, data_s=5.0, gpu_s=5.0)
-        thread = aux_disk_cache._ACTIVE_PREWARM_THREADS[resolved]
-        thread.join(timeout=5.0)
-        assert not thread.is_alive()
-        out = capsys.readouterr().out  # type: ignore[attr-defined]
+            trainers._maybe_rewarm_post_ep1_mmap(0, 5.0, 5.0, total_epochs=5)
+        thread = aux_disk_cache._ACTIVE_PREWARM_THREADS.get(resolved)
+        if thread is not None:
+            thread.join(timeout=5.0)
+            assert not thread.is_alive()
+        out = capsys.readouterr().out
         assert "post-ep1 mmap page-cache rewarm started (stalled.pooled.npy)" in out
     finally:
         ch._ddcl_mert_pooled_cache = None

@@ -163,9 +163,8 @@ def _spawn_mmap_page_cache_prewarm(
 ) -> threading.Thread | None:
     """Sequentially warm OS page cache for an mmap'd ``.pooled.npy`` in background.
 
-    Overlaps sequential disk reads with XLA/TorchInductor compilation without
-    allocating anonymous heap (uses a single reusable 8 MiB ``bytearray``).
-    Deduplicates concurrent scans per resolved path.
+    Overlaps sequential disk reads with XLA/TorchInductor compilation using one
+    reusable 8 MiB buffer. Deduplicates concurrent scans per resolved path.
 
     Args:
         pooled_path: Path to the validated ``.pooled.npy`` cache file.
@@ -180,12 +179,21 @@ def _spawn_mmap_page_cache_prewarm(
     ):
         return None
     resolved = pooled_path.resolve()
+    thread_ref: list[threading.Thread] = []
 
     def _reader() -> None:
-        buf = bytearray(_POOLED_MMAP_PREWARM_CHUNK_BYTES)
-        with contextlib.suppress(OSError), resolved.open("rb") as handle:
-            while handle.readinto(buf):
-                pass
+        try:
+            buf = bytearray(_POOLED_MMAP_PREWARM_CHUNK_BYTES)
+            with contextlib.suppress(OSError), resolved.open("rb") as handle:
+                while handle.readinto(buf):
+                    pass
+        finally:
+            with _ACTIVE_MMAP_LOCK:
+                if (
+                    thread_ref
+                    and _ACTIVE_PREWARM_THREADS.get(resolved) is thread_ref[0]
+                ):
+                    _ACTIVE_PREWARM_THREADS.pop(resolved, None)
 
     with _ACTIVE_MMAP_LOCK:
         existing = _ACTIVE_PREWARM_THREADS.get(resolved)
@@ -196,8 +204,13 @@ def _spawn_mmap_page_cache_prewarm(
             name="pooled-mmap-prewarm",
             daemon=True,
         )
+        thread_ref.append(thread)
         _ACTIVE_PREWARM_THREADS[resolved] = thread
-        thread.start()
+        try:
+            thread.start()
+        except Exception:
+            _ACTIVE_PREWARM_THREADS.pop(resolved, None)
+            raise
     return thread
 
 
@@ -207,8 +220,8 @@ def rewarm_active_pooled_mmap_if_needed(
 ) -> list[pathlib.Path]:
     """Re-run sequential page-cache warming for active mmap'd ``.pooled.npy`` files.
 
-    Designed to recover from Ep-1 XLA/Inductor compilation evicting mmap pages
-    from Linux page cache. Deduplicates concurrent scans per resolved path.
+    Re-stats files (pruning deleted entries), accounts for already-live prewarm
+    bytes in cumulative RAM headroom, and deduplicates concurrent scans.
 
     Args:
         avail_bytes: Optional available host RAM override in bytes.
@@ -217,21 +230,44 @@ def rewarm_active_pooled_mmap_if_needed(
         List of resolved ``.pooled.npy`` paths for which a rewarm thread started.
     """
     with _ACTIVE_MMAP_LOCK:
-        items = list(_ACTIVE_POOLED_MMAPS.items())
-    eff_avail = _available_ram_bytes() if avail_bytes is None else avail_bytes
-    started: list[pathlib.Path] = []
-    for path, size_bytes in items:
-        if not path.is_file():
+        paths = list(_ACTIVE_POOLED_MMAPS.keys())
+        live_paths = {p for p, t in _ACTIVE_PREWARM_THREADS.items() if t.is_alive()}
+    remaining_avail = _available_ram_bytes() if avail_bytes is None else avail_bytes
+    pruned: list[pathlib.Path] = []
+    refreshed: dict[pathlib.Path, int] = {}
+    idle_items: list[tuple[pathlib.Path, int]] = []
+    for path in paths:
+        try:
+            cur_size = int(path.stat().st_size)
+        except OSError:
+            pruned.append(path)
             continue
+        refreshed[path] = cur_size
+        if path in live_paths:
+            if remaining_avail is not None:
+                remaining_avail -= cur_size
+        else:
+            idle_items.append((path, cur_size))
+    if pruned or refreshed:
+        with _ACTIVE_MMAP_LOCK:
+            for p in pruned:
+                _ACTIVE_POOLED_MMAPS.pop(p, None)
+            for p, sz in refreshed.items():
+                if p in _ACTIVE_POOLED_MMAPS:
+                    _ACTIVE_POOLED_MMAPS[p] = sz
+    started: list[pathlib.Path] = []
+    for path, cur_size in idle_items:
         if (
             _spawn_mmap_page_cache_prewarm(
                 path,
-                size_bytes=size_bytes,
-                avail_bytes=eff_avail,
+                size_bytes=cur_size,
+                avail_bytes=remaining_avail,
             )
             is not None
         ):
             started.append(path)
+            if remaining_avail is not None:
+                remaining_avail -= cur_size
     return started
 
 
@@ -332,6 +368,9 @@ def _pooled_file_matches(
 
 
 def _unlink_stale_pooled(pooled_path: pathlib.Path) -> None:
+    resolved = pooled_path.resolve()
+    with _ACTIVE_MMAP_LOCK:
+        _ACTIVE_POOLED_MMAPS.pop(resolved, None)
     with contextlib.suppress(OSError):
         pooled_path.unlink(missing_ok=True)
 
@@ -386,13 +425,16 @@ def _load_pooled_bundle(
 
     dropped_page_cache = False
     prewarm_started = False
+    resolved_pooled = pooled_path.resolve()
     if not use_mmap:
+        with _ACTIVE_MMAP_LOCK:
+            _ACTIVE_POOLED_MMAPS.pop(resolved_pooled, None)
         dropped_page_cache = _advise_dontneed(pooled_path)
         if size_bytes >= _POOLED_MMAP_MIN_BYTES:
             _malloc_trim()
     else:
         with _ACTIVE_MMAP_LOCK:
-            _ACTIVE_POOLED_MMAPS[pooled_path.resolve()] = size_bytes
+            _ACTIVE_POOLED_MMAPS[resolved_pooled] = size_bytes
         if allow_prewarm:
             prewarm_started = (
                 _spawn_mmap_page_cache_prewarm(
