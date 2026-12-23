@@ -1326,6 +1326,9 @@ def test_rewarm_active_pooled_mmap_dedup_and_guards(
         return orig_stat(self_p, *args, **kwargs)  # type: ignore[arg-type]
 
     try:
+        # Empty registry is a clean no-op (251->258).
+        assert aux_disk_cache.rewarm_active_pooled_mmap_if_needed() == []
+
         # Real mmap load registers resolved path even when allow_prewarm=False.
         assert (
             aux_disk_cache._load_pooled_bundle(
@@ -1450,6 +1453,102 @@ def test_rewarm_active_pooled_mmap_dedup_and_guards(
                 pooled_path, size_bytes=4096, avail_bytes=42 * _GIB
             )
         assert resolved not in aux_disk_cache._ACTIVE_PREWARM_THREADS
+
+        # Identity guard (192->exit): finishing thread must not evict replacement thread.
+        orig_open = pathlib.Path.open
+        entered_ev = threading.Event()
+        release_ev = threading.Event()
+        sentinel = threading.Thread(target=release_ev.wait, daemon=True)
+
+        def _gated_open(
+            self_p: pathlib.Path, *args: object, **kwargs: object
+        ) -> object:
+            if self_p == resolved:
+                entered_ev.set()
+                release_ev.wait(timeout=5.0)
+            return orig_open(self_p, *args, **kwargs)  # type: ignore[arg-type]
+
+        with (
+            mock.patch.dict(
+                os.environ, {aux_disk_cache.POOLED_MMAP_PREWARM_ENV_VAR: "1"}
+            ),
+            mock.patch.object(
+                pathlib.Path, "open", side_effect=_gated_open, autospec=True
+            ),
+        ):
+            t_old = aux_disk_cache._spawn_mmap_page_cache_prewarm(
+                pooled_path, size_bytes=4096, avail_bytes=42 * _GIB
+            )
+            assert t_old is not None
+            assert entered_ev.wait(timeout=5.0)
+            sentinel.start()
+            aux_disk_cache._ACTIVE_PREWARM_THREADS[resolved] = sentinel
+            release_ev.set()
+            t_old.join(timeout=5.0)
+            sentinel.join(timeout=5.0)
+            assert aux_disk_cache._ACTIVE_PREWARM_THREADS.get(resolved) is sentinel
+        aux_disk_cache._ACTIVE_PREWARM_THREADS.pop(resolved, None)
+
+        # Concurrent prune during stat (256->255): must not resurrect pruned entry.
+        aux_disk_cache._ACTIVE_POOLED_MMAPS.clear()
+        aux_disk_cache._ACTIVE_POOLED_MMAPS[resolved] = 4096
+
+        def _pruning_stat(
+            self_p: pathlib.Path, *args: object, **kwargs: object
+        ) -> object:
+            if self_p == resolved:
+                aux_disk_cache._ACTIVE_POOLED_MMAPS.pop(resolved, None)
+                return types.SimpleNamespace(st_size=4096)
+            return orig_stat(self_p, *args, **kwargs)  # type: ignore[arg-type]
+
+        with (
+            mock.patch.dict(
+                os.environ, {aux_disk_cache.POOLED_MMAP_PREWARM_ENV_VAR: "0"}
+            ),
+            mock.patch.object(
+                pathlib.Path, "stat", side_effect=_pruning_stat, autospec=True
+            ),
+        ):
+            assert aux_disk_cache.rewarm_active_pooled_mmap_if_needed() == []
+        assert resolved not in aux_disk_cache._ACTIVE_POOLED_MMAPS
+
+        # Unavailable host RAM (247->239, 269->259) skips headroom subtraction cleanly.
+        np.save(pooled_path_2, pooled_arr)
+        aux_disk_cache._ACTIVE_POOLED_MMAPS.clear()
+        aux_disk_cache._ACTIVE_POOLED_MMAPS[resolved] = 4096
+        aux_disk_cache._ACTIVE_POOLED_MMAPS[resolved_2] = 4096
+        gate.clear()
+        blocker = threading.Thread(target=gate.wait, daemon=True)
+        blocker.start()
+        aux_disk_cache._ACTIVE_PREWARM_THREADS[resolved] = blocker
+        meminfo_path = pathlib.Path("/proc/meminfo")
+
+        def _no_meminfo_open(
+            self_p: pathlib.Path, *args: object, **kwargs: object
+        ) -> object:
+            if self_p == meminfo_path:
+                raise OSError("meminfo unavailable")
+            return orig_open(self_p, *args, **kwargs)  # type: ignore[arg-type]
+
+        with (
+            mock.patch.dict(
+                os.environ, {aux_disk_cache.POOLED_MMAP_PREWARM_ENV_VAR: "1"}
+            ),
+            mock.patch.object(
+                pathlib.Path, "open", side_effect=_no_meminfo_open, autospec=True
+            ),
+            mock.patch.object(
+                os, "sysconf", side_effect=OSError("sysconf unavailable"), autospec=True
+            ),
+        ):
+            started_none = aux_disk_cache.rewarm_active_pooled_mmap_if_needed()
+        assert started_none == [resolved_2]
+        gate.set()
+        blocker.join(timeout=5.0)
+        t_none = aux_disk_cache._ACTIVE_PREWARM_THREADS.get(resolved_2)
+        if t_none is not None:
+            t_none.join(timeout=5.0)
+            assert not t_none.is_alive()
     finally:
         gate.set()
         if blocker is not None:
