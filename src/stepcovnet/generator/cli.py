@@ -448,6 +448,25 @@ PARSER.add_argument(
     ),
 )
 PARSER.add_argument(
+    "--selection_fast_jack_max_ms",
+    type=float,
+    default=sampling.DEFAULT_FAST_JACK_MAX_MS,
+    help=(
+        "Maximum inter-step interval in milliseconds for fast-jack and "
+        "fast-jump-overlap gating (default 180.0 ms)."
+    ),
+)
+PARSER.add_argument(
+    "--selection_fourgram_rep_penalty",
+    type=float,
+    default=0.0,
+    help=(
+        "Additive logit penalty on action codes that repeat an exact recent "
+        "4-gram (kills >=6-step 2-panel alternating trills while leaving "
+        "4-step mini-trills unpenalized; default 0.0 disables)."
+    ),
+)
+PARSER.add_argument(
     "--selection_stream_jump_damping",
     type=float,
     default=0.0,
@@ -888,6 +907,8 @@ def main(argv: list[str] | None = None) -> int:
         sampling.validate_s1_hold_rc_gate(args.selection_s1_hold_rc_gate)
         sampling.validate_stream_jump_damping(args.selection_stream_jump_damping)
         sampling.validate_trill_penalty(args.selection_trill_penalty)
+        sampling.validate_fast_jack_max_ms(args.selection_fast_jack_max_ms)
+        sampling.validate_fourgram_rep_penalty(args.selection_fourgram_rep_penalty)
         sampling.validate_s2a_pool_weight(args.selection_kind_planner_pool_weight)
         sampling.validate_s2a_logodds_beta(args.selection_kind_planner_logodds_beta)
         generator_presets.validate_s2a_pool_mode(args.selection_kind_planner_pool_mode)
@@ -1001,6 +1022,8 @@ def main(argv: list[str] | None = None) -> int:
         selection_doublestep_penalty=args.selection_doublestep_penalty,
         selection_fast_jack_penalty=args.selection_fast_jack_penalty,
         selection_fast_jump_overlap_penalty=args.selection_fast_jump_overlap_penalty,
+        selection_fast_jack_max_ms=args.selection_fast_jack_max_ms,
+        selection_fourgram_rep_penalty=args.selection_fourgram_rep_penalty,
         selection_stream_jump_damping=args.selection_stream_jump_damping,
         selection_trill_penalty=args.selection_trill_penalty,
         selection_s1_hold_prior_alpha=args.selection_s1_hold_prior_alpha,

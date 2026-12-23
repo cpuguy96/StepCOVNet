@@ -271,6 +271,8 @@ def generate_output_data(
     selection_doublestep_penalty: float = 3.0,
     selection_fast_jack_penalty: float = 0.0,
     selection_fast_jump_overlap_penalty: float = 0.0,
+    selection_fast_jack_max_ms: float = sampling.DEFAULT_FAST_JACK_MAX_MS,
+    selection_fourgram_rep_penalty: float = 0.0,
     selection_stream_jump_damping: float = 0.0,
     selection_trill_penalty: float = sampling.DEFAULT_TRILL_PENALTY,
     selection_s1_hold_prior_alpha: float = sampling.DEFAULT_S1_HOLD_PRIOR_ALPHA,
@@ -496,11 +498,18 @@ def generate_output_data(
 
     if pack_mode:
         tg_cur = sampling.get_active_trill_guard()
+        sampling.validate_fast_jack_max_ms(selection_fast_jack_max_ms)
+        sampling.validate_fourgram_rep_penalty(selection_fourgram_rep_penalty)
         with (
             sampling.fast_transition_guard_scope(
                 fast_jack_penalty=selection_fast_jack_penalty,
                 fast_jump_overlap_penalty=selection_fast_jump_overlap_penalty,
+                max_dt_sec=(
+                    float(selection_fast_jack_max_ms)
+                    / sampling.fourgram_guard.MS_PER_SEC
+                ),
             ),
+            sampling.fourgram_rep_guard_scope(penalty=selection_fourgram_rep_penalty),
             sampling.stream_jump_damping_scope(selection_stream_jump_damping),
             sampling.trill_guard_scope(
                 penalty=trill_penalty_val,
@@ -724,11 +733,17 @@ def generate_output_data(
         eff_single_he = he_d.get("challenge")
         eff_single_jp = jp_d.get("challenge")
     tg_cur = sampling.get_active_trill_guard()
+    sampling.validate_fast_jack_max_ms(selection_fast_jack_max_ms)
+    sampling.validate_fourgram_rep_penalty(selection_fourgram_rep_penalty)
     with (
         sampling.fast_transition_guard_scope(
             fast_jack_penalty=selection_fast_jack_penalty,
             fast_jump_overlap_penalty=selection_fast_jump_overlap_penalty,
+            max_dt_sec=(
+                float(selection_fast_jack_max_ms) / sampling.fourgram_guard.MS_PER_SEC
+            ),
         ),
+        sampling.fourgram_rep_guard_scope(penalty=selection_fourgram_rep_penalty),
         sampling.stream_jump_damping_scope(selection_stream_jump_damping),
         sampling.trill_guard_scope(
             penalty=trill_penalty_val,

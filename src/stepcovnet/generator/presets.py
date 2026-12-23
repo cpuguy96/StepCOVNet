@@ -92,6 +92,8 @@ VALID_DECODING_KEYS: frozenset[str] = frozenset(
         "selection_doublestep_penalty",
         "selection_fast_jack_penalty",
         "selection_fast_jump_overlap_penalty",
+        "selection_fast_jack_max_ms",
+        "selection_fourgram_rep_penalty",
         "selection_stream_jump_damping",
         "selection_trill_penalty",
         "selection_s1_hold_prior_alpha",
