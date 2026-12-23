@@ -29,6 +29,9 @@ def test_compute_onset_fingerprint_at_root_matches_cli_helper_without_chdir(
         "s1_bar_phase_tta": True,
         "s1_density_clamp_band": 0.15,
         "s1_density_clamp_max_shift": 0.5,
+        "s1_phrase_consistency_alpha": 0.25,
+        "s1_phrase_consistency_sim_threshold": 0.9,
+        "s1_phrase_consistency_lags": [4, 8, 16],
         "s1_quiet_rel_db": -18.0,
         "s1_quiet_window_sec": 0.25,
     }
@@ -50,10 +53,19 @@ def test_compute_onset_fingerprint_at_root_matches_cli_helper_without_chdir(
             s1_bar_phase_tta=True,
             s1_density_clamp_band=0.15,
             s1_density_clamp_max_shift=0.5,
+            s1_phrase_consistency_alpha=0.25,
+            s1_phrase_consistency_sim_threshold=0.9,
+            s1_phrase_consistency_lags=(4, 8, 16),
             s1_quiet_rel_db=-18.0,
             s1_quiet_window_sec=0.25,
         )
     assert fp_thread_safe == fp_ref
+    fp_other_lags = forensic_miner_io.compute_onset_fingerprint_at_root(
+        meta=meta,
+        dec={**dec, "s1_phrase_consistency_lags": [16, 32, 64]},
+        data_root=tmp_path,
+    )
+    assert fp_other_lags != fp_thread_safe
 
 
 def test_infer_data_root_and_empty_mode_records(tmp_path: pathlib.Path) -> None:
@@ -157,6 +169,36 @@ def test_e2e_decoding_config_cli_parity() -> None:
         ):
             wired_kwargs.update(kw.arg for kw in node.keywords if kw.arg is not None)
     assert wired_kwargs == fields
+
+
+def test_stage1_cache_fingerprints_cover_all_s1_decoding_fields() -> None:
+    import dataclasses
+    import inspect
+
+    from stepcovnet.e2e_eval import types
+
+    s1_fields = {
+        f.name
+        for f in dataclasses.fields(types.E2eDecodingConfig)
+        if f.name.startswith("s1_")
+        and f.name not in {"s1_hold_end_alpha", "s1_hold_end_center"}
+    } | {"threshold", "subslot_offset_scale"}
+    extend_params = set(
+        inspect.signature(stage1_cache.extend_onset_fingerprint).parameters
+    )
+    cache_params = set(
+        inspect.signature(stage1_cache.E2eStage1Cache.__init__).parameters
+    )
+    cli_fp_params = set(
+        inspect.signature(eval_cli_helpers.compute_onset_fingerprint).parameters
+    )
+    miner_keys = set(forensic_miner_io._s1_decode_kwargs({}).keys())
+    assert s1_fields <= extend_params
+    assert s1_fields <= cache_params
+    assert s1_fields <= cli_fp_params
+    assert s1_fields <= miner_keys
+    for params in (extend_params, cache_params, cli_fp_params, miner_keys):
+        assert "s1_phrase_consistency_lags" in params
 
 
 def test_compute_onset_fp_reuses_struct_bar_flags(tmp_path: pathlib.Path) -> None:

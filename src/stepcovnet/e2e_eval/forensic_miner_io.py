@@ -3,8 +3,6 @@
 from __future__ import annotations
 
 import collections.abc
-import hashlib
-import json
 import math
 import pathlib
 from typing import Any, Literal
@@ -19,6 +17,7 @@ from stepcovnet.e2e_eval import (
     stage_helpers,
     types,
 )
+from stepcovnet.stage1.inference import phrase_consistency
 from stepcovnet.stage2 import constants as selection_constants
 
 __all__ = [
@@ -168,6 +167,7 @@ def load_song_groups(
 
 def _s1_decode_kwargs(d: collections.abc.Mapping[str, Any]) -> dict[str, Any]:
     """Extract Stage-1 cache fingerprint kwargs shared by helper calls."""
+    raw_lags = d.get("s1_phrase_consistency_lags")
     return {
         "threshold": float(d.get("threshold", 0.5)),
         "subslot_offset_scale": float(d.get("subslot_offset_scale", 0.0)),
@@ -178,31 +178,19 @@ def _s1_decode_kwargs(d: collections.abc.Mapping[str, Any]) -> dict[str, Any]:
         "s1_density_clamp_band": float(d.get("s1_density_clamp_band", 0.0)),
         "s1_density_clamp_max_shift": float(d.get("s1_density_clamp_max_shift", 0.8)),
         "s1_gap4_nms_prob_cap": float(d.get("s1_gap4_nms_prob_cap", 0.0)),
+        "s1_phrase_consistency_alpha": float(d.get("s1_phrase_consistency_alpha", 0.0)),
+        "s1_phrase_consistency_sim_threshold": float(
+            d.get(
+                "s1_phrase_consistency_sim_threshold",
+                phrase_consistency.DEFAULT_PHRASE_SIM_THRESHOLD,
+            )
+        ),
+        "s1_phrase_consistency_lags": (
+            None if raw_lags is None else tuple(int(lag) for lag in raw_lags)
+        ),
         "s1_quiet_rel_db": d.get("s1_quiet_rel_db"),
         "s1_quiet_window_sec": float(d.get("s1_quiet_window_sec", 0.25)),
     }
-
-
-def _resolve_onset_paths_and_struct_bar(
-    onset_paths: collections.abc.Sequence[str],
-    data_root: pathlib.Path | None,
-) -> tuple[list[str], list[bool]]:
-    """Stat relative onset paths under ``data_root`` and check ``use_struct_bar`` once."""
-    resolved: list[str] = []
-    struct_bar_flags: list[bool] = []
-    for raw in onset_paths:
-        rel_p = pathlib.Path(raw)
-        stat_p = (
-            rel_p if (rel_p.is_absolute() or data_root is None) else data_root / rel_p
-        )
-        tag = (
-            f"{stat_p.stat().st_mtime_ns}:{stat_p.stat().st_size}"
-            if stat_p.is_file()
-            else "missing"
-        )
-        resolved.append(f"{rel_p.as_posix()}@{tag}")
-        struct_bar_flags.append(eval_cli_helpers._checkpoint_uses_struct_bar(stat_p))
-    return resolved, struct_bar_flags
 
 
 def _compute_onset_fp_and_struct_bar(
@@ -217,59 +205,25 @@ def _compute_onset_fp_and_struct_bar(
     onset_weights = list(meta.get("onset_weights") or [])
     beat_tracker = str(dec.get("beat_tracker", "auto"))
     snap_beats = bool(dec.get("snap_beats", True))
-    if data_root is None or data_root.resolve() == pathlib.Path.cwd().resolve():
-        struct_bar_flags = [
-            eval_cli_helpers._checkpoint_uses_struct_bar(p) for p in onset_paths
-        ]
-        fp = eval_cli_helpers.compute_onset_fingerprint(
-            onset_paths=onset_paths,
-            onset_weights=onset_weights,
-            onset_hold_weights=meta.get("onset_hold_weights"),
-            onset_jump_weights=meta.get("onset_jump_weights"),
-            beat_tracker=beat_tracker,
-            snap_beats=snap_beats,
-            struct_bar_flags=struct_bar_flags,
-            **s1_kw,
+    struct_bar_flags = [
+        eval_cli_helpers._checkpoint_uses_struct_bar(
+            pathlib.Path(p)
+            if (pathlib.Path(p).is_absolute() or data_root is None)
+            else data_root / p
         )
-        return fp, any(struct_bar_flags)
-    resolved, struct_bar_flags = _resolve_onset_paths_and_struct_bar(
-        onset_paths, data_root
+        for p in onset_paths
+    ]
+    fp = eval_cli_helpers.compute_onset_fingerprint(
+        onset_paths=onset_paths,
+        onset_weights=onset_weights,
+        onset_hold_weights=meta.get("onset_hold_weights"),
+        onset_jump_weights=meta.get("onset_jump_weights"),
+        beat_tracker=beat_tracker,
+        snap_beats=snap_beats,
+        struct_bar_flags=struct_bar_flags,
+        data_root=data_root,
+        **s1_kw,
     )
-    fp_payload: dict[str, Any] = {
-        "onset_paths": resolved,
-        "onset_weights": [float(w) for w in onset_weights],
-        "threshold": float(s1_kw["threshold"]),
-        "beat_tracker": beat_tracker,
-        "snap_beats": snap_beats,
-    }
-    if any(struct_bar_flags):
-        fp_payload["struct_bar_models"] = struct_bar_flags
-    for key in ("onset_hold_weights", "onset_jump_weights"):
-        if meta.get(key):
-            fp_payload[key] = [float(w) for w in meta[key]]
-    for key in (
-        "subslot_offset_scale",
-        "s1_beat_vocab_blend_weight",
-        "s1_beat_hmm_alpha",
-        "s1_beat_card_weight",
-        "s1_gap4_nms_prob_cap",
-    ):
-        val = float(s1_kw[key])
-        if val != 0.0:
-            fp_payload[key] = val
-    if bool(s1_kw["s1_bar_phase_tta"]):
-        fp_payload["s1_bar_phase_tta"] = True
-    if float(s1_kw["s1_density_clamp_band"]) != 0.0:
-        fp_payload["s1_density_clamp_band"] = float(s1_kw["s1_density_clamp_band"])
-        fp_payload["s1_density_clamp_max_shift"] = float(
-            s1_kw["s1_density_clamp_max_shift"]
-        )
-    if s1_kw["s1_quiet_rel_db"] is not None:
-        fp_payload["s1_quiet_rel_db"] = float(s1_kw["s1_quiet_rel_db"])
-        fp_payload["s1_quiet_window_sec"] = float(s1_kw["s1_quiet_window_sec"])
-    fp = hashlib.sha256(
-        json.dumps(fp_payload, sort_keys=True).encode("utf-8")
-    ).hexdigest()[:16]
     return fp, any(struct_bar_flags)
 
 

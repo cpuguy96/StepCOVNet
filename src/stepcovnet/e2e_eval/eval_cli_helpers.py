@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import collections.abc
 import hashlib
 import json
 import logging
@@ -14,6 +15,7 @@ import torch
 
 from stepcovnet import e2e_eval
 from stepcovnet.stage1 import inference as stage1_inference
+from stepcovnet.stage1.inference import phrase_consistency
 from stepcovnet.stage2 import evaluation as selection_eval
 from stepcovnet.stage2.evaluation import sampling
 
@@ -90,9 +92,11 @@ def compute_onset_fingerprint(
     s1_gap4_nms_prob_cap: float = 0.0,
     s1_phrase_consistency_alpha: float = 0.0,
     s1_phrase_consistency_sim_threshold: float = 0.85,
+    s1_phrase_consistency_lags: collections.abc.Sequence[int] | None = None,
     s1_quiet_rel_db: float | None = None,
     s1_quiet_window_sec: float = 0.25,
     struct_bar_flags: list[bool] | None = None,
+    data_root: pathlib.Path | None = None,
 ) -> str:
     """Build a stable cache fingerprint for Stage-1 onset model + grid config."""
     resolved = []
@@ -106,14 +110,17 @@ def compute_onset_fingerprint(
     )
     for p in onset_paths:
         path = pathlib.Path(p)
+        stat_path = (
+            path if (path.is_absolute() or data_root is None) else data_root / path
+        )
         stat_tag = (
-            f"{path.stat().st_mtime_ns}:{path.stat().st_size}"
-            if path.is_file()
+            f"{stat_path.stat().st_mtime_ns}:{stat_path.stat().st_size}"
+            if stat_path.is_file()
             else "missing"
         )
         resolved.append(f"{path.as_posix()}@{stat_tag}")
         if not reuse_sb:
-            sb_flags.append(_checkpoint_uses_struct_bar(path))
+            sb_flags.append(_checkpoint_uses_struct_bar(stat_path))
     payload: dict[str, Any] = {
         "onset_paths": resolved,
         "onset_weights": [float(w) for w in onset_weights] if onset_weights else [],
@@ -150,10 +157,16 @@ def compute_onset_fingerprint(
         payload["s1_gap4_nms_prob_cap"] = gap4_cap
     phrase_alpha = float(s1_phrase_consistency_alpha)
     if phrase_alpha != 0.0:
+        raw_lags = (
+            phrase_consistency.DEFAULT_PHRASE_LAGS
+            if s1_phrase_consistency_lags is None
+            else s1_phrase_consistency_lags
+        )
         payload["s1_phrase_consistency_alpha"] = phrase_alpha
         payload["s1_phrase_consistency_sim_threshold"] = float(
             s1_phrase_consistency_sim_threshold
         )
+        payload["s1_phrase_consistency_lags"] = [int(lag) for lag in raw_lags]
     if s1_quiet_rel_db is not None:
         payload["s1_quiet_rel_db"] = float(s1_quiet_rel_db)
         payload["s1_quiet_window_sec"] = float(s1_quiet_window_sec)

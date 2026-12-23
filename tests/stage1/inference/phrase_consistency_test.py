@@ -365,3 +365,105 @@ def test_phrase_consistency_wired_in_e2e_eval_and_cache() -> None:
             )
         assert spy_pc.call_count == 1
         assert spy_pc.call_args.args[1].shape[0] == 32
+
+
+def test_phrase_lags_isolate_stage1_cache_and_cli_fingerprints(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    base_fp = "base_fp_lags"
+    fp_default = stage1_cache.extend_onset_fingerprint(
+        base_fp,
+        s1_phrase_consistency_alpha=0.25,
+        s1_phrase_consistency_sim_threshold=0.85,
+    )
+    fp_explicit_same = stage1_cache.extend_onset_fingerprint(
+        base_fp,
+        s1_phrase_consistency_alpha=0.25,
+        s1_phrase_consistency_sim_threshold=0.85,
+        s1_phrase_consistency_lags=(4, 8, 16),
+    )
+    fp_legacy_lags = stage1_cache.extend_onset_fingerprint(
+        base_fp,
+        s1_phrase_consistency_alpha=0.25,
+        s1_phrase_consistency_sim_threshold=0.85,
+        s1_phrase_consistency_lags=(16, 32, 64),
+    )
+    assert fp_default == fp_explicit_same
+    assert fp_default != fp_legacy_lags
+
+    cli_default = eval_cli_helpers.compute_onset_fingerprint(
+        onset_paths=["s1.pt"],
+        onset_weights=None,
+        threshold=0.5,
+        beat_tracker="auto",
+        snap_beats=True,
+        s1_phrase_consistency_alpha=0.25,
+        s1_phrase_consistency_sim_threshold=0.85,
+    )
+    cli_legacy = eval_cli_helpers.compute_onset_fingerprint(
+        onset_paths=["s1.pt"],
+        onset_weights=None,
+        threshold=0.5,
+        beat_tracker="auto",
+        snap_beats=True,
+        s1_phrase_consistency_alpha=0.25,
+        s1_phrase_consistency_sim_threshold=0.85,
+        s1_phrase_consistency_lags=(16, 32, 64),
+    )
+    assert cli_default != cli_legacy
+
+    # Changing DEFAULT_PHRASE_LAGS busts active phrase cache keys automatically,
+    # while alpha == 0.0 remains bit-exact unchanged.
+    cli_off_before = eval_cli_helpers.compute_onset_fingerprint(
+        onset_paths=["s1.pt"],
+        onset_weights=None,
+        threshold=0.5,
+        beat_tracker="auto",
+        snap_beats=True,
+    )
+    monkeypatch.setattr(phrase_consistency, "DEFAULT_PHRASE_LAGS", (16, 32, 64))
+    assert (
+        stage1_cache.extend_onset_fingerprint(
+            base_fp,
+            s1_phrase_consistency_alpha=0.25,
+            s1_phrase_consistency_sim_threshold=0.85,
+        )
+        == fp_legacy_lags
+    )
+    assert (
+        eval_cli_helpers.compute_onset_fingerprint(
+            onset_paths=["s1.pt"],
+            onset_weights=None,
+            threshold=0.5,
+            beat_tracker="auto",
+            snap_beats=True,
+            s1_phrase_consistency_alpha=0.25,
+            s1_phrase_consistency_sim_threshold=0.85,
+        )
+        == cli_legacy
+    )
+    assert stage1_cache.extend_onset_fingerprint(base_fp) == base_fp
+    assert (
+        eval_cli_helpers.compute_onset_fingerprint(
+            onset_paths=["s1.pt"],
+            onset_weights=None,
+            threshold=0.5,
+            beat_tracker="auto",
+            snap_beats=True,
+        )
+        == cli_off_before
+    )
+
+    cache_a = stage1_cache.E2eStage1Cache(
+        None,
+        onset_fingerprint=base_fp,
+        s1_phrase_consistency_alpha=0.25,
+        s1_phrase_consistency_lags=(4, 8, 16),
+    )
+    cache_b = stage1_cache.E2eStage1Cache(
+        None,
+        onset_fingerprint=base_fp,
+        s1_phrase_consistency_alpha=0.25,
+        s1_phrase_consistency_lags=(16, 32, 64),
+    )
+    assert cache_a.onset_fingerprint != cache_b.onset_fingerprint

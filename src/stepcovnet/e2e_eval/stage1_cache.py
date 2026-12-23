@@ -12,6 +12,19 @@ import numpy as np
 
 from stepcovnet import beat_tracking
 from stepcovnet.e2e_eval import types
+from stepcovnet.stage1.inference import phrase_consistency
+
+
+def _normalize_phrase_lags(
+    s1_phrase_consistency_lags: collections.abc.Sequence[int] | None,
+) -> tuple[int, ...]:
+    """Return integer phrase lags defaulting to ``phrase_consistency.DEFAULT_PHRASE_LAGS``."""
+    raw = (
+        phrase_consistency.DEFAULT_PHRASE_LAGS
+        if s1_phrase_consistency_lags is None
+        else s1_phrase_consistency_lags
+    )
+    return tuple(int(lag) for lag in raw)
 
 
 def _atomic_save_npy(path: pathlib.Path, arr: np.ndarray) -> None:
@@ -47,6 +60,7 @@ def extend_onset_fingerprint(
     s1_gap4_nms_prob_cap: float = 0.0,
     s1_phrase_consistency_alpha: float = 0.0,
     s1_phrase_consistency_sim_threshold: float = 0.85,
+    s1_phrase_consistency_lags: collections.abc.Sequence[int] | None = None,
     s1_quiet_rel_db: float | None = None,
     s1_quiet_window_sec: float = 0.25,
     threshold: float = 0.5,
@@ -96,8 +110,10 @@ def extend_onset_fingerprint(
     if gap4_cap != 0.0:
         parts.append(f"gap4_cap={gap4_cap:.8g}")
     if phrase_alpha != 0.0:
+        phrase_lags = _normalize_phrase_lags(s1_phrase_consistency_lags)
         parts.append(f"phrase_alpha={phrase_alpha:.8g}")
         parts.append(f"phrase_sim={phrase_sim_thr:.8g}")
+        parts.append(f"phrase_lags={','.join(str(lag) for lag in phrase_lags)}")
     if quiet_rel_db is not None:
         parts.append(f"quiet_rel_db={quiet_rel_db:.8g}")
         parts.append(f"quiet_win={quiet_win:.8g}")
@@ -150,6 +166,7 @@ class E2eStage1Cache:
         s1_gap4_nms_prob_cap: float = 0.0,
         s1_phrase_consistency_alpha: float = 0.0,
         s1_phrase_consistency_sim_threshold: float = 0.85,
+        s1_phrase_consistency_lags: collections.abc.Sequence[int] | None = None,
         s1_quiet_rel_db: float | None = None,
         s1_quiet_window_sec: float = 0.25,
         threshold: float = 0.5,
@@ -168,6 +185,7 @@ class E2eStage1Cache:
             s1_gap4_nms_prob_cap=s1_gap4_nms_prob_cap,
             s1_phrase_consistency_alpha=s1_phrase_consistency_alpha,
             s1_phrase_consistency_sim_threshold=s1_phrase_consistency_sim_threshold,
+            s1_phrase_consistency_lags=s1_phrase_consistency_lags,
             s1_quiet_rel_db=s1_quiet_rel_db,
             s1_quiet_window_sec=s1_quiet_window_sec,
             threshold=threshold,
