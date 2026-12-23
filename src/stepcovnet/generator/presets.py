@@ -147,6 +147,7 @@ class ModelSpec:
     weight: float = 1.0
     hold_weight: float | None = None
     jump_weight: float | None = None
+    intro_weight: float | None = None
     sha256: str = ""
 
 
@@ -403,12 +404,19 @@ def _parse_model_specs(raw_models: Any, *, section: str) -> tuple[ModelSpec, ...
             raise ValueError(
                 f"Preset '{section}.models[{idx}].jump_weight' must be >= 0."
             )
+        raw_iw = entry.get("intro_weight")
+        intro_weight = float(raw_iw) if raw_iw is not None else None
+        if intro_weight is not None and intro_weight < 0.0:
+            raise ValueError(
+                f"Preset '{section}.models[{idx}].intro_weight' must be >= 0."
+            )
         specs.append(
             ModelSpec(
                 path=str(entry["path"]).strip(),
                 weight=weight,
                 hold_weight=hold_weight,
                 jump_weight=jump_weight,
+                intro_weight=intro_weight,
                 sha256=str(entry.get("sha256", "")).strip().lower(),
             )
         )

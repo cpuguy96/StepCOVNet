@@ -18,6 +18,7 @@ __all__ = [
     "predict_member_presets",
     "prepare_member_inputs",
     "resolve_ensemble_hmm_params",
+    "resolve_ensemble_intro_weights",
     "resolve_ensemble_jump_weights",
     "resolve_ensemble_member_weights",
     "resolve_member_struct_bar",
@@ -391,6 +392,23 @@ def resolve_ensemble_member_weights(
             "OnsetEnsembleModelWrapper must have matching models and hold_weights"
         )
     return itgpt_model.weights, tuple(float(w) for w in hold_weights)
+
+
+def resolve_ensemble_intro_weights(
+    itgpt_model: loaders.OnsetEnsembleModelWrapper,
+) -> tuple[float, ...] | None:
+    """Validate and return optional intro-region pooling weights (``b < intro_beats``)."""
+    intro_weights = itgpt_model.intro_weights
+    if intro_weights is None or int(itgpt_model.intro_beats) <= 0:
+        return None
+    n_models = len(itgpt_model.models)
+    if len(intro_weights) != n_models:
+        raise ValueError(
+            "OnsetEnsembleModelWrapper must have matching models and intro_weights"
+        )
+    return loaders.normalize_onset_weights(
+        n_models, intro_weights, label="onset_intro_weights"
+    )
 
 
 def resolve_ensemble_jump_weights(

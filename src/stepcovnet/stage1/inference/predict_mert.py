@@ -340,7 +340,13 @@ def predict_itgpt_onsets_for_mert(
             itgpt_model
         )
         ens_jump_weights = ensemble.resolve_ensemble_jump_weights(itgpt_model)
+        ens_intro_weights = ensemble.resolve_ensemble_intro_weights(itgpt_model)
+        intro_beats = int(
+            getattr(itgpt_model, "intro_beats", loaders.DEFAULT_INTRO_BEATS)
+        )
         probs_acc_list: list[np.ndarray] | None = None
+        intro_acc_list: list[np.ndarray] | None = None
+        intro_weight_sum = 0.0
         hs_acc: np.ndarray | None = None
         hs_weight_sum = 0.0
         he_acc: np.ndarray | None = None
@@ -375,6 +381,7 @@ def predict_itgpt_onsets_for_mert(
             weight,
             hold_weight,
             jump_weight,
+            intro_weight,
             he_pool_ok,
             off_pool_ok,
             vocab_ok,
@@ -383,6 +390,11 @@ def predict_itgpt_onsets_for_mert(
             ens_weights,
             ens_hold_weights,
             ens_jump_weights,
+            (
+                ens_intro_weights
+                if ens_intro_weights is not None
+                else (0.0,) * len(itgpt_model.models)
+            ),
             he_pool_flags,
             off_pool_flags,
             vocab_pool_flags,
@@ -391,6 +403,7 @@ def predict_itgpt_onsets_for_mert(
             w_slot = float(weight)
             w_hold = float(hold_weight)
             w_jump = float(jump_weight)
+            w_intro = float(intro_weight) if ens_intro_weights is not None else 0.0
             need_hs = out_hold_probs is not None and w_hold > 0.0
             need_he = (
                 (out_hold_probs is not None or out_hold_end_probs is not None)
@@ -399,7 +412,7 @@ def predict_itgpt_onsets_for_mert(
             )
             need_hold = need_hs or need_he
             need_jump = out_jump_probs is not None and w_jump > 0.0
-            if w_slot <= 0.0 and not need_hold and not need_jump:
+            if w_slot <= 0.0 and w_intro <= 0.0 and not need_hold and not need_jump:
                 continue
             member_mert, member_transient, member_beat_act = (
                 ensemble.prepare_member_inputs(
@@ -475,6 +488,18 @@ def predict_itgpt_onsets_for_mert(
                                     mt, dtype=np.float64
                                 )
                         trans_weight_sum += w_slot
+            if w_intro > 0.0 and intro_beats > 0:
+                if intro_acc_list is None:
+                    intro_acc_list = [
+                        w_intro * np.asarray(mp[:intro_beats], dtype=np.float64)
+                        for mp in raw_probs_list
+                    ]
+                else:
+                    for idx, mp in enumerate(raw_probs_list):
+                        intro_acc_list[idx] += w_intro * np.asarray(
+                            mp[:intro_beats], dtype=np.float64
+                        )
+                intro_weight_sum += w_intro
             if raw_hs is not None and need_hs:
                 member_hs = np.asarray(raw_hs, dtype=np.float64)
                 if hs_acc is None:
@@ -510,6 +535,12 @@ def predict_itgpt_onsets_for_mert(
                 "OnsetEnsembleModelWrapper must have at least one positive weight"
             )
         probs_per_spec = [acc.astype(np.float32) for acc in probs_acc_list]
+        if intro_acc_list is not None and intro_weight_sum > 0.0:
+            for idx, p_arr in enumerate(probs_per_spec):
+                k_intro = int(intro_acc_list[idx].shape[0])
+                p_arr[:k_intro] = (intro_acc_list[idx] / intro_weight_sum).astype(
+                    np.float32
+                )
         if defer_hmm_to_ensemble and ens_hmm_params is not None:
             audio_nz = (
                 np.max(np.abs(beat_mert), axis=tuple(range(1, beat_mert.ndim))) > 0.0

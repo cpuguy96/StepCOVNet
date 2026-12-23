@@ -756,7 +756,13 @@ def predict_itgpt_pack_from_audio(
             itgpt_model
         )
         ens_jump_weights = ensemble.resolve_ensemble_jump_weights(itgpt_model)
+        ens_intro_weights = ensemble.resolve_ensemble_intro_weights(itgpt_model)
+        intro_beats = int(
+            getattr(itgpt_model, "intro_beats", loaders.DEFAULT_INTRO_BEATS)
+        )
         probs_acc_list: list[np.ndarray] | None = None
+        intro_acc_list: list[np.ndarray] | None = None
+        intro_weight_sum = 0.0
         hs_acc_list: list[np.ndarray] | None = None
         hs_weight_sum = 0.0
         he_acc_list: list[np.ndarray] | None = None
@@ -791,6 +797,7 @@ def predict_itgpt_pack_from_audio(
             weight,
             hold_weight,
             jump_weight,
+            intro_weight,
             he_pool_ok,
             off_pool_ok,
             vocab_ok,
@@ -799,6 +806,11 @@ def predict_itgpt_pack_from_audio(
             ens_weights,
             ens_hold_weights,
             ens_jump_weights,
+            (
+                ens_intro_weights
+                if ens_intro_weights is not None
+                else (0.0,) * len(itgpt_model.models)
+            ),
             he_pool_flags,
             off_pool_flags,
             vocab_pool_flags,
@@ -807,11 +819,12 @@ def predict_itgpt_pack_from_audio(
             w_slot = float(weight)
             w_hold = float(hold_weight)
             w_jump = float(jump_weight)
+            w_intro = float(intro_weight) if ens_intro_weights is not None else 0.0
             need_hs = out_hold_probs is not None and w_hold > 0.0
             need_he = out_hold_end_probs is not None and w_hold > 0.0 and he_pool_ok
             need_hold = need_hs or need_he
             need_jump = out_jump_probs is not None and w_jump > 0.0
-            if w_slot <= 0.0 and not need_hold and not need_jump:
+            if w_slot <= 0.0 and w_intro <= 0.0 and not need_hold and not need_jump:
                 continue
             member_mert, member_transient, member_beat_act = (
                 ensemble.prepare_member_inputs(
@@ -890,6 +903,18 @@ def predict_itgpt_pack_from_audio(
                                     mt, dtype=np.float64
                                 )
                         trans_weight_sum += w_slot
+            if w_intro > 0.0 and intro_beats > 0:
+                if intro_acc_list is None:
+                    intro_acc_list = [
+                        w_intro * np.asarray(mp[:intro_beats], dtype=np.float64)
+                        for mp in member_probs_list
+                    ]
+                else:
+                    for p_idx, mp in enumerate(member_probs_list):
+                        intro_acc_list[p_idx] += w_intro * np.asarray(
+                            mp[:intro_beats], dtype=np.float64
+                        )
+                intro_weight_sum += w_intro
             if member_hs_list is not None and need_hs:
                 if hs_acc_list is None:
                     hs_acc_list = [
@@ -943,6 +968,12 @@ def predict_itgpt_pack_from_audio(
         if shared_inputs_cache is not None:
             shared_inputs_cache.clear()
         probs_per_preset = [acc.astype(np.float32) for acc in probs_acc_list]
+        if intro_acc_list is not None and intro_weight_sum > 0.0:
+            for p_idx, p_arr in enumerate(probs_per_preset):
+                k_intro = int(intro_acc_list[p_idx].shape[0])
+                p_arr[:k_intro] = (intro_acc_list[p_idx] / intro_weight_sum).astype(
+                    np.float32
+                )
         if defer_hmm_to_ensemble and ens_hmm_params is not None:
             audio_nz = (
                 np.max(np.abs(adj_beat_mert), axis=tuple(range(1, adj_beat_mert.ndim)))

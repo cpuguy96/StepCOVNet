@@ -109,6 +109,16 @@ PARSER.add_argument(
     ),
 )
 PARSER.add_argument(
+    "--onset_intro_weights",
+    nargs="+",
+    type=float,
+    default=None,
+    help=(
+        "Optional non-negative intro-region (b < 16) ensemble weights matching "
+        "--onset_model_paths (defaults to --onset_weights)."
+    ),
+)
+PARSER.add_argument(
     "--arrow_model_path",
     type=str,
     default=None,
@@ -894,6 +904,17 @@ def main(argv: list[str] | None = None) -> int:
             )
         except ValueError as exc:
             PARSER.error(str(exc))
+    if args.onset_intro_weights is not None:
+        if not args.onset_model_paths:
+            PARSER.error("--onset_intro_weights requires --onset_model_paths.")
+        try:
+            stage1_inference.normalize_onset_weights(
+                len(args.onset_model_paths),
+                args.onset_intro_weights,
+                label="onset_intro_weights",
+            )
+        except ValueError as exc:
+            PARSER.error(str(exc))
     if args.arrow_model_paths and args.arrow_model_path:
         PARSER.error("Pass either --arrow_model_path or --arrow_model_paths, not both.")
     if args.arrow_meta_stacker_path and not args.arrow_model_paths:
@@ -962,13 +983,23 @@ def main(argv: list[str] | None = None) -> int:
     wsl_gpu.guard_pytorch_gpu_job(__file__)
     device = runtime.resolve_device(args.device)
     if args.onset_model_paths:
-        onset_model = stage1_inference.load_onset_models_auto(
-            args.onset_model_paths,
-            weights=args.onset_weights,
-            hold_weights=args.onset_hold_weights,
-            jump_weights=args.onset_jump_weights,
-            device=device,
-        )
+        if args.onset_intro_weights is not None:
+            onset_model = stage1_inference.load_onset_models_auto(
+                args.onset_model_paths,
+                weights=args.onset_weights,
+                hold_weights=args.onset_hold_weights,
+                jump_weights=args.onset_jump_weights,
+                intro_weights=args.onset_intro_weights,
+                device=device,
+            )
+        else:
+            onset_model = stage1_inference.load_onset_models_auto(
+                args.onset_model_paths,
+                weights=args.onset_weights,
+                hold_weights=args.onset_hold_weights,
+                jump_weights=args.onset_jump_weights,
+                device=device,
+            )
     else:
         onset_path = pretrained.resolve_onset_model_path(args.onset_model_path)
         onset_model = _load_onset_model_auto(onset_path, device=device)

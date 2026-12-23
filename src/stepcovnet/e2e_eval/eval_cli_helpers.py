@@ -82,6 +82,7 @@ def compute_onset_fingerprint(
     onset_weights: list[float] | None,
     onset_hold_weights: list[float] | None = None,
     onset_jump_weights: list[float] | None = None,
+    onset_intro_weights: list[float] | None = None,
     threshold: float,
     beat_tracker: str,
     snap_beats: bool,
@@ -137,6 +138,8 @@ def compute_onset_fingerprint(
         payload["onset_hold_weights"] = [float(w) for w in onset_hold_weights]
     if onset_jump_weights:
         payload["onset_jump_weights"] = [float(w) for w in onset_jump_weights]
+    if onset_intro_weights:
+        payload["onset_intro_weights"] = [float(w) for w in onset_intro_weights]
     scale = float(subslot_offset_scale)
     if scale != 0.0:
         payload["subslot_offset_scale"] = scale
@@ -353,6 +356,17 @@ def validate_cli_args(
                 len(args.onset_model_paths),
                 args.onset_jump_weights,
                 label="onset_jump_weights",
+            )
+        except ValueError as exc:
+            parser.error(str(exc))
+    if getattr(args, "onset_intro_weights", None) is not None:
+        if not args.onset_model_paths:
+            parser.error("--onset_intro_weights requires --onset_model_paths.")
+        try:
+            stage1_inference.normalize_onset_weights(
+                len(args.onset_model_paths),
+                args.onset_intro_weights,
+                label="onset_intro_weights",
             )
         except ValueError as exc:
             parser.error(str(exc))

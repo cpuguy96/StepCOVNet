@@ -180,6 +180,16 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
+        "--onset_intro_weights",
+        nargs="+",
+        type=float,
+        default=None,
+        help=(
+            "Optional non-negative intro-region (b < 16) ensemble weights matching "
+            "--onset_model_paths (defaults to --onset_weights)."
+        ),
+    )
+    parser.add_argument(
         "--arrow_model_path",
         type=str,
         default=None,

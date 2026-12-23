@@ -21,6 +21,7 @@ from stepcovnet.stage1.models import families as itgpt_arch_families
 __all__ = [
     "DEFAULT_DIFFICULTY_PACK",
     "DifficultyPreset",
+    "DEFAULT_INTRO_BEATS",
     "OnsetEnsembleModelWrapper",
     "SLOTS_8TH",
     "SLOTS_16TH",
@@ -75,6 +76,9 @@ def is_itgpt_checkpoint(checkpoint_path: str | pathlib.Path) -> bool:
     )
 
 
+DEFAULT_INTRO_BEATS: int = 16
+
+
 @dataclasses.dataclass(frozen=True)
 class OnsetEnsembleModelWrapper:
     """Weighted ensemble of loaded Stage-1 ITGPT onset placement models.
@@ -84,6 +88,11 @@ class OnsetEnsembleModelWrapper:
         weights: Normalized positive ensemble weights summing to 1.0.
         hold_weights: Optional normalized weights for ``hold_start_probs``
             aggregation (``None`` reuses ``weights``).
+        jump_weights: Optional normalized weights for ``jump_probs`` aggregation.
+        intro_weights: Optional normalized weights applied to the first
+            ``intro_beats`` beats of slot probabilities (``None`` reuses
+            ``weights`` for all beats as a zero-overhead no-op).
+        intro_beats: Leading beat horizon for ``intro_weights`` (default ``16``).
         beat_hmm_params: Optional pre-mined ``(vocab_patterns, log_uni, log_trans)``
             tuple cached on the ensemble for HMM decoding.
         checkpoint_paths: Optional tuple of checkpoint file paths corresponding to
@@ -94,6 +103,8 @@ class OnsetEnsembleModelWrapper:
     weights: tuple[float, ...]
     hold_weights: tuple[float, ...] | None = None
     jump_weights: tuple[float, ...] | None = None
+    intro_weights: tuple[float, ...] | None = None
+    intro_beats: int = DEFAULT_INTRO_BEATS
     beat_hmm_params: tuple[np.ndarray, np.ndarray, np.ndarray] | None = (
         dataclasses.field(default=None, compare=False, repr=False)
     )
@@ -492,6 +503,8 @@ def load_onset_models_auto(
     weights: collections.abc.Sequence[float] | None = None,
     hold_weights: collections.abc.Sequence[float] | None = None,
     jump_weights: collections.abc.Sequence[float] | None = None,
+    intro_weights: collections.abc.Sequence[float] | None = None,
+    intro_beats: int = DEFAULT_INTRO_BEATS,
     device: str | torch.device | None = None,
 ) -> Any:
     """Load a single ITGPT onset checkpoint or a weighted Stage-1 ensemble.
@@ -513,12 +526,20 @@ def load_onset_models_auto(
             ``hold_weights`` are invalid, or any path is not an ITGPT placement
             checkpoint.
     """
+    if (
+        isinstance(intro_beats, bool)
+        or not isinstance(intro_beats, int)
+        or intro_beats < 0
+    ):
+        raise ValueError(f"intro_beats must be a non-negative int, got {intro_beats!r}")
     if isinstance(checkpoint_paths, (str, pathlib.Path)):
         normalize_onset_weights(1, weights)
         if hold_weights is not None:
             normalize_onset_weights(1, hold_weights, label="onset_hold_weights")
         if jump_weights is not None:
             normalize_onset_weights(1, jump_weights, label="onset_jump_weights")
+        if intro_weights is not None:
+            normalize_onset_weights(1, intro_weights, label="onset_intro_weights")
         return load_onset_model_auto(checkpoint_paths, device=device)
     path_list = list(checkpoint_paths)
     if not path_list:
@@ -532,6 +553,13 @@ def load_onset_models_auto(
         normalize_onset_weights(
             len(path_list), jump_weights, label="onset_jump_weights"
         )
+    norm_intro_weights = (
+        normalize_onset_weights(
+            len(path_list), intro_weights, label="onset_intro_weights"
+        )
+        if intro_weights is not None
+        else None
+    )
     if len(path_list) == 1:
         return load_onset_model_auto(path_list[0], device=device)
     target = runtime.resolve_device(device)
@@ -543,6 +571,8 @@ def load_onset_models_auto(
         weights=norm_weights,
         hold_weights=norm_hold_weights,
         jump_weights=norm_jump_weights,
+        intro_weights=norm_intro_weights,
+        intro_beats=int(intro_beats),
         checkpoint_paths=tuple(str(p) for p in path_list),
     )
 

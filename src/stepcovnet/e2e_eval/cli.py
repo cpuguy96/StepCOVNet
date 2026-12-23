@@ -348,12 +348,17 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     if args.onset_model_paths:
         onset_paths = list(args.onset_model_paths)
+        s1_load_kw: dict[str, Any] = {
+            "weights": args.onset_weights,
+            "hold_weights": args.onset_hold_weights,
+            "jump_weights": args.onset_jump_weights,
+            "device": device,
+        }
+        if getattr(args, "onset_intro_weights", None) is not None:
+            s1_load_kw["intro_weights"] = args.onset_intro_weights
         onset_model = stage1_inference.load_onset_models_auto(
             onset_paths,
-            weights=args.onset_weights,
-            hold_weights=args.onset_hold_weights,
-            jump_weights=args.onset_jump_weights,
-            device=device,
+            **s1_load_kw,
         )
     else:
         resolved_onset = pretrained.resolve_onset_model_path(args.onset_model_path)
@@ -566,6 +571,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         onset_weights=args.onset_weights,
         onset_hold_weights=args.onset_hold_weights,
         onset_jump_weights=args.onset_jump_weights,
+        onset_intro_weights=getattr(args, "onset_intro_weights", None),
         threshold=float(args.threshold),
         beat_tracker=args.beat_tracker,
         snap_beats=bool(args.snap_beats),
@@ -736,6 +742,9 @@ def main(argv: Sequence[str] | None = None) -> int:
                     else None,
                     "onset_jump_weights": list(args.onset_jump_weights)
                     if args.onset_jump_weights
+                    else None,
+                    "onset_intro_weights": list(args.onset_intro_weights)
+                    if getattr(args, "onset_intro_weights", None)
                     else None,
                     "arrow_model_paths": arrow_paths,
                     "arrow_weights": list(args.arrow_weights)
