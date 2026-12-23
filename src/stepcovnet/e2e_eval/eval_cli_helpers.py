@@ -502,15 +502,9 @@ def validate_cli_args(
             extreme_twist_penalty=float(
                 getattr(args, "selection_extreme_twist_penalty", 0.0)
             ),
-            fast_jack_penalty=(
-                None
-                if getattr(args, "selection_fast_jack_penalty", None) is None
-                else float(args.selection_fast_jack_penalty)
-            ),
-            fast_jump_overlap_penalty=(
-                None
-                if getattr(args, "selection_fast_jump_overlap_penalty", None) is None
-                else float(args.selection_fast_jump_overlap_penalty)
+            fast_jack_penalty=getattr(args, "selection_fast_jack_penalty", None),
+            fast_jump_overlap_penalty=getattr(
+                args, "selection_fast_jump_overlap_penalty", None
             ),
             fast_jack_max_ms=float(
                 getattr(

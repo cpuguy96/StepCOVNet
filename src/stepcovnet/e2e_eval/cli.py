@@ -146,28 +146,24 @@ def _write_sweep_reports(
     *,
     run_signature: str = "",
 ) -> None:
+    for rep in ranked_reports:
+        cand_path = out_path.parent / f"eval_e2e_{rep['run_name']}.json"
+        multi_suite.atomic_write_json(cand_path, rep)
     payload: dict[str, Any] = {"candidates": ranked_reports}
     if run_signature:
         payload["multi_suite_signature"] = run_signature
     multi_suite.atomic_write_json(out_path, payload)
-    for rep in ranked_reports:
-        cand_path = out_path.parent / f"eval_e2e_{rep['run_name']}.json"
-        multi_suite.atomic_write_json(cand_path, rep)
 
 
-def _resolve_slot_probs_for_cli(
-    song_groups: Sequence[e2e_eval.E2eSongGroup],
+def _build_slot_probs_cache(
     *,
-    modes: Sequence[str],
     decoding: e2e_eval.E2eDecodingConfig,
     onset_model: Any,
     cache_dir: str | None,
     onset_fingerprint: str,
-    device: Any,
-    beat_hmm_params: tuple[np.ndarray, np.ndarray, np.ndarray] | None = None,
-) -> dict[str, dict[str, list[np.ndarray | None]]]:
-    """Resolve and cache Stage-1 ``slot_probs`` for CLI runs enabling slot gating."""
-    cache = stage1_cache.E2eStage1Cache(
+) -> stage1_cache.E2eStage1Cache:
+    """Create the ``E2eStage1Cache`` configured for CLI ``slot_probs`` resolution."""
+    return stage1_cache.E2eStage1Cache(
         cache_dir,
         onset_fingerprint=onset_fingerprint,
         s1_bar_phase_tta=decoding.s1_bar_phase_tta,
@@ -184,6 +180,92 @@ def _resolve_slot_probs_for_cli(
         threshold=decoding.threshold,
         subslot_offset_scale=decoding.subslot_offset_scale,
         use_struct_bar=stage1_inference.needs_struct_bar(onset_model),
+    )
+
+
+def _slot_probs_are_fully_cached(
+    song_groups: Sequence[e2e_eval.E2eSongGroup],
+    *,
+    modes: Sequence[str],
+    decoding: e2e_eval.E2eDecodingConfig,
+    onset_model: Any,
+    cache_dir: str | None,
+    onset_fingerprint: str,
+) -> bool:
+    """Return True iff every required ``slot_probs`` entry is already cached on disk."""
+    cache = _build_slot_probs_cache(
+        decoding=decoding,
+        onset_model=onset_model,
+        cache_dir=cache_dir,
+        onset_fingerprint=onset_fingerprint,
+    )
+    if cache.cache_dir is None:
+        return False
+    for song in song_groups:
+        for mode in modes:
+            grid = (
+                song.oracle_grid
+                if mode in (e2e_eval.MODE_ORACLE_GRID, e2e_eval.MODE_ORACLE_ONSETS)
+                else cache.load_grid(
+                    song_key=song.song_key,
+                    beat_mode=mode,
+                    beat_tracker=decoding.beat_tracker,
+                    snap_beats=decoding.snap_beats,
+                )
+            )
+            if grid is None:
+                return False
+            for chart in song.charts:
+                eff_td = stage_helpers.resolve_grid_target_density(
+                    chart.target_density,
+                    oracle_grid=song.oracle_grid,
+                    active_grid=grid,
+                )
+                expected_times = (
+                    np.asarray(chart.gt_times_sec, dtype=np.float64)
+                    if mode == e2e_eval.MODE_ORACLE_ONSETS
+                    else cache.load_onsets(
+                        song_key=song.song_key,
+                        difficulty=chart.difficulty,
+                        meter=chart.meter,
+                        target_density=eff_td,
+                        beat_mode=mode,
+                        beat_times=grid.beat_times,
+                    )
+                )
+                cached_sp = cache.load_slot_probs(
+                    song_key=song.song_key,
+                    difficulty=chart.difficulty,
+                    meter=chart.meter,
+                    target_density=eff_td,
+                    beat_mode=mode,
+                    beat_times=grid.beat_times,
+                )
+                if cached_sp is None or (
+                    expected_times is not None
+                    and int(cached_sp.size) != int(expected_times.size)
+                ):
+                    return False
+    return True
+
+
+def _resolve_slot_probs_for_cli(
+    song_groups: Sequence[e2e_eval.E2eSongGroup],
+    *,
+    modes: Sequence[str],
+    decoding: e2e_eval.E2eDecodingConfig,
+    onset_model: Any,
+    cache_dir: str | None,
+    onset_fingerprint: str,
+    device: Any,
+    beat_hmm_params: tuple[np.ndarray, np.ndarray, np.ndarray] | None = None,
+) -> dict[str, dict[str, list[np.ndarray | None]]]:
+    """Resolve and cache Stage-1 ``slot_probs`` for CLI runs enabling slot gating."""
+    cache = _build_slot_probs_cache(
+        decoding=decoding,
+        onset_model=onset_model,
+        cache_dir=cache_dir,
+        onset_fingerprint=onset_fingerprint,
     )
     out: dict[str, dict[str, list[np.ndarray | None]]] = {}
     for song in song_groups:
@@ -622,6 +704,69 @@ def _compute_cli_fingerprint(args: Any, onset_paths: list[str]) -> str:
     )
 
 
+@contextlib.contextmanager
+def _cli_slot_probs_scope(
+    song_groups: Sequence[e2e_eval.E2eSongGroup],
+    *,
+    need_slot_probs: bool,
+    modes: Sequence[str],
+    decoding: e2e_eval.E2eDecodingConfig,
+    onset_model: Any,
+    arrow_model: Any,
+    cache_dir: str | None,
+    onset_fingerprint: str,
+    device: Any,
+    beat_hmm_params: tuple[np.ndarray, np.ndarray, np.ndarray] | None,
+    restore_onset_device: bool,
+) -> Any:
+    """Resolve ``slot_probs`` while preserving warm Stage-2 CUDAGraphs when cached."""
+    if not need_slot_probs:
+        yield
+        return
+    needs_s1_gpu = device.type == "cuda" and not _slot_probs_are_fully_cached(
+        song_groups,
+        modes=modes,
+        decoding=decoding,
+        onset_model=onset_model,
+        cache_dir=cache_dir,
+        onset_fingerprint=onset_fingerprint,
+    )
+    offloaded_s2 = False
+    moved_onset_to_cuda = False
+    try:
+        if needs_s1_gpu:
+            offloaded_s2 = stage_helpers.set_arrow_model_device(arrow_model, "cpu")
+            if offloaded_s2:
+                watchdog.release_cuda_stage_cache(device)
+            stage_helpers.set_onset_model_device(onset_model, device)
+            moved_onset_to_cuda = True
+        slot_probs = _resolve_slot_probs_for_cli(
+            song_groups,
+            modes=modes,
+            decoding=decoding,
+            onset_model=onset_model,
+            cache_dir=cache_dir,
+            onset_fingerprint=onset_fingerprint,
+            device=device,
+            beat_hmm_params=beat_hmm_params,
+        )
+        if moved_onset_to_cuda and not restore_onset_device:
+            stage_helpers.set_onset_model_device(onset_model, "cpu")
+            watchdog.release_cuda_stage_cache(device)
+            moved_onset_to_cuda = False
+        if offloaded_s2:
+            stage_helpers.set_arrow_model_device(arrow_model, device)
+            offloaded_s2 = False
+        with superbatch.slot_probs_scope(slot_probs):
+            yield
+    finally:
+        if moved_onset_to_cuda and not restore_onset_device:
+            stage_helpers.set_onset_model_device(onset_model, "cpu")
+            watchdog.release_cuda_stage_cache(device)
+        if offloaded_s2:
+            stage_helpers.set_arrow_model_device(arrow_model, device)
+
+
 def _evaluate_dataset_for_cli(
     *,
     training_index_paths: Sequence[str],
@@ -663,56 +808,39 @@ def _evaluate_dataset_for_cli(
         need_slot_probs = any(
             float(c.selection_s1_slot_prob_gate) > 0.0 for c in sweep_cfgs
         )
-        offloaded_s2 = False
-        try:
-            if need_slot_probs and device.type == "cuda":
-                offloaded_s2 = stage_helpers.set_arrow_model_device(arrow_model, "cpu")
-                if offloaded_s2:
-                    watchdog.release_cuda_stage_cache(device)
-                stage_helpers.set_onset_model_device(onset_model, device)
-            slot_ctx = (
-                superbatch.slot_probs_scope(
-                    _resolve_slot_probs_for_cli(
-                        song_groups,
-                        modes=args.modes,
-                        decoding=sweep_cfgs[0],
-                        onset_model=onset_model,
-                        cache_dir=resolved_cache_dir,
-                        onset_fingerprint=fingerprint,
-                        device=device,
-                        beat_hmm_params=hmm_params,
-                    )
-                )
-                if need_slot_probs
-                else contextlib.nullcontext()
+        with _cli_slot_probs_scope(
+            song_groups,
+            need_slot_probs=need_slot_probs,
+            modes=args.modes,
+            decoding=sweep_cfgs[0],
+            onset_model=onset_model,
+            arrow_model=arrow_model,
+            cache_dir=resolved_cache_dir,
+            onset_fingerprint=fingerprint,
+            device=device,
+            beat_hmm_params=hmm_params,
+            restore_onset_device=restore_onset_device,
+        ):
+            sweep_kw: dict[str, Any] = {
+                "modes": args.modes,
+                "seeds": args.seeds,
+                "device": device,
+                "cache_dir": resolved_cache_dir,
+                "onset_fingerprint": fingerprint,
+                "run_name_prefix": run_name or "sweep",
+                "progress": bool(args.progress),
+                "max_sec_per_song": float(args.max_sec_per_song),
+                "stage2_batch_size": int(args.stage2_batch_size),
+            }
+            if not restore_onset_device:
+                sweep_kw["restore_onset_device"] = False
+            reports = e2e_eval.evaluate_e2e_decoding_sweep(
+                song_groups,
+                onset_model,
+                arrow_model,
+                sweep_cfgs,
+                **sweep_kw,
             )
-            with slot_ctx:
-                sweep_kw: dict[str, Any] = {
-                    "modes": args.modes,
-                    "seeds": args.seeds,
-                    "device": device,
-                    "cache_dir": resolved_cache_dir,
-                    "onset_fingerprint": fingerprint,
-                    "run_name_prefix": run_name or "sweep",
-                    "progress": bool(args.progress),
-                    "max_sec_per_song": float(args.max_sec_per_song),
-                    "stage2_batch_size": int(args.stage2_batch_size),
-                }
-                if not restore_onset_device:
-                    sweep_kw["restore_onset_device"] = False
-                reports = e2e_eval.evaluate_e2e_decoding_sweep(
-                    song_groups,
-                    onset_model,
-                    arrow_model,
-                    sweep_cfgs,
-                    **sweep_kw,
-                )
-        finally:
-            if offloaded_s2:
-                if not restore_onset_device:
-                    stage_helpers.set_onset_model_device(onset_model, "cpu")
-                    watchdog.release_cuda_stage_cache(device)
-                stage_helpers.set_arrow_model_device(arrow_model, device)
         ranked_reports = sorted(
             reports,
             key=lambda r: float(
@@ -729,87 +857,68 @@ def _evaluate_dataset_for_cli(
         return ranked_reports
 
     need_slot_probs = float(decoding.selection_s1_slot_prob_gate) > 0.0
-    offloaded_s2 = False
-    try:
-        if need_slot_probs and device.type == "cuda":
-            offloaded_s2 = stage_helpers.set_arrow_model_device(arrow_model, "cpu")
-            if offloaded_s2:
-                watchdog.release_cuda_stage_cache(device)
-            stage_helpers.set_onset_model_device(onset_model, device)
-        slot_ctx = (
-            superbatch.slot_probs_scope(
-                _resolve_slot_probs_for_cli(
-                    song_groups,
-                    modes=args.modes,
-                    decoding=decoding,
-                    onset_model=onset_model,
-                    cache_dir=resolved_cache_dir,
-                    onset_fingerprint=fingerprint,
-                    device=device,
-                    beat_hmm_params=hmm_params,
-                )
-            )
-            if need_slot_probs
-            else contextlib.nullcontext()
-        )
-        with slot_ctx:
-            meta: dict[str, Any] = {
-                "training_index_paths": list(training_index_paths),
-                "preset": args.preset,
-                "split": args.split,
-                "exclude_normalized_ids": sorted(excluded),
-                "exclude_bundles": sorted(excluded_bundles),
-                "exclude_difficulties": sorted(excluded_difficulties),
-                "onset_model_paths": onset_paths,
-                "onset_weights": list(args.onset_weights)
-                if args.onset_weights
-                else None,
-                "onset_hold_weights": list(args.onset_hold_weights)
-                if args.onset_hold_weights
-                else None,
-                "onset_jump_weights": list(args.onset_jump_weights)
-                if args.onset_jump_weights
-                else None,
-                "onset_intro_weights": list(args.onset_intro_weights)
+    with _cli_slot_probs_scope(
+        song_groups,
+        need_slot_probs=need_slot_probs,
+        modes=args.modes,
+        decoding=decoding,
+        onset_model=onset_model,
+        arrow_model=arrow_model,
+        cache_dir=resolved_cache_dir,
+        onset_fingerprint=fingerprint,
+        device=device,
+        beat_hmm_params=hmm_params,
+        restore_onset_device=restore_onset_device,
+    ):
+        meta: dict[str, Any] = {
+            "training_index_paths": list(training_index_paths),
+            "preset": args.preset,
+            "split": args.split,
+            "exclude_normalized_ids": sorted(excluded),
+            "exclude_bundles": sorted(excluded_bundles),
+            "exclude_difficulties": sorted(excluded_difficulties),
+            "onset_model_paths": onset_paths,
+            "onset_weights": list(args.onset_weights) if args.onset_weights else None,
+            "onset_hold_weights": (
+                list(args.onset_hold_weights) if args.onset_hold_weights else None
+            ),
+            "onset_jump_weights": (
+                list(args.onset_jump_weights) if args.onset_jump_weights else None
+            ),
+            "onset_intro_weights": (
+                list(args.onset_intro_weights)
                 if getattr(args, "onset_intro_weights", None)
-                else None,
-                "arrow_model_paths": arrow_paths,
-                "arrow_weights": list(args.arrow_weights)
-                if args.arrow_weights
-                else None,
-                "arrow_blend_mode": args.arrow_blend_mode,
-                "arrow_meta_stacker_path": args.arrow_meta_stacker_path,
-            }
-            if run_signature:
-                meta["multi_suite_signature"] = run_signature
-            pipe_kw: dict[str, Any] = {
-                "modes": args.modes,
-                "decoding": decoding,
-                "seeds": args.seeds,
-                "check_silence_fp": bool(args.check_silence_fp),
-                "device": device,
-                "cache_dir": resolved_cache_dir,
-                "onset_fingerprint": fingerprint,
-                "run_name": run_name,
-                "progress": bool(args.progress),
-                "max_sec_per_song": float(args.max_sec_per_song),
-                "stage2_batch_size": int(args.stage2_batch_size),
-                "metadata": meta,
-            }
-            if not restore_onset_device:
-                pipe_kw["restore_onset_device"] = False
-            report = e2e_eval.evaluate_e2e_pipeline(
-                song_groups,
-                onset_model,
-                arrow_model,
-                **pipe_kw,
-            )
-    finally:
-        if offloaded_s2:
-            if not restore_onset_device:
-                stage_helpers.set_onset_model_device(onset_model, "cpu")
-                watchdog.release_cuda_stage_cache(device)
-            stage_helpers.set_arrow_model_device(arrow_model, device)
+                else None
+            ),
+            "arrow_model_paths": arrow_paths,
+            "arrow_weights": list(args.arrow_weights) if args.arrow_weights else None,
+            "arrow_blend_mode": args.arrow_blend_mode,
+            "arrow_meta_stacker_path": args.arrow_meta_stacker_path,
+        }
+        if run_signature:
+            meta["multi_suite_signature"] = run_signature
+        pipe_kw: dict[str, Any] = {
+            "modes": args.modes,
+            "decoding": decoding,
+            "seeds": args.seeds,
+            "check_silence_fp": bool(args.check_silence_fp),
+            "device": device,
+            "cache_dir": resolved_cache_dir,
+            "onset_fingerprint": fingerprint,
+            "run_name": run_name,
+            "progress": bool(args.progress),
+            "max_sec_per_song": float(args.max_sec_per_song),
+            "stage2_batch_size": int(args.stage2_batch_size),
+            "metadata": meta,
+        }
+        if not restore_onset_device:
+            pipe_kw["restore_onset_device"] = False
+        report = e2e_eval.evaluate_e2e_pipeline(
+            song_groups,
+            onset_model,
+            arrow_model,
+            **pipe_kw,
+        )
 
     _print_summary(report)
     if output_path is not None:

@@ -644,7 +644,7 @@ def test_fast_transition_penalties_wired_in_cli_and_sweep() -> None:
     assert "fast_jump_overlap_penalty" not in seen_per_chart[0][2]
 
 
-def test_runner_sweep_partitions_fast_transition_groups_outside_superbatches(
+def test_runner_sweep_fuses_fast_transition_groups_inside_superbatches(
     tmp_path,
 ) -> None:
     onsets = np.array([0.5, 1.0], dtype=np.float64)

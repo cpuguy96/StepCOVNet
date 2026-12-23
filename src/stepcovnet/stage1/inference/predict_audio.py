@@ -981,6 +981,39 @@ def predict_itgpt_pack_from_audio(
             vocal_boost_strength=vocal_boost_strength,
         )
         actual_orig_n_beats = int(beat_mert.shape[0])
+        if (
+            can_preprobe
+            and is_ensemble
+            and extract_model is not itgpt_model
+            and actual_orig_n_beats != orig_n_beats
+        ):
+            # Subset extraction diverged in beat count from grid.n_beats; re-extract
+            # the full ensemble first so canonical beat length (member 0) and every
+            # member's features match uncached execution before alignment/keying.
+            extract_model = itgpt_model
+            extract_indices = list(range(len(itgpt_model.models)))
+            (
+                beat_mert,
+                beat_mert_by_nf,
+                beat_mert_by_suffix_nf,
+                beat_transient,
+                beat_stems48,
+                beat_transient_48,
+                beat_stems48_44k,
+                beat_struct_bar,
+                beat_act_by_nf,
+            ) = _extract_raw_pack_features(
+                audio_path,
+                grid,
+                itgpt_model,
+                mert_layers=mert_layers,
+                mert_cache_suffix=mert_cache_suffix,
+                target_device=target_device,
+                use_mert_cache=use_mert_cache,
+                ssl_out_dtype=ssl_out_dtype,
+                vocal_boost_strength=vocal_boost_strength,
+            )
+            actual_orig_n_beats = int(beat_mert.shape[0])
         need_post_specs = (not can_preprobe) or (actual_orig_n_beats != orig_n_beats)
         if need_post_specs:
             orig_n_beats = actual_orig_n_beats
@@ -1090,61 +1123,6 @@ def predict_itgpt_pack_from_audio(
                     if (is_ensemble and 0 in cache_probe.hits)
                     else None
                 )
-                if is_ensemble and extract_model is not itgpt_model:
-                    extracted_set = set(extract_indices)
-                    if any(
-                        idx not in extracted_set for idx in cache_probe.missed_indices
-                    ) or (
-                        defer_hmm_to_ensemble
-                        and cached_audio_nz is None
-                        and 0 not in extracted_set
-                    ):
-                        (
-                            beat_mert,
-                            beat_mert_by_nf,
-                            beat_mert_by_suffix_nf,
-                            beat_transient,
-                            beat_stems48,
-                            beat_transient_48,
-                            beat_stems48_44k,
-                            beat_struct_bar,
-                            beat_act_by_nf,
-                        ) = _extract_raw_pack_features(
-                            audio_path,
-                            grid,
-                            itgpt_model,
-                            mert_layers=mert_layers,
-                            mert_cache_suffix=mert_cache_suffix,
-                            target_device=target_device,
-                            use_mert_cache=use_mert_cache,
-                            ssl_out_dtype=ssl_out_dtype,
-                            vocal_boost_strength=vocal_boost_strength,
-                        )
-                        (
-                            adj_beat_mert,
-                            aligned_by_nf,
-                            aligned_by_suffix_nf,
-                            adj_transient,
-                            adj_stems48,
-                            adj_transient_56,
-                            adj_transient_48,
-                            adj_stems48_44k,
-                            adj_transient_84,
-                            adj_struct_bar,
-                            aligned_act_by_nf,
-                        ) = _align_raw_pack_features(
-                            beat_mert,
-                            beat_mert_by_nf,
-                            beat_mert_by_suffix_nf,
-                            beat_transient,
-                            beat_stems48,
-                            beat_transient_48,
-                            beat_stems48_44k,
-                            beat_struct_bar,
-                            beat_act_by_nf,
-                            trim_start=trim_start,
-                            left_pad=left_pad,
-                        )
     shared_inputs_cache: (
         dict[
             tuple[Any, ...],

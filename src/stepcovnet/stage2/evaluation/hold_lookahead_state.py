@@ -459,9 +459,17 @@ def beam_row_fast_transition_overrides(
     """Extract optional per-row ``(fast_jack_penalty, fast_jump_overlap_penalty)``."""
     if rd is None:
         return None, None
-    fj = float(rd["fast_jack_penalty"]) if "fast_jack_penalty" in rd else None
+    fj = (
+        sampling.validate_fast_transition_penalty(
+            rd["fast_jack_penalty"], name="fast_jack_penalty"
+        )
+        if "fast_jack_penalty" in rd
+        else None
+    )
     fjo = (
-        float(rd["fast_jump_overlap_penalty"])
+        sampling.validate_fast_transition_penalty(
+            rd["fast_jump_overlap_penalty"], name="fast_jump_overlap_penalty"
+        )
         if "fast_jump_overlap_penalty" in rd
         else None
     )
@@ -580,17 +588,18 @@ def _compute_chart_step_scored_logits(
             guard_stack.enter_context(
                 sampling.fast_transition_guard_scope(
                     fast_jack_penalty=(
-                        float(fast_jack_penalty)
+                        fast_jack_penalty
                         if fast_jack_penalty is not None
                         else ft_cur.fast_jack_penalty
                     ),
                     fast_jump_overlap_penalty=(
-                        float(fast_jump_overlap_penalty)
+                        fast_jump_overlap_penalty
                         if fast_jump_overlap_penalty is not None
                         else ft_cur.fast_jump_overlap_penalty
                     ),
                     max_dt_sec=(
-                        float(fast_jack_max_ms) / sampling.fourgram_guard.MS_PER_SEC
+                        sampling.validate_fast_jack_max_ms(fast_jack_max_ms)
+                        / sampling.fourgram_guard.MS_PER_SEC
                         if fast_jack_max_ms is not None
                         else ft_cur.max_dt_sec
                     ),

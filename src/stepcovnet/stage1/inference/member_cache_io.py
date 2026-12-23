@@ -136,6 +136,8 @@ def load_member_pack_cache(
                 np.asarray(archive[f"probs_{idx}"], dtype=np.float32)
                 for idx in range(n_presets)
             ]
+            if any(p.ndim != 2 for p in probs):
+                raise ValueError("probs array rank mismatch")
             hs = _load_optional_array_list(archive, "hs", n_presets)
             he = _load_optional_array_list(archive, "he", n_presets)
             off = _load_optional_array_list(archive, "off", n_presets)
@@ -147,6 +149,11 @@ def load_member_pack_cache(
                 if bool(archive["has_audio_nz"])
                 else None
             )
+            if audio_nz is not None and (
+                audio_nz.ndim != 1
+                or (probs and int(audio_nz.shape[0]) != int(probs[0].shape[0]))
+            ):
+                raise ValueError("audio_nz shape mismatch")
             pack = CachedMemberPack(
                 probs=probs,
                 hs=hs,

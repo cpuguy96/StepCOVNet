@@ -579,18 +579,15 @@ def run_serial_fallback(
                 ft_cur = sampling.get_active_fast_transition_guard()
                 row_stack.enter_context(
                     sampling.fast_transition_guard_scope(
-                        fast_jack_penalty=(
-                            float(rd["fast_jack_penalty"])
-                            if "fast_jack_penalty" in rd
-                            else ft_cur.fast_jack_penalty
+                        fast_jack_penalty=rd.get(
+                            "fast_jack_penalty", ft_cur.fast_jack_penalty
                         ),
-                        fast_jump_overlap_penalty=(
-                            float(rd["fast_jump_overlap_penalty"])
-                            if "fast_jump_overlap_penalty" in rd
-                            else ft_cur.fast_jump_overlap_penalty
+                        fast_jump_overlap_penalty=rd.get(
+                            "fast_jump_overlap_penalty",
+                            ft_cur.fast_jump_overlap_penalty,
                         ),
                         max_dt_sec=(
-                            float(rd["fast_jack_max_ms"])
+                            sampling.validate_fast_jack_max_ms(rd["fast_jack_max_ms"])
                             / sampling.fourgram_guard.MS_PER_SEC
                             if "fast_jack_max_ms" in rd
                             else ft_cur.max_dt_sec

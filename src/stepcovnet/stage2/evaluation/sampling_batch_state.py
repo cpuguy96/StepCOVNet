@@ -359,7 +359,14 @@ def resolve_batch_decoding_arrays(
         return tracker.cached_row_cfg[1]
 
     float_defaults = {
-        k: float(defaults[k] if k in defaults else _FLOAT_DECODING_FALLBACKS[k])
+        k: (
+            sampling.validate_fast_transition_penalty(defaults[k], name=k)
+            if (
+                k in ("fast_jack_penalty", "fast_jump_overlap_penalty")
+                and k in defaults
+            )
+            else float(defaults[k] if k in defaults else _FLOAT_DECODING_FALLBACKS[k])
+        )
         for k in _FLOAT_DECODING_FIELDS
     }
     cfg: dict[str, Any] = {}
@@ -378,10 +385,21 @@ def resolve_batch_decoding_arrays(
     else:
         rds = [row_decoding[b] for b in range(real_b_cnt)]
         for k, dflt in float_defaults.items():
-            cfg[k] = np.array(
-                [float(rd.get(k, dflt)) if rd is not None else dflt for rd in rds],
-                dtype=np.float64,
-            )
+            if k in ("fast_jack_penalty", "fast_jump_overlap_penalty"):
+                cfg[k] = np.array(
+                    [
+                        sampling.validate_fast_transition_penalty(rd[k], name=k)
+                        if (rd is not None and k in rd)
+                        else dflt
+                        for rd in rds
+                    ],
+                    dtype=np.float64,
+                )
+            else:
+                cfg[k] = np.array(
+                    [float(rd.get(k, dflt)) if rd is not None else dflt for rd in rds],
+                    dtype=np.float64,
+                )
         for k in _BOOL_DECODING_FIELDS:
             dflt_b = bool(defaults[k])
             cfg[k] = np.array(

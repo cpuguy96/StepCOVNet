@@ -442,12 +442,12 @@ def evaluate_superbatch_with_decoding(
             )
         ft_cur = sampling.get_active_fast_transition_guard()
         eff_fj = (
-            float(cfg.selection_fast_jack_penalty)
+            cfg.selection_fast_jack_penalty
             if cfg.selection_fast_jack_penalty is not None
             else ft_cur.fast_jack_penalty
         )
         eff_fjo = (
-            float(cfg.selection_fast_jump_overlap_penalty)
+            cfg.selection_fast_jump_overlap_penalty
             if cfg.selection_fast_jump_overlap_penalty is not None
             else ft_cur.fast_jump_overlap_penalty
         )
@@ -456,7 +456,7 @@ def evaluate_superbatch_with_decoding(
                 fast_jack_penalty=eff_fj,
                 fast_jump_overlap_penalty=eff_fjo,
                 max_dt_sec=(
-                    float(cfg.selection_fast_jack_max_ms)
+                    sampling.validate_fast_jack_max_ms(cfg.selection_fast_jack_max_ms)
                     / sampling.fourgram_guard.MS_PER_SEC
                 ),
             )
@@ -764,12 +764,12 @@ def evaluate_song_with_decoding(
             )
         ft_cur = sampling.get_active_fast_transition_guard()
         eff_fj = (
-            float(cfg.selection_fast_jack_penalty)
+            cfg.selection_fast_jack_penalty
             if cfg.selection_fast_jack_penalty is not None
             else ft_cur.fast_jack_penalty
         )
         eff_fjo = (
-            float(cfg.selection_fast_jump_overlap_penalty)
+            cfg.selection_fast_jump_overlap_penalty
             if cfg.selection_fast_jump_overlap_penalty is not None
             else ft_cur.fast_jump_overlap_penalty
         )
@@ -778,7 +778,7 @@ def evaluate_song_with_decoding(
                 fast_jack_penalty=eff_fj,
                 fast_jump_overlap_penalty=eff_fjo,
                 max_dt_sec=(
-                    float(cfg.selection_fast_jack_max_ms)
+                    sampling.validate_fast_jack_max_ms(cfg.selection_fast_jack_max_ms)
                     / sampling.fourgram_guard.MS_PER_SEC
                 ),
             )

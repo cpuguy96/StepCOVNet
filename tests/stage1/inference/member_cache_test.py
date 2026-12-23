@@ -601,7 +601,8 @@ def test_predict_pack_single_model_and_synthetic_and_mismatch(
     assert extracted_counts == [1, 2]
     assert "expert:10:0" in out_pm
 
-    # Now m0 is cached for BOTH 8 beats AND 6 beats; next mismatch with fresh m2 only extracts [m2] once!
+    # Now m0 is cached for BOTH 8 beats AND 6 beats; next mismatch with fresh m2 re-extracts
+    # full ensemble to get canonical beat length (6 beats) and still hits cached m0 at 6 beats!
     m2_mm = _make_tiny_model(88, tmp_path / "m2_mm.pt")
     m2_mm.mert_cache_suffix = ".mert_b.npy"  # type: ignore[attr-defined]
     ens_mm2 = loaders.OnsetEnsembleModelWrapper(
@@ -630,7 +631,77 @@ def test_predict_pack_single_model_and_synthetic_and_mismatch(
         )
         assert scope_pm2 is not None
         assert (scope_pm2.hits, scope_pm2.misses) == (1, 1)
-    assert extracted_counts == [1]
+    assert extracted_counts == [1, 2]
+
+    # P0 regression: subset [m3] returns 6 beats while full ensemble's primary m0 has 8 beats!
+    # Must re-extract full ensemble BEFORE alignment/keying so canonical 8-beat shape & cache key
+    # stay valid and output matches uncached execution bit-for-bit without crashing.
+    m3_div = _make_tiny_model(99, tmp_path / "m3_div.pt")
+    m3_div.mert_cache_suffix = ".mert_b.npy"  # type: ignore[attr-defined]
+    ens_div = loaders.OnsetEnsembleModelWrapper(
+        models=(m0, m3_div),
+        weights=(0.5, 0.5),
+        checkpoint_paths=(str(tmp_path / "solo.pt"), str(tmp_path / "m3_div.pt")),
+    )
+    ssl_b_short = rng.normal(size=(6, 24, 8)).astype(np.float32) - 1.0
+    ssl_b_full = rng.normal(size=(8, 24, 8)).astype(np.float32) - 1.0
+    div_counts: list[int] = []
+
+    def _divergent_ssl(
+        _audio: str, _grid: beat_tracking.BeatGrid, model_arg: Any, **_kw: Any
+    ) -> tuple[np.ndarray, dict[int, np.ndarray], dict[tuple[str, int], np.ndarray]]:
+        members = (
+            list(model_arg.models)
+            if isinstance(model_arg, loaders.OnsetEnsembleModelWrapper)
+            else [model_arg]
+        )
+        div_counts.append(len(members))
+        if len(members) == 1:
+            return ssl_b_short, {24: ssl_b_short}, {(".mert_b.npy", 24): ssl_b_short}
+        return (
+            fixed_ssl,
+            {24: fixed_ssl},
+            {(".mert_a.npy", 24): fixed_ssl, (".mert_b.npy", 24): ssl_b_full},
+        )
+
+    with (
+        mock.patch.object(
+            stage1_inference,
+            "prepare_beat_ssl_for_onset_model",
+            side_effect=_divergent_ssl,
+            autospec=True,
+        ),
+        member_cache.member_cache_scope(mm_dir) as scope_div,
+    ):
+        out_div, _ = stage1_inference.predict_itgpt_pack_from_audio(
+            str(audio),
+            ens_div,
+            difficulties=presets,
+            beat_grid=grid,
+            s1_beat_hmm_alpha=0.0,
+            filter_silence=False,
+            device="cpu",
+        )
+        assert scope_div is not None
+        assert (scope_div.hits, scope_div.misses) == (1, 1)
+    assert div_counts == [1, 2]
+
+    with mock.patch.object(
+        stage1_inference,
+        "prepare_beat_ssl_for_onset_model",
+        side_effect=_divergent_ssl,
+        autospec=True,
+    ):
+        out_div_ref, _ = stage1_inference.predict_itgpt_pack_from_audio(
+            str(audio),
+            ens_div,
+            difficulties=presets,
+            beat_grid=grid,
+            s1_beat_hmm_alpha=0.0,
+            filter_silence=False,
+            device="cpu",
+        )
+    assert np.array_equal(out_div["expert:10:0"], out_div_ref["expert:10:0"])
 
 
 def test_stage_helpers_activates_member_cache_scope(tmp_path: pathlib.Path) -> None:

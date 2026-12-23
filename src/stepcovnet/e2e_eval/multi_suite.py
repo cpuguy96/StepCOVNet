@@ -158,9 +158,7 @@ def compute_suite_run_signature(
             [str(d) for d in difficulties] if difficulties is not None else None
         ),
         "modes": [str(m) for m in modes],
-        "seeds": (
-            [int(s) for s in seeds] if seeds is not None else [int(decoding.seed)]
-        ),
+        "seeds": ([int(s) for s in seeds] if seeds else [int(decoding.seed)]),
         "check_silence_fp": bool(check_silence_fp),
         "onset_paths": [_path_stat_tag(p) for p in onset_paths],
         "onset_weights": [float(w) for w in onset_weights] if onset_weights else None,

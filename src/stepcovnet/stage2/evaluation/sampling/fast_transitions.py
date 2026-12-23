@@ -34,6 +34,7 @@ __all__ = [
     "apply_fast_transition_guards_inplace",
     "fast_transition_guard_scope",
     "get_active_fast_transition_guard",
+    "validate_fast_transition_max_dt_sec",
     "validate_fast_transition_penalty",
 ]
 
@@ -120,6 +121,18 @@ def validate_fast_transition_penalty(value: float, *, name: str) -> float:
     return val
 
 
+def validate_fast_transition_max_dt_sec(
+    value: float, *, name: str = "max_dt_sec"
+) -> float:
+    """Validate strictly positive finite fast-transition gap threshold in seconds."""
+    if isinstance(value, (bool, np.bool_)):
+        raise ValueError(f"{name} must be a non-bool float > 0.0, got {value!r}")
+    dt = float(value)
+    if not math.isfinite(dt) or dt <= 0.0:
+        raise ValueError(f"{name} must be finite and > 0.0, got {value!r}")
+    return dt
+
+
 def get_active_fast_transition_guard() -> FastTransitionGuardConfig:
     """Return the active :class:`FastTransitionGuardConfig` in this context."""
     return _ACTIVE_FAST_TRANSITION_GUARD.get()
@@ -139,9 +152,7 @@ def fast_transition_guard_scope(
     fjo = validate_fast_transition_penalty(
         fast_jump_overlap_penalty, name="selection_fast_jump_overlap_penalty"
     )
-    dt = float(max_dt_sec)
-    if not math.isfinite(dt) or dt <= 0.0:
-        raise ValueError(f"max_dt_sec must be finite and > 0.0, got {max_dt_sec!r}")
+    dt = validate_fast_transition_max_dt_sec(max_dt_sec, name="max_dt_sec")
     cfg = FastTransitionGuardConfig(
         fast_jack_penalty=fj,
         fast_jump_overlap_penalty=fjo,
@@ -191,16 +202,24 @@ def apply_fast_transition_guards_inplace(
     fj = (
         active.fast_jack_penalty
         if fast_jack_penalty is None
-        else float(fast_jack_penalty)
+        else validate_fast_transition_penalty(
+            fast_jack_penalty, name="fast_jack_penalty"
+        )
     )
     fjo = (
         active.fast_jump_overlap_penalty
         if fast_jump_overlap_penalty is None
-        else float(fast_jump_overlap_penalty)
+        else validate_fast_transition_penalty(
+            fast_jump_overlap_penalty, name="fast_jump_overlap_penalty"
+        )
+    )
+    dt_lim = (
+        active.max_dt_sec
+        if max_dt_sec is None
+        else validate_fast_transition_max_dt_sec(max_dt_sec, name="max_dt_sec")
     )
     if (fj <= 0.0 and fjo <= 0.0) or times_sec is None or t_idx <= 0 or not generated:
         return
-    dt_lim = active.max_dt_sec if max_dt_sec is None else float(max_dt_sec)
     prev_code = _find_prev_active_press(generated, times_sec, t_idx, dt_lim)
     if prev_code is None:
         return
@@ -227,16 +246,24 @@ def apply_fast_transition_guards(
     fj = (
         active.fast_jack_penalty
         if fast_jack_penalty is None
-        else float(fast_jack_penalty)
+        else validate_fast_transition_penalty(
+            fast_jack_penalty, name="fast_jack_penalty"
+        )
     )
     fjo = (
         active.fast_jump_overlap_penalty
         if fast_jump_overlap_penalty is None
-        else float(fast_jump_overlap_penalty)
+        else validate_fast_transition_penalty(
+            fast_jump_overlap_penalty, name="fast_jump_overlap_penalty"
+        )
+    )
+    dt_lim = (
+        active.max_dt_sec
+        if max_dt_sec is None
+        else validate_fast_transition_max_dt_sec(max_dt_sec, name="max_dt_sec")
     )
     if (fj <= 0.0 and fjo <= 0.0) or times_sec is None or t_idx <= 0 or not generated:
         return logits
-    dt_lim = active.max_dt_sec if max_dt_sec is None else float(max_dt_sec)
     prev_code = _find_prev_active_press(generated, times_sec, t_idx, dt_lim)
     if prev_code is None:
         return logits

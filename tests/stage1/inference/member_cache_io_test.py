@@ -8,6 +8,7 @@ from unittest import mock
 
 import numpy as np
 import pytest
+import torch
 
 from stepcovnet import beat_tracking
 from stepcovnet.core import disk_cache
@@ -117,6 +118,14 @@ def test_build_key_roundtrip_upgrade_corrupt_and_pruning(
     )
     assert key_a != member_cache.build_member_pack_cache_key(
         **{**base_kw, "eff_hmm_alpha": 0.1, "eff_hmm_params": None}
+    )
+    assert key_a != member_cache.build_member_pack_cache_key(
+        **{**base_kw, "amp_dtype": torch.float16}
+    )
+    assert member_cache.build_member_pack_cache_key(
+        **{**base_kw, "amp_dtype": torch.float16}
+    ) != member_cache.build_member_pack_cache_key(
+        **{**base_kw, "amp_dtype": torch.bfloat16}
     )
 
     cache_dir = tmp_path / "cache"
@@ -242,3 +251,52 @@ def test_build_key_roundtrip_upgrade_corrupt_and_pruning(
     assert not list(cache_dir.glob(".fail_key.*.tmp.npz"))
 
     assert member_cache_io.compute_audio_nonzero_mask(np.empty((0, 4, 8))).size == 0
+
+    # Corrupt probs rank (1-D) and audio_nz length mismatch are unlinked as misses.
+    bad_rank = cache_dir / "bad_rank.npz"
+    np.savez_compressed(
+        bad_rank,
+        n_presets=np.asarray(1, dtype=np.int64),
+        probs_0=np.zeros((6,), dtype=np.float32),
+        has_hs=np.asarray(False),
+        has_he=np.asarray(False),
+        has_off=np.asarray(False),
+        has_card=np.asarray(False),
+        has_trans=np.asarray(False),
+        has_jump=np.asarray(False),
+        has_audio_nz=np.asarray(False),
+        saved_want_hold=np.asarray(False),
+        saved_want_subslot=np.asarray(False),
+        saved_want_card=np.asarray(False),
+        saved_want_trans=np.asarray(False),
+        saved_want_jump=np.asarray(False),
+    )
+    assert (
+        member_cache_io.load_member_pack_cache(cache_dir, "bad_rank", n_presets=1)
+        is None
+    )
+    assert not bad_rank.exists()
+
+    bad_nz = cache_dir / "bad_nz.npz"
+    np.savez_compressed(
+        bad_nz,
+        n_presets=np.asarray(1, dtype=np.int64),
+        probs_0=probs[0],
+        has_hs=np.asarray(False),
+        has_he=np.asarray(False),
+        has_off=np.asarray(False),
+        has_card=np.asarray(False),
+        has_trans=np.asarray(False),
+        has_jump=np.asarray(False),
+        has_audio_nz=np.asarray(True),
+        audio_nz=np.ones((3,), dtype=bool),
+        saved_want_hold=np.asarray(False),
+        saved_want_subslot=np.asarray(False),
+        saved_want_card=np.asarray(False),
+        saved_want_trans=np.asarray(False),
+        saved_want_jump=np.asarray(False),
+    )
+    assert (
+        member_cache_io.load_member_pack_cache(cache_dir, "bad_nz", n_presets=1) is None
+    )
+    assert not bad_nz.exists()

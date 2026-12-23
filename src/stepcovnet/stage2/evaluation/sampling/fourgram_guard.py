@@ -27,6 +27,10 @@ _CODE_MASK: int = (1 << 8) - 1
 
 def validate_fast_jack_max_ms(value: float) -> float:
     """Validate that ``selection_fast_jack_max_ms`` is finite and strictly positive."""
+    if isinstance(value, (bool, np.bool_)):
+        raise ValueError(
+            f"selection_fast_jack_max_ms must be a non-bool float > 0.0, got {value!r}"
+        )
     val = float(value)
     if not math.isfinite(val) or val <= 0.0:
         raise ValueError(

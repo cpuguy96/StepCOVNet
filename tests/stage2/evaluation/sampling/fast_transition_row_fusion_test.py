@@ -436,6 +436,7 @@ def test_batched_fast_transition_penalty_validation_rejects_nan_neg_inf_bool() -
         np.array([-0.1, 0.5], dtype=np.float64),
         np.array([float("inf"), 0.5], dtype=np.float64),
         np.array([True, False], dtype=np.bool_),
+        np.array([True, 0.5], dtype=object),
     ):
         with pytest.raises(ValueError, match="fast_jack_penalty"):
             sampling_batch_scoring.score_step_logits_batched(
@@ -497,6 +498,131 @@ def test_batched_fast_transition_penalty_validation_rejects_nan_neg_inf_bool() -
                 s1_jump_prior_center=zeros,
                 fast_jump_overlap_penalty=bad_arr,
             )
+
+    for bad_dt in (
+        np.array([0.0, 0.18], dtype=np.float64),
+        np.array([float("nan"), 0.18], dtype=np.float64),
+        np.array([True, 0.18], dtype=object),
+    ):
+        with pytest.raises(ValueError, match="fast_jack_max_dt_sec"):
+            sampling_batch_scoring.score_step_logits_batched(
+                base_logits.copy(),
+                row_indices=row_indices,
+                ref_charts=ref_charts,
+                t=1,
+                generated_lists=[[l_code], [l_code]],
+                holding_mat=holding,
+                foot_states=foot_states,
+                rate_ctrls=[None, None],
+                tracker=tracker,
+                is_last_arr=is_last,
+                legal_np=legal_np,
+                crossed_full_np=None,
+                enforce_validity=False,
+                hold_start_bias=zeros,
+                repetition_penalty_base=ones,
+                hold_chain_penalty=zeros,
+                streak_penalty=zeros,
+                crossover_penalty=zeros,
+                doublestep_penalty=zeros,
+                s1_hold_prior_alpha=zeros,
+                s1_hold_prior_center=zeros,
+                s1_hold_prior_jump_guard=["none", "none"],
+                s1_hold_end_alpha=zeros,
+                s1_hold_end_center=zeros,
+                s1_jump_prior_alpha=zeros,
+                s1_jump_prior_center=zeros,
+                fast_jack_max_dt_sec=bad_dt,
+            )
+
+    # Direct apply_fast_transition_guards* + validate_fast_jack_max_ms + forwarding sites
+    # all reject bools (no silent float(True) coercion).
+    logits_1d = np.zeros((constants.N_ARROW_CLASSES,), dtype=np.float32)
+    with pytest.raises(ValueError, match="non-bool"):
+        sampling.apply_fast_transition_guards_inplace(
+            logits_1d, [l_code], ch.times_sec, 1, fast_jack_penalty=True
+        )
+    with pytest.raises(ValueError, match="non-bool"):
+        sampling.apply_fast_transition_guards_inplace(
+            logits_1d, [l_code], ch.times_sec, 1, max_dt_sec=True
+        )
+    with pytest.raises(ValueError, match="non-bool"):
+        sampling.apply_fast_transition_guards(
+            logits_1d, [l_code], ch.times_sec, 1, fast_jump_overlap_penalty=True
+        )
+    with pytest.raises(ValueError, match="non-bool"):
+        sampling.apply_fast_transition_guards(
+            logits_1d, [l_code], ch.times_sec, 1, max_dt_sec=False
+        )
+    with pytest.raises(ValueError, match="non-bool"):
+        sampling.validate_fast_jack_max_ms(True)
+    with pytest.raises(ValueError, match="non-bool"):
+        hold_lookahead_state.beam_row_fast_transition_overrides(
+            {"fast_jack_penalty": True}
+        )
+    with pytest.raises(ValueError, match="non-bool"):
+        hold_lookahead_state.beam_row_fast_transition_overrides(
+            {"fast_jump_overlap_penalty": np.bool_(True)}
+        )
+    with pytest.raises(ValueError, match="non-bool"):
+        sampling_batch_state.resolve_batch_decoding_arrays(
+            1,
+            tracker=sampling_batch_state.BatchStepTracker(1),
+            row_decoding=[{"fast_jack_penalty": True}],
+            defaults={
+                "greedy": True,
+                "temperature": 1.0,
+                "top_p": 1.0,
+                "kind_preserving_top_p": False,
+                "hold_start_bias": 0.0,
+                "repetition_penalty_base": 1.0,
+                "hold_chain_penalty": 0.0,
+                "streak_penalty": 0.0,
+                "crossover_penalty": 0.0,
+                "doublestep_penalty": 0.0,
+                "extreme_twist_penalty": 0.0,
+                "s1_hold_prior_alpha": 0.0,
+                "s1_hold_prior_center": 0.5,
+                "s1_hold_prior_jump_guard": "none",
+                "s1_hold_end_alpha": 0.0,
+                "s1_hold_end_center": 0.5,
+                "s1_jump_prior_alpha": 0.0,
+                "s1_jump_prior_center": 0.5,
+                "note_kind_temperature": 1.0,
+                "s2a_kind_pool_weight": 0.0,
+                "s2a_kind_pool_mode": "linear",
+                "fast_jack_penalty": 0.0,
+                "fast_jump_overlap_penalty": 0.0,
+            },
+        )
+    with pytest.raises(ValueError, match="non-bool"):
+        hold_lookahead_state._compute_chart_step_scored_logits(
+            logits_1d.copy(),
+            chart=ch,
+            t_idx=1,
+            n_steps=2,
+            generated=[l_code],
+            holding=np.zeros((constants.N_PANELS,), dtype=np.float32),
+            foot_state=hold_state.FootStanceState(),
+            rate_ctrl=None,
+            hold_start_bias=0.0,
+            enforce_validity=False,
+            repetition_penalty_base=1.0,
+            hold_chain_penalty=0.0,
+            crossover_penalty=0.0,
+            doublestep_penalty=0.0,
+            s1_hold_prior_alpha=0.0,
+            s1_hold_prior_center=0.5,
+            s1_hold_prior_jump_guard="none",
+            s1_hold_end_alpha=0.0,
+            s1_hold_end_center=0.5,
+            s1_jump_prior_alpha=0.0,
+            s1_jump_prior_center=0.5,
+            streak_penalty=0.0,
+            fast_jack_penalty=True,
+            precomputed_legal_mask=None,
+            precomputed_crossed_mask=None,
+        )
 
     for bad_scalar in (float("nan"), float("inf"), -1.0, True, False, np.bool_(True)):
         with pytest.raises(ValueError, match="fast_jack_penalty"):

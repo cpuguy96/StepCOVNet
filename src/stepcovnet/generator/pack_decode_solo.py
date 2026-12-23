@@ -535,18 +535,15 @@ def decode_pack_solo_chunks(
         )
         ft_ctx = (
             sampling.fast_transition_guard_scope(
-                fast_jack_penalty=(
-                    float(ovr["fast_jack_penalty"])
-                    if "fast_jack_penalty" in ovr
-                    else ft_cur.fast_jack_penalty
+                fast_jack_penalty=ovr.get(
+                    "fast_jack_penalty", ft_cur.fast_jack_penalty
                 ),
-                fast_jump_overlap_penalty=(
-                    float(ovr["fast_jump_overlap_penalty"])
-                    if "fast_jump_overlap_penalty" in ovr
-                    else ft_cur.fast_jump_overlap_penalty
+                fast_jump_overlap_penalty=ovr.get(
+                    "fast_jump_overlap_penalty", ft_cur.fast_jump_overlap_penalty
                 ),
                 max_dt_sec=(
-                    float(ovr["fast_jack_max_ms"]) / sampling.fourgram_guard.MS_PER_SEC
+                    sampling.validate_fast_jack_max_ms(ovr["fast_jack_max_ms"])
+                    / sampling.fourgram_guard.MS_PER_SEC
                     if "fast_jack_max_ms" in ovr
                     else ft_cur.max_dt_sec
                 ),

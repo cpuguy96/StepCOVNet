@@ -811,15 +811,27 @@ def score_step_logits_batched(
             if t_mask is not None:
                 logits_v[i, t_mask] -= np.float32(et_pen)
 
-    for _ft_name, _ft_arr in (
-        ("fast_jack_penalty", fast_jack_penalty),
-        ("fast_jump_overlap_penalty", fast_jump_overlap_penalty),
+    for _ft_name, _ft_arr, _allow_zero in (
+        ("fast_jack_penalty", fast_jack_penalty, True),
+        ("fast_jump_overlap_penalty", fast_jump_overlap_penalty, True),
+        ("fast_jack_max_dt_sec", fast_jack_max_dt_sec, False),
     ):
-        if _ft_arr is not None and (
-            _ft_arr.dtype == np.bool_
-            or not (bool(np.all(np.isfinite(_ft_arr))) and bool(np.all(_ft_arr >= 0.0)))
+        if _ft_arr is None:
+            continue
+        if _ft_arr.dtype == np.bool_ or (
+            _ft_arr.dtype == object
+            and any(isinstance(x, (bool, np.bool_)) for x in _ft_arr.flat)
         ):
-            raise ValueError(f"{_ft_name} entries must be finite and >= 0.0")
+            raise ValueError(f"{_ft_name} entries must be non-bool floats")
+        _ft_vals = np.asarray(_ft_arr, dtype=np.float64)
+        _ok = bool(np.all(np.isfinite(_ft_vals))) and (
+            bool(np.all(_ft_vals >= 0.0))
+            if _allow_zero
+            else bool(np.all(_ft_vals > 0.0))
+        )
+        if not _ok:
+            _bound = ">= 0.0" if _allow_zero else "> 0.0"
+            raise ValueError(f"{_ft_name} entries must be finite and {_bound}")
     ft_cfg = sampling.get_active_fast_transition_guard()
     ft_fj_active = (
         fast_jack_penalty is not None and bool(np.any(fast_jack_penalty > 0.0))
