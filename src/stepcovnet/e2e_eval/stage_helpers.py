@@ -19,6 +19,7 @@ from stepcovnet.e2e_eval import watchdog as watchdog_mod
 from stepcovnet.stage1 import inference as onset_models
 from stepcovnet.stage1 import inference as stage1_inference
 from stepcovnet.stage1.inference import ensemble as stage1_ensemble
+from stepcovnet.stage1.inference import member_cache as stage1_member_cache
 
 
 def resolve_grid_for_mode(
@@ -273,18 +274,22 @@ def resolve_song_onsets_for_mode(
                 want_hold_ends=want_hold_ends,
                 want_jumps=want_jumps,
             )
-            stage1_inference.predict_itgpt_pack_from_audio(
-                song.audio_path,
-                oracle_onset_model,
-                difficulties=missed_presets,
-                beat_grid=grid,
-                beat_tracker=decoding.beat_tracker,
-                snap_beats=decoding.snap_beats,
-                threshold=decoding.threshold,
-                use_mert_cache=decoding.use_mert_cache,
-                device=device,
-                **oracle_pack_kw,
+            member_cache_dir = (
+                cache.cache_dir / "s1_members" if cache.cache_dir is not None else None
             )
+            with stage1_member_cache.member_cache_scope(member_cache_dir):
+                stage1_inference.predict_itgpt_pack_from_audio(
+                    song.audio_path,
+                    oracle_onset_model,
+                    difficulties=missed_presets,
+                    beat_grid=grid,
+                    beat_tracker=decoding.beat_tracker,
+                    snap_beats=decoding.snap_beats,
+                    threshold=decoding.threshold,
+                    use_mert_cache=decoding.use_mert_cache,
+                    device=device,
+                    **oracle_pack_kw,
+                )
             for chart_idx, preset in zip(missed_indices, missed_presets, strict=True):
                 chart = song.charts[chart_idx]
                 if want_holds and resolved_holds[chart_idx] is None:
@@ -489,18 +494,22 @@ def resolve_song_onsets_for_mode(
             if (all_onsets_known and not want_slot_grids)
             else onset_model
         )
-        onsets_by_key, _used_grid = stage1_inference.predict_itgpt_pack_from_audio(
-            song.audio_path,
-            effective_onset_model,
-            difficulties=missed_presets,
-            beat_grid=grid,
-            beat_tracker=decoding.beat_tracker,
-            snap_beats=decoding.snap_beats,
-            threshold=decoding.threshold,
-            use_mert_cache=decoding.use_mert_cache,
-            device=device,
-            **pack_kw,
+        member_cache_dir = (
+            cache.cache_dir / "s1_members" if cache.cache_dir is not None else None
         )
+        with stage1_member_cache.member_cache_scope(member_cache_dir):
+            onsets_by_key, _used_grid = stage1_inference.predict_itgpt_pack_from_audio(
+                song.audio_path,
+                effective_onset_model,
+                difficulties=missed_presets,
+                beat_grid=grid,
+                beat_tracker=decoding.beat_tracker,
+                snap_beats=decoding.snap_beats,
+                threshold=decoding.threshold,
+                use_mert_cache=decoding.use_mert_cache,
+                device=device,
+                **pack_kw,
+            )
         for chart_idx, preset in zip(missed_indices, missed_presets, strict=True):
             chart = song.charts[chart_idx]
             onset_was_missing = resolved[chart_idx] is None

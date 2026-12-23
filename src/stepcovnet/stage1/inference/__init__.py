@@ -8,6 +8,7 @@ from stepcovnet.stage1.inference import (
     ensemble,
     hmm_params,
     loaders,
+    member_cache,
     predict_audio,
     predict_mert,
     riff_boost,
@@ -105,6 +106,13 @@ from stepcovnet.stage1.inference.loaders import (
     resolve_member_subslot_offset_loss_weight,
     validate_subslot_offset_scale,
 )
+from stepcovnet.stage1.inference.member_cache import (
+    CachedMemberPack,
+    MemberCacheScope,
+    get_active_member_cache,
+    get_active_member_cache_dir,
+    member_cache_scope,
+)
 from stepcovnet.stage1.inference.phrase_consistency import (
     DEFAULT_PHRASE_LAGS,
     DEFAULT_PHRASE_SIM_THRESHOLD,
@@ -128,10 +136,12 @@ from stepcovnet.stage1.inference.vocal_boost import (
 )
 
 __all__ = [
+    "CachedMemberPack",
     "DEFAULT_DIFFICULTY_PACK",
     "DEFAULT_PHRASE_LAGS",
     "DEFAULT_PHRASE_SIM_THRESHOLD",
     "DifficultyPreset",
+    "MemberCacheScope",
     "OnsetEnsembleModelWrapper",
     "SLOTS_8TH",
     "SLOTS_16TH",
@@ -161,6 +171,8 @@ __all__ = [
     "extract_optional_stems48",
     "extract_optional_stems48_44k",
     "extract_optional_struct_bar",
+    "get_active_member_cache",
+    "get_active_member_cache_dir",
     "get_active_phase1_audio_cache",
     "hmm_params",
     "hold_end_pool_member_flags",
@@ -171,6 +183,8 @@ __all__ = [
     "load_onset_models_auto",
     "load_or_extract_mert_for_audio",
     "loaders",
+    "member_cache",
+    "member_cache_scope",
     "needs_beat_this_activations",
     "needs_spectral48_44k_transient",
     "needs_spectral48_transient",

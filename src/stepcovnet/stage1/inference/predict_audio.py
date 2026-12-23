@@ -24,6 +24,7 @@ from stepcovnet.stage1.inference import (
     ensemble,
     hmm_params,
     loaders,
+    member_cache,
     phrase_consistency,
     predict_mert,
     riff_boost,
@@ -319,6 +320,82 @@ def predict_itgpt_onsets_from_audio(
     return onset_times, grid
 
 
+def _build_pack_preset_specs(
+    difficulties: collections.abc.Sequence[loaders.DifficultyPreset],
+    adj_grid: beat_grid_mod.BeatGrid,
+    *,
+    orig_n_beats: int,
+    n_beats: int,
+    riff_boost_strength: float,
+    out_target_densities: dict[str, float] | None,
+) -> tuple[
+    list[int],
+    list[tuple[str, int, np.ndarray, np.ndarray]],
+    dict[int, int],
+    tuple[tuple[int, int], ...],
+    np.ndarray,
+]:
+    """Build per-preset conditioning streams, dummy slots, and cache signature."""
+    per_beat_bpm = adj_grid.per_beat_bpm()[:n_beats]
+    streams: list[np.ndarray] = []
+    dummy_slots_list: list[np.ndarray] = []
+    target_n_steps_list: list[int] = []
+    for preset in difficulties:
+        eff_density = preset.resolve_target_density(adj_grid.bpm)
+        if out_target_densities is not None:
+            out_target_densities[preset.name] = float(eff_density)
+        stream = np.zeros((n_beats, 2), dtype=np.float32)
+        stream[:, 0] = float(preset.meter)
+        stream[:, 1] = per_beat_bpm
+        streams.append(stream)
+        dummy_slots = np.zeros((n_beats, itgpt_constants.N_SLOTS), dtype=np.float32)
+        target_n_steps = max(
+            1, int(round(float(eff_density) * float(min(orig_n_beats, n_beats))))
+        )
+        target_n_steps_list.append(target_n_steps)
+        flat_slots = dummy_slots.reshape(-1)
+        flat_slots[: min(target_n_steps, flat_slots.size)] = 1.0
+        dummy_slots_list.append(dummy_slots)
+
+    pack_preset_specs = [
+        (preset.name, int(preset.meter), streams[p_idx], dummy_slots_list[p_idx])
+        for p_idx, preset in enumerate(difficulties)
+    ]
+    preset_sig_list: list[tuple[int, int]] = [
+        (int(preset.meter), int(target_n_steps_list[p_idx]))
+        for p_idx, preset in enumerate(difficulties)
+    ]
+    extra_riff_idx: dict[int, int] = {}
+    if riff_boost_strength > 0.0:
+        for p_idx, preset in enumerate(difficulties):
+            eff_density = preset.resolve_target_density(adj_grid.bpm)
+            probe = riff_boost.resolve_riff_probe_density_and_meter(
+                eff_density, preset.meter
+            )
+            if probe is None:
+                continue
+            hi_density, hi_meter = probe
+            hi_stream = streams[p_idx].copy()
+            hi_stream[:, 0] = float(hi_meter)
+            hi_slots = np.zeros((n_beats, itgpt_constants.N_SLOTS), dtype=np.float32)
+            hi_steps = max(
+                1, int(round(hi_density * float(min(orig_n_beats, n_beats))))
+            )
+            hi_slots.reshape(-1)[: min(hi_steps, hi_slots.size)] = 1.0
+            extra_riff_idx[p_idx] = len(pack_preset_specs)
+            pack_preset_specs.append(
+                (f"{preset.name}__riff", hi_meter, hi_stream, hi_slots)
+            )
+            preset_sig_list.append((int(hi_meter), int(hi_steps)))
+    return (
+        target_n_steps_list,
+        pack_preset_specs,
+        extra_riff_idx,
+        tuple(preset_sig_list),
+        per_beat_bpm,
+    )
+
+
 def predict_itgpt_pack_from_audio(
     audio_path: str,
     itgpt_model: Any,
@@ -451,235 +528,448 @@ def predict_itgpt_pack_from_audio(
             rms_env = rms_cache[str(audio_path)]
         else:
             rms_env = onset_envelope.load_audio_rms_envelope(audio_path)
-    extract_cm = (
-        audio_cache.song_phase1_cache_scope()
-        if (
-            audio_cache.needs_struct_bar(itgpt_model)
-            and audio_cache.get_active_phase1_audio_cache() is None
+    is_ensemble = isinstance(itgpt_model, loaders.OnsetEnsembleModelWrapper)
+    ens_weights: tuple[float, ...] = ()
+    ens_hold_weights: tuple[float, ...] = ()
+    ens_jump_weights: tuple[float, ...] = ()
+    ens_intro_weights: tuple[float, ...] | None = None
+    intro_beats = loaders.DEFAULT_INTRO_BEATS
+    he_pool_flags: tuple[bool, ...] = ()
+    off_pool_flags: tuple[bool, ...] = ()
+    vocab_pool_flags: tuple[bool, ...] = ()
+    ens_hmm_params: tuple[np.ndarray, np.ndarray, np.ndarray] | None = None
+    defer_hmm_to_ensemble = False
+    member_queries: list[member_cache.MemberCacheQuery] = []
+    if is_ensemble:
+        ens_weights, ens_hold_weights = ensemble.resolve_ensemble_member_weights(
+            itgpt_model
         )
-        else contextlib.nullcontext()
+        ens_jump_weights = ensemble.resolve_ensemble_jump_weights(itgpt_model)
+        ens_intro_weights = ensemble.resolve_ensemble_intro_weights(itgpt_model)
+        intro_beats = int(
+            getattr(itgpt_model, "intro_beats", loaders.DEFAULT_INTRO_BEATS)
+        )
+        he_pool_flags = ensemble.hold_end_pool_member_flags(
+            itgpt_model.models, ens_hold_weights
+        )
+        off_pool_flags = ensemble.subslot_offset_pool_member_flags(
+            itgpt_model.models, ens_weights
+        )
+        vocab_pool_flags = ensemble.vocab_blend_member_flags(
+            itgpt_model.models, ens_weights
+        )
+        ens_hmm_params = (
+            ensemble.resolve_ensemble_hmm_params(
+                itgpt_model.models, resolved_hmm_params
+            )
+            if hmm_alpha > 0.0
+            else None
+        )
+        defer_hmm_to_ensemble = bool(hmm_alpha > 0.0 and ens_hmm_params is not None)
+        for m_idx, (
+            member,
+            weight,
+            hold_weight,
+            jump_weight,
+            intro_weight,
+            he_pool_ok,
+            off_pool_ok,
+            vocab_ok,
+        ) in enumerate(
+            zip(
+                itgpt_model.models,
+                ens_weights,
+                ens_hold_weights,
+                ens_jump_weights,
+                (
+                    ens_intro_weights
+                    if ens_intro_weights is not None
+                    else (0.0,) * len(itgpt_model.models)
+                ),
+                he_pool_flags,
+                off_pool_flags,
+                vocab_pool_flags,
+                strict=True,
+            )
+        ):
+            w_slot = float(weight)
+            w_hold = float(hold_weight)
+            w_jump = float(jump_weight)
+            w_intro = float(intro_weight) if ens_intro_weights is not None else 0.0
+            need_hold = (out_hold_probs is not None and w_hold > 0.0) or (
+                out_hold_end_probs is not None and w_hold > 0.0 and he_pool_ok
+            )
+            need_jump = out_jump_probs is not None and w_jump > 0.0
+            if w_slot <= 0.0 and w_intro <= 0.0 and not need_hold and not need_jump:
+                continue
+            member_queries.append(
+                member_cache.MemberCacheQuery(
+                    member_idx=m_idx,
+                    member=member,
+                    want_hold=need_hold,
+                    want_subslot=bool(
+                        off_pool_ok
+                        and (scale > 0.0 or out_raw_decode_context is not None)
+                    ),
+                    want_card=bool(
+                        defer_hmm_to_ensemble and card_w > 0.0 and w_slot > 0.0
+                    ),
+                    want_trans=bool(defer_hmm_to_ensemble and w_slot > 0.0),
+                    want_jump=need_jump,
+                    run_member_hmm=(not defer_hmm_to_ensemble),
+                    run_member_vocab_blend=vocab_ok,
+                    need_audio_nz=bool(defer_hmm_to_ensemble and m_idx == 0),
+                )
+            )
+    else:
+        member_queries.append(
+            member_cache.MemberCacheQuery(
+                member_idx=0,
+                member=itgpt_model,
+                want_hold=(
+                    out_hold_probs is not None or out_hold_end_probs is not None
+                ),
+                want_subslot=(scale > 0.0 or out_raw_decode_context is not None),
+                want_card=False,
+                want_trans=False,
+                want_jump=(
+                    out_jump_probs is not None
+                    and loaders.onset_model_supports_jump_probs(itgpt_model)
+                ),
+                run_member_hmm=True,
+                run_member_vocab_blend=True,
+                need_audio_nz=False,
+            )
+        )
+
+    active_member_scope = member_cache.get_active_member_cache()
+    can_preprobe = (
+        active_member_scope is not None
+        and vocal_boost_strength == 0.0
+        and phrase_alpha == 0.0
+        and out_raw_decode_context is None
+        and not (
+            use_audio_density_prior
+            and tuple(difficulties) == loaders.DEFAULT_DIFFICULTY_PACK
+        )
+        and int(grid.n_beats) > 0
+        and bool(member_queries)
     )
-    with extract_cm:
-        beat_mert, beat_mert_by_nf, beat_mert_by_suffix_nf = (
-            runtime.facade.resolve_facade_hook(
+    cache_probe: member_cache.MemberCacheProbe | None = None
+    cached_audio_nz: np.ndarray | None = None
+    skip_feature_extraction = False
+    extract_model: Any = itgpt_model
+    orig_n_beats = 0
+    n_beats = 0
+    trim_start = 0
+    left_pad = 0
+    adj_grid = grid
+    min_time_sec: float | None = None
+    target_n_steps_list: list[int] = []
+    pack_preset_specs: list[tuple[str, int, np.ndarray, np.ndarray]] = []
+    extra_riff_idx: dict[int, int] = {}
+    if can_preprobe and active_member_scope is not None:
+        orig_n_beats = int(grid.n_beats)
+        trim_start, left_pad, adj_grid, min_time_sec = (
+            decoding.compute_downbeat_phase_adjustment(orig_n_beats, grid)
+        )
+        n_beats = max(0, orig_n_beats - trim_start + left_pad)
+        (
+            target_n_steps_list,
+            pack_preset_specs,
+            extra_riff_idx,
+            preset_sig,
+            per_beat_bpm,
+        ) = _build_pack_preset_specs(
+            difficulties,
+            adj_grid,
+            orig_n_beats=orig_n_beats,
+            n_beats=n_beats,
+            riff_boost_strength=riff_boost_strength,
+            out_target_densities=out_target_densities,
+        )
+        cache_probe = member_cache.probe_member_cache(
+            active_member_scope.cache_dir,
+            itgpt_model=itgpt_model,
+            queries=member_queries,
+            audio_path=audio_path,
+            adj_beat_times_with_end=adj_grid.beat_times_with_end,
+            per_beat_bpm=per_beat_bpm,
+            orig_n_beats=orig_n_beats,
+            n_beats=n_beats,
+            preset_sig=preset_sig,
+            max_beats=max_beats,
+            amp_dtype=s1_amp_dtype,
+            s1_shift_tta=s1_shift_tta,
+            s1_bar_phase_tta=s1_bar_phase_tta,
+            blend_w=blend_w,
+            hmm_alpha=hmm_alpha,
+            card_w=card_w,
+            resolved_hmm_params=resolved_hmm_params,
+            mert_layers=mert_layers,
+            mert_cache_suffix=mert_cache_suffix,
+            grid_tracker=str(getattr(grid, "tracker", "")),
+            use_mert_cache=use_mert_cache,
+        )
+        if is_ensemble and 0 in cache_probe.hits:
+            cached_audio_nz = cache_probe.hits[0].audio_nz
+        extract_indices = list(cache_probe.missed_indices)
+        if (
+            is_ensemble
+            and defer_hmm_to_ensemble
+            and cached_audio_nz is None
+            and 0 not in extract_indices
+        ):
+            extract_indices = [0, *extract_indices]
+        if not extract_indices:
+            skip_feature_extraction = True
+        elif is_ensemble and len(extract_indices) < len(itgpt_model.models):
+            extract_model = loaders.OnsetEnsembleModelWrapper(
+                models=tuple(itgpt_model.models[i] for i in extract_indices),
+                weights=tuple(1.0 / len(extract_indices) for _ in extract_indices),
+            )
+
+    song_key = pathlib.Path(audio_path).stem
+    adj_beat_mert: np.ndarray = np.empty((0, 0, 0), dtype=np.float32)
+    aligned_by_nf: dict[int, np.ndarray] = {}
+    aligned_by_suffix_nf: dict[tuple[str, int], np.ndarray] = {}
+    adj_transient: np.ndarray | None = None
+    adj_stems48: np.ndarray | None = None
+    adj_transient_56: np.ndarray | None = None
+    adj_transient_48: np.ndarray | None = None
+    adj_stems48_44k: np.ndarray | None = None
+    adj_transient_84: np.ndarray | None = None
+    adj_struct_bar: np.ndarray | None = None
+    aligned_act_by_nf: dict[int, np.ndarray] = {}
+    if not skip_feature_extraction:
+        extract_cm = (
+            audio_cache.song_phase1_cache_scope()
+            if (
+                audio_cache.needs_struct_bar(extract_model)
+                and audio_cache.get_active_phase1_audio_cache() is None
+            )
+            else contextlib.nullcontext()
+        )
+        with extract_cm:
+            beat_mert, beat_mert_by_nf, beat_mert_by_suffix_nf = (
+                runtime.facade.resolve_facade_hook(
+                    "stepcovnet.stage1.inference",
+                    "prepare_beat_ssl_for_onset_model",
+                    audio_cache.prepare_beat_ssl_for_onset_model,
+                )(
+                    audio_path,
+                    grid,
+                    extract_model,
+                    mert_layers=mert_layers,
+                    mert_cache_suffix=mert_cache_suffix,
+                    device="cuda" if target_device.type == "cuda" else "cpu",
+                    use_mert_cache=use_mert_cache,
+                    out_dtype=ssl_out_dtype,
+                )
+            )
+            beat_transient = runtime.facade.resolve_facade_hook(
                 "stepcovnet.stage1.inference",
-                "prepare_beat_ssl_for_onset_model",
-                audio_cache.prepare_beat_ssl_for_onset_model,
+                "extract_optional_spectral48",
+                audio_cache.extract_optional_spectral48,
+            )(audio_path, grid, extract_model, device=target_device)
+            beat_stems48 = runtime.facade.resolve_facade_hook(
+                "stepcovnet.stage1.inference",
+                "extract_optional_stems48",
+                audio_cache.extract_optional_stems48,
+            )(audio_path, grid, extract_model, device=target_device)
+            if (
+                vocal_boost_strength > 0.0
+                and beat_stems48 is None
+                and pathlib.Path(audio_path).is_file()
+            ):
+                beat_stems48 = stems48_mod.compute_beat_synced_stems48_features(
+                    audio_path, grid.beat_times_with_end, device=target_device
+                ).astype(np.float32)
+            beat_transient_48 = audio_cache.extract_optional_spectral48_44k(
+                audio_path, grid, extract_model, device=target_device
+            )
+            beat_stems48_44k = audio_cache.extract_optional_stems48_44k(
+                audio_path, grid, extract_model, device=target_device
+            )
+            beat_struct_bar = runtime.facade.resolve_facade_hook(
+                "stepcovnet.stage1.inference",
+                "extract_optional_struct_bar",
+                audio_cache.extract_optional_struct_bar,
             )(
                 audio_path,
                 grid,
-                itgpt_model,
-                mert_layers=mert_layers,
-                mert_cache_suffix=mert_cache_suffix,
-                device="cuda" if target_device.type == "cuda" else "cpu",
+                extract_model,
+                device=target_device,
                 use_mert_cache=use_mert_cache,
-                out_dtype=ssl_out_dtype,
+                mert_layers=mert_layers,
+                target_n_beats=int(beat_mert.shape[0]),
+                beat_stems48_44k=beat_stems48_44k,
             )
-        )
-        beat_transient = runtime.facade.resolve_facade_hook(
-            "stepcovnet.stage1.inference",
-            "extract_optional_spectral48",
-            audio_cache.extract_optional_spectral48,
-        )(audio_path, grid, itgpt_model, device=target_device)
-        beat_stems48 = runtime.facade.resolve_facade_hook(
-            "stepcovnet.stage1.inference",
-            "extract_optional_stems48",
-            audio_cache.extract_optional_stems48,
-        )(audio_path, grid, itgpt_model, device=target_device)
-        if (
-            vocal_boost_strength > 0.0
-            and beat_stems48 is None
-            and pathlib.Path(audio_path).is_file()
-        ):
-            beat_stems48 = stems48_mod.compute_beat_synced_stems48_features(
-                audio_path, grid.beat_times_with_end, device=target_device
-            ).astype(np.float32)
-        beat_transient_48 = audio_cache.extract_optional_spectral48_44k(
-            audio_path, grid, itgpt_model, device=target_device
-        )
-        beat_stems48_44k = audio_cache.extract_optional_stems48_44k(
-            audio_path, grid, itgpt_model, device=target_device
-        )
-        beat_struct_bar = runtime.facade.resolve_facade_hook(
-            "stepcovnet.stage1.inference",
-            "extract_optional_struct_bar",
-            audio_cache.extract_optional_struct_bar,
-        )(
-            audio_path,
-            grid,
-            itgpt_model,
-            device=target_device,
-            use_mert_cache=use_mert_cache,
-            mert_layers=mert_layers,
-            target_n_beats=int(beat_mert.shape[0]),
-            beat_stems48_44k=beat_stems48_44k,
-        )
-        beat_act_by_nf = runtime.facade.resolve_facade_hook(
-            "stepcovnet.stage1.inference",
-            "extract_optional_beat_this_act",
-            audio_cache.extract_optional_beat_this_act,
-        )(audio_path, grid, itgpt_model, device=target_device)
+            beat_act_by_nf = runtime.facade.resolve_facade_hook(
+                "stepcovnet.stage1.inference",
+                "extract_optional_beat_this_act",
+                audio_cache.extract_optional_beat_this_act,
+            )(audio_path, grid, extract_model, device=target_device)
 
-    song_key = pathlib.Path(audio_path).stem
-    orig_n_beats = int(beat_mert.shape[0])
-    min_time_sec: float | None = None
-    aligned_by_nf = dict(beat_mert_by_nf)
-    aligned_by_suffix_nf = dict(beat_mert_by_suffix_nf)
-    trim_start, left_pad, adj_grid, min_time_sec = (
-        decoding.compute_downbeat_phase_adjustment(orig_n_beats, grid)
-    )
-    adj_beat_mert = decoding.apply_beat_trim_or_pad(
-        beat_mert, trim_start=trim_start, left_pad=left_pad
-    )
-    if aligned_by_nf:
-        aligned_by_nf = {
-            nf: decoding.apply_beat_trim_or_pad(
-                arr, trim_start=trim_start, left_pad=left_pad
+        actual_orig_n_beats = int(beat_mert.shape[0])
+        need_post_specs = (not can_preprobe) or (actual_orig_n_beats != orig_n_beats)
+        if need_post_specs:
+            orig_n_beats = actual_orig_n_beats
+            trim_start, left_pad, adj_grid, min_time_sec = (
+                decoding.compute_downbeat_phase_adjustment(orig_n_beats, grid)
             )
-            for nf, arr in aligned_by_nf.items()
-        }
-    if aligned_by_suffix_nf:
-        aligned_by_suffix_nf = {
-            key: decoding.apply_beat_trim_or_pad(
-                arr, trim_start=trim_start, left_pad=left_pad
+        aligned_by_nf = dict(beat_mert_by_nf)
+        aligned_by_suffix_nf = dict(beat_mert_by_suffix_nf)
+        adj_beat_mert = decoding.apply_beat_trim_or_pad(
+            beat_mert, trim_start=trim_start, left_pad=left_pad
+        )
+        if aligned_by_nf:
+            aligned_by_nf = {
+                nf: decoding.apply_beat_trim_or_pad(
+                    arr, trim_start=trim_start, left_pad=left_pad
+                )
+                for nf, arr in aligned_by_nf.items()
+            }
+        if aligned_by_suffix_nf:
+            aligned_by_suffix_nf = {
+                key: decoding.apply_beat_trim_or_pad(
+                    arr, trim_start=trim_start, left_pad=left_pad
+                )
+                for key, arr in aligned_by_suffix_nf.items()
+            }
+        adj_transient = (
+            decoding.apply_beat_trim_or_pad(
+                beat_transient, trim_start=trim_start, left_pad=left_pad
             )
-            for key, arr in aligned_by_suffix_nf.items()
-        }
-    adj_transient = (
-        decoding.apply_beat_trim_or_pad(
-            beat_transient, trim_start=trim_start, left_pad=left_pad
-        )
-        if beat_transient is not None
-        else None
-    )
-    adj_stems48 = (
-        decoding.apply_beat_trim_or_pad(
-            beat_stems48, trim_start=trim_start, left_pad=left_pad
-        )
-        if beat_stems48 is not None
-        else None
-    )
-    adj_transient_56 = (
-        np.concatenate([adj_transient, adj_stems48], axis=-1)
-        if adj_transient is not None and adj_stems48 is not None
-        else None
-    )
-    adj_transient_48 = (
-        decoding.apply_beat_trim_or_pad(
-            beat_transient_48, trim_start=trim_start, left_pad=left_pad
-        )
-        if beat_transient_48 is not None
-        else None
-    )
-    adj_stems48_44k = (
-        decoding.apply_beat_trim_or_pad(
-            beat_stems48_44k, trim_start=trim_start, left_pad=left_pad
-        )
-        if beat_stems48_44k is not None
-        else None
-    )
-    adj_transient_84 = (
-        np.concatenate([adj_transient_48, adj_stems48_44k], axis=-1)
-        if adj_transient_48 is not None and adj_stems48_44k is not None
-        else None
-    )
-    adj_struct_bar = (
-        decoding.apply_beat_trim_or_pad(
-            beat_struct_bar, trim_start=trim_start, left_pad=left_pad
-        )
-        if beat_struct_bar is not None
-        else None
-    )
-    aligned_act_by_nf = (
-        {
-            nf: decoding.apply_beat_trim_or_pad(
-                arr, trim_start=trim_start, left_pad=left_pad
-            )
-            for nf, arr in beat_act_by_nf.items()
-        }
-        if beat_act_by_nf is not None
-        else {}
-    )
-
-    if (
-        use_audio_density_prior
-        and tuple(difficulties) == loaders.DEFAULT_DIFFICULTY_PACK
-    ):
-        audio_mult = (
-            density_prior.predict_density_multiplier(
-                audio_path, bpm=float(adj_grid.bpm)
-            )
-            if pathlib.Path(audio_path).is_file()
+            if beat_transient is not None
             else None
         )
-        if audio_mult is not None:
-            difficulties = density_prior.scale_difficulty_pack_with_multiplier(
-                difficulties, audio_mult
+        adj_stems48 = (
+            decoding.apply_beat_trim_or_pad(
+                beat_stems48, trim_start=trim_start, left_pad=left_pad
             )
-        else:
-            fallback_transient = beat_transient
-            if (
-                fallback_transient is None
-                and audio_cache.needs_spectral48_44k_transient(itgpt_model)
-                and pathlib.Path(audio_path).is_file()
-            ):
-                fallback_transient = (
-                    spectral48_mod.compute_beat_synced_spectral48_features(
-                        audio_path, grid.beat_times_with_end, device=target_device
-                    ).astype(np.float32)
-                )
-            if fallback_transient is not None:
-                difficulties = density_prior.adapt_difficulty_pack(
-                    difficulties, fallback_transient, float(adj_grid.bpm)
-                )
-
-    n_beats = int(adj_beat_mert.shape[0])
-    per_beat_bpm = adj_grid.per_beat_bpm()[:n_beats]
-    streams: list[np.ndarray] = []
-    dummy_slots_list: list[np.ndarray] = []
-    target_n_steps_list: list[int] = []
-    for preset in difficulties:
-        eff_density = preset.resolve_target_density(adj_grid.bpm)
-        if out_target_densities is not None:
-            out_target_densities[preset.name] = float(eff_density)
-        stream = np.zeros((n_beats, 2), dtype=np.float32)
-        stream[:, 0] = float(preset.meter)
-        stream[:, 1] = per_beat_bpm
-        streams.append(stream)
-        dummy_slots = np.zeros((n_beats, itgpt_constants.N_SLOTS), dtype=np.float32)
-        target_n_steps = max(
-            1, int(round(float(eff_density) * float(min(orig_n_beats, n_beats))))
+            if beat_stems48 is not None
+            else None
         )
-        target_n_steps_list.append(target_n_steps)
-        flat_slots = dummy_slots.reshape(-1)
-        flat_slots[: min(target_n_steps, flat_slots.size)] = 1.0
-        dummy_slots_list.append(dummy_slots)
+        adj_transient_56 = (
+            np.concatenate([adj_transient, adj_stems48], axis=-1)
+            if adj_transient is not None and adj_stems48 is not None
+            else None
+        )
+        adj_transient_48 = (
+            decoding.apply_beat_trim_or_pad(
+                beat_transient_48, trim_start=trim_start, left_pad=left_pad
+            )
+            if beat_transient_48 is not None
+            else None
+        )
+        adj_stems48_44k = (
+            decoding.apply_beat_trim_or_pad(
+                beat_stems48_44k, trim_start=trim_start, left_pad=left_pad
+            )
+            if beat_stems48_44k is not None
+            else None
+        )
+        adj_transient_84 = (
+            np.concatenate([adj_transient_48, adj_stems48_44k], axis=-1)
+            if adj_transient_48 is not None and adj_stems48_44k is not None
+            else None
+        )
+        adj_struct_bar = (
+            decoding.apply_beat_trim_or_pad(
+                beat_struct_bar, trim_start=trim_start, left_pad=left_pad
+            )
+            if beat_struct_bar is not None
+            else None
+        )
+        aligned_act_by_nf = (
+            {
+                nf: decoding.apply_beat_trim_or_pad(
+                    arr, trim_start=trim_start, left_pad=left_pad
+                )
+                for nf, arr in beat_act_by_nf.items()
+            }
+            if beat_act_by_nf is not None
+            else {}
+        )
 
-    pack_preset_specs = [
-        (preset.name, int(preset.meter), streams[p_idx], dummy_slots_list[p_idx])
-        for p_idx, preset in enumerate(difficulties)
-    ]
-    extra_riff_idx: dict[int, int] = {}
-    if riff_boost_strength > 0.0:
-        for p_idx, preset in enumerate(difficulties):
-            eff_density = preset.resolve_target_density(adj_grid.bpm)
-            probe = riff_boost.resolve_riff_probe_density_and_meter(
-                eff_density, preset.meter
+        if (
+            use_audio_density_prior
+            and tuple(difficulties) == loaders.DEFAULT_DIFFICULTY_PACK
+        ):
+            audio_mult = (
+                density_prior.predict_density_multiplier(
+                    audio_path, bpm=float(adj_grid.bpm)
+                )
+                if pathlib.Path(audio_path).is_file()
+                else None
             )
-            if probe is None:
-                continue
-            hi_density, hi_meter = probe
-            hi_stream = streams[p_idx].copy()
-            hi_stream[:, 0] = float(hi_meter)
-            hi_slots = np.zeros((n_beats, itgpt_constants.N_SLOTS), dtype=np.float32)
-            hi_steps = max(
-                1, int(round(hi_density * float(min(orig_n_beats, n_beats))))
+            if audio_mult is not None:
+                difficulties = density_prior.scale_difficulty_pack_with_multiplier(
+                    difficulties, audio_mult
+                )
+            else:
+                fallback_transient = beat_transient
+                if (
+                    fallback_transient is None
+                    and audio_cache.needs_spectral48_44k_transient(itgpt_model)
+                    and pathlib.Path(audio_path).is_file()
+                ):
+                    fallback_transient = (
+                        spectral48_mod.compute_beat_synced_spectral48_features(
+                            audio_path, grid.beat_times_with_end, device=target_device
+                        ).astype(np.float32)
+                    )
+                if fallback_transient is not None:
+                    difficulties = density_prior.adapt_difficulty_pack(
+                        difficulties, fallback_transient, float(adj_grid.bpm)
+                    )
+
+        if need_post_specs:
+            n_beats = int(adj_beat_mert.shape[0])
+            (
+                target_n_steps_list,
+                pack_preset_specs,
+                extra_riff_idx,
+                preset_sig,
+                per_beat_bpm,
+            ) = _build_pack_preset_specs(
+                difficulties,
+                adj_grid,
+                orig_n_beats=orig_n_beats,
+                n_beats=n_beats,
+                riff_boost_strength=riff_boost_strength,
+                out_target_densities=out_target_densities,
             )
-            hi_slots.reshape(-1)[: min(hi_steps, hi_slots.size)] = 1.0
-            extra_riff_idx[p_idx] = len(pack_preset_specs)
-            pack_preset_specs.append(
-                (f"{preset.name}__riff", hi_meter, hi_stream, hi_slots)
-            )
+            if active_member_scope is not None and member_queries:
+                cache_probe = member_cache.probe_member_cache(
+                    active_member_scope.cache_dir,
+                    itgpt_model=itgpt_model,
+                    queries=member_queries,
+                    audio_path=audio_path,
+                    adj_beat_times_with_end=adj_grid.beat_times_with_end,
+                    per_beat_bpm=per_beat_bpm,
+                    orig_n_beats=orig_n_beats,
+                    n_beats=n_beats,
+                    preset_sig=preset_sig,
+                    max_beats=max_beats,
+                    amp_dtype=s1_amp_dtype,
+                    s1_shift_tta=s1_shift_tta,
+                    s1_bar_phase_tta=s1_bar_phase_tta,
+                    blend_w=blend_w,
+                    hmm_alpha=hmm_alpha,
+                    card_w=card_w,
+                    resolved_hmm_params=resolved_hmm_params,
+                    mert_layers=mert_layers,
+                    mert_cache_suffix=mert_cache_suffix,
+                    grid_tracker=str(getattr(grid, "tracker", "")),
+                    use_mert_cache=use_mert_cache,
+                )
+                cached_audio_nz = (
+                    cache_probe.hits[0].audio_nz
+                    if (is_ensemble and 0 in cache_probe.hits)
+                    else None
+                )
     shared_inputs_cache: (
         dict[
             tuple[Any, ...],
@@ -751,15 +1041,7 @@ def predict_itgpt_pack_from_audio(
     he_per_preset: list[np.ndarray] | None = None
     jump_per_preset: list[np.ndarray] | None = None
     offset_per_preset: list[np.ndarray] | None = None
-    if isinstance(itgpt_model, loaders.OnsetEnsembleModelWrapper):
-        ens_weights, ens_hold_weights = ensemble.resolve_ensemble_member_weights(
-            itgpt_model
-        )
-        ens_jump_weights = ensemble.resolve_ensemble_jump_weights(itgpt_model)
-        ens_intro_weights = ensemble.resolve_ensemble_intro_weights(itgpt_model)
-        intro_beats = int(
-            getattr(itgpt_model, "intro_beats", loaders.DEFAULT_INTRO_BEATS)
-        )
+    if is_ensemble:
         probs_acc_list: list[np.ndarray] | None = None
         intro_acc_list: list[np.ndarray] | None = None
         intro_weight_sum = 0.0
@@ -775,24 +1057,7 @@ def predict_itgpt_pack_from_audio(
         card_weight_sum = 0.0
         trans_acc_list: list[np.ndarray] | None = None
         trans_weight_sum = 0.0
-        he_pool_flags = ensemble.hold_end_pool_member_flags(
-            itgpt_model.models, ens_hold_weights
-        )
-        off_pool_flags = ensemble.subslot_offset_pool_member_flags(
-            itgpt_model.models, ens_weights
-        )
-        vocab_pool_flags = ensemble.vocab_blend_member_flags(
-            itgpt_model.models, ens_weights
-        )
-        ens_hmm_params = (
-            ensemble.resolve_ensemble_hmm_params(
-                itgpt_model.models, resolved_hmm_params
-            )
-            if hmm_alpha > 0.0
-            else None
-        )
-        defer_hmm_to_ensemble = bool(hmm_alpha > 0.0 and ens_hmm_params is not None)
-        for (
+        for m_idx, (
             member,
             weight,
             hold_weight,
@@ -801,20 +1066,22 @@ def predict_itgpt_pack_from_audio(
             he_pool_ok,
             off_pool_ok,
             vocab_ok,
-        ) in zip(
-            itgpt_model.models,
-            ens_weights,
-            ens_hold_weights,
-            ens_jump_weights,
-            (
-                ens_intro_weights
-                if ens_intro_weights is not None
-                else (0.0,) * len(itgpt_model.models)
-            ),
-            he_pool_flags,
-            off_pool_flags,
-            vocab_pool_flags,
-            strict=True,
+        ) in enumerate(
+            zip(
+                itgpt_model.models,
+                ens_weights,
+                ens_hold_weights,
+                ens_jump_weights,
+                (
+                    ens_intro_weights
+                    if ens_intro_weights is not None
+                    else (0.0,) * len(itgpt_model.models)
+                ),
+                he_pool_flags,
+                off_pool_flags,
+                vocab_pool_flags,
+                strict=True,
+            )
         ):
             w_slot = float(weight)
             w_hold = float(hold_weight)
@@ -826,45 +1093,107 @@ def predict_itgpt_pack_from_audio(
             need_jump = out_jump_probs is not None and w_jump > 0.0
             if w_slot <= 0.0 and w_intro <= 0.0 and not need_hold and not need_jump:
                 continue
-            member_mert, member_transient, member_beat_act = (
-                ensemble.prepare_member_inputs(
-                    member,
-                    default_mert_cache_suffix=mert_cache_suffix,
-                    aligned_by_suffix_nf=aligned_by_suffix_nf,
-                    aligned_by_nf=aligned_by_nf,
-                    fallback_beat_mert=adj_beat_mert,
-                    beat_transient=adj_transient,
-                    beat_transient_56=adj_transient_56,
-                    beat_transient_48=adj_transient_48,
-                    beat_transient_84=adj_transient_84,
-                    aligned_act_by_nf=aligned_act_by_nf,
-                )
-            )
-            member_struct_bar = ensemble.resolve_member_struct_bar(
-                member, adj_struct_bar
-            )
+            want_card = defer_hmm_to_ensemble and card_w > 0.0 and w_slot > 0.0
+            want_trans = defer_hmm_to_ensemble and w_slot > 0.0
             member_hmm_aux: dict[str, list[np.ndarray]] | None = (
                 {} if ((defer_hmm_to_ensemble and w_slot > 0.0) or need_jump) else None
             )
-            member_probs_list, member_hs_list, member_he_list, member_off_list = (
-                _predict_member_pack(
-                    member,
-                    member_mert,
-                    member_transient,
-                    member_beat_act,
-                    member_struct_bar,
-                    want_hold_flag=need_hold,
-                    want_subslot_flag=off_pool_ok,
-                    want_card_flag=(
-                        defer_hmm_to_ensemble and card_w > 0.0 and w_slot > 0.0
-                    ),
-                    want_trans_flag=(defer_hmm_to_ensemble and w_slot > 0.0),
-                    want_jump_flag=need_jump,
-                    run_member_hmm=(not defer_hmm_to_ensemble),
-                    run_member_vocab_blend=vocab_ok,
-                    out_hmm_aux=member_hmm_aux,
+            if (
+                active_member_scope is not None
+                and cache_probe is not None
+                and m_idx in cache_probe.hits
+            ):
+                active_member_scope.hits += 1
+                hit = cache_probe.hits[m_idx]
+                member_probs_list = hit.probs
+                member_hs_list = hit.hs
+                member_he_list = hit.he
+                member_off_list = hit.off
+                if member_hmm_aux is not None:
+                    if want_card and hit.card is not None:
+                        member_hmm_aux["beat_card_logits"] = hit.card
+                    if want_trans and hit.trans is not None:
+                        member_hmm_aux["beat_transition_probs"] = hit.trans
+                    if need_jump and hit.jump is not None:
+                        member_hmm_aux["jump_probs"] = hit.jump
+            else:
+                member_mert, member_transient, member_beat_act = (
+                    ensemble.prepare_member_inputs(
+                        member,
+                        default_mert_cache_suffix=mert_cache_suffix,
+                        aligned_by_suffix_nf=aligned_by_suffix_nf,
+                        aligned_by_nf=aligned_by_nf,
+                        fallback_beat_mert=adj_beat_mert,
+                        beat_transient=adj_transient,
+                        beat_transient_56=adj_transient_56,
+                        beat_transient_48=adj_transient_48,
+                        beat_transient_84=adj_transient_84,
+                        aligned_act_by_nf=aligned_act_by_nf,
+                    )
                 )
-            )
+                member_struct_bar = ensemble.resolve_member_struct_bar(
+                    member, adj_struct_bar
+                )
+                member_probs_list, member_hs_list, member_he_list, member_off_list = (
+                    _predict_member_pack(
+                        member,
+                        member_mert,
+                        member_transient,
+                        member_beat_act,
+                        member_struct_bar,
+                        want_hold_flag=need_hold,
+                        want_subslot_flag=off_pool_ok,
+                        want_card_flag=want_card,
+                        want_trans_flag=want_trans,
+                        want_jump_flag=need_jump,
+                        run_member_hmm=(not defer_hmm_to_ensemble),
+                        run_member_vocab_blend=vocab_ok,
+                        out_hmm_aux=member_hmm_aux,
+                    )
+                )
+                if (
+                    active_member_scope is not None
+                    and cache_probe is not None
+                    and m_idx in cache_probe.keys
+                ):
+                    active_member_scope.misses += 1
+                    member_cache.save_member_pack_cache(
+                        active_member_scope.cache_dir,
+                        cache_probe.keys[m_idx],
+                        member_cache.CachedMemberPack(
+                            probs=member_probs_list,
+                            hs=member_hs_list,
+                            he=member_he_list,
+                            off=member_off_list,
+                            card=(
+                                member_hmm_aux.get("beat_card_logits")
+                                if member_hmm_aux is not None
+                                else None
+                            ),
+                            trans=(
+                                member_hmm_aux.get("beat_transition_probs")
+                                if member_hmm_aux is not None
+                                else None
+                            ),
+                            jump=(
+                                member_hmm_aux.get("jump_probs")
+                                if member_hmm_aux is not None
+                                else None
+                            ),
+                            audio_nz=member_cache.compute_audio_nonzero_mask(
+                                member_mert
+                            ),
+                            saved_want_hold=need_hold,
+                            saved_want_subslot=bool(
+                                off_pool_ok
+                                and (scale > 0.0 or out_raw_decode_context is not None)
+                            ),
+                            saved_want_card=want_card,
+                            saved_want_trans=want_trans,
+                            saved_want_jump=need_jump,
+                        ),
+                        existing=cache_probe.partial.get(m_idx),
+                    )
             if w_slot > 0.0:
                 if probs_acc_list is None:
                     probs_acc_list = [
@@ -976,10 +1305,9 @@ def predict_itgpt_pack_from_audio(
                 )
         if defer_hmm_to_ensemble and ens_hmm_params is not None:
             audio_nz = (
-                np.max(np.abs(adj_beat_mert), axis=tuple(range(1, adj_beat_mert.ndim)))
-                > 0.0
-                if n_beats > 0
-                else np.empty((0,), dtype=bool)
+                cached_audio_nz
+                if cached_audio_nz is not None
+                else member_cache.compute_audio_nonzero_mask(adj_beat_mert)
             )
             probs_per_preset = [
                 beat_hmm.blend_prob_array(
@@ -1018,43 +1346,83 @@ def predict_itgpt_pack_from_audio(
                 (acc / jump_weight_sum).astype(np.float32) for acc in jump_acc_list
             ]
     else:
-        single_nf = int(
-            getattr(itgpt_model, "n_frames_per_beat", int(adj_beat_mert.shape[1]))
+        single_want_jump = (
+            out_jump_probs is not None
+            and loaders.onset_model_supports_jump_probs(itgpt_model)
         )
-        single_beat_act = (
-            aligned_act_by_nf.get(single_nf)
-            if audio_cache.single_needs_beat_this_activations(itgpt_model)
-            else None
-        )
-        single_adj_tr = ensemble.resolve_member_transient(
-            itgpt_model,
-            beat_transient=adj_transient,
-            beat_transient_56=adj_transient_56,
-            beat_transient_48=adj_transient_48,
-            beat_transient_84=adj_transient_84,
-        )
-        single_adj_sb = ensemble.resolve_member_struct_bar(itgpt_model, adj_struct_bar)
-        single_jump_aux: dict[str, list[np.ndarray]] | None = (
-            {}
-            if (
-                out_jump_probs is not None
-                and loaders.onset_model_supports_jump_probs(itgpt_model)
+        if (
+            active_member_scope is not None
+            and cache_probe is not None
+            and 0 in cache_probe.hits
+        ):
+            active_member_scope.hits += 1
+            hit = cache_probe.hits[0]
+            probs_per_preset = hit.probs
+            hs_per_preset = hit.hs
+            he_per_preset = hit.he
+            offset_per_preset = hit.off
+            jump_per_preset = hit.jump if single_want_jump else None
+        else:
+            single_nf = int(
+                getattr(itgpt_model, "n_frames_per_beat", int(adj_beat_mert.shape[1]))
             )
-            else None
-        )
-        probs_per_preset, hs_per_preset, he_per_preset, offset_per_preset = (
-            _predict_member_pack(
+            single_beat_act = (
+                aligned_act_by_nf.get(single_nf)
+                if audio_cache.single_needs_beat_this_activations(itgpt_model)
+                else None
+            )
+            single_adj_tr = ensemble.resolve_member_transient(
                 itgpt_model,
-                adj_beat_mert,
-                single_adj_tr,
-                single_beat_act,
-                single_adj_sb,
-                want_jump_flag=single_jump_aux is not None,
-                out_hmm_aux=single_jump_aux,
+                beat_transient=adj_transient,
+                beat_transient_56=adj_transient_56,
+                beat_transient_48=adj_transient_48,
+                beat_transient_84=adj_transient_84,
             )
-        )
-        if single_jump_aux is not None:
-            jump_per_preset = single_jump_aux.get("jump_probs")
+            single_adj_sb = ensemble.resolve_member_struct_bar(
+                itgpt_model, adj_struct_bar
+            )
+            single_jump_aux: dict[str, list[np.ndarray]] | None = (
+                {} if single_want_jump else None
+            )
+            probs_per_preset, hs_per_preset, he_per_preset, offset_per_preset = (
+                _predict_member_pack(
+                    itgpt_model,
+                    adj_beat_mert,
+                    single_adj_tr,
+                    single_beat_act,
+                    single_adj_sb,
+                    want_jump_flag=single_want_jump,
+                    out_hmm_aux=single_jump_aux,
+                )
+            )
+            if single_jump_aux is not None:
+                jump_per_preset = single_jump_aux.get("jump_probs")
+            if (
+                active_member_scope is not None
+                and cache_probe is not None
+                and 0 in cache_probe.keys
+            ):
+                active_member_scope.misses += 1
+                member_cache.save_member_pack_cache(
+                    active_member_scope.cache_dir,
+                    cache_probe.keys[0],
+                    member_cache.CachedMemberPack(
+                        probs=probs_per_preset,
+                        hs=hs_per_preset,
+                        he=he_per_preset,
+                        off=offset_per_preset,
+                        jump=jump_per_preset,
+                        audio_nz=member_cache.compute_audio_nonzero_mask(adj_beat_mert),
+                        saved_want_hold=(
+                            out_hold_probs is not None or out_hold_end_probs is not None
+                        ),
+                        saved_want_subslot=(
+                            scale > 0.0 or out_raw_decode_context is not None
+                        ),
+                        saved_want_jump=single_want_jump,
+                    ),
+                    existing=cache_probe.partial.get(0),
+                )
         if loaders.resolve_member_hold_end_active_loss_weight(itgpt_model) <= 0.0:
             he_per_preset = None
 

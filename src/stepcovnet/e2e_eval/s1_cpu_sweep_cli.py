@@ -32,6 +32,7 @@ from stepcovnet.e2e_eval import (
 )
 from stepcovnet.stage1 import inference as stage1_inference
 from stepcovnet.stage1.inference import decoding, phrase_consistency
+from stepcovnet.stage1.inference import member_cache as stage1_member_cache
 
 SCRIPT_REL = "scripts/sweep_s1_decode_cpu.py"
 
@@ -219,19 +220,25 @@ def extract_or_load_raw_s1_songs(
                     pack_kw["beat_hmm_params"] = hmm_params
             if float(decoding_cfg.s1_beat_card_weight) > 0.0:
                 pack_kw["s1_beat_card_weight"] = float(decoding_cfg.s1_beat_card_weight)
-            stage1_inference.predict_itgpt_pack_from_audio(
-                song.audio_path,
-                onset_model,
-                difficulties=presets,
-                beat_grid=grid,
-                beat_tracker=decoding_cfg.beat_tracker,
-                snap_beats=decoding_cfg.snap_beats,
-                threshold=0.5,
-                use_mert_cache=decoding_cfg.use_mert_cache,
-                device=resolved_device,
-                filter_silence=True,
-                **pack_kw,
+            member_cache_dir = (
+                grid_cache.cache_dir / "s1_members"
+                if grid_cache.cache_dir is not None
+                else None
             )
+            with stage1_member_cache.member_cache_scope(member_cache_dir):
+                stage1_inference.predict_itgpt_pack_from_audio(
+                    song.audio_path,
+                    onset_model,
+                    difficulties=presets,
+                    beat_grid=grid,
+                    beat_tracker=decoding_cfg.beat_tracker,
+                    snap_beats=decoding_cfg.snap_beats,
+                    threshold=0.5,
+                    use_mert_cache=decoding_cfg.use_mert_cache,
+                    device=resolved_device,
+                    filter_silence=True,
+                    **pack_kw,
+                )
             lag_sims, valid_row = phrase_consistency.precompute_beat_lag_similarities(
                 raw_ctx["adj_beat_mert"], max_lag=max_lag
             )

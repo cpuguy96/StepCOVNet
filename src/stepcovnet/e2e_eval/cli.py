@@ -19,6 +19,7 @@ from stepcovnet.e2e_eval import eval_cli as e2e_eval_cli
 from stepcovnet.e2e_eval import stage1_cache, stage_helpers, superbatch, watchdog
 from stepcovnet.stage1 import inference as onset_models
 from stepcovnet.stage1 import inference as stage1_inference
+from stepcovnet.stage1.inference import member_cache as stage1_member_cache
 from stepcovnet.stage2 import weight_int8
 from stepcovnet.stage2.evaluation import sampling
 
@@ -268,20 +269,26 @@ def _resolve_slot_probs_for_cli(
                         include_subslot_offset=(mode != e2e_eval.MODE_ORACLE_ONSETS),
                         beat_hmm_params=beat_hmm_params,
                     )
-                    onsets_by_key, _used_grid = (
-                        stage1_inference.predict_itgpt_pack_from_audio(
-                            song.audio_path,
-                            onset_model,
-                            difficulties=missed_presets,
-                            beat_grid=grid,
-                            beat_tracker=decoding.beat_tracker,
-                            snap_beats=decoding.snap_beats,
-                            threshold=decoding.threshold,
-                            use_mert_cache=decoding.use_mert_cache,
-                            device=device,
-                            **pack_kw,
-                        )
+                    member_cache_dir = (
+                        cache.cache_dir / "s1_members"
+                        if cache.cache_dir is not None
+                        else None
                     )
+                    with stage1_member_cache.member_cache_scope(member_cache_dir):
+                        onsets_by_key, _used_grid = (
+                            stage1_inference.predict_itgpt_pack_from_audio(
+                                song.audio_path,
+                                onset_model,
+                                difficulties=missed_presets,
+                                beat_grid=grid,
+                                beat_tracker=decoding.beat_tracker,
+                                snap_beats=decoding.snap_beats,
+                                threshold=decoding.threshold,
+                                use_mert_cache=decoding.use_mert_cache,
+                                device=device,
+                                **pack_kw,
+                            )
+                        )
                     for chart_idx, preset in zip(
                         missed_indices, missed_presets, strict=True
                     ):
