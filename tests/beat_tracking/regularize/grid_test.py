@@ -586,3 +586,159 @@ def test_estimate_beats_duration_error_no_regularize_and_snap(
             snap_to_onsets=False,
         )
         assert res_noreg is sample_grid
+
+
+def test_regularize_beat_grid_trims_leading_non_inliers_after_chaotic_intro() -> None:
+    # Section 1: unregularized chaotic intro with >250 BPM bursts + jitter
+    chaotic_intro = np.array(
+        [
+            0.20,
+            0.40,
+            0.60,
+            0.80,
+            1.35,
+            1.75,
+            2.35,
+            2.78,
+            3.38,
+            3.82,
+            4.45,
+            4.90,
+            5.55,
+            6.02,
+            6.68,
+            7.15,
+            7.82,
+            8.30,
+            8.95,
+            9.45,
+        ],
+        dtype=np.float64,
+    )
+    # Section 2: a few mismatched beats inside the 165 BPM section before steady body
+    # Section 3: distinct steady 120 BPM outro so global fit yields to piecewise mode
+    ibi_body = 60.0 / 165.0
+    t_seam = 12.0
+    off_lead = np.array([10.50, 10.85, 11.20, 11.55], dtype=np.float64)
+    steady_body = t_seam + np.arange(0, 28, dtype=np.float64) * ibi_body
+    outro_start = float(steady_body[-1]) + 0.50
+    steady_outro = outro_start + np.arange(0, 28, dtype=np.float64) * 0.50
+    raw_bt = beat_grid.clean_beat_times(
+        np.concatenate([chaotic_intro, off_lead, steady_body, steady_outro])
+    )
+    raw_grid = beat_grid.BeatGrid(
+        beat_times=raw_bt,
+        downbeat_times=np.concatenate([steady_body[::4], steady_outro[::4]]),
+        bpm=165.0,
+        tracker=beat_grid.TRACKER_BEAT_THIS,
+    )
+    reg = grid.regularize_beat_grid(raw_grid, piecewise_sections=True)
+    # Steady 165 BPM plateau starts near t_seam (~12.0s), returning off_lead to intro
+    reg_ibis = np.diff(reg.beat_times)
+    steady_mask = np.abs(60.0 / reg_ibis - 165.0) <= 1.0
+    assert bool(np.any(steady_mask))
+    first_steady_idx = int(np.argmax(steady_mask))
+    assert float(reg.beat_times[first_steady_idx]) >= t_seam - 0.15
+    pre_seam = reg.beat_times[reg.beat_times < t_seam - 0.05]
+    # All 4 off_lead beats (10.50..11.55) must be preserved in the chaotic intro
+    for ol_t in off_lead:
+        assert float(np.min(np.abs(pre_seam - ol_t))) <= 0.01
+    assert reg.downbeat_times.size > 0
+    assert bool(np.all(reg.downbeat_times >= t_seam - 0.05))
+
+    # Empty-downbeats variant also trims lead cleanly
+    raw_no_db = beat_grid.BeatGrid(
+        beat_times=raw_bt,
+        downbeat_times=np.zeros(0, dtype=np.float64),
+        bpm=165.0,
+        tracker=beat_grid.TRACKER_BEAT_THIS,
+    )
+    reg_no_db = grid.regularize_beat_grid(raw_no_db, piecewise_sections=True)
+    assert reg_no_db.downbeat_times.size == 0
+    steady_no_db = np.abs(60.0 / np.diff(reg_no_db.beat_times) - 165.0) <= 1.0
+    assert bool(np.any(steady_no_db))
+    assert float(reg_no_db.beat_times[int(np.argmax(steady_no_db))]) >= t_seam - 0.15
+
+
+def test_regularize_chaotic_intro_does_not_undo_octave_unified_body() -> None:
+    # Unequal >250 BPM bursts + gently curving rubato (~103 BPM, non-harmonic with
+    # 160 & 280/140 BPM) -> lands in sections[0] as an unregularized chaotic intro
+    # right before sections[1] (octave-flickering 80->160 BPM or double-time 280 BPM).
+    chaotic_intro = np.cumsum(
+        [
+            0.20,
+            0.16,
+            0.23,
+            0.18,
+            0.25,
+            0.17,
+            0.24,
+            0.52,
+            0.56,
+            0.60,
+            0.64,
+            0.68,
+            0.64,
+            0.60,
+            0.56,
+            0.52,
+            0.48,
+            0.52,
+            0.56,
+            0.60,
+            0.64,
+        ],
+        dtype=np.float64,
+    )
+    ibi_160 = 60.0 / 160.0
+    t_oct = float(chaotic_intro[-1]) + 0.55
+    half_prefix = t_oct + np.arange(0, 6, dtype=np.float64) * (2.0 * ibi_160)
+    full_body = float(half_prefix[-1]) + 2.0 * ibi_160 + np.arange(0, 24) * ibi_160
+    outro = float(full_body[-1]) + 0.5 + np.arange(0, 32, dtype=np.float64) * 0.5
+    raw_bt = beat_grid.clean_beat_times(
+        np.concatenate([chaotic_intro, half_prefix, full_body, outro])
+    )
+    raw_grid = beat_grid.BeatGrid(
+        beat_times=raw_bt,
+        downbeat_times=full_body[::4],
+        bpm=160.0,
+        tracker=beat_grid.TRACKER_BEAT_THIS,
+    )
+    reg = grid.regularize_beat_grid(
+        raw_grid, piecewise_sections=True, octave_aware=True
+    )
+    # Section 0 stays unregularized chaotic (>250 BPM bursts intact)
+    intro_part = reg.beat_times[reg.beat_times < t_oct - 0.1]
+    assert float(np.max(60.0 / np.diff(intro_part))) > 250.0
+    # Octave-unified 160 BPM section retains ALL 36 1x beats across half_prefix + full_body
+    oct_span = reg.beat_times[
+        (reg.beat_times >= t_oct - 0.1) & (reg.beat_times <= float(full_body[-1]) + 0.1)
+    ]
+    assert oct_span.size == 36
+    assert np.isclose(float(np.median(60.0 / np.diff(oct_span))), 160.0, atol=1.0)
+
+    # Chaotic intro + >250 BPM double-time body with 4 jittered leading beats
+    # (+45ms > 35ms inlier tol): octave-fold sets sec_used_oct_fit=True, so
+    # `not sec_used_oct_fit` preserves all 24 folded 140 BPM beats (reverting
+    # `not sec_used_oct_fit` would trim the leading 2 folded beats to 22!).
+    ibi_280 = 60.0 / 280.0
+    fast_body = t_oct + np.arange(0, 48, dtype=np.float64) * ibi_280
+    fast_body[:4] += 0.045
+    outro2 = float(fast_body[-1]) + 0.5 + np.arange(0, 32, dtype=np.float64) * 0.5
+    g_dt = beat_grid.BeatGrid(
+        beat_times=beat_grid.clean_beat_times(
+            np.concatenate([chaotic_intro, fast_body, outro2])
+        ),
+        downbeat_times=fast_body[::8],
+        bpm=140.0,
+        tracker=beat_grid.TRACKER_BEAT_THIS,
+    )
+    reg_dt = grid.regularize_beat_grid(g_dt, piecewise_sections=True, octave_aware=True)
+    intro_dt = reg_dt.beat_times[reg_dt.beat_times < t_oct - 0.1]
+    assert float(np.max(60.0 / np.diff(intro_dt))) > 250.0
+    dt_span = reg_dt.beat_times[
+        (reg_dt.beat_times >= t_oct - 0.1)
+        & (reg_dt.beat_times <= float(fast_body[-1]) + 0.1)
+    ]
+    assert dt_span.size == 24
+    assert np.isclose(float(np.median(60.0 / np.diff(dt_span))), 140.0, atol=1.0)

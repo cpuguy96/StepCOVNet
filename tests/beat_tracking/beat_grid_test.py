@@ -442,6 +442,244 @@ class BeatGridTest(unittest.TestCase):
         )
         self.assertTrue(all(b <= 250.0 + 1e-6 for _, _, b in eq250_out))
 
+    def test_dominant_downbeat_phase_and_anchor_consensus(self) -> None:
+        bt = np.arange(0.0, 24.0, 0.5, dtype=np.float64)
+        # Local-IBI tolerance: fast 300 BPM (ibi=0.20 -> 0.08s), 120 BPM (0.175s),
+        # and slow 60 BPM (ibi=1.0 -> 0.35s)
+        bt_fast = np.arange(0.0, 2.0, 0.2, dtype=np.float64)
+        _, fast_idx = beat_grid.match_downbeats_to_beats(
+            bt_fast, np.array([bt_fast[0] + 0.075, bt_fast[4] + 0.085])
+        )
+        self.assertEqual(fast_idx.tolist(), [0])
+        bt_slow = np.arange(0.0, 24.0, 1.0, dtype=np.float64)
+        _, slow_idx = beat_grid.match_downbeats_to_beats(
+            bt_slow, np.array([bt_slow[0] + 0.34, bt_slow[4] + 0.36])
+        )
+        self.assertEqual(slow_idx.tolist(), [0])
+        # Slow-BPM match within 0.35s (> 0.08s) succeeds
+        self.assertEqual(
+            beat_grid.dominant_downbeat_phase_idx(bt_slow, bt_slow[2::4] + 0.25), 2
+        )
+        # Direct dominant_phase_from_matched_indices edge guards (bounds & dtype)
+        self.assertIsNone(
+            beat_grid.dominant_phase_from_matched_indices(3, np.array([0]))
+        )
+        self.assertIsNone(
+            beat_grid.dominant_phase_from_matched_indices(8, np.zeros(0, dtype=np.intp))
+        )
+        self.assertIsNone(
+            beat_grid.dominant_phase_from_matched_indices(8, np.array([-1, 100]))
+        )
+        with self.assertRaises(TypeError):
+            beat_grid.dominant_phase_from_matched_indices(
+                8, np.array([0.0, 4.0], dtype=np.float64)
+            )
+        with self.assertRaises(TypeError):
+            beat_grid.dominant_phase_from_matched_indices(
+                8, np.zeros(0, dtype=np.float64)
+            )
+        # uint64 values >= 2**63 must be excluded safely without signed wrap
+        self.assertIsNone(
+            beat_grid.dominant_phase_from_matched_indices(
+                8, np.array([np.uint64(1 << 63)], dtype=np.uint64)
+            )
+        )
+
+        # Edge guards: <4 beats, empty/non-finite/unmatched downbeats
+        self.assertIsNone(
+            beat_grid.dominant_downbeat_phase_idx(bt[:3], np.array([0.0]))
+        )
+        self.assertIsNone(beat_grid.dominant_downbeat_phase_idx(bt, np.zeros(0)))
+        bad_bt = bt.copy()
+        bad_bt[0] = np.nan
+        self.assertIsNone(
+            beat_grid.dominant_downbeat_phase_idx(bad_bt, np.array([0.5]))
+        )
+        self.assertIsNone(
+            beat_grid.dominant_downbeat_phase_idx(bt, np.array([np.nan, np.inf]))
+        )
+        self.assertIsNone(beat_grid.dominant_downbeat_phase_idx(bt, np.array([99.0])))
+
+        # Direct match_downbeats_to_beats: sorting, tie-break, tol boundary, unsorted bt
+        m_db, m_idx = beat_grid.match_downbeats_to_beats(
+            bt, np.array([bt[8], bt[0] + 0.17, bt[4] + 0.18, np.nan])
+        )
+        self.assertEqual(m_idx.tolist(), [0, 8])
+        np.testing.assert_allclose(m_db, [bt[0] + 0.17, bt[8]])
+        # Single-beat grid uses _DB_PHASE_MIN_TOL_SEC=0.08
+        s_db, s_idx = beat_grid.match_downbeats_to_beats(
+            np.array([1.0]), np.array([1.05, 1.20])
+        )
+        self.assertEqual(s_idx.tolist(), [0])
+        np.testing.assert_allclose(s_db, [1.05])
+        # Multi-tempo 240 BPM intro (ibi=0.25s) + 60 BPM body (ibi=1.0s):
+        # purely local tol (0.35*0.25=0.0875s) rejects bogus early DB at 0.01s
+        # (only 2 body DBs so consensus voting cannot rescue a bogus match!)
+        bt_multi = np.concatenate(
+            [
+                0.25 + np.arange(15, dtype=np.float64) * 0.25,
+                4.0 + np.arange(40, dtype=np.float64) * 1.0,
+            ]
+        )
+        m_early_db, m_early_idx = beat_grid.match_downbeats_to_beats(
+            bt_multi, np.array([0.01])
+        )
+        self.assertEqual((m_early_db.size, m_early_idx.size), (0, 0))
+        g_multi = beat_grid.BeatGrid(
+            beat_times=bt_multi,
+            downbeat_times=np.concatenate([[0.01], bt_multi[15:23:4]]),
+            bpm=60.0,
+            tracker=beat_grid.TRACKER_BEAT_THIS,
+        )
+        self.assertAlmostEqual(g_multi.anchor_time_sec, 4.0, places=6)
+        # Tight spacing (local_ibi=0.10s < 0.16s): 0.5*local_ibi=0.05s cap (<0.08s
+        # floor) accepts dist=0.04s and rejects dist=0.07s (0.05 < 0.07 <= 0.08)
+        _, cap_idx = beat_grid.match_downbeats_to_beats(
+            np.array([0.0, 0.10, 0.60]), np.array([0.04, 0.17])
+        )
+        self.assertEqual(cap_idx.tolist(), [0])
+        # Midpoint tie-break on 0.1s grid and float64 0.06/0.18 midpoint tie left cleanly
+        bt_tiny = np.arange(0.0, 1.0, 0.1, dtype=np.float64)
+        _, tie_idx = beat_grid.match_downbeats_to_beats(bt_tiny, np.array([0.05]))
+        self.assertEqual(tie_idx.tolist(), [0])
+        _, fp_idx = beat_grid.match_downbeats_to_beats(
+            np.array([0.06, 0.18]), np.array([0.12])
+        )
+        self.assertEqual(fp_idx.tolist(), [0])
+        # Unsorted beat_times returns empty safely
+        u_db, u_idx = beat_grid.match_downbeats_to_beats(
+            np.array([2.0, 0.0, 1.0, 3.0, 4.0]), np.array([0.0, 1.0])
+        )
+        self.assertEqual((u_db.size, u_idx.size), (0, 0))
+
+        # Exact vote boundaries: 3 vs 1 (<4) preserves, 4 vs 2 overturns, 5 vs 3 preserves
+        self.assertEqual(
+            beat_grid.dominant_downbeat_phase_idx(
+                bt, np.array([bt[0], bt[2], bt[6], bt[10]])
+            ),
+            0,
+        )
+        self.assertEqual(
+            beat_grid.dominant_downbeat_phase_idx(
+                bt, np.array([bt[0], bt[4], bt[2], bt[6], bt[10], bt[14]])
+            ),
+            2,
+        )
+        self.assertEqual(
+            beat_grid.dominant_downbeat_phase_idx(
+                bt,
+                np.array([bt[0], bt[4], bt[8], bt[2], bt[6], bt[10], bt[14], bt[18]]),
+            ),
+            0,
+        )
+        # Tied non-db0 phases (votes = [1, 4, 4, 0]) have no unique consensus -> preserve 0
+        self.assertEqual(
+            beat_grid.dominant_downbeat_phase_idx(
+                bt,
+                np.array(
+                    [bt[0], bt[1], bt[5], bt[9], bt[13], bt[2], bt[6], bt[10], bt[14]]
+                ),
+            ),
+            0,
+        )
+        # Duplicate downbeats on same beat index cannot inflate vote count
+        self.assertEqual(
+            beat_grid.dominant_downbeat_phase_idx(
+                bt, np.array([bt[0], bt[2], bt[2], bt[2], bt[2]])
+            ),
+            0,
+        )
+
+        # Decisive >=2x body consensus (phase 2 has 11 votes vs phase 0's 1 noisy vote)
+        noisy_db = np.concatenate([[bt[0]], bt[6::4]])
+        self.assertEqual(beat_grid.dominant_downbeat_phase_idx(bt, noisy_db), 2)
+        g_noisy = beat_grid.BeatGrid(
+            beat_times=bt,
+            downbeat_times=noisy_db,
+            bpm=120.0,
+            tracker=beat_grid.TRACKER_BEAT_THIS,
+        )
+        self.assertAlmostEqual(g_noisy.anchor_time_sec, float(bt[6]), places=6)
+        # Overturned when earliest matched downbeat lies deeper (matched_idx[0] == 4 >= 4)
+        g_deep = beat_grid.BeatGrid(
+            beat_times=bt,
+            downbeat_times=np.concatenate([[bt[4]], bt[10::4]]),
+            bpm=120.0,
+            tracker=beat_grid.TRACKER_BEAT_THIS,
+        )
+        self.assertAlmostEqual(g_deep.anchor_time_sec, float(bt[10]), places=6)
+
+        # Ambiguous split (<2x ratio: 4 votes vs 3 votes) preserves downbeat_times[0]
+        split_db = np.concatenate([bt[0:12:4], bt[14:30:4]])
+        self.assertEqual(beat_grid.dominant_downbeat_phase_idx(bt, split_db), 0)
+        g_split = beat_grid.BeatGrid(
+            beat_times=bt,
+            downbeat_times=split_db,
+            bpm=120.0,
+            tracker=beat_grid.TRACKER_BEAT_THIS,
+        )
+        self.assertAlmostEqual(g_split.anchor_time_sec, float(split_db[0]), places=6)
+
+        # <4 beats with unsorted valid DB returns min; unmatched bogus DB returns bt[0]
+        g_short_unsorted = beat_grid.BeatGrid(
+            beat_times=bt[:3],
+            downbeat_times=np.array([bt[2], bt[0]]),
+            bpm=120.0,
+            tracker=beat_grid.TRACKER_BEAT_THIS,
+        )
+        self.assertAlmostEqual(g_short_unsorted.anchor_time_sec, float(bt[0]), places=6)
+        g_short_unmatched = beat_grid.BeatGrid(
+            beat_times=bt[:3],
+            downbeat_times=np.array([999.0]),
+            bpm=120.0,
+            tracker=beat_grid.TRACKER_BEAT_THIS,
+        )
+        self.assertAlmostEqual(
+            g_short_unmatched.anchor_time_sec, float(bt[0]), places=6
+        )
+
+        # NaN / unmatched / unsorted downbeat_times never poison anchor_time_sec
+        g_nan_lead = beat_grid.BeatGrid(
+            beat_times=bt,
+            downbeat_times=np.array([np.nan, bt[4], bt[8], bt[12], bt[16]]),
+            bpm=120.0,
+            tracker=beat_grid.TRACKER_BEAT_THIS,
+        )
+        self.assertAlmostEqual(g_nan_lead.anchor_time_sec, float(bt[4]), places=6)
+        g_all_nan = beat_grid.BeatGrid(
+            beat_times=bt,
+            downbeat_times=np.array([np.nan]),
+            bpm=120.0,
+            tracker=beat_grid.TRACKER_BEAT_THIS,
+        )
+        self.assertAlmostEqual(g_all_nan.anchor_time_sec, float(bt[0]), places=6)
+        g_unmatched = beat_grid.BeatGrid(
+            beat_times=bt,
+            downbeat_times=np.array([999.0]),
+            bpm=120.0,
+            tracker=beat_grid.TRACKER_BEAT_THIS,
+        )
+        self.assertAlmostEqual(g_unmatched.anchor_time_sec, float(bt[0]), places=6)
+        bt_shift = 0.5 + bt
+        g_bogus_early = beat_grid.BeatGrid(
+            beat_times=bt_shift,
+            downbeat_times=np.array(
+                [0.01, bt_shift[4], bt_shift[8], bt_shift[12], bt_shift[16]]
+            ),
+            bpm=120.0,
+            tracker=beat_grid.TRACKER_BEAT_THIS,
+        )
+        self.assertAlmostEqual(
+            g_bogus_early.anchor_time_sec, float(bt_shift[4]), places=6
+        )
+        g_unsorted = beat_grid.BeatGrid(
+            beat_times=bt,
+            downbeat_times=np.array([999.0, bt[0], bt[4], bt[8], bt[12]]),
+            bpm=120.0,
+            tracker=beat_grid.TRACKER_BEAT_THIS,
+        )
+        self.assertAlmostEqual(g_unsorted.anchor_time_sec, float(bt[0]), places=6)
+
 
 if __name__ == "__main__":
     unittest.main()

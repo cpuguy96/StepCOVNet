@@ -49,6 +49,156 @@ class InferenceTest(unittest.TestCase):
         )
         self.assertEqual(aligned_mert.shape[0], aligned_g2.n_beats)
 
+        # Noisy intro downbeat at beat 0 overturned by >=2x body consensus at mod 4 == 2
+        bt_long = np.arange(0.0, 20.0, 0.5, dtype=np.float64)
+        noisy_db = np.concatenate([[bt_long[0]], bt_long[6::4]])
+        grid_noisy = beat_grid.BeatGrid(
+            beat_times=bt_long,
+            downbeat_times=noisy_db,
+            bpm=120.0,
+            tracker=beat_grid.TRACKER_BEAT_THIS,
+        )
+        trim_n, pad_n, aligned_n, min_t_n = inference.compute_downbeat_phase_adjustment(
+            len(bt_long), grid_noisy
+        )
+        self.assertEqual(trim_n, 0)
+        self.assertEqual(pad_n, 2)
+        self.assertEqual(aligned_n.n_beats, len(bt_long) + 2)
+        self.assertIsNotNone(min_t_n)
+        # pad_grid.anchor_time_sec matches grid_noisy.anchor_time_sec exactly!
+        self.assertAlmostEqual(
+            aligned_n.anchor_time_sec, grid_noisy.anchor_time_sec, places=6
+        )
+
+        # Unmatched early bogus db0 before bt[0] is ignored -> cleanly trims 1 beat
+        bt_shift = 0.5 + bt_long
+        grid_early_bogus = beat_grid.BeatGrid(
+            beat_times=bt_shift,
+            downbeat_times=np.concatenate([[0.01], bt_shift[1::4]]),
+            bpm=120.0,
+            tracker=beat_grid.TRACKER_BEAT_THIS,
+        )
+        trim_eb, pad_eb, aligned_eb, min_t_eb = (
+            inference.compute_downbeat_phase_adjustment(len(bt_shift), grid_early_bogus)
+        )
+        self.assertEqual((trim_eb, pad_eb), (1, 0))
+        self.assertIsNone(min_t_eb)
+        self.assertAlmostEqual(aligned_eb.anchor_time_sec, float(bt_shift[1]), places=6)
+
+        # Noisy db0 at idx 1 overturned by consensus phase 3 -> blocks trim, left-pads 1
+        grid_ov1 = beat_grid.BeatGrid(
+            beat_times=bt_long,
+            downbeat_times=np.concatenate([[bt_long[1]], bt_long[7::4]]),
+            bpm=120.0,
+            tracker=beat_grid.TRACKER_BEAT_THIS,
+        )
+        trim_ov1, pad_ov1, g_ov1, _ = inference.compute_downbeat_phase_adjustment(
+            len(bt_long), grid_ov1
+        )
+        self.assertEqual((trim_ov1, pad_ov1), (0, 1))
+        self.assertAlmostEqual(
+            g_ov1.anchor_time_sec, grid_ov1.anchor_time_sec, places=6
+        )
+
+        # Variable-tempo grid where prepending pad fast beats would flip global median:
+        # local-IBI tolerance guarantees pad_grid.anchor_time_sec == grid.anchor_time_sec
+        bt_var = np.array(
+            [0.0, 0.25, 0.5, 0.75, 1.75, 2.75, 3.75, 4.75], dtype=np.float64
+        )
+        grid_var = beat_grid.BeatGrid(
+            beat_times=bt_var,
+            downbeat_times=np.array([3.90], dtype=np.float64),
+            bpm=60.0,
+            tracker=beat_grid.TRACKER_BEAT_THIS,
+        )
+        trim_v, pad_v, g_var, _ = inference.compute_downbeat_phase_adjustment(
+            len(bt_var), grid_var
+        )
+        self.assertEqual((trim_v, pad_v), (0, 2))
+        self.assertAlmostEqual(g_var.anchor_time_sec, 3.90, places=6)
+        self.assertAlmostEqual(
+            g_var.anchor_time_sec, grid_var.anchor_time_sec, places=6
+        )
+
+        # Noisy db0 at idx 1 overturned by consensus phase 0 -> clean no-op
+        grid_ov0 = beat_grid.BeatGrid(
+            beat_times=bt_long,
+            downbeat_times=np.concatenate([[bt_long[1]], bt_long[4::4]]),
+            bpm=120.0,
+            tracker=beat_grid.TRACKER_BEAT_THIS,
+        )
+        trim_ov0, pad_ov0, g_ov0, _ = inference.compute_downbeat_phase_adjustment(
+            len(bt_long), grid_ov0
+        )
+        self.assertEqual((trim_ov0, pad_ov0), (0, 0))
+        self.assertIs(g_ov0, grid_ov0)
+
+        # All unmatched/non-finite downbeats (dom_phase is None) -> clean no-op
+        grid_bogus = beat_grid.BeatGrid(
+            beat_times=bt_long,
+            downbeat_times=np.array([np.nan, 999.0]),
+            bpm=120.0,
+            tracker=beat_grid.TRACKER_BEAT_THIS,
+        )
+        trim_b, pad_b, g_b, _ = inference.compute_downbeat_phase_adjustment(
+            len(bt_long), grid_bogus
+        )
+        self.assertEqual((trim_b, pad_b), (0, 0))
+        self.assertIs(g_b, grid_bogus)
+
+        # Truncated n_beats < grid.n_beats ignores tail DBs for phase vote, while
+        # preserving full consensus downbeats on trimmed/padded grids when rem != 0
+        grid_trunc = beat_grid.BeatGrid(
+            beat_times=bt_long,
+            downbeat_times=np.concatenate([[bt_long[0], bt_long[4]], bt_long[22::4]]),
+            bpm=120.0,
+            tracker=beat_grid.TRACKER_BEAT_THIS,
+        )
+        trim_tr, pad_tr, g_tr, _ = inference.compute_downbeat_phase_adjustment(
+            16, grid_trunc
+        )
+        self.assertEqual((trim_tr, pad_tr), (0, 0))
+        self.assertIs(g_tr, grid_trunc)
+
+        grid_trunc_nz = beat_grid.BeatGrid(
+            beat_times=bt_long,
+            downbeat_times=bt_long[2::4],
+            bpm=120.0,
+            tracker=beat_grid.TRACKER_BEAT_THIS,
+        )
+        trim_tz, pad_tz, g_tz, _ = inference.compute_downbeat_phase_adjustment(
+            16, grid_trunc_nz
+        )
+        self.assertEqual((trim_tz, pad_tz), (2, 0))
+        self.assertEqual(g_tz.downbeat_times.size, bt_long[2::4].size)
+        self.assertAlmostEqual(
+            g_tz.anchor_time_sec, grid_trunc_nz.anchor_time_sec, places=6
+        )
+
+        # Boundary tail DB closer to bt[n_beats] than bt[n_beats - 1] stays excluded
+        # from prefix voting (prefix-only bt[:20] would falsely match 19.33 to idx=19
+        # within 0.35s, giving phase 3 a 4th vote and overturning dom_phase 1 -> 3!)
+        bt_shift_tail = np.concatenate(
+            [
+                np.arange(0, 20, dtype=np.float64) * 1.0,
+                19.5 + np.arange(0, 20, dtype=np.float64) * 0.5,
+            ]
+        )
+        grid_bnd = beat_grid.BeatGrid(
+            beat_times=bt_shift_tail,
+            downbeat_times=np.array(
+                [5.0, 7.0, 11.0, 15.0, 19.33, 20.0, 22.0], dtype=np.float64
+            ),
+            bpm=60.0,
+            tracker=beat_grid.TRACKER_BEAT_THIS,
+        )
+        trim_bnd, pad_bnd, g_bnd, _ = inference.compute_downbeat_phase_adjustment(
+            20, grid_bnd
+        )
+        self.assertEqual((trim_bnd, pad_bnd), (0, 3))
+        self.assertAlmostEqual(g_bnd.anchor_time_sec, 5.0, places=6)
+        self.assertEqual(g_bnd.downbeat_times.size, 3)
+
         mdl = arch_families.build_arch_model(
             arch_families.ARCH_CONFORMER,
             d_model=16,

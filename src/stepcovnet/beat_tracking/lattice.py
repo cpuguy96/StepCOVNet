@@ -5,7 +5,12 @@ from __future__ import annotations
 import numpy as np
 
 from stepcovnet.beat_tracking import beat_grid as beat_grid_mod
-from stepcovnet.beat_tracking import lattice_core, lattice_halftime, onset_envelope
+from stepcovnet.beat_tracking import (
+    lattice_core,
+    lattice_halftime,
+    lattice_intro,
+    onset_envelope,
+)
 from stepcovnet.core import constants
 
 fold_ibi_to_bpm_range = lattice_core.fold_ibi_to_bpm_range
@@ -18,6 +23,7 @@ build_regularized_beat_grid = lattice_core.build_regularized_beat_grid
 maybe_double_halftime_from_onset_envelope = (
     lattice_halftime.maybe_double_halftime_from_onset_envelope
 )
+repair_chaotic_leading_intro = lattice_intro.repair_chaotic_leading_intro
 
 # Legacy private aliases preserved outside __all__ for existing callers/tests.
 _quarter_comb_stats = lattice_core.quarter_comb_stats
@@ -434,8 +440,9 @@ def snap_beats_to_onsets(
         step_ms: Grid search resolution in milliseconds (default ``0.5``).
         per_section: When True (default), snap each detected tempo section
             independently on variable-tempo tracks/medleys.
-        refine_tempo: When True (default), fix sub-BPM drift and half-time
-            octave errors via phase-coherent onset-envelope scoring before snapping.
+        refine_tempo: When True (default), fix sub-BPM drift, half-time octave
+            errors, and chaotic unregularized leading intros via phase-coherent
+            onset-envelope scoring before snapping.
 
     Returns:
         New :class:`BeatGrid` shifted onto audio attack transients.
@@ -455,6 +462,9 @@ def snap_beats_to_onsets(
         )
         beat_grid = lattice_halftime.maybe_double_halftime_from_onset_envelope(
             beat_grid, onset_env, env_times, y=y, sr=int(sr)
+        )
+        beat_grid = lattice_intro.repair_chaotic_leading_intro(
+            beat_grid, onset_env, env_times
         )
 
     max_shift_sec = float(max_shift_ms) / 1000.0
@@ -573,5 +583,6 @@ __all__ = [
     "build_regularized_beat_grid",
     "refine_constant_bpm_from_onset_envelope",
     "maybe_double_halftime_from_onset_envelope",
+    "repair_chaotic_leading_intro",
     "snap_beats_to_onsets",
 ]

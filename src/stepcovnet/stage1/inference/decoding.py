@@ -38,25 +38,33 @@ def compute_downbeat_phase_adjustment(
     """Compute downbeat bar-phase trim or left-pad counts and aligned BeatGrid."""
     if grid.downbeat_times.size == 0 or n_beats < 8 or grid.n_beats < n_beats:
         return 0, 0, grid, None
-    bt = grid.beat_times[:n_beats]
-    db0_idx = int(np.argmin(np.abs(bt - float(grid.downbeat_times[0]))))
-    rem = db0_idx % 4
+    full_db, full_idx = beat_grid_mod.match_downbeats_to_beats(
+        grid.beat_times, grid.downbeat_times
+    )
+    in_prefix = full_idx < n_beats
+    matched_idx = full_idx[in_prefix]
+    dom_phase = beat_grid_mod.dominant_phase_from_matched_indices(n_beats, matched_idx)
+    if dom_phase is None:
+        return 0, 0, grid, None
+    rem = int(dom_phase)
     if rem == 0:
         return 0, 0, grid, None
-    if 1 <= db0_idx <= 3 and n_beats - db0_idx >= 4:
+    first_idx = int(matched_idx[0])
+    consensus_db = full_db[np.mod(full_idx, 4) == dom_phase]
+    if dom_phase == (first_idx % 4) and 1 <= first_idx <= 3:
         trimmed_grid = beat_grid_mod.BeatGrid(
-            beat_times=grid.beat_times[db0_idx:],
-            downbeat_times=grid.downbeat_times,
+            beat_times=grid.beat_times[first_idx:],
+            downbeat_times=consensus_db,
             bpm=grid.bpm,
             tracker=grid.tracker,
         )
-        return db0_idx, 0, trimmed_grid, None
+        return first_idx, 0, trimmed_grid, None
     pad = 4 - rem
     ibi0 = max(float(grid.beat_times[1] - grid.beat_times[0]), 1e-3)
     pad_bt = float(grid.beat_times[0]) - np.arange(pad, 0, -1, dtype=np.float64) * ibi0
     pad_grid = beat_grid_mod.BeatGrid(
         beat_times=np.concatenate([pad_bt, grid.beat_times]),
-        downbeat_times=grid.downbeat_times,
+        downbeat_times=consensus_db,
         bpm=grid.bpm,
         tracker=grid.tracker,
     )
@@ -89,9 +97,9 @@ def align_inputs_to_downbeat_phase(
     whose Measure 1 Beat 0 is always a downbeat. When raw-audio beat tracking
     prepends ``1..3`` partial-measure lead-in beats before the first downbeat,
     trimming those leading beats aligns every ``level2``/``level3`` chunk to
-    true bar boundaries; when the first detected downbeat lies deeper in the
-    track (``db0_idx >= 4``), left-padding ``1..3`` silent beats aligns bar
-    phase without discarding early audio.
+    true bar boundaries; when the consensus downbeat lies deeper in the track
+    or overturns an early noisy intro downbeat, left-padding ``1..3`` silent
+    beats aligns bar phase without discarding early audio.
 
     Args:
         beat_mert: Beat-aligned MERT array of shape ``(n_beats, n_frames, D)``.

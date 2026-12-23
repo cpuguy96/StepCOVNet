@@ -10,7 +10,7 @@ import numpy as np
 import torch
 
 from stepcovnet.beat_tracking import beat_grid as beat_grid_mod
-from stepcovnet.beat_tracking import lattice
+from stepcovnet.beat_tracking import lattice, lattice_intro
 from stepcovnet.beat_tracking.beat_this import model as beat_this_model
 from stepcovnet.beat_tracking.regularize import backends, drift, lattice_fit
 
@@ -283,7 +283,11 @@ def _regularize_beat_grid_impl(
                 merged_beats_parts: list[np.ndarray] = []
                 merged_db_parts: list[np.ndarray] = []
                 any_section_regularized = False
+                prev_unregularized_chaotic = False
+                sec_min_inlier = min(0.75, float(min_inlier_fraction))
                 for s, e_idx in sections:
+                    sec_was_regularized = False
+                    sec_used_oct_fit = False
                     sec_bt = bt[s:e_idx]
                     sec_db = (
                         db_all[
@@ -299,7 +303,6 @@ def _regularize_beat_grid_impl(
                             bpm=beat_grid_mod.robust_bpm_from_beats(sec_bt),
                             tracker=beat_grid.tracker,
                         )
-                        sec_min_inlier = min(0.75, float(min_inlier_fraction))
                         sec_reg = _regularize_beat_grid_impl(
                             sec_grid,
                             inlier_tol_sec=inlier_tol_sec,
@@ -346,6 +349,8 @@ def _regularize_beat_grid_impl(
                                 ks_s = np.arange(k_lo, k_hi + 1, dtype=np.int64)
                                 sb = s_anc + ks_s.astype(np.float64) * s_ibi
                                 any_section_regularized = True
+                                sec_was_regularized = True
+                                sec_used_oct_fit = True
                                 if sec_db.size > 0:
                                     db_ks = np.rint((sec_db - s_anc) / s_ibi).astype(
                                         np.int64
@@ -375,6 +380,7 @@ def _regularize_beat_grid_impl(
                             if sb.size >= 2:
                                 if sec_reg is not sec_grid:
                                     any_section_regularized = True
+                                    sec_was_regularized = True
                                 if octave_aware and sec_reg.bpm > 250.0:
                                     sec_ibi = 60.0 / max(float(sec_reg.bpm), 1e-6)
                                     folded_ibi, folded_anchor = (
@@ -405,6 +411,8 @@ def _regularize_beat_grid_impl(
                                             + ks_f.astype(np.float64) * folded_ibi
                                         )
                                         any_section_regularized = True
+                                        sec_was_regularized = True
+                                        sec_used_oct_fit = True
                                         if sec_db.size > 0:
                                             db_kf = np.rint(
                                                 (sec_db - folded_anchor) / folded_ibi
@@ -441,6 +449,23 @@ def _regularize_beat_grid_impl(
                     else:
                         sb, sd = sec_bt, sec_db
 
+                    if (
+                        merged_beats_parts
+                        and prev_unregularized_chaotic
+                        and sec_was_regularized
+                        and not sec_used_oct_fit
+                    ):
+                        merged_beats_parts[-1], sb, sd = (
+                            lattice_intro.trim_chaotic_section_lead(
+                                merged_beats_parts[-1],
+                                sec_bt,
+                                sb,
+                                sd,
+                                tol_sec=float(inlier_tol_sec),
+                                min_inlier_fraction=sec_min_inlier,
+                            )
+                        )
+
                     if merged_beats_parts and sb.size > 0:
                         stitched_prev, sb = lattice_fit.stitch_piecewise_section_seam(
                             merged_beats_parts[-1],
@@ -458,6 +483,12 @@ def _regularize_beat_grid_impl(
                         sd = sd[sd >= min_t]
                     if sb.size > 0:
                         merged_beats_parts.append(sb)
+                        prev_unregularized_chaotic = (
+                            not sec_was_regularized
+                            and lattice_intro.is_chaotic_beat_section(sb)
+                        )
+                    else:
+                        prev_unregularized_chaotic = False
                     if sd.size > 0:
                         merged_db_parts.append(sd)
 

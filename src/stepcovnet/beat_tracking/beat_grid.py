@@ -364,6 +364,137 @@ def load_mono_audio_cached(
     return runtime.load_mono_audio_cached(audio_path, sr=int(sr), load_fn=librosa.load)
 
 
+_BEATS_PER_BAR: int = 4
+_MIN_DOMINANT_DB_VOTES: int = 4
+_DOMINANT_DB_RATIO: int = 2
+_DB_PHASE_MIN_TOL_SEC: float = 0.08
+_DB_PHASE_IBI_FRAC: float = 0.35
+_DB_PHASE_TOL_EPS_SEC: float = 1e-12
+
+
+def match_downbeats_to_beats(
+    beat_times: np.ndarray,
+    downbeat_times: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Return sorted finite downbeats and their matched nearest beat indices.
+
+    Matches every finite timestamp in ``downbeat_times`` to its nearest beat in
+    ``beat_times`` within the purely local tolerance
+    ``min(max(0.08, 0.35 * local_ibi), 0.5 * local_ibi) + 1e-12``, where
+    ``local_ibi`` is the smaller adjacent inter-beat interval at the matched
+    beat (or ``0.08 + 1e-12`` for a single-beat grid).
+
+    Args:
+        beat_times: 1-D strictly increasing finite beat timestamps in seconds.
+        downbeat_times: 1-D downbeat timestamps in seconds.
+
+    Returns:
+        Tuple ``(matched_db_times, matched_beat_indices)`` containing only
+        downbeats within tolerance, sorted by timestamp.
+    """
+    bt = np.asarray(beat_times, dtype=np.float64).reshape(-1)
+    db = np.asarray(downbeat_times, dtype=np.float64).reshape(-1)
+    empty_t = np.zeros(0, dtype=np.float64)
+    empty_i = np.zeros(0, dtype=np.intp)
+    if bt.size == 0 or db.size == 0 or not np.all(np.isfinite(bt)):
+        return empty_t, empty_i
+    diffs = np.diff(bt) if bt.size >= 2 else np.zeros(0, dtype=np.float64)
+    if diffs.size > 0 and not (
+        bool(np.all(np.isfinite(diffs))) and bool(np.all(diffs > 0.0))
+    ):
+        return empty_t, empty_i
+    db_fin = np.sort(db[np.isfinite(db)])
+    if db_fin.size == 0:
+        return empty_t, empty_i
+    ins = np.searchsorted(bt, db_fin)
+    right = np.minimum(ins, bt.size - 1)
+    left = np.maximum(ins - 1, 0)
+    use_right = np.abs(bt[right] - db_fin) < np.abs(bt[left] - db_fin)
+    nearest = np.where(use_right, right, left)
+    if diffs.size > 0:
+        left_d = diffs[np.maximum(nearest - 1, 0)]
+        right_d = diffs[np.minimum(nearest, diffs.size - 1)]
+        local_ibi = np.minimum(left_d, right_d)
+        local_tol = np.maximum(_DB_PHASE_MIN_TOL_SEC, _DB_PHASE_IBI_FRAC * local_ibi)
+        per_db_tol: float | np.ndarray = (
+            np.minimum(local_tol, 0.5 * local_ibi) + _DB_PHASE_TOL_EPS_SEC
+        )
+    else:
+        per_db_tol = _DB_PHASE_MIN_TOL_SEC + _DB_PHASE_TOL_EPS_SEC
+    keep = np.abs(bt[nearest] - db_fin) <= per_db_tol
+    return db_fin[keep], nearest[keep].astype(np.intp, copy=False)
+
+
+def dominant_phase_from_matched_indices(
+    n_beats: int,
+    matched_idx: np.ndarray,
+) -> int | None:
+    """Return consensus ``mod 4`` phase from pre-matched sorted beat indices.
+
+    Overturns the earliest matched downbeat's ``mod 4`` phase only when another
+    phase holds the unique mode with at least ``4`` distinct matched beat
+    indices and at least ``2x`` the earliest phase's count. Returns ``None``
+    when ``n_beats < 4``, ``matched_idx`` is empty, or no index lies in
+    ``[0, n_beats)``.
+
+    Args:
+        n_beats: Total number of beats in the grid.
+        matched_idx: 1-D integer sequence of matched beat indices ordered by
+            timestamp.
+
+    Raises:
+        TypeError: If ``matched_idx`` does not have an integer dtype.
+    """
+    arr = np.asarray(matched_idx).reshape(-1)
+    if not np.issubdtype(arr.dtype, np.integer):
+        raise TypeError(f"matched_idx must have integer dtype, got {arr.dtype}")
+    if n_beats < _BEATS_PER_BAR or arr.size == 0:
+        return None
+    valid = arr[(arr >= 0) & (arr < int(n_beats))].astype(np.intp, copy=False)
+    if valid.size == 0:
+        return None
+    db0_phase = int(valid[0]) % _BEATS_PER_BAR
+    uniq_matched = np.unique(valid)
+    votes = np.bincount(np.mod(uniq_matched, _BEATS_PER_BAR), minlength=_BEATS_PER_BAR)
+    best_phase = int(np.argmax(votes))
+    best_cnt = int(votes[best_phase])
+    db0_cnt = int(votes[db0_phase])
+    if (
+        best_phase != db0_phase
+        and best_cnt >= _MIN_DOMINANT_DB_VOTES
+        and best_cnt >= _DOMINANT_DB_RATIO * db0_cnt
+        and int(np.sum(votes == best_cnt)) == 1
+    ):
+        return best_phase
+    return db0_phase
+
+
+def dominant_downbeat_phase_idx(
+    beat_times: np.ndarray,
+    downbeat_times: np.ndarray,
+) -> int | None:
+    """Return consensus downbeat ``mod 4`` beat phase, guarding against noisy intros.
+
+    Matches finite downbeats via :func:`match_downbeats_to_beats` and counts
+    deduplicated beat-index votes across ``idx % 4``. Preserves the earliest
+    matched downbeat's phase unless another phase is the unique mode with
+    ``>= 4`` unique votes and ``>= 2x`` the earliest phase's vote count.
+
+    Args:
+        beat_times: 1-D sorted beat timestamps in seconds.
+        downbeat_times: 1-D downbeat timestamps in seconds.
+
+    Returns:
+        Winning phase in ``{0, 1, 2, 3}``, or ``None`` when no downbeats match
+        or ``beat_times`` has fewer than 4 beats.
+    """
+    bt = np.asarray(beat_times, dtype=np.float64).reshape(-1)
+    if bt.size < 4:
+        return None
+    _, matched = match_downbeats_to_beats(bt, downbeat_times)
+    return dominant_phase_from_matched_indices(int(bt.size), matched)
+
+
 @dataclasses.dataclass(frozen=True)
 class BeatGrid:
     """Estimated beat and downbeat timestamps for an audio track.
@@ -429,10 +560,18 @@ class BeatGrid:
 
     @property
     def anchor_time_sec(self) -> float:
-        """Measure-1 beat-0 timestamp in seconds (first downbeat if available)."""
-        if self.downbeat_times.size > 0:
-            return float(self.downbeat_times[0])
-        return float(self.beat_times[0])
+        """Measure-1 beat-0 timestamp in seconds (consensus downbeat phase)."""
+        matched_db, matched_idx = match_downbeats_to_beats(
+            self.beat_times, self.downbeat_times
+        )
+        if matched_db.size == 0:
+            return float(self.beat_times[0])
+        dom = dominant_phase_from_matched_indices(
+            int(self.beat_times.size), matched_idx
+        )
+        if dom is not None and (int(matched_idx[0]) % 4) != dom:
+            return float(matched_db[np.mod(matched_idx, 4) == dom][0])
+        return float(matched_db[0])
 
     @property
     def sm_offset_sec(self) -> float:
@@ -450,7 +589,7 @@ class BeatGrid:
         Uses piecewise-linear interpolation across ``self.beat_times`` and
         extrapolates linearly beyond the first/last beat using the boundary
         inter-beat interval. Beat ``0.0`` corresponds to ``anchor_time_sec``
-        (defaulting to :attr:`anchor_time_sec`, i.e., the first downbeat).
+        (defaulting to :attr:`anchor_time_sec`, the consensus downbeat anchor).
 
         Args:
             times: 1D array of timestamps in seconds.
@@ -646,5 +785,8 @@ __all__ = [
     "load_mono_audio_cached",
     "BeatGrid",
     "clean_beat_times",
+    "dominant_downbeat_phase_idx",
+    "dominant_phase_from_matched_indices",
+    "match_downbeats_to_beats",
     "robust_bpm_from_beats",
 ]
