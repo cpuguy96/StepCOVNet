@@ -901,3 +901,101 @@ def test_phase1_is_fully_cached_and_runner_skips_stage2_offload(
         run_name="s1",
     )
     assert len(sig1) == 32
+
+    # Verify multi-suite CUDA + selection_s1_slot_prob_gate > 0 moves onset_model back to CUDA
+    # after offloading arrow_model (and back to CPU in finally before restoring arrow_model).
+    slot_dir = tmp_path / "slot_gate_multi"
+    slot_sw_file = tmp_path / "slot_sw.json"
+    slot_sw_file.write_text(
+        json.dumps([{"selection_s1_slot_prob_gate": 0.4}]), encoding="utf-8"
+    )
+    with (
+        mock.patch.object(wsl_gpu, "bootstrap_gpu_script", autospec=True),
+        mock.patch.object(wsl_gpu, "guard_pytorch_gpu_job", autospec=True),
+        mock.patch.object(
+            runtime, "resolve_device", return_value=fake_cuda, autospec=True
+        ),
+        mock.patch.object(
+            pretrained, "resolve_onset_model_path", return_value="o.pt", autospec=True
+        ),
+        mock.patch.object(
+            pretrained, "resolve_arrow_model_path", return_value="a.pt", autospec=True
+        ),
+        mock.patch.object(
+            stage1_inference,
+            "load_onset_model_auto",
+            return_value=model,
+            autospec=True,
+        ),
+        mock.patch.object(
+            generator, "load_arrow_model_auto", return_value=model, autospec=True
+        ),
+        mock.patch.object(
+            e2e_eval, "load_e2e_song_groups", return_value=[song], autospec=True
+        ),
+        mock.patch.object(
+            stage_helpers, "set_arrow_model_device", return_value=True, autospec=True
+        ),
+        mock.patch.object(
+            stage_helpers, "set_onset_model_device", autospec=True
+        ) as mock_slot_onset,
+        mock.patch.object(watchdog, "release_cuda_stage_cache", autospec=True),
+        mock.patch.object(
+            stage1_inference,
+            "predict_itgpt_pack_from_audio",
+            side_effect=lambda *a, **kw: (
+                {p.name: np.array([0.5, 1.0, 1.5]) for p in kw["difficulties"]},
+                song.oracle_grid,
+            ),
+            autospec=True,
+        ),
+        mock.patch.object(
+            e2e_eval,
+            "evaluate_e2e_pipeline",
+            return_value=_fake_report("s1", modes=("oracle_onsets",)),
+            autospec=True,
+        ),
+        mock.patch.object(
+            e2e_eval,
+            "evaluate_e2e_decoding_sweep",
+            return_value=[_fake_report("s1_0", modes=("oracle_onsets",))],
+            autospec=True,
+        ),
+    ):
+        assert (
+            eval_cli_mod.main(
+                [
+                    "--suite_specs",
+                    "s1=idx1.json",
+                    "--suite_output_dir",
+                    str(slot_dir),
+                    "--modes",
+                    "oracle_onsets",
+                    "--cache_dir",
+                    "none",
+                    "--selection_s1_slot_prob_gate",
+                    "0.4",
+                ]
+            )
+            == 0
+        )
+        assert [c.args[1] for c in mock_slot_onset.call_args_list] == [fake_cuda, "cpu"]
+        mock_slot_onset.reset_mock()
+        assert (
+            eval_cli_mod.main(
+                [
+                    "--suite_specs",
+                    "s1=idx1.json",
+                    "--suite_output_dir",
+                    str(tmp_path / "slot_gate_sw"),
+                    "--sweep_config",
+                    str(slot_sw_file),
+                    "--modes",
+                    "oracle_onsets",
+                    "--cache_dir",
+                    "none",
+                ]
+            )
+            == 0
+        )
+        assert [c.args[1] for c in mock_slot_onset.call_args_list] == [fake_cuda, "cpu"]

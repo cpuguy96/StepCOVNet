@@ -669,6 +669,7 @@ def _evaluate_dataset_for_cli(
                 offloaded_s2 = stage_helpers.set_arrow_model_device(arrow_model, "cpu")
                 if offloaded_s2:
                     watchdog.release_cuda_stage_cache(device)
+                stage_helpers.set_onset_model_device(onset_model, device)
             slot_ctx = (
                 superbatch.slot_probs_scope(
                     _resolve_slot_probs_for_cli(
@@ -708,6 +709,9 @@ def _evaluate_dataset_for_cli(
                 )
         finally:
             if offloaded_s2:
+                if not restore_onset_device:
+                    stage_helpers.set_onset_model_device(onset_model, "cpu")
+                    watchdog.release_cuda_stage_cache(device)
                 stage_helpers.set_arrow_model_device(arrow_model, device)
         ranked_reports = sorted(
             reports,
@@ -731,6 +735,7 @@ def _evaluate_dataset_for_cli(
             offloaded_s2 = stage_helpers.set_arrow_model_device(arrow_model, "cpu")
             if offloaded_s2:
                 watchdog.release_cuda_stage_cache(device)
+            stage_helpers.set_onset_model_device(onset_model, device)
         slot_ctx = (
             superbatch.slot_probs_scope(
                 _resolve_slot_probs_for_cli(
@@ -801,6 +806,9 @@ def _evaluate_dataset_for_cli(
             )
     finally:
         if offloaded_s2:
+            if not restore_onset_device:
+                stage_helpers.set_onset_model_device(onset_model, "cpu")
+                watchdog.release_cuda_stage_cache(device)
             stage_helpers.set_arrow_model_device(arrow_model, device)
 
     _print_summary(report)

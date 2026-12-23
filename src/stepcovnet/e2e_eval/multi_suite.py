@@ -188,9 +188,22 @@ def compute_suite_run_signature(
         "arrow_meta_stacker_path": _path_stat_tag(arrow_meta_stacker_path),
         "selection_weight_int8": bool(selection_weight_int8),
         "decoding": (
-            [dataclasses.asdict(c) for c in sweep_cfgs]
+            [
+                {
+                    **dataclasses.asdict(c),
+                    "selection_kind_planner_path": _path_stat_tag(
+                        c.selection_kind_planner_path
+                    ),
+                }
+                for c in sweep_cfgs
+            ]
             if sweep_cfgs is not None
-            else dataclasses.asdict(decoding)
+            else {
+                **dataclasses.asdict(decoding),
+                "selection_kind_planner_path": _path_stat_tag(
+                    decoding.selection_kind_planner_path
+                ),
+            }
         ),
         "run_name": str(run_name),
     }

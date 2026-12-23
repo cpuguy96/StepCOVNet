@@ -498,11 +498,14 @@ def test_batched_fast_transition_penalty_validation_rejects_nan_neg_inf_bool() -
                 fast_jump_overlap_penalty=bad_arr,
             )
 
-    with pytest.raises(ValueError, match="fast_jack_penalty"):
-        superbatch_sweep.cand_decoding_overrides(
-            e2e_types.E2eDecodingConfig(selection_fast_jack_penalty=float("nan"))
-        )
-    with pytest.raises(ValueError, match="fast_jump_overlap_penalty"):
-        superbatch_sweep.cand_decoding_overrides(
-            e2e_types.E2eDecodingConfig(selection_fast_jump_overlap_penalty=-1.0)
-        )
+    for bad_scalar in (float("nan"), float("inf"), -1.0, True, False, np.bool_(True)):
+        with pytest.raises(ValueError, match="fast_jack_penalty"):
+            superbatch_sweep.cand_decoding_overrides(
+                e2e_types.E2eDecodingConfig(selection_fast_jack_penalty=bad_scalar)  # type: ignore[arg-type]
+            )
+        with pytest.raises(ValueError, match="fast_jump_overlap_penalty"):
+            superbatch_sweep.cand_decoding_overrides(
+                e2e_types.E2eDecodingConfig(
+                    selection_fast_jump_overlap_penalty=bad_scalar  # type: ignore[arg-type]
+                )
+            )
