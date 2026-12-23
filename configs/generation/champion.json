@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
   "name": "champion",
-  "version": "2026.12.22-s2a-linear-tw30",
-  "description": "EXP-20261222-06 strict 5/5 suite champion: 44.1 kHz full-bandwidth 3-family Stage-1 + Clean MultiGenre 8m Stage-2 kind-calibrated MetaStacker + Stage-2A linear pool hybrid (w=0.50, b=0.15, alpha=4.8, he=1.0, T=0.30, tw=3.0; AllPAD 0.9168, OOD Cute 0.9138, OOD Sweet3 0.9188, Blind MG OOD 0.8878).",
+  "version": "2026.12.23-tr100-fj050-ms140",
+  "description": "EXP-20261223-01 strict 4/4 canonical sweep champion: 44.1 kHz 3-family Stage-1 + Clean MultiGenre 8m Stage-2 MetaStacker + Stage-2A linear pool + Klein-4 trill guard & un-crushed fast transitions (fj=0.50, fjo=0.50, ms=140, tr=1.00; AllPAD 0.9167, OOD Cute 0.9136, OOD Sweet3 0.9185, Blind MG OOD 0.8878).",
   "stage1": {
     "models": [
       {
@@ -121,9 +121,11 @@
       "selection_crossover_penalty": 0.0,
       "selection_doublestep_penalty": 3.0,
       "selection_extreme_twist_penalty": 3.0,
-      "selection_fast_jack_penalty": 1.5,
-      "selection_fast_jump_overlap_penalty": 2.0,
+      "selection_fast_jack_max_ms": 140.0,
+      "selection_fast_jack_penalty": 0.5,
+      "selection_fast_jump_overlap_penalty": 0.5,
       "selection_stream_jump_damping": 0.5,
+      "selection_trill_penalty": 1.0,
       "selection_greedy": false,
       "selection_hold_bias": 0.0,
       "selection_hold_lookahead": 0,

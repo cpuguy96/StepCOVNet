@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
   "name": "fast",
-  "version": "2026.12.22-s2a-linear-tw30",
-  "description": "Fast 1m+1m HoldAct + Phase 3 Aleatoric KD JumpDrop + Stage-2A linear pool (w=0.50, alpha=4.8, T=0.30, tw=3.0) preset — strict 5/5 sweep (AllPAD 0.9125, OOD Cute 0.9116, OOD Sweet3 0.9117, Blind MG OOD 0.8851).",
+  "version": "2026.12.23-tr100-fj050-ms140",
+  "description": "EXP-20261223-01 strict 4/4 canonical sweep fast preset: 1m+1m HoldAct + Phase 3 Aleatoric KD JumpDrop + Stage-2A linear pool + Klein-4 trill guard & un-crushed fast transitions (fj=0.50, fjo=0.50, ms=140, tr=1.00; AllPAD 0.9122, OOD Cute 0.9119, OOD Sweet3 0.9113, Blind MG OOD 0.8852).",
   "stage1": {
     "models": [
       {
@@ -45,9 +45,11 @@
       "selection_crossover_penalty": 0.15,
       "selection_crossover_deadband": 0.0,
       "selection_doublestep_penalty": 3.0,
-      "selection_fast_jack_penalty": 1.5,
-      "selection_fast_jump_overlap_penalty": 2.0,
+      "selection_fast_jack_max_ms": 140.0,
+      "selection_fast_jack_penalty": 0.5,
+      "selection_fast_jump_overlap_penalty": 0.5,
       "selection_stream_jump_damping": 0.5,
+      "selection_trill_penalty": 1.0,
       "selection_extreme_twist_penalty": 3.0,
       "selection_kind_planner_path": "models/release/stage2a/stage2a_bi_conformer_muq_s42/best_ema.pt",
       "selection_kind_planner_pool_mode": "linear",

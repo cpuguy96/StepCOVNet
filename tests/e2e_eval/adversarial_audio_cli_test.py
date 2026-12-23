@@ -55,8 +55,10 @@ def test_adversarial_audio_cli_dry_run_outputs_and_fail_on_warn(
     champ = presets.load_preset("champion")
     dec = adversarial_audio_cli.build_preset_decoding_config(champ, seed=3)
     assert dec.seed == 3
-    assert dec.selection_fast_jack_penalty == pytest.approx(1.5)
-    assert dec.selection_fast_jump_overlap_penalty == pytest.approx(2.0)
+    assert dec.selection_fast_jack_penalty == pytest.approx(0.5)
+    assert dec.selection_fast_jump_overlap_penalty == pytest.approx(0.5)
+    assert dec.selection_fast_jack_max_ms == pytest.approx(140.0)
+    assert dec.selection_trill_penalty == pytest.approx(1.0)
 
     warn_rep = {
         "schema_version": 1,

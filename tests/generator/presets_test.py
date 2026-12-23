@@ -74,7 +74,15 @@ class PresetsManifestTest(unittest.TestCase):
         self.assertEqual(len(fast.stage2.models), 1)
         self.assertIsNone(fast.stage2.meta_stacker_path)
         for preset in (champ, fast):
-            self.assertEqual(preset.version, "2026.12.22-s2a-linear-tw30")
+            self.assertEqual(preset.version, "2026.12.23-tr100-fj050-ms140")
+            self.assertEqual(preset.stage2.decoding["selection_fast_jack_penalty"], 0.5)
+            self.assertEqual(
+                preset.stage2.decoding["selection_fast_jump_overlap_penalty"], 0.5
+            )
+            self.assertEqual(
+                preset.stage2.decoding["selection_fast_jack_max_ms"], 140.0
+            )
+            self.assertEqual(preset.stage2.decoding["selection_trill_penalty"], 1.0)
             self.assertEqual(
                 preset.stage2.kind_planner_sha256,
                 "e29e7890a315ff22d064859c5c901b0e4183e36479e0f303e59594e9a887b6dd",
