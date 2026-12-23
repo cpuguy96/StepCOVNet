@@ -340,7 +340,11 @@ on_signal() {
       echo "$LOG_OFFSET" > "$OFFSET_FILE" 2>/dev/null || true
     fi
     STOPPED="1"
-    echo "[colab-remote] Detached on signal; remote training continues on '${SESSION}'. Re-attach with --attach." >&2
+    if [[ -n "$COLAB_STATE_CONFIG" ]]; then
+      echo "[colab-remote] Detached on signal; remote training continues on '${SESSION}'. Re-attach with --attach --state-config ${COLAB_STATE_CONFIG}." >&2
+    else
+      echo "[colab-remote] Detached on signal; remote training continues on '${SESSION}'. Re-attach with --attach." >&2
+    fi
     exit 143
   fi
   exit 143
@@ -878,17 +882,44 @@ if specs:
         return now
 
     def _download_range(url: str, start: int, end: int) -> tuple[int, bytes]:
-        req = urllib.request.Request(
-            url,
-            headers={
-                "Authorization": f"Bearer {token}",
-                "Range": f"bytes={start}-{end}",
-            },
-        )
-        with urllib.request.urlopen(req) as resp:
-            if getattr(resp, "status", 206) != 206:
-                raise RuntimeError(f"Expected HTTP 206 for Range request, got {getattr(resp, 'status', None)}")
-            return start, resp.read()
+        expected = end - start + 1
+        last_err: Exception | None = None
+        for attempt in range(4):
+            try:
+                req = urllib.request.Request(
+                    url,
+                    headers={
+                        "Authorization": f"Bearer {token}",
+                        "Range": f"bytes={start}-{end}",
+                    },
+                )
+                with urllib.request.urlopen(req, timeout=60) as resp:
+                    if getattr(resp, "status", 206) != 206:
+                        raise RuntimeError(
+                            f"Expected HTTP 206 for Range request, got {getattr(resp, 'status', None)}"
+                        )
+                    data = resp.read()
+                if len(data) != expected:
+                    raise RuntimeError(
+                        f"Short Range read for {start}-{end}: got {len(data)} of {expected} bytes"
+                    )
+                return start, data
+            except urllib.error.HTTPError as exc:
+                if 400 <= exc.code < 500 and exc.code != 429:
+                    raise
+                last_err = exc
+            except Exception as exc:
+                last_err = exc
+            if attempt < 3:
+                wait_s = 2 * (attempt + 1)
+                print(
+                    f"[remote]   ... range {start}-{end} retry {attempt + 1}/3 after {type(last_err).__name__}: {last_err}",
+                    flush=True,
+                )
+                time.sleep(wait_s)
+        raise RuntimeError(
+            f"Range {start}-{end} failed after 4 attempts: {last_err}"
+        ) from last_err
 
     def _stream_single_to_tar(
         url: str, tar_proc: subprocess.Popen[bytes], name: str = "", size: int = -1
@@ -898,7 +929,7 @@ if specs:
         total = 0
         t_start = time.monotonic()
         last_log = t_start
-        with urllib.request.urlopen(req) as resp:
+        with urllib.request.urlopen(req, timeout=120) as resp:
             while True:
                 chunk = resp.read(4 * 1024 * 1024)
                 if not chunk:
@@ -906,6 +937,10 @@ if specs:
                 tar_proc.stdin.write(chunk)
                 total += len(chunk)
                 last_log = _maybe_log_stream_progress(name, total, size, t_start, last_log)
+        if size >= 0 and total != size:
+            raise RuntimeError(
+                f"Short stream read for {name or url}: got {total} of {size} bytes"
+            )
         return total
 
     def _stream_range_to_tar(
@@ -945,10 +980,38 @@ if specs:
 
     def _fetch_small_bytes(item: dict[str, object]) -> bytes:
         fid = str(item["id"])
+        name = str(item.get("name", fid))
+        expected = int(item.get("size", -1))
         url = f"https://www.googleapis.com/drive/v3/files/{fid}?alt=media"
-        req = urllib.request.Request(url, headers={"Authorization": f"Bearer {token}"})
-        with urllib.request.urlopen(req) as resp:
-            return resp.read()
+        last_err: Exception | None = None
+        for attempt in range(4):
+            try:
+                req = urllib.request.Request(
+                    url, headers={"Authorization": f"Bearer {token}"}
+                )
+                with urllib.request.urlopen(req, timeout=60) as resp:
+                    data = resp.read()
+                if expected >= 0 and len(data) != expected:
+                    raise RuntimeError(
+                        f"Short read for {name}: got {len(data)} of {expected} bytes"
+                    )
+                return data
+            except urllib.error.HTTPError as exc:
+                if 400 <= exc.code < 500 and exc.code != 429:
+                    raise
+                last_err = exc
+            except Exception as exc:
+                last_err = exc
+            if attempt < 3:
+                wait_s = 2 * (attempt + 1)
+                print(
+                    f"[remote]   ... fetch {name} retry {attempt + 1}/3 after {type(last_err).__name__}: {last_err}",
+                    flush=True,
+                )
+                time.sleep(wait_s)
+        raise RuntimeError(
+            f"Fetch {name} ({fid}) failed after 4 attempts: {last_err}"
+        ) from last_err
 
     def _archive_sig(item: dict[str, object]) -> str:
         fid = str(item.get("id", ""))
@@ -1266,6 +1329,14 @@ else
 fi
 REMOTE_RUNNING="1"
 else
+  if [[ -z "$COLAB_STATE_CONFIG" ]]; then
+    ATTACH_STATUS="$(timeout --kill-after=5 15 "$COLAB" "${COLAB_GLOBAL[@]}" status -s "$SESSION" 2>&1 || true)"
+    if [[ "$ATTACH_STATUS" == *"not found"* || "$ATTACH_STATUS" == *"No active sessions"* ]]; then
+      STOPPED="1"
+      echo "[colab-remote] ERROR: Session '${SESSION}' not found in default colab state config (did you omit '--state-config /tmp/colab_exp_<name>.json'?)." >&2
+      exit 2
+    fi
+  fi
   echo "[colab-remote] Attaching to running job '${RUN_NAME}' on session '${SESSION}'..."
   REMOTE_RUNNING="1"
 fi
@@ -1363,7 +1434,11 @@ while true; do
     if (( NOW_TS - SCRIPT_START_TS >= MAX_POLL_SECONDS )); then
       echo "$LOG_OFFSET" > "$OFFSET_FILE"
       STOPPED="1"
-      echo "[colab-remote] Wall window (${MAX_POLL_SECONDS}s) elapsed; training still running on '${SESSION}'. Re-attach with --attach."
+      if [[ -n "$COLAB_STATE_CONFIG" ]]; then
+        echo "[colab-remote] Wall window (${MAX_POLL_SECONDS}s) elapsed; training still running on '${SESSION}'. Re-attach with --attach --state-config ${COLAB_STATE_CONFIG}."
+      else
+        echo "[colab-remote] Wall window (${MAX_POLL_SECONDS}s) elapsed; training still running on '${SESSION}'. Re-attach with --attach."
+      fi
       exit 75
     fi
   fi
@@ -1518,7 +1593,7 @@ list_req = urllib.request.Request(
     f"https://www.googleapis.com/drive/v3/files?q={q}&fields=files(id,name)&pageSize=1000",
     headers={"Authorization": f"Bearer {token}"},
 )
-with urllib.request.urlopen(list_req) as resp:
+with urllib.request.urlopen(list_req, timeout=60) as resp:
     existing = {f["name"]: f["id"] for f in json.loads(resp.read().decode()).get("files", [])}
 
 CHUNK = 32 * 1024 * 1024
@@ -1546,12 +1621,12 @@ def _upload_one(path: pathlib.Path) -> None:
             "X-Upload-Content-Length": str(size),
         },
     )
-    with urllib.request.urlopen(init_req) as resp:
+    with urllib.request.urlopen(init_req, timeout=60) as resp:
         session_uri = resp.headers["Location"]
 
     if size == 0:
         put_req = urllib.request.Request(session_uri, data=b"", method="PUT", headers={"Content-Length": "0"})
-        with urllib.request.urlopen(put_req):
+        with urllib.request.urlopen(put_req, timeout=60):
             pass
     else:
         with path.open("rb") as f:
@@ -1569,7 +1644,7 @@ def _upload_one(path: pathlib.Path) -> None:
                     },
                 )
                 try:
-                    with urllib.request.urlopen(put_req):
+                    with urllib.request.urlopen(put_req, timeout=120):
                         pass
                 except urllib.error.HTTPError as exc:
                     if exc.code != 308:

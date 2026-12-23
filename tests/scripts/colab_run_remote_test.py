@@ -1757,3 +1757,102 @@ class ColabRunRemoteTests(unittest.TestCase):
             self.assertEqual(proc_tpu.returncode, 1, msg=proc_tpu.stderr)
             self.assertNotIn("variant=GPU", proc_tpu.stderr)
             self.assertNotIn("variant=TPU pool", proc_tpu.stderr)
+
+    def test_all_drive_urlopen_calls_have_explicit_timeout(self) -> None:
+        """AST-verify every embedded urlopen() sets timeout= and short-read guards exist."""
+        import ast
+        import re
+
+        text = _SCRIPT_PATH.read_text(encoding="utf-8")
+        blocks = re.findall(r"<<'PYEOF'[^\n]*\n(.*?)\nPYEOF", text, flags=re.DOTALL)
+        self.assertEqual(len(blocks), len(re.findall(r"<<'PYEOF'", text)))
+        self.assertGreaterEqual(len(blocks), 13)
+        urlopen_calls = 0
+        for idx, block in enumerate(blocks):
+            tree = ast.parse(block, filename=f"colab_run_remote.sh:PYEOF#{idx}")
+            for node in ast.walk(tree):
+                if not isinstance(node, ast.Call):
+                    continue
+                func = node.func
+                is_urlopen = (isinstance(func, ast.Name) and func.id == "urlopen") or (
+                    isinstance(func, ast.Attribute) and func.attr == "urlopen"
+                )
+                if not is_urlopen:
+                    continue
+                urlopen_calls += 1
+                timeout_kw = next(
+                    (kw for kw in node.keywords if kw.arg == "timeout"), None
+                )
+                self.assertIsNotNone(
+                    timeout_kw,
+                    msg=f"Missing timeout= in PYEOF#{idx} line {node.lineno}",
+                )
+                assert timeout_kw is not None
+                self.assertFalse(
+                    isinstance(timeout_kw.value, ast.Constant)
+                    and timeout_kw.value.value is None,
+                    msg=f"timeout=None in PYEOF#{idx} line {node.lineno}",
+                )
+        self.assertGreaterEqual(urlopen_calls, 7)
+        self.assertIn("Short Range read for", text)
+        self.assertIn("Short stream read for", text)
+        self.assertIn("Short read for", text)
+
+    @unittest.skipIf(
+        sys.platform == "win32"
+        or shutil.which("bash") is None
+        or shutil.which("timeout") is None,
+        "POSIX bash and timeout required",
+    )
+    def test_attach_fails_fast_when_session_missing_in_default_state_config(
+        self,
+    ) -> None:
+        """Fail fast with --state-config hint without invoking colab stop."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = pathlib.Path(tmpdir)
+            bin_dir = tmp / "bin"
+            bin_dir.mkdir()
+            calls_log = tmp / "colab_calls.txt"
+            _write_executable(
+                bin_dir / "colab",
+                "#!/usr/bin/env bash\n"
+                "while [[ $# -gt 0 ]]; do\n"
+                '  case "$1" in\n'
+                "    --auth|--config) shift 2 ;;\n"
+                "    *) break ;;\n"
+                "  esac\n"
+                "done\n"
+                'echo "$*" >> "$TEST_COLAB_CALLS"\n'
+                'case "${1:-}" in\n'
+                '  status) echo "${TEST_STATUS_MSG:-Session not found}"; exit 1 ;;\n'
+                "  *) exit 0 ;;\n"
+                "esac\n",
+            )
+            _write_executable(bin_dir / "rclone", "#!/usr/bin/env bash\nexit 0\n")
+            for status_msg in ("Session not found", "No active sessions."):
+                calls_log.write_text("", encoding="utf-8")
+                env = os.environ.copy()
+                env["PATH"] = f"{bin_dir}:{env.get('PATH', '')}"
+                env["TEST_COLAB_CALLS"] = str(calls_log)
+                env["TEST_STATUS_MSG"] = status_msg
+                proc = subprocess.run(
+                    [
+                        "bash",
+                        str(_SCRIPT_PATH),
+                        "--session",
+                        "test-missing-attach",
+                        "--run-name",
+                        "test-run",
+                        "--attach",
+                    ],
+                    cwd=_REPO_ROOT,
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertEqual(proc.returncode, 2, msg=proc.stderr)
+                self.assertIn("--state-config", proc.stderr)
+                self.assertNotIn("Stopping session", proc.stdout)
+                calls = calls_log.read_text(encoding="utf-8").splitlines()
+                self.assertEqual(calls, ["status -s test-missing-attach"])
