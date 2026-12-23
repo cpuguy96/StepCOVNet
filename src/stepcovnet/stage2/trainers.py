@@ -22,6 +22,7 @@ from stepcovnet.stage2 import (
     models,
     scheduled_sampling,
 )
+from stepcovnet.stage2.datasets import aux_disk_cache
 from stepcovnet.stage2.trainers_eval import (
     EpochEvalState,
     run_epoch_validation_and_checkpoints,
@@ -63,6 +64,24 @@ _compute_rdrop_tail_impl = compute_rdrop_tail
 _K4BatchMirror = K4BatchMirror
 _forward_step_loss = forward_step_loss
 _resolve_train_valid_mask = resolve_train_valid_mask
+
+
+_POST_EP1_REWARM_DATA_FRAC = 0.15
+
+
+def _maybe_rewarm_post_ep1_mmap(epoch: int, data_s: float, gpu_s: float) -> None:
+    """Trigger one-shot mmap page-cache rewarm after a data-stalled Epoch 1."""
+    if (epoch + 1) != 1:
+        return
+    if (data_s / max(data_s + gpu_s, 1e-6)) <= _POST_EP1_REWARM_DATA_FRAC:
+        return
+    rewarmed = aux_disk_cache.rewarm_active_pooled_mmap_if_needed()
+    if rewarmed:
+        names = ", ".join(p.name for p in rewarmed)
+        print(
+            f"[selection_aux] post-ep1 mmap page-cache rewarm started ({names})",
+            flush=True,
+        )
 
 
 def train_selection(
@@ -721,6 +740,7 @@ def train_selection(
                 warned_flags=perf_warned,
             ):
                 print(perf_msg, flush=True)
+            _maybe_rewarm_post_ep1_mmap(epoch, data_s, gpu_s)
 
             should_save_resume = (
                 ((epoch + 1) % max(1, int(run_cfg.save_resume_every_epochs)) == 0)

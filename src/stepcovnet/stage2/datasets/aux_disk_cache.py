@@ -40,6 +40,9 @@ _DISABLE_ENV_VALUES = frozenset({"0", "false", "no", "off", "disable", "disabled
 _ENABLE_ENV_VALUES = frozenset(
     {"1", "true", "yes", "on", "enable", "enabled", "always"}
 )
+_ACTIVE_MMAP_LOCK = threading.Lock()
+_ACTIVE_POOLED_MMAPS: dict[pathlib.Path, int] = {}
+_ACTIVE_PREWARM_THREADS: dict[pathlib.Path, threading.Thread] = {}
 
 _atomic_write = _core._atomic_write
 _candidate_source_roots = _core._candidate_source_roots
@@ -162,6 +165,7 @@ def _spawn_mmap_page_cache_prewarm(
 
     Overlaps sequential disk reads with XLA/TorchInductor compilation without
     allocating anonymous heap (uses a single reusable 8 MiB ``bytearray``).
+    Deduplicates concurrent scans per resolved path.
 
     Args:
         pooled_path: Path to the validated ``.pooled.npy`` cache file.
@@ -169,26 +173,66 @@ def _spawn_mmap_page_cache_prewarm(
         avail_bytes: Available host RAM in bytes, or ``None`` if unavailable.
 
     Returns:
-        Started daemon thread, or ``None`` if prewarming was skipped.
+        Started daemon thread, or ``None`` if skipped or already running.
     """
     if not _should_prewarm_mmap_page_cache(
         size_bytes=size_bytes, avail_bytes=avail_bytes
     ):
         return None
+    resolved = pooled_path.resolve()
 
     def _reader() -> None:
         buf = bytearray(_POOLED_MMAP_PREWARM_CHUNK_BYTES)
-        with contextlib.suppress(OSError), pooled_path.open("rb") as handle:
+        with contextlib.suppress(OSError), resolved.open("rb") as handle:
             while handle.readinto(buf):
                 pass
 
-    thread = threading.Thread(
-        target=_reader,
-        name="pooled-mmap-prewarm",
-        daemon=True,
-    )
-    thread.start()
+    with _ACTIVE_MMAP_LOCK:
+        existing = _ACTIVE_PREWARM_THREADS.get(resolved)
+        if existing is not None and existing.is_alive():
+            return None
+        thread = threading.Thread(
+            target=_reader,
+            name="pooled-mmap-prewarm",
+            daemon=True,
+        )
+        _ACTIVE_PREWARM_THREADS[resolved] = thread
+        thread.start()
     return thread
+
+
+def rewarm_active_pooled_mmap_if_needed(
+    *,
+    avail_bytes: int | None = None,
+) -> list[pathlib.Path]:
+    """Re-run sequential page-cache warming for active mmap'd ``.pooled.npy`` files.
+
+    Designed to recover from Ep-1 XLA/Inductor compilation evicting mmap pages
+    from Linux page cache. Deduplicates concurrent scans per resolved path.
+
+    Args:
+        avail_bytes: Optional available host RAM override in bytes.
+
+    Returns:
+        List of resolved ``.pooled.npy`` paths for which a rewarm thread started.
+    """
+    with _ACTIVE_MMAP_LOCK:
+        items = list(_ACTIVE_POOLED_MMAPS.items())
+    eff_avail = _available_ram_bytes() if avail_bytes is None else avail_bytes
+    started: list[pathlib.Path] = []
+    for path, size_bytes in items:
+        if not path.is_file():
+            continue
+        if (
+            _spawn_mmap_page_cache_prewarm(
+                path,
+                size_bytes=size_bytes,
+                avail_bytes=eff_avail,
+            )
+            is not None
+        ):
+            started.append(path)
+    return started
 
 
 def _should_mmap_pooled(
@@ -346,15 +390,18 @@ def _load_pooled_bundle(
         dropped_page_cache = _advise_dontneed(pooled_path)
         if size_bytes >= _POOLED_MMAP_MIN_BYTES:
             _malloc_trim()
-    elif allow_prewarm:
-        prewarm_started = (
-            _spawn_mmap_page_cache_prewarm(
-                pooled_path,
-                size_bytes=size_bytes,
-                avail_bytes=avail_before,
+    else:
+        with _ACTIVE_MMAP_LOCK:
+            _ACTIVE_POOLED_MMAPS[pooled_path.resolve()] = size_bytes
+        if allow_prewarm:
+            prewarm_started = (
+                _spawn_mmap_page_cache_prewarm(
+                    pooled_path,
+                    size_bytes=size_bytes,
+                    avail_bytes=avail_before,
+                )
+                is not None
             )
-            is not None
-        )
     if size_bytes >= _POOLED_RAM_LOG_MIN_BYTES:
         avail_str = (
             f"{avail_before / float(1024**3):.2f}GiB"
@@ -577,6 +624,7 @@ __all__ = [
     "POOLED_RAM_HEADROOM_GIB_ENV_VAR",
     "build_cache_key",
     "resolve_cache_dir",
+    "rewarm_active_pooled_mmap_if_needed",
     "save_cached_aux",
     "try_load_cached_aux",
 ]

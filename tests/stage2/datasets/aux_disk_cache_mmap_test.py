@@ -1286,3 +1286,87 @@ def test_save_cached_aux_prunes_stale_bundles_and_honors_xdg_cache_home(
     assert tracked_bytes == disk_cache.measure_dir_bytes(
         fail_dir, suffixes=(".core.npz", ".pooled.npy")
     )
+
+
+def test_rewarm_active_pooled_mmap_dedup_and_guards(
+    tmp_path: pathlib.Path,
+) -> None:
+    import threading
+
+    ch = _make_chart(8)
+    pooled_arr = ch._ddcl_mert_pooled_cache[1]  # type: ignore[index]
+    pooled_path = tmp_path / "ep1.pooled.npy"
+    np.save(pooled_path, pooled_arr)
+    resolved = pooled_path.resolve()
+    missing_path = tmp_path / "deleted.pooled.npy"
+    ds_cfg = config.SelectionDatasetConfig(
+        training_index_path="unused.json",
+        data_root="unused",
+        audio_feature_type="mert",
+        audio_radius=2,
+        audio_cache_dtype="float16",
+    )
+    saved_mmaps = dict(aux_disk_cache._ACTIVE_POOLED_MMAPS)
+    saved_threads = dict(aux_disk_cache._ACTIVE_PREWARM_THREADS)
+    aux_disk_cache._ACTIVE_POOLED_MMAPS.clear()
+    aux_disk_cache._ACTIVE_PREWARM_THREADS.clear()
+    gate = threading.Event()
+    blocker: threading.Thread | None = None
+    try:
+        # Real mmap load registers resolved path even when allow_prewarm=False.
+        assert (
+            aux_disk_cache._load_pooled_bundle(
+                pooled_path,
+                [ch],
+                ds_cfg,
+                force_mmap=True,
+                allow_prewarm=False,
+            )
+            is True
+        )
+        assert resolved in aux_disk_cache._ACTIVE_POOLED_MMAPS
+        aux_disk_cache._ACTIVE_POOLED_MMAPS[missing_path] = 4096
+
+        # Disabled env skips spawning cleanly.
+        with mock.patch.dict(
+            os.environ, {aux_disk_cache.POOLED_MMAP_PREWARM_ENV_VAR: "0"}
+        ):
+            assert aux_disk_cache.rewarm_active_pooled_mmap_if_needed() == []
+
+        # Live thread deduplicates concurrent rewarm for the same path.
+        blocker = threading.Thread(target=gate.wait, daemon=True)
+        blocker.start()
+        aux_disk_cache._ACTIVE_PREWARM_THREADS[resolved] = blocker
+        with mock.patch.dict(
+            os.environ, {aux_disk_cache.POOLED_MMAP_PREWARM_ENV_VAR: "1"}
+        ):
+            assert (
+                aux_disk_cache.rewarm_active_pooled_mmap_if_needed(
+                    avail_bytes=42 * _GIB
+                )
+                == []
+            )
+        gate.set()
+        blocker.join(timeout=5.0)
+        assert not blocker.is_alive()
+
+        # Once prior thread finishes, rewarm runs a fresh sequential scan.
+        with mock.patch.dict(
+            os.environ, {aux_disk_cache.POOLED_MMAP_PREWARM_ENV_VAR: "1"}
+        ):
+            started = aux_disk_cache.rewarm_active_pooled_mmap_if_needed(
+                avail_bytes=42 * _GIB
+            )
+        assert started == [resolved]
+        rewarm_thread = aux_disk_cache._ACTIVE_PREWARM_THREADS[resolved]
+        rewarm_thread.join(timeout=5.0)
+        assert not rewarm_thread.is_alive()
+    finally:
+        gate.set()
+        if blocker is not None:
+            blocker.join(timeout=5.0)
+        ch._ddcl_mert_pooled_cache = None
+        aux_disk_cache._ACTIVE_POOLED_MMAPS.clear()
+        aux_disk_cache._ACTIVE_POOLED_MMAPS.update(saved_mmaps)
+        aux_disk_cache._ACTIVE_PREWARM_THREADS.clear()
+        aux_disk_cache._ACTIVE_PREWARM_THREADS.update(saved_threads)

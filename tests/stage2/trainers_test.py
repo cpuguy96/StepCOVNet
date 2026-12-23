@@ -580,3 +580,60 @@ def test_trainers_3d_motif_dropout_and_scaler_and_tpu_cast_paths(
             ]
             == 1
         )
+
+
+def test_maybe_rewarm_post_ep1_mmap_triggers_only_on_stalled_ep1(
+    tmp_path: pathlib.Path,
+    capsys: object,
+) -> None:
+    import os
+
+    from stepcovnet.stage2.datasets import aux_disk_cache
+
+    ch = _tiny_chart(8)
+    pooled_arr = np.full((8, 2, 4), 1.0, dtype=np.float16)
+    pooled_path = tmp_path / "stalled.pooled.npy"
+    np.save(pooled_path, pooled_arr)
+    resolved = pooled_path.resolve()
+    ds_cfg = config.SelectionDatasetConfig(
+        training_index_path="unused.json",
+        data_root="unused",
+        audio_feature_type="mert",
+        audio_radius=2,
+        audio_cache_dtype="float16",
+    )
+    saved_mmaps = dict(aux_disk_cache._ACTIVE_POOLED_MMAPS)
+    saved_threads = dict(aux_disk_cache._ACTIVE_PREWARM_THREADS)
+    aux_disk_cache._ACTIVE_POOLED_MMAPS.clear()
+    aux_disk_cache._ACTIVE_PREWARM_THREADS.clear()
+    try:
+        # Ep 2 or low data stall -> no-op.
+        trainers._maybe_rewarm_post_ep1_mmap(epoch=1, data_s=10.0, gpu_s=1.0)
+        trainers._maybe_rewarm_post_ep1_mmap(epoch=0, data_s=0.1, gpu_s=10.0)
+        # Stalled Ep 1 with no active mmap -> silent no-op.
+        trainers._maybe_rewarm_post_ep1_mmap(epoch=0, data_s=5.0, gpu_s=5.0)
+        assert capsys.readouterr().out == ""  # type: ignore[attr-defined]
+
+        # Stalled Ep 1 with active mmap -> spawns rewarm and logs filename.
+        assert aux_disk_cache._load_pooled_bundle(
+            pooled_path,
+            [ch],
+            ds_cfg,
+            force_mmap=True,
+            allow_prewarm=False,
+        )
+        with mock.patch.dict(
+            os.environ, {aux_disk_cache.POOLED_MMAP_PREWARM_ENV_VAR: "1"}
+        ):
+            trainers._maybe_rewarm_post_ep1_mmap(epoch=0, data_s=5.0, gpu_s=5.0)
+        thread = aux_disk_cache._ACTIVE_PREWARM_THREADS[resolved]
+        thread.join(timeout=5.0)
+        assert not thread.is_alive()
+        out = capsys.readouterr().out  # type: ignore[attr-defined]
+        assert "post-ep1 mmap page-cache rewarm started (stalled.pooled.npy)" in out
+    finally:
+        ch._ddcl_mert_pooled_cache = None
+        aux_disk_cache._ACTIVE_POOLED_MMAPS.clear()
+        aux_disk_cache._ACTIVE_POOLED_MMAPS.update(saved_mmaps)
+        aux_disk_cache._ACTIVE_PREWARM_THREADS.clear()
+        aux_disk_cache._ACTIVE_PREWARM_THREADS.update(saved_threads)
