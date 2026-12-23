@@ -9,6 +9,8 @@ import torch
 from torch import nn
 
 from stepcovnet import beat_tracking, generator
+from stepcovnet.e2e_eval import superbatch_sweep
+from stepcovnet.e2e_eval import types as e2e_types
 from stepcovnet.generator import arrow_models, pack_decode_solo, selection_audio
 from stepcovnet.stage2 import config as selection_config
 from stepcovnet.stage2 import constants, datasets, hold_state
@@ -412,3 +414,95 @@ def test_sampling_batch_and_sibling_consumers_forward_per_row_ft_penalties() -> 
             ],
         )
     assert seen_ens_ft == [(0.9, 1.3, pytest.approx(0.16))]
+
+
+def test_batched_fast_transition_penalty_validation_rejects_nan_neg_inf_bool() -> None:
+    l_code = _code("1000")
+    ch = _make_chart(np.array([0.0, 0.10], dtype=np.float64))
+    ref_charts = [ch, ch]
+    base_logits = np.zeros((2, constants.N_ARROW_CLASSES), dtype=np.float32)
+    tracker = sampling_batch_state.BatchStepTracker(2)
+    holding = np.zeros((2, constants.N_PANELS), dtype=np.float32)
+    foot_states = [hold_state.FootStanceState(), hold_state.FootStanceState()]
+    row_indices = np.array([0, 1], dtype=np.int64)
+    zeros = np.zeros((2,), dtype=np.float64)
+    ones = np.ones((2,), dtype=np.float64)
+    is_last = np.zeros((2,), dtype=bool)
+    legal_np = np.ones((2, constants.N_ARROW_CLASSES), dtype=bool)
+
+    for bad_arr in (
+        np.array([float("nan"), 1.5], dtype=np.float64),
+        np.array([float("nan"), float("nan")], dtype=np.float64),
+        np.array([-0.1, 0.5], dtype=np.float64),
+        np.array([float("inf"), 0.5], dtype=np.float64),
+        np.array([True, False], dtype=np.bool_),
+    ):
+        with pytest.raises(ValueError, match="fast_jack_penalty"):
+            sampling_batch_scoring.score_step_logits_batched(
+                base_logits.copy(),
+                row_indices=row_indices,
+                ref_charts=ref_charts,
+                t=1,
+                generated_lists=[[l_code], [l_code]],
+                holding_mat=holding,
+                foot_states=foot_states,
+                rate_ctrls=[None, None],
+                tracker=tracker,
+                is_last_arr=is_last,
+                legal_np=legal_np,
+                crossed_full_np=None,
+                enforce_validity=False,
+                hold_start_bias=zeros,
+                repetition_penalty_base=ones,
+                hold_chain_penalty=zeros,
+                streak_penalty=zeros,
+                crossover_penalty=zeros,
+                doublestep_penalty=zeros,
+                s1_hold_prior_alpha=zeros,
+                s1_hold_prior_center=zeros,
+                s1_hold_prior_jump_guard=["none", "none"],
+                s1_hold_end_alpha=zeros,
+                s1_hold_end_center=zeros,
+                s1_jump_prior_alpha=zeros,
+                s1_jump_prior_center=zeros,
+                fast_jack_penalty=bad_arr,
+            )
+        with pytest.raises(ValueError, match="fast_jump_overlap_penalty"):
+            sampling_batch_scoring.score_step_logits_batched(
+                base_logits.copy(),
+                row_indices=row_indices,
+                ref_charts=ref_charts,
+                t=1,
+                generated_lists=[[l_code], [l_code]],
+                holding_mat=holding,
+                foot_states=foot_states,
+                rate_ctrls=[None, None],
+                tracker=tracker,
+                is_last_arr=is_last,
+                legal_np=legal_np,
+                crossed_full_np=None,
+                enforce_validity=False,
+                hold_start_bias=zeros,
+                repetition_penalty_base=ones,
+                hold_chain_penalty=zeros,
+                streak_penalty=zeros,
+                crossover_penalty=zeros,
+                doublestep_penalty=zeros,
+                s1_hold_prior_alpha=zeros,
+                s1_hold_prior_center=zeros,
+                s1_hold_prior_jump_guard=["none", "none"],
+                s1_hold_end_alpha=zeros,
+                s1_hold_end_center=zeros,
+                s1_jump_prior_alpha=zeros,
+                s1_jump_prior_center=zeros,
+                fast_jump_overlap_penalty=bad_arr,
+            )
+
+    with pytest.raises(ValueError, match="fast_jack_penalty"):
+        superbatch_sweep.cand_decoding_overrides(
+            e2e_types.E2eDecodingConfig(selection_fast_jack_penalty=float("nan"))
+        )
+    with pytest.raises(ValueError, match="fast_jump_overlap_penalty"):
+        superbatch_sweep.cand_decoding_overrides(
+            e2e_types.E2eDecodingConfig(selection_fast_jump_overlap_penalty=-1.0)
+        )

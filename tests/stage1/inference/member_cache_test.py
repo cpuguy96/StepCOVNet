@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 import pathlib
+import zlib
 from typing import Any
 from unittest import mock
 
@@ -243,6 +244,16 @@ def test_build_key_roundtrip_upgrade_corrupt_and_pruning(
     # Corrupt zip file is unlinked and treated as miss.
     saved_path.write_bytes(b"not-a-valid-npz")
     assert member_cache.load_member_pack_cache(cache_dir, key_a, n_presets=1) is None
+    assert not saved_path.exists()
+
+    # Corrupt deflate stream (zlib.error) is also unlinked and treated as miss.
+    saved_path.write_bytes(b"zlib-corrupt")
+    with mock.patch.object(
+        np, "load", side_effect=zlib.error("bad deflate stream"), autospec=True
+    ):
+        assert (
+            member_cache.load_member_pack_cache(cache_dir, key_a, n_presets=1) is None
+        )
     assert not saved_path.exists()
 
     # Budget pruning triggers when cache exceeds cap.
@@ -731,6 +742,112 @@ def test_predict_pack_single_model_and_synthetic_and_mismatch(
         )
         assert scope_mm is not None
         assert (scope_mm.hits, scope_mm.misses) == (0, 1)
+
+    # Partial-hit ensemble where subset extract_model returns actual_orig_n_beats != grid.n_beats
+    # must re-extract the full ensemble so previously-hit member 0 gets its own features.
+    m1 = _make_tiny_model(77, tmp_path / "m1_mm.pt")
+    m0.mert_cache_suffix = ".mert_a.npy"  # type: ignore[attr-defined]
+    m1.mert_cache_suffix = ".mert_b.npy"  # type: ignore[attr-defined]
+    ens_mm = loaders.OnsetEnsembleModelWrapper(
+        models=(m0, m1),
+        weights=(0.5, 0.5),
+        beat_hmm_params=_make_dummy_hmm_params(),
+        checkpoint_paths=(str(tmp_path / "solo.pt"), str(tmp_path / "m1_mm.pt")),
+    )
+    mm_dir = tmp_path / "partial_mm_cache"
+    # Populate ONLY m0 for grid.n_beats == 8.
+    with (
+        mock.patch.object(
+            stage1_inference,
+            "prepare_beat_ssl_for_onset_model",
+            return_value=(fixed_ssl, {24: fixed_ssl}, {(".mert_a.npy", 24): fixed_ssl}),
+            autospec=True,
+        ),
+        member_cache.member_cache_scope(mm_dir),
+    ):
+        stage1_inference.predict_itgpt_pack_from_audio(
+            str(audio),
+            m0,
+            difficulties=presets,
+            beat_grid=grid,
+            filter_silence=False,
+            device="cpu",
+        )
+
+    ssl_a = rng.normal(size=(6, 24, 8)).astype(np.float32) + 2.0
+    ssl_b = rng.normal(size=(6, 24, 8)).astype(np.float32) - 2.0
+    extracted_counts: list[int] = []
+
+    def _mismatch_ssl(
+        _audio: str, _grid: beat_tracking.BeatGrid, model_arg: Any, **_kw: Any
+    ) -> tuple[np.ndarray, dict[int, np.ndarray], dict[tuple[str, int], np.ndarray]]:
+        members = (
+            list(model_arg.models)
+            if isinstance(model_arg, loaders.OnsetEnsembleModelWrapper)
+            else [model_arg]
+        )
+        extracted_counts.append(len(members))
+        by_sfx: dict[tuple[str, int], np.ndarray] = {}
+        for m in members:
+            sfx = getattr(m, "mert_cache_suffix", ".mert_a.npy")
+            by_sfx[(sfx, 24)] = ssl_a if sfx == ".mert_a.npy" else ssl_b
+        prim = ssl_a if len(members) == 2 else ssl_b
+        return prim, {24: prim}, by_sfx
+
+    with (
+        mock.patch.object(
+            stage1_inference,
+            "prepare_beat_ssl_for_onset_model",
+            side_effect=_mismatch_ssl,
+            autospec=True,
+        ),
+        member_cache.member_cache_scope(mm_dir) as scope_pm,
+    ):
+        out_pm, _ = stage1_inference.predict_itgpt_pack_from_audio(
+            str(audio),
+            ens_mm,
+            difficulties=presets,
+            beat_grid=grid,
+            s1_beat_hmm_alpha=0.0,
+            filter_silence=False,
+            device="cpu",
+        )
+        assert scope_pm is not None
+        assert (scope_pm.hits, scope_pm.misses) == (0, 2)
+    # First extracted subset [m1] (len 1), saw length mismatch 6 != 8, then re-extracted full ensemble (len 2)!
+    assert extracted_counts == [1, 2]
+    assert "expert:10:0" in out_pm
+
+    # Now m0 is cached for BOTH 8 beats AND 6 beats; next mismatch with fresh m2 only extracts [m2] once!
+    m2_mm = _make_tiny_model(88, tmp_path / "m2_mm.pt")
+    m2_mm.mert_cache_suffix = ".mert_b.npy"  # type: ignore[attr-defined]
+    ens_mm2 = loaders.OnsetEnsembleModelWrapper(
+        models=(m0, m2_mm),
+        weights=(0.5, 0.5),
+        checkpoint_paths=(str(tmp_path / "solo.pt"), str(tmp_path / "m2_mm.pt")),
+    )
+    extracted_counts.clear()
+    with (
+        mock.patch.object(
+            stage1_inference,
+            "prepare_beat_ssl_for_onset_model",
+            side_effect=_mismatch_ssl,
+            autospec=True,
+        ),
+        member_cache.member_cache_scope(mm_dir) as scope_pm2,
+    ):
+        stage1_inference.predict_itgpt_pack_from_audio(
+            str(audio),
+            ens_mm2,
+            difficulties=presets,
+            beat_grid=grid,
+            s1_beat_hmm_alpha=0.0,
+            filter_silence=False,
+            device="cpu",
+        )
+        assert scope_pm2 is not None
+        assert (scope_pm2.hits, scope_pm2.misses) == (1, 1)
+    assert extracted_counts == [1]
 
 
 def test_stage_helpers_activates_member_cache_scope(tmp_path: pathlib.Path) -> None:

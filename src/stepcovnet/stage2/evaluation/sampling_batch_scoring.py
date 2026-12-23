@@ -811,6 +811,15 @@ def score_step_logits_batched(
             if t_mask is not None:
                 logits_v[i, t_mask] -= np.float32(et_pen)
 
+    for _ft_name, _ft_arr in (
+        ("fast_jack_penalty", fast_jack_penalty),
+        ("fast_jump_overlap_penalty", fast_jump_overlap_penalty),
+    ):
+        if _ft_arr is not None and (
+            _ft_arr.dtype == np.bool_
+            or not (bool(np.all(np.isfinite(_ft_arr))) and bool(np.all(_ft_arr >= 0.0)))
+        ):
+            raise ValueError(f"{_ft_name} entries must be finite and >= 0.0")
     ft_cfg = sampling.get_active_fast_transition_guard()
     ft_fj_active = (
         fast_jack_penalty is not None and bool(np.any(fast_jack_penalty > 0.0))

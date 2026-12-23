@@ -396,6 +396,222 @@ def _build_pack_preset_specs(
     )
 
 
+def _extract_raw_pack_features(
+    audio_path: str,
+    grid: beat_grid_mod.BeatGrid,
+    extract_model: Any,
+    *,
+    mert_layers: tuple[int, ...],
+    mert_cache_suffix: str,
+    target_device: torch.device,
+    use_mert_cache: bool,
+    ssl_out_dtype: type,
+    vocal_boost_strength: float,
+) -> tuple[
+    np.ndarray,
+    dict[int, np.ndarray],
+    dict[tuple[str, int], np.ndarray],
+    np.ndarray | None,
+    np.ndarray | None,
+    np.ndarray | None,
+    np.ndarray | None,
+    np.ndarray | None,
+    dict[int, np.ndarray] | None,
+]:
+    """Extract beat-synced SSL, transient, stem, struct_bar, and Beat This! tensors."""
+    extract_cm = (
+        audio_cache.song_phase1_cache_scope()
+        if (
+            audio_cache.needs_struct_bar(extract_model)
+            and audio_cache.get_active_phase1_audio_cache() is None
+        )
+        else contextlib.nullcontext()
+    )
+    with extract_cm:
+        beat_mert, beat_mert_by_nf, beat_mert_by_suffix_nf = (
+            runtime.facade.resolve_facade_hook(
+                "stepcovnet.stage1.inference",
+                "prepare_beat_ssl_for_onset_model",
+                audio_cache.prepare_beat_ssl_for_onset_model,
+            )(
+                audio_path,
+                grid,
+                extract_model,
+                mert_layers=mert_layers,
+                mert_cache_suffix=mert_cache_suffix,
+                device="cuda" if target_device.type == "cuda" else "cpu",
+                use_mert_cache=use_mert_cache,
+                out_dtype=ssl_out_dtype,
+            )
+        )
+        beat_transient = runtime.facade.resolve_facade_hook(
+            "stepcovnet.stage1.inference",
+            "extract_optional_spectral48",
+            audio_cache.extract_optional_spectral48,
+        )(audio_path, grid, extract_model, device=target_device)
+        beat_stems48 = runtime.facade.resolve_facade_hook(
+            "stepcovnet.stage1.inference",
+            "extract_optional_stems48",
+            audio_cache.extract_optional_stems48,
+        )(audio_path, grid, extract_model, device=target_device)
+        if (
+            vocal_boost_strength > 0.0
+            and beat_stems48 is None
+            and pathlib.Path(audio_path).is_file()
+        ):
+            beat_stems48 = stems48_mod.compute_beat_synced_stems48_features(
+                audio_path, grid.beat_times_with_end, device=target_device
+            ).astype(np.float32)
+        beat_transient_48 = audio_cache.extract_optional_spectral48_44k(
+            audio_path, grid, extract_model, device=target_device
+        )
+        beat_stems48_44k = audio_cache.extract_optional_stems48_44k(
+            audio_path, grid, extract_model, device=target_device
+        )
+        beat_struct_bar = runtime.facade.resolve_facade_hook(
+            "stepcovnet.stage1.inference",
+            "extract_optional_struct_bar",
+            audio_cache.extract_optional_struct_bar,
+        )(
+            audio_path,
+            grid,
+            extract_model,
+            device=target_device,
+            use_mert_cache=use_mert_cache,
+            mert_layers=mert_layers,
+            target_n_beats=int(beat_mert.shape[0]),
+            beat_stems48_44k=beat_stems48_44k,
+        )
+        beat_act_by_nf = runtime.facade.resolve_facade_hook(
+            "stepcovnet.stage1.inference",
+            "extract_optional_beat_this_act",
+            audio_cache.extract_optional_beat_this_act,
+        )(audio_path, grid, extract_model, device=target_device)
+    return (
+        beat_mert,
+        beat_mert_by_nf,
+        beat_mert_by_suffix_nf,
+        beat_transient,
+        beat_stems48,
+        beat_transient_48,
+        beat_stems48_44k,
+        beat_struct_bar,
+        beat_act_by_nf,
+    )
+
+
+def _align_raw_pack_features(
+    beat_mert: np.ndarray,
+    beat_mert_by_nf: dict[int, np.ndarray],
+    beat_mert_by_suffix_nf: dict[tuple[str, int], np.ndarray],
+    beat_transient: np.ndarray | None,
+    beat_stems48: np.ndarray | None,
+    beat_transient_48: np.ndarray | None,
+    beat_stems48_44k: np.ndarray | None,
+    beat_struct_bar: np.ndarray | None,
+    beat_act_by_nf: dict[int, np.ndarray] | None,
+    *,
+    trim_start: int,
+    left_pad: int,
+) -> tuple[
+    np.ndarray,
+    dict[int, np.ndarray],
+    dict[tuple[str, int], np.ndarray],
+    np.ndarray | None,
+    np.ndarray | None,
+    np.ndarray | None,
+    np.ndarray | None,
+    np.ndarray | None,
+    np.ndarray | None,
+    np.ndarray | None,
+    dict[int, np.ndarray],
+]:
+    """Apply downbeat trim/pad alignment and concatenate combined transient streams."""
+    adj_beat_mert = decoding.apply_beat_trim_or_pad(
+        beat_mert, trim_start=trim_start, left_pad=left_pad
+    )
+    aligned_by_nf = {
+        nf: decoding.apply_beat_trim_or_pad(
+            arr, trim_start=trim_start, left_pad=left_pad
+        )
+        for nf, arr in beat_mert_by_nf.items()
+    }
+    aligned_by_suffix_nf = {
+        key: decoding.apply_beat_trim_or_pad(
+            arr, trim_start=trim_start, left_pad=left_pad
+        )
+        for key, arr in beat_mert_by_suffix_nf.items()
+    }
+    adj_transient = (
+        decoding.apply_beat_trim_or_pad(
+            beat_transient, trim_start=trim_start, left_pad=left_pad
+        )
+        if beat_transient is not None
+        else None
+    )
+    adj_stems48 = (
+        decoding.apply_beat_trim_or_pad(
+            beat_stems48, trim_start=trim_start, left_pad=left_pad
+        )
+        if beat_stems48 is not None
+        else None
+    )
+    adj_transient_56 = (
+        np.concatenate([adj_transient, adj_stems48], axis=-1)
+        if adj_transient is not None and adj_stems48 is not None
+        else None
+    )
+    adj_transient_48 = (
+        decoding.apply_beat_trim_or_pad(
+            beat_transient_48, trim_start=trim_start, left_pad=left_pad
+        )
+        if beat_transient_48 is not None
+        else None
+    )
+    adj_stems48_44k = (
+        decoding.apply_beat_trim_or_pad(
+            beat_stems48_44k, trim_start=trim_start, left_pad=left_pad
+        )
+        if beat_stems48_44k is not None
+        else None
+    )
+    adj_transient_84 = (
+        np.concatenate([adj_transient_48, adj_stems48_44k], axis=-1)
+        if adj_transient_48 is not None and adj_stems48_44k is not None
+        else None
+    )
+    adj_struct_bar = (
+        decoding.apply_beat_trim_or_pad(
+            beat_struct_bar, trim_start=trim_start, left_pad=left_pad
+        )
+        if beat_struct_bar is not None
+        else None
+    )
+    aligned_act_by_nf = (
+        {
+            nf: decoding.apply_beat_trim_or_pad(
+                arr, trim_start=trim_start, left_pad=left_pad
+            )
+            for nf, arr in beat_act_by_nf.items()
+        }
+        if beat_act_by_nf is not None
+        else {}
+    )
+    return (
+        adj_beat_mert,
+        aligned_by_nf,
+        aligned_by_suffix_nf,
+        adj_transient,
+        adj_stems48,
+        adj_transient_56,
+        adj_transient_48,
+        adj_stems48_44k,
+        adj_transient_84,
+        adj_struct_bar,
+        aligned_act_by_nf,
+    )
+
+
 def predict_itgpt_pack_from_audio(
     audio_path: str,
     itgpt_model: Any,
@@ -659,6 +875,7 @@ def predict_itgpt_pack_from_audio(
     cached_audio_nz: np.ndarray | None = None
     skip_feature_extraction = False
     extract_model: Any = itgpt_model
+    extract_indices: list[int] = []
     orig_n_beats = 0
     n_beats = 0
     trim_start = 0
@@ -742,75 +959,27 @@ def predict_itgpt_pack_from_audio(
     adj_struct_bar: np.ndarray | None = None
     aligned_act_by_nf: dict[int, np.ndarray] = {}
     if not skip_feature_extraction:
-        extract_cm = (
-            audio_cache.song_phase1_cache_scope()
-            if (
-                audio_cache.needs_struct_bar(extract_model)
-                and audio_cache.get_active_phase1_audio_cache() is None
-            )
-            else contextlib.nullcontext()
+        (
+            beat_mert,
+            beat_mert_by_nf,
+            beat_mert_by_suffix_nf,
+            beat_transient,
+            beat_stems48,
+            beat_transient_48,
+            beat_stems48_44k,
+            beat_struct_bar,
+            beat_act_by_nf,
+        ) = _extract_raw_pack_features(
+            audio_path,
+            grid,
+            extract_model,
+            mert_layers=mert_layers,
+            mert_cache_suffix=mert_cache_suffix,
+            target_device=target_device,
+            use_mert_cache=use_mert_cache,
+            ssl_out_dtype=ssl_out_dtype,
+            vocal_boost_strength=vocal_boost_strength,
         )
-        with extract_cm:
-            beat_mert, beat_mert_by_nf, beat_mert_by_suffix_nf = (
-                runtime.facade.resolve_facade_hook(
-                    "stepcovnet.stage1.inference",
-                    "prepare_beat_ssl_for_onset_model",
-                    audio_cache.prepare_beat_ssl_for_onset_model,
-                )(
-                    audio_path,
-                    grid,
-                    extract_model,
-                    mert_layers=mert_layers,
-                    mert_cache_suffix=mert_cache_suffix,
-                    device="cuda" if target_device.type == "cuda" else "cpu",
-                    use_mert_cache=use_mert_cache,
-                    out_dtype=ssl_out_dtype,
-                )
-            )
-            beat_transient = runtime.facade.resolve_facade_hook(
-                "stepcovnet.stage1.inference",
-                "extract_optional_spectral48",
-                audio_cache.extract_optional_spectral48,
-            )(audio_path, grid, extract_model, device=target_device)
-            beat_stems48 = runtime.facade.resolve_facade_hook(
-                "stepcovnet.stage1.inference",
-                "extract_optional_stems48",
-                audio_cache.extract_optional_stems48,
-            )(audio_path, grid, extract_model, device=target_device)
-            if (
-                vocal_boost_strength > 0.0
-                and beat_stems48 is None
-                and pathlib.Path(audio_path).is_file()
-            ):
-                beat_stems48 = stems48_mod.compute_beat_synced_stems48_features(
-                    audio_path, grid.beat_times_with_end, device=target_device
-                ).astype(np.float32)
-            beat_transient_48 = audio_cache.extract_optional_spectral48_44k(
-                audio_path, grid, extract_model, device=target_device
-            )
-            beat_stems48_44k = audio_cache.extract_optional_stems48_44k(
-                audio_path, grid, extract_model, device=target_device
-            )
-            beat_struct_bar = runtime.facade.resolve_facade_hook(
-                "stepcovnet.stage1.inference",
-                "extract_optional_struct_bar",
-                audio_cache.extract_optional_struct_bar,
-            )(
-                audio_path,
-                grid,
-                extract_model,
-                device=target_device,
-                use_mert_cache=use_mert_cache,
-                mert_layers=mert_layers,
-                target_n_beats=int(beat_mert.shape[0]),
-                beat_stems48_44k=beat_stems48_44k,
-            )
-            beat_act_by_nf = runtime.facade.resolve_facade_hook(
-                "stepcovnet.stage1.inference",
-                "extract_optional_beat_this_act",
-                audio_cache.extract_optional_beat_this_act,
-            )(audio_path, grid, extract_model, device=target_device)
-
         actual_orig_n_beats = int(beat_mert.shape[0])
         need_post_specs = (not can_preprobe) or (actual_orig_n_beats != orig_n_beats)
         if need_post_specs:
@@ -818,79 +987,30 @@ def predict_itgpt_pack_from_audio(
             trim_start, left_pad, adj_grid, min_time_sec = (
                 decoding.compute_downbeat_phase_adjustment(orig_n_beats, grid)
             )
-        aligned_by_nf = dict(beat_mert_by_nf)
-        aligned_by_suffix_nf = dict(beat_mert_by_suffix_nf)
-        adj_beat_mert = decoding.apply_beat_trim_or_pad(
-            beat_mert, trim_start=trim_start, left_pad=left_pad
-        )
-        if aligned_by_nf:
-            aligned_by_nf = {
-                nf: decoding.apply_beat_trim_or_pad(
-                    arr, trim_start=trim_start, left_pad=left_pad
-                )
-                for nf, arr in aligned_by_nf.items()
-            }
-        if aligned_by_suffix_nf:
-            aligned_by_suffix_nf = {
-                key: decoding.apply_beat_trim_or_pad(
-                    arr, trim_start=trim_start, left_pad=left_pad
-                )
-                for key, arr in aligned_by_suffix_nf.items()
-            }
-        adj_transient = (
-            decoding.apply_beat_trim_or_pad(
-                beat_transient, trim_start=trim_start, left_pad=left_pad
-            )
-            if beat_transient is not None
-            else None
-        )
-        adj_stems48 = (
-            decoding.apply_beat_trim_or_pad(
-                beat_stems48, trim_start=trim_start, left_pad=left_pad
-            )
-            if beat_stems48 is not None
-            else None
-        )
-        adj_transient_56 = (
-            np.concatenate([adj_transient, adj_stems48], axis=-1)
-            if adj_transient is not None and adj_stems48 is not None
-            else None
-        )
-        adj_transient_48 = (
-            decoding.apply_beat_trim_or_pad(
-                beat_transient_48, trim_start=trim_start, left_pad=left_pad
-            )
-            if beat_transient_48 is not None
-            else None
-        )
-        adj_stems48_44k = (
-            decoding.apply_beat_trim_or_pad(
-                beat_stems48_44k, trim_start=trim_start, left_pad=left_pad
-            )
-            if beat_stems48_44k is not None
-            else None
-        )
-        adj_transient_84 = (
-            np.concatenate([adj_transient_48, adj_stems48_44k], axis=-1)
-            if adj_transient_48 is not None and adj_stems48_44k is not None
-            else None
-        )
-        adj_struct_bar = (
-            decoding.apply_beat_trim_or_pad(
-                beat_struct_bar, trim_start=trim_start, left_pad=left_pad
-            )
-            if beat_struct_bar is not None
-            else None
-        )
-        aligned_act_by_nf = (
-            {
-                nf: decoding.apply_beat_trim_or_pad(
-                    arr, trim_start=trim_start, left_pad=left_pad
-                )
-                for nf, arr in beat_act_by_nf.items()
-            }
-            if beat_act_by_nf is not None
-            else {}
+        (
+            adj_beat_mert,
+            aligned_by_nf,
+            aligned_by_suffix_nf,
+            adj_transient,
+            adj_stems48,
+            adj_transient_56,
+            adj_transient_48,
+            adj_stems48_44k,
+            adj_transient_84,
+            adj_struct_bar,
+            aligned_act_by_nf,
+        ) = _align_raw_pack_features(
+            beat_mert,
+            beat_mert_by_nf,
+            beat_mert_by_suffix_nf,
+            beat_transient,
+            beat_stems48,
+            beat_transient_48,
+            beat_stems48_44k,
+            beat_struct_bar,
+            beat_act_by_nf,
+            trim_start=trim_start,
+            left_pad=left_pad,
         )
 
         if (
@@ -970,6 +1090,61 @@ def predict_itgpt_pack_from_audio(
                     if (is_ensemble and 0 in cache_probe.hits)
                     else None
                 )
+                if is_ensemble and extract_model is not itgpt_model:
+                    extracted_set = set(extract_indices)
+                    if any(
+                        idx not in extracted_set for idx in cache_probe.missed_indices
+                    ) or (
+                        defer_hmm_to_ensemble
+                        and cached_audio_nz is None
+                        and 0 not in extracted_set
+                    ):
+                        (
+                            beat_mert,
+                            beat_mert_by_nf,
+                            beat_mert_by_suffix_nf,
+                            beat_transient,
+                            beat_stems48,
+                            beat_transient_48,
+                            beat_stems48_44k,
+                            beat_struct_bar,
+                            beat_act_by_nf,
+                        ) = _extract_raw_pack_features(
+                            audio_path,
+                            grid,
+                            itgpt_model,
+                            mert_layers=mert_layers,
+                            mert_cache_suffix=mert_cache_suffix,
+                            target_device=target_device,
+                            use_mert_cache=use_mert_cache,
+                            ssl_out_dtype=ssl_out_dtype,
+                            vocal_boost_strength=vocal_boost_strength,
+                        )
+                        (
+                            adj_beat_mert,
+                            aligned_by_nf,
+                            aligned_by_suffix_nf,
+                            adj_transient,
+                            adj_stems48,
+                            adj_transient_56,
+                            adj_transient_48,
+                            adj_stems48_44k,
+                            adj_transient_84,
+                            adj_struct_bar,
+                            aligned_act_by_nf,
+                        ) = _align_raw_pack_features(
+                            beat_mert,
+                            beat_mert_by_nf,
+                            beat_mert_by_suffix_nf,
+                            beat_transient,
+                            beat_stems48,
+                            beat_transient_48,
+                            beat_stems48_44k,
+                            beat_struct_bar,
+                            beat_act_by_nf,
+                            trim_start=trim_start,
+                            left_pad=left_pad,
+                        )
     shared_inputs_cache: (
         dict[
             tuple[Any, ...],

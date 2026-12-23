@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import contextlib
-import json
 import os
 import pathlib
 import sys
@@ -142,16 +141,18 @@ def _configure_inductor_env() -> None:
 
 
 def _write_sweep_reports(
-    out_path: pathlib.Path, ranked_reports: list[dict[str, Any]]
+    out_path: pathlib.Path,
+    ranked_reports: list[dict[str, Any]],
+    *,
+    run_signature: str = "",
 ) -> None:
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    out_path.write_text(
-        json.dumps({"candidates": ranked_reports}, indent=2) + "\n",
-        encoding="utf-8",
-    )
+    payload: dict[str, Any] = {"candidates": ranked_reports}
+    if run_signature:
+        payload["multi_suite_signature"] = run_signature
+    multi_suite.atomic_write_json(out_path, payload)
     for rep in ranked_reports:
         cand_path = out_path.parent / f"eval_e2e_{rep['run_name']}.json"
-        cand_path.write_text(json.dumps(rep, indent=2) + "\n", encoding="utf-8")
+        multi_suite.atomic_write_json(cand_path, rep)
 
 
 def _resolve_slot_probs_for_cli(
@@ -336,17 +337,38 @@ def _resolve_slot_probs_for_cli(
     return out
 
 
+def _resolve_cli_model_paths(args: Any) -> tuple[list[str], list[str]]:
+    """Resolve Stage-1 and Stage-2 checkpoint path lists without loading weights."""
+    onset_paths = (
+        list(args.onset_model_paths)
+        if args.onset_model_paths
+        else [pretrained.resolve_onset_model_path(args.onset_model_path)]
+    )
+    arrow_paths = (
+        list(args.arrow_model_paths)
+        if args.arrow_model_paths
+        else [pretrained.resolve_arrow_model_path(args.arrow_model_path)]
+    )
+    return onset_paths, arrow_paths
+
+
 def _load_cli_models(
     args: Any,
     device: Any,
     *,
     hmm_alpha: float,
+    onset_paths: list[str] | None = None,
+    arrow_paths: list[str] | None = None,
 ) -> tuple[
     Any, list[str], Any, list[str], tuple[np.ndarray, np.ndarray, np.ndarray] | None
 ]:
     """Load Stage-1 onset model(s), Stage-2 arrow model(s), and optional HMM params once."""
+    resolved_onset_paths, resolved_arrow_paths = (
+        (list(onset_paths), list(arrow_paths))
+        if (onset_paths is not None and arrow_paths is not None)
+        else _resolve_cli_model_paths(args)
+    )
     if args.onset_model_paths:
-        onset_paths = list(args.onset_model_paths)
         s1_load_kw: dict[str, Any] = {
             "weights": args.onset_weights,
             "hold_weights": args.onset_hold_weights,
@@ -356,29 +378,26 @@ def _load_cli_models(
         if getattr(args, "onset_intro_weights", None) is not None:
             s1_load_kw["intro_weights"] = args.onset_intro_weights
         onset_model = stage1_inference.load_onset_models_auto(
-            onset_paths,
+            resolved_onset_paths,
             **s1_load_kw,
         )
     else:
-        resolved_onset = pretrained.resolve_onset_model_path(args.onset_model_path)
-        onset_paths = [resolved_onset]
         onset_model = stage1_inference.load_onset_model_auto(
-            resolved_onset, device=device
+            resolved_onset_paths[0], device=device
         )
 
     if args.arrow_model_paths:
-        arrow_paths = list(args.arrow_model_paths)
         arrow_model = generator.load_arrow_models_auto(
-            arrow_paths,
+            resolved_arrow_paths,
             weights=args.arrow_weights,
             blend_mode=args.arrow_blend_mode,
             meta_stacker_path=args.arrow_meta_stacker_path,
             device=device,
         )
     else:
-        resolved_arrow = pretrained.resolve_arrow_model_path(args.arrow_model_path)
-        arrow_paths = [resolved_arrow]
-        arrow_model = generator.load_arrow_model_auto(resolved_arrow, device=device)
+        arrow_model = generator.load_arrow_model_auto(
+            resolved_arrow_paths[0], device=device
+        )
 
     if bool(args.selection_weight_int8):
         members = getattr(arrow_model, "members", None)
@@ -396,7 +415,7 @@ def _load_cli_models(
         stage1_inference.resolve_stage1_beat_hmm_params(
             onset_model,
             s1_beat_hmm_alpha=hmm_alpha,
-            checkpoint_paths=onset_paths,
+            checkpoint_paths=resolved_onset_paths,
         )
         if float(hmm_alpha) > 0.0
         else None
@@ -404,7 +423,13 @@ def _load_cli_models(
     onset_model = stage1_inference.attach_stage1_beat_hmm_params(
         onset_model, hmm_params
     )
-    return onset_model, onset_paths, arrow_model, arrow_paths, hmm_params
+    return (
+        onset_model,
+        resolved_onset_paths,
+        arrow_model,
+        resolved_arrow_paths,
+        hmm_params,
+    )
 
 
 def _build_decoding_from_args(args: Any) -> e2e_eval.E2eDecodingConfig:
@@ -615,6 +640,8 @@ def _evaluate_dataset_for_cli(
     excluded_difficulties: set[str],
     run_name: str,
     output_path: pathlib.Path | None,
+    run_signature: str = "",
+    restore_onset_device: bool = True,
 ) -> Any:
     """Evaluate one dataset (single or sweep) reusing loaded models and writing JSON."""
     song_groups = e2e_eval.load_e2e_song_groups(
@@ -659,20 +686,25 @@ def _evaluate_dataset_for_cli(
                 else contextlib.nullcontext()
             )
             with slot_ctx:
+                sweep_kw: dict[str, Any] = {
+                    "modes": args.modes,
+                    "seeds": args.seeds,
+                    "device": device,
+                    "cache_dir": resolved_cache_dir,
+                    "onset_fingerprint": fingerprint,
+                    "run_name_prefix": run_name or "sweep",
+                    "progress": bool(args.progress),
+                    "max_sec_per_song": float(args.max_sec_per_song),
+                    "stage2_batch_size": int(args.stage2_batch_size),
+                }
+                if not restore_onset_device:
+                    sweep_kw["restore_onset_device"] = False
                 reports = e2e_eval.evaluate_e2e_decoding_sweep(
                     song_groups,
                     onset_model,
                     arrow_model,
                     sweep_cfgs,
-                    modes=args.modes,
-                    seeds=args.seeds,
-                    device=device,
-                    cache_dir=resolved_cache_dir,
-                    onset_fingerprint=fingerprint,
-                    run_name_prefix=run_name or "sweep",
-                    progress=bool(args.progress),
-                    max_sec_per_song=float(args.max_sec_per_song),
-                    stage2_batch_size=int(args.stage2_batch_size),
+                    **sweep_kw,
                 )
         finally:
             if offloaded_s2:
@@ -687,7 +719,9 @@ def _evaluate_dataset_for_cli(
         for rep in ranked_reports:
             _print_summary(rep)
         if output_path is not None:
-            _write_sweep_reports(output_path, ranked_reports)
+            _write_sweep_reports(
+                output_path, ranked_reports, run_signature=run_signature
+            )
         return ranked_reports
 
     need_slot_probs = float(decoding.selection_s1_slot_prob_gate) > 0.0
@@ -714,48 +748,56 @@ def _evaluate_dataset_for_cli(
             else contextlib.nullcontext()
         )
         with slot_ctx:
+            meta: dict[str, Any] = {
+                "training_index_paths": list(training_index_paths),
+                "preset": args.preset,
+                "split": args.split,
+                "exclude_normalized_ids": sorted(excluded),
+                "exclude_bundles": sorted(excluded_bundles),
+                "exclude_difficulties": sorted(excluded_difficulties),
+                "onset_model_paths": onset_paths,
+                "onset_weights": list(args.onset_weights)
+                if args.onset_weights
+                else None,
+                "onset_hold_weights": list(args.onset_hold_weights)
+                if args.onset_hold_weights
+                else None,
+                "onset_jump_weights": list(args.onset_jump_weights)
+                if args.onset_jump_weights
+                else None,
+                "onset_intro_weights": list(args.onset_intro_weights)
+                if getattr(args, "onset_intro_weights", None)
+                else None,
+                "arrow_model_paths": arrow_paths,
+                "arrow_weights": list(args.arrow_weights)
+                if args.arrow_weights
+                else None,
+                "arrow_blend_mode": args.arrow_blend_mode,
+                "arrow_meta_stacker_path": args.arrow_meta_stacker_path,
+            }
+            if run_signature:
+                meta["multi_suite_signature"] = run_signature
+            pipe_kw: dict[str, Any] = {
+                "modes": args.modes,
+                "decoding": decoding,
+                "seeds": args.seeds,
+                "check_silence_fp": bool(args.check_silence_fp),
+                "device": device,
+                "cache_dir": resolved_cache_dir,
+                "onset_fingerprint": fingerprint,
+                "run_name": run_name,
+                "progress": bool(args.progress),
+                "max_sec_per_song": float(args.max_sec_per_song),
+                "stage2_batch_size": int(args.stage2_batch_size),
+                "metadata": meta,
+            }
+            if not restore_onset_device:
+                pipe_kw["restore_onset_device"] = False
             report = e2e_eval.evaluate_e2e_pipeline(
                 song_groups,
                 onset_model,
                 arrow_model,
-                modes=args.modes,
-                decoding=decoding,
-                seeds=args.seeds,
-                check_silence_fp=bool(args.check_silence_fp),
-                device=device,
-                cache_dir=resolved_cache_dir,
-                onset_fingerprint=fingerprint,
-                run_name=run_name,
-                progress=bool(args.progress),
-                max_sec_per_song=float(args.max_sec_per_song),
-                stage2_batch_size=int(args.stage2_batch_size),
-                metadata={
-                    "training_index_paths": list(training_index_paths),
-                    "preset": args.preset,
-                    "split": args.split,
-                    "exclude_normalized_ids": sorted(excluded),
-                    "exclude_bundles": sorted(excluded_bundles),
-                    "exclude_difficulties": sorted(excluded_difficulties),
-                    "onset_model_paths": onset_paths,
-                    "onset_weights": list(args.onset_weights)
-                    if args.onset_weights
-                    else None,
-                    "onset_hold_weights": list(args.onset_hold_weights)
-                    if args.onset_hold_weights
-                    else None,
-                    "onset_jump_weights": list(args.onset_jump_weights)
-                    if args.onset_jump_weights
-                    else None,
-                    "onset_intro_weights": list(args.onset_intro_weights)
-                    if getattr(args, "onset_intro_weights", None)
-                    else None,
-                    "arrow_model_paths": arrow_paths,
-                    "arrow_weights": list(args.arrow_weights)
-                    if args.arrow_weights
-                    else None,
-                    "arrow_blend_mode": args.arrow_blend_mode,
-                    "arrow_meta_stacker_path": args.arrow_meta_stacker_path,
-                },
+                **pipe_kw,
             )
     finally:
         if offloaded_s2:
@@ -763,8 +805,7 @@ def _evaluate_dataset_for_cli(
 
     _print_summary(report)
     if output_path is not None:
-        output_path.parent.mkdir(parents=True, exist_ok=True)
-        output_path.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+        multi_suite.atomic_write_json(output_path, report)
     return report
 
 
@@ -810,10 +851,43 @@ def main(argv: Sequence[str] | None = None) -> int:
         suite_specs = multi_suite.parse_suite_specs(args.suite_specs)
         suite_out_dir = pathlib.Path(str(args.suite_output_dir).strip())
         base_run_name = args.run_name.strip()
+        resolved_onset_paths, resolved_arrow_paths = _resolve_cli_model_paths(args)
         loaded_state: dict[str, Any] = {}
 
+        def _suite_run_name(suite: multi_suite.SuiteSpec) -> str:
+            return f"{suite.name}_{base_run_name}" if base_run_name else suite.name
+
+        def _suite_signature(suite: multi_suite.SuiteSpec) -> str:
+            return multi_suite.compute_suite_run_signature(
+                suite=suite,
+                split=args.split,
+                exclude_normalized_ids=excluded,
+                exclude_bundles=excluded_bundles,
+                exclude_difficulties=excluded_difficulties,
+                max_songs=int(args.max_songs),
+                difficulties=args.difficulties,
+                modes=args.modes,
+                seeds=args.seeds,
+                check_silence_fp=bool(args.check_silence_fp),
+                onset_paths=resolved_onset_paths,
+                onset_weights=args.onset_weights,
+                onset_hold_weights=args.onset_hold_weights,
+                onset_jump_weights=args.onset_jump_weights,
+                onset_intro_weights=getattr(args, "onset_intro_weights", None),
+                arrow_paths=resolved_arrow_paths,
+                arrow_weights=args.arrow_weights,
+                arrow_blend_mode=args.arrow_blend_mode,
+                arrow_meta_stacker_path=args.arrow_meta_stacker_path,
+                selection_weight_int8=bool(args.selection_weight_int8),
+                decoding=decoding,
+                sweep_cfgs=sweep_cfgs,
+                run_name=_suite_run_name(suite),
+            )
+
         def _eval_one_suite(
-            suite: multi_suite.SuiteSpec, report_path: pathlib.Path
+            suite: multi_suite.SuiteSpec,
+            report_path: pathlib.Path,
+            run_sig: str,
         ) -> Any:
             if not loaded_state:
                 (
@@ -822,7 +896,13 @@ def main(argv: Sequence[str] | None = None) -> int:
                     arrow_model,
                     arrow_paths,
                     hmm_params,
-                ) = _load_cli_models(args, device, hmm_alpha=eff_hmm_alpha)
+                ) = _load_cli_models(
+                    args,
+                    device,
+                    hmm_alpha=eff_hmm_alpha,
+                    onset_paths=resolved_onset_paths,
+                    arrow_paths=resolved_arrow_paths,
+                )
                 loaded_state.update(
                     {
                         "onset_model": onset_model,
@@ -833,9 +913,6 @@ def main(argv: Sequence[str] | None = None) -> int:
                         "fingerprint": _compute_cli_fingerprint(args, onset_paths),
                     }
                 )
-            suite_run_name = (
-                f"{suite.name}_{base_run_name}" if base_run_name else suite.name
-            )
             return _evaluate_dataset_for_cli(
                 training_index_paths=suite.training_index_paths,
                 args=args,
@@ -851,8 +928,10 @@ def main(argv: Sequence[str] | None = None) -> int:
                 excluded=excluded,
                 excluded_bundles=excluded_bundles,
                 excluded_difficulties=excluded_difficulties,
-                run_name=suite_run_name,
+                run_name=_suite_run_name(suite),
                 output_path=report_path,
+                run_signature=run_sig,
+                restore_onset_device=False,
             )
 
         multi_suite.run_multi_suite_eval(
@@ -862,6 +941,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             skip_existing_outputs=bool(args.skip_existing_outputs),
             is_sweep=(sweep_cfgs is not None),
             expected_sweep_count=(len(sweep_cfgs) if sweep_cfgs is not None else 0),
+            expected_signature_fn=_suite_signature,
             eval_suite_fn=_eval_one_suite,
         )
         return 0

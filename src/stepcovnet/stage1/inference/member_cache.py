@@ -11,6 +11,7 @@ import json
 import pathlib
 import tempfile
 import zipfile
+import zlib
 from typing import Any
 
 import numpy as np
@@ -435,7 +436,7 @@ def load_member_pack_cache(
                 saved_want_trans=bool(archive["saved_want_trans"]),
                 saved_want_jump=bool(archive["saved_want_jump"]),
             )
-    except (OSError, ValueError, KeyError, EOFError, zipfile.BadZipFile):
+    except (OSError, ValueError, KeyError, EOFError, zipfile.BadZipFile, zlib.error):
         path.unlink(missing_ok=True)
         return None
     disk_cache.touch_cache_hit(path)

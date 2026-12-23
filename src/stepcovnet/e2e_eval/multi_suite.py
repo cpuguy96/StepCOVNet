@@ -4,17 +4,24 @@ from __future__ import annotations
 
 import collections.abc
 import dataclasses
+import hashlib
 import json
+import math
 import pathlib
 import re
+import tempfile
 from typing import Any
+
+from stepcovnet.e2e_eval import types
 
 __all__ = [
     "CANONICAL_4_SUITES",
     "CANONICAL_5_SUITES",
     "SuiteSpec",
+    "atomic_write_json",
     "build_multi_suite_summary",
     "build_multi_suite_sweep_summary",
+    "compute_suite_run_signature",
     "format_multi_suite_sweep_table",
     "format_multi_suite_table",
     "load_existing_suite_report",
@@ -27,7 +34,8 @@ __all__ = [
 CANONICAL_4_SUITES: tuple[str, ...] = ("fraxtil", "f2", "b1", "b2")
 CANONICAL_5_SUITES: tuple[str, ...] = ("fraxtil", "f2", "b1", "b2", "b3")
 
-_SUITE_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]*$")
+_SUITE_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]*\Z")
+_RESERVED_SUITE_NAMES: frozenset[str] = frozenset({"multi_suite_summary"})
 
 _MEAN_METRIC_KEYS: tuple[str, ...] = (
     "e2e_score",
@@ -56,6 +64,140 @@ class SuiteSpec:
     training_index_paths: tuple[str, ...]
 
 
+def atomic_write_json(path: pathlib.Path, payload: Any) -> None:
+    """Atomically write JSON ``payload`` to ``path`` via sibling temp file replace."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path: pathlib.Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            dir=path.parent,
+            prefix=f".{path.stem}.",
+            suffix=".tmp.json",
+            delete=False,
+        ) as tmp_file:
+            tmp_path = pathlib.Path(tmp_file.name)
+            tmp_file.write(json.dumps(payload, indent=2) + "\n")
+            tmp_file.flush()
+        tmp_path.replace(path)
+        tmp_path = None
+    finally:
+        if tmp_path is not None:
+            tmp_path.unlink(missing_ok=True)
+
+
+def _path_stat_tag(raw_path: str | None) -> str:
+    """Return normalized path plus ``mtime_ns:size`` stat tag when file exists."""
+    if not raw_path:
+        return ""
+    path = pathlib.Path(raw_path)
+    if path.is_file():
+        st = path.stat()
+        return f"{path.resolve(strict=False).as_posix()}@{st.st_mtime_ns}:{st.st_size}"
+    return path.as_posix()
+
+
+def compute_suite_run_signature(
+    *,
+    suite: SuiteSpec,
+    split: str,
+    exclude_normalized_ids: collections.abc.Collection[str],
+    exclude_bundles: collections.abc.Collection[str],
+    exclude_difficulties: collections.abc.Collection[str],
+    max_songs: int,
+    difficulties: collections.abc.Sequence[str] | None,
+    modes: collections.abc.Sequence[str],
+    seeds: collections.abc.Sequence[int] | None,
+    check_silence_fp: bool,
+    onset_paths: collections.abc.Sequence[str],
+    onset_weights: collections.abc.Sequence[float] | None,
+    onset_hold_weights: collections.abc.Sequence[float] | None,
+    onset_jump_weights: collections.abc.Sequence[float] | None,
+    onset_intro_weights: collections.abc.Sequence[float] | None,
+    arrow_paths: collections.abc.Sequence[str],
+    arrow_weights: collections.abc.Sequence[float] | None,
+    arrow_blend_mode: str,
+    arrow_meta_stacker_path: str | None,
+    selection_weight_int8: bool,
+    decoding: types.E2eDecodingConfig,
+    sweep_cfgs: collections.abc.Sequence[types.E2eDecodingConfig] | None,
+    run_name: str,
+) -> str:
+    """Build a deterministic SHA-256 signature validating ``--skip_existing_outputs`` reuse.
+
+    Args:
+        suite: Target :class:`SuiteSpec`.
+        split: Manifest split name.
+        exclude_normalized_ids: Excluded normalized song IDs.
+        exclude_bundles: Excluded bundle names.
+        exclude_difficulties: Excluded difficulty names.
+        max_songs: Deterministic song cap (0 = all).
+        difficulties: Optional selected difficulties filter.
+        modes: Requested evaluation modes.
+        seeds: Optional explicit seed list.
+        check_silence_fp: Whether Stage-1 silence grounding check is enabled.
+        onset_paths: Resolved Stage-1 checkpoint paths.
+        onset_weights: Optional Stage-1 ensemble weights.
+        onset_hold_weights: Optional Stage-1 hold-head weights.
+        onset_jump_weights: Optional Stage-1 jump-head weights.
+        onset_intro_weights: Optional Stage-1 intro-region weights.
+        arrow_paths: Resolved Stage-2 checkpoint paths.
+        arrow_weights: Optional Stage-2 ensemble weights.
+        arrow_blend_mode: Stage-2 ensemble blend mode.
+        arrow_meta_stacker_path: Optional Stage-2 meta-stacker checkpoint path.
+        selection_weight_int8: Whether Stage-2 INT8 weight packing is enabled.
+        decoding: Base Stage-1/Stage-2 decoding config.
+        sweep_cfgs: Optional ordered sweep configs when ``--sweep_config`` is active.
+        run_name: Effective per-suite run name or sweep prefix.
+
+    Returns:
+        32-character hexadecimal SHA-256 run signature.
+    """
+    payload = {
+        "schema_version": types.SCHEMA_VERSION,
+        "suite_name": suite.name,
+        "training_index_paths": [_path_stat_tag(p) for p in suite.training_index_paths],
+        "split": str(split),
+        "exclude_normalized_ids": sorted(str(x) for x in exclude_normalized_ids),
+        "exclude_bundles": sorted(str(x) for x in exclude_bundles),
+        "exclude_difficulties": sorted(str(x) for x in exclude_difficulties),
+        "max_songs": int(max_songs),
+        "difficulties": (
+            [str(d) for d in difficulties] if difficulties is not None else None
+        ),
+        "modes": [str(m) for m in modes],
+        "seeds": (
+            [int(s) for s in seeds] if seeds is not None else [int(decoding.seed)]
+        ),
+        "check_silence_fp": bool(check_silence_fp),
+        "onset_paths": [_path_stat_tag(p) for p in onset_paths],
+        "onset_weights": [float(w) for w in onset_weights] if onset_weights else None,
+        "onset_hold_weights": (
+            [float(w) for w in onset_hold_weights] if onset_hold_weights else None
+        ),
+        "onset_jump_weights": (
+            [float(w) for w in onset_jump_weights] if onset_jump_weights else None
+        ),
+        "onset_intro_weights": (
+            [float(w) for w in onset_intro_weights] if onset_intro_weights else None
+        ),
+        "arrow_paths": [_path_stat_tag(p) for p in arrow_paths],
+        "arrow_weights": [float(w) for w in arrow_weights] if arrow_weights else None,
+        "arrow_blend_mode": str(arrow_blend_mode),
+        "arrow_meta_stacker_path": _path_stat_tag(arrow_meta_stacker_path),
+        "selection_weight_int8": bool(selection_weight_int8),
+        "decoding": (
+            [dataclasses.asdict(c) for c in sweep_cfgs]
+            if sweep_cfgs is not None
+            else dataclasses.asdict(decoding)
+        ),
+        "run_name": str(run_name),
+    }
+    encoded = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()[:32]
+
+
 def parse_suite_specs(raw_specs: collections.abc.Sequence[str]) -> list[SuiteSpec]:
     """Parse ``NAME=PATH[,PATH2...]`` tokens into validated :class:`SuiteSpec` items.
 
@@ -66,8 +208,8 @@ def parse_suite_specs(raw_specs: collections.abc.Sequence[str]) -> list[SuiteSpe
         Ordered list of validated :class:`SuiteSpec` entries.
 
     Raises:
-        ValueError: If ``raw_specs`` is empty, malformed, contains invalid/duplicate
-            suite names, or omits manifest paths.
+        ValueError: If ``raw_specs`` is empty, malformed, contains invalid/reserved/
+            duplicate suite names, or omits manifest paths.
     """
     if not raw_specs:
         raise ValueError("--suite_specs requires at least one NAME=PATH entry.")
@@ -86,6 +228,8 @@ def parse_suite_specs(raw_specs: collections.abc.Sequence[str]) -> list[SuiteSpe
                 f"Invalid suite name {name!r}; must match {_SUITE_NAME_RE.pattern}."
             )
         lowered = name.lower()
+        if lowered in _RESERVED_SUITE_NAMES:
+            raise ValueError(f"Reserved suite name in --suite_specs: {name!r}.")
         if lowered in seen_lower:
             raise ValueError(f"Duplicate suite name in --suite_specs: {name!r}.")
         paths = tuple(p.strip() for p in paths_raw.split(",") if p.strip())
@@ -114,7 +258,7 @@ def _has_valid_modes(
     payload: Any,
     modes: collections.abc.Sequence[str],
 ) -> bool:
-    """Return True iff ``payload`` is a report dict containing numeric ``e2e_score`` for ``modes``."""
+    """Return True iff ``payload`` is a report dict with finite numeric ``e2e_score``."""
     if not isinstance(payload, dict):
         return False
     mode_map = payload.get("modes")
@@ -122,8 +266,13 @@ def _has_valid_modes(
         return False
     for mode in modes:
         entry = mode_map.get(mode)
-        if not isinstance(entry, dict) or not isinstance(
-            entry.get("e2e_score"), (int, float)
+        if not isinstance(entry, dict):
+            return False
+        score = entry.get("e2e_score")
+        if (
+            isinstance(score, bool)
+            or not isinstance(score, (int, float))
+            or not math.isfinite(float(score))
         ):
             return False
     return True
@@ -133,15 +282,18 @@ def load_existing_suite_report(
     path: pathlib.Path,
     *,
     modes: collections.abc.Sequence[str],
+    expected_signature: str = "",
 ) -> dict[str, Any] | None:
-    """Load an existing single-eval suite JSON report if present and valid.
+    """Load an existing single-eval suite JSON report if valid and matching signature.
 
     Args:
         path: Expected per-suite JSON file path.
         modes: Required evaluation mode names.
+        expected_signature: Optional run signature required to match
+            ``payload["metadata"]["multi_suite_signature"]``.
 
     Returns:
-        Parsed report dict if valid, otherwise ``None``.
+        Parsed report dict if valid and matching, otherwise ``None``.
     """
     if not path.is_file():
         return None
@@ -149,7 +301,16 @@ def load_existing_suite_report(
         payload = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
-    return payload if _has_valid_modes(payload, modes) else None
+    if not _has_valid_modes(payload, modes):
+        return None
+    if expected_signature:
+        meta = payload.get("metadata")
+        stored_sig = (
+            str(meta.get("multi_suite_signature", "")) if isinstance(meta, dict) else ""
+        )
+        if stored_sig != expected_signature:
+            return None
+    return payload
 
 
 def load_existing_sweep_reports(
@@ -157,16 +318,19 @@ def load_existing_sweep_reports(
     *,
     modes: collections.abc.Sequence[str],
     expected_count: int,
+    expected_signature: str = "",
 ) -> list[dict[str, Any]] | None:
-    """Load an existing ranked sweep JSON report if present and complete.
+    """Load an existing ranked sweep JSON report if complete and matching signature.
 
     Args:
         path: Expected per-suite ``sweep_ranked.json`` path.
         modes: Required evaluation mode names.
         expected_count: Expected number of sweep candidate reports.
+        expected_signature: Optional run signature required to match
+            ``payload["multi_suite_signature"]``.
 
     Returns:
-        List of candidate report dicts if complete and valid, otherwise ``None``.
+        List of candidate report dicts if complete and matching, otherwise ``None``.
     """
     if not path.is_file():
         return None
@@ -175,6 +339,11 @@ def load_existing_sweep_reports(
     except (OSError, ValueError):
         return None
     if not isinstance(payload, dict):
+        return None
+    if (
+        expected_signature
+        and str(payload.get("multi_suite_signature", "")) != expected_signature
+    ):
         return None
     candidates = payload.get("candidates")
     if not isinstance(candidates, list) or len(candidates) != int(expected_count):
@@ -211,6 +380,8 @@ def _aggregate_metric_rows(
 ) -> dict[str, Any]:
     """Return unweighted cross-suite means and violation/pass totals for ``rows``."""
     count = len(rows)
+    if count <= 0:
+        raise ValueError("Cannot aggregate empty suite metric rows.")
     agg: dict[str, Any] = {
         "n_suites": count,
         "n_songs": sum(int(r["n_songs"]) for r in rows),
@@ -287,10 +458,20 @@ def build_multi_suite_summary(
     }
 
 
-def _strip_suite_prefix(run_name: str, suite_name: str) -> str:
-    """Strip leading ``f'{suite_name}_'`` prefix from a per-suite sweep run name."""
+def _resolve_sweep_candidate_label(rep: dict[str, Any], suite_name: str) -> str:
+    """Resolve canonical candidate label for ``rep`` inside ``suite_name``."""
+    raw_name = str(rep.get("run_name", "")).strip()
     prefix = f"{suite_name}_"
-    return run_name[len(prefix) :] if run_name.startswith(prefix) else run_name
+    if raw_name.startswith(prefix):
+        stripped = raw_name[len(prefix) :].strip()
+        if stripped:
+            return stripped
+    meta = rep.get("metadata")
+    if isinstance(meta, dict):
+        sw_idx = meta.get("sweep_index")
+        if isinstance(sw_idx, int) and not isinstance(sw_idx, bool):
+            return f"idx_{sw_idx}"
+    return raw_name
 
 
 def build_multi_suite_sweep_summary(
@@ -302,6 +483,9 @@ def build_multi_suite_sweep_summary(
 ) -> dict[str, Any]:
     """Aggregate and rank multi-suite decoding sweep candidates by cross-suite mean.
 
+    Validates that candidate labels are non-empty, unique within every suite, and
+    aligned across all suites before computing cross-suite means.
+
     Args:
         ranked_by_suite: Ordered mapping ``suite_name -> ranked candidate reports``.
         modes: Evaluated mode sequence (primary mode is ``modes[0]``).
@@ -310,20 +494,41 @@ def build_multi_suite_sweep_summary(
 
     Returns:
         Structured multi-suite sweep summary with candidates ranked descending.
+
+    Raises:
+        ValueError: If candidate labels are empty, duplicated within a suite, or
+            do not cover identical suites across all candidates.
     """
     primary_mode = str(modes[0])
     reused_set = set(reused_suites)
+    expected_suites = set(ranked_by_suite.keys())
     by_candidate: dict[str, dict[str, dict[str, Any]]] = {}
     for suite_name, cand_reports in ranked_by_suite.items():
+        seen_in_suite: set[str] = set()
         for rep in cand_reports:
-            label = _strip_suite_prefix(str(rep.get("run_name", "")), suite_name)
+            label = _resolve_sweep_candidate_label(rep, suite_name)
+            if not label:
+                raise ValueError(
+                    f"Empty sweep candidate label in suite {suite_name!r}."
+                )
+            if label in seen_in_suite:
+                raise ValueError(
+                    f"Duplicate sweep candidate label {label!r} in suite {suite_name!r}."
+                )
+            seen_in_suite.add(label)
             by_candidate.setdefault(label, {})[suite_name] = _extract_mode_metrics(
                 rep, primary_mode
             )
     ranked_candidates: list[dict[str, Any]] = []
     for label, suite_rows in by_candidate.items():
+        if set(suite_rows.keys()) != expected_suites:
+            missing = sorted(expected_suites - set(suite_rows.keys()))
+            raise ValueError(
+                f"Sweep candidate {label!r} is missing suites {missing}; "
+                "refusing to rank mismatched candidate sets."
+            )
         rows_by_lower = {k.lower(): v for k, v in suite_rows.items()}
-        ordered_rows = [suite_rows[s] for s in ranked_by_suite if s in suite_rows]
+        ordered_rows = [suite_rows[s] for s in ranked_by_suite]
         aggs = _collect_canonical_aggregates(rows_by_lower, ordered_rows)
         ranked_candidates.append(
             {
@@ -418,7 +623,8 @@ def run_multi_suite_eval(
     skip_existing_outputs: bool,
     is_sweep: bool,
     expected_sweep_count: int = 0,
-    eval_suite_fn: collections.abc.Callable[[SuiteSpec, pathlib.Path], Any],
+    expected_signature_fn: collections.abc.Callable[[SuiteSpec], str] | None = None,
+    eval_suite_fn: collections.abc.Callable[[SuiteSpec, pathlib.Path, str], Any],
 ) -> dict[str, Any]:
     """Run or reuse all ``suite_specs`` in one process and write ``multi_suite_summary.json``.
 
@@ -426,11 +632,13 @@ def run_multi_suite_eval(
         suite_specs: Validated suites to evaluate sequentially.
         output_dir: Directory storing per-suite reports and ``multi_suite_summary.json``.
         modes: Requested evaluation mode names.
-        skip_existing_outputs: Reuse valid existing per-suite reports when True.
+        skip_existing_outputs: Reuse valid signature-matched per-suite reports when True.
         is_sweep: Whether ``eval_suite_fn`` runs a decoding sweep per suite.
         expected_sweep_count: Expected sweep candidate count when ``is_sweep`` is True.
-        eval_suite_fn: Callback ``(suite_spec, report_path)`` returning either a single
-            report dict or a ranked list of sweep candidate reports.
+        expected_signature_fn: Optional callable ``(suite_spec) -> signature`` used to
+            validate existing reports before reusing them.
+        eval_suite_fn: Callback ``(suite_spec, report_path, run_signature)`` returning
+            either a single report dict or a ranked list of sweep candidate reports.
 
     Returns:
         Cross-suite summary dict persisted to ``output_dir / "multi_suite_summary.json"``.
@@ -443,11 +651,17 @@ def run_multi_suite_eval(
         for suite in suite_specs:
             rep_path = suite_report_path(output_dir, suite.name, is_sweep=True)
             output_paths[suite.name] = str(rep_path)
+            sig = (
+                expected_signature_fn(suite)
+                if expected_signature_fn is not None
+                else ""
+            )
             existing = (
                 load_existing_sweep_reports(
                     rep_path,
                     modes=modes,
                     expected_count=expected_sweep_count,
+                    expected_signature=sig,
                 )
                 if skip_existing_outputs
                 else None
@@ -461,11 +675,18 @@ def run_multi_suite_eval(
                 reused_suites.add(suite.name)
                 ranked_by_suite[suite.name] = existing
                 continue
-            print(
-                f"[multi-suite] Evaluating sweep suite {suite.name!r} -> {rep_path}",
-                flush=True,
-            )
-            ranked_by_suite[suite.name] = eval_suite_fn(suite, rep_path)
+            if skip_existing_outputs and rep_path.is_file():
+                print(
+                    f"[multi-suite] Existing {rep_path} is stale/mismatched; "
+                    f"re-evaluating sweep suite {suite.name!r}",
+                    flush=True,
+                )
+            else:
+                print(
+                    f"[multi-suite] Evaluating sweep suite {suite.name!r} -> {rep_path}",
+                    flush=True,
+                )
+            ranked_by_suite[suite.name] = eval_suite_fn(suite, rep_path, sig)
         summary = build_multi_suite_sweep_summary(
             ranked_by_suite,
             modes=modes,
@@ -478,8 +699,17 @@ def run_multi_suite_eval(
         for suite in suite_specs:
             rep_path = suite_report_path(output_dir, suite.name, is_sweep=False)
             output_paths[suite.name] = str(rep_path)
+            sig = (
+                expected_signature_fn(suite)
+                if expected_signature_fn is not None
+                else ""
+            )
             existing_rep = (
-                load_existing_suite_report(rep_path, modes=modes)
+                load_existing_suite_report(
+                    rep_path,
+                    modes=modes,
+                    expected_signature=sig,
+                )
                 if skip_existing_outputs
                 else None
             )
@@ -492,11 +722,18 @@ def run_multi_suite_eval(
                 reused_suites.add(suite.name)
                 reports_by_suite[suite.name] = existing_rep
                 continue
-            print(
-                f"[multi-suite] Evaluating suite {suite.name!r} -> {rep_path}",
-                flush=True,
-            )
-            reports_by_suite[suite.name] = eval_suite_fn(suite, rep_path)
+            if skip_existing_outputs and rep_path.is_file():
+                print(
+                    f"[multi-suite] Existing {rep_path} is stale/mismatched; "
+                    f"re-evaluating suite {suite.name!r}",
+                    flush=True,
+                )
+            else:
+                print(
+                    f"[multi-suite] Evaluating suite {suite.name!r} -> {rep_path}",
+                    flush=True,
+                )
+            reports_by_suite[suite.name] = eval_suite_fn(suite, rep_path, sig)
         summary = build_multi_suite_summary(
             reports_by_suite,
             modes=modes,
@@ -505,6 +742,5 @@ def run_multi_suite_eval(
         )
         print(format_multi_suite_table(summary), flush=True)
 
-    summary_path = output_dir / "multi_suite_summary.json"
-    summary_path.write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
+    atomic_write_json(output_dir / "multi_suite_summary.json", summary)
     return summary

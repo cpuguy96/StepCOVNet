@@ -105,10 +105,12 @@ def cand_decoding_overrides(cfg: types.E2eDecodingConfig) -> dict[str, Any]:
         "beam_motif_alpha": float(cfg.selection_hold_lookahead_motif_alpha),
     }
     if cfg.selection_fast_jack_penalty is not None:
-        ovr["fast_jack_penalty"] = float(cfg.selection_fast_jack_penalty)
+        ovr["fast_jack_penalty"] = sampling.validate_fast_transition_penalty(
+            cfg.selection_fast_jack_penalty, name="fast_jack_penalty"
+        )
     if cfg.selection_fast_jump_overlap_penalty is not None:
-        ovr["fast_jump_overlap_penalty"] = float(
-            cfg.selection_fast_jump_overlap_penalty
+        ovr["fast_jump_overlap_penalty"] = sampling.validate_fast_transition_penalty(
+            cfg.selection_fast_jump_overlap_penalty, name="fast_jump_overlap_penalty"
         )
     return ovr
 

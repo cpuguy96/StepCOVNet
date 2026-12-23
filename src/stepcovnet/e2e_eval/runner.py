@@ -125,6 +125,7 @@ def evaluate_e2e_pipeline(
     progress: bool = False,
     max_sec_per_song: float = 0.0,
     stage2_batch_size: int = 0,
+    restore_onset_device: bool = True,
 ) -> dict[str, Any]:
     """Run end-to-end audio-to-chart evaluation in O(1)-song RAM with profiling & attribution.
 
@@ -243,6 +244,7 @@ def evaluate_e2e_pipeline(
             offloaded_stage2 = stage_helpers.set_arrow_model_device(arrow_model, "cpu")
             if offloaded_stage2:
                 watchdog_mod.release_cuda_stage_cache(target_device)
+            stage_helpers.set_onset_model_device(onset_model, target_device)
 
         phase1_kw: dict[str, Any] = {}
         if slot_prob_grids_by_song is not None:
@@ -344,7 +346,7 @@ def evaluate_e2e_pipeline(
             stage_helpers.release_hdemucs_cuda_cache()
             ssl_features.release_cached_ssl_models(intentional=True)
             stage_helpers.set_arrow_model_device(arrow_model, target_device)
-        if offloaded_stage1:
+        if offloaded_stage1 and restore_onset_device:
             stage_helpers.set_onset_model_device(onset_model, target_device)
 
     t_agg = time.monotonic()
@@ -409,6 +411,7 @@ def evaluate_e2e_decoding_sweep(
     progress: bool = False,
     max_sec_per_song: float = 0.0,
     stage2_batch_size: int = 0,
+    restore_onset_device: bool = True,
 ) -> list[dict[str, Any]]:
     """Sweep multiple POST decoding configs in memory, sharing Stage-1 and song audio.
 
@@ -548,6 +551,7 @@ def evaluate_e2e_decoding_sweep(
             offloaded_stage2 = stage_helpers.set_arrow_model_device(arrow_model, "cpu")
             if offloaded_stage2:
                 watchdog_mod.release_cuda_stage_cache(target_device)
+            stage_helpers.set_onset_model_device(onset_model, target_device)
         sweep_phase1_kw: dict[str, Any] = {}
         if stems48_44k_by_song is not None:
             sweep_phase1_kw["out_stems48_44k_by_song"] = stems48_44k_by_song
@@ -633,7 +637,7 @@ def evaluate_e2e_decoding_sweep(
             stage_helpers.release_hdemucs_cuda_cache()
             ssl_features.release_cached_ssl_models(intentional=True)
             stage_helpers.set_arrow_model_device(arrow_model, target_device)
-        if offloaded_stage1:
+        if offloaded_stage1 and restore_onset_device:
             stage_helpers.set_onset_model_device(onset_model, target_device)
 
     total_wall = time.monotonic() - t_start

@@ -110,8 +110,22 @@ def test_parse_suite_specs_and_existing_report_loaders(tmp_path: pathlib.Path) -
         multi_suite.parse_suite_specs(["../evil=a.json"])
     with pytest.raises(ValueError, match="Duplicate suite name"):
         multi_suite.parse_suite_specs(["Fraxtil=a.json", "fraxtil=b.json"])
+    with pytest.raises(ValueError, match="Reserved suite name"):
+        multi_suite.parse_suite_specs(["multi_suite_summary=a.json"])
     with pytest.raises(ValueError, match="no manifest paths"):
         multi_suite.parse_suite_specs(["fraxtil= , "])
+
+    # Atomic JSON cleanup on failure + empty aggregate guard.
+    with (
+        mock.patch.object(
+            pathlib.Path, "replace", side_effect=OSError("fail"), autospec=True
+        ),
+        pytest.raises(OSError, match="fail"),
+    ):
+        multi_suite.atomic_write_json(tmp_path / "atomic_fail.json", {"ok": True})
+    assert not list(tmp_path.glob(".atomic_fail.*.tmp.json"))
+    with pytest.raises(ValueError, match="empty"):
+        multi_suite.build_multi_suite_summary({}, modes=("e2e",))
 
     # Single-eval existing report loader edge cases.
     missing = tmp_path / "missing.json"
@@ -131,9 +145,34 @@ def test_parse_suite_specs_and_existing_report_loaders(tmp_path: pathlib.Path) -
     )
     assert multi_suite.load_existing_suite_report(missing_mode, modes=("e2e",)) is None
     valid_path = tmp_path / "valid.json"
-    valid_path.write_text(json.dumps(_fake_report("r1")), encoding="utf-8")
-    loaded = multi_suite.load_existing_suite_report(valid_path, modes=("e2e",))
+    rep_with_sig = {**_fake_report("r1"), "metadata": {"multi_suite_signature": "sigA"}}
+    valid_path.write_text(json.dumps(rep_with_sig), encoding="utf-8")
+    loaded_no_sig = multi_suite.load_existing_suite_report(valid_path, modes=("e2e",))
+    assert loaded_no_sig is not None and loaded_no_sig["run_name"] == "r1"
+    loaded = multi_suite.load_existing_suite_report(
+        valid_path, modes=("e2e",), expected_signature="sigA"
+    )
     assert loaded is not None and loaded["run_name"] == "r1"
+    # Reject mismatched signature, bool e2e_score, and NaN e2e_score.
+    assert (
+        multi_suite.load_existing_suite_report(
+            valid_path, modes=("e2e",), expected_signature="sigB"
+        )
+        is None
+    )
+    bool_score = tmp_path / "bool_score.json"
+    bool_score.write_text(
+        json.dumps({"modes": {"e2e": {"e2e_score": True}}}), encoding="utf-8"
+    )
+    assert multi_suite.load_existing_suite_report(bool_score, modes=("e2e",)) is None
+    nan_score = tmp_path / "nan_score.json"
+    nan_score.write_text('{"modes": {"e2e": {"e2e_score": NaN}}}', encoding="utf-8")
+    assert multi_suite.load_existing_suite_report(nan_score, modes=("e2e",)) is None
+    bad_mode_entry = tmp_path / "bad_mode_entry.json"
+    bad_mode_entry.write_text('{"modes": {"e2e": "bad"}}', encoding="utf-8")
+    assert (
+        multi_suite.load_existing_suite_report(bad_mode_entry, modes=("e2e",)) is None
+    )
 
     # Sweep existing report loader edge cases.
     assert (
@@ -177,13 +216,24 @@ def test_parse_suite_specs_and_existing_report_loaders(tmp_path: pathlib.Path) -
     )
     ok_sweep = tmp_path / "ok_sweep.json"
     ok_sweep.write_text(
-        json.dumps({"candidates": [_fake_report("c0"), _fake_report("c1")]}),
+        json.dumps(
+            {
+                "multi_suite_signature": "swSig1",
+                "candidates": [_fake_report("c0"), _fake_report("c1")],
+            }
+        ),
         encoding="utf-8",
     )
     loaded_sw = multi_suite.load_existing_sweep_reports(
-        ok_sweep, modes=("e2e",), expected_count=2
+        ok_sweep, modes=("e2e",), expected_count=2, expected_signature="swSig1"
     )
     assert loaded_sw is not None and len(loaded_sw) == 2
+    assert (
+        multi_suite.load_existing_sweep_reports(
+            ok_sweep, modes=("e2e",), expected_count=2, expected_signature="swSig2"
+        )
+        is None
+    )
 
 
 def test_multi_suite_summary_tables_and_canonical_aggregates() -> None:
@@ -239,6 +289,38 @@ def test_multi_suite_summary_tables_and_canonical_aggregates() -> None:
     sw_table = multi_suite.format_multi_suite_sweep_table(sweep_summary)
     assert "| 1 | arm_b |" in sw_table
     assert "| 2 | arm_a |" in sw_table
+
+    # Fallback to sweep_index when prefix is absent, plus duplicate/empty/mismatch rejection.
+    idx_summary = multi_suite.build_multi_suite_sweep_summary(
+        {
+            "s1": [
+                {**_fake_report("s1_ "), "metadata": {"sweep_index": 0}},
+                {**_fake_report("other_lbl"), "metadata": {"sweep_index": True}},
+            ],
+            "s2": [
+                {**_fake_report("other_b"), "metadata": {"sweep_index": 0}},
+                {**_fake_report("other_lbl"), "metadata": {"sweep_index": False}},
+            ],
+        },
+        modes=("e2e",),
+    )
+    assert {c["candidate"] for c in idx_summary["candidates"]} == {"idx_0", "other_lbl"}
+    with pytest.raises(ValueError, match="Empty sweep candidate label"):
+        multi_suite.build_multi_suite_sweep_summary(
+            {"s1": [_fake_report("")]}, modes=("e2e",)
+        )
+    with pytest.raises(ValueError, match="Duplicate sweep candidate label"):
+        multi_suite.build_multi_suite_sweep_summary(
+            {"s1": [_fake_report("s1_dup"), _fake_report("s1_dup")]}, modes=("e2e",)
+        )
+    with pytest.raises(ValueError, match="missing suites"):
+        multi_suite.build_multi_suite_sweep_summary(
+            {
+                "s1": [_fake_report("s1_only_a")],
+                "s2": [_fake_report("s2_only_b")],
+            },
+            modes=("e2e",),
+        )
 
 
 def test_cli_multi_suite_validation_single_load_resume_and_sweep(
@@ -302,10 +384,13 @@ def test_cli_multi_suite_validation_single_load_resume_and_sweep(
         mock.patch.object(
             e2e_eval,
             "evaluate_e2e_pipeline",
-            side_effect=lambda *a, **kw: _fake_report(
-                str(kw.get("run_name", "r")),
-                e2e_score=0.81 if "s1" in str(kw.get("run_name", "")) else 0.79,
-            ),
+            side_effect=lambda *a, **kw: {
+                **_fake_report(
+                    str(kw.get("run_name", "r")),
+                    e2e_score=0.81 if "s1" in str(kw.get("run_name", "")) else 0.79,
+                ),
+                "metadata": dict(kw.get("metadata") or {}),
+            },
             autospec=True,
         ) as mock_eval,
     ):
@@ -338,7 +423,7 @@ def test_cli_multi_suite_validation_single_load_resume_and_sweep(
         assert summary["suites"]["s1"]["reused_existing"] is False
         assert summary["aggregates"]["mean_all"]["e2e_score"] == pytest.approx(0.80)
 
-        # Re-run with --skip_existing_outputs: ZERO model loads, ZERO eval calls!
+        # Re-run with --skip_existing_outputs + identical config: ZERO model loads!
         mock_load_s1.reset_mock()
         mock_load_s2.reset_mock()
         mock_eval.reset_mock()
@@ -354,6 +439,8 @@ def test_cli_multi_suite_validation_single_load_resume_and_sweep(
                 "e2e",
                 "--cache_dir",
                 "none",
+                "--run_name",
+                "exp",
             ]
         )
         assert rc2 == 0
@@ -365,6 +452,34 @@ def test_cli_multi_suite_validation_single_load_resume_and_sweep(
         )
         assert summary2["suites"]["s1"]["reused_existing"] is True
         assert summary2["suites"]["s2"]["reused_existing"] is True
+
+        # Re-run with --skip_existing_outputs + CHANGED --threshold: signature mismatch re-evaluates!
+        rc3 = eval_cli_mod.main(
+            [
+                "--suite_specs",
+                "s1=idx1.json",
+                "s2=idx2.json",
+                "--suite_output_dir",
+                str(out_dir),
+                "--skip_existing_outputs",
+                "--threshold",
+                "0.48",
+                "--modes",
+                "e2e",
+                "--cache_dir",
+                "none",
+                "--run_name",
+                "exp",
+            ]
+        )
+        assert rc3 == 0
+        assert mock_load_s1.call_count == 1
+        assert mock_eval.call_count == 2
+        # Multi-suite passes restore_onset_device=False so Stage-1 doesn't reload over warm Stage-2.
+        assert all(
+            call.kwargs.get("restore_onset_device") is False
+            for call in mock_eval.call_args_list
+        )
 
     # Multi-suite sweep mode + --skip_existing_outputs resume.
     sweep_file = tmp_path / "sweep.json"
@@ -457,6 +572,38 @@ def test_cli_multi_suite_validation_single_load_resume_and_sweep(
         assert rc_sw2 == 0
         assert mock_load_s1_sw.call_count == 0
         assert mock_sw.call_count == 0
+
+        # Changed sweep config triggers signature mismatch & re-evaluation.
+        sweep_file2 = tmp_path / "sweep2.json"
+        sweep_file2.write_text(
+            json.dumps(
+                [{"selection_temperature": 0.7}, {"selection_temperature": 0.8}]
+            ),
+            encoding="utf-8",
+        )
+        rc_sw3 = eval_cli_mod.main(
+            [
+                "--suite_specs",
+                "s1=idx1.json",
+                "s2=idx2.json",
+                "--suite_output_dir",
+                str(sweep_out),
+                "--sweep_config",
+                str(sweep_file2),
+                "--skip_existing_outputs",
+                "--modes",
+                "e2e",
+                "--cache_dir",
+                "none",
+            ]
+        )
+        assert rc_sw3 == 0
+        assert mock_load_s1_sw.call_count == 1
+        assert mock_sw.call_count == 2
+        assert all(
+            call.kwargs.get("restore_onset_device") is False
+            for call in mock_sw.call_args_list
+        )
 
 
 def test_phase1_is_fully_cached_and_runner_skips_stage2_offload(
@@ -672,7 +819,9 @@ def test_phase1_is_fully_cached_and_runner_skips_stage2_offload(
         mock.patch.object(
             stage_helpers, "set_arrow_model_device", return_value=False, autospec=True
         ) as mock_set_arrow,
-        mock.patch.object(stage_helpers, "set_onset_model_device", autospec=True),
+        mock.patch.object(
+            stage_helpers, "set_onset_model_device", autospec=True
+        ) as mock_set_onset,
         mock.patch.object(stage_helpers, "release_beat_this_cuda_cache", autospec=True),
         mock.patch.object(stage_helpers, "release_hdemucs_cuda_cache", autospec=True),
         mock.patch.object(watchdog, "release_cuda_stage_cache", autospec=True),
@@ -694,11 +843,18 @@ def test_phase1_is_fully_cached_and_runner_skips_stage2_offload(
             decoding=plain_dec,
             device=fake_cuda,
             cache_dir=tmp_path / "s1c",
+            restore_onset_device=False,
         )
         cpu_calls = [c for c in mock_set_arrow.call_args_list if c.args[1] == "cpu"]
         assert cpu_calls == []
+        # With restore_onset_device=False, Stage-1 is NOT moved back onto CUDA over warm Stage-2!
+        cuda_onset_calls = [
+            c for c in mock_set_onset.call_args_list if c.args[1] == fake_cuda
+        ]
+        assert cuda_onset_calls == []
 
         mock_set_arrow.reset_mock()
+        mock_set_onset.reset_mock()
         e2e_eval.evaluate_e2e_decoding_sweep(
             [song],
             model,
@@ -707,6 +863,41 @@ def test_phase1_is_fully_cached_and_runner_skips_stage2_offload(
             modes=(types.MODE_E2E,),
             device=fake_cuda,
             cache_dir=tmp_path / "s1c",
+            restore_onset_device=False,
         )
         cpu_calls_sw = [c for c in mock_set_arrow.call_args_list if c.args[1] == "cpu"]
         assert cpu_calls_sw == []
+        cuda_onset_calls_sw = [
+            c for c in mock_set_onset.call_args_list if c.args[1] == fake_cuda
+        ]
+        assert cuda_onset_calls_sw == []
+
+    # Check _path_stat_tag with real file on disk in compute_suite_run_signature.
+    real_idx = tmp_path / "real_idx.json"
+    real_idx.write_text("{}", encoding="utf-8")
+    sig1 = multi_suite.compute_suite_run_signature(
+        suite=multi_suite.SuiteSpec(name="s1", training_index_paths=(str(real_idx),)),
+        split="val",
+        exclude_normalized_ids=(),
+        exclude_bundles=(),
+        exclude_difficulties=(),
+        max_songs=0,
+        difficulties=None,
+        modes=("e2e",),
+        seeds=None,
+        check_silence_fp=False,
+        onset_paths=(str(real_idx),),
+        onset_weights=(1.0,),
+        onset_hold_weights=(1.0,),
+        onset_jump_weights=(1.0,),
+        onset_intro_weights=(1.0,),
+        arrow_paths=(str(real_idx),),
+        arrow_weights=(1.0,),
+        arrow_blend_mode="probs",
+        arrow_meta_stacker_path=None,
+        selection_weight_int8=False,
+        decoding=plain_dec,
+        sweep_cfgs=None,
+        run_name="s1",
+    )
+    assert len(sig1) == 32
