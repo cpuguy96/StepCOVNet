@@ -139,6 +139,13 @@ class E2eDecodingConfig:
         selection_extreme_twist_penalty: Additive penalty on single-panel
             presses triggering an involuntary ``>= 225°`` torso twist
             (``0.0`` disables).
+        selection_fast_jack_penalty: Optional additive logit penalty on rapid
+            single-panel jacks within ``selection_fast_jack_max_ms`` (``None``
+            preserves any active outer ``fast_transition_guard_scope``; ``0.0``
+            disables).
+        selection_fast_jump_overlap_penalty: Optional additive logit penalty on
+            rapid tap/jump panel overlaps within ``selection_fast_jack_max_ms``
+            (``None`` preserves any active outer scope; ``0.0`` disables).
         selection_fast_jack_max_ms: Maximum inter-step interval in milliseconds
             for fast-jack / fast-jump-overlap gating (default ``180.0`` ms).
         selection_fourgram_rep_penalty: Additive penalty on action codes that
@@ -247,6 +254,8 @@ class E2eDecodingConfig:
     selection_crossover_deadband: float = 0.0
     selection_doublestep_penalty: float = 3.0
     selection_extreme_twist_penalty: float = 0.0
+    selection_fast_jack_penalty: float | None = None
+    selection_fast_jump_overlap_penalty: float | None = None
     selection_fast_jack_max_ms: float = sampling.DEFAULT_FAST_JACK_MAX_MS
     selection_fourgram_rep_penalty: float = sampling.DEFAULT_FOURGRAM_REP_PENALTY
     selection_trill_penalty: float = sampling.DEFAULT_TRILL_PENALTY

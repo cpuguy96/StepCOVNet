@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import dataclasses
 import json
 import pathlib
 from unittest import mock
@@ -54,23 +53,10 @@ def test_adversarial_audio_cli_dry_run_outputs_and_fail_on_warn(
 
     # Preset with only default unsupported keys produces no warning.
     champ = presets.load_preset("champion")
-    clean_preset = dataclasses.replace(
-        champ,
-        stage2=dataclasses.replace(
-            champ.stage2,
-            decoding={
-                k: v
-                for k, v in champ.stage2.decoding.items()
-                if k
-                not in {
-                    "selection_fast_jack_penalty",
-                    "selection_fast_jump_overlap_penalty",
-                }
-            },
-        ),
-    )
-    dec = adversarial_audio_cli.build_preset_decoding_config(clean_preset, seed=3)
+    dec = adversarial_audio_cli.build_preset_decoding_config(champ, seed=3)
     assert dec.seed == 3
+    assert dec.selection_fast_jack_penalty == pytest.approx(1.5)
+    assert dec.selection_fast_jump_overlap_penalty == pytest.approx(2.0)
 
     warn_rep = {
         "schema_version": 1,

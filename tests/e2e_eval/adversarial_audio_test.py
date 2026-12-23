@@ -597,7 +597,6 @@ def test_cli_rejects_explicit_positive_clip_sec_and_supports_cache_opt_in() -> N
             side_effect=fake_gate,
             autospec=True,
         ),
-        pytest.warns(UserWarning, match="selection_fast_jack_penalty"),
     ):
         rc = adversarial_audio_cli.main(
             [
@@ -614,8 +613,18 @@ def test_cli_rejects_explicit_positive_clip_sec_and_supports_cache_opt_in() -> N
 
 def test_build_preset_decoding_config_warns_non_default_and_rejects_unknown() -> None:
     champion = presets.load_preset("champion")
-    with pytest.warns(UserWarning, match="selection_fast_jump_overlap_penalty"):
-        adversarial_audio_cli.build_preset_decoding_config(champion, seed=7)
+    dec = adversarial_audio_cli.build_preset_decoding_config(champion, seed=7)
+    assert dec.selection_fast_jack_penalty == pytest.approx(1.5)
+    assert dec.selection_fast_jump_overlap_penalty == pytest.approx(2.0)
+    custom_roll = dataclasses.replace(
+        champion,
+        stage2=dataclasses.replace(
+            champion.stage2,
+            decoding={**champion.stage2.decoding, "selection_roll_threshold": 0.8},
+        ),
+    )
+    with pytest.warns(UserWarning, match="selection_roll_threshold"):
+        adversarial_audio_cli.build_preset_decoding_config(custom_roll, seed=7)
     bad = dataclasses.replace(
         champion,
         stage2=dataclasses.replace(

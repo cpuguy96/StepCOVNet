@@ -637,3 +637,15 @@ def test_clean_pack_hygiene_with_bom_case_variant_and_bgchanges_comments(
     assert chart_musical_audit.audit_output_dir(empty_dir, with_audio=False) == []
     assert chart_musical_audit._list_stray_files(tmp_path / "missing_dir") == []
     assert chart_musical_audit._audit_pack_hygiene(tmp_path / "missing.sm") == []
+
+
+def test_audit_flags_two_panel_trill_collapse(tmp_path: pathlib.Path) -> None:
+    trill_measures = [["1000", "0001", "1000", "0001"] for _ in range(4)]
+    sm_trill = _write_sm(
+        tmp_path / "trill.sm",
+        bpms="0.000=160.000",
+        charts=[("Challenge", 10, trill_measures)],
+    )
+    rep = chart_musical_audit.audit_simfile_path(sm_trill, with_audio=False)
+    assert rep.two_panel_trill_pct == pytest.approx(100.0)
+    assert any(f.startswith("two_panel_trill_collapse(") for f in rep.flags)

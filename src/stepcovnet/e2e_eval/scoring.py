@@ -16,6 +16,9 @@ from stepcovnet.onset_events import matching as onset_matching
 from stepcovnet.stage2 import constants as selection_constants
 from stepcovnet.stage2 import hold_state, playability
 
+INTRO_MAX_BEATS: float = 16.0
+CHARTED_INTRO_MAX_FIRST_BEAT: float = 8.0
+
 
 def max_same_panel_streak(arrow_codes: np.ndarray) -> int:
     """Compute the longest run of consecutive single steps on the same panel.
@@ -156,6 +159,9 @@ class GroundTruthChartStats:
         gt_max_same_panel_streak: Precomputed maximum single-panel streak length.
         gt_fourgram_uniqueness: Precomputed unique 4-gram ratio across non-empty steps.
         gt_spin_count: Precomputed total cyclic 4-panel perimeter spins.
+        gt_two_panel_trill_rate: Precomputed ``>= 6``-step 2-panel alternating trill rate.
+        gt_first_beat: First ground-truth beat position when ``gt_beats`` is provided.
+        gt_intro_times_sec: Ground-truth timestamps strictly before ``INTRO_MAX_BEATS``.
     """
 
     gt_times_sec: np.ndarray
@@ -167,6 +173,9 @@ class GroundTruthChartStats:
     gt_max_same_panel_streak: int
     gt_fourgram_uniqueness: float = 0.0
     gt_spin_count: int = 0
+    gt_two_panel_trill_rate: float = 0.0
+    gt_first_beat: float | None = None
+    gt_intro_times_sec: np.ndarray | None = None
 
 
 _ACTIVE_GT_STATS_CACHE: contextvars.ContextVar[
@@ -228,6 +237,12 @@ def precompute_gt_chart_stats(
     ).astype(np.float64)
     g_arrow_hist.setflags(write=False)
     g_kind_hist.setflags(write=False)
+    gt_first_beat: float | None = None
+    gt_intro_times: np.ndarray | None = None
+    if g_beats is not None and g_beats.size > 0:
+        gt_first_beat = float(np.min(g_beats))
+        gt_intro_times = g_times[g_beats < INTRO_MAX_BEATS].copy()
+        gt_intro_times.setflags(write=False)
     return GroundTruthChartStats(
         gt_times_sec=g_times,
         gt_arrow_codes=g_codes,
@@ -238,6 +253,9 @@ def precompute_gt_chart_stats(
         gt_max_same_panel_streak=max_same_panel_streak(g_codes),
         gt_fourgram_uniqueness=flavor_metrics.fourgram_uniqueness(g_codes),
         gt_spin_count=flavor_metrics.count_spins(g_codes, g_times),
+        gt_two_panel_trill_rate=flavor_metrics.two_panel_trill_rate(g_codes),
+        gt_first_beat=gt_first_beat,
+        gt_intro_times_sec=gt_intro_times,
     )
 
 
@@ -298,6 +316,19 @@ def score_generated_chart(
 
     cnt20, p_idx20, g_idx20 = match_times_pair(p_times, g_times, tolerance_sec=0.020)
     cnt50, _p_idx50, _g_idx50 = match_times_pair(p_times, g_times, tolerance_sec=0.050)
+
+    has_charted_intro = bool(
+        gt_stats.gt_first_beat is not None
+        and gt_stats.gt_first_beat < CHARTED_INTRO_MAX_FIRST_BEAT
+    )
+    if gt_stats.gt_intro_times_sec is not None and pred_beats is not None:
+        p_beats_arr = np.asarray(pred_beats, dtype=np.float64).reshape(-1)
+        p_intro_times = p_times[p_beats_arr < INTRO_MAX_BEATS]
+        intro_cnt20, _, _ = match_times_pair(
+            p_intro_times, gt_stats.gt_intro_times_sec, tolerance_sec=0.020
+        )
+    else:
+        intro_cnt20 = peak_pick.OnsetMatchCounts(0, 0, 0)
 
     n_matched = int(p_idx20.size)
     if n_matched > 0:
@@ -401,6 +432,13 @@ def score_generated_chart(
         "gt_footswitch_rate": float(g_choreo["footswitch_rate"]),
         "fourgram_uniqueness": flavor_metrics.fourgram_uniqueness(p_codes),
         "gt_fourgram_uniqueness": float(gt_stats.gt_fourgram_uniqueness),
+        "two_panel_trill_rate": flavor_metrics.two_panel_trill_rate(p_codes),
+        "gt_two_panel_trill_rate": float(gt_stats.gt_two_panel_trill_rate),
+        "has_charted_intro": has_charted_intro,
+        "intro_tp_20ms": intro_cnt20.true_positives,
+        "intro_fp_20ms": intro_cnt20.false_positives,
+        "intro_fn_20ms": intro_cnt20.false_negatives,
+        "intro_ev_f1_20ms": intro_cnt20.f_score,
         "spin_count": flavor_metrics.count_spins(p_codes, p_times),
         "gt_spin_count": int(gt_stats.gt_spin_count),
         "max_same_panel_streak": max_same_panel_streak(p_codes),
@@ -572,6 +610,8 @@ def compute_e2e_score(summary: collections.abc.Mapping[str, Any]) -> dict[str, A
 
 
 __all__ = [
+    "CHARTED_INTRO_MAX_FIRST_BEAT",
+    "INTRO_MAX_BEATS",
     "GroundTruthChartStats",
     "binary_f1",
     "compute_e2e_score",

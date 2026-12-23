@@ -441,10 +441,20 @@ def evaluate_superbatch_with_decoding(
                 sampling.stream_jump_damping_scope(cfg.selection_stream_jump_damping)
             )
         ft_cur = sampling.get_active_fast_transition_guard()
+        eff_fj = (
+            float(cfg.selection_fast_jack_penalty)
+            if cfg.selection_fast_jack_penalty is not None
+            else ft_cur.fast_jack_penalty
+        )
+        eff_fjo = (
+            float(cfg.selection_fast_jump_overlap_penalty)
+            if cfg.selection_fast_jump_overlap_penalty is not None
+            else ft_cur.fast_jump_overlap_penalty
+        )
         scope_stack.enter_context(
             sampling.fast_transition_guard_scope(
-                fast_jack_penalty=ft_cur.fast_jack_penalty,
-                fast_jump_overlap_penalty=ft_cur.fast_jump_overlap_penalty,
+                fast_jack_penalty=eff_fj,
+                fast_jump_overlap_penalty=eff_fjo,
                 max_dt_sec=(
                     float(cfg.selection_fast_jack_max_ms)
                     / sampling.fourgram_guard.MS_PER_SEC
@@ -754,10 +764,20 @@ def evaluate_song_with_decoding(
                 sampling.stream_jump_damping_scope(cfg.selection_stream_jump_damping)
             )
         ft_cur = sampling.get_active_fast_transition_guard()
+        eff_fj = (
+            float(cfg.selection_fast_jack_penalty)
+            if cfg.selection_fast_jack_penalty is not None
+            else ft_cur.fast_jack_penalty
+        )
+        eff_fjo = (
+            float(cfg.selection_fast_jump_overlap_penalty)
+            if cfg.selection_fast_jump_overlap_penalty is not None
+            else ft_cur.fast_jump_overlap_penalty
+        )
         scope_stack.enter_context(
             sampling.fast_transition_guard_scope(
-                fast_jack_penalty=ft_cur.fast_jack_penalty,
-                fast_jump_overlap_penalty=ft_cur.fast_jump_overlap_penalty,
+                fast_jack_penalty=eff_fj,
+                fast_jump_overlap_penalty=eff_fjo,
                 max_dt_sec=(
                     float(cfg.selection_fast_jack_max_ms)
                     / sampling.fourgram_guard.MS_PER_SEC

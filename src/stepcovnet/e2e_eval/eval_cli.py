@@ -438,6 +438,24 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
+        "--selection_fast_jack_penalty",
+        type=float,
+        default=None,
+        help=(
+            "Additive logit penalty on rapid single-panel jacks within "
+            "--selection_fast_jack_max_ms (default None preserves outer scope / 0.0)."
+        ),
+    )
+    parser.add_argument(
+        "--selection_fast_jump_overlap_penalty",
+        type=float,
+        default=None,
+        help=(
+            "Additive logit penalty on rapid tap/jump panel overlaps within "
+            "--selection_fast_jack_max_ms (default None preserves outer scope / 0.0)."
+        ),
+    )
+    parser.add_argument(
         "--selection_fast_jack_max_ms",
         type=float,
         default=sampling.DEFAULT_FAST_JACK_MAX_MS,

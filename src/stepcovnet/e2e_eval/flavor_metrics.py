@@ -9,6 +9,7 @@ from stepcovnet.stage2 import constants as selection_constants
 FOURGRAM_LEN: int = 4
 SPIN_MIN_STEPS: int = 4
 SPIN_MAX_DT_SEC: float = 0.25
+TRILL_MIN_STEPS: int = 6
 
 # Clockwise perimeter position around the 4-panel DDR/ITG pad: L(0)->U(2)->R(3)->D(1).
 _PANEL_RING_POS: tuple[int, ...] = (0, 3, 1, 2)
@@ -131,10 +132,70 @@ def count_spins(
     return spins
 
 
+def two_panel_trill_rate(
+    arrow_codes: np.ndarray,
+    *,
+    min_steps: int = TRILL_MIN_STEPS,
+) -> float:
+    """Return fraction of single steps in maximal ``>= min_steps`` 2-panel trills.
+
+    Detects strictly alternating 2-panel single-step runs (e.g. ``L-R-L-R-L-R``
+    or ``D-U-D-U-D-U``). Non-single steps (jumps, releases, empty rows) break
+    the active run.
+
+    Args:
+        arrow_codes: 1D array of arrow class codes ``0..255``.
+        min_steps: Minimum alternating run length counted as a trill (must be ``>= 4``).
+
+    Returns:
+        Fraction in ``[0.0, 1.0]`` of single-panel steps inside qualifying trills
+        (``0.0`` when no single-panel steps exist).
+
+    Raises:
+        ValueError: If ``min_steps < 4``.
+    """
+    min_len = int(min_steps)
+    if min_len < 4:
+        raise ValueError(f"min_steps must be >= 4, got {min_steps!r}")
+    arr = np.asarray(arrow_codes, dtype=np.int64).reshape(-1)
+    if arr.size == 0:
+        return 0.0
+    clipped = np.clip(arr, 0, selection_constants.N_ARROW_CLASSES - 1).tolist()
+    lut = _SINGLE_PANEL_LUT
+    panels = [lut[code] for code in clipped]
+    n_single = sum(1 for p in panels if p >= 0)
+    if n_single < min_len:
+        return 0.0
+    n = len(panels)
+    trill_steps = 0
+    idx = 0
+    while idx < n:
+        p0 = panels[idx]
+        if p0 < 0 or idx + 1 >= n:
+            idx += 1
+            continue
+        p1 = panels[idx + 1]
+        if p1 < 0 or p1 == p0:
+            idx += 1
+            continue
+        end = idx + 2
+        while end < n and panels[end] == (p0 if (end - idx) % 2 == 0 else p1):
+            end += 1
+        run_len = end - idx
+        if run_len >= min_len:
+            trill_steps += run_len
+            idx = end
+        else:
+            idx = end - 1
+    return float(trill_steps / n_single)
+
+
 __all__ = [
     "FOURGRAM_LEN",
     "SPIN_MAX_DT_SEC",
     "SPIN_MIN_STEPS",
+    "TRILL_MIN_STEPS",
     "count_spins",
     "fourgram_uniqueness",
+    "two_panel_trill_rate",
 ]

@@ -189,6 +189,35 @@ def aggregate_mode_results(
         "gt_footswitch_rate": _mean_rate(chart_records, "gt_footswitch_rate"),
         "fourgram_uniqueness": _mean_rate(chart_records, "fourgram_uniqueness"),
         "gt_fourgram_uniqueness": _mean_rate(chart_records, "gt_fourgram_uniqueness"),
+        "two_panel_trill_rate": _mean_rate(chart_records, "two_panel_trill_rate"),
+        "gt_two_panel_trill_rate": _mean_rate(chart_records, "gt_two_panel_trill_rate"),
+        "max_two_panel_trill_rate": (
+            max(float(r.get("two_panel_trill_rate", 0.0)) for r in chart_records)
+            if chart_records
+            else 0.0
+        ),
+        "n_charted_intro_charts": sum(
+            1 for r in chart_records if bool(r.get("has_charted_intro", False))
+        ),
+        "intro_ev_f1_20ms": float(
+            peak_pick.OnsetMatchCounts(
+                sum(
+                    int(r.get("intro_tp_20ms", 0))
+                    for r in chart_records
+                    if bool(r.get("has_charted_intro", False))
+                ),
+                sum(
+                    int(r.get("intro_fp_20ms", 0))
+                    for r in chart_records
+                    if bool(r.get("has_charted_intro", False))
+                ),
+                sum(
+                    int(r.get("intro_fn_20ms", 0))
+                    for r in chart_records
+                    if bool(r.get("has_charted_intro", False))
+                ),
+            ).f_score
+        ),
         "spin_count": sum(int(r.get("spin_count", 0)) for r in chart_records),
         "gt_spin_count": sum(int(r.get("gt_spin_count", 0)) for r in chart_records),
         "panel_entropy": _mean_rate(chart_records, "panel_entropy"),

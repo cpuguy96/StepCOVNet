@@ -97,12 +97,14 @@ def test_parse_args_with_preset_champion_populates_defaults(
     assert args.selection_mbr_mode == "mbr"
     assert args.selection_rate_control is True
     assert args.selection_hold_lookahead == 0
-    assert not hasattr(args, "selection_fast_jack_penalty")
-    assert not hasattr(args, "selection_fast_jump_overlap_penalty")
+    assert args.selection_fast_jack_penalty == pytest.approx(1.5)
+    assert args.selection_fast_jump_overlap_penalty == pytest.approx(2.0)
     assert not hasattr(args, "selection_roll_threshold")
     out = capsys.readouterr().out
     assert "skipped non-E2E preset keys" in out
-    assert "selection_fast_jack_penalty" in out
+    assert "selection_roll_threshold" in out
+    assert "selection_fast_jack_penalty" not in out
+    assert "selection_fast_jump_overlap_penalty" not in out
 
 
 def test_parse_args_with_preset_explicit_cli_overrides_win() -> None:

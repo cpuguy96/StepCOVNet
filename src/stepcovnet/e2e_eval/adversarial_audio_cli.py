@@ -18,8 +18,6 @@ _KNOWN_NON_E2E_DEFAULTS: dict[str, object] = {
     "intro_notes": False,
     "s1_riff_boost": 0.0,
     "s1_vocal_boost": 0.0,
-    "selection_fast_jack_penalty": 0.0,
-    "selection_fast_jump_overlap_penalty": 0.0,
     "selection_roll_threshold": 0.5,
 }
 

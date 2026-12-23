@@ -440,6 +440,16 @@ def main(argv: Sequence[str] | None = None) -> int:
         selection_extreme_twist_penalty=float(
             getattr(args, "selection_extreme_twist_penalty", 0.0)
         ),
+        selection_fast_jack_penalty=(
+            None
+            if getattr(args, "selection_fast_jack_penalty", None) is None
+            else float(args.selection_fast_jack_penalty)
+        ),
+        selection_fast_jump_overlap_penalty=(
+            None
+            if getattr(args, "selection_fast_jump_overlap_penalty", None) is None
+            else float(args.selection_fast_jump_overlap_penalty)
+        ),
         selection_fast_jack_max_ms=float(
             getattr(
                 args, "selection_fast_jack_max_ms", sampling.DEFAULT_FAST_JACK_MAX_MS

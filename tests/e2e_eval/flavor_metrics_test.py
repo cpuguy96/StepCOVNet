@@ -459,3 +459,172 @@ def test_superbatch_activates_fast_jack_max_ms_and_fourgram_scopes() -> None:
             counts_by_mode=counts,
         )
     assert nested_seen == [pytest.approx(0.18)]
+
+
+def test_two_panel_trill_rate_and_intro_f1_telemetry() -> None:
+    l_c, d_c, u_c, r_c = _code("1000"), _code("0100"), _code("0010"), _code("0001")
+    j_c = _code("1001")
+    with pytest.raises(ValueError, match="min_steps"):
+        flavor_metrics.two_panel_trill_rate(np.array([l_c, r_c]), min_steps=3)
+    assert flavor_metrics.two_panel_trill_rate(np.array([], dtype=np.int64)) == 0.0
+    assert (
+        flavor_metrics.two_panel_trill_rate(
+            np.array([l_c, r_c, l_c, r_c, l_c], dtype=np.int64)
+        )
+        == 0.0
+    )
+    # 6-step L-R trill + 2 non-trill singles + 1 jump -> 6 / 8 = 0.75
+    seq = np.array([l_c, r_c, l_c, r_c, l_c, r_c, j_c, d_c, u_c], dtype=np.int64)
+    assert flavor_metrics.two_panel_trill_rate(seq) == pytest.approx(6.0 / 8.0)
+    # Overlapping boundary: L-D followed by 6-step D-U-D-U-D-U trill
+    overlap = np.array([l_c, d_c, u_c, d_c, u_c, d_c, u_c], dtype=np.int64)
+    assert flavor_metrics.two_panel_trill_rate(overlap) == pytest.approx(6.0 / 7.0)
+    # Same-panel jack breaks trill
+    jack_seq = np.array([l_c, l_c, r_c, l_c, r_c, l_c, r_c, l_c], dtype=np.int64)
+    assert flavor_metrics.two_panel_trill_rate(jack_seq) == pytest.approx(7.0 / 8.0)
+
+    # Intro F1 (b < 16) on charted-intro vs countdown charts in scoring & aggregation.
+    times = np.array([1.0, 2.0, 10.0, 11.0], dtype=np.float64)
+    gt_beats_charted = np.array([2.0, 4.0, 20.0, 22.0], dtype=np.float64)
+    gt_beats_countdown = np.array([16.0, 18.0, 20.0, 22.0], dtype=np.float64)
+    codes4 = np.array([l_c, d_c, u_c, r_c], dtype=np.int64)
+    rec_charted = scoring.score_generated_chart(
+        times[2:],
+        codes4[2:],
+        times,
+        codes4,
+        pred_beats=gt_beats_charted[2:],
+        gt_beats=gt_beats_charted,
+    )
+    assert rec_charted["has_charted_intro"] is True
+    assert rec_charted["intro_ev_f1_20ms"] == pytest.approx(0.0)
+    assert rec_charted["intro_fn_20ms"] == 2
+    rec_cd = scoring.score_generated_chart(
+        times,
+        codes4,
+        times,
+        codes4,
+        pred_beats=gt_beats_countdown,
+        gt_beats=gt_beats_countdown,
+    )
+    assert rec_cd["has_charted_intro"] is False
+    rec_charted.update(song_key="p/a", difficulty="Challenge", seed_value=42)
+    rec_cd.update(song_key="p/b", difficulty="Challenge", seed_value=42)
+    agg = aggregation.aggregate_mode_results(
+        [rec_charted, rec_cd],
+        song_chart_counts={"p/a": [(10, 1.0, 2)], "p/b": [(10, 1.0, 4)]},
+        elapsed_sec=1.0,
+        n_songs=2,
+    )
+    assert agg["n_charted_intro_charts"] == 1
+    assert agg["intro_ev_f1_20ms"] == pytest.approx(0.0)
+    assert agg["max_two_panel_trill_rate"] == pytest.approx(0.0)
+
+
+def test_fast_transition_penalties_wired_in_cli_and_sweep() -> None:
+    parser = eval_cli.build_parser()
+    args = parser.parse_args(
+        [
+            "--training_index_paths",
+            "dummy.json",
+            "--selection_fast_jack_penalty",
+            "0.75",
+            "--selection_fast_jump_overlap_penalty",
+            "1.25",
+        ]
+    )
+    assert args.selection_fast_jack_penalty == pytest.approx(0.75)
+    assert args.selection_fast_jump_overlap_penalty == pytest.approx(1.25)
+
+    with pytest.raises(ValueError, match="selection_fast_jack_penalty"):
+        eval_cli_helpers.validate_decoding_knobs(
+            alpha=0.0,
+            center=0.5,
+            nk_temp=1.0,
+            slot_gate=0.0,
+            slot_gate_width=0.15,
+            rate_control_bands="v4",
+            fast_jack_penalty=-0.5,
+        )
+    with pytest.raises(ValueError, match="selection_fast_jump_overlap_penalty"):
+        eval_cli_helpers.validate_decoding_knobs(
+            alpha=0.0,
+            center=0.5,
+            nk_temp=1.0,
+            slot_gate=0.0,
+            slot_gate_width=0.15,
+            rate_control_bands="v4",
+            fast_jump_overlap_penalty=-1.0,
+        )
+
+    # Distinct (fast_jack_penalty, fast_jump_overlap_penalty) arms partition cleanly.
+    onsets = np.array([0.5, 1.0], dtype=np.float64)
+    grid = beat_tracking.BeatGrid(
+        beat_times=np.array([0.0, 0.5, 1.0, 1.5], dtype=np.float64),
+        downbeat_times=np.array([0.0], dtype=np.float64),
+        bpm=120.0,
+        tracker="oracle",
+    )
+    chart = types.E2eChartGroundTruth(
+        song_key="pack/s1",
+        normalized_id="s1",
+        difficulty="Challenge",
+        meter=10,
+        gt_times_sec=onsets,
+        gt_arrow_codes=np.array([_code("1000"), _code("0001")], dtype=np.int64),
+        n_gt_beats=4,
+        target_density=0.5,
+        gt_beats=np.array([1.0, 2.0], dtype=np.float64),
+    )
+    song = types.E2eSongGroup(
+        song_key="pack/s1",
+        normalized_id="s1",
+        audio_path="s1.ogg",
+        oracle_grid=grid,
+        gt_bpm=120.0,
+        charts=(chart,),
+    )
+    preloaded = generator.PreloadedSelectionAudio(
+        sel_pair=None, sel_ens=None, song_audio=None, song_audio_map={}
+    )
+    seen_ft: list[tuple[float, float]] = []
+
+    def _fake_decode(specs, **_kw):
+        ft = sampling.get_active_fast_transition_guard()
+        seen_ft.append((ft.fast_jack_penalty, ft.fast_jump_overlap_penalty))
+        return [
+            (onsets, np.array([_code("1000"), _code("0001")], dtype=np.int64))
+            for _ in specs
+        ]
+
+    cfg_a = types.E2eDecodingConfig(
+        selection_fast_jack_penalty=1.5,
+        selection_fast_jump_overlap_penalty=2.0,
+    )
+    cfg_b = types.E2eDecodingConfig(
+        selection_fast_jack_penalty=0.5,
+        selection_fast_jump_overlap_penalty=1.0,
+    )
+    with mock.patch.object(
+        superbatch.generator,
+        "decode_pack_arrows_for_onsets",
+        side_effect=_fake_decode,
+        autospec=True,
+    ):
+        superbatch_sweep.evaluate_sweep_superbatch_impl(
+            [(song, {"e2e": grid}, {"e2e": [onsets]})],
+            modes=("e2e",),
+            decoding_configs=(cfg_a, cfg_b),
+            seeds_per_cand=((42,), (42,)),
+            preloaded_per_song=(preloaded,),
+            arrow_model=object(),
+            max_batch_size=8,
+            timings_list=[
+                {"stage2_s": 0.0, "scoring_s": 0.0, "mode_elapsed:e2e": 0.0},
+                {"stage2_s": 0.0, "scoring_s": 0.0, "mode_elapsed:e2e": 0.0},
+            ],
+            records_list=[{"e2e": []}, {"e2e": []}],
+            counts_list=[{"e2e": {"pack/s1": []}}, {"e2e": {"pack/s1": []}}],
+            score_fn=superbatch.score_decoded_chart_batch,
+        )
+    assert seen_ft == [(1.5, 2.0), (0.5, 1.0)]

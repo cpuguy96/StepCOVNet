@@ -24,6 +24,7 @@ import numpy as np
 from stepcovnet.beat_tracking import lattice_halftime, onset_envelope
 from stepcovnet.core import sm_media_utils
 from stepcovnet.dataset_prep import simfile_parser
+from stepcovnet.e2e_eval import flavor_metrics
 
 __all__ = [
     "ChartMusicalAuditReport",
@@ -40,6 +41,8 @@ DEFAULT_MIN_ISOLATED_HIGH_ENERGY_FRAC: float = 0.05
 _SUB_TEMPO_HALFTIME_BPM: float = 60.0
 _CANDIDATE_HALFTIME_BPM: float = 95.0
 _ACOUSTIC_HALFTIME_MAX_BPM: float = 110.0
+_LATE_START_GAP_SEC: float = 4.5
+_MAX_TWO_PANEL_TRILL_PCT: float = 20.0
 _STRAY_PACK_EXTS: frozenset[str] = frozenset({".json", ".log", ".tmp", ".bak"})
 _MEDIA_REF_TAGS: tuple[str, ...] = (
     "BANNER",
@@ -120,6 +123,7 @@ class ChartMusicalAuditReport:
     fast_jump_overlaps: int
     fast_jump_overlap_pct: float
     max_mid_gap_sec: float
+    two_panel_trill_pct: float = 0.0
     kick_cov_pct: float | None = None
     mid_cov_pct: float | None = None
     isolated_high_cov_pct: float | None = None
@@ -482,6 +486,17 @@ def audit_simfile_path(
     max_gap = float(np.max(np.diff(note_times))) if note_times.size > 1 else 0.0
     s2s_pct = 100.0 * float(s2s_jacks) / float(max(1, n_rows))
     jov_pct = 100.0 * float(jump_overlaps) / float(max(1, n_rows))
+    row_codes = np.asarray(
+        [
+            sum(
+                ({"1": 1, "2": 2, "3": 3, "4": 2}.get(ch_c, 0)) * (4 ** (3 - col))
+                for col, ch_c in enumerate(row_str[:4])
+            )
+            for _, _, row_str in rows
+        ],
+        dtype=np.int64,
+    )
+    trill_pct = 100.0 * flavor_metrics.two_panel_trill_rate(row_codes)
 
     flags: list[str] = []
     flags.extend(_audit_pack_hygiene(path))
@@ -506,6 +521,8 @@ def audit_simfile_path(
         flags.append(f"fast_single_jacks({s2s_jacks}/{n_rows}={s2s_pct:.1f}%)")
     if jov_pct >= 5.0:
         flags.append(f"fast_jump_overlaps({jump_overlaps}/{n_rows}={jov_pct:.1f}%)")
+    if trill_pct >= _MAX_TWO_PANEL_TRILL_PCT:
+        flags.append(f"two_panel_trill_collapse({trill_pct:.1f}%)")
 
     resolved_audio: pathlib.Path | None = None
     if with_audio:
@@ -535,7 +552,7 @@ def audit_simfile_path(
             )
         ):
             flags.append(f"half_time({primary_bpm:.1f}bpm)")
-        if audio_stats["intro_gap_sec"] > 12.0:
+        if audio_stats["intro_gap_sec"] > _LATE_START_GAP_SEC:
             flags.append(f"late_start(+{audio_stats['intro_gap_sec']:.1f}s)")
         if audio_stats["outro_gap_sec"] > 6.0:
             flags.append(f"early_end(-{audio_stats['outro_gap_sec']:.1f}s)")
@@ -571,6 +588,7 @@ def audit_simfile_path(
         fast_jump_overlaps=jump_overlaps,
         fast_jump_overlap_pct=jov_pct,
         max_mid_gap_sec=max_gap,
+        two_panel_trill_pct=trill_pct,
         kick_cov_pct=audio_stats.get("kick_cov_pct"),
         mid_cov_pct=audio_stats.get("mid_cov_pct"),
         isolated_high_cov_pct=audio_stats.get("isolated_high_cov_pct"),
