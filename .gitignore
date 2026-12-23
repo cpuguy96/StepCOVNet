@@ -241,6 +241,7 @@ scripts/*
 !scripts/preprocess_dataset.py
 !scripts/sweep_val_onset_ckpts.py
 !scripts/sweep_val_threshold.py
+!scripts/sweep_s1_decode_cpu.py
 !scripts/train_arrow.py
 !scripts/train_onset.py
 !scripts/train_onset_event.py

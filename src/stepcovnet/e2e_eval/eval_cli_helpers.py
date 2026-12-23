@@ -22,7 +22,7 @@ from stepcovnet.stage2.evaluation import sampling
 logger = logging.getLogger(__name__)
 
 
-def _checkpoint_uses_struct_bar(checkpoint_path: str | pathlib.Path) -> bool:
+def checkpoint_uses_struct_bar(checkpoint_path: str | pathlib.Path) -> bool:
     """Return True if a checkpoint's ``model_config`` or companion JSON enables ``use_struct_bar``."""
     path = pathlib.Path(checkpoint_path)
     if path.is_file():
@@ -71,6 +71,9 @@ def _checkpoint_uses_struct_bar(checkpoint_path: str | pathlib.Path) -> bool:
         if bool(json_payload.get("use_struct_bar", False)):
             return True
     return False
+
+
+_checkpoint_uses_struct_bar = checkpoint_uses_struct_bar
 
 
 def compute_onset_fingerprint(
@@ -601,6 +604,7 @@ def load_sweep_configs(
 
 
 __all__ = [
+    "checkpoint_uses_struct_bar",
     "compute_onset_fingerprint",
     "load_sweep_configs",
     "print_summary",

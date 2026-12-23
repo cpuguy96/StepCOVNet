@@ -18,6 +18,7 @@ Never mix incompatible metrics across tracks in one comparison table:
 | **DDCL placement** | `scripts/eval_ddcl_placement.py` | `M-slot48` F1, `--diagnose_grounding`, `--diagnose_timing` |
 | **DDC placement** | `scripts/eval_ddc_placement.py` | `M-ddc-20ms` Hamming ±20 ms `F-score_c` / `F-score_m`, optional `--slot48` |
 | **Scoreboard ranking** | `scripts/itgpt_scoreboard.py` | Ranks `experiments/colab/` and `models_wsl/ddc/` runs by `f1_at_05` + guardrails |
+| **Stage-1 CPU decode sweep** | `scripts/sweep_s1_decode_cpu.py` | Extracts raw `(N_beats, 48)` Stage-1 probs once on GPU, sweeps post-proc decode knobs (`phrase_consistency`, `threshold`, `gap4_nms`, `density_clamp`, `allowed_slots`) on CPU in ms (`~100×+` faster) with micro `evF1@20ms`/`50ms` + `STAGE2_GATE` |
 | **Generated `.sm` musical & playability audit** | `scripts/audit_generated_charts.py` | Detects tempo-seam bridge dips, duplicate meters, frequency-band recall gaps (kick/mid/isolated hi-hat), energy-density correlation, intro/outro gaps, and fast Stage-2 jacks/jump-overlaps (`< 180 ms`) |
 
 ## Standard diagnostics
@@ -76,9 +77,9 @@ Triage every reported `FLAGS:` item (`short_bpm_seg`, `non_strict_meters`, `fast
 
 Follow these four steps directly (no need to mine old `EXP`/`NOTE` archives when designing a decode sweep):
 
-- **Extract once on GPU, sweep fast on CPU:** Extract and cache raw `(N_beats, 48)` Stage-1 ensemble probabilities once on GPU (e.g., via `scripts/eval_e2e_charts.py` / cached `.npz` probs), then run fast CPU decode sweeps over that cache rather than rerunning full GPU `eval_e2e_charts.py` per decode knob.
-- **Inspect rare-slot quantiles before slot relaxation:** Inspect raw unmasked probability quantiles (`p50`/`p90`/`p99`) and max values on rare non-16th/24th slots (`32nd`/`64th`) to diagnose training-prevalence under-prediction before wiring pass-through `--s1_allowed_slots` relaxation.
-- **Micro-averaged event F1 parity:** Report **micro-averaged event F1** (`micro_event_f1`) matching `eval_e2e.json` alongside a baseline parity check rather than relying on macro F1 alone.
+- **Extract once on GPU, sweep fast on CPU (`scripts/sweep_s1_decode_cpu.py`):** **Never** loop sequential full GPU `scripts/eval_e2e_charts.py` runs across pure post-Stage-1 decode knobs (`s1_phrase_consistency_*`, `threshold`, `s1_gap4_nms_prob_cap`, `s1_density_clamp_band`, `s1_quiet_rel_db`, `allowed_slots`). Run `python scripts/sweep_s1_decode_cpu.py --preset <fast|champion> --training_index_paths ... --phrase_alphas ... --phrase_lags ... --phrase_sim_thresholds ...` instead: it hashes only the raw neural model inputs into `raw_s1_sweep/<raw_fp>/` (excluding post-Stage-1 decode knobs), extracts raw `(N_beats, 48)` probabilities + precomputed causal beat lag similarities **once** on GPU, and sweeps every arm purely on CPU in milliseconds (`~100×+` faster than full GPU E2E per arm).
+- **Gate Stage-2 GPU E2E strictly behind CPU `evF1`:** `sweep_s1_decode_cpu.py` reports exact pooled **micro-averaged `evF1@20ms` / `evF1@50ms`** (matching `eval_e2e.json` rather than macro F1 alone) plus `onset_changed_pct` against the `alpha=0.0` baseline and prints `STAGE2_GATE=SKIP_STAGE2` vs `RUN_STAGE2`. If CPU `evF1@20ms` is flat/negative (or `onset_changed_pct == 0%`), stop immediately with zero Stage-2 GPU cost; only promote positive CPU winners to full `eval_e2e_charts.py`.
+- **Inspect rare-slot quantiles before slot relaxation:** Pass `--inspect_rare_quantiles` to inspect raw unmasked probability quantiles (`p50`/`p90`/`p99`) and max values on rare non-16th/24th slots (`32nd`/`64th`) to diagnose training-prevalence under-prediction before wiring pass-through `--s1_allowed_slots` relaxation.
 - **Separate eval-harness knobs from raw-audio `generate.py` transfer:** Keep oracle-grid / oracle-`target_n` eval-harness knobs separate from deployable raw-audio `scripts/generate.py` transfer (where `DifficultyPreset` supplies target density), and validate promoted decode changes end-to-end on `scripts/generate.py` packs.
 
 ## Hygiene and interpretation rules

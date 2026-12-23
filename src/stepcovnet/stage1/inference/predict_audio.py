@@ -341,6 +341,7 @@ def predict_itgpt_pack_from_audio(
     out_jump_probs: dict[str, np.ndarray] | None = None,
     out_slot_probs: dict[str, np.ndarray] | None = None,
     out_slot_prob_grids: dict[str, np.ndarray] | None = None,
+    out_raw_decode_context: dict[str, Any] | None = None,
     query_times_by_difficulty: collections.abc.Mapping[str, np.ndarray] | None = None,
     s1_shift_tta: bool = False,
     subslot_offset_scale: float = 0.0,
@@ -736,6 +737,7 @@ def predict_itgpt_pack_from_audio(
             use_pack_batch_for_module=True,
             card_w=card_w,
             want_subslot_flag=want_subslot_flag,
+            force_subslot_offset=(out_raw_decode_context is not None),
             want_card_flag=want_card_flag,
             want_trans_flag=want_trans_flag,
             want_jump_flag=want_jump_flag,
@@ -1038,6 +1040,21 @@ def predict_itgpt_pack_from_audio(
             )
         probs_per_preset = boosted_probs
 
+    if out_raw_decode_context is not None:
+        out_raw_decode_context.clear()
+        out_raw_decode_context.update(
+            {
+                "adj_grid": adj_grid,
+                "min_time_sec": min_time_sec,
+                "adj_beat_mert": adj_beat_mert,
+                "rms_env": rms_env,
+                "raw_probs_by_key": {},
+                "offsets_by_key": {},
+                "eff_allowed_slots_by_key": {},
+                "target_n_steps_by_key": {},
+            }
+        )
+
     onsets_by_difficulty: dict[str, np.ndarray] = {}
     for p_idx, preset in enumerate(difficulties):
         if (
@@ -1066,6 +1083,25 @@ def predict_itgpt_pack_from_audio(
                     allowed_slots=eff_allowed_slots,
                 )
                 probs_per_preset[p_idx] = probs
+            preset_offsets = (
+                offset_per_preset[p_idx] if offset_per_preset is not None else None
+            )
+            if out_raw_decode_context is not None:
+                out_raw_decode_context["raw_probs_by_key"][preset.name] = np.asarray(
+                    probs, dtype=np.float32
+                )
+                if preset_offsets is not None:
+                    out_raw_decode_context["offsets_by_key"][preset.name] = np.asarray(
+                        preset_offsets, dtype=np.float32
+                    )
+                out_raw_decode_context["eff_allowed_slots_by_key"][preset.name] = (
+                    tuple(sorted(int(s) for s in eff_allowed_slots))
+                    if eff_allowed_slots is not None
+                    else None
+                )
+                out_raw_decode_context["target_n_steps_by_key"][preset.name] = int(
+                    target_n_steps_list[p_idx]
+                )
             if phrase_alpha > 0.0:
                 probs = phrase_consistency.apply_phrase_consistency_to_slot_probs(
                     probs,
@@ -1074,9 +1110,6 @@ def predict_itgpt_pack_from_audio(
                     sim_threshold=phrase_sim_thr,
                 )
                 probs_per_preset[p_idx] = probs
-            preset_offsets = (
-                offset_per_preset[p_idx] if offset_per_preset is not None else None
-            )
             onset_times = decoding.decode_probs_with_fallback(
                 probs,
                 adj_grid,

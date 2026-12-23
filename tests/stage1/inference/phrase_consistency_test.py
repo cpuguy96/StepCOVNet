@@ -467,3 +467,107 @@ def test_phrase_lags_isolate_stage1_cache_and_cli_fingerprints(
         s1_phrase_consistency_lags=(16, 32, 64),
     )
     assert cache_a.onset_fingerprint != cache_b.onset_fingerprint
+
+
+def test_precomputed_lag_sims_parity_and_validation() -> None:
+    rng = np.random.default_rng(19)
+    n_beats = 24
+    feats = rng.normal(size=(n_beats, 2, 6)).astype(np.float32)
+    feats[4:8] = feats[0:4]
+    feats[12] = 0.0
+    feats[13] = float("nan")
+    probs = np.full((n_beats, 8), 0.25, dtype=np.float32)
+    probs[0:4, 0] = 0.90
+
+    empty_sims, empty_valid = phrase_consistency.precompute_beat_lag_similarities(
+        np.zeros((0, 4), dtype=np.float32)
+    )
+    assert empty_sims.shape == (0, 0) and empty_valid.shape == (0,)
+    zero_lag_sims, zero_lag_valid = phrase_consistency.precompute_beat_lag_similarities(
+        feats[:2], max_lag=0
+    )
+    assert zero_lag_sims.shape == (2, 0) and zero_lag_valid.shape == (2,)
+
+    lag_sims, valid_row = phrase_consistency.precompute_beat_lag_similarities(
+        feats, max_lag=16
+    )
+    direct = phrase_consistency.apply_phrase_consistency_to_slot_probs(
+        probs, feats, alpha=0.35, sim_threshold=0.85, lags=(0, 4, 8, 16, 64)
+    )
+    cached = phrase_consistency.apply_phrase_consistency_from_lag_sims(
+        probs,
+        lag_sims,
+        valid_row,
+        alpha=0.35,
+        sim_threshold=0.85,
+        lags=(0, 4, 8, 16, 64),
+    )
+    assert np.allclose(direct, cached, atol=1e-6)
+
+    # No-op & validation branches.
+    assert (
+        phrase_consistency.apply_phrase_consistency_from_lag_sims(
+            probs, lag_sims, valid_row, alpha=0.0
+        )
+        is probs
+    )
+    assert (
+        phrase_consistency.apply_phrase_consistency_from_lag_sims(
+            probs, None, valid_row, alpha=0.3
+        )
+        is probs
+    )
+    empty_p = np.zeros((0, 4), dtype=np.float32)
+    assert (
+        phrase_consistency.apply_phrase_consistency_from_lag_sims(
+            empty_p, empty_sims, empty_valid, alpha=0.3
+        )
+        is empty_p
+    )
+    assert (
+        phrase_consistency.apply_phrase_consistency_from_lag_sims(
+            probs, lag_sims, valid_row, alpha=0.3, sim_threshold=0.999999, lags=(8,)
+        )
+        is probs
+    )
+    with pytest.raises(ValueError, match="2D"):
+        phrase_consistency.apply_phrase_consistency_from_lag_sims(
+            np.zeros((4,), dtype=np.float32), lag_sims, valid_row, alpha=0.3
+        )
+    with pytest.raises(ValueError, match="lag_sims shape"):
+        phrase_consistency.apply_phrase_consistency_from_lag_sims(
+            probs, np.zeros((4, 2), dtype=np.float32), valid_row, alpha=0.3
+        )
+    with pytest.raises(ValueError, match="valid_row length"):
+        phrase_consistency.apply_phrase_consistency_from_lag_sims(
+            probs, lag_sims, np.ones((4,), dtype=bool), alpha=0.3
+        )
+    with pytest.raises(ValueError, match="exceeds precomputed lag_sims width"):
+        phrase_consistency.apply_phrase_consistency_from_lag_sims(
+            probs, lag_sims[:, :4], valid_row, alpha=0.3, lags=(4, 8)
+        )
+
+    # Multi-block banded SGEMM boundary parity (> 1024 beats).
+    long_feats = rng.normal(size=(1050, 4)).astype(np.float32)
+    long_feats[1020:1028] = long_feats[1012:1020]
+    long_sims, long_valid = phrase_consistency.precompute_beat_lag_similarities(
+        long_feats, max_lag=8
+    )
+    assert long_valid.all()
+    assert np.allclose(long_sims[1020:1028, 7], 1.0, atol=1e-5)
+    long_probs = np.full((1050, 4), 0.3, dtype=np.float32)
+    long_probs[1012:1020, 0] = 0.9
+    assert np.allclose(
+        phrase_consistency.apply_phrase_consistency_to_slot_probs(
+            long_probs, long_feats, alpha=0.3, sim_threshold=0.85, lags=(4, 8)
+        ),
+        phrase_consistency.apply_phrase_consistency_from_lag_sims(
+            long_probs,
+            long_sims,
+            long_valid,
+            alpha=0.3,
+            sim_threshold=0.85,
+            lags=(4, 8),
+        ),
+        atol=1e-6,
+    )

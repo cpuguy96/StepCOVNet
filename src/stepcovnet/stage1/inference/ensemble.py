@@ -128,6 +128,7 @@ def predict_member_presets(
     use_pack_batch_for_module: bool,
     card_w: float = 0.0,
     want_subslot_flag: bool = True,
+    force_subslot_offset: bool = False,
     want_card_flag: bool = False,
     want_trans_flag: bool = False,
     want_jump_flag: bool = False,
@@ -163,7 +164,7 @@ def predict_member_presets(
     )
     want_subslot = (
         want_subslot_flag
-        and scale > 0.0
+        and (scale > 0.0 or force_subslot_offset)
         and isinstance(member_model, torch.nn.Module)
         and loaders.onset_model_supports_subslot_offset(member_model)
     )
