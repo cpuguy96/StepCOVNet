@@ -499,3 +499,157 @@ def test_stems48_public_edge_cases_and_torchaudio_module(
             )
     finally:
         stems48.release_hdemucs_cache()
+
+
+def test_separate_four_stems_halves_batch_on_oom_and_offloads_ssl(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import sys
+    import types
+
+    seen_batches: list[int] = []
+    active_model: dict[str, torch.nn.Module] = {}
+
+    class _OomOnLargeBatch(torch.nn.Module):
+        def forward(self, x: torch.Tensor) -> torch.Tensor:
+            seen_batches.append(int(x.shape[0]))
+            if x.shape[0] > 2:
+                raise RuntimeError("CUDA driver error: out of memory")
+            b, c, t = x.shape
+            out = torch.zeros((b, 4, c, t), device=x.device, dtype=x.dtype)
+            out[:, 0] = x
+            return out
+
+    class _FakeBundle:
+        @staticmethod
+        def get_model() -> torch.nn.Module:
+            return active_model["m"]
+
+    fake_ta = types.SimpleNamespace(
+        pipelines=types.SimpleNamespace(HDEMUCS_HIGH_MUSDB_PLUS=_FakeBundle())
+    )
+    monkeypatch.setitem(sys.modules, "torchaudio", fake_ta)
+    wave = torch.full((2, 44100 * 12), 0.25, dtype=torch.float32)
+
+    try:
+        # CPU OOM batch-halving path (4 -> 2)
+        active_model["m"] = _OomOnLargeBatch()
+        stems48.release_hdemucs_cache()
+        out = stems48.separate_four_stems(
+            wave, torch.device("cpu"), segment_sec=3.0, overlap=0.0, batch_size=4
+        )
+        assert out.shape == (4, 44100 * 12)
+        assert seen_batches == [4, 2, 2]
+        assert torch.allclose(out[0], wave.mean(dim=0), atol=1e-4)
+
+        # Simulated CUDA OOM path triggers offload_ssl_models_to_cpu + empty_cache + model.to('cpu')
+        offload_calls: list[bool] = []
+        empty_cache_calls: list[bool] = []
+        seen_batches.clear()
+        orig_to = torch.Tensor.to
+        orig_zeros = torch.zeros
+        orig_ones = torch.ones
+        orig_linspace = torch.linspace
+        fake_cuda = torch.device("cuda")
+
+        def _cpu_alias_to(
+            self: torch.Tensor, *args: object, **kwargs: object
+        ) -> torch.Tensor:
+            if kwargs.get("device") == fake_cuda:
+                kwargs = {**kwargs, "device": torch.device("cpu")}
+            if args and args[0] == fake_cuda:
+                args = (torch.device("cpu"), *args[1:])
+            return orig_to(self, *args, **kwargs)  # type: ignore[arg-type]
+
+        def _cpu_alias_factory(fn):  # type: ignore[no-untyped-def]
+            def _wrapped(*args: object, **kwargs: object):  # type: ignore[no-untyped-def]
+                if kwargs.get("device") == fake_cuda:
+                    kwargs = {**kwargs, "device": torch.device("cpu")}
+                return fn(*args, **kwargs)
+
+            return _wrapped
+
+        class _NoopCtx:
+            def __enter__(self) -> None:
+                return None
+
+            def __exit__(self, *_a: object) -> None:
+                return None
+
+        monkeypatch.setattr(torch.Tensor, "to", _cpu_alias_to)
+        monkeypatch.setattr(torch, "zeros", _cpu_alias_factory(orig_zeros))
+        monkeypatch.setattr(torch, "ones", _cpu_alias_factory(orig_ones))
+        monkeypatch.setattr(torch, "linspace", _cpu_alias_factory(orig_linspace))
+        monkeypatch.setattr(torch.amp, "autocast", lambda *_a, **_kw: _NoopCtx())
+        monkeypatch.setattr(
+            torch.cuda, "empty_cache", lambda: empty_cache_calls.append(True)
+        )
+        monkeypatch.setattr(
+            stems48.ssl_cache,
+            "offload_ssl_models_to_cpu",
+            lambda: offload_calls.append(True) or True,
+        )
+        stems48.release_hdemucs_cache()
+        out_cuda = stems48.separate_four_stems(
+            wave, fake_cuda, segment_sec=3.0, overlap=0.0, batch_size=4
+        )
+        assert out_cuda.shape == (4, 44100 * 12)
+        assert seen_batches == [4, 2, 2]
+        assert offload_calls == [True]
+        assert len(empty_cache_calls) >= 2  # OOM recovery + finally cleanup
+
+        # Proactive VRAM-based batch cap prevents hitting OOM on tight GPUs.
+        seen_batches.clear()
+        monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+        monkeypatch.setattr(torch.cuda, "memory_reserved", lambda _dev: 0)
+        monkeypatch.setattr(torch.cuda, "memory_allocated", lambda _dev: 0)
+        # Below headroom -> cap straight to bs=1
+        monkeypatch.setattr(
+            torch.cuda, "mem_get_info", lambda _dev: (1024 * 1024 * 1024, 8 * 1024**3)
+        )
+        out_tight = stems48.separate_four_stems(
+            wave, fake_cuda, segment_sec=3.0, overlap=0.0, batch_size=8
+        )
+        assert out_tight.shape == (4, 44100 * 12)
+        assert seen_batches == [1, 1, 1, 1]
+
+        # Moderate free VRAM -> cap cleanly to bs=2 (0 OOM retries)
+        seen_batches.clear()
+        monkeypatch.setattr(
+            torch.cuda,
+            "mem_get_info",
+            lambda _dev: (int(2.05 * 1024**3), 8 * 1024**3),
+        )
+        out_mid = stems48.separate_four_stems(
+            wave, fake_cuda, segment_sec=3.0, overlap=0.0, batch_size=8
+        )
+        assert out_mid.shape == (4, 44100 * 12)
+        assert seen_batches == [2, 2]
+
+        monkeypatch.undo()
+        monkeypatch.setitem(sys.modules, "torchaudio", fake_ta)
+
+        # OOM at batch_size=1 and non-OOM RuntimeError must re-raise immediately
+        class _AlwaysOom(torch.nn.Module):
+            def forward(self, x: torch.Tensor) -> torch.Tensor:
+                raise RuntimeError("CUDA out of memory")
+
+        active_model["m"] = _AlwaysOom()
+        stems48.release_hdemucs_cache()
+        with pytest.raises(RuntimeError, match="out of memory"):
+            stems48.separate_four_stems(
+                wave, torch.device("cpu"), segment_sec=3.0, overlap=0.0, batch_size=1
+            )
+
+        class _NonOomError(torch.nn.Module):
+            def forward(self, x: torch.Tensor) -> torch.Tensor:
+                raise RuntimeError("shape mismatch")
+
+        active_model["m"] = _NonOomError()
+        stems48.release_hdemucs_cache()
+        with pytest.raises(RuntimeError, match="shape mismatch"):
+            stems48.separate_four_stems(
+                wave, torch.device("cpu"), segment_sec=3.0, overlap=0.0, batch_size=4
+            )
+    finally:
+        stems48.release_hdemucs_cache()

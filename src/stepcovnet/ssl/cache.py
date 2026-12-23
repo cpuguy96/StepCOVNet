@@ -529,6 +529,11 @@ class BoundedSslModelCache:
                     _flush_ssl_cuda_cache(force_gc=True)
             return bundle
 
+    def offload_cuda_models(self) -> bool:
+        """Move any CUDA-resident cached SSL models to CPU without evicting them."""
+        with self._lock:
+            return self._offload_other_cuda_entries(exclude_key=None)
+
     def clear(self, *, intentional: bool = False) -> int:
         """Clear all cached SSL models; reset cold-load counters when ``intentional``."""
         with self._lock:
@@ -555,6 +560,11 @@ def get_or_load_ssl_model(
 ) -> typing.Any:
     """Return a cached SSL backbone bundle or load it via ``loader``."""
     return _SSL_MODEL_CACHE.get_or_load(backbone, model_name, device, loader)
+
+
+def offload_ssl_models_to_cpu() -> bool:
+    """Offload any CUDA-resident cached SSL models to CPU RAM to free VRAM."""
+    return _SSL_MODEL_CACHE.offload_cuda_models()
 
 
 def clear_ssl_model_cache(*, intentional: bool = False) -> int:
@@ -605,6 +615,7 @@ __all__ = [
     "load_mert_features",
     "mert_hash_cache_path",
     "mert_npy_path",
+    "offload_ssl_models_to_cpu",
     "release_cached_ssl_models",
     "resample_features_to_frame_count",
     "resample_features_to_hop_grid",

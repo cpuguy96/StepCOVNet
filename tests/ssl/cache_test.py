@@ -253,6 +253,9 @@ class SslCacheModuleTest(unittest.TestCase):
         cache.get_or_load("mert", "plain", "cuda", lambda _dev: bundle_plain)
         cache.get_or_load("muq", "cpu-only", "cpu", lambda _dev: object())
         cache.get_or_load("omar_rq", "cuda-only", "cuda", lambda _dev: object())
+        self.assertTrue(cache.offload_cuda_models())
+        self.assertFalse(cache.offload_cuda_models())
+        self.assertFalse(ssl_cache.offload_ssl_models_to_cpu())
 
         with mock.patch.object(
             torch.cuda, "is_available", return_value=False, autospec=True

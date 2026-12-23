@@ -21,6 +21,7 @@ import torch
 from torch.nn import functional as nn_func
 
 from stepcovnet.slot48 import spectral48
+from stepcovnet.ssl import cache as ssl_cache
 
 STEMS48_SR = 22050
 STEMS48_SEP_SR = 44100
@@ -67,6 +68,8 @@ STEMS48_44K_IMPULSE_CHANNEL_INDICES: tuple[int, ...] = _IMPULSE_CHANNEL_INDICES 
 
 _HDEMUCS_CACHE: dict[str, torch.nn.Module] = {}
 _TORCHAUDIO_MAX_RESAMPLE_RATIO = 512
+_HDEMUCS_VRAM_HEADROOM_BYTES = 1536 * 1024 * 1024
+_HDEMUCS_BYTES_PER_10S_CHUNK = 800 * 1024 * 1024
 
 
 def _optional_torchaudio() -> Any | None:
@@ -111,7 +114,42 @@ def _load_hdemucs(device: torch.device) -> torch.nn.Module:
         for param in model.parameters():
             param.requires_grad_(False)
         _HDEMUCS_CACHE[key] = model
+    else:
+        model = model.to(device=device)
     return model
+
+
+def _is_cuda_oom_error(exc: BaseException) -> bool:
+    """Return True when ``exc`` indicates a CUDA out-of-memory error."""
+    return isinstance(exc, torch.cuda.OutOfMemoryError) or (
+        isinstance(exc, RuntimeError) and "out of memory" in str(exc).lower()
+    )
+
+
+def _resolve_hdemucs_batch_size(
+    device: torch.device,
+    requested: int,
+    *,
+    seg_samples: int,
+) -> int:
+    """Cap HDemucs chunk ``batch_size`` proactively from live free CUDA VRAM."""
+    req = max(1, int(requested))
+    if device.type != "cuda" or not torch.cuda.is_available():
+        return req
+    torch.cuda.empty_cache()
+    free_bytes, _total_bytes = torch.cuda.mem_get_info(device)
+    cached_unused = max(
+        0,
+        int(torch.cuda.memory_reserved(device))
+        - int(torch.cuda.memory_allocated(device)),
+    )
+    avail_bytes = int(free_bytes) + cached_unused
+    chunk_scale = max(0.25, float(seg_samples) / float(10 * STEMS48_SEP_SR))
+    per_chunk_bytes = int(round(_HDEMUCS_BYTES_PER_10S_CHUNK * chunk_scale))
+    budget = avail_bytes - _HDEMUCS_VRAM_HEADROOM_BYTES
+    if budget <= 0:
+        return 1
+    return max(1, min(req, budget // max(1, per_chunk_bytes)))
 
 
 def _load_stereo_44k(audio_path: str | os.PathLike[str]) -> np.ndarray:
@@ -186,58 +224,80 @@ def separate_four_stems(
             (STEMS48_N_STEMS, n_samples), device=device, dtype=torch.float32
         )
 
+    if device.type == "cuda":
+        ssl_cache.offload_ssl_models_to_cpu()
     model = _load_hdemucs(device)
-    wav_dev = wav_44k.to(device=device, dtype=torch.float32)
-    seg_samples = max(STEMS48_SEP_SR, int(round(float(segment_sec) * STEMS48_SEP_SR)))
-    stride = max(1, int(round(seg_samples * (1.0 - float(overlap)))))
-
-    def _run_batch(chunks_t: torch.Tensor) -> torch.Tensor:
-        with torch.no_grad():
-            if device.type == "cuda":
-                with torch.amp.autocast("cuda", dtype=torch.float16):
-                    out_t = model(chunks_t)
-            else:
-                out_t = model(chunks_t)
-        return out_t.to(dtype=torch.float32).mean(dim=2)  # (B, 4, seg)
-
-    if n_samples <= seg_samples:
-        pad_len = max(0, STEMS48_SEP_SR - n_samples)
-        chunk = nn_func.pad(wav_dev, (0, pad_len)) if pad_len > 0 else wav_dev
-        stems = _run_batch(chunk.unsqueeze(0)).squeeze(0)[:, :n_samples]
-        return stems
-
-    starts = list(range(0, max(1, n_samples - seg_samples + 1), stride))
-    if starts[-1] + seg_samples < n_samples:
-        starts.append(n_samples - seg_samples)
-
-    out_acc = torch.zeros(
-        (STEMS48_N_STEMS, n_samples), device=device, dtype=torch.float32
-    )
-    weight_acc = torch.zeros((n_samples,), device=device, dtype=torch.float32)
-    # Linear triangular fade window preserves exact unity sum on overlapped seams.
-    fade_len = max(1, seg_samples // 10)
-    win = torch.ones((seg_samples,), device=device, dtype=torch.float32)
-    ramp = torch.linspace(0.0, 1.0, steps=fade_len + 2, device=device)[1:-1]
-    win[:fade_len] = ramp
-    win[-fade_len:] = ramp.flip(0)
-
-    bs = max(1, int(batch_size))
-    for i in range(0, len(starts), bs):
-        batch_starts = starts[i : i + bs]
-        chunks = torch.stack(
-            [wav_dev[:, st : st + seg_samples] for st in batch_starts], dim=0
+    try:
+        wav_dev = wav_44k.to(device=device, dtype=torch.float32)
+        seg_samples = max(
+            STEMS48_SEP_SR, int(round(float(segment_sec) * STEMS48_SEP_SR))
         )
-        preds = _run_batch(chunks)  # (B, 4, seg_samples)
-        for j, st in enumerate(batch_starts):
-            w_cur = win.clone()
-            if st == 0:
-                w_cur[:fade_len] = 1.0
-            if st + seg_samples >= n_samples:
-                w_cur[-fade_len:] = 1.0
-            out_acc[:, st : st + seg_samples] += preds[j] * w_cur.unsqueeze(0)
-            weight_acc[st : st + seg_samples] += w_cur
+        stride = max(1, int(round(seg_samples * (1.0 - float(overlap)))))
 
-    return out_acc / weight_acc.clamp_min(1e-8).unsqueeze(0)
+        def _run_batch(chunks_t: torch.Tensor) -> torch.Tensor:
+            with torch.no_grad():
+                if device.type == "cuda":
+                    with torch.amp.autocast("cuda", dtype=torch.float16):
+                        out_t = model(chunks_t)
+                else:
+                    out_t = model(chunks_t)
+            return out_t.to(dtype=torch.float32).mean(dim=2)  # (B, 4, seg)
+
+        if n_samples <= seg_samples:
+            pad_len = max(0, STEMS48_SEP_SR - n_samples)
+            chunk = nn_func.pad(wav_dev, (0, pad_len)) if pad_len > 0 else wav_dev
+            stems = _run_batch(chunk.unsqueeze(0)).squeeze(0)[:, :n_samples]
+            return stems
+
+        starts = list(range(0, max(1, n_samples - seg_samples + 1), stride))
+        if starts[-1] + seg_samples < n_samples:
+            starts.append(n_samples - seg_samples)
+
+        out_acc = torch.zeros(
+            (STEMS48_N_STEMS, n_samples), device=device, dtype=torch.float32
+        )
+        weight_acc = torch.zeros((n_samples,), device=device, dtype=torch.float32)
+        # Linear triangular fade window preserves exact unity sum on overlapped seams.
+        fade_len = max(1, seg_samples // 10)
+        win = torch.ones((seg_samples,), device=device, dtype=torch.float32)
+        ramp = torch.linspace(0.0, 1.0, steps=fade_len + 2, device=device)[1:-1]
+        win[:fade_len] = ramp
+        win[-fade_len:] = ramp.flip(0)
+
+        bs = _resolve_hdemucs_batch_size(
+            device, int(batch_size), seg_samples=seg_samples
+        )
+        i = 0
+        while i < len(starts):
+            batch_starts = starts[i : i + bs]
+            chunks = torch.stack(
+                [wav_dev[:, st : st + seg_samples] for st in batch_starts], dim=0
+            )
+            try:
+                preds = _run_batch(chunks)  # (B, 4, seg_samples)
+            except RuntimeError as exc:
+                if not (bs > 1 and _is_cuda_oom_error(exc)):
+                    raise
+                del chunks
+                if device.type == "cuda":
+                    torch.cuda.empty_cache()
+                bs = max(1, bs // 2)
+                continue
+            for j, st in enumerate(batch_starts):
+                w_cur = win.clone()
+                if st == 0:
+                    w_cur[:fade_len] = 1.0
+                if st + seg_samples >= n_samples:
+                    w_cur[-fade_len:] = 1.0
+                out_acc[:, st : st + seg_samples] += preds[j] * w_cur.unsqueeze(0)
+                weight_acc[st : st + seg_samples] += w_cur
+            i += len(batch_starts)
+
+        return out_acc / weight_acc.clamp_min(1e-8).unsqueeze(0)
+    finally:
+        if device.type == "cuda":
+            model.to(device="cpu")
+            torch.cuda.empty_cache()
 
 
 def _compute_stem_6ch_features(

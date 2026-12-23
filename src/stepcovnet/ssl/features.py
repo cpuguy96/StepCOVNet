@@ -51,6 +51,7 @@ infer_ssl_backbone_from_suffix = ssl_cache.infer_ssl_backbone_from_suffix
 load_mert_features = ssl_cache.load_mert_features
 mert_hash_cache_path = ssl_cache.mert_hash_cache_path
 mert_npy_path = ssl_cache.mert_npy_path
+offload_ssl_models_to_cpu = ssl_cache.offload_ssl_models_to_cpu
 release_cached_ssl_models = ssl_cache.release_cached_ssl_models
 resample_features_to_frame_count = ssl_cache.resample_features_to_frame_count
 resample_features_to_hop_grid = ssl_cache.resample_features_to_hop_grid
@@ -199,6 +200,7 @@ __all__ = [
     "mert_hidden_states_for_chunk",
     "mert_npy_path",
     "muq_chunk_features",
+    "offload_ssl_models_to_cpu",
     "omar_rq_chunk_features",
     "release_cached_ssl_models",
     "require_ssl_deps",
