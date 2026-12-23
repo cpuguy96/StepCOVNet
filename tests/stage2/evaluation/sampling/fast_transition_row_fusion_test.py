@@ -565,36 +565,74 @@ def test_batched_fast_transition_penalty_validation_rejects_nan_neg_inf_bool() -
             {"fast_jump_overlap_penalty": np.bool_(True)}
         )
     with pytest.raises(ValueError, match="non-bool"):
+        hold_lookahead_state.beam_row_guard_overrides({"fast_jack_max_ms": True})
+    with pytest.raises(ValueError, match="non-bool"):
+        superbatch_sweep.cand_decoding_overrides(
+            e2e_types.E2eDecodingConfig(selection_fast_jack_max_ms=True)  # type: ignore[arg-type]
+        )
+    base_batch_defaults = {
+        "greedy": True,
+        "temperature": 1.0,
+        "top_p": 1.0,
+        "kind_preserving_top_p": False,
+        "hold_start_bias": 0.0,
+        "repetition_penalty_base": 1.0,
+        "hold_chain_penalty": 0.0,
+        "streak_penalty": 0.0,
+        "crossover_penalty": 0.0,
+        "doublestep_penalty": 0.0,
+        "extreme_twist_penalty": 0.0,
+        "s1_hold_prior_alpha": 0.0,
+        "s1_hold_prior_center": 0.5,
+        "s1_hold_prior_jump_guard": "none",
+        "s1_hold_end_alpha": 0.0,
+        "s1_hold_end_center": 0.5,
+        "s1_jump_prior_alpha": 0.0,
+        "s1_jump_prior_center": 0.5,
+        "note_kind_temperature": 1.0,
+        "s2a_kind_pool_weight": 0.0,
+        "s2a_kind_pool_mode": "linear",
+        "fast_jack_penalty": 0.0,
+        "fast_jump_overlap_penalty": 0.0,
+        "fast_jack_max_ms": 140.0,
+    }
+    with pytest.raises(ValueError, match="non-bool"):
         sampling_batch_state.resolve_batch_decoding_arrays(
             1,
             tracker=sampling_batch_state.BatchStepTracker(1),
             row_decoding=[{"fast_jack_penalty": True}],
-            defaults={
-                "greedy": True,
-                "temperature": 1.0,
-                "top_p": 1.0,
-                "kind_preserving_top_p": False,
-                "hold_start_bias": 0.0,
-                "repetition_penalty_base": 1.0,
-                "hold_chain_penalty": 0.0,
-                "streak_penalty": 0.0,
-                "crossover_penalty": 0.0,
-                "doublestep_penalty": 0.0,
-                "extreme_twist_penalty": 0.0,
-                "s1_hold_prior_alpha": 0.0,
-                "s1_hold_prior_center": 0.5,
-                "s1_hold_prior_jump_guard": "none",
-                "s1_hold_end_alpha": 0.0,
-                "s1_hold_end_center": 0.5,
-                "s1_jump_prior_alpha": 0.0,
-                "s1_jump_prior_center": 0.5,
-                "note_kind_temperature": 1.0,
-                "s2a_kind_pool_weight": 0.0,
-                "s2a_kind_pool_mode": "linear",
-                "fast_jack_penalty": 0.0,
-                "fast_jump_overlap_penalty": 0.0,
-            },
+            defaults=base_batch_defaults,
         )
+    with pytest.raises(ValueError, match="non-bool"):
+        sampling_batch_state.resolve_batch_decoding_arrays(
+            1,
+            tracker=sampling_batch_state.BatchStepTracker(1),
+            row_decoding=[{"fast_jack_max_ms": True}],
+            defaults=base_batch_defaults,
+        )
+    with pytest.raises(ValueError, match="non-bool"):
+        sampling_batch_state.resolve_batch_decoding_arrays(
+            1,
+            tracker=sampling_batch_state.BatchStepTracker(1),
+            row_decoding=None,
+            defaults={**base_batch_defaults, "fast_jack_max_ms": True},
+        )
+    # Valid fast_jack_max_ms row override passes cleanly.
+    resolved_ok = sampling_batch_state.resolve_batch_decoding_arrays(
+        1,
+        tracker=sampling_batch_state.BatchStepTracker(1),
+        row_decoding=[{"fast_jack_max_ms": 160.0}],
+        defaults=base_batch_defaults,
+    )
+    assert resolved_ok["fast_jack_max_ms"][0] == pytest.approx(160.0)
+    # eval_cli_helpers.validate_cli_args rejects bool selection_fast_jack_max_ms.
+    from stepcovnet.e2e_eval import eval_cli, eval_cli_helpers
+
+    parser = eval_cli.build_parser()
+    bad_ns = parser.parse_args(["--training_index_paths", "a.json"])
+    bad_ns.selection_fast_jack_max_ms = True
+    with pytest.raises(SystemExit):
+        eval_cli_helpers.validate_cli_args(parser, bad_ns)
     with pytest.raises(ValueError, match="non-bool"):
         hold_lookahead_state._compute_chart_step_scored_logits(
             logits_1d.copy(),

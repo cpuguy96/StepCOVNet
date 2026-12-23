@@ -67,7 +67,9 @@ def cand_decoding_overrides(cfg: types.E2eDecodingConfig) -> dict[str, Any]:
         "crossover_deadband": float(cfg.selection_crossover_deadband),
         "doublestep_penalty": float(cfg.selection_doublestep_penalty),
         "extreme_twist_penalty": float(cfg.selection_extreme_twist_penalty),
-        "fast_jack_max_ms": float(cfg.selection_fast_jack_max_ms),
+        "fast_jack_max_ms": sampling.validate_fast_jack_max_ms(
+            cfg.selection_fast_jack_max_ms
+        ),
         "fourgram_rep_penalty": float(cfg.selection_fourgram_rep_penalty),
         "trill_penalty": float(cfg.selection_trill_penalty),
         "hold_chain_penalty": float(cfg.selection_hold_chain_penalty),

@@ -751,12 +751,12 @@ def _cli_slot_probs_scope(
             beat_hmm_params=beat_hmm_params,
         )
         if moved_onset_to_cuda and not restore_onset_device:
+            moved_onset_to_cuda = False
             stage_helpers.set_onset_model_device(onset_model, "cpu")
             watchdog.release_cuda_stage_cache(device)
-            moved_onset_to_cuda = False
         if offloaded_s2:
-            stage_helpers.set_arrow_model_device(arrow_model, device)
             offloaded_s2 = False
+            stage_helpers.set_arrow_model_device(arrow_model, device)
         with superbatch.slot_probs_scope(slot_probs):
             yield
     finally:

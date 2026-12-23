@@ -599,3 +599,21 @@ def test_phase1_is_fully_cached_and_runner_skips_stage2_offload(
             cache_dir=str(slot_cache_dir),
             onset_fingerprint="fp",
         )
+
+    # Verify _write_sweep_reports writes per-candidate JSONs BEFORE sweep_ranked.json.
+    write_order: list[str] = []
+    orig_atomic = multi_suite.atomic_write_json
+
+    def _spy_atomic(path: pathlib.Path, payload: Any) -> None:
+        write_order.append(path.name)
+        orig_atomic(path, payload)
+
+    with mock.patch.object(
+        multi_suite, "atomic_write_json", side_effect=_spy_atomic, autospec=True
+    ):
+        eval_cli_mod._write_sweep_reports(
+            tmp_path / "order_sw" / "sweep_ranked.json",
+            [_fake_report("c0"), _fake_report("c1")],
+            run_signature="sig_ord",
+        )
+    assert write_order == ["eval_e2e_c0.json", "eval_e2e_c1.json", "sweep_ranked.json"]

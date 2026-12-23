@@ -440,7 +440,11 @@ def beam_row_guard_overrides(
     if rd is None:
         return None, None
     fg = float(rd["fourgram_rep_penalty"]) if "fourgram_rep_penalty" in rd else None
-    fj_ms = float(rd["fast_jack_max_ms"]) if "fast_jack_max_ms" in rd else None
+    fj_ms = (
+        sampling.validate_fast_jack_max_ms(rd["fast_jack_max_ms"])
+        if "fast_jack_max_ms" in rd
+        else None
+    )
     return fg, fj_ms
 
 

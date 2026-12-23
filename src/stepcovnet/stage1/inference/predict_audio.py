@@ -991,7 +991,6 @@ def predict_itgpt_pack_from_audio(
             # the full ensemble first so canonical beat length (member 0) and every
             # member's features match uncached execution before alignment/keying.
             extract_model = itgpt_model
-            extract_indices = list(range(len(itgpt_model.models)))
             (
                 beat_mert,
                 beat_mert_by_nf,

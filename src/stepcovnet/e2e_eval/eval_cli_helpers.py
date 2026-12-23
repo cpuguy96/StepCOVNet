@@ -506,12 +506,10 @@ def validate_cli_args(
             fast_jump_overlap_penalty=getattr(
                 args, "selection_fast_jump_overlap_penalty", None
             ),
-            fast_jack_max_ms=float(
-                getattr(
-                    args,
-                    "selection_fast_jack_max_ms",
-                    sampling.DEFAULT_FAST_JACK_MAX_MS,
-                )
+            fast_jack_max_ms=getattr(
+                args,
+                "selection_fast_jack_max_ms",
+                sampling.DEFAULT_FAST_JACK_MAX_MS,
             ),
             fourgram_rep_penalty=float(
                 getattr(

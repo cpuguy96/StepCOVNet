@@ -365,7 +365,13 @@ def resolve_batch_decoding_arrays(
                 k in ("fast_jack_penalty", "fast_jump_overlap_penalty")
                 and k in defaults
             )
-            else float(defaults[k] if k in defaults else _FLOAT_DECODING_FALLBACKS[k])
+            else (
+                sampling.validate_fast_jack_max_ms(defaults[k])
+                if (k == "fast_jack_max_ms" and k in defaults)
+                else float(
+                    defaults[k] if k in defaults else _FLOAT_DECODING_FALLBACKS[k]
+                )
+            )
         )
         for k in _FLOAT_DECODING_FIELDS
     }
@@ -389,6 +395,16 @@ def resolve_batch_decoding_arrays(
                 cfg[k] = np.array(
                     [
                         sampling.validate_fast_transition_penalty(rd[k], name=k)
+                        if (rd is not None and k in rd)
+                        else dflt
+                        for rd in rds
+                    ],
+                    dtype=np.float64,
+                )
+            elif k == "fast_jack_max_ms":
+                cfg[k] = np.array(
+                    [
+                        sampling.validate_fast_jack_max_ms(rd[k])
                         if (rd is not None and k in rd)
                         else dflt
                         for rd in rds

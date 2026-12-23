@@ -571,12 +571,9 @@ def load_preset(
         "selection_fast_jump_overlap_penalty",
     ):
         if _ft_key in s2_decoding and s2_decoding[_ft_key] is not None:
-            _ft_val = float(s2_decoding[_ft_key])
-            if not math.isfinite(_ft_val) or _ft_val < 0.0:
-                raise ValueError(
-                    f"{_ft_key} must be finite and >= 0.0, got {s2_decoding[_ft_key]!r}"
-                )
-            s2_decoding[_ft_key] = _ft_val
+            s2_decoding[_ft_key] = sampling.validate_fast_transition_penalty(
+                s2_decoding[_ft_key], name=_ft_key
+            )
     if (
         "selection_fast_jack_max_ms" in s2_decoding
         and s2_decoding["selection_fast_jack_max_ms"] is not None
