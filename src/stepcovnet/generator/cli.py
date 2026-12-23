@@ -457,6 +457,17 @@ PARSER.add_argument(
     ),
 )
 PARSER.add_argument(
+    "--selection_trill_penalty",
+    type=float,
+    default=sampling.DEFAULT_TRILL_PENALTY,
+    help=(
+        "Progressive per-step logit penalty on pure single-tap 2-panel "
+        f"alternating trills after {sampling.DEFAULT_TRILL_MIN_RUN} steps "
+        f"(capped at {sampling.DEFAULT_TRILL_MAX_PENALTY}; "
+        f"default {sampling.DEFAULT_TRILL_PENALTY} disables)."
+    ),
+)
+PARSER.add_argument(
     "--selection_s1_hold_prior_alpha",
     type=float,
     default=sampling.DEFAULT_S1_HOLD_PRIOR_ALPHA,
@@ -876,6 +887,7 @@ def main(argv: list[str] | None = None) -> int:
         sampling.validate_s1_hold_rate_control(args.selection_s1_hold_rate_control)
         sampling.validate_s1_hold_rc_gate(args.selection_s1_hold_rc_gate)
         sampling.validate_stream_jump_damping(args.selection_stream_jump_damping)
+        sampling.validate_trill_penalty(args.selection_trill_penalty)
         sampling.validate_s2a_pool_weight(args.selection_kind_planner_pool_weight)
         sampling.validate_s2a_logodds_beta(args.selection_kind_planner_logodds_beta)
         generator_presets.validate_s2a_pool_mode(args.selection_kind_planner_pool_mode)
@@ -990,6 +1002,7 @@ def main(argv: list[str] | None = None) -> int:
         selection_fast_jack_penalty=args.selection_fast_jack_penalty,
         selection_fast_jump_overlap_penalty=args.selection_fast_jump_overlap_penalty,
         selection_stream_jump_damping=args.selection_stream_jump_damping,
+        selection_trill_penalty=args.selection_trill_penalty,
         selection_s1_hold_prior_alpha=args.selection_s1_hold_prior_alpha,
         selection_s1_hold_prior_center=args.selection_s1_hold_prior_center,
         selection_s1_hold_prior_per_diff=args.selection_s1_hold_prior_per_diff,

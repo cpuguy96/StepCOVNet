@@ -505,6 +505,7 @@ def score_step_logits_batched(
     extreme_twist_penalty: np.ndarray | None = None,
     fast_jack_max_dt_sec: np.ndarray | None = None,
     fourgram_rep_penalty: np.ndarray | None = None,
+    trill_penalty: np.ndarray | None = None,
     facing_states: (
         Sequence[sampling.TorsoFacingState | playability.BioMechState | None] | None
     ) = None,
@@ -866,6 +867,34 @@ def score_step_logits_batched(
                 ),
                 -np.asarray(hit_vals, dtype=logits_v.dtype),
             )
+
+    if trill_penalty is not None and (
+        trill_penalty.dtype == np.bool_
+        or not (
+            bool(np.all(np.isfinite(trill_penalty)))
+            and bool(np.all(trill_penalty >= 0.0))
+        )
+    ):
+        raise ValueError("trill_penalty entries must be finite and >= 0.0")
+    tg_cfg = sampling.get_active_trill_guard()
+    tg_row_active = (
+        trill_penalty is not None and bool(np.any(trill_penalty > 0.0))
+    ) or (trill_penalty is None and tg_cfg.is_active)
+    if tg_row_active and tg_cfg.max_penalty > 0.0:
+        for i, b in enumerate(rows_list):
+            eff_trill_pen = (
+                float(trill_penalty[i])
+                if trill_penalty is not None
+                else float(tg_cfg.penalty)
+            )
+            if eff_trill_pen > 0.0:
+                sampling.apply_trill_damping_inplace(
+                    logits_v[i],
+                    generated_lists[b],
+                    penalty=eff_trill_pen,
+                    min_run=tg_cfg.min_run,
+                    max_penalty=tg_cfg.max_penalty,
+                )
 
     if enforce_validity:
         logits_v = np.where(legal_np[row_indices], logits_v, np.float32(-1e9))

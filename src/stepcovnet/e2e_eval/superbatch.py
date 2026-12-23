@@ -457,6 +457,14 @@ def evaluate_superbatch_with_decoding(
                     penalty=cfg.selection_fourgram_rep_penalty
                 )
             )
+        tg_cur = sampling.get_active_trill_guard()
+        scope_stack.enter_context(
+            sampling.trill_guard_scope(
+                penalty=cfg.selection_trill_penalty,
+                min_run=tg_cur.min_run,
+                max_penalty=tg_cur.max_penalty,
+            )
+        )
         decoded_pack = generator.decode_pack_arrows_for_onsets(
             flat_specs,
             arrow_model=arrow_model,
@@ -762,6 +770,14 @@ def evaluate_song_with_decoding(
                     penalty=cfg.selection_fourgram_rep_penalty
                 )
             )
+        tg_cur = sampling.get_active_trill_guard()
+        scope_stack.enter_context(
+            sampling.trill_guard_scope(
+                penalty=cfg.selection_trill_penalty,
+                min_run=tg_cur.min_run,
+                max_penalty=tg_cur.max_penalty,
+            )
+        )
         decoded_pack = generator.decode_pack_arrows_for_onsets(
             flat_specs,
             arrow_model=arrow_model,

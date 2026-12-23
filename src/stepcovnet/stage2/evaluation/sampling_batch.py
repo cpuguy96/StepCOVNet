@@ -252,6 +252,7 @@ def sample_step_and_advance_state_batched(
     s2a_kind_pool_mode: str = sampling.DEFAULT_S2A_POOL_MODE,
     extreme_twist_penalty: float = 0.0,
     fourgram_rep_penalty: float = 0.0,
+    trill_penalty: float = sampling.DEFAULT_TRILL_PENALTY,
     facing_states: list[playability.BioMechState] | None = None,
     note_kind_temperature: float = 1.0,
     streak_penalty: float = sampling.DEFAULT_STREAK_PENALTY,
@@ -273,11 +274,14 @@ def sample_step_and_advance_state_batched(
 
     ft_active = sampling.get_active_fast_transition_guard()
     fg_active = sampling.get_active_fourgram_rep_guard()
+    tg_active = sampling.get_active_trill_guard()
+    trill_pen_val = sampling.validate_trill_penalty(trill_penalty)
     default_fg_pen = (
         float(fourgram_rep_penalty)
         if float(fourgram_rep_penalty) > 0.0
         else float(fg_active.penalty)
     )
+    default_tg_pen = trill_pen_val if trill_pen_val > 0.0 else float(tg_active.penalty)
     cfg = sampling_batch_state.resolve_batch_decoding_arrays(
         real_b_cnt,
         tracker=tracker,
@@ -298,6 +302,7 @@ def sample_step_and_advance_state_batched(
                 ft_active.max_dt_sec * sampling.fourgram_guard.MS_PER_SEC
             ),
             "fourgram_rep_penalty": default_fg_pen,
+            "trill_penalty": default_tg_pen,
             "s1_hold_prior_alpha": s1_hold_prior_alpha,
             "s1_hold_prior_center": s1_hold_prior_center,
             "s1_hold_prior_jump_guard": s1_hold_prior_jump_guard,
@@ -372,6 +377,7 @@ def sample_step_and_advance_state_batched(
                 / sampling.fourgram_guard.MS_PER_SEC
             ),
             fourgram_rep_penalty=cfg["fourgram_rep_penalty"][sample_rows],
+            trill_penalty=cfg["trill_penalty"][sample_rows],
             facing_states=eff_facing,
             tracker=tracker,
             streak_penalty=cfg["streak_penalty"][sample_rows],

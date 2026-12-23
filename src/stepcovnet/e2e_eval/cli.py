@@ -452,6 +452,13 @@ def main(argv: Sequence[str] | None = None) -> int:
                 sampling.DEFAULT_FOURGRAM_REP_PENALTY,
             )
         ),
+        selection_trill_penalty=float(
+            getattr(
+                args,
+                "selection_trill_penalty",
+                sampling.DEFAULT_TRILL_PENALTY,
+            )
+        ),
         selection_hold_chain_penalty=float(args.selection_hold_chain_penalty),
         selection_streak_penalty=float(args.selection_streak_penalty),
         selection_hold_dur_decode_weight=float(args.selection_hold_dur_decode_weight),

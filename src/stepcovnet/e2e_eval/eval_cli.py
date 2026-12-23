@@ -457,6 +457,17 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
+        "--selection_trill_penalty",
+        type=float,
+        default=sampling.DEFAULT_TRILL_PENALTY,
+        help=(
+            "Progressive per-step logit penalty on pure single-tap 2-panel "
+            f"alternating trills after {sampling.DEFAULT_TRILL_MIN_RUN} steps "
+            f"(capped at {sampling.DEFAULT_TRILL_MAX_PENALTY}; "
+            f"default {sampling.DEFAULT_TRILL_PENALTY} disables)."
+        ),
+    )
+    parser.add_argument(
         "--selection_hold_chain_penalty",
         type=float,
         default=sampling.DEFAULT_HOLD_CHAIN_PENALTY,

@@ -13,6 +13,7 @@ from stepcovnet.stage2.evaluation.sampling import (
     fast_transitions,
     fourgram_guard,
     guards,
+    trill_guard,
 )
 
 __all__ = [
@@ -829,6 +830,7 @@ def score_step_logits(
             step_time_sec=step_time,
         )
     logits_v = fourgram_guard.apply_fourgram_rep_penalty(logits_v, generated)
+    logits_v = trill_guard.apply_trill_damping(logits_v, generated)
     if enforce_validity:
         assert legal_mask is not None
         logits_v = np.where(legal_mask, logits_v, -1e9)

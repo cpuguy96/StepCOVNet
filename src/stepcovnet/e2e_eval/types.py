@@ -144,6 +144,9 @@ class E2eDecodingConfig:
         selection_fourgram_rep_penalty: Additive penalty on action codes that
             would repeat an exact 4-gram seen within the recent rolling window
             (``0.0`` disables).
+        selection_trill_penalty: Progressive per-step additive penalty on
+            pure single-tap 2-panel alternating trills (``A-B-A-B -> A``)
+            starting after ``DEFAULT_TRILL_MIN_RUN`` steps (``0.0`` disables).
         selection_s1_hold_prior_alpha: Scaling weight for Stage-1 ``hold_event``
             sustain prior added to Stage-2 hold-start logits (``0.0`` disables).
         selection_s1_hold_prior_center: Centering probability threshold for the
@@ -246,6 +249,7 @@ class E2eDecodingConfig:
     selection_extreme_twist_penalty: float = 0.0
     selection_fast_jack_max_ms: float = sampling.DEFAULT_FAST_JACK_MAX_MS
     selection_fourgram_rep_penalty: float = sampling.DEFAULT_FOURGRAM_REP_PENALTY
+    selection_trill_penalty: float = sampling.DEFAULT_TRILL_PENALTY
     selection_hold_chain_penalty: float = sampling.DEFAULT_HOLD_CHAIN_PENALTY
     selection_streak_penalty: float = sampling.DEFAULT_STREAK_PENALTY
     selection_hold_dur_decode_weight: float = 0.0

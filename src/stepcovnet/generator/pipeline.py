@@ -272,6 +272,7 @@ def generate_output_data(
     selection_fast_jack_penalty: float = 0.0,
     selection_fast_jump_overlap_penalty: float = 0.0,
     selection_stream_jump_damping: float = 0.0,
+    selection_trill_penalty: float = sampling.DEFAULT_TRILL_PENALTY,
     selection_s1_hold_prior_alpha: float = sampling.DEFAULT_S1_HOLD_PRIOR_ALPHA,
     selection_s1_hold_prior_center: float = sampling.DEFAULT_S1_HOLD_PRIOR_CENTER,
     selection_s1_hold_prior_per_diff: bool = False,
@@ -418,6 +419,7 @@ def generate_output_data(
     twist_penalty = kind_planner_runtime.validate_extreme_twist_penalty(
         selection_extreme_twist_penalty
     )
+    trill_penalty_val = sampling.validate_trill_penalty(selection_trill_penalty)
     s1_rc_strength = sampling.validate_s1_hold_rate_control(
         selection_s1_hold_rate_control
     )
@@ -493,12 +495,18 @@ def generate_output_data(
     resolved_title = media.strip_redundant_artist_prefix(raw_title, effective_artist)
 
     if pack_mode:
+        tg_cur = sampling.get_active_trill_guard()
         with (
             sampling.fast_transition_guard_scope(
                 fast_jack_penalty=selection_fast_jack_penalty,
                 fast_jump_overlap_penalty=selection_fast_jump_overlap_penalty,
             ),
             sampling.stream_jump_damping_scope(selection_stream_jump_damping),
+            sampling.trill_guard_scope(
+                penalty=trill_penalty_val,
+                min_run=tg_cur.min_run,
+                max_penalty=tg_cur.max_penalty,
+            ),
         ):
             return pipeline_pack.generate_pack_output_data(
                 audio_path=audio_path,
@@ -715,12 +723,18 @@ def generate_output_data(
         eff_single_hs = hs_d.get("challenge")
         eff_single_he = he_d.get("challenge")
         eff_single_jp = jp_d.get("challenge")
+    tg_cur = sampling.get_active_trill_guard()
     with (
         sampling.fast_transition_guard_scope(
             fast_jack_penalty=selection_fast_jack_penalty,
             fast_jump_overlap_penalty=selection_fast_jump_overlap_penalty,
         ),
         sampling.stream_jump_damping_scope(selection_stream_jump_damping),
+        sampling.trill_guard_scope(
+            penalty=trill_penalty_val,
+            min_run=tg_cur.min_run,
+            max_penalty=tg_cur.max_penalty,
+        ),
     ):
         challenge_notes = predict_notes_for_onsets(
             onsets,

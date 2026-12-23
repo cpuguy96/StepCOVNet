@@ -444,6 +444,15 @@ def beam_row_guard_overrides(
     return fg, fj_ms
 
 
+def beam_row_trill_penalty_override(
+    rd: dict[str, Any] | None,
+) -> float | None:
+    """Extract optional per-row ``trill_penalty`` override from ``rd``."""
+    if rd is None or "trill_penalty" not in rd:
+        return None
+    return float(rd["trill_penalty"])
+
+
 def _compute_chart_step_scored_logits(
     raw_logits: np.ndarray,
     *,
@@ -474,6 +483,7 @@ def _compute_chart_step_scored_logits(
     streak_penalty: float,
     fourgram_rep_penalty: float | None = None,
     fast_jack_max_ms: float | None = None,
+    trill_penalty: float | None = None,
     precomputed_legal_mask: np.ndarray | None,
     precomputed_crossed_mask: np.ndarray | None,
 ) -> tuple[np.ndarray, np.ndarray]:
@@ -555,6 +565,15 @@ def _compute_chart_step_scored_logits(
                     ),
                 )
             )
+        if trill_penalty is not None:
+            tg_cur = sampling.get_active_trill_guard()
+            guard_stack.enter_context(
+                sampling.trill_guard_scope(
+                    penalty=float(trill_penalty),
+                    min_run=tg_cur.min_run,
+                    max_penalty=tg_cur.max_penalty,
+                )
+            )
         lv = sampling.score_step_logits(
             row_logits,
             generated=generated,
@@ -620,6 +639,7 @@ def score_chart_step_logprobs(
     streak_penalty: float = sampling.DEFAULT_STREAK_PENALTY,
     fourgram_rep_penalty: float | None = None,
     fast_jack_max_ms: float | None = None,
+    trill_penalty: float | None = None,
     precomputed_legal_mask: np.ndarray | None = None,
     precomputed_crossed_mask: np.ndarray | None = None,
     raw_out: list[np.ndarray] | None = None,
@@ -654,6 +674,7 @@ def score_chart_step_logprobs(
         streak_penalty=streak_penalty,
         fourgram_rep_penalty=fourgram_rep_penalty,
         fast_jack_max_ms=fast_jack_max_ms,
+        trill_penalty=trill_penalty,
         precomputed_legal_mask=precomputed_legal_mask,
         precomputed_crossed_mask=precomputed_crossed_mask,
     )

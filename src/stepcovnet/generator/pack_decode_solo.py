@@ -510,7 +510,17 @@ def decode_pack_solo_chunks(
             if "stream_jump_damping" in ovr
             else contextlib.nullcontext()
         )
-        with sampling.rate_control_bands_scope(band_mode), sjd_ctx:
+        tg_cur = sampling.get_active_trill_guard()
+        trill_ctx = (
+            sampling.trill_guard_scope(
+                penalty=float(ovr["trill_penalty"]),
+                min_run=tg_cur.min_run,
+                max_penalty=tg_cur.max_penalty,
+            )
+            if "trill_penalty" in ovr
+            else contextlib.nullcontext()
+        )
+        with sampling.rate_control_bands_scope(band_mode), sjd_ctx, trill_ctx:
             for start in range(0, len(group_indices), eff_chunk_size):
                 chunk_indices = group_indices[start : start + eff_chunk_size]
                 charts = []

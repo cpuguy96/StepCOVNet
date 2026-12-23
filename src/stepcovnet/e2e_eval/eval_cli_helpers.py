@@ -222,6 +222,7 @@ def validate_decoding_knobs(
     extreme_twist_penalty: float = 0.0,
     fast_jack_max_ms: float = sampling.DEFAULT_FAST_JACK_MAX_MS,
     fourgram_rep_penalty: float = sampling.DEFAULT_FOURGRAM_REP_PENALTY,
+    trill_penalty: float = sampling.DEFAULT_TRILL_PENALTY,
 ) -> None:
     """Validate Stage-1 and Stage-2 decoding knobs for CLI and sweep configs."""
     stage1_inference.validate_subslot_offset_scale(subslot_offset_scale)
@@ -231,6 +232,7 @@ def validate_decoding_knobs(
     sampling.validate_extreme_twist_penalty(extreme_twist_penalty)
     sampling.validate_fast_jack_max_ms(fast_jack_max_ms)
     sampling.validate_fourgram_rep_penalty(fourgram_rep_penalty)
+    sampling.validate_trill_penalty(trill_penalty)
     blend_w_f = float(s1_beat_vocab_blend_weight)
     if not math.isfinite(blend_w_f) or blend_w_f < 0.0:
         raise ValueError(
@@ -461,6 +463,13 @@ def validate_cli_args(
                     sampling.DEFAULT_FOURGRAM_REP_PENALTY,
                 )
             ),
+            trill_penalty=float(
+                getattr(
+                    args,
+                    "selection_trill_penalty",
+                    sampling.DEFAULT_TRILL_PENALTY,
+                )
+            ),
         )
     except ValueError as exc:
         parser.error(str(exc))
@@ -592,6 +601,7 @@ def load_sweep_configs(
             extreme_twist_penalty=cfg.selection_extreme_twist_penalty,
             fast_jack_max_ms=cfg.selection_fast_jack_max_ms,
             fourgram_rep_penalty=cfg.selection_fourgram_rep_penalty,
+            trill_penalty=cfg.selection_trill_penalty,
             threshold=cfg.threshold,
             joint_rerank_lambda=cfg.joint_rerank_lambda,
             joint_rerank_top_m=cfg.joint_rerank_top_m,

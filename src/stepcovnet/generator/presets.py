@@ -93,6 +93,7 @@ VALID_DECODING_KEYS: frozenset[str] = frozenset(
         "selection_fast_jack_penalty",
         "selection_fast_jump_overlap_penalty",
         "selection_stream_jump_damping",
+        "selection_trill_penalty",
         "selection_s1_hold_prior_alpha",
         "selection_s1_hold_prior_center",
         "selection_s1_hold_prior_per_diff",
@@ -545,6 +546,13 @@ def load_preset(
     ):
         s2_decoding["selection_extreme_twist_penalty"] = validate_extreme_twist_penalty(
             s2_decoding["selection_extreme_twist_penalty"]
+        )
+    if (
+        "selection_trill_penalty" in s2_decoding
+        and s2_decoding["selection_trill_penalty"] is not None
+    ):
+        s2_decoding["selection_trill_penalty"] = sampling.validate_trill_penalty(
+            s2_decoding["selection_trill_penalty"]
         )
     stage2 = Stage2Spec(
         models=s2_models,

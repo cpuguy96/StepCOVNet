@@ -562,6 +562,15 @@ def run_serial_fallback(
                         window=sampling.get_active_fourgram_rep_guard().window,
                     )
                 )
+            if rd is not None and "trill_penalty" in rd:
+                tg_cur = sampling.get_active_trill_guard()
+                row_stack.enter_context(
+                    sampling.trill_guard_scope(
+                        penalty=float(rd["trill_penalty"]),
+                        min_run=tg_cur.min_run,
+                        max_penalty=tg_cur.max_penalty,
+                    )
+                )
             if rd is not None and "fast_jack_max_ms" in rd:
                 ft_cur = sampling.get_active_fast_transition_guard()
                 row_stack.enter_context(
