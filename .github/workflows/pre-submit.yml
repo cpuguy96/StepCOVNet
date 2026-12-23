@@ -58,7 +58,7 @@ jobs:
 
       - name: Pyright type check
         run: |
-          pyright --pythonpath "$(which python)" --outputjson > "${RUNNER_TEMP}/pyright.json" || true
+          pyright --threads 4 --pythonpath "$(which python)" --outputjson > "${RUNNER_TEMP}/pyright.json" || true
           python scripts/ci_annotations.py pyright "${RUNNER_TEMP}/pyright.json"
 
   notebooks:

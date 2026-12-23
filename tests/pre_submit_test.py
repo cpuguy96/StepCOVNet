@@ -1224,6 +1224,38 @@ class PreSubmitTest(unittest.TestCase):
             + "\n".join(offenders),
         )
 
+    def test_pyright_uses_threads_and_nbmake_stays_serial(self) -> None:
+        seen_cmds: list[list[str]] = []
+
+        def _fake_run(cmd, **_kwargs):
+            seen_cmds.append(list(cmd))
+            return subprocess.CompletedProcess(args=cmd, returncode=0)
+
+        common = [
+            "--skip-install",
+            "--skip-ruff",
+            "--skip-file-size",
+            "--skip-mock-hygiene",
+            "--skip-pragma-hygiene",
+            "--skip-magic-math",
+            "--skip-tests",
+            "--skip-test-diff-check",
+            "--allow-under-training",
+            "--python",
+            "/usr/bin/python3",
+        ]
+        with mock.patch.object(
+            pre_submit.subprocess, "run", side_effect=_fake_run, autospec=True
+        ):
+            pre_submit.main(common)
+        pyright_cmds = [c for c in seen_cmds if c[1:3] == ["-m", "pyright"]]
+        nb_cmds = [c for c in seen_cmds if "--nbmake" in c]
+        self.assertEqual(len(pyright_cmds), 1)
+        idx = pyright_cmds[0].index("--threads")
+        self.assertEqual(pyright_cmds[0][idx : idx + 2], ["--threads", "4"])
+        self.assertEqual(len(nb_cmds), 1)
+        self.assertNotIn("-n", nb_cmds[0])
+
 
 if __name__ == "__main__":
     unittest.main()

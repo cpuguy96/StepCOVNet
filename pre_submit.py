@@ -714,7 +714,15 @@ def main(argv: list[str] | None = None) -> None:
         if not args.skip_pyright:
             _run_step(
                 "Pyright type check",
-                [str(python), "-m", "pyright", "--pythonpath", str(python)],
+                [
+                    str(python),
+                    "-m",
+                    "pyright",
+                    "--threads",
+                    "4",
+                    "--pythonpath",
+                    str(python),
+                ],
                 cwd=root,
                 env=base_env,
             )
