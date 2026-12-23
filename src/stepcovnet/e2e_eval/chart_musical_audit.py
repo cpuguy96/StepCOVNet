@@ -22,6 +22,7 @@ import librosa
 import numpy as np
 
 from stepcovnet.beat_tracking import lattice_halftime, onset_envelope
+from stepcovnet.core import sm_media_utils
 from stepcovnet.dataset_prep import simfile_parser
 
 __all__ = [
@@ -39,6 +40,65 @@ DEFAULT_MIN_ISOLATED_HIGH_ENERGY_FRAC: float = 0.05
 _SUB_TEMPO_HALFTIME_BPM: float = 60.0
 _CANDIDATE_HALFTIME_BPM: float = 95.0
 _ACOUSTIC_HALFTIME_MAX_BPM: float = 110.0
+_STRAY_PACK_EXTS: frozenset[str] = frozenset({".json", ".log", ".tmp", ".bak"})
+_MEDIA_REF_TAGS: tuple[str, ...] = (
+    "BANNER",
+    "BACKGROUND",
+    "JACKET",
+    "CDTITLE",
+    "LYRICSPATH",
+)
+
+
+def _list_stray_files(folder: pathlib.Path) -> list[str]:
+    if not folder.is_dir():
+        return []
+    return sorted(
+        p.name
+        for p in folder.iterdir()
+        if p.is_file() and p.suffix.lower() in _STRAY_PACK_EXTS
+    )
+
+
+def _audit_pack_hygiene(sm_path: pathlib.Path) -> list[str]:
+    """Flag duplicate Artist-Title prefixes, missing media refs, and stray files."""
+    flags: list[str] = []
+    try:
+        raw_text = sm_path.read_text(encoding="utf-8-sig", errors="replace")
+    except OSError:
+        return flags
+    header = sm_media_utils.extract_sm_header(raw_text)
+    title = sm_media_utils.extract_sm_tag(header, "TITLE")
+    artist = sm_media_utils.extract_sm_tag(header, "ARTIST")
+    if (
+        title
+        and artist
+        and sm_media_utils.strip_redundant_artist_prefix(title, artist) != title
+    ):
+        flags.append(f"title_artist_prefix({title})")
+    folder = sm_path.parent
+    for tag in _MEDIA_REF_TAGS:
+        val = sm_media_utils.extract_sm_tag(header, tag)
+        if val and sm_media_utils.resolve_local_file(folder, val) is None:
+            flags.append(f"missing_media({tag}:{val})")
+    bgc = sm_media_utils.extract_sm_tag(header, "BGCHANGES")
+    if bgc:
+        seen_missing_bgc: set[str] = set()
+        for _beat, fields in sm_media_utils.iter_bgchange_entries(bgc):
+            fname = fields[1]
+            fname_low = fname.lower()
+            if (
+                fname
+                and fname_low != "-nosongbg-"
+                and sm_media_utils.resolve_local_file(folder, fname) is None
+                and fname_low not in seen_missing_bgc
+            ):
+                seen_missing_bgc.add(fname_low)
+                flags.append(f"missing_media(BGCHANGES:{fname})")
+    stray = _list_stray_files(folder)
+    if stray:
+        flags.append(f"stray_pack_files({','.join(stray)})")
+    return flags
 
 
 @dataclasses.dataclass(frozen=True)
@@ -424,6 +484,7 @@ def audit_simfile_path(
     jov_pct = 100.0 * float(jump_overlaps) / float(max(1, n_rows))
 
     flags: list[str] = []
+    flags.extend(_audit_pack_hygiene(path))
     if len(bpms) > 1:
         for idx in range(len(bpms) - 1):
             dur_beats = bpms[idx + 1][0] - bpms[idx][0]
@@ -543,7 +604,7 @@ def audit_output_dir(
     """
     root = pathlib.Path(root_dir)
     sm_files = sorted(root.rglob("*.sm"))
-    return [
+    reports = [
         audit_simfile_path(
             sm,
             difficulty=difficulty,
@@ -552,6 +613,35 @@ def audit_output_dir(
         )
         for sm in sm_files
     ]
+    if root.is_dir() and reports:
+        root_resolved = root.resolve()
+        # Attach stray files from intermediate pack directories (e.g., output/<Pack>/)
+        # and root_dir once to the first report under each affected directory.
+        attached_dirs: set[pathlib.Path] = {sm.parent.resolve() for sm in sm_files}
+        for idx, (sm, rep) in enumerate(zip(sm_files, reports, strict=True)):
+            cur = sm.parent.parent
+            extra_flags: list[str] = []
+            while True:
+                cur_res = cur.resolve()
+                if not cur_res.is_relative_to(root_resolved):
+                    break
+                if cur_res not in attached_dirs:
+                    attached_dirs.add(cur_res)
+                    stray = _list_stray_files(cur)
+                    if stray:
+                        rel_dir = cur_res.relative_to(root_resolved)
+                        prefix = "" if str(rel_dir) == "." else f"{rel_dir.as_posix()}/"
+                        extra_flags.append(
+                            f"stray_pack_files({','.join(prefix + s for s in stray)})"
+                        )
+                if cur_res == root_resolved:
+                    break
+                cur = cur.parent
+            if extra_flags:
+                reports[idx] = dataclasses.replace(
+                    rep, flags=(*rep.flags, *extra_flags)
+                )
+    return reports
 
 
 def format_audit_report(reports: list[ChartMusicalAuditReport]) -> str:

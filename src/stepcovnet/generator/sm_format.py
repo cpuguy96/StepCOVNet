@@ -477,6 +477,7 @@ class OutputData:
         banner_filename: Optional StepMania ``#BANNER`` image filename.
         background_filename: Optional StepMania ``#BACKGROUND`` image filename.
         cdtitle_filename: Optional StepMania ``#CDTITLE`` image filename.
+        lyrics_filename: Optional StepMania ``#LYRICSPATH`` lyrics filename.
         bgchanges: Optional StepMania ``#BGCHANGES`` payload.
         cover_art_bytes: Optional raw image bytes extracted from audio tags.
         cover_art_ext: File extension (e.g. ``".jpg"``) for ``cover_art_bytes``.
@@ -499,6 +500,7 @@ class OutputData:
     banner_filename: str = ""
     background_filename: str = ""
     cdtitle_filename: str = ""
+    lyrics_filename: str = ""
     bgchanges: str = ""
     cover_art_bytes: bytes | None = None
     cover_art_ext: str = ""
@@ -528,6 +530,7 @@ class OutputData:
         banner_filename: str | None = None,
         background_filename: str | None = None,
         cdtitle_filename: str | None = None,
+        lyrics_filename: str | None = None,
         bgchanges: str | None = None,
         sibling_media: media.SiblingMedia | None = None,
     ) -> str:
@@ -599,7 +602,6 @@ class OutputData:
         sample_start = max(0.0, float(self.sample_start))
         sample_length = max(1.0, float(self.sample_length))
 
-        title_tag = sanitize_sm_tag(self.title)
         subtitle_raw = self.subtitle
         if not subtitle_raw and sibling_media is not None and sibling_media.subtitle:
             subtitle_raw = sibling_media.subtitle
@@ -612,6 +614,9 @@ class OutputData:
         subtitle_tag = sanitize_sm_tag(subtitle_raw)
         artist_tag = sanitize_sm_tag(artist_raw)
         genre_tag = sanitize_sm_tag(genre_raw)
+        title_tag = media.strip_redundant_artist_prefix(
+            sanitize_sm_tag(self.title), artist_tag
+        )
         jacket_raw = (
             jacket_filename if jacket_filename is not None else self.jacket_filename
         )
@@ -634,6 +639,11 @@ class OutputData:
         )
         if not cdtitle_raw and sibling_media is not None and sibling_media.cdtitle:
             cdtitle_raw = sibling_media.cdtitle.name
+        lyrics_raw = (
+            lyrics_filename if lyrics_filename is not None else self.lyrics_filename
+        )
+        if not lyrics_raw and sibling_media is not None and sibling_media.lyrics:
+            lyrics_raw = sibling_media.lyrics.name
         bgchanges_raw = bgchanges if bgchanges is not None else self.bgchanges
         if not bgchanges_raw and sibling_media is not None:
             bgchanges_raw = media.format_bgchanges(
@@ -646,6 +656,7 @@ class OutputData:
         banner_tag = sanitize_sm_tag(banner_raw)
         bg_tag = sanitize_sm_tag(bg_raw)
         cdtitle_tag = sanitize_sm_tag(cdtitle_raw)
+        lyrics_tag = sanitize_sm_tag(lyrics_raw)
         music_tag = sanitize_sm_tag(music_filename)
 
         header_lines = [
@@ -676,6 +687,8 @@ class OutputData:
             header_lines.append(f"#JACKET:{jacket_tag};")
         if cdtitle_tag:
             header_lines.append(f"#CDTITLE:{cdtitle_tag};")
+        if lyrics_tag:
+            header_lines.append(f"#LYRICSPATH:{lyrics_tag};")
         header_lines.extend(
             [
                 f"#MUSIC:{music_tag};",
@@ -849,9 +862,13 @@ def export_stepmania_song_folder(
         if output_data.beat_grid is not None
         else float(output_data.bpm)
     )
+    art_title = media.strip_redundant_artist_prefix(
+        sanitize_sm_tag(output_data.title or src_audio.stem),
+        sanitize_sm_tag(effective_artist),
+    )
     art_result = pack_art.ensure_pack_art(
         song_dir,
-        title=output_data.title or src_audio.stem,
+        title=art_title,
         artist=effective_artist,
         existing_banner=existing_banner,
         existing_background=existing_bg,

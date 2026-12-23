@@ -16,6 +16,7 @@ from stepcovnet.core import audio_metadata
 from stepcovnet.generator import (
     arrow_models,
     kind_planner_runtime,
+    media,
     pipeline_pack,
     selection_audio,
     selection_decode,
@@ -480,9 +481,16 @@ def generate_output_data(
         else None
     )
     meta = audio_metadata.read_audio_metadata(audio_path)
-    resolved_title = (
-        song_title.strip() or meta.title or pathlib.Path(audio_path).stem or "Untitled"
+    sib = media.discover_sibling_media(audio_path)
+    effective_artist = meta.artist or sib.artist
+    raw_title = (
+        song_title.strip()
+        or meta.title
+        or sib.title
+        or pathlib.Path(audio_path).stem
+        or "Untitled"
     )
+    resolved_title = media.strip_redundant_artist_prefix(raw_title, effective_artist)
 
     if pack_mode:
         with (

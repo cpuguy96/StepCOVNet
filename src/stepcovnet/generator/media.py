@@ -9,9 +9,12 @@ import shutil
 
 from PIL import Image
 
+from stepcovnet.core import sm_media_utils
+
 AUDIO_EXTS = frozenset({".ogg", ".mp3", ".wav", ".flac", ".m4a", ".opus", ".aac"})
 IMAGE_EXTS = frozenset({".png", ".jpg", ".jpeg", ".webp", ".bmp"})
 VIDEO_EXTS = frozenset({".avi", ".mp4", ".mkv", ".webm", ".mpg", ".mpeg", ".mov"})
+LYRICS_EXTS = frozenset({".lrc"})
 
 MIN_BANNER_WIDTH = 200
 MIN_BANNER_HEIGHT = 50
@@ -24,8 +27,10 @@ MIN_BG_HEIGHT = 200
 MIN_BG_ASPECT = 1.2
 MAX_BG_ASPECT = 2.0
 
-_TAG_RE_CACHE: dict[str, re.Pattern[str]] = {}
 _NORM_RE = re.compile(r"[^a-z0-9]+")
+_extract_sm_tag = sm_media_utils.extract_sm_tag
+_resolve_local_file = sm_media_utils.resolve_local_file
+strip_redundant_artist_prefix = sm_media_utils.strip_redundant_artist_prefix
 
 
 @dataclasses.dataclass(frozen=True)
@@ -50,10 +55,12 @@ class SiblingMedia:
     background: pathlib.Path | None = None
     jacket: pathlib.Path | None = None
     cdtitle: pathlib.Path | None = None
+    lyrics: pathlib.Path | None = None
     videos: tuple[pathlib.Path, ...] = ()
     ref_offset: float | None = None
     ref_bpms: tuple[tuple[float, float], ...] = ()
     ref_bgchanges: tuple[BgChangeEvent, ...] = ()
+    title: str = ""
     artist: str = ""
     subtitle: str = ""
     genre: str = ""
@@ -67,6 +74,7 @@ class SiblingMedia:
             self.background,
             self.jacket,
             self.cdtitle,
+            self.lyrics,
             *self.videos,
         ):
             if path is not None and path not in seen and path.is_file():
@@ -77,34 +85,6 @@ class SiblingMedia:
 
 def _norm(text: str) -> str:
     return _NORM_RE.sub("", text.lower())
-
-
-def _extract_sm_tag(text: str, tag: str) -> str:
-    pat = _TAG_RE_CACHE.get(tag)
-    if pat is None:
-        pat = re.compile(rf"^#{re.escape(tag)}:([^;]*);", re.MULTILINE | re.IGNORECASE)
-        _TAG_RE_CACHE[tag] = pat
-    m = pat.search(text)
-    return m.group(1).strip() if m else ""
-
-
-def _resolve_local_file(folder: pathlib.Path, rel_name: str) -> pathlib.Path | None:
-    cleaned = rel_name.strip().replace("\\", "/")
-    if (
-        not cleaned
-        or cleaned.startswith("/")
-        or ".." in pathlib.PurePosixPath(cleaned).parts
-    ):
-        return None
-    cand = folder / cleaned
-    if cand.is_file():
-        return cand
-    # Case-insensitive fallback inside the same directory (common in Windows packs).
-    low = cleaned.lower()
-    for child in folder.iterdir():
-        if child.is_file() and child.name.lower() == low:
-            return child
-    return None
 
 
 def _parse_bpms(raw: str) -> tuple[tuple[float, float], ...]:
@@ -148,15 +128,7 @@ def _parse_bgchanges(
 ) -> tuple[tuple[BgChangeEvent, ...], list[pathlib.Path]]:
     events: list[BgChangeEvent] = []
     videos: list[pathlib.Path] = []
-    for chunk in raw.split(","):
-        line = chunk.split("//", 1)[0].strip()
-        if not line or "=" not in line:
-            continue
-        fields = [f.strip() for f in line.split("=")]
-        try:
-            beat = float(fields[0])
-        except ValueError:
-            continue
+    for beat, fields in sm_media_utils.iter_bgchange_entries(raw):
         fname = fields[1]
         if not fname or fname.lower() == "-nosongbg-":
             continue
@@ -266,10 +238,12 @@ def discover_sibling_media(audio_path: str | pathlib.Path) -> SiblingMedia:
     background: pathlib.Path | None = None
     jacket: pathlib.Path | None = None
     cdtitle: pathlib.Path | None = None
+    lyrics: pathlib.Path | None = None
     videos: list[pathlib.Path] = []
     ref_offset: float | None = None
     ref_bpms: tuple[tuple[float, float], ...] = ()
     ref_bgchanges: tuple[BgChangeEvent, ...] = ()
+    title = ""
     artist = ""
     subtitle = ""
     genre = ""
@@ -277,10 +251,11 @@ def discover_sibling_media(audio_path: str | pathlib.Path) -> SiblingMedia:
     ref_sm = _find_reference_simfile(folder, src_audio.name)
     if ref_sm is not None:
         try:
-            txt = ref_sm.read_text(encoding="utf-8", errors="replace")
+            txt = ref_sm.read_text(encoding="utf-8-sig", errors="replace")
         except OSError:
             txt = ""
         if txt:
+            title = _extract_sm_tag(txt, "TITLE")
             artist = _extract_sm_tag(txt, "ARTIST")
             subtitle = _extract_sm_tag(txt, "SUBTITLE")
             genre = _extract_sm_tag(txt, "GENRE")
@@ -288,6 +263,7 @@ def discover_sibling_media(audio_path: str | pathlib.Path) -> SiblingMedia:
             background = _resolve_local_file(folder, _extract_sm_tag(txt, "BACKGROUND"))
             jacket = _resolve_local_file(folder, _extract_sm_tag(txt, "JACKET"))
             cdtitle = _resolve_local_file(folder, _extract_sm_tag(txt, "CDTITLE"))
+            lyrics = _resolve_local_file(folder, _extract_sm_tag(txt, "LYRICSPATH"))
             off_raw = _extract_sm_tag(txt, "OFFSET")
             if off_raw:
                 try:
@@ -321,6 +297,9 @@ def discover_sibling_media(audio_path: str | pathlib.Path) -> SiblingMedia:
         if ext in VIDEO_EXTS:
             if child not in videos:
                 videos.append(child)
+        elif ext in LYRICS_EXTS:
+            if lyrics is None:
+                lyrics = child
         elif ext in IMAGE_EXTS:
             resolved_child = child.resolve()
             if resolved_child in assigned:
@@ -371,10 +350,12 @@ def discover_sibling_media(audio_path: str | pathlib.Path) -> SiblingMedia:
         background=background,
         jacket=jacket,
         cdtitle=cdtitle,
+        lyrics=lyrics,
         videos=tuple(videos),
         ref_offset=ref_offset,
         ref_bpms=ref_bpms,
         ref_bgchanges=ref_bgchanges,
+        title=title,
         artist=artist,
         subtitle=subtitle,
         genre=genre,
@@ -450,9 +431,11 @@ __all__ = [
     "AUDIO_EXTS",
     "BgChangeEvent",
     "IMAGE_EXTS",
+    "LYRICS_EXTS",
     "SiblingMedia",
     "VIDEO_EXTS",
     "copy_sibling_media",
     "discover_sibling_media",
     "format_bgchanges",
+    "strip_redundant_artist_prefix",
 ]

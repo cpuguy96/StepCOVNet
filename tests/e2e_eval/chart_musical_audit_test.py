@@ -517,3 +517,123 @@ def test_chart_musical_audit_remaining_branches(tmp_path: pathlib.Path) -> None:
     )
     assert "cov[K=80.0%" in txt
     assert "FLAGS:" not in txt
+
+
+def test_detects_pack_hygiene_title_prefix_missing_media_and_stray_files(
+    tmp_path: pathlib.Path,
+) -> None:
+    out_root = tmp_path / "output"
+    pack_root = out_root / "Pack"
+    song_dir = pack_root / "Hatsune Miku - Popipo"
+    song_dir2 = pack_root / "Second Song"
+    song_dir.mkdir(parents=True)
+    song_dir2.mkdir(parents=True)
+    (pack_root / "_gt_comparison_report.json").write_text("{}", encoding="utf-8")
+    (song_dir / "debug.log").write_text("log", encoding="utf-8")
+    (tmp_path / "outside.png").write_bytes(b"PNG")
+    sm = song_dir / "song.sm"
+    sm.write_text(
+        "\ufeff#TITLE:Hatsune Miku - Popipo;\n"
+        "#ARTIST:Hatsune Miku;\n"
+        "#BANNER:missing_banner.jpg;\n"
+        "#BACKGROUND:../../../outside.png;\n"
+        "#LYRICSPATH:missing.lrc;\n"
+        "#BGCHANGES:// header comment\n"
+        "0.000=missing.avi=1.000=0=0=0=StretchNoLoop====,\n"
+        "nan=ignored.avi=1.000=0=0=0,\n"
+        "99999=-nosongbg-=1.000=0=0=0;\n"
+        "#MUSIC:none.ogg;\n"
+        "#OFFSET:0.000;\n"
+        "#BPMS:0.000=150.000;\n"
+        "#STOPS:;\n\n"
+        "#NOTES:\n"
+        "     dance-single:\n"
+        "     :\n"
+        "     Challenge:\n"
+        "     10:\n"
+        "     0,0,0,0,0:\n"
+        "1000\n0100\n0010\n0001\n;\n",
+        encoding="utf-8",
+    )
+    _write_sm(
+        song_dir2 / "second.sm",
+        bpms="0.000=140.000",
+        charts=[("Challenge", 10, [["1000", "0100", "0010", "0001"]])],
+    )
+    # Auditing parent output/ root must catch stray files inside intermediate output/Pack/
+    # and attach the pack-level flag once (never duplicated onto the second song).
+    reps = chart_musical_audit.audit_output_dir(out_root, with_audio=False)
+    assert len(reps) == 2
+    joined = " ".join(reps[0].flags)
+    assert "title_artist_prefix(Hatsune Miku - Popipo)" in joined
+    assert "missing_media(BANNER:missing_banner.jpg)" in joined
+    assert "missing_media(BACKGROUND:../../../outside.png)" in joined
+    assert "missing_media(LYRICSPATH:missing.lrc)" in joined
+    assert "missing_media(BGCHANGES:missing.avi)" in joined
+    assert "ignored.avi" not in joined
+    assert "stray_pack_files(debug.log)" in joined
+    assert "stray_pack_files(Pack/_gt_comparison_report.json)" in joined
+    assert reps[1].flags == ()
+
+
+def test_clean_pack_hygiene_with_bom_case_variant_and_bgchanges_comments(
+    tmp_path: pathlib.Path,
+) -> None:
+    song_dir = tmp_path / "output" / "Pack" / "Sub-Zero"
+    (song_dir / "sub").mkdir(parents=True)
+    (song_dir / "sub" / "banner.jpg").write_bytes(b"JPG")
+    (song_dir / "video.avi").write_bytes(b"AVI")
+    (song_dir / "song.lrc").write_text("[00:01.00]hi\n", encoding="utf-8")
+    (tmp_path / "secret.png").write_bytes(b"SECRET")
+    (song_dir / "escape_link.png").symlink_to(tmp_path / "secret.png")
+    sm = song_dir / "song.sm"
+    sm.write_text(
+        "\ufeff#TITLE:Sub-Zero;\n"
+        "#ARTIST:Sub;\n"
+        "#BANNER:SUB\\Banner.JPG;\n"
+        "#LYRICSPATH:./song.lrc;\n"
+        "#BGCHANGES:// header comment\n"
+        "0.000=video.avi=1.000=0=0=0=StretchNoLoop====, // note, key=val\n"
+        "99999=-nosongbg-=1.000=0=0=0;\n"
+        "#MUSIC:none.ogg;\n"
+        "#OFFSET:0.000;\n"
+        "#BPMS:0.000=140.000;\n"
+        "#STOPS:;\n\n"
+        "#notes:\n"
+        "     dance-single:\n"
+        "     :\n"
+        "     Challenge:\n"
+        "     10:\n"
+        "     0,0,0,0,0:\n"
+        "1000\n0100\n0010\n0001\n;\n",
+        encoding="utf-8",
+    )
+    reps = chart_musical_audit.audit_output_dir(tmp_path / "output", with_audio=False)
+    assert len(reps) == 1
+    assert reps[0].flags == ()
+
+    # Symlink escape, Windows drive-letter, drive-relative, UNC, and null-byte paths
+    # must all be rejected cleanly as missing_media without crashing.
+    sm_esc = song_dir / "song.sm"
+    sm_esc.write_text(
+        sm_esc.read_text(encoding="utf-8").replace(
+            "#BANNER:SUB\\Banner.JPG;",
+            "#BANNER:escape_link.png;\n#BACKGROUND:C:/secret.png;\n#JACKET:C:secret.png;\n#CDTITLE:\\\\srv\\share\\x.png;",
+        ),
+        encoding="utf-8",
+    )
+    reps_esc = chart_musical_audit.audit_output_dir(
+        tmp_path / "output", with_audio=False
+    )
+    joined_esc = " ".join(reps_esc[0].flags)
+    assert "missing_media(BANNER:escape_link.png)" in joined_esc
+    assert "missing_media(BACKGROUND:C:/secret.png)" in joined_esc
+    assert "missing_media(JACKET:C:secret.png)" in joined_esc
+    assert "missing_media(CDTITLE:\\\\srv\\share\\x.png)" in joined_esc
+
+    # Empty/missing directories and unreadable simfile paths return cleanly.
+    empty_dir = tmp_path / "empty_out"
+    empty_dir.mkdir()
+    assert chart_musical_audit.audit_output_dir(empty_dir, with_audio=False) == []
+    assert chart_musical_audit._list_stray_files(tmp_path / "missing_dir") == []
+    assert chart_musical_audit._audit_pack_hygiene(tmp_path / "missing.sm") == []

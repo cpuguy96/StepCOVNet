@@ -19,7 +19,7 @@ Never mix incompatible metrics across tracks in one comparison table:
 | **DDC placement** | `scripts/eval_ddc_placement.py` | `M-ddc-20ms` Hamming ±20 ms `F-score_c` / `F-score_m`, optional `--slot48` |
 | **Scoreboard ranking** | `scripts/itgpt_scoreboard.py` | Ranks `experiments/colab/` and `models_wsl/ddc/` runs by `f1_at_05` + guardrails |
 | **Stage-1 CPU decode sweep** | `scripts/sweep_s1_decode_cpu.py` | Extracts raw `(N_beats, 48)` Stage-1 probs once on GPU, sweeps post-proc decode knobs (`phrase_consistency`, `threshold`, `gap4_nms`, `density_clamp`, `allowed_slots`) on CPU in ms (`~100×+` faster) with micro `evF1@20ms`/`50ms` + `STAGE2_GATE` |
-| **Generated `.sm` musical & playability audit** | `scripts/audit_generated_charts.py` | Detects tempo-seam bridge dips, duplicate meters, frequency-band recall gaps (kick/mid/isolated hi-hat), energy-density correlation, intro/outro gaps, and fast Stage-2 jacks/jump-overlaps (`< 180 ms`) |
+| **Generated `.sm` musical & playability audit** | `scripts/audit_generated_charts.py` | Detects tempo-seam bridge dips, duplicate meters, frequency-band recall gaps (kick/mid/isolated hi-hat), energy-density correlation, intro/outro gaps, fast Stage-2 jacks/jump-overlaps (`< 180 ms`), and pack-export hygiene (`title_artist_prefix`, `missing_media`, `stray_pack_files`) |
 
 ## Standard diagnostics
 
@@ -65,13 +65,14 @@ python scripts/itgpt_scoreboard.py --filter 300t_50v
 
 ### Generated `.sm` musical & playability audit (mandatory after pack generation)
 
-Scalar `evF1@20ms` hides real musical and playability defects (bridge BPM dips, duplicate pack meters, hi-hat/high-band blind spots, flat dynamic range, rapid Stage-2 jacks/jump-overlaps). Always run the automated audit on generated packs before claiming quality parity or shipping champion changes:
+Scalar `evF1@20ms` hides real musical, playability, and pack-export defects (bridge BPM dips, duplicate pack meters, hi-hat/high-band blind spots, flat dynamic range, rapid Stage-2 jacks/jump-overlaps, dropped sibling media, artist-prefixed `#TITLE` tags, and stray report files). Always run the automated audit on generated packs before claiming quality parity or shipping champion changes:
 
 ```bash
 python scripts/audit_generated_charts.py output/
 ```
 
-Triage every reported `FLAGS:` item (`short_bpm_seg`, `non_strict_meters`, `fast_single_jacks`, `fast_jump_overlaps`, `low_high_band_cov`, `low_energy_corr`, `late_start`, `quiet_notes`) proactively instead of waiting for human playtesting to surface it.
+- **Human-made pack export hygiene:** When staging a StepMania pack archive for generation/GT comparison, extract the **full song folders** (preserving banners, backgrounds, `CDTitle.png`, `.avi`/`.mp4` videos, `.lrc` lyrics, and reference `.sm` so `media.discover_sibling_media()` copies original artwork/videos/lyrics and re-syncs `#BGCHANGES` automatically instead of falling back to synthetic art). Never pass `'Artist - Title'` folder basenames as `--song_title` (leave `--song_title` empty or pass the clean `#TITLE` so `#TITLE` never duplicates `#ARTIST`). Keep exported `output/<Pack>/` folders strictly clean StepMania song directories—write all comparison reports, summaries, and logs to `logs/` or scratch, never inside `output/<Pack>/`.
+- **Proactive flag triage:** Triage every reported `FLAGS:` item (`short_bpm_seg`, `non_strict_meters`, `fast_single_jacks`, `fast_jump_overlaps`, `low_high_band_cov`, `low_energy_corr`, `late_start`, `quiet_notes`, `title_artist_prefix`, `missing_media`, `stray_pack_files`) and spot-check exported `.sm` headers + media files before handoff instead of waiting for human playtesting to surface defects.
 
 ### Stage-1 decode sweep methodology
 

@@ -90,11 +90,13 @@ class GeneratorMediaTest(unittest.TestCase):
             (src_dir / "my_track-bg.png").write_bytes(b"BG")
             (src_dir / "my_track-bn.png").write_bytes(b"BN")
             (src_dir / "my_track-jacket.jpg").write_bytes(b"JK")
+            (src_dir / "my_track.lrc").write_text("[00:01.00]lyric\n", encoding="utf-8")
 
             found = media.discover_sibling_media(src_audio)
             self.assertIsNotNone(found.banner)
             self.assertIsNotNone(found.background)
             self.assertIsNotNone(found.jacket)
+            self.assertIsNotNone(found.lyrics)
             self.assertEqual(len(found.videos), 1)
 
             bg = media.format_bgchanges(found, target_offset=-0.5, target_bpm=120.0)
@@ -344,6 +346,127 @@ class GeneratorMediaTest(unittest.TestCase):
             )
             self.assertIsNone(found_sym.background)
             self.assertIsNone(found_sym.jacket)
+
+    def test_discovers_title_lyrics_and_strips_redundant_artist_prefix(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            src_dir = root / "Hatsune Miku - Popipo"
+            src_dir.mkdir()
+            src_audio = src_dir / "Hatsune Miku - Popipo.ogg"
+            src_audio.write_bytes(b"OggS")
+            (src_dir / "Hatsune Miku - Popipo.lrc").write_text(
+                "[00:01.00]Popipo\n", encoding="utf-8"
+            )
+            (src_dir / "Hatsune Miku - Popipo.sm").write_text(
+                "#TITLE:Popipo;\n"
+                "#ARTIST:Hatsune Miku;\n"
+                "#LYRICSPATH:Hatsune Miku - Popipo.lrc;\n"
+                "#MUSIC:Hatsune Miku - Popipo.ogg;\n"
+                "#OFFSET:0.000;\n"
+                "#BPMS:0.000=150.000;\n",
+                encoding="utf-8",
+            )
+            found = media.discover_sibling_media(src_audio)
+            self.assertEqual(found.title, "Popipo")
+            self.assertEqual(found.artist, "Hatsune Miku")
+            self.assertIsNotNone(found.lyrics)
+            self.assertEqual(
+                found.lyrics.name if found.lyrics else None,
+                "Hatsune Miku - Popipo.lrc",
+            )
+
+            out = sm_format.OutputData(
+                title="Hatsune Miku - Popipo",
+                artist="Hatsune Miku",
+                bpm=150,
+                notes={"Challenge": [("0.4", "1000")]},
+                meters={"Challenge": 10},
+            )
+            exp = sm_format.export_stepmania_song_folder(
+                out, audio_path=src_audio, output_dir=root / "out"
+            )
+            self.assertTrue((exp.song_dir / "Hatsune Miku - Popipo.lrc").is_file())
+            sm_txt = exp.sm_path.read_text(encoding="utf-8")
+            self.assertIn("#TITLE:Popipo;", sm_txt)
+            self.assertNotIn("#TITLE:Hatsune Miku - Popipo;", sm_txt)
+            self.assertIn("#LYRICSPATH:Hatsune Miku - Popipo.lrc;", sm_txt)
+
+            # Edge cases for strip_redundant_artist_prefix.
+            self.assertEqual(
+                media.strip_redundant_artist_prefix(
+                    "Hatsune Miku - Popipo", "hatsune miku"
+                ),
+                "Popipo",
+            )
+            self.assertEqual(
+                media.strip_redundant_artist_prefix(
+                    "Hatsune Miku \u2013 Popipo", "Hatsune Miku"
+                ),
+                "Popipo",
+            )
+            self.assertEqual(
+                media.strip_redundant_artist_prefix("Popipo", "Hatsune Miku"),
+                "Popipo",
+            )
+            self.assertEqual(
+                media.strip_redundant_artist_prefix("Hatsune Miku - ", "Hatsune Miku"),
+                "Hatsune Miku -",
+            )
+            # Hyphenated titles without surrounding spaces must NOT be mangled.
+            self.assertEqual(
+                media.strip_redundant_artist_prefix("Sub-Zero", "Sub"), "Sub-Zero"
+            )
+            self.assertEqual(
+                media.strip_redundant_artist_prefix("Miku-tan", "Miku"), "Miku-tan"
+            )
+            # Unicode case-folding length mismatch must not mis-slice.
+            self.assertEqual(
+                media.strip_redundant_artist_prefix("\u0130a - Song", "i\u0307"),
+                "\u0130a - Song",
+            )
+
+            # Sanitized semicolon in artist still strips matching prefix in #TITLE.
+            semi_out = sm_format.OutputData(
+                title="Steins;Gate - Hacking",
+                artist="Steins;Gate",
+                lyrics_filename="custom.lrc",
+                bpm=150,
+                notes={"Challenge": [("0.4", "1000")]},
+                meters={"Challenge": 10},
+            )
+            semi_sm = semi_out.generate_sm_output(music_filename="song.ogg")
+            self.assertIn("#TITLE:Hacking;", semi_sm)
+            self.assertIn("#ARTIST:Steins,Gate;", semi_sm)
+            self.assertIn("#LYRICSPATH:custom.lrc;", semi_sm)
+
+            # Embedded null byte, dot-only, missing folder, dir/file collision,
+            # and non-finite BGCHANGES beats are handled cleanly.
+            from stepcovnet.core import sm_media_utils
+
+            self.assertIsNone(sm_media_utils.resolve_local_file(src_dir, "bad\x00.png"))
+            self.assertIsNone(sm_media_utils.resolve_local_file(src_dir, "./."))
+            self.assertIsNone(
+                sm_media_utils.resolve_local_file(root / "nonexistent_dir", "a.png")
+            )
+            # Case-insensitive walk skips a file when looking for an intermediate dir
+            # and skips a dir when looking for a leaf file.
+            (src_dir / "sub").mkdir()
+            (src_dir / "SUB").write_bytes(b"FILE_NOT_DIR")
+            (src_dir / "sub" / "pic.png").write_bytes(b"PNG")
+            (src_dir / "only_dir").mkdir()
+            self.assertEqual(
+                sm_media_utils.resolve_local_file(src_dir, "Sub/PIC.PNG"),
+                src_dir / "sub" / "pic.png",
+            )
+            self.assertIsNone(sm_media_utils.resolve_local_file(src_dir, "ONLY_DIR"))
+            self.assertEqual(
+                list(
+                    sm_media_utils.iter_bgchange_entries(
+                        "// leading comment\n0.000=a.avi=1.000, // inline, comma=ok\nnan=b.avi=1.000,\ninf=c.avi=1.000"
+                    )
+                ),
+                [(0.0, ["0.000", "a.avi", "1.000"])],
+            )
 
 
 if __name__ == "__main__":
