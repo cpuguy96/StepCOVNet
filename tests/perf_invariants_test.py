@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import importlib
 import inspect
 import json
 import os
@@ -253,6 +254,34 @@ class PerfInvariantsTest(unittest.TestCase):
             xdg,
             (pathlib.Path.home() / ".cache").resolve(strict=False),
             msg="tests/conftest.py must isolate XDG_CACHE_HOME so pytest never pollutes ~/.cache/stepcovnet",
+        )
+        # Pytest conftest must also isolate NUMBA_CACHE_DIR per process/xdist worker
+        # so parallel workers never race writing/loading .nbc/.nbi files in shared
+        # site-packages/librosa/**/__pycache__/.
+        numba_cache = os.environ.get("NUMBA_CACHE_DIR", "").strip()
+        self.assertTrue(
+            bool(numba_cache),
+            msg="tests/conftest.py must set NUMBA_CACHE_DIR to prevent xdist Numba cache races",
+        )
+        numba_cache_path = pathlib.Path(numba_cache).resolve(strict=False)
+        self.assertTrue(
+            numba_cache_path.is_dir(),
+            msg=f"NUMBA_CACHE_DIR must exist as a directory, got {numba_cache_path}",
+        )
+        self.assertTrue(
+            not ({"site-packages", "dist-packages"} & set(numba_cache_path.parts)),
+            msg="NUMBA_CACHE_DIR must not point inside shared site-packages/dist-packages",
+        )
+        if os.environ.get("PYTEST_XDIST_WORKER"):
+            self.assertTrue(
+                numba_cache_path.is_relative_to(xdg),
+                msg="Under pytest-xdist, NUMBA_CACHE_DIR must live inside the worker-isolated XDG_CACHE_HOME",
+            )
+        numba_cfg = importlib.import_module("numba.core.config")
+        self.assertEqual(
+            pathlib.Path(str(numba_cfg.CACHE_DIR)).resolve(strict=False),
+            numba_cache_path,
+            msg="numba.core.config.CACHE_DIR must pick up conftest.py's isolated NUMBA_CACHE_DIR",
         )
 
     def test_meta_stacker_stage1_aux_cpu_gpu_share_named_constants(self) -> None:

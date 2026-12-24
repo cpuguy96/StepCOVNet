@@ -122,6 +122,17 @@ if _needs_xdg_isolation:
     atexit.register(_PYTEST_XDG_CACHE_DIR.cleanup)
     os.environ["XDG_CACHE_HOME"] = _PYTEST_XDG_CACHE_DIR.name
 
+# Isolate Numba's disk cache (.nbc/.nbi) per pytest process / xdist worker so
+# parallel workers on a fresh venv (e.g. GitHub Actions) never race writing or
+# loading LLVM object files in shared site-packages/librosa/**/__pycache__/.
+_existing_numba_cache = os.environ.get("NUMBA_CACHE_DIR", "").strip()
+if not _existing_numba_cache or bool(os.environ.get("PYTEST_XDIST_WORKER")):
+    _numba_cache_dir = (
+        pathlib.Path(os.environ["XDG_CACHE_HOME"].strip()).expanduser() / "numba"
+    )
+    _numba_cache_dir.mkdir(parents=True, exist_ok=True)
+    os.environ["NUMBA_CACHE_DIR"] = str(_numba_cache_dir)
+
 with contextlib.suppress(ImportError, RuntimeError):
     import torch
 

@@ -39,14 +39,18 @@ class RegularizeTest(unittest.TestCase):
                 y[int(t * sr) : int(t * sr) + 64] = 0.8
             sf.write(str(wav), y, sr)
             with mock.patch.object(
-                regularize, "estimate_beats_librosa", return_value=grid, autospec=True
-            ):
+                regularize.backends,
+                "estimate_beats_librosa",
+                return_value=grid,
+                autospec=True,
+            ) as mock_librosa:
                 est = regularize.estimate_beats(
                     str(wav),
                     tracker=beat_grid.TRACKER_LIBROSA,
                     snap_to_onsets=False,
                     regularize_tempo=True,
                 )
+            mock_librosa.assert_called_once_with(str(wav))
             self.assertAlmostEqual(est.bpm, 120.0, delta=1.0)
 
     def test_regularize_recovers_global_lattice_with_localized_spur_burst(
