@@ -468,6 +468,252 @@ class GeneratorMediaTest(unittest.TestCase):
                 [(0.0, ["0.000", "a.avi", "1.000"])],
             )
 
+    def test_bgchanges_resync_handles_multi_segment_target_bpms_and_ref_stops(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            src_dir = root / "brs"
+            src_dir.mkdir()
+            src_audio = src_dir / "brs.ogg"
+            src_audio.write_bytes(b"OggS")
+            (src_dir / "brs.avi").write_bytes(b"AVI")
+            (src_dir / "brs-bg.jpg").write_bytes(b"JPG")
+            # Reference simfile with 140 -> 165 BPM tempo change + stop + delay.
+            (src_dir / "brs.sm").write_text(
+                "#TITLE:BRS;\n"
+                "#MUSIC:brs.ogg;\n"
+                "#BACKGROUND:brs-bg.jpg;\n"
+                "#OFFSET:1.100;\n"
+                "#BPMS:0.000=140.000,36.000=165.000,301.000=82.500;\n"
+                "#STOPS:100.000=0.500,bad=1.0,noeq,200.000=0.0;\n"
+                "#DELAYS:200.000=0.250;\n"
+                "#BGCHANGES:2.563=brs.avi=1.000=1=0=1===CrossFade==,\n"
+                "306.000=brs-bg.jpg=1.000=0=0=1=====,\n"
+                "99999=-nosongbg-=1.000=0=0=0;\n",
+                encoding="utf-8",
+            )
+            found = media.discover_sibling_media(src_audio)
+            self.assertEqual(found.ref_stops, ((100.0, 0.5),))
+            self.assertEqual(found.ref_delays, ((200.0, 0.25),))
+
+            target_bpms = (
+                (0.0, 139.960),
+                (32.0, 164.967),
+                (272.0, 163.216),
+                (284.0, 164.806),
+            )
+            target_offset = -0.625160
+            bg_str = media.format_bgchanges(
+                found,
+                target_offset=target_offset,
+                target_bpm=target_bpms[0][1],
+                target_bpms=target_bpms,
+            )
+            entries = [
+                (b, f[1])
+                for b, f in media.sm_media_utils.iter_bgchange_entries(bg_str)
+                if f[1].lower() != "-nosongbg-"
+            ]
+            self.assertEqual(len(entries), 2)
+            for (new_b, fname), ref_ev in zip(
+                entries, found.ref_bgchanges, strict=True
+            ):
+                self.assertEqual(fname, ref_ev.filename)
+                ref_t = media._beat_to_audio_sec(
+                    ref_ev.beat,
+                    offset=found.ref_offset or 0.0,
+                    bpms=found.ref_bpms,
+                    stops=found.ref_stops,
+                    delays=found.ref_delays,
+                )
+                new_t = media._beat_to_audio_sec(
+                    new_b, offset=target_offset, bpms=target_bpms
+                )
+                self.assertAlmostEqual(new_t, ref_t, places=2)
+
+            # Duplicate beat with DIFFERENT BPMs (last entry wins for ALL beats,
+            # including beat < bpms[0][0]), bpms[0][0] != 0.0, exact stop/delay
+            # boundaries, duplicate/negative stops/delays, // comments, non-finite
+            # ref_offset/target_bpm/target_offset/ev.beat, and video-only fallback.
+            dup_bpms = ((0.0, 120.0), (0.0, 240.0), (8.0, 120.0))
+            self.assertAlmostEqual(
+                media._beat_to_audio_sec(-2.0, offset=0.0, bpms=dup_bpms),
+                -0.5,
+                places=5,
+            )
+            self.assertAlmostEqual(
+                media._audio_sec_to_beat(-0.5, offset=0.0, bpms=dup_bpms),
+                -2.0,
+                places=5,
+            )
+            self.assertAlmostEqual(
+                media._beat_to_audio_sec(4.0, offset=0.0, bpms=dup_bpms),
+                1.0,
+                places=5,
+            )
+            dup_b = media._audio_sec_to_beat(10.0, offset=0.0, bpms=dup_bpms)
+            self.assertAlmostEqual(
+                media._beat_to_audio_sec(dup_b, offset=0.0, bpms=dup_bpms),
+                10.0,
+                places=5,
+            )
+            # bpms[0][0] != 0.0 still anchors -offset strictly to beat 0.0.
+            shifted_bpms = ((4.0, 120.0), (8.0, 240.0))
+            self.assertAlmostEqual(
+                media._beat_to_audio_sec(0.0, offset=0.5, bpms=shifted_bpms),
+                -0.5,
+                places=5,
+            )
+            self.assertAlmostEqual(
+                media._audio_sec_to_beat(-0.5, offset=0.5, bpms=shifted_bpms),
+                0.0,
+                places=5,
+            )
+            self.assertAlmostEqual(
+                media._audio_sec_to_beat(2.0, offset=0.5, bpms=shifted_bpms),
+                5.0,
+                places=5,
+            )
+            self.assertAlmostEqual(
+                media._audio_sec_to_beat(4.0, offset=0.5, bpms=shifted_bpms),
+                10.0,
+                places=5,
+            )
+            # Exact #STOPS (beat > sb) vs #DELAYS (beat >= db) boundary semantics.
+            self.assertAlmostEqual(
+                media._beat_to_audio_sec(
+                    4.0,
+                    offset=0.0,
+                    bpms=((0.0, 120.0),),
+                    stops=((4.0, 0.5),),
+                    delays=((4.0, 0.25),),
+                ),
+                2.25,
+                places=5,
+            )
+            self.assertAlmostEqual(
+                media._beat_to_audio_sec(
+                    4.001,
+                    offset=0.0,
+                    bpms=((0.0, 120.0),),
+                    stops=((4.0, 0.5),),
+                    delays=((4.0, 0.25),),
+                ),
+                2.7505,
+                places=4,
+            )
+            # Negative/duplicate #STOPS/#DELAYS and // comments in #BPMS/#STOPS (last-wins).
+            self.assertEqual(
+                media._parse_timing_events(
+                    "4.0=-0.5, 8.0=0.10, 8.0=0.25 // inline\n,12.0=0.0"
+                ),
+                ((8.0, 0.25),),
+            )
+            self.assertEqual(
+                media._parse_bpms("0.0=120.0, 0.0=240.0 // comment\n,16.0=160.0"),
+                ((0.0, 240.0), (16.0, 160.0)),
+            )
+            # Non-finite target args with VALID ref_offset actually exercise safe_offset & resolved_bpms.
+            valid_ref_sib = media.SiblingMedia(
+                videos=(src_dir / "brs.avi",),
+                ref_offset=0.0,
+                ref_bpms=((0.0, 120.0),),
+                ref_bgchanges=(media.BgChangeEvent(beat=4.0, filename="brs.avi"),),
+            )
+            bg_safe_target = media.format_bgchanges(
+                valid_ref_sib,
+                target_offset=float("inf"),
+                target_bpm=float("nan"),
+                target_bpms=(),
+            )
+            self.assertNotIn("nan", bg_safe_target.lower())
+            self.assertNotIn("inf", bg_safe_target.lower())
+            self.assertIn("4.000=brs.avi", bg_safe_target)
+            # Non-finite ref_offset and ev.beat skip invalid events without emitting nan/inf.
+            bad_ref_sib = media.SiblingMedia(
+                videos=(src_dir / "brs.avi",),
+                ref_offset=float("nan"),
+                ref_bpms=((0.0, 120.0),),
+                ref_bgchanges=(
+                    media.BgChangeEvent(beat=float("nan"), filename="bad.avi"),
+                    media.BgChangeEvent(beat=-2.0, filename="brs.avi"),
+                ),
+            )
+            bg_safe_ref = media.format_bgchanges(
+                bad_ref_sib,
+                target_offset=0.0,
+                target_bpm=120.0,
+            )
+            self.assertNotIn("nan", bg_safe_ref.lower())
+            self.assertNotIn("inf", bg_safe_ref.lower())
+            self.assertIn("-2.000=brs.avi", bg_safe_ref)
+            # Video-only fallback with multi-segment or non-finite target args anchors t=0.0s cleanly.
+            vid_only = media.SiblingMedia(videos=(src_dir / "brs.avi",))
+            bg_vid = media.format_bgchanges(
+                vid_only,
+                target_offset=3.0,
+                target_bpms=(
+                    (0.0, -10.0),
+                    (0.0, 120.0),
+                    (0.0, 120.0),
+                    (4.0, 240.0),
+                ),
+            )
+            self.assertTrue(bg_vid.startswith("8.000=brs.avi="))
+            bg_vid_safe = media.format_bgchanges(
+                vid_only,
+                target_offset=float("nan"),
+                target_bpm=float("inf"),
+                target_bpms=(),
+            )
+            self.assertTrue(bg_vid_safe.startswith("0.000=brs.avi="))
+
+            # End-to-end generate_sm_output passes full multi-segment bpm_segments.
+            beats_part1 = 0.625160 + np.arange(32, dtype=np.float64) * (60.0 / 139.960)
+            t32 = 0.625160 + 32.0 * (60.0 / 139.960)
+            beats_part2 = t32 + np.arange(300, dtype=np.float64) * (60.0 / 164.967)
+            beat_times = np.concatenate([beats_part1, beats_part2])
+            grid = beat_tracking.BeatGrid(
+                beat_times=beat_times,
+                downbeat_times=beat_times[::4],
+                bpm=164.967,
+                tracker="oracle",
+            )
+            out = sm_format.OutputData(
+                title="BRS",
+                bpm=165,
+                notes={"Challenge": [(f"{beat_times[4]:.4f}", "1000")]},
+                offset=-float(beat_times[0]),
+                beat_grid=grid,
+                meters={"Challenge": 9},
+            )
+            sm_txt = out.generate_sm_output(
+                music_filename="brs.ogg", sibling_media=found
+            )
+            out_off = float(media._extract_sm_tag(sm_txt, "OFFSET"))
+            out_bpms = media._parse_bpms(media._extract_sm_tag(sm_txt, "BPMS"))
+            self.assertGreater(len(out_bpms), 1)
+            out_bg = [
+                (b, f[1])
+                for b, f in media.sm_media_utils.iter_bgchange_entries(
+                    media._extract_sm_tag(sm_txt, "BGCHANGES")
+                )
+                if f[1].lower() != "-nosongbg-"
+            ]
+            end_beat_out = next(b for b, fn in out_bg if fn == "brs-bg.jpg")
+            ref_end_t = media._beat_to_audio_sec(
+                306.0,
+                offset=1.100,
+                bpms=found.ref_bpms,
+                stops=found.ref_stops,
+                delays=found.ref_delays,
+            )
+            out_end_t = media._beat_to_audio_sec(
+                end_beat_out, offset=out_off, bpms=out_bpms
+            )
+            self.assertAlmostEqual(out_end_t, ref_end_t, places=2)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import collections.abc
 import dataclasses
+import math
 import pathlib
 import re
 import shutil
@@ -59,6 +61,8 @@ class SiblingMedia:
     videos: tuple[pathlib.Path, ...] = ()
     ref_offset: float | None = None
     ref_bpms: tuple[tuple[float, float], ...] = ()
+    ref_stops: tuple[tuple[float, float], ...] = ()
+    ref_delays: tuple[tuple[float, float], ...] = ()
     ref_bgchanges: tuple[BgChangeEvent, ...] = ()
     title: str = ""
     artist: str = ""
@@ -88,8 +92,9 @@ def _norm(text: str) -> str:
 
 
 def _parse_bpms(raw: str) -> tuple[tuple[float, float], ...]:
-    pairs: list[tuple[float, float]] = []
-    for part in raw.split(","):
+    by_beat: dict[float, float] = {}
+    uncommented = "\n".join(line.split("//", 1)[0] for line in raw.splitlines())
+    for part in uncommented.split(","):
         if "=" not in part:
             continue
         b_s, v_s = part.split("=", 1)
@@ -98,10 +103,27 @@ def _parse_bpms(raw: str) -> tuple[tuple[float, float], ...]:
             bpm_val = float(v_s.strip())
         except ValueError:
             continue
-        if bpm_val > 0.0:
-            pairs.append((b_val, bpm_val))
-    pairs.sort(key=lambda x: x[0])
-    return tuple(pairs)
+        if math.isfinite(b_val) and math.isfinite(bpm_val) and bpm_val > 0.0:
+            by_beat[b_val] = bpm_val
+    return tuple(sorted(by_beat.items()))
+
+
+def _parse_timing_events(raw: str) -> tuple[tuple[float, float], ...]:
+    """Parse ``#STOPS`` or ``#DELAYS`` ``beat=seconds`` pairs in beat order."""
+    by_beat: dict[float, float] = {}
+    uncommented = "\n".join(line.split("//", 1)[0] for line in raw.splitlines())
+    for part in uncommented.split(","):
+        if "=" not in part:
+            continue
+        b_s, d_s = part.split("=", 1)
+        try:
+            b_val = float(b_s.strip())
+            dur_val = float(d_s.strip())
+        except ValueError:
+            continue
+        if math.isfinite(b_val) and math.isfinite(dur_val) and dur_val > 0.0:
+            by_beat[b_val] = dur_val
+    return tuple(sorted(by_beat.items()))
 
 
 def _beat_to_audio_sec(
@@ -109,18 +131,52 @@ def _beat_to_audio_sec(
     *,
     offset: float,
     bpms: tuple[tuple[float, float], ...],
+    stops: tuple[tuple[float, float], ...] = (),
+    delays: tuple[tuple[float, float], ...] = (),
 ) -> float:
-    if beat <= bpms[0][0]:
-        return -offset + (beat - bpms[0][0]) * (60.0 / bpms[0][1])
-    t = -offset
-    for i, (b0, bpm) in enumerate(bpms):
-        b1 = bpms[i + 1][0] if i + 1 < len(bpms) else float("inf")
-        if beat <= b0:
-            break
-        seg = min(beat, b1) - b0
-        if seg > 0.0:
-            t += seg * (60.0 / bpm)
+    deduped = tuple(sorted(dict(bpms).items()))
+    b_first, bpm_first = deduped[0]
+    t_at_b0 = -offset + b_first * (60.0 / bpm_first)
+    if beat <= b_first:
+        t = -offset + beat * (60.0 / bpm_first)
+    else:
+        t = t_at_b0
+        for i, (b0, bpm) in enumerate(deduped):
+            b1 = deduped[i + 1][0] if i + 1 < len(deduped) else float("inf")
+            if beat <= b0:
+                break
+            t += (min(beat, b1) - b0) * (60.0 / bpm)
+    for stop_beat, stop_dur in stops:
+        if beat > stop_beat:
+            t += stop_dur
+    for delay_beat, delay_dur in delays:
+        if beat >= delay_beat:
+            t += delay_dur
     return t
+
+
+def _audio_sec_to_beat(
+    t_sec: float,
+    *,
+    offset: float,
+    bpms: tuple[tuple[float, float], ...],
+) -> float:
+    """Invert piecewise-constant ``#BPMS`` + ``#OFFSET`` from audio seconds to beat."""
+    deduped = tuple(sorted(dict(bpms).items()))
+    b_first, bpm_first = deduped[0]
+    t_at_b0 = -float(offset) + b_first * (60.0 / bpm_first)
+    if t_sec <= t_at_b0:
+        return (t_sec + float(offset)) * (bpm_first / 60.0)
+    t_cur = t_at_b0
+    for i in range(len(deduped) - 1):
+        b0, bpm = deduped[i]
+        b1 = deduped[i + 1][0]
+        seg_sec = (b1 - b0) * (60.0 / bpm)
+        if t_sec <= t_cur + seg_sec:
+            return b0 + (t_sec - t_cur) * (bpm / 60.0)
+        t_cur += seg_sec
+    last_b, last_bpm = deduped[-1]
+    return last_b + (t_sec - t_cur) * (last_bpm / 60.0)
 
 
 def _parse_bgchanges(
@@ -242,6 +298,8 @@ def discover_sibling_media(audio_path: str | pathlib.Path) -> SiblingMedia:
     videos: list[pathlib.Path] = []
     ref_offset: float | None = None
     ref_bpms: tuple[tuple[float, float], ...] = ()
+    ref_stops: tuple[tuple[float, float], ...] = ()
+    ref_delays: tuple[tuple[float, float], ...] = ()
     ref_bgchanges: tuple[BgChangeEvent, ...] = ()
     title = ""
     artist = ""
@@ -267,10 +325,14 @@ def discover_sibling_media(audio_path: str | pathlib.Path) -> SiblingMedia:
             off_raw = _extract_sm_tag(txt, "OFFSET")
             if off_raw:
                 try:
-                    ref_offset = float(off_raw)
+                    parsed_off = float(off_raw)
                 except ValueError:
                     ref_offset = None
+                else:
+                    ref_offset = parsed_off if math.isfinite(parsed_off) else None
             ref_bpms = _parse_bpms(_extract_sm_tag(txt, "BPMS"))
+            ref_stops = _parse_timing_events(_extract_sm_tag(txt, "STOPS"))
+            ref_delays = _parse_timing_events(_extract_sm_tag(txt, "DELAYS"))
             ref_bgchanges, bg_vids = _parse_bgchanges(
                 _extract_sm_tag(txt, "BGCHANGES"), folder
             )
@@ -354,6 +416,8 @@ def discover_sibling_media(audio_path: str | pathlib.Path) -> SiblingMedia:
         videos=tuple(videos),
         ref_offset=ref_offset,
         ref_bpms=ref_bpms,
+        ref_stops=ref_stops,
+        ref_delays=ref_delays,
         ref_bgchanges=ref_bgchanges,
         title=title,
         artist=artist,
@@ -378,28 +442,62 @@ def copy_sibling_media(
     return tuple(copied)
 
 
+def _normalize_target_bpms(
+    target_bpm: float,
+    target_bpms: collections.abc.Sequence[tuple[float, float]] | None,
+) -> tuple[tuple[float, float], ...]:
+    if target_bpms is not None:
+        by_beat: dict[float, float] = {}
+        for b, bpm in target_bpms:
+            b_f = float(b)
+            bpm_f = float(bpm)
+            if math.isfinite(b_f) and math.isfinite(bpm_f) and bpm_f > 0.0:
+                by_beat[b_f] = bpm_f
+        if by_beat:
+            return tuple(sorted(by_beat.items()))
+    bpm_raw = float(target_bpm)
+    bpm_val = max(bpm_raw, 1.0) if math.isfinite(bpm_raw) and bpm_raw > 0.0 else 120.0
+    return ((0.0, bpm_val),)
+
+
 def format_bgchanges(
     media: SiblingMedia,
     *,
     target_offset: float,
-    target_bpm: float,
+    target_bpm: float = 120.0,
+    target_bpms: collections.abc.Sequence[tuple[float, float]] | None = None,
 ) -> str:
     """Format a synced StepMania ``#BGCHANGES`` payload for ``media``.
 
-    When a reference simfile provided ``#BGCHANGES`` + ``#OFFSET`` + ``#BPMS``,
-    re-anchors each event's beat so the background video plays at the exact same
-    audio timestamp under ``(target_offset, target_bpm)``. Otherwise attaches
-    the primary discovered video at ``t = 0.0s``.
+    When a reference simfile provided ``#BGCHANGES`` + ``#OFFSET`` + ``#BPMS``
+    (plus optional ``#STOPS``/``#DELAYS``), re-anchors each event's beat so the
+    background video plays and ends at the exact same audio timestamp under
+    ``(target_offset, target_bpms)``. Otherwise attaches the primary discovered
+    video at ``t = 0.0s``.
     """
-    bpm_val = max(float(target_bpm), 1.0)
+    resolved_bpms = _normalize_target_bpms(target_bpm, target_bpms)
+    offset_f = float(target_offset)
+    safe_offset = offset_f if math.isfinite(offset_f) else 0.0
     entries: list[str] = []
     if media.ref_bgchanges:
         for ev in media.ref_bgchanges:
-            if media.ref_offset is not None and media.ref_bpms:
+            if not math.isfinite(float(ev.beat)):
+                continue
+            if (
+                media.ref_offset is not None
+                and math.isfinite(float(media.ref_offset))
+                and media.ref_bpms
+            ):
                 t_sec = _beat_to_audio_sec(
-                    ev.beat, offset=media.ref_offset, bpms=media.ref_bpms
+                    ev.beat,
+                    offset=media.ref_offset,
+                    bpms=media.ref_bpms,
+                    stops=media.ref_stops,
+                    delays=media.ref_delays,
                 )
-                synced_beat = (t_sec + float(target_offset)) * (bpm_val / 60.0)
+                synced_beat = _audio_sec_to_beat(
+                    t_sec, offset=safe_offset, bpms=resolved_bpms
+                )
             else:
                 synced_beat = ev.beat
             fields = [
@@ -415,7 +513,7 @@ def format_bgchanges(
             entries.append("=".join(fields))
     elif media.videos:
         # Sync t = 0.0s of the video to t = 0.0s of the audio.
-        start_beat = float(target_offset) * (bpm_val / 60.0)
+        start_beat = _audio_sec_to_beat(0.0, offset=safe_offset, bpms=resolved_bpms)
         if abs(start_beat) < 0.05:
             start_beat = 0.0
         entries.append(

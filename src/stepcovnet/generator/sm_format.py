@@ -650,6 +650,7 @@ class OutputData:
                 sibling_media,
                 target_offset=shared_offset,
                 target_bpm=bpm_segments[0][1],
+                target_bpms=bpm_segments,
             )
 
         jacket_tag = sanitize_sm_tag(jacket_raw)
