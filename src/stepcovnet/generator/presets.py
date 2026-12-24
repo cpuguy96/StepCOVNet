@@ -9,6 +9,7 @@ import os
 import pathlib
 from typing import Any
 
+from stepcovnet.stage1.inference import decoding as stage1_decoding
 from stepcovnet.stage2 import evaluation as selection_eval
 from stepcovnet.stage2.evaluation import sampling
 
@@ -62,6 +63,8 @@ VALID_STAGE1_EXTRA_KEYS: frozenset[str] = (
             "beat_tracker",
             "snap_beats",
             "s1_bar_phase_tta",
+            "s1_intro_preroll_beats",
+            "s1_intro_threshold",
             "s1_beat_vocab_blend_weight",
             "s1_beat_hmm_alpha",
             "s1_beat_card_weight",
@@ -96,6 +99,7 @@ VALID_DECODING_KEYS: frozenset[str] = frozenset(
         "selection_fourgram_rep_penalty",
         "selection_stream_jump_damping",
         "selection_trill_penalty",
+        "selection_cycle_penalty",
         "selection_s1_hold_prior_alpha",
         "selection_s1_hold_prior_center",
         "selection_s1_hold_prior_per_diff",
@@ -495,6 +499,19 @@ def load_preset(
         allowed=VALID_STAGE1_EXTRA_KEYS,
         section="stage1.extra_kwargs",
     )
+    if (
+        "s1_intro_preroll_beats" in s1_extra
+        and s1_extra["s1_intro_preroll_beats"] is not None
+    ):
+        s1_extra["s1_intro_preroll_beats"] = (
+            stage1_decoding.validate_s1_intro_preroll_beats(
+                s1_extra["s1_intro_preroll_beats"]
+            )
+        )
+    if "s1_intro_threshold" in s1_extra and s1_extra["s1_intro_threshold"] is not None:
+        s1_extra["s1_intro_threshold"] = stage1_decoding.validate_s1_intro_threshold(
+            s1_extra["s1_intro_threshold"]
+        )
     raw_quiet = raw_s1.get("s1_quiet_rel_db")
     stage1 = Stage1Spec(
         models=s1_models,
@@ -565,6 +582,13 @@ def load_preset(
     ):
         s2_decoding["selection_trill_penalty"] = sampling.validate_trill_penalty(
             s2_decoding["selection_trill_penalty"]
+        )
+    if (
+        "selection_cycle_penalty" in s2_decoding
+        and s2_decoding["selection_cycle_penalty"] is not None
+    ):
+        s2_decoding["selection_cycle_penalty"] = sampling.validate_cycle_penalty(
+            s2_decoding["selection_cycle_penalty"]
         )
     for _ft_key in (
         "selection_fast_jack_penalty",

@@ -785,6 +785,10 @@ def test_eval_e2e_charts_forwards_s1_bar_phase_and_blend_flags() -> None:
                     "--modes",
                     "e2e",
                     "--s1_bar_phase_tta",
+                    "--s1_intro_preroll_beats",
+                    "16",
+                    "--s1_intro_threshold",
+                    "0.7",
                     "--s1_beat_vocab_blend_weight",
                     "0.25",
                     "--s1_beat_hmm_alpha",
@@ -805,6 +809,8 @@ def test_eval_e2e_charts_forwards_s1_bar_phase_and_blend_flags() -> None:
             )
             assert rc == 0
         assert captured_pack_kw[0]["s1_bar_phase_tta"] is True
+        assert captured_pack_kw[0]["s1_intro_preroll_beats"] == 16
+        assert captured_pack_kw[0]["s1_intro_threshold"] == pytest.approx(0.7)
         assert captured_pack_kw[0]["s1_beat_vocab_blend_weight"] == pytest.approx(0.25)
         assert captured_pack_kw[0]["s1_beat_hmm_alpha"] == pytest.approx(0.15)
         assert captured_pack_kw[0]["s1_density_clamp_band"] == pytest.approx(0.04)

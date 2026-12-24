@@ -680,6 +680,8 @@ class GenWireDecodeAndPipelineBranchesTest(unittest.TestCase):
                 onset_model=_FakeOnset(),
                 arrow_model=wrap,
                 s1_bar_phase_tta=True,
+                s1_intro_preroll_beats=16,
+                s1_intro_threshold=0.7,
                 s1_beat_vocab_blend_weight=0.2,
                 s1_beat_hmm_alpha=0.3,
                 s1_density_clamp_band=0.05,
@@ -688,6 +690,8 @@ class GenWireDecodeAndPipelineBranchesTest(unittest.TestCase):
             )
             kw = mock_s1.call_args.kwargs
             self.assertTrue(kw["s1_bar_phase_tta"])
+            self.assertEqual(kw["s1_intro_preroll_beats"], 16)
+            self.assertAlmostEqual(float(kw["s1_intro_threshold"]), 0.7)
             self.assertNotIn("beat_hmm_params", kw)
             self.assertEqual(kw["s1_quiet_rel_db"], -18.0)
 
@@ -757,6 +761,8 @@ class GenWireDecodeAndPipelineBranchesTest(unittest.TestCase):
                 arrow_model=ens,
                 difficulties=presets_pair,
                 s1_bar_phase_tta=True,
+                s1_intro_preroll_beats=16,
+                s1_intro_threshold=0.7,
                 s1_beat_vocab_blend_weight=0.2,
                 s1_beat_hmm_alpha=0.3,
                 s1_density_clamp_band=0.05,

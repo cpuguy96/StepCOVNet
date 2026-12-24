@@ -89,6 +89,8 @@ def compute_onset_fingerprint(
     snap_beats: bool,
     subslot_offset_scale: float = 0.0,
     s1_bar_phase_tta: bool = False,
+    s1_intro_preroll_beats: int = 0,
+    s1_intro_threshold: float | None = None,
     s1_beat_vocab_blend_weight: float = 0.0,
     s1_beat_hmm_alpha: float = 0.0,
     s1_beat_card_weight: float = 0.0,
@@ -146,6 +148,11 @@ def compute_onset_fingerprint(
         payload["subslot_offset_scale"] = scale
     if bool(s1_bar_phase_tta):
         payload["s1_bar_phase_tta"] = True
+    intro_preroll = int(s1_intro_preroll_beats)
+    if intro_preroll > 0:
+        payload["s1_intro_preroll_beats"] = intro_preroll
+    if s1_intro_threshold is not None:
+        payload["s1_intro_threshold"] = float(s1_intro_threshold)
     blend_w = float(s1_beat_vocab_blend_weight)
     if blend_w != 0.0:
         payload["s1_beat_vocab_blend_weight"] = blend_w
@@ -196,6 +203,8 @@ def validate_decoding_knobs(
     crossover_penalty: float = 0.0,
     crossover_deadband: float = 0.0,
     subslot_offset_scale: float = 0.0,
+    s1_intro_preroll_beats: int = 0,
+    s1_intro_threshold: float | None = None,
     s1_beat_vocab_blend_weight: float = 0.0,
     s1_beat_hmm_alpha: float = 0.0,
     s1_beat_card_weight: float = 0.0,
@@ -229,9 +238,12 @@ def validate_decoding_knobs(
     fast_jack_max_ms: float = sampling.DEFAULT_FAST_JACK_MAX_MS,
     fourgram_rep_penalty: float = sampling.DEFAULT_FOURGRAM_REP_PENALTY,
     trill_penalty: float = sampling.DEFAULT_TRILL_PENALTY,
+    cycle_penalty: float = sampling.DEFAULT_CYCLE_PENALTY,
 ) -> None:
     """Validate Stage-1 and Stage-2 decoding knobs for CLI and sweep configs."""
     stage1_inference.validate_subslot_offset_scale(subslot_offset_scale)
+    stage1_inference.validate_s1_intro_preroll_beats(s1_intro_preroll_beats)
+    stage1_inference.validate_s1_intro_threshold(s1_intro_threshold)
     sampling.validate_s2a_logodds_beta(s2a_logodds_beta)
     sampling.validate_s2a_pool_weight(s2a_kind_pool_weight)
     sampling.validate_s2a_pool_mode(s2a_kind_pool_mode)
@@ -247,6 +259,7 @@ def validate_decoding_knobs(
     sampling.validate_fast_jack_max_ms(fast_jack_max_ms)
     sampling.validate_fourgram_rep_penalty(fourgram_rep_penalty)
     sampling.validate_trill_penalty(trill_penalty)
+    sampling.validate_cycle_penalty(cycle_penalty)
     blend_w_f = float(s1_beat_vocab_blend_weight)
     if not math.isfinite(blend_w_f) or blend_w_f < 0.0:
         raise ValueError(
@@ -430,6 +443,8 @@ def validate_cli_args(
                 getattr(args, "selection_crossover_deadband", 0.0)
             ),
             subslot_offset_scale=float(getattr(args, "subslot_offset_scale", 0.0)),
+            s1_intro_preroll_beats=int(getattr(args, "s1_intro_preroll_beats", 0)),
+            s1_intro_threshold=getattr(args, "s1_intro_threshold", None),
             s1_beat_vocab_blend_weight=float(
                 getattr(args, "s1_beat_vocab_blend_weight", 0.0)
             ),
@@ -523,6 +538,13 @@ def validate_cli_args(
                     args,
                     "selection_trill_penalty",
                     sampling.DEFAULT_TRILL_PENALTY,
+                )
+            ),
+            cycle_penalty=float(
+                getattr(
+                    args,
+                    "selection_cycle_penalty",
+                    sampling.DEFAULT_CYCLE_PENALTY,
                 )
             ),
         )
@@ -632,6 +654,8 @@ def load_sweep_configs(
             crossover_penalty=cfg.selection_crossover_penalty,
             crossover_deadband=cfg.selection_crossover_deadband,
             subslot_offset_scale=cfg.subslot_offset_scale,
+            s1_intro_preroll_beats=cfg.s1_intro_preroll_beats,
+            s1_intro_threshold=cfg.s1_intro_threshold,
             s1_beat_vocab_blend_weight=cfg.s1_beat_vocab_blend_weight,
             s1_beat_hmm_alpha=cfg.s1_beat_hmm_alpha,
             s1_beat_card_weight=cfg.s1_beat_card_weight,
@@ -659,6 +683,7 @@ def load_sweep_configs(
             fast_jack_max_ms=cfg.selection_fast_jack_max_ms,
             fourgram_rep_penalty=cfg.selection_fourgram_rep_penalty,
             trill_penalty=cfg.selection_trill_penalty,
+            cycle_penalty=cfg.selection_cycle_penalty,
             threshold=cfg.threshold,
             joint_rerank_lambda=cfg.joint_rerank_lambda,
             joint_rerank_top_m=cfg.joint_rerank_top_m,

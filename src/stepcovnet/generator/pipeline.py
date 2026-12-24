@@ -245,6 +245,8 @@ def generate_output_data(
     meter: int = 10,
     threshold: float = 0.5,
     s1_bar_phase_tta: bool = False,
+    s1_intro_preroll_beats: int = stage1_inference.DEFAULT_S1_INTRO_PREROLL_BEATS,
+    s1_intro_threshold: float | None = None,
     s1_beat_vocab_blend_weight: float = 0.0,
     s1_beat_hmm_alpha: float = 0.0,
     s1_beat_card_weight: float = 0.0,
@@ -275,6 +277,7 @@ def generate_output_data(
     selection_fourgram_rep_penalty: float = 0.0,
     selection_stream_jump_damping: float = 0.0,
     selection_trill_penalty: float = sampling.DEFAULT_TRILL_PENALTY,
+    selection_cycle_penalty: float = sampling.DEFAULT_CYCLE_PENALTY,
     selection_s1_hold_prior_alpha: float = sampling.DEFAULT_S1_HOLD_PRIOR_ALPHA,
     selection_s1_hold_prior_center: float = sampling.DEFAULT_S1_HOLD_PRIOR_CENTER,
     selection_s1_hold_prior_per_diff: bool = False,
@@ -408,6 +411,10 @@ def generate_output_data(
             s1_gap4_nms_prob_cap,
         )
     )
+    s1_intro_preroll = stage1_inference.validate_s1_intro_preroll_beats(
+        s1_intro_preroll_beats
+    )
+    s1_intro_thr = stage1_inference.validate_s1_intro_threshold(s1_intro_threshold)
     quiet_rel_db, quiet_win = stage1_inference.validate_s1_quiet_gate(
         s1_quiet_rel_db, s1_quiet_window_sec
     )
@@ -422,6 +429,7 @@ def generate_output_data(
         selection_extreme_twist_penalty
     )
     trill_penalty_val = sampling.validate_trill_penalty(selection_trill_penalty)
+    cycle_penalty_val = sampling.validate_cycle_penalty(selection_cycle_penalty)
     s1_rc_strength = sampling.validate_s1_hold_rate_control(
         selection_s1_hold_rate_control
     )
@@ -498,6 +506,7 @@ def generate_output_data(
 
     if pack_mode:
         tg_cur = sampling.get_active_trill_guard()
+        cg_cur = sampling.get_active_cycle_guard()
         sampling.validate_fast_jack_max_ms(selection_fast_jack_max_ms)
         sampling.validate_fourgram_rep_penalty(selection_fourgram_rep_penalty)
         with (
@@ -516,6 +525,14 @@ def generate_output_data(
                 min_run=tg_cur.min_run,
                 max_penalty=tg_cur.max_penalty,
             ),
+            sampling.cycle_guard_scope(
+                penalty=cycle_penalty_val,
+                min_period=cg_cur.min_period,
+                max_period=cg_cur.max_period,
+                min_run=cg_cur.min_run,
+                min_extra=cg_cur.min_extra,
+                max_penalty=cg_cur.max_penalty,
+            ),
         ):
             return pipeline_pack.generate_pack_output_data(
                 audio_path=audio_path,
@@ -533,6 +550,8 @@ def generate_output_data(
                 threshold=threshold,
                 use_mert_cache=use_mert_cache,
                 s1_bar_phase_tta=s1_bar_phase_tta,
+                s1_intro_preroll_beats=s1_intro_preroll,
+                s1_intro_threshold=s1_intro_thr,
                 s1_blend_w=s1_blend_w,
                 s1_hmm_a=s1_hmm_a,
                 hmm_params=hmm_params,
@@ -614,6 +633,10 @@ def generate_output_data(
         single_kw["out_slot_probs"] = single_slot_probs
     if bool(s1_bar_phase_tta):
         single_kw["s1_bar_phase_tta"] = True
+    if s1_intro_preroll > 0:
+        single_kw["s1_intro_preroll_beats"] = s1_intro_preroll
+    if s1_intro_thr is not None:
+        single_kw["s1_intro_threshold"] = s1_intro_thr
     if s1_blend_w > 0.0:
         single_kw["s1_beat_vocab_blend_weight"] = s1_blend_w
     if s1_hmm_a > 0.0:
@@ -733,6 +756,7 @@ def generate_output_data(
         eff_single_he = he_d.get("challenge")
         eff_single_jp = jp_d.get("challenge")
     tg_cur = sampling.get_active_trill_guard()
+    cg_cur = sampling.get_active_cycle_guard()
     sampling.validate_fast_jack_max_ms(selection_fast_jack_max_ms)
     sampling.validate_fourgram_rep_penalty(selection_fourgram_rep_penalty)
     with (
@@ -749,6 +773,14 @@ def generate_output_data(
             penalty=trill_penalty_val,
             min_run=tg_cur.min_run,
             max_penalty=tg_cur.max_penalty,
+        ),
+        sampling.cycle_guard_scope(
+            penalty=cycle_penalty_val,
+            min_period=cg_cur.min_period,
+            max_period=cg_cur.max_period,
+            min_run=cg_cur.min_run,
+            min_extra=cg_cur.min_extra,
+            max_penalty=cg_cur.max_penalty,
         ),
     ):
         challenge_notes = predict_notes_for_onsets(

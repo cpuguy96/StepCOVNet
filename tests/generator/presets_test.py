@@ -74,7 +74,8 @@ class PresetsManifestTest(unittest.TestCase):
         self.assertEqual(len(fast.stage2.models), 1)
         self.assertIsNone(fast.stage2.meta_stacker_path)
         for preset in (champ, fast):
-            self.assertEqual(preset.version, "2026.12.23-tr100-fj050-ms140")
+            self.assertEqual(preset.version, "2026.12.23-intro-cp150-bpm")
+            self.assertEqual(preset.stage2.decoding["selection_cycle_penalty"], 1.5)
             self.assertEqual(preset.stage2.decoding["selection_fast_jack_penalty"], 0.5)
             self.assertEqual(
                 preset.stage2.decoding["selection_fast_jump_overlap_penalty"], 0.5
@@ -109,6 +110,10 @@ class PresetsManifestTest(unittest.TestCase):
             champ.stage2.decoding["selection_kind_planner_logodds_beta"], 0.15
         )
         self.assertEqual(champ.stage2.decoding["s1_hold_end_alpha"], 1.0)
+        self.assertEqual(champ.stage1.extra_kwargs["s1_intro_preroll_beats"], 24)
+        self.assertEqual(champ.stage1.extra_kwargs["s1_intro_threshold"], 0.65)
+        self.assertEqual(fast.stage1.extra_kwargs["s1_intro_preroll_beats"], 16)
+        self.assertEqual(fast.stage1.extra_kwargs["s1_intro_threshold"], 0.7)
 
     def test_save_load_roundtrip_and_default_pointer(self):
         with tempfile.TemporaryDirectory() as tmp:

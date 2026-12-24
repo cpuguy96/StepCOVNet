@@ -52,6 +52,8 @@ def extend_onset_fingerprint(
     base_fingerprint: str,
     *,
     s1_bar_phase_tta: bool = False,
+    s1_intro_preroll_beats: int = 0,
+    s1_intro_threshold: float | None = None,
     s1_beat_vocab_blend_weight: float = 0.0,
     s1_beat_hmm_alpha: float = 0.0,
     s1_beat_card_weight: float = 0.0,
@@ -69,6 +71,8 @@ def extend_onset_fingerprint(
 ) -> str:
     """Return ``base_fingerprint`` isolated for non-default Stage-1 decoding options."""
     bar_phase = bool(s1_bar_phase_tta)
+    intro_preroll = int(s1_intro_preroll_beats)
+    intro_thr = None if s1_intro_threshold is None else float(s1_intro_threshold)
     blend_w = float(s1_beat_vocab_blend_weight)
     hmm_alpha = float(s1_beat_hmm_alpha)
     card_w = float(s1_beat_card_weight)
@@ -84,6 +88,8 @@ def extend_onset_fingerprint(
     struct_bar_flag = bool(use_struct_bar)
     if (
         not bar_phase
+        and intro_preroll == 0
+        and intro_thr is None
         and blend_w == 0.0
         and hmm_alpha == 0.0
         and card_w == 0.0
@@ -104,6 +110,10 @@ def extend_onset_fingerprint(
     ]
     if card_w != 0.0:
         parts.append(f"card_w={card_w:.8g}")
+    if intro_preroll != 0:
+        parts.append(f"intro_preroll={intro_preroll}")
+    if intro_thr is not None:
+        parts.append(f"intro_thr={intro_thr:.8g}")
     if clamp_band != 0.0:
         parts.append(f"clamp_band={clamp_band:.8g}")
         parts.append(f"clamp_max={clamp_max_shift:.8g}")
@@ -158,6 +168,8 @@ class E2eStage1Cache:
         *,
         onset_fingerprint: str = "",
         s1_bar_phase_tta: bool = False,
+        s1_intro_preroll_beats: int = 0,
+        s1_intro_threshold: float | None = None,
         s1_beat_vocab_blend_weight: float = 0.0,
         s1_beat_hmm_alpha: float = 0.0,
         s1_beat_card_weight: float = 0.0,
@@ -177,6 +189,8 @@ class E2eStage1Cache:
         self.onset_fingerprint = extend_onset_fingerprint(
             onset_fingerprint,
             s1_bar_phase_tta=s1_bar_phase_tta,
+            s1_intro_preroll_beats=s1_intro_preroll_beats,
+            s1_intro_threshold=s1_intro_threshold,
             s1_beat_vocab_blend_weight=s1_beat_vocab_blend_weight,
             s1_beat_hmm_alpha=s1_beat_hmm_alpha,
             s1_beat_card_weight=s1_beat_card_weight,

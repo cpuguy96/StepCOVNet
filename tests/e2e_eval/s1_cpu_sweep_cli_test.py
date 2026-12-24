@@ -256,6 +256,7 @@ def test_extract_or_load_handles_bad_zip_live_gt_refresh_and_e2e_grid_invalidati
 
     dec = types.E2eDecodingConfig(
         s1_bar_phase_tta=True,
+        s1_intro_preroll_beats=16,
         s1_beat_vocab_blend_weight=0.1,
         s1_beat_hmm_alpha=0.2,
         s1_beat_card_weight=0.3,

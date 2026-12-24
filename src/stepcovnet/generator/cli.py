@@ -243,6 +243,24 @@ PARSER.add_argument(
     ),
 )
 PARSER.add_argument(
+    "--s1_intro_preroll_beats",
+    type=int,
+    default=stage1_inference.DEFAULT_S1_INTRO_PREROLL_BEATS,
+    help=(
+        "Bar-aligned multiple of 4 silent beats prepended before Stage-1 "
+        "inference and sliced off outputs (default: 0, disabled)."
+    ),
+)
+PARSER.add_argument(
+    "--s1_intro_threshold",
+    type=float,
+    default=None,
+    help=(
+        "Optional Stage-1 onset probability threshold in [0, 1] for opening "
+        "beats 0..15 (default: None, uses --threshold uniformly)."
+    ),
+)
+PARSER.add_argument(
     "--s1_beat_vocab_blend_weight",
     type=float,
     default=0.0,
@@ -494,6 +512,18 @@ PARSER.add_argument(
         f"alternating trills after {sampling.DEFAULT_TRILL_MIN_RUN} steps "
         f"(capped at {sampling.DEFAULT_TRILL_MAX_PENALTY}; "
         f"default {sampling.DEFAULT_TRILL_PENALTY} disables)."
+    ),
+)
+PARSER.add_argument(
+    "--selection_cycle_penalty",
+    type=float,
+    default=sampling.DEFAULT_CYCLE_PENALTY,
+    help=(
+        "Progressive per-step logit penalty on exact periodic arrow cycles "
+        f"of period {sampling.DEFAULT_CYCLE_MIN_PERIOD}.."
+        f"{sampling.DEFAULT_CYCLE_MAX_PERIOD} exceeding human-calibrated "
+        f"run lengths (capped at {sampling.DEFAULT_CYCLE_MAX_PENALTY}; "
+        f"default {sampling.DEFAULT_CYCLE_PENALTY} disables)."
     ),
 )
 PARSER.add_argument(
@@ -928,6 +958,7 @@ def main(argv: list[str] | None = None) -> int:
         sampling.validate_s1_hold_rc_gate(args.selection_s1_hold_rc_gate)
         sampling.validate_stream_jump_damping(args.selection_stream_jump_damping)
         sampling.validate_trill_penalty(args.selection_trill_penalty)
+        sampling.validate_cycle_penalty(args.selection_cycle_penalty)
         sampling.validate_fast_jack_max_ms(args.selection_fast_jack_max_ms)
         sampling.validate_fourgram_rep_penalty(args.selection_fourgram_rep_penalty)
         sampling.validate_s2a_pool_weight(args.selection_kind_planner_pool_weight)
@@ -967,6 +998,8 @@ def main(argv: list[str] | None = None) -> int:
     if not math.isfinite(s1_hmm_a) or not (0.0 <= s1_hmm_a <= 1.0):
         PARSER.error("--s1_beat_hmm_alpha must be finite and in [0.0, 1.0].")
     try:
+        stage1_inference.validate_s1_intro_preroll_beats(args.s1_intro_preroll_beats)
+        stage1_inference.validate_s1_intro_threshold(args.s1_intro_threshold)
         stage1_inference.validate_s1_beat_card_weight(args.s1_beat_card_weight)
         stage1_inference.validate_s1_density_clamp_and_nms(
             args.s1_density_clamp_band,
@@ -1028,6 +1061,8 @@ def main(argv: list[str] | None = None) -> int:
         meter=args.meter,
         threshold=args.threshold,
         s1_bar_phase_tta=args.s1_bar_phase_tta,
+        s1_intro_preroll_beats=args.s1_intro_preroll_beats,
+        s1_intro_threshold=args.s1_intro_threshold,
         s1_beat_vocab_blend_weight=args.s1_beat_vocab_blend_weight,
         s1_beat_hmm_alpha=args.s1_beat_hmm_alpha,
         s1_beat_card_weight=args.s1_beat_card_weight,
@@ -1057,6 +1092,7 @@ def main(argv: list[str] | None = None) -> int:
         selection_fourgram_rep_penalty=args.selection_fourgram_rep_penalty,
         selection_stream_jump_damping=args.selection_stream_jump_damping,
         selection_trill_penalty=args.selection_trill_penalty,
+        selection_cycle_penalty=args.selection_cycle_penalty,
         selection_s1_hold_prior_alpha=args.selection_s1_hold_prior_alpha,
         selection_s1_hold_prior_center=args.selection_s1_hold_prior_center,
         selection_s1_hold_prior_per_diff=args.selection_s1_hold_prior_per_diff,

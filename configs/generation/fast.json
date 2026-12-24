@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
   "name": "fast",
-  "version": "2026.12.23-tr100-fj050-ms140",
-  "description": "EXP-20261223-01 strict 4/4 canonical sweep fast preset: 1m+1m HoldAct + Phase 3 Aleatoric KD JumpDrop + Stage-2A linear pool + Klein-4 trill guard & un-crushed fast transitions (fj=0.50, fjo=0.50, ms=140, tr=1.00; AllPAD 0.9122, OOD Cute 0.9119, OOD Sweet3 0.9113, Blind MG OOD 0.8852).",
+  "version": "2026.12.23-intro-cp150-bpm",
+  "description": "EXP-20261223-02 zero-flag playtest fixes (spliced Stage-1 intro pre-roll K=16/t=0.70, Klein-4 cycle guard cp=1.5, BPM halftime & 1-2 beat spike guard): 1m+1m HoldAct + Phase 3 Aleatoric KD JumpDrop + Stage-2A linear pool (AllPAD 0.9107, ID MG 0.9096, OOD Cute 0.9118, OOD Sweet3 0.9122, Blind MG OOD 0.8850; 3-OOD mean 0.9030).",
   "stage1": {
     "models": [
       {
@@ -17,7 +17,9 @@
     "s1_quiet_window_sec": 0.25,
     "extra_kwargs": {
       "beat_tracker": "auto",
-      "snap_beats": true
+      "snap_beats": true,
+      "s1_intro_preroll_beats": 16,
+      "s1_intro_threshold": 0.7
     }
   },
   "stage2": {
@@ -44,6 +46,7 @@
       "selection_rate_control_bands": "cp0_hihold2",
       "selection_crossover_penalty": 0.15,
       "selection_crossover_deadband": 0.0,
+      "selection_cycle_penalty": 1.5,
       "selection_doublestep_penalty": 3.0,
       "selection_fast_jack_max_ms": 140.0,
       "selection_fast_jack_penalty": 0.5,

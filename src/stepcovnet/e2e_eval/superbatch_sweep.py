@@ -72,6 +72,7 @@ def cand_decoding_overrides(cfg: types.E2eDecodingConfig) -> dict[str, Any]:
         ),
         "fourgram_rep_penalty": float(cfg.selection_fourgram_rep_penalty),
         "trill_penalty": float(cfg.selection_trill_penalty),
+        "cycle_penalty": float(cfg.selection_cycle_penalty),
         "hold_chain_penalty": float(cfg.selection_hold_chain_penalty),
         "streak_penalty": float(cfg.selection_streak_penalty),
         "hold_dur_decode_weight": float(cfg.selection_hold_dur_decode_weight),

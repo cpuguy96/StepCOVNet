@@ -192,6 +192,7 @@ def compute_raw_s1_fingerprint(
     snap_beats: bool,
     mode: str,
     s1_bar_phase_tta: bool = False,
+    s1_intro_preroll_beats: int = 0,
     s1_beat_vocab_blend_weight: float = 0.0,
     s1_beat_hmm_alpha: float = 0.0,
     s1_beat_card_weight: float = 0.0,
@@ -236,6 +237,8 @@ def compute_raw_s1_fingerprint(
         "struct_bar_flags": sb_flags,
         "max_lag": int(max_lag),
     }
+    if int(s1_intro_preroll_beats) > 0:
+        payload["s1_intro_preroll_beats"] = int(s1_intro_preroll_beats)
     return hashlib.sha256(
         json.dumps(payload, sort_keys=True).encode("utf-8")
     ).hexdigest()[:16]

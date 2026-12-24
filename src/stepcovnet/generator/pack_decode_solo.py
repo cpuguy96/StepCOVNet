@@ -568,12 +568,26 @@ def decode_pack_solo_chunks(
             if "trill_penalty" in ovr
             else contextlib.nullcontext()
         )
+        cg_cur = sampling.get_active_cycle_guard()
+        cycle_ctx = (
+            sampling.cycle_guard_scope(
+                penalty=float(ovr["cycle_penalty"]),
+                min_period=cg_cur.min_period,
+                max_period=cg_cur.max_period,
+                min_run=cg_cur.min_run,
+                min_extra=cg_cur.min_extra,
+                max_penalty=cg_cur.max_penalty,
+            )
+            if "cycle_penalty" in ovr
+            else contextlib.nullcontext()
+        )
         with (
             sampling.rate_control_bands_scope(band_mode),
             sjd_ctx,
             ft_ctx,
             fg_ctx,
             trill_ctx,
+            cycle_ctx,
         ):
             for start in range(0, len(group_indices), eff_chunk_size):
                 chunk_indices = group_indices[start : start + eff_chunk_size]

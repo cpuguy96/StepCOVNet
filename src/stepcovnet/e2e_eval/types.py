@@ -154,6 +154,9 @@ class E2eDecodingConfig:
         selection_trill_penalty: Progressive per-step additive penalty on
             pure single-tap 2-panel alternating trills (``A-B-A-B -> A``)
             starting after ``DEFAULT_TRILL_MIN_RUN`` steps (``0.0`` disables).
+        selection_cycle_penalty: Progressive per-step additive penalty on
+            exact periodic arrow cycles of period ``3..16`` exceeding
+            human-calibrated run lengths (``0.0`` disables).
         selection_s1_hold_prior_alpha: Scaling weight for Stage-1 ``hold_event``
             sustain prior added to Stage-2 hold-start logits (``0.0`` disables).
         selection_s1_hold_prior_center: Centering probability threshold for the
@@ -231,6 +234,8 @@ class E2eDecodingConfig:
     threshold: float = 0.5
     subslot_offset_scale: float = 0.0
     s1_bar_phase_tta: bool = False
+    s1_intro_preroll_beats: int = 0
+    s1_intro_threshold: float | None = None
     s1_beat_vocab_blend_weight: float = 0.0
     s1_beat_hmm_alpha: float = 0.0
     s1_beat_card_weight: float = 0.0
@@ -259,6 +264,7 @@ class E2eDecodingConfig:
     selection_fast_jack_max_ms: float = sampling.DEFAULT_FAST_JACK_MAX_MS
     selection_fourgram_rep_penalty: float = sampling.DEFAULT_FOURGRAM_REP_PENALTY
     selection_trill_penalty: float = sampling.DEFAULT_TRILL_PENALTY
+    selection_cycle_penalty: float = sampling.DEFAULT_CYCLE_PENALTY
     selection_hold_chain_penalty: float = sampling.DEFAULT_HOLD_CHAIN_PENALTY
     selection_streak_penalty: float = sampling.DEFAULT_STREAK_PENALTY
     selection_hold_dur_decode_weight: float = 0.0

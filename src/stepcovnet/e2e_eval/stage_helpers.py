@@ -91,6 +91,10 @@ def append_s1_pack_kwargs(
         pack_kw["subslot_offset_scale"] = float(decoding.subslot_offset_scale)
     if bool(decoding.s1_bar_phase_tta):
         pack_kw["s1_bar_phase_tta"] = True
+    if int(decoding.s1_intro_preroll_beats) > 0:
+        pack_kw["s1_intro_preroll_beats"] = int(decoding.s1_intro_preroll_beats)
+    if decoding.s1_intro_threshold is not None:
+        pack_kw["s1_intro_threshold"] = float(decoding.s1_intro_threshold)
     if float(decoding.s1_beat_vocab_blend_weight) > 0.0:
         pack_kw["s1_beat_vocab_blend_weight"] = float(
             decoding.s1_beat_vocab_blend_weight

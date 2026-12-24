@@ -167,6 +167,8 @@ def _build_slot_probs_cache(
         cache_dir,
         onset_fingerprint=onset_fingerprint,
         s1_bar_phase_tta=decoding.s1_bar_phase_tta,
+        s1_intro_preroll_beats=decoding.s1_intro_preroll_beats,
+        s1_intro_threshold=decoding.s1_intro_threshold,
         s1_beat_vocab_blend_weight=decoding.s1_beat_vocab_blend_weight,
         s1_beat_hmm_alpha=decoding.s1_beat_hmm_alpha,
         s1_beat_card_weight=decoding.s1_beat_card_weight,
@@ -522,6 +524,12 @@ def _build_decoding_from_args(args: Any) -> e2e_eval.E2eDecodingConfig:
         threshold=float(args.threshold),
         subslot_offset_scale=float(args.subslot_offset_scale),
         s1_bar_phase_tta=bool(args.s1_bar_phase_tta),
+        s1_intro_preroll_beats=int(getattr(args, "s1_intro_preroll_beats", 0)),
+        s1_intro_threshold=(
+            None
+            if getattr(args, "s1_intro_threshold", None) is None
+            else float(args.s1_intro_threshold)
+        ),
         s1_beat_vocab_blend_weight=float(args.s1_beat_vocab_blend_weight),
         s1_beat_hmm_alpha=float(args.s1_beat_hmm_alpha),
         s1_beat_card_weight=float(args.s1_beat_card_weight),
@@ -578,6 +586,13 @@ def _build_decoding_from_args(args: Any) -> e2e_eval.E2eDecodingConfig:
                 args,
                 "selection_trill_penalty",
                 sampling.DEFAULT_TRILL_PENALTY,
+            )
+        ),
+        selection_cycle_penalty=float(
+            getattr(
+                args,
+                "selection_cycle_penalty",
+                sampling.DEFAULT_CYCLE_PENALTY,
             )
         ),
         selection_hold_chain_penalty=float(args.selection_hold_chain_penalty),
@@ -687,6 +702,12 @@ def _compute_cli_fingerprint(args: Any, onset_paths: list[str]) -> str:
         snap_beats=bool(args.snap_beats),
         subslot_offset_scale=float(args.subslot_offset_scale),
         s1_bar_phase_tta=bool(args.s1_bar_phase_tta),
+        s1_intro_preroll_beats=int(getattr(args, "s1_intro_preroll_beats", 0)),
+        s1_intro_threshold=(
+            None
+            if getattr(args, "s1_intro_threshold", None) is None
+            else float(args.s1_intro_threshold)
+        ),
         s1_beat_vocab_blend_weight=float(args.s1_beat_vocab_blend_weight),
         s1_beat_hmm_alpha=float(args.s1_beat_hmm_alpha),
         s1_beat_card_weight=float(args.s1_beat_card_weight),

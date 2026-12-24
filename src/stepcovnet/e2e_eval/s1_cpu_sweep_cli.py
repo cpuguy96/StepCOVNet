@@ -210,6 +210,10 @@ def extract_or_load_raw_s1_songs(
             pack_kw: dict[str, Any] = {"out_raw_decode_context": raw_ctx}
             if bool(decoding_cfg.s1_bar_phase_tta):
                 pack_kw["s1_bar_phase_tta"] = True
+            if int(decoding_cfg.s1_intro_preroll_beats) > 0:
+                pack_kw["s1_intro_preroll_beats"] = int(
+                    decoding_cfg.s1_intro_preroll_beats
+                )
             if float(decoding_cfg.s1_beat_vocab_blend_weight) > 0.0:
                 pack_kw["s1_beat_vocab_blend_weight"] = float(
                     decoding_cfg.s1_beat_vocab_blend_weight
@@ -305,6 +309,9 @@ def validate_sweep_cli_args(args: argparse.Namespace) -> None:
         args.s1_beat_vocab_blend_weight,
         args.s1_beat_hmm_alpha,
     )
+    decoding.validate_s1_intro_preroll_beats(
+        int(getattr(args, "s1_intro_preroll_beats", 0))
+    )
     decoding.validate_s1_beat_card_weight(args.s1_beat_card_weight)
 
 
@@ -358,6 +365,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--s1_bar_phase_tta", action=argparse.BooleanOptionalAction, default=False
     )
+    parser.add_argument("--s1_intro_preroll_beats", type=int, default=0)
     parser.add_argument("--s1_beat_vocab_blend_weight", type=float, default=0.0)
     parser.add_argument("--s1_beat_hmm_alpha", type=float, default=0.0)
     parser.add_argument("--s1_beat_card_weight", type=float, default=0.0)
@@ -473,6 +481,7 @@ def main(argv: collections.abc.Sequence[str] | None = None) -> int:
         snap_beats=bool(args.snap_beats),
         mode=str(args.mode),
         s1_bar_phase_tta=bool(args.s1_bar_phase_tta),
+        s1_intro_preroll_beats=int(getattr(args, "s1_intro_preroll_beats", 0)),
         s1_beat_vocab_blend_weight=float(args.s1_beat_vocab_blend_weight),
         s1_beat_hmm_alpha=float(args.s1_beat_hmm_alpha),
         s1_beat_card_weight=float(args.s1_beat_card_weight),
@@ -485,6 +494,7 @@ def main(argv: collections.abc.Sequence[str] | None = None) -> int:
         threshold=float(args.threshold),
         subslot_offset_scale=float(args.subslot_offset_scale),
         s1_bar_phase_tta=bool(args.s1_bar_phase_tta),
+        s1_intro_preroll_beats=int(getattr(args, "s1_intro_preroll_beats", 0)),
         s1_beat_vocab_blend_weight=float(args.s1_beat_vocab_blend_weight),
         s1_beat_hmm_alpha=float(args.s1_beat_hmm_alpha),
         s1_beat_card_weight=float(args.s1_beat_card_weight),

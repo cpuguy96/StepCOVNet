@@ -42,6 +42,8 @@ def generate_pack_output_data(
     threshold: float,
     use_mert_cache: bool,
     s1_bar_phase_tta: bool,
+    s1_intro_preroll_beats: int = stage1_inference.DEFAULT_S1_INTRO_PREROLL_BEATS,
+    s1_intro_threshold: float | None = None,
     s1_blend_w: float,
     s1_hmm_a: float,
     hmm_params: Any,
@@ -132,6 +134,14 @@ def generate_pack_output_data(
         pack_kw["out_slot_probs"] = slot_probs_by_diff
     if bool(s1_bar_phase_tta):
         pack_kw["s1_bar_phase_tta"] = True
+    intro_preroll = stage1_inference.validate_s1_intro_preroll_beats(
+        s1_intro_preroll_beats
+    )
+    if intro_preroll > 0:
+        pack_kw["s1_intro_preroll_beats"] = intro_preroll
+    intro_thr = stage1_inference.validate_s1_intro_threshold(s1_intro_threshold)
+    if intro_thr is not None:
+        pack_kw["s1_intro_threshold"] = intro_thr
     if s1_blend_w > 0.0:
         pack_kw["s1_beat_vocab_blend_weight"] = s1_blend_w
     if s1_hmm_a > 0.0:

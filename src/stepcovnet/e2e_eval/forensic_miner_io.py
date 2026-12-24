@@ -172,6 +172,8 @@ def _s1_decode_kwargs(d: collections.abc.Mapping[str, Any]) -> dict[str, Any]:
         "threshold": float(d.get("threshold", 0.5)),
         "subslot_offset_scale": float(d.get("subslot_offset_scale", 0.0)),
         "s1_bar_phase_tta": bool(d.get("s1_bar_phase_tta", False)),
+        "s1_intro_preroll_beats": int(d.get("s1_intro_preroll_beats", 0)),
+        "s1_intro_threshold": d.get("s1_intro_threshold"),
         "s1_beat_vocab_blend_weight": float(d.get("s1_beat_vocab_blend_weight", 0.0)),
         "s1_beat_hmm_alpha": float(d.get("s1_beat_hmm_alpha", 0.0)),
         "s1_beat_card_weight": float(d.get("s1_beat_card_weight", 0.0)),
