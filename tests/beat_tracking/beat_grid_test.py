@@ -189,6 +189,19 @@ class BeatGridTest(unittest.TestCase):
         )
         self.assertEqual(len(smooth_pair_out), 3)
 
+        # 1-beat whiplash spike with ~1.24x / 1.41x neighbor ratios (World is Mine
+        # pattern) collapses below the 1-2 beat short-spike threshold (1.18x).
+        wim_segs = [
+            (0, 6, 153.35),
+            (6, 7, 190.12),
+            (7, 14, 134.47),
+        ]
+        wim_bpms = [153.35] * 6 + [190.12] + [134.47] * 7
+        wim_out = beat_grid._filter_transient_bpm_spikes(
+            wim_segs, _bt_from_bpms(wim_bpms)
+        )
+        self.assertLess(max(b for _, _, b in wim_out), 175.0)
+
         # Slow 1-beat spike (< lo_b) absorbs neighbor beats symmetrically.
         slow_mid_out = beat_grid._filter_transient_bpm_spikes(
             [(0, 6, 165.0), (6, 7, 70.0), (7, 13, 165.0)],

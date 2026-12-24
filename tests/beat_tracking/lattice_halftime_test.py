@@ -682,6 +682,50 @@ class LatticeHalftimeTest(unittest.TestCase):
             grid_neg,
         )
 
+    def test_above_100_bpm_blocks_low_full_ratio_pop_and_allows_strong_210_halftime(
+        self,
+    ) -> None:
+        sr = 22050
+        ibi_108 = 60.0 / 108.0
+        ibi_216 = 60.0 / 216.0
+        dur = 36.0
+        n_samp = int(round(dur * sr))
+        bt = 0.1 + np.arange(int((dur - 0.5) / ibi_108), dtype=np.float64) * ibi_108
+        grid = beat_grid.BeatGrid(
+            beat_times=bt,
+            downbeat_times=bt[::4],
+            bpm=108.0,
+            tracker=beat_grid.TRACKER_BEAT_THIS,
+        )
+
+        # Pop/duet 108 BPM with moderate half-beat hi-hats (full_ratio < 0.88) must NOT
+        # double to 216 BPM even when high-band symmetry is high.
+        y_pop = np.zeros(n_samp, dtype=np.float32)
+        _add_kick_and_hat(y_pop, sr, bt, kick_amp=0.95, hat_amp=0.45)
+        _add_kick_and_hat(y_pop, sr, bt[:-1] + ibi_216, hat_amp=0.38)
+        env_p, t_p = onset_envelope.compute_attack_onset_envelope(y_pop, sr)
+        self.assertIs(
+            lattice_halftime.maybe_double_halftime_from_onset_envelope(
+                grid, env_p, t_p, y=y_pop, sr=sr
+            ),
+            grid,
+        )
+
+        # True 216 BPM halftime with near-equal full-band and high-band half-beat
+        # pulse (0.88 <= full_ratio < 0.90, h_ratio >= 0.88, sym >= 0.80) still doubles.
+        env_t = np.arange(0.0, dur, 0.005, dtype=np.float64)
+        env_strong = _gaussian_env(
+            env_t, [(bt, 1.0), (bt[:-1] + ibi_216, 0.885)], sigma=0.008
+        )
+        y_hi = np.zeros(n_samp, dtype=np.float32)
+        _add_kick_and_hat(y_hi, sr, bt, hat_amp=0.50)
+        _add_kick_and_hat(y_hi, sr, bt[:-1] + ibi_216, hat_amp=0.50)
+        self.assertTrue(
+            lattice_halftime.should_double_halftime_window(
+                108.0, env_strong, env_t, [], y_hi, sr
+            )
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -14,9 +14,12 @@ from stepcovnet.beat_tracking import (
 
 SIXTEENTH_GUARD_MIN_BPM: float = 85.0
 SIXTEENTH_GUARD_MAX_BPM: float = 110.0
-SIXTEENTH_MIN_QUARTER_RATIO: float = 0.70
+SIXTEENTH_MIN_QUARTER_RATIO: float = 0.65
 SIXTEENTH_MIN_TO_HALF_RATIO: float = 0.75
 SIXTEENTH_DOMINANT_QUARTER_RATIO: float = 0.40
+HIGHBAND_STANDARD_MAX_BPM: float = 100.0
+HIGHBAND_FAST_MIN_FULL_RATIO: float = 0.88
+HIGHBAND_FAST_MIN_H_RATIO: float = 0.88
 
 
 def _has_strong_sixteenth_pulse(
@@ -186,12 +189,27 @@ def should_double_halftime_window(
                 h_max = float(np.max(acc_hi))
                 h_med = float(np.median(acc_hi))
                 # Eliminate the 95 BPM 0.97 step cliff: allow h_bh/h_max >= 0.78
-                # up to 110 BPM when >2 kHz off-beat prominence (>= 1.8x median)
+                # up to 100 BPM when >2 kHz off-beat prominence (>= 1.8x median)
                 # is backed by 2-beat bar symmetry (>= 0.80), blocking genuine
-                # 95-110 BPM 4/4 kick/snare + 8th-hat tracks.
+                # 95-100 BPM 4/4 kick/snare + 8th-hat tracks. Above 100 BPM
+                # (2x > 200 BPM), require near-equal full-band and high-band
+                # half-beat energy (>= 0.88) so normal 101-110 BPM pop/house
+                # grooves with crisp 8th hi-hats are not doubled to 202-220 BPM.
                 min_med_mult = 1.5 if cur_bpm <= 95.0 else 1.8
                 h_ratio = (h_bh / h_max) if h_max > 1e-6 else 0.0
-                if h_max > 1e-6 and h_ratio >= 0.78 and h_bh > min_med_mult * h_med:
+                if cur_bpm > HIGHBAND_STANDARD_MAX_BPM:
+                    if (
+                        h_max > 1e-6
+                        and full_ratio >= HIGHBAND_FAST_MIN_FULL_RATIO
+                        and h_ratio >= HIGHBAND_FAST_MIN_H_RATIO
+                        and h_bh > min_med_mult * h_med
+                        and two_beat_highband_symmetry(
+                            env_hi, t_hi_sec, dt_hi, cur_bpm, b0, n_bins
+                        )
+                        >= 0.80
+                    ):
+                        return True
+                elif h_max > 1e-6 and h_ratio >= 0.78 and h_bh > min_med_mult * h_med:
                     if cur_bpm <= 95.0:
                         return True
                     if (

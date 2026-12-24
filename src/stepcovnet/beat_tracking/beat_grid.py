@@ -54,6 +54,10 @@ MAX_FAST_BURST_BEATS: int = 16
 
 NEIGHBOR_JUMP_RATIO: float = 1.35
 
+SHORT_SPIKE_MAX_BEATS: int = 2
+
+SHORT_SPIKE_NEIGHBOR_JUMP_RATIO: float = 1.18
+
 
 def _weighted_median_bpm(segs: list[tuple[int, int, float]]) -> float:
     """Return beat-span-weighted median BPM across ``(start_idx, end_idx, bpm)`` segments.
@@ -183,8 +187,18 @@ def _filter_transient_bpm_spikes(
         and (raw_segs[k][2] - raw_segs[k - 1][2])
         * (raw_segs[k][2] - raw_segs[k + 1][2])
         > 0.0
-        and _bpm_ratio(raw_segs[k][2], raw_segs[k - 1][2]) >= jump_ratio
-        and _bpm_ratio(raw_segs[k][2], raw_segs[k + 1][2]) >= jump_ratio
+        and _bpm_ratio(raw_segs[k][2], raw_segs[k - 1][2])
+        >= (
+            min(jump_ratio, SHORT_SPIKE_NEIGHBOR_JUMP_RATIO)
+            if (raw_segs[k][1] - raw_segs[k][0]) <= SHORT_SPIKE_MAX_BEATS
+            else jump_ratio
+        )
+        and _bpm_ratio(raw_segs[k][2], raw_segs[k + 1][2])
+        >= (
+            min(jump_ratio, SHORT_SPIKE_NEIGHBOR_JUMP_RATIO)
+            if (raw_segs[k][1] - raw_segs[k][0]) <= SHORT_SPIKE_MAX_BEATS
+            else jump_ratio
+        )
         for k in range(n_segs)
     ]
 
@@ -253,11 +267,16 @@ def _filter_transient_bpm_spikes(
             r_bpm = segs[run_end][2]
             r_ok = not (enforce_max_b and r_bpm > max_b + 1e-6)
             l_ok = not (enforce_max_b and l_bpm > max_b + 1e-6)
+            eff_jump_ratio = (
+                min(jump_ratio, SHORT_SPIKE_NEIGHBOR_JUMP_RATIO)
+                if (seg_j - seg_i) <= SHORT_SPIKE_MAX_BEATS
+                else jump_ratio
+            )
             if (
                 (r_ok or l_ok)
                 and (seg_bpm - l_bpm) * (seg_bpm - r_bpm) > 0.0
-                and _bpm_ratio(seg_bpm, l_bpm) >= jump_ratio
-                and _bpm_ratio(seg_bpm, r_bpm) >= jump_ratio
+                and _bpm_ratio(seg_bpm, l_bpm) >= eff_jump_ratio
+                and _bpm_ratio(seg_bpm, r_bpm) >= eff_jump_ratio
             ):
                 if r_ok and (
                     not l_ok or _bpm_ratio(seg_bpm, r_bpm) <= _bpm_ratio(seg_bpm, l_bpm)
