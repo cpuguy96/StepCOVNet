@@ -4,11 +4,14 @@ from __future__ import annotations
 
 import numpy as np
 
-from stepcovnet.stage2 import constants
+from stepcovnet.stage2 import constants, motif_local_sim
 
 MERT_ACCENT_DIM = constants.MERT_ACCENT_DIM
 SUSTAIN_TO_NEXT_DIM = constants.SUSTAIN_TO_NEXT_DIM
 FUTURE_RHYTHM_LOOKAHEAD_DIM = constants.FUTURE_RHYTHM_LOOKAHEAD_DIM
+LOCAL_AUDIO_SIM_DIM = motif_local_sim.LOCAL_AUDIO_SIM_DIM
+compute_local_audio_sim_features = motif_local_sim.compute_local_audio_sim_features
+compute_post_means = motif_local_sim.compute_post_means
 _ACCENT_Z_CLIP = 4.0
 
 
@@ -520,11 +523,14 @@ def compute_future_rhythm_lookahead_features(
 
 __all__ = [
     "FUTURE_RHYTHM_LOOKAHEAD_DIM",
+    "LOCAL_AUDIO_SIM_DIM",
     "MERT_ACCENT_DIM",
     "SUSTAIN_TO_NEXT_DIM",
     "compute_future_rhythm_lookahead_features",
+    "compute_local_audio_sim_features",
     "compute_mert_accent_features",
     "compute_mert_accent_with_means",
+    "compute_post_means",
     "compute_song_frame_norms",
     "compute_sustain_to_next_features",
 ]

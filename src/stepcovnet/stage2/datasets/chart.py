@@ -5,8 +5,10 @@ from __future__ import annotations
 import collections
 import dataclasses
 import functools
+import math
 import os
 import pathlib
+import queue
 import threading
 import weakref
 from collections.abc import Callable, Sequence
@@ -17,7 +19,7 @@ import numpy as np
 from stepcovnet.stage2 import config, constants, hold_state, motif
 from stepcovnet.stage2.datasets import audio
 
-_MOTIF_V3_MAX_CACHE_BYTES_CEILING = int(3.5 * 1024**3)
+_MOTIF_V3_MAX_CACHE_BYTES_CEILING = int(2.0 * 1024**3)
 _MOTIF_V3_MIN_CACHE_BYTES = int(512 * 1024**2)
 _MOTIF_V3_RAM_FRACTION = 0.15
 _MOTIF_V3_LRU_LOCK = threading.Lock()
@@ -25,6 +27,9 @@ _MOTIF_V3_LRU: collections.OrderedDict[
     tuple[int, tuple[Any, ...]], tuple[weakref.ref[SelectionChart], int]
 ] = collections.OrderedDict()
 _MOTIF_V3_LRU_BYTES = 0
+_MOTIF_V3_DEAD_QUEUE: queue.SimpleQueue[
+    tuple[weakref.ref[SelectionChart], tuple[int, tuple[Any, ...]]]
+] = queue.SimpleQueue()
 
 
 @functools.lru_cache(maxsize=1)
@@ -52,7 +57,9 @@ def _motif_v3_cache_budget_bytes() -> int:
     override = os.environ.get("STEPCOVNET_MOTIF_V3_CACHE_MB", "").strip()
     if override:
         try:
-            return max(0, int(float(override) * 1024 * 1024))
+            raw_mb = float(override)
+            if math.isfinite(raw_mb):
+                return max(0, int(raw_mb * 1024 * 1024))
         except ValueError:
             pass
     total_bytes = _host_mem_total_bytes()
@@ -70,6 +77,26 @@ def _motif_v3_entry_nbytes(
     return int(sum(int(arr.nbytes) for arr in entry))
 
 
+def _evict_dead_motif_v3_ref(
+    dead_ref: weakref.ref[SelectionChart],
+    lru_key: tuple[int, tuple[Any, ...]],
+) -> None:
+    _MOTIF_V3_DEAD_QUEUE.put_nowait((dead_ref, lru_key))
+
+
+def _drain_dead_motif_v3_refs_locked() -> None:
+    global _MOTIF_V3_LRU_BYTES
+    while True:
+        try:
+            dead_ref, lru_key = _MOTIF_V3_DEAD_QUEUE.get_nowait()
+        except queue.Empty:
+            return
+        cur = _MOTIF_V3_LRU.get(lru_key)
+        if cur is not None and cur[0] is dead_ref:
+            _MOTIF_V3_LRU.pop(lru_key, None)
+            _MOTIF_V3_LRU_BYTES = max(0, _MOTIF_V3_LRU_BYTES - cur[1])
+
+
 def _motif_v3_cache_record(
     chart: SelectionChart,
     key: tuple[Any, ...],
@@ -79,13 +106,15 @@ def _motif_v3_cache_record(
     global _MOTIF_V3_LRU_BYTES
     budget = _motif_v3_cache_budget_bytes()
     nbytes = _motif_v3_entry_nbytes(entry)
-    if budget <= 0 or nbytes > budget:
-        return
     lru_key = (id(chart), key)
     with _MOTIF_V3_LRU_LOCK:
+        _drain_dead_motif_v3_refs_locked()
         prev = _MOTIF_V3_LRU.pop(lru_key, None)
         if prev is not None:
             _MOTIF_V3_LRU_BYTES = max(0, _MOTIF_V3_LRU_BYTES - prev[1])
+        if budget <= 0 or nbytes > budget:
+            chart._motif_v3_cand_cache.pop(key, None)
+            return
         while _MOTIF_V3_LRU and (_MOTIF_V3_LRU_BYTES + nbytes) > budget:
             (_, old_key), (old_ref, old_bytes) = _MOTIF_V3_LRU.popitem(last=False)
             _MOTIF_V3_LRU_BYTES = max(0, _MOTIF_V3_LRU_BYTES - old_bytes)
@@ -93,14 +122,19 @@ def _motif_v3_cache_record(
             if old_chart is not None:
                 old_chart._motif_v3_cand_cache.pop(old_key, None)
         chart._motif_v3_cand_cache[key] = entry
-        _MOTIF_V3_LRU[lru_key] = (weakref.ref(chart), nbytes)
+        ref = weakref.ref(
+            chart, lambda dead_ref, k=lru_key: _evict_dead_motif_v3_ref(dead_ref, k)
+        )
+        _MOTIF_V3_LRU[lru_key] = (ref, nbytes)
         _MOTIF_V3_LRU_BYTES += nbytes
 
 
 def _motif_v3_cache_touch(chart: SelectionChart, key: tuple[Any, ...]) -> None:
     lru_key = (id(chart), key)
     with _MOTIF_V3_LRU_LOCK:
-        if lru_key in _MOTIF_V3_LRU:
+        _drain_dead_motif_v3_refs_locked()
+        entry = _MOTIF_V3_LRU.get(lru_key)
+        if entry is not None and entry[0]() is chart:
             _MOTIF_V3_LRU.move_to_end(lru_key)
 
 
@@ -109,12 +143,13 @@ def clear_motif_v3_cache(chart: SelectionChart) -> None:
     global _MOTIF_V3_LRU_BYTES
     cid = id(chart)
     with _MOTIF_V3_LRU_LOCK:
+        _drain_dead_motif_v3_refs_locked()
         keys = list(chart._motif_v3_cand_cache.keys())
         chart._motif_v3_cand_cache.clear()
         for key in keys:
-            prev = _MOTIF_V3_LRU.pop((cid, key), None)
-            if prev is not None:
-                _MOTIF_V3_LRU_BYTES = max(0, _MOTIF_V3_LRU_BYTES - prev[1])
+            entry = _MOTIF_V3_LRU.pop((cid, key), None)
+            if entry is not None:
+                _MOTIF_V3_LRU_BYTES = max(0, _MOTIF_V3_LRU_BYTES - entry[1])
 
 
 @dataclasses.dataclass
@@ -180,6 +215,11 @@ class SelectionChart:
         compare=False,
     )
     _sustain_to_next_cache: tuple[int, np.ndarray] | None = dataclasses.field(
+        default=None,
+        repr=False,
+        compare=False,
+    )
+    _local_audio_sim_cache: tuple[int, np.ndarray] | None = dataclasses.field(
         default=None,
         repr=False,
         compare=False,
@@ -449,6 +489,46 @@ class SelectionChart:
             self.times_sec,
             self.delta_beat_prev,
             self.delta_beat_next,
+            radius=r_key,
+            audio_corruption=mode,
+            corruption_seed=corruption_seed,
+        )
+
+    def get_local_audio_sim_features(
+        self,
+        *,
+        radius: int = constants.DDCL_AUDIO_RADIUS,
+        audio_corruption: str = constants.GROUNDING_NONE,
+        corruption_seed: int = 0,
+    ) -> np.ndarray:
+        """Return ``(N, 6)`` local step-to-step audio similarity features.
+
+        Args:
+            radius: Frame radius for post-onset audio windows.
+            audio_corruption: Grounding mode (``"none"``, ``"shuffle"``, ``"zeros"``).
+            corruption_seed: Deterministic seed when ``audio_corruption="shuffle"``.
+
+        Returns:
+            Float32 array of shape ``(N, constants.LOCAL_AUDIO_SIM_DIM)``.
+        """
+        mode = str(audio_corruption).strip().lower()
+        r_key = int(radius)
+        if mode == constants.GROUNDING_NONE:
+            cached = self._local_audio_sim_cache
+            if cached is not None and cached[0] == r_key:
+                return cached[1]
+            arr = motif.compute_local_audio_sim_features(
+                self.load_song_audio(),
+                self.times_sec,
+                radius=r_key,
+                audio_corruption=mode,
+            )
+            arr.setflags(write=False)
+            self._local_audio_sim_cache = (r_key, arr)
+            return arr
+        return motif.compute_local_audio_sim_features(
+            self.load_song_audio(),
+            self.times_sec,
             radius=r_key,
             audio_corruption=mode,
             corruption_seed=corruption_seed,

@@ -97,6 +97,60 @@ def _resolve_chart_data_root(
     return dataset_config.data_root
 
 
+def _peek_npy_first_dim(path_str: str) -> int | None:
+    """Return ``shape[0]`` of an ``.npy`` file without reading its array data."""
+    if not path_str or not pathlib.Path(path_str).is_file():
+        return None
+    try:
+        arr = np.load(path_str, mmap_mode="r", allow_pickle=False)
+    except (OSError, ValueError, EOFError):
+        return None
+    try:
+        return int(arr.shape[0]) if arr.ndim >= 1 else 0
+    finally:
+        mm = getattr(arr, "_mmap", None)
+        if mm is not None:
+            with contextlib.suppress(OSError, ValueError):
+                mm.close()
+
+
+def peek_song_audio_n_frames(
+    chart: chart_mod.SelectionChart,
+    dataset_config: config.SelectionDatasetConfig,
+    candidate_roots: Sequence[tuple[pathlib.Path, str]],
+    mirror_root: str,
+) -> int | None:
+    """Peek frame count ``F`` for a MERT/SSL chart sidecar without loading data."""
+    if dataset_config.audio_feature_type != constants.AUDIO_TYPE_MERT:
+        return None
+    eff_root = _resolve_chart_data_root(
+        chart.audio_path, dataset_config, candidate_roots
+    )
+    primary = _resolve_mert_sidecar_path(
+        chart.audio_path,
+        features_dir=dataset_config.mert_features_dir,
+        data_root=eff_root,
+        suffix=dataset_config.mert_file_suffix,
+        mirror_root=mirror_root,
+    )
+    n_frames = _peek_npy_first_dim(primary)
+    if n_frames is None:
+        return None
+    sec_suffix = str(dataset_config.secondary_mert_file_suffix or "").strip()
+    if sec_suffix:
+        secondary = _resolve_mert_sidecar_path(
+            chart.audio_path,
+            features_dir=dataset_config.mert_features_dir,
+            data_root=eff_root,
+            suffix=sec_suffix,
+            mirror_root=mirror_root,
+        )
+        n_sec = _peek_npy_first_dim(secondary)
+        if n_sec is not None:
+            n_frames = min(n_frames, n_sec)
+    return n_frames
+
+
 def build_cache_key(
     charts: Sequence[chart_mod.SelectionChart],
     dataset_config: config.SelectionDatasetConfig,
@@ -109,6 +163,7 @@ def build_cache_key(
     need_audio_caches = bool(
         dataset_config.use_mert_accent_input
         or dataset_config.use_sustain_to_next_input
+        or dataset_config.use_local_audio_sim_input
         or dataset_config.use_motif_input
         or dataset_config.audio_feature_type == constants.AUDIO_TYPE_MERT
     )
@@ -199,6 +254,8 @@ def build_cache_key(
         ],
         "audio_files": audio_stats,
     }
+    if dataset_config.use_local_audio_sim_input:
+        payload["use_local_audio_sim_input"] = True
     hasher = hashlib.sha256(
         json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
     )
@@ -264,8 +321,9 @@ def _load_core_bundle(
     """Load and validate ``.core.npz``, populating per-chart caches atomically."""
     need_accent = bool(dataset_config.use_mert_accent_input)
     need_s2n = bool(dataset_config.use_sustain_to_next_input)
+    need_local_sim = bool(dataset_config.use_local_audio_sim_input)
     need_motif = bool(dataset_config.use_motif_input)
-    if not (need_accent or need_s2n or need_motif):
+    if not (need_accent or need_s2n or need_local_sim or need_motif):
         return True
     if not core_path.is_file():
         return False
@@ -285,6 +343,7 @@ def _load_core_bundle(
 
             accent_all: np.ndarray | None = None
             s2n_all: np.ndarray | None = None
+            lsim_all: np.ndarray | None = None
             m_idx_all: np.ndarray | None = None
             m_sim_all: np.ndarray | None = None
             m_lag_all: np.ndarray | None = None
@@ -296,6 +355,10 @@ def _load_core_bundle(
             if need_s2n:
                 s2n_all = np.asarray(npz["sustain_to_next"], dtype=np.float32)
                 if s2n_all.shape != (total_steps, motif.SUSTAIN_TO_NEXT_DIM):
+                    return False
+            if need_local_sim:
+                lsim_all = np.asarray(npz["local_audio_sim"], dtype=np.float32)
+                if lsim_all.shape != (total_steps, motif.LOCAL_AUDIO_SIM_DIM):
                     return False
             if need_motif:
                 if int(motif_k) > 1:
@@ -333,6 +396,10 @@ def _load_core_bundle(
             s2n = s2n_all[start:end]
             s2n.setflags(write=False)
             chart._sustain_to_next_cache = (r_key, s2n)
+        if lsim_all is not None:
+            lsim = lsim_all[start:end]
+            lsim.setflags(write=False)
+            chart._local_audio_sim_cache = (r_key, lsim)
         if m_idx_all is not None and m_sim_all is not None and m_lag_all is not None:
             ci = m_idx_all[start:end]
             cs = m_sim_all[start:end]
@@ -369,8 +436,12 @@ def _save_core_bundle(
     r_key = int(dataset_config.audio_radius)
     need_accent = bool(dataset_config.use_mert_accent_input)
     need_s2n = bool(dataset_config.use_sustain_to_next_input)
+    need_local_sim = bool(dataset_config.use_local_audio_sim_input)
     need_motif = bool(dataset_config.use_motif_input)
-    if not (need_accent or need_s2n or need_motif) or core_path.is_file():
+    if (
+        not (need_accent or need_s2n or need_local_sim or need_motif)
+        or core_path.is_file()
+    ):
         return False
     arrays: dict[str, np.ndarray] = {
         "cache_key": np.asarray(cache_key),
@@ -398,6 +469,18 @@ def _save_core_bundle(
         if len(s2n_parts) != len(charts):
             return False
         arrays["sustain_to_next"] = np.concatenate(s2n_parts, axis=0).astype(
+            np.float32, copy=False
+        )
+    if need_local_sim:
+        lsim_parts = [
+            c._local_audio_sim_cache[1]
+            for c in charts
+            if c._local_audio_sim_cache is not None
+            and c._local_audio_sim_cache[0] == r_key
+        ]
+        if len(lsim_parts) != len(charts):
+            return False
+        arrays["local_audio_sim"] = np.concatenate(lsim_parts, axis=0).astype(
             np.float32, copy=False
         )
     if need_motif:

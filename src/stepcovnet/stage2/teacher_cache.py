@@ -25,6 +25,7 @@ from stepcovnet.stage2 import (
     models,
     teacher_bundle_io,
 )
+from stepcovnet.stage2.datasets import aux_ram_cache
 from stepcovnet.stage2.datasets import chart as chart_ds
 
 LOW_RAM_BYTES = 24 * 1024**3
@@ -103,12 +104,13 @@ def _clear_charts_aux_cache(charts: Sequence[datasets.SelectionChart]) -> None:
     """Release all per-chart precomputed audio/motif buffers to cap peak host RAM."""
     seen_caches: set[int] = set()
     for ch in charts:
-        ch._aux_cache.clear()
+        aux_ram_cache.clear_aux_cache(ch)
         chart_ds.clear_motif_v3_cache(ch)
         ch._motif_index_cache = None
         ch._ddcl_mert_pooled_cache = None
         ch._mert_accent_cache = None
         ch._sustain_to_next_cache = None
+        ch._local_audio_sim_cache = None
         ch._mirrored_codes_cache.clear()
         ch._mirrored_prev_cache.clear()
         loader = ch._song_audio_loader

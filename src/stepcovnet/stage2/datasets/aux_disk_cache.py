@@ -382,6 +382,7 @@ def _load_pooled_bundle(
     *,
     force_mmap: bool = False,
     allow_prewarm: bool = True,
+    register_active_mmap: bool = True,
 ) -> bool:
     """Load and validate ``.pooled.npy``, unlinking stale shape/dtype mismatches."""
     if not pooled_path.is_file():
@@ -433,8 +434,9 @@ def _load_pooled_bundle(
         if size_bytes >= _POOLED_MMAP_MIN_BYTES:
             _malloc_trim()
     else:
-        with _ACTIVE_MMAP_LOCK:
-            _ACTIVE_POOLED_MMAPS[resolved_pooled] = size_bytes
+        if register_active_mmap:
+            with _ACTIVE_MMAP_LOCK:
+                _ACTIVE_POOLED_MMAPS[resolved_pooled] = size_bytes
         if allow_prewarm:
             prewarm_started = (
                 _spawn_mmap_page_cache_prewarm(
@@ -479,6 +481,8 @@ def try_load_cached_aux(
     motif_k: int,
     need_pooled: bool,
     force_mmap_pooled: bool = False,
+    allow_prewarm: bool = True,
+    register_active_mmap: bool = True,
 ) -> tuple[bool, bool]:
     """Attempt to restore precomputed aux/motif and pooled caches from ``cache_dir``."""
     core_path = cache_dir / f"{cache_key}.core.npz"
@@ -499,6 +503,8 @@ def try_load_cached_aux(
             charts,
             dataset_config,
             force_mmap=force_mmap_pooled,
+            allow_prewarm=allow_prewarm,
+            register_active_mmap=register_active_mmap,
         )
         if pooled_hit:
             disk_cache.touch_cache_hit(pooled_path)

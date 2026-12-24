@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import concurrent.futures
 import contextlib
+import dataclasses
 import gc
 import os
 import time
@@ -25,7 +26,7 @@ from stepcovnet.stage2 import (
     motif_audio,
     motif_index,
 )
-from stepcovnet.stage2.datasets import audio, aux_disk_cache
+from stepcovnet.stage2.datasets import audio, aux_disk_cache, aux_ram_cache
 from stepcovnet.stage2.datasets import chart as chart_mod
 
 
@@ -81,6 +82,12 @@ def _aux_cache_key(
             else 0
         ),
         bool(dataset_config.use_future_rhythm_lookahead),
+        bool(dataset_config.use_local_audio_sim_input),
+        (
+            int(dataset_config.audio_radius)
+            if dataset_config.use_local_audio_sim_input
+            else 0
+        ),
     )
 
 
@@ -123,13 +130,13 @@ def build_aux_features(
     if mode_corr == constants.GROUNDING_NONE:
         base_key = _aux_cache_key(dataset_config, mirror_mode)
         if skip_dynamic_cols:
-            cached = chart._aux_cache.get(base_key)
+            cached = aux_ram_cache.aux_cache_get(chart, base_key)
             if cached is not None:
                 return cached
             cache_key = (base_key, "skip_dyn")
         else:
             cache_key = base_key
-        cached = chart._aux_cache.get(cache_key)
+        cached = aux_ram_cache.aux_cache_get(chart, cache_key)
         if cached is not None:
             return cached
 
@@ -229,9 +236,17 @@ def build_aux_features(
                 chart.delta_beat_next,
             )
         )
+    if dataset_config.use_local_audio_sim_input:
+        cols.append(
+            chart.get_local_audio_sim_features(
+                radius=dataset_config.audio_radius,
+                audio_corruption=mode_corr,
+                corruption_seed=corruption_seed,
+            )
+        )
     out = np.concatenate(cols, axis=-1).astype(np.float32, copy=False)
     if cache_key is not None:
-        chart._aux_cache[cache_key] = out
+        aux_ram_cache.aux_cache_record(chart, cache_key, out)
     return out
 
 
@@ -551,12 +566,15 @@ def precompute_selection_aux(
     r_cfg = int(dataset_config.audio_radius)
     need_accent = bool(dataset_config.use_mert_accent_input)
     need_s2n = bool(dataset_config.use_sustain_to_next_input)
+    need_local_sim = bool(dataset_config.use_local_audio_sim_input)
     need_motif = bool(dataset_config.use_motif_input)
     need_pooled = bool(
         include_ddcl_mert_pooled
         and dataset_config.audio_feature_type == constants.AUDIO_TYPE_MERT
     )
-    need_any_audio = need_accent or need_s2n or need_motif or need_pooled
+    need_any_audio = (
+        need_accent or need_s2n or need_local_sim or need_motif or need_pooled
+    )
     fb_lag = dataset_config.active_motif_fallback_min_lag_beats
     motif_cache_key = (
         float(dataset_config.motif_min_lag_beats),
@@ -587,18 +605,132 @@ def precompute_selection_aux(
             force_mmap_pooled=force_mmap_pooled,
         )
 
+    derived_from_base = False
+    if (
+        need_local_sim
+        and r_cfg >= 1
+        and dataset_config.audio_feature_type == constants.AUDIO_TYPE_MERT
+        and cache_dir is not None
+        and cache_key is not None
+        and (not core_hit or (need_pooled and not pooled_hit))
+    ):
+        base_cfg = dataclasses.replace(dataset_config, use_local_audio_sim_input=False)
+        base_key = aux_disk_cache.build_cache_key(charts, base_cfg, motif_k=motif_k)
+        assert base_key is not None
+        if core_hit:
+            base_pooled_path = cache_dir / f"{base_key}.pooled.npy"
+            if aux_disk_cache._load_pooled_bundle(
+                base_pooled_path,
+                charts,
+                base_cfg,
+                force_mmap=force_mmap_pooled,
+                allow_prewarm=True,
+                register_active_mmap=True,
+            ):
+                aux_disk_cache.disk_cache.touch_cache_hit(base_pooled_path)
+                pooled_hit = True
+        else:
+            base_core_hit, base_pooled_hit = aux_disk_cache.try_load_cached_aux(
+                cache_dir,
+                base_key,
+                charts,
+                base_cfg,
+                motif_k=motif_k,
+                need_pooled=True,
+                force_mmap_pooled=force_mmap_pooled or (not need_pooled),
+                allow_prewarm=need_pooled,
+                register_active_mmap=need_pooled,
+            )
+            if base_core_hit and base_pooled_hit:
+                cand_roots = aux_disk_cache._core._candidate_source_roots(
+                    dataset_config
+                )
+                mirror_root = os.environ.get("STEPCOVNET_MERT_MIRROR_DIR", "").strip()
+                n_frames_by_song: dict[str, int | None] = {}
+                for chart in charts:
+                    pooled_entry = chart._ddcl_mert_pooled_cache
+                    assert pooled_entry is not None
+                    pooled_arr = pooled_entry[1]
+                    post_flat_dim = int(np.prod(pooled_arr.shape[2:]))
+                    post = np.asarray(pooled_arr[:, 1, :], dtype=np.float32).reshape(
+                        chart.n_steps, post_flat_dim
+                    )
+                    if chart.n_steps > 0:
+                        times_f64 = np.asarray(chart.times_sec, dtype=np.float64)
+                        center_idx = np.rint(
+                            times_f64 / float(constants.MEL_HOP_SEC)
+                        ).astype(np.int64)
+                        if chart.song_key not in n_frames_by_song:
+                            n_frames_by_song[chart.song_key] = (
+                                aux_disk_cache._core.peek_song_audio_n_frames(
+                                    chart,
+                                    dataset_config,
+                                    cand_roots,
+                                    mirror_root,
+                                )
+                            )
+                        n_frames = n_frames_by_song[chart.song_key]
+                        if (
+                            n_frames is None
+                            or int(center_idx.min()) < 0
+                            or int(center_idx.max()) + r_cfg >= n_frames
+                        ):
+                            song_aud = chart.load_song_audio()
+                            if song_aud is not None and song_aud.shape[0] > 0:
+                                oob = (center_idx < 0) | (
+                                    center_idx + r_cfg >= int(song_aud.shape[0])
+                                )
+                                if np.any(oob):
+                                    post = post.copy()
+                                    post[oob] = motif_audio.compute_post_means(
+                                        song_aud, times_f64[oob], radius=r_cfg
+                                    )
+                    lsim = motif_audio.compute_local_audio_sim_features(
+                        None,
+                        chart.times_sec,
+                        radius=r_cfg,
+                        precomputed_post=post,
+                    )
+                    lsim.setflags(write=False)
+                    chart._local_audio_sim_cache = (r_cfg, lsim)
+                    if not need_pooled:
+                        chart._ddcl_mert_pooled_cache = None
+                aux_disk_cache.save_cached_aux(
+                    cache_dir,
+                    cache_key,
+                    charts,
+                    dataset_config,
+                    motif_k=motif_k,
+                    need_pooled=False,
+                    force_mmap_pooled=force_mmap_pooled,
+                )
+                core_hit = True
+                pooled_hit = True
+                derived_from_base = True
+                elapsed = time.monotonic() - t_start
+                print(
+                    f"[selection_aux] base-cache HIT + derived local_audio_sim "
+                    f"(base_key={base_key[:12]}, charts={len(charts)}, "
+                    f"steps={total_steps}, pooled={need_pooled}, {elapsed:.2f}s)",
+                    flush=True,
+                )
+            elif base_pooled_hit and not need_pooled:
+                for chart in charts:
+                    chart._ddcl_mert_pooled_cache = None
+
     if need_any_audio and core_hit and (not need_pooled or pooled_hit):
         for chart in charts:
             for mode in modes:
                 chart.get_mirrored_arrow_codes(mode)
-        assert cache_key is not None
-        elapsed = time.monotonic() - t_start
-        print(
-            f"[selection_aux] cache HIT (key={cache_key[:12]}, "
-            f"charts={len(charts)}, steps={total_steps}, "
-            f"pooled={need_pooled}, {elapsed:.2f}s)",
-            flush=True,
-        )
+        if not derived_from_base:
+            assert cache_key is not None
+            elapsed = time.monotonic() - t_start
+            print(
+                f"[selection_aux] cache HIT (key={cache_key[:12]}, "
+                f"charts={len(charts)}, steps={total_steps}, "
+                f"pooled={need_pooled}, {elapsed:.2f}s)",
+                flush=True,
+            )
     else:
         groups_by_song: dict[str, list[chart_mod.SelectionChart]] = {}
         for chart in charts:
@@ -650,6 +782,16 @@ def precompute_selection_aux(
                     if need_s2n
                     else []
                 )
+                uncached_local_sim = (
+                    [
+                        c
+                        for c in group
+                        if c._local_audio_sim_cache is None
+                        or c._local_audio_sim_cache[0] != r_cfg
+                    ]
+                    if need_local_sim
+                    else []
+                )
                 uncached_motif = (
                     [
                         c
@@ -671,12 +813,20 @@ def precompute_selection_aux(
                     else []
                 )
                 if not (
-                    uncached_acc or uncached_s2n or uncached_motif or uncached_pooled
+                    uncached_acc
+                    or uncached_s2n
+                    or uncached_local_sim
+                    or uncached_motif
+                    or uncached_pooled
                 ):
                     return
 
                 first_chart = (
-                    uncached_acc or uncached_motif or uncached_s2n or uncached_pooled
+                    uncached_acc
+                    or uncached_motif
+                    or uncached_s2n
+                    or uncached_local_sim
+                    or uncached_pooled
                 )[0]
                 raw_audio = first_chart.load_song_audio()
                 # Materialize mmap once sequentially into transient local RAM to avoid
@@ -715,6 +865,10 @@ def precompute_selection_aux(
                         chart._sustain_to_next_cache is None
                         or chart._sustain_to_next_cache[0] != r_cfg
                     )
+                    miss_local_sim = need_local_sim and (
+                        chart._local_audio_sim_cache is None
+                        or chart._local_audio_sim_cache[0] != r_cfg
+                    )
                     miss_motif = need_motif and (
                         chart._motif_index_cache is None
                         or chart._motif_index_cache[0] != motif_cache_key
@@ -723,7 +877,13 @@ def precompute_selection_aux(
                         chart._ddcl_mert_pooled_cache is None
                         or chart._ddcl_mert_pooled_cache[0] != r_cfg
                     )
-                    if not (miss_acc or miss_s2n or miss_motif or miss_pooled):
+                    if not (
+                        miss_acc
+                        or miss_s2n
+                        or miss_local_sim
+                        or miss_motif
+                        or miss_pooled
+                    ):
                         continue
 
                     song_audio = work_audio
@@ -751,6 +911,16 @@ def precompute_selection_aux(
                         )
                         s2n.setflags(write=False)
                         chart._sustain_to_next_cache = (r_cfg, s2n)
+
+                    if miss_local_sim:
+                        lsim = motif_audio.compute_local_audio_sim_features(
+                            song_audio,
+                            chart.times_sec,
+                            radius=r_cfg,
+                            precomputed_post=post,
+                        )
+                        lsim.setflags(write=False)
+                        chart._local_audio_sim_cache = (r_cfg, lsim)
 
                     if miss_motif:
                         idx = motif.compute_causal_motif_index(
@@ -871,7 +1041,9 @@ def precompute_selection_aux(
             if cleared_songs > 0:
                 gc.collect()
 
-    cap_bytes = max(0, int(max_aux_cache_bytes))
+    cap_bytes = min(
+        max(0, int(max_aux_cache_bytes)), aux_ram_cache.aux_cache_budget_bytes()
+    )
     bytes_per_mode = total_steps * dataset_config.aux_dim * 4
     if bytes_per_mode * len(modes) <= cap_bytes:
         warm_modes = modes
@@ -895,6 +1067,7 @@ def precompute_selection_aux(
             v3_cap = max(cap_bytes * 2, 1_536 * 1024 * 1024)
         else:
             v3_cap = 0
+        v3_cap = min(v3_cap, chart_mod._motif_v3_cache_budget_bytes())
         if v3_bytes_per_mode * len(modes) <= v3_cap:
             v3_warm_modes = modes
         elif v3_bytes_per_mode <= v3_cap:

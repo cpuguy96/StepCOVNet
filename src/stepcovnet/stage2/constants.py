@@ -102,6 +102,9 @@ SUSTAIN_TO_NEXT_DIM = 6  # mid cos, mid norm ratio, dt_next[t,t+1,t+2], fast_int
 FUTURE_RHYTHM_LOOKAHEAD_DIM = (
     8  # dt_next_3/4, max/min_dt_ahead_4, stream_ahead/behind_8, exit/enter_fast
 )
+LOCAL_AUDIO_SIM_DIM = (
+    6  # cos_prev1_z, cos_prev1_raw, cos_prev2_z, cos_next1_z, l2_diff_z, sim_ema
+)
 FOOT_STANCE_DIM = (
     15  # last_foot(3) + L_panel(4) + R_panel(4) + crossed + du + since_jmp/he
 )

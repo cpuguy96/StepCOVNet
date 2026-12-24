@@ -10,9 +10,11 @@ import numpy as np
 from stepcovnet.stage2 import constants, motif_audio, motif_index, motif_v3
 from stepcovnet.stage2.motif_audio import (
     FUTURE_RHYTHM_LOOKAHEAD_DIM,
+    LOCAL_AUDIO_SIM_DIM,
     MERT_ACCENT_DIM,
     SUSTAIN_TO_NEXT_DIM,
     compute_future_rhythm_lookahead_features,
+    compute_local_audio_sim_features,
     compute_mert_accent_features,
     compute_sustain_to_next_features,
 )
@@ -541,6 +543,7 @@ __all__ = [
     "DEFAULT_MOTIF_TOP_K",
     "DEFAULT_MOTIF_V3_TOP_K",
     "FUTURE_RHYTHM_LOOKAHEAD_DIM",
+    "LOCAL_AUDIO_SIM_DIM",
     "MERT_ACCENT_DIM",
     "MOTIF_FEATURE_DIM",
     "MOTIF_V2_FEATURE_DIM",
@@ -550,6 +553,7 @@ __all__ = [
     "SUSTAIN_TO_NEXT_DIM",
     "compute_causal_motif_index",
     "compute_future_rhythm_lookahead_features",
+    "compute_local_audio_sim_features",
     "compute_mert_accent_features",
     "compute_motif_features_sequence",
     "compute_motif_v3_candidates_sequence",
