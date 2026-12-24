@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import collections.abc
+import contextlib
 import pathlib
+import tempfile
+import zipfile
 from typing import Any
 
 import numpy as np
@@ -17,8 +20,9 @@ from stepcovnet.core import pretrained
 from stepcovnet.slot48 import features as ddcl_features
 from stepcovnet.slot48 import spectral48, stems48
 from stepcovnet.slot48 import structure as ddcl_structure
+from stepcovnet.ssl import cache as ssl_cache
 from stepcovnet.ssl import features as ssl_features
-from stepcovnet.stage1.inference import loaders
+from stepcovnet.stage1.inference import loaders, member_cache
 
 song_phase1_cache_scope = core_audio_cache.song_phase1_cache_scope
 get_active_phase1_audio_cache = core_audio_cache.get_active_phase1_audio_cache
@@ -278,6 +282,77 @@ def extract_optional_spectral48(
     return fn(audio_path, grid.beat_times_with_end).astype(np.float32)
 
 
+def _load_or_extract_stems48_frames(
+    audio_path: str,
+    *,
+    fullband: bool,
+    device: torch.device | str | None = None,
+    phase1_cache: dict[str, dict[str, Any]] | None = None,
+    member_cache_dir: pathlib.Path | None = None,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Return ``(feats, frame_times)`` reusing phase1 and scoped disk caches."""
+    cache_key = "stems48_44k_frames" if fullband else "stems48_frames"
+    audio_key = str(audio_path)
+    st_cache = (
+        phase1_cache.setdefault(cache_key, {}) if phase1_cache is not None else None
+    )
+    if st_cache is not None and audio_key in st_cache:
+        return st_cache[audio_key]
+
+    disk_path: pathlib.Path | None = None
+    if member_cache_dir is not None:
+        tag = "44k_v1" if fullband else "22k_v1"
+        digest = ssl_cache.audio_file_sha256(audio_path)
+        disk_path = (
+            pathlib.Path(member_cache_dir) / "stems48_frames" / f"{digest}_{tag}.npz"
+        )
+        if disk_path.is_file():
+            try:
+                with np.load(disk_path, allow_pickle=False) as loaded:
+                    if "feats" in loaded and "frame_times" in loaded:
+                        cached_pair = (
+                            np.asarray(loaded["feats"], dtype=np.float32),
+                            np.asarray(loaded["frame_times"], dtype=np.float64),
+                        )
+                        if st_cache is not None:
+                            st_cache[audio_key] = cached_pair
+                        return cached_pair
+            except (OSError, ValueError, KeyError, zipfile.BadZipFile):
+                pass
+
+    cached_frames = (
+        stems48.extract_stems48_44k_frame_features(audio_path, device=device)
+        if fullband
+        else stems48.extract_stems48_frame_features(audio_path, device=device)
+    )
+    if disk_path is not None:
+        disk_path.parent.mkdir(parents=True, exist_ok=True)
+        tmp_path: pathlib.Path | None = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                dir=disk_path.parent,
+                prefix=f".{disk_path.stem}.",
+                suffix=".tmp.npz",
+                delete=False,
+            ) as tmp_file:
+                tmp_path = pathlib.Path(tmp_file.name)
+                np.savez(
+                    tmp_file,
+                    feats=np.asarray(cached_frames[0], dtype=np.float32),
+                    frame_times=np.asarray(cached_frames[1], dtype=np.float64),
+                )
+                tmp_file.flush()
+            tmp_path.replace(disk_path)
+            tmp_path = None
+        finally:
+            if tmp_path is not None:
+                with contextlib.suppress(OSError):
+                    tmp_path.unlink(missing_ok=True)
+    if st_cache is not None:
+        st_cache[audio_key] = cached_frames
+    return cached_frames
+
+
 def extract_optional_stems48(
     audio_path: str,
     grid: beat_grid_mod.BeatGrid,
@@ -298,16 +373,15 @@ def extract_optional_stems48(
         and pathlib.Path(audio_path).is_file()
     ):
         phase1_cache = get_active_phase1_audio_cache()
-        if phase1_cache is not None:
-            st_cache = phase1_cache.setdefault("stems48_frames", {})
-            cached_frames = st_cache.get(str(audio_path))
-            if cached_frames is None:
-                cached_frames = stems48.extract_stems48_frame_features(
-                    audio_path,
-                    device=device,
-                )
-                st_cache[str(audio_path)] = cached_frames
-            feats, f_times = cached_frames
+        member_cache_dir = member_cache.get_active_member_cache_dir()
+        if phase1_cache is not None or member_cache_dir is not None:
+            feats, f_times = _load_or_extract_stems48_frames(
+                audio_path,
+                fullband=False,
+                device=device,
+                phase1_cache=phase1_cache,
+                member_cache_dir=member_cache_dir,
+            )
             return stems48.align_stems48_features_to_beats(
                 feats, f_times, grid.beat_times_with_end
             ).astype(np.float32)
@@ -427,16 +501,15 @@ def resolve_beat_synced_stems48_44k(
     fn = stems48.compute_beat_synced_stems48_44k_features
     if getattr(fn, "__module__", "") == stems48.__name__ and audio_p.is_file():
         phase1_cache = get_active_phase1_audio_cache()
-        if phase1_cache is not None:
-            st_cache = phase1_cache.setdefault("stems48_44k_frames", {})
-            cached_frames = st_cache.get(str(audio_path))
-            if cached_frames is None:
-                cached_frames = stems48.extract_stems48_44k_frame_features(
-                    audio_path,
-                    device=device,
-                )
-                st_cache[str(audio_path)] = cached_frames
-            feats, f_times = cached_frames
+        member_cache_dir = member_cache.get_active_member_cache_dir()
+        if phase1_cache is not None or member_cache_dir is not None:
+            feats, f_times = _load_or_extract_stems48_frames(
+                audio_path,
+                fullband=True,
+                device=device,
+                phase1_cache=phase1_cache,
+                member_cache_dir=member_cache_dir,
+            )
             return stems48.align_stems48_features_to_beats(
                 feats, f_times, grid.beat_times_with_end
             ).astype(dtype, copy=False)

@@ -60,6 +60,8 @@ def predict_itgpt_onsets_for_mert(
     s1_shift_tta: bool = False,
     subslot_offset_scale: float = 0.0,
     s1_bar_phase_tta: bool = False,
+    s1_intro_preroll_beats: int = decoding.DEFAULT_S1_INTRO_PREROLL_BEATS,
+    s1_intro_threshold: float | None = None,
     s1_beat_vocab_blend_weight: float = 0.0,
     s1_beat_hmm_alpha: float = 0.0,
     beat_hmm_params: tuple[np.ndarray, np.ndarray, np.ndarray] | None = None,
@@ -145,6 +147,8 @@ def predict_itgpt_onsets_for_mert(
         Sorted 1-D float64 array of predicted onset timestamps in seconds.
     """
     scale = loaders.validate_subslot_offset_scale(subslot_offset_scale)
+    intro_preroll = decoding.validate_s1_intro_preroll_beats(s1_intro_preroll_beats)
+    intro_thr = decoding.validate_s1_intro_threshold(s1_intro_threshold)
     blend_w, hmm_alpha = decoding.validate_s1_blend_and_hmm(
         s1_beat_vocab_blend_weight, s1_beat_hmm_alpha
     )
@@ -174,6 +178,7 @@ def predict_itgpt_onsets_for_mert(
         else beat_hmm_params
     )
     orig_n_beats = int(beat_mert.shape[0])
+    left_pad = 0
     min_time_sec: float | None = None
     aligned_by_nf: dict[int, np.ndarray] = (
         dict(beat_mert_by_n_frames) if beat_mert_by_n_frames is not None else {}
@@ -296,6 +301,12 @@ def predict_itgpt_onsets_for_mert(
         np.ndarray | None,
         np.ndarray | None,
     ]:
+        pmp_kw: dict[str, Any] = {}
+        if intro_preroll > 0:
+            pmp_kw["s1_intro_preroll_beats"] = intro_preroll
+            pmp_kw["s1_intro_splice_beats"] = (
+                decoding.DEFAULT_S1_INTRO_THRESHOLD_BEATS + left_pad
+            )
         probs_list, hs_list, he_list, off_list = ensemble.predict_member_presets(
             member_model,
             song_key=song_key,
@@ -312,6 +323,7 @@ def predict_itgpt_onsets_for_mert(
             s1_shift_tta=s1_shift_tta,
             s1_bar_phase_tta=s1_bar_phase_tta,
             blend_w=blend_w,
+            **pmp_kw,
             hmm_alpha=hmm_alpha,
             beat_hmm_params=resolved_hmm_params,
             use_pack_batch_for_module=False,
@@ -661,6 +673,7 @@ def predict_itgpt_onsets_for_mert(
         s1_density_clamp_band=clamp_band,
         s1_density_clamp_max_shift=clamp_max_shift,
         s1_gap4_nms_prob_cap=gap4_nms_cap,
+        s1_intro_threshold=intro_thr,
     )
     if quiet_rel_db is not None and rms_env is not None:
         onset_times = onset_envelope.filter_silent_onsets(

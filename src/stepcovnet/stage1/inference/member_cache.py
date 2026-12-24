@@ -226,6 +226,7 @@ def build_member_pack_cache_key(
     amp_dtype: torch.dtype | None,
     s1_shift_tta: bool,
     s1_bar_phase_tta: bool,
+    s1_intro_preroll_beats: int = 0,
     eff_blend_w: float,
     eff_hmm_alpha: float,
     eff_card_w: float,
@@ -292,6 +293,8 @@ def build_member_pack_cache_key(
         "grid_tracker": str(grid_tracker).strip().lower(),
         "use_mert_cache": bool(use_mert_cache),
     }
+    if int(s1_intro_preroll_beats) > 0:
+        payload["intro_preroll_beats"] = int(s1_intro_preroll_beats)
     encoded = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
     return hashlib.sha256(encoded).hexdigest()[:32]
 
@@ -357,6 +360,7 @@ def probe_member_cache(
     amp_dtype: torch.dtype | None,
     s1_shift_tta: bool,
     s1_bar_phase_tta: bool,
+    s1_intro_preroll_beats: int = 0,
     blend_w: float,
     hmm_alpha: float,
     card_w: float,
@@ -430,6 +434,7 @@ def probe_member_cache(
             amp_dtype=amp_dtype,
             s1_shift_tta=s1_shift_tta,
             s1_bar_phase_tta=s1_bar_phase_tta,
+            s1_intro_preroll_beats=s1_intro_preroll_beats,
             eff_blend_w=eff_blend_w,
             eff_hmm_alpha=eff_hmm_alpha,
             eff_card_w=eff_card_w,

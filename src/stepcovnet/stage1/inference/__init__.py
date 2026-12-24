@@ -45,6 +45,9 @@ from stepcovnet.stage1.inference.audio_cache import (
     song_phase1_cache_scope,
 )
 from stepcovnet.stage1.inference.decoding import (
+    DEFAULT_S1_INTRO_PREROLL_BEATS,
+    DEFAULT_S1_INTRO_THRESHOLD_BEATS,
+    MAX_S1_INTRO_PREROLL_BEATS,
     align_inputs_to_downbeat_phase,
     apply_beat_trim_or_pad,
     apply_silence_and_quiet_gates,
@@ -58,6 +61,8 @@ from stepcovnet.stage1.inference.decoding import (
     validate_s1_beat_card_weight,
     validate_s1_blend_and_hmm,
     validate_s1_density_clamp_and_nms,
+    validate_s1_intro_preroll_beats,
+    validate_s1_intro_threshold,
     validate_s1_quiet_gate,
 )
 from stepcovnet.stage1.inference.ensemble import (
@@ -140,7 +145,10 @@ __all__ = [
     "DEFAULT_DIFFICULTY_PACK",
     "DEFAULT_PHRASE_LAGS",
     "DEFAULT_PHRASE_SIM_THRESHOLD",
+    "DEFAULT_S1_INTRO_PREROLL_BEATS",
+    "DEFAULT_S1_INTRO_THRESHOLD_BEATS",
     "DifficultyPreset",
+    "MAX_S1_INTRO_PREROLL_BEATS",
     "MemberCacheScope",
     "OnsetEnsembleModelWrapper",
     "SLOTS_8TH",
@@ -239,6 +247,8 @@ __all__ = [
     "validate_s1_beat_card_weight",
     "validate_s1_blend_and_hmm",
     "validate_s1_density_clamp_and_nms",
+    "validate_s1_intro_preroll_beats",
+    "validate_s1_intro_threshold",
     "validate_s1_phrase_consistency",
     "validate_s1_quiet_gate",
     "validate_s1_riff_boost",

@@ -107,6 +107,23 @@ def _resolve_pack_inference_batch_size(
     return max(1, min(n, _CONSTRAINED_PACK_BEAT_BUDGET // beats))
 
 
+def _splice_intro_prefix(
+    base_list: list[np.ndarray] | None,
+    pre_list: list[np.ndarray] | None,
+    splice_len: int,
+) -> list[np.ndarray] | None:
+    """Copy ``[:splice_len]`` from ``pre_list`` onto copies of ``base_list``."""
+    if base_list is None or pre_list is None or splice_len <= 0:
+        return base_list
+    out: list[np.ndarray] = []
+    for base_arr, pre_arr in zip(base_list, pre_list, strict=True):
+        merged = np.array(base_arr, copy=True)
+        k = min(int(splice_len), int(merged.shape[0]), int(pre_arr.shape[0]))
+        merged[:k] = pre_arr[:k]
+        out.append(merged)
+    return out
+
+
 def predict_member_presets(
     member_model: Any,
     *,
@@ -123,6 +140,8 @@ def predict_member_presets(
     scale: float,
     s1_shift_tta: bool,
     s1_bar_phase_tta: bool,
+    s1_intro_preroll_beats: int = decoding.DEFAULT_S1_INTRO_PREROLL_BEATS,
+    s1_intro_splice_beats: int = decoding.DEFAULT_S1_INTRO_THRESHOLD_BEATS,
     blend_w: float,
     hmm_alpha: float,
     beat_hmm_params: tuple[np.ndarray, np.ndarray, np.ndarray] | None,
@@ -136,6 +155,15 @@ def predict_member_presets(
     run_member_hmm: bool = True,
     run_member_vocab_blend: bool = True,
     out_hmm_aux: dict[str, list[np.ndarray]] | None = None,
+    precomputed_base: (
+        tuple[
+            list[np.ndarray],
+            list[np.ndarray] | None,
+            list[np.ndarray] | None,
+            list[np.ndarray] | None,
+        ]
+        | None
+    ) = None,
     shared_inputs_cache: (
         dict[
             tuple[Any, ...],
@@ -152,6 +180,8 @@ def predict_member_presets(
     """Run Stage-1 onset/hold/subslot prediction for one model across presets & TTA."""
     n_beats = int(member_mert.shape[0])
     n_presets = len(preset_specs)
+    preroll = decoding.validate_s1_intro_preroll_beats(s1_intro_preroll_beats)
+    eff_preroll = preroll if n_beats > 0 else 0
     effective_max_beats = int(
         max_beats
         if max_beats is not None
@@ -186,10 +216,7 @@ def predict_member_presets(
         and isinstance(member_model, torch.nn.Module)
         and loaders.onset_model_supports_jump_probs(member_model)
     )
-    aux_out: dict[str, list[np.ndarray]] | None = (
-        {} if (want_subslot or want_card or want_trans or want_jump) else None
-    )
-    phases: tuple[int, ...] = (0, 1, 2, 3) if s1_bar_phase_tta else (0,)
+    base_phases: tuple[int, ...] = (0, 1, 2, 3) if s1_bar_phase_tta else (0,)
     deltas: tuple[int, ...] = (-1, 0, 1) if s1_shift_tta else (0,)
     slot_shift, tr_shift = (
         decoding.shift_tta_steps(member_mert, member_transient)
@@ -201,158 +228,220 @@ def predict_member_presets(
         if s1_shift_tta
         else 1
     )
-    charts = decoding.build_tta_charts(
-        song_key=song_key,
-        preset_specs=preset_specs,
-        member_mert=member_mert,
-        member_transient=member_transient,
-        member_beat_act=member_beat_act,
-        member_struct_bar=member_struct_bar,
-        phases=phases,
-        deltas=deltas,
-        tr_shift=tr_shift,
-        act_shift=act_shift,
-    )
-    need_batched = bool(
-        s1_shift_tta
-        or s1_bar_phase_tta
-        or want_hold
-        or want_subslot
-        or want_card
-        or want_trans
-        or want_jump
-        or blend_w > 0.0
-        or hmm_alpha > 0.0
-        or (use_pack_batch_for_module and isinstance(member_model, torch.nn.Module))
-    )
-    if not need_batched:
-        slot_kw: dict[str, Any] = {
-            "max_beats": effective_max_beats,
+
+    def _run_for_phases(
+        phases: tuple[int, ...],
+        *,
+        preserve_dummy_density: bool,
+        phase_max_beats: int,
+        phase_batch_len: int,
+        force_batched: bool,
+        hmm_aux_target: dict[str, list[np.ndarray]] | None,
+    ) -> tuple[
+        list[np.ndarray],
+        list[np.ndarray] | None,
+        list[np.ndarray] | None,
+        list[np.ndarray] | None,
+    ]:
+        aux_out: dict[str, list[np.ndarray]] | None = (
+            {} if (want_subslot or want_card or want_trans or want_jump) else None
+        )
+        charts = decoding.build_tta_charts(
+            song_key=song_key,
+            preset_specs=preset_specs,
+            member_mert=member_mert,
+            member_transient=member_transient,
+            member_beat_act=member_beat_act,
+            member_struct_bar=member_struct_bar,
+            phases=phases,
+            deltas=deltas,
+            tr_shift=tr_shift,
+            act_shift=act_shift,
+            preserve_dummy_density=preserve_dummy_density,
+        )
+        need_batched = bool(
+            s1_shift_tta
+            or s1_bar_phase_tta
+            or force_batched
+            or want_hold
+            or want_subslot
+            or want_card
+            or want_trans
+            or want_jump
+            or blend_w > 0.0
+            or hmm_alpha > 0.0
+            or (use_pack_batch_for_module and isinstance(member_model, torch.nn.Module))
+        )
+        if not need_batched:
+            slot_kw: dict[str, Any] = {
+                "max_beats": phase_max_beats,
+                "device": device,
+            }
+            if amp_dtype is not None:
+                slot_kw["amp_dtype"] = amp_dtype
+            return (
+                [
+                    itgpt_eval.predict_chart_slots(
+                        member_model,
+                        sc,
+                        **slot_kw,
+                    )
+                    for sc in charts
+                ],
+                None,
+                None,
+                None,
+            )
+
+        predict_kw: dict[str, Any] = {
+            "max_beats": phase_max_beats,
             "device": device,
+            "batch_size": _resolve_pack_inference_batch_size(
+                len(charts), phase_batch_len, device
+            ),
+            "include_hold_probs": want_hold,
+            "out_aux": aux_out,
         }
+        if shared_inputs_cache is not None:
+            predict_kw["shared_inputs_cache"] = shared_inputs_cache
         if amp_dtype is not None:
-            slot_kw["amp_dtype"] = amp_dtype
-        return (
-            [
-                itgpt_eval.predict_chart_slots(
-                    member_model,
-                    sc,
-                    **slot_kw,
+            predict_kw["amp_dtype"] = amp_dtype
+        if blend_w > 0.0 and run_member_vocab_blend:
+            predict_kw["beat_vocab_blend_weight"] = blend_w
+        if hmm_alpha > 0.0 and run_member_hmm:
+            predict_kw["beat_hmm_alpha"] = hmm_alpha
+            resolved_hmm_params = (
+                beat_hmm_params
+                if beat_hmm_params is not None
+                else getattr(unwrapped_member, "beat_hmm_params", None)
+            )
+            if resolved_hmm_params is not None:
+                predict_kw["beat_hmm_params"] = resolved_hmm_params
+            if card_w > 0.0:
+                predict_kw["beat_card_weight"] = card_w
+
+        probs_batch, hs_batch, he_batch = itgpt_eval.predict_charts_slots_and_holds(
+            member_model,
+            charts,
+            **predict_kw,
+        )
+        if hmm_aux_target is not None and aux_out is not None:
+            if want_card and "beat_card_logits" in aux_out:
+                reduced_card = decoding.reduce_tta_outputs(
+                    aux_out["beat_card_logits"],
+                    n_presets=n_presets,
+                    phases=phases,
+                    deltas=deltas,
+                    slot_shift=slot_shift,
+                    target_len=target_len,
+                    shift_slots=False,
                 )
-                for sc in charts
-            ],
-            None,
-            None,
-            None,
+                if reduced_card is not None:
+                    hmm_aux_target["beat_card_logits"] = reduced_card
+            if want_trans and "beat_transition_probs" in aux_out:
+                reduced_trans = decoding.reduce_tta_outputs(
+                    aux_out["beat_transition_probs"],
+                    n_presets=n_presets,
+                    phases=phases,
+                    deltas=deltas,
+                    slot_shift=slot_shift,
+                    target_len=target_len,
+                    shift_slots=False,
+                )
+                if reduced_trans is not None:
+                    hmm_aux_target["beat_transition_probs"] = reduced_trans
+            if want_jump and "jump_probs" in aux_out:
+                reduced_jump = decoding.reduce_tta_outputs(
+                    aux_out["jump_probs"],
+                    n_presets=n_presets,
+                    phases=phases,
+                    deltas=deltas,
+                    slot_shift=slot_shift,
+                    target_len=target_len,
+                )
+                if reduced_jump is not None:
+                    hmm_aux_target["jump_probs"] = reduced_jump
+        off_batch = (
+            aux_out.get("subslot_offset")
+            if (aux_out is not None and want_subslot)
+            else None
+        )
+        return (
+            decoding.reduce_tta_outputs(
+                probs_batch,
+                n_presets=n_presets,
+                phases=phases,
+                deltas=deltas,
+                slot_shift=slot_shift,
+                target_len=target_len,
+            )
+            or [],
+            decoding.reduce_tta_outputs(
+                hs_batch,
+                n_presets=n_presets,
+                phases=phases,
+                deltas=deltas,
+                slot_shift=slot_shift,
+                target_len=target_len,
+            ),
+            decoding.reduce_tta_outputs(
+                he_batch,
+                n_presets=n_presets,
+                phases=phases,
+                deltas=deltas,
+                slot_shift=slot_shift,
+                target_len=target_len,
+            ),
+            decoding.reduce_tta_outputs(
+                off_batch,
+                n_presets=n_presets,
+                phases=phases,
+                deltas=deltas,
+                slot_shift=slot_shift,
+                target_len=target_len,
+            ),
         )
 
-    predict_kw: dict[str, Any] = {
-        "max_beats": effective_max_beats,
-        "device": device,
-        "batch_size": _resolve_pack_inference_batch_size(
-            len(charts), target_len, device
-        ),
-        "include_hold_probs": want_hold,
-        "out_aux": aux_out,
-    }
-    if shared_inputs_cache is not None:
-        predict_kw["shared_inputs_cache"] = shared_inputs_cache
-    if amp_dtype is not None:
-        predict_kw["amp_dtype"] = amp_dtype
-    if blend_w > 0.0 and run_member_vocab_blend:
-        predict_kw["beat_vocab_blend_weight"] = blend_w
-    if hmm_alpha > 0.0 and run_member_hmm:
-        predict_kw["beat_hmm_alpha"] = hmm_alpha
-        resolved_hmm_params = (
-            beat_hmm_params
-            if beat_hmm_params is not None
-            else getattr(unwrapped_member, "beat_hmm_params", None)
+    if precomputed_base is not None:
+        base_probs, base_hs, base_he, base_off = precomputed_base
+    else:
+        base_probs, base_hs, base_he, base_off = _run_for_phases(
+            base_phases,
+            preserve_dummy_density=False,
+            phase_max_beats=effective_max_beats,
+            phase_batch_len=target_len,
+            force_batched=False,
+            hmm_aux_target=out_hmm_aux,
         )
-        if resolved_hmm_params is not None:
-            predict_kw["beat_hmm_params"] = resolved_hmm_params
-        if card_w > 0.0:
-            predict_kw["beat_card_weight"] = card_w
+    splice_len = min(target_len, max(0, int(s1_intro_splice_beats)))
+    if eff_preroll <= 0 or splice_len <= 0:
+        return base_probs, base_hs, base_he, base_off
 
-    probs_batch, hs_batch, he_batch = itgpt_eval.predict_charts_slots_and_holds(
-        member_model,
-        charts,
-        **predict_kw,
+    preroll_phases: tuple[int, ...] = tuple(k + eff_preroll for k in base_phases)
+    max_phase = max(preroll_phases)
+    pre_aux: dict[str, list[np.ndarray]] | None = (
+        {} if out_hmm_aux is not None else None
     )
-    if out_hmm_aux is not None and aux_out is not None:
-        if want_card and "beat_card_logits" in aux_out:
-            reduced_card = decoding.reduce_tta_outputs(
-                aux_out["beat_card_logits"],
-                n_presets=n_presets,
-                phases=phases,
-                deltas=deltas,
-                slot_shift=slot_shift,
-                target_len=target_len,
-                shift_slots=False,
-            )
-            if reduced_card is not None:
-                out_hmm_aux["beat_card_logits"] = reduced_card
-        if want_trans and "beat_transition_probs" in aux_out:
-            reduced_trans = decoding.reduce_tta_outputs(
-                aux_out["beat_transition_probs"],
-                n_presets=n_presets,
-                phases=phases,
-                deltas=deltas,
-                slot_shift=slot_shift,
-                target_len=target_len,
-                shift_slots=False,
-            )
-            if reduced_trans is not None:
-                out_hmm_aux["beat_transition_probs"] = reduced_trans
-        if want_jump and "jump_probs" in aux_out:
-            reduced_jump = decoding.reduce_tta_outputs(
-                aux_out["jump_probs"],
-                n_presets=n_presets,
-                phases=phases,
-                deltas=deltas,
-                slot_shift=slot_shift,
-                target_len=target_len,
-            )
-            if reduced_jump is not None:
-                out_hmm_aux["jump_probs"] = reduced_jump
-    off_batch = (
-        aux_out.get("subslot_offset")
-        if (aux_out is not None and want_subslot)
-        else None
+    pre_probs, pre_hs, pre_he, pre_off = _run_for_phases(
+        preroll_phases,
+        preserve_dummy_density=True,
+        phase_max_beats=effective_max_beats + max_phase,
+        phase_batch_len=target_len + max_phase,
+        force_batched=True,
+        hmm_aux_target=pre_aux,
     )
+    if out_hmm_aux is not None and pre_aux is not None:
+        for aux_key, pre_vals in pre_aux.items():
+            spliced_aux = _splice_intro_prefix(
+                out_hmm_aux.get(aux_key), pre_vals, splice_len
+            )
+            assert spliced_aux is not None
+            out_hmm_aux[aux_key] = spliced_aux
     return (
-        decoding.reduce_tta_outputs(
-            probs_batch,
-            n_presets=n_presets,
-            phases=phases,
-            deltas=deltas,
-            slot_shift=slot_shift,
-            target_len=target_len,
-        )
-        or [],
-        decoding.reduce_tta_outputs(
-            hs_batch,
-            n_presets=n_presets,
-            phases=phases,
-            deltas=deltas,
-            slot_shift=slot_shift,
-            target_len=target_len,
-        ),
-        decoding.reduce_tta_outputs(
-            he_batch,
-            n_presets=n_presets,
-            phases=phases,
-            deltas=deltas,
-            slot_shift=slot_shift,
-            target_len=target_len,
-        ),
-        decoding.reduce_tta_outputs(
-            off_batch,
-            n_presets=n_presets,
-            phases=phases,
-            deltas=deltas,
-            slot_shift=slot_shift,
-            target_len=target_len,
-        ),
+        _splice_intro_prefix(base_probs, pre_probs, splice_len) or [],
+        _splice_intro_prefix(base_hs, pre_hs, splice_len),
+        _splice_intro_prefix(base_he, pre_he, splice_len),
+        _splice_intro_prefix(base_off, pre_off, splice_len),
     )
 
 

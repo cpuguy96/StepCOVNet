@@ -61,6 +61,8 @@ def predict_itgpt_onsets_from_audio(
     s1_shift_tta: bool = False,
     subslot_offset_scale: float = 0.0,
     s1_bar_phase_tta: bool = False,
+    s1_intro_preroll_beats: int = decoding.DEFAULT_S1_INTRO_PREROLL_BEATS,
+    s1_intro_threshold: float | None = None,
     s1_beat_vocab_blend_weight: float = 0.0,
     s1_beat_hmm_alpha: float = 0.0,
     beat_hmm_params: tuple[np.ndarray, np.ndarray, np.ndarray] | None = None,
@@ -107,6 +109,8 @@ def predict_itgpt_onsets_from_audio(
     if target_density <= 0.0:
         raise ValueError(f"target_density must be positive, got {target_density}")
     scale = loaders.validate_subslot_offset_scale(subslot_offset_scale)
+    intro_preroll = decoding.validate_s1_intro_preroll_beats(s1_intro_preroll_beats)
+    intro_thr = decoding.validate_s1_intro_threshold(s1_intro_threshold)
     blend_w, hmm_alpha = decoding.validate_s1_blend_and_hmm(
         s1_beat_vocab_blend_weight, s1_beat_hmm_alpha
     )
@@ -268,6 +272,10 @@ def predict_itgpt_onsets_from_audio(
         predict_fn_kw["subslot_offset_scale"] = scale
     if s1_bar_phase_tta:
         predict_fn_kw["s1_bar_phase_tta"] = True
+    if intro_preroll > 0:
+        predict_fn_kw["s1_intro_preroll_beats"] = intro_preroll
+    if intro_thr is not None:
+        predict_fn_kw["s1_intro_threshold"] = intro_thr
     if blend_w > 0.0:
         predict_fn_kw["s1_beat_vocab_blend_weight"] = blend_w
     if hmm_alpha > 0.0:
@@ -639,6 +647,8 @@ def predict_itgpt_pack_from_audio(
     s1_shift_tta: bool = False,
     subslot_offset_scale: float = 0.0,
     s1_bar_phase_tta: bool = False,
+    s1_intro_preroll_beats: int = decoding.DEFAULT_S1_INTRO_PREROLL_BEATS,
+    s1_intro_threshold: float | None = None,
     s1_beat_vocab_blend_weight: float = 0.0,
     s1_beat_hmm_alpha: float = 0.0,
     beat_hmm_params: tuple[np.ndarray, np.ndarray, np.ndarray] | None = None,
@@ -684,6 +694,8 @@ def predict_itgpt_pack_from_audio(
     if not difficulties:
         raise ValueError("difficulties must contain at least one DifficultyPreset")
     scale = loaders.validate_subslot_offset_scale(subslot_offset_scale)
+    intro_preroll = decoding.validate_s1_intro_preroll_beats(s1_intro_preroll_beats)
+    intro_thr = decoding.validate_s1_intro_threshold(s1_intro_threshold)
     blend_w, hmm_alpha = decoding.validate_s1_blend_and_hmm(
         s1_beat_vocab_blend_weight, s1_beat_hmm_alpha
     )
@@ -919,6 +931,7 @@ def predict_itgpt_pack_from_audio(
             amp_dtype=s1_amp_dtype,
             s1_shift_tta=s1_shift_tta,
             s1_bar_phase_tta=s1_bar_phase_tta,
+            s1_intro_preroll_beats=intro_preroll,
             blend_w=blend_w,
             hmm_alpha=hmm_alpha,
             card_w=card_w,
@@ -1108,6 +1121,7 @@ def predict_itgpt_pack_from_audio(
                     amp_dtype=s1_amp_dtype,
                     s1_shift_tta=s1_shift_tta,
                     s1_bar_phase_tta=s1_bar_phase_tta,
+                    s1_intro_preroll_beats=intro_preroll,
                     blend_w=blend_w,
                     hmm_alpha=hmm_alpha,
                     card_w=card_w,
@@ -1122,6 +1136,58 @@ def predict_itgpt_pack_from_audio(
                     if (is_ensemble and 0 in cache_probe.hits)
                     else None
                 )
+    base_cache_hits: dict[int, member_cache.CachedMemberPack] = {}
+    if (
+        intro_preroll > 0
+        and active_member_scope is not None
+        and cache_probe is not None
+        and cache_probe.missed_indices
+    ):
+        missed_set = set(cache_probe.missed_indices)
+        missed_queries = [q for q in member_queries if q.member_idx in missed_set]
+        base_probe = member_cache.probe_member_cache(
+            active_member_scope.cache_dir,
+            itgpt_model=itgpt_model,
+            queries=missed_queries,
+            audio_path=audio_path,
+            adj_beat_times_with_end=adj_grid.beat_times_with_end,
+            per_beat_bpm=per_beat_bpm,
+            orig_n_beats=orig_n_beats,
+            n_beats=n_beats,
+            preset_sig=preset_sig,
+            max_beats=max_beats,
+            amp_dtype=s1_amp_dtype,
+            s1_shift_tta=s1_shift_tta,
+            s1_bar_phase_tta=s1_bar_phase_tta,
+            s1_intro_preroll_beats=0,
+            blend_w=blend_w,
+            hmm_alpha=hmm_alpha,
+            card_w=card_w,
+            resolved_hmm_params=resolved_hmm_params,
+            mert_layers=mert_layers,
+            mert_cache_suffix=mert_cache_suffix,
+            grid_tracker=str(getattr(grid, "tracker", "")),
+            use_mert_cache=use_mert_cache,
+        )
+        base_cache_hits = base_probe.hits
+
+    def _populate_cached_hmm_aux(
+        hit: member_cache.CachedMemberPack,
+        target_aux: dict[str, list[np.ndarray]] | None,
+        *,
+        want_card: bool,
+        want_trans: bool,
+        want_jump: bool,
+    ) -> None:
+        if target_aux is None:
+            return
+        if want_card and hit.card is not None:
+            target_aux["beat_card_logits"] = hit.card
+        if want_trans and hit.trans is not None:
+            target_aux["beat_transition_probs"] = hit.trans
+        if want_jump and hit.jump is not None:
+            target_aux["jump_probs"] = hit.jump
+
     shared_inputs_cache: (
         dict[
             tuple[Any, ...],
@@ -1149,6 +1215,15 @@ def predict_itgpt_pack_from_audio(
         run_member_hmm: bool = True,
         run_member_vocab_blend: bool = True,
         out_hmm_aux: dict[str, list[np.ndarray]] | None = None,
+        precomputed_base: (
+            tuple[
+                list[np.ndarray],
+                list[np.ndarray] | None,
+                list[np.ndarray] | None,
+                list[np.ndarray] | None,
+            ]
+            | None
+        ) = None,
     ) -> tuple[
         list[np.ndarray],
         list[np.ndarray] | None,
@@ -1158,6 +1233,14 @@ def predict_itgpt_pack_from_audio(
         hold_sentinel = (
             out_hold_probs if out_hold_probs is not None else out_hold_end_probs
         )
+        pmp_kw: dict[str, Any] = {}
+        if intro_preroll > 0:
+            pmp_kw["s1_intro_preroll_beats"] = intro_preroll
+            pmp_kw["s1_intro_splice_beats"] = (
+                decoding.DEFAULT_S1_INTRO_THRESHOLD_BEATS + left_pad
+            )
+            if precomputed_base is not None:
+                pmp_kw["precomputed_base"] = precomputed_base
         return ensemble.predict_member_presets(
             member_model,
             song_key=song_key,
@@ -1174,6 +1257,7 @@ def predict_itgpt_pack_from_audio(
             s1_shift_tta=s1_shift_tta,
             s1_bar_phase_tta=s1_bar_phase_tta,
             blend_w=blend_w,
+            **pmp_kw,
             hmm_alpha=hmm_alpha,
             beat_hmm_params=resolved_hmm_params,
             use_pack_batch_for_module=True,
@@ -1261,13 +1345,13 @@ def predict_itgpt_pack_from_audio(
                 member_hs_list = hit.hs
                 member_he_list = hit.he
                 member_off_list = hit.off
-                if member_hmm_aux is not None:
-                    if want_card and hit.card is not None:
-                        member_hmm_aux["beat_card_logits"] = hit.card
-                    if want_trans and hit.trans is not None:
-                        member_hmm_aux["beat_transition_probs"] = hit.trans
-                    if need_jump and hit.jump is not None:
-                        member_hmm_aux["jump_probs"] = hit.jump
+                _populate_cached_hmm_aux(
+                    hit,
+                    member_hmm_aux,
+                    want_card=want_card,
+                    want_trans=want_trans,
+                    want_jump=need_jump,
+                )
             else:
                 member_mert, member_transient, member_beat_act = (
                     ensemble.prepare_member_inputs(
@@ -1286,6 +1370,22 @@ def predict_itgpt_pack_from_audio(
                 member_struct_bar = ensemble.resolve_member_struct_bar(
                     member, adj_struct_bar
                 )
+                base_hit = base_cache_hits.get(m_idx)
+                pre_base = None
+                if base_hit is not None:
+                    pre_base = (
+                        base_hit.probs,
+                        base_hit.hs,
+                        base_hit.he,
+                        base_hit.off,
+                    )
+                    _populate_cached_hmm_aux(
+                        base_hit,
+                        member_hmm_aux,
+                        want_card=want_card,
+                        want_trans=want_trans,
+                        want_jump=need_jump,
+                    )
                 member_probs_list, member_hs_list, member_he_list, member_off_list = (
                     _predict_member_pack(
                         member,
@@ -1301,6 +1401,7 @@ def predict_itgpt_pack_from_audio(
                         run_member_hmm=(not defer_hmm_to_ensemble),
                         run_member_vocab_blend=vocab_ok,
                         out_hmm_aux=member_hmm_aux,
+                        precomputed_base=pre_base,
                     )
                 )
                 if (
@@ -1536,6 +1637,22 @@ def predict_itgpt_pack_from_audio(
             single_jump_aux: dict[str, list[np.ndarray]] | None = (
                 {} if single_want_jump else None
             )
+            single_base_hit = base_cache_hits.get(0)
+            single_pre_base = None
+            if single_base_hit is not None:
+                single_pre_base = (
+                    single_base_hit.probs,
+                    single_base_hit.hs,
+                    single_base_hit.he,
+                    single_base_hit.off,
+                )
+                _populate_cached_hmm_aux(
+                    single_base_hit,
+                    single_jump_aux,
+                    want_card=False,
+                    want_trans=False,
+                    want_jump=single_want_jump,
+                )
             probs_per_preset, hs_per_preset, he_per_preset, offset_per_preset = (
                 _predict_member_pack(
                     itgpt_model,
@@ -1545,6 +1662,7 @@ def predict_itgpt_pack_from_audio(
                     single_adj_sb,
                     want_jump_flag=single_want_jump,
                     out_hmm_aux=single_jump_aux,
+                    precomputed_base=single_pre_base,
                 )
             )
             if single_jump_aux is not None:
@@ -1674,6 +1792,7 @@ def predict_itgpt_pack_from_audio(
                 s1_density_clamp_band=clamp_band,
                 s1_density_clamp_max_shift=clamp_max_shift,
                 s1_gap4_nms_prob_cap=gap4_nms_cap,
+                s1_intro_threshold=intro_thr,
             )
             onset_times = decoding.apply_silence_and_quiet_gates(
                 onset_times,

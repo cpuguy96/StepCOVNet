@@ -14,6 +14,9 @@ from stepcovnet.stage1 import constants as itgpt_constants
 from stepcovnet.stage1.inference import loaders
 
 __all__ = [
+    "DEFAULT_S1_INTRO_PREROLL_BEATS",
+    "DEFAULT_S1_INTRO_THRESHOLD_BEATS",
+    "MAX_S1_INTRO_PREROLL_BEATS",
     "align_inputs_to_downbeat_phase",
     "apply_beat_trim_or_pad",
     "apply_silence_and_quiet_gates",
@@ -27,8 +30,14 @@ __all__ = [
     "validate_s1_beat_card_weight",
     "validate_s1_blend_and_hmm",
     "validate_s1_density_clamp_and_nms",
+    "validate_s1_intro_preroll_beats",
+    "validate_s1_intro_threshold",
     "validate_s1_quiet_gate",
 ]
+
+DEFAULT_S1_INTRO_PREROLL_BEATS: int = 0
+DEFAULT_S1_INTRO_THRESHOLD_BEATS: int = 16
+MAX_S1_INTRO_PREROLL_BEATS: int = 64
 
 
 def compute_downbeat_phase_adjustment(
@@ -353,6 +362,71 @@ def validate_s1_quiet_gate(
     return rel_db, win_sec
 
 
+def validate_s1_intro_preroll_beats(s1_intro_preroll_beats: int) -> int:
+    """Validate non-negative bar-aligned Stage-1 silent intro pre-roll beats.
+
+    Prepending a bar-aligned multiple of 4 silent beats shifts beat 0 away from
+    the learned left-edge sequence boundary without disturbing 4-beat bar phase.
+
+    Args:
+        s1_intro_preroll_beats: Integer multiple of 4 in
+            ``[0, MAX_S1_INTRO_PREROLL_BEATS]`` (``0`` disables).
+
+    Returns:
+        Validated integer pre-roll length in beats.
+
+    Raises:
+        ValueError: If the value is a bool, non-integer, negative, exceeds
+            ``MAX_S1_INTRO_PREROLL_BEATS``, or is not divisible by 4.
+    """
+    if isinstance(s1_intro_preroll_beats, bool) or not isinstance(
+        s1_intro_preroll_beats, (int, np.integer)
+    ):
+        raise ValueError(
+            "s1_intro_preroll_beats must be an integer multiple of 4 in "
+            f"[0, {MAX_S1_INTRO_PREROLL_BEATS}], got {s1_intro_preroll_beats!r}"
+        )
+    val = int(s1_intro_preroll_beats)
+    if val < 0 or val > MAX_S1_INTRO_PREROLL_BEATS or (val % 4) != 0:
+        raise ValueError(
+            "s1_intro_preroll_beats must be an integer multiple of 4 in "
+            f"[0, {MAX_S1_INTRO_PREROLL_BEATS}], got {s1_intro_preroll_beats!r}"
+        )
+    return val
+
+
+def validate_s1_intro_threshold(
+    s1_intro_threshold: float | None,
+) -> float | None:
+    """Validate optional Stage-1 onset probability threshold for opening beats 0..15.
+
+    Args:
+        s1_intro_threshold: Optional finite threshold in ``[0.0, 1.0]`` applied
+            to the first :data:`DEFAULT_S1_INTRO_THRESHOLD_BEATS` real beats
+            (``None`` disables and uses ``threshold`` uniformly).
+
+    Returns:
+        Validated float threshold or ``None``.
+
+    Raises:
+        ValueError: If the value is a bool, non-finite, or outside ``[0.0, 1.0]``.
+    """
+    if s1_intro_threshold is None:
+        return None
+    if isinstance(s1_intro_threshold, bool):
+        raise ValueError(
+            "s1_intro_threshold must be None or finite and in [0.0, 1.0], "
+            f"got {s1_intro_threshold!r}"
+        )
+    val = float(s1_intro_threshold)
+    if not np.isfinite(val) or not (0.0 <= val <= 1.0):
+        raise ValueError(
+            "s1_intro_threshold must be None or finite and in [0.0, 1.0], "
+            f"got {s1_intro_threshold!r}"
+        )
+    return val
+
+
 def intra_beat_shift_scale(arr: np.ndarray | None, mert_frames: int) -> int:
     """Return intra-beat frame shift multiplier for ``arr`` relative to ``mert_frames``."""
     if arr is None:
@@ -370,6 +444,28 @@ def _pad_stream_left(stream: np.ndarray, left_pad: int) -> np.ndarray:
     return apply_beat_trim_or_pad(stream, trim_start=0, left_pad=left_pad)
 
 
+def _pad_dummy_slots_left(
+    dummy_slots: np.ndarray,
+    left_pad: int,
+    *,
+    preserve_density: bool = False,
+) -> np.ndarray:
+    """Left-pad dummy conditioning slots, optionally preserving mean steps/beat."""
+    if left_pad <= 0:
+        return dummy_slots
+    orig_nb = int(dummy_slots.shape[0])
+    if not preserve_density or orig_nb <= 0:
+        return apply_beat_trim_or_pad(dummy_slots, trim_start=0, left_pad=left_pad)
+    orig_ones = float(np.sum(dummy_slots))
+    new_nb = orig_nb + int(left_pad)
+    padded = np.zeros((new_nb, *dummy_slots.shape[1:]), dtype=dummy_slots.dtype)
+    if orig_ones > 0.0:
+        new_ones = max(1, int(round(orig_ones * float(new_nb) / float(orig_nb))))
+        flat = padded.reshape(-1)
+        flat[: min(new_ones, flat.size)] = 1.0
+    return padded
+
+
 def build_tta_charts(
     *,
     song_key: str,
@@ -382,6 +478,7 @@ def build_tta_charts(
     deltas: tuple[int, ...],
     tr_shift: int,
     act_shift: int = 1,
+    preserve_dummy_density: bool = False,
 ) -> list[ddcl_datasets.DdclChart]:
     """Build batched ``DdclChart`` inputs across bar phases, frame shifts, and presets."""
     charts: list[ddcl_datasets.DdclChart] = []
@@ -407,7 +504,9 @@ def build_tta_charts(
                 name,
                 meter,
                 _pad_stream_left(stream, k),
-                apply_beat_trim_or_pad(dummy_slots, trim_start=0, left_pad=k),
+                _pad_dummy_slots_left(
+                    dummy_slots, k, preserve_density=preserve_dummy_density
+                ),
             )
             for name, meter, stream, dummy_slots in preset_specs
         ]
@@ -664,8 +763,10 @@ def decode_probs_with_fallback(
     s1_density_clamp_band: float = 0.0,
     s1_density_clamp_max_shift: float = 0.8,
     s1_gap4_nms_prob_cap: float = 0.0,
+    s1_intro_threshold: float | None = None,
 ) -> np.ndarray:
     """Decode slot probabilities to timestamps with optional clamping, NMS, and top-k."""
+    intro_thr = validate_s1_intro_threshold(s1_intro_threshold)
     work_probs = (
         _clamp_probs_density_band(
             probs,
@@ -681,6 +782,26 @@ def decode_probs_with_fallback(
         else probs
     )
     decode_probs = work_probs
+    if (
+        intro_thr is not None
+        and intro_thr != float(threshold)
+        and work_probs.ndim == 2
+        and work_probs.shape[0] > 0
+    ):
+        b0 = (
+            int(np.searchsorted(grid.beat_times, float(min_time_sec)))
+            if min_time_sec is not None
+            else 0
+        )
+        b1 = min(int(work_probs.shape[0]), b0 + DEFAULT_S1_INTRO_THRESHOLD_BEATS)
+        if b1 > b0:
+            decode_probs = np.asarray(work_probs, dtype=np.float64).copy()
+            intro_slice = decode_probs[b0:b1]
+            decode_probs[b0:b1] = np.where(
+                intro_slice >= intro_thr,
+                np.maximum(intro_slice, float(threshold)),
+                -1.0,
+            )
     if s1_gap4_nms_prob_cap > 0.0 and work_probs.ndim == 2 and work_probs.size > 0:
         valid_mask = _build_valid_slot_mask(
             (int(work_probs.shape[0]), int(work_probs.shape[1])),
@@ -689,7 +810,7 @@ def decode_probs_with_fallback(
             grid=grid,
         )
         active_mask = (
-            np.asarray(work_probs, dtype=np.float64) >= float(threshold)
+            np.asarray(decode_probs, dtype=np.float64) >= float(threshold)
         ) & valid_mask
         if np.any(active_mask):
             has_32nd = allowed_slots is not None and any(
@@ -702,7 +823,7 @@ def decode_probs_with_fallback(
                 include_gap2=has_32nd,
             )
             decode_probs = np.where(
-                nms_mask, np.asarray(work_probs, dtype=np.float64), -1.0
+                nms_mask, np.asarray(decode_probs, dtype=np.float64), -1.0
             )
 
     onset_times = loaders.decode_itgpt_slots_to_times(

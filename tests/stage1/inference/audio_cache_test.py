@@ -640,3 +640,90 @@ def test_resolve_beat_synced_stems48_44k_blocks_gt_sidecar_and_reuses_phase1_cac
         )
         assert out_mismatch.shape == (4, 48, 36)
         np.testing.assert_allclose(out_mismatch, 2.5, atol=1e-2)
+
+
+def test_stems48_frames_disk_cache_inside_member_cache_scope(
+    tmp_path: pathlib.Path,
+) -> None:
+    """Scoped member_cache_dir caches 22k/44k stems48 frames bit-exact and recovers from corruption."""
+    import pytest
+
+    from stepcovnet.beat_tracking import beat_grid
+    from stepcovnet.stage1.inference import member_cache
+
+    audio_path = tmp_path / "track.ogg"
+    audio_path.write_bytes(b"fake-audio-bytes")
+    bt = np.array([0.0, 0.5, 1.0, 1.5], dtype=np.float64)
+    grid = beat_grid.BeatGrid(
+        beat_times=bt,
+        downbeat_times=np.array([0.0], dtype=np.float64),
+        bpm=120.0,
+        tracker="beat_this",
+    )
+    f22 = np.full((120, 24), 1.25, dtype=np.float32)
+    f44 = np.full((120, 36), 2.75, dtype=np.float32)
+    ft = np.linspace(0.0, 2.0, 120, dtype=np.float64)
+    m56 = types.SimpleNamespace(
+        use_transient_stream=True,
+        transient_stem=types.SimpleNamespace(transient_dim=56),
+    )
+    cache_dir = tmp_path / "s1_cache"
+
+    with (
+        member_cache.member_cache_scope(cache_dir),
+        mock.patch.object(
+            stems48,
+            "extract_stems48_frame_features",
+            return_value=(f22, ft),
+            autospec=True,
+        ) as ext22,
+        mock.patch.object(
+            stems48,
+            "extract_stems48_44k_frame_features",
+            return_value=(f44, ft),
+            autospec=True,
+        ) as ext44,
+    ):
+        # First call populates disk cache (miss -> save)
+        a1 = audio_cache.extract_optional_stems48(str(audio_path), grid, m56)
+        b1 = audio_cache.resolve_beat_synced_stems48_44k(str(audio_path), grid)
+        assert ext22.call_count == 1 and ext44.call_count == 1
+        assert a1 is not None
+
+        # Second call with fresh process (no phase1_cache) hits disk cache (0 live extractions)
+        a2 = audio_cache.extract_optional_stems48(str(audio_path), grid, m56)
+        b2 = audio_cache.resolve_beat_synced_stems48_44k(str(audio_path), grid)
+        assert ext22.call_count == 1 and ext44.call_count == 1
+        assert a2 is not None
+        np.testing.assert_array_equal(a1, a2)
+        np.testing.assert_array_equal(b1, b2)
+
+        # With phase1_cache active too: disk cache hit populates phase1_cache
+        with audio_cache.song_phase1_cache_scope():
+            a3 = audio_cache.extract_optional_stems48(str(audio_path), grid, m56)
+            assert a3 is not None
+            np.testing.assert_array_equal(a1, a3)
+            assert ext22.call_count == 1
+
+        # Corrupt disk cache file and missing-key npz both recover cleanly via live extraction
+        npz_files = sorted((cache_dir / "stems48_frames").glob("*.npz"))
+        assert len(npz_files) == 2
+        npz_files[0].write_bytes(b"corrupt-npz-data")
+        np.savez(npz_files[1], wrong_key=np.zeros((2,), dtype=np.float32))
+        a4 = audio_cache.extract_optional_stems48(str(audio_path), grid, m56)
+        b4 = audio_cache.resolve_beat_synced_stems48_44k(str(audio_path), grid)
+        assert a4 is not None
+        np.testing.assert_array_equal(a1, a4)
+        np.testing.assert_array_equal(b1, b4)
+        assert ext22.call_count == 2 and ext44.call_count == 2
+
+        # Atomic write failure cleans up sibling temp file without leaking
+        npz_files[0].unlink()
+        with (
+            mock.patch.object(
+                np, "savez", side_effect=OSError("disk full"), autospec=True
+            ),
+            pytest.raises(OSError, match="disk full"),
+        ):
+            audio_cache.extract_optional_stems48(str(audio_path), grid, m56)
+        assert not list((cache_dir / "stems48_frames").glob("*.tmp.npz"))
