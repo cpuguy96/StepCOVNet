@@ -430,6 +430,39 @@ class GeneratorMediaTest(unittest.TestCase):
                 "\u0130a - Song",
             )
 
+            # Blank/whitespace OutputData.title falls back to sibling_media.title in
+            # both generate_sm_output and export_stepmania_song_folder.
+            sib_title_sm = sm_format.OutputData(
+                title="   ",
+                bpm=180,
+                notes={"Challenge": [("0.4", "1000")]},
+                meters={"Challenge": 10},
+            ).generate_sm_output(
+                music_filename="song.ogg",
+                sibling_media=media.SiblingMedia(
+                    title="Hatsune Miku - Triple Baka",
+                    artist="Hatsune Miku, Akita Neru & Kasane Teto",
+                ),
+            )
+            self.assertIn("#TITLE:Triple Baka;", sib_title_sm)
+            self.assertIn(
+                "#ARTIST:Hatsune Miku, Akita Neru & Kasane Teto;", sib_title_sm
+            )
+
+            exp_blank = sm_format.export_stepmania_song_folder(
+                sm_format.OutputData(
+                    title="",
+                    bpm=150,
+                    notes={"Challenge": [("0.4", "1000")]},
+                    meters={"Challenge": 10},
+                ),
+                audio_path=src_audio,
+                output_dir=root / "out_blank_title",
+            )
+            self.assertIn(
+                "#TITLE:Popipo;", exp_blank.sm_path.read_text(encoding="utf-8")
+            )
+
             # Sanitized semicolon in artist still strips matching prefix in #TITLE.
             semi_out = sm_format.OutputData(
                 title="Steins;Gate - Hacking",

@@ -96,23 +96,41 @@ def resolve_local_file(folder: pathlib.Path, rel_name: str) -> pathlib.Path | No
     return None
 
 
+_ARTIST_COLLAB_SPLIT_RE = re.compile(
+    r"(?:[,;]\s+|\s+(?:[&/\u00d7]\s+|(?:feat\.?|ft\.?|vs\.?)(?=\s|$)|\())",
+    flags=re.IGNORECASE,
+)
+
+
 def strip_redundant_artist_prefix(title: str, artist: str) -> str:
     """Strip a leading ``'<artist> - '`` prefix from ``title`` when redundant.
 
-    Requires whitespace on both sides of the dash separator (``-``, ``–``, or
-    ``—``) so hyphenated titles like ``"Sub-Zero"`` are never corrupted, and
-    matches with ``re.IGNORECASE`` so Unicode case-folding never mis-slices.
+    Matches either the full ``artist`` string or its leading primary artist
+    before high-precision collaboration separators (``, ``, ``; ``, `` & ``,
+    `` / ``, `` × ``, `` (``, `` feat.``, `` ft.``, `` vs.``). Requiring spaces
+    around slashes/ampersands/keywords avoids splitting single-artist names like
+    ``"AC/DC"``, ``"Steins;Gate"``, or ``"Dance-With-Me"``. Also requires
+    whitespace on both sides of the dash separator (``-``, ``–``, or ``—``) so
+    hyphenated titles like ``"Sub-Zero"`` are never corrupted, and matches with
+    ``re.IGNORECASE`` so Unicode case-folding never mis-slices.
     """
     t_clean = (title or "").strip()
     a_clean = (artist or "").strip()
     if not t_clean or not a_clean:
         return t_clean
-    m = re.match(
-        rf"^{re.escape(a_clean)}\s+[-\u2013\u2014]\s+(.+)$",
-        t_clean,
-        flags=re.IGNORECASE,
-    )
-    return m.group(1).strip() if m is not None else t_clean
+    candidates = [a_clean]
+    primary = _ARTIST_COLLAB_SPLIT_RE.split(a_clean, maxsplit=1)[0].strip()
+    if primary and primary.casefold() != a_clean.casefold():
+        candidates.append(primary)
+    for cand in candidates:
+        m = re.match(
+            rf"^{re.escape(cand)}\s+[-\u2013\u2014]\s+(.+)$",
+            t_clean,
+            flags=re.IGNORECASE,
+        )
+        if m is not None:
+            return m.group(1).strip()
+    return t_clean
 
 
 __all__ = [

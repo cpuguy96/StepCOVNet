@@ -658,11 +658,14 @@ class OutputData:
         genre_raw = self.genre
         if not genre_raw and sibling_media is not None and sibling_media.genre:
             genre_raw = sibling_media.genre
+        title_raw = self.title.strip()
+        if not title_raw and sibling_media is not None and sibling_media.title:
+            title_raw = sibling_media.title
         subtitle_tag = sanitize_sm_tag(subtitle_raw)
         artist_tag = sanitize_sm_tag(artist_raw)
         genre_tag = sanitize_sm_tag(genre_raw)
         title_tag = media.strip_redundant_artist_prefix(
-            sanitize_sm_tag(self.title), artist_tag
+            sanitize_sm_tag(title_raw), artist_tag
         )
         jacket_raw = (
             jacket_filename if jacket_filename is not None else self.jacket_filename
@@ -902,8 +905,13 @@ def export_stepmania_song_folder(
         if output_data.beat_grid is not None
         else float(output_data.bpm)
     )
+    effective_title = (
+        output_data.title.strip()
+        or (discovered.title if discovered is not None else "")
+        or src_audio.stem
+    )
     art_title = media.strip_redundant_artist_prefix(
-        sanitize_sm_tag(output_data.title or src_audio.stem),
+        sanitize_sm_tag(effective_title),
         sanitize_sm_tag(effective_artist),
     )
     art_result = pack_art.ensure_pack_art(

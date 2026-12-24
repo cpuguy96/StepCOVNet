@@ -74,6 +74,37 @@ def test_resolve_local_file_exact_case_insensitive_and_guards() -> None:
         ("World is Mine", "Hatsune Miku", "World is Mine"),
         ("World is Mine", "", "World is Mine"),
         ("", "Hatsune Miku", ""),
+        # Multi-artist credits: full match takes priority, else primary leading artist.
+        (
+            "Hatsune Miku - Triple Baka(feat. Akita Neru & Kasane Teto)",
+            "Hatsune Miku, Akita Neru & Kasane Teto",
+            "Triple Baka(feat. Akita Neru & Kasane Teto)",
+        ),
+        (
+            "Hatsune Miku & Kagamine Rin - Kichin To Chicken",
+            "Hatsune Miku & Kagamine Rin",
+            "Kichin To Chicken",
+        ),
+        ("Hatsune Miku - Duet", "Hatsune Miku & Kagamine Rin", "Duet"),
+        ("Hatsune Miku - Track", "Hatsune Miku; Akita Neru", "Track"),
+        ("Artist A - Track", "Artist A / Artist B", "Track"),
+        ("Artist A - Track", "Artist A \u00d7 Artist B", "Track"),
+        ("Kagamine Rin - Song", "Kagamine Rin feat. Len", "Song"),
+        ("Kagamine Rin - Song", "Kagamine Rin ft. Len", "Song"),
+        ("DJ A - Remix", "DJ A vs. DJ B", "Remix"),
+        ("DJ A - Track", "DJ A (feat. B)", "Track"),
+        ("初音ミク - 千本桜", "初音ミク, 鏡音リン", "千本桜"),
+        ("Artist - ", "Artist, Guest", "Artist -"),
+        ("Triple Baka", ", Solo", "Triple Baka"),
+        # Single-artist / band names with internal punctuation or 'with' are NOT split.
+        ("AC - Highway", "AC/DC", "AC - Highway"),
+        ("K - Pop/Stars", "K/DA", "K - Pop/Stars"),
+        ("Steins - Hacking", "Steins;Gate", "Steins - Hacking"),
+        ("Dance- - Night", "Dance-With-Me", "Dance- - Night"),
+        ("A- - Song", "A-feat-B", "A- - Song"),
+        ("A- - Song", "A-vs-B", "A- - Song"),
+        ("A. - Song", "A.with.B", "A. - Song"),
+        ("Dance - Riot", "Dance with the Dead", "Dance - Riot"),
     ],
 )
 def test_strip_redundant_artist_prefix(title: str, artist: str, expected: str) -> None:
