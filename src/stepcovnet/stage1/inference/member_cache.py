@@ -227,6 +227,7 @@ def build_member_pack_cache_key(
     s1_shift_tta: bool,
     s1_bar_phase_tta: bool,
     s1_intro_preroll_beats: int = 0,
+    s1_intro_splice_beats: int | None = None,
     eff_blend_w: float,
     eff_hmm_alpha: float,
     eff_card_w: float,
@@ -295,6 +296,9 @@ def build_member_pack_cache_key(
     }
     if int(s1_intro_preroll_beats) > 0:
         payload["intro_preroll_beats"] = int(s1_intro_preroll_beats)
+        payload["intro_splice_bridge"] = 2
+        if s1_intro_splice_beats is not None:
+            payload["intro_splice_beats"] = int(s1_intro_splice_beats)
     encoded = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
     return hashlib.sha256(encoded).hexdigest()[:32]
 
@@ -361,6 +365,7 @@ def probe_member_cache(
     s1_shift_tta: bool,
     s1_bar_phase_tta: bool,
     s1_intro_preroll_beats: int = 0,
+    s1_intro_splice_beats: int | None = None,
     blend_w: float,
     hmm_alpha: float,
     card_w: float,
@@ -435,6 +440,7 @@ def probe_member_cache(
             s1_shift_tta=s1_shift_tta,
             s1_bar_phase_tta=s1_bar_phase_tta,
             s1_intro_preroll_beats=s1_intro_preroll_beats,
+            s1_intro_splice_beats=s1_intro_splice_beats,
             eff_blend_w=eff_blend_w,
             eff_hmm_alpha=eff_hmm_alpha,
             eff_card_w=eff_card_w,

@@ -239,6 +239,7 @@ def compute_raw_s1_fingerprint(
     }
     if int(s1_intro_preroll_beats) > 0:
         payload["s1_intro_preroll_beats"] = int(s1_intro_preroll_beats)
+        payload["intro_splice_v"] = 3
     return hashlib.sha256(
         json.dumps(payload, sort_keys=True).encode("utf-8")
     ).hexdigest()[:16]

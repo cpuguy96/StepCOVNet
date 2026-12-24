@@ -278,6 +278,15 @@ def predict_itgpt_onsets_for_mert(
         hi_slots.reshape(-1)[: min(hi_steps, hi_slots.size)] = 1.0
         preset_specs.append((f"{difficulty}__riff", hi_meter, hi_stream, hi_slots))
 
+    leading_silent_bars = (
+        decoding.count_leading_silent_bars(grid, rms_env, left_pad=left_pad)
+        if (intro_preroll > 0 or intro_thr is not None)
+        else 0
+    )
+    intro_splice_beats = (
+        decoding.DEFAULT_S1_INTRO_THRESHOLD_BEATS + left_pad + leading_silent_bars
+    )
+
     hold_sentinel = out_hold_probs if out_hold_probs is not None else out_hold_end_probs
 
     def _predict_single_member(
@@ -304,9 +313,7 @@ def predict_itgpt_onsets_for_mert(
         pmp_kw: dict[str, Any] = {}
         if intro_preroll > 0:
             pmp_kw["s1_intro_preroll_beats"] = intro_preroll
-            pmp_kw["s1_intro_splice_beats"] = (
-                decoding.DEFAULT_S1_INTRO_THRESHOLD_BEATS + left_pad
-            )
+            pmp_kw["s1_intro_splice_beats"] = intro_splice_beats
         probs_list, hs_list, he_list, off_list = ensemble.predict_member_presets(
             member_model,
             song_key=song_key,
@@ -674,6 +681,7 @@ def predict_itgpt_onsets_for_mert(
         s1_density_clamp_max_shift=clamp_max_shift,
         s1_gap4_nms_prob_cap=gap4_nms_cap,
         s1_intro_threshold=intro_thr,
+        s1_intro_offset_beats=leading_silent_bars,
     )
     if quiet_rel_db is not None and rms_env is not None:
         onset_times = onset_envelope.filter_silent_onsets(

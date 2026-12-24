@@ -155,7 +155,12 @@ def predict_itgpt_onsets_from_audio(
     )
     rms_env = (
         onset_envelope.load_audio_rms_envelope(audio_path)
-        if (filter_silence or quiet_rel_db is not None)
+        if (
+            filter_silence
+            or quiet_rel_db is not None
+            or intro_preroll > 0
+            or intro_thr is not None
+        )
         else None
     )
     extract_cm = (
@@ -274,6 +279,8 @@ def predict_itgpt_onsets_from_audio(
         predict_fn_kw["s1_bar_phase_tta"] = True
     if intro_preroll > 0:
         predict_fn_kw["s1_intro_preroll_beats"] = intro_preroll
+    if (intro_preroll > 0 or intro_thr is not None) and rms_env is not None:
+        predict_fn_kw["rms_env"] = rms_env
     if intro_thr is not None:
         predict_fn_kw["s1_intro_threshold"] = intro_thr
     if blend_w > 0.0:
@@ -745,7 +752,12 @@ def predict_itgpt_pack_from_audio(
         )
     )
     rms_env: tuple[np.ndarray, np.ndarray, float] | None = None
-    if filter_silence or quiet_rel_db is not None:
+    if (
+        filter_silence
+        or quiet_rel_db is not None
+        or intro_preroll > 0
+        or intro_thr is not None
+    ):
         phase1_cache = audio_cache.get_active_phase1_audio_cache()
         if phase1_cache is not None:
             rms_cache = phase1_cache["rms_env"]
@@ -894,6 +906,8 @@ def predict_itgpt_pack_from_audio(
     left_pad = 0
     adj_grid = grid
     min_time_sec: float | None = None
+    leading_silent_bars = 0
+    intro_splice_beats = decoding.DEFAULT_S1_INTRO_THRESHOLD_BEATS
     target_n_steps_list: list[int] = []
     pack_preset_specs: list[tuple[str, int, np.ndarray, np.ndarray]] = []
     extra_riff_idx: dict[int, int] = {}
@@ -901,6 +915,14 @@ def predict_itgpt_pack_from_audio(
         orig_n_beats = int(grid.n_beats)
         trim_start, left_pad, adj_grid, min_time_sec = (
             decoding.compute_downbeat_phase_adjustment(orig_n_beats, grid)
+        )
+        leading_silent_bars = (
+            decoding.count_leading_silent_bars(adj_grid, rms_env, left_pad=left_pad)
+            if (intro_preroll > 0 or intro_thr is not None)
+            else 0
+        )
+        intro_splice_beats = (
+            decoding.DEFAULT_S1_INTRO_THRESHOLD_BEATS + left_pad + leading_silent_bars
         )
         n_beats = max(0, orig_n_beats - trim_start + left_pad)
         (
@@ -932,6 +954,7 @@ def predict_itgpt_pack_from_audio(
             s1_shift_tta=s1_shift_tta,
             s1_bar_phase_tta=s1_bar_phase_tta,
             s1_intro_preroll_beats=intro_preroll,
+            s1_intro_splice_beats=(intro_splice_beats if intro_preroll > 0 else None),
             blend_w=blend_w,
             hmm_alpha=hmm_alpha,
             card_w=card_w,
@@ -1091,6 +1114,16 @@ def predict_itgpt_pack_from_audio(
                     )
 
         if need_post_specs:
+            leading_silent_bars = (
+                decoding.count_leading_silent_bars(adj_grid, rms_env, left_pad=left_pad)
+                if (intro_preroll > 0 or intro_thr is not None)
+                else 0
+            )
+            intro_splice_beats = (
+                decoding.DEFAULT_S1_INTRO_THRESHOLD_BEATS
+                + left_pad
+                + leading_silent_bars
+            )
             n_beats = int(adj_beat_mert.shape[0])
             (
                 target_n_steps_list,
@@ -1122,6 +1155,9 @@ def predict_itgpt_pack_from_audio(
                     s1_shift_tta=s1_shift_tta,
                     s1_bar_phase_tta=s1_bar_phase_tta,
                     s1_intro_preroll_beats=intro_preroll,
+                    s1_intro_splice_beats=(
+                        intro_splice_beats if intro_preroll > 0 else None
+                    ),
                     blend_w=blend_w,
                     hmm_alpha=hmm_alpha,
                     card_w=card_w,
@@ -1236,9 +1272,7 @@ def predict_itgpt_pack_from_audio(
         pmp_kw: dict[str, Any] = {}
         if intro_preroll > 0:
             pmp_kw["s1_intro_preroll_beats"] = intro_preroll
-            pmp_kw["s1_intro_splice_beats"] = (
-                decoding.DEFAULT_S1_INTRO_THRESHOLD_BEATS + left_pad
-            )
+            pmp_kw["s1_intro_splice_beats"] = intro_splice_beats
             if precomputed_base is not None:
                 pmp_kw["precomputed_base"] = precomputed_base
         return ensemble.predict_member_presets(
@@ -1715,6 +1749,7 @@ def predict_itgpt_pack_from_audio(
             {
                 "adj_grid": adj_grid,
                 "min_time_sec": min_time_sec,
+                "leading_silent_bars": leading_silent_bars,
                 "adj_beat_mert": adj_beat_mert,
                 "rms_env": rms_env,
                 "raw_probs_by_key": {},
@@ -1793,6 +1828,7 @@ def predict_itgpt_pack_from_audio(
                 s1_density_clamp_max_shift=clamp_max_shift,
                 s1_gap4_nms_prob_cap=gap4_nms_cap,
                 s1_intro_threshold=intro_thr,
+                s1_intro_offset_beats=leading_silent_bars,
             )
             onset_times = decoding.apply_silence_and_quiet_gates(
                 onset_times,

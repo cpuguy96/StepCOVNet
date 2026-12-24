@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import collections.abc
+import math
 from typing import Any
 
 import numpy as np
@@ -22,6 +23,7 @@ __all__ = [
     "apply_silence_and_quiet_gates",
     "build_tta_charts",
     "compute_downbeat_phase_adjustment",
+    "count_leading_silent_bars",
     "decode_probs_with_fallback",
     "intra_beat_shift_scale",
     "reduce_tta_outputs",
@@ -38,6 +40,65 @@ __all__ = [
 DEFAULT_S1_INTRO_PREROLL_BEATS: int = 0
 DEFAULT_S1_INTRO_THRESHOLD_BEATS: int = 16
 MAX_S1_INTRO_PREROLL_BEATS: int = 64
+DEFAULT_LEADING_SILENCE_REL_DB: float = beat_grid_mod.DEFAULT_SILENCE_REL_DB
+DEFAULT_LEADING_SILENCE_ABS_DB: float = beat_grid_mod.DEFAULT_SILENCE_ABS_DB
+
+
+def count_leading_silent_bars(
+    grid: beat_grid_mod.BeatGrid,
+    rms_env: tuple[np.ndarray, np.ndarray, float] | None,
+    *,
+    left_pad: int = 0,
+    max_beats: int = DEFAULT_S1_INTRO_THRESHOLD_BEATS,
+    rel_db: float = DEFAULT_LEADING_SILENCE_REL_DB,
+    abs_db: float | None = DEFAULT_LEADING_SILENCE_ABS_DB,
+) -> int:
+    """Return bar-aligned leading silent beats before the first audible music beat.
+
+    Songs with true leading silence (e.g. 4–8 beats of digital silence prior to
+    the first musical bar) shift Stage-1's learned 16-beat intro suppression
+    window forward just like synthetic downbeat ``left_pad``. Evaluates peak
+    RMS across each full beat interval ``[beat[i], beat[i+1])`` against the
+    same dual relative + absolute dBFS floor as ``filter_silence`` so soft
+    audible musical intros and beat-boundary transients at any tempo are never
+    misclassified as silent bars.
+
+    Args:
+        grid: Downbeat-adjusted :class:`BeatGrid`.
+        rms_env: Optional ``(rms, times_sec, ref_rms)`` tuple from
+            :func:`onset_envelope.load_audio_rms_envelope`.
+        left_pad: Leading synthetic downbeat-pad beats already prepended to ``grid``.
+        max_beats: Maximum real opening beats scanned for leading silence.
+        rel_db: Relative loudness floor (dB below 95th-percentile RMS).
+        abs_db: Optional absolute loudness floor in dBFS (``None`` disables).
+
+    Returns:
+        Non-negative multiple of 4 in ``[0, max_beats]``.
+    """
+    if rms_env is None or max_beats < 4:
+        return 0
+    rms, t_rms, ref_rms = rms_env
+    pad = max(0, int(left_pad))
+    n_beats = int(grid.n_beats)
+    if rms.size == 0 or t_rms.size == 0 or n_beats <= pad:
+        return 0
+    bt_end = np.asarray(grid.beat_times_with_end, dtype=np.float64).reshape(-1)
+    end = min(n_beats, pad + int(max_beats))
+    starts = bt_end[pad:end]
+    stops = bt_end[pad + 1 : end + 1]
+    lo_idx = np.searchsorted(t_rms, starts, side="left")
+    hi_idx = np.searchsorted(t_rms, stops, side="left")
+    first_aud = int(starts.size)
+    for idx, (lo, hi) in enumerate(zip(lo_idx, hi_idx, strict=True)):
+        peak = float(np.max(rms[int(lo) : int(hi)])) if hi > lo else 0.0
+        rel_val = 20.0 * math.log10((peak + 1e-12) / (float(ref_rms) + 1e-12))
+        is_aud = rel_val >= float(rel_db) or (
+            abs_db is not None and 20.0 * math.log10(peak + 1e-12) >= float(abs_db)
+        )
+        if is_aud:
+            first_aud = idx
+            break
+    return (first_aud // 4) * 4
 
 
 def compute_downbeat_phase_adjustment(
@@ -764,6 +825,7 @@ def decode_probs_with_fallback(
     s1_density_clamp_max_shift: float = 0.8,
     s1_gap4_nms_prob_cap: float = 0.0,
     s1_intro_threshold: float | None = None,
+    s1_intro_offset_beats: int = 0,
 ) -> np.ndarray:
     """Decode slot probabilities to timestamps with optional clamping, NMS, and top-k."""
     intro_thr = validate_s1_intro_threshold(s1_intro_threshold)
@@ -793,7 +855,10 @@ def decode_probs_with_fallback(
             if min_time_sec is not None
             else 0
         )
-        b1 = min(int(work_probs.shape[0]), b0 + DEFAULT_S1_INTRO_THRESHOLD_BEATS)
+        b1 = min(
+            int(work_probs.shape[0]),
+            b0 + max(0, int(s1_intro_offset_beats)) + DEFAULT_S1_INTRO_THRESHOLD_BEATS,
+        )
         if b1 > b0:
             decode_probs = np.asarray(work_probs, dtype=np.float64).copy()
             intro_slice = decode_probs[b0:b1]

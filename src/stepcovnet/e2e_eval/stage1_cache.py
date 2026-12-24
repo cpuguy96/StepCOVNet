@@ -112,8 +112,10 @@ def extend_onset_fingerprint(
         parts.append(f"card_w={card_w:.8g}")
     if intro_preroll != 0:
         parts.append(f"intro_preroll={intro_preroll}")
+        parts.append("intro_splice_v=3")
     if intro_thr is not None:
         parts.append(f"intro_thr={intro_thr:.8g}")
+        parts.append("intro_thr_v=2")
     if clamp_band != 0.0:
         parts.append(f"clamp_band={clamp_band:.8g}")
         parts.append(f"clamp_max={clamp_max_shift:.8g}")

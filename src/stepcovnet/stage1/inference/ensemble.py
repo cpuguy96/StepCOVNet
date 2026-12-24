@@ -107,21 +107,83 @@ def _resolve_pack_inference_batch_size(
     return max(1, min(n, _CONSTRAINED_PACK_BEAT_BUDGET // beats))
 
 
-def _splice_intro_prefix(
-    base_list: list[np.ndarray] | None,
-    pre_list: list[np.ndarray] | None,
-    splice_len: int,
-) -> list[np.ndarray] | None:
-    """Copy ``[:splice_len]`` from ``pre_list`` onto copies of ``base_list``."""
-    if base_list is None or pre_list is None or splice_len <= 0:
+DEFAULT_S1_INTRO_BRIDGE_MAX_BEATS: int = 16
+_INTRO_BRIDGE_TRIGGER_PROB: float = 0.72
+_INTRO_BRIDGE_ACTIVE_PROB: float = 0.50
+
+
+def _resolve_intro_splice_lengths(
+    base_probs: list[np.ndarray],
+    pre_probs: list[np.ndarray],
+    *,
+    base_splice: int,
+    max_bridge_beats: int = DEFAULT_S1_INTRO_BRIDGE_MAX_BEATS,
+) -> list[int]:
+    """Compute per-preset intro splice lengths, bridging mid-intro ``K=0`` holes.
+
+    When ``pre_probs`` already fired high-confidence notes (``>= 0.72``) inside
+    ``[:base_splice]`` (clearing both ``champion`` ``0.65`` and ``fast`` ``0.70``
+    intro thresholds) while the unpadded ``base_probs`` pass is still completely
+    dark (``max < 0.50``) immediately past ``base_splice``, extends the
+    bar-aligned splice boundary up to ``base_splice + max_bridge_beats`` until
+    ``base_probs`` wakes up. Charts whose ``K=0`` pass is already awake at
+    ``base_splice``—or whose intro has no high-confidence notes—stay at exact
+    ``base_splice`` (100% bit-exact body with ``K=0``).
+    """
+    out: list[int] = []
+    extra_cap = max(0, int(max_bridge_beats))
+    for base_arr, pre_arr in zip(base_probs, pre_probs, strict=True):
+        n = min(int(base_arr.shape[0]), int(pre_arr.shape[0]))
+        k = min(max(0, int(base_splice)), n)
+        if (
+            k > 0
+            and k < n
+            and extra_cap > 0
+            and float(np.max(pre_arr[:k])) >= _INTRO_BRIDGE_TRIGGER_PROB
+        ):
+            cap = min(n, k + extra_cap)
+            while k < cap:
+                bar_end = min(cap, k + 4)
+                pre_bar = pre_arr[k:bar_end]
+                base_bar = base_arr[k:bar_end]
+                if (
+                    float(np.max(pre_bar)) >= _INTRO_BRIDGE_ACTIVE_PROB
+                    and float(np.max(base_bar)) < _INTRO_BRIDGE_ACTIVE_PROB
+                ):
+                    k = bar_end
+                else:
+                    break
+        out.append(k)
+    return out
+
+
+def _splice_intro_list(
+    base_list: list[np.ndarray],
+    pre_list: list[np.ndarray],
+    splice_lens: collections.abc.Sequence[int],
+) -> list[np.ndarray]:
+    """Copy ``[:k]`` from ``pre_list`` onto copies of ``base_list``."""
+    lens = [int(x) for x in splice_lens]
+    if not any(k > 0 for k in lens):
         return base_list
     out: list[np.ndarray] = []
-    for base_arr, pre_arr in zip(base_list, pre_list, strict=True):
+    for base_arr, pre_arr, req_k in zip(base_list, pre_list, lens, strict=True):
         merged = np.array(base_arr, copy=True)
-        k = min(int(splice_len), int(merged.shape[0]), int(pre_arr.shape[0]))
+        k = min(max(0, req_k), int(merged.shape[0]), int(pre_arr.shape[0]))
         merged[:k] = pre_arr[:k]
         out.append(merged)
     return out
+
+
+def _splice_intro_prefix(
+    base_list: list[np.ndarray] | None,
+    pre_list: list[np.ndarray] | None,
+    splice_lens: collections.abc.Sequence[int],
+) -> list[np.ndarray] | None:
+    """Copy ``[:k]`` from ``pre_list`` onto copies of ``base_list`` when both exist."""
+    if base_list is None or pre_list is None:
+        return base_list
+    return _splice_intro_list(base_list, pre_list, splice_lens)
 
 
 def predict_member_presets(
@@ -430,18 +492,20 @@ def predict_member_presets(
         force_batched=True,
         hmm_aux_target=pre_aux,
     )
+    splice_lens = _resolve_intro_splice_lengths(
+        base_probs, pre_probs, base_splice=splice_len
+    )
     if out_hmm_aux is not None and pre_aux is not None:
         for aux_key, pre_vals in pre_aux.items():
-            spliced_aux = _splice_intro_prefix(
-                out_hmm_aux.get(aux_key), pre_vals, splice_len
-            )
-            assert spliced_aux is not None
-            out_hmm_aux[aux_key] = spliced_aux
+            base_vals = out_hmm_aux.get(aux_key)
+            if base_vals is None:
+                continue
+            out_hmm_aux[aux_key] = _splice_intro_list(base_vals, pre_vals, splice_lens)
     return (
-        _splice_intro_prefix(base_probs, pre_probs, splice_len) or [],
-        _splice_intro_prefix(base_hs, pre_hs, splice_len),
-        _splice_intro_prefix(base_he, pre_he, splice_len),
-        _splice_intro_prefix(base_off, pre_off, splice_len),
+        _splice_intro_list(base_probs, pre_probs, splice_lens),
+        _splice_intro_prefix(base_hs, pre_hs, splice_lens),
+        _splice_intro_prefix(base_he, pre_he, splice_lens),
+        _splice_intro_prefix(base_off, pre_off, splice_lens),
     )
 
 

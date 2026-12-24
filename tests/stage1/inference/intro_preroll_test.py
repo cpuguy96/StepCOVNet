@@ -23,9 +23,17 @@ from stepcovnet.stage1.inference import decoding, ensemble, member_cache
 class _ShiftAwareDummyStage1(torch.nn.Module):
     """Minimal real nn.Module whose beat-0..7 output depends on absolute tensor index."""
 
-    def __init__(self, max_beats: int = 32) -> None:
+    def __init__(
+        self,
+        max_beats: int = 32,
+        *,
+        suppress_until: int = 12,
+        active_logit: float = 4.0,
+    ) -> None:
         super().__init__()
         self.max_beats = int(max_beats)
+        self.suppress_until = int(suppress_until)
+        self.active_logit = float(active_logit)
         self.n_frames_per_beat = 2
         self.hold_event_head = True
         self.subslot_offset_head = True
@@ -47,13 +55,13 @@ class _ShiftAwareDummyStage1(torch.nn.Module):
         self.seen_difficulties.extend(
             float(inputs["difficulty"][b, 0].item()) for b in range(bsz)
         )
-        # Emit high logit on non-zero beats ONLY when beat index >= 12
-        # (reproducing left-edge suppression on beats 0..11).
+        # Emit high logit on non-zero beats ONLY when beat index >= suppress_until
+        # (reproducing left-edge suppression on beats 0..suppress_until-1).
         beat_energy = audio.abs().amax(dim=(2, 3))  # (B, T)
         t_idx = torch.arange(seq_len, device=audio.device)[None, :]
-        active = (beat_energy > 0.0) & (t_idx >= 12)
+        active = (beat_energy > 0.0) & (t_idx >= self.suppress_until)
         logits = torch.full((bsz, seq_len, 48), -6.0, device=audio.device)
-        logits[:, :, 0] = torch.where(active, 4.0, -6.0)
+        logits[:, :, 0] = torch.where(active, self.active_logit, -6.0)
         hs_logits = torch.full((bsz, seq_len, 48), -2.0, device=audio.device)
         hs_logits[:, :, 0] = torch.where(active, 3.0, -2.0)
         he_logits = torch.full((bsz, seq_len, 48), -2.0, device=audio.device)
@@ -73,7 +81,7 @@ class _ShiftAwareDummyStage1(torch.nn.Module):
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         logits, aux = self.forward_with_aux(inputs)
         return (
-            logits,
+            torch.sigmoid(logits),
             torch.sigmoid(aux["hold_start_logits"]),
             torch.sigmoid(aux["hold_end_logits"]),
         )
@@ -727,3 +735,448 @@ def test_precomputed_base_skips_k0_pass_and_reuses_member_cache(
         assert float(pack_ens["Challenge"][0]) == pytest.approx(0.0, abs=1e-6)
     finally:
         mp.undo()
+
+
+def test_count_leading_silent_bars_and_intro_offset_threshold(
+    tmp_path: pathlib.Path,
+) -> None:
+    bt = np.arange(32, dtype=np.float64) * 0.4  # 150 BPM, 32 beats (0.0..12.4s)
+    grid = beat_grid.BeatGrid(
+        beat_times=bt,
+        downbeat_times=bt[::4],
+        bpm=150.0,
+        tracker=beat_grid.TRACKER_LIBROSA,
+    )
+    t_rms = np.arange(1400, dtype=np.float64) * 0.01  # 0..14s at 100 Hz
+    # First 8 beats (0.0..3.2s) silent, audible music starts at t=3.2s (beat 8).
+    rms = np.where(t_rms >= 3.2, 0.5, 1e-6).astype(np.float32)
+    rms_env = (rms, t_rms, 0.5)
+    assert decoding.count_leading_silent_bars(grid, rms_env) == 8
+    assert decoding.count_leading_silent_bars(grid, None) == 0
+    assert (
+        decoding.count_leading_silent_bars(
+            grid, (np.zeros(0, dtype=np.float32), t_rms, 0.5)
+        )
+        == 0
+    )
+    assert (
+        decoding.count_leading_silent_bars(
+            grid, (rms, np.zeros(0, dtype=np.float64), 0.5)
+        )
+        == 0
+    )
+    # 2 beats of silence floors to 0 bars (only full 4-beat silent bars shift).
+    rms_2b = np.where(t_rms >= 0.8, 0.5, 1e-6).astype(np.float32)
+    assert decoding.count_leading_silent_bars(grid, (rms_2b, t_rms, 0.5)) == 0
+    # left_pad shifts scan window past synthetic padding.
+    assert decoding.count_leading_silent_bars(grid, rms_env, left_pad=4) == 4
+    # All-silent audio caps at max_beats (bar-aligned).
+    rms_zero = np.full_like(rms, 1e-6)
+    assert decoding.count_leading_silent_bars(grid, (rms_zero, t_rms, 0.5)) == 16
+    # Soft audible musical intro (-26 dB rel / -32 dBFS) is NOT misclassified as silent.
+    rms_soft = np.where(t_rms >= 3.2, 0.5, 0.025).astype(np.float32)
+    assert decoding.count_leading_silent_bars(grid, (rms_soft, t_rms, 0.5)) == 0
+    # abs_db=None enforces pure relative loudness floor.
+    assert (
+        decoding.count_leading_silent_bars(
+            grid, (rms_soft, t_rms, 0.5), rel_db=-20.0, abs_db=None
+        )
+        == 8
+    )
+    # Full beat-interval scan catches short beat-boundary transients even below 200 BPM
+    # (120 BPM = 0.5 s/beat; impulse right on beat 4 at t=2.0 s, empty silent beats before).
+    bt_120 = np.arange(16, dtype=np.float64) * 0.5
+    grid_120 = beat_grid.BeatGrid(
+        beat_times=bt_120,
+        downbeat_times=bt_120[::4],
+        bpm=120.0,
+        tracker=beat_grid.TRACKER_LIBROSA,
+    )
+    sparse_env = (
+        np.array([0.5], dtype=np.float32),
+        np.array([2.0], dtype=np.float64),
+        0.5,
+    )
+    assert decoding.count_leading_silent_bars(grid_120, sparse_env) == 4
+    # Edge bounds: left_pad >= n_beats and max_beats < 4 return 0 cleanly.
+    assert decoding.count_leading_silent_bars(grid, rms_env, left_pad=32) == 0
+    assert decoding.count_leading_silent_bars(grid, rms_env, max_beats=3) == 0
+
+    # s1_intro_offset_beats=8 EXTENDS s1_intro_threshold to [0, 24) so leading silent bars
+    # [0, 8) stay gated by intro_thr AND beats [8, 24) are gated too.
+    probs = np.zeros((32, 48), dtype=np.float32)
+    probs[2, 0] = 0.58  # inside [0, 8) leading silent bar — must STAY gated!
+    probs[18, 0] = 0.58  # inside [8, 24), outside [0, 16)
+    probs[25, 0] = 0.58  # past [0, 24), inside [4, 28) when min_time_sec=bt[4]
+    probs[29, 0] = 0.58  # past all windows
+    on_unshifted = decoding.decode_probs_with_fallback(
+        probs,
+        grid,
+        threshold=0.5,
+        allowed_slots={0},
+        min_time_sec=None,
+        fallback_top_k=False,
+        target_n_steps=4,
+        subslot_offsets=None,
+        subslot_offset_scale=0.0,
+        s1_intro_threshold=0.65,
+        s1_intro_offset_beats=0,
+    )
+    on_shifted = decoding.decode_probs_with_fallback(
+        probs,
+        grid,
+        threshold=0.5,
+        allowed_slots={0},
+        min_time_sec=None,
+        fallback_top_k=False,
+        target_n_steps=4,
+        subslot_offsets=None,
+        subslot_offset_scale=0.0,
+        s1_intro_threshold=0.65,
+        s1_intro_offset_beats=8,
+    )
+    on_shifted_padded = decoding.decode_probs_with_fallback(
+        probs,
+        grid,
+        threshold=0.5,
+        allowed_slots={0},
+        min_time_sec=float(bt[4]),
+        fallback_top_k=False,
+        target_n_steps=4,
+        subslot_offsets=None,
+        subslot_offset_scale=0.0,
+        s1_intro_threshold=0.65,
+        s1_intro_offset_beats=8,
+    )
+    assert len(on_unshifted) == 3  # beats 18, 25, 29 survive (beat 2 gated)
+    assert len(on_shifted) == 2  # beats 25, 29 survive (beats 2 AND 18 gated)
+    assert float(on_shifted[0]) == pytest.approx(float(bt[25]), abs=1e-6)
+    assert len(on_shifted_padded) == 1  # [4, 28) gates beat 25; only beat 29 survives
+    assert float(on_shifted_padded[0]) == pytest.approx(float(bt[29]), abs=1e-6)
+
+    # End-to-end wiring: predict_itgpt_onsets_for_mert & predict_itgpt_pack_from_audio
+    # apply leading_silent_bars even when s1_intro_preroll_beats=0 and filter_silence=False,
+    # and isolate member_cache across distinct leading_silent_bars on live pack calls.
+    m_mid = _ShiftAwareDummyStage1(max_beats=64, suppress_until=0, active_logit=0.32)
+    mert = np.ones((32, 2, 4), dtype=np.float32)
+    on_mert = s1i.predict_itgpt_onsets_for_mert(
+        "s_mert",
+        mert,
+        grid,
+        m_mid,
+        difficulty="Challenge",
+        target_density=2.0,
+        meter=10,
+        threshold=0.5,
+        max_beats=64,
+        device=torch.device("cpu"),
+        fallback_top_k=False,
+        allowed_slots={0},
+        align_downbeat=False,
+        out_hold_probs={},
+        s1_intro_preroll_beats=0,
+        s1_intro_threshold=0.65,
+        rms_env=rms_env,
+    )
+    # sigmoid(0.32)=0.579 < 0.65 -> beats [0..23] gated by leading_silent_bars=8 + 16;
+    # beats [24..31] survive (8 beats).
+    assert len(on_mert) == 8
+    assert float(on_mert[0]) == pytest.approx(float(bt[24]), abs=1e-6)
+
+    audio_file = tmp_path / "silent_intro.ogg"
+    audio_file.write_bytes(b"fake-audio")
+    ckpt_a = tmp_path / "m_mid.pt"
+    ckpt_a.write_bytes(b"m")
+    m_mid.checkpoint_path = str(ckpt_a)
+    diff_pack = (
+        s1i.DifficultyPreset(
+            name="Challenge",
+            meter=10,
+            target_density=2.0,
+            allowed_slots={0},
+        ),
+    )
+
+    def _stub_ssl(
+        *_args: Any, **_kwargs: Any
+    ) -> tuple[np.ndarray, dict[int, np.ndarray], dict[tuple[str, int], np.ndarray]]:
+        return mert, {2: mert}, {}
+
+    mp = pytest.MonkeyPatch()
+    try:
+        mp.setattr(s1i, "prepare_beat_ssl_for_onset_model", _stub_ssl)
+        mp.setattr(s1i, "extract_optional_spectral48", lambda *_a, **_kw: None)
+        mp.setattr(s1i, "extract_optional_stems48", lambda *_a, **_kw: None)
+        mp.setattr(s1i, "extract_optional_struct_bar", lambda *_a, **_kw: None)
+        mp.setattr(s1i, "extract_optional_beat_this_act", lambda *_a, **_kw: None)
+        active_env: list[tuple[np.ndarray, np.ndarray, float]] = [rms_env]
+        mp.setattr(
+            s1i.predict_audio.onset_envelope,
+            "load_audio_rms_envelope",
+            lambda *_a, **_kw: active_env[0],
+        )
+        raw_ctx: dict[str, Any] = {}
+        pack_k0, _ = s1i.predict_itgpt_pack_from_audio(
+            str(audio_file),
+            m_mid,
+            beat_grid=grid,
+            difficulties=diff_pack,
+            threshold=0.5,
+            max_beats=64,
+            device="cpu",
+            filter_silence=False,
+            out_hold_probs={},
+            s1_intro_preroll_beats=0,
+            s1_intro_threshold=0.65,
+            out_raw_decode_context=raw_ctx,
+        )
+        assert raw_ctx["leading_silent_bars"] == 8
+        assert len(pack_k0["Challenge"]) == 8
+        assert float(pack_k0["Challenge"][0]) == pytest.approx(float(bt[24]), abs=1e-6)
+
+        # Live member_cache isolation when intro_splice_beats shifts (8 silent vs 0 silent).
+        cache_dir = tmp_path / "cache_splice_iso"
+        with member_cache.member_cache_scope(cache_dir):
+            m_mid.seen_lengths.clear()
+            s1i.predict_itgpt_pack_from_audio(
+                str(audio_file),
+                m_mid,
+                beat_grid=grid,
+                difficulties=diff_pack,
+                max_beats=64,
+                device="cpu",
+                filter_silence=False,
+                out_hold_probs={},
+                s1_intro_preroll_beats=16,
+            )
+            assert m_mid.seen_lengths == [32, 48]
+            # Same rms_env (splice=24) hits the member cache (zero forward passes).
+            m_mid.seen_lengths.clear()
+            s1i.predict_itgpt_pack_from_audio(
+                str(audio_file),
+                m_mid,
+                beat_grid=grid,
+                difficulties=diff_pack,
+                max_beats=64,
+                device="cpu",
+                filter_silence=False,
+                out_hold_probs={},
+                s1_intro_preroll_beats=16,
+            )
+            assert m_mid.seen_lengths == []
+            # Changing rms_env to 0 silent bars shifts splice=24 -> 16: MUST cache-miss.
+            active_env[0] = (np.full_like(rms, 0.5), t_rms, 0.5)
+            m_mid.seen_lengths.clear()
+            s1i.predict_itgpt_pack_from_audio(
+                str(audio_file),
+                m_mid,
+                beat_grid=grid,
+                difficulties=diff_pack,
+                max_beats=64,
+                device="cpu",
+                filter_silence=False,
+                out_hold_probs={},
+                s1_intro_preroll_beats=16,
+            )
+            assert m_mid.seen_lengths == [32, 48]
+    finally:
+        mp.undo()
+
+
+def test_resolve_intro_splice_lengths_bridges_suppressed_bars_only_when_active() -> (
+    None
+):
+    # Preset 0: high-confidence intro before b=16 (>=0.72), K=0 dark on b[16..28), wakes at 28.
+    base0 = np.zeros((36, 48), dtype=np.float32)
+    base0[28:, 0] = 0.80
+    pre0 = np.zeros((36, 48), dtype=np.float32)
+    pre0[4:, 0] = 0.90
+
+    # Preset 1: borderline intro (pre[:16] = 0.65 < 0.72) must NOT trigger bridge past 16.
+    base1 = np.zeros((36, 48), dtype=np.float32)
+    base1[28:, 0] = 0.90
+    pre1 = np.zeros((36, 48), dtype=np.float32)
+    pre1[8:16, 0] = 0.65
+    pre1[16:, 0] = 0.90
+
+    # Preset 2: quiet intro (pre[:16] = 0.0) -> must NOT bridge past 16.
+    base2 = np.zeros((36, 48), dtype=np.float32)
+    base2[28:, 0] = 0.90
+    pre2 = np.zeros((36, 48), dtype=np.float32)
+    pre2[16:, 0] = 0.90
+
+    # Preset 3: K=0 already awake at b=16 (>=0.50) -> stays exact 16 (zero body drift).
+    base3 = np.zeros((36, 48), dtype=np.float32)
+    base3[16:, 0] = 0.55
+    pre3 = np.zeros((36, 48), dtype=np.float32)
+    pre3[:, 0] = 0.90
+
+    lens = ensemble._resolve_intro_splice_lengths(
+        [base0, base1, base2, base3],
+        [pre0, pre1, pre2, pre3],
+        base_splice=16,
+    )
+    assert lens == [28, 16, 16, 16]
+    # Strict cap respected even when max_bridge_beats is not a multiple of 4.
+    assert ensemble._resolve_intro_splice_lengths(
+        [base0], [pre0], base_splice=16, max_bridge_beats=6
+    ) == [22]
+    assert ensemble._resolve_intro_splice_lengths(
+        [base0], [pre0], base_splice=0, max_bridge_beats=16
+    ) == [0]
+
+    spliced = ensemble._splice_intro_prefix(
+        [base0, base1, base2, base3],
+        [pre0, pre1, pre2, pre3],
+        lens,
+    )
+    assert spliced is not None
+    # Preset 0 bridged [16..28), body [28:] stays bit-exact with base0.
+    assert float(spliced[0][16:28, 0].min()) == pytest.approx(0.90)
+    np.testing.assert_array_equal(spliced[0][28:], base0[28:])
+    # Presets 1, 2, 3 stay bit-exact with base from b=16 onward.
+    np.testing.assert_array_equal(spliced[1][16:], base1[16:])
+    np.testing.assert_array_equal(spliced[2][16:], base2[16:])
+    np.testing.assert_array_equal(spliced[3][16:], base3[16:])
+    # Zero/negative sequence lengths return base_list unchanged by identity.
+    base_single = [base0]
+    assert ensemble._splice_intro_prefix(base_single, [pre0], [0]) is base_single
+    assert ensemble._splice_intro_prefix(base_single, [pre0], [-4]) is base_single
+
+    # precomputed_base with empty out_hmm_aux dict does not crash on missing aux keys.
+    model = _ShiftAwareDummyStage1(max_beats=20)
+    mert = np.ones((20, 2, 4), dtype=np.float32)
+    stream = np.tile(np.array([[10.0, 140.0]], dtype=np.float32), (20, 1))
+    dummy_slots = np.zeros((20, 48), dtype=np.float32)
+    dummy_slots.reshape(-1)[:40] = 1.0
+    base_out = ensemble.predict_member_presets(
+        model,
+        song_key="s",
+        preset_specs=[("ch", 10, stream, dummy_slots)],
+        member_mert=mert,
+        member_transient=None,
+        max_beats=20,
+        device=torch.device("cpu"),
+        amp_dtype=None,
+        out_hold_probs=None,
+        scale=0.0,
+        s1_shift_tta=False,
+        s1_bar_phase_tta=False,
+        s1_intro_preroll_beats=0,
+        blend_w=0.0,
+        hmm_alpha=0.0,
+        beat_hmm_params=None,
+        use_pack_batch_for_module=True,
+    )
+    empty_aux: dict[str, list[np.ndarray]] = {}
+    ensemble.predict_member_presets(
+        model,
+        song_key="s",
+        preset_specs=[("ch", 10, stream, dummy_slots)],
+        member_mert=mert,
+        member_transient=None,
+        max_beats=20,
+        device=torch.device("cpu"),
+        amp_dtype=None,
+        out_hold_probs=None,
+        scale=0.0,
+        s1_shift_tta=False,
+        s1_bar_phase_tta=False,
+        s1_intro_preroll_beats=16,
+        blend_w=0.0,
+        hmm_alpha=0.0,
+        beat_hmm_params=None,
+        use_pack_batch_for_module=True,
+        want_jump_flag=True,
+        out_hmm_aux=empty_aux,
+        precomputed_base=base_out,
+    )
+    assert empty_aux == {}
+
+    # Populated out_hmm_aux (e.g. jump_probs) is bridged to the extended splice_lens (24),
+    # not truncated at base_splice=16, while keeping beats [24:] exact with K=0 base.
+    m_bridge = _ShiftAwareDummyStage1(max_beats=64, suppress_until=24)
+    mert_32 = np.ones((32, 2, 4), dtype=np.float32)
+    stream_32 = np.tile(np.array([[10.0, 140.0]], dtype=np.float32), (32, 1))
+    slots_32 = np.zeros((32, 48), dtype=np.float32)
+    slots_32.reshape(-1)[:64] = 1.0
+    aux_bridged: dict[str, list[np.ndarray]] = {}
+    p_bridged, _, _, _ = ensemble.predict_member_presets(
+        m_bridge,
+        song_key="s_bridge",
+        preset_specs=[("ch", 10, stream_32, slots_32)],
+        member_mert=mert_32,
+        member_transient=None,
+        max_beats=64,
+        device=torch.device("cpu"),
+        amp_dtype=None,
+        out_hold_probs=None,
+        scale=0.0,
+        s1_shift_tta=False,
+        s1_bar_phase_tta=False,
+        s1_intro_preroll_beats=24,
+        s1_intro_splice_beats=16,
+        blend_w=0.0,
+        hmm_alpha=0.0,
+        beat_hmm_params=None,
+        use_pack_batch_for_module=True,
+        want_jump_flag=True,
+        out_hmm_aux=aux_bridged,
+    )
+    assert float(p_bridged[0][16:24, 0].min()) > 0.95
+    assert "jump_probs" in aux_bridged
+    assert float(aux_bridged["jump_probs"][0][16:24, 0].min()) > 0.85
+
+    # Cache keys isolate preroll > 0 cleanly (member_cache, stage1_cache, s1_cpu_sweep_io).
+    base_kw: dict[str, Any] = {
+        "checkpoint_path": pathlib.Path(__file__),
+        "audio_path": str(pathlib.Path(__file__)),
+        "adj_beat_times_with_end": np.arange(21, dtype=np.float64) * 0.5,
+        "per_beat_bpm": np.full(20, 120.0, dtype=np.float32),
+        "orig_n_beats": 20,
+        "n_beats": 20,
+        "preset_sig": [(10, 40)],
+        "max_beats": 20,
+        "amp_dtype": None,
+        "s1_shift_tta": False,
+        "s1_bar_phase_tta": False,
+        "eff_blend_w": 0.0,
+        "eff_hmm_alpha": 0.0,
+        "eff_card_w": 0.0,
+        "eff_hmm_params": None,
+        "mert_layers": (6,),
+        "mert_cache_suffix": "mert",
+        "grid_tracker": "librosa",
+        "use_mert_cache": False,
+    }
+    assert member_cache.build_member_pack_cache_key(
+        **base_kw, s1_intro_preroll_beats=0, s1_intro_splice_beats=16
+    ) == member_cache.build_member_pack_cache_key(
+        **base_kw, s1_intro_preroll_beats=0, s1_intro_splice_beats=24
+    )
+    assert member_cache.build_member_pack_cache_key(
+        **base_kw, s1_intro_preroll_beats=24, s1_intro_splice_beats=16
+    ) != member_cache.build_member_pack_cache_key(
+        **base_kw, s1_intro_preroll_beats=24, s1_intro_splice_beats=24
+    )
+    fp_k0 = stage1_cache.extend_onset_fingerprint("base", s1_intro_preroll_beats=0)
+    fp_k16 = stage1_cache.extend_onset_fingerprint("base", s1_intro_preroll_beats=16)
+    fp_thr = stage1_cache.extend_onset_fingerprint("base", s1_intro_threshold=0.65)
+    assert fp_k0 == "base" and fp_k16 != fp_k0 and fp_thr != fp_k0 and fp_thr != fp_k16
+    raw_k0 = s1_cpu_sweep_io.compute_raw_s1_fingerprint(
+        onset_paths=[str(pathlib.Path(__file__))],
+        onset_weights=[1.0],
+        beat_tracker="auto",
+        snap_beats=True,
+        mode="e2e",
+        s1_intro_preroll_beats=0,
+    )
+    raw_k16 = s1_cpu_sweep_io.compute_raw_s1_fingerprint(
+        onset_paths=[str(pathlib.Path(__file__))],
+        onset_weights=[1.0],
+        beat_tracker="auto",
+        snap_beats=True,
+        mode="e2e",
+        s1_intro_preroll_beats=16,
+    )
+    assert raw_k0 != raw_k16
