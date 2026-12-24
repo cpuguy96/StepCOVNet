@@ -45,6 +45,7 @@ Create `docs/agents/journal/YYYY-MM-DD/JRN-YYYYMMDD-NN.md` (with frontmatter or 
 
 | ID | Timestamp | Category | Title |
 | -- | --------- | -------- | ----- |
+| [JRN-20261223-04](journal/2026-12-23/JRN-20261223-04.md) | 2026-12-23 22:38:00 | steering | Enforce proactive non-GPU overlap and mid-loop mutation guard in wsl-gpu-stepcovnet plus playtest fix stack and cross-suite VRAM eviction |
 | [JRN-20261223-03](journal/2026-12-23/JRN-20261223-03.md) | 2026-12-23 16:41:22 | fix | Ship 3-part E2E eval speedup stack (per-row fast-transition sweep fusion, per-member Stage-1 float32 cache, and single-process multi-suite runner) with blind-audit hardening |
 | [JRN-20261223-02](journal/2026-12-23/JRN-20261223-02.md) | 2026-12-23 14:38:22 | fix | Close eval_e2e vs generate.py fast-transition parity skew, widen compiled CUDA solo decoding, and harden preset/sweep/scoring guard boundaries |
 | [JRN-20261223-01](journal/2026-12-23/JRN-20261223-01.md) | 2026-12-23 09:33:15 | ci-parity | Expand pre_submit --no-cov coverage gate to tools/ and reverse importers, fix intro_holds boundary test, and cap CI concurrency at 18 |
@@ -64,5 +65,4 @@ Create `docs/agents/journal/YYYY-MM-DD/JRN-YYYYMMDD-NN.md` (with frontmatter or 
 | [JRN-20261221-01](journal/2026-12-21/JRN-20261221-01.md) | 2026-12-21 22:05:00 | steering | Detect slow CI/unit-test budget warnings mechanically in RSI hook and cut CI shard runtimes under budget |
 | [JRN-20261220-01](journal/2026-12-20/JRN-20261220-01.md) | 2026-12-20 09:10:24 | steering | Enforce same-turn auto-fix on verified bugs found during diagnostic Do-it turns and harden Stop hook + beat_tracking micro-drift snap |
 | [JRN-20261219-07](journal/2026-12-19/JRN-20261219-07.md) | 2026-12-19 23:59:00 | steering | Close multi-warning blind spot, TPU steady-state alarm fatigue, and TPU mmap/page-cache OOM+stall gaps |
-| [JRN-20261219-06](journal/2026-12-19/JRN-20261219-06.md) | 2026-12-19 22:10:00 | steering | Add SLOW_AUX_WARMUP and aux_warmup>600s mechanical RSI gates after 79-min TPU V5E1 warmup blind spot |
 *(Older entries archived in [journal/INDEX_ARCHIVE.md](journal/INDEX_ARCHIVE.md).)*

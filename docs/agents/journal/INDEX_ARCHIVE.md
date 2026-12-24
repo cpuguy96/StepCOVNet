@@ -6,6 +6,7 @@ Back to [self-journal.md](../self-journal.md).
 
 | ID | Timestamp | Category | Title |
 | -- | --------- | -------- | ----- |
+| [JRN-20261219-06](2026-12-19/JRN-20261219-06.md) | 2026-12-19 22:10:00 | steering | Add SLOW_AUX_WARMUP and aux_warmup>600s mechanical RSI gates after 79-min TPU V5E1 warmup blind spot |
 | [JRN-20261219-05](2026-12-19/JRN-20261219-05.md) | 2026-12-19 16:34:00 | steering | Enforce [RSI-HOOK:STEERING-UNPROMOTED] on Stop and verified-read integrity after unpromoted false-audit critique |
 | [JRN-20261219-04](2026-12-19/JRN-20261219-04.md) | 2026-12-19 10:49:00 | steering | Enforce blind pro/Neon PreToolUse push gate, mock-hygiene AST ratchet in CI, and 37.5x Phase 3 blend vectorization |
 | [JRN-20261219-03](2026-12-19/JRN-20261219-03.md) | 2026-12-19 09:26:00 | fix | Close blind-audit RSI/CI gate loopholes, mocked-helper anti-pattern, and leaky eval cases |
