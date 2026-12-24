@@ -150,6 +150,27 @@ class StaticRunnersTest(unittest.TestCase):
             self.assertEqual(len(static_runners.FUSED_ENSEMBLE_RUNNER_CACHE), 0)
             mock_reset.assert_not_called()
 
+            # Cross-suite descending bucket_len (2048 -> 1024) also evicts stale long-seq
+            # graph immediately even with high VRAM headroom so multi-suite runs keep headroom.
+            k_prev_long = (13, 2048, (id(mdl),))
+            static_runners.FUSED_ENSEMBLE_RUNNER_CACHE[k_prev_long] = _CompiledRunner()
+            with (
+                mock.patch.object(
+                    static_runners,
+                    "cuda_vram_snapshot",
+                    return_value=(1.5, 2.0, 4.5, 8.0),
+                    autospec=True,
+                ),
+                mock.patch("torch.compiler.reset", autospec=True) as mock_reset,
+                mock.patch("torch.cuda.empty_cache", autospec=True),
+            ):
+                evicted_desc = static_runners.evict_stale_fused_runners(
+                    k_same_bucket, [(mdl, exp)], device=torch.device("cuda")
+                )
+            self.assertEqual(evicted_desc, 1)
+            self.assertEqual(len(static_runners.FUSED_ENSEMBLE_RUNNER_CACHE), 0)
+            mock_reset.assert_not_called()
+
             # Under tight GPU VRAM (< 3.5 GB free), evicts even same-bucket LRU.
             # Only calls torch.compiler.reset() when critically low (< 1.0 GB or > 85%).
             static_runners.FUSED_ENSEMBLE_RUNNER_CACHE[k2] = _CompiledRunner()

@@ -571,6 +571,18 @@ def run_serial_fallback(
                         max_penalty=tg_cur.max_penalty,
                     )
                 )
+            if rd is not None and "cycle_penalty" in rd:
+                cg_cur = sampling.get_active_cycle_guard()
+                row_stack.enter_context(
+                    sampling.cycle_guard_scope(
+                        penalty=float(rd["cycle_penalty"]),
+                        min_period=cg_cur.min_period,
+                        max_period=cg_cur.max_period,
+                        min_run=cg_cur.min_run,
+                        min_extra=cg_cur.min_extra,
+                        max_penalty=cg_cur.max_penalty,
+                    )
+                )
             if rd is not None and (
                 "fast_jack_penalty" in rd
                 or "fast_jump_overlap_penalty" in rd

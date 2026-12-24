@@ -508,7 +508,7 @@ def evict_stale_fused_runners(
     max_reserved_frac: float = 0.65,
     evict_static: bool = True,
 ) -> int:
-    """Keep up to ``max_cached`` LRU fused runners when VRAM allows and evict smaller buckets."""
+    """Keep up to ``max_cached`` same-bucket LRU fused runners when VRAM allows."""
     has_lru_headroom = _has_vram_headroom(
         device, min_free_gb=min_free_gb, max_reserved_frac=max_reserved_frac
     )
@@ -525,11 +525,13 @@ def evict_stale_fused_runners(
         kept_candidates: list[tuple[Any, ...]] = []
         for k in other_keys:
             k_len = _key_bucket_len(k)
-            # Superbatches run ascending by bucket_len; smaller buckets have no intra-run reuse.
+            # Evict stale runners from any other sequence bucket_len (both ascending
+            # intra-suite transitions like 1024->1536 and cross-suite resets like
+            # 2048->1024) so oversized graphs never starve VRAM in the next suite.
             if (
                 active_bucket_len is not None
                 and k_len is not None
-                and k_len < active_bucket_len
+                and k_len != active_bucket_len
             ):
                 evict_keys.append(k)
             else:

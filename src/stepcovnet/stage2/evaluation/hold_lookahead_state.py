@@ -457,6 +457,15 @@ def beam_row_trill_penalty_override(
     return float(rd["trill_penalty"])
 
 
+def beam_row_cycle_penalty_override(
+    rd: dict[str, Any] | None,
+) -> float | None:
+    """Extract optional per-row ``cycle_penalty`` override from ``rd``."""
+    if rd is None or "cycle_penalty" not in rd:
+        return None
+    return float(rd["cycle_penalty"])
+
+
 def beam_row_fast_transition_overrides(
     rd: dict[str, Any] | None,
 ) -> tuple[float | None, float | None]:
@@ -513,6 +522,7 @@ def _compute_chart_step_scored_logits(
     fast_jump_overlap_penalty: float | None = None,
     fast_jack_max_ms: float | None = None,
     trill_penalty: float | None = None,
+    cycle_penalty: float | None = None,
     precomputed_legal_mask: np.ndarray | None,
     precomputed_crossed_mask: np.ndarray | None,
 ) -> tuple[np.ndarray, np.ndarray]:
@@ -618,6 +628,18 @@ def _compute_chart_step_scored_logits(
                     max_penalty=tg_cur.max_penalty,
                 )
             )
+        if cycle_penalty is not None:
+            cg_cur = sampling.get_active_cycle_guard()
+            guard_stack.enter_context(
+                sampling.cycle_guard_scope(
+                    penalty=float(cycle_penalty),
+                    min_period=cg_cur.min_period,
+                    max_period=cg_cur.max_period,
+                    min_run=cg_cur.min_run,
+                    min_extra=cg_cur.min_extra,
+                    max_penalty=cg_cur.max_penalty,
+                )
+            )
         lv = sampling.score_step_logits(
             row_logits,
             generated=generated,
@@ -686,6 +708,7 @@ def score_chart_step_logprobs(
     fast_jump_overlap_penalty: float | None = None,
     fast_jack_max_ms: float | None = None,
     trill_penalty: float | None = None,
+    cycle_penalty: float | None = None,
     precomputed_legal_mask: np.ndarray | None = None,
     precomputed_crossed_mask: np.ndarray | None = None,
     raw_out: list[np.ndarray] | None = None,
@@ -723,6 +746,7 @@ def score_chart_step_logprobs(
         fast_jump_overlap_penalty=fast_jump_overlap_penalty,
         fast_jack_max_ms=fast_jack_max_ms,
         trill_penalty=trill_penalty,
+        cycle_penalty=cycle_penalty,
         precomputed_legal_mask=precomputed_legal_mask,
         precomputed_crossed_mask=precomputed_crossed_mask,
     )

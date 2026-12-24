@@ -508,6 +508,7 @@ def score_step_logits_batched(
     fast_jack_max_dt_sec: np.ndarray | None = None,
     fourgram_rep_penalty: np.ndarray | None = None,
     trill_penalty: np.ndarray | None = None,
+    cycle_penalty: np.ndarray | None = None,
     facing_states: (
         Sequence[sampling.TorsoFacingState | playability.BioMechState | None] | None
     ) = None,
@@ -936,6 +937,37 @@ def score_step_logits_batched(
                     penalty=eff_trill_pen,
                     min_run=tg_cfg.min_run,
                     max_penalty=tg_cfg.max_penalty,
+                )
+
+    if cycle_penalty is not None and (
+        cycle_penalty.dtype == np.bool_
+        or not (
+            bool(np.all(np.isfinite(cycle_penalty)))
+            and bool(np.all(cycle_penalty >= 0.0))
+        )
+    ):
+        raise ValueError("cycle_penalty entries must be finite and >= 0.0")
+    cg_cfg = sampling.get_active_cycle_guard()
+    cg_row_active = (
+        cycle_penalty is not None and bool(np.any(cycle_penalty > 0.0))
+    ) or (cycle_penalty is None and cg_cfg.is_active)
+    if cg_row_active and cg_cfg.max_penalty > 0.0:
+        for i, b in enumerate(rows_list):
+            eff_cycle_pen = (
+                float(cycle_penalty[i])
+                if cycle_penalty is not None
+                else float(cg_cfg.penalty)
+            )
+            if eff_cycle_pen > 0.0:
+                sampling.apply_cycle_damping_inplace(
+                    logits_v[i],
+                    generated_lists[b],
+                    penalty=eff_cycle_pen,
+                    min_period=cg_cfg.min_period,
+                    max_period=cg_cfg.max_period,
+                    min_run=cg_cfg.min_run,
+                    min_extra=cg_cfg.min_extra,
+                    max_penalty=cg_cfg.max_penalty,
                 )
 
     if enforce_validity:
