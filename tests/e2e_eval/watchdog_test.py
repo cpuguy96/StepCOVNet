@@ -352,3 +352,30 @@ class WatchdogTest(unittest.TestCase):
             max_sec_per_song=0.0,
         )
         self.assertEqual(wd2.slow_events, 1)
+
+        # Sub-0.5s cached/fast Phase-1 jitter (e.g., 1-chart 0.05s vs 5-chart 0.18s)
+        # must NOT fire a spurious slow warning, while a genuine >0.5s spike does.
+        wd_fast = watchdog.LivePerfWatchdog()
+        for idx, s1_t in enumerate((0.05, 0.05, 0.18), start=1):
+            wd_fast.record_phase1(
+                idx,
+                4,
+                f"pack/fast_{idx}",
+                beat_s=0.01,
+                s1_s=s1_t,
+                cache_hit=False,
+                device=torch.device("cpu"),
+                progress=False,
+            )
+        self.assertEqual(wd_fast.slow_events, 0)
+        wd_fast.record_phase1(
+            4,
+            4,
+            "pack/above_floor",
+            beat_s=0.01,
+            s1_s=0.55,
+            cache_hit=False,
+            device=torch.device("cpu"),
+            progress=False,
+        )
+        self.assertEqual(wd_fast.slow_events, 1)

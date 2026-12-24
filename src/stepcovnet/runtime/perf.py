@@ -411,13 +411,13 @@ def collect_epoch_perf_warnings(
     if device.type == "cuda" and int(epoch_num) == steady_ep:
         if amp_dtype is None and float(gpu_s) >= 5.0 and "cuda_fp32" not in seen:
             warnings.append(
-                f"[PERF WARNING] epoch 2: CUDA training running in fp32 without "
+                f"[PERF WARNING] epoch {int(epoch_num)}: CUDA training running in fp32 without "
                 f"bf16/fp16 AMP (gpu={gpu_s:.1f}s, {ms_per_step:.1f}ms/step)."
             )
             seen.add("cuda_fp32")
         if (not compiled) and float(gpu_s) >= 10.0 and "cuda_uncompiled" not in seen:
             warnings.append(
-                f"[PERF WARNING] epoch 2: CUDA training running uncompiled eager "
+                f"[PERF WARNING] epoch {int(epoch_num)}: CUDA training running uncompiled eager "
                 f"(gpu={gpu_s:.1f}s, {ms_per_step:.1f}ms/step; enable compile_model / "
                 "jit_compile)."
             )
@@ -429,7 +429,7 @@ def collect_epoch_perf_warnings(
             and "low_gpu_util" not in seen
         ):
             warnings.append(
-                f"[PERF WARNING] epoch 2: low CUDA GPU utilization "
+                f"[PERF WARNING] epoch {int(epoch_num)}: low CUDA GPU utilization "
                 f"{gpu_util_pct:.0f}% < {low_gpu_util_threshold_pct:.0f}% "
                 f"(gpu={gpu_s:.1f}s, {ms_per_step:.1f}ms/step; GPU starved or "
                 "under-batched)."

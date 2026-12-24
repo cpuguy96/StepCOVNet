@@ -88,6 +88,7 @@ class LivePerfWatchdog:
             or beat_s > 12.0
             or (
                 len(self.warm_s1_s) >= 2
+                and s1_s > 0.5
                 and s1_s > 3.0 * statistics.median(self.warm_s1_s)
             )
         )

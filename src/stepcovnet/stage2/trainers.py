@@ -394,6 +394,7 @@ def train_selection(
         logit_bias_t = (log_prior * logit_adjust_tau).to(target_device)
 
     last_completed_epoch = start_epoch
+    steady_ep = start_epoch + 2
     perf_warned: set[str] = set()
     try:
         for epoch in range(start_epoch, int(run_cfg.epoch)):
@@ -454,7 +455,7 @@ def train_selection(
             gpu_s = 0.0
             t_wait0 = time.perf_counter()
             with runtime.GpuUtilSampler(
-                target_device, enabled=((epoch + 1) == 2)
+                target_device, enabled=((epoch + 1) == steady_ep)
             ) as gpu_sampler:
                 for step_idx, batch in enumerate(batch_iter, start=1):
                     data_s += time.perf_counter() - t_wait0
@@ -739,7 +740,7 @@ def train_selection(
             if is_tpu and should_eval:
                 gc.collect()
 
-            if (epoch + 1) == 2:
+            if (epoch + 1) == steady_ep:
                 print(
                     runtime.format_steady_perf_line(
                         epoch_num=epoch + 1,
@@ -762,8 +763,9 @@ def train_selection(
                 compiled=(train_model is not model),
                 should_eval=should_eval,
                 gpu_util_pct=gpu_sampler.peak_gpu_util_pct
-                if (epoch + 1) == 2
+                if (epoch + 1) == steady_ep
                 else None,
+                steady_epoch=steady_ep,
                 warned_flags=perf_warned,
             ):
                 print(perf_msg, flush=True)

@@ -32,6 +32,7 @@ def _tiny_chart(n_steps: int = 8) -> datasets.SelectionChart:
 
 def test_trainers_empty_val_clipnorm_zero_and_table_prewarm(
     tmp_path: pathlib.Path,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     ch = _tiny_chart(8)
     exp = config.SelectionExperimentConfig(
@@ -72,12 +73,13 @@ def test_trainers_empty_val_clipnorm_zero_and_table_prewarm(
         summary = trainers.train_selection(exp, device="cpu", precision="fp32")
     assert summary["epochs_completed"] == 1
 
-    # Resume with use_ema=False skips EMA state loading cleanly.
+    capsys.readouterr()
+    # Resume with use_ema=False skips EMA state loading and shifts steady_ep to start_epoch + 2.
     exp_res = config.SelectionExperimentConfig(
         dataset=exp.dataset,
         model=exp.model,
         run=config.SelectionRunConfig(
-            epoch=2,
+            epoch=3,
             steps_per_epoch=1,
             eval_every_epochs=1,
             mixed_precision=False,
@@ -94,7 +96,10 @@ def test_trainers_empty_val_clipnorm_zero_and_table_prewarm(
         autospec=True,
     ):
         summary_r = trainers.train_selection(exp_res, device="cpu", precision="fp32")
-    assert summary_r["epochs_completed"] == 2
+    assert summary_r["epochs_completed"] == 3
+    resumed_out = capsys.readouterr().out
+    assert "[perf-steady] ep=2" not in resumed_out
+    assert "[perf-steady] ep=3" in resumed_out
 
 
 def test_trainers_3d_motif_dropout_and_scaler_and_tpu_cast_paths(
