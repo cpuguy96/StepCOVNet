@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import numpy as np
+import pytest
 
 from stepcovnet.stage1.inference import decoding
 
@@ -12,6 +13,8 @@ def test_apply_beat_trim_or_pad_and_validators() -> None:
     padded = decoding.apply_beat_trim_or_pad(arr, trim_start=0, left_pad=2)
     assert padded.shape == (6, 3)
     assert decoding.validate_s1_beat_card_weight(0.5) == 0.5
+    with pytest.raises(ValueError, match="s1_beat_card_weight"):
+        decoding.validate_s1_beat_card_weight(-0.1)
 
 
 def test_sample_hold_probs_at_times_handles_last_beat_and_post_end() -> None:
@@ -129,6 +132,17 @@ def test_decoding_edge_cases_and_clamp_nms_branches() -> None:
         shift_slots=True,
     )
     assert red_s1 is not None and red_s1[0].shape == (2, 1)
+    # Phase offset past array length -> n_valid == 0 branch in reduce_tta_outputs
+    red_oob = decoding.reduce_tta_outputs(
+        [np.full((2, 1), 0.5, dtype=np.float32) for _ in range(2)],
+        n_presets=1,
+        phases=(0, 3),
+        deltas=(0,),
+        slot_shift=0,
+        target_len=2,
+        shift_slots=False,
+    )
+    assert red_oob is not None and red_oob[0].shape == (2, 1)
 
     # decode_probs_with_fallback with density clamp (over/under/silent/zero-valid/in-band/max_shift cap)
     probs = np.full((4, 48), 0.9, dtype=np.float32)

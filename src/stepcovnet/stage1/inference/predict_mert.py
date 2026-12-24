@@ -682,6 +682,7 @@ def predict_itgpt_onsets_for_mert(
         s1_gap4_nms_prob_cap=gap4_nms_cap,
         s1_intro_threshold=intro_thr,
         s1_intro_offset_beats=leading_silent_bars,
+        rms_env=rms_env,
     )
     if quiet_rel_db is not None and rms_env is not None:
         onset_times = onset_envelope.filter_silent_onsets(

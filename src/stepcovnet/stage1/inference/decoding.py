@@ -12,7 +12,7 @@ from stepcovnet.beat_tracking import beat_grid as beat_grid_mod
 from stepcovnet.beat_tracking import onset_envelope
 from stepcovnet.slot48 import datasets as ddcl_datasets
 from stepcovnet.stage1 import constants as itgpt_constants
-from stepcovnet.stage1.inference import loaders
+from stepcovnet.stage1.inference import intro_and_slot_rescue, loaders
 
 __all__ = [
     "DEFAULT_S1_INTRO_PREROLL_BEATS",
@@ -826,12 +826,18 @@ def decode_probs_with_fallback(
     s1_gap4_nms_prob_cap: float = 0.0,
     s1_intro_threshold: float | None = None,
     s1_intro_offset_beats: int = 0,
+    rms_env: tuple[np.ndarray, np.ndarray, float] | None = None,
 ) -> np.ndarray:
     """Decode slot probabilities to timestamps with optional clamping, NMS, and top-k."""
     intro_thr = validate_s1_intro_threshold(s1_intro_threshold)
+    base_probs = intro_and_slot_rescue.fold_disallowed_slot_probs(
+        probs,
+        allowed_slots,
+        threshold=threshold,
+    )
     work_probs = (
         _clamp_probs_density_band(
-            probs,
+            base_probs,
             threshold=threshold,
             allowed_slots=allowed_slots,
             min_time_sec=min_time_sec,
@@ -841,7 +847,7 @@ def decode_probs_with_fallback(
             max_shift=s1_density_clamp_max_shift,
         )
         if s1_density_clamp_band > 0.0
-        else probs
+        else base_probs
     )
     decode_probs = work_probs
     if (
@@ -860,12 +866,33 @@ def decode_probs_with_fallback(
             b0 + max(0, int(s1_intro_offset_beats)) + DEFAULT_S1_INTRO_THRESHOLD_BEATS,
         )
         if b1 > b0:
-            decode_probs = np.asarray(work_probs, dtype=np.float64).copy()
+            raw_work = np.asarray(work_probs, dtype=np.float64)
+            decode_probs = raw_work.copy()
             intro_slice = decode_probs[b0:b1]
             decode_probs[b0:b1] = np.where(
                 intro_slice >= intro_thr,
                 np.maximum(intro_slice, float(threshold)),
                 -1.0,
+            )
+            intro_and_slot_rescue.bridge_mid_intro_gaps(
+                decode_probs,
+                raw_work,
+                grid,
+                b0=b0,
+                b1=b1,
+                allowed_slots=allowed_slots,
+                rms_env=rms_env,
+                threshold=threshold,
+                intro_threshold=intro_thr,
+            )
+            intro_and_slot_rescue.rescue_periodic_prestart_beeps(
+                decode_probs,
+                raw_work,
+                grid,
+                b0=b0,
+                allowed_slots=allowed_slots,
+                rms_env=rms_env,
+                threshold=threshold,
             )
     if s1_gap4_nms_prob_cap > 0.0 and work_probs.ndim == 2 and work_probs.size > 0:
         valid_mask = _build_valid_slot_mask(

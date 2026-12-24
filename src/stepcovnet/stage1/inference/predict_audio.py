@@ -1829,6 +1829,7 @@ def predict_itgpt_pack_from_audio(
                 s1_gap4_nms_prob_cap=gap4_nms_cap,
                 s1_intro_threshold=intro_thr,
                 s1_intro_offset_beats=leading_silent_bars,
+                rms_env=rms_env,
             )
             onset_times = decoding.apply_silence_and_quiet_gates(
                 onset_times,

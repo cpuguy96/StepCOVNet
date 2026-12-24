@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
   "name": "champion",
-  "version": "2026.12.24-jump-unlock",
-  "description": "EXP-20261224-01 unified 4-knob jump-unlock decoding (T_nk=0.45, hold_alpha=3.5, stream_jump_damping=0.0, fast_jump_overlap_penalty=0.0) on top of 2026.12.23-intro-cp150-bpm: 44.1 kHz 3-family Stage-1 + Clean MultiGenre 8m Stage-2 MetaStacker + Stage-2A linear pool (AllPAD 0.9146 [+1.6b], ID MG 0.9156 [+2.9b], OOD Cute 0.9134 [+1.9b], OOD Sweet3 0.9190, Blind MG OOD 0.8860; 5-suite mean 0.9097, 6/6 Jump F1 +26..+177b & Style/4gU wins, Viol=0).",
+  "version": "2026.12.24-s1-rescue",
+  "description": "EXP-20261224-02 Stage-1 disallowed-slot rescue folding, two-sided mid-intro gap bridging, periodic pre-start beep rescue, and density-neutral threshold=0.505 on top of 2026.12.24-jump-unlock (AllPAD 0.9149 [+2.8b], ID MG 0.9159 [+3.5b], OOD Cute 0.9132, OOD Sweet3 0.9188, Blind MG OOD 0.8858; 5-suite mean 0.9097 [-0.35b parity], ev50 +5.6b, K4 +2.8b, JF1 +104.9b, Vocaloid intro_ev20 +230.1b, Viol=0).",
   "stage1": {
     "models": [
       {
@@ -54,7 +54,7 @@
         "sha256": "965d7a6b10212184c426cc6f1926fdf1c73d1ef6b641b11160056b874235495c"
       }
     ],
-    "threshold": 0.5,
+    "threshold": 0.505,
     "s1_quiet_rel_db": -18.0,
     "s1_quiet_window_sec": 0.25,
     "extra_kwargs": {
