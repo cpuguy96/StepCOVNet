@@ -12,6 +12,7 @@ import unicodedata
 import numpy as np
 
 from stepcovnet import beat_tracking
+from stepcovnet.core import sm_media_utils
 from stepcovnet.generator import groove_radar, media, pack_art
 
 SM_TICKS_PER_MEASURE = 192
@@ -455,6 +456,27 @@ def sanitize_sm_tag(value: str) -> str:
     return value.replace("\r", " ").replace("\n", " ").replace(";", ",").strip()
 
 
+def _min_synced_bgchange_beat(
+    sibling_media: media.SiblingMedia,
+    bgchanges_raw: str,
+) -> float | None:
+    """Return minimum offset-synced ``#BGCHANGES`` beat, or None if fixed."""
+    if not bgchanges_raw:
+        return None
+    if sibling_media.ref_bgchanges and (
+        sibling_media.ref_offset is None
+        or not math.isfinite(float(sibling_media.ref_offset))
+        or not sibling_media.ref_bpms
+    ):
+        return None
+    beats = [
+        beat
+        for beat, fields in sm_media_utils.iter_bgchange_entries(bgchanges_raw)
+        if fields[1].lower() != "-nosongbg-"
+    ]
+    return min(beats) if beats else None
+
+
 @dataclasses.dataclass(frozen=True)
 class OutputData:
     """Generated step chart metadata and note list for a song.
@@ -578,14 +600,39 @@ class OutputData:
             shift_measures = 0
         shift_beats = 4.0 * float(shift_measures)
 
-        if self.beat_grid is not None:
-            bpm_segments, shared_offset = self.beat_grid.sm_bpm_segments(
-                anchor_time_sec=anchor_time,
-                shift_beats=shift_beats,
+        def _resolve_timing(
+            cur_shift_beats: float,
+        ) -> tuple[list[tuple[float, float]], float]:
+            if self.beat_grid is not None:
+                return self.beat_grid.sm_bpm_segments(
+                    anchor_time_sec=anchor_time,
+                    shift_beats=cur_shift_beats,
+                )
+            return [(0.0, bpm_val)], -(anchor_time - cur_shift_beats * (60.0 / bpm_val))
+
+        bpm_segments, shared_offset = _resolve_timing(shift_beats)
+        bgchanges_raw = bgchanges if bgchanges is not None else self.bgchanges
+        if not bgchanges_raw and sibling_media is not None:
+            bgchanges_raw = media.format_bgchanges(
+                sibling_media,
+                target_offset=shared_offset,
+                target_bpm=bpm_segments[0][1],
+                target_bpms=bpm_segments,
             )
-        else:
-            bpm_segments = [(0.0, bpm_val)]
-            shared_offset = -(anchor_time - shift_beats * (60.0 / bpm_val))
+            min_bg_beat = _min_synced_bgchange_beat(sibling_media, bgchanges_raw)
+            steps = 0
+            while min_bg_beat is not None and min_bg_beat < -1e-6 and steps < 16:
+                shift_measures += int(math.ceil(-min_bg_beat / 4.0))
+                shift_beats = 4.0 * float(shift_measures)
+                bpm_segments, shared_offset = _resolve_timing(shift_beats)
+                bgchanges_raw = media.format_bgchanges(
+                    sibling_media,
+                    target_offset=shared_offset,
+                    target_bpm=bpm_segments[0][1],
+                    target_bpms=bpm_segments,
+                )
+                min_bg_beat = _min_synced_bgchange_beat(sibling_media, bgchanges_raw)
+                steps += 1
 
         bpms_str = ",".join(
             f"{beat:.3f}={seg_bpm:.3f}" for beat, seg_bpm in bpm_segments
@@ -644,14 +691,6 @@ class OutputData:
         )
         if not lyrics_raw and sibling_media is not None and sibling_media.lyrics:
             lyrics_raw = sibling_media.lyrics.name
-        bgchanges_raw = bgchanges if bgchanges is not None else self.bgchanges
-        if not bgchanges_raw and sibling_media is not None:
-            bgchanges_raw = media.format_bgchanges(
-                sibling_media,
-                target_offset=shared_offset,
-                target_bpm=bpm_segments[0][1],
-                target_bpms=bpm_segments,
-            )
 
         jacket_tag = sanitize_sm_tag(jacket_raw)
         banner_tag = sanitize_sm_tag(banner_raw)

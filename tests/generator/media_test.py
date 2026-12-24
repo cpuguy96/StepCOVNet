@@ -75,9 +75,14 @@ class GeneratorMediaTest(unittest.TestCase):
             self.assertIn("#BACKGROUND:common world domination bg.png;", sm_txt)
             self.assertIn("#CDTITLE:cdtitle.png;", sm_txt)
             self.assertIn(
-                "#BGCHANGES:-4.000=Common World Domination.avi=1.000=0=0=0=StretchNoLoop====",
+                "#BGCHANGES:0.000=Common World Domination.avi=1.000=0=0=0=StretchNoLoop====",
                 sm_txt,
             )
+            self.assertIn("#OFFSET:0.003400;", sm_txt)
+            # Lossless Beat-0 shift prepended 1 empty measure before Beat 1 note
+            # so audio timestamp stays exact: -0.0034 + 5 * 0.4 = 1.9966s.
+            notes_tail = sm_txt.split("#NOTES:")[1]
+            self.assertIn("0000\n0000\n0000\n0000\n,\n0000\n0001\n", notes_tail)
 
     def test_heuristic_discovery_without_reference_sm(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -713,6 +718,89 @@ class GeneratorMediaTest(unittest.TestCase):
                 end_beat_out, offset=out_off, bpms=out_bpms
             )
             self.assertAlmostEqual(out_end_t, ref_end_t, places=2)
+            # All synced BGCHANGES beats are non-negative via lossless Beat-0 shift,
+            # and the placed note's absolute audio timestamp is preserved exactly.
+            self.assertTrue(all(b >= 0.0 for b, _ in out_bg))
+            notes_block = sm_txt.split("#NOTES:", 1)[1].split(":", 5)[5]
+            measures = [
+                [
+                    ln.strip()
+                    for ln in m.splitlines()
+                    if ln.strip() and not ln.strip().startswith(";")
+                ]
+                for m in notes_block.split(",")
+            ]
+            note_beats = [
+                4.0 * m_idx + 4.0 * row_idx / len(rows)
+                for m_idx, rows in enumerate(measures)
+                for row_idx, row in enumerate(rows)
+                if "1" in row
+            ]
+            self.assertEqual(len(note_beats), 1)
+            note_t_out = media._beat_to_audio_sec(
+                note_beats[0], offset=out_off, bpms=out_bpms
+            )
+            self.assertAlmostEqual(note_t_out, float(beat_times[4]), places=2)
+
+            # Unsynced ref_bgchanges (no ref_offset) and video-only fallback without beat_grid.
+            unsynced_sm = sm_format.OutputData(
+                title="Unsynced",
+                bpm=120,
+                notes={"Challenge": [("2.000", "1000")]},
+                offset=-1.0,
+            ).generate_sm_output(
+                music_filename="brs.ogg",
+                sibling_media=media.SiblingMedia(
+                    ref_bgchanges=(media.BgChangeEvent(beat=-2.0, filename="brs.avi"),)
+                ),
+            )
+            self.assertIn("#OFFSET:-1.000000;", unsynced_sm)
+            self.assertIn("#BGCHANGES:-2.000=brs.avi", unsynced_sm)
+
+            vid_shift_sm = sm_format.OutputData(
+                title="VidShift",
+                bpm=120,
+                notes={"Challenge": [("2.000", "1000")]},
+                offset=-1.0,
+            ).generate_sm_output(
+                music_filename="brs.ogg",
+                sibling_media=media.SiblingMedia(videos=(src_dir / "brs.avi",)),
+            )
+            self.assertIn("#OFFSET:1.000000;", vid_shift_sm)
+            self.assertIn("#BGCHANGES:2.000=brs.avi", vid_shift_sm)
+
+            # -nosongbg--only #BGCHANGES must not crash _min_synced_bgchange_beat,
+            # and explicit bgchanges=... override must not trigger Beat-0 shifting.
+            nosongbg_only_sm = sm_format.OutputData(
+                title="NoSongBgOnly",
+                bpm=120,
+                notes={"Challenge": [("2.000", "1000")]},
+                offset=-1.0,
+            ).generate_sm_output(
+                music_filename="brs.ogg",
+                sibling_media=media.SiblingMedia(
+                    ref_bgchanges=(
+                        media.BgChangeEvent(beat=99999.0, filename="-nosongbg-"),
+                    ),
+                    ref_offset=-1.0,
+                    ref_bpms=((0.0, 120.0),),
+                ),
+            )
+            self.assertIn("#OFFSET:-1.000000;", nosongbg_only_sm)
+            self.assertIn("-nosongbg-", nosongbg_only_sm)
+
+            explicit_bg_sm = sm_format.OutputData(
+                title="ExplicitBg",
+                bpm=120,
+                notes={"Challenge": [("2.000", "1000")]},
+                offset=-1.0,
+            ).generate_sm_output(
+                music_filename="brs.ogg",
+                bgchanges="-3.000=custom.avi=1.000=0=0=1",
+                sibling_media=media.SiblingMedia(videos=(src_dir / "brs.avi",)),
+            )
+            self.assertIn("#OFFSET:-1.000000;", explicit_bg_sm)
+            self.assertIn("#BGCHANGES:-3.000=custom.avi=1.000=0=0=1;", explicit_bg_sm)
 
 
 if __name__ == "__main__":
