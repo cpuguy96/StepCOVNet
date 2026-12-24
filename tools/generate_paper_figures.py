@@ -33,7 +33,7 @@ from tools.paper_figures_plots import (
     save_fig,
 )
 
-CHAMPION_VERSION = "2026.12.23-intro-cp150-bpm"
+CHAMPION_VERSION = "2026.12.24-jump-unlock"
 
 FIGURE_STEMS = (
     "F1_pipeline",

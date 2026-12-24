@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
   "name": "fast",
-  "version": "2026.12.23-intro-cp150-bpm",
-  "description": "EXP-20261223-02 zero-flag playtest fixes (spliced Stage-1 intro pre-roll K=16/t=0.70, Klein-4 cycle guard cp=1.5, BPM halftime & 1-2 beat spike guard): 1m+1m HoldAct + Phase 3 Aleatoric KD JumpDrop + Stage-2A linear pool (AllPAD 0.9107, ID MG 0.9096, OOD Cute 0.9118, OOD Sweet3 0.9122, Blind MG OOD 0.8850; 3-OOD mean 0.9030).",
+  "version": "2026.12.24-jump-unlock",
+  "description": "EXP-20261224-01 unified 4-knob jump-unlock decoding (T_nk=0.45, hold_alpha=3.5, stream_jump_damping=0.0, fast_jump_overlap_penalty=0.0) on top of 2026.12.23-intro-cp150-bpm: 1m+1m HoldAct + Phase 3 Aleatoric KD JumpDrop + Stage-2A linear pool (AllPAD 0.9105 [+1.6b], ID MG 0.9100 [+5.3b], OOD Cute 0.9122, OOD Sweet3 0.9131 [+5.2b], Blind MG OOD 0.8840; 5-suite mean 0.9059 [+1.1b], 5/5 Jump F1 +50..+530b & 4/5 Style wins, Viol=0).",
   "stage1": {
     "models": [
       {
@@ -36,7 +36,7 @@
     "decoding": {
       "s1_hold_end_alpha": 0.5,
       "s1_hold_end_center": 0.85,
-      "selection_note_kind_temperature": 0.3,
+      "selection_note_kind_temperature": 0.45,
       "selection_temperature": 1.0,
       "selection_top_p": 0.95,
       "selection_kind_preserving_top_p": true,
@@ -50,8 +50,8 @@
       "selection_doublestep_penalty": 3.0,
       "selection_fast_jack_max_ms": 140.0,
       "selection_fast_jack_penalty": 0.5,
-      "selection_fast_jump_overlap_penalty": 0.5,
-      "selection_stream_jump_damping": 0.5,
+      "selection_fast_jump_overlap_penalty": 0.0,
+      "selection_stream_jump_damping": 0.0,
       "selection_trill_penalty": 1.0,
       "selection_extreme_twist_penalty": 3.0,
       "selection_kind_planner_path": "models/release/stage2a/stage2a_bi_conformer_muq_s42/best_ema.pt",
@@ -59,7 +59,7 @@
       "selection_kind_planner_pool_weight": 0.5,
       "selection_kind_planner_logodds_beta": 0.0,
       "selection_kind_planner_keep_s1_priors": true,
-      "selection_s1_hold_prior_alpha": 4.8,
+      "selection_s1_hold_prior_alpha": 3.5,
       "selection_s1_hold_prior_center": 0.48,
       "selection_s1_hold_prior_per_diff": false,
       "selection_s1_hold_prior_jump_guard": "preserve_jump_odds",

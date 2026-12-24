@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
   "name": "champion",
-  "version": "2026.12.23-intro-cp150-bpm",
-  "description": "EXP-20261223-02 zero-flag playtest fixes (spliced Stage-1 intro pre-roll K=24/t=0.65, Klein-4 cycle guard cp=1.5, BPM halftime & 1-2 beat spike guard): 44.1 kHz 3-family Stage-1 + Clean MultiGenre 8m Stage-2 MetaStacker + Stage-2A linear pool (AllPAD 0.9151, ID MG 0.9150, OOD Cute 0.9127, OOD Sweet3 0.9197, Blind MG OOD 0.8872; 3-OOD mean 0.9065).",
+  "version": "2026.12.24-jump-unlock",
+  "description": "EXP-20261224-01 unified 4-knob jump-unlock decoding (T_nk=0.45, hold_alpha=3.5, stream_jump_damping=0.0, fast_jump_overlap_penalty=0.0) on top of 2026.12.23-intro-cp150-bpm: 44.1 kHz 3-family Stage-1 + Clean MultiGenre 8m Stage-2 MetaStacker + Stage-2A linear pool (AllPAD 0.9146 [+1.6b], ID MG 0.9156 [+2.9b], OOD Cute 0.9134 [+1.9b], OOD Sweet3 0.9190, Blind MG OOD 0.8860; 5-suite mean 0.9097, 6/6 Jump F1 +26..+177b & Style/4gU wins, Viol=0).",
   "stage1": {
     "models": [
       {
@@ -126,8 +126,8 @@
       "selection_extreme_twist_penalty": 3.0,
       "selection_fast_jack_max_ms": 140.0,
       "selection_fast_jack_penalty": 0.5,
-      "selection_fast_jump_overlap_penalty": 0.5,
-      "selection_stream_jump_damping": 0.5,
+      "selection_fast_jump_overlap_penalty": 0.0,
+      "selection_stream_jump_damping": 0.0,
       "selection_trill_penalty": 1.0,
       "selection_greedy": false,
       "selection_hold_bias": 0.0,
@@ -142,12 +142,12 @@
       "selection_kind_preserving_top_p": true,
       "selection_mbr_beam": 4,
       "selection_mbr_mode": "mbr",
-      "selection_note_kind_temperature": 0.3,
+      "selection_note_kind_temperature": 0.45,
       "selection_rate_control": true,
       "selection_rate_control_bands": "cp0_hihold2",
       "selection_rep_penalty": 1.07,
       "selection_roll_threshold": 0.5,
-      "selection_s1_hold_prior_alpha": 4.8,
+      "selection_s1_hold_prior_alpha": 3.5,
       "selection_s1_hold_prior_center": 0.48,
       "selection_s1_hold_prior_jump_guard": "preserve_jump_odds",
       "selection_s1_hold_prior_per_diff": false,

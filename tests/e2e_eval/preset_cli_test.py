@@ -74,11 +74,11 @@ def test_parse_args_with_preset_champion_populates_defaults(
     assert args.arrow_meta_stacker_path.endswith(
         "meta_stacker_mg_clean_kindcal_s1jit15_ss15_nll.pt"
     )
-    assert args.selection_note_kind_temperature == pytest.approx(0.3)
-    assert args.selection_stream_jump_damping == pytest.approx(0.5)
+    assert args.selection_note_kind_temperature == pytest.approx(0.45)
+    assert args.selection_stream_jump_damping == pytest.approx(0.0)
     assert args.selection_rate_control_bands == "cp0_hihold2"
     assert args.selection_s1_hold_prior_jump_guard == "preserve_jump_odds"
-    assert args.selection_s1_hold_prior_alpha == pytest.approx(4.8)
+    assert args.selection_s1_hold_prior_alpha == pytest.approx(3.5)
     assert args.selection_s1_hold_prior_center == pytest.approx(0.48)
     assert args.s1_hold_end_alpha == pytest.approx(1.0)
     assert args.s1_hold_end_center == pytest.approx(0.85)
@@ -98,7 +98,7 @@ def test_parse_args_with_preset_champion_populates_defaults(
     assert args.selection_rate_control is True
     assert args.selection_hold_lookahead == 0
     assert args.selection_fast_jack_penalty == pytest.approx(0.5)
-    assert args.selection_fast_jump_overlap_penalty == pytest.approx(0.5)
+    assert args.selection_fast_jump_overlap_penalty == pytest.approx(0.0)
     assert args.selection_fast_jack_max_ms == pytest.approx(140.0)
     assert args.selection_trill_penalty == pytest.approx(1.0)
     assert not hasattr(args, "selection_roll_threshold")
@@ -154,7 +154,7 @@ def test_parse_args_with_preset_explicit_cli_overrides_win() -> None:
     assert args.arrow_weights is None
     assert args.arrow_meta_stacker_path is None
     # Non-overridden preset fields remain intact.
-    assert args.selection_stream_jump_damping == pytest.approx(0.5)
+    assert args.selection_stream_jump_damping == pytest.approx(0.0)
     assert args.selection_rate_control_bands == "cp0_hihold2"
     assert args.selection_s1_hold_prior_jump_guard == "preserve_jump_odds"
     assert args.s1_hold_end_alpha == pytest.approx(1.0)

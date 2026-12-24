@@ -74,11 +74,17 @@ class PresetsManifestTest(unittest.TestCase):
         self.assertEqual(len(fast.stage2.models), 1)
         self.assertIsNone(fast.stage2.meta_stacker_path)
         for preset in (champ, fast):
-            self.assertEqual(preset.version, "2026.12.23-intro-cp150-bpm")
+            self.assertEqual(preset.version, "2026.12.24-jump-unlock")
             self.assertEqual(preset.stage2.decoding["selection_cycle_penalty"], 1.5)
             self.assertEqual(preset.stage2.decoding["selection_fast_jack_penalty"], 0.5)
             self.assertEqual(
-                preset.stage2.decoding["selection_fast_jump_overlap_penalty"], 0.5
+                preset.stage2.decoding["selection_fast_jump_overlap_penalty"], 0.0
+            )
+            self.assertEqual(
+                preset.stage2.decoding["selection_stream_jump_damping"], 0.0
+            )
+            self.assertEqual(
+                preset.stage2.decoding["selection_note_kind_temperature"], 0.45
             )
             self.assertEqual(
                 preset.stage2.decoding["selection_fast_jack_max_ms"], 140.0
@@ -101,7 +107,7 @@ class PresetsManifestTest(unittest.TestCase):
                 preset.stage2.decoding["selection_extreme_twist_penalty"], 3.0
             )
             self.assertEqual(
-                preset.stage2.decoding["selection_s1_hold_prior_alpha"], 4.8
+                preset.stage2.decoding["selection_s1_hold_prior_alpha"], 3.5
             )
         self.assertEqual(
             fast.stage2.decoding["selection_kind_planner_logodds_beta"], 0.0

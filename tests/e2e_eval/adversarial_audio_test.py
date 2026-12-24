@@ -615,7 +615,7 @@ def test_build_preset_decoding_config_warns_non_default_and_rejects_unknown() ->
     champion = presets.load_preset("champion")
     dec = adversarial_audio_cli.build_preset_decoding_config(champion, seed=7)
     assert dec.selection_fast_jack_penalty == pytest.approx(0.5)
-    assert dec.selection_fast_jump_overlap_penalty == pytest.approx(0.5)
+    assert dec.selection_fast_jump_overlap_penalty == pytest.approx(0.0)
     assert dec.selection_fast_jack_max_ms == pytest.approx(140.0)
     assert dec.selection_trill_penalty == pytest.approx(1.0)
     custom_roll = dataclasses.replace(
