@@ -73,10 +73,27 @@ class PresetsManifestTest(unittest.TestCase):
         self.assertEqual(len(fast.stage1.models), 1)
         self.assertEqual(len(fast.stage2.models), 1)
         self.assertIsNone(fast.stage2.meta_stacker_path)
-        self.assertEqual(champ.version, "2026.12.24-s1-rescue")
+        self.assertEqual(champ.version, "2026.12.24-s2a-stems48-drumsim")
         self.assertEqual(champ.stage1.threshold, 0.505)
         self.assertEqual(fast.version, "2026.12.24-jump-unlock")
         self.assertEqual(fast.stage1.threshold, 0.5)
+        self.assertEqual(
+            champ.stage2.kind_planner_sha256,
+            "f94f7eb9e480293bda389d9dd8cb8d93a1a16b756412f6952629bf6cc1c72960",
+        )
+        self.assertEqual(
+            fast.stage2.kind_planner_sha256,
+            "e29e7890a315ff22d064859c5c901b0e4183e36479e0f303e59594e9a887b6dd",
+        )
+        self.assertEqual(
+            champ.stage2.decoding["selection_rate_control_bands"],
+            "cp0_hihold2_s2ajmp",
+        )
+        self.assertEqual(
+            champ.stage2.decoding["selection_kind_planner_jump_logodds_beta"], 0.25
+        )
+        self.assertTrue(champ.stage2.decoding["selection_drum_repeat_guard"])
+        self.assertEqual(champ.stage2.decoding["selection_drum_repeat_jack_bonus"], 0.6)
         for preset in (champ, fast):
             self.assertEqual(preset.stage2.decoding["selection_cycle_penalty"], 1.5)
             self.assertEqual(preset.stage2.decoding["selection_fast_jack_penalty"], 0.5)
@@ -93,10 +110,6 @@ class PresetsManifestTest(unittest.TestCase):
                 preset.stage2.decoding["selection_fast_jack_max_ms"], 140.0
             )
             self.assertEqual(preset.stage2.decoding["selection_trill_penalty"], 1.0)
-            self.assertEqual(
-                preset.stage2.kind_planner_sha256,
-                "e29e7890a315ff22d064859c5c901b0e4183e36479e0f303e59594e9a887b6dd",
-            )
             self.assertEqual(
                 preset.stage2.decoding["selection_kind_planner_pool_mode"], "linear"
             )
@@ -407,3 +420,22 @@ def test_get_default_presets_dir_cwd_and_repo_fallbacks(
         assert presets.get_default_presets_dir() == (
             missing_repo / "configs" / "generation"
         )
+
+
+def test_invalid_drum_repeat_guard_non_bool_raises(tmp_path: pathlib.Path) -> None:
+    bad_file = tmp_path / "bad_drg.json"
+    bad_file.write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "stage1": {"models": [{"path": "a.pt"}]},
+                "stage2": {
+                    "models": [{"path": "b.pt"}],
+                    "decoding": {"selection_drum_repeat_guard": "false"},
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="selection_drum_repeat_guard must be a bool"):
+        presets.load_preset(bad_file)

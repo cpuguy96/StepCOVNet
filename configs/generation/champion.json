@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
   "name": "champion",
-  "version": "2026.12.24-s1-rescue",
-  "description": "EXP-20261224-02 Stage-1 disallowed-slot rescue folding, two-sided mid-intro gap bridging, periodic pre-start beep rescue, and density-neutral threshold=0.505 on top of 2026.12.24-jump-unlock (AllPAD 0.9149 [+2.8b], ID MG 0.9159 [+3.5b], OOD Cute 0.9132, OOD Sweet3 0.9188, Blind MG OOD 0.8858; 5-suite mean 0.9097 [-0.35b parity], ev50 +5.6b, K4 +2.8b, JF1 +104.9b, Vocaloid intro_ev20 +230.1b, Viol=0).",
+  "version": "2026.12.24-s2a-stems48-drumsim",
+  "description": "EXP-20261225-01 Stage-1 short-gap/leading-edge/sibling-intro rescue, stems48 Stage-2A (s1grid) jump-only log-odds (beta=0.25) + adaptive jump rate-control (cp0_hihold2_s2ajmp), 3-model drum_local_sim Stage-2 upgrade (Slots 0+1+4, 5-fold OOF NLL 0.724145 [-22.6b]), and drum-repeat jack guard (bonus=0.6) (AllPAD 0.91503 [+1.7b], ID MG 0.91565, OOD Cute 0.91255, OOD Sweet3 0.91808, Blind MG OOD 0.88501, Vocaloid 0.82125; 6-suite JF1 +233.9b, HF1 +32.0b, Style +19.6b, ev50 +0.6b, Viol=0, 6/6 PASS).",
   "stage1": {
     "models": [
       {
@@ -74,14 +74,14 @@
   "stage2": {
     "models": [
       {
-        "path": "models/release/stage2/k4_itgpt_muq_512d12l_cross4_hdur_clean_kd_multigenre_tpu/best_ema.pt",
+        "path": "models/release/stage2/k4_itgpt_muq_512d12l_cross4_hdur_drum_local_sim_clean_kd_multigenre_tpu/best_ema.pt",
         "weight": 0.207,
-        "sha256": "2130bcdcba33f7debe356044529809e589a00804c7ef2bb46dbcd1481121cd03"
+        "sha256": "7fb40668b42cd9f9b726ac502048f65d82d6f39bb2bf8f71d40ab6d56d6aa884"
       },
       {
-        "path": "models/release/stage2/k4_deltanet_muq_512d12l_hdur_clean_kd_multigenre_l4/best_ema.pt",
+        "path": "models/release/stage2/k4_deltanet_muq_512d12l_hdur_drum_local_sim_clean_kd_multigenre_l4/best_ema.pt",
         "weight": 0.195,
-        "sha256": "4925a8be290ad82eb70dc89ebf533bf129b72b8045b70ab64b1957395e2b3a17"
+        "sha256": "fbc14689659d80f1ae388cdf6b57deeb75eddaefe7d689fd1c528570453c43b7"
       },
       {
         "path": "models/release/stage2/k4_gla_cross4_muq_512d12l_hdur_clean_octave_multigenre_tpu/best_ema.pt",
@@ -94,9 +94,9 @@
         "sha256": "13022bb73d21efaf3d3f7deb0049d25b99502e4fe504197660961611a84db2e9"
       },
       {
-        "path": "models/release/stage2/k4_itgpt_muq_512d12l_cross4_hdur_clean_octave_multigenre_tpu/best_ema.pt",
+        "path": "models/release/stage2/k4_itgpt_muq_512d12l_cross4_hdur_drum_local_sim_clean_octave_multigenre_tpu/best_ema.pt",
         "weight": 0.1028,
-        "sha256": "b92512c5bd63be1f0c59a7a4cfd40d73d91afbc1d319d5ec56ee641ca22f8584"
+        "sha256": "f0c94d38885484bc5d307109290fcea87a90384c8d42be2cf52a24384e82cb84"
       },
       {
         "path": "models/release/stage2/k4_itgpt_muq_512d12l_cross4_hdur_s123_clean_octave_multigenre_tpu/best_ema.pt",
@@ -115,7 +115,7 @@
       }
     ],
     "blend_mode": "probs",
-    "meta_stacker_path": "models/release/meta/meta_stacker_mg_clean_kindcal_s1jit15_ss15_nll.pt",
+    "meta_stacker_path": "models/release/meta/meta_stacker_mg_clean_drumsim3m_kindcal_s1jit15_ss15_nll.pt",
     "decoding": {
       "s1_hold_end_alpha": 1.0,
       "s1_hold_end_center": 0.85,
@@ -123,6 +123,8 @@
       "selection_crossover_penalty": 0.0,
       "selection_cycle_penalty": 1.5,
       "selection_doublestep_penalty": 3.0,
+      "selection_drum_repeat_guard": true,
+      "selection_drum_repeat_jack_bonus": 0.6,
       "selection_extreme_twist_penalty": 3.0,
       "selection_fast_jack_max_ms": 140.0,
       "selection_fast_jack_penalty": 0.5,
@@ -134,9 +136,10 @@
       "selection_hold_lookahead": 0,
       "selection_hold_lookahead_diverse_hold_states": false,
       "selection_hold_lookahead_margin": 0.0,
+      "selection_kind_planner_jump_logodds_beta": 0.25,
       "selection_kind_planner_keep_s1_priors": true,
       "selection_kind_planner_logodds_beta": 0.15,
-      "selection_kind_planner_path": "models/release/stage2a/stage2a_bi_conformer_muq_s42/best_ema.pt",
+      "selection_kind_planner_path": "models/release/stage2a/stage2a_bi_conformer_muq_stems48_s1grid_s42/best_ema.pt",
       "selection_kind_planner_pool_mode": "linear",
       "selection_kind_planner_pool_weight": 0.5,
       "selection_kind_preserving_top_p": true,
@@ -144,7 +147,7 @@
       "selection_mbr_mode": "mbr",
       "selection_note_kind_temperature": 0.45,
       "selection_rate_control": true,
-      "selection_rate_control_bands": "cp0_hihold2",
+      "selection_rate_control_bands": "cp0_hihold2_s2ajmp",
       "selection_rep_penalty": 1.07,
       "selection_roll_threshold": 0.5,
       "selection_s1_hold_prior_alpha": 3.5,
@@ -160,7 +163,7 @@
       "selection_temperature": 1.0,
       "selection_top_p": 0.95
     },
-    "kind_planner_sha256": "e29e7890a315ff22d064859c5c901b0e4183e36479e0f303e59594e9a887b6dd",
-    "meta_stacker_sha256": "9d934bcf02b4fef743c20fbf4df8da21b6c4513084afbc1cbbfe9c2e7da68ed5"
+    "kind_planner_sha256": "f94f7eb9e480293bda389d9dd8cb8d93a1a16b756412f6952629bf6cc1c72960",
+    "meta_stacker_sha256": "c4285722bd3126dd7bacaa51a4089046c864fb4a62e85d7b0f5f52c2400587be"
   }
 }

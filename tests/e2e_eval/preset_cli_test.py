@@ -72,11 +72,11 @@ def test_parse_args_with_preset_champion_populates_defaults(
     assert args.arrow_blend_mode == "probs"
     assert args.arrow_meta_stacker_path is not None
     assert args.arrow_meta_stacker_path.endswith(
-        "meta_stacker_mg_clean_kindcal_s1jit15_ss15_nll.pt"
+        "meta_stacker_mg_clean_drumsim3m_kindcal_s1jit15_ss15_nll.pt"
     )
     assert args.selection_note_kind_temperature == pytest.approx(0.45)
     assert args.selection_stream_jump_damping == pytest.approx(0.0)
-    assert args.selection_rate_control_bands == "cp0_hihold2"
+    assert args.selection_rate_control_bands == "cp0_hihold2_s2ajmp"
     assert args.selection_s1_hold_prior_jump_guard == "preserve_jump_odds"
     assert args.selection_s1_hold_prior_alpha == pytest.approx(3.5)
     assert args.selection_s1_hold_prior_center == pytest.approx(0.48)
@@ -84,12 +84,15 @@ def test_parse_args_with_preset_champion_populates_defaults(
     assert args.s1_hold_end_center == pytest.approx(0.85)
     assert args.selection_kind_planner_path is not None
     assert args.selection_kind_planner_path.endswith(
-        "stage2a_bi_conformer_muq_s42/best_ema.pt"
+        "stage2a_bi_conformer_muq_stems48_s1grid_s42/best_ema.pt"
     )
     assert args.selection_kind_planner_pool_mode == "linear"
     assert args.selection_kind_planner_pool_weight == pytest.approx(0.5)
     assert args.selection_kind_planner_logodds_beta == pytest.approx(0.15)
+    assert args.selection_kind_planner_jump_logodds_beta == pytest.approx(0.25)
     assert args.selection_kind_planner_keep_s1_priors is True
+    assert args.selection_drum_repeat_guard is True
+    assert args.selection_drum_repeat_jack_bonus == pytest.approx(0.6)
     assert args.selection_extreme_twist_penalty == pytest.approx(3.0)
     assert args.selection_doublestep_penalty == pytest.approx(3.0)
     assert args.selection_rep_penalty == pytest.approx(1.07)
@@ -155,7 +158,10 @@ def test_parse_args_with_preset_explicit_cli_overrides_win() -> None:
     assert args.arrow_meta_stacker_path is None
     # Non-overridden preset fields remain intact.
     assert args.selection_stream_jump_damping == pytest.approx(0.0)
-    assert args.selection_rate_control_bands == "cp0_hihold2"
+    assert args.selection_rate_control_bands == "cp0_hihold2_s2ajmp"
+    assert args.selection_kind_planner_jump_logodds_beta == pytest.approx(0.25)
+    assert args.selection_drum_repeat_guard is True
+    assert args.selection_drum_repeat_jack_bonus == pytest.approx(0.6)
     assert args.selection_s1_hold_prior_jump_guard == "preserve_jump_odds"
     assert args.s1_hold_end_alpha == pytest.approx(1.0)
     assert args.s1_hold_end_center == pytest.approx(0.85)

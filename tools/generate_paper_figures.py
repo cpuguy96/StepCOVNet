@@ -33,7 +33,7 @@ from tools.paper_figures_plots import (
     save_fig,
 )
 
-CHAMPION_VERSION = "2026.12.24-s1-rescue"
+CHAMPION_VERSION = "2026.12.24-s2a-stems48-drumsim"
 
 FIGURE_STEMS = (
     "F1_pipeline",
