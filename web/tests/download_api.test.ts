@@ -91,7 +91,7 @@ describe("Direct latest-release desktop download endpoint (/api/download/[platfo
   });
 
   it("falls back seamlessly to the nightly release when stable latest is not published yet", async () => {
-    const zipBytes = new Uint8Array([0x50, 0x4b, 0x03, 0x04, 9, 9]);
+    const dmgBytes = new Uint8Array([0x00, 0x01, 0x02, 0x03, 9, 9]);
     const calls: string[] = [];
     vi.stubGlobal(
       "fetch",
@@ -100,18 +100,19 @@ describe("Direct latest-release desktop download endpoint (/api/download/[platfo
         if (url.includes("/releases/download/latest/")) {
           return new Response("Not Found", { status: 404 });
         }
-        return new Response(zipBytes, { status: 200 });
+        return new Response(dmgBytes, { status: 200 });
       }),
     );
 
     const res = await onRequestGet(makeCtx("macos"));
     expect(res.status).toBe(200);
     expect(calls).toEqual([
-      "https://github.com/cpuguy96/StepCOVNet/releases/download/latest/StepCOVNet-Portable-macos-arm64.zip",
-      "https://github.com/cpuguy96/StepCOVNet/releases/download/nightly/StepCOVNet-Portable-nightly-macos-arm64.zip",
+      "https://github.com/cpuguy96/StepCOVNet/releases/download/latest/StepCOVNet-macos-arm64.dmg",
+      "https://github.com/cpuguy96/StepCOVNet/releases/download/nightly/StepCOVNet-nightly-macos-arm64.dmg",
     ]);
+    expect(res.headers.get("Content-Type")).toBe("application/x-apple-diskimage");
     expect(res.headers.get("Content-Disposition")).toBe(
-      'attachment; filename="StepCOVNet-Portable-nightly-macos-arm64.zip"',
+      'attachment; filename="StepCOVNet-nightly-macos-arm64.dmg"',
     );
     expect(res.headers.get("X-StepCOVNet-Channel")).toBe("nightly");
   });
@@ -123,16 +124,17 @@ describe("Direct latest-release desktop download endpoint (/api/download/[platfo
         expect(init?.method).toBe("HEAD");
         return new Response(null, {
           status: 200,
-          headers: { "Content-Length": "15728640" },
+          headers: { "Content-Length": "26214400" },
         });
       }),
     );
 
     const headRes = await onRequestHead(makeCtx("linux", { method: "HEAD" }));
     expect(headRes.status).toBe(200);
-    expect(headRes.headers.get("Content-Length")).toBe("15728640");
+    expect(headRes.headers.get("Content-Length")).toBe("26214400");
+    expect(headRes.headers.get("Content-Type")).toBe("application/x-executable");
     expect(headRes.headers.get("Content-Disposition")).toBe(
-      'attachment; filename="StepCOVNet-Portable-linux-x64.zip"',
+      'attachment; filename="StepCOVNet-linux-x64.AppImage"',
     );
 
     const badPlat = await onRequestGet(makeCtx("solaris"));
@@ -181,5 +183,38 @@ describe("Direct latest-release desktop download endpoint (/api/download/[platfo
     expect(htmlRes.headers.get("Content-Type")).toContain("text/html");
     const html = await htmlRes.text();
     expect(html).toContain('href="/download"');
+  });
+
+  it("handles ?channel=nightly, upstream 502 errors, and network failure fallback", async () => {
+    const calls: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) => {
+        calls.push(url);
+        if (calls.length === 1) {
+          throw new Error("network timeout");
+        }
+        return new Response(new Uint8Array([0x7f, 0x45, 0x4c, 0x46]), {
+          status: 200,
+        });
+      }),
+    );
+
+    const res = await onRequestGet(
+      makeCtx("linux", { query: "channel=NIGHTLY&format=ZIP" }),
+    );
+    expect(res.status).toBe(200);
+    expect(calls).toEqual([
+      "https://github.com/cpuguy96/StepCOVNet/releases/download/nightly/StepCOVNet-Portable-nightly-linux-x64.zip",
+      "https://github.com/cpuguy96/StepCOVNet/releases/download/latest/StepCOVNet-Portable-linux-x64.zip",
+    ]);
+    expect(res.headers.get("X-StepCOVNet-Channel")).toBe("latest");
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response("Bad Gateway", { status: 500 })),
+    );
+    const errRes = await onRequestGet(makeCtx("windows"));
+    expect(errRes.status).toBe(502);
   });
 });

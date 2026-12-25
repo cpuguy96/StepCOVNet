@@ -43,13 +43,13 @@ afterEach(() => {
 
 describe("Cloudflare Worker entrypoint (src/worker.ts)", () => {
   it("routes GET/HEAD /api/download/:platform (incl. trailing slash & case) and guards methods", async () => {
-    const zipBytes = new Uint8Array([0x50, 0x4b, 0x03, 0x04]);
+    const exeBytes = new Uint8Array([0x4d, 0x5a, 0x90, 0x00]);
     vi.stubGlobal(
       "fetch",
       vi.fn(async (_url: string, init?: RequestInit) =>
-        new Response(init?.method === "HEAD" ? null : zipBytes, {
+        new Response(init?.method === "HEAD" ? null : exeBytes, {
           status: 200,
-          headers: { "Content-Length": String(zipBytes.byteLength) },
+          headers: { "Content-Length": String(exeBytes.byteLength) },
         }),
       ),
     );

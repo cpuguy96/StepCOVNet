@@ -5,6 +5,8 @@ export interface DownloadEnv {
 const DEFAULT_REPO = "cpuguy96/StepCOVNet";
 const UPSTREAM_TIMEOUT_MS = 25_000;
 const MIME_EXE = "application/vnd.microsoft.portable-executable";
+const MIME_DMG = "application/x-apple-diskimage";
+const MIME_APPIMAGE = "application/x-executable";
 const MIME_ZIP = "application/zip";
 
 interface AssetVariant {
@@ -41,6 +43,11 @@ const PLATFORMS = new Map<string, PlatformSpec>([
     {
       bundleId: "macos-arm64",
       primary: {
+        stableAsset: "StepCOVNet-macos-arm64.dmg",
+        nightlyAsset: "StepCOVNet-nightly-macos-arm64.dmg",
+        contentType: MIME_DMG,
+      },
+      portableZip: {
         stableAsset: "StepCOVNet-Portable-macos-arm64.zip",
         nightlyAsset: "StepCOVNet-Portable-nightly-macos-arm64.zip",
         contentType: MIME_ZIP,
@@ -52,6 +59,11 @@ const PLATFORMS = new Map<string, PlatformSpec>([
     {
       bundleId: "linux-x64",
       primary: {
+        stableAsset: "StepCOVNet-linux-x64.AppImage",
+        nightlyAsset: "StepCOVNet-nightly-linux-x64.AppImage",
+        contentType: MIME_APPIMAGE,
+      },
+      portableZip: {
         stableAsset: "StepCOVNet-Portable-linux-x64.zip",
         nightlyAsset: "StepCOVNet-Portable-nightly-linux-x64.zip",
         contentType: MIME_ZIP,
@@ -195,8 +207,8 @@ async function handleDownload(
   }
 
   const reqUrl = new URL(request.url);
-  const channelParam = reqUrl.searchParams.get("channel");
-  const formatParam = reqUrl.searchParams.get("format");
+  const channelParam = reqUrl.searchParams.get("channel")?.trim().toLowerCase() ?? null;
+  const formatParam = reqUrl.searchParams.get("format")?.trim().toLowerCase() ?? null;
   const candidates = buildCandidates(repo, spec, channelParam, formatParam);
   const method = request.method === "HEAD" ? "HEAD" : "GET";
 
