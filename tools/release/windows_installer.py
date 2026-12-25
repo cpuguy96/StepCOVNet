@@ -5,7 +5,6 @@ from __future__ import annotations
 import argparse
 import collections.abc
 import dataclasses
-import hashlib
 import os
 import pathlib
 import re
@@ -14,15 +13,17 @@ import subprocess
 import tempfile
 import urllib.parse
 
-from tools.release import portable_templates
+from tools.release import portable_templates, windows_signing
 
-_HASH_CHUNK_BYTES: int = 1024 * 1024
 _MAKENSIS_TIMEOUT_SEC: float = 300.0
 _SIGN_TIMEOUT_SEC: float = 120.0
-_PE_MAGIC: bytes = b"MZ"
+_PE_MAGIC: bytes = windows_signing.PE_MAGIC
 _VERSION_DIGITS_RE = re.compile(r"\d+")
 DEFAULT_TIMESTAMP_URL: str = "https://timestamp.digicert.com"
 SIGN_CERT_PASSWORD_ENV_VAR: str = "STEPCOVNET_SIGN_CERT_PASSWORD"
+
+has_authenticode_signature = windows_signing.has_authenticode_signature
+write_installer_sha256 = windows_signing.write_installer_sha256
 
 
 @dataclasses.dataclass(frozen=True)
@@ -65,14 +66,6 @@ def _escape_nsis_str(value: str) -> str:
         .replace("\r", "")
         .replace("\n", "")
     )
-
-
-def _compute_sha256(path: pathlib.Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        while chunk := handle.read(_HASH_CHUNK_BYTES):
-            digest.update(chunk)
-    return digest.hexdigest()
 
 
 def render_windows_exe_launcher_nsi(
@@ -550,6 +543,91 @@ def sign_windows_executable(
         shutil.copy2(signed_out, target)
 
 
+def build_windows_launcher(
+    *,
+    output_dir: pathlib.Path,
+    version: str,
+    stamp_id: str,
+    icon_path: pathlib.Path | None = None,
+    makensis_bin: str | None = None,
+    sign_cert_path: pathlib.Path | None = None,
+    sign_cert_password: str = "",
+    timestamp_url: str = DEFAULT_TIMESTAMP_URL,
+    sign_tool_bin: str | None = None,
+) -> pathlib.Path:
+    """Compile the standalone ``StepCOVNet.exe`` native launcher stub.
+
+    Supports two-stage external signing workflows (e.g., SignPath Foundation)
+    where ``StepCOVNet.exe`` is signed before being packed into the NSIS setup
+    installer via ``build_windows_installer(..., prebuilt_launcher_exe=...)``.
+
+    Args:
+        output_dir: Destination directory for ``StepCOVNet.exe``.
+        version: Package version string.
+        stamp_id: Deterministic bundle stamp string verified by ``StepCOVNet.exe``.
+        icon_path: Optional ``.ico`` file embedded in ``StepCOVNet.exe``.
+        makensis_bin: Optional explicit path to the ``makensis`` executable.
+        sign_cert_path: Optional PKCS#12 ``.pfx`` certificate for local signing.
+        sign_cert_password: Password for ``sign_cert_path``.
+        timestamp_url: HTTPS RFC3161 timestamp server URL when signing.
+        sign_tool_bin: Optional explicit path to ``osslsigncode`` or ``signtool``.
+
+    Returns:
+        Path to the compiled ``StepCOVNet.exe``.
+
+    Raises:
+        FileNotFoundError: If ``icon_path`` or ``makensis`` is missing.
+        RuntimeError: If ``makensis`` or signing fails or produces an invalid binary.
+    """
+    resolved_icon: pathlib.Path | None = None
+    if icon_path is not None:
+        cand_icon = icon_path.resolve()
+        if not cand_icon.is_file():
+            raise FileNotFoundError(f"Icon file not found: {cand_icon}")
+        resolved_icon = cand_icon
+
+    makensis_exe = makensis_bin or shutil.which("makensis")
+    if not makensis_exe:
+        raise FileNotFoundError(
+            "makensis (NSIS) not found on PATH. Install NSIS (`apt-get install nsis` "
+            "on Linux or `choco install nsis` on Windows) to build the .exe installer."
+        )
+
+    safe_ver = portable_templates.validate_template_token(version, field_name="version")
+    safe_stamp = portable_templates.validate_template_token(
+        stamp_id, field_name="stamp_id"
+    )
+    out_dir = output_dir.resolve()
+    out_dir.mkdir(parents=True, exist_ok=True)
+    launcher_exe = out_dir / "StepCOVNet.exe"
+
+    with tempfile.TemporaryDirectory(prefix="stepcovnet_nsis_launcher_") as tmp:
+        launcher_nsi = pathlib.Path(tmp) / "launcher.nsi"
+        launcher_nsi.write_text(
+            render_windows_exe_launcher_nsi(
+                version=safe_ver,
+                stamp_id=safe_stamp,
+                output_exe=launcher_exe,
+                icon_path=resolved_icon,
+            ),
+            encoding="utf-8",
+        )
+        _run_makensis(makensis_exe, launcher_nsi)
+
+    if not launcher_exe.is_file() or launcher_exe.read_bytes()[:2] != _PE_MAGIC:
+        raise RuntimeError(f"Expected valid Win32 PE launcher at {launcher_exe}")
+    if sign_cert_path is not None:
+        sign_windows_executable(
+            launcher_exe,
+            cert_path=sign_cert_path,
+            cert_password=sign_cert_password,
+            timestamp_url=timestamp_url,
+            sign_tool_bin=sign_tool_bin,
+            app_name="StepCOVNet",
+        )
+    return launcher_exe
+
+
 def build_windows_installer(
     *,
     staging_dir: pathlib.Path,
@@ -562,13 +640,15 @@ def build_windows_installer(
     sign_cert_password: str = "",
     timestamp_url: str = DEFAULT_TIMESTAMP_URL,
     sign_tool_bin: str | None = None,
+    prebuilt_launcher_exe: pathlib.Path | None = None,
 ) -> WindowsInstallerResult:
     """Compile ``StepCOVNet-Setup-<version>-windows-x64.exe`` from a staged bundle.
 
-    Copies ``staging_dir`` into an isolated temporary workspace, compiles (and
-    optionally Authenticode-signs) the native ``StepCOVNet.exe`` launcher stub
-    inside it, then builds (and optionally signs) the compressed NSIS Modern UI 2
-    installer ``.exe`` and companion ``.exe.sha256`` into ``output_dir``.
+    Copies ``staging_dir`` into an isolated temporary workspace, compiles (or
+    copies ``prebuilt_launcher_exe`` for) the native ``StepCOVNet.exe`` launcher
+    stub inside it, then builds (and optionally signs) the compressed NSIS
+    Modern UI 2 installer ``.exe`` and companion ``.exe.sha256`` into
+    ``output_dir``.
 
     Args:
         staging_dir: Unpacked Windows portable bundle directory.
@@ -581,13 +661,15 @@ def build_windows_installer(
         sign_cert_password: Password for ``sign_cert_path``.
         timestamp_url: HTTPS RFC3161 timestamp server URL when signing.
         sign_tool_bin: Optional explicit path to ``osslsigncode`` or ``signtool``.
+        prebuilt_launcher_exe: Optional pre-built (e.g. externally signed)
+            ``StepCOVNet.exe`` binary to pack instead of compiling a new one.
 
     Returns:
         :class:`WindowsInstallerResult` with installer path, SHA-256, and size.
 
     Raises:
-        FileNotFoundError: If ``staging_dir``, ``icon_path``, ``makensis``, or
-            the signing certificate/tool is missing.
+        FileNotFoundError: If ``staging_dir``, ``icon_path``, ``makensis``,
+            ``prebuilt_launcher_exe``, or the signing certificate/tool is missing.
         RuntimeError: If ``makensis`` or signing fails or produces an invalid executable.
     """
     src_dir = staging_dir.resolve()
@@ -600,6 +682,15 @@ def build_windows_installer(
         if not cand_icon.is_file():
             raise FileNotFoundError(f"Icon file not found: {cand_icon}")
         resolved_icon = cand_icon
+
+    resolved_prebuilt: pathlib.Path | None = None
+    if prebuilt_launcher_exe is not None:
+        cand_launcher = prebuilt_launcher_exe.resolve()
+        if not cand_launcher.is_file():
+            raise FileNotFoundError(f"Prebuilt launcher not found: {cand_launcher}")
+        if cand_launcher.read_bytes()[:2] != _PE_MAGIC:
+            raise RuntimeError(f"Expected valid Win32 PE launcher at {cand_launcher}")
+        resolved_prebuilt = cand_launcher
 
     makensis_exe = makensis_bin or shutil.which("makensis")
     if not makensis_exe:
@@ -621,28 +712,19 @@ def build_windows_installer(
         payload_dir = tmp_p / "payload"
         shutil.copytree(src_dir, payload_dir)
 
-        launcher_exe = payload_dir / "StepCOVNet.exe"
-        launcher_nsi = tmp_p / "launcher.nsi"
-        launcher_nsi.write_text(
-            render_windows_exe_launcher_nsi(
+        if resolved_prebuilt is not None:
+            shutil.copy2(resolved_prebuilt, payload_dir / "StepCOVNet.exe")
+        else:
+            build_windows_launcher(
+                output_dir=payload_dir,
                 version=safe_ver,
                 stamp_id=safe_stamp,
-                output_exe=launcher_exe,
                 icon_path=resolved_icon,
-            ),
-            encoding="utf-8",
-        )
-        _run_makensis(makensis_exe, launcher_nsi)
-        if not launcher_exe.is_file() or launcher_exe.read_bytes()[:2] != _PE_MAGIC:
-            raise RuntimeError(f"Expected valid Win32 PE launcher at {launcher_exe}")
-        if sign_cert_path is not None:
-            sign_windows_executable(
-                launcher_exe,
-                cert_path=sign_cert_path,
-                cert_password=sign_cert_password,
+                makensis_bin=makensis_exe,
+                sign_cert_path=sign_cert_path,
+                sign_cert_password=sign_cert_password,
                 timestamp_url=timestamp_url,
                 sign_tool_bin=sign_tool_bin,
-                app_name="StepCOVNet",
             )
 
         setup_nsi = tmp_p / "setup.nsi"
@@ -670,9 +752,7 @@ def build_windows_installer(
             app_name=f"StepCOVNet Setup {safe_ver}",
         )
 
-    digest = _compute_sha256(installer_path)
-    sha256_path = installer_path.with_suffix(".exe.sha256")
-    sha256_path.write_text(f"{digest}  {installer_path.name}\n", encoding="utf-8")
+    sha256_path, digest = write_installer_sha256(installer_path)
     return WindowsInstallerResult(
         installer_path=installer_path,
         sha256_path=sha256_path,
@@ -692,22 +772,22 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--staging-dir",
-        required=True,
+        default=None,
         help="Path to the unpacked Windows portable bundle staging directory.",
     )
     parser.add_argument(
         "--output-dir",
-        required=True,
-        help="Output directory for StepCOVNet-Setup-<version>-windows-x64.exe.",
+        default=None,
+        help="Output directory for StepCOVNet.exe or StepCOVNet-Setup-<version>-windows-x64.exe.",
     )
     parser.add_argument(
         "--version",
-        required=True,
+        default=None,
         help="StepCOVNet version string (e.g. 2.1.0).",
     )
     parser.add_argument(
         "--stamp-id",
-        required=True,
+        default=None,
         help="Bundle stamp_id written to app/bundle_manifest.json.",
     )
     parser.add_argument(
@@ -738,13 +818,65 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="Optional explicit path to osslsigncode or signtool.",
     )
+    parser.add_argument(
+        "--launcher-only",
+        action="store_true",
+        help="Compile only StepCOVNet.exe into --output-dir (for two-stage external signing).",
+    )
+    parser.add_argument(
+        "--prebuilt-launcher",
+        default=None,
+        help="Path to a pre-built (e.g. externally signed) StepCOVNet.exe to pack into setup.",
+    )
+    parser.add_argument(
+        "--rehash-installer",
+        default=None,
+        help="Validate an existing (e.g. externally signed) setup .exe and rewrite its .sha256.",
+    )
+    parser.add_argument(
+        "--require-signed",
+        action="store_true",
+        help="With --rehash-installer, fail unless the .exe has an Authenticode signature table.",
+    )
     return parser
 
 
 def main(argv: collections.abc.Sequence[str] | None = None) -> int:
-    """CLI entrypoint for compiling the Windows ``.exe`` installer."""
+    """CLI entrypoint for compiling or hashing the Windows ``.exe`` installer."""
     parser = build_parser()
     args = parser.parse_args(list(argv) if argv is not None else None)
+
+    if args.rehash_installer:
+        target = pathlib.Path(args.rehash_installer)
+        sha_path, digest = write_installer_sha256(
+            target, require_signed=bool(args.require_signed)
+        )
+        print(
+            f"[windows_installer] Verified {target.name} "
+            f"(sha256={digest[:16]}..., file={sha_path.name})"
+        )
+        return 0
+
+    if not args.output_dir or not args.version or not args.stamp_id:
+        parser.error("--output-dir, --version, and --stamp-id are required.")
+
+    if args.launcher_only:
+        launcher = build_windows_launcher(
+            output_dir=pathlib.Path(args.output_dir),
+            version=str(args.version),
+            stamp_id=str(args.stamp_id),
+            icon_path=pathlib.Path(args.icon) if args.icon else None,
+            makensis_bin=str(args.makensis) if args.makensis else None,
+            sign_cert_path=pathlib.Path(args.sign_cert) if args.sign_cert else None,
+            sign_cert_password=os.environ.get(SIGN_CERT_PASSWORD_ENV_VAR, ""),
+            timestamp_url=str(args.timestamp_url),
+            sign_tool_bin=str(args.sign_tool) if args.sign_tool else None,
+        )
+        print(f"[windows_installer] Built launcher {launcher.name}")
+        return 0
+
+    if not args.staging_dir:
+        parser.error("--staging-dir is required unless --launcher-only is set.")
 
     result = build_windows_installer(
         staging_dir=pathlib.Path(args.staging_dir),
@@ -757,6 +889,9 @@ def main(argv: collections.abc.Sequence[str] | None = None) -> int:
         sign_cert_password=os.environ.get(SIGN_CERT_PASSWORD_ENV_VAR, ""),
         timestamp_url=str(args.timestamp_url),
         sign_tool_bin=str(args.sign_tool) if args.sign_tool else None,
+        prebuilt_launcher_exe=(
+            pathlib.Path(args.prebuilt_launcher) if args.prebuilt_launcher else None
+        ),
     )
     size_mb = result.installer_size_bytes / (1024 * 1024)
     print(
@@ -772,11 +907,14 @@ __all__ = [
     "WindowsInstallerResult",
     "build_parser",
     "build_windows_installer",
+    "build_windows_launcher",
+    "has_authenticode_signature",
     "main",
     "normalize_win32_version",
     "render_windows_exe_launcher_nsi",
     "render_windows_setup_nsi",
     "sign_windows_executable",
+    "write_installer_sha256",
 ]
 
 

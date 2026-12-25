@@ -11,6 +11,7 @@ import tempfile
 import unittest
 from unittest import mock
 
+from tests.tools.release.windows_signing_test import make_synthetic_pe
 from tools.release import portable_templates, windows_installer
 
 
@@ -588,3 +589,147 @@ class BuildWindowsInstallerTest(unittest.TestCase):
                 ["StepCOVNet.exe", "StepCOVNet-Setup-2.1.0-windows-x64.exe"],
             )
             self.assertEqual(res.installer_path.read_bytes(), b"MZsigned")
+
+    def test_two_stage_launcher_prebuilt_installer_and_rehash_cli(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_p = pathlib.Path(tmp)
+            # build_windows_launcher error paths (missing icon / missing makensis).
+            with self.assertRaises(FileNotFoundError):
+                windows_installer.build_windows_launcher(
+                    output_dir=tmp_p / "out_l",
+                    version="2.1.0",
+                    stamp_id="s1",
+                    icon_path=tmp_p / "missing.ico",
+                    makensis_bin="/usr/bin/makensis",
+                )
+            with (
+                mock.patch.object(
+                    windows_installer.shutil, "which", return_value=None, autospec=True
+                ),
+                self.assertRaisesRegex(FileNotFoundError, "makensis"),
+            ):
+                windows_installer.build_windows_launcher(
+                    output_dir=tmp_p / "out_l", version="2.1.0", stamp_id="s1"
+                )
+
+            # Two-stage CLI flow: --launcher-only -> external sign -> --prebuilt-launcher -> --rehash-installer.
+            stage_dir = tmp_p / "staged"
+            stage_dir.mkdir()
+            out_dir = tmp_p / "dist"
+            seen_nsi: list[str] = []
+            seen_payload_launcher: list[bytes] = []
+
+            def _fake_two_stage(
+                cmd: list[str], **_kw: object
+            ) -> subprocess.CompletedProcess[str]:
+                nsi_path = pathlib.Path(cmd[-1])
+                nsi_text = nsi_path.read_text(encoding="utf-8")
+                seen_nsi.append(nsi_path.name)
+                if nsi_path.name == "setup.nsi":
+                    packed_launcher = nsi_path.parent / "payload" / "StepCOVNet.exe"
+                    seen_payload_launcher.append(packed_launcher.read_bytes())
+                out_exe = _extract_outfile(nsi_text)
+                out_exe.parent.mkdir(parents=True, exist_ok=True)
+                out_exe.write_bytes(make_synthetic_pe(pe_magic=0x10B, signed=True))
+                return subprocess.CompletedProcess(
+                    args=cmd, returncode=0, stdout="ok", stderr=""
+                )
+
+            stdout = io.StringIO()
+            with (
+                mock.patch.object(
+                    windows_installer.subprocess,
+                    "run",
+                    side_effect=_fake_two_stage,
+                    autospec=True,
+                ),
+                mock.patch("sys.stdout", stdout),
+            ):
+                rc1 = windows_installer.main(
+                    [
+                        "--launcher-only",
+                        "--output-dir",
+                        str(tmp_p / "launcher_out"),
+                        "--version",
+                        "2.1.0",
+                        "--stamp-id",
+                        "2.1.0_py3.13_abc_def",
+                        "--makensis",
+                        "/usr/bin/makensis",
+                    ]
+                )
+                self.assertEqual(rc1, 0)
+                launcher_bin = tmp_p / "launcher_out" / "StepCOVNet.exe"
+                self.assertTrue(launcher_bin.is_file())
+                signed_launcher_bytes = make_synthetic_pe(pe_magic=0x10B, signed=True)
+                launcher_bin.write_bytes(signed_launcher_bytes)
+
+                rc2 = windows_installer.main(
+                    [
+                        "--staging-dir",
+                        str(stage_dir),
+                        "--output-dir",
+                        str(out_dir),
+                        "--prebuilt-launcher",
+                        str(launcher_bin),
+                        "--version",
+                        "2.1.0",
+                        "--stamp-id",
+                        "2.1.0_py3.13_abc_def",
+                        "--makensis",
+                        "/usr/bin/makensis",
+                    ]
+                )
+                self.assertEqual(rc2, 0)
+                setup_exe = out_dir / "StepCOVNet-Setup-2.1.0-windows-x64.exe"
+                rc3 = windows_installer.main(
+                    ["--rehash-installer", str(setup_exe), "--require-signed"]
+                )
+                self.assertEqual(rc3, 0)
+
+            self.assertEqual(seen_nsi, ["launcher.nsi", "setup.nsi"])
+            self.assertEqual(seen_payload_launcher, [signed_launcher_bytes])
+            self.assertIn(
+                "Verified StepCOVNet-Setup-2.1.0-windows-x64.exe", stdout.getvalue()
+            )
+
+            # prebuilt_launcher_exe validation error paths + CLI parser errors.
+            with self.assertRaises(FileNotFoundError):
+                windows_installer.build_windows_installer(
+                    staging_dir=stage_dir,
+                    output_dir=out_dir,
+                    version="2.1.0",
+                    stamp_id="s1",
+                    makensis_bin="/usr/bin/makensis",
+                    prebuilt_launcher_exe=tmp_p / "missing_launcher.exe",
+                )
+            bad_prebuilt = tmp_p / "bad_launcher.exe"
+            bad_prebuilt.write_bytes(b"NOPE")
+            with self.assertRaisesRegex(RuntimeError, "Win32 PE launcher"):
+                windows_installer.build_windows_installer(
+                    staging_dir=stage_dir,
+                    output_dir=out_dir,
+                    version="2.1.0",
+                    stamp_id="s1",
+                    makensis_bin="/usr/bin/makensis",
+                    prebuilt_launcher_exe=bad_prebuilt,
+                )
+            with (
+                mock.patch("sys.stderr", io.StringIO()),
+                self.assertRaises(SystemExit),
+            ):
+                windows_installer.main(["--launcher-only"])
+            with (
+                mock.patch("sys.stderr", io.StringIO()),
+                self.assertRaises(SystemExit),
+            ):
+                windows_installer.main(
+                    [
+                        "--output-dir",
+                        str(out_dir),
+                        "--version",
+                        "2.1.0",
+                        "--stamp-id",
+                        "s1",
+                    ]
+                )

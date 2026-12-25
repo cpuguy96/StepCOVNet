@@ -298,6 +298,8 @@ class RenderAndCliTest(unittest.TestCase):
         self.assertIn("20.00 MiB", md_stable)
         self.assertIn("`aaaaaaaaaaaa…`", md_stable)
         self.assertIn("| — |", md_stable)
+        self.assertIn("Free code signing provided by [SignPath.io]", md_stable)
+        self.assertIn("CODE_SIGNING_POLICY.md", md_stable)
         self.assertIn("#### Features", md_stable)
         self.assertIn("- **desktop:** Support &lt;T&gt; &amp; installer", md_stable)
         self.assertIn("#### Bug Fixes", md_stable)

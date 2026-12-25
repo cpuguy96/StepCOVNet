@@ -91,6 +91,7 @@ jobs:
               tools/release/build_portable_bundle.py \
               tools/release/portable_templates.py \
               tools/release/windows_installer.py \
+              tools/release/windows_signing.py \
               tools/release/unix_installers.py \
               tools/release/release_notes.py \
               scripts/build_portable_bundle.py \
@@ -117,7 +118,10 @@ jobs:
     needs: plan
     if: needs.plan.outputs.should_build == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
+    permissions:
+      contents: read
+      actions: read
     steps:
       - uses: actions/checkout@v7
 
@@ -241,7 +245,118 @@ jobs:
             --icon-png resources/icon.png \
             --tool-bin "${RUNNER_TEMP}/appimagetool"
 
+      - name: Check whether SignPath Foundation signing is configured
+        id: signpath_check
+        env:
+          SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
+          SIGNPATH_ORG_ID: ${{ secrets.SIGNPATH_ORG_ID }}
+        run: |
+          set -euo pipefail
+          if [[ -n "${SIGNPATH_API_TOKEN:-}" && -n "${SIGNPATH_ORG_ID:-}" ]]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+            echo "SignPath Foundation signing enabled for StepCOVNet.exe and StepCOVNet-Setup-*.exe"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "SignPath secrets not configured; using fallback Windows installer build."
+          fi
+
+      - name: Build unsigned StepCOVNet.exe launcher (SignPath stage 1)
+        if: steps.signpath_check.outputs.enabled == 'true'
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          read_manifest_field() {
+            python3 -c "import json, pathlib, sys; sys.stdout.write(str(json.loads(pathlib.Path(sys.argv[1]).read_text(encoding='utf-8'))[sys.argv[2]]))" "$1" "$2"
+          }
+          win_stages=(dist/StepCOVNet-Portable-*-windows-x64)
+          test "${#win_stages[@]}" -eq 1 && test -d "${win_stages[0]}"
+          win_manifest="${win_stages[0]}/app/bundle_manifest.json"
+          python3 -m tools.release.windows_installer \
+            --launcher-only \
+            --output-dir dist/signpath-launcher \
+            --version "$(read_manifest_field "$win_manifest" version)" \
+            --stamp-id "$(read_manifest_field "$win_manifest" stamp_id)" \
+            --icon resources/icon.ico
+
+      - name: Upload unsigned StepCOVNet.exe for SignPath
+        id: upload_unsigned_launcher
+        if: steps.signpath_check.outputs.enabled == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: unsigned-windows-launcher
+          path: dist/signpath-launcher/StepCOVNet.exe
+          retention-days: 1
+
+      - name: Sign StepCOVNet.exe via SignPath Foundation
+        if: steps.signpath_check.outputs.enabled == 'true'
+        uses: signpath/github-action-submit-signing-request@f6fab66967157cd0cb21458b70a4dcf0d0c273eb # v3.3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ secrets.SIGNPATH_ORG_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG || 'stepcovnet' }}
+          signing-policy-slug: ${{ (needs.plan.outputs.channel == 'nightly' && vars.SIGNPATH_NIGHTLY_POLICY_SLUG) || vars.SIGNPATH_SIGNING_POLICY_SLUG || 'release-signing' }}
+          artifact-configuration-slug: ${{ vars.SIGNPATH_ARTIFACT_CONFIGURATION_SLUG || '' }}
+          github-artifact-id: ${{ steps.upload_unsigned_launcher.outputs.artifact-id }}
+          wait-for-completion: true
+          output-artifact-directory: dist/signed-launcher
+
+      - name: Build unsigned Windows Setup installer packing signed StepCOVNet.exe (SignPath stage 2)
+        if: steps.signpath_check.outputs.enabled == 'true'
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          read_manifest_field() {
+            python3 -c "import json, pathlib, sys; sys.stdout.write(str(json.loads(pathlib.Path(sys.argv[1]).read_text(encoding='utf-8'))[sys.argv[2]]))" "$1" "$2"
+          }
+          signed_launcher="dist/signed-launcher/StepCOVNet.exe"
+          test -f "$signed_launcher"
+          python3 -c "import pathlib; from tools.release import windows_installer; assert windows_installer.has_authenticode_signature(pathlib.Path('dist/signed-launcher/StepCOVNet.exe')), 'Signed StepCOVNet.exe missing Authenticode table'"
+          win_stages=(dist/StepCOVNet-Portable-*-windows-x64)
+          test "${#win_stages[@]}" -eq 1 && test -d "${win_stages[0]}"
+          win_manifest="${win_stages[0]}/app/bundle_manifest.json"
+          python3 -m tools.release.windows_installer \
+            --staging-dir "${win_stages[0]}" \
+            --output-dir dist/signpath-installer \
+            --prebuilt-launcher "$signed_launcher" \
+            --version "$(read_manifest_field "$win_manifest" version)" \
+            --stamp-id "$(read_manifest_field "$win_manifest" stamp_id)" \
+            --icon resources/icon.ico
+
+      - name: Upload unsigned Windows Setup installer for SignPath
+        id: upload_unsigned_installer
+        if: steps.signpath_check.outputs.enabled == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: unsigned-windows-installer
+          path: dist/signpath-installer/StepCOVNet-Setup-*-windows-x64.exe
+          retention-days: 1
+
+      - name: Sign Windows Setup installer via SignPath Foundation
+        if: steps.signpath_check.outputs.enabled == 'true'
+        uses: signpath/github-action-submit-signing-request@f6fab66967157cd0cb21458b70a4dcf0d0c273eb # v3.3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ secrets.SIGNPATH_ORG_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG || 'stepcovnet' }}
+          signing-policy-slug: ${{ (needs.plan.outputs.channel == 'nightly' && vars.SIGNPATH_NIGHTLY_POLICY_SLUG) || vars.SIGNPATH_SIGNING_POLICY_SLUG || 'release-signing' }}
+          artifact-configuration-slug: ${{ vars.SIGNPATH_ARTIFACT_CONFIGURATION_SLUG || '' }}
+          github-artifact-id: ${{ steps.upload_unsigned_installer.outputs.artifact-id }}
+          wait-for-completion: true
+          output-artifact-directory: dist/signed-installer
+
+      - name: Stage and verify SignPath-signed Windows Setup installer
+        if: steps.signpath_check.outputs.enabled == 'true'
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          signed_exes=(dist/signed-installer/StepCOVNet-Setup-*-windows-x64.exe)
+          test "${#signed_exes[@]}" -eq 1
+          dst="dist/$(basename "${signed_exes[0]}")"
+          mv "${signed_exes[0]}" "$dst"
+          python3 -m tools.release.windows_installer --rehash-installer "$dst" --require-signed
+
       - name: Build Windows Setup installer (.exe)
+        if: steps.signpath_check.outputs.enabled != 'true'
         env:
           WINDOWS_SIGN_CERT_B64: ${{ secrets.WINDOWS_SIGN_CERT_B64 }}
           STEPCOVNET_SIGN_CERT_PASSWORD: ${{ secrets.WINDOWS_SIGN_CERT_PASSWORD }}
@@ -516,11 +631,17 @@ jobs:
         with:
           python-version: "3.13"
 
-      - name: Download all desktop installer and portable artifacts
+      - name: Download Windows, Linux, and portable desktop artifacts
         uses: actions/download-artifact@v8
         with:
+          name: portable-bundles
           path: raw-assets
-          merge-multiple: true
+
+      - name: Download macOS UDZO .dmg artifact
+        uses: actions/download-artifact@v8
+        with:
+          name: macos-dmg
+          path: raw-assets
 
       - name: Prepare channel release assets
         env:

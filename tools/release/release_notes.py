@@ -422,6 +422,9 @@ def render_release_notes(
             [
                 "",
                 "Full SHA-256 checksums are attached alongside each file (`.sha256`).",
+                f"Free code signing provided by [SignPath.io](https://signpath.io), "
+                f"certificate by [SignPath Foundation](https://signpath.org) "
+                f"([Code Signing Policy]({repo_url}/blob/{target_branch}/CODE_SIGNING_POLICY.md)).",
             ]
         )
 
