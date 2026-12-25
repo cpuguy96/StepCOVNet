@@ -728,7 +728,7 @@ def predict_chart_kind_priors_and_posteriors(
         muq_path = feat.resolve_muq_path(audio_path)
         if muq_path is None:
             raise FileNotFoundError(f"Missing .muq.npy for {audio_path}")
-        muq_arr: np.ndarray = np.load(muq_path, mmap_mode="r")
+        muq_arr: np.ndarray = np.load(muq_path)
     else:
         muq_arr = (
             np.asarray(song_muq, dtype=np.float32).mean(axis=1)
@@ -842,7 +842,7 @@ def predict_chart_kind_posteriors_for_gt_chart(
         muq_path = feat.resolve_muq_path(audio_path)
         if muq_path is None:
             raise FileNotFoundError(f"Missing .muq.npy for {audio_path}")
-        muq_arr: np.ndarray = np.load(muq_path, mmap_mode="r")
+        muq_arr: np.ndarray = np.load(muq_path)
     else:
         muq_arr = (
             np.asarray(song_muq, dtype=np.float32).mean(axis=1)
@@ -905,3 +905,6 @@ def predict_chart_kind_priors(
         song_muq=song_muq,
     )
     return p_hs, p_he, p_jmp
+
+
+_UNPATCHED_PREDICT_CHART_KIND = predict_chart_kind_priors_and_posteriors

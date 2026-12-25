@@ -89,3 +89,21 @@ class AggregationTest(unittest.TestCase):
         self.assertAlmostEqual(slices["lo_hs_12"]["gt_hold_start_rate"], 0.0, places=6)
         self.assertAlmostEqual(slices["hi_hs_12"]["matched_hold_f1"], 1.0, places=6)
         self.assertGreater(slices["hi_hs_12"]["e2e_score"], 0.9)
+        self.assertIn("max_unpunctuated_tap_run", summary)
+        self.assertIn("gt_viterbi_flow_cost", summary)
+        self.assertIsNone(summary["hold_sustain_db"])
+
+        # Non-None and NaN optional musicality fields aggregate cleanly.
+        recs[0]["hold_sustain_db"] = 0.8
+        recs[1]["hold_sustain_db"] = float("nan")
+        summary2 = aggregation.aggregate_mode_results(
+            recs,
+            song_chart_counts={
+                "pack/lo_song": [(8, 1.0, 4)],
+                "pack/hi_song": [(9, 1.0, 4)],
+            },
+            elapsed_sec=1.0,
+            n_songs=2,
+            seeds=(42,),
+        )
+        self.assertAlmostEqual(summary2["hold_sustain_db"], 0.8)

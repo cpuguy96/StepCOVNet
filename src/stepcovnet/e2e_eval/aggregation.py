@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import collections
+import math
 from typing import Any
 
 import numpy as np
 
 from stepcovnet.core import peak_pick
-from stepcovnet.e2e_eval import scoring
+from stepcovnet.e2e_eval import musicality_metrics, scoring
 from stepcovnet.stage2 import constants as selection_constants
 
 
@@ -57,6 +58,27 @@ def _finite_percentile_and_median(values: list[float]) -> tuple[float, float]:
 
 def _mean_rate(records: list[dict[str, Any]], key: str) -> float:
     return float(np.mean([float(r.get(key, 0.0)) for r in records])) if records else 0.0
+
+
+def _mean_optional_metric(records: list[dict[str, Any]], key: str) -> float | None:
+    """Return mean of finite non-None values for ``key``, or ``None`` if absent.
+
+    Args:
+        records: List of per-chart scoring dictionaries.
+        key: Metric field name to average.
+
+    Returns:
+        Mean float across finite non-None values, or ``None``.
+    """
+    vals: list[float] = []
+    for rec in records:
+        raw = rec.get(key)
+        if raw is None:
+            continue
+        fval = float(raw)
+        if math.isfinite(fval):
+            vals.append(fval)
+    return float(np.mean(vals)) if vals else None
 
 
 def build_subset_score_payload(
@@ -189,6 +211,14 @@ def aggregate_mode_results(
         "gt_footswitch_rate": _mean_rate(chart_records, "gt_footswitch_rate"),
         "fourgram_uniqueness": _mean_rate(chart_records, "fourgram_uniqueness"),
         "gt_fourgram_uniqueness": _mean_rate(chart_records, "gt_fourgram_uniqueness"),
+        **{
+            field: _mean_optional_metric(chart_records, field)
+            for field in musicality_metrics.MUSICALITY_METRIC_FIELDS
+        },
+        **{
+            f"gt_{field}": _mean_optional_metric(chart_records, f"gt_{field}")
+            for field in musicality_metrics.MUSICALITY_METRIC_FIELDS
+        },
         "two_panel_trill_rate": _mean_rate(chart_records, "two_panel_trill_rate"),
         "gt_two_panel_trill_rate": _mean_rate(chart_records, "gt_two_panel_trill_rate"),
         "max_two_panel_trill_rate": (

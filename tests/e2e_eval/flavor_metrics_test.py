@@ -721,7 +721,7 @@ def test_runner_sweep_fuses_fast_transition_groups_inside_superbatches(
             autospec=True,
         ),
         mock.patch.object(
-            runner.generator,
+            generator,
             "preload_selection_audio_for_song",
             return_value=preloaded,
             autospec=True,

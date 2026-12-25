@@ -649,3 +649,139 @@ def test_audit_flags_two_panel_trill_collapse(tmp_path: pathlib.Path) -> None:
     rep = chart_musical_audit.audit_simfile_path(sm_trill, with_audio=False)
     assert rep.two_panel_trill_pct == pytest.approx(100.0)
     assert any(f.startswith("two_panel_trill_collapse(") for f in rep.flags)
+
+
+def test_audit_populates_reference_free_musicality_metrics_and_pack_summary(
+    tmp_path: pathlib.Path,
+) -> None:
+    sr = 22050
+    dur = 20.0
+    t = np.arange(int(sr * dur), dtype=np.float32) / float(sr)
+    # Sustained 440 Hz tone on measures 1..3 hold spans, quiet bed elsewhere,
+    # and sharp percussive transients on jump beats.
+    y = 0.02 * np.sin(2.0 * np.pi * 220.0 * t)
+    for ts, te in ((2.0, 3.0), (4.0, 5.0), (6.0, 7.0)):
+        m = (t >= ts) & (t <= te)
+        y[m] += 0.55 * np.sin(2.0 * np.pi * 440.0 * t[m])
+    rng = np.random.default_rng(19)
+    burst = rng.standard_normal(int(0.04 * sr)).astype(np.float32) * 0.8
+    for jt in (8.0, 10.0, 12.0, 14.0):
+        i0 = int(round(jt * sr))
+        y[i0 : i0 + len(burst)] += burst
+
+    song_a = tmp_path / "song_a"
+    song_b = tmp_path / "song_b"
+    song_a.mkdir()
+    song_b.mkdir()
+    wav_a = _write_wav(song_a / "track.wav", y, sr=sr)
+    _write_wav(song_b / "track.wav", y, sr=sr)
+
+    # 120 BPM => 2s/measure, 0.5s/beat. Holds at 2..3s, 4..5s, 6..7s; jumps at 8, 10, 12, 14s.
+    measures = [
+        ["1000", "0100", "0010", "0001"],  # 0..2s
+        ["2000", "0000", "3000", "0100"],  # 2..4s (hold 2..3s)
+        ["0200", "0000", "0300", "0010"],  # 4..6s (hold 4..5s)
+        ["0020", "0000", "0030", "0001"],  # 6..8s (hold 6..7s)
+        ["1001", "0100", "0010", "0001"],  # 8..10s (jump @ 8s)
+        ["1001", "0100", "0010", "0001"],  # 10..12s (jump @ 10s)
+        ["1001", "0100", "0010", "0001"],  # 12..14s (jump @ 12s)
+        ["1001", "0100", "0010", "0001"],  # 14..16s (jump @ 14s)
+    ]
+    sm_a = _write_sm(
+        song_a / "song_a.sm",
+        bpms="0.000=120.000",
+        charts=[("Challenge", 10, measures)],
+    )
+    _write_sm(
+        song_b / "song_b.sm",
+        bpms="0.000=120.000",
+        charts=[("Challenge", 10, measures)],
+    )
+    rep_audio = chart_musical_audit.audit_simfile_path(
+        sm_a, audio_path=wav_a, with_audio=True
+    )
+    assert rep_audio.max_unpunctuated_tap_run >= 4
+    assert rep_audio.viterbi_flow_score > 0.5
+    assert rep_audio.jump_accent_lift is not None and rep_audio.jump_accent_lift > 0.5
+    assert rep_audio.hold_sustain_db is not None and rep_audio.hold_sustain_db > 3.0
+
+    rep_no_audio = chart_musical_audit.audit_simfile_path(sm_a, with_audio=False)
+    assert rep_no_audio.max_unpunctuated_tap_run == rep_audio.max_unpunctuated_tap_run
+    assert rep_no_audio.viterbi_flow_cost == pytest.approx(rep_audio.viterbi_flow_cost)
+    assert rep_no_audio.jump_accent_lift is None
+    assert rep_no_audio.hold_sustain_db is None
+
+    reps = chart_musical_audit.audit_output_dir(tmp_path, with_audio=True)
+    formatted = chart_musical_audit.format_audit_report(reps)
+    assert "musicality[" in formatted
+    assert "jump_z=" in formatted
+    assert "hold_db=" in formatted
+    assert "Pack musicality mean:" in formatted
+
+    # Verify exact parity between audit_simfile_path and scoring.score_generated_chart
+    # even when scoring receives raw sequences containing "0030" hold-end rows.
+    from stepcovnet.e2e_eval import musicality_audio, musicality_metrics, scoring
+
+    raw_rows_with_ends = [
+        (m_i * 4.0 + r_i, (m_i * 4.0 + r_i) * 0.5, row_str)
+        for m_i, meas in enumerate(measures)
+        for r_i, row_str in enumerate(meas)
+        if row_str != "0000"
+    ]
+    code_map = {"0": 0, "1": 1, "2": 2, "3": 3, "4": 2}
+    raw_codes = np.asarray(
+        [
+            sum(code_map[ch] * (4 ** (3 - c)) for c, ch in enumerate(r_str))
+            for _, _, r_str in raw_rows_with_ends
+        ],
+        dtype=np.int64,
+    )
+    raw_beats = np.asarray([b for b, _, _ in raw_rows_with_ends], dtype=np.float64)
+    raw_times = np.asarray([t_s for _, t_s, _ in raw_rows_with_ends], dtype=np.float64)
+    feats = musicality_audio.extract_audio_features_for_musicality(wav_a)
+    assert feats is not None
+    score_rec = scoring.score_generated_chart(
+        raw_times,
+        raw_codes,
+        raw_times,
+        raw_codes,
+        pred_beats=raw_beats,
+        gt_beats=raw_beats,
+        audio_features=feats,
+    )
+    for field in musicality_metrics.MUSICALITY_METRIC_FIELDS:
+        aud_val = getattr(rep_audio, field)
+        sc_val = score_rec[field]
+        if aud_val is None:
+            assert sc_val is None, field
+        else:
+            assert sc_val == pytest.approx(aud_val, rel=1e-4, abs=1e-4), field
+
+    # Verify pitch_lift and motif_lift formatting on full report summary.
+    enriched = [
+        chart_musical_audit.ChartMusicalAuditReport(
+            sm_path="a.sm",
+            song_name="song_full",
+            audio_path="a.wav",
+            bpms=((0.0, 120.0),),
+            meters=(10,),
+            audited_difficulty="Challenge",
+            n_rows=32,
+            jump_pct=5.0,
+            hold_pct=5.0,
+            triplet_count=0,
+            fast_single_jacks=0,
+            fast_single_jack_pct=0.0,
+            fast_jump_overlaps=0,
+            fast_jump_overlap_pct=0.0,
+            max_mid_gap_sec=0.5,
+            pitch_repeat_jack_lift=0.04,
+            motif_k4_lift=0.12,
+            jump_accent_lift=0.8,
+            hold_sustain_db=0.9,
+        ),
+        rep_no_audio,
+    ]
+    fmt_full = chart_musical_audit.format_audit_report(enriched)
+    assert "pitch_lift=+4.00pp" in fmt_full
+    assert "motif_lift=+12.00pp" in fmt_full

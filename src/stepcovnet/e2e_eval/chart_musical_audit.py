@@ -24,7 +24,12 @@ import numpy as np
 from stepcovnet.beat_tracking import lattice_halftime, onset_envelope
 from stepcovnet.core import sm_media_utils
 from stepcovnet.dataset_prep import simfile_parser
-from stepcovnet.e2e_eval import flavor_metrics, pack_feel_audit
+from stepcovnet.e2e_eval import (
+    flavor_metrics,
+    musicality_audio,
+    musicality_metrics,
+    pack_feel_audit,
+)
 
 __all__ = [
     "ChartMusicalAuditReport",
@@ -137,6 +142,18 @@ class ChartMusicalAuditReport:
     max_jump_drought_sec: float = 0.0
     hard_start_lag_sec: float | None = None
     repeated_percussion_crossover_runs: int = 0
+    max_unpunctuated_tap_run: int = 0
+    wandering_tap_frac: float = 0.0
+    generic_staircase_rate: float = 0.0
+    viterbi_flow_cost: float = 0.0
+    viterbi_flow_score: float = 1.0
+    same_pitch_jack_rate: float | None = None
+    diff_pitch_jack_rate: float | None = None
+    pitch_repeat_jack_lift: float | None = None
+    motif_k4_similarity: float | None = None
+    motif_k4_lift: float | None = None
+    jump_accent_lift: float | None = None
+    hold_sustain_db: float | None = None
     flags: tuple[str, ...] = ()
 
     def to_dict(self) -> dict[str, Any]:
@@ -185,11 +202,11 @@ def _parse_bpms(parsed: Any) -> list[tuple[float, float]]:
     return out
 
 
-def _extract_active_rows(
+def _extract_all_timed_rows(
     parsed: Any,
     chart: Any,
 ) -> list[tuple[float, float, str]]:
-    """Return sorted ``(beat, time_sec, arrow_row)`` for active note rows."""
+    """Return sorted ``(beat, time_sec, arrow_row)`` for all non-empty note rows."""
     timed = simfile_parser.time_chart_notes(parsed, chart)
     by_beat: collections.OrderedDict[float, list[Any]] = collections.OrderedDict()
     for tn in timed:
@@ -202,10 +219,22 @@ def _extract_active_rows(
     rows: list[tuple[float, float, str]] = []
     for beat, val in by_beat.items():
         row_str = "".join(val[1])
-        if any(ch in _ACTIVE_NOTE_CHARS for ch in row_str):
+        if any(ch in "1234" for ch in row_str):
             rows.append((beat, float(val[0]), row_str))
     rows.sort(key=lambda item: item[1])
     return rows
+
+
+def _extract_active_rows(
+    parsed: Any,
+    chart: Any,
+) -> list[tuple[float, float, str]]:
+    """Return sorted ``(beat, time_sec, arrow_row)`` for active note rows."""
+    return [
+        row
+        for row in _extract_all_timed_rows(parsed, chart)
+        if any(ch in _ACTIVE_NOTE_CHARS for ch in row[2])
+    ]
 
 
 def _band_peaks(
@@ -269,6 +298,9 @@ def _audit_audio_alignment(
     *,
     primary_bpm: float | None = None,
     min_high_energy_frac: float = DEFAULT_MIN_ISOLATED_HIGH_ENERGY_FRAC,
+    row_codes: np.ndarray,
+    note_beats: np.ndarray,
+    hold_spans: list[tuple[float, float]],
 ) -> dict[str, Any]:
     """Compute acoustic coverage, intro/outro gaps, energy correlation, and half-time.
 
@@ -280,10 +312,14 @@ def _audit_audio_alignment(
         min_high_energy_frac: Minimum ``5-11 kHz`` fraction of total STFT frame
             power required for an isolated high-band peak to be counted (filters
             sub-5% background shakers/shimmer). Must lie in ``[0.0, 1.0]``.
+        row_codes: 1D arrow codes aligned with ``note_times`` for
+            single-pass reference-free musicality metrics.
+        note_beats: 1D beat positions aligned with ``note_times``.
+        hold_spans: ``(start_sec, end_sec)`` completed hold spans.
 
     Returns:
-        Dictionary of acoustic coverage, timing gap, correlation, and half-time
-        verification statistics.
+        Dictionary of acoustic coverage, timing gap, correlation, musicality,
+        and half-time verification statistics.
 
     Raises:
         ValueError: If ``min_high_energy_frac`` is non-finite or outside ``[0, 1]``.
@@ -311,8 +347,7 @@ def _audit_audio_alignment(
     audio_dur = float(len(y)) / float(sr)
     rms = librosa.feature.rms(y=y, frame_length=2048, hop_length=hop)[0]
     rms_t = np.arange(rms.size, dtype=np.float64) * (float(hop) / float(sr))
-    rms_peak = float(np.max(rms)) if rms.size else 0.0
-    rms_db = 20.0 * np.log10(rms / (rms_peak + 1e-10) + 1e-10)
+    rms_db = musicality_audio.rms_to_db(rms)
     active = rms_t[rms_db > -25.0]
     first_snd = float(active[0]) if active.size else 0.0
     last_snd = float(active[-1]) if active.size else audio_dur
@@ -346,6 +381,7 @@ def _audit_audio_alignment(
         dtype=np.float64,
     )
     hi_mask = (freqs >= 5000.0) & (freqs <= 11000.0)
+    spec_pow: np.ndarray | None = None
     if high_iso.size > 0 and bool(np.any(hi_mask)) and min_frac > 0.0:
         spec_pow = np.asarray(spec, dtype=np.float64) ** 2
         tot_e = np.sum(spec_pow, axis=0) + 1e-10
@@ -408,6 +444,18 @@ def _audit_audio_alignment(
     else:
         energy_corr = 0.0
 
+    musicality = musicality_metrics.compute_chart_musicality_metrics(
+        row_codes,
+        note_times,
+        beats=note_beats,
+        hold_spans=hold_spans,
+        spec=spec,
+        spec_pow=spec_pow,
+        rms_db=rms_db,
+        sr=sr,
+        hop_length=hop,
+    )
+
     return {
         "kick_cov_pct": _coverage_pct(kick_t, note_times),
         "mid_cov_pct": _coverage_pct(mid_t, note_times),
@@ -438,6 +486,7 @@ def _audit_audio_alignment(
         "_freqs": freqs,
         "_sr": sr,
         "_hop": hop,
+        "musicality": musicality,
     }
 
 
@@ -475,7 +524,10 @@ def audit_simfile_path(
         ch for ch in parsed.charts if (ch.difficulty or "").lower() == target_diff
     ]
     chart = matching[0] if matching else parsed.charts[-1]
-    rows = _extract_active_rows(parsed, chart)
+    all_rows = _extract_all_timed_rows(parsed, chart)
+    rows = [r for r in all_rows if any(ch in _ACTIVE_NOTE_CHARS for ch in r[2])]
+    hold_spans = musicality_metrics.extract_hold_spans_from_rows(all_rows)
+    note_beats = np.asarray([r[0] for r in rows], dtype=np.float64)
     note_times = np.asarray([r[1] for r in rows], dtype=np.float64)
     n_rows = len(rows)
 
@@ -566,6 +618,9 @@ def audit_simfile_path(
             note_times,
             primary_bpm=primary_bpm,
             min_high_energy_frac=min_high_energy_frac,
+            row_codes=row_codes,
+            note_beats=note_beats,
+            hold_spans=hold_spans,
         )
         ht_flag = audio_stats.get("is_acoustic_halftime")
         if (
@@ -638,6 +693,13 @@ def audit_simfile_path(
         hop_length=int(audio_stats.get("_hop", 220)),
     )
     flags.extend(feel.flags)
+    mus: musicality_metrics.ChartMusicalityMetrics | None = audio_stats.get(
+        "musicality"
+    )
+    if mus is None:
+        mus = musicality_metrics.compute_chart_musicality_metrics(
+            row_codes, note_times, beats=note_beats, hold_spans=hold_spans
+        )
 
     return ChartMusicalAuditReport(
         sm_path=str(path),
@@ -669,6 +731,18 @@ def audit_simfile_path(
         max_jump_drought_sec=feel.max_jump_drought_sec,
         hard_start_lag_sec=feel.hard_start_lag_sec,
         repeated_percussion_crossover_runs=feel.repeated_percussion_crossover_runs,
+        max_unpunctuated_tap_run=mus.max_unpunctuated_tap_run,
+        wandering_tap_frac=mus.wandering_tap_frac,
+        generic_staircase_rate=mus.generic_staircase_rate,
+        viterbi_flow_cost=mus.viterbi_flow_cost,
+        viterbi_flow_score=mus.viterbi_flow_score,
+        same_pitch_jack_rate=mus.same_pitch_jack_rate,
+        diff_pitch_jack_rate=mus.diff_pitch_jack_rate,
+        pitch_repeat_jack_lift=mus.pitch_repeat_jack_lift,
+        motif_k4_similarity=mus.motif_k4_similarity,
+        motif_k4_lift=mus.motif_k4_lift,
+        jump_accent_lift=mus.jump_accent_lift,
+        hold_sustain_db=mus.hold_sustain_db,
         flags=tuple(flags),
     )
 
@@ -734,6 +808,37 @@ def audit_output_dir(
     return reports
 
 
+def _format_musicality_parts(
+    *,
+    run: float | int,
+    wander: float,
+    stair: float,
+    flow: float,
+    pitch_lift: float | None,
+    motif_lift: float | None,
+    jump_z: float | None,
+    hold_db: float | None,
+    run_fmt: str = "d",
+) -> str:
+    """Format compact musicality telemetry key-value string."""
+    run_str = f"{run:{run_fmt}}"
+    parts = [
+        f"run={run_str}",
+        f"wander={100.0 * wander:4.1f}%",
+        f"stair={100.0 * stair:4.1f}%",
+        f"flow={flow:.3f}",
+    ]
+    if pitch_lift is not None:
+        parts.append(f"pitch_lift={100.0 * pitch_lift:+.2f}pp")
+    if motif_lift is not None:
+        parts.append(f"motif_lift={100.0 * motif_lift:+.2f}pp")
+    if jump_z is not None:
+        parts.append(f"jump_z={jump_z:+.2f}")
+    if hold_db is not None:
+        parts.append(f"hold_db={hold_db:+.2f}")
+    return " ".join(parts)
+
+
 def format_audit_report(reports: list[ChartMusicalAuditReport]) -> str:
     """Format a compact human-readable report table across audited simfiles."""
     lines: list[str] = [f"Audited {len(reports)} simfile(s):"]
@@ -751,6 +856,31 @@ def format_audit_report(reports: list[ChartMusicalAuditReport]) -> str:
                 f"H_iso={rep.isolated_high_cov_pct:4.1f}%({rep.isolated_high_count})] "
                 f"energy_r={rep.energy_density_corr:.2f}"
             )
+        mus_str = _format_musicality_parts(
+            run=rep.max_unpunctuated_tap_run,
+            wander=rep.wandering_tap_frac,
+            stair=rep.generic_staircase_rate,
+            flow=rep.viterbi_flow_cost,
+            pitch_lift=rep.pitch_repeat_jack_lift,
+            motif_lift=rep.motif_k4_lift,
+            jump_z=rep.jump_accent_lift,
+            hold_db=rep.hold_sustain_db,
+        )
+        lines.append(f"      musicality[{mus_str}]")
         if rep.flags:
             lines.append(f"      FLAGS: {', '.join(rep.flags)}")
+    if len(reports) > 1:
+        mean = musicality_metrics.summarize_musicality_reports(reports)
+        agg_str = _format_musicality_parts(
+            run=float(mean["max_unpunctuated_tap_run"] or 0.0),
+            wander=float(mean["wandering_tap_frac"] or 0.0),
+            stair=float(mean["generic_staircase_rate"] or 0.0),
+            flow=float(mean["viterbi_flow_cost"] or 0.0),
+            pitch_lift=mean["pitch_repeat_jack_lift"],
+            motif_lift=mean["motif_k4_lift"],
+            jump_z=mean["jump_accent_lift"],
+            hold_db=mean["hold_sustain_db"],
+            run_fmt=".1f",
+        )
+        lines.append(f"Pack musicality mean: {agg_str}")
     return "\n".join(lines)

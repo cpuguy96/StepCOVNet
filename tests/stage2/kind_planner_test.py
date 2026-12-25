@@ -1119,3 +1119,254 @@ def test_predict_chart_kind_posteriors_and_gt_chart_all_branches(
     # Second call exercises _PLANNER_USES_STEMS48_CACHE hit.
     assert kp.kind_planner_requires_stems48(ckpt_st) is True
     assert kp.kind_planner_requires_stems48(ckpt_st) is True
+
+
+def test_predict_charts_kind_priors_and_posteriors_batched_matches_per_chart(
+    tmp_path: pathlib.Path,
+) -> None:
+    """Batched Stage-2A inference matches per-chart inference across mixed lengths & empty charts."""
+    from stepcovnet import beat_tracking
+    from stepcovnet.stage2 import kind_planner_batch as kpb
+
+    audio = tmp_path / "batch_song.ogg"
+    audio.write_bytes(b"")
+    rng = np.random.default_rng(7)
+    muq = rng.normal(0.0, 0.5, size=(400, kp.feat.MUQ_DIM)).astype(np.float16)
+    np.save(tmp_path / "batch_song.muq.npy", muq)
+
+    cfg = kp.KindPlannerConfig(d_model=32, n_heads=4, n_layers=2, use_stems48=False)
+    model = kp.BidirectionalNoteKindPlanner(cfg).eval()
+    ckpt = tmp_path / "batch_kp.pt"
+    torch.save(
+        {"model_cfg": dataclasses.asdict(cfg), "model_state_dict": model.state_dict()},
+        ckpt,
+    )
+    grid = beat_tracking.BeatGrid(
+        beat_times=np.arange(0.0, 4.0, 0.5, dtype=np.float64),
+        downbeat_times=np.array([0.0], dtype=np.float64),
+        bpm=120.0,
+        tracker="oracle",
+    )
+    chart_inputs = [
+        kpb.KindPlannerChartInput(
+            times_sec=np.array([0.5, 1.0, 1.5, 2.0, 2.5], dtype=np.float64),
+            beat_grid=grid,
+            audio_path=audio,
+            difficulty="challenge",
+            meter=12,
+            target_density=3.0,
+            song_muq=None,
+        ),
+        kpb.KindPlannerChartInput(
+            times_sec=np.zeros((0,), dtype=np.float64),
+            beat_grid=grid,
+            audio_path=audio,
+            difficulty="easy",
+            meter=4,
+            target_density=1.0,
+            song_muq=muq,
+        ),
+        kpb.KindPlannerChartInput(
+            times_sec=np.array([0.5, 1.5], dtype=np.float64),
+            beat_grid=grid,
+            audio_path=audio,
+            difficulty="hard",
+            meter=9,
+            target_density=2.0,
+            song_muq=np.stack([muq, muq], axis=1),
+        ),
+        kpb.KindPlannerChartInput(
+            times_sec=np.array([1.0, 2.0, 2.5], dtype=np.float64),
+            beat_grid=grid,
+            audio_path=audio,
+            difficulty="medium",
+            meter=6,
+            target_density=1.5,
+            song_muq=None,
+        ),
+    ]
+    batched = kpb.predict_charts_kind_priors_and_posteriors_batched(
+        ckpt, chart_inputs, device="cpu", batch_size=2
+    )
+    assert len(batched) == len(chart_inputs)
+    for inp, (b_hs, b_he, b_jmp, b_post) in zip(chart_inputs, batched, strict=True):
+        s_hs, s_he, s_jmp, s_post = kp.predict_chart_kind_priors_and_posteriors(
+            ckpt,
+            times_sec=inp.times_sec,
+            beat_grid=inp.beat_grid,
+            audio_path=inp.audio_path,
+            difficulty=inp.difficulty,
+            meter=inp.meter,
+            target_density=inp.target_density,
+            device="cpu",
+            song_muq=inp.song_muq,
+        )
+        np.testing.assert_allclose(b_hs, s_hs, atol=1e-5)
+        np.testing.assert_allclose(b_he, s_he, atol=1e-5)
+        np.testing.assert_allclose(b_jmp, s_jmp, atol=1e-5)
+        np.testing.assert_allclose(b_post, s_post, atol=1e-5)
+
+    # Empty list and all-empty items short-circuit without loading checkpoint.
+    from unittest import mock
+
+    with mock.patch.object(
+        kp,
+        "load_kind_planner",
+        side_effect=AssertionError("should not load"),
+        autospec=True,
+    ):
+        assert (
+            kpb.predict_charts_kind_priors_and_posteriors_batched(
+                ckpt, [], device="cpu"
+            )
+            == []
+        )
+        all_empty = kpb.predict_charts_kind_priors_and_posteriors_batched(
+            ckpt,
+            [
+                kpb.KindPlannerChartInput(
+                    times_sec=np.zeros((0,), dtype=np.float64),
+                    beat_grid=grid,
+                    audio_path=audio,
+                    difficulty="easy",
+                    meter=3,
+                    target_density=0.5,
+                )
+            ],
+            device="cpu",
+        )
+        assert len(all_empty) == 1 and all_empty[0][3].shape == (
+            0,
+            kp.STAGE2A_POSTERIOR_DIM,
+        )
+
+    # Missing .muq.npy raises FileNotFoundError when song_muq is None.
+    empty_dir = tmp_path / "empty_dir"
+    empty_dir.mkdir()
+    missing_audio = empty_dir / "no_muq.ogg"
+    missing_audio.write_bytes(b"")
+    with pytest.raises(FileNotFoundError, match=r"Missing \.muq\.npy"):
+        kpb.predict_charts_kind_priors_and_posteriors_batched(
+            ckpt,
+            [
+                kpb.KindPlannerChartInput(
+                    times_sec=np.array([0.5, 1.0], dtype=np.float64),
+                    beat_grid=grid,
+                    audio_path=missing_audio,
+                    difficulty="hard",
+                    meter=8,
+                    target_density=2.0,
+                )
+            ],
+            device="cpu",
+        )
+
+    # Causal + stems48 batched equivalence and error guards.
+    cfg_st = kp.KindPlannerConfig(
+        d_model=32,
+        n_heads=4,
+        n_layers=2,
+        use_stems48=True,
+        causal=True,
+    )
+    model_st = kp.BidirectionalNoteKindPlanner(cfg_st).eval()
+    ckpt_st = tmp_path / "batch_kp_stems_causal.pt"
+    torch.save(
+        {
+            "model_cfg": dataclasses.asdict(cfg_st),
+            "model_state_dict": model_st.state_dict(),
+        },
+        ckpt_st,
+    )
+    stems = rng.normal(0.0, 0.5, size=(len(grid.beat_times), 48, 36)).astype(np.float16)
+    st_inputs = [
+        kpb.KindPlannerChartInput(
+            times_sec=np.array([0.5, 1.0, 1.5, 2.0], dtype=np.float64),
+            beat_grid=grid,
+            audio_path=audio,
+            difficulty="challenge",
+            meter=12,
+            target_density=3.0,
+            stems48=stems,
+            song_muq=muq,
+        ),
+        kpb.KindPlannerChartInput(
+            times_sec=np.array([0.5, 1.5], dtype=np.float64),
+            beat_grid=grid,
+            audio_path=audio,
+            difficulty="hard",
+            meter=9,
+            target_density=2.0,
+            stems48=stems,
+            song_muq=muq,
+        ),
+    ]
+    batched_st = kpb.predict_charts_kind_priors_and_posteriors_batched(
+        ckpt_st, st_inputs, device="cpu", batch_size=2
+    )
+    for inp, (b_hs, b_he, b_jmp, b_post) in zip(st_inputs, batched_st, strict=True):
+        s_hs, s_he, s_jmp, s_post = kp.predict_chart_kind_priors_and_posteriors(
+            ckpt_st,
+            times_sec=inp.times_sec,
+            beat_grid=inp.beat_grid,
+            audio_path=inp.audio_path,
+            difficulty=inp.difficulty,
+            meter=inp.meter,
+            target_density=inp.target_density,
+            device="cpu",
+            stems48=inp.stems48,
+            song_muq=inp.song_muq,
+        )
+        np.testing.assert_allclose(b_hs, s_hs, atol=1e-5)
+        np.testing.assert_allclose(b_he, s_he, atol=1e-5)
+        np.testing.assert_allclose(b_jmp, s_jmp, atol=1e-5)
+        np.testing.assert_allclose(b_post, s_post, atol=1e-5)
+
+    # Error guards for stems48=None, bad shape, and n_beats mismatch.
+    with pytest.raises(ValueError, match="requires stems48"):
+        kpb.predict_charts_kind_priors_and_posteriors_batched(
+            ckpt_st,
+            [dataclasses.replace(st_inputs[0], stems48=None)],
+            device="cpu",
+        )
+    with pytest.raises(ValueError, match="Expected beat_grid-aligned stems48 shape"):
+        kpb.predict_charts_kind_priors_and_posteriors_batched(
+            ckpt_st,
+            [
+                dataclasses.replace(
+                    st_inputs[0], stems48=np.zeros((8, 12, 4), dtype=np.float16)
+                )
+            ],
+            device="cpu",
+        )
+    with pytest.raises(ValueError, match="does not match"):
+        kpb.predict_charts_kind_priors_and_posteriors_batched(
+            ckpt_st,
+            [
+                dataclasses.replace(
+                    st_inputs[0],
+                    stems48=np.zeros(
+                        (len(grid.beat_times) + 2, 48, 36), dtype=np.float16
+                    ),
+                )
+            ],
+            device="cpu",
+        )
+
+    # BeatGrid with empty beat_times skips n_beats check cleanly.
+    class _EmptyBeatTimesGrid:
+        bpm = 120.0
+        beat_times = np.zeros((0,), dtype=np.float64)
+
+        def times_to_beats(self, times: np.ndarray) -> np.ndarray:
+            return np.asarray(times, dtype=np.float64) * 2.0
+
+    res_empty_bt = kpb.predict_charts_kind_priors_and_posteriors_batched(
+        ckpt_st,
+        [dataclasses.replace(st_inputs[0], beat_grid=_EmptyBeatTimesGrid())],
+        device="cpu",
+    )
+    assert len(res_empty_bt) == 1 and res_empty_bt[0][3].shape == (
+        4,
+        kp.STAGE2A_POSTERIOR_DIM,
+    )

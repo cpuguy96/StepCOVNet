@@ -6,12 +6,18 @@ import collections.abc
 import contextlib
 import contextvars
 import dataclasses
+import pathlib
 from typing import Any
 
 import numpy as np
 
 from stepcovnet.core import peak_pick
-from stepcovnet.e2e_eval import flavor_metrics, types
+from stepcovnet.e2e_eval import (
+    flavor_metrics,
+    musicality_audio,
+    musicality_metrics,
+    types,
+)
 from stepcovnet.onset_events import matching as onset_matching
 from stepcovnet.stage2 import constants as selection_constants
 from stepcovnet.stage2 import hold_state, playability
@@ -162,6 +168,9 @@ class GroundTruthChartStats:
         gt_two_panel_trill_rate: Precomputed ``>= 6``-step 2-panel alternating trill rate.
         gt_first_beat: First ground-truth beat position when ``gt_beats`` is provided.
         gt_intro_times_sec: Ground-truth timestamps strictly before ``INTRO_MAX_BEATS``.
+        gt_beats: Sorted read-only beat positions aligned with ``gt_times_sec``.
+        gt_musicality: Precomputed reference-free musicality metrics for GT chart.
+        gt_musicality_has_audio: Whether ``gt_musicality`` was computed with audio.
     """
 
     gt_times_sec: np.ndarray
@@ -176,16 +185,39 @@ class GroundTruthChartStats:
     gt_two_panel_trill_rate: float = 0.0
     gt_first_beat: float | None = None
     gt_intro_times_sec: np.ndarray | None = None
+    gt_beats: np.ndarray | None = None
+    gt_musicality: musicality_metrics.ChartMusicalityMetrics | None = None
+    gt_musicality_has_audio: bool = False
 
 
 _ACTIVE_GT_STATS_CACHE: contextvars.ContextVar[
     dict[tuple[Any, ...], GroundTruthChartStats] | None
 ] = contextvars.ContextVar("_ACTIVE_GT_STATS_CACHE", default=None)
 
+_ACTIVE_MUSICALITY_AUDIO_CACHE: contextvars.ContextVar[
+    dict[str, musicality_audio.MusicalityAudioFeatures | None] | None
+] = contextvars.ContextVar("_ACTIVE_MUSICALITY_AUDIO_CACHE", default=None)
+
+_ACTIVE_MUSICALITY_AUDIO_CACHE_DIR: contextvars.ContextVar[pathlib.Path | None] = (
+    contextvars.ContextVar("_ACTIVE_MUSICALITY_AUDIO_CACHE_DIR", default=None)
+)
+
 
 def get_active_gt_stats_cache() -> dict[tuple[Any, ...], GroundTruthChartStats] | None:
     """Return the active scoped GT stats cache, or ``None`` outside a scope."""
     return _ACTIVE_GT_STATS_CACHE.get()
+
+
+def get_active_musicality_audio_cache() -> (
+    dict[str, musicality_audio.MusicalityAudioFeatures | None] | None
+):
+    """Return the active scoped song-level musicality audio feature cache."""
+    return _ACTIVE_MUSICALITY_AUDIO_CACHE.get()
+
+
+def get_active_musicality_audio_cache_dir() -> pathlib.Path | None:
+    """Return the active disk cache directory for song musicality audio features."""
+    return _ACTIVE_MUSICALITY_AUDIO_CACHE_DIR.get()
 
 
 @contextlib.contextmanager
@@ -201,11 +233,35 @@ def gt_stats_cache_scope() -> collections.abc.Iterator[
         _ACTIVE_GT_STATS_CACHE.reset(token)
 
 
+@contextlib.contextmanager
+def musicality_audio_cache_scope(
+    *,
+    cache_dir: str | pathlib.Path | None = None,
+) -> collections.abc.Iterator[
+    dict[str, musicality_audio.MusicalityAudioFeatures | None]
+]:
+    """Bind a per-scope song-level cache of :class:`MusicalityAudioFeatures`."""
+    eff_dir = (
+        pathlib.Path(cache_dir)
+        if cache_dir is not None
+        else _ACTIVE_MUSICALITY_AUDIO_CACHE_DIR.get()
+    )
+    cache: dict[str, musicality_audio.MusicalityAudioFeatures | None] = {}
+    token = _ACTIVE_MUSICALITY_AUDIO_CACHE.set(cache)
+    dir_token = _ACTIVE_MUSICALITY_AUDIO_CACHE_DIR.set(eff_dir)
+    try:
+        yield cache
+    finally:
+        _ACTIVE_MUSICALITY_AUDIO_CACHE_DIR.reset(dir_token)
+        _ACTIVE_MUSICALITY_AUDIO_CACHE.reset(token)
+
+
 def precompute_gt_chart_stats(
     gt_times_sec: np.ndarray,
     gt_arrow_codes: np.ndarray,
     *,
     gt_beats: np.ndarray | None = None,
+    audio_features: musicality_audio.MusicalityAudioFeatures | None = None,
 ) -> GroundTruthChartStats:
     """Precompute ground-truth chart stats once for reuse across candidates and seeds."""
     g_times = np.asarray(gt_times_sec, dtype=np.float64).reshape(-1)
@@ -223,7 +279,9 @@ def precompute_gt_chart_stats(
         raise ValueError(
             f"gt_beats ({g_beats.size}) and gt_times_sec ({g_times.size}) length mismatch"
         )
-    if g_times.size > 1 and np.any(np.diff(g_times) < 0.0):
+    if g_times.size > 1 and (
+        not bool(np.all(np.isfinite(g_times))) or bool(np.any(np.diff(g_times) < 0.0))
+    ):
         g_order = np.argsort(g_times, kind="stable")
         g_times = g_times[g_order]
         g_codes = g_codes[g_order]
@@ -249,6 +307,18 @@ def precompute_gt_chart_stats(
             gt_first_beat = float(np.min(g_beats[valid_gb]))
             gt_intro_times = g_times[valid_gb & (g_beats < INTRO_MAX_BEATS)].copy()
             gt_intro_times.setflags(write=False)
+    g_spans = musicality_metrics.extract_hold_spans_from_codes(g_codes, g_times)
+    g_mus = musicality_metrics.compute_chart_musicality_metrics(
+        g_codes,
+        g_times,
+        beats=g_beats,
+        hold_spans=g_spans,
+        audio_features=audio_features,
+    )
+    g_beats_ro: np.ndarray | None = None
+    if g_beats is not None:
+        g_beats_ro = g_beats.copy()
+        g_beats_ro.setflags(write=False)
     return GroundTruthChartStats(
         gt_times_sec=g_times,
         gt_arrow_codes=g_codes,
@@ -262,6 +332,9 @@ def precompute_gt_chart_stats(
         gt_two_panel_trill_rate=flavor_metrics.two_panel_trill_rate(g_codes),
         gt_first_beat=gt_first_beat,
         gt_intro_times_sec=gt_intro_times,
+        gt_beats=g_beats_ro,
+        gt_musicality=g_mus,
+        gt_musicality_has_audio=audio_features is not None,
     )
 
 
@@ -274,6 +347,7 @@ def score_generated_chart(
     pred_beats: np.ndarray | None = None,
     gt_beats: np.ndarray | None = None,
     gt_stats: GroundTruthChartStats | None = None,
+    audio_features: musicality_audio.MusicalityAudioFeatures | None = None,
 ) -> dict[str, Any]:
     """Score one generated chart against ground truth across timing, alignment, and playability.
 
@@ -286,6 +360,9 @@ def score_generated_chart(
         gt_beats: Optional ground-truth beat positions aligned with ``gt_times_sec``.
         gt_stats: Optional precomputed :class:`GroundTruthChartStats` to skip
             recomputing ground-truth ergonomics, choreography, and histograms.
+        audio_features: Optional precomputed song-level
+            :class:`musicality_audio.MusicalityAudioFeatures` for reference-free
+            audio-coupled musicality metrics.
 
     Returns:
         Dictionary of chart-level timing counts, matched musical alignment counts,
@@ -309,7 +386,9 @@ def score_generated_chart(
         raise ValueError(
             f"pred_beats ({p_beats_arr.size}) and pred_times_sec ({p_times.size}) length mismatch"
         )
-    if p_times.size > 1 and np.any(np.diff(p_times) < 0.0):
+    if p_times.size > 1 and (
+        not bool(np.all(np.isfinite(p_times))) or bool(np.any(np.diff(p_times) < 0.0))
+    ):
         p_order = np.argsort(p_times, kind="stable")
         p_times = p_times[p_order]
         p_codes = p_codes[p_order]
@@ -320,7 +399,10 @@ def score_generated_chart(
 
     if gt_stats is None:
         gt_stats = precompute_gt_chart_stats(
-            gt_times_sec, gt_arrow_codes, gt_beats=gt_beats
+            gt_times_sec,
+            gt_arrow_codes,
+            gt_beats=gt_beats,
+            audio_features=audio_features,
         )
     g_times = gt_stats.gt_times_sec
     g_codes = gt_stats.gt_arrow_codes
@@ -391,6 +473,29 @@ def score_generated_chart(
     p_choreo = playability.analyze_choreography(
         p_codes, beats=pred_beats, times=p_times
     )
+
+    p_spans = musicality_metrics.extract_hold_spans_from_codes(p_codes, p_times)
+    p_mus = musicality_metrics.compute_chart_musicality_metrics(
+        p_codes,
+        p_times,
+        beats=pred_beats,
+        hold_spans=p_spans,
+        audio_features=audio_features,
+    )
+    if gt_stats.gt_musicality is None or (
+        audio_features is not None and not gt_stats.gt_musicality_has_audio
+    ):
+        g_spans = musicality_metrics.extract_hold_spans_from_codes(g_codes, g_times)
+        g_mus_beats = gt_stats.gt_beats if gt_stats.gt_beats is not None else gt_beats
+        g_mus = musicality_metrics.compute_chart_musicality_metrics(
+            g_codes,
+            g_times,
+            beats=g_mus_beats,
+            hold_spans=g_spans,
+            audio_features=audio_features,
+        )
+    else:
+        g_mus = gt_stats.gt_musicality
 
     p_arrow_hist = np.bincount(
         p_codes, minlength=selection_constants.N_ARROW_CLASSES
@@ -465,6 +570,14 @@ def score_generated_chart(
         "gt_max_same_panel_streak": g_max_streak,
         "arrow_dist_match": jsd_similarity_from_counts(p_arrow_hist, g_arrow_hist),
         "note_kind_dist_match": jsd_similarity_from_counts(p_kind_hist, g_kind_hist),
+        **{
+            field: getattr(p_mus, field)
+            for field in musicality_metrics.MUSICALITY_METRIC_FIELDS
+        },
+        **{
+            f"gt_{field}": getattr(g_mus, field)
+            for field in musicality_metrics.MUSICALITY_METRIC_FIELDS
+        },
         "pred_arrow_hist": p_arrow_hist,
         "gt_arrow_hist": g_arrow_hist,
         "pred_kind_hist": p_kind_hist,
@@ -638,10 +751,13 @@ __all__ = [
     "compute_pack_monotonicity",
     "delta_beats_prev",
     "get_active_gt_stats_cache",
+    "get_active_musicality_audio_cache",
+    "get_active_musicality_audio_cache_dir",
     "gt_stats_cache_scope",
     "jsd_similarity_from_counts",
     "match_times_pair",
     "max_same_panel_streak",
+    "musicality_audio_cache_scope",
     "precompute_gt_chart_stats",
     "score_generated_chart",
 ]
