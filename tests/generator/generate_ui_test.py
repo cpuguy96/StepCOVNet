@@ -748,6 +748,58 @@ class PortablePresetSelectionAndMainTest(unittest.TestCase):
         self.assertIsNotNone(observed_streams[0])
         generate_ui._close_stdout_stderr_fallbacks()
 
+    def test_apply_window_icon_sets_png_and_ico_and_suppresses_tk_errors(self):
+        class _FakeRoot:
+            def __init__(self, fail: bool = False) -> None:
+                self.fail = fail
+                self.ico_calls: list[str] = []
+                self.photo_calls: list[tuple[bool, object]] = []
+
+            def iconbitmap(self, *, default: str) -> None:
+                if self.fail:
+                    raise generate_ui.tk.TclError("bad ico")
+                self.ico_calls.append(default)
+
+            def iconphoto(self, default: bool, photo: object) -> None:
+                if self.fail:
+                    raise generate_ui.tk.TclError("bad png")
+                self.photo_calls.append((default, photo))
+
+        fake_app = generate_ui._GeneratorApp.__new__(generate_ui._GeneratorApp)
+        fake_app._icon_photo = None
+        ok_root = _FakeRoot(fail=False)
+        sentinel_photo = object()
+        with (
+            mock.patch.object(generate_ui.sys, "platform", "win32"),
+            mock.patch.object(
+                generate_ui.tk,
+                "PhotoImage",
+                return_value=sentinel_photo,
+                autospec=True,
+            ),
+        ):
+            fake_app._apply_window_icon(ok_root)  # type: ignore[arg-type]
+
+        self.assertEqual(len(ok_root.ico_calls), 1)
+        self.assertTrue(ok_root.ico_calls[0].endswith("icon.ico"))
+        self.assertEqual(ok_root.photo_calls, [(True, sentinel_photo)])
+        self.assertIs(fake_app._icon_photo, sentinel_photo)
+
+        err_app = generate_ui._GeneratorApp.__new__(generate_ui._GeneratorApp)
+        err_app._icon_photo = None
+        err_root = _FakeRoot(fail=True)
+        with (
+            mock.patch.object(generate_ui.sys, "platform", "win32"),
+            mock.patch.object(
+                generate_ui.tk,
+                "PhotoImage",
+                return_value=sentinel_photo,
+                autospec=True,
+            ),
+        ):
+            err_app._apply_window_icon(err_root)  # type: ignore[arg-type]
+        self.assertIsNone(err_app._icon_photo)
+
 
 if __name__ == "__main__":
     unittest.main()
