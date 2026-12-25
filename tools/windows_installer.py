@@ -79,8 +79,8 @@ def render_windows_exe_launcher_nsi(
 ) -> str:
     """Render the NSIS script for the native ``StepCOVNet.exe`` desktop launcher stub.
 
-    The compiled ``StepCOVNet.exe`` checks whether ``.venv\\.portable_ready``
-    matches ``stamp_id``:
+    The compiled ``StepCOVNet.exe`` checks whether ``.venv\\.stepcovnet-stamp``
+    starts with ``{stamp_id}_`` (plus a non-empty backend suffix):
     - When ready, it launches ``.venv\\Scripts\\pythonw.exe`` directly with zero
       console window flash.
     - On first run (or after an upgrade), it opens ``Launch StepCOVNet.bat`` in

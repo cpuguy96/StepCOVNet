@@ -106,7 +106,7 @@ jobs:
           echo "should_build=true" >> "$GITHUB_OUTPUT"
 
   build-portable:
-    name: Build native desktop installers (.exe, .dmg, .AppImage) and portable bundles
+    name: Build Windows .exe, Linux .AppImage, and portable bundles
     needs: plan
     if: needs.plan.outputs.should_build == 'true'
     runs-on: ubuntu-latest
@@ -124,17 +124,17 @@ jobs:
         with:
           version: ${{ inputs.uv_version || '0.11.26' }}
 
-      - name: Install native packaging tools (NSIS, xorriso, appimagetool)
+      - name: Install native packaging tools (NSIS, appimagetool)
         run: |
           set -euo pipefail
           sudo apt-get update -qq
-          sudo apt-get install -y -qq nsis xorriso
+          sudo apt-get install -y -qq nsis
           curl -fLsS --retry 3 \
             -o "${RUNNER_TEMP}/appimagetool" \
             https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
           chmod +x "${RUNNER_TEMP}/appimagetool"
 
-      - name: Build pure-Python wheel, portable bundles, and native OS packages
+      - name: Build pure-Python wheel, portable bundles, Windows .exe, and Linux .AppImage
         env:
           UV_VER: ${{ inputs.uv_version || '0.11.26' }}
           DEFAULT_PRESET: ${{ inputs.default_preset || 'fast' }}
@@ -201,10 +201,8 @@ jobs:
           }
 
           win_stages=(dist/StepCOVNet-Portable-*-windows-x64)
-          mac_stages=(dist/StepCOVNet-Portable-*-macos-arm64)
           lin_stages=(dist/StepCOVNet-Portable-*-linux-x64)
           test "${#win_stages[@]}" -eq 1 && test -d "${win_stages[0]}"
-          test "${#mac_stages[@]}" -eq 1 && test -d "${mac_stages[0]}"
           test "${#lin_stages[@]}" -eq 1 && test -d "${lin_stages[0]}"
 
           win_manifest="${win_stages[0]}/app/bundle_manifest.json"
@@ -214,17 +212,6 @@ jobs:
             --version "$(read_manifest_field "$win_manifest" version)" \
             --stamp-id "$(read_manifest_field "$win_manifest" stamp_id)" \
             --icon resources/icon.ico
-
-          mac_manifest="${mac_stages[0]}/app/bundle_manifest.json"
-          python3 -m tools.unix_installers \
-            --platform macos-arm64 \
-            --staging-dir "${mac_stages[0]}" \
-            --output-dir dist \
-            --version "$(read_manifest_field "$mac_manifest" version)" \
-            --wheel-filename "$(read_manifest_field "$mac_manifest" wheel_filename)" \
-            --python-version "$(read_manifest_field "$mac_manifest" python_version)" \
-            --stamp-id "$(read_manifest_field "$mac_manifest" stamp_id)" \
-            --icon-png resources/icon.png
 
           lin_manifest="${lin_stages[0]}/app/bundle_manifest.json"
           python3 -m tools.unix_installers \
@@ -238,12 +225,13 @@ jobs:
             --icon-png resources/icon.png \
             --tool-bin "${RUNNER_TEMP}/appimagetool"
 
-      - name: Smoke-test all generated native packages and portable bundles
+      - name: Smoke-test Windows .exe, Linux .AppImage, and all portable bundles
         run: |
           set -euo pipefail
           shopt -s nullglob
           python3 - <<'PY'
-          import hashlib, json, pathlib, stat, zipfile
+          import hashlib, json, pathlib, stat, subprocess, zipfile
+          from tools import unix_installers
 
           dist = pathlib.Path("dist")
 
@@ -261,13 +249,6 @@ jobs:
           assert exe.read_bytes()[:2] == b"MZ"
           verify_sha(exe, ".exe.sha256")
           print(f"Windows .exe OK: {exe.name} ({exe.stat().st_size / (1024*1024):.2f} MiB)")
-
-          dmgs = sorted(dist.glob("StepCOVNet-*-macos-arm64.dmg"))
-          assert len(dmgs) == 1, f"Expected 1 macOS .dmg, got {dmgs}"
-          dmg = dmgs[0]
-          assert 10 * 1024 * 1024 < dmg.stat().st_size < 120 * 1024 * 1024
-          verify_sha(dmg, ".dmg.sha256")
-          print(f"macOS .dmg OK: {dmg.name} ({dmg.stat().st_size / (1024*1024):.2f} MiB)")
 
           appimages = sorted(dist.glob("StepCOVNet-*-linux-x64.AppImage"))
           assert len(appimages) == 1, f"Expected 1 Linux .AppImage, got {appimages}"
@@ -305,6 +286,21 @@ jobs:
                   else:
                       uv_entry = next(n for n in names if n.endswith("/bin/uv"))
                       assert ((zf.getinfo(uv_entry).external_attr >> 16) & 0o777) == 0o755
+                      rendered = (
+                          unix_installers.render_macos_app_launcher(
+                              wheel_filename=manifest["wheel_filename"],
+                              python_version=manifest["python_version"],
+                              stamp_id=manifest["stamp_id"],
+                          )
+                          if plat == "macos-arm64"
+                          else unix_installers.render_linux_apprun(
+                              wheel_filename=manifest["wheel_filename"],
+                              python_version=manifest["python_version"],
+                              stamp_id=manifest["stamp_id"],
+                          )
+                      )
+                      chk = subprocess.run(["bash", "-n"], input=rendered, text=True, capture_output=True)
+                      assert chk.returncode == 0, f"{plat} native launcher bash -n failed: {chk.stderr}"
               print(f"Portable {plat} zip OK: {zp.name} ({zp.stat().st_size / (1024*1024):.2f} MiB)")
           PY
 
@@ -322,23 +318,103 @@ jobs:
             fi
           done
 
-      - name: Upload native installers and portable bundle artifacts
+      - name: Upload Windows .exe, Linux .AppImage, and portable bundle artifacts
         uses: actions/upload-artifact@v7
         with:
           name: portable-bundles
           path: |
             dist/StepCOVNet-Setup-*.exe
             dist/StepCOVNet-Setup-*.exe.sha256
-            dist/StepCOVNet-*-macos-arm64.dmg
-            dist/StepCOVNet-*-macos-arm64.dmg.sha256
             dist/StepCOVNet-*-linux-x64.AppImage
             dist/StepCOVNet-*-linux-x64.AppImage.sha256
             dist/StepCOVNet-Portable-*.zip
             dist/StepCOVNet-Portable-*.zip.sha256
 
+  build-macos-dmg:
+    name: Build & mount-test native macOS UDZO .dmg
+    needs: [plan, build-portable]
+    if: needs.plan.outputs.should_build == 'true'
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up Python 3.13
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+
+      - name: Download macOS portable bundle
+        uses: actions/download-artifact@v8
+        with:
+          name: portable-bundles
+          path: raw-assets
+
+      - name: Build Apple UDZO .dmg with StepCOVNet.app and mount-test
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          zips=(raw-assets/StepCOVNet-Portable-*-macos-arm64.zip)
+          if [[ ${#zips[@]} -ne 1 ]]; then
+            echo "Expected 1 macOS portable zip, found ${#zips[@]}" >&2
+            exit 1
+          fi
+          mkdir -p macos-unpack dist
+          unzip -q "${zips[0]}" -d macos-unpack
+          mac_stages=(macos-unpack/StepCOVNet-Portable-*-macos-arm64)
+          test "${#mac_stages[@]}" -eq 1 && test -d "${mac_stages[0]}"
+          mac_manifest="${mac_stages[0]}/app/bundle_manifest.json"
+          read_manifest_field() {
+            python3 -c "import json, pathlib, sys; sys.stdout.write(str(json.loads(pathlib.Path(sys.argv[1]).read_text(encoding='utf-8'))[sys.argv[2]]))" "$1" "$2"
+          }
+          python3 -m tools.unix_installers \
+            --platform macos-arm64 \
+            --staging-dir "${mac_stages[0]}" \
+            --output-dir dist \
+            --version "$(read_manifest_field "$mac_manifest" version)" \
+            --wheel-filename "$(read_manifest_field "$mac_manifest" wheel_filename)" \
+            --python-version "$(read_manifest_field "$mac_manifest" python_version)" \
+            --stamp-id "$(read_manifest_field "$mac_manifest" stamp_id)" \
+            --icon-png resources/icon.png
+
+          dmgs=(dist/StepCOVNet-*-macos-arm64.dmg)
+          test "${#dmgs[@]}" -eq 1
+          dmg_file="${dmgs[0]}"
+          python3 - "$dmg_file" <<'PY'
+          import hashlib, pathlib, sys
+          dmg = pathlib.Path(sys.argv[1])
+          size = dmg.stat().st_size
+          assert 5 * 1024 * 1024 < size < 60 * 1024 * 1024, f"Unexpected UDZO .dmg size: {size}"
+          assert dmg.read_bytes()[-512:-508] == b"koly", "Missing UDIF koly trailer"
+          sha_path = dmg.with_suffix(".dmg.sha256")
+          expected = sha_path.read_text(encoding="utf-8").strip().split()[0].lower()
+          assert hashlib.sha256(dmg.read_bytes()).hexdigest() == expected
+          print(f"macOS UDZO .dmg OK: {dmg.name} ({size / (1024*1024):.2f} MiB, koly trailer verified)")
+          PY
+
+          mount_point="$(mktemp -d)"
+          hdiutil attach "$dmg_file" -readonly -nobrowse -mountpoint "$mount_point"
+          trap 'hdiutil detach "$mount_point" -quiet || true' EXIT
+          test -x "$mount_point/StepCOVNet.app/Contents/MacOS/StepCOVNet"
+          test -f "$mount_point/StepCOVNet.app/Contents/Info.plist"
+          test -f "$mount_point/StepCOVNet.app/Contents/Resources/AppIcon.icns"
+          test -L "$mount_point/Applications"
+          bash -n "$mount_point/StepCOVNet.app/Contents/MacOS/StepCOVNet"
+          hdiutil detach "$mount_point" -quiet
+          trap - EXIT
+          echo "macOS .dmg live mount-test PASSED!"
+
+      - name: Upload macOS UDZO .dmg artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: macos-dmg
+          path: |
+            dist/StepCOVNet-*-macos-arm64.dmg
+            dist/StepCOVNet-*-macos-arm64.dmg.sha256
+
   publish-release:
     name: Publish ${{ needs.plan.outputs.channel }} GitHub Release
-    needs: [plan, build-portable]
+    needs: [plan, build-portable, build-macos-dmg]
     if: needs.plan.outputs.should_build == 'true' && needs.plan.outputs.channel != 'none'
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -354,11 +430,11 @@ jobs:
         with:
           python-version: "3.13"
 
-      - name: Download desktop installer and portable artifacts
+      - name: Download all desktop installer and portable artifacts
         uses: actions/download-artifact@v8
         with:
-          name: portable-bundles
           path: raw-assets
+          merge-multiple: true
 
       - name: Prepare channel release assets
         env:

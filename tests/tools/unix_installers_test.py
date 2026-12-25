@@ -14,7 +14,14 @@ from unittest import mock
 
 from tools import unix_installers
 
-_FAKE_PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 32
+
+def _make_fake_png(width: int = 512, height: int = 512) -> bytes:
+    ihdr_len = struct.pack(">I", 13)
+    ihdr_body = struct.pack(">IIBBBBB", width, height, 8, 6, 0, 0, 0)
+    return b"\x89PNG\r\n\x1a\n" + ihdr_len + b"IHDR" + ihdr_body + b"\x00" * 4
+
+
+_FAKE_PNG_512 = _make_fake_png(512, 512)
 
 
 class UnixTemplatesAndIcnsTest(unittest.TestCase):
@@ -22,7 +29,7 @@ class UnixTemplatesAndIcnsTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             tmp_p = pathlib.Path(tmp)
             png = tmp_p / "icon.png"
-            png.write_bytes(_FAKE_PNG)
+            png.write_bytes(_FAKE_PNG_512)
             icns = unix_installers.build_icns_from_png(
                 png, tmp_p / "out" / "AppIcon.icns"
             )
@@ -31,7 +38,7 @@ class UnixTemplatesAndIcnsTest(unittest.TestCase):
             total_len = struct.unpack(">I", data[4:8])[0]
             self.assertEqual(total_len, len(data))
             self.assertEqual(data[8:12], b"ic09")
-            self.assertEqual(data[16:], _FAKE_PNG)
+            self.assertEqual(data[16:], _FAKE_PNG_512)
 
             with self.assertRaises(FileNotFoundError):
                 unix_installers.build_icns_from_png(
@@ -40,8 +47,13 @@ class UnixTemplatesAndIcnsTest(unittest.TestCase):
 
             not_png = tmp_p / "bad.png"
             not_png.write_bytes(b"NOTPNG")
-            with self.assertRaisesRegex(ValueError, "PNG"):
+            with self.assertRaisesRegex(ValueError, "valid PNG"):
                 unix_installers.build_icns_from_png(not_png, tmp_p / "x.icns")
+
+            wrong_dim = tmp_p / "small.png"
+            wrong_dim.write_bytes(_make_fake_png(256, 256))
+            with self.assertRaisesRegex(ValueError, "512x512"):
+                unix_installers.build_icns_from_png(wrong_dim, tmp_p / "x.icns")
 
     def test_plist_desktop_entry_and_bash_syntax(self) -> None:
         plist_icon = unix_installers.render_macos_info_plist(
@@ -79,12 +91,17 @@ class UnixTemplatesAndIcnsTest(unittest.TestCase):
                 check=False,
             )
             self.assertEqual(res.returncode, 0, f"{label} bash -n failed: {res.stderr}")
+            self.assertIn(
+                'EXPECTED_STAMP="2.1.0_py3.13_aaa_bbb_${TORCH_BACKEND}"', script
+            )
+            self.assertIn(".venv/.stepcovnet-stamp", script)
+            self.assertIn('${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"}', script)
         self.assertIn("Library/Application Support/StepCOVNet", mac_script)
-        self.assertIn('${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"}', lin_script)
+        self.assertIn("printf 'exec %q'", mac_script)
 
 
 class BuildMacosDmgAndLinuxAppImageTest(unittest.TestCase):
-    def test_build_macos_dmg_success_overwrite_and_errors(self) -> None:
+    def test_build_macos_dmg_hdiutil_xorriso_overwrite_and_errors(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             tmp_p = pathlib.Path(tmp)
             stage = tmp_p / "stage_mac"
@@ -92,24 +109,25 @@ class BuildMacosDmgAndLinuxAppImageTest(unittest.TestCase):
             (stage / "bin").mkdir(parents=True)
             (stage / "bin" / "uv").write_bytes(b"mach-o-uv")
             icon_png = tmp_p / "icon.png"
-            icon_png.write_bytes(_FAKE_PNG)
+            icon_png.write_bytes(_FAKE_PNG_512)
             out_dir = tmp_p / "dist"
-            observed_bundles: list[tuple[bool, bool, bool]] = []
+            observed_cmds: list[list[str]] = []
 
-            def _fake_xorriso(
+            def _fake_dmg_tool(
                 cmd: list[str], **_kw: object
             ) -> subprocess.CompletedProcess[str]:
-                dmg_out = pathlib.Path(cmd[cmd.index("-o") + 1])
-                dmg_root = pathlib.Path(cmd[-1])
+                observed_cmds.append(list(cmd))
+                if pathlib.Path(cmd[0]).name == "hdiutil":
+                    dmg_out = pathlib.Path(cmd[-1])
+                    dmg_root = pathlib.Path(cmd[cmd.index("-srcfolder") + 1])
+                else:
+                    dmg_out = pathlib.Path(cmd[cmd.index("-o") + 1])
+                    dmg_root = pathlib.Path(cmd[-1])
                 app_dir = dmg_root / "StepCOVNet.app"
-                observed_bundles.append(
-                    (
-                        (app_dir / "Contents" / "Info.plist").is_file(),
-                        (app_dir / "Contents" / "MacOS" / "StepCOVNet").is_file(),
-                        (dmg_root / "Applications").is_symlink(),
-                    )
-                )
-                dmg_out.write_bytes(b"HFS+DMG-BYTES")
+                assert (app_dir / "Contents" / "Info.plist").is_file()
+                assert (app_dir / "Contents" / "MacOS" / "StepCOVNet").is_file()
+                assert (dmg_root / "Applications").is_symlink()
+                dmg_out.write_bytes(b"UDZO-DMG-BYTES")
                 return subprocess.CompletedProcess(
                     args=cmd, returncode=0, stdout="", stderr=""
                 )
@@ -117,9 +135,10 @@ class BuildMacosDmgAndLinuxAppImageTest(unittest.TestCase):
             with mock.patch.object(
                 unix_installers.subprocess,
                 "run",
-                side_effect=_fake_xorriso,
+                side_effect=_fake_dmg_tool,
                 autospec=True,
             ):
+                # Explicit hdiutil path uses UDZO format.
                 res = unix_installers.build_macos_dmg(
                     staging_dir=stage,
                     output_dir=out_dir,
@@ -128,26 +147,51 @@ class BuildMacosDmgAndLinuxAppImageTest(unittest.TestCase):
                     python_version="3.13",
                     stamp_id="s1",
                     icon_png=icon_png,
-                    xorriso_bin="/usr/bin/xorriso",
+                    dmg_tool_bin="/usr/bin/hdiutil",
                 )
                 self.assertEqual(
                     res.artifact_path.name, "StepCOVNet-2.1.0-macos-arm64.dmg"
                 )
                 self.assertEqual(
                     res.artifact_sha256,
-                    hashlib.sha256(b"HFS+DMG-BYTES").hexdigest(),
+                    hashlib.sha256(b"UDZO-DMG-BYTES").hexdigest(),
                 )
-                self.assertEqual(observed_bundles, [(True, True, True)])
+                self.assertIn("UDZO", observed_cmds[-1])
 
-                # Rebuild overwrites existing .dmg and works without icon_png or bin/uv.
+                # Auto-detect hdiutil on darwin.
+                with (
+                    mock.patch.object(unix_installers.sys, "platform", "darwin"),
+                    mock.patch.object(
+                        unix_installers.shutil,
+                        "which",
+                        side_effect=lambda name: (
+                            "/usr/bin/hdiutil" if name == "hdiutil" else None
+                        ),
+                        autospec=True,
+                    ),
+                ):
+                    res_darwin = unix_installers.build_macos_dmg(
+                        staging_dir=stage,
+                        output_dir=out_dir,
+                        version="2.1.0",
+                        wheel_filename="stepcovnet-2.1.0-py3-none-any.whl",
+                        python_version="3.13",
+                        stamp_id="s1",
+                    )
+                self.assertTrue(res_darwin.artifact_path.is_file())
+
+                # Fallback to xorriso on Linux via CLI main() without icon_png or bin/uv.
                 stage_minimal = tmp_p / "stage_mac_min"
                 (stage_minimal / "app").mkdir(parents=True)
                 stdout = io.StringIO()
                 with (
+                    mock.patch.object(unix_installers.sys, "platform", "linux"),
                     mock.patch.object(
                         unix_installers.shutil,
                         "which",
-                        return_value="/usr/bin/xorriso",
+                        side_effect=lambda name: (
+                            "/usr/bin/xorriso" if name == "xorriso" else None
+                        ),
                         autospec=True,
                     ),
                     contextlib.redirect_stdout(stdout),
@@ -170,6 +214,7 @@ class BuildMacosDmgAndLinuxAppImageTest(unittest.TestCase):
                     )
                 self.assertEqual(rc, 0)
                 self.assertIn("StepCOVNet-2.1.0-macos-arm64.dmg", stdout.getvalue())
+                self.assertIn("-hfsplus", observed_cmds[-1])
 
             with self.assertRaises(FileNotFoundError):
                 unix_installers.build_macos_dmg(
@@ -179,14 +224,15 @@ class BuildMacosDmgAndLinuxAppImageTest(unittest.TestCase):
                     wheel_filename="w.whl",
                     python_version="3.13",
                     stamp_id="s1",
-                    xorriso_bin="/usr/bin/xorriso",
+                    dmg_tool_bin="/usr/bin/xorriso",
                 )
 
             with (
+                mock.patch.object(unix_installers.sys, "platform", "darwin"),
                 mock.patch.object(
                     unix_installers.shutil, "which", return_value=None, autospec=True
                 ),
-                self.assertRaisesRegex(FileNotFoundError, "xorriso"),
+                self.assertRaisesRegex(FileNotFoundError, "hdiutil"),
             ):
                 unix_installers.build_macos_dmg(
                     staging_dir=stage,
@@ -206,7 +252,7 @@ class BuildMacosDmgAndLinuxAppImageTest(unittest.TestCase):
                     ),
                     autospec=True,
                 ),
-                self.assertRaisesRegex(RuntimeError, "xorriso failed"),
+                self.assertRaisesRegex(RuntimeError, "DMG build failed"),
             ):
                 unix_installers.build_macos_dmg(
                     staging_dir=stage,
@@ -215,7 +261,7 @@ class BuildMacosDmgAndLinuxAppImageTest(unittest.TestCase):
                     wheel_filename="w.whl",
                     python_version="3.13",
                     stamp_id="s1",
-                    xorriso_bin="/usr/bin/xorriso",
+                    dmg_tool_bin="/usr/bin/xorriso",
                 )
 
             with (
@@ -236,7 +282,7 @@ class BuildMacosDmgAndLinuxAppImageTest(unittest.TestCase):
                     wheel_filename="w.whl",
                     python_version="3.13",
                     stamp_id="s1",
-                    xorriso_bin="/usr/bin/xorriso",
+                    dmg_tool_bin="/usr/bin/xorriso",
                 )
 
     def test_build_linux_appimage_success_cli_and_errors(self) -> None:
@@ -247,7 +293,7 @@ class BuildMacosDmgAndLinuxAppImageTest(unittest.TestCase):
             (stage / "bin").mkdir(parents=True)
             (stage / "bin" / "uv").write_bytes(b"\x7fELF-uv")
             icon_png = tmp_p / "icon.png"
-            icon_png.write_bytes(_FAKE_PNG)
+            icon_png.write_bytes(_FAKE_PNG_512)
             out_dir = tmp_p / "dist"
             observed_env: list[tuple[str, str]] = []
 

@@ -77,7 +77,21 @@ describe("Cloudflare Worker entrypoint (src/worker.ts)", () => {
     );
     expect(headRes.status).toBe(200);
     expect(headRes.body).toBeNull();
+    expect(headRes.headers.get("Content-Type")).toBe(
+      "application/x-apple-diskimage",
+    );
     expectSecurityHeaders(headRes);
+
+    const linuxHeadRes = await worker.fetch(
+      new Request("https://stepcov.net/api/download/linux", { method: "HEAD" }),
+      env,
+      ctx,
+    );
+    expect(linuxHeadRes.status).toBe(200);
+    expect(linuxHeadRes.headers.get("Content-Type")).toBe(
+      "application/x-executable",
+    );
+    expectSecurityHeaders(linuxHeadRes);
 
     const postRes = await worker.fetch(
       new Request("https://stepcov.net/api/download/linux", { method: "POST" }),

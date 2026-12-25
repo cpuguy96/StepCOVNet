@@ -210,6 +210,19 @@ describe("Direct latest-release desktop download endpoint (/api/download/[platfo
     ]);
     expect(res.headers.get("X-StepCOVNet-Channel")).toBe("latest");
 
+    calls.length = 0;
+    const nightlyPrimary = await onRequestGet(
+      makeCtx("windows", { query: "channel=nightly" }),
+    );
+    expect(nightlyPrimary.status).toBe(200);
+    expect(calls).toEqual([
+      "https://github.com/cpuguy96/StepCOVNet/releases/download/nightly/StepCOVNet-Setup-nightly-windows-x64.exe",
+      "https://github.com/cpuguy96/StepCOVNet/releases/download/latest/StepCOVNet-Setup-windows-x64.exe",
+    ]);
+    expect(nightlyPrimary.headers.get("Content-Type")).toBe(
+      "application/vnd.microsoft.portable-executable",
+    );
+
     vi.stubGlobal(
       "fetch",
       vi.fn(async () => new Response("Bad Gateway", { status: 500 })),

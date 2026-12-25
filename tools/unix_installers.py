@@ -11,6 +11,7 @@ import pathlib
 import shutil
 import struct
 import subprocess
+import sys
 import tempfile
 
 from tools import portable_templates
@@ -20,6 +21,7 @@ _BUILD_TIMEOUT_SEC: float = 300.0
 _ELF_MAGIC: bytes = b"\x7fELF"
 _PNG_MAGIC: bytes = b"\x89PNG\r\n\x1a\n"
 _ICNS_TYPE_512: bytes = b"ic09"
+_ICNS_EXPECTED_DIM: int = 512
 
 
 @dataclasses.dataclass(frozen=True)
@@ -52,10 +54,11 @@ def _compute_sha256(path: pathlib.Path) -> str:
 def build_icns_from_png(png_path: pathlib.Path, out_icns: pathlib.Path) -> pathlib.Path:
     """Wrap a 512x512 PNG icon in a valid Apple ``.icns`` (``ic09``) container.
 
-    Uses zero external dependencies and is supported natively on macOS 10.7+.
+    Uses zero external dependencies and validates the PNG IHDR dimensions
+    (512x512) before writing the ``ic09`` chunk supported on macOS 10.7+.
 
     Args:
-        png_path: Path to the source PNG image (e.g. ``resources/icon.png``).
+        png_path: Path to the source 512x512 PNG image (e.g. ``resources/icon.png``).
         out_icns: Destination ``.icns`` file path.
 
     Returns:
@@ -63,14 +66,23 @@ def build_icns_from_png(png_path: pathlib.Path, out_icns: pathlib.Path) -> pathl
 
     Raises:
         FileNotFoundError: If ``png_path`` does not exist.
-        ValueError: If ``png_path`` is not a valid PNG file.
+        ValueError: If ``png_path`` is not a valid 512x512 PNG file.
     """
     src = png_path.resolve()
     if not src.is_file():
         raise FileNotFoundError(f"PNG icon not found: {src}")
     png_bytes = src.read_bytes()
-    if not png_bytes.startswith(_PNG_MAGIC):
-        raise ValueError(f"Expected PNG icon file at {src}")
+    if (
+        len(png_bytes) < 24
+        or not png_bytes.startswith(_PNG_MAGIC)
+        or png_bytes[12:16] != b"IHDR"
+    ):
+        raise ValueError(f"Expected valid PNG icon file at {src}")
+    width, height = struct.unpack(">II", png_bytes[16:24])
+    if (width, height) != (_ICNS_EXPECTED_DIM, _ICNS_EXPECTED_DIM):
+        raise ValueError(
+            f"Expected 512x512 PNG for ic09 .icns icon, got {width}x{height} at {src}"
+        )
     chunk_len = 8 + len(png_bytes)
     total_len = 8 + chunk_len
     payload = (
@@ -140,7 +152,8 @@ def render_macos_app_launcher(
 ) -> str:
     """Render ``StepCOVNet.app/Contents/MacOS/StepCOVNet`` executable launcher.
 
-    Compatible with macOS Bash 3.2 (no empty-array errors under ``set -u``).
+    Compatible with macOS Bash 3.2 (safe empty-array expansion under ``set -u``
+    and ``printf '%q'`` quoting when relaunching first-run setup in Terminal).
     Stores the isolated ``.venv``, ``cache/``, and ``models/`` under
     ``~/Library/Application Support/StepCOVNet`` so the ``.app`` bundle can run
     from read-only ``/Applications`` or a mounted ``.dmg``.
@@ -190,7 +203,19 @@ export STEPCOVNET_MERT_CACHE_DIR="$DATA_DIR/cache/mert_cache"
 export UV_CACHE_DIR="$DATA_DIR/cache/uv_cache"
 export UV_PYTHON_INSTALL_DIR="$DATA_DIR/cache/uv_python"
 
-EXPECTED_STAMP="{stamp}"
+TORCH_BACKEND="${{STEPCOVNET_TORCH_BACKEND:-auto}}"
+REINSTALL=0
+EXTRA_ARGS=()
+
+for arg in "$@"; do
+    case "$arg" in
+        --reinstall) REINSTALL=1 ;;
+        --cpu) TORCH_BACKEND="cpu" ;;
+        *) EXTRA_ARGS+=("$arg") ;;
+    esac
+done
+
+EXPECTED_STAMP="{stamp}_${{TORCH_BACKEND}}"
 STAMP_FILE="$DATA_DIR/.venv/.stepcovnet-stamp"
 VENV_PY="$DATA_DIR/.venv/bin/python"
 UV_BIN="$BUNDLE_DIR/bin/uv"
@@ -209,23 +234,29 @@ if [[ -f "$STAMP_FILE" ]]; then
     CURRENT_STAMP="$(cat "$STAMP_FILE" 2>/dev/null || true)"
 fi
 
-if [[ -x "$VENV_PY" && "$CURRENT_STAMP" == "$EXPECTED_STAMP" ]]; then
+if [[ "$REINSTALL" -eq 0 && -x "$VENV_PY" && "$CURRENT_STAMP" == "$EXPECTED_STAMP" ]]; then
     if [[ ! -d "$DATA_DIR/app" ]]; then
         sync_bundle_metadata
     fi
-    exec "$VENV_PY" -m stepcovnet.generator.desktop_launch --app-root "$DATA_DIR" "$@"
+    exec "$VENV_PY" -m stepcovnet.generator.desktop_launch --app-root "$DATA_DIR" ${{EXTRA_ARGS[@]+"${{EXTRA_ARGS[@]}}"}}
 fi
 
 sync_bundle_metadata
 
 if [[ ! -t 1 && "${{STEPCOVNET_IN_TERMINAL:-0}}" != "1" ]]; then
     SETUP_CMD="$DATA_DIR/cache/first_run_setup.command"
-    cat > "$SETUP_CMD" <<EOF_SETUP
-#!/usr/bin/env bash
-set -euo pipefail
-export STEPCOVNET_IN_TERMINAL=1
-exec "$MACOS_DIR/StepCOVNet"
-EOF_SETUP
+    {{
+        printf '#!/usr/bin/env bash\\n'
+        printf 'set -euo pipefail\\n'
+        printf 'export STEPCOVNET_IN_TERMINAL=1\\n'
+        printf 'export STEPCOVNET_APP_ROOT=%q\\n' "$DATA_DIR"
+        printf 'export STEPCOVNET_TORCH_BACKEND=%q\\n' "$TORCH_BACKEND"
+        printf 'exec %q' "$MACOS_DIR/StepCOVNet"
+        for fwd in "$@"; do
+            printf ' %q' "$fwd"
+        done
+        printf '\\n'
+    }} > "$SETUP_CMD"
     chmod +x "$SETUP_CMD"
     open -a Terminal "$SETUP_CMD"
     exit 0
@@ -235,19 +266,19 @@ echo "============================================================"
 echo " StepCOVNet Desktop - First-Time Setup"
 echo "============================================================"
 echo " Data folder: $DATA_DIR"
-echo " Installing isolated Python {py_ver} + PyTorch (Apple Silicon MPS / CPU)..."
+echo " Installing isolated Python {py_ver} + PyTorch ($TORCH_BACKEND)..."
 echo " Subsequent launches start offline immediately."
 echo
 
 "$UV_BIN" python install {py_ver}
 "$UV_BIN" venv "$DATA_DIR/.venv" --python {py_ver} --clear
-"$UV_BIN" pip install --python "$VENV_PY" --torch-backend auto -r "$DATA_DIR/app/requirements-desktop.txt"
+"$UV_BIN" pip install --python "$VENV_PY" --torch-backend "$TORCH_BACKEND" -r "$DATA_DIR/app/requirements-desktop.txt"
 "$UV_BIN" pip install --python "$VENV_PY" --no-deps --force-reinstall "$DATA_DIR/app/{wheel}"
 printf '%s\\n' "$EXPECTED_STAMP" > "$STAMP_FILE"
 
 echo
 echo "[StepCOVNet] Setup complete! Launching StepCOVNet..."
-exec "$VENV_PY" -m stepcovnet.generator.desktop_launch --app-root "$DATA_DIR" "$@"
+exec "$VENV_PY" -m stepcovnet.generator.desktop_launch --app-root "$DATA_DIR" ${{EXTRA_ARGS[@]+"${{EXTRA_ARGS[@]}}"}}
 """
 
 
@@ -330,10 +361,6 @@ export STEPCOVNET_MERT_CACHE_DIR="$DATA_DIR/cache/mert_cache"
 export UV_CACHE_DIR="$DATA_DIR/cache/uv_cache"
 export UV_PYTHON_INSTALL_DIR="$DATA_DIR/cache/uv_python"
 
-EXPECTED_STAMP="{stamp}"
-STAMP_FILE="$DATA_DIR/.venv/.stepcovnet-stamp"
-VENV_PY="$DATA_DIR/.venv/bin/python"
-UV_BIN="$BUNDLE_DIR/bin/uv"
 TORCH_BACKEND="${{STEPCOVNET_TORCH_BACKEND:-auto}}"
 REINSTALL=0
 EXTRA_ARGS=()
@@ -345,6 +372,11 @@ for arg in "$@"; do
         *) EXTRA_ARGS+=("$arg") ;;
     esac
 done
+
+EXPECTED_STAMP="{stamp}_${{TORCH_BACKEND}}"
+STAMP_FILE="$DATA_DIR/.venv/.stepcovnet-stamp"
+VENV_PY="$DATA_DIR/.venv/bin/python"
+UV_BIN="$BUNDLE_DIR/bin/uv"
 
 sync_bundle_metadata() {{
     rm -rf "$DATA_DIR/app"
@@ -376,6 +408,51 @@ exec "$VENV_PY" -m stepcovnet.generator.desktop_launch --app-root "$DATA_DIR" ${
 """
 
 
+def _resolve_dmg_builder_cmd(
+    tool_bin: str | None,
+    *,
+    dmg_root: pathlib.Path,
+    dmg_path: pathlib.Path,
+) -> list[str]:
+    resolved = tool_bin
+    if not resolved:
+        if sys.platform == "darwin":
+            resolved = shutil.which("hdiutil")
+        if not resolved:
+            resolved = shutil.which("xorriso")
+    if not resolved:
+        raise FileNotFoundError(
+            "Neither hdiutil (macOS) nor xorriso (Linux) found on PATH to build .dmg."
+        )
+    if pathlib.Path(resolved).name.lower() == "hdiutil":
+        return [
+            resolved,
+            "create",
+            "-volname",
+            "StepCOVNet",
+            "-srcfolder",
+            str(dmg_root),
+            "-ov",
+            "-format",
+            "UDZO",
+            str(dmg_path),
+        ]
+    return [
+        resolved,
+        "-as",
+        "mkisofs",
+        "-V",
+        "StepCOVNet",
+        "-no-pad",
+        "-hfsplus",
+        "-r",
+        "-J",
+        "-o",
+        str(dmg_path),
+        str(dmg_root),
+    ]
+
+
 def build_macos_dmg(
     *,
     staging_dir: pathlib.Path,
@@ -385,13 +462,13 @@ def build_macos_dmg(
     python_version: str,
     stamp_id: str,
     icon_png: pathlib.Path | None = None,
-    xorriso_bin: str | None = None,
+    dmg_tool_bin: str | None = None,
 ) -> UnixInstallerResult:
-    """Assemble ``StepCOVNet.app`` and package it into an HFS+ ``.dmg`` disk image.
+    """Assemble ``StepCOVNet.app`` and package it into a macOS ``.dmg`` disk image.
 
-    Runs 100% in userspace on Linux via ``xorriso -as mkisofs -hfsplus`` (no
-    loop mount or macOS runner required) with an ``Applications`` symlink beside
-    ``StepCOVNet.app``.
+    Uses native Apple ``hdiutil create -format UDZO`` on macOS (producing a
+    zlib-compressed UDIF ``koly`` image) or ``xorriso -as mkisofs -hfsplus`` on
+    Linux when ``hdiutil`` is unavailable.
 
     Args:
         staging_dir: Unpacked ``macos-arm64`` portable bundle directory.
@@ -401,25 +478,18 @@ def build_macos_dmg(
         python_version: Python minor version installed on first run.
         stamp_id: Deterministic bundle stamp string.
         icon_png: Optional 512x512 PNG icon converted into ``AppIcon.icns``.
-        xorriso_bin: Optional explicit path to ``xorriso``.
+        dmg_tool_bin: Optional explicit path to ``hdiutil`` or ``xorriso``.
 
     Returns:
         :class:`UnixInstallerResult` with ``.dmg`` path, SHA-256, and byte size.
 
     Raises:
-        FileNotFoundError: If ``staging_dir``, ``icon_png``, or ``xorriso`` is missing.
-        RuntimeError: If ``xorriso`` fails or writes an empty image.
+        FileNotFoundError: If ``staging_dir``, ``icon_png``, or the DMG builder is missing.
+        RuntimeError: If the DMG builder fails or writes an empty image.
     """
     src_dir = staging_dir.resolve()
     if not src_dir.is_dir():
         raise FileNotFoundError(f"macOS staging directory not found: {src_dir}")
-
-    xorriso_exe = xorriso_bin or shutil.which("xorriso")
-    if not xorriso_exe:
-        raise FileNotFoundError(
-            "xorriso not found on PATH. Install xorriso (`apt-get install xorriso`) "
-            "to build the macOS .dmg image."
-        )
 
     safe_ver = portable_templates.validate_template_token(version, field_name="version")
     out_dir = output_dir.resolve()
@@ -465,21 +535,11 @@ def build_macos_dmg(
 
         if dmg_path.exists():
             dmg_path.unlink()
+        cmd = _resolve_dmg_builder_cmd(
+            dmg_tool_bin, dmg_root=dmg_root, dmg_path=dmg_path
+        )
         res = subprocess.run(
-            [
-                xorriso_exe,
-                "-as",
-                "mkisofs",
-                "-V",
-                "StepCOVNet",
-                "-no-pad",
-                "-hfsplus",
-                "-r",
-                "-J",
-                "-o",
-                str(dmg_path),
-                str(dmg_root),
-            ],
+            cmd,
             capture_output=True,
             text=True,
             encoding="utf-8",
@@ -489,7 +549,7 @@ def build_macos_dmg(
         )
         if res.returncode != 0:
             raise RuntimeError(
-                f"xorriso failed (exit {res.returncode}):\n"
+                f"DMG build failed (exit {res.returncode}):\n"
                 f"stdout: {res.stdout}\nstderr: {res.stderr}"
             )
 
@@ -549,7 +609,7 @@ def build_linux_appimage(
     if not tool_exe:
         raise FileNotFoundError(
             "appimagetool not found on PATH. Download appimagetool-x86_64.AppImage "
-            "or pass --appimagetool to build the Linux .AppImage."
+            "or pass --tool-bin to build the Linux .AppImage."
         )
 
     safe_ver = portable_templates.validate_template_token(version, field_name="version")
@@ -678,7 +738,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--tool-bin",
         default=None,
-        help="Optional explicit path to xorriso (macOS) or appimagetool (Linux).",
+        help="Optional explicit path to hdiutil/xorriso (macOS) or appimagetool (Linux).",
     )
     return parser
 
@@ -699,7 +759,7 @@ def main(argv: collections.abc.Sequence[str] | None = None) -> int:
             python_version=str(args.python_version),
             stamp_id=str(args.stamp_id),
             icon_png=icon_png,
-            xorriso_bin=tool_bin,
+            dmg_tool_bin=tool_bin,
         )
     else:
         result = build_linux_appimage(
