@@ -210,6 +210,18 @@ class CollectCommitsAndAssetsTest(unittest.TestCase):
                 f"{valid_hex}  StepCOVNet-Setup-windows-x64.exe\n",
                 encoding="utf-8",
             )
+            mac_dmg = assets_dir / "StepCOVNet-macos-arm64.dmg"
+            mac_dmg.write_bytes(b"HFS-dmg")
+            mac_dmg.with_suffix(".dmg.sha256").write_text(
+                f"{valid_hex}  StepCOVNet-macos-arm64.dmg\n",
+                encoding="utf-8",
+            )
+            lin_app = assets_dir / "StepCOVNet-linux-x64.AppImage"
+            lin_app.write_bytes(b"\x7fELF-app")
+            lin_app.with_suffix(".AppImage.sha256").write_text(
+                f"{valid_hex}  StepCOVNet-linux-x64.AppImage\n",
+                encoding="utf-8",
+            )
             win_zip = assets_dir / "StepCOVNet-Portable-windows-x64.zip"
             win_zip.write_bytes(b"zip-win")
             win_zip.with_suffix(".zip.sha256").write_text(
@@ -225,12 +237,16 @@ class CollectCommitsAndAssetsTest(unittest.TestCase):
             latest_assets = release_notes.collect_release_assets(
                 assets_dir, channel="latest"
             )
-            self.assertEqual(len(latest_assets), 4)
+            self.assertEqual(len(latest_assets), 6)
             self.assertEqual(latest_assets[0].platform_label, "Windows (x64) Installer")
+            self.assertEqual(
+                latest_assets[1].platform_label, "macOS (Apple Silicon) Disk Image"
+            )
+            self.assertEqual(latest_assets[2].platform_label, "Linux (x64) AppImage")
             self.assertEqual(latest_assets[0].sha256, "a" * 64)
-            self.assertEqual(latest_assets[1].sha256, "")
-            self.assertEqual(latest_assets[2].sha256, "")
             self.assertEqual(latest_assets[3].sha256, "")
+            self.assertEqual(latest_assets[4].sha256, "")
+            self.assertEqual(latest_assets[5].sha256, "")
 
             self.assertEqual(
                 release_notes.collect_release_assets(assets_dir, channel="nightly"), []

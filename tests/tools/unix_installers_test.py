@@ -1,0 +1,417 @@
+from __future__ import annotations
+
+import contextlib
+import hashlib
+import io
+import pathlib
+import stat
+import struct
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest import mock
+
+from tools import unix_installers
+
+_FAKE_PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 32
+
+
+class UnixTemplatesAndIcnsTest(unittest.TestCase):
+    def test_build_icns_from_png_and_validation(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_p = pathlib.Path(tmp)
+            png = tmp_p / "icon.png"
+            png.write_bytes(_FAKE_PNG)
+            icns = unix_installers.build_icns_from_png(
+                png, tmp_p / "out" / "AppIcon.icns"
+            )
+            data = icns.read_bytes()
+            self.assertEqual(data[:4], b"icns")
+            total_len = struct.unpack(">I", data[4:8])[0]
+            self.assertEqual(total_len, len(data))
+            self.assertEqual(data[8:12], b"ic09")
+            self.assertEqual(data[16:], _FAKE_PNG)
+
+            with self.assertRaises(FileNotFoundError):
+                unix_installers.build_icns_from_png(
+                    tmp_p / "missing.png", tmp_p / "x.icns"
+                )
+
+            not_png = tmp_p / "bad.png"
+            not_png.write_bytes(b"NOTPNG")
+            with self.assertRaisesRegex(ValueError, "PNG"):
+                unix_installers.build_icns_from_png(not_png, tmp_p / "x.icns")
+
+    def test_plist_desktop_entry_and_bash_syntax(self) -> None:
+        plist_icon = unix_installers.render_macos_info_plist(
+            version="2.1.0", has_icon=True
+        )
+        self.assertIn("<string>AppIcon</string>", plist_icon)
+        self.assertIn("<string>2.1.0</string>", plist_icon)
+
+        plist_no_icon = unix_installers.render_macos_info_plist(
+            version="2.1.0", has_icon=False
+        )
+        self.assertNotIn("CFBundleIconFile", plist_no_icon)
+
+        desktop = unix_installers.render_linux_desktop_entry(version="2.1.0")
+        self.assertIn("Exec=AppRun", desktop)
+        self.assertIn("Icon=stepcovnet", desktop)
+        self.assertIn("X-AppImage-Version=2.1.0", desktop)
+
+        mac_script = unix_installers.render_macos_app_launcher(
+            wheel_filename="stepcovnet-2.1.0-py3-none-any.whl",
+            python_version="3.13",
+            stamp_id="2.1.0_py3.13_aaa_bbb",
+        )
+        lin_script = unix_installers.render_linux_apprun(
+            wheel_filename="stepcovnet-2.1.0-py3-none-any.whl",
+            python_version="3.13",
+            stamp_id="2.1.0_py3.13_aaa_bbb",
+        )
+        for label, script in (("macos", mac_script), ("linux", lin_script)):
+            res = subprocess.run(
+                ["bash", "-n"],
+                input=script,
+                text=True,
+                capture_output=True,
+                check=False,
+            )
+            self.assertEqual(res.returncode, 0, f"{label} bash -n failed: {res.stderr}")
+        self.assertIn("Library/Application Support/StepCOVNet", mac_script)
+        self.assertIn('${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"}', lin_script)
+
+
+class BuildMacosDmgAndLinuxAppImageTest(unittest.TestCase):
+    def test_build_macos_dmg_success_overwrite_and_errors(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_p = pathlib.Path(tmp)
+            stage = tmp_p / "stage_mac"
+            (stage / "app").mkdir(parents=True)
+            (stage / "bin").mkdir(parents=True)
+            (stage / "bin" / "uv").write_bytes(b"mach-o-uv")
+            icon_png = tmp_p / "icon.png"
+            icon_png.write_bytes(_FAKE_PNG)
+            out_dir = tmp_p / "dist"
+            observed_bundles: list[tuple[bool, bool, bool]] = []
+
+            def _fake_xorriso(
+                cmd: list[str], **_kw: object
+            ) -> subprocess.CompletedProcess[str]:
+                dmg_out = pathlib.Path(cmd[cmd.index("-o") + 1])
+                dmg_root = pathlib.Path(cmd[-1])
+                app_dir = dmg_root / "StepCOVNet.app"
+                observed_bundles.append(
+                    (
+                        (app_dir / "Contents" / "Info.plist").is_file(),
+                        (app_dir / "Contents" / "MacOS" / "StepCOVNet").is_file(),
+                        (dmg_root / "Applications").is_symlink(),
+                    )
+                )
+                dmg_out.write_bytes(b"HFS+DMG-BYTES")
+                return subprocess.CompletedProcess(
+                    args=cmd, returncode=0, stdout="", stderr=""
+                )
+
+            with mock.patch.object(
+                unix_installers.subprocess,
+                "run",
+                side_effect=_fake_xorriso,
+                autospec=True,
+            ):
+                res = unix_installers.build_macos_dmg(
+                    staging_dir=stage,
+                    output_dir=out_dir,
+                    version="2.1.0",
+                    wheel_filename="stepcovnet-2.1.0-py3-none-any.whl",
+                    python_version="3.13",
+                    stamp_id="s1",
+                    icon_png=icon_png,
+                    xorriso_bin="/usr/bin/xorriso",
+                )
+                self.assertEqual(
+                    res.artifact_path.name, "StepCOVNet-2.1.0-macos-arm64.dmg"
+                )
+                self.assertEqual(
+                    res.artifact_sha256,
+                    hashlib.sha256(b"HFS+DMG-BYTES").hexdigest(),
+                )
+                self.assertEqual(observed_bundles, [(True, True, True)])
+
+                # Rebuild overwrites existing .dmg and works without icon_png or bin/uv.
+                stage_minimal = tmp_p / "stage_mac_min"
+                (stage_minimal / "app").mkdir(parents=True)
+                stdout = io.StringIO()
+                with (
+                    mock.patch.object(
+                        unix_installers.shutil,
+                        "which",
+                        return_value="/usr/bin/xorriso",
+                        autospec=True,
+                    ),
+                    contextlib.redirect_stdout(stdout),
+                ):
+                    rc = unix_installers.main(
+                        [
+                            "--platform",
+                            "macos-arm64",
+                            "--staging-dir",
+                            str(stage_minimal),
+                            "--output-dir",
+                            str(out_dir),
+                            "--version",
+                            "2.1.0",
+                            "--wheel-filename",
+                            "stepcovnet-2.1.0-py3-none-any.whl",
+                            "--stamp-id",
+                            "s1",
+                        ]
+                    )
+                self.assertEqual(rc, 0)
+                self.assertIn("StepCOVNet-2.1.0-macos-arm64.dmg", stdout.getvalue())
+
+            with self.assertRaises(FileNotFoundError):
+                unix_installers.build_macos_dmg(
+                    staging_dir=tmp_p / "missing",
+                    output_dir=out_dir,
+                    version="2.1.0",
+                    wheel_filename="w.whl",
+                    python_version="3.13",
+                    stamp_id="s1",
+                    xorriso_bin="/usr/bin/xorriso",
+                )
+
+            with (
+                mock.patch.object(
+                    unix_installers.shutil, "which", return_value=None, autospec=True
+                ),
+                self.assertRaisesRegex(FileNotFoundError, "xorriso"),
+            ):
+                unix_installers.build_macos_dmg(
+                    staging_dir=stage,
+                    output_dir=out_dir,
+                    version="2.1.0",
+                    wheel_filename="w.whl",
+                    python_version="3.13",
+                    stamp_id="s1",
+                )
+
+            with (
+                mock.patch.object(
+                    unix_installers.subprocess,
+                    "run",
+                    return_value=subprocess.CompletedProcess(
+                        args=[], returncode=1, stdout="", stderr="boom"
+                    ),
+                    autospec=True,
+                ),
+                self.assertRaisesRegex(RuntimeError, "xorriso failed"),
+            ):
+                unix_installers.build_macos_dmg(
+                    staging_dir=stage,
+                    output_dir=out_dir,
+                    version="2.1.0",
+                    wheel_filename="w.whl",
+                    python_version="3.13",
+                    stamp_id="s1",
+                    xorriso_bin="/usr/bin/xorriso",
+                )
+
+            with (
+                mock.patch.object(
+                    unix_installers.subprocess,
+                    "run",
+                    return_value=subprocess.CompletedProcess(
+                        args=[], returncode=0, stdout="", stderr=""
+                    ),
+                    autospec=True,
+                ),
+                self.assertRaisesRegex(RuntimeError, "non-empty macOS .dmg"),
+            ):
+                unix_installers.build_macos_dmg(
+                    staging_dir=stage,
+                    output_dir=out_dir / "empty_dmg",
+                    version="2.1.0",
+                    wheel_filename="w.whl",
+                    python_version="3.13",
+                    stamp_id="s1",
+                    xorriso_bin="/usr/bin/xorriso",
+                )
+
+    def test_build_linux_appimage_success_cli_and_errors(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_p = pathlib.Path(tmp)
+            stage = tmp_p / "stage_lin"
+            (stage / "app").mkdir(parents=True)
+            (stage / "bin").mkdir(parents=True)
+            (stage / "bin" / "uv").write_bytes(b"\x7fELF-uv")
+            icon_png = tmp_p / "icon.png"
+            icon_png.write_bytes(_FAKE_PNG)
+            out_dir = tmp_p / "dist"
+            observed_env: list[tuple[str, str]] = []
+
+            def _fake_appimagetool(
+                cmd: list[str], **kw: object
+            ) -> subprocess.CompletedProcess[str]:
+                env = kw.get("env")
+                assert isinstance(env, dict)
+                observed_env.append((env["APPIMAGE_EXTRACT_AND_RUN"], env["ARCH"]))
+                appdir = pathlib.Path(cmd[-2])
+                out_img = pathlib.Path(cmd[-1])
+                assert (appdir / "AppRun").is_file()
+                assert (appdir / "stepcovnet.desktop").is_file()
+                out_img.write_bytes(b"\x7fELF-appimage-bytes")
+                return subprocess.CompletedProcess(
+                    args=cmd, returncode=0, stdout="ok", stderr=""
+                )
+
+            with mock.patch.object(
+                unix_installers.subprocess,
+                "run",
+                side_effect=_fake_appimagetool,
+                autospec=True,
+            ):
+                res = unix_installers.build_linux_appimage(
+                    staging_dir=stage,
+                    output_dir=out_dir,
+                    version="2.1.0",
+                    wheel_filename="stepcovnet-2.1.0-py3-none-any.whl",
+                    python_version="3.13",
+                    stamp_id="s1",
+                    icon_png=icon_png,
+                    appimagetool_bin="/usr/local/bin/appimagetool",
+                )
+                self.assertEqual(
+                    res.artifact_path.name, "StepCOVNet-2.1.0-linux-x64.AppImage"
+                )
+                self.assertTrue(bool(res.artifact_path.stat().st_mode & stat.S_IXUSR))
+                self.assertEqual(observed_env, [("1", "x86_64")])
+
+                # CLI main() path without icon_png or bin/uv.
+                stage_min = tmp_p / "stage_lin_min"
+                (stage_min / "app").mkdir(parents=True)
+                stdout = io.StringIO()
+                with (
+                    mock.patch.object(
+                        unix_installers.shutil,
+                        "which",
+                        return_value="/usr/local/bin/appimagetool",
+                        autospec=True,
+                    ),
+                    contextlib.redirect_stdout(stdout),
+                ):
+                    rc = unix_installers.main(
+                        [
+                            "--platform",
+                            "linux-x64",
+                            "--staging-dir",
+                            str(stage_min),
+                            "--output-dir",
+                            str(out_dir),
+                            "--version",
+                            "2.1.0",
+                            "--wheel-filename",
+                            "stepcovnet-2.1.0-py3-none-any.whl",
+                            "--stamp-id",
+                            "s1",
+                        ]
+                    )
+                self.assertEqual(rc, 0)
+                self.assertIn("StepCOVNet-2.1.0-linux-x64.AppImage", stdout.getvalue())
+
+            with self.assertRaises(FileNotFoundError):
+                unix_installers.build_linux_appimage(
+                    staging_dir=tmp_p / "missing",
+                    output_dir=out_dir,
+                    version="2.1.0",
+                    wheel_filename="w.whl",
+                    python_version="3.13",
+                    stamp_id="s1",
+                    appimagetool_bin="/usr/local/bin/appimagetool",
+                )
+
+            with self.assertRaises(FileNotFoundError):
+                unix_installers.build_linux_appimage(
+                    staging_dir=stage,
+                    output_dir=out_dir,
+                    version="2.1.0",
+                    wheel_filename="w.whl",
+                    python_version="3.13",
+                    stamp_id="s1",
+                    icon_png=tmp_p / "missing.png",
+                    appimagetool_bin="/usr/local/bin/appimagetool",
+                )
+
+            with (
+                mock.patch.object(
+                    unix_installers.shutil, "which", return_value=None, autospec=True
+                ),
+                self.assertRaisesRegex(FileNotFoundError, "appimagetool"),
+            ):
+                unix_installers.build_linux_appimage(
+                    staging_dir=stage,
+                    output_dir=out_dir,
+                    version="2.1.0",
+                    wheel_filename="w.whl",
+                    python_version="3.13",
+                    stamp_id="s1",
+                )
+
+            with (
+                mock.patch.object(
+                    unix_installers.subprocess,
+                    "run",
+                    return_value=subprocess.CompletedProcess(
+                        args=[], returncode=1, stdout="", stderr="err"
+                    ),
+                    autospec=True,
+                ),
+                self.assertRaisesRegex(RuntimeError, "appimagetool failed"),
+            ):
+                unix_installers.build_linux_appimage(
+                    staging_dir=stage,
+                    output_dir=out_dir,
+                    version="2.1.0",
+                    wheel_filename="w.whl",
+                    python_version="3.13",
+                    stamp_id="s1",
+                    appimagetool_bin="/usr/local/bin/appimagetool",
+                )
+
+            def _bad_elf(
+                cmd: list[str], **_kw: object
+            ) -> subprocess.CompletedProcess[str]:
+                pathlib.Path(cmd[-1]).write_bytes(b"NOT_ELF")
+                return subprocess.CompletedProcess(
+                    args=cmd, returncode=0, stdout="", stderr=""
+                )
+
+            with (
+                mock.patch.object(
+                    unix_installers.subprocess,
+                    "run",
+                    side_effect=_bad_elf,
+                    autospec=True,
+                ),
+                self.assertRaisesRegex(RuntimeError, "ELF AppImage"),
+            ):
+                unix_installers.build_linux_appimage(
+                    staging_dir=stage,
+                    output_dir=out_dir,
+                    version="2.1.0",
+                    wheel_filename="w.whl",
+                    python_version="3.13",
+                    stamp_id="s1",
+                    appimagetool_bin="/usr/local/bin/appimagetool",
+                )
+
+            proc = subprocess.run(
+                [sys.executable, "-m", "tools.unix_installers", "--help"],
+                capture_output=True,
+                text=True,
+                timeout=30.0,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertIn("--platform", proc.stdout)

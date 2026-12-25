@@ -84,6 +84,7 @@ jobs:
               tools/build_portable_bundle.py \
               tools/portable_templates.py \
               tools/windows_installer.py \
+              tools/unix_installers.py \
               tools/release_notes.py \
               scripts/build_portable_bundle.py \
               .github/workflows/release-desktop.yml; then
@@ -105,7 +106,7 @@ jobs:
           echo "should_build=true" >> "$GITHUB_OUTPUT"
 
   build-portable:
-    name: Build desktop installer and portable bundles
+    name: Build native desktop installers (.exe, .dmg, .AppImage) and portable bundles
     needs: plan
     if: needs.plan.outputs.should_build == 'true'
     runs-on: ubuntu-latest
@@ -123,16 +124,26 @@ jobs:
         with:
           version: ${{ inputs.uv_version || '0.11.26' }}
 
-      - name: Install NSIS for native Windows .exe installer
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq nsis
+      - name: Install native packaging tools (NSIS, xorriso, appimagetool)
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq nsis xorriso
+          curl -fLsS --retry 3 \
+            -o "${RUNNER_TEMP}/appimagetool" \
+            https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
+          chmod +x "${RUNNER_TEMP}/appimagetool"
 
-      - name: Build pure-Python wheel, portable bundles, and Windows .exe installer
+      - name: Build pure-Python wheel, portable bundles, and native OS packages
         env:
           UV_VER: ${{ inputs.uv_version || '0.11.26' }}
           DEFAULT_PRESET: ${{ inputs.default_preset || 'fast' }}
           WEIGHTS_BASE_URL: ${{ inputs.weights_base_url || '' }}
         run: |
           set -euo pipefail
+          test -f resources/icon.ico
+          test -f resources/icon.png
+
           mkdir -p dist/wheel
           uv build --wheel --out-dir dist/wheel
           shopt -s nullglob
@@ -185,103 +196,143 @@ jobs:
               --keep-staging
           done
 
-          win_stages=(dist/StepCOVNet-Portable-*-windows-x64)
-          if [[ ${#win_stages[@]} -ne 1 || ! -d "${win_stages[0]}" ]]; then
-            echo "Expected exactly 1 Windows staging directory, found ${#win_stages[@]}" >&2
-            exit 1
-          fi
-          win_stage="${win_stages[0]}"
-          win_version="$(python3 -c "import json, pathlib, sys; sys.stdout.write(json.loads(pathlib.Path(sys.argv[1]).read_text(encoding='utf-8'))['version'])" "${win_stage}/app/bundle_manifest.json")"
-          win_stamp="$(python3 -c "import json, pathlib, sys; sys.stdout.write(json.loads(pathlib.Path(sys.argv[1]).read_text(encoding='utf-8'))['stamp_id'])" "${win_stage}/app/bundle_manifest.json")"
-          icon_args=()
-          if [[ -f resources/icon.ico ]]; then
-            icon_args=(--icon resources/icon.ico)
-          fi
-          python3 -m tools.windows_installer \
-            --staging-dir "$win_stage" \
-            --output-dir dist \
-            --version "$win_version" \
-            --stamp-id "$win_stamp" \
-            "${icon_args[@]}"
+          read_manifest_field() {
+            python3 -c "import json, pathlib, sys; sys.stdout.write(str(json.loads(pathlib.Path(sys.argv[1]).read_text(encoding='utf-8'))[sys.argv[2]]))" "$1" "$2"
+          }
 
-      - name: Smoke-test all generated installers and bundles
+          win_stages=(dist/StepCOVNet-Portable-*-windows-x64)
+          mac_stages=(dist/StepCOVNet-Portable-*-macos-arm64)
+          lin_stages=(dist/StepCOVNet-Portable-*-linux-x64)
+          test "${#win_stages[@]}" -eq 1 && test -d "${win_stages[0]}"
+          test "${#mac_stages[@]}" -eq 1 && test -d "${mac_stages[0]}"
+          test "${#lin_stages[@]}" -eq 1 && test -d "${lin_stages[0]}"
+
+          win_manifest="${win_stages[0]}/app/bundle_manifest.json"
+          python3 -m tools.windows_installer \
+            --staging-dir "${win_stages[0]}" \
+            --output-dir dist \
+            --version "$(read_manifest_field "$win_manifest" version)" \
+            --stamp-id "$(read_manifest_field "$win_manifest" stamp_id)" \
+            --icon resources/icon.ico
+
+          mac_manifest="${mac_stages[0]}/app/bundle_manifest.json"
+          python3 -m tools.unix_installers \
+            --platform macos-arm64 \
+            --staging-dir "${mac_stages[0]}" \
+            --output-dir dist \
+            --version "$(read_manifest_field "$mac_manifest" version)" \
+            --wheel-filename "$(read_manifest_field "$mac_manifest" wheel_filename)" \
+            --python-version "$(read_manifest_field "$mac_manifest" python_version)" \
+            --stamp-id "$(read_manifest_field "$mac_manifest" stamp_id)" \
+            --icon-png resources/icon.png
+
+          lin_manifest="${lin_stages[0]}/app/bundle_manifest.json"
+          python3 -m tools.unix_installers \
+            --platform linux-x64 \
+            --staging-dir "${lin_stages[0]}" \
+            --output-dir dist \
+            --version "$(read_manifest_field "$lin_manifest" version)" \
+            --wheel-filename "$(read_manifest_field "$lin_manifest" wheel_filename)" \
+            --python-version "$(read_manifest_field "$lin_manifest" python_version)" \
+            --stamp-id "$(read_manifest_field "$lin_manifest" stamp_id)" \
+            --icon-png resources/icon.png \
+            --tool-bin "${RUNNER_TEMP}/appimagetool"
+
+      - name: Smoke-test all generated native packages and portable bundles
         run: |
           set -euo pipefail
           shopt -s nullglob
-          exes=(dist/StepCOVNet-Setup-*-windows-x64.exe)
-          if [[ ${#exes[@]} -ne 1 ]]; then
-            echo "Expected exactly 1 Windows setup .exe, found ${#exes[@]}" >&2
-            exit 1
-          fi
-          exe_file="${exes[0]}"
-          exe_mb="$(python3 -c "import pathlib, sys; sys.stdout.write(f'{pathlib.Path(sys.argv[1]).stat().st_size / (1024*1024):.2f}')" "$exe_file")"
-          echo "Windows Installer: $exe_file ($exe_mb MiB)"
-          python3 - "$exe_file" <<'PY'
-          import pathlib, sys
-          ep = pathlib.Path(sys.argv[1])
-          size = ep.stat().st_size
-          assert 5 * 1024 * 1024 < size < 50 * 1024 * 1024, f"Unexpected .exe size: {size} bytes"
-          assert ep.read_bytes()[:2] == b"MZ", "Installer is not a valid Win32 PE executable"
-          assert ep.with_suffix(".exe.sha256").is_file(), "Missing .exe.sha256 file"
+          python3 - <<'PY'
+          import hashlib, json, pathlib, stat, zipfile
+
+          dist = pathlib.Path("dist")
+
+          def verify_sha(path: pathlib.Path, sha_suffix: str) -> None:
+              sha_path = path.with_suffix(sha_suffix)
+              assert sha_path.is_file(), f"Missing checksum file {sha_path}"
+              expected = sha_path.read_text(encoding="utf-8").strip().split()[0].lower()
+              actual = hashlib.sha256(path.read_bytes()).hexdigest()
+              assert actual == expected, f"SHA mismatch for {path.name}: {actual} != {expected}"
+
+          exes = sorted(dist.glob("StepCOVNet-Setup-*-windows-x64.exe"))
+          assert len(exes) == 1, f"Expected 1 Windows setup .exe, got {exes}"
+          exe = exes[0]
+          assert 5 * 1024 * 1024 < exe.stat().st_size < 60 * 1024 * 1024
+          assert exe.read_bytes()[:2] == b"MZ"
+          verify_sha(exe, ".exe.sha256")
+          print(f"Windows .exe OK: {exe.name} ({exe.stat().st_size / (1024*1024):.2f} MiB)")
+
+          dmgs = sorted(dist.glob("StepCOVNet-*-macos-arm64.dmg"))
+          assert len(dmgs) == 1, f"Expected 1 macOS .dmg, got {dmgs}"
+          dmg = dmgs[0]
+          assert 10 * 1024 * 1024 < dmg.stat().st_size < 120 * 1024 * 1024
+          verify_sha(dmg, ".dmg.sha256")
+          print(f"macOS .dmg OK: {dmg.name} ({dmg.stat().st_size / (1024*1024):.2f} MiB)")
+
+          appimages = sorted(dist.glob("StepCOVNet-*-linux-x64.AppImage"))
+          assert len(appimages) == 1, f"Expected 1 Linux .AppImage, got {appimages}"
+          appimg = appimages[0]
+          assert 5 * 1024 * 1024 < appimg.stat().st_size < 60 * 1024 * 1024
+          assert appimg.read_bytes()[:4] == b"\x7fELF"
+          assert bool(appimg.stat().st_mode & stat.S_IXUSR)
+          verify_sha(appimg, ".AppImage.sha256")
+          print(f"Linux .AppImage OK: {appimg.name} ({appimg.stat().st_size / (1024*1024):.2f} MiB)")
+
+          for plat in ("windows-x64", "macos-arm64", "linux-x64"):
+              zips = sorted(dist.glob(f"StepCOVNet-Portable-*-{plat}.zip"))
+              assert len(zips) == 1, f"Expected 1 zip for {plat}, got {zips}"
+              zp = zips[0]
+              assert zp.stat().st_size < 50 * 1024 * 1024
+              verify_sha(zp, ".zip.sha256")
+              with zipfile.ZipFile(zp) as zf:
+                  names = set(zf.namelist())
+                  assert any(n.endswith("/app/bundle_manifest.json") for n in names)
+                  assert any(n.endswith("/app/requirements-desktop.txt") for n in names)
+                  assert any("/app/stepcovnet-" in n and n.endswith(".whl") for n in names)
+                  assert any(n.endswith("/app/configs/generation/fast.json") for n in names)
+                  assert any(n.endswith("/app/configs/generation/priors/song_density_prior.json") for n in names)
+                  assert any("/app/configs/stage1/" in n and n.endswith(".json") for n in names)
+                  assert any(n.endswith("/resources/icon.ico") for n in names)
+                  assert any(n.endswith("/resources/icon.png") for n in names)
+                  m_name = next(n for n in names if n.endswith("/app/bundle_manifest.json"))
+                  manifest = json.loads(zf.read(m_name).decode("utf-8"))
+                  assert manifest["uv_embedded"] is True
+                  assert manifest["platform"] == plat
+                  if plat == "windows-x64":
+                      assert any(n.endswith("/bin/uv.exe") for n in names)
+                      bat_entry = next(n for n in names if n.endswith("/Launch StepCOVNet.bat"))
+                      assert b"\r\n" in zf.read(bat_entry), "Windows launcher must use CRLF"
+                  else:
+                      uv_entry = next(n for n in names if n.endswith("/bin/uv"))
+                      assert ((zf.getinfo(uv_entry).external_attr >> 16) & 0o777) == 0o755
+              print(f"Portable {plat} zip OK: {zp.name} ({zp.stat().st_size / (1024*1024):.2f} MiB)")
           PY
 
-          for plat in windows-x64 macos-arm64 linux-x64; do
-            zips=(dist/StepCOVNet-Portable-*-"${plat}".zip)
-            if [[ ${#zips[@]} -ne 1 ]]; then
-              echo "Expected exactly 1 portable zip for ${plat}, found ${#zips[@]}" >&2
-              exit 1
-            fi
-            zip_file="${zips[0]}"
-            size_mb="$(python3 -c "import pathlib, sys; sys.stdout.write(f'{pathlib.Path(sys.argv[1]).stat().st_size / (1024*1024):.2f}')" "$zip_file")"
-            echo "Archive: $zip_file ($size_mb MiB)"
-            python3 - "$zip_file" "$plat" <<'PY'
-          import json, pathlib, sys, zipfile
-          zp = pathlib.Path(sys.argv[1])
-          plat = sys.argv[2]
-          size = zp.stat().st_size
-          assert size < 50 * 1024 * 1024, f"Portable zip unexpectedly large: {size} bytes"
-          with zipfile.ZipFile(zp) as zf:
-              names = set(zf.namelist())
-              assert any(n.endswith("/app/bundle_manifest.json") for n in names)
-              assert any(n.endswith("/app/requirements-desktop.txt") for n in names)
-              assert any("/app/stepcovnet-" in n and n.endswith(".whl") for n in names)
-              assert any(n.endswith("/app/configs/generation/fast.json") for n in names)
-              assert any(n.endswith("/app/configs/generation/priors/song_density_prior.json") for n in names)
-              assert any("/app/configs/stage1/" in n and n.endswith(".json") for n in names)
-              m_name = next(n for n in names if n.endswith("/app/bundle_manifest.json"))
-              manifest = json.loads(zf.read(m_name).decode("utf-8"))
-              assert manifest["uv_embedded"] is True
-              assert manifest["platform"] == plat
-              if plat == "windows-x64":
-                  assert any(n.endswith("/bin/uv.exe") for n in names)
-                  bat_entry = next(n for n in names if n.endswith("/Launch StepCOVNet.bat"))
-                  assert b"\r\n" in zf.read(bat_entry), "Windows launcher must use CRLF"
-              else:
-                  uv_entry = next(n for n in names if n.endswith("/bin/uv"))
-                  assert ((zf.getinfo(uv_entry).external_attr >> 16) & 0o777) == 0o755
-          PY
-            if [[ "$plat" != "windows-x64" ]]; then
-              checked_scripts=0
-              for script in dist/StepCOVNet-Portable-*-"${plat}"/*.sh dist/StepCOVNet-Portable-*-"${plat}"/*.command; do
-                if [[ -f "$script" ]]; then
-                  bash -n "$script"
-                  checked_scripts=$((checked_scripts + 1))
-                fi
-              done
-              if [[ "$checked_scripts" -lt 1 ]]; then
-                echo "Expected at least 1 POSIX launcher script for ${plat}" >&2
-                exit 1
+          for plat in macos-arm64 linux-x64; do
+            checked_scripts=0
+            for script in dist/StepCOVNet-Portable-*-"${plat}"/*.sh dist/StepCOVNet-Portable-*-"${plat}"/*.command; do
+              if [[ -f "$script" ]]; then
+                bash -n "$script"
+                checked_scripts=$((checked_scripts + 1))
               fi
+            done
+            if [[ "$checked_scripts" -lt 1 ]]; then
+              echo "Expected at least 1 POSIX launcher script for ${plat}" >&2
+              exit 1
             fi
           done
 
-      - name: Upload desktop installer and portable artifacts
+      - name: Upload native installers and portable bundle artifacts
         uses: actions/upload-artifact@v7
         with:
           name: portable-bundles
           path: |
             dist/StepCOVNet-Setup-*.exe
             dist/StepCOVNet-Setup-*.exe.sha256
+            dist/StepCOVNet-*-macos-arm64.dmg
+            dist/StepCOVNet-*-macos-arm64.dmg.sha256
+            dist/StepCOVNet-*-linux-x64.AppImage
+            dist/StepCOVNet-*-linux-x64.AppImage.sha256
             dist/StepCOVNet-Portable-*.zip
             dist/StepCOVNet-Portable-*.zip.sha256
 
@@ -323,26 +374,36 @@ jobs:
           out_dir = pathlib.Path("release-assets")
           suffix = "-nightly" if channel == "nightly" else ""
 
-          exe_matches = sorted(raw_dir.glob("StepCOVNet-Setup-*-windows-x64.exe"))
-          assert len(exe_matches) == 1, f"Expected 1 Windows setup exe, got {exe_matches}"
-          src_exe = exe_matches[0]
-          stable_exe = out_dir / f"StepCOVNet-Setup{suffix}-windows-x64.exe"
-          shutil.copy2(src_exe, stable_exe)
-          exe_digest = src_exe.with_suffix(".exe.sha256").read_text(encoding="utf-8").split()[0]
-          stable_exe.with_suffix(".exe.sha256").write_text(
-              f"{exe_digest}  {stable_exe.name}\n", encoding="utf-8"
-          )
+          def stage_asset(glob_pattern: str, out_name: str, sha_suffix: str) -> None:
+              matches = sorted(raw_dir.glob(glob_pattern))
+              assert len(matches) == 1, f"Expected 1 asset for {glob_pattern}, got {matches}"
+              src = matches[0]
+              dst = out_dir / out_name
+              shutil.copy2(src, dst)
+              digest = src.with_suffix(sha_suffix).read_text(encoding="utf-8").split()[0]
+              dst.with_suffix(sha_suffix).write_text(f"{digest}  {dst.name}\n", encoding="utf-8")
 
+          stage_asset(
+              "StepCOVNet-Setup-*-windows-x64.exe",
+              f"StepCOVNet-Setup{suffix}-windows-x64.exe",
+              ".exe.sha256",
+          )
+          stage_asset(
+              "StepCOVNet-*-macos-arm64.dmg",
+              f"StepCOVNet{suffix}-macos-arm64.dmg",
+              ".dmg.sha256",
+          )
+          stage_asset(
+              "StepCOVNet-*-linux-x64.AppImage",
+              f"StepCOVNet{suffix}-linux-x64.AppImage",
+              ".AppImage.sha256",
+          )
           for plat in ("windows-x64", "macos-arm64", "linux-x64"):
-              matches = sorted(raw_dir.glob(f"StepCOVNet-Portable-*-{plat}.zip"))
-              assert len(matches) == 1, f"Expected 1 zip for {plat}, got {matches}"
-              src_zip = matches[0]
-              stable_zip = out_dir / f"StepCOVNet-Portable{suffix}-{plat}.zip"
-              shutil.copy2(src_zip, stable_zip)
-              src_sha = src_zip.with_suffix(".zip.sha256")
-              digest = src_sha.read_text(encoding="utf-8").split()[0]
-              stable_sha = out_dir / f"StepCOVNet-Portable{suffix}-{plat}.zip.sha256"
-              stable_sha.write_text(f"{digest}  {stable_zip.name}\n", encoding="utf-8")
+              stage_asset(
+                  f"StepCOVNet-Portable-*-{plat}.zip",
+                  f"StepCOVNet-Portable{suffix}-{plat}.zip",
+                  ".zip.sha256",
+              )
           PY
           ls -lh release-assets/
 

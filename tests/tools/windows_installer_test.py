@@ -10,7 +10,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-from tools import windows_installer
+from tools import portable_templates, windows_installer
 
 
 def _extract_outfile(nsi_text: str) -> pathlib.Path:
@@ -39,9 +39,34 @@ class WindowsInstallerTemplatesTest(unittest.TestCase):
         self.assertIn("SilentInstall silent", launcher_nsi)
         self.assertIn("RequestExecutionLevel user", launcher_nsi)
         self.assertIn('Icon "/tmp/resources/icon.ico"', launcher_nsi)
-        self.assertIn('!define EXPECTED_STAMP "2.1.0_py3.13_abc_def"', launcher_nsi)
+        self.assertIn(
+            '!define EXPECTED_STAMP_PREFIX "2.1.0_py3.13_abc_def_"', launcher_nsi
+        )
+        self.assertIn(".venv\\.stepcovnet-stamp", launcher_nsi)
+        self.assertIn('--app-root "$EXEDIR\\."', launcher_nsi)
+        self.assertIn("LegalCopyright", launcher_nsi)
         self.assertIn("pythonw.exe", launcher_nsi)
         self.assertIn("Launch StepCOVNet.bat", launcher_nsi)
+
+        # Cross-module stamp contract: .bat writer and .exe reader use identical file & prefix.
+        bat_text = portable_templates.render_windows_launcher(
+            wheel_filename="stepcovnet-2.1.0-py3-none-any.whl",
+            python_version="3.13",
+            stamp_id="2.1.0_py3.13_abc_def",
+            uv_version="0.11.26",
+            default_preset="fast",
+        )
+        self.assertIn(".venv\\.stepcovnet-stamp", bat_text)
+        self.assertIn("2.1.0_py3.13_abc_def_%TORCH_BACKEND%", bat_text)
+
+        # Verify NSIS string escaping for special characters.
+        escaped_nsi = windows_installer.render_windows_exe_launcher_nsi(
+            version="2.1.0",
+            stamp_id="2.1.0_py3.13_abc_def",
+            output_exe=pathlib.Path('/tmp/$cost/"out"/StepCOVNet.exe'),
+            icon_path=None,
+        )
+        self.assertIn('OutFile "/tmp/$$cost/$\\"out$\\"/StepCOVNet.exe"', escaped_nsi)
 
         launcher_no_ico = windows_installer.render_windows_exe_launcher_nsi(
             version="2.1.0",
@@ -67,6 +92,16 @@ class WindowsInstallerTemplatesTest(unittest.TestCase):
         )
         self.assertIn('CreateShortCut "$DESKTOP\\StepCOVNet.lnk"', setup_nsi)
         self.assertIn('Section "Uninstall"', setup_nsi)
+        for managed_dir in (
+            "app",
+            "bin",
+            "resources",
+            "python",
+            ".venv",
+            "cache",
+            "models",
+        ):
+            self.assertIn(f'RMDir /r "$INSTDIR\\{managed_dir}"', setup_nsi)
 
         setup_no_ico = windows_installer.render_windows_setup_nsi(
             version="2.1.0",

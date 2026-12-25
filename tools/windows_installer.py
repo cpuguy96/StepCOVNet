@@ -121,16 +121,18 @@ VIAddVersionKey "FileDescription" "StepCOVNet Desktop Launcher"
 VIAddVersionKey "FileVersion" "{safe_ver}"
 VIAddVersionKey "ProductVersion" "{safe_ver}"
 VIAddVersionKey "CompanyName" "StepCOVNet"
+VIAddVersionKey "LegalCopyright" "Apache-2.0 License"
 
-!define EXPECTED_STAMP "{safe_stamp}"
+!define EXPECTED_STAMP_PREFIX "{safe_stamp}_"
+!define EXPECTED_PREFIX_LEN "{len(safe_stamp) + 1}"
 
 Section
   SetOutPath "$EXEDIR"
   IfFileExists "$EXEDIR\\.venv\\Scripts\\pythonw.exe" 0 run_bootstrap
-  IfFileExists "$EXEDIR\\.venv\\.portable_ready" 0 run_bootstrap
+  IfFileExists "$EXEDIR\\.venv\\.stepcovnet-stamp" 0 run_bootstrap
 
   ClearErrors
-  FileOpen $0 "$EXEDIR\\.venv\\.portable_ready" r
+  FileOpen $0 "$EXEDIR\\.venv\\.stepcovnet-stamp" r
   IfErrors run_bootstrap
   FileRead $0 $1
   FileClose $0
@@ -145,10 +147,14 @@ trim_char:
   StrCpy $1 $1 -1
   Goto trim_loop
 trim_done:
-  StrCmp $1 "${{EXPECTED_STAMP}}" launch_direct run_bootstrap
+  StrLen $4 $1
+  IntCmpU $4 ${{EXPECTED_PREFIX_LEN}} run_bootstrap run_bootstrap check_prefix
+check_prefix:
+  StrCpy $3 $1 ${{EXPECTED_PREFIX_LEN}}
+  StrCmp $3 "${{EXPECTED_STAMP_PREFIX}}" launch_direct run_bootstrap
 
 launch_direct:
-  Exec '"$EXEDIR\\.venv\\Scripts\\pythonw.exe" -m stepcovnet.generator.desktop_launch --app-root "$EXEDIR"'
+  Exec '"$EXEDIR\\.venv\\Scripts\\pythonw.exe" -m stepcovnet.generator.desktop_launch --app-root "$EXEDIR\\."'
   Goto done
 
 run_bootstrap:
@@ -214,6 +220,7 @@ VIAddVersionKey "FileDescription" "StepCOVNet Desktop Installer"
 VIAddVersionKey "FileVersion" "{safe_ver}"
 VIAddVersionKey "ProductVersion" "{safe_ver}"
 VIAddVersionKey "CompanyName" "StepCOVNet"
+VIAddVersionKey "LegalCopyright" "Apache-2.0 License"
 
 {mui_icon_lines}!define MUI_ABORTWARNING
 !define MUI_WELCOMEPAGE_TITLE "Welcome to StepCOVNet Setup"
@@ -268,8 +275,10 @@ Section "Uninstall"
   RMDir /r "$INSTDIR\\app"
   RMDir /r "$INSTDIR\\bin"
   RMDir /r "$INSTDIR\\resources"
+  RMDir /r "$INSTDIR\\python"
   RMDir /r "$INSTDIR\\.venv"
   RMDir /r "$INSTDIR\\cache"
+  RMDir /r "$INSTDIR\\models"
   RMDir "$INSTDIR"
 
   DeleteRegKey HKCU "${{UNINST_KEY}}"

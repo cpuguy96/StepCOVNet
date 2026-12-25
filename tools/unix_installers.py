@@ -1,0 +1,738 @@
+"""Build native macOS (.dmg with .app bundle) and Linux (.AppImage) installers."""
+
+from __future__ import annotations
+
+import argparse
+import collections.abc
+import dataclasses
+import hashlib
+import os
+import pathlib
+import shutil
+import struct
+import subprocess
+import tempfile
+
+from tools import portable_templates
+
+_HASH_CHUNK_BYTES: int = 1024 * 1024
+_BUILD_TIMEOUT_SEC: float = 300.0
+_ELF_MAGIC: bytes = b"\x7fELF"
+_PNG_MAGIC: bytes = b"\x89PNG\r\n\x1a\n"
+_ICNS_TYPE_512: bytes = b"ic09"
+
+
+@dataclasses.dataclass(frozen=True)
+class UnixInstallerResult:
+    """Output artifacts produced by macOS ``.dmg`` or Linux ``.AppImage`` builders.
+
+    Attributes:
+        platform_id: Target platform (``"macos-arm64"`` or ``"linux-x64"``).
+        artifact_path: Path to the compiled ``.dmg`` or ``.AppImage`` file.
+        sha256_path: Path to the companion ``.sha256`` checksum file.
+        artifact_sha256: Lowercase 64-character hex SHA-256 digest.
+        artifact_size_bytes: Artifact file size in bytes.
+    """
+
+    platform_id: str
+    artifact_path: pathlib.Path
+    sha256_path: pathlib.Path
+    artifact_sha256: str
+    artifact_size_bytes: int
+
+
+def _compute_sha256(path: pathlib.Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        while chunk := handle.read(_HASH_CHUNK_BYTES):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def build_icns_from_png(png_path: pathlib.Path, out_icns: pathlib.Path) -> pathlib.Path:
+    """Wrap a 512x512 PNG icon in a valid Apple ``.icns`` (``ic09``) container.
+
+    Uses zero external dependencies and is supported natively on macOS 10.7+.
+
+    Args:
+        png_path: Path to the source PNG image (e.g. ``resources/icon.png``).
+        out_icns: Destination ``.icns`` file path.
+
+    Returns:
+        Resolved path to ``out_icns``.
+
+    Raises:
+        FileNotFoundError: If ``png_path`` does not exist.
+        ValueError: If ``png_path`` is not a valid PNG file.
+    """
+    src = png_path.resolve()
+    if not src.is_file():
+        raise FileNotFoundError(f"PNG icon not found: {src}")
+    png_bytes = src.read_bytes()
+    if not png_bytes.startswith(_PNG_MAGIC):
+        raise ValueError(f"Expected PNG icon file at {src}")
+    chunk_len = 8 + len(png_bytes)
+    total_len = 8 + chunk_len
+    payload = (
+        b"icns"
+        + struct.pack(">I", total_len)
+        + _ICNS_TYPE_512
+        + struct.pack(">I", chunk_len)
+        + png_bytes
+    )
+    out_icns.parent.mkdir(parents=True, exist_ok=True)
+    out_icns.write_bytes(payload)
+    return out_icns.resolve()
+
+
+def render_macos_info_plist(*, version: str, has_icon: bool) -> str:
+    """Render ``Contents/Info.plist`` for ``StepCOVNet.app``.
+
+    Args:
+        version: Package version string (e.g. ``"2.1.0"``).
+        has_icon: Whether ``Contents/Resources/AppIcon.icns`` is bundled.
+
+    Returns:
+        XML ``Info.plist`` document string.
+    """
+    safe_ver = portable_templates.validate_template_token(version, field_name="version")
+    icon_block = (
+        "    <key>CFBundleIconFile</key>\n    <string>AppIcon</string>\n"
+        if has_icon
+        else ""
+    )
+    return f"""<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleDevelopmentRegion</key>
+    <string>en</string>
+    <key>CFBundleDisplayName</key>
+    <string>StepCOVNet</string>
+    <key>CFBundleExecutable</key>
+    <string>StepCOVNet</string>
+    <key>CFBundleIdentifier</key>
+    <string>net.stepcov.desktop</string>
+    <key>CFBundleInfoDictionaryVersion</key>
+    <string>6.0</string>
+    <key>CFBundleName</key>
+    <string>StepCOVNet</string>
+    <key>CFBundlePackageType</key>
+    <string>APPL</string>
+    <key>CFBundleShortVersionString</key>
+    <string>{safe_ver}</string>
+    <key>CFBundleVersion</key>
+    <string>{safe_ver}</string>
+{icon_block}    <key>LSMinimumSystemVersion</key>
+    <string>13.0</string>
+    <key>NSHighResolutionCapable</key>
+    <true/>
+</dict>
+</plist>
+"""
+
+
+def render_macos_app_launcher(
+    *,
+    wheel_filename: str,
+    python_version: str,
+    stamp_id: str,
+) -> str:
+    """Render ``StepCOVNet.app/Contents/MacOS/StepCOVNet`` executable launcher.
+
+    Compatible with macOS Bash 3.2 (no empty-array errors under ``set -u``).
+    Stores the isolated ``.venv``, ``cache/``, and ``models/`` under
+    ``~/Library/Application Support/StepCOVNet`` so the ``.app`` bundle can run
+    from read-only ``/Applications`` or a mounted ``.dmg``.
+
+    Args:
+        wheel_filename: Bundled ``stepcovnet-*.whl`` filename.
+        python_version: Python minor version installed via ``uv``.
+        stamp_id: Deterministic bundle version + wheel digest stamp string.
+
+    Returns:
+        POSIX bash launcher script text.
+    """
+    wheel = portable_templates.validate_template_token(
+        wheel_filename, field_name="wheel_filename"
+    )
+    py_ver = portable_templates.validate_template_token(
+        python_version, field_name="python_version"
+    )
+    stamp = portable_templates.validate_template_token(stamp_id, field_name="stamp_id")
+    return f"""#!/usr/bin/env bash
+set -euo pipefail
+
+_resolve_script_dir() {{
+    local src="${{BASH_SOURCE[0]}}"
+    while [[ -L "$src" ]]; do
+        local dir
+        dir="$(CDPATH= cd -P "$(dirname "$src")" && pwd)"
+        src="$(readlink "$src")"
+        [[ "$src" != /* ]] && src="$dir/$src"
+    done
+    CDPATH= cd -P "$(dirname "$src")" && pwd
+}}
+
+MACOS_DIR="$(_resolve_script_dir)"
+BUNDLE_DIR="$(CDPATH= cd -P "$MACOS_DIR/../Resources/bundle" && pwd)"
+DATA_DIR="${{STEPCOVNET_APP_ROOT:-$HOME/Library/Application Support/StepCOVNet}}"
+
+mkdir -p "$DATA_DIR/cache" "$DATA_DIR/models"
+
+export STEPCOVNET_APP_ROOT="$DATA_DIR"
+export STEPCOVNET_CACHE_DIR="$DATA_DIR/cache"
+export STEPCOVNET_MODELS_BASE_DIR="$DATA_DIR"
+export STEPCOVNET_PRESETS_DIR="$DATA_DIR/app/configs/generation"
+export HF_HOME="$DATA_DIR/cache/hf_cache"
+export TORCH_HOME="$DATA_DIR/cache/torch_cache"
+export STEPCOVNET_MERT_CACHE_DIR="$DATA_DIR/cache/mert_cache"
+export UV_CACHE_DIR="$DATA_DIR/cache/uv_cache"
+export UV_PYTHON_INSTALL_DIR="$DATA_DIR/cache/uv_python"
+
+EXPECTED_STAMP="{stamp}"
+STAMP_FILE="$DATA_DIR/.venv/.stepcovnet-stamp"
+VENV_PY="$DATA_DIR/.venv/bin/python"
+UV_BIN="$BUNDLE_DIR/bin/uv"
+
+sync_bundle_metadata() {{
+    rm -rf "$DATA_DIR/app"
+    cp -R "$BUNDLE_DIR/app" "$DATA_DIR/app"
+    if [[ -d "$BUNDLE_DIR/resources" ]]; then
+        rm -rf "$DATA_DIR/resources"
+        cp -R "$BUNDLE_DIR/resources" "$DATA_DIR/resources"
+    fi
+}}
+
+CURRENT_STAMP=""
+if [[ -f "$STAMP_FILE" ]]; then
+    CURRENT_STAMP="$(cat "$STAMP_FILE" 2>/dev/null || true)"
+fi
+
+if [[ -x "$VENV_PY" && "$CURRENT_STAMP" == "$EXPECTED_STAMP" ]]; then
+    if [[ ! -d "$DATA_DIR/app" ]]; then
+        sync_bundle_metadata
+    fi
+    exec "$VENV_PY" -m stepcovnet.generator.desktop_launch --app-root "$DATA_DIR" "$@"
+fi
+
+sync_bundle_metadata
+
+if [[ ! -t 1 && "${{STEPCOVNET_IN_TERMINAL:-0}}" != "1" ]]; then
+    SETUP_CMD="$DATA_DIR/cache/first_run_setup.command"
+    cat > "$SETUP_CMD" <<EOF_SETUP
+#!/usr/bin/env bash
+set -euo pipefail
+export STEPCOVNET_IN_TERMINAL=1
+exec "$MACOS_DIR/StepCOVNet"
+EOF_SETUP
+    chmod +x "$SETUP_CMD"
+    open -a Terminal "$SETUP_CMD"
+    exit 0
+fi
+
+echo "============================================================"
+echo " StepCOVNet Desktop - First-Time Setup"
+echo "============================================================"
+echo " Data folder: $DATA_DIR"
+echo " Installing isolated Python {py_ver} + PyTorch (Apple Silicon MPS / CPU)..."
+echo " Subsequent launches start offline immediately."
+echo
+
+"$UV_BIN" python install {py_ver}
+"$UV_BIN" venv "$DATA_DIR/.venv" --python {py_ver} --clear
+"$UV_BIN" pip install --python "$VENV_PY" --torch-backend auto -r "$DATA_DIR/app/requirements-desktop.txt"
+"$UV_BIN" pip install --python "$VENV_PY" --no-deps --force-reinstall "$DATA_DIR/app/{wheel}"
+printf '%s\\n' "$EXPECTED_STAMP" > "$STAMP_FILE"
+
+echo
+echo "[StepCOVNet] Setup complete! Launching StepCOVNet..."
+exec "$VENV_PY" -m stepcovnet.generator.desktop_launch --app-root "$DATA_DIR" "$@"
+"""
+
+
+def render_linux_desktop_entry(*, version: str) -> str:
+    """Render ``stepcovnet.desktop`` Freedesktop entry for Linux AppImage.
+
+    Args:
+        version: Package version string.
+
+    Returns:
+        Freedesktop ``.desktop`` file contents.
+    """
+    safe_ver = portable_templates.validate_template_token(version, field_name="version")
+    return f"""[Desktop Entry]
+Type=Application
+Name=StepCOVNet
+GenericName=StepMania Chart Generator
+Comment=Generate playable StepMania charts from audio with AI
+Exec=AppRun
+Icon=stepcovnet
+Categories=AudioVideo;Audio;Music;
+Terminal=false
+X-AppImage-Version={safe_ver}
+"""
+
+
+def render_linux_apprun(
+    *,
+    wheel_filename: str,
+    python_version: str,
+    stamp_id: str,
+) -> str:
+    """Render ``AppRun`` executable entrypoint for Linux AppImage bundles.
+
+    Stores writable ``.venv``, ``cache/``, and ``models/`` under
+    ``${XDG_DATA_HOME:-$HOME/.local/share}/StepCOVNet`` because AppImage mounts
+    ``$APPDIR`` read-only.
+
+    Args:
+        wheel_filename: Bundled ``stepcovnet-*.whl`` filename.
+        python_version: Python minor version installed via ``uv``.
+        stamp_id: Deterministic bundle version + wheel digest stamp string.
+
+    Returns:
+        POSIX bash ``AppRun`` launcher script text.
+    """
+    wheel = portable_templates.validate_template_token(
+        wheel_filename, field_name="wheel_filename"
+    )
+    py_ver = portable_templates.validate_template_token(
+        python_version, field_name="python_version"
+    )
+    stamp = portable_templates.validate_template_token(stamp_id, field_name="stamp_id")
+    return f"""#!/usr/bin/env bash
+set -euo pipefail
+
+_resolve_script_dir() {{
+    local src="${{BASH_SOURCE[0]}}"
+    while [[ -L "$src" ]]; do
+        local dir
+        dir="$(CDPATH= cd -P "$(dirname "$src")" && pwd)"
+        src="$(readlink "$src")"
+        [[ "$src" != /* ]] && src="$dir/$src"
+    done
+    CDPATH= cd -P "$(dirname "$src")" && pwd
+}}
+
+BUNDLE_DIR="${{APPDIR:-$(_resolve_script_dir)}}"
+DATA_DIR="${{STEPCOVNET_APP_ROOT:-${{XDG_DATA_HOME:-$HOME/.local/share}}/StepCOVNet}}"
+
+mkdir -p "$DATA_DIR/cache" "$DATA_DIR/models"
+
+export STEPCOVNET_APP_ROOT="$DATA_DIR"
+export STEPCOVNET_CACHE_DIR="$DATA_DIR/cache"
+export STEPCOVNET_MODELS_BASE_DIR="$DATA_DIR"
+export STEPCOVNET_PRESETS_DIR="$DATA_DIR/app/configs/generation"
+export HF_HOME="$DATA_DIR/cache/hf_cache"
+export TORCH_HOME="$DATA_DIR/cache/torch_cache"
+export STEPCOVNET_MERT_CACHE_DIR="$DATA_DIR/cache/mert_cache"
+export UV_CACHE_DIR="$DATA_DIR/cache/uv_cache"
+export UV_PYTHON_INSTALL_DIR="$DATA_DIR/cache/uv_python"
+
+EXPECTED_STAMP="{stamp}"
+STAMP_FILE="$DATA_DIR/.venv/.stepcovnet-stamp"
+VENV_PY="$DATA_DIR/.venv/bin/python"
+UV_BIN="$BUNDLE_DIR/bin/uv"
+TORCH_BACKEND="${{STEPCOVNET_TORCH_BACKEND:-auto}}"
+REINSTALL=0
+EXTRA_ARGS=()
+
+for arg in "$@"; do
+    case "$arg" in
+        --reinstall) REINSTALL=1 ;;
+        --cpu) TORCH_BACKEND="cpu" ;;
+        *) EXTRA_ARGS+=("$arg") ;;
+    esac
+done
+
+sync_bundle_metadata() {{
+    rm -rf "$DATA_DIR/app"
+    cp -R "$BUNDLE_DIR/app" "$DATA_DIR/app"
+    if [[ -d "$BUNDLE_DIR/resources" ]]; then
+        rm -rf "$DATA_DIR/resources"
+        cp -R "$BUNDLE_DIR/resources" "$DATA_DIR/resources"
+    fi
+}}
+
+CURRENT_STAMP=""
+if [[ -f "$STAMP_FILE" ]]; then
+    CURRENT_STAMP="$(cat "$STAMP_FILE" 2>/dev/null || true)"
+fi
+
+if [[ "$REINSTALL" -eq 1 || ! -x "$VENV_PY" || "$CURRENT_STAMP" != "$EXPECTED_STAMP" ]]; then
+    sync_bundle_metadata
+    echo "[StepCOVNet] Setting up isolated Python {py_ver} + PyTorch ($TORCH_BACKEND) in $DATA_DIR..."
+    "$UV_BIN" python install {py_ver}
+    "$UV_BIN" venv "$DATA_DIR/.venv" --python {py_ver} --clear
+    "$UV_BIN" pip install --python "$VENV_PY" --torch-backend "$TORCH_BACKEND" -r "$DATA_DIR/app/requirements-desktop.txt"
+    "$UV_BIN" pip install --python "$VENV_PY" --no-deps --force-reinstall "$DATA_DIR/app/{wheel}"
+    printf '%s\\n' "$EXPECTED_STAMP" > "$STAMP_FILE"
+elif [[ ! -d "$DATA_DIR/app" ]]; then
+    sync_bundle_metadata
+fi
+
+exec "$VENV_PY" -m stepcovnet.generator.desktop_launch --app-root "$DATA_DIR" ${{EXTRA_ARGS[@]+"${{EXTRA_ARGS[@]}}"}}
+"""
+
+
+def build_macos_dmg(
+    *,
+    staging_dir: pathlib.Path,
+    output_dir: pathlib.Path,
+    version: str,
+    wheel_filename: str,
+    python_version: str,
+    stamp_id: str,
+    icon_png: pathlib.Path | None = None,
+    xorriso_bin: str | None = None,
+) -> UnixInstallerResult:
+    """Assemble ``StepCOVNet.app`` and package it into an HFS+ ``.dmg`` disk image.
+
+    Runs 100% in userspace on Linux via ``xorriso -as mkisofs -hfsplus`` (no
+    loop mount or macOS runner required) with an ``Applications`` symlink beside
+    ``StepCOVNet.app``.
+
+    Args:
+        staging_dir: Unpacked ``macos-arm64`` portable bundle directory.
+        output_dir: Destination directory for the ``.dmg`` and ``.dmg.sha256``.
+        version: Package version string.
+        wheel_filename: Bundled ``stepcovnet-*.whl`` filename.
+        python_version: Python minor version installed on first run.
+        stamp_id: Deterministic bundle stamp string.
+        icon_png: Optional 512x512 PNG icon converted into ``AppIcon.icns``.
+        xorriso_bin: Optional explicit path to ``xorriso``.
+
+    Returns:
+        :class:`UnixInstallerResult` with ``.dmg`` path, SHA-256, and byte size.
+
+    Raises:
+        FileNotFoundError: If ``staging_dir``, ``icon_png``, or ``xorriso`` is missing.
+        RuntimeError: If ``xorriso`` fails or writes an empty image.
+    """
+    src_dir = staging_dir.resolve()
+    if not src_dir.is_dir():
+        raise FileNotFoundError(f"macOS staging directory not found: {src_dir}")
+
+    xorriso_exe = xorriso_bin or shutil.which("xorriso")
+    if not xorriso_exe:
+        raise FileNotFoundError(
+            "xorriso not found on PATH. Install xorriso (`apt-get install xorriso`) "
+            "to build the macOS .dmg image."
+        )
+
+    safe_ver = portable_templates.validate_template_token(version, field_name="version")
+    out_dir = output_dir.resolve()
+    out_dir.mkdir(parents=True, exist_ok=True)
+    dmg_path = out_dir / f"StepCOVNet-{safe_ver}-macos-arm64.dmg"
+
+    with tempfile.TemporaryDirectory(prefix="stepcovnet_dmg_") as tmp:
+        dmg_root = pathlib.Path(tmp) / "dmg_root"
+        app_bundle = dmg_root / "StepCOVNet.app"
+        contents = app_bundle / "Contents"
+        macos_dir = contents / "MacOS"
+        res_dir = contents / "Resources"
+        bundle_dst = res_dir / "bundle"
+        macos_dir.mkdir(parents=True)
+        res_dir.mkdir(parents=True)
+
+        shutil.copytree(src_dir, bundle_dst)
+        has_icon = False
+        if icon_png is not None:
+            build_icns_from_png(icon_png, res_dir / "AppIcon.icns")
+            has_icon = True
+
+        (contents / "PkgInfo").write_text("APPL????", encoding="utf-8")
+        (contents / "Info.plist").write_text(
+            render_macos_info_plist(version=safe_ver, has_icon=has_icon),
+            encoding="utf-8",
+        )
+        launcher_path = macos_dir / "StepCOVNet"
+        launcher_path.write_text(
+            render_macos_app_launcher(
+                wheel_filename=wheel_filename,
+                python_version=python_version,
+                stamp_id=stamp_id,
+            ),
+            encoding="utf-8",
+        )
+        launcher_path.chmod(0o755)
+        uv_bin = bundle_dst / "bin" / "uv"
+        if uv_bin.is_file():
+            uv_bin.chmod(0o755)
+
+        (dmg_root / "Applications").symlink_to("/Applications")
+
+        if dmg_path.exists():
+            dmg_path.unlink()
+        res = subprocess.run(
+            [
+                xorriso_exe,
+                "-as",
+                "mkisofs",
+                "-V",
+                "StepCOVNet",
+                "-no-pad",
+                "-hfsplus",
+                "-r",
+                "-J",
+                "-o",
+                str(dmg_path),
+                str(dmg_root),
+            ],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=_BUILD_TIMEOUT_SEC,
+            check=False,
+        )
+        if res.returncode != 0:
+            raise RuntimeError(
+                f"xorriso failed (exit {res.returncode}):\n"
+                f"stdout: {res.stdout}\nstderr: {res.stderr}"
+            )
+
+    if not dmg_path.is_file() or dmg_path.stat().st_size == 0:
+        raise RuntimeError(f"Expected non-empty macOS .dmg image at {dmg_path}")
+
+    digest = _compute_sha256(dmg_path)
+    sha256_path = dmg_path.with_suffix(".dmg.sha256")
+    sha256_path.write_text(f"{digest}  {dmg_path.name}\n", encoding="utf-8")
+    return UnixInstallerResult(
+        platform_id="macos-arm64",
+        artifact_path=dmg_path,
+        sha256_path=sha256_path,
+        artifact_sha256=digest,
+        artifact_size_bytes=dmg_path.stat().st_size,
+    )
+
+
+def build_linux_appimage(
+    *,
+    staging_dir: pathlib.Path,
+    output_dir: pathlib.Path,
+    version: str,
+    wheel_filename: str,
+    python_version: str,
+    stamp_id: str,
+    icon_png: pathlib.Path | None = None,
+    appimagetool_bin: str | None = None,
+) -> UnixInstallerResult:
+    """Assemble ``StepCOVNet.AppDir`` and compile ``StepCOVNet-<ver>-linux-x64.AppImage``.
+
+    Runs with ``APPIMAGE_EXTRACT_AND_RUN=1`` and ``ARCH=x86_64`` so it works
+    cleanly on headless GitHub Actions runners without FUSE.
+
+    Args:
+        staging_dir: Unpacked ``linux-x64`` portable bundle directory.
+        output_dir: Destination directory for the ``.AppImage`` and ``.sha256``.
+        version: Package version string.
+        wheel_filename: Bundled ``stepcovnet-*.whl`` filename.
+        python_version: Python minor version installed on first run.
+        stamp_id: Deterministic bundle stamp string.
+        icon_png: Optional PNG icon embedded as ``stepcovnet.png`` and ``.DirIcon``.
+        appimagetool_bin: Optional explicit path to ``appimagetool``.
+
+    Returns:
+        :class:`UnixInstallerResult` with ``.AppImage`` path, SHA-256, and size.
+
+    Raises:
+        FileNotFoundError: If ``staging_dir``, ``icon_png``, or ``appimagetool`` is missing.
+        RuntimeError: If ``appimagetool`` fails or writes an invalid ELF image.
+    """
+    src_dir = staging_dir.resolve()
+    if not src_dir.is_dir():
+        raise FileNotFoundError(f"Linux staging directory not found: {src_dir}")
+
+    tool_exe = appimagetool_bin or shutil.which("appimagetool")
+    if not tool_exe:
+        raise FileNotFoundError(
+            "appimagetool not found on PATH. Download appimagetool-x86_64.AppImage "
+            "or pass --appimagetool to build the Linux .AppImage."
+        )
+
+    safe_ver = portable_templates.validate_template_token(version, field_name="version")
+    out_dir = output_dir.resolve()
+    out_dir.mkdir(parents=True, exist_ok=True)
+    appimage_path = out_dir / f"StepCOVNet-{safe_ver}-linux-x64.AppImage"
+
+    with tempfile.TemporaryDirectory(prefix="stepcovnet_appimage_") as tmp:
+        appdir = pathlib.Path(tmp) / "StepCOVNet.AppDir"
+        shutil.copytree(src_dir, appdir)
+
+        (appdir / "stepcovnet.desktop").write_text(
+            render_linux_desktop_entry(version=safe_ver), encoding="utf-8"
+        )
+        apprun_path = appdir / "AppRun"
+        apprun_path.write_text(
+            render_linux_apprun(
+                wheel_filename=wheel_filename,
+                python_version=python_version,
+                stamp_id=stamp_id,
+            ),
+            encoding="utf-8",
+        )
+        apprun_path.chmod(0o755)
+        uv_bin = appdir / "bin" / "uv"
+        if uv_bin.is_file():
+            uv_bin.chmod(0o755)
+
+        if icon_png is not None:
+            resolved_png = icon_png.resolve()
+            if not resolved_png.is_file():
+                raise FileNotFoundError(f"PNG icon not found: {resolved_png}")
+            shutil.copy2(resolved_png, appdir / "stepcovnet.png")
+            icon_dir = (
+                appdir / "usr" / "share" / "icons" / "hicolor" / "512x512" / "apps"
+            )
+            icon_dir.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(resolved_png, icon_dir / "stepcovnet.png")
+            (appdir / ".DirIcon").symlink_to("stepcovnet.png")
+
+        env = dict(os.environ)
+        env["APPIMAGE_EXTRACT_AND_RUN"] = "1"
+        env["ARCH"] = "x86_64"
+        res = subprocess.run(
+            [tool_exe, "--no-appstream", str(appdir), str(appimage_path)],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            env=env,
+            timeout=_BUILD_TIMEOUT_SEC,
+            check=False,
+        )
+        if res.returncode != 0:
+            raise RuntimeError(
+                f"appimagetool failed (exit {res.returncode}):\n"
+                f"stdout: {res.stdout}\nstderr: {res.stderr}"
+            )
+
+    if not appimage_path.is_file() or appimage_path.read_bytes()[:4] != _ELF_MAGIC:
+        raise RuntimeError(f"Expected valid ELF AppImage at {appimage_path}")
+    appimage_path.chmod(appimage_path.stat().st_mode | 0o755)
+
+    digest = _compute_sha256(appimage_path)
+    sha256_path = appimage_path.with_suffix(".AppImage.sha256")
+    sha256_path.write_text(f"{digest}  {appimage_path.name}\n", encoding="utf-8")
+    return UnixInstallerResult(
+        platform_id="linux-x64",
+        artifact_path=appimage_path,
+        sha256_path=sha256_path,
+        artifact_sha256=digest,
+        artifact_size_bytes=appimage_path.stat().st_size,
+    )
+
+
+def build_parser() -> argparse.ArgumentParser:
+    """Build the CLI argument parser for ``tools.unix_installers``.
+
+    Returns:
+        Configured :class:`argparse.ArgumentParser`.
+    """
+    parser = argparse.ArgumentParser(
+        description="Build native macOS (.dmg) or Linux (.AppImage) single-file desktop packages."
+    )
+    parser.add_argument(
+        "--platform",
+        required=True,
+        choices=("macos-arm64", "linux-x64"),
+        help="Target Unix desktop platform ('macos-arm64' or 'linux-x64').",
+    )
+    parser.add_argument(
+        "--staging-dir",
+        required=True,
+        help="Unpacked portable bundle directory for the target platform.",
+    )
+    parser.add_argument(
+        "--output-dir",
+        required=True,
+        help="Output directory for the .dmg or .AppImage and companion .sha256.",
+    )
+    parser.add_argument(
+        "--version",
+        required=True,
+        help="StepCOVNet package version (e.g. 2.1.0).",
+    )
+    parser.add_argument(
+        "--wheel-filename",
+        required=True,
+        help="Bundled wheel filename under app/ (from bundle_manifest.json).",
+    )
+    parser.add_argument(
+        "--python-version",
+        default="3.13",
+        help="Python minor version installed on first launch (default: 3.13).",
+    )
+    parser.add_argument(
+        "--stamp-id",
+        required=True,
+        help="Deterministic bundle stamp_id from bundle_manifest.json.",
+    )
+    parser.add_argument(
+        "--icon-png",
+        default=None,
+        help="Optional 512x512 PNG icon path.",
+    )
+    parser.add_argument(
+        "--tool-bin",
+        default=None,
+        help="Optional explicit path to xorriso (macOS) or appimagetool (Linux).",
+    )
+    return parser
+
+
+def main(argv: collections.abc.Sequence[str] | None = None) -> int:
+    """CLI entrypoint for building macOS ``.dmg`` or Linux ``.AppImage`` packages."""
+    parser = build_parser()
+    args = parser.parse_args(list(argv) if argv is not None else None)
+
+    icon_png = pathlib.Path(args.icon_png) if args.icon_png else None
+    tool_bin = str(args.tool_bin) if args.tool_bin else None
+    if args.platform == "macos-arm64":
+        result = build_macos_dmg(
+            staging_dir=pathlib.Path(args.staging_dir),
+            output_dir=pathlib.Path(args.output_dir),
+            version=str(args.version),
+            wheel_filename=str(args.wheel_filename),
+            python_version=str(args.python_version),
+            stamp_id=str(args.stamp_id),
+            icon_png=icon_png,
+            xorriso_bin=tool_bin,
+        )
+    else:
+        result = build_linux_appimage(
+            staging_dir=pathlib.Path(args.staging_dir),
+            output_dir=pathlib.Path(args.output_dir),
+            version=str(args.version),
+            wheel_filename=str(args.wheel_filename),
+            python_version=str(args.python_version),
+            stamp_id=str(args.stamp_id),
+            icon_png=icon_png,
+            appimagetool_bin=tool_bin,
+        )
+    size_mb = result.artifact_size_bytes / (1024 * 1024)
+    print(
+        f"[unix_installers] Built {result.artifact_path.name} "
+        f"({size_mb:.2f} MiB, sha256={result.artifact_sha256[:16]}...)"
+    )
+    return 0
+
+
+__all__ = [
+    "UnixInstallerResult",
+    "build_icns_from_png",
+    "build_linux_appimage",
+    "build_macos_dmg",
+    "build_parser",
+    "main",
+    "render_linux_apprun",
+    "render_linux_desktop_entry",
+    "render_macos_app_launcher",
+    "render_macos_info_plist",
+]
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

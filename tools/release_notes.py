@@ -62,16 +62,30 @@ _ASSET_SPECS: tuple[tuple[str, str, str], ...] = (
         ".exe.sha256",
     ),
     (
-        "Windows (x64) Portable",
+        "macOS (Apple Silicon) Disk Image",
+        "StepCOVNet{suffix}-macos-arm64.dmg",
+        ".dmg.sha256",
+    ),
+    (
+        "Linux (x64) AppImage",
+        "StepCOVNet{suffix}-linux-x64.AppImage",
+        ".AppImage.sha256",
+    ),
+    (
+        "Windows (x64) Portable ZIP",
         "StepCOVNet-Portable{suffix}-windows-x64.zip",
         ".zip.sha256",
     ),
     (
-        "macOS (Apple Silicon)",
+        "macOS (Apple Silicon) Portable ZIP",
         "StepCOVNet-Portable{suffix}-macos-arm64.zip",
         ".zip.sha256",
     ),
-    ("Linux (x64)", "StepCOVNet-Portable{suffix}-linux-x64.zip", ".zip.sha256"),
+    (
+        "Linux (x64) Portable ZIP",
+        "StepCOVNet-Portable{suffix}-linux-x64.zip",
+        ".zip.sha256",
+    ),
 )
 
 
@@ -374,16 +388,16 @@ def render_release_notes(
             f"Stable desktop installers and portable bundles built from `{target_branch}` ({commit_link})."
         )
 
+    suffix = "-nightly" if channel == "nightly" else ""
     lines.extend(
         [
             "",
-            "> **Quick Start:** On **Windows**, run `StepCOVNet-Setup"
-            + ("-nightly" if channel == "nightly" else "")
-            + "-windows-x64.exe` to install directly to your Start Menu (no unzipping or admin rights required). "
-            "On **macOS** and **Linux**, extract the `.zip` and run the platform launcher "
-            "(`Launch StepCOVNet.command` or `./launch-stepcovnet.sh`). First launch installs an "
-            "isolated Python 3.13 + PyTorch runtime (NVIDIA CUDA, Apple Silicon MPS, or CPU) inside "
-            "the app folder; subsequent launches run 100% offline.",
+            f"> **Quick Start:** On **Windows**, run `StepCOVNet-Setup{suffix}-windows-x64.exe` "
+            "(no unzipping or admin rights required). On **macOS**, open "
+            f"`StepCOVNet{suffix}-macos-arm64.dmg` and drag **StepCOVNet.app** into **Applications**. "
+            f"On **Linux**, make `StepCOVNet{suffix}-linux-x64.AppImage` executable (`chmod +x`) and run it. "
+            "First launch installs an isolated Python 3.13 + PyTorch runtime (NVIDIA CUDA, Apple Silicon MPS, "
+            "or CPU); subsequent launches run 100% offline.",
         ]
     )
 
