@@ -6,6 +6,7 @@ Back to [self-journal.md](../self-journal.md).
 
 | ID | Timestamp | Category | Title |
 | -- | --------- | -------- | ----- |
+| [JRN-20261222-09](2026-12-22/JRN-20261222-09.md) | 2026-12-22 13:45:00 | steering | Enforce human-made StepMania pack export hygiene (sibling media/lyrics, clean #TITLE prefix stripping, and zero stray files in output/) |
 | [JRN-20261222-08](2026-12-22/JRN-20261222-08.md) | 2026-12-22 13:12:00 | steering | Enforce Turn-1 perf-watch telemetry, early 60-90s log scan, and champion superbatch arm cap on all GPU/eval swarms plus 8.15x vectorized Stage-2A scoring |
 | [JRN-20261222-07](2026-12-22/JRN-20261222-07.md) | 2026-12-22 12:08:50 | ci-parity | Close 100% line+branch coverage gaps on Phase-2/media/pack_art modules and add changed-file coverage gate under pre_submit --no-cov |
 | [JRN-20261222-06](2026-12-22/JRN-20261222-06.md) | 2026-12-22 11:47:54 | steering | Add StepMania dimension/aspect-ratio Pass 3 sibling artwork discovery so unnamed banners are never recreated |

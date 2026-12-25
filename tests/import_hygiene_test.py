@@ -2,10 +2,14 @@ from __future__ import annotations
 
 import ast
 import importlib
+import importlib.metadata
 import json
 import pathlib
 import re
 import re._parser as _re_parser
+import subprocess
+import sys
+import tomllib
 
 _REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
 
@@ -650,4 +654,118 @@ def test_workflows_internal_imports_resolve() -> None:
                 violations.append(f"{rel}: python -m {mod_name} failed ({exc})")
     assert not violations, "Broken internal imports in GitHub workflows:\n" + "\n".join(
         violations
+    )
+
+
+def test_no_source_files_silently_gitignored() -> None:
+    """Block source files accidentally excluded by broad `.gitignore` rules (e.g. `lib/`)."""
+    if not (_REPO_ROOT / ".git").exists():
+        return
+    generated_allowlist = frozenset({"web/src/data/benchmarks.generated.ts"})
+    candidates: list[str] = []
+    for root in ("src", "tools", "scripts", "tests"):
+        root_dir = _REPO_ROOT / root
+        if not root_dir.is_dir():
+            continue
+        for p in sorted(root_dir.rglob("*.py")):
+            rel = p.relative_to(_REPO_ROOT).as_posix()
+            if "__pycache__" in p.parts:
+                continue
+            candidates.append(rel)
+    web_exts = frozenset({".ts", ".tsx", ".astro", ".mjs", ".js"})
+    for sub in ("src", "worker", "desktop", "tests"):
+        sub_dir = _REPO_ROOT / "web" / sub
+        if not sub_dir.is_dir():
+            continue
+        for p in sorted(sub_dir.rglob("*")):
+            if not p.is_file() or p.suffix not in web_exts:
+                continue
+            rel = p.relative_to(_REPO_ROOT).as_posix()
+            if rel in generated_allowlist:
+                continue
+            candidates.append(rel)
+    if not candidates:
+        return
+    proc = subprocess.run(
+        ["git", "check-ignore", "--stdin"],
+        cwd=_REPO_ROOT,
+        input="\n".join(candidates) + "\n",
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    ignored = [line.strip() for line in proc.stdout.splitlines() if line.strip()]
+    assert not ignored, (
+        "Source files silently matched by .gitignore (add explicit `!dir/` + `!dir/**` "
+        "allowlists so CI checkouts include them):\n" + "\n".join(ignored)
+    )
+
+
+def test_top_level_third_party_imports_declared_in_pyproject() -> None:
+    """Verify top-level third-party imports resolve within CI's `.[dev]` dep closure."""
+    pyproject = tomllib.loads(
+        (_REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8")
+    )
+    direct = (
+        list(pyproject["project"]["dependencies"])
+        + list(pyproject["project"]["optional-dependencies"]["dev"])
+        + ["torchvision"]
+    )
+
+    def _norm(req: str) -> str:
+        base = re.split(r"[<>=!~;\[\s]", req, maxsplit=1)[0]
+        return re.sub(r"[-_.]+", "-", base).lower()
+
+    queue = [_norm(dep) for dep in direct]
+    seen_dists: set[str] = set()
+    while queue:
+        dist = queue.pop()
+        if not dist or dist in seen_dists:
+            continue
+        seen_dists.add(dist)
+        try:
+            reqs = importlib.metadata.requires(dist) or []
+        except importlib.metadata.PackageNotFoundError:
+            continue
+        for req in reqs:
+            if "extra ==" in req or "extra==" in req:
+                continue
+            nd = _norm(req)
+            if nd not in seen_dists:
+                queue.append(nd)
+
+    allowed_mods: set[str] = set(sys.stdlib_module_names) | {
+        "__future__",
+        "stepcovnet",
+        "tools",
+        "tests",
+        "deploy",
+        "pre_submit",
+        "conftest",
+    }
+    for mod, dists in importlib.metadata.packages_distributions().items():
+        if any(_norm(d) in seen_dists for d in dists):
+            allowed_mods.add(mod)
+
+    violations: list[str] = []
+    for root in ("src", "tools", "scripts", "tests"):
+        for path in sorted((_REPO_ROOT / root).rglob("*.py")):
+            rel = path.relative_to(_REPO_ROOT).as_posix()
+            tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+            for stmt in tree.body:
+                if isinstance(stmt, ast.Import):
+                    for alias in stmt.names:
+                        top = alias.name.split(".")[0]
+                        if top not in allowed_mods:
+                            violations.append(f"{rel}:{stmt.lineno}: import {top}")
+                elif (
+                    isinstance(stmt, ast.ImportFrom) and stmt.level == 0 and stmt.module
+                ):
+                    top = stmt.module.split(".")[0]
+                    if top not in allowed_mods:
+                        violations.append(f"{rel}:{stmt.lineno}: from {top} import ...")
+
+    assert not violations, (
+        "Top-level third-party imports not declared in pyproject.toml (.[dev]):\n"
+        + "\n".join(violations)
     )

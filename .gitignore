@@ -302,6 +302,8 @@ tests/run_arch_*
 # Website (Astro / Cloudflare Pages) build outputs & synced repo assets
 !web/src/lib/
 !web/src/lib/**
+!web/worker/lib/
+!web/worker/lib/**
 !web/src/data/
 !web/src/data/**
 web/src/data/benchmarks.generated.ts

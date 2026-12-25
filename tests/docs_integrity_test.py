@@ -56,6 +56,7 @@ _TEMPLATE_PATHS = frozenset(
         "docs/research/experiments/YYYY-MM-DD/EXP-YYYYMMDD-NN.md",
         "docs/research/notes/YYYY-MM-DD/NOTE-YYYYMMDD-NN.md",
         "docs/agents/journal/YYYY-MM-DD/JRN-YYYYMMDD-NN.md",
+        "src/stepcovnet/desktop/ui_dist/",
         "tests/foo_test.py",
         "scripts/bar.py",
         "tools/bar.py",
@@ -401,10 +402,16 @@ def test_living_markdown_relative_links_and_anchors() -> None:
 
 
 def test_living_markdown_backticked_repo_paths_exist() -> None:
-    """Verify every backticked repo path reference in living docs exists on disk."""
+    """Verify every backticked repo path reference in living docs exists on clean checkout."""
     missing: list[str] = []
     known_files = _repo_files_rel_posix()
-    exists_cache: dict[str, bool] = {}
+    known_dirs: set[str] = set()
+    for rel_file in known_files:
+        cur = posixpath.dirname(rel_file)
+        while cur:
+            known_dirs.add(cur)
+            known_dirs.add(f"{cur}/")
+            cur = posixpath.dirname(cur)
     for md_path in _living_markdown_files():
         rel_src = md_path.relative_to(REPO_ROOT).as_posix()
         seen: set[str] = set()
@@ -414,14 +421,9 @@ def test_living_markdown_backticked_repo_paths_exist() -> None:
             if candidate in seen or candidate in _TEMPLATE_PATHS or "..." in candidate:
                 continue
             seen.add(candidate)
-            if candidate in known_files:
+            if candidate in known_files or candidate in known_dirs:
                 continue
-            ok = exists_cache.get(candidate)
-            if ok is None:
-                ok = (REPO_ROOT / candidate).exists()
-                exists_cache[candidate] = ok
-            if not ok:
-                missing.append(f"{rel_src}: `{candidate}`")
+            missing.append(f"{rel_src}: `{candidate}`")
 
     assert not missing, "Missing repo paths referenced in living docs:\n" + "\n".join(
         missing

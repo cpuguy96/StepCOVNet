@@ -44,11 +44,13 @@ fi
 needs_gate=0
 needs_nbmake=0
 needs_web_audit=0
+needs_web_check=0
 if [[ "$diff_failed" -eq 1 ]]; then
   needs_gate=1
   needs_nbmake=1
   if [[ -f "$REPO_ROOT/web/package.json" ]]; then
     needs_web_audit=1
+    needs_web_check=1
   fi
 fi
 while IFS= read -r path; do
@@ -61,6 +63,9 @@ while IFS= read -r path; do
   fi
   if [[ "$path" == "web/package.json" || "$path" == "web/package-lock.json" ]]; then
     needs_web_audit=1
+  fi
+  if [[ "$path" == web/* ]]; then
+    needs_web_check=1
   fi
 done <<< "$changed_files"
 
@@ -80,6 +85,22 @@ if [[ "$needs_web_audit" -eq 1 ]]; then
   else
     echo "[pre-push] ERROR: npm not found on PATH; cannot audit web/package-lock.json before push." >&2
     exit 1
+  fi
+fi
+
+if [[ "$needs_web_check" -eq 1 && -d "$REPO_ROOT/web/node_modules" ]]; then
+  echo "[pre-push] Running web typecheck and unit tests (web-check.yml parity)..."
+  if command -v npm >/dev/null 2>&1; then
+    if ! (npm --prefix "$REPO_ROOT/web" run check </dev/null && npm --prefix "$REPO_ROOT/web" test </dev/null); then
+      echo "[pre-push] Push blocked: web check/test failed." >&2
+      exit 1
+    fi
+  elif command -v wsl >/dev/null 2>&1; then
+    WSL_WEB="$(wsl wslpath -a "$REPO_ROOT/web" | tr -d '\r')"
+    if ! wsl bash -lc 'npm --prefix "$1" run check && npm --prefix "$1" test' _ "$WSL_WEB" </dev/null; then
+      echo "[pre-push] Push blocked: web check/test failed." >&2
+      exit 1
+    fi
   fi
 fi
 

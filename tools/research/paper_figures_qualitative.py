@@ -18,9 +18,8 @@ import matplotlib.gridspec as gridspec
 import matplotlib.patches as mpatches
 import matplotlib.pyplot as plt
 import numpy as np
-import simfile
-from simfile import notes as sf_notes
 
+from stepcovnet.dataset_prep import simfile_parser
 from tools.research import paper_figures_qual_data as qdata
 from tools.research import paper_figures_style as pfs
 
@@ -40,7 +39,9 @@ def _load_fff_rows(
     """Load real Easy/Medium/Challenge rows from ``fight-for-future.sm``."""
     if not sm_path.is_file():
         return {k: list(v) for k, v in _FFF_FALLBACK.items()}
-    sf = simfile.open(str(sm_path))
+    sf = simfile_parser.parse_simfile_text(
+        sm_path.read_text(encoding="utf-8"), is_ssc=False
+    )
     out: dict[str, list[tuple[float, str]]] = {}
     for diff in ("Easy", "Medium", "Challenge"):
         matches = [c for c in sf.charts if c.difficulty == diff]
@@ -48,7 +49,7 @@ def _load_fff_rows(
             out[diff] = list(_FFF_FALLBACK[diff])
             continue
         rows: dict[float, list[str]] = {}
-        for note in sf_notes.NoteData(matches[0]):
+        for note in simfile_parser.iter_chart_notes(matches[0]):
             beat = round(float(note.beat), 4)
             if b0 <= beat <= b1:
                 rows.setdefault(beat, ["0", "0", "0", "0"])[note.column] = (
