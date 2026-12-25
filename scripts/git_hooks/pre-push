@@ -9,16 +9,32 @@ cd "$REPO_ROOT"
 ZERO_SHA="0000000000000000000000000000000000000000"
 changed_files=""
 has_push=0
+diff_failed=0
 
 while read -r _local_ref local_sha _remote_ref remote_sha; do
   [[ -z "${local_sha:-}" || "$local_sha" == "$ZERO_SHA" ]] && continue
   has_push=1
   if [[ "$remote_sha" == "$ZERO_SHA" ]]; then
-    diff_out="$(git diff-tree --no-commit-id --name-only -r "$local_sha" 2>/dev/null || true)"
+    merge_base="$(git merge-base origin/master "$local_sha" 2>/dev/null || true)"
+    if [[ -n "$merge_base" ]]; then
+      diff_out="$(git diff --name-only "$merge_base..$local_sha" 2>/dev/null)" || diff_failed=1
+    else
+      diff_out="$(git log --format= --name-only "$local_sha" 2>/dev/null)" || diff_failed=1
+    fi
   else
-    diff_out="$(git diff --name-only "$remote_sha..$local_sha" 2>/dev/null || true)"
+    if diff_out="$(git diff --name-only "$remote_sha..$local_sha" 2>/dev/null)"; then
+      :
+    else
+      merge_base="$(git merge-base origin/master "$local_sha" 2>/dev/null || true)"
+      if [[ -n "$merge_base" ]]; then
+        diff_out="$(git diff --name-only "$merge_base..$local_sha" 2>/dev/null)" || diff_failed=1
+      else
+        diff_out=""
+        diff_failed=1
+      fi
+    fi
   fi
-  changed_files+=$'\n'"$diff_out"
+  changed_files+=$'\n'"${diff_out:-}"
 done
 
 if [[ "$has_push" -eq 0 ]]; then
@@ -27,15 +43,45 @@ fi
 
 needs_gate=0
 needs_nbmake=0
+needs_web_audit=0
+if [[ "$diff_failed" -eq 1 ]]; then
+  needs_gate=1
+  needs_nbmake=1
+  if [[ -f "$REPO_ROOT/web/package.json" ]]; then
+    needs_web_audit=1
+  fi
+fi
 while IFS= read -r path; do
   [[ -z "$path" ]] && continue
   if [[ "$path" == notebooks/* || "$path" == src/* || "$path" == tools/* || "$path" == "pyproject.toml" || "$path" == .github/workflows/* ]]; then
     needs_nbmake=1
     needs_gate=1
-  elif [[ "$path" == *.py || "$path" == *.md ]]; then
+  elif [[ "$path" == *.py || "$path" == *.md || "$path" == scripts/git_hooks/* ]]; then
     needs_gate=1
   fi
+  if [[ "$path" == "web/package.json" || "$path" == "web/package-lock.json" ]]; then
+    needs_web_audit=1
+  fi
 done <<< "$changed_files"
+
+if [[ "$needs_web_audit" -eq 1 ]]; then
+  echo "[pre-push] Running web npm dependency security audit (moderate+)..."
+  if command -v npm >/dev/null 2>&1; then
+    if ! npm --prefix "$REPO_ROOT/web" audit --audit-level=moderate </dev/null; then
+      echo "[pre-push] Push blocked: web npm audit found moderate+ vulnerabilities." >&2
+      exit 1
+    fi
+  elif command -v wsl >/dev/null 2>&1; then
+    WSL_WEB="$(wsl wslpath -a "$REPO_ROOT/web" | tr -d '\r')"
+    if ! wsl bash -lc 'npm --prefix "$1" audit --audit-level=moderate' _ "$WSL_WEB" </dev/null; then
+      echo "[pre-push] Push blocked: web npm audit found moderate+ vulnerabilities." >&2
+      exit 1
+    fi
+  else
+    echo "[pre-push] ERROR: npm not found on PATH; cannot audit web/package-lock.json before push." >&2
+    exit 1
+  fi
+fi
 
 if [[ "$needs_gate" -eq 0 ]]; then
   exit 0
@@ -89,14 +135,14 @@ for var in $local_git_vars; do
   unset "$var" || true
 done
 if [[ "$PY_BIN" == "__USE_WSL__" ]]; then
-  WSL_REPO="$(wsl wslpath -a "$REPO_ROOT")"
-  if ! wsl bash -lc "cd '$WSL_REPO' && \"\$HOME/stepcovnet-venv-wsl/bin/python\" pre_submit.py --skip-install --skip-test-diff-check --no-cov ${EXTRA_FLAGS[*]}" </dev/null; then
+  WSL_REPO="$(wsl wslpath -a "$REPO_ROOT" | tr -d '\r')"
+  if ! wsl bash -lc 'cd "$1" && shift && "$HOME/stepcovnet-venv-wsl/bin/python" pre_submit.py --skip-install --skip-test-diff-check --no-cov "$@"' _ "$WSL_REPO" "${EXTRA_FLAGS[@]+"${EXTRA_FLAGS[@]}"}" </dev/null; then
     echo "[pre-push] Push blocked: local pre_submit checks failed." >&2
     echo "[pre-push] Reproduce one failing test: \$HOME/stepcovnet-venv-wsl/bin/python pre_submit.py --skip-install --skip-nbmake --skip-test-diff-check --no-cov --tests <test_file> -k <test_name>" >&2
     exit 1
   fi
 else
-  if ! "$PY_BIN" pre_submit.py --skip-install --skip-test-diff-check --no-cov "${EXTRA_FLAGS[@]}" </dev/null; then
+  if ! "$PY_BIN" pre_submit.py --skip-install --skip-test-diff-check --no-cov "${EXTRA_FLAGS[@]+"${EXTRA_FLAGS[@]}"}" </dev/null; then
     echo "[pre-push] Push blocked: local pre_submit checks failed." >&2
     echo "[pre-push] Reproduce one failing test: $PY_BIN pre_submit.py --skip-install --skip-nbmake --skip-test-diff-check --no-cov --tests <test_file> -k <test_name>" >&2
     exit 1

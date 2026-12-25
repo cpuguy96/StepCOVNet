@@ -29,7 +29,7 @@ import time
 import urllib.error
 from typing import Any
 
-from tools import github_ci_http, github_ci_report
+from tools import github_ci_http, github_ci_report, github_ci_security
 
 EXIT_SUCCESS = 0
 EXIT_FAILURE = 1
@@ -389,6 +389,15 @@ def _build_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
+        "--security-alerts",
+        action="store_true",
+        default=False,
+        help=(
+            "Also inspect open GitHub Dependabot and Code Scanning alerts and "
+            "fail (exit 1) if any remain open."
+        ),
+    )
+    parser.add_argument(
         "--json",
         action="store_true",
         default=False,
@@ -478,17 +487,45 @@ def run_check(
         remaining = deadline - resolved_clock()
 
         if not args.wait or is_terminal or remaining <= 0.0:
+            if args.security_alerts and code != EXIT_PENDING:
+                try:
+                    sec_report = github_ci_security.inspect_security_alerts(
+                        repo=repo,
+                        http_timeout=float(args.http_timeout),
+                        list_fetcher=annotations_fetcher,
+                    )
+                except (
+                    urllib.error.URLError,
+                    TimeoutError,
+                    OSError,
+                    ValueError,
+                ) as exc:
+                    print(
+                        f"[github security] error: {exc}", file=sys.stderr, flush=True
+                    )
+                    return EXIT_ERROR
+                report["security_alerts"] = sec_report
+                if sec_report["total_open"] > 0 and code == EXIT_SUCCESS:
+                    report["state"] = "failure"
+                    report["exit_code"] = EXIT_FAILURE
+                    code = EXIT_FAILURE
             if args.json:
                 print(json.dumps(report, indent=2), flush=True)
             else:
-                print(
-                    format_status_report(
-                        report,
-                        warn_run_seconds=float(args.warn_run_seconds),
-                        warn_job_seconds=float(args.warn_job_seconds),
-                    ),
-                    flush=True,
+                text = format_status_report(
+                    report,
+                    warn_run_seconds=float(args.warn_run_seconds),
+                    warn_job_seconds=float(args.warn_job_seconds),
                 )
+                if report.get("security_alerts") is not None:
+                    text = (
+                        text
+                        + "\n"
+                        + github_ci_security.format_security_report(
+                            report["security_alerts"]
+                        )
+                    )
+                print(text, flush=True)
             return code
 
         if fingerprint != last_fingerprint and not args.json:

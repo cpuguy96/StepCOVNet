@@ -71,7 +71,7 @@ class PrePushHookTest(unittest.TestCase):
             _git("commit", "-m", "change")
             head_sha = _git("rev-parse", "HEAD")
 
-            env = os.environ.copy()
+            env = _clean_git_env()
             env["STEPCOVNET_WSL_PYTHON"] = str(fake_py)
             stdin_line = f"refs/heads/master {head_sha} refs/heads/master {base_sha}\n"
             res = subprocess.run(
@@ -104,7 +104,11 @@ class PrePushHookTest(unittest.TestCase):
                 self.assertNotIn("--skip-nbmake", argv)
 
     def test_tests_or_docs_only_skips_nbmake_and_configs_skips_gate(self) -> None:
-        for rel in ("tests/foo_test.py", "docs/README.md"):
+        for rel in (
+            "tests/foo_test.py",
+            "docs/README.md",
+            "scripts/git_hooks/pre-push",
+        ):
             with self.subTest(path=rel):
                 argv = self._run_hook_with_changed_paths([rel])
                 self.assertIsNotNone(argv)
@@ -115,6 +119,234 @@ class PrePushHookTest(unittest.TestCase):
         self.assertIsNone(
             self._run_hook_with_changed_paths(["configs/stage1/example.json"])
         )
+
+    def test_web_package_change_triggers_npm_audit_and_blocks_on_vuln(self) -> None:
+        for web_file in ("web/package-lock.json", "web/package.json"):
+            with self.subTest(path=web_file), tempfile.TemporaryDirectory() as tmp:
+                root = pathlib.Path(tmp)
+                repo = root / "repo"
+                repo.mkdir()
+                fake_bin = root / "bin"
+                fake_bin.mkdir()
+                audit_log = root / "npm_args.txt"
+                fake_npm = fake_bin / "npm"
+                fake_npm.write_text(
+                    "#!/usr/bin/env bash\n"
+                    f"printf '%s\\n' \"$@\" > '{audit_log}'\n"
+                    'exit "${FAKE_NPM_EXIT:-0}"\n',
+                    encoding="utf-8",
+                )
+                fake_npm.chmod(fake_npm.stat().st_mode | stat.S_IXUSR)
+
+                def _git(*cmd: str, repo_dir: pathlib.Path = repo) -> str:
+                    return subprocess.run(
+                        ["git", *cmd],
+                        cwd=repo_dir,
+                        env=_clean_git_env(),
+                        check=True,
+                        capture_output=True,
+                        text=True,
+                    ).stdout.strip()
+
+                _git("init")
+                _git("config", "user.email", "test@example.com")
+                _git("config", "user.name", "Test User")
+                (repo / "README.md").write_text("init\n", encoding="utf-8")
+                _git("add", "README.md")
+                _git("commit", "-m", "init")
+                base_sha = _git("rev-parse", "HEAD")
+
+                target = repo / web_file
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text("{}\n", encoding="utf-8")
+                _git("add", web_file)
+                _git("commit", "-m", f"update {web_file}")
+                head_sha = _git("rev-parse", "HEAD")
+
+                base_env = _clean_git_env()
+                base_env["PATH"] = f"{fake_bin}:{base_env.get('PATH', '')}"
+                stdin_line = (
+                    f"refs/heads/master {head_sha} refs/heads/master {base_sha}\n"
+                )
+
+                res_ok = subprocess.run(
+                    ["bash", str(PRE_PUSH_HOOK)],
+                    cwd=repo,
+                    env={**base_env, "FAKE_NPM_EXIT": "0"},
+                    input=stdin_line,
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertEqual(
+                    res_ok.returncode, 0, msg=res_ok.stdout + res_ok.stderr
+                )
+                logged = audit_log.read_text(encoding="utf-8").splitlines()
+                self.assertIn("--audit-level=moderate", logged)
+                self.assertIn("audit", logged)
+
+                res_fail = subprocess.run(
+                    ["bash", str(PRE_PUSH_HOOK)],
+                    cwd=repo,
+                    env={**base_env, "FAKE_NPM_EXIT": "1"},
+                    input=stdin_line,
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertEqual(res_fail.returncode, 1)
+                self.assertIn(
+                    "npm audit found moderate+ vulnerabilities", res_fail.stderr
+                )
+
+                # Missing npm (and no wsl) must fail closed.
+                no_npm_bin = root / "no_npm_bin"
+                no_npm_bin.mkdir()
+                for tool in ("git", "bash"):
+                    found = subprocess.run(
+                        ["which", tool],
+                        capture_output=True,
+                        text=True,
+                        check=True,
+                    ).stdout.strip()
+                    (no_npm_bin / tool).symlink_to(found)
+                res_missing = subprocess.run(
+                    ["bash", str(PRE_PUSH_HOOK)],
+                    cwd=repo,
+                    env={**_clean_git_env(), "PATH": str(no_npm_bin)},
+                    input=stdin_line,
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertEqual(res_missing.returncode, 1)
+                self.assertIn("npm not found on PATH", res_missing.stderr)
+
+    def test_new_branch_multi_commit_push_checks_earlier_web_package_commit(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            repo = root / "repo"
+            repo.mkdir()
+            fake_bin = root / "bin"
+            fake_bin.mkdir()
+            audit_log = root / "npm_args.txt"
+            fake_npm = fake_bin / "npm"
+            fake_npm.write_text(
+                f"#!/usr/bin/env bash\nprintf '%s\\n' \"$@\" > '{audit_log}'\nexit 0\n",
+                encoding="utf-8",
+            )
+            fake_npm.chmod(fake_npm.stat().st_mode | stat.S_IXUSR)
+
+            def _git(*cmd: str) -> str:
+                return subprocess.run(
+                    ["git", *cmd],
+                    cwd=repo,
+                    env=_clean_git_env(),
+                    check=True,
+                    capture_output=True,
+                    text=True,
+                ).stdout.strip()
+
+            _git("init", "-b", "master")
+            _git("config", "user.email", "test@example.com")
+            _git("config", "user.name", "Test User")
+            (repo / "README.md").write_text("init\n", encoding="utf-8")
+            _git("add", "README.md")
+            _git("commit", "-m", "init")
+            base_sha = _git("rev-parse", "HEAD")
+            _git("update-ref", "refs/remotes/origin/master", base_sha)
+
+            # Commit 1 touches web/package.json; commit 2 touches only a config json.
+            (repo / "web").mkdir()
+            (repo / "web" / "package.json").write_text("{}\n", encoding="utf-8")
+            _git("add", "web/package.json")
+            _git("commit", "-m", "web deps")
+            (repo / "configs").mkdir()
+            (repo / "configs" / "x.json").write_text("{}\n", encoding="utf-8")
+            _git("add", "configs/x.json")
+            _git("commit", "-m", "config only")
+            head_sha = _git("rev-parse", "HEAD")
+
+            zero_sha = "0" * 40
+            base_env = _clean_git_env()
+            base_env["PATH"] = f"{fake_bin}:{base_env.get('PATH', '')}"
+            res = subprocess.run(
+                ["bash", str(PRE_PUSH_HOOK)],
+                cwd=repo,
+                env=base_env,
+                input=f"refs/heads/feat {head_sha} refs/heads/feat {zero_sha}\n",
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(res.returncode, 0, msg=res.stdout + res.stderr)
+            self.assertTrue(audit_log.is_file())
+            self.assertIn(
+                "--audit-level=moderate", audit_log.read_text(encoding="utf-8")
+            )
+
+    def test_missing_remote_sha_fails_closed_running_gate_and_web_audit(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            repo = root / "repo"
+            repo.mkdir()
+            fake_bin = root / "bin"
+            fake_bin.mkdir()
+            audit_log = root / "npm_args.txt"
+            py_log = root / "py_args.txt"
+            fake_npm = fake_bin / "npm"
+            fake_npm.write_text(
+                f"#!/usr/bin/env bash\nprintf '%s\\n' \"$@\" > '{audit_log}'\nexit 0\n",
+                encoding="utf-8",
+            )
+            fake_npm.chmod(fake_npm.stat().st_mode | stat.S_IXUSR)
+            fake_py = root / "fake_py.sh"
+            fake_py.write_text(
+                f"#!/usr/bin/env bash\nprintf '%s\\n' \"$@\" > '{py_log}'\nexit 0\n",
+                encoding="utf-8",
+            )
+            fake_py.chmod(fake_py.stat().st_mode | stat.S_IXUSR)
+
+            def _git(*cmd: str) -> str:
+                return subprocess.run(
+                    ["git", *cmd],
+                    cwd=repo,
+                    env=_clean_git_env(),
+                    check=True,
+                    capture_output=True,
+                    text=True,
+                ).stdout.strip()
+
+            _git("init", "-b", "master")
+            _git("config", "user.email", "test@example.com")
+            _git("config", "user.name", "Test User")
+            (repo / "web").mkdir()
+            (repo / "web" / "package.json").write_text("{}\n", encoding="utf-8")
+            _git("add", "web/package.json")
+            _git("commit", "-m", "init")
+            head_sha = _git("rev-parse", "HEAD")
+
+            missing_remote_sha = "1" * 40
+            base_env = _clean_git_env()
+            base_env["PATH"] = f"{fake_bin}:{base_env.get('PATH', '')}"
+            base_env["STEPCOVNET_WSL_PYTHON"] = str(fake_py)
+            res = subprocess.run(
+                ["bash", str(PRE_PUSH_HOOK)],
+                cwd=repo,
+                env=base_env,
+                input=f"refs/heads/master {head_sha} refs/heads/master {missing_remote_sha}\n",
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(res.returncode, 0, msg=res.stdout + res.stderr)
+            self.assertTrue(audit_log.is_file())
+            self.assertTrue(py_log.is_file())
+            py_args = py_log.read_text(encoding="utf-8").splitlines()
+            self.assertIn("pre_submit.py", py_args)
+            self.assertNotIn("--skip-nbmake", py_args)
 
     def test_pre_push_hook_and_pre_submit_scrub_git_repo_env_vars(self) -> None:
         if str(REPO_ROOT) not in sys.path:

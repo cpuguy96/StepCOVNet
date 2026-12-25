@@ -50,7 +50,7 @@ jobs:
       - uses: actions/checkout@v7
 
       - name: Set up Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: "22.23.4"
           cache: "npm"
@@ -58,6 +58,9 @@ jobs:
 
       - name: Install dependencies
         run: npm ci
+
+      - name: Audit npm dependencies (moderate+)
+        run: npm audit --audit-level=moderate
 
       - name: Sync repo assets & typecheck (astro check)
         run: npm run check
@@ -67,3 +70,6 @@ jobs:
 
       - name: Build static site
         run: npm run build
+
+      - name: Build desktop Studio UI
+        run: npm run build:desktop

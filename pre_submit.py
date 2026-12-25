@@ -464,7 +464,10 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument(
         "--fast",
         action="store_true",
-        help="Static checks only (ruff check, ruff format --check, file-size hints, pyright).",
+        help=(
+            "Static checks only (ruff check, ruff format --check, file-size hints, "
+            "mock/pragma/magic-math/workflow audits, and pyright)."
+        ),
     )
     parser.add_argument(
         "--python",
@@ -500,6 +503,11 @@ def main(argv: list[str] | None = None) -> None:
         "--skip-magic-math",
         action="store_true",
         help="Skip scripts/audit_magic_math.py AST check.",
+    )
+    parser.add_argument(
+        "--skip-workflow-audit",
+        action="store_true",
+        help="Skip scripts/audit_workflows.py GitHub Actions security audit.",
     )
     parser.add_argument(
         "--skip-pyright",
@@ -707,6 +715,14 @@ def main(argv: list[str] | None = None) -> None:
             _run_step(
                 "Magic math constant AST gate (scripts/audit_magic_math.py)",
                 [str(python), "scripts/audit_magic_math.py"],
+                cwd=root,
+                env=base_env,
+            )
+
+        if not args.skip_workflow_audit:
+            _run_step(
+                "Workflow security ratchet (scripts/audit_workflows.py)",
+                [str(python), "scripts/audit_workflows.py"],
                 cwd=root,
                 env=base_env,
             )

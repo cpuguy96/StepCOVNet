@@ -56,6 +56,9 @@ jobs:
       - name: Magic math constant AST gate
         run: python scripts/audit_magic_math.py
 
+      - name: Workflow security ratchet
+        run: python scripts/audit_workflows.py
+
       - name: Pyright type check
         run: |
           pyright --threads 4 --pythonpath "$(which python)" --outputjson > "${RUNNER_TEMP}/pyright.json" || true
