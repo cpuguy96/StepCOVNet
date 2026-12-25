@@ -1033,3 +1033,437 @@ class RunnerTest(unittest.TestCase):
                 self.assertIsNotNone(p_arm1)
                 assert p_arm0 is not None and p_arm1 is not None
                 self.assertFalse(np.allclose(p_arm0, p_arm1))
+
+    def test_multi_superbatch_pure_io_prefetch_disk_cache_and_perf_warning_stdout(
+        self,
+    ) -> None:
+        import contextlib
+        import io
+        import pathlib
+        import tempfile
+        import wave
+
+        sr = 22050
+        t_wav = np.arange(sr * 2, dtype=np.float32) / float(sr)
+        pcm = (
+            np.clip(0.35 * np.sin(2.0 * np.pi * 440.0 * t_wav), -1.0, 1.0) * 32767.0
+        ).astype("<i2")
+        grid = beat_tracking.BeatGrid(
+            beat_times=np.arange(0.0, 2.5, 0.5, dtype=np.float64),
+            downbeat_times=np.array([0.0], dtype=np.float64),
+            bpm=120.0,
+            tracker="oracle",
+        )
+        preloaded = generator.PreloadedSelectionAudio(
+            sel_pair=None, sel_ens=None, song_audio=None, song_audio_map=None
+        )
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp_p = pathlib.Path(tmp_dir)
+            cache_dir = tmp_p / "cache"
+            songs = []
+            for idx in range(3):
+                wav_p = tmp_p / f"song_{idx}.wav"
+                with wave.open(str(wav_p), "wb") as wf:
+                    wf.setnchannels(1)
+                    wf.setsampwidth(2)
+                    wf.setframerate(sr)
+                    wf.writeframes(pcm.tobytes())
+                chart = types.E2eChartGroundTruth(
+                    song_key=f"pack/s{idx}",
+                    normalized_id=f"s{idx}",
+                    difficulty="challenge",
+                    meter=10,
+                    gt_times_sec=np.array([0.5, 1.0, 1.5], dtype=np.float64),
+                    gt_arrow_codes=np.array([1, 4, 16], dtype=np.int64),
+                    n_gt_beats=5,
+                    target_density=1.5,
+                    gt_beats=np.array([1.0, 2.0, 3.0], dtype=np.float64),
+                )
+                songs.append(
+                    types.E2eSongGroup(
+                        song_key=f"pack/s{idx}",
+                        normalized_id=f"s{idx}",
+                        audio_path=str(wav_p),
+                        oracle_grid=grid,
+                        gt_bpm=120.0,
+                        charts=(chart,),
+                    )
+                )
+            with (
+                mock.patch.object(
+                    generator,
+                    "preload_selection_audio_for_song",
+                    return_value=preloaded,
+                    autospec=True,
+                ),
+                mock.patch.object(
+                    generator,
+                    "decode_pack_arrows_for_onsets",
+                    side_effect=lambda specs, **_kw: [
+                        (
+                            np.asarray(spec[0], dtype=np.float64),
+                            np.array([1, 4, 16], dtype=np.int64),
+                        )
+                        for spec in specs
+                    ],
+                    autospec=True,
+                ),
+            ):
+                # stage2_batch_size=1 forces 3 superbatches -> exercises pure-I/O prefetch + disk cache.
+                rep1 = runner.evaluate_e2e_pipeline(
+                    songs,
+                    onset_model=object(),
+                    arrow_model=object(),
+                    modes=(types.MODE_ORACLE_ONSETS,),
+                    cache_dir=cache_dir,
+                    stage2_batch_size=1,
+                    run_name="prefetch_cold",
+                )
+                cached_npz = list((cache_dir / "musicality_audio").glob("*.npz"))
+                self.assertEqual(len(cached_npz), 3)
+                self.assertEqual(rep1["n_songs"], 3)
+                self.assertEqual(rep1["n_charts"], 3)
+
+                # Second run with progress=True hits warm disk cache & surfaces any PERF WARNING to stdout.
+                buf = io.StringIO()
+                with (
+                    contextlib.redirect_stdout(buf),
+                    mock.patch.object(
+                        runner.diagnostics,
+                        "build_perf_profile",
+                        return_value={
+                            "warnings": ["[PERF WARNING] overhead>30pct (45.0%)"],
+                            "notes": [],
+                            "status": "WARN",
+                        },
+                        autospec=True,
+                    ),
+                ):
+                    rep2 = runner.evaluate_e2e_pipeline(
+                        songs,
+                        onset_model=object(),
+                        arrow_model=object(),
+                        modes=(types.MODE_ORACLE_ONSETS,),
+                        cache_dir=cache_dir,
+                        stage2_batch_size=1,
+                        progress=True,
+                        run_name="prefetch_warm",
+                    )
+                self.assertIn("[PERF WARNING] overhead>30pct (45.0%)", buf.getvalue())
+                self.assertEqual(
+                    rep2["modes"][types.MODE_ORACLE_ONSETS]["e2e_score"],
+                    rep1["modes"][types.MODE_ORACLE_ONSETS]["e2e_score"],
+                )
+
+    def test_phase2_loop_pure_io_gate_threaded_preload_and_cancel_on_error(
+        self,
+    ) -> None:
+        import pathlib
+        import tempfile
+        import types as py_types
+
+        from stepcovnet.core import multiscale_logmel as ddc_features
+        from stepcovnet.e2e_eval import phase2_loop
+        from stepcovnet.e2e_eval import watchdog as watchdog_mod
+        from stepcovnet.stage2 import constants as s2_const
+
+        grid = beat_tracking.BeatGrid(
+            beat_times=np.arange(0.0, 2.5, 0.5, dtype=np.float64),
+            downbeat_times=np.array([0.0], dtype=np.float64),
+            bpm=120.0,
+            tracker="oracle",
+        )
+        chart = types.E2eChartGroundTruth(
+            song_key="pack/a",
+            normalized_id="a",
+            difficulty="hard",
+            meter=8,
+            gt_times_sec=np.array([0.5, 1.0], dtype=np.float64),
+            gt_arrow_codes=np.array([1, 4], dtype=np.int64),
+            n_gt_beats=5,
+            target_density=1.0,
+            gt_beats=np.array([1.0, 2.0], dtype=np.float64),
+        )
+        preloaded = generator.PreloadedSelectionAudio(
+            sel_pair=None, sel_ens=None, song_audio=None, song_audio_map=None
+        )
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp_p = pathlib.Path(tmp_dir)
+            s0_wav = tmp_p / "a.wav"
+            s1_wav = tmp_p / "b.wav"
+            s0_wav.write_bytes(b"")
+            s1_wav.write_bytes(b"")
+            song0 = types.E2eSongGroup(
+                song_key="pack/a",
+                normalized_id="a",
+                audio_path=str(s0_wav),
+                oracle_grid=grid,
+                gt_bpm=120.0,
+                charts=(chart,),
+            )
+            song1 = types.E2eSongGroup(
+                song_key="pack/b",
+                normalized_id="b",
+                audio_path=str(s1_wav),
+                oracle_grid=grid,
+                gt_bpm=120.0,
+                charts=(chart,),
+            )
+            sb_items = [
+                (
+                    song0,
+                    {types.MODE_ORACLE_ONSETS: grid},
+                    {types.MODE_ORACLE_ONSETS: [chart.gt_times_sec]},
+                ),
+                (
+                    song1,
+                    {types.MODE_ORACLE_ONSETS: grid},
+                    {types.MODE_ORACLE_ONSETS: [chart.gt_times_sec]},
+                ),
+            ]
+
+            # 1) _audio_caches_ready_on_disk gating: use_mert_cache=False, CUDA non-selection,
+            # missing .muq.npy / mel cache vs present caches.
+            self.assertFalse(
+                phase2_loop._audio_caches_ready_on_disk(
+                    sb_items, object(), use_mert_cache=False
+                )
+            )
+            self.assertFalse(
+                phase2_loop._audio_caches_ready_on_disk(
+                    sb_items,
+                    object(),
+                    use_mert_cache=True,
+                    target_device=torch.device("cuda"),
+                )
+            )
+            fake_exp_mert = py_types.SimpleNamespace(
+                dataset=py_types.SimpleNamespace(
+                    audio_feature_type=s2_const.AUDIO_TYPE_MERT,
+                    mert_file_suffix=".muq.npy",
+                    secondary_mert_file_suffix=".mert.npy",
+                )
+            )
+            fake_exp_mel = py_types.SimpleNamespace(
+                dataset=py_types.SimpleNamespace(
+                    audio_feature_type=s2_const.AUDIO_TYPE_MEL,
+                    mert_file_suffix="",
+                    secondary_mert_file_suffix="",
+                )
+            )
+            fake_ens = py_types.SimpleNamespace(
+                members=[
+                    py_types.SimpleNamespace(experiment=fake_exp_mert),
+                    py_types.SimpleNamespace(experiment=fake_exp_mel),
+                ]
+            )
+            with mock.patch.object(
+                phase2_loop.arrow_models,
+                "unpack_selection_arrow_ensemble",
+                return_value=fake_ens,
+                autospec=True,
+            ):
+                # Missing mel + muq/mert caches -> False
+                self.assertFalse(
+                    phase2_loop._audio_caches_ready_on_disk(
+                        sb_items,
+                        fake_ens,
+                        use_mert_cache=True,
+                        target_device=torch.device("cuda"),
+                    )
+                )
+                # Add mel caches but still missing .muq.npy -> False
+                for p in (s0_wav, s1_wav):
+                    ddc_features.feature_cache_path(str(p)).write_bytes(b"mel")
+                self.assertFalse(
+                    phase2_loop._audio_caches_ready_on_disk(
+                        sb_items,
+                        fake_ens,
+                        use_mert_cache=True,
+                        target_device=torch.device("cuda"),
+                    )
+                )
+                # Add both primary .muq.npy and secondary .mert.npy -> True
+                for p in (s0_wav, s1_wav):
+                    p.with_suffix(".muq.npy").write_bytes(b"muq")
+                    p.with_suffix(".mert.npy").write_bytes(b"mert")
+                self.assertTrue(
+                    phase2_loop._audio_caches_ready_on_disk(
+                        sb_items,
+                        fake_ens,
+                        use_mert_cache=True,
+                        target_device=torch.device("cuda"),
+                    )
+                )
+            # Single-model MERT without secondary suffix -> True when .muq.npy exists.
+            fake_single = (
+                object(),
+                py_types.SimpleNamespace(
+                    dataset=py_types.SimpleNamespace(
+                        audio_feature_type=s2_const.AUDIO_TYPE_MERT,
+                        mert_file_suffix=".muq.npy",
+                        secondary_mert_file_suffix="",
+                    )
+                ),
+            )
+            with (
+                mock.patch.object(
+                    phase2_loop.arrow_models,
+                    "unpack_selection_arrow_ensemble",
+                    return_value=None,
+                    autospec=True,
+                ),
+                mock.patch.object(
+                    phase2_loop.arrow_models,
+                    "unpack_selection_arrow_model",
+                    return_value=fake_single,
+                    autospec=True,
+                ),
+            ):
+                self.assertTrue(
+                    phase2_loop._audio_caches_ready_on_disk(
+                        sb_items,
+                        object(),
+                        use_mert_cache=True,
+                        target_device=torch.device("cuda"),
+                    )
+                )
+
+            # 2) Multi-song threaded vs serial preload_superbatch_audio.
+            seen_paths: list[str] = []
+
+            def _fake_preload(
+                path_str: str, *_a: object, **_kw: object
+            ) -> generator.PreloadedSelectionAudio:
+                seen_paths.append(path_str)
+                return preloaded
+
+            with mock.patch.object(
+                generator,
+                "preload_selection_audio_for_song",
+                side_effect=_fake_preload,
+                autospec=True,
+            ):
+                out_thr = phase2_loop.preload_superbatch_audio(
+                    sb_items, object(), use_mert_cache=True, allow_threaded=True
+                )
+                self.assertEqual(len(out_thr), 2)
+                self.assertEqual(set(seen_paths), {str(s0_wav), str(s1_wav)})
+                seen_paths.clear()
+                out_ser = phase2_loop.preload_superbatch_audio(
+                    sb_items, object(), use_mert_cache=True, allow_threaded=False
+                )
+                self.assertEqual(len(out_ser), 2)
+                self.assertEqual(seen_paths, [str(s0_wav), str(s1_wav)])
+
+            # 3) Empty superbatches no-op, and BaseException during eval_fn cancels prefetch_fut.
+            timings = {"audio_load_s": 0.0}
+            wd = watchdog_mod.LivePerfWatchdog()
+            phase2_loop.run_phase2_superbatches(
+                [],
+                modes=(types.MODE_ORACLE_ONSETS,),
+                per_chart_repeats=1,
+                arrow_model=object(),
+                base_cfg=types.E2eDecodingConfig(),
+                timings_targets=[timings],
+                target_device=torch.device("cpu"),
+                watchdog=wd,
+                progress=False,
+                max_sec_per_song=30.0,
+                eval_fn=lambda *_a: (0.0, 0, 0, 0, 0.0),
+            )
+            with (
+                mock.patch.object(
+                    generator,
+                    "preload_selection_audio_for_song",
+                    return_value=preloaded,
+                    autospec=True,
+                ),
+                self.assertRaises(KeyboardInterrupt),
+            ):
+                phase2_loop.run_phase2_superbatches(
+                    [(64, 1, [sb_items[0]]), (64, 1, [sb_items[1]])],
+                    modes=(types.MODE_ORACLE_ONSETS,),
+                    per_chart_repeats=1,
+                    arrow_model=object(),
+                    base_cfg=types.E2eDecodingConfig(),
+                    timings_targets=[timings],
+                    target_device=torch.device("cpu"),
+                    watchdog=wd,
+                    progress=False,
+                    max_sec_per_song=30.0,
+                    eval_fn=lambda *_a: (_ for _ in ()).throw(
+                        KeyboardInterrupt("stop")
+                    ),
+                )
+            with (
+                mock.patch.object(
+                    generator,
+                    "preload_selection_audio_for_song",
+                    return_value=preloaded,
+                    autospec=True,
+                ),
+                self.assertRaises(KeyboardInterrupt),
+            ):
+                phase2_loop.run_phase2_superbatches(
+                    [(64, 1, [sb_items[0]])],
+                    modes=(types.MODE_ORACLE_ONSETS,),
+                    per_chart_repeats=1,
+                    arrow_model=object(),
+                    base_cfg=types.E2eDecodingConfig(),
+                    timings_targets=[timings],
+                    target_device=torch.device("cpu"),
+                    watchdog=wd,
+                    progress=False,
+                    max_sec_per_song=30.0,
+                    eval_fn=lambda *_a: (_ for _ in ()).throw(
+                        KeyboardInterrupt("stop1")
+                    ),
+                )
+
+            # 4) Sweep progress=True prints PERF WARNING to stdout.
+            import contextlib
+            import io
+
+            buf_sw = io.StringIO()
+            with (
+                contextlib.redirect_stdout(buf_sw),
+                mock.patch.object(
+                    generator,
+                    "preload_selection_audio_for_song",
+                    return_value=preloaded,
+                    autospec=True,
+                ),
+                mock.patch.object(
+                    generator,
+                    "decode_pack_arrows_for_onsets",
+                    side_effect=lambda specs, **_kw: [
+                        (
+                            np.asarray(spec[0], dtype=np.float64),
+                            np.array([1, 4], dtype=np.int64),
+                        )
+                        for spec in specs
+                    ],
+                    autospec=True,
+                ),
+                mock.patch.object(
+                    runner.diagnostics,
+                    "build_perf_profile",
+                    return_value={
+                        "warnings": ["[PERF WARNING] sweep_ovh"],
+                        "notes": [],
+                        "status": "WARN",
+                    },
+                    autospec=True,
+                ),
+            ):
+                runner.evaluate_e2e_decoding_sweep(
+                    [song0],
+                    onset_model=object(),
+                    arrow_model=object(),
+                    decoding_configs=[types.E2eDecodingConfig()],
+                    modes=(types.MODE_ORACLE_ONSETS,),
+                    progress=True,
+                    run_name_prefix="sw_warn",
+                )
+            self.assertIn("[PERF WARNING] sweep_ovh", buf_sw.getvalue())

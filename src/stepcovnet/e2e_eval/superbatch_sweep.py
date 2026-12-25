@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import collections.abc
+import contextlib
 import pathlib
 import time
 from typing import Any
@@ -41,8 +42,11 @@ def resolve_song_muq_for_kind_planner(
                 and not str(getattr(ds, "secondary_mert_file_suffix", "") or "").strip()
             ):
                 return song_audio
-    if kp_feat.resolve_muq_path(audio_path) is not None:
-        return None
+    muq_path = kp_feat.resolve_muq_path(audio_path)
+    if muq_path is not None:
+        # Read sequentially once per song (preserving native float16 to avoid 2x RAM copy)
+        # instead of per-chart mmap_mode="r" random page-fault RPCs over WSL /mnt/*.
+        return np.load(muq_path)
     return np.asarray(
         stage1_inference.load_or_extract_mert_for_audio(
             audio_path,
@@ -458,7 +462,11 @@ def evaluate_sweep_superbatch_impl(
     grouped_indices: list[list[int]] = [[] for _ in decoding_configs]
     for flat_i, c_idx in enumerate(flat_cand_idx):
         grouped_indices[c_idx].append(flat_i)
-    with scoring.gt_stats_cache_scope():
+    with contextlib.ExitStack() as cache_stack:
+        if scoring.get_active_gt_stats_cache() is None:
+            cache_stack.enter_context(scoring.gt_stats_cache_scope())
+        if scoring.get_active_musicality_audio_cache() is None:
+            cache_stack.enter_context(scoring.musicality_audio_cache_scope())
         for c_idx, idxs in enumerate(grouped_indices):
             if not idxs:
                 continue

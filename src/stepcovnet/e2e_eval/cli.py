@@ -702,6 +702,12 @@ def _build_decoding_from_args(args: Any) -> e2e_eval.E2eDecodingConfig:
         joint_rerank_max_candidates=int(
             getattr(args, "joint_rerank_max_candidates", 8)
         ),
+        selection_best_of_n=int(getattr(args, "selection_best_of_n", 1)),
+        selection_best_of_n_logp_weight=(
+            None
+            if getattr(args, "selection_best_of_n_logp_weight", None) is None
+            else float(args.selection_best_of_n_logp_weight)
+        ),
         seed=int(args.seed),
     )
 

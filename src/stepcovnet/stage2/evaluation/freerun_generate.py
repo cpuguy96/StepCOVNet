@@ -264,6 +264,13 @@ def generate_charts_autoregressive_batched(
                 for st in mb:
                     results[st.orig_idx] = np.asarray(st.generated, dtype=np.int64)
 
+        logp_col = sampling.get_active_step_logp_collector()
+        if logp_col is not None:
+            stats_out: list[sampling.CandidateLogpStats | None] = [None] * len(charts)
+            for st in nonempty:
+                assert st.logp_acc is not None
+                stats_out[st.orig_idx] = st.logp_acc.finalize()
+            logp_col.extend(stats_out)
         return [r if r is not None else np.zeros(0, dtype=np.int64) for r in results]
     finally:
         stack.close()

@@ -888,6 +888,24 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
+        "--selection_best_of_n",
+        type=int,
+        default=1,
+        help=(
+            "Number of Stage-2 candidate rollouts reranked per chart by the "
+            "reference-free musicality verifier (1 disables reranking)."
+        ),
+    )
+    parser.add_argument(
+        "--selection_best_of_n_logp_weight",
+        type=float,
+        default=None,
+        help=(
+            "Optional override for w_logp inside Best-of-N musicality reranking "
+            "(default None uses MusicalityVerifierConfig calibrated default)."
+        ),
+    )
+    parser.add_argument(
         "--selection_precision",
         choices=("auto", "fp16", "bf16", "fp32"),
         default="auto",

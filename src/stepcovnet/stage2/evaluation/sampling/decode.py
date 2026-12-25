@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import contextlib
+import contextvars
+import dataclasses
 import math
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 
 import numpy as np
 import torch
@@ -11,18 +14,209 @@ import torch
 from stepcovnet.stage2 import constants
 
 __all__ = [
+    "CandidateLogpStats",
     "FREERUN_CACHE_MODES",
     "NOTE_KIND_MASK_MAT",
     "SEQ_ATTN_MODEL_TYPES",
+    "StepLogpAccumulator",
     "VALID_ENSEMBLE_BLEND_MODES",
     "apply_itgpt_repetition_penalty",
     "blend_selection_logits",
+    "get_active_pack_logp_collector",
+    "get_active_step_logp_collector",
     "normalize_ensemble_weights",
+    "pack_logp_collector_scope",
     "sample_from_logits",
+    "step_chosen_logp",
+    "step_logp_collector_scope",
     "supports_incremental_freerun_cache",
     "validate_freerun_cache_mode",
     "validate_note_kind_temperature",
 ]
+
+
+@dataclasses.dataclass(frozen=True)
+class CandidateLogpStats:
+    """Reference-free Stage-2 likelihood & typical-set calibration stats for one chart."""
+
+    mean_step_logp: float
+    mean_kind_logp: float
+    mean_excess_logp: float
+    kind_cal_l1: float
+    soft_jump_f1: float | None = None
+    soft_hold_f1: float | None = None
+
+
+_MIN_SOFT_F1_EXPECTED_MASS: float = 0.5
+
+
+class StepLogpAccumulator:
+    """Incremental per-chart accumulator producing :class:`CandidateLogpStats`."""
+
+    __slots__ = (
+        "count",
+        "emp_kind_sum",
+        "excess_lp_sum",
+        "exp_kind_sum",
+        "hold_tp_sum",
+        "jump_tp_sum",
+        "kind_lp_sum",
+        "step_lp_sum",
+        "valid_kind_count",
+    )
+
+    def __init__(self) -> None:
+        self.step_lp_sum: float = 0.0
+        self.kind_lp_sum: float = 0.0
+        self.excess_lp_sum: float = 0.0
+        self.exp_kind_sum: np.ndarray = np.zeros(
+            (constants.N_NOTE_KINDS,), dtype=np.float64
+        )
+        self.emp_kind_sum: np.ndarray = np.zeros(
+            (constants.N_NOTE_KINDS,), dtype=np.float64
+        )
+        self.jump_tp_sum: float = 0.0
+        self.hold_tp_sum: float = 0.0
+        self.count: int = 0
+        self.valid_kind_count: int = 0
+
+    def update(self, logits_1d: np.ndarray, choice: int) -> None:
+        """Accumulate step likelihood, entropy-centered excess logp, and kind calibration."""
+        arr = np.asarray(logits_1d, dtype=np.float64).reshape(-1)
+        idx = int(choice)
+        if arr.size != constants.N_ARROW_CLASSES or not (0 <= idx < arr.size):
+            self.step_lp_sum += -20.0
+            self.kind_lp_sum += -20.0
+            self.excess_lp_sum += -20.0
+            self.count += 1
+            return
+        valid_mask = np.isfinite(arr) & (arr > -1e8)
+        if not bool(np.any(valid_mask)):
+            self.step_lp_sum += -20.0
+            self.kind_lp_sum += -20.0
+            self.excess_lp_sum += -20.0
+            self.count += 1
+            return
+        m = float(np.max(arr[valid_mask]))
+        ex = np.zeros_like(arr)
+        ex[valid_mask] = np.exp(arr[valid_mask] - m)
+        z = float(np.sum(ex))
+        probs = ex / z
+        log_z = m + math.log(z)
+        step_lp = (
+            max(-20.0, min(0.0, float(arr[idx]) - log_z))
+            if bool(valid_mask[idx])
+            else -20.0
+        )
+        pos = probs > 0.0
+        entropy = -float(np.sum(probs[pos] * np.log(probs[pos])))
+        kind_probs = probs @ NOTE_KIND_MASK_MAT.T
+        k_idx = int(constants.ARROW_TO_NOTE_KIND[idx])
+        kp = float(kind_probs[k_idx])
+        kind_lp = max(-20.0, min(0.0, math.log(kp))) if kp > 1e-12 else -20.0
+
+        self.step_lp_sum += step_lp
+        self.kind_lp_sum += kind_lp
+        self.excess_lp_sum += max(-20.0, min(20.0, step_lp + entropy))
+        self.exp_kind_sum += kind_probs
+        self.emp_kind_sum[k_idx] += 1.0
+        if k_idx == 1:
+            self.jump_tp_sum += float(kind_probs[1])
+        elif k_idx == 2:
+            self.hold_tp_sum += float(kind_probs[2])
+        self.count += 1
+        self.valid_kind_count += 1
+
+    def finalize(self) -> CandidateLogpStats | None:
+        """Return finalized :class:`CandidateLogpStats`, or ``None`` if empty."""
+        if self.count <= 0:
+            return None
+        inv = 1.0 / float(self.count)
+        if self.valid_kind_count > 0:
+            inv_k = 1.0 / float(self.valid_kind_count)
+            tv_l1 = 0.5 * float(
+                np.sum(np.abs(self.emp_kind_sum * inv_k - self.exp_kind_sum * inv_k))
+            )
+        else:
+            tv_l1 = 0.0
+        exp_j = float(self.exp_kind_sum[1])
+        emp_j = float(self.emp_kind_sum[1])
+        soft_jump_f1 = (
+            max(0.0, min(1.0, 2.0 * self.jump_tp_sum / (emp_j + exp_j)))
+            if exp_j >= _MIN_SOFT_F1_EXPECTED_MASS
+            else None
+        )
+        exp_h = float(self.exp_kind_sum[2])
+        emp_h = float(self.emp_kind_sum[2])
+        soft_hold_f1 = (
+            max(0.0, min(1.0, 2.0 * self.hold_tp_sum / (emp_h + exp_h)))
+            if exp_h >= _MIN_SOFT_F1_EXPECTED_MASS
+            else None
+        )
+        return CandidateLogpStats(
+            mean_step_logp=float(self.step_lp_sum * inv),
+            mean_kind_logp=float(self.kind_lp_sum * inv),
+            mean_excess_logp=float(self.excess_lp_sum * inv),
+            kind_cal_l1=float(tv_l1),
+            soft_jump_f1=soft_jump_f1,
+            soft_hold_f1=soft_hold_f1,
+        )
+
+
+_ACTIVE_STEP_LOGP_COLLECTOR: contextvars.ContextVar[
+    list[CandidateLogpStats | None] | None
+] = contextvars.ContextVar("_ACTIVE_STEP_LOGP_COLLECTOR", default=None)
+_ACTIVE_PACK_LOGP_COLLECTOR: contextvars.ContextVar[
+    list[CandidateLogpStats | None] | None
+] = contextvars.ContextVar("_ACTIVE_PACK_LOGP_COLLECTOR", default=None)
+
+
+def get_active_step_logp_collector() -> list[CandidateLogpStats | None] | None:
+    """Return the active per-chart Stage-2 logp stats collector, or ``None``."""
+    return _ACTIVE_STEP_LOGP_COLLECTOR.get()
+
+
+def get_active_pack_logp_collector() -> list[CandidateLogpStats | None] | None:
+    """Return the active pack-level Stage-2 logp stats collector, or ``None``."""
+    return _ACTIVE_PACK_LOGP_COLLECTOR.get()
+
+
+@contextlib.contextmanager
+def step_logp_collector_scope() -> Iterator[list[CandidateLogpStats | None]]:
+    """Collect :class:`CandidateLogpStats` per decoded chart."""
+    buf: list[CandidateLogpStats | None] = []
+    token = _ACTIVE_STEP_LOGP_COLLECTOR.set(buf)
+    try:
+        yield buf
+    finally:
+        _ACTIVE_STEP_LOGP_COLLECTOR.reset(token)
+
+
+@contextlib.contextmanager
+def pack_logp_collector_scope() -> Iterator[list[CandidateLogpStats | None]]:
+    """Collect aligned per-chart :class:`CandidateLogpStats` across chunked pack decoding."""
+    buf: list[CandidateLogpStats | None] = []
+    token = _ACTIVE_PACK_LOGP_COLLECTOR.set(buf)
+    try:
+        yield buf
+    finally:
+        _ACTIVE_PACK_LOGP_COLLECTOR.reset(token)
+
+
+def step_chosen_logp(logits_1d: np.ndarray, choice: int) -> float:
+    """Return numerically stable log-softmax probability of ``choice`` clamped to ``[-20, 0]``."""
+    arr = np.asarray(logits_1d, dtype=np.float64).reshape(-1)
+    idx = int(choice)
+    if arr.size == 0 or not (0 <= idx < arr.size):
+        return -20.0
+    valid_mask = np.isfinite(arr) & (arr > -1e8)
+    if not bool(valid_mask[idx]):
+        return -20.0
+    valid = arr[valid_mask]
+    m = float(np.max(valid))
+    lse = m + math.log(float(np.sum(np.exp(valid - m))))
+    val = float(arr[idx]) - lse
+    return max(-20.0, min(0.0, val))
 
 
 SEQ_ATTN_MODEL_TYPES = (

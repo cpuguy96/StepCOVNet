@@ -219,6 +219,9 @@ def generate_charts_ensemble_autoregressive_batched(
             weight_int8=weight_int8,
         )
         if prep is None:
+            logp_col = sampling.get_active_step_logp_collector()
+            if logp_col is not None:
+                logp_col.extend([None] * len(chart_variants_per_chart))
             return [np.zeros(0, dtype=np.int64) for _ in chart_variants_per_chart]
 
         if not prep.all_use_fast_step:
@@ -287,6 +290,12 @@ def generate_charts_ensemble_autoregressive_batched(
         diag_member_tops: list[list[int]] = [[] for _ in prep.member_prepared]
         diag_member_stds: list[list[float]] = [[] for _ in prep.member_prepared]
         generated_lists: list[list[int]] = [[] for _ in range(real_b_cnt)]
+        logp_col = sampling.get_active_step_logp_collector()
+        logp_accs: list[sampling.StepLogpAccumulator] | None = (
+            [sampling.StepLogpAccumulator() for _ in range(real_b_cnt)]
+            if logp_col is not None
+            else None
+        )
         consec_du_hists: list[list[int]] = [[0] for _ in range(real_b_cnt)]
         rngs = [
             np.random.default_rng(prep.resolved_seeds[prep.nonempty_orig[b]])
@@ -437,6 +446,9 @@ def generate_charts_ensemble_autoregressive_batched(
                 reported_ens_nonfinite=reported_ens_nonfinite,
                 reported_nonfinite_members=reported_nonfinite_members,
             )
+            raw_ens_for_logp = (
+                ens_logits_np[:real_b_cnt].copy() if logp_accs is not None else None
+            )
             forced_choices: dict[int, int] | None = None
             if any_lookahead_active:
                 source_caches = (
@@ -549,9 +561,20 @@ def generate_charts_ensemble_autoregressive_batched(
                 row_decoding=row_decoding,
                 forced_choices=forced_choices,
             )
+            if logp_accs is not None and raw_ens_for_logp is not None:
+                for b in range(real_b_cnt):
+                    if bool(active_mask[b]) and generated_lists[b]:
+                        logp_accs[b].update(raw_ens_for_logp[b], generated_lists[b][-1])
 
         for b, orig_i in enumerate(prep.real_nonempty):
             prep.results[orig_i] = np.asarray(generated_lists[b], dtype=np.int64)
+        if logp_col is not None and logp_accs is not None:
+            stats_out: list[sampling.CandidateLogpStats | None] = [
+                None
+            ] * prep.real_n_total
+            for b, orig_i in enumerate(prep.real_nonempty):
+                stats_out[orig_i] = logp_accs[b].finalize()
+            logp_col.extend(stats_out)
         ensemble_step.log_collapse_diagnostics_if_needed(
             prep,
             reported_ens_nonfinite=reported_ens_nonfinite,

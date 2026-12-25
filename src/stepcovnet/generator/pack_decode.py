@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import collections.abc
+import contextlib
 from typing import Any
 
 import numpy as np
@@ -90,6 +91,9 @@ def decode_pack_arrows_for_onsets(
     selection_hold_lookahead_diverse_kinds: bool = False,
     selection_hold_lookahead_biomech_w: float = 0.0,
     selection_hold_lookahead_motif_alpha: float = 0.0,
+    selection_hold_lookahead_beam_config: (
+        hold_lookahead_biomech.LookaheadBeamConfig | None
+    ) = None,
     seeds: collections.abc.Sequence[int] | None = None,
     seed: int = 42,
     max_batch_size: int = 16,
@@ -175,12 +179,16 @@ def decode_pack_arrows_for_onsets(
         selection_hold_lookahead_top_m
     )
     diverse_la = bool(selection_hold_lookahead_diverse_hold_states)
-    beam_cfg = hold_lookahead_biomech.build_beam_config_from_kwargs(
-        beam_note_kind_temperature=selection_hold_lookahead_beam_t_nk,
-        trigger_kinds=selection_hold_lookahead_trigger_kinds,
-        diverse_kinds=selection_hold_lookahead_diverse_kinds,
-        biomech_weight=selection_hold_lookahead_biomech_w,
-        beam_motif_alpha=selection_hold_lookahead_motif_alpha,
+    beam_cfg = (
+        selection_hold_lookahead_beam_config
+        if selection_hold_lookahead_beam_config is not None
+        else hold_lookahead_biomech.build_beam_config_from_kwargs(
+            beam_note_kind_temperature=selection_hold_lookahead_beam_t_nk,
+            trigger_kinds=selection_hold_lookahead_trigger_kinds,
+            diverse_kinds=selection_hold_lookahead_diverse_kinds,
+            biomech_weight=selection_hold_lookahead_biomech_w,
+            beam_motif_alpha=selection_hold_lookahead_motif_alpha,
+        )
     )
     eff_beam_cfg = (
         None if hold_lookahead_biomech.is_default_beam_config(beam_cfg) else beam_cfg
@@ -382,6 +390,10 @@ def decode_pack_arrows_for_onsets(
         (np.zeros((0,), dtype=np.float64), np.zeros((0,), dtype=np.int64))
         for _ in norm_specs
     ]
+    outer_logp = sampling.get_active_pack_logp_collector()
+    if outer_logp is not None:
+        outer_logp.clear()
+        outer_logp.extend([None] * len(norm_specs))
     non_empty_indices = [i for i, spec in enumerate(norm_specs) if spec[0].size > 0]
     if not non_empty_indices:
         return results
@@ -529,8 +541,13 @@ def decode_pack_arrows_for_onsets(
                         s2a_kind_pool_mode=default_pool_mode,
                         extreme_twist_penalty=default_twist_pen,
                     )
-                    codes_list = (
-                        selection_eval.generate_charts_ensemble_autoregressive_batched(
+                    chunk_logps: list[sampling.CandidateLogpStats | None] | None = None
+                    with (
+                        sampling.step_logp_collector_scope()
+                        if outer_logp is not None
+                        else contextlib.nullcontext()
+                    ) as _lp_buf:
+                        codes_list = selection_eval.generate_charts_ensemble_autoregressive_batched(
                             loaded_pairs,
                             chart_variants_per_chart,
                             sel_ens.weights,
@@ -586,11 +603,19 @@ def decode_pack_arrows_for_onsets(
                             ),
                             **ens_opt_kw,
                         )
-                    )
+                        chunk_logps = _lp_buf
                     for k, orig_idx in enumerate(chunk_indices):
                         results[orig_idx] = selection_audio.filter_nonzero_arrow_codes(
                             chart_variants_per_chart[k][0].times_sec, codes_list[k]
                         )
+                        if (
+                            outer_logp is not None
+                            and chunk_logps is not None
+                            and k < len(chunk_logps)
+                            and chunk_logps[k] is not None
+                            and orig_idx < len(outer_logp)
+                        ):
+                            outer_logp[orig_idx] = chunk_logps[k]
         return results
 
     return pack_decode_solo.decode_pack_solo_chunks(

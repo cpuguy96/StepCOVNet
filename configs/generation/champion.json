@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
   "name": "champion",
-  "version": "2026.12.24-s2a-stems48-drumsim",
-  "description": "EXP-20261225-01 Stage-1 short-gap/leading-edge/sibling-intro rescue, stems48 Stage-2A (s1grid) jump-only log-odds (beta=0.25) + adaptive jump rate-control (cp0_hihold2_s2ajmp), 3-model drum_local_sim Stage-2 upgrade (Slots 0+1+4, 5-fold OOF NLL 0.724145 [-22.6b]), and drum-repeat jack guard (bonus=0.6) (AllPAD 0.91503 [+1.7b], ID MG 0.91565, OOD Cute 0.91255, OOD Sweet3 0.91808, Blind MG OOD 0.88501, Vocaloid 0.82125; 6-suite JF1 +233.9b, HF1 +32.0b, Style +19.6b, ev50 +0.6b, Viol=0, 6/6 PASS).",
+  "version": "2026.12.25-drumsim-best-of-8",
+  "description": "EXP-20261225-02 Stage-B Config E-F1.2 Best-of-8 reference-free musicality verifier reranking (selection_best_of_n=8) on top of EXP-20261225-01 2026.12.24-s2a-stems48-drumsim (Stage-1 short-gap/leading-edge/sibling-intro rescue, stems48 Stage-2A jump log-odds beta=0.25 + cp0_hihold2_s2ajmp, 3-model drum_local_sim Stage-2 Slots 0+1+4 OOF NLL 0.724145, drum-repeat jack guard 0.6; Stage-B 5-suite Best-of-8 delta +3.45b [4/5], 3-OOD +5.46b [3/3], KA +26.2b, K4 +5.5b, JF1 +92.3b, HF1 +17.6b, 4/4 musicality gaps improved on 5/5 suites, Viol=0, SMCol=0, Mono=1.000).",
   "stage1": {
     "models": [
       {
@@ -119,6 +119,7 @@
     "decoding": {
       "s1_hold_end_alpha": 1.0,
       "s1_hold_end_center": 0.85,
+      "selection_best_of_n": 8,
       "selection_crossover_deadband": 0.0,
       "selection_crossover_penalty": 0.0,
       "selection_cycle_penalty": 1.5,
@@ -129,8 +130,6 @@
       "selection_fast_jack_max_ms": 140.0,
       "selection_fast_jack_penalty": 0.5,
       "selection_fast_jump_overlap_penalty": 0.0,
-      "selection_stream_jump_damping": 0.0,
-      "selection_trill_penalty": 1.0,
       "selection_greedy": false,
       "selection_hold_bias": 0.0,
       "selection_hold_lookahead": 0,
@@ -160,8 +159,10 @@
       "selection_s1_jump_prior_center": 0.25,
       "selection_s1_slot_prob_gate": 0.0,
       "selection_s1_slot_prob_gate_width": 0.15,
+      "selection_stream_jump_damping": 0.0,
       "selection_temperature": 1.0,
-      "selection_top_p": 0.95
+      "selection_top_p": 0.95,
+      "selection_trill_penalty": 1.0
     },
     "kind_planner_sha256": "f94f7eb9e480293bda389d9dd8cb8d93a1a16b756412f6952629bf6cc1c72960",
     "meta_stacker_sha256": "c4285722bd3126dd7bacaa51a4089046c864fb4a62e85d7b0f5f52c2400587be"

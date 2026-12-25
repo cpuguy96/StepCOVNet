@@ -8,7 +8,7 @@ from unittest import mock
 
 import pytest
 
-from stepcovnet.generator import presets
+from stepcovnet.generator import cli, preset_loading, presets
 
 
 def _make_sample_preset() -> presets.GenerationPreset:
@@ -73,9 +73,11 @@ class PresetsManifestTest(unittest.TestCase):
         self.assertEqual(len(fast.stage1.models), 1)
         self.assertEqual(len(fast.stage2.models), 1)
         self.assertIsNone(fast.stage2.meta_stacker_path)
-        self.assertEqual(champ.version, "2026.12.24-s2a-stems48-drumsim")
+        self.assertEqual(champ.version, "2026.12.25-drumsim-best-of-8")
+        self.assertEqual(champ.stage2.decoding["selection_best_of_n"], 8)
         self.assertEqual(champ.stage1.threshold, 0.505)
         self.assertEqual(fast.version, "2026.12.24-jump-unlock")
+        self.assertEqual(fast.stage2.decoding.get("selection_best_of_n", 1), 1)
         self.assertEqual(fast.stage1.threshold, 0.5)
         self.assertEqual(
             champ.stage2.kind_planner_sha256,
@@ -360,6 +362,72 @@ def test_default_presets_dir_and_name_fallbacks(
         tmp_path / "configs" / "generation"
     )
     assert presets.get_default_preset_name(tmp_path) == presets.DEFAULT_PRESET_NAME
+
+
+def test_selection_best_of_n_preset_validation(tmp_path: pathlib.Path) -> None:
+    good_file = tmp_path / "bon.json"
+    good_file.write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "stage1": {"models": [{"path": "a.pt"}]},
+                "stage2": {
+                    "models": [{"path": "b.pt"}],
+                    "decoding": {"selection_best_of_n": 8},
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    loaded = presets.load_preset(good_file)
+    assert loaded.stage2.decoding["selection_best_of_n"] == 8
+
+    for bad_val in (None, 0, -2, True, False, 1.5, "8"):
+        bad_file = tmp_path / f"bad_{type(bad_val).__name__}_{bad_val}.json"
+        bad_file.write_text(
+            json.dumps(
+                {
+                    "schema_version": 1,
+                    "stage1": {"models": [{"path": "a.pt"}]},
+                    "stage2": {
+                        "models": [{"path": "b.pt"}],
+                        "decoding": {"selection_best_of_n": bad_val},
+                    },
+                }
+            ),
+            encoding="utf-8",
+        )
+        with pytest.raises(ValueError, match="selection_best_of_n"):
+            presets.load_preset(bad_file)
+
+    # CLI preset default & explicit override behavior.
+    (tmp_path / "a.pt").write_bytes(b"a")
+    (tmp_path / "b.pt").write_bytes(b"b")
+    argv_def = ["--audio_path", "song.ogg", "--output_file", "out.sm"]
+    ns_def = cli.PARSER.parse_args(argv_def)
+    preset_loading.apply_preset_to_cli_args(
+        ns_def, loaded, parser=cli.PARSER, argv=argv_def, base_dir=tmp_path
+    )
+    assert ns_def.selection_best_of_n == 8
+    argv_ovr = [*argv_def, "--selection_best_of_n", "4"]
+    ns_ovr = cli.PARSER.parse_args(argv_ovr)
+    preset_loading.apply_preset_to_cli_args(
+        ns_ovr, loaded, parser=cli.PARSER, argv=argv_ovr, base_dir=tmp_path
+    )
+    assert ns_ovr.selection_best_of_n == 4
+
+    for bad_arg in ("0", "-1", "1.5"):
+        with pytest.raises(SystemExit):
+            cli.main(
+                [
+                    "--audio_path",
+                    "song.ogg",
+                    "--output_file",
+                    "out.sm",
+                    "--selection_best_of_n",
+                    bad_arg,
+                ]
+            )
 
 
 def test_portable_app_root_and_models_base_dir_resolution(

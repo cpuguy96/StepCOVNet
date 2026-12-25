@@ -62,6 +62,7 @@ class FreeRunChartState:
     biomech_state: playability.BioMechState = dataclasses.field(
         default_factory=playability.BioMechState
     )
+    logp_acc: sampling.StepLogpAccumulator | None = None
 
 
 def prepare_freerun_chart_state(
@@ -337,8 +338,10 @@ def commit_freerun_step_choices(
     prev_tokens: np.ndarray | None = None,
 ) -> None:
     """Select tokens, advance causal chart state, and record history at ``t_idx``."""
+    collect_logp = sampling.get_active_step_logp_collector() is not None
     for b in range(active_b):
         st = mb[b]
+        raw_step_logits = logits_np[b].copy() if collect_logp else logits_np[b]
         step_logits = logits_np[b]
         if st.rate_ctrl is not None and (
             not greedy or st.rate_ctrl.crossover_deadband > 0.0
@@ -452,6 +455,10 @@ def commit_freerun_step_choices(
             s2a_kind_pool_mode=s2a_kind_pool_mode,
             motif_chart=st.chart,
         )
+        if collect_logp:
+            if st.logp_acc is None:
+                st.logp_acc = sampling.StepLogpAccumulator()
+            st.logp_acc.update(raw_step_logits, code)
         advance_freerun_state(
             st,
             code,

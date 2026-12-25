@@ -226,6 +226,10 @@ class E2eDecodingConfig:
             penalty weight inside lookahead beam (``0.0`` disables).
         selection_hold_lookahead_motif_alpha: Additive in-beam Klein-4 motif
             bonus scale inside lookahead beam (``0.0`` disables).
+        selection_best_of_n: Number of Stage-2 candidate rollouts reranked by
+            the reference-free musicality verifier (``1`` disables reranking).
+        selection_best_of_n_logp_weight: Weight on length-normalized Stage-2
+            chosen-action log-probability inside Best-of-N reranking.
         seed: Random seed for Stage-2 selection decoding.
     """
 
@@ -316,6 +320,8 @@ class E2eDecodingConfig:
     joint_rerank_low: float = 0.35
     joint_rerank_high: float = 0.65
     joint_rerank_max_candidates: int = 8
+    selection_best_of_n: int = 1
+    selection_best_of_n_logp_weight: float | None = None
     seed: int = 42
 
     def keep_s1_priors_with_kind_planner(self) -> bool:

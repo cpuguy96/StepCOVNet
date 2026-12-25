@@ -46,6 +46,8 @@ def align_chart_prob_array(
         raise ValueError(
             f"{name} length ({arr.shape[0]}) must match onsets ({order.shape[0]})"
         )
+    if order.shape[0] <= 1 or bool(np.array_equal(order, np.arange(order.shape[0]))):
+        return arr
     return arr[order]
 
 
@@ -402,6 +404,76 @@ def decode_pack_solo_chunks(
             for i in non_empty_indices
         )
     )
+    outer_logp = sampling.get_active_pack_logp_collector()
+    if outer_logp is not None:
+        outer_logp.clear()
+        outer_logp.extend([None] * len(norm_specs))
+    chart_obj_cache: dict[tuple[Any, ...], Any] = {}
+
+    def _build_cached_solo_chart(orig_idx: int, motif_alpha: float) -> Any:
+        item_audio_path = (
+            audio_paths[orig_idx] if audio_paths is not None else audio_path
+        )
+        song_aud = (
+            preloaded_audios[orig_idx].song_audio
+            if preloaded_audios is not None
+            else loaded.song_audio
+        )
+        hp_arr = cal_s1_holds[orig_idx]
+        he_arr = norm_s1_hold_ends[orig_idx]
+        jp_arr = norm_s1_jumps[orig_idx] if norm_s1_jumps is not None else None
+        sp_arr = norm_s1_slots[orig_idx]
+        post_arr = (
+            norm_s2a_posteriors[orig_idx] if norm_s2a_posteriors is not None else None
+        )
+        stems_arr = stems48_44k_list[orig_idx] if stems48_44k_list is not None else None
+        dis_sib = (
+            bool(disallow_sibling_stems48_list[orig_idx])
+            if disallow_sibling_stems48_list is not None
+            else False
+        )
+        ckey = (
+            norm_specs[orig_idx][0].tobytes(),
+            item_audio_path,
+            int(bpm_per_idx[orig_idx]),
+            id(grid_per_idx[orig_idx]),
+            str(norm_specs[orig_idx][1]),
+            int(norm_specs[orig_idx][2]),
+            round(float(norm_specs[orig_idx][3]), 6),
+            id(song_aud) if song_aud is not None else 0,
+            id(hp_arr) if hp_arr is not None else 0,
+            id(he_arr) if he_arr is not None else 0,
+            id(jp_arr) if jp_arr is not None else 0,
+            id(sp_arr) if sp_arr is not None else 0,
+            id(post_arr) if post_arr is not None else 0,
+            id(stems_arr) if stems_arr is not None else 0,
+            dis_sib,
+            round(float(motif_alpha), 6),
+        )
+        ch = chart_obj_cache.get(ckey)
+        if ch is None:
+            ch = selection_audio.build_selection_chart_for_onsets(
+                norm_specs[orig_idx][0],
+                audio_path=item_audio_path,
+                bpm=bpm_per_idx[orig_idx],
+                beat_grid=grid_per_idx[orig_idx],
+                difficulty=norm_specs[orig_idx][1],
+                meter=norm_specs[orig_idx][2],
+                target_density=norm_specs[orig_idx][3],
+                song_audio=song_aud,
+                s1_hold_start_probs=hp_arr,
+                s1_hold_end_probs=he_arr,
+                s1_jump_probs=jp_arr,
+                motif_prior_alpha=float(motif_alpha),
+                stems48_44k=stems_arr,
+                disallow_sibling_stems48=dis_sib,
+            )
+            ch.s1_slot_probs = sp_arr
+            if post_arr is not None:
+                ch.stage2a_posteriors = post_arr
+            chart_obj_cache[ckey] = ch
+        return ch
+
     if (
         (has_distinct_ovrs and resolved_per_chart is not None) or use_compiled_cuda_solo
     ) and not any_hold_dur_w:
@@ -412,62 +484,33 @@ def decode_pack_solo_chunks(
             with sampling.rate_control_bands_scope(band_mode):
                 for start in range(0, len(group_indices), eff_chunk_size):
                     chunk_indices = group_indices[start : start + eff_chunk_size]
-                    charts = []
-                    for orig_idx in chunk_indices:
-                        row_ovr = (
-                            (resolved_per_chart[orig_idx] or {})
-                            if resolved_per_chart is not None
-                            else {}
-                        )
-                        ch = selection_audio.build_selection_chart_for_onsets(
-                            norm_specs[orig_idx][0],
-                            audio_path=(
-                                audio_paths[orig_idx]
-                                if audio_paths is not None
-                                else audio_path
-                            ),
-                            bpm=bpm_per_idx[orig_idx],
-                            beat_grid=grid_per_idx[orig_idx],
-                            difficulty=norm_specs[orig_idx][1],
-                            meter=norm_specs[orig_idx][2],
-                            target_density=norm_specs[orig_idx][3],
-                            song_audio=(
-                                preloaded_audios[orig_idx].song_audio
-                                if preloaded_audios is not None
-                                else loaded.song_audio
-                            ),
-                            s1_hold_start_probs=cal_s1_holds[orig_idx],
-                            s1_hold_end_probs=norm_s1_hold_ends[orig_idx],
-                            s1_jump_probs=(
-                                norm_s1_jumps[orig_idx]
-                                if norm_s1_jumps is not None
-                                else None
-                            ),
-                            motif_prior_alpha=float(
-                                row_ovr.get("motif_prior_alpha", selection_motif_alpha)
-                            ),
-                            stems48_44k=(
-                                stems48_44k_list[orig_idx]
-                                if stems48_44k_list is not None
-                                else None
-                            ),
-                            disallow_sibling_stems48=(
-                                bool(disallow_sibling_stems48_list[orig_idx])
-                                if disallow_sibling_stems48_list is not None
-                                else False
+                    charts = [
+                        _build_cached_solo_chart(
+                            orig_idx,
+                            float(
+                                (
+                                    (resolved_per_chart[orig_idx] or {})
+                                    if resolved_per_chart is not None
+                                    else {}
+                                ).get("motif_prior_alpha", selection_motif_alpha)
                             ),
                         )
-                        ch.s1_slot_probs = norm_s1_slots[orig_idx]
-                        if norm_s2a_posteriors is not None:
-                            ch.stage2a_posteriors = norm_s2a_posteriors[orig_idx]
-                        charts.append(ch)
+                        for orig_idx in chunk_indices
+                    ]
                     opt_kw = kind_planner_runtime.optional_stage2_kwargs(
                         selection_eval.generate_charts_ensemble_autoregressive_batched,
                         s2a_kind_pool_mode=selection_kind_planner_pool_mode,
                         extreme_twist_penalty=selection_extreme_twist_penalty,
                     )
-                    codes_list = (
-                        selection_eval.generate_charts_ensemble_autoregressive_batched(
+                    chunk_logps_c: list[sampling.CandidateLogpStats | None] | None = (
+                        None
+                    )
+                    with (
+                        sampling.step_logp_collector_scope()
+                        if outer_logp is not None
+                        else contextlib.nullcontext()
+                    ) as _lp_buf_c:
+                        codes_list = selection_eval.generate_charts_ensemble_autoregressive_batched(
                             [(sel_model, sel_exp)],
                             [[ch] for ch in charts],
                             [1.0],
@@ -520,11 +563,19 @@ def decode_pack_solo_chunks(
                             ),
                             **opt_kw,
                         )
-                    )
+                        chunk_logps_c = _lp_buf_c
                     for k, orig_idx in enumerate(chunk_indices):
                         results[orig_idx] = selection_audio.filter_nonzero_arrow_codes(
                             charts[k].times_sec, codes_list[k]
                         )
+                        if (
+                            outer_logp is not None
+                            and chunk_logps_c is not None
+                            and k < len(chunk_logps_c)
+                            and chunk_logps_c[k] is not None
+                            and orig_idx < len(outer_logp)
+                        ):
+                            outer_logp[orig_idx] = chunk_logps_c[k]
         return results
 
     group_map: dict[tuple[str, tuple[tuple[str, Any], ...]], list[int]] = {}
@@ -627,50 +678,13 @@ def decode_pack_solo_chunks(
         ):
             for start in range(0, len(group_indices), eff_chunk_size):
                 chunk_indices = group_indices[start : start + eff_chunk_size]
-                charts = []
-                for orig_idx in chunk_indices:
-                    ch = selection_audio.build_selection_chart_for_onsets(
-                        norm_specs[orig_idx][0],
-                        audio_path=(
-                            audio_paths[orig_idx]
-                            if audio_paths is not None
-                            else audio_path
-                        ),
-                        bpm=bpm_per_idx[orig_idx],
-                        beat_grid=grid_per_idx[orig_idx],
-                        difficulty=norm_specs[orig_idx][1],
-                        meter=norm_specs[orig_idx][2],
-                        target_density=norm_specs[orig_idx][3],
-                        song_audio=(
-                            preloaded_audios[orig_idx].song_audio
-                            if preloaded_audios is not None
-                            else loaded.song_audio
-                        ),
-                        s1_hold_start_probs=cal_s1_holds[orig_idx],
-                        s1_hold_end_probs=norm_s1_hold_ends[orig_idx],
-                        s1_jump_probs=(
-                            norm_s1_jumps[orig_idx]
-                            if norm_s1_jumps is not None
-                            else None
-                        ),
-                        motif_prior_alpha=float(
-                            ovr.get("motif_prior_alpha", selection_motif_alpha)
-                        ),
-                        stems48_44k=(
-                            stems48_44k_list[orig_idx]
-                            if stems48_44k_list is not None
-                            else None
-                        ),
-                        disallow_sibling_stems48=(
-                            bool(disallow_sibling_stems48_list[orig_idx])
-                            if disallow_sibling_stems48_list is not None
-                            else False
-                        ),
+                charts = [
+                    _build_cached_solo_chart(
+                        orig_idx,
+                        float(ovr.get("motif_prior_alpha", selection_motif_alpha)),
                     )
-                    ch.s1_slot_probs = norm_s1_slots[orig_idx]
-                    if norm_s2a_posteriors is not None:
-                        ch.stage2a_posteriors = norm_s2a_posteriors[orig_idx]
-                    charts.append(ch)
+                    for orig_idx in chunk_indices
+                ]
                 ovr_h = int(ovr.get("hold_lookahead", h_la))
                 ovr_k = int(ovr.get("mbr_beam", k_la))
                 ovr_mbr = bool(ovr.get("mbr_use_marginal", mode_la == "mbr"))
@@ -678,32 +692,39 @@ def decode_pack_solo_chunks(
                 ovr_diverse = bool(
                     ovr.get("diverse_hold_states", diverse_hold_states_la)
                 )
-                if ovr_h > 0 and ovr_k > 1:
-                    ovr_beam_cfg = hold_lookahead_biomech.resolve_row_beam_config(
-                        ovr, beam_config
-                    )
-                    eff_ovr_beam_cfg = (
-                        None
-                        if hold_lookahead_biomech.is_default_beam_config(ovr_beam_cfg)
-                        else ovr_beam_cfg
-                    )
-                    opt_kw = kind_planner_runtime.optional_stage2_kwargs(
-                        selection_eval.generate_charts_ensemble_autoregressive_batched,
-                        s2a_kind_pool_mode=str(
-                            ovr.get(
-                                "s2a_kind_pool_mode",
-                                selection_kind_planner_pool_mode,
+                chunk_logps: list[sampling.CandidateLogpStats | None] | None = None
+                with (
+                    sampling.step_logp_collector_scope()
+                    if outer_logp is not None
+                    else contextlib.nullcontext()
+                ) as _lp_buf:
+                    if ovr_h > 0 and ovr_k > 1:
+                        ovr_beam_cfg = hold_lookahead_biomech.resolve_row_beam_config(
+                            ovr, beam_config
+                        )
+                        eff_ovr_beam_cfg = (
+                            None
+                            if hold_lookahead_biomech.is_default_beam_config(
+                                ovr_beam_cfg
                             )
-                        ),
-                        extreme_twist_penalty=float(
-                            ovr.get(
-                                "extreme_twist_penalty",
-                                selection_extreme_twist_penalty,
-                            )
-                        ),
-                    )
-                    codes_list = (
-                        selection_eval.generate_charts_ensemble_autoregressive_batched(
+                            else ovr_beam_cfg
+                        )
+                        opt_kw = kind_planner_runtime.optional_stage2_kwargs(
+                            selection_eval.generate_charts_ensemble_autoregressive_batched,
+                            s2a_kind_pool_mode=str(
+                                ovr.get(
+                                    "s2a_kind_pool_mode",
+                                    selection_kind_planner_pool_mode,
+                                )
+                            ),
+                            extreme_twist_penalty=float(
+                                ovr.get(
+                                    "extreme_twist_penalty",
+                                    selection_extreme_twist_penalty,
+                                )
+                            ),
+                        )
+                        codes_list = selection_eval.generate_charts_ensemble_autoregressive_batched(
                             [(sel_model, sel_exp)],
                             [[ch] for ch in charts],
                             [1.0],
@@ -736,17 +757,20 @@ def decode_pack_solo_chunks(
                             ),
                             crossover_deadband=float(
                                 ovr.get(
-                                    "crossover_deadband", selection_crossover_deadband
+                                    "crossover_deadband",
+                                    selection_crossover_deadband,
                                 )
                             ),
                             doublestep_penalty=float(
                                 ovr.get(
-                                    "doublestep_penalty", selection_doublestep_penalty
+                                    "doublestep_penalty",
+                                    selection_doublestep_penalty,
                                 )
                             ),
                             hold_chain_penalty=float(
                                 ovr.get(
-                                    "hold_chain_penalty", selection_hold_chain_penalty
+                                    "hold_chain_penalty",
+                                    selection_hold_chain_penalty,
                                 )
                             ),
                             streak_penalty=float(
@@ -754,7 +778,8 @@ def decode_pack_solo_chunks(
                             ),
                             s1_hold_prior_alpha=float(
                                 ovr.get(
-                                    "s1_hold_prior_alpha", selection_s1_hold_prior_alpha
+                                    "s1_hold_prior_alpha",
+                                    selection_s1_hold_prior_alpha,
                                 )
                             ),
                             s1_hold_prior_center=float(
@@ -836,142 +861,173 @@ def decode_pack_solo_chunks(
                             ],
                             **opt_kw,
                         )
-                    )
-                else:
-                    opt_kw = kind_planner_runtime.optional_stage2_kwargs(
-                        selection_eval.generate_charts_autoregressive_batched,
-                        s2a_kind_pool_mode=str(
-                            ovr.get(
-                                "s2a_kind_pool_mode",
-                                selection_kind_planner_pool_mode,
+                    else:
+                        opt_kw = kind_planner_runtime.optional_stage2_kwargs(
+                            selection_eval.generate_charts_autoregressive_batched,
+                            s2a_kind_pool_mode=str(
+                                ovr.get(
+                                    "s2a_kind_pool_mode",
+                                    selection_kind_planner_pool_mode,
+                                )
+                            ),
+                            extreme_twist_penalty=float(
+                                ovr.get(
+                                    "extreme_twist_penalty",
+                                    selection_extreme_twist_penalty,
+                                )
+                            ),
+                        )
+                        codes_list = (
+                            selection_eval.generate_charts_autoregressive_batched(
+                                sel_model,
+                                charts,
+                                sel_exp,
+                                device=sel_dev,
+                                batch_size=len(charts),
+                                greedy=bool(ovr.get("greedy", selection_greedy)),
+                                temperature=float(
+                                    ovr.get("temperature", selection_temperature)
+                                ),
+                                top_p=float(ovr.get("top_p", selection_top_p)),
+                                kind_preserving_top_p=bool(
+                                    ovr.get(
+                                        "kind_preserving_top_p",
+                                        selection_kind_preserving_top_p,
+                                    )
+                                ),
+                                hold_start_bias=float(
+                                    ovr.get("hold_start_bias", selection_hold_bias)
+                                ),
+                                enforce_validity=True,
+                                repetition_penalty_base=float(
+                                    ovr.get(
+                                        "repetition_penalty_base", selection_rep_penalty
+                                    )
+                                ),
+                                crossover_penalty=float(
+                                    ovr.get(
+                                        "crossover_penalty", selection_crossover_penalty
+                                    )
+                                ),
+                                crossover_deadband=float(
+                                    ovr.get(
+                                        "crossover_deadband",
+                                        selection_crossover_deadband,
+                                    )
+                                ),
+                                doublestep_penalty=float(
+                                    ovr.get(
+                                        "doublestep_penalty",
+                                        selection_doublestep_penalty,
+                                    )
+                                ),
+                                hold_chain_penalty=float(
+                                    ovr.get(
+                                        "hold_chain_penalty",
+                                        selection_hold_chain_penalty,
+                                    )
+                                ),
+                                streak_penalty=float(
+                                    ovr.get("streak_penalty", selection_streak_penalty)
+                                ),
+                                hold_dur_decode_weight=float(
+                                    ovr.get(
+                                        "hold_dur_decode_weight",
+                                        selection_hold_dur_decode_weight,
+                                    )
+                                ),
+                                s1_hold_prior_alpha=float(
+                                    ovr.get(
+                                        "s1_hold_prior_alpha",
+                                        selection_s1_hold_prior_alpha,
+                                    )
+                                ),
+                                s1_hold_prior_center=float(
+                                    ovr.get(
+                                        "s1_hold_prior_center",
+                                        selection_s1_hold_prior_center,
+                                    )
+                                ),
+                                s1_hold_prior_jump_guard=str(
+                                    ovr.get(
+                                        "s1_hold_prior_jump_guard",
+                                        default_jump_guard,
+                                    )
+                                ),
+                                s1_hold_end_alpha=float(
+                                    ovr.get("s1_hold_end_alpha", s1_hold_end_alpha)
+                                ),
+                                s1_hold_end_center=float(
+                                    ovr.get("s1_hold_end_center", s1_hold_end_center)
+                                ),
+                                s1_jump_prior_alpha=float(
+                                    ovr.get(
+                                        "s1_jump_prior_alpha",
+                                        selection_s1_jump_prior_alpha,
+                                    )
+                                ),
+                                s1_jump_prior_center=float(
+                                    ovr.get(
+                                        "s1_jump_prior_center",
+                                        selection_s1_jump_prior_center,
+                                    )
+                                ),
+                                s2a_logodds_beta=float(
+                                    ovr.get(
+                                        "s2a_logodds_beta",
+                                        selection_kind_planner_logodds_beta,
+                                    )
+                                ),
+                                s2a_kind_pool_weight=float(
+                                    ovr.get(
+                                        "s2a_kind_pool_weight",
+                                        selection_kind_planner_pool_weight,
+                                    )
+                                ),
+                                s1_hold_rate_control=float(
+                                    ovr.get(
+                                        "s1_hold_rate_control",
+                                        selection_s1_hold_rate_control,
+                                    )
+                                ),
+                                s1_hold_rc_gate=float(
+                                    ovr.get(
+                                        "s1_hold_rc_gate",
+                                        selection_s1_hold_rc_gate,
+                                    )
+                                ),
+                                note_kind_rate_control=bool(
+                                    ovr.get(
+                                        "note_kind_rate_control", selection_rate_control
+                                    )
+                                ),
+                                note_kind_temperature=float(
+                                    ovr.get(
+                                        "note_kind_temperature",
+                                        selection_note_kind_temperature,
+                                    )
+                                ),
+                                precision=eff_precision,
+                                weight_int8=selection_weight_int8,
+                                seeds=[
+                                    seed_per_idx[orig_idx] for orig_idx in chunk_indices
+                                ],
+                                **opt_kw,
                             )
-                        ),
-                        extreme_twist_penalty=float(
-                            ovr.get(
-                                "extreme_twist_penalty",
-                                selection_extreme_twist_penalty,
-                            )
-                        ),
-                    )
-                    codes_list = selection_eval.generate_charts_autoregressive_batched(
-                        sel_model,
-                        charts,
-                        sel_exp,
-                        device=sel_dev,
-                        batch_size=len(charts),
-                        greedy=bool(ovr.get("greedy", selection_greedy)),
-                        temperature=float(
-                            ovr.get("temperature", selection_temperature)
-                        ),
-                        top_p=float(ovr.get("top_p", selection_top_p)),
-                        kind_preserving_top_p=bool(
-                            ovr.get(
-                                "kind_preserving_top_p", selection_kind_preserving_top_p
-                            )
-                        ),
-                        hold_start_bias=float(
-                            ovr.get("hold_start_bias", selection_hold_bias)
-                        ),
-                        enforce_validity=True,
-                        repetition_penalty_base=float(
-                            ovr.get("repetition_penalty_base", selection_rep_penalty)
-                        ),
-                        crossover_penalty=float(
-                            ovr.get("crossover_penalty", selection_crossover_penalty)
-                        ),
-                        crossover_deadband=float(
-                            ovr.get("crossover_deadband", selection_crossover_deadband)
-                        ),
-                        doublestep_penalty=float(
-                            ovr.get("doublestep_penalty", selection_doublestep_penalty)
-                        ),
-                        hold_chain_penalty=float(
-                            ovr.get("hold_chain_penalty", selection_hold_chain_penalty)
-                        ),
-                        streak_penalty=float(
-                            ovr.get("streak_penalty", selection_streak_penalty)
-                        ),
-                        hold_dur_decode_weight=float(
-                            ovr.get(
-                                "hold_dur_decode_weight",
-                                selection_hold_dur_decode_weight,
-                            )
-                        ),
-                        s1_hold_prior_alpha=float(
-                            ovr.get(
-                                "s1_hold_prior_alpha", selection_s1_hold_prior_alpha
-                            )
-                        ),
-                        s1_hold_prior_center=float(
-                            ovr.get(
-                                "s1_hold_prior_center", selection_s1_hold_prior_center
-                            )
-                        ),
-                        s1_hold_prior_jump_guard=str(
-                            ovr.get(
-                                "s1_hold_prior_jump_guard",
-                                default_jump_guard,
-                            )
-                        ),
-                        s1_hold_end_alpha=float(
-                            ovr.get("s1_hold_end_alpha", s1_hold_end_alpha)
-                        ),
-                        s1_hold_end_center=float(
-                            ovr.get("s1_hold_end_center", s1_hold_end_center)
-                        ),
-                        s1_jump_prior_alpha=float(
-                            ovr.get(
-                                "s1_jump_prior_alpha",
-                                selection_s1_jump_prior_alpha,
-                            )
-                        ),
-                        s1_jump_prior_center=float(
-                            ovr.get(
-                                "s1_jump_prior_center",
-                                selection_s1_jump_prior_center,
-                            )
-                        ),
-                        s2a_logodds_beta=float(
-                            ovr.get(
-                                "s2a_logodds_beta",
-                                selection_kind_planner_logodds_beta,
-                            )
-                        ),
-                        s2a_kind_pool_weight=float(
-                            ovr.get(
-                                "s2a_kind_pool_weight",
-                                selection_kind_planner_pool_weight,
-                            )
-                        ),
-                        s1_hold_rate_control=float(
-                            ovr.get(
-                                "s1_hold_rate_control",
-                                selection_s1_hold_rate_control,
-                            )
-                        ),
-                        s1_hold_rc_gate=float(
-                            ovr.get(
-                                "s1_hold_rc_gate",
-                                selection_s1_hold_rc_gate,
-                            )
-                        ),
-                        note_kind_rate_control=bool(
-                            ovr.get("note_kind_rate_control", selection_rate_control)
-                        ),
-                        note_kind_temperature=float(
-                            ovr.get(
-                                "note_kind_temperature", selection_note_kind_temperature
-                            )
-                        ),
-                        precision=eff_precision,
-                        weight_int8=selection_weight_int8,
-                        seeds=[seed_per_idx[orig_idx] for orig_idx in chunk_indices],
-                        **opt_kw,
-                    )
+                        )
+                    chunk_logps = _lp_buf
                 for k, orig_idx in enumerate(chunk_indices):
                     results[orig_idx] = selection_audio.filter_nonzero_arrow_codes(
                         charts[k].times_sec, codes_list[k]
                     )
+                    if (
+                        outer_logp is not None
+                        and chunk_logps is not None
+                        and k < len(chunk_logps)
+                        and chunk_logps[k] is not None
+                        and orig_idx < len(outer_logp)
+                    ):
+                        outer_logp[orig_idx] = chunk_logps[k]
     return results
 
 

@@ -3,16 +3,26 @@
 from __future__ import annotations
 
 import collections.abc
+import concurrent.futures
 import contextlib
 import contextvars
+import pathlib
 import time
 from typing import Any
 
 import numpy as np
 
 from stepcovnet import beat_tracking, generator
-from stepcovnet.e2e_eval import joint_rerank_scorer, scoring, superbatch_sweep, types
-from stepcovnet.stage2 import kind_planner
+from stepcovnet.e2e_eval import (
+    joint_rerank_scorer,
+    musicality_audio,
+    musicality_rerank,
+    musicality_verifier,
+    scoring,
+    superbatch_sweep,
+    types,
+)
+from stepcovnet.stage2 import kind_planner, kind_planner_batch
 from stepcovnet.stage2.evaluation import sampling
 
 _ACTIVE_SLOT_PROBS_BY_SONG: contextvars.ContextVar[
@@ -79,10 +89,53 @@ def score_decoded_chart_batch(
     max_fast_jack = 0.0
     scoped_gt_cache = scoring.get_active_gt_stats_cache()
     gt_cache = scoped_gt_cache if scoped_gt_cache is not None else {}
+    scoped_audio_cache = scoring.get_active_musicality_audio_cache()
+    audio_cache = scoped_audio_cache if scoped_audio_cache is not None else {}
+    disk_cache_dir = scoring.get_active_musicality_audio_cache_dir()
+
+    def _extract_audio(
+        path_str: str,
+    ) -> musicality_audio.MusicalityAudioFeatures | None:
+        if disk_cache_dir is not None:
+            return musicality_audio.extract_audio_features_for_musicality(
+                path_str, cache_dir=disk_cache_dir
+            )
+        return musicality_audio.extract_audio_features_for_musicality(path_str)
+
+    # Pre-warm uncached song musicality audio features in parallel (numpy/soundfile/
+    # librosa release the GIL; disk cache makes warm loads ~2ms/song).
+    t_warm = time.monotonic()
+    missing_audio: dict[str, str] = {}
+    for song, _mode, _seed_val, _chart, _grid in flat_meta:
+        audio_key = str(pathlib.Path(song.audio_path).resolve())
+        if audio_key not in audio_cache and audio_key not in missing_audio:
+            missing_audio[audio_key] = song.audio_path
+    if len(missing_audio) > 1:
+        items_missing = list(missing_audio.items())
+        n_workers = min(4, len(items_missing))
+        with concurrent.futures.ThreadPoolExecutor(max_workers=n_workers) as pool:
+            loaded_feats = list(
+                pool.map(lambda item: _extract_audio(item[1]), items_missing)
+            )
+        for (audio_key, _ap), feats_val in zip(
+            items_missing, loaded_feats, strict=True
+        ):
+            audio_cache[audio_key] = feats_val
+        dt_warm = time.monotonic() - t_warm
+        timings["scoring_s"] += dt_warm
+        present_modes = list(dict.fromkeys(m for _s, m, _sv, _c, _g in flat_meta))
+        per_mode_warm = dt_warm / float(len(present_modes))
+        for mode in present_modes:
+            timings[f"mode_elapsed:{mode}"] += per_mode_warm
+
     for (song, mode, seed_val, chart, grid), (pred_times, pred_codes) in zip(
         flat_meta, decoded_pack, strict=True
     ):
         t_sc = time.monotonic()
+        audio_key = str(pathlib.Path(song.audio_path).resolve())
+        if audio_key not in audio_cache:
+            audio_cache[audio_key] = _extract_audio(song.audio_path)
+        audio_feats = audio_cache[audio_key]
         pred_beats = (
             grid.times_to_beats(pred_times)
             if pred_times.size > 0
@@ -95,6 +148,7 @@ def score_decoded_chart_batch(
                 chart.gt_times_sec,
                 chart.gt_arrow_codes,
                 gt_beats=chart.gt_beats,
+                audio_features=audio_feats,
             )
             gt_cache[gt_key] = gt_stats
         rec = scoring.score_generated_chart(
@@ -105,6 +159,7 @@ def score_decoded_chart_batch(
             pred_beats=pred_beats,
             gt_beats=chart.gt_beats,
             gt_stats=gt_stats,
+            audio_features=audio_feats,
         )
         sm_stats = _sm_quantization_stats_from_beats(pred_beats, grid.bpm)
         rec.update(sm_stats)
@@ -249,6 +304,13 @@ def evaluate_superbatch_with_decoding(
             beat_tracking.BeatGrid,
         ]
     ] = []
+    s2a_pending_inputs: list[kind_planner_batch.KindPlannerChartInput] = []
+    s2a_pending_flat_ranges: list[tuple[int, int]] = []
+    use_batched_s2a = bool(
+        cfg.selection_kind_planner_path
+        and kind_planner.predict_chart_kind_priors_and_posteriors
+        is kind_planner._UNPATCHED_PREDICT_CHART_KIND
+    )
     for (song, grids_by_mode, onsets_by_mode), preloaded in zip(
         items, preloaded_per_song, strict=True
     ):
@@ -366,21 +428,39 @@ def evaluate_superbatch_with_decoding(
                 )
                 post_i: np.ndarray | None = None
                 if cfg.selection_kind_planner_path:
-                    s2a_hp, s2a_he, s2a_jp, post_i = (
-                        kind_planner.predict_chart_kind_priors_and_posteriors(
-                            cfg.selection_kind_planner_path,
-                            times_sec=onsets,
-                            beat_grid=grid,
-                            audio_path=song.audio_path,
-                            difficulty=chart.difficulty,
-                            meter=chart.meter,
-                            target_density=chart.target_density,
-                            stems48=mode_stems48,
-                            song_muq=song_muq,
+                    if use_batched_s2a:
+                        s2a_pending_inputs.append(
+                            kind_planner_batch.KindPlannerChartInput(
+                                times_sec=onsets,
+                                beat_grid=grid,
+                                audio_path=song.audio_path,
+                                difficulty=chart.difficulty,
+                                meter=chart.meter,
+                                target_density=chart.target_density,
+                                stems48=mode_stems48,
+                                song_muq=song_muq,
+                            )
                         )
-                    )
-                    if not cfg.keep_s1_priors_with_kind_planner():
-                        hp_i, he_i, jp_i = s2a_hp, s2a_he, s2a_jp
+                        start_flat = len(flat_specs)
+                        s2a_pending_flat_ranges.append(
+                            (start_flat, start_flat + len(seed_list))
+                        )
+                    else:
+                        s2a_hp, s2a_he, s2a_jp, post_i = (
+                            kind_planner.predict_chart_kind_priors_and_posteriors(
+                                cfg.selection_kind_planner_path,
+                                times_sec=onsets,
+                                beat_grid=grid,
+                                audio_path=song.audio_path,
+                                difficulty=chart.difficulty,
+                                meter=chart.meter,
+                                target_density=chart.target_density,
+                                stems48=mode_stems48,
+                                song_muq=song_muq,
+                            )
+                        )
+                        if not cfg.keep_s1_priors_with_kind_planner():
+                            hp_i, he_i, jp_i = s2a_hp, s2a_he, s2a_jp
                 for seed_val in seed_list:
                     flat_specs.append(
                         (onsets, chart.difficulty, chart.meter, chart.target_density)
@@ -399,6 +479,24 @@ def evaluate_superbatch_with_decoding(
                         mode not in (types.MODE_ORACLE_GRID, types.MODE_ORACLE_ONSETS)
                     )
                     flat_meta.append((song, mode, int(seed_val), chart, grid))
+
+    if s2a_pending_inputs and cfg.selection_kind_planner_path:
+        s2a_outputs = (
+            kind_planner_batch.predict_charts_kind_priors_and_posteriors_batched(
+                cfg.selection_kind_planner_path,
+                s2a_pending_inputs,
+            )
+        )
+        replace_priors = not cfg.keep_s1_priors_with_kind_planner()
+        for (start_flat, end_flat), (s2a_hp, s2a_he, s2a_jp, post_i) in zip(
+            s2a_pending_flat_ranges, s2a_outputs, strict=True
+        ):
+            for flat_i in range(start_flat, end_flat):
+                flat_stage2a_posteriors[flat_i] = post_i
+                if replace_priors:
+                    flat_holds[flat_i] = s2a_hp
+                    flat_hold_ends[flat_i] = s2a_he
+                    flat_jumps[flat_i] = s2a_jp
 
     if not flat_specs:
         return (0.0, 0, 0, 0, 0.0)
@@ -506,7 +604,26 @@ def evaluate_superbatch_with_decoding(
                 jack_bonus=float(cfg.selection_drum_repeat_jack_bonus),
             )
         )
-        decoded_pack = generator.decode_pack_arrows_for_onsets(
+        verifier_kw: dict[str, Any] = {"best_of_n": int(cfg.selection_best_of_n)}
+        if cfg.selection_best_of_n_logp_weight is not None:
+            verifier_kw["w_logp"] = float(cfg.selection_best_of_n_logp_weight)
+        verifier_cfg = musicality_verifier.MusicalityVerifierConfig(
+            **verifier_kw
+        ).validated()
+        if scoring.get_active_musicality_audio_cache() is None:
+            scope_stack.enter_context(scoring.musicality_audio_cache_scope())
+        decode_pack_fn = (
+            (
+                lambda specs, **kw: musicality_rerank.decode_pack_with_best_of_n(
+                    specs,
+                    verifier_config=verifier_cfg,
+                    **kw,
+                )
+            )
+            if verifier_cfg.best_of_n > 1
+            else generator.decode_pack_arrows_for_onsets
+        )
+        decoded_pack = decode_pack_fn(
             flat_specs,
             arrow_model=arrow_model,
             audio_path=first_song.audio_path,
@@ -571,6 +688,7 @@ def evaluate_superbatch_with_decoding(
     for mode in modes:
         timings[f"mode_elapsed:{mode}"] += per_mode_s2
 
+    max_steps = max((int(spec[0].size) for spec in flat_specs), default=0)
     batch_max_streak, batch_max_fast_jack = score_decoded_chart_batch(
         flat_meta,
         decoded_pack,
@@ -579,7 +697,6 @@ def evaluate_superbatch_with_decoding(
         records_by_mode=records_by_mode,
         counts_by_mode=counts_by_mode,
     )
-    max_steps = max((int(spec[0].size) for spec in flat_specs), default=0)
     return (
         dt_s2,
         len(flat_specs),
@@ -860,7 +977,26 @@ def evaluate_song_with_decoding(
                 jack_bonus=float(cfg.selection_drum_repeat_jack_bonus),
             )
         )
-        decoded_pack = generator.decode_pack_arrows_for_onsets(
+        verifier_kw: dict[str, Any] = {"best_of_n": int(cfg.selection_best_of_n)}
+        if cfg.selection_best_of_n_logp_weight is not None:
+            verifier_kw["w_logp"] = float(cfg.selection_best_of_n_logp_weight)
+        verifier_cfg = musicality_verifier.MusicalityVerifierConfig(
+            **verifier_kw
+        ).validated()
+        if scoring.get_active_musicality_audio_cache() is None:
+            scope_stack.enter_context(scoring.musicality_audio_cache_scope())
+        decode_pack_fn = (
+            (
+                lambda specs, **kw: musicality_rerank.decode_pack_with_best_of_n(
+                    specs,
+                    verifier_config=verifier_cfg,
+                    **kw,
+                )
+            )
+            if verifier_cfg.best_of_n > 1
+            else generator.decode_pack_arrows_for_onsets
+        )
+        decoded_pack = decode_pack_fn(
             flat_specs,
             arrow_model=arrow_model,
             audio_path=song.audio_path,
@@ -924,6 +1060,7 @@ def evaluate_song_with_decoding(
     for mode in modes:
         timings[f"mode_elapsed:{mode}"] += per_mode_s2
 
+    max_steps = max((int(spec[0].size) for spec in flat_specs), default=0)
     song_max_streak, song_max_fast_jack = score_decoded_chart_batch(
         flat_meta,
         decoded_pack,
@@ -932,7 +1069,6 @@ def evaluate_song_with_decoding(
         records_by_mode=records_by_mode,
         counts_by_mode=counts_by_mode,
     )
-    max_steps = max((int(spec[0].size) for spec in flat_specs), default=0)
     return (dt_s2, len(flat_specs), max_steps, song_max_streak, song_max_fast_jack)
 
 

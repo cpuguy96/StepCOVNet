@@ -40,6 +40,13 @@ def validate_extreme_twist_penalty(penalty: float) -> float:
     return val
 
 
+def validate_selection_best_of_n(value: Any) -> int:
+    """Validate positive integer ``selection_best_of_n >= 1`` (rejecting booleans)."""
+    if isinstance(value, bool) or not isinstance(value, int) or int(value) < 1:
+        raise ValueError(f"selection_best_of_n must be an integer >= 1, got {value!r}")
+    return int(value)
+
+
 SCHEMA_VERSION: int = 1
 DEFAULT_PRESET_ALIAS: str = "default"
 DEFAULT_PRESET_NAME: str = "champion"
@@ -134,6 +141,7 @@ VALID_DECODING_KEYS: frozenset[str] = frozenset(
         "selection_hold_lookahead_diverse_kinds",
         "selection_hold_lookahead_biomech_w",
         "selection_hold_lookahead_motif_alpha",
+        "selection_best_of_n",
         "selection_roll_threshold",
         "intro_holds",
         "intro_notes",
@@ -675,6 +683,10 @@ def load_preset(
                 s2_decoding["selection_fourgram_rep_penalty"]
             )
         )
+    if "selection_best_of_n" in s2_decoding:
+        s2_decoding["selection_best_of_n"] = validate_selection_best_of_n(
+            s2_decoding["selection_best_of_n"]
+        )
     stage2 = Stage2Spec(
         models=s2_models,
         blend_mode=blend_mode,
@@ -839,4 +851,5 @@ __all__ = [
     "set_default_preset",
     "validate_extreme_twist_penalty",
     "validate_s2a_pool_mode",
+    "validate_selection_best_of_n",
 ]

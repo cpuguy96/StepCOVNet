@@ -223,6 +223,9 @@ def generate_chart_ensemble_autoregressive(
     ref_chart = chart_variants[0]
     n = ref_chart.n_steps
     if n == 0:
+        logp_col_empty = sampling.get_active_step_logp_collector()
+        if logp_col_empty is not None:
+            logp_col_empty.append(None)
         return np.zeros(0, dtype=np.int64)
 
     with weight_int8_mod.selection_weight_int8_scope(
@@ -256,6 +259,8 @@ def generate_chart_ensemble_autoregressive(
             else None
         )
         generated: list[int] = []
+        logp_col = sampling.get_active_step_logp_collector()
+        logp_acc = sampling.StepLogpAccumulator() if logp_col is not None else None
         holding = np.zeros((constants.N_PANELS,), dtype=np.float32)
         last_active_beat = np.zeros((constants.N_PANELS,), dtype=np.float64)
         has_active = np.zeros((constants.N_PANELS,), dtype=bool)
@@ -326,6 +331,7 @@ def generate_chart_ensemble_autoregressive(
                 ens_logits = sampling.blend_selection_logits(
                     step_logits, weights, mode=blend_mode
                 )
+            raw_ens_logits = ens_logits.copy() if logp_col is not None else ens_logits
             forced_code = (
                 hold_lookahead_mod.resolve_single_lookahead_choice(
                     states,
@@ -463,6 +469,8 @@ def generate_chart_ensemble_autoregressive(
                     s2a_kind_pool_mode=s2a_pool_mode_val,
                     motif_chart=ref_chart,
                 )
+            if logp_acc is not None:
+                logp_acc.update(raw_ens_logits, code)
             generated.append(code)
             holding = hold_state.update_hold_state(holding, code)
             last_active_beat, has_active = hold_state.update_panel_recency_state(
@@ -485,6 +493,8 @@ def generate_chart_ensemble_autoregressive(
                 rate_ctrl.update(
                     code, is_crossover=hold_state.is_crossed_stance(foot_state)
                 )
+        if logp_col is not None and logp_acc is not None:
+            logp_col.append(logp_acc.finalize())
         return np.asarray(generated, dtype=np.int64)
 
 
@@ -542,6 +552,10 @@ def run_serial_fallback(
     beam_config: hold_lookahead_biomech.LookaheadBeamConfig | None = None,
 ) -> list[np.ndarray]:
     """Run serial single-chart fallback when ``not prep.all_use_fast_step``."""
+    outer_logp = sampling.get_active_step_logp_collector()
+    mean_logps: list[sampling.CandidateLogpStats | None] = (
+        [None] * prep.real_n_total if outer_logp is not None else []
+    )
     for orig_i in prep.real_nonempty:
         rd = per_chart_decoding[orig_i] if per_chart_decoding is not None else None
         row_beam_cfg = hold_lookahead_biomech.resolve_row_beam_config(rd, beam_config)
@@ -551,6 +565,11 @@ def run_serial_fallback(
             else row_beam_cfg
         )
         with contextlib.ExitStack() as row_stack:
+            row_lp_buf: list[sampling.CandidateLogpStats | None] | None = (
+                row_stack.enter_context(sampling.step_logp_collector_scope())
+                if outer_logp is not None
+                else None
+            )
             if rd is not None and "rate_control_bands" in rd:
                 row_stack.enter_context(
                     sampling.rate_control_bands_scope(str(rd["rate_control_bands"]))
@@ -787,6 +806,10 @@ def run_serial_fallback(
                 ),
                 beam_config=eff_row_beam_cfg,
             )
+            if outer_logp is not None and row_lp_buf:
+                mean_logps[orig_i] = row_lp_buf[-1]
+    if outer_logp is not None:
+        outer_logp.extend(mean_logps)
     return [
         r if r is not None else np.zeros(0, dtype=np.int64)
         for r in prep.results[: prep.real_n_total]

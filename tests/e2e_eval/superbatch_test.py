@@ -911,3 +911,131 @@ class SuperbatchTest(unittest.TestCase):
                 float(captured[0]["selection_extreme_twist_penalty"]),  # type: ignore[arg-type]
                 2.5,
             )
+
+    def test_superbatch_batched_kind_planner_and_best_of_n_logp_weight(self) -> None:
+        from stepcovnet.e2e_eval import superbatch_sweep
+        from stepcovnet.stage2 import kind_planner_batch
+
+        grid = beat_tracking.BeatGrid(
+            beat_times=np.arange(0.0, 2.5, 0.5, dtype=np.float64),
+            downbeat_times=np.array([0.0], dtype=np.float64),
+            bpm=120.0,
+            tracker="oracle",
+        )
+        onsets = np.array([0.5, 1.0], dtype=np.float64)
+        chart = types.E2eChartGroundTruth(
+            song_key="pack/s1",
+            normalized_id="s1",
+            difficulty="challenge",
+            meter=10,
+            gt_times_sec=onsets,
+            gt_arrow_codes=np.array([1, 4], dtype=np.int64),
+            n_gt_beats=5,
+            target_density=1.0,
+            gt_beats=np.array([1.0, 2.0], dtype=np.float64),
+        )
+        song1 = types.E2eSongGroup(
+            song_key="pack/s1",
+            normalized_id="s1",
+            audio_path="s1.ogg",
+            oracle_grid=grid,
+            gt_bpm=120.0,
+            charts=(chart,),
+        )
+        song2 = types.E2eSongGroup(
+            song_key="pack/s2",
+            normalized_id="s2",
+            audio_path="s2.ogg",
+            oracle_grid=grid,
+            gt_bpm=120.0,
+            charts=(chart,),
+        )
+        preloaded = generator.PreloadedSelectionAudio(
+            sel_pair=None, sel_ens=None, song_audio=None, song_audio_map=None
+        )
+        s2a_p = np.array([0.7, 0.3], dtype=np.float32)
+        s2a_post = np.full((2, 5), 0.2, dtype=np.float32)
+        s2a_out = (s2a_p, s2a_p, s2a_p, s2a_post)
+        items = [
+            (song1, {"e2e": grid}, {"e2e": [onsets]}),
+            (song2, {"e2e": grid}, {"e2e": [onsets]}),
+        ]
+
+        # Test both replace_priors=True (legacy planner) and keep_s1_priors=True (pool_weight>0),
+        # plus selection_best_of_n_logp_weight on both multi-song and single-song paths.
+        for pool_w in (0.0, 0.4):
+            cfg = types.E2eDecodingConfig(
+                selection_kind_planner_path="fake_planner.pt",
+                selection_kind_planner_pool_weight=pool_w,
+                selection_best_of_n=1,
+                selection_best_of_n_logp_weight=0.5,
+            )
+            timings = {"stage2_s": 0.0, "scoring_s": 0.0, "mode_elapsed:e2e": 0.0}
+            records: dict[str, list[dict[str, object]]] = {"e2e": []}
+            counts: dict[str, dict[str, list[tuple[int, float, int]]]] = {
+                "e2e": {"pack/s1": [], "pack/s2": []}
+            }
+            with (
+                mock.patch.object(
+                    superbatch_sweep,
+                    "resolve_song_muq_for_kind_planner",
+                    return_value=None,
+                    autospec=True,
+                ),
+                mock.patch.object(
+                    kind_planner_batch,
+                    "predict_charts_kind_priors_and_posteriors_batched",
+                    return_value=[s2a_out, s2a_out],
+                    autospec=True,
+                ) as mock_batched,
+                mock.patch.object(
+                    generator,
+                    "decode_pack_arrows_for_onsets",
+                    side_effect=lambda specs, **_kw: [
+                        (onsets, np.array([1, 4], dtype=np.int64)) for _ in specs
+                    ],
+                    autospec=True,
+                ) as mock_dec,
+            ):
+                superbatch.evaluate_superbatch_with_decoding(
+                    items,
+                    modes=("e2e",),
+                    cfg=cfg,
+                    seed_list=(42,),
+                    preloaded_per_song=[preloaded, preloaded],
+                    arrow_model=object(),
+                    max_batch_size=16,
+                    timings=timings,
+                    records_by_mode=records,  # type: ignore[arg-type]
+                    counts_by_mode=counts,
+                )
+                mock_batched.assert_called_once()
+                if pool_w == 0.0:
+                    self.assertIn("s1_hold_start_probs", mock_dec.call_args.kwargs)
+                else:
+                    self.assertNotIn("s1_hold_start_probs", mock_dec.call_args.kwargs)
+
+        # Single-song path with selection_best_of_n_logp_weight != None.
+        cfg_single = types.E2eDecodingConfig(
+            selection_best_of_n=1,
+            selection_best_of_n_logp_weight=0.5,
+        )
+        with mock.patch.object(
+            generator,
+            "decode_pack_arrows_for_onsets",
+            return_value=[(onsets, np.array([1, 4], dtype=np.int64))],
+            autospec=True,
+        ):
+            superbatch.evaluate_song_with_decoding(
+                song1,
+                modes=("e2e",),
+                cfg=cfg_single,
+                seed_list=(42,),
+                grids_by_mode={"e2e": grid},
+                onsets_by_mode={"e2e": [onsets]},
+                preloaded=preloaded,
+                arrow_model=object(),
+                timings={"stage2_s": 0.0, "scoring_s": 0.0, "mode_elapsed:e2e": 0.0},
+                records_by_mode={"e2e": []},  # type: ignore[arg-type]
+                counts_by_mode={"e2e": {"pack/s1": []}},
+            )

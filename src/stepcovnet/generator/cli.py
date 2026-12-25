@@ -819,6 +819,16 @@ PARSER.add_argument(
     ),
 )
 PARSER.add_argument(
+    "--selection_best_of_n",
+    type=int,
+    default=1,
+    help=(
+        "Number of Stage-2 candidate rollouts reranked per chart by the "
+        "reference-free musicality verifier when > 1 and not greedy "
+        "(default: 1, disabled)."
+    ),
+)
+PARSER.add_argument(
     "--selection_roll_threshold",
     type=float,
     default=0.5,
@@ -998,6 +1008,7 @@ def main(argv: list[str] | None = None) -> int:
         generator_presets.validate_extreme_twist_penalty(
             args.selection_extreme_twist_penalty
         )
+        generator_presets.validate_selection_best_of_n(args.selection_best_of_n)
     except ValueError as exc:
         PARSER.error(str(exc))
     try:
@@ -1165,6 +1176,7 @@ def main(argv: list[str] | None = None) -> int:
         selection_hold_lookahead_motif_alpha=args.selection_hold_lookahead_motif_alpha,
         intro_holds=args.intro_holds,
         intro_notes=args.intro_notes,
+        selection_best_of_n=args.selection_best_of_n,
         selection_roll_threshold=args.selection_roll_threshold,
         seed=args.seed,
     )

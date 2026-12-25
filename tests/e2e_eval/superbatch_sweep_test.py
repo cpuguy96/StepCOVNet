@@ -252,11 +252,10 @@ def test_resolve_song_muq_for_kind_planner_all_paths(tmp_path: pathlib.Path) -> 
     assert out is not None and out.dtype == np.float32
     np.testing.assert_allclose(out, 3.0)
 
-    # 4) Preloaded is None + existing .muq.npy sidecar returns None (lazy disk load).
+    # 4) Preloaded is None + existing .muq.npy sidecar loads sequentially once per song (native fp16).
     np.save(tmp_path / "track.muq.npy", arr_ext)
-    assert (
-        superbatch_sweep.resolve_song_muq_for_kind_planner(
-            None, str(audio), use_mert_cache=True
-        )
-        is None
+    out_disk = superbatch_sweep.resolve_song_muq_for_kind_planner(
+        None, str(audio), use_mert_cache=True
     )
+    assert out_disk is not None and out_disk.dtype == np.float16
+    np.testing.assert_allclose(out_disk, 3.0)

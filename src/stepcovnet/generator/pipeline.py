@@ -15,9 +15,11 @@ from stepcovnet.beat_tracking import onset_envelope
 from stepcovnet.core import audio_metadata
 from stepcovnet.generator import (
     arrow_models,
+    best_of_n_bridge,
     kind_planner_runtime,
     media,
     pipeline_pack,
+    presets,
     selection_audio,
     selection_decode,
     sm_format,
@@ -324,6 +326,7 @@ def generate_output_data(
     intro_holds: bool = False,
     intro_notes: bool = False,
     selection_motif_alpha: float = 0.0,
+    selection_best_of_n: int = 1,
     selection_roll_threshold: float = selection_eval.DEFAULT_ROLL_THRESHOLD,
     seed: int = 42,
 ) -> sm_format.OutputData:
@@ -445,6 +448,7 @@ def generate_output_data(
     twist_penalty = kind_planner_runtime.validate_extreme_twist_penalty(
         selection_extreme_twist_penalty
     )
+    best_of_n_val = presets.validate_selection_best_of_n(selection_best_of_n)
     trill_penalty_val = sampling.validate_trill_penalty(selection_trill_penalty)
     cycle_penalty_val = sampling.validate_cycle_penalty(selection_cycle_penalty)
     s1_rc_strength = sampling.validate_s1_hold_rate_control(
@@ -631,6 +635,7 @@ def generate_output_data(
                 intro_holds=intro_holds,
                 intro_notes=intro_notes,
                 selection_motif_alpha=selection_motif_alpha,
+                selection_best_of_n=best_of_n_val,
                 selection_roll_threshold=selection_roll_threshold,
                 seed=seed,
             )
@@ -830,79 +835,140 @@ def generate_output_data(
             jack_bonus=drum_rep_bonus,
         ),
     ):
-        challenge_notes = predict_notes_for_onsets(
-            onsets,
-            sel_pair=preloaded.sel_pair,
-            sel_ens=preloaded.sel_ens,
-            selection_song_audio=preloaded.song_audio,
-            selection_song_audio_map=preloaded.song_audio_map,
-            audio_path=audio_path,
-            bpm=int(bpm),
-            beat_grid=beat_grid,
-            difficulty="challenge",
-            meter=int(meter),
-            target_density=float(target_density),
-            selection_greedy=selection_greedy,
-            selection_temperature=selection_temperature,
-            selection_top_p=selection_top_p,
-            selection_kind_preserving_top_p=selection_kind_preserving_top_p,
-            selection_hold_bias=selection_hold_bias,
-            selection_rep_penalty=selection_rep_penalty,
-            selection_rate_control=selection_rate_control,
-            selection_crossover_penalty=selection_crossover_penalty,
-            selection_crossover_deadband=selection_crossover_deadband,
-            selection_doublestep_penalty=selection_doublestep_penalty,
-            s1_hold_start_probs=eff_single_hs,
-            s1_hold_end_probs=eff_single_he,
-            s1_jump_probs=eff_single_jp,
-            s1_slot_probs=single_slot_probs.get("slot_probs"),
-            stage2a_posteriors=single_s2a_post,
-            selection_kind_planner_logodds_beta=selection_kind_planner_logodds_beta,
-            selection_kind_planner_pool_weight=selection_kind_planner_pool_weight,
-            selection_kind_planner_pool_mode=s2a_pool_mode,
-            selection_extreme_twist_penalty=twist_penalty,
-            selection_s1_hold_prior_alpha=selection_s1_hold_prior_alpha,
-            selection_s1_hold_prior_center=selection_s1_hold_prior_center,
-            selection_s1_hold_prior_per_diff=selection_s1_hold_prior_per_diff,
-            selection_s1_hold_prior_jump_guard=selection_s1_hold_prior_jump_guard,
-            s1_hold_end_alpha=s1_hold_end_alpha,
-            s1_hold_end_center=s1_hold_end_center,
-            selection_s1_jump_prior_alpha=selection_s1_jump_prior_alpha,
-            selection_s1_jump_prior_center=selection_s1_jump_prior_center,
-            selection_s1_slot_prob_gate=selection_s1_slot_prob_gate,
-            selection_s1_slot_prob_gate_width=selection_s1_slot_prob_gate_width,
-            selection_rate_control_bands=selection_rate_control_bands,
-            selection_s1_hold_rate_control=s1_rc_strength,
-            selection_s1_hold_rc_gate=s1_rc_gate,
-            selection_note_kind_temperature=selection_note_kind_temperature,
-            selection_precision=selection_precision,
-            compile_selection_step=compile_selection_step,
-            selection_hold_lookahead=h_la,
-            selection_mbr_beam=k_la,
-            selection_mbr_mode=mode_la,
-            selection_hold_lookahead_margin=margin_la,
-            selection_hold_lookahead_diverse_hold_states=bool(
-                selection_hold_lookahead_diverse_hold_states
-            ),
-            selection_hold_lookahead_beam_t_nk=selection_hold_lookahead_beam_t_nk,
-            selection_hold_lookahead_trigger_kinds=bool(
-                selection_hold_lookahead_trigger_kinds
-            ),
-            selection_hold_lookahead_diverse_kinds=bool(
-                selection_hold_lookahead_diverse_kinds
-            ),
-            selection_hold_lookahead_biomech_w=float(
-                selection_hold_lookahead_biomech_w
-            ),
-            selection_hold_lookahead_motif_alpha=float(
-                selection_hold_lookahead_motif_alpha
-            ),
-            selection_motif_alpha=motif_alpha,
-            selection_roll_threshold=selection_roll_threshold,
-            stems48_44k=single_stems48,
-            disallow_sibling_stems48=True,
-            seed=int(seed),
-        )
+        if best_of_n_val > 1 and not selection_greedy:
+            challenge_notes = best_of_n_bridge.decode_best_of_n_notes_for_charts(
+                [(onsets, "challenge", int(meter), float(target_density))],
+                best_of_n=best_of_n_val,
+                arrow_model=arrow_model,
+                preloaded=preloaded,
+                audio_path=audio_path,
+                bpm=int(bpm),
+                beat_grid=beat_grid,
+                s1_hold_start_probs=[eff_single_hs],
+                s1_hold_end_probs=[eff_single_he],
+                s1_jump_probs=[eff_single_jp],
+                s1_slot_probs=[single_slot_probs.get("slot_probs")],
+                stage2a_posteriors=(
+                    [single_s2a_post] if single_s2a_post is not None else None
+                ),
+                selection_greedy=selection_greedy,
+                selection_temperature=selection_temperature,
+                selection_top_p=selection_top_p,
+                selection_kind_preserving_top_p=selection_kind_preserving_top_p,
+                selection_hold_bias=selection_hold_bias,
+                selection_rep_penalty=selection_rep_penalty,
+                selection_rate_control=selection_rate_control,
+                selection_crossover_penalty=selection_crossover_penalty,
+                selection_crossover_deadband=selection_crossover_deadband,
+                selection_doublestep_penalty=selection_doublestep_penalty,
+                selection_s1_hold_prior_alpha=selection_s1_hold_prior_alpha,
+                selection_s1_hold_prior_center=selection_s1_hold_prior_center,
+                selection_s1_hold_prior_per_diff=selection_s1_hold_prior_per_diff,
+                selection_s1_hold_prior_jump_guard=selection_s1_hold_prior_jump_guard,
+                s1_hold_end_alpha=s1_hold_end_alpha,
+                s1_hold_end_center=s1_hold_end_center,
+                selection_s1_jump_prior_alpha=selection_s1_jump_prior_alpha,
+                selection_s1_jump_prior_center=selection_s1_jump_prior_center,
+                selection_s1_slot_prob_gate=selection_s1_slot_prob_gate,
+                selection_s1_slot_prob_gate_width=selection_s1_slot_prob_gate_width,
+                selection_rate_control_bands=band_mode,
+                selection_s1_hold_rate_control=s1_rc_strength,
+                selection_s1_hold_rc_gate=s1_rc_gate,
+                selection_note_kind_temperature=selection_note_kind_temperature,
+                selection_precision=selection_precision,
+                compile_selection_step=compile_selection_step,
+                selection_hold_lookahead=h_la,
+                selection_mbr_beam=k_la,
+                selection_mbr_mode=mode_la,
+                selection_hold_lookahead_margin=margin_la,
+                selection_hold_lookahead_diverse_hold_states=bool(
+                    selection_hold_lookahead_diverse_hold_states
+                ),
+                beam_config=eff_beam_cfg,
+                selection_motif_alpha=motif_alpha,
+                selection_roll_threshold=selection_roll_threshold,
+                selection_kind_planner_pool_weight=selection_kind_planner_pool_weight,
+                selection_kind_planner_pool_mode=s2a_pool_mode,
+                selection_kind_planner_logodds_beta=selection_kind_planner_logodds_beta,
+                selection_extreme_twist_penalty=twist_penalty,
+                stems48_44k=single_stems48,
+                disallow_sibling_stems48=True,
+                seed=int(seed),
+            )[0]
+        else:
+            challenge_notes = predict_notes_for_onsets(
+                onsets,
+                sel_pair=preloaded.sel_pair,
+                sel_ens=preloaded.sel_ens,
+                selection_song_audio=preloaded.song_audio,
+                selection_song_audio_map=preloaded.song_audio_map,
+                audio_path=audio_path,
+                bpm=int(bpm),
+                beat_grid=beat_grid,
+                difficulty="challenge",
+                meter=int(meter),
+                target_density=float(target_density),
+                selection_greedy=selection_greedy,
+                selection_temperature=selection_temperature,
+                selection_top_p=selection_top_p,
+                selection_kind_preserving_top_p=selection_kind_preserving_top_p,
+                selection_hold_bias=selection_hold_bias,
+                selection_rep_penalty=selection_rep_penalty,
+                selection_rate_control=selection_rate_control,
+                selection_crossover_penalty=selection_crossover_penalty,
+                selection_crossover_deadband=selection_crossover_deadband,
+                selection_doublestep_penalty=selection_doublestep_penalty,
+                s1_hold_start_probs=eff_single_hs,
+                s1_hold_end_probs=eff_single_he,
+                s1_jump_probs=eff_single_jp,
+                s1_slot_probs=single_slot_probs.get("slot_probs"),
+                stage2a_posteriors=single_s2a_post,
+                selection_kind_planner_logodds_beta=selection_kind_planner_logodds_beta,
+                selection_kind_planner_pool_weight=selection_kind_planner_pool_weight,
+                selection_kind_planner_pool_mode=s2a_pool_mode,
+                selection_extreme_twist_penalty=twist_penalty,
+                selection_s1_hold_prior_alpha=selection_s1_hold_prior_alpha,
+                selection_s1_hold_prior_center=selection_s1_hold_prior_center,
+                selection_s1_hold_prior_per_diff=selection_s1_hold_prior_per_diff,
+                selection_s1_hold_prior_jump_guard=selection_s1_hold_prior_jump_guard,
+                s1_hold_end_alpha=s1_hold_end_alpha,
+                s1_hold_end_center=s1_hold_end_center,
+                selection_s1_jump_prior_alpha=selection_s1_jump_prior_alpha,
+                selection_s1_jump_prior_center=selection_s1_jump_prior_center,
+                selection_s1_slot_prob_gate=selection_s1_slot_prob_gate,
+                selection_s1_slot_prob_gate_width=selection_s1_slot_prob_gate_width,
+                selection_rate_control_bands=selection_rate_control_bands,
+                selection_s1_hold_rate_control=s1_rc_strength,
+                selection_s1_hold_rc_gate=s1_rc_gate,
+                selection_note_kind_temperature=selection_note_kind_temperature,
+                selection_precision=selection_precision,
+                compile_selection_step=compile_selection_step,
+                selection_hold_lookahead=h_la,
+                selection_mbr_beam=k_la,
+                selection_mbr_mode=mode_la,
+                selection_hold_lookahead_margin=margin_la,
+                selection_hold_lookahead_diverse_hold_states=bool(
+                    selection_hold_lookahead_diverse_hold_states
+                ),
+                selection_hold_lookahead_beam_t_nk=selection_hold_lookahead_beam_t_nk,
+                selection_hold_lookahead_trigger_kinds=bool(
+                    selection_hold_lookahead_trigger_kinds
+                ),
+                selection_hold_lookahead_diverse_kinds=bool(
+                    selection_hold_lookahead_diverse_kinds
+                ),
+                selection_hold_lookahead_biomech_w=float(
+                    selection_hold_lookahead_biomech_w
+                ),
+                selection_hold_lookahead_motif_alpha=float(
+                    selection_hold_lookahead_motif_alpha
+                ),
+                selection_motif_alpha=motif_alpha,
+                selection_roll_threshold=selection_roll_threshold,
+                stems48_44k=single_stems48,
+                disallow_sibling_stems48=True,
+                seed=int(seed),
+            )
 
     if intro_holds:
         rms_env = onset_envelope.load_audio_rms_envelope(audio_path)
