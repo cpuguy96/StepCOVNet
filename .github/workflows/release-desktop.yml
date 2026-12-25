@@ -6,6 +6,9 @@ on:
       - Pre-Submit Checks
     types:
       - completed
+    branches:
+      - master
+      - main
   workflow_dispatch:
     inputs:
       channel:
@@ -34,7 +37,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_branch || github.ref_name }}-${{ inputs.channel || 'nightly' }}
+  group: ${{ github.workflow }}-${{ github.ref_name }}-${{ inputs.channel || 'nightly' }}
   cancel-in-progress: false
 
 jobs:
@@ -45,22 +48,21 @@ jobs:
       (
         github.event.workflow_run.conclusion == 'success' &&
         github.event.workflow_run.event == 'push' &&
+        github.event.workflow_run.head_repository.full_name == github.repository &&
         (
           github.event.workflow_run.head_branch == 'master' ||
           github.event.workflow_run.head_branch == 'main'
-        )
+        ) &&
+        github.event.workflow_run.head_sha == github.sha
       )
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
       should_build: ${{ steps.decide.outputs.should_build }}
-      target_sha: ${{ steps.decide.outputs.target_sha }}
-      target_branch: ${{ steps.decide.outputs.target_branch }}
       channel: ${{ steps.decide.outputs.channel }}
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_sha || github.sha }}
           fetch-depth: 0
 
       - name: Decide whether desktop bundle needs rebuild
@@ -68,12 +70,8 @@ jobs:
         env:
           EVENT_NAME: ${{ github.event_name }}
           INPUT_CHANNEL: ${{ inputs.channel || 'nightly' }}
-          TARGET_SHA: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_sha || github.sha }}
-          TARGET_BRANCH: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_branch || github.ref_name }}
         run: |
           set -euo pipefail
-          echo "target_sha=$TARGET_SHA" >> "$GITHUB_OUTPUT"
-          echo "target_branch=$TARGET_BRANCH" >> "$GITHUB_OUTPUT"
 
           if [[ "$EVENT_NAME" == "workflow_dispatch" ]]; then
             echo "channel=$INPUT_CHANNEL" >> "$GITHUB_OUTPUT"
@@ -88,7 +86,7 @@ jobs:
             exit 0
           fi
 
-          if git diff --quiet refs/tags/nightly "$TARGET_SHA" -- \
+          if git diff --quiet refs/tags/nightly HEAD -- \
             pyproject.toml \
             src/stepcovnet \
             configs/generation \
@@ -124,8 +122,6 @@ jobs:
 
     steps:
       - uses: actions/checkout@v7
-        with:
-          ref: ${{ needs.plan.outputs.target_sha }}
 
       - name: Set up Python 3.13
         uses: actions/setup-python@v7
@@ -215,8 +211,6 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v7
-        with:
-          ref: ${{ needs.plan.outputs.target_sha }}
 
       - name: Set up Python 3.13
         uses: actions/setup-python@v7
@@ -259,8 +253,8 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           CHANNEL: ${{ needs.plan.outputs.channel }}
-          TARGET_SHA: ${{ needs.plan.outputs.target_sha }}
-          TARGET_BRANCH: ${{ needs.plan.outputs.target_branch }}
+          TARGET_SHA: ${{ github.sha }}
+          TARGET_BRANCH: ${{ github.ref_name }}
         run: |
           set -euo pipefail
           short_sha="${TARGET_SHA:0:7}"
