@@ -334,11 +334,12 @@ export default function ChartPreviewer({
     (audio: HTMLAudioElement, targetSec: number) => {
       const clamped = clampAudioSeekSec(targetSec, audio.duration);
       if (audio.readyState >= 1) {
-        pendingAudioSeekRef.current = null;
         try {
           audio.currentTime = clamped;
+          pendingAudioSeekRef.current = null;
         } catch {
-          pendingAudioSeekRef.current = clamped;
+          // Retry on canplay only if media hasn't reached HAVE_FUTURE_DATA yet; never trap forever
+          pendingAudioSeekRef.current = audio.readyState < 3 ? clamped : null;
         }
       } else {
         pendingAudioSeekRef.current = clamped;
@@ -346,6 +347,19 @@ export default function ChartPreviewer({
     },
     [],
   );
+
+  const flushPendingAudioSeek = useCallback((audio: HTMLAudioElement) => {
+    if (pendingAudioSeekRef.current === null) return;
+    const target = clampAudioSeekSec(pendingAudioSeekRef.current, audio.duration);
+    try {
+      audio.currentTime = target;
+      pendingAudioSeekRef.current = null;
+    } catch {
+      if (audio.readyState >= 3) {
+        pendingAudioSeekRef.current = null;
+      }
+    }
+  }, []);
 
   const parkAtStart = useCallback((leadInSec: number, totalLeadInSec?: number) => {
     const pr = preRollRef.current;
@@ -401,7 +415,7 @@ export default function ChartPreviewer({
     isMountedRef.current = true;
     const audio = audioRef.current;
     if (audio) {
-      audio.defaultMuted = true;
+      audio.defaultMuted = modeRef.current === "watch";
       // Detect iOS / iPadOS read-only HTMLMediaElement.volume so we never show a fake volume slider
       try {
         audio.volume = 0.5;
@@ -452,12 +466,12 @@ export default function ChartPreviewer({
     isPlayingRef.current = isPlaying;
   }, [isPlaying]);
 
-  useEffect(() => {
-    modeRef.current = mode;
-  }, [mode]);
+  // Keep modeRef synchronously current across render and controlled prop updates
+  modeRef.current = mode;
 
   const setMode = useCallback(
     (next: StudioPlayMode) => {
+      modeRef.current = next;
       if (playMode === undefined) {
         setInternalMode(next);
       }
@@ -565,6 +579,7 @@ export default function ChartPreviewer({
         setIsPlaying(false);
         return;
       }
+      pendingAudioSeekRef.current = null;
       audio.muted = true;
       isMutedRef.current = true;
       setIsMuted(true);
@@ -648,11 +663,10 @@ export default function ChartPreviewer({
             isPlayingRef.current = true;
             setIsPlaying(true);
           })
-          .catch((err: unknown) => {
+          .catch(() => {
             if (!isMountedRef.current || playIntentRef.current !== intent) {
               return;
             }
-            if (err instanceof DOMException && err.name === "AbortError") return;
             engageSilentWatchFallback(audio, intent, handoffSec);
             if (audio.error) {
               onStatusToastRef.current?.(
@@ -711,14 +725,13 @@ export default function ChartPreviewer({
         setIsMuted(audio.muted);
         isPlayingRef.current = true;
         setIsPlaying(true);
-      } catch (err: unknown) {
+      } catch {
         if (
           !isMountedRef.current ||
           playIntentRef.current !== expectedIntent
         ) {
           return;
         }
-        if (err instanceof DOMException && err.name === "AbortError") return;
         if (startMuted) {
           // Browser blocked muted <audio>.play() (Safari/Firefox/Brave/strict Chrome):
           // keep Watch chart scrolling smoothly on wall-clock until user unmutes.
@@ -741,14 +754,11 @@ export default function ChartPreviewer({
           setIsMuted(audio.muted);
           isPlayingRef.current = true;
           setIsPlaying(true);
-        } catch (mutedErr: unknown) {
+        } catch {
           if (
             !isMountedRef.current ||
             playIntentRef.current !== expectedIntent
           ) {
-            return;
-          }
-          if (mutedErr instanceof DOMException && mutedErr.name === "AbortError") {
             return;
           }
           engageSilentWatchFallback(audio, expectedIntent);
@@ -797,7 +807,7 @@ export default function ChartPreviewer({
             startVolumeFadeIn(audio, 220);
           }
         })
-        .catch((err: unknown) => {
+        .catch(() => {
           audio.volume = volumeRef.current;
           if (
             !isMountedRef.current ||
@@ -805,7 +815,6 @@ export default function ChartPreviewer({
           ) {
             return;
           }
-          if (err instanceof DOMException && err.name === "AbortError") return;
           isPlayingRef.current = false;
           setIsPlaying(false);
           onStatusToastRef.current?.(
@@ -999,6 +1008,7 @@ export default function ChartPreviewer({
     if (!isTrackChange) {
       const parkedAtStart =
         !isPlayingRef.current &&
+        pendingAudioSeekRef.current === null &&
         (preRollRef.current.atRest || (audioRef.current?.currentTime ?? 0) <= 0.02);
       if (parkedAtStart) {
         parkAtStart(computeLeadInSec(activeChart));
@@ -1433,7 +1443,7 @@ export default function ChartPreviewer({
     beginPlaybackWithLeadIn(audio, activeLeadInRef.current, intent, {
       muted: startMuted,
       fadeOnStart: false,
-      autoplayFallback: false,
+      autoplayFallback: modeRef.current === "watch" && startMuted,
       primeAudio: true,
     });
   };
@@ -1442,9 +1452,10 @@ export default function ChartPreviewer({
     const audio = audioRef.current;
     if (!audio) return;
     if (!isPlayingRef.current && !playPendingRef.current) {
+      const effectiveCurTime = pendingAudioSeekRef.current ?? audio.currentTime;
       const atEnd =
         audio.ended ||
-        (totalSec > 0 && audio.currentTime >= totalSec - 0.1);
+        (totalSec > 0 && effectiveCurTime >= totalSec - 0.1);
       if (resultsSummary || atEnd) {
         await startFromBeginning();
         return;
@@ -1464,7 +1475,7 @@ export default function ChartPreviewer({
         beginPlaybackWithLeadIn(audio, preRollRef.current.remainingSec, intent, {
           muted: targetMuted,
           fadeOnStart: false,
-          autoplayFallback: false,
+          autoplayFallback: modeRef.current === "watch" && targetMuted,
           primeAudio: true,
         });
         return;
@@ -1482,14 +1493,14 @@ export default function ChartPreviewer({
         setIsMuted(audio.muted);
         isPlayingRef.current = true;
         setIsPlaying(true);
-      } catch (err: unknown) {
+      } catch {
         if (!isMountedRef.current || playIntentRef.current !== intent) return;
-        if (err instanceof DOMException && err.name === "AbortError") return;
         if (modeRef.current === "watch" && targetMuted) {
           engageSilentWatchFallback(
             audio,
             intent,
-            pendingAudioSeekRef.current ?? lastUiTimeRef.current,
+            pendingAudioSeekRef.current ??
+              Math.max(audio.currentTime, lastUiTimeRef.current),
           );
           return;
         }
@@ -1601,9 +1612,8 @@ export default function ChartPreviewer({
         }
         audio.volume = volumeRef.current;
         audio.muted = isMutedRef.current;
-        void audio.play().catch((err: unknown) => {
+        void audio.play().catch(() => {
           if (!isMountedRef.current || playIntentRef.current !== intent) return;
-          if (err instanceof DOMException && err.name === "AbortError") return;
           if (modeRef.current === "watch" && isMutedRef.current) {
             engageSilentWatchFallback(audio, intent, val);
             return;
@@ -1683,19 +1693,23 @@ export default function ChartPreviewer({
           e.currentTarget.volume = volumeRef.current;
           const d = e.currentTarget.duration;
           if (Number.isFinite(d) && d > 0) setDuration(d);
-          if (pendingAudioSeekRef.current !== null) {
-            const target = clampAudioSeekSec(pendingAudioSeekRef.current, d);
-            pendingAudioSeekRef.current = null;
-            try {
-              e.currentTarget.currentTime = target;
-            } catch {
-              // Ignore if media is not seekable yet
-            }
-          }
+          flushPendingAudioSeek(e.currentTarget);
+        }}
+        onCanPlay={(e) => {
+          flushPendingAudioSeek(e.currentTarget);
         }}
         onPlay={(e) => {
           if (primingIntentRef.current !== 0 || e.currentTarget.paused) return;
-          stopSilentClock(silentClockRef.current);
+          if (silentClockRef.current.active) {
+            stopSilentClock(silentClockRef.current);
+            const cur = e.currentTarget.currentTime;
+            clockRef.current = {
+              lastAudioTime: cur,
+              lastPerfMs: performance.now(),
+              lastReturned: cur,
+              wasPlaying: true,
+            };
+          }
           isPlayingRef.current = true;
           setIsPlaying(true);
           isMutedRef.current = e.currentTarget.muted;
