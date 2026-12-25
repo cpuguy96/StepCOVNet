@@ -306,6 +306,7 @@ web/src/data/benchmarks.generated.ts
 web/node_modules/
 web/dist/
 web/.astro/
+src/stepcovnet/generator/desktop_ui_dist/
 web/public/paper/
 web/public/paper.pdf
 web/public/favicon.svg
