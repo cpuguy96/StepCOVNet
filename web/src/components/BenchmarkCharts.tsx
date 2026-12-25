@@ -575,7 +575,7 @@ function HeroComparisonGraph() {
   return (
     <section
       id="benchmarks"
-      className="space-y-5 scroll-mt-32 lg:scroll-mt-24"
+      className="space-y-5 scroll-mt-32 min-[900px]:scroll-mt-24"
       aria-label="Benchmark performance compared to prior systems"
     >
       <div className="flex flex-col xl:flex-row xl:items-end justify-between gap-4">
@@ -677,14 +677,14 @@ function HeroComparisonGraph() {
                   role="listitem"
                   className={
                     isZeroWin
-                      ? "rounded-xl px-3.5 py-3 bg-[#10B981]/[0.07] border border-[#10B981]/30 grid grid-cols-1 sm:grid-cols-12 gap-2 sm:gap-4 items-center"
+                      ? "rounded-xl px-3.5 py-3 bg-[#10B981]/[0.07] border border-[#10B981]/30 grid grid-cols-1 sm:grid-cols-[minmax(0,5fr)_minmax(0,6fr)_3.75rem] gap-2 sm:gap-4 items-center"
                       : bar.featured
-                        ? "rounded-xl px-3.5 py-3 bg-[#38BDF8]/[0.07] border border-[#38BDF8]/30 grid grid-cols-1 sm:grid-cols-12 gap-2 sm:gap-4 items-center"
-                        : "rounded-xl px-3.5 py-2.5 bg-[#0A0E16]/70 border border-white/[0.06] grid grid-cols-1 sm:grid-cols-12 gap-2 sm:gap-4 items-center"
+                        ? "rounded-xl px-3.5 py-3 bg-[#38BDF8]/[0.07] border border-[#38BDF8]/30 grid grid-cols-1 sm:grid-cols-[minmax(0,5fr)_minmax(0,6fr)_3.75rem] gap-2 sm:gap-4 items-center"
+                        : "rounded-xl px-3.5 py-2.5 bg-[#0A0E16]/70 border border-white/[0.06] grid grid-cols-1 sm:grid-cols-[minmax(0,5fr)_minmax(0,6fr)_3.75rem] gap-2 sm:gap-4 items-center"
                   }
                 >
                   {/* Model label & score (mobile shows score inline on top-right) */}
-                  <div className="sm:col-span-5 flex items-baseline justify-between gap-2 min-w-0">
+                  <div className="flex items-baseline justify-between gap-2 min-w-0">
                     <div className="min-w-0">
                       <div
                         className={`text-sm font-semibold truncate ${
@@ -711,7 +711,7 @@ function HeroComparisonGraph() {
                   </div>
 
                   {/* Proportional Bar Track with subtle scale gridlines */}
-                  <div className="sm:col-span-6 relative h-7 rounded-md bg-[#0B0F18] border border-white/[0.06] overflow-hidden flex items-center">
+                  <div className="relative h-7 rounded-md bg-[#0B0F18] border border-white/[0.06] overflow-hidden flex items-center">
                     {activeView.ticks.slice(1, -1).map((tick) => (
                       <div
                         key={tick.pos}
@@ -742,7 +742,7 @@ function HeroComparisonGraph() {
                   </div>
 
                   {/* Desktop right-aligned tabular score */}
-                  <div className="hidden sm:block sm:col-span-1 text-right">
+                  <div className="hidden sm:block text-right">
                     <span
                       className={`sc-mono text-sm font-bold tabular-nums whitespace-nowrap ${
                         isZeroWin
@@ -763,9 +763,9 @@ function HeroComparisonGraph() {
           </div>
 
           {/* Mathematically Aligned Horizontal Axis Scale */}
-          <div className="px-3.5 grid grid-cols-1 sm:grid-cols-12 gap-2 sm:gap-4 pt-0.5">
-            <div className="hidden sm:block sm:col-span-5" />
-            <div className="sm:col-span-6 relative h-4 sc-mono text-[11px] text-[#94A3B8] tabular-nums">
+          <div className="px-3.5 grid grid-cols-1 sm:grid-cols-[minmax(0,5fr)_minmax(0,6fr)_3.75rem] gap-2 sm:gap-4 pt-0.5">
+            <div className="hidden sm:block" />
+            <div className="relative h-4 sc-mono text-[11px] text-[#94A3B8] tabular-nums">
               {activeView.ticks.map((tick) => {
                 const alignClass =
                   tick.pos === 0
@@ -786,7 +786,7 @@ function HeroComparisonGraph() {
                 );
               })}
             </div>
-            <div className="hidden sm:block sm:col-span-1" />
+            <div className="hidden sm:block" />
           </div>
 
           {/* Apples-to-Apples Methodology Footnote */}
@@ -860,7 +860,7 @@ export default function BenchmarkCharts() {
       {/* 1. Interactive Visual Signal Chain (Explains how it works FIRST) */}
       <section
         id="how-it-works"
-        className="space-y-5 scroll-mt-32 lg:scroll-mt-24"
+        className="space-y-5 scroll-mt-32 min-[900px]:scroll-mt-24"
         aria-label="How StepCOVNet works"
       >
         <div className="flex flex-wrap items-end justify-between gap-3">
@@ -946,7 +946,7 @@ export default function BenchmarkCharts() {
       {/* 3. Three Key Research Findings (Complements the benchmark chart without repeating it) */}
       <section
         id="findings"
-        className="space-y-6 scroll-mt-32 lg:scroll-mt-24"
+        className="space-y-6 scroll-mt-32 min-[900px]:scroll-mt-24"
         aria-label="Key research findings"
       >
         <div className="space-y-1">

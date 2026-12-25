@@ -83,32 +83,123 @@ const navSections = [
   description="How StepCOVNet turns raw audio into beat-synced, playable 4-panel dance charts, benchmarked head-to-head against prior published models."
   activeNav="paper"
 >
-  <!-- Sticky Mobile & Tablet Section Jump Bar -->
+  <!-- Sticky Compact Table of Contents Dropdown (< 900px) -->
   <nav
+    id="toc-mobile-nav"
     aria-label="Research sections"
-    class="lg:hidden sticky top-14 sm:top-15 z-30 -mx-4 sm:-mx-6 -mt-8 sm:-mt-12 mb-8 px-4 sm:px-6 bg-[#06080C]/92 backdrop-blur-md border-b border-white/[0.08]"
+    class="min-[900px]:hidden sticky top-14 sm:top-15 z-30 -mx-4 sm:-mx-6 -mt-8 sm:-mt-12 mb-8 bg-[#06080C]/94 backdrop-blur-xl border-b border-white/[0.08]"
   >
-    <div class="flex items-center gap-1 overflow-x-auto scroll-px-4 py-2 pr-6 md:pr-0 text-xs [scrollbar-width:none] [&::-webkit-scrollbar]:hidden [mask-image:linear-gradient(to_right,black_calc(100%-24px),transparent_100%)] md:[mask-image:none]">
-      {navSections.map((section, idx) => (
-        <a
-          href={`#${section.id}`}
-          data-toc-link={section.id}
-          data-toc-variant="mobile"
-          aria-current={idx === 0 ? "location" : undefined}
-          class={idx === 0
-            ? "min-h-[38px] px-3 py-2 rounded-lg bg-white/[0.08] text-[#F8FAFC] font-medium whitespace-nowrap inline-flex items-center transition shrink-0"
-            : "min-h-[38px] px-3 py-2 rounded-lg text-[#94A3B8] hover:text-[#F8FAFC] hover:bg-white/[0.04] font-medium whitespace-nowrap inline-flex items-center transition shrink-0"}
+    <div class="relative max-w-6xl mx-auto px-4 sm:px-6">
+      <button
+        id="toc-dropdown-btn"
+        type="button"
+        aria-expanded="false"
+        aria-controls="toc-dropdown-panel"
+        class="w-full min-h-[44px] py-2 flex items-center justify-between gap-3 text-left text-xs sm:text-sm cursor-pointer group"
+      >
+        <span class="flex items-center gap-2 min-w-0">
+          <span class="text-[#94A3B8] font-medium shrink-0">On this page</span>
+          <svg
+            width="12"
+            height="12"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="#475569"
+            stroke-width="2.2"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+            class="shrink-0"
+          >
+            <polyline points="9 18 15 12 9 6" />
+          </svg>
+          <span
+            id="toc-active-label"
+            class="text-[#F8FAFC] font-semibold truncate"
+          >
+            {navSections[0].label}
+          </span>
+        </span>
+        <svg
+          id="toc-dropdown-chevron"
+          width="16"
+          height="16"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="2"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          aria-hidden="true"
+          class="text-[#94A3B8] group-hover:text-[#F8FAFC] transition-transform duration-150 shrink-0"
         >
-          {section.label}
-        </a>
-      ))}
+          <polyline points="6 9 12 15 18 9" />
+        </svg>
+      </button>
+
+      <div
+        id="toc-dropdown-panel"
+        hidden
+        class="absolute left-0 right-0 top-full bg-[#090D16] border-b border-white/[0.12] shadow-[0_24px_48px_-12px_rgba(0,0,0,0.9)] px-4 sm:px-6 py-3.5 max-h-[calc(100vh-7.5rem)] supports-[height:100dvh]:max-h-[calc(100dvh-7.5rem)] overflow-y-auto"
+      >
+        <ul class="border-l border-white/[0.09] space-y-0.5 text-sm">
+          {navSections.map((section, idx) => (
+            <li>
+              <a
+                href={`#${section.id}`}
+                data-toc-link={section.id}
+                data-toc-label={section.label}
+                data-toc-variant="dropdown"
+                aria-current={idx === 0 ? "location" : undefined}
+                class={idx === 0
+                  ? "block -ml-px border-l-2 border-[#38BDF8] pl-3.5 py-2 text-[#F8FAFC] font-medium transition"
+                  : "block -ml-px border-l-2 border-transparent pl-3.5 py-2 text-[#94A3B8] hover:text-[#E2E8F0] hover:border-white/25 transition"}
+              >
+                {section.label}
+              </a>
+            </li>
+          ))}
+        </ul>
+
+        <div class="mt-3 pt-3 border-t border-white/[0.08] flex flex-wrap items-center gap-x-5 gap-y-2 text-xs">
+          {BENCHMARK_DATA.paperPdfPublished ? (
+            <a
+              href="/paper.pdf"
+              target="_blank"
+              rel="noopener noreferrer"
+              data-toc-close
+              class="py-1 text-[#CBD5E1] hover:text-[#F8FAFC] font-medium transition"
+            >
+              Full paper (PDF)
+            </a>
+          ) : (
+            <a
+              href="https://github.com/cpuguy96/StepCOVNet/tree/master/paper"
+              target="_blank"
+              rel="noopener noreferrer"
+              data-toc-close
+              class="py-1 text-[#CBD5E1] hover:text-[#F8FAFC] font-medium transition"
+            >
+              Paper source
+            </a>
+          )}
+          <button
+            type="button"
+            data-lightbox-index="4"
+            data-toc-close
+            class="py-1 text-[#94A3B8] hover:text-[#F8FAFC] font-medium transition cursor-pointer"
+          >
+            Full architecture diagram
+          </button>
+        </div>
+      </div>
     </div>
   </nav>
 
-  <!-- Desktop Two-Column Layout: Sticky Left Research Sidebar + Main Editorial Column -->
-  <div class="lg:grid lg:grid-cols-[192px_minmax(0,1fr)] lg:gap-10 xl:gap-12 items-start">
+  <!-- Desktop Two-Column Layout (>= 900px keeps sidebar visible on half-screen 1080p windows) -->
+  <div class="min-[900px]:grid min-[900px]:grid-cols-[176px_minmax(0,1fr)] xl:grid-cols-[192px_minmax(0,1fr)] min-[900px]:gap-8 lg:gap-10 xl:gap-12 items-start">
     <!-- Sticky Desktop Sidebar -->
-    <aside class="hidden lg:block sticky top-24 self-start space-y-6">
+    <aside class="hidden min-[900px]:block sticky top-24 self-start space-y-6">
       <nav aria-label="On this page" class="space-y-3">
         <div class="text-xs font-medium text-[#94A3B8] pl-3">
           On this page
@@ -171,7 +262,7 @@ const navSections = [
       <!-- Overview Hero + Compact Spec Bar -->
       <section
         id="overview"
-        class="space-y-6 pt-1 scroll-mt-32 lg:scroll-mt-24"
+        class="space-y-6 pt-1 scroll-mt-32 min-[900px]:scroll-mt-24"
         aria-label="Research overview"
       >
         <div class="space-y-4">
@@ -242,7 +333,7 @@ const navSections = [
       <!-- Model Scope, Known Limitations & Live Studio Link -->
       <section
         id="limitations"
-        class="grid grid-cols-1 xl:grid-cols-12 gap-6 scroll-mt-32 lg:scroll-mt-24"
+        class="grid grid-cols-1 xl:grid-cols-12 gap-6 scroll-mt-32 min-[900px]:scroll-mt-24"
         aria-label="Known limitations and live evaluation"
       >
         <div class="xl:col-span-7 rounded-2xl border border-white/[0.09] bg-[#0A0E16] p-6 space-y-4">
@@ -317,7 +408,7 @@ const navSections = [
       <!-- Figures from the Paper (inline tabbed viewer + optional full-screen zoom) -->
       <section
         id="figures"
-        class="space-y-4 scroll-mt-32 lg:scroll-mt-24"
+        class="space-y-4 scroll-mt-32 min-[900px]:scroll-mt-24"
         aria-label="Figures from the paper"
       >
         <div class="flex flex-wrap items-end justify-between gap-3">
@@ -334,7 +425,7 @@ const navSections = [
               href="/paper.pdf"
               target="_blank"
               rel="noopener noreferrer"
-              class="lg:hidden text-sm font-medium text-[#E2E8F0] hover:text-[#F8FAFC] underline decoration-white/25 underline-offset-4 hover:decoration-white/70 transition shrink-0"
+              class="min-[900px]:hidden text-sm font-medium text-[#E2E8F0] hover:text-[#F8FAFC] underline decoration-white/25 underline-offset-4 hover:decoration-white/70 transition shrink-0"
             >
               Full paper PDF
             </a>
@@ -347,7 +438,7 @@ const navSections = [
       </section>
 
       <!-- Citation -->
-      <section id="cite" class="space-y-3 scroll-mt-32 lg:scroll-mt-24">
+      <section id="cite" class="space-y-3 scroll-mt-32 min-[900px]:scroll-mt-24">
         <div class="flex items-center justify-between">
           <h2 class="sc-display text-base font-semibold tracking-[-0.01em] text-[#F8FAFC]">
             Citation
@@ -488,10 +579,26 @@ const navSections = [
       }
     });
 
-    // Scroll-spy active state for desktop sticky sidebar & mobile jump bar
+    // Scroll-spy active state for desktop sticky sidebar & <900px collapsible dropdown
+    const desktopSidebarMq = window.matchMedia("(min-width: 900px)");
+    const tocMobileNav = document.getElementById("toc-mobile-nav");
+    const tocDropdownBtn = document.getElementById(
+      "toc-dropdown-btn",
+    ) as HTMLButtonElement | null;
+    const tocDropdownPanel = document.getElementById("toc-dropdown-panel");
+    const tocDropdownChevron = document.getElementById("toc-dropdown-chevron");
+    const tocActiveLabelEl = document.getElementById("toc-active-label");
     const tocLinks = Array.from(
       document.querySelectorAll<HTMLAnchorElement>("[data-toc-link]"),
     );
+    const labelBySectionId = new Map<string, string>();
+    for (const link of tocLinks) {
+      const id = link.dataset.tocLink;
+      const label = link.dataset.tocLabel || link.textContent?.trim();
+      if (id && label && !labelBySectionId.has(id)) {
+        labelBySectionId.set(id, label);
+      }
+    }
     const sectionIds = Array.from(
       new Set(tocLinks.map((el) => el.dataset.tocLink).filter(Boolean) as string[]),
     );
@@ -502,9 +609,66 @@ const navSections = [
     let activeSectionId = sectionIds[0] ?? "overview";
     let clickLockUntilMs = 0;
 
+    function setTocDropdownOpen(open: boolean, returnFocus = false) {
+      if (!tocDropdownBtn || !tocDropdownPanel) return;
+      tocDropdownBtn.setAttribute("aria-expanded", String(open));
+      tocDropdownPanel.hidden = !open;
+      tocDropdownChevron?.classList.toggle("rotate-180", open);
+      if (!open && returnFocus) {
+        tocDropdownBtn.focus();
+      }
+    }
+
+    tocDropdownBtn?.addEventListener("click", () => {
+      const isOpen = tocDropdownBtn.getAttribute("aria-expanded") === "true";
+      setTocDropdownOpen(!isOpen);
+    });
+
+    document.addEventListener("click", (event) => {
+      if (
+        !tocMobileNav ||
+        !tocDropdownPanel ||
+        tocDropdownPanel.hidden ||
+        !(event.target instanceof Node)
+      ) {
+        return;
+      }
+      if (!tocMobileNav.contains(event.target)) {
+        setTocDropdownOpen(false);
+      }
+    });
+
+    document.addEventListener("keydown", (event) => {
+      if (event.key === "Escape" && tocDropdownPanel && !tocDropdownPanel.hidden) {
+        event.preventDefault();
+        setTocDropdownOpen(false, true);
+      }
+    });
+
+    tocMobileNav?.addEventListener("focusout", (event) => {
+      if (
+        !tocDropdownPanel ||
+        tocDropdownPanel.hidden ||
+        !(event.relatedTarget instanceof Node)
+      ) {
+        return;
+      }
+      if (!tocMobileNav.contains(event.relatedTarget)) {
+        setTocDropdownOpen(false);
+      }
+    });
+
+    for (const closeEl of document.querySelectorAll("[data-toc-close]")) {
+      closeEl.addEventListener("click", () => setTocDropdownOpen(false));
+    }
+
     function applyTocActive(id: string) {
       if (!id) return;
       activeSectionId = id;
+      const activeLabel = labelBySectionId.get(id);
+      if (tocActiveLabelEl && activeLabel) {
+        tocActiveLabelEl.textContent = activeLabel;
+      }
       for (const link of tocLinks) {
         const isActive = link.dataset.tocLink === id;
         const variant = link.dataset.tocVariant;
@@ -518,13 +682,10 @@ const navSections = [
           link.className = isActive
             ? "block -ml-px border-l-2 border-[#38BDF8] pl-3 py-1.5 text-[#F8FAFC] font-medium transition"
             : "block -ml-px border-l-2 border-transparent pl-3 py-1.5 text-[#94A3B8] hover:text-[#E2E8F0] hover:border-white/25 transition";
-        } else if (variant === "mobile") {
+        } else if (variant === "dropdown") {
           link.className = isActive
-            ? "min-h-[38px] px-3 py-2 rounded-lg bg-white/[0.08] text-[#F8FAFC] font-medium whitespace-nowrap inline-flex items-center transition shrink-0"
-            : "min-h-[38px] px-3 py-2 rounded-lg text-[#94A3B8] hover:text-[#F8FAFC] hover:bg-white/[0.04] font-medium whitespace-nowrap inline-flex items-center transition shrink-0";
-          if (isActive && window.innerWidth < 1024) {
-            link.scrollIntoView({ inline: "nearest", block: "nearest" });
-          }
+            ? "block -ml-px border-l-2 border-[#38BDF8] pl-3.5 py-2 text-[#F8FAFC] font-medium transition"
+            : "block -ml-px border-l-2 border-transparent pl-3.5 py-2 text-[#94A3B8] hover:text-[#E2E8F0] hover:border-white/25 transition";
         }
       }
     }
@@ -540,10 +701,9 @@ const navSections = [
         return;
       }
 
-      const threshold =
-        window.innerWidth >= 1024
-          ? Math.min(Math.round(window.innerHeight * 0.35), 280)
-          : Math.round(window.innerHeight * 0.42);
+      const threshold = desktopSidebarMq.matches
+        ? Math.min(Math.round(window.innerHeight * 0.35), 280)
+        : Math.round(window.innerHeight * 0.42);
       let current = sectionEls[0].id;
       for (const el of sectionEls) {
         if (el.getBoundingClientRect().top <= threshold) {
@@ -562,6 +722,9 @@ const navSections = [
       if (scrollRaf) return;
       scrollRaf = window.requestAnimationFrame(() => {
         scrollRaf = 0;
+        if (desktopSidebarMq.matches) {
+          setTocDropdownOpen(false);
+        }
         updateActiveFromScroll();
       });
     };
@@ -574,6 +737,7 @@ const navSections = [
         if (targetId) {
           clickLockUntilMs = performance.now() + 450;
           applyTocActive(targetId);
+          setTocDropdownOpen(false);
         }
       });
     }
@@ -701,7 +865,8 @@ const navSections = [
 
     function openLightbox(index: number, trigger: HTMLElement | null) {
       if (!dialog || !items.length) return;
-      lastTriggerEl = trigger;
+      lastTriggerEl =
+        trigger && tocDropdownPanel?.contains(trigger) ? tocDropdownBtn : trigger;
       renderFigure(index);
       if (!dialog.open) {
         dialog.showModal();
