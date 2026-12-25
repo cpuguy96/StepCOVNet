@@ -226,18 +226,28 @@ def test_bridge_mid_intro_gaps_bridges_audible_dropout_only() -> None:
     )
     assert dp_q[7, 0] == -1.0
 
-    # Weak body wake (< 0.70) must NOT bridge gap into body, and short gap (<4 beats) skipped
+    # Weak body wake (< 0.65) must NOT bridge gap into body, and 1-beat gap (<2) skipped
     raw_wb = np.zeros((24, 48), dtype=np.float64)
     raw_wb[1, 0] = 0.80
-    raw_wb[3, 0] = 0.80  # gap of 1 beat (<4)
+    raw_wb[3, 0] = 0.80  # gap of 1 beat (<2)
     raw_wb[4:16, 0] = 0.48
-    raw_wb[16:20, 0] = 0.55  # < 0.70 body_min_prob
+    raw_wb[16:20, 0] = 0.55  # < 0.65 body_min_prob
     dp_wb = np.where(raw_wb >= 0.65, raw_wb, -1.0)
     dp_wb[16:] = raw_wb[16:]
     intro_and_slot_rescue.bridge_mid_intro_gaps(
         dp_wb, raw_wb, grid, b0=0, b1=16, allowed_slots={0}, rms_env=rms_loud
     )
     assert dp_wb[8, 0] == -1.0
+
+    # Body wake == 0.67 (>= 0.65) bridges long gap into body (Triangle Girl's Heart Hard)
+    raw_b67 = raw_wb.copy()
+    raw_b67[16, 0] = 0.67
+    dp_b67 = np.where(raw_b67 >= 0.65, raw_b67, -1.0)
+    dp_b67[16:] = raw_b67[16:]
+    intro_and_slot_rescue.bridge_mid_intro_gaps(
+        dp_b67, raw_b67, grid, b0=0, b1=16, allowed_slots={0}, rms_env=rms_loud
+    )
+    assert dp_b67[8, 0] >= 0.50
 
     # Song ending right at b1 (body_end == b1) AND anchor at b1-1 -> g_hi <= g_lo branch
     grid16 = _make_grid(16)
@@ -565,3 +575,170 @@ def test_audit_hardening_valley_boundary_nonfinite_disallowed_and_bounds() -> No
         rms_env=_make_rms_env(grid_b, db_b),
     )
     assert dp_b[6, 0] >= 0.50 and dp_b[8, 0] >= 0.50 and dp_b[10, 0] >= 0.50
+
+
+def test_track_a_short_gap_leading_edge_and_sibling_intro_rescue() -> None:
+    """Cover short 2-3 beat gaps, leading-edge rescues, and sibling-difficulty coupling."""
+    grid = _make_grid(24)
+    rms_loud = _make_rms_env(grid, np.full((24,), -3.0))
+
+    # 1. count_active_intro_beats: empty/invalid range, out-of-range times, dedup same beat
+    assert (
+        intro_and_slot_rescue.count_active_intro_beats(np.array([]), grid, b0=0, b1=16)
+        == 0
+    )
+    assert (
+        intro_and_slot_rescue.count_active_intro_beats(
+            np.array([10.0]), grid, b0=0, b1=4
+        )
+        == 0
+    )
+    # Beats 0, 0 (same beat twice), and 2 -> 2 unique beats
+    assert (
+        intro_and_slot_rescue.count_active_intro_beats(
+            np.array([0.0, 0.125, 1.0]), grid, b0=0, b1=16
+        )
+        == 2
+    )
+
+    # 2. Short 3-beat loud gap (Triangle Girl's Heart Challenge: 0.60..0.64 @ -3 dB)
+    raw_sg = np.zeros((24, 48), dtype=np.float64)
+    raw_sg[0, 0] = 0.80
+    raw_sg[1:4, 0] = 0.61
+    raw_sg[4, 0] = 0.80
+    dp_sg = np.where(raw_sg >= 0.65, raw_sg, -1.0)
+    intro_and_slot_rescue.bridge_mid_intro_gaps(
+        dp_sg, raw_sg, grid, b0=0, b1=16, allowed_slots={0}, rms_env=rms_loud
+    )
+    assert all(dp_sg[bi, 0] >= 0.50 for bi in (1, 2, 3))
+
+    # Quiet short gap (-10 dB < -6 dB) is NOT bridged
+    rms_mid = _make_rms_env(grid, np.full((24,), -10.0))
+    dp_sg_q = np.where(raw_sg >= 0.65, raw_sg, -1.0)
+    intro_and_slot_rescue.bridge_mid_intro_gaps(
+        dp_sg_q, raw_sg, grid, b0=0, b1=16, allowed_slots={0}, rms_env=rms_mid
+    )
+    assert dp_sg_q[2, 0] == -1.0
+
+    # 3. 1-2 beat loud leading edge (Harvest Challenge: beat 0=0.62, beat 1=0.61, strict at 2, 3)
+    raw_le = np.zeros((24, 48), dtype=np.float64)
+    raw_le[0, 0] = 0.62
+    raw_le[1, 0] = 0.61
+    raw_le[2, 0] = 0.80
+    raw_le[3, 0] = 0.80
+    dp_le = np.where(raw_le >= 0.65, raw_le, -1.0)
+    intro_and_slot_rescue.bridge_mid_intro_gaps(
+        dp_le, raw_le, grid, b0=0, b1=16, allowed_slots={0}, rms_env=rms_loud
+    )
+    assert dp_le[0, 0] >= 0.50 and dp_le[1, 0] >= 0.50
+    # Weak leading edge (<0.60) is NOT rescued
+    raw_le_w = raw_le.copy()
+    raw_le_w[0, 0] = 0.55
+    dp_le_w = np.where(raw_le_w >= 0.65, raw_le_w, -1.0)
+    intro_and_slot_rescue.bridge_mid_intro_gaps(
+        dp_le_w, raw_le_w, grid, b0=0, b1=16, allowed_slots={0}, rms_env=rms_loud
+    )
+    assert dp_le_w[0, 0] == -1.0
+
+    # 4. Multi-strict (>=4 strict hits) loud leading beats (Mille Feuille: strict at 6..10)
+    raw_ml = np.zeros((24, 48), dtype=np.float64)
+    raw_ml[0, 0] = 0.60  # rescued (>=0.58 @ -3 dB)
+    raw_ml[1, 0] = 0.30  # stays suppressed
+    raw_ml[4, 0] = 0.63  # rescued
+    raw_ml[6:11, 0] = 0.75  # 5 strict hits (>=4)
+    dp_ml = np.where(raw_ml >= 0.65, raw_ml, -1.0)
+    intro_and_slot_rescue.bridge_mid_intro_gaps(
+        dp_ml, raw_ml, grid, b0=0, b1=16, allowed_slots={0}, rms_env=rms_loud
+    )
+    assert dp_ml[0, 0] >= 0.50 and dp_ml[4, 0] >= 0.50 and dp_ml[1, 0] == -1.0
+    # Fewer than 4 strict hits with lead_len > 2 -> NOT rescued
+    raw_ml_few = np.zeros((24, 48), dtype=np.float64)
+    raw_ml_few[0, 0] = 0.60
+    raw_ml_few[6:9, 0] = 0.75  # only 3 strict hits
+    dp_ml_few = np.where(raw_ml_few >= 0.65, raw_ml_few, -1.0)
+    intro_and_slot_rescue.bridge_mid_intro_gaps(
+        dp_ml_few, raw_ml_few, grid, b0=0, b1=16, allowed_slots={0}, rms_env=rms_loud
+    )
+    assert dp_ml_few[0, 0] == -1.0
+
+    # 5. Cross-difficulty sibling_intro_active rescue (Harvest Hard / Ievan Polkka Hard)
+    raw_sib = np.zeros((24, 48), dtype=np.float64)
+    raw_sib[0, 0] = 0.72  # only 1 strict hit (<2)
+    raw_sib[1:16, 0] = 0.45  # mean >= 0.38, >= 0.40 floor
+    raw_sib[16, 0] = 0.85  # body_max >= 0.65
+    dp_sib_off = np.where(raw_sib >= 0.65, raw_sib, -1.0)
+    dp_sib_off[16:] = raw_sib[16:]
+    intro_and_slot_rescue.bridge_mid_intro_gaps(
+        dp_sib_off,
+        raw_sib,
+        grid,
+        b0=0,
+        b1=16,
+        allowed_slots={0},
+        rms_env=rms_loud,
+        sibling_intro_active=False,
+    )
+    assert dp_sib_off[5, 0] == -1.0
+
+    dp_sib_on = np.where(raw_sib >= 0.65, raw_sib, -1.0)
+    dp_sib_on[16:] = raw_sib[16:]
+    intro_and_slot_rescue.bridge_mid_intro_gaps(
+        dp_sib_on,
+        raw_sib,
+        grid,
+        b0=0,
+        b1=16,
+        allowed_slots={0},
+        rms_env=rms_loud,
+        sibling_intro_active=True,
+    )
+    assert all(dp_sib_on[bi, 0] >= 0.50 for bi in range(16))
+
+    # Quiet intro (-12 dB < -8 dB) rejected even when sibling_intro_active=True
+    rms_q12 = _make_rms_env(grid, np.full((24,), -12.0))
+    dp_sib_q = np.where(raw_sib >= 0.65, raw_sib, -1.0)
+    dp_sib_q[16:] = raw_sib[16:]
+    intro_and_slot_rescue.bridge_mid_intro_gaps(
+        dp_sib_q,
+        raw_sib,
+        grid,
+        b0=0,
+        b1=16,
+        allowed_slots={0},
+        rms_env=rms_q12,
+        sibling_intro_active=True,
+    )
+    assert dp_sib_q[5, 0] == -1.0
+
+    # Leading digital silence (leading_silent_beats=4) does not suppress sibling rescue
+    # on loud post-silence intro beats 4..19, and -0.02s lower tol counts as beat 0.
+    assert (
+        intro_and_slot_rescue.count_active_intro_beats(
+            np.array([float(grid.beat_times[4]) - 0.015], dtype=np.float64),
+            grid,
+            b0=4,
+            b1=16,
+        )
+        == 1
+    )
+    db_sil4 = np.full((24,), -3.0)
+    db_sil4[:4] = -60.0
+    rms_sil4 = _make_rms_env(grid, db_sil4)
+    raw_sil4 = np.zeros((24, 48), dtype=np.float64)
+    raw_sil4[4:16, 0] = 0.48
+    raw_sil4[16:, 0] = 0.90
+    dp_sil4 = np.where(raw_sil4 >= 0.65, raw_sil4, -1.0)
+    dp_sil4[16:] = raw_sil4[16:]
+    intro_and_slot_rescue.bridge_mid_intro_gaps(
+        dp_sil4,
+        raw_sil4,
+        grid,
+        b0=0,
+        b1=16,
+        allowed_slots={0},
+        rms_env=rms_sil4,
+        sibling_intro_active=True,
+        leading_silent_beats=4,
+    )
+    assert dp_sil4[0, 0] == -1.0
+    assert all(dp_sil4[bi, 0] >= 0.50 for bi in range(4, 16))

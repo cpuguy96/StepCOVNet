@@ -23,6 +23,7 @@ from stepcovnet.stage1.inference import (
     density_prior,
     ensemble,
     hmm_params,
+    intro_and_slot_rescue,
     loaders,
     member_cache,
     phrase_consistency,
@@ -1760,7 +1761,29 @@ def predict_itgpt_pack_from_audio(
         )
 
     onsets_by_difficulty: dict[str, np.ndarray] = {}
-    for p_idx, preset in enumerate(difficulties):
+    decoded_by_idx: dict[int, np.ndarray] = {}
+    decode_order = sorted(
+        range(len(difficulties)),
+        key=lambda i: (
+            -int(target_n_steps_list[i]),
+            -int(difficulties[i].meter),
+            i,
+        ),
+    )
+    intro_b0 = (
+        int(np.searchsorted(adj_grid.beat_times, float(min_time_sec)))
+        if min_time_sec is not None
+        else 0
+    )
+    intro_b1 = min(
+        int(adj_grid.n_beats),
+        intro_b0
+        + max(0, int(leading_silent_bars))
+        + decoding.DEFAULT_S1_INTRO_THRESHOLD_BEATS,
+    )
+    max_sibling_intro_beats = 0
+    for p_idx in decode_order:
+        preset = difficulties[p_idx]
         if (
             query_times_by_difficulty is not None
             and preset.name in query_times_by_difficulty
@@ -1814,6 +1837,11 @@ def predict_itgpt_pack_from_audio(
                     sim_threshold=phrase_sim_thr,
                 )
                 probs_per_preset[p_idx] = probs
+            sibling_active = (
+                max_sibling_intro_beats
+                >= intro_and_slot_rescue.DEFAULT_SIBLING_INTRO_MIN_ACTIVE_BEATS
+                and preset.name.strip().lower() not in ("beginner", "easy")
+            )
             onset_times = decoding.decode_probs_with_fallback(
                 probs,
                 adj_grid,
@@ -1830,6 +1858,7 @@ def predict_itgpt_pack_from_audio(
                 s1_intro_threshold=intro_thr,
                 s1_intro_offset_beats=leading_silent_bars,
                 rms_env=rms_env,
+                sibling_intro_active=sibling_active,
             )
             onset_times = decoding.apply_silence_and_quiet_gates(
                 onset_times,
@@ -1839,6 +1868,16 @@ def predict_itgpt_pack_from_audio(
                 quiet_rel_db=quiet_rel_db,
                 quiet_window_sec=quiet_win,
             )
+            if intro_thr is not None and intro_b1 > intro_b0:
+                active_b = intro_and_slot_rescue.count_active_intro_beats(
+                    onset_times, adj_grid, b0=intro_b0, b1=intro_b1
+                )
+                if active_b > max_sibling_intro_beats:
+                    max_sibling_intro_beats = active_b
+        decoded_by_idx[p_idx] = onset_times
+
+    for p_idx, preset in enumerate(difficulties):
+        onset_times = decoded_by_idx[p_idx]
         onsets_by_difficulty[preset.name] = onset_times
         if out_hold_probs is not None and hs_per_preset is not None:
             out_hold_probs[preset.name] = decoding.sample_hold_probs_at_times(

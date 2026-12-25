@@ -827,6 +827,7 @@ def decode_probs_with_fallback(
     s1_intro_threshold: float | None = None,
     s1_intro_offset_beats: int = 0,
     rms_env: tuple[np.ndarray, np.ndarray, float] | None = None,
+    sibling_intro_active: bool = False,
 ) -> np.ndarray:
     """Decode slot probabilities to timestamps with optional clamping, NMS, and top-k."""
     intro_thr = validate_s1_intro_threshold(s1_intro_threshold)
@@ -884,6 +885,8 @@ def decode_probs_with_fallback(
                 rms_env=rms_env,
                 threshold=threshold,
                 intro_threshold=intro_thr,
+                sibling_intro_active=sibling_intro_active,
+                leading_silent_beats=max(0, int(s1_intro_offset_beats)),
             )
             intro_and_slot_rescue.rescue_periodic_prestart_beeps(
                 decode_probs,

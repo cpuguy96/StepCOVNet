@@ -128,9 +128,9 @@ def compute_onset_fingerprint(
         resolved.append(f"{path.as_posix()}@{stat_tag}")
         if not reuse_sb:
             sb_flags.append(_checkpoint_uses_struct_bar(stat_path))
-    # Bump s1_decode_v to 3 after float32-safe nextafter rescue floor fix.
+    # Bump s1_decode_v to 4 after Track A short-gap, leading-edge, and sibling-intro rescue.
     payload: dict[str, Any] = {
-        "s1_decode_v": 3,
+        "s1_decode_v": 4,
         "onset_paths": resolved,
         "onset_weights": [float(w) for w in onset_weights] if onset_weights else [],
         "threshold": float(threshold),

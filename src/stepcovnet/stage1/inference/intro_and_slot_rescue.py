@@ -23,7 +23,21 @@ __all__ = [
     "DEFAULT_GAP_BRIDGE_MIN_COV",
     "DEFAULT_GAP_BRIDGE_MIN_DB",
     "DEFAULT_GAP_BRIDGE_PROB",
+    "DEFAULT_LEAD_EDGE_MAX_BEATS",
+    "DEFAULT_LEAD_EDGE_MIN_DB",
+    "DEFAULT_LEAD_EDGE_MIN_PROB",
+    "DEFAULT_LEAD_MULTI_MIN_PROB",
+    "DEFAULT_LEAD_MULTI_MIN_STRICT",
+    "DEFAULT_SHORT_GAP_MAX_BEATS",
+    "DEFAULT_SHORT_GAP_MIN_BEATS",
+    "DEFAULT_SHORT_GAP_MIN_DB",
+    "DEFAULT_SHORT_GAP_MIN_PROB",
+    "DEFAULT_SIBLING_INTRO_FLOOR_PROB",
+    "DEFAULT_SIBLING_INTRO_MEAN_PROB",
+    "DEFAULT_SIBLING_INTRO_MIN_ACTIVE_BEATS",
+    "DEFAULT_SIBLING_INTRO_MIN_DB",
     "bridge_mid_intro_gaps",
+    "count_active_intro_beats",
     "fold_disallowed_slot_probs",
     "rescue_periodic_prestart_beeps",
 ]
@@ -36,7 +50,20 @@ DEFAULT_GAP_BRIDGE_MIN_BEATS: int = 4
 DEFAULT_GAP_BRIDGE_PROB: float = 0.42
 DEFAULT_GAP_BRIDGE_MIN_COV: float = 0.90
 DEFAULT_GAP_BRIDGE_MIN_DB: float = -14.0
-DEFAULT_GAP_BODY_MIN_PROB: float = 0.70
+DEFAULT_GAP_BODY_MIN_PROB: float = 0.65
+DEFAULT_SHORT_GAP_MIN_BEATS: int = 2
+DEFAULT_SHORT_GAP_MAX_BEATS: int = 3
+DEFAULT_SHORT_GAP_MIN_PROB: float = 0.58
+DEFAULT_SHORT_GAP_MIN_DB: float = -6.0
+DEFAULT_LEAD_EDGE_MAX_BEATS: int = 2
+DEFAULT_LEAD_EDGE_MIN_PROB: float = 0.60
+DEFAULT_LEAD_EDGE_MIN_DB: float = -6.0
+DEFAULT_LEAD_MULTI_MIN_STRICT: int = 4
+DEFAULT_LEAD_MULTI_MIN_PROB: float = 0.58
+DEFAULT_SIBLING_INTRO_MIN_ACTIVE_BEATS: int = 10
+DEFAULT_SIBLING_INTRO_MEAN_PROB: float = 0.38
+DEFAULT_SIBLING_INTRO_MIN_DB: float = -8.0
+DEFAULT_SIBLING_INTRO_FLOOR_PROB: float = 0.40
 _GAP_BODY_LOOKAHEAD_BEATS: int = 4
 _GAP_MIN_STRICT_HITS: int = 2
 
@@ -243,6 +270,31 @@ def fold_disallowed_slot_probs(
     return probs if out is None else out.astype(probs.dtype, copy=False)
 
 
+def count_active_intro_beats(
+    onset_times: np.ndarray,
+    grid: beat_grid_mod.BeatGrid,
+    *,
+    b0: int,
+    b1: int,
+) -> int:
+    """Count unique beat indices in ``[b0, b1)`` containing at least one decoded onset."""
+    bt_end = np.asarray(grid.beat_times_with_end, dtype=np.float64).reshape(-1)
+    n_beats = max(0, int(bt_end.size) - 1)
+    b0_i = max(0, int(b0))
+    b1_i = min(n_beats, int(b1))
+    times = np.asarray(onset_times, dtype=np.float64).reshape(-1)
+    if b1_i <= b0_i or times.size == 0:
+        return 0
+    intro_ts = times[
+        (times >= float(bt_end[b0_i]) - 0.02) & (times < float(bt_end[b1_i]))
+    ]
+    if intro_ts.size == 0:
+        return 0
+    b_hits = np.searchsorted(bt_end[b0_i:b1_i], intro_ts, side="right") - 1
+    valid = np.clip(b_hits, 0, (b1_i - b0_i) - 1)
+    return int(np.unique(valid).size)
+
+
 def bridge_mid_intro_gaps(
     decode_probs: np.ndarray,
     raw_probs: np.ndarray,
@@ -254,16 +306,28 @@ def bridge_mid_intro_gaps(
     rms_env: tuple[np.ndarray, np.ndarray, float] | None,
     threshold: float = 0.5,
     intro_threshold: float = 0.65,
+    sibling_intro_active: bool = False,
+    leading_silent_beats: int = 0,
 ) -> None:
-    """Bridge audible two-sided mid-intro dropouts created by strict intro gating.
+    """Bridge audible mid-intro dropouts and loud leading edges under strict intro gating.
 
     Operates in-place on ``decode_probs`` strictly within ``[b0, b1)`` and only
-    promotes allowed slots. Requires at least two strict ``>= intro_threshold``
-    hits inside the intro window and only fills contiguous gaps of ``>= 4``
-    intro beats bounded on both sides by active hits (either another strict
-    intro hit or the first post-intro hit ``>= threshold`` when the peak
-    probability in ``[b1, b1 + 4)`` is ``>= 0.70``) when ``>= 90%`` of gap
-    beats have allowed ``raw_probs >= 0.42`` and peak RMS ``>= -14 dB``.
+    promotes allowed slots:
+      1. With ``>= 2`` strict ``>= intro_threshold`` hits inside ``[b0, b1)``:
+         - Bridges long contiguous gaps (``>= 4`` beats) bounded on both sides
+           by active hits (or a ``>= 0.65`` post-intro body) when ``>= 90%`` of
+           gap beats have allowed ``raw_probs >= 0.42`` and peak RMS
+           ``>= -14 dB``.
+         - Bridges short loud 2–3 beat gaps when every beat has allowed
+           ``raw_probs >= 0.58`` and peak RMS ``>= -6 dB``.
+         - Rescues loud leading-edge beats prior to ``strict_hits[0]``: either
+           a 1–2 beat edge with all beats ``>= 0.60`` and ``>= -6 dB``, or
+           individual ``>= 0.58 / >= -6 dB`` leading beats ahead of ``>= 4``
+           strict intro hits.
+      2. With ``< 2`` strict hits when a higher-density sibling chart already
+         decoded an active intro (``sibling_intro_active=True``) and the body
+         peak in ``[b1, b1 + 4)`` is ``>= 0.65``: rescues loud active intros
+         (``mean(max_p) >= 0.38``, ``min_db >= -8 dB``) at ``raw_probs >= 0.40``.
     """
     if (
         rms_env is None
@@ -289,37 +353,90 @@ def bridge_mid_intro_gaps(
     thr = float(threshold)
     rescue_floor = _threshold_floor_for_dtype(thr, decode_probs.dtype)
     strict_hits = [bi for bi in range(b0_i, b1_i) if float(max_p[bi]) >= intro_thr]
+    body_end = min(n_beats, b1_i + _GAP_BODY_LOOKAHEAD_BEATS)
+    body_max = float(np.max(max_p[b1_i:body_end])) if body_end > b1_i else 0.0
+    dbs = _beat_peak_rel_db(rms_env, grid, b0_i, body_end)
+
     if len(strict_hits) < _GAP_MIN_STRICT_HITS:
+        sib_off = min(b1_i - b0_i, max(0, int(leading_silent_beats)))
+        sib_b0 = b0_i + sib_off
+        if (
+            sibling_intro_active
+            and sib_b0 < b1_i
+            and body_max >= DEFAULT_GAP_BODY_MIN_PROB
+            and float(np.mean(max_p[sib_b0:b1_i])) >= DEFAULT_SIBLING_INTRO_MEAN_PROB
+            and float(np.min(dbs[sib_off : (b1_i - b0_i)]))
+            >= DEFAULT_SIBLING_INTRO_MIN_DB
+        ):
+            decode_probs[sib_b0:b1_i] = np.where(
+                valid_raw[sib_b0:b1_i] >= DEFAULT_SIBLING_INTRO_FLOOR_PROB,
+                np.maximum(valid_raw[sib_b0:b1_i], rescue_floor),
+                decode_probs[sib_b0:b1_i],
+            )
         return
 
-    body_end = min(n_beats, b1_i + _GAP_BODY_LOOKAHEAD_BEATS)
     anchors = list(strict_hits)
     if body_end > b1_i:
         body_hits = [bi for bi in range(b1_i, body_end) if float(max_p[bi]) >= thr]
-        if (
-            body_hits
-            and float(np.max(max_p[b1_i:body_end])) >= DEFAULT_GAP_BODY_MIN_PROB
-        ):
+        if body_hits and body_max >= DEFAULT_GAP_BODY_MIN_PROB:
             anchors.append(body_hits[0])
 
-    dbs = _beat_peak_rel_db(rms_env, grid, b0_i, body_end)
     for a_l, a_r in zip(anchors, anchors[1:], strict=False):
         g_lo = a_l + 1
         g_hi = min(a_r, b1_i)
-        if (g_hi - g_lo) < DEFAULT_GAP_BRIDGE_MIN_BEATS:
+        gap_len = g_hi - g_lo
+        if gap_len < DEFAULT_SHORT_GAP_MIN_BEATS:
             continue
         seg_p = max_p[g_lo:g_hi]
         seg_db = dbs[(g_lo - b0_i) : (g_hi - b0_i)]
-        if (
-            float(np.mean(seg_p >= DEFAULT_GAP_BRIDGE_PROB))
-            >= DEFAULT_GAP_BRIDGE_MIN_COV
-            and float(np.min(seg_db)) >= DEFAULT_GAP_BRIDGE_MIN_DB
+        if gap_len >= DEFAULT_GAP_BRIDGE_MIN_BEATS:
+            if (
+                float(np.mean(seg_p >= DEFAULT_GAP_BRIDGE_PROB))
+                >= DEFAULT_GAP_BRIDGE_MIN_COV
+                and float(np.min(seg_db)) >= DEFAULT_GAP_BRIDGE_MIN_DB
+            ):
+                decode_probs[g_lo:g_hi] = np.where(
+                    valid_raw[g_lo:g_hi] >= DEFAULT_GAP_BRIDGE_PROB,
+                    np.maximum(valid_raw[g_lo:g_hi], rescue_floor),
+                    decode_probs[g_lo:g_hi],
+                )
+        elif (
+            DEFAULT_SHORT_GAP_MIN_BEATS <= gap_len <= DEFAULT_SHORT_GAP_MAX_BEATS
+            and float(np.min(seg_p)) >= DEFAULT_SHORT_GAP_MIN_PROB
+            and float(np.min(seg_db)) >= DEFAULT_SHORT_GAP_MIN_DB
         ):
             decode_probs[g_lo:g_hi] = np.where(
-                valid_raw[g_lo:g_hi] >= DEFAULT_GAP_BRIDGE_PROB,
+                valid_raw[g_lo:g_hi] >= DEFAULT_SHORT_GAP_MIN_PROB,
                 np.maximum(valid_raw[g_lo:g_hi], rescue_floor),
                 decode_probs[g_lo:g_hi],
             )
+
+    lead_len = strict_hits[0] - b0_i
+    if 0 < lead_len <= DEFAULT_LEAD_EDGE_MAX_BEATS:
+        l_hi = strict_hits[0]
+        if (
+            float(np.min(max_p[b0_i:l_hi])) >= DEFAULT_LEAD_EDGE_MIN_PROB
+            and float(np.min(dbs[:lead_len])) >= DEFAULT_LEAD_EDGE_MIN_DB
+        ):
+            decode_probs[b0_i:l_hi] = np.where(
+                valid_raw[b0_i:l_hi] >= DEFAULT_LEAD_EDGE_MIN_PROB,
+                np.maximum(valid_raw[b0_i:l_hi], rescue_floor),
+                decode_probs[b0_i:l_hi],
+            )
+    elif (
+        lead_len > DEFAULT_LEAD_EDGE_MAX_BEATS
+        and len(strict_hits) >= DEFAULT_LEAD_MULTI_MIN_STRICT
+    ):
+        for bi in range(b0_i, strict_hits[0]):
+            if (
+                float(max_p[bi]) >= DEFAULT_LEAD_MULTI_MIN_PROB
+                and float(dbs[bi - b0_i]) >= DEFAULT_LEAD_EDGE_MIN_DB
+            ):
+                decode_probs[bi] = np.where(
+                    valid_raw[bi] >= DEFAULT_LEAD_MULTI_MIN_PROB,
+                    np.maximum(valid_raw[bi], rescue_floor),
+                    decode_probs[bi],
+                )
 
 
 def rescue_periodic_prestart_beeps(
