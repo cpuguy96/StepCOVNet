@@ -131,6 +131,28 @@ class DesktopApiSecurityBoundaryTest(unittest.TestCase):
             )
             self.assertEqual(st, 400, msg=f"{ep} {payload!r}")
 
+        # Symlink inside an allowed root pointing outside allowed roots is rejected.
+        escape_link = self.root / "escape.wav"
+        escape_link.symlink_to("/etc/passwd")
+        st_esc, _, _ = _request(
+            self.port,
+            "POST",
+            "/api/track/inspect",
+            headers=self.tok_hdr,
+            body={"audio_path": str(escape_link)},
+        )
+        self.assertEqual(st_esc, 400)
+
+        # Relative path traversal resolving outside allowed roots is rejected.
+        st_rel, _, _ = _request(
+            self.port,
+            "POST",
+            "/api/track/inspect",
+            headers=self.tok_hdr,
+            body={"audio_path": "../../../../../../../etc/passwd"},
+        )
+        self.assertEqual(st_rel, 400)
+
     def test_valid_local_root_exact_match_prefs_cover_and_platform_roots(self) -> None:
         song_dir = self.root / "ValidSong"
         song_dir.mkdir()
@@ -184,7 +206,11 @@ class DesktopApiSecurityBoundaryTest(unittest.TestCase):
         )
         self.assertEqual(st_pol, 200)
 
-        # Exact match on an allowed root (state.app_root) + duplicate-root dedup succeeds on reveal.
+        # Exact match on an allowed root (state.app_root) + duplicate-root dedup + cross-root symlink.
+        self.state.app_root.mkdir(parents=True, exist_ok=True)
+        self.state.cache_dir.mkdir(parents=True, exist_ok=True)
+        cross_root_link = self.state.app_root / "to_cache_root"
+        cross_root_link.symlink_to(self.state.cache_dir)
         with (
             mock.patch.object(
                 desktop_api.tempfile,
@@ -205,6 +231,16 @@ class DesktopApiSecurityBoundaryTest(unittest.TestCase):
             )
             self.assertEqual(st_rev, 200)
             self.assertTrue(json.loads(raw_rev)["ok"])
+
+            st_cross, _, raw_cross = _request(
+                self.port,
+                "POST",
+                "/api/system/reveal",
+                headers=self.tok_hdr,
+                body={"path": str(cross_root_link)},
+            )
+            self.assertEqual(st_cross, 200)
+            self.assertTrue(json.loads(raw_cross)["ok"])
 
         # Blank audio_path on /api/jobs hits JobManager validation (400).
         st_blank_job, _, _ = _request(

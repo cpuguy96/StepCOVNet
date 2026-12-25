@@ -66,6 +66,13 @@ _DIALOG_TITLE_ALLOWLIST: dict[str, str] = {
 }
 
 
+def _lexical_abs_normpath(raw: str) -> str:
+    """Return a lexically normalized absolute path without touching the filesystem."""
+    p = pathlib.Path(raw).expanduser()
+    abs_p = p if p.is_absolute() else pathlib.Path.cwd() / p
+    return os.path.normpath(str(abs_p))
+
+
 def _allowed_local_roots(state: desktop_state.DesktopState) -> tuple[str, ...]:
     """Return canonical allowed root directories for local Desktop Studio paths."""
     candidates: list[str] = [
@@ -86,10 +93,13 @@ def _allowed_local_roots(state: desktop_state.DesktopState) -> tuple[str, ...]:
     roots: list[str] = []
     seen: set[str] = set()
     for raw in candidates:
-        norm = os.path.normpath(os.path.realpath(raw))
-        if norm not in seen:
-            seen.add(norm)
-            roots.append(norm)
+        for variant in (
+            _lexical_abs_normpath(raw),
+            os.path.normpath(os.path.realpath(raw)),
+        ):
+            if variant not in seen:
+                seen.add(variant)
+                roots.append(variant)
     return tuple(roots)
 
 
@@ -105,14 +115,25 @@ def _validate_local_path(
         raise ValueError(f"Invalid {field_name}.")
     if clean.startswith("\\\\") or clean.startswith("//"):
         raise ValueError(f"Network UNC paths are not allowed for {field_name}.")
-    expanded = str(pathlib.Path(clean).expanduser())
-    normalized = os.path.normpath(os.path.realpath(expanded))
+    p = pathlib.Path(clean).expanduser()
+    abs_p = p if p.is_absolute() else pathlib.Path.cwd() / p
+    normalized = os.path.normpath(str(abs_p))
     for root in allowed_roots:
         if normalized == root:
-            return root
+            return os.path.normpath(os.path.realpath(root))
         prefix = root if root.endswith(os.sep) else root + os.sep
         if normalized.startswith(prefix):
-            return normalized
+            resolved = os.path.normpath(os.path.realpath(normalized))
+            for cand_root in allowed_roots:
+                real_root = os.path.normpath(os.path.realpath(cand_root))
+                if resolved == real_root:
+                    return real_root
+                real_prefix = (
+                    real_root if real_root.endswith(os.sep) else real_root + os.sep
+                )
+                if resolved.startswith(real_prefix):
+                    return resolved
+            break
     raise ValueError(f"Path outside allowed local directories for {field_name}.")
 
 
