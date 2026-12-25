@@ -35,7 +35,7 @@ permissions:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_branch || github.ref_name }}-${{ inputs.channel || 'nightly' }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   plan:
@@ -218,6 +218,11 @@ jobs:
         with:
           ref: ${{ needs.plan.outputs.target_sha }}
 
+      - name: Set up Python 3.13
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+
       - name: Download all portable artifacts
         uses: actions/download-artifact@v8
         with:
@@ -230,7 +235,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p release-assets
-          python - <<'PY'
+          python3 - <<'PY'
           import os, pathlib, shutil
 
           channel = os.environ["CHANNEL"]
@@ -259,7 +264,7 @@ jobs:
         run: |
           set -euo pipefail
           short_sha="${TARGET_SHA:0:7}"
-          version="$(python -c "import pathlib, tomllib; print(tomllib.loads(pathlib.Path('pyproject.toml').read_text(encoding='utf-8'))['project']['version'])")"
+          version="$(python3 -c "import pathlib, tomllib; print(tomllib.loads(pathlib.Path('pyproject.toml').read_text(encoding='utf-8'))['project']['version'])")"
 
           if [[ "$CHANNEL" == "nightly" ]]; then
             rel_tag="nightly"
@@ -274,10 +279,6 @@ jobs:
           fi
 
           if gh release view "$rel_tag" >/dev/null 2>&1; then
-            git config user.name "github-actions[bot]"
-            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-            git tag -f "$rel_tag" "$TARGET_SHA"
-            git push -f origin "refs/tags/${rel_tag}"
             gh release upload "$rel_tag" release-assets/* --clobber
             gh release edit "$rel_tag" \
               --title "$title" \
@@ -290,3 +291,8 @@ jobs:
               --notes "$notes" \
               "${channel_flags[@]}"
           fi
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -f "$rel_tag" "$TARGET_SHA"
+          git push -f origin "refs/tags/${rel_tag}"
