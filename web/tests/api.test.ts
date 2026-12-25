@@ -1,9 +1,11 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   checkAndIncrementIpQuota,
+  checkPollIpRate,
   DAILY_LIMIT,
   HOURLY_LIMIT,
   MAX_AUDIO_BYTES,
+  POLL_MINUTE_LIMIT,
   verifyTurnstileToken,
   type MinimalKV,
 } from "../functions/_lib/rateLimit";
@@ -120,6 +122,27 @@ describe("Cloudflare API rate limiting & Turnstile helpers", () => {
     expect(
       await verifyTurnstileToken("secret", "bad-token", "1.2.3.4", badFetch),
     ).toBe(false);
+
+    const errFetch = (async () => {
+      throw new Error("network down");
+    }) as unknown as typeof fetch;
+    expect(
+      await verifyTurnstileToken("secret", "valid-token", "1.2.3.4", errFetch),
+    ).toBe(false);
+  });
+
+  it("fails closed when KV is missing and enforces poll per-minute rate limits", async () => {
+    expect((await checkAndIncrementIpQuota(undefined, "1.2.3.4")).allowed).toBe(false);
+    expect((await checkPollIpRate(undefined, "1.2.3.4")).allowed).toBe(false);
+
+    const kv = createMemoryKv();
+    const baseMs = 1_760_000_000_000;
+    for (let i = 0; i < POLL_MINUTE_LIMIT; i++) {
+      expect((await checkPollIpRate(kv, "203.0.113.20", baseMs)).allowed).toBe(true);
+    }
+    const blocked = await checkPollIpRate(kv, "203.0.113.20", baseMs);
+    expect(blocked.allowed).toBe(false);
+    expect(blocked.retryAfterSec).toBeGreaterThan(0);
   });
 });
 
@@ -140,6 +163,17 @@ describe("Cloudflare Pages Functions handlers (/api/jobs & /api/jobs/[id])", () 
     ).toBe(503);
     expect(
       (await onRequestGet(makeGetCtx("fc_valid_1234", { MODAL_INGRESS_URL: "https://modal.example", MODAL_API_SECRET: "s" }))).status,
+    ).toBe(503);
+    expect(
+      (
+        await onRequestGet(
+          makeGetCtx("fc_valid_1234", {
+            UPLOAD_ENABLED: "true",
+            MODAL_INGRESS_URL: "https://modal.example",
+            MODAL_API_SECRET: "s",
+          }),
+        )
+      ).status,
     ).toBe(503);
   });
 
@@ -272,6 +306,7 @@ describe("Cloudflare Pages Functions handlers (/api/jobs & /api/jobs/[id])", () 
   it("validates job_id, returns 405 on unsupported methods, and handles upstream JSON and non-JSON errors", async () => {
     const env: JobPollEnv = {
       UPLOAD_ENABLED: "true",
+      RATE_LIMIT_KV: createMemoryKv() as unknown as KVNamespace,
       MODAL_INGRESS_URL: "https://modal.example",
       MODAL_API_SECRET: "modal-token-xyz",
     };

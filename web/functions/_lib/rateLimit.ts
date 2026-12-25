@@ -28,7 +28,7 @@ export async function checkAndIncrementIpQuota(
   nowMs = Date.now(),
 ): Promise<RateLimitResult> {
   if (!kv) {
-    return { allowed: true, retryAfterSec: 0, hourlyCount: 0, dailyCount: 0 };
+    return { allowed: false, retryAfterSec: 60, hourlyCount: 0, dailyCount: 0 };
   }
   const safeIp = clientIp.trim() || "unknown";
   const hourBucket = Math.floor(nowMs / 3_600_000);
@@ -78,7 +78,7 @@ export async function checkPollIpRate(
   nowMs = Date.now(),
 ): Promise<{ allowed: boolean; retryAfterSec: number }> {
   if (!kv) {
-    return { allowed: true, retryAfterSec: 0 };
+    return { allowed: false, retryAfterSec: 60 };
   }
   const safeIp = clientIp.trim() || "unknown";
   const minuteBucket = Math.floor(nowMs / 60_000);
@@ -110,15 +110,20 @@ export async function verifyTurnstileToken(
   form.set("response", token);
   if (clientIp) form.set("remoteip", clientIp);
 
-  const res = await fetchImpl(
-    "https://challenges.cloudflare.com/turnstile/v0/siteverify",
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/x-www-form-urlencoded" },
-      body: form.toString(),
-    },
-  );
-  if (!res.ok) return false;
-  const data = (await res.json()) as { success?: boolean };
-  return data.success === true;
+  try {
+    const res = await fetchImpl(
+      "https://challenges.cloudflare.com/turnstile/v0/siteverify",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: form.toString(),
+        signal: AbortSignal.timeout(10_000),
+      },
+    );
+    if (!res.ok) return false;
+    const data = (await res.json()) as { success?: boolean };
+    return data.success === true;
+  } catch {
+    return false;
+  }
 }

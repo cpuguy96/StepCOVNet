@@ -1,0 +1,131 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  onRequest,
+  onRequestGet,
+  onRequestHead,
+  type DownloadEnv,
+} from "../functions/api/download/[platform]";
+
+function makeCtx(
+  platform: string,
+  opts: { method?: string; query?: string; env?: DownloadEnv } = {},
+) {
+  const qs = opts.query ? `?${opts.query}` : "";
+  return {
+    request: new Request(
+      `https://stepcov.net/api/download/${platform}${qs}`,
+      { method: opts.method ?? "GET" },
+    ),
+    env: opts.env ?? {},
+    params: { platform },
+  } as unknown as Parameters<typeof onRequestGet>[0];
+}
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
+describe("Direct latest-release desktop download endpoint (/api/download/[platform])", () => {
+  it("streams the latest stable Windows zip directly with attachment headers", async () => {
+    const zipBytes = new Uint8Array([0x50, 0x4b, 0x03, 0x04, 1, 2, 3]);
+    const fetchMock = vi.fn(async (url: string) => {
+      expect(url).toBe(
+        "https://github.com/cpuguy96/StepCOVNet/releases/download/latest/StepCOVNet-Portable-windows-x64.zip",
+      );
+      return new Response(zipBytes, {
+        status: 200,
+        headers: { "Content-Length": String(zipBytes.byteLength) },
+      });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const res = await onRequestGet(makeCtx("windows"));
+    expect(res.status).toBe(200);
+    expect(res.headers.get("Content-Type")).toBe("application/zip");
+    expect(res.headers.get("Content-Disposition")).toBe(
+      'attachment; filename="StepCOVNet-Portable-windows-x64.zip"',
+    );
+    expect(res.headers.get("Content-Length")).toBe(String(zipBytes.byteLength));
+    expect(res.headers.get("X-Content-Type-Options")).toBe("nosniff");
+    expect(res.headers.get("X-StepCOVNet-Channel")).toBe("latest");
+    const out = new Uint8Array(await res.arrayBuffer());
+    expect(Array.from(out)).toEqual(Array.from(zipBytes));
+  });
+
+  it("falls back seamlessly to the nightly release when stable latest is not published yet", async () => {
+    const zipBytes = new Uint8Array([0x50, 0x4b, 0x03, 0x04, 9, 9]);
+    const calls: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) => {
+        calls.push(url);
+        if (url.includes("/releases/download/latest/")) {
+          return new Response("Not Found", { status: 404 });
+        }
+        return new Response(zipBytes, { status: 200 });
+      }),
+    );
+
+    const res = await onRequestGet(makeCtx("macos"));
+    expect(res.status).toBe(200);
+    expect(calls).toEqual([
+      "https://github.com/cpuguy96/StepCOVNet/releases/download/latest/StepCOVNet-Portable-macos-arm64.zip",
+      "https://github.com/cpuguy96/StepCOVNet/releases/download/nightly/StepCOVNet-Portable-nightly-macos-arm64.zip",
+    ]);
+    expect(res.headers.get("Content-Disposition")).toBe(
+      'attachment; filename="StepCOVNet-Portable-nightly-macos-arm64.zip"',
+    );
+    expect(res.headers.get("X-StepCOVNet-Channel")).toBe("nightly");
+  });
+
+  it("supports HEAD requests, rejects unknown platforms with 404, and rejects unsupported methods with 405", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_url: string, init?: RequestInit) => {
+        expect(init?.method).toBe("HEAD");
+        return new Response(null, {
+          status: 200,
+          headers: { "Content-Length": "15728640" },
+        });
+      }),
+    );
+
+    const headRes = await onRequestHead(makeCtx("linux", { method: "HEAD" }));
+    expect(headRes.status).toBe(200);
+    expect(headRes.headers.get("Content-Length")).toBe("15728640");
+    expect(headRes.headers.get("Content-Disposition")).toBe(
+      'attachment; filename="StepCOVNet-Portable-linux-x64.zip"',
+    );
+
+    const badPlat = await onRequestGet(makeCtx("solaris"));
+    expect(badPlat.status).toBe(404);
+
+    // Ensure Object.prototype keys never bypass static platform allowlist
+    expect((await onRequestGet(makeCtx("constructor"))).status).toBe(404);
+    expect((await onRequestGet(makeCtx("__proto__"))).status).toBe(404);
+
+    // Reject path-traversal repo configs cleanly
+    expect(
+      (
+        await onRequestGet(
+          makeCtx("windows", { env: { GITHUB_RELEASE_REPO: "../evil" } }),
+        )
+      ).status,
+    ).toBe(500);
+
+    const badMethod = await onRequest(makeCtx("windows", { method: "POST" }));
+    expect(badMethod.status).toBe(405);
+    expect(badMethod.headers.get("Allow")).toBe("GET, HEAD");
+  });
+
+  it("returns 503 with Retry-After when neither latest nor nightly release exists yet", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response("Not Found", { status: 404 })),
+    );
+
+    const res = await onRequestGet(makeCtx("windows"));
+    expect(res.status).toBe(503);
+    expect(res.headers.get("Retry-After")).toBe("120");
+  });
+});

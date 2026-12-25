@@ -8,6 +8,7 @@ function readUserFacingFiles(): Array<{ relPath: string; content: string }> {
   const results: Array<{ relPath: string; content: string }> = [];
   for (const sub of ["pages", "components", "layouts", "data"]) {
     const dir = path.join(WEB_SRC, sub);
+    if (!fs.existsSync(dir)) continue;
     for (const entry of fs.readdirSync(dir)) {
       if (!/\.(astro|tsx|ts)$/.test(entry)) continue;
       const full = path.join(dir, entry);

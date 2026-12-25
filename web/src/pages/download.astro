@@ -8,30 +8,11 @@ const cliCommands = [
 ];
 
 const cliSnippet = cliCommands.join("\n");
-const releasesPageUrl = "https://github.com/cpuguy96/StepCOVNet/releases";
-const desktopReleaseBaseUrl = (
-  import.meta.env.PUBLIC_DESKTOP_RELEASE_BASE_URL ?? ""
-)
-  .trim()
-  .replace(/\/+$/, "");
-const legacyWindowsReleaseUrl = (
-  import.meta.env.PUBLIC_WINDOWS_RELEASE_URL ?? ""
-).trim();
-const windowsReleaseUrl = desktopReleaseBaseUrl
-  ? `${desktopReleaseBaseUrl}/StepCOVNet-Portable-windows-x64.zip`
-  : legacyWindowsReleaseUrl;
-const macosReleaseUrl = desktopReleaseBaseUrl
-  ? `${desktopReleaseBaseUrl}/StepCOVNet-Portable-macos-arm64.zip`
-  : "";
-const linuxReleaseUrl = desktopReleaseBaseUrl
-  ? `${desktopReleaseBaseUrl}/StepCOVNet-Portable-linux-x64.zip`
-  : "";
-const hasDirectDesktopDownloads = Boolean(windowsReleaseUrl);
 ---
 
 <BaseLayout
   title="Download | StepCOVNet"
-  description="Run StepCOVNet free in Google Colab, download the portable desktop app for Windows, macOS, and Linux, or install the open-source CLI."
+  description="Download the latest portable StepCOVNet desktop app directly for Windows, macOS, and Linux, run free in Google Colab, or install the open-source CLI."
   activeNav="download"
 >
   <div class="max-w-4xl mx-auto space-y-10">
@@ -41,14 +22,84 @@ const hasDirectDesktopDownloads = Boolean(windowsReleaseUrl);
         Get StepCOVNet
       </h1>
       <p class="text-[15px] sm:text-base text-[#94A3B8] max-w-xl leading-relaxed">
-        Generate unlimited dance-pad charts on a free cloud GPU in Google Colab, or install the open-source CLI locally on Linux, macOS, and Windows.
+        Download the latest portable desktop app directly, generate tracks on a free cloud GPU in Google Colab, or install the open-source CLI locally.
       </p>
     </section>
 
-    <!-- Primary Working Options: Cloud GPU & Command Line -->
+    <!-- Flagship Direct Desktop App Download (always streams the latest release directly from stepcov.net) -->
+    <section>
+      <div class="sc-instrument rounded-2xl p-6 sm:p-7 flex flex-col md:flex-row md:items-center justify-between gap-6">
+        <div class="space-y-3 max-w-xl">
+          <div class="flex items-center gap-3">
+            <span class="w-8 h-8 rounded-lg bg-white/[0.04] border border-white/[0.1] flex items-center justify-center shrink-0">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#E2E8F0" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <rect x="2" y="3" width="20" height="14" rx="2" />
+                <line x1="8" y1="21" x2="16" y2="21" />
+                <line x1="12" y1="17" x2="12" y2="21" />
+              </svg>
+            </span>
+            <h2 class="sc-display text-lg sm:text-xl font-bold tracking-[-0.015em] text-[#F8FAFC]">
+              Desktop App
+            </h2>
+            <span class="px-2 py-0.5 rounded-md bg-[#38BDF8]/[0.1] border border-[#38BDF8]/30 text-xs sc-mono text-[#7DD3FC]">
+              Latest release
+            </span>
+          </div>
+          <p class="text-sm text-[#94A3B8] leading-relaxed">
+            Portable zero-setup desktop app (~15 MB zip). Extract and run the launcher; first launch automatically sets up an isolated NVIDIA CUDA, Apple Silicon, or CPU runtime and runs offline thereafter.
+          </p>
+          <ul class="flex flex-wrap items-center gap-x-3 gap-y-1.5 pt-0.5 text-xs sm:text-sm text-[#CBD5E1]">
+            <li>No Python setup required</li>
+            <li class="sm:border-l sm:border-white/[0.12] sm:pl-3">
+              Unlimited offline songs
+            </li>
+            <li class="sm:border-l sm:border-white/[0.12] sm:pl-3">
+              Free &amp; open source
+            </li>
+          </ul>
+        </div>
+
+        <div class="shrink-0 flex flex-col items-stretch sm:items-end gap-2.5 md:min-w-[232px]">
+          <a
+            id="desktop-primary-dl"
+            href="/api/download/windows"
+            download="StepCOVNet-Portable-windows-x64.zip"
+            class="btn-accent px-6 py-3 rounded-xl text-sm font-semibold inline-flex items-center justify-center gap-2 w-full"
+          >
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+              <polyline points="7 10 12 15 17 10" />
+              <line x1="12" y1="15" x2="12" y2="3" />
+            </svg>
+            <span id="desktop-primary-label">Download for Windows</span>
+          </a>
+          <div class="flex flex-wrap items-center justify-center md:justify-end gap-x-3 gap-y-1 text-xs text-[#94A3B8]">
+            <a
+              id="desktop-alt-1"
+              href="/api/download/macos"
+              download="StepCOVNet-Portable-macos-arm64.zip"
+              class="py-1.5 sm:py-0.5 hover:text-[#F8FAFC] underline decoration-white/20 underline-offset-4 hover:decoration-[#38BDF8] transition"
+            >
+              macOS (Apple Silicon)
+            </a>
+            <span aria-hidden="true" class="text-white/20">/</span>
+            <a
+              id="desktop-alt-2"
+              href="/api/download/linux"
+              download="StepCOVNet-Portable-linux-x64.zip"
+              class="py-1.5 sm:py-0.5 hover:text-[#F8FAFC] underline decoration-white/20 underline-offset-4 hover:decoration-[#38BDF8] transition"
+            >
+              Linux (x64)
+            </a>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Alternative Ways to Run: Cloud GPU & Command Line -->
     <section class="grid grid-cols-1 md:grid-cols-12 gap-5 items-stretch">
-      <!-- Google Colab (5 cols, primary flagship action) -->
-      <div class="md:col-span-5 sc-instrument rounded-2xl p-6 flex flex-col justify-between gap-6">
+      <!-- Google Colab (5 cols) -->
+      <div class="md:col-span-5 sc-card rounded-2xl p-6 flex flex-col justify-between gap-6">
         <div class="space-y-3">
           <div class="flex items-center gap-2.5">
             <span class="w-8 h-8 rounded-lg bg-white/[0.04] border border-white/[0.1] flex items-center justify-center shrink-0">
@@ -61,12 +112,12 @@ const hasDirectDesktopDownloads = Boolean(windowsReleaseUrl);
             </h2>
           </div>
           <p class="text-sm text-[#94A3B8] leading-relaxed">
-            Upload any song in your browser and generate a downloadable StepMania pack on a free cloud GPU with zero local setup.
+            Upload any song in your browser and generate a downloadable StepMania pack on a free cloud GPU with zero local install.
           </p>
           <ul class="space-y-1.5 text-xs sm:text-sm text-[#CBD5E1] pt-1">
             <li class="flex items-center gap-2">
               <span class="w-1.5 h-1.5 rounded-full bg-[#38BDF8] shrink-0" aria-hidden="true"></span>
-              <span>No Python or GPU needed locally</span>
+              <span>Free cloud GPU in your browser</span>
             </li>
             <li class="flex items-center gap-2">
               <span class="w-1.5 h-1.5 rounded-full bg-[#38BDF8] shrink-0" aria-hidden="true"></span>
@@ -78,7 +129,7 @@ const hasDirectDesktopDownloads = Boolean(windowsReleaseUrl);
           href="https://colab.research.google.com/github/cpuguy96/StepCOVNet/blob/master/notebooks/generate_charts_colab.ipynb"
           target="_blank"
           rel="noopener noreferrer"
-          class="btn-accent block w-full text-center py-3 sm:py-2.5 rounded-xl text-sm font-semibold"
+          class="block w-full text-center py-3 sm:py-2.5 rounded-xl bg-white/[0.05] border border-white/[0.14] text-[#F8FAFC] hover:bg-white/[0.1] hover:border-[#38BDF8]/60 text-sm font-semibold transition"
         >
           Open in Google Colab
         </a>
@@ -128,102 +179,6 @@ const hasDirectDesktopDownloads = Boolean(windowsReleaseUrl);
       </div>
     </section>
 
-    <!-- Portable Desktop App (direct zip buttons activate when PUBLIC_DESKTOP_RELEASE_BASE_URL or PUBLIC_WINDOWS_RELEASE_URL is set) -->
-    <section>
-      <div class="sc-card rounded-2xl p-6 flex flex-col lg:flex-row lg:items-center justify-between gap-6">
-        <div class="space-y-2.5 max-w-xl">
-          <div class="flex items-center gap-3">
-            <span class="w-8 h-8 rounded-lg bg-white/[0.04] border border-white/[0.1] flex items-center justify-center shrink-0">
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#CBD5E1" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <rect x="2" y="3" width="20" height="14" rx="2" />
-                <line x1="8" y1="21" x2="16" y2="21" />
-                <line x1="12" y1="17" x2="12" y2="21" />
-              </svg>
-            </span>
-            <h2 class="sc-display text-lg font-bold tracking-[-0.015em] text-[#F8FAFC]">
-              Portable Desktop App
-            </h2>
-          </div>
-          <p class="text-sm text-[#94A3B8] leading-relaxed">
-            Self-contained desktop folder for Windows, macOS (Apple Silicon), and Linux. First launch installs an isolated local runtime with automatic NVIDIA CUDA or Apple Silicon GPU acceleration and runs offline afterwards.
-          </p>
-          <ul class="flex flex-wrap items-center gap-x-3 gap-y-1.5 pt-0.5 text-xs sm:text-sm text-[#CBD5E1]">
-            <li>Windows, macOS, and Linux</li>
-            <li class="sm:border-l sm:border-white/[0.12] sm:pl-3">
-              Automatic GPU setup
-            </li>
-            <li class="sm:border-l sm:border-white/[0.12] sm:pl-3">
-              Unlimited offline songs
-            </li>
-          </ul>
-        </div>
-
-        <div class="shrink-0 flex flex-col items-stretch sm:items-end gap-2.5">
-          {hasDirectDesktopDownloads ? (
-            <>
-              <div class="flex flex-wrap items-center gap-2.5">
-                <a
-                  href={windowsReleaseUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  class="btn-accent px-5 py-2.5 rounded-xl text-sm font-semibold inline-flex items-center justify-center gap-2 w-full sm:w-auto"
-                >
-                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                    <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
-                    <polyline points="7 10 12 15 17 10" />
-                    <line x1="12" y1="15" x2="12" y2="3" />
-                  </svg>
-                  <span>Windows</span>
-                </a>
-                {macosReleaseUrl && (
-                  <a
-                    href={macosReleaseUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    class="px-4 py-2.5 rounded-xl bg-white/[0.05] border border-white/[0.12] hover:bg-white/[0.1] hover:border-white/25 transition text-sm font-medium text-[#F8FAFC] inline-flex items-center justify-center w-full sm:w-auto"
-                  >
-                    macOS (Apple Silicon)
-                  </a>
-                )}
-                {linuxReleaseUrl && (
-                  <a
-                    href={linuxReleaseUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    class="px-4 py-2.5 rounded-xl bg-white/[0.05] border border-white/[0.12] hover:bg-white/[0.1] hover:border-white/25 transition text-sm font-medium text-[#F8FAFC] inline-flex items-center justify-center w-full sm:w-auto"
-                  >
-                    Linux
-                  </a>
-                )}
-              </div>
-              <a
-                href={releasesPageUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                class="text-xs text-[#94A3B8] hover:text-[#F8FAFC] transition"
-              >
-                Nightly builds and checksums on GitHub Releases
-              </a>
-            </>
-          ) : (
-            <a
-              href={releasesPageUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              class="btn-accent px-6 py-3 rounded-xl text-sm font-semibold inline-flex items-center justify-center gap-2 w-full sm:w-auto"
-            >
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
-                <polyline points="7 10 12 15 17 10" />
-                <line x1="12" y1="15" x2="12" y2="3" />
-              </svg>
-              <span>Download from GitHub Releases</span>
-            </a>
-          )}
-        </div>
-      </div>
-    </section>
-
     <!-- Where Generated Charts Go -->
     <section class="border-t border-white/[0.08] pt-6 text-sm text-[#94A3B8] leading-relaxed">
       <p>
@@ -252,5 +207,57 @@ const hasDirectDesktopDownloads = Boolean(windowsReleaseUrl);
         }, 2000);
       }
     });
+
+    // Gently promote the visitor's detected OS to the primary direct download button
+    const primaryLink = document.getElementById("desktop-primary-dl") as HTMLAnchorElement | null;
+    const primaryLabel = document.getElementById("desktop-primary-label");
+    const alt1 = document.getElementById("desktop-alt-1") as HTMLAnchorElement | null;
+    const alt2 = document.getElementById("desktop-alt-2") as HTMLAnchorElement | null;
+
+    if (primaryLink && primaryLabel && alt1 && alt2) {
+      const ua = navigator.userAgent || "";
+      const isMac = /Macintosh|Mac OS X/i.test(ua) && !/iPhone|iPad|iPod/i.test(ua);
+      const isLinux = /Linux/i.test(ua) && !/Android/i.test(ua);
+
+      const targets = {
+        windows: {
+          href: "/api/download/windows",
+          download: "StepCOVNet-Portable-windows-x64.zip",
+          primaryText: "Download for Windows",
+          altText: "Windows (x64)",
+        },
+        macos: {
+          href: "/api/download/macos",
+          download: "StepCOVNet-Portable-macos-arm64.zip",
+          primaryText: "Download for macOS",
+          altText: "macOS (Apple Silicon)",
+        },
+        linux: {
+          href: "/api/download/linux",
+          download: "StepCOVNet-Portable-linux-x64.zip",
+          primaryText: "Download for Linux",
+          altText: "Linux (x64)",
+        },
+      } as const;
+
+      const order: Array<keyof typeof targets> = isMac
+        ? ["macos", "windows", "linux"]
+        : isLinux
+          ? ["linux", "windows", "macos"]
+          : ["windows", "macos", "linux"];
+
+      const [first, second, third] = order.map((k) => targets[k]);
+      primaryLink.href = first.href;
+      primaryLink.download = first.download;
+      primaryLabel.textContent = first.primaryText;
+
+      alt1.href = second.href;
+      alt1.download = second.download;
+      alt1.textContent = second.altText;
+
+      alt2.href = third.href;
+      alt2.download = third.download;
+      alt2.textContent = third.altText;
+    }
   </script>
 </BaseLayout>

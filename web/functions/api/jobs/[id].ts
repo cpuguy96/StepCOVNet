@@ -37,7 +37,7 @@ export const onRequestGet: PagesFunction<JobPollEnv> = async (context) => {
     return jsonResponse({ error: "Online song upload is coming soon." }, 503);
   }
 
-  if (!env.MODAL_INGRESS_URL || !env.MODAL_API_SECRET) {
+  if (!env.MODAL_INGRESS_URL || !env.MODAL_API_SECRET || !env.RATE_LIMIT_KV) {
     return jsonResponse(
       { error: "Live generation backend is not configured yet." },
       503,
