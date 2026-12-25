@@ -95,6 +95,7 @@ jobs:
               tools/release/windows_msix_manifest.py \
               tools/release/windows_signing.py \
               tools/release/unix_installers.py \
+              tools/release/linux_appimage_runtime.py \
               tools/release/release_notes.py \
               scripts/build_portable_bundle.py \
               .github/workflows/release-desktop.yml; then
@@ -116,7 +117,7 @@ jobs:
           echo "should_build=true" >> "$GITHUB_OUTPUT"
 
   build-portable:
-    name: Build Windows .exe, Linux .AppImage, and portable bundles
+    name: Build Windows .exe and portable bundles
     needs: plan
     if: needs.plan.outputs.should_build == 'true'
     runs-on: ubuntu-latest
@@ -155,17 +156,13 @@ jobs:
           npm --prefix web run build:desktop
           test -f src/stepcovnet/desktop/ui_dist/index.html
 
-      - name: Install native packaging tools (NSIS, osslsigncode, appimagetool)
+      - name: Install native packaging tools (NSIS, osslsigncode)
         run: |
           set -euo pipefail
           sudo apt-get update -qq
           sudo apt-get install -y -qq nsis osslsigncode
-          curl -fLsS --retry 3 \
-            -o "${RUNNER_TEMP}/appimagetool" \
-            https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
-          chmod +x "${RUNNER_TEMP}/appimagetool"
 
-      - name: Build pure-Python wheel, portable bundles, and Linux .AppImage
+      - name: Build pure-Python wheel and portable bundles
         env:
           UV_VER: ${{ inputs.uv_version || '0.11.26' }}
           DEFAULT_PRESET: ${{ inputs.default_preset || 'fast' }}
@@ -227,25 +224,6 @@ jobs:
               --keep-staging
           done
 
-          read_manifest_field() {
-            python3 -c "import json, pathlib, sys; sys.stdout.write(str(json.loads(pathlib.Path(sys.argv[1]).read_text(encoding='utf-8'))[sys.argv[2]]))" "$1" "$2"
-          }
-
-          lin_stages=(dist/StepCOVNet-Portable-*-linux-x64)
-          test "${#lin_stages[@]}" -eq 1 && test -d "${lin_stages[0]}"
-
-          lin_manifest="${lin_stages[0]}/app/bundle_manifest.json"
-          python3 -m tools.release.unix_installers \
-            --platform linux-x64 \
-            --staging-dir "${lin_stages[0]}" \
-            --output-dir dist \
-            --version "$(read_manifest_field "$lin_manifest" version)" \
-            --wheel-filename "$(read_manifest_field "$lin_manifest" wheel_filename)" \
-            --python-version "$(read_manifest_field "$lin_manifest" python_version)" \
-            --stamp-id "$(read_manifest_field "$lin_manifest" stamp_id)" \
-            --icon-png resources/icon.png \
-            --tool-bin "${RUNNER_TEMP}/appimagetool"
-
       - name: Build Windows Setup installer (.exe) and MSIX launcher stub
         env:
           WINDOWS_SIGN_CERT_B64: ${{ secrets.WINDOWS_SIGN_CERT_B64 }}
@@ -300,12 +278,12 @@ jobs:
           cleanup_sign_cert
           trap - EXIT
 
-      - name: Smoke-test Windows .exe, Linux .AppImage, and all portable bundles
+      - name: Smoke-test Windows .exe and all portable bundles
         run: |
           set -euo pipefail
           shopt -s nullglob
           python3 - <<'PY'
-          import hashlib, json, pathlib, stat, subprocess, zipfile
+          import hashlib, json, pathlib, subprocess, zipfile
           from tools.release import unix_installers, windows_installer
 
           dist = pathlib.Path("dist")
@@ -359,15 +337,6 @@ jobs:
           assert exe.read_bytes()[:2] == b"MZ"
           verify_sha(exe, ".exe.sha256")
           print(f"Windows .exe OK: {exe.name} ({exe.stat().st_size / (1024*1024):.2f} MiB)")
-
-          appimages = sorted(dist.glob("StepCOVNet-*-linux-x64.AppImage"))
-          assert len(appimages) == 1, f"Expected 1 Linux .AppImage, got {appimages}"
-          appimg = appimages[0]
-          assert 5 * 1024 * 1024 < appimg.stat().st_size < 60 * 1024 * 1024
-          assert appimg.read_bytes()[:4] == b"\x7fELF"
-          assert bool(appimg.stat().st_mode & stat.S_IXUSR)
-          verify_sha(appimg, ".AppImage.sha256")
-          print(f"Linux .AppImage OK: {appimg.name} ({appimg.stat().st_size / (1024*1024):.2f} MiB)")
 
           for plat in ("windows-x64", "macos-arm64", "linux-x64"):
               zips = sorted(dist.glob(f"StepCOVNet-Portable-*-{plat}.zip"))
@@ -430,15 +399,13 @@ jobs:
             fi
           done
 
-      - name: Upload Windows .exe, Linux .AppImage, and portable bundle artifacts
+      - name: Upload Windows .exe and portable bundle artifacts
         uses: actions/upload-artifact@v7
         with:
           name: portable-bundles
           path: |
             dist/StepCOVNet-Setup-*.exe
             dist/StepCOVNet-Setup-*.exe.sha256
-            dist/StepCOVNet-*-linux-x64.AppImage
-            dist/StepCOVNet-*-linux-x64.AppImage.sha256
             dist/StepCOVNet-Portable-*.zip
             dist/StepCOVNet-Portable-*.zip.sha256
 
@@ -614,9 +581,222 @@ jobs:
             dist/StepCOVNet-*-macos-arm64.dmg
             dist/StepCOVNet-*-macos-arm64.dmg.sha256
 
+  build-linux-appimage:
+    name: Build & offline-test self-contained Linux .AppImage (Ubuntu 22.04)
+    needs: [plan, build-portable]
+    if: needs.plan.outputs.should_build == 'true'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up Python 3.13
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+
+      - name: Download Linux portable bundle
+        uses: actions/download-artifact@v8
+        with:
+          name: portable-bundles
+          path: raw-assets
+
+      - name: Install Ubuntu 22.04 AppImage, Qt/X11, AppStream, and Xvfb tools
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq \
+            appstream \
+            desktop-file-utils \
+            icewm \
+            imagemagick \
+            libegl1 \
+            libfuse2 \
+            libgbm1 \
+            libgl1-mesa-dri \
+            libnspr4 \
+            libnss3 \
+            libxcb-cursor0 \
+            libxcb-icccm4 \
+            libxcb-image0 \
+            libxcb-keysyms1 \
+            libxcb-render-util0 \
+            libxcb-shape0 \
+            libxcb-xinerama0 \
+            libxcb-xkb1 \
+            libxcomposite1 \
+            libxdamage1 \
+            libxkbcommon-x11-0 \
+            libxkbcommon0 \
+            libxkbfile1 \
+            libxrandr2 \
+            libxtst6 \
+            tesseract-ocr \
+            tesseract-ocr-eng \
+            x11-utils \
+            xdotool \
+            xvfb
+          curl -fLsS --retry 3 \
+            -o "${RUNNER_TEMP}/appimagetool" \
+            https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
+          chmod +x "${RUNNER_TEMP}/appimagetool"
+
+      - name: Build self-contained Linux .AppImage and validate offline under Xvfb
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          zips=(raw-assets/StepCOVNet-Portable-*-linux-x64.zip)
+          if [[ ${#zips[@]} -ne 1 ]]; then
+            echo "Expected 1 Linux portable zip, found ${#zips[@]}" >&2
+            exit 1
+          fi
+          mkdir -p linux-unpack dist
+          unzip -q "${zips[0]}" -d linux-unpack
+          lin_stages=(linux-unpack/StepCOVNet-Portable-*-linux-x64)
+          test "${#lin_stages[@]}" -eq 1 && test -d "${lin_stages[0]}"
+          lin_manifest="${lin_stages[0]}/app/bundle_manifest.json"
+          read_manifest_field() {
+            python3 -c "import json, pathlib, sys; sys.stdout.write(str(json.loads(pathlib.Path(sys.argv[1]).read_text(encoding='utf-8'))[sys.argv[2]]))" "$1" "$2"
+          }
+
+          python3 -m tools.release.unix_installers \
+            --platform linux-x64 \
+            --staging-dir "${lin_stages[0]}" \
+            --output-dir dist \
+            --version "$(read_manifest_field "$lin_manifest" version)" \
+            --wheel-filename "$(read_manifest_field "$lin_manifest" wheel_filename)" \
+            --python-version "$(read_manifest_field "$lin_manifest" python_version)" \
+            --stamp-id "$(read_manifest_field "$lin_manifest" stamp_id)" \
+            --icon-png resources/icon.png \
+            --tool-bin "${RUNNER_TEMP}/appimagetool" \
+            --bundle-runtime
+
+          appimages=(dist/StepCOVNet-*-x86_64.AppImage)
+          test "${#appimages[@]}" -eq 1
+          appimg="$(readlink -f "${appimages[0]}")"
+
+          python3 - "$appimg" <<'PY'
+          import hashlib, pathlib, stat, sys
+          img = pathlib.Path(sys.argv[1])
+          size = img.stat().st_size
+          assert 50 * 1024 * 1024 < size < 1024 * 1024 * 1024, f"Unexpected AppImage size: {size}"
+          assert img.read_bytes()[:4] == b"\x7fELF", "Missing ELF header"
+          assert bool(img.stat().st_mode & stat.S_IXUSR), "AppImage not executable"
+          sha_path = img.with_suffix(".AppImage.sha256")
+          expected = sha_path.read_text(encoding="utf-8").strip().split()[0].lower()
+          assert hashlib.sha256(img.read_bytes()).hexdigest() == expected
+          print(f"Linux .AppImage artifact OK: {img.name} ({size / (1024*1024):.2f} MiB)")
+          PY
+
+          # Extract & validate desktop entry, AppStream metadata, bundled libs, and CLI --check.
+          check_dir="$(mktemp -d)"
+          check_data="$(mktemp -d)"
+          gui_data="$(mktemp -d)"
+          cleanup_smoke() {
+            sudo ip netns del appimage_offline 2>/dev/null || true
+            rm -rf "$check_dir" "$check_data" "$gui_data"
+          }
+          trap cleanup_smoke EXIT
+
+          (cd "$check_dir" && APPIMAGE_EXTRACT_AND_RUN=1 "$appimg" --appimage-extract >/dev/null)
+          desktop-file-validate "$check_dir/squashfs-root/stepcovnet.desktop"
+          appstreamcli validate-tree "$check_dir/squashfs-root"
+          test -x "$check_dir/squashfs-root/usr/python/bin/python3"
+          test -f "$check_dir/squashfs-root/usr/lib/libxcb-cursor.so.0"
+          for forbidden in libc.so.6 libGL.so.1 libEGL.so.1 libgbm.so.1 libdbus-1.so.3 libglib-2.0.so.0 libnss3.so; do
+            if [[ -e "$check_dir/squashfs-root/usr/lib/$forbidden" ]]; then
+              echo "Forbidden host library bundled in usr/lib: $forbidden" >&2
+              exit 1
+            fi
+          done
+
+          APPIMAGE_EXTRACT_AND_RUN=1 STEPCOVNET_APP_ROOT="$check_data" \
+            "$appimg" --check | tee "$check_dir/check.out"
+          grep -q "PyTorch" "$check_dir/check.out"
+
+          # Mirror AppImageHub: offline network namespace (loopback only) + 800x600 Xvfb window render on fresh data dir.
+          sudo ip netns add appimage_offline
+          sudo ip netns exec appimage_offline ip link set lo up
+          sudo ip netns exec appimage_offline sudo -u "$USER" \
+            env HOME="$HOME" APPIMG="$appimg" CHECK_DIR="$check_dir" SMOKE_DATA="$gui_data" \
+            bash -euo pipefail <<'OFFLINE_SMOKE'
+          Xvfb :99 -screen 0 800x600x24 >/dev/null 2>&1 &
+          XVFB_PID=$!
+          sleep 1
+          DISPLAY=:99 icewm >/dev/null 2>&1 &
+          ICEWM_PID=$!
+          sleep 1
+          APP_PID=""
+          cleanup_inner() {
+            if [[ -n "$APP_PID" ]]; then
+              kill -- -"$APP_PID" 2>/dev/null || kill "$APP_PID" 2>/dev/null || true
+              sleep 1
+              kill -9 -- -"$APP_PID" 2>/dev/null || kill -9 "$APP_PID" 2>/dev/null || true
+            fi
+            kill "$ICEWM_PID" "$XVFB_PID" 2>/dev/null || true
+          }
+          trap cleanup_inner EXIT
+
+          gui_log="$CHECK_DIR/gui.log"
+          setsid env DISPLAY=:99 APPIMAGE_EXTRACT_AND_RUN=1 \
+            STEPCOVNET_APP_ROOT="$SMOKE_DATA" \
+            STEPCOVNET_WEIGHTS_BASE_URL=off \
+            HF_HUB_OFFLINE=1 \
+            TRANSFORMERS_OFFLINE=1 \
+            "$APPIMG" >"$gui_log" 2>&1 &
+          APP_PID=$!
+
+          win_id=""
+          for _ in $(seq 1 30); do
+            if ! kill -0 "$APP_PID" 2>/dev/null; then
+              echo "ERROR: AppImage exited early during offline GUI smoke test" >&2
+              cat "$gui_log" >&2 || true
+              exit 1
+            fi
+            win_id="$(DISPLAY=:99 xdotool search --onlyvisible --name 'StepCOVNet' 2>/dev/null | head -n 1 || true)"
+            if [[ -n "$win_id" ]]; then
+              break
+            fi
+            sleep 1
+          done
+          if [[ -z "$win_id" ]]; then
+            echo "ERROR: No visible StepCOVNet window appeared within 30s offline" >&2
+            DISPLAY=:99 xwininfo -tree -root >&2 || true
+            cat "$gui_log" >&2 || true
+            exit 1
+          fi
+          sleep 3
+          shot="$CHECK_DIR/screenshot.png"
+          DISPLAY=:99 import -window root "$shot"
+          ocr_text="$(convert "$shot" -resize 200% -colorspace Gray png:- | OMP_THREAD_LIMIT=1 tesseract stdin stdout -l eng --psm 11 2>/dev/null | tr -s '[:space:]' ' ')"
+          echo "Offline GUI screenshot OCR: $ocr_text"
+          word_count="$(echo "$ocr_text" | tr 'A-Z' 'a-z' | tr -cs 'a-z' '\n' | awk 'length($0) >= 3' | wc -l)"
+          echo "Detected OCR word count: $word_count"
+          if [[ "$word_count" -lt 5 ]]; then
+            echo "ERROR: Rendered AppImage window appears blank (only $word_count OCR words)" >&2
+            cat "$gui_log" >&2 || true
+            exit 1
+          fi
+          if echo "$ocr_text" | grep -qiE 'traceback|exception|segmentation fault|not installed|failed to|could not'; then
+            echo "ERROR: Rendered AppImage screenshot contains error text: $ocr_text" >&2
+            exit 1
+          fi
+          echo "Linux self-contained .AppImage offline Xvfb GUI test PASSED!"
+          OFFLINE_SMOKE
+
+      - name: Upload Linux .AppImage artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: linux-appimage
+          path: |
+            dist/StepCOVNet-*-x86_64.AppImage
+            dist/StepCOVNet-*-x86_64.AppImage.sha256
+
   publish-release:
     name: Publish ${{ needs.plan.outputs.channel }} GitHub Release
-    needs: [plan, build-portable, build-macos-dmg, build-windows-msix]
+    needs: [plan, build-portable, build-macos-dmg, build-windows-msix, build-linux-appimage]
     if: needs.plan.outputs.should_build == 'true' && needs.plan.outputs.channel != 'none'
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -632,7 +812,7 @@ jobs:
         with:
           python-version: "3.13"
 
-      - name: Download Windows, Linux, and portable desktop artifacts
+      - name: Download Windows and portable desktop artifacts
         uses: actions/download-artifact@v8
         with:
           name: portable-bundles
@@ -648,6 +828,12 @@ jobs:
         uses: actions/download-artifact@v8
         with:
           name: windows-msix
+          path: raw-assets
+
+      - name: Download Linux .AppImage artifact
+        uses: actions/download-artifact@v8
+        with:
+          name: linux-appimage
           path: raw-assets
 
       - name: Prepare channel release assets
@@ -689,8 +875,8 @@ jobs:
               ".dmg.sha256",
           )
           stage_asset(
-              "StepCOVNet-*-linux-x64.AppImage",
-              f"StepCOVNet{suffix}-linux-x64.AppImage",
+              "StepCOVNet-*-x86_64.AppImage",
+              f"StepCOVNet{suffix}-x86_64.AppImage",
               ".AppImage.sha256",
           )
           for plat in ("windows-x64", "macos-arm64", "linux-x64"):
@@ -727,15 +913,21 @@ jobs:
           if [[ "$CHANNEL" == "nightly" ]]; then
             rel_tag="nightly"
             title="v${version}-nightly"
+            suffix="-nightly"
             channel_flags=(--prerelease --latest=false)
           else
             rel_tag="stable"
             title="v${version}"
+            suffix=""
             channel_flags=(--prerelease=false --latest)
           fi
 
           if gh release view "$rel_tag" >/dev/null 2>&1; then
             gh release upload "$rel_tag" release-assets/* --clobber
+            # Remove legacy *-linux-x64.AppImage assets so each release exposes a single x86_64 AppImage.
+            for legacy in "StepCOVNet${suffix}-linux-x64.AppImage" "StepCOVNet${suffix}-linux-x64.AppImage.sha256"; do
+              gh release delete-asset "$rel_tag" "$legacy" --yes 2>/dev/null || true
+            done
             gh release edit "$rel_tag" \
               --title "$title" \
               --notes-file release-notes.md \

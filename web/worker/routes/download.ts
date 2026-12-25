@@ -21,6 +21,7 @@ interface AssetVariant {
 interface PlatformSpec {
   readonly bundleId: string;
   readonly primary: AssetVariant;
+  readonly legacyPrimary?: AssetVariant;
   readonly msix?: AssetVariant;
   readonly portableZip?: AssetVariant;
 }
@@ -68,6 +69,11 @@ const PLATFORMS = new Map<string, PlatformSpec>([
     {
       bundleId: "linux-x64",
       primary: {
+        stableAsset: "StepCOVNet-x86_64.AppImage",
+        nightlyAsset: "StepCOVNet-nightly-x86_64.AppImage",
+        contentType: MIME_APPIMAGE,
+      },
+      legacyPrimary: {
         stableAsset: "StepCOVNet-linux-x64.AppImage",
         nightlyAsset: "StepCOVNet-nightly-linux-x64.AppImage",
         contentType: MIME_APPIMAGE,
@@ -191,13 +197,24 @@ function buildCandidates(
   if (formatParam === "exe") {
     return primary;
   }
+  // Keep requested channel preferred over fallback channel when checking legacy filenames.
+  const orderedPrimary: DownloadCandidate[] = spec.legacyPrimary
+    ? (() => {
+        const legacy = buildVariantCandidates(
+          repo,
+          spec.legacyPrimary,
+          channelParam,
+        );
+        return [primary[0], legacy[0], primary[1], legacy[1]];
+      })()
+    : primary;
   if (spec.portableZip) {
     return [
-      ...primary,
+      ...orderedPrimary,
       ...buildVariantCandidates(repo, spec.portableZip, channelParam),
     ];
   }
-  return primary;
+  return orderedPrimary;
 }
 
 export async function handleDownload(

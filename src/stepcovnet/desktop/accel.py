@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import collections.abc
+import json
 import os
 import pathlib
 import queue
@@ -101,20 +102,37 @@ def resolve_portable_uv_bin(app_root: pathlib.Path) -> pathlib.Path | None:
     return pathlib.Path(on_path).resolve() if on_path else None
 
 
-def is_portable_runtime(app_root: pathlib.Path) -> bool:
-    """Return ``True`` when running inside a portable bundle layout under ``app_root``.
+def resolve_bundled_python_bin() -> pathlib.Path | None:
+    """Locate a read-only bundled AppImage Python interpreter when present.
 
-    Checks for ``app/requirements-desktop.txt`` and a local ``.venv`` directory.
+    Returns:
+        Resolved path to ``$STEPCOVNET_BUNDLE_ROOT/usr/python/bin/python3``, or
+        ``None`` when not running from a self-contained AppImage bundle.
+    """
+    bundle_root = os.environ.get("STEPCOVNET_BUNDLE_ROOT", "").strip()
+    if not bundle_root:
+        return None
+    cand = pathlib.Path(bundle_root) / "usr" / "python" / "bin" / "python3"
+    return cand.resolve() if cand.is_file() else None
+
+
+def is_portable_runtime(app_root: pathlib.Path) -> bool:
+    """Return ``True`` when running inside a portable bundle or self-contained AppImage.
+
+    Checks for ``app/requirements-desktop.txt`` paired with either a writable
+    ``.venv`` directory or a bundled AppImage Python interpreter.
 
     Args:
         app_root: Candidate portable installation root directory.
 
     Returns:
-        ``True`` if portable runtime metadata and ``.venv`` exist under ``app_root``.
+        ``True`` if portable runtime metadata and a manageable Python runtime exist.
     """
     req_file = app_root / "app" / "requirements-desktop.txt"
     venv_dir = app_root / ".venv"
-    return req_file.is_file() and venv_dir.is_dir()
+    return req_file.is_file() and (
+        venv_dir.is_dir() or resolve_bundled_python_bin() is not None
+    )
 
 
 def get_acceleration_capabilities(
@@ -143,6 +161,61 @@ def get_acceleration_capabilities(
         ),
         "can_switch_to_cpu": bool(cuda_available and portable_ok),
     }
+
+
+def _load_bundle_manifest(app_root: pathlib.Path) -> dict[str, typing.Any]:
+    """Read ``app/bundle_manifest.json`` under ``app_root`` safely."""
+    manifest_path = app_root / "app" / "bundle_manifest.json"
+    if not manifest_path.is_file():
+        return {}
+    try:
+        payload = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return payload if isinstance(payload, dict) else {}
+
+
+def _write_portable_stamp(
+    app_root: pathlib.Path, stamp_id: str, uv_backend: str
+) -> bool:
+    """Write ``<stamp_id>_<uv_backend>`` into ``.venv/.stepcovnet-stamp``."""
+    clean_backend = str(uv_backend or "").strip()
+    clean_stamp = str(stamp_id or "").strip()
+    if not clean_stamp or not _SAFE_STAMP_BACKEND_RE.fullmatch(clean_backend):
+        return False
+    stamp_path = app_root / ".venv" / ".stepcovnet-stamp"
+    try:
+        stamp_path.parent.mkdir(parents=True, exist_ok=True)
+        stamp_path.write_text(f"{clean_stamp}_{clean_backend}\n", encoding="ascii")
+        return True
+    except OSError:
+        return False
+
+
+def _read_portable_stamp(app_root: pathlib.Path) -> str:
+    """Return raw trimmed contents of ``.venv/.stepcovnet-stamp``, or ``""``."""
+    stamp_path = app_root / ".venv" / ".stepcovnet-stamp"
+    if not stamp_path.is_file():
+        return ""
+    try:
+        return stamp_path.read_text(encoding="utf-8").strip()
+    except OSError:
+        return ""
+
+
+def _needs_fresh_overlay_venv(
+    app_root: pathlib.Path,
+    *,
+    venv_py: pathlib.Path,
+    manifest_stamp_id: str,
+) -> bool:
+    """Return ``True`` when the AppImage GPU overlay ``.venv`` must be rebuilt."""
+    if not venv_py.is_file():
+        return True
+    if not manifest_stamp_id:
+        return False
+    current = _read_portable_stamp(app_root)
+    return not current.startswith(f"{manifest_stamp_id}_")
 
 
 def update_portable_stamp_backend(app_root: pathlib.Path, uv_backend: str) -> bool:
@@ -399,6 +472,22 @@ class TorchBackendManager:
         timer.daemon = True
         timer.start()
 
+    def _run_uv_step(self, cmd: list[str], *, cwd: pathlib.Path) -> None:
+        proc = subprocess_utils.run_hidden(
+            cmd,
+            cwd=str(cwd),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=_UV_REINSTALL_TIMEOUT_SEC,
+            check=False,
+        )
+        if proc.returncode != 0:
+            detail = (proc.stderr or proc.stdout or "").strip().splitlines()
+            tail = detail[-1] if detail else f"exit code {proc.returncode}"
+            raise RuntimeError(f"PyTorch update failed: {tail}")
+
     def _run_posix_switch(
         self,
         op_id: str,
@@ -408,37 +497,108 @@ class TorchBackendManager:
         backend_label: str,
     ) -> None:
         req_path = root / "app" / "requirements-desktop.txt"
-        cmd = [
-            str(uv_bin),
-            "pip",
-            "install",
-            "--python",
-            sys.executable,
-            "--reinstall-package",
-            "torch",
-            "--reinstall-package",
-            "torchaudio",
-            "--torch-backend",
-            uv_backend,
-            "-r",
-            str(req_path),
-        ]
+        bundled_py = resolve_bundled_python_bin()
+        venv_dir = root / ".venv"
+        venv_py = venv_dir / "bin" / "python"
         try:
-            proc = subprocess_utils.run_hidden(
-                cmd,
-                cwd=str(root),
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                timeout=_UV_REINSTALL_TIMEOUT_SEC,
-                check=False,
-            )
-            if proc.returncode != 0:
-                detail = (proc.stderr or proc.stdout or "").strip().splitlines()
-                tail = detail[-1] if detail else f"exit code {proc.returncode}"
-                raise RuntimeError(f"PyTorch update failed: {tail}")
-            update_portable_stamp_backend(root, uv_backend)
+            if backend_label == "cpu" and bundled_py is not None:
+                # AppRun falls back to the bundled CPU runtime when the overlay
+                # stamp is set to cpu or absent, avoiding redundant downloads.
+                manifest = _load_bundle_manifest(root)
+                stamp_id = str(manifest.get("stamp_id", "")).strip()
+                if stamp_id and venv_dir.is_dir():
+                    if not _write_portable_stamp(root, stamp_id, "cpu"):
+                        raise RuntimeError(
+                            "Failed to update portable runtime stamp for CPU switch."
+                        )
+                elif not update_portable_stamp_backend(root, "cpu"):
+                    stamp_file = venv_dir / ".stepcovnet-stamp"
+                    if stamp_file.is_file():
+                        stamp_file.unlink()
+            elif bundled_py is not None and _needs_fresh_overlay_venv(
+                root,
+                venv_py=venv_py,
+                manifest_stamp_id=str(
+                    _load_bundle_manifest(root).get("stamp_id", "")
+                ).strip(),
+            ):
+                # First-time CUDA opt-in or post-upgrade AppImage refresh: install a
+                # persistent Python under cache/uv_python so the overlay .venv never
+                # symlinks into an ephemeral /tmp/.mount_* AppImage path and always
+                # carries the current wheel + stamp_id.
+                manifest = _load_bundle_manifest(root)
+                py_ver = str(manifest.get("python_version", "3.13")).strip() or "3.13"
+                wheel_name = str(manifest.get("wheel_filename", "")).strip()
+                stamp_id = str(manifest.get("stamp_id", "")).strip()
+                self._run_uv_step(
+                    [str(uv_bin), "python", "install", py_ver],
+                    cwd=root,
+                )
+                self._run_uv_step(
+                    [
+                        str(uv_bin),
+                        "venv",
+                        str(venv_dir),
+                        "--python",
+                        py_ver,
+                        "--clear",
+                    ],
+                    cwd=root,
+                )
+                self._run_uv_step(
+                    [
+                        str(uv_bin),
+                        "pip",
+                        "install",
+                        "--python",
+                        str(venv_py),
+                        "--torch-backend",
+                        uv_backend,
+                        "-r",
+                        str(req_path),
+                    ],
+                    cwd=root,
+                )
+                wheel_path = root / "app" / wheel_name if wheel_name else None
+                if wheel_path is not None and wheel_path.is_file():
+                    self._run_uv_step(
+                        [
+                            str(uv_bin),
+                            "pip",
+                            "install",
+                            "--python",
+                            str(venv_py),
+                            "--no-deps",
+                            "--force-reinstall",
+                            str(wheel_path),
+                        ],
+                        cwd=root,
+                    )
+                if stamp_id:
+                    _write_portable_stamp(root, stamp_id, uv_backend)
+                else:
+                    _write_portable_stamp(root, f"overlay_py{py_ver}", uv_backend)
+            else:
+                target_py = str(venv_py) if venv_py.is_file() else sys.executable
+                self._run_uv_step(
+                    [
+                        str(uv_bin),
+                        "pip",
+                        "install",
+                        "--python",
+                        target_py,
+                        "--reinstall-package",
+                        "torch",
+                        "--reinstall-package",
+                        "torchaudio",
+                        "--torch-backend",
+                        uv_backend,
+                        "-r",
+                        str(req_path),
+                    ],
+                    cwd=root,
+                )
+                update_portable_stamp_backend(root, uv_backend)
             self._finish_op(
                 op_id,
                 status="done",
@@ -465,6 +625,7 @@ __all__ = [
     "get_acceleration_capabilities",
     "is_portable_runtime",
     "reset_nvidia_gpu_cache",
+    "resolve_bundled_python_bin",
     "resolve_portable_uv_bin",
     "update_portable_stamp_backend",
 ]

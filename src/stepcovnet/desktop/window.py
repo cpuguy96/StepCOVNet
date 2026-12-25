@@ -434,6 +434,67 @@ def _dispatch_dropped_files(window: typing.Any, payload: dict[str, list[str]]) -
         window.evaluate_js(script)
 
 
+def compute_initial_window_bounds(
+    width: int,
+    height: int,
+    *,
+    min_size: tuple[int, int] = MIN_WINDOW_SIZE,
+    screen_size: tuple[int, int] | None = None,
+) -> tuple[int, int, tuple[int, int]]:
+    """Clamp initial window size and minimum bounds to fit compact displays.
+
+    Keeps full desktop defaults on standard monitors while preventing clipping
+    on compact Linux displays (e.g. 800x600 Xvfb or handheld screens).
+
+    Args:
+        width: Desired initial window width in pixels.
+        height: Desired initial window height in pixels.
+        min_size: Desired ``(min_width, min_height)`` constraint.
+        screen_size: Optional ``(screen_width, screen_height)`` of the primary display.
+
+    Returns:
+        Tuple ``(fit_width, fit_height, (fit_min_width, fit_min_height))``.
+    """
+    fit_w = max(320, int(width))
+    fit_h = max(240, int(height))
+    min_w, min_h = max(320, int(min_size[0])), max(240, int(min_size[1]))
+    if screen_size is not None:
+        sw, sh = int(screen_size[0]), int(screen_size[1])
+        if sw > 0 and sh > 0:
+            max_w = max(320, sw - 4)
+            max_h = max(240, sh - 30)
+            fit_w = min(fit_w, max_w)
+            fit_h = min(fit_h, max_h)
+            min_w = min(min_w, fit_w)
+            min_h = min(min_h, fit_h)
+    return (fit_w, fit_h, (min_w, min_h))
+
+
+def _detect_primary_screen_size(webview_mod: typing.Any) -> tuple[int, int] | None:
+    """Read primary display dimensions from ``pywebview.screens`` on Linux when available."""
+    if not sys.platform.startswith("linux"):
+        return None
+    try:
+        screens = getattr(webview_mod, "screens", None)
+    except Exception:  # noqa: BLE001
+        return None
+    if not isinstance(screens, (list, tuple)) or not screens:
+        return None
+    primary = screens[0]
+    sw = getattr(primary, "width", None)
+    sh = getattr(primary, "height", None)
+    if (
+        isinstance(sw, int)
+        and not isinstance(sw, bool)
+        and isinstance(sh, int)
+        and not isinstance(sh, bool)
+        and sw > 0
+        and sh > 0
+    ):
+        return (sw, sh)
+    return None
+
+
 def launch_desktop_studio(
     *,
     app_root: str | pathlib.Path | None = None,
@@ -473,10 +534,16 @@ def launch_desktop_studio(
                     window_getter=lambda: window_ref[0] if window_ref else None,
                     webview_mod=webview,
                 )
+                fit_w, fit_h, fit_min = compute_initial_window_bounds(
+                    prefs.window_width,
+                    prefs.window_height,
+                    min_size=MIN_WINDOW_SIZE,
+                    screen_size=_detect_primary_screen_size(webview),
+                )
                 create_kwargs: dict[str, typing.Any] = {
-                    "width": prefs.window_width,
-                    "height": prefs.window_height,
-                    "min_size": MIN_WINDOW_SIZE,
+                    "width": fit_w,
+                    "height": fit_h,
+                    "min_size": fit_min,
                     "background_color": WINDOW_BG_HEX,
                     "js_api": bridge,
                 }
@@ -609,6 +676,7 @@ __all__ = [
     "apply_windows_app_user_model_id",
     "apply_windows_dark_titlebar",
     "apply_windows_window_icon",
+    "compute_initial_window_bounds",
     "destroy_windows_icons",
     "launch_desktop_studio",
     "resolve_window_icon_path",

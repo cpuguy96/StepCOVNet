@@ -72,8 +72,8 @@ _ASSET_SPECS: tuple[tuple[str, str, str], ...] = (
         ".dmg.sha256",
     ),
     (
-        "Linux (x64) AppImage",
-        "StepCOVNet{suffix}-linux-x64.AppImage",
+        "Linux (x86_64) AppImage",
+        "StepCOVNet{suffix}-x86_64.AppImage",
         ".AppImage.sha256",
     ),
     (
@@ -400,8 +400,9 @@ def render_release_notes(
             f"> **Quick Start:** On **Windows**, run `StepCOVNet-Setup{suffix}-windows-x64.exe` "
             "(no unzipping or admin rights required). On **macOS**, open "
             f"`StepCOVNet{suffix}-macos-arm64.dmg` and drag **StepCOVNet.app** into **Applications**. "
-            f"On **Linux**, make `StepCOVNet{suffix}-linux-x64.AppImage` executable (`chmod +x`) and run it. "
-            "First launch installs an isolated Python 3.13 + CPU runtime (optional NVIDIA GPU "
+            f"On **Linux**, make `StepCOVNet{suffix}-x86_64.AppImage` executable (`chmod +x`) and run it "
+            "(self-contained offline CPU runtime; opt into NVIDIA GPU acceleration via `--gpu` or Models). "
+            "On Windows and macOS, first launch installs an isolated Python 3.13 + CPU runtime (optional NVIDIA GPU "
             "acceleration can be enabled during setup or in Models); subsequent launches run 100% offline.",
         ]
     )

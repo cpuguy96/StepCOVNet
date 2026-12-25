@@ -423,6 +423,273 @@ class TorchBackendManagerTest(unittest.TestCase):
                 retry_snap = win_mgr_fail.start("cpu")
                 self.assertEqual(retry_snap["status"], "relaunching")
 
+    def test_bundled_appimage_cuda_overlay_and_cpu_revert(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_p = pathlib.Path(tmp)
+            bundle = tmp_p / "bundle"
+            bundled_py = bundle / "usr" / "python" / "bin" / "python3"
+            bundled_py.parent.mkdir(parents=True)
+            bundled_py.write_bytes(b"py")
+            uv_bin = bundle / "bin" / "uv"
+            uv_bin.parent.mkdir(parents=True)
+            uv_bin.write_bytes(b"uv")
+
+            root = tmp_p / "data"
+            (root / "app").mkdir(parents=True)
+            (root / "app" / "requirements-desktop.txt").write_text(
+                "torch\n", encoding="utf-8"
+            )
+            (root / "app" / "stepcovnet-2.1.0-py3-none-any.whl").write_bytes(b"whl")
+            (root / "app" / "bundle_manifest.json").write_text(
+                '{"python_version": "3.13", "wheel_filename": "stepcovnet-2.1.0-py3-none-any.whl", "stamp_id": "2.1.0_py3.13_abc_def"}\n',
+                encoding="utf-8",
+            )
+
+            with mock.patch.dict(
+                desktop_accel.os.environ,
+                {"STEPCOVNET_BUNDLE_ROOT": str(bundle)},
+                clear=False,
+            ):
+                self.assertEqual(
+                    desktop_accel.resolve_bundled_python_bin(), bundled_py.resolve()
+                )
+                self.assertTrue(desktop_accel.is_portable_runtime(root))
+
+                # First-time CUDA opt-in creates persistent Python + .venv overlay.
+                observed_cmds: list[list[str]] = []
+
+                def _fake_uv_steps(
+                    cmd: list[str], **_kw: object
+                ) -> subprocess.CompletedProcess[str]:
+                    observed_cmds.append(list(cmd))
+                    if len(cmd) >= 3 and cmd[1] == "venv":
+                        vpy = pathlib.Path(cmd[2]) / "bin" / "python"
+                        vpy.parent.mkdir(parents=True, exist_ok=True)
+                        vpy.write_bytes(b"vpy")
+                    return subprocess.CompletedProcess(
+                        args=cmd, returncode=0, stdout="ok", stderr=""
+                    )
+
+                mgr = desktop_accel.TorchBackendManager(app_root=root)
+                with (
+                    mock.patch.object(desktop_accel.sys, "platform", "linux"),
+                    mock.patch.object(
+                        desktop_accel.subprocess_utils,
+                        "run_hidden",
+                        side_effect=_fake_uv_steps,
+                        autospec=True,
+                    ),
+                ):
+                    snap = mgr.start("cuda")
+                    q = mgr.subscribe(snap["op_id"])
+                    assert q is not None
+                    evs = []
+                    while (ev := q.get(timeout=5.0)) is not None:
+                        evs.append(ev)
+                    self.assertEqual(evs[-1]["status"], "done")
+                    self.assertEqual(len(observed_cmds), 4)
+                    self.assertEqual(
+                        observed_cmds[0][1:4], ["python", "install", "3.13"]
+                    )
+                    self.assertEqual(observed_cmds[1][1], "venv")
+                    self.assertIn("--torch-backend", observed_cmds[2])
+                    self.assertIn("--no-deps", observed_cmds[3])
+                    stamp = root / ".venv" / ".stepcovnet-stamp"
+                    self.assertEqual(
+                        stamp.read_text(encoding="ascii").strip(),
+                        "2.1.0_py3.13_abc_def_auto",
+                    )
+
+                    # Post-upgrade stale .venv (older stamp_id prefix) must trigger fresh overlay rebuild.
+                    stamp.write_text("1.9.0_py3.13_old_old_auto\n", encoding="ascii")
+                    observed_cmds.clear()
+                    snap_upg = mgr.start("cuda")
+                    q_upg = mgr.subscribe(snap_upg["op_id"])
+                    assert q_upg is not None
+                    upg_evs = []
+                    while (ev := q_upg.get(timeout=5.0)) is not None:
+                        upg_evs.append(ev)
+                    self.assertEqual(upg_evs[-1]["status"], "done")
+                    self.assertEqual(len(observed_cmds), 4)
+                    self.assertEqual(
+                        stamp.read_text(encoding="ascii").strip(),
+                        "2.1.0_py3.13_abc_def_auto",
+                    )
+
+                    # Switching back to CPU from bundled AppImage only flips stamp to cpu (0 uv calls).
+                    observed_cmds.clear()
+                    snap_cpu = mgr.start("cpu")
+                    q_cpu = mgr.subscribe(snap_cpu["op_id"])
+                    assert q_cpu is not None
+                    cpu_evs = []
+                    while (ev := q_cpu.get(timeout=5.0)) is not None:
+                        cpu_evs.append(ev)
+                    self.assertEqual(cpu_evs[-1]["status"], "done")
+                    self.assertEqual(observed_cmds, [])
+                    self.assertEqual(
+                        stamp.read_text(encoding="ascii").strip(),
+                        "2.1.0_py3.13_abc_def_cpu",
+                    )
+
+                    # Switching to CPU when stamp was missing still writes manifest stamp.
+                    stamp.unlink()
+                    snap_cpu2 = mgr.start("cpu")
+                    q_cpu2 = mgr.subscribe(snap_cpu2["op_id"])
+                    assert q_cpu2 is not None
+                    while q_cpu2.get(timeout=5.0) is not None:
+                        pass
+                    self.assertEqual(
+                        stamp.read_text(encoding="ascii").strip(),
+                        "2.1.0_py3.13_abc_def_cpu",
+                    )
+
+                    # CPU switch surfaces error if writing stamp fails on read-only FS.
+                    with mock.patch.object(
+                        pathlib.Path,
+                        "write_text",
+                        side_effect=OSError("read-only"),
+                        autospec=True,
+                    ):
+                        snap_cpu_err = mgr.start("cpu")
+                        q_cpu_err = mgr.subscribe(snap_cpu_err["op_id"])
+                        assert q_cpu_err is not None
+                        err_evs = []
+                        while (ev := q_cpu_err.get(timeout=5.0)) is not None:
+                            err_evs.append(ev)
+                    self.assertEqual(err_evs[-1]["status"], "error")
+
+                # Missing manifest with corrupt stamp, valid stamp, and missing stamp on CPU switch.
+                root_absent = tmp_p / "data_absent_manifest"
+                (root_absent / "app").mkdir(parents=True)
+                (root_absent / "app" / "requirements-desktop.txt").write_text(
+                    "torch\n", encoding="utf-8"
+                )
+                (root_absent / ".venv").mkdir()
+                corrupt_stamp = root_absent / ".venv" / ".stepcovnet-stamp"
+                corrupt_stamp.write_text("nounderscore\n", encoding="ascii")
+                mgr_absent = desktop_accel.TorchBackendManager(app_root=root_absent)
+                with mock.patch.object(desktop_accel.sys, "platform", "linux"):
+                    snap_abs = mgr_absent.start("cpu")
+                    q_abs = mgr_absent.subscribe(snap_abs["op_id"])
+                    assert q_abs is not None
+                    while q_abs.get(timeout=5.0) is not None:
+                        pass
+                    self.assertFalse(corrupt_stamp.exists())
+
+                    # Missing stamp + missing manifest completes cleanly without unlinking.
+                    snap_abs2 = mgr_absent.start("cpu")
+                    q_abs2 = mgr_absent.subscribe(snap_abs2["op_id"])
+                    assert q_abs2 is not None
+                    while q_abs2.get(timeout=5.0) is not None:
+                        pass
+
+                    # Valid stamp + missing manifest updates stamp backend in place.
+                    corrupt_stamp.write_text("legacy_auto\n", encoding="ascii")
+                    snap_abs3 = mgr_absent.start("cpu")
+                    q_abs3 = mgr_absent.subscribe(snap_abs3["op_id"])
+                    assert q_abs3 is not None
+                    while q_abs3.get(timeout=5.0) is not None:
+                        pass
+                    self.assertEqual(
+                        corrupt_stamp.read_text(encoding="ascii").strip(), "legacy_cpu"
+                    )
+
+                # Missing stamp with existing venv + valid manifest triggers fresh overlay rebuild.
+                stamp.unlink(missing_ok=True)
+                observed_cmds.clear()
+                with (
+                    mock.patch.object(desktop_accel.sys, "platform", "linux"),
+                    mock.patch.object(
+                        desktop_accel.subprocess_utils,
+                        "run_hidden",
+                        side_effect=_fake_uv_steps,
+                        autospec=True,
+                    ),
+                ):
+                    snap_nostamp = mgr.start("cuda")
+                    q_ns = mgr.subscribe(snap_nostamp["op_id"])
+                    assert q_ns is not None
+                    while q_ns.get(timeout=5.0) is not None:
+                        pass
+                    self.assertEqual(len(observed_cmds), 4)
+
+                    # Unreadable stamp file falls back safely to empty string and rebuilds.
+                    observed_cmds.clear()
+                    orig_read_text = pathlib.Path.read_text
+
+                    def _flaky_read(
+                        self_p: pathlib.Path, *a: object, **kw: object
+                    ) -> str:
+                        if self_p.name == ".stepcovnet-stamp":
+                            raise OSError("unreadable")
+                        return orig_read_text(self_p, *a, **kw)  # type: ignore[arg-type]
+
+                    with mock.patch.object(
+                        pathlib.Path,
+                        "read_text",
+                        autospec=True,
+                        side_effect=_flaky_read,
+                    ):
+                        snap_unreadable = mgr.start("cuda")
+                        q_ur = mgr.subscribe(snap_unreadable["op_id"])
+                        assert q_ur is not None
+                        while q_ur.get(timeout=5.0) is not None:
+                            pass
+                    self.assertEqual(len(observed_cmds), 4)
+
+                # Missing/corrupt manifest fallback stamp when creating overlay, then reusing existing venv.
+                root_no_manifest = tmp_p / "data_nomanifest"
+                (root_no_manifest / "app").mkdir(parents=True)
+                (root_no_manifest / "app" / "requirements-desktop.txt").write_text(
+                    "torch\n", encoding="utf-8"
+                )
+                (root_no_manifest / "app" / "bundle_manifest.json").write_text(
+                    "{not json", encoding="utf-8"
+                )
+                mgr2 = desktop_accel.TorchBackendManager(app_root=root_no_manifest)
+                with (
+                    mock.patch.object(desktop_accel.sys, "platform", "linux"),
+                    mock.patch.object(
+                        desktop_accel.subprocess_utils,
+                        "run_hidden",
+                        side_effect=_fake_uv_steps,
+                        autospec=True,
+                    ),
+                ):
+                    snap_nm = mgr2.start("cuda")
+                    q_nm = mgr2.subscribe(snap_nm["op_id"])
+                    assert q_nm is not None
+                    while q_nm.get(timeout=5.0) is not None:
+                        pass
+                    self.assertEqual(
+                        (root_no_manifest / ".venv" / ".stepcovnet-stamp")
+                        .read_text(encoding="ascii")
+                        .strip(),
+                        "overlay_py3.13_auto",
+                    )
+                    # Second CUDA switch with existing venv and empty manifest stamp_id reuses venv.
+                    observed_cmds.clear()
+                    snap_reuse = mgr2.start("cuda")
+                    q_re = mgr2.subscribe(snap_reuse["op_id"])
+                    assert q_re is not None
+                    while q_re.get(timeout=5.0) is not None:
+                        pass
+                    self.assertEqual(len(observed_cmds), 1)
+                self.assertFalse(
+                    desktop_accel._write_portable_stamp(root_no_manifest, "", "auto")
+                )
+                with mock.patch.object(
+                    pathlib.Path,
+                    "write_text",
+                    side_effect=OSError("ro"),
+                    autospec=True,
+                ):
+                    self.assertFalse(
+                        desktop_accel._write_portable_stamp(
+                            root_no_manifest, "s1", "auto"
+                        )
+                    )
+
 
 if __name__ == "__main__":
     unittest.main()

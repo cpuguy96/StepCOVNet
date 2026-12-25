@@ -216,10 +216,10 @@ class CollectCommitsAndAssetsTest(unittest.TestCase):
                 f"{valid_hex}  StepCOVNet-macos-arm64.dmg\n",
                 encoding="utf-8",
             )
-            lin_app = assets_dir / "StepCOVNet-linux-x64.AppImage"
+            lin_app = assets_dir / "StepCOVNet-x86_64.AppImage"
             lin_app.write_bytes(b"\x7fELF-app")
             lin_app.with_suffix(".AppImage.sha256").write_text(
-                f"{valid_hex}  StepCOVNet-linux-x64.AppImage\n",
+                f"{valid_hex}  StepCOVNet-x86_64.AppImage\n",
                 encoding="utf-8",
             )
             win_zip = assets_dir / "StepCOVNet-Portable-windows-x64.zip"
@@ -242,7 +242,7 @@ class CollectCommitsAndAssetsTest(unittest.TestCase):
             self.assertEqual(
                 stable_assets[1].platform_label, "macOS (Apple Silicon) Disk Image"
             )
-            self.assertEqual(stable_assets[2].platform_label, "Linux (x64) AppImage")
+            self.assertEqual(stable_assets[2].platform_label, "Linux (x86_64) AppImage")
             self.assertEqual(stable_assets[0].sha256, "a" * 64)
             self.assertEqual(stable_assets[3].sha256, "")
             self.assertEqual(stable_assets[4].sha256, "")

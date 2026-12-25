@@ -54,8 +54,8 @@ const msStorePageUrl = msStoreId
           </div>
           <p class="text-sm text-[#94A3B8] leading-relaxed">
             {msStoreId
-              ? "Microsoft-signed Windows installer via the Microsoft Store, plus native macOS (.dmg) and Linux (.AppImage) packages. First launch sets up an isolated local runtime and runs offline thereafter."
-              : "Direct native desktop packages for Windows (.exe installer), macOS (.dmg app bundle), and Linux (.AppImage). First launch automatically sets up an isolated NVIDIA CUDA, Apple Silicon, or CPU runtime and runs offline thereafter."}
+              ? "Microsoft-signed Windows installer via the Microsoft Store, native macOS (.dmg), and self-contained offline Linux (.AppImage) packages. Runs 100% locally with optional GPU acceleration."
+              : "Direct native desktop packages for Windows (.exe installer), macOS (.dmg app bundle), and self-contained offline Linux (.AppImage). Runs 100% locally with CPU or optional NVIDIA CUDA / Apple Silicon acceleration."}
           </p>
           <ul class="flex flex-wrap items-center gap-x-3 gap-y-1.5 pt-0.5 text-xs sm:text-sm text-[#CBD5E1]">
             <li>No Python setup required</li>

@@ -216,10 +216,27 @@ def reveal_in_file_manager(target_path: str | pathlib.Path) -> bool:
             if wslpath.returncode == 0 and wslpath.stdout.strip():
                 subprocess.Popen(["explorer.exe", wslpath.stdout.strip()])
                 return True
-        subprocess.Popen(["xdg-open", str(target)])
+        host_env = _host_subprocess_env()
+        if host_env is not None:
+            subprocess.Popen(["xdg-open", str(target)], env=host_env)
+        else:
+            subprocess.Popen(["xdg-open", str(target)])
         return True
     except OSError:
         return False
+
+
+def _host_subprocess_env() -> dict[str, str] | None:
+    """Return environment with bundled AppImage ``usr/lib`` stripped from ``LD_LIBRARY_PATH``."""
+    orig_ld = os.environ.get("STEPCOVNET_ORIG_LD_LIBRARY_PATH")
+    if orig_ld is None:
+        return None
+    env = dict(os.environ)
+    if orig_ld:
+        env["LD_LIBRARY_PATH"] = orig_ld
+    else:
+        env.pop("LD_LIBRARY_PATH", None)
+    return env
 
 
 def _inject_token_into_html(

@@ -63,7 +63,7 @@ Pass `--output_file song.sm` (or `.txt` for [`SMDataTools`](https://github.com/j
 
 **Desktop App (Native Installer or From Source):**
 
-Download the native desktop app (`Windows Microsoft Store .msix / .exe`, `macOS Apple Silicon .dmg`, `Linux .AppImage`, or portable `.zip`) from [stepcov.net/download](https://stepcov.net/download) or [GitHub Releases](https://github.com/cpuguy96/StepCOVNet/releases) — first launch automatically installs an isolated local Python + PyTorch environment (CPU by default, optional NVIDIA CUDA GPU acceleration, Apple MPS on macOS) and runs 100% offline afterwards. See [docs/MICROSOFT_STORE.md](docs/MICROSOFT_STORE.md) for Microsoft Store MSIX publishing and web installer setup.
+Download the native desktop app (`Windows Microsoft Store .msix / .exe`, `macOS Apple Silicon .dmg`, self-contained `Linux .AppImage`, or portable `.zip`) from [stepcov.net/download](https://stepcov.net/download) or [GitHub Releases](https://github.com/cpuguy96/StepCOVNet/releases) — the Linux AppImage runs offline out-of-the-box (CPU bundled, optional `--gpu` NVIDIA CUDA overlay), while Windows/macOS set up an isolated local Python + PyTorch environment on first launch and run 100% offline afterwards. See [docs/MICROSOFT_STORE.md](docs/MICROSOFT_STORE.md) for Microsoft Store MSIX publishing and web installer setup.
 
 To run the Desktop Studio from source:
 

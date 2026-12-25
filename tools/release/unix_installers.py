@@ -14,10 +14,10 @@ import subprocess
 import sys
 import tempfile
 
-from tools.release import portable_templates
+from tools.release import linux_appimage_runtime, portable_templates
 
 _HASH_CHUNK_BYTES: int = 1024 * 1024
-_BUILD_TIMEOUT_SEC: float = 300.0
+_BUILD_TIMEOUT_SEC: float = 600.0
 _ELF_MAGIC: bytes = b"\x7fELF"
 _PNG_MAGIC: bytes = b"\x89PNG\r\n\x1a\n"
 _ICNS_TYPE_512: bytes = b"ic09"
@@ -322,9 +322,11 @@ def render_linux_apprun(
 ) -> str:
     """Render ``AppRun`` executable entrypoint for Linux AppImage bundles.
 
-    Stores writable ``.venv``, ``cache/``, and ``models/`` under
-    ``${XDG_DATA_HOME:-$HOME/.local/share}/StepCOVNet`` because AppImage mounts
-    ``$APPDIR`` read-only.
+    Launches the bundled offline Python + PySide6 + CPU PyTorch runtime under
+    ``$APPDIR/usr/python`` immediately when present (zero network or first-run
+    delay), while storing writable caches, models, and optional ``--gpu`` CUDA
+    overlay virtual environments under
+    ``${XDG_DATA_HOME:-$HOME/.local/share}/StepCOVNet``.
 
     Args:
         wheel_filename: Bundled ``stepcovnet-*.whl`` filename.
@@ -361,6 +363,7 @@ DATA_DIR="${{STEPCOVNET_APP_ROOT:-${{XDG_DATA_HOME:-$HOME/.local/share}}/StepCOV
 mkdir -p "$DATA_DIR/cache" "$DATA_DIR/models"
 
 export STEPCOVNET_APP_ROOT="$DATA_DIR"
+export STEPCOVNET_BUNDLE_ROOT="$BUNDLE_DIR"
 export STEPCOVNET_CACHE_DIR="$DATA_DIR/cache"
 export STEPCOVNET_MODELS_BASE_DIR="$DATA_DIR"
 export STEPCOVNET_PRESETS_DIR="$DATA_DIR/app/configs/generation"
@@ -370,6 +373,24 @@ export TORCH_HOME="$DATA_DIR/cache/torch_cache"
 export STEPCOVNET_MERT_CACHE_DIR="$DATA_DIR/cache/mert_cache"
 export UV_CACHE_DIR="$DATA_DIR/cache/uv_cache"
 export UV_PYTHON_INSTALL_DIR="$DATA_DIR/cache/uv_python"
+export PYWEBVIEW_GUI="${{PYWEBVIEW_GUI:-qt}}"
+export QT_API="${{QT_API:-pyside6}}"
+export PYTHONNOUSERSITE=1
+unset PYTHONHOME PYTHONPATH
+
+export STEPCOVNET_ORIG_LD_LIBRARY_PATH="${{LD_LIBRARY_PATH:-}}"
+if [[ -d "$BUNDLE_DIR/usr/lib" ]]; then
+    export LD_LIBRARY_PATH="${{LD_LIBRARY_PATH:+$LD_LIBRARY_PATH:}}$BUNDLE_DIR/usr/lib"
+fi
+
+# AppImage mounts and Firejail sandboxes restrict Chromium's userns/setuid sandbox.
+export QTWEBENGINE_DISABLE_SANDBOX="${{QTWEBENGINE_DISABLE_SANDBOX:-1}}"
+_CHROMIUM_EXTRA="--no-sandbox --disable-dev-shm-usage"
+if ! compgen -G "/dev/dri/renderD*" >/dev/null 2>&1; then
+    _CHROMIUM_EXTRA="$_CHROMIUM_EXTRA --disable-gpu --disable-gpu-compositing"
+    export LIBGL_ALWAYS_SOFTWARE="${{LIBGL_ALWAYS_SOFTWARE:-1}}"
+fi
+export QTWEBENGINE_CHROMIUM_FLAGS="${{QTWEBENGINE_CHROMIUM_FLAGS:+$QTWEBENGINE_CHROMIUM_FLAGS }}$_CHROMIUM_EXTRA"
 
 TORCH_BACKEND="${{STEPCOVNET_TORCH_BACKEND:-}}"
 EXPLICIT_BACKEND=0
@@ -390,6 +411,8 @@ for arg in "$@"; do
     esac
 done
 
+BUNDLED_PY="$BUNDLE_DIR/usr/python/bin/python3"
+BUNDLE_STAMP_FILE="$DATA_DIR/app/.stepcovnet-bundle-stamp"
 STAMP_FILE="$DATA_DIR/.venv/.stepcovnet-stamp"
 VENV_PY="$DATA_DIR/.venv/bin/python"
 UV_BIN="$BUNDLE_DIR/bin/uv"
@@ -400,6 +423,17 @@ sync_bundle_metadata() {{
     if [[ -d "$BUNDLE_DIR/resources" ]]; then
         rm -rf "$DATA_DIR/resources"
         cp -R "$BUNDLE_DIR/resources" "$DATA_DIR/resources"
+    fi
+    printf '%s\\n' "{stamp}" > "$BUNDLE_STAMP_FILE"
+}}
+
+ensure_bundle_metadata() {{
+    local cur_bundle=""
+    if [[ -f "$BUNDLE_STAMP_FILE" ]]; then
+        cur_bundle="$(cat "$BUNDLE_STAMP_FILE" 2>/dev/null || true)"
+    fi
+    if [[ ! -d "$DATA_DIR/app" || "$cur_bundle" != "{stamp}" ]]; then
+        sync_bundle_metadata
     fi
 }}
 
@@ -414,6 +448,21 @@ if [[ "$EXPLICIT_BACKEND" -eq 0 && "$CURRENT_STAMP" == "{stamp}_"* ]]; then
     fi
 fi
 EXPECTED_STAMP="{stamp}_${{TORCH_BACKEND}}"
+
+# Fast path for self-contained AppImage: launch bundled Python + CPU PyTorch + PySide6
+# directly offline unless an explicit GPU/custom overlay backend is active.
+if [[ -x "$BUNDLED_PY" && "$TORCH_BACKEND" == "cpu" ]]; then
+    if [[ "$REINSTALL" -eq 1 ]]; then
+        sync_bundle_metadata
+        rm -rf "$DATA_DIR/.venv"
+    else
+        ensure_bundle_metadata
+        if [[ "$EXPLICIT_BACKEND" -eq 1 && -f "$STAMP_FILE" ]]; then
+            printf '%s\\n' "$EXPECTED_STAMP" > "$STAMP_FILE"
+        fi
+    fi
+    exec "$BUNDLED_PY" -m stepcovnet.desktop.launch --app-root "$DATA_DIR" ${{EXTRA_ARGS[@]+"${{EXTRA_ARGS[@]}}"}}
+fi
 
 _run_setup_steps() {{
     local log_file="${{1:-}}"
@@ -454,7 +503,7 @@ _run_first_time_setup() {{
                 local sub_rc=0
                 _run_setup_steps "$log_file" || sub_rc=$?
                 echo "$sub_rc" > "$status_file"
-            ) | zenity --progress --title="StepCOVNet Setup" --text="Python {py_ver}" --auto-close --no-cancel --width=360 2>/dev/null
+            ) | env LD_LIBRARY_PATH="$STEPCOVNET_ORIG_LD_LIBRARY_PATH" zenity --progress --title="StepCOVNet Setup" --text="Python {py_ver}" --auto-close --no-cancel --width=360 2>/dev/null
             local rc=0
             if [[ -f "$status_file" ]]; then
                 rc="$(cat "$status_file" 2>/dev/null || echo 1)"
@@ -462,7 +511,7 @@ _run_first_time_setup() {{
             fi
             set -e
             if [[ "$rc" -ne 0 ]]; then
-                zenity --error --title="StepCOVNet Setup" --text="Setup failed (exit $rc). Log: $log_file" --width=360 2>/dev/null || true
+                env LD_LIBRARY_PATH="$STEPCOVNET_ORIG_LD_LIBRARY_PATH" zenity --error --title="StepCOVNet Setup" --text="Setup failed (exit $rc). Log: $log_file" --width=360 2>/dev/null || true
                 exit "$rc"
             fi
             return 0
@@ -476,7 +525,7 @@ _run_first_time_setup() {{
         done
         if command -v kdialog >/dev/null 2>&1 && [[ -n "$qdbus_bin" ]]; then
             local dbus_ref
-            dbus_ref="$(kdialog --progressbar "StepCOVNet Setup" 4 2>/dev/null || true)"
+            dbus_ref="$(env LD_LIBRARY_PATH="$STEPCOVNET_ORIG_LD_LIBRARY_PATH" kdialog --progressbar "StepCOVNet Setup" 4 2>/dev/null || true)"
             if [[ -n "$dbus_ref" ]]; then
                 local step_rc=0
                 : > "$log_file"
@@ -501,7 +550,7 @@ _run_first_time_setup() {{
                 "$qdbus_bin" $dbus_ref close >/dev/null 2>&1 || true
                 set -e
                 if [[ "$step_rc" -ne 0 ]]; then
-                    kdialog --title "StepCOVNet Setup" --error "Setup failed (exit $step_rc). Log: $log_file" 2>/dev/null || true
+                    env LD_LIBRARY_PATH="$STEPCOVNET_ORIG_LD_LIBRARY_PATH" kdialog --title "StepCOVNet Setup" --error "Setup failed (exit $step_rc). Log: $log_file" 2>/dev/null || true
                     exit "$step_rc"
                 fi
                 printf '%s\\n' "$EXPECTED_STAMP" > "$STAMP_FILE"
@@ -515,8 +564,8 @@ _run_first_time_setup() {{
 if [[ "$REINSTALL" -eq 1 || ! -x "$VENV_PY" || "$CURRENT_STAMP" != "$EXPECTED_STAMP" ]]; then
     sync_bundle_metadata
     _run_first_time_setup
-elif [[ ! -d "$DATA_DIR/app" ]]; then
-    sync_bundle_metadata
+else
+    ensure_bundle_metadata
 fi
 
 exec "$VENV_PY" -m stepcovnet.desktop.launch --app-root "$DATA_DIR" ${{EXTRA_ARGS[@]+"${{EXTRA_ARGS[@]}}"}}
@@ -693,8 +742,18 @@ def build_linux_appimage(
     stamp_id: str,
     icon_png: pathlib.Path | None = None,
     appimagetool_bin: str | None = None,
+    bundle_runtime: bool = False,
+    prune_runtime: bool = True,
+    update_info: str | None = None,
 ) -> UnixInstallerResult:
-    """Assemble ``StepCOVNet.AppDir`` and compile ``StepCOVNet-<ver>-linux-x64.AppImage``.
+    """Assemble ``StepCOVNet.AppDir`` and compile ``StepCOVNet-<ver>-x86_64.AppImage``.
+
+    Uses standard AppImage naming (omitting redundant ``linux``) and embeds
+    Freedesktop ``stepcovnet.desktop`` plus AppStream
+    ``net.stepcov.desktop.appdata.xml`` metadata. When ``bundle_runtime=True``,
+    pre-installs a self-contained relocatable Python + CPU PyTorch + PySide6
+    WebEngine runtime inside the AppDir so the AppImage launches offline
+    without any first-run download.
 
     Runs with ``APPIMAGE_EXTRACT_AND_RUN=1`` and ``ARCH=x86_64`` so it works
     cleanly on headless GitHub Actions runners without FUSE.
@@ -708,12 +767,18 @@ def build_linux_appimage(
         stamp_id: Deterministic bundle stamp string.
         icon_png: Optional PNG icon embedded as ``stepcovnet.png`` and ``.DirIcon``.
         appimagetool_bin: Optional explicit path to ``appimagetool``.
+        bundle_runtime: Pre-install relocatable Python + CPU PyTorch + PySide6
+            into ``AppDir/usr/python`` for instant offline startup.
+        prune_runtime: Strip unused Qt libraries, translations, and test suites
+            when ``bundle_runtime=True``.
+        update_info: Optional AppImage update-information string passed via ``-u``.
 
     Returns:
         :class:`UnixInstallerResult` with ``.AppImage`` path, SHA-256, and size.
 
     Raises:
-        FileNotFoundError: If ``staging_dir``, ``icon_png``, or ``appimagetool`` is missing.
+        FileNotFoundError: If ``staging_dir``, ``icon_png``, ``appimagetool``,
+            or required ``bundle_runtime`` inputs are missing.
         RuntimeError: If ``appimagetool`` fails or writes an invalid ELF image.
     """
     src_dir = staging_dir.resolve()
@@ -730,15 +795,25 @@ def build_linux_appimage(
     safe_ver = portable_templates.validate_template_token(version, field_name="version")
     out_dir = output_dir.resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
-    appimage_path = out_dir / f"StepCOVNet-{safe_ver}-linux-x64.AppImage"
+    appimage_path = out_dir / f"StepCOVNet-{safe_ver}-x86_64.AppImage"
 
     with tempfile.TemporaryDirectory(prefix="stepcovnet_appimage_") as tmp:
         appdir = pathlib.Path(tmp) / "StepCOVNet.AppDir"
         shutil.copytree(src_dir, appdir)
 
-        (appdir / "stepcovnet.desktop").write_text(
-            render_linux_desktop_entry(version=safe_ver), encoding="utf-8"
+        desktop_text = render_linux_desktop_entry(version=safe_ver)
+        (appdir / "stepcovnet.desktop").write_text(desktop_text, encoding="utf-8")
+        apps_dir = appdir / "usr" / "share" / "applications"
+        apps_dir.mkdir(parents=True, exist_ok=True)
+        (apps_dir / "stepcovnet.desktop").write_text(desktop_text, encoding="utf-8")
+
+        metainfo_dir = appdir / "usr" / "share" / "metainfo"
+        metainfo_dir.mkdir(parents=True, exist_ok=True)
+        (metainfo_dir / "net.stepcov.desktop.appdata.xml").write_text(
+            linux_appimage_runtime.render_linux_appdata_xml(version=safe_ver),
+            encoding="utf-8",
         )
+
         apprun_path = appdir / "AppRun"
         apprun_path.write_text(
             render_linux_apprun(
@@ -752,6 +827,24 @@ def build_linux_appimage(
         uv_bin = appdir / "bin" / "uv"
         if uv_bin.is_file():
             uv_bin.chmod(0o755)
+
+        if bundle_runtime:
+            resolved_uv: pathlib.Path | None = uv_bin if uv_bin.is_file() else None
+            if resolved_uv is None:
+                found_uv = shutil.which("uv")
+                resolved_uv = pathlib.Path(found_uv) if found_uv else None
+            if resolved_uv is None:
+                raise FileNotFoundError(
+                    "uv binary not found in staging bin/uv or PATH for --bundle-runtime."
+                )
+            linux_appimage_runtime.stage_bundled_python_runtime(
+                appdir=appdir,
+                uv_bin=resolved_uv,
+                python_version=python_version,
+                wheel_path=appdir / "app" / wheel_filename,
+                requirements_path=appdir / "app" / "requirements-desktop.txt",
+                prune=prune_runtime,
+            )
 
         if icon_png is not None:
             resolved_png = icon_png.resolve()
@@ -768,8 +861,12 @@ def build_linux_appimage(
         env = dict(os.environ)
         env["APPIMAGE_EXTRACT_AND_RUN"] = "1"
         env["ARCH"] = "x86_64"
+        tool_cmd = [tool_exe, "--no-appstream"]
+        if update_info and update_info.strip():
+            tool_cmd.extend(["-u", update_info.strip()])
+        tool_cmd.extend([str(appdir), str(appimage_path)])
         res = subprocess.run(
-            [tool_exe, "--no-appstream", str(appdir), str(appimage_path)],
+            tool_cmd,
             capture_output=True,
             text=True,
             encoding="utf-8",
@@ -855,6 +952,21 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="Optional explicit path to hdiutil/xorriso (macOS) or appimagetool (Linux).",
     )
+    parser.add_argument(
+        "--bundle-runtime",
+        action="store_true",
+        help="Pre-install relocatable Python + CPU PyTorch + PySide6 inside Linux AppDir.",
+    )
+    parser.add_argument(
+        "--no-prune-runtime",
+        action="store_true",
+        help="Keep full unpruned Qt/test files when --bundle-runtime is enabled.",
+    )
+    parser.add_argument(
+        "--update-info",
+        default=None,
+        help="Optional AppImage update-information string passed to appimagetool -u.",
+    )
     return parser
 
 
@@ -886,6 +998,9 @@ def main(argv: collections.abc.Sequence[str] | None = None) -> int:
             stamp_id=str(args.stamp_id),
             icon_png=icon_png,
             appimagetool_bin=tool_bin,
+            bundle_runtime=bool(args.bundle_runtime),
+            prune_runtime=not bool(args.no_prune_runtime),
+            update_info=str(args.update_info) if args.update_info else None,
         )
     size_mb = result.artifact_size_bytes / (1024 * 1024)
     print(

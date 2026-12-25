@@ -175,6 +175,76 @@ class UnixTemplatesAndIcnsTest(unittest.TestCase):
             self.assertEqual(res_keep_gpu.returncode, 0, res_keep_gpu.stderr)
             self.assertIn("LAUNCHED:", res_keep_gpu.stdout)
 
+            # Self-contained bundled Python fast path launches directly without touching uv
+            # and strips inherited PYTHONHOME/PYTHONPATH.
+            bundled_py = bundle / "usr" / "python" / "bin" / "python3"
+            bundled_py.parent.mkdir(parents=True)
+            bundled_py.write_text(
+                '#!/usr/bin/env bash\necho "BUNDLED:$PYWEBVIEW_GUI:$QT_API:${PYTHONHOME:-}:${PYTHONPATH:-}:$*"\n',
+                encoding="utf-8",
+            )
+            bundled_py.chmod(0o755)
+            bundled_data = tmp_p / "data_bundled"
+            res_bundled = subprocess.run(
+                ["bash", str(apprun)],
+                env={
+                    "PATH": "/usr/bin:/bin",
+                    "HOME": str(tmp_p),
+                    "PYTHONHOME": "/usr/bad-python",
+                    "PYTHONPATH": "/usr/bad-site",
+                    "STEPCOVNET_APP_ROOT": str(bundled_data),
+                },
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(res_bundled.returncode, 0, res_bundled.stderr)
+            self.assertIn("BUNDLED:qt:pyside6:::", res_bundled.stdout)
+            self.assertTrue(
+                (bundled_data / "app" / ".stepcovnet-bundle-stamp").is_file()
+            )
+            # Explicit --cpu updates any existing GPU stamp and uses bundled Python.
+            (bundled_data / ".venv").mkdir(parents=True)
+            (bundled_data / ".venv" / ".stepcovnet-stamp").write_text(
+                "2.1.0_py3.13_aaa_bbb_auto\n", encoding="utf-8"
+            )
+            res_cpu = subprocess.run(
+                ["bash", str(apprun), "--cpu"],
+                env={
+                    "PATH": "/usr/bin:/bin",
+                    "HOME": str(tmp_p),
+                    "STEPCOVNET_APP_ROOT": str(bundled_data),
+                },
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(res_cpu.returncode, 0, res_cpu.stderr)
+            self.assertIn("BUNDLED:qt:pyside6:::", res_cpu.stdout)
+            self.assertEqual(
+                (bundled_data / ".venv" / ".stepcovnet-stamp")
+                .read_text(encoding="utf-8")
+                .strip(),
+                "2.1.0_py3.13_aaa_bbb_cpu",
+            )
+            # --reinstall on bundled CPU clears stale .venv and launches bundled Python offline.
+            res_reinstall = subprocess.run(
+                ["bash", str(apprun), "--reinstall"],
+                env={
+                    "PATH": "/usr/bin:/bin",
+                    "HOME": str(tmp_p),
+                    "STEPCOVNET_APP_ROOT": str(bundled_data),
+                },
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(res_reinstall.returncode, 0, res_reinstall.stderr)
+            self.assertIn("BUNDLED:qt:pyside6:::", res_reinstall.stdout)
+            self.assertFalse((bundled_data / ".venv").exists())
+            # Remove bundled_py before testing thin-AppImage zenity error path.
+            bundled_py.unlink()
+
             # GUI run with stubbed zenity and failing uv: error code 7 must propagate!
             zenity_stub = fake_bin / "zenity"
             zenity_stub.write_text(
@@ -405,6 +475,16 @@ class BuildMacosDmgAndLinuxAppImageTest(unittest.TestCase):
                 out_img = pathlib.Path(cmd[-1])
                 assert (appdir / "AppRun").is_file()
                 assert (appdir / "stepcovnet.desktop").is_file()
+                assert (
+                    appdir / "usr" / "share" / "applications" / "stepcovnet.desktop"
+                ).is_file()
+                assert (
+                    appdir
+                    / "usr"
+                    / "share"
+                    / "metainfo"
+                    / "net.stepcov.desktop.appdata.xml"
+                ).is_file()
                 out_img.write_bytes(b"\x7fELF-appimage-bytes")
                 return subprocess.CompletedProcess(
                     args=cmd, returncode=0, stdout="ok", stderr=""
@@ -425,12 +505,37 @@ class BuildMacosDmgAndLinuxAppImageTest(unittest.TestCase):
                     stamp_id="s1",
                     icon_png=icon_png,
                     appimagetool_bin="/usr/local/bin/appimagetool",
+                    update_info="gh-releases-zsync|cpuguy96|StepCOVNet|stable|StepCOVNet-x86_64.AppImage.zsync",
                 )
                 self.assertEqual(
-                    res.artifact_path.name, "StepCOVNet-2.1.0-linux-x64.AppImage"
+                    res.artifact_path.name, "StepCOVNet-2.1.0-x86_64.AppImage"
                 )
                 self.assertTrue(bool(res.artifact_path.stat().st_mode & stat.S_IXUSR))
                 self.assertEqual(observed_env, [("1", "x86_64")])
+
+                # --bundle-runtime invokes stage_bundled_python_runtime cleanly.
+                with mock.patch.object(
+                    unix_installers.linux_appimage_runtime,
+                    "stage_bundled_python_runtime",
+                    return_value=stage / "usr" / "python",
+                    autospec=True,
+                ) as m_stage:
+                    res_bundled = unix_installers.build_linux_appimage(
+                        staging_dir=stage,
+                        output_dir=out_dir,
+                        version="2.1.0",
+                        wheel_filename="stepcovnet-2.1.0-py3-none-any.whl",
+                        python_version="3.13",
+                        stamp_id="s1",
+                        appimagetool_bin="/usr/local/bin/appimagetool",
+                        bundle_runtime=True,
+                        prune_runtime=False,
+                    )
+                self.assertEqual(
+                    res_bundled.artifact_path.name, "StepCOVNet-2.1.0-x86_64.AppImage"
+                )
+                m_stage.assert_called_once()
+                self.assertFalse(m_stage.call_args.kwargs["prune"])
 
                 # CLI main() path without icon_png or bin/uv.
                 stage_min = tmp_p / "stage_lin_min"
@@ -462,7 +567,28 @@ class BuildMacosDmgAndLinuxAppImageTest(unittest.TestCase):
                         ]
                     )
                 self.assertEqual(rc, 0)
-                self.assertIn("StepCOVNet-2.1.0-linux-x64.AppImage", stdout.getvalue())
+                self.assertIn("StepCOVNet-2.1.0-x86_64.AppImage", stdout.getvalue())
+
+                # bundle_runtime without staging bin/uv or PATH uv raises FileNotFoundError.
+                with (
+                    mock.patch.object(
+                        unix_installers.shutil,
+                        "which",
+                        return_value=None,
+                        autospec=True,
+                    ),
+                    self.assertRaisesRegex(FileNotFoundError, "uv binary not found"),
+                ):
+                    unix_installers.build_linux_appimage(
+                        staging_dir=stage_min,
+                        output_dir=out_dir,
+                        version="2.1.0",
+                        wheel_filename="stepcovnet-2.1.0-py3-none-any.whl",
+                        python_version="3.13",
+                        stamp_id="s1",
+                        appimagetool_bin="/usr/local/bin/appimagetool",
+                        bundle_runtime=True,
+                    )
 
             with self.assertRaises(FileNotFoundError):
                 unix_installers.build_linux_appimage(

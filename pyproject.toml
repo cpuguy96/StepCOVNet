@@ -72,6 +72,8 @@ desktop = [
     "gdown",
     "pywebview>=5.3",
     "pythonnet>=3.0.5; sys_platform == 'win32'",
+    "QtPy>=2.4; sys_platform == 'linux'",
+    "PySide6>=6.7; sys_platform == 'linux'",
 ]
 ssl-dev = ["stepcovnet[dev,ssl]"]
 

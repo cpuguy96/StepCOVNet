@@ -124,7 +124,7 @@ describe("Direct stable-release desktop download endpoint (/api/download/:platfo
     expect(headRes.headers.get("Content-Length")).toBe("26214400");
     expect(headRes.headers.get("Content-Type")).toBe("application/x-executable");
     expect(headRes.headers.get("Content-Disposition")).toBe(
-      'attachment; filename="StepCOVNet-linux-x64.AppImage"',
+      'attachment; filename="StepCOVNet-x86_64.AppImage"',
     );
 
     const badPlat = await callDownload("solaris");
@@ -268,5 +268,31 @@ describe("Direct stable-release desktop download endpoint (/api/download/:platfo
       env: { MS_STORE_PRODUCT_ID: "../evil" },
     });
     expect(badStore.status).toBe(500);
+  });
+
+  it("falls back to legacy Linux AppImage filename until new x86_64 release is published", async () => {
+    const calls: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) => {
+        calls.push(url);
+        if (url.endsWith("-x86_64.AppImage")) {
+          return new Response("Not Found", { status: 404 });
+        }
+        return new Response(new Uint8Array([0x7f, 0x45, 0x4c, 0x46]), {
+          status: 200,
+        });
+      }),
+    );
+
+    const res = await callDownload("linux");
+    expect(res.status).toBe(200);
+    expect(res.headers.get("Content-Disposition")).toBe(
+      'attachment; filename="StepCOVNet-linux-x64.AppImage"',
+    );
+    expect(calls).toEqual([
+      "https://github.com/cpuguy96/StepCOVNet/releases/download/stable/StepCOVNet-x86_64.AppImage",
+      "https://github.com/cpuguy96/StepCOVNet/releases/download/stable/StepCOVNet-linux-x64.AppImage",
+    ]);
   });
 });

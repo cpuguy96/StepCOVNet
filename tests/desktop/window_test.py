@@ -861,6 +861,79 @@ class LaunchDesktopStudioTest(unittest.TestCase):
             self.assertIsNotNone(observed_browser_cb[0])
             self.assertIsNone(captured_state[0].close_window_callback)
 
+    def test_compute_initial_window_bounds_and_linux_screen_clamping(self) -> None:
+        self.assertEqual(
+            desktop_window.compute_initial_window_bounds(1240, 800),
+            (1240, 800, desktop_window.MIN_WINDOW_SIZE),
+        )
+        # Compact 800x600 Xvfb display clamps both initial size and min_size.
+        self.assertEqual(
+            desktop_window.compute_initial_window_bounds(
+                1240, 800, screen_size=(800, 600)
+            ),
+            (796, 570, (796, 570)),
+        )
+        # Invalid/zero screen size leaves defaults intact.
+        self.assertEqual(
+            desktop_window.compute_initial_window_bounds(1240, 800, screen_size=(0, 0)),
+            (1240, 800, desktop_window.MIN_WINDOW_SIZE),
+        )
+
+        # Primary screen detection on Linux (valid, empty, bad types, raising, non-Linux).
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_p = pathlib.Path(tmp)
+            dist = tmp_p / "dist"
+            dist.mkdir()
+            (dist / "index.html").write_text(
+                "<html><head></head></html>", encoding="utf-8"
+            )
+            fake_win = _FakeWindow()
+            fake_wv = mock.Mock(spec=["create_window", "start", "screens"])
+            fake_wv.screens = [types.SimpleNamespace(width=800, height=600)]
+            fake_wv.create_window.return_value = fake_win
+            fake_wv.start.return_value = None
+            with (
+                _patched_webview_module(fake_wv),
+                mock.patch.object(desktop_window.sys, "platform", "linux"),
+                mock.patch.dict(
+                    os.environ, {"STEPCOVNET_CACHE_DIR": str(tmp_p / "cache")}
+                ),
+            ):
+                rc = desktop_window.launch_desktop_studio(
+                    app_root=tmp_p, ui_dist_dir=dist
+                )
+            self.assertEqual(rc, 0)
+            _, kw = fake_wv.create_window.call_args
+            self.assertEqual(kw["width"], 796)
+            self.assertEqual(kw["height"], 570)
+            self.assertEqual(kw["min_size"], (796, 570))
+
+            # Non-Linux, empty screens, bool dims, and raising screens fall back cleanly.
+            with mock.patch.object(desktop_window.sys, "platform", "win32"):
+                self.assertIsNone(desktop_window._detect_primary_screen_size(fake_wv))
+            with mock.patch.object(desktop_window.sys, "platform", "linux"):
+                self.assertIsNone(
+                    desktop_window._detect_primary_screen_size(
+                        types.SimpleNamespace(screens=[])
+                    )
+                )
+                self.assertIsNone(
+                    desktop_window._detect_primary_screen_size(
+                        types.SimpleNamespace(
+                            screens=[types.SimpleNamespace(width=True, height=600)]
+                        )
+                    )
+                )
+
+                class _RaisingScreens:
+                    @property
+                    def screens(self) -> object:
+                        raise RuntimeError("no display")
+
+                self.assertIsNone(
+                    desktop_window._detect_primary_screen_size(_RaisingScreens())
+                )
+
 
 if __name__ == "__main__":
     unittest.main()

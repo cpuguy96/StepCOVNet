@@ -205,6 +205,32 @@ class RevealInFileManagerTest(unittest.TestCase):
                 self.assertTrue(desktop_api.reveal_in_file_manager(target_dir))
                 popen_mock.assert_called_with(["xdg-open", str(target_dir)])
 
+                # Inside AppImage, xdg-open restores original LD_LIBRARY_PATH.
+                with mock.patch.dict(
+                    desktop_api.os.environ,
+                    {
+                        "LD_LIBRARY_PATH": "/tmp/appdir/usr/lib",
+                        "STEPCOVNET_ORIG_LD_LIBRARY_PATH": "",
+                    },
+                    clear=False,
+                ):
+                    self.assertTrue(desktop_api.reveal_in_file_manager(target_dir))
+                    self.assertNotIn(
+                        "LD_LIBRARY_PATH", popen_mock.call_args.kwargs["env"]
+                    )
+                with mock.patch.dict(
+                    desktop_api.os.environ,
+                    {
+                        "LD_LIBRARY_PATH": "/orig:/tmp/appdir/usr/lib",
+                        "STEPCOVNET_ORIG_LD_LIBRARY_PATH": "/orig",
+                    },
+                    clear=False,
+                ):
+                    self.assertTrue(desktop_api.reveal_in_file_manager(target_dir))
+                    self.assertEqual(
+                        popen_mock.call_args.kwargs["env"]["LD_LIBRARY_PATH"], "/orig"
+                    )
+
                 popen_mock.side_effect = OSError("no opener")
                 self.assertFalse(desktop_api.reveal_in_file_manager(target_dir))
 
