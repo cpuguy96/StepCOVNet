@@ -16,6 +16,10 @@
   --sc-emerald: #10b981;
 }
 
+html {
+  scrollbar-gutter: stable;
+}
+
 html,
 body {
   color-scheme: dark;

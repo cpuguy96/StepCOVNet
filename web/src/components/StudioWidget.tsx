@@ -99,13 +99,13 @@ export default function StudioWidget({
     <div className="sc-instrument rounded-2xl overflow-hidden">
       {/* Studio Mode Toggle Header: full-width segmented bar on mobile */}
       <div className="px-3.5 sm:px-4 py-3 border-b border-white/[0.07] bg-white/[0.02] flex items-center justify-between gap-2">
-        <div className="grid grid-cols-2 w-full sm:w-auto sm:inline-flex rounded-xl bg-[#07090F]/90 p-1 border border-white/[0.08] text-xs font-medium">
+        <div className="grid grid-cols-2 w-full sm:w-auto sm:inline-flex rounded-xl bg-[#07090F]/90 p-1 border border-white/[0.08] text-xs font-semibold">
           <button
             type="button"
             onClick={() => setTab("studio")}
             className={
               tab === "studio"
-                ? "px-2.5 sm:px-3 py-2 sm:py-1.5 rounded-lg bg-[#1E293B] border border-white/[0.14] text-[#F8FAFC] font-semibold shadow-sm cursor-pointer text-center whitespace-nowrap transition"
+                ? "px-2.5 sm:px-3 py-2 sm:py-1.5 rounded-lg bg-[#1E293B] border border-white/[0.14] text-[#F8FAFC] shadow-sm cursor-pointer text-center whitespace-nowrap transition"
                 : "px-2.5 sm:px-3 py-2 sm:py-1.5 rounded-lg border border-transparent text-[#94A3B8] hover:text-[#F8FAFC] cursor-pointer text-center whitespace-nowrap transition"
             }
           >
@@ -118,10 +118,10 @@ export default function StudioWidget({
             className={
               !UPLOAD_ENABLED
                 ? tab === "upload"
-                  ? "px-2.5 sm:px-3 py-2 sm:py-1.5 rounded-lg bg-[#1E293B] border border-white/[0.14] text-[#F8FAFC] font-semibold shadow-sm cursor-pointer text-center inline-flex items-center justify-center gap-1.5 whitespace-nowrap transition"
+                  ? "px-2.5 sm:px-3 py-2 sm:py-1.5 rounded-lg bg-[#1E293B] border border-white/[0.14] text-[#F8FAFC] shadow-sm cursor-pointer text-center inline-flex items-center justify-center gap-1.5 whitespace-nowrap transition"
                   : "px-2.5 sm:px-3 py-2 sm:py-1.5 rounded-lg border border-transparent text-[#94A3B8] hover:text-[#CBD5E1] cursor-pointer text-center inline-flex items-center justify-center gap-1.5 whitespace-nowrap transition"
                 : tab === "upload"
-                  ? "px-2.5 sm:px-3 py-2 sm:py-1.5 rounded-lg bg-[#2563EB] text-white font-semibold cursor-pointer text-center whitespace-nowrap transition"
+                  ? "px-2.5 sm:px-3 py-2 sm:py-1.5 rounded-lg bg-[#2563EB] text-white cursor-pointer text-center whitespace-nowrap transition"
                   : "px-2.5 sm:px-3 py-2 sm:py-1.5 rounded-lg border border-transparent text-[#94A3B8] hover:text-[#F8FAFC] cursor-pointer text-center whitespace-nowrap transition"
             }
           >
@@ -302,7 +302,7 @@ export default function StudioWidget({
           />
         </div>
       ) : (
-        <div className="p-4">
+        <div className="p-3.5 sm:p-4">
           <LiveGenerator
             disabled={!UPLOAD_ENABLED}
             onBackToStudio={() => setTab("studio")}
