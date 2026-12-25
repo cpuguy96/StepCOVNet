@@ -9,13 +9,13 @@ on:
   workflow_dispatch:
     inputs:
       channel:
-        description: "Release channel ('snapshot' pre-release, 'stable' latest, or 'none' for artifacts only)"
+        description: "Release channel ('nightly' pre-release, 'latest' stable, or 'none' for artifacts only)"
         required: false
         type: choice
-        default: "snapshot"
+        default: "nightly"
         options:
-          - snapshot
-          - stable
+          - nightly
+          - latest
           - none
       uv_version:
         description: "Pinned Astral uv version to embed"
@@ -34,7 +34,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_branch || github.ref_name }}-${{ inputs.channel || 'snapshot' }}
+  group: ${{ github.workflow }}-${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_branch || github.ref_name }}-${{ inputs.channel || 'nightly' }}
   cancel-in-progress: true
 
 jobs:
@@ -67,7 +67,7 @@ jobs:
         id: decide
         env:
           EVENT_NAME: ${{ github.event_name }}
-          INPUT_CHANNEL: ${{ inputs.channel || 'snapshot' }}
+          INPUT_CHANNEL: ${{ inputs.channel || 'nightly' }}
           TARGET_SHA: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_sha || github.sha }}
           TARGET_BRANCH: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_branch || github.ref_name }}
         run: |
@@ -81,14 +81,14 @@ jobs:
             exit 0
           fi
 
-          echo "channel=snapshot" >> "$GITHUB_OUTPUT"
-          if ! git rev-parse -q --verify refs/tags/snapshot >/dev/null 2>&1; then
-            echo "No existing snapshot tag; building initial snapshot."
+          echo "channel=nightly" >> "$GITHUB_OUTPUT"
+          if ! git rev-parse -q --verify refs/tags/nightly >/dev/null 2>&1; then
+            echo "No existing nightly tag; building initial nightly."
             echo "should_build=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
 
-          if git diff --quiet refs/tags/snapshot "$TARGET_SHA" -- \
+          if git diff --quiet refs/tags/nightly "$TARGET_SHA" -- \
             pyproject.toml \
             src/stepcovnet \
             configs/generation \
@@ -97,10 +97,10 @@ jobs:
             tools/portable_templates.py \
             scripts/build_portable_bundle.py \
             .github/workflows/release-desktop.yml; then
-            echo "No desktop/package changes since snapshot tag; skipping rebuild."
+            echo "No desktop/package changes since nightly tag; skipping rebuild."
             echo "should_build=false" >> "$GITHUB_OUTPUT"
           else
-            echo "Desktop/package files changed since snapshot tag; building snapshot."
+            echo "Desktop/package files changed since nightly tag; building nightly."
             echo "should_build=true" >> "$GITHUB_OUTPUT"
           fi
 
@@ -235,7 +235,7 @@ jobs:
           channel = os.environ["CHANNEL"]
           raw_dir = pathlib.Path("raw-assets")
           out_dir = pathlib.Path("release-assets")
-          suffix = "-snapshot" if channel == "snapshot" else ""
+          suffix = "-nightly" if channel == "nightly" else ""
           for plat in ("windows-x64", "macos-arm64", "linux-x64"):
               matches = sorted(raw_dir.glob(f"StepCOVNet-Portable-*-{plat}.zip"))
               assert len(matches) == 1, f"Expected 1 zip for {plat}, got {matches}"
@@ -260,10 +260,10 @@ jobs:
           short_sha="${TARGET_SHA:0:7}"
           version="$(python -c "import pathlib, tomllib; print(tomllib.loads(pathlib.Path('pyproject.toml').read_text(encoding='utf-8'))['project']['version'])")"
 
-          if [[ "$CHANNEL" == "snapshot" ]]; then
-            rel_tag="snapshot"
-            title="StepCOVNet Snapshot (${version} @ ${short_sha})"
-            notes="Automated pre-release snapshot built from \`${TARGET_BRANCH}\` (\`${short_sha}\`) after **Pre-Submit Checks** passed. For testing upcoming changes before promoting to stable \`latest\`."
+          if [[ "$CHANNEL" == "nightly" ]]; then
+            rel_tag="nightly"
+            title="StepCOVNet Nightly (${version} @ ${short_sha})"
+            notes="Automated pre-release nightly built from \`${TARGET_BRANCH}\` (\`${short_sha}\`) after **Pre-Submit Checks** passed. For testing upcoming changes before promoting to stable \`latest\`."
             channel_flags=(--prerelease --latest=false)
           else
             rel_tag="latest"
