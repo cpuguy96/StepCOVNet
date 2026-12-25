@@ -7,6 +7,15 @@ import pathlib
 import re
 from typing import Any
 
+from tools.rsi_nvidia_smi import (
+    LOW_GPU_UTIL_THRESHOLD_PCT,
+    NVIDIA_SMI_ACTIVE_UTIL_MIN_PCT,
+    NVIDIA_SMI_ACTIVE_VRAM_MIN_MIB,
+    NVIDIA_SMI_ACTIVE_VRAM_MIN_RATIO,
+    NVIDIA_SMI_CSV_UTIL_RE,
+    NVIDIA_SMI_FREE_HEADROOM_MAX_USED_RATIO,
+    has_low_nvidia_smi_util,
+)
 from tools.rsi_shell_parse import (
     is_git_commit_like_command,
     needs_blind_audit_for_push,
@@ -14,6 +23,15 @@ from tools.rsi_shell_parse import (
 )
 
 __all__ = [
+    "AUDIT_THRASH_MAX_ROUNDS",
+    "LOW_GPU_UTIL_THRESHOLD_PCT",
+    "NVIDIA_SMI_ACTIVE_UTIL_MIN_PCT",
+    "NVIDIA_SMI_ACTIVE_VRAM_MIN_MIB",
+    "NVIDIA_SMI_ACTIVE_VRAM_MIN_RATIO",
+    "NVIDIA_SMI_CSV_UTIL_RE",
+    "NVIDIA_SMI_FREE_HEADROOM_MAX_USED_RATIO",
+    "count_turn_blind_audits",
+    "has_low_nvidia_smi_util",
     "is_git_commit_like_command",
     "needs_blind_audit_for_push",
     "split_shell_segments",
@@ -37,7 +55,6 @@ AUX_CACHE_MISS_RE = re.compile(
 )
 DATA_STALL_MIN_SECONDS = 10.0
 DATA_STALL_MAX_RATIO = 0.15
-LOW_GPU_UTIL_THRESHOLD_PCT = 75
 AUX_WARMUP_MIN_ELAPSED_S = 180.0
 AUX_WARMUP_MIN_DONE = 50
 AUX_WARMUP_PROJECTED_MAX_S = 900.0
@@ -296,9 +313,37 @@ def is_anomaly_scannable_row(row: dict[str, Any]) -> bool:
     return is_command_or_task_output(row) or is_user_input_row(row)
 
 
+_SMI_TABLE_PROC_RE = re.compile(
+    r"^\|\s*\d+\s+(?:(?:\d+|N/A)\s+){0,3}\d+\s+C(?:\+G)?\s+\S+", re.IGNORECASE
+)
+
+
 def _strip_diff_and_code_listing_lines(text: str) -> str:
     return "\n".join(
-        ln for ln in text.splitlines() if not DIFF_OR_CODE_LISTING_LINE_RE.match(ln)
+        ln
+        for ln in text.splitlines()
+        if _SMI_TABLE_PROC_RE.match(ln) or not DIFF_OR_CODE_LISTING_LINE_RE.match(ln)
+    )
+
+
+_ISO_TS_PREFIX_RE = re.compile(r"^\s*\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}")
+_PCI_BUS_ID_PREFIX_RE = re.compile(
+    r"^\s*[0-9a-fA-F]{4,8}:[0-9a-fA-F]{2}:[0-9a-fA-F]{2}\.[0-9a-fA-F]\s*,"
+)
+
+
+def _strip_grep_lines_preserving_iso_ts(text: str, command_hint: str) -> str:
+    is_grep = bool(re.search(r"(?:^|[\s;&|(])(?:grep|rg)\s", command_hint))
+    if not is_grep:
+        return text
+    return "\n".join(
+        ln
+        for ln in text.splitlines()
+        if not (
+            GREP_LISTING_LINE_RE.match(ln)
+            and not _ISO_TS_PREFIX_RE.match(ln)
+            and not _PCI_BUS_ID_PREFIX_RE.match(ln)
+        )
     )
 
 
@@ -331,6 +376,7 @@ def detect_anomalies_in_text(text: str, *, command_hint: str = "") -> list[str]:
         or re.search(r"\bgit\s+(?:diff|show)\b", command_hint)
     ):
         text = _strip_diff_and_code_listing_lines(text)
+    text_for_smi = _strip_grep_lines_preserving_iso_ts(text, command_hint)
     text = _strip_advisory_and_grep_listing_lines(text, command_hint)
     hits: list[str] = []
     for label, pattern in ANOMALY_PATTERNS:
@@ -352,13 +398,14 @@ def detect_anomalies_in_text(text: str, *, command_hint: str = "") -> list[str]:
     )
     if has_stall and "HIGH_DATA_STALL" not in hits:
         hits.append("HIGH_DATA_STALL")
+    low_smi_util = has_low_nvidia_smi_util(text_for_smi, command_hint=command_hint)
     if (
         any(
             int(m.group(1)) < LOW_GPU_UTIL_THRESHOLD_PCT
             for m in STEADY_GPU_UTIL_RE.finditer(text)
         )
-        and "LOW_GPU_UTIL" not in hits
-    ):
+        or low_smi_util
+    ) and "LOW_GPU_UTIL" not in hits:
         hits.append("LOW_GPU_UTIL")
     slow_aux = any(
         (elapsed := float(m.group(3))) > AUX_CACHE_MISS_MAX_S
@@ -437,21 +484,71 @@ def latest_tool_name_by_step(rows: list[dict[str, Any]]) -> dict[int, str]:
     return name_map
 
 
+_BG_TASK_ID_RE = re.compile(
+    r"Tool is running as a background task with task id:\s*(\S+)"
+)
+_TASK_DONE_ID_RE = re.compile(r'Task id "([^"]+)" finished with result:')
+
+
 def latest_tool_command_by_step(rows: list[dict[str, Any]]) -> dict[int, str]:
-    """Map result ``step_index`` -> nearest preceding ``run_command`` string."""
+    """Map result ``step_index`` -> corresponding ``run_command`` string (parallel & bg safe)."""
     cmd_map: dict[int, str] = {}
+    pending_cmds: list[tuple[str | None, str]] = []
+    call_id_cmds: dict[str, str] = {}
+    task_id_cmds: dict[str, str] = {}
     last_cmd = ""
     for row in rows:
-        if row.get("type") == "PLANNER_RESPONSE":
+        rtype = row.get("type")
+        if is_user_input_row(row):
+            pending_cmds = []
+            last_cmd = ""
+        elif rtype == "PLANNER_RESPONSE":
+            pending_cmds = []
             for call in row.get("tool_calls") or []:
-                if isinstance(call, dict) and call.get("name") == "run_command":
+                if not isinstance(call, dict):
+                    continue
+                cmd = ""
+                if call.get("name") == "run_command":
                     args = call.get("args") or call.get("arguments") or {}
                     if isinstance(args, dict):
-                        last_cmd = str(args.get("CommandLine", ""))
-        elif row.get("type") == "GENERIC":
+                        raw_cmd = args.get("CommandLine")
+                        cmd = _unquote_cmd_arg(raw_cmd) if raw_cmd is not None else ""
+                cid_raw = call.get("id") or call.get("tool_call_id")
+                cid = cid_raw if isinstance(cid_raw, str) and cid_raw else None
+                pending_cmds.append((cid, cmd))
+                if cid is not None:
+                    call_id_cmds[cid] = cmd
+                if cmd:
+                    last_cmd = cmd
+        elif rtype == "GENERIC":
             step_idx = row.get("step_index")
+            tcid = row.get("tool_call_id")
+            if isinstance(tcid, str) and tcid in call_id_cmds:
+                cmd = call_id_cmds[tcid]
+                for idx_p, (p_cid, _) in enumerate(pending_cmds):
+                    if p_cid == tcid:
+                        pending_cmds.pop(idx_p)
+                        break
+            elif pending_cmds:
+                _, cmd = pending_cmds.pop(0)
+            else:
+                cmd = last_cmd
             if isinstance(step_idx, int):
-                cmd_map[step_idx] = last_cmd
+                cmd_map[step_idx] = cmd
+            content = str(row.get("content", ""))
+            m_bg = _BG_TASK_ID_RE.search(content)
+            if m_bg is not None and cmd:
+                clean_tid = m_bg.group(1).strip(".,;:()'\"`")
+                if clean_tid:
+                    task_id_cmds[clean_tid] = cmd
+        elif rtype == "SYSTEM_MESSAGE":
+            step_idx = row.get("step_index")
+            content = str(row.get("content", ""))
+            m_done = _TASK_DONE_ID_RE.search(content)
+            if m_done is not None and isinstance(step_idx, int):
+                bg_cmd = task_id_cmds.get(m_done.group(1), "")
+                if bg_cmd:
+                    cmd_map[step_idx] = bg_cmd
     return cmd_map
 
 
@@ -492,8 +589,23 @@ def is_code_edit_path(path: str) -> bool:
     return bool(_CODE_PATH_RE.search(norm))
 
 
+def _unquote_cmd_arg(value: Any) -> str:
+    """Decode JSON-double-encoded command strings without stripping shell quotes."""
+    if value is None:
+        return ""
+    text = str(value).strip()
+    if len(text) >= 2 and text[0] == '"' and text[-1] == '"':
+        try:
+            return str(json.loads(text))
+        except json.JSONDecodeError:
+            return text
+    return text
+
+
 def _unquote_arg(value: Any) -> str:
     """Decode Antigravity transcript args that double-encode strings as JSON."""
+    if value is None:
+        return ""
     text = str(value).strip()
     if len(text) >= 2 and text[0] == '"' and text[-1] == '"':
         try:
@@ -530,6 +642,36 @@ def _classify_audit_call(call: dict[str, Any]) -> str | None:
             else None
         )
     return None
+
+
+AUDIT_THRASH_MAX_ROUNDS = 3
+_AUDIT_ROLE_OR_PROMPT_RE = re.compile(r"\baudit(?:or|ing)?\b", re.IGNORECASE)
+_EVAL_GRADER_ROLE_RE = re.compile(r"\b(?:grade|grader|eval)\b", re.IGNORECASE)
+
+
+def count_turn_blind_audits(rows: list[dict[str, Any]]) -> tuple[int, int]:
+    """Return ``(audit_count, latest_step)`` for blind-audit subagents in ``rows``."""
+    count = 0
+    latest_step = -1
+    for row in rows:
+        if row.get("type") != "PLANNER_RESPONSE":
+            continue
+        step_idx = row.get("step_index")
+        step_num = step_idx if isinstance(step_idx, int) else -1
+        for call in row.get("tool_calls") or []:
+            if not isinstance(call, dict) or _classify_audit_call(call) != "audit":
+                continue
+            args = call.get("args") or call.get("arguments") or {}
+            role = _unquote_arg(args.get("Role") or args.get("role") or "")
+            prompt = _unquote_arg(args.get("Prompt") or args.get("prompt") or "")
+            if _EVAL_GRADER_ROLE_RE.search(role):
+                continue
+            if _AUDIT_ROLE_OR_PROMPT_RE.search(role) or _AUDIT_ROLE_OR_PROMPT_RE.search(
+                prompt[:400]
+            ):
+                count += 1
+                latest_step = max(latest_step, step_num)
+    return (count, latest_step)
 
 
 def check_blind_audit_status(transcript_path: str) -> tuple[bool, int | None, str]:

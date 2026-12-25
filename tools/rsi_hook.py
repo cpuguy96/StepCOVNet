@@ -195,7 +195,8 @@ def handle_pre_tool_use(payload: dict[str, Any]) -> dict[str, Any]:
 def handle_pre_invocation(payload: dict[str, Any]) -> dict[str, Any]:
     """Inject a fresh bottom-of-context RSI alarm on new command anomalies."""
     transcript_path = str(payload.get("transcriptPath", "")).strip()
-    rows = _h.current_turn_rows(_h.tail_transcript_rows(transcript_path))
+    all_rows = _h.tail_transcript_rows(transcript_path)
+    rows = _h.current_turn_rows(all_rows)
     if not rows:
         return {}
     conv_id = str(payload.get("conversationId", "default"))
@@ -205,11 +206,13 @@ def handle_pre_invocation(payload: dict[str, Any]) -> dict[str, Any]:
     last_alerted_step = int(conv_state.get("last_anomaly_step", -1))
     last_watch_step = int(conv_state.get("last_watch_step", -1))
     last_rewatch_step = int(conv_state.get("last_rewatch_step", -1))
+    last_thrash_step = int(conv_state.get("last_audit_thrash_step", -1))
 
-    cmd_map = _h.latest_tool_command_by_step(rows)
-    has_watcher = any("watch_run_perf.py" in cmd for cmd in cmd_map.values())
+    cur_cmd_map = _h.latest_tool_command_by_step(rows)
+    cmd_map = _h.latest_tool_command_by_step(all_rows)
+    has_watcher = any("watch_run_perf.py" in cmd for cmd in cur_cmd_map.values())
     latest_watch_cmd_step_by_log: dict[str, int] = {}
-    for s_idx, cmd_str in cmd_map.items():
+    for s_idx, cmd_str in cur_cmd_map.items():
         if "watch_run_perf.py" in cmd_str:
             for tok in cmd_str.split():
                 if tok.endswith(".log"):
@@ -291,6 +294,18 @@ def handle_pre_invocation(payload: dict[str, Any]) -> dict[str, Any]:
             "immediately so remaining epochs never run blind."
         )
         injected.append({"systemMessage": {"systemMessage": rewatch_msg}})
+    audit_count, audit_step = _h.count_turn_blind_audits(rows)
+    if audit_count >= _h.AUDIT_THRASH_MAX_ROUNDS and audit_step > last_thrash_step:
+        updated_state["last_audit_thrash_step"] = audit_step
+        thrash_msg = (
+            f"[RSI-HOOK:AUDIT-THRASH step={audit_step}] {audit_count} blind-audit "
+            "rounds already ran in this turn (cap = 2 fix-recheck rounds). STOP "
+            "chasing contrived edge cases. Check whether you are treating a "
+            "cooperative local helper/lint hook as an adversarial security WAF "
+            "or hand-rolling a full language grammar; scope audits to realistic "
+            "defects only, simplify/prune or use a standard tool, and converge now."
+        )
+        injected.append({"systemMessage": {"systemMessage": thrash_msg}})
     if not injected:
         return {}
 
@@ -307,7 +322,8 @@ def handle_stop(payload: dict[str, Any]) -> dict[str, Any]:
         return {}
 
     transcript_path = str(payload.get("transcriptPath", "")).strip()
-    rows = _h.current_turn_rows(_h.tail_transcript_rows(transcript_path))
+    all_rows = _h.tail_transcript_rows(transcript_path)
+    rows = _h.current_turn_rows(all_rows)
     if not rows:
         return {}
 
@@ -318,7 +334,7 @@ def handle_stop(payload: dict[str, Any]) -> dict[str, Any]:
             break
 
     prose_reply = _INLINE_CODE_SPAN_RE.sub("", final_reply) if final_reply else ""
-    cmd_map = _h.latest_tool_command_by_step(rows)
+    cmd_map = _h.latest_tool_command_by_step(all_rows)
     tool_name_map = _h.latest_tool_name_by_step(rows)
     had_any_edit = _h.turn_had_code_edit(rows) or any(
         name in _h.EDIT_TOOLS for name in tool_name_map.values()
