@@ -691,9 +691,12 @@ class PreSubmitTest(unittest.TestCase):
 
     def test_coverage_ratchet_runs_only_on_full_coverage_run(self) -> None:
         seen_cmds: list[list[str]] = []
+        seen_envs: list[dict[str, str] | None] = []
 
-        def _fake_subprocess_run(cmd, **_kwargs):
+        def _fake_subprocess_run(cmd, **kwargs):
             seen_cmds.append(list(cmd))
+            env = kwargs.get("env")
+            seen_envs.append(dict(env) if isinstance(env, dict) else None)
             return subprocess.CompletedProcess(args=cmd, returncode=0)
 
         base_args = [
@@ -712,6 +715,7 @@ class PreSubmitTest(unittest.TestCase):
             "/usr/bin/python3",
         ]
         with (
+            mock.patch.dict(os.environ, {}, clear=False),
             mock.patch.object(
                 pre_submit.subprocess,
                 "run",
@@ -722,17 +726,20 @@ class PreSubmitTest(unittest.TestCase):
                 pre_submit, "git_changed_paths", return_value=[], autospec=True
             ),
         ):
+            os.environ.pop("COVERAGE_FILE", None)
             pre_submit.main(base_args)
             self.assertEqual(
                 seen_cmds[-1],
                 ["/usr/bin/python3", "scripts/audit_coverage_ratchet.py"],
             )
-            self.assertTrue(
-                any(
-                    cmd[1:3] == ["-m", "pytest"] and "--cov-report=xml" in cmd
-                    for cmd in seen_cmds
-                )
+            pytest_idx = next(
+                i
+                for i, cmd in enumerate(seen_cmds)
+                if cmd[1:3] == ["-m", "pytest"] and "--cov-report=xml" in cmd
             )
+            pytest_env = seen_envs[pytest_idx]
+            assert pytest_env is not None
+            self.assertIn("stepcovnet_cov_", pytest_env["COVERAGE_FILE"])
             for extra in (
                 ["--tests", "tests/pre_submit_test.py"],
                 ["-k", "test_default_python"],
@@ -1019,6 +1026,12 @@ class PreSubmitTest(unittest.TestCase):
             self.assertEqual(
                 pre_submit._changed_cov_dirs(found),
                 ["src/stepcovnet/pkg"],
+            )
+            cfg_file = pre_submit._write_changed_cov_config(root, found)
+            cfg_text = cfg_file.read_text(encoding="utf-8")
+            self.assertIn(
+                f"data_file = {(root.resolve() / '.coverage').as_posix()}",
+                cfg_text,
             )
 
             seen_cmds: list[list[str]] = []

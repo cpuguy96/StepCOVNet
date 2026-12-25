@@ -320,10 +320,12 @@ def _write_changed_cov_config(
 ) -> pathlib.Path:
     """Write a minimal ``coverage.py`` config enforcing 100% on ``src_paths`` only."""
     cfg_path = tmp_dir / "changed_cov.ini"
+    data_file = (tmp_dir.resolve() / ".coverage").as_posix()
     include_block = "\n".join(f"    {path}" for path in src_paths)
     exclude_block = "\n".join(f"    {line}" for line in _CHANGED_COV_EXCLUDE_LINES)
     cfg_path.write_text(
         "[run]\n"
+        f"data_file = {data_file}\n"
         "branch = true\n"
         "relative_files = true\n"
         "omit = */__pycache__/*\n"
@@ -831,6 +833,13 @@ def main(argv: list[str] | None = None) -> None:
             elif args.no_cov:
                 pytest_cmd.append("--no-cov")
             else:
+                if "COVERAGE_FILE" not in test_env:
+                    cov_run_tmp = pathlib.Path(
+                        stack.enter_context(
+                            tempfile.TemporaryDirectory(prefix="stepcovnet_cov_")
+                        )
+                    )
+                    test_env["COVERAGE_FILE"] = str(cov_run_tmp / ".coverage")
                 pytest_cmd.extend(["--cov-report=term", "--cov-report=xml"])
             t0 = time.monotonic()
             try:
