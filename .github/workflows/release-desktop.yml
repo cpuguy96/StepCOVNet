@@ -2,8 +2,18 @@ name: Build Portable Desktop Bundles
 
 on:
   push:
-    tags:
-      - "v*"
+    branches:
+      - master
+      - main
+    paths:
+      - "pyproject.toml"
+      - "src/stepcovnet/**"
+      - "configs/generation/**"
+      - "configs/stage1/**"
+      - "tools/build_portable_bundle.py"
+      - "tools/portable_templates.py"
+      - "scripts/build_portable_bundle.py"
+      - ".github/workflows/release-desktop.yml"
   workflow_dispatch:
     inputs:
       uv_version:
@@ -18,9 +28,18 @@ on:
         description: "Optional HTTPS base URL hosting preset checkpoints"
         required: false
         default: ""
+      publish_release:
+        description: "Update the rolling 'latest' GitHub Release"
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   build-portable:
@@ -121,29 +140,65 @@ jobs:
             dist/StepCOVNet-Portable-*-${{ matrix.platform }}.zip.sha256
 
   publish-release:
-    name: Attach portable bundles to GitHub Release
+    name: Update rolling 'latest' GitHub Release
     needs: build-portable
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: github.event_name == 'push' || inputs.publish_release == true
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v7
+
       - name: Download all portable artifacts
         uses: actions/download-artifact@v8
         with:
-          path: release-assets
+          path: raw-assets
           merge-multiple: true
 
-      - name: Publish GitHub Release assets
+      - name: Prepare stable rolling release assets
+        run: |
+          set -euo pipefail
+          mkdir -p release-assets
+          python - <<'PY'
+          import pathlib, shutil
+
+          raw_dir = pathlib.Path("raw-assets")
+          out_dir = pathlib.Path("release-assets")
+          for plat in ("windows-x64", "macos-arm64", "linux-x64"):
+              matches = sorted(raw_dir.glob(f"StepCOVNet-Portable-*-{plat}.zip"))
+              assert len(matches) == 1, f"Expected 1 zip for {plat}, got {matches}"
+              src_zip = matches[0]
+              stable_zip = out_dir / f"StepCOVNet-Portable-{plat}.zip"
+              shutil.copy2(src_zip, stable_zip)
+              src_sha = src_zip.with_suffix(".zip.sha256")
+              digest = src_sha.read_text(encoding="utf-8").split()[0]
+              stable_sha = out_dir / f"StepCOVNet-Portable-{plat}.zip.sha256"
+              stable_sha.write_text(f"{digest}  {stable_zip.name}\n", encoding="utf-8")
+          PY
+          ls -lh release-assets/
+
+      - name: Publish rolling 'latest' GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          tag="${GITHUB_REF_NAME}"
-          if gh release view "$tag" >/dev/null 2>&1; then
-            gh release upload "$tag" release-assets/* --clobber
+          short_sha="${GITHUB_SHA:0:7}"
+          version="$(python -c "import pathlib, tomllib; print(tomllib.loads(pathlib.Path('pyproject.toml').read_text(encoding='utf-8'))['project']['version'])")"
+          notes="Rolling portable desktop bundles built from \`${GITHUB_REF_NAME}\` (\`${short_sha}\`, StepCOVNet \`${version}\`). Extract and run the platform launcher; first launch installs an isolated Python 3.13 + PyTorch environment (NVIDIA CUDA / Apple Silicon MPS / CPU) inside the folder."
+          if gh release view latest >/dev/null 2>&1; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git tag -f latest "${GITHUB_SHA}"
+            git push -f origin refs/tags/latest
+            gh release upload latest release-assets/* --clobber
+            gh release edit latest \
+              --title "StepCOVNet Portable (${version})" \
+              --notes "$notes" \
+              --latest
           else
-            gh release create "$tag" release-assets/* \
-              --title "StepCOVNet $tag" \
-              --generate-notes
+            gh release create latest release-assets/* \
+              --target "${GITHUB_SHA}" \
+              --title "StepCOVNet Portable (${version})" \
+              --notes "$notes" \
+              --latest
           fi
