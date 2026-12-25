@@ -1,14 +1,9 @@
 name: Build Portable Desktop Bundles
 
 on:
-  workflow_run:
-    workflows:
-      - Pre-Submit Checks
-    types:
-      - completed
-    branches:
-      - master
-      - main
+  schedule:
+    # Once per night at 06:00 UTC (midnight US Central); skips if unchanged or CI isn't green.
+    - cron: "0 6 * * *"
   workflow_dispatch:
     inputs:
       channel:
@@ -45,18 +40,13 @@ jobs:
     name: Resolve build ref and channel
     if: >-
       github.event_name == 'workflow_dispatch' ||
-      (
-        github.event.workflow_run.conclusion == 'success' &&
-        github.event.workflow_run.event == 'push' &&
-        github.event.workflow_run.head_repository.full_name == github.repository &&
-        (
-          github.event.workflow_run.head_branch == 'master' ||
-          github.event.workflow_run.head_branch == 'main'
-        ) &&
-        github.event.workflow_run.head_sha == github.sha
-      )
+      github.ref_name == 'master' ||
+      github.ref_name == 'main'
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
     outputs:
       should_build: ${{ steps.decide.outputs.should_build }}
       channel: ${{ steps.decide.outputs.channel }}
@@ -68,6 +58,9 @@ jobs:
       - name: Decide whether desktop bundle needs rebuild
         id: decide
         env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          TARGET_SHA: ${{ github.sha }}
           EVENT_NAME: ${{ github.event_name }}
           INPUT_CHANNEL: ${{ inputs.channel || 'nightly' }}
         run: |
@@ -80,28 +73,33 @@ jobs:
           fi
 
           echo "channel=nightly" >> "$GITHUB_OUTPUT"
-          if ! git rev-parse -q --verify refs/tags/nightly >/dev/null 2>&1; then
-            echo "No existing nightly tag; building initial nightly."
-            echo "should_build=true" >> "$GITHUB_OUTPUT"
+          if git rev-parse -q --verify refs/tags/nightly >/dev/null 2>&1 && \
+             git diff --quiet refs/tags/nightly HEAD -- \
+              pyproject.toml \
+              src/stepcovnet \
+              configs/generation \
+              configs/stage1 \
+              configs/baselines \
+              tools/build_portable_bundle.py \
+              tools/portable_templates.py \
+              scripts/build_portable_bundle.py \
+              .github/workflows/release-desktop.yml; then
+            echo "No desktop/package changes since nightly tag; skipping nightly rebuild."
+            echo "should_build=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
 
-          if git diff --quiet refs/tags/nightly HEAD -- \
-            pyproject.toml \
-            src/stepcovnet \
-            configs/generation \
-            configs/stage1 \
-            configs/baselines \
-            tools/build_portable_bundle.py \
-            tools/portable_templates.py \
-            scripts/build_portable_bundle.py \
-            .github/workflows/release-desktop.yml; then
-            echo "No desktop/package changes since nightly tag; skipping rebuild."
+          green_count="$(gh api \
+            "repos/${REPO}/actions/workflows/pre-submit.yml/runs?head_sha=${TARGET_SHA}&status=completed&per_page=20" \
+            --jq '[.workflow_runs[] | select(.conclusion == "success")] | length')"
+          if [[ "${green_count:-0}" -lt 1 ]]; then
+            echo "Pre-Submit Checks has not succeeded for ${TARGET_SHA}; skipping nightly build."
             echo "should_build=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "Desktop/package files changed since nightly tag; building nightly."
-            echo "should_build=true" >> "$GITHUB_OUTPUT"
+            exit 0
           fi
+
+          echo "Pre-Submit Checks green and desktop/package changes present; building nightly."
+          echo "should_build=true" >> "$GITHUB_OUTPUT"
 
   build-portable:
     name: Portable bundle (${{ matrix.platform }})
@@ -263,7 +261,7 @@ jobs:
           if [[ "$CHANNEL" == "nightly" ]]; then
             rel_tag="nightly"
             title="StepCOVNet Nightly (${version} @ ${short_sha})"
-            notes="Automated pre-release nightly built from \`${TARGET_BRANCH}\` (\`${short_sha}\`) after **Pre-Submit Checks** passed. For testing upcoming changes before promoting to stable \`latest\`."
+            notes="Scheduled nightly pre-release built from \`${TARGET_BRANCH}\` (\`${short_sha}\`) after **Pre-Submit Checks** passed. Updates at most once per night when desktop/package files change."
             channel_flags=(--prerelease --latest=false)
           else
             rel_tag="latest"
