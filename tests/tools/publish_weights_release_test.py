@@ -153,12 +153,22 @@ class PublishWeightsReleaseTest(unittest.TestCase):
                     args=cmd, returncode=0, stdout="ok", stderr=""
                 )
 
+            orig_is_dir_pub = pathlib.Path.is_dir
+
+            def _with_mnt_c(self_p: pathlib.Path) -> bool:
+                if str(self_p) == "/mnt/c/Users":
+                    return True
+                return orig_is_dir_pub(self_p)
+
             with (
                 mock.patch.object(
                     publish_weights_release,
                     "resolve_gh_binary",
                     return_value="/usr/bin/gh.exe",
                     autospec=True,
+                ),
+                mock.patch.object(
+                    pathlib.Path, "is_dir", side_effect=_with_mnt_c, autospec=True
                 ),
                 mock.patch.object(
                     publish_weights_release.subprocess,
@@ -171,6 +181,7 @@ class PublishWeightsReleaseTest(unittest.TestCase):
                     repo_root=root, preset_names=["fast"]
                 )
             self.assertEqual(len(published), 2)
+            self.assertEqual(list((root / "models").glob(".publish_stage_*")), [])
             self.assertTrue(any(c[1:3] == ["release", "create"] for c in seen_cmds))
             upload_cmd = next(c for c in seen_cmds if c[1:3] == ["release", "upload"])
             self.assertIn("--clobber", upload_cmd)
@@ -228,12 +239,22 @@ class PublishWeightsReleaseTest(unittest.TestCase):
                     args=cmd, returncode=1, stdout="", stderr="upload error"
                 )
 
+            orig_is_dir_err = pathlib.Path.is_dir
+
+            def _with_mnt_c_err(self_p: pathlib.Path) -> bool:
+                if str(self_p) == "/mnt/c/Users":
+                    return True
+                return orig_is_dir_err(self_p)
+
             with (
                 mock.patch.object(
                     publish_weights_release,
                     "resolve_gh_binary",
                     return_value="/usr/bin/gh.exe",
                     autospec=True,
+                ),
+                mock.patch.object(
+                    pathlib.Path, "is_dir", side_effect=_with_mnt_c_err, autospec=True
                 ),
                 mock.patch.object(
                     publish_weights_release.subprocess,
