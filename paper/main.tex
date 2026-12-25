@@ -1,53 +1,185 @@
-\documentclass[10pt,twocolumn]{article}
+\documentclass[10.5pt]{article}
 
-\usepackage[margin=0.72in]{geometry}
-\usepackage[T1]{fontenc}
-\ifdefined\XeTeXversion\else
-  \usepackage[utf8]{inputenc}
-\fi
-\usepackage{lmodern}
-\usepackage{microtype}
-\usepackage{amsmath,amssymb}
+\usepackage[left=0.95in,right=0.95in,top=0.92in,bottom=0.92in]{geometry}
+\usepackage{fontspec}
+\usepackage{libertinus}
+\usepackage[scale=0.88]{FiraSans}
+\usepackage{amsmath}
 \usepackage{booktabs}
-\usepackage{graphicx}
+\usepackage{tabularx}
+\usepackage{array}
 \usepackage{multirow}
-\usepackage[numbers,sort&compress]{natbib}
-\usepackage[hidelinks]{hyperref}
-\usepackage{xcolor}
+\usepackage{graphicx}
+\usepackage[table]{xcolor}
+\usepackage{enumitem}
 \usepackage{caption}
+\usepackage{subcaption}
+\usepackage{titlesec}
+\usepackage{fancyhdr}
+\usepackage[most]{tcolorbox}
+\usepackage[numbers,sort&compress]{natbib}
+\usepackage{hyperref}
 
-\captionsetup{font=small,labelfont=bf}
-\setlength{\columnsep}{0.24in}
+% ── Editorial Scientific Color System (matching F1–F7) ────────────────────
+\definecolor{scInk}{HTML}{0F172A}
+\definecolor{scSlate}{HTML}{334155}
+\definecolor{scMuted}{HTML}{64748B}
+\definecolor{scBorder}{HTML}{CBD5E1}
+\definecolor{scGrid}{HTML}{E2E8F0}
+\definecolor{scSurface}{HTML}{F8FAFC}
+\definecolor{scCobalt}{HTML}{1D4ED8}
+\definecolor{scCobaltSoft}{HTML}{EFF6FF}
+\definecolor{scTeal}{HTML}{0F766E}
+\definecolor{scTealSoft}{HTML}{F0FDFA}
+\definecolor{scCoral}{HTML}{DC2626}
 
-\title{\textbf{Representation Over Architecture---and How to Tell If Your Chart Generator Listens to the Music:}\\
-\large Beat-Aligned SSL Step Placement, Klein-4 Audio-Grounded Step Selection, and Raw-Audio Robustness for DDR/ITG}
+% ── Global Typography & Layout Rhythm ─────────────────────────────────────
+\linespread{1.09}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{5.0pt}
+\setlist[itemize]{leftmargin=1.35em,itemsep=2.5pt,topsep=3pt}
+\setlist[enumerate]{leftmargin=1.55em,itemsep=2.5pt,topsep=3pt}
 
-\author{
-  Chimezie Iwuanyanwu\\
-  \texttt{https://github.com/cpuguy96/StepCOVNet}
+\hypersetup{
+  colorlinks=true,
+  linkcolor=scCobalt,
+  citecolor=scCobalt,
+  urlcolor=scCobalt,
+  pdftitle={StepCOVNet: End-to-End Rhythm-Game Choreography from Raw Audio},
+  pdfauthor={Chimezie Iwuanyanwu}
 }
-\date{December 2026}
+
+% ── Headings & Captions (clean FiraSans) ──────────────────────────────────
+\titleformat{\section}
+  {\sffamily\Large\bfseries\color{scInk}}
+  {\color{scCobalt}\thesection}{0.65em}{}
+  [\vspace{-0.45em}{\color{scGrid}\rule{\textwidth}{0.6pt}}]
+\titlespacing*{\section}{0pt}{16pt}{7pt}
+
+\titleformat{\subsection}
+  {\sffamily\large\bfseries\color{scInk}}
+  {\color{scSlate}\thesubsection}{0.55em}{}
+\titlespacing*{\subsection}{0pt}{12pt}{4pt}
+
+\titleformat{\subsubsection}
+  {\sffamily\normalsize\bfseries\color{scSlate}}
+  {\thesubsubsection}{0.5em}{}
+\titlespacing*{\subsubsection}{0pt}{9pt}{3pt}
+
+\captionsetup{
+  font={small,sf},
+  labelfont={bf,color=scInk},
+  textfont={color=scSlate},
+  margin=4pt,
+  skip=7pt
+}
+
+% ── Running Header & Footer ───────────────────────────────────────────────
+\setlength{\headheight}{19pt}
+\pagestyle{fancy}
+\fancyhf{}
+\renewcommand{\headrulewidth}{0.4pt}
+\renewcommand{\headrule}{\hbox to\headwidth{\color{scGrid}\leaders\hrule height \headrulewidth\hfill}}
+\fancyhead[L]{\sffamily\footnotesize\color{scMuted} StepCOVNet: End-to-End Rhythm-Game Choreography from Raw Audio}
+\fancyhead[R]{\sffamily\footnotesize\color{scMuted}\nouppercase{\leftmark}}
+\fancyfoot[C]{\sffamily\footnotesize\color{scMuted}\thepage}
+\fancypagestyle{plain}{
+  \fancyhf{}
+  \renewcommand{\headrulewidth}{0pt}
+  \fancyfoot[C]{\sffamily\footnotesize\color{scMuted}\thepage}
+}
+
+% ── Clean Tinted Callout Boxes ────────────────────────────────────────────
+\newtcolorbox{abstractbox}{
+  enhanced,
+  breakable,
+  colback=scSurface,
+  colframe=scGrid,
+  borderline west={2.6pt}{0pt}{scCobalt},
+  arc=3pt,
+  boxrule=0.6pt,
+  left=12pt,
+  right=12pt,
+  top=9pt,
+  bottom=9pt
+}
+
+\newtcolorbox{takeawaybox}[1]{
+  enhanced,
+  breakable,
+  colback=scCobaltSoft,
+  colframe=scCobalt!25!white,
+  borderline west={2.4pt}{0pt}{scCobalt},
+  arc=3pt,
+  boxrule=0.5pt,
+  left=10pt,
+  right=10pt,
+  top=7pt,
+  bottom=7pt,
+  title={\sffamily\small\bfseries\color{scCobalt}#1},
+  attach title to upper={\par\vspace{2pt}},
+  fontupper=\small\color{scInk}
+}
+
+% ── Compact Semantic Formatting Helpers ───────────────────────────────────
+\newcommand{\tcol}[1]{\textcolor{scCobalt}{\textbf{#1}}}
+\newcommand{\ttab}{\sffamily\fontsize{8.4pt}{10.5pt}\selectfont}
+\newcommand{\code}[1]{\texttt{\small #1}}
+\newcommand{\pp}{\,\text{pp}}
 
 \begin{document}
-\maketitle
+\thispagestyle{plain}
 
-\begin{abstract}
-Automatic step-chart generation for four-panel dance rhythm games (DDR/ITG) decomposes into beat-aligned \emph{step placement} and four-panel \emph{step selection}~\cite{donahue2017ddc,omalley2025ddcl,omalley2026itgpt}. Yet three foundational questions remain largely unmeasured: (1) how much of a model's score actually depends on audio versus symbolic, beat-grid, or difficulty priors, (2) whether architectural complexity or pretrained music representations and supervision signals drive real gains across both stages, and (3) whether beat-grid systems survive real-world raw audio and strictly unseen out-of-distribution (OOD) packs across genres. We introduce an architecture-agnostic \emph{audio-grounding diagnostic} (\texttt{M-grounding}) pairing distribution-preserving permutation (\texttt{shuffle}) and silence (\texttt{zeros}) with decoded $\pm 20\,$ms bipartite event skill (\texttt{M-event-20ms}). In a controlled $2\times 2$ factorization on Original Fraxtil (\texttt{D-frax-orig}, 81/9 train/val songs), replacing scratch log-mel with beat-aligned \texttt{MERT-v1-330M}~\cite{li2024mert} lifts DDCL by $+7.07\,$pp ($0.6804 \rightarrow 0.7511$ F1@0.5) and ITGPT by $+4.15\,$pp ($0.7104 \rightarrow 0.7519$), showing representation dominates architecture ($+0.08\,$pp) and revealing a $6.6\times$ grounding deficit in log-mel DDCL. Adding multi-layer MERT, density conditioning, downbeat-preserving SpecAugment~\cite{park2019specaugment}, auxiliary beat supervision, R-Drop~\cite{liang2021rdrop}, and subdivision-selective \texttt{fine\_subdiv} soft-Dice lifts Dataset~A ITGPT-MERT to $0.7904$ F1@0.5 / $0.8130$ $\pm 20\,$ms \texttt{evF1} ($+8.00\,$pp over log-mel). Without oracle \texttt{.sm} beat grids, our pure-PyTorch \texttt{BeatThis}~\cite{foscarin2024beatthis} + octave-folded lattice regularization + per-section attack snapping + downbeat bar-phase pipeline reaches $0.9254$ \texttt{BeatF1@70ms} and \emph{surpasses} oracle \texttt{.sm} beat grids ($101.0\%$--$102.2\%$ of oracle $\pm 20\,$ms \texttt{evF1}). On Stage~2, \texttt{M-grounding} proves reference ITGPT~\cite{omalley2026itgpt} is audio-blind on 81 songs ($+0.09\,$pp \texttt{HoldAcc} under \texttt{shuffle}); adding explicit causal four-panel hold-state input, pre/post onset SSL features, leak-free gated step-aligned fusion, and causal Klein-4 phrase-MERT Motif~v2 retrieval eliminates $100\%$ of unconstrained free-run violations ($617 \rightarrow 0$) and cures audio blindness ($-8.19$ to $-13.33\,$pp \texttt{HoldAcc}). Scaling via an ITG2 $-9\,$ms sync-normalized $5\times$ dance-pad corpus (\texttt{D-padexp}, 1,859 songs / 6,468 charts) and multi-genre expansion (\texttt{D-mg-train}, 2,243 songs / 8,184 charts, zero val/OOD overlap) unlocks $44.1\,$kHz full-bandwidth + 3-band drum-split HT~Demucs sidecars~\cite{rouard2023htdemucs}, Tri-SSL (\texttt{OMAR-RQ}~\cite{alonso2025omarrq} + \texttt{MuQ}~\cite{zhu2025muq} + \texttt{MERT}), tempo-octave invariance, explicit Stage-1 sustain occupancy (\texttt{HoldAct}, \texttt{j\_hs} $0.6744$), exact Klein-4 4-family Stage-2 scaling (\texttt{DeltaNet}~\cite{yang2025gateddeltanet}, \texttt{GLA}~\cite{yang2024gla}, \texttt{ITGPT}, \texttt{DDCL-Attn2}), and a kind-calibrated Stage-1-jittered Causal GRU MetaStacker ($0.7264$ \texttt{228v} 5-fold OOF NLL, $100\%$ SLSQP weight over prior Stage~2). Under a strict 11-guardrail end-to-end benchmark (\texttt{M-e2e-11g}), our promoted zero-knob champion (\texttt{2026.12.17-44k-bal3fam-kindcal}) sweeps all $4/4$ suites with $11/11$ guardrails PASS (\texttt{Viol}=0, \texttt{SMCol}=0, \texttt{Mono}=1.000, \texttt{Sil}=0, $2\times$--$4\times$ fewer doublesteps) across ID \texttt{AllPAD} ($0.91544$) and three strictly untouched Blind OOD suites (\texttt{Fraxtil's Cute Charts} $0.91368$, \texttt{Sweet Arrows Vol.~3} $0.91888$, and 5-pack \texttt{Blind MG OOD} $0.88548$, $+21.0\,$bps \texttt{evF1@20}); adding interior-stream jump-floor damping ($0.5$, preserving $5.82\times$ higher gallop-landing jump rates) pushes three of four suites to new all-time records (\texttt{AllPAD} $0.91579$, \texttt{Sweet3} $0.91926$, \texttt{Blind MG OOD} $0.88568$; \texttt{Cute} $0.91354$) while cutting fast jacks across all $4/4$ suites. Finally, forensic error anatomies prove intermediate-density Stage-1 placement meets its empirical Bayes ceiling (Medium $0.8280$ vs.\ $0.8254$), clear \texttt{stepcovnet.beat\_tracking} across 115 tracks (ID $0.9999$ / OOD $0.9937$ grid \texttt{w20}), and isolate remaining cross-genre errors to annotation sync outliers, live studio drift, and pack-specific hold density.
-\end{abstract}
+% ── Modern Editorial Title Header ─────────────────────────────────────────
+{\color{scCobalt}\rule{\textwidth}{2.2pt}}
+\vspace{6pt}
+
+\begin{flushleft}
+  {\sffamily\scriptsize\bfseries\color{scCobalt} PREPRINT \hfill \color{scMuted} CODE \& LIVE STUDIO: \href{https://stepcov.net}{stepcov.net}}
+  \vspace{8pt}
+
+  {\sffamily\fontsize{20.5pt}{24.5pt}\selectfont\bfseries\color{scInk}
+    StepCOVNet: End-to-End Rhythm-Game Choreography from Raw Audio\par}
+  \vspace{10pt}
+
+  {\sffamily\normalsize\bfseries\color{scInk} Chimezie Iwuanyanwu\par}
+  \vspace{3pt}
+  {\sffamily\small\color{scMuted}
+    Live Studio: \href{https://stepcov.net}{\texttt{https://stepcov.net}}
+    \quad$\cdot$\quad
+    Code \& Weights: \href{https://github.com/cpuguy96/StepCOVNet}{\texttt{https://github.com/cpuguy96/StepCOVNet}}\par}
+\end{flushleft}
+\vspace{6pt}
+
+% ── Tight, Self-Contained Publication Abstract (~235 words) ───────────────
+\begin{abstractbox}
+  {\sffamily\small\bfseries\color{scInk} Abstract}\par\vspace{3pt}
+  \small
+  Automatic step-chart generation for four-panel dance rhythm games such as \emph{Dance Dance Revolution} (DDR) and \emph{In The Groove} (ITG) requires turning raw audio into timed onsets (\emph{step placement}) and biomechanically playable four-panel footwork (\emph{step selection}) across multiple difficulty levels. Despite progress from convolutional recurrent networks to hierarchical Transformers, standard benchmarks obscure four severe failure modes: models that score well while ignoring the audio, rank-indexed timing metrics that break under count drift, sharp accuracy collapse when human-authored beat grids are replaced with raw audio, and unplayable or musically monotonous footwork hidden behind teacher-forced likelihood.
+
+  We present \textbf{StepCOVNet}, a fully end-to-end raw-audio choreography system backed by systematic diagnostic protocols. First, we introduce an architecture-agnostic \emph{audio-grounding test} based on distribution-preserving audio permutation and prove in a controlled $2\times 2$ study on Original Fraxtil that pretrained beat-aligned music representations (\emph{MERT}) yield $+4.2$ to $+7.1\pp$ placement gains while collapsing the architectural gap to $+0.08\pp$. Second, pairing a neural beat tracker (\emph{Beat This!}) with octave-folded lattice regularization, acoustic attack snapping, and downbeat bar-phase alignment surpasses human-authored beat grids directly from raw audio ($101.0\%$--$102.2\%$ of oracle $\pm 20\,$ms event F1). Third, we diagnose and cure audio blindness in Transformer step selection using causal four-panel hold-state tracking, step-aligned audio fusion, Klein-4 ($V_4$) symmetry-equivariant backbones, causal phrase-level motif retrieval, and bidirectional full-song note-kind planning. Fourth, discovering and correcting a $9\,$ms timing convention split across community packs enables scaling to 2,243 multi-genre songs (8,184 charts) with $44.1\,$kHz drum-split stem features. Finally, we introduce five reference-free musicality metrics and batched Best-of-8 verifier reranking, clearing all 11 playability guardrails with zero violations across in-distribution and three strictly unseen multi-genre test suites while closing every measured musicality gap.
+\end{abstractbox}
+\vspace{6pt}
 
 \input{sections/01_intro}
-\input{sections/02_related}
-\input{sections/03_methods}
-\input{sections/04_results}
-\input{sections/05_discussion}
-\input{sections/06_conclusion}
+\input{sections/02_background}
+\input{sections/03_related}
+\input{sections/04_methods}
+\input{sections/05_results}
+\input{sections/06_discussion}
+\input{sections/07_conclusion}
 
+\vspace{14pt}
 \begingroup
 \small
-\setlength{\bibsep}{2pt plus 1pt}
+\setlength{\bibsep}{3pt plus 1pt}
 \raggedright
 \bibliographystyle{plainnat}
 \bibliography{references}
 \endgroup
+
+\clearpage
+\appendix
+\input{sections/08_appendices}
 
 \end{document}

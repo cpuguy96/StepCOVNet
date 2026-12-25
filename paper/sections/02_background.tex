@@ -1,0 +1,100 @@
+\section{Background, Problem Formulation, and Evaluation}
+\label{sec:background}
+
+Because rhythm-game choreography combines music signal processing, discrete structured prediction, and human biomechanics, this section introduces the domain concepts, mathematical notation, symmetry structure, and evaluation metrics from first principles so that readers outside competitive rhythm gaming can follow every result without external reference. A compact symbol and repository cross-reference appears in Appendix~\ref{app:glossary}.
+
+\subsection{Four-Panel Rhythm-Game Choreography}
+\label{sec:domain_primer}
+
+In four-panel dance games (DDR, ITG, and open-source engines such as StepMania and ITGmania), players stand on a cross-shaped floor pad with four directional panels ordered $(\mathrm{L}, \mathrm{D}, \mathrm{U}, \mathrm{R})$ for Left, Down, Up, and Right (Figure~\ref{fig:primer}a). A chart is stored in a plain-text \emph{simfile} (\code{.sm}) containing song-level timing metadata---an initial start time (\code{\#OFFSET}) and a piecewise-constant tempo map (\code{\#BPMS})---together with up to five standard difficulty charts: \emph{Beginner}, \emph{Easy}, \emph{Medium}, \emph{Hard}, and \emph{Challenge}.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\textwidth]{figures/F1_domain_primer.pdf}
+  \caption{Visual primer on four-panel rhythm-game choreography. \textbf{(a)}~The four directional floor panels $(\mathrm{L}, \mathrm{D}, \mathrm{U}, \mathrm{R})$ and the four pad-preserving symmetries of the Klein-4 group $V_4$. \textbf{(b)}~Quantizing each musical beat into 48 sub-beat slots unifies quarter, eighth, sixteenth, and triplet subdivisions alongside the four core note types: single taps, two-panel jumps, sustained holds (\code{2...3}), and rapid re-tap rolls (\code{4...3}). \textbf{(c)}~Two-foot biomechanical patterns governing human playability and musical feel.}
+  \label{fig:primer}
+\end{figure}
+
+\paragraph{Beat-Aligned 48-Slot Grid.}
+Rather than predicting step timestamps on a uniform millisecond clock (which drifts relative to musical meter), modern beat-aligned systems~\cite{omalley2025ddcl,omalley2026itgpt} represent each musical beat $b \in \{0, \dots, B-1\}$ as a binary occupancy vector $\mathbf{y}_b \in \{0,1\}^{48}$ over $48$ evenly spaced sub-beat slots $s \in \{0, \dots, 47\}$ (Figure~\ref{fig:primer}b). Because $48$ is divisible by both $16$ and $12$, exact grid slots cover every standard rhythmic subdivision: quarter notes ($s = 0$), eighth notes ($s = 24$), sixteenth off-beats ($s \in \{12, 36\}$), twelfth triplets ($s \in \{16, 32\}$), twenty-fourth triplets ($s \in \{8, 40\}$), and thirty-second notes ($s \in \{6, 18, 30, 42\}$). Decoding occupied slots back to continuous timestamps via the song's beat grid preserves $\pm 20\,$ms timing accuracy at $99.997\%$ oracle precision.
+
+\paragraph{256-Class Action Vocabulary and Note Types.}
+At each placed onset $t \in \{1, \dots, N\}$, Stage~2 assigns a four-panel row $\mathbf{a}_t = (a_{t,0}, a_{t,1}, a_{t,2}, a_{t,3}) \in \{0, 1, 2, 3\}^4$, where each panel digit encodes \code{0} (empty), \code{1} (single tap press), \code{2} (start of a sustained \emph{hold}, which the player keeps pressed until released), or \code{3} (release of an active hold). This yields $4^4 = 256$ discrete row classes. A fifth gameplay note type---a \emph{roll} (\code{4...3}), which looks like a hold bar that the player must rapidly re-tap until release---shares the exact same start/release state machine and is predicted by an auxiliary binary roll head conditioned on sustain starts. Rows fall into five mutually exclusive \emph{note kinds}: \emph{single tap} (one \code{1}), \emph{jump or hand} (two or more simultaneous presses; three-panel ``hands'' are physically awkward on a foot pad and penalized), \emph{hold start} (contains \code{2}), \emph{hold end} (contains \code{3} without new starts), and \emph{empty}.
+
+\paragraph{Two-Foot Ergonomics and Musical Patterns.}
+Playability depends on how consecutive rows map onto a player's left and right feet (Figure~\ref{fig:primer}c). Good charts alternate feet naturally (\emph{alternating flow}, e.g., $\mathrm{L}\!\rightarrow\!\mathrm{D}\!\rightarrow\!\mathrm{U}\!\rightarrow\!\mathrm{R}$). A \emph{crossover} intentionally turns the player's torso so one foot crosses over the center line (e.g., right foot stepping onto $\mathrm{L}$ after $\mathrm{D}$); a \emph{candle} is an extreme crossover moving across $\mathrm{D}\!\rightarrow\!\mathrm{L}\!\rightarrow\!\mathrm{U}$ or its mirrors. While moderate crossovers add stylistic variety, excessive crossovers or candles feel awkward. Conversely, a \emph{doublestep} forces the same foot to strike two different panels consecutively (especially when the other foot is pinned on an active hold), and a \emph{fast jack} repeats the same panel rapidly within $<140\,$ms. Finally, in rapid continuous \emph{stamina streams} (consecutive inter-onset intervals $<180\,$ms), human authors place jumps far more often on \emph{gallop landings} (a fast pickup step followed by a pause, $10.1\%$ jumps in ground truth) than inside uninterrupted streams ($1.7\%$ jumps).
+
+\subsection{Exact Klein-4 (\texorpdfstring{$V_4$}{V4}) Pad-Symmetry Equivariance}
+\label{sec:klein4}
+
+A fundamental geometric property of four-panel dance choreography is invariance to horizontal and vertical pad reflections. Formally, the four-panel pad admits the \emph{Klein-4 symmetry group}
+\begin{equation}
+  V_4 = \{\mathrm{id},\; \mathrm{LR},\; \mathrm{DU},\; \mathrm{rot}_{180}\},
+  \label{eq:v4_group}
+\end{equation}
+where $\mathrm{LR}$ swaps Left and Right $(\mathrm{L}\!\leftrightarrow\!\mathrm{R})$, $\mathrm{DU}$ swaps Down and Up $(\mathrm{D}\!\leftrightarrow\!\mathrm{U})$, and $\mathrm{rot}_{180} = \mathrm{LR}\circ\mathrm{DU}$ swaps both pairs simultaneously (Figure~\ref{fig:primer}a). Applying any $g \in V_4$ to every step in a chart preserves two-foot alternation, crossover count, hold duration, and musical alignment exactly, while leaving the underlying audio $\mathbf{x}$ completely unchanged. Following group-equivariant network theory~\cite{cohen2016group}, a step-selection distribution $P_\theta$ is \emph{$V_4$-equivariant} if
+\begin{equation}
+  P_\theta\bigl(g \cdot \mathbf{a}_t \;\big|\; g \cdot \mathbf{a}_{<t},\, \mathbf{x}\bigr)
+  \;=\;
+  P_\theta\bigl(\mathbf{a}_t \;\big|\; \mathbf{a}_{<t},\, \mathbf{x}\bigr)
+  \qquad \forall\, g \in V_4.
+  \label{eq:v4_equiv}
+\end{equation}
+Baking Eq.~\eqref{eq:v4_equiv} directly into Stage-2 representations, feature projections, motif retrieval, and test-time augmentation (averaging predictions across all four $g \in V_4$) eliminates arbitrary left/right or up/down directional bias and increases effective data efficiency fourfold.
+
+\subsection{Formal Evaluation and Diagnostic Protocols}
+\label{sec:eval_protocols}
+
+Standard rhythm-game papers typically report only two numbers: Stage-1 slot F1 and Stage-2 teacher-forced top-1 accuracy. We demonstrate in Section~\ref{sec:results} that both numbers can remain deceptively high even when a model ignores the music or produces unplayable charts. We therefore enforce five complementary evaluation protocols.
+
+\paragraph{1. Beat-Grid Slot F1 and Chance Floor.}
+Let $\hat{\mathbf{y}}_{b,s} = \mathbb{I}[p_{b,s} \ge \tau]$ denote binary slot predictions at threshold $\tau = 0.50$. Pooled micro \emph{48-Slot F1} computes the harmonic mean of precision and recall across all $(b,s)$ slots in a validation split. We always report it alongside the \emph{beat-shuffled ground-truth null floor}, obtained by randomly permuting ground-truth beat vectors within each chart ($0.3971$ on Original Fraxtil; $0.6007$ on the multi-pack validation ladder), which quantifies how much F1 is achievable purely from average rhythmic density and meter without knowing which beat is playing.
+
+\paragraph{2. Continuous-Time Bipartite Event F1 and Headroom-Normalized Skill.}
+Exact slot matching cannot compare millisecond-grid models~\cite{donahue2017ddc} against beat-grid models, penalizes songs with fractional-beat tempo gimmicks, and cannot evaluate raw-audio beat trackers whose beat indices differ from human simfiles. Conversely, naive ordered \emph{rank-indexed timing match}---comparing the $k$-th predicted onset against the $k$-th ground-truth onset---collapses toward zero whenever one missed or extra note shifts all later indices (Appendix~\ref{app:ablations}, Table~\ref{tab:timing_diag}). We therefore decode predicted slots into seconds $\{\hat{t}_i\}$ and compute exact one-to-one maximum-cardinality bipartite matching~\cite{kuhn1955hungarian} against ground-truth timestamps $\{t_j\}$ within tolerance $\delta \in \{20\,\text{ms}, 50\,\text{ms}\}$, yielding \emph{Event F1} ($\mathrm{evF1}@\delta$). To measure true musical skill above density priors, we define \emph{headroom-normalized event skill}:
+\begin{equation}
+  \mathrm{Skill}_{\delta} \;=\; \frac{\mathrm{evF1}@\delta - \mathrm{evF1}_{\mathrm{null}}@\delta}{1 - \mathrm{evF1}_{\mathrm{null}}@\delta},
+  \label{eq:event_skill}
+\end{equation}
+where $\mathrm{evF1}_{\mathrm{null}}@\delta$ is the strongest of three audio-blind density-matched baselines (permuted inter-onset intervals, regular uniform grid, and uniform random timestamps).
+
+\paragraph{3. Architecture-Agnostic Audio-Grounding Test.}
+To measure whether a trained checkpoint genuinely relies on audio rather than positional indices, tempo, difficulty conditioning, or symbolic step history, we evaluate the exact same frozen checkpoint under three audio input regimes while holding all metadata and symbolic inputs fixed:
+\begin{itemize}
+  \item \textbf{Clean (\code{none}):} Unmodified aligned audio features.
+  \item \textbf{Permuted (\code{shuffle}):} Beat-level (Stage~1) or step-level (Stage~2) audio vectors randomly permuted within each chart, destroying temporal alignment with the music while preserving the exact marginal feature distribution.
+  \item \textbf{Silence (\code{zeros}):} Audio features set identically to zero, testing whether the model hallucinates phantom steps during silent passages.
+\end{itemize}
+We define the \emph{audio-grounding drop} for any metric $M$ (Stage-1 slot F1, Stage-1 event skill, or Stage-2 hold accuracy) as
+\begin{equation}
+  \Delta_{\mathrm{shuf}}(M) \;=\; M(\text{\code{shuffle}}) - M(\text{\code{none}}),
+  \qquad
+  \rho_{\mathrm{xfer}} \;=\; \frac{\Delta_{\mathrm{shuf}}(M_{\mathrm{val}})}{\Delta_{\mathrm{shuf}}(M_{\mathrm{train}})}.
+  \label{eq:grounding}
+\end{equation}
+A large negative $\Delta_{\mathrm{shuf}}$ proves that scrambling the audio breaks the model's predictions, meaning the model truly listens to the music; $\Delta_{\mathrm{shuf}} \approx 0$ exposes an audio-blind shortcut. Crucially, \code{shuffle} works identically across ConvLSTMs and normalized Transformers, whereas \code{zeros} confounds out-of-distribution activation collapse in recurrent networks with graceful prior fallback in root-mean-square layer normalization (RMSNorm) Transformers.
+
+\paragraph{4. Eleven-Guardrail End-to-End Playability Benchmark.}
+To evaluate complete generated \code{.sm} packs directly from raw audio, we score three attribution modes---full raw-audio \emph{end-to-end} (\code{e2e}), human beat grid with predicted onsets (\code{oracle\_grid}), and human onsets with predicted arrows (\code{oracle\_onsets})---using a bounded composite score in $[0,1]$:
+\begin{align}
+  S_{\mathrm{E2E}}
+  &\;=\;
+  0.40\,\mathrm{evF1}@20\text{ms}
+  \;+\; 0.25\,\underbrace{\tfrac{1}{2}\bigl(\mathrm{KindAcc} + \mathrm{KindJSD}\bigr)}_{\text{note-kind alignment}} \nonumber \\
+  &\qquad +\; 0.25\,\underbrace{\tfrac{1}{2}\bigl(\mathrm{ArrowJSD} + \mathrm{StyleMatch}\bigr)}_{\text{ergonomic playability}}
+  \;+\; 0.10\,\underbrace{\max\!\bigl(0,\, 1 - \bigl|\tfrac{N_{\mathrm{pred}}}{N_{\mathrm{GT}}} - 1\bigr|\bigr)}_{\text{density calibration}},
+  \label{eq:e2e_score}
+\end{align}
+where $\mathrm{KindAcc}$ is the note-kind classification accuracy on $\pm 20\,$ms matched onsets, $\mathrm{KindJSD}$ and $\mathrm{ArrowJSD}$ are $1 - \mathrm{JSD}$ distributional similarities (Jensen--Shannon divergence) over the 5 note kinds and 256 arrow classes, and $\mathrm{StyleMatch} = \max(0, 1 - \frac{1}{6}\sum_{k=1}^6 |\hat{r}_k - r_k^{\mathrm{GT}}|)$ averages $L_1$ agreement across six ergonomic rates (hold-start, jump, crossover, jack, doublestep, and normalized 4-panel entropy). We also track matched \emph{Hold F1} and \emph{Jump F1} directly on $\pm 20\,$ms matched steps.
+
+Every model must pass \textbf{11 hard playability guardrails}: (1)~zero illegal hold/hand state violations, (2)~zero \code{.sm} quantization tick collisions, (3)~zero predicted steps on pure-silence audio, (4)~monotonic step counts across difficulties ($\ge 90\%$; our champions reach $100\%$), (5)~doublestep rate $\le \max(1.5\%, 2.0\times\mathrm{GT})$, (6)~fast-jack rate $\le \max(5.0\%, 2.5\times\mathrm{GT})$, (7)~crossover rate $\le \max(8.0\%, 1.45\times\mathrm{GT})$, (8)~candle rate $\le \max(1.5\%, 2.0\times\mathrm{GT})$, (9)~arrow distribution similarity $\ge 0.92$, (10)~panel entropy $\ge 0.90$, and (11)~maximum consecutive same-panel streak $\le \max(6, \mathrm{GT})$. Full thresholds are listed in Appendix~\ref{app:metrics}.
+
+\paragraph{5. Five Reference-Free Musicality and Choreography Metrics.}
+Aggregate timing and whole-song histogram metrics cannot detect charts that wander aimlessly across alternating panels, overuse robotic four-panel staircases, place holds over silent gaps, or ignore repeated musical hooks. We therefore introduce five \emph{reference-free} metrics computed strictly from the generated chart and raw song audio (requiring no human reference \code{.sm}; formal definitions in Appendix~\ref{app:metrics}):
+\begin{enumerate}
+  \item \textbf{Wandering-Filler Streaks \& Generic Staircases:} The longest contiguous unpunctuated alternating single-tap run (no jump, hold, jack, or $>0.60\,$s rest), the fraction of active steps inside runs of $\ge 16$ steps (\emph{wandering tap fraction}, lower is better), and the fraction of consecutive 4-step windows forming boilerplate four-panel staircases (\code{L-D-U-R}, \code{R-U-D-L}, \code{L-U-D-R}, \code{R-D-U-L}; \emph{generic staircase rate}, lower is better).
+  \item \textbf{Two-Foot Viterbi Flow Cost:} Exact $V_4$-invariant dynamic programming~\cite{forney1973viterbi} over all 32 physical foot-placement states $(L_{\mathrm{pos}}, R_{\mathrm{pos}}, \text{last\_foot})$ penalizing forced doublesteps, involuntary twists, and awkward rapid jacks.
+  \item \textbf{Pitch-Repeat Jack Lift:} Using short-time Fourier transform (STFT) chroma vectors~\cite{mcfee2015librosa}, the excess probability of repeating the same panel when consecutive notes share nearly identical musical pitch (cosine similarity $\ge 0.92$) versus distinct pitches ($< 0.80$). Higher positive lift indicates musical pitch-to-footwork coupling.
+  \item \textbf{Klein-4 Phrase Motif Consistency:} Across repeated 2-bar (8-beat) musical phrases (chroma similarity $\ge 0.88$), the maximum step-match accuracy over all four $V_4$ pad symmetries minus the similarity between unrelated phrases ($< 0.72$).
+  \item \textbf{Jump Accent Lift \& Acoustic Hold Sustain Contrast:} The mean standardized spectral-flux onset strength on jumps minus plain single taps (\emph{jump accent lift}), and the mean relative loudness difference in decibels between the interior of each hold bar and the $50$--$250\,$ms window immediately after hold release (\emph{hold sustain contrast} in dB, higher means holds track genuine sustained sounds and release when the sound decays).
+\end{enumerate}

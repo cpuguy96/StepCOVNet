@@ -10,7 +10,7 @@ _REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]
 if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 
-from tools import generate_paper_figures
+from tools.research import generate_paper_figures
 
 if __name__ == "__main__":
     raise SystemExit(generate_paper_figures.main(sys.argv[1:]))

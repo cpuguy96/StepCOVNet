@@ -5,7 +5,7 @@ import PaperFigures from "../components/PaperFigures";
 import { BENCHMARK_DATA } from "../data/benchmarks.generated";
 
 const bibtex = `@misc{stepcovnet2026,
-  title        = {Representation Over Architecture and How to Tell If Your Chart Generator Listens to the Music: Beat-Aligned SSL Step Placement, Klein-4 Audio-Grounded Step Selection, and Raw-Audio Robustness for DDR/ITG},
+  title        = {StepCOVNet: End-to-End Rhythm-Game Choreography from Raw Audio},
   author       = {Chimezie Iwuanyanwu},
   year         = {2026},
   howpublished = {\\url{https://stepcov.net/paper.pdf}}
@@ -13,44 +13,74 @@ const bibtex = `@misc{stepcovnet2026,
 
 const figures = [
   {
-    src: "/paper/F1_pipeline.png",
-    width: 2884,
-    height: 1087,
-    shortLabel: "System Overview",
-    title: "System Overview",
+    src: "/paper/F1_domain_primer.png",
+    width: 3764,
+    height: 1312,
+    shortLabel: "Task Primer",
+    title: "Task & Dance-Pad Primer",
     caption:
-      "How raw audio moves through beat alignment, step timing, and 4-panel footwork selection.",
+      "Four-panel dance-pad geometry, note types, foot-alternation rules, and the 4-way reflection symmetries that preserve playability.",
+    alt: "Four-panel dance-pad primer showing arrows, note types, and reflection symmetries",
+  },
+  {
+    src: "/paper/F2_pipeline.png",
+    width: 3036,
+    height: 1249,
+    shortLabel: "System Pipeline",
+    title: "End-to-End System Pipeline",
+    caption:
+      "How raw audio flows through beat tracking, step placement, bidirectional note-kind planning, 4-panel selection, and Best-of-8 musicality verification.",
     alt: "StepCOVNet end-to-end system pipeline diagram",
   },
   {
-    src: "/paper/F2_grounding_2x2.png",
-    width: 3434,
-    height: 1246,
+    src: "/paper/F3_grounding_2x2.png",
+    width: 3603,
+    height: 1317,
     shortLabel: "Listening",
     title: "Listening to the Music",
     caption:
-      "Pretrained music features drive the largest improvement in step timing and musical responsiveness.",
-    alt: "Comparison showing pretrained music representations improve timing quality",
+      "Pretrained music representations drive the largest timing jump and expose hidden audio blindness via shuffled-audio stress tests.",
+    alt: "Comparison showing pretrained music representations improve timing and audio grounding",
   },
   {
-    src: "/paper/F3_scaling_and_raw_audio.png",
-    width: 3492,
-    height: 1279,
+    src: "/paper/F4_scaling_and_raw_audio.png",
+    width: 3654,
+    height: 1395,
     shortLabel: "Beat Sync",
-    title: "Automatic Beat Sync",
+    title: "Corpus Scaling & Automatic Beat Sync",
     caption:
-      "Scaling training data and snapping beats to musical transients matches hand-timed beat grids.",
+      "Sync-normalized multi-genre scaling paired with transient snapping matches and slightly surpasses hand-timed beat grids from raw audio.",
     alt: "Training data scaling and automatic raw-audio beat tracking results",
   },
   {
-    src: "/paper/F4_e2e_ood_and_anatomy.png",
-    width: 3523,
-    height: 1276,
-    shortLabel: "Unseen Packs",
-    title: "Unseen Song Packs",
+    src: "/paper/F5_e2e_ood_and_musicality.png",
+    width: 4016,
+    height: 2017,
+    shortLabel: "Unseen & Feel",
+    title: "Unseen Song Packs & Musicality Verification",
     caption:
-      "Consistent timing quality and clean playability across song packs never seen during training.",
-    alt: "Generalization across unseen multi-genre song packs",
+      "End-to-end generalization across unseen multi-genre packs, reference-free musicality closure under Best-of-8 verification, and self-distillation tradeoffs.",
+    alt: "Generalization across unseen multi-genre packs and Best-of-8 musicality verification results",
+  },
+  {
+    src: "/paper/F6_bayes_anatomy.png",
+    width: 3090,
+    height: 1378,
+    shortLabel: "Error Anatomy",
+    title: "Empirical Bayes Ceiling & Beat-Error Anatomy",
+    caption:
+      "Intermediate-density placement reaches its calibrated empirical Bayes ceiling, while remaining raw-audio timing errors concentrate on tempo-drifting live tracks.",
+    alt: "Empirical Bayes ceiling analysis and raw-audio beat-tracking error breakdown",
+  },
+  {
+    src: "/paper/F7_qualitative_charts.png",
+    width: 3714,
+    height: 2237,
+    shortLabel: "Real Charts",
+    title: "Generated Chart Excerpts",
+    caption:
+      "Waveform-aligned dance charts showing difficulty scaling on a live studio sample and exact human syncopation matching on a held-out drum-and-bass chorus.",
+    alt: "Qualitative waveform-aligned StepCOVNet generated chart excerpts",
   },
 ];
 
@@ -185,7 +215,7 @@ const navSections = [
           )}
           <button
             type="button"
-            data-lightbox-index="4"
+            data-lightbox-index={figures.length}
             data-toc-close
             class="py-1 text-[#94A3B8] hover:text-[#F8FAFC] font-medium transition cursor-pointer"
           >
@@ -248,7 +278,7 @@ const navSections = [
           )}
           <button
             type="button"
-            data-lightbox-index="4"
+            data-lightbox-index={figures.length}
             class="text-[#94A3B8] hover:text-[#F8FAFC] transition cursor-pointer text-left"
           >
             Full architecture diagram
@@ -467,7 +497,7 @@ const navSections = [
     <div class="rounded-2xl border border-white/[0.12] bg-[#0B0F18] shadow-2xl flex flex-col max-h-[90vh] overflow-hidden">
       <div class="px-5 py-3.5 border-b border-white/[0.08] bg-[#080B13] flex items-center justify-between gap-4">
         <div class="flex items-center gap-3 min-w-0">
-          <span id="lightbox-counter" class="sc-mono text-xs text-[#94A3B8] shrink-0">1 / 5</span>
+          <span id="lightbox-counter" class="sc-mono text-xs text-[#94A3B8] shrink-0">1 / {lightboxItems.length}</span>
           <h3 id="lightbox-title" class="sc-display text-sm sm:text-base font-semibold text-[#F8FAFC] truncate">
             Figure Viewer
           </h3>
@@ -476,7 +506,7 @@ const navSections = [
         <div class="flex items-center gap-2 shrink-0">
           <a
             id="lightbox-open-link"
-            href="/paper/F1_pipeline.png"
+            href={figures[0].src}
             target="_blank"
             rel="noopener noreferrer"
             class="min-h-[40px] sm:min-h-0 px-3 py-2 sm:py-1.5 rounded-lg bg-white/[0.04] border border-white/[0.1] text-xs font-medium text-[#E2E8F0] hover:bg-white/[0.08] hover:border-white/25 transition whitespace-nowrap inline-flex items-center"
@@ -510,7 +540,7 @@ const navSections = [
           <p>Could not load this figure preview.</p>
           <a
             id="lightbox-error-link"
-            href="/paper/F1_pipeline.png"
+            href={figures[0].src}
             target="_blank"
             rel="noopener noreferrer"
             class="inline-block text-xs font-medium text-[#38BDF8] underline underline-offset-4"

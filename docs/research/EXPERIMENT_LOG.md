@@ -13,9 +13,9 @@
 **Status:**
 - **Stage B Best-of-8 Verifier & Stage C DPO Falsification ([EXP-20261225-02](experiments/2026-12-25/EXP-20261225-02.md), Promoted `champion.json` / Held `fast.json`):** `selection_best_of_n=8` promoted (`ec7a89a3`, `7ab215c5` `VERDICT: PASS`); E2E perf overhead `50.9% -> 14.7–22.2% PASS` (`428d79a9` `VERDICT: PASS`). Stage C Run 1 SFT (`4gU -186.7b`), Run 2a DPO+hard-GT (`ΔNLL +177..+193b`), and Run 2b pure KL-DPO (`4gU +123.7..+176.5b`, `w -3.05..-6.14 pp`, `st -1.53..-2.31 pp`, yet `KA -18.1..-26.8b` / `K4 -12.4..-35.2b`) held `fast.json` untouched at `N=1` (`2026.12.24-jump-unlock`).
 - **Track A/B/C Feel Upgrade ([EXP-20261225-01](experiments/2026-12-25/EXP-20261225-01.md), Promoted & Retained):** `2026.12.24-s2a-stems48-drumsim` (`+233.9b` JF1, `+32.0b` HF1, `+19.6b` Style, `Viol=0`) plus `pack_feel_audit.py` active under `champion.json`.
-**Next action:** Upgrade remaining Stage-2 slots (`k4_gla` Slot 2, `k4_ddcl` Slot 3) with `drum_local_sim`; test kind-conditional / 8m-soft-KD-anchored contrastive DPO on `2,000+` ID pairs for `fast.json` single-pass distillation. Paper manuscript stays deferred until active research settles.
-**Blockers:** None (`0` active Colab sessions; `18/18` champion + `3/3` fast checkpoints SHA-256 verified).
-**Defer:** **Paper publishing & manuscript revision (`paper/main.pdf` is still a rough draft; held off by user until active research & performance improvements settle)**; 200-ep declined; Vol. 4 / larger B declined; mixing Dataset B `0.735` vs A `0.710`; `final_data` as literature comparison; AR-on-times locality; signed pitch-contour directionality (0.50 AUROC in [EXP-20261130-01](experiments/2026-11-30/EXP-20261130-01.md)).
+**Next action:** Upgrade remaining Stage-2 slots (`k4_gla` Slot 2, `k4_ddcl` Slot 3) with `drum_local_sim`; test kind-conditional / 8m-soft-KD-anchored contrastive DPO on `2,000+` ID pairs for `fast.json` single-pass distillation.
+**Blockers:** None (`0` active Colab sessions; `18/18` champion + `3/3` fast checkpoints SHA-256 verified; modernized 30-page preprint `paper/main.pdf` + 7-figure editorial suite synced to `web/`).
+**Defer:** 200-ep declined; Vol. 4 / larger B declined; mixing Dataset B `0.735` vs A `0.710`; `final_data` as literature comparison; AR-on-times locality; signed pitch-contour directionality (0.50 AUROC in [EXP-20261130-01](experiments/2026-11-30/EXP-20261130-01.md)).
 
 _(Full historical narrative & 2026-06–2026-12-05 milestone summaries archived in [archive/PHASE_HISTORY_2026.md](archive/PHASE_HISTORY_2026.md).)_ 
 

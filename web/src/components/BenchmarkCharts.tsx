@@ -64,7 +64,7 @@ interface ComparisonView {
   bars: readonly ComparisonBar[];
 }
 
-// All values verified verbatim against paper/sections/04_results.tex (Tables 1, 2, 3, and 5).
+// All values verified verbatim against paper/sections/05_results.tex (Tables 3, 4, 5, and 7).
 const COMPARISON_VIEWS: readonly ComparisonView[] = [
   {
     id: "timing",
@@ -83,7 +83,7 @@ const COMPARISON_VIEWS: readonly ComparisonView[] = [
       { pos: 100, label: "100%" },
     ],
     footnote:
-      "Evaluated on the same 45-chart benchmark split (Paper Tables 1 & 2). Prior 2025 and 2026 models require hand-timed beat grids prepared in advance; StepCOVNet (Raw audio) detects beats and places steps directly from audio and reaches 101.0% of hand-timed grid accuracy. *Peak-picked ±20 ms F1 on the same split.",
+      "Evaluated on the same 45-chart benchmark split (Paper Tables 3 & 4). Prior 2025 and 2026 models require hand-timed beat grids prepared in advance; StepCOVNet (Raw audio) detects beats and places steps directly from audio and reaches 101.0% of hand-timed grid accuracy. *Peak-picked ±20 ms F1 on the same split.",
     bars: [
       {
         id: "sc-raw",
@@ -141,7 +141,7 @@ const COMPARISON_VIEWS: readonly ComparisonView[] = [
       { pos: 100, label: "400" },
     ],
     footnote:
-      "Counts illegal free-run moves across the 45-chart benchmark (Paper Table 3 & Fig. 2). Donahue et al. (2017) avoids conflicting holds largely by under-generating holds (4.3× hold collapse). Removing hold-state tracking from a pretrained music Transformer produces 617 errors; StepCOVNet maintains zero errors across all 4 benchmark suites.",
+      "Counts illegal free-run moves across the 45-chart benchmark (Paper Table 5 & Fig. 3). Donahue et al. (2017) avoids conflicting holds largely by under-generating holds (4.3× hold collapse). Removing hold-state tracking from a pretrained music Transformer produces 617 errors; StepCOVNet maintains zero errors across all 5 benchmark suites.",
     bars: [
       {
         id: "sc-errors",
@@ -185,20 +185,20 @@ const COMPARISON_VIEWS: readonly ComparisonView[] = [
       { pos: 100, label: "100%" },
     ],
     footnote:
-      "Full end-to-end evaluation from raw audio with zero manual BPM metadata (Paper Table 5). Every benchmark passes with 0 playability errors, 0 tick collisions, and 0 false steps during silent intros or breakdowns.",
+      "Full end-to-end evaluation from raw audio with zero manual BPM metadata (Paper Table 7). Every benchmark passes with 0 playability errors, 0 tick collisions, and 0 false steps during silent intros or breakdowns.",
     bars: [
       {
         id: "pack-id",
         label: "In-Domain Dance Packs",
         sublabel: "Held-out multi-pack validation, 0 errors",
-        value: 86.3,
-        displayValue: "86.3%",
+        value: 86.0,
+        displayValue: "86.0%",
         featured: true,
       },
       {
         id: "pack-sweet3",
         label: "Sweet Arrows Vol. 3",
-        sublabel: "Unseen pack, 0 errors, 0 doublesteps",
+        sublabel: "Unseen pack, 0 errors",
         value: 85.3,
         displayValue: "85.3%",
         secondaryStepCov: true,
@@ -207,16 +207,16 @@ const COMPARISON_VIEWS: readonly ComparisonView[] = [
         id: "pack-cute",
         label: "Fraxtil's Cute Charts",
         sublabel: "Unseen pack, 0 errors",
-        value: 84.2,
-        displayValue: "84.2%",
+        value: 84.1,
+        displayValue: "84.1%",
         secondaryStepCov: true,
       },
       {
         id: "pack-mg",
         label: "5-Pack Multi-Genre Suite",
         sublabel: "Unseen rock, pop & electronic (198 charts)",
-        value: 82.5,
-        displayValue: "82.5%",
+        value: 82.6,
+        displayValue: "82.6%",
         secondaryStepCov: true,
       },
     ],
@@ -874,7 +874,7 @@ export default function BenchmarkCharts() {
           </div>
           <button
             type="button"
-            data-lightbox-index="4"
+            data-lightbox-index="7"
             className="min-h-[40px] sm:min-h-0 px-3.5 py-2 sm:py-1.5 rounded-lg bg-white/[0.04] border border-white/[0.1] text-xs sm:text-sm font-medium text-[#E2E8F0] hover:bg-white/[0.08] hover:border-white/25 transition shrink-0 cursor-pointer"
           >
             Full architecture diagram
@@ -1047,12 +1047,12 @@ export default function BenchmarkCharts() {
                 Musical phrase memory makes footwork feel authored
               </h3>
               <p className="text-sm text-[#94A3B8] leading-relaxed">
-                Human charters repeat recognizable footwork motifs when a chorus or drum fill returns. Conditioning arrow generation on recurring musical phrases alongside active hold tracking lifts exact arrow prediction by over 10 points and hold accuracy by nearly 15 points on multi-pack benchmarks.
+                Human charters repeat recognizable footwork motifs when a chorus or drum fill returns. Conditioning arrow generation on recurring musical phrases alongside active hold tracking lifts single-model exact arrow prediction by over 9 points and hold accuracy by over 13 points on multi-pack benchmarks.
               </p>
             </div>
             <div className="md:col-span-5 rounded-xl bg-[#0A0E16] border border-white/[0.08] p-4 space-y-3">
               <div className="text-xs font-medium text-[#CBD5E1]">
-                Multi-pack choreography accuracy
+                Multi-pack choreography accuracy (single model)
               </div>
               <div className="grid grid-cols-2 gap-3 pt-0.5">
                 <div className="rounded-lg bg-[#06080E] border border-white/[0.08] p-3">
@@ -1060,10 +1060,10 @@ export default function BenchmarkCharts() {
                     Arrow match
                   </div>
                   <div className="sc-display text-xl font-bold text-[#F8FAFC] tabular-nums mt-1">
-                    66.1%
+                    65.2%
                   </div>
                   <div className="sc-mono text-[11px] text-[#34D399] tabular-nums mt-0.5">
-                    +10.3 pts vs. no memory
+                    +9.4 pts vs. no memory
                   </div>
                 </div>
                 <div className="rounded-lg bg-[#06080E] border border-white/[0.08] p-3">
@@ -1071,10 +1071,10 @@ export default function BenchmarkCharts() {
                     Hold accuracy
                   </div>
                   <div className="sc-display text-xl font-bold text-[#F8FAFC] tabular-nums mt-1">
-                    56.5%
+                    55.0%
                   </div>
                   <div className="sc-mono text-[11px] text-[#34D399] tabular-nums mt-0.5">
-                    +14.8 pts vs. no memory
+                    +13.3 pts vs. no memory
                   </div>
                 </div>
               </div>

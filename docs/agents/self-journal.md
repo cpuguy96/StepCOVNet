@@ -45,6 +45,7 @@ Create `docs/agents/journal/YYYY-MM-DD/JRN-YYYYMMDD-NN.md` (with frontmatter or 
 
 | ID | Timestamp | Category | Title |
 | -- | --------- | -------- | ----- |
+| [JRN-20261225-06](journal/2026-12-25/JRN-20261225-06.md) | 2026-12-25 10:45:59 | steering | Overhaul StepCOVNet paper, 7-figure suite, web sync, and codify glob-scoped paper-writing rule + mechanical hygiene guard |
 | [JRN-20261225-05](journal/2026-12-25/JRN-20261225-05.md) | 2026-12-25 03:02:00 | steering | Prune hand-rolled workflow shell-lexer bloat into strict single-command allowlist and codify structural guardrail policy |
 | [JRN-20261225-04](journal/2026-12-25/JRN-20261225-04.md) | 2026-12-25 02:10:00 | steering | Close GitHub Dependabot and CodeQL Actions parity gap with mechanical workflow/npm security gates, pre-push enforcement, and git-and-ci rule ratchet |
 | [JRN-20261225-03](journal/2026-12-25/JRN-20261225-03.md) | 2026-12-25 09:15:00 | steering | Hoist generation bucket-aligned chunking, persistent XDG feature caches, batched Stage-2A, and high-util throughput guard |
@@ -64,5 +65,4 @@ Create `docs/agents/journal/YYYY-MM-DD/JRN-YYYYMMDD-NN.md` (with frontmatter or 
 | [JRN-20261222-11](journal/2026-12-22/JRN-20261222-11.md) | 2026-12-22 22:03:00 | steering | Replace sequential GPU E2E loops for Stage-1 decode knobs with 100x+ faster pure-CPU Stage-1 decode sweep CLI |
 | [JRN-20261222-10](journal/2026-12-22/JRN-20261222-10.md) | 2026-12-22 17:16:00 | steering | Enforce separate variant=GPU vs variant=TPU V5E1 concurrent Colab pools, GPU 412 diagnostic hint, and k4_itgpt train_ss_prob ratchet |
 | [JRN-20261222-09](journal/2026-12-22/JRN-20261222-09.md) | 2026-12-22 13:45:00 | steering | Enforce human-made StepMania pack export hygiene (sibling media/lyrics, clean #TITLE prefix stripping, and zero stray files in output/) |
-| [JRN-20261222-08](journal/2026-12-22/JRN-20261222-08.md) | 2026-12-22 13:12:00 | steering | Enforce Turn-1 perf-watch telemetry, early 60-90s log scan, and champion superbatch arm cap on all GPU/eval swarms plus 8.15x vectorized Stage-2A scoring |
 *(Older entries archived in [journal/INDEX_ARCHIVE.md](journal/INDEX_ARCHIVE.md).)*

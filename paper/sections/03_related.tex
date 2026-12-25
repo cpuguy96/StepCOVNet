@@ -1,0 +1,47 @@
+\section{Related Work}
+\label{sec:related}
+
+To situate StepCOVNet clearly for readers across machine learning and Music Information Retrieval (MIR), we briefly explain the mechanism of each prior system, audio representation, and sequence architecture that informs our design, and summarize key capabilities in Table~\ref{tab:prior_art}.
+
+\begin{table}[t]
+  \centering
+  \caption{Comparison of automated DDR/ITG step-chart generation systems across input representation, beat synchronization, audio-grounding verification, pad symmetry, playability enforcement, and unseen out-of-distribution (OOD) testing.}
+  \label{tab:prior_art}
+  \ttab
+  \renewcommand{\arraystretch}{1.18}
+  \begin{tabularx}{\textwidth}{@{}l >{\raggedright\arraybackslash}X ccccc@{}}
+    \toprule
+    \textbf{System} & \textbf{Acoustic Frontend \& Backbone} & \textbf{Raw Audio} & \textbf{Grounding} & \textbf{$V_4$ Equiv.} & \textbf{11-Guard /} & \textbf{Blind OOD} \\
+     & & \textbf{(No \code{.sm})} & \textbf{Audited} & \textbf{Selection} & \textbf{Musicality} & \textbf{Multi-Genre} \\
+    \midrule
+    Dancing Monkeys~\cite{okeeffe2003dancingmonkeys} & Rule-based beat-energy heuristics & Partial & No & No & No & No \\
+    DDC~\cite{donahue2017ddc} & 10\,ms multi-scale log-mel CNN-LSTM; audio-free LSTM selection & Yes & No & No & No & No \\
+    GOCT~\cite{yi2023goct} & Beat-aligned spectrogram-to-sequence Transformer (timing focus) & No & No & No & No & No \\
+    DDCL~\cite{omalley2025ddcl} & 48-slot/beat log-mel ConvLSTM (both placement \& selection) & ArrowVortex & No & No & No & No \\
+    ITGPT~\cite{omalley2026itgpt} & 48-slot hierarchical Transformer; RVQ + ProphetNet selection & ArrowVortex & No & No & No & No \\
+    \rowcolor{scCobaltSoft}
+    \textbf{StepCOVNet (Ours)} & \textbf{Beat-aligned Tri-SSL + 44.1\,kHz drum stems; 3-fam Stage~1 + Bi-Conformer Stage~2A + 4-fam $V_4$ Stage~2B + Best-of-8 verifier} & \textbf{Yes ($\ge$ oracle)} & \textbf{Yes} & \textbf{Yes (exact)} & \textbf{Yes (11g + 5m)} & \textbf{Yes (3 suites)} \\
+    \bottomrule
+  \end{tabularx}
+\end{table}
+
+\paragraph{Automated Rhythm-Game Chart Generation.}
+Early automatic DDR charting relied on hand-engineered beat-energy rules in \emph{Dancing Monkeys}~\cite{okeeffe2003dancingmonkeys}. \emph{Dance Dance Convolution} (DDC)~\cite{donahue2017ddc} introduced data-driven deep learning to the problem on two benchmark collections---Original Fraxtil (90 songs, 450 charts) and In The Groove (133 songs)---splitting generation into a $10\,$ms frame-level CNN-LSTM placement network (using multi-scale log-mel spectrograms) followed by an autoregressive LSTM step-selection network that receives \emph{no} audio input. Subsequent studies extended DDC with coarse difficulty conditioning in \emph{Dance Dance Gradation}~\cite{tsujino2018ddg} and adapted chart generation to single-drum \emph{TaikoNation}~\cite{halina2021taikonation} and 7-key keyboard \emph{GenerationMania}~\cite{lin2018generationmania}.
+
+To eliminate rhythmic drift on fixed $10\,$ms grids, \emph{GOCT}~\cite{yi2023goct} formulated beat-aligned spectrogram-to-sequence timing generation. \emph{Dance Dance ConvLSTM} (DDCL)~\cite{omalley2025ddcl} introduced the 48-slot-per-beat grid, using causal and anti-causal 2D convolutional LSTMs over 32-frame-per-beat log-mel patches for placement and adding step-centered log-mel context to step selection. \emph{ITGPT}~\cite{omalley2026itgpt} scaled both stages to Transformers on an expanded Fraxtil corpus (253 songs): a hierarchical full-song placement Transformer attending across 1- to 64-beat chunks, and an autoregressive selection Transformer that compresses step audio via four-codebook residual vector quantization (\emph{SoundStream} RVQ~\cite{zeghidour2021soundstream}, which discretizes continuous embeddings into cascaded codebook indices) and trains with multi-step future $n$-gram prediction (\emph{ProphetNet}~\cite{qi2020prophetnet}). Note an important distinction in task formulation: autoregressive models in this literature generate \emph{arrows given known onset times}, whereas direct continuous-time autoregressive onset prediction or DETR-style fixed-query set prediction~\cite{carion2020detr} (which predicts an unordered set of events from $K$ learned slots) suffered low oracle recall ($\sim 31\%$) and audio-blind index shortcuts in our early pilots. We therefore adopt the 48-slot beat-grid formulation while keeping same-split baseline reproductions strictly separated from published-split citations.
+
+\paragraph{Onset Detection, Beat Tracking, Source Separation, and Music Foundation Models.}
+Musical onset detection progressed from spectral-flux heuristics~\cite{bello2005onset} to bidirectional LSTMs~\cite{eyben2010blstm} and multi-scale 80-band log-mel CNNs~\cite{schluter2014onset,hamel2012multiscale} combining three STFT window lengths ($23$, $46$, and $93\,$ms) to capture sharp drum attacks alongside tonal notes; these hand-crafted spectrograms remain the sole acoustic inputs of DDC, DDCL, and ITGPT. For beat estimation, DDCL and ITGPT assume external offline rhythm-game BPM tools such as \emph{ArrowVortex}~\cite{vandewetering2016bpm}. We instead build directly on \emph{Beat This!}~\cite{foscarin2024beatthis}, a neural beat and downbeat tracker that achieves state-of-the-art accuracy via transformer-style audio modeling without dynamic Bayesian network (DBN) postprocessing, and benchmark it against the standard \emph{librosa}~\cite{mcfee2015librosa} dynamic-programming beat tracker.
+
+Rather than learning musical structure solely from spectrograms on hundreds of charts, StepCOVNet leverages four pretrained audio models:
+\begin{itemize}
+  \item \textbf{MERT}~\cite{li2024mert} (\code{MERT-v1-330M}): A 330M-parameter self-supervised music understanding Transformer pretrained with masked acoustic and musical teacher targets (RVQ-VAE and constant-Q pitch features), producing rich 1024-dimensional embeddings at $75$--$100\,$Hz.
+  \item \textbf{MuQ}~\cite{zhu2025muq}: A self-supervised music encoder trained via Mel Residual Vector Quantization that captures fine harmonic, timbral, and phrase-level musical semantics in 1024-dimensional representations.
+  \item \textbf{OMAR-RQ}~\cite{alonso2025omarrq}: An open music representation model trained with multi-feature masked token prediction (combining pitch, rhythm, and spectral targets), which we find excels specifically at percussive timing in Stage~1 while exhibiting sharp cross-stage asymmetry in Stage~2.
+  \item \textbf{HT Demucs}~\cite{rouard2023htdemucs}: A Hybrid Transformer music source-separation network that splits mixed stereo songs into four isolated stems (\emph{drums}, \emph{bass}, \emph{vocals}, and \emph{other}), allowing our models to distinguish percussive drum transients from sustained melodic vocals.
+\end{itemize}
+
+\paragraph{Modern Sequence Backbones, Regularization, and Post-Training Alignment.}
+To combine fine local rhythmic precision with full-song musical phrasing across thousands of steps, we benchmark three modern sequence architectures alongside standard Transformers and ConvLSTMs: \emph{Conformer}~\cite{gulati2020conformer} (interleaving self-attention with depthwise convolution modules, augmented with Rotary Position Embeddings, \emph{RoPE}~\cite{su2024rope}, which encode relative distances directly via complex phase rotations), \emph{Gated Linear Attention} (GLA)~\cite{yang2024gla} (a hardware-efficient linear-time attention mechanism using data-dependent forget gates), and \emph{Gated Delta Networks} (DeltaNet)~\cite{yang2025gateddeltanet} (which update fast recurrent associative memory via an error-correcting delta rule, outperforming standard linear recurrence on long-range recall).
+
+Our training recipes adapt several general ML regularization and alignment techniques to rhythm-game structure: \emph{SpecAugment}~\cite{park2019specaugment} (random time/frequency masking adapted to leave beat downbeat frame~0 unmasked), \emph{R-Drop}~\cite{liang2021rdrop} (penalizing bidirectional KL divergence between two stochastic dropout passes of the same input), \emph{PolyLoss}~\cite{leng2022polyloss} (adding a first-order polynomial perturbation $\epsilon(1 - p_t)$ to cross-entropy), \emph{scheduled sampling}~\cite{bengio2015scheduled} (mixing model predictions into training history to reduce autoregressive exposure bias), \emph{knowledge distillation}~\cite{hinton2015distilling} (training students on temperature-smoothed ensemble probabilities), \emph{nucleus (top-$p$) sampling}~\cite{holtzman2020curious}, \emph{T5 relative position bias}~\cite{raffel2020t5}, and \emph{Platt scaling}~\cite{platt1999probabilistic} (logistic probability calibration). Finally, to test whether our test-time Best-of-8 musicality verifier can be distilled back into single-pass generation, we evaluate rejection-sampled \emph{Reinforced Self-Training} (ReST)~\cite{gulcehre2023rest} and \emph{Direct Preference Optimization} (DPO)~\cite{rafailov2023dpo} (which directly increases the log-probability margin between preferred and dispreferred trajectories relative to a reference policy) using parameter-efficient \emph{LoRA} adapters~\cite{hu2022lora}.

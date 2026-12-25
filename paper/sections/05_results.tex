@@ -1,0 +1,275 @@
+\section{Experimental Results}
+\label{sec:results}
+
+We evaluate StepCOVNet progressively from controlled literature reproductions on Original Fraxtil to full multi-genre raw-audio generation across three strictly unseen Blind OOD suites. All improvements are reported in standard percentage points ($\pp$) or raw metric units, with exact experiment provenance cataloged in Appendix~\ref{app:glossary}.
+
+\subsection{Stage-1 Literature Reproduction, \texorpdfstring{$2\times 2$}{2x2} Factorization, and Transfer}
+\label{sec:res_stage1}
+
+Table~\ref{tab:frax2x2} and Figure~\ref{fig:grounding}(a) report our same-split baseline reproductions and controlled frontend factorization on Original Fraxtil (45 validation charts, beat-shuffled null floor $0.3971$). Our recreated DDC C-LSTM reaches $0.652 / 0.734$ peak-pick F-score$_c$/F-score$_m$ at $\pm 20\,$ms (compared to $0.681 / 0.756$ on DDC's unpublished split~\cite{donahue2017ddc}); snapping frozen $10\,$ms DDC peaks directly onto the 48-slot beat grid yields only $0.364$ (below the $0.397$ chance floor), confirming that millisecond and beat-grid metrics must never be mixed.
+
+On the matched 48-slot split, log-mel ITGPT ($0.7104$) beats log-mel DDCL ($0.6804$) by $+3.00\pp$ (on separate Expanded Fraxtil, log-mel ITGPT reaches $0.735 / 0.740$). Yet our audio-grounding test reveals \emph{why}: under beat-level audio permutation (\code{shuffle}), log-mel DDCL drops by only $-1.81\pp$---meaning it is nearly audio-blind---whereas log-mel ITGPT drops $-11.92\pp$ ($6.6\times$ stronger audio reliance). Swapping scratch log-mel spectrograms for beat-aligned \emph{MERT} layer-6 embeddings lifts DDCL by $+7.07\pp$ ($0.7511$, boosting audio grounding $7.3\times$ to $-13.12\pp$) and lifts ITGPT by $+4.15\pp$ ($0.7519$, max-F1 $0.7633$). Crucially, once both architectures receive pretrained music representations, the architectural gap collapses from $+3.00\pp$ to $+0.08\pp$: \emph{representation dominates architecture}.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\textwidth]{figures/F3_grounding_2x2.pdf}
+  \caption{Architecture-agnostic audio-grounding diagnostics on Original Fraxtil (45 validation charts). \textbf{(a)}~Stage-1 $2\times 2$ factorization: swapping scratch log-mel for beat-aligned MERT yields $+4.15$ to $+7.07\pp$ gains, collapses the DDCL-vs-ITGPT gap to $+0.08\pp$, and repairs log-mel DDCL's $6.6\times$ audio-grounding deficit. \textbf{(b)}~Stage-2 split-axis diagnosis: reference ITGPT achieves $33.4\%$ Hold Accuracy while showing $+0.09\pp$ (zero) grounding under audio shuffle and $383$ unconstrained violations; step-aligned MERT fusion and causal hold-state input cure blindness ($-8.2$ to $-13.3\pp$) and eliminate violations ($617 \rightarrow 0$).}
+  \label{fig:grounding}
+\end{figure}
+
+\begin{table}[t]
+  \centering
+  \caption{Stage-1 controlled $2\times 2$ factorization, zero-inference-cost training recipe, and cross-corpus transfer on Original Fraxtil (45 val charts, 17,868 GT steps, beat-shuffled chance floor $0.3971$). From-scratch and pretrained regimes are strictly separated.}
+  \label{tab:frax2x2}
+  \ttab
+  \renewcommand{\arraystretch}{1.15}
+  \begin{tabularx}{\textwidth}{@{}l >{\raggedright\arraybackslash}X cccc@{}}
+    \toprule
+    \textbf{Regime} & \textbf{Model \& Frontend / Recipe} & \textbf{48-Slot F1@0.5} & \textbf{$\pm 20\,$ms Event F1} & \textbf{$\Delta_{\mathrm{shuf}}$ (F1)} & \textbf{Total Errors} \\
+    \midrule
+    \multirow{5}{*}{From Scratch (81 songs)} & DDCL ConvLSTM (scratch log-mel, repro) & 0.6804 & 0.7008 & $-0.0181$ & --- \\
+     & ITGPT Transformer (scratch log-mel, repro) & 0.7104 & 0.7291 & $-0.1192$ & --- \\
+     & DDCL ConvLSTM + MERT L6 & 0.7511 & 0.7689 & $-0.1312$ & --- \\
+     & ITGPT Transformer + MERT L6 & 0.7519 & 0.7679 & $-0.1296$ & --- \\
+     & ITGPT + Multi-Layer MERT + Full Recipe (peak) & 0.7797 & 0.8009 & $-0.1420$ & 8,024 \\
+    \midrule
+     & Zero-shot transfer (0 Fraxtil training songs) & 0.7787 & 0.8034 & --- & --- \\
+     & Fine-tuned w/ global soft-Dice & 0.7857 & 0.8083 & --- & 7,946 \\
+     & Fine-tuned w/o Dice (3-checkpoint weight soup) & 0.7873 & 0.8085 & --- & 7,708 \\
+    \rowcolor{scCobaltSoft}
+    \multirow{-4}{*}{Pretrained (1,713 ch)} & \textbf{Fine-tuned w/ subdivision-selective soft-Dice} & \textbf{0.7904} & \textbf{0.8130} & \textbf{$-0.1466$} & \textbf{7,549} \\
+    \bottomrule
+  \end{tabularx}
+\end{table}
+
+Adding multi-layer MERT $(2, 6, 10, 16)$, density conditioning, downbeat-preserving SpecAugment, auxiliary beat supervision, soft-Dice, positive class weighting, and R-Drop lifts from-scratch ITGPT-MERT to $0.7797$ peak ($0.7759 \pm 0.0034$ three-run mean, $0.8009$ $\pm 20\,$ms event F1) with zero extra inference parameters. Pretraining on 1,713 non-Fraxtil charts reaches $0.7787$ F1 / $0.8034$ event F1 \emph{zero-shot} on Original Fraxtil---surpassing the in-domain from-scratch mean---and fine-tuning with subdivision-selective soft-Dice pushes a single checkpoint to \textbf{0.7904 48-slot F1 / 0.8130 $\pm 20\,$ms event F1} ($7{,}549$ errors, $+8.00\pp$ over log-mel ITGPT; two-seed mean $0.7888$). Auditing per-song errors isolates a single fractional-BPM gimmick track (\emph{Isis}, 31 mid-song BPM gimmicks causing $21.4\%$ of all errors, exact-slot F1 $0.3274$ vs.\ $\pm 20\,$ms event F1 $0.6564$), while the other $8/9$ songs average $0.8193$ F1 (Appendix~\ref{app:ablations}).
+
+\subsection{Multi-Pack Data Scaling and Raw-Audio Beat Synchronization}
+\label{sec:res_raw_audio}
+
+Figure~\ref{fig:scaling}(a) plots Stage-1 scaling cleanly across two separate validation benchmarks. On the frozen 48-chart multi-pack validation ladder (chance floor $0.6007$), scaling training charts across $48 \rightarrow 197 \rightarrow 294 \rightarrow 1{,}713$ monotonically improves validation F1 from $0.7719 \rightarrow 0.8181 \rightarrow 0.8276$ (constant LR) and $0.8497 \rightarrow 0.8649$ with our multi-layer recipe while cutting errors by $9.4\%$ ($11{,}593 \rightarrow 10{,}507$) and boosting $16\text{th}_{\mathrm{off}}$ ($+3.57\pp$) and $24\text{th}$ triplet ($+5.64\pp$) recall. On pure dance-pad AllPAD (94 val charts), sync-normalized $5\times$ expansion from 925 to 6,468 charts lifts solo Stage-1 F1 by $+5.99\pp$ ($0.7995 \rightarrow 0.8594$, unlocking HT Demucs stem generalization of $+0.16$ to $+0.34\pp$ event F1 across ID and Blind OOD splits) and drives our 4-architecture 8-model ensemble to $0.8639$ five-fold out-of-fold (OOF) F1 at $\tau=0.50$ ($0.8650$ at $\tau=0.45$).
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\textwidth]{figures/F4_scaling_and_raw_audio.pdf}
+  \caption{Data scaling and raw-audio beat synchronization. \textbf{(a)}~Monotonic Stage-1 scaling plotted cleanly on separate validation axes: Multi-Pack Corpus (top, $48 \to 1{,}713$ charts) and sync-normalized PadExp-5x on AllPAD (bottom, $925 \to 6{,}468$ charts; $+6.0\pp$ solo, $0.864$ 4-architecture 8-model OOF at $\tau=0.50$, $0.865$ at $\tau=0.45$). \textbf{(b)}~End-to-end raw-audio beat tracking on Original Fraxtil with zero human \code{.sm} timing grids: Beat This! with grid-edge decoding, octave-folded lattice regularization, attack snapping, and downbeat alignment lifts $\pm 20\,$ms event F1 by $+24.0\pp$ and surpasses oracle human beat grids on both fine-tuned ($101.0\%$) and zero-shot ($102.2\%$) models.}
+  \label{fig:scaling}
+\end{figure}
+
+Table~\ref{tab:raw_audio} and Figure~\ref{fig:scaling}(b) evaluate end-to-end placement directly from raw audio with zero \code{.sm} beat metadata on Original Fraxtil. Off-the-shelf \emph{librosa} drops $\pm 20\,$ms event F1 to $0.0369$, and raw \emph{Beat This!} with slot-center decoding drops to $0.5804$ due to a $12.9\,$ms annotation phase lag. Switching to exact grid-edge decoding ($0.7151$), adding octave-folded lattice regularization (Beat F1@70ms $0.7965 \rightarrow 0.9257$; event F1 $0.8004$), and applying Beat-0 preservation, per-section acoustic attack snapping, and bar-phase alignment (\emph{Beat This! Full Sync}) yields a $+24.00\pp$ gain to \textbf{0.8204} on our fine-tuned model ($101.0\%$ of oracle human \code{.sm} beat grids at $100.5\%$ exact density) and \textbf{0.8196} completely zero-shot ($102.2\%$ of oracle, with all $9/9$ songs within $0.57\pp$ of or beating human grids). The same advantage carries over to AllPAD end-to-end evaluation, where live raw-audio beat grids beat oracle grids by $+0.79\pp$ ($0.8629$ vs.\ $0.8550$) by maintaining constant musical pulses across gimmick \code{\#STOPS}/\code{\#WARPS} tracks.
+
+\begin{table}[t]
+  \centering
+  \caption{Raw-audio beat-tracking ablation on Original Fraxtil (45 charts, zero \code{.sm} timing metadata) for Fine-Tuned / Zero-Shot (1,713-chart) Stage-1 models. Full Sync surpasses human-authored oracle \code{.sm} beat grids on both models.}
+  \label{tab:raw_audio}
+  \ttab
+  \renewcommand{\arraystretch}{1.14}
+  \begin{tabularx}{\textwidth}{@{}l >{\raggedright\arraybackslash}X ccc@{}}
+    \toprule
+    \textbf{Beat-Sync Pipeline} & \textbf{Components Active} & \textbf{Beat F1@70ms} & \textbf{$\pm 20\,$ms Event F1} & \textbf{$\pm 50\,$ms Event F1} \\
+    \midrule
+    Oracle human \code{.sm} grid & Ground-truth \code{\#OFFSET}/\code{\#BPMS} & 1.0000 & 0.8125 / 0.8021 & 0.8183 / 0.8161 \\
+    \midrule
+    Librosa (raw) & Default dynamic-programming beats~\cite{mcfee2015librosa} & --- & 0.0369 / 0.0369 & --- \\
+    Beat This! (slot center) & Raw neural peaks, slot-center decode & --- & 0.5804 / 0.5804 & 0.7747 / --- \\
+    Beat This! (grid edge) & Raw neural peaks, exact grid-edge decode & 0.7965 & 0.7151 / 0.7128 & 0.7770 / 0.7835 \\
+    Librosa (+ lattice \& snap) & Offline fallback w/ lattice + attack snap & 0.6112 & 0.7593 / 0.7636 & 0.7691 / 0.7782 \\
+    Beat This! (+ lattice) & Octave-folded lattice + integer-BPM lock & \textbf{0.9257} & 0.8004 / 0.7940 & 0.8231 / 0.8180 \\
+    \rowcolor{scCobaltSoft}
+    \textbf{Beat This! (Full Sync)} & \textbf{+ Beat-0 guard, attack snap \& 4/4 bar phase} & 0.9254 & \textbf{0.8204 / 0.8196} & \textbf{0.8244 / 0.8248} \\
+    \bottomrule
+  \end{tabularx}
+\end{table}
+
+\subsection{Stage-2 Audio Grounding, Causal Motif Retrieval, and Klein-4 Scaling}
+\label{sec:res_stage2}
+
+Table~\ref{tab:stage2_repro} and Figure~\ref{fig:grounding}(b) trace Stage-2 step selection from three-way literature reproductions on Original Fraxtil through causal motif retrieval and $5\times$ Klein-4 scaling. On Original Fraxtil (45 val charts), paper-faithful DDCL ConvLSTM ($55.38\%$ Top-1, $37.37\%$ HoldAcc) outperforms audio-free DDC ($54.10\%$, which suffers a $4.3\times$ hold collapse in free-run) and reference ITGPT ($49.98\%$, $383$ unconstrained violations), precisely because DDCL genuinely grounds hold notes in audio ($\Delta_{\mathrm{shuf}} = -8.79\pp$ HoldAcc) whereas reference ITGPT is completely audio-blind ($+0.09\pp$). Adding explicit causal hold-state input eliminates $100\%$ of unconstrained violations on log-mel DDCL ($277 \rightarrow 0$) and ITGPT-MERT ($617 \rightarrow 0$), while pre/post onset MERT and gated step-aligned fusion cure ITGPT blindness ($+0.09 \rightarrow -8.19\pp$ HoldAcc) and lift HoldAcc to $40.13\%$ (DDCL-MERT reaches $56.07\%$ micro / $58.23\%$ macro Top-1 at $-13.33\pp$ grounding).
+
+\begin{table}[t]
+  \centering
+  \caption{Stage-2 step-selection progression across Original Fraxtil (45v), Joint AllPAD (94v), PadExp-5x (94v), and MultiGenre-8k (228v). All free-run violation counts under constrained causal masking are strictly $0$.}
+  \label{tab:stage2_repro}
+  \ttab
+  \renewcommand{\arraystretch}{1.14}
+  \begin{tabularx}{\textwidth}{@{}l >{\raggedright\arraybackslash}X cccc@{}}
+    \toprule
+    \textbf{Corpus (Val)} & \textbf{Stage-2 Model / Ensemble} & \textbf{Val NLL} & \textbf{Top-1} & \textbf{HoldAcc} & \textbf{Grounding / Notes} \\
+    \midrule
+    \multirow{5}{*}{Fraxtil (45v)} & DDC LSTM (audio-free, repro) & 1.2215 & 0.5410 & 0.3223 & Audio-free; 4.3$\times$ hold collapse \\
+     & DDCL ConvLSTM (log-mel, repro) & 1.2525 & 0.5538 & 0.3737 & $\Delta_{\mathrm{shuf}} -8.79\pp$ H; 277 unc.\ viol. \\
+     & ITGPT (mel + RVQ + ProphetNet, repro) & 1.3625 & 0.4998 & 0.3340 & $+0.09\pp$ H (\textbf{blind}); 383 unc.\ viol. \\
+     & DDCL-MERT + HoldState & 1.2500 & 0.5596 & 0.3896 & $\Delta_{\mathrm{shuf}} -13.33\pp$ H; 8 unc.\ viol. \\
+     & ITGPT-MERT Aligned + HoldState & 1.3441 & 0.4947 & \textbf{0.4013} & $\Delta_{\mathrm{shuf}} -8.19\pp$ H; \textbf{0 unc.\ viol.} \\
+    \midrule
+    \multirow{4}{*}{AllPAD (94v)} & DDCL Large + 5-way Note-Kind Aux (no motif) & 1.2449 & 0.5581 & 0.4169 & 1.5$\times$ rare-kind weighting \\
+     & DDC-512u + Motif v2 (zero raw audio encoder) & 1.0024 & 0.6458 & 0.5303 & $+9.6\pp$ Top-1 via causal motif \\
+     & DDCL-XL + Motif v2 & 0.9781 & 0.6520 & 0.5503 & $\Delta_{\mathrm{shuf}} -19.34\pp$ H \\
+     & 3-Family Motif v2 Ensemble & \textbf{0.9318} & \textbf{0.6610} & \textbf{0.5648} & 93.7--95.9\% motif consistency \\
+    \midrule
+    \multirow{4}{*}{PadExp-5x (94v)} & K4-DeltaNet (Round-2 KD, solo record) & 0.7748 & 0.7168 & 0.6496 & $V_4$ TTA ($-0.0195$ NLL vs.\ Fresh) \\
+     & K4-ITGPT (Round-2 KD + Roll head) & 0.7766 & 0.7171 & --- & Best Roll PR-AUC 0.2243 \\
+     & Compact 8-Model Hybrid MetaStacker (5 Fr + 3 KD) & 0.7346 & \textbf{0.7219} & \textbf{0.6546} & ECE 0.0041; 2m Roll BCE 0.3424 \\
+     & 10-Model Hybrid MetaStacker (6 Fr + 4 KD) & \textbf{0.7341} & 0.7217 & 0.6532 & ECE \textbf{0.0039} (beats pure-KD 0.7355) \\
+    \midrule
+     & Clean Multi-Genre 8m Kind-Cal.\ MetaStacker & 0.7264 & 0.7220 & 0.6669 & 100\% SLSQP weight over PadExp \\
+    \rowcolor{scCobaltSoft}
+    \cellcolor{white}\multirow{-2}{*}{MultiGenre (228v)} & \textbf{+ 3-Model Drum-Local-Sim Upgrade (Slots 0+1+4)} & \textbf{0.7241} & \textbf{0.7230} & \textbf{0.6708} & \textbf{All-time OOF NLL record ($-0.0023$)} \\
+    \bottomrule
+  \end{tabularx}
+\end{table}
+
+Adding strictly causal 84-dimensional Klein-4 phrase-MERT Motif~v2 retrieval and MERT-native accent cues transforms every family on AllPAD (94v): even pure-sequence DDC-LSTM (zero raw audio encoder) leaps $+9.6\pp$ to $64.58\%$ Top-1, ITGPT-Large jumps $+10.06\pp$ to $62.39\%$, DDCL-XL reaches $65.20\%$, and the 3-family Motif ensemble reaches $0.9318$ NLL / $66.10\%$ Top-1 ($93.7\%$--$95.9\%$ human-matched free-run motif self-consistency at $T=0.90$; full table in Appendix~\ref{app:ablations}). Scaling to sync-normalized PadExp-5x (6,468 charts) with exact $V_4$-equivariant backbones, \code{.eval()} Pass-1 scheduled sampling, 8-bucket hold-duration supervision, and the architecture-specific PolyLoss law cuts MetaStacker 5-fold OOF NLL by $-0.0681$ ($0.8042 \rightarrow 0.7362$ fresh). Round-2 distillation with four-way $V_4$ test-time augmentation ($V_4$ TTA) lifts every solo backbone ($0.7748$ K4-DeltaNet), while keeping Fresh teachers alongside distilled students beats pure-KD replacement ($0.7341$ vs.\ $0.7355$ NLL, expected calibration error, ECE, $0.0039$) and adds a calibrated 2-model Klein-4 Roll head (BCE $0.3424$, ROC-AUC $0.7202$; cross-attentive K4-ITGPT leads recurrent models at precision-recall area under the curve, PR-AUC, $0.2243$). Finally, scaling to MultiGenre-8k (receiving $100\%$ sequential least-squares programming, SLSQP, ensemble weight over PadExp) and upgrading three slots with 6-dim drum-stem local similarity sets our all-time five-fold OOF NLL record of \textbf{0.7241} on combined 228-chart validation ($72.30\%$ Top-1, $96.32\%$ note-kind accuracy, $67.08\%$ HoldAcc).
+
+\subsection{Stage-2A Bidirectional Planning and End-to-End Blind OOD Benchmarks}
+\label{sec:res_e2e}
+
+\begin{table}[t]
+  \centering
+  \caption{Stage-2A controlled $2\times 2$ factorial on \code{oracle\_onsets} ($8.2\,$M RoPE-SDPA Conformer + exact $O(N)$ Viterbi decoding; zero illegal hold ends across all cells). Bidirectional future context dominates HoldStart/HoldEnd F1 ($5.5$--$5.9\times$ larger than stems alone) and stacks super-additively with $44.1\,$kHz HT Demucs stems.}
+  \label{tab:stage2a_2x2}
+  \ttab
+  \renewcommand{\arraystretch}{1.15}
+  \begin{tabularx}{\textwidth}{@{}l cccc cccc@{}}
+    \toprule
+    \multirow{2}{*}{\textbf{Stage-2A Cell}} & \multicolumn{4}{c}{\textbf{ID AllPAD (40 songs / 104 charts)}} & \multicolumn{4}{c}{\textbf{ID Multi-Genre (29 songs / 134 charts)}} \\
+    \cmidrule(lr){2-5} \cmidrule(lr){6-9}
+     & \textbf{NLL} & \textbf{KindAcc} & \textbf{HoldStart F1} & \textbf{Jump F1} & \textbf{NLL} & \textbf{KindAcc} & \textbf{HoldStart F1} & \textbf{HoldEnd F1} \\
+    \midrule
+    Causal + MuQ (base) & 0.4401 & 0.8426 & 0.4969 & 0.3989 & 0.3443 & 0.8875 & 0.5320 & 0.5397 \\
+    Causal + MuQ + 44k Stems & 0.4340 & 0.8443 & 0.5049 & 0.3889 & 0.3447 & 0.8875 & 0.5365 & 0.5302 \\
+    Bidirectional + MuQ & 0.4296 & 0.8472 & 0.5411 & 0.3940 & \textbf{0.3324} & 0.8894 & 0.5584 & 0.5675 \\
+    \rowcolor{scCobaltSoft}
+    \textbf{Bidirectional + MuQ + 44k Stems} & \textbf{0.4292} & \textbf{0.8475} & \textbf{0.5440} & \textbf{0.4138} & 0.3345 & \textbf{0.8911} & \textbf{0.5744} & \textbf{0.5787} \\
+    \bottomrule
+  \end{tabularx}
+\end{table}
+
+Table~\ref{tab:stage2a_2x2} isolates the two structural Stage-2A axes in a $2\times 2$ factorial over 8,182 onset-paired MultiGenre-8k training charts (excluding two zero-onset edge charts from sequence supervision). Adding full-song bidirectional context produces a $5.5$--$5.9\times$ larger HoldStart F1 jump ($+4.42\pp$ AllPAD / $+2.63\pp$ ID Multi-Genre) than adding $44.1\,$kHz stems to a causal model ($+0.80\pp / +0.45\pp$) because seeing where a sustained vocal or synth note terminates resolves hold-start and hold-release pairs cleanly. Combining bidirectional planning with $44.1\,$kHz stems stacks super-additively on AllPAD Jump F1 ($+1.98\pp$ over Bidirectional MuQ) and ID Multi-Genre HoldStart F1 ($+1.60\pp$), surpassing the prior 8-model causal ensemble by $+1.28\pp$ / $+2.82\pp$ KindAcc and $+4.45\pp$ / $+10.10\pp$ HoldStart F1 from a single $8.2\,$M model. On live two-seed E2E evaluation, Stage-2A sweeps $12/12$ decoding arms on our compact single-model \code{fast} preset ($+0.10$ to $+0.36\pp$ composite E2E).
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\textwidth]{figures/F5_e2e_ood_and_musicality.pdf}
+  \caption{End-to-end Blind OOD generalization, Stage-B Best-of-8 musicality closure, and Stage-C self-distillation tradeoff. \textbf{(a--d)}~Composite 11-guardrail E2E trajectory across ID AllPAD and all three strictly untouched Blind OOD suites, each on its own honest vertical scale; the Dec~25 Best-of-8 champion outperforms both the Dec~17 milestone and its $N=1$ baseline across $3/3$ Blind OOD suites with zero violations. \textbf{(e)}~Five-suite mean reference-free musicality shifts from $N=1$ to $N=8$: all four dimensions improve simultaneously across $5/5$ suites. \textbf{(f)}~Stage-C ID Canary Pareto frontier explaining why Best-of-8 is promoted while \code{fast} remains at $N=1$.}
+  \label{fig:e2e_musicality}
+\end{figure}
+
+Table~\ref{tab:e2e} and Figure~\ref{fig:e2e_musicality}(a--d) present the full end-to-end 11-guardrail progression from legacy $409$-song crossover boosts through our Dec~17 multi-genre milestone and our promoted Dec~25 Best-of-8 champion across ID AllPAD, ID Multi-Genre, and all three strictly read-only Blind OOD suites (2 seeds $[42, 137]$ except historical 1-seed rows marked~$^\dagger$; zero violations, zero tick collisions, $1.000$ pack monotonicity, and verified zero silent hallucinations across every PASS row). Three progression milestones stand out:
+\begin{enumerate}
+  \item \textbf{ID-only recalibration \& balanced Tri-SSL scaling:} Legacy crossover bonuses fail ergonomic guardrails on every pack ($1.50\times$--$2.60\times$ human crossover rate; $2.19\times$--$5.56\times$ human candles). Disabling inverted per-difficulty hold centers (revealed by out-of-fold Platt scaling cutting expected calibration error, ECE, $18.9\times$ from $0.0730$ to $0.0039$), balancing 30-epoch Tri-SSL placement, and training the MetaStacker with Stage-1 onset jitter clears $11/11$ guardrails across every suite.
+  \item \textbf{Zero-knob $44.1\,$kHz multi-genre scaling + interior-stream jump damping:} Gentle multi-genre balancing ($0.15$ balance, $0.10$ tempo-octave) with 3-family Stage-1 diversity and the kind-calibrated MetaStacker sweeps all four suites ($+0.21\pp$ Blind Multi-Genre $\pm 20\,$ms event F1, $2\times$--$4\times$ fewer doublesteps). Damping rate-control jump floors strictly on interior stamina-stream steps ($\text{dt}_{\mathrm{prev}}, \text{dt}_{\mathrm{next}} < 180\,$ms, where human ground truth has only $1.74\%$ jumps vs.\ $10.13\%$ on gallop landings) cuts fast jacks $-2.2\%$ to $-22.7\%$ across $4/4$ suites while lifting ID AllPAD to $0.9158$ and Sweet Arrows~3 to $0.9193$.
+  \item \textbf{Multi-stage musicality upgrades and Best-of-8 verification:} Our promoted Dec~25 champion (\code{2026.12.25-drumsim-best-of-8}) adds Stage-1 swung-slot and intro rescues, Stage-2A bidirectional note-kind fusion, three drum-local-similarity Stage-2 backbones, and the drum-repeat jack guard, lifting Hold F1 ($+0.8$ to $+5.4\pp$) and Jump F1 ($+1.4$ to $+4.2\pp$) across all four benchmark suites compared to Dec~17. Stacking Stage-B Best-of-8 musicality verifier reranking lifts the 5-suite mean to \textbf{0.9100} ($+0.035\pp$ vs.\ $N=1$, $4/5$ suites), beats both the Dec~17 milestone and the pre-rerank ($N=1$) baseline across \textbf{3/3 Blind OOD suites}---\emph{Cute Charts} \textbf{0.91395} ($+0.079\pp$ vs.\ $N=1$, highest promoted champion), \emph{Sweet Arrows Vol.~3} \textbf{0.91944} ($+0.078\pp$), and 5-pack \emph{Blind Multi-Genre OOD} \textbf{0.88583} ($+0.007\pp$)---and improves independent ground-truth KindAcc ($+0.26\pp$ / $+0.41\pp$ OOD), Jump F1 ($+0.92\pp$ / $+1.77\pp$ OOD), and Hold F1 ($+0.18\pp$ / $+0.50\pp$ OOD) while keeping doublestep rates below $0.11\%$ on every suite.
+\end{enumerate}
+
+\begin{table}[t]
+  \centering
+  \caption{End-to-end 11-guardrail leaderboard across ID AllPAD (104 charts), ID Multi-Genre (134 charts), and three strictly read-only Blind OOD suites: Cute Charts (90 ch), Sweet Arrows Vol.~3 (32 ch), and 5-pack Blind Multi-Genre OOD (198 ch). Every PASS row achieves $0$ violations, $0$ \code{.sm} tick collisions, $1.000$ monotonicity, and $0$ silent false positives. Rows marked~$^\dagger$ denote single-seed ($[42]$) historical baselines; all other rows average 2 seeds $[42, 137]$.}
+  \label{tab:e2e}
+  \ttab
+  \renewcommand{\arraystretch}{1.14}
+  \begin{tabularx}{\textwidth}{@{}l >{\raggedright\arraybackslash}X ccccccc@{}}
+    \toprule
+    \textbf{Benchmark} & \textbf{System Milestone} & \textbf{E2E Score} & \textbf{evF1@20} & \textbf{KindAcc} & \textbf{Hold F1} & \textbf{Jump F1} & \textbf{DblStep} & \textbf{11g} \\
+    \midrule
+     & Legacy crossover boosts (409-song)$^\dagger$ & 0.9125 & 0.8625 & 0.7837 & 0.3169 & 0.3252 & 0.00014 & FAIL \\
+     & Recalibrated HoldAct (uniform prior) & 0.9144 & 0.8624 & 0.7840 & 0.3716 & 0.3210 & 0.00011 & PASS \\
+     & Tri-SSL Bal8m + Jittered MetaStacker & 0.9151 & 0.8629 & 0.7856 & 0.3829 & 0.3326 & 0.00012 & PASS \\
+     & 44k Multi-Genre + KindCal + Stream Damp & \textbf{0.9158} & \textbf{0.8632} & \textbf{0.7929} & 0.3869 & 0.3199 & \textbf{0.00009} & PASS \\
+    \rowcolor{scCobaltSoft}
+    \cellcolor{white}\multirow{-5}{*}{ID AllPAD} & \textbf{Dec 25 Champion (+ S2A + DrumSim + Best-of-8)} & 0.9147 & 0.8604 & 0.7895 & \textbf{0.4155} & \textbf{0.3427} & 0.00093 & \textbf{PASS} \\
+    \midrule
+     & Pre-Best-of-8 DrumSim + Stage-2A ($N=1$) & 0.9158 & \textbf{0.8491} & 0.8367 & \textbf{0.3589} & 0.2586 & 0.00104 & PASS \\
+    \rowcolor{scCobaltSoft}
+    \cellcolor{white}\multirow{-2}{*}{ID Multi-Genre} & \textbf{Dec 25 Champion (Best-of-8, $N=8$)} & \textbf{0.9161} & \textbf{0.8491} & \textbf{0.8376} & 0.3522 & \textbf{0.2650} & \textbf{0.00070} & \textbf{PASS} \\
+    \midrule
+     & Legacy crossover boosts (409-song)$^\dagger$ & 0.9099 & 0.8405 & \textbf{0.8437} & 0.3349 & 0.3186 & 0.00000 & FAIL \\
+     & Tri-SSL Bal8m + Jittered MetaStacker$^\dagger$ & 0.9139 & \textbf{0.8425} & 0.8402 & 0.3913 & 0.3491 & 0.00013 & PASS \\
+     & 44k Multi-Genre + KindCal + Stream Damp & 0.9135 & 0.8424 & 0.8428 & 0.3911 & 0.3399 & \textbf{0.00005} & PASS \\
+    \rowcolor{scCobaltSoft}
+    \cellcolor{white}\multirow{-4}{*}{OOD Cute} & \textbf{Dec 25 Champion (+ S2A + DrumSim + Best-of-8)} & \textbf{0.9140} & 0.8413 & 0.8415 & \textbf{0.4067} & \textbf{0.3815} & 0.00062 & \textbf{PASS} \\
+    \midrule
+     & Legacy crossover boosts (409-song)$^\dagger$ & 0.9115 & 0.8487 & 0.8501 & 0.2297 & 0.2832 & 0.00013 & FAIL \\
+     & Tri-SSL Bal8m + Jittered MetaStacker$^\dagger$ & 0.9180 & 0.8507 & 0.8479 & 0.2870 & 0.2923 & 0.00017 & PASS \\
+     & 44k Multi-Genre + KindCal + Stream Damp$^\dagger$ & 0.9193 & 0.8526 & \textbf{0.8567} & 0.2722 & 0.3224 & \textbf{0.00000} & PASS \\
+    \rowcolor{scCobaltSoft}
+    \cellcolor{white}\multirow{-4}{*}{OOD Sweet3} & \textbf{Dec 25 Champion (+ S2A + DrumSim + Best-of-8)} & \textbf{0.9194} & \textbf{0.8533} & 0.8516 & \textbf{0.3265} & \textbf{0.3512} & 0.00104 & \textbf{PASS} \\
+    \midrule
+     & Tri-SSL Bal8m + Jittered MetaStacker$^\dagger$ & 0.8854 & 0.8227 & 0.7265 & --- & --- & 0.00009 & PASS \\
+     & 44k Multi-Genre + KindCal + Stream Damp$^\dagger$ & 0.8857 & 0.8248 & \textbf{0.7310} & 0.3418 & 0.3250 & \textbf{0.00004} & PASS \\
+    \rowcolor{scCobaltSoft}
+    \cellcolor{white}\multirow{-3}{*}{OOD MG 198} & \textbf{Dec 25 Champion (+ S2A + DrumSim + Best-of-8)} & \textbf{0.8858} & \textbf{0.8257} & 0.7303 & \textbf{0.3495} & \textbf{0.3393} & 0.00095 & \textbf{PASS} \\
+    \bottomrule
+  \end{tabularx}
+\end{table}
+
+\subsection{Stage-B Best-of-8 Musicality Closure, 26-Song Feel Audit, and Stage-C DPO}
+\label{sec:res_musicality}
+
+Table~\ref{tab:bestof8} and Figure~\ref{fig:e2e_musicality}(e) detail our paired two-seed Stage-B Best-of-8 gate ($N=1$ vs.\ $N=8$, zero violations, $14.1\,$s/song single-seed wall-clock). Reranking closes \emph{all four} reference-free musicality gaps on \emph{every single benchmark} ($5/5$ suites): hold sustain contrast shifts from negative to positive ($-0.036 \to +0.242\,$dB, $+0.278\,$dB), pitch-repeat jack lift triples ($+1.56 \to +4.70\pp$, $+3.14\pp$), wandering tap fraction drops $-2.76\pp$ ($40.36\% \to 37.60\%$), and generic staircases drop $-1.73\pp$ ($10.60\% \to 8.86\%$). Regenerating all 26 songs (130 charts across all 5 difficulties) of the \emph{Vocaloid Party} feel-audit pack confirms the same live playability gains on Challenge charts (26 charts) with zero pack-hygiene anomalies: mean/median longest unpunctuated tap run drops from $84.7/75.5$ to $77.6/50.0$ steps ($-7.1$ mean / $-25.5$ median), mean wandering tap fraction falls $-6.75\pp$ ($49.6\% \to 42.8\%$; median $-6.88\pp$), mean generic staircases fall $-1.95\pp$ ($13.9\% \to 12.0\%$), mean pitch-repeat jack lift more than doubles ($+2.64 \to +5.77\pp$; median $+3.21\pp$), and median hold sustain rises $+0.31\,$dB ($-0.07 \to +0.24\,$dB; Hard pack mean $+0.27\,$dB), while Challenge mean hold sustain dipped ($+0.04 \to -0.18\,$dB) solely due to a single fadeout-hold outlier track (\emph{Popipo}, $-6.55\,$dB on $2.1\%$ holds).
+
+\begin{table}[t]
+  \centering
+  \caption{Stage-B Best-of-8 reference-free musicality verifier gate ($N=1 \to N=8$, 2 seeds $[42,137]$, $0$ violations and $1.000$ monotonicity on $5/5$ suites). Every suite improves across all four reference-free musicality dimensions.}
+  \label{tab:bestof8}
+  \ttab
+  \renewcommand{\arraystretch}{1.15}
+  \begin{tabularx}{\textwidth}{@{}l >{\raggedright\arraybackslash}X cccc r@{}}
+    \toprule
+    \textbf{Suite} & \textbf{E2E Score ($N=1 \to N=8$)} & \textbf{Hold Sust.\ (dB $\uparrow$)} & \textbf{Pitch Lift (pp $\uparrow$)} & \textbf{Wandering (\% $\downarrow$)} & \textbf{Staircase (\% $\downarrow$)} & \textbf{s/song (1s)} \\
+    \midrule
+    ID AllPAD (40s) & $0.91488 \to 0.91470$ & $-0.06 \to +0.13$ & $+3.26 \to +6.73$ & $35.4 \to 32.2$ & $9.7 \to 8.6$ & 10.7 \\
+    ID Multi-Genre (29s) & $0.91580 \to \mathbf{0.91607}$ & $+0.35 \to +0.60$ & $-0.28 \to +3.30$ & $35.9 \to 32.6$ & $9.9 \to 7.5$ & 14.2 \\
+    OOD Cute (18s) & $0.91316 \to \mathbf{0.91395}$ & $-0.10 \to +0.19$ & $+2.00 \to +6.29$ & $29.6 \to 27.5$ & $9.2 \to 7.2$ & 19.5 \\
+    OOD Sweet3 (27s) & $0.91866 \to \mathbf{0.91944}$ & $-0.33 \to +0.02$ & $+1.33 \to +4.27$ & $59.5 \to 57.5$ & $12.9 \to 11.6$ & 15.9 \\
+    OOD MG 198 (86s) & $0.88576 \to \mathbf{0.88583}$ & $-0.05 \to +0.27$ & $+1.48 \to +2.89$ & $41.4 \to 38.3$ & $11.4 \to 9.5$ & 10.2 \\
+    \midrule
+    \rowcolor{scCobaltSoft}
+    \textbf{5-Suite Mean} & $0.90965 \to \mathbf{0.91000}$ & $\mathbf{-0.04 \to +0.24}$ & $\mathbf{+1.56 \to +4.70}$ & $\mathbf{40.4 \to 37.6}$ & $\mathbf{10.6 \to 8.9}$ & \textbf{14.1} \\
+    \textbf{3-OOD Mean} & $0.90586 \to \mathbf{0.90641}$ & $\mathbf{-0.16 \to +0.16}$ & $\mathbf{+1.60 \to +4.49}$ & $\mathbf{43.5 \to 41.1}$ & $\mathbf{11.1 \to 9.4}$ & 15.2 \\
+    \bottomrule
+  \end{tabularx}
+\end{table}
+
+\paragraph{Why Stage-C Self-Distillation Remains Open (Figure~\ref{fig:e2e_musicality}f).}
+Attempting to distill $N=8$ gains into our single-pass \code{fast} model ($2.0$--$2.4\,$s/song including ID Canary verifier logging; $\sim 1.6\,$s/song generation-only) on 640 in-distribution winner/loser pairs revealed three clear failure modes (full table in Appendix~\ref{app:ablations}):
+(i)~\emph{ReST / SFT on $T=0.82$ winners} double-sharpens the policy ($T_{\mathrm{eff}} \approx 0.67$), collapsing 4-gram choreography diversity by $-1.87\pp$, dropping Jump F1 by $-1.04\pp$, and \emph{worsening} wandering taps ($33.5\% \to 35.2\%$);
+(ii)~\emph{DPO with hard ground-truth PolyLoss under \code{model.train()}} broke the base model's soft-distilled calibration ($\Delta\mathrm{NLL} +0.018$, $\Delta\mathrm{ECE} +0.015$) while dropout noise swamped the preference signal; and
+(iii)~\emph{pure evaluation-mode KL-anchored contrastive DPO} (Eq.~\ref{eq:dpo}, LoRA, zero dropout) completely cured diversity collapse (4-gram diversity $+1.77\pp$, Jump F1 $+0.72\pp$, wandering taps $33.5\% \to 27.4\%$, staircases $10.0\% \to 7.7\%$ at $N=1$), yet trunk adaptation still traded $-0.18$ to $-0.27\pp$ matched KindAcc on the ID Canary. We therefore hold \code{fast} strictly untouched at $N=1$ with zero Blind OOD peeking, identifying note-kind-anchored contrastive DPO on larger pair pools as a clear next research direction.
+
+\subsection{Forensic Error Anatomies and Empirical Bayes Ceilings}
+\label{sec:res_anatomy}
+
+Four controlled forensic audits characterize the fundamental ceilings of the current paradigm:
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=0.96\textwidth]{figures/F6_bayes_anatomy.pdf}
+  \caption{Stage-1 difficulty-level error anatomy on AllPAD (94 charts). \textbf{Top:} Observed 8-model 48-slot F1 compared against the 50-bin calibrated empirical Bayes F1 ceiling; Medium ($0.8280$) already meets its Bayes ceiling ($0.8254$), and Hard/Challenge sit within $0.10\pp$. \textbf{Bottom:} Nearly half of Easy ($48.9\%$) and Medium ($50.5\%$) errors are valid same-bar multi-modal stylistic swaps ($58\%$--$62\%$ unanimous across all 8 models).}
+  \label{fig:bayes}
+\end{figure}
+
+\begin{enumerate}
+  \item \textbf{Stage-1 Easy/Medium Empirical Bayes Ceiling (Figure~\ref{fig:bayes}):} Auditing all 8 locked Stage-1 probability caches on AllPAD rules out density-conditioning drift ($\max|\text{target}-\text{GT}| = 0.0000$) and timing jitter ($\le 0.2\%$ near-misses). Instead, $48.9\%$--$50.5\%$ of Easy/Medium errors are \emph{same-bar stylistic swaps} ($57.6\%$--$62.3\%$ unanimous across all 8 models): e.g., Easy charts split between choosing downbeats ($b \bmod 4 \in \{0,2\}$, F1 $0.819$--$0.891$) versus snare backbeats ($\{1,3\}$, F1 $0.745$--$0.749$), while Medium charts pick roughly half of musically valid eighth notes. After 50-bin empirical calibration, Medium ($0.8280$) already meets its empirical Bayes ceiling ($0.8254$), Hard ($-0.10\pp$) and Challenge ($-0.08\pp$) sit within noise, and 5-fold cross-validation falsifies all post-hoc decoding tricks (per-subdivision thresholds $-0.06\pp$, per-difficulty$\times$subdivision $-0.19\pp$, unsupervised Top-$K$ $-0.13$ to $-1.40\pp$).
+  \item \textbf{Density-Gated Knowledge Distillation Falsification:} Attenuating Stage-1 KD on low/intermediate densities ($[0.60, 1.80]$) lifted Challenge ($+0.37\pp$, $0.8727 \to 0.8764$) yet regressed Easy ($-2.13\pp$), Beginner ($-1.90\pp$), Medium ($-0.64\pp$), and overall F1 ($0.8554$ vs.\ $0.8568$), proving KD actively regularizes ambiguous sparse charts.
+  \item \textbf{Stage-1$\to$Stage-2 Jump Information Ceiling:} Training a two-family Stage-1 \code{jump\_event\_head} reaches $0.8531$ jump-on-onset AUROC, yet neither post-hoc jump logit shifts nor feeding Stage-1 jump probabilities into the MetaStacker improves E2E scores (OOF NLL $+0.0016$ to $+0.0034$) because Stage~2 already reaches $0.9919$ teacher-forced jump AUROC and both stages fire on the same acoustic accents ($\mathrm{AUROC}(\text{jump}\!\to\!\text{jump vs.\ tap}\!\to\!\text{jump}) = 0.4261$).
+  \item \textbf{Blind Multi-Genre OOD Beat-Tracking Clearance:} Auditing all 86 OOD and 29 ID multi-genre tracks clears our beat-tracking stack (ID within-$20\,$ms grid accuracy $0.9999$, OOD $0.9937$; all five OOD pack sub-slot medians within $-0.32$ to $-6.29\,$ms; attack-snap within-$20\,$ms $1.0000$). Every song in the $13$-track $\mathrm{evF1}@50 - \mathrm{evF1}@20 \ge 2\pp$ tail traces to pack-author sync outliers (1 track), live-drummer studio rubato (3 tracks), or swung/$24\text{th}$/$32\text{nd}$ subdivisions on $\le 2.7\,$ms-accurate beat grids (9 tracks), alongside a $2.8\times$ pack hold-rate shift ($15.6\%$ GT holds vs.\ $5.5\%$ predicted).
+\end{enumerate}
+
+\subsection{Qualitative Case Study: Audio-to-Chart Alignment and Flow}
+\label{sec:qualitative}
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\textwidth]{figures/F7_qualitative_charts.pdf}
+  \caption{Qualitative audio-to-step-chart case study rendered from real generated and human \code{.sm} files. \textbf{(a)}~Four bars (beats 48--64, 18.6--24.8\,s) of the CC0-1.0 rock track \emph{Fight for Better Future} (155\,BPM; playable interactively at \href{https://stepcov.net}{\texttt{stepcov.net}}): StepCOVNet aligns steps to waveform transients and scales monotonically from Easy (12 steps) through Medium (22) to Challenge (32 steps, featuring five beat-accented jumps and a one-beat hold with simultaneous release tap). \textbf{(b)}~Four bars (beats 32--48) of \emph{Everyday (Remix)} (Hard, 174\,BPM): StepCOVNet matches $24/24$ ($100\%$) of the syncopated dotted-eighth onsets within $\pm 20\,$ms directly from raw audio, while illustrating the stylistic contrast between human artistic repeated-panel jacks and conservative alternating two-foot flow.}
+  \label{fig:qualitative}
+\end{figure}
+
+Figure~\ref{fig:qualitative} inspects real StepCOVNet outputs at the individual-step level. On the open-licensed CC0-1.0 track \emph{Fight for Better Future} (Figure~\ref{fig:qualitative}a, which readers can hear and play live in the browser at \href{https://stepcov.net}{\texttt{stepcov.net}}), a single acoustic pass generates cleanly nested monotonic routines across Easy (quarter/half-note skeleton), Medium (alternating eighth-note phrasing), and Challenge (continuous eighth stream punctuated by five strong-beat jumps and a one-beat sustained hold on Down with a coordinated Right release tap).
+
+Figure~\ref{fig:qualitative}(b) illustrates an equally instructive real comparison on \emph{Everyday (Remix)} (Hard, 174\,BPM, beats 32--48). From raw audio alone, Stage~1 recovers \textbf{24/24 (100\%) exact $\pm 20\,$ms onsets} on an intricate dotted-eighth ($0.75$-beat) syncopated synth polyrhythm. At the same time, comparing the four-panel arrows side by side exposes an honest stylistic contrast: the human author choreographs repeated synth pitches as long artistic single-panel jacks ($\mathrm{R}\times 10$, $\mathrm{L}\times 5$, $\mathrm{U}\times 5$), whereas pre-Dec~25 StepCOVNet chooses smooth, zero-doublestep alternating two-foot flow constrained by our streak guardrail. Precisely this qualitative observation motivated our Dec~25 drum-local-similarity features, repeated-drum jack guard, and pitch-repeat jack lift verifier (Section~\ref{sec:res_musicality}), which tripled pitch-repeat jack alignment across all five benchmarks without reintroducing unplayable fast jacks.
+
+\subsection{Inference Throughput and Deployment Efficiency}
+\label{sec:throughput}
+
+To make 8-model Stage-1 + Stage-2A + 8-model Stage-2B + Best-of-8 generation practical on consumer hardware, we implemented six hardware-level optimizations (full benchmarks in Appendix~\ref{app:systems}): capability-gated \code{fla-core} Triton CUDA kernels for DeltaNet ($8.40\times$ faster L4 Stage-2 scans, $21.75 \to 2.59\,$ms/layer, with automatic compiled fallback), per-step pre-projected DDCL prefill ($30\times$--$45\times$ lower peak VRAM, eliminating $8\,$GiB GPU OOMs), cross-bucket Stage-2 superbatch coalescing for warm CUDA-graph reuse ($-32.4\%$ latency on Sweet Arrows~3), single-pass $44.1\,$kHz HT Demucs separation shared across mixed $22/44.1\,$kHz models, anonymous-RAM resident SSL caching ($28\%$--$33\% \to 0.3\%$--$7.0\%$ training data-load time), and bucket-aligned Best-of-8 chunking keeping end-to-end single-seed generation at $14.1\,$s/song for \code{champion} and $\sim 2.0\,$s/song for \code{fast}.

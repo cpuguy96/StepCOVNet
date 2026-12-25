@@ -1,0 +1,200 @@
+\section{Glossary and Repository Cross-Reference}
+\label{app:glossary}
+
+Table~\ref{tab:glossary} defines domain-specific DDR/ITG terms and maps clean manuscript terminology directly to repository identifiers in \code{docs/research/PAPER\_LEDGER.md}, \code{EXPERIMENT\_LOG.md}, and \code{configs/}.
+
+\begin{table}[!ht]
+  \centering
+  \caption{Domain glossary and mapping between manuscript names and StepCOVNet repository identifiers.}
+  \label{tab:glossary}
+  \ttab
+  \renewcommand{\arraystretch}{1.04}
+  \begin{tabularx}{\textwidth}{@{}l l >{\raggedright\arraybackslash}X@{}}
+    \toprule
+    \textbf{Paper Term} & \textbf{Repo Slug} & \textbf{Definition / Artifact Location} \\
+    \midrule
+    Original Fraxtil & \code{D-frax-orig} & 90 songs / 450 standard charts~\cite{donahue2017ddc}, 81/9 song-grouped split (seed~42). \\
+    Expanded Fraxtil & \code{D-frax-exp} & 222 exported songs / 722 standard charts~\cite{omalley2026itgpt}, 201/21 split. \\
+    Multi-Pack Corpus & \code{D-final} & 1,109 valid songs (1,713/176 charts) across ITL, Mizuki, and Vocaloid 4th. \\
+    AllPAD & \code{D-allpad} & Pure 2-foot pad corpus: 925/94 charts (E2E \code{AllPAD 94v+2}: 40 songs / 104 charts). \\
+    PadExp-5x & \code{D-padexp} & 1,859 train songs / 6,468 charts after ITG2 $-9\,$ms sync normalization. \\
+    MultiGenre-8k & \code{D-mg-train} & 2,243 train songs / 8,184 charts; 228-chart combined val (94 AllPAD + 134 ID MG). \\
+    Cute / Sweet3 / MG OOD & \code{D-ood-\{cute,sweet3,mg\}} & Strictly untouched read-only Blind OOD test suites (90, 32, and 198 charts). \\
+    48-Slot F1 / Chance Floor & \code{M-slot48} / \code{M-null} & Beat-aligned 48-slot micro F1@0.5 and beat-shuffled GT chance baseline. \\
+    Bipartite Event F1 & \code{M-event-20ms} & Hungarian one-to-one $\pm 20\,$ms / $\pm 50\,$ms onset F1 and headroom-normalized skill. \\
+    Audio-Grounding Test & \code{M-grounding} & Within-chart \code{shuffle} vs.\ \code{zeros} perturbation test (\code{--diagnose\_grounding}). \\
+    11-Guardrail E2E Suite & \code{M-e2e-11g} & Composite score $S_{\mathrm{E2E}}$ + 11 hard guardrails (\code{scripts/eval\_e2e\_charts.py}). \\
+    5-Dim Musicality Suite & \code{M-musicality} & Reference-free choreography \& audio metrics (\code{musicality\_metrics.py}). \\
+    Subdiv-Selective FT & \code{Arm K} (\code{fine\_subdiv}) & Pretrained $1{,}713\text{t} \to$ Fraxtil FT with fine-subdivision soft-Dice (\code{EXP-20261128-01}). \\
+    Dec 17 Multi-Genre Champ & \code{2026.12.17-44k-bal3fam} & 44.1\,kHz 3-family Stage~1 + kind-calibrated MetaStacker + stream jump damping. \\
+    Dec 25 Champion & \code{2026.12.25-drumsim-best-of-8} & Locked \code{configs/generation/champion.json} (+ Stage-2A + DrumSim + Best-of-8). \\
+    Fast Single-Pass Preset & \code{2026.12.24-jump-unlock} & Locked \code{configs/generation/fast.json} ($N=1$, 1+1+1 compact models, $\sim 2\,$s/song). \\
+    \bottomrule
+  \end{tabularx}
+\end{table}
+
+\clearpage
+\section{ITG2 \texorpdfstring{$-9\,$ms}{-9 ms} Pack Sync Normalization Audit}
+\label{app:datasets}
+
+Table~\ref{tab:sync_audit} summarizes the physical transient alignment audit across all 39 clean community dance-pad expansion packs (\code{EXP-20261209-05}). The two clusters are separated by a clean $4\,$ms physical gap in parabolic spectral-flux peak offset (\code{FluxPk}), confirming an intentional convention difference rather than random jitter. Applying a uniform $+9.0\,$ms shift exclusively to the 27 ITG2-synced packs aligns the full 1,498-song expansion within $0.09\,$ms of AllPAD validation.
+
+\begin{table}[!ht]
+  \centering
+  \caption{Bimodal timing-sync discovery across 39 clean dance-pad expansion packs (1,498 songs / 5,548 charts; zero ID, title, or SHA-256 overlap with AllPAD or Blind OOD).}
+  \label{tab:sync_audit}
+  \ttab
+  \renewcommand{\arraystretch}{1.08}
+  \begin{tabularx}{\textwidth}{@{}l r cccc@{}}
+    \toprule
+    \textbf{Pack Group} & \textbf{Packs (Songs)} & \textbf{Pre-Norm $\mathrm{med}(\text{GT}-\text{BT})$} & \textbf{Pre-Norm w20} & \textbf{Physical Flux Offset} & \textbf{Post-Norm ($+9\,$ms)} \\
+    \midrule
+    AllPAD Val Reference & 2 (31 matched) & $-9.39\,$ms & 0.63--0.74 & $+0.73$ to $+1.71\,$ms & Reference \\
+    Expansion Null Cluster & 12 (298) & $-7.07$ to $-12.67\,$ms & 0.56--0.81 & $-0.31$ to $+3.19\,$ms & Unchanged \\
+    Expansion ITG2 Cluster & 27 (1,202) & $-13.21$ to $-21.60\,$ms & 0.32--0.67 & $+7.23$ to $+12.24\,$ms & Shifted $+0.009\,$s \\
+    \rowcolor{scCobaltSoft}
+    \textbf{Expansion Overall} & \textbf{39 (1,498)} & $-16.81\,$ms & 0.44--0.57 & Bimodal ($4\,$ms gap) & \textbf{$-9.48\,$ms (w20 0.73--0.80)} \\
+    \bottomrule
+  \end{tabularx}
+\end{table}
+
+\section{Complete Guardrail Thresholds and Musicality Equations}
+\label{app:metrics}
+
+\paragraph{Eleven Hard End-to-End Guardrails.}
+Every candidate evaluated under Eq.~\eqref{eq:e2e_score} must simultaneously satisfy eleven strict pass/fail thresholds:
+\begin{enumerate}[itemsep=1.5pt,topsep=2pt]
+  \item \textbf{Zero legal violations:} $0$ illegal hold starts on occupied panels, orphan hold releases, or 3-panel hands.
+  \item \textbf{Zero quantization collisions:} $0$ merged notes during \code{.sm} tick quantization.
+  \item \textbf{Zero silent hallucinations:} $0$ predicted steps on pure-silence audio.
+  \item \textbf{Difficulty monotonicity:} $\ge 90\%$ monotonic step counts across difficulties (all promoted champions reach $100\%$).
+  \item \textbf{Bounded doublesteps:} $\text{doublestep rate} \le \max(1.5\%,\, 2.0 \cdot r_{\mathrm{GT}})$.
+  \item \textbf{Bounded fast jacks:} $\text{fast-jack rate} \le \max(5.0\%,\, 2.5 \cdot r_{\mathrm{GT}})$ for inter-step intervals $< 140\,$ms.
+  \item \textbf{Bounded crossovers:} $\text{crossover rate} \le \max(8.0\%,\, 1.45 \cdot r_{\mathrm{GT}})$.
+  \item \textbf{Bounded candles:} $\text{candle rate} \le \max(1.5\%,\, 2.0 \cdot r_{\mathrm{GT}})$.
+  \item \textbf{Arrow distribution fidelity:} $\mathrm{ArrowJSD} \ge 0.92$.
+  \item \textbf{Balanced panel usage:} normalized 4-panel Shannon entropy $\ge 0.90$.
+  \item \textbf{Bounded same-panel streak:} maximum consecutive single-panel streak $\le \max(6,\, s_{\mathrm{GT}})$.
+\end{enumerate}
+
+\paragraph{Reference-Free Musicality Formal Definitions.}
+Let $\{(t_i, \mathbf{a}_i)\}_{i=1}^{M}$ denote active press rows sorted by timestamp $t_i$, with STFT chroma $\mathbf{c}(t) \in \mathbb{R}^{12}$, standardized spectral-flux onset strength $z_{\mathrm{flux}}(t)$, and peak-normalized RMS loudness $L_{\mathrm{dB}}(t)$:
+\begin{itemize}
+  \item \textbf{Wandering Tap Fraction:} Partition active rows into maximal contiguous runs of pure alternating single taps separated by $\le 0.60\,$s with no jumps, holds, or same-panel repeats; report the fraction of all active rows residing in runs of length $\ge 16$.
+  \item \textbf{Generic Staircase Rate:} Fraction of consecutive 4-step single-tap windows matching the four perimeter/sweep staircases $\{(0,1,2,3), (3,2,1,0), (0,2,1,3), (3,1,2,0)\}$.
+  \item \textbf{Two-Foot Viterbi Flow Cost:} Minimum mean per-step transition cost across 32 dynamic-programming states $(p_L, p_R, f_{\mathrm{last}}) \in \{0,1,2,3\}^2 \times \{L,R\}$, charging exact $V_4$-invariant biomechanical costs for doublesteps, fast jacks ($<150\,$ms), and rapid awkward crossovers ($<180\,$ms).
+  \item \textbf{Pitch-Repeat Jack Lift:} Over consecutive single taps with $\text{dt} \in [0.10, 0.80]\,$s, let $\mathcal{P}_{\mathrm{same}} = \{i : \cos(\mathbf{c}_i, \mathbf{c}_{i-1}) \ge 0.92\}$ and $\mathcal{P}_{\mathrm{diff}} = \{i : \cos(\mathbf{c}_i, \mathbf{c}_{i-1}) < 0.80\}$; lift $= P(\text{same panel} \mid \mathcal{P}_{\mathrm{same}}) - P(\text{same panel} \mid \mathcal{P}_{\mathrm{diff}})$.
+  \item \textbf{Klein-4 Phrase Motif Consistency:} Segment the chart into 8-beat (2-bar) phrases with $\ge 6$ notes and 16-slice normalized chroma descriptors $\mathbf{v}_p$; across phrase pairs separated by $\ge 2$ phrases with $\mathbf{v}_p^\top \mathbf{v}_q \ge 0.88$, compute the mean best $V_4$-aligned step match accuracy within $\pm 0.125$ beats (minus the mean match on control pairs with similarity $< 0.72$).
+  \item \textbf{Jump Accent Lift:} Mean peak standardized spectral flux near jumps minus plain taps,
+  \[
+    \mathrm{JumpLift} = \mathbb{E}\Bigl[\max_{|t - t_i| \le 30\,\mathrm{ms}} z_{\mathrm{flux}}(t) \,\Big|\, \text{jump}\Bigr] - \mathbb{E}\Bigl[\max_{|t - t_i| \le 30\,\mathrm{ms}} z_{\mathrm{flux}}(t) \,\Big|\, \text{plain tap}\Bigr].
+  \]
+  \item \textbf{Acoustic Hold Sustain Contrast:} Over completed holds $[s_k, e_k]$ of duration $\ge 0.25\,$s, mean loudness drop from the held interior to the immediate post-release window,
+  \[
+    \mathrm{HoldSustain}_{\mathrm{dB}} = \mathbb{E}\bigl[\overline{L}_{\mathrm{dB}}(s_k + 0.05,\, e_k) - \overline{L}_{\mathrm{dB}}(e_k + 0.05,\, e_k + 0.25)\bigr].
+  \]
+\end{itemize}
+
+\section{Production Preset Comparison: Champion vs.\ Fast}
+\label{app:presets}
+
+Table~\ref{tab:presets} compares our two SHA-256-verified release presets under \code{configs/generation/}. Both share identical raw-audio Beat This! synchronization and Stage-1 disallowed-slot/intro rescues, trading multi-family ensemble depth and Best-of-8 verification against single-pass interactive speed.
+
+\begin{table}[!ht]
+  \centering
+  \caption{Locked production presets (\code{configs/generation/\{champion,fast\}.json}).}
+  \label{tab:presets}
+  \ttab
+  \renewcommand{\arraystretch}{1.15}
+  \begin{tabularx}{\textwidth}{@{}l >{\raggedright\arraybackslash}X >{\raggedright\arraybackslash}X@{}}
+    \toprule
+    \textbf{Component} & \textbf{\code{champion} (\code{2026.12.25-drumsim-best-of-8})} & \textbf{\code{fast} (\code{2026.12.24-jump-unlock})} \\
+    \midrule
+    Stage~1 Placement & 8 models across 3 families (3 UNet-DeltaNet, 3 Axial2D, 2 Conformer; $4\times 48\text{f} + 4\times 44.1\,$kHz; 2 dedicated \code{HoldAct} weights $0.5/0.5$), $\tau = 0.505$ & 1 model (UNet-DeltaNet 48f \code{HoldAct}, weight $1.0$), $\tau = 0.500$ \\
+    Stage~2A Kind Planner & Bi-Conformer ($8.29\,$M, MuQ + 44.1\,kHz stems, \code{s1grid}), linear pool $w=0.5$, note-kind log-odds $\beta_{\mathrm{nk}}=0.15$, jump log-odds $\beta_{\mathrm{jmp}}=0.25$ & Bi-Conformer ($8.17\,$M, MuQ), linear pool $w=0.5$, $\beta_{\mathrm{nk}}=\beta_{\mathrm{jmp}}=0.0$ \\
+    Stage~2B Selection & 8 Klein-4 models across 4 families (3 drum-local-sim slots 0+1+4) + Kind-Calibrated Causal GRU MetaStacker (OOF NLL $0.7241$) & 1 Klein-4 DeltaNet (Phase-3 Aleatoric KD + JumpDrop), direct logits (no MetaStacker) \\
+    Decoding & MBR beam~4, $T_{\mathrm{nk}}=0.45$, \code{HoldAct} $\alpha=3.5$, \code{HoldEnd} $\alpha=1.0$, drum-repeat jack guard $+0.6$, \textbf{Best-of-8 verifier ($N=8$)} & MBR beam~4, $T_{\mathrm{nk}}=0.45$, \code{HoldAct} $\alpha=3.5$, \code{HoldEnd} $\alpha=0.5$, crossover penalty $0.15$, single pass ($N=1$) \\
+    5-Suite Mean / Speed & \textbf{0.91000} (3-OOD \textbf{0.90641}) / $14.1\,$s/song (RTX 2080) & 0.90573 (3-OOD 0.90280) / $\sim 2.0\,$s/song (RTX 2080) \\
+    \bottomrule
+  \end{tabularx}
+\end{table}
+
+\section{Extended Ablations and Falsified Hypotheses}
+\label{app:ablations}
+
+\paragraph{Why Ordered Rank-Indexed \code{timing\_match} Fails.}
+Table~\ref{tab:timing_diag} reproduces our counterfactual slot-mask experiment (\code{EXP-20261118-01}) proving that ordered \code{timing\_match} collapses from $1.0000$ to $0.0072$ solely due to cumulative $\mathrm{FP} - \mathrm{FN}$ rank drift; forcing exact per-beat counts (\code{beat\_top\_k}) immediately recovers $0.8338$.
+
+\begin{table}[!ht]
+  \centering
+  \caption{Counterfactual mask ablations on the Multi-Pack 48-chart validation DDCL checkpoint.}
+  \label{tab:timing_diag}
+  \ttab
+  \renewcommand{\arraystretch}{1.13}
+  \begin{tabularx}{\textwidth}{@{}l ccc >{\raggedright\arraybackslash}X@{}}
+    \toprule
+    \textbf{Mask Condition} & \textbf{48-Slot F1} & \textbf{Ordered \code{timing\_match}} & \textbf{Bipartite $\pm 20\,$ms F1 / Skill} & \textbf{Diagnostic Interpretation} \\
+    \midrule
+    Oracle GT slot centers & 1.0000 & 0.99997 & 1.0000 / $+1.000$ & 48-slot grid loses virtually zero $\pm 20\,$ms precision \\
+    Raw predictions ($\tau=0.5$) & 0.7272 & 0.0072 & \textbf{0.7272 / $+$0.616} & Strong timing masked by cumulative index drift \\
+    Strip FPs only (\code{fp\_removed}) & --- & 0.0536 & --- & Remaining FNs still shift subsequent indices \\
+    Fill FNs only (\code{fn\_filled}) & --- & 0.0408 & --- & Remaining FPs still shift subsequent indices \\
+    Chart-level count match & --- & 0.0201 & --- & Mid-song count fluctuations still drift ranks \\
+    Per-beat count match (\code{beat\_top\_k}) & --- & \textbf{0.8338} & --- & Zeroing per-beat $\mathrm{FP}-\mathrm{FN}$ drift restores match \\
+    \bottomrule
+  \end{tabularx}
+\end{table}
+
+\paragraph{Stage-C Self-Distillation Canary Breakdown.}
+Table~\ref{tab:stage_c} lists the key Stage-C single-model self-distillation arms on the strictly in-distribution 2-suite Canary (AllPAD + ID Multi-Genre at $N=1$, \code{EXP-20261225-02}; intermediate SFT checkpoints \code{rest\_s100--s300} showed the same progressive diversity collapse).
+
+\begin{table}[!ht]
+  \centering
+  \caption{Stage-C self-distillation \& contrastive DPO Canary results on \code{fast} (2-suite ID mean, $N=1$, 640 ID pairs).}
+  \label{tab:stage_c}
+  \ttab
+  \renewcommand{\arraystretch}{1.13}
+  \begin{tabularx}{\textwidth}{@{}l >{\raggedright\arraybackslash}X ccccccc@{}}
+    \toprule
+    \textbf{Arm} & \textbf{Method} & \textbf{$\Delta$E2E} & \textbf{$\Delta$KA} & \textbf{$\Delta$JF1} & \textbf{$\Delta$4gU} & \textbf{Wander (\%)} & \textbf{Stair (\%)} & \textbf{Verdict} \\
+    \midrule
+    \code{fast} base ($N=1$) & Shipped Aleatoric KD & 0.9101 & 0.8080 & 0.3012 & 0.5121 & 33.53 & 9.97 & Baseline \\
+    \code{fast} $N=8$ (ref) & Best-of-8 ceiling & $+0.043\pp$ & $+0.23\pp$ & $+2.26\pp$ & $+0.11\pp$ & 30.65 & 7.95 & Ceiling \\
+    Run~1 \code{rest\_s400} & SFT/ReST on $T=0.82$ winners & $+0.002\pp$ & $+0.10\pp$ & $-1.04\pp$ & $-1.87\pp$ & 35.23 & 9.73 & Falsified \\
+    Run~2a \code{dpo\_gt} & DPO + hard GT PolyLoss & \multicolumn{6}{c}{\emph{Failed val rollback guard ($\Delta\mathrm{NLL}+0.018$, $\Delta\mathrm{ECE}+0.015$)}} & Falsified \\
+    Run~2b \code{a035} & Pure KL-DPO ($0.35\times$ LoRA) & $-0.040\pp$ & $-0.23\pp$ & $+0.56\pp$ & $+0.42\pp$ & 32.29 & 9.28 & Held \\
+    Run~2b \code{a060} & Pure KL-DPO ($0.60\times$ LoRA) & $-0.018\pp$ & $-0.18\pp$ & $+0.62\pp$ & $+1.24\pp$ & 30.48 & 8.44 & Held \\
+    Run~2b \code{a100} & Pure KL-DPO ($1.00\times$ LoRA) & $-0.029\pp$ & $-0.27\pp$ & $+0.72\pp$ & $+1.77\pp$ & \textbf{27.39} & \textbf{7.66} & Held \\
+    \bottomrule
+  \end{tabularx}
+\end{table}
+
+\paragraph{Summary of Other Falsified Hypotheses (Preventing Repeated Blind Alleys).}
+Controlled experiments also falsified: (i)~14 extra-parameter Stage-1 architectural heads and scaling \code{ITGPT-MERT} to $d=384, L=8$ ($0.8484$ vs.\ $0.8497$); (ii)~explicit normalized song-progress conditioning ($0.8462$, non-audio shortcut); (iii)~signed pitch-contour directionality for arrow selection ($0.50$ AUROC); (iv)~pack-dependent \code{(meter, tier)} Stage-1 conditioning ($-0.20\pp$ cross-pack regression); (v)~Stage-1 beat-SSL phrase self-consistency smoothing ($\le 0.06\%$ flipped onsets); (vi)~flat positive Stage-2 hold bias ($+0.15$: $-3.2$ to $-4.0\pp$ OOD Hold F1); and (vii)~high-center additive Stage-2A hold shifts on hold-heavy multi-genre packs ($-3.2$ to $-11.2\pp$ Hold F1).
+
+\clearpage
+\section{Systems Engineering and GPU Throughput Benchmarks}
+\label{app:systems}
+
+Table~\ref{tab:systems} summarizes the verified runtime and memory engineering improvements across training and live inference.
+
+\begin{table}[!ht]
+  \centering
+  \caption{Cross-stack systems throughput and memory benchmarks (Colab NVIDIA L4 24\,GiB and local WSL RTX 2080 8\,GiB).}
+  \label{tab:systems}
+  \ttab
+  \renewcommand{\arraystretch}{1.15}
+  \begin{tabularx}{\textwidth}{@{}l >{\raggedright\arraybackslash}X c c@{}}
+    \toprule
+    \textbf{Bottleneck} & \textbf{Optimization} & \textbf{Before $\to$ After} & \textbf{Speedup / Impact} \\
+    \midrule
+    Stage-2 K4-DeltaNet scan (L4) & Capability-gated \code{fla-core} Triton fast-path ($\ge 80\,$KiB shmem + compiled WY fallback) & $21.75 \to 2.59\,$ms/layer & \textbf{8.40$\times$} faster \\
+    Stage-1 UNet-DeltaNet scan (L4) & Capability-gated \code{fla-core} Triton dispatch & $4.50 \to 2.62\,$ms/layer & \textbf{1.72$\times$} faster \\
+    Stage-1 48f Tri-SSL data loading & \code{mmap} + zero-copy fp16 gather + anonymous-RAM resident cache ($\ge 40\,$GiB) + \code{POSIX\_FADV\_DONTNEED} & $545.7 \to 34.5\,$s ($28$--$33\% \to 0.3$--$7.0\%$) & \textbf{15.8$\times$} faster; 0 OOM \\
+    Stage-2 DDCL prefill VRAM & Per-step pre-projected audio windows (eliminates $8\,$GiB WDDM spillover) & OOM / $590\,$s $\to 104$--$119\,$s/ep & \textbf{30$\times$--45$\times$} less VRAM \\
+    Live Stage-1 E2E (40 songs) & $\le 10\,$GiB batch cap + single-pass algebraic novelty + shared $44.1\,$kHz HDemucs cache & $380.0 \to 258.8\,$s & \textbf{$-31.9\%$} wall-clock \\
+    Live Stage-2 E2E (Sweet3) & Cost-guided cross-bucket superbatch coalescing + warm $L=3072$ CUDA graphs & $208.4 \to 140.9\,$s & \textbf{$-32.4\%$} wall-clock \\
+    Best-of-8 musicality overhead & Bucket-aligned chunking + persistent XDG audio cache + batched Stage-2A & $+50.9\% \to +14.7$--$22.2\%$ & $14.1\,$s/song (1-seed) \\
+    \bottomrule
+  \end{tabularx}
+\end{table}

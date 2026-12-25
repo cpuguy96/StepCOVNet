@@ -1,0 +1,41 @@
+\section{Discussion, Limitations, Ethics, and Reproducibility}
+\label{sec:discussion}
+
+\subsection{Seven Empirical Laws for Automatic Rhythm-Game Choreography}
+\label{sec:laws}
+
+Across hundreds of controlled ablations and read-only OOD gates, seven generalizable empirical laws emerged that transcend specific checkpoints:
+
+\begin{takeawaybox}{Summary of Empirical Laws}
+  \begin{enumerate}[leftmargin=1.3em,itemsep=2pt,topsep=1pt]
+    \item \textbf{Audit audio grounding with distribution-preserving permutation:} Zeroing inputs confounds activation collapse in ConvLSTMs with prior fallback in RMSNorm Transformers; within-chart \code{shuffle} exposes hidden audio blindness identically across architectures.
+    \item \textbf{Pretrained music representations exhibit sharp cross-stage asymmetry:} \emph{OMAR-RQ + MuQ + MERT} with drum-split stems leads percussive Stage-1 placement, whereas \emph{OMAR-RQ} degrades Stage-2 selection ($1.159$ NLL), where \emph{MuQ} dominates attention/delta-rule models and \emph{MERT} complements ConvLSTMs.
+    \item \textbf{Losses and distillation obey inductive-bias and diversity laws:} Stage-2 \emph{PolyLoss} splits cleanly ($\epsilon=0.5$ for Transformer/GLA/DeltaNet vs.\ $\epsilon=0.0$ for ConvLSTMs, $+0.0092$ NLL penalty at $0.5$), and retaining Fresh teachers alongside distilled students beats pure-KD replacement in both Stage~1 and Stage~2.
+    \item \textbf{Offline likelihood hides live ergonomic and musicality failures:} Uncalibrated NLL-optimal ensembles fail OOD crossover guardrails, and Stage-1$\to$Stage-2 exposure mismatch degrades live holds/jumps until the MetaStacker is trained with Stage-1 onset jitter.
+    \item \textbf{Single-mode intermediate-density placement hits an empirical Bayes ceiling:} Because human charters make equally valid multi-modal subset choices on Easy/Medium (backbeats vs.\ downbeats), independent slot predictors already match calibrated Bayes F1; further progress requires coherent bar-level or latent-style conditioning.
+    \item \textbf{Pack sync hygiene is load-bearing at $\pm 20\,$ms:} Correcting the $9\,$ms ITG2 vs.\ Null community sync split before feature extraction is prerequisite for unlocking source-separated stem generalization.
+    \item \textbf{Test-time musicality verification beats naive self-distillation:} Reference-free Best-of-8 reranking closes all four musicality gaps simultaneously across $5/5$ suites with zero violations, whereas naive SFT double-sharpens diversity and unanchored DPO trades note-kind accuracy.
+  \end{enumerate}
+\end{takeawaybox}
+
+\subsection{Limitations and Honest Boundaries}
+\label{sec:limitations}
+
+We highlight five open limitations so readers can accurately gauge where StepCOVNet excels and where research remains open:
+\begin{itemize}
+  \item \textbf{Absence of a formal blinded human playtest study.} While our 11 hard guardrails, 5 reference-free musicality metrics, and 26-song Vocaloid Party feel audit (Section~\ref{sec:res_musicality}) tightly track physical playability and musical punctuation, we have not yet conducted a statistically powered blinded ABX preference study with human DDR/ITG players on dance pads. We treat formal human playtesting as our highest-priority empirical next step.
+  \item \textbf{Steady 4/4 tempo assumption and live-drummer rubato.} Our lattice regularizer excels on studio-quantized 4/4 electronic, pop, rock, hip-hop, and anime/Vocaloid recordings (clearing $99.4\%$--$99.99\%$ beat-grid accuracy across 115 multi-genre tracks), but acoustic live recordings with continuous tempo drift (\emph{rubato}) or odd time signatures ($3/4$, $5/4$, $7/8$) remain challenging for piecewise-constant beat lattices.
+  \item \textbf{Subjective Easy/Medium multi-modality.} As established in Figure~\ref{fig:bayes}, independent Bernoulli placement predictors marginalize across valid human charting styles at low and intermediate densities, capping single-chart F1 at its empirical Bayes ceiling.
+  \item \textbf{Pack-specific hold-density shifts.} On multi-genre packs whose authors intentionally use unusually dense sustained holds ($15.6\%$ GT hold starts vs.\ $5.5\%$ predicted), zero-knob inference reflects the corpus-wide dance-pad prior rather than an author-specific hold aesthetic.
+  \item \textbf{Latency vs.\ musicality in single-pass generation.} Our promoted \code{champion} preset achieves Best-of-8 musicality in $14.1\,$s/song on a consumer GPU, whereas our $2.0\,$s/song \code{fast} preset stays at $N=1$ until note-kind-anchored contrastive distillation resolves Stage-C's KindAcc tradeoff.
+\end{itemize}
+
+\subsection{Copyright, Licensing, and Ethical Considerations}
+\label{sec:ethics}
+
+Music datasets involve copyrighted audio recordings and community-authored step charts. StepCOVNet strictly separates research software from copyrighted media: our public repository releases open-source Apache-2.0 training/evaluation code, reproducible song-grouped split manifests, training configurations, and SHA-256-verified model weights, and \emph{never} redistributes copyrighted commercial audio or third-party community simfile packs. All interactive audio demos hosted at \href{https://stepcov.net}{\texttt{stepcov.net}} and rendered in Figure~\ref{fig:qualitative}(a) use explicitly CC0-1.0 public-domain tracks with full creator attribution. Ethically, we view automatic step-chart generation as an accessibility and creative-prototyping tool---allowing players to dance immediately to personal music libraries or giving human step-chart authors a beat-synced first draft to refine---rather than a replacement for community charting artistry.
+
+\subsection{Reproducibility Statement}
+\label{sec:reproducibility}
+
+Every table and figure in this paper is backed by tracked JSON configurations, fixed seeds (seed~42 splits; paired seeds $[42, 137]$ for E2E gates), and deterministic scripts. All seven publication figures are regenerated directly via \code{python -m tools.generate\_paper\_figures}, verified by automated unit tests. Both production presets---full \code{champion} (\code{2026.12.25-drumsim-best-of-8}) and single-pass \code{fast} (\code{2026.12.24-jump-unlock})---are locked under \code{configs/generation/} with full SHA-256 checkpoint manifests (18/18 verified for \code{champion}; 3/3 verified for \code{fast}), and all three Blind OOD suites were maintained strictly read-only throughout development. Appendix~\ref{app:glossary} maps every clean paper identifier directly to its repository config and experiment log.

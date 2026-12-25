@@ -19,11 +19,20 @@ function syncAssets() {
   fs.mkdirSync(PUBLIC_PAPER_DIR, { recursive: true });
 
   const figureFiles = [
-    "F1_pipeline.png",
-    "F2_grounding_2x2.png",
-    "F3_scaling_and_raw_audio.png",
-    "F4_e2e_ood_and_anatomy.png",
+    "F1_domain_primer.png",
+    "F2_pipeline.png",
+    "F3_grounding_2x2.png",
+    "F4_scaling_and_raw_audio.png",
+    "F5_e2e_ood_and_musicality.png",
+    "F6_bayes_anatomy.png",
+    "F7_qualitative_charts.png",
   ];
+  const expectedFigures = new Set(figureFiles);
+  for (const existing of fs.readdirSync(PUBLIC_PAPER_DIR)) {
+    if (/^F\d+_.*\.png$/.test(existing) && !expectedFigures.has(existing)) {
+      fs.rmSync(path.join(PUBLIC_PAPER_DIR, existing));
+    }
+  }
   for (const fig of figureFiles) {
     const src = path.join(REPO_ROOT, "paper", "figures", fig);
     if (!fs.existsSync(src)) {
@@ -71,16 +80,16 @@ function syncAssets() {
     fs.rmSync(publicPdfTarget);
   }
 
-  // Customer-facing research highlights grounded directly in paper/main.pdf & paper/sections/04_results.tex:
+  // Customer-facing research highlights grounded directly in paper/main.pdf & paper/sections/05_results.tex:
   // - BeatF1@70ms = 0.9254 (92.5%) raw-audio beat sync (101.0%-102.2% of hand-timed grids)
-  // - AllPAD +/-20 ms evF1 = 0.8632 (86.3%); unseen OOD suites = 82.5%-85.3%
-  // - Playability violations = 0 across all 4 suites (Viol=0, SMCol=0, Sil=0)
+  // - AllPAD +/-20 ms evF1 = 0.8604 (86.0%); unseen OOD suites = 82.6%-85.3%
+  // - Playability violations = 0 across all 5 suites (Viol=0, SMCol=0, Sil=0)
   // - Training corpus D-mg-train = 2,243 songs / 8,184 human-authored charts
   const payload = {
     paperPdfPublished,
     beatSyncPct: "92.5%",
-    onBeatTimingPct: "86.3%",
-    unseenTimingRange: "82–85%",
+    onBeatTimingPct: "86.0%",
+    unseenTimingRange: "83–85%",
     playabilityErrors: "0",
     trainingChartsCount: "8,184",
     trainingSongsCount: "2,243",

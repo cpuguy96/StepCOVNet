@@ -1,0 +1,139 @@
+\section{The StepCOVNet System}
+\label{sec:methods}
+
+Figure~\ref{fig:pipeline} gives an overview of the complete StepCOVNet pipeline. Given a raw audio file (MP3, OGG, or WAV) and target difficulty densities, a single perception pass synchronizes musical beats, extracts beat-aligned self-supervised and stem-separated features once per song, and feeds three modular choreography stages---Step Placement (Stage~1), Bidirectional Note-Kind Planning (Stage~2A), and Symmetry-Equivariant Step Selection (Stage~2B)---followed by batched Best-of-8 reference-free musicality verification (Stage~B) and StepMania \code{.sm} export.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\textwidth]{figures/F2_pipeline.pdf}
+  \caption{End-to-end StepCOVNet raw-audio choreography pipeline (champion release \code{2026.12.25-drumsim-best-of-8}). Top: perception and beat synchronization run once per song without human \code{.sm} timing grids. Bottom: shared 48-frame-per-beat multimodal representations feed multi-family Stage-1 placement, Stage-2A bidirectional note-kind planning, Klein-4 equivariant Stage-2B selection with causal phrase motif retrieval and MetaStacking, and Stage-B Best-of-8 musicality verifier reranking.}
+  \label{fig:pipeline}
+\end{figure}
+
+\subsection{Datasets, Song-Grouped Splits, and the ITG2 \texorpdfstring{$-9\,$ms}{-9 ms} Sync Discovery}
+\label{sec:data}
+
+Because songs contain up to five correlated difficulty charts, splitting charts randomly across train and validation leaks identical audio into evaluation. Every experiment in this paper uses strictly \emph{song-grouped} stratified splits (seed~42, zero song overlap across splits), and corpora are never mixed inside a comparison table. Table~\ref{tab:datasets} summarizes all ten training, validation, and held-out test benchmarks.
+
+\begin{table}[t]
+  \centering
+  \caption{Overview of training, validation, and strictly untouched Blind OOD benchmarks. All splits are song-grouped (seed~42) with verified zero song, title, or audio SHA-256 overlap between training sets and held-out test suites.}
+  \label{tab:datasets}
+  \ttab
+  \renewcommand{\arraystretch}{1.15}
+  \begin{tabularx}{\textwidth}{@{}l r r >{\raggedright\arraybackslash}X c@{}}
+    \toprule
+    \textbf{Benchmark Name} & \textbf{Songs} & \textbf{Charts} & \textbf{Composition \& Purpose} & \textbf{Role} \\
+    \midrule
+    Original Fraxtil~\cite{donahue2017ddc} & 81 / 9 & 405 / 45 & 3 Fraxtil packs (17,523 val beats / 17,868 steps); literature $2\times 2$ \& raw-audio benchmark & Lit.\ Val \\
+    Expanded Fraxtil~\cite{omalley2026itgpt} & 201 / 21 & 653 / 69 & 7 available Fraxtil packs (Vol.~4 unavailable); reported separately from Original Fraxtil & Lit.\ Ref \\
+    Multi-Pack Corpus & 1,109 & 1,713 / 176 & ITL Online 2026, Mizuki's Simfiles, Vocaloid 4th; frozen 48-chart val scaling ladder ($48\!\to\!1{,}713$) & Scaling \\
+    AllPAD (Joint Pad) & 362 / 38 & 925 / 94 & Pure two-foot dance-pad packs (ITL + Vocaloid + Original Fraxtil, excluding 4K keyboard); E2E adds 2 repaired songs (40 songs / 104 charts) & ID Val \\
+    PadExp-5x & 1,859 / 0 & 6,468 / 0 & AllPAD train + 39 clean dance-pad packs (1,498 train-only songs), ITG2 $-9\,$ms sync-normalized & Train \\
+    \rowcolor{scCobaltSoft}
+    \textbf{MultiGenre-8k} & \textbf{2,243 / 67} & \textbf{8,184 / 228} & \textbf{PadExp-5x + 384 clean multi-genre train songs (1,716 ch); combined 228-chart val (94 AllPAD + 134 ID Multi-Genre)} & \textbf{Primary Train/Val} \\
+    \midrule
+    Cute Charts (OOD) & 18 & 90 & \emph{Fraxtil's Cute Charts} (all 5 difficulties); read-only generalization test & Blind OOD \\
+    Sweet Arrows 3 (OOD) & 27 & 32 & \emph{Sweet Arrows and Hella Steps Vol.~3} (27 Challenge, 4 Hard, 1 Medium); stamina stress test & Blind OOD \\
+    Multi-Genre OOD & 86 & 198 & 5 cross-genre packs (rock, pop, punk, metal, hip-hop, world); zero-knob OOD benchmark & Blind OOD \\
+    Vocaloid Party Audit & 26 & 130 & 26 Vocaloid songs across 5 difficulties; full-pack playtest \& feel-audit suite & Feel Audit \\
+    \bottomrule
+  \end{tabularx}
+\end{table}
+
+\paragraph{Discovering and Correcting the Bimodal ITG2 $-9\,$ms Sync Split.}
+When expanding from AllPAD (409 songs) to 39 additional community dance-pad packs (1,498 clean training songs), auditing physical audio transient alignment (parabolic spectral-flux peaks and $\mathrm{median}(\text{GT}_{\text{beat}} - \text{BeatThis}_{\text{peak}})$) exposed a sharp bimodal timing gap: 12 packs (298 songs) follow \emph{Null} ($0\,$ms) synchronization matching AllPAD (median $-9.4\,$ms relative to Beat This! peaks; physical flux offset $-0.3$ to $+3.2\,$ms), whereas 27 modern ITG packs (1,202 songs) follow the legacy arcade \emph{ITG2 $-9\,$ms} bias ($-13.2$ to $-21.6\,$ms; physical flux offset $+7.2$ to $+12.2\,$ms). Without correction, pooling both conventions blurs $\pm 20\,$ms onset supervision by half the tolerance window. Shifting all 27 ITG2 packs by $+9.0\,$ms aligns the expansion corpus from $-16.81\,$ms to $-9.48\,$ms (within $0.09\,$ms of AllPAD validation $-9.39\,$ms) and raises within-$20\,$ms beat alignment from $0.44$--$0.57$ to $0.73$--$0.80$ across all 6,468 charts (Appendix~\ref{app:datasets}).
+
+\subsection{Raw-Audio Automatic Beat Synchronization}
+\label{sec:beat_sync}
+
+To eliminate dependence on human-authored \code{.sm} beat grids or external BPM tools~\cite{vandewetering2016bpm}, StepCOVNet embeds a self-contained pure-PyTorch implementation of \emph{Beat This!}~\cite{foscarin2024beatthis} followed by a four-stage lattice-alignment pipeline:
+\begin{enumerate}
+  \item \textbf{Sub-Frame Peak Refinement \& Exact Grid-Edge Decoding:} Three-point parabolic interpolation sharpens discrete neural activation peaks, and Stage-1 slot indices are decoded at exact slot edges rather than slot centers, removing half-slot phase bias.
+  \item \textbf{Octave-Folded Global/Piecewise Lattice Regularization:} Raw neural beat trackers occasionally double or halve tempo mid-song ($0.5\times / 2\times$ octave flickers) or fragment multi-tempo medleys. We fit a piecewise-constant lattice with octave-folded inter-beat interval scoring, an anti-phantom-sublattice guard preventing spurious $2\times$ subdivisions, integer-BPM locking for studio tracks, and an acoustic onset-envelope comb test that reliably detects genuine half-time sections.
+  \item \textbf{Beat-0 Preservation \& Per-Section Acoustic Attack Snapping:} Because MIR beat annotations lag sharp percussive note-on transients by $\sim 10$--$13\,$ms relative to rhythm-game conventions, we estimate a zero-lag cross-correlation shift per section against the acoustic spectral-flux attack envelope while preserving opening beat~0 within $[-5\,\text{ms}, 0)$.
+  \item \textbf{Downbeat Bar-Phase Alignment:} We align measure boundaries using Beat This! downbeat activations so that every four-beat bar satisfies $\text{beat\_index} \bmod 4 = 0$, matching the 4-beat hierarchical chunking of Stage-1 models and anchoring \code{.sm} export cleanly on measure~1.
+\end{enumerate}
+
+\subsection{Stage 1: Multi-Modal Step Placement, Sustain Occupancy, and Rescues}
+\label{sec:stage1_methods}
+
+\paragraph{Multi-Modal 48-Frame-per-Beat Frontends.}
+In our controlled Original Fraxtil study, replacing 80-band multi-scale log-mel spectrograms~\cite{schluter2014onset,hamel2012multiscale} with beat-aligned $100\,$Hz \emph{MERT-v1-330M} features~\cite{li2024mert}---specifically the per-layer-normalized mean of transformer layers $(2, 6, 10, 16)$, which retains the exact disk and parameter footprint of a single layer while capturing both low-level transients and mid-level rhythm---forms our core acoustic upgrade. At multi-genre scale (48 frames/beat), we construct a single-pass multimodal feature stack shared zero-copy across all five difficulty levels: \textbf{Tri-SSL} concatenating \emph{OMAR-RQ}~\cite{alonso2025omarrq}, \emph{MuQ}~\cite{zhu2025muq}, and multi-layer \emph{MERT}~\cite{li2024mert}; full-bandwidth $44.1\,$kHz 48-channel spectral transient features; Beat This! beat/downbeat activations; and 36-channel $44.1\,$kHz \emph{HT Demucs}~\cite{rouard2023htdemucs} 4-stem energy/flux features augmented with 12 three-band drum-split channels separating kick/808 ($30$--$250\,$Hz), snare/body ($250$--$5500\,$Hz), and hi-hat/air ($5.5$--$16\,$kHz).
+
+\paragraph{Zero-Inference-Cost Placement Training Objective.}
+Rather than inflating inference parameter counts (14 extra-parameter architectural tweaks were falsified in early ablations), we drive Stage-1 gains through six principled training signals:
+\begin{enumerate}
+  \item \textbf{Pack-Invariant Density Conditioning:} Replacing subjective pack-specific integer difficulty ratings (\code{\#METER}) with target average step density (steps/beat), eliminating cross-pack meter leakage.
+  \item \textbf{Downbeat-Preserving SpecAugment:} Masking random time/feature spans of SSL embeddings~\cite{park2019specaugment} while never masking beat frame~$0$ so downbeat alignment remains exact.
+  \item \textbf{Subdivision-Selective Soft-Dice Loss:} Global per-chart soft-Dice over-weights sparse Beginner/Easy charts ($\sim 9\times$ stronger gradient per positive), whereas omitting Dice collapses triplet ($24\text{th}$) recall. Restricting Laplace-smoothed soft-Dice strictly to fine subdivisions $\mathcal{S}_{\mathrm{fine}} = \{8, 12, 36, 40\}$ (zero-gated when a chart contains no fine notes) resolves the tradeoff:
+  \begin{equation}
+    \mathcal{L}_{\mathrm{S1}}
+    \;=\;
+    \mathcal{L}_{\mathrm{BCE}}^{(w_+)}
+    \;+\; \lambda_{\mathrm{dice}}\,\mathbb{I}\!\left[\sum_{(b,s)\in\mathcal{S}_{\mathrm{fine}}} y_{b,s} > 0\right]\!\left(1 - \frac{2\sum p_{b,s} y_{b,s} + 1}{\sum p_{b,s} + \sum y_{b,s} + 1}\right)
+    \;+\; \lambda_{\mathrm{aux}}\,\mathcal{L}_{\mathrm{beat}}
+    \;+\; \lambda_{\mathrm{KL}}\,\mathcal{L}_{\mathrm{R\text{-}Drop}},
+    \label{eq:s1_loss}
+  \end{equation}
+  where $\mathcal{L}_{\mathrm{beat}}$ supervises beat-level activity and note count via an inference-dropped auxiliary head, and $\mathcal{L}_{\mathrm{R\text{-}Drop}} = \tfrac{1}{2}\bigl(D_{\mathrm{KL}}(p^{(1)} \| p^{(2)}) + D_{\mathrm{KL}}(p^{(2)} \| p^{(1)})\bigr)$ enforces dropout consistency~\cite{liang2021rdrop}.
+  \item \textbf{Silence-Negative Grounding:} With probability $0.02$, zeroing audio inputs and slot targets on full charts or $4$--$32$-beat spans while keeping tempo and density conditioning intact suppresses silent-audio hallucinations to exactly zero false positives.
+  \item \textbf{Tempo-Octave Invariance \& Gentle Multi-Genre Balancing:} Randomly rescaling beat grids by $0.5\times / 2\times$ (probability $0.10$) alongside gentle accent/pack balancing ($0.15$) and $<100\,$BPM $32\text{nd}$-slot unlocking enables cross-genre transfer with zero inference-time genre knobs.
+  \item \textbf{Explicit Sustain-Body Occupancy (\code{HoldAct}):} Alongside onset occupancy, Stage-1 predicts hold-start, hold-end, and interior sustain-body probabilities (with $3\times$ negative penalty for false interior onsets inside active holds), lifting Stage-1 jump-versus-hold-start discrimination area under the receiver-operating-characteristic curve (AUROC) from $0.6372$ to $0.6744$.
+\end{enumerate}
+
+\paragraph{Balanced Three-Family Ensembling \& Disallowed-Slot / Intro Rescues.}
+Our final Stage-1 ensemble fuses eight models across three distinct backbone families---three \emph{UNet-DeltaNet}~\cite{yang2025gateddeltanet}, three \emph{Axial2D} (alternating intra-beat and cross-beat attention), and two \emph{Conformer}~\cite{gulati2020conformer} networks---balancing knowledge-distilled~\cite{hinton2015distilling} models, pure ground-truth models, $44.1\,$kHz multi-genre models, and two dedicated \code{HoldAct} specialists (whose hold predictions are weighted separately from onset weights so weak-hold members never dilute sustain probabilities). At decode time, three principled rescues resolve real-world audio edge cases: (i)~strict local-peak folding of swung vocal onsets that fall on disallowed sub-beat slots (e.g., slots $38/39$ between $16\text{th}$ and $24\text{th}$ grids) onto the nearest allowed neighbor maximizing $(p_a + 0.02)/\sqrt{d}$, accompanied by density-neutral threshold re-centering ($\tau = 0.505$); (ii)~audible mid-intro gap bridging and leading-edge/sibling-difficulty intro rescue so Hard/Challenge charts do not drop audible song openings; and (iii)~periodic pre-start count-in beep detection after digital silence.
+
+\subsection{Stage 2A: Bidirectional Full-Song Note-Kind Planning}
+\label{sec:stage2a_methods}
+
+A structural limitation of strictly causal step selection is that deciding whether to begin a \emph{hold} at step~$t$ depends on whether the musical sound actually sustains for several beats \emph{after} step~$t$. We therefore factorize note-kind planning into \textbf{Stage~2A}: an $8.2\,$M-parameter full-song bidirectional Conformer~\cite{gulati2020conformer} with rotary position embeddings and scaled dot-product attention (\emph{RoPE-SDPA})~\cite{su2024rope} operating over placed onset sequences conditioned on \emph{MuQ} embeddings and $44.1\,$kHz 36-channel \emph{HT Demucs} stem context (capturing pre-onset, onset, inter-step span, and tail energy). Stage~2A predicts full-song note-kind marginals $(p_{\mathrm{tap}}, p_{\mathrm{jmp}}, p_{\mathrm{hs}}, p_{\mathrm{he}}, p_{\mathrm{hold\_act}})$ and enforces exact legal hold spans via $O(N)$ two-state Viterbi decoding~\cite{forney1973viterbi} (eliminating all illegal orphan hold releases).
+
+At Stage-2B inference, we keep Stage-1's 48-frame \code{HoldAct} sustain priors intact (including hold-end release gain $\alpha_{\mathrm{he}} = 1.0$) and fuse Stage-2A via calibrated linear probability pooling ($w = 0.5$), mild general note-kind log-odds ($\beta_{\mathrm{nk}} = 0.15$), and \emph{jump-only prior-normalized log-odds} ($\beta_{\mathrm{jmp}} = 0.25$):
+\begin{equation}
+  \Delta z_{t,\mathrm{jmp}}
+  \;=\;
+  \beta_{\mathrm{jmp}} \max\!\left(0,\; \log\frac{p^{\mathrm{S2A}}_{t,\mathrm{jmp}}}{1 - p^{\mathrm{S2A}}_{t,\mathrm{jmp}}} - \log\frac{\bar{p}^{\mathrm{S2A}}_{\mathrm{jmp}}}{1 - \bar{p}^{\mathrm{S2A}}_{\mathrm{jmp}}}\right),
+  \label{eq:s2a_jump_logodds}
+\end{equation}
+where $\bar{p}^{\mathrm{S2A}}_{\mathrm{jmp}}$ is the chart-mean jump prior. Applying positive log-odds strictly to jumps prevents hold-rate inflation on dense hold-heavy packs while snapping jump density directly onto human ground truth.
+
+\subsection{Stage 2B: Klein-4 Equivariant Selection, Causal Motif Retrieval, and MetaStacker}
+\label{sec:stage2b_methods}
+
+\paragraph{Curing Audio Blindness and Free-Run Violations.}
+Reproducing DDC, DDCL, and ITGPT on Original Fraxtil revealed two root causes of Stage-2 failure: (i)~implicit hold tracking causes $277$--$617$ illegal hold transitions in unconstrained rollout, and (ii)~ITGPT's unaligned RVQ cross-attention fails to bind step~$t$ to its local audio on small corpora, collapsing to audio blindness ($+0.09\pp$ under shuffle). We resolve both across all families by introducing:
+\begin{itemize}
+  \item \textbf{Explicit Causal Hold-State Input \& Hard Action Masking:} Feeding the active four-panel hold state $\mathbf{h}_{t-1} \in \{-1, 0, +1\}^4$ into the decoder (strictly stripped from bidirectional audio encoders to guarantee zero future leakage) alongside hard legality masking during rollout.
+  \item \textbf{Pre/Post Onset SSL \& Gated Step-Aligned Fusion:} Splitting SSL context symmetrically around each onset to capture attack versus sustain, fused into Transformer decoders via a near-zero-initialized gated residual, T5 relative position bias~\cite{raffel2020t5}, and factored 17-dimensional arrow embeddings.
+  \item \textbf{5-Way Marginal Note-Kind Loss \& 8-Bucket Hold-Duration Supervision:} Adding an auxiliary cross-entropy head over the five note kinds derived via $\mathrm{logsumexp}$ of the 256-class log-probabilities with $1.5\times$ rare-kind weighting on jumps and hold starts (countering the $81.4\%$ single-tap majority), plus joint 8-bucket hold-duration supervision ($86.3\%$ top-1 accuracy, cutting doublesteps by $73\%$--$94\%$).
+  \item \textbf{Causal Klein-4 Phrase-MERT Motif v2 Retrieval \& Drum-Stem Local Similarity:} Human choreographers repeat or mirror arrow patterns whenever musical phrases recur. For every step~$t$, we retrieve the most acoustically similar strictly earlier phrase ($t' < t$, lag $\ge 4$ beats with $[2,4)$ half-bar fallback), rerank the top-5 candidates by previous-step continuity across all four $V_4$ pad symmetries, and feed an 84-dimensional causal motif vector plus 6 song-relative MERT accent features and 6 $V_4$-invariant drum-stem step-to-step similarity features (measuring whether consecutive steps strike acoustically identical drum hits).
+\end{itemize}
+
+\paragraph{Four-Family Klein-4 Scaling, Architecture-Specific PolyLoss, and Kind-Calibrated MetaStacker.}
+We scale exact $V_4$-equivariant Stage-2 models (Eq.~\ref{eq:v4_equiv}) across four diverse sequence families: \emph{K4-DeltaNet}~\cite{yang2025gateddeltanet}, \emph{K4-GLA}~\cite{yang2024gla}, \emph{K4-ITGPT} (with 4-step cross-attention and binary Klein-4 Roll head), and \emph{K4-DDCL-Attn2 / K4-DDCL-MERT}. Every backbone is trained with evaluation-mode Pass-1 scheduled sampling~\cite{bengio2015scheduled} (running the rollout pass under \code{.eval()} removes dropout noise and improves solo NLL by $0.0058$--$0.0090$) and our discovered architecture-specific \emph{PolyLoss}~\cite{leng2022polyloss} law ($\epsilon = 0.5$ for Transformer, GLA, and DeltaNet vs.\ $\epsilon = 0.0$ for ConvLSTMs).
+
+Eight multi-genre backbones (combining Fresh teachers and distilled students across all four families, including three drum-similarity-upgraded backbones) are fused by a 5-fold song-cross-validated \textbf{Causal GRU MetaStacker} trained with Stage-1 onset jitter (step drops/insertions $6\%$, timing noise $15\,$ms, scheduled sampling $15\%$) and explicit note-kind calibration features. Decoding combines minimum Bayes risk (MBR) beam search (width~4), kind-preserving nucleus sampling~\cite{holtzman2020curious} ($p=0.95$, note-kind temperature $T_{\mathrm{nk}}=0.45$), uniform probability-scale \code{HoldAct} priors (calibrated via out-of-fold Platt scaling~\cite{platt1999probabilistic} with jump-odds protection), adaptive rate-control bands, a repeated-drum jack guard ($\text{dt} \ge 140\,$ms, exempting acoustically repeated drum hits from repetition penalties up to streak~6), and optional interior-stream jump-floor damping ($\text{dt}_{\mathrm{prev}}, \text{dt}_{\mathrm{next}} < 180\,$ms).
+
+\subsection{Stage B: Reference-Free Best-of-8 Musicality Verifier Reranking (and Stage-C DPO)}
+\label{sec:stageb_methods}
+
+Even a well-calibrated autoregressive ensemble exhibits sample-to-sample variance across long songs: one sampled rollout may include a 90-step unpunctuated wandering streak or place a hold across a silent break, while another rollout from the exact same distribution locks cleanly onto the vocal sustain and rhythmic hooks. In \textbf{Stage~B}, we draw $N = 8$ complete chart candidates in a single batched Stage-2 pass, filter out any candidate violating hard legality guardrails (zero violations, streak $\le 6$, two-panel trill rate $\le 20\%$), and select the candidate maximizing a $V_4$-invariant, within-chart clipped Z-scored verifier objective:
+\begin{equation}
+  R(\hat{\mathbf{a}}^{(i)})
+  \;=\;
+  \sum_{m \in \mathcal{M}} w_m \, \mathrm{clip}\!\left(\frac{f_m(\hat{\mathbf{a}}^{(i)}) - \mu_m}{\sigma_m + \varepsilon},\; -2,\; +2\right),
+  \label{eq:verifier}
+\end{equation}
+where $\mathcal{M}$ combines three reference-free musicality metrics---\emph{hold sustain contrast} ($w = +0.8$), \emph{pitch-repeat jack lift} ($w = +0.5$), and \emph{generic staircase rate} ($w = -1.0$)---with Stage-2 length-normalized sequence log-probability ($w = +0.3$) and Stage-2A bidirectional coherence terms (kind log-probability $+0.3$, hold-active coherence $+0.5$, expected soft Jump F1 $+0.8$, expected soft Hold F1 $+0.2$). Every term in Eq.~\eqref{eq:verifier} is strictly reference-free (using zero ground-truth \code{.sm} information) and invariant to $V_4$ pad symmetries.
+
+To test whether Stage~B's gains can be amortized into single-pass ($N=1$) fast generation (\textbf{Stage~C}), we harvest 640 verified $(\mathbf{a}_w, \mathbf{a}_l)$ winner/loser chart pairs strictly from in-distribution training/validation songs and compare rejection-sampled supervised fine-tuning (ReST~\cite{gulcehre2023rest}) against pure evaluation-mode KL-anchored contrastive Direct Preference Optimization~\cite{rafailov2023dpo} with LoRA~\cite{hu2022lora} adapters:
+\begin{equation}
+  \mathcal{L}_{\mathrm{DPO\text{-}KL}}
+  \;=\;
+  -\log\sigma\!\left(\beta_{\mathrm{dpo}}\!\left[\log\frac{\pi_\theta(\mathbf{a}_w)}{\pi_{\mathrm{ref}}(\mathbf{a}_w)} - \log\frac{\pi_\theta(\mathbf{a}_l)}{\pi_{\mathrm{ref}}(\mathbf{a}_l)}\right]\right)
+  \;+\; \beta_{\mathrm{kl}}\, D_{\mathrm{KL}}\!\bigl(\pi_{\mathrm{ref}} \,\|\, \pi_\theta\bigr).
+  \label{eq:dpo}
+\end{equation}
+As reported in Section~\ref{sec:res_musicality}, Stage~B clears all promotion gates cleanly while Stage~C exposes an instructive diversity-versus-accuracy frontier.
