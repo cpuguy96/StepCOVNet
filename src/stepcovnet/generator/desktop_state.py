@@ -7,6 +7,7 @@ import dataclasses
 import hashlib
 import json
 import mimetypes
+import os
 import pathlib
 import threading
 import typing
@@ -653,15 +654,26 @@ class DesktopState:
                         "jacket.gif",
                     )
                 )
+                song_dir_norm = os.path.normpath(os.path.realpath(str(song_dir)))
+                song_dir_prefix = (
+                    song_dir_norm
+                    if song_dir_norm.endswith(os.sep)
+                    else song_dir_norm + os.sep
+                )
                 for key, candidates in (
                     ("cover_url", tuple(cover_candidates)),
                     ("banner_url", ("banner.png", "banner.jpg")),
                     ("bg_url", ("bg.png", "bg.jpg")),
                 ):
                     for name in candidates:
-                        cand = song_dir / name
-                        if cand.is_file():
-                            record[key] = self.media.media_url(cand)
+                        cand_norm = os.path.normpath(
+                            os.path.realpath(str(pathlib.Path(song_dir_norm) / name))
+                        )
+                        if (
+                            cand_norm.startswith(song_dir_prefix)
+                            and pathlib.Path(cand_norm).is_file()
+                        ):
+                            record[key] = self.media.media_url(cand_norm)
                             break
         return record
 

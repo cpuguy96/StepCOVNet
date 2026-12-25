@@ -99,6 +99,14 @@ class DesktopSmHelpersTest(unittest.TestCase):
         appended = desktop_sm.upsert_sm_tag("#TITLE:Solo;", "ARTIST", "Artist A")
         self.assertIn("#ARTIST:Artist A;", appended)
 
+        # Unterminated headers and repeated #NOTES: without ';' run in linear time.
+        self.assertEqual(desktop_sm.read_sm_tag("#TITLE:unterminated", "TITLE"), "")
+        self.assertEqual(
+            desktop_sm.upsert_sm_tag("#TITLE:unterminated", "TITLE", "Clean"),
+            "#TITLE:unterminated\n#TITLE:Clean;\n",
+        )
+        self.assertEqual(desktop_sm.summarize_sm_difficulties("#NOTES:" * 5000), [])
+
     def test_parse_sm_bpms_and_summarize_difficulties(self) -> None:
         self.assertEqual(desktop_sm.parse_sm_bpms(""), [(0.0, 120.0)])
         self.assertEqual(

@@ -31,9 +31,11 @@ class DesktopDialogsTest(unittest.TestCase):
         captured_specs: list[dict[str, object]] = []
 
         def _fake_run(
-            args: list[str], **_kwargs: object
+            args: list[str], **kwargs: object
         ) -> subprocess.CompletedProcess[str]:
-            captured_specs.append(json.loads(args[3]))
+            # Spec JSON must arrive via stdin, never as user-controlled argv.
+            self.assertEqual(len(args), 3)
+            captured_specs.append(json.loads(str(kwargs["input"])))
             return subprocess.CompletedProcess(
                 args=[], returncode=0, stdout=responses.pop(0) + "\n", stderr=""
             )

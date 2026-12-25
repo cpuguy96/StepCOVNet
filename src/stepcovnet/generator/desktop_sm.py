@@ -21,9 +21,20 @@ from stepcovnet.generator import groove_radar, sm_format
 SUPPORTED_AUDIO_EXTENSIONS: tuple[str, ...] = (".mp3", ".wav", ".ogg", ".flac", ".m4a")
 SUPPORTED_IMAGE_EXTENSIONS: tuple[str, ...] = (".png", ".jpg", ".jpeg", ".webp", ".gif")
 _COMMENT_RE = re.compile(r"//[^\r\n]*")
-_SM_TAG_RE_TEMPLATE = r"#{tag}\s*:([^;]*);"
+_NOTES_HEADER_RE = re.compile(r"#NOTES[ \t]*:", re.IGNORECASE)
 _HOLD_HEADS = frozenset({"2", "4"})
 _STEP_HEADS = frozenset({"1", "2", "4"})
+
+
+def _find_sm_tag_span(sm_text: str, tag: str) -> tuple[int, int, int] | None:
+    """Return ``(start, value_start, end)`` of the first ``#TAG:...;`` header in O(n)."""
+    match = re.search(rf"#{re.escape(tag)}[ \t]*:", sm_text, re.IGNORECASE)
+    if match is None:
+        return None
+    end = sm_text.find(";", match.end())
+    if end == -1:
+        return None
+    return (match.start(), match.end(), end)
 
 
 def probe_audio_info(audio_path: str | pathlib.Path) -> tuple[float, int, int, str]:
@@ -71,11 +82,11 @@ def read_sm_tag(sm_text: str, tag: str) -> str:
     Returns:
         Trimmed tag value, or ``""`` when absent.
     """
-    pattern = re.compile(
-        _SM_TAG_RE_TEMPLATE.format(tag=re.escape(tag)), re.IGNORECASE | re.DOTALL
-    )
-    match = pattern.search(sm_text)
-    return match.group(1).strip() if match else ""
+    span = _find_sm_tag_span(sm_text, tag)
+    if span is None:
+        return ""
+    _, value_start, end = span
+    return sm_text[value_start:end].strip()
 
 
 def upsert_sm_tag(sm_text: str, tag: str, value: str) -> str:
@@ -92,13 +103,11 @@ def upsert_sm_tag(sm_text: str, tag: str, value: str) -> str:
     upper_tag = tag.strip().upper()
     clean_val = sm_format.sanitize_sm_tag(value)
     replacement = f"#{upper_tag}:{clean_val};"
-    pattern = re.compile(
-        _SM_TAG_RE_TEMPLATE.format(tag=re.escape(upper_tag)),
-        re.IGNORECASE | re.DOTALL,
-    )
-    if pattern.search(sm_text):
-        return pattern.sub(lambda _m: replacement, sm_text, count=1)
-    notes_match = re.search(r"#NOTES\s*:", sm_text, re.IGNORECASE)
+    span = _find_sm_tag_span(sm_text, upper_tag)
+    if span is not None:
+        start, _, end = span
+        return f"{sm_text[:start]}{replacement}{sm_text[end + 1 :]}"
+    notes_match = _NOTES_HEADER_RE.search(sm_text)
     if notes_match:
         idx = notes_match.start()
         prefix = sm_text[:idx]
@@ -306,10 +315,15 @@ def summarize_sm_difficulties(sm_text: str) -> list[dict[str, typing.Any]]:
         offset_sec = 0.0
 
     summaries: list[dict[str, typing.Any]] = []
-    for match in re.finditer(r"#NOTES\s*:([^;]*);", sm_text, re.IGNORECASE | re.DOTALL):
-        parsed = _parse_single_note_block(match.group(1), bpms, offset_sec)
+    pos = 0
+    while (match := _NOTES_HEADER_RE.search(sm_text, pos)) is not None:
+        end = sm_text.find(";", match.end())
+        if end == -1:
+            break
+        parsed = _parse_single_note_block(sm_text[match.end() : end], bpms, offset_sec)
         if parsed is not None:
             summaries.append(parsed)
+        pos = end + 1
     return summaries
 
 

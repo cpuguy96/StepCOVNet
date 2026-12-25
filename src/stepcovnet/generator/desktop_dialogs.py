@@ -32,7 +32,7 @@ _TK_DIALOG_SCRIPT = """
 import json, sys, tkinter as tk
 from tkinter import filedialog
 
-spec = json.loads(sys.argv[1])
+spec = json.loads(sys.stdin.read())
 root = tk.Tk()
 root.withdraw()
 try:
@@ -83,7 +83,8 @@ def _run_tk_dialog(spec: dict[str, object]) -> dict[str, object] | None:
         return None
     try:
         proc = subprocess_utils.run_hidden(
-            [sys.executable, "-c", _TK_DIALOG_SCRIPT, json.dumps(spec)],
+            [sys.executable, "-c", _TK_DIALOG_SCRIPT],
+            input=json.dumps(spec),
             capture_output=True,
             text=True,
             timeout=_DIALOG_TIMEOUT_SEC,

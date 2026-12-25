@@ -11,8 +11,10 @@ import pathlib
 import queue
 import re
 import secrets
+import string
 import subprocess
 import sys
+import tempfile
 import threading
 import typing
 import urllib.parse
@@ -23,6 +25,7 @@ from stepcovnet.generator import (
     desktop_models,
     desktop_sm,
     desktop_state,
+    presets,
 )
 
 TOKEN_HEADER = "X-StepCOVNet-Token"
@@ -45,6 +48,108 @@ _STATIC_MIME_TYPES: dict[str, str] = {
     ".ico": "image/x-icon",
     ".woff2": "font/woff2",
 }
+_DIALOG_KIND_ALLOWLIST: dict[str, str] = {
+    "audio": "audio",
+    "model": "model",
+    "image": "image",
+}
+_DIALOG_TITLE_ALLOWLIST: dict[str, str] = {
+    "Select Audio File": "Select Audio File",
+    "Select Audio Files": "Select Audio Files",
+    "Select Output Folder": "Select Output Folder",
+    "Save Chart To Folder": "Save Chart To Folder",
+    "Select Audio Folder": "Select Audio Folder",
+    "Select Models Folder": "Select Models Folder",
+    "Select Model (.pt)": "Select Model (.pt)",
+    "Select Cover Image": "Select Cover Image",
+    "Export ZIP": "Export ZIP",
+}
+
+
+def _allowed_local_roots(state: desktop_state.DesktopState) -> tuple[str, ...]:
+    """Return canonical allowed root directories for local Desktop Studio paths."""
+    candidates: list[str] = [
+        str(pathlib.Path.home()),
+        tempfile.gettempdir(),
+        str(state.app_root),
+        str(state.cache_dir),
+    ]
+    if sys.platform == "win32":
+        for drive in string.ascii_uppercase:
+            drive_root = f"{drive}:\\"
+            if pathlib.Path(drive_root).is_dir():
+                candidates.append(drive_root)
+    elif sys.platform == "darwin":
+        candidates.append("/Volumes")
+    else:
+        candidates.extend(("/mnt", "/media", "/run/media"))
+    roots: list[str] = []
+    seen: set[str] = set()
+    for raw in candidates:
+        norm = os.path.normpath(os.path.realpath(raw))
+        if norm not in seen:
+            seen.add(norm)
+            roots.append(norm)
+    return tuple(roots)
+
+
+def _validate_local_path(
+    raw_path: str,
+    *,
+    allowed_roots: tuple[str, ...],
+    field_name: str = "path",
+) -> str:
+    """Normalize ``raw_path`` and ensure it stays within ``allowed_roots``."""
+    clean = str(raw_path or "").strip()
+    if not clean or "\x00" in clean:
+        raise ValueError(f"Invalid {field_name}.")
+    if clean.startswith("\\\\") or clean.startswith("//"):
+        raise ValueError(f"Network UNC paths are not allowed for {field_name}.")
+    expanded = str(pathlib.Path(clean).expanduser())
+    normalized = os.path.normpath(os.path.realpath(expanded))
+    for root in allowed_roots:
+        if normalized == root:
+            return root
+        prefix = root if root.endswith(os.sep) else root + os.sep
+        if normalized.startswith(prefix):
+            return normalized
+    raise ValueError(f"Path outside allowed local directories for {field_name}.")
+
+
+def _validate_preset_name(raw_preset: object) -> str:
+    """Validate ``preset`` against known built-in preset identifiers."""
+    clean = str(raw_preset or "").strip() or "default"
+    allowed = {presets.CUSTOM_PRESET_NAME, "default", *presets.list_presets()}
+    if clean not in allowed:
+        raise ValueError(f"Unknown preset: {clean!r}.")
+    return clean
+
+
+def _sanitize_prefs_patch(
+    body: dict[str, typing.Any],
+    *,
+    allowed_roots: tuple[str, ...],
+) -> dict[str, typing.Any]:
+    """Validate optional path and preset fields inside a ``POST /api/prefs`` patch."""
+    sanitized = dict(body)
+    raw_saved = sanitized.get("saved_output_dir")
+    if isinstance(raw_saved, str) and raw_saved.strip():
+        sanitized["saved_output_dir"] = _validate_local_path(
+            raw_saved, allowed_roots=allowed_roots, field_name="saved_output_dir"
+        )
+    raw_settings = sanitized.get("settings")
+    if isinstance(raw_settings, dict):
+        clean_settings = dict(raw_settings)
+        if "preset" in clean_settings and clean_settings["preset"] is not None:
+            clean_settings["preset"] = _validate_preset_name(clean_settings["preset"])
+        for key in ("onset_model_path", "arrow_model_path"):
+            raw_val = clean_settings.get(key)
+            if isinstance(raw_val, str) and raw_val.strip():
+                clean_settings[key] = _validate_local_path(
+                    raw_val, allowed_roots=allowed_roots, field_name=key
+                )
+        sanitized["settings"] = clean_settings
+    return sanitized
 
 
 def reveal_in_file_manager(target_path: str | pathlib.Path) -> bool:
@@ -71,10 +176,10 @@ def reveal_in_file_manager(target_path: str | pathlib.Path) -> bool:
                 os.startfile(str(target))  # type: ignore[attr-defined]  # noqa: S606
             return True
         if sys.platform == "darwin":
-            args = (
-                ["open", "-R", str(path)] if path.is_file() else ["open", str(target)]
-            )
-            subprocess.Popen(args)
+            if path.is_file():
+                subprocess.Popen(["open", "-R", str(path)])
+            else:
+                subprocess.Popen(["open", str(target)])
             return True
         if wsl_gpu.is_running_in_wsl():
             wslpath = subprocess.run(
@@ -550,14 +655,19 @@ def _make_handler() -> type[http.server.BaseHTTPRequestHandler]:
             body: dict[str, typing.Any],
             state: desktop_state.DesktopState,
         ) -> bool:
+            allowed_roots = _allowed_local_roots(state)
             if path == "/api/prefs":
-                updated = state.update_prefs(body)
+                clean_patch = _sanitize_prefs_patch(body, allowed_roots=allowed_roots)
+                updated = state.update_prefs(clean_patch)
                 self._send_json(200, updated.to_dict())
                 return True
             if path == "/api/track/inspect":
-                audio_path = str(body.get("audio_path") or "").strip()
-                if not audio_path:
+                raw_audio = str(body.get("audio_path") or "").strip()
+                if not raw_audio:
                     raise ValueError("Missing audio_path.")
+                audio_path = _validate_local_path(
+                    raw_audio, allowed_roots=allowed_roots, field_name="audio_path"
+                )
                 info = desktop_state.inspect_track(
                     audio_path,
                     media_registry=state.media,
@@ -566,14 +676,34 @@ def _make_handler() -> type[http.server.BaseHTTPRequestHandler]:
                 self._send_json(200, info)
                 return True
             if path == "/api/jobs":
-                output_dir = str(body.get("output_dir") or "").strip()
-                settings = state.merged_settings(
+                raw_audio = str(body.get("audio_path") or "").strip()
+                audio_path = (
+                    _validate_local_path(
+                        raw_audio, allowed_roots=allowed_roots, field_name="audio_path"
+                    )
+                    if raw_audio
+                    else ""
+                )
+                raw_out = str(body.get("output_dir") or "").strip()
+                output_dir = (
+                    _validate_local_path(
+                        raw_out, allowed_roots=allowed_roots, field_name="output_dir"
+                    )
+                    if raw_out
+                    else ""
+                )
+                raw_settings = (
                     body.get("settings")
                     if isinstance(body.get("settings"), dict)
                     else None
                 )
+                if raw_settings is not None:
+                    raw_settings = _sanitize_prefs_patch(
+                        {"settings": raw_settings}, allowed_roots=allowed_roots
+                    )["settings"]
+                settings = state.merged_settings(raw_settings)
                 snap = state.jobs.start_job(
-                    audio_path=str(body.get("audio_path") or ""),
+                    audio_path=audio_path,
                     output_dir=output_dir,
                     settings=settings,
                     title=body.get("title"),
@@ -595,6 +725,16 @@ def _make_handler() -> type[http.server.BaseHTTPRequestHandler]:
                 if chart is None:
                     self._send_json(404, {"error": "Chart not found."})
                     return True
+                raw_cover = body.get("cover_image_path")
+                cover_path = (
+                    _validate_local_path(
+                        str(raw_cover),
+                        allowed_roots=allowed_roots,
+                        field_name="cover_image_path",
+                    )
+                    if isinstance(raw_cover, str) and raw_cover.strip()
+                    else None
+                )
                 updated = desktop_sm.apply_quick_polish(
                     chart,
                     offset_delta_ms=body.get("offset_delta_ms"),
@@ -602,7 +742,7 @@ def _make_handler() -> type[http.server.BaseHTTPRequestHandler]:
                     title=body.get("title"),
                     artist=body.get("artist"),
                     subtitle=body.get("subtitle"),
-                    cover_image_path=body.get("cover_image_path"),
+                    cover_image_path=cover_path,
                     register_media=state.media.media_url,
                 )
                 hydrated = state.hydrate_chart(updated)
@@ -610,9 +750,12 @@ def _make_handler() -> type[http.server.BaseHTTPRequestHandler]:
                 self._send_json(200, hydrated)
                 return True
             if m := re.fullmatch(r"/api/charts/([^/]+)/save", path):
-                output_dir = str(body.get("output_dir") or "").strip()
-                if not output_dir:
+                raw_out = str(body.get("output_dir") or "").strip()
+                if not raw_out:
                     raise ValueError("Please choose an output folder.")
+                output_dir = _validate_local_path(
+                    raw_out, allowed_roots=allowed_roots, field_name="output_dir"
+                )
                 export_folder = (
                     bool(body["export_song_folder"])
                     if "export_song_folder" in body
@@ -641,43 +784,49 @@ def _make_handler() -> type[http.server.BaseHTTPRequestHandler]:
                 if chart is None:
                     self._send_json(404, {"error": "Chart not found."})
                     return True
-                dest_path = str(body.get("dest_path") or "").strip()
-                if not dest_path:
+                raw_dest = str(body.get("dest_path") or "").strip()
+                if not raw_dest:
                     raise ValueError("Missing dest_path.")
+                dest_path = _validate_local_path(
+                    raw_dest, allowed_roots=allowed_roots, field_name="dest_path"
+                )
                 zipped = desktop_sm.export_chart_zip(chart, dest_path)
                 self._send_json(200, {"ok": True, "zip_path": str(zipped)})
                 return True
             if path == "/api/system/reveal":
-                target = str(body.get("path") or "").strip()
-                if not target:
+                raw_target = str(body.get("path") or "").strip()
+                if not raw_target:
                     raise ValueError("Missing path.")
+                target = _validate_local_path(
+                    raw_target, allowed_roots=allowed_roots, field_name="path"
+                )
                 ok = reveal_in_file_manager(target)
                 self._send_json(200, {"ok": ok})
                 return True
             if path == "/api/dialogs/pick-file":
-                kind = str(body.get("kind") or "audio").strip()
-                title = body.get("title")
-                picked = desktop_dialogs.pick_file(
-                    kind, title=str(title) if title else None
-                )
+                raw_kind = str(body.get("kind") or "audio").strip()
+                kind = _DIALOG_KIND_ALLOWLIST.get(raw_kind, "audio")
+                raw_title = str(body.get("title") or "").strip()
+                title = _DIALOG_TITLE_ALLOWLIST.get(raw_title)
+                picked = desktop_dialogs.pick_file(kind, title=title)
                 self._send_json(200, {"path": picked})
                 return True
             if path == "/api/dialogs/pick-files":
-                kind = str(body.get("kind") or "audio").strip()
-                title = body.get("title")
-                picked_list = desktop_dialogs.pick_files(
-                    kind, title=str(title) if title else None
-                )
+                raw_kind = str(body.get("kind") or "audio").strip()
+                kind = _DIALOG_KIND_ALLOWLIST.get(raw_kind, "audio")
+                raw_title = str(body.get("title") or "").strip()
+                title = _DIALOG_TITLE_ALLOWLIST.get(raw_title)
+                picked_list = desktop_dialogs.pick_files(kind, title=title)
                 self._send_json(200, {"paths": picked_list})
                 return True
             if path == "/api/dialogs/pick-folder":
-                title = str(body.get("title") or "Select Output Folder")
+                raw_title = str(body.get("title") or "").strip()
+                title = _DIALOG_TITLE_ALLOWLIST.get(raw_title, "Select Output Folder")
                 picked = desktop_dialogs.pick_folder(title=title)
                 self._send_json(200, {"path": picked})
                 return True
             if path == "/api/dialogs/save-zip":
-                default_name = str(body.get("default_name") or "chart.zip")
-                picked = desktop_dialogs.save_zip(default_name=default_name)
+                picked = desktop_dialogs.save_zip(default_name="chart.zip")
                 self._send_json(200, {"path": picked})
                 return True
             return False
@@ -688,27 +837,60 @@ def _make_handler() -> type[http.server.BaseHTTPRequestHandler]:
             body: dict[str, typing.Any],
             state: desktop_state.DesktopState,
         ) -> bool:
+            allowed_roots = _allowed_local_roots(state)
             if path == "/api/queue/add":
                 raw_paths = body.get("paths")
                 if not isinstance(raw_paths, list):
                     raise ValueError("paths must be a list of strings.")
+                clean_paths = [
+                    _validate_local_path(
+                        str(p), allowed_roots=allowed_roots, field_name="paths"
+                    )
+                    for p in raw_paths
+                    if str(p or "").strip()
+                ]
+                raw_out = body.get("output_dir")
+                clean_out = (
+                    _validate_local_path(
+                        str(raw_out),
+                        allowed_roots=allowed_roots,
+                        field_name="output_dir",
+                    )
+                    if isinstance(raw_out, str) and raw_out.strip()
+                    else None
+                )
                 snap = state.queue.add_paths(
-                    [str(p) for p in raw_paths],
+                    clean_paths,
                     pack_name=body.get("pack_name"),
-                    output_dir=body.get("output_dir"),
+                    output_dir=clean_out,
                 )
                 self._send_json(200, snap)
                 return True
             if path == "/api/queue/start":
-                settings = state.merged_settings(
+                raw_settings = (
                     body.get("settings")
                     if isinstance(body.get("settings"), dict)
+                    else None
+                )
+                if raw_settings is not None:
+                    raw_settings = _sanitize_prefs_patch(
+                        {"settings": raw_settings}, allowed_roots=allowed_roots
+                    )["settings"]
+                settings = state.merged_settings(raw_settings)
+                raw_out = body.get("output_dir")
+                clean_out = (
+                    _validate_local_path(
+                        str(raw_out),
+                        allowed_roots=allowed_roots,
+                        field_name="output_dir",
+                    )
+                    if isinstance(raw_out, str) and raw_out.strip()
                     else None
                 )
                 snap = state.queue.start(
                     settings=settings,
                     pack_name=body.get("pack_name"),
-                    output_dir=body.get("output_dir"),
+                    output_dir=clean_out,
                 )
                 self._send_json(200, snap)
                 return True
@@ -736,7 +918,7 @@ def _make_handler() -> type[http.server.BaseHTTPRequestHandler]:
             state: desktop_state.DesktopState,
         ) -> bool:
             if path == "/api/models/download":
-                preset = str(body.get("preset") or "").strip() or "default"
+                preset = _validate_preset_name(body.get("preset"))
                 snap = state.downloads.start(preset)
                 self._send_json(
                     202,
@@ -744,9 +926,14 @@ def _make_handler() -> type[http.server.BaseHTTPRequestHandler]:
                 )
                 return True
             if path == "/api/models/import":
-                folder = str(body.get("folder_path") or "").strip()
-                if not folder:
+                raw_folder = str(body.get("folder_path") or "").strip()
+                if not raw_folder:
                     raise ValueError("Missing folder_path.")
+                folder = _validate_local_path(
+                    raw_folder,
+                    allowed_roots=_allowed_local_roots(state),
+                    field_name="folder_path",
+                )
                 imported = desktop_models.import_local_models_folder(
                     folder, app_root=state.app_root
                 )
