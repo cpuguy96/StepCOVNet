@@ -482,7 +482,10 @@ class MsStorePublishTest(unittest.TestCase):
                     )
                 if url.endswith("/submissions/new-sub") and method == "PUT":
                     return _FakeHttpResponse(json.dumps({"id": "new-sub"}))
-                if "blob.core.windows.net" in url and method == "PUT":
+                if (
+                    urllib.parse.urlsplit(url).hostname == "blob.core.windows.net"
+                    and method == "PUT"
+                ):
                     return _FakeHttpResponse(b"", status=201)
                 if url.endswith("/submissions/new-sub/commit") and method == "POST":
                     return _FakeHttpResponse(json.dumps({"status": "CommitStarted"}))
