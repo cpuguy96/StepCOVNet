@@ -1,0 +1,227 @@
+---
+import "../styles/global.css";
+
+interface Props {
+  title: string;
+  description?: string;
+  activeNav?: "home" | "paper" | "download";
+  noindex?: boolean;
+}
+
+const {
+  title,
+  description = "Play any song on your dance pad in seconds. AI-generated 4-panel StepMania & ITGmania charts from raw audio.",
+  activeNav,
+  noindex = false,
+} = Astro.props;
+
+const rawPathname = Astro.url.pathname.replace(/\/+$/, "") || "/";
+const canonicalUrl = `https://stepcov.net${rawPathname === "/" ? "/" : rawPathname}`;
+const ogImageUrl = "https://stepcov.net/og-image.png";
+const analyticsToken = import.meta.env.PUBLIC_CF_WEB_ANALYTICS_TOKEN;
+---
+
+<!doctype html>
+<html lang="en" class="dark">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="description" content={description} />
+    <meta name="theme-color" content="#06080C" />
+    {noindex ? (
+      <meta name="robots" content="noindex, nofollow" />
+    ) : (
+      <link rel="canonical" href={canonicalUrl} />
+    )}
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="StepCOVNet" />
+    <meta property="og:title" content={title} />
+    <meta property="og:description" content={description} />
+    {!noindex && <meta property="og:url" content={canonicalUrl} />}
+    <meta property="og:image" content={ogImageUrl} />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta property="og:image:alt" content="StepCOVNet: Play any song on your dance pad in seconds" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content={title} />
+    <meta name="twitter:description" content={description} />
+    <meta name="twitter:image" content={ogImageUrl} />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap"
+      rel="stylesheet"
+    />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="icon" href="/favicon.ico" sizes="any" />
+    <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <title>{title}</title>
+  </head>
+  <body class="min-h-screen flex flex-col sc-stage-bg text-[#F8FAFC] selection:bg-[#38BDF8]/30 selection:text-white">
+    <a
+      href="#main-content"
+      class="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-50 focus:px-3 focus:py-2 focus:rounded-lg focus:bg-[#131927] focus:text-[#F8FAFC] focus:border focus:border-[#38BDF8] text-xs font-semibold"
+    >
+      Skip to content
+    </a>
+
+    <header class="sticky top-0 z-40 border-b border-white/[0.07] bg-[#06080C]/85 backdrop-blur-xl">
+      <div class="max-w-6xl mx-auto px-3 sm:px-6 h-14 sm:h-15 flex items-center justify-between gap-1.5 sm:gap-2">
+        <a href="/" class="flex items-center gap-1.5 sm:gap-2.5 shrink-0 group">
+          <svg
+            width="24"
+            height="24"
+            viewBox="0 0 64 64"
+            fill="none"
+            aria-hidden="true"
+            class="w-6 h-6 sm:w-7 sm:h-7 shrink-0 transition group-hover:brightness-110"
+          >
+            <defs>
+              <linearGradient id="nav-top-l" x1="32" y1="6" x2="12" y2="27" gradientUnits="userSpaceOnUse">
+                <stop offset="0%" stop-color="#7DD3FC" />
+                <stop offset="50%" stop-color="#38BDF8" />
+                <stop offset="100%" stop-color="#2563EB" />
+              </linearGradient>
+              <linearGradient id="nav-top-r" x1="32" y1="6" x2="52" y2="27" gradientUnits="userSpaceOnUse">
+                <stop offset="0%" stop-color="#38BDF8" />
+                <stop offset="100%" stop-color="#1D4ED8" />
+              </linearGradient>
+              <linearGradient id="nav-bot-l" x1="12" y1="37" x2="32" y2="58" gradientUnits="userSpaceOnUse">
+                <stop offset="0%" stop-color="#F8FAFC" />
+                <stop offset="100%" stop-color="#CBD5E1" />
+              </linearGradient>
+              <linearGradient id="nav-bot-r" x1="52" y1="37" x2="32" y2="58" gradientUnits="userSpaceOnUse">
+                <stop offset="0%" stop-color="#CBD5E1" />
+                <stop offset="100%" stop-color="#94A3B8" />
+              </linearGradient>
+              <linearGradient id="nav-mid" x1="32" y1="22" x2="32" y2="42" gradientUnits="userSpaceOnUse">
+                <stop offset="0%" stop-color="#7DD3FC" />
+                <stop offset="55%" stop-color="#38BDF8" />
+                <stop offset="100%" stop-color="#2563EB" />
+              </linearGradient>
+            </defs>
+            <path d="M32 6.8C31.3 6.8 30.7 7.1 30.2 7.5L11.4 24.4C10.5 25.2 10.5 26.6 11.4 27.4L13.8 29.6C14.6 30.3 15.8 30.3 16.6 29.6L32 15.8V6.8Z" fill="url(#nav-top-l)" />
+            <path d="M32 6.8C32.7 6.8 33.3 7.1 33.8 7.5L52.6 24.4C53.5 25.2 53.5 26.6 52.6 27.4L50.2 29.6C49.4 30.3 48.2 30.3 47.4 29.6L32 15.8V6.8Z" fill="url(#nav-top-r)" />
+            <rect x="19.6" y="27.2" width="5.2" height="9.6" rx="1.9" fill="#CBD5E1" />
+            <rect x="29.4" y="22.4" width="5.2" height="19.2" rx="1.9" fill="url(#nav-mid)" />
+            <rect x="39.2" y="27.2" width="5.2" height="9.6" rx="1.9" fill="#CBD5E1" />
+            <path d="M32 57.2C31.3 57.2 30.7 56.9 30.2 56.5L11.4 39.6C10.5 38.8 10.5 37.4 11.4 36.6L13.8 34.4C14.6 33.7 15.8 33.7 16.6 34.4L32 48.2V57.2Z" fill="url(#nav-bot-l)" />
+            <path d="M32 57.2C32.7 57.2 33.3 56.9 33.8 56.5L52.6 39.6C53.5 38.8 53.5 37.4 52.6 36.6L50.2 34.4C49.4 33.7 48.2 33.7 47.4 34.4L32 48.2V57.2Z" fill="url(#nav-bot-r)" />
+          </svg>
+          <span class="sc-display font-bold tracking-[-0.02em] text-[13px] sm:text-base text-[#F8FAFC]">StepCOVNet</span>
+        </a>
+
+        <nav class="flex items-center gap-0.5 sm:gap-1.5 text-xs sm:text-sm shrink-0" aria-label="Primary">
+          <a
+            href="/"
+            aria-current={activeNav === "home" ? "page" : undefined}
+            class={activeNav === "home"
+              ? "px-2 sm:px-3 py-2.5 sm:py-1.5 rounded-lg bg-white/[0.08] text-[#F8FAFC] font-medium whitespace-nowrap"
+              : "px-2 sm:px-3 py-2.5 sm:py-1.5 rounded-lg text-[#94A3B8] hover:text-[#F8FAFC] hover:bg-white/[0.04] font-medium transition whitespace-nowrap"}
+          >
+            <span class="hidden sm:inline">Live </span>Studio
+          </a>
+          <a
+            href="/paper"
+            aria-current={activeNav === "paper" ? "page" : undefined}
+            class={activeNav === "paper"
+              ? "px-2 sm:px-3 py-2.5 sm:py-1.5 rounded-lg bg-white/[0.08] text-[#F8FAFC] font-medium whitespace-nowrap"
+              : "px-2 sm:px-3 py-2.5 sm:py-1.5 rounded-lg text-[#94A3B8] hover:text-[#F8FAFC] hover:bg-white/[0.04] font-medium transition whitespace-nowrap"}
+          >
+            Research
+          </a>
+          <a
+            href="/download"
+            aria-current={activeNav === "download" ? "page" : undefined}
+            class={activeNav === "download"
+              ? "px-2 sm:px-3 py-2.5 sm:py-1.5 rounded-lg bg-white/[0.08] text-[#F8FAFC] font-medium whitespace-nowrap"
+              : "px-2 sm:px-3 py-2.5 sm:py-1.5 rounded-lg text-[#94A3B8] hover:text-[#F8FAFC] hover:bg-white/[0.04] font-medium transition whitespace-nowrap"}
+          >
+            Download
+          </a>
+          <div class="hidden sm:block w-px h-4 bg-white/[0.1] mx-1.5" aria-hidden="true"></div>
+          <a
+            href="https://github.com/cpuguy96/StepCOVNet"
+            target="_blank"
+            rel="noopener noreferrer"
+            aria-label="StepCOVNet on GitHub"
+            class="w-9 h-9 sm:w-auto sm:h-auto sm:px-3 sm:py-1.5 rounded-lg bg-white/[0.04] border border-white/[0.1] text-[#E2E8F0] hover:bg-white/[0.08] hover:border-white/20 transition text-xs font-medium inline-flex items-center justify-center gap-1.5 shrink-0"
+          >
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+              <path d="M12 .5C5.65.5.5 5.65.5 12c0 5.08 3.29 9.39 7.86 10.91.57.1.78-.25.78-.55v-1.93c-3.2.7-3.87-1.54-3.87-1.54-.52-1.33-1.28-1.68-1.28-1.68-1.05-.72.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.76 2.7 1.25 3.36.96.1-.75.4-1.25.73-1.54-2.55-.29-5.23-1.28-5.23-5.69 0-1.26.45-2.29 1.19-3.1-.12-.29-.52-1.46.11-3.05 0 0 .97-.31 3.18 1.18a11.1 11.1 0 0 1 5.8 0c2.2-1.49 3.17-1.18 3.17-1.18.63 1.59.23 2.76.11 3.05.74.81 1.19 1.84 1.19 3.1 0 4.42-2.69 5.39-5.25 5.68.41.35.78 1.05.78 2.12v3.14c0 .3.21.66.79.55A11.51 11.51 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5Z"/>
+            </svg>
+            <span class="hidden sm:inline">GitHub</span>
+          </a>
+        </nav>
+      </div>
+    </header>
+
+    <main id="main-content" class="flex-1 max-w-6xl w-full mx-auto px-4 sm:px-6 py-8 sm:py-12">
+      <slot />
+    </main>
+
+    <footer class="border-t border-white/[0.07]">
+      <div class="max-w-6xl mx-auto px-4 sm:px-6 py-5 flex flex-wrap items-center justify-between gap-3 text-xs sm:text-sm text-[#94A3B8]">
+        <a
+          href="/"
+          class="inline-flex items-center gap-2 text-[#CBD5E1] hover:text-[#F8FAFC] transition group"
+        >
+          <svg
+            width="16"
+            height="16"
+            viewBox="0 0 64 64"
+            fill="none"
+            aria-hidden="true"
+            class="w-4 h-4 shrink-0 opacity-90 group-hover:opacity-100 transition"
+          >
+            <defs>
+              <linearGradient id="ftr-top-l" x1="32" y1="6" x2="12" y2="27" gradientUnits="userSpaceOnUse">
+                <stop offset="0%" stop-color="#7DD3FC" />
+                <stop offset="50%" stop-color="#38BDF8" />
+                <stop offset="100%" stop-color="#2563EB" />
+              </linearGradient>
+              <linearGradient id="ftr-top-r" x1="32" y1="6" x2="52" y2="27" gradientUnits="userSpaceOnUse">
+                <stop offset="0%" stop-color="#38BDF8" />
+                <stop offset="100%" stop-color="#1D4ED8" />
+              </linearGradient>
+              <linearGradient id="ftr-bot-l" x1="12" y1="37" x2="32" y2="58" gradientUnits="userSpaceOnUse">
+                <stop offset="0%" stop-color="#F8FAFC" />
+                <stop offset="100%" stop-color="#CBD5E1" />
+              </linearGradient>
+              <linearGradient id="ftr-bot-r" x1="52" y1="37" x2="32" y2="58" gradientUnits="userSpaceOnUse">
+                <stop offset="0%" stop-color="#CBD5E1" />
+                <stop offset="100%" stop-color="#94A3B8" />
+              </linearGradient>
+              <linearGradient id="ftr-mid" x1="32" y1="22" x2="32" y2="42" gradientUnits="userSpaceOnUse">
+                <stop offset="0%" stop-color="#7DD3FC" />
+                <stop offset="55%" stop-color="#38BDF8" />
+                <stop offset="100%" stop-color="#2563EB" />
+              </linearGradient>
+            </defs>
+            <path d="M32 6.8C31.3 6.8 30.7 7.1 30.2 7.5L11.4 24.4C10.5 25.2 10.5 26.6 11.4 27.4L13.8 29.6C14.6 30.3 15.8 30.3 16.6 29.6L32 15.8V6.8Z" fill="url(#ftr-top-l)" />
+            <path d="M32 6.8C32.7 6.8 33.3 7.1 33.8 7.5L52.6 24.4C53.5 25.2 53.5 26.6 52.6 27.4L50.2 29.6C49.4 30.3 48.2 30.3 47.4 29.6L32 15.8V6.8Z" fill="url(#ftr-top-r)" />
+            <rect x="19.6" y="27.2" width="5.2" height="9.6" rx="1.9" fill="#CBD5E1" />
+            <rect x="29.4" y="22.4" width="5.2" height="19.2" rx="1.9" fill="url(#ftr-mid)" />
+            <rect x="39.2" y="27.2" width="5.2" height="9.6" rx="1.9" fill="#CBD5E1" />
+            <path d="M32 57.2C31.3 57.2 30.7 56.9 30.2 56.5L11.4 39.6C10.5 38.8 10.5 37.4 11.4 36.6L13.8 34.4C14.6 33.7 15.8 33.7 16.6 34.4L32 48.2V57.2Z" fill="url(#ftr-bot-l)" />
+            <path d="M32 57.2C32.7 57.2 33.3 56.9 33.8 56.5L52.6 39.6C53.5 38.8 53.5 37.4 52.6 36.6L50.2 34.4C49.4 33.7 48.2 33.7 47.4 34.4L32 48.2V57.2Z" fill="url(#ftr-bot-r)" />
+          </svg>
+          <span class="sc-display font-medium tracking-[-0.01em]">StepCOVNet</span>
+        </a>
+        <div class="flex items-center gap-5 sm:gap-6">
+          <a href="https://github.com/cpuguy96/StepCOVNet/issues" target="_blank" rel="noopener noreferrer" class="py-2 sm:py-1 hover:text-[#F8FAFC] transition">Issues</a>
+          <a href="https://github.com/cpuguy96/StepCOVNet/blob/master/LICENSE" target="_blank" rel="noopener noreferrer" class="py-2 sm:py-1 hover:text-[#F8FAFC] transition">Apache 2.0 License</a>
+        </div>
+      </div>
+    </footer>
+
+    {analyticsToken && (
+      <script
+        defer
+        src="https://static.cloudflareinsights.com/beacon.min.js"
+        data-cf-beacon={JSON.stringify({ token: analyticsToken })}
+      />
+    )}
+  </body>
+</html>

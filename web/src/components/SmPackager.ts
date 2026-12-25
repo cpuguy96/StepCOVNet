@@ -1,0 +1,161 @@
+/**
+ * Client-side StepMania song folder ZIP bundler:
+ * - Sanitizes folder and audio filenames (matching `stepcovnet.generator.sm_format`)
+ * - Bundles the generator-produced `.sm`, audio, and real Python `pack_art.py`
+ *   artwork (`banner.png`, `bg.png`, and optional extracted `jacket.<ext>`) into
+ *   a single ready-to-unzip `.zip` via JSZip without re-implementing artwork in TS.
+ */
+import JSZip from "jszip";
+
+const UNSAFE_PATH_CHARS_RE = /[\\/:*?"<>|;\x00-\x1f]+/g;
+
+export function sanitizeSongName(raw: string, fallback = "StepCOVNet_Song"): string {
+  const cleaned = raw
+    .normalize("NFKD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(UNSAFE_PATH_CHARS_RE, "_")
+    .replace(/\s+/g, " ")
+    .trim()
+    .replace(/^\.+|\.+$/g, "");
+  return cleaned.slice(0, 80) || fallback;
+}
+
+export function sanitizeAudioFilename(rawFilename: string, songSlug: string): string {
+  const extMatch = rawFilename.match(/\.([a-zA-Z0-9]{2,5})$/);
+  const ext = extMatch ? extMatch[1].toLowerCase() : "ogg";
+  const safeExt = ["mp3", "ogg", "wav", "flac", "m4a"].includes(ext) ? ext : "ogg";
+  return `${sanitizeSongName(songSlug, "song")}.${safeExt}`;
+}
+
+export function base64ToUint8Array(b64: string): Uint8Array {
+  const binary = atob(b64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return bytes;
+}
+
+/**
+ * Replace or insert `#MUSIC:`, `#JACKET:`, `#BANNER:`, and `#BACKGROUND:` tags
+ * inside a StepMania `.sm` string.
+ */
+export function patchSmHeaders(
+  smText: string,
+  options: {
+    musicFilename: string;
+    jacketFilename?: string;
+    bannerFilename?: string;
+    backgroundFilename?: string;
+    title?: string;
+    clearMissingArt?: boolean;
+  },
+): string {
+  let result = smText;
+
+  const upsertTag = (tag: string, rawValue: string) => {
+    const value = rawValue.replace(/[;\r\n]/g, " ").trim();
+    const re = new RegExp(`^#${tag}:[^;]*;`, "im");
+    if (re.test(result)) {
+      result = result.replace(re, () => `#${tag}:${value};`);
+    } else if (/^#TITLE:[^;]*;/im.test(result)) {
+      result = result.replace(
+        /(^#TITLE:[^;]*;)/im,
+        (matched) => `${matched}\n#${tag}:${value};`,
+      );
+    } else {
+      result = `#${tag}:${value};\n${result}`;
+    }
+  };
+
+  const clearTagIfPresent = (tag: string) => {
+    const re = new RegExp(`^#${tag}:[^;]*;`, "im");
+    if (re.test(result)) {
+      result = result.replace(re, () => `#${tag}:;`);
+    }
+  };
+
+  if (options.title) {
+    upsertTag("TITLE", options.title.replace(/[;:\r\n]/g, " "));
+  }
+  upsertTag("MUSIC", options.musicFilename);
+  if (options.jacketFilename) {
+    upsertTag("JACKET", options.jacketFilename);
+  } else if (options.clearMissingArt) {
+    clearTagIfPresent("JACKET");
+  }
+  if (options.bannerFilename) {
+    upsertTag("BANNER", options.bannerFilename);
+  } else if (options.clearMissingArt) {
+    clearTagIfPresent("BANNER");
+  }
+  if (options.backgroundFilename) {
+    upsertTag("BACKGROUND", options.backgroundFilename);
+  } else if (options.clearMissingArt) {
+    clearTagIfPresent("BACKGROUND");
+  }
+  return result;
+}
+
+export interface PackageZipOptions {
+  title: string;
+  smText: string;
+  audioData: Blob | Uint8Array | ArrayBuffer;
+  audioFilename: string;
+  jacketData?: Blob | Uint8Array | ArrayBuffer | null;
+  jacketFilename?: string;
+  bannerData?: Blob | Uint8Array | ArrayBuffer | null;
+  backgroundData?: Blob | Uint8Array | ArrayBuffer | null;
+}
+
+/**
+ * Build a ready-to-unzip StepMania song folder `.zip` containing:
+ *   `<SongFolder>/<SongFolder>.sm`
+ *   `<SongFolder>/<audioFilename>`
+ *   plus any generator-produced artwork (`banner.png`, `bg.png`, `jacket.<ext>`).
+ */
+export async function buildStepManiaZip(
+  options: PackageZipOptions,
+): Promise<{ zipBlob: Blob; zipFilename: string; folderName: string }> {
+  const folderName = sanitizeSongName(options.title, "StepCOVNet_Song");
+  const safeAudioName = sanitizeAudioFilename(options.audioFilename, folderName);
+
+  const jacketFilename = options.jacketData
+    ? sanitizeSongName(options.jacketFilename || "jacket.png", "jacket.png")
+    : undefined;
+  const bannerFilename = options.bannerData ? "banner.png" : undefined;
+  const backgroundFilename = options.backgroundData ? "bg.png" : undefined;
+
+  const patchedSm = patchSmHeaders(options.smText, {
+    title: options.title,
+    musicFilename: safeAudioName,
+    jacketFilename,
+    bannerFilename,
+    backgroundFilename,
+    clearMissingArt: true,
+  });
+
+  const zip = new JSZip();
+  const folder = zip.folder(folderName);
+  if (!folder) {
+    throw new Error("Failed to create ZIP folder");
+  }
+  folder.file(`${folderName}.sm`, patchedSm);
+  folder.file(safeAudioName, options.audioData);
+  if (options.jacketData && jacketFilename) {
+    folder.file(jacketFilename, options.jacketData);
+  }
+  if (options.bannerData && bannerFilename) {
+    folder.file(bannerFilename, options.bannerData);
+  }
+  if (options.backgroundData && backgroundFilename) {
+    folder.file(backgroundFilename, options.backgroundData);
+  }
+
+  const zipBlob = await zip.generateAsync({ type: "blob" });
+  return {
+    zipBlob,
+    zipFilename: `${folderName}.zip`,
+    folderName,
+  };
+}

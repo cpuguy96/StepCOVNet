@@ -1,0 +1,300 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import ChartPreviewer, { type StudioPlayMode } from "./ChartPreviewer";
+import LiveGenerator, { type GeneratedChartResult } from "./LiveGenerator";
+
+export interface SampleTrackMeta {
+  id: string;
+  title: string;
+  genre: string;
+  bpm: number;
+  durationSec: number;
+  audioUrl: string;
+  smUrl: string;
+  bannerUrl?: string;
+  backgroundUrl?: string;
+  license: string;
+}
+
+export interface StudioWidgetProps {
+  samples: SampleTrackMeta[];
+  initialSmBySample: Record<string, string>;
+}
+
+const UPLOAD_ENABLED = import.meta.env.PUBLIC_UPLOAD_ENABLED === "true";
+
+export default function StudioWidget({
+  samples,
+  initialSmBySample,
+}: StudioWidgetProps) {
+  const [tab, setTab] = useState<"studio" | "upload">("studio");
+  const [sampleIdx, setSampleIdx] = useState(0);
+  const [playMode, setPlayMode] = useState<StudioPlayMode>("watch");
+  const [isStudioPlaying, setIsStudioPlaying] = useState(false);
+  const [uploadedTrack, setUploadedTrack] =
+    useState<GeneratedChartResult | null>(null);
+  const [toast, setToast] = useState<string | null>(null);
+  const uploadedUrlRef = useRef<string | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
+
+  const replaceUploadedTrack = (next: GeneratedChartResult | null) => {
+    const prevUrl = uploadedUrlRef.current;
+    if (prevUrl && prevUrl !== next?.audioUrl) {
+      URL.revokeObjectURL(prevUrl);
+    }
+    uploadedUrlRef.current = next?.audioUrl ?? null;
+    setUploadedTrack(next);
+  };
+
+  useEffect(() => {
+    return () => {
+      if (uploadedUrlRef.current) {
+        URL.revokeObjectURL(uploadedUrlRef.current);
+        uploadedUrlRef.current = null;
+      }
+      if (toastTimerRef.current !== null) {
+        window.clearTimeout(toastTimerRef.current);
+        toastTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  const showToast = useCallback((msg: string) => {
+    setToast(msg);
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current);
+    }
+    toastTimerRef.current = window.setTimeout(() => {
+      toastTimerRef.current = null;
+      setToast((cur) => (cur === msg ? null : cur));
+    }, 3000);
+  }, []);
+
+  const openUploadTab = useCallback(() => {
+    setTab("upload");
+    if (!UPLOAD_ENABLED) {
+      showToast("Online song upload is coming soon.");
+    }
+  }, [showToast]);
+
+  useEffect(() => {
+    window.addEventListener("stepcovnet:open-upload", openUploadTab);
+    return () =>
+      window.removeEventListener("stepcovnet:open-upload", openUploadTab);
+  }, [openUploadTab]);
+
+  const activeSample = samples[sampleIdx] ?? samples[0];
+  const previewTitle = uploadedTrack ? uploadedTrack.title : activeSample.title;
+  const previewSm = uploadedTrack
+    ? uploadedTrack.smText
+    : (initialSmBySample[activeSample.id] ?? "");
+  const previewAudioUrl = uploadedTrack
+    ? uploadedTrack.audioUrl
+    : activeSample.audioUrl;
+  const previewAudioFilename = uploadedTrack
+    ? uploadedTrack.audioFilename
+    : (activeSample.audioUrl.split("/").pop() ?? `${activeSample.id}.mp3`);
+
+  const eqPlayState = tab === "studio" && isStudioPlaying ? "running" : "paused";
+
+  return (
+    <div className="sc-instrument rounded-2xl overflow-hidden">
+      {/* Studio Mode Toggle Header: full-width segmented bar on mobile */}
+      <div className="px-3.5 sm:px-4 py-3 border-b border-white/[0.07] bg-white/[0.02] flex items-center justify-between gap-2">
+        <div className="grid grid-cols-2 w-full sm:w-auto sm:inline-flex rounded-xl bg-[#07090F]/90 p-1 border border-white/[0.08] text-xs font-medium">
+          <button
+            type="button"
+            onClick={() => setTab("studio")}
+            className={
+              tab === "studio"
+                ? "px-2.5 sm:px-3 py-2 sm:py-1.5 rounded-lg bg-[#161D2E] text-[#F8FAFC] font-semibold cursor-pointer text-center whitespace-nowrap"
+                : "px-2.5 sm:px-3 py-2 sm:py-1.5 rounded-lg text-[#94A3B8] hover:text-[#F8FAFC] cursor-pointer text-center whitespace-nowrap"
+            }
+          >
+            Play Studio
+          </button>
+          <button
+            type="button"
+            onClick={openUploadTab}
+            title={UPLOAD_ENABLED ? undefined : "Online upload is coming soon"}
+            className={
+              !UPLOAD_ENABLED
+                ? tab === "upload"
+                  ? "px-2.5 sm:px-3 py-2 sm:py-1.5 rounded-lg bg-[#161D2E]/70 text-[#CBD5E1] font-medium cursor-pointer text-center inline-flex items-center justify-center gap-1.5 whitespace-nowrap"
+                  : "px-2.5 sm:px-3 py-2 sm:py-1.5 rounded-lg text-[#94A3B8]/85 hover:text-[#CBD5E1] cursor-pointer text-center inline-flex items-center justify-center gap-1.5 whitespace-nowrap"
+                : tab === "upload"
+                  ? "px-2.5 sm:px-3 py-2 sm:py-1.5 rounded-lg bg-[#2563EB] text-white font-semibold cursor-pointer text-center whitespace-nowrap"
+                  : "px-2.5 sm:px-3 py-2 sm:py-1.5 rounded-lg text-[#94A3B8] hover:text-[#F8FAFC] cursor-pointer text-center whitespace-nowrap"
+            }
+          >
+            <span>
+              Upload<span className="hidden sm:inline"> Your Song</span>
+            </span>
+            {!UPLOAD_ENABLED && (
+              <span className="text-[10px] sc-mono px-1.5 py-0.5 rounded bg-[#1F293B] text-[#94A3B8] leading-none shrink-0">
+                Soon
+              </span>
+            )}
+          </button>
+        </div>
+      </div>
+
+      {tab === "studio" ? (
+        <div className="p-3.5 sm:p-4 space-y-3">
+          {/* Mobile: clean single-row dropdown (zero horizontal scrollbars); Desktop: 3-card row */}
+          <div className="sm:hidden">
+            <label htmlFor="mobile-sample-select" className="sr-only">
+              Select track
+            </label>
+            <select
+              id="mobile-sample-select"
+              value={uploadedTrack ? "__uploaded__" : String(sampleIdx)}
+              onChange={(e) => {
+                const idx = Number.parseInt(e.target.value, 10);
+                if (Number.isFinite(idx)) {
+                  replaceUploadedTrack(null);
+                  setSampleIdx(idx);
+                }
+              }}
+              className="w-full px-3 py-2.5 rounded-xl border border-[#26334A] bg-[#0B0F18] text-xs font-semibold text-[#F8FAFC] focus:outline-none focus:border-[#3B82F6]"
+            >
+              {uploadedTrack && (
+                <option value="__uploaded__" className="bg-[#0B0F18] text-[#F8FAFC]">
+                  Your Song: {uploadedTrack.title} ({Math.round(uploadedTrack.bpm)} BPM)
+                </option>
+              )}
+              {samples.map((s, idx) => (
+                <option key={s.id} value={String(idx)} className="bg-[#0B0F18] text-[#F8FAFC]">
+                  {s.title} ({s.genre}, {Math.round(s.bpm)} BPM)
+                </option>
+              ))}
+            </select>
+          </div>
+          <div className="hidden sm:grid sm:grid-cols-3 gap-2 text-xs">
+            {samples.map((s, idx) => {
+              const selected = !uploadedTrack && idx === sampleIdx;
+              return (
+                <button
+                  key={s.id}
+                  type="button"
+                  onClick={() => {
+                    replaceUploadedTrack(null);
+                    setSampleIdx(idx);
+                  }}
+                  className={
+                    selected
+                      ? "text-left px-3 py-2.5 rounded-xl border border-[#38BDF8]/50 bg-[#151D30] shadow-[inset_0_1px_0_rgba(255,255,255,0.08)] transition cursor-pointer"
+                      : "text-left px-3 py-2.5 rounded-xl border border-white/[0.07] bg-[#0A0E17]/90 hover:border-white/[0.16] hover:bg-[#101624] transition cursor-pointer"
+                  }
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="font-semibold text-[#F8FAFC] truncate">
+                      {s.title}
+                    </div>
+                    {selected && (
+                      <span
+                        className="inline-flex items-end gap-[2px] h-2.5 shrink-0"
+                        aria-hidden="true"
+                      >
+                        <span
+                          className="w-[2px] h-full rounded-full bg-[#38BDF8] sc-eq-bar"
+                          style={{ animationPlayState: eqPlayState }}
+                        />
+                        <span
+                          className="w-[2px] h-full rounded-full bg-[#38BDF8] sc-eq-bar"
+                          style={{
+                            animationDelay: "0.22s",
+                            animationPlayState: eqPlayState,
+                          }}
+                        />
+                        <span
+                          className="w-[2px] h-full rounded-full bg-[#38BDF8] sc-eq-bar"
+                          style={{
+                            animationDelay: "0.45s",
+                            animationPlayState: eqPlayState,
+                          }}
+                        />
+                      </span>
+                    )}
+                  </div>
+                  <div className="text-[#94A3B8] sc-mono text-[11px] mt-0.5">
+                    {s.genre} · {Math.round(s.bpm)} BPM
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+
+          {uploadedTrack && (
+            <div className="rounded-xl bg-[#10B981]/10 border border-[#10B981]/40 px-3 py-2 flex items-center justify-between gap-2 text-xs">
+              <span className="text-[#10B981] font-medium truncate">
+                Your song:{" "}
+                <span className="sc-mono text-[#F8FAFC]">
+                  {uploadedTrack.audioFilename} ·{" "}
+                  {Math.round(uploadedTrack.bpm)} BPM
+                </span>
+              </span>
+              <div className="flex items-center gap-3 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setTab("upload")}
+                  className="text-[#E2E8F0] hover:text-[#38BDF8] font-medium cursor-pointer"
+                >
+                  New song
+                </button>
+                <button
+                  type="button"
+                  onClick={() => replaceUploadedTrack(null)}
+                  className="text-[#94A3B8] hover:text-[#F8FAFC] cursor-pointer"
+                >
+                  Samples
+                </button>
+              </div>
+            </div>
+          )}
+
+          <ChartPreviewer
+            title={previewTitle}
+            smText={previewSm}
+            audioUrl={previewAudioUrl}
+            audioFilename={previewAudioFilename}
+            audioBlob={uploadedTrack?.audioBlob ?? null}
+            bannerUrl={uploadedTrack ? undefined : activeSample.bannerUrl}
+            backgroundUrl={
+              uploadedTrack ? undefined : activeSample.backgroundUrl
+            }
+            bannerData={uploadedTrack?.bannerData ?? null}
+            backgroundData={uploadedTrack?.backgroundData ?? null}
+            jacketData={uploadedTrack?.jacketData ?? null}
+            jacketFilename={uploadedTrack?.jacketFilename}
+            playMode={playMode}
+            onPlayModeChange={setPlayMode}
+            onPlayingChange={setIsStudioPlaying}
+            onStatusToast={showToast}
+          />
+        </div>
+      ) : (
+        <div className="p-4">
+          <LiveGenerator
+            disabled={!UPLOAD_ENABLED}
+            onGenerated={(res, options) => {
+              replaceUploadedTrack(res);
+              setPlayMode(options?.startPlay ? "play" : "watch");
+              setTab("studio");
+            }}
+            onStatusToast={showToast}
+          />
+        </div>
+      )}
+
+      {toast && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="fixed bottom-4 right-4 z-50 bg-[#161D2E] border border-[#3B82F6] text-[#F8FAFC] px-4 py-2.5 rounded-xl text-xs shadow-2xl"
+        >
+          {toast}
+        </div>
+      )}
+    </div>
+  );
+}

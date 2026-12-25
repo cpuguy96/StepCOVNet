@@ -1,0 +1,32 @@
+---
+import BaseLayout from "../layouts/BaseLayout.astro";
+---
+
+<BaseLayout
+  title="Page Not Found | StepCOVNet"
+  description="The page you requested could not be found on StepCOVNet."
+  noindex={true}
+>
+  <section class="max-w-lg mx-auto py-16 sm:py-24 text-center space-y-6">
+    <div class="sc-mono text-xs text-[#38BDF8] font-semibold">404</div>
+    <div class="space-y-3">
+      <h1 class="sc-display text-3xl sm:text-4xl font-bold tracking-[-0.03em] text-[#F8FAFC]">
+        Page not found
+      </h1>
+      <p class="text-sm sm:text-base text-[#94A3B8] leading-relaxed">
+        The link may be outdated or the page may have moved. Head back to the studio or explore the research page.
+      </p>
+    </div>
+    <div class="flex flex-wrap items-center justify-center gap-3 text-sm pt-2">
+      <a href="/" class="btn-accent px-5 py-2.5 rounded-xl font-semibold">
+        Open Live Studio
+      </a>
+      <a
+        href="/paper"
+        class="px-5 py-2.5 rounded-xl bg-white/[0.04] border border-white/[0.12] text-[#E2E8F0] hover:bg-white/[0.08] hover:border-white/25 font-medium transition"
+      >
+        Read Research
+      </a>
+    </div>
+  </section>
+</BaseLayout>

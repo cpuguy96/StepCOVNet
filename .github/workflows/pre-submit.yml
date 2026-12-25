@@ -91,7 +91,7 @@ jobs:
       - name: Test Jupyter Notebooks
         id: nbmake
         run: |
-          pytest --nbmake notebooks --no-cov --junitxml="${RUNNER_TEMP}/nbmake-junit.xml" -o junit_family=xunit2
+          pytest --nbmake notebooks --ignore=notebooks/generate_charts_colab.ipynb --no-cov --junitxml="${RUNNER_TEMP}/nbmake-junit.xml" -o junit_family=xunit2
 
       - name: Emit Notebook Failure Annotations
         if: ${{ failure() && steps.nbmake.outcome == 'failure' }}

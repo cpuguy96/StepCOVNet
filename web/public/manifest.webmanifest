@@ -1,0 +1,21 @@
+{
+  "name": "StepCOVNet",
+  "short_name": "StepCOVNet",
+  "description": "Play any song on your dance pad in seconds. Open-source AI 4-panel StepMania & ITGmania chart generator from raw audio.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#06080C",
+  "theme_color": "#06080C",
+  "icons": [
+    {
+      "src": "/favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml"
+    },
+    {
+      "src": "/apple-touch-icon.png",
+      "sizes": "180x180",
+      "type": "image/png"
+    }
+  ]
+}

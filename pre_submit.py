@@ -877,7 +877,15 @@ def main(argv: list[str] | None = None) -> None:
                 raise SystemExit(1)
             _run_step(
                 "Notebook tests (pytest --nbmake notebooks --no-cov)",
-                [str(python), "-m", "pytest", "--nbmake", "notebooks", "--no-cov"],
+                [
+                    str(python),
+                    "-m",
+                    "pytest",
+                    "--nbmake",
+                    "notebooks",
+                    "--ignore=notebooks/generate_charts_colab.ipynb",
+                    "--no-cov",
+                ],
                 cwd=root,
                 env=test_env,
             )

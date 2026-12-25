@@ -1,0 +1,221 @@
+import fs from "node:fs";
+import path from "node:path";
+import { describe, expect, it } from "vitest";
+
+const WEB_SRC = path.resolve(process.cwd(), "src");
+
+function readUserFacingFiles(): Array<{ relPath: string; content: string }> {
+  const results: Array<{ relPath: string; content: string }> = [];
+  for (const sub of ["pages", "components", "layouts", "data"]) {
+    const dir = path.join(WEB_SRC, sub);
+    for (const entry of fs.readdirSync(dir)) {
+      if (!/\.(astro|tsx|ts)$/.test(entry)) continue;
+      const full = path.join(dir, entry);
+      results.push({
+        relPath: path.join("src", sub, entry),
+        content: fs.readFileSync(full, "utf-8"),
+      });
+    }
+  }
+  return results;
+}
+
+function stripCodeComments(source: string): string {
+  return source
+    .replace(/\{\/\*[\s\S]*?\*\/\}/g, "")
+    .replace(/<!--[\s\S]*?-->/g, "")
+    .replace(/\/\*[\s\S]*?\*\//g, "")
+    .replace(/^\s*\/\/.*$/gm, "");
+}
+
+describe("Customer-facing website copy hygiene", () => {
+  it("contains no internal ML evaluation jargon in user-facing UI files", () => {
+    const forbiddenPatterns: Array<[string, RegExp]> = [
+      ["AllPAD", /\bAllPAD\b/i],
+      ["Blind OOD", /\bBlind\s+OOD\b/i],
+      ["evF1", /\bevF1\b/i],
+      ["Δshuf", /Δ\s*shuf/i],
+      ["Arm K", /\bArm\s+K\b/],
+      ["s1jit", /\bs1jit\d*/i],
+      ["Klein-4", /\bKlein-4\b/i],
+      ["MERT lift", /\bMERT\b/],
+      ["DDCL", /\bDDCL\b/],
+      ["ITGPT", /\bITGPT\b/],
+      ["guardrails", /\bguardrails?\b/i],
+      ["ablation", /\bablation\b/i],
+    ];
+
+    const files = readUserFacingFiles();
+    for (const { relPath, content } of files) {
+      // Allow verbatim paper title inside the formal BibTeX citation block on /paper
+      const withoutBibtex =
+        relPath === path.join("src", "pages", "paper.astro")
+          ? content.replace(/const bibtex = `[\s\S]*?`;/, "")
+          : content;
+      const cleaned = stripCodeComments(withoutBibtex);
+      for (const [label, re] of forbiddenPatterns) {
+        expect(
+          cleaned,
+          `Internal ML eval jargon "${label}" leaked into ${relPath}`,
+        ).not.toMatch(re);
+      }
+    }
+  });
+
+  it("contains no boilerplate footer clutter or non-numeric stat placeholders", () => {
+    const files = readUserFacingFiles();
+    for (const { relPath, content } of files) {
+      const cleaned = stripCodeComments(content);
+      expect(cleaned, `Footer boilerplate leaked into ${relPath}`).not.toMatch(
+        /StepCOVNet Contributors/i,
+      );
+      expect(
+        cleaned,
+        `Analytics boilerplate leaked into ${relPath}`,
+      ).not.toMatch(/Cookie-less Analytics/i);
+    }
+
+    const benchmarkSrc = fs.readFileSync(
+      path.join(WEB_SRC, "components", "BenchmarkCharts.tsx"),
+      "utf-8",
+    );
+    expect(
+      benchmarkSrc,
+      "BenchmarkCharts stat column should contain real numbers, not non-numeric labels like 'Auto'",
+    ).not.toMatch(/value:\s*"Auto"/);
+    expect(
+      benchmarkSrc,
+      "BenchmarkCharts should highlight research outcomes, not dataset-split bookkeeping like 'Held-out charts evaluated'",
+    ).not.toMatch(/Held-out charts evaluated/i);
+  });
+
+  it("contains no em-dashes, synthetic container dates, or repetitive 5-difficulties marketing copy", () => {
+    const files = readUserFacingFiles();
+    for (const { relPath, content } of files) {
+      const cleaned = stripCodeComments(content);
+      expect(cleaned, `Em-dash found in ${relPath}`).not.toContain("—");
+      expect(cleaned, `Synthetic future date found in ${relPath}`).not.toMatch(
+        /\bDecember\s+2026\b/i,
+      );
+      expect(
+        cleaned,
+        `Repetitive '5 difficulties' headline/jacket copy found in ${relPath}`,
+      ).not.toMatch(/\b5\s+(?:beat-synced,\s*playable\s*StepMania\s*)?difficulties\b/i);
+    }
+  });
+
+  it("keeps author name strictly scoped to the BibTeX citation block on /paper", () => {
+    const paperSource = fs.readFileSync(
+      path.join(WEB_SRC, "pages", "paper.astro"),
+      "utf-8",
+    );
+    expect(paperSource).toMatch(/author\s*=\s*\{Chimezie Iwuanyanwu\}/);
+    const withoutBibtexAuthor = paperSource.replace(
+      /author\s*=\s*\{Chimezie Iwuanyanwu\}/,
+      "",
+    );
+    expect(
+      withoutBibtexAuthor,
+      "Personal name leaked outside BibTeX author line in paper.astro",
+    ).not.toMatch(/Chimezie|Iwuanyanwu/i);
+
+    for (const { relPath, content } of readUserFacingFiles()) {
+      if (relPath === path.join("src", "pages", "paper.astro")) continue;
+      expect(content, `Personal name leaked into ${relPath}`).not.toMatch(
+        /Chimezie|Iwuanyanwu/i,
+      );
+    }
+  });
+
+  it("bans insider 'simfile' copy, quantization legends, and decorative 'Easiest' pills in user-facing UI files", () => {
+    // Match user-facing prose while ignoring internal TS identifiers like `const simfile:` or `simfile.charts`
+    const userFacingSimfileRe =
+      /(?<!\b(?:const|let|var)\s+)\bsimfiles?\b(?!\.[a-zA-Z_$]|\s*[:=])/i;
+    const easiestPillRe = />\s*Easiest\s*</;
+    const quantLegendRe = />\s*(?:4th|8th|12th|16th)\s*</;
+
+    const files = readUserFacingFiles();
+    for (const { relPath, content } of files) {
+      const cleaned = stripCodeComments(content);
+      expect(
+        cleaned,
+        `Insider word "simfile" leaked into user-facing copy in ${relPath}`,
+      ).not.toMatch(userFacingSimfileRe);
+      expect(
+        cleaned,
+        `Decorative "Easiest" marketing pill leaked into ${relPath}`,
+      ).not.toMatch(easiestPillRe);
+      expect(
+        cleaned,
+        `Insider note-quantization legend (4th/8th/12th/16th) leaked into ${relPath}`,
+      ).not.toMatch(quantLegendRe);
+    }
+  });
+
+  it("defines canonical and Open Graph metadata in BaseLayout and unique descriptions on subpages", () => {
+    const layoutSrc = fs.readFileSync(
+      path.join(WEB_SRC, "layouts", "BaseLayout.astro"),
+      "utf-8",
+    );
+    expect(layoutSrc, "BaseLayout.astro must define a canonical link").toMatch(
+      /<link\b[^>]*\brel=["']canonical["']/,
+    );
+    expect(layoutSrc, "BaseLayout.astro must define og:title").toMatch(
+      /\bproperty=["']og:title["']/,
+    );
+    expect(layoutSrc, "BaseLayout.astro must define og:description").toMatch(
+      /\bproperty=["']og:description["']/,
+    );
+
+    const extractDescription = (pageFile: string): string => {
+      const src = fs.readFileSync(path.join(WEB_SRC, "pages", pageFile), "utf-8");
+      const match = src.match(
+        /<BaseLayout\b[\s\S]*?\bdescription=["']([^"']+)["']/,
+      );
+      expect(
+        match,
+        `${pageFile} must pass a non-empty description prop to <BaseLayout>`,
+      ).not.toBeNull();
+      return match![1].trim();
+    };
+
+    const paperDesc = extractDescription("paper.astro");
+    const downloadDesc = extractDescription("download.astro");
+    expect(paperDesc.length).toBeGreaterThan(20);
+    expect(downloadDesc.length).toBeGreaterThan(20);
+    expect(
+      paperDesc,
+      "paper.astro and download.astro must pass distinct description props",
+    ).not.toBe(downloadDesc);
+  });
+
+  it('ensures every target="_blank" anchor includes rel="noopener noreferrer"', () => {
+    const dirs = ["pages", "components", "layouts"];
+    const blankAnchorRe = /<a\b[^>]*\btarget=["']_blank["'][^>]*>/g;
+    const relAttrRe = /\brel=["']([^"']+)["']/;
+
+    for (const sub of dirs) {
+      const dir = path.join(WEB_SRC, sub);
+      for (const entry of fs.readdirSync(dir)) {
+        if (!/\.(astro|tsx|ts)$/.test(entry)) continue;
+        const relPath = path.join("src", sub, entry);
+        const cleaned = stripCodeComments(
+          fs.readFileSync(path.join(dir, entry), "utf-8"),
+        );
+        const matches = cleaned.match(blankAnchorRe) ?? [];
+        for (const tag of matches) {
+          const relMatch = tag.match(relAttrRe);
+          expect(
+            relMatch,
+            `Anchor with target="_blank" is missing rel attribute in ${relPath}: ${tag}`,
+          ).not.toBeNull();
+          const tokens = new Set(relMatch![1].trim().split(/\s+/));
+          expect(
+            tokens.has("noopener") && tokens.has("noreferrer"),
+            `Anchor with target="_blank" must include both noopener and noreferrer in ${relPath}: ${tag}`,
+          ).toBe(true);
+        }
+      }
+    }
+  });
+});

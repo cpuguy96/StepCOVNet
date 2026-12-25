@@ -1,0 +1,69 @@
+name: Web Checks
+
+on:
+  push:
+    branches: [ master ]
+    paths:
+      - "web/**"
+      - "configs/generation/**"
+      - "paper/figures/**"
+      - "paper/main.pdf"
+      - "paper/main_public.pdf"
+      - "resources/architecture.svg"
+      - "resources/favicon.svg"
+      - "resources/icon.png"
+      - "resources/icon.ico"
+      - "resources/apple-touch-icon.png"
+      - "resources/og-image.png"
+      - ".github/workflows/web-check.yml"
+  pull_request:
+    branches: [ master ]
+    paths:
+      - "web/**"
+      - "configs/generation/**"
+      - "paper/figures/**"
+      - "paper/main.pdf"
+      - "paper/main_public.pdf"
+      - "resources/architecture.svg"
+      - "resources/favicon.svg"
+      - "resources/icon.png"
+      - "resources/icon.ico"
+      - "resources/apple-touch-icon.png"
+      - "resources/og-image.png"
+      - ".github/workflows/web-check.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  web-build-and-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22.23.4"
+          cache: "npm"
+          cache-dependency-path: web/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Sync repo assets & typecheck (astro check)
+        run: npm run check
+
+      - name: Run unit tests (vitest)
+        run: npm test
+
+      - name: Build static site
+        run: npm run build

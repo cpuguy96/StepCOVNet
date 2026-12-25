@@ -1,0 +1,677 @@
+import { useEffect, useRef, useState } from "react";
+import { base64ToUint8Array, buildStepManiaZip } from "./SmPackager";
+
+export interface GeneratedChartResult {
+  title: string;
+  smText: string;
+  audioUrl: string;
+  audioFilename: string;
+  audioBlob: Blob;
+  bpm: number;
+  bannerData?: Uint8Array | null;
+  backgroundData?: Uint8Array | null;
+  jacketData?: Uint8Array | null;
+  jacketFilename?: string;
+}
+
+export interface LiveGeneratorProps {
+  disabled?: boolean;
+  onGenerated: (
+    result: GeneratedChartResult,
+    options?: { startPlay?: boolean },
+  ) => void;
+  onStatusToast?: (msg: string) => void;
+}
+
+const MAX_BYTES = 25 * 1024 * 1024;
+const MAX_DURATION_SEC = 360;
+const MAX_POLL_ATTEMPTS = 90;
+const MAX_TRANSIENT_POLL_ERRORS = 3;
+const ALLOWED_EXT_RE = /\.(mp3|wav|ogg|flac|m4a)$/i;
+const TURNSTILE_SITE_KEY =
+  (import.meta.env.PUBLIC_TURNSTILE_SITE_KEY as string | undefined)?.trim() ||
+  "";
+
+declare global {
+  interface Window {
+    turnstile?: {
+      render: (
+        container: HTMLElement,
+        options: {
+          sitekey: string;
+          size?: "invisible" | "compact" | "normal";
+          callback?: (token: string) => void;
+          "error-callback"?: () => void;
+          "expired-callback"?: () => void;
+        },
+      ) => string;
+      execute: (widgetId: string) => void;
+      reset: (widgetId: string) => void;
+      remove: (widgetId: string) => void;
+    };
+  }
+}
+
+type StageStatus = "idle" | "queued" | "running" | "done" | "error";
+
+const STAGE_LABELS = [
+  "1. Tempo & Beats",
+  "2. Step Timing",
+  "3. 4-Panel Footwork",
+  "4. Ready to Play",
+] as const;
+
+async function probeAudioDuration(file: File): Promise<number> {
+  return new Promise((resolve) => {
+    const url = URL.createObjectURL(file);
+    const audio = new Audio();
+    const cleanup = () => URL.revokeObjectURL(url);
+    audio.onloadedmetadata = () => {
+      const dur = Number.isFinite(audio.duration) ? audio.duration : 0;
+      cleanup();
+      resolve(dur);
+    };
+    audio.onerror = () => {
+      cleanup();
+      resolve(0);
+    };
+    audio.src = url;
+  });
+}
+
+function loadTurnstileScript(): Promise<void> {
+  if (typeof window === "undefined" || window.turnstile) {
+    return Promise.resolve();
+  }
+  return new Promise((resolve, reject) => {
+    const existing = document.querySelector<HTMLScriptElement>(
+      'script[data-stepcovnet-turnstile="1"]',
+    );
+    if (existing) {
+      existing.addEventListener("load", () => resolve(), { once: true });
+      existing.addEventListener(
+        "error",
+        () => reject(new Error("Turnstile load failed")),
+        { once: true },
+      );
+      return;
+    }
+    const script = document.createElement("script");
+    script.src =
+      "https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit";
+    script.async = true;
+    script.defer = true;
+    script.dataset.stepcovnetTurnstile = "1";
+    script.onload = () => resolve();
+    script.onerror = () => {
+      script.remove();
+      reject(new Error("Turnstile load failed"));
+    };
+    document.head.appendChild(script);
+  });
+}
+
+export default function LiveGenerator({
+  disabled = false,
+  onGenerated,
+  onStatusToast,
+}: LiveGeneratorProps) {
+  const [dragActive, setDragActive] = useState(false);
+  const [selectedFile, setSelectedFile] = useState<File | null>(null);
+  const [stages, setStages] = useState<StageStatus[]>([
+    "idle",
+    "idle",
+    "idle",
+    "idle",
+  ]);
+  const [statusLabel, setStatusLabel] = useState("Ready");
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [readyResult, setReadyResult] = useState<GeneratedChartResult | null>(
+    null,
+  );
+  const inputRef = useRef<HTMLInputElement | null>(null);
+  const turnstileRef = useRef<HTMLDivElement | null>(null);
+  const abortRef = useRef<AbortController | null>(null);
+
+  // Abort active polling on unmount
+  useEffect(() => {
+    return () => {
+      abortRef.current?.abort();
+    };
+  }, []);
+
+  const notifyComingSoon = () => {
+    onStatusToast?.(
+      "Online upload is coming soon. Use the free offline app or Google Colab.",
+    );
+  };
+
+  if (disabled) {
+    return (
+      <div className="space-y-4">
+        <div
+          role="button"
+          tabIndex={0}
+          aria-disabled="true"
+          onClick={notifyComingSoon}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" || e.key === " ") {
+              e.preventDefault();
+              notifyComingSoon();
+            }
+          }}
+          onDragOver={(e) => e.preventDefault()}
+          onDrop={(e) => {
+            e.preventDefault();
+            notifyComingSoon();
+          }}
+          className="rounded-2xl border border-dashed border-white/[0.12] bg-[#06080C]/80 p-6 text-center cursor-not-allowed select-none"
+        >
+          <div className="inline-flex items-center px-2.5 py-0.5 mb-3 rounded-md bg-white/[0.04] border border-white/[0.09] text-xs sc-mono font-medium text-[#CBD5E1]">
+            Coming Soon
+          </div>
+          <div className="w-11 h-11 mx-auto mb-3 rounded-xl bg-white/[0.04] border border-white/[0.09] flex items-center justify-center text-[#94A3B8]">
+            <svg
+              width="20"
+              height="20"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
+              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+              <polyline points="17 8 12 3 7 8" />
+              <line x1="12" y1="3" x2="12" y2="15" />
+            </svg>
+          </div>
+          <div className="text-sm font-semibold text-[#E2E8F0]">
+            Online song upload is coming soon
+          </div>
+          <div className="text-sm text-[#94A3B8] mt-1">
+            Direct browser generation is not live yet.
+          </div>
+          <span className="mt-4 inline-block px-4 py-2 rounded-xl bg-white/[0.03] border border-white/[0.09] text-[#94A3B8] text-xs font-medium">
+            Choose Audio File
+          </span>
+        </div>
+
+        <div className="rounded-xl bg-[#06080C]/90 border border-white/[0.09] p-4 space-y-3">
+          <div className="text-sm font-semibold text-[#F8FAFC]">
+            Chart your own songs right now
+          </div>
+          <div className="flex flex-wrap gap-2 text-xs sm:text-sm">
+            <a
+              href="https://colab.research.google.com/github/cpuguy96/StepCOVNet/blob/master/notebooks/generate_charts_colab.ipynb"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="btn-accent px-3.5 py-2 rounded-lg font-semibold"
+            >
+              Open in Google Colab
+            </a>
+            <a
+              href="/download"
+              className="px-3.5 py-2 rounded-lg bg-white/[0.04] border border-white/[0.1] text-[#E2E8F0] hover:bg-white/[0.08] hover:border-white/20 font-medium transition"
+            >
+              Install CLI
+            </a>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  const obtainTurnstileToken = async (): Promise<string> => {
+    if (!TURNSTILE_SITE_KEY || !turnstileRef.current) return "";
+    await loadTurnstileScript();
+    if (!window.turnstile || !turnstileRef.current) return "";
+
+    return new Promise((resolve, reject) => {
+      const container = turnstileRef.current!;
+      const widgetId = window.turnstile!.render(container, {
+        sitekey: TURNSTILE_SITE_KEY,
+        size: "invisible",
+        callback: (token: string) => {
+          window.turnstile?.remove(widgetId);
+          resolve(token);
+        },
+        "error-callback": () => {
+          window.turnstile?.remove(widgetId);
+          reject(new Error("Bot verification failed. Please retry."));
+        },
+        "expired-callback": () => {
+          window.turnstile?.remove(widgetId);
+          reject(new Error("Verification expired. Please try again."));
+        },
+      });
+      window.turnstile!.execute(widgetId);
+    });
+  };
+
+  const resetProgress = () => {
+    abortRef.current?.abort();
+    abortRef.current = null;
+    setBusy(false);
+    setStages(["idle", "idle", "idle", "idle"]);
+    setStatusLabel("Ready");
+    setErrorMsg(null);
+    setReadyResult(null);
+  };
+
+  const applyStageIndex = (activeIdx: number, allDone = false) => {
+    setStages(
+      STAGE_LABELS.map((_, idx) => {
+        if (allDone) return "done";
+        if (idx < activeIdx) return "done";
+        if (idx === activeIdx) return "running";
+        return "queued";
+      }),
+    );
+  };
+
+  const submitFile = async (file: File) => {
+    if (!ALLOWED_EXT_RE.test(file.name)) {
+      setErrorMsg("Please select an MP3, WAV, OGG, FLAC, or M4A audio file.");
+      return;
+    }
+    if (file.size > MAX_BYTES) {
+      setErrorMsg("Audio file exceeds the 25 MB upload limit.");
+      return;
+    }
+
+    abortRef.current?.abort();
+    setErrorMsg(null);
+    setReadyResult(null);
+
+    const controller = new AbortController();
+    abortRef.current = controller;
+
+    const dur = await probeAudioDuration(file);
+    if (controller.signal.aborted) return;
+    if (dur > MAX_DURATION_SEC) {
+      setSelectedFile(null);
+      setBusy(false);
+      setStages(["idle", "idle", "idle", "idle"]);
+      setStatusLabel("Ready");
+      setErrorMsg("Songs must be 6 minutes or shorter for online generation.");
+      return;
+    }
+
+    setSelectedFile(file);
+    setBusy(true);
+    setStatusLabel("Generating…");
+    applyStageIndex(0);
+
+    const cleanTitle = file.name.replace(/\.[^.]+$/, "");
+    const startedAt = performance.now();
+
+    try {
+      const turnstileToken = await obtainTurnstileToken();
+      if (controller.signal.aborted) return;
+
+      const headers: Record<string, string> = {
+        "Content-Type": file.type || "application/octet-stream",
+        "X-Audio-Filename": encodeURIComponent(file.name),
+        "X-Song-Title": encodeURIComponent(cleanTitle),
+      };
+      if (turnstileToken) {
+        headers["X-Turnstile-Token"] = turnstileToken;
+      }
+
+      const createRes = await fetch("/api/jobs", {
+        method: "POST",
+        headers,
+        body: file,
+        signal: controller.signal,
+      });
+
+      if (!createRes.ok) {
+        const body = (await createRes.json().catch(() => ({}))) as {
+          error?: string;
+          detail?: string;
+        };
+        const apiMessage = body.error || body.detail;
+        if (createRes.status === 429) {
+          throw new Error(
+            apiMessage ||
+              "Hourly online limit reached. Download the free offline app or use Google Colab for unlimited songs.",
+          );
+        }
+        if (createRes.status === 503 || createRes.status === 404) {
+          throw new Error(
+            apiMessage ||
+              "Online generator backend is not connected yet. Use Sample Tracks, the Windows App, or Google Colab.",
+          );
+        }
+        throw new Error(
+          apiMessage || `Upload rejected (${createRes.status}). Please retry.`,
+        );
+      }
+
+      const { job_id: jobId } = (await createRes.json()) as {
+        job_id?: string;
+      };
+      if (!jobId) {
+        throw new Error("Server did not return a job ID.");
+      }
+
+      let stageStep = 1;
+      let transientErrors = 0;
+      applyStageIndex(stageStep);
+
+      for (let attempt = 0; attempt < MAX_POLL_ATTEMPTS; attempt++) {
+        if (controller.signal.aborted) return;
+        await new Promise((r) => setTimeout(r, 2000));
+        if (controller.signal.aborted) return;
+
+        let pollRes: Response;
+        try {
+          pollRes = await fetch(`/api/jobs/${encodeURIComponent(jobId)}`, {
+            signal: controller.signal,
+          });
+        } catch (netErr) {
+          if (controller.signal.aborted) return;
+          transientErrors += 1;
+          if (transientErrors >= MAX_TRANSIENT_POLL_ERRORS) {
+            throw netErr instanceof Error
+              ? netErr
+              : new Error("Lost connection while checking chart status.");
+          }
+          continue;
+        }
+
+        if (!pollRes.ok) {
+          if (
+            pollRes.status >= 500 &&
+            transientErrors < MAX_TRANSIENT_POLL_ERRORS
+          ) {
+            transientErrors += 1;
+            continue;
+          }
+          const body = (await pollRes.json().catch(() => ({}))) as {
+            error?: string;
+            detail?: string;
+          };
+          throw new Error(
+            body.error ||
+              body.detail ||
+              `Status check failed (${pollRes.status}).`,
+          );
+        }
+
+        transientErrors = 0;
+        const poll = (await pollRes.json()) as {
+          status: "queued" | "running" | "completed" | "failed";
+          stage?: number;
+          error?: string;
+          sm_text?: string;
+          title?: string;
+          bpm?: number;
+          banner_b64?: string | null;
+          background_b64?: string | null;
+          jacket_b64?: string | null;
+          jacket_filename?: string | null;
+        };
+        if (controller.signal.aborted) return;
+
+        if (poll.status === "failed") {
+          throw new Error(poll.error || "Chart generation failed.");
+        }
+        if (poll.status === "completed" && poll.sm_text) {
+          applyStageIndex(3, true);
+          const elapsed = ((performance.now() - startedAt) / 1000).toFixed(1);
+          setStatusLabel(`Complete · ${elapsed}s`);
+          const objectUrl = URL.createObjectURL(file);
+          const result: GeneratedChartResult = {
+            title: poll.title || cleanTitle,
+            smText: poll.sm_text,
+            audioUrl: objectUrl,
+            audioFilename: file.name,
+            audioBlob: file,
+            bpm: poll.bpm ?? 128,
+            bannerData: poll.banner_b64
+              ? base64ToUint8Array(poll.banner_b64)
+              : null,
+            backgroundData: poll.background_b64
+              ? base64ToUint8Array(poll.background_b64)
+              : null,
+            jacketData: poll.jacket_b64
+              ? base64ToUint8Array(poll.jacket_b64)
+              : null,
+            jacketFilename: poll.jacket_filename || undefined,
+          };
+          setErrorMsg(null);
+          setReadyResult(result);
+          setBusy(false);
+          onStatusToast?.("Your song is ready. Press ▶ Start!");
+          onGenerated(result, { startPlay: true });
+          return;
+        }
+        stageStep = Math.min(2, poll.stage ?? stageStep + 1);
+        applyStageIndex(stageStep);
+      }
+
+      throw new Error(
+        "Generation timed out after 3 minutes. Please try again or use the offline app.",
+      );
+    } catch (err) {
+      if (controller.signal.aborted) return;
+      setBusy(false);
+      setStatusLabel("Unavailable");
+      setStages(["idle", "idle", "idle", "idle"]);
+      setErrorMsg(
+        err instanceof Error ? err.message : "Could not generate chart.",
+      );
+    }
+  };
+
+  const handlePlayHandOff = () => {
+    if (!readyResult) return;
+    onGenerated(readyResult, { startPlay: true });
+  };
+
+  const handleDirectDownload = async () => {
+    if (!readyResult) return;
+    try {
+      const { zipBlob, zipFilename } = await buildStepManiaZip({
+        title: readyResult.title,
+        smText: readyResult.smText,
+        audioData: readyResult.audioBlob,
+        audioFilename: readyResult.audioFilename,
+        bannerData: readyResult.bannerData,
+        backgroundData: readyResult.backgroundData,
+        jacketData: readyResult.jacketData,
+        jacketFilename: readyResult.jacketFilename,
+      });
+      const url = URL.createObjectURL(zipBlob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = zipFilename;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+      onStatusToast?.(`Downloaded ${zipFilename}`);
+    } catch (err) {
+      onStatusToast?.(
+        err instanceof Error ? err.message : "Could not package song folder.",
+      );
+    }
+  };
+
+  return (
+    <div className="space-y-4">
+      <div ref={turnstileRef} className="hidden" aria-hidden="true" />
+
+      {/* Drag & Drop Zone */}
+      <div
+        role="button"
+        tabIndex={0}
+        onClick={() => inputRef.current?.click()}
+        onKeyDown={(e) => {
+          if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
+            inputRef.current?.click();
+          }
+        }}
+        onDragOver={(e) => {
+          e.preventDefault();
+          setDragActive(true);
+        }}
+        onDragLeave={() => setDragActive(false)}
+        onDrop={(e) => {
+          e.preventDefault();
+          setDragActive(false);
+          const file = e.dataTransfer.files?.[0];
+          if (file) void submitFile(file);
+        }}
+        className={`rounded-2xl border border-dashed p-6 text-center transition cursor-pointer ${
+          dragActive
+            ? "border-[#38BDF8] bg-[#38BDF8]/10"
+            : "border-white/[0.14] bg-[#06080C]/85 hover:border-[#38BDF8]"
+        }`}
+      >
+        <input
+          ref={inputRef}
+          type="file"
+          accept=".mp3,.wav,.ogg,.flac,.m4a,audio/*"
+          className="hidden"
+          onChange={(e) => {
+            const f = e.target.files?.[0];
+            if (f) void submitFile(f);
+            e.target.value = "";
+          }}
+        />
+        <div className="w-11 h-11 mx-auto mb-3 rounded-xl bg-white/[0.04] border border-white/[0.09] flex items-center justify-center text-[#38BDF8]">
+          <svg
+            width="20"
+            height="20"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            aria-hidden="true"
+          >
+            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+            <polyline points="17 8 12 3 7 8" />
+            <line x1="12" y1="3" x2="12" y2="15" />
+          </svg>
+        </div>
+        <div className="text-sm font-semibold text-[#F8FAFC]">
+          Drop your song here
+        </div>
+        <div className="text-sm text-[#94A3B8] mt-1">
+          MP3, WAV, OGG, or FLAC, up to 6 minutes. Audio deleted immediately.
+        </div>
+        <span className="mt-4 inline-block btn-accent px-4 py-2 rounded-xl text-xs font-semibold">
+          Choose Audio File
+        </span>
+      </div>
+
+      {/* Progress Pipeline */}
+      <div className="rounded-xl bg-[#06080C]/90 border border-white/[0.09] p-4 space-y-3">
+        <div className="flex items-center justify-between text-xs">
+          <span className="font-semibold text-[#F8FAFC] truncate pr-2">
+            {selectedFile ? selectedFile.name : "Upload a song to begin"}
+          </span>
+          <span
+            className={`sc-mono shrink-0 ${
+              readyResult
+                ? "text-[#10B981] font-semibold"
+                : busy
+                  ? "text-[#3B82F6]"
+                  : "text-[#94A3B8]"
+            }`}
+          >
+            {statusLabel}
+          </span>
+        </div>
+
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
+          {STAGE_LABELS.map((label, idx) => {
+            const st = stages[idx];
+            const stateText =
+              st === "done"
+                ? "✓ Done"
+                : st === "running"
+                  ? "Running…"
+                  : st === "queued"
+                    ? "Queued"
+                    : "Waiting";
+            const stateClass =
+              st === "done"
+                ? "text-[#10B981] font-semibold"
+                : st === "running"
+                  ? "text-[#3B82F6] font-semibold"
+                  : "text-[#94A3B8]";
+            return (
+              <div
+                key={label}
+                className="p-2.5 rounded-lg bg-white/[0.03] border border-white/[0.08]"
+              >
+                <div className="text-[#94A3B8] text-xs">{label}</div>
+                <div className={`sc-mono mt-1 ${stateClass}`}>{stateText}</div>
+              </div>
+            );
+          })}
+        </div>
+
+        {busy && (
+          <div className="flex items-center justify-between text-xs text-[#94A3B8] pt-1">
+            <span>Usually ready in seconds</span>
+            <button
+              type="button"
+              onClick={resetProgress}
+              className="text-[#F8FAFC] hover:text-[#38BDF8] underline cursor-pointer"
+            >
+              Cancel
+            </button>
+          </div>
+        )}
+
+        {errorMsg && (
+          <div className="rounded-lg bg-[#FF3B5C]/10 border border-[#FF3B5C]/40 p-3 text-xs text-[#F8FAFC] space-y-2">
+            <div>{errorMsg}</div>
+            <div className="flex flex-wrap gap-2">
+              <a
+                href="/download"
+                className="px-3 py-1.5 rounded-lg sc-card-elev text-[#F8FAFC] hover:border-[#3B82F6] font-medium"
+              >
+                Download Offline App
+              </a>
+            </div>
+          </div>
+        )}
+
+        {readyResult && (
+          <div className="pt-2 border-t border-white/[0.08] flex flex-wrap items-center justify-between gap-2 text-xs">
+            <span className="text-[#10B981] font-medium">
+              Chart ready · audio deleted from server
+            </span>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={handlePlayHandOff}
+                className="btn-accent px-3.5 py-2 rounded-lg font-semibold cursor-pointer"
+              >
+                Play Your Song
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleDirectDownload()}
+                className="px-3.5 py-2 rounded-lg sc-card-elev text-[#F8FAFC] hover:border-[#38BDF8] font-semibold cursor-pointer"
+              >
+                Download for StepMania
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}

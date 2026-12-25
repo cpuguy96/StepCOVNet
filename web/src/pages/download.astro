@@ -1,0 +1,256 @@
+---
+import BaseLayout from "../layouts/BaseLayout.astro";
+
+const cliCommands = [
+  "git clone https://github.com/cpuguy96/StepCOVNet.git",
+  "cd StepCOVNet && pip install .",
+  "stepcovnet-generate --audio_path song.mp3 --output_dir out --all_difficulties",
+];
+
+const cliSnippet = cliCommands.join("\n");
+const releasesPageUrl = "https://github.com/cpuguy96/StepCOVNet/releases";
+const desktopReleaseBaseUrl = (
+  import.meta.env.PUBLIC_DESKTOP_RELEASE_BASE_URL ?? ""
+)
+  .trim()
+  .replace(/\/+$/, "");
+const legacyWindowsReleaseUrl = (
+  import.meta.env.PUBLIC_WINDOWS_RELEASE_URL ?? ""
+).trim();
+const windowsReleaseUrl = desktopReleaseBaseUrl
+  ? `${desktopReleaseBaseUrl}/StepCOVNet-Portable-windows-x64.zip`
+  : legacyWindowsReleaseUrl;
+const macosReleaseUrl = desktopReleaseBaseUrl
+  ? `${desktopReleaseBaseUrl}/StepCOVNet-Portable-macos-arm64.zip`
+  : "";
+const linuxReleaseUrl = desktopReleaseBaseUrl
+  ? `${desktopReleaseBaseUrl}/StepCOVNet-Portable-linux-x64.zip`
+  : "";
+const hasDirectDesktopDownloads = Boolean(windowsReleaseUrl);
+---
+
+<BaseLayout
+  title="Download | StepCOVNet"
+  description="Run StepCOVNet free in Google Colab, download the portable desktop app for Windows, macOS, and Linux, or install the open-source CLI."
+  activeNav="download"
+>
+  <div class="max-w-4xl mx-auto space-y-10">
+    <!-- Header -->
+    <section class="space-y-3 pt-2">
+      <h1 class="sc-display text-3xl sm:text-[42px] font-bold tracking-[-0.035em] leading-[1.08] text-[#F8FAFC] text-balance">
+        Get StepCOVNet
+      </h1>
+      <p class="text-[15px] sm:text-base text-[#94A3B8] max-w-xl leading-relaxed">
+        Generate unlimited dance-pad charts on a free cloud GPU in Google Colab, or install the open-source CLI locally on Linux, macOS, and Windows.
+      </p>
+    </section>
+
+    <!-- Primary Working Options: Cloud GPU & Command Line -->
+    <section class="grid grid-cols-1 md:grid-cols-12 gap-5 items-stretch">
+      <!-- Google Colab (5 cols, primary flagship action) -->
+      <div class="md:col-span-5 sc-instrument rounded-2xl p-6 flex flex-col justify-between gap-6">
+        <div class="space-y-3">
+          <div class="flex items-center gap-2.5">
+            <span class="w-8 h-8 rounded-lg bg-white/[0.04] border border-white/[0.1] flex items-center justify-center shrink-0">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#E2E8F0" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M18 10h-1.26A8 8 0 1 0 9 20h9a5 5 0 0 0 0-10z" />
+              </svg>
+            </span>
+            <h2 class="sc-display text-lg font-bold tracking-[-0.015em] text-[#F8FAFC]">
+              Google Colab
+            </h2>
+          </div>
+          <p class="text-sm text-[#94A3B8] leading-relaxed">
+            Upload any song in your browser and generate a downloadable StepMania pack on a free cloud GPU with zero local setup.
+          </p>
+          <ul class="space-y-1.5 text-xs sm:text-sm text-[#CBD5E1] pt-1">
+            <li class="flex items-center gap-2">
+              <span class="w-1.5 h-1.5 rounded-full bg-[#38BDF8] shrink-0" aria-hidden="true"></span>
+              <span>No Python or GPU needed locally</span>
+            </li>
+            <li class="flex items-center gap-2">
+              <span class="w-1.5 h-1.5 rounded-full bg-[#38BDF8] shrink-0" aria-hidden="true"></span>
+              <span>Exports full song folder ZIP</span>
+            </li>
+          </ul>
+        </div>
+        <a
+          href="https://colab.research.google.com/github/cpuguy96/StepCOVNet/blob/master/notebooks/generate_charts_colab.ipynb"
+          target="_blank"
+          rel="noopener noreferrer"
+          class="btn-accent block w-full text-center py-3 sm:py-2.5 rounded-xl text-sm font-semibold"
+        >
+          Open in Google Colab
+        </a>
+      </div>
+
+      <!-- Command Line (7 cols, cross-platform terminal card) -->
+      <div class="md:col-span-7 sc-card rounded-2xl overflow-hidden flex flex-col justify-between">
+        <div class="px-5 py-3.5 border-b border-white/[0.07] bg-white/[0.02] flex items-center justify-between gap-3">
+          <div class="flex items-center gap-2.5 min-w-0">
+            <span class="w-8 h-8 rounded-lg bg-white/[0.04] border border-white/[0.1] flex items-center justify-center shrink-0">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#E2E8F0" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <polyline points="4 17 10 11 4 5" />
+                <line x1="12" y1="19" x2="20" y2="19" />
+              </svg>
+            </span>
+            <div class="min-w-0">
+              <h2 class="sc-display text-lg font-bold tracking-[-0.015em] text-[#F8FAFC] leading-tight">
+                Command Line
+              </h2>
+              <p class="text-xs text-[#94A3B8] truncate">
+                Python 3.13+ on Linux, macOS &amp; Windows
+              </p>
+            </div>
+          </div>
+          <button
+            id="copy-cli-btn"
+            type="button"
+            class="w-20 min-h-[40px] sm:min-h-0 text-center whitespace-nowrap px-3 py-2 sm:py-1.5 rounded-lg bg-white/[0.05] border border-white/[0.1] text-xs font-medium text-[#E2E8F0] hover:bg-white/[0.1] hover:border-white/25 transition cursor-pointer shrink-0"
+          >
+            Copy
+          </button>
+        </div>
+        <div
+          id="cli-block"
+          data-copy={cliSnippet}
+          class="p-5 flex-1 flex flex-col justify-center bg-[#080B13] overflow-x-auto"
+        >
+          <div class="sc-mono text-xs sm:text-[13px] text-[#CBD5E1] leading-relaxed space-y-2">
+            {cliCommands.map((cmd) => (
+              <div class="flex gap-2.5">
+                <span class="select-none text-[#94A3B8] shrink-0" aria-hidden="true">$</span>
+                <code class="whitespace-pre-wrap break-words text-[#CBD5E1]">{cmd}</code>
+              </div>
+            ))}
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Portable Desktop App (direct zip buttons activate when PUBLIC_DESKTOP_RELEASE_BASE_URL or PUBLIC_WINDOWS_RELEASE_URL is set) -->
+    <section>
+      <div class="sc-card rounded-2xl p-6 flex flex-col lg:flex-row lg:items-center justify-between gap-6">
+        <div class="space-y-2.5 max-w-xl">
+          <div class="flex items-center gap-3">
+            <span class="w-8 h-8 rounded-lg bg-white/[0.04] border border-white/[0.1] flex items-center justify-center shrink-0">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#CBD5E1" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <rect x="2" y="3" width="20" height="14" rx="2" />
+                <line x1="8" y1="21" x2="16" y2="21" />
+                <line x1="12" y1="17" x2="12" y2="21" />
+              </svg>
+            </span>
+            <h2 class="sc-display text-lg font-bold tracking-[-0.015em] text-[#F8FAFC]">
+              Portable Desktop App
+            </h2>
+          </div>
+          <p class="text-sm text-[#94A3B8] leading-relaxed">
+            Self-contained desktop folder for Windows, macOS (Apple Silicon), and Linux. First launch installs an isolated local runtime with automatic NVIDIA CUDA or Apple Silicon GPU acceleration and runs offline afterwards.
+          </p>
+          <ul class="flex flex-wrap items-center gap-x-3 gap-y-1.5 pt-0.5 text-xs sm:text-sm text-[#CBD5E1]">
+            <li>Windows, macOS, and Linux</li>
+            <li class="sm:border-l sm:border-white/[0.12] sm:pl-3">
+              Automatic GPU setup
+            </li>
+            <li class="sm:border-l sm:border-white/[0.12] sm:pl-3">
+              Unlimited offline songs
+            </li>
+          </ul>
+        </div>
+
+        <div class="shrink-0 flex flex-col items-stretch sm:items-end gap-2.5">
+          {hasDirectDesktopDownloads ? (
+            <>
+              <div class="flex flex-wrap items-center gap-2.5">
+                <a
+                  href={windowsReleaseUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  class="btn-accent px-5 py-2.5 rounded-xl text-sm font-semibold inline-flex items-center justify-center gap-2 w-full sm:w-auto"
+                >
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                    <polyline points="7 10 12 15 17 10" />
+                    <line x1="12" y1="15" x2="12" y2="3" />
+                  </svg>
+                  <span>Windows</span>
+                </a>
+                {macosReleaseUrl && (
+                  <a
+                    href={macosReleaseUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    class="px-4 py-2.5 rounded-xl bg-white/[0.05] border border-white/[0.12] hover:bg-white/[0.1] hover:border-white/25 transition text-sm font-medium text-[#F8FAFC] inline-flex items-center justify-center w-full sm:w-auto"
+                  >
+                    macOS (Apple Silicon)
+                  </a>
+                )}
+                {linuxReleaseUrl && (
+                  <a
+                    href={linuxReleaseUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    class="px-4 py-2.5 rounded-xl bg-white/[0.05] border border-white/[0.12] hover:bg-white/[0.1] hover:border-white/25 transition text-sm font-medium text-[#F8FAFC] inline-flex items-center justify-center w-full sm:w-auto"
+                  >
+                    Linux
+                  </a>
+                )}
+              </div>
+              <a
+                href={releasesPageUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                class="text-xs text-[#94A3B8] hover:text-[#F8FAFC] transition"
+              >
+                Nightly builds and checksums on GitHub Releases
+              </a>
+            </>
+          ) : (
+            <a
+              href={releasesPageUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              class="btn-accent px-6 py-3 rounded-xl text-sm font-semibold inline-flex items-center justify-center gap-2 w-full sm:w-auto"
+            >
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                <polyline points="7 10 12 15 17 10" />
+                <line x1="12" y1="15" x2="12" y2="3" />
+              </svg>
+              <span>Download from GitHub Releases</span>
+            </a>
+          )}
+        </div>
+      </div>
+    </section>
+
+    <!-- Where Generated Charts Go -->
+    <section class="border-t border-white/[0.08] pt-6 text-sm text-[#94A3B8] leading-relaxed">
+      <p>
+        Copy any generated song folder into your{" "}
+        <span class="sc-mono text-[#F1F5F9]">Songs/</span> directory in{" "}
+        <span class="text-[#F1F5F9] font-medium">StepMania 5</span>,{" "}
+        <span class="text-[#F1F5F9] font-medium">ITGmania</span>, or{" "}
+        <span class="text-[#F1F5F9] font-medium">Project OutFox</span>.
+      </p>
+    </section>
+  </div>
+
+  <script>
+    import { copyTextWithFallback } from "../lib/clipboard";
+
+    const btn = document.getElementById("copy-cli-btn");
+    const block = document.getElementById("cli-block");
+    let copyTimer: number | undefined;
+    btn?.addEventListener("click", async () => {
+      const ok = await copyTextWithFallback(block?.dataset.copy ?? "");
+      if (btn) {
+        window.clearTimeout(copyTimer);
+        btn.textContent = ok ? "Copied" : "Failed";
+        copyTimer = window.setTimeout(() => {
+          btn.textContent = "Copy";
+        }, 2000);
+      }
+    });
+  </script>
+</BaseLayout>

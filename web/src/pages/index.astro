@@ -1,0 +1,166 @@
+---
+import fs from "node:fs";
+import path from "node:path";
+import BaseLayout from "../layouts/BaseLayout.astro";
+import StudioWidget, { type SampleTrackMeta } from "../components/StudioWidget";
+
+const samplesDir = path.resolve(process.cwd(), "public", "samples");
+const samples: SampleTrackMeta[] = JSON.parse(
+  fs.readFileSync(path.join(samplesDir, "credits.json"), "utf-8"),
+);
+
+const initialSmBySample: Record<string, string> = {};
+for (const sample of samples) {
+  initialSmBySample[sample.id] = fs.readFileSync(
+    path.join(samplesDir, `${sample.id}.sm`),
+    "utf-8",
+  );
+}
+
+const uploadEnabled = import.meta.env.PUBLIC_UPLOAD_ENABLED === "true";
+---
+
+<BaseLayout title="StepCOVNet | Play any song on your dance pad in seconds" activeNav="home">
+  <!-- Mobile: Hero -> Studio -> Editorial Specs; Desktop: Left (Hero + Specs) | Right (Focal Studio Instrument) -->
+  <section class="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-10 items-start">
+    <!-- Hero Block -->
+    <div class="lg:col-span-5 lg:row-start-1 space-y-6 pt-2">
+      <div class="space-y-4">
+        <h1 class="sc-display text-[clamp(2rem,4vw,3.15rem)] font-bold tracking-[-0.04em] leading-[1.04] text-[#F8FAFC] text-balance">
+          Play any song on your dance pad in seconds.
+        </h1>
+        <p class="text-[15px] sm:text-base text-[#94A3B8] leading-relaxed max-w-md">
+          Turn any audio track into a beat-synced, playable StepMania chart built for real footwork.
+        </p>
+      </div>
+
+      <div class="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-3 text-sm">
+        {uploadEnabled ? (
+          <>
+            <button
+              id="hero-upload-btn"
+              type="button"
+              class="btn-accent px-5 py-3 sm:py-2.5 rounded-xl font-semibold text-center cursor-pointer"
+            >
+              Upload a Song
+            </button>
+            <a
+              href="/download"
+              class="px-5 py-3 sm:py-2.5 rounded-xl bg-white/[0.04] border border-white/[0.12] text-[#E2E8F0] hover:bg-white/[0.08] hover:border-white/25 font-medium text-center transition"
+            >
+              Get StepCOVNet
+            </a>
+          </>
+        ) : (
+          <>
+            <a
+              href="/download"
+              class="btn-accent px-5 py-3 sm:py-2.5 rounded-xl font-semibold text-center"
+            >
+              Get StepCOVNet
+            </a>
+            <button
+              id="hero-upload-btn"
+              type="button"
+              aria-label="Upload a Song (Coming soon)"
+              title="Online upload is coming soon"
+              class="px-4 sm:px-5 py-3 sm:py-2.5 rounded-xl bg-white/[0.03] border border-white/[0.1] text-[#94A3B8] hover:border-white/[0.18] hover:text-[#CBD5E1] font-medium text-center cursor-pointer transition inline-flex items-center justify-center gap-2"
+            >
+              <span>Upload a Song</span>
+              <span class="text-[10px] sc-mono px-1.5 py-0.5 rounded bg-white/[0.06] border border-white/[0.09] text-[#94A3B8] leading-none shrink-0">
+                Soon
+              </span>
+            </button>
+          </>
+        )}
+      </div>
+    </div>
+
+    <!-- Interactive Chart Studio Instrument (focal centerpiece) -->
+    <div class="lg:col-span-7 lg:col-start-6 lg:row-start-1 lg:row-span-2">
+      <StudioWidget
+        client:load
+        samples={samples}
+        initialSmBySample={initialSmBySample}
+      />
+    </div>
+
+    <!-- Quiet Editorial Capabilities (hairline-separated, keeping Studio as the single boxed centerpiece) -->
+    <div class="lg:col-span-5 lg:col-start-1 lg:row-start-2 space-y-6 pt-5 border-t border-white/[0.08]">
+      <dl class="grid grid-cols-2 gap-x-6 gap-y-5">
+        <div class="space-y-1.5">
+          <dt class="flex items-center gap-2.5 text-sm font-semibold text-[#F8FAFC]">
+            <span class="w-7 h-7 rounded-lg bg-white/[0.04] border border-white/[0.09] inline-flex items-center justify-center shrink-0">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#E2E8F0" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2" />
+              </svg>
+            </span>
+            <span>Hours to seconds</span>
+          </dt>
+          <dd class="text-sm text-[#94A3B8] leading-relaxed">
+            Skip manual charting and play right away.
+          </dd>
+        </div>
+
+        <div class="space-y-1.5">
+          <dt class="flex items-center gap-2.5 text-sm font-semibold text-[#F8FAFC]">
+            <span class="w-7 h-7 rounded-lg bg-white/[0.04] border border-white/[0.09] inline-flex items-center justify-center shrink-0">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#E2E8F0" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M9 18V5l12-2v13" />
+                <circle cx="6" cy="18" r="3" />
+                <circle cx="18" cy="16" r="3" />
+              </svg>
+            </span>
+            <span>Any audio file</span>
+          </dt>
+          <dd class="text-sm text-[#94A3B8] leading-relaxed">
+            Works with MP3, WAV, OGG, and FLAC directly.
+          </dd>
+        </div>
+
+        <div class="space-y-1.5">
+          <dt class="flex items-center gap-2.5 text-sm font-semibold text-[#F8FAFC]">
+            <span class="w-7 h-7 rounded-lg bg-white/[0.04] border border-white/[0.09] inline-flex items-center justify-center shrink-0">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#E2E8F0" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M12 2v4M12 18v4M2 12h4M18 12h4" />
+                <circle cx="12" cy="12" r="3" />
+              </svg>
+            </span>
+            <span>Built for dance pads</span>
+          </dt>
+          <dd class="text-sm text-[#94A3B8] leading-relaxed">
+            Natural alternating footwork, holds, and jumps.
+          </dd>
+        </div>
+
+        <div class="space-y-1.5">
+          <dt class="flex items-center gap-2.5 text-sm font-semibold text-[#F8FAFC]">
+            <span class="w-7 h-7 rounded-lg bg-white/[0.04] border border-white/[0.09] inline-flex items-center justify-center shrink-0">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#E2E8F0" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
+              </svg>
+            </span>
+            <span>Free &amp; open source</span>
+          </dt>
+          <dd class="text-sm text-[#94A3B8] leading-relaxed">
+            Try samples live or generate unlimited offline.
+          </dd>
+        </div>
+      </dl>
+
+      <p class="pt-4 border-t border-white/[0.06] text-sm text-[#94A3B8] leading-relaxed">
+        Play live in your browser or export for{" "}
+        <span class="text-[#F1F5F9] font-medium">StepMania 5</span>,{" "}
+        <span class="text-[#F1F5F9] font-medium">ITGmania</span>, and{" "}
+        <span class="text-[#F1F5F9] font-medium">Project OutFox</span>.
+      </p>
+    </div>
+  </section>
+
+  <script>
+    const btn = document.getElementById("hero-upload-btn");
+    btn?.addEventListener("click", () => {
+      window.dispatchEvent(new CustomEvent("stepcovnet:open-upload"));
+    });
+  </script>
+</BaseLayout>
