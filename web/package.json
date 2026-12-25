@@ -35,5 +35,10 @@
     "@types/react-dom": "^19.0.3",
     "typescript": "^5.7.3",
     "vitest": "^5.1.2"
+  },
+  "overrides": {
+    "css-select": "^7.0.0",
+    "css-what": "^8.1.0",
+    "domutils": "^4.1.2"
   }
 }
