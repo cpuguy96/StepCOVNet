@@ -8,6 +8,8 @@ import shlex
 import subprocess
 import sys
 
+from stepcovnet.core import subprocess_utils
+
 
 def is_windows() -> bool:
     """Return True when running on native Windows (not inside WSL).
@@ -44,7 +46,7 @@ def wsl_gpu_available() -> bool:
     if not is_windows():
         return False
     try:
-        result = subprocess.run(
+        result = subprocess_utils.run_hidden(
             ["wsl", "-e", "bash", "-lc", "nvidia-smi -L"],
             capture_output=True,
             text=True,
@@ -384,7 +386,7 @@ def _query_wsl_bash(
 ) -> subprocess.CompletedProcess[str]:
     """Run a bash command in WSL from Windows, or locally when already in WSL."""
     if is_windows():
-        return subprocess.run(
+        return subprocess_utils.run_hidden(
             ["wsl", "-e", "bash", "-lc", command],
             capture_output=True,
             text=True,

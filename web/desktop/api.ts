@@ -1,0 +1,515 @@
+import type {
+  BootstrapPayload,
+  ChartPayload,
+  DesktopPrefs,
+  DesktopSettings,
+  JobSnapshot,
+  ModelDownloadEvent,
+  ModelsOverview,
+  PolishPayload,
+  QualityPreset,
+  QueueSnapshot,
+  SessionInfo,
+  TrackMetadata,
+} from "./types";
+
+export const TOKEN_HEADER = "X-StepCOVNet-Token";
+
+export class ApiError extends Error {
+  readonly status: number;
+
+  constructor(status: number, message: string) {
+    super(message);
+    this.name = "ApiError";
+    this.status = status;
+  }
+}
+
+let overrideToken: string | null = null;
+
+export function setApiToken(token: string | null): void {
+  overrideToken = token;
+}
+
+export function getApiToken(): string {
+  if (overrideToken !== null) return overrideToken;
+  if (typeof window !== "undefined" && typeof window.__STEPCOVNET_TOKEN__ === "string") {
+    return window.__STEPCOVNET_TOKEN__;
+  }
+  return "";
+}
+
+export function withTokenQuery(url: string, token: string = getApiToken()): string {
+  if (!token || !url) return url;
+  if (url.startsWith("blob:") || url.startsWith("data:")) return url;
+  if (/[?&]token=/.test(url)) return url;
+  const sep = url.includes("?") ? "&" : "?";
+  return `${url}${sep}token=${encodeURIComponent(token)}`;
+}
+
+export function buildAuthHeaders(extra?: Record<string, string>): Record<string, string> {
+  const token = getApiToken();
+  const headers: Record<string, string> = { ...extra };
+  if (token) {
+    headers[TOKEN_HEADER] = token;
+  }
+  return headers;
+}
+
+async function apiRequest<T>(
+  path: string,
+  options: { method?: "GET" | "POST"; body?: unknown } = {},
+): Promise<T> {
+  const method = options.method ?? "GET";
+  const hasBody = options.body !== undefined;
+  const headers = buildAuthHeaders(
+    hasBody ? { "Content-Type": "application/json" } : undefined,
+  );
+  const res = await fetch(path, {
+    method,
+    headers,
+    body: hasBody ? JSON.stringify(options.body) : undefined,
+  });
+  const text = await res.text();
+  let parsed: unknown = null;
+  if (text) {
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      parsed = { error: text };
+    }
+  }
+  if (!res.ok) {
+    if (res.status === 401 && typeof window !== "undefined") {
+      try {
+        const now = Date.now();
+        const last = Number(window.sessionStorage.getItem("sc_last_401_reload") || "0");
+        if (!Number.isFinite(last) || now - last > 3000) {
+          window.sessionStorage.setItem("sc_last_401_reload", String(now));
+          window.location.reload();
+        }
+      } catch {
+        // Ignore storage restrictions in non-browser tests
+      }
+    }
+    const errObj =
+      parsed && typeof parsed === "object" ? (parsed as Record<string, unknown>) : null;
+    const msg =
+      (typeof errObj?.error === "string" && errObj.error) ||
+      (typeof errObj?.message === "string" && errObj.message) ||
+      `Request failed (${res.status})`;
+    throw new ApiError(res.status, msg);
+  }
+  return parsed as T;
+}
+
+export function getBootstrap(): Promise<BootstrapPayload> {
+  return apiRequest<BootstrapPayload>("/api/bootstrap");
+}
+
+export function savePrefs(
+  patch: Partial<Omit<DesktopPrefs, "settings">> & { settings?: Partial<DesktopSettings> },
+): Promise<DesktopPrefs> {
+  return apiRequest<DesktopPrefs>("/api/prefs", { method: "POST", body: patch });
+}
+
+export function inspectTrack(audioPath: string): Promise<TrackMetadata> {
+  return apiRequest<TrackMetadata>("/api/track/inspect", {
+    method: "POST",
+    body: { audio_path: audioPath },
+  });
+}
+
+export interface StartJobPayload {
+  audio_path: string;
+  output_dir?: string;
+  title?: string;
+  artist?: string;
+  subtitle?: string;
+  pack_name?: string;
+  settings?: Partial<DesktopSettings>;
+}
+
+export function startGenerationJob(
+  payload: StartJobPayload,
+): Promise<{ job_id: string; job: JobSnapshot }> {
+  if (!payload.audio_path.trim()) {
+    return Promise.reject(new ApiError(400, "Track required"));
+  }
+  return apiRequest<{ job_id: string; job: JobSnapshot }>("/api/jobs", {
+    method: "POST",
+    body: { ...payload, output_dir: payload.output_dir?.trim() ?? "" },
+  });
+}
+
+export function cancelJob(jobId: string): Promise<{ ok: boolean; job: JobSnapshot }> {
+  return apiRequest<{ ok: boolean; job: JobSnapshot }>(
+    `/api/jobs/${encodeURIComponent(jobId)}/cancel`,
+    { method: "POST" },
+  );
+}
+
+export function polishChart(chartId: string, payload: PolishPayload): Promise<ChartPayload> {
+  return apiRequest<ChartPayload>(`/api/charts/${encodeURIComponent(chartId)}/polish`, {
+    method: "POST",
+    body: payload,
+  });
+}
+
+export function saveChartToFolder(
+  chartId: string,
+  outputDir: string,
+  exportSongFolder?: boolean,
+): Promise<ChartPayload> {
+  if (!outputDir.trim()) {
+    return Promise.reject(new ApiError(400, "Output folder required"));
+  }
+  return apiRequest<ChartPayload>(`/api/charts/${encodeURIComponent(chartId)}/save`, {
+    method: "POST",
+    body: {
+      output_dir: outputDir.trim(),
+      ...(exportSongFolder !== undefined
+        ? { export_song_folder: exportSongFolder }
+        : {}),
+    },
+  });
+}
+
+export function openChartFromDisk(
+  chartId: string,
+): Promise<{ ok: boolean; chart: ChartPayload }> {
+  return apiRequest<{ ok: boolean; chart: ChartPayload }>(
+    `/api/charts/${encodeURIComponent(chartId)}/open`,
+    { method: "POST" },
+  );
+}
+
+export function exportChartZip(
+  chartId: string,
+  destPath: string,
+): Promise<{ ok: boolean; zip_path: string }> {
+  return apiRequest<{ ok: boolean; zip_path: string }>(
+    `/api/charts/${encodeURIComponent(chartId)}/export-zip`,
+    { method: "POST", body: { dest_path: destPath } },
+  );
+}
+
+export function getQueue(): Promise<QueueSnapshot> {
+  return apiRequest<QueueSnapshot>("/api/queue");
+}
+
+export function addToQueue(
+  paths: string[],
+  extra?: { pack_name?: string; output_dir?: string },
+): Promise<QueueSnapshot> {
+  return apiRequest<QueueSnapshot>("/api/queue/add", {
+    method: "POST",
+    body: { paths, ...extra },
+  });
+}
+
+export function startQueue(payload: {
+  pack_name?: string;
+  output_dir: string;
+  settings?: Partial<DesktopSettings>;
+}): Promise<QueueSnapshot> {
+  if (!payload.output_dir.trim()) {
+    return Promise.reject(new ApiError(400, "Output folder required"));
+  }
+  return apiRequest<QueueSnapshot>("/api/queue/start", { method: "POST", body: payload });
+}
+
+export function pauseQueue(): Promise<QueueSnapshot> {
+  return apiRequest<QueueSnapshot>("/api/queue/pause", { method: "POST" });
+}
+
+export function cancelQueue(): Promise<QueueSnapshot> {
+  return apiRequest<QueueSnapshot>("/api/queue/cancel", { method: "POST" });
+}
+
+export function retryQueueItem(itemId: string): Promise<QueueSnapshot> {
+  return apiRequest<QueueSnapshot>(`/api/queue/retry/${encodeURIComponent(itemId)}`, {
+    method: "POST",
+  });
+}
+
+export function removeQueueItem(itemId: string): Promise<QueueSnapshot> {
+  return apiRequest<QueueSnapshot>(`/api/queue/remove/${encodeURIComponent(itemId)}`, {
+    method: "POST",
+  });
+}
+
+export function clearQueue(): Promise<QueueSnapshot> {
+  return apiRequest<QueueSnapshot>("/api/queue/clear", { method: "POST" });
+}
+
+export function getModelsOverview(): Promise<ModelsOverview> {
+  return apiRequest<ModelsOverview>("/api/models");
+}
+
+export function startModelDownload(
+  preset: QualityPreset,
+): Promise<{ download_id: string; status: string }> {
+  return apiRequest<{ download_id: string; status: string }>("/api/models/download", {
+    method: "POST",
+    body: { preset },
+  });
+}
+
+export function importModelsFolder(
+  folderPath: string,
+): Promise<{ ok: boolean; imported_files: number; models: ModelsOverview }> {
+  return apiRequest<{ ok: boolean; imported_files: number; models: ModelsOverview }>(
+    "/api/models/import",
+    { method: "POST", body: { folder_path: folderPath } },
+  );
+}
+
+export function unloadModels(): Promise<{
+  ok: boolean;
+  session: SessionInfo;
+  models: ModelsOverview;
+}> {
+  return apiRequest<{ ok: boolean; session: SessionInfo; models: ModelsOverview }>(
+    "/api/models/unload",
+    { method: "POST" },
+  );
+}
+
+export function clearModelCache(): Promise<{
+  ok: boolean;
+  removed_files: number;
+  models: ModelsOverview;
+}> {
+  return apiRequest<{ ok: boolean; removed_files: number; models: ModelsOverview }>(
+    "/api/models/cache/clear",
+    { method: "POST" },
+  );
+}
+
+export function revealSystemPath(targetPath: string): Promise<{ ok: boolean }> {
+  return apiRequest<{ ok: boolean }>("/api/system/reveal", {
+    method: "POST",
+    body: { path: targetPath },
+  });
+}
+
+export function subscribeSse<T>(
+  url: string,
+  eventNames: readonly string[],
+  onEvent: (data: T, eventName: string) => void,
+  onError?: () => void,
+): () => void {
+  const authedUrl = withTokenQuery(url);
+  const es = new EventSource(authedUrl);
+  const dispatch = (name: string) => (ev: MessageEvent<string>) => {
+    try {
+      onEvent(JSON.parse(ev.data) as T, name);
+    } catch {
+      // Ignore heartbeat / non-JSON SSE frames
+    }
+  };
+  es.onmessage = dispatch("message");
+  for (const name of eventNames) {
+    es.addEventListener(name, dispatch(name) as EventListener);
+  }
+  es.onerror = () => {
+    onError?.();
+  };
+  return () => {
+    es.close();
+  };
+}
+
+export function subscribeJobEvents(
+  jobId: string,
+  onEvent: (ev: JobSnapshot) => void,
+  onError?: () => void,
+): () => void {
+  return subscribeSse<JobSnapshot>(
+    `/api/jobs/${encodeURIComponent(jobId)}/events`,
+    ["stage", "progress", "heartbeat", "done", "error", "cancelled"],
+    onEvent,
+    onError,
+  );
+}
+
+export function subscribeQueueEvents(
+  onEvent: (state: QueueSnapshot) => void,
+  onError?: () => void,
+): () => void {
+  return subscribeSse<QueueSnapshot>(
+    "/api/queue/events",
+    ["queue"],
+    onEvent,
+    onError,
+  );
+}
+
+export function subscribeDownloadEvents(
+  downloadId: string,
+  onEvent: (ev: ModelDownloadEvent) => void,
+  onError?: () => void,
+): () => void {
+  return subscribeSse<ModelDownloadEvent>(
+    `/api/models/download/${encodeURIComponent(downloadId)}/events`,
+    ["download", "progress", "done", "error", "cancelled"],
+    onEvent,
+    onError,
+  );
+}
+
+function getNativeApi() {
+  return typeof window !== "undefined" ? window.pywebview?.api : undefined;
+}
+
+export function hasNativeBridge(): boolean {
+  return Boolean(getNativeApi());
+}
+
+export async function pickAudioFileNative(): Promise<string | null> {
+  const api = getNativeApi();
+  if (api?.pick_audio_file) {
+    const res = await api.pick_audio_file();
+    return typeof res === "string" && res.trim() ? res : null;
+  }
+  const res = await apiRequest<{ path: string }>("/api/dialogs/pick-file", {
+    method: "POST",
+    body: { kind: "audio", title: "Select Audio File" },
+  });
+  return res.path?.trim() ? res.path : null;
+}
+
+export async function pickAudioFilesNative(): Promise<string[]> {
+  const api = getNativeApi();
+  if (api?.pick_audio_files) {
+    const res = await api.pick_audio_files();
+    return Array.isArray(res) ? res.filter((p) => typeof p === "string" && p.trim()) : [];
+  }
+  const res = await apiRequest<{ paths: string[] }>("/api/dialogs/pick-files", {
+    method: "POST",
+    body: { kind: "audio", title: "Select Audio Files" },
+  });
+  return Array.isArray(res.paths)
+    ? res.paths.filter((p) => typeof p === "string" && p.trim())
+    : [];
+}
+
+export async function pickFolderNative(title?: string): Promise<string | null> {
+  const api = getNativeApi();
+  if (api?.pick_folder) {
+    const res = await api.pick_folder(title);
+    return typeof res === "string" && res.trim() ? res : null;
+  }
+  const res = await apiRequest<{ path: string }>("/api/dialogs/pick-folder", {
+    method: "POST",
+    body: { title: title || "Select Output Folder" },
+  });
+  return res.path?.trim() ? res.path : null;
+}
+
+export async function pickModelFileNative(): Promise<string | null> {
+  const api = getNativeApi();
+  if (api?.pick_model_file) {
+    const res = await api.pick_model_file();
+    return typeof res === "string" && res.trim() ? res : null;
+  }
+  const res = await apiRequest<{ path: string }>("/api/dialogs/pick-file", {
+    method: "POST",
+    body: { kind: "model", title: "Select Model (.pt)" },
+  });
+  return res.path?.trim() ? res.path : null;
+}
+
+export async function pickImageFileNative(): Promise<string | null> {
+  const api = getNativeApi();
+  if (api?.pick_image_file) {
+    const res = await api.pick_image_file();
+    return typeof res === "string" && res.trim() ? res : null;
+  }
+  const res = await apiRequest<{ path: string }>("/api/dialogs/pick-file", {
+    method: "POST",
+    body: { kind: "image", title: "Select Cover Image" },
+  });
+  return res.path?.trim() ? res.path : null;
+}
+
+export async function saveZipDialogNative(defaultName?: string): Promise<string | null> {
+  const api = getNativeApi();
+  if (api?.save_zip_dialog) {
+    const res = await api.save_zip_dialog(defaultName);
+    return typeof res === "string" && res.trim() ? res : null;
+  }
+  const res = await apiRequest<{ path: string }>("/api/dialogs/save-zip", {
+    method: "POST",
+    body: { default_name: defaultName || "chart.zip" },
+  });
+  return res.path?.trim() ? res.path : null;
+}
+
+export async function revealPathNative(targetPath: string): Promise<boolean> {
+  const api = getNativeApi();
+  if (api?.reveal_path) {
+    const res = await api.reveal_path(targetPath);
+    return Boolean(res?.ok);
+  }
+  try {
+    const res = await revealSystemPath(targetPath);
+    return Boolean(res.ok);
+  } catch {
+    return false;
+  }
+}
+
+export function listenForNativeFileDrops(onPaths: (paths: string[]) => void): () => void {
+  const handler = (ev: Event) => {
+    const detail = (ev as CustomEvent<{ paths?: string[]; media_ids?: string[] } | string[]>).detail;
+    const raw = Array.isArray(detail) ? detail : detail?.paths;
+    if (!Array.isArray(raw)) return;
+    const clean = raw.filter((p): p is string => typeof p === "string" && p.trim().length > 0);
+    if (clean.length > 0) onPaths(clean);
+  };
+  window.addEventListener("stepcovnet:files-dropped", handler);
+  return () => window.removeEventListener("stepcovnet:files-dropped", handler);
+}
+
+/** Pure helper: extract filename basename from a POSIX or Windows path. */
+export function basename(filePath: string): string {
+  const parts = filePath.split(/[\\/]/);
+  return parts[parts.length - 1] || filePath;
+}
+
+/** Pure helper: adjust `.sm` offset seconds by a signed millisecond delta. */
+export function computeAdjustedOffsetSec(currentOffsetSec: number, deltaMs: number): number {
+  const next = currentOffsetSec + deltaMs / 1000;
+  return Math.round(next * 1000) / 1000;
+}
+
+/** Pure helper: format signed offset in milliseconds for compact UI readouts. */
+export function formatOffsetMs(offsetSec: number): string {
+  const ms = Math.round(offsetSec * 1000);
+  if (Object.is(ms, -0) || ms === 0) return "+0 ms";
+  return ms > 0 ? `+${ms} ms` : `${ms} ms`;
+}
+
+/** Pure helper: format byte count cleanly for disk readouts. */
+export function formatBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return "0 MB";
+  const mb = bytes / (1024 * 1024);
+  if (mb < 1024) return `${mb.toFixed(mb < 10 ? 1 : 0)} MB`;
+  return `${(mb / 1024).toFixed(2)} GB`;
+}
+
+/** Pure helper: format duration seconds as M:SS. */
+export function formatDurationSec(sec: number): string {
+  if (!Number.isFinite(sec) || sec <= 0) return "0:00";
+  const total = Math.floor(sec);
+  const mm = Math.floor(total / 60);
+  const ss = String(total % 60).padStart(2, "0");
+  return `${mm}:${ss}`;
+}
+
+/** Pure helper: Studio generation only requires a track (output folder optional). */
+export function canStartGeneration(trackPath: string): boolean {
+  return trackPath.trim().length > 0;
+}

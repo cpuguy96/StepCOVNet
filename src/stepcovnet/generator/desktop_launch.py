@@ -681,7 +681,7 @@ def _report_launch_error(
 
 
 def launch_gui() -> int:
-    """Import and launch the Tkinter Generator GUI lazily.
+    """Import and launch the StepCOVNet Desktop Studio UI lazily.
 
     Returns:
         Process exit code from ``stepcovnet.generator.ui_app.main()``.

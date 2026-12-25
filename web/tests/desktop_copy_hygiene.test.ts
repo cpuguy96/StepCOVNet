@@ -1,0 +1,163 @@
+import fs from "node:fs";
+import path from "node:path";
+import { describe, expect, it } from "vitest";
+
+const DESKTOP_DIR = path.resolve(process.cwd(), "desktop");
+
+function collectDesktopFiles(dir = DESKTOP_DIR): Array<{ relPath: string; content: string }> {
+  const results: Array<{ relPath: string; content: string }> = [];
+  if (!fs.existsSync(dir)) return results;
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      results.push(...collectDesktopFiles(full));
+    } else if (/\.(tsx|ts|html)$/.test(entry.name)) {
+      results.push({
+        relPath: path.relative(process.cwd(), full),
+        content: fs.readFileSync(full, "utf-8"),
+      });
+    }
+  }
+  return results;
+}
+
+function stripComments(source: string): string {
+  return source
+    .replace(/\{\/\*[\s\S]*?\*\/\}/g, "")
+    .replace(/<!--[\s\S]*?-->/g, "")
+    .replace(/\/\*[\s\S]*?\*\//g, "")
+    .replace(/^\s*\/\/.*$/gm, "");
+}
+
+describe("Desktop Studio UI copy hygiene", () => {
+  it("bans alternative game names, raw CLI flags, internal ML jargon, and em-dashes", () => {
+    const forbidden: Array<[string, RegExp]> = [
+      ["ITGmania", /\bITGmania\b/i],
+      ["OutFox", /\bOutFox\b/i],
+      ["raw CLI flag", /--(?:intro_notes|intro_holds|beat_tracker|snap_beats|roll_threshold|target_density|output_dir|audio_path)\b/],
+      ["MERT", /\bMERT\b/],
+      ["DDCL", /\bDDCL\b/],
+      ["ITGPT", /\bITGPT\b/],
+      ["evF1", /\bevF1\b/i],
+      ["simfile", /(?<!\b(?:const|let|var)\s+)\bsimfiles?\b(?!\.[a-zA-Z_$]|\s*[:=])/i],
+      ["em-dash", /—/],
+      ["browser popup", /\b(?:window\.)?(?:alert|confirm|prompt)\s*\(/],
+      ["Documents auto-fill", /Documents\/StepMania/i],
+      ["ambiguous Default preset label", /label:\s*["']Default["']/],
+      ["legacy Starter preset label", /label:\s*["']Starter["']/],
+      ["misleading 5-Diff Pack label", /\b5-Diff Pack\b/i],
+      ["removed legacy peak picking label", /\bLegacy Peak Picking\b/i],
+      ["removed raw .txt export label", /\bSave \.txt\b/i],
+      ["removed raw onset threshold slider", /\bOnset Threshold\b/i],
+      ["removed raw roll threshold slider", /\bRoll Threshold\b/i],
+    ];
+
+    const files = collectDesktopFiles();
+    expect(files.length).toBeGreaterThanOrEqual(8);
+
+    for (const { relPath, content } of files) {
+      const cleaned = stripComments(content);
+      for (const [label, re] of forbidden) {
+        expect(
+          cleaned,
+          `Forbidden "${label}" found in ${relPath}`,
+        ).not.toMatch(re);
+      }
+    }
+  });
+
+  it("bans wordy AI-slop filler sentences in desktop UI files", () => {
+    const fillerPatterns: Array<[string, RegExp]> = [
+      ["welcome to", /\bwelcome to\b/i],
+      ["please select", /\bplease select\b/i],
+      ["get started by", /\bget started by\b/i],
+      ["click here to", /\bclick here to\b/i],
+      ["seamlessly", /\bseamlessly\b/i],
+      ["effortlessly", /\beffortlessly\b/i],
+      ["powered by ai", /\bpowered by ai\b/i],
+    ];
+
+    for (const { relPath, content } of collectDesktopFiles()) {
+      const cleaned = stripComments(content);
+      for (const [label, re] of fillerPatterns) {
+        expect(
+          cleaned,
+          `Verbose filler "${label}" leaked into ${relPath}`,
+        ).not.toMatch(re);
+      }
+    }
+  });
+
+  it("ensures desktop range sliders use bare min-w-0 and w-full", () => {
+    // Brace-aware JSX <input .../> extractor so arrow functions (=>) never truncate the tag
+    const extractInputTags = (src: string): string[] => {
+      const tags: string[] = [];
+      let idx = 0;
+      while ((idx = src.indexOf("<input", idx)) !== -1) {
+        const nextChar = src[idx + 6] ?? "";
+        if (!/\s/.test(nextChar)) {
+          idx += 6;
+          continue;
+        }
+        let depth = 0;
+        let quote: string | null = null;
+        let end = idx + 6;
+        while (end < src.length) {
+          const ch = src[end];
+          if (quote) {
+            if (ch === "\\" && end + 1 < src.length) {
+              end += 2;
+              continue;
+            }
+            if (ch === quote) quote = null;
+          } else if (ch === '"' || ch === "'" || ch === "`") {
+            quote = ch;
+          } else if (ch === "{") {
+            depth += 1;
+          } else if (ch === "}") {
+            depth = Math.max(0, depth - 1);
+          } else if (ch === ">" && depth === 0) {
+            tags.push(src.slice(idx, end + 1));
+            end += 1;
+            break;
+          }
+          end += 1;
+        }
+        idx = end;
+      }
+      return tags;
+    };
+
+    let rangeCount = 0;
+    for (const { relPath, content } of collectDesktopFiles()) {
+      const cleaned = stripComments(content);
+      for (const tag of extractInputTags(cleaned)) {
+        if (!/(?:^|\s)type=(?:["']range["']|\{\s*["'`]range["'`]\s*\})/.test(tag)) {
+          continue;
+        }
+        rangeCount += 1;
+        expect(tag, `Range slider missing min-w-0 in ${relPath}: ${tag}`).toMatch(
+          /\bmin-w-0\b/,
+        );
+        expect(tag, `Range slider missing w-full in ${relPath}: ${tag}`).toMatch(
+          /\bw-full\b/,
+        );
+      }
+    }
+    expect(rangeCount).toBeGreaterThanOrEqual(0);
+  });
+
+  it("ensures top-level tablist never uses overflow-x-auto without shrink-0", () => {
+    const tablistRe = /<[a-zA-Z]+\b[^>]*role=["']tablist["'][^>]*>/g;
+    for (const { relPath, content } of collectDesktopFiles()) {
+      const cleaned = stripComments(content);
+      for (const tag of cleaned.match(tablistRe) ?? []) {
+        if (/\boverflow-x-auto\b/.test(tag)) {
+          expect(tag, `Tablist in ${relPath} clips without shrink-0: ${tag}`).toMatch(
+            /\bshrink-0\b/,
+          );
+        }
+      }
+    }
+  });
+});

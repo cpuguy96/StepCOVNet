@@ -1,0 +1,749 @@
+import { useMemo, useRef, useState } from "react";
+import ChartPreviewer, { type StudioPlayMode } from "../../src/components/ChartPreviewer";
+import type { DifficultyName } from "../../src/components/SmParser";
+import {
+  basename,
+  canStartGeneration,
+  formatDurationSec,
+  withTokenQuery,
+} from "../api";
+import type {
+  ActiveView,
+  ChartPayload,
+  DesktopPrefs,
+  DesktopSettings,
+  JobSnapshot,
+  JobStageId,
+  JobStageState,
+  ModelsOverview,
+  PolishPayload,
+  QualityPreset,
+  TrackMetadata,
+} from "../types";
+import { ALL_DIFFICULTIES } from "../types";
+import { useDancePadGamepad } from "./GamepadListener";
+import { GrooveRadar } from "./GrooveRadar";
+import { QuickPolish } from "./QuickPolish";
+import type { WalkthroughStep } from "./WalkthroughOverlay";
+import { WaveformPlayer } from "./WaveformPlayer";
+
+const STAGE_ORDER: ReadonlyArray<{ id: JobStageId; label: string }> = [
+  { id: "audio", label: "Audio" },
+  { id: "beats", label: "Beats" },
+  { id: "stage1", label: "Timing" },
+  { id: "stage2", label: "Footwork" },
+  { id: "export", label: "Export" },
+];
+
+export interface StudioViewProps {
+  prefs: DesktopPrefs;
+  models: ModelsOverview | null;
+  track: TrackMetadata | null;
+  outputDir: string;
+  bpmOverride: number | null;
+  recent: ChartPayload[];
+  activeChart: ChartPayload | null;
+  activeJob: JobSnapshot | null;
+  polishBusy: boolean;
+  walkthroughOpen: boolean;
+  walkthroughStep: WalkthroughStep;
+  onPickTrack: () => void;
+  onDropTrackFile: (file: File) => void;
+  onPickOutputDir: () => void;
+  onOutputDirChange: (dir: string) => void;
+  onBpmOverrideChange: (bpm: number | null) => void;
+  onUpdatePrefs: (patch: Partial<Omit<DesktopPrefs, "settings">>) => void;
+  onUpdateSettings: (patch: Partial<DesktopSettings>) => void;
+  onStartGenerate: () => void;
+  onCancelJob: () => void;
+  onOpenRecent: (chart: ChartPayload) => void;
+  onPolish: (payload: PolishPayload) => Promise<void>;
+  onSaveChart: (chart: ChartPayload) => void;
+  onOpenFolder: (chart: ChartPayload) => void;
+  onExportZip: (chart: ChartPayload, fallbackTrigger: (() => void) | null) => void;
+  onRegenerateChart: (chart: ChartPayload) => void;
+  onNavigate: (view: ActiveView) => void;
+  onToast: (text: string, tone?: "info" | "success" | "warning" | "error") => void;
+}
+
+function buildStages(activeJob: JobSnapshot | null): JobStageState[] {
+  if (activeJob?.stages && activeJob.stages.length > 0) {
+    return activeJob.stages;
+  }
+  const curIdx = activeJob
+    ? STAGE_ORDER.findIndex((s) => s.id === activeJob.stage)
+    : -1;
+  return STAGE_ORDER.map((s, idx) => ({
+    id: s.id,
+    label: s.label,
+    status:
+      activeJob?.status === "done"
+        ? "done"
+        : idx < curIdx
+          ? "done"
+          : idx === curIdx
+            ? activeJob?.status === "error"
+              ? "error"
+              : "active"
+            : "pending",
+    progress: idx < curIdx ? 1 : idx === curIdx ? activeJob?.progress ?? 0 : 0,
+  }));
+}
+
+export function StudioView({
+  prefs,
+  models,
+  track,
+  outputDir,
+  bpmOverride,
+  recent,
+  activeChart,
+  activeJob,
+  polishBusy,
+  walkthroughOpen,
+  walkthroughStep,
+  onPickTrack,
+  onDropTrackFile,
+  onPickOutputDir,
+  onOutputDirChange,
+  onBpmOverrideChange,
+  onUpdatePrefs,
+  onUpdateSettings,
+  onStartGenerate,
+  onCancelJob,
+  onOpenRecent,
+  onPolish,
+  onSaveChart,
+  onOpenFolder,
+  onExportZip,
+  onRegenerateChart,
+  onNavigate,
+  onToast,
+}: StudioViewProps) {
+  const [dragOver, setDragOver] = useState(false);
+  const [advancedOpen, setAdvancedOpen] = useState(false);
+  const [playMode, setPlayMode] = useState<StudioPlayMode>("watch");
+  const [selectedDiff, setSelectedDiff] = useState<DifficultyName>("Challenge");
+  const downloadZipRef = useRef<(() => void) | null>(null);
+
+  const isGenerating =
+    activeJob !== null && activeJob.status === "running";
+
+  const stageState: "empty" | "loaded" | "generating" | "ready" = isGenerating
+    ? "generating"
+    : activeChart
+      ? "ready"
+      : track
+        ? "loaded"
+        : "empty";
+
+  // USB Dance Pad support when actively in Play Along view
+  useDancePadGamepad(stageState === "ready" && playMode === "play");
+
+  const readyByPreset = useMemo(() => {
+    const map: Record<string, boolean> = {};
+    for (const p of models?.presets ?? []) {
+      map[p.key] = p.ready;
+    }
+    return map;
+  }, [models]);
+
+  const activePresetReady = readyByPreset[prefs.settings.preset] ?? true;
+  const outputMissing = outputDir.trim().length === 0;
+  const canGenerate = canStartGeneration(track?.audio_path ?? "") && !isGenerating;
+
+  const selectedDiffs: DifficultyName[] =
+    Array.isArray(prefs.settings.difficulties) && prefs.settings.difficulties.length > 0
+      ? prefs.settings.difficulties
+      : [...ALL_DIFFICULTIES];
+  const allDiffsSelected = selectedDiffs.length === ALL_DIFFICULTIES.length;
+
+  const toggleDifficulty = (name: DifficultyName) => {
+    const exists = selectedDiffs.includes(name);
+    if (exists && selectedDiffs.length === 1) return;
+    const next = exists
+      ? selectedDiffs.filter((d) => d !== name)
+      : ALL_DIFFICULTIES.filter((d) => d === name || selectedDiffs.includes(d));
+    onUpdateSettings({ difficulties: next });
+  };
+
+  const selectedDifficultySummary = useMemo(() => {
+    if (!activeChart) return undefined;
+    return (
+      activeChart.difficulties.find((d) => d.name === selectedDiff) ??
+      activeChart.difficulties[activeChart.difficulties.length - 1]
+    );
+  }, [activeChart, selectedDiff]);
+
+  const stages = useMemo(() => buildStages(activeJob), [activeJob]);
+
+  const qualityOptions = useMemo(() => {
+    const opts: Array<{ id: QualityPreset; label: string; dot: string }> = [
+      { id: "fast", label: "Fast", dot: "#10B981" },
+      { id: "champion", label: "Best", dot: "#38BDF8" },
+    ];
+    const hasCustomPreset =
+      prefs.settings.preset === "custom" ||
+      Boolean(prefs.settings.onset_model_path.trim()) ||
+      Boolean(prefs.settings.arrow_model_path.trim());
+    if (hasCustomPreset) {
+      opts.push({ id: "custom", label: "Custom", dot: "#A855F7" });
+    }
+    return opts;
+  }, [
+    prefs.settings.preset,
+    prefs.settings.onset_model_path,
+    prefs.settings.arrow_model_path,
+  ]);
+
+  const wtTrack = walkthroughOpen && walkthroughStep === 0;
+  const wtGenerate = walkthroughOpen && walkthroughStep === 1;
+
+  return (
+    <div className="flex-1 min-h-0 flex flex-col lg:flex-row overflow-hidden">
+      {/* Left Rail: all studio controls directly in view, zero drawers */}
+      <aside className="w-full lg:w-[320px] shrink-0 border-b lg:border-b-0 lg:border-r border-white/[0.08] bg-[#0C1019]/75 p-4 flex flex-col gap-4 overflow-y-auto sc-scroll">
+        {/* 1. Track */}
+        <section className="space-y-2">
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-medium text-[#94A3B8]">Track</span>
+            {track && (
+              <button
+                type="button"
+                onClick={onPickTrack}
+                className="text-xs text-[#7DD3FC] hover:text-white cursor-pointer transition"
+              >
+                Change
+              </button>
+            )}
+          </div>
+          {track ? (
+            <div
+              data-walkthrough-active={wtTrack ? "true" : undefined}
+              className="rounded-xl border border-white/[0.1] bg-[#131927]/80 p-2.5 flex items-center gap-2.5 min-w-0"
+            >
+              {track.cover_url ? (
+                <img
+                  src={withTokenQuery(track.cover_url)}
+                  alt=""
+                  className="w-11 h-11 rounded-lg object-cover border border-white/[0.1] shrink-0"
+                />
+              ) : (
+                <div className="w-11 h-11 rounded-lg bg-[#06080C] border border-white/[0.08] flex items-center justify-center shrink-0 text-[#38BDF8]">
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
+                    <path d="M9 18V5l12-2v13" />
+                    <circle cx="6" cy="18" r="3" />
+                    <circle cx="18" cy="16" r="3" />
+                  </svg>
+                </div>
+              )}
+              <div className="min-w-0 flex-1">
+                <div className="text-sm font-semibold text-[#F8FAFC] truncate">
+                  {track.title || track.filename}
+                </div>
+                <div className="text-xs text-[#94A3B8] truncate">
+                  {track.artist || track.format.toUpperCase()}
+                </div>
+                <div className="text-xs sc-mono text-[#64748B] tabular-nums">
+                  {track.format.toUpperCase()} · {formatDurationSec(track.duration_sec)}
+                </div>
+              </div>
+            </div>
+          ) : (
+            <button
+              type="button"
+              data-walkthrough-active={wtTrack ? "true" : undefined}
+              onClick={onPickTrack}
+              className="w-full h-10 px-3 rounded-xl border border-dashed border-white/[0.18] bg-[#06080C]/70 hover:border-[#38BDF8]/60 hover:bg-[#131927]/50 text-xs font-medium text-[#E2E8F0] inline-flex items-center justify-center gap-2 cursor-pointer transition"
+            >
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                <polyline points="17 8 12 3 7 8" />
+                <line x1="12" y1="3" x2="12" y2="15" />
+              </svg>
+              <span>Choose File</span>
+            </button>
+          )}
+        </section>
+
+        {/* 2. Difficulties */}
+        <section className="space-y-2">
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-medium text-[#94A3B8]">Difficulties</span>
+            {!allDiffsSelected && (
+              <button
+                type="button"
+                onClick={() =>
+                  onUpdateSettings({ difficulties: [...ALL_DIFFICULTIES] })
+                }
+                className="text-xs text-[#7DD3FC] hover:text-white cursor-pointer transition"
+              >
+                All
+              </button>
+            )}
+          </div>
+          <div
+            role="group"
+            aria-label="Difficulties"
+            className="flex flex-wrap gap-1.5"
+          >
+            {ALL_DIFFICULTIES.map((name) => {
+              const active = selectedDiffs.includes(name);
+              return (
+                <button
+                  key={name}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => toggleDifficulty(name)}
+                  className={
+                    active
+                      ? "h-7 px-2.5 rounded-lg border border-[#38BDF8]/65 bg-[#2563EB] text-white text-xs font-semibold shadow-sm cursor-pointer transition whitespace-nowrap inline-flex items-center justify-center"
+                      : "h-7 px-2.5 rounded-lg border border-white/[0.1] bg-[#06080C] hover:border-white/[0.22] text-[#94A3B8] hover:text-[#F8FAFC] text-xs font-medium cursor-pointer transition whitespace-nowrap inline-flex items-center justify-center"
+                  }
+                >
+                  {name}
+                </button>
+              );
+            })}
+          </div>
+        </section>
+
+        {/* 3. Quality */}
+        <section className="space-y-2">
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-medium text-[#94A3B8]">Quality</span>
+            {!activePresetReady && (
+              <button
+                type="button"
+                onClick={() => onNavigate("models")}
+                className="text-xs text-[#FBBF24] hover:text-[#FDE68A] font-medium cursor-pointer"
+              >
+                Models
+              </button>
+            )}
+          </div>
+          <div
+            className={`grid gap-2 ${
+              qualityOptions.length === 3 ? "grid-cols-3" : "grid-cols-2"
+            }`}
+          >
+            {qualityOptions.map((opt) => {
+              const active = prefs.settings.preset === opt.id;
+              const ready = readyByPreset[opt.id] ?? true;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => onUpdateSettings({ preset: opt.id })}
+                  className={
+                    active
+                      ? "px-3 py-2.5 rounded-xl border border-[#38BDF8]/65 bg-[#131927] text-left cursor-pointer transition"
+                      : "px-3 py-2.5 rounded-xl border border-white/[0.08] bg-[#06080C]/80 hover:border-white/[0.18] text-left cursor-pointer transition"
+                  }
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-[#F8FAFC]">
+                      {opt.label}
+                    </span>
+                    <span
+                      className="w-2 h-2 rounded-full shrink-0"
+                      style={{ backgroundColor: ready ? opt.dot : "#F59E0B" }}
+                      aria-hidden="true"
+                    />
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        </section>
+
+        {/* 4. Output (blank by default, optional — preview in Studio before saving) */}
+        <section className="space-y-2">
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-medium text-[#94A3B8]">Output</span>
+            {outputMissing && (
+              <span className="text-xs text-[#64748B]">Optional</span>
+            )}
+          </div>
+          <div className="flex items-center gap-1.5 rounded-xl">
+            <input
+              type="text"
+              value={outputDir}
+              onChange={(e) => onOutputDirChange(e.target.value)}
+              placeholder="Preview only…"
+              aria-label="Output folder"
+              title={outputDir || undefined}
+              className="flex-1 min-w-0 h-9 px-2.5 rounded-xl border border-white/[0.1] bg-[#06080C] text-xs sc-mono text-[#E2E8F0] placeholder:text-[#64748B] focus:border-[#38BDF8] focus:outline-none"
+            />
+            <button
+              type="button"
+              onClick={onPickOutputDir}
+              className="h-9 px-3 rounded-xl border border-white/[0.12] bg-[#131927] hover:border-[#38BDF8]/60 text-xs font-medium text-[#F8FAFC] shrink-0 cursor-pointer inline-flex items-center justify-center transition"
+            >
+              Browse
+            </button>
+          </div>
+        </section>
+
+        {/* 5. Generate CTA — placed directly beneath controls */}
+        <div className="pt-1">
+          <button
+            type="button"
+            disabled={!canGenerate}
+            data-walkthrough-active={wtGenerate ? "true" : undefined}
+            onClick={onStartGenerate}
+            className="w-full h-10 px-4 rounded-xl btn-accent text-sm font-semibold flex items-center justify-center gap-2 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed disabled:filter-none"
+          >
+            <span>{isGenerating ? "Generating…" : "Generate"}</span>
+            {!isGenerating && (
+              <kbd className="hidden sm:inline-block px-1.5 py-0.5 rounded bg-white/15 border border-white/20 text-[11px] sc-mono text-white/90 leading-none">
+                Ctrl+Enter
+              </kbd>
+            )}
+          </button>
+        </div>
+
+        {/* 6. Collapsible Advanced overrides (BPM, Song folder, Remember folder) */}
+        <section className="pt-2 border-t border-white/[0.06]">
+          <button
+            type="button"
+            aria-expanded={advancedOpen}
+            onClick={() => setAdvancedOpen((v) => !v)}
+            className="w-full flex items-center justify-between gap-2 py-1 text-xs font-medium text-[#94A3B8] hover:text-[#F8FAFC] cursor-pointer transition"
+          >
+            <span className="inline-flex items-center gap-1.5">
+              <svg
+                width="12"
+                height="12"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2.2"
+                aria-hidden="true"
+                className={`transition-transform duration-150 ${advancedOpen ? "rotate-90" : ""}`}
+              >
+                <polyline points="9 18 15 12 9 6" />
+              </svg>
+              <span>Advanced</span>
+            </span>
+            {bpmOverride !== null && (
+              <span className="px-1.5 py-0.5 rounded bg-[#38BDF8]/15 border border-[#38BDF8]/35 text-[11px] sc-mono text-[#7DD3FC] leading-none tabular-nums">
+                {bpmOverride} BPM
+              </span>
+            )}
+          </button>
+
+          {advancedOpen && (
+            <div className="pt-2.5 space-y-3">
+              <div className="flex items-center justify-between gap-3">
+                <label htmlFor="studio-bpm-override" className="text-xs text-[#CBD5E1]">
+                  BPM Override
+                </label>
+                <div className="flex items-center gap-1">
+                  <input
+                    id="studio-bpm-override"
+                    type="text"
+                    inputMode="numeric"
+                    value={bpmOverride ?? ""}
+                    placeholder="Auto"
+                    aria-label="BPM override"
+                    onChange={(e) => {
+                      const digits = e.target.value.replace(/[^0-9]/g, "").slice(0, 3);
+                      if (!digits) {
+                        onBpmOverrideChange(null);
+                        return;
+                      }
+                      const parsed = Number.parseInt(digits, 10);
+                      onBpmOverrideChange(parsed > 0 ? parsed : null);
+                    }}
+                    className="w-20 h-8 px-2.5 rounded-lg bg-[#06080C] border border-white/[0.1] text-xs sc-mono text-right text-[#F8FAFC] placeholder:text-[#64748B] focus:border-[#38BDF8] focus:outline-none"
+                  />
+                  {bpmOverride !== null && (
+                    <button
+                      type="button"
+                      aria-label="Clear BPM override"
+                      onClick={() => onBpmOverrideChange(null)}
+                      className="w-7 h-8 rounded-lg border border-white/[0.08] bg-[#06080C] hover:border-white/[0.22] text-xs text-[#94A3B8] hover:text-white inline-flex items-center justify-center cursor-pointer"
+                    >
+                      ×
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              <label
+                title="Reuse your chosen output folder on next launch"
+                className="flex items-center justify-between gap-3 cursor-pointer select-none"
+              >
+                <span className="text-xs text-[#CBD5E1]">Remember output folder</span>
+                <input
+                  type="checkbox"
+                  checked={prefs.remember_output_folder}
+                  onChange={(e) =>
+                    onUpdatePrefs({
+                      remember_output_folder: e.target.checked,
+                      ...(e.target.checked ? {} : { saved_output_dir: "" }),
+                    })
+                  }
+                  className="w-3.5 h-3.5 m-0 shrink-0 rounded border-white/20 bg-[#06080C] accent-[#2563EB]"
+                />
+              </label>
+            </div>
+          )}
+        </section>
+      </aside>
+
+      {/* Right Focal Stage */}
+      <main
+        onDragOver={(e) => {
+          e.preventDefault();
+          setDragOver(true);
+        }}
+        onDragLeave={() => setDragOver(false)}
+        onDrop={(e) => {
+          e.preventDefault();
+          setDragOver(false);
+          const file = e.dataTransfer.files[0];
+          if (file) onDropTrackFile(file);
+        }}
+        className={`flex-1 min-w-0 min-h-0 overflow-y-auto sc-scroll p-4 lg:p-6 ${
+          dragOver ? "ring-2 ring-inset ring-[#38BDF8]/60 bg-[#38BDF8]/[0.03]" : ""
+        }`}
+      >
+        {stageState === "empty" && (
+          <div className="h-full min-h-[420px] max-w-3xl mx-auto flex flex-col justify-center gap-6">
+            <div
+              onClick={onPickTrack}
+              role="button"
+              tabIndex={0}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" || e.key === " ") {
+                  e.preventDefault();
+                  onPickTrack();
+                }
+              }}
+              className="rounded-2xl border border-dashed border-white/[0.16] hover:border-[#38BDF8]/65 bg-[#0C1019]/70 px-6 py-16 flex flex-col items-center justify-center gap-4 text-center cursor-pointer transition"
+            >
+              <div className="w-12 h-12 rounded-2xl bg-[#131927] border border-white/[0.1] flex items-center justify-center text-[#38BDF8]">
+                <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
+                  <path d="M9 18V5l12-2v13" />
+                  <circle cx="6" cy="18" r="3" />
+                  <circle cx="18" cy="16" r="3" />
+                </svg>
+              </div>
+              <div className="text-lg font-semibold text-[#F8FAFC]">Drop audio</div>
+              <div className="text-xs sc-mono text-[#64748B]">
+                MP3 · WAV · OGG · FLAC · M4A
+              </div>
+              <span className="mt-1 px-4 py-2 rounded-xl btn-accent text-xs font-semibold">
+                Choose File
+              </span>
+            </div>
+
+            {recent.length > 0 && (
+              <section className="space-y-2.5">
+                <span className="text-xs font-medium text-[#94A3B8]">Recent</span>
+                <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-2.5">
+                  {recent.slice(0, 6).map((item) => (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => onOpenRecent(item)}
+                      className="rounded-xl border border-white/[0.08] bg-[#0C1019] hover:border-[#38BDF8]/50 p-2.5 flex items-center gap-2.5 text-left cursor-pointer transition min-w-0"
+                    >
+                      {item.cover_url ? (
+                        <img
+                          src={withTokenQuery(item.cover_url)}
+                          alt=""
+                          className="w-10 h-10 rounded-lg object-cover border border-white/[0.08] shrink-0"
+                        />
+                      ) : (
+                        <div className="w-10 h-10 rounded-lg bg-[#131927] border border-white/[0.08] shrink-0 flex items-center justify-center text-xs sc-mono text-[#38BDF8]">
+                          {Math.round(item.bpm)}
+                        </div>
+                      )}
+                      <div className="min-w-0 flex-1">
+                        <div className="text-xs font-semibold text-[#F8FAFC] truncate">
+                          {item.title}
+                        </div>
+                        <div className="text-xs sc-mono text-[#64748B] truncate">
+                          {Math.round(item.bpm)} BPM
+                        </div>
+                      </div>
+                    </button>
+                  ))}
+                </div>
+              </section>
+            )}
+          </div>
+        )}
+
+        {stageState === "loaded" && track && (
+          <div className="max-w-3xl mx-auto h-full flex flex-col justify-center gap-5">
+            <div className="flex items-center gap-4 min-w-0">
+              {track.cover_url ? (
+                <img
+                  src={withTokenQuery(track.cover_url)}
+                  alt=""
+                  className="w-20 h-20 rounded-2xl object-cover border border-white/[0.12] shrink-0 shadow-xl"
+                />
+              ) : (
+                <div className="w-20 h-20 rounded-2xl bg-[#0C1019] border border-white/[0.1] flex items-center justify-center shrink-0 text-[#38BDF8]">
+                  <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
+                    <path d="M9 18V5l12-2v13" />
+                    <circle cx="6" cy="18" r="3" />
+                    <circle cx="18" cy="16" r="3" />
+                  </svg>
+                </div>
+              )}
+              <div className="min-w-0 flex-1 space-y-1.5">
+                <h1 className="text-2xl font-semibold text-[#F8FAFC] truncate tracking-tight">
+                  {track.title || track.filename}
+                </h1>
+                {track.artist && (
+                  <div className="text-sm text-[#94A3B8] truncate">{track.artist}</div>
+                )}
+                <div className="flex flex-wrap items-center gap-2 text-xs sc-mono text-[#94A3B8]">
+                  <span className="px-2 py-0.5 rounded-md bg-[#131927] border border-white/[0.08]">
+                    {track.format.toUpperCase()}
+                  </span>
+                  <span className="px-2 py-0.5 rounded-md bg-[#131927] border border-white/[0.08] tabular-nums">
+                    {formatDurationSec(track.duration_sec)}
+                  </span>
+                  {track.sample_rate > 0 && (
+                    <span className="px-2 py-0.5 rounded-md bg-[#131927] border border-white/[0.08] tabular-nums">
+                      {(track.sample_rate / 1000).toFixed(1)} kHz
+                    </span>
+                  )}
+                </div>
+              </div>
+            </div>
+
+            <WaveformPlayer
+              audioUrl={track.audio_url}
+              titleSeed={track.audio_path}
+              durationHintSec={track.duration_sec}
+            />
+          </div>
+        )}
+
+        {stageState === "generating" && activeJob && (
+          <div className="max-w-3xl mx-auto h-full flex flex-col justify-center gap-5">
+            <div className="flex items-center justify-between gap-3">
+              <div className="flex items-center gap-3 min-w-0">
+                <h1 className="text-lg font-semibold text-[#F8FAFC] truncate">
+                  {track?.title || track?.filename || "Generating"}
+                </h1>
+                {activeJob.bpm !== null && (
+                  <span className="px-2.5 py-0.5 rounded-full bg-[#38BDF8]/15 border border-[#38BDF8]/40 text-xs sc-mono text-[#7DD3FC] font-semibold shrink-0 tabular-nums">
+                    {Math.round(activeJob.bpm)} BPM
+                  </span>
+                )}
+              </div>
+              <div className="flex items-center gap-3 shrink-0">
+                {activeJob.message && (
+                  <span className="text-xs text-[#7DD3FC] hidden sm:inline">
+                    {activeJob.message}
+                  </span>
+                )}
+                <span className="text-xs sc-mono text-[#94A3B8] tabular-nums">
+                  {formatDurationSec(activeJob.elapsed_sec)}
+                </span>
+                <button
+                  type="button"
+                  onClick={onCancelJob}
+                  className="px-3 py-1.5 rounded-lg border border-white/[0.14] bg-[#131927] hover:border-[#FF3B5C]/60 hover:text-[#FF5C77] text-xs font-medium text-[#E2E8F0] cursor-pointer transition"
+                >
+                  Cancel
+                </button>
+              </div>
+            </div>
+
+            <WaveformPlayer
+              audioUrl={track?.audio_url ?? ""}
+              titleSeed={track?.audio_path ?? activeJob.job_id}
+              durationHintSec={track?.duration_sec ?? 0}
+              sweepProgress={activeJob.progress}
+            />
+
+            <div className="space-y-2.5">
+              <div className="h-1.5 rounded-full bg-white/[0.08] overflow-hidden">
+                <div
+                  className="h-full rounded-full bg-gradient-to-r from-[#2563EB] to-[#38BDF8] transition-all duration-200"
+                  style={{ width: `${Math.round(Math.max(4, activeJob.progress * 100))}%` }}
+                />
+              </div>
+
+              <div className="grid grid-cols-5 gap-2">
+                {stages.map((st) => {
+                  const cls =
+                    st.status === "done"
+                      ? "border-[#10B981]/45 bg-[#10B981]/10 text-[#34D399]"
+                      : st.status === "active"
+                        ? "border-[#38BDF8]/65 bg-[#38BDF8]/12 text-[#7DD3FC] animate-pulse"
+                        : st.status === "error"
+                          ? "border-[#FF3B5C]/60 bg-[#FF3B5C]/12 text-[#FF5C77]"
+                          : "border-white/[0.07] bg-[#0C1019] text-[#64748B]";
+                  return (
+                    <div
+                      key={st.id}
+                      className={`px-2 py-2 rounded-xl border text-center text-xs font-medium truncate ${cls}`}
+                    >
+                      {st.label}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {stageState === "ready" && activeChart && (
+          <div className="max-w-4xl mx-auto space-y-3">
+            <div className="sc-instrument rounded-2xl p-3 sm:p-4">
+              <ChartPreviewer
+                title={activeChart.title}
+                smText={activeChart.sm_text}
+                audioUrl={withTokenQuery(activeChart.audio_url)}
+                audioFilename={basename(activeChart.audio_path)}
+                bannerUrl={
+                  activeChart.banner_url
+                    ? withTokenQuery(activeChart.banner_url)
+                    : undefined
+                }
+                backgroundUrl={
+                  activeChart.bg_url
+                    ? withTokenQuery(activeChart.bg_url)
+                    : undefined
+                }
+                playMode={playMode}
+                onPlayModeChange={setPlayMode}
+                onDifficultyChange={setSelectedDiff}
+                onStatusToast={(msg) => onToast(msg, "info")}
+                downloadTriggerRef={downloadZipRef}
+                hideDesktopExport
+              />
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              <GrooveRadar
+                difficulty={selectedDifficultySummary}
+                playabilityErrors={activeChart.playability_errors ?? 0}
+              />
+              <QuickPolish
+                chart={activeChart}
+                busy={polishBusy}
+                onPolish={onPolish}
+                onSaveChart={() => onSaveChart(activeChart)}
+                onOpenFolder={() => onOpenFolder(activeChart)}
+                onExportZip={() => onExportZip(activeChart, downloadZipRef.current)}
+                onRegenerate={() => onRegenerateChart(activeChart)}
+              />
+            </div>
+          </div>
+        )}
+      </main>
+    </div>
+  );
+}

@@ -45,8 +45,30 @@ class WindowsInstallerTemplatesTest(unittest.TestCase):
         self.assertIn(".venv\\.stepcovnet-stamp", launcher_nsi)
         self.assertIn('--app-root "$EXEDIR\\."', launcher_nsi)
         self.assertIn("LegalCopyright", launcher_nsi)
+        self.assertIn("stepcovnet-desktop-gui.exe", launcher_nsi)
         self.assertIn("pythonw.exe", launcher_nsi)
+        self.assertIn('!define CREATE_NO_WINDOW "0x08000000"', launcher_nsi)
+        self.assertIn("kernel32::CreateProcessW(", launcher_nsi)
+        self.assertIn("kernel32::CloseHandle(", launcher_nsi)
+        self.assertIn("System::Free $5", launcher_nsi)
+        self.assertIn("System::Free $6", launcher_nsi)
+        self.assertNotIn('Exec \'"$EXEDIR\\.venv\\Scripts\\pythonw.exe"', launcher_nsi)
+        self.assertIn("first_run_setup.ps1", launcher_nsi)
+        self.assertIn("-WindowStyle Hidden", launcher_nsi)
+        self.assertIn("GetParameters", launcher_nsi)
+        self.assertIn("--console", launcher_nsi)
+        self.assertIn("--check", launcher_nsi)
+        self.assertIn("--no-gui", launcher_nsi)
         self.assertIn("Launch StepCOVNet.bat", launcher_nsi)
+        # Ensure STARTUPINFOW uses dwFlags=0 (no STARTF_USESHOWWINDOW/SW_HIDE) so
+        # CREATE_NO_WINDOW suppresses consoles without hiding GUI windows.
+        self.assertIn(
+            "*(i 68, p 0, p 0, p 0, i 0, i 0, i 0, i 0, i 0, i 0, i 0, i 0, i 0, p 0, p 0, p 0, p 0)",
+            launcher_nsi,
+        )
+        self.assertNotIn("i 1, i 0, p 0, p 0, p 0, p 0", launcher_nsi)
+        # Ensure working dir uses register ref r3 (safe for apostrophes in $EXEDIR).
+        self.assertIn("w r3, p r5, p r6", launcher_nsi)
 
         # Cross-module stamp contract: .bat writer and .exe reader use identical file & prefix.
         bat_text = portable_templates.render_windows_launcher(

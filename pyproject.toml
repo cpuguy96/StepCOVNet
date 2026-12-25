@@ -68,8 +68,13 @@ desktop = [
     "soxr",
     "Pillow",
     "gdown",
+    "pywebview>=5.3",
+    "pythonnet>=3.0.5; sys_platform == 'win32'",
 ]
 ssl-dev = ["stepcovnet[dev,ssl]"]
+
+[project.gui-scripts]
+stepcovnet-desktop-gui = "stepcovnet.generator.desktop_launch:main"
 
 [project.scripts]
 stepcovnet-generate = "stepcovnet.generator.cli:main"
@@ -98,6 +103,9 @@ Issues = "https://github.com/cpuguy96/StepCOVNet/issues"
 where = ["src"]
 include = ["stepcovnet*"]
 namespaces = false
+
+[tool.setuptools.package-data]
+"stepcovnet.generator" = ["desktop_ui_dist/*", "desktop_ui_dist/assets/*"]
 
 # Pytest Configuration
 [tool.pytest.ini_options]
@@ -137,7 +145,7 @@ exclude_lines = [
 # Type checkers
 [tool.pyright]
 pythonVersion = "3.13"
-include = ["src/stepcovnet", "scripts", "tools"]
+include = ["src/stepcovnet", "scripts", "tools", "deploy"]
 extraPaths = ["src"]
 typeCheckingMode = "basic"
 reportMissingImports = true

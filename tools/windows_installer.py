@@ -81,10 +81,16 @@ def render_windows_exe_launcher_nsi(
 
     The compiled ``StepCOVNet.exe`` checks whether ``.venv\\.stepcovnet-stamp``
     starts with ``{stamp_id}_`` (plus a non-empty backend suffix):
-    - When ready, it launches ``.venv\\Scripts\\pythonw.exe`` directly with zero
-      console window flash.
-    - On first run (or after an upgrade), it opens ``Launch StepCOVNet.bat`` in
-      a console window so the user sees live Python 3.13 + PyTorch setup progress.
+    - When ``--console``, ``--check``, or ``--no-gui`` is passed, it delegates
+      to ``Launch StepCOVNet.bat`` in console mode.
+    - When ready, it spawns ``.venv\\Scripts\\stepcovnet-desktop-gui.exe`` (if
+      present) or ``.venv\\Scripts\\pythonw.exe`` directly via Win32
+      ``CreateProcessW`` with ``CREATE_NO_WINDOW`` (``0x08000000``) so zero CMD
+      window flashes or stays open even when ``uv`` ships a console-subsystem
+      ``pythonw.exe``.
+    - On first run (or after an upgrade), it launches the hidden dark native
+      WinForms setup script ``app\\first_run_setup.ps1`` (falling back to
+      ``Launch StepCOVNet.bat`` if PowerShell setup is absent or fails to spawn).
 
     Args:
         version: Package version string.
@@ -109,6 +115,7 @@ def render_windows_exe_launcher_nsi(
 
     return f"""; Auto-generated StepCOVNet native Windows GUI launcher stub
 Unicode true
+!include "FileFunc.nsh"
 Name "StepCOVNet"
 OutFile "{out_posix}"
 RequestExecutionLevel user
@@ -125,12 +132,32 @@ VIAddVersionKey "LegalCopyright" "Apache-2.0 License"
 
 !define EXPECTED_STAMP_PREFIX "{safe_stamp}_"
 !define EXPECTED_PREFIX_LEN "{len(safe_stamp) + 1}"
+!define CREATE_NO_WINDOW "0x08000000"
 
 Section
   SetOutPath "$EXEDIR"
-  IfFileExists "$EXEDIR\\.venv\\Scripts\\pythonw.exe" 0 run_bootstrap
-  IfFileExists "$EXEDIR\\.venv\\.stepcovnet-stamp" 0 run_bootstrap
+  ${{GetParameters}} $R0
+  ${{GetOptions}} $R0 "--console" $R1
+  IfErrors check_flag_check run_bootstrap_console
+check_flag_check:
+  ${{GetOptions}} $R0 "--check" $R1
+  IfErrors check_flag_nogui run_bootstrap_console
+check_flag_nogui:
+  ${{GetOptions}} $R0 "--no-gui" $R1
+  IfErrors check_flag_cpu run_bootstrap_console
+check_flag_cpu:
+  ${{GetOptions}} $R0 "--cpu" $R1
+  IfErrors check_flag_reinstall run_bootstrap_console
+check_flag_reinstall:
+  ${{GetOptions}} $R0 "--reinstall" $R1
+  IfErrors check_runtime run_bootstrap_console
 
+check_runtime:
+  IfFileExists "$EXEDIR\\.venv\\Scripts\\stepcovnet-desktop-gui.exe" check_stamp
+  IfFileExists "$EXEDIR\\.venv\\Scripts\\pythonw.exe" check_stamp run_bootstrap
+
+check_stamp:
+  IfFileExists "$EXEDIR\\.venv\\.stepcovnet-stamp" 0 run_bootstrap
   ClearErrors
   FileOpen $0 "$EXEDIR\\.venv\\.stepcovnet-stamp" r
   IfErrors run_bootstrap
@@ -154,11 +181,50 @@ check_prefix:
   StrCmp $3 "${{EXPECTED_STAMP_PREFIX}}" launch_direct run_bootstrap
 
 launch_direct:
-  Exec '"$EXEDIR\\.venv\\Scripts\\pythonw.exe" -m stepcovnet.generator.desktop_launch --app-root "$EXEDIR\\."'
+  IfFileExists "$EXEDIR\\.venv\\Scripts\\stepcovnet-desktop-gui.exe" launch_gui_exe launch_pyw
+
+launch_gui_exe:
+  StrCpy $9 '"$EXEDIR\\.venv\\Scripts\\stepcovnet-desktop-gui.exe" --app-root "$EXEDIR\\."'
+  Goto spawn_hidden
+
+launch_pyw:
+  StrCpy $9 '"$EXEDIR\\.venv\\Scripts\\pythonw.exe" -m stepcovnet.generator.desktop_launch --app-root "$EXEDIR\\."'
+
+spawn_hidden:
+  StrCpy $3 "$EXEDIR"
+  StrLen $4 $3
+  IntCmp $4 2 fix_drive_cwd cwd_ready cwd_ready
+fix_drive_cwd:
+  StrCpy $3 "$3\\"
+cwd_ready:
+  System::Call '*(i 68, p 0, p 0, p 0, i 0, i 0, i 0, i 0, i 0, i 0, i 0, i 0, i 0, p 0, p 0, p 0, p 0) p .r5'
+  System::Call '*(p 0, p 0, i 0, i 0) p .r6'
+  System::Call 'kernel32::CreateProcessW(p 0, w r9, p 0, p 0, i 0, i ${{CREATE_NO_WINDOW}}, p 0, w r3, p r5, p r6) i .r4'
+  IntCmp $4 0 spawn_cleanup
+  System::Call '*$6(p .r7, p .r8)'
+  IntCmp $7 0 skip_close_proc
+  System::Call 'kernel32::CloseHandle(p r7)'
+skip_close_proc:
+  IntCmp $8 0 spawn_cleanup
+  System::Call 'kernel32::CloseHandle(p r8)'
+spawn_cleanup:
+  System::Free $5
+  System::Free $6
+  IntCmp $4 0 run_bootstrap_console
   Goto done
 
 run_bootstrap:
+  IfFileExists "$EXEDIR\\app\\first_run_setup.ps1" 0 run_bootstrap_console
+  StrCpy $9 '"$SYSDIR\\WindowsPowerShell\\v1.0\\powershell.exe" -NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File "$EXEDIR\\app\\first_run_setup.ps1" -AppRoot "$EXEDIR\\."'
+  Goto spawn_hidden
+
+run_bootstrap_console:
+  StrCmp $R0 "" run_bat_plain run_bat_args
+run_bat_plain:
   Exec '"$SYSDIR\\cmd.exe" /c ""$EXEDIR\\Launch StepCOVNet.bat""'
+  Goto done
+run_bat_args:
+  Exec '"$SYSDIR\\cmd.exe" /c ""$EXEDIR\\Launch StepCOVNet.bat" $R0"'
 
 done:
 SectionEnd
@@ -223,10 +289,10 @@ VIAddVersionKey "CompanyName" "StepCOVNet"
 VIAddVersionKey "LegalCopyright" "Apache-2.0 License"
 
 {mui_icon_lines}!define MUI_ABORTWARNING
-!define MUI_WELCOMEPAGE_TITLE "Welcome to StepCOVNet Setup"
-!define MUI_WELCOMEPAGE_TEXT "This wizard will install StepCOVNet ${{APP_VERSION}} for your user account (no administrator privileges required).$\\r$\\n$\\r$\\nOn first launch, StepCOVNet automatically sets up an isolated Python 3.13 + PyTorch runtime (NVIDIA CUDA GPU when detected, or CPU) inside the install folder and runs offline thereafter."
+!define MUI_WELCOMEPAGE_TITLE "StepCOVNet Setup"
+!define MUI_WELCOMEPAGE_TEXT "Install StepCOVNet ${{APP_VERSION}} for your user account (no admin required).$\\r$\\n$\\r$\\nFirst launch installs an isolated Python 3.13 + PyTorch runtime inside the install folder."
 !define MUI_FINISHPAGE_RUN "$INSTDIR\\StepCOVNet.exe"
-!define MUI_FINISHPAGE_RUN_TEXT "Launch StepCOVNet now"
+!define MUI_FINISHPAGE_RUN_TEXT "Launch StepCOVNet"
 
 !insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_DIRECTORY

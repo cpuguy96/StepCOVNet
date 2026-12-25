@@ -1,15 +1,7 @@
-"""Shared Tk root lifecycle and UI test helpers for generate_ui tests."""
-
-import atexit
-import contextlib
 import pathlib
-import tkinter as tk
-import unittest
 from unittest import mock
 
 import torch
-
-from stepcovnet.generator import ui_app as generate_ui
 
 TEST_DATA_DIR = pathlib.Path(__file__).resolve().parents[1] / "testdata"
 
@@ -27,38 +19,3 @@ def _torch_model_stub(*, predict_return_value=None):
     if predict_return_value is not None:
         model.return_value = predict_return_value
     return model
-
-
-_SHARED_TK_ROOT: tk.Tk | None = None
-
-
-def _destroy_shared_tk_root() -> None:
-    global _SHARED_TK_ROOT
-    if _SHARED_TK_ROOT is not None:
-        with contextlib.suppress(tk.TclError):
-            _SHARED_TK_ROOT.destroy()
-        _SHARED_TK_ROOT = None
-
-
-atexit.register(_destroy_shared_tk_root)
-
-
-def _make_app():
-    """Create a fresh Toplevel window on a shared hidden Tk root and _GeneratorApp."""
-    global _SHARED_TK_ROOT
-    try:
-        if _SHARED_TK_ROOT is not None:
-            try:
-                if not _SHARED_TK_ROOT.winfo_exists():
-                    _SHARED_TK_ROOT = None
-            except tk.TclError:
-                _SHARED_TK_ROOT = None
-        if _SHARED_TK_ROOT is None:
-            _SHARED_TK_ROOT = tk.Tk()
-            _SHARED_TK_ROOT.withdraw()
-        win = tk.Toplevel(_SHARED_TK_ROOT)
-    except tk.TclError as e:
-        raise unittest.SkipTest(f"Tk unavailable: {e}") from e
-    win.withdraw()
-    app = generate_ui._GeneratorApp(win)
-    return win, app

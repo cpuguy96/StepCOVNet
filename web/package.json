@@ -12,8 +12,10 @@
     "dev": "astro dev --host 127.0.0.1 --port 4321",
     "prebuild": "npm run sync",
     "build": "astro build",
+    "build:desktop": "vite build --config vite.desktop.config.ts",
     "preview": "astro preview --host 127.0.0.1 --port 4321",
     "check": "npm run sync && astro check",
+    "audit": "npm audit --audit-level=moderate",
     "pretest": "npm run sync",
     "test": "vitest run",
     "test:watch": "vitest"

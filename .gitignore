@@ -198,6 +198,7 @@ scripts/*
 !scripts/audit_magic_math.py
 !scripts/audit_pragma_hygiene.py
 !scripts/audit_test_mocks.py
+!scripts/audit_workflows.py
 !scripts/backfill_rolls.py
 !scripts/backfill_timing_segments.py
 !scripts/build_portable_bundle.py

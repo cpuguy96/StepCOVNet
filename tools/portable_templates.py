@@ -82,6 +82,498 @@ def _validate_optional_sha256(value: str) -> str:
     return cleaned
 
 
+def render_windows_first_run_gui_ps1(
+    *,
+    wheel_filename: str,
+    python_version: str,
+    stamp_id: str,
+    uv_version: str,
+    uv_archive_sha256: str = "",
+) -> str:
+    """Render ``app/first_run_setup.ps1`` dark native WinForms setup window.
+
+    Runs ``uv`` with ``CreateNoWindow=$true`` and streams stdout/stderr via
+    .NET ``ReadLineAsync()`` tasks polled on a WinForms timer (no PowerShell
+    threadpool scriptblocks, compatible with Windows PowerShell 5.1).
+
+    Args:
+        wheel_filename: Filename of the bundled StepCOVNet ``.whl`` under ``app/``.
+        python_version: Python minor version installed via ``uv`` (e.g. ``"3.13"``).
+        stamp_id: Deterministic bundle version + wheel digest stamp string.
+        uv_version: Pinned ``uv`` release version used if ``bin\\uv.exe`` is fetched.
+        uv_archive_sha256: Optional 64-char hex SHA-256 of the Windows ``uv`` zip.
+
+    Returns:
+        PowerShell 5.1+ script source text (LF; convert to CRLF when writing).
+    """
+    wheel = validate_template_token(wheel_filename, field_name="wheel_filename")
+    py_ver = validate_template_token(python_version, field_name="python_version")
+    stamp = validate_template_token(stamp_id, field_name="stamp_id")
+    uv_ver = validate_template_token(uv_version, field_name="uv_version")
+    uv_sha = _validate_optional_sha256(uv_archive_sha256)
+
+    return f"""param(
+    [string]$AppRoot = "",
+    [switch]$Cpu,
+    [switch]$Reinstall
+)
+
+$ErrorActionPreference = "Stop"
+Add-Type -AssemblyName System.Windows.Forms
+Add-Type -AssemblyName System.Drawing
+[System.Windows.Forms.Application]::EnableVisualStyles()
+
+if ([string]::IsNullOrWhiteSpace($AppRoot)) {{
+    $AppRoot = Split-Path -Parent $PSScriptRoot
+}}
+$RootNorm = (Resolve-Path -LiteralPath $AppRoot).Path.TrimEnd('\\')
+$RootArg = if ($RootNorm.Length -eq 2 -and $RootNorm[1] -eq ':') {{ "$RootNorm\\" }} else {{ $RootNorm }}
+$AppRootDot = "$RootNorm\\."
+
+$env:STEPCOVNET_APP_ROOT = $RootArg
+$env:STEPCOVNET_CACHE_DIR = "$RootNorm\\cache"
+$env:STEPCOVNET_MODELS_BASE_DIR = $RootArg
+$env:STEPCOVNET_PRESETS_DIR = "$RootNorm\\app\\configs\\generation"
+$env:HF_HOME = "$RootNorm\\cache\\hf_cache"
+$env:TORCH_HOME = "$RootNorm\\cache\\torch_cache"
+$env:STEPCOVNET_MERT_CACHE_DIR = "$RootNorm\\cache\\mert_cache"
+$env:UV_PYTHON_INSTALL_DIR = "$RootNorm\\python"
+$env:UV_CACHE_DIR = "$RootNorm\\cache\\uv_cache"
+
+$script:ExpectedUvSha = "{uv_sha}"
+$script:UvVersion = "{uv_ver}"
+$script:PythonVersion = "{py_ver}"
+$script:WheelPath = "$RootNorm\\app\\{wheel}"
+$script:ReqPath = "$RootNorm\\app\\requirements-desktop.txt"
+$script:VenvDir = "$RootNorm\\.venv"
+$script:VenvPy = "$RootNorm\\.venv\\Scripts\\python.exe"
+$script:VenvPyw = "$RootNorm\\.venv\\Scripts\\pythonw.exe"
+$script:GuiExe = "$RootNorm\\.venv\\Scripts\\stepcovnet-desktop-gui.exe"
+$script:StampFile = "$RootNorm\\.venv\\.stepcovnet-stamp"
+$script:StampPrefix = "{stamp}"
+$script:TorchBackend = if ($Cpu) {{ "cpu" }} elseif (-not [string]::IsNullOrWhiteSpace($env:STEPCOVNET_TORCH_BACKEND)) {{ $env:STEPCOVNET_TORCH_BACKEND }} else {{ "auto" }}
+
+$BgMain = [System.Drawing.Color]::FromArgb(6, 8, 12)
+$BgCard = [System.Drawing.Color]::FromArgb(12, 16, 25)
+$BgInput = [System.Drawing.Color]::FromArgb(10, 14, 21)
+$BgPillActive = [System.Drawing.Color]::FromArgb(19, 25, 39)
+$BgPillDone = [System.Drawing.Color]::FromArgb(12, 35, 29)
+$BgPillErr = [System.Drawing.Color]::FromArgb(42, 18, 21)
+$BorderSubtle = [System.Drawing.Color]::FromArgb(30, 41, 59)
+$Accent = [System.Drawing.Color]::FromArgb(56, 189, 248)
+$OkColor = [System.Drawing.Color]::FromArgb(52, 211, 153)
+$ErrColor = [System.Drawing.Color]::FromArgb(248, 113, 113)
+$TextMain = [System.Drawing.Color]::FromArgb(241, 245, 249)
+$TextMuted = [System.Drawing.Color]::FromArgb(148, 163, 184)
+
+$CollapsedHeight = 236
+$ExpandedHeight = 430
+$script:DetailsOpen = $false
+
+$form = New-Object System.Windows.Forms.Form
+$form.Text = "StepCOVNet Setup"
+$form.StartPosition = "CenterScreen"
+$form.FormBorderStyle = "FixedDialog"
+$form.MaximizeBox = $false
+$form.MinimizeBox = $true
+$form.ClientSize = New-Object System.Drawing.Size(520, $CollapsedHeight)
+$form.BackColor = $BgMain
+$form.ForeColor = $TextMain
+$form.Font = New-Object System.Drawing.Font("Segoe UI", 9.5)
+
+$icoPath = "$RootNorm\\resources\\icon.ico"
+if (Test-Path -LiteralPath $icoPath) {{
+    try {{ $form.Icon = New-Object System.Drawing.Icon($icoPath) }} catch {{}}
+}}
+
+$card = New-Object System.Windows.Forms.Panel
+$card.Location = New-Object System.Drawing.Point(20, 18)
+$card.Size = New-Object System.Drawing.Size(480, 160)
+$card.BackColor = $BgCard
+$form.Controls.Add($card)
+
+$titleLabel = New-Object System.Windows.Forms.Label
+$titleLabel.Text = "StepCOVNet Setup"
+$titleLabel.Font = New-Object System.Drawing.Font("Segoe UI", 13.5, [System.Drawing.FontStyle]::Bold)
+$titleLabel.ForeColor = $TextMain
+$titleLabel.Location = New-Object System.Drawing.Point(20, 18)
+$titleLabel.Size = New-Object System.Drawing.Size(320, 28)
+$card.Controls.Add($titleLabel)
+
+$stageBadge = New-Object System.Windows.Forms.Label
+$stageBadge.Text = "Python"
+$stageBadge.TextAlign = "MiddleRight"
+$stageBadge.Font = New-Object System.Drawing.Font("Segoe UI", 9, [System.Drawing.FontStyle]::Bold)
+$stageBadge.ForeColor = $Accent
+$stageBadge.Location = New-Object System.Drawing.Point(340, 22)
+$stageBadge.Size = New-Object System.Drawing.Size(120, 20)
+$card.Controls.Add($stageBadge)
+
+$stageNames = @("Python", "Environment", "PyTorch", "Launch")
+$stagePills = @()
+$pillWidth = 104
+$pillGap = 8
+for ($i = 0; $i -lt 4; $i++) {{
+    $pill = New-Object System.Windows.Forms.Label
+    $pill.Text = $stageNames[$i]
+    $pill.TextAlign = "MiddleCenter"
+    $pill.Font = New-Object System.Drawing.Font("Segoe UI", 8.5, [System.Drawing.FontStyle]::Bold)
+    $pill.Location = New-Object System.Drawing.Point((20 + $i * ($pillWidth + $pillGap)), 62)
+    $pill.Size = New-Object System.Drawing.Size($pillWidth, 30)
+    $pill.BackColor = $BgInput
+    $pill.ForeColor = $TextMuted
+    $card.Controls.Add($pill)
+    $stagePills += $pill
+}}
+
+$progressTrack = New-Object System.Windows.Forms.Panel
+$progressTrack.Location = New-Object System.Drawing.Point(20, 112)
+$progressTrack.Size = New-Object System.Drawing.Size(440, 8)
+$progressTrack.BackColor = $BorderSubtle
+$card.Controls.Add($progressTrack)
+
+$progressFill = New-Object System.Windows.Forms.Panel
+$progressFill.Location = New-Object System.Drawing.Point(0, 0)
+$progressFill.Size = New-Object System.Drawing.Size(0, 8)
+$progressFill.BackColor = $Accent
+$progressTrack.Controls.Add($progressFill)
+
+$statusLine = New-Object System.Windows.Forms.Label
+$statusLine.Text = "Starting..."
+$statusLine.ForeColor = $TextMuted
+$statusLine.Font = New-Object System.Drawing.Font("Segoe UI", 8.5)
+$statusLine.Location = New-Object System.Drawing.Point(20, 128)
+$statusLine.Size = New-Object System.Drawing.Size(440, 18)
+$card.Controls.Add($statusLine)
+
+$detailsBtn = New-Object System.Windows.Forms.Button
+$detailsBtn.Text = "Details"
+$detailsBtn.FlatStyle = "Flat"
+$detailsBtn.FlatAppearance.BorderColor = $BorderSubtle
+$detailsBtn.BackColor = $BgCard
+$detailsBtn.ForeColor = $TextMuted
+$detailsBtn.Location = New-Object System.Drawing.Point(20, 192)
+$detailsBtn.Size = New-Object System.Drawing.Size(86, 28)
+$form.Controls.Add($detailsBtn)
+
+$retryBtn = New-Object System.Windows.Forms.Button
+$retryBtn.Text = "Retry"
+$retryBtn.FlatStyle = "Flat"
+$retryBtn.FlatAppearance.BorderColor = $Accent
+$retryBtn.BackColor = $BgPillActive
+$retryBtn.ForeColor = $TextMain
+$retryBtn.Location = New-Object System.Drawing.Point(234, 192)
+$retryBtn.Size = New-Object System.Drawing.Size(80, 28)
+$retryBtn.Visible = $false
+$form.Controls.Add($retryBtn)
+
+$retryCpuBtn = New-Object System.Windows.Forms.Button
+$retryCpuBtn.Text = "Retry CPU"
+$retryCpuBtn.FlatStyle = "Flat"
+$retryCpuBtn.FlatAppearance.BorderColor = $BorderSubtle
+$retryCpuBtn.BackColor = $BgCard
+$retryCpuBtn.ForeColor = $TextMain
+$retryCpuBtn.Location = New-Object System.Drawing.Point(322, 192)
+$retryCpuBtn.Size = New-Object System.Drawing.Size(92, 28)
+$retryCpuBtn.Visible = $false
+$form.Controls.Add($retryCpuBtn)
+
+$closeBtn = New-Object System.Windows.Forms.Button
+$closeBtn.Text = "Close"
+$closeBtn.FlatStyle = "Flat"
+$closeBtn.FlatAppearance.BorderColor = $BorderSubtle
+$closeBtn.BackColor = $BgCard
+$closeBtn.ForeColor = $TextMuted
+$closeBtn.Location = New-Object System.Drawing.Point(422, 192)
+$closeBtn.Size = New-Object System.Drawing.Size(78, 28)
+$closeBtn.Visible = $false
+$form.Controls.Add($closeBtn)
+
+$logBox = New-Object System.Windows.Forms.TextBox
+$logBox.Multiline = $true
+$logBox.ReadOnly = $true
+$logBox.ScrollBars = "Vertical"
+$logBox.WordWrap = $true
+$logBox.BackColor = $BgInput
+$logBox.ForeColor = $TextMuted
+$logBox.BorderStyle = "FixedSingle"
+$logBox.Font = New-Object System.Drawing.Font("Consolas", 8.25)
+$logBox.Location = New-Object System.Drawing.Point(20, 232)
+$logBox.Size = New-Object System.Drawing.Size(480, 180)
+$logBox.Visible = $false
+$form.Controls.Add($logBox)
+
+function Set-DetailsOpen([bool]$open) {{
+    $script:DetailsOpen = $open
+    $logBox.Visible = $open
+    $targetH = if ($open) {{ $ExpandedHeight }} else {{ $CollapsedHeight }}
+    $form.ClientSize = New-Object System.Drawing.Size(520, $targetH)
+    $detailsBtn.Text = if ($open) {{ "Hide Details" }} else {{ "Details" }}
+}}
+
+function Append-Log([string]$line) {{
+    if ([string]::IsNullOrEmpty($line)) {{ return }}
+    $logBox.AppendText($line + "`r`n")
+    $statusLine.Text = $line
+}}
+
+function Set-Progress([int]$pct) {{
+    $clamped = [Math]::Max(0, [Math]::Min(100, $pct))
+    $progressFill.Width = [int]([Math]::Round($progressTrack.Width * ($clamped / 100.0)))
+}}
+
+function Update-Pills([int]$activeIdx, [bool]$failed = $false) {{
+    for ($i = 0; $i -lt 4; $i++) {{
+        if ($i -lt $activeIdx) {{
+            $stagePills[$i].BackColor = $BgPillDone
+            $stagePills[$i].ForeColor = $OkColor
+        }} elseif ($i -eq $activeIdx) {{
+            if ($failed) {{
+                $stagePills[$i].BackColor = $BgPillErr
+                $stagePills[$i].ForeColor = $ErrColor
+            }} else {{
+                $stagePills[$i].BackColor = $BgPillActive
+                $stagePills[$i].ForeColor = $Accent
+            }}
+        }} else {{
+            $stagePills[$i].BackColor = $BgInput
+            $stagePills[$i].ForeColor = $TextMuted
+        }}
+    }}
+}}
+
+function Resolve-UvBinary() {{
+    $localUv = "$RootNorm\\bin\\uv.exe"
+    if (Test-Path -LiteralPath $localUv) {{ return $localUv }}
+    $cmd = Get-Command uv.exe -ErrorAction SilentlyContinue
+    if ($cmd -and (Test-Path -LiteralPath $cmd.Source)) {{ return $cmd.Source }}
+
+    Append-Log "Downloading uv $($script:UvVersion)..."
+    $binDir = "$RootNorm\\bin"
+    New-Item -ItemType Directory -Force -Path $binDir | Out-Null
+    [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+    $zip = Join-Path ([System.IO.Path]::GetTempPath()) ("stepcovnet-uv-" + [guid]::NewGuid().ToString("N") + ".zip")
+    try {{
+        $url = "https://github.com/astral-sh/uv/releases/download/$($script:UvVersion)/uv-x86_64-pc-windows-msvc.zip"
+        Invoke-WebRequest -Uri $url -OutFile $zip -UseBasicParsing
+        if (-not [string]::IsNullOrEmpty($script:ExpectedUvSha)) {{
+            $hash = (Get-FileHash -Path $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($hash -ne $script:ExpectedUvSha) {{
+                throw "uv zip SHA-256 mismatch: $hash"
+            }}
+        }}
+        Expand-Archive -Path $zip -DestinationPath $binDir -Force
+    }} finally {{
+        Remove-Item -Path $zip -Force -ErrorAction SilentlyContinue
+    }}
+    if (-not (Test-Path -LiteralPath $localUv)) {{
+        throw "uv.exe not found after extraction"
+    }}
+    return $localUv
+}}
+
+function Quote-Arg([string]$arg) {{
+    if ($arg -match '[\\s"]') {{
+        $escaped = [regex]::Replace($arg, '(\\\\+)"', '$1$1\\"')
+        $escaped = [regex]::Replace($escaped, '(\\\\+)$', '$1$1')
+        return '"' + $escaped + '"'
+    }}
+    return $arg
+}}
+
+function Start-HiddenProcess([string]$exe, [string[]]$argList) {{
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = $exe
+    $psi.Arguments = ($argList | ForEach-Object {{ Quote-Arg $_ }}) -join ' '
+    $psi.WorkingDirectory = $RootArg
+    $psi.UseShellExecute = $false
+    $psi.CreateNoWindow = $true
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $p = New-Object System.Diagnostics.Process
+    $p.StartInfo = $psi
+    [void]$p.Start()
+    return $p
+}}
+
+function Launch-DesktopApp() {{
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.WorkingDirectory = $RootArg
+    $psi.UseShellExecute = $false
+    $psi.CreateNoWindow = $true
+    if (Test-Path -LiteralPath $script:GuiExe) {{
+        $psi.FileName = $script:GuiExe
+        $psi.Arguments = "--app-root `"$AppRootDot`""
+    }} elseif (Test-Path -LiteralPath $script:VenvPyw) {{
+        $psi.FileName = $script:VenvPyw
+        $psi.Arguments = "-m stepcovnet.generator.desktop_launch --app-root `"$AppRootDot`""
+    }} else {{
+        $psi.FileName = "$RootNorm\\StepCOVNet.exe"
+        $psi.Arguments = ""
+    }}
+    [void][System.Diagnostics.Process]::Start($psi)
+}}
+
+$script:Proc = $null
+$script:OutTask = $null
+$script:ErrTask = $null
+$script:Steps = @()
+$script:StepIdx = 0
+$script:UvBin = ""
+
+function Show-Failure([string]$msg) {{
+    $timer.Stop()
+    Update-Pills -activeIdx ([Math]::Min($script:StepIdx, 3)) -failed $true
+    $stageBadge.Text = "Failed"
+    $stageBadge.ForeColor = $ErrColor
+    $progressFill.BackColor = $ErrColor
+    Append-Log $msg
+    Set-DetailsOpen $true
+    $retryBtn.Visible = $true
+    $retryCpuBtn.Visible = $true
+    $closeBtn.Visible = $true
+}}
+
+function Start-CurrentStep() {{
+    if ($script:StepIdx -ge $script:Steps.Count) {{
+        $expectedStamp = "$($script:StampPrefix)_$($script:TorchBackend)"
+        $stampParent = Split-Path -Parent $script:StampFile
+        New-Item -ItemType Directory -Force -Path $stampParent | Out-Null
+        Set-Content -LiteralPath $script:StampFile -Value $expectedStamp -Encoding ASCII
+        Update-Pills -activeIdx 4 -failed $false
+        $stageBadge.Text = "Launch"
+        $stageBadge.ForeColor = $OkColor
+        $progressFill.BackColor = $OkColor
+        Set-Progress 100
+        $statusLine.Text = "Ready"
+        $timer.Stop()
+        try {{
+            Launch-DesktopApp
+            $form.Close()
+        }} catch {{
+            Show-Failure "Launch failed: $($_.Exception.Message)"
+        }}
+        return
+    }}
+
+    $step = $script:Steps[$script:StepIdx]
+    $pillIdx = [int]$step.Pill
+    Update-Pills -activeIdx $pillIdx -failed $false
+    $stageBadge.Text = $stageNames[$pillIdx]
+    $stageBadge.ForeColor = $Accent
+    Set-Progress ([int]$step.Pct)
+    Append-Log "[$($pillIdx + 1)/4] $($stageNames[$pillIdx])"
+    try {{
+        $script:Proc = Start-HiddenProcess $script:UvBin $step.Args
+        $script:OutTask = $script:Proc.StandardOutput.ReadLineAsync()
+        $script:ErrTask = $script:Proc.StandardError.ReadLineAsync()
+    }} catch {{
+        Show-Failure "Failed to start step: $($_.Exception.Message)"
+    }}
+}}
+
+function Begin-Setup([string]$backend) {{
+    $script:TorchBackend = $backend
+    $retryBtn.Visible = $false
+    $retryCpuBtn.Visible = $false
+    $closeBtn.Visible = $false
+    $progressFill.BackColor = $Accent
+    $logBox.Clear()
+    Update-Pills -activeIdx 0 -failed $false
+    Set-Progress 5
+    try {{
+        New-Item -ItemType Directory -Force -Path "$RootNorm\\cache" | Out-Null
+        $script:UvBin = Resolve-UvBinary
+    }} catch {{
+        Show-Failure $_.Exception.Message
+        return
+    }}
+
+    $script:Steps = @(
+        @{{ Pill = 0; Pct = 12; Args = @("python", "install", $script:PythonVersion) }},
+        @{{ Pill = 1; Pct = 32; Args = @("venv", $script:VenvDir, "--python", $script:PythonVersion, "--clear") }},
+        @{{ Pill = 2; Pct = 58; Args = @("pip", "install", "--python", $script:VenvPy, "--torch-backend", $script:TorchBackend, "-r", $script:ReqPath) }},
+        @{{ Pill = 3; Pct = 88; Args = @("pip", "install", "--python", $script:VenvPy, "--no-deps", "--force-reinstall", $script:WheelPath) }}
+    )
+    $script:StepIdx = 0
+    Start-CurrentStep
+    $timer.Start()
+}}
+
+$timer = New-Object System.Windows.Forms.Timer
+$timer.Interval = 100
+$timer.Add_Tick({{
+    if ($null -eq $script:Proc) {{ return }}
+
+    $drained = 0
+    while ($null -ne $script:OutTask -and $script:OutTask.IsCompleted -and $drained -lt 200) {{
+        $drained++
+        if ($script:OutTask.IsFaulted -or $script:OutTask.IsCanceled) {{
+            $script:OutTask = $null
+            break
+        }}
+        try {{
+            $line = $script:OutTask.Result
+        }} catch {{
+            $script:OutTask = $null
+            break
+        }}
+        if ($null -eq $line) {{
+            $script:OutTask = $null
+        }} else {{
+            Append-Log $line
+            $script:OutTask = $script:Proc.StandardOutput.ReadLineAsync()
+        }}
+    }}
+    while ($null -ne $script:ErrTask -and $script:ErrTask.IsCompleted -and $drained -lt 400) {{
+        $drained++
+        if ($script:ErrTask.IsFaulted -or $script:ErrTask.IsCanceled) {{
+            $script:ErrTask = $null
+            break
+        }}
+        try {{
+            $line = $script:ErrTask.Result
+        }} catch {{
+            $script:ErrTask = $null
+            break
+        }}
+        if ($null -eq $line) {{
+            $script:ErrTask = $null
+        }} else {{
+            Append-Log $line
+            $script:ErrTask = $script:Proc.StandardError.ReadLineAsync()
+        }}
+    }}
+
+    if ($script:Proc.HasExited -and $null -eq $script:OutTask -and $null -eq $script:ErrTask) {{
+        $rc = $script:Proc.ExitCode
+        $script:Proc.Dispose()
+        $script:Proc = $null
+        if ($rc -ne 0) {{
+            Show-Failure "Exit code $rc"
+            return
+        }}
+        $script:StepIdx++
+        Start-CurrentStep
+    }}
+}})
+
+$detailsBtn.Add_Click({{ Set-DetailsOpen (-not $script:DetailsOpen) }})
+$retryBtn.Add_Click({{ Begin-Setup $script:TorchBackend }})
+$retryCpuBtn.Add_Click({{ Begin-Setup "cpu" }})
+$closeBtn.Add_Click({{ $form.Close() }})
+$form.Add_Shown({{ Begin-Setup $script:TorchBackend }})
+$form.Add_FormClosing({{
+    $timer.Stop()
+    if ($null -ne $script:Proc -and -not $script:Proc.HasExited) {{
+        try {{ $script:Proc.Kill() }} catch {{}}
+    }}
+}})
+
+[void]$form.ShowDialog()
+"""
+
+
 def render_windows_launcher(
     *,
     wheel_filename: str,
@@ -291,13 +783,23 @@ if not "%RC%"=="0" pause
 exit /b %RC%
 
 :launch_gui
-if exist "%VENV_PYW%" (
-    start "" "%VENV_PYW%" -m stepcovnet.generator.desktop_launch --app-root "%APP_ROOT%" %EXTRA_ARGS%
+if exist "%APP_ROOT_NORM%\\StepCOVNet.exe" (
+    start "" "%APP_ROOT_NORM%\\StepCOVNet.exe" %EXTRA_ARGS%
     exit /b 0
 )
 
-"%VENV_PY%" -m stepcovnet.generator.desktop_launch --app-root "%APP_ROOT%" %EXTRA_ARGS%
-exit /b %ERRORLEVEL%
+powershell -NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -Command ^
+  "$root=$env:APP_ROOT_NORM; $extra=$env:EXTRA_ARGS; " ^
+  "$gui=Join-Path $root '.venv\\Scripts\\stepcovnet-desktop-gui.exe'; " ^
+  "$pyw=Join-Path $root '.venv\\Scripts\\pythonw.exe'; " ^
+  "$py=Join-Path $root '.venv\\Scripts\\python.exe'; " ^
+  "$psi=New-Object System.Diagnostics.ProcessStartInfo; " ^
+  "$psi.WorkingDirectory=$root; $psi.UseShellExecute=$false; $psi.CreateNoWindow=$true; " ^
+  "if(Test-Path -LiteralPath $gui){{ $psi.FileName=$gui; $psi.Arguments=('--app-root \"' + $root + '\\.\" ' + $extra).Trim() }} " ^
+  "elseif(Test-Path -LiteralPath $pyw){{ $psi.FileName=$pyw; $psi.Arguments=('-m stepcovnet.generator.desktop_launch --app-root \"' + $root + '\\.\" ' + $extra).Trim() }} " ^
+  "else{{ $psi.FileName=$py; $psi.Arguments=('-m stepcovnet.generator.desktop_launch --app-root \"' + $root + '\\.\" ' + $extra).Trim() }} " ^
+  "[void][System.Diagnostics.Process]::Start($psi)"
+exit /b 0
 
 :setup_error
 set "SETUP_RC=%ERRORLEVEL%"
@@ -606,32 +1108,27 @@ def render_portable_readme(
 
 Quick Start
 -----------
-1. Extract this entire folder somewhere writable (e.g., Documents\\StepCOVNet).
+1. Extract this folder somewhere writable.
 2. Run `{launcher_cmd}`.
-   - First launch downloads an isolated Python {python_version} + PyTorch runtime
-     inside this folder (~3.5 GB CPU / ~6 GB NVIDIA CUDA; recommend >= 8 GB free).
+   - First launch installs Python {python_version} + PyTorch inside this folder (~8 GB free recommended).
    - {gpu_line}
-   - Every launch afterwards starts in ~1-2 seconds and runs 100% offline.
+   - Subsequent launches start offline.
 
-Useful Options
---------------
-- Check detected GPU & preset status:  `{launcher_cmd} --check`
-- Force CPU PyTorch (e.g. old driver): `{launcher_cmd} --cpu`
-- Re-run environment setup:            `{launcher_cmd} --reinstall`
-- Sync `{default_preset}` preset weights from a mirror:
-    `{launcher_cmd} --download-preset --weights-base-url <https://...>`
-- Run the CLI directly:
-    `{cli_cmd} --audio_path song.mp3 --output_dir out --all_difficulties`
+Options
+-------
+- Status:         `{launcher_cmd} --check`
+- Force CPU:      `{launcher_cmd} --cpu`
+- Reinstall:      `{launcher_cmd} --reinstall`
+- Sync `{default_preset}`:   `{launcher_cmd} --download-preset --weights-base-url <https://...>`
+- CLI:            `{cli_cmd} --audio_path song.mp3 --output_dir out --all_difficulties`
 {platform_note}
-Where Generated Charts Go
--------------------------
-Copy the exported song folder into your `Songs/` directory in StepMania 5,
-ITGmania, or Project OutFox.
+Exports
+-------
+Copy exported song folders into your StepMania `Songs/` directory.
 
-Uninstall / Move
-----------------
-Everything (Python, packages, models, and caches) stays inside this folder.
-Move the folder anywhere or delete it to uninstall cleanly.
+Uninstall
+---------
+Move or delete this folder.
 """
 
 
@@ -706,6 +1203,18 @@ def build_platform_launchers(
                 executable=False,
                 crlf=True,
             ),
+            LauncherFile(
+                rel_path="app/first_run_setup.ps1",
+                content=render_windows_first_run_gui_ps1(
+                    wheel_filename=wheel_filename,
+                    python_version=python_version,
+                    stamp_id=stamp_id,
+                    uv_version=uv_version,
+                    uv_archive_sha256=uv_archive_sha256,
+                ),
+                executable=False,
+                crlf=True,
+            ),
             readme,
         ]
 
@@ -747,6 +1256,7 @@ __all__ = [
     "render_posix_cli_wrapper",
     "render_posix_launcher",
     "render_windows_cli_wrapper",
+    "render_windows_first_run_gui_ps1",
     "render_windows_launcher",
     "validate_template_token",
 ]

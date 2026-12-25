@@ -57,6 +57,7 @@ export interface ChartPreviewerProps {
   jacketData?: Uint8Array | null;
   jacketFilename?: string;
   defaultDifficulty?: DifficultyName;
+  onDifficultyChange?: (difficulty: DifficultyName) => void;
   playMode?: StudioPlayMode;
   onPlayModeChange?: (mode: StudioPlayMode) => void;
   onPlayingChange?: (playing: boolean) => void;
@@ -221,6 +222,7 @@ export default function ChartPreviewer({
   jacketData = null,
   jacketFilename,
   defaultDifficulty = "Challenge",
+  onDifficultyChange,
   playMode,
   onPlayModeChange,
   onPlayingChange,
@@ -464,6 +466,15 @@ export default function ChartPreviewer({
       simfile.charts[simfile.charts.length - 1]
     );
   }, [simfile.charts, selectedDiff]);
+
+  const onDifficultyChangeRef = useRef(onDifficultyChange);
+  onDifficultyChangeRef.current = onDifficultyChange;
+
+  useEffect(() => {
+    if (activeChart?.difficulty) {
+      onDifficultyChangeRef.current?.(activeChart.difficulty);
+    }
+  }, [activeChart?.difficulty]);
 
   const activeLeadInSec = useMemo(
     () => computeLeadInSec(activeChart),

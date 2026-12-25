@@ -28,7 +28,12 @@ class PortableTemplatesTest(unittest.TestCase):
         by_name = {item.rel_path: item for item in files}
         self.assertEqual(
             set(by_name),
-            {"Launch StepCOVNet.bat", "StepCOVNet CLI.bat", "README-PORTABLE.txt"},
+            {
+                "Launch StepCOVNet.bat",
+                "StepCOVNet CLI.bat",
+                "app/first_run_setup.ps1",
+                "README-PORTABLE.txt",
+            },
         )
         launcher = by_name["Launch StepCOVNet.bat"]
         self.assertTrue(launcher.crlf)
@@ -49,9 +54,29 @@ class PortableTemplatesTest(unittest.TestCase):
         self.assertIn(f"if($h -ne '{sha}')", launcher.content)
         self.assertIn('--torch-backend "%TORCH_BACKEND%"', launcher.content)
         self.assertIn("--no-deps --force-reinstall", launcher.content)
+        self.assertIn('if exist "%APP_ROOT_NORM%\\StepCOVNet.exe"', launcher.content)
+        self.assertIn("CreateNoWindow=$true", launcher.content)
         self.assertIn("pythonw.exe", launcher.content)
         self.assertIn("stepcovnet-generate.exe", by_name["StepCOVNet CLI.bat"].content)
         self.assertIn("Launch StepCOVNet.bat", by_name["README-PORTABLE.txt"].content)
+        self.assertNotIn("ITGmania", by_name["README-PORTABLE.txt"].content)
+        self.assertNotIn("OutFox", by_name["README-PORTABLE.txt"].content)
+
+        ps1 = by_name["app/first_run_setup.ps1"]
+        self.assertTrue(ps1.crlf)
+        self.assertFalse(ps1.executable)
+        self.assertIn("StepCOVNet Setup", ps1.content)
+        for label in ('"Python"', '"Environment"', '"PyTorch"', '"Launch"'):
+            self.assertIn(label, ps1.content)
+        self.assertIn('"Details"', ps1.content)
+        self.assertIn("FromArgb(6, 8, 12)", ps1.content)
+        self.assertIn("FromArgb(12, 16, 25)", ps1.content)
+        self.assertIn("FromArgb(56, 189, 248)", ps1.content)
+        self.assertIn("$psi.CreateNoWindow = $true", ps1.content)
+        self.assertIn("ReadLineAsync()", ps1.content)
+        self.assertNotIn("add_OutputDataReceived", ps1.content)
+        self.assertIn('"Retry CPU"', ps1.content)
+        self.assertIn(sha, ps1.content)
 
     def test_template_validation_rejects_unsafe_tokens_and_bad_sha(self) -> None:
         for bad_val in (

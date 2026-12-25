@@ -61,13 +61,17 @@ python scripts/generate.py \
 
 Pass `--output_file song.sm` (or `.txt` for [`SMDataTools`](https://github.com/jhaco/SMDataTools)) for a single file instead of a folder, or `--preset fast` for low-VRAM solo inference (`--list_presets` to inspect active bundles under `configs/generation/`). Leaving `--preset` omitted falls back to auto-downloaded default single models.
 
-**Desktop GUI / Portable App:**
+**Desktop App (Native Installer or From Source):**
+
+Download the native desktop app (`Windows .exe`, `macOS Apple Silicon .dmg`, `Linux .AppImage`, or portable `.zip`) from [stepcov.net/download](https://stepcov.net/download) or [GitHub Releases](https://github.com/cpuguy96/StepCOVNet/releases) — first launch automatically installs an isolated local Python + PyTorch environment (NVIDIA CUDA / Apple MPS / CPU) and runs 100% offline afterwards.
+
+To run the Desktop Studio from source:
 
 ```bash
+pip install ".[desktop]"
+npm --prefix web ci && npm --prefix web run build:desktop
 python scripts/generate_ui.py
 ```
-
-Or download a portable desktop bundle (`Windows`, `macOS Apple Silicon`, `Linux`) from [GitHub Releases](https://github.com/cpuguy96/StepCOVNet/releases) — first launch automatically installs an isolated local Python + PyTorch environment (NVIDIA CUDA / Apple MPS / CPU) inside the folder and runs 100% offline afterwards.
 
 <details>
 <summary>Full CLI reference (<code>scripts/generate.py</code>)</summary>
@@ -109,6 +113,9 @@ Or download a portable desktop bundle (`Windows`, `macOS Apple Silicon`, `Linux`
 Builds a self-contained portable `uv` launcher bundle (`dist/StepCOVNet-Portable-<version>-<platform>.zip`). On first launch it automatically installs an isolated Python 3.13 + PyTorch runtime inside the portable folder (picking NVIDIA CUDA when detected, Apple Silicon MPS on macOS, or CPU otherwise) and runs 100% offline thereafter:
 
 ```bash
+# Build the offline Desktop Studio bundle first
+npm --prefix web ci && npm --prefix web run build:desktop
+
 # Build for your current OS (auto-embeds local uv or downloads pinned uv release)
 python scripts/build_portable_bundle.py
 

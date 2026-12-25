@@ -98,6 +98,85 @@ class UnixTemplatesAndIcnsTest(unittest.TestCase):
             self.assertIn('${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"}', script)
         self.assertIn("Library/Application Support/StepCOVNet", mac_script)
         self.assertIn("printf 'exec %q'", mac_script)
+        self.assertIn("[1/4] Python 3.13", mac_script)
+        self.assertIn("[4/4] Launch", mac_script)
+        self.assertIn("zenity --progress", lin_script)
+        self.assertIn("kdialog --progressbar", lin_script)
+        self.assertIn("StepCOVNet Setup", lin_script)
+        self.assertIn("sub_rc=$?", lin_script)
+
+    def test_linux_apprun_headless_and_zenity_error_propagation(self) -> None:
+        script = unix_installers.render_linux_apprun(
+            wheel_filename="stepcovnet-2.1.0-py3-none-any.whl",
+            python_version="3.13",
+            stamp_id="2.1.0_py3.13_aaa_bbb",
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_p = pathlib.Path(tmp)
+            bundle = tmp_p / "bundle"
+            data_dir = tmp_p / "data"
+            fake_bin = tmp_p / "fake_bin"
+            (bundle / "app").mkdir(parents=True)
+            (bundle / "bin").mkdir(parents=True)
+            fake_bin.mkdir(parents=True)
+
+            apprun = bundle / "AppRun"
+            apprun.write_text(script, encoding="utf-8")
+            apprun.chmod(0o755)
+
+            # Stub uv to create .venv/bin/python on venv step and echo args.
+            fake_uv = bundle / "bin" / "uv"
+            fake_uv.write_text(
+                "#!/usr/bin/env bash\n"
+                'if [[ "$1" == "venv" ]]; then\n'
+                '    mkdir -p "$2/bin"\n'
+                '    printf "#!/usr/bin/env bash\\necho LAUNCHED:%s\\n" "\\$*" > "$2/bin/python"\n'
+                '    chmod +x "$2/bin/python"\n'
+                "fi\n"
+                "exit 0\n",
+                encoding="utf-8",
+            )
+            fake_uv.chmod(0o755)
+
+            # Headless run (no DISPLAY/WAYLAND_DISPLAY).
+            env_headless = {
+                "PATH": "/usr/bin:/bin",
+                "HOME": str(tmp_p),
+                "STEPCOVNET_APP_ROOT": str(data_dir),
+            }
+            res_ok = subprocess.run(
+                ["bash", str(apprun)],
+                env=env_headless,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(res_ok.returncode, 0, res_ok.stderr)
+            self.assertIn("[1/4] Python 3.13", res_ok.stdout)
+            self.assertIn("LAUNCHED:", res_ok.stdout)
+            self.assertTrue((data_dir / ".venv" / ".stepcovnet-stamp").is_file())
+
+            # GUI run with stubbed zenity and failing uv: error code 7 must propagate!
+            zenity_stub = fake_bin / "zenity"
+            zenity_stub.write_text(
+                "#!/usr/bin/env bash\ncat > /dev/null\nexit 0\n", encoding="utf-8"
+            )
+            zenity_stub.chmod(0o755)
+            fake_uv.write_text("#!/usr/bin/env bash\nexit 7\n", encoding="utf-8")
+            env_zenity = {
+                "PATH": f"{fake_bin}:/usr/bin:/bin",
+                "HOME": str(tmp_p),
+                "DISPLAY": ":0",
+                "STEPCOVNET_APP_ROOT": str(tmp_p / "data_fail"),
+            }
+            res_fail = subprocess.run(
+                ["bash", str(apprun)],
+                env=env_zenity,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(res_fail.returncode, 7, res_fail.stderr)
 
 
 class BuildMacosDmgAndLinuxAppImageTest(unittest.TestCase):

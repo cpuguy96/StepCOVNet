@@ -262,22 +262,17 @@ if [[ ! -t 1 && "${{STEPCOVNET_IN_TERMINAL:-0}}" != "1" ]]; then
     exit 0
 fi
 
-echo "============================================================"
-echo " StepCOVNet Desktop - First-Time Setup"
-echo "============================================================"
-echo " Data folder: $DATA_DIR"
-echo " Installing isolated Python {py_ver} + PyTorch ($TORCH_BACKEND)..."
-echo " Subsequent launches start offline immediately."
-echo
-
+echo "StepCOVNet Setup"
+echo "[1/4] Python {py_ver}"
 "$UV_BIN" python install {py_ver}
+echo "[2/4] Environment"
 "$UV_BIN" venv "$DATA_DIR/.venv" --python {py_ver} --clear
+echo "[3/4] PyTorch ($TORCH_BACKEND)"
 "$UV_BIN" pip install --python "$VENV_PY" --torch-backend "$TORCH_BACKEND" -r "$DATA_DIR/app/requirements-desktop.txt"
+echo "[4/4] Launch"
 "$UV_BIN" pip install --python "$VENV_PY" --no-deps --force-reinstall "$DATA_DIR/app/{wheel}"
 printf '%s\\n' "$EXPECTED_STAMP" > "$STAMP_FILE"
 
-echo
-echo "[StepCOVNet] Setup complete! Launching StepCOVNet..."
 exec "$VENV_PY" -m stepcovnet.generator.desktop_launch --app-root "$DATA_DIR" ${{EXTRA_ARGS[@]+"${{EXTRA_ARGS[@]}}"}}
 """
 
@@ -392,14 +387,106 @@ if [[ -f "$STAMP_FILE" ]]; then
     CURRENT_STAMP="$(cat "$STAMP_FILE" 2>/dev/null || true)"
 fi
 
+_run_setup_steps() {{
+    local log_file="${{1:-}}"
+    if [[ -n "$log_file" ]]; then
+        : > "$log_file"
+        echo "10"; echo "# Python {py_ver}"
+        "$UV_BIN" python install {py_ver} >> "$log_file" 2>&1 || return $?
+        echo "30"; echo "# Environment"
+        "$UV_BIN" venv "$DATA_DIR/.venv" --python {py_ver} --clear >> "$log_file" 2>&1 || return $?
+        echo "55"; echo "# PyTorch ($TORCH_BACKEND)"
+        "$UV_BIN" pip install --python "$VENV_PY" --torch-backend "$TORCH_BACKEND" -r "$DATA_DIR/app/requirements-desktop.txt" >> "$log_file" 2>&1 || return $?
+        echo "85"; echo "# Launch"
+        "$UV_BIN" pip install --python "$VENV_PY" --no-deps --force-reinstall "$DATA_DIR/app/{wheel}" >> "$log_file" 2>&1 || return $?
+        printf '%s\\n' "$EXPECTED_STAMP" > "$STAMP_FILE"
+        echo "100"; echo "# Launch"
+    else
+        echo "StepCOVNet Setup"
+        echo "[1/4] Python {py_ver}"
+        "$UV_BIN" python install {py_ver}
+        echo "[2/4] Environment"
+        "$UV_BIN" venv "$DATA_DIR/.venv" --python {py_ver} --clear
+        echo "[3/4] PyTorch ($TORCH_BACKEND)"
+        "$UV_BIN" pip install --python "$VENV_PY" --torch-backend "$TORCH_BACKEND" -r "$DATA_DIR/app/requirements-desktop.txt"
+        echo "[4/4] Launch"
+        "$UV_BIN" pip install --python "$VENV_PY" --no-deps --force-reinstall "$DATA_DIR/app/{wheel}"
+        printf '%s\\n' "$EXPECTED_STAMP" > "$STAMP_FILE"
+    fi
+}}
+
+_run_first_time_setup() {{
+    local log_file="$DATA_DIR/cache/first_run_setup.log"
+    if [[ ! -t 1 && ( -n "${{DISPLAY:-}}" || -n "${{WAYLAND_DISPLAY:-}}" ) ]]; then
+        if command -v zenity >/dev/null 2>&1; then
+            local status_file="$DATA_DIR/cache/.setup_rc"
+            rm -f "$status_file"
+            set +e
+            (
+                local sub_rc=0
+                _run_setup_steps "$log_file" || sub_rc=$?
+                echo "$sub_rc" > "$status_file"
+            ) | zenity --progress --title="StepCOVNet Setup" --text="Python {py_ver}" --auto-close --no-cancel --width=360 2>/dev/null
+            local rc=0
+            if [[ -f "$status_file" ]]; then
+                rc="$(cat "$status_file" 2>/dev/null || echo 1)"
+                rm -f "$status_file"
+            fi
+            set -e
+            if [[ "$rc" -ne 0 ]]; then
+                zenity --error --title="StepCOVNet Setup" --text="Setup failed (exit $rc). Log: $log_file" --width=360 2>/dev/null || true
+                exit "$rc"
+            fi
+            return 0
+        fi
+        local qdbus_bin=""
+        for cand in qdbus6 qdbus-qt5 qdbus; do
+            if command -v "$cand" >/dev/null 2>&1; then
+                qdbus_bin="$cand"
+                break
+            fi
+        done
+        if command -v kdialog >/dev/null 2>&1 && [[ -n "$qdbus_bin" ]]; then
+            local dbus_ref
+            dbus_ref="$(kdialog --progressbar "StepCOVNet Setup" 4 2>/dev/null || true)"
+            if [[ -n "$dbus_ref" ]]; then
+                local step_rc=0
+                : > "$log_file"
+                set +e
+                "$qdbus_bin" $dbus_ref setLabelText "Python {py_ver}" >/dev/null 2>&1 || true
+                "$UV_BIN" python install {py_ver} >> "$log_file" 2>&1; step_rc=$?
+                if [[ "$step_rc" -eq 0 ]]; then
+                    "$qdbus_bin" $dbus_ref Set "" value 1 >/dev/null 2>&1 || true
+                    "$qdbus_bin" $dbus_ref setLabelText "Environment" >/dev/null 2>&1 || true
+                    "$UV_BIN" venv "$DATA_DIR/.venv" --python {py_ver} --clear >> "$log_file" 2>&1; step_rc=$?
+                fi
+                if [[ "$step_rc" -eq 0 ]]; then
+                    "$qdbus_bin" $dbus_ref Set "" value 2 >/dev/null 2>&1 || true
+                    "$qdbus_bin" $dbus_ref setLabelText "PyTorch ($TORCH_BACKEND)" >/dev/null 2>&1 || true
+                    "$UV_BIN" pip install --python "$VENV_PY" --torch-backend "$TORCH_BACKEND" -r "$DATA_DIR/app/requirements-desktop.txt" >> "$log_file" 2>&1; step_rc=$?
+                fi
+                if [[ "$step_rc" -eq 0 ]]; then
+                    "$qdbus_bin" $dbus_ref Set "" value 3 >/dev/null 2>&1 || true
+                    "$qdbus_bin" $dbus_ref setLabelText "Launch" >/dev/null 2>&1 || true
+                    "$UV_BIN" pip install --python "$VENV_PY" --no-deps --force-reinstall "$DATA_DIR/app/{wheel}" >> "$log_file" 2>&1; step_rc=$?
+                fi
+                "$qdbus_bin" $dbus_ref close >/dev/null 2>&1 || true
+                set -e
+                if [[ "$step_rc" -ne 0 ]]; then
+                    kdialog --title "StepCOVNet Setup" --error "Setup failed (exit $step_rc). Log: $log_file" 2>/dev/null || true
+                    exit "$step_rc"
+                fi
+                printf '%s\\n' "$EXPECTED_STAMP" > "$STAMP_FILE"
+                return 0
+            fi
+        fi
+    fi
+    _run_setup_steps
+}}
+
 if [[ "$REINSTALL" -eq 1 || ! -x "$VENV_PY" || "$CURRENT_STAMP" != "$EXPECTED_STAMP" ]]; then
     sync_bundle_metadata
-    echo "[StepCOVNet] Setting up isolated Python {py_ver} + PyTorch ($TORCH_BACKEND) in $DATA_DIR..."
-    "$UV_BIN" python install {py_ver}
-    "$UV_BIN" venv "$DATA_DIR/.venv" --python {py_ver} --clear
-    "$UV_BIN" pip install --python "$VENV_PY" --torch-backend "$TORCH_BACKEND" -r "$DATA_DIR/app/requirements-desktop.txt"
-    "$UV_BIN" pip install --python "$VENV_PY" --no-deps --force-reinstall "$DATA_DIR/app/{wheel}"
-    printf '%s\\n' "$EXPECTED_STAMP" > "$STAMP_FILE"
+    _run_first_time_setup
 elif [[ ! -d "$DATA_DIR/app" ]]; then
     sync_bundle_metadata
 fi

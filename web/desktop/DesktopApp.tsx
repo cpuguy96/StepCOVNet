@@ -1,0 +1,907 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  addToQueue,
+  cancelJob,
+  cancelQueue,
+  clearModelCache,
+  clearQueue,
+  exportChartZip,
+  getBootstrap,
+  getModelsOverview,
+  hasNativeBridge,
+  importModelsFolder,
+  inspectTrack,
+  listenForNativeFileDrops,
+  openChartFromDisk,
+  pauseQueue,
+  pickAudioFileNative,
+  pickAudioFilesNative,
+  pickFolderNative,
+  pickModelFileNative,
+  polishChart,
+  removeQueueItem,
+  retryQueueItem,
+  revealPathNative,
+  saveChartToFolder,
+  savePrefs,
+  saveZipDialogNative,
+  setApiToken,
+  startGenerationJob,
+  startModelDownload,
+  startQueue,
+  subscribeDownloadEvents,
+  subscribeJobEvents,
+  subscribeQueueEvents,
+  unloadModels,
+} from "./api";
+import { BrandMark } from "./components/BrandMark";
+import { ModelsView } from "./components/ModelsView";
+import { QueueView } from "./components/QueueView";
+import { StudioView } from "./components/StudioView";
+import {
+  WalkthroughOverlay,
+  type WalkthroughStep,
+} from "./components/WalkthroughOverlay";
+import type {
+  ActiveView,
+  ChartPayload,
+  DesktopPrefs,
+  DesktopSettings,
+  JobSnapshot,
+  ModelDownloadEvent,
+  ModelsOverview,
+  PolishPayload,
+  QualityPreset,
+  QueueSnapshot,
+  ToastMessage,
+  TrackMetadata,
+} from "./types";
+import { DEFAULT_PREFS } from "./types";
+
+const EMPTY_QUEUE: QueueSnapshot = {
+  status: "idle",
+  pack_name: "StepCOVNet Pack",
+  output_dir: "",
+  items: [],
+};
+
+export default function DesktopApp() {
+  const [view, setView] = useState<ActiveView>("studio");
+  const [prefs, setPrefs] = useState<DesktopPrefs>(DEFAULT_PREFS);
+  const [models, setModels] = useState<ModelsOverview | null>(null);
+  const [recent, setRecent] = useState<ChartPayload[]>([]);
+  const [queue, setQueue] = useState<QueueSnapshot>(EMPTY_QUEUE);
+  const [packName, setPackName] = useState("StepCOVNet Pack");
+
+  const [track, setTrack] = useState<TrackMetadata | null>(null);
+  // Output folder ALWAYS starts blank unless user explicitly opted into remember_output_folder
+  const [outputDir, setOutputDir] = useState("");
+  // BPM override is strictly per-song and resets when switching tracks
+  const [bpmOverride, setBpmOverride] = useState<number | null>(null);
+  const [activeChart, setActiveChart] = useState<ChartPayload | null>(null);
+  const [activeJob, setActiveJob] = useState<JobSnapshot | null>(null);
+  const [download, setDownload] = useState<ModelDownloadEvent | null>(null);
+  const [polishBusy, setPolishBusy] = useState(false);
+  const [modelsBusy, setModelsBusy] = useState(false);
+
+  const [walkthroughOpen, setWalkthroughOpen] = useState(false);
+  const [walkthroughStep, setWalkthroughStep] = useState<WalkthroughStep>(0);
+
+  const [toasts, setToasts] = useState<ToastMessage[]>([]);
+  const toastIdRef = useRef(0);
+  const jobUnsubRef = useRef<(() => void) | null>(null);
+  const dlUnsubRef = useRef<(() => void) | null>(null);
+  const browserFileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const pushToast = useCallback(
+    (text: string, tone: ToastMessage["tone"] = "info") => {
+      const id = ++toastIdRef.current;
+      setToasts((cur) => {
+        if (cur.some((t) => t.text === text && t.tone === tone)) {
+          return cur;
+        }
+        return [...cur.slice(-3), { id, text, tone }];
+      });
+      window.setTimeout(() => {
+        setToasts((cur) => cur.filter((t) => t.id !== id));
+      }, 3400);
+    },
+    [],
+  );
+
+  const attachJobStream = useCallback(
+    (jobId: string) => {
+      jobUnsubRef.current?.();
+      jobUnsubRef.current = subscribeJobEvents(
+        jobId,
+        (ev) => {
+          setActiveJob(ev);
+          if (ev.status === "done" && ev.chart) {
+            setActiveChart(ev.chart);
+            if (ev.chart.saved !== false) {
+              setRecent((cur) =>
+                [ev.chart!, ...cur.filter((c) => c.id !== ev.chart!.id)].slice(0, 12),
+              );
+            }
+            jobUnsubRef.current?.();
+            jobUnsubRef.current = null;
+            pushToast(
+              ev.chart.saved === false ? "Preview ready" : "Chart ready",
+              "success",
+            );
+            void getModelsOverview()
+              .then(setModels)
+              .catch(() => {});
+          } else if (ev.status === "error") {
+            jobUnsubRef.current?.();
+            jobUnsubRef.current = null;
+            pushToast(ev.error || "Generation failed", "error");
+          } else if (ev.status === "cancelled") {
+            jobUnsubRef.current?.();
+            jobUnsubRef.current = null;
+            pushToast("Cancelled", "info");
+          }
+        },
+        () => {
+          // Verify whether the server restarted / job terminated so UI never hangs
+          window.setTimeout(() => {
+            void getBootstrap()
+              .then((boot) => {
+                if (
+                  !boot.active_job ||
+                  boot.active_job.job_id !== jobId ||
+                  boot.active_job.status !== "running"
+                ) {
+                  jobUnsubRef.current?.();
+                  jobUnsubRef.current = null;
+                  setActiveJob((cur) => (cur?.job_id === jobId ? null : cur));
+                }
+              })
+              .catch(() => {});
+          }, 1200);
+        },
+      );
+    },
+    [pushToast],
+  );
+
+  // Initial bootstrap + queue SSE subscription
+  useEffect(() => {
+    let mounted = true;
+    const init = async () => {
+      try {
+        const data = await getBootstrap();
+        if (!mounted) return;
+        if (data.server_token && !window.__STEPCOVNET_TOKEN__) {
+          setApiToken(data.server_token);
+        }
+        setPrefs(data.prefs);
+        setRecent(data.recent_charts ?? []);
+        setModels(data.models);
+        setQueue(data.queue ?? EMPTY_QUEUE);
+        if (data.queue?.pack_name) setPackName(data.queue.pack_name);
+        if (data.prefs.remember_output_folder && data.prefs.saved_output_dir) {
+          setOutputDir(data.prefs.saved_output_dir);
+        }
+        if (data.active_job && data.active_job.status === "running") {
+          setActiveJob(data.active_job);
+          attachJobStream(data.active_job.job_id);
+        }
+        if (!data.prefs.walkthrough_completed) {
+          setWalkthroughOpen(true);
+          setWalkthroughStep(0);
+        }
+      } catch (err) {
+        if (mounted) {
+          pushToast(
+            err instanceof Error ? err.message : "Backend offline",
+            "error",
+          );
+        }
+      }
+    };
+    void init();
+
+    const unsubQueue = subscribeQueueEvents((nextQueue) => {
+      setQueue(nextQueue);
+    });
+    return () => {
+      mounted = false;
+      unsubQueue();
+      jobUnsubRef.current?.();
+      dlUnsubRef.current?.();
+    };
+  }, [attachJobStream, pushToast]);
+
+  const updatePrefs = useCallback(
+    (patch: Partial<Omit<DesktopPrefs, "settings">>) => {
+      setPrefs((prev) => {
+        const next: DesktopPrefs = { ...prev, ...patch };
+        void savePrefs(patch).catch(() => {});
+        return next;
+      });
+    },
+    [],
+  );
+
+  const updateSettings = useCallback((patch: Partial<DesktopSettings>) => {
+    setPrefs((prev) => {
+      const merged: DesktopSettings = { ...prev.settings, ...patch };
+      void savePrefs({ settings: patch }).catch(() => {});
+      return { ...prev, settings: merged };
+    });
+  }, []);
+
+  const loadAudioPath = useCallback(
+    async (audioPath: string) => {
+      try {
+        const meta = await inspectTrack(audioPath);
+        setTrack(meta);
+        setBpmOverride(null);
+        setActiveChart(null);
+      } catch (err) {
+        pushToast(
+          err instanceof Error ? err.message : "Could not read audio",
+          "error",
+        );
+      }
+    },
+    [pushToast],
+  );
+
+  // Native drag-and-drop bridge event from pywebview
+  useEffect(() => {
+    return listenForNativeFileDrops((paths) => {
+      if (view === "queue" || paths.length > 1) {
+        void addToQueue(paths, { pack_name: packName, output_dir: outputDir })
+          .then((q) => {
+            setQueue(q);
+            setView("queue");
+            pushToast(`Added ${paths.length}`, "success");
+          })
+          .catch((err) =>
+            pushToast(
+              err instanceof Error ? err.message : "Add failed",
+              "error",
+            ),
+          );
+      } else {
+        void loadAudioPath(paths[0]);
+      }
+    });
+  }, [loadAudioPath, outputDir, packName, pushToast, view]);
+
+  const handlePickTrack = useCallback(async () => {
+    try {
+      const picked = await pickAudioFileNative();
+      if (picked) {
+        await loadAudioPath(picked);
+      }
+    } catch (err) {
+      pushToast(
+        err instanceof Error ? err.message : "Could not open file picker",
+        "warning",
+      );
+    }
+  }, [loadAudioPath, pushToast]);
+
+  const handleOutputDirChange = useCallback(
+    (dir: string) => {
+      setOutputDir(dir);
+      if (prefs.remember_output_folder) {
+        updatePrefs({ saved_output_dir: dir });
+      }
+    },
+    [prefs.remember_output_folder, updatePrefs],
+  );
+
+  const handleOpenRecent = useCallback(
+    async (chart: ChartPayload) => {
+      try {
+        const res = await openChartFromDisk(chart.id);
+        setActiveChart(res.chart);
+        setRecent((cur) =>
+          cur.map((c) => (c.id === res.chart.id ? res.chart : c)),
+        );
+        if (res.chart.audio_path) {
+          void inspectTrack(res.chart.audio_path)
+            .then(setTrack)
+            .catch(() => {});
+        }
+      } catch (err) {
+        pushToast(
+          err instanceof Error ? err.message : "Could not reload chart",
+          "warning",
+        );
+        if (chart.sm_text) {
+          setActiveChart(chart);
+        }
+      }
+    },
+    [pushToast],
+  );
+
+  const handlePickOutputDir = useCallback(async () => {
+    try {
+      const picked = await pickFolderNative("Select Output Folder");
+      if (picked) {
+        handleOutputDirChange(picked);
+      }
+    } catch (err) {
+      pushToast(
+        err instanceof Error ? err.message : "Type or paste output folder path",
+        "warning",
+      );
+    }
+  }, [handleOutputDirChange, pushToast]);
+
+  const handleStartGenerate = useCallback(async () => {
+    if (activeJob?.status === "running") {
+      return;
+    }
+    if (!track) {
+      pushToast("Pick a song first", "warning");
+      return;
+    }
+    try {
+      const res = await startGenerationJob({
+        audio_path: track.audio_path,
+        output_dir: outputDir.trim(),
+        title: track.title || undefined,
+        artist: track.artist || undefined,
+        subtitle: track.subtitle || undefined,
+        settings: { ...prefs.settings, bpm: bpmOverride },
+      });
+      setActiveJob(res.job);
+      setActiveChart(null);
+      attachJobStream(res.job_id);
+    } catch (err) {
+      pushToast(
+        err instanceof Error ? err.message : "Could not start",
+        "error",
+      );
+    }
+  }, [activeJob?.status, attachJobStream, bpmOverride, outputDir, prefs.settings, pushToast, track]);
+
+  const handleRegenerateChart = useCallback(
+    async (chart: ChartPayload) => {
+      if (activeJob?.status === "running") {
+        return;
+      }
+      const targetOut =
+        outputDir.trim() || (chart.saved !== false ? chart.output_dir.trim() : "");
+      if (!chart.audio_path.trim()) {
+        pushToast("Pick a song first", "warning");
+        return;
+      }
+      try {
+        const res = await startGenerationJob({
+          audio_path: chart.audio_path,
+          output_dir: targetOut,
+          title: chart.title || undefined,
+          artist: chart.artist || undefined,
+          subtitle: chart.subtitle || undefined,
+          settings: { ...prefs.settings, bpm: bpmOverride },
+        });
+        setActiveJob(res.job);
+        setActiveChart(null);
+        attachJobStream(res.job_id);
+      } catch (err) {
+        pushToast(
+          err instanceof Error ? err.message : "Could not start",
+          "error",
+        );
+      }
+    },
+    [activeJob?.status, attachJobStream, bpmOverride, outputDir, prefs.settings, pushToast],
+  );
+
+  const handleSaveChart = useCallback(
+    async (chart: ChartPayload) => {
+      let targetDir = outputDir.trim();
+      if (!targetDir) {
+        try {
+          const picked = await pickFolderNative("Save Chart To Folder");
+          if (!picked) return;
+          targetDir = picked;
+        } catch (err) {
+          pushToast(
+            err instanceof Error ? err.message : "Pick an output folder first",
+            "warning",
+          );
+          return;
+        }
+      }
+      setPolishBusy(true);
+      try {
+        const saved = await saveChartToFolder(
+          chart.id,
+          targetDir,
+          prefs.settings.export_song_folder,
+        );
+        setActiveChart(saved);
+        setRecent((cur) =>
+          [saved, ...cur.filter((c) => c.id !== saved.id)].slice(0, 12),
+        );
+        handleOutputDirChange(targetDir);
+        pushToast("Saved to folder", "success");
+      } catch (err) {
+        pushToast(
+          err instanceof Error ? err.message : "Save failed",
+          "error",
+        );
+      } finally {
+        setPolishBusy(false);
+      }
+    },
+    [handleOutputDirChange, outputDir, prefs.settings.export_song_folder, pushToast],
+  );
+
+  const handleCancelJob = useCallback(async () => {
+    if (!activeJob) return;
+    const jobId = activeJob.job_id;
+    jobUnsubRef.current?.();
+    jobUnsubRef.current = null;
+    try {
+      const res = await cancelJob(jobId);
+      setActiveJob(res.job);
+      pushToast("Cancelled", "info");
+    } catch (err) {
+      setActiveJob(null);
+      pushToast(err instanceof Error ? err.message : "Cancel failed", "warning");
+    }
+  }, [activeJob, pushToast]);
+
+  const handlePolish = useCallback(
+    async (payload: PolishPayload) => {
+      if (!activeChart) return;
+      setPolishBusy(true);
+      try {
+        const updated = await polishChart(activeChart.id, payload);
+        setActiveChart(updated);
+        setRecent((cur) =>
+          cur.map((c) => (c.id === updated.id ? updated : c)),
+        );
+      } catch (err) {
+        pushToast(
+          err instanceof Error ? err.message : "Save failed",
+          "error",
+        );
+      } finally {
+        setPolishBusy(false);
+      }
+    },
+    [activeChart, pushToast],
+  );
+
+  const handleOpenFolder = useCallback(
+    async (chart: ChartPayload) => {
+      const target = chart.song_dir || chart.output_dir;
+      if (!target) return;
+      const ok = await revealPathNative(target);
+      if (!ok) {
+        pushToast("Could not open folder", "error");
+      }
+    },
+    [pushToast],
+  );
+
+  const handleExportZip = useCallback(
+    async (chart: ChartPayload, fallbackTrigger: (() => void) | null) => {
+      if (window.pywebview?.api?.save_zip_dialog) {
+        const dest = await saveZipDialogNative(`${chart.title}.zip`);
+        if (!dest) return;
+        try {
+          await exportChartZip(chart.id, dest);
+          pushToast("Saved .ZIP", "success");
+        } catch (err) {
+          pushToast(
+            err instanceof Error ? err.message : "Export failed",
+            "error",
+          );
+        }
+      } else if (fallbackTrigger) {
+        fallbackTrigger();
+      }
+    },
+    [pushToast],
+  );
+
+  const handleDropTrackFile = useCallback(
+    (file: File) => {
+      const maybePath =
+        (file as File & { pywebviewFullPath?: string; path?: string }).pywebviewFullPath ||
+        (file as File & { path?: string }).path;
+      if (maybePath) {
+        void loadAudioPath(maybePath);
+      } else if (!hasNativeBridge()) {
+        pushToast("Use Choose File for local path", "warning");
+      }
+    },
+    [loadAudioPath, pushToast],
+  );
+
+  const handleQueueDropFiles = useCallback(
+    (files: FileList) => {
+      const paths: string[] = [];
+      for (const f of Array.from(files)) {
+        const p =
+          (f as File & { pywebviewFullPath?: string; path?: string }).pywebviewFullPath ||
+          (f as File & { path?: string }).path;
+        if (p) paths.push(p);
+      }
+      if (paths.length === 0) {
+        if (!hasNativeBridge()) {
+          pushToast("Use + Add for local files", "warning");
+        }
+        return;
+      }
+      void addToQueue(paths, { pack_name: packName, output_dir: outputDir })
+        .then(setQueue)
+        .catch((err) =>
+          pushToast(err instanceof Error ? err.message : "Add failed", "error"),
+        );
+    },
+    [outputDir, packName, pushToast],
+  );
+
+  const handleCompleteWalkthrough = useCallback(() => {
+    setWalkthroughOpen(false);
+    updatePrefs({ walkthrough_completed: true });
+  }, [updatePrefs]);
+
+  // Global keyboard shortcuts
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const mod = e.metaKey || e.ctrlKey;
+      if (mod && e.key.toLowerCase() === "o") {
+        e.preventDefault();
+        void handlePickTrack();
+      } else if (mod && e.key === "Enter" && view === "studio") {
+        e.preventDefault();
+        void handleStartGenerate();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [handlePickTrack, handleStartGenerate, view]);
+
+  const queueCount = queue.items.filter(
+    (it) => it.status === "queued" || it.status === "running",
+  ).length;
+
+  const hardware = models?.hardware ?? null;
+  const session = models?.session ?? null;
+
+  const shortDevice = hardware
+    ? `${hardware.device_type.toUpperCase()} · ${hardware.device_name.replace(/^NVIDIA\s+/i, "")}`
+    : "CPU";
+
+  return (
+    <div className="h-screen w-screen overflow-hidden flex flex-col bg-[#06080C] text-[#F8FAFC]">
+      <input
+        ref={browserFileInputRef}
+        type="file"
+        accept=".mp3,.wav,.ogg,.flac,.m4a,audio/*"
+        className="hidden"
+        onChange={(e) => {
+          const f = e.target.files?.[0];
+          if (f) handleDropTrackFile(f);
+          e.target.value = "";
+        }}
+      />
+
+      {/* Slim 48px Top Bar */}
+      <header className="h-12 px-3 sm:px-4 border-b border-white/[0.08] bg-[#0C1019]/90 flex items-center justify-between gap-3 shrink-0">
+        <div className="flex items-center gap-3 min-w-0">
+          <div className="flex items-center gap-2 shrink-0">
+            <BrandMark size={22} />
+            <span className="text-sm font-semibold tracking-tight text-[#F8FAFC]">
+              StepCOVNet
+            </span>
+          </div>
+
+          <nav
+            role="tablist"
+            aria-label="Workspace views"
+            className="inline-flex items-center rounded-lg bg-[#06080C] p-0.5 border border-white/[0.08] shrink-0"
+          >
+            {(
+              [
+                { id: "studio", label: "Studio" },
+                { id: "queue", label: "Queue", badge: queueCount },
+                { id: "models", label: "Models" },
+              ] as const
+            ).map((tab) => {
+              const active = view === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  onClick={() => setView(tab.id)}
+                  className={
+                    active
+                      ? "px-2.5 py-1 rounded-md bg-[#1E293B] border border-white/[0.12] text-xs font-semibold text-[#F8FAFC] inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                      : "px-2.5 py-1 rounded-md border border-transparent text-xs font-medium text-[#94A3B8] hover:text-[#F8FAFC] inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                  }
+                >
+                  <span>{tab.label}</span>
+                  {"badge" in tab && tab.badge > 0 && (
+                    <span className="px-1.5 py-0.5 rounded-full bg-[#38BDF8]/20 text-[#7DD3FC] text-[11px] sc-mono leading-none tabular-nums">
+                      {tab.badge}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </nav>
+        </div>
+
+        <div className="flex items-center gap-2 shrink-0 min-w-0">
+          <div className="hidden md:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#06080C] border border-white/[0.08] text-xs sc-mono text-[#CBD5E1] max-w-[240px] truncate">
+            <span
+              className="w-1.5 h-1.5 rounded-full shrink-0"
+              style={{
+                backgroundColor: session?.warm_preset ? "#10B981" : "#64748B",
+              }}
+              aria-hidden="true"
+            />
+            <span className="truncate">{shortDevice}</span>
+          </div>
+
+          <button
+            type="button"
+            aria-label="Replay walkthrough"
+            title="Get Started"
+            onClick={() => {
+              setView("studio");
+              setWalkthroughStep(0);
+              setWalkthroughOpen(true);
+            }}
+            className="w-8 h-8 rounded-lg border border-white/[0.1] bg-[#06080C] hover:border-[#38BDF8]/60 text-xs sc-mono font-semibold text-[#CBD5E1] hover:text-white inline-flex items-center justify-center cursor-pointer shrink-0 transition"
+          >
+            ?
+          </button>
+        </div>
+      </header>
+
+      {/* Main Content */}
+      {view === "studio" && (
+        <StudioView
+          prefs={prefs}
+          models={models}
+          track={track}
+          outputDir={outputDir}
+          bpmOverride={bpmOverride}
+          recent={recent}
+          activeChart={activeChart}
+          activeJob={activeJob}
+          polishBusy={polishBusy}
+          walkthroughOpen={walkthroughOpen}
+          walkthroughStep={walkthroughStep}
+          onPickTrack={() => void handlePickTrack()}
+          onDropTrackFile={handleDropTrackFile}
+          onPickOutputDir={() => void handlePickOutputDir()}
+          onOutputDirChange={handleOutputDirChange}
+          onBpmOverrideChange={setBpmOverride}
+          onUpdatePrefs={updatePrefs}
+          onUpdateSettings={updateSettings}
+          onStartGenerate={() => void handleStartGenerate()}
+          onCancelJob={() => void handleCancelJob()}
+          onOpenRecent={(chart) => void handleOpenRecent(chart)}
+          onPolish={handlePolish}
+          onSaveChart={(chart) => void handleSaveChart(chart)}
+          onOpenFolder={(chart) => void handleOpenFolder(chart)}
+          onExportZip={(chart, fallback) => void handleExportZip(chart, fallback)}
+          onRegenerateChart={(chart) => void handleRegenerateChart(chart)}
+          onNavigate={setView}
+          onToast={pushToast}
+        />
+      )}
+
+      {view === "queue" && (
+        <QueueView
+          queue={queue}
+          packName={packName}
+          outputDir={outputDir}
+          onPackNameChange={setPackName}
+          onPickOutputDir={() => void handlePickOutputDir()}
+          onOutputDirChange={handleOutputDirChange}
+          onAddFiles={async () => {
+            try {
+              const picked = await pickAudioFilesNative();
+              if (picked.length > 0) {
+                setQueue(
+                  await addToQueue(picked, {
+                    pack_name: packName,
+                    output_dir: outputDir,
+                  }),
+                );
+              }
+            } catch (err) {
+              pushToast(err instanceof Error ? err.message : "Add failed", "error");
+            }
+          }}
+          onAddFolder={async () => {
+            try {
+              const folder = await pickFolderNative("Select Audio Folder");
+              if (folder) {
+                setQueue(
+                  await addToQueue([folder], {
+                    pack_name: packName,
+                    output_dir: outputDir,
+                  }),
+                );
+              }
+            } catch (err) {
+              pushToast(err instanceof Error ? err.message : "Add failed", "error");
+            }
+          }}
+          onStart={async () => {
+            try {
+              setQueue(
+                await startQueue({
+                  pack_name: packName.trim() || "StepCOVNet Pack",
+                  output_dir: outputDir,
+                  settings: prefs.settings,
+                }),
+              );
+            } catch (err) {
+              pushToast(err instanceof Error ? err.message : "Start failed", "error");
+            }
+          }}
+          onPause={() => void pauseQueue().then(setQueue)}
+          onResume={async () => {
+            try {
+              setQueue(
+                await startQueue({
+                  pack_name: packName.trim() || "StepCOVNet Pack",
+                  output_dir: outputDir || queue.output_dir,
+                  settings: prefs.settings,
+                }),
+              );
+            } catch (err) {
+              pushToast(err instanceof Error ? err.message : "Resume failed", "error");
+            }
+          }}
+          onCancel={() => void cancelQueue().then(setQueue)}
+          onRetryItem={(id) => void retryQueueItem(id).then(setQueue)}
+          onRemoveItem={(id) => void removeQueueItem(id).then(setQueue)}
+          onClear={() => void clearQueue().then(setQueue)}
+          onOpenChart={(chart) => {
+            setActiveChart(chart);
+            setView("studio");
+          }}
+          onDropPaths={handleQueueDropFiles}
+        />
+      )}
+
+      {view === "models" && (
+        <ModelsView
+          models={models}
+          settings={prefs.settings}
+          download={download}
+          busy={modelsBusy}
+          onUnload={async () => {
+            setModelsBusy(true);
+            try {
+              const res = await unloadModels();
+              setModels(res.models);
+              pushToast("Models unloaded", "info");
+            } finally {
+              setModelsBusy(false);
+            }
+          }}
+          onToggleForceCpu={(next) => updateSettings({ force_cpu: next })}
+          onImportFolder={async () => {
+            try {
+              const folder = await pickFolderNative("Select Models Folder");
+              if (!folder) return;
+              setModelsBusy(true);
+              try {
+                const res = await importModelsFolder(folder);
+                setModels(res.models);
+                pushToast(`Imported ${res.imported_files}`, "success");
+              } finally {
+                setModelsBusy(false);
+              }
+            } catch (err) {
+              pushToast(err instanceof Error ? err.message : "Import failed", "error");
+            }
+          }}
+          onDownloadPreset={async (preset: QualityPreset) => {
+            try {
+              dlUnsubRef.current?.();
+              const { download_id } = await startModelDownload(preset);
+              dlUnsubRef.current = subscribeDownloadEvents(download_id, (ev) => {
+                setDownload(ev);
+                if (ev.status === "done") {
+                  dlUnsubRef.current?.();
+                  dlUnsubRef.current = null;
+                  void getModelsOverview().then(setModels);
+                  pushToast("Preset ready", "success");
+                } else if (ev.status === "error") {
+                  dlUnsubRef.current?.();
+                  dlUnsubRef.current = null;
+                  pushToast(ev.error || "Download failed", "error");
+                }
+              });
+            } catch (err) {
+              pushToast(err instanceof Error ? err.message : "Download failed", "error");
+            }
+          }}
+          onPickCustomOnset={async () => {
+            try {
+              const picked = await pickModelFileNative();
+              if (picked) {
+                updateSettings({ onset_model_path: picked, preset: "custom" });
+              }
+            } catch (err) {
+              pushToast(err instanceof Error ? err.message : "Picker unavailable", "warning");
+            }
+          }}
+          onPickCustomArrow={async () => {
+            try {
+              const picked = await pickModelFileNative();
+              if (picked) {
+                updateSettings({ arrow_model_path: picked, preset: "custom" });
+              }
+            } catch (err) {
+              pushToast(err instanceof Error ? err.message : "Picker unavailable", "warning");
+            }
+          }}
+          onClearCache={async () => {
+            setModelsBusy(true);
+            try {
+              const res = await clearModelCache();
+              setModels(res.models);
+              pushToast("Cache cleared", "info");
+            } finally {
+              setModelsBusy(false);
+            }
+          }}
+        />
+      )}
+
+      <WalkthroughOverlay
+        open={walkthroughOpen && view === "studio"}
+        step={walkthroughStep}
+        hasTrack={track !== null}
+        onStepChange={setWalkthroughStep}
+        onComplete={handleCompleteWalkthrough}
+      />
+
+      {/* Non-blocking Toasts */}
+      {toasts.length > 0 && (
+        <div
+          aria-live="polite"
+          className={`fixed right-4 z-50 flex flex-col gap-2 pointer-events-none ${
+            walkthroughOpen && view === "studio" ? "bottom-40" : "bottom-4"
+          }`}
+        >
+          {toasts.map((t) => {
+            const toneCls =
+              t.tone === "success"
+                ? "border-[#10B981]/50 text-[#A7F3D0]"
+                : t.tone === "error"
+                  ? "border-[#FF3B5C]/55 text-[#FECDD3]"
+                  : t.tone === "warning"
+                    ? "border-[#F59E0B]/55 text-[#FDE68A]"
+                    : "border-[#38BDF8]/45 text-[#F8FAFC]";
+            return (
+              <div
+                key={t.id}
+                role="status"
+                className={`sc-toast pointer-events-auto rounded-xl bg-[#0C1019]/95 backdrop-blur-md border px-3.5 py-2 text-xs font-medium shadow-2xl ${toneCls}`}
+              >
+                {t.text}
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}

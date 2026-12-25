@@ -81,6 +81,12 @@ jobs:
               configs/stage1 \
               configs/baselines \
               resources \
+              web/desktop \
+              web/vite.desktop.config.ts \
+              web/package.json \
+              web/package-lock.json \
+              web/src/components \
+              web/src/styles/global.css \
               tools/build_portable_bundle.py \
               tools/portable_templates.py \
               tools/windows_installer.py \
@@ -119,10 +125,29 @@ jobs:
         with:
           python-version: "3.13"
 
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: "22.23.4"
+          cache: "npm"
+          cache-dependency-path: web/package-lock.json
+
       - name: Set up uv
         uses: astral-sh/setup-uv@v10.4.2
         with:
           version: ${{ inputs.uv_version || '0.11.26' }}
+
+      - name: Install web dependencies
+        run: npm --prefix web ci
+
+      - name: Audit npm dependencies (moderate+)
+        run: npm --prefix web audit --audit-level=moderate
+
+      - name: Build desktop Studio UI
+        run: |
+          set -euo pipefail
+          npm --prefix web run build:desktop
+          test -f src/stepcovnet/generator/desktop_ui_dist/index.html
 
       - name: Install native packaging tools (NSIS, appimagetool)
         run: |
@@ -231,9 +256,31 @@ jobs:
           shopt -s nullglob
           python3 - <<'PY'
           import hashlib, json, pathlib, stat, subprocess, zipfile
-          from tools import unix_installers
+          from tools import unix_installers, windows_installer
 
           dist = pathlib.Path("dist")
+
+          wheels = sorted((dist / "wheel").glob("stepcovnet-*.whl"))
+          assert len(wheels) == 1, f"Expected 1 wheel in dist/wheel, got {wheels}"
+          with zipfile.ZipFile(wheels[0]) as wf:
+              w_names = set(wf.namelist())
+              assert "stepcovnet/generator/desktop_ui_dist/index.html" in w_names, (
+                  "Built wheel is missing stepcovnet/generator/desktop_ui_dist/index.html"
+              )
+          print(f"Wheel desktop UI OK: {wheels[0].name}")
+
+          nsi_src = windows_installer.render_windows_exe_launcher_nsi(
+              version="0.0.0",
+              stamp_id="smoke_stamp",
+              output_exe=pathlib.Path("StepCOVNet.exe"),
+          )
+          assert "CreateProcessW" in nsi_src, "StepCOVNet.exe NSI must use CreateProcessW"
+          assert "0x08000000" in nsi_src, "StepCOVNet.exe NSI must enforce CREATE_NO_WINDOW (0x08000000)"
+          assert "CloseHandle" in nsi_src, "StepCOVNet.exe NSI must close process/thread handles"
+          assert 'Exec \'"$EXEDIR\\.venv\\Scripts\\pythonw.exe"' not in nsi_src, (
+              "StepCOVNet.exe NSI must not use plain Exec on pythonw.exe"
+          )
+          print("Windows launcher NSI CREATE_NO_WINDOW check OK")
 
           def verify_sha(path: pathlib.Path, sha_suffix: str) -> None:
               sha_path = path.with_suffix(sha_suffix)
@@ -283,6 +330,8 @@ jobs:
                       assert any(n.endswith("/bin/uv.exe") for n in names)
                       bat_entry = next(n for n in names if n.endswith("/Launch StepCOVNet.bat"))
                       assert b"\r\n" in zf.read(bat_entry), "Windows launcher must use CRLF"
+                      ps1_entry = next(n for n in names if n.endswith("/app/first_run_setup.ps1"))
+                      assert b"\r\n" in zf.read(ps1_entry), "Windows setup script must use CRLF"
                   else:
                       uv_entry = next(n for n in names if n.endswith("/bin/uv"))
                       assert ((zf.getinfo(uv_entry).external_attr >> 16) & 0o777) == 0o755

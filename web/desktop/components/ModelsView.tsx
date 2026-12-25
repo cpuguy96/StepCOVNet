@@ -1,0 +1,287 @@
+import { useState } from "react";
+import { formatBytes } from "../api";
+import type {
+  DesktopSettings,
+  ModelDownloadEvent,
+  ModelsOverview,
+  QualityPreset,
+} from "../types";
+
+export function formatLoadedPresetLabel(raw: string | null | undefined): string {
+  if (!raw) return "";
+  const base = raw.split("|")[0].trim().toLowerCase();
+  if (base === "fast") return "Fast";
+  if (base === "champion") return "Studio Best";
+  if (base === "custom") return "Custom";
+  return base || "Custom";
+}
+
+export interface ModelsViewProps {
+  models: ModelsOverview | null;
+  settings: DesktopSettings;
+  download: ModelDownloadEvent | null;
+  busy: boolean;
+  onUnload: () => void;
+  onToggleForceCpu: (next: boolean) => void;
+  onImportFolder: () => void;
+  onDownloadPreset: (preset: QualityPreset) => void;
+  onPickCustomOnset: () => void;
+  onPickCustomArrow: () => void;
+  onClearCache: () => void;
+}
+
+export function ModelsView({
+  models,
+  settings,
+  download,
+  busy,
+  onUnload,
+  onToggleForceCpu,
+  onImportFolder,
+  onDownloadPreset,
+  onPickCustomOnset,
+  onPickCustomArrow,
+  onClearCache,
+}: ModelsViewProps) {
+  const [confirmClear, setConfirmClear] = useState(false);
+
+  const hw = models?.hardware;
+  const session = models?.session;
+  const disk = models?.disk;
+  const presets = (models?.presets ?? []).filter(
+    (p) => p.key !== "custom" && p.key !== "default",
+  );
+
+  return (
+    <div className="flex-1 min-h-0 overflow-y-auto sc-scroll p-4 lg:p-6">
+      <div className="max-w-4xl mx-auto space-y-5">
+        {/* Hardware Card */}
+        <section className="rounded-2xl border border-white/[0.08] bg-[#0C1019] p-4 flex flex-wrap items-center justify-between gap-4">
+          <div className="space-y-1 min-w-0">
+            <div className="flex items-center gap-2">
+              <span
+                className="w-2 h-2 rounded-full shrink-0"
+                style={{
+                  backgroundColor: session?.warm_preset ? "#10B981" : "#475569",
+                }}
+              />
+              <span className="text-sm font-semibold text-[#F8FAFC] truncate">
+                {hw ? `${hw.device_type.toUpperCase()} · ${hw.device_name}` : "Hardware"}
+              </span>
+            </div>
+            <div className="flex flex-wrap items-center gap-3 text-xs sc-mono text-[#94A3B8] tabular-nums">
+              <span>PyTorch {hw?.torch_version ?? "..."}</span>
+              {session?.vram_mb !== null && session?.vram_mb !== undefined && (
+                <span>VRAM {Math.round(session.vram_mb)} MB</span>
+              )}
+              <span>
+                {session?.warm_preset
+                  ? `Loaded: ${formatLoadedPresetLabel(session.warm_preset)}`
+                  : "Idle"}
+              </span>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <label className="inline-flex items-center gap-2 h-8 px-3 rounded-lg border border-white/[0.1] bg-[#06080C] text-xs text-[#E2E8F0] cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={settings.force_cpu}
+                onChange={(e) => onToggleForceCpu(e.target.checked)}
+                className="w-3.5 h-3.5 m-0 shrink-0 accent-[#2563EB]"
+              />
+              <span>Force CPU</span>
+            </label>
+            <button
+              type="button"
+              disabled={busy || !session?.warm_preset}
+              onClick={onUnload}
+              className="h-8 px-3 rounded-lg border border-white/[0.12] bg-[#131927] hover:border-white/[0.25] text-xs font-medium text-[#E2E8F0] cursor-pointer disabled:opacity-40 inline-flex items-center justify-center"
+            >
+              Unload
+            </button>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={onImportFolder}
+              className="btn-accent h-8 px-3 rounded-lg text-xs font-semibold cursor-pointer disabled:opacity-50 inline-flex items-center justify-center"
+            >
+              Import Folder
+            </button>
+          </div>
+        </section>
+
+        {/* Presets Grid */}
+        <section className="space-y-2.5">
+          <span className="text-xs font-medium text-[#94A3B8]">Presets</span>
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            {presets.map((preset) => {
+              const isDownloading =
+                download !== null &&
+                download.preset === preset.key &&
+                download.status === "running";
+              return (
+                <div
+                  key={preset.key}
+                  className="rounded-2xl border border-white/[0.08] bg-[#0C1019] p-4 flex flex-col gap-3 min-w-0"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="text-sm font-semibold text-[#F8FAFC] truncate">
+                        {preset.label}
+                      </div>
+                      <div className="text-xs sc-mono text-[#64748B] tabular-nums">
+                        {formatBytes(preset.total_bytes)}
+                      </div>
+                    </div>
+                    <span
+                      className={`px-2 py-0.5 rounded-md border text-xs sc-mono shrink-0 ${
+                        preset.ready
+                          ? "border-[#10B981]/40 bg-[#10B981]/10 text-[#34D399]"
+                          : "border-[#F59E0B]/40 bg-[#F59E0B]/10 text-[#FBBF24]"
+                      }`}
+                    >
+                      {preset.ready ? "Offline ✓" : "Missing"}
+                    </span>
+                  </div>
+
+                  {preset.ready && (
+                    <div className="text-xs sc-mono text-[#64748B]">
+                      SHA-256: {preset.sha_verified ? "Verified" : "Unchecked"}
+                    </div>
+                  )}
+
+                  {isDownloading && download && (
+                    <div className="space-y-1.5">
+                      <div className="h-1.5 rounded-full bg-white/[0.08] overflow-hidden">
+                        <div
+                          className="h-full bg-[#38BDF8] rounded-full transition-all duration-150"
+                          style={{ width: `${Math.round(download.progress * 100)}%` }}
+                        />
+                      </div>
+                      <div className="flex items-center justify-between text-xs sc-mono text-[#94A3B8] tabular-nums">
+                        <span className="truncate">{download.current_file}</span>
+                        <span className="shrink-0">
+                          {Math.round(download.progress * 100)}%
+                        </span>
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="mt-auto pt-1">
+                    {(() => {
+                      const canDownload = !preset.ready && preset.mirror_available;
+                      const label = isDownloading
+                        ? "Downloading…"
+                        : preset.ready
+                          ? "Verified"
+                          : canDownload
+                            ? "Download"
+                            : "Use Import";
+                      return (
+                        <button
+                          type="button"
+                          disabled={busy || isDownloading || !canDownload}
+                          onClick={() => onDownloadPreset(preset.key)}
+                          className="w-full py-2 rounded-lg border border-white/[0.12] bg-[#131927] hover:border-[#38BDF8]/60 text-xs font-medium text-[#F8FAFC] cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed transition"
+                        >
+                          {label}
+                        </button>
+                      );
+                    })()}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+
+        {/* Custom Checkpoints */}
+        <section className="rounded-2xl border border-white/[0.08] bg-[#0C1019] p-4 space-y-3">
+          <span className="text-xs font-medium text-[#94A3B8]">Custom Weights</span>
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            <div className="space-y-1 min-w-0">
+              <div className="text-xs text-[#94A3B8]">Onset (.pt)</div>
+              <div className="flex items-center gap-2">
+                <div className="flex-1 min-w-0 h-8 px-2.5 rounded-lg bg-[#06080C] border border-white/[0.1] text-xs sc-mono text-[#CBD5E1] flex items-center truncate">
+                  <span className="truncate">{settings.onset_model_path || "None"}</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={onPickCustomOnset}
+                  className="h-8 px-3 rounded-lg border border-white/[0.12] bg-[#131927] hover:border-[#38BDF8]/60 text-xs text-[#F8FAFC] shrink-0 cursor-pointer inline-flex items-center justify-center"
+                >
+                  Browse
+                </button>
+              </div>
+            </div>
+            <div className="space-y-1 min-w-0">
+              <div className="text-xs text-[#94A3B8]">Arrow (.pt)</div>
+              <div className="flex items-center gap-2">
+                <div className="flex-1 min-w-0 h-8 px-2.5 rounded-lg bg-[#06080C] border border-white/[0.1] text-xs sc-mono text-[#CBD5E1] flex items-center truncate">
+                  <span className="truncate">{settings.arrow_model_path || "None"}</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={onPickCustomArrow}
+                  className="h-8 px-3 rounded-lg border border-white/[0.12] bg-[#131927] hover:border-[#38BDF8]/60 text-xs text-[#F8FAFC] shrink-0 cursor-pointer inline-flex items-center justify-center"
+                >
+                  Browse
+                </button>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        {/* Storage Footprint */}
+        <section className="rounded-2xl border border-white/[0.08] bg-[#0C1019] p-4 flex flex-wrap items-center justify-between gap-4">
+          <div className="flex flex-wrap items-center gap-6 text-xs sc-mono tabular-nums">
+            <div title="Installed StepCOVNet generation model weights on disk">
+              <span className="text-[#94A3B8] mr-2">Weights</span>
+              <span className="text-[#F8FAFC] font-semibold">
+                {formatBytes(disk?.models_bytes ?? 0)}
+              </span>
+            </div>
+            <div title="Temporary audio feature & cover caches (safe to clear)">
+              <span className="text-[#94A3B8] mr-2">Cache</span>
+              <span className="text-[#F8FAFC] font-semibold">
+                {formatBytes(disk?.cache_bytes ?? 0)}
+              </span>
+            </div>
+          </div>
+
+          {confirmClear ? (
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => setConfirmClear(false)}
+                className="px-3 py-1.5 rounded-lg text-xs text-[#94A3B8] hover:text-white cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setConfirmClear(false);
+                  onClearCache();
+                }}
+                className="px-3 py-1.5 rounded-lg border border-[#FF3B5C]/55 bg-[#FF3B5C]/15 text-xs font-semibold text-[#FF5C77] cursor-pointer"
+              >
+                Confirm Clear
+              </button>
+            </div>
+          ) : (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => setConfirmClear(true)}
+              className="px-3 py-1.5 rounded-lg border border-white/[0.12] bg-[#131927] hover:border-[#FF3B5C]/55 hover:text-[#FF5C77] text-xs font-medium text-[#E2E8F0] cursor-pointer disabled:opacity-40"
+            >
+              Clear Cache
+            </button>
+          )}
+        </section>
+      </div>
+    </div>
+  );
+}
