@@ -127,9 +127,21 @@ _STEERING_CRITIQUE_RE = re.compile(
     r"you(?:\s+(?:are\s+(?:(?:once\s+)?again\s+|still\s+)?|(?:once\s+)?again\s+|(?:keep|kept)\s+)|['’]re\s+(?:(?:once\s+)?again\s+|still\s+)?)failing\s+to|"
     r"you\s+(?:(?:once\s+)?again\s+|still\s+)?failed\s+to|"
     r"you\s+should\s+have|once\s+again\s+you|"
+    r"stop\s+asking\s+me|don['’]?t\s+ask\s+me(?!\s+(?:why|how|what)\b)|"
+    r"i(?:\s+am|['’]m)\s+giving\s+you\s+a\s+correction(?!\s+(?:dataset|file|patch|pr|script)\b)|"
+    r"why\s+are\s+you\s+(?:still\s+|again\s+)?(?:asking\s+me|"
+    r"(?:putting|showing|leaking|exposing|displaying|hardcoding)\s+"
+    r"(?:my\s+(?:name|email|personal|info|pii)|internal\b|specific\s+things|"
+    r"(?:model|eval)\s+(?:metrics?|names?|presets?)))|"
+    r"you(?:\s+(?:are\s+(?:still\s+)?|keep\s+)|['’]re\s+(?:still\s+)?)"
+    r"(?:showing|putting|doing|making|repeating|leaking)\b[^\n]{0,50}\bagain|"
+    r"you\s+(?:keep|kept)\s+(?:putting|showing|asking|leaking|repeating)\b|"
+    r"you\s+(?:put|showed)\s+(?:my\s+(?:name|email)|internal\b)[^\n]{0,40}\bagain|"
+    r"isn['’]?t\s+(?:that|this|it|having\b[^\n]{0,60})\s+(?:(?:super|too|very|really)\s+)?"
+    r"(?:confusing|cluttered)(?=(?:\s+(?:to\s+have\b|for\s+(?:users|players|visitors))|\s*[?!]+(?:\s|$)|\s*[.]?\s*$))|"
     r"why\s+did(?:n['’]?t|\s+not)\s+(?:you|rsi|(?:the\s+)?rsi\s+(?:gates?|system)|"
     r"(?:the\s+)?(?:rsi\s+)?(?:hooks?|audits?|watchers?))|"
-    r"why\s+do\s+you|why\s+did\s+(?:you|rsi)|again\s+you|"
+    r"why\s+do\s+you|why\s+did\s+(?:you|rsi)|again,?\s+you|"
     r"remember\s+this|did\s+nothing\s+about|you\s+(?:just\s+)?were\s+corrected)\b",
     re.IGNORECASE,
 )

@@ -44,7 +44,9 @@ _LONG_TRAIN_CMD_HINTS = (
 )
 _ASK_INSTEAD_OF_ACT_RE = re.compile(
     r"(?:\b(?:want me to|would you like me to|should i|do you want me to)\s+"
-    r"(?:fix|patch|run|resume|restart|implement|add|update|clean|stop|kill|audit|check|investigate|optimize|profile|apply|regenerate)\b"
+    r"(?:fix|patch|run|resume|restart|implement|add|update|clean|stop|kill|audit|"
+    r"check|investigate|optimize|profile|apply|regenerate|switch|change|remove|"
+    r"replace|scrub|simplify|consolidate|rename|move|edit|revise)\b"
     r"|\b(?:tell me|let me know)\s+which\b[^\n]{0,60}\b(?:want|applied|apply|run|do)\b"
     r"|\bsay\s+['\"*]*do\s+(?:it|them|all|\d)[^\n]{0,40})",
     re.IGNORECASE,
@@ -134,10 +136,55 @@ def _has_unfixed_bug_report(final_reply: str) -> bool:
     return False
 
 
-_DESTRUCTIVE_OR_CHOICE_RE = re.compile(
+_DESTRUCTIVE_ONLY_RE = re.compile(
     r"\b(?:force[- ]push|reset\s+--hard|delete|drop\s+table|rm\s+-rf|choose\s+between)\b",
     re.IGNORECASE,
 )
+_ASK_CHOICE_OR_DESTRUCTIVE_RE = re.compile(
+    r"\b(?:force[- ]push|reset\s+--hard|delete|drop\s+table|rm\s+-rf|choose\s+between|"
+    r"overwrite|backwards?\s+compat(?:ibility|ible)?|"
+    r"or\s+(?:use|keep|impute|leave|prefer|stay)\b)",
+    re.IGNORECASE,
+)
+_FOLLOWUP_DESTRUCTIVE_SENTENCE_RE = re.compile(
+    r"^\s*(?:that|this|it|doing\s+so)\s+(?:will|would|could)\b"
+    r"(?:[^\n.!?]|\.(?!\s|$))*"
+    r"\b(?:overwrite|delete|force[- ]push|reset\s+--hard|rm\s+-rf|drop\s+table)\b",
+    re.IGNORECASE,
+)
+
+
+def _has_unexempt_ask_instead_of_act(prose_reply: str) -> bool:
+    """Return True when ``prose_reply`` asks permission to act without a local choice/destructive risk.
+
+    Choice/destructive exemptions are scoped to the sentence containing the
+    matched permission question (plus an immediately following same-paragraph
+    consequence sentence naming a destructive risk), so unrelated earlier prose
+    like ``"or use"`` or ``"never overwrite"`` cannot silence ``ACT-DONT-ASK``.
+    """
+    for match in _ASK_INSTEAD_OF_ACT_RE.finditer(prose_reply):
+        para_start = prose_reply.rfind("\n", 0, match.start()) + 1
+        sent_start = para_start
+        for sep in re.finditer(
+            r"[.!?]+(?:\s+|$)", prose_reply[para_start : match.start()]
+        ):
+            sent_start = para_start + sep.end()
+        para_end = prose_reply.find("\n", match.end())
+        if para_end == -1:
+            para_end = len(prose_reply)
+        tail = prose_reply[match.end() : para_end]
+        end_sep = re.search(r"[!?]+|\.(?=\s|$)", tail)
+        sent_end = match.end() + (end_sep.end() if end_sep else len(tail))
+        question_sentence = prose_reply[sent_start:sent_end]
+        if _ASK_CHOICE_OR_DESTRUCTIVE_RE.search(question_sentence):
+            continue
+        followup = prose_reply[sent_end:para_end]
+        if _FOLLOWUP_DESTRUCTIVE_SENTENCE_RE.search(followup):
+            continue
+        return True
+    return False
+
+
 _PASSIVE_TOOLS = frozenset({"schedule", "manage_task", "update_focus", "update_steps"})
 
 
@@ -367,8 +414,7 @@ def handle_stop(payload: dict[str, Any]) -> dict[str, Any]:
     if (
         not is_read_only_whats_next
         and prose_reply
-        and _ASK_INSTEAD_OF_ACT_RE.search(prose_reply)
-        and not _DESTRUCTIVE_OR_CHOICE_RE.search(prose_reply)
+        and _has_unexempt_ask_instead_of_act(prose_reply)
     ):
         return {
             "decision": "continue",
@@ -386,7 +432,7 @@ def handle_stop(payload: dict[str, Any]) -> dict[str, Any]:
         and prose_reply
         and not had_non_doc_edit
         and (_DEFER_INSTEAD_OF_ACT_RE.search(prose_reply) or unfixed_bug_reported)
-        and not _DESTRUCTIVE_OR_CHOICE_RE.search(prose_reply)
+        and not _DESTRUCTIVE_ONLY_RE.search(prose_reply)
     ):
         return {
             "decision": "continue",

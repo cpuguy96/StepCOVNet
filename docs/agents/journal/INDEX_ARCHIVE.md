@@ -6,6 +6,12 @@ Back to [self-journal.md](../self-journal.md).
 
 | ID | Timestamp | Category | Title |
 | -- | --------- | -------- | ----- |
+| [JRN-20261222-07](2026-12-22/JRN-20261222-07.md) | 2026-12-22 12:08:50 | ci-parity | Close 100% line+branch coverage gaps on Phase-2/media/pack_art modules and add changed-file coverage gate under pre_submit --no-cov |
+| [JRN-20261222-06](2026-12-22/JRN-20261222-06.md) | 2026-12-22 11:47:54 | steering | Add StepMania dimension/aspect-ratio Pass 3 sibling artwork discovery so unnamed banners are never recreated |
+| [JRN-20261222-05](2026-12-22/JRN-20261222-05.md) | 2026-12-22 11:32:14 | fix | Scrub inherited GIT_DIR and repo-locator env vars across pre-push hook, pre_submit, and temp-repo tests |
+| [JRN-20261222-04](2026-12-22/JRN-20261222-04.md) | 2026-12-22 09:58:44 | steering | Enforce local host RAM headroom, single-tenant GPU across all workloads, and offline-only execution |
+| [JRN-20261222-03](2026-12-22/JRN-20261222-03.md) | 2026-12-22 01:40:23 | steering | Add catalog-independent magic-float AST gate in pre_submit/CI and deduplicate CPU/GPU MetaStacker constants |
+| [JRN-20261222-02](2026-12-22/JRN-20261222-02.md) | 2026-12-22 01:18:00 | steering | Bound StepCOVNet SSD caches, isolate pytest XDG cache, auto-sync ext4 clone, and codify verified WSL2 VHDX reclaim |
 | [JRN-20261222-01](2026-12-22/JRN-20261222-01.md) | 2026-12-22 02:05:30 | steering | Auto-authenticate check_github_ci via git credential fill, strip cross-host redirect auth, and skip green-job annotation storms on failed runs |
 | [JRN-20261221-03](2026-12-21/JRN-20261221-03.md) | 2026-12-21 23:35:00 | steering | Autonomous WSL2 /mnt/* 9P EIO ext4 recovery and multi-worker pytest RAM cap |
 | [JRN-20261221-02](2026-12-21/JRN-20261221-02.md) | 2026-12-21 22:50:00 | steering | Auto-mirror WSL /mnt/* pre_submit runs to isolated native ext4 shadow workspace |

@@ -445,6 +445,21 @@ def test_stop_hook_blocks_unpromoted_steering_critique_until_durable_and_jrn(
         "<USER_REQUEST>\nyou ignored the second warning\n</USER_REQUEST>",
         "<USER_REQUEST>\nwhy did rsi miss this?\n</USER_REQUEST>",
         "<USER_REQUEST>\nwhy didn't the rsi gate catch it?\n</USER_REQUEST>",
+        "<USER_REQUEST>\nstop asking me i am giving you a correction\n</USER_REQUEST>",
+        "<USER_REQUEST>\ndon't ask me, just fix it\n</USER_REQUEST>",
+        "<USER_REQUEST>\nwhy are you putting my name in the website?\n</USER_REQUEST>",
+        "<USER_REQUEST>\nwhy are you still putting my name in the website?\n</USER_REQUEST>",
+        "<USER_REQUEST>\nwhy are you hardcoding my email in the mockup?\n</USER_REQUEST>",
+        "<USER_REQUEST>\nand free fast model? you are showing specific things again\n</USER_REQUEST>",
+        "<USER_REQUEST>\nyou keep putting my name in\n</USER_REQUEST>",
+        "<USER_REQUEST>\nyou put my name in again\n</USER_REQUEST>",
+        "<USER_REQUEST>\nagain, you showed internal preset names\n</USER_REQUEST>",
+        "<USER_REQUEST>\nwhy a download sm and download zip? isn't that confusing?\n</USER_REQUEST>",
+        "<USER_REQUEST>\nisn't that confusing? why have two download buttons?\n</USER_REQUEST>",
+        "<USER_REQUEST>\nisn't that cluttered? please simplify it.\n</USER_REQUEST>",
+        "<USER_REQUEST>\nisn't it confusing to have both download sm and download zip?\n</USER_REQUEST>",
+        "<USER_REQUEST>\nisn't having two buttons (download sm and download zip) super confusing?\n</USER_REQUEST>",
+        "<USER_REQUEST>\nonce again you need to take an objective view on ux\n</USER_REQUEST>",
     ):
         _write_transcript(
             transcript,
@@ -464,5 +479,132 @@ def test_stop_hook_blocks_unpromoted_steering_critique_until_durable_and_jrn(
             ],
         )
         res = rsi_hook.dispatch_hook(stop_payload)
-        assert res["decision"] == "continue"
-        assert "STEERING-UNPROMOTED" in res["reason"]
+        assert res["decision"] == "continue", critique
+        assert "STEERING-UNPROMOTED" in res["reason"], critique
+
+    # 8. Benign technical/ML Q&A must not false-trigger STEERING-UNPROMOTED.
+    for benign_q in (
+        "<USER_REQUEST>\nwhy are you using AdamW instead of SGD here?\n</USER_REQUEST>",
+        "<USER_REQUEST>\nwhy are you adding a LayerNorm before attention instead of after?\n</USER_REQUEST>",
+        "<USER_REQUEST>\nwhy are you keeping fp32 for the loss reduction?\n</USER_REQUEST>",
+        "<USER_REQUEST>\nwhy are you leaving the first 4 beats unmasked in the loss?\n</USER_REQUEST>",
+        "<USER_REQUEST>\nwhy are you including holds in onset F1?\n</USER_REQUEST>",
+        "<USER_REQUEST>\nwhy are you putting a 0.5 dropout here instead of 0.1?\n</USER_REQUEST>",
+        "<USER_REQUEST>\nwhy are you showing macro F1 instead of micro F1?\n</USER_REQUEST>",
+        "<USER_REQUEST>\nwhy are you asking for batch_size in __init__ instead of config?\n</USER_REQUEST>",
+        "<USER_REQUEST>\nisn't that O(N log N) in the worst case?\n</USER_REQUEST>",
+        "<USER_REQUEST>\nisn't this unnecessary if we already call torch.no_grad()?\n</USER_REQUEST>",
+        "<USER_REQUEST>\nisn't that redundant with the upstream LayerNorm?\n</USER_REQUEST>",
+        "<USER_REQUEST>\nisn't that confusing for readers of Table 2 in the paper?\n</USER_REQUEST>",
+        "<USER_REQUEST>\nI think this is a correction to Equation 3 in the paper.\n</USER_REQUEST>",
+        "<USER_REQUEST>\nWe are giving you a correction dataset of 10 human-annotated charts.\n</USER_REQUEST>",
+        '<USER_REQUEST>\nDoes the paper say "stop asking the annotators to label mines"?\n</USER_REQUEST>',
+        "<USER_REQUEST>\ndon't ask me why PyTorch does that lol\n</USER_REQUEST>",
+    ):
+        _write_transcript(
+            transcript,
+            [
+                {
+                    "step_index": 1,
+                    "type": "USER_INPUT",
+                    "source": "USER_EXPLICIT",
+                    "content": benign_q,
+                },
+                {
+                    "step_index": 2,
+                    "type": "PLANNER_RESPONSE",
+                    "source": "MODEL",
+                    "content": "Explained the technical trade-off.",
+                },
+            ],
+        )
+        assert rsi_hook.dispatch_hook(stop_payload) == {}, benign_q
+
+    # 9. Asking permission to apply UX/copy/design fixes ("Want me to switch / scrub / remove...?")
+    # must be blocked by ACT-DONT-ASK on Stop even on non-steering prompts, while legitimate
+    # trade-off / destructive overwrite questions stay allowed.
+    for lazy_ux_offer in (
+        "Want me to switch to a single Download for StepMania button and revise the headline?",
+        "Should I scrub the personal name from Slide 3 and simplify the download page?",
+        "Would you like me to remove the internal preset table and replace the labels?",
+        "Visitors can try it online or use the offline app.\n\nWant me to scrub the personal name and switch to one button?",
+        "The exporter will never overwrite your local audio.\n\nWant me to remove the duplicate button?\n\nDetails follow.",
+    ):
+        _write_transcript(
+            transcript,
+            [
+                {
+                    "step_index": 1,
+                    "type": "USER_INPUT",
+                    "source": "USER_EXPLICIT",
+                    "content": "<USER_REQUEST>\nreview the website mockup export bar\n</USER_REQUEST>",
+                },
+                {
+                    "step_index": 2,
+                    "type": "PLANNER_RESPONSE",
+                    "source": "MODEL",
+                    "content": lazy_ux_offer,
+                },
+            ],
+        )
+        blocked_ux = rsi_hook.dispatch_hook(stop_payload)
+        assert blocked_ux["decision"] == "continue", lazy_ux_offer
+        assert "ACT-DONT-ASK" in blocked_ux["reason"], lazy_ux_offer
+
+    # Unrelated "backwards compatible" prose must not exempt DEFER-INSTEAD-OF-ACT.
+    _write_transcript(
+        transcript,
+        [
+            {
+                "step_index": 1,
+                "type": "USER_INPUT",
+                "source": "USER_EXPLICIT",
+                "content": "<USER_REQUEST>\naudit tools/foo.py\n</USER_REQUEST>",
+            },
+            {
+                "step_index": 2,
+                "type": "PLANNER_RESPONSE",
+                "source": "MODEL",
+                "content": (
+                    "The schema stays backwards compatible.\n\n"
+                    "I found a concrete bug in tools/foo.py, worth fixing later in a follow-up."
+                ),
+            },
+        ],
+    )
+    blocked_defer = rsi_hook.dispatch_hook(stop_payload)
+    assert blocked_defer["decision"] == "continue"
+    assert "DEFER-INSTEAD-OF-ACT" in blocked_defer["reason"]
+
+    for legit_choice in (
+        "Should I switch the mutex to an atomic snapshot or keep the lock?",
+        "Should I remove the NaN rows or impute them with the median?",
+        "Should I remove this legacy fallback or keep it for backwards compatibility?",
+        "Should I replace the existing GitHub release asset? That will overwrite the public v1.0 checksum.",
+        "Should I clean up and delete the old checkpoint files from Drive?",
+        "Should I switch to v2.0 or use the current default?",
+        "Should I change threshold to 0.5 or keep 0.6?",
+        "Should I switch stepcov.net to Cloudflare Pages or keep the redirect?",
+        "Should I update configs/generation/fast.json or keep the old version?",
+        "Should I replace release v1.0? That will overwrite the public checksum.",
+        "Should I replace the existing GitHub release asset? That will update v1.0 and overwrite the checksum.",
+    ):
+        assert rsi_hook._ASK_INSTEAD_OF_ACT_RE.search(legit_choice), legit_choice
+        _write_transcript(
+            transcript,
+            [
+                {
+                    "step_index": 1,
+                    "type": "USER_INPUT",
+                    "source": "USER_EXPLICIT",
+                    "content": "<USER_REQUEST>\ncheck how to handle this edge case\n</USER_REQUEST>",
+                },
+                {
+                    "step_index": 2,
+                    "type": "PLANNER_RESPONSE",
+                    "source": "MODEL",
+                    "content": legit_choice,
+                },
+            ],
+        )
+        assert rsi_hook.dispatch_hook(stop_payload) == {}, legit_choice
