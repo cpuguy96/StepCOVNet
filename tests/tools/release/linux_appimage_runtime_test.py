@@ -23,6 +23,21 @@ class LinuxAppImageRuntimeTest(unittest.TestCase):
         self.assertEqual(root.findtext("metadata_license"), "CC0-1.0")
         self.assertEqual(root.findtext("launchable"), "stepcovnet.desktop")
         self.assertEqual(root.findtext("developer_name"), "cpuguy96")
+        # Ubuntu 22.04 appstreamcli 0.15 rejects newer url types like vcs-browser.
+        allowed_url_types = {
+            "homepage",
+            "bugtracker",
+            "faq",
+            "help",
+            "donation",
+            "translate",
+            "contact",
+        }
+        url_nodes = root.findall("url")
+        self.assertTrue(url_nodes)
+        for node in url_nodes:
+            self.assertIn(node.attrib.get("type"), allowed_url_types)
+        self.assertIsNone(root.find("developer"))
         rel = root.find("./releases/release")
         assert rel is not None
         self.assertEqual(rel.attrib["version"], "2.1.0")

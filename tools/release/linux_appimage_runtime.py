@@ -225,8 +225,8 @@ def render_linux_appdata_xml(
     <binary>AppRun</binary>
   </provides>
   <url type="homepage">https://stepcov.net</url>
-  <url type="vcs-browser">https://github.com/cpuguy96/StepCOVNet</url>
   <url type="bugtracker">https://github.com/cpuguy96/StepCOVNet/issues</url>
+  <url type="help">https://github.com/cpuguy96/StepCOVNet</url>
   <developer_name>cpuguy96</developer_name>
   <content_rating type="oars-1.1" />
   <releases>
