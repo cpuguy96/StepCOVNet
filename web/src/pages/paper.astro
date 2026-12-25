@@ -88,7 +88,7 @@ const navSections = [
     aria-label="Research sections"
     class="lg:hidden sticky top-14 sm:top-15 z-30 -mx-4 sm:-mx-6 -mt-8 sm:-mt-12 mb-8 px-4 sm:px-6 bg-[#06080C]/92 backdrop-blur-md border-b border-white/[0.08]"
   >
-    <div class="flex items-center gap-1 overflow-x-auto scroll-px-4 py-2 text-xs [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+    <div class="flex items-center gap-1 overflow-x-auto scroll-px-4 py-2 pr-6 md:pr-0 text-xs [scrollbar-width:none] [&::-webkit-scrollbar]:hidden [mask-image:linear-gradient(to_right,black_calc(100%-24px),transparent_100%)] md:[mask-image:none]">
       {navSections.map((section, idx) => (
         <a
           href={`#${section.id}`}
@@ -308,7 +308,7 @@ const navSections = [
               href="/download"
               class="px-4 py-2.5 rounded-xl bg-white/[0.04] border border-white/[0.12] text-[#E2E8F0] hover:bg-white/[0.08] hover:border-white/25 font-medium transition"
             >
-              Run on Colab or CLI
+              Get Desktop App
             </a>
           </div>
         </div>
@@ -360,7 +360,7 @@ const navSections = [
             Copy BibTeX
           </button>
         </div>
-        <pre id="bibtex-block" class="text-xs sc-mono p-4 sm:p-5 rounded-2xl bg-[#0A0E17] border border-white/[0.08] text-[#CBD5E1] overflow-x-auto leading-relaxed">{bibtex}</pre>
+        <pre id="bibtex-block" class="text-xs sc-mono p-4 sm:p-5 rounded-2xl bg-[#0A0E17] border border-white/[0.08] text-[#CBD5E1] whitespace-pre-wrap break-words leading-relaxed">{bibtex}</pre>
       </section>
     </div>
   </div>

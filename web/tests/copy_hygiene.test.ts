@@ -219,4 +219,35 @@ describe("Customer-facing website copy hygiene", () => {
       }
     }
   });
+
+  it("prevents silent flex-container clipping on tablists and bans download attribute on /api/download links", () => {
+    const files = readUserFacingFiles();
+    const tablistRe = /<[a-zA-Z]+\b[^>]*\brole=["']tablist["'][^>]*>/g;
+    const anchorRe = /<a\b[^>]*>/g;
+
+    for (const { relPath, content } of files) {
+      const cleaned = stripCodeComments(content);
+      const tablists = cleaned.match(tablistRe) ?? [];
+      for (const tag of tablists) {
+        if (/\boverflow-x-auto\b/.test(tag)) {
+          expect(
+            tag,
+            `Tablist in ${relPath} uses overflow-x-auto without shrink-0, which silently clips tabs in flex rows: ${tag}`,
+          ).toMatch(/\bshrink-0\b/);
+        }
+      }
+      const anchors = cleaned.match(anchorRe) ?? [];
+      for (const tag of anchors) {
+        if (!tag.includes("/api/download/")) continue;
+        // Strip quoted/expression attribute values so words like aria-label="Download" never trigger false positives
+        const attrNamesOnly = tag
+          .replace(/=\s*(?:"[^"]*"|'[^']*'|\{[^}]*\})/g, "=")
+          .replace(/\s+/g, " ");
+        expect(
+          attrNamesOnly,
+          `Dynamic /api/download link in ${relPath} must not set HTML download attribute (causes Chrome 'Interrupted' on 503): ${tag}`,
+        ).not.toMatch(/\sdownload(?:\s*=|\s|>|\/)/i);
+      }
+    }
+  });
 });

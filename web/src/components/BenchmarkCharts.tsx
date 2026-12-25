@@ -578,8 +578,8 @@ function HeroComparisonGraph() {
       className="space-y-5 scroll-mt-32 lg:scroll-mt-24"
       aria-label="Benchmark performance compared to prior systems"
     >
-      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
-        <div className="space-y-1">
+      <div className="flex flex-col xl:flex-row xl:items-end justify-between gap-4">
+        <div className="min-w-0 space-y-1">
           <h2 className="sc-display text-xl sm:text-2xl font-bold tracking-[-0.02em] text-[#F8FAFC]">
             Performance vs. prior systems
           </h2>
@@ -588,11 +588,11 @@ function HeroComparisonGraph() {
           </p>
         </div>
 
-        {/* Segmented Metric View Switcher */}
+        {/* Segmented Metric View Switcher (shrink-0 + wrap-safe so tabs never clip at any viewport) */}
         <div
           role="tablist"
           aria-label="Benchmark comparison views"
-          className="inline-flex max-w-full overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden items-center p-1 rounded-xl bg-[#0A0E16] border border-white/[0.09] self-start sm:self-auto"
+          className="inline-flex flex-wrap sm:flex-nowrap shrink-0 items-center p-1 rounded-xl bg-[#0A0E16] border border-white/[0.09] self-start xl:self-auto"
         >
           {COMPARISON_VIEWS.map((view, idx) => {
             const selected = view.id === activeView.id;
@@ -612,8 +612,8 @@ function HeroComparisonGraph() {
                 onKeyDown={(e) => handleBenchTabKeyDown(e, idx)}
                 className={
                   selected
-                    ? "min-h-[38px] sm:min-h-0 px-3 py-2 sm:py-1.5 rounded-lg bg-[#161E31] text-[#F8FAFC] text-xs font-medium border border-white/[0.12] shadow-sm transition cursor-pointer whitespace-nowrap"
-                    : "min-h-[38px] sm:min-h-0 px-3 py-2 sm:py-1.5 rounded-lg text-[#94A3B8] hover:text-[#E2E8F0] text-xs font-medium border border-transparent transition cursor-pointer whitespace-nowrap"
+                    ? "min-h-[38px] sm:min-h-0 px-2.5 sm:px-3 py-2 sm:py-1.5 rounded-lg bg-[#1E293B] text-[#F8FAFC] text-xs font-semibold border border-[#38BDF8]/50 shadow-sm transition cursor-pointer whitespace-nowrap"
+                    : "min-h-[38px] sm:min-h-0 px-2.5 sm:px-3 py-2 sm:py-1.5 rounded-lg text-[#94A3B8] hover:text-[#E2E8F0] text-xs font-medium border border-transparent transition cursor-pointer whitespace-nowrap"
                 }
               >
                 {view.tabLabel}
