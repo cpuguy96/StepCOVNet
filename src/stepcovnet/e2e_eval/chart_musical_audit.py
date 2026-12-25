@@ -24,7 +24,7 @@ import numpy as np
 from stepcovnet.beat_tracking import lattice_halftime, onset_envelope
 from stepcovnet.core import sm_media_utils
 from stepcovnet.dataset_prep import simfile_parser
-from stepcovnet.e2e_eval import flavor_metrics
+from stepcovnet.e2e_eval import flavor_metrics, pack_feel_audit
 
 __all__ = [
     "ChartMusicalAuditReport",
@@ -132,6 +132,11 @@ class ChartMusicalAuditReport:
     intro_gap_sec: float | None = None
     outro_gap_sec: float | None = None
     quiet_note_count: int = 0
+    intro_dropout_sec: float = 0.0
+    mid_song_dropout_sec: float = 0.0
+    max_jump_drought_sec: float = 0.0
+    hard_start_lag_sec: float | None = None
+    repeated_percussion_crossover_runs: int = 0
     flags: tuple[str, ...] = ()
 
     def to_dict(self) -> dict[str, Any]:
@@ -411,8 +416,28 @@ def _audit_audio_alignment(
         "energy_density_corr": energy_corr,
         "intro_gap_sec": intro_gap,
         "outro_gap_sec": outro_gap,
+        "sustained_intro_gap_sec": (
+            float(
+                note_times[0] - pack_feel_audit.first_sustained_loud_sec(rms_db, rms_t)
+            )
+            if note_times.size
+            else audio_dur
+        ),
+        "sustained_outro_gap_sec": (
+            float(
+                pack_feel_audit.last_sustained_loud_sec(rms_db, rms_t) - note_times[-1]
+            )
+            if note_times.size
+            else audio_dur
+        ),
         "quiet_note_count": quiet_notes,
         "is_acoustic_halftime": is_acoustic_halftime,
+        "_rms_db": rms_db,
+        "_rms_t": rms_t,
+        "_spec": spec,
+        "_freqs": freqs,
+        "_sr": sr,
+        "_hop": hop,
     }
 
 
@@ -552,10 +577,37 @@ def audit_simfile_path(
             )
         ):
             flags.append(f"half_time({primary_bpm:.1f}bpm)")
-        if audio_stats["intro_gap_sec"] > _LATE_START_GAP_SEC:
-            flags.append(f"late_start(+{audio_stats['intro_gap_sec']:.1f}s)")
-        if audio_stats["outro_gap_sec"] > 6.0:
-            flags.append(f"early_end(-{audio_stats['outro_gap_sec']:.1f}s)")
+        sustained_intro = audio_stats.get("sustained_intro_gap_sec")
+        sustained_outro = audio_stats.get("sustained_outro_gap_sec")
+        if audio_stats["intro_gap_sec"] > _LATE_START_GAP_SEC or (
+            sustained_intro is not None
+            and float(sustained_intro)
+            > pack_feel_audit.DEFAULT_LATE_START_SUSTAINED_SEC
+        ):
+            gap_rep = (
+                float(sustained_intro)
+                if (
+                    sustained_intro is not None
+                    and float(sustained_intro)
+                    > pack_feel_audit.DEFAULT_LATE_START_SUSTAINED_SEC
+                )
+                else float(audio_stats["intro_gap_sec"])
+            )
+            flags.append(f"late_start(+{gap_rep:.1f}s)")
+        if audio_stats["outro_gap_sec"] > 6.0 or (
+            sustained_outro is not None
+            and float(sustained_outro) > pack_feel_audit.DEFAULT_EARLY_END_GAP_SEC
+        ):
+            end_rep = (
+                float(sustained_outro)
+                if (
+                    sustained_outro is not None
+                    and float(sustained_outro)
+                    > pack_feel_audit.DEFAULT_EARLY_END_GAP_SEC
+                )
+                else float(audio_stats["outro_gap_sec"])
+            )
+            flags.append(f"early_end(-{end_rep:.1f}s)")
         if audio_stats["quiet_note_count"] >= 3:
             flags.append(f"quiet_notes({audio_stats['quiet_note_count']})")
         if audio_stats["energy_density_corr"] < 0.35:
@@ -571,6 +623,21 @@ def audit_simfile_path(
         valid_bpm and primary_bpm is not None and primary_bpm < _CANDIDATE_HALFTIME_BPM
     ):
         flags.append(f"half_time({primary_bpm:.1f}bpm)")
+
+    feel = pack_feel_audit.audit_chart_feel_defects(
+        parsed,
+        rows,
+        difficulty=str(chart.difficulty),
+        extract_rows_fn=_extract_active_rows,
+        chart=chart,
+        rms_db=audio_stats.get("_rms_db"),
+        rms_t=audio_stats.get("_rms_t"),
+        spec=audio_stats.get("_spec"),
+        freqs=audio_stats.get("_freqs"),
+        sr=int(audio_stats.get("_sr", 22050)),
+        hop_length=int(audio_stats.get("_hop", 220)),
+    )
+    flags.extend(feel.flags)
 
     return ChartMusicalAuditReport(
         sm_path=str(path),
@@ -597,6 +664,11 @@ def audit_simfile_path(
         intro_gap_sec=audio_stats.get("intro_gap_sec"),
         outro_gap_sec=audio_stats.get("outro_gap_sec"),
         quiet_note_count=int(audio_stats.get("quiet_note_count", 0)),
+        intro_dropout_sec=feel.intro_dropout_sec,
+        mid_song_dropout_sec=feel.mid_song_dropout_sec,
+        max_jump_drought_sec=feel.max_jump_drought_sec,
+        hard_start_lag_sec=feel.hard_start_lag_sec,
+        repeated_percussion_crossover_runs=feel.repeated_percussion_crossover_runs,
         flags=tuple(flags),
     )
 
