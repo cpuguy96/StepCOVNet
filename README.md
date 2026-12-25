@@ -29,7 +29,7 @@
 | :--- | :--- |
 | **Ready-to-play export** | Complete StepMania / ITGmania song folders (`.sm`, audio, `#JACKET` art, preview, `Beginner`–`Challenge`). |
 | **Built for pad play** | Musically timed holds, rolls & jumps, ergonomic footwork guardrails, and verified conflict-free, playable patterns. |
-| **Zero-setup inference** | Built-in **Beat This!** beat tracking (`librosa` fallback), versioned `champion` & `fast` presets (`configs/generation/`), CLI, GUI, or Windows `.exe`. |
+| **Zero-setup inference** | Built-in **Beat This!** beat tracking (`librosa` fallback), versioned `champion` & `fast` presets (`configs/generation/`), CLI, GUI, or portable desktop app. |
 | **Two-stage PyTorch stack** | Beat-aligned self-supervised audio & stem step placement → symmetry-aware autoregressive arrow selection (architecture & latest benchmarks in [paper/main.pdf](paper/main.pdf) and [EXPERIMENT_LOG.md](docs/research/EXPERIMENT_LOG.md)). |
 
 ## Quick Start
@@ -61,13 +61,13 @@ python scripts/generate.py \
 
 Pass `--output_file song.sm` (or `.txt` for [`SMDataTools`](https://github.com/jhaco/SMDataTools)) for a single file instead of a folder, or `--preset fast` for low-VRAM solo inference (`--list_presets` to inspect active bundles under `configs/generation/`). Leaving `--preset` omitted falls back to auto-downloaded default single models.
 
-**Desktop GUI / Windows Executable:**
+**Desktop GUI / Portable App:**
 
 ```bash
 python scripts/generate_ui.py
 ```
 
-Or download the pre-built Windows app: [generate_ui.zip (Google Drive)](https://drive.google.com/file/d/1BmvUCW4fvW8ERkW7_AseaDYq5AhKEF6e/view?usp=drive_link). Leave the model paths blank to auto-download default weights.
+Or download a portable desktop bundle (`Windows`, `macOS Apple Silicon`, `Linux`) from [GitHub Releases](https://github.com/cpuguy96/StepCOVNet/releases) — first launch automatically installs an isolated local Python + PyTorch environment (NVIDIA CUDA / Apple MPS / CPU) inside the folder and runs 100% offline afterwards.
 
 <details>
 <summary>Full CLI reference (<code>scripts/generate.py</code>)</summary>
@@ -104,7 +104,7 @@ Or download the pre-built Windows app: [generate_ui.zip (Google Drive)](https://
 </details>
 
 <details>
-<summary>Building the portable desktop bundle (recommended, ~15 MB zip with auto CUDA/MPS/CPU)</summary>
+<summary>Building the portable desktop bundle (~15–25 MB zip with auto CUDA/MPS/CPU)</summary>
 
 Builds a self-contained portable `uv` launcher bundle (`dist/StepCOVNet-Portable-<version>-<platform>.zip`). On first launch it automatically installs an isolated Python 3.13 + PyTorch runtime inside the portable folder (picking NVIDIA CUDA when detected, Apple Silicon MPS on macOS, or CPU otherwise) and runs 100% offline thereafter:
 
@@ -117,19 +117,6 @@ python scripts/build_portable_bundle.py --platform windows-x64 --download-uv
 python scripts/build_portable_bundle.py --platform macos-arm64 --download-uv
 python scripts/build_portable_bundle.py --platform linux-x64 --download-uv
 ```
-
-</details>
-
-<details>
-<summary>Building the legacy standalone Windows executable (PyInstaller)</summary>
-
-```bash
-pip install -e .
-pip install ".[build,ssl]"
-python scripts/build_generate_ui_binary.py  # or: pyinstaller scripts/generate_ui.spec
-```
-
-Outputs a self-contained binary under `dist/` (e.g., `dist/generate_ui.exe`).
 
 </details>
 

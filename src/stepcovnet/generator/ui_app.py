@@ -4,8 +4,6 @@ from __future__ import annotations
 
 import atexit
 import contextlib
-import ctypes
-import multiprocessing
 import os
 import pathlib
 import queue
@@ -665,7 +663,7 @@ def _close_stdout_stderr_fallbacks() -> None:
 
 
 def _ensure_stdout_stderr_for_frozen() -> None:
-    """Replace ``None`` stdout/stderr in windowed frozen executables with ``os.devnull``."""
+    """Replace ``None`` stdout/stderr in windowed executables (e.g. ``pythonw.exe``) with ``os.devnull``."""
     if sys.stdout is None:
         f = pathlib.Path(os.devnull).open("w")  # noqa: SIM115
         _stdout_stderr_fallbacks.append(f)
@@ -678,36 +676,6 @@ def _ensure_stdout_stderr_for_frozen() -> None:
         atexit.register(_close_stdout_stderr_fallbacks)
 
 
-def _try_single_instance_win32() -> bool:
-    """Ensure only one instance runs when launched as a frozen Windows executable.
-
-    Returns:
-        ``True`` if this process should proceed (second instance exits with 0).
-    """
-    if not (getattr(sys, "frozen", False) and sys.platform == "win32"):
-        return True
-    kernel32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
-    user32 = ctypes.windll.user32  # type: ignore[attr-defined]
-    error_already_exists = 183
-    mb_ok = 0x00
-    mb_icon_warning = 0x30
-    mutex_name = "StepCOVNet_GenerateUI_SingleInstance"
-    handle = kernel32.CreateMutexW(None, True, mutex_name)
-    if handle is None:
-        return True
-    if kernel32.GetLastError() == error_already_exists:
-        if handle:
-            kernel32.CloseHandle(handle)
-        user32.MessageBoxW(
-            None,
-            "Another instance of StepCOVNet Generator is already running.",
-            "Already running",
-            mb_ok | mb_icon_warning,
-        )
-        sys.exit(0)
-    return True
-
-
 def main() -> int:
     """Launch the StepCOVNet Generator Tkinter desktop GUI.
 
@@ -716,9 +684,6 @@ def main() -> int:
     """
     if sys.stdout is None or sys.stderr is None:
         _ensure_stdout_stderr_for_frozen()
-    if getattr(sys, "frozen", False) and sys.platform == "win32":
-        multiprocessing.freeze_support()
-        _try_single_instance_win32()
     root = tk.Tk()
     _GeneratorApp(root)
     root.mainloop()

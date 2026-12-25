@@ -8,14 +8,8 @@ import unittest
 from tkinter import filedialog, messagebox
 from unittest import mock
 
-_SCRIPT_DIR = pathlib.Path(__file__).resolve().parents[2] / "scripts"
-
 from stepcovnet.generator import ui_app as generate_ui
-from tests.generator._generate_ui_helpers import (
-    _make_app,
-    _win32_kernel32_stub,
-    _win32_user32_stub,
-)
+from tests.generator._generate_ui_helpers import _make_app
 
 
 class BrowseCallbacksTest(unittest.TestCase):
@@ -414,50 +408,6 @@ class CanvasHandlersTest(unittest.TestCase):
         m_scroll.assert_called_once_with(-1, "units")
 
 
-class FrozenTkinterCompatTest(unittest.TestCase):
-    """Test that the PyInstaller spec ensures tkinter submodules are bundled for frozen exe."""
-
-    def test_spec_includes_tkinter_filedialog_messagebox_hiddenimports(self):
-        """generate_ui.spec must list tkinter.filedialog and tkinter.messagebox in hiddenimports.
-
-        PyInstaller often omits these tkinter submodules unless listed; without them
-        the frozen exe raises AttributeError when opening file dialogs or message boxes.
-        """
-        spec_path = _SCRIPT_DIR / "generate_ui.spec"
-        with spec_path.open(encoding="utf-8") as f:
-            spec_source = f.read()
-        self.assertIn(
-            "tkinter.filedialog",
-            spec_source,
-            "generate_ui.spec hiddenimports must include tkinter.filedialog for frozen exe",
-        )
-        self.assertIn(
-            "tkinter.messagebox",
-            spec_source,
-            "generate_ui.spec hiddenimports must include tkinter.messagebox for frozen exe",
-        )
-
-    def test_spec_includes_stepcovnet_mert_and_audio_bundles(self):
-        """generate_ui.spec must bundle stepcovnet submodules, MERT hubert deps, and soundfile."""
-        spec_path = _SCRIPT_DIR / "generate_ui.spec"
-        spec_source = spec_path.read_text(encoding="utf-8")
-        self.assertIn(
-            '_safe_collect_submodules("stepcovnet")',
-            spec_source,
-            "generate_ui.spec must collect stepcovnet submodules",
-        )
-        self.assertIn(
-            "transformers.models.hubert",
-            spec_source,
-            "generate_ui.spec must include transformers.models.hubert for MERT",
-        )
-        self.assertIn(
-            "soundfile",
-            spec_source,
-            "generate_ui.spec must include soundfile data/binaries",
-        )
-
-
 class MainEntryTest(unittest.TestCase):
     """Tests for main() entry point."""
 
@@ -474,22 +424,6 @@ class MainEntryTest(unittest.TestCase):
             m_tk.assert_called_once_with()
             m_app.assert_called_once_with(fake_root)
             fake_root.mainloop.assert_called_once_with()
-            with (
-                mock.patch.object(sys, "frozen", True, create=True),
-                mock.patch.object(sys, "platform", "win32"),
-                mock.patch.object(
-                    generate_ui.multiprocessing, "freeze_support", autospec=True
-                ),
-                mock.patch.object(
-                    generate_ui.ctypes,
-                    "windll",
-                    new=types.SimpleNamespace(
-                        kernel32=_win32_kernel32_stub(), user32=_win32_user32_stub()
-                    ),
-                    create=True,
-                ),
-            ):
-                self.assertEqual(generate_ui.main(), 0)
 
 
 class EnsureStderrStdoutForFrozenTest(unittest.TestCase):
@@ -596,121 +530,6 @@ class EnsureStderrStdoutForFrozenTest(unittest.TestCase):
         finally:
             sys.stdout = saved_stdout
             sys.stderr = saved_stderr
-
-
-class SingleInstanceTest(unittest.TestCase):
-    """Tests for _try_single_instance_win32 (frozen Windows exe single-instance)."""
-
-    def test_returns_true_when_not_frozen(self):
-        """When not frozen, _try_single_instance_win32 returns True without using mutex."""
-        with mock.patch.object(sys, "frozen", False, create=True):
-            result = generate_ui._try_single_instance_win32()
-        self.assertTrue(result)
-
-    def test_returns_true_when_frozen_win32_first_instance(self):
-        """When frozen on win32 and mutex is new (first instance), returns True and does not exit."""
-        mock_kernel = _win32_kernel32_stub()
-        mock_user = _win32_user32_stub()
-        with (
-            mock.patch.object(sys, "frozen", True, create=True),
-            mock.patch.object(sys, "platform", "win32"),
-            mock.patch.object(
-                generate_ui.ctypes,
-                "windll",
-                new=types.SimpleNamespace(kernel32=mock_kernel, user32=mock_user),
-                create=True,
-            ),
-        ):
-            result = generate_ui._try_single_instance_win32()
-        self.assertTrue(result)
-        mock_kernel.CreateMutexW.assert_called_once()
-        mock_kernel.GetLastError.assert_called_once()
-
-    def test_exits_when_frozen_win32_second_instance(self):
-        """When frozen on win32 and mutex already exists, shows message and sys.exit(0)."""
-        mock_kernel = _win32_kernel32_stub(last_error=183)
-        mock_user = _win32_user32_stub()
-        with (
-            mock.patch.object(sys, "frozen", True, create=True),
-            mock.patch.object(sys, "platform", "win32"),
-            mock.patch.object(
-                generate_ui.ctypes,
-                "windll",
-                new=types.SimpleNamespace(kernel32=mock_kernel, user32=mock_user),
-                create=True,
-            ),
-            self.assertRaises(SystemExit) as cm,
-        ):
-            generate_ui._try_single_instance_win32()
-        self.assertEqual(cm.exception.code, 0)
-        mock_kernel.CloseHandle.assert_called_once_with(12345)
-        mock_user.MessageBoxW.assert_called_once()
-        call_args = mock_user.MessageBoxW.call_args[0]
-        self.assertIn("already running", call_args[1].lower())
-        self.assertEqual(call_args[2], "Already running")
-
-    def test_returns_true_when_create_mutex_returns_none(self):
-        """When frozen on win32 and CreateMutexW fails (returns None), returns True and does not exit."""
-        mock_kernel = _win32_kernel32_stub(mutex_handle=0)
-        mock_kernel.CreateMutexW.return_value = None
-        mock_user = _win32_user32_stub()
-        with (
-            mock.patch.object(sys, "frozen", True, create=True),
-            mock.patch.object(sys, "platform", "win32"),
-            mock.patch.object(
-                generate_ui.ctypes,
-                "windll",
-                new=types.SimpleNamespace(kernel32=mock_kernel, user32=mock_user),
-                create=True,
-            ),
-        ):
-            result = generate_ui._try_single_instance_win32()
-        self.assertTrue(result)
-        mock_kernel.CreateMutexW.assert_called_once()
-        mock_kernel.GetLastError.assert_not_called()
-        mock_kernel.CloseHandle.assert_not_called()
-        mock_user.MessageBoxW.assert_not_called()
-
-
-class MainBlockTest(unittest.TestCase):
-    """Tests for the if __name__ == '__main__' block (frozen exe and main entry)."""
-
-    def test_main_block_calls_freeze_support_and_single_instance_when_frozen_on_win32(
-        self,
-    ):
-        """When run as frozen exe on Windows, freeze_support(), _ensure_stdout_stderr_for_frozen(), and _try_single_instance_win32() are called before main()."""
-        with (
-            mock.patch.object(sys, "frozen", True, create=True),
-            mock.patch.object(sys, "platform", "win32"),
-            mock.patch.object(
-                generate_ui.multiprocessing, "freeze_support", autospec=True
-            ) as m_freeze,
-            mock.patch.object(
-                generate_ui, "_ensure_stdout_stderr_for_frozen", autospec=True
-            ) as m_ensure_io,
-            mock.patch.object(
-                generate_ui, "_try_single_instance_win32", autospec=True
-            ) as m_single,
-            mock.patch.object(generate_ui, "main", autospec=True) as m_main,
-        ):
-            if getattr(sys, "frozen", False) and sys.platform == "win32":
-                generate_ui.multiprocessing.freeze_support()
-                generate_ui._ensure_stdout_stderr_for_frozen()
-                generate_ui._try_single_instance_win32()
-            generate_ui.main()
-        m_freeze.assert_called_once()
-        m_ensure_io.assert_called_once()
-        m_single.assert_called_once()
-        m_main.assert_called_once()
-
-    def test_main_block_does_not_call_freeze_support_when_not_frozen(self):
-        """When not frozen, freeze_support() is not called."""
-        with mock.patch.object(
-            generate_ui.multiprocessing, "freeze_support", autospec=True
-        ) as m_freeze:
-            if getattr(sys, "frozen", False) and sys.platform == "win32":
-                generate_ui.multiprocessing.freeze_support()
-        m_freeze.assert_not_called()
 
 
 class UiRunnerAndAppEdgeCoverageTest(unittest.TestCase):
@@ -931,22 +750,6 @@ class UiRunnerAndAppEdgeCoverageTest(unittest.TestCase):
             ui_app.filedialog, "askopenfilename", return_value="", autospec=True
         ):
             app.browse_arrow()
-
-        # Test _try_single_instance_win32 with falsy handle (661->663).
-        mk = _win32_kernel32_stub(mutex_handle=0, last_error=183)
-        mu = _win32_user32_stub()
-        with (
-            mock.patch.object(sys, "frozen", True, create=True),
-            mock.patch.object(sys, "platform", "win32"),
-            mock.patch.object(
-                generate_ui.ctypes,
-                "windll",
-                new=types.SimpleNamespace(kernel32=mk, user32=mu),
-                create=True,
-            ),
-            self.assertRaises(SystemExit),
-        ):
-            generate_ui._try_single_instance_win32()
 
 
 if __name__ == "__main__":

@@ -48,13 +48,6 @@ wheels/
 *.egg
 MANIFEST
 
-# PyInstaller
-#  Usually these files are written by a python script from a template
-#  before PyInstaller builds the exe, so as to inject date/other infos into it.
-*.manifest
-*.spec
-!scripts/generate_ui.spec
-
 # Installer logs
 pip-log.txt
 pip-delete-this-directory.txt
@@ -207,7 +200,6 @@ scripts/*
 !scripts/audit_test_mocks.py
 !scripts/backfill_rolls.py
 !scripts/backfill_timing_segments.py
-!scripts/build_generate_ui_binary.py
 !scripts/build_portable_bundle.py
 !scripts/check_chart_validity.py
 !scripts/check_github_ci.py
@@ -228,7 +220,6 @@ scripts/*
 !scripts/generate.py
 !scripts/generate_paper_figures.py
 !scripts/generate_ui.py
-!scripts/generate_ui.spec
 !scripts/promote_champion.py
 !scripts/rsi_hook.py
 !scripts/sync_doc_indexes.py

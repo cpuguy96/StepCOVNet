@@ -29,17 +29,6 @@ def _torch_model_stub(*, predict_return_value=None):
     return model
 
 
-def _win32_kernel32_stub(*, last_error: int = 0, mutex_handle: int = 12345):
-    kernel = mock.Mock(spec=["CreateMutexW", "GetLastError", "CloseHandle"])
-    kernel.CreateMutexW.return_value = mutex_handle
-    kernel.GetLastError.return_value = last_error
-    return kernel
-
-
-def _win32_user32_stub():
-    return mock.Mock(spec=["MessageBoxW"])
-
-
 _SHARED_TK_ROOT: tk.Tk | None = None
 
 
