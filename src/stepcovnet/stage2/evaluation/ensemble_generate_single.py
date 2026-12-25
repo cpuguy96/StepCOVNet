@@ -583,6 +583,26 @@ def run_serial_fallback(
                         max_penalty=cg_cur.max_penalty,
                     )
                 )
+            if rd is not None and "s2a_jump_logodds_beta" in rd:
+                row_stack.enter_context(
+                    sampling.s2a_jump_logodds_scope(float(rd["s2a_jump_logodds_beta"]))
+                )
+            dr_ovr = sampling.resolve_row_drum_repeat_override(rd)
+            if dr_ovr is not None:
+                dr_cur = sampling.get_active_drum_repeat_guard()
+                row_stack.enter_context(
+                    sampling.drum_repeat_guard_scope(
+                        enabled=dr_ovr[0],
+                        streak_soft_start=dr_cur.streak_soft_start,
+                        streak_hard_cap=dr_cur.streak_hard_cap,
+                        jack_bonus=dr_ovr[1],
+                        min_cos_raw=dr_cur.min_cos_raw,
+                        min_energy_z=dr_cur.min_energy_z,
+                        min_sim_ema=dr_cur.min_sim_ema,
+                        min_dt_sec=dr_cur.min_dt_sec,
+                        max_dt_sec=dr_cur.max_dt_sec,
+                    )
+                )
             if rd is not None and (
                 "fast_jack_penalty" in rd
                 or "fast_jump_overlap_penalty" in rd

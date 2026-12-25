@@ -73,6 +73,8 @@ def cand_decoding_overrides(cfg: types.E2eDecodingConfig) -> dict[str, Any]:
         "fourgram_rep_penalty": float(cfg.selection_fourgram_rep_penalty),
         "trill_penalty": float(cfg.selection_trill_penalty),
         "cycle_penalty": float(cfg.selection_cycle_penalty),
+        "drum_repeat_guard": bool(cfg.selection_drum_repeat_guard),
+        "drum_repeat_jack_bonus": float(cfg.selection_drum_repeat_jack_bonus),
         "hold_chain_penalty": float(cfg.selection_hold_chain_penalty),
         "streak_penalty": float(cfg.selection_streak_penalty),
         "hold_dur_decode_weight": float(cfg.selection_hold_dur_decode_weight),
@@ -85,6 +87,7 @@ def cand_decoding_overrides(cfg: types.E2eDecodingConfig) -> dict[str, Any]:
         "s1_jump_prior_alpha": float(cfg.selection_s1_jump_prior_alpha),
         "s1_jump_prior_center": float(cfg.selection_s1_jump_prior_center),
         "s2a_logodds_beta": float(cfg.selection_kind_planner_logodds_beta),
+        "s2a_jump_logodds_beta": float(cfg.selection_kind_planner_jump_logodds_beta),
         "s2a_kind_pool_weight": float(cfg.selection_kind_planner_pool_weight),
         "s2a_kind_pool_mode": str(cfg.selection_kind_planner_pool_mode),
         "motif_prior_alpha": float(cfg.selection_motif_alpha),
@@ -168,6 +171,8 @@ def evaluate_sweep_superbatch_impl(
     flat_jumps: list[np.ndarray | None] = []
     flat_slots: list[np.ndarray | None] = []
     flat_stage2a_posteriors: list[np.ndarray | None] = []
+    flat_stems48: list[np.ndarray | None] = []
+    flat_disallow_sibling_stems48: list[bool] = []
     flat_decoding: list[dict[str, Any] | None] = []
     flat_cand_idx: list[int] = []
     flat_meta: list[
@@ -316,6 +321,11 @@ def evaluate_sweep_superbatch_impl(
                         flat_jumps.append(cand_jp)
                         flat_slots.append(sp_i)
                         flat_stage2a_posteriors.append(cand_post)
+                        flat_stems48.append(mode_stems48)
+                        flat_disallow_sibling_stems48.append(
+                            mode
+                            not in (types.MODE_ORACLE_GRID, types.MODE_ORACLE_ONSETS)
+                        )
                         flat_decoding.append(cand_ovr)
                         flat_cand_idx.append(c_idx)
                         flat_meta.append((song, mode, int(seed_val), chart, grid))
@@ -346,6 +356,11 @@ def evaluate_sweep_superbatch_impl(
         hold_kw["s1_slot_probs"] = flat_slots
     if any(p is not None for p in flat_stage2a_posteriors):
         hold_kw["stage2a_posteriors"] = flat_stage2a_posteriors
+    if any(s is not None for s in flat_stems48):
+        hold_kw["stems48_44k_list"] = flat_stems48
+        hold_kw["disallow_sibling_stems48_list"] = flat_disallow_sibling_stems48
+    elif any(flat_disallow_sibling_stems48):
+        hold_kw["disallow_sibling_stems48_list"] = flat_disallow_sibling_stems48
     if float(base_cfg.selection_kind_planner_logodds_beta) > 0.0:
         hold_kw["selection_kind_planner_logodds_beta"] = (
             base_cfg.selection_kind_planner_logodds_beta

@@ -102,6 +102,20 @@ def load_selection_song_audio(
     raise ValueError(f"Unsupported selection audio_feature_type: {audio_type!r}")
 
 
+def arrow_model_requires_stems48(arrow_model: Any) -> bool:
+    """Return True if any loaded Stage-2 model enables ``use_drum_local_sim_input``."""
+    if arrow_model is None:
+        return False
+    members = getattr(arrow_model, "members", None)
+    if members is not None:
+        return any(arrow_model_requires_stems48(m) for m in members)
+    exp = getattr(arrow_model, "experiment", None)
+    if exp is None and isinstance(arrow_model, tuple) and len(arrow_model) >= 2:
+        exp = arrow_model[1]
+    ds = getattr(exp, "dataset", None)
+    return bool(getattr(ds, "use_drum_local_sim_input", False))
+
+
 def build_selection_chart_for_onsets(
     onsets: np.ndarray,
     *,
@@ -116,6 +130,8 @@ def build_selection_chart_for_onsets(
     s1_hold_end_probs: np.ndarray | None = None,
     s1_jump_probs: np.ndarray | None = None,
     motif_prior_alpha: float = 0.0,
+    stems48_44k: np.ndarray | None = None,
+    disallow_sibling_stems48: bool = False,
 ) -> selection_datasets.SelectionChart:
     """Construct a :class:`SelectionChart` from placed onset timestamps.
 
@@ -199,6 +215,8 @@ def build_selection_chart_for_onsets(
         s1_hold_start_probs=aligned_s1_holds,
         s1_hold_end_probs=aligned_s1_hold_ends,
         s1_jump_probs=aligned_s1_jumps,
+        stems48_44k=stems48_44k,
+        disallow_sibling_stems48=bool(disallow_sibling_stems48),
         motif_prior_alpha=float(motif_prior_alpha),
         _song_audio_loader=(lambda: song_audio) if song_audio is not None else None,
     )
@@ -382,4 +400,5 @@ __all__ = [
     "load_selection_song_audio_map",
     "preload_selection_audio_for_song",
     "selection_audio_cache_key",
+    "arrow_model_requires_stems48",
 ]

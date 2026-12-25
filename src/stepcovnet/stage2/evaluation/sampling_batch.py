@@ -277,6 +277,8 @@ def sample_step_and_advance_state_batched(
     fg_active = sampling.get_active_fourgram_rep_guard()
     tg_active = sampling.get_active_trill_guard()
     cg_active = sampling.get_active_cycle_guard()
+    dr_active = sampling.get_active_drum_repeat_guard()
+    s2a_jmp_active = sampling.get_active_s2a_jump_logodds_beta()
     trill_pen_val = sampling.validate_trill_penalty(trill_penalty)
     cycle_pen_val = sampling.validate_cycle_penalty(cycle_penalty)
     default_fg_pen = (
@@ -318,8 +320,11 @@ def sample_step_and_advance_state_batched(
             "s1_jump_prior_alpha": s1_jump_prior_alpha,
             "s1_jump_prior_center": s1_jump_prior_center,
             "s2a_logodds_beta": s2a_logodds_beta,
+            "s2a_jump_logodds_beta": float(s2a_jmp_active),
             "s2a_kind_pool_weight": s2a_kind_pool_weight,
             "s2a_kind_pool_mode": s2a_kind_pool_mode,
+            "drum_repeat_guard": bool(dr_active.enabled),
+            "drum_repeat_jack_bonus": float(dr_active.jack_bonus),
             "note_kind_temperature": note_kind_temperature,
         },
     )
@@ -374,10 +379,13 @@ def sample_step_and_advance_state_batched(
             s1_jump_prior_alpha=cfg["s1_jump_prior_alpha"][sample_rows],
             s1_jump_prior_center=cfg["s1_jump_prior_center"][sample_rows],
             s2a_logodds_beta=cfg["s2a_logodds_beta"][sample_rows],
+            s2a_jump_logodds_beta=cfg["s2a_jump_logodds_beta"][sample_rows],
             s2a_kind_pool_weight=cfg["s2a_kind_pool_weight"][sample_rows],
             s2a_kind_pool_mode=[
                 cfg["s2a_kind_pool_mode"][b] for b in sample_rows.tolist()
             ],
+            drum_repeat_guard=cfg["drum_repeat_guard"][sample_rows],
+            drum_repeat_jack_bonus=cfg["drum_repeat_jack_bonus"][sample_rows],
             extreme_twist_penalty=cfg["extreme_twist_penalty"][sample_rows],
             fast_jack_penalty=cfg["fast_jack_penalty"][sample_rows],
             fast_jump_overlap_penalty=cfg["fast_jump_overlap_penalty"][sample_rows],

@@ -356,6 +356,8 @@ def _resolve_trig_group_choices(
             r_fj, r_fjo = hold_lookahead_state.beam_row_fast_transition_overrides(rd)
             r_trill = hold_lookahead_state.beam_row_trill_penalty_override(rd)
             r_cycle = hold_lookahead_state.beam_row_cycle_penalty_override(rd)
+            r_s2a_jmp = hold_lookahead_state.beam_row_s2a_jump_logodds_override(rd)
+            r_drum_rep = hold_lookahead_state.beam_row_drum_repeat_override(rd)
             lp_tau, leg_tau = hold_lookahead_state.score_chart_step_logprobs(
                 logits_tau[bi],
                 chart=ch,
@@ -390,6 +392,8 @@ def _resolve_trig_group_choices(
                 fast_jack_max_ms=r_fj_ms,
                 trill_penalty=r_trill,
                 cycle_penalty=r_cycle,
+                s2a_jump_logodds_beta=r_s2a_jmp,
+                drum_repeat_override=r_drum_rep,
                 precomputed_legal_mask=legal_tau[bi] if enforce_validity else None,
                 precomputed_crossed_mask=crossed_tau[bi],
             )
@@ -696,6 +700,8 @@ def resolve_batched_lookahead_choices(
         r_fj, r_fjo = hold_lookahead_state.beam_row_fast_transition_overrides(rd)
         r_trill = hold_lookahead_state.beam_row_trill_penalty_override(rd)
         r_cycle = hold_lookahead_state.beam_row_cycle_penalty_override(rd)
+        r_s2a_jmp = hold_lookahead_state.beam_row_s2a_jump_logodds_override(rd)
+        r_drum_rep = hold_lookahead_state.beam_row_drum_repeat_override(rd)
         raw_box: list[np.ndarray] | None = [] if b_cfg.uses_raw_log_probs else None
         ch = prep.ref_charts[b]
         lp_0, leg_0 = hold_lookahead_state.score_chart_step_logprobs(
@@ -742,6 +748,8 @@ def resolve_batched_lookahead_choices(
             fast_jack_max_ms=r_fj_ms,
             trill_penalty=r_trill,
             cycle_penalty=r_cycle,
+            s2a_jump_logodds_beta=r_s2a_jmp,
+            drum_repeat_override=r_drum_rep,
             precomputed_legal_mask=legal_np[b] if enforce_validity else None,
             precomputed_crossed_mask=crossed_full_np[b],
             raw_out=raw_box,

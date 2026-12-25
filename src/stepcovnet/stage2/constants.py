@@ -105,6 +105,9 @@ FUTURE_RHYTHM_LOOKAHEAD_DIM = (
 LOCAL_AUDIO_SIM_DIM = (
     6  # cos_prev1_z, cos_prev1_raw, cos_prev2_z, cos_next1_z, l2_diff_z, sim_ema
 )
+DRUM_LOCAL_SIM_DIM = (
+    6  # drum cos_prev1_z, cos_prev1_raw, cos_prev2_z, cos_next1_z, energy_z, sim_ema
+)
 FOOT_STANCE_DIM = (
     15  # last_foot(3) + L_panel(4) + R_panel(4) + crossed + du + since_jmp/he
 )

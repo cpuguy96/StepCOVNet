@@ -82,7 +82,9 @@ _FLOAT_DECODING_FIELDS: tuple[str, ...] = (
     "s1_jump_prior_alpha",
     "s1_jump_prior_center",
     "s2a_logodds_beta",
+    "s2a_jump_logodds_beta",
     "s2a_kind_pool_weight",
+    "drum_repeat_jack_bonus",
     "note_kind_temperature",
 )
 _FLOAT_DECODING_FALLBACKS: dict[str, float] = {
@@ -97,9 +99,15 @@ _FLOAT_DECODING_FALLBACKS: dict[str, float] = {
     "s1_jump_prior_alpha": float(sampling.DEFAULT_S1_JUMP_PRIOR_ALPHA),
     "s1_jump_prior_center": float(sampling.DEFAULT_S1_JUMP_PRIOR_CENTER),
     "s2a_logodds_beta": float(sampling.DEFAULT_S2A_LOGODDS_BETA),
+    "s2a_jump_logodds_beta": float(sampling.DEFAULT_S2A_JUMP_LOGODDS_BETA),
     "s2a_kind_pool_weight": float(sampling.DEFAULT_S2A_POOL_WEIGHT),
+    "drum_repeat_jack_bonus": float(sampling.DEFAULT_DRUM_REPEAT_JACK_BONUS),
 }
-_BOOL_DECODING_FIELDS: tuple[str, ...] = ("greedy", "kind_preserving_top_p")
+_BOOL_DECODING_FIELDS: tuple[str, ...] = (
+    "greedy",
+    "kind_preserving_top_p",
+    "drum_repeat_guard",
+)
 
 
 @dataclasses.dataclass
@@ -348,6 +356,19 @@ def update_rate_controller_fast(
                     rc.taps_while_held[p] = 0
 
 
+def _validate_float_decoding_field(key: str, value: Any) -> float:
+    """Validate and coerce one float decoding parameter."""
+    if key in ("fast_jack_penalty", "fast_jump_overlap_penalty"):
+        return sampling.validate_fast_transition_penalty(value, name=key)
+    if key == "fast_jack_max_ms":
+        return sampling.validate_fast_jack_max_ms(value)
+    if key == "s2a_jump_logodds_beta":
+        return sampling.validate_s2a_jump_logodds_beta(value)
+    if key == "drum_repeat_jack_bonus":
+        return sampling.validate_drum_repeat_jack_bonus(value)
+    return float(value)
+
+
 def resolve_batch_decoding_arrays(
     real_b_cnt: int,
     *,
@@ -361,19 +382,8 @@ def resolve_batch_decoding_arrays(
         return tracker.cached_row_cfg[1]
 
     float_defaults = {
-        k: (
-            sampling.validate_fast_transition_penalty(defaults[k], name=k)
-            if (
-                k in ("fast_jack_penalty", "fast_jump_overlap_penalty")
-                and k in defaults
-            )
-            else (
-                sampling.validate_fast_jack_max_ms(defaults[k])
-                if (k == "fast_jack_max_ms" and k in defaults)
-                else float(
-                    defaults[k] if k in defaults else _FLOAT_DECODING_FALLBACKS[k]
-                )
-            )
+        k: _validate_float_decoding_field(
+            k, defaults[k] if k in defaults else _FLOAT_DECODING_FALLBACKS[k]
         )
         for k in _FLOAT_DECODING_FIELDS
     }
@@ -382,7 +392,7 @@ def resolve_batch_decoding_arrays(
         for k, dflt in float_defaults.items():
             cfg[k] = np.full((real_b_cnt,), dflt, dtype=np.float64)
         for k in _BOOL_DECODING_FIELDS:
-            cfg[k] = np.full((real_b_cnt,), bool(defaults[k]), dtype=bool)
+            cfg[k] = np.full((real_b_cnt,), bool(defaults.get(k, False)), dtype=bool)
         cfg["s1_hold_prior_jump_guard"] = [
             str(defaults["s1_hold_prior_jump_guard"])
         ] * real_b_cnt
@@ -393,37 +403,41 @@ def resolve_batch_decoding_arrays(
     else:
         rds = [row_decoding[b] for b in range(real_b_cnt)]
         for k, dflt in float_defaults.items():
-            if k in ("fast_jack_penalty", "fast_jump_overlap_penalty"):
-                cfg[k] = np.array(
-                    [
-                        sampling.validate_fast_transition_penalty(rd[k], name=k)
-                        if (rd is not None and k in rd)
-                        else dflt
-                        for rd in rds
-                    ],
-                    dtype=np.float64,
-                )
-            elif k == "fast_jack_max_ms":
-                cfg[k] = np.array(
-                    [
-                        sampling.validate_fast_jack_max_ms(rd[k])
-                        if (rd is not None and k in rd)
-                        else dflt
-                        for rd in rds
-                    ],
-                    dtype=np.float64,
-                )
-            else:
-                cfg[k] = np.array(
-                    [float(rd.get(k, dflt)) if rd is not None else dflt for rd in rds],
-                    dtype=np.float64,
-                )
+            if k == "drum_repeat_jack_bonus":
+                continue
+            cfg[k] = np.array(
+                [
+                    _validate_float_decoding_field(k, rd[k])
+                    if (rd is not None and k in rd)
+                    else dflt
+                    for rd in rds
+                ],
+                dtype=np.float64,
+            )
         for k in _BOOL_DECODING_FIELDS:
-            dflt_b = bool(defaults[k])
+            if k == "drum_repeat_guard":
+                continue
+            dflt_b = bool(defaults.get(k, False))
             cfg[k] = np.array(
                 [bool(rd.get(k, dflt_b)) if rd is not None else dflt_b for rd in rds],
                 dtype=bool,
             )
+        active_dr = sampling.DrumRepeatGuardConfig(
+            enabled=bool(defaults.get("drum_repeat_guard", False)),
+            jack_bonus=float_defaults["drum_repeat_jack_bonus"],
+        )
+        dr_en_list: list[bool] = []
+        dr_jb_list: list[float] = []
+        for rd in rds:
+            ov = sampling.resolve_row_drum_repeat_override(rd, active=active_dr)
+            if ov is not None:
+                dr_en_list.append(ov[0])
+                dr_jb_list.append(ov[1])
+            else:
+                dr_en_list.append(active_dr.enabled)
+                dr_jb_list.append(active_dr.jack_bonus)
+        cfg["drum_repeat_guard"] = np.array(dr_en_list, dtype=bool)
+        cfg["drum_repeat_jack_bonus"] = np.array(dr_jb_list, dtype=np.float64)
         dflt_g = str(defaults["s1_hold_prior_jump_guard"])
         cfg["s1_hold_prior_jump_guard"] = [
             str(rd.get("s1_hold_prior_jump_guard", dflt_g))

@@ -44,6 +44,7 @@ class Stage2APackOutputs:
     jump_probs_by_diff: dict[str, np.ndarray]
     posteriors_by_diff: dict[str, np.ndarray]
     kind_probs_by_diff: dict[str, np.ndarray]
+    stems48: np.ndarray | None = None
 
 
 def rate_control_band_choices() -> list[str]:
@@ -58,12 +59,18 @@ def should_keep_s1_priors(
     keep_s1_priors: bool = False,
     pool_weight: float = sampling.DEFAULT_S2A_POOL_WEIGHT,
     logodds_beta: float = sampling.DEFAULT_S2A_LOGODDS_BETA,
+    jump_logodds_beta: float = sampling.DEFAULT_S2A_JUMP_LOGODDS_BETA,
 ) -> bool:
     """Return whether Stage-1 acoustic priors stay intact alongside Stage-2A.
 
     Matches :meth:`stepcovnet.e2e_eval.types.E2eDecodingConfig.keep_s1_priors_with_kind_planner`.
     """
-    return bool(keep_s1_priors) or float(pool_weight) > 0.0 or float(logodds_beta) > 0.0
+    return (
+        bool(keep_s1_priors)
+        or float(pool_weight) > 0.0
+        or float(logodds_beta) > 0.0
+        or float(jump_logodds_beta) > 0.0
+    )
 
 
 def optional_stage2_kwargs(
@@ -238,6 +245,7 @@ def predict_pack_stage2a_priors_and_posteriors(
         jump_probs_by_diff=jp_by_diff,
         posteriors_by_diff=post_by_diff,
         kind_probs_by_diff=probs_by_diff,
+        stems48=eff_stems48,
     )
 
 
@@ -250,12 +258,14 @@ def merge_stage2a_priors(
     keep_s1_priors: bool = False,
     pool_weight: float = sampling.DEFAULT_S2A_POOL_WEIGHT,
     logodds_beta: float = sampling.DEFAULT_S2A_LOGODDS_BETA,
+    jump_logodds_beta: float = sampling.DEFAULT_S2A_JUMP_LOGODDS_BETA,
 ) -> tuple[dict[str, np.ndarray], dict[str, np.ndarray], dict[str, np.ndarray]]:
     """Preserve Stage-1 48f priors when decoupled, else substitute Stage-2A priors."""
     if should_keep_s1_priors(
         keep_s1_priors=keep_s1_priors,
         pool_weight=pool_weight,
         logodds_beta=logodds_beta,
+        jump_logodds_beta=jump_logodds_beta,
     ):
         return hold_probs_by_diff, hold_end_probs_by_diff, jump_probs_by_diff
     return (

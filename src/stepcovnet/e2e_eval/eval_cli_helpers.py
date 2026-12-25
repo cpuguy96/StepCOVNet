@@ -232,6 +232,7 @@ def validate_decoding_knobs(
     joint_rerank_high: float = 0.65,
     joint_rerank_max_candidates: int = 8,
     s2a_logodds_beta: float = sampling.DEFAULT_S2A_LOGODDS_BETA,
+    s2a_jump_logodds_beta: float = sampling.DEFAULT_S2A_JUMP_LOGODDS_BETA,
     s2a_kind_pool_weight: float = sampling.DEFAULT_S2A_POOL_WEIGHT,
     s2a_kind_pool_mode: str = sampling.DEFAULT_S2A_POOL_MODE,
     extreme_twist_penalty: float = 0.0,
@@ -241,12 +242,14 @@ def validate_decoding_knobs(
     fourgram_rep_penalty: float = sampling.DEFAULT_FOURGRAM_REP_PENALTY,
     trill_penalty: float = sampling.DEFAULT_TRILL_PENALTY,
     cycle_penalty: float = sampling.DEFAULT_CYCLE_PENALTY,
+    drum_repeat_jack_bonus: float = sampling.DEFAULT_DRUM_REPEAT_JACK_BONUS,
 ) -> None:
     """Validate Stage-1 and Stage-2 decoding knobs for CLI and sweep configs."""
     stage1_inference.validate_subslot_offset_scale(subslot_offset_scale)
     stage1_inference.validate_s1_intro_preroll_beats(s1_intro_preroll_beats)
     stage1_inference.validate_s1_intro_threshold(s1_intro_threshold)
     sampling.validate_s2a_logodds_beta(s2a_logodds_beta)
+    sampling.validate_s2a_jump_logodds_beta(s2a_jump_logodds_beta)
     sampling.validate_s2a_pool_weight(s2a_kind_pool_weight)
     sampling.validate_s2a_pool_mode(s2a_kind_pool_mode)
     sampling.validate_extreme_twist_penalty(extreme_twist_penalty)
@@ -262,6 +265,7 @@ def validate_decoding_knobs(
     sampling.validate_fourgram_rep_penalty(fourgram_rep_penalty)
     sampling.validate_trill_penalty(trill_penalty)
     sampling.validate_cycle_penalty(cycle_penalty)
+    sampling.validate_drum_repeat_jack_bonus(drum_repeat_jack_bonus)
     blend_w_f = float(s1_beat_vocab_blend_weight)
     if not math.isfinite(blend_w_f) or blend_w_f < 0.0:
         raise ValueError(
@@ -502,6 +506,13 @@ def validate_cli_args(
                     sampling.DEFAULT_S2A_LOGODDS_BETA,
                 )
             ),
+            s2a_jump_logodds_beta=float(
+                getattr(
+                    args,
+                    "selection_kind_planner_jump_logodds_beta",
+                    sampling.DEFAULT_S2A_JUMP_LOGODDS_BETA,
+                )
+            ),
             s2a_kind_pool_weight=float(
                 getattr(
                     args,
@@ -547,6 +558,13 @@ def validate_cli_args(
                     args,
                     "selection_cycle_penalty",
                     sampling.DEFAULT_CYCLE_PENALTY,
+                )
+            ),
+            drum_repeat_jack_bonus=float(
+                getattr(
+                    args,
+                    "selection_drum_repeat_jack_bonus",
+                    sampling.DEFAULT_DRUM_REPEAT_JACK_BONUS,
                 )
             ),
         )
@@ -677,6 +695,7 @@ def load_sweep_configs(
             s1_hold_end_alpha=cfg.s1_hold_end_alpha,
             s1_hold_end_center=cfg.s1_hold_end_center,
             s2a_logodds_beta=cfg.selection_kind_planner_logodds_beta,
+            s2a_jump_logodds_beta=cfg.selection_kind_planner_jump_logodds_beta,
             s2a_kind_pool_weight=cfg.selection_kind_planner_pool_weight,
             s2a_kind_pool_mode=cfg.selection_kind_planner_pool_mode,
             extreme_twist_penalty=cfg.selection_extreme_twist_penalty,
@@ -686,6 +705,7 @@ def load_sweep_configs(
             fourgram_rep_penalty=cfg.selection_fourgram_rep_penalty,
             trill_penalty=cfg.selection_trill_penalty,
             cycle_penalty=cfg.selection_cycle_penalty,
+            drum_repeat_jack_bonus=cfg.selection_drum_repeat_jack_bonus,
             threshold=cfg.threshold,
             joint_rerank_lambda=cfg.joint_rerank_lambda,
             joint_rerank_top_m=cfg.joint_rerank_top_m,

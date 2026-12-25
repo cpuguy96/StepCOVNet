@@ -554,6 +554,24 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
+        "--selection_drum_repeat_guard",
+        action=argparse.BooleanOptionalAction,
+        default=False,
+        help=(
+            "Relax same-panel streak/repetition caps on repeated percussive drum "
+            "hits detected via stems48_44k drum-subband similarity."
+        ),
+    )
+    parser.add_argument(
+        "--selection_drum_repeat_jack_bonus",
+        type=float,
+        default=sampling.DEFAULT_DRUM_REPEAT_JACK_BONUS,
+        help=(
+            "Optional additive logit bonus on trailing single-panel tap during "
+            "active repeated drum hits (default 0.0 disables)."
+        ),
+    )
+    parser.add_argument(
         "--selection_hold_chain_penalty",
         type=float,
         default=sampling.DEFAULT_HOLD_CHAIN_PENALTY,
@@ -668,6 +686,16 @@ def build_parser() -> argparse.ArgumentParser:
             "Prior-normalized log-odds fusion weight beta * (log p_s2a - log pi_train) "
             "applied across the 4 active note kinds when Stage-2A posteriors are present "
             f"(default {sampling.DEFAULT_S2A_LOGODDS_BETA}, 0.0 disables)."
+        ),
+    )
+    parser.add_argument(
+        "--selection_kind_planner_jump_logodds_beta",
+        type=float,
+        default=sampling.DEFAULT_S2A_JUMP_LOGODDS_BETA,
+        help=(
+            "Positive-only Stage-2A jump log-odds fusion weight "
+            "beta * max(0, log p_s2a(jump) - log pi_jump(diff)) applied only to "
+            "jump classes (zero touch to holds; default 0.0 disables)."
         ),
     )
     parser.add_argument(

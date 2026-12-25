@@ -23,6 +23,7 @@ from stepcovnet.e2e_eval import (
     types,
 )
 from stepcovnet.e2e_eval import watchdog as watchdog_mod
+from stepcovnet.generator import selection_audio
 from stepcovnet.ssl import features as ssl_features
 from stepcovnet.stage1 import inference as stage1_inference
 from stepcovnet.stage2 import evaluation as selection_eval
@@ -203,8 +204,11 @@ def evaluate_e2e_pipeline(
     slot_prob_grids_by_song: dict[str, dict[str, list[np.ndarray | None]]] | None = (
         {} if float(cfg.joint_rerank_lambda) > 0.0 else None
     )
-    want_kind_planner_stems48 = kind_planner.kind_planner_requires_stems48(
-        cfg.selection_kind_planner_path
+    want_kind_planner_stems48 = (
+        kind_planner.kind_planner_requires_stems48(cfg.selection_kind_planner_path)
+        or selection_audio.arrow_model_requires_stems48(arrow_model)
+        or bool(cfg.selection_drum_repeat_guard)
+        or float(cfg.selection_drum_repeat_jack_bonus) > 0.0
     )
     stems48_44k_by_song: dict[str, dict[str, np.ndarray | None]] | None = (
         {} if want_kind_planner_stems48 else None
@@ -494,8 +498,10 @@ def evaluate_e2e_decoding_sweep(
     jump_probs_by_song: dict[str, dict[str, list[np.ndarray | None]]] = {}
     want_kind_planner_stems48 = any(
         kind_planner.kind_planner_requires_stems48(c.selection_kind_planner_path)
+        or bool(c.selection_drum_repeat_guard)
+        or float(c.selection_drum_repeat_jack_bonus) > 0.0
         for c in decoding_configs
-    )
+    ) or selection_audio.arrow_model_requires_stems48(arrow_model)
     stems48_44k_by_song: dict[str, dict[str, np.ndarray | None]] | None = (
         {} if want_kind_planner_stems48 else None
     )

@@ -222,6 +222,28 @@ class SelectionAudioTest(unittest.TestCase):
                     "s.ogg", mel_exp, device=torch.device("cpu"), use_mert_cache=True
                 )
             assert mel_out is not None and mel_out.shape == (5, 8)
+            missing_file = pathlib.Path(tmp) / "missing_mel.npy"
+            with (
+                mock.patch.object(
+                    ddc_features,
+                    "feature_cache_path",
+                    return_value=missing_file,
+                    autospec=True,
+                ),
+                mock.patch.object(
+                    ddc_features,
+                    "load_or_compute_ddc_logmel",
+                    return_value=np.ones((4, 8), dtype=np.float32),
+                    autospec=True,
+                ),
+            ):
+                mel_uncached = selection_audio.load_selection_song_audio(
+                    "s.ogg", mel_exp, device=torch.device("cpu"), use_mert_cache=False
+                )
+            assert mel_uncached is not None and mel_uncached.shape == (4, 8)
+
+        with pytest.raises(ValueError, match="Expected a Stage-2 selection wrapper"):
+            selection_audio.preload_selection_audio_for_song("s.ogg", object())
 
         # Unsupported audio_feature_type raises ValueError (line 102).
         bad_ds = selection_config.SelectionDatasetConfig(

@@ -96,7 +96,12 @@ def generate_pack_output_data(
     selection_kind_planner_pool_weight: float = sampling.DEFAULT_S2A_POOL_WEIGHT,
     selection_kind_planner_pool_mode: str = kind_planner_runtime.DEFAULT_S2A_POOL_MODE,
     selection_kind_planner_logodds_beta: float = sampling.DEFAULT_S2A_LOGODDS_BETA,
+    selection_kind_planner_jump_logodds_beta: float = (
+        sampling.DEFAULT_S2A_JUMP_LOGODDS_BETA
+    ),
     selection_kind_planner_keep_s1_priors: bool = False,
+    selection_drum_repeat_guard: bool = False,
+    selection_drum_repeat_jack_bonus: float = sampling.DEFAULT_DRUM_REPEAT_JACK_BONUS,
     selection_extreme_twist_penalty: float = kind_planner_runtime.DEFAULT_EXTREME_TWIST_PENALTY,
 ) -> sm_format.OutputData:
     """Generate a multi-difficulty StepMania pack in a single Stage-1/Stage-2 pass."""
@@ -206,48 +211,72 @@ def generate_pack_output_data(
         if not onsets_by_diff[preset.name].shape[0]:
             raise ValueError("Failed to predict any onsets for the audio file.")
     s2a_posteriors_by_diff: dict[str, np.ndarray] = {}
-    if selection_kind_planner_path:
-        s2a_dev = arrow_models.model_device(
+    s2a_jump_beta = sampling.validate_s2a_jump_logodds_beta(
+        selection_kind_planner_jump_logodds_beta
+    )
+    drum_rep_bonus = sampling.validate_drum_repeat_jack_bonus(
+        selection_drum_repeat_jack_bonus
+    )
+    pack_stems48: np.ndarray | None = None
+    need_stems48_pack = bool(
+        selection_audio.arrow_model_requires_stems48(arrow_model)
+        or selection_drum_repeat_guard
+        or drum_rep_bonus > 0.0
+    )
+    if selection_kind_planner_path or need_stems48_pack:
+        s2_dev = arrow_models.model_device(
             preloaded.sel_ens
             if preloaded.sel_ens is not None
             else preloaded.sel_pair[0]  # type: ignore[index]
         )
-        s2a_specs = [
-            (
-                preset.name,
-                onsets_by_diff[preset.name],
-                int(preset.meter),
-                target_densities_by_diff.get(
-                    preset.name, preset.resolve_target_density(float(bpm))
-                ),
+        if selection_kind_planner_path:
+            s2a_specs = [
+                (
+                    preset.name,
+                    onsets_by_diff[preset.name],
+                    int(preset.meter),
+                    target_densities_by_diff.get(
+                        preset.name, preset.resolve_target_density(float(bpm))
+                    ),
+                )
+                for preset in presets
+            ]
+            s2a_out = kind_planner_runtime.predict_pack_stage2a_priors_and_posteriors(
+                selection_kind_planner_path,
+                chart_specs=s2a_specs,
+                beat_grid=beat_grid,
+                audio_path=audio_path,
+                preloaded=preloaded,
+                device=s2_dev,
+                use_mert_cache=use_mert_cache,
             )
-            for preset in presets
-        ]
-        s2a_out = kind_planner_runtime.predict_pack_stage2a_priors_and_posteriors(
-            selection_kind_planner_path,
-            chart_specs=s2a_specs,
-            beat_grid=beat_grid,
-            audio_path=audio_path,
-            preloaded=preloaded,
-            device=s2a_dev,
-            use_mert_cache=use_mert_cache,
-        )
-        s2a_posteriors_by_diff = s2a_out.posteriors_by_diff
-        hold_probs_by_diff, hold_end_probs_by_diff, jump_probs_by_diff = (
-            kind_planner_runtime.merge_stage2a_priors(
-                s2a_out,
-                hold_probs_by_diff=hold_probs_by_diff,
-                hold_end_probs_by_diff=hold_end_probs_by_diff,
-                jump_probs_by_diff=jump_probs_by_diff,
-                keep_s1_priors=selection_kind_planner_keep_s1_priors,
-                pool_weight=selection_kind_planner_pool_weight,
-                logodds_beta=selection_kind_planner_logodds_beta,
+            s2a_posteriors_by_diff = s2a_out.posteriors_by_diff
+            pack_stems48 = s2a_out.stems48
+            hold_probs_by_diff, hold_end_probs_by_diff, jump_probs_by_diff = (
+                kind_planner_runtime.merge_stage2a_priors(
+                    s2a_out,
+                    hold_probs_by_diff=hold_probs_by_diff,
+                    hold_end_probs_by_diff=hold_end_probs_by_diff,
+                    jump_probs_by_diff=jump_probs_by_diff,
+                    keep_s1_priors=selection_kind_planner_keep_s1_priors,
+                    pool_weight=selection_kind_planner_pool_weight,
+                    logodds_beta=selection_kind_planner_logodds_beta,
+                    jump_logodds_beta=s2a_jump_beta,
+                )
             )
-        )
+        if need_stems48_pack and pack_stems48 is None:
+            pack_stems48 = s1_mod.resolve_beat_synced_stems48_44k(
+                audio_path,
+                beat_grid,
+                device=s2_dev,
+                use_mert_cache=use_mert_cache,
+                is_oracle_grid=False,
+            )
     s2a_active = bool(
         s2a_posteriors_by_diff
         or float(selection_kind_planner_pool_weight) > 0.0
         or float(selection_kind_planner_logodds_beta) > 0.0
+        or s2a_jump_beta > 0.0
     )
     need_opt_kw = bool(
         s2a_active
@@ -322,6 +351,8 @@ def generate_pack_output_data(
                     s1_hold_end_probs=hold_end_probs_by_diff.get(preset.name),
                     s1_jump_probs=jump_probs_by_diff.get(preset.name),
                     motif_prior_alpha=motif_alpha,
+                    stems48_44k=pack_stems48,
+                    disallow_sibling_stems48=True,
                 )
                 ch.s1_slot_probs = aligned_slot_probs_by_diff.get(preset.name)
                 if s2a_posteriors_by_diff:
@@ -354,7 +385,14 @@ def generate_pack_output_data(
                     extreme_twist_penalty=selection_extreme_twist_penalty,
                 )
             )
-        with sampling.rate_control_bands_scope(band_mode):
+        with (
+            sampling.rate_control_bands_scope(band_mode),
+            sampling.s2a_jump_logodds_scope(s2a_jump_beta),
+            sampling.drum_repeat_guard_scope(
+                enabled=bool(selection_drum_repeat_guard),
+                jack_bonus=drum_rep_bonus,
+            ),
+        ):
             codes_list = selection_eval.generate_charts_ensemble_autoregressive_batched(
                 loaded_pairs,
                 chart_variants_per_preset,
@@ -432,6 +470,8 @@ def generate_pack_output_data(
                 s1_hold_end_probs=hold_end_probs_by_diff.get(preset.name),
                 s1_jump_probs=jump_probs_by_diff.get(preset.name),
                 motif_prior_alpha=motif_alpha,
+                stems48_44k=pack_stems48,
+                disallow_sibling_stems48=True,
             )
             ch.s1_slot_probs = aligned_slot_probs_by_diff.get(preset.name)
             if s2a_posteriors_by_diff:
@@ -441,7 +481,14 @@ def generate_pack_output_data(
         eff_precision, _ = selection_decode.resolve_selection_precision_and_compile(
             sel_dev, selection_precision, compile_selection_step
         )
-        with sampling.rate_control_bands_scope(band_mode):
+        with (
+            sampling.rate_control_bands_scope(band_mode),
+            sampling.s2a_jump_logodds_scope(s2a_jump_beta),
+            sampling.drum_repeat_guard_scope(
+                enabled=bool(selection_drum_repeat_guard),
+                jack_bonus=drum_rep_bonus,
+            ),
+        ):
             if h_la > 0 and k_la > 1:
                 solo_ens_kw: dict[str, Any] = {}
                 if selection_s1_hold_prior_per_diff:

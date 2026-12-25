@@ -204,6 +204,7 @@ class SuperbatchTest(unittest.TestCase):
             (np.array([0.5, 1.0], dtype=np.float64), np.array([1, 4], dtype=np.int64))
         ]
         he_probs = np.array([0.82, 0.41], dtype=np.float32)
+        stems_stub = np.zeros((4, 48, 36), dtype=np.float32)
         with mock.patch.object(
             generator,
             "decode_pack_arrows_for_onsets",
@@ -225,11 +226,14 @@ class SuperbatchTest(unittest.TestCase):
                 records_by_mode=records,  # type: ignore[arg-type]
                 counts_by_mode=counts,
                 hold_end_probs_by_mode={"e2e": [he_probs]},
+                stems48_44k_by_mode={"e2e": stems_stub},
             )
         call_kw = mock_decode.call_args.kwargs
         self.assertAlmostEqual(float(call_kw["s1_hold_end_alpha"]), 1.25)
         self.assertAlmostEqual(float(call_kw["s1_hold_end_center"]), 0.70)
         np.testing.assert_allclose(call_kw["s1_hold_end_probs"][0], he_probs)
+        self.assertIs(call_kw["stems48_44k_list"][0], stems_stub)
+        self.assertEqual(call_kw["disallow_sibling_stems48_list"], [True])
 
         ovr = superbatch._cand_decoding_overrides(
             types.E2eDecodingConfig(s1_hold_end_alpha=2.0, s1_hold_end_center=0.65)
@@ -552,12 +556,17 @@ class SuperbatchTest(unittest.TestCase):
                     "pack/s": {"e2e": [jp]},
                     "pack/s2": {"e2e": [jp]},
                 },
+                stems48_44k_by_song={
+                    "pack/s": {"e2e": np.zeros((4, 48, 36), dtype=np.float32)},
+                },
             )
             kw_sb_legacy = mock_decode.call_args.kwargs
             np.testing.assert_allclose(kw_sb_legacy["s1_hold_start_probs"][0], s2a_hp)
             np.testing.assert_allclose(kw_sb_legacy["s1_hold_end_probs"][0], s2a_he)
             np.testing.assert_allclose(kw_sb_legacy["s1_jump_probs"][0], s2a_jp)
             np.testing.assert_allclose(kw_sb_legacy["stage2a_posteriors"][0], s2a_post)
+            self.assertIsNotNone(kw_sb_legacy["stems48_44k_list"][0])
+            self.assertIsNone(kw_sb_legacy["stems48_44k_list"][1])
 
             mock_decode.reset_mock()
             mock_decode.return_value = decoded_pair[:1]

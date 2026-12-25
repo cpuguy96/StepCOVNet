@@ -23,6 +23,8 @@ _CACHE_SCHEMA_VERSION = 1
 
 def _stat_file(path_str: str) -> tuple[str, int | None, int | None]:
     """Return ``(path, size, mtime_ns)`` or ``(path, None, None)`` if missing."""
+    if not path_str:
+        return (path_str, None, None)
     try:
         st = pathlib.Path(path_str).stat()
     except OSError:
@@ -164,6 +166,7 @@ def build_cache_key(
         dataset_config.use_mert_accent_input
         or dataset_config.use_sustain_to_next_input
         or dataset_config.use_local_audio_sim_input
+        or dataset_config.use_drum_local_sim_input
         or dataset_config.use_motif_input
         or dataset_config.audio_feature_type == constants.AUDIO_TYPE_MERT
     )
@@ -177,12 +180,19 @@ def build_cache_key(
         if (is_mert and dataset_config.extra_sources)
         else []
     )
-    seen_songs: set[tuple[str, str]] = set()
+    seen_songs: set[tuple[str, str, bool]] = set()
     audio_stats: list[list[Any]] = []
     any_file_on_disk = False
 
     for chart in charts:
-        song_ident = (chart.song_key, chart.audio_path)
+        if dataset_config.use_drum_local_sim_input and chart.stems48_44k is not None:
+            return None
+        disallow_flag = (
+            bool(chart.disallow_sibling_stems48)
+            if dataset_config.use_drum_local_sim_input
+            else False
+        )
+        song_ident = (chart.song_key, chart.audio_path, disallow_flag)
         if song_ident in seen_songs:
             continue
         seen_songs.add(song_ident)
@@ -216,6 +226,18 @@ def build_cache_key(
                 entry_stats.append(list(s_stat))
                 if s_stat[1] is not None:
                     any_file_on_disk = True
+        if dataset_config.use_drum_local_sim_input:
+            from stepcovnet.stage2 import kind_planner_features as kpf  # noqa: PLC0415
+
+            stems_p = (
+                None
+                if (disallow_flag or not chart.audio_path)
+                else kpf.resolve_stems48_44k_path(chart.audio_path)
+            )
+            st_stat = _stat_file(str(stems_p) if stems_p is not None else "")
+            entry_stats.append([disallow_flag, *st_stat])
+            if st_stat[1] is not None:
+                any_file_on_disk = True
         audio_stats.append(entry_stats)
 
     if (
@@ -256,6 +278,8 @@ def build_cache_key(
     }
     if dataset_config.use_local_audio_sim_input:
         payload["use_local_audio_sim_input"] = True
+    if dataset_config.use_drum_local_sim_input:
+        payload["use_drum_local_sim_input"] = True
     hasher = hashlib.sha256(
         json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
     )
@@ -322,8 +346,9 @@ def _load_core_bundle(
     need_accent = bool(dataset_config.use_mert_accent_input)
     need_s2n = bool(dataset_config.use_sustain_to_next_input)
     need_local_sim = bool(dataset_config.use_local_audio_sim_input)
+    need_drum_sim = bool(dataset_config.use_drum_local_sim_input)
     need_motif = bool(dataset_config.use_motif_input)
-    if not (need_accent or need_s2n or need_local_sim or need_motif):
+    if not (need_accent or need_s2n or need_local_sim or need_drum_sim or need_motif):
         return True
     if not core_path.is_file():
         return False
@@ -344,6 +369,7 @@ def _load_core_bundle(
             accent_all: np.ndarray | None = None
             s2n_all: np.ndarray | None = None
             lsim_all: np.ndarray | None = None
+            dsim_all: np.ndarray | None = None
             m_idx_all: np.ndarray | None = None
             m_sim_all: np.ndarray | None = None
             m_lag_all: np.ndarray | None = None
@@ -359,6 +385,10 @@ def _load_core_bundle(
             if need_local_sim:
                 lsim_all = np.asarray(npz["local_audio_sim"], dtype=np.float32)
                 if lsim_all.shape != (total_steps, motif.LOCAL_AUDIO_SIM_DIM):
+                    return False
+            if need_drum_sim:
+                dsim_all = np.asarray(npz["drum_local_sim"], dtype=np.float32)
+                if dsim_all.shape != (total_steps, motif.DRUM_LOCAL_SIM_DIM):
                     return False
             if need_motif:
                 if int(motif_k) > 1:
@@ -400,6 +430,10 @@ def _load_core_bundle(
             lsim = lsim_all[start:end]
             lsim.setflags(write=False)
             chart._local_audio_sim_cache = (r_key, lsim)
+        if dsim_all is not None:
+            dsim = dsim_all[start:end]
+            dsim.setflags(write=False)
+            chart._drum_local_sim_cache = dsim
         if m_idx_all is not None and m_sim_all is not None and m_lag_all is not None:
             ci = m_idx_all[start:end]
             cs = m_sim_all[start:end]
@@ -437,9 +471,10 @@ def _save_core_bundle(
     need_accent = bool(dataset_config.use_mert_accent_input)
     need_s2n = bool(dataset_config.use_sustain_to_next_input)
     need_local_sim = bool(dataset_config.use_local_audio_sim_input)
+    need_drum_sim = bool(dataset_config.use_drum_local_sim_input)
     need_motif = bool(dataset_config.use_motif_input)
     if (
-        not (need_accent or need_s2n or need_local_sim or need_motif)
+        not (need_accent or need_s2n or need_local_sim or need_drum_sim or need_motif)
         or core_path.is_file()
     ):
         return False
@@ -481,6 +516,17 @@ def _save_core_bundle(
         if len(lsim_parts) != len(charts):
             return False
         arrays["local_audio_sim"] = np.concatenate(lsim_parts, axis=0).astype(
+            np.float32, copy=False
+        )
+    if need_drum_sim:
+        dsim_parts = [
+            c._drum_local_sim_cache
+            for c in charts
+            if c._drum_local_sim_cache is not None
+        ]
+        if len(dsim_parts) != len(charts):
+            return False
+        arrays["drum_local_sim"] = np.concatenate(dsim_parts, axis=0).astype(
             np.float32, copy=False
         )
     if need_motif:

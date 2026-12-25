@@ -88,6 +88,7 @@ def _aux_cache_key(
             if dataset_config.use_local_audio_sim_input
             else 0
         ),
+        bool(dataset_config.use_drum_local_sim_input),
     )
 
 
@@ -240,6 +241,13 @@ def build_aux_features(
         cols.append(
             chart.get_local_audio_sim_features(
                 radius=dataset_config.audio_radius,
+                audio_corruption=mode_corr,
+                corruption_seed=corruption_seed,
+            )
+        )
+    if dataset_config.use_drum_local_sim_input:
+        cols.append(
+            chart.get_drum_local_sim_features(
                 audio_corruption=mode_corr,
                 corruption_seed=corruption_seed,
             )
@@ -567,13 +575,19 @@ def precompute_selection_aux(
     need_accent = bool(dataset_config.use_mert_accent_input)
     need_s2n = bool(dataset_config.use_sustain_to_next_input)
     need_local_sim = bool(dataset_config.use_local_audio_sim_input)
+    need_drum_sim = bool(dataset_config.use_drum_local_sim_input)
     need_motif = bool(dataset_config.use_motif_input)
     need_pooled = bool(
         include_ddcl_mert_pooled
         and dataset_config.audio_feature_type == constants.AUDIO_TYPE_MERT
     )
     need_any_audio = (
-        need_accent or need_s2n or need_local_sim or need_motif or need_pooled
+        need_accent
+        or need_s2n
+        or need_local_sim
+        or need_drum_sim
+        or need_motif
+        or need_pooled
     )
     fb_lag = dataset_config.active_motif_fallback_min_lag_beats
     motif_cache_key = (
@@ -607,17 +621,20 @@ def precompute_selection_aux(
 
     derived_from_base = False
     if (
-        need_local_sim
+        (need_local_sim or need_drum_sim)
         and r_cfg >= 1
         and dataset_config.audio_feature_type == constants.AUDIO_TYPE_MERT
         and cache_dir is not None
         and cache_key is not None
         and (not core_hit or (need_pooled and not pooled_hit))
     ):
-        base_cfg = dataclasses.replace(dataset_config, use_local_audio_sim_input=False)
+        base_cfg = dataclasses.replace(
+            dataset_config,
+            use_local_audio_sim_input=False,
+            use_drum_local_sim_input=False,
+        )
         base_key = aux_disk_cache.build_cache_key(charts, base_cfg, motif_k=motif_k)
-        assert base_key is not None
-        if core_hit:
+        if base_key is not None and core_hit:
             base_pooled_path = cache_dir / f"{base_key}.pooled.npy"
             if aux_disk_cache._load_pooled_bundle(
                 base_pooled_path,
@@ -629,72 +646,109 @@ def precompute_selection_aux(
             ):
                 aux_disk_cache.disk_cache.touch_cache_hit(base_pooled_path)
                 pooled_hit = True
-        else:
+        elif base_key is not None:
+            need_base_pooled = need_local_sim or need_pooled
             base_core_hit, base_pooled_hit = aux_disk_cache.try_load_cached_aux(
                 cache_dir,
                 base_key,
                 charts,
                 base_cfg,
                 motif_k=motif_k,
-                need_pooled=True,
+                need_pooled=need_base_pooled,
                 force_mmap_pooled=force_mmap_pooled or (not need_pooled),
                 allow_prewarm=need_pooled,
                 register_active_mmap=need_pooled,
             )
-            if base_core_hit and base_pooled_hit:
+            if base_core_hit and (base_pooled_hit or not need_base_pooled):
                 cand_roots = aux_disk_cache._core._candidate_source_roots(
                     dataset_config
                 )
                 mirror_root = os.environ.get("STEPCOVNET_MERT_MIRROR_DIR", "").strip()
                 n_frames_by_song: dict[str, int | None] = {}
-                for chart in charts:
-                    pooled_entry = chart._ddcl_mert_pooled_cache
-                    assert pooled_entry is not None
-                    pooled_arr = pooled_entry[1]
-                    post_flat_dim = int(np.prod(pooled_arr.shape[2:]))
-                    post = np.asarray(pooled_arr[:, 1, :], dtype=np.float32).reshape(
-                        chart.n_steps, post_flat_dim
+                last_stems_key: tuple[str, bool, int] | None = None
+                last_stems_arr: np.ndarray | None = None
+                derivation_order = (
+                    sorted(
+                        range(len(charts)),
+                        key=lambda i: (
+                            charts[i].audio_path or charts[i].song_key,
+                            bool(charts[i].disallow_sibling_stems48),
+                            id(charts[i].stems48_44k)
+                            if charts[i].stems48_44k is not None
+                            else 0,
+                        ),
                     )
-                    if chart.n_steps > 0:
-                        times_f64 = np.asarray(chart.times_sec, dtype=np.float64)
-                        center_idx = np.rint(
-                            times_f64 / float(constants.MEL_HOP_SEC)
-                        ).astype(np.int64)
-                        if chart.song_key not in n_frames_by_song:
-                            n_frames_by_song[chart.song_key] = (
-                                aux_disk_cache._core.peek_song_audio_n_frames(
-                                    chart,
-                                    dataset_config,
-                                    cand_roots,
-                                    mirror_root,
-                                )
-                            )
-                        n_frames = n_frames_by_song[chart.song_key]
-                        if (
-                            n_frames is None
-                            or int(center_idx.min()) < 0
-                            or int(center_idx.max()) + r_cfg >= n_frames
-                        ):
-                            song_aud = chart.load_song_audio()
-                            if song_aud is not None and song_aud.shape[0] > 0:
-                                oob = (center_idx < 0) | (
-                                    center_idx + r_cfg >= int(song_aud.shape[0])
-                                )
-                                if np.any(oob):
-                                    post = post.copy()
-                                    post[oob] = motif_audio.compute_post_means(
-                                        song_aud, times_f64[oob], radius=r_cfg
+                    if need_drum_sim
+                    else range(len(charts))
+                )
+                for c_idx in derivation_order:
+                    chart = charts[c_idx]
+                    if need_local_sim:
+                        pooled_entry = chart._ddcl_mert_pooled_cache
+                        assert pooled_entry is not None
+                        pooled_arr = pooled_entry[1]
+                        post_flat_dim = int(np.prod(pooled_arr.shape[2:]))
+                        post = np.asarray(
+                            pooled_arr[:, 1, :], dtype=np.float32
+                        ).reshape(chart.n_steps, post_flat_dim)
+                        if chart.n_steps > 0:
+                            times_f64 = np.asarray(chart.times_sec, dtype=np.float64)
+                            center_idx = np.rint(
+                                times_f64 / float(constants.MEL_HOP_SEC)
+                            ).astype(np.int64)
+                            if chart.song_key not in n_frames_by_song:
+                                n_frames_by_song[chart.song_key] = (
+                                    aux_disk_cache._core.peek_song_audio_n_frames(
+                                        chart,
+                                        dataset_config,
+                                        cand_roots,
+                                        mirror_root,
                                     )
-                    lsim = motif_audio.compute_local_audio_sim_features(
-                        None,
-                        chart.times_sec,
-                        radius=r_cfg,
-                        precomputed_post=post,
-                    )
-                    lsim.setflags(write=False)
-                    chart._local_audio_sim_cache = (r_cfg, lsim)
+                                )
+                            n_frames = n_frames_by_song[chart.song_key]
+                            if (
+                                n_frames is None
+                                or int(center_idx.min()) < 0
+                                or int(center_idx.max()) + r_cfg >= n_frames
+                            ):
+                                song_aud = chart.load_song_audio()
+                                if song_aud is not None and song_aud.shape[0] > 0:
+                                    oob = (center_idx < 0) | (
+                                        center_idx + r_cfg >= int(song_aud.shape[0])
+                                    )
+                                    if np.any(oob):
+                                        post = post.copy()
+                                        post[oob] = motif_audio.compute_post_means(
+                                            song_aud, times_f64[oob], radius=r_cfg
+                                        )
+                        lsim = motif_audio.compute_local_audio_sim_features(
+                            None,
+                            chart.times_sec,
+                            radius=r_cfg,
+                            precomputed_post=post,
+                        )
+                        lsim.setflags(write=False)
+                        chart._local_audio_sim_cache = (r_cfg, lsim)
+                    if need_drum_sim:
+                        akey = (
+                            chart.audio_path or chart.song_key,
+                            bool(chart.disallow_sibling_stems48),
+                            id(chart.stems48_44k)
+                            if chart.stems48_44k is not None
+                            else 0,
+                        )
+                        if akey != last_stems_key:
+                            last_stems_arr = chart._resolve_stems48_44k()
+                            last_stems_key = akey
+                        dsim = motif_audio.compute_drum_local_sim_features(
+                            last_stems_arr,
+                            chart.beats,
+                        )
+                        dsim.setflags(write=False)
+                        chart._drum_local_sim_cache = dsim
                     if not need_pooled:
                         chart._ddcl_mert_pooled_cache = None
+                last_stems_arr = None
                 aux_disk_cache.save_cached_aux(
                     cache_dir,
                     cache_key,
@@ -704,12 +758,13 @@ def precompute_selection_aux(
                     need_pooled=False,
                     force_mmap_pooled=force_mmap_pooled,
                 )
+                aux_disk_cache._malloc_trim()
                 core_hit = True
                 pooled_hit = True
                 derived_from_base = True
                 elapsed = time.monotonic() - t_start
                 print(
-                    f"[selection_aux] base-cache HIT + derived local_audio_sim "
+                    f"[selection_aux] base-cache HIT + derived local/drum_sim "
                     f"(base_key={base_key[:12]}, charts={len(charts)}, "
                     f"steps={total_steps}, pooled={need_pooled}, {elapsed:.2f}s)",
                     flush=True,
@@ -792,6 +847,11 @@ def precompute_selection_aux(
                     if need_local_sim
                     else []
                 )
+                uncached_drum_sim = (
+                    [c for c in group if c._drum_local_sim_cache is None]
+                    if need_drum_sim
+                    else []
+                )
                 uncached_motif = (
                     [
                         c
@@ -812,6 +872,35 @@ def precompute_selection_aux(
                     if need_pooled
                     else []
                 )
+                if not (
+                    uncached_acc
+                    or uncached_s2n
+                    or uncached_local_sim
+                    or uncached_drum_sim
+                    or uncached_motif
+                    or uncached_pooled
+                ):
+                    return
+
+                if uncached_drum_sim:
+                    grp_stems: dict[tuple[str, bool, int], np.ndarray | None] = {}
+                    for chart in uncached_drum_sim:
+                        skey = (
+                            chart.audio_path or chart.song_key,
+                            bool(chart.disallow_sibling_stems48),
+                            id(chart.stems48_44k)
+                            if chart.stems48_44k is not None
+                            else 0,
+                        )
+                        if skey not in grp_stems:
+                            grp_stems[skey] = chart._resolve_stems48_44k()
+                        dsim = motif_audio.compute_drum_local_sim_features(
+                            grp_stems[skey],
+                            chart.beats,
+                        )
+                        dsim.setflags(write=False)
+                        chart._drum_local_sim_cache = dsim
+
                 if not (
                     uncached_acc
                     or uncached_s2n

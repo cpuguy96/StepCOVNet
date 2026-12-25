@@ -78,6 +78,7 @@ def apply_itgpt_repetition_penalty(
     window: int = 20,
     min_ngram: int = 4,
     max_ngram: int = 8,
+    exempt_code: int | None = None,
 ) -> np.ndarray:
     """Apply ITGPT §5.1 scaling n-gram repetition penalty over recent history.
 
@@ -96,6 +97,8 @@ def apply_itgpt_repetition_penalty(
         window: Number of recent steps inspected (ITGPT: ``20``).
         min_ngram: Shortest n-gram length penalized (ITGPT: ``4``).
         max_ngram: Longest n-gram length penalized (ITGPT: ``8``).
+        exempt_code: Optional token id exempted from repetition damping (e.g.
+            same-panel jack continuation during active repeated drum hits).
 
     Returns:
         Penalized copy of ``logits``.
@@ -110,6 +113,8 @@ def apply_itgpt_repetition_penalty(
         for start in range(0, len(recent) - length + 1):
             if recent[start : start + length - 1] == prefix:
                 offending = recent[start + length - 1]
+                if exempt_code is not None and offending == int(exempt_code):
+                    continue
                 scale = float(base ** (length - 3))
                 prev = max_scale.get(offending, 1.0)
                 if scale > prev:

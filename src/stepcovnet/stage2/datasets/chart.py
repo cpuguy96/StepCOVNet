@@ -202,6 +202,8 @@ class SelectionChart:
     stage2a_posteriors: np.ndarray | None = None
     hold_dur_targets: np.ndarray | None = None
     roll_targets: np.ndarray | None = None
+    stems48_44k: np.ndarray | None = None
+    disallow_sibling_stems48: bool = False
     motif_prior_alpha: float = 0.0
     motif_prior_min_sim: float = 0.78
     _song_audio_loader: Callable[[], np.ndarray] | None = dataclasses.field(
@@ -220,6 +222,16 @@ class SelectionChart:
         compare=False,
     )
     _local_audio_sim_cache: tuple[int, np.ndarray] | None = dataclasses.field(
+        default=None,
+        repr=False,
+        compare=False,
+    )
+    _drum_local_sim_cache: np.ndarray | None = dataclasses.field(
+        default=None,
+        repr=False,
+        compare=False,
+    )
+    _drum_repeat_mask_cache: tuple[Any, np.ndarray] | None = dataclasses.field(
         default=None,
         repr=False,
         compare=False,
@@ -530,6 +542,55 @@ class SelectionChart:
             self.load_song_audio(),
             self.times_sec,
             radius=r_key,
+            audio_corruption=mode,
+            corruption_seed=corruption_seed,
+        )
+
+    def _resolve_stems48_44k(self) -> np.ndarray | None:
+        """Return explicit ``stems48_44k`` or sibling GT-grid ``*.stems48_44k.npy``."""
+        if self.stems48_44k is not None:
+            return self.stems48_44k
+        if self.disallow_sibling_stems48 or not self.audio_path:
+            return None
+        from stepcovnet.stage2 import kind_planner_features as kpf  # noqa: PLC0415
+
+        path = kpf.resolve_stems48_44k_path(self.audio_path)
+        if path is None:
+            return None
+        try:
+            return np.load(path, allow_pickle=False)
+        except (OSError, ValueError):
+            return None
+
+    def get_drum_local_sim_features(
+        self,
+        *,
+        audio_corruption: str = constants.GROUNDING_NONE,
+        corruption_seed: int = 0,
+        preloaded_stems48: np.ndarray | None = None,
+    ) -> np.ndarray:
+        """Return ``(N, 6)`` vocal-free drum-stem local similarity features."""
+        mode = str(audio_corruption).strip().lower()
+        if mode == constants.GROUNDING_NONE and preloaded_stems48 is None:
+            cached = self._drum_local_sim_cache
+            if cached is not None:
+                return cached
+            arr = motif.compute_drum_local_sim_features(
+                self._resolve_stems48_44k(),
+                self.beats,
+                audio_corruption=mode,
+            )
+            arr.setflags(write=False)
+            self._drum_local_sim_cache = arr
+            return arr
+        stems_arr = (
+            preloaded_stems48
+            if preloaded_stems48 is not None
+            else self._resolve_stems48_44k()
+        )
+        return motif.compute_drum_local_sim_features(
+            stems_arr,
+            self.beats,
             audio_corruption=mode,
             corruption_seed=corruption_seed,
         )

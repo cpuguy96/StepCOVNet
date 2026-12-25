@@ -466,6 +466,22 @@ def beam_row_cycle_penalty_override(
     return float(rd["cycle_penalty"])
 
 
+def beam_row_s2a_jump_logodds_override(
+    rd: dict[str, Any] | None,
+) -> float | None:
+    """Extract optional per-row ``s2a_jump_logodds_beta`` override from ``rd``."""
+    if rd is None or "s2a_jump_logodds_beta" not in rd:
+        return None
+    return float(rd["s2a_jump_logodds_beta"])
+
+
+def beam_row_drum_repeat_override(
+    rd: dict[str, Any] | None,
+) -> tuple[bool, float] | None:
+    """Extract optional per-row ``(enabled, jack_bonus)`` drum-repeat override."""
+    return sampling.resolve_row_drum_repeat_override(rd)
+
+
 def beam_row_fast_transition_overrides(
     rd: dict[str, Any] | None,
 ) -> tuple[float | None, float | None]:
@@ -523,6 +539,8 @@ def _compute_chart_step_scored_logits(
     fast_jack_max_ms: float | None = None,
     trill_penalty: float | None = None,
     cycle_penalty: float | None = None,
+    s2a_jump_logodds_beta: float | None = None,
+    drum_repeat_override: tuple[bool, float] | None = None,
     precomputed_legal_mask: np.ndarray | None,
     precomputed_crossed_mask: np.ndarray | None,
 ) -> tuple[np.ndarray, np.ndarray]:
@@ -640,6 +658,25 @@ def _compute_chart_step_scored_logits(
                     max_penalty=cg_cur.max_penalty,
                 )
             )
+        if s2a_jump_logodds_beta is not None:
+            guard_stack.enter_context(
+                sampling.s2a_jump_logodds_scope(float(s2a_jump_logodds_beta))
+            )
+        if drum_repeat_override is not None:
+            dr_cur = sampling.get_active_drum_repeat_guard()
+            guard_stack.enter_context(
+                sampling.drum_repeat_guard_scope(
+                    enabled=drum_repeat_override[0],
+                    streak_soft_start=dr_cur.streak_soft_start,
+                    streak_hard_cap=dr_cur.streak_hard_cap,
+                    jack_bonus=drum_repeat_override[1],
+                    min_cos_raw=dr_cur.min_cos_raw,
+                    min_energy_z=dr_cur.min_energy_z,
+                    min_sim_ema=dr_cur.min_sim_ema,
+                    min_dt_sec=dr_cur.min_dt_sec,
+                    max_dt_sec=dr_cur.max_dt_sec,
+                )
+            )
         lv = sampling.score_step_logits(
             row_logits,
             generated=generated,
@@ -709,6 +746,8 @@ def score_chart_step_logprobs(
     fast_jack_max_ms: float | None = None,
     trill_penalty: float | None = None,
     cycle_penalty: float | None = None,
+    s2a_jump_logodds_beta: float | None = None,
+    drum_repeat_override: tuple[bool, float] | None = None,
     precomputed_legal_mask: np.ndarray | None = None,
     precomputed_crossed_mask: np.ndarray | None = None,
     raw_out: list[np.ndarray] | None = None,
@@ -747,6 +786,8 @@ def score_chart_step_logprobs(
         fast_jack_max_ms=fast_jack_max_ms,
         trill_penalty=trill_penalty,
         cycle_penalty=cycle_penalty,
+        s2a_jump_logodds_beta=s2a_jump_logodds_beta,
+        drum_repeat_override=drum_repeat_override,
         precomputed_legal_mask=precomputed_legal_mask,
         precomputed_crossed_mask=precomputed_crossed_mask,
     )

@@ -344,6 +344,7 @@ def decode_logits_constrained_hold_mbr(
     note_kind_temperature: float = 1.0,
     enforce_validity: bool = True,
     beam_config: hold_lookahead_biomech.LookaheadBeamConfig | None = None,
+    s2a_posteriors: np.ndarray | None = None,
     motif_chart: Any = None,
 ) -> np.ndarray:
     """Decode ``(N, 256)`` chart logits via constrained hold-state DP/MBR.
@@ -505,8 +506,10 @@ def decode_logits_constrained_hold_mbr(
             times_sec=times_sec,
             crossover_penalty=crossover_penalty,
             doublestep_penalty=doublestep_penalty,
+            s2a_posteriors=s2a_posteriors,
             precomputed_legal_mask=legal if enforce_validity else None,
             streak_penalty=streak_penalty,
+            motif_chart=motif_chart,
         )
         full_lp = log_softmax_legal(
             lv,

@@ -158,7 +158,7 @@ fi
 
 if [[ "$ATTACH_ONLY" == "0" && -z "$TPU" && "$NO_COMPILE" == "0" ]]; then
   train_script_base="$(basename "$TRAIN_SCRIPT")"
-  if [[ "$train_script_base" == "train_itgpt_placement.py" || "$train_script_base" == "train_selection.py" ]]; then
+  if [[ "$train_script_base" == "train_itgpt_placement.py" || "$train_script_base" == "train_selection.py" || "$train_script_base" == "train_kind_planner.py" ]]; then
     if [[ ! " $EXTRA_ARGS " =~ [[:space:]]--compile([[:space:]]|$) ]]; then
       EXTRA_ARGS="${EXTRA_ARGS:+${EXTRA_ARGS} }--compile"
       echo "[colab-remote] Auto-enabling --compile on Colab GPU (pass --no-compile to opt out)."
@@ -1212,6 +1212,9 @@ if aux_cache_dir.is_dir():
 if os.environ.get("TPU_ACCELERATOR_TYPE", "").strip() or os.environ.get("PJRT_DEVICE", "").strip() == "TPU":
     os.makedirs("/content/xla_cache", exist_ok=True)
     env.setdefault("XLA_PERSISTENT_CACHE_PATH", "/content/xla_cache")
+    # Preserve page-cache headroom for the 13.3 GiB mmap'd pooled.npy on <=48 GiB TPU V5E1 hosts.
+    env.setdefault("STEPCOVNET_MOTIF_V3_CACHE_MB", "256")
+    env.setdefault("STEPCOVNET_AUX_CACHE_MB", "256")
     if os.environ.get("STEPCOVNET_TPU_DEFER_AND_FUSE", "").strip() == "1":
         env.setdefault("TORCH_TPU_DEFER_AND_FUSE", "1")
 else:

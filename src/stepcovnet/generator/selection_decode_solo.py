@@ -185,6 +185,8 @@ def predict_selection_arrow_codes_for_onsets(
     biomech_weight: float = 0.0,
     beam_motif_alpha: float = 0.0,
     motif_prior_alpha: float = 0.0,
+    stems48_44k: np.ndarray | None = None,
+    disallow_sibling_stems48: bool = False,
     seed: int,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Run constrained Stage-2 decoding and return ``(times_sec, codes)``."""
@@ -271,6 +273,8 @@ def predict_selection_arrow_codes_for_onsets(
         s1_hold_end_probs=aligned_he,
         s1_jump_probs=aligned_jp,
         motif_prior_alpha=float(motif_prior_alpha),
+        stems48_44k=stems48_44k,
+        disallow_sibling_stems48=bool(disallow_sibling_stems48),
     )
     chart.s1_slot_probs = aligned_sp
     chart.stage2a_posteriors = aligned_s2a
@@ -434,6 +438,8 @@ def predict_selection_arrows_for_onsets(
     beam_motif_alpha: float = 0.0,
     motif_prior_alpha: float = 0.0,
     roll_threshold: float = selection_eval.DEFAULT_ROLL_THRESHOLD,
+    stems48_44k: np.ndarray | None = None,
+    disallow_sibling_stems48: bool = False,
     seed: int,
 ) -> list[tuple[str, str]]:
     """Run constrained Stage-2 autoregressive decoding and format note rows."""
@@ -497,6 +503,8 @@ def predict_selection_arrows_for_onsets(
         biomech_weight=biomech_weight,
         beam_motif_alpha=beam_motif_alpha,
         motif_prior_alpha=motif_prior_alpha,
+        stems48_44k=stems48_44k,
+        disallow_sibling_stems48=bool(disallow_sibling_stems48),
         seed=seed,
     )
     roll_probs = None
@@ -513,6 +521,8 @@ def predict_selection_arrows_for_onsets(
             target_density=target_density,
             song_audio=song_audio,
             motif_prior_alpha=float(motif_prior_alpha),
+            stems48_44k=stems48_44k,
+            disallow_sibling_stems48=bool(disallow_sibling_stems48),
         )
         sel_dev = arrow_models.model_device(selection_model)
         eff_precision, _ = resolve_selection_precision_and_compile(

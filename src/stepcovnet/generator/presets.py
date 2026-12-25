@@ -102,6 +102,8 @@ VALID_DECODING_KEYS: frozenset[str] = frozenset(
         "selection_stream_jump_damping",
         "selection_trill_penalty",
         "selection_cycle_penalty",
+        "selection_drum_repeat_guard",
+        "selection_drum_repeat_jack_bonus",
         "selection_s1_hold_prior_alpha",
         "selection_s1_hold_prior_center",
         "selection_s1_hold_prior_per_diff",
@@ -112,6 +114,7 @@ VALID_DECODING_KEYS: frozenset[str] = frozenset(
         "selection_s1_jump_prior_center",
         "selection_kind_planner_path",
         "selection_kind_planner_logodds_beta",
+        "selection_kind_planner_jump_logodds_beta",
         "selection_kind_planner_pool_weight",
         "selection_kind_planner_pool_mode",
         "selection_kind_planner_keep_s1_priors",
@@ -598,6 +601,33 @@ def load_preset(
         s2_decoding["selection_kind_planner_logodds_beta"] = (
             sampling.validate_s2a_logodds_beta(
                 s2_decoding["selection_kind_planner_logodds_beta"]
+            )
+        )
+    if (
+        "selection_kind_planner_jump_logodds_beta" in s2_decoding
+        and s2_decoding["selection_kind_planner_jump_logodds_beta"] is not None
+    ):
+        s2_decoding["selection_kind_planner_jump_logodds_beta"] = (
+            sampling.validate_s2a_jump_logodds_beta(
+                s2_decoding["selection_kind_planner_jump_logodds_beta"]
+            )
+        )
+    if (
+        "selection_drum_repeat_guard" in s2_decoding
+        and s2_decoding["selection_drum_repeat_guard"] is not None
+    ):
+        raw_dr_guard = s2_decoding["selection_drum_repeat_guard"]
+        if not isinstance(raw_dr_guard, bool):
+            raise ValueError(
+                f"selection_drum_repeat_guard must be a bool, got {raw_dr_guard!r}."
+            )
+    if (
+        "selection_drum_repeat_jack_bonus" in s2_decoding
+        and s2_decoding["selection_drum_repeat_jack_bonus"] is not None
+    ):
+        s2_decoding["selection_drum_repeat_jack_bonus"] = (
+            sampling.validate_drum_repeat_jack_bonus(
+                s2_decoding["selection_drum_repeat_jack_bonus"]
             )
         )
     if (

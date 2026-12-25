@@ -238,6 +238,8 @@ def evaluate_superbatch_with_decoding(
     flat_jumps: list[np.ndarray | None] = []
     flat_slots: list[np.ndarray | None] = []
     flat_stage2a_posteriors: list[np.ndarray | None] = []
+    flat_stems48: list[np.ndarray | None] = []
+    flat_disallow_sibling_stems48: list[bool] = []
     flat_meta: list[
         tuple[
             types.E2eSongGroup,
@@ -392,6 +394,10 @@ def evaluate_superbatch_with_decoding(
                     flat_jumps.append(jp_i)
                     flat_slots.append(sp_i)
                     flat_stage2a_posteriors.append(post_i)
+                    flat_stems48.append(mode_stems48)
+                    flat_disallow_sibling_stems48.append(
+                        mode not in (types.MODE_ORACLE_GRID, types.MODE_ORACLE_ONSETS)
+                    )
                     flat_meta.append((song, mode, int(seed_val), chart, grid))
 
     if not flat_specs:
@@ -418,6 +424,10 @@ def evaluate_superbatch_with_decoding(
         hold_kw["s1_slot_probs"] = flat_slots
     if any(p is not None for p in flat_stage2a_posteriors):
         hold_kw["stage2a_posteriors"] = flat_stage2a_posteriors
+    if any(s is not None for s in flat_stems48):
+        hold_kw["stems48_44k_list"] = flat_stems48
+    if any(flat_disallow_sibling_stems48):
+        hold_kw["disallow_sibling_stems48_list"] = flat_disallow_sibling_stems48
     if float(cfg.selection_kind_planner_logodds_beta) > 0.0:
         hold_kw["selection_kind_planner_logodds_beta"] = (
             cfg.selection_kind_planner_logodds_beta
@@ -483,6 +493,17 @@ def evaluate_superbatch_with_decoding(
                 min_run=cg_cur.min_run,
                 min_extra=cg_cur.min_extra,
                 max_penalty=cg_cur.max_penalty,
+            )
+        )
+        scope_stack.enter_context(
+            sampling.s2a_jump_logodds_scope(
+                cfg.selection_kind_planner_jump_logodds_beta
+            )
+        )
+        scope_stack.enter_context(
+            sampling.drum_repeat_guard_scope(
+                enabled=bool(cfg.selection_drum_repeat_guard),
+                jack_bonus=float(cfg.selection_drum_repeat_jack_bonus),
             )
         )
         decoded_pack = generator.decode_pack_arrows_for_onsets(
@@ -612,6 +633,8 @@ def evaluate_song_with_decoding(
     flat_jumps: list[np.ndarray | None] = []
     flat_slots: list[np.ndarray | None] = []
     flat_stage2a_posteriors: list[np.ndarray | None] = []
+    flat_stems48: list[np.ndarray | None] = []
+    flat_disallow_sibling_stems48: list[bool] = []
     flat_meta: list[
         tuple[
             types.E2eSongGroup,
@@ -729,6 +752,10 @@ def evaluate_song_with_decoding(
                 flat_jumps.append(jp_i)
                 flat_slots.append(sp_i)
                 flat_stage2a_posteriors.append(post_i)
+                flat_stems48.append(mode_stems48)
+                flat_disallow_sibling_stems48.append(
+                    mode not in (types.MODE_ORACLE_GRID, types.MODE_ORACLE_ONSETS)
+                )
                 flat_meta.append((song, mode, int(seed_val), chart, grid))
 
     first_grid = grids_by_mode[modes[0]]
@@ -751,6 +778,10 @@ def evaluate_song_with_decoding(
         hold_kw["s1_slot_probs"] = flat_slots
     if any(p is not None for p in flat_stage2a_posteriors):
         hold_kw["stage2a_posteriors"] = flat_stage2a_posteriors
+    if any(s is not None for s in flat_stems48):
+        hold_kw["stems48_44k_list"] = flat_stems48
+    if any(flat_disallow_sibling_stems48):
+        hold_kw["disallow_sibling_stems48_list"] = flat_disallow_sibling_stems48
     if float(cfg.selection_kind_planner_logodds_beta) > 0.0:
         hold_kw["selection_kind_planner_logodds_beta"] = (
             cfg.selection_kind_planner_logodds_beta
@@ -816,6 +847,17 @@ def evaluate_song_with_decoding(
                 min_run=cg_cur.min_run,
                 min_extra=cg_cur.min_extra,
                 max_penalty=cg_cur.max_penalty,
+            )
+        )
+        scope_stack.enter_context(
+            sampling.s2a_jump_logodds_scope(
+                cfg.selection_kind_planner_jump_logodds_beta
+            )
+        )
+        scope_stack.enter_context(
+            sampling.drum_repeat_guard_scope(
+                enabled=bool(cfg.selection_drum_repeat_guard),
+                jack_bonus=float(cfg.selection_drum_repeat_jack_bonus),
             )
         )
         decoded_pack = generator.decode_pack_arrows_for_onsets(

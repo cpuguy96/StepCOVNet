@@ -107,6 +107,9 @@ class SelectionDatasetConfig(_serde.DataclassConfigMixin):
             step-to-step audio similarity features (``cos_prev1_z``,
             ``cos_prev1_raw``, ``cos_prev2_z``, ``cos_next1_z``,
             ``l2_step_change_z``, ``local_sim_ema``).
+        use_drum_local_sim_input: Include 6-dim Klein-4-invariant local
+            step-to-step drum-stem similarity features computed from sibling
+            ``*.stems48_44k.npy`` drum/percussion channels.
         ddcl_audio_steps: Past and future step counts for DDCL ConvLSTM branches.
         ddcl_steps_per_chart: Target steps drawn per sampled chart in
             ``sample_ddcl_batch`` (default ``1`` preserves legacy single-step
@@ -158,6 +161,7 @@ class SelectionDatasetConfig(_serde.DataclassConfigMixin):
     use_sustain_to_next_input: bool = False
     use_future_rhythm_lookahead: bool = False
     use_local_audio_sim_input: bool = False
+    use_drum_local_sim_input: bool = False
     tempo_octave_aug_prob: float = 0.0
     tempo_octave_half_min_bpm: float = 120.0
     tempo_octave_double_max_bpm: float = 125.0
@@ -327,6 +331,8 @@ class SelectionDatasetConfig(_serde.DataclassConfigMixin):
             dim += constants.FUTURE_RHYTHM_LOOKAHEAD_DIM
         if self.use_local_audio_sim_input:
             dim += constants.LOCAL_AUDIO_SIM_DIM
+        if self.use_drum_local_sim_input:
+            dim += constants.DRUM_LOCAL_SIM_DIM
         return dim
 
     @property
@@ -452,8 +458,18 @@ class SelectionDatasetConfig(_serde.DataclassConfigMixin):
         """Column slice ``(start, end)`` of local step-to-step audio similarity, or ``None``."""
         if not self.use_local_audio_sim_input:
             return None
-        end = self.aux_dim
+        end = self.aux_dim - (
+            constants.DRUM_LOCAL_SIM_DIM if self.use_drum_local_sim_input else 0
+        )
         return (end - constants.LOCAL_AUDIO_SIM_DIM, end)
+
+    @property
+    def drum_local_sim_slice(self) -> tuple[int, int] | None:
+        """Column slice ``(start, end)`` of vocal-free drum-stem local similarity, or ``None``."""
+        if not self.use_drum_local_sim_input:
+            return None
+        end = self.aux_dim
+        return (end - constants.DRUM_LOCAL_SIM_DIM, end)
 
     @property
     def audio_aux_indices(self) -> tuple[int, ...]:

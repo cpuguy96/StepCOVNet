@@ -15,6 +15,7 @@ from stepcovnet.stage2.evaluation.sampling import guards
 
 __all__ = [
     "CP0_HIHOLD2_PAD_NOTE_KIND_BANDS",
+    "CP0_HIHOLD2_S2AJMP_BANDS_NAME",
     "CP0_HIHOLD_PAD_NOTE_KIND_BANDS",
     "CP0_PAD_NOTE_KIND_BANDS",
     "DEFAULT_PAD_HOLD_TAP_CAPS",
@@ -27,6 +28,7 @@ __all__ = [
     "S2A_ADAPTIVE_HUMAN_BOUNDS",
     "S2A_ADAPTIVE_JUMP_MARGIN",
     "S2A_ADAPTIVE_JUMP_MIN_WIDTH",
+    "S2A_JUMP_MAX_CEILING_BY_DIFF",
     "VALID_RATE_CONTROL_BANDS",
     "get_active_stream_jump_damping",
     "get_s1_hold_prob_at_step",
@@ -34,6 +36,7 @@ __all__ = [
     "resolve_pad_rate_control_spec",
     "resolve_s1_hold_rate_bands",
     "resolve_s2a_adaptive_bands",
+    "resolve_s2a_jump_adaptive_bands",
     "resolve_stream_jump_min",
     "stream_jump_damping_scope",
     "validate_rate_control_bands",
@@ -103,10 +106,21 @@ CP0_HIHOLD2_PAD_NOTE_KIND_BANDS: dict[
 
 
 S2A_ADAPTIVE_BANDS_NAME: str = "s2a_adaptive"
+CP0_HIHOLD2_S2AJMP_BANDS_NAME: str = "cp0_hihold2_s2ajmp"
 S2A_ADAPTIVE_HOLD_MARGIN: float = 0.03
 S2A_ADAPTIVE_JUMP_MARGIN: float = 0.02
 S2A_ADAPTIVE_HOLD_MIN_WIDTH: float = 0.02
 S2A_ADAPTIVE_JUMP_MIN_WIDTH: float = 0.015
+_S2A_JUMP_ADAPTIVE_SCALE: float = 1.40
+_S2A_JUMP_ADAPTIVE_OFFSET: float = 0.03
+S2A_JUMP_MAX_CEILING_BY_DIFF: dict[str, float] = {
+    "beginner": 0.06,
+    "easy": 0.10,
+    "medium": 0.14,
+    "hard": 0.18,
+    "challenge": 0.22,
+}
+_S2A_JUMP_MAX_FALLBACK_CEILING: float = 0.20
 _S2A_PROB_COL_JUMP: int = 1
 _S2A_PROB_COL_HOLD_START: int = 2
 _S2A_MIN_ACTIVE_KINDS: int = 4
@@ -138,6 +152,7 @@ _RATE_CONTROL_BAND_TABLES: dict[
     "cp0_hihold": CP0_HIHOLD_PAD_NOTE_KIND_BANDS,
     "cp0_hihold2": CP0_HIHOLD2_PAD_NOTE_KIND_BANDS,
     S2A_ADAPTIVE_BANDS_NAME: CP0_HIHOLD2_PAD_NOTE_KIND_BANDS,
+    CP0_HIHOLD2_S2AJMP_BANDS_NAME: CP0_HIHOLD2_PAD_NOTE_KIND_BANDS,
 }
 
 
@@ -147,6 +162,7 @@ VALID_RATE_CONTROL_BANDS: tuple[str, ...] = (
     "cp0_hihold",
     "cp0_hihold2",
     S2A_ADAPTIVE_BANDS_NAME,
+    CP0_HIHOLD2_S2AJMP_BANDS_NAME,
 )
 
 
@@ -405,6 +421,45 @@ def resolve_s2a_adaptive_bands(
     return hold_band, jump_band
 
 
+def resolve_s2a_jump_adaptive_bands(
+    difficulty: str,
+    stage2a_posteriors: np.ndarray | None,
+) -> tuple[tuple[float, float], tuple[float, float]]:
+    """Keep exact ``cp0_hihold2`` hold bands and ``jump_min`` while adapting ``jump_max``.
+
+    Widens ``jump_max`` upward (bounded by ``S2A_JUMP_MAX_CEILING_BY_DIFF``)
+    when Stage-2A predicts a jump-heavy song so bell/chorus jump bursts are not
+    pushed down at ``8.5%``, without touching hold bands or weakening ``jump_min``.
+    """
+    key = str(difficulty).strip().lower()
+    hold_band, (j_min, j_max) = CP0_HIHOLD2_PAD_NOTE_KIND_BANDS.get(
+        key, _UNKNOWN_DIFF_FALLBACK_BANDS
+    )
+    if stage2a_posteriors is None:
+        return hold_band, (j_min, j_max)
+    arr = np.asarray(stage2a_posteriors, dtype=np.float64)
+    if arr.ndim != 2 or arr.shape[0] == 0 or arr.shape[1] < _S2A_MIN_ACTIVE_KINDS:
+        return hold_band, (j_min, j_max)
+    cols = arr[:, :_S2A_MIN_ACTIVE_KINDS]
+    valid_rows = np.all(np.isfinite(cols), axis=1)
+    if not bool(np.any(valid_rows)):
+        return hold_band, (j_min, j_max)
+    valid_cols = cols[valid_rows]
+    row_max = np.max(valid_cols, axis=1, keepdims=True)
+    exp_v = np.exp(valid_cols - row_max)
+    probs = exp_v / np.maximum(np.sum(exp_v, axis=1, keepdims=True), _S2A_SOFTMAX_EPS)
+    mean_jump = float(np.mean(probs[:, _S2A_PROB_COL_JUMP]))
+    j_ceil = S2A_JUMP_MAX_CEILING_BY_DIFF.get(key, _S2A_JUMP_MAX_FALLBACK_CEILING)
+    eff_j_max = max(
+        float(j_max),
+        min(
+            float(j_ceil),
+            mean_jump * _S2A_JUMP_ADAPTIVE_SCALE + _S2A_JUMP_ADAPTIVE_OFFSET,
+        ),
+    )
+    return hold_band, (float(j_min), float(eff_j_max))
+
+
 def resolve_pad_rate_control_spec(
     difficulty: str,
     *,
@@ -418,6 +473,8 @@ def resolve_pad_rate_control_spec(
     )
     if band_mode == S2A_ADAPTIVE_BANDS_NAME:
         hold_band, jump_band = resolve_s2a_adaptive_bands(key, stage2a_posteriors)
+    elif band_mode == CP0_HIHOLD2_S2AJMP_BANDS_NAME:
+        hold_band, jump_band = resolve_s2a_jump_adaptive_bands(key, stage2a_posteriors)
     else:
         band_table = _RATE_CONTROL_BAND_TABLES[band_mode]
         hold_band, jump_band = band_table.get(key, _UNKNOWN_DIFF_FALLBACK_BANDS)

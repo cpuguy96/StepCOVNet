@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import contextlib
+import contextvars
 import math
+from collections.abc import Iterator
 from typing import Any
 
 import numpy as np
@@ -11,6 +14,7 @@ from stepcovnet.stage2 import constants, hold_state, kind_planner, playability
 from stepcovnet.stage2.evaluation.sampling import (
     cycle_guard,
     decode,
+    drum_repeat_guard,
     fast_transitions,
     fourgram_guard,
     guards,
@@ -27,6 +31,7 @@ __all__ = [
     "DEFAULT_S1_JUMP_PRIOR_ALPHA",
     "DEFAULT_S1_JUMP_PRIOR_CENTER",
     "DEFAULT_S1_SLOT_PROB_GATE_WIDTH",
+    "DEFAULT_S2A_JUMP_LOGODDS_BETA",
     "DEFAULT_S2A_LOGODDS_BETA",
     "DEFAULT_S2A_LOGODDS_CLAMP",
     "DEFAULT_S2A_POOL_MODE",
@@ -43,14 +48,18 @@ __all__ = [
     "compute_s1_hold_prior_bias",
     "compute_s1_jump_prior_delta",
     "compute_s1_slot_confidence_gate",
+    "compute_s2a_jump_logodds_delta",
     "compute_s2a_logodds_kind_deltas",
     "finalize_step_choice",
+    "get_active_s2a_jump_logodds_beta",
     "resolve_s1_hold_prior_params",
+    "s2a_jump_logodds_scope",
     "score_step_logits",
     "validate_hold_lookahead_options",
     "validate_s1_hold_end_params",
     "validate_s1_hold_prior_jump_guard",
     "validate_s1_jump_prior_params",
+    "validate_s2a_jump_logodds_beta",
     "validate_s2a_logodds_beta",
     "validate_s2a_pool_mode",
     "validate_s2a_pool_weight",
@@ -72,11 +81,17 @@ VALID_S1_HOLD_PRIOR_JUMP_GUARDS: tuple[str, ...] = (
 )
 DEFAULT_S1_SLOT_PROB_GATE_WIDTH: float = 0.15
 DEFAULT_S2A_LOGODDS_BETA: float = 0.0
+DEFAULT_S2A_JUMP_LOGODDS_BETA: float = 0.0
 DEFAULT_S2A_LOGODDS_CLAMP: float = 4.0
 DEFAULT_S2A_POOL_WEIGHT: float = 0.0
 DEFAULT_S2A_POOL_MODE: str = "geo"
 VALID_S2A_POOL_MODES: tuple[str, ...] = ("geo", "linear")
 _POOL_PROB_EPS: float = 1e-12
+_S2A_JUMP_KIND_IDX: int = 1
+
+_ACTIVE_S2A_JUMP_LOGODDS_BETA: contextvars.ContextVar[float] = contextvars.ContextVar(
+    "_ACTIVE_S2A_JUMP_LOGODDS_BETA", default=DEFAULT_S2A_JUMP_LOGODDS_BETA
+)
 
 _ACTIVE_NOTE_KIND_IDX: np.ndarray = np.flatnonzero(
     constants.ARROW_TO_NOTE_KIND < kind_planner.N_ACTIVE_NOTE_KINDS
@@ -417,6 +432,81 @@ def validate_s2a_logodds_beta(beta: float) -> float:
     return beta_f
 
 
+def validate_s2a_jump_logodds_beta(beta: float) -> float:
+    """Validate Stage-2A jump-only positive log-odds fusion weight ``beta >= 0``."""
+    if isinstance(beta, (bool, np.bool_)):
+        raise ValueError(
+            f"s2a_jump_logodds_beta must be finite and >= 0.0, got {beta!r}"
+        )
+    beta_f = float(beta)
+    if not math.isfinite(beta_f) or beta_f < 0.0:
+        raise ValueError(
+            f"s2a_jump_logodds_beta must be finite and >= 0.0, got {beta!r}"
+        )
+    return beta_f
+
+
+def get_active_s2a_jump_logodds_beta() -> float:
+    """Return active Stage-2A jump-only positive log-odds weight in this context."""
+    return _ACTIVE_S2A_JUMP_LOGODDS_BETA.get()
+
+
+@contextlib.contextmanager
+def s2a_jump_logodds_scope(
+    beta: float = DEFAULT_S2A_JUMP_LOGODDS_BETA,
+) -> Iterator[float]:
+    """Bind Stage-2A jump-only positive log-odds fusion weight within a ``with`` block."""
+    val = validate_s2a_jump_logodds_beta(beta)
+    token = _ACTIVE_S2A_JUMP_LOGODDS_BETA.set(val)
+    try:
+        yield val
+    finally:
+        _ACTIVE_S2A_JUMP_LOGODDS_BETA.reset(token)
+
+
+def compute_s2a_jump_logodds_delta(
+    stage2a_posteriors: np.ndarray | None,
+    t_idx: int,
+    *,
+    beta: float = DEFAULT_S2A_JUMP_LOGODDS_BETA,
+    clamp: float = DEFAULT_S2A_LOGODDS_CLAMP,
+    difficulty: str | None = None,
+) -> float:
+    """Compute positive-only jump log-odds shift ``beta * max(0, log p_s2a(jump) - log pi_jump)``.
+
+    Boosts jump classes only when Stage-2A exceeds the difficulty jump prior,
+    leaving taps, hold-starts, and hold-ends untouched (zero hold inflation).
+    """
+    beta_f = float(beta)
+    if (
+        stage2a_posteriors is None
+        or not math.isfinite(beta_f)
+        or beta_f <= 0.0
+        or t_idx < 0
+        or t_idx >= int(stage2a_posteriors.shape[0])
+        or int(stage2a_posteriors.shape[1]) <= _S2A_JUMP_KIND_IDX
+    ):
+        return 0.0
+    lp_jump = float(stage2a_posteriors[t_idx, _S2A_JUMP_KIND_IDX])
+    if not math.isfinite(lp_jump):
+        return 0.0
+    log_pi = (
+        _LOG_TRAIN_KIND_PRIOR_BY_DIFF.get(
+            str(difficulty).strip().lower(),
+            kind_planner.STAGE2A_LOG_TRAIN_KIND_PRIOR,
+        )
+        if difficulty is not None
+        else kind_planner.STAGE2A_LOG_TRAIN_KIND_PRIOR
+    )
+    llr = lp_jump - float(log_pi[_S2A_JUMP_KIND_IDX])
+    if llr <= 0.0:
+        return 0.0
+    clamp_f = float(clamp)
+    if math.isfinite(clamp_f) and clamp_f > 0.0:
+        llr = min(llr, clamp_f)
+    return float(beta_f * llr)
+
+
 def compute_s2a_logodds_kind_deltas(
     stage2a_posteriors: np.ndarray | None,
     t_idx: int,
@@ -669,13 +759,27 @@ def score_step_logits(
     s2a_posteriors: np.ndarray | None = None,
     s2a_kind_pool_weight: float = DEFAULT_S2A_POOL_WEIGHT,
     s2a_kind_pool_mode: str = DEFAULT_S2A_POOL_MODE,
+    s2a_jump_logodds_beta: float | None = None,
     hold_dur_release_bias: np.ndarray | None = None,
     motif_chart: Any = None,
 ) -> np.ndarray:
     """Apply repetition, hold, playability penalties, and validity mask to step logits."""
     guard = validate_s1_hold_prior_jump_guard(s1_hold_prior_jump_guard)
+    dr_cfg = drum_repeat_guard.get_active_drum_repeat_guard()
+    drum_rep_active = drum_repeat_guard.is_drum_repeat_step(motif_chart, t_idx, dr_cfg)
+    exempt_rep_code: int | None = None
+    last_single_panel = -1
+    if drum_rep_active and generated:
+        last_c = int(generated[-1])
+        if 0 <= last_c < constants.N_ARROW_CLASSES:
+            last_single_panel = int(guards._SINGLE_STEP_PANEL[last_c])
+            if last_single_panel >= 0:
+                exempt_rep_code = last_c
     logits_v = decode.apply_itgpt_repetition_penalty(
-        raw_logits, generated, base=repetition_penalty_base
+        raw_logits,
+        generated,
+        base=repetition_penalty_base,
+        exempt_code=exempt_rep_code,
     )
     legal_mask: np.ndarray | None = (
         (
@@ -737,6 +841,20 @@ def score_step_logits(
         logits_v = apply_s1_jump_prior(logits_v, jb)
     if s2a_logodds_kind_deltas is not None:
         logits_v = apply_s2a_logodds_kind_deltas(logits_v, s2a_logodds_kind_deltas)
+    eff_s2a_jmp_beta = (
+        get_active_s2a_jump_logodds_beta()
+        if s2a_jump_logodds_beta is None
+        else validate_s2a_jump_logodds_beta(s2a_jump_logodds_beta)
+    )
+    if eff_s2a_jmp_beta > 0.0 and s2a_posteriors is not None:
+        jmp_delta = compute_s2a_jump_logodds_delta(
+            s2a_posteriors,
+            t_idx,
+            beta=eff_s2a_jmp_beta,
+            difficulty=getattr(motif_chart, "difficulty", None),
+        )
+        if jmp_delta > 0.0:
+            logits_v = apply_s1_jump_prior(logits_v, jmp_delta)
     if s2a_posteriors is not None and float(s2a_kind_pool_weight) > 0.0:
         logits_v = apply_s2a_kind_marginal_pool(
             logits_v,
@@ -780,8 +898,31 @@ def score_step_logits(
         penalty=hold_chain_penalty,
     )
     logits_v = guards.apply_same_panel_streak_guard(
-        logits_v, generated, penalty=streak_penalty
+        logits_v,
+        generated,
+        soft_start=(
+            dr_cfg.streak_soft_start
+            if drum_rep_active
+            else guards.DEFAULT_STREAK_SOFT_START
+        ),
+        hard_cap=(
+            dr_cfg.streak_hard_cap
+            if drum_rep_active
+            else guards.DEFAULT_STREAK_HARD_CAP
+        ),
+        penalty=streak_penalty,
     )
+    if (
+        drum_rep_active
+        and dr_cfg.jack_bonus > 0.0
+        and last_single_panel >= 0
+        and float(holding[last_single_panel]) <= 0.5
+    ):
+        if logits_v is raw_logits:
+            logits_v = logits_v.copy()
+        logits_v[drum_repeat_guard.single_tap_code_for_panel(last_single_panel)] += (
+            np.float32(dr_cfg.jack_bonus)
+        )
     logits_v = fast_transitions.apply_fast_transition_guards(
         logits_v, generated, times_sec, t_idx
     )

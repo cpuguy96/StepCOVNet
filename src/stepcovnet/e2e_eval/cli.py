@@ -595,6 +595,16 @@ def _build_decoding_from_args(args: Any) -> e2e_eval.E2eDecodingConfig:
                 sampling.DEFAULT_CYCLE_PENALTY,
             )
         ),
+        selection_drum_repeat_guard=bool(
+            getattr(args, "selection_drum_repeat_guard", False)
+        ),
+        selection_drum_repeat_jack_bonus=float(
+            getattr(
+                args,
+                "selection_drum_repeat_jack_bonus",
+                sampling.DEFAULT_DRUM_REPEAT_JACK_BONUS,
+            )
+        ),
         selection_hold_chain_penalty=float(args.selection_hold_chain_penalty),
         selection_streak_penalty=float(args.selection_streak_penalty),
         selection_hold_dur_decode_weight=float(args.selection_hold_dur_decode_weight),
@@ -616,6 +626,13 @@ def _build_decoding_from_args(args: Any) -> e2e_eval.E2eDecodingConfig:
                 args,
                 "selection_kind_planner_logodds_beta",
                 sampling.DEFAULT_S2A_LOGODDS_BETA,
+            )
+        ),
+        selection_kind_planner_jump_logodds_beta=float(
+            getattr(
+                args,
+                "selection_kind_planner_jump_logodds_beta",
+                sampling.DEFAULT_S2A_JUMP_LOGODDS_BETA,
             )
         ),
         selection_kind_planner_pool_weight=float(

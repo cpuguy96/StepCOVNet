@@ -670,6 +670,33 @@ PARSER.add_argument(
     ),
 )
 PARSER.add_argument(
+    "--selection_kind_planner_jump_logodds_beta",
+    type=float,
+    default=sampling.DEFAULT_S2A_JUMP_LOGODDS_BETA,
+    help=(
+        "Positive-only jump Stage-2A log-odds fusion weight beta >= 0.0 "
+        f"(default {sampling.DEFAULT_S2A_JUMP_LOGODDS_BETA}, 0.0 disables)."
+    ),
+)
+PARSER.add_argument(
+    "--selection_drum_repeat_guard",
+    action=argparse.BooleanOptionalAction,
+    default=False,
+    help=(
+        "Relax 4-8-gram repetition penalty and same-panel streak cap on "
+        "repeated identical drum-stem hits during Stage-2 decoding."
+    ),
+)
+PARSER.add_argument(
+    "--selection_drum_repeat_jack_bonus",
+    type=float,
+    default=sampling.DEFAULT_DRUM_REPEAT_JACK_BONUS,
+    help=(
+        "Klein-4-equivariant same-panel tap bonus >= 0.0 on repeated identical "
+        "drum-stem hits (default 0.0; >0 enables drum-repeat guard)."
+    ),
+)
+PARSER.add_argument(
     "--selection_kind_planner_keep_s1_priors",
     action=argparse.BooleanOptionalAction,
     default=False,
@@ -963,6 +990,10 @@ def main(argv: list[str] | None = None) -> int:
         sampling.validate_fourgram_rep_penalty(args.selection_fourgram_rep_penalty)
         sampling.validate_s2a_pool_weight(args.selection_kind_planner_pool_weight)
         sampling.validate_s2a_logodds_beta(args.selection_kind_planner_logodds_beta)
+        sampling.validate_s2a_jump_logodds_beta(
+            args.selection_kind_planner_jump_logodds_beta
+        )
+        sampling.validate_drum_repeat_jack_bonus(args.selection_drum_repeat_jack_bonus)
         generator_presets.validate_s2a_pool_mode(args.selection_kind_planner_pool_mode)
         generator_presets.validate_extreme_twist_penalty(
             args.selection_extreme_twist_penalty
@@ -1108,7 +1139,12 @@ def main(argv: list[str] | None = None) -> int:
         selection_kind_planner_pool_weight=args.selection_kind_planner_pool_weight,
         selection_kind_planner_pool_mode=args.selection_kind_planner_pool_mode,
         selection_kind_planner_logodds_beta=args.selection_kind_planner_logodds_beta,
+        selection_kind_planner_jump_logodds_beta=(
+            args.selection_kind_planner_jump_logodds_beta
+        ),
         selection_kind_planner_keep_s1_priors=args.selection_kind_planner_keep_s1_priors,
+        selection_drum_repeat_guard=args.selection_drum_repeat_guard,
+        selection_drum_repeat_jack_bonus=args.selection_drum_repeat_jack_bonus,
         selection_extreme_twist_penalty=args.selection_extreme_twist_penalty,
         selection_s1_hold_rate_control=args.selection_s1_hold_rate_control,
         selection_s1_hold_rc_gate=args.selection_s1_hold_rc_gate,

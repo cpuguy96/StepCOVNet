@@ -70,6 +70,7 @@ def _validate_soup_compatibility(
         "use_motif_v3_rhythm_context",
         "use_future_rhythm_lookahead",
         "use_local_audio_sim_input",
+        "use_drum_local_sim_input",
     )
     for attr in ds_keys:
         if getattr(ref_exp.dataset, attr) != getattr(other_exp.dataset, attr):

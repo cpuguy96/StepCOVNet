@@ -65,6 +65,7 @@ def apply_rep_penalty_row_inplace(
     window: int = 20,
     min_ngram: int = 4,
     max_ngram: int = 8,
+    exempt_code: int | None = None,
 ) -> None:
     """Apply ITGPT n-gram repetition penalty in-place via a single 3-suffix scan."""
     n_hist = len(history)
@@ -80,6 +81,7 @@ def apply_rep_penalty_row_inplace(
             window=window,
             min_ngram=min_ngram,
             max_ngram=max_ngram,
+            exempt_code=exempt_code,
         )
         np.copyto(logits_row, pen)
         return
@@ -90,6 +92,8 @@ def apply_rep_penalty_row_inplace(
     for j in range(n_rec - 3):
         if recent[j] == t3 and recent[j + 1] == t2 and recent[j + 2] == t1:
             offending = recent[j + 3]
+            if exempt_code is not None and offending == int(exempt_code):
+                continue
             max_len = 4
             k = 1
             while 4 + k <= cap_len and j - k >= 0 and recent[j - k] == recent[-3 - k]:
@@ -366,6 +370,30 @@ def _apply_s2a_logodds_batched(
     ]
 
 
+def _apply_s2a_jump_logodds_batched(
+    logits_v: np.ndarray,
+    *,
+    rows_list: Sequence[int],
+    ref_charts: Sequence[datasets.SelectionChart],
+    t: int,
+    betas: np.ndarray,
+) -> None:
+    """Apply positive-only Stage-2A jump log-odds deltas in-place."""
+    for i, b in enumerate(rows_list):
+        beta_i = float(betas[i])
+        if not math.isfinite(beta_i) or beta_i <= 0.0:
+            continue
+        ch = ref_charts[b]
+        delta_j = sampling.compute_s2a_jump_logodds_delta(
+            getattr(ch, "stage2a_posteriors", None),
+            t,
+            beta=beta_i,
+            difficulty=ch.difficulty,
+        )
+        if delta_j > 0.0:
+            logits_v[i, _JUMP_IDX] += np.float32(delta_j)
+
+
 def _apply_s2a_kind_marginal_pool_batched(
     logits_v: np.ndarray,
     *,
@@ -500,8 +528,11 @@ def score_step_logits_batched(
     s1_jump_prior_alpha: np.ndarray | None = None,
     s1_jump_prior_center: np.ndarray | None = None,
     s2a_logodds_beta: np.ndarray | None = None,
+    s2a_jump_logodds_beta: np.ndarray | None = None,
     s2a_kind_pool_weight: np.ndarray | None = None,
     s2a_kind_pool_mode: Sequence[str] | None = None,
+    drum_repeat_guard: np.ndarray | None = None,
+    drum_repeat_jack_bonus: np.ndarray | None = None,
     extreme_twist_penalty: np.ndarray | None = None,
     fast_jack_penalty: np.ndarray | None = None,
     fast_jump_overlap_penalty: np.ndarray | None = None,
@@ -540,10 +571,61 @@ def score_step_logits_batched(
             enforce_validity=enforce_validity,
         )
 
+    dr_ctx = sampling.get_active_drum_repeat_guard()
+    drum_rep_flags = np.zeros((b_s,), dtype=bool)
+    drum_rep_bonuses = np.zeros((b_s,), dtype=np.float64)
+    has_any_dr = (
+        (drum_repeat_guard is not None and bool(np.any(drum_repeat_guard)))
+        or (
+            drum_repeat_jack_bonus is not None
+            and bool(np.any(drum_repeat_jack_bonus > 0.0))
+        )
+        or dr_ctx.is_active
+    )
+    if has_any_dr and t > 0:
+        for i, b in enumerate(rows_list):
+            if drum_repeat_jack_bonus is not None:
+                row_jb = float(drum_repeat_jack_bonus[i])
+                row_dr = (
+                    bool(drum_repeat_guard[i]) or row_jb > 0.0
+                    if drum_repeat_guard is not None
+                    else (dr_ctx.is_active or row_jb > 0.0)
+                )
+            elif drum_repeat_guard is not None:
+                row_dr = bool(drum_repeat_guard[i])
+                row_jb = float(dr_ctx.jack_bonus) if row_dr else 0.0
+            else:
+                row_dr = bool(dr_ctx.is_active)
+                row_jb = float(dr_ctx.jack_bonus) if row_dr else 0.0
+            if not row_dr:
+                continue
+            row_cfg = sampling.DrumRepeatGuardConfig(
+                enabled=True,
+                streak_soft_start=dr_ctx.streak_soft_start,
+                streak_hard_cap=dr_ctx.streak_hard_cap,
+                jack_bonus=row_jb,
+                min_cos_raw=dr_ctx.min_cos_raw,
+                min_energy_z=dr_ctx.min_energy_z,
+                min_sim_ema=dr_ctx.min_sim_ema,
+                min_dt_sec=dr_ctx.min_dt_sec,
+                max_dt_sec=dr_ctx.max_dt_sec,
+            )
+            if sampling.is_drum_repeat_step(ref_charts[b], t, row_cfg):
+                drum_rep_flags[i] = True
+                drum_rep_bonuses[i] = row_jb
+
     for i, b in enumerate(rows_list):
         rep_b = float(repetition_penalty_base[i])
         if rep_b > 1.0 and len(generated_lists[b]) >= 4:
-            apply_rep_penalty_row_inplace(logits_v[i], generated_lists[b], base=rep_b)
+            exempt_c: int | None = None
+            if drum_rep_flags[i] and int(tracker.streak_panel[b]) >= 0:
+                exempt_c = int(generated_lists[b][-1])
+            apply_rep_penalty_row_inplace(
+                logits_v[i],
+                generated_lists[b],
+                base=rep_b,
+                exempt_code=exempt_c,
+            )
 
     need_xover_legal = bool(np.any(crossover_penalty < 0.0))
     if enforce_validity or not need_xover_legal:
@@ -660,6 +742,22 @@ def score_step_logits_batched(
             betas=s2a_logodds_beta,
         )
 
+    eff_s2a_jmp = (
+        s2a_jump_logodds_beta
+        if s2a_jump_logodds_beta is not None
+        else np.full(
+            (b_s,), sampling.get_active_s2a_jump_logodds_beta(), dtype=np.float64
+        )
+    )
+    if bool(np.any(eff_s2a_jmp > 0.0)):
+        _apply_s2a_jump_logodds_batched(
+            logits_v,
+            rows_list=rows_list,
+            ref_charts=ref_charts,
+            t=t,
+            betas=eff_s2a_jmp,
+        )
+
     if s2a_kind_pool_weight is not None and bool(np.any(s2a_kind_pool_weight > 0.0)):
         _apply_s2a_kind_marginal_pool_batched(
             logits_v,
@@ -710,14 +808,33 @@ def score_step_logits_batched(
                         penalty=hc_pen,
                     )
         sp_pen_val = float(streak_arr[i])
-        if sp_pen_val > 0.0 and int(tracker.streak_len[b]) >= 5:
-            sp_i, sl_i = int(tracker.streak_panel[b]), int(tracker.streak_len[b])
+        soft_s = (
+            dr_ctx.streak_soft_start
+            if drum_rep_flags[i]
+            else sampling.DEFAULT_STREAK_SOFT_START
+        )
+        hard_c = (
+            dr_ctx.streak_hard_cap
+            if drum_rep_flags[i]
+            else sampling.DEFAULT_STREAK_HARD_CAP
+        )
+        sp_i, sl_i = int(tracker.streak_panel[b]), int(tracker.streak_len[b])
+        if sp_pen_val > 0.0 and sp_i >= 0 and sl_i >= soft_s:
             step_pen = (
                 sampling._STREAK_HARD_PENALTY
-                if sl_i >= sampling.DEFAULT_STREAK_HARD_CAP
-                else sp_pen_val * float(sl_i - sampling.DEFAULT_STREAK_SOFT_START + 1)
+                if sl_i >= hard_c
+                else sp_pen_val * float(sl_i - soft_s + 1)
             )
             logits_v[i, sampling_batch_state.PANEL_SINGLE_STEP_MASKS[sp_i]] -= step_pen
+        if (
+            drum_rep_flags[i]
+            and drum_rep_bonuses[i] > 0.0
+            and sp_i >= 0
+            and float(holding_mat[b, sp_i]) <= 0.5
+        ):
+            logits_v[i, sampling.single_tap_code_for_panel(sp_i)] += np.float32(
+                drum_rep_bonuses[i]
+            )
 
     ds_masks: dict[int, np.ndarray] = {}
     if bool(np.any(doublestep_penalty > 0.0)) or need_xover_legal:

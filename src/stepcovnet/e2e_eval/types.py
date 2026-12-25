@@ -265,6 +265,8 @@ class E2eDecodingConfig:
     selection_fourgram_rep_penalty: float = sampling.DEFAULT_FOURGRAM_REP_PENALTY
     selection_trill_penalty: float = sampling.DEFAULT_TRILL_PENALTY
     selection_cycle_penalty: float = sampling.DEFAULT_CYCLE_PENALTY
+    selection_drum_repeat_guard: bool = False
+    selection_drum_repeat_jack_bonus: float = sampling.DEFAULT_DRUM_REPEAT_JACK_BONUS
     selection_hold_chain_penalty: float = sampling.DEFAULT_HOLD_CHAIN_PENALTY
     selection_streak_penalty: float = sampling.DEFAULT_STREAK_PENALTY
     selection_hold_dur_decode_weight: float = 0.0
@@ -278,6 +280,9 @@ class E2eDecodingConfig:
     selection_s1_jump_prior_center: float = sampling.DEFAULT_S1_JUMP_PRIOR_CENTER
     selection_kind_planner_path: str | None = None
     selection_kind_planner_logodds_beta: float = sampling.DEFAULT_S2A_LOGODDS_BETA
+    selection_kind_planner_jump_logodds_beta: float = (
+        sampling.DEFAULT_S2A_JUMP_LOGODDS_BETA
+    )
     selection_kind_planner_pool_weight: float = sampling.DEFAULT_S2A_POOL_WEIGHT
     selection_kind_planner_pool_mode: str = sampling.DEFAULT_S2A_POOL_MODE
     selection_kind_planner_keep_s1_priors: bool = False
@@ -324,6 +329,7 @@ class E2eDecodingConfig:
             bool(self.selection_kind_planner_keep_s1_priors)
             or float(self.selection_kind_planner_pool_weight) > 0.0
             or float(self.selection_kind_planner_logodds_beta) > 0.0
+            or float(self.selection_kind_planner_jump_logodds_beta) > 0.0
         )
 
 

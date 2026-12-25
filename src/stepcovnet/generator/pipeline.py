@@ -104,6 +104,8 @@ def predict_notes_for_onsets(
     selection_hold_lookahead_motif_alpha: float = 0.0,
     selection_motif_alpha: float = 0.0,
     selection_roll_threshold: float = selection_eval.DEFAULT_ROLL_THRESHOLD,
+    stems48_44k: np.ndarray | None = None,
+    disallow_sibling_stems48: bool = False,
     seed: int,
 ) -> list[tuple[str, str]]:
     """Dispatch arrow decoding for one difficulty across Stage-2 ensemble or solo."""
@@ -166,6 +168,8 @@ def predict_notes_for_onsets(
             beam_motif_alpha=selection_hold_lookahead_motif_alpha,
             motif_prior_alpha=selection_motif_alpha,
             roll_threshold=selection_roll_threshold,
+            stems48_44k=stems48_44k,
+            disallow_sibling_stems48=bool(disallow_sibling_stems48),
             seed=seed,
         )
     assert sel_pair is not None
@@ -227,6 +231,8 @@ def predict_notes_for_onsets(
         beam_motif_alpha=selection_hold_lookahead_motif_alpha,
         motif_prior_alpha=selection_motif_alpha,
         roll_threshold=selection_roll_threshold,
+        stems48_44k=stems48_44k,
+        disallow_sibling_stems48=bool(disallow_sibling_stems48),
         seed=seed,
     )
 
@@ -293,7 +299,12 @@ def generate_output_data(
     selection_kind_planner_pool_weight: float = sampling.DEFAULT_S2A_POOL_WEIGHT,
     selection_kind_planner_pool_mode: str = kind_planner_runtime.DEFAULT_S2A_POOL_MODE,
     selection_kind_planner_logodds_beta: float = sampling.DEFAULT_S2A_LOGODDS_BETA,
+    selection_kind_planner_jump_logodds_beta: float = (
+        sampling.DEFAULT_S2A_JUMP_LOGODDS_BETA
+    ),
     selection_kind_planner_keep_s1_priors: bool = False,
+    selection_drum_repeat_guard: bool = False,
+    selection_drum_repeat_jack_bonus: float = sampling.DEFAULT_DRUM_REPEAT_JACK_BONUS,
     selection_extreme_twist_penalty: float = kind_planner_runtime.DEFAULT_EXTREME_TWIST_PENALTY,
     selection_s1_hold_rate_control: float = 0.0,
     selection_s1_hold_rc_gate: float = 0.0,
@@ -422,6 +433,12 @@ def generate_output_data(
     band_mode = sampling.validate_rate_control_bands(selection_rate_control_bands)
     sampling.validate_s2a_pool_weight(selection_kind_planner_pool_weight)
     sampling.validate_s2a_logodds_beta(selection_kind_planner_logodds_beta)
+    s2a_jump_beta = sampling.validate_s2a_jump_logodds_beta(
+        selection_kind_planner_jump_logodds_beta
+    )
+    drum_rep_bonus = sampling.validate_drum_repeat_jack_bonus(
+        selection_drum_repeat_jack_bonus
+    )
     s2a_pool_mode = kind_planner_runtime.validate_s2a_pool_mode(
         selection_kind_planner_pool_mode
     )
@@ -533,6 +550,11 @@ def generate_output_data(
                 min_extra=cg_cur.min_extra,
                 max_penalty=cg_cur.max_penalty,
             ),
+            sampling.s2a_jump_logodds_scope(s2a_jump_beta),
+            sampling.drum_repeat_guard_scope(
+                enabled=bool(selection_drum_repeat_guard),
+                jack_bonus=drum_rep_bonus,
+            ),
         ):
             return pipeline_pack.generate_pack_output_data(
                 audio_path=audio_path,
@@ -588,9 +610,12 @@ def generate_output_data(
                 selection_kind_planner_pool_weight=selection_kind_planner_pool_weight,
                 selection_kind_planner_pool_mode=s2a_pool_mode,
                 selection_kind_planner_logodds_beta=selection_kind_planner_logodds_beta,
+                selection_kind_planner_jump_logodds_beta=s2a_jump_beta,
                 selection_kind_planner_keep_s1_priors=(
                     selection_kind_planner_keep_s1_priors
                 ),
+                selection_drum_repeat_guard=bool(selection_drum_repeat_guard),
+                selection_drum_repeat_jack_bonus=drum_rep_bonus,
                 selection_extreme_twist_penalty=twist_penalty,
                 s1_rc_strength=s1_rc_strength,
                 s1_rc_gate=s1_rc_gate,
@@ -724,37 +749,54 @@ def generate_output_data(
     eff_single_hs = single_hold_probs.get("hold_start_probs")
     eff_single_he = single_hold_probs.get("hold_end_probs")
     eff_single_jp = single_jump_probs.get("jump_probs")
-    if selection_kind_planner_path:
-        s2a_dev = arrow_models.model_device(
+    single_stems48: np.ndarray | None = None
+    need_stems48_single = bool(
+        selection_audio.arrow_model_requires_stems48(arrow_model)
+        or selection_drum_repeat_guard
+        or drum_rep_bonus > 0.0
+    )
+    if selection_kind_planner_path or need_stems48_single:
+        s2_dev = arrow_models.model_device(
             preloaded.sel_ens
             if preloaded.sel_ens is not None
             else preloaded.sel_pair[0]  # type: ignore[index]
         )
-        s2a_out = kind_planner_runtime.predict_pack_stage2a_priors_and_posteriors(
-            selection_kind_planner_path,
-            chart_specs=[("challenge", onsets, int(meter), float(target_density))],
-            beat_grid=beat_grid,
-            audio_path=audio_path,
-            preloaded=preloaded,
-            device=s2a_dev,
-            use_mert_cache=use_mert_cache,
-        )
-        single_s2a_post = s2a_out.posteriors_by_diff.get("challenge")
-        hs_d = {"challenge": eff_single_hs} if eff_single_hs is not None else {}
-        he_d = {"challenge": eff_single_he} if eff_single_he is not None else {}
-        jp_d = {"challenge": eff_single_jp} if eff_single_jp is not None else {}
-        hs_d, he_d, jp_d = kind_planner_runtime.merge_stage2a_priors(
-            s2a_out,
-            hold_probs_by_diff=hs_d,
-            hold_end_probs_by_diff=he_d,
-            jump_probs_by_diff=jp_d,
-            keep_s1_priors=selection_kind_planner_keep_s1_priors,
-            pool_weight=selection_kind_planner_pool_weight,
-            logodds_beta=selection_kind_planner_logodds_beta,
-        )
-        eff_single_hs = hs_d.get("challenge")
-        eff_single_he = he_d.get("challenge")
-        eff_single_jp = jp_d.get("challenge")
+        if selection_kind_planner_path:
+            s2a_out = kind_planner_runtime.predict_pack_stage2a_priors_and_posteriors(
+                selection_kind_planner_path,
+                chart_specs=[("challenge", onsets, int(meter), float(target_density))],
+                beat_grid=beat_grid,
+                audio_path=audio_path,
+                preloaded=preloaded,
+                device=s2_dev,
+                use_mert_cache=use_mert_cache,
+            )
+            single_s2a_post = s2a_out.posteriors_by_diff.get("challenge")
+            single_stems48 = s2a_out.stems48
+            hs_d = {"challenge": eff_single_hs} if eff_single_hs is not None else {}
+            he_d = {"challenge": eff_single_he} if eff_single_he is not None else {}
+            jp_d = {"challenge": eff_single_jp} if eff_single_jp is not None else {}
+            hs_d, he_d, jp_d = kind_planner_runtime.merge_stage2a_priors(
+                s2a_out,
+                hold_probs_by_diff=hs_d,
+                hold_end_probs_by_diff=he_d,
+                jump_probs_by_diff=jp_d,
+                keep_s1_priors=selection_kind_planner_keep_s1_priors,
+                pool_weight=selection_kind_planner_pool_weight,
+                logodds_beta=selection_kind_planner_logodds_beta,
+                jump_logodds_beta=s2a_jump_beta,
+            )
+            eff_single_hs = hs_d.get("challenge")
+            eff_single_he = he_d.get("challenge")
+            eff_single_jp = jp_d.get("challenge")
+        if need_stems48_single and single_stems48 is None:
+            single_stems48 = s1_mod.resolve_beat_synced_stems48_44k(
+                audio_path,
+                beat_grid,
+                device=s2_dev,
+                use_mert_cache=use_mert_cache,
+                is_oracle_grid=False,
+            )
     tg_cur = sampling.get_active_trill_guard()
     cg_cur = sampling.get_active_cycle_guard()
     sampling.validate_fast_jack_max_ms(selection_fast_jack_max_ms)
@@ -781,6 +823,11 @@ def generate_output_data(
             min_run=cg_cur.min_run,
             min_extra=cg_cur.min_extra,
             max_penalty=cg_cur.max_penalty,
+        ),
+        sampling.s2a_jump_logodds_scope(s2a_jump_beta),
+        sampling.drum_repeat_guard_scope(
+            enabled=bool(selection_drum_repeat_guard),
+            jack_bonus=drum_rep_bonus,
         ),
     ):
         challenge_notes = predict_notes_for_onsets(
@@ -852,6 +899,8 @@ def generate_output_data(
             ),
             selection_motif_alpha=motif_alpha,
             selection_roll_threshold=selection_roll_threshold,
+            stems48_44k=single_stems48,
+            disallow_sibling_stems48=True,
             seed=int(seed),
         )
 

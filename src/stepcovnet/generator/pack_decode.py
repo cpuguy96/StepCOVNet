@@ -54,6 +54,8 @@ def decode_pack_arrows_for_onsets(
     s1_jump_probs: collections.abc.Sequence[np.ndarray | None] | None = None,
     s1_slot_probs: collections.abc.Sequence[np.ndarray | None] | None = None,
     stage2a_posteriors: collections.abc.Sequence[np.ndarray | None] | None = None,
+    stems48_44k_list: collections.abc.Sequence[np.ndarray | None] | None = None,
+    disallow_sibling_stems48_list: collections.abc.Sequence[bool] | None = None,
     selection_s1_hold_prior_alpha: float = sampling.DEFAULT_S1_HOLD_PRIOR_ALPHA,
     selection_s1_hold_prior_center: float = sampling.DEFAULT_S1_HOLD_PRIOR_CENTER,
     selection_s1_hold_prior_per_diff: bool = False,
@@ -272,6 +274,16 @@ def decode_pack_arrows_for_onsets(
         raise ValueError(
             f"per_chart_decoding length ({len(per_chart_decoding)}) must match chart_specs ({len(norm_specs)})"
         )
+    if stems48_44k_list is not None and len(stems48_44k_list) != len(norm_specs):
+        raise ValueError(
+            f"stems48_44k_list length ({len(stems48_44k_list)}) must match chart_specs ({len(norm_specs)})"
+        )
+    if disallow_sibling_stems48_list is not None and len(
+        disallow_sibling_stems48_list
+    ) != len(norm_specs):
+        raise ValueError(
+            f"disallow_sibling_stems48_list length ({len(disallow_sibling_stems48_list)}) must match chart_specs ({len(norm_specs)})"
+        )
     resolved_bands: list[str] = []
     cal_s1_holds: list[np.ndarray | None] = []
     resolved_per_chart: list[dict[str, Any] | None] | None = (
@@ -436,11 +448,22 @@ def decode_pack_arrows_for_onsets(
                         jp_arr = norm_s1_jumps[orig_idx]
                         sp_arr = norm_s1_slots[orig_idx]
                         post_arr = norm_s2a_posteriors[orig_idx]
+                        stems_arr = (
+                            stems48_44k_list[orig_idx]
+                            if stems48_44k_list is not None
+                            else None
+                        )
+                        dis_sib = (
+                            bool(disallow_sibling_stems48_list[orig_idx])
+                            if disallow_sibling_stems48_list is not None
+                            else False
+                        )
                         hp_id = id(hp_arr) if hp_arr is not None else 0
                         he_id = id(he_arr) if he_arr is not None else 0
                         jp_id = id(jp_arr) if jp_arr is not None else 0
                         sp_id = id(sp_arr) if sp_arr is not None else 0
                         post_id = id(post_arr) if post_arr is not None else 0
+                        stems_id = id(stems_arr) if stems_arr is not None else 0
                         rd_row = (
                             resolved_per_chart[orig_idx]
                             if resolved_per_chart is not None
@@ -466,6 +489,8 @@ def decode_pack_arrows_for_onsets(
                             jp_id,
                             sp_id,
                             post_id,
+                            stems_id,
+                            dis_sib,
                             round(row_motif_alpha, 6),
                         )
                         variants = []
@@ -491,6 +516,8 @@ def decode_pack_arrows_for_onsets(
                                     s1_hold_end_probs=he_arr,
                                     s1_jump_probs=jp_arr,
                                     motif_prior_alpha=row_motif_alpha,
+                                    stems48_44k=stems_arr,
+                                    disallow_sibling_stems48=dis_sib,
                                 )
                                 ch.s1_slot_probs = sp_arr
                                 ch.stage2a_posteriors = post_arr
@@ -577,6 +604,8 @@ def decode_pack_arrows_for_onsets(
         norm_s1_slots=norm_s1_slots,
         norm_s1_jumps=norm_s1_jumps,
         norm_s2a_posteriors=norm_s2a_posteriors,
+        stems48_44k_list=stems48_44k_list,
+        disallow_sibling_stems48_list=disallow_sibling_stems48_list,
         audio_path=audio_path,
         audio_paths=audio_paths,
         preloaded_audios=preloaded_audios,

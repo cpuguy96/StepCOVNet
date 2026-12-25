@@ -315,6 +315,8 @@ def decode_pack_solo_chunks(
     norm_s1_slots: list[np.ndarray | None],
     norm_s1_jumps: list[np.ndarray | None] | None = None,
     norm_s2a_posteriors: list[np.ndarray | None] | None = None,
+    stems48_44k_list: collections.abc.Sequence[np.ndarray | None] | None = None,
+    disallow_sibling_stems48_list: collections.abc.Sequence[bool] | None = None,
     audio_path: str,
     audio_paths: collections.abc.Sequence[str] | None,
     preloaded_audios: collections.abc.Sequence[selection_audio.PreloadedSelectionAudio]
@@ -443,6 +445,16 @@ def decode_pack_solo_chunks(
                             ),
                             motif_prior_alpha=float(
                                 row_ovr.get("motif_prior_alpha", selection_motif_alpha)
+                            ),
+                            stems48_44k=(
+                                stems48_44k_list[orig_idx]
+                                if stems48_44k_list is not None
+                                else None
+                            ),
+                            disallow_sibling_stems48=(
+                                bool(disallow_sibling_stems48_list[orig_idx])
+                                if disallow_sibling_stems48_list is not None
+                                else False
                             ),
                         )
                         ch.s1_slot_probs = norm_s1_slots[orig_idx]
@@ -581,6 +593,28 @@ def decode_pack_solo_chunks(
             if "cycle_penalty" in ovr
             else contextlib.nullcontext()
         )
+        s2a_jmp_ctx = (
+            sampling.s2a_jump_logodds_scope(float(ovr["s2a_jump_logodds_beta"]))
+            if "s2a_jump_logodds_beta" in ovr
+            else contextlib.nullcontext()
+        )
+        dr_ovr = sampling.resolve_row_drum_repeat_override(ovr)
+        dr_cur = sampling.get_active_drum_repeat_guard()
+        drum_rep_ctx = (
+            sampling.drum_repeat_guard_scope(
+                enabled=dr_ovr[0],
+                streak_soft_start=dr_cur.streak_soft_start,
+                streak_hard_cap=dr_cur.streak_hard_cap,
+                jack_bonus=dr_ovr[1],
+                min_cos_raw=dr_cur.min_cos_raw,
+                min_energy_z=dr_cur.min_energy_z,
+                min_sim_ema=dr_cur.min_sim_ema,
+                min_dt_sec=dr_cur.min_dt_sec,
+                max_dt_sec=dr_cur.max_dt_sec,
+            )
+            if dr_ovr is not None
+            else contextlib.nullcontext()
+        )
         with (
             sampling.rate_control_bands_scope(band_mode),
             sjd_ctx,
@@ -588,6 +622,8 @@ def decode_pack_solo_chunks(
             fg_ctx,
             trill_ctx,
             cycle_ctx,
+            s2a_jmp_ctx,
+            drum_rep_ctx,
         ):
             for start in range(0, len(group_indices), eff_chunk_size):
                 chunk_indices = group_indices[start : start + eff_chunk_size]
@@ -619,6 +655,16 @@ def decode_pack_solo_chunks(
                         ),
                         motif_prior_alpha=float(
                             ovr.get("motif_prior_alpha", selection_motif_alpha)
+                        ),
+                        stems48_44k=(
+                            stems48_44k_list[orig_idx]
+                            if stems48_44k_list is not None
+                            else None
+                        ),
+                        disallow_sibling_stems48=(
+                            bool(disallow_sibling_stems48_list[orig_idx])
+                            if disallow_sibling_stems48_list is not None
+                            else False
                         ),
                     )
                     ch.s1_slot_probs = norm_s1_slots[orig_idx]
