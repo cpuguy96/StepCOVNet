@@ -14,7 +14,7 @@ from unittest import mock
 from PIL import Image
 
 from tests.tools.release.windows_signing_test import make_synthetic_pe
-from tools.release import windows_msix
+from tools.release import windows_msix, windows_msix_manifest
 
 
 def _write_test_icon(path: pathlib.Path, size: int = 128) -> pathlib.Path:
@@ -115,6 +115,17 @@ class WindowsMsixTest(unittest.TestCase):
                 windows_msix.generate_msix_visual_assets(
                     tmp_p / "missing.png", assets_dir
                 )
+
+            with (
+                mock.patch.object(
+                    windows_msix_manifest.importlib,
+                    "import_module",
+                    side_effect=ImportError("no PIL"),
+                    autospec=True,
+                ),
+                self.assertRaisesRegex(RuntimeError, "Pillow is required"),
+            ):
+                windows_msix.generate_msix_visual_assets(icon_png, assets_dir)
 
             written = windows_msix.generate_msix_visual_assets(icon_png, assets_dir)
             self.assertGreaterEqual(len(written), 22)

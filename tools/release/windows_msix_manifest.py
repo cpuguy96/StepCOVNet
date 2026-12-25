@@ -2,12 +2,11 @@
 
 from __future__ import annotations
 
+import importlib
 import pathlib
 import re
 from xml.sax.saxutils import escape as xml_escape
 from xml.sax.saxutils import quoteattr as xml_quoteattr
-
-from PIL import Image
 
 DEFAULT_PACKAGE_NAME: str = "cpuguy96.StepCOVNetStudio"
 DEFAULT_PUBLISHER: str = "CN=6AB3D84A-5457-423D-870A-6F51C1C5CCCC"
@@ -237,11 +236,17 @@ def generate_msix_visual_assets(
     src = icon_png.resolve()
     if not src.is_file():
         raise FileNotFoundError(f"Icon PNG not found: {src}")
+    try:
+        pil_image = importlib.import_module("PIL.Image")
+    except ImportError as exc:
+        raise RuntimeError(
+            "Pillow is required to generate MSIX visual assets; install `pillow`."
+        ) from exc
     assets_dir.mkdir(parents=True, exist_ok=True)
     written: list[pathlib.Path] = []
-    resample = Image.Resampling.LANCZOS
+    resample = pil_image.Resampling.LANCZOS
 
-    with Image.open(src) as raw_img:
+    with pil_image.open(src) as raw_img:
         base_rgba = raw_img.convert("RGBA")
         for filename, dim in _SQUARE_ASSET_SPECS:
             out_path = assets_dir / filename
@@ -251,7 +256,7 @@ def generate_msix_visual_assets(
 
         for filename, width, height in _WIDE_ASSET_SPECS:
             out_path = assets_dir / filename
-            canvas = Image.new("RGBA", (width, height), (0, 0, 0, 0))
+            canvas = pil_image.new("RGBA", (width, height), (0, 0, 0, 0))
             icon_dim = max(1, int(round(height * 0.72)))
             emblem = base_rgba.resize((icon_dim, icon_dim), resample=resample)
             offset = ((width - icon_dim) // 2, (height - icon_dim) // 2)

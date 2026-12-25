@@ -1,6 +1,9 @@
 name: Build Portable Desktop Bundles
 
 on:
+  push:
+    tags:
+      - "v*"
   schedule:
     # Once per night at 06:00 UTC (midnight CST / 1:00 AM CDT); skips if unchanged or CI isn't green.
     - cron: "0 6 * * *"
@@ -15,6 +18,11 @@ on:
           - nightly
           - stable
           - none
+      publish_store:
+        description: "Automatically submit Windows .msix to Microsoft Store when channel is 'stable'"
+        required: false
+        type: boolean
+        default: true
       uv_version:
         description: "Pinned Astral uv version to embed"
         required: false
@@ -32,7 +40,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref_name }}-${{ inputs.channel || 'nightly' }}
+  group: ${{ github.workflow }}-${{ inputs.channel == 'none' && format('none-{0}', github.ref_name) || inputs.channel || (startsWith(github.ref, 'refs/tags/v') && 'stable') || 'nightly' }}
   cancel-in-progress: false
 
 jobs:
@@ -40,6 +48,7 @@ jobs:
     name: Resolve build ref and channel
     if: >-
       github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) ||
       github.ref_name == 'master' ||
       github.ref_name == 'main'
     runs-on: ubuntu-latest
@@ -50,6 +59,7 @@ jobs:
     outputs:
       should_build: ${{ steps.decide.outputs.should_build }}
       channel: ${{ steps.decide.outputs.channel }}
+      publish_store: ${{ steps.decide.outputs.publish_store }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -62,17 +72,44 @@ jobs:
           REPO: ${{ github.repository }}
           TARGET_SHA: ${{ github.sha }}
           EVENT_NAME: ${{ github.event_name }}
+          GITHUB_REF_STR: ${{ github.ref }}
           INPUT_CHANNEL: ${{ inputs.channel || 'nightly' }}
+          INPUT_PUBLISH_STORE: ${{ inputs.publish_store }}
         run: |
           set -euo pipefail
+
+          if [[ "$EVENT_NAME" == "push" && "$GITHUB_REF_STR" == refs/tags/v* ]]; then
+            tag_ver="${GITHUB_REF_STR#refs/tags/v}"
+            pkg_ver="$(python3 -c "import pathlib, tomllib; print(tomllib.loads(pathlib.Path('pyproject.toml').read_text(encoding='utf-8'))['project']['version'])")"
+            if [[ "$tag_ver" != "$pkg_ver" ]]; then
+              echo "::error::Tag ${GITHUB_REF_STR} does not match pyproject.toml version (${pkg_ver}). Bump [project].version first so Microsoft Store receives a strictly increasing MSIX version." >&2
+              exit 1
+            fi
+            python3 - "$pkg_ver" <<'PY'
+          import sys
+          from tools.release import windows_msix_manifest
+          msix_ver = windows_msix_manifest.normalize_msix_version(sys.argv[1])
+          print(f"Verified tag v{sys.argv[1]} -> MSIX version {msix_ver}")
+          PY
+            echo "channel=stable" >> "$GITHUB_OUTPUT"
+            echo "should_build=true" >> "$GITHUB_OUTPUT"
+            echo "publish_store=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
 
           if [[ "$EVENT_NAME" == "workflow_dispatch" ]]; then
             echo "channel=$INPUT_CHANNEL" >> "$GITHUB_OUTPUT"
             echo "should_build=true" >> "$GITHUB_OUTPUT"
+            if [[ "$INPUT_CHANNEL" == "stable" && "${INPUT_PUBLISH_STORE:-true}" != "false" ]]; then
+              echo "publish_store=true" >> "$GITHUB_OUTPUT"
+            else
+              echo "publish_store=false" >> "$GITHUB_OUTPUT"
+            fi
             exit 0
           fi
 
           echo "channel=nightly" >> "$GITHUB_OUTPUT"
+          echo "publish_store=false" >> "$GITHUB_OUTPUT"
           if git rev-parse -q --verify refs/tags/nightly >/dev/null 2>&1 && \
              git diff --quiet refs/tags/nightly HEAD -- \
               pyproject.toml \
@@ -94,6 +131,8 @@ jobs:
               tools/release/windows_msix.py \
               tools/release/windows_msix_manifest.py \
               tools/release/windows_signing.py \
+              tools/release/ms_store_payload.py \
+              tools/release/ms_store_publish.py \
               tools/release/unix_installers.py \
               tools/release/linux_appimage_runtime.py \
               tools/release/release_notes.py \
@@ -944,3 +983,107 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git tag -f "$rel_tag" "$TARGET_SHA"
           git push -f origin "refs/tags/${rel_tag}"
+
+      - name: Upload generated release notes artifact
+        if: needs.plan.outputs.channel == 'stable'
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-notes
+          path: release-notes.md
+          retention-days: 1
+
+  publish-microsoft-store:
+    name: Submit Windows .msix to Microsoft Store
+    needs: [plan, build-windows-msix, publish-release]
+    if: >-
+      needs.plan.outputs.should_build == 'true' &&
+      needs.plan.outputs.channel == 'stable' &&
+      needs.plan.outputs.publish_store == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up Python 3.13
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+
+      - name: Download Windows Microsoft Store .msix artifact
+        uses: actions/download-artifact@v8
+        with:
+          name: windows-msix
+          path: msix-artifact
+
+      - name: Download generated release notes artifact
+        uses: actions/download-artifact@v8
+        with:
+          name: release-notes
+          path: release-notes
+
+      - name: Check Microsoft Store API credentials
+        id: store_creds
+        env:
+          MS_STORE_TENANT_ID: ${{ secrets.MS_STORE_TENANT_ID }}
+          MS_STORE_CLIENT_ID: ${{ secrets.MS_STORE_CLIENT_ID }}
+          MS_STORE_CLIENT_SECRET: ${{ secrets.MS_STORE_CLIENT_SECRET }}
+        run: |
+          set -euo pipefail
+          missing=()
+          present=0
+          for var in MS_STORE_TENANT_ID MS_STORE_CLIENT_ID MS_STORE_CLIENT_SECRET; do
+            val="${!var:-}"
+            if [[ -n "${val//[[:space:]]/}" ]]; then
+              present=$((present + 1))
+            else
+              missing+=("$var")
+            fi
+          done
+          if [[ "$present" -eq 3 ]]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          elif [[ "$present" -eq 0 ]]; then
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::Microsoft Store API secrets (MS_STORE_TENANT_ID, MS_STORE_CLIENT_ID, MS_STORE_CLIENT_SECRET) are not configured; running dry-run validation only. See docs/MICROSOFT_STORE.md to enable automated Store submissions."
+          else
+            echo "::error::Partial Microsoft Store API secret configuration detected; missing: ${missing[*]}. Configure all three secrets (MS_STORE_TENANT_ID, MS_STORE_CLIENT_ID, MS_STORE_CLIENT_SECRET) or unset all three for dry-run mode." >&2
+            exit 1
+          fi
+
+      - name: Dry-run validate MSIX package and release notes
+        env:
+          MS_STORE_PRODUCT_ID: ${{ vars.MS_STORE_PRODUCT_ID || '9PM43QZT7GFH' }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          msixs=(msix-artifact/StepCOVNet-*-windows-x64.msix)
+          if [[ ${#msixs[@]} -ne 1 ]]; then
+            echo "Expected 1 .msix file in msix-artifact/, found ${#msixs[@]}" >&2
+            exit 1
+          fi
+          python3 -m tools.release.ms_store_publish \
+            --msix "${msixs[0]}" \
+            --product-id "$MS_STORE_PRODUCT_ID" \
+            --release-notes-file release-notes/release-notes.md \
+            --dry-run
+
+      - name: Submit MSIX update to Microsoft Partner Center
+        if: steps.store_creds.outputs.enabled == 'true'
+        env:
+          MS_STORE_TENANT_ID: ${{ secrets.MS_STORE_TENANT_ID }}
+          MS_STORE_CLIENT_ID: ${{ secrets.MS_STORE_CLIENT_ID }}
+          MS_STORE_CLIENT_SECRET: ${{ secrets.MS_STORE_CLIENT_SECRET }}
+          MS_STORE_PRODUCT_ID: ${{ vars.MS_STORE_PRODUCT_ID || '9PM43QZT7GFH' }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          msixs=(msix-artifact/StepCOVNet-*-windows-x64.msix)
+          if [[ ${#msixs[@]} -ne 1 ]]; then
+            echo "Expected 1 .msix file in msix-artifact/, found ${#msixs[@]}" >&2
+            exit 1
+          fi
+          python3 -m tools.release.ms_store_publish \
+            --msix "${msixs[0]}" \
+            --product-id "$MS_STORE_PRODUCT_ID" \
+            --release-notes-file release-notes/release-notes.md
