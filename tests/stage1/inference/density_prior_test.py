@@ -286,7 +286,7 @@ def test_density_prior_mono_feature_and_auto_pack_edge_cases(tmp_path) -> None:
         )
 
 
-def test_resolve_default_prior_path_honors_portable_env(tmp_path) -> None:
+def test_resolve_default_prior_path_honors_portable_env(tmp_path, monkeypatch) -> None:
     from unittest import mock
 
     app_root = tmp_path / "portable"
@@ -329,3 +329,16 @@ def test_resolve_default_prior_path_honors_portable_env(tmp_path) -> None:
     ):
         loaded_app = density_prior.load_song_density_prior()
         assert loaded_app == {"diffs": {"challenge": {}}}
+
+    # When no candidate exists on disk, fall back to DEFAULT_PRIOR_PATH.
+    missing_default = tmp_path / "missing_default.json"
+    monkeypatch.chdir(tmp_path)
+    with (
+        mock.patch.dict(
+            "os.environ",
+            {"STEPCOVNET_APP_ROOT": str(tmp_path / "missing_app")},
+            clear=True,
+        ),
+        mock.patch.object(density_prior, "DEFAULT_PRIOR_PATH", missing_default),
+    ):
+        assert density_prior.resolve_default_prior_path() == missing_default

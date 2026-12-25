@@ -383,3 +383,27 @@ def test_portable_app_root_and_models_base_dir_resolution(
     ):
         assert presets.get_default_presets_dir() == alt_root / "configs" / "generation"
         assert presets.resolve_checkpoint_path("models/alt.pt") == alt_ckpt.resolve()
+
+
+def test_get_default_presets_dir_cwd_and_repo_fallbacks(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    missing_repo = tmp_path / "missing_repo"
+    cwd_with_configs = tmp_path / "cwd_with_configs"
+    cwd_gen = cwd_with_configs / "configs" / "generation"
+    cwd_gen.mkdir(parents=True)
+    cwd_empty = tmp_path / "cwd_empty"
+    cwd_empty.mkdir()
+
+    with (
+        mock.patch.dict("os.environ", {}, clear=True),
+        mock.patch.object(
+            presets, "repo_root", return_value=missing_repo, autospec=True
+        ),
+    ):
+        monkeypatch.chdir(cwd_with_configs)
+        assert presets.get_default_presets_dir() == cwd_gen
+        monkeypatch.chdir(cwd_empty)
+        assert presets.get_default_presets_dir() == (
+            missing_repo / "configs" / "generation"
+        )

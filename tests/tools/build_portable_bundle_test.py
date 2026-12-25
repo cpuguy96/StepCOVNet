@@ -231,6 +231,16 @@ class UvArchiveExtractionAndDownloadTest(unittest.TestCase):
                     tar_path, binary_name="nope", dest_path=root / "out" / "nope"
                 )
 
+            with (
+                mock.patch.object(
+                    tarfile.TarFile, "extractfile", return_value=None, autospec=True
+                ),
+                self.assertRaisesRegex(FileNotFoundError, "Could not read"),
+            ):
+                build_portable_bundle.extract_uv_binary_from_archive(
+                    tar_path, binary_name="uv", dest_path=root / "out" / "unreadable"
+                )
+
             bad_ext = root / "uv.rar"
             bad_ext.write_bytes(b"123")
             with self.assertRaisesRegex(ValueError, "Unsupported uv archive"):
@@ -272,6 +282,11 @@ class UvArchiveExtractionAndDownloadTest(unittest.TestCase):
                     "windows-x64", dest, expected_sha256=expected_sha
                 )
                 self.assertEqual(got.read_bytes(), b"WIN-UV-BYTES")
+
+                got_no_sha = build_portable_bundle.download_uv_binary(
+                    "windows-x64", dest
+                )
+                self.assertEqual(got_no_sha.read_bytes(), b"WIN-UV-BYTES")
 
                 with self.assertRaisesRegex(ValueError, "SHA-256 mismatch"):
                     build_portable_bundle.download_uv_binary(
@@ -399,9 +414,56 @@ class BuildPortableBundleTest(unittest.TestCase):
                     wheel_path=wheel_path,
                     download_uv=True,
                     embed_uv=True,
+                    keep_staging=True,
                 )
             mock_dl.assert_called_once()
             self.assertTrue(res_dl.archive_path.is_file())
+            assert res_dl.staging_dir is not None
+            stale_marker = res_dl.staging_dir / "stale.tmp"
+            stale_marker.write_text("stale", encoding="utf-8")
+
+            # Rebuilding with keep_staging=True replaces an existing staging dir,
+            # and wheel_path=None delegates to build_wheel().
+            def _fake_build_wheel(
+                _repo: pathlib.Path, dst_dir: pathlib.Path, **_kw: object
+            ) -> pathlib.Path:
+                dst = dst_dir / wheel_path.name
+                dst.write_bytes(wheel_path.read_bytes())
+                return dst
+
+            with mock.patch.object(
+                build_portable_bundle,
+                "build_wheel",
+                side_effect=_fake_build_wheel,
+                autospec=True,
+            ) as mock_bw:
+                res_rebuilt = build_portable_bundle.build_portable_bundle(
+                    repo_root=fake_repo,
+                    platform_id="windows-x64",
+                    output_dir=out_dir,
+                    wheel_path=None,
+                    embed_uv=False,
+                    keep_staging=True,
+                )
+            mock_bw.assert_called_once()
+            assert res_rebuilt.staging_dir is not None
+            self.assertFalse((res_rebuilt.staging_dir / "stale.tmp").exists())
+
+            # Missing configs/generation directory is handled cleanly as a no-op.
+            minimal_repo = tmp_p / "minimal_repo"
+            minimal_repo.mkdir()
+            (minimal_repo / "pyproject.toml").write_text(
+                (fake_repo / "pyproject.toml").read_text(encoding="utf-8"),
+                encoding="utf-8",
+            )
+            res_min = build_portable_bundle.build_portable_bundle(
+                repo_root=minimal_repo,
+                platform_id="linux-x64",
+                output_dir=out_dir,
+                wheel_path=wheel_path,
+                embed_uv=False,
+            )
+            self.assertTrue(res_min.archive_path.is_file())
 
             with self.assertRaisesRegex(ValueError, "https://"):
                 build_portable_bundle.build_portable_bundle(
@@ -545,3 +607,81 @@ class BuildPortableBundleTest(unittest.TestCase):
                 )
             self.assertEqual(rc, 0)
             self.assertIn("StepCOVNet-Portable-9.9.9-linux-x64.zip", stdout.getvalue())
+
+            # main() without --repo-root uses _repo_root() and --no-embed-uv skips uv lookup.
+            stdout_no_uv = io.StringIO()
+            with mock.patch("sys.stdout", stdout_no_uv):
+                rc_no_uv = build_portable_bundle.main(
+                    [
+                        "--platform",
+                        "linux-x64",
+                        "--output-dir",
+                        str(out_dir),
+                        "--wheel",
+                        str(wheel_path),
+                        "--no-embed-uv",
+                    ]
+                )
+            self.assertEqual(rc_no_uv, 0)
+            self.assertIn("linux-x64.zip", stdout_no_uv.getvalue())
+
+            # Cross-platform build and missing local uv both fall back to download_uv_binary.
+            downloaded_platforms: list[str] = []
+
+            def _fake_dl_main(
+                plat: str, dest: pathlib.Path, **_kw: object
+            ) -> pathlib.Path:
+                downloaded_platforms.append(plat)
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                dest.write_bytes(b"UV")
+                return dest
+
+            with (
+                mock.patch.object(
+                    build_portable_bundle,
+                    "detect_host_platform",
+                    return_value="linux-x64",
+                    autospec=True,
+                ),
+                mock.patch.object(
+                    build_portable_bundle,
+                    "download_uv_binary",
+                    side_effect=_fake_dl_main,
+                    autospec=True,
+                ),
+                mock.patch("sys.stdout", io.StringIO()),
+            ):
+                rc_xplat = build_portable_bundle.main(
+                    [
+                        "--repo-root",
+                        str(fake_repo),
+                        "--platform",
+                        "windows-x64",
+                        "--output-dir",
+                        str(out_dir),
+                        "--wheel",
+                        str(wheel_path),
+                    ]
+                )
+                self.assertEqual(rc_xplat, 0)
+
+                with mock.patch.object(
+                    build_portable_bundle.shutil,
+                    "which",
+                    return_value=None,
+                    autospec=True,
+                ):
+                    rc_missing_uv = build_portable_bundle.main(
+                        [
+                            "--repo-root",
+                            str(fake_repo),
+                            "--platform",
+                            "current",
+                            "--output-dir",
+                            str(out_dir),
+                            "--wheel",
+                            str(wheel_path),
+                        ]
+                    )
+                self.assertEqual(rc_missing_uv, 0)
+            self.assertEqual(downloaded_platforms, ["windows-x64", "linux-x64"])

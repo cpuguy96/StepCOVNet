@@ -328,6 +328,9 @@ class PresetDownloadAndSyncTest(unittest.TestCase):
                         presets_dir=pdir,
                     )
 
+            with self.assertRaisesRegex(ValueError, "empty"):
+                desktop_launch._normalize_rel_checkpoint_path("   ")
+
             _write_minimal_preset(
                 pdir,
                 name="bad_conflict",
@@ -359,6 +362,27 @@ class PresetDownloadAndSyncTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "escape"):
                 desktop_launch.ensure_preset_weights(
                     "evil", app_root=app_root, presets_dir=pdir
+                )
+
+            # Symlink inside app_root escaping outside app_root is also blocked.
+            outside_dir = tmp_p / "outside_models"
+            outside_dir.mkdir()
+            sym_app = tmp_p / "sym_app"
+            sym_pdir = sym_app / "app" / "configs" / "generation"
+            _write_minimal_preset(
+                sym_pdir, name="sym_escape", s1_rel="models/s1.pt", kp_rel=None
+            )
+            (sym_app / "models").symlink_to(outside_dir, target_is_directory=True)
+            with self.assertRaisesRegex(ValueError, "escapes app root"):
+                desktop_launch.collect_preset_download_items(
+                    "sym_escape",
+                    base_url="https://cdn.example.com",
+                    app_root=sym_app,
+                    presets_dir=sym_pdir,
+                )
+            with self.assertRaisesRegex(ValueError, "escapes app root"):
+                desktop_launch.ensure_preset_weights(
+                    "sym_escape", app_root=sym_app, presets_dir=sym_pdir
                 )
 
     def test_download_file_verified_and_ensure_preset_weights_end_to_end(self) -> None:
@@ -427,6 +451,17 @@ class PresetDownloadAndSyncTest(unittest.TestCase):
             )
             self.assertEqual(len(reused), 5)
 
+            # Download into fresh root with progress_cb=None also succeeds.
+            fresh_root = tmp_p / "fresh_portable_app"
+            downloaded_no_cb = desktop_launch.ensure_preset_weights(
+                "fast",
+                app_root=fresh_root,
+                base_url=mirror_root.as_uri(),
+                presets_dir=pdir,
+                progress_cb=None,
+            )
+            self.assertEqual(len(downloaded_no_cb), 5)
+
             # Bad expected hash rejects download and leaves no .part file.
             dest_bad = app_root / "models" / "bad.pt"
             src_one = (mirror_root / "models/release/stage1/r1/best.pt").as_uri()
@@ -455,7 +490,8 @@ class DesktopLaunchMainCliTest(unittest.TestCase):
             app_root = tmp_p / "app_root"
             pdir = app_root / "app" / "configs" / "generation"
 
-            s1_bytes = b"s1"
+            # Multi-chunk file (> 1 MiB) exercises both intermediate and final progress.
+            s1_bytes = b"x" * (1024 * 1024 + 16)
             s2_bytes = b"s2"
             (mirror_root / "models/s1.pt").parent.mkdir(parents=True, exist_ok=True)
             (mirror_root / "models/s1.pt").write_bytes(s1_bytes)
@@ -544,6 +580,36 @@ class DesktopLaunchMainCliTest(unittest.TestCase):
                 )
             self.assertEqual(rc_err, 1)
             self.assertIn("Weight sync failed", stderr.getvalue())
+
+            # --check without --app-root / env still succeeds and omits Portable root.
+            stdout_no_root = io.StringIO()
+            with (
+                mock.patch.dict(os.environ, {}, clear=True),
+                mock.patch("sys.stdout", stdout_no_root),
+            ):
+                rc_no_root = desktop_launch.main(["--check"])
+            self.assertEqual(rc_no_root, 0)
+            self.assertNotIn("Portable root:", stdout_no_root.getvalue())
+
+            # --no-gui with sys.stdout=None (pythonw.exe) exits cleanly without printing.
+            with (
+                mock.patch.dict(os.environ, {}, clear=True),
+                mock.patch("sys.stdout", None),
+            ):
+                rc_silent = desktop_launch.main(
+                    ["--app-root", str(app_root), "--no-gui"]
+                )
+            self.assertEqual(rc_silent, 0)
+
+            # Headless error with no app_root and sys.stderr=None exits 1 silently.
+            with (
+                mock.patch.dict(os.environ, {}, clear=True),
+                mock.patch("sys.stderr", None),
+            ):
+                rc_headless_err = desktop_launch.main(
+                    ["--weights-base-url", "ftp://bad.example/w", "--no-gui"]
+                )
+            self.assertEqual(rc_headless_err, 1)
 
             # Default mode delegates to launch_gui() (which lazily imports ui_app).
             with (

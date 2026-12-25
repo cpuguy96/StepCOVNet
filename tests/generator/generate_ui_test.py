@@ -800,6 +800,20 @@ class PortablePresetSelectionAndMainTest(unittest.TestCase):
             err_app._apply_window_icon(err_root)  # type: ignore[arg-type]
         self.assertIsNone(err_app._icon_photo)
 
+        missing_app = generate_ui._GeneratorApp.__new__(generate_ui._GeneratorApp)
+        missing_app._icon_photo = None
+        missing_root = _FakeRoot(fail=False)
+        with (
+            mock.patch.object(generate_ui.sys, "platform", "win32"),
+            mock.patch.object(
+                pathlib.Path, "is_file", return_value=False, autospec=True
+            ),
+        ):
+            missing_app._apply_window_icon(missing_root)  # type: ignore[arg-type]
+        self.assertEqual(missing_root.ico_calls, [])
+        self.assertEqual(missing_root.photo_calls, [])
+        self.assertIsNone(missing_app._icon_photo)
+
 
 if __name__ == "__main__":
     unittest.main()
