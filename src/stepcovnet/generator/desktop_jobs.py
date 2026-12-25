@@ -17,6 +17,7 @@ import torch
 from stepcovnet import generator, runtime
 from stepcovnet.core import audio_metadata, pretrained
 from stepcovnet.generator import (
+    desktop_launch,
     desktop_models,
     desktop_sm,
     preset_loading,
@@ -160,23 +161,34 @@ def resolve_warm_models(
     settings: dict[str, typing.Any],
     *,
     app_root: pathlib.Path | None = None,
+    on_download_progress: collections.abc.Callable[[str, int, int | None], None]
+    | None = None,
     pretrained_mod: typing.Any = pretrained,
     beat_tracking_mod: typing.Any = stage1_inference,
     generator_mod: typing.Any = generator,
     presets_mod: typing.Any = presets,
     preset_loading_mod: typing.Any = preset_loading,
+    desktop_launch_mod: typing.Any = desktop_launch,
 ) -> tuple[typing.Any, typing.Any, dict[str, typing.Any], str]:
     """Load or reuse warm Stage-1 and Stage-2 models matching ``settings``.
+
+    When a named preset's checkpoints are not yet downloaded locally and a
+    verified mirror URL is configured, automatically downloads the preset into
+    ``<app_root>/models/release/...`` before loading so the Models tab reflects
+    the downloaded preset immediately.
 
     Args:
         session_cache: Active :class:`ModelSessionCache`.
         settings: Merged generation settings dictionary.
         app_root: Optional app root for resolving preset checkpoints.
+        on_download_progress: Optional callback ``(rel_path, done, total)``
+            invoked when downloading missing preset weights on demand.
         pretrained_mod: Injectable ``pretrained`` module.
         beat_tracking_mod: Injectable Stage-1 inference module.
         generator_mod: Injectable generator module.
         presets_mod: Injectable ``presets`` module.
         preset_loading_mod: Injectable ``preset_loading`` module.
+        desktop_launch_mod: Injectable ``desktop_launch`` module.
 
     Returns:
         Tuple ``(onset_model, arrow_model, preset_kwargs, preset_label)``.
@@ -203,7 +215,48 @@ def resolve_warm_models(
             raw_preset, base_dir=app_root
         )
     ):
-        use_preset = False
+        sync_root = desktop_models.resolve_app_root(app_root)
+        try:
+            mirror_url = desktop_launch_mod.resolve_weights_base_url(app_root=sync_root)
+        except ValueError:
+            mirror_url = None
+        if mirror_url and desktop_models.preset_mirror_downloadable(
+            raw_preset,
+            mirror_url=mirror_url,
+            app_root=sync_root,
+            desktop_launch_mod=desktop_launch_mod,
+        ):
+            desktop_launch_mod.ensure_preset_weights(
+                raw_preset,
+                app_root=sync_root,
+                base_url=mirror_url,
+                progress_cb=on_download_progress,
+            )
+            use_preset = preset_loading_mod.preset_checkpoints_available(
+                raw_preset, base_dir=app_root
+            )
+        else:
+            use_preset = False
+
+    effective_preset = (
+        raw_preset
+        if use_preset
+        else (
+            presets_mod.CUSTOM_PRESET_NAME
+            if (onset_override or arrow_override)
+            else "default"
+        )
+    )
+    effective_cache_key = f"{effective_preset}|{onset_override}|{arrow_override}"
+    if effective_cache_key != cache_key:
+        cached_fallback = session_cache.get(effective_cache_key, device_str)
+        if cached_fallback is not None:
+            return (
+                cached_fallback[0],
+                cached_fallback[1],
+                cached_fallback[2],
+                effective_preset,
+            )
 
     if use_preset:
         loaded = presets_mod.load_preset(raw_preset)
@@ -238,8 +291,10 @@ def resolve_warm_models(
         onset_model = beat_tracking_mod.load_onset_model_auto(onset_path, device=device)
         arrow_model = generator_mod.load_arrow_model_auto(arrow_path, device=device)
 
-    session_cache.put(cache_key, device_str, onset_model, arrow_model, preset_kwargs)
-    return (onset_model, arrow_model, preset_kwargs, raw_preset)
+    session_cache.put(
+        effective_cache_key, device_str, onset_model, arrow_model, preset_kwargs
+    )
+    return (onset_model, arrow_model, preset_kwargs, effective_preset)
 
 
 def execute_single_generation(
@@ -315,10 +370,22 @@ def execute_single_generation(
 
     _check_cancel()
     on_stage("beats", 0.22, "Loading models", None)
+
+    def _on_weight_dl(rel_path: str, done: int, total: int | None) -> None:
+        _check_cancel()
+        short_name = pathlib.PurePosixPath(rel_path).name
+        pct_str = (
+            f" ({int(round(100.0 * done / total))}%)"
+            if total is not None and total > 0
+            else ""
+        )
+        on_stage("beats", 0.22, f"Downloading {short_name}{pct_str}", None)
+
     onset_model, arrow_model, preset_kwargs, preset_label = resolve_warm_models(
         session_cache,
         settings,
         app_root=app_root,
+        on_download_progress=_on_weight_dl,
         pretrained_mod=pretrained_mod,
         beat_tracking_mod=beat_tracking_mod,
         generator_mod=generator_mod,

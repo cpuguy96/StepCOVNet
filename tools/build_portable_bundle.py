@@ -39,6 +39,9 @@ from tools import portable_templates
 DEFAULT_PYTHON_VERSION: str = "3.13"
 DEFAULT_UV_VERSION: str = "0.11.26"
 DEFAULT_PRESET_NAME: str = "fast"
+DEFAULT_WEIGHTS_BASE_URL: str = (
+    "https://github.com/cpuguy96/StepCOVNet/releases/download/weights"
+)
 _HASH_CHUNK_BYTES: int = 1024 * 1024
 MAX_UV_BINARY_BYTES: int = 128 * 1024 * 1024
 _WHEEL_BUILD_TIMEOUT_SEC: int = 300
@@ -522,10 +525,12 @@ def _validate_manifest_weights_url(raw_url: str) -> str:
     cleaned = raw_url.strip()
     if not cleaned:
         return ""
+    if cleaned.lower() in {"off", "none", "0", "false"}:
+        return "off"
     parsed = urllib.parse.urlparse(cleaned)
     if parsed.scheme.lower() != "https" or not parsed.netloc:
         raise ValueError(
-            f"Bundle weights_base_url must be a valid https:// URL, got {raw_url!r}"
+            f"Bundle weights_base_url must be a valid https:// URL or 'off', got {raw_url!r}"
         )
     return cleaned
 
@@ -814,8 +819,12 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--weights-base-url",
-        default=os.environ.get("STEPCOVNET_WEIGHTS_BASE_URL", "").strip(),
-        help="Optional HTTPS base URL hosting preset checkpoints for first-run sync.",
+        default=os.environ.get("STEPCOVNET_WEIGHTS_BASE_URL", "").strip()
+        or DEFAULT_WEIGHTS_BASE_URL,
+        help=(
+            "Optional HTTPS base URL hosting preset checkpoints "
+            f"(default: $STEPCOVNET_WEIGHTS_BASE_URL or {DEFAULT_WEIGHTS_BASE_URL})."
+        ),
     )
     parser.add_argument(
         "--keep-staging",

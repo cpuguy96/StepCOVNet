@@ -11,6 +11,7 @@ import {
   formatOffsetMs,
   saveChartToFolder,
   setApiToken,
+  startAccelerationSwitch,
   startGenerationJob,
   startQueue,
   withTokenQuery,
@@ -74,6 +75,34 @@ describe("Desktop API auth and guards", () => {
     ).rejects.toBeInstanceOf(ApiError);
   });
 
+  it("posts opt-in acceleration switch payload with auth token", async () => {
+    setApiToken("tok-gpu");
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          op_id: "op1",
+          backend: "cuda",
+          status: "relaunching",
+          relaunching: true,
+          restart_required: false,
+          progress: 0.15,
+          message: "Switching",
+          error: null,
+        }),
+        { status: 202, headers: { "Content-Type": "application/json" } },
+      ),
+    );
+    const res = await startAccelerationSwitch("cuda");
+    expect(res.relaunching).toBe(true);
+    expect(fetchSpy).toHaveBeenCalledWith(
+      "/api/models/acceleration",
+      expect.objectContaining({
+        method: "POST",
+        body: JSON.stringify({ backend: "cuda" }),
+      }),
+    );
+  });
+
   it("formats Quick Polish offset math and path helpers accurately", () => {
     expect(computeAdjustedOffsetSec(0, 5)).toBe(0.005);
     expect(computeAdjustedOffsetSec(0.005, -5)).toBe(0);
@@ -90,6 +119,7 @@ describe("Desktop API auth and guards", () => {
     expect(formatDurationSec(125)).toBe("2:05");
     expect(formatLoadedPresetLabel("fast||")).toBe("Fast");
     expect(formatLoadedPresetLabel("champion||")).toBe("Studio Best");
+    expect(formatLoadedPresetLabel("default||")).toBe("Fallback");
     expect(formatLoadedPresetLabel("custom|/a.pt|/b.pt")).toBe("Custom");
     expect(formatLoadedPresetLabel(null)).toBe("");
   });

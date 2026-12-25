@@ -16,6 +16,7 @@ import uuid
 from stepcovnet import generator
 from stepcovnet.core import audio_metadata, pretrained
 from stepcovnet.generator import (
+    desktop_accel,
     desktop_jobs,
     desktop_models,
     desktop_sm,
@@ -501,11 +502,16 @@ class DesktopState:
         self._prefs_lock = threading.Lock()
         self._preview_lock = threading.Lock()
         self._preview_charts: dict[str, dict[str, typing.Any]] = {}
+        self._close_window_cb: collections.abc.Callable[[], None] | None = None
         self.prefs = load_prefs(self.cache_dir)
         self.media = MediaRegistry(token=token)
         self.session_cache = desktop_models.ModelSessionCache()
         self.recent_charts = RecentChartsStore(cache_dir=self.cache_dir)
         self.downloads = desktop_models.ModelDownloadManager(app_root=self.app_root)
+        self.accel = desktop_accel.TorchBackendManager(
+            app_root=self.app_root,
+            close_window_getter=lambda: self._close_window_cb,
+        )
         self.jobs = desktop_jobs.JobManager(
             self.session_cache,
             self.media.media_url,
@@ -579,6 +585,17 @@ class DesktopState:
     def set_token(self, token: str) -> None:
         """Update session auth token used on generated media URLs."""
         self.media.set_token(token)
+
+    @property
+    def close_window_callback(self) -> collections.abc.Callable[[], None] | None:
+        """Return currently registered native window close callback, if any."""
+        return self._close_window_cb
+
+    def set_close_window_callback(
+        self, callback: collections.abc.Callable[[], None] | None
+    ) -> None:
+        """Register native window close callback for Windows runtime relaunches."""
+        self._close_window_cb = callback
 
     def update_prefs(
         self, patch: collections.abc.Mapping[str, typing.Any]

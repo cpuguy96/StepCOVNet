@@ -14,7 +14,7 @@ import uuid
 import torch
 
 from stepcovnet.core import pretrained
-from stepcovnet.generator import desktop_launch, preset_loading, presets
+from stepcovnet.generator import desktop_accel, desktop_launch, preset_loading, presets
 
 _PRESET_LABELS: dict[str, str] = {
     "fast": "Fast",
@@ -272,12 +272,12 @@ def _preset_file_stats(
     preset_name: str,
     *,
     app_root: pathlib.Path,
-) -> tuple[bool, int, int, str, str, bool]:
-    """Return readiness, file count, byte size, version, description, and SHA flag."""
+) -> tuple[bool, int, int, int, str, str, bool]:
+    """Return readiness, ready count, file count, byte size, version, description, and SHA flag."""
     try:
         loaded = presets.load_preset(preset_name)
     except (FileNotFoundError, ValueError, OSError):
-        return (False, 0, 0, "", "", False)
+        return (False, 0, 0, 0, "", "", False)
     paths: list[str] = [
         spec.path for spec in (*loaded.stage1.models, *loaded.stage2.models)
     ]
@@ -287,19 +287,22 @@ def _preset_file_stats(
     if kp_path:
         paths.append(str(kp_path))
     unique_rels = list(dict.fromkeys(paths))
-    ready = True
+    ready_count = 0
     total_bytes = 0
     for rel in unique_rels:
         try:
             resolved = presets.resolve_checkpoint_path(rel, base_dir=app_root)
             total_bytes += int(resolved.stat().st_size)
+            ready_count += 1
         except (FileNotFoundError, OSError):
-            ready = False
+            continue
+    ready = bool(unique_rels) and ready_count == len(unique_rels)
     sha_present = any(
         bool(spec.sha256) for spec in (*loaded.stage1.models, *loaded.stage2.models)
     )
     return (
         ready,
+        ready_count,
         len(unique_rels),
         total_bytes,
         loaded.version,
@@ -336,10 +339,15 @@ def get_models_overview(
     preset_entries: list[dict[str, typing.Any]] = []
     for key in ("fast", "champion"):
         is_available = key in available_presets
-        ready, file_count, total_bytes, version, desc, sha_flag = (
+        ready, ready_count, file_count, total_bytes, version, desc, sha_flag = (
             _preset_file_stats(key, app_root=root)
             if is_available
-            else (False, 0, 0, "", "", False)
+            else (False, 0, 0, 0, "", "", False)
+        )
+        mirror_ready = bool(
+            mirror_url
+            and is_available
+            and preset_mirror_downloadable(key, mirror_url=mirror_url, app_root=root)
         )
         preset_entries.append(
             {
@@ -347,9 +355,10 @@ def get_models_overview(
                 "label": _PRESET_LABELS[key],
                 "available": is_available,
                 "ready": ready,
+                "ready_file_count": ready_count,
                 "version": version,
                 "description": desc,
-                "mirror_available": bool(mirror_url) and is_available,
+                "mirror_available": mirror_ready,
                 "file_count": file_count,
                 "total_bytes": total_bytes,
                 "sha_verified": ready and sha_flag,
@@ -361,12 +370,14 @@ def get_models_overview(
         default_dir / pretrained._ONSET_FILENAME,  # noqa: SLF001
         default_dir / pretrained._ARROW_FILENAME,  # noqa: SLF001
     ]
+    fallback_models_ready = all(df.is_file() for df in default_files)
     preset_entries.append(
         {
             "key": "custom",
             "label": _PRESET_LABELS["custom"],
             "available": True,
             "ready": False,
+            "ready_file_count": 0,
             "version": "",
             "description": "Local .pt checkpoints",
             "mirror_available": False,
@@ -381,6 +392,9 @@ def get_models_overview(
         default_files=default_files,
     )
     cache_bytes = _feature_cache_bytes(cache_dir)
+    accel_caps = desktop_accel.get_acceleration_capabilities(
+        root, cuda_available=accel.cuda_available
+    )
 
     return {
         "hardware": {
@@ -390,6 +404,9 @@ def get_models_overview(
             "mps_available": accel.mps_available,
             "torch_version": accel.torch_version,
             "force_cpu": force_cpu,
+            "nvidia_gpu_name": accel_caps["nvidia_gpu_name"],
+            "can_install_cuda": accel_caps["can_install_cuda"],
+            "can_switch_to_cpu": accel_caps["can_switch_to_cpu"],
         },
         "session": session_cache.status(),
         "disk": {
@@ -398,8 +415,42 @@ def get_models_overview(
             "cache_bytes": cache_bytes,
         },
         "mirror_url": mirror_url,
+        "fallback_models_ready": fallback_models_ready,
         "presets": preset_entries,
     }
+
+
+def preset_mirror_downloadable(
+    preset_name: str,
+    *,
+    mirror_url: str,
+    app_root: pathlib.Path,
+    desktop_launch_mod: typing.Any = desktop_launch,
+) -> bool:
+    """Return ``True`` when every checkpoint in ``preset_name`` can be fetched safely.
+
+    Remote HTTP(S) mirrors require every checkpoint entry in the preset manifest
+    to have a pinned SHA-256 digest so downloads never fail verification mid-flight.
+
+    Args:
+        preset_name: Generation preset name (e.g. ``"fast"`` or ``"champion"``).
+        mirror_url: Validated mirror base URL.
+        app_root: Portable root directory for resolving target paths.
+        desktop_launch_mod: Injectable ``desktop_launch`` module.
+
+    Returns:
+        ``True`` if all preset checkpoints are downloadable and verified.
+    """
+    try:
+        items = desktop_launch_mod.collect_preset_download_items(
+            preset_name, base_url=mirror_url, app_root=app_root
+        )
+    except (FileNotFoundError, ValueError, OSError):
+        return False
+    if not items:
+        return False
+    is_remote = mirror_url.strip().lower().startswith(("http://", "https://"))
+    return all(bool(item.sha256) for item in items) if is_remote else True
 
 
 def _collect_known_manifest_targets() -> tuple[dict[str, str], dict[str, list[str]]]:
@@ -665,19 +716,40 @@ class ModelDownloadManager:
                     "use Import Folder or choose Default."
                 )
 
+            try:
+                expected_items = desktop_launch.collect_preset_download_items(
+                    preset_name, base_url=mirror_url, app_root=root
+                )
+                file_order = [item.rel_path for item in expected_items]
+            except (FileNotFoundError, ValueError, OSError):
+                file_order = []
+            seen_order: list[str] = []
+
             def _progress(rel_path: str, done: int, total: int | None) -> None:
-                frac = (
-                    float(done) / float(total)
+                if file_order:
+                    total_files = len(file_order)
+                    file_idx = (
+                        file_order.index(rel_path) if rel_path in file_order else 0
+                    )
+                else:
+                    if rel_path not in seen_order:
+                        seen_order.append(rel_path)
+                    total_files = max(1, len(seen_order))
+                    file_idx = seen_order.index(rel_path)
+                file_frac = (
+                    min(1.0, float(done) / float(total))
                     if total is not None and total > 0
                     else 0.0
                 )
+                overall = (float(file_idx) + file_frac) / float(total_files)
+                short_name = pathlib.PurePosixPath(rel_path).name
                 self._emit(
                     dl_id,
-                    progress=min(0.99, round(frac, 4)),
+                    progress=min(0.99, round(overall, 4)),
                     current_file=rel_path,
                     bytes_done=int(done),
                     total_bytes=int(total or 0),
-                    message=f"Downloading {pathlib.PurePosixPath(rel_path).name}",
+                    message=f"Downloading {file_idx + 1}/{total_files}: {short_name}",
                 )
 
             desktop_launch.ensure_preset_weights(
@@ -711,5 +783,6 @@ __all__ = [
     "directory_size_bytes",
     "get_models_overview",
     "import_local_models_folder",
+    "preset_mirror_downloadable",
     "resolve_app_root",
 ]

@@ -341,10 +341,11 @@ class DiscoverAndExecuteTest(unittest.TestCase):
                 presets.PRESETS_ENV_VAR: str(pdir),
             }
             with mock.patch.dict(os.environ, env, clear=False):
-                # Missing preset checkpoints -> falls back to pretrained_mod.
+                # Missing preset checkpoints -> falls back honestly to "default" (not "fast").
                 pre_fb, bt_fb, gen_fb = _make_fake_deps()
+                fb_cache = desktop_models.ModelSessionCache()
                 o_fb, a_fb, kw_fb, label_fb = desktop_jobs.resolve_warm_models(
-                    desktop_models.ModelSessionCache(),
+                    fb_cache,
                     {"preset": "fast", "force_cpu": True},
                     app_root=root,
                     pretrained_mod=pre_fb,
@@ -353,10 +354,22 @@ class DiscoverAndExecuteTest(unittest.TestCase):
                 )
                 self.assertEqual(
                     (o_fb, a_fb, kw_fb, label_fb),
-                    ("onset_model", "arrow_model", {}, "fast"),
+                    ("onset_model", "arrow_model", {}, "default"),
                 )
+                self.assertEqual(fb_cache.status()["warm_preset"], "default")
                 pre_fb.resolve_onset_model_path.assert_called_once_with(None)
                 pre_fb.resolve_arrow_model_path.assert_called_once_with(None)
+                # Second call reuses the cached "default" fallback without reloading.
+                _, _, _, label_fb2 = desktop_jobs.resolve_warm_models(
+                    fb_cache,
+                    {"preset": "fast", "force_cpu": True},
+                    app_root=root,
+                    pretrained_mod=pre_fb,
+                    beat_tracking_mod=bt_fb,
+                    generator_mod=gen_fb,
+                )
+                self.assertEqual(label_fb2, "default")
+                self.assertEqual(bt_fb.load_onset_model_auto.call_count, 1)
 
                 # Present preset checkpoints -> loads preset Stage-1 & Stage-2.
                 for rel in (s1_rel, s2_rel):
@@ -396,6 +409,132 @@ class DiscoverAndExecuteTest(unittest.TestCase):
                 )
                 pre_ov.resolve_onset_model_path.assert_called_once_with("custom_s1.pt")
                 pre_ov.resolve_arrow_model_path.assert_called_once_with("custom_s2.pt")
+
+    def test_resolve_warm_models_auto_downloads_verified_preset_from_mirror(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_p = pathlib.Path(tmp)
+            root = tmp_p / "app"
+            mirror = tmp_p / "mirror"
+            pdir = root / "app" / "configs" / "generation"
+            pdir.mkdir(parents=True)
+            s1_rel = "models/release/s1.pt"
+            s2_rel = "models/release/s2.pt"
+            s1_bytes = b"stage1-mirror"
+            s2_bytes = b"stage2-mirror"
+            for rel, data in ((s1_rel, s1_bytes), (s2_rel, s2_bytes)):
+                src = mirror / rel
+                src.parent.mkdir(parents=True, exist_ok=True)
+                src.write_bytes(data)
+            import hashlib  # noqa: PLC0415
+
+            (pdir / "fast.json").write_text(
+                json.dumps(
+                    {
+                        "schema_version": 1,
+                        "name": "fast",
+                        "version": "v1",
+                        "description": "Fast hashed",
+                        "stage1": {
+                            "models": [
+                                {
+                                    "path": s1_rel,
+                                    "weight": 1.0,
+                                    "sha256": hashlib.sha256(s1_bytes).hexdigest(),
+                                }
+                            ]
+                        },
+                        "stage2": {
+                            "models": [
+                                {
+                                    "path": s2_rel,
+                                    "weight": 1.0,
+                                    "sha256": hashlib.sha256(s2_bytes).hexdigest(),
+                                }
+                            ]
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            env = {
+                presets.APP_ROOT_ENV_VAR: str(root),
+                presets.PRESETS_ENV_VAR: str(pdir),
+                "STEPCOVNET_WEIGHTS_BASE_URL": mirror.as_uri(),
+            }
+            dl_events: list[str] = []
+            pre_m, bt_m, gen_m = _make_fake_deps()
+            with mock.patch.dict(os.environ, env, clear=False):
+                o_m, a_m, kw_m, label_m = desktop_jobs.resolve_warm_models(
+                    desktop_models.ModelSessionCache(),
+                    {"preset": "fast", "force_cpu": True},
+                    app_root=root,
+                    on_download_progress=lambda rel, _d, _t: dl_events.append(rel),
+                    pretrained_mod=pre_m,
+                    beat_tracking_mod=bt_m,
+                    generator_mod=gen_m,
+                )
+            self.assertEqual(
+                (o_m, a_m, label_m), ("onset_model", "arrow_model", "fast")
+            )
+            self.assertIn("threshold", kw_m)
+            self.assertEqual(dl_events, [s1_rel, s2_rel])
+            self.assertTrue((root / s1_rel).is_file())
+            self.assertTrue((root / s2_rel).is_file())
+            pre_m.resolve_onset_model_path.assert_not_called()
+
+            # Invalid mirror URL or missing preset manifest falls back cleanly.
+            with mock.patch.dict(
+                os.environ,
+                {**env, "STEPCOVNET_WEIGHTS_BASE_URL": "ftp://invalid.example"},
+                clear=False,
+            ):
+                pre_inv, bt_inv, gen_inv = _make_fake_deps()
+                desktop_jobs.resolve_warm_models(
+                    desktop_models.ModelSessionCache(),
+                    {"preset": "nonexistent_preset", "force_cpu": True},
+                    app_root=tmp_p / "empty_app",
+                    pretrained_mod=pre_inv,
+                    beat_tracking_mod=bt_inv,
+                    generator_mod=gen_inv,
+                )
+                pre_inv.resolve_onset_model_path.assert_called_once_with(None)
+
+            # End-to-end execute_single_generation surfaces download stage messages.
+            fresh_root = tmp_p / "fresh_app"
+            fresh_pdir = fresh_root / "app" / "configs" / "generation"
+            fresh_pdir.mkdir(parents=True)
+            (fresh_pdir / "fast.json").write_text(
+                (pdir / "fast.json").read_text(encoding="utf-8"), encoding="utf-8"
+            )
+            audio = tmp_p / "dl_song.wav"
+            _write_wav(audio)
+            stage_msgs: list[str] = []
+            with mock.patch.dict(
+                os.environ,
+                {
+                    presets.APP_ROOT_ENV_VAR: str(fresh_root),
+                    presets.PRESETS_ENV_VAR: str(fresh_pdir),
+                    "STEPCOVNET_WEIGHTS_BASE_URL": mirror.as_uri(),
+                },
+                clear=False,
+            ):
+                pre_e, bt_e, gen_e = _make_fake_deps()
+                desktop_jobs.execute_single_generation(
+                    audio_path=str(audio),
+                    output_dir=str(tmp_p / "dl_out"),
+                    settings={"preset": "fast", "force_cpu": True},
+                    session_cache=desktop_models.ModelSessionCache(),
+                    cancel_event=threading.Event(),
+                    on_stage=lambda _s, _p, msg, _b: stage_msgs.append(msg),
+                    register_media=lambda p: f"/api/media/{pathlib.Path(p).name}",
+                    app_root=fresh_root,
+                    pretrained_mod=pre_e,
+                    beat_tracking_mod=bt_e,
+                    generator_mod=gen_e,
+                )
+            self.assertTrue(any("Downloading s1.pt" in m for m in stage_msgs))
 
     def test_execute_hooks_assets_invalid_offset_cuda_and_stage2_cancel(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

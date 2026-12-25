@@ -222,6 +222,7 @@ scripts/*
 !scripts/generate_paper_figures.py
 !scripts/generate_ui.py
 !scripts/promote_champion.py
+!scripts/publish_weights_release.py
 !scripts/rsi_hook.py
 !scripts/sync_doc_indexes.py
 !scripts/sync_generation_models.py

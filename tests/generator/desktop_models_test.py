@@ -157,6 +157,10 @@ class ModelsOverviewAndImportTest(unittest.TestCase):
                 self.assertEqual(before["hardware"]["device_type"], "cpu")
                 fast_before = next(p for p in before["presets"] if p["key"] == "fast")
                 self.assertFalse(fast_before["ready"])
+                self.assertEqual(fast_before["ready_file_count"], 0)
+                self.assertTrue(fast_before["mirror_available"])
+                self.assertFalse(before["fallback_models_ready"])
+                self.assertIn("can_install_cuda", before["hardware"])
 
                 imported = desktop_models.import_local_models_folder(
                     src_dir, app_root=root
@@ -168,6 +172,7 @@ class ModelsOverviewAndImportTest(unittest.TestCase):
                 after = desktop_models.get_models_overview(cache, app_root=root)
                 fast_after = next(p for p in after["presets"] if p["key"] == "fast")
                 self.assertTrue(fast_after["ready"])
+                self.assertEqual(fast_after["ready_file_count"], 2)
                 self.assertEqual(
                     [p["key"] for p in after["presets"]],
                     ["fast", "champion", "custom"],
@@ -672,6 +677,106 @@ class ModelsOverviewAndImportTest(unittest.TestCase):
             assert q_after is not None
             self.assertEqual(q_after.get(timeout=1.0)["status"], "done")
             self.assertIsNone(q_after.get(timeout=1.0))
+
+    def test_preset_mirror_downloadable_requires_sha256_on_https_mirror(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp) / "app"
+            pdir = root / "app" / "configs" / "generation"
+            pdir.mkdir(parents=True)
+            (pdir / "fast.json").write_text(
+                json.dumps(
+                    {
+                        "schema_version": 1,
+                        "name": "fast",
+                        "version": "v1",
+                        "description": "Unhashed test preset",
+                        "stage1": {
+                            "models": [{"path": "models/release/s1.pt", "weight": 1.0}]
+                        },
+                        "stage2": {
+                            "models": [{"path": "models/release/s2.pt", "weight": 1.0}]
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            env = {
+                desktop_models.presets.APP_ROOT_ENV_VAR: str(root),
+                desktop_models.presets.PRESETS_ENV_VAR: str(pdir),
+                "STEPCOVNET_WEIGHTS_BASE_URL": "https://mirror.example/weights",
+            }
+            with mock.patch.dict(os.environ, env, clear=False):
+                self.assertFalse(
+                    desktop_models.preset_mirror_downloadable(
+                        "fast",
+                        mirror_url="https://mirror.example/weights",
+                        app_root=root,
+                    )
+                )
+                with mock.patch.object(
+                    desktop_models.desktop_launch,
+                    "collect_preset_download_items",
+                    return_value=[],
+                    autospec=True,
+                ):
+                    self.assertFalse(
+                        desktop_models.preset_mirror_downloadable(
+                            "fast",
+                            mirror_url="https://mirror.example/weights",
+                            app_root=root,
+                        )
+                    )
+                overview = desktop_models.get_models_overview(
+                    desktop_models.ModelSessionCache(), app_root=root
+                )
+            fast_entry = next(p for p in overview["presets"] if p["key"] == "fast")
+            self.assertFalse(fast_entry["mirror_available"])
+
+            # ModelDownloadManager falls back to dynamic seen_order when manifest lookup fails.
+            mgr_fb = desktop_models.ModelDownloadManager(app_root=root)
+
+            def _ensure_two_calls(
+                _preset: str,
+                *,
+                app_root: pathlib.Path,
+                base_url: str | None = None,
+                progress_cb: object = None,
+            ) -> list[pathlib.Path]:
+                assert callable(progress_cb)
+                progress_cb("models/a.pt", 10, 100)
+                progress_cb("models/a.pt", 100, 100)
+                return [app_root / "models/a.pt"]
+
+            with (
+                mock.patch.object(
+                    desktop_models.desktop_launch,
+                    "resolve_weights_base_url",
+                    return_value="https://mirror.example/weights",
+                    autospec=True,
+                ),
+                mock.patch.object(
+                    desktop_models.desktop_launch,
+                    "collect_preset_download_items",
+                    side_effect=FileNotFoundError("no manifest"),
+                    autospec=True,
+                ),
+                mock.patch.object(
+                    desktop_models.desktop_launch,
+                    "ensure_preset_weights",
+                    side_effect=_ensure_two_calls,
+                    autospec=True,
+                ),
+            ):
+                snap_fb = mgr_fb.start("fast")
+                q_fb = mgr_fb.subscribe(snap_fb["download_id"])
+                assert q_fb is not None
+                evs_fb = []
+                while True:
+                    it = q_fb.get(timeout=5.0)
+                    if it is None:
+                        break
+                    evs_fb.append(it)
+            self.assertEqual(evs_fb[-1]["status"], "done")
 
 
 if __name__ == "__main__":

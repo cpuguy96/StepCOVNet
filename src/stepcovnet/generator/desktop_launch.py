@@ -27,10 +27,16 @@ BUNDLE_MANIFEST_REL: pathlib.PurePosixPath = pathlib.PurePosixPath(
     "app/bundle_manifest.json"
 )
 WEIGHTS_BASE_URL_ENV_VAR: str = "STEPCOVNET_WEIGHTS_BASE_URL"
+DEFAULT_WEIGHTS_BASE_URL: str = (
+    "https://github.com/cpuguy96/StepCOVNet/releases/download/weights"
+)
 DEFAULT_DESKTOP_PRESET: str = "fast"
 _DOWNLOAD_CHUNK_BYTES: int = 1024 * 1024
 _ALLOWED_DOWNLOAD_SCHEMES: frozenset[str] = frozenset({"https", "http", "file"})
 _HTTPS_ONLY_SCHEMES: frozenset[str] = frozenset({"https"})
+_DISABLED_MIRROR_VALUES: frozenset[str] = frozenset(
+    {"0", "false", "off", "none", "disabled"}
+)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -188,6 +194,7 @@ def configure_portable_environment(
         presets.MODELS_BASE_DIR_ENV_VAR: str(root),
         presets.PRESETS_ENV_VAR: str(presets_dir),
         "HF_HOME": str(cache_dir / "hf_cache"),
+        "HF_HUB_DISABLE_SYMLINKS_WARNING": "1",
         "TORCH_HOME": str(cache_dir / "torch_cache"),
         "STEPCOVNET_MERT_CACHE_DIR": str(cache_dir / "mert_cache"),
     }
@@ -324,6 +331,40 @@ def _iter_manifest_entries(
     return [(rel, seen[rel]) for rel in ordered_paths]
 
 
+def is_github_releases_base_url(base_url: str) -> bool:
+    """Return ``True`` if ``base_url`` points at a GitHub Releases download prefix.
+
+    GitHub Release assets use flat filenames without subdirectories, so nested
+    checkpoint paths are mapped via :func:`github_release_asset_name`.
+
+    Args:
+        base_url: Validated base URL string.
+
+    Returns:
+        ``True`` for ``https://github.com/<owner>/<repo>/releases/download/<tag>``.
+    """
+    parsed = urllib.parse.urlparse(base_url.strip())
+    return (
+        parsed.scheme.lower() == "https"
+        and parsed.netloc.lower() == "github.com"
+        and "/releases/download/" in parsed.path
+    )
+
+
+def github_release_asset_name(rel_path: str) -> str:
+    """Map a relative checkpoint path to its flat GitHub Release asset filename.
+
+    Args:
+        rel_path: Relative POSIX checkpoint path (e.g.
+            ``models/release/stage1/run/best.pt``).
+
+    Returns:
+        Deterministic flat asset name joining path parts with ``"--"``.
+    """
+    normalized = _normalize_rel_checkpoint_path(rel_path)
+    return "--".join(pathlib.PurePosixPath(normalized).parts)
+
+
 def collect_preset_download_items(
     preset_name: str,
     *,
@@ -335,7 +376,8 @@ def collect_preset_download_items(
 
     Args:
         preset_name: Generation preset name (e.g. ``"fast"`` or ``"champion"``).
-        base_url: Base HTTPS/HTTP/file URL hosting ``models/release/...`` paths.
+        base_url: Base HTTPS/HTTP/file URL hosting ``models/release/...`` paths
+            or a GitHub Releases ``/releases/download/<tag>`` prefix.
         app_root: Portable root directory under which files will be stored.
         presets_dir: Optional override for ``configs/generation``.
 
@@ -347,13 +389,17 @@ def collect_preset_download_items(
             has conflicting digests.
     """
     validated_base = validate_download_url(base_url).rstrip("/")
+    use_flat_github_assets = is_github_releases_base_url(validated_base)
     root = pathlib.Path(app_root).resolve()
     manifest = presets.load_preset(preset_name, presets_dir=presets_dir)
     entries = _iter_manifest_entries(manifest)
 
     items: list[PresetDownloadItem] = []
     for rel, sha in entries:
-        quoted_rel = urllib.parse.quote(rel, safe="/")
+        if use_flat_github_assets:
+            url_tail = urllib.parse.quote(github_release_asset_name(rel), safe="")
+        else:
+            url_tail = urllib.parse.quote(rel, safe="/")
         dest = (root / rel).resolve()
         try:
             dest.relative_to(root)
@@ -365,7 +411,7 @@ def collect_preset_download_items(
             PresetDownloadItem(
                 rel_path=rel,
                 sha256=sha,
-                url=f"{validated_base}/{quoted_rel}",
+                url=f"{validated_base}/{url_tail}",
                 dest_path=dest,
             )
         )
@@ -468,35 +514,46 @@ def resolve_weights_base_url(
     explicit_url: str | None = None,
     *,
     app_root: pathlib.Path | None = None,
+    use_default: bool = True,
 ) -> str | None:
-    """Resolve the preset weights mirror URL from CLI, env, or bundle manifest.
+    """Resolve the preset weights mirror URL from CLI, env, manifest, or default.
 
     Manifest-supplied URLs must use ``https://``; explicit CLI or environment
-    overrides also permit local ``http://`` or ``file://`` mirrors.
+    overrides also permit local ``http://`` or ``file://`` mirrors, or ``"off"``
+    / ``"none"`` / ``"0"`` to disable remote downloads completely.
 
     Args:
         explicit_url: Explicit CLI override URL, if provided.
         app_root: Optional portable app root for reading ``bundle_manifest.json``.
+        use_default: When ``True`` (default), fall back to
+            :data:`DEFAULT_WEIGHTS_BASE_URL` if no override is configured.
 
     Returns:
-        Validated URL string, or ``None`` if no mirror URL is configured.
+        Validated URL string, or ``None`` if remote mirror downloads are disabled.
 
     Raises:
         ValueError: If a configured URL uses a disallowed scheme.
     """
     if explicit_url and explicit_url.strip():
-        return validate_download_url(explicit_url)
+        cleaned = explicit_url.strip()
+        if cleaned.lower() in _DISABLED_MIRROR_VALUES:
+            return None
+        return validate_download_url(cleaned)
     env_url = os.environ.get(WEIGHTS_BASE_URL_ENV_VAR, "").strip()
     if env_url:
+        if env_url.lower() in _DISABLED_MIRROR_VALUES:
+            return None
         return validate_download_url(env_url)
     if app_root is not None:
         manifest = load_bundle_manifest(app_root)
         manifest_url = str(manifest.get("weights_base_url", "")).strip()
         if manifest_url:
+            if manifest_url.lower() in _DISABLED_MIRROR_VALUES:
+                return None
             return validate_download_url(
                 manifest_url, allowed_schemes=_HTTPS_ONLY_SCHEMES
             )
-    return None
+    return DEFAULT_WEIGHTS_BASE_URL if use_default else None
 
 
 def ensure_preset_weights(
@@ -737,13 +794,7 @@ def main(argv: collections.abc.Sequence[str] | None = None) -> int:
         )
         return 1
 
-    should_sync = bool(args.download_preset) or (
-        app_root is not None
-        and bool(weights_url)
-        and not preset_loading.preset_checkpoints_available(
-            target_preset, base_dir=app_root
-        )
-    )
+    should_sync = bool(args.download_preset)
     if should_sync:
         sync_root = app_root if app_root is not None else pathlib.Path.cwd()
 
@@ -779,6 +830,7 @@ __all__ = [
     "AcceleratorInfo",
     "BUNDLE_MANIFEST_REL",
     "DEFAULT_DESKTOP_PRESET",
+    "DEFAULT_WEIGHTS_BASE_URL",
     "PresetDownloadItem",
     "WEIGHTS_BASE_URL_ENV_VAR",
     "build_parser",
@@ -788,6 +840,8 @@ __all__ = [
     "download_file_verified",
     "ensure_preset_weights",
     "format_accelerator_summary",
+    "github_release_asset_name",
+    "is_github_releases_base_url",
     "launch_gui",
     "load_bundle_manifest",
     "main",

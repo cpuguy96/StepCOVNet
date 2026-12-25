@@ -691,3 +691,20 @@ class BuildPortableBundleTest(unittest.TestCase):
                     )
                 self.assertEqual(rc_missing_uv, 0)
             self.assertEqual(downloaded_platforms, ["windows-x64", "linux-x64"])
+
+    def test_validate_manifest_weights_url_accepts_off_sentinels(self) -> None:
+        self.assertEqual(build_portable_bundle._validate_manifest_weights_url(""), "")
+        for sentinel in ("off", "NONE", "0", "false"):
+            self.assertEqual(
+                build_portable_bundle._validate_manifest_weights_url(sentinel), "off"
+            )
+        self.assertEqual(
+            build_portable_bundle._validate_manifest_weights_url(
+                "https://github.com/cpuguy96/StepCOVNet/releases/download/weights"
+            ),
+            "https://github.com/cpuguy96/StepCOVNet/releases/download/weights",
+        )
+        with self.assertRaisesRegex(ValueError, "https://"):
+            build_portable_bundle._validate_manifest_weights_url(
+                "http://insecure.example"
+            )

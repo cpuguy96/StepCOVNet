@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { formatBytes } from "../api";
 import type {
+  AccelerationEvent,
   DesktopSettings,
   ModelDownloadEvent,
   ModelsOverview,
@@ -12,6 +13,7 @@ export function formatLoadedPresetLabel(raw: string | null | undefined): string 
   const base = raw.split("|")[0].trim().toLowerCase();
   if (base === "fast") return "Fast";
   if (base === "champion") return "Studio Best";
+  if (base === "default") return "Fallback";
   if (base === "custom") return "Custom";
   return base || "Custom";
 }
@@ -20,9 +22,11 @@ export interface ModelsViewProps {
   models: ModelsOverview | null;
   settings: DesktopSettings;
   download: ModelDownloadEvent | null;
+  acceleration: AccelerationEvent | null;
   busy: boolean;
   onUnload: () => void;
   onToggleForceCpu: (next: boolean) => void;
+  onEnableGpu: () => void;
   onImportFolder: () => void;
   onDownloadPreset: (preset: QualityPreset) => void;
   onPickCustomOnset: () => void;
@@ -34,9 +38,11 @@ export function ModelsView({
   models,
   settings,
   download,
+  acceleration,
   busy,
   onUnload,
   onToggleForceCpu,
+  onEnableGpu,
   onImportFolder,
   onDownloadPreset,
   onPickCustomOnset,
@@ -44,6 +50,7 @@ export function ModelsView({
   onClearCache,
 }: ModelsViewProps) {
   const [confirmClear, setConfirmClear] = useState(false);
+  const [confirmGpu, setConfirmGpu] = useState(false);
 
   const hw = models?.hardware;
   const session = models?.session;
@@ -51,64 +58,135 @@ export function ModelsView({
   const presets = (models?.presets ?? []).filter(
     (p) => p.key !== "custom" && p.key !== "default",
   );
+  const accelRunning =
+    acceleration !== null &&
+    (acceleration.status === "running" || acceleration.status === "relaunching");
+  const detectedGpuShort = hw?.nvidia_gpu_name
+    ? hw.nvidia_gpu_name.replace(/^NVIDIA\s+/i, "")
+    : null;
 
   return (
     <div className="flex-1 min-h-0 overflow-y-auto sc-scroll p-4 lg:p-6">
       <div className="max-w-4xl mx-auto space-y-5">
         {/* Hardware Card */}
-        <section className="rounded-2xl border border-white/[0.08] bg-[#0C1019] p-4 flex flex-wrap items-center justify-between gap-4">
-          <div className="space-y-1 min-w-0">
-            <div className="flex items-center gap-2">
-              <span
-                className="w-2 h-2 rounded-full shrink-0"
-                style={{
-                  backgroundColor: session?.warm_preset ? "#10B981" : "#475569",
-                }}
-              />
-              <span className="text-sm font-semibold text-[#F8FAFC] truncate">
-                {hw ? `${hw.device_type.toUpperCase()} · ${hw.device_name}` : "Hardware"}
-              </span>
+        <section className="rounded-2xl border border-white/[0.08] bg-[#0C1019] p-4 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-4">
+            <div className="space-y-1 min-w-0">
+              <div className="flex items-center gap-2">
+                <span
+                  className="w-2 h-2 rounded-full shrink-0"
+                  style={{
+                    backgroundColor: session?.warm_preset ? "#10B981" : "#475569",
+                  }}
+                />
+                <span className="text-sm font-semibold text-[#F8FAFC] truncate">
+                  {hw ? `${hw.device_type.toUpperCase()} · ${hw.device_name}` : "Hardware"}
+                </span>
+              </div>
+              <div className="flex flex-wrap items-center gap-3 text-xs sc-mono text-[#94A3B8] tabular-nums">
+                <span>PyTorch {hw?.torch_version ?? "..."}</span>
+                {detectedGpuShort && !hw?.cuda_available && (
+                  <span className="text-[#7DD3FC]">GPU available: {detectedGpuShort}</span>
+                )}
+                {session?.vram_mb !== null && session?.vram_mb !== undefined && (
+                  <span>VRAM {Math.round(session.vram_mb)} MB</span>
+                )}
+                <span>
+                  {session?.warm_preset
+                    ? `Loaded: ${formatLoadedPresetLabel(session.warm_preset)}`
+                    : "Idle"}
+                </span>
+              </div>
             </div>
-            <div className="flex flex-wrap items-center gap-3 text-xs sc-mono text-[#94A3B8] tabular-nums">
-              <span>PyTorch {hw?.torch_version ?? "..."}</span>
-              {session?.vram_mb !== null && session?.vram_mb !== undefined && (
-                <span>VRAM {Math.round(session.vram_mb)} MB</span>
+
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              {hw?.can_install_cuda &&
+                (confirmGpu ? (
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setConfirmGpu(false)}
+                      className="h-8 px-2.5 rounded-lg text-xs text-[#94A3B8] hover:text-white cursor-pointer"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busy || accelRunning}
+                      onClick={() => {
+                        setConfirmGpu(false);
+                        onEnableGpu();
+                      }}
+                      className="btn-accent h-8 px-3 rounded-lg text-xs font-semibold cursor-pointer disabled:opacity-50 inline-flex items-center justify-center"
+                    >
+                      Install CUDA (~2.5 GB)
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={busy || accelRunning}
+                    onClick={() => setConfirmGpu(true)}
+                    className="h-8 px-3 rounded-lg border border-[#38BDF8]/50 bg-[#131927] hover:border-[#38BDF8] text-xs font-semibold text-[#7DD3FC] cursor-pointer disabled:opacity-40 inline-flex items-center justify-center"
+                  >
+                    {accelRunning ? "Installing GPU…" : "Enable GPU"}
+                  </button>
+                ))}
+              {(hw?.cuda_available || hw?.mps_available || settings.force_cpu) && (
+                <label className="inline-flex items-center gap-2 h-8 px-3 rounded-lg border border-white/[0.1] bg-[#06080C] text-xs text-[#E2E8F0] cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={settings.force_cpu}
+                    onChange={(e) => onToggleForceCpu(e.target.checked)}
+                    className="w-3.5 h-3.5 m-0 shrink-0 accent-[#2563EB]"
+                  />
+                  <span>Force CPU</span>
+                </label>
               )}
-              <span>
-                {session?.warm_preset
-                  ? `Loaded: ${formatLoadedPresetLabel(session.warm_preset)}`
-                  : "Idle"}
-              </span>
+              <button
+                type="button"
+                disabled={busy || !session?.warm_preset}
+                onClick={onUnload}
+                className="h-8 px-3 rounded-lg border border-white/[0.12] bg-[#131927] hover:border-white/[0.25] text-xs font-medium text-[#E2E8F0] cursor-pointer disabled:opacity-40 inline-flex items-center justify-center"
+              >
+                Unload
+              </button>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={onImportFolder}
+                className="btn-accent h-8 px-3 rounded-lg text-xs font-semibold cursor-pointer disabled:opacity-50 inline-flex items-center justify-center"
+              >
+                Import Folder
+              </button>
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2 shrink-0">
-            <label className="inline-flex items-center gap-2 h-8 px-3 rounded-lg border border-white/[0.1] bg-[#06080C] text-xs text-[#E2E8F0] cursor-pointer select-none">
-              <input
-                type="checkbox"
-                checked={settings.force_cpu}
-                onChange={(e) => onToggleForceCpu(e.target.checked)}
-                className="w-3.5 h-3.5 m-0 shrink-0 accent-[#2563EB]"
-              />
-              <span>Force CPU</span>
-            </label>
-            <button
-              type="button"
-              disabled={busy || !session?.warm_preset}
-              onClick={onUnload}
-              className="h-8 px-3 rounded-lg border border-white/[0.12] bg-[#131927] hover:border-white/[0.25] text-xs font-medium text-[#E2E8F0] cursor-pointer disabled:opacity-40 inline-flex items-center justify-center"
-            >
-              Unload
-            </button>
-            <button
-              type="button"
-              disabled={busy}
-              onClick={onImportFolder}
-              className="btn-accent h-8 px-3 rounded-lg text-xs font-semibold cursor-pointer disabled:opacity-50 inline-flex items-center justify-center"
-            >
-              Import Folder
-            </button>
-          </div>
+          {acceleration && (
+            <div className="pt-1 space-y-1.5">
+              {accelRunning && (
+                <div className="h-1.5 rounded-full bg-white/[0.08] overflow-hidden">
+                  <div
+                    className="h-full bg-[#38BDF8] rounded-full transition-all duration-200 animate-pulse"
+                    style={{
+                      width: `${Math.max(15, Math.round(acceleration.progress * 100))}%`,
+                    }}
+                  />
+                </div>
+              )}
+              <div
+                className={`text-xs sc-mono ${
+                  acceleration.status === "error"
+                    ? "text-[#FF5C77]"
+                    : acceleration.status === "done"
+                      ? "text-[#34D399]"
+                      : "text-[#94A3B8]"
+                }`}
+              >
+                {acceleration.error || acceleration.message}
+              </div>
+            </div>
+          )}
         </section>
 
         {/* Presets Grid */}
@@ -131,7 +209,11 @@ export function ModelsView({
                         {preset.label}
                       </div>
                       <div className="text-xs sc-mono text-[#64748B] tabular-nums">
-                        {formatBytes(preset.total_bytes)}
+                        {preset.ready
+                          ? `${formatBytes(preset.total_bytes)} · ${preset.file_count} files`
+                          : preset.ready_file_count && preset.ready_file_count > 0
+                            ? `${preset.ready_file_count}/${preset.file_count} files on disk`
+                            : `${preset.file_count} files`}
                       </div>
                     </div>
                     <span
@@ -141,7 +223,7 @@ export function ModelsView({
                           : "border-[#F59E0B]/40 bg-[#F59E0B]/10 text-[#FBBF24]"
                       }`}
                     >
-                      {preset.ready ? "Offline ✓" : "Missing"}
+                      {preset.ready ? "Offline ✓" : "Not Downloaded"}
                     </span>
                   </div>
 
@@ -159,8 +241,10 @@ export function ModelsView({
                           style={{ width: `${Math.round(download.progress * 100)}%` }}
                         />
                       </div>
-                      <div className="flex items-center justify-between text-xs sc-mono text-[#94A3B8] tabular-nums">
-                        <span className="truncate">{download.current_file}</span>
+                      <div className="flex items-center justify-between text-xs sc-mono text-[#94A3B8] tabular-nums gap-2">
+                        <span className="truncate">
+                          {download.message || download.current_file}
+                        </span>
                         <span className="shrink-0">
                           {Math.round(download.progress * 100)}%
                         </span>

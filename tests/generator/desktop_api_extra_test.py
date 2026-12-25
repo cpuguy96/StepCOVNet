@@ -621,9 +621,6 @@ class DesktopApiSseStreamsTest(unittest.TestCase):
                 q_sock_write, _ = _open_sse_and_read_first(
                     self.port, f"/api/queue/events?token={self.tok}"
                 )
-                q_sock_ka, _ = _open_sse_and_read_first(
-                    self.port, f"/api/queue/events?token={self.tok}"
-                )
                 _rst_close(q_sock_write)
                 time.sleep(0.03)
                 self.assertEqual(
@@ -631,6 +628,10 @@ class DesktopApiSseStreamsTest(unittest.TestCase):
                         self.port, "POST", "/api/queue/pause", headers=self.tok_hdr
                     )[0],
                     200,
+                )
+                # Open keepalive-failure socket AFTER pause broadcast so it always hits keepalive.
+                q_sock_ka, _ = _open_sse_and_read_first(
+                    self.port, f"/api/queue/events?token={self.tok}"
                 )
                 _rst_close(q_sock_ka)
 
@@ -782,6 +783,167 @@ class DesktopApiSseStreamsTest(unittest.TestCase):
             for s in sockets:
                 s.close()
             srv.stop()
+
+    def test_models_acceleration_post_and_sse_endpoints(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_p = pathlib.Path(tmp)
+            dist = tmp_p / "dist"
+            dist.mkdir()
+            (dist / "index.html").write_text("<html></html>", encoding="utf-8")
+            state = desktop_state.DesktopState(
+                app_root=tmp_p, cache_dir=tmp_p / "cache", token="tok-accel"
+            )
+            srv = desktop_api.DesktopApiServer(
+                state=state, ui_dist_dir=dist, token="tok-accel"
+            )
+            srv.start()
+            try:
+                port = srv.port
+                tok = "tok-accel"
+                # Invalid backend returns 400.
+                st_bad, _, _ = _request(
+                    port,
+                    "POST",
+                    "/api/models/acceleration",
+                    headers={desktop_api.TOKEN_HEADER: tok},
+                    body={"backend": "tpu"},
+                )
+                self.assertEqual(st_bad, 400)
+
+                # Unknown op_id SSE returns 404.
+                st_404, _, _ = _request(
+                    port,
+                    "GET",
+                    f"/api/models/acceleration/missing/events?token={tok}",
+                )
+                self.assertEqual(st_404, 404)
+
+                # Valid acceleration switch streams SSE frame cleanly.
+                fake_snap = {
+                    "op_id": "op123",
+                    "backend": "cuda",
+                    "status": "relaunching",
+                    "relaunching": True,
+                    "restart_required": False,
+                    "progress": 0.15,
+                    "message": "Switching",
+                    "error": None,
+                }
+                q: queue.Queue[dict[str, object] | None] = queue.Queue()
+                q.put(fake_snap)
+                q.put(None)
+                with (
+                    mock.patch.object(
+                        state.accel, "start", return_value=fake_snap, autospec=True
+                    ),
+                    mock.patch.object(
+                        state.accel, "subscribe", return_value=q, autospec=True
+                    ),
+                    mock.patch.object(state.accel, "unsubscribe", autospec=True),
+                ):
+                    st_ok, _, raw_ok = _request(
+                        port,
+                        "POST",
+                        "/api/models/acceleration",
+                        headers={desktop_api.TOKEN_HEADER: tok},
+                        body={"backend": "cuda"},
+                    )
+                    self.assertEqual(st_ok, 202)
+                    self.assertEqual(json.loads(raw_ok)["op_id"], "op123")
+
+                    st_ev, _, raw_ev = _request(
+                        port,
+                        "GET",
+                        f"/api/models/acceleration/op123/events?token={tok}",
+                    )
+                    self.assertEqual(st_ev, 200)
+                    self.assertIn(b"event: acceleration", raw_ev)
+                    self.assertIn(b"relaunching", raw_ev)
+
+                # Heartbeat keepalive, client disconnect on SSE write, and stop_event exit.
+                q_hb: queue.Queue[dict[str, object] | None] = queue.Queue()
+                q_hb.put(fake_snap)
+                hb_unsub = threading.Event()
+
+                def _hb_unsub(_op: str, _sub: queue.Queue) -> None:
+                    hb_unsub.set()
+
+                with (
+                    mock.patch.object(
+                        state.accel, "subscribe", return_value=q_hb, autospec=True
+                    ),
+                    mock.patch.object(
+                        state.accel,
+                        "unsubscribe",
+                        side_effect=_hb_unsub,
+                        autospec=True,
+                    ),
+                ):
+                    sock_hb, first = _open_sse_and_read_first(
+                        port, f"/api/models/acceleration/op123/events?token={tok}"
+                    )
+                    self.assertIn(b"event: acceleration", first)
+                    sock_hb.settimeout(3.0)
+                    self.assertIn(b": keepalive", sock_hb.recv(1024))
+                    # Close client socket so next keepalive write fails cleanly.
+                    sock_hb.close()
+                    self.assertTrue(hb_unsub.wait(3.0))
+
+                # Server stop exits live acceleration SSE loop cleanly.
+                q_stop: queue.Queue[dict[str, object] | None] = queue.Queue()
+                q_stop.put(fake_snap)
+                stop_unsub = threading.Event()
+                with (
+                    mock.patch.object(
+                        state.accel, "subscribe", return_value=q_stop, autospec=True
+                    ),
+                    mock.patch.object(
+                        state.accel,
+                        "unsubscribe",
+                        side_effect=lambda *_a: stop_unsub.set(),
+                        autospec=True,
+                    ),
+                ):
+                    sock_stop, _ = _open_sse_and_read_first(
+                        port, f"/api/models/acceleration/op123/events?token={tok}"
+                    )
+                    try:
+                        srv.stop()
+                        self.assertTrue(stop_unsub.wait(3.0))
+                    finally:
+                        sock_stop.close()
+
+                # Cover _write_sse returning False on immediate client drop.
+                srv2 = desktop_api.DesktopApiServer(
+                    state=state, ui_dist_dir=dist, token="tok-accel"
+                ).start()
+                try:
+                    q_drop: queue.Queue[dict[str, object] | None] = queue.Queue()
+                    drop_unsub = threading.Event()
+                    with (
+                        mock.patch.object(
+                            state.accel, "subscribe", return_value=q_drop, autospec=True
+                        ),
+                        mock.patch.object(
+                            state.accel,
+                            "unsubscribe",
+                            side_effect=lambda *_a: drop_unsub.set(),
+                            autospec=True,
+                        ),
+                    ):
+                        q_drop.put(fake_snap)
+                        s_drop, _ = _open_sse_and_read_first(
+                            srv2.port,
+                            f"/api/models/acceleration/op123/events?token={tok}",
+                        )
+                        s_drop.close()
+                        for _ in range(8):
+                            q_drop.put(fake_snap)
+                        self.assertTrue(drop_unsub.wait(3.0))
+                finally:
+                    srv2.stop()
+            finally:
+                srv.stop()
 
 
 if __name__ == "__main__":

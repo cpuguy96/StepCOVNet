@@ -593,6 +593,28 @@ def _make_handler() -> type[http.server.BaseHTTPRequestHandler]:
             finally:
                 state.downloads.unsubscribe(dl_id, sub)
 
+        def _stream_accel_events(self, op_id: str) -> None:
+            state = self.server.studio_state
+            sub = state.accel.subscribe(op_id)
+            if sub is None:
+                self._send_json(404, {"error": "Acceleration task not found."})
+                return
+            self._begin_sse()
+            try:
+                while not self.server.stop_event.is_set():
+                    try:
+                        snap = sub.get(timeout=_SSE_HEARTBEAT_SEC)
+                    except queue.Empty:
+                        if not self._write_sse_comment():
+                            break
+                        continue
+                    if snap is None:
+                        break
+                    if not self._write_sse("acceleration", snap):
+                        break
+            finally:
+                state.accel.unsubscribe(op_id, sub)
+
         def do_GET(self) -> None:  # noqa: N802
             if not self._validate_host_and_origin():
                 return
@@ -635,6 +657,9 @@ def _make_handler() -> type[http.server.BaseHTTPRequestHandler]:
                 return
             if m := re.fullmatch(r"/api/models/download/([^/]+)/events", path):
                 self._stream_download_events(m.group(1))
+                return
+            if m := re.fullmatch(r"/api/models/acceleration/([^/]+)/events", path):
+                self._stream_accel_events(m.group(1))
                 return
             if m := re.fullmatch(r"/api/media/([^/]+)", path):
                 self._serve_media(m.group(1))
@@ -950,6 +975,11 @@ def _make_handler() -> type[http.server.BaseHTTPRequestHandler]:
                     202,
                     {"download_id": snap["download_id"], "status": snap["status"]},
                 )
+                return True
+            if path == "/api/models/acceleration":
+                raw_backend = str(body.get("backend") or "").strip().lower()
+                snap = state.accel.start(raw_backend)
+                self._send_json(202, snap)
                 return True
             if path == "/api/models/import":
                 raw_folder = str(body.get("folder_path") or "").strip()

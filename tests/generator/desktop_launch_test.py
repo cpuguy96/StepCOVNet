@@ -160,6 +160,7 @@ class PortableEnvironmentAndManifestTest(unittest.TestCase):
                     applied[presets.PRESETS_ENV_VAR], str(portable_presets.resolve())
                 )
                 self.assertEqual(applied["HF_HOME"], "/existing/hf")
+                self.assertEqual(applied["HF_HUB_DISABLE_SYMLINKS_WARNING"], "1")
                 self.assertTrue((root / "cache").is_dir())
                 self.assertTrue((root / "models").is_dir())
 
@@ -204,8 +205,17 @@ class PortableEnvironmentAndManifestTest(unittest.TestCase):
                     desktop_launch.resolve_weights_base_url(None, app_root=root),
                     "https://mirror.example/models",
                 )
+                self.assertEqual(
+                    desktop_launch.resolve_weights_base_url(None, app_root=None),
+                    desktop_launch.DEFAULT_WEIGHTS_BASE_URL,
+                )
                 self.assertIsNone(
-                    desktop_launch.resolve_weights_base_url(None, app_root=None)
+                    desktop_launch.resolve_weights_base_url(
+                        None, app_root=None, use_default=False
+                    )
+                )
+                self.assertIsNone(
+                    desktop_launch.resolve_weights_base_url("off", app_root=root)
                 )
                 self.assertEqual(
                     desktop_launch.resolve_weights_base_url(
@@ -221,6 +231,23 @@ class PortableEnvironmentAndManifestTest(unittest.TestCase):
                 self.assertEqual(
                     desktop_launch.resolve_weights_base_url(None, app_root=root),
                     "https://env.example",
+                )
+            with mock.patch.dict(
+                os.environ,
+                {desktop_launch.WEIGHTS_BASE_URL_ENV_VAR: "off"},
+                clear=True,
+            ):
+                self.assertIsNone(
+                    desktop_launch.resolve_weights_base_url(None, app_root=root)
+                )
+
+            manifest_path.write_text(
+                json.dumps({"weights_base_url": "off"}),
+                encoding="utf-8",
+            )
+            with mock.patch.dict(os.environ, {}, clear=True):
+                self.assertIsNone(
+                    desktop_launch.resolve_weights_base_url(None, app_root=root)
                 )
 
             # Plaintext http:// in bundle_manifest.json is rejected.
@@ -311,6 +338,30 @@ class PresetDownloadAndSyncTest(unittest.TestCase):
             )
             self.assertEqual(
                 items[0].url, "https://cdn.example.com/weights/models/s1.pt"
+            )
+
+            # GitHub Releases base URL maps nested paths to flat '--' asset filenames.
+            self.assertTrue(
+                desktop_launch.is_github_releases_base_url(
+                    desktop_launch.DEFAULT_WEIGHTS_BASE_URL
+                )
+            )
+            self.assertFalse(
+                desktop_launch.is_github_releases_base_url("https://cdn.example.com/w")
+            )
+            self.assertEqual(
+                desktop_launch.github_release_asset_name("models/release/s1/best.pt"),
+                "models--release--s1--best.pt",
+            )
+            gh_items = desktop_launch.collect_preset_download_items(
+                "fast",
+                base_url=desktop_launch.DEFAULT_WEIGHTS_BASE_URL,
+                app_root=root,
+                presets_dir=pdir,
+            )
+            self.assertEqual(
+                gh_items[0].url,
+                f"{desktop_launch.DEFAULT_WEIGHTS_BASE_URL}/models--s1.pt",
             )
 
             for bad_name, bad_rel, match in (
@@ -423,7 +474,11 @@ class PresetDownloadAndSyncTest(unittest.TestCase):
             )
 
             with (
-                mock.patch.dict(os.environ, {}, clear=True),
+                mock.patch.dict(
+                    os.environ,
+                    {desktop_launch.WEIGHTS_BASE_URL_ENV_VAR: "off"},
+                    clear=True,
+                ),
                 self.assertRaises(FileNotFoundError),
             ):
                 desktop_launch.ensure_preset_weights(
@@ -566,7 +621,11 @@ class DesktopLaunchMainCliTest(unittest.TestCase):
             # Missing preset URL with --download-preset exits 1 cleanly.
             stderr = io.StringIO()
             with (
-                mock.patch.dict(os.environ, {}, clear=True),
+                mock.patch.dict(
+                    os.environ,
+                    {desktop_launch.WEIGHTS_BASE_URL_ENV_VAR: "off"},
+                    clear=True,
+                ),
                 mock.patch("sys.stderr", stderr),
             ):
                 rc_err = desktop_launch.main(

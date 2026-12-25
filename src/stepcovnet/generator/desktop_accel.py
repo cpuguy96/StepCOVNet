@@ -1,0 +1,465 @@
+"""Opt-in GPU acceleration detection and portable PyTorch backend switching."""
+
+from __future__ import annotations
+
+import collections.abc
+import os
+import pathlib
+import queue
+import re
+import shutil
+import subprocess
+import sys
+import threading
+import typing
+import uuid
+
+from stepcovnet.core import subprocess_utils
+
+_NVIDIA_PROBE_TIMEOUT_SEC: float = 3.0
+_UV_REINSTALL_TIMEOUT_SEC: float = 1800.0
+_VALID_BACKENDS: frozenset[str] = frozenset({"cuda", "cpu"})
+_SAFE_STAMP_BACKEND_RE = re.compile(r"^[A-Za-z0-9._+-]+$")
+
+_nvidia_gpu_cache_lock = threading.Lock()
+_nvidia_gpu_cache_set: bool = False
+_nvidia_gpu_cache_value: str | None = None
+
+
+def reset_nvidia_gpu_cache() -> None:
+    """Clear the cached ``nvidia-smi`` GPU probe result (used by tests)."""
+    global _nvidia_gpu_cache_set, _nvidia_gpu_cache_value
+    with _nvidia_gpu_cache_lock:
+        _nvidia_gpu_cache_set = False
+        _nvidia_gpu_cache_value = None
+
+
+def detect_nvidia_gpu(*, force_refresh: bool = False) -> str | None:
+    """Detect whether an NVIDIA GPU is present on the host via ``nvidia-smi``.
+
+    Runs with ``CREATE_NO_WINDOW`` on Windows so probing never flashes a console
+    window, and caches the result in-process.
+
+    Args:
+        force_refresh: Re-run ``nvidia-smi`` instead of returning cached state.
+
+    Returns:
+        Primary NVIDIA GPU model name string if detected, else ``None``.
+    """
+    global _nvidia_gpu_cache_set, _nvidia_gpu_cache_value
+    with _nvidia_gpu_cache_lock:
+        if _nvidia_gpu_cache_set and not force_refresh:
+            return _nvidia_gpu_cache_value
+
+    detected: str | None = None
+    nvidia_smi = shutil.which("nvidia-smi")
+    if nvidia_smi:
+        try:
+            proc = subprocess_utils.run_hidden(
+                [nvidia_smi, "--query-gpu=name", "--format=csv,noheader"],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=_NVIDIA_PROBE_TIMEOUT_SEC,
+                check=False,
+            )
+            if proc.returncode == 0:
+                for line in proc.stdout.splitlines():
+                    cleaned = line.strip()
+                    if cleaned:
+                        detected = cleaned
+                        break
+        except (OSError, subprocess.SubprocessError):
+            detected = None
+
+    with _nvidia_gpu_cache_lock:
+        _nvidia_gpu_cache_set = True
+        _nvidia_gpu_cache_value = detected
+    return detected
+
+
+def resolve_portable_uv_bin(app_root: pathlib.Path) -> pathlib.Path | None:
+    """Locate ``uv`` bundled under ``app_root/bin`` or available on ``PATH``.
+
+    Args:
+        app_root: Portable installation root directory.
+
+    Returns:
+        Resolved path to the ``uv`` executable, or ``None`` if unavailable.
+    """
+    exe_name = "uv.exe" if sys.platform == "win32" else "uv"
+    bundled = app_root / "bin" / exe_name
+    if bundled.is_file():
+        return bundled.resolve()
+    on_path = shutil.which(exe_name) or shutil.which("uv")
+    return pathlib.Path(on_path).resolve() if on_path else None
+
+
+def is_portable_runtime(app_root: pathlib.Path) -> bool:
+    """Return ``True`` when running inside a portable bundle layout under ``app_root``.
+
+    Checks for ``app/requirements-desktop.txt`` and a local ``.venv`` directory.
+
+    Args:
+        app_root: Candidate portable installation root directory.
+
+    Returns:
+        ``True`` if portable runtime metadata and ``.venv`` exist under ``app_root``.
+    """
+    req_file = app_root / "app" / "requirements-desktop.txt"
+    venv_dir = app_root / ".venv"
+    return req_file.is_file() and venv_dir.is_dir()
+
+
+def get_acceleration_capabilities(
+    app_root: pathlib.Path,
+    *,
+    cuda_available: bool,
+) -> dict[str, typing.Any]:
+    """Return hardware GPU detection and opt-in PyTorch switching flags.
+
+    Args:
+        app_root: Active StepCOVNet root directory.
+        cuda_available: Whether the running PyTorch build already has CUDA.
+
+    Returns:
+        Dictionary with ``nvidia_gpu_name``, ``can_install_cuda``, and
+        ``can_switch_to_cpu`` keys.
+    """
+    nvidia_gpu = detect_nvidia_gpu()
+    portable_ok = (
+        is_portable_runtime(app_root) and resolve_portable_uv_bin(app_root) is not None
+    )
+    return {
+        "nvidia_gpu_name": nvidia_gpu,
+        "can_install_cuda": bool(
+            not cuda_available and nvidia_gpu is not None and portable_ok
+        ),
+        "can_switch_to_cpu": bool(cuda_available and portable_ok),
+    }
+
+
+def update_portable_stamp_backend(app_root: pathlib.Path, uv_backend: str) -> bool:
+    """Update the trailing ``_<backend>`` suffix in ``.venv/.stepcovnet-stamp``.
+
+    Args:
+        app_root: Portable installation root directory.
+        uv_backend: Target ``uv --torch-backend`` value (``"auto"`` or ``"cpu"``).
+
+    Returns:
+        ``True`` if an existing stamp file was updated cleanly.
+    """
+    clean_backend = str(uv_backend or "").strip()
+    if not _SAFE_STAMP_BACKEND_RE.fullmatch(clean_backend):
+        return False
+    stamp_path = app_root / ".venv" / ".stepcovnet-stamp"
+    if not stamp_path.is_file():
+        return False
+    try:
+        current = stamp_path.read_text(encoding="utf-8").strip()
+        if "_" not in current:
+            return False
+        prefix = current.rsplit("_", 1)[0]
+        stamp_path.write_text(f"{prefix}_{clean_backend}\n", encoding="ascii")
+        return True
+    except OSError:
+        return False
+
+
+class TorchBackendManager:
+    """Manage opt-in PyTorch CUDA/CPU runtime upgrades inside portable bundles."""
+
+    def __init__(
+        self,
+        *,
+        app_root: pathlib.Path,
+        close_window_getter: collections.abc.Callable[
+            [], collections.abc.Callable[[], None] | None
+        ]
+        | None = None,
+    ) -> None:
+        self._app_root = app_root
+        self._close_window_getter = close_window_getter
+        self._lock = threading.Lock()
+        self._ops: dict[str, dict[str, typing.Any]] = {}
+        self._subscribers: dict[
+            str, list[queue.Queue[dict[str, typing.Any] | None]]
+        ] = {}
+
+    def start(self, backend: str) -> dict[str, typing.Any]:
+        """Start switching the portable PyTorch runtime to ``"cuda"`` or ``"cpu"``.
+
+        On Windows portable installs with ``app/first_run_setup.ps1``, spawns
+        the hidden native WinForms updater with ``-TorchOnly -WaitPid`` and
+        closes the current Desktop Studio window so Windows releases locked
+        ``torch`` DLLs before upgrading and automatically relaunching. On POSIX
+        platforms, runs ``uv pip install --reinstall-package torch`` in a
+        background thread streaming progress via SSE.
+
+        Args:
+            backend: Target backend identifier (``"cuda"`` or ``"cpu"``).
+
+        Returns:
+            Initial operation snapshot dictionary.
+
+        Raises:
+            ValueError: If ``backend`` is invalid or portable runtime tools are absent.
+        """
+        clean = str(backend or "").strip().lower()
+        if clean not in _VALID_BACKENDS:
+            raise ValueError(
+                f"Unsupported acceleration backend: {backend!r} (expected 'cuda' or 'cpu')."
+            )
+        root = self._app_root.resolve()
+        if not is_portable_runtime(root):
+            raise ValueError(
+                "Opt-in GPU acceleration switching is only available in portable desktop installs."
+            )
+        uv_bin = resolve_portable_uv_bin(root)
+        if uv_bin is None:
+            raise ValueError("Bundled uv executable not found; reinstall StepCOVNet.")
+
+        uv_backend = "auto" if clean == "cuda" else "cpu"
+        op_id = uuid.uuid4().hex[:12]
+
+        ps1_path = root / "app" / "first_run_setup.ps1"
+        use_windows_relaunch = sys.platform == "win32" and ps1_path.is_file()
+        close_cb = (
+            self._close_window_getter()
+            if self._close_window_getter is not None
+            else None
+        )
+        if use_windows_relaunch and close_cb is None:
+            raise ValueError(
+                "Close StepCOVNet and run Launch StepCOVNet.bat --gpu to switch "
+                "PyTorch acceleration in browser mode."
+            )
+
+        with self._lock:
+            if any(
+                op.get("status") in {"running", "relaunching"}
+                for op in self._ops.values()
+            ):
+                raise ValueError("Acceleration update is already in progress.")
+            if use_windows_relaunch:
+                snapshot: dict[str, typing.Any] = {
+                    "op_id": op_id,
+                    "backend": clean,
+                    "status": "relaunching",
+                    "relaunching": True,
+                    "restart_required": False,
+                    "progress": 0.15,
+                    "message": (
+                        "Switching to NVIDIA GPU acceleration…"
+                        if clean == "cuda"
+                        else "Switching to lightweight CPU runtime…"
+                    ),
+                    "error": None,
+                }
+            else:
+                snapshot = {
+                    "op_id": op_id,
+                    "backend": clean,
+                    "status": "running",
+                    "relaunching": False,
+                    "restart_required": False,
+                    "progress": 0.1,
+                    "message": (
+                        "Installing NVIDIA GPU PyTorch…"
+                        if clean == "cuda"
+                        else "Installing CPU PyTorch…"
+                    ),
+                    "error": None,
+                }
+            self._ops[op_id] = snapshot
+            self._subscribers[op_id] = []
+
+        if use_windows_relaunch:
+            try:
+                self._launch_windows_updater(
+                    root=root, ps1_path=ps1_path, backend=clean
+                )
+            except Exception as exc:
+                self._finish_op(
+                    op_id,
+                    status="error",
+                    relaunching=False,
+                    error=str(exc),
+                    message="Acceleration update failed",
+                )
+                raise
+            assert close_cb is not None
+            self._schedule_window_close(close_cb)
+            return dict(snapshot)
+
+        worker = threading.Thread(
+            target=self._run_posix_switch,
+            args=(op_id, root, uv_bin, uv_backend, clean),
+            daemon=True,
+        )
+        worker.start()
+        return dict(snapshot)
+
+    def get(self, op_id: str) -> dict[str, typing.Any] | None:
+        """Return latest snapshot for ``op_id`` or ``None``."""
+        with self._lock:
+            snap = self._ops.get(op_id)
+            return dict(snap) if snap is not None else None
+
+    def subscribe(self, op_id: str) -> queue.Queue[dict[str, typing.Any] | None] | None:
+        """Subscribe to SSE progress snapshots for ``op_id``."""
+        q: queue.Queue[dict[str, typing.Any] | None] = queue.Queue()
+        with self._lock:
+            snap = self._ops.get(op_id)
+            if snap is None:
+                return None
+            q.put(dict(snap))
+            if snap["status"] != "running":
+                q.put(None)
+            else:
+                self._subscribers.setdefault(op_id, []).append(q)
+        return q
+
+    def unsubscribe(
+        self,
+        op_id: str,
+        q: queue.Queue[dict[str, typing.Any] | None],
+    ) -> None:
+        """Remove a subscriber queue from ``op_id``."""
+        with self._lock:
+            subs = self._subscribers.get(op_id)
+            if subs and q in subs:
+                subs.remove(q)
+
+    def _finish_op(
+        self,
+        op_id: str,
+        **updates: typing.Any,
+    ) -> None:
+        with self._lock:
+            snap = self._ops[op_id]
+            snap.update(updates)
+            payload = dict(snap)
+            subs = list(self._subscribers.get(op_id, []))
+            self._subscribers[op_id] = []
+        for q in subs:
+            q.put(payload)
+            q.put(None)
+
+    def _launch_windows_updater(
+        self,
+        *,
+        root: pathlib.Path,
+        ps1_path: pathlib.Path,
+        backend: str,
+    ) -> None:
+        sys_root = os.environ.get("SYSTEMROOT") or r"C:\Windows"
+        ps_exe = str(
+            pathlib.Path(sys_root)
+            / "System32"
+            / "WindowsPowerShell"
+            / "v1.0"
+            / "powershell.exe"
+        )
+        mode_flag = "-Gpu" if backend == "cuda" else "-Cpu"
+        cmd = [
+            ps_exe,
+            "-NoProfile",
+            "-WindowStyle",
+            "Hidden",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+            str(ps1_path),
+            "-AppRoot",
+            str(root),
+            mode_flag,
+            "-TorchOnly",
+            "-WaitPid",
+            str(os.getpid()),
+        ]
+        popen_kwargs: dict[str, typing.Any] = {
+            "cwd": str(root),
+            "stdin": subprocess.DEVNULL,
+            "stdout": subprocess.DEVNULL,
+            "stderr": subprocess.DEVNULL,
+            "close_fds": True,
+            **subprocess_utils.windows_no_window_kwargs(),
+        }
+        subprocess.Popen(cmd, **popen_kwargs)
+
+    def _schedule_window_close(self, cb: collections.abc.Callable[[], None]) -> None:
+        timer = threading.Timer(0.35, cb)
+        timer.daemon = True
+        timer.start()
+
+    def _run_posix_switch(
+        self,
+        op_id: str,
+        root: pathlib.Path,
+        uv_bin: pathlib.Path,
+        uv_backend: str,
+        backend_label: str,
+    ) -> None:
+        req_path = root / "app" / "requirements-desktop.txt"
+        cmd = [
+            str(uv_bin),
+            "pip",
+            "install",
+            "--python",
+            sys.executable,
+            "--reinstall-package",
+            "torch",
+            "--reinstall-package",
+            "torchaudio",
+            "--torch-backend",
+            uv_backend,
+            "-r",
+            str(req_path),
+        ]
+        try:
+            proc = subprocess_utils.run_hidden(
+                cmd,
+                cwd=str(root),
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=_UV_REINSTALL_TIMEOUT_SEC,
+                check=False,
+            )
+            if proc.returncode != 0:
+                detail = (proc.stderr or proc.stdout or "").strip().splitlines()
+                tail = detail[-1] if detail else f"exit code {proc.returncode}"
+                raise RuntimeError(f"PyTorch update failed: {tail}")
+            update_portable_stamp_backend(root, uv_backend)
+            self._finish_op(
+                op_id,
+                status="done",
+                progress=1.0,
+                restart_required=True,
+                message=(
+                    "GPU acceleration installed; restart StepCOVNet to apply."
+                    if backend_label == "cuda"
+                    else "CPU runtime installed; restart StepCOVNet to apply."
+                ),
+            )
+        except Exception as exc:  # noqa: BLE001
+            self._finish_op(
+                op_id,
+                status="error",
+                error=str(exc),
+                message="Acceleration update failed",
+            )
+
+
+__all__ = [
+    "TorchBackendManager",
+    "detect_nvidia_gpu",
+    "get_acceleration_capabilities",
+    "is_portable_runtime",
+    "reset_nvidia_gpu_cache",
+    "resolve_portable_uv_bin",
+    "update_portable_stamp_backend",
+]

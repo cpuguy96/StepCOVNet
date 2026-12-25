@@ -1,4 +1,5 @@
 import contextlib
+import ctypes
 import os
 import pathlib
 import sys
@@ -147,6 +148,221 @@ class NativeBridgeAndTitlebarTest(unittest.TestCase):
         ):
             self.assertFalse(desktop_window.apply_windows_dark_titlebar(12345))
 
+    def test_resolve_window_icon_and_win32_app_id_and_wm_seticon(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp) / "portable"
+            res_dir = root / "resources"
+            res_dir.mkdir(parents=True)
+            ico = res_dir / "icon.ico"
+            png = res_dir / "icon.png"
+            ico.write_bytes(b"\x00\x00\x01\x00")
+            png.write_bytes(b"\x89PNG\r\n\x1a\n")
+
+            with (
+                mock.patch.dict(
+                    os.environ,
+                    {desktop_window.presets.APP_ROOT_ENV_VAR: str(root)},
+                    clear=False,
+                ),
+                mock.patch.object(desktop_window.sys, "platform", "win32"),
+            ):
+                self.assertEqual(
+                    desktop_window.resolve_window_icon_path(None), ico.resolve()
+                )
+                self.assertEqual(
+                    desktop_window.resolve_window_icon_path(root), ico.resolve()
+                )
+            with mock.patch.object(desktop_window.sys, "platform", "linux"):
+                self.assertEqual(
+                    desktop_window.resolve_window_icon_path(root), png.resolve()
+                )
+            # Duplicate root + env_root hits seen-dedup branch cleanly.
+            empty_root = pathlib.Path(tmp) / "empty"
+            empty_root.mkdir()
+            with (
+                mock.patch.dict(
+                    os.environ,
+                    {desktop_window.presets.APP_ROOT_ENV_VAR: str(empty_root)},
+                    clear=True,
+                ),
+                mock.patch.object(
+                    desktop_window.presets,
+                    "repo_root",
+                    return_value=empty_root,
+                    autospec=True,
+                ),
+                mock.patch.object(
+                    desktop_window.desktop_api,
+                    "DEFAULT_UI_DIST_DIR",
+                    empty_root / "no_dist",
+                ),
+            ):
+                self.assertIsNone(desktop_window.resolve_window_icon_path(empty_root))
+
+            # AppUserModelID guards + win32 call.
+            with mock.patch.object(desktop_window.sys, "platform", "linux"):
+                self.assertFalse(desktop_window.apply_windows_app_user_model_id())
+            with (
+                mock.patch.object(desktop_window.sys, "platform", "win32"),
+                mock.patch.object(desktop_window.ctypes, "windll", None, create=True),
+            ):
+                self.assertFalse(desktop_window.apply_windows_app_user_model_id())
+                self.assertFalse(desktop_window.apply_windows_app_user_model_id(" "))
+
+            seen_ids: list[str] = []
+            c_set_app_id = ctypes.CFUNCTYPE(ctypes.c_long, ctypes.c_wchar_p)(
+                lambda aid: seen_ids.append(aid) or 0
+            )
+            fake_shell = types.SimpleNamespace(
+                shell32=types.SimpleNamespace(
+                    SetCurrentProcessExplicitAppUserModelID=c_set_app_id
+                )
+            )
+            with (
+                mock.patch.object(desktop_window.sys, "platform", "win32"),
+                mock.patch.object(
+                    desktop_window.ctypes, "windll", fake_shell, create=True
+                ),
+            ):
+                self.assertTrue(desktop_window.apply_windows_app_user_model_id())
+            self.assertEqual(seen_ids, [desktop_window.WINDOWS_APP_USER_MODEL_ID])
+
+            # WM_SETICON + DestroyIcon guards and happy path.
+            with mock.patch.object(desktop_window.sys, "platform", "linux"):
+                self.assertEqual(
+                    desktop_window.apply_windows_window_icon(123, ico), (0, 0)
+                )
+                desktop_window.destroy_windows_icons([1, 2])
+            with mock.patch.object(desktop_window.sys, "platform", "win32"):
+                self.assertEqual(
+                    desktop_window.apply_windows_window_icon(0, ico), (0, 0)
+                )
+                self.assertEqual(
+                    desktop_window.apply_windows_window_icon(123, png), (0, 0)
+                )
+                with mock.patch.object(
+                    desktop_window.ctypes, "windll", None, create=True
+                ):
+                    self.assertEqual(
+                        desktop_window.apply_windows_window_icon(123, ico), (0, 0)
+                    )
+                    desktop_window.destroy_windows_icons([111])
+
+            sent_msgs: list[tuple[int, int, int, int]] = []
+            destroyed: list[int] = []
+            loaded_sizes: list[tuple[int, int]] = []
+            handles_iter = iter([1001, 1002, 0, 0])
+            c_get_metric = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_int)(
+                lambda idx: (
+                    48
+                    if idx in (desktop_window.SM_CXICON, desktop_window.SM_CYICON)
+                    else 16
+                )
+            )
+            c_load_img = ctypes.CFUNCTYPE(
+                ctypes.c_void_p,
+                ctypes.c_void_p,
+                ctypes.c_wchar_p,
+                ctypes.c_uint,
+                ctypes.c_int,
+                ctypes.c_int,
+                ctypes.c_uint,
+            )(
+                lambda _hi, _p, _t, cx, cy, _f: (
+                    loaded_sizes.append((cx, cy)) or next(handles_iter)
+                )
+            )
+            c_send_msg = ctypes.CFUNCTYPE(
+                ctypes.c_ssize_t,
+                ctypes.c_void_p,
+                ctypes.c_uint,
+                ctypes.c_size_t,
+                ctypes.c_ssize_t,
+            )(
+                lambda hwnd, msg, wp, lp: (
+                    sent_msgs.append((int(hwnd), int(msg), int(wp), int(lp))) or 0
+                )
+            )
+            c_destroy_icon = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_void_p)(
+                lambda h: destroyed.append(int(h)) or 1
+            )
+            fake_user32 = types.SimpleNamespace(
+                user32=types.SimpleNamespace(
+                    GetSystemMetrics=c_get_metric,
+                    LoadImageW=c_load_img,
+                    SendMessageW=c_send_msg,
+                    DestroyIcon=c_destroy_icon,
+                )
+            )
+            with (
+                mock.patch.object(desktop_window.sys, "platform", "win32"),
+                mock.patch.object(
+                    desktop_window.ctypes, "windll", fake_user32, create=True
+                ),
+            ):
+                handles = desktop_window.apply_windows_window_icon(999, ico)
+                self.assertEqual(handles, (1001, 1002))
+                # Zero handles skip SendMessageW cleanly.
+                self.assertEqual(
+                    desktop_window.apply_windows_window_icon(999, ico), (0, 0)
+                )
+                desktop_window.destroy_windows_icons([0, *handles])
+            self.assertEqual(loaded_sizes[:2], [(48, 48), (16, 16)])
+            self.assertEqual(
+                sent_msgs,
+                [
+                    (999, desktop_window.WM_SETICON, desktop_window.ICON_BIG, 1001),
+                    (999, desktop_window.WM_SETICON, desktop_window.ICON_SMALL, 1002),
+                ],
+            )
+            self.assertEqual(destroyed, [1001, 1002])
+
+            def _raise_os(*_a: object) -> int:
+                raise OSError("fail")
+
+            # Partial HICON cleanup when SendMessageW raises after LoadImageW succeeds.
+            partial_destroyed: list[int] = []
+            partial_handles = iter([2001, 2002])
+            partial_windll = types.SimpleNamespace(
+                user32=types.SimpleNamespace(
+                    GetSystemMetrics=lambda _idx: 32,
+                    LoadImageW=lambda *_a: next(partial_handles),
+                    SendMessageW=_raise_os,
+                    DestroyIcon=lambda h: partial_destroyed.append(h) or 1,
+                )
+            )
+            with (
+                mock.patch.object(desktop_window.sys, "platform", "win32"),
+                mock.patch.object(
+                    desktop_window.ctypes, "windll", partial_windll, create=True
+                ),
+            ):
+                self.assertEqual(
+                    desktop_window.apply_windows_window_icon(999, ico), (0, 0)
+                )
+            self.assertEqual(partial_destroyed, [2001, 2002])
+
+            err_windll = types.SimpleNamespace(
+                shell32=types.SimpleNamespace(
+                    SetCurrentProcessExplicitAppUserModelID=_raise_os
+                ),
+                user32=types.SimpleNamespace(
+                    GetSystemMetrics=_raise_os,
+                    DestroyIcon=_raise_os,
+                ),
+            )
+            with (
+                mock.patch.object(desktop_window.sys, "platform", "win32"),
+                mock.patch.object(
+                    desktop_window.ctypes, "windll", err_windll, create=True
+                ),
+            ):
+                self.assertFalse(desktop_window.apply_windows_app_user_model_id())
+                self.assertEqual(
+                    desktop_window.apply_windows_window_icon(999, ico), (0, 0)
+                )
+                desktop_window.destroy_windows_icons([1001])
+
     def test_native_bridge_dialogs_fallbacks_and_drop_registration(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             tmp_p = pathlib.Path(tmp)
@@ -258,6 +474,12 @@ class LaunchDesktopStudioTest(unittest.TestCase):
             )
 
             fake_win = _FakeWindow(dialog_return=("/music/picked.mp3",))
+            fake_win.destroyed = False
+            fake_win.destroy = lambda: setattr(fake_win, "destroyed", True)
+            fake_win.native = types.SimpleNamespace(Handle=777)
+            res_ico = tmp_p / "resources" / "icon.ico"
+            res_ico.parent.mkdir(parents=True)
+            res_ico.write_bytes(b"\x00\x00\x01\x00")
             fake_wv = mock.Mock(spec=["create_window", "start", "FileDialog"])
             fake_wv.FileDialog = types.SimpleNamespace(OPEN=10, FOLDER=20, SAVE=30)
             captured_bridge: list[desktop_window.NativeBridge] = []
@@ -274,10 +496,20 @@ class LaunchDesktopStudioTest(unittest.TestCase):
 
             def _run_hooks(*_a, **_kw) -> None:
                 post_window_pick.append(captured_bridge[0].pick_audio_file())
+                # Trigger loaded 3x: initial icons, replaced icons, then (0, 0) no-op.
+                for cb in fake_win.events.loaded.handlers:
+                    cb()
+                for cb in fake_win.events.loaded.handlers:
+                    cb()
                 for cb in fake_win.events.loaded.handlers:
                     cb()
                 for cb in fake_win.events.closing.handlers:
                     cb()
+                # Exercise registered close-window callback while window is live.
+                close_cb = captured_bridge[0]._state.close_window_callback
+                self.assertIsNotNone(close_cb)
+                assert close_cb is not None
+                close_cb()
 
             fake_wv.start.side_effect = _run_hooks
             with (
@@ -285,14 +517,33 @@ class LaunchDesktopStudioTest(unittest.TestCase):
                 mock.patch.dict(
                     os.environ, {"STEPCOVNET_CACHE_DIR": str(tmp_p / "cache")}
                 ),
+                mock.patch.object(
+                    desktop_window,
+                    "apply_windows_window_icon",
+                    side_effect=[(501, 502), (601, 602), (0, 0)],
+                    autospec=True,
+                ) as m_icon,
+                mock.patch.object(
+                    desktop_window,
+                    "destroy_windows_icons",
+                    autospec=True,
+                ) as m_destroy_icons,
             ):
                 rc = desktop_window.launch_desktop_studio(
                     app_root=tmp_p, ui_dist_dir=dist
                 )
             self.assertEqual(rc, 0)
+            self.assertTrue(fake_win.destroyed)
+            self.assertIsNone(captured_bridge[0]._state.close_window_callback)
             self.assertEqual(pre_window_pick, [""])
             self.assertEqual(post_window_pick, ["/music/picked.mp3"])
             fake_wv.create_window.assert_called_once()
+            self.assertIn("icon", fake_wv.start.call_args.kwargs)
+            self.assertEqual(m_icon.call_count, 3)
+            self.assertEqual(
+                m_destroy_icons.call_args_list,
+                [mock.call([501, 502]), mock.call([601, 602])],
+            )
             self.assertTrue(fake_win.evaluated)
             reloaded = desktop_state.load_prefs(tmp_p / "cache")
             self.assertEqual(reloaded.window_width, 1280)
@@ -398,16 +649,43 @@ class LaunchDesktopStudioTest(unittest.TestCase):
             win_bad_hwnd = _FakeWindow()
             win_bad_hwnd.native = types.SimpleNamespace(Handle="not-an-int")
 
+            # Missing native/Handle + no destroy() method -> covers handle=None and close no-op.
+            win_no_native = _FakeWindow()
+
             # Window with no events attribute at all, and window with empty events.
             win_no_events = types.SimpleNamespace()
             win_empty_events = types.SimpleNamespace(events=types.SimpleNamespace())
 
-            windows = [win_int_hwnd, win_bad_hwnd, win_no_events, win_empty_events]
+            windows = [
+                win_int_hwnd,
+                win_bad_hwnd,
+                win_no_native,
+                win_no_events,
+                win_empty_events,
+            ]
             for win in windows:
                 fake_wv = mock.Mock(spec=["create_window", "start"])
-                fake_wv.create_window.return_value = win
+                captured_st: list[desktop_state.DesktopState] = []
 
-                def _run_hooks(*_a, _w: object = win, **_kw) -> None:
+                def _cap_win(
+                    *_a,
+                    _w: object = win,
+                    _st: list[desktop_state.DesktopState] = captured_st,
+                    **kw: object,
+                ) -> object:
+                    _st.append(kw["js_api"]._state)
+                    return _w
+
+                fake_wv.create_window.side_effect = _cap_win
+
+                def _run_hooks(
+                    *_a,
+                    _w: object = win,
+                    _st: list[desktop_state.DesktopState] = captured_st,
+                    **_kw,
+                ) -> None:
+                    if _st and _st[0].close_window_callback is not None:
+                        _st[0].close_window_callback()
                     ev = getattr(_w, "events", None)
                     for slot_name in ("loaded", "closing"):
                         slot = getattr(ev, slot_name, None)
@@ -421,6 +699,12 @@ class LaunchDesktopStudioTest(unittest.TestCase):
                     mock.patch.dict(os.environ, {"STEPCOVNET_CACHE_DIR": str(cache)}),
                     mock.patch.object(
                         desktop_window,
+                        "resolve_window_icon_path",
+                        return_value=None,
+                        autospec=True,
+                    ),
+                    mock.patch.object(
+                        desktop_window,
                         "apply_windows_dark_titlebar",
                         return_value=False,
                         autospec=True,
@@ -432,6 +716,7 @@ class LaunchDesktopStudioTest(unittest.TestCase):
                 self.assertEqual(rc, 0)
                 if win is win_int_hwnd:
                     m_dark.assert_called_once_with(4321)
+                    self.assertNotIn("icon", fake_wv.start.call_args.kwargs)
                 else:
                     m_dark.assert_not_called()
 
@@ -523,6 +808,56 @@ class LaunchDesktopStudioTest(unittest.TestCase):
             self.assertEqual(rc, 0)
             self.assertEqual(tick_event.wait_calls, 2)
             m_open.assert_called_once()
+
+    def test_webview_start_failure_clears_close_cb_and_falls_back_to_browser(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_p = pathlib.Path(tmp)
+            dist = tmp_p / "dist"
+            dist.mkdir()
+            (dist / "index.html").write_text(
+                "<html><head></head></html>", encoding="utf-8"
+            )
+            fake_win = _FakeWindow()
+            fake_wv = mock.Mock(spec=["create_window", "start"])
+            captured_state: list[desktop_state.DesktopState] = []
+
+            def _create_window(*_a, **kw):
+                captured_state.append(kw["js_api"]._state)
+                return fake_win
+
+            fake_wv.create_window.side_effect = _create_window
+            fake_wv.start.side_effect = RuntimeError("webview init failed")
+
+            observed_browser_cb: list[object] = []
+
+            def _open_and_stop(_url: str) -> bool:
+                cb = captured_state[0].close_window_callback
+                observed_browser_cb.append(cb)
+                assert cb is not None
+                cb()
+                return True
+
+            with (
+                _patched_webview_module(fake_wv),
+                mock.patch.object(
+                    desktop_window.webbrowser,
+                    "open",
+                    side_effect=_open_and_stop,
+                    autospec=True,
+                ),
+                mock.patch.dict(
+                    os.environ, {"STEPCOVNET_CACHE_DIR": str(tmp_p / "cache")}
+                ),
+            ):
+                rc = desktop_window.launch_desktop_studio(
+                    app_root=tmp_p, ui_dist_dir=dist
+                )
+            self.assertEqual(rc, 0)
+            self.assertEqual(len(observed_browser_cb), 1)
+            self.assertIsNotNone(observed_browser_cb[0])
+            self.assertIsNone(captured_state[0].close_window_callback)
 
 
 if __name__ == "__main__":

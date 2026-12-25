@@ -44,6 +44,8 @@ export interface HardwareInfo {
   mps_available: boolean;
   torch_version: string;
   force_cpu: boolean;
+  nvidia_gpu_name?: string | null;
+  can_install_cuda?: boolean;
 }
 
 export interface SessionInfo {
@@ -164,6 +166,7 @@ export interface PresetStatus {
   label: string;
   ready: boolean;
   available: boolean;
+  ready_file_count?: number;
   description: string;
   version: string;
   mirror_available: boolean;
@@ -178,6 +181,17 @@ export interface ModelsOverview {
   disk: DiskInfo;
   mirror_url: string | null;
   presets: PresetStatus[];
+}
+
+export interface AccelerationEvent {
+  op_id: string;
+  backend: "cuda" | "cpu" | string;
+  status: "running" | "relaunching" | "done" | "error";
+  relaunching: boolean;
+  restart_required: boolean;
+  progress: number;
+  message: string;
+  error: string | null;
 }
 
 export interface ModelDownloadEvent {

@@ -1,4 +1,5 @@
 import type {
+  AccelerationEvent,
   BootstrapPayload,
   ChartPayload,
   DesktopPrefs,
@@ -256,6 +257,15 @@ export function startModelDownload(
   });
 }
 
+export function startAccelerationSwitch(
+  backend: "cuda" | "cpu",
+): Promise<AccelerationEvent> {
+  return apiRequest<AccelerationEvent>("/api/models/acceleration", {
+    method: "POST",
+    body: { backend },
+  });
+}
+
 export function importModelsFolder(
   folderPath: string,
 ): Promise<{ ok: boolean; imported_files: number; models: ModelsOverview }> {
@@ -354,6 +364,19 @@ export function subscribeDownloadEvents(
   return subscribeSse<ModelDownloadEvent>(
     `/api/models/download/${encodeURIComponent(downloadId)}/events`,
     ["download", "progress", "done", "error", "cancelled"],
+    onEvent,
+    onError,
+  );
+}
+
+export function subscribeAccelerationEvents(
+  opId: string,
+  onEvent: (ev: AccelerationEvent) => void,
+  onError?: () => void,
+): () => void {
+  return subscribeSse<AccelerationEvent>(
+    `/api/models/acceleration/${encodeURIComponent(opId)}/events`,
+    ["acceleration", "done", "error"],
     onEvent,
     onError,
   );

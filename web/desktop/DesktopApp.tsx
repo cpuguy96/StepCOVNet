@@ -26,9 +26,11 @@ import {
   savePrefs,
   saveZipDialogNative,
   setApiToken,
+  startAccelerationSwitch,
   startGenerationJob,
   startModelDownload,
   startQueue,
+  subscribeAccelerationEvents,
   subscribeDownloadEvents,
   subscribeJobEvents,
   subscribeQueueEvents,
@@ -43,6 +45,7 @@ import {
   type WalkthroughStep,
 } from "./components/WalkthroughOverlay";
 import type {
+  AccelerationEvent,
   ActiveView,
   ChartPayload,
   DesktopPrefs,
@@ -81,6 +84,7 @@ export default function DesktopApp() {
   const [activeChart, setActiveChart] = useState<ChartPayload | null>(null);
   const [activeJob, setActiveJob] = useState<JobSnapshot | null>(null);
   const [download, setDownload] = useState<ModelDownloadEvent | null>(null);
+  const [acceleration, setAcceleration] = useState<AccelerationEvent | null>(null);
   const [polishBusy, setPolishBusy] = useState(false);
   const [modelsBusy, setModelsBusy] = useState(false);
 
@@ -91,6 +95,7 @@ export default function DesktopApp() {
   const toastIdRef = useRef(0);
   const jobUnsubRef = useRef<(() => void) | null>(null);
   const dlUnsubRef = useRef<(() => void) | null>(null);
+  const accelUnsubRef = useRef<(() => void) | null>(null);
   const browserFileInputRef = useRef<HTMLInputElement | null>(null);
 
   const pushToast = useCallback(
@@ -136,10 +141,16 @@ export default function DesktopApp() {
             jobUnsubRef.current?.();
             jobUnsubRef.current = null;
             pushToast(ev.error || "Generation failed", "error");
+            void getModelsOverview()
+              .then(setModels)
+              .catch(() => {});
           } else if (ev.status === "cancelled") {
             jobUnsubRef.current?.();
             jobUnsubRef.current = null;
             pushToast("Cancelled", "info");
+            void getModelsOverview()
+              .then(setModels)
+              .catch(() => {});
           }
         },
         () => {
@@ -210,8 +221,18 @@ export default function DesktopApp() {
       unsubQueue();
       jobUnsubRef.current?.();
       dlUnsubRef.current?.();
+      accelUnsubRef.current?.();
     };
   }, [attachJobStream, pushToast]);
+
+  // Refresh model readiness whenever entering Models view
+  useEffect(() => {
+    if (view === "models") {
+      void getModelsOverview()
+        .then(setModels)
+        .catch(() => {});
+    }
+  }, [view]);
 
   const updatePrefs = useCallback(
     (patch: Partial<Omit<DesktopPrefs, "settings">>) => {
@@ -783,6 +804,7 @@ export default function DesktopApp() {
           models={models}
           settings={prefs.settings}
           download={download}
+          acceleration={acceleration}
           busy={modelsBusy}
           onUnload={async () => {
             setModelsBusy(true);
@@ -795,6 +817,62 @@ export default function DesktopApp() {
             }
           }}
           onToggleForceCpu={(next) => updateSettings({ force_cpu: next })}
+          onEnableGpu={async () => {
+            if (modelsBusy) return;
+            setModelsBusy(true);
+            try {
+              accelUnsubRef.current?.();
+              const snap = await startAccelerationSwitch("cuda");
+              setAcceleration(snap);
+              if (snap.relaunching) {
+                pushToast("Opening GPU setup…", "info");
+                return;
+              }
+              let accelTerminal = false;
+              accelUnsubRef.current = subscribeAccelerationEvents(
+                snap.op_id,
+                (ev) => {
+                  setAcceleration(ev);
+                  if (ev.status === "done") {
+                    accelTerminal = true;
+                    accelUnsubRef.current?.();
+                    accelUnsubRef.current = null;
+                    pushToast("GPU ready after restart", "success");
+                  } else if (ev.status === "error") {
+                    accelTerminal = true;
+                    accelUnsubRef.current?.();
+                    accelUnsubRef.current = null;
+                    pushToast(ev.error || "GPU install failed", "error");
+                  }
+                },
+                () => {
+                  if (accelTerminal) return;
+                  accelTerminal = true;
+                  accelUnsubRef.current?.();
+                  accelUnsubRef.current = null;
+                  setAcceleration((cur) =>
+                    cur && (cur.status === "running" || cur.status === "relaunching")
+                      ? {
+                          ...cur,
+                          status: "error",
+                          relaunching: false,
+                          error: "Connection lost during GPU update",
+                          message: "GPU update interrupted",
+                        }
+                      : cur,
+                  );
+                  pushToast("Connection lost during GPU update", "error");
+                },
+              );
+            } catch (err) {
+              pushToast(
+                err instanceof Error ? err.message : "GPU install failed",
+                "error",
+              );
+            } finally {
+              setModelsBusy(false);
+            }
+          }}
           onImportFolder={async () => {
             try {
               const folder = await pickFolderNative("Select Models Folder");
