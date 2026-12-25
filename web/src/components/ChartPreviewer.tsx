@@ -1650,8 +1650,8 @@ export default function ChartPreviewer({
             }}
             className={
               mode === "watch"
-                ? "px-2.5 py-1 rounded-md bg-[#161D2E] text-[#F8FAFC] font-semibold whitespace-nowrap cursor-pointer"
-                : "px-2.5 py-1 rounded-md text-[#94A3B8] hover:text-[#F8FAFC] whitespace-nowrap cursor-pointer"
+                ? "px-2.5 py-1 rounded-md bg-[#2563EB] text-white font-semibold shadow-sm whitespace-nowrap cursor-pointer transition"
+                : "px-2.5 py-1 rounded-md text-[#CBD5E1] hover:text-[#F8FAFC] hover:bg-white/[0.05] whitespace-nowrap cursor-pointer transition"
             }
           >
             Watch
@@ -1690,8 +1690,8 @@ export default function ChartPreviewer({
             }}
             className={
               mode === "play"
-                ? "px-2.5 py-1 rounded-md bg-[#3B82F6] text-white font-semibold whitespace-nowrap cursor-pointer"
-                : "px-2.5 py-1 rounded-md text-[#94A3B8] hover:text-[#F8FAFC] whitespace-nowrap cursor-pointer"
+                ? "px-2.5 py-1 rounded-md bg-[#2563EB] text-white font-semibold shadow-sm whitespace-nowrap cursor-pointer transition"
+                : "px-2.5 py-1 rounded-md text-[#CBD5E1] hover:text-[#F8FAFC] hover:bg-white/[0.05] whitespace-nowrap cursor-pointer transition"
             }
           >
             Play Along
@@ -1700,7 +1700,7 @@ export default function ChartPreviewer({
 
         <div className="flex items-center gap-2 min-w-0">
           {mode === "play" ? (
-            currentTime > 0.25 && (
+            currentTime > 0.25 ? (
               <button
                 type="button"
                 onClick={() => void startFromBeginning()}
@@ -1711,10 +1711,14 @@ export default function ChartPreviewer({
                   R
                 </kbd>
               </button>
+            ) : (
+              <span className="hidden sm:inline text-xs text-[#94A3B8] truncate">
+                Hit arrows as they reach the top
+              </span>
             )
           ) : (
-            <span className="hidden sm:inline text-[11px] text-[#94A3B8] truncate">
-              Switch to Play Along to hit arrows live
+            <span className="hidden sm:inline text-xs text-[#94A3B8] truncate">
+              Auto-preview (select Play Along to play)
             </span>
           )}
         </div>
@@ -1826,24 +1830,28 @@ export default function ChartPreviewer({
             onClick={() => void togglePlayback()}
             aria-label={
               mode === "play" && currentTime <= 0.25
-                ? "Start song"
+                ? "Start Play Along"
                 : "Resume song"
             }
-            className="absolute top-[56%] left-1/2 -translate-x-1/2 -translate-y-1/2 z-10 bg-[#06080C]/92 backdrop-blur-md border border-[#38BDF8]/55 hover:border-[#38BDF8] text-[#F8FAFC] text-xs font-medium px-3.5 py-1.5 rounded-full shadow-lg inline-flex items-center gap-2 cursor-pointer whitespace-nowrap transition"
+            className="absolute top-[54%] left-1/2 -translate-x-1/2 -translate-y-1/2 z-10 bg-[#0A1122]/95 backdrop-blur-md border border-[#38BDF8]/75 hover:border-[#38BDF8] hover:bg-[#111D38]/95 text-[#F8FAFC] text-xs sm:text-[13px] font-semibold px-4 py-2 rounded-full shadow-[0_8px_28px_rgba(37,99,235,0.28)] inline-flex items-center gap-2 cursor-pointer whitespace-nowrap transition"
           >
             <span
-              className="text-[#38BDF8] text-[10px] leading-none"
+              className="text-[#38BDF8] text-[11px] leading-none"
               aria-hidden="true"
             >
               ▶
             </span>
             <span>
-              {mode === "play" && currentTime <= 0.25 ? "Ready" : "Paused"}
+              {mode === "play" && currentTime <= 0.25
+                ? "Start Play Along"
+                : "Paused"}
             </span>
-            <kbd className="hidden sm:inline-block px-1.5 py-0.5 rounded bg-white/10 border border-white/15 text-[10px] sc-mono text-[#CBD5E1] leading-none">
+            <kbd className="hidden sm:inline-block px-1.5 py-0.5 rounded bg-white/12 border border-white/20 text-[10px] sc-mono text-[#E2E8F0] leading-none">
               Space
             </kbd>
-            <span className="sm:hidden text-[#94A3B8]">Tap to play</span>
+            <span className="sm:hidden text-[#CBD5E1] font-normal">
+              Tap to play
+            </span>
           </button>
         )}
 

@@ -59,12 +59,11 @@ const cliSnippet = cliCommands.join("\n");
           </ul>
         </div>
 
-        <div class="shrink-0 flex flex-col items-stretch sm:items-end gap-2.5 md:min-w-[232px]">
+        <div class="shrink-0 flex flex-col gap-2.5 w-full md:w-[272px]">
           <a
             id="desktop-primary-dl"
             href="/api/download/windows"
-            download="StepCOVNet-Portable-windows-x64.zip"
-            class="btn-accent px-6 py-3 rounded-xl text-sm font-semibold inline-flex items-center justify-center gap-2 w-full"
+            class="btn-accent px-5 py-3 rounded-xl text-sm font-semibold inline-flex items-center justify-center gap-2 w-full"
           >
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
@@ -73,23 +72,22 @@ const cliSnippet = cliCommands.join("\n");
             </svg>
             <span id="desktop-primary-label">Download for Windows</span>
           </a>
-          <div class="flex flex-wrap items-center justify-center md:justify-end gap-x-3 gap-y-1 text-xs text-[#94A3B8]">
+          <div class="grid grid-cols-2 gap-2 w-full">
             <a
               id="desktop-alt-1"
               href="/api/download/macos"
-              download="StepCOVNet-Portable-macos-arm64.zip"
-              class="py-1.5 sm:py-0.5 hover:text-[#F8FAFC] underline decoration-white/20 underline-offset-4 hover:decoration-[#38BDF8] transition"
+              class="px-3 py-2 rounded-xl bg-white/[0.04] border border-white/[0.12] hover:bg-white/[0.09] hover:border-[#38BDF8]/55 transition flex flex-col items-center justify-center text-center leading-tight"
             >
-              macOS (Apple Silicon)
+              <span id="desktop-alt-1-name" class="text-[13px] font-semibold text-[#F1F5F9]">macOS</span>
+              <span id="desktop-alt-1-arch" class="text-xs text-[#94A3B8] mt-0.5">Apple Silicon</span>
             </a>
-            <span aria-hidden="true" class="text-white/20">/</span>
             <a
               id="desktop-alt-2"
               href="/api/download/linux"
-              download="StepCOVNet-Portable-linux-x64.zip"
-              class="py-1.5 sm:py-0.5 hover:text-[#F8FAFC] underline decoration-white/20 underline-offset-4 hover:decoration-[#38BDF8] transition"
+              class="px-3 py-2 rounded-xl bg-white/[0.04] border border-white/[0.12] hover:bg-white/[0.09] hover:border-[#38BDF8]/55 transition flex flex-col items-center justify-center text-center leading-tight"
             >
-              Linux (x64)
+              <span id="desktop-alt-2-name" class="text-[13px] font-semibold text-[#F1F5F9]">Linux</span>
+              <span id="desktop-alt-2-arch" class="text-xs text-[#94A3B8] mt-0.5">x64</span>
             </a>
           </div>
         </div>
@@ -212,9 +210,22 @@ const cliSnippet = cliCommands.join("\n");
     const primaryLink = document.getElementById("desktop-primary-dl") as HTMLAnchorElement | null;
     const primaryLabel = document.getElementById("desktop-primary-label");
     const alt1 = document.getElementById("desktop-alt-1") as HTMLAnchorElement | null;
+    const alt1Name = document.getElementById("desktop-alt-1-name");
+    const alt1Arch = document.getElementById("desktop-alt-1-arch");
     const alt2 = document.getElementById("desktop-alt-2") as HTMLAnchorElement | null;
+    const alt2Name = document.getElementById("desktop-alt-2-name");
+    const alt2Arch = document.getElementById("desktop-alt-2-arch");
 
-    if (primaryLink && primaryLabel && alt1 && alt2) {
+    if (
+      primaryLink &&
+      primaryLabel &&
+      alt1 &&
+      alt1Name &&
+      alt1Arch &&
+      alt2 &&
+      alt2Name &&
+      alt2Arch
+    ) {
       const ua = navigator.userAgent || "";
       const isMac = /Macintosh|Mac OS X/i.test(ua) && !/iPhone|iPad|iPod/i.test(ua);
       const isLinux = /Linux/i.test(ua) && !/Android/i.test(ua);
@@ -222,21 +233,21 @@ const cliSnippet = cliCommands.join("\n");
       const targets = {
         windows: {
           href: "/api/download/windows",
-          download: "StepCOVNet-Portable-windows-x64.zip",
           primaryText: "Download for Windows",
-          altText: "Windows (x64)",
+          name: "Windows",
+          arch: "x64",
         },
         macos: {
           href: "/api/download/macos",
-          download: "StepCOVNet-Portable-macos-arm64.zip",
           primaryText: "Download for macOS",
-          altText: "macOS (Apple Silicon)",
+          name: "macOS",
+          arch: "Apple Silicon",
         },
         linux: {
           href: "/api/download/linux",
-          download: "StepCOVNet-Portable-linux-x64.zip",
           primaryText: "Download for Linux",
-          altText: "Linux (x64)",
+          name: "Linux",
+          arch: "x64",
         },
       } as const;
 
@@ -248,16 +259,15 @@ const cliSnippet = cliCommands.join("\n");
 
       const [first, second, third] = order.map((k) => targets[k]);
       primaryLink.href = first.href;
-      primaryLink.download = first.download;
       primaryLabel.textContent = first.primaryText;
 
       alt1.href = second.href;
-      alt1.download = second.download;
-      alt1.textContent = second.altText;
+      alt1Name.textContent = second.name;
+      alt1Arch.textContent = second.arch;
 
       alt2.href = third.href;
-      alt2.download = third.download;
-      alt2.textContent = third.altText;
+      alt2Name.textContent = third.name;
+      alt2Arch.textContent = third.arch;
     }
   </script>
 </BaseLayout>

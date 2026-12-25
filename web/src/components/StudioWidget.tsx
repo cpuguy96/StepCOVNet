@@ -71,10 +71,7 @@ export default function StudioWidget({
 
   const openUploadTab = useCallback(() => {
     setTab("upload");
-    if (!UPLOAD_ENABLED) {
-      showToast("Online song upload is coming soon.");
-    }
-  }, [showToast]);
+  }, []);
 
   useEffect(() => {
     window.addEventListener("stepcovnet:open-upload", openUploadTab);
@@ -106,8 +103,8 @@ export default function StudioWidget({
             onClick={() => setTab("studio")}
             className={
               tab === "studio"
-                ? "px-2.5 sm:px-3 py-2 sm:py-1.5 rounded-lg bg-[#161D2E] text-[#F8FAFC] font-semibold cursor-pointer text-center whitespace-nowrap"
-                : "px-2.5 sm:px-3 py-2 sm:py-1.5 rounded-lg text-[#94A3B8] hover:text-[#F8FAFC] cursor-pointer text-center whitespace-nowrap"
+                ? "px-2.5 sm:px-3 py-2 sm:py-1.5 rounded-lg bg-[#1E293B] border border-white/[0.14] text-[#F8FAFC] font-semibold shadow-sm cursor-pointer text-center whitespace-nowrap transition"
+                : "px-2.5 sm:px-3 py-2 sm:py-1.5 rounded-lg border border-transparent text-[#94A3B8] hover:text-[#F8FAFC] cursor-pointer text-center whitespace-nowrap transition"
             }
           >
             Play Studio
@@ -119,18 +116,18 @@ export default function StudioWidget({
             className={
               !UPLOAD_ENABLED
                 ? tab === "upload"
-                  ? "px-2.5 sm:px-3 py-2 sm:py-1.5 rounded-lg bg-[#161D2E]/70 text-[#CBD5E1] font-medium cursor-pointer text-center inline-flex items-center justify-center gap-1.5 whitespace-nowrap"
-                  : "px-2.5 sm:px-3 py-2 sm:py-1.5 rounded-lg text-[#94A3B8]/85 hover:text-[#CBD5E1] cursor-pointer text-center inline-flex items-center justify-center gap-1.5 whitespace-nowrap"
+                  ? "px-2.5 sm:px-3 py-2 sm:py-1.5 rounded-lg bg-[#1E293B] border border-white/[0.14] text-[#F8FAFC] font-semibold shadow-sm cursor-pointer text-center inline-flex items-center justify-center gap-1.5 whitespace-nowrap transition"
+                  : "px-2.5 sm:px-3 py-2 sm:py-1.5 rounded-lg border border-transparent text-[#94A3B8] hover:text-[#CBD5E1] cursor-pointer text-center inline-flex items-center justify-center gap-1.5 whitespace-nowrap transition"
                 : tab === "upload"
-                  ? "px-2.5 sm:px-3 py-2 sm:py-1.5 rounded-lg bg-[#2563EB] text-white font-semibold cursor-pointer text-center whitespace-nowrap"
-                  : "px-2.5 sm:px-3 py-2 sm:py-1.5 rounded-lg text-[#94A3B8] hover:text-[#F8FAFC] cursor-pointer text-center whitespace-nowrap"
+                  ? "px-2.5 sm:px-3 py-2 sm:py-1.5 rounded-lg bg-[#2563EB] text-white font-semibold cursor-pointer text-center whitespace-nowrap transition"
+                  : "px-2.5 sm:px-3 py-2 sm:py-1.5 rounded-lg border border-transparent text-[#94A3B8] hover:text-[#F8FAFC] cursor-pointer text-center whitespace-nowrap transition"
             }
           >
             <span>
               Upload<span className="hidden sm:inline"> Your Song</span>
             </span>
             {!UPLOAD_ENABLED && (
-              <span className="text-[10px] sc-mono px-1.5 py-0.5 rounded bg-[#1F293B] text-[#94A3B8] leading-none shrink-0">
+              <span className="text-[11px] sc-mono px-1.5 py-0.5 rounded bg-[#38BDF8]/[0.1] border border-[#38BDF8]/25 text-[#7DD3FC] leading-none shrink-0">
                 Soon
               </span>
             )}
@@ -276,6 +273,7 @@ export default function StudioWidget({
         <div className="p-4">
           <LiveGenerator
             disabled={!UPLOAD_ENABLED}
+            onBackToStudio={() => setTab("studio")}
             onGenerated={(res, options) => {
               replaceUploadedTrack(res);
               setPlayMode(options?.startPlay ? "play" : "watch");

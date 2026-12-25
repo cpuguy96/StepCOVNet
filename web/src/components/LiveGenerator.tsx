@@ -20,6 +20,7 @@ export interface LiveGeneratorProps {
     result: GeneratedChartResult,
     options?: { startPlay?: boolean },
   ) => void;
+  onBackToStudio?: () => void;
   onStatusToast?: (msg: string) => void;
 }
 
@@ -114,6 +115,7 @@ function loadTurnstileScript(): Promise<void> {
 export default function LiveGenerator({
   disabled = false,
   onGenerated,
+  onBackToStudio,
   onStatusToast,
 }: LiveGeneratorProps) {
   const [dragActive, setDragActive] = useState(false);
@@ -141,85 +143,57 @@ export default function LiveGenerator({
     };
   }, []);
 
-  const notifyComingSoon = () => {
-    onStatusToast?.(
-      "Online upload is coming soon. Use the free offline app or Google Colab.",
-    );
-  };
-
   if (disabled) {
     return (
-      <div className="space-y-4">
-        <div
-          role="button"
-          tabIndex={0}
-          aria-disabled="true"
-          onClick={notifyComingSoon}
-          onKeyDown={(e) => {
-            if (e.key === "Enter" || e.key === " ") {
-              e.preventDefault();
-              notifyComingSoon();
-            }
-          }}
-          onDragOver={(e) => e.preventDefault()}
-          onDrop={(e) => {
-            e.preventDefault();
-            notifyComingSoon();
-          }}
-          className="rounded-2xl border border-dashed border-white/[0.12] bg-[#06080C]/80 p-6 text-center cursor-not-allowed select-none"
-        >
-          <div className="inline-flex items-center px-2.5 py-0.5 mb-3 rounded-md bg-white/[0.04] border border-white/[0.09] text-xs sc-mono font-medium text-[#CBD5E1]">
-            Coming Soon
-          </div>
-          <div className="w-11 h-11 mx-auto mb-3 rounded-xl bg-white/[0.04] border border-white/[0.09] flex items-center justify-center text-[#94A3B8]">
-            <svg
-              width="20"
-              height="20"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="2"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              aria-hidden="true"
-            >
-              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
-              <polyline points="17 8 12 3 7 8" />
-              <line x1="12" y1="3" x2="12" y2="15" />
-            </svg>
-          </div>
-          <div className="text-sm font-semibold text-[#E2E8F0]">
-            Online song upload is coming soon
-          </div>
-          <div className="text-sm text-[#94A3B8] mt-1">
-            Direct browser generation is not live yet.
-          </div>
-          <span className="mt-4 inline-block px-4 py-2 rounded-xl bg-white/[0.03] border border-white/[0.09] text-[#94A3B8] text-xs font-medium">
-            Choose Audio File
-          </span>
+      <div className="rounded-2xl border border-white/[0.1] bg-[#06080C]/90 px-6 py-8 sm:py-10 text-center space-y-5">
+        <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-[#38BDF8]/[0.1] border border-[#38BDF8]/30 text-xs sc-mono font-medium text-[#7DD3FC]">
+          <span
+            className="w-1.5 h-1.5 rounded-full bg-[#38BDF8]"
+            aria-hidden="true"
+          />
+          <span>Coming Soon</span>
         </div>
 
-        <div className="rounded-xl bg-[#06080C]/90 border border-white/[0.09] p-4 space-y-3">
-          <div className="text-sm font-semibold text-[#F8FAFC]">
-            Chart your own songs right now
-          </div>
-          <div className="flex flex-wrap gap-2 text-xs sm:text-sm">
-            <a
-              href="https://colab.research.google.com/github/cpuguy96/StepCOVNet/blob/master/notebooks/generate_charts_colab.ipynb"
-              target="_blank"
-              rel="noopener noreferrer"
-              className="btn-accent px-3.5 py-2 rounded-lg font-semibold"
-            >
-              Open in Google Colab
-            </a>
-            <a
-              href="/download"
-              className="px-3.5 py-2 rounded-lg bg-white/[0.04] border border-white/[0.1] text-[#E2E8F0] hover:bg-white/[0.08] hover:border-white/20 font-medium transition"
-            >
-              Install CLI
-            </a>
-          </div>
+        <div className="space-y-2 max-w-md mx-auto">
+          <h2 className="sc-display text-xl sm:text-2xl font-bold tracking-[-0.02em] text-[#F8FAFC]">
+            Browser song upload is coming soon
+          </h2>
+          <p className="text-sm text-[#CBD5E1] leading-relaxed">
+            Online audio upload is not live yet. Chart any of your own songs
+            right now with the free offline desktop app, Google Colab, or the
+            CLI.
+          </p>
         </div>
+
+        <div className="flex flex-wrap items-center justify-center gap-2.5 pt-1 text-sm">
+          <a
+            href="/download"
+            className="btn-accent px-4 py-2.5 rounded-xl font-semibold"
+          >
+            Download Desktop App
+          </a>
+          <a
+            href="https://colab.research.google.com/github/cpuguy96/StepCOVNet/blob/master/notebooks/generate_charts_colab.ipynb"
+            target="_blank"
+            rel="noopener noreferrer"
+            className="px-4 py-2.5 rounded-xl bg-white/[0.05] border border-white/[0.14] text-[#F8FAFC] hover:bg-white/[0.1] hover:border-[#38BDF8]/60 font-semibold transition"
+          >
+            Open in Google Colab
+          </a>
+        </div>
+
+        {onBackToStudio && (
+          <div className="pt-4 border-t border-white/[0.07] text-xs text-[#94A3B8]">
+            Want to test chart quality first?{" "}
+            <button
+              type="button"
+              onClick={onBackToStudio}
+              className="text-[#7DD3FC] hover:text-[#F8FAFC] underline decoration-[#38BDF8]/40 underline-offset-4 font-medium cursor-pointer transition"
+            >
+              Play sample tracks
+            </button>
+          </div>
+        )}
       </div>
     );
   }

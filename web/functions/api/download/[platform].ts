@@ -40,11 +40,54 @@ const PLATFORMS = new Map<string, PlatformSpec>([
 
 const SAFE_REPO_RE = /^[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,38})\/(?!\.{1,2}$)[a-zA-Z0-9_.-]{1,100}$/;
 
-function jsonError(
+function escapeHtml(text: string): string {
+  return text
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+function errorResponse(
+  request: Request,
   error: string,
   status: number,
   extraHeaders?: Record<string, string>,
 ): Response {
+  const accept = request.headers.get("Accept") || "";
+  if (request.method === "GET" && accept.includes("text/html")) {
+    const html = `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Download Status | StepCOVNet</title>
+  <style>
+    body{margin:0;min-height:100vh;display:grid;place-items:center;background:#06080c;color:#f8fafc;font-family:system-ui,-apple-system,sans-serif;padding:24px}
+    main{max-width:460px;background:#0e131e;border:1px solid rgba(255,255,255,.12);border-radius:16px;padding:28px;text-align:center}
+    h1{margin:0 0 10px;font-size:20px}
+    p{margin:0 0 20px;color:#cbd5e1;font-size:14px;line-height:1.6}
+    a{display:inline-block;padding:10px 18px;border-radius:10px;background:#1d4ed8;color:#fff;text-decoration:none;font-weight:600;font-size:14px}
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Desktop download unavailable right now</h1>
+    <p>${escapeHtml(error)}</p>
+    <a href="/download">Back to Download</a>
+  </main>
+</body>
+</html>`;
+    return new Response(html, {
+      status,
+      headers: {
+        "Content-Type": "text/html; charset=utf-8",
+        "Cache-Control": "no-store",
+        "X-Content-Type-Options": "nosniff",
+        ...extraHeaders,
+      },
+    });
+  }
   return new Response(JSON.stringify({ error }), {
     status,
     headers: {
@@ -92,7 +135,8 @@ async function handleDownload(
 
   const spec = PLATFORMS.get(rawPlatform);
   if (!spec) {
-    return jsonError(
+    return errorResponse(
+      request,
       "Unknown platform. Supported downloads: windows, macos, linux.",
       404,
     );
@@ -100,7 +144,7 @@ async function handleDownload(
 
   const repo = (env.GITHUB_RELEASE_REPO || DEFAULT_REPO).trim();
   if (!SAFE_REPO_RE.test(repo)) {
-    return jsonError("Release repository is misconfigured.", 500);
+    return errorResponse(request, "Release repository is misconfigured.", 500);
   }
 
   const reqUrl = new URL(request.url);
@@ -144,7 +188,8 @@ async function handleDownload(
       } catch {
         // Ignore stream cancellation error
       }
-      return jsonError(
+      return errorResponse(
+        request,
         "Desktop bundle download is temporarily unavailable. Please try again shortly.",
         502,
       );
@@ -170,7 +215,8 @@ async function handleDownload(
     });
   }
 
-  return jsonError(
+  return errorResponse(
+    request,
     "The latest desktop bundle is currently building. Please retry in a few minutes, or use Google Colab or the CLI.",
     503,
     { "Retry-After": "120" },
@@ -180,5 +226,5 @@ async function handleDownload(
 export const onRequestGet: PagesFunction<DownloadEnv> = handleDownload;
 export const onRequestHead: PagesFunction<DownloadEnv> = handleDownload;
 
-export const onRequest: PagesFunction<DownloadEnv> = async () =>
-  jsonError("Method not allowed.", 405, { Allow: "GET, HEAD" });
+export const onRequest: PagesFunction<DownloadEnv> = async ({ request }) =>
+  errorResponse(request, "Method not allowed.", 405, { Allow: "GET, HEAD" });

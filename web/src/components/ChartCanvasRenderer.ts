@@ -568,8 +568,16 @@ export function drawChartCanvas({
         ? "rgba(56, 189, 248, 0.35)"
         : activeGlow
           ? "rgba(248,250,252,0.2)"
-          : null,
-      pressed ? "#38BDF8" : activeGlow ? "#F8FAFC" : "#475569",
+          : mode === "play"
+            ? "rgba(148, 163, 184, 0.12)"
+            : null,
+      pressed
+        ? "#38BDF8"
+        : activeGlow
+          ? "#F8FAFC"
+          : mode === "play"
+            ? "#64748B"
+            : "#475569",
       0.95,
     );
 
@@ -604,21 +612,24 @@ export function drawChartCanvas({
     );
     drawPlayHud(ctx, gameState, W, H, startX, laneW, receptorY, nowMs, isDesktop);
 
-    // Crisp bottom-of-lane keycaps on desktop Play Along (paired under each arrow column; softens while playing, lights up on press)
+    // Crisp bottom-of-lane keycaps on desktop Play Along (paired arrow + letter under each lane; softens while playing, lights up on press)
     if (isDesktop) {
-      const capW = 24;
-      const capH = 20;
+      const showPairedKeys = laneW >= 54;
+      const capW = showPairedKeys ? Math.min(laneW - 12, 50) : 24;
+      const capH = 22;
       const cy = H - 20;
+      const pairedLabels = ["← D", "↓ F", "↑ J", "→ K"] as const;
+      const shortLabels = ["D", "F", "J", "K"] as const;
       for (let c = 0; c < 4; c++) {
         const cx = startX + (c + 0.5) * laneW;
         const pressed = Boolean(gameState.pressedLanes[c]);
-        const keyChar = c === 0 ? "D" : c === 1 ? "F" : c === 2 ? "J" : "K";
+        const keyLabel = showPairedKeys ? pairedLabels[c] : shortLabels[c];
         ctx.save();
-        ctx.globalAlpha = pressed ? 1 : isPlaying ? 0.58 : 0.92;
+        ctx.globalAlpha = pressed ? 1 : isPlaying ? 0.62 : 0.96;
         ctx.fillStyle = pressed
           ? "rgba(56, 189, 248, 0.24)"
-          : "rgba(11, 15, 24, 0.88)";
-        ctx.strokeStyle = pressed ? "#38BDF8" : "rgba(148, 163, 184, 0.34)";
+          : "rgba(11, 15, 24, 0.92)";
+        ctx.strokeStyle = pressed ? "#38BDF8" : "rgba(148, 163, 184, 0.42)";
         ctx.lineWidth = 1;
         ctx.beginPath();
         if (typeof ctx.roundRect === "function") {
@@ -629,11 +640,11 @@ export function drawChartCanvas({
         ctx.fill();
         ctx.stroke();
 
-        ctx.font = "700 11px monospace";
+        ctx.font = "700 11px ui-monospace, SFMono-Regular, Menlo, monospace";
         ctx.textAlign = "center";
         ctx.textBaseline = "middle";
-        ctx.fillStyle = pressed ? "#F8FAFC" : "#CBD5E1";
-        ctx.fillText(keyChar, cx, cy + 0.5);
+        ctx.fillStyle = pressed ? "#F8FAFC" : "#E2E8F0";
+        ctx.fillText(keyLabel, cx, cy + 0.5);
         ctx.restore();
       }
     }

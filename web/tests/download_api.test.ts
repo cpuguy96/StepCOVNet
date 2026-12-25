@@ -127,5 +127,21 @@ describe("Direct latest-release desktop download endpoint (/api/download/[platfo
     const res = await onRequestGet(makeCtx("windows"));
     expect(res.status).toBe(503);
     expect(res.headers.get("Retry-After")).toBe("120");
+    expect(res.headers.get("Content-Type")).toContain("application/json");
+
+    // Browser navigation receives a readable HTML status page instead of raw JSON
+    const htmlCtx = {
+      request: new Request("https://stepcov.net/api/download/windows", {
+        method: "GET",
+        headers: { Accept: "text/html,application/xhtml+xml" },
+      }),
+      env: {},
+      params: { platform: "windows" },
+    } as unknown as Parameters<typeof onRequestGet>[0];
+    const htmlRes = await onRequestGet(htmlCtx);
+    expect(htmlRes.status).toBe(503);
+    expect(htmlRes.headers.get("Content-Type")).toContain("text/html");
+    const html = await htmlRes.text();
+    expect(html).toContain('href="/download"');
   });
 });
