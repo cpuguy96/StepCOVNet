@@ -1,0 +1,345 @@
+from __future__ import annotations
+
+import io
+import os
+import pathlib
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest import mock
+
+from tools import release_notes
+
+
+def _git(cwd: pathlib.Path, *args: str) -> str:
+    env = dict(os.environ)
+    env.setdefault("GIT_AUTHOR_NAME", "Test User")
+    env.setdefault("GIT_AUTHOR_EMAIL", "test@example.com")
+    env.setdefault("GIT_COMMITTER_NAME", "Test User")
+    env.setdefault("GIT_COMMITTER_EMAIL", "test@example.com")
+    res = subprocess.run(
+        ["git", *args],
+        cwd=cwd,
+        capture_output=True,
+        text=True,
+        env=env,
+        check=True,
+    )
+    return res.stdout.strip()
+
+
+def _commit(repo: pathlib.Path, filename: str, content: str, message: str) -> str:
+    (repo / filename).write_text(content, encoding="utf-8")
+    _git(repo, "add", filename)
+    _git(repo, "commit", "-m", message)
+    return _git(repo, "rev-parse", "HEAD")
+
+
+class ParseConventionalCommitTest(unittest.TestCase):
+    def test_parses_all_categories_scopes_breaking_and_casing(self) -> None:
+        self.assertEqual(
+            release_notes.parse_conventional_commit(
+                "feat(desktop): add portable uv launcher"
+            ),
+            ("feat", "desktop", "Add portable uv launcher"),
+        )
+        self.assertEqual(
+            release_notes.parse_conventional_commit("fix(web)!: drop legacy endpoint"),
+            ("breaking", "web", "Drop legacy endpoint"),
+        )
+        self.assertEqual(
+            release_notes.parse_conventional_commit("perf: speed up onset inference"),
+            ("perf", "", "Speed up onset inference"),
+        )
+        self.assertEqual(
+            release_notes.parse_conventional_commit("fix: handle empty path"),
+            ("fix", "", "Handle empty path"),
+        )
+        self.assertEqual(
+            release_notes.parse_conventional_commit("docs(readme): uv bootstrap guide"),
+            ("docs", "readme", "uv bootstrap guide"),
+        )
+        self.assertEqual(
+            release_notes.parse_conventional_commit(
+                "ci(desktop): schedule nightly cron"
+            ),
+            ("maintenance", "desktop", "Schedule nightly cron"),
+        )
+        self.assertEqual(
+            release_notes.parse_conventional_commit(
+                "misc: unknown conventional prefix"
+            ),
+            ("other", "", "Unknown conventional prefix"),
+        )
+        self.assertEqual(
+            release_notes.parse_conventional_commit("Plain non-conventional subject"),
+            ("other", "", "Plain non-conventional subject"),
+        )
+        self.assertEqual(
+            release_notes.parse_conventional_commit("   "),
+            ("other", "", ""),
+        )
+
+
+class CollectCommitsAndAssetsTest(unittest.TestCase):
+    def test_collect_commits_for_release_initial_delta_nightly_and_rebuild(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = pathlib.Path(tmp) / "repo"
+            repo.mkdir()
+            _git(repo, "init", "-b", "master")
+            c1 = _commit(repo, "a.txt", "1", "feat(desktop): add portable bundle")
+            c2 = _commit(repo, "b.txt", "2", "fix(web): repair download link")
+
+            # Initial latest release (no prior tag) uses fallback recent history.
+            commits_init, base_init, summary_init = (
+                release_notes.collect_commits_for_release(
+                    repo, channel="latest", target_sha=c2, max_fallback_commits=10
+                )
+            )
+            self.assertIsNone(base_init)
+            self.assertEqual([c.sha for c in commits_init], [c2, c1])
+            self.assertIn(c2[:7], summary_init)
+
+            # Tag latest at c1 -> latest delta at c2 covers only c2.
+            _git(repo, "tag", "latest", c1)
+            commits_delta, base_delta, summary_delta = (
+                release_notes.collect_commits_for_release(
+                    repo, channel="latest", target_sha=c2
+                )
+            )
+            self.assertEqual(base_delta, c1)
+            self.assertEqual([c.sha for c in commits_delta], [c2])
+            self.assertIn("previous `latest`", summary_delta)
+
+            # Nightly with no nightly tag yet falls back to diff ahead of latest.
+            commits_n_vs_l, base_n_vs_l, summary_n_vs_l = (
+                release_notes.collect_commits_for_release(
+                    repo, channel="nightly", target_sha=c2
+                )
+            )
+            self.assertEqual(base_n_vs_l, c1)
+            self.assertEqual([c.sha for c in commits_n_vs_l], [c2])
+            self.assertIn("ahead of stable `latest`", summary_n_vs_l)
+
+            # Tag nightly at c2 -> re-running nightly on same SHA reports rebuild.
+            _git(repo, "tag", "nightly", c2)
+            commits_same, base_same, summary_same = (
+                release_notes.collect_commits_for_release(
+                    repo, channel="nightly", target_sha=c2
+                )
+            )
+            self.assertEqual(commits_same, [])
+            self.assertIsNone(base_same)
+            self.assertIn("no new commits", summary_same)
+
+            # New commit c3 -> nightly delta against previous nightly tag c2.
+            c3 = _commit(repo, "c.txt", "3", "ci(desktop): run nightly daily")
+            commits_n_delta, base_n_delta, summary_n_delta = (
+                release_notes.collect_commits_for_release(
+                    repo, channel="nightly", target_sha=c3
+                )
+            )
+            self.assertEqual(base_n_delta, c2)
+            self.assertEqual([c.sha for c in commits_n_delta], [c3])
+            self.assertIn("previous `nightly`", summary_n_delta)
+
+            # Non-ancestor tag (e.g. force-reset/orphan branch) falls back cleanly.
+            _git(repo, "checkout", "--orphan", "other-root")
+            _git(repo, "rm", "-rf", ".")
+            c_orphan = _commit(repo, "o.txt", "x", "chore: orphan commit")
+            commits_orph, base_orph, _ = release_notes.collect_commits_for_release(
+                repo, channel="nightly", target_sha=c_orphan
+            )
+            self.assertIsNone(base_orph)
+            self.assertEqual([c.sha for c in commits_orph], [c_orphan])
+
+            # Non-git directory returns empty commits gracefully without crashing.
+            non_git = pathlib.Path(tmp) / "not_a_repo"
+            non_git.mkdir()
+            commits_err, base_err, _ = release_notes.collect_commits_for_release(
+                non_git, channel="latest", target_sha="deadbeef"
+            )
+            self.assertEqual(commits_err, [])
+            self.assertIsNone(base_err)
+
+    def test_read_git_log_ignores_malformed_lines(self) -> None:
+        fake_proc = subprocess.CompletedProcess(
+            args=["git"],
+            returncode=0,
+            stdout="malformed-line\n\x1f\x1fmissing-sha\nabcdef1234567\x1fabcdef1\x1ffix: ok\n",
+            stderr="",
+        )
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            mock.patch.object(
+                release_notes.subprocess, "run", return_value=fake_proc, autospec=True
+            ),
+        ):
+            entries = release_notes._read_git_log(pathlib.Path(tmp), ["HEAD"])
+        self.assertEqual(len(entries), 1)
+        self.assertEqual(entries[0].subject, "fix: ok")
+
+    def test_collect_release_assets_reads_zips_and_optional_sha256(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            assets_dir = pathlib.Path(tmp)
+            win_zip = assets_dir / "StepCOVNet-Portable-windows-x64.zip"
+            win_zip.write_bytes(b"zip-win")
+            win_zip.with_suffix(".zip.sha256").write_text(
+                "ABCDEF0123456789  StepCOVNet-Portable-windows-x64.zip\n",
+                encoding="utf-8",
+            )
+            mac_zip = assets_dir / "StepCOVNet-Portable-macos-arm64.zip"
+            mac_zip.write_bytes(b"zip-mac")
+            mac_zip.with_suffix(".zip.sha256").write_text("   \n", encoding="utf-8")
+            lin_zip = assets_dir / "StepCOVNet-Portable-linux-x64.zip"
+            lin_zip.write_bytes(b"zip-lin")
+            # Intentionally omit linux .sha256 and omit all nightly zips.
+
+            latest_assets = release_notes.collect_release_assets(
+                assets_dir, channel="latest"
+            )
+            self.assertEqual(len(latest_assets), 3)
+            self.assertEqual(latest_assets[0].sha256, "abcdef0123456789")
+            self.assertEqual(latest_assets[1].sha256, "")
+            self.assertEqual(latest_assets[2].sha256, "")
+
+            self.assertEqual(
+                release_notes.collect_release_assets(assets_dir, channel="nightly"), []
+            )
+
+
+class RenderAndCliTest(unittest.TestCase):
+    def test_render_latest_and_nightly_with_truncation_and_compare_link(self) -> None:
+        assets = [
+            release_notes.AssetEntry(
+                platform_label="Windows (x64)",
+                filename="StepCOVNet-Portable-windows-x64.zip",
+                size_bytes=26 * 1024 * 1024,
+                sha256="a" * 64,
+            ),
+            release_notes.AssetEntry(
+                platform_label="Linux (x64)",
+                filename="StepCOVNet-Portable-linux-x64.zip",
+                size_bytes=25 * 1024 * 1024,
+                sha256="",
+            ),
+        ]
+        commits = [
+            release_notes.CommitEntry(
+                "1" * 40, "1111111", "feat(desktop): add launcher"
+            ),
+            release_notes.CommitEntry("2" * 40, "2222222", "fix: prevent crash"),
+            release_notes.CommitEntry("3" * 40, "3333333", "ci: tighten checks"),
+        ]
+        md_latest = release_notes.render_release_notes(
+            channel="latest",
+            version="2.1.0",
+            target_sha="1" * 40,
+            target_branch="master",
+            repo="cpuguy96/StepCOVNet",
+            assets=assets,
+            commits=commits,
+            compare_base_sha="0" * 40,
+            range_summary="Changes since previous `latest` (`0000000`).",
+            max_listed_commits=2,
+        )
+        self.assertIn("## StepCOVNet Portable `2.1.0`", md_latest)
+        self.assertIn("### Downloads", md_latest)
+        self.assertIn("26.00 MiB", md_latest)
+        self.assertIn("`aaaaaaaaaaaa…`", md_latest)
+        self.assertIn("| — |", md_latest)
+        self.assertIn("#### Features", md_latest)
+        self.assertIn("- **desktop:** Add launcher", md_latest)
+        self.assertIn("#### Bug Fixes", md_latest)
+        self.assertIn("- Prevent crash", md_latest)
+        self.assertIn("1 additional commit(s)", md_latest)
+        self.assertIn("**Full Changelog:**", md_latest)
+
+        md_nightly = release_notes.render_release_notes(
+            channel="nightly",
+            version="2.1.0",
+            target_sha="1" * 40,
+            target_branch="master",
+            repo="cpuguy96/StepCOVNet",
+            assets=[],
+            commits=[],
+            compare_base_sha=None,
+            range_summary="Rebuilt assets.",
+        )
+        self.assertIn("## StepCOVNet Nightly (`2.1.0` · `1111111`)", md_nightly)
+        self.assertNotIn("### Downloads", md_nightly)
+        self.assertNotIn("**Full Changelog:**", md_nightly)
+
+    def test_main_cli_writes_file_and_stdout_and_module_entrypoint(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_p = pathlib.Path(tmp)
+            repo = tmp_p / "repo"
+            repo.mkdir()
+            _git(repo, "init", "-b", "master")
+            sha = _commit(repo, "a.txt", "1", "feat(desktop): add portable bundle")
+            assets_dir = tmp_p / "assets"
+            assets_dir.mkdir()
+            (assets_dir / "StepCOVNet-Portable-linux-x64.zip").write_bytes(b"zip")
+            out_md = tmp_p / "out" / "notes.md"
+
+            rc = release_notes.main(
+                [
+                    "--channel",
+                    "latest",
+                    "--version",
+                    "2.1.0",
+                    "--target-sha",
+                    sha,
+                    "--repo-root",
+                    str(repo),
+                    "--assets-dir",
+                    str(assets_dir),
+                    "--output",
+                    str(out_md),
+                ]
+            )
+            self.assertEqual(rc, 0)
+            written = out_md.read_text(encoding="utf-8")
+            self.assertIn("StepCOVNet Portable `2.1.0`", written)
+            self.assertIn("StepCOVNet-Portable-linux-x64.zip", written)
+
+            stdout = io.StringIO()
+            with mock.patch("sys.stdout", stdout):
+                rc2 = release_notes.main(
+                    [
+                        "--channel",
+                        "nightly",
+                        "--version",
+                        "2.1.0",
+                        "--target-sha",
+                        sha,
+                        "--repo-root",
+                        str(repo),
+                    ]
+                )
+            self.assertEqual(rc2, 0)
+            self.assertIn("StepCOVNet Nightly", stdout.getvalue())
+
+            proc = subprocess.run(
+                [
+                    sys.executable,
+                    "-m",
+                    "tools.release_notes",
+                    "--channel",
+                    "latest",
+                    "--version",
+                    "2.1.0",
+                    "--target-sha",
+                    sha,
+                    "--repo-root",
+                    str(repo),
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertIn("Summary of Changes", proc.stdout)
