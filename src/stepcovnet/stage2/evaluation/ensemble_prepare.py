@@ -70,6 +70,80 @@ class EnsembleBatchPrep:
     compile_step_inductor: bool = False
 
 
+def resolve_batch_bucket_size(batch_size: int) -> int:
+    """Return the static CUDA Graph batch bucket size for ``batch_size``."""
+    b = max(1, int(batch_size))
+    if b <= 16:
+        return 16
+    if b <= 24:
+        return 24
+    if b <= 32:
+        return 32
+    return ((b + 15) // 16) * 16
+
+
+def plan_bucket_aligned_chunks(
+    lengths: Sequence[int],
+    max_chunk_size: int,
+    *,
+    chunk_overhead: int = 32,
+) -> list[tuple[int, int]]:
+    """Partition contiguous chart lengths into bucket-aligned ``(start, end)`` chunks.
+
+    Minimizes total padded step-rows ``sum((max_len + chunk_overhead) * bucket(size))``
+    under :func:`resolve_batch_bucket_size` (with fewer chunks breaking ties),
+    eliminating half-empty tail buckets such as ``32 + 8`` in favor of ``24 + 16``.
+
+    Args:
+        lengths: Step counts for each chart in chunking order.
+        max_chunk_size: Maximum charts allowed in one chunk.
+        chunk_overhead: Per-chunk fixed launch/sync overhead in step-row units.
+
+    Returns:
+        Contiguous half-open ``(start, end)`` index ranges covering ``lengths``.
+    """
+    n = len(lengths)
+    if n == 0:
+        return []
+    eff_max = max(1, int(max_chunk_size))
+    if n <= min(16, eff_max):
+        return [(0, n)]
+    overhead = max(0, int(chunk_overhead))
+    lens = [max(0, int(v)) for v in lengths]
+
+    # dp[i] = (min_cost, min_chunks, prev_start) for prefix lengths[:i].
+    # Autoregressive GPU decoding is weight-bandwidth + launch-bound at B <= 32,
+    # so per-step wall time scales roughly as (32 + batch_bucket) rather than
+    # linearly in batch_bucket (preventing over-splitting into extra serial passes).
+    inf_state = (10**18, n + 1, 0)
+    dp: list[tuple[int, int, int]] = [inf_state] * (n + 1)
+    dp[0] = (0, 0, 0)
+    for end in range(1, n + 1):
+        max_len = 0
+        best = inf_state
+        lo = max(0, end - eff_max)
+        for start in range(end - 1, lo - 1, -1):
+            cur_len = lens[start]
+            if cur_len > max_len:
+                max_len = cur_len
+            prev_cost, prev_cnt, _ = dp[start]
+            bucket = resolve_batch_bucket_size(end - start)
+            cand_cost = prev_cost + (max_len + overhead) * (32 + bucket)
+            cand_cnt = prev_cnt + 1
+            if cand_cost < best[0] or (cand_cost == best[0] and cand_cnt < best[1]):
+                best = (cand_cost, cand_cnt, start)
+        dp[end] = best
+
+    ranges: list[tuple[int, int]] = []
+    pos = n
+    while pos > 0:
+        prev = dp[pos][2]
+        ranges.append((prev, pos))
+        pos = prev
+    ranges.reverse()
+    return ranges
+
+
 def resolve_warm_bucket_dims(
     loaded_models: Sequence[tuple[nn.Module, config.SelectionExperimentConfig]],
     *,
@@ -81,11 +155,7 @@ def resolve_warm_bucket_dims(
     weight_int8: bool = False,
 ) -> tuple[int, int]:
     """Resolve static ``(batch_bucket, bucket_len)`` reusing warm CUDA Graph buckets."""
-    batch_bucket = (
-        16
-        if b_raw <= 16
-        else (24 if b_raw <= 24 else (32 if b_raw <= 32 else ((b_raw + 15) // 16) * 16))
-    )
+    batch_bucket = resolve_batch_bucket_size(b_raw)
     bucket_len = 1024 if max_n <= 1024 else ((max_n + 511) // 512) * 512
     if not (compile_step and device.type == "cuda"):
         return batch_bucket, bucket_len

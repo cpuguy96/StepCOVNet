@@ -14,7 +14,7 @@ import torch
 from stepcovnet import beat_tracking
 from stepcovnet.generator import presets, selection_audio
 from stepcovnet.stage1 import inference as stage1_inference
-from stepcovnet.stage2 import kind_planner
+from stepcovnet.stage2 import kind_planner, kind_planner_batch
 from stepcovnet.stage2 import kind_planner_features as kp_feat
 from stepcovnet.stage2.evaluation import sampling
 
@@ -213,21 +213,56 @@ def predict_pack_stage2a_priors_and_posteriors(
     post_by_diff: dict[str, np.ndarray] = {}
     probs_by_diff: dict[str, np.ndarray] = {}
     with torch.inference_mode():
-        for diff_name, onsets, meter, target_density in chart_specs:
-            p_hs, p_he, p_jmp, posteriors = (
-                kind_planner.predict_chart_kind_priors_and_posteriors(
-                    resolved,
+        pred_fn = kind_planner.predict_chart_kind_priors_and_posteriors
+        use_batched = (
+            len(chart_specs) > 1
+            and getattr(pred_fn, "__module__", "") == kind_planner.__name__
+        )
+        if use_batched:
+            batch_items = [
+                kind_planner_batch.KindPlannerChartInput(
                     times_sec=onsets,
                     beat_grid=beat_grid,
                     audio_path=audio_path,
                     difficulty=str(diff_name).strip().lower(),
                     meter=int(meter),
                     target_density=float(target_density),
-                    device=dev,
                     stems48=eff_stems48,
                     song_muq=song_muq,
                 )
+                for diff_name, onsets, meter, target_density in chart_specs
+            ]
+            raw_preds = (
+                kind_planner_batch.predict_charts_kind_priors_and_posteriors_batched(
+                    resolved, batch_items, device=dev
+                )
             )
+            spec_preds = list(zip(chart_specs, raw_preds, strict=True))
+        else:
+            spec_preds = [
+                (
+                    spec,
+                    pred_fn(
+                        resolved,
+                        times_sec=spec[1],
+                        beat_grid=beat_grid,
+                        audio_path=audio_path,
+                        difficulty=str(spec[0]).strip().lower(),
+                        meter=int(spec[2]),
+                        target_density=float(spec[3]),
+                        device=dev,
+                        stems48=eff_stems48,
+                        song_muq=song_muq,
+                    ),
+                )
+                for spec in chart_specs
+            ]
+        for (diff_name, _onsets, _meter, _td), (
+            p_hs,
+            p_he,
+            p_jmp,
+            posteriors,
+        ) in spec_preds:
             hs_by_diff[diff_name] = p_hs
             he_by_diff[diff_name] = p_he
             jp_by_diff[diff_name] = p_jmp

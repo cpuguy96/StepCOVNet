@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import collections.abc
+import contextlib
 import math
 from typing import Any
 
 import numpy as np
 
 from stepcovnet import beat_tracking
+from stepcovnet.core import disk_cache
 from stepcovnet.generator import (
     arrow_models,
     kind_planner_runtime,
@@ -238,6 +240,8 @@ def decode_best_of_n_notes_for_charts(
     selection_extreme_twist_penalty: float = kind_planner_runtime.DEFAULT_EXTREME_TWIST_PENALTY,
     stems48_44k: np.ndarray | None = None,
     disallow_sibling_stems48: bool = False,
+    use_mert_cache: bool = True,
+    compile_step_inductor: bool = False,
     seed: int = 42,
 ) -> list[list[tuple[str, str]]]:
     """Decode one or more charts via Stage-B Best-of-N musicality reranking."""
@@ -258,7 +262,16 @@ def decode_best_of_n_notes_for_charts(
         stems_kw["stems48_44k_list"] = [stems48_44k] * n_charts
     if disallow_sibling_stems48:
         stems_kw["disallow_sibling_stems48_list"] = [True] * n_charts
-    with scoring.musicality_audio_cache_scope():
+    has_outer_audio_cache = scoring.get_active_musicality_audio_cache() is not None
+    audio_cache_dir = (
+        disk_cache.resolve_xdg_cache_dir("stepcovnet") if use_mert_cache else None
+    )
+    audio_cache_ctx = (
+        contextlib.nullcontext()
+        if has_outer_audio_cache
+        else scoring.musicality_audio_cache_scope(cache_dir=audio_cache_dir)
+    )
+    with audio_cache_ctx:
         decoded = musicality_rerank.decode_pack_with_best_of_n(
             chart_specs,
             verifier_config=cfg,
@@ -303,6 +316,7 @@ def decode_best_of_n_notes_for_charts(
             selection_motif_alpha=selection_motif_alpha,
             selection_precision=selection_precision,
             compile_selection_step=compile_selection_step,
+            compile_step_inductor=bool(compile_step_inductor),
             selection_hold_lookahead=selection_hold_lookahead,
             selection_mbr_beam=selection_mbr_beam,
             selection_mbr_mode=selection_mbr_mode,

@@ -611,3 +611,127 @@ def test_generate_output_data_best_of_n_single_and_pack_unmocked(
         seed=42,
     )
     assert len(no_stems_rows) == 1
+
+
+def test_best_of_n_bridge_xdg_musicality_cache_and_inductor_forwarding(
+    tmp_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Unmocked XDG musicality_audio disk cache persists .npz, respects use_mert_cache/outer scope, and forwards inductor."""
+    from stepcovnet.e2e_eval import scoring
+
+    xdg_dir = tmp_path / "xdg_cache"
+    monkeypatch.setenv("XDG_CACHE_HOME", str(xdg_dir))
+
+    mdl, exp = _build_tiny_itgpt_model()
+    wrap = arrow_models.SelectionArrowModelWrapper(model=mdl, experiment=exp)
+    pre_solo = selection_audio.PreloadedSelectionAudio(
+        sel_pair=(mdl, exp), sel_ens=None, song_audio=None, song_audio_map=None
+    )
+    grid = beat_tracking.BeatGrid(
+        beat_times=np.arange(0.0, 8.0, 0.5, dtype=np.float64),
+        downbeat_times=np.array([0.0, 2.0, 4.0, 6.0], dtype=np.float64),
+        bpm=120.0,
+        tracker="oracle",
+    )
+    wav_path = tmp_path / "cache_test.wav"
+    sr = 22050
+    t_sig = np.arange(sr * 3, dtype=np.float32) / float(sr)
+    pcm = (0.3 * np.sin(2.0 * np.pi * 440.0 * t_sig) * 32767.0).astype("<i2")
+    with wave.open(str(wav_path), "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(sr)
+        wf.writeframes(pcm.tobytes())
+    onsets = np.arange(8, dtype=np.float64) * 0.25 + 0.5
+
+    def _call_bridge(
+        *, use_mert_cache: bool = True, compile_step_inductor: bool = False
+    ) -> list[list[tuple[str, str]]]:
+        return best_of_n_bridge.decode_best_of_n_notes_for_charts(
+            [(onsets, "Challenge", 10, 2.0)],
+            best_of_n=2,
+            arrow_model=wrap,
+            preloaded=pre_solo,
+            audio_path=str(wav_path),
+            bpm=120,
+            beat_grid=grid,
+            s1_hold_start_probs=[None],
+            s1_hold_end_probs=[None],
+            s1_jump_probs=[None],
+            s1_slot_probs=[None],
+            stage2a_posteriors=None,
+            selection_greedy=False,
+            selection_temperature=1.0,
+            selection_top_p=0.95,
+            selection_kind_preserving_top_p=True,
+            selection_hold_bias=0.0,
+            selection_rep_penalty=1.07,
+            selection_rate_control=True,
+            selection_crossover_penalty=0.0,
+            selection_crossover_deadband=0.0,
+            selection_doublestep_penalty=3.0,
+            selection_s1_hold_prior_alpha=0.0,
+            selection_s1_hold_prior_center=0.5,
+            selection_s1_hold_prior_per_diff=False,
+            selection_s1_hold_prior_jump_guard="none",
+            s1_hold_end_alpha=0.0,
+            s1_hold_end_center=0.85,
+            selection_s1_jump_prior_alpha=0.0,
+            selection_s1_jump_prior_center=0.25,
+            selection_s1_slot_prob_gate=0.0,
+            selection_s1_slot_prob_gate_width=0.15,
+            selection_rate_control_bands="v4",
+            selection_s1_hold_rate_control=0.0,
+            selection_s1_hold_rc_gate=0.0,
+            selection_note_kind_temperature=1.0,
+            selection_precision=None,
+            compile_selection_step=False,
+            compile_step_inductor=compile_step_inductor,
+            use_mert_cache=use_mert_cache,
+            selection_hold_lookahead=0,
+            selection_mbr_beam=4,
+            selection_mbr_mode="mbr",
+            selection_hold_lookahead_margin=0.0,
+            selection_hold_lookahead_diverse_hold_states=False,
+            beam_config=None,
+            selection_motif_alpha=0.0,
+            selection_roll_threshold=2.0,
+            seed=42,
+        )
+
+    # use_mert_cache=False writes zero files under XDG cache.
+    _call_bridge(use_mert_cache=False)
+    cache_subdir = xdg_dir / "stepcovnet" / "musicality_audio"
+    assert not list(cache_subdir.glob("*.npz"))
+
+    # use_mert_cache=True persists .npz to XDG cache and forwards compile_step_inductor.
+    with mock.patch.object(
+        generator,
+        "decode_pack_arrows_for_onsets",
+        wraps=generator.decode_pack_arrows_for_onsets,
+        autospec=True,
+    ) as spy:
+        rows1 = _call_bridge(use_mert_cache=True, compile_step_inductor=True)
+    assert bool(spy.call_args.kwargs["compile_step_inductor"]) is True
+    cached_files = list(cache_subdir.glob("*.npz"))
+    assert len(cached_files) == 1
+
+    # Second call hits disk cache cleanly without recomputing librosa STFT.
+    import librosa
+
+    with mock.patch.object(
+        librosa,
+        "stft",
+        side_effect=AssertionError("expected disk cache hit"),
+        autospec=True,
+    ):
+        rows2 = _call_bridge(use_mert_cache=True)
+    assert rows1 == rows2
+
+    # Active outer musicality_audio_cache_scope is reused rather than replaced.
+    outer_dir = tmp_path / "outer_cache"
+    with scoring.musicality_audio_cache_scope(cache_dir=outer_dir) as outer_map:
+        _call_bridge(use_mert_cache=True)
+        assert len(outer_map) == 1
+        assert len(list((outer_dir / "musicality_audio").glob("*.npz"))) == 1

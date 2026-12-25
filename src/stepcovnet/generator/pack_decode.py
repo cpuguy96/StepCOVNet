@@ -17,11 +17,16 @@ from stepcovnet.generator import (
     selection_decode,
 )
 from stepcovnet.stage2 import evaluation as selection_eval
-from stepcovnet.stage2.evaluation import hold_lookahead_biomech, sampling
+from stepcovnet.stage2.evaluation import (
+    ensemble_prepare,
+    hold_lookahead_biomech,
+    sampling,
+)
 
 _align_optional_prob_sequence = pack_decode_solo.align_optional_prob_sequence
 _align_chart_prob_array = pack_decode_solo.align_chart_prob_array
 decode_arrows_for_onsets = pack_decode_solo.decode_arrows_for_onsets
+plan_bucket_aligned_chunks = ensemble_prepare.plan_bucket_aligned_chunks
 
 
 def decode_pack_arrows_for_onsets(
@@ -439,8 +444,12 @@ def decode_pack_arrows_for_onsets(
             band_groups.setdefault(resolved_bands[orig_idx], []).append(orig_idx)
         for band_mode, band_indices in band_groups.items():
             with sampling.rate_control_bands_scope(band_mode):
-                for start in range(0, len(band_indices), eff_chunk_size):
-                    chunk_indices = band_indices[start : start + eff_chunk_size]
+                chunk_ranges = plan_bucket_aligned_chunks(
+                    [int(norm_specs[i][0].size) for i in band_indices],
+                    eff_chunk_size,
+                )
+                for start, end in chunk_ranges:
+                    chunk_indices = band_indices[start:end]
                     chart_variants_per_chart = []
                     for orig_idx in chunk_indices:
                         item_loaded = (
@@ -641,6 +650,7 @@ def decode_pack_arrows_for_onsets(
         results=results,
         selection_precision=selection_precision,
         compile_selection_step=compile_selection_step,
+        compile_step_inductor=compile_step_inductor,
         selection_greedy=selection_greedy,
         selection_temperature=selection_temperature,
         selection_top_p=selection_top_p,
@@ -682,4 +692,5 @@ def decode_pack_arrows_for_onsets(
 __all__ = [
     "decode_arrows_for_onsets",
     "decode_pack_arrows_for_onsets",
+    "plan_bucket_aligned_chunks",
 ]

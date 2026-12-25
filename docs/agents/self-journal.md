@@ -45,6 +45,7 @@ Create `docs/agents/journal/YYYY-MM-DD/JRN-YYYYMMDD-NN.md` (with frontmatter or 
 
 | ID | Timestamp | Category | Title |
 | -- | --------- | -------- | ----- |
+| [JRN-20261225-03](journal/2026-12-25/JRN-20261225-03.md) | 2026-12-25 09:15:00 | steering | Hoist generation bucket-aligned chunking, persistent XDG feature caches, batched Stage-2A, and high-util throughput guard |
 | [JRN-20261225-02](journal/2026-12-25/JRN-20261225-02.md) | 2026-12-25 01:51:00 | steering | Live GPU duty-cycle guard, E2E GPU-flatline elimination, and bounded realistic-scope blind-audit cap |
 | [JRN-20261225-01](journal/2026-12-25/JRN-20261225-01.md) | 2026-12-25 00:45:35 | skill-gap | Enforce full-pack multi-difficulty musical feel audits (pack_feel_audit.py), promote 2026.12.24-s2a-stems48-drumsim, and close blind-pro audit gaps |
 | [JRN-20261224-02](journal/2026-12-24/JRN-20261224-02.md) | 2026-12-24 12:12:00 | steering | Promote reference-free 5-dimension musicality & choreography metrics across audit_generated_charts and eval_e2e_charts with playtest-to-metric skill rule |
@@ -64,5 +65,4 @@ Create `docs/agents/journal/YYYY-MM-DD/JRN-YYYYMMDD-NN.md` (with frontmatter or 
 | [JRN-20261222-04](journal/2026-12-22/JRN-20261222-04.md) | 2026-12-22 09:58:44 | steering | Enforce local host RAM headroom, single-tenant GPU across all workloads, and offline-only execution |
 | [JRN-20261222-03](journal/2026-12-22/JRN-20261222-03.md) | 2026-12-22 01:40:23 | steering | Add catalog-independent magic-float AST gate in pre_submit/CI and deduplicate CPU/GPU MetaStacker constants |
 | [JRN-20261222-02](journal/2026-12-22/JRN-20261222-02.md) | 2026-12-22 01:18:00 | steering | Bound StepCOVNet SSD caches, isolate pytest XDG cache, auto-sync ext4 clone, and codify verified WSL2 VHDX reclaim |
-| [JRN-20261222-01](journal/2026-12-22/JRN-20261222-01.md) | 2026-12-22 02:05:30 | steering | Auto-authenticate check_github_ci via git credential fill, strip cross-host redirect auth, and skip green-job annotation storms on failed runs |
 *(Older entries archived in [journal/INDEX_ARCHIVE.md](journal/INDEX_ARCHIVE.md).)*

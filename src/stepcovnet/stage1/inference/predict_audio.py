@@ -215,7 +215,11 @@ def predict_itgpt_onsets_from_audio(
             audio_path, grid, itgpt_model, device=target_device
         )
         beat_stems48_44k = audio_cache.extract_optional_stems48_44k(
-            audio_path, grid, itgpt_model, device=target_device
+            audio_path,
+            grid,
+            itgpt_model,
+            device=target_device,
+            use_mert_cache=use_mert_cache,
         )
         beat_transient_84 = (
             np.concatenate([beat_transient_48, beat_stems48_44k], axis=-1)
@@ -482,7 +486,11 @@ def _extract_raw_pack_features(
             audio_path, grid, extract_model, device=target_device
         )
         beat_stems48_44k = audio_cache.extract_optional_stems48_44k(
-            audio_path, grid, extract_model, device=target_device
+            audio_path,
+            grid,
+            extract_model,
+            device=target_device,
+            use_mert_cache=use_mert_cache,
         )
         beat_struct_bar = runtime.facade.resolve_facade_hook(
             "stepcovnet.stage1.inference",

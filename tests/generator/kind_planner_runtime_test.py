@@ -415,6 +415,95 @@ class KindPlannerRuntimeHelperTest(unittest.TestCase):
             atol=1e-5,
         )
 
+    def test_predict_pack_unmocked_uses_batched_planner_matching_solo(self) -> None:
+        import dataclasses
+
+        grid = _make_grid()
+        muq = np.ones((200, 16), dtype=np.float32) * 0.25
+        exp = _make_exp(audio_feature_type="mert", mert_suffix=".muq.npy")
+        pre = selection_audio.PreloadedSelectionAudio(
+            sel_pair=(nn.Linear(4, 4), exp),
+            sel_ens=None,
+            song_audio=muq,
+            song_audio_map=None,
+        )
+        cfg = kind_planner.KindPlannerConfig(
+            d_model=16,
+            n_heads=2,
+            n_layers=1,
+            ffn_mult=2,
+            conv_kernel=3,
+            dropout=0.0,
+            audio_dropout=0.0,
+            use_stems48=False,
+            muq_dim=32,
+        )
+        torch.manual_seed(0)
+        mdl = kind_planner.BidirectionalNoteKindPlanner(cfg).eval()
+        with tempfile.TemporaryDirectory() as tmp:
+            ckpt = pathlib.Path(tmp) / "tiny_s2a.pt"
+            torch.save(
+                {
+                    "model_cfg": dataclasses.asdict(cfg),
+                    "model_state_dict": mdl.state_dict(),
+                },
+                ckpt,
+            )
+            specs = [
+                ("Easy", np.array([0.5, 1.0], dtype=np.float64), 4, 1.0),
+                (
+                    "Challenge",
+                    np.array([0.25, 0.5, 1.0, 1.25], dtype=np.float64),
+                    10,
+                    2.0,
+                ),
+            ]
+            from stepcovnet.stage2 import kind_planner_batch
+
+            with mock.patch.object(
+                kind_planner_batch,
+                "predict_charts_kind_priors_and_posteriors_batched",
+                wraps=kind_planner_batch.predict_charts_kind_priors_and_posteriors_batched,
+                autospec=True,
+            ) as batch_spy:
+                out_batched = (
+                    kind_planner_runtime.predict_pack_stage2a_priors_and_posteriors(
+                        ckpt,
+                        chart_specs=specs,
+                        beat_grid=grid,
+                        audio_path="song.ogg",
+                        preloaded=pre,
+                        device="cpu",
+                    )
+                )
+            self.assertEqual(batch_spy.call_count, 1)
+            for diff_name, onsets, meter, td in specs:
+                s_hs, s_he, s_jmp, s_post = (
+                    kind_planner.predict_chart_kind_priors_and_posteriors(
+                        ckpt,
+                        times_sec=onsets,
+                        beat_grid=grid,
+                        audio_path="song.ogg",
+                        difficulty=diff_name.lower(),
+                        meter=meter,
+                        target_density=td,
+                        device="cpu",
+                        song_muq=muq,
+                    )
+                )
+                np.testing.assert_allclose(
+                    out_batched.hold_start_probs_by_diff[diff_name], s_hs, atol=1e-5
+                )
+                np.testing.assert_allclose(
+                    out_batched.hold_end_probs_by_diff[diff_name], s_he, atol=1e-5
+                )
+                np.testing.assert_allclose(
+                    out_batched.jump_probs_by_diff[diff_name], s_jmp, atol=1e-5
+                )
+                np.testing.assert_allclose(
+                    out_batched.posteriors_by_diff[diff_name], s_post, atol=1e-5
+                )
+
 
 class KindPlannerForwardingTest(unittest.TestCase):
     def test_pack_decode_and_solo_forward_stage2a(self) -> None:

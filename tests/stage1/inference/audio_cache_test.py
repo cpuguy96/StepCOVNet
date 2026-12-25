@@ -727,3 +727,67 @@ def test_stems48_frames_disk_cache_inside_member_cache_scope(
         ):
             audio_cache.extract_optional_stems48(str(audio_path), grid, m56)
         assert not list((cache_dir / "stems48_frames").glob("*.tmp.npz"))
+
+
+def test_stems48_frames_persistent_xdg_disk_cache_outside_member_scope(
+    tmp_path: pathlib.Path, monkeypatch
+) -> None:
+    """When use_mert_cache=True and no member_cache_dir is active, stems48 frames persist to XDG cache."""
+    from stepcovnet.beat_tracking import beat_grid
+    from stepcovnet.slot48 import structure as ddcl_structure
+
+    xdg_dir = tmp_path / "xdg_stems"
+    monkeypatch.setenv("XDG_CACHE_HOME", str(xdg_dir))
+    audio_path = tmp_path / "raw_song.ogg"
+    audio_path.write_bytes(b"unique-raw-song-bytes-for-xdg-cache-test")
+    np.save(audio_path.with_suffix(".muq.npy"), np.ones((60, 4), dtype=np.float16))
+    grid = beat_grid.BeatGrid(
+        beat_times=np.array([0.0, 0.5, 1.0, 1.5], dtype=np.float64),
+        downbeat_times=np.array([0.0], dtype=np.float64),
+        bpm=120.0,
+        tracker="beat_this",
+    )
+    f22 = np.full((120, 24), 1.5, dtype=np.float32)
+    f44 = np.full((120, 36), 3.0, dtype=np.float32)
+    ft = np.linspace(0.0, 2.0, 120, dtype=np.float64)
+    m56 = types.SimpleNamespace(
+        use_transient_stream=True,
+        transient_stem=types.SimpleNamespace(transient_dim=56),
+    )
+    m_sb = types.SimpleNamespace(use_struct_bar=True)
+    with (
+        mock.patch.object(
+            stems48,
+            "extract_stems48_frame_features",
+            return_value=(f22, ft),
+            autospec=True,
+        ) as ext22,
+        mock.patch.object(
+            stems48,
+            "extract_stems48_44k_frame_features",
+            return_value=(f44, ft),
+            autospec=True,
+        ) as ext44,
+    ):
+        out44_1 = audio_cache.resolve_beat_synced_stems48_44k(
+            str(audio_path), grid, use_mert_cache=True, is_oracle_grid=False
+        )
+        out22_1 = audio_cache.extract_optional_stems48(
+            str(audio_path), grid, m56, use_mert_cache=True
+        )
+        assert ext44.call_count == 1 and ext22.call_count == 1
+        assert len(list((xdg_dir / "stepcovnet" / "stems48_frames").glob("*.npz"))) == 2
+        out44_2 = audio_cache.resolve_beat_synced_stems48_44k(
+            str(audio_path), grid, use_mert_cache=True, is_oracle_grid=False
+        )
+        out22_2 = audio_cache.extract_optional_stems48(
+            str(audio_path), grid, m56, use_mert_cache=True
+        )
+        sb = audio_cache.extract_optional_struct_bar(
+            str(audio_path), grid, m_sb, use_mert_cache=True, is_oracle_grid=False
+        )
+        assert ext44.call_count == 1 and ext22.call_count == 1
+        assert out22_1 is not None and out22_2 is not None
+        assert sb is not None and sb.shape == (4, ddcl_structure.STRUCT_BAR_DIM)
+        np.testing.assert_array_equal(out44_1, out44_2)
+        np.testing.assert_array_equal(out22_1, out22_2)

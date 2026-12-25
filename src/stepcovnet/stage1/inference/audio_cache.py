@@ -16,7 +16,7 @@ from stepcovnet import runtime
 from stepcovnet.beat_tracking import beat_grid as beat_grid_mod
 from stepcovnet.beat_tracking.beat_this import model as beat_this_model
 from stepcovnet.core import audio_cache as core_audio_cache
-from stepcovnet.core import pretrained
+from stepcovnet.core import disk_cache, pretrained
 from stepcovnet.slot48 import features as ddcl_features
 from stepcovnet.slot48 import spectral48, stems48
 from stepcovnet.slot48 import structure as ddcl_structure
@@ -282,6 +282,19 @@ def extract_optional_spectral48(
     return fn(audio_path, grid.beat_times_with_end).astype(np.float32)
 
 
+def _resolve_stems48_frames_cache_dir(
+    *,
+    use_mert_cache: bool,
+) -> pathlib.Path | None:
+    """Return active member cache dir, else persistent XDG dir when caching is enabled."""
+    active = member_cache.get_active_member_cache_dir()
+    if active is not None:
+        return active
+    if use_mert_cache:
+        return disk_cache.resolve_xdg_cache_dir("stepcovnet")
+    return None
+
+
 def _load_or_extract_stems48_frames(
     audio_path: str,
     *,
@@ -314,6 +327,7 @@ def _load_or_extract_stems48_frames(
                             np.asarray(loaded["feats"], dtype=np.float32),
                             np.asarray(loaded["frame_times"], dtype=np.float64),
                         )
+                        disk_cache.touch_cache_hit(disk_path)
                         if st_cache is not None:
                             st_cache[audio_key] = cached_pair
                         return cached_pair
@@ -344,6 +358,15 @@ def _load_or_extract_stems48_frames(
                 tmp_file.flush()
             tmp_path.replace(disk_path)
             tmp_path = None
+            disk_cache.enforce_disk_cache_budget(
+                disk_path.parent,
+                max_bytes=disk_cache.resolve_cache_max_bytes(
+                    disk_cache.BEAT_MERT_CACHE_MAX_GIB_ENV_VAR,
+                    disk_cache.DEFAULT_BEAT_MERT_CACHE_MAX_GIB,
+                ),
+                suffixes=(".npz",),
+                protected_filenames=(disk_path,),
+            )
         finally:
             if tmp_path is not None:
                 with contextlib.suppress(OSError):
@@ -359,6 +382,7 @@ def extract_optional_stems48(
     itgpt_model: Any,
     *,
     device: torch.device | str | None = None,
+    use_mert_cache: bool = False,
 ) -> np.ndarray | None:
     """Compute beat-synced 24-ch stems48 features iff ``itgpt_model`` requires them."""
     if not runtime.facade.resolve_facade_hook(
@@ -373,7 +397,9 @@ def extract_optional_stems48(
         and pathlib.Path(audio_path).is_file()
     ):
         phase1_cache = get_active_phase1_audio_cache()
-        member_cache_dir = member_cache.get_active_member_cache_dir()
+        member_cache_dir = _resolve_stems48_frames_cache_dir(
+            use_mert_cache=use_mert_cache
+        )
         if phase1_cache is not None or member_cache_dir is not None:
             feats, f_times = _load_or_extract_stems48_frames(
                 audio_path,
@@ -501,7 +527,9 @@ def resolve_beat_synced_stems48_44k(
     fn = stems48.compute_beat_synced_stems48_44k_features
     if getattr(fn, "__module__", "") == stems48.__name__ and audio_p.is_file():
         phase1_cache = get_active_phase1_audio_cache()
-        member_cache_dir = member_cache.get_active_member_cache_dir()
+        member_cache_dir = _resolve_stems48_frames_cache_dir(
+            use_mert_cache=use_mert_cache
+        )
         if phase1_cache is not None or member_cache_dir is not None:
             feats, f_times = _load_or_extract_stems48_frames(
                 audio_path,
@@ -720,15 +748,17 @@ def extract_optional_struct_bar(
     if stems_arr is None:
         fn = stems48.compute_beat_synced_stems48_44k_features
         if getattr(fn, "__module__", "") == stems48.__name__ and audio_p.is_file():
-            if phase1_cache is not None:
-                st_cache = phase1_cache.setdefault("stems48_44k_frames", {})
-                cached_frames = st_cache.get(str(audio_path))
-                if cached_frames is None:
-                    cached_frames = stems48.extract_stems48_44k_frame_features(
-                        audio_path, device=target_device
-                    )
-                    st_cache[str(audio_path)] = cached_frames
-                feats, f_times = cached_frames
+            member_cache_dir = _resolve_stems48_frames_cache_dir(
+                use_mert_cache=use_mert_cache
+            )
+            if phase1_cache is not None or member_cache_dir is not None:
+                feats, f_times = _load_or_extract_stems48_frames(
+                    audio_path,
+                    fullband=True,
+                    device=target_device,
+                    phase1_cache=phase1_cache,
+                    member_cache_dir=member_cache_dir,
+                )
                 stems_arr = stems48.align_stems48_features_to_beats(
                     feats, f_times, grid.beat_times_with_end
                 ).astype(np.float32)

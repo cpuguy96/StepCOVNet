@@ -662,3 +662,161 @@ class PackDecodeTest(unittest.TestCase):
                 per_chart_decoding=[{"s1_hold_prior_jump_guard": "none"}],
             )
         self.assertEqual(out[0][1].tolist(), [1, 4])
+
+    def test_plan_bucket_aligned_chunks_and_inductor_forwarding(self) -> None:
+        from stepcovnet.stage2.evaluation import ensemble_prepare
+
+        self.assertEqual(ensemble_prepare.resolve_batch_bucket_size(1), 16)
+        self.assertEqual(ensemble_prepare.resolve_batch_bucket_size(16), 16)
+        self.assertEqual(ensemble_prepare.resolve_batch_bucket_size(17), 24)
+        self.assertEqual(ensemble_prepare.resolve_batch_bucket_size(24), 24)
+        self.assertEqual(ensemble_prepare.resolve_batch_bucket_size(25), 32)
+        self.assertEqual(ensemble_prepare.resolve_batch_bucket_size(32), 32)
+        self.assertEqual(ensemble_prepare.resolve_batch_bucket_size(33), 48)
+
+        self.assertEqual(pack_decode.plan_bucket_aligned_chunks([], 32), [])
+        self.assertEqual(
+            pack_decode.plan_bucket_aligned_chunks([100] * 16, 32), [(0, 16)]
+        )
+        # 5 diffs x N=8 = 40 sorted charts split 16+24 (100% bucket occupancy,
+        # 910 serial steps vs 1170 for naive 32+8).
+        five_diff_n8 = [150] * 8 + [260] * 8 + [380] * 8 + [520] * 8 + [650] * 8
+        chunks_40 = pack_decode.plan_bucket_aligned_chunks(five_diff_n8, 32)
+        self.assertEqual(chunks_40, [(0, 16), (16, 40)])
+        cost_planned = sum(
+            (max(five_diff_n8[a:b]) + 32)
+            * (32 + ensemble_prepare.resolve_batch_bucket_size(b - a))
+            for a, b in chunks_40
+        )
+        cost_naive = (max(five_diff_n8[:32]) + 32) * (32 + 32) + (
+            max(five_diff_n8[32:]) + 32
+        ) * (32 + 16)
+        self.assertLess(cost_planned, cost_naive)
+        # Uniform-length 40 charts also avoid half-empty 32+8 tail in favor of 16+24 or 24+16.
+        chunks_unif = pack_decode.plan_bucket_aligned_chunks([500] * 40, 32)
+        self.assertEqual(sorted(b - a for a, b in chunks_unif), [16, 24])
+        # 5 diffs x N=4 = 20 charts stay in one 24-bucket pass.
+        five_diff_n4 = [150] * 4 + [260] * 4 + [380] * 4 + [520] * 4 + [650] * 4
+        self.assertEqual(
+            pack_decode.plan_bucket_aligned_chunks(five_diff_n4, 32), [(0, 20)]
+        )
+        # Equal-cost tie-breaker prefers fewer chunks (1x17 beats 2 chunks at cost=0).
+        self.assertEqual(
+            pack_decode.plan_bucket_aligned_chunks([0] * 17, 17, chunk_overhead=0),
+            [(0, 17)],
+        )
+        # Unsorted lengths exercise non-increasing max_len update path.
+        chunks_unsorted = pack_decode.plan_bucket_aligned_chunks(
+            [600, 100, 500] * 7, 16
+        )
+        self.assertEqual(chunks_unsorted[0][0], 0)
+        self.assertEqual(chunks_unsorted[-1][1], 21)
+
+        # Verify decode_pack_arrows_for_onsets uses bucket-aligned 16+24 chunks & forwards compile_step_inductor
+        # for both ensemble and solo multi-override paths.
+        exp = selection_config.SelectionExperimentConfig(
+            dataset=selection_config.SelectionDatasetConfig(
+                training_index_path="dummy.json",
+                audio_feature_type="none",
+            ),
+            model=selection_config.SelectionModelConfig(),
+            run=selection_config.SelectionRunConfig(),
+        )
+        wrap = arrow_models.SelectionArrowModelWrapper(
+            model=nn.Linear(4, 4), experiment=exp
+        )
+        ens = arrow_models.SelectionEnsembleArrowModelWrapper(
+            members=(wrap,), weights=(1.0,), blend_mode="probs"
+        )
+        grid = beat_tracking.BeatGrid(
+            beat_times=np.arange(0.0, 200.0, 0.5, dtype=np.float64),
+            downbeat_times=np.arange(0.0, 200.0, 2.0, dtype=np.float64),
+            bpm=120.0,
+            tracker="oracle",
+        )
+        specs_40 = [
+            (np.arange(n_st, dtype=np.float64) * 0.25 + 0.5, "challenge", 10, 2.0)
+            for n_st in five_diff_n8
+        ]
+        ens_sizes: list[int] = []
+        ens_inductor: list[bool] = []
+        ens_seeds: list[list[int]] = []
+
+        def _cap_ens_chunks(
+            _ms: object, charts: list[list[object]], _ws: object, **kw: object
+        ) -> list[np.ndarray]:
+            ens_sizes.append(len(charts))
+            ens_inductor.append(bool(kw.get("compile_step_inductor", False)))
+            ens_seeds.append(list(kw.get("seeds") or []))  # type: ignore[arg-type]
+            return [
+                np.ones((len(getattr(ch[0], "times_sec", ())),), dtype=np.int64)
+                for ch in charts
+            ]
+
+        with mock.patch.object(
+            selection_eval,
+            "generate_charts_ensemble_autoregressive_batched",
+            side_effect=_cap_ens_chunks,
+            autospec=True,
+        ):
+            pack_decode.decode_pack_arrows_for_onsets(
+                specs_40,
+                arrow_model=ens,
+                audio_path="song.ogg",
+                bpm=120,
+                beat_grid=grid,
+                preloaded_audio=selection_audio.PreloadedSelectionAudio(
+                    sel_pair=None,
+                    sel_ens=ens,
+                    song_audio=None,
+                    song_audio_map={
+                        selection_audio.selection_audio_cache_key(exp): None
+                    },
+                ),
+                compile_step_inductor=True,
+                max_batch_size=32,
+                seed=100,
+            )
+        self.assertEqual(ens_sizes, [16, 24])
+        self.assertEqual(ens_inductor, [True, True])
+        self.assertEqual(ens_seeds, [list(range(100, 116)), list(range(116, 140))])
+
+        solo_sizes: list[int] = []
+        solo_inductor: list[bool] = []
+
+        def _cap_solo_chunks(
+            _ms: object, charts: list[list[object]], _ws: object, **kw: object
+        ) -> list[np.ndarray]:
+            solo_sizes.append(len(charts))
+            solo_inductor.append(bool(kw.get("compile_step_inductor", False)))
+            return [
+                np.ones((len(getattr(ch[0], "times_sec", ())),), dtype=np.int64)
+                for ch in charts
+            ]
+
+        with mock.patch.object(
+            selection_eval,
+            "generate_charts_ensemble_autoregressive_batched",
+            side_effect=_cap_solo_chunks,
+            autospec=True,
+        ):
+            pack_decode.decode_pack_arrows_for_onsets(
+                specs_40,
+                arrow_model=wrap,
+                audio_path="song.ogg",
+                bpm=120,
+                beat_grid=grid,
+                preloaded_audio=selection_audio.PreloadedSelectionAudio(
+                    sel_pair=(wrap.model, exp),
+                    sel_ens=None,
+                    song_audio=None,
+                    song_audio_map=None,
+                ),
+                compile_step_inductor=True,
+                max_batch_size=32,
+                per_chart_decoding=[
+                    {"temperature": 0.9 if i < 20 else 1.0} for i in range(40)
+                ],
+            )
+        self.assertEqual(solo_sizes, [16, 24])
+        self.assertEqual(solo_inductor, [True, True])

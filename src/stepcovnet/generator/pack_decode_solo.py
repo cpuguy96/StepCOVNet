@@ -16,7 +16,11 @@ from stepcovnet.generator import (
     selection_decode,
 )
 from stepcovnet.stage2 import evaluation as selection_eval
-from stepcovnet.stage2.evaluation import hold_lookahead_biomech, sampling
+from stepcovnet.stage2.evaluation import (
+    ensemble_prepare,
+    hold_lookahead_biomech,
+    sampling,
+)
 
 
 def align_optional_prob_sequence(
@@ -330,6 +334,7 @@ def decode_pack_solo_chunks(
     results: list[tuple[np.ndarray, np.ndarray]],
     selection_precision: str | None,
     compile_selection_step: bool | None,
+    compile_step_inductor: bool = False,
     selection_greedy: bool,
     selection_temperature: float,
     selection_top_p: float,
@@ -482,8 +487,12 @@ def decode_pack_solo_chunks(
             band_groups.setdefault(resolved_bands[orig_idx], []).append(orig_idx)
         for band_mode, group_indices in band_groups.items():
             with sampling.rate_control_bands_scope(band_mode):
-                for start in range(0, len(group_indices), eff_chunk_size):
-                    chunk_indices = group_indices[start : start + eff_chunk_size]
+                chunk_ranges = ensemble_prepare.plan_bucket_aligned_chunks(
+                    [int(norm_specs[i][0].size) for i in group_indices],
+                    eff_chunk_size,
+                )
+                for start, end in chunk_ranges:
+                    chunk_indices = group_indices[start:end]
                     charts = [
                         _build_cached_solo_chart(
                             orig_idx,
@@ -543,6 +552,7 @@ def decode_pack_solo_chunks(
                             note_kind_temperature=selection_note_kind_temperature,
                             precision=eff_precision,
                             compile_step=eff_compile,
+                            compile_step_inductor=compile_step_inductor,
                             weight_int8=selection_weight_int8,
                             hold_lookahead=h_la,
                             mbr_beam=k_la,

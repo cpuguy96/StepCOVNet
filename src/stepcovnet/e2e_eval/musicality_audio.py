@@ -17,6 +17,7 @@ import librosa
 import numpy as np
 import soundfile as sf
 
+from stepcovnet.core import disk_cache
 from stepcovnet.stage2 import constants
 
 __all__ = [
@@ -252,6 +253,7 @@ def _load_cached_musicality_audio(
         or rms_db.ndim != 1
     ):
         return None
+    disk_cache.touch_cache_hit(cache_path)
     return MusicalityAudioFeatures(
         chroma=chroma,
         onset_z=onset_z,
@@ -287,6 +289,15 @@ def _save_cached_musicality_audio(
             )
         tmp_path.replace(cache_path)
         tmp_path = None
+        disk_cache.enforce_disk_cache_budget(
+            cache_path.parent,
+            max_bytes=disk_cache.resolve_cache_max_bytes(
+                disk_cache.AUX_CACHE_MAX_GIB_ENV_VAR,
+                disk_cache.DEFAULT_AUX_CACHE_MAX_GIB,
+            ),
+            suffixes=(".npz",),
+            protected_filenames=(cache_path,),
+        )
     except OSError:
         pass
     finally:
