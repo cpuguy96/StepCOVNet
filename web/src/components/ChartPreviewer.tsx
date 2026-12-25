@@ -1712,9 +1712,18 @@ export default function ChartPreviewer({
     };
   }, [downloadTriggerRef]);
 
+  const onDownloadingChangeRef = useRef(onDownloadingChange);
+  onDownloadingChangeRef.current = onDownloadingChange;
+
   useEffect(() => {
-    onDownloadingChange?.(downloading);
-  }, [downloading, onDownloadingChange]);
+    onDownloadingChangeRef.current?.(downloading);
+  }, [downloading]);
+
+  useEffect(() => {
+    return () => {
+      onDownloadingChangeRef.current?.(false);
+    };
+  }, []);
 
   const totalSec = duration > 0 ? duration : (activeChart?.durationSec ?? 0);
 
@@ -2325,7 +2334,7 @@ export default function ChartPreviewer({
                       ? "Start (Space)"
                       : "Play (Space)"
                 }
-                className="btn-accent w-8 h-8 sm:w-9 sm:h-9 rounded-full shrink-0 inline-flex items-center justify-center cursor-pointer"
+                className="btn-accent w-8 h-8 sm:w-9 sm:h-9 rounded-lg shrink-0 inline-flex items-center justify-center cursor-pointer"
               >
                 {isPlaying ? (
                   <svg

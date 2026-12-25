@@ -535,15 +535,51 @@ export function drawChartCanvas({
     }
 
     if (burstColor && burstProgress >= 0) {
+      const easeOut = 1 - (1 - burstProgress) * (1 - burstProgress);
+      const fade = (1 - burstProgress) * (1 - burstProgress);
+
+      // Soft radial receptor impact bloom
+      ctx.save();
+      const bloomR = laneW * (0.48 + 0.22 * easeOut);
+      const bloom = ctx.createRadialGradient(
+        cx,
+        receptorY,
+        2,
+        cx,
+        receptorY,
+        bloomR,
+      );
+      bloom.addColorStop(0, burstColor);
+      bloom.addColorStop(1, "rgba(7, 10, 16, 0)");
+      ctx.globalAlpha = fade * 0.34;
+      ctx.fillStyle = bloom;
+      ctx.beginPath();
+      ctx.arc(cx, receptorY, bloomR, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+
+      // Expanding StepMania-style arrow silhouette flash so hit arrows dissolve cleanly instead of popping out
+      drawArrow(
+        ctx,
+        cx,
+        receptorY,
+        laneW * 0.62 * (1 + 0.32 * easeOut),
+        c as 0 | 1 | 2 | 3,
+        null,
+        burstColor,
+        fade * 0.82,
+      );
+
+      // Delicate outer shockwave ring
       ctx.save();
       ctx.strokeStyle = burstColor;
-      ctx.globalAlpha = (1 - burstProgress) * 0.85;
-      ctx.lineWidth = 3 * (1 - burstProgress * 0.6);
+      ctx.globalAlpha = fade * 0.52;
+      ctx.lineWidth = 2.2 * (1 - burstProgress * 0.5);
       ctx.beginPath();
       ctx.arc(
         cx,
         receptorY,
-        laneW * (0.28 + 0.26 * burstProgress),
+        laneW * (0.28 + 0.28 * easeOut),
         0,
         Math.PI * 2,
       );
@@ -713,16 +749,23 @@ function drawWatchModeNotes(
   for (const n of notes) {
     const y = receptorY + (n.beat - beatPos) * pxPerBeat;
     if (n.kind === "mine") {
-      if (y < receptorY - 24 || y > H + 28) continue;
+      if (y < -20 || y > H + 28) continue;
       const cx = startX + (n.col + 0.5) * laneW;
-      const alpha = y < receptorY ? Math.max(0, 1 - (receptorY - y) / 24) : 1;
+      const passFrac =
+        y < receptorY ? Math.min(1, (receptorY - y) / (receptorY * 0.88)) : 0;
+      const alpha = passFrac > 0 ? Math.pow(1 - passFrac, 1.5) : 1;
+      if (alpha <= 0.02) continue;
       drawMine(ctx, cx, y, laneW * 0.62, nowMs, alpha);
       continue;
     }
-    // Once hit at the receptor during playback, arrow vanishes cleanly into burst ring
+    // Once hit at the receptor during playback, arrow dissolves cleanly into the expanding arrow flash
     if (timeSec > 0.01 && timeSec >= n.timeSec) continue;
-    if (y < receptorY - 12 || y > H + 28) continue;
+    if (y < -20 || y > H + 28) continue;
     const cx = startX + (n.col + 0.5) * laneW;
+    const passFrac =
+      y < receptorY ? Math.min(1, (receptorY - y) / (receptorY * 0.88)) : 0;
+    const alpha = passFrac > 0 ? Math.pow(1 - passFrac, 1.5) : 1;
+    if (alpha <= 0.02) continue;
     drawArrow(
       ctx,
       cx,
@@ -731,7 +774,7 @@ function drawWatchModeNotes(
       n.col,
       QUANT_COLORS[n.quant] ?? "#FF3B5C",
       "#06080C",
-      1,
+      alpha,
     );
   }
 }
@@ -811,7 +854,7 @@ function drawPlayModeNotes(
       if (entry.holdStatus === "ok") continue;
       const y1 = receptorY + (n.beat - beatPos) * pxPerBeat;
       const y2 = receptorY + (n.endBeat - beatPos) * pxPerBeat;
-      if (y2 < receptorY - 8 || y1 > H + 20) continue;
+      if (y2 < -16 || y1 > H + 20) continue;
 
       const cx = startX + (n.col + 0.5) * laneW;
       const topY = entry.holdStatus === "active" ? Math.max(receptorY, y1) : Math.max(0, y1);
@@ -827,24 +870,26 @@ function drawPlayModeNotes(
   for (const n of notes) {
     if (n.kind !== "mine") continue;
     const y = receptorY + (n.beat - beatPos) * pxPerBeat;
-    if (y < receptorY - 24 || y > H + 28) continue;
+    if (y < -20 || y > H + 28) continue;
     const cx = startX + (n.col + 0.5) * laneW;
-    const alpha = y < receptorY ? Math.max(0, 1 - (receptorY - y) / 24) : 1;
+    const passFrac =
+      y < receptorY ? Math.min(1, (receptorY - y) / (receptorY * 0.88)) : 0;
+    const alpha = passFrac > 0 ? Math.pow(1 - passFrac, 1.5) : 1;
+    if (alpha <= 0.02) continue;
     drawMine(ctx, cx, y, laneW * 0.62, nowMs, alpha);
   }
 
-  // Note arrows
+  // Note arrows: missed arrows glide past the receptors and melt smoothly into the top horizon
   for (const entry of entries) {
     if (entry.status === "hit" || entry.status === "skipped") continue;
     const n = entry.note;
     const y = receptorY + (n.beat - beatPos) * pxPerBeat;
-    if (y < receptorY - 36 || y > H + 28) continue;
+    if (y < -20 || y > H + 28) continue;
 
     const cx = startX + (n.col + 0.5) * laneW;
-    const alpha =
-      entry.status === "missed"
-        ? Math.max(0, 0.35 * (1 - Math.max(0, receptorY - y) / 36))
-        : 1;
+    const passFrac =
+      y < receptorY ? Math.min(1, (receptorY - y) / (receptorY * 0.92)) : 0;
+    const alpha = passFrac > 0 ? Math.pow(1 - passFrac, 1.45) : 1;
     if (alpha <= 0.02) continue;
 
     drawArrow(
@@ -858,6 +903,13 @@ function drawPlayModeNotes(
       alpha,
     );
   }
+
+  // Soft top-edge horizon vignette over the 4 lanes so passed notes/holds exit seamlessly
+  const topFade = ctx.createLinearGradient(0, 0, 0, 26);
+  topFade.addColorStop(0, "rgba(7, 10, 16, 0.96)");
+  topFade.addColorStop(1, "rgba(7, 10, 16, 0)");
+  ctx.fillStyle = topFade;
+  ctx.fillRect(startX, 0, laneW * 4, 26);
 }
 
 function drawPlayHud(
