@@ -492,7 +492,6 @@ jobs:
           REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
-          short_sha="${TARGET_SHA:0:7}"
           version="$(python3 -c "import pathlib, tomllib; print(tomllib.loads(pathlib.Path('pyproject.toml').read_text(encoding='utf-8'))['project']['version'])")"
 
           python3 -m tools.release_notes \
@@ -508,11 +507,11 @@ jobs:
 
           if [[ "$CHANNEL" == "nightly" ]]; then
             rel_tag="nightly"
-            title="StepCOVNet Nightly (${version} @ ${short_sha})"
+            title="v${version}-nightly"
             channel_flags=(--prerelease --latest=false)
           else
             rel_tag="latest"
-            title="StepCOVNet Desktop (${version})"
+            title="v${version}"
             channel_flags=(--prerelease=false --latest)
           fi
 
