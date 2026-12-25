@@ -6,18 +6,23 @@ import argparse
 import collections.abc
 import dataclasses
 import hashlib
+import os
 import pathlib
 import re
 import shutil
 import subprocess
 import tempfile
+import urllib.parse
 
 from tools import portable_templates
 
 _HASH_CHUNK_BYTES: int = 1024 * 1024
 _MAKENSIS_TIMEOUT_SEC: float = 300.0
+_SIGN_TIMEOUT_SEC: float = 120.0
 _PE_MAGIC: bytes = b"MZ"
 _VERSION_DIGITS_RE = re.compile(r"\d+")
+DEFAULT_TIMESTAMP_URL: str = "https://timestamp.digicert.com"
+SIGN_CERT_PASSWORD_ENV_VAR: str = "STEPCOVNET_SIGN_CERT_PASSWORD"
 
 
 @dataclasses.dataclass(frozen=True)
@@ -83,11 +88,13 @@ def render_windows_exe_launcher_nsi(
     starts with ``{stamp_id}_`` (plus a non-empty backend suffix):
     - When ``--console``, ``--check``, or ``--no-gui`` is passed, it delegates
       to ``Launch StepCOVNet.bat`` in console mode.
-    - When ready, it spawns ``.venv\\Scripts\\stepcovnet-desktop-gui.exe`` (if
-      present) or ``.venv\\Scripts\\pythonw.exe`` directly via Win32
+    - When ``--cpu``, ``--gpu``, or ``--reinstall`` is passed, it delegates to
+      ``app\\first_run_setup.ps1`` (or ``Launch StepCOVNet.bat`` fallback).
+    - When ready, it spawns ``.venv\\Scripts\\python.exe`` directly via Win32
       ``CreateProcessW`` with ``CREATE_NO_WINDOW`` (``0x08000000``) so zero CMD
-      window flashes or stays open even when ``uv`` ships a console-subsystem
-      ``pythonw.exe``.
+      or Windows Terminal window flashes or stays open. (Going through a GUI
+      trampoline like ``stepcovnet-desktop-gui.exe`` drops ``CREATE_NO_WINDOW``
+      and lets ``uv``'s CUI ``pythonw.exe`` trampoline spawn a visible console.)
     - On first run (or after an upgrade), it launches the hidden dark native
       WinForms setup script ``app\\first_run_setup.ps1`` (falling back to
       ``Launch StepCOVNet.bat`` if PowerShell setup is absent or fails to spawn).
@@ -147,14 +154,16 @@ check_flag_nogui:
   IfErrors check_flag_cpu run_bootstrap_console
 check_flag_cpu:
   ${{GetOptions}} $R0 "--cpu" $R1
-  IfErrors check_flag_reinstall run_bootstrap_console
+  IfErrors check_flag_gpu run_bootstrap_cpu
+check_flag_gpu:
+  ${{GetOptions}} $R0 "--gpu" $R1
+  IfErrors check_flag_reinstall run_bootstrap_gpu
 check_flag_reinstall:
   ${{GetOptions}} $R0 "--reinstall" $R1
-  IfErrors check_runtime run_bootstrap_console
+  IfErrors check_runtime run_bootstrap_reinstall
 
 check_runtime:
-  IfFileExists "$EXEDIR\\.venv\\Scripts\\stepcovnet-desktop-gui.exe" check_stamp
-  IfFileExists "$EXEDIR\\.venv\\Scripts\\pythonw.exe" check_stamp run_bootstrap
+  IfFileExists "$EXEDIR\\.venv\\Scripts\\python.exe" check_stamp run_bootstrap
 
 check_stamp:
   IfFileExists "$EXEDIR\\.venv\\.stepcovnet-stamp" 0 run_bootstrap
@@ -181,14 +190,8 @@ check_prefix:
   StrCmp $3 "${{EXPECTED_STAMP_PREFIX}}" launch_direct run_bootstrap
 
 launch_direct:
-  IfFileExists "$EXEDIR\\.venv\\Scripts\\stepcovnet-desktop-gui.exe" launch_gui_exe launch_pyw
-
-launch_gui_exe:
-  StrCpy $9 '"$EXEDIR\\.venv\\Scripts\\stepcovnet-desktop-gui.exe" --app-root "$EXEDIR\\."'
-  Goto spawn_hidden
-
-launch_pyw:
-  StrCpy $9 '"$EXEDIR\\.venv\\Scripts\\pythonw.exe" -m stepcovnet.generator.desktop_launch --app-root "$EXEDIR\\."'
+  StrCpy $8 "$EXEDIR\\.venv\\Scripts\\python.exe"
+  StrCpy $9 '"$EXEDIR\\.venv\\Scripts\\python.exe" -m stepcovnet.generator.desktop_launch --app-root "$EXEDIR\\."'
 
 spawn_hidden:
   StrCpy $3 "$EXEDIR"
@@ -199,7 +202,7 @@ fix_drive_cwd:
 cwd_ready:
   System::Call '*(i 68, p 0, p 0, p 0, i 0, i 0, i 0, i 0, i 0, i 0, i 0, i 0, i 0, p 0, p 0, p 0, p 0) p .r5'
   System::Call '*(p 0, p 0, i 0, i 0) p .r6'
-  System::Call 'kernel32::CreateProcessW(p 0, w r9, p 0, p 0, i 0, i ${{CREATE_NO_WINDOW}}, p 0, w r3, p r5, p r6) i .r4'
+  System::Call 'kernel32::CreateProcessW(w r8, w r9, p 0, p 0, i 0, i ${{CREATE_NO_WINDOW}}, p 0, w r3, p r5, p r6) i .r4'
   IntCmp $4 0 spawn_cleanup
   System::Call '*$6(p .r7, p .r8)'
   IntCmp $7 0 skip_close_proc
@@ -214,8 +217,30 @@ spawn_cleanup:
   Goto done
 
 run_bootstrap:
+  StrCpy $2 ""
+  Goto run_bootstrap_ps1
+
+run_bootstrap_cpu:
+  StrCpy $2 " -Cpu"
+  Goto run_bootstrap_ps1
+
+run_bootstrap_gpu:
+  StrCpy $2 " -Gpu"
+  Goto run_bootstrap_ps1
+
+run_bootstrap_reinstall:
+  StrCpy $2 " -Reinstall"
+
+run_bootstrap_ps1:
   IfFileExists "$EXEDIR\\app\\first_run_setup.ps1" 0 run_bootstrap_console
-  StrCpy $9 '"$SYSDIR\\WindowsPowerShell\\v1.0\\powershell.exe" -NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File "$EXEDIR\\app\\first_run_setup.ps1" -AppRoot "$EXEDIR\\."'
+  IfFileExists "$WINDIR\\Sysnative\\WindowsPowerShell\\v1.0\\powershell.exe" use_ps64 use_ps_sysdir
+use_ps64:
+  StrCpy $8 "$WINDIR\\Sysnative\\WindowsPowerShell\\v1.0\\powershell.exe"
+  Goto build_ps_cmd
+use_ps_sysdir:
+  StrCpy $8 "$SYSDIR\\WindowsPowerShell\\v1.0\\powershell.exe"
+build_ps_cmd:
+  StrCpy $9 '"$8" -NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File "$EXEDIR\\app\\first_run_setup.ps1" -AppRoot "$EXEDIR\\."$2'
   Goto spawn_hidden
 
 run_bootstrap_console:
@@ -290,7 +315,7 @@ VIAddVersionKey "LegalCopyright" "Apache-2.0 License"
 
 {mui_icon_lines}!define MUI_ABORTWARNING
 !define MUI_WELCOMEPAGE_TITLE "StepCOVNet Setup"
-!define MUI_WELCOMEPAGE_TEXT "Install StepCOVNet ${{APP_VERSION}} for your user account (no admin required).$\\r$\\n$\\r$\\nFirst launch installs an isolated Python 3.13 + PyTorch runtime inside the install folder."
+!define MUI_WELCOMEPAGE_TEXT "Install StepCOVNet ${{APP_VERSION}} for your user account (no admin required).$\\r$\\n$\\r$\\nFirst launch installs an isolated Python 3.13 runtime (optional NVIDIA GPU acceleration can be enabled during setup or in Models)."
 !define MUI_FINISHPAGE_RUN "$INSTDIR\\StepCOVNet.exe"
 !define MUI_FINISHPAGE_RUN_TEXT "Launch StepCOVNet"
 
@@ -369,6 +394,162 @@ def _run_makensis(makensis_exe: str, nsi_path: pathlib.Path) -> None:
         )
 
 
+def _validate_https_url(url: str, *, field_name: str) -> str:
+    cleaned = str(url).strip()
+    parsed = urllib.parse.urlparse(cleaned)
+    if parsed.scheme.lower() != "https" or not parsed.netloc:
+        raise ValueError(f"{field_name} must be a valid https:// URL, got {url!r}")
+    return cleaned
+
+
+def _scrub_secret(text: str, secret: str) -> str:
+    return text.replace(secret, "***") if secret else text
+
+
+def sign_windows_executable(
+    exe_path: pathlib.Path,
+    *,
+    cert_path: pathlib.Path,
+    cert_password: str,
+    timestamp_url: str = DEFAULT_TIMESTAMP_URL,
+    sign_tool_bin: str | None = None,
+    app_name: str = "StepCOVNet",
+    app_url: str = "https://stepcov.net",
+) -> None:
+    """Apply an Authenticode SHA-256 signature with RFC3161 timestamp to ``exe_path``.
+
+    Supports ``osslsigncode`` (Linux/macOS CI runners) and Windows ``signtool``.
+    With ``osslsigncode``, the PKCS#12 password is written to a ``0o600``
+    temporary file (``-readpass``) so it never appears in process arguments.
+
+    Args:
+        exe_path: Target Windows PE executable to sign in place.
+        cert_path: Path to the PKCS#12 (``.pfx`` / ``.p12``) code-signing certificate.
+        cert_password: Password protecting ``cert_path``.
+        timestamp_url: HTTPS RFC3161 timestamp server URL.
+        sign_tool_bin: Optional explicit path to ``osslsigncode`` or ``signtool``.
+        app_name: Human-readable publisher/application description embedded in signature.
+        app_url: HTTPS informational URL embedded in signature metadata.
+
+    Raises:
+        FileNotFoundError: If ``exe_path``, ``cert_path``, or the signing tool is missing.
+        ValueError: If ``timestamp_url`` or ``app_url`` is not ``https://``.
+        RuntimeError: If signing fails or produces an invalid PE binary.
+    """
+    target = exe_path.resolve()
+    if not target.is_file():
+        raise FileNotFoundError(f"Executable to sign not found: {target}")
+    cert = cert_path.resolve()
+    if not cert.is_file():
+        raise FileNotFoundError(f"Code-signing certificate not found: {cert}")
+    safe_ts_url = _validate_https_url(timestamp_url, field_name="timestamp_url")
+    safe_app_url = _validate_https_url(app_url, field_name="app_url")
+
+    tool = (
+        sign_tool_bin
+        or shutil.which("osslsigncode")
+        or shutil.which("signtool")
+        or shutil.which("signtool.exe")
+    )
+    if not tool:
+        raise FileNotFoundError(
+            "Neither osslsigncode nor signtool found on PATH. Install osslsigncode "
+            "(`apt-get install osslsigncode`) or Windows SDK signtool to sign .exe binaries."
+        )
+
+    tool_name = pathlib.Path(tool).name.lower()
+    if "signtool" in tool_name:
+        cmd = [
+            tool,
+            "sign",
+            "/fd",
+            "SHA256",
+            "/f",
+            str(cert),
+        ]
+        if cert_password:
+            cmd.extend(["/p", cert_password])
+        cmd.extend(
+            [
+                "/tr",
+                safe_ts_url,
+                "/td",
+                "SHA256",
+                "/d",
+                app_name,
+                "/du",
+                safe_app_url,
+                str(target),
+            ]
+        )
+        res = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=_SIGN_TIMEOUT_SEC,
+            check=False,
+        )
+        if res.returncode != 0:
+            stdout = _scrub_secret(res.stdout, cert_password)
+            stderr = _scrub_secret(res.stderr, cert_password)
+            raise RuntimeError(
+                f"signtool failed for {target.name} (exit {res.returncode}):\n"
+                f"stdout: {stdout}\nstderr: {stderr}"
+            )
+        if not target.is_file() or target.read_bytes()[:2] != _PE_MAGIC:
+            raise RuntimeError(f"Expected valid signed Win32 PE binary at {target}")
+        return
+
+    with tempfile.TemporaryDirectory(prefix="stepcovnet_sign_") as tmp:
+        tmp_p = pathlib.Path(tmp)
+        pass_file = tmp_p / "cert.pass"
+        pass_fd = os.open(str(pass_file), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(pass_fd, "w", encoding="utf-8") as fh:
+            fh.write(cert_password)
+        signed_out = tmp_p / target.name
+        cmd = [
+            tool,
+            "sign",
+            "-pkcs12",
+            str(cert),
+            "-readpass",
+            str(pass_file),
+            "-h",
+            "sha256",
+            "-n",
+            app_name,
+            "-i",
+            safe_app_url,
+            "-ts",
+            safe_ts_url,
+            "-in",
+            str(target),
+            "-out",
+            str(signed_out),
+        ]
+        res = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=_SIGN_TIMEOUT_SEC,
+            check=False,
+        )
+        if res.returncode != 0:
+            stdout = _scrub_secret(res.stdout, cert_password)
+            stderr = _scrub_secret(res.stderr, cert_password)
+            raise RuntimeError(
+                f"osslsigncode failed for {target.name} (exit {res.returncode}):\n"
+                f"stdout: {stdout}\nstderr: {stderr}"
+            )
+        if not signed_out.is_file() or signed_out.read_bytes()[:2] != _PE_MAGIC:
+            raise RuntimeError(f"Expected valid signed Win32 PE binary at {signed_out}")
+        shutil.copy2(signed_out, target)
+
+
 def build_windows_installer(
     *,
     staging_dir: pathlib.Path,
@@ -377,13 +558,17 @@ def build_windows_installer(
     stamp_id: str,
     icon_path: pathlib.Path | None = None,
     makensis_bin: str | None = None,
+    sign_cert_path: pathlib.Path | None = None,
+    sign_cert_password: str = "",
+    timestamp_url: str = DEFAULT_TIMESTAMP_URL,
+    sign_tool_bin: str | None = None,
 ) -> WindowsInstallerResult:
     """Compile ``StepCOVNet-Setup-<version>-windows-x64.exe`` from a staged bundle.
 
-    Copies ``staging_dir`` into an isolated temporary workspace, compiles the
-    native ``StepCOVNet.exe`` launcher stub inside it, then builds the compressed
-    NSIS Modern UI 2 installer ``.exe`` and companion ``.exe.sha256`` into
-    ``output_dir``.
+    Copies ``staging_dir`` into an isolated temporary workspace, compiles (and
+    optionally Authenticode-signs) the native ``StepCOVNet.exe`` launcher stub
+    inside it, then builds (and optionally signs) the compressed NSIS Modern UI 2
+    installer ``.exe`` and companion ``.exe.sha256`` into ``output_dir``.
 
     Args:
         staging_dir: Unpacked Windows portable bundle directory.
@@ -392,13 +577,18 @@ def build_windows_installer(
         stamp_id: Deterministic bundle stamp string verified by ``StepCOVNet.exe``.
         icon_path: Optional ``.ico`` file embedded in both binaries.
         makensis_bin: Optional explicit path to the ``makensis`` executable.
+        sign_cert_path: Optional PKCS#12 ``.pfx`` certificate for Authenticode signing.
+        sign_cert_password: Password for ``sign_cert_path``.
+        timestamp_url: HTTPS RFC3161 timestamp server URL when signing.
+        sign_tool_bin: Optional explicit path to ``osslsigncode`` or ``signtool``.
 
     Returns:
         :class:`WindowsInstallerResult` with installer path, SHA-256, and size.
 
     Raises:
-        FileNotFoundError: If ``staging_dir``, ``icon_path``, or ``makensis`` is missing.
-        RuntimeError: If ``makensis`` fails or produces an invalid executable.
+        FileNotFoundError: If ``staging_dir``, ``icon_path``, ``makensis``, or
+            the signing certificate/tool is missing.
+        RuntimeError: If ``makensis`` or signing fails or produces an invalid executable.
     """
     src_dir = staging_dir.resolve()
     if not src_dir.is_dir():
@@ -445,6 +635,15 @@ def build_windows_installer(
         _run_makensis(makensis_exe, launcher_nsi)
         if not launcher_exe.is_file() or launcher_exe.read_bytes()[:2] != _PE_MAGIC:
             raise RuntimeError(f"Expected valid Win32 PE launcher at {launcher_exe}")
+        if sign_cert_path is not None:
+            sign_windows_executable(
+                launcher_exe,
+                cert_path=sign_cert_path,
+                cert_password=sign_cert_password,
+                timestamp_url=timestamp_url,
+                sign_tool_bin=sign_tool_bin,
+                app_name="StepCOVNet",
+            )
 
         setup_nsi = tmp_p / "setup.nsi"
         setup_nsi.write_text(
@@ -460,6 +659,16 @@ def build_windows_installer(
 
     if not installer_path.is_file() or installer_path.read_bytes()[:2] != _PE_MAGIC:
         raise RuntimeError(f"Expected valid Win32 PE installer at {installer_path}")
+
+    if sign_cert_path is not None:
+        sign_windows_executable(
+            installer_path,
+            cert_path=sign_cert_path,
+            cert_password=sign_cert_password,
+            timestamp_url=timestamp_url,
+            sign_tool_bin=sign_tool_bin,
+            app_name=f"StepCOVNet Setup {safe_ver}",
+        )
 
     digest = _compute_sha256(installer_path)
     sha256_path = installer_path.with_suffix(".exe.sha256")
@@ -511,6 +720,24 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="Optional explicit path to the makensis executable.",
     )
+    parser.add_argument(
+        "--sign-cert",
+        default=None,
+        help=(
+            "Optional PKCS#12 (.pfx/.p12) Authenticode signing certificate path "
+            f"(reads password from ${SIGN_CERT_PASSWORD_ENV_VAR})."
+        ),
+    )
+    parser.add_argument(
+        "--timestamp-url",
+        default=DEFAULT_TIMESTAMP_URL,
+        help=f"HTTPS RFC3161 timestamp server URL (default: {DEFAULT_TIMESTAMP_URL}).",
+    )
+    parser.add_argument(
+        "--sign-tool",
+        default=None,
+        help="Optional explicit path to osslsigncode or signtool.",
+    )
     return parser
 
 
@@ -526,6 +753,10 @@ def main(argv: collections.abc.Sequence[str] | None = None) -> int:
         stamp_id=str(args.stamp_id),
         icon_path=pathlib.Path(args.icon) if args.icon else None,
         makensis_bin=str(args.makensis) if args.makensis else None,
+        sign_cert_path=pathlib.Path(args.sign_cert) if args.sign_cert else None,
+        sign_cert_password=os.environ.get(SIGN_CERT_PASSWORD_ENV_VAR, ""),
+        timestamp_url=str(args.timestamp_url),
+        sign_tool_bin=str(args.sign_tool) if args.sign_tool else None,
     )
     size_mb = result.installer_size_bytes / (1024 * 1024)
     print(
@@ -536,6 +767,8 @@ def main(argv: collections.abc.Sequence[str] | None = None) -> int:
 
 
 __all__ = [
+    "DEFAULT_TIMESTAMP_URL",
+    "SIGN_CERT_PASSWORD_ENV_VAR",
     "WindowsInstallerResult",
     "build_parser",
     "build_windows_installer",
@@ -543,6 +776,7 @@ __all__ = [
     "normalize_win32_version",
     "render_windows_exe_launcher_nsi",
     "render_windows_setup_nsi",
+    "sign_windows_executable",
 ]
 
 

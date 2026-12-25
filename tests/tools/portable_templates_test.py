@@ -52,13 +52,29 @@ class PortableTemplatesTest(unittest.TestCase):
         self.assertIn("$env:APP_ROOT_NORM", launcher.content)
         self.assertNotIn("'%APP_ROOT%", launcher.content)
         self.assertIn(f"if($h -ne '{sha}')", launcher.content)
+        self.assertIn(
+            'if "%TORCH_BACKEND%"=="" set "TORCH_BACKEND=cpu"', launcher.content
+        )
+        self.assertIn(
+            'if /I not "%CURRENT_STAMP:~0,27%"=="2.1.0_py3.13_abc123_def456_" goto backend_resolved',
+            launcher.content,
+        )
+        self.assertIn('set "SAVED_BACKEND=%CURRENT_STAMP:~27%"', launcher.content)
+        self.assertIn('if /I "%~1"=="--gpu"', launcher.content)
+        self.assertIn('set "HF_HUB_DISABLE_SYMLINKS_WARNING=1"', launcher.content)
         self.assertIn('--torch-backend "%TORCH_BACKEND%"', launcher.content)
         self.assertIn("--no-deps --force-reinstall", launcher.content)
         self.assertIn('if exist "%APP_ROOT_NORM%\\StepCOVNet.exe"', launcher.content)
         self.assertIn("CreateNoWindow=$true", launcher.content)
-        self.assertIn("pythonw.exe", launcher.content)
+        self.assertIn(".venv\\Scripts\\python.exe", launcher.content)
+        self.assertNotIn("stepcovnet-desktop-gui.exe", launcher.content)
         self.assertIn("stepcovnet-generate.exe", by_name["StepCOVNet CLI.bat"].content)
+        self.assertIn(
+            'set "HF_HUB_DISABLE_SYMLINKS_WARNING=1"',
+            by_name["StepCOVNet CLI.bat"].content,
+        )
         self.assertIn("Launch StepCOVNet.bat", by_name["README-PORTABLE.txt"].content)
+        self.assertIn("--gpu", by_name["README-PORTABLE.txt"].content)
         self.assertNotIn("ITGmania", by_name["README-PORTABLE.txt"].content)
         self.assertNotIn("OutFox", by_name["README-PORTABLE.txt"].content)
 
@@ -76,6 +92,19 @@ class PortableTemplatesTest(unittest.TestCase):
         self.assertIn("ReadLineAsync()", ps1.content)
         self.assertNotIn("add_OutputDataReceived", ps1.content)
         self.assertIn('"Retry CPU"', ps1.content)
+        self.assertIn("[switch]$Gpu", ps1.content)
+        self.assertIn("[switch]$TorchOnly", ps1.content)
+        self.assertIn("[int]$WaitPid = 0", ps1.content)
+        self.assertIn("Install NVIDIA GPU acceleration", ps1.content)
+        self.assertIn("Sysnative\\nvml.dll", ps1.content)
+        self.assertIn("Sysnative\\nvidia-smi.exe", ps1.content)
+        self.assertIn("$script:IsClosing", ps1.content)
+        self.assertIn(
+            "StepCOVNet is still running. Close it and click Retry.", ps1.content
+        )
+        self.assertIn('$env:HF_HUB_DISABLE_SYMLINKS_WARNING = "1"', ps1.content)
+        self.assertNotIn("stepcovnet-desktop-gui.exe", ps1.content)
+        self.assertNotIn("pythonw.exe", ps1.content)
         self.assertIn(sha, ps1.content)
 
     def test_template_validation_rejects_unsafe_tokens_and_bad_sha(self) -> None:
@@ -148,6 +177,8 @@ def test_posix_launchers_syntax_and_runtime_empty_args_with_symlink(
 
     launcher_src = by_name[expected_launcher].content
     assert '${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"}' in launcher_src
+    assert "export HF_HUB_DISABLE_SYMLINKS_WARNING=1" in launcher_src
+    assert "--gpu)" in launcher_src
     assert sha in launcher_src
 
     if not shutil.which("bash"):
@@ -166,11 +197,10 @@ def test_posix_launchers_syntax_and_runtime_empty_args_with_symlink(
                 )
                 assert syntax.returncode == 0, f"bash -n failed: {syntax.stderr}"
 
-        # Stub uv + .venv/bin/python to execute the launcher end-to-end under set -u
-        # with ZERO args, spaced args, exported CDPATH, and via a symlink.
+        # Stub uv to fail loudly if plain launch accidentally triggers re-setup.
         fake_uv = bundle_root / "bin" / "uv"
         fake_uv.parent.mkdir(parents=True)
-        fake_uv.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+        fake_uv.write_text("#!/usr/bin/env bash\nexit 99\n", encoding="utf-8")
         fake_uv.chmod(0o755)
 
         fake_py = bundle_root / ".venv" / "bin" / "python"
@@ -180,8 +210,11 @@ def test_posix_launchers_syntax_and_runtime_empty_args_with_symlink(
             encoding="utf-8",
         )
         fake_py.chmod(0o755)
+        # Pre-existing custom/opt-in backend stamp (e.g. "cu124" on Linux or "cpu" on macOS)
+        # must be preserved on plain launch without wiping the venv via uv.
+        saved_backend = "cpu" if platform_id == "macos-arm64" else "cu124"
         (bundle_root / ".venv" / ".stepcovnet-stamp").write_text(
-            "2.1.0_py3.13_abc123_def456_auto\n", encoding="utf-8"
+            f"2.1.0_py3.13_abc123_def456_{saved_backend}\n", encoding="utf-8"
         )
 
         symlink_dir = pathlib.Path(tmp) / "desktop_link"

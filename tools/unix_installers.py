@@ -198,24 +198,31 @@ export STEPCOVNET_CACHE_DIR="$DATA_DIR/cache"
 export STEPCOVNET_MODELS_BASE_DIR="$DATA_DIR"
 export STEPCOVNET_PRESETS_DIR="$DATA_DIR/app/configs/generation"
 export HF_HOME="$DATA_DIR/cache/hf_cache"
+export HF_HUB_DISABLE_SYMLINKS_WARNING=1
 export TORCH_HOME="$DATA_DIR/cache/torch_cache"
 export STEPCOVNET_MERT_CACHE_DIR="$DATA_DIR/cache/mert_cache"
 export UV_CACHE_DIR="$DATA_DIR/cache/uv_cache"
 export UV_PYTHON_INSTALL_DIR="$DATA_DIR/cache/uv_python"
 
-TORCH_BACKEND="${{STEPCOVNET_TORCH_BACKEND:-auto}}"
+TORCH_BACKEND="${{STEPCOVNET_TORCH_BACKEND:-}}"
+EXPLICIT_BACKEND=0
+if [[ -n "$TORCH_BACKEND" ]]; then
+    EXPLICIT_BACKEND=1
+else
+    TORCH_BACKEND="auto"
+fi
 REINSTALL=0
 EXTRA_ARGS=()
 
 for arg in "$@"; do
     case "$arg" in
         --reinstall) REINSTALL=1 ;;
-        --cpu) TORCH_BACKEND="cpu" ;;
+        --cpu) TORCH_BACKEND="cpu"; EXPLICIT_BACKEND=1 ;;
+        --gpu) TORCH_BACKEND="auto"; EXPLICIT_BACKEND=1 ;;
         *) EXTRA_ARGS+=("$arg") ;;
     esac
 done
 
-EXPECTED_STAMP="{stamp}_${{TORCH_BACKEND}}"
 STAMP_FILE="$DATA_DIR/.venv/.stepcovnet-stamp"
 VENV_PY="$DATA_DIR/.venv/bin/python"
 UV_BIN="$BUNDLE_DIR/bin/uv"
@@ -233,6 +240,13 @@ CURRENT_STAMP=""
 if [[ -f "$STAMP_FILE" ]]; then
     CURRENT_STAMP="$(cat "$STAMP_FILE" 2>/dev/null || true)"
 fi
+if [[ "$EXPLICIT_BACKEND" -eq 0 && "$CURRENT_STAMP" == "{stamp}_"* ]]; then
+    SAVED_BACKEND="${{CURRENT_STAMP#{stamp}_}}"
+    if [[ "$SAVED_BACKEND" =~ ^[A-Za-z0-9._+-]+$ ]]; then
+        TORCH_BACKEND="$SAVED_BACKEND"
+    fi
+fi
+EXPECTED_STAMP="{stamp}_${{TORCH_BACKEND}}"
 
 if [[ "$REINSTALL" -eq 0 && -x "$VENV_PY" && "$CURRENT_STAMP" == "$EXPECTED_STAMP" ]]; then
     if [[ ! -d "$DATA_DIR/app" ]]; then
@@ -351,24 +365,31 @@ export STEPCOVNET_CACHE_DIR="$DATA_DIR/cache"
 export STEPCOVNET_MODELS_BASE_DIR="$DATA_DIR"
 export STEPCOVNET_PRESETS_DIR="$DATA_DIR/app/configs/generation"
 export HF_HOME="$DATA_DIR/cache/hf_cache"
+export HF_HUB_DISABLE_SYMLINKS_WARNING=1
 export TORCH_HOME="$DATA_DIR/cache/torch_cache"
 export STEPCOVNET_MERT_CACHE_DIR="$DATA_DIR/cache/mert_cache"
 export UV_CACHE_DIR="$DATA_DIR/cache/uv_cache"
 export UV_PYTHON_INSTALL_DIR="$DATA_DIR/cache/uv_python"
 
-TORCH_BACKEND="${{STEPCOVNET_TORCH_BACKEND:-auto}}"
+TORCH_BACKEND="${{STEPCOVNET_TORCH_BACKEND:-}}"
+EXPLICIT_BACKEND=0
+if [[ -n "$TORCH_BACKEND" ]]; then
+    EXPLICIT_BACKEND=1
+else
+    TORCH_BACKEND="cpu"
+fi
 REINSTALL=0
 EXTRA_ARGS=()
 
 for arg in "$@"; do
     case "$arg" in
         --reinstall) REINSTALL=1 ;;
-        --cpu) TORCH_BACKEND="cpu" ;;
+        --cpu) TORCH_BACKEND="cpu"; EXPLICIT_BACKEND=1 ;;
+        --gpu) TORCH_BACKEND="auto"; EXPLICIT_BACKEND=1 ;;
         *) EXTRA_ARGS+=("$arg") ;;
     esac
 done
 
-EXPECTED_STAMP="{stamp}_${{TORCH_BACKEND}}"
 STAMP_FILE="$DATA_DIR/.venv/.stepcovnet-stamp"
 VENV_PY="$DATA_DIR/.venv/bin/python"
 UV_BIN="$BUNDLE_DIR/bin/uv"
@@ -386,6 +407,13 @@ CURRENT_STAMP=""
 if [[ -f "$STAMP_FILE" ]]; then
     CURRENT_STAMP="$(cat "$STAMP_FILE" 2>/dev/null || true)"
 fi
+if [[ "$EXPLICIT_BACKEND" -eq 0 && "$CURRENT_STAMP" == "{stamp}_"* ]]; then
+    SAVED_BACKEND="${{CURRENT_STAMP#{stamp}_}}"
+    if [[ "$SAVED_BACKEND" =~ ^[A-Za-z0-9._+-]+$ ]]; then
+        TORCH_BACKEND="$SAVED_BACKEND"
+    fi
+fi
+EXPECTED_STAMP="{stamp}_${{TORCH_BACKEND}}"
 
 _run_setup_steps() {{
     local log_file="${{1:-}}"

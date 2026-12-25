@@ -115,7 +115,10 @@ def render_windows_first_run_gui_ps1(
     return f"""param(
     [string]$AppRoot = "",
     [switch]$Cpu,
-    [switch]$Reinstall
+    [switch]$Gpu,
+    [switch]$Reinstall,
+    [switch]$TorchOnly,
+    [int]$WaitPid = 0
 )
 
 $ErrorActionPreference = "Stop"
@@ -135,6 +138,7 @@ $env:STEPCOVNET_CACHE_DIR = "$RootNorm\\cache"
 $env:STEPCOVNET_MODELS_BASE_DIR = $RootArg
 $env:STEPCOVNET_PRESETS_DIR = "$RootNorm\\app\\configs\\generation"
 $env:HF_HOME = "$RootNorm\\cache\\hf_cache"
+$env:HF_HUB_DISABLE_SYMLINKS_WARNING = "1"
 $env:TORCH_HOME = "$RootNorm\\cache\\torch_cache"
 $env:STEPCOVNET_MERT_CACHE_DIR = "$RootNorm\\cache\\mert_cache"
 $env:UV_PYTHON_INSTALL_DIR = "$RootNorm\\python"
@@ -147,11 +151,14 @@ $script:WheelPath = "$RootNorm\\app\\{wheel}"
 $script:ReqPath = "$RootNorm\\app\\requirements-desktop.txt"
 $script:VenvDir = "$RootNorm\\.venv"
 $script:VenvPy = "$RootNorm\\.venv\\Scripts\\python.exe"
-$script:VenvPyw = "$RootNorm\\.venv\\Scripts\\pythonw.exe"
-$script:GuiExe = "$RootNorm\\.venv\\Scripts\\stepcovnet-desktop-gui.exe"
 $script:StampFile = "$RootNorm\\.venv\\.stepcovnet-stamp"
 $script:StampPrefix = "{stamp}"
-$script:TorchBackend = if ($Cpu) {{ "cpu" }} elseif (-not [string]::IsNullOrWhiteSpace($env:STEPCOVNET_TORCH_BACKEND)) {{ $env:STEPCOVNET_TORCH_BACKEND }} else {{ "auto" }}
+$script:HasNvidiaGpu = (Test-Path -LiteralPath "$env:SystemRoot\\System32\\nvml.dll") -or (Test-Path -LiteralPath "$env:SystemRoot\\Sysnative\\nvml.dll") -or (Test-Path -LiteralPath "$env:SystemRoot\\Sysnative\\nvidia-smi.exe") -or ($null -ne (Get-Command nvidia-smi -ErrorAction SilentlyContinue))
+$script:ExplicitBackend = $Cpu -or $Gpu -or (-not [string]::IsNullOrWhiteSpace($env:STEPCOVNET_TORCH_BACKEND))
+$script:TorchBackend = if ($Gpu) {{ "auto" }} elseif ($Cpu) {{ "cpu" }} elseif (-not [string]::IsNullOrWhiteSpace($env:STEPCOVNET_TORCH_BACKEND)) {{ $env:STEPCOVNET_TORCH_BACKEND }} else {{ "cpu" }}
+$script:TorchOnlyMode = [bool]$TorchOnly
+$script:WaitParentPid = [int]$WaitPid
+$script:IsClosing = $false
 
 $BgMain = [System.Drawing.Color]::FromArgb(6, 8, 12)
 $BgCard = [System.Drawing.Color]::FromArgb(12, 16, 25)
@@ -166,8 +173,8 @@ $ErrColor = [System.Drawing.Color]::FromArgb(248, 113, 113)
 $TextMain = [System.Drawing.Color]::FromArgb(241, 245, 249)
 $TextMuted = [System.Drawing.Color]::FromArgb(148, 163, 184)
 
-$CollapsedHeight = 236
-$ExpandedHeight = 430
+$CollapsedHeight = 258
+$ExpandedHeight = 452
 $script:DetailsOpen = $false
 
 $form = New-Object System.Windows.Forms.Form
@@ -188,7 +195,7 @@ if (Test-Path -LiteralPath $icoPath) {{
 
 $card = New-Object System.Windows.Forms.Panel
 $card.Location = New-Object System.Drawing.Point(20, 18)
-$card.Size = New-Object System.Drawing.Size(480, 160)
+$card.Size = New-Object System.Drawing.Size(480, 182)
 $card.BackColor = $BgCard
 $form.Controls.Add($card)
 
@@ -227,7 +234,7 @@ for ($i = 0; $i -lt 4; $i++) {{
 }}
 
 $progressTrack = New-Object System.Windows.Forms.Panel
-$progressTrack.Location = New-Object System.Drawing.Point(20, 112)
+$progressTrack.Location = New-Object System.Drawing.Point(20, 108)
 $progressTrack.Size = New-Object System.Drawing.Size(440, 8)
 $progressTrack.BackColor = $BorderSubtle
 $card.Controls.Add($progressTrack)
@@ -242,9 +249,20 @@ $statusLine = New-Object System.Windows.Forms.Label
 $statusLine.Text = "Starting..."
 $statusLine.ForeColor = $TextMuted
 $statusLine.Font = New-Object System.Drawing.Font("Segoe UI", 8.5)
-$statusLine.Location = New-Object System.Drawing.Point(20, 128)
+$statusLine.Location = New-Object System.Drawing.Point(20, 124)
 $statusLine.Size = New-Object System.Drawing.Size(440, 18)
 $card.Controls.Add($statusLine)
+
+$gpuCheck = New-Object System.Windows.Forms.CheckBox
+$gpuCheck.Text = "Install NVIDIA GPU acceleration (~2.5 GB)"
+$gpuCheck.ForeColor = $TextMain
+$gpuCheck.BackColor = $BgCard
+$gpuCheck.Font = New-Object System.Drawing.Font("Segoe UI", 8.5)
+$gpuCheck.Location = New-Object System.Drawing.Point(20, 148)
+$gpuCheck.Size = New-Object System.Drawing.Size(440, 22)
+$gpuCheck.Checked = $false
+$gpuCheck.Visible = $false
+$card.Controls.Add($gpuCheck)
 
 $detailsBtn = New-Object System.Windows.Forms.Button
 $detailsBtn.Text = "Details"
@@ -252,9 +270,20 @@ $detailsBtn.FlatStyle = "Flat"
 $detailsBtn.FlatAppearance.BorderColor = $BorderSubtle
 $detailsBtn.BackColor = $BgCard
 $detailsBtn.ForeColor = $TextMuted
-$detailsBtn.Location = New-Object System.Drawing.Point(20, 192)
+$detailsBtn.Location = New-Object System.Drawing.Point(20, 214)
 $detailsBtn.Size = New-Object System.Drawing.Size(86, 28)
 $form.Controls.Add($detailsBtn)
+
+$installBtn = New-Object System.Windows.Forms.Button
+$installBtn.Text = "Install"
+$installBtn.FlatStyle = "Flat"
+$installBtn.FlatAppearance.BorderColor = $Accent
+$installBtn.BackColor = $BgPillActive
+$installBtn.ForeColor = $TextMain
+$installBtn.Location = New-Object System.Drawing.Point(400, 214)
+$installBtn.Size = New-Object System.Drawing.Size(100, 28)
+$installBtn.Visible = $false
+$form.Controls.Add($installBtn)
 
 $retryBtn = New-Object System.Windows.Forms.Button
 $retryBtn.Text = "Retry"
@@ -262,7 +291,7 @@ $retryBtn.FlatStyle = "Flat"
 $retryBtn.FlatAppearance.BorderColor = $Accent
 $retryBtn.BackColor = $BgPillActive
 $retryBtn.ForeColor = $TextMain
-$retryBtn.Location = New-Object System.Drawing.Point(234, 192)
+$retryBtn.Location = New-Object System.Drawing.Point(234, 214)
 $retryBtn.Size = New-Object System.Drawing.Size(80, 28)
 $retryBtn.Visible = $false
 $form.Controls.Add($retryBtn)
@@ -273,7 +302,7 @@ $retryCpuBtn.FlatStyle = "Flat"
 $retryCpuBtn.FlatAppearance.BorderColor = $BorderSubtle
 $retryCpuBtn.BackColor = $BgCard
 $retryCpuBtn.ForeColor = $TextMain
-$retryCpuBtn.Location = New-Object System.Drawing.Point(322, 192)
+$retryCpuBtn.Location = New-Object System.Drawing.Point(322, 214)
 $retryCpuBtn.Size = New-Object System.Drawing.Size(92, 28)
 $retryCpuBtn.Visible = $false
 $form.Controls.Add($retryCpuBtn)
@@ -284,7 +313,7 @@ $closeBtn.FlatStyle = "Flat"
 $closeBtn.FlatAppearance.BorderColor = $BorderSubtle
 $closeBtn.BackColor = $BgCard
 $closeBtn.ForeColor = $TextMuted
-$closeBtn.Location = New-Object System.Drawing.Point(422, 192)
+$closeBtn.Location = New-Object System.Drawing.Point(422, 214)
 $closeBtn.Size = New-Object System.Drawing.Size(78, 28)
 $closeBtn.Visible = $false
 $form.Controls.Add($closeBtn)
@@ -298,7 +327,7 @@ $logBox.BackColor = $BgInput
 $logBox.ForeColor = $TextMuted
 $logBox.BorderStyle = "FixedSingle"
 $logBox.Font = New-Object System.Drawing.Font("Consolas", 8.25)
-$logBox.Location = New-Object System.Drawing.Point(20, 232)
+$logBox.Location = New-Object System.Drawing.Point(20, 254)
 $logBox.Size = New-Object System.Drawing.Size(480, 180)
 $logBox.Visible = $false
 $form.Controls.Add($logBox)
@@ -401,11 +430,8 @@ function Launch-DesktopApp() {{
     $psi.WorkingDirectory = $RootArg
     $psi.UseShellExecute = $false
     $psi.CreateNoWindow = $true
-    if (Test-Path -LiteralPath $script:GuiExe) {{
-        $psi.FileName = $script:GuiExe
-        $psi.Arguments = "--app-root `"$AppRootDot`""
-    }} elseif (Test-Path -LiteralPath $script:VenvPyw) {{
-        $psi.FileName = $script:VenvPyw
+    if (Test-Path -LiteralPath $script:VenvPy) {{
+        $psi.FileName = $script:VenvPy
         $psi.Arguments = "-m stepcovnet.generator.desktop_launch --app-root `"$AppRootDot`""
     }} else {{
         $psi.FileName = "$RootNorm\\StepCOVNet.exe"
@@ -474,6 +500,8 @@ function Start-CurrentStep() {{
 
 function Begin-Setup([string]$backend) {{
     $script:TorchBackend = $backend
+    $gpuCheck.Visible = $false
+    $installBtn.Visible = $false
     $retryBtn.Visible = $false
     $retryCpuBtn.Visible = $false
     $closeBtn.Visible = $false
@@ -481,6 +509,28 @@ function Begin-Setup([string]$backend) {{
     $logBox.Clear()
     Update-Pills -activeIdx 0 -failed $false
     Set-Progress 5
+
+    if ($script:WaitParentPid -gt 0) {{
+        $statusLine.Text = "Waiting for StepCOVNet to close..."
+        $deadline = (Get-Date).AddSeconds(15)
+        $parentExited = $false
+        while (-not $script:IsClosing -and -not $form.IsDisposed -and (Get-Date) -lt $deadline) {{
+            $parentProc = Get-Process -Id $script:WaitParentPid -ErrorAction SilentlyContinue
+            if ($null -eq $parentProc) {{
+                $parentExited = $true
+                break
+            }}
+            [System.Windows.Forms.Application]::DoEvents()
+            Start-Sleep -Milliseconds 150
+        }}
+        if ($script:IsClosing -or $form.IsDisposed) {{ return }}
+        if (-not $parentExited) {{
+            Show-Failure "StepCOVNet is still running. Close it and click Retry."
+            return
+        }}
+        $script:WaitParentPid = 0
+    }}
+
     try {{
         New-Item -ItemType Directory -Force -Path "$RootNorm\\cache" | Out-Null
         $script:UvBin = Resolve-UvBinary
@@ -489,12 +539,18 @@ function Begin-Setup([string]$backend) {{
         return
     }}
 
-    $script:Steps = @(
-        @{{ Pill = 0; Pct = 12; Args = @("python", "install", $script:PythonVersion) }},
-        @{{ Pill = 1; Pct = 32; Args = @("venv", $script:VenvDir, "--python", $script:PythonVersion, "--clear") }},
-        @{{ Pill = 2; Pct = 58; Args = @("pip", "install", "--python", $script:VenvPy, "--torch-backend", $script:TorchBackend, "-r", $script:ReqPath) }},
-        @{{ Pill = 3; Pct = 88; Args = @("pip", "install", "--python", $script:VenvPy, "--no-deps", "--force-reinstall", $script:WheelPath) }}
-    )
+    if ($script:TorchOnlyMode -and (Test-Path -LiteralPath $script:VenvPy)) {{
+        $script:Steps = @(
+            @{{ Pill = 2; Pct = 45; Args = @("pip", "install", "--python", $script:VenvPy, "--reinstall-package", "torch", "--reinstall-package", "torchaudio", "--torch-backend", $script:TorchBackend, "-r", $script:ReqPath) }}
+        )
+    }} else {{
+        $script:Steps = @(
+            @{{ Pill = 0; Pct = 12; Args = @("python", "install", $script:PythonVersion) }},
+            @{{ Pill = 1; Pct = 32; Args = @("venv", $script:VenvDir, "--python", $script:PythonVersion, "--clear") }},
+            @{{ Pill = 2; Pct = 58; Args = @("pip", "install", "--python", $script:VenvPy, "--torch-backend", $script:TorchBackend, "-r", $script:ReqPath) }},
+            @{{ Pill = 3; Pct = 88; Args = @("pip", "install", "--python", $script:VenvPy, "--no-deps", "--force-reinstall", $script:WheelPath) }}
+        )
+    }}
     $script:StepIdx = 0
     Start-CurrentStep
     $timer.Start()
@@ -559,11 +615,27 @@ $timer.Add_Tick({{
 }})
 
 $detailsBtn.Add_Click({{ Set-DetailsOpen (-not $script:DetailsOpen) }})
+$installBtn.Add_Click({{
+    $chosen = if ($gpuCheck.Checked) {{ "auto" }} else {{ "cpu" }}
+    Begin-Setup $chosen
+}})
 $retryBtn.Add_Click({{ Begin-Setup $script:TorchBackend }})
 $retryCpuBtn.Add_Click({{ Begin-Setup "cpu" }})
 $closeBtn.Add_Click({{ $form.Close() }})
-$form.Add_Shown({{ Begin-Setup $script:TorchBackend }})
+$form.Add_Shown({{
+    if (-not $script:TorchOnlyMode -and -not $script:ExplicitBackend -and $script:HasNvidiaGpu) {{
+        $stageBadge.Text = "Ready"
+        $statusLine.Text = "Lightweight CPU runtime (~180 MB) installs by default."
+        $gpuCheck.Visible = $true
+        $installBtn.Visible = $true
+        Set-Progress 0
+        Update-Pills -activeIdx 0 -failed $false
+    }} else {{
+        Begin-Setup $script:TorchBackend
+    }}
+}})
 $form.Add_FormClosing({{
+    $script:IsClosing = $true
     $timer.Stop()
     if ($null -ne $script:Proc -and -not $script:Proc.HasExited) {{
         try {{ $script:Proc.Kill() }} catch {{}}
@@ -630,13 +702,16 @@ set "STEPCOVNET_CACHE_DIR=%APP_ROOT_NORM%\\cache"
 set "STEPCOVNET_MODELS_BASE_DIR=%APP_ROOT%"
 set "STEPCOVNET_PRESETS_DIR=%APP_ROOT_NORM%\\app\\configs\\generation"
 set "HF_HOME=%APP_ROOT_NORM%\\cache\\hf_cache"
+set "HF_HUB_DISABLE_SYMLINKS_WARNING=1"
 set "TORCH_HOME=%APP_ROOT_NORM%\\cache\\torch_cache"
 set "STEPCOVNET_MERT_CACHE_DIR=%APP_ROOT_NORM%\\cache\\mert_cache"
 set "UV_PYTHON_INSTALL_DIR=%APP_ROOT_NORM%\\python"
 set "UV_CACHE_DIR=%APP_ROOT_NORM%\\cache\\uv_cache"
 
 set "TORCH_BACKEND=%STEPCOVNET_TORCH_BACKEND%"
-if "%TORCH_BACKEND%"=="" set "TORCH_BACKEND=auto"
+set "EXPLICIT_BACKEND=0"
+if not "%TORCH_BACKEND%"=="" set "EXPLICIT_BACKEND=1"
+if "%TORCH_BACKEND%"=="" set "TORCH_BACKEND=cpu"
 set "FORCE_REINSTALL=0"
 set "CONSOLE_MODE=0"
 set "EXTRA_ARGS="
@@ -645,6 +720,13 @@ set "EXTRA_ARGS="
 if "%~1"=="" goto args_done
 if /I "%~1"=="--cpu" (
     set "TORCH_BACKEND=cpu"
+    set "EXPLICIT_BACKEND=1"
+    shift
+    goto parse_args
+)
+if /I "%~1"=="--gpu" (
+    set "TORCH_BACKEND=auto"
+    set "EXPLICIT_BACKEND=1"
     shift
     goto parse_args
 )
@@ -713,10 +795,18 @@ if not exist "%UV_BIN%" (
 )
 
 :uv_ready
-set "EXPECTED_STAMP={stamp}_%TORCH_BACKEND%"
 set "STAMP_FILE=%APP_ROOT_NORM%\\.venv\\.stepcovnet-stamp"
 set "VENV_PY=%APP_ROOT_NORM%\\.venv\\Scripts\\python.exe"
 set "VENV_PYW=%APP_ROOT_NORM%\\.venv\\Scripts\\pythonw.exe"
+set "CURRENT_STAMP="
+if exist "%STAMP_FILE%" set /p CURRENT_STAMP=<"%STAMP_FILE%"
+if not "%EXPLICIT_BACKEND%"=="0" goto backend_resolved
+if "%CURRENT_STAMP%"=="" goto backend_resolved
+if /I not "%CURRENT_STAMP:~0,{len(stamp) + 1}%"=="{stamp}_" goto backend_resolved
+set "SAVED_BACKEND=%CURRENT_STAMP:~{len(stamp) + 1}%"
+if not "%SAVED_BACKEND%"=="" set "TORCH_BACKEND=%SAVED_BACKEND%"
+:backend_resolved
+set "EXPECTED_STAMP={stamp}_%TORCH_BACKEND%"
 set "NEED_SETUP=0"
 
 if "%FORCE_REINSTALL%"=="1" set "NEED_SETUP=1"
@@ -724,8 +814,6 @@ if not exist "%VENV_PY%" set "NEED_SETUP=1"
 if not exist "%STAMP_FILE%" set "NEED_SETUP=1"
 if not "%NEED_SETUP%"=="0" goto after_stamp_check
 
-set "CURRENT_STAMP="
-set /p CURRENT_STAMP=<"%STAMP_FILE%"
 if not "%CURRENT_STAMP%"=="%EXPECTED_STAMP%" set "NEED_SETUP=1"
 
 :after_stamp_check
@@ -734,10 +822,10 @@ if not "%NEED_SETUP%"=="1" goto launch_app
 echo.
 echo ============================================================================
 echo   StepCOVNet Portable Setup (one-time per machine/update)
-echo   - Installs isolated Python {py_ver} + PyTorch inside this folder
-echo   - Auto-selects NVIDIA CUDA GPU when detected, otherwise CPU
+echo   - Installs isolated Python {py_ver} + CPU PyTorch (~180 MB) by default
+echo   - Pass --gpu (or opt in under Models) for NVIDIA CUDA GPU acceleration
 echo   - Default desktop preset: {preset}
-echo   - Recommend at least 8 GB free disk space; 100%% offline after setup
+echo   - 100%% offline after setup
 echo ============================================================================
 echo.
 
@@ -790,14 +878,10 @@ if exist "%APP_ROOT_NORM%\\StepCOVNet.exe" (
 
 powershell -NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -Command ^
   "$root=$env:APP_ROOT_NORM; $extra=$env:EXTRA_ARGS; " ^
-  "$gui=Join-Path $root '.venv\\Scripts\\stepcovnet-desktop-gui.exe'; " ^
-  "$pyw=Join-Path $root '.venv\\Scripts\\pythonw.exe'; " ^
   "$py=Join-Path $root '.venv\\Scripts\\python.exe'; " ^
   "$psi=New-Object System.Diagnostics.ProcessStartInfo; " ^
   "$psi.WorkingDirectory=$root; $psi.UseShellExecute=$false; $psi.CreateNoWindow=$true; " ^
-  "if(Test-Path -LiteralPath $gui){{ $psi.FileName=$gui; $psi.Arguments=('--app-root \"' + $root + '\\.\" ' + $extra).Trim() }} " ^
-  "elseif(Test-Path -LiteralPath $pyw){{ $psi.FileName=$pyw; $psi.Arguments=('-m stepcovnet.generator.desktop_launch --app-root \"' + $root + '\\.\" ' + $extra).Trim() }} " ^
-  "else{{ $psi.FileName=$py; $psi.Arguments=('-m stepcovnet.generator.desktop_launch --app-root \"' + $root + '\\.\" ' + $extra).Trim() }} " ^
+  "$psi.FileName=$py; $psi.Arguments=('-m stepcovnet.generator.desktop_launch --app-root \"' + $root + '\\.\" ' + $extra).Trim(); " ^
   "[void][System.Diagnostics.Process]::Start($psi)"
 exit /b 0
 
@@ -830,6 +914,7 @@ set "STEPCOVNET_CACHE_DIR=%APP_ROOT_NORM%\\cache"
 set "STEPCOVNET_MODELS_BASE_DIR=%APP_ROOT%"
 set "STEPCOVNET_PRESETS_DIR=%APP_ROOT_NORM%\\app\\configs\\generation"
 set "HF_HOME=%APP_ROOT_NORM%\\cache\\hf_cache"
+set "HF_HUB_DISABLE_SYMLINKS_WARNING=1"
 set "TORCH_HOME=%APP_ROOT_NORM%\\cache\\torch_cache"
 set "STEPCOVNET_MERT_CACHE_DIR=%APP_ROOT_NORM%\\cache\\mert_cache"
 
@@ -884,10 +969,11 @@ def render_posix_launcher(
         if platform_id == "macos-arm64"
         else "uv-x86_64-unknown-linux-gnu.tar.gz"
     )
+    default_torch_backend = "auto" if platform_id == "macos-arm64" else "cpu"
     gpu_hint = (
         "Apple Silicon Metal (MPS) when available, otherwise CPU"
         if platform_id == "macos-arm64"
-        else "NVIDIA CUDA / ROCm GPU when detected, otherwise CPU"
+        else "CPU PyTorch by default (~180 MB); pass --gpu for NVIDIA CUDA / ROCm acceleration"
     )
     sha_verify_block = ""
     if uv_sha:
@@ -926,12 +1012,19 @@ export STEPCOVNET_CACHE_DIR="$APP_ROOT/cache"
 export STEPCOVNET_MODELS_BASE_DIR="$APP_ROOT"
 export STEPCOVNET_PRESETS_DIR="$APP_ROOT/app/configs/generation"
 export HF_HOME="$APP_ROOT/cache/hf_cache"
+export HF_HUB_DISABLE_SYMLINKS_WARNING=1
 export TORCH_HOME="$APP_ROOT/cache/torch_cache"
 export STEPCOVNET_MERT_CACHE_DIR="$APP_ROOT/cache/mert_cache"
 export UV_PYTHON_INSTALL_DIR="$APP_ROOT/python"
 export UV_CACHE_DIR="$APP_ROOT/cache/uv_cache"
 
-TORCH_BACKEND="${{STEPCOVNET_TORCH_BACKEND:-auto}}"
+TORCH_BACKEND="${{STEPCOVNET_TORCH_BACKEND:-}}"
+EXPLICIT_BACKEND=0
+if [[ -n "$TORCH_BACKEND" ]]; then
+    EXPLICIT_BACKEND=1
+else
+    TORCH_BACKEND="{default_torch_backend}"
+fi
 FORCE_REINSTALL=0
 EXTRA_ARGS=()
 
@@ -939,6 +1032,12 @@ while [[ $# -gt 0 ]]; do
     case "$1" in
         --cpu)
             TORCH_BACKEND="cpu"
+            EXPLICIT_BACKEND=1
+            shift
+            ;;
+        --gpu)
+            TORCH_BACKEND="auto"
+            EXPLICIT_BACKEND=1
             shift
             ;;
         --reinstall)
@@ -968,18 +1067,25 @@ if [[ ! -x "$UV_BIN" ]]; then
     fi
 fi
 
-EXPECTED_STAMP="{stamp}_${{TORCH_BACKEND}}"
 STAMP_FILE="$APP_ROOT/.venv/.stepcovnet-stamp"
 VENV_PY="$APP_ROOT/.venv/bin/python"
+CURRENT_STAMP=""
+if [[ -f "$STAMP_FILE" ]]; then
+    CURRENT_STAMP="$(cat "$STAMP_FILE" || true)"
+fi
+if [[ "$EXPLICIT_BACKEND" == "0" && "$CURRENT_STAMP" == "{stamp}_"* ]]; then
+    SAVED_BACKEND="${{CURRENT_STAMP#{stamp}_}}"
+    if [[ "$SAVED_BACKEND" =~ ^[A-Za-z0-9._+-]+$ ]]; then
+        TORCH_BACKEND="$SAVED_BACKEND"
+    fi
+fi
+EXPECTED_STAMP="{stamp}_${{TORCH_BACKEND}}"
 NEED_SETUP=0
 
 if [[ "$FORCE_REINSTALL" == "1" || ! -x "$VENV_PY" || ! -f "$STAMP_FILE" ]]; then
     NEED_SETUP=1
-else
-    CURRENT_STAMP="$(cat "$STAMP_FILE" || true)"
-    if [[ "$CURRENT_STAMP" != "$EXPECTED_STAMP" ]]; then
-        NEED_SETUP=1
-    fi
+elif [[ "$CURRENT_STAMP" != "$EXPECTED_STAMP" ]]; then
+    NEED_SETUP=1
 fi
 
 if [[ "$NEED_SETUP" == "1" ]]; then
@@ -1041,6 +1147,7 @@ export STEPCOVNET_CACHE_DIR="$APP_ROOT/cache"
 export STEPCOVNET_MODELS_BASE_DIR="$APP_ROOT"
 export STEPCOVNET_PRESETS_DIR="$APP_ROOT/app/configs/generation"
 export HF_HOME="$APP_ROOT/cache/hf_cache"
+export HF_HUB_DISABLE_SYMLINKS_WARNING=1
 export TORCH_HOME="$APP_ROOT/cache/torch_cache"
 export STEPCOVNET_MERT_CACHE_DIR="$APP_ROOT/cache/mert_cache"
 
@@ -1076,8 +1183,8 @@ def render_portable_readme(
         launcher_cmd = "Launch StepCOVNet.bat"
         cli_cmd = "StepCOVNet CLI.bat"
         gpu_line = (
-            "Automatically installs NVIDIA CUDA PyTorch when an NVIDIA GPU is "
-            "detected, or CPU PyTorch otherwise."
+            "Installs lightweight CPU PyTorch (~180 MB) by default; opt in to "
+            "NVIDIA CUDA GPU acceleration during setup, in Models, or via --gpu."
         )
         platform_note = ""
     elif platform_id == "macos-arm64":
@@ -1098,8 +1205,8 @@ def render_portable_readme(
         launcher_cmd = "./launch-stepcovnet.sh"
         cli_cmd = "./stepcovnet-cli.sh"
         gpu_line = (
-            "Automatically installs NVIDIA CUDA / ROCm PyTorch when detected, "
-            "or CPU PyTorch otherwise."
+            "Installs lightweight CPU PyTorch (~180 MB) by default; pass --gpu "
+            "or opt in under Models for NVIDIA CUDA / ROCm GPU acceleration."
         )
         platform_note = ""
 
@@ -1110,13 +1217,14 @@ Quick Start
 -----------
 1. Extract this folder somewhere writable.
 2. Run `{launcher_cmd}`.
-   - First launch installs Python {python_version} + PyTorch inside this folder (~8 GB free recommended).
+   - First launch installs isolated Python {python_version} + CPU PyTorch inside this folder.
    - {gpu_line}
    - Subsequent launches start offline.
 
 Options
 -------
 - Status:         `{launcher_cmd} --check`
+- Enable GPU:     `{launcher_cmd} --gpu`
 - Force CPU:      `{launcher_cmd} --cpu`
 - Reinstall:      `{launcher_cmd} --reinstall`
 - Sync `{default_preset}`:   `{launcher_cmd} --download-preset --weights-base-url <https://...>`

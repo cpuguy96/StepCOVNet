@@ -4,6 +4,7 @@ import hashlib
 import io
 import pathlib
 import re
+import stat
 import subprocess
 import sys
 import tempfile
@@ -45,10 +46,21 @@ class WindowsInstallerTemplatesTest(unittest.TestCase):
         self.assertIn(".venv\\.stepcovnet-stamp", launcher_nsi)
         self.assertIn('--app-root "$EXEDIR\\."', launcher_nsi)
         self.assertIn("LegalCopyright", launcher_nsi)
-        self.assertIn("stepcovnet-desktop-gui.exe", launcher_nsi)
-        self.assertIn("pythonw.exe", launcher_nsi)
+        self.assertNotIn("stepcovnet-desktop-gui.exe", launcher_nsi)
+        self.assertNotIn("pythonw.exe", launcher_nsi)
+        self.assertIn(".venv\\Scripts\\python.exe", launcher_nsi)
+        self.assertIn("--gpu", launcher_nsi)
+        self.assertIn("run_bootstrap_cpu", launcher_nsi)
+        self.assertIn("run_bootstrap_gpu", launcher_nsi)
+        self.assertIn("run_bootstrap_reinstall", launcher_nsi)
+        self.assertIn('StrCpy $2 " -Gpu"', launcher_nsi)
+        self.assertIn('StrCpy $2 " -Cpu"', launcher_nsi)
+        self.assertIn('StrCpy $2 " -Reinstall"', launcher_nsi)
+        self.assertIn(
+            "Sysnative\\WindowsPowerShell\\v1.0\\powershell.exe", launcher_nsi
+        )
         self.assertIn('!define CREATE_NO_WINDOW "0x08000000"', launcher_nsi)
-        self.assertIn("kernel32::CreateProcessW(", launcher_nsi)
+        self.assertIn("kernel32::CreateProcessW(w r8, w r9,", launcher_nsi)
         self.assertIn("kernel32::CloseHandle(", launcher_nsi)
         self.assertIn("System::Free $5", launcher_nsi)
         self.assertIn("System::Free $6", launcher_nsi)
@@ -349,3 +361,230 @@ class BuildWindowsInstallerTest(unittest.TestCase):
             )
             self.assertEqual(proc.returncode, 0, proc.stderr)
             self.assertIn("--staging-dir", proc.stdout)
+            self.assertIn("--sign-cert", proc.stdout)
+
+    def test_sign_windows_executable_and_signed_installer_build(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_p = pathlib.Path(tmp)
+            exe = tmp_p / "StepCOVNet.exe"
+            exe.write_bytes(b"MZunsigned")
+            cert = tmp_p / "cert.pfx"
+            cert.write_bytes(b"FAKE-PFX")
+
+            # Missing exe, cert, bad URLs, and missing tool fail cleanly.
+            with self.assertRaises(FileNotFoundError):
+                windows_installer.sign_windows_executable(
+                    tmp_p / "missing.exe", cert_path=cert, cert_password="pw"
+                )
+            with self.assertRaises(FileNotFoundError):
+                windows_installer.sign_windows_executable(
+                    exe, cert_path=tmp_p / "missing.pfx", cert_password="pw"
+                )
+            with self.assertRaisesRegex(ValueError, "timestamp_url"):
+                windows_installer.sign_windows_executable(
+                    exe,
+                    cert_path=cert,
+                    cert_password="pw",
+                    timestamp_url="http://insecure.example",
+                    sign_tool_bin="/usr/bin/osslsigncode",
+                )
+            with (
+                mock.patch.object(
+                    windows_installer.shutil, "which", return_value=None, autospec=True
+                ),
+                self.assertRaisesRegex(FileNotFoundError, "osslsigncode"),
+            ):
+                windows_installer.sign_windows_executable(
+                    exe, cert_path=cert, cert_password="pw"
+                )
+
+            # osslsigncode happy path uses -readpass file (never raw password in argv).
+            seen_cmds: list[list[str]] = []
+
+            def _fake_ossl(
+                cmd: list[str], **_kw: object
+            ) -> subprocess.CompletedProcess[str]:
+                seen_cmds.append(list(cmd))
+                out_idx = cmd.index("-out") + 1
+                pass_idx = cmd.index("-readpass") + 1
+                pass_path = pathlib.Path(cmd[pass_idx])
+                self.assertEqual(pass_path.read_text(encoding="utf-8"), "s3cr3t")
+                self.assertEqual(stat.S_IMODE(pass_path.stat().st_mode), 0o600)
+                self.assertNotIn("s3cr3t", cmd)
+                pathlib.Path(cmd[out_idx]).write_bytes(b"MZsigned-ossl")
+                return subprocess.CompletedProcess(
+                    args=cmd, returncode=0, stdout="ok", stderr=""
+                )
+
+            with mock.patch.object(
+                windows_installer.subprocess,
+                "run",
+                side_effect=_fake_ossl,
+                autospec=True,
+            ):
+                windows_installer.sign_windows_executable(
+                    exe,
+                    cert_path=cert,
+                    cert_password="s3cr3t",
+                    sign_tool_bin="/usr/bin/osslsigncode",
+                )
+            self.assertEqual(exe.read_bytes(), b"MZsigned-ossl")
+
+            # osslsigncode failure scrubs password from stdout/stderr and raises RuntimeError.
+            with (
+                mock.patch.object(
+                    windows_installer.subprocess,
+                    "run",
+                    return_value=subprocess.CompletedProcess(
+                        args=[],
+                        returncode=1,
+                        stdout="echo pw!",
+                        stderr="bad cert pw!",
+                    ),
+                    autospec=True,
+                ),
+                self.assertRaises(RuntimeError) as ossl_err,
+            ):
+                windows_installer.sign_windows_executable(
+                    exe,
+                    cert_path=cert,
+                    cert_password="pw!",
+                    sign_tool_bin="/usr/bin/osslsigncode",
+                )
+            self.assertIn("osslsigncode failed", str(ossl_err.exception))
+            self.assertNotIn("pw!", str(ossl_err.exception))
+            self.assertIn("***", str(ossl_err.exception))
+
+            def _bad_ossl_out(
+                cmd: list[str], **_kw: object
+            ) -> subprocess.CompletedProcess[str]:
+                pathlib.Path(cmd[cmd.index("-out") + 1]).write_bytes(b"NOPE")
+                return subprocess.CompletedProcess(
+                    args=cmd, returncode=0, stdout="", stderr=""
+                )
+
+            with (
+                mock.patch.object(
+                    windows_installer.subprocess,
+                    "run",
+                    side_effect=_bad_ossl_out,
+                    autospec=True,
+                ),
+                self.assertRaisesRegex(RuntimeError, "signed Win32 PE"),
+            ):
+                windows_installer.sign_windows_executable(
+                    exe,
+                    cert_path=cert,
+                    cert_password="pw",
+                    sign_tool_bin="/usr/bin/osslsigncode",
+                )
+
+            # signtool happy path (with password and with empty password omitting /p).
+            with mock.patch.object(
+                windows_installer.subprocess,
+                "run",
+                return_value=subprocess.CompletedProcess(
+                    args=[], returncode=0, stdout="signed", stderr=""
+                ),
+                autospec=True,
+            ) as m_st:
+                windows_installer.sign_windows_executable(
+                    exe,
+                    cert_path=cert,
+                    cert_password="pw!",
+                    sign_tool_bin="C:/WindowsKits/signtool.exe",
+                )
+                self.assertIn("/fd", m_st.call_args.args[0])
+                self.assertIn("/p", m_st.call_args.args[0])
+                windows_installer.sign_windows_executable(
+                    exe,
+                    cert_path=cert,
+                    cert_password="",
+                    sign_tool_bin="C:/WindowsKits/signtool.exe",
+                )
+                self.assertNotIn("/p", m_st.call_args.args[0])
+
+            with (
+                mock.patch.object(
+                    windows_installer.subprocess,
+                    "run",
+                    return_value=subprocess.CompletedProcess(
+                        args=[], returncode=1, stdout="", stderr="failed with pw!"
+                    ),
+                    autospec=True,
+                ),
+                self.assertRaises(RuntimeError) as ctx,
+            ):
+                windows_installer.sign_windows_executable(
+                    exe,
+                    cert_path=cert,
+                    cert_password="pw!",
+                    sign_tool_bin="signtool.exe",
+                )
+            self.assertNotIn("pw!", str(ctx.exception))
+            self.assertIn("***", str(ctx.exception))
+
+            # signtool corrupt PE post-check fails loudly.
+            bad_pe = tmp_p / "Corrupt.exe"
+            bad_pe.write_bytes(b"NOPE")
+            with (
+                mock.patch.object(
+                    windows_installer.subprocess,
+                    "run",
+                    return_value=subprocess.CompletedProcess(
+                        args=[], returncode=0, stdout="ok", stderr=""
+                    ),
+                    autospec=True,
+                ),
+                self.assertRaisesRegex(RuntimeError, "signed Win32 PE"),
+            ):
+                windows_installer.sign_windows_executable(
+                    bad_pe,
+                    cert_path=cert,
+                    cert_password="pw!",
+                    sign_tool_bin="signtool.exe",
+                )
+
+            # build_windows_installer signs BOTH StepCOVNet.exe and setup .exe.
+            stage_dir = tmp_p / "staged"
+            stage_dir.mkdir()
+            out_dir = tmp_p / "dist"
+            signed_targets: list[str] = []
+
+            def _fake_makensis_and_sign(
+                cmd: list[str], **_kw: object
+            ) -> subprocess.CompletedProcess[str]:
+                if cmd[0] == "/usr/bin/makensis":
+                    nsi_path = pathlib.Path(cmd[-1])
+                    out_exe = _extract_outfile(nsi_path.read_text(encoding="utf-8"))
+                    out_exe.parent.mkdir(parents=True, exist_ok=True)
+                    out_exe.write_bytes(b"MZ" + nsi_path.name.encode("utf-8"))
+                else:
+                    in_exe = pathlib.Path(cmd[cmd.index("-in") + 1])
+                    signed_targets.append(in_exe.name)
+                    pathlib.Path(cmd[cmd.index("-out") + 1]).write_bytes(b"MZsigned")
+                return subprocess.CompletedProcess(
+                    args=cmd, returncode=0, stdout="ok", stderr=""
+                )
+
+            with mock.patch.object(
+                windows_installer.subprocess,
+                "run",
+                side_effect=_fake_makensis_and_sign,
+                autospec=True,
+            ):
+                res = windows_installer.build_windows_installer(
+                    staging_dir=stage_dir,
+                    output_dir=out_dir,
+                    version="2.1.0",
+                    stamp_id="2.1.0_py3.13_abc_def",
+                    makensis_bin="/usr/bin/makensis",
+                    sign_cert_path=cert,
+                    sign_cert_password="s3cr3t",
+                    sign_tool_bin="/usr/bin/osslsigncode",
+                )
+            self.assertEqual(
+                signed_targets,
+                ["StepCOVNet.exe", "StepCOVNet-Setup-2.1.0-windows-x64.exe"],
+            )
+            self.assertEqual(res.installer_path.read_bytes(), b"MZsigned")

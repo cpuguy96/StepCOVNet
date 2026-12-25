@@ -396,8 +396,8 @@ def render_release_notes(
             "(no unzipping or admin rights required). On **macOS**, open "
             f"`StepCOVNet{suffix}-macos-arm64.dmg` and drag **StepCOVNet.app** into **Applications**. "
             f"On **Linux**, make `StepCOVNet{suffix}-linux-x64.AppImage` executable (`chmod +x`) and run it. "
-            "First launch installs an isolated Python 3.13 + PyTorch runtime (NVIDIA CUDA, Apple Silicon MPS, "
-            "or CPU); subsequent launches run 100% offline.",
+            "First launch installs an isolated Python 3.13 + CPU runtime (optional NVIDIA GPU "
+            "acceleration can be enabled during setup or in Models); subsequent launches run 100% offline.",
         ]
     )
 

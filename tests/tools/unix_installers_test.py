@@ -94,8 +94,13 @@ class UnixTemplatesAndIcnsTest(unittest.TestCase):
             self.assertIn(
                 'EXPECTED_STAMP="2.1.0_py3.13_aaa_bbb_${TORCH_BACKEND}"', script
             )
+            self.assertIn("export HF_HUB_DISABLE_SYMLINKS_WARNING=1", script)
+            self.assertIn("--gpu)", script)
             self.assertIn(".venv/.stepcovnet-stamp", script)
+            self.assertIn("EXPLICIT_BACKEND=0", script)
             self.assertIn('${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"}', script)
+        self.assertIn('TORCH_BACKEND="auto"', mac_script)
+        self.assertIn('TORCH_BACKEND="cpu"', lin_script)
         self.assertIn("Library/Application Support/StepCOVNet", mac_script)
         self.assertIn("printf 'exec %q'", mac_script)
         self.assertIn("[1/4] Python 3.13", mac_script)
@@ -154,7 +159,21 @@ class UnixTemplatesAndIcnsTest(unittest.TestCase):
             self.assertEqual(res_ok.returncode, 0, res_ok.stderr)
             self.assertIn("[1/4] Python 3.13", res_ok.stdout)
             self.assertIn("LAUNCHED:", res_ok.stdout)
-            self.assertTrue((data_dir / ".venv" / ".stepcovnet-stamp").is_file())
+            stamp_file = data_dir / ".venv" / ".stepcovnet-stamp"
+            self.assertTrue(stamp_file.is_file())
+
+            # Opt-in GPU / custom backend stamp (e.g. cu124) must be preserved on plain launch.
+            stamp_file.write_text("2.1.0_py3.13_aaa_bbb_cu124\n", encoding="utf-8")
+            fake_uv.write_text("#!/usr/bin/env bash\nexit 99\n", encoding="utf-8")
+            res_keep_gpu = subprocess.run(
+                ["bash", str(apprun)],
+                env=env_headless,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(res_keep_gpu.returncode, 0, res_keep_gpu.stderr)
+            self.assertIn("LAUNCHED:", res_keep_gpu.stdout)
 
             # GUI run with stubbed zenity and failing uv: error code 7 must propagate!
             zenity_stub = fake_bin / "zenity"

@@ -24,9 +24,9 @@ on:
         required: false
         default: "fast"
       weights_base_url:
-        description: "Optional HTTPS base URL hosting preset checkpoints"
+        description: "Optional HTTPS base URL hosting preset checkpoints (defaults to GitHub Releases weights tag)"
         required: false
-        default: ""
+        default: "https://github.com/cpuguy96/StepCOVNet/releases/download/weights"
 
 permissions:
   contents: read
@@ -150,21 +150,21 @@ jobs:
           npm --prefix web run build:desktop
           test -f src/stepcovnet/generator/desktop_ui_dist/index.html
 
-      - name: Install native packaging tools (NSIS, appimagetool)
+      - name: Install native packaging tools (NSIS, osslsigncode, appimagetool)
         run: |
           set -euo pipefail
           sudo apt-get update -qq
-          sudo apt-get install -y -qq nsis
+          sudo apt-get install -y -qq nsis osslsigncode
           curl -fLsS --retry 3 \
             -o "${RUNNER_TEMP}/appimagetool" \
             https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
           chmod +x "${RUNNER_TEMP}/appimagetool"
 
-      - name: Build pure-Python wheel, portable bundles, Windows .exe, and Linux .AppImage
+      - name: Build pure-Python wheel, portable bundles, and Linux .AppImage
         env:
           UV_VER: ${{ inputs.uv_version || '0.11.26' }}
           DEFAULT_PRESET: ${{ inputs.default_preset || 'fast' }}
-          WEIGHTS_BASE_URL: ${{ inputs.weights_base_url || '' }}
+          WEIGHTS_BASE_URL: ${{ inputs.weights_base_url || 'https://github.com/cpuguy96/StepCOVNet/releases/download/weights' }}
         run: |
           set -euo pipefail
           test -f resources/icon.ico
@@ -226,18 +226,8 @@ jobs:
             python3 -c "import json, pathlib, sys; sys.stdout.write(str(json.loads(pathlib.Path(sys.argv[1]).read_text(encoding='utf-8'))[sys.argv[2]]))" "$1" "$2"
           }
 
-          win_stages=(dist/StepCOVNet-Portable-*-windows-x64)
           lin_stages=(dist/StepCOVNet-Portable-*-linux-x64)
-          test "${#win_stages[@]}" -eq 1 && test -d "${win_stages[0]}"
           test "${#lin_stages[@]}" -eq 1 && test -d "${lin_stages[0]}"
-
-          win_manifest="${win_stages[0]}/app/bundle_manifest.json"
-          python3 -m tools.windows_installer \
-            --staging-dir "${win_stages[0]}" \
-            --output-dir dist \
-            --version "$(read_manifest_field "$win_manifest" version)" \
-            --stamp-id "$(read_manifest_field "$win_manifest" stamp_id)" \
-            --icon resources/icon.ico
 
           lin_manifest="${lin_stages[0]}/app/bundle_manifest.json"
           python3 -m tools.unix_installers \
@@ -250,6 +240,49 @@ jobs:
             --stamp-id "$(read_manifest_field "$lin_manifest" stamp_id)" \
             --icon-png resources/icon.png \
             --tool-bin "${RUNNER_TEMP}/appimagetool"
+
+      - name: Build Windows Setup installer (.exe)
+        env:
+          WINDOWS_SIGN_CERT_B64: ${{ secrets.WINDOWS_SIGN_CERT_B64 }}
+          STEPCOVNET_SIGN_CERT_PASSWORD: ${{ secrets.WINDOWS_SIGN_CERT_PASSWORD }}
+          WINDOWS_SIGN_TIMESTAMP_URL: ${{ secrets.WINDOWS_SIGN_TIMESTAMP_URL }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          read_manifest_field() {
+            python3 -c "import json, pathlib, sys; sys.stdout.write(str(json.loads(pathlib.Path(sys.argv[1]).read_text(encoding='utf-8'))[sys.argv[2]]))" "$1" "$2"
+          }
+
+          win_stages=(dist/StepCOVNet-Portable-*-windows-x64)
+          test "${#win_stages[@]}" -eq 1 && test -d "${win_stages[0]}"
+          win_manifest="${win_stages[0]}/app/bundle_manifest.json"
+
+          sign_args=()
+          sign_cert_tmp=""
+          cleanup_sign_cert() {
+            if [[ -n "$sign_cert_tmp" && -f "$sign_cert_tmp" ]]; then
+              rm -f "$sign_cert_tmp"
+            fi
+          }
+          trap cleanup_sign_cert EXIT
+          if [[ -n "${WINDOWS_SIGN_CERT_B64:-}" ]]; then
+            sign_cert_tmp="${RUNNER_TEMP}/stepcovnet_codesign.pfx"
+            (umask 077 && printf '%s' "$WINDOWS_SIGN_CERT_B64" | base64 --decode > "$sign_cert_tmp")
+            sign_args=(--sign-cert "$sign_cert_tmp")
+            if [[ -n "${WINDOWS_SIGN_TIMESTAMP_URL:-}" ]]; then
+              sign_args+=(--timestamp-url "$WINDOWS_SIGN_TIMESTAMP_URL")
+            fi
+            echo "Authenticode signing enabled for StepCOVNet.exe and StepCOVNet-Setup-*.exe"
+          fi
+          python3 -m tools.windows_installer \
+            --staging-dir "${win_stages[0]}" \
+            --output-dir dist \
+            --version "$(read_manifest_field "$win_manifest" version)" \
+            --stamp-id "$(read_manifest_field "$win_manifest" stamp_id)" \
+            --icon resources/icon.ico \
+            "${sign_args[@]}"
+          cleanup_sign_cert
+          trap - EXIT
 
       - name: Smoke-test Windows .exe, Linux .AppImage, and all portable bundles
         run: |
@@ -278,6 +311,9 @@ jobs:
           assert "CreateProcessW" in nsi_src, "StepCOVNet.exe NSI must use CreateProcessW"
           assert "0x08000000" in nsi_src, "StepCOVNet.exe NSI must enforce CREATE_NO_WINDOW (0x08000000)"
           assert "CloseHandle" in nsi_src, "StepCOVNet.exe NSI must close process/thread handles"
+          assert "stepcovnet-desktop-gui.exe" not in nsi_src, (
+              "StepCOVNet.exe NSI must launch .venv\\Scripts\\python.exe directly (not stepcovnet-desktop-gui.exe)"
+          )
           assert 'Exec \'"$EXEDIR\\.venv\\Scripts\\pythonw.exe"' not in nsi_src, (
               "StepCOVNet.exe NSI must not use plain Exec on pythonw.exe"
           )
