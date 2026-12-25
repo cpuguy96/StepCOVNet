@@ -34,8 +34,8 @@ jobs:
       - name: Install Dependencies
         run: |
           uv venv .venv --python "$(which python)"
-          uv pip install --python .venv/bin/python --index-url https://download.pytorch.org/whl/cpu torch
-          uv pip install --python .venv/bin/python -e ".[dev]"
+          uv pip install --python .venv/bin/python --index-url https://download.pytorch.org/whl/cpu torch torchaudio torchvision
+          uv pip install --python .venv/bin/python --extra-index-url https://download.pytorch.org/whl/cpu --index-strategy unsafe-best-match -e ".[dev]"
           echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
 
       - name: Ruff check
@@ -84,8 +84,8 @@ jobs:
       - name: Install Dependencies
         run: |
           uv venv .venv --python "$(which python)"
-          uv pip install --python .venv/bin/python --index-url https://download.pytorch.org/whl/cpu torch
-          uv pip install --python .venv/bin/python -e ".[dev]"
+          uv pip install --python .venv/bin/python --index-url https://download.pytorch.org/whl/cpu torch torchaudio torchvision
+          uv pip install --python .venv/bin/python --extra-index-url https://download.pytorch.org/whl/cpu --index-strategy unsafe-best-match -e ".[dev]"
           echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
 
       - name: Test Jupyter Notebooks
@@ -122,8 +122,8 @@ jobs:
       - name: Install Dependencies
         run: |
           uv venv .venv --python "$(which python)"
-          uv pip install --python .venv/bin/python --index-url https://download.pytorch.org/whl/cpu torch
-          uv pip install --python .venv/bin/python -e ".[dev]"
+          uv pip install --python .venv/bin/python --index-url https://download.pytorch.org/whl/cpu torch torchaudio torchvision
+          uv pip install --python .venv/bin/python --extra-index-url https://download.pytorch.org/whl/cpu --index-strategy unsafe-best-match -e ".[dev]"
           echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
 
       - name: Run Unit Tests (3.14, shard ${{ matrix.shard }}/10)
@@ -175,8 +175,8 @@ jobs:
       - name: Install Dependencies
         run: |
           uv venv .venv --python "$(which python)"
-          uv pip install --python .venv/bin/python --index-url https://download.pytorch.org/whl/cpu torch
-          uv pip install --python .venv/bin/python -e ".[dev]"
+          uv pip install --python .venv/bin/python --index-url https://download.pytorch.org/whl/cpu torch torchaudio torchvision
+          uv pip install --python .venv/bin/python --extra-index-url https://download.pytorch.org/whl/cpu --index-strategy unsafe-best-match -e ".[dev]"
           echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
 
       - name: Run Unit Tests (3.13, shard ${{ matrix.shard }}/7)

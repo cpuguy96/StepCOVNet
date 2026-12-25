@@ -25,10 +25,14 @@ classifiers = [
 ]
 keywords = ["stepmania", "rhythm-game", "music", "neural-network", "deep-learning"]
 
-# Core: library, scripts, and notebooks (run + execute)
+# Core: library, CLI/UI chart generation (including SSL audio encoders), scripts, and notebooks
 dependencies = [
     "tensorboard",
     "torch",
+    "torchaudio",
+    "transformers",
+    "muq",
+    "omar-rq",
     "librosa",
     "scipy",
     "matplotlib",
@@ -49,7 +53,8 @@ dev = [
     "pre-commit",
     "psutil",
 ]
-ssl = ["transformers", "muq", "omar-rq"]
+# Backwards-compatible alias; SSL audio backbones are now included in base dependencies.
+ssl = []
 # Slim desktop inference runtime for portable uv bundles (no Jupyter/TensorBoard)
 desktop = [
     "torch",
