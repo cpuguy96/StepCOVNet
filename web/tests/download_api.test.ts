@@ -25,12 +25,12 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-describe("Direct latest-release desktop download endpoint (/api/download/[platform])", () => {
-  it("streams the latest stable Windows .exe installer directly with attachment headers", async () => {
+describe("Direct stable-release desktop download endpoint (/api/download/[platform])", () => {
+  it("streams the stable Windows .exe installer directly with attachment headers", async () => {
     const exeBytes = new Uint8Array([0x4d, 0x5a, 0x90, 0x00, 1, 2, 3]);
     const fetchMock = vi.fn(async (url: string) => {
       expect(url).toBe(
-        "https://github.com/cpuguy96/StepCOVNet/releases/download/latest/StepCOVNet-Setup-windows-x64.exe",
+        "https://github.com/cpuguy96/StepCOVNet/releases/download/stable/StepCOVNet-Setup-windows-x64.exe",
       );
       return new Response(exeBytes, {
         status: 200,
@@ -49,7 +49,7 @@ describe("Direct latest-release desktop download endpoint (/api/download/[platfo
     );
     expect(res.headers.get("Content-Length")).toBe(String(exeBytes.byteLength));
     expect(res.headers.get("X-Content-Type-Options")).toBe("nosniff");
-    expect(res.headers.get("X-StepCOVNet-Channel")).toBe("latest");
+    expect(res.headers.get("X-StepCOVNet-Channel")).toBe("stable");
     const out = new Uint8Array(await res.arrayBuffer());
     expect(Array.from(out)).toEqual(Array.from(exeBytes));
   });
@@ -75,9 +75,9 @@ describe("Direct latest-release desktop download endpoint (/api/download/[platfo
       'attachment; filename="StepCOVNet-Portable-windows-x64.zip"',
     );
     expect(calls).toEqual([
-      "https://github.com/cpuguy96/StepCOVNet/releases/download/latest/StepCOVNet-Setup-windows-x64.exe",
+      "https://github.com/cpuguy96/StepCOVNet/releases/download/stable/StepCOVNet-Setup-windows-x64.exe",
       "https://github.com/cpuguy96/StepCOVNet/releases/download/nightly/StepCOVNet-Setup-nightly-windows-x64.exe",
-      "https://github.com/cpuguy96/StepCOVNet/releases/download/latest/StepCOVNet-Portable-windows-x64.zip",
+      "https://github.com/cpuguy96/StepCOVNet/releases/download/stable/StepCOVNet-Portable-windows-x64.zip",
     ]);
 
     calls.length = 0;
@@ -86,18 +86,18 @@ describe("Direct latest-release desktop download endpoint (/api/download/[platfo
     );
     expect(explicitZip.status).toBe(200);
     expect(calls).toEqual([
-      "https://github.com/cpuguy96/StepCOVNet/releases/download/latest/StepCOVNet-Portable-windows-x64.zip",
+      "https://github.com/cpuguy96/StepCOVNet/releases/download/stable/StepCOVNet-Portable-windows-x64.zip",
     ]);
   });
 
-  it("falls back seamlessly to the nightly release when stable latest is not published yet", async () => {
+  it("falls back seamlessly to the nightly release when stable is not published yet", async () => {
     const dmgBytes = new Uint8Array([0x00, 0x01, 0x02, 0x03, 9, 9]);
     const calls: string[] = [];
     vi.stubGlobal(
       "fetch",
       vi.fn(async (url: string) => {
         calls.push(url);
-        if (url.includes("/releases/download/latest/")) {
+        if (url.includes("/releases/download/stable/")) {
           return new Response("Not Found", { status: 404 });
         }
         return new Response(dmgBytes, { status: 200 });
@@ -107,7 +107,7 @@ describe("Direct latest-release desktop download endpoint (/api/download/[platfo
     const res = await onRequestGet(makeCtx("macos"));
     expect(res.status).toBe(200);
     expect(calls).toEqual([
-      "https://github.com/cpuguy96/StepCOVNet/releases/download/latest/StepCOVNet-macos-arm64.dmg",
+      "https://github.com/cpuguy96/StepCOVNet/releases/download/stable/StepCOVNet-macos-arm64.dmg",
       "https://github.com/cpuguy96/StepCOVNet/releases/download/nightly/StepCOVNet-nightly-macos-arm64.dmg",
     ]);
     expect(res.headers.get("Content-Type")).toBe("application/x-apple-diskimage");
@@ -158,7 +158,7 @@ describe("Direct latest-release desktop download endpoint (/api/download/[platfo
     expect(badMethod.headers.get("Allow")).toBe("GET, HEAD");
   });
 
-  it("returns 503 with Retry-After when neither latest nor nightly release exists yet", async () => {
+  it("returns 503 with Retry-After when neither stable nor nightly release exists yet", async () => {
     vi.stubGlobal(
       "fetch",
       vi.fn(async () => new Response("Not Found", { status: 404 })),
@@ -206,9 +206,9 @@ describe("Direct latest-release desktop download endpoint (/api/download/[platfo
     expect(res.status).toBe(200);
     expect(calls).toEqual([
       "https://github.com/cpuguy96/StepCOVNet/releases/download/nightly/StepCOVNet-Portable-nightly-linux-x64.zip",
-      "https://github.com/cpuguy96/StepCOVNet/releases/download/latest/StepCOVNet-Portable-linux-x64.zip",
+      "https://github.com/cpuguy96/StepCOVNet/releases/download/stable/StepCOVNet-Portable-linux-x64.zip",
     ]);
-    expect(res.headers.get("X-StepCOVNet-Channel")).toBe("latest");
+    expect(res.headers.get("X-StepCOVNet-Channel")).toBe("stable");
 
     calls.length = 0;
     const nightlyPrimary = await onRequestGet(
@@ -217,7 +217,7 @@ describe("Direct latest-release desktop download endpoint (/api/download/[platfo
     expect(nightlyPrimary.status).toBe(200);
     expect(calls).toEqual([
       "https://github.com/cpuguy96/StepCOVNet/releases/download/nightly/StepCOVNet-Setup-nightly-windows-x64.exe",
-      "https://github.com/cpuguy96/StepCOVNet/releases/download/latest/StepCOVNet-Setup-windows-x64.exe",
+      "https://github.com/cpuguy96/StepCOVNet/releases/download/stable/StepCOVNet-Setup-windows-x64.exe",
     ]);
     expect(nightlyPrimary.headers.get("Content-Type")).toBe(
       "application/vnd.microsoft.portable-executable",

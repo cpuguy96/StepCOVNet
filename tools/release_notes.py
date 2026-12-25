@@ -234,7 +234,7 @@ def collect_commits_for_release(
 
     Args:
         repo_root: Git repository root directory.
-        channel: Release channel (``"latest"`` or ``"nightly"``).
+        channel: Release channel (``"stable"`` or ``"nightly"``).
         target_sha: Commit SHA (or rev) being released.
         max_fallback_commits: Maximum recent commits listed when no previous
             release tag is available as an ancestor.
@@ -245,7 +245,7 @@ def collect_commits_for_release(
     resolved_target = _resolve_commit_sha(repo_root, target_sha)
     effective_target = resolved_target or target_sha
     short_target = effective_target[:7]
-    rel_tag = "nightly" if channel == "nightly" else "latest"
+    rel_tag = "nightly" if channel == "nightly" else "stable"
 
     if resolved_target is None:
         return (
@@ -273,19 +273,19 @@ def collect_commits_for_release(
         )
 
     if channel == "nightly":
-        latest_sha = _resolve_commit_sha(repo_root, "refs/tags/latest")
+        stable_sha = _resolve_commit_sha(repo_root, "refs/tags/stable")
         if (
-            latest_sha is not None
-            and latest_sha != resolved_target
-            and _is_ancestor(repo_root, latest_sha, resolved_target)
+            stable_sha is not None
+            and stable_sha != resolved_target
+            and _is_ancestor(repo_root, stable_sha, resolved_target)
         ):
             commits = _read_git_log(
-                repo_root, ["--end-of-options", f"{latest_sha}..{resolved_target}"]
+                repo_root, ["--end-of-options", f"{stable_sha}..{resolved_target}"]
             )
             return (
                 commits,
-                latest_sha,
-                f"Changes ahead of stable `latest` (`{latest_sha[:7]}`).",
+                stable_sha,
+                f"Changes ahead of `stable` (`{stable_sha[:7]}`).",
             )
 
     commits = _read_git_log(
@@ -309,7 +309,7 @@ def collect_release_assets(
     Args:
         assets_dir: Directory containing channel-named installers, archives, and
             companion ``.sha256`` files.
-        channel: Release channel (``"latest"`` or ``"nightly"``).
+        channel: Release channel (``"stable"`` or ``"nightly"``).
 
     Returns:
         Ordered list of :class:`AssetEntry` records for artifacts present on disk.
@@ -354,7 +354,7 @@ def render_release_notes(
     """Render structured, human-readable GitHub Release Markdown notes.
 
     Args:
-        channel: Release channel (``"latest"`` or ``"nightly"``).
+        channel: Release channel (``"stable"`` or ``"nightly"``).
         version: Package version string (e.g. ``"2.1.0"``).
         target_sha: Full commit SHA being released.
         target_branch: Branch name (e.g. ``"master"``).
@@ -369,7 +369,7 @@ def render_release_notes(
         Formatted GitHub Flavored Markdown release notes string.
     """
     short_sha = target_sha[:7]
-    rel_tag = "nightly" if channel == "nightly" else "latest"
+    rel_tag = "nightly" if channel == "nightly" else "stable"
     repo_url = f"https://github.com/{repo}"
     commit_link = f"[`{short_sha}`]({repo_url}/commit/{target_sha})"
 
@@ -479,8 +479,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--channel",
         required=True,
-        choices=("latest", "nightly"),
-        help="Release channel ('latest' or 'nightly').",
+        choices=("stable", "nightly"),
+        help="Release channel ('stable' or 'nightly').",
     )
     parser.add_argument(
         "--version",

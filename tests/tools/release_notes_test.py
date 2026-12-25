@@ -94,36 +94,36 @@ class CollectCommitsAndAssetsTest(unittest.TestCase):
             c1 = _commit(repo, "a.txt", "1", "feat(desktop): add portable bundle")
             c2 = _commit(repo, "b.txt", "2", "fix(web): repair download link")
 
-            # Initial latest release (no prior tag) uses fallback recent history.
+            # Initial stable release (no prior tag) uses fallback recent history.
             commits_init, base_init, summary_init = (
                 release_notes.collect_commits_for_release(
-                    repo, channel="latest", target_sha=c2, max_fallback_commits=10
+                    repo, channel="stable", target_sha=c2, max_fallback_commits=10
                 )
             )
             self.assertIsNone(base_init)
             self.assertEqual([c.sha for c in commits_init], [c2, c1])
             self.assertIn(c2[:7], summary_init)
 
-            # Tag latest at c1 -> latest delta at c2 covers only c2.
-            _git(repo, "tag", "latest", c1)
+            # Tag stable at c1 -> stable delta at c2 covers only c2.
+            _git(repo, "tag", "stable", c1)
             commits_delta, base_delta, summary_delta = (
                 release_notes.collect_commits_for_release(
-                    repo, channel="latest", target_sha=c2
+                    repo, channel="stable", target_sha=c2
                 )
             )
             self.assertEqual(base_delta, c1)
             self.assertEqual([c.sha for c in commits_delta], [c2])
-            self.assertIn("previous `latest`", summary_delta)
+            self.assertIn("previous `stable`", summary_delta)
 
-            # Nightly with no nightly tag yet falls back to diff ahead of latest.
-            commits_n_vs_l, base_n_vs_l, summary_n_vs_l = (
+            # Nightly with no nightly tag yet falls back to diff ahead of stable.
+            commits_n_vs_s, base_n_vs_s, summary_n_vs_s = (
                 release_notes.collect_commits_for_release(
                     repo, channel="nightly", target_sha=c2
                 )
             )
-            self.assertEqual(base_n_vs_l, c1)
-            self.assertEqual([c.sha for c in commits_n_vs_l], [c2])
-            self.assertIn("ahead of stable `latest`", summary_n_vs_l)
+            self.assertEqual(base_n_vs_s, c1)
+            self.assertEqual([c.sha for c in commits_n_vs_s], [c2])
+            self.assertIn("ahead of `stable`", summary_n_vs_s)
 
             # Tag nightly at c2 -> re-running nightly on same SHA reports rebuild.
             _git(repo, "tag", "nightly", c2)
@@ -159,7 +159,7 @@ class CollectCommitsAndAssetsTest(unittest.TestCase):
 
             # Dash-prefixed option-like rev and non-git directory return empty cleanly.
             commits_dash, base_dash, _ = release_notes.collect_commits_for_release(
-                repo, channel="latest", target_sha="-n1"
+                repo, channel="stable", target_sha="-n1"
             )
             self.assertEqual(commits_dash, [])
             self.assertIsNone(base_dash)
@@ -167,7 +167,7 @@ class CollectCommitsAndAssetsTest(unittest.TestCase):
             non_git = pathlib.Path(tmp) / "not_a_repo"
             non_git.mkdir()
             commits_err, base_err, _ = release_notes.collect_commits_for_release(
-                non_git, channel="latest", target_sha="deadbeef"
+                non_git, channel="stable", target_sha="deadbeef"
             )
             self.assertEqual(commits_err, [])
             self.assertIsNone(base_err)
@@ -234,19 +234,19 @@ class CollectCommitsAndAssetsTest(unittest.TestCase):
             lin_zip = assets_dir / "StepCOVNet-Portable-linux-x64.zip"
             lin_zip.write_bytes(b"zip-lin")
 
-            latest_assets = release_notes.collect_release_assets(
-                assets_dir, channel="latest"
+            stable_assets = release_notes.collect_release_assets(
+                assets_dir, channel="stable"
             )
-            self.assertEqual(len(latest_assets), 6)
-            self.assertEqual(latest_assets[0].platform_label, "Windows (x64) Installer")
+            self.assertEqual(len(stable_assets), 6)
+            self.assertEqual(stable_assets[0].platform_label, "Windows (x64) Installer")
             self.assertEqual(
-                latest_assets[1].platform_label, "macOS (Apple Silicon) Disk Image"
+                stable_assets[1].platform_label, "macOS (Apple Silicon) Disk Image"
             )
-            self.assertEqual(latest_assets[2].platform_label, "Linux (x64) AppImage")
-            self.assertEqual(latest_assets[0].sha256, "a" * 64)
-            self.assertEqual(latest_assets[3].sha256, "")
-            self.assertEqual(latest_assets[4].sha256, "")
-            self.assertEqual(latest_assets[5].sha256, "")
+            self.assertEqual(stable_assets[2].platform_label, "Linux (x64) AppImage")
+            self.assertEqual(stable_assets[0].sha256, "a" * 64)
+            self.assertEqual(stable_assets[3].sha256, "")
+            self.assertEqual(stable_assets[4].sha256, "")
+            self.assertEqual(stable_assets[5].sha256, "")
 
             self.assertEqual(
                 release_notes.collect_release_assets(assets_dir, channel="nightly"), []
@@ -254,7 +254,7 @@ class CollectCommitsAndAssetsTest(unittest.TestCase):
 
 
 class RenderAndCliTest(unittest.TestCase):
-    def test_render_latest_and_nightly_with_html_escape_truncation_and_compare(
+    def test_render_stable_and_nightly_with_html_escape_truncation_and_compare(
         self,
     ) -> None:
         assets = [
@@ -278,8 +278,8 @@ class RenderAndCliTest(unittest.TestCase):
             release_notes.CommitEntry("2" * 40, "2222222", "fix: prevent crash"),
             release_notes.CommitEntry("3" * 40, "3333333", "ci: tighten checks"),
         ]
-        md_latest = release_notes.render_release_notes(
-            channel="latest",
+        md_stable = release_notes.render_release_notes(
+            channel="stable",
             version="2.1.0",
             target_sha="1" * 40,
             target_branch="master",
@@ -287,21 +287,23 @@ class RenderAndCliTest(unittest.TestCase):
             assets=assets,
             commits=commits,
             compare_base_sha="0" * 40,
-            range_summary="Changes since previous `latest` (`0000000`).",
+            range_summary="Changes since previous `stable` (`0000000`).",
             max_listed_commits=2,
         )
-        self.assertIn("## StepCOVNet Desktop `2.1.0`", md_latest)
-        self.assertIn("### Downloads", md_latest)
-        self.assertIn("StepCOVNet-Setup-windows-x64.exe", md_latest)
-        self.assertIn("20.00 MiB", md_latest)
-        self.assertIn("`aaaaaaaaaaaa…`", md_latest)
-        self.assertIn("| — |", md_latest)
-        self.assertIn("#### Features", md_latest)
-        self.assertIn("- **desktop:** Support &lt;T&gt; &amp; installer", md_latest)
-        self.assertIn("#### Bug Fixes", md_latest)
-        self.assertIn("- Prevent crash", md_latest)
-        self.assertIn("1 additional commit(s)", md_latest)
-        self.assertIn("**Full Changelog:**", md_latest)
+        self.assertIn("## StepCOVNet Desktop `2.1.0`", md_stable)
+        self.assertIn("### Downloads", md_stable)
+        self.assertIn(
+            "/releases/download/stable/StepCOVNet-Setup-windows-x64.exe", md_stable
+        )
+        self.assertIn("20.00 MiB", md_stable)
+        self.assertIn("`aaaaaaaaaaaa…`", md_stable)
+        self.assertIn("| — |", md_stable)
+        self.assertIn("#### Features", md_stable)
+        self.assertIn("- **desktop:** Support &lt;T&gt; &amp; installer", md_stable)
+        self.assertIn("#### Bug Fixes", md_stable)
+        self.assertIn("- Prevent crash", md_stable)
+        self.assertIn("1 additional commit(s)", md_stable)
+        self.assertIn("**Full Changelog:**", md_stable)
 
         md_nightly = release_notes.render_release_notes(
             channel="nightly",
@@ -336,7 +338,7 @@ class RenderAndCliTest(unittest.TestCase):
             rc = release_notes.main(
                 [
                     "--channel",
-                    "latest",
+                    "stable",
                     "--version",
                     "2.1.0",
                     "--target-sha",
@@ -378,7 +380,7 @@ class RenderAndCliTest(unittest.TestCase):
                     "-m",
                     "tools.release_notes",
                     "--channel",
-                    "latest",
+                    "stable",
                     "--version",
                     "2.1.0",
                     "--target-sha",

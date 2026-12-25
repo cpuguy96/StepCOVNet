@@ -136,7 +136,7 @@ function errorResponse(
 interface DownloadCandidate {
   url: string;
   filename: string;
-  channel: "latest" | "nightly";
+  channel: "stable" | "nightly";
   contentType: string;
 }
 
@@ -147,9 +147,9 @@ function buildVariantCandidates(
 ): DownloadCandidate[] {
   const base = `https://github.com/${repo}/releases/download`;
   const stable: DownloadCandidate = {
-    url: `${base}/latest/${variant.stableAsset}`,
+    url: `${base}/stable/${variant.stableAsset}`,
     filename: variant.stableAsset,
-    channel: "latest",
+    channel: "stable",
     contentType: variant.contentType,
   };
   const nightly: DownloadCandidate = {

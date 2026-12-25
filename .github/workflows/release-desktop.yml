@@ -7,13 +7,13 @@ on:
   workflow_dispatch:
     inputs:
       channel:
-        description: "Release channel ('nightly' pre-release, 'latest' stable, or 'none' for artifacts only)"
+        description: "Release channel ('nightly' pre-release, 'stable' release, or 'none' for artifacts only)"
         required: false
         type: choice
         default: "nightly"
         options:
           - nightly
-          - latest
+          - stable
           - none
       uv_version:
         description: "Pinned Astral uv version to embed"
@@ -510,7 +510,7 @@ jobs:
             title="v${version}-nightly"
             channel_flags=(--prerelease --latest=false)
           else
-            rel_tag="latest"
+            rel_tag="stable"
             title="v${version}"
             channel_flags=(--prerelease=false --latest)
           fi
