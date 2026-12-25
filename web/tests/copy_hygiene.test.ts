@@ -296,20 +296,30 @@ describe("Customer-facing website copy hygiene", () => {
     for (const { relPath, content } of files) {
       const cleaned = stripCodeComments(content);
       for (const tag of extractInputTags(cleaned)) {
-        if (!/\btype=["']range["']/.test(tag)) continue;
+        if (!/(?:^|\s)type=(?:["']range["']|\{\s*["'`]range["'`]\s*\})/.test(tag)) {
+          continue;
+        }
         rangeCount += 1;
+        const classMatch = tag.match(/\bclass(?:Name)?=["']([^"']+)["']/);
         expect(
-          tag,
-          `Range input in ${relPath} must include min-w-0 so Chromium's intrinsic 129px width never clips sibling controls: ${tag}`,
-        ).toMatch(/\bmin-w-0\b/);
+          classMatch,
+          `Range input in ${relPath} must specify explicit class/className tokens: ${tag}`,
+        ).not.toBeNull();
+        const tokens = new Set(classMatch![1].trim().split(/\s+/));
         expect(
-          tag,
-          `Range input in ${relPath} must include w-full alongside flex-1 so it shrinks cleanly inside narrow cards: ${tag}`,
-        ).toMatch(/\bw-full\b/);
+          tokens.has("min-w-0"),
+          `Range input in ${relPath} must include bare min-w-0 so Chromium's intrinsic 129px width never clips sibling controls: ${tag}`,
+        ).toBe(true);
         expect(
-          tag,
-          `Range input in ${relPath} must not hardcode a fixed min-w-[Npx] floor that overflows narrow mobile cards: ${tag}`,
-        ).not.toMatch(/\bmin-w-\[\d+px\]/);
+          tokens.has("w-full"),
+          `Range input in ${relPath} must include bare w-full alongside flex-1 so it shrinks cleanly inside narrow cards: ${tag}`,
+        ).toBe(true);
+        for (const token of tokens) {
+          expect(
+            token,
+            `Range input in ${relPath} must not hardcode a fixed min-w floor (${token}) that overflows narrow mobile cards: ${tag}`,
+          ).not.toMatch(/^min-w-(?:\[[1-9]\d*(?:\.\d+)?(?:px|rem|em)\]|[1-9]\d*)$/);
+        }
       }
     }
     expect(rangeCount).toBeGreaterThanOrEqual(2);
