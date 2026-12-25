@@ -26,6 +26,7 @@ import {
   clampAudioSeekSec,
   createSilentClock,
   readSilentClockSec,
+  resolveSilentFallbackStartSec,
   startSilentClock,
   stopSilentClock,
   type SilentClockState,
@@ -322,6 +323,11 @@ export default function ChartPreviewer({
     pendingAudioSeekRef.current = null;
   }, []);
 
+  const bumpPlayIntent = useCallback((): number => {
+    playPendingRef.current = false;
+    return ++playIntentRef.current;
+  }, []);
+
   const getLoopDurationSec = useCallback((): number => {
     const audio = audioRef.current;
     if (audio && Number.isFinite(audio.duration) && audio.duration > 0) {
@@ -579,16 +585,16 @@ export default function ChartPreviewer({
         setIsPlaying(false);
         return;
       }
+      const pendingSeek = pendingAudioSeekRef.current;
       pendingAudioSeekRef.current = null;
       audio.muted = true;
       isMutedRef.current = true;
       setIsMuted(true);
-      const startSec =
-        startSecOverride !== undefined
-          ? Math.max(0, startSecOverride)
-          : Number.isFinite(audio.currentTime)
-            ? Math.max(0, audio.currentTime)
-            : 0;
+      const startSec = resolveSilentFallbackStartSec(
+        startSecOverride,
+        pendingSeek,
+        audio.currentTime,
+      );
       const nowMs = performance.now();
       startSilentClock(silentClockRef.current, startSec, nowMs);
       clockRef.current = {
@@ -637,7 +643,7 @@ export default function ChartPreviewer({
           modeRef.current === "watch",
         );
         stopSilentClock(silentClockRef.current);
-        const intent = ++playIntentRef.current;
+        const intent = bumpPlayIntent();
         primingIntentRef.current = 0;
         if (needsAudioReload(audio)) {
           audio.load();
@@ -691,6 +697,7 @@ export default function ChartPreviewer({
       setIsMuted(muted);
     },
     [
+      bumpPlayIntent,
       engageSilentWatchFallback,
       getLoopDurationSec,
       primeAudioInGesture,
@@ -808,13 +815,13 @@ export default function ChartPreviewer({
           }
         })
         .catch(() => {
-          audio.volume = volumeRef.current;
           if (
             !isMountedRef.current ||
             playIntentRef.current !== expectedIntent
           ) {
             return;
           }
+          audio.volume = volumeRef.current;
           isPlayingRef.current = false;
           setIsPlaying(false);
           onStatusToastRef.current?.(
@@ -1037,7 +1044,7 @@ export default function ChartPreviewer({
     (nextDiff: DifficultyName) => {
       if (nextDiff === activeChart?.difficulty) return;
       if (modeRef.current === "play") {
-        playIntentRef.current += 1;
+        bumpPlayIntent();
         primingIntentRef.current = 0;
         stopVolumeFade(true);
         clearSilentClock();
@@ -1065,6 +1072,7 @@ export default function ChartPreviewer({
     },
     [
       activeChart?.difficulty,
+      bumpPlayIntent,
       clearSilentClock,
       parkAtStart,
       releaseAllInputs,
@@ -1077,7 +1085,7 @@ export default function ChartPreviewer({
   // - Watch mode autoplays with uniform lead-in (muted on initial page open)
   // - Play Along mode never auto-starts (including when switching songs); parks at lead-in start and waits for Space / Start
   useEffect(() => {
-    const expectedIntent = ++playIntentRef.current;
+    const expectedIntent = bumpPlayIntent();
     const audioUrlChanged = lastAudioUrlRef.current !== audioUrl;
     lastTrackKeyRef.current = `${audioUrl}\0${smText}`;
     lastAudioUrlRef.current = audioUrl;
@@ -1129,6 +1137,7 @@ export default function ChartPreviewer({
     audioUrl,
     smText,
     beginPlaybackWithLeadIn,
+    bumpPlayIntent,
     clearPreRoll,
     clearSilentClock,
     parkAtStart,
@@ -1414,7 +1423,7 @@ export default function ChartPreviewer({
   const startFromBeginning = async () => {
     const audio = audioRef.current;
     if (!audio) return;
-    const intent = ++playIntentRef.current;
+    const intent = bumpPlayIntent();
     stopVolumeFade(true);
     clearPreRoll();
     clearSilentClock();
@@ -1460,7 +1469,7 @@ export default function ChartPreviewer({
         await startFromBeginning();
         return;
       }
-      const intent = ++playIntentRef.current;
+      const intent = bumpPlayIntent();
       if (
         document.activeElement instanceof HTMLInputElement &&
         document.activeElement.type === "range"
@@ -1515,8 +1524,7 @@ export default function ChartPreviewer({
         }
       }
     } else {
-      playIntentRef.current += 1;
-      playPendingRef.current = false;
+      bumpPlayIntent();
       stopVolumeFade(true);
       if (preRollRef.current.active) {
         const curT = peekPlaybackTimeSec(performance.now());
@@ -1587,6 +1595,9 @@ export default function ChartPreviewer({
       if (wasSilent) {
         startSilentClock(silentClockRef.current, val, performance.now());
       }
+      if (wasInPreRoll && needsAudioReload(audio)) {
+        audio.load();
+      }
       seekAudioSafely(audio, val);
       clockRef.current = {
         lastAudioTime: val,
@@ -1605,11 +1616,8 @@ export default function ChartPreviewer({
         }
       }
       if (wasInPreRoll) {
-        const intent = ++playIntentRef.current;
+        const intent = bumpPlayIntent();
         primingIntentRef.current = 0;
-        if (needsAudioReload(audio)) {
-          audio.load();
-        }
         audio.volume = volumeRef.current;
         audio.muted = isMutedRef.current;
         void audio.play().catch(() => {
@@ -1843,7 +1851,7 @@ export default function ChartPreviewer({
                 }
                 const audio = audioRef.current;
                 if (audio && !isPlayingRef.current) {
-                  const intent = ++playIntentRef.current;
+                  const intent = bumpPlayIntent();
                   if (audio.ended) {
                     audio.currentTime = 0;
                     setCurrentTime(0);
@@ -1895,9 +1903,8 @@ export default function ChartPreviewer({
             onClick={(e) => {
               e.currentTarget.blur();
               if (mode !== "play") {
-                playIntentRef.current += 1;
+                bumpPlayIntent();
                 primingIntentRef.current = 0;
-                playPendingRef.current = false;
                 stopVolumeFade(true);
                 clearSilentClock();
                 const audio = audioRef.current;

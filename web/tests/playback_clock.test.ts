@@ -3,6 +3,7 @@ import {
   clampAudioSeekSec,
   createSilentClock,
   readSilentClockSec,
+  resolveSilentFallbackStartSec,
   startSilentClock,
   stopSilentClock,
 } from "../src/components/PlaybackClock";
@@ -57,5 +58,13 @@ describe("PlaybackClock silent Watch fallback", () => {
     expect(clampAudioSeekSec(12.3, 48)).toBe(12.3);
     expect(clampAudioSeekSec(48.5, 48)).toBeCloseTo(47.95, 6);
     expect(clampAudioSeekSec(12.3, Number.NaN)).toBe(12.3);
+  });
+
+  it("preserves explicit override and pre-metadata pending seek when engaging fallback", () => {
+    expect(resolveSilentFallbackStartSec(14.5, 9.0, 0)).toBe(14.5);
+    expect(resolveSilentFallbackStartSec(undefined, 15.0, 0)).toBe(15.0);
+    expect(resolveSilentFallbackStartSec(undefined, null, 7.25)).toBe(7.25);
+    expect(resolveSilentFallbackStartSec(undefined, null, Number.NaN)).toBe(0);
+    expect(resolveSilentFallbackStartSec(undefined, -5, 3)).toBe(0);
   });
 });

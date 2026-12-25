@@ -64,3 +64,21 @@ export function clampAudioSeekSec(
   }
   return safe;
 }
+
+/**
+ * Resolves the starting timestamp when engaging the silent Watch clock fallback,
+ * preserving any explicit handoff or pre-metadata pending seek.
+ */
+export function resolveSilentFallbackStartSec(
+  startSecOverride: number | undefined,
+  pendingSeekSec: number | null,
+  audioCurrentTime: number,
+): number {
+  const candidate =
+    startSecOverride !== undefined
+      ? startSecOverride
+      : pendingSeekSec !== null
+        ? pendingSeekSec
+        : audioCurrentTime;
+  return Number.isFinite(candidate) ? Math.max(0, candidate) : 0;
+}
