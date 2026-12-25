@@ -1,5 +1,6 @@
 import {
   type ChangeEvent,
+  type RefObject,
   useCallback,
   useEffect,
   useMemo,
@@ -60,6 +61,9 @@ export interface ChartPreviewerProps {
   onPlayModeChange?: (mode: StudioPlayMode) => void;
   onPlayingChange?: (playing: boolean) => void;
   onStatusToast?: (msg: string) => void;
+  downloadTriggerRef?: RefObject<(() => void) | null>;
+  onDownloadingChange?: (downloading: boolean) => void;
+  hideDesktopExport?: boolean;
 }
 
 const MIN_SPEED = 0.5;
@@ -221,6 +225,9 @@ export default function ChartPreviewer({
   onPlayModeChange,
   onPlayingChange,
   onStatusToast,
+  downloadTriggerRef,
+  onDownloadingChange,
+  hideDesktopExport = false,
 }: ChartPreviewerProps) {
   const simfile: ParsedSimfile = useMemo(() => parseSm(smText), [smText]);
   const [selectedDiff, setSelectedDiff] =
@@ -298,6 +305,7 @@ export default function ChartPreviewer({
   const volumeRef = useRef<number>(DEFAULT_VOLUME);
   const lastNonZeroVolumeRef = useRef<number>(DEFAULT_VOLUME);
   const playPendingRef = useRef<boolean>(false);
+  const downloadingRef = useRef<boolean>(false);
   const silentClockRef = useRef<SilentClockState>(createSilentClock());
   const pendingAudioSeekRef = useRef<number | null>(null);
   const activeChartDurationRef = useRef<number>(0);
@@ -1635,6 +1643,8 @@ export default function ChartPreviewer({
   };
 
   const handleDownloadZip = async () => {
+    if (downloadingRef.current) return;
+    downloadingRef.current = true;
     setDownloading(true);
     try {
       const fetchOptionalBlob = async (url?: string): Promise<Blob | null> => {
@@ -1684,9 +1694,27 @@ export default function ChartPreviewer({
         err instanceof Error ? err.message : "Could not package song folder.",
       );
     } finally {
+      downloadingRef.current = false;
       setDownloading(false);
     }
   };
+
+  const handleDownloadZipRef = useRef<() => Promise<void>>(handleDownloadZip);
+  handleDownloadZipRef.current = handleDownloadZip;
+
+  useEffect(() => {
+    if (!downloadTriggerRef) return;
+    downloadTriggerRef.current = () => {
+      void handleDownloadZipRef.current();
+    };
+    return () => {
+      downloadTriggerRef.current = null;
+    };
+  }, [downloadTriggerRef]);
+
+  useEffect(() => {
+    onDownloadingChange?.(downloading);
+  }, [downloading, onDownloadingChange]);
 
   const totalSec = duration > 0 ? duration : (activeChart?.durationSec ?? 0);
 
@@ -2265,7 +2293,7 @@ export default function ChartPreviewer({
         </div>
       )}
 
-      {/* Full-Width Timeline Scrubber + Balanced Transport / Export Row */}
+      {/* Unified Player Transport Rail: Play/Pause (left) · Scrubber (center) · Volume (far right) */}
       {(() => {
         const progressPct =
           totalSec > 0
@@ -2274,159 +2302,202 @@ export default function ChartPreviewer({
         const displayedVolume = isMuted ? 0 : volume;
         const volumePct = Math.round(displayedVolume * 100);
         return (
-          <div className="space-y-2 pt-1">
-            <div className="flex items-center gap-2.5">
-              <span className="w-8 text-[11px] sc-mono tabular-nums text-[#CBD5E1] shrink-0">
-                {formatSec(currentTime)}
-              </span>
-              <input
-                type="range"
-                min={0}
-                max={Math.max(1, totalSec)}
-                step={0.05}
-                value={Math.min(currentTime, Math.max(1, totalSec))}
-                onChange={handleSeek}
-                onPointerUp={(e) => e.currentTarget.blur()}
-                aria-label="Song playback position"
-                style={{
-                  background: `linear-gradient(to right, #38BDF8 0%, #38BDF8 ${progressPct}%, rgba(255,255,255,0.12) ${progressPct}%, rgba(255,255,255,0.12) 100%)`,
+          <div className="space-y-2 pt-0.5">
+            <div className="flex items-center gap-1.5 sm:gap-2.5 px-2 sm:px-2.5 py-1.5 sm:py-2 rounded-xl bg-[#090D16] border border-white/[0.08]">
+              <button
+                type="button"
+                onClick={(e) => {
+                  if (e.detail > 0) e.currentTarget.blur();
+                  void togglePlayback();
                 }}
-                className="flex-1 w-full min-w-0 h-1.5 rounded-lg cursor-pointer"
-              />
-              <span className="w-8 text-right text-[11px] sc-mono tabular-nums text-[#94A3B8] shrink-0">
-                {formatSec(totalSec)}
-              </span>
-            </div>
+                aria-label={
+                  isPlaying
+                    ? "Pause song"
+                    : mode === "play"
+                      ? "Start Play Along"
+                      : "Play song"
+                }
+                aria-keyshortcuts="Space"
+                title={
+                  isPlaying
+                    ? "Pause (Space)"
+                    : mode === "play"
+                      ? "Start (Space)"
+                      : "Play (Space)"
+                }
+                className="btn-accent w-8 h-8 sm:w-9 sm:h-9 rounded-full shrink-0 inline-flex items-center justify-center cursor-pointer"
+              >
+                {isPlaying ? (
+                  <svg
+                    width="13"
+                    height="13"
+                    viewBox="0 0 24 24"
+                    fill="currentColor"
+                    aria-hidden="true"
+                  >
+                    <rect x="6" y="4" width="4" height="16" rx="1" />
+                    <rect x="14" y="4" width="4" height="16" rx="1" />
+                  </svg>
+                ) : (
+                  <svg
+                    width="13"
+                    height="13"
+                    viewBox="0 0 24 24"
+                    fill="currentColor"
+                    aria-hidden="true"
+                    className="translate-x-[1px]"
+                  >
+                    <polygon points="6 4 20 12 6 20 6 4" />
+                  </svg>
+                )}
+              </button>
 
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-1.5 sm:gap-2 flex-1 min-[520px]:flex-initial min-w-0">
+              <div className="flex items-center gap-1.5 sm:gap-2 flex-1 min-w-0">
+                <span className="w-7 sm:w-8 text-right text-[11px] sc-mono tabular-nums text-[#CBD5E1] shrink-0">
+                  {formatSec(currentTime)}
+                </span>
+                <input
+                  type="range"
+                  min={0}
+                  max={Math.max(1, totalSec)}
+                  step={0.05}
+                  value={Math.min(currentTime, Math.max(1, totalSec))}
+                  onChange={handleSeek}
+                  onPointerUp={(e) => e.currentTarget.blur()}
+                  aria-label="Song playback position"
+                  style={{
+                    background: `linear-gradient(to right, #38BDF8 0%, #38BDF8 ${progressPct}%, rgba(255,255,255,0.14) ${progressPct}%, rgba(255,255,255,0.14) 100%)`,
+                  }}
+                  className="flex-1 w-full min-w-0 h-1.5 rounded-lg cursor-pointer"
+                />
+                <span className="w-7 sm:w-8 text-left text-[11px] sc-mono tabular-nums text-[#94A3B8] shrink-0">
+                  {formatSec(totalSec)}
+                </span>
+              </div>
+
+              <div
+                className="hidden min-[460px]:block w-px h-5 bg-white/[0.08] shrink-0"
+                aria-hidden="true"
+              />
+
+              <div className="flex items-center gap-1.5 shrink-0">
                 <button
                   type="button"
                   onClick={(e) => {
                     if (e.detail > 0) e.currentTarget.blur();
-                    void togglePlayback();
+                    toggleMute();
                   }}
-                  aria-keyshortcuts="Space"
-                  title={
-                    isPlaying
-                      ? "Pause (Space)"
-                      : mode === "play"
-                        ? "Start (Space)"
-                        : "Play (Space)"
+                  aria-label={isMuted ? "Unmute audio" : "Mute audio"}
+                  aria-pressed={isMuted}
+                  aria-keyshortcuts="m"
+                  title={isMuted ? "Unmute audio (M)" : "Mute audio (M)"}
+                  className={
+                    isMuted
+                      ? "w-8 h-8 rounded-lg border border-[#38BDF8]/50 bg-[#38BDF8]/12 text-[#7DD3FC] hover:text-[#F8FAFC] shrink-0 inline-flex items-center justify-center transition cursor-pointer"
+                      : "w-8 h-8 rounded-lg border border-transparent text-[#CBD5E1] hover:text-[#F8FAFC] hover:bg-white/[0.06] shrink-0 inline-flex items-center justify-center transition cursor-pointer"
                   }
-                  className="btn-accent w-[84px] sm:w-[96px] py-2 rounded-lg text-xs font-semibold shrink-0 inline-flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer"
                 >
-                  <span>
-                    {isPlaying
-                      ? "⏸ Pause"
-                      : mode === "play"
-                        ? "▶ Start"
-                        : "▶ Play"}
-                  </span>
-                </button>
-                <div className="flex items-center gap-1.5 sm:gap-2 flex-1 min-[520px]:flex-initial min-w-0">
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      if (e.detail > 0) e.currentTarget.blur();
-                      toggleMute();
-                    }}
-                    aria-label={isMuted ? "Unmute audio" : "Mute audio"}
-                    aria-pressed={isMuted}
-                    aria-keyshortcuts="m"
-                    title={isMuted ? "Unmute audio (M)" : "Mute audio (M)"}
-                    className={
-                      isMuted
-                        ? "px-2 sm:px-2.5 py-2 rounded-lg border border-[#3B82F6]/60 bg-[#3B82F6]/15 text-[#93C5FD] hover:text-[#F8FAFC] shrink-0 inline-flex items-center gap-1.5 transition cursor-pointer"
-                        : "px-2 sm:px-2.5 py-2 rounded-lg border border-[#26334A] bg-[#0B0F18] text-[#CBD5E1] hover:text-[#F8FAFC] hover:border-[#3B82F6] shrink-0 inline-flex items-center gap-1.5 transition cursor-pointer"
-                    }
-                  >
-                    {displayedVolume === 0 ? (
-                      <svg
-                        width="16"
-                        height="16"
-                        viewBox="0 0 24 24"
-                        fill="none"
-                        stroke="currentColor"
-                        strokeWidth="2"
-                        strokeLinecap="round"
-                        strokeLinejoin="round"
-                        aria-hidden="true"
-                      >
-                        <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" />
-                        <line x1="23" y1="9" x2="17" y2="15" />
-                        <line x1="17" y1="9" x2="23" y2="15" />
-                      </svg>
-                    ) : displayedVolume < 0.5 ? (
-                      <svg
-                        width="16"
-                        height="16"
-                        viewBox="0 0 24 24"
-                        fill="none"
-                        stroke="currentColor"
-                        strokeWidth="2"
-                        strokeLinecap="round"
-                        strokeLinejoin="round"
-                        aria-hidden="true"
-                      >
-                        <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" />
-                        <path d="M15.54 8.46a5 5 0 0 1 0 7.07" />
-                      </svg>
-                    ) : (
-                      <svg
-                        width="16"
-                        height="16"
-                        viewBox="0 0 24 24"
-                        fill="none"
-                        stroke="currentColor"
-                        strokeWidth="2"
-                        strokeLinecap="round"
-                        strokeLinejoin="round"
-                        aria-hidden="true"
-                      >
-                        <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" />
-                        <path d="M15.54 8.46a5 5 0 0 1 0 7.07" />
-                        <path d="M19.07 4.93a10 10 0 0 1 0 14.14" />
-                      </svg>
-                    )}
-                    <kbd className="hidden sm:inline-block px-1 py-0.5 rounded bg-white/10 border border-white/15 text-[10px] sc-mono leading-none">
-                      M
-                    </kbd>
-                  </button>
-                  {volumeAdjustable && (
-                    <div className="flex items-center gap-1.5 flex-1 min-w-0 max-w-[126px] min-[520px]:flex-initial min-[520px]:max-w-none">
-                      <input
-                        type="range"
-                        min={0}
-                        max={1}
-                        step={0.02}
-                        value={displayedVolume}
-                        onChange={handleVolumeChange}
-                        onPointerUp={(e) => e.currentTarget.blur()}
-                        aria-label="Audio volume"
-                        aria-valuetext={`${volumePct}%`}
-                        title={`Volume: ${volumePct}%`}
-                        style={{
-                          background: `linear-gradient(to right, #CBD5E1 0%, #CBD5E1 ${volumePct}%, rgba(255,255,255,0.12) ${volumePct}%, rgba(255,255,255,0.12) 100%)`,
-                        }}
-                        className="sc-volume-range w-full min-w-0 flex-1 max-w-[84px] min-[520px]:flex-none min-[520px]:w-20 h-1 rounded-full cursor-pointer"
-                      />
-                      <span className="w-8 text-left text-[11px] sc-mono tabular-nums text-[#94A3B8] select-none shrink-0 whitespace-nowrap">
-                        {volumePct}%
-                      </span>
-                    </div>
+                  {displayedVolume === 0 ? (
+                    <svg
+                      width="16"
+                      height="16"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="2"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      aria-hidden="true"
+                    >
+                      <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" />
+                      <line x1="23" y1="9" x2="17" y2="15" />
+                      <line x1="17" y1="9" x2="23" y2="15" />
+                    </svg>
+                  ) : displayedVolume < 0.5 ? (
+                    <svg
+                      width="16"
+                      height="16"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="2"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      aria-hidden="true"
+                    >
+                      <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" />
+                      <path d="M15.54 8.46a5 5 0 0 1 0 7.07" />
+                    </svg>
+                  ) : (
+                    <svg
+                      width="16"
+                      height="16"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="2"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      aria-hidden="true"
+                    >
+                      <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" />
+                      <path d="M15.54 8.46a5 5 0 0 1 0 7.07" />
+                      <path d="M19.07 4.93a10 10 0 0 1 0 14.14" />
+                    </svg>
                   )}
-                </div>
+                </button>
+                {volumeAdjustable && (
+                  <div className="hidden min-[460px]:flex items-center w-14 sm:w-16 min-w-0">
+                    <input
+                      type="range"
+                      min={0}
+                      max={1}
+                      step={0.02}
+                      value={displayedVolume}
+                      onChange={handleVolumeChange}
+                      onPointerUp={(e) => e.currentTarget.blur()}
+                      aria-label="Audio volume"
+                      aria-valuetext={`${volumePct}%`}
+                      title={`Volume: ${volumePct}%`}
+                      style={{
+                        background: `linear-gradient(to right, #CBD5E1 0%, #CBD5E1 ${volumePct}%, rgba(255,255,255,0.14) ${volumePct}%, rgba(255,255,255,0.14) 100%)`,
+                      }}
+                      className="sc-volume-range w-full min-w-0 h-1 rounded-full cursor-pointer"
+                    />
+                  </div>
+                )}
               </div>
-              <button
-                type="button"
-                disabled={downloading}
-                onClick={handleDownloadZip}
-                className="w-full min-[520px]:w-auto px-3.5 sm:px-4 py-2 rounded-lg sc-card-elev border-[#334155] text-[#F8FAFC] hover:border-[#38BDF8] text-xs font-semibold transition cursor-pointer disabled:opacity-60 whitespace-nowrap"
-              >
-                {downloading ? "Packaging…" : "Download for StepMania"}
-              </button>
             </div>
+
+            <button
+              type="button"
+              disabled={downloading}
+              onClick={handleDownloadZip}
+              className={
+                hideDesktopExport
+                  ? "sm:hidden w-full py-2 rounded-lg sc-card-elev border-[#334155] text-[#F8FAFC] hover:border-[#38BDF8] text-xs font-semibold transition cursor-pointer disabled:opacity-60 inline-flex items-center justify-center gap-1.5 whitespace-nowrap"
+                  : "w-full py-2 rounded-lg sc-card-elev border-[#334155] text-[#F8FAFC] hover:border-[#38BDF8] text-xs font-semibold transition cursor-pointer disabled:opacity-60 inline-flex items-center justify-center gap-1.5 whitespace-nowrap"
+              }
+            >
+              <svg
+                width="13"
+                height="13"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2.2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+              >
+                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                <polyline points="7 10 12 15 17 10" />
+                <line x1="12" y1="15" x2="12" y2="3" />
+              </svg>
+              <span>
+                {downloading ? "Packaging…" : "Download for StepMania"}
+              </span>
+            </button>
           </div>
         );
       })()}

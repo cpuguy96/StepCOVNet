@@ -30,9 +30,11 @@ export default function StudioWidget({
   const [sampleIdx, setSampleIdx] = useState(0);
   const [playMode, setPlayMode] = useState<StudioPlayMode>("watch");
   const [isStudioPlaying, setIsStudioPlaying] = useState(false);
+  const [isDownloadingZip, setIsDownloadingZip] = useState(false);
   const [uploadedTrack, setUploadedTrack] =
     useState<GeneratedChartResult | null>(null);
   const [toast, setToast] = useState<string | null>(null);
+  const downloadZipRef = useRef<(() => void) | null>(null);
   const uploadedUrlRef = useRef<string | null>(null);
   const toastTimerRef = useRef<number | null>(null);
 
@@ -133,6 +135,33 @@ export default function StudioWidget({
             )}
           </button>
         </div>
+
+        {tab === "studio" && (
+          <button
+            type="button"
+            disabled={isDownloadingZip}
+            onClick={() => downloadZipRef.current?.()}
+            title="Download song & chart ZIP for StepMania"
+            className="hidden sm:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/[0.04] border border-white/[0.11] text-xs font-medium text-[#E2E8F0] hover:bg-white/[0.09] hover:border-[#38BDF8]/55 hover:text-[#F8FAFC] transition cursor-pointer disabled:opacity-60 whitespace-nowrap shrink-0"
+          >
+            <svg
+              width="13"
+              height="13"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2.2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
+              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+              <polyline points="7 10 12 15 17 10" />
+              <line x1="12" y1="15" x2="12" y2="3" />
+            </svg>
+            <span>{isDownloadingZip ? "Packaging…" : "StepMania ZIP"}</span>
+          </button>
+        )}
       </div>
 
       {tab === "studio" ? (
@@ -267,6 +296,9 @@ export default function StudioWidget({
             onPlayModeChange={setPlayMode}
             onPlayingChange={setIsStudioPlaying}
             onStatusToast={showToast}
+            downloadTriggerRef={downloadZipRef}
+            onDownloadingChange={setIsDownloadingZip}
+            hideDesktopExport
           />
         </div>
       ) : (
