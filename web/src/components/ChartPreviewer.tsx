@@ -247,6 +247,7 @@ export default function ChartPreviewer({
   const [volume, setVolume] = useState<number>(DEFAULT_VOLUME);
   const [volumeAdjustable, setVolumeAdjustable] = useState<boolean>(true);
 
+  const canvasContainerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const padBtnRefs = useRef<
@@ -1359,7 +1360,8 @@ export default function ChartPreviewer({
 
       const dpr = window.devicePixelRatio || 1;
       const rect = canvas.getBoundingClientRect();
-      const W = rect.width > 0 ? rect.width : 520;
+      const containerW = canvasContainerRef.current?.clientWidth ?? 0;
+      const W = containerW > 0 ? containerW : rect.width > 0 ? rect.width : 520;
       const H = rect.height > 0 ? rect.height : 290;
       if (
         canvas.width !== Math.floor(W * dpr) ||
@@ -1404,17 +1406,34 @@ export default function ChartPreviewer({
       renderFrame();
     }
 
+    let resizeRaf = 0;
+    const scheduleResizeRender = () => {
+      if (cancelled || resizeRaf !== 0) return;
+      resizeRaf = requestAnimationFrame(() => {
+        resizeRaf = 0;
+        if (!cancelled) renderFrame();
+      });
+    };
+
     const ro =
       typeof ResizeObserver !== "undefined"
         ? new ResizeObserver(() => {
             if (!cancelled) renderFrame();
           })
         : null;
+    if (canvasContainerRef.current) {
+      ro?.observe(canvasContainerRef.current);
+    }
     ro?.observe(canvas);
+    window.addEventListener("resize", scheduleResizeRender);
 
     return () => {
       cancelled = true;
       cancelAnimationFrame(rafRef.current);
+      if (resizeRaf !== 0) {
+        cancelAnimationFrame(resizeRaf);
+      }
+      window.removeEventListener("resize", scheduleResizeRender);
       ro?.disconnect();
     };
   }, [
@@ -2003,7 +2022,10 @@ export default function ChartPreviewer({
       </div>
 
       {/* 4-Panel Scrolling Arrow Canvas + Optional Results Overlay */}
-      <div className="relative rounded-xl overflow-hidden border border-[#1F293B] bg-[#070A10]">
+      <div
+        ref={canvasContainerRef}
+        className="relative rounded-xl overflow-hidden border border-[#1F293B] bg-[#070A10]"
+      >
         <div className="pointer-events-none absolute top-2.5 left-3 z-10 flex items-center gap-1.5 text-[11px] sc-mono text-[#94A3B8]">
           <span className="text-[#CBD5E1] font-medium">
             {Math.round(bpm)} BPM

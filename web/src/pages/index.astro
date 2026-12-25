@@ -22,9 +22,9 @@ const uploadEnabled = import.meta.env.PUBLIC_UPLOAD_ENABLED === "true";
 
 <BaseLayout title="StepCOVNet | Play any song on your dance pad in seconds" activeNav="home">
   <!-- Mobile: Hero -> Studio -> Editorial Specs; Desktop: Left (Hero + Specs) | Right (Focal Studio Instrument) -->
-  <section class="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-10 items-start">
+  <section class="max-w-[640px] mx-auto lg:max-w-none grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-10 items-start">
     <!-- Hero Block -->
-    <div class="lg:col-span-5 lg:row-start-1 space-y-6 pt-2">
+    <div class="min-w-0 lg:col-span-5 lg:row-start-1 space-y-6 pt-2">
       <div class="space-y-4">
         <h1 class="sc-display text-[clamp(2rem,4vw,3.15rem)] font-bold tracking-[-0.04em] leading-[1.04] text-[#F8FAFC] text-balance">
           Play any song on your dance pad in seconds.
@@ -34,19 +34,19 @@ const uploadEnabled = import.meta.env.PUBLIC_UPLOAD_ENABLED === "true";
         </p>
       </div>
 
-      <div class="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-3 text-sm">
+      <div class="grid grid-cols-2 items-stretch sm:flex sm:flex-wrap sm:items-center gap-2.5 sm:gap-3 text-[13px] sm:text-sm">
         {uploadEnabled ? (
           <>
             <button
               id="hero-upload-btn"
               type="button"
-              class="btn-accent px-5 py-3 sm:py-2.5 rounded-xl font-semibold text-center cursor-pointer"
+              class="btn-accent px-3 sm:px-5 py-3 sm:py-2.5 rounded-xl font-semibold text-center cursor-pointer inline-flex items-center justify-center"
             >
               Upload a Song
             </button>
             <a
               href="/download"
-              class="px-5 py-3 sm:py-2.5 rounded-xl bg-white/[0.04] border border-white/[0.12] text-[#E2E8F0] hover:bg-white/[0.08] hover:border-white/25 font-medium text-center transition"
+              class="px-3 sm:px-5 py-3 sm:py-2.5 rounded-xl bg-white/[0.04] border border-white/[0.12] text-[#E2E8F0] hover:bg-white/[0.08] hover:border-white/25 font-medium text-center transition inline-flex items-center justify-center"
             >
               Get StepCOVNet
             </a>
@@ -55,7 +55,7 @@ const uploadEnabled = import.meta.env.PUBLIC_UPLOAD_ENABLED === "true";
           <>
             <a
               href="/download"
-              class="btn-accent px-5 py-3 sm:py-2.5 rounded-xl font-semibold text-center"
+              class="btn-accent px-3 sm:px-5 py-3 sm:py-2.5 rounded-xl font-semibold text-center inline-flex items-center justify-center"
             >
               Get StepCOVNet
             </a>
@@ -64,7 +64,7 @@ const uploadEnabled = import.meta.env.PUBLIC_UPLOAD_ENABLED === "true";
               type="button"
               aria-label="Upload a Song (Coming soon)"
               title="Online upload is coming soon"
-              class="px-4 sm:px-5 py-3 sm:py-2.5 rounded-xl bg-white/[0.03] border border-white/[0.1] text-[#94A3B8] hover:border-white/[0.18] hover:text-[#CBD5E1] font-medium text-center cursor-pointer transition inline-flex items-center justify-center gap-2"
+              class="px-3 sm:px-5 py-3 sm:py-2.5 rounded-xl bg-white/[0.03] border border-white/[0.1] text-[#94A3B8] hover:border-white/[0.18] hover:text-[#CBD5E1] font-medium text-center cursor-pointer transition inline-flex items-center justify-center gap-1.5 sm:gap-2"
             >
               <span>Upload a Song</span>
               <span class="text-[11px] sc-mono px-1.5 py-0.5 rounded bg-[#38BDF8]/[0.1] border border-[#38BDF8]/25 text-[#7DD3FC] leading-none shrink-0">
@@ -77,7 +77,7 @@ const uploadEnabled = import.meta.env.PUBLIC_UPLOAD_ENABLED === "true";
     </div>
 
     <!-- Interactive Chart Studio Instrument (focal centerpiece) -->
-    <div class="lg:col-span-7 lg:col-start-6 lg:row-start-1 lg:row-span-2">
+    <div class="min-w-0 lg:col-span-7 lg:col-start-6 lg:row-start-1 lg:row-span-2">
       <StudioWidget
         client:load
         samples={samples}
@@ -86,7 +86,7 @@ const uploadEnabled = import.meta.env.PUBLIC_UPLOAD_ENABLED === "true";
     </div>
 
     <!-- Quiet Editorial Capabilities (hairline-separated, keeping Studio as the single boxed centerpiece) -->
-    <div class="lg:col-span-5 lg:col-start-1 lg:row-start-2 space-y-6 pt-5 border-t border-white/[0.08]">
+    <div class="min-w-0 lg:col-span-5 lg:col-start-1 lg:row-start-2 space-y-6 pt-5 border-t border-white/[0.08]">
       <dl class="grid grid-cols-2 gap-x-6 gap-y-5">
         <div class="space-y-1.5">
           <dt class="flex items-center gap-2.5 text-sm font-semibold text-[#F8FAFC]">

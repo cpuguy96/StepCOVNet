@@ -490,8 +490,11 @@ export function drawChartCanvas({
     ctx.lineTo(startX + laneW * 4, y);
     ctx.stroke();
     if (isMeasure && startX > 30) {
-      ctx.fillStyle = "rgba(148,163,184,0.55)";
-      ctx.fillText(String(b / 4 + 1).padStart(3, "0"), startX - 28, y + 3);
+      const hudClearY = !isDesktop && startX < 84 ? 50 : startX < 148 ? 34 : 0;
+      if (y > hudClearY) {
+        ctx.fillStyle = "rgba(148,163,184,0.55)";
+        ctx.fillText(String(b / 4 + 1).padStart(3, "0"), startX - 28, y + 3);
+      }
     }
   }
 
