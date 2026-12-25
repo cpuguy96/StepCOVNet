@@ -10,6 +10,11 @@ updates:
         update-types:
           - "minor"
           - "patch"
+    ignore:
+      # @astrojs/check@0.9.12 requires peer typescript "^5.0.0 || ^6.0.0"
+      # (TypeScript 7 drops the JS compiler API required by astro check).
+      - dependency-name: "typescript"
+        versions: [">=7.0.0-0"]
 
   - package-ecosystem: "github-actions"
     directory: "/"
