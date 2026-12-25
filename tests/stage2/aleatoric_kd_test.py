@@ -366,7 +366,7 @@ def test_phase3_bundle_roundtrip_and_cache_cli_ood_firewall() -> None:
         assert e0.jsd.dtype == np.float16
 
         # Blind OOD firewall rejections via CLI main() (real argparse + firewall).
-        from stepcovnet.e2e_eval import ood_firewall
+        from stepcovnet.core import ood_firewall
 
         bad_cfg = tmp_p / "id_wrapper.json"
         bad_cfg.write_text(
@@ -669,7 +669,7 @@ def test_prefetch_selection_aux_writes_real_disk_cache(
 
 
 def test_ood_firewall_checkpoints_source_manifests_and_full_song_key() -> None:
-    from stepcovnet.e2e_eval import ood_firewall
+    from stepcovnet.core import ood_firewall
     from stepcovnet.stage2 import config, models, trainers_setup
     from tests.stage2._cache_teacher_helpers import _make_experiment
     from tests.stage2.selection_test import (
@@ -927,7 +927,7 @@ def test_ood_firewall_checkpoints_source_manifests_and_full_song_key() -> None:
 def test_audit_regressions_merge_guards_shard_idx_and_stage2_firewall() -> None:
     from unittest import mock
 
-    from stepcovnet.e2e_eval import ood_firewall
+    from stepcovnet.core import ood_firewall
     from stepcovnet.stage2 import (
         aleatoric_kd_cache_guards,
         datasets,

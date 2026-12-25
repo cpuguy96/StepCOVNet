@@ -15,12 +15,8 @@ from stepcovnet.core import audio_metadata
 from stepcovnet.e2e_eval import (
     cli as e2e_cli,
 )
-from stepcovnet.e2e_eval import (
-    eval_cli,
-    eval_cli_helpers,
-    superbatch,
-    superbatch_sweep,
-)
+from stepcovnet.e2e_eval import eval_cli, eval_cli_helpers, superbatch
+from stepcovnet.e2e_eval.sweeps import superbatch_sweep
 from stepcovnet.generator import (
     arrow_models,
     pipeline,

@@ -10,13 +10,14 @@ import torch
 
 from stepcovnet import beat_tracking, generator
 from stepcovnet.core import audio_metadata
-from stepcovnet.e2e_eval import musicality_rerank
 from stepcovnet.generator import (
     arrow_models,
     best_of_n_bridge,
+    pack_decode,
     pipeline_pack,
     selection_audio,
 )
+from stepcovnet.generator import best_of_n_rerank as musicality_rerank
 from stepcovnet.stage1 import inference as stage1_inference
 from stepcovnet.stage2 import config as selection_config
 from stepcovnet.stage2 import constants, models
@@ -202,9 +203,9 @@ def test_generate_output_data_best_of_n_single_and_pack_unmocked(
     )
     dummy_stems = np.zeros((1, 48, 4), dtype=np.float32)
     with mock.patch.object(
-        generator,
+        pack_decode,
         "decode_pack_arrows_for_onsets",
-        wraps=generator.decode_pack_arrows_for_onsets,
+        wraps=pack_decode.decode_pack_arrows_for_onsets,
         autospec=True,
     ) as wrap_spy:
         best_of_n_bridge.decode_best_of_n_notes_for_charts(
@@ -707,9 +708,9 @@ def test_best_of_n_bridge_xdg_musicality_cache_and_inductor_forwarding(
 
     # use_mert_cache=True persists .npz to XDG cache and forwards compile_step_inductor.
     with mock.patch.object(
-        generator,
+        pack_decode,
         "decode_pack_arrows_for_onsets",
-        wraps=generator.decode_pack_arrows_for_onsets,
+        wraps=pack_decode.decode_pack_arrows_for_onsets,
         autospec=True,
     ) as spy:
         rows1 = _call_bridge(use_mert_cache=True, compile_step_inductor=True)

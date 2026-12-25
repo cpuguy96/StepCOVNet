@@ -91,7 +91,7 @@ class PrePushHookTest(unittest.TestCase):
     def test_code_and_package_changes_enable_nbmake(self) -> None:
         for rel in (
             "src/stepcovnet/core/foo.py",
-            "tools/visualize_arrow_data.py",
+            "tools/research/visualize_arrow_data.py",
             "notebooks/train_generate_demo.ipynb",
             "pyproject.toml",
             ".github/workflows/pre-submit.yml",

@@ -1,4 +1,4 @@
-import type { DifficultyName } from "../../src/components/SmParser";
+import type { DifficultyName } from "../../src/components/chart/SmParser";
 import type { DifficultySummary, GrooveRadarData } from "../types";
 
 export const RADAR_AXES: ReadonlyArray<{

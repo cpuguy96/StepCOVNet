@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""CLI launcher for ``tools.run_logit_sandbox``."""
+"""CLI launcher for ``tools.research.run_logit_sandbox``."""
 
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ for _entry in (str(_REPO_ROOT / "src"), str(_REPO_ROOT)):
     if _entry not in sys.path:
         sys.path.insert(0, _entry)
 
-from tools import run_logit_sandbox  # noqa: E402
+from tools.research import run_logit_sandbox  # noqa: E402
 
 if __name__ == "__main__":
     raise SystemExit(run_logit_sandbox.main())

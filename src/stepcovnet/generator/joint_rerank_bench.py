@@ -10,7 +10,7 @@ import typing
 
 import numpy as np
 
-from stepcovnet.e2e_eval import ood_firewall
+from stepcovnet.core import ood_firewall
 from stepcovnet.generator import joint_rerank, joint_rerank_types
 from stepcovnet.stage1 import constants as stage1_constants
 from stepcovnet.stage2 import constants as stage2_constants

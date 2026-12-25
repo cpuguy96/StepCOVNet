@@ -12,12 +12,12 @@ import torch
 
 from stepcovnet.dataset_prep import constants as prep_constants
 from stepcovnet.dataset_prep import models as prep_models
-from stepcovnet.dataset_prep import (
-    spectral48_extract_cli as extract_beat_sync_48slot_features,
-)
 from stepcovnet.dataset_prep import training_index
 from stepcovnet.slot48 import constants as ddcl_constants
 from stepcovnet.slot48 import spectral48
+from stepcovnet.slot48 import (
+    spectral48_extract_cli as extract_beat_sync_48slot_features,
+)
 from stepcovnet.stage1 import config, datasets, trainers
 from stepcovnet.stage1.models import families as arch_families
 

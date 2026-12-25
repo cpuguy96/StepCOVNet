@@ -9,7 +9,8 @@ from typing import Any
 import numpy as np
 
 from stepcovnet.core import peak_pick
-from stepcovnet.e2e_eval import musicality_metrics, scoring
+from stepcovnet.e2e_eval import scoring
+from stepcovnet.musicality import metrics as musicality_metrics
 from stepcovnet.stage2 import constants as selection_constants
 
 

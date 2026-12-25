@@ -10,8 +10,9 @@ from types import SimpleNamespace
 from unittest import mock
 
 from stepcovnet import generator
+from stepcovnet.desktop import ui_runner
 from stepcovnet.generator import cli as gen_cli
-from stepcovnet.generator import preset_loading, presets, ui_runner
+from stepcovnet.generator import preset_loading, presets
 from stepcovnet.stage1 import inference as stage1_inference
 
 

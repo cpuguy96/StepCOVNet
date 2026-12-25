@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import ChartPreviewer, { type StudioPlayMode } from "./ChartPreviewer";
+import ChartPreviewer, { type StudioPlayMode } from "./chart/ChartPreviewer";
 import LiveGenerator, { type GeneratedChartResult } from "./LiveGenerator";
 
 export interface SampleTrackMeta {

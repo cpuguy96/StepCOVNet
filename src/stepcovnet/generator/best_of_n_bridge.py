@@ -1,4 +1,4 @@
-"""Lazy generator bridge for opt-in Stage-B Best-of-N musicality reranking."""
+"""Generator bridge for opt-in Stage-B Best-of-N musicality reranking."""
 
 from __future__ import annotations
 
@@ -17,6 +17,15 @@ from stepcovnet.generator import (
     presets,
     selection_audio,
     selection_decode,
+)
+from stepcovnet.generator import (
+    best_of_n_rerank as musicality_rerank,
+)
+from stepcovnet.musicality import (
+    audio as musicality_audio,
+)
+from stepcovnet.musicality import (
+    verifier as musicality_verifier,
 )
 from stepcovnet.stage2 import evaluation as selection_eval
 from stepcovnet.stage2.evaluation import hold_lookahead_biomech, roll_predict, sampling
@@ -246,12 +255,6 @@ def decode_best_of_n_notes_for_charts(
 ) -> list[list[tuple[str, str]]]:
     """Decode one or more charts via Stage-B Best-of-N musicality reranking."""
     validated_n = presets.validate_selection_best_of_n(best_of_n)
-    # Lazy import breaks the generator <-> e2e_eval cycle (musicality_rerank imports generator).
-    from stepcovnet.e2e_eval import (  # noqa: PLC0415
-        musicality_rerank,
-        musicality_verifier,
-        scoring,
-    )
 
     n_charts = len(chart_specs)
     cfg = musicality_verifier.MusicalityVerifierConfig(
@@ -262,14 +265,16 @@ def decode_best_of_n_notes_for_charts(
         stems_kw["stems48_44k_list"] = [stems48_44k] * n_charts
     if disallow_sibling_stems48:
         stems_kw["disallow_sibling_stems48_list"] = [True] * n_charts
-    has_outer_audio_cache = scoring.get_active_musicality_audio_cache() is not None
+    has_outer_audio_cache = (
+        musicality_audio.get_active_musicality_audio_cache() is not None
+    )
     audio_cache_dir = (
         disk_cache.resolve_xdg_cache_dir("stepcovnet") if use_mert_cache else None
     )
     audio_cache_ctx = (
         contextlib.nullcontext()
         if has_outer_audio_cache
-        else scoring.musicality_audio_cache_scope(cache_dir=audio_cache_dir)
+        else musicality_audio.musicality_audio_cache_scope(cache_dir=audio_cache_dir)
     )
     with audio_cache_ctx:
         decoded = musicality_rerank.decode_pack_with_best_of_n(

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""CLI launcher for ``tools.visualize_arrow_data``."""
+"""CLI launcher for ``tools.research.visualize_arrow_data``."""
 
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ for _entry in (str(_REPO_ROOT / "src"), str(_REPO_ROOT)):
     if _entry not in sys.path:
         sys.path.insert(0, _entry)
 
-from tools import visualize_arrow_data  # noqa: E402
+from tools.research import visualize_arrow_data  # noqa: E402
 
 if __name__ == "__main__":
     raise SystemExit(visualize_arrow_data.main())

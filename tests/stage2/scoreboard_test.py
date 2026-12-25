@@ -8,7 +8,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-from tools import selection_scoreboard
+from tools.research import selection_scoreboard
 
 
 def _write_selection_run(

@@ -6,7 +6,7 @@ import {
   resolveSilentFallbackStartSec,
   startSilentClock,
   stopSilentClock,
-} from "../src/components/PlaybackClock";
+} from "../src/components/chart/PlaybackClock";
 
 describe("PlaybackClock silent Watch fallback", () => {
   it("advances linearly from anchor time and handles non-monotonic perf timestamps", () => {

@@ -276,9 +276,14 @@ def _extract_script_cli_flags(
                     cand = pkg_dir / f"{alias.name}.py"
                     if cand.is_file():
                         flags |= _extract_script_cli_flags(cand, seen)
-            elif isinstance(node, ast.ImportFrom) and node.module == "tools":
+            elif (
+                isinstance(node, ast.ImportFrom)
+                and node.module
+                and (node.module == "tools" or node.module.startswith("tools."))
+            ):
+                pkg_dir = REPO_ROOT / pathlib.Path(*node.module.split("."))
                 for alias in node.names:
-                    cand = REPO_ROOT / "tools" / f"{alias.name}.py"
+                    cand = pkg_dir / f"{alias.name}.py"
                     if cand.is_file():
                         flags |= _extract_script_cli_flags(cand, seen)
     return flags
@@ -625,7 +630,7 @@ def test_hot_index_row_caps_and_no_archive_duplicates() -> None:
                 errors.append(
                     f"{hot_rel}: heading count ({count}) exceeds hot cap of 20"
                 )
-    from tools import sync_doc_indexes
+    from tools.agent import sync_doc_indexes
 
     stale = sync_doc_indexes.sync_repo(REPO_ROOT, check=True)
     if stale:
@@ -638,7 +643,7 @@ def test_hot_index_row_caps_and_no_archive_duplicates() -> None:
 
 def test_new_journal_entries_include_root_cause() -> None:
     """Enforce substantive causal Root cause and existing Artifact paths on new JRNs."""
-    from tools import audit_agent_brain
+    from tools.agent import audit_agent_brain
 
     errors = audit_agent_brain._validate_recent_journal_receipts(REPO_ROOT)
     assert not errors, "Journal root-cause / artifact gate failed:\n" + "\n".join(

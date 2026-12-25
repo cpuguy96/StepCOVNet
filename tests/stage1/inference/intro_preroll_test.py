@@ -9,12 +9,9 @@ import pytest
 import torch
 
 from stepcovnet.beat_tracking import beat_grid
-from stepcovnet.e2e_eval import (
-    eval_cli_helpers,
-    forensic_miner_io,
-    s1_cpu_sweep_io,
-    stage1_cache,
-)
+from stepcovnet.e2e_eval import eval_cli_helpers, stage1_cache
+from stepcovnet.e2e_eval.forensics import forensic_miner_io
+from stepcovnet.e2e_eval.sweeps import s1_cpu_sweep_io
 from stepcovnet.generator import presets as gen_presets
 from stepcovnet.stage1 import inference as s1i
 from stepcovnet.stage1.inference import decoding, ensemble, member_cache

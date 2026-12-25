@@ -13,17 +13,14 @@ from typing import Any
 import numpy as np
 
 from stepcovnet import beat_tracking, generator
-from stepcovnet.e2e_eval import (
-    joint_rerank_scorer,
-    musicality_audio,
-    musicality_rerank,
-    musicality_verifier,
-    scoring,
-    superbatch_sweep,
-    types,
-)
-from stepcovnet.stage2 import kind_planner, kind_planner_batch
+from stepcovnet.e2e_eval import joint_rerank_scorer, scoring, types
+from stepcovnet.e2e_eval.sweeps import superbatch_sweep
+from stepcovnet.generator import best_of_n_rerank as musicality_rerank
+from stepcovnet.musicality import audio as musicality_audio
+from stepcovnet.musicality import verifier as musicality_verifier
+from stepcovnet.stage2 import kind_planner
 from stepcovnet.stage2.evaluation import sampling
+from stepcovnet.stage2.kind_planner import batch as kind_planner_batch
 
 _ACTIVE_SLOT_PROBS_BY_SONG: contextvars.ContextVar[
     collections.abc.Mapping[str, collections.abc.Mapping[str, list[np.ndarray | None]]]

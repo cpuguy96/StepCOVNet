@@ -6,7 +6,7 @@ import tempfile
 import numpy as np
 import pytest
 
-from stepcovnet.e2e_eval import ood_firewall
+from stepcovnet.core import ood_firewall
 from stepcovnet.generator import joint_rerank_bench, joint_rerank_types
 
 

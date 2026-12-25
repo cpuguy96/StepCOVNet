@@ -336,7 +336,7 @@ class RollHeadTests(unittest.TestCase):
                 np.testing.assert_array_equal(loaded, np.concatenate(parts, axis=0))
 
     def test_compute_roll_metrics_and_ui_roll_threshold_validation(self) -> None:
-        from stepcovnet.generator import ui_runner  # noqa: PLC0415
+        from stepcovnet.desktop import ui_runner  # noqa: PLC0415
 
         y_true = np.array([1.0, 1.0, 0.0, 0.0, 0.0], dtype=np.float64)
         y_prob = np.array([0.85, 0.65, 0.35, 0.15, 0.05], dtype=np.float64)

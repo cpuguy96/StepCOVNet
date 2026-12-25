@@ -636,11 +636,8 @@ class SuperbatchTest(unittest.TestCase):
     def test_phase1_pool_mode_adaptive_bands_and_twist_cli_and_superbatch_plumbing(
         self,
     ) -> None:
-        from stepcovnet.e2e_eval import (  # noqa: PLC0415
-            eval_cli,
-            eval_cli_helpers,
-            superbatch_sweep,
-        )
+        from stepcovnet.e2e_eval import eval_cli, eval_cli_helpers
+        from stepcovnet.e2e_eval.sweeps import superbatch_sweep
 
         parser = eval_cli.build_parser()
         args = parser.parse_args(
@@ -913,8 +910,8 @@ class SuperbatchTest(unittest.TestCase):
             )
 
     def test_superbatch_batched_kind_planner_and_best_of_n_logp_weight(self) -> None:
-        from stepcovnet.e2e_eval import superbatch_sweep
-        from stepcovnet.stage2 import kind_planner_batch
+        from stepcovnet.e2e_eval.sweeps import superbatch_sweep
+        from stepcovnet.stage2.kind_planner import batch as kind_planner_batch
 
         grid = beat_tracking.BeatGrid(
             beat_times=np.arange(0.0, 2.5, 0.5, dtype=np.float64),

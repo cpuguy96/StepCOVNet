@@ -10,7 +10,7 @@ from typing import Any
 
 import numpy as np
 
-from stepcovnet.e2e_eval import ood_firewall
+from stepcovnet.core import ood_firewall
 from stepcovnet.stage1 import teacher_cache_io
 
 

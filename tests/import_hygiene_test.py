@@ -255,23 +255,31 @@ def test_package_architecture_dag_import_boundaries() -> None:
     """Enforce downward package dependency DAG across ``src/stepcovnet/``."""
     src_pkg = _REPO_ROOT / "src" / "stepcovnet"
     leaf_roots = frozenset(
-        {"core", "slot48", "runtime", "ssl", "dataset_prep", "onset_events"}
+        {"core", "nn", "slot48", "runtime", "ssl", "dataset_prep", "onset_events"}
     )
     stage_roots = frozenset(
         {
             "beat_tracking",
             "baselines",
-            "itgpt",
             "stage1",
-            "selection",
             "stage2",
             "stacking",
+            "musicality",
             "e2e_eval",
             "generator",
+            "desktop",
         }
     )
     active_roots = frozenset(
-        {"itgpt", "stage1", "selection", "stage2", "stacking", "e2e_eval", "generator"}
+        {
+            "stage1",
+            "stage2",
+            "stacking",
+            "musicality",
+            "e2e_eval",
+            "generator",
+            "desktop",
+        }
     )
 
     violations: list[str] = []
@@ -316,6 +324,44 @@ def test_package_architecture_dag_import_boundaries() -> None:
             elif src_root in active_roots and target_root == "baselines":
                 violations.append(
                     f"{rel}:{lineno}: active {src_root}/ must not import baselines/"
+                )
+            elif src_root == "dataset_prep" and target_root == "slot48":
+                violations.append(
+                    f"{rel}:{lineno}: dataset_prep/ must not import slot48/"
+                )
+            elif src_root == "stage1" and target_root in {
+                "stage2",
+                "e2e_eval",
+                "generator",
+                "desktop",
+            }:
+                violations.append(
+                    f"{rel}:{lineno}: stage1/ must not import {target_root}/"
+                )
+            elif src_root == "stage2" and target_root in {
+                "stage1",
+                "e2e_eval",
+                "generator",
+                "desktop",
+            }:
+                violations.append(
+                    f"{rel}:{lineno}: stage2/ must not import {target_root}/"
+                )
+            elif src_root == "musicality" and target_root in {
+                "generator",
+                "e2e_eval",
+                "desktop",
+            }:
+                violations.append(
+                    f"{rel}:{lineno}: musicality/ must not import {target_root}/"
+                )
+            elif src_root == "generator" and target_root in {"e2e_eval", "desktop"}:
+                violations.append(
+                    f"{rel}:{lineno}: generator/ must not import {target_root}/"
+                )
+            elif src_root == "e2e_eval" and target_root == "desktop":
+                violations.append(
+                    f"{rel}:{lineno}: e2e_eval/ must not import {target_root}/"
                 )
 
     assert not violations, "Package architecture DAG violations found:\n" + "\n".join(
@@ -557,4 +603,51 @@ def test_no_overly_large_regex_character_ranges() -> None:
         "Suspicious/overly-large regex character ranges found "
         "(escape literal '-' as '\\-' or place it at start/end of '[...]'):\n"
         + "\n".join(violations)
+    )
+
+
+def test_workflows_internal_imports_resolve() -> None:
+    """Verify every internal ``tools.*`` / ``stepcovnet.*`` reference in workflows resolves."""
+    wf_dir = _REPO_ROOT / ".github" / "workflows"
+    if not wf_dir.is_dir():
+        return
+    from_re = re.compile(
+        r"^\s*from\s+((?:tools|stepcovnet)(?:\.[A-Za-z_][A-Za-z0-9_]*)*)\s+import\s+([^\n#]+)",
+        re.MULTILINE,
+    )
+    mod_flag_re = re.compile(
+        r"\bpython3?\s+-m\s+((?:tools|stepcovnet)(?:\.[A-Za-z_][A-Za-z0-9_]*)+)"
+    )
+    violations: list[str] = []
+    for path in sorted(wf_dir.glob("*.yml")):
+        text = path.read_text(encoding="utf-8")
+        rel = path.relative_to(_REPO_ROOT).as_posix()
+        for match in from_re.finditer(text):
+            mod_name, names_str = match.group(1), match.group(2)
+            try:
+                base_mod = importlib.import_module(mod_name)
+            except Exception as exc:
+                violations.append(f"{rel}: from {mod_name} import ... failed ({exc})")
+                continue
+            for raw_item in names_str.split(","):
+                item = raw_item.strip().split(" as ")[0].strip()
+                if not item or item in {"(", ")", "*"}:
+                    continue
+                if hasattr(base_mod, item):
+                    continue
+                sub_name = f"{mod_name}.{item}"
+                try:
+                    importlib.import_module(sub_name)
+                except Exception as exc:
+                    violations.append(
+                        f"{rel}: from {mod_name} import {item} failed ({exc})"
+                    )
+        for match in mod_flag_re.finditer(text):
+            mod_name = match.group(1)
+            try:
+                importlib.import_module(mod_name)
+            except Exception as exc:
+                violations.append(f"{rel}: python -m {mod_name} failed ({exc})")
+    assert not violations, "Broken internal imports in GitHub workflows:\n" + "\n".join(
+        violations
     )

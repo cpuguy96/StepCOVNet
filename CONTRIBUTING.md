@@ -22,14 +22,16 @@ python scripts/install_git_hooks.py # Activates tracked scripts/git_hooks/pre-pu
 
 Keep package dependencies strictly downward across `src/stepcovnet/` (enforced mechanically by [tests/import_hygiene_test.py](tests/import_hygiene_test.py)):
 
-1. **Leaf foundations:** `core/`, `slot48/`, `runtime/`, `ssl/`, `dataset_prep/`, `onset_events/`
+1. **Leaf foundations:** `core/`, `nn/`, `slot48/`, `runtime/`, `ssl/`, `dataset_prep/`, `onset_events/`
    - `core/` must not import any other `stepcovnet.*` package.
+   - `dataset_prep/` must not import `slot48/`.
    - Leaf packages must not import pipeline stages (`beat_tracking/`, `baselines/`, `stage1/`, `stage2/`, `stacking/`, `e2e_eval/`, `generator/`).
 2. **Beat tracking & frozen paper baselines:** `beat_tracking/`, `baselines/` (`baselines/ddc/`, `baselines/ddcl/`)
    - `beat_tracking/` must not import `stage1/`, `stage2/`, `stacking/`, `e2e_eval/`, `generator/`, or `baselines/`.
    - Treat `baselines/` as frozen paper-comparison implementations — do not introduce active-pipeline imports from `baselines/`.
 3. **Active pipeline:** `stage1/`, `stage2/`, `stacking/`, `e2e_eval/`, `generator/`
    - Active packages must not import `baselines/`.
+   - `stage1/` and `stage2/` must not cross-import each other (shared neural blocks live in `nn/`) and must not import `e2e_eval/`.
 4. **Thin CLI entry points:** Keep files under `scripts/` thin wrappers that delegate to `src/stepcovnet/` or `tools/` so business logic stays directly importable and testable.
 
 See [docs/agents/project-layout.md](docs/agents/project-layout.md) and [configs/README.md](configs/README.md) for the full directory map.

@@ -4,19 +4,33 @@ import { describe, expect, it } from "vitest";
 
 const WEB_SRC = path.resolve(process.cwd(), "src");
 
-function readUserFacingFiles(): Array<{ relPath: string; content: string }> {
+function collectSourceFiles(
+  dir: string,
+  relBase: string,
+): Array<{ relPath: string; content: string }> {
   const results: Array<{ relPath: string; content: string }> = [];
-  for (const sub of ["pages", "components", "layouts", "data"]) {
-    const dir = path.join(WEB_SRC, sub);
-    if (!fs.existsSync(dir)) continue;
-    for (const entry of fs.readdirSync(dir)) {
-      if (!/\.(astro|tsx|ts)$/.test(entry)) continue;
-      const full = path.join(dir, entry);
+  if (!fs.existsSync(dir)) return results;
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name);
+    const rel = path.join(relBase, entry.name);
+    if (entry.isDirectory()) {
+      results.push(...collectSourceFiles(full, rel));
+    } else if (/\.(astro|tsx|ts)$/.test(entry.name)) {
       results.push({
-        relPath: path.join("src", sub, entry),
+        relPath: rel,
         content: fs.readFileSync(full, "utf-8"),
       });
     }
+  }
+  return results;
+}
+
+function readUserFacingFiles(): Array<{ relPath: string; content: string }> {
+  const results: Array<{ relPath: string; content: string }> = [];
+  for (const sub of ["pages", "components", "layouts", "data"]) {
+    results.push(
+      ...collectSourceFiles(path.join(WEB_SRC, sub), path.join("src", sub)),
+    );
   }
   return results;
 }
@@ -196,13 +210,11 @@ describe("Customer-facing website copy hygiene", () => {
     const relAttrRe = /\brel=["']([^"']+)["']/;
 
     for (const sub of dirs) {
-      const dir = path.join(WEB_SRC, sub);
-      for (const entry of fs.readdirSync(dir)) {
-        if (!/\.(astro|tsx|ts)$/.test(entry)) continue;
-        const relPath = path.join("src", sub, entry);
-        const cleaned = stripCodeComments(
-          fs.readFileSync(path.join(dir, entry), "utf-8"),
-        );
+      for (const { relPath, content } of collectSourceFiles(
+        path.join(WEB_SRC, sub),
+        path.join("src", sub),
+      )) {
+        const cleaned = stripCodeComments(content);
         const matches = cleaned.match(blankAnchorRe) ?? [];
         for (const tag of matches) {
           const relMatch = tag.match(relAttrRe);

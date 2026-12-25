@@ -18,7 +18,7 @@ import torch
 from torch import nn
 
 from stepcovnet import runtime
-from stepcovnet.e2e_eval import ood_firewall
+from stepcovnet.core import ood_firewall
 from stepcovnet.stage2 import aleatoric_kd, config, constants, datasets, models
 
 

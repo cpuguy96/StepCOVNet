@@ -7,7 +7,7 @@ from typing import Any
 import torch
 from torch import nn
 
-from stepcovnet.stage1.models.baselines import transformer as itgpt_tx
+from stepcovnet.nn import transformer as itgpt_tx
 from stepcovnet.stage2 import constants, models
 
 

@@ -256,7 +256,7 @@ class CacheStage1TeacherProbsTest(unittest.TestCase):
                 )
 
     def test_stage1_teacher_cache_ood_firewall_and_atomic_write(self) -> None:
-        from stepcovnet.e2e_eval import ood_firewall
+        from stepcovnet.core import ood_firewall
         from stepcovnet.stage1 import evaluation
 
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -357,7 +357,7 @@ class CacheStage1TeacherProbsTest(unittest.TestCase):
             self.assertEqual(list(tmp.glob("*.tmp.npz")), [])
 
     def test_stage1_teacher_cache_blocks_ood_song_key_before_scoring(self) -> None:
-        from stepcovnet.e2e_eval import ood_firewall
+        from stepcovnet.core import ood_firewall
 
         with tempfile.TemporaryDirectory() as tmpdir:
             tmp = pathlib.Path(tmpdir)

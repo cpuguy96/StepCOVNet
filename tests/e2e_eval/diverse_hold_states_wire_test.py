@@ -7,7 +7,8 @@ from torch import nn
 
 from stepcovnet import beat_tracking
 from stepcovnet.e2e_eval import eval_cli as e2e_eval_cli
-from stepcovnet.e2e_eval import superbatch, superbatch_sweep, types
+from stepcovnet.e2e_eval import superbatch, types
+from stepcovnet.e2e_eval.sweeps import superbatch_sweep
 from stepcovnet.generator import (
     arrow_models,
     selection_audio,

@@ -8,17 +8,13 @@ import {
   POLL_MINUTE_LIMIT,
   verifyTurnstileToken,
   type MinimalKV,
-} from "../functions/_lib/rateLimit";
+} from "../worker/lib/rateLimit";
 import {
-  onRequest as onJobsAny,
-  onRequestPost,
-  type JobsEnv,
-} from "../functions/api/jobs";
-import {
-  onRequest as onJobPollAny,
-  onRequestGet,
+  handleJobCreate,
+  handleJobPoll,
   type JobPollEnv,
-} from "../functions/api/jobs/[id]";
+  type JobsEnv,
+} from "../worker/routes/jobs";
 
 function createMemoryKv(): MinimalKV {
   const store = new Map<string, string>();
@@ -30,18 +26,6 @@ function createMemoryKv(): MinimalKV {
       store.set(key, value);
     },
   };
-}
-
-function makePostCtx(request: Request, env: JobsEnv) {
-  return { request, env } as unknown as Parameters<typeof onRequestPost>[0];
-}
-
-function makeGetCtx(id: string, env: JobPollEnv) {
-  return {
-    request: new Request(`https://stepcov.net/api/jobs/${id}`),
-    env,
-    params: { id },
-  } as unknown as Parameters<typeof onRequestGet>[0];
 }
 
 function fullJobsEnv(overrides: Partial<JobsEnv> = {}): JobsEnv {
@@ -146,32 +130,40 @@ describe("Cloudflare API rate limiting & Turnstile helpers", () => {
   });
 });
 
-describe("Cloudflare Pages Functions handlers (/api/jobs & /api/jobs/[id])", () => {
+describe("Cloudflare Worker jobs handlers (/api/jobs & /api/jobs/:id)", () => {
   it("fails closed with 503 when UPLOAD_ENABLED is not true or guards are missing", async () => {
     const req = new Request("https://stepcov.net/api/jobs", {
       method: "POST",
       body: new Uint8Array([0x4f, 0x67, 0x67, 0x53]),
     });
     expect(
-      (await onRequestPost(makePostCtx(req, fullJobsEnv({ UPLOAD_ENABLED: undefined })))).status,
+      (await handleJobCreate(req, fullJobsEnv({ UPLOAD_ENABLED: undefined }))).status,
     ).toBe(503);
     expect(
-      (await onRequestPost(makePostCtx(req, fullJobsEnv({ TURNSTILE_SECRET_KEY: undefined })))).status,
+      (await handleJobCreate(req, fullJobsEnv({ TURNSTILE_SECRET_KEY: undefined }))).status,
     ).toBe(503);
     expect(
-      (await onRequestPost(makePostCtx(req, fullJobsEnv({ RATE_LIMIT_KV: undefined })))).status,
-    ).toBe(503);
-    expect(
-      (await onRequestGet(makeGetCtx("fc_valid_1234", { MODAL_INGRESS_URL: "https://modal.example", MODAL_API_SECRET: "s" }))).status,
+      (await handleJobCreate(req, fullJobsEnv({ RATE_LIMIT_KV: undefined }))).status,
     ).toBe(503);
     expect(
       (
-        await onRequestGet(
-          makeGetCtx("fc_valid_1234", {
+        await handleJobPoll(
+          new Request("https://stepcov.net/api/jobs/fc_valid_1234"),
+          { MODAL_INGRESS_URL: "https://modal.example", MODAL_API_SECRET: "s" },
+          "fc_valid_1234",
+        )
+      ).status,
+    ).toBe(503);
+    expect(
+      (
+        await handleJobPoll(
+          new Request("https://stepcov.net/api/jobs/fc_valid_1234"),
+          {
             UPLOAD_ENABLED: "true",
             MODAL_INGRESS_URL: "https://modal.example",
             MODAL_API_SECRET: "s",
-          }),
+          },
+          "fc_valid_1234",
         )
       ).status,
     ).toBe(503);
@@ -185,27 +177,27 @@ describe("Cloudflare Pages Functions handlers (/api/jobs & /api/jobs/[id])", () 
       headers: { Origin: "https://evil.example" },
       body: new Uint8Array([1, 2, 3, 4]),
     });
-    expect((await onRequestPost(makePostCtx(crossOriginReq, env))).status).toBe(403);
+    expect((await handleJobCreate(crossOriginReq, env)).status).toBe(403);
 
     const badLenReq = new Request("https://stepcov.net/api/jobs", {
       method: "POST",
       headers: { "Content-Length": "100abc" },
       body: new Uint8Array([1, 2, 3, 4]),
     });
-    expect((await onRequestPost(makePostCtx(badLenReq, env))).status).toBe(400);
+    expect((await handleJobCreate(badLenReq, env)).status).toBe(400);
 
     const bigReq = new Request("https://stepcov.net/api/jobs", {
       method: "POST",
       headers: { "Content-Length": String(MAX_AUDIO_BYTES + 1) },
       body: new Uint8Array([1, 2, 3, 4]),
     });
-    expect((await onRequestPost(makePostCtx(bigReq, env))).status).toBe(413);
+    expect((await handleJobCreate(bigReq, env)).status).toBe(413);
 
     const noTokenReq = new Request("https://stepcov.net/api/jobs", {
       method: "POST",
       body: new Uint8Array([0x4f, 0x67, 0x67, 0x53]),
     });
-    expect((await onRequestPost(makePostCtx(noTokenReq, env))).status).toBe(403);
+    expect((await handleJobCreate(noTokenReq, env)).status).toBe(403);
   });
 
   it("returns 413 when a chunked stream without Content-Length exceeds 25 MB", async () => {
@@ -248,7 +240,7 @@ describe("Cloudflare Pages Functions handlers (/api/jobs & /api/jobs/[id])", () 
       body: oversizedStream,
       ...({ duplex: "half" } as Record<string, unknown>),
     });
-    const res = await onRequestPost(makePostCtx(chunkedReq, env));
+    const res = await handleJobCreate(chunkedReq, env);
     expect(res.status).toBe(413);
   });
 
@@ -284,7 +276,7 @@ describe("Cloudflare Pages Functions handlers (/api/jobs & /api/jobs/[id])", () 
         },
         body: new Uint8Array([0x4f, 0x67, 0x67, 0x53]),
       });
-      const res = await onRequestPost(makePostCtx(req, env));
+      const res = await handleJobCreate(req, env);
       expect(res.status).toBe(200);
       expect(res.headers.get("X-Content-Type-Options")).toBe("nosniff");
     }
@@ -298,7 +290,7 @@ describe("Cloudflare Pages Functions handlers (/api/jobs & /api/jobs/[id])", () 
       },
       body: new Uint8Array([0x4f, 0x67, 0x67, 0x53]),
     });
-    const limited = await onRequestPost(makePostCtx(limitedReq, env));
+    const limited = await handleJobCreate(limitedReq, env);
     expect(limited.status).toBe(429);
     expect(Number(limited.headers.get("Retry-After"))).toBeGreaterThan(0);
   });
@@ -310,15 +302,30 @@ describe("Cloudflare Pages Functions handlers (/api/jobs & /api/jobs/[id])", () 
       MODAL_INGRESS_URL: "https://modal.example",
       MODAL_API_SECRET: "modal-token-xyz",
     };
-    expect((await onRequestGet(makeGetCtx("../bad", env))).status).toBe(400);
+    expect(
+      (
+        await handleJobPoll(
+          new Request("https://stepcov.net/api/jobs/bad"),
+          env,
+          "../bad",
+        )
+      ).status,
+    ).toBe(400);
 
-    const post405 = await onJobsAny(
-      makePostCtx(new Request("https://stepcov.net/api/jobs"), fullJobsEnv()),
+    const post405 = await handleJobCreate(
+      new Request("https://stepcov.net/api/jobs", { method: "GET" }),
+      fullJobsEnv(),
     );
     expect(post405.status).toBe(405);
     expect(post405.headers.get("Allow")).toBe("POST");
 
-    const get405 = await onJobPollAny(makeGetCtx("fc_valid_1234", env));
+    const get405 = await handleJobPoll(
+      new Request("https://stepcov.net/api/jobs/fc_valid_1234", {
+        method: "POST",
+      }),
+      env,
+      "fc_valid_1234",
+    );
     expect(get405.status).toBe(405);
     expect(get405.headers.get("Allow")).toBe("GET");
 
@@ -331,7 +338,11 @@ describe("Cloudflare Pages Functions handlers (/api/jobs & /api/jobs/[id])", () 
         }),
       ),
     );
-    const okRes = await onRequestGet(makeGetCtx("fc_valid_1234", env));
+    const okRes = await handleJobPoll(
+      new Request("https://stepcov.net/api/jobs/fc_valid_1234"),
+      env,
+      "fc_valid_1234",
+    );
     expect(okRes.status).toBe(200);
     expect(await okRes.json()).toEqual({ status: "running", stage: 2 });
 
@@ -344,7 +355,11 @@ describe("Cloudflare Pages Functions handlers (/api/jobs & /api/jobs/[id])", () 
         }),
       ),
     );
-    const htmlErrRes = await onRequestGet(makeGetCtx("fc_valid_1234", env));
+    const htmlErrRes = await handleJobPoll(
+      new Request("https://stepcov.net/api/jobs/fc_valid_1234"),
+      env,
+      "fc_valid_1234",
+    );
     expect(htmlErrRes.status).toBe(502);
     expect(htmlErrRes.headers.get("Content-Type")).toContain("application/json");
   });

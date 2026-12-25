@@ -1,6 +1,6 @@
 import { useMemo, useRef, useState } from "react";
-import ChartPreviewer, { type StudioPlayMode } from "../../src/components/ChartPreviewer";
-import type { DifficultyName } from "../../src/components/SmParser";
+import ChartPreviewer, { type StudioPlayMode } from "../../src/components/chart/ChartPreviewer";
+import type { DifficultyName } from "../../src/components/chart/SmParser";
 import {
   basename,
   canStartGeneration,

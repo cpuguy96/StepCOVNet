@@ -359,3 +359,21 @@ def normalize_extra_sources(
             (index_path, data_root) if as_tuples else [index_path, data_root]
         )
     return tuple(normalized) if as_tuples else normalized
+
+
+def read_json_dict(path: pathlib.Path) -> dict[str, Any] | None:
+    """Read a JSON object from ``path``, returning ``None`` on error or non-dict.
+
+    Args:
+        path: Candidate JSON file path.
+
+    Returns:
+        Parsed dictionary or ``None``.
+    """
+    if not path.is_file():
+        return None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    return data if isinstance(data, dict) else None

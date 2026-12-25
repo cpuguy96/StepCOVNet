@@ -552,7 +552,7 @@ class SelectionChart:
             return self.stems48_44k
         if self.disallow_sibling_stems48 or not self.audio_path:
             return None
-        from stepcovnet.stage2 import kind_planner_features as kpf  # noqa: PLC0415
+        from stepcovnet.stage2.kind_planner import features as kpf  # noqa: PLC0415
 
         path = kpf.resolve_stems48_44k_path(self.audio_path)
         if path is None:

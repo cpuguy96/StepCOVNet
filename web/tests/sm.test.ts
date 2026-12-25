@@ -7,14 +7,14 @@ import {
   parseSm,
   quantizeBeat,
   timeSecToBeat,
-} from "../src/components/SmParser";
+} from "../src/components/chart/SmParser";
 import {
   base64ToUint8Array,
   buildStepManiaZip,
   patchSmHeaders,
   sanitizeAudioFilename,
   sanitizeSongName,
-} from "../src/components/SmPackager";
+} from "../src/components/chart/SmPackager";
 
 const SAMPLE_SM = `#TITLE:Test Track;
 #ARTIST:Demo;

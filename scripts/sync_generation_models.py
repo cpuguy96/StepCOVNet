@@ -10,7 +10,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from tools import sync_generation_models
+from tools.release import sync_generation_models
 
 if __name__ == "__main__":
     raise SystemExit(sync_generation_models.main(sys.argv[1:]))

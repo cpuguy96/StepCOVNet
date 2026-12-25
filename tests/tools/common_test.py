@@ -80,8 +80,8 @@ class ScriptsCommonTest(unittest.TestCase):
         self.assertIsNone(common.resolve_burn_hourly_metric({}, {}, "eq_per_hr", "eq"))
 
     def test_hoisted_script_modules_expose_all_contracts(self) -> None:
+        from stepcovnet.desktop import ui_runner
         from stepcovnet.e2e_eval import eval_cli as e2e_eval_cli
-        from stepcovnet.generator import ui_runner
         from stepcovnet.stage1 import soup
         from stepcovnet.stage2 import scoreboard, teacher_bundle_io, teacher_cache
 

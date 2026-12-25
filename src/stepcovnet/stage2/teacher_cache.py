@@ -16,7 +16,7 @@ import numpy as np
 import torch
 
 from stepcovnet import runtime
-from stepcovnet.e2e_eval import ood_firewall
+from stepcovnet.core import ood_firewall
 from stepcovnet.stage2 import (
     config,
     constants,

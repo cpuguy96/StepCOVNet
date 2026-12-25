@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""CLI launcher for ``tools.itgpt_scoreboard``."""
+"""CLI launcher for ``tools.research.itgpt_scoreboard``."""
 
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ for _entry in (str(_REPO_ROOT / "src"), str(_REPO_ROOT)):
     if _entry not in sys.path:
         sys.path.insert(0, _entry)
 
-from tools import itgpt_scoreboard  # noqa: E402
+from tools.research import itgpt_scoreboard  # noqa: E402
 
 if __name__ == "__main__":
     raise SystemExit(itgpt_scoreboard.main())

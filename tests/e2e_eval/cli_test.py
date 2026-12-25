@@ -9,7 +9,7 @@ import pytest
 from stepcovnet import beat_tracking, e2e_eval, generator
 from stepcovnet.e2e_eval import cli as eval_e2e_charts
 from stepcovnet.stage1 import inference as stage1_inference
-from tests import e2e_eval_test
+from tests.e2e_eval import _e2e_eval_helpers as e2e_eval_test
 
 
 def test_eval_e2e_charts_cli_validation() -> None:
@@ -314,7 +314,8 @@ def test_eval_e2e_charts_cli_post_defaults() -> None:
     assert parsed_signed.selection_crossover_penalty == pytest.approx(-0.75)
     assert parsed_signed.selection_crossover_deadband == pytest.approx(1.25)
     assert parsed_signed.selection_motif_alpha == pytest.approx(0.75)
-    from stepcovnet.e2e_eval import superbatch_sweep, types  # noqa: PLC0415
+    from stepcovnet.e2e_eval import types  # noqa: PLC0415
+    from stepcovnet.e2e_eval.sweeps import superbatch_sweep
 
     ovr = superbatch_sweep.cand_decoding_overrides(
         types.E2eDecodingConfig(selection_motif_alpha=1.25)

@@ -12,8 +12,13 @@ from collections.abc import Sequence
 
 import numpy as np
 
-from stepcovnet.dataset_prep import models, msd_parser, simfile_adapter, timing_engine
-from stepcovnet.slot48 import slots as ddcl_slots
+from stepcovnet.dataset_prep import (
+    models,
+    msd_parser,
+    simfile_adapter,
+    timing_convert,
+    timing_engine,
+)
 
 __all__ = ["backfill_corpus", "build_parser", "main"]
 
@@ -127,7 +132,7 @@ def _count_off_grid_notes(
     times = np.asarray(times_sec, dtype=np.float64)
     if times.size == 0:
         return 0
-    beats = ddcl_slots.times_to_beats_array(
+    beats = timing_convert.times_to_beats_array(
         times,
         offset_sec,
         tuple(segments),

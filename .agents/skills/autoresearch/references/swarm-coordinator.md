@@ -49,7 +49,7 @@ Even when validation metrics improve (first-order accuracy gains can mask proces
 ## Mandatory Before vs. After Scorecard & Handoff Packet
 
 ### Mid-Swarm Status Check-In (when user asks for live status)
-- **Wait for live truth first:** Always finish running live `bash scripts/colab_probe.sh` and `python tools/audit_swarm_burn.py --window_min 60` before replying — never reply from stale memory or an old telemetry tick.
+- **Wait for live truth first:** Always finish running live `bash scripts/colab_probe.sh` and `python tools/agent/audit_swarm_burn.py --window_min 60` before replying — never reply from stale memory or an old telemetry tick.
 - **Tight 4-table dashboard (`<=15` words/cell, zero jargon)** preceded by a **1-line header** (clock, time remaining, `HEAD`, active workers, burn & warnings):
   1. **Scoreboard (vertical, 1 metric per row):** `Metric | ID Base | ID Best (Δ) | Blind OOD Base | Blind OOD Now (Δ)`.
   2. **Live Compute (5 columns):** `Lane | Job | Progress (ETA) | Live Metric & Speed | Queued Next`.

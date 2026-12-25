@@ -1,0 +1,241 @@
+import type { ChangeEvent } from "react";
+import { formatSec, type StudioPlayMode } from "./chartConstants";
+
+export interface ChartTransportRailProps {
+  mode: StudioPlayMode;
+  isPlaying: boolean;
+  isMuted: boolean;
+  volume: number;
+  volumeAdjustable: boolean;
+  currentTime: number;
+  totalSec: number;
+  downloading: boolean;
+  hideDesktopExport: boolean;
+  onTogglePlayback: () => void;
+  onSeek: (e: ChangeEvent<HTMLInputElement>) => void;
+  onToggleMute: () => void;
+  onVolumeChange: (e: ChangeEvent<HTMLInputElement>) => void;
+  onDownloadZip: () => void;
+}
+
+export function ChartTransportRail({
+  mode,
+  isPlaying,
+  isMuted,
+  volume,
+  volumeAdjustable,
+  currentTime,
+  totalSec,
+  downloading,
+  hideDesktopExport,
+  onTogglePlayback,
+  onSeek,
+  onToggleMute,
+  onVolumeChange,
+  onDownloadZip,
+}: ChartTransportRailProps) {
+  const progressPct =
+    totalSec > 0
+      ? Math.min(100, Math.max(0, (currentTime / totalSec) * 100))
+      : 0;
+  const displayedVolume = isMuted ? 0 : volume;
+  const volumePct = Math.round(displayedVolume * 100);
+
+  return (
+    <div className="space-y-2 pt-0.5">
+      <div className="flex items-center gap-1.5 sm:gap-2.5 px-2 sm:px-2.5 py-1.5 sm:py-2 rounded-xl bg-[#090D16] border border-white/[0.08]">
+        <button
+          type="button"
+          onClick={(e) => {
+            if (e.detail > 0) e.currentTarget.blur();
+            onTogglePlayback();
+          }}
+          aria-label={
+            isPlaying
+              ? "Pause song"
+              : mode === "play"
+                ? "Start Play Along"
+                : "Play song"
+          }
+          aria-keyshortcuts="Space"
+          title={
+            isPlaying
+              ? "Pause (Space)"
+              : mode === "play"
+                ? "Start (Space)"
+                : "Play (Space)"
+          }
+          className="btn-accent w-8 h-8 sm:w-9 sm:h-9 rounded-lg shrink-0 inline-flex items-center justify-center cursor-pointer"
+        >
+          {isPlaying ? (
+            <svg
+              width="13"
+              height="13"
+              viewBox="0 0 24 24"
+              fill="currentColor"
+              aria-hidden="true"
+            >
+              <rect x="6" y="4" width="4" height="16" rx="1" />
+              <rect x="14" y="4" width="4" height="16" rx="1" />
+            </svg>
+          ) : (
+            <svg
+              width="13"
+              height="13"
+              viewBox="0 0 24 24"
+              fill="currentColor"
+              aria-hidden="true"
+              className="translate-x-[1px]"
+            >
+              <polygon points="6 4 20 12 6 20 6 4" />
+            </svg>
+          )}
+        </button>
+
+        <div className="flex items-center gap-1.5 sm:gap-2 flex-1 min-w-0">
+          <span className="w-7 sm:w-8 text-right text-[11px] sc-mono tabular-nums text-[#CBD5E1] shrink-0">
+            {formatSec(currentTime)}
+          </span>
+          <input
+            type="range"
+            min={0}
+            max={Math.max(1, totalSec)}
+            step={0.05}
+            value={Math.min(currentTime, Math.max(1, totalSec))}
+            onChange={onSeek}
+            onPointerUp={(e) => e.currentTarget.blur()}
+            aria-label="Song playback position"
+            style={{
+              background: `linear-gradient(to right, #38BDF8 0%, #38BDF8 ${progressPct}%, rgba(255,255,255,0.14) ${progressPct}%, rgba(255,255,255,0.14) 100%)`,
+            }}
+            className="flex-1 w-full min-w-0 h-1.5 rounded-lg cursor-pointer"
+          />
+          <span className="w-7 sm:w-8 text-left text-[11px] sc-mono tabular-nums text-[#94A3B8] shrink-0">
+            {formatSec(totalSec)}
+          </span>
+        </div>
+
+        <div
+          className="hidden min-[460px]:block w-px h-5 bg-white/[0.08] shrink-0"
+          aria-hidden="true"
+        />
+
+        <div className="flex items-center gap-1.5 shrink-0">
+          <button
+            type="button"
+            onClick={(e) => {
+              if (e.detail > 0) e.currentTarget.blur();
+              onToggleMute();
+            }}
+            aria-label={isMuted ? "Unmute audio" : "Mute audio"}
+            aria-pressed={isMuted}
+            aria-keyshortcuts="m"
+            title={isMuted ? "Unmute audio (M)" : "Mute audio (M)"}
+            className={
+              isMuted
+                ? "w-8 h-8 rounded-lg border border-[#38BDF8]/50 bg-[#38BDF8]/12 text-[#7DD3FC] hover:text-[#F8FAFC] shrink-0 inline-flex items-center justify-center transition cursor-pointer"
+                : "w-8 h-8 rounded-lg border border-transparent text-[#CBD5E1] hover:text-[#F8FAFC] hover:bg-white/[0.06] shrink-0 inline-flex items-center justify-center transition cursor-pointer"
+            }
+          >
+            {displayedVolume === 0 ? (
+              <svg
+                width="16"
+                height="16"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+              >
+                <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" />
+                <line x1="23" y1="9" x2="17" y2="15" />
+                <line x1="17" y1="9" x2="23" y2="15" />
+              </svg>
+            ) : displayedVolume < 0.5 ? (
+              <svg
+                width="16"
+                height="16"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+              >
+                <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" />
+                <path d="M15.54 8.46a5 5 0 0 1 0 7.07" />
+              </svg>
+            ) : (
+              <svg
+                width="16"
+                height="16"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+              >
+                <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" />
+                <path d="M15.54 8.46a5 5 0 0 1 0 7.07" />
+                <path d="M19.07 4.93a10 10 0 0 1 0 14.14" />
+              </svg>
+            )}
+          </button>
+          {volumeAdjustable && (
+            <div className="hidden min-[460px]:flex items-center w-14 sm:w-16 min-w-0">
+              <input
+                type="range"
+                min={0}
+                max={1}
+                step={0.02}
+                value={displayedVolume}
+                onChange={onVolumeChange}
+                onPointerUp={(e) => e.currentTarget.blur()}
+                aria-label="Audio volume"
+                aria-valuetext={`${volumePct}%`}
+                title={`Volume: ${volumePct}%`}
+                style={{
+                  background: `linear-gradient(to right, #CBD5E1 0%, #CBD5E1 ${volumePct}%, rgba(255,255,255,0.14) ${volumePct}%, rgba(255,255,255,0.14) 100%)`,
+                }}
+                className="sc-volume-range w-full min-w-0 h-1 rounded-full cursor-pointer"
+              />
+            </div>
+          )}
+        </div>
+      </div>
+
+      <button
+        type="button"
+        disabled={downloading}
+        onClick={onDownloadZip}
+        className={
+          hideDesktopExport
+            ? "sm:hidden w-full py-2 rounded-lg sc-card-elev border-[#334155] text-[#F8FAFC] hover:border-[#38BDF8] text-xs font-semibold transition cursor-pointer disabled:opacity-60 inline-flex items-center justify-center gap-1.5 whitespace-nowrap"
+            : "w-full py-2 rounded-lg sc-card-elev border-[#334155] text-[#F8FAFC] hover:border-[#38BDF8] text-xs font-semibold transition cursor-pointer disabled:opacity-60 inline-flex items-center justify-center gap-1.5 whitespace-nowrap"
+        }
+      >
+        <svg
+          width="13"
+          height="13"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2.2"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          aria-hidden="true"
+        >
+          <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+          <polyline points="7 10 12 15 17 10" />
+          <line x1="12" y1="15" x2="12" y2="3" />
+        </svg>
+        <span>{downloading ? "Packaging…" : "Download for StepMania"}</span>
+      </button>
+    </div>
+  );
+}

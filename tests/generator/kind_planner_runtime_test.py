@@ -458,7 +458,7 @@ class KindPlannerRuntimeHelperTest(unittest.TestCase):
                     2.0,
                 ),
             ]
-            from stepcovnet.stage2 import kind_planner_batch
+            from stepcovnet.stage2.kind_planner import batch as kind_planner_batch
 
             with mock.patch.object(
                 kind_planner_batch,

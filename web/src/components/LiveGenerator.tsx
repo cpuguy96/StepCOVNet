@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { base64ToUint8Array, buildStepManiaZip } from "./SmPackager";
+import { base64ToUint8Array, buildStepManiaZip } from "./chart/SmPackager";
 
 export interface GeneratedChartResult {
   title: string;

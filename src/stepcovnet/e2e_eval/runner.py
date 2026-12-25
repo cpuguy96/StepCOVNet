@@ -16,13 +16,13 @@ from stepcovnet import runtime
 from stepcovnet.e2e_eval import (
     aggregation,
     diagnostics,
-    phase2_loop,
     stage1_cache,
     stage_helpers,
     superbatch,
     types,
 )
 from stepcovnet.e2e_eval import watchdog as watchdog_mod
+from stepcovnet.e2e_eval.sweeps import phase2_loop
 from stepcovnet.generator import selection_audio
 from stepcovnet.ssl import features as ssl_features
 from stepcovnet.stage1 import inference as stage1_inference

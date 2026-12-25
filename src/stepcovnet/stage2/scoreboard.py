@@ -7,7 +7,7 @@ import math
 import pathlib
 import typing
 
-from stepcovnet.stage1 import scoreboard as itgpt_scoreboard
+from stepcovnet.core import serde
 
 DEFAULT_SEARCH_ROOTS: tuple[str, ...] = ("experiments/colab",)
 VALID_SORT_KEYS: tuple[str, ...] = (
@@ -84,7 +84,7 @@ def _parse_eval_row(
     *,
     started_utc: str,
 ) -> SelectionScoreboardRow | None:
-    data = itgpt_scoreboard._read_json(eval_path)
+    data = serde.read_json_dict(eval_path)
     if data is None:
         return None
     eval_block = data.get("eval")
@@ -160,7 +160,7 @@ def _parse_eval_row(
 
 
 def _read_run_timestamp(run_dir: pathlib.Path) -> str:
-    meta = itgpt_scoreboard._read_json(run_dir / "run_meta.json")
+    meta = serde.read_json_dict(run_dir / "run_meta.json")
     if meta is None:
         return ""
     for key in ("started_utc", "finished_utc", "timestamp"):

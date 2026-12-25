@@ -26,7 +26,7 @@ from stepcovnet.stage1 import inference as stage1_inference
 from stepcovnet.stage2 import config as selection_config
 from stepcovnet.stage2 import evaluation as selection_eval
 from stepcovnet.stage2 import kind_planner
-from stepcovnet.stage2 import kind_planner_features as kp_feat
+from stepcovnet.stage2.kind_planner import features as kp_feat
 
 
 def _make_exp(

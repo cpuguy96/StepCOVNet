@@ -194,7 +194,7 @@ def _repo_root() -> pathlib.Path:
 
 def _is_wsl_drvfs(path: pathlib.Path) -> bool:
     """Return True when ``path`` lives on a WSL Windows drive mount (``/mnt/<drive>``)."""
-    from tools import pre_submit_ext4  # noqa: PLC0415
+    from tools.ci import pre_submit_ext4  # noqa: PLC0415
 
     return pre_submit_ext4.is_wsl_drvfs(path, platform=sys.platform)
 
@@ -299,7 +299,7 @@ def find_changed_src_paths(
     Returns:
         Sorted deduplicated list of existing locked POSIX paths.
     """
-    from tools import pre_submit_cov  # noqa: PLC0415
+    from tools.ci import pre_submit_cov  # noqa: PLC0415
 
     return pre_submit_cov.find_locked_changed_paths(changed_paths, root=root)
 
@@ -630,7 +630,7 @@ def main(argv: list[str] | None = None) -> None:
     ):
         _guard_local_training_ram_pressure()
 
-    from tools import pre_submit_ext4  # noqa: PLC0415
+    from tools.ci import pre_submit_ext4  # noqa: PLC0415
 
     use_ext4_mirror = pre_submit_ext4.should_use_ext4_mirror(
         source_root,
@@ -793,7 +793,7 @@ def main(argv: list[str] | None = None) -> None:
                     root=source_root,
                 )
             if changed_src_paths:
-                from tools import pre_submit_cov  # noqa: PLC0415
+                from tools.ci import pre_submit_cov  # noqa: PLC0415
 
                 cov_target_paths = pre_submit_cov.expand_with_reverse_importers(
                     changed_src_paths, root=source_root

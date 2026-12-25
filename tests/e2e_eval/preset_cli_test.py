@@ -11,7 +11,7 @@ from stepcovnet.e2e_eval import cli as eval_e2e_charts
 from stepcovnet.e2e_eval import eval_cli
 from stepcovnet.generator import presets as generator_presets
 from stepcovnet.stage1 import inference as stage1_inference
-from tests import e2e_eval_test
+from tests.e2e_eval import _e2e_eval_helpers as e2e_eval_test
 
 
 def _mirror_preset_checkpoints(preset_name: str, base_dir: pathlib.Path) -> None:

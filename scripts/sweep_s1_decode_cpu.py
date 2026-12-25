@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import sys
 
-from stepcovnet.e2e_eval import s1_cpu_sweep_cli
+from stepcovnet.e2e_eval.sweeps import s1_cpu_sweep_cli
 
 if __name__ == "__main__":
     raise SystemExit(s1_cpu_sweep_cli.main(sys.argv[1:]))

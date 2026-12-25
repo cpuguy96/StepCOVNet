@@ -30,7 +30,7 @@ Import conventions beyond Ruff: [python-style.md](python-style.md).
 | Repo-only dev/ops tooling (`tools/`, thin launcher in `scripts/`) | `tests/tools/<tool>_test.py` | Pass `argv` / `repo_root` directly instead of patching globals |
 | Standalone shell/subprocess scripts (`scripts/*.sh`) | `tests/scripts/<name>_test.py` | Subprocess/fixture tests only |
 
-Examples: `tools/audit_agent_brain.py` -> `tests/tools/audit_agent_brain_test.py` (imported via `from tools import audit_agent_brain`). `STEPCOVNET_NO_WSL=1` is set in `tests/conftest.py`.
+Examples: `tools/agent/audit_agent_brain.py` -> `tests/tools/agent/audit_agent_brain_test.py` (imported via `from tools.agent import audit_agent_brain`). `STEPCOVNET_NO_WSL=1` is set in `tests/conftest.py`.
 
 ## Test patterns
 

@@ -8,10 +8,10 @@ import torch
 from torch import nn
 from torch.nn import functional as nn_func
 
-from stepcovnet.stage1.models.baselines import transformer as itgpt_tx
+from stepcovnet.nn import deltanet
+from stepcovnet.nn import transformer as itgpt_tx
 from stepcovnet.stage2 import constants, models
 from stepcovnet.stage2.models import common as sel_common
-from stepcovnet.stage2.models.families import deltanet
 from stepcovnet.stage2.models.families.gla import layers
 
 

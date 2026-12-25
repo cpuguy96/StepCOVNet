@@ -14,8 +14,8 @@ import torch
 from stepcovnet import beat_tracking, generator
 from stepcovnet.core import constants
 from stepcovnet.dataset_prep import simfile_parser
+from stepcovnet.desktop import ui_app as generate_ui_script
 from stepcovnet.generator import cli as generate_script
-from stepcovnet.generator import ui_app as generate_ui_script
 from stepcovnet.stage1 import inference as stage1_inference
 from stepcovnet.stage1.inference import ensemble
 from stepcovnet.stage1.inference import raw_audio_eval_cli as eval_raw_audio_onset

@@ -6,10 +6,10 @@ import torch
 from torch import nn
 from torch.nn import functional as nn_func
 
+from stepcovnet.nn import deltanet
+from stepcovnet.nn import gla as gla_model
 from stepcovnet.stage1.models.baselines import transformer
 from stepcovnet.stage1.models.families import attention_blocks, common
-from stepcovnet.stage2.models.families import deltanet
-from stepcovnet.stage2.models.families import gla as gla_model
 
 
 def build_bigla_conformer_blocks(

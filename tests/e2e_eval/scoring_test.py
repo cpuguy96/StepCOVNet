@@ -234,7 +234,8 @@ class ScoringTest(unittest.TestCase):
         from unittest import mock
 
         from stepcovnet import beat_tracking
-        from stepcovnet.e2e_eval import musicality_audio, superbatch, types
+        from stepcovnet.e2e_eval import superbatch, types
+        from stepcovnet.musicality import audio as musicality_audio
 
         self.assertIsNone(scoring.get_active_musicality_audio_cache())
         with scoring.musicality_audio_cache_scope() as cache:

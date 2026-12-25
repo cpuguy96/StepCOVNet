@@ -8,7 +8,7 @@ import torch
 
 from stepcovnet.runtime import perf as perf_mod
 from stepcovnet.stage1.trainers import cuda_prefetch
-from tools import audit_train_log_perf
+from tools.ci import audit_train_log_perf
 
 _REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
 

@@ -1,0 +1,607 @@
+import http.client
+import json
+import pathlib
+import tempfile
+import types
+import unittest
+import wave
+import zipfile
+from unittest import mock
+
+from stepcovnet.desktop import api as desktop_api
+from stepcovnet.desktop import state as desktop_state
+
+
+def _write_wav(path: pathlib.Path, *, frames: int = 2000) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with wave.open(str(path), "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(8000)
+        wf.writeframes(b"\x01\x02" * frames)
+
+
+class _FakeOutput:
+    def __init__(self, title: str) -> None:
+        self.title = title
+        self.bpm = 120
+        self.offset = 0.0
+        self.beat_grid = types.SimpleNamespace(bpm=120.0)
+
+    def generate_sm_output(self, *, music_filename: str = "") -> str:
+        return (
+            f"#TITLE:{self.title};\n#MUSIC:{music_filename};\n"
+            "#OFFSET:0.000000;\n#BPMS:0.000=120.000;\n"
+            "#NOTES:\n dance-single:\n StepCOVNet:\n Hard:\n 7:\n 0,0,0,0,0:\n"
+            "1000\n0100\n0010\n0001\n;\n"
+        )
+
+
+def _fake_gen_module() -> mock.Mock:
+    gen = mock.Mock(
+        spec=[
+            "load_arrow_model_auto",
+            "generate_output_data",
+            "export_stepmania_song_folder",
+        ]
+    )
+    gen.load_arrow_model_auto.return_value = "arrow"
+    gen.generate_output_data.side_effect = lambda **kw: _FakeOutput(kw["song_title"])
+
+    def _export(output_data: _FakeOutput, *, audio_path: str, output_dir: pathlib.Path):
+        song_dir = pathlib.Path(output_dir) / output_data.title
+        song_dir.mkdir(parents=True, exist_ok=True)
+        sm_p = song_dir / f"{output_data.title}.sm"
+        sm_p.write_text(
+            output_data.generate_sm_output(
+                music_filename=pathlib.Path(audio_path).name
+            ),
+            encoding="utf-8",
+        )
+        dst_a = song_dir / pathlib.Path(audio_path).name
+        dst_a.write_bytes(pathlib.Path(audio_path).read_bytes())
+        return types.SimpleNamespace(
+            song_dir=song_dir,
+            sm_path=sm_p,
+            audio_path=dst_a,
+            jacket_path=None,
+            banner_path=None,
+            background_path=None,
+        )
+
+    gen.export_stepmania_song_folder.side_effect = _export
+    return gen
+
+
+def _request(
+    port: int,
+    method: str,
+    path: str,
+    *,
+    headers: dict[str, str] | None = None,
+    body: dict | None = None,
+) -> tuple[int, http.client.HTTPMessage, bytes]:
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5.0)
+    hdrs = dict(headers or {})
+    raw_body: bytes | None = None
+    if body is not None:
+        raw_body = json.dumps(body).encode("utf-8")
+        hdrs.setdefault("Content-Type", "application/json")
+        hdrs["Content-Length"] = str(len(raw_body))
+    try:
+        conn.request(method, path, body=raw_body, headers=hdrs)
+        resp = conn.getresponse()
+        return resp.status, resp.headers, resp.read()
+    finally:
+        conn.close()
+
+
+def _read_sse_events(
+    port: int,
+    path: str,
+    *,
+    max_events: int = 20,
+    stop_event_names: set[str] | None = None,
+) -> list[tuple[str, dict]]:
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5.0)
+    events: list[tuple[str, dict]] = []
+    try:
+        conn.request("GET", path)
+        resp = conn.getresponse()
+        assert resp.status == 200
+        cur_event = "message"
+        while len(events) < max_events:
+            line = resp.readline()
+            if not line:
+                break
+            text = line.decode("utf-8").strip()
+            if not text or text.startswith(":"):
+                continue
+            if text.startswith("event:"):
+                cur_event = text.split(":", 1)[1].strip()
+            elif text.startswith("data:"):
+                payload = json.loads(text.split(":", 1)[1].strip())
+                events.append((cur_event, payload))
+                if stop_event_names and cur_event in stop_event_names:
+                    break
+        return events
+    finally:
+        conn.close()
+
+
+class DesktopApiIntegrationTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = pathlib.Path(self._tmp.name)
+        self.dist = self.root / "dist"
+        self.dist.mkdir()
+        (self.dist / "index.html").write_text(
+            "<html><head><title>Studio</title></head><body>ok</body></html>",
+            encoding="utf-8",
+        )
+        (self.dist / "app.js").write_text("console.log('ok');", encoding="utf-8")
+
+        pretrained_stub = mock.Mock(
+            spec=["resolve_onset_model_path", "resolve_arrow_model_path"]
+        )
+        pretrained_stub.resolve_onset_model_path.return_value = "o.pt"
+        pretrained_stub.resolve_arrow_model_path.return_value = "a.pt"
+        bt_stub = mock.Mock(spec=["load_onset_model_auto"])
+        bt_stub.load_onset_model_auto.return_value = "onset"
+
+        self.state = desktop_state.DesktopState(
+            app_root=self.root / "app",
+            cache_dir=self.root / "cache",
+            generator_mod=_fake_gen_module(),
+            beat_tracking_mod=bt_stub,
+            pretrained_mod=pretrained_stub,
+        )
+        self.server = desktop_api.DesktopApiServer(
+            self.state, ui_dist_dir=self.dist
+        ).start()
+        self.port = self.server.port
+        self.tok_hdr = {desktop_api.TOKEN_HEADER: self.server.token}
+
+    def tearDown(self) -> None:
+        self.server.stop()
+        self._tmp.cleanup()
+
+    def test_security_host_origin_token_and_static_injection(self) -> None:
+        # Static index injects session token.
+        status, _, html = _request(self.port, "GET", "/")
+        self.assertEqual(status, 200)
+        self.assertIn(self.server.token, html.decode("utf-8"))
+
+        # Static asset serves deterministic JS MIME even if OS mimetypes returns text/plain.
+        with mock.patch.object(
+            desktop_api.mimetypes,
+            "guess_type",
+            return_value=("text/plain", None),
+            autospec=True,
+        ):
+            status_js, hdr_js, js = _request(self.port, "GET", "/app.js")
+        self.assertEqual(status_js, 200)
+        self.assertEqual(
+            hdr_js.get("Content-Type"), "application/javascript; charset=utf-8"
+        )
+        self.assertIn(b"console.log", js)
+        status_trav, _, _ = _request(self.port, "GET", "/../../etc/passwd")
+        self.assertEqual(status_trav, 403)
+
+        # Missing token rejected with 401.
+        status_no_tok, _, _ = _request(self.port, "GET", "/api/bootstrap")
+        self.assertEqual(status_no_tok, 401)
+
+        # Bad Host rejected with 403 (DNS rebinding guard).
+        status_host, _, _ = _request(
+            self.port,
+            "GET",
+            "/api/bootstrap",
+            headers={**self.tok_hdr, "Host": "evil.example:80"},
+        )
+        self.assertEqual(status_host, 403)
+
+        # Bad Origin rejected with 403.
+        status_orig, _, _ = _request(
+            self.port,
+            "GET",
+            "/api/bootstrap",
+            headers={**self.tok_hdr, "Origin": "https://evil.example"},
+        )
+        self.assertEqual(status_orig, 403)
+
+        # Valid bootstrap returns expected keys and blank default output folder.
+        status_ok, _, raw = _request(
+            self.port, "GET", "/api/bootstrap", headers=self.tok_hdr
+        )
+        self.assertEqual(status_ok, 200)
+        boot = json.loads(raw)
+        self.assertFalse(boot["prefs"]["remember_output_folder"])
+        self.assertEqual(boot["prefs"]["saved_output_dir"], "")
+        self.assertFalse(boot["prefs"]["walkthrough_completed"])
+        self.assertEqual(boot["server_token"], self.server.token)
+
+    def test_prefs_inspect_media_range_jobs_polish_and_export_zip(self) -> None:
+        audio = self.root / "track.wav"
+        out_dir = self.root / "output"
+        _write_wav(audio, frames=2000)
+
+        # Update prefs.
+        st, _, raw = _request(
+            self.port,
+            "POST",
+            "/api/prefs",
+            headers=self.tok_hdr,
+            body={"walkthrough_completed": True},
+        )
+        self.assertEqual(st, 200)
+        self.assertTrue(json.loads(raw)["walkthrough_completed"])
+
+        # Inspect track and test HTTP Range 206 + 416.
+        st_i, _, raw_i = _request(
+            self.port,
+            "POST",
+            "/api/track/inspect",
+            headers=self.tok_hdr,
+            body={"audio_path": str(audio)},
+        )
+        self.assertEqual(st_i, 200)
+        info = json.loads(raw_i)
+        media_url = info["audio_url"]
+        st_full, hdr_full, body_full = _request(self.port, "GET", media_url)
+        self.assertEqual(st_full, 200)
+        self.assertEqual(hdr_full.get("Accept-Ranges"), "bytes")
+        self.assertEqual(len(body_full), audio.stat().st_size)
+
+        st_r, hdr_r, body_r = _request(
+            self.port, "GET", media_url, headers={"Range": "bytes=0-99"}
+        )
+        self.assertEqual(st_r, 206)
+        self.assertEqual(len(body_r), 100)
+        self.assertTrue(hdr_r.get("Content-Range", "").startswith("bytes 0-99/"))
+
+        st_416, _, _ = _request(
+            self.port, "GET", media_url, headers={"Range": "bytes=9999999-"}
+        )
+        self.assertEqual(st_416, 416)
+
+        st_404, _, _ = _request(
+            self.port, "GET", f"/api/media/doesnotexist?token={self.server.token}"
+        )
+        self.assertEqual(st_404, 404)
+
+        # POST /api/jobs with blank output_dir stages an unsaved Studio preview,
+        # supports Quick Polish, and persists to disk via POST /api/charts/<id>/save.
+        st_prev, _, raw_prev = _request(
+            self.port,
+            "POST",
+            "/api/jobs",
+            headers=self.tok_hdr,
+            body={
+                "audio_path": str(audio),
+                "output_dir": "",
+                "settings": {"preset": "default"},
+            },
+        )
+        self.assertEqual(st_prev, 202)
+        prev_job_id = json.loads(raw_prev)["job_id"]
+        prev_events = _read_sse_events(
+            self.port,
+            f"/api/jobs/{prev_job_id}/events?token={self.server.token}",
+            stop_event_names={"done", "error", "cancelled"},
+        )
+        self.assertEqual(prev_events[-1][0], "done")
+        preview_chart = prev_events[-1][1]["chart"]
+        self.assertFalse(preview_chart["saved"])
+        self.assertEqual(preview_chart["output_dir"], "")
+        self.assertEqual(self.state.recent_charts.list(), [])
+
+        # Polish works on unsaved preview, then /save exports it to user folder.
+        st_prev_pol, _, raw_prev_pol = _request(
+            self.port,
+            "POST",
+            f"/api/charts/{preview_chart['id']}/polish",
+            headers=self.tok_hdr,
+            body={"offset_delta_ms": -5.0, "title": "Preview Mix"},
+        )
+        self.assertEqual(st_prev_pol, 200)
+        self.assertFalse(json.loads(raw_prev_pol)["saved"])
+
+        saved_dir = self.root / "saved_from_preview"
+        st_save_bad, _, _ = _request(
+            self.port,
+            "POST",
+            f"/api/charts/{preview_chart['id']}/save",
+            headers=self.tok_hdr,
+            body={"output_dir": ""},
+        )
+        self.assertEqual(st_save_bad, 400)
+
+        st_save, _, raw_save = _request(
+            self.port,
+            "POST",
+            f"/api/charts/{preview_chart['id']}/save",
+            headers=self.tok_hdr,
+            body={"output_dir": str(saved_dir)},
+        )
+        self.assertEqual(st_save, 200)
+        saved_chart = json.loads(raw_save)
+        self.assertTrue(saved_chart["saved"])
+        self.assertEqual(saved_chart["title"], "Preview Mix")
+        self.assertTrue(pathlib.Path(saved_chart["sm_path"]).is_file())
+        self.assertEqual(len(self.state.recent_charts.list()), 1)
+
+        # Launch direct-save job & stream real SSE until done.
+        st_job, _, raw_job = _request(
+            self.port,
+            "POST",
+            "/api/jobs",
+            headers=self.tok_hdr,
+            body={
+                "audio_path": str(audio),
+                "output_dir": str(out_dir),
+                "settings": {"preset": "default"},
+            },
+        )
+        self.assertEqual(st_job, 202)
+        job_id = json.loads(raw_job)["job_id"]
+        sse_events = _read_sse_events(
+            self.port,
+            f"/api/jobs/{job_id}/events?token={self.server.token}",
+            stop_event_names={"done", "error", "cancelled"},
+        )
+        self.assertEqual(sse_events[-1][0], "done")
+        chart = sse_events[-1][1]["chart"]
+        chart_id = chart["id"]
+
+        # Cancel unknown job returns 404; known returns 200.
+        self.assertEqual(
+            _request(
+                self.port, "POST", "/api/jobs/unknown/cancel", headers=self.tok_hdr
+            )[0],
+            404,
+        )
+        self.assertEqual(
+            _request(
+                self.port, "POST", f"/api/jobs/{job_id}/cancel", headers=self.tok_hdr
+            )[0],
+            200,
+        )
+
+        # Polish chart.
+        st_pol, _, raw_pol = _request(
+            self.port,
+            "POST",
+            f"/api/charts/{chart_id}/polish",
+            headers=self.tok_hdr,
+            body={"offset_delta_ms": 10.0, "title": "Remastered"},
+        )
+        self.assertEqual(st_pol, 200)
+        polished = json.loads(raw_pol)
+        self.assertEqual(polished["title"], "Remastered")
+        self.assertAlmostEqual(polished["offset_sec"], 0.01, places=5)
+
+        # Reopen chart.
+        st_open, _, raw_open = _request(
+            self.port, "POST", f"/api/charts/{chart_id}/open", headers=self.tok_hdr
+        )
+        self.assertEqual(st_open, 200)
+        self.assertEqual(json.loads(raw_open)["chart"]["title"], "Remastered")
+
+        # Export ZIP.
+        zip_dest = self.root / "exported.zip"
+        st_zip, _, raw_zip = _request(
+            self.port,
+            "POST",
+            f"/api/charts/{chart_id}/export-zip",
+            headers=self.tok_hdr,
+            body={"dest_path": str(zip_dest)},
+        )
+        self.assertEqual(st_zip, 200)
+        self.assertTrue(pathlib.Path(json.loads(raw_zip)["zip_path"]).is_file())
+        with zipfile.ZipFile(zip_dest, "r") as zf:
+            self.assertTrue(any(n.endswith(".sm") for n in zf.namelist()))
+
+    def test_queue_models_and_reveal_endpoints(self) -> None:
+        audio = self.root / "q.wav"
+        out_dir = self.root / "qout"
+        _write_wav(audio)
+
+        # Queue endpoints.
+        self.assertEqual(
+            _request(self.port, "GET", "/api/queue", headers=self.tok_hdr)[0], 200
+        )
+        st_add, _, raw_add = _request(
+            self.port,
+            "POST",
+            "/api/queue/add",
+            headers=self.tok_hdr,
+            body={
+                "paths": [str(audio)],
+                "pack_name": "Pack1",
+                "output_dir": str(out_dir),
+            },
+        )
+        self.assertEqual(st_add, 200)
+        item_id = json.loads(raw_add)["items"][0]["id"]
+        self.assertEqual(
+            _request(
+                self.port,
+                "POST",
+                f"/api/queue/retry/{item_id}",
+                headers=self.tok_hdr,
+            )[0],
+            200,
+        )
+        self.assertEqual(
+            _request(
+                self.port,
+                "POST",
+                f"/api/queue/remove/{item_id}",
+                headers=self.tok_hdr,
+            )[0],
+            200,
+        )
+        self.assertEqual(
+            _request(self.port, "POST", "/api/queue/pause", headers=self.tok_hdr)[0],
+            200,
+        )
+        self.assertEqual(
+            _request(self.port, "POST", "/api/queue/cancel", headers=self.tok_hdr)[0],
+            200,
+        )
+        self.assertEqual(
+            _request(self.port, "POST", "/api/queue/clear", headers=self.tok_hdr)[0],
+            200,
+        )
+
+        # Models endpoints.
+        self.assertEqual(
+            _request(self.port, "GET", "/api/models", headers=self.tok_hdr)[0], 200
+        )
+        self.assertEqual(
+            _request(self.port, "POST", "/api/models/unload", headers=self.tok_hdr)[0],
+            200,
+        )
+        self.assertEqual(
+            _request(
+                self.port, "POST", "/api/models/cache/clear", headers=self.tok_hdr
+            )[0],
+            200,
+        )
+        import_dir = self.root / "import_models"
+        import_dir.mkdir()
+        (import_dir / "custom.pt").write_bytes(b"pt")
+        st_imp, _, raw_imp = _request(
+            self.port,
+            "POST",
+            "/api/models/import",
+            headers=self.tok_hdr,
+            body={"folder_path": str(import_dir)},
+        )
+        self.assertEqual(st_imp, 200)
+        imp_payload = json.loads(raw_imp)
+        self.assertEqual(imp_payload["imported_files"], 1)
+        self.assertIn("models/imported/custom.pt", imp_payload["imported_paths"])
+
+        # Non-audio files rejected by /api/track/inspect.
+        non_audio = self.root / "secret.txt"
+        non_audio.write_text("nope", encoding="utf-8")
+        st_bad_audio, _, _ = _request(
+            self.port,
+            "POST",
+            "/api/track/inspect",
+            headers=self.tok_hdr,
+            body={"audio_path": str(non_audio)},
+        )
+        self.assertEqual(st_bad_audio, 400)
+
+        # UNC paths rejected by reveal_in_file_manager.
+        self.assertFalse(desktop_api.reveal_in_file_manager(r"\\evil-host\share\x"))
+
+        # Reveal endpoint (mocked OS launcher).
+        with mock.patch.object(
+            desktop_api, "reveal_in_file_manager", return_value=True, autospec=True
+        ):
+            st_rev, _, raw_rev = _request(
+                self.port,
+                "POST",
+                "/api/system/reveal",
+                headers=self.tok_hdr,
+                body={"path": str(audio)},
+            )
+            self.assertEqual(st_rev, 200)
+            self.assertTrue(json.loads(raw_rev)["ok"])
+
+        # Dev reload stamp endpoint returns non-empty stamp.
+        st_stamp, _, raw_stamp = _request(
+            self.port, "GET", "/api/dev/stamp", headers=self.tok_hdr
+        )
+        self.assertEqual(st_stamp, 200)
+        self.assertTrue(json.loads(raw_stamp)["stamp"])
+
+        # Dialog endpoints (mocked native picker).
+        with (
+            mock.patch.object(
+                desktop_api.desktop_dialogs,
+                "pick_folder",
+                return_value="/chosen/out",
+                autospec=True,
+            ),
+            mock.patch.object(
+                desktop_api.desktop_dialogs,
+                "pick_file",
+                return_value="/chosen/song.mp3",
+                autospec=True,
+            ),
+            mock.patch.object(
+                desktop_api.desktop_dialogs,
+                "pick_files",
+                return_value=["/chosen/a.mp3", "/chosen/b.mp3"],
+                autospec=True,
+            ),
+            mock.patch.object(
+                desktop_api.desktop_dialogs,
+                "save_zip",
+                return_value="/chosen/out.zip",
+                autospec=True,
+            ),
+        ):
+            st_pf, _, raw_pf = _request(
+                self.port,
+                "POST",
+                "/api/dialogs/pick-folder",
+                headers=self.tok_hdr,
+                body={},
+            )
+            self.assertEqual(st_pf, 200)
+            self.assertEqual(json.loads(raw_pf)["path"], "/chosen/out")
+
+            st_f1, _, raw_f1 = _request(
+                self.port,
+                "POST",
+                "/api/dialogs/pick-file",
+                headers=self.tok_hdr,
+                body={"kind": "audio"},
+            )
+            self.assertEqual(st_f1, 200)
+            self.assertEqual(json.loads(raw_f1)["path"], "/chosen/song.mp3")
+
+            st_fm, _, raw_fm = _request(
+                self.port,
+                "POST",
+                "/api/dialogs/pick-files",
+                headers=self.tok_hdr,
+                body={"kind": "audio"},
+            )
+            self.assertEqual(st_fm, 200)
+            self.assertEqual(len(json.loads(raw_fm)["paths"]), 2)
+
+            st_sz, _, raw_sz = _request(
+                self.port,
+                "POST",
+                "/api/dialogs/save-zip",
+                headers=self.tok_hdr,
+                body={"default_name": "pack.zip"},
+            )
+            self.assertEqual(st_sz, 200)
+            self.assertEqual(json.loads(raw_sz)["path"], "/chosen/out.zip")
+
+        with mock.patch.object(
+            desktop_api.desktop_dialogs,
+            "pick_folder",
+            side_effect=RuntimeError("No display"),
+            autospec=True,
+        ):
+            st_503, _, _ = _request(
+                self.port,
+                "POST",
+                "/api/dialogs/pick-folder",
+                headers=self.tok_hdr,
+                body={},
+            )
+            self.assertEqual(st_503, 503)
+
+
+if __name__ == "__main__":
+    unittest.main()

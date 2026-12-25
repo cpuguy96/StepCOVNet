@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""CLI launcher for ``tools.colab_e2e_eval_job``."""
+"""CLI launcher for ``tools.research.colab_e2e_eval_job``."""
 
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ for _entry in (str(_REPO_ROOT / "src"), str(_REPO_ROOT)):
     if _entry not in sys.path:
         sys.path.insert(0, _entry)
 
-from tools import colab_e2e_eval_job  # noqa: E402
+from tools.research import colab_e2e_eval_job  # noqa: E402
 
 if __name__ == "__main__":
     raise SystemExit(colab_e2e_eval_job.main())

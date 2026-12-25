@@ -1,0 +1,248 @@
+from __future__ import annotations
+
+import json
+import pathlib
+import tempfile
+from unittest import mock
+
+from tools.agent import rsi_hook_helpers as rh
+
+
+def test_tail_transcript_rows_and_state_io_edge_branches() -> None:
+    assert rh.tail_transcript_rows("") == []
+    assert rh.tail_transcript_rows("/nonexistent/transcript.jsonl") == []
+    assert rh.load_hook_state(None) == {}
+    rh.save_hook_state(None, {"a": 1})
+    assert rh.state_file({}) is None
+    assert rh.state_file({"artifactDirectoryPath": "/tmp/art"}) == pathlib.Path(
+        "/tmp/art/scratch/.rsi_hook_state.json"
+    )
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = pathlib.Path(tmp)
+        tp = root / "big.jsonl"
+        filler = '{"type":"GENERIC","content":"' + ("x" * 200) + '"}\n'
+        tp.write_text(
+            filler * 1500
+            + "\n"
+            + "not-json\n"
+            + "[]\n"
+            + json.dumps({"type": "USER_INPUT", "content": "hi"})
+            + "\n",
+            encoding="utf-8",
+        )
+        rows = rh.tail_transcript_rows(str(tp))
+        assert rows[-1]["type"] == "USER_INPUT"
+
+        bad_state = root / "bad.json"
+        bad_state.write_text("{bad", encoding="utf-8")
+        assert rh.load_hook_state(bad_state) == {}
+
+        with mock.patch.object(
+            rh.pathlib.Path, "open", side_effect=OSError("no read"), autospec=True
+        ):
+            assert rh.tail_transcript_rows(str(tp)) == []
+        with mock.patch.object(
+            rh.pathlib.Path,
+            "write_text",
+            side_effect=OSError("no write"),
+            autospec=True,
+        ):
+            rh.save_hook_state(root / "out.json", {"a": 1})
+
+
+def test_turn_helpers_anomaly_detection_and_audit_status() -> None:
+    assert rh._extract_turn_user_text([{"type": "PLANNER_RESPONSE"}]) == ""
+    assert (
+        rh.turn_promoted_steering_jrn(
+            [
+                {"type": "GENERIC"},
+                {
+                    "type": "PLANNER_RESPONSE",
+                    "tool_calls": [
+                        {"name": "read_file", "args": {}},
+                        {"name": "edit_file", "args": "not-a-dict"},
+                        {"name": "edit_file", "args": {"Path": "./tools/foo.py"}},
+                    ],
+                },
+            ]
+        )
+        is False
+    )
+    assert (
+        rh.turn_had_non_doc_code_edit(
+            [
+                {
+                    "type": "PLANNER_RESPONSE",
+                    "tool_calls": [{"name": "edit_file", "args": "bad"}],
+                }
+            ]
+        )
+        is True
+    )
+    assert (
+        rh.turn_had_non_doc_code_edit(
+            [
+                {
+                    "type": "PLANNER_RESPONSE",
+                    "tool_calls": [{"name": "edit_file", "args": {"Path": "./"}}],
+                }
+            ]
+        )
+        is True
+    )
+    assert (
+        rh.turn_had_non_doc_code_edit(
+            [
+                {
+                    "type": "PLANNER_RESPONSE",
+                    "tool_calls": [
+                        {"name": "edit_file", "args": {"Path": "./_tmp/a.py"}}
+                    ],
+                }
+            ]
+        )
+        is False
+    )
+    assert (
+        rh.turn_had_non_doc_code_edit(
+            [
+                {
+                    "type": "PLANNER_RESPONSE",
+                    "tool_calls": [
+                        {"name": "edit_file", "args": {"Path": "./README.md"}}
+                    ],
+                }
+            ]
+        )
+        is False
+    )
+    assert (
+        rh.turn_had_non_doc_code_edit(
+            [
+                {
+                    "type": "PLANNER_RESPONSE",
+                    "tool_calls": [{"name": "edit_file", "args": {"Path": "src/a.py"}}],
+                }
+            ]
+        )
+        is True
+    )
+    assert (
+        rh.turn_had_non_doc_code_edit(
+            [
+                {
+                    "type": "PLANNER_RESPONSE",
+                    "tool_calls": [
+                        {"name": "edit_file", "args": {"Path": "docs/notes.txt"}}
+                    ],
+                }
+            ]
+        )
+        is False
+    )
+
+    # Anomaly detection: bg task header without/with Log output, exit 137.
+    assert "OOM_OR_SIGKILL" in rh.detect_anomalies_in_text(
+        "Command exited with code 137.", command_hint="pytest"
+    )
+    assert "OOM_OR_SIGKILL" in rh.detect_anomalies_in_text(
+        "Tool is running as a background task\nLog output:\nOut of memory"
+    )
+    assert (
+        rh.detect_anomalies_in_text("Tool is running as a background task\nno marker")
+        == []
+    )
+
+    # Step tool name/command mapping with missing step_index or non-dict args.
+    rows = [
+        {
+            "type": "PLANNER_RESPONSE",
+            "tool_calls": [{"name": "run_command", "args": "not-dict"}],
+        },
+        {"type": "GENERIC", "step_index": "not-int"},
+        {"type": "GENERIC", "step_index": 5},
+    ]
+    assert rh.latest_tool_name_by_step(rows) == {5: "run_command"}
+    assert rh.latest_tool_command_by_step(rows) == {5: ""}
+
+    assert rh.is_code_edit_path("./src/a.py") is True
+    assert rh.is_code_edit_path("tests/a_test.py") is False
+    assert rh.detect_anomalies_in_text("Command exited with code 137.") == [
+        "OOM_OR_SIGKILL"
+    ]
+    assert (
+        rh.turn_had_non_doc_code_edit(
+            [
+                {
+                    "type": "PLANNER_RESPONSE",
+                    "tool_calls": [
+                        {"name": "edit_file", "args": {"Path": "notes.bin"}}
+                    ],
+                }
+            ]
+        )
+        is False
+    )
+    assert rh._unquote_arg('"{bad"') == "{bad"
+    assert rh._unquote_arg('"a"b"') == 'a"b'
+    assert rh._unquote_arg("123") == "123"
+    assert rh._unquote_arg('"123"') == "123"
+    assert rh._classify_audit_call({"name": "edit_file", "args": "bad"}) is None
+    assert rh._classify_audit_call({"name": "read_file", "args": {}}) is None
+
+    assert rh.check_blind_audit_status("") == (True, None, "")
+    with tempfile.TemporaryDirectory() as tmp:
+        tp = pathlib.Path(tmp) / "audit.jsonl"
+        tp.write_text(
+            "\n".join(
+                [
+                    json.dumps({"type": "GENERIC", "content": "x"}),
+                    "not-json-edit_file",
+                    json.dumps(
+                        {
+                            "type": "PLANNER_RESPONSE",
+                            "step_index": 7,
+                            "tool_calls": [
+                                {"name": "edit_file", "args": {"Path": "src/foo.py"}}
+                            ],
+                        }
+                    ),
+                    json.dumps({"type": "GENERIC", "content": "edit_file"}),
+                    json.dumps({"type": "GENERIC", "content": "x"}),
+                    json.dumps(
+                        {"type": "PLANNER_RESPONSE", "content": "no audit hints here"}
+                    ),
+                    json.dumps({"type": "PLANNER_RESPONSE", "content": "edit_file"})
+                    + " {broken",
+                    json.dumps("PLANNER_RESPONSE edit_file"),
+                    json.dumps(
+                        {
+                            "type": "PLANNER_RESPONSE",
+                            "content": "edit_file",
+                            "tool_calls": ["bad", {"name": "read_file"}],
+                        }
+                    ),
+                    json.dumps(
+                        {
+                            "type": "PLANNER_RESPONSE",
+                            "step_index": "bad",
+                            "tool_calls": [],
+                        }
+                    ),
+                ]
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        ok, step, desc = rh.check_blind_audit_status(str(tp))
+        assert ok is False and step == 7 and "edit_file" in desc
+        # Multi-chunk (>262KB) transcript scan hits carry branch.
+        big_tp = pathlib.Path(tmp) / "big_audit.jsonl"
+        pad = json.dumps({"type": "GENERIC", "content": "a" * 500}) + "\n"
+        big_tp.write_text(pad * 600, encoding="utf-8")
+        assert rh.check_blind_audit_status(str(big_tp)) == (True, None, "")
+        with mock.patch.object(
+            rh.pathlib.Path, "open", side_effect=OSError("boom"), autospec=True
+        ):
+            assert rh.check_blind_audit_status(str(tp)) == (True, None, "")

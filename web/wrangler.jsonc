@@ -1,6 +1,6 @@
 {
   "name": "stepcovnet",
-  "main": "src/worker.ts",
+  "main": "worker/index.ts",
   "compatibility_date": "2026-12-24",
   "upload_source_maps": true,
   "observability": {

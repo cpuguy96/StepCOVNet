@@ -6,17 +6,20 @@ import collections.abc
 import contextlib
 import contextvars
 import dataclasses
-import pathlib
 from typing import Any
 
 import numpy as np
 
 from stepcovnet.core import peak_pick
-from stepcovnet.e2e_eval import (
-    flavor_metrics,
-    musicality_audio,
-    musicality_metrics,
-    types,
+from stepcovnet.e2e_eval import types
+from stepcovnet.musicality import (
+    audio as musicality_audio,
+)
+from stepcovnet.musicality import (
+    flavor as flavor_metrics,
+)
+from stepcovnet.musicality import (
+    metrics as musicality_metrics,
 )
 from stepcovnet.onset_events import matching as onset_matching
 from stepcovnet.stage2 import constants as selection_constants
@@ -25,45 +28,13 @@ from stepcovnet.stage2 import hold_state, playability
 INTRO_MAX_BEATS: float = 16.0
 CHARTED_INTRO_MAX_FIRST_BEAT: float = 8.0
 
-
-def max_same_panel_streak(arrow_codes: np.ndarray) -> int:
-    """Compute the longest run of consecutive single steps on the same panel.
-
-    Args:
-        arrow_codes: 1D array of quaternary arrow codes ``0..255``.
-
-    Returns:
-        Maximum consecutive same-panel single-step streak length (``0`` if empty
-        or no single-panel steps exist).
-    """
-    arr = np.asarray(arrow_codes, dtype=np.int64).reshape(-1)
-    if arr.size == 0:
-        return 0
-    clipped = np.clip(arr, 0, selection_constants.N_ARROW_CLASSES - 1)
-    digits = selection_constants.ARROW_TO_DIGITS[clipped]
-    active = (digits == 1) | (digits == 2)
-    counts = np.sum(active, axis=-1)
-    single_mask = counts == 1
-    if not np.any(single_mask):
-        return 0
-    panels = np.argmax(active, axis=-1)
-
-    best = 0
-    current = 0
-    prev_panel = -1
-    for is_single, panel in zip(single_mask.tolist(), panels.tolist(), strict=True):
-        if not is_single:
-            prev_panel = -1
-            current = 0
-            continue
-        if panel == prev_panel:
-            current += 1
-        else:
-            prev_panel = panel
-            current = 1
-        if current > best:
-            best = current
-    return best
+max_same_panel_streak = musicality_metrics.max_same_panel_streak
+delta_beats_prev = musicality_metrics.delta_beats_prev
+get_active_musicality_audio_cache = musicality_audio.get_active_musicality_audio_cache
+get_active_musicality_audio_cache_dir = (
+    musicality_audio.get_active_musicality_audio_cache_dir
+)
+musicality_audio_cache_scope = musicality_audio.musicality_audio_cache_scope
 
 
 def jsd_similarity_from_counts(
@@ -133,18 +104,6 @@ def match_times_pair(
     return counts, p_idx, g_idx
 
 
-def delta_beats_prev(beats: np.ndarray | None) -> np.ndarray | None:
-    """Compute clipped beat-delta array matching Stage-2 ``delta_beat_prev``."""
-    if beats is None:
-        return None
-    b_arr = np.asarray(beats, dtype=np.float64).reshape(-1)
-    out = np.zeros((b_arr.size,), dtype=np.float32)
-    if b_arr.size > 1:
-        diffs = np.clip(np.diff(b_arr), 0.0, selection_constants.MAX_DELTA_BEATS)
-        out[1:] = diffs.astype(np.float32)
-    return out
-
-
 def binary_f1(tp: int, fp: int, fn: int) -> float:
     """Compute binary F1 from TP/FP/FN counts (``0.0`` when denominator is zero)."""
     denom = 2 * tp + fp + fn
@@ -194,30 +153,10 @@ _ACTIVE_GT_STATS_CACHE: contextvars.ContextVar[
     dict[tuple[Any, ...], GroundTruthChartStats] | None
 ] = contextvars.ContextVar("_ACTIVE_GT_STATS_CACHE", default=None)
 
-_ACTIVE_MUSICALITY_AUDIO_CACHE: contextvars.ContextVar[
-    dict[str, musicality_audio.MusicalityAudioFeatures | None] | None
-] = contextvars.ContextVar("_ACTIVE_MUSICALITY_AUDIO_CACHE", default=None)
-
-_ACTIVE_MUSICALITY_AUDIO_CACHE_DIR: contextvars.ContextVar[pathlib.Path | None] = (
-    contextvars.ContextVar("_ACTIVE_MUSICALITY_AUDIO_CACHE_DIR", default=None)
-)
-
 
 def get_active_gt_stats_cache() -> dict[tuple[Any, ...], GroundTruthChartStats] | None:
     """Return the active scoped GT stats cache, or ``None`` outside a scope."""
     return _ACTIVE_GT_STATS_CACHE.get()
-
-
-def get_active_musicality_audio_cache() -> (
-    dict[str, musicality_audio.MusicalityAudioFeatures | None] | None
-):
-    """Return the active scoped song-level musicality audio feature cache."""
-    return _ACTIVE_MUSICALITY_AUDIO_CACHE.get()
-
-
-def get_active_musicality_audio_cache_dir() -> pathlib.Path | None:
-    """Return the active disk cache directory for song musicality audio features."""
-    return _ACTIVE_MUSICALITY_AUDIO_CACHE_DIR.get()
 
 
 @contextlib.contextmanager
@@ -231,29 +170,6 @@ def gt_stats_cache_scope() -> collections.abc.Iterator[
         yield cache
     finally:
         _ACTIVE_GT_STATS_CACHE.reset(token)
-
-
-@contextlib.contextmanager
-def musicality_audio_cache_scope(
-    *,
-    cache_dir: str | pathlib.Path | None = None,
-) -> collections.abc.Iterator[
-    dict[str, musicality_audio.MusicalityAudioFeatures | None]
-]:
-    """Bind a per-scope song-level cache of :class:`MusicalityAudioFeatures`."""
-    eff_dir = (
-        pathlib.Path(cache_dir)
-        if cache_dir is not None
-        else _ACTIVE_MUSICALITY_AUDIO_CACHE_DIR.get()
-    )
-    cache: dict[str, musicality_audio.MusicalityAudioFeatures | None] = {}
-    token = _ACTIVE_MUSICALITY_AUDIO_CACHE.set(cache)
-    dir_token = _ACTIVE_MUSICALITY_AUDIO_CACHE_DIR.set(eff_dir)
-    try:
-        yield cache
-    finally:
-        _ACTIVE_MUSICALITY_AUDIO_CACHE_DIR.reset(dir_token)
-        _ACTIVE_MUSICALITY_AUDIO_CACHE.reset(token)
 
 
 def precompute_gt_chart_stats(

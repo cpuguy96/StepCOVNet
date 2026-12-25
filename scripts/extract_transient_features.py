@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import sys
 
-from stepcovnet.dataset_prep import transient_extract_cli
+from stepcovnet.slot48 import transient_extract_cli
 
 if __name__ == "__main__":
     raise SystemExit(transient_extract_cli.main(sys.argv[1:]))

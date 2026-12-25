@@ -7,8 +7,8 @@ import unittest
 import numpy as np
 import torch
 
+from stepcovnet.nn import deltanet
 from stepcovnet.stage2 import config, constants, evaluation, models, trainers
-from stepcovnet.stage2.models.families import deltanet
 from stepcovnet.stage2.models.families import gla as gla_model
 from tests.stage2._freerun_cache_helpers import _make_ds_cfg, _make_synthetic_chart
 from tests.stage2._k4_gla_helpers import _make_full_feature_dataset_cfg

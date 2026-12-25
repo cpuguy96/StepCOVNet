@@ -88,11 +88,11 @@ jobs:
               web/.node-version \
               web/src/components \
               web/src/styles/global.css \
-              tools/build_portable_bundle.py \
-              tools/portable_templates.py \
-              tools/windows_installer.py \
-              tools/unix_installers.py \
-              tools/release_notes.py \
+              tools/release/build_portable_bundle.py \
+              tools/release/portable_templates.py \
+              tools/release/windows_installer.py \
+              tools/release/unix_installers.py \
+              tools/release/release_notes.py \
               scripts/build_portable_bundle.py \
               .github/workflows/release-desktop.yml; then
             echo "No desktop/package changes since nightly tag; skipping nightly rebuild."
@@ -148,7 +148,7 @@ jobs:
         run: |
           set -euo pipefail
           npm --prefix web run build:desktop
-          test -f src/stepcovnet/generator/desktop_ui_dist/index.html
+          test -f src/stepcovnet/desktop/ui_dist/index.html
 
       - name: Install native packaging tools (NSIS, osslsigncode, appimagetool)
         run: |
@@ -184,7 +184,7 @@ jobs:
           for plat in windows-x64 macos-arm64 linux-x64; do
             uv_sha="$(python3 - "$plat" "$UV_VER" <<'PY'
           import re, sys, time, urllib.request
-          from tools import build_portable_bundle, portable_templates
+          from tools.release import build_portable_bundle, portable_templates
           plat, raw_ver = sys.argv[1], sys.argv[2]
           ver = portable_templates.validate_template_token(raw_ver, field_name="uv_version")
           spec = build_portable_bundle.UV_ASSET_SPECS[plat]
@@ -230,7 +230,7 @@ jobs:
           test "${#lin_stages[@]}" -eq 1 && test -d "${lin_stages[0]}"
 
           lin_manifest="${lin_stages[0]}/app/bundle_manifest.json"
-          python3 -m tools.unix_installers \
+          python3 -m tools.release.unix_installers \
             --platform linux-x64 \
             --staging-dir "${lin_stages[0]}" \
             --output-dir dist \
@@ -274,7 +274,7 @@ jobs:
             fi
             echo "Authenticode signing enabled for StepCOVNet.exe and StepCOVNet-Setup-*.exe"
           fi
-          python3 -m tools.windows_installer \
+          python3 -m tools.release.windows_installer \
             --staging-dir "${win_stages[0]}" \
             --output-dir dist \
             --version "$(read_manifest_field "$win_manifest" version)" \
@@ -290,7 +290,7 @@ jobs:
           shopt -s nullglob
           python3 - <<'PY'
           import hashlib, json, pathlib, stat, subprocess, zipfile
-          from tools import unix_installers, windows_installer
+          from tools.release import unix_installers, windows_installer
 
           dist = pathlib.Path("dist")
 
@@ -298,8 +298,8 @@ jobs:
           assert len(wheels) == 1, f"Expected 1 wheel in dist/wheel, got {wheels}"
           with zipfile.ZipFile(wheels[0]) as wf:
               w_names = set(wf.namelist())
-              assert "stepcovnet/generator/desktop_ui_dist/index.html" in w_names, (
-                  "Built wheel is missing stepcovnet/generator/desktop_ui_dist/index.html"
+              assert "stepcovnet/desktop/ui_dist/index.html" in w_names, (
+                  "Built wheel is missing stepcovnet/desktop/ui_dist/index.html"
               )
           print(f"Wheel desktop UI OK: {wheels[0].name}")
 
@@ -453,7 +453,7 @@ jobs:
           read_manifest_field() {
             python3 -c "import json, pathlib, sys; sys.stdout.write(str(json.loads(pathlib.Path(sys.argv[1]).read_text(encoding='utf-8'))[sys.argv[2]]))" "$1" "$2"
           }
-          python3 -m tools.unix_installers \
+          python3 -m tools.release.unix_installers \
             --platform macos-arm64 \
             --staging-dir "${mac_stages[0]}" \
             --output-dir dist \
@@ -580,7 +580,7 @@ jobs:
           set -euo pipefail
           version="$(python3 -c "import pathlib, tomllib; print(tomllib.loads(pathlib.Path('pyproject.toml').read_text(encoding='utf-8'))['project']['version'])")"
 
-          python3 -m tools.release_notes \
+          python3 -m tools.release.release_notes \
             --channel "$CHANNEL" \
             --version "$version" \
             --target-sha "$TARGET_SHA" \

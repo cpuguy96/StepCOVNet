@@ -1,0 +1,539 @@
+"""Local auto-rendering of studio/arcade-grade StepMania banner and bg artwork.
+
+Generates ``banner.png`` (``418x164``, 2x supersampled) and playfield-safe
+``bg.png`` (``1280x720``) locally using Pillow and NumPy with zero external API
+calls.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import io
+import pathlib
+
+import numpy as np
+from PIL import Image
+
+from stepcovnet.generator.pack_art import effects as fx
+from stepcovnet.generator.pack_art import motifs
+from stepcovnet.generator.pack_art import text as txt
+
+BANNER_SIZE: tuple[int, int] = (418, 164)
+BACKGROUND_SIZE: tuple[int, int] = (1280, 720)
+BANNER_FILENAME = "banner.png"
+BACKGROUND_FILENAME = "bg.png"
+
+_BANNER_SS = 2
+_BANNER_CANVAS = (BANNER_SIZE[0] * _BANNER_SS, BANNER_SIZE[1] * _BANNER_SS)
+_PNG_COMPRESS = 1
+
+_BN_COV_POS = (18 * _BANNER_SS, 22 * _BANNER_SS)
+_BN_COV_SIZE = 116 * _BANNER_SS
+_BN_TEXT_X = 24 * _BANNER_SS
+_BN_TEXT_MAX_W = 248 * _BANNER_SS
+_BN_COV_TEXT_X = (18 + 116 + 18) * _BANNER_SS
+_BN_RIGHT_PAD = 18 * _BANNER_SS
+_BN_ACCENT_BAR = (112 * _BANNER_SS, 3 * _BANNER_SS)
+_BG_LOCKUP_X = 58
+_BG_LOCKUP_BOTTOM = 52
+_BG_PILL = (4, 76)
+_BG_COV_SIZE = 94
+
+_wrap_text = txt.wrap_text
+
+
+@dataclasses.dataclass(frozen=True)
+class PackArtResult:
+    """Filenames and newly rendered paths returned by :func:`ensure_pack_art`.
+
+    Attributes:
+        banner_filename: Effective ``#BANNER`` filename (existing or generated).
+        background_filename: Effective ``#BACKGROUND`` filename (existing or
+            generated).
+        banner_path: Path to auto-rendered banner PNG, or ``None`` if existing.
+        background_path: Path to auto-rendered background PNG, or ``None`` if
+            existing.
+    """
+
+    banner_filename: str
+    background_filename: str
+    banner_path: pathlib.Path | None = None
+    background_path: pathlib.Path | None = None
+
+
+def _load_cover_image(
+    *, cover_bytes: bytes | None = None, cover_path: pathlib.Path | None = None
+) -> Image.Image | None:
+    """Decode cover artwork from path or raw bytes into an RGB image.
+
+    Args:
+        cover_bytes: Optional raw image payload from audio metadata.
+        cover_path: Optional path to a jacket/cover image on disk.
+
+    Returns:
+        Decoded ``RGB`` Pillow image, or ``None``.
+    """
+    raw: Image.Image | None = None
+    if cover_path is not None and cover_path.is_file():
+        try:
+            with Image.open(cover_path) as opened:
+                raw = opened.copy()
+        except (OSError, ValueError, SyntaxError, Image.DecompressionBombError):
+            raw = None
+    if raw is None and cover_bytes:
+        try:
+            with Image.open(io.BytesIO(cover_bytes)) as opened:
+                raw = opened.copy()
+        except (OSError, ValueError, SyntaxError, Image.DecompressionBombError):
+            raw = None
+    if raw is None:
+        return None
+    if raw.mode in ("RGBA", "LA", "PA") or (
+        raw.mode == "P" and "transparency" in raw.info
+    ):
+        rgba = raw.convert("RGBA")
+        return Image.alpha_composite(
+            Image.new("RGBA", rgba.size, (10, 12, 20, 255)), rgba
+        ).convert("RGB")
+    return raw.convert("RGB")
+
+
+def _finish_frame(
+    canvas: Image.Image,
+    palette: fx.SongPalette,
+    *,
+    glass_alpha: int,
+    bottom_bar_h: int,
+    bottom_bar_alpha: int = 235,
+) -> Image.Image:
+    """Composite top glass catchlight hairline and slim bottom gradient bar.
+
+    Args:
+        canvas: RGBA canvas image.
+        palette: Active :class:`fx.SongPalette`.
+        glass_alpha: Peak alpha of top edge catchlight hairline.
+        bottom_bar_h: Height in pixels of bottom gradient bar.
+        bottom_bar_alpha: Opacity of bottom gradient bar.
+
+    Returns:
+        Finished RGBA canvas image.
+    """
+    w, h = canvas.size
+    out = Image.alpha_composite(
+        canvas, txt.draw_top_glass_hairline(canvas.size, alpha=glass_alpha)
+    )
+    return Image.alpha_composite(
+        out,
+        txt.draw_gradient_bar(
+            canvas.size, (0, h - bottom_bar_h, w, h), palette, alpha=bottom_bar_alpha
+        ),
+    )
+
+
+def _compose_banner(
+    title: str,
+    *,
+    artist: str,
+    cover: Image.Image | None,
+    bpm: float | None,
+    envelope: np.ndarray,
+    palette: fx.SongPalette,
+) -> Image.Image:
+    """Compose the 2x supersampled StepMania banner and downscale with Lanczos.
+
+    Args:
+        title: Display song title.
+        artist: Display artist subtitle.
+        cover: Optional decoded RGB cover image.
+        bpm: Optional song BPM for eyebrow metadata.
+        envelope: Normalized waveform bar envelope.
+        palette: Active :class:`fx.SongPalette`.
+
+    Returns:
+        RGB Pillow image of exact size ``BANNER_SIZE`` (``418x164``).
+    """
+    w, h = _BANNER_CANVAS
+    seed = f"{title}|{artist}"
+    bg_rgb = (
+        fx.render_cover_backdrop(
+            _BANNER_CANVAS,
+            cover,
+            palette,
+            blur_radius=24.0,
+            scrim_alpha=158,
+            seed_text=seed,
+        )
+        if cover is not None
+        else fx.render_atmospheric_backdrop(_BANNER_CANVAS, palette, seed_text=seed)
+    )
+    canvas = bg_rgb.convert("RGBA")
+    if cover is None:
+        crest = motifs.draw_four_arrow_crest(
+            _BANNER_CANVAS,
+            (w * 0.805, h * 0.405),
+            50.0 * _BANNER_SS,
+            palette,
+            alpha_scale=0.56,
+        )
+        wave = motifs.draw_waveform_ribbon(
+            _BANNER_CANVAS,
+            envelope,
+            palette,
+            x0=w * 0.48,
+            x1=w * 0.96,
+            center_y=h * 0.855,
+            max_half_height=12.5 * _BANNER_SS,
+            alpha_scale=0.62,
+        )
+        canvas = Image.alpha_composite(Image.alpha_composite(canvas, crest), wave)
+        tx, max_w = _BN_TEXT_X, _BN_TEXT_MAX_W
+    else:
+        tx, max_w = _BN_COV_TEXT_X, w - _BN_COV_TEXT_X - _BN_RIGHT_PAD
+        wave = motifs.draw_waveform_ribbon(
+            _BANNER_CANVAS,
+            envelope,
+            palette,
+            x0=float(tx),
+            x1=float(w - _BN_RIGHT_PAD),
+            center_y=h * 0.865,
+            max_half_height=10.5 * _BANNER_SS,
+            alpha_scale=0.46,
+        )
+        canvas = motifs.draw_floating_cover(
+            Image.alpha_composite(canvas, wave),
+            cover,
+            pos=_BN_COV_POS,
+            size=_BN_COV_SIZE,
+            radius=10 * _BANNER_SS,
+            palette=palette,
+            shadow_blur=14.0 * _BANNER_SS,
+            rim_alpha=135,
+        )
+    sizes = (
+        (28 * _BANNER_SS, 24 * _BANNER_SS, 21 * _BANNER_SS, 18 * _BANNER_SS)
+        if cover is None
+        else (24 * _BANNER_SS, 21 * _BANNER_SS, 18 * _BANNER_SS, 16 * _BANNER_SS)
+    )
+    canvas, ref_y = txt.draw_lockup(
+        canvas,
+        title=title,
+        artist=artist,
+        bpm=bpm,
+        palette=palette,
+        tx=tx,
+        max_w=max_w,
+        eye_y=24.0 * _BANNER_SS,
+        eye_size=10 * _BANNER_SS,
+        eye_track=2.6 * _BANNER_SS,
+        eye_alpha=228,
+        bpm_first=True,
+        title_sizes=sizes,
+        max_lines=2,
+        title_y=49.0 * _BANNER_SS,
+        line_h=None,
+        shadow_offset=(0.0, 2.0 * _BANNER_SS),
+        shadow_blur=5.0 * _BANNER_SS,
+        artist_size=13 * _BANNER_SS,
+        artist_y=None,
+        artist_lh=20.0 * _BANNER_SS,
+        two_line_shift=5.0 * _BANNER_SS,
+        artist_min_bottom=38.0 * _BANNER_SS,
+        artist_gap=4.0 * _BANNER_SS,
+    )
+    pad = 22.0 * _BANNER_SS if artist else 10.0 * _BANNER_SS
+    bar_y = int(round(min(ref_y + pad, h - 18.0 * _BANNER_SS)))
+    bw, bh = min(_BN_ACCENT_BAR[0], max_w), _BN_ACCENT_BAR[1]
+    canvas = Image.alpha_composite(
+        canvas,
+        txt.draw_gradient_bar(
+            _BANNER_CANVAS,
+            (tx, bar_y, tx + bw, bar_y + bh),
+            palette,
+            fade_right=True,
+            radius=bh // 2,
+            alpha=230,
+        ),
+    )
+    return (
+        _finish_frame(canvas, palette, glass_alpha=38, bottom_bar_h=6)
+        .convert("RGB")
+        .resize(BANNER_SIZE, Image.Resampling.LANCZOS)
+    )
+
+
+def _compose_background(
+    title: str,
+    *,
+    artist: str,
+    cover: Image.Image | None,
+    bpm: float | None,
+    envelope: np.ndarray,
+    palette: fx.SongPalette,
+) -> Image.Image:
+    """Compose a playfield-safe cinematic StepMania ``bg.png`` (``1280x720``).
+
+    Args:
+        title: Display song title.
+        artist: Display artist subtitle.
+        cover: Optional decoded RGB cover image.
+        bpm: Optional song BPM for eyebrow metadata.
+        envelope: Normalized waveform bar envelope.
+        palette: Active :class:`fx.SongPalette`.
+
+    Returns:
+        RGB Pillow image of exact size ``BACKGROUND_SIZE`` (``1280x720``).
+    """
+    w, h = BACKGROUND_SIZE
+    seed = f"{title}|{artist}"
+    bg_rgb = (
+        fx.render_cover_backdrop(
+            BACKGROUND_SIZE,
+            cover,
+            palette,
+            blur_radius=30.0,
+            scrim_alpha=186,
+            seed_text=seed,
+            is_background=True,
+        )
+        if cover is not None
+        else fx.render_atmospheric_backdrop(
+            BACKGROUND_SIZE, palette, seed_text=seed, is_background=True
+        )
+    )
+    canvas = bg_rgb.convert("RGBA")
+    canvas = Image.alpha_composite(
+        canvas, motifs.draw_stage_floor_rays(BACKGROUND_SIZE, palette, alpha_scale=0.42)
+    )
+    canvas = Image.alpha_composite(
+        canvas,
+        motifs.draw_four_arrow_crest(
+            BACKGROUND_SIZE, (w * 0.50, h * 0.41), 198.0, palette, alpha_scale=0.16
+        ),
+    )
+    wx = (0.48, 0.95) if cover is not None else (0.43, 0.95)
+    canvas = Image.alpha_composite(
+        canvas,
+        motifs.draw_waveform_ribbon(
+            BACKGROUND_SIZE,
+            envelope,
+            palette,
+            x0=w * wx[0],
+            x1=w * wx[1],
+            center_y=h * 0.87,
+            max_half_height=34.0,
+            alpha_scale=0.44,
+        ),
+    )
+    lx, bottom = _BG_LOCKUP_X, h - _BG_LOCKUP_BOTTOM
+    pw, ph = _BG_PILL
+    pill_top = bottom - ph - 6
+    if cover is not None:
+        cy = bottom - _BG_COV_SIZE
+        canvas = motifs.draw_floating_cover(
+            canvas,
+            cover,
+            pos=(lx, cy),
+            size=_BG_COV_SIZE,
+            radius=12,
+            palette=palette,
+            shadow_blur=18.0,
+            rim_alpha=115,
+        )
+        lx += _BG_COV_SIZE + 22
+        pill_top = cy + (_BG_COV_SIZE - ph) // 2
+    pill = txt.draw_gradient_bar(
+        BACKGROUND_SIZE,
+        (lx, pill_top, lx + pw, pill_top + ph),
+        palette,
+        vertical=True,
+        radius=pw // 2,
+        alpha=238,
+    )
+    canvas = Image.alpha_composite(
+        canvas, fx.apply_bloom(pill, radius=6.0, intensity=0.58)
+    )
+    tx = lx + pw + 18
+    canvas, _ = txt.draw_lockup(
+        canvas,
+        title=title,
+        artist=artist,
+        bpm=bpm,
+        palette=palette,
+        tx=tx,
+        max_w=int(w * wx[0]) - tx - 28,
+        eye_y=float(pill_top - 1),
+        eye_size=12,
+        eye_track=3.2,
+        eye_alpha=236,
+        bpm_first=False,
+        title_sizes=(34, 30, 26, 22),
+        max_lines=1,
+        title_y=float(pill_top + 18),
+        line_h=40.0,
+        shadow_offset=(0.0, 3.0),
+        shadow_blur=8.0,
+        artist_size=18,
+        artist_y=float(pill_top + 59),
+        artist_lh=24.0,
+    )
+    return _finish_frame(
+        canvas, palette, glass_alpha=24, bottom_bar_h=3, bottom_bar_alpha=215
+    ).convert("RGB")
+
+
+def _prepare_inputs(
+    title: str,
+    artist: str,
+    cover_bytes: bytes | None,
+    cover_path: pathlib.Path | None,
+    audio_path: pathlib.Path | None,
+) -> tuple[str, str, Image.Image | None, fx.SongPalette, np.ndarray]:
+    """Normalize metadata, decode cover, pick palette, and extract waveform.
+
+    Args:
+        title: Raw song title.
+        artist: Raw artist subtitle.
+        cover_bytes: Optional raw cover art bytes.
+        cover_path: Optional path to a jacket/cover image file.
+        audio_path: Optional path to the song audio file.
+
+    Returns:
+        Tuple of ``(display_title, display_artist, cover, palette, envelope)``.
+    """
+    dt, da = (title or "").strip() or "Untitled", (artist or "").strip()
+    seed = f"{dt}|{da}"
+    cover = _load_cover_image(cover_bytes=cover_bytes, cover_path=cover_path)
+    return (
+        dt,
+        da,
+        cover,
+        fx.pick_palette(seed, cover=cover),
+        motifs.extract_waveform_envelope(audio_path, seed_text=seed),
+    )
+
+
+def render_banner(
+    title: str,
+    *,
+    artist: str = "",
+    cover_bytes: bytes | None = None,
+    cover_path: pathlib.Path | None = None,
+    bpm: float | None = None,
+    audio_path: pathlib.Path | None = None,
+) -> Image.Image:
+    """Render a crisp 2x-supersampled StepMania ``banner.png`` (``418x164``).
+
+    Args:
+        title: Song title drawn prominently on the banner.
+        artist: Optional song artist subtitle.
+        cover_bytes: Optional raw cover art bytes from audio tags.
+        cover_path: Optional path to a jacket/cover image file.
+        bpm: Optional song tempo in BPM for eyebrow metadata.
+        audio_path: Optional path to song audio for waveform extraction.
+
+    Returns:
+        RGB Pillow image of exact size ``BANNER_SIZE`` (``418x164``).
+    """
+    dt, da, cov, pal, env = _prepare_inputs(
+        title, artist, cover_bytes, cover_path, audio_path
+    )
+    return _compose_banner(dt, artist=da, cover=cov, bpm=bpm, envelope=env, palette=pal)
+
+
+def render_background(
+    title: str,
+    *,
+    artist: str = "",
+    cover_bytes: bytes | None = None,
+    cover_path: pathlib.Path | None = None,
+    bpm: float | None = None,
+    audio_path: pathlib.Path | None = None,
+) -> Image.Image:
+    """Render a playfield-safe StepMania ``bg.png`` image (``1280x720``).
+
+    Args:
+        title: Song title drawn in the bottom-left safe corner.
+        artist: Optional song artist subtitle.
+        cover_bytes: Optional raw cover art bytes from audio tags.
+        cover_path: Optional path to a jacket/cover image file.
+        bpm: Optional song tempo in BPM for eyebrow metadata.
+        audio_path: Optional path to song audio for waveform extraction.
+
+    Returns:
+        RGB Pillow image of exact size ``BACKGROUND_SIZE`` (``1280x720``).
+    """
+    dt, da, cov, pal, env = _prepare_inputs(
+        title, artist, cover_bytes, cover_path, audio_path
+    )
+    return _compose_background(
+        dt, artist=da, cover=cov, bpm=bpm, envelope=env, palette=pal
+    )
+
+
+def ensure_pack_art(
+    song_dir: pathlib.Path,
+    *,
+    title: str,
+    artist: str = "",
+    existing_banner: str = "",
+    existing_background: str = "",
+    cover_bytes: bytes | None = None,
+    cover_path: pathlib.Path | None = None,
+    bpm: float | None = None,
+    audio_path: pathlib.Path | None = None,
+) -> PackArtResult:
+    """Auto-render missing StepMania banner and background PNGs into ``song_dir``.
+
+    Args:
+        song_dir: Target StepMania song export folder.
+        title: Song title for typography and palette hashing.
+        artist: Optional artist name for subtitle typography.
+        existing_banner: Existing ``#BANNER`` filename if already present.
+        existing_background: Existing ``#BACKGROUND`` filename if already present.
+        cover_bytes: Optional raw cover art bytes from audio metadata.
+        cover_path: Optional path to a jacket/cover image on disk.
+        bpm: Optional song tempo in BPM for eyebrow metadata.
+        audio_path: Optional path to song audio for waveform extraction.
+
+    Returns:
+        :class:`PackArtResult` carrying effective filenames and generated paths.
+    """
+    song_dir.mkdir(parents=True, exist_ok=True)
+    bn_name, bg_name = existing_banner.strip(), existing_background.strip()
+    if bn_name and bg_name:
+        return PackArtResult(banner_filename=bn_name, background_filename=bg_name)
+    dt, da, cov, pal, env = _prepare_inputs(
+        title, artist, cover_bytes, cover_path, audio_path
+    )
+    bn_path: pathlib.Path | None = None
+    bg_path: pathlib.Path | None = None
+    if not bn_name:
+        bn_path = song_dir / BANNER_FILENAME
+        _compose_banner(
+            dt, artist=da, cover=cov, bpm=bpm, envelope=env, palette=pal
+        ).save(bn_path, format="PNG", compress_level=_PNG_COMPRESS)
+        bn_name = BANNER_FILENAME
+    if not bg_name:
+        bg_path = song_dir / BACKGROUND_FILENAME
+        _compose_background(
+            dt, artist=da, cover=cov, bpm=bpm, envelope=env, palette=pal
+        ).save(bg_path, format="PNG", compress_level=_PNG_COMPRESS)
+        bg_name = BACKGROUND_FILENAME
+    return PackArtResult(
+        banner_filename=bn_name,
+        background_filename=bg_name,
+        banner_path=bn_path,
+        background_path=bg_path,
+    )
+
+
+__all__ = [
+    "BACKGROUND_FILENAME",
+    "BACKGROUND_SIZE",
+    "BANNER_FILENAME",
+    "BANNER_SIZE",
+    "PackArtResult",
+    "ensure_pack_art",
+    "render_background",
+    "render_banner",
+]

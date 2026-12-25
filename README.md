@@ -191,26 +191,29 @@ StepCOVNet/
 ├── README.md
 ├── pre_submit.py               # Local CI checks (ruff, pyright, pytest, notebooks)
 ├── configs/                    # JSON experiment & generation presets (`champion`, `fast`)
+├── deploy/modal/               # Serverless Modal GPU backend for web chart generation
 ├── docs/                       # Architecture docs & research notes
 ├── paper/                      # Camera-ready LaTeX manuscript, figures & compiled `main.pdf`
-├── resources/                  # Demo assets
+├── resources/                  # Demo assets, icons & architecture diagram
 ├── scripts/                    # Thin CLI launchers (generate, preprocess, train, eval, colab)
-├── tools/                      # Dev, CI, sync & scoreboard utilities
+├── tools/                      # Dev & release utilities (`ci/`, `agent/`, `campaign/`, `research/`, installers)
+├── web/                        # Public Astro site (`web/src/`), chart player (`web/src/components/chart/`), Cloudflare Worker (`web/worker/`), Desktop Studio UI (`web/desktop/`)
 ├── src/stepcovnet/
 │   ├── baselines/              # Frozen DDC & DDCL placement baselines
 │   ├── beat_tracking/          # BeatGrid, Beat This! & librosa backends, lattice & snapping
-│   ├── core/                   # Shared primitives, metrics & audio cache
-│   ├── dataset_prep/           # Raw pack preprocessing, timing segments & manifests
-│   ├── e2e_eval/               # End-to-end audio-to-chart evaluation & attribution
-│   ├── generator/              # End-to-end .sm / folder / .txt export, CLI, UI & presets
+│   ├── core/                   # Zero-internal-dep primitives, metrics, OOD firewall & audio cache
+│   ├── dataset_prep/           # Raw pack preprocessing, timing conversion & manifests
+│   ├── e2e_eval/               # End-to-end evaluation, `audits/`, `forensics/` & `sweeps/`
+│   ├── generator/              # End-to-end .sm / folder / .txt export, `pack_art/`, CLI, Desktop Studio & presets
+│   ├── nn/                     # Shared PyTorch building blocks (RMSNorm, Transformer, GLA, DeltaNet)
 │   ├── onset_events/           # Onset timing matching & F1 metrics
 │   ├── runtime/                # Shared CUDA / TPU / MPS / CPU & compile helpers
-│   ├── slot48/                 # Shared 48-slot beat-grid dataset caching & evaluation
+│   ├── slot48/                 # Shared 48-slot beat-grid caching, feature extractors, pack audit & eval
 │   ├── ssl/                    # Self-supervised audio feature extraction & caching
 │   ├── stacking/               # Stage-2 ensembling & causal GRU meta-stacker
 │   ├── stage1/                 # Stage-1 step placement models & trainers
-│   └── stage2/                 # Stage-2 arrow selection models, decoding & playability
-└── tests/                      # Unit & integration tests
+│   └── stage2/                 # Stage-2 arrow selection models, `kind_planner/`, `rloo/`, decoding & playability
+└── tests/                      # Unit & integration tests mirroring `src/`, `tools/`, `deploy/` & `scripts/`
 ```
 
 *Gitignored local workspace directories created during training/data prep: `data/`, `models/`, `callbacks/`, `experiments/`.*

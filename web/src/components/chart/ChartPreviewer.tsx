@@ -1,0 +1,1957 @@
+import {
+  type ChangeEvent,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+import { drawChartCanvas } from "./ChartCanvasRenderer";
+import { ChartControlsBar } from "./ChartControlsBar";
+import { ChartResultsOverlay } from "./ChartResultsOverlay";
+import { ChartTouchPads } from "./ChartTouchPads";
+import { ChartTransportRail } from "./ChartTransportRail";
+import {
+  clampSpeed,
+  computeLeadInSec,
+  DEFAULT_SPEED,
+  DEFAULT_VOLUME,
+  formatSpeed,
+  MAX_SPEED,
+  MIN_SPEED,
+  needsAudioReload,
+  SPEED_STEP,
+  type ChartPreviewerProps,
+  type StudioPlayMode,
+} from "./chartConstants";
+import {
+  advanceGameTime,
+  createGameState,
+  finalizeGame,
+  keyToLane,
+  pressLane,
+  releaseLane,
+  resetGameForSeek,
+  summarizeGame,
+  type GameState,
+  type GameSummary,
+  type Judgment,
+  type LaneIndex,
+} from "./GameEngine";
+import {
+  clampAudioSeekSec,
+  createSilentClock,
+  readSilentClockSec,
+  resolveSilentFallbackStartSec,
+  startSilentClock,
+  stopSilentClock,
+  type SilentClockState,
+} from "./PlaybackClock";
+import { buildStepManiaZip } from "./SmPackager";
+import {
+  parseSm,
+  primaryBpm,
+  timeSecToBeat,
+  type DifficultyName,
+  type ParsedChart,
+  type ParsedSimfile,
+} from "./SmParser";
+
+export type { ChartPreviewerProps, StudioPlayMode };
+
+export default function ChartPreviewer({
+  title,
+  smText,
+  audioUrl,
+  audioFilename,
+  audioBlob,
+  bannerUrl,
+  backgroundUrl,
+  bannerData = null,
+  backgroundData = null,
+  jacketData = null,
+  jacketFilename,
+  defaultDifficulty = "Challenge",
+  onDifficultyChange,
+  playMode,
+  onPlayModeChange,
+  onPlayingChange,
+  onStatusToast,
+  downloadTriggerRef,
+  onDownloadingChange,
+  hideDesktopExport = false,
+}: ChartPreviewerProps) {
+  const simfile: ParsedSimfile = useMemo(() => parseSm(smText), [smText]);
+  const [selectedDiff, setSelectedDiff] =
+    useState<DifficultyName>(defaultDifficulty);
+  const [internalMode, setInternalMode] = useState<StudioPlayMode>("watch");
+  const mode: StudioPlayMode = playMode ?? internalMode;
+
+  const [speed, setSpeed] = useState<number>(DEFAULT_SPEED);
+  const [isPlaying, setIsPlaying] = useState(false);
+  const [isMuted, setIsMuted] = useState(true);
+  const [currentTime, setCurrentTime] = useState(0);
+  const [duration, setDuration] = useState(0);
+  const [downloading, setDownloading] = useState(false);
+  const [resultsSummary, setResultsSummary] = useState<GameSummary | null>(
+    null,
+  );
+  const [volume, setVolume] = useState<number>(DEFAULT_VOLUME);
+  const [volumeAdjustable, setVolumeAdjustable] = useState<boolean>(true);
+
+  const canvasContainerRef = useRef<HTMLDivElement | null>(null);
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const padBtnRefs = useRef<
+    [
+      HTMLButtonElement | null,
+      HTMLButtonElement | null,
+      HTMLButtonElement | null,
+      HTMLButtonElement | null,
+    ]
+  >([null, null, null, null]);
+  const padJudgeTimersRef = useRef<
+    [number | null, number | null, number | null, number | null]
+  >([null, null, null, null]);
+  const canvasPointersRef = useRef<Map<number, LaneIndex>>(new Map());
+  const rafRef = useRef<number>(0);
+  const lastUiTimeRef = useRef<number>(0);
+  const renderFrameRef = useRef<() => void>(() => {});
+  const isPlayingRef = useRef<boolean>(false);
+  const modeRef = useRef<StudioPlayMode>(mode);
+  const clockRef = useRef({
+    lastAudioTime: 0,
+    lastPerfMs: 0,
+    lastReturned: 0,
+    wasPlaying: false,
+  });
+  const laneSourcesRef = useRef<
+    [Set<string>, Set<string>, Set<string>, Set<string>]
+  >([new Set(), new Set(), new Set(), new Set()]);
+  const isMountedRef = useRef<boolean>(true);
+  const lastTrackKeyRef = useRef<string>(`${audioUrl}\0${smText}`);
+  const lastAudioUrlRef = useRef<string>(audioUrl);
+  const playIntentRef = useRef<number>(0);
+  const fadeRafRef = useRef<number>(0);
+  const primingIntentRef = useRef<number>(0);
+  const preRollRef = useRef<{
+    active: boolean;
+    atRest: boolean;
+    startPerfMs: number;
+    remainingSec: number;
+    totalSec: number;
+    intent: number;
+    fadeOnStart: boolean;
+    autoplayFallback: boolean;
+  }>({
+    active: false,
+    atRest: false,
+    startPerfMs: 0,
+    remainingSec: 0,
+    totalSec: 0,
+    intent: 0,
+    fadeOnStart: false,
+    autoplayFallback: false,
+  });
+  const isMutedRef = useRef<boolean>(true);
+  const userMutePrefRef = useRef<boolean | null>(null);
+  const volumeRef = useRef<number>(DEFAULT_VOLUME);
+  const lastNonZeroVolumeRef = useRef<number>(DEFAULT_VOLUME);
+  const playPendingRef = useRef<boolean>(false);
+  const downloadingRef = useRef<boolean>(false);
+  const silentClockRef = useRef<SilentClockState>(createSilentClock());
+  const pendingAudioSeekRef = useRef<number | null>(null);
+  const activeChartDurationRef = useRef<number>(0);
+  const onStatusToastRef = useRef(onStatusToast);
+  onStatusToastRef.current = onStatusToast;
+  const togglePlaybackRef = useRef<() => Promise<void>>(async () => {});
+  const toggleMuteRef = useRef<() => void>(() => {});
+  const startFromBeginningRef = useRef<() => Promise<void>>(async () => {});
+
+  const clearPreRoll = useCallback(() => {
+    const pr = preRollRef.current;
+    pr.active = false;
+    pr.atRest = false;
+    pr.startPerfMs = 0;
+    pr.remainingSec = 0;
+    pr.totalSec = 0;
+    pr.fadeOnStart = false;
+    pr.autoplayFallback = false;
+  }, []);
+
+  const clearSilentClock = useCallback(() => {
+    stopSilentClock(silentClockRef.current);
+    pendingAudioSeekRef.current = null;
+  }, []);
+
+  const bumpPlayIntent = useCallback((): number => {
+    playPendingRef.current = false;
+    return ++playIntentRef.current;
+  }, []);
+
+  const getLoopDurationSec = useCallback((): number => {
+    const audio = audioRef.current;
+    if (audio && Number.isFinite(audio.duration) && audio.duration > 0) {
+      return audio.duration;
+    }
+    return activeChartDurationRef.current;
+  }, []);
+
+  const seekAudioSafely = useCallback(
+    (audio: HTMLAudioElement, targetSec: number) => {
+      const clamped = clampAudioSeekSec(targetSec, audio.duration);
+      if (audio.readyState >= 1) {
+        try {
+          audio.currentTime = clamped;
+          pendingAudioSeekRef.current = null;
+        } catch {
+          // Retry on canplay only if media hasn't reached HAVE_FUTURE_DATA yet; never trap forever
+          pendingAudioSeekRef.current = audio.readyState < 3 ? clamped : null;
+        }
+      } else {
+        pendingAudioSeekRef.current = clamped;
+      }
+    },
+    [],
+  );
+
+  const flushPendingAudioSeek = useCallback((audio: HTMLAudioElement) => {
+    if (pendingAudioSeekRef.current === null) return;
+    const target = clampAudioSeekSec(pendingAudioSeekRef.current, audio.duration);
+    try {
+      audio.currentTime = target;
+      pendingAudioSeekRef.current = null;
+    } catch {
+      if (audio.readyState >= 3) {
+        pendingAudioSeekRef.current = null;
+      }
+    }
+  }, []);
+
+  const parkAtStart = useCallback((leadInSec: number, totalLeadInSec?: number) => {
+    const pr = preRollRef.current;
+    const validLeadIn = leadInSec > 0.02 ? leadInSec : 0;
+    pr.active = false;
+    pr.atRest = validLeadIn > 0;
+    pr.startPerfMs = 0;
+    pr.remainingSec = validLeadIn;
+    pr.totalSec =
+      totalLeadInSec !== undefined && totalLeadInSec > validLeadIn
+        ? totalLeadInSec
+        : validLeadIn;
+    pr.intent = playIntentRef.current;
+    pr.fadeOnStart = false;
+    pr.autoplayFallback = false;
+  }, []);
+
+  const stopVolumeFade = useCallback((restoreFull = true) => {
+    if (fadeRafRef.current) {
+      cancelAnimationFrame(fadeRafRef.current);
+      fadeRafRef.current = 0;
+    }
+    if (restoreFull && audioRef.current) {
+      audioRef.current.volume = volumeRef.current;
+    }
+  }, []);
+
+  const startVolumeFadeIn = useCallback(
+    (audio: HTMLAudioElement, durationMs = 220) => {
+      stopVolumeFade(false);
+      audio.volume = 0;
+      const startMs = performance.now();
+      const step = (nowMs: number) => {
+        if (!isMountedRef.current || audio.paused) {
+          fadeRafRef.current = 0;
+          audio.volume = volumeRef.current;
+          return;
+        }
+        const t = Math.min(1, (nowMs - startMs) / durationMs);
+        audio.volume = t * volumeRef.current;
+        if (t < 1) {
+          fadeRafRef.current = requestAnimationFrame(step);
+        } else {
+          fadeRafRef.current = 0;
+        }
+      };
+      fadeRafRef.current = requestAnimationFrame(step);
+    },
+    [stopVolumeFade],
+  );
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    const audio = audioRef.current;
+    if (audio) {
+      audio.defaultMuted = modeRef.current === "watch";
+      // Detect iOS / iPadOS read-only HTMLMediaElement.volume so we never show a fake volume slider
+      try {
+        audio.volume = 0.5;
+        const canAdjust = Math.abs(audio.volume - 0.5) < 0.05;
+        setVolumeAdjustable(canAdjust);
+        audio.volume = canAdjust ? volumeRef.current : 1;
+      } catch {
+        setVolumeAdjustable(false);
+      }
+    }
+    return () => {
+      isMountedRef.current = false;
+      stopVolumeFade(false);
+      for (let c = 0; c < 4; c++) {
+        const timer = padJudgeTimersRef.current[c];
+        if (timer !== null) {
+          window.clearTimeout(timer);
+          padJudgeTimersRef.current[c] = null;
+        }
+      }
+    };
+  }, [stopVolumeFade]);
+
+  useEffect(() => {
+    onPlayingChange?.(isPlaying);
+  }, [isPlaying, onPlayingChange]);
+
+  const activeChart: ParsedChart | undefined = useMemo(() => {
+    return (
+      simfile.charts.find((c) => c.difficulty === selectedDiff) ??
+      simfile.charts[simfile.charts.length - 1]
+    );
+  }, [simfile.charts, selectedDiff]);
+
+  const onDifficultyChangeRef = useRef(onDifficultyChange);
+  onDifficultyChangeRef.current = onDifficultyChange;
+
+  useEffect(() => {
+    if (activeChart?.difficulty) {
+      onDifficultyChangeRef.current?.(activeChart.difficulty);
+    }
+  }, [activeChart?.difficulty]);
+
+  const activeLeadInSec = useMemo(
+    () => computeLeadInSec(activeChart),
+    [activeChart],
+  );
+  const activeLeadInRef = useRef<number>(activeLeadInSec);
+  activeLeadInRef.current = activeLeadInSec;
+  activeChartDurationRef.current = activeChart?.durationSec ?? 0;
+
+  const gameStateRef = useRef<GameState>(
+    createGameState(activeChart?.notes ?? []),
+  );
+
+  useEffect(() => {
+    isPlayingRef.current = isPlaying;
+  }, [isPlaying]);
+
+  // Keep modeRef synchronously current across render and controlled prop updates
+  modeRef.current = mode;
+
+  const setMode = useCallback(
+    (next: StudioPlayMode) => {
+      modeRef.current = next;
+      if (playMode === undefined) {
+        setInternalMode(next);
+      }
+      onPlayModeChange?.(next);
+    },
+    [onPlayModeChange, playMode],
+  );
+
+  const setPadVisualActive = useCallback((col: LaneIndex, active: boolean) => {
+    const btn = padBtnRefs.current[col];
+    if (btn) {
+      btn.dataset.active = active ? "true" : "false";
+    }
+  }, []);
+
+  const clearPadJudgeFlash = useCallback((col: LaneIndex) => {
+    const timer = padJudgeTimersRef.current[col];
+    if (timer !== null) {
+      window.clearTimeout(timer);
+      padJudgeTimersRef.current[col] = null;
+    }
+    const btn = padBtnRefs.current[col];
+    if (btn) {
+      delete btn.dataset.judge;
+    }
+  }, []);
+
+  const flashPadJudgment = useCallback(
+    (col: LaneIndex, judgment: Judgment) => {
+      if (judgment === "miss") return;
+      const btn = padBtnRefs.current[col];
+      if (!btn) return;
+      const prevTimer = padJudgeTimersRef.current[col];
+      if (prevTimer !== null) {
+        window.clearTimeout(prevTimer);
+      }
+      btn.dataset.judge = judgment;
+      padJudgeTimersRef.current[col] = window.setTimeout(() => {
+        padJudgeTimersRef.current[col] = null;
+        const curBtn = padBtnRefs.current[col];
+        if (curBtn) {
+          delete curBtn.dataset.judge;
+        }
+      }, 170);
+    },
+    [],
+  );
+
+  const releaseAllInputs = useCallback(() => {
+    canvasPointersRef.current.clear();
+    for (let c = 0; c < 4; c++) {
+      const col = c as LaneIndex;
+      laneSourcesRef.current[col].clear();
+      releaseLane(gameStateRef.current, col);
+      setPadVisualActive(col, false);
+      clearPadJudgeFlash(col);
+    }
+  }, [clearPadJudgeFlash, setPadVisualActive]);
+
+  // Unlock media element inside a user gesture so post-lead-in audio.play() succeeds on mobile Safari too
+  const primeAudioInGesture = useCallback(
+    (audio: HTMLAudioElement, expectedIntent: number) => {
+      if (needsAudioReload(audio)) {
+        audio.load();
+      }
+      primingIntentRef.current = expectedIntent;
+      audio.muted = true;
+      void audio
+        .play()
+        .then(() => {
+          const shouldPause =
+            primingIntentRef.current === expectedIntent &&
+            (!isPlayingRef.current || preRollRef.current.active);
+          if (shouldPause) {
+            audio.pause();
+            if (
+              playIntentRef.current === expectedIntent ||
+              preRollRef.current.atRest
+            ) {
+              audio.currentTime = 0;
+            }
+          }
+        })
+        .catch(() => {})
+        .finally(() => {
+          if (primingIntentRef.current === expectedIntent) {
+            primingIntentRef.current = 0;
+            if (audioRef.current) {
+              audioRef.current.muted = isMutedRef.current;
+            }
+          }
+        });
+    },
+    [],
+  );
+
+  const engageSilentWatchFallback = useCallback(
+    (audio: HTMLAudioElement, expectedIntent: number, startSecOverride?: number) => {
+      if (
+        !isMountedRef.current ||
+        playIntentRef.current !== expectedIntent ||
+        modeRef.current !== "watch"
+      ) {
+        isPlayingRef.current = false;
+        setIsPlaying(false);
+        return;
+      }
+      const pendingSeek = pendingAudioSeekRef.current;
+      pendingAudioSeekRef.current = null;
+      audio.muted = true;
+      isMutedRef.current = true;
+      setIsMuted(true);
+      const startSec = resolveSilentFallbackStartSec(
+        startSecOverride,
+        pendingSeek,
+        audio.currentTime,
+      );
+      const nowMs = performance.now();
+      startSilentClock(silentClockRef.current, startSec, nowMs);
+      clockRef.current = {
+        lastAudioTime: startSec,
+        lastPerfMs: nowMs,
+        lastReturned: startSec,
+        wasPlaying: false,
+      };
+      isPlayingRef.current = true;
+      setIsPlaying(true);
+    },
+    [],
+  );
+
+  const applyMuted = useCallback(
+    (muted: boolean, explicitUser = false) => {
+      if (explicitUser) {
+        userMutePrefRef.current = muted;
+      }
+      isMutedRef.current = muted;
+      const audio = audioRef.current;
+      if (!muted && volumeRef.current <= 0) {
+        const restored =
+          lastNonZeroVolumeRef.current > 0
+            ? lastNonZeroVolumeRef.current
+            : DEFAULT_VOLUME;
+        volumeRef.current = restored;
+        setVolume(restored);
+        if (audio) {
+          audio.volume = restored;
+        }
+      }
+      if (
+        explicitUser &&
+        !muted &&
+        audio &&
+        silentClockRef.current.active &&
+        isPlayingRef.current
+      ) {
+        // Seamless handoff from silent Watch clock to live <audio> inside the user gesture
+        const nowMs = performance.now();
+        const handoffSec = readSilentClockSec(
+          silentClockRef.current,
+          nowMs,
+          getLoopDurationSec(),
+          modeRef.current === "watch",
+        );
+        stopSilentClock(silentClockRef.current);
+        const intent = bumpPlayIntent();
+        primingIntentRef.current = 0;
+        if (needsAudioReload(audio)) {
+          audio.load();
+        }
+        seekAudioSafely(audio, handoffSec);
+        clockRef.current = {
+          lastAudioTime: handoffSec,
+          lastPerfMs: nowMs,
+          lastReturned: handoffSec,
+          wasPlaying: false,
+        };
+        audio.volume = volumeRef.current;
+        audio.muted = false;
+        setIsMuted(false);
+        void audio
+          .play()
+          .then(() => {
+            if (!isMountedRef.current || playIntentRef.current !== intent) {
+              return;
+            }
+            isMutedRef.current = audio.muted;
+            setIsMuted(audio.muted);
+            isPlayingRef.current = true;
+            setIsPlaying(true);
+          })
+          .catch(() => {
+            if (!isMountedRef.current || playIntentRef.current !== intent) {
+              return;
+            }
+            engageSilentWatchFallback(audio, intent, handoffSec);
+            if (audio.error) {
+              onStatusToastRef.current?.(
+                "Audio failed to load. Please refresh the page.",
+              );
+            }
+          });
+        return;
+      }
+      if (
+        explicitUser &&
+        !muted &&
+        audio &&
+        preRollRef.current.active &&
+        audio.paused &&
+        primingIntentRef.current === 0
+      ) {
+        primeAudioInGesture(audio, preRollRef.current.intent);
+      } else if (audio && primingIntentRef.current === 0) {
+        audio.muted = muted;
+      }
+      setIsMuted(muted);
+    },
+    [
+      bumpPlayIntent,
+      engageSilentWatchFallback,
+      getLoopDurationSec,
+      primeAudioInGesture,
+      seekAudioSafely,
+    ],
+  );
+
+  const attemptAutoplay = useCallback(
+    async (
+      audio: HTMLAudioElement,
+      expectedIntent: number,
+      startMuted: boolean,
+    ) => {
+      primingIntentRef.current = 0;
+      stopSilentClock(silentClockRef.current);
+      if (audio.error) {
+        audio.load();
+      }
+      audio.volume = volumeRef.current;
+      audio.muted = startMuted;
+      isMutedRef.current = startMuted;
+      setIsMuted(startMuted);
+      try {
+        await audio.play();
+        if (
+          !isMountedRef.current ||
+          playIntentRef.current !== expectedIntent
+        ) {
+          return;
+        }
+        isMutedRef.current = audio.muted;
+        setIsMuted(audio.muted);
+        isPlayingRef.current = true;
+        setIsPlaying(true);
+      } catch {
+        if (
+          !isMountedRef.current ||
+          playIntentRef.current !== expectedIntent
+        ) {
+          return;
+        }
+        if (startMuted) {
+          // Browser blocked muted <audio>.play() (Safari/Firefox/Brave/strict Chrome):
+          // keep Watch chart scrolling smoothly on wall-clock until user unmutes.
+          engageSilentWatchFallback(audio, expectedIntent);
+          return;
+        }
+        // Browser blocked unmuted autoplay: fall back to muted showcase
+        audio.muted = true;
+        isMutedRef.current = true;
+        setIsMuted(true);
+        try {
+          await audio.play();
+          if (
+            !isMountedRef.current ||
+            playIntentRef.current !== expectedIntent
+          ) {
+            return;
+          }
+          isMutedRef.current = audio.muted;
+          setIsMuted(audio.muted);
+          isPlayingRef.current = true;
+          setIsPlaying(true);
+        } catch {
+          if (
+            !isMountedRef.current ||
+            playIntentRef.current !== expectedIntent
+          ) {
+            return;
+          }
+          engageSilentWatchFallback(audio, expectedIntent);
+        }
+      }
+    },
+    [engageSilentWatchFallback],
+  );
+
+  const launchAudioAtZero = useCallback(
+    (
+      audio: HTMLAudioElement,
+      expectedIntent: number,
+      fadeOnStart: boolean,
+      autoplayFallback: boolean,
+    ) => {
+      if (!isMountedRef.current || playIntentRef.current !== expectedIntent) {
+        return;
+      }
+      // Clear any prior prime token unconditionally so normal mute/event handling applies
+      primingIntentRef.current = 0;
+      audio.currentTime = 0;
+      if (autoplayFallback) {
+        void attemptAutoplay(audio, expectedIntent, isMutedRef.current);
+        return;
+      }
+      if (needsAudioReload(audio)) {
+        audio.load();
+      }
+      audio.muted = isMutedRef.current;
+      audio.volume = fadeOnStart ? 0 : volumeRef.current;
+      void audio
+        .play()
+        .then(() => {
+          if (
+            !isMountedRef.current ||
+            playIntentRef.current !== expectedIntent
+          ) {
+            return;
+          }
+          isMutedRef.current = audio.muted;
+          setIsMuted(audio.muted);
+          isPlayingRef.current = true;
+          setIsPlaying(true);
+          if (fadeOnStart) {
+            startVolumeFadeIn(audio, 220);
+          }
+        })
+        .catch(() => {
+          if (
+            !isMountedRef.current ||
+            playIntentRef.current !== expectedIntent
+          ) {
+            return;
+          }
+          audio.volume = volumeRef.current;
+          isPlayingRef.current = false;
+          setIsPlaying(false);
+          onStatusToastRef.current?.(
+            modeRef.current === "play"
+              ? "Press Start to begin this song."
+              : "Press Play to begin this song.",
+          );
+        });
+    },
+    [attemptAutoplay, startVolumeFadeIn],
+  );
+
+  const beginPlaybackWithLeadIn = useCallback(
+    (
+      audio: HTMLAudioElement,
+      leadInSec: number,
+      expectedIntent: number,
+      opts: {
+        muted: boolean;
+        fadeOnStart: boolean;
+        autoplayFallback: boolean;
+        primeAudio: boolean;
+      },
+    ) => {
+      applyMuted(opts.muted);
+      if (leadInSec <= 0.02) {
+        clearPreRoll();
+        launchAudioAtZero(
+          audio,
+          expectedIntent,
+          opts.fadeOnStart,
+          opts.autoplayFallback,
+        );
+        return;
+      }
+      const pr = preRollRef.current;
+      const existingTotal = pr.totalSec > leadInSec ? pr.totalSec : leadInSec;
+      pr.active = true;
+      pr.atRest = false;
+      pr.startPerfMs = performance.now();
+      pr.remainingSec = leadInSec;
+      pr.totalSec = existingTotal;
+      pr.intent = expectedIntent;
+      pr.fadeOnStart = opts.fadeOnStart;
+      pr.autoplayFallback = opts.autoplayFallback;
+      isPlayingRef.current = true;
+      setIsPlaying(true);
+
+      if (opts.primeAudio) {
+        primeAudioInGesture(audio, expectedIntent);
+      }
+    },
+    [applyMuted, clearPreRoll, launchAudioAtZero, primeAudioInGesture],
+  );
+
+  const peekPlaybackTimeSec = useCallback(
+    (nowMs: number): number => {
+      const audio = audioRef.current;
+      if (!audio) return 0;
+      const pr = preRollRef.current;
+      if (pr.active) {
+        const elapsed = Math.max(0, (nowMs - pr.startPerfMs) / 1000);
+        return -pr.remainingSec + elapsed;
+      }
+      if (silentClockRef.current.active) {
+        return readSilentClockSec(
+          silentClockRef.current,
+          nowMs,
+          getLoopDurationSec(),
+          modeRef.current === "watch",
+        );
+      }
+      if (pendingAudioSeekRef.current !== null) {
+        return pendingAudioSeekRef.current;
+      }
+      if (audio.paused && pr.atRest) {
+        return -pr.remainingSec;
+      }
+      const raw = audio.currentTime;
+      const clock = clockRef.current;
+      if (audio.paused || audio.ended) {
+        clock.lastAudioTime = raw;
+        clock.lastPerfMs = nowMs;
+        clock.lastReturned = raw;
+        clock.wasPlaying = false;
+        return raw;
+      }
+      const rate = audio.playbackRate || 1;
+      // Only extrapolate smoothly when media has buffered playback data (HAVE_FUTURE_DATA = 3)
+      const canExtrapolate = audio.readyState >= 3;
+
+      if (!clock.wasPlaying) {
+        clock.lastAudioTime = raw;
+        clock.lastPerfMs = nowMs;
+        clock.lastReturned = raw;
+        clock.wasPlaying = true;
+        return raw;
+      }
+
+      if (raw !== clock.lastAudioTime) {
+        clock.lastAudioTime = raw;
+        clock.lastPerfMs = nowMs;
+        // Preserve monotonicity against tiny negative audio-tick jitter, while honoring real seeks
+        if (raw < clock.lastReturned && clock.lastReturned - raw < 0.15) {
+          return clock.lastReturned;
+        }
+        clock.lastReturned = raw;
+        return raw;
+      }
+
+      if (!canExtrapolate) {
+        return clock.lastReturned;
+      }
+      const extrapolated = Math.min(
+        0.05,
+        Math.max(0, (nowMs - clock.lastPerfMs) / 1000),
+      );
+      const candidate = raw + extrapolated * rate;
+      if (candidate > clock.lastReturned) {
+        clock.lastReturned = candidate;
+      }
+      return clock.lastReturned;
+    },
+    [getLoopDurationSec],
+  );
+
+  const flushPreRollIfDue = useCallback(
+    (nowMs: number): number => {
+      const audio = audioRef.current;
+      const pr = preRollRef.current;
+      if (audio && pr.active) {
+        const elapsed = Math.max(0, (nowMs - pr.startPerfMs) / 1000);
+        const t = -pr.remainingSec + elapsed;
+        if (t < 0) {
+          return t;
+        }
+        const { intent, fadeOnStart, autoplayFallback } = pr;
+        clearPreRoll();
+        clockRef.current = {
+          lastAudioTime: 0,
+          lastPerfMs: nowMs,
+          lastReturned: 0,
+          wasPlaying: false,
+        };
+        launchAudioAtZero(audio, intent, fadeOnStart, autoplayFallback);
+        return 0;
+      }
+      return peekPlaybackTimeSec(nowMs);
+    },
+    [clearPreRoll, launchAudioAtZero, peekPlaybackTimeSec],
+  );
+
+  const getEffectiveResetTime = useCallback((): number => {
+    const audio = audioRef.current;
+    if (silentClockRef.current.active) {
+      return readSilentClockSec(
+        silentClockRef.current,
+        performance.now(),
+        getLoopDurationSec(),
+        modeRef.current === "watch",
+      );
+    }
+    if (pendingAudioSeekRef.current !== null) {
+      return pendingAudioSeekRef.current;
+    }
+    if (!audio || audio.ended || preRollRef.current.atRest || preRollRef.current.active) {
+      return 0;
+    }
+    const d =
+      Number.isFinite(audio.duration) && audio.duration > 0
+        ? audio.duration
+        : (activeChart?.durationSec ?? 0);
+    if (d > 0 && audio.currentTime >= d - 0.1) return 0;
+    return audio.currentTime;
+  }, [activeChart?.durationSec, getLoopDurationSec]);
+
+  useEffect(() => {
+    if (
+      simfile.charts.length > 0 &&
+      !simfile.charts.some((c) => c.difficulty === selectedDiff)
+    ) {
+      setSelectedDiff(simfile.charts[simfile.charts.length - 1].difficulty);
+    }
+  }, [simfile.charts, selectedDiff]);
+
+  // Rebuild game state whenever chart changes (Watch keeps timestamp; Play Along resets cleanly to start via handleSelectDifficulty)
+  useEffect(() => {
+    const trackKey = `${audioUrl}\0${smText}`;
+    const isTrackChange = lastTrackKeyRef.current !== trackKey;
+    gameStateRef.current = createGameState(activeChart?.notes ?? []);
+    if (!isTrackChange) {
+      const parkedAtStart =
+        !isPlayingRef.current &&
+        pendingAudioSeekRef.current === null &&
+        (preRollRef.current.atRest || (audioRef.current?.currentTime ?? 0) <= 0.02);
+      if (parkedAtStart) {
+        parkAtStart(computeLeadInSec(activeChart));
+      } else {
+        const t = getEffectiveResetTime();
+        if (t > 0.1) {
+          resetGameForSeek(gameStateRef.current, t);
+        }
+      }
+    }
+    releaseAllInputs();
+    setResultsSummary(null);
+    if (!isTrackChange) {
+      renderFrameRef.current();
+    }
+  }, [
+    activeChart,
+    audioUrl,
+    smText,
+    getEffectiveResetTime,
+    parkAtStart,
+    releaseAllInputs,
+  ]);
+
+  const handleSelectDifficulty = useCallback(
+    (nextDiff: DifficultyName) => {
+      if (nextDiff === activeChart?.difficulty) return;
+      if (modeRef.current === "play") {
+        bumpPlayIntent();
+        primingIntentRef.current = 0;
+        stopVolumeFade(true);
+        clearSilentClock();
+        const audio = audioRef.current;
+        if (audio) {
+          audio.pause();
+          audio.currentTime = 0;
+        }
+        clockRef.current = {
+          lastAudioTime: 0,
+          lastPerfMs: performance.now(),
+          lastReturned: 0,
+          wasPlaying: false,
+        };
+        const nextChart = simfile.charts.find((c) => c.difficulty === nextDiff);
+        parkAtStart(computeLeadInSec(nextChart));
+        isPlayingRef.current = false;
+        setIsPlaying(false);
+        setCurrentTime(0);
+        lastUiTimeRef.current = 0;
+        setResultsSummary(null);
+        releaseAllInputs();
+      }
+      setSelectedDiff(nextDiff);
+    },
+    [
+      activeChart?.difficulty,
+      bumpPlayIntent,
+      clearSilentClock,
+      parkAtStart,
+      releaseAllInputs,
+      simfile.charts,
+      stopVolumeFade,
+    ],
+  );
+
+  // Reset cleanly on mount & track switch with consistent lead-in across every song:
+  // - Watch mode autoplays with uniform lead-in (muted on initial page open)
+  // - Play Along mode never auto-starts (including when switching songs); parks at lead-in start and waits for Space / Start
+  useEffect(() => {
+    const expectedIntent = bumpPlayIntent();
+    const audioUrlChanged = lastAudioUrlRef.current !== audioUrl;
+    lastTrackKeyRef.current = `${audioUrl}\0${smText}`;
+    lastAudioUrlRef.current = audioUrl;
+
+    const audio = audioRef.current;
+    const mutedNow = userMutePrefRef.current ?? (modeRef.current === "watch");
+    const nextLeadIn = activeLeadInRef.current;
+    primingIntentRef.current = 0;
+    stopVolumeFade(true);
+    clearPreRoll();
+    clearSilentClock();
+    if (audio) {
+      audio.pause();
+      if (audioUrlChanged) {
+        audio.load();
+      }
+      audio.currentTime = 0;
+      audio.muted = mutedNow;
+    }
+    isMutedRef.current = mutedNow;
+    clockRef.current = {
+      lastAudioTime: 0,
+      lastPerfMs: performance.now(),
+      lastReturned: 0,
+      wasPlaying: false,
+    };
+    isPlayingRef.current = false;
+    setIsPlaying(false);
+    setIsMuted(mutedNow);
+    setCurrentTime(0);
+    setDuration(activeChart?.durationSec ?? 0);
+    setResultsSummary(null);
+    lastUiTimeRef.current = 0;
+    resetGameForSeek(gameStateRef.current, 0);
+    releaseAllInputs();
+
+    if (audio && modeRef.current === "watch") {
+      beginPlaybackWithLeadIn(audio, nextLeadIn, expectedIntent, {
+        muted: mutedNow,
+        fadeOnStart: false,
+        autoplayFallback: true,
+        primeAudio: false,
+      });
+    } else {
+      parkAtStart(nextLeadIn);
+    }
+    renderFrameRef.current();
+  }, [
+    audioUrl,
+    smText,
+    beginPlaybackWithLeadIn,
+    bumpPlayIntent,
+    clearPreRoll,
+    clearSilentClock,
+    parkAtStart,
+    releaseAllInputs,
+    stopVolumeFade,
+  ]);
+
+  // Reset scoring cleanly and reconcile mute preference when toggling Watch <-> Play Along
+  useEffect(() => {
+    releaseAllInputs();
+    setResultsSummary(null);
+    if (mode === "play") {
+      applyMuted(userMutePrefRef.current ?? false);
+      resetGameForSeek(gameStateRef.current, getEffectiveResetTime());
+    } else if (userMutePrefRef.current === null) {
+      applyMuted(true);
+    }
+    renderFrameRef.current();
+  }, [mode, applyMuted, getEffectiveResetTime, releaseAllInputs]);
+
+  useEffect(() => {
+    const audio = audioRef.current;
+    if (!audio || !Number.isFinite(audio.duration) || audio.duration <= 0) {
+      setDuration(activeChart?.durationSec ?? 0);
+    }
+  }, [activeChart?.durationSec]);
+
+  const pressInput = useCallback(
+    (col: LaneIndex, sourceId: string) => {
+      const sources = laneSourcesRef.current[col];
+      if (sources.has(sourceId)) return;
+      sources.add(sourceId);
+      setPadVisualActive(col, true);
+
+      const gs = gameStateRef.current;
+      const nowMs = performance.now();
+      if (isPlayingRef.current) {
+        const tSec = peekPlaybackTimeSec(nowMs);
+        const hit = pressLane(gs, col, tSec, nowMs);
+        if (hit) {
+          flashPadJudgment(col, hit);
+        }
+      } else {
+        gs.pressedLanes[col] = true;
+        gs.lanePressMs[col] = nowMs;
+      }
+      // Paint immediate visual response on the same input frame (zero rAF wait)
+      renderFrameRef.current();
+    },
+    [flashPadJudgment, peekPlaybackTimeSec, setPadVisualActive],
+  );
+
+  const releaseInput = useCallback(
+    (col: LaneIndex, sourceId: string) => {
+      const sources = laneSourcesRef.current[col];
+      if (!sources.delete(sourceId)) return;
+      if (sources.size > 0) return;
+
+      releaseLane(gameStateRef.current, col);
+      setPadVisualActive(col, false);
+      renderFrameRef.current();
+    },
+    [setPadVisualActive],
+  );
+
+  const mapCanvasClientXToLane = useCallback((clientX: number): LaneIndex => {
+    const canvas = canvasRef.current;
+    if (!canvas) return 0;
+    const rect = canvas.getBoundingClientRect();
+    const W = rect.width > 0 ? rect.width : 320;
+    const laneW = Math.max(16, Math.min(68, (W - 64) / 4));
+    const startX = (W - laneW * 4) / 2;
+    const relX = clientX - rect.left;
+    // Extend outer edges to canvas bounds so there are zero dead gutter zones on mobile
+    if (relX < startX + laneW) return 0;
+    if (relX < startX + laneW * 2) return 1;
+    if (relX < startX + laneW * 3) return 2;
+    return 3;
+  }, []);
+
+  // Keyboard bindings across both Watch and Play Along (never hijacking editable inputs or anchors)
+  useEffect(() => {
+    const NON_TEXT_INPUT_TYPES = new Set([
+      "range",
+      "button",
+      "checkbox",
+      "radio",
+      "submit",
+      "reset",
+    ]);
+
+    const isEditableTarget = (target: EventTarget | null): boolean => {
+      if (!(target instanceof HTMLElement)) return false;
+      if (target.isContentEditable) return true;
+      if (target instanceof HTMLInputElement) {
+        return !NON_TEXT_INPUT_TYPES.has(target.type.toLowerCase());
+      }
+      const tag = target.tagName;
+      return tag === "TEXTAREA" || tag === "SELECT";
+    };
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      if (isEditableTarget(e.target)) return;
+
+      if (e.code === "KeyM") {
+        e.preventDefault();
+        if (e.repeat) return;
+        toggleMuteRef.current();
+        return;
+      }
+
+      if (e.code === "Space") {
+        if (
+          e.target instanceof HTMLAnchorElement ||
+          e.target instanceof HTMLButtonElement ||
+          (e.target instanceof HTMLElement &&
+            e.target.getAttribute("role") === "button")
+        ) {
+          return;
+        }
+        e.preventDefault();
+        if (e.repeat) return;
+        void togglePlaybackRef.current();
+        return;
+      }
+
+      if (modeRef.current !== "play") return;
+
+      if (e.code === "KeyR") {
+        e.preventDefault();
+        if (e.repeat) return;
+        if (document.activeElement instanceof HTMLButtonElement) {
+          document.activeElement.blur();
+        }
+        void startFromBeginningRef.current();
+        return;
+      }
+
+      const col = keyToLane(e.code);
+      if (col === null) return;
+      if (!isPlayingRef.current) return;
+      e.preventDefault();
+      if (e.repeat) return;
+      pressInput(col, `key:${e.code}`);
+    };
+
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (modeRef.current !== "play") return;
+      const col = keyToLane(e.code);
+      if (col === null) return;
+      releaseInput(col, `key:${e.code}`);
+    };
+
+    const onWindowBlur = () => releaseAllInputs();
+    const onVisibility = () => {
+      if (document.hidden) releaseAllInputs();
+    };
+
+    window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("keyup", onKeyUp);
+    window.addEventListener("blur", onWindowBlur);
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("keyup", onKeyUp);
+      window.removeEventListener("blur", onWindowBlur);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, [pressInput, releaseInput, releaseAllInputs]);
+
+  const bpm = primaryBpm(simfile.bpms);
+
+  // Pure single-frame renderer + cleanly cancelled playback rAF loop
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+
+    let cancelled = false;
+
+    const renderFrame = () => {
+      const nowMs = performance.now();
+      const audio = audioRef.current;
+      const tSec = flushPreRollIfDue(nowMs);
+      const beatPos = timeSecToBeat(
+        tSec,
+        simfile.offset,
+        simfile.bpms,
+        simfile.stops,
+      );
+
+      if (
+        modeRef.current === "play" &&
+        (preRollRef.current.active || (audio && !audio.paused))
+      ) {
+        advanceGameTime(gameStateRef.current, tSec, nowMs);
+      }
+
+      const mediaRunning =
+        silentClockRef.current.active || Boolean(audio && !audio.paused);
+      if (
+        !preRollRef.current.active &&
+        mediaRunning &&
+        Math.abs(tSec - lastUiTimeRef.current) >= 0.1
+      ) {
+        lastUiTimeRef.current = tSec;
+        setCurrentTime(tSec);
+      }
+
+      const dpr = window.devicePixelRatio || 1;
+      const rect = canvas.getBoundingClientRect();
+      const containerW = canvasContainerRef.current?.clientWidth ?? 0;
+      const W = containerW > 0 ? containerW : rect.width > 0 ? rect.width : 520;
+      const H = rect.height > 0 ? rect.height : 290;
+      if (
+        canvas.width !== Math.floor(W * dpr) ||
+        canvas.height !== Math.floor(H * dpr)
+      ) {
+        canvas.width = Math.floor(W * dpr);
+        canvas.height = Math.floor(H * dpr);
+      }
+
+      ctx.save();
+      ctx.scale(dpr, dpr);
+      drawChartCanvas({
+        ctx,
+        width: W,
+        height: H,
+        timeSec: tSec,
+        beatPos,
+        speed,
+        notes: activeChart?.notes ?? [],
+        mode: modeRef.current,
+        gameState: modeRef.current === "play" ? gameStateRef.current : null,
+        nowMs,
+        isDesktopViewport: window.innerWidth >= 640,
+        isPlaying: isPlayingRef.current,
+      });
+      ctx.restore();
+    };
+
+    renderFrameRef.current = renderFrame;
+
+    const tick = () => {
+      if (cancelled) return;
+      renderFrame();
+      if (isPlaying && !cancelled) {
+        rafRef.current = requestAnimationFrame(tick);
+      }
+    };
+
+    if (isPlaying) {
+      rafRef.current = requestAnimationFrame(tick);
+    } else {
+      renderFrame();
+    }
+
+    let resizeRaf = 0;
+    const scheduleResizeRender = () => {
+      if (cancelled || resizeRaf !== 0) return;
+      resizeRaf = requestAnimationFrame(() => {
+        resizeRaf = 0;
+        if (!cancelled) renderFrame();
+      });
+    };
+
+    const ro =
+      typeof ResizeObserver !== "undefined"
+        ? new ResizeObserver(() => {
+            if (!cancelled) renderFrame();
+          })
+        : null;
+    if (canvasContainerRef.current) {
+      ro?.observe(canvasContainerRef.current);
+    }
+    ro?.observe(canvas);
+    window.addEventListener("resize", scheduleResizeRender);
+
+    return () => {
+      cancelled = true;
+      cancelAnimationFrame(rafRef.current);
+      if (resizeRaf !== 0) {
+        cancelAnimationFrame(resizeRaf);
+      }
+      window.removeEventListener("resize", scheduleResizeRender);
+      ro?.disconnect();
+    };
+  }, [
+    activeChart,
+    flushPreRollIfDue,
+    isPlaying,
+    mode,
+    simfile.bpms,
+    simfile.offset,
+    simfile.stops,
+    speed,
+  ]);
+
+  const startFromBeginning = async () => {
+    const audio = audioRef.current;
+    if (!audio) return;
+    const intent = bumpPlayIntent();
+    stopVolumeFade(true);
+    clearPreRoll();
+    clearSilentClock();
+    audio.pause();
+    audio.currentTime = 0;
+    clockRef.current = {
+      lastAudioTime: 0,
+      lastPerfMs: performance.now(),
+      lastReturned: 0,
+      wasPlaying: false,
+    };
+    resetGameForSeek(gameStateRef.current, 0);
+    setCurrentTime(0);
+    lastUiTimeRef.current = 0;
+    setResultsSummary(null);
+    releaseAllInputs();
+    if (
+      document.activeElement instanceof HTMLInputElement &&
+      document.activeElement.type === "range"
+    ) {
+      document.activeElement.blur();
+    }
+    const startMuted =
+      userMutePrefRef.current ??
+      (modeRef.current === "watch" ? isMutedRef.current : false);
+    beginPlaybackWithLeadIn(audio, activeLeadInRef.current, intent, {
+      muted: startMuted,
+      fadeOnStart: false,
+      autoplayFallback: modeRef.current === "watch" && startMuted,
+      primeAudio: true,
+    });
+  };
+
+  const togglePlayback = async () => {
+    const audio = audioRef.current;
+    if (!audio) return;
+    if (!isPlayingRef.current && !playPendingRef.current) {
+      const effectiveCurTime = pendingAudioSeekRef.current ?? audio.currentTime;
+      const atEnd =
+        audio.ended ||
+        (totalSec > 0 && effectiveCurTime >= totalSec - 0.1);
+      if (resultsSummary || atEnd) {
+        await startFromBeginning();
+        return;
+      }
+      const intent = bumpPlayIntent();
+      if (
+        document.activeElement instanceof HTMLInputElement &&
+        document.activeElement.type === "range"
+      ) {
+        document.activeElement.blur();
+      }
+      stopVolumeFade(true);
+      const targetMuted =
+        userMutePrefRef.current ??
+        (modeRef.current === "watch" ? isMutedRef.current : false);
+      if (preRollRef.current.atRest && preRollRef.current.remainingSec > 0.02) {
+        beginPlaybackWithLeadIn(audio, preRollRef.current.remainingSec, intent, {
+          muted: targetMuted,
+          fadeOnStart: false,
+          autoplayFallback: modeRef.current === "watch" && targetMuted,
+          primeAudio: true,
+        });
+        return;
+      }
+      if (needsAudioReload(audio)) {
+        audio.load();
+      }
+      primingIntentRef.current = 0;
+      applyMuted(targetMuted);
+      playPendingRef.current = true;
+      try {
+        await audio.play();
+        if (!isMountedRef.current || playIntentRef.current !== intent) return;
+        isMutedRef.current = audio.muted;
+        setIsMuted(audio.muted);
+        isPlayingRef.current = true;
+        setIsPlaying(true);
+      } catch {
+        if (!isMountedRef.current || playIntentRef.current !== intent) return;
+        if (modeRef.current === "watch" && targetMuted) {
+          engageSilentWatchFallback(
+            audio,
+            intent,
+            pendingAudioSeekRef.current ??
+              Math.max(audio.currentTime, lastUiTimeRef.current),
+          );
+          return;
+        }
+        onStatusToastRef.current?.(
+          audio.error
+            ? "Audio failed to load. Please refresh the page."
+            : "Click Play again to allow browser audio playback.",
+        );
+      } finally {
+        if (playIntentRef.current === intent) {
+          playPendingRef.current = false;
+        }
+      }
+    } else {
+      bumpPlayIntent();
+      stopVolumeFade(true);
+      if (preRollRef.current.active) {
+        const curT = peekPlaybackTimeSec(performance.now());
+        parkAtStart(Math.max(0, -curT), preRollRef.current.totalSec);
+      } else if (silentClockRef.current.active) {
+        const nowMs = performance.now();
+        const curT = readSilentClockSec(
+          silentClockRef.current,
+          nowMs,
+          getLoopDurationSec(),
+          modeRef.current === "watch",
+        );
+        stopSilentClock(silentClockRef.current);
+        seekAudioSafely(audio, curT);
+        clockRef.current = {
+          lastAudioTime: curT,
+          lastPerfMs: nowMs,
+          lastReturned: curT,
+          wasPlaying: false,
+        };
+        lastUiTimeRef.current = curT;
+        setCurrentTime(curT);
+      }
+      audio.pause();
+      isPlayingRef.current = false;
+      setIsPlaying(false);
+      releaseAllInputs();
+    }
+  };
+
+  togglePlaybackRef.current = togglePlayback;
+  startFromBeginningRef.current = startFromBeginning;
+
+  const toggleMute = () => {
+    const nextMuted = !isMutedRef.current;
+    applyMuted(nextMuted, true);
+  };
+
+  toggleMuteRef.current = toggleMute;
+
+  const handleVolumeChange = (e: ChangeEvent<HTMLInputElement>) => {
+    const raw = Number.parseFloat(e.target.value);
+    if (!Number.isFinite(raw)) return;
+    const next = Math.min(1, Math.max(0, raw));
+    stopVolumeFade(false);
+    volumeRef.current = next;
+    setVolume(next);
+    if (next > 0) {
+      lastNonZeroVolumeRef.current = next;
+    }
+    if (audioRef.current) {
+      audioRef.current.volume = next;
+    }
+    if (next === 0) {
+      applyMuted(true, true);
+    } else if (isMutedRef.current) {
+      applyMuted(false, true);
+    }
+  };
+
+  const handleSeek = (e: ChangeEvent<HTMLInputElement>) => {
+    const val = Number.parseFloat(e.target.value);
+    const audio = audioRef.current;
+    if (audio && Number.isFinite(val)) {
+      const wasInPreRoll = preRollRef.current.active;
+      const wasSilent = silentClockRef.current.active;
+      clearPreRoll();
+      if (wasSilent) {
+        startSilentClock(silentClockRef.current, val, performance.now());
+      }
+      if (wasInPreRoll && needsAudioReload(audio)) {
+        audio.load();
+      }
+      seekAudioSafely(audio, val);
+      clockRef.current = {
+        lastAudioTime: val,
+        lastPerfMs: performance.now(),
+        lastReturned: val,
+        wasPlaying: !audio.paused,
+      };
+      lastUiTimeRef.current = val;
+      setCurrentTime(val);
+      setResultsSummary(null);
+      releaseAllInputs();
+      if (mode === "play") {
+        resetGameForSeek(gameStateRef.current, val);
+        if (val <= 0.02 && !isPlayingRef.current && !wasInPreRoll) {
+          parkAtStart(activeLeadInRef.current);
+        }
+      }
+      if (wasInPreRoll) {
+        const intent = bumpPlayIntent();
+        primingIntentRef.current = 0;
+        audio.volume = volumeRef.current;
+        audio.muted = isMutedRef.current;
+        void audio.play().catch(() => {
+          if (!isMountedRef.current || playIntentRef.current !== intent) return;
+          if (modeRef.current === "watch" && isMutedRef.current) {
+            engageSilentWatchFallback(audio, intent, val);
+            return;
+          }
+          isPlayingRef.current = false;
+          setIsPlaying(false);
+        });
+      }
+      renderFrameRef.current();
+    }
+  };
+
+  const handleDownloadZip = async () => {
+    if (downloadingRef.current) return;
+    downloadingRef.current = true;
+    setDownloading(true);
+    try {
+      const fetchOptionalBlob = async (url?: string): Promise<Blob | null> => {
+        if (!url) return null;
+        try {
+          const res = await fetch(url);
+          return res.ok ? await res.blob() : null;
+        } catch {
+          return null;
+        }
+      };
+      const [data, resolvedBanner, resolvedBg] = await Promise.all([
+        audioBlob
+          ? Promise.resolve(audioBlob)
+          : fetch(audioUrl).then((res) => {
+              if (!res.ok) throw new Error(`Audio fetch failed (${res.status})`);
+              return res.blob();
+            }),
+        bannerData ? Promise.resolve(bannerData) : fetchOptionalBlob(bannerUrl),
+        backgroundData
+          ? Promise.resolve(backgroundData)
+          : fetchOptionalBlob(backgroundUrl),
+      ]);
+      const { zipBlob, zipFilename } = await buildStepManiaZip({
+        title,
+        smText,
+        audioData: data,
+        audioFilename,
+        bannerData: resolvedBanner,
+        backgroundData: resolvedBg,
+        jacketData,
+        jacketFilename,
+      });
+      const url = URL.createObjectURL(zipBlob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = zipFilename;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+      onStatusToastRef.current?.(
+        `Downloaded ${zipFilename}. Unzip into StepMania/Songs/`,
+      );
+    } catch (err) {
+      onStatusToastRef.current?.(
+        err instanceof Error ? err.message : "Could not package song folder.",
+      );
+    } finally {
+      downloadingRef.current = false;
+      setDownloading(false);
+    }
+  };
+
+  const handleDownloadZipRef = useRef<() => Promise<void>>(handleDownloadZip);
+  handleDownloadZipRef.current = handleDownloadZip;
+
+  useEffect(() => {
+    if (!downloadTriggerRef) return;
+    downloadTriggerRef.current = () => {
+      void handleDownloadZipRef.current();
+    };
+    return () => {
+      downloadTriggerRef.current = null;
+    };
+  }, [downloadTriggerRef]);
+
+  const onDownloadingChangeRef = useRef(onDownloadingChange);
+  onDownloadingChangeRef.current = onDownloadingChange;
+
+  useEffect(() => {
+    onDownloadingChangeRef.current?.(downloading);
+  }, [downloading]);
+
+  useEffect(() => {
+    return () => {
+      onDownloadingChangeRef.current?.(false);
+    };
+  }, []);
+
+
+  const handleSelectWatchMode = useCallback(() => {
+    if (mode !== "watch") {
+      const nextMuted = userMutePrefRef.current ?? true;
+      applyMuted(nextMuted);
+      setMode("watch");
+      if (preRollRef.current.active) {
+        preRollRef.current.autoplayFallback = true;
+      }
+      const audio = audioRef.current;
+      if (audio && !isPlayingRef.current) {
+        const intent = bumpPlayIntent();
+        if (audio.ended) {
+          audio.currentTime = 0;
+          setCurrentTime(0);
+          lastUiTimeRef.current = 0;
+          setResultsSummary(null);
+          beginPlaybackWithLeadIn(audio, activeLeadInRef.current, intent, {
+            muted: nextMuted,
+            fadeOnStart: false,
+            autoplayFallback: true,
+            primeAudio: !nextMuted,
+          });
+        } else if (
+          preRollRef.current.atRest &&
+          preRollRef.current.remainingSec > 0.02
+        ) {
+          beginPlaybackWithLeadIn(
+            audio,
+            preRollRef.current.remainingSec,
+            intent,
+            {
+              muted: nextMuted,
+              fadeOnStart: false,
+              autoplayFallback: true,
+              primeAudio: !nextMuted,
+            },
+          );
+        } else {
+          void attemptAutoplay(audio, intent, nextMuted);
+        }
+      }
+    }
+  }, [
+    applyMuted,
+    attemptAutoplay,
+    beginPlaybackWithLeadIn,
+    bumpPlayIntent,
+    mode,
+    setMode,
+  ]);
+
+  const handleSelectPlayMode = useCallback(() => {
+    if (mode !== "play") {
+      bumpPlayIntent();
+      primingIntentRef.current = 0;
+      stopVolumeFade(true);
+      clearSilentClock();
+      const audio = audioRef.current;
+      if (audio) {
+        audio.pause();
+        audio.currentTime = 0;
+      }
+      clockRef.current = {
+        lastAudioTime: 0,
+        lastPerfMs: performance.now(),
+        lastReturned: 0,
+        wasPlaying: false,
+      };
+      parkAtStart(activeLeadInRef.current);
+      isPlayingRef.current = false;
+      setIsPlaying(false);
+      setCurrentTime(0);
+      lastUiTimeRef.current = 0;
+      setResultsSummary(null);
+      releaseAllInputs();
+      resetGameForSeek(gameStateRef.current, 0);
+      setMode("play");
+    }
+  }, [
+    bumpPlayIntent,
+    clearSilentClock,
+    mode,
+    parkAtStart,
+    releaseAllInputs,
+    setMode,
+    stopVolumeFade,
+  ]);
+
+  const totalSec = duration > 0 ? duration : (activeChart?.durationSec ?? 0);
+
+  return (
+    <div className="space-y-2.5">
+      <audio
+        ref={audioRef}
+        src={audioUrl}
+        loop={mode === "watch"}
+        preload="auto"
+        onLoadedMetadata={(e) => {
+          e.currentTarget.volume = volumeRef.current;
+          const d = e.currentTarget.duration;
+          if (Number.isFinite(d) && d > 0) setDuration(d);
+          flushPendingAudioSeek(e.currentTarget);
+        }}
+        onCanPlay={(e) => {
+          flushPendingAudioSeek(e.currentTarget);
+        }}
+        onPlay={(e) => {
+          if (primingIntentRef.current !== 0 || e.currentTarget.paused) return;
+          if (silentClockRef.current.active) {
+            stopSilentClock(silentClockRef.current);
+            const cur = e.currentTarget.currentTime;
+            clockRef.current = {
+              lastAudioTime: cur,
+              lastPerfMs: performance.now(),
+              lastReturned: cur,
+              wasPlaying: true,
+            };
+          }
+          isPlayingRef.current = true;
+          setIsPlaying(true);
+          isMutedRef.current = e.currentTarget.muted;
+          setIsMuted(e.currentTarget.muted);
+          setResultsSummary(null);
+        }}
+        onPause={(e) => {
+          if (
+            primingIntentRef.current !== 0 ||
+            preRollRef.current.active ||
+            silentClockRef.current.active ||
+            !e.currentTarget.paused
+          ) {
+            return;
+          }
+          isPlayingRef.current = false;
+          setIsPlaying(false);
+          // HTMLMediaElement fires pause right before ended; keep pressedLanes intact for finalizeGame()
+          if (!e.currentTarget.ended) {
+            releaseAllInputs();
+          }
+        }}
+        onEnded={() => {
+          clearPreRoll();
+          clearSilentClock();
+          isPlayingRef.current = false;
+          setIsPlaying(false);
+          if (modeRef.current === "play") {
+            const audioDur =
+              audioRef.current?.duration &&
+              Number.isFinite(audioRef.current.duration)
+                ? audioRef.current.duration
+                : totalSec;
+            finalizeGame(gameStateRef.current, audioDur, performance.now());
+            releaseAllInputs();
+            renderFrameRef.current();
+            const summary = summarizeGame(gameStateRef.current);
+            if (summary.judgedCount > 0) {
+              setResultsSummary(summary);
+            }
+          } else {
+            releaseAllInputs();
+          }
+        }}
+      />
+
+      <ChartControlsBar
+        charts={simfile.charts}
+        activeDifficulty={activeChart?.difficulty}
+        speed={speed}
+        mode={mode}
+        currentTime={currentTime}
+        onSelectDifficulty={handleSelectDifficulty}
+        onStepSpeed={(delta) => setSpeed((s) => clampSpeed(s + delta))}
+        onSelectWatchMode={handleSelectWatchMode}
+        onSelectPlayMode={handleSelectPlayMode}
+        onRestart={() => void startFromBeginning()}
+      />
+
+      {/* 4-Panel Scrolling Arrow Canvas + Optional Results Overlay */}
+      <div
+        ref={canvasContainerRef}
+        className="relative rounded-xl overflow-hidden border border-[#1F293B] bg-[#070A10]"
+      >
+        <div className="pointer-events-none absolute top-2.5 left-3 z-10 flex items-center gap-1.5 text-[11px] sc-mono text-[#94A3B8]">
+          <span className="text-[#CBD5E1] font-medium">
+            {Math.round(bpm)} BPM
+          </span>
+          {activeChart && (
+            <>
+              <span aria-hidden="true" className="text-[#475569]">
+                ·
+              </span>
+              <span className="text-[#94A3B8]">Lv {activeChart.meter}</span>
+            </>
+          )}
+        </div>
+        <div
+          className="sm:hidden absolute top-2 right-2.5 z-10 inline-flex items-center rounded-md bg-[#090C12]/90 border border-[#3B82F6]/50 text-[11px] sc-mono overflow-hidden"
+          role="group"
+          aria-label="Scroll speed"
+        >
+          <button
+            type="button"
+            disabled={speed <= MIN_SPEED}
+            onClick={() => setSpeed((s) => clampSpeed(s - SPEED_STEP))}
+            aria-label="Decrease scroll speed"
+            className="min-w-[24px] min-h-[24px] px-1.5 py-0.5 text-[#CBD5E1] active:bg-[#161D2E] disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer"
+          >
+            −
+          </button>
+          <span
+            aria-live="polite"
+            className="w-10 text-center text-[#60A5FA] font-semibold select-none"
+          >
+            {formatSpeed(speed)}
+          </span>
+          <button
+            type="button"
+            disabled={speed >= MAX_SPEED}
+            onClick={() => setSpeed((s) => clampSpeed(s + SPEED_STEP))}
+            aria-label="Increase scroll speed"
+            className="min-w-[24px] min-h-[24px] px-1.5 py-0.5 text-[#CBD5E1] active:bg-[#161D2E] disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer"
+          >
+            +
+          </button>
+        </div>
+        <canvas
+          ref={canvasRef}
+          onContextMenu={(e) => {
+            if (mode === "play") e.preventDefault();
+          }}
+          onPointerDown={(e) => {
+            if (mode !== "play") return;
+            if (e.pointerType === "mouse" && e.button !== 0) return;
+            e.preventDefault();
+            try {
+              e.currentTarget.setPointerCapture(e.pointerId);
+            } catch {
+              // Pointer capture unavailable on synthetic events
+            }
+            if (e.pointerType === "touch") {
+              try {
+                navigator.vibrate?.(6);
+              } catch {}
+            }
+            const col = mapCanvasClientXToLane(e.clientX);
+            canvasPointersRef.current.set(e.pointerId, col);
+            pressInput(col, `cvs:${e.pointerId}`);
+          }}
+          onPointerUp={(e) => {
+            const col = canvasPointersRef.current.get(e.pointerId);
+            if (col === undefined) return;
+            canvasPointersRef.current.delete(e.pointerId);
+            releaseInput(col, `cvs:${e.pointerId}`);
+          }}
+          onPointerCancel={(e) => {
+            const col = canvasPointersRef.current.get(e.pointerId);
+            if (col === undefined) return;
+            canvasPointersRef.current.delete(e.pointerId);
+            releaseInput(col, `cvs:${e.pointerId}`);
+          }}
+          onLostPointerCapture={(e) => {
+            const col = canvasPointersRef.current.get(e.pointerId);
+            if (col === undefined) return;
+            canvasPointersRef.current.delete(e.pointerId);
+            releaseInput(col, `cvs:${e.pointerId}`);
+          }}
+          className={`w-full block ${mode === "play" ? "h-[252px] sm:h-[290px] sc-touch-pad cursor-pointer" : "h-[290px]"}`}
+          aria-label="4-panel scrolling dance chart studio"
+        />
+
+        {isPlaying && isMuted && mode === "watch" && (
+          <button
+            type="button"
+            onClick={() => applyMuted(false, true)}
+            className="absolute bottom-3 left-3 z-10 px-2.5 py-1 rounded-lg bg-[#090C12]/90 border border-[#3B82F6]/70 text-[#F8FAFC] hover:border-[#38BDF8] text-xs font-semibold shadow-lg cursor-pointer"
+          >
+            🔇 Tap for sound
+          </button>
+        )}
+
+        {!isPlaying && !resultsSummary && (
+          <button
+            type="button"
+            onClick={() => void togglePlayback()}
+            aria-label={
+              mode === "play" && currentTime <= 0.25
+                ? "Start Play Along"
+                : "Resume song"
+            }
+            className="absolute top-[54%] left-1/2 -translate-x-1/2 -translate-y-1/2 z-10 bg-[#0A1122]/95 backdrop-blur-md border border-[#38BDF8]/75 hover:border-[#38BDF8] hover:bg-[#111D38]/95 text-[#F8FAFC] text-xs sm:text-[13px] font-semibold px-4 py-2 rounded-full shadow-[0_8px_28px_rgba(37,99,235,0.28)] inline-flex items-center gap-2 cursor-pointer whitespace-nowrap transition"
+          >
+            <span
+              className="text-[#38BDF8] text-[11px] leading-none"
+              aria-hidden="true"
+            >
+              ▶
+            </span>
+            <span>
+              {mode === "play" && currentTime <= 0.25
+                ? "Start Play Along"
+                : "Paused"}
+            </span>
+            <kbd className="hidden sm:inline-block px-1.5 py-0.5 rounded bg-white/12 border border-white/20 text-[10px] sc-mono text-[#E2E8F0] leading-none">
+              Space
+            </kbd>
+            <span className="sm:hidden text-[#CBD5E1] font-normal">
+              Tap to play
+            </span>
+          </button>
+        )}
+
+        {resultsSummary && mode === "play" && (
+          <ChartResultsOverlay
+            title={title}
+            resultsSummary={resultsSummary}
+            downloading={downloading}
+            onPlayAgain={() => void startFromBeginning()}
+            onDownloadZip={handleDownloadZip}
+          />
+        )}
+      </div>
+
+      {mode === "play" && (
+        <ChartTouchPads
+          padBtnRefs={padBtnRefs}
+          onPressInput={pressInput}
+          onReleaseInput={releaseInput}
+        />
+      )}
+
+      <ChartTransportRail
+        mode={mode}
+        isPlaying={isPlaying}
+        isMuted={isMuted}
+        volume={volume}
+        volumeAdjustable={volumeAdjustable}
+        currentTime={currentTime}
+        totalSec={totalSec}
+        downloading={downloading}
+        hideDesktopExport={hideDesktopExport}
+        onTogglePlayback={() => void togglePlayback()}
+        onSeek={handleSeek}
+        onToggleMute={toggleMute}
+        onVolumeChange={handleVolumeChange}
+        onDownloadZip={handleDownloadZip}
+      />
+    </div>
+  );
+}

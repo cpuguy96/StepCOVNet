@@ -5,6 +5,6 @@
     "jsxImportSource": "react",
     "types": ["node", "@cloudflare/workers-types"]
   },
-  "include": [".astro/types.d.ts", "src/**/*", "desktop/**/*", "functions/**/*", "tests/**/*"],
+  "include": [".astro/types.d.ts", "src/**/*", "desktop/**/*", "worker/**/*", "tests/**/*"],
   "exclude": ["dist", "node_modules"]
 }

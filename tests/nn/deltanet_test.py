@@ -1,0 +1,660 @@
+from __future__ import annotations
+
+import pytest
+import torch
+
+from stepcovnet.nn import deltanet
+from stepcovnet.stage2 import weight_int8
+
+
+def _make_valid_mask(batch: int, seq_len: int, device: torch.device) -> torch.Tensor:
+    """Build a mask with trailing padded steps when ``seq_len > 2``."""
+    mask = torch.ones((batch, seq_len), dtype=torch.bool, device=device)
+    if seq_len > 2:
+        mask[0, -min(3, seq_len - 1) :] = False
+        if batch > 1:
+            mask[1, -1:] = False
+    return mask
+
+
+@pytest.mark.parametrize(
+    ("seq_len", "chunk_size"),
+    [
+        (0, 16),
+        (1, 16),
+        (15, 16),
+        (16, 16),
+        (30, 12),
+        (32, 32),
+        (70, 16),
+        (256, 32),
+        (384, 32),
+    ],
+)
+def test_chunked_wy_deltanet_matches_recurrent_fwd_and_bwd(
+    seq_len: int, chunk_size: int
+) -> None:
+    """Chunked WY scan matches sequential DeltaNet in forward and gradients."""
+    torch.manual_seed(42)
+    b, d_model, n_heads = 2, 32, 4
+    layer = deltanet.ChunkedGatedDeltaNet(
+        d_model=d_model, n_heads=n_heads, chunk_size=chunk_size
+    )
+    x = torch.randn((b, seq_len, d_model), requires_grad=True)
+    x_ref = x.detach().clone().requires_grad_(True)
+    valid_mask = _make_valid_mask(b, seq_len, x.device)
+
+    out_chunk = layer(x, valid_mask=valid_mask, recurrent=False)
+    out_ref = layer(x_ref, valid_mask=valid_mask, recurrent=True)
+
+    assert out_chunk.shape == (b, seq_len, d_model)
+    if seq_len == 0:
+        assert torch.equal(out_chunk, out_ref)
+        return
+
+    fwd_diff = (out_chunk - out_ref).abs().max().item()
+    assert fwd_diff < 1e-4, f"Forward max diff {fwd_diff:.2e} >= 1e-4"
+
+    weights = torch.randn_like(out_chunk)
+    grads_chunk = torch.autograd.grad(
+        (out_chunk * weights).sum(),
+        [x, *layer.parameters()],
+        allow_unused=True,
+    )
+    grads_ref = torch.autograd.grad(
+        (out_ref * weights).sum(),
+        [x_ref, *layer.parameters()],
+        allow_unused=True,
+    )
+    for idx, (gc, gr) in enumerate(zip(grads_chunk, grads_ref, strict=True)):
+        assert (gc is None) == (gr is None), f"Grad None mismatch at {idx}"
+        if gc is not None and gr is not None:
+            grad_diff = (gc - gr).abs().max().item()
+            assert grad_diff < 1e-4, (
+                f"Grad max diff {grad_diff:.2e} >= 1e-4 at tensor {idx}"
+            )
+
+
+def test_recurrent_ref_empty_sequence() -> None:
+    """Pure recurrent reference handles zero-length sequences cleanly."""
+    q = torch.empty((2, 4, 0, 8))
+    k = torch.empty((2, 4, 0, 8))
+    v = torch.empty((2, 4, 0, 8))
+    log_a = torch.empty((2, 4, 0))
+    beta = torch.empty((2, 4, 0))
+    out = deltanet.gated_deltanet_recurrent_ref(q, k, v, log_a, beta)
+    assert out.shape == (2, 4, 0, 8)
+
+
+def test_bidirectional_deltanet_matches_separate_branches_and_fallback() -> None:
+    """Head-packed bidirectional forward matches flipped independent branches."""
+    torch.manual_seed(7)
+    b, seq_len, d_model = 2, 50, 32
+    x = torch.randn((b, seq_len, d_model), requires_grad=True)
+    x_sep = x.detach().clone().requires_grad_(True)
+    mask = _make_valid_mask(b, seq_len, x.device)
+
+    dn_fwd = deltanet.ChunkedGatedDeltaNet(d_model=d_model, n_heads=4, chunk_size=16)
+    dn_bwd = deltanet.ChunkedGatedDeltaNet(d_model=d_model, n_heads=4, chunk_size=16)
+
+    yf_pack, yb_pack = deltanet.bidirectional_gated_deltanet_forward(
+        dn_fwd, dn_bwd, x, valid_mask=mask
+    )
+    yf_sep = dn_fwd(x_sep, valid_mask=mask)
+    yb_sep = torch.flip(
+        dn_bwd(
+            torch.flip(x_sep, dims=[1]),
+            valid_mask=torch.flip(mask, dims=[1]),
+        ),
+        dims=[1],
+    )
+    assert (yf_pack - yf_sep).abs().max().item() < 1e-5
+    assert (yb_pack - yb_sep).abs().max().item() < 1e-5
+
+    loss_pack = (yf_pack + 0.5 * yb_pack).square().sum()
+    loss_sep = (yf_sep + 0.5 * yb_sep).square().sum()
+    gx_pack = torch.autograd.grad(loss_pack, x)[0]
+    gx_sep = torch.autograd.grad(loss_sep, x_sep)[0]
+    assert (gx_pack - gx_sep).abs().max().item() < 1e-5
+
+    # Mismatched chunk_size hits fallback branch cleanly.
+    dn_bwd_alt = deltanet.ChunkedGatedDeltaNet(d_model=d_model, n_heads=4, chunk_size=8)
+    yf_fb, yb_fb = deltanet.bidirectional_gated_deltanet_forward(
+        dn_fwd, dn_bwd_alt, x.detach(), valid_mask=mask
+    )
+    assert yf_fb.shape == (b, seq_len, d_model)
+    assert yb_fb.shape == (b, seq_len, d_model)
+
+    empty = torch.empty((b, 0, d_model))
+    ef, eb = deltanet.bidirectional_gated_deltanet_forward(dn_fwd, dn_bwd, empty)
+    assert ef.shape == (b, 0, d_model)
+    assert eb.shape == (b, 0, d_model)
+
+
+def test_deltanet_padding_invariance() -> None:
+    """Corrupting masked tail beats leaves valid outputs and grads invariant."""
+    torch.manual_seed(11)
+    b, seq_len, d_model = 2, 41, 32
+    valid_mask = torch.ones((b, seq_len), dtype=torch.bool)
+    valid_mask[0, 30:] = False
+    valid_mask[1, 35:] = False
+
+    base_x = torch.randn((b, seq_len, d_model))
+    alt_x = base_x.clone()
+    alt_x[~valid_mask] = 999.0
+
+    dn_fwd = deltanet.ChunkedGatedDeltaNet(d_model=d_model, n_heads=4, chunk_size=16)
+    dn_bwd = deltanet.ChunkedGatedDeltaNet(d_model=d_model, n_heads=4, chunk_size=16)
+
+    x1 = base_x.clone().requires_grad_(True)
+    x2 = alt_x.clone().requires_grad_(True)
+    y1_f, y1_b = deltanet.bidirectional_gated_deltanet_forward(
+        dn_fwd, dn_bwd, x1, valid_mask=valid_mask
+    )
+    y2_f, y2_b = deltanet.bidirectional_gated_deltanet_forward(
+        dn_fwd, dn_bwd, x2, valid_mask=valid_mask
+    )
+
+    assert torch.allclose(y1_f[valid_mask], y2_f[valid_mask], atol=1e-6)
+    assert torch.allclose(y1_b[valid_mask], y2_b[valid_mask], atol=1e-6)
+
+    w = torch.randn_like(y1_f) * valid_mask.unsqueeze(-1)
+    g1 = torch.autograd.grad(((y1_f + y1_b) * w).sum(), x1)[0]
+    g2 = torch.autograd.grad(((y2_f + y2_b) * w).sum(), x2)[0]
+    assert torch.allclose(g1[valid_mask], g2[valid_mask], atol=1e-6)
+
+
+def test_deltanet_zero_grounding_exact() -> None:
+    """Zero inputs yield exact 0.0 outputs even with trained non-zero weights."""
+    torch.manual_seed(99)
+    dn_fwd = deltanet.ChunkedGatedDeltaNet(d_model=32, n_heads=4, chunk_size=16)
+    dn_bwd = deltanet.ChunkedGatedDeltaNet(d_model=32, n_heads=4, chunk_size=16)
+    with torch.no_grad():
+        for p in list(dn_fwd.parameters()) + list(dn_bwd.parameters()):
+            p.copy_(torch.randn_like(p) * 0.5 + 0.3)
+
+    zeros = torch.zeros((2, 48, 32))
+    out_uni = dn_fwd(zeros)
+    out_f, out_b = deltanet.bidirectional_gated_deltanet_forward(dn_fwd, dn_bwd, zeros)
+    assert float(out_uni.abs().max().item()) == 0.0
+    assert float(out_f.abs().max().item()) == 0.0
+    assert float(out_b.abs().max().item()) == 0.0
+
+
+def test_deltanet_bf16_autocast_stability() -> None:
+    """Running under bf16 autocast keeps fp32 WY scan stable and accurate."""
+    torch.manual_seed(23)
+    layer = deltanet.ChunkedGatedDeltaNet(d_model=32, n_heads=4, chunk_size=16)
+    x = torch.randn((2, 72, 32), requires_grad=True)
+    valid_mask = _make_valid_mask(2, 72, x.device)
+
+    ref_fp32 = layer(x.detach(), valid_mask=valid_mask, recurrent=True)
+    with torch.amp.autocast("cpu", dtype=torch.bfloat16):
+        out_bf16 = layer(x, valid_mask=valid_mask, recurrent=False)
+        loss = out_bf16.square().sum()
+    loss.backward()
+
+    assert torch.isfinite(out_bf16).all()
+    assert (out_bf16.float() - ref_fp32).abs().max().item() < 2e-2
+    assert x.grad is not None and torch.isfinite(x.grad).all()
+
+
+def test_deltanet_torch_compile_fullgraph() -> None:
+    """Both unidirectional and bidirectional paths compile with fullgraph=True."""
+    torch.manual_seed(31)
+    dn_fwd = deltanet.ChunkedGatedDeltaNet(d_model=32, n_heads=4, chunk_size=16)
+    dn_bwd = deltanet.ChunkedGatedDeltaNet(d_model=32, n_heads=4, chunk_size=16)
+
+    x = torch.randn((2, 48, 32), requires_grad=True)
+    mask = _make_valid_mask(2, 48, x.device)
+
+    compiled_uni = torch.compile(dn_fwd, backend="eager", fullgraph=True)
+    out_uni = compiled_uni(x, valid_mask=mask)
+    out_uni.sum().backward()
+    assert x.grad is not None and torch.isfinite(x.grad).all()
+
+    x2 = torch.randn((2, 48, 32), requires_grad=True)
+    compiled_bi = torch.compile(
+        lambda inp, vm: deltanet.bidirectional_gated_deltanet_forward(
+            dn_fwd, dn_bwd, inp, valid_mask=vm
+        ),
+        backend="eager",
+        fullgraph=True,
+    )
+    yf, yb = compiled_bi(x2, mask)
+    (yf + yb).sum().backward()
+    assert x2.grad is not None and torch.isfinite(x2.grad).all()
+
+
+def test_block_unitriangular_inv_adversarial_aligned_keys() -> None:
+    """Block inversion avoids A^16 cancellation at C=32/64 under aligned keys."""
+    for c in (12, 16, 32, 64):
+        k = torch.zeros((1, 1, 1, c, 32))
+        k[..., 0] = torch.tensor([(-1.0) ** i for i in range(c)])
+        kk = torch.matmul(k, k.transpose(-1, -2))
+        mask = torch.tril(torch.ones((c, c), dtype=torch.bool), diagonal=-1)
+        mat_a = torch.where(mask, 0.99 * kk, 0.0)
+        inv_t = deltanet._block_unitriangular_inv(mat_a)
+        res = (
+            (torch.matmul(inv_t, torch.eye(c) + mat_a) - torch.eye(c))
+            .abs()
+            .max()
+            .item()
+        )
+        assert res < 1e-5, f"c={c} residual {res:.2e} >= 1e-5"
+
+    # Full chunk_size=32 forward + backward parity on adversarial alternating keys.
+    b, h, seq_len, d_h = 1, 2, 96, 16
+    q = torch.randn((b, h, seq_len, d_h), requires_grad=True)
+    k_base = torch.zeros((b, h, seq_len, d_h))
+    k_base[..., 0] = torch.tensor([(-1.0) ** i for i in range(seq_len)])
+    k_base = k_base + 0.05 * torch.randn((b, h, seq_len, d_h))
+    k = (k_base / k_base.norm(dim=-1, keepdim=True)).detach().requires_grad_(True)
+    v = torch.randn((b, h, seq_len, d_h), requires_grad=True)
+    log_a = torch.full((b, h, seq_len), -0.005, requires_grad=True)
+    beta = torch.full((b, h, seq_len), 0.99, requires_grad=True)
+
+    out_wy = deltanet._chunked_wy_deltanet_scan(q, k, v, log_a, beta, chunk_size=32)
+    q_r = q.detach().clone().requires_grad_(True)
+    k_r = k.detach().clone().requires_grad_(True)
+    v_r = v.detach().clone().requires_grad_(True)
+    la_r = log_a.detach().clone().requires_grad_(True)
+    b_r = beta.detach().clone().requires_grad_(True)
+    out_ref = deltanet.gated_deltanet_recurrent_ref(q_r, k_r, v_r, la_r, b_r)
+    assert (out_wy - out_ref).abs().max().item() < 1e-4
+
+    w = torch.randn_like(out_wy)
+    g_wy = torch.autograd.grad((out_wy * w).sum(), [q, k, v, log_a, beta])
+    g_ref = torch.autograd.grad((out_ref * w).sum(), [q_r, k_r, v_r, la_r, b_r])
+    for gw, gr in zip(g_wy, g_ref, strict=True):
+        assert torch.isfinite(gw).all()
+        assert (gw - gr).abs().max().item() < 1e-3
+
+
+def test_deltanet_25_step_adamw_bf16_l1024_stability() -> None:
+    """25 AdamW steps at L=1024, chunk_size=32, lr=5e-4 in bf16 stay finite."""
+    torch.manual_seed(101)
+    dn_fwd = deltanet.ChunkedGatedDeltaNet(d_model=64, n_heads=4, chunk_size=32)
+    dn_bwd = deltanet.ChunkedGatedDeltaNet(d_model=64, n_heads=4, chunk_size=32)
+    opt = torch.optim.AdamW(
+        list(dn_fwd.parameters()) + list(dn_bwd.parameters()), lr=5e-4
+    )
+    for step in range(25):
+        opt.zero_grad()
+        x = torch.randn((2, 1024, 64))
+        vm = torch.ones((2, 1024), dtype=torch.bool)
+        vm[0, 777:] = False
+        x[0, 777:] = 0.0
+        if step % 5 == 0:
+            x[1, :64] = 0.0
+        with torch.amp.autocast("cpu", dtype=torch.bfloat16):
+            yf, yb = deltanet.bidirectional_gated_deltanet_forward(
+                dn_fwd, dn_bwd, x, valid_mask=vm
+            )
+            loss = (0.5 * (yf + yb) - 0.1).square().mean()
+        assert torch.isfinite(loss)
+        loss.backward()
+        for p in list(dn_fwd.parameters()) + list(dn_bwd.parameters()):
+            if p.grad is not None:
+                assert torch.isfinite(p.grad).all()
+        torch.nn.utils.clip_grad_norm_(
+            list(dn_fwd.parameters()) + list(dn_bwd.parameters()), 1.0
+        )
+        opt.step()
+
+    zeros = torch.zeros((1, 64, 64))
+    zf, zb = deltanet.bidirectional_gated_deltanet_forward(dn_fwd, dn_bwd, zeros)
+    assert float(zf.abs().max().item()) == 0.0
+    assert float(zb.abs().max().item()) == 0.0
+
+
+@pytest.mark.parametrize("seq_len", [1, 16, 37])
+def test_deltanet_forward_step_matches_full_and_static_in_place(seq_len: int) -> None:
+    """O(1) forward_step matches full forward (<= 1e-4) with zero-alloc static copy."""
+    torch.manual_seed(55)
+    b, d_model, n_heads, chunk_size = 2, 32, 4, 16
+    layer = deltanet.ChunkedGatedDeltaNet(
+        d_model=d_model, n_heads=n_heads, chunk_size=chunk_size, dropout=0.1
+    ).eval()
+    x = torch.randn((b, seq_len, d_model))
+
+    with torch.no_grad():
+        y_full = layer(x, recurrent=False)
+        y_rec = layer(x, recurrent=True)
+
+        # Static dict state (in-place buffer update for CUDAGraph compatibility).
+        stat_state = layer.init_static_state(b, x.device, x.dtype)
+        assert set(stat_state.keys()) == {"state"}
+        buf = stat_state["state"]
+        assert tuple(buf.shape) == (b, n_heads, d_model // n_heads, d_model // n_heads)
+        assert buf.dtype == torch.float32
+        buf_ptr = buf.data_ptr()
+
+        stat_steps: list[torch.Tensor] = []
+        dyn_state: torch.Tensor | dict[str, torch.Tensor] | None = None
+        dyn_steps: list[torch.Tensor] = []
+        for t in range(seq_len):
+            y_stat_t, ret_state = layer.forward_step(x[:, t : t + 1, :], stat_state)
+            assert ret_state is stat_state
+            assert stat_state["state"].data_ptr() == buf_ptr
+            stat_steps.append(y_stat_t)
+
+            y_dyn_t, dyn_state = layer.forward_step(x[:, t : t + 1, :], dyn_state)
+            assert isinstance(dyn_state, torch.Tensor)
+            dyn_steps.append(y_dyn_t)
+
+        y_stat = torch.cat(stat_steps, dim=1)
+        y_dyn = torch.cat(dyn_steps, dim=1)
+
+    assert (y_stat - y_full).abs().max().item() <= 1e-4
+    assert (y_stat - y_rec).abs().max().item() <= 1e-6
+    assert (y_dyn - y_stat).abs().max().item() == 0.0
+
+    # Zero inputs preserve exact zero-grounding across forward_step.
+    zero_state = layer.init_static_state(1, x.device, x.dtype)
+    with torch.no_grad():
+        y_zero, _ = layer.forward_step(torch.zeros((1, 1, d_model)), zero_state)
+    assert float(y_zero.abs().max().item()) == 0.0
+
+
+def test_deltanet_fused_qkv_state_dict_compat_and_eval_mutation_safety() -> None:
+    """Fused QKV keeps legacy state_dict keys and stays fresh across eval updates."""
+    torch.manual_seed(77)
+    layer = deltanet.ChunkedGatedDeltaNet(d_model=32, n_heads=4, chunk_size=16)
+    expected_keys = {
+        "q_proj.weight",
+        "k_proj.weight",
+        "v_proj.weight",
+        "a_proj.weight",
+        "a_proj.bias",
+        "b_proj.weight",
+        "b_proj.bias",
+        "out_gate.weight",
+        "group_norm.scale",
+        "out_proj.weight",
+    }
+    assert set(layer.state_dict().keys()) == expected_keys
+
+    x = torch.randn((2, 32, 32))
+    layer.eval()
+    sd_a = {k: v.clone() for k, v in layer.state_dict().items()}
+    sd_b = {k: v.clone() for k, v in layer.state_dict().items()}
+    sd_b["q_proj.weight"] = sd_b["q_proj.weight"] + 0.5
+
+    layer.load_state_dict(sd_a, assign=True)
+    with torch.no_grad():
+        y_a = layer(x)
+
+    layer.load_state_dict(sd_b, assign=True)
+    with torch.no_grad():
+        y_b = layer(x)
+    assert (y_b - y_a).abs().max().item() > 1e-2
+
+    # In-place .data mutation in eval() must not serve stale fused weights.
+    with torch.no_grad():
+        layer.q_proj.weight.data.copy_(sd_a["q_proj.weight"])
+        y_reverted = layer(x)
+    assert torch.allclose(y_reverted, y_a, atol=1e-6)
+
+
+def test_deltanet_weight_int8_packing_compat() -> None:
+    """ChunkedGatedDeltaNet runs cleanly after pack_selection_weight_int8."""
+    torch.manual_seed(79)
+    layer = deltanet.ChunkedGatedDeltaNet(d_model=32, n_heads=4, chunk_size=16).eval()
+    x = torch.randn((2, 32, 32))
+    with torch.no_grad():
+        y_fp = layer(x)
+
+    packed_count = weight_int8.pack_selection_weight_int8(
+        layer, enabled=True, include_attention=True, min_numel=1
+    )
+    assert packed_count >= 3
+    assert isinstance(layer.q_proj, weight_int8.WeightInt8Linear)
+    with torch.no_grad():
+        y_int8 = layer(x)
+        y_step, _ = layer.forward_step(x[:, :1, :])
+    assert torch.isfinite(y_int8).all()
+    assert torch.isfinite(y_step).all()
+    assert (y_int8 - y_fp).abs().max().item() < 5e-2
+
+    weight_int8.pack_selection_weight_int8(
+        layer, enabled=False, include_attention=True, min_numel=1
+    )
+    assert isinstance(layer.q_proj, torch.nn.Linear)
+    with torch.no_grad():
+        y_restored = layer(x)
+    assert torch.allclose(y_restored, y_fp, atol=1e-6)
+
+
+def test_deltanet_scan_bf16_and_xla_fallback_parity() -> None:
+    """Scan matches recurrent ref in fp32 (<1e-4) and bf16 (<5e-3) + XLA path."""
+    torch.manual_seed(88)
+    b, h, seq_len, d_h = 2, 2, 128, 16
+    q = torch.randn((b, h, seq_len, d_h), requires_grad=True)
+    k_raw = torch.randn((b, h, seq_len, d_h))
+    k = (k_raw / k_raw.norm(dim=-1, keepdim=True)).detach().requires_grad_(True)
+    v = (torch.randn((b, h, seq_len, d_h)) * 0.1).detach().requires_grad_(True)
+    log_a = torch.full((b, h, seq_len), -0.08, requires_grad=True)
+    beta = torch.full((b, h, seq_len), 0.6, requires_grad=True)
+
+    out_ref = deltanet.gated_deltanet_recurrent_ref(q, k, v, log_a, beta)
+    out_fp32 = deltanet._chunked_wy_deltanet_scan(q, k, v, log_a, beta, chunk_size=32)
+    assert (out_fp32 - out_ref).abs().max().item() < 1e-4
+
+    with torch.amp.autocast("cpu", dtype=torch.bfloat16):
+        out_bf16 = deltanet._chunked_wy_deltanet_scan(
+            q, k, v, log_a, beta, chunk_size=32
+        )
+    assert (out_bf16 - out_ref).abs().max().item() < 5e-3
+
+    w = torch.randn_like(out_ref) / (out_ref.numel() ** 0.5)
+    g_bf16 = torch.autograd.grad((out_bf16 * w).sum(), [q, k, v, log_a, beta])
+    g_ref = torch.autograd.grad((out_ref * w).sum(), [q, k, v, log_a, beta])
+    for gb, gr in zip(g_bf16, g_ref, strict=True):
+        assert torch.isfinite(gb).all()
+        assert (gb - gr).abs().max().item() < 5e-3
+
+    # Check _resolve_tc_dtype directly across autocast and tensor dtypes.
+    assert deltanet._resolve_tc_dtype(q, v) == ("cpu", torch.float32)
+    with torch.amp.autocast("cpu", dtype=torch.bfloat16):
+        assert deltanet._resolve_tc_dtype(q, v) == ("cpu", torch.bfloat16)
+    assert deltanet._resolve_tc_dtype(q, v.to(torch.float16)) == ("cpu", torch.float16)
+    assert deltanet._resolve_tc_dtype(q.to(torch.bfloat16), v) == (
+        "cpu",
+        torch.bfloat16,
+    )
+
+    # Verify XLA fallback path (_block_unitriangular_inv) matches solve_triangular.
+    orig_resolve = deltanet._resolve_tc_dtype
+    try:
+        deltanet._resolve_tc_dtype = lambda _q, _v: ("xla", torch.bfloat16)
+        out_xla = deltanet._chunked_wy_deltanet_scan(
+            q.detach(),
+            k.detach(),
+            v.detach(),
+            log_a.detach(),
+            beta.detach(),
+            chunk_size=32,
+        )
+    finally:
+        deltanet._resolve_tc_dtype = orig_resolve
+    assert (out_xla - out_bf16.detach()).abs().max().item() < 1e-4
+
+
+def test_deltanet_fla_capability_gate_and_fallback(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify fla-core dispatch gates on CUDA + >=80 KiB shared mem and falls back cleanly."""
+    q = torch.randn((2, 4, 16, 32))
+    k = torch.randn((2, 4, 16, 32))
+    v = torch.randn((2, 4, 16, 32))
+    la = -torch.rand((2, 4, 16))
+    be = torch.rand((2, 4, 16))
+
+    # CPU always stays on pure-PyTorch WY scan.
+    assert deltanet._supports_fla_deltanet(q, v)[0] is False
+
+    # Simulate CUDA + bf16 with fake fla module across <80 KiB vs >=80 KiB GPUs.
+    calls: list[tuple[tuple[int, ...], float | None]] = []
+
+    class _FakeFlaMod:
+        @staticmethod
+        def chunk_gated_delta_rule(
+            qt: torch.Tensor,
+            kt: torch.Tensor,
+            vt: torch.Tensor,
+            *,
+            g: torch.Tensor,
+            beta: torch.Tensor,
+            scale: float | None = None,
+        ) -> tuple[torch.Tensor, None]:
+            del kt, vt, g, beta
+            calls.append((tuple(qt.shape), scale))
+            return qt.float() * 2.0, None
+
+    monkeypatch.setattr(deltanet, "_fla_gated_delta_rule", _FakeFlaMod)
+    monkeypatch.setattr(deltanet, "_FLA_RUNTIME_DISABLED", False)
+    monkeypatch.setattr(
+        deltanet, "_resolve_tc_dtype", lambda _q, _v: ("cuda", torch.bfloat16)
+    )
+    monkeypatch.setattr(deltanet, "_cuda_shared_memory_per_block", lambda _d: 65536)
+    assert deltanet._supports_fla_deltanet(q, v)[0] is False
+
+    monkeypatch.setattr(deltanet, "_cuda_shared_memory_per_block", lambda _d: 101376)
+    assert deltanet._supports_fla_deltanet(q, v) == (True, torch.bfloat16)
+
+    monkeypatch.setenv("STEPCOVNET_DISABLE_FLA_DELTANET", "1")
+    assert deltanet._supports_fla_deltanet(q, v)[0] is False
+    monkeypatch.delenv("STEPCOVNET_DISABLE_FLA_DELTANET")
+
+    layer = deltanet.ChunkedGatedDeltaNet(d_model=128, n_heads=4, chunk_size=16)
+    out_fla = layer._run_scan(
+        q,
+        k,
+        v,
+        la,
+        be,
+        chunk_size=16,
+        strict_tril_mask=layer._strict_tril_mask,
+        causal_tril_mask=layer._causal_tril_mask,
+        eye_c=layer._eye_c,
+        eye_dh=layer._eye_dh,
+    )
+    assert calls == [((2, 16, 4, 32), 1.0)]
+    assert out_fla.dtype == torch.float32
+    torch.testing.assert_close(out_fla, q.to(torch.bfloat16).float() * 2.0)
+
+    # RuntimeError inside fla permanently falls back to WY without crashing.
+    class _BrokenFlaMod:
+        @staticmethod
+        def chunk_gated_delta_rule(
+            *_a: object, **_kw: object
+        ) -> tuple[torch.Tensor, None]:
+            raise RuntimeError("simulated shared memory error")
+
+    monkeypatch.setattr(deltanet, "_fla_gated_delta_rule", _BrokenFlaMod)
+    out_fb = layer._run_scan(
+        q,
+        k,
+        v,
+        la,
+        be,
+        chunk_size=16,
+        strict_tril_mask=layer._strict_tril_mask,
+        causal_tril_mask=layer._causal_tril_mask,
+        eye_c=layer._eye_c,
+        eye_dh=layer._eye_dh,
+    )
+    assert deltanet._FLA_RUNTIME_DISABLED is True
+    assert out_fb.shape == q.shape
+    assert torch.isfinite(out_fb).all()
+
+
+def test_deltanet_optional_fla_import_guard_and_edge_paths(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Exercise optional fla ImportError, CUDA shmem cache, compiled hooks, and edges."""
+    import builtins
+    import importlib.util
+    import types
+
+    # 1. Optional `fla` ImportError branch via scoped builtins.__import__ guard.
+
+    orig_import = builtins.__import__
+
+    def _no_fla_import(name: str, *args: object, **kwargs: object) -> object:
+        if name == "fla" or name.startswith("fla."):
+            raise ImportError("simulated missing fla")
+        return orig_import(name, *args, **kwargs)  # type: ignore[arg-type]
+
+    tmp_name = "_stepcovnet_deltanet_no_fla_probe"
+    builtins.__import__ = _no_fla_import  # type: ignore[assignment]
+    try:
+        spec = importlib.util.spec_from_file_location(tmp_name, deltanet.__file__)
+        assert spec is not None and spec.loader is not None
+        probe_mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(probe_mod)
+        assert probe_mod._fla_gated_delta_rule is None
+    finally:
+        builtins.__import__ = orig_import
+
+    # 2. _cuda_shared_memory_per_block cache miss, hit, and exception fallback.
+    orig_shmem_cache = deltanet._CUDA_SHARED_MEM_CACHE
+    deltanet._CUDA_SHARED_MEM_CACHE = {}
+    try:
+        fake_props = types.SimpleNamespace(shared_memory_per_block_optin=98304)
+        monkeypatch.setattr(
+            torch.cuda, "get_device_properties", lambda _idx: fake_props
+        )
+        dev0 = torch.device("cuda", 0)
+        assert deltanet._cuda_shared_memory_per_block(dev0) == 98304
+        assert deltanet._cuda_shared_memory_per_block(dev0) == 98304
+
+        def _boom(_idx: int) -> object:
+            raise RuntimeError("no cuda")
+
+        monkeypatch.setattr(torch.cuda, "get_device_properties", _boom)
+        assert deltanet._cuda_shared_memory_per_block(torch.device("cuda", 1)) == 0
+    finally:
+        deltanet._CUDA_SHARED_MEM_CACHE = orig_shmem_cache
+
+    # 3. _resolve_tc_dtype under fp32 autocast falls through to input dtype check.
+    q_f32 = torch.randn(1, 2, 4, 8, dtype=torch.float32)
+    monkeypatch.setattr(torch, "is_autocast_enabled", lambda _dev=None: True)
+    monkeypatch.setattr(torch, "get_autocast_dtype", lambda _dev=None: torch.float32)
+    assert deltanet._resolve_tc_dtype(q_f32, q_f32) == ("cpu", torch.float32)
+    monkeypatch.undo()
+
+    # 4. _block_unitriangular_inv c <= 1 and _chunked_wy_deltanet_scan seq_len == 0.
+    eye1 = deltanet._block_unitriangular_inv(torch.zeros(1, 1, 1))
+    assert torch.equal(eye1, torch.ones(1, 1, 1))
+    empty_out = deltanet._chunked_wy_deltanet_scan(
+        torch.empty(1, 2, 0, 4),
+        torch.empty(1, 2, 0, 4),
+        torch.empty(1, 2, 0, 4),
+        torch.empty(1, 2, 0),
+        torch.empty(1, 2, 0),
+        chunk_size=4,
+    )
+    assert empty_out.shape == (1, 2, 0, 4)
+
+    # 5. Constructor divisibility validation.
+    with pytest.raises(ValueError, match="divisible by n_heads"):
+        deltanet.ChunkedGatedDeltaNet(d_model=10, n_heads=4)
+
+    # 6. Compiled prep / finish_output / scan dispatch branches.
+    layer = deltanet.ChunkedGatedDeltaNet(d_model=16, n_heads=2, chunk_size=4)
+    orig_disabled = deltanet._FLA_RUNTIME_DISABLED
+    deltanet._FLA_RUNTIME_DISABLED = True
+    layer._compiled_prep = layer._prep_impl
+    layer._compiled_finish_output = layer._finish_output_impl
+    layer._compiled_scan = deltanet._chunked_wy_deltanet_scan
+    try:
+        x_c = torch.randn(2, 6, 16)
+        out_c = layer(x_c, valid_mask=torch.ones(2, 6, dtype=torch.bool))
+        assert out_c.shape == (2, 6, 16)
+    finally:
+        deltanet._FLA_RUNTIME_DISABLED = orig_disabled
+        layer._compiled_prep = None
+        layer._compiled_finish_output = None
+        layer._compiled_scan = None

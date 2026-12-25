@@ -14,7 +14,7 @@ import torch
 from stepcovnet.stage2 import config, constants, models
 from stepcovnet.stage2 import eval as selection_eval
 from stepcovnet.stage2.models.families import gla as gla_model
-from tools import audit_train_log_perf
+from tools.ci import audit_train_log_perf
 
 
 def _build_small_ddcl_cfg() -> config.SelectionExperimentConfig:

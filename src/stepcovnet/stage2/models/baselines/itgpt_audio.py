@@ -6,7 +6,7 @@ import torch
 from torch import nn
 from torch.nn import functional as nn_func
 
-from stepcovnet.stage1.models.baselines import transformer as itgpt_tx
+from stepcovnet.nn import transformer as itgpt_tx
 from stepcovnet.stage2 import constants
 from stepcovnet.stage2.models import common
 

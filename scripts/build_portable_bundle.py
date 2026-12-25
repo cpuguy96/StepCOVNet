@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""CLI launcher for ``tools.build_portable_bundle``."""
+"""CLI launcher for ``tools.release.build_portable_bundle``."""
 
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ for _entry in (str(_REPO_ROOT / "src"), str(_REPO_ROOT)):
     if _entry not in sys.path:
         sys.path.insert(0, _entry)
 
-from tools import build_portable_bundle  # noqa: E402
+from tools.release import build_portable_bundle
 
 if __name__ == "__main__":
     raise SystemExit(build_portable_bundle.main())

@@ -66,6 +66,7 @@ STEMS48_44K_IMPULSE_CHANNEL_INDICES: tuple[int, ...] = _IMPULSE_CHANNEL_INDICES 
     for ch in (1, 2)
 )
 
+_HDEMUCS_LOCK = threading.Lock()
 _HDEMUCS_CACHE: dict[str, torch.nn.Module] = {}
 _TORCHAUDIO_MAX_RESAMPLE_RATIO = 512
 _HDEMUCS_VRAM_HEADROOM_BYTES = 1536 * 1024 * 1024
@@ -101,7 +102,8 @@ def _resample_tensor(wav_t: torch.Tensor, orig_sr: int, target_sr: int) -> torch
 def _load_hdemucs(device: torch.device) -> torch.nn.Module:
     """Return cached ``HDEMUCS_HIGH_MUSDB_PLUS`` model on ``device``."""
     key = str(device)
-    model = _HDEMUCS_CACHE.get(key)
+    with _HDEMUCS_LOCK:
+        model = _HDEMUCS_CACHE.get(key)
     if model is None:
         ta = _optional_torchaudio()
         if ta is None:
@@ -113,7 +115,8 @@ def _load_hdemucs(device: torch.device) -> torch.nn.Module:
         model = bundle.get_model().to(device=device).eval()
         for param in model.parameters():
             param.requires_grad_(False)
-        _HDEMUCS_CACHE[key] = model
+        with _HDEMUCS_LOCK:
+            _HDEMUCS_CACHE[key] = model
     else:
         model = model.to(device=device)
     return model
@@ -502,8 +505,9 @@ def clear_stems_separation_cache() -> None:
 
 def release_hdemucs_cache() -> int:
     """Clear cached HDemucs stem-separation models and waveform separation cache."""
-    cleared = len(_HDEMUCS_CACHE)
-    _HDEMUCS_CACHE.clear()
+    with _HDEMUCS_LOCK:
+        cleared = len(_HDEMUCS_CACHE)
+        _HDEMUCS_CACHE.clear()
     clear_stems_separation_cache()
     return cleared
 

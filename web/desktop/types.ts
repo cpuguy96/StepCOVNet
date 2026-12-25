@@ -1,4 +1,4 @@
-import type { DifficultyName } from "../src/components/SmParser";
+import type { DifficultyName } from "../src/components/chart/SmParser";
 
 export type ActiveView = "studio" | "queue" | "models";
 

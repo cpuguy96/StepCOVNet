@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""CLI launcher for ``tools.check_github_ci``."""
+"""CLI launcher for ``tools.ci.check_github_ci``."""
 
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ for _entry in (str(_REPO_ROOT / "src"), str(_REPO_ROOT)):
     if _entry not in sys.path:
         sys.path.insert(0, _entry)
 
-from tools import check_github_ci  # noqa: E402
+from tools.ci import check_github_ci  # noqa: E402
 
 if __name__ == "__main__":
     raise SystemExit(check_github_ci.main())

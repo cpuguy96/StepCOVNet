@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import worker, { type WorkerEnv } from "../src/worker";
+import worker, { type WorkerEnv } from "../worker/index";
 
 function makeExecCtx(): ExecutionContext {
   return {
@@ -41,7 +41,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-describe("Cloudflare Worker entrypoint (src/worker.ts)", () => {
+describe("Cloudflare Worker entrypoint (worker/index.ts)", () => {
   it("routes GET/HEAD /api/download/:platform (incl. trailing slash & case) and guards methods", async () => {
     const exeBytes = new Uint8Array([0x4d, 0x5a, 0x90, 0x00]);
     vi.stubGlobal(

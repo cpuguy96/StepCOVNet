@@ -15,12 +15,14 @@ from stepcovnet import (
     generator,
 )
 from stepcovnet.dataset_prep import simfile_parser
+from stepcovnet.desktop import ui_app as generate_ui_script
 from stepcovnet.generator import cli as generate_script
-from stepcovnet.generator import ui_app as generate_ui_script
 from stepcovnet.stage1 import inference as stage1_inference
 from stepcovnet.stage1.inference import ensemble
 from stepcovnet.stage1.models.baselines import itgpt as itgpt_models
-from tests._beat_tracking_test_helpers import _tiny_selection_arrow_wrapper
+from tests.beat_tracking._beat_tracking_test_helpers import (
+    _tiny_selection_arrow_wrapper,
+)
 
 
 class ItgptRawAudioPresetTest(unittest.TestCase):

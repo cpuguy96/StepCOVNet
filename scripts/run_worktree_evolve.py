@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""CLI launcher for ``tools.worktree_evolve``."""
+"""CLI launcher for ``tools.campaign.worktree_evolve``."""
 
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ for _entry in (str(_REPO_ROOT / "src"), str(_REPO_ROOT)):
     if _entry not in sys.path:
         sys.path.insert(0, _entry)
 
-from tools import worktree_evolve  # noqa: E402
+from tools.campaign import worktree_evolve  # noqa: E402
 
 if __name__ == "__main__":
     raise SystemExit(worktree_evolve.main())

@@ -1163,8 +1163,8 @@ class RunnerTest(unittest.TestCase):
         import types as py_types
 
         from stepcovnet.core import multiscale_logmel as ddc_features
-        from stepcovnet.e2e_eval import phase2_loop
         from stepcovnet.e2e_eval import watchdog as watchdog_mod
+        from stepcovnet.e2e_eval.sweeps import phase2_loop
         from stepcovnet.stage2 import constants as s2_const
 
         grid = beat_tracking.BeatGrid(

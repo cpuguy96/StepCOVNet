@@ -13,7 +13,7 @@ from typing import Any
 
 import numpy as np
 
-from stepcovnet.e2e_eval import ood_firewall
+from stepcovnet.core import ood_firewall
 from stepcovnet.stage2 import config, constants
 
 TEACHER_KD_FORMAT = "stepcovnet_teacher_kd_v1"

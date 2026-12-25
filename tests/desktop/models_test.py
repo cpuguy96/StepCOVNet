@@ -1,0 +1,815 @@
+import errno
+import hashlib
+import json
+import os
+import pathlib
+import tempfile
+import threading
+import unittest
+from unittest import mock
+
+import torch
+
+from stepcovnet.desktop import models as desktop_models
+from stepcovnet.generator import presets
+
+
+class _BadResolvePath(pathlib.Path):
+    def resolve(self, strict: bool = False) -> pathlib.Path:
+        raise OSError("unresolvable path")
+
+
+def _write_preset(
+    presets_dir: pathlib.Path,
+    name: str,
+    s1_rel: str,
+    s1_sha: str,
+    s2_rel: str,
+    s2_sha: str,
+    *,
+    extra_s2_models: list[dict[str, object]] | None = None,
+    meta_stacker_path: str | None = None,
+    meta_stacker_sha256: str = "",
+    kind_planner_path: str | None = None,
+    kind_planner_sha256: str = "",
+) -> None:
+    presets_dir.mkdir(parents=True, exist_ok=True)
+    s2_models: list[dict[str, object]] = [
+        {"path": s2_rel, "weight": 1.0, "sha256": s2_sha}
+    ]
+    if extra_s2_models:
+        s2_models.extend(extra_s2_models)
+    stage2: dict[str, object] = {"models": s2_models}
+    if meta_stacker_path:
+        stage2["meta_stacker_path"] = meta_stacker_path
+        stage2["meta_stacker_sha256"] = meta_stacker_sha256
+    if kind_planner_path:
+        stage2["decoding"] = {"selection_kind_planner_path": kind_planner_path}
+        stage2["kind_planner_sha256"] = kind_planner_sha256
+    payload = {
+        "schema_version": 1,
+        "name": name,
+        "version": "v1",
+        "description": "Test preset",
+        "stage1": {"models": [{"path": s1_rel, "weight": 1.0, "sha256": s1_sha}]},
+        "stage2": stage2,
+    }
+    (presets_dir / f"{name}.json").write_text(json.dumps(payload), encoding="utf-8")
+
+
+class ModelSessionCacheTest(unittest.TestCase):
+    def test_cache_hit_miss_replace_and_unload(self) -> None:
+        cache = desktop_models.ModelSessionCache()
+        self.assertIsNone(cache.warm_preset)
+        self.assertIsNone(cache.device)
+        self.assertIsNone(cache.get("fast", "cpu"))
+        self.assertFalse(cache.status()["loaded"])
+
+        cache.put("fast", "cpu", "onset_m", "arrow_m", {"threshold": 0.4})
+        self.assertEqual(cache.warm_preset, "fast")
+        self.assertEqual(cache.device, "cpu")
+        hit = cache.get("fast", "cpu")
+        self.assertEqual(hit, ("onset_m", "arrow_m", {"threshold": 0.4}))
+        self.assertIsNone(cache.get("fast", "cuda"))
+        self.assertTrue(cache.status()["loaded"])
+
+        with (
+            mock.patch.object(
+                torch.cuda, "is_available", return_value=True, autospec=True
+            ),
+            mock.patch.object(
+                torch.cuda,
+                "memory_allocated",
+                return_value=10 * 1024 * 1024,
+                autospec=True,
+            ),
+            mock.patch.object(torch.cuda, "empty_cache", autospec=True) as m_empty,
+            mock.patch.object(
+                desktop_models.ssl_cache,
+                "clear_ssl_model_cache",
+                return_value=0,
+                autospec=True,
+            ) as m_clear_ssl,
+            mock.patch.object(
+                desktop_models.stems48,
+                "release_hdemucs_cache",
+                return_value=0,
+                autospec=True,
+            ) as m_clear_demucs,
+        ):
+            status = cache.status()
+            self.assertEqual(status["vram_mb"], 10.0)
+            cache.unload()
+            m_clear_ssl.assert_called_once_with(intentional=True)
+            m_clear_demucs.assert_called_once_with()
+            m_empty.assert_called_once()
+
+        with (
+            mock.patch.object(
+                desktop_models.ssl_cache,
+                "offload_ssl_models_to_cpu",
+                return_value=True,
+                autospec=True,
+            ) as m_offload,
+            mock.patch.object(
+                desktop_models.stems48,
+                "clear_stems_separation_cache",
+                autospec=True,
+            ) as m_clear_sep,
+        ):
+            desktop_models.release_aux_feature_models(evict=False)
+            m_offload.assert_called_once_with()
+            m_clear_sep.assert_called_once_with()
+
+        self.assertIsNone(cache.warm_preset)
+        self.assertFalse(cache.status()["loaded"])
+
+    def test_unload_without_cuda_and_status_cuda_memory_error(self) -> None:
+        cache = desktop_models.ModelSessionCache()
+        cache.put("fast|o|a", "cpu", "onset_m", "arrow_m")
+        with mock.patch.object(
+            torch.cuda, "is_available", return_value=False, autospec=True
+        ):
+            cache.unload()
+        self.assertIsNone(cache.warm_preset)
+
+        cache.put("fast|o|a", "cuda", "onset_m", "arrow_m")
+        with (
+            mock.patch.object(
+                torch.cuda, "is_available", return_value=True, autospec=True
+            ),
+            mock.patch.object(
+                torch.cuda,
+                "memory_allocated",
+                side_effect=RuntimeError("cuda query failed"),
+                autospec=True,
+            ),
+        ):
+            status = cache.status()
+        self.assertEqual(status["warm_preset"], "fast")
+        self.assertEqual(status["vram_mb"], 0.0)
+
+
+class ModelsOverviewAndImportTest(unittest.TestCase):
+    def test_overview_import_and_clear_cache(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp) / "app"
+            cache_dir = pathlib.Path(tmp) / "cache"
+            pdir = root / "app" / "configs" / "generation"
+            src_dir = pathlib.Path(tmp) / "incoming"
+            src_dir.mkdir()
+
+            s1_bytes = b"stage1-checkpoint-data"
+            s2_bytes = b"stage2-checkpoint-data"
+            unmatched_bytes = b"custom-extra"
+            s1_sha = hashlib.sha256(s1_bytes).hexdigest()
+            s2_sha = hashlib.sha256(s2_bytes).hexdigest()
+            _write_preset(
+                pdir,
+                "fast",
+                "models/release/s1/best.pt",
+                s1_sha,
+                "models/release/s2/best.pt",
+                s2_sha,
+            )
+            (src_dir / "renamed_s1.pt").write_bytes(s1_bytes)
+            (src_dir / "best.pt").write_bytes(s2_bytes)
+            (src_dir / "other.pt").write_bytes(unmatched_bytes)
+
+            env = {
+                presets.APP_ROOT_ENV_VAR: str(root),
+                presets.PRESETS_ENV_VAR: str(pdir),
+                "STEPCOVNET_CACHE_DIR": str(cache_dir),
+            }
+            with mock.patch.dict(os.environ, env, clear=False):
+                cache = desktop_models.ModelSessionCache()
+                before = desktop_models.get_models_overview(
+                    cache, app_root=root, force_cpu=True
+                )
+                self.assertEqual(before["hardware"]["device_type"], "cpu")
+                fast_before = next(p for p in before["presets"] if p["key"] == "fast")
+                self.assertFalse(fast_before["ready"])
+                self.assertEqual(fast_before["ready_file_count"], 0)
+                self.assertTrue(fast_before["mirror_available"])
+                self.assertFalse(before["fallback_models_ready"])
+                self.assertIn("can_install_cuda", before["hardware"])
+
+                imported = desktop_models.import_local_models_folder(
+                    src_dir, app_root=root
+                )
+                self.assertIn("models/release/s1/best.pt", imported)
+                self.assertIn("models/release/s2/best.pt", imported)
+                self.assertIn("models/imported/other.pt", imported)
+
+                after = desktop_models.get_models_overview(cache, app_root=root)
+                fast_after = next(p for p in after["presets"] if p["key"] == "fast")
+                self.assertTrue(fast_after["ready"])
+                self.assertEqual(fast_after["ready_file_count"], 2)
+                self.assertEqual(
+                    [p["key"] for p in after["presets"]],
+                    ["fast", "champion", "custom"],
+                )
+                self.assertEqual(
+                    after["disk"]["models_bytes"],
+                    len(s1_bytes) + len(s2_bytes) + len(unmatched_bytes),
+                )
+
+                # Symlinked root directory is resolved and measured accurately.
+                real_dir = pathlib.Path(tmp) / "real_models"
+                real_dir.mkdir()
+                (real_dir / "w.pt").write_bytes(b"123456")
+                link_dir = pathlib.Path(tmp) / "link_models"
+                link_dir.symlink_to(real_dir, target_is_directory=True)
+                self.assertEqual(desktop_models.directory_size_bytes(link_dir), 6)
+                self.assertTrue(fast_after["sha_verified"])
+                self.assertGreater(after["disk"]["models_bytes"], 0)
+
+                # Clear cache removes temporary caches while preserving downloaded models.
+                (cache_dir / "models").mkdir(parents=True, exist_ok=True)
+                default_model = cache_dir / "models" / "onset_allpad_arm1.pt"
+                default_model.write_bytes(b"o")
+                (cache_dir / "mert_cache").mkdir(parents=True, exist_ok=True)
+                (cache_dir / "mert_cache" / "abc.mert.npy").write_bytes(b"m")
+                (cache_dir / "desktop_covers").mkdir(parents=True, exist_ok=True)
+                (cache_dir / "desktop_covers" / "cover_1.jpg").write_bytes(b"c")
+                (cache_dir / "hf_cache").mkdir(parents=True, exist_ok=True)
+                (cache_dir / "hf_cache" / "hub.bin").write_bytes(b"h")
+                (cache_dir / "torch_cache").mkdir(parents=True, exist_ok=True)
+                (cache_dir / "torch_cache" / "inductor.bin").write_bytes(b"t")
+                (cache_dir / "uv_cache").mkdir(parents=True, exist_ok=True)
+                (cache_dir / "uv_cache" / "pkg.whl").write_bytes(b"u")
+                removed = desktop_models.clear_desktop_cache()
+                self.assertEqual(removed, 5)
+                self.assertTrue(default_model.is_file())
+
+            with self.assertRaises(FileNotFoundError):
+                desktop_models.import_local_models_folder(
+                    root / "missing", app_root=root
+                )
+
+    def test_download_manager_default_and_mirror_and_error(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            mgr = desktop_models.ModelDownloadManager(app_root=root)
+            self.assertIsNone(mgr.subscribe("unknown"))
+            self.assertIsNone(mgr.get("unknown"))
+
+            with (
+                mock.patch.object(
+                    desktop_models.desktop_launch,
+                    "resolve_weights_base_url",
+                    return_value=None,
+                    autospec=True,
+                ),
+                mock.patch.object(
+                    desktop_models.pretrained,
+                    "resolve_onset_model_path",
+                    return_value="/tmp/o.pt",
+                    autospec=True,
+                ) as m_o,
+                mock.patch.object(
+                    desktop_models.pretrained,
+                    "resolve_arrow_model_path",
+                    return_value="/tmp/a.pt",
+                    autospec=True,
+                ) as m_a,
+            ):
+                snap = mgr.start("default")
+                q = mgr.subscribe(snap["download_id"])
+                assert q is not None
+                events = []
+                while True:
+                    item = q.get(timeout=5.0)
+                    if item is None:
+                        break
+                    events.append(item)
+                mgr.unsubscribe(snap["download_id"], q)
+                self.assertEqual(events[-1]["status"], "done")
+                m_o.assert_called_once_with(None)
+                m_a.assert_called_once_with(None)
+
+            def _fake_ensure(
+                _preset: str,
+                *,
+                app_root: pathlib.Path,
+                base_url: str | None = None,
+                progress_cb: object = None,
+            ) -> list[pathlib.Path]:
+                assert callable(progress_cb)
+                progress_cb("models/s1.pt", 50, 100)
+                return [app_root / "models/s1.pt"]
+
+            with (
+                mock.patch.object(
+                    desktop_models.desktop_launch,
+                    "resolve_weights_base_url",
+                    return_value="https://mirror.example",
+                    autospec=True,
+                ),
+                mock.patch.object(
+                    desktop_models.desktop_launch,
+                    "ensure_preset_weights",
+                    side_effect=_fake_ensure,
+                    autospec=True,
+                ),
+            ):
+                snap2 = mgr.start("fast")
+                q2 = mgr.subscribe(snap2["download_id"])
+                assert q2 is not None
+                ev2 = []
+                while True:
+                    item = q2.get(timeout=5.0)
+                    if item is None:
+                        break
+                    ev2.append(item)
+                self.assertEqual(ev2[-1]["status"], "done")
+                self.assertEqual(mgr.get(snap2["download_id"])["status"], "done")
+
+            with (
+                mock.patch.object(
+                    desktop_models.desktop_launch,
+                    "resolve_weights_base_url",
+                    return_value=None,
+                    autospec=True,
+                ),
+            ):
+                snap_custom = mgr.start("custom")
+                q_custom = mgr.subscribe(snap_custom["download_id"])
+                assert q_custom is not None
+                ev_custom = []
+                while True:
+                    item = q_custom.get(timeout=5.0)
+                    if item is None:
+                        break
+                    ev_custom.append(item)
+                self.assertEqual(ev_custom[-1]["status"], "error")
+                self.assertIn("Custom", ev_custom[-1]["error"])
+
+                snap_nomirror = mgr.start("fast")
+                q_nm = mgr.subscribe(snap_nomirror["download_id"])
+                assert q_nm is not None
+                ev_nm = []
+                while True:
+                    item = q_nm.get(timeout=5.0)
+                    if item is None:
+                        break
+                    ev_nm.append(item)
+                self.assertEqual(ev_nm[-1]["status"], "error")
+                self.assertIn("mirror", ev_nm[-1]["error"].lower())
+
+            with (
+                mock.patch.object(
+                    desktop_models.desktop_launch,
+                    "resolve_weights_base_url",
+                    side_effect=RuntimeError("boom"),
+                    autospec=True,
+                ),
+            ):
+                snap3 = mgr.start("champion")
+                q3 = mgr.subscribe(snap3["download_id"])
+                assert q3 is not None
+                ev3 = []
+                while True:
+                    item = q3.get(timeout=5.0)
+                    if item is None:
+                        break
+                    ev3.append(item)
+                self.assertEqual(ev3[-1]["status"], "error")
+                self.assertIn("boom", ev3[-1]["error"])
+
+    def test_resolve_app_root_env_and_repo_fallback(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            env_root = pathlib.Path(tmp) / "portable"
+            env_root.mkdir()
+            with mock.patch.dict(
+                os.environ, {presets.APP_ROOT_ENV_VAR: str(env_root)}, clear=False
+            ):
+                self.assertEqual(desktop_models.resolve_app_root(), env_root.resolve())
+                self.assertEqual(
+                    desktop_models.resolve_app_root("   "), env_root.resolve()
+                )
+            with mock.patch.dict(
+                os.environ, {presets.APP_ROOT_ENV_VAR: ""}, clear=False
+            ):
+                self.assertEqual(desktop_models.resolve_app_root(), presets.repo_root())
+
+    def test_directory_size_bytes_edge_cases(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_p = pathlib.Path(tmp)
+            self.assertEqual(desktop_models.directory_size_bytes(tmp_p / "missing"), 0)
+            regular = tmp_p / "single.bin"
+            regular.write_bytes(b"abc")
+            self.assertEqual(desktop_models.directory_size_bytes(regular), 0)
+            self.assertEqual(
+                desktop_models.directory_size_bytes(_BadResolvePath(tmp_p)), 0
+            )
+
+            scan_dir = tmp_p / "scan"
+            sub_dir = scan_dir / "nested"
+            sub_dir.mkdir(parents=True)
+            good = scan_dir / "good.bin"
+            good.write_bytes(b"1234")
+            flaky = sub_dir / "flaky.bin"
+            flaky.write_bytes(b"999999")
+            link = scan_dir / "link.bin"
+            link.symlink_to(good)
+
+            orig_stat = pathlib.Path.stat
+
+            def _flaky_stat(
+                self_path: pathlib.Path, *, follow_symlinks: bool = True
+            ) -> os.stat_result:
+                if self_path.name == "flaky.bin":
+                    raise OSError(errno.EIO, "io failure")
+                return orig_stat(self_path, follow_symlinks=follow_symlinks)
+
+            with mock.patch.object(
+                pathlib.Path, "stat", side_effect=_flaky_stat, autospec=True
+            ):
+                self.assertEqual(desktop_models.directory_size_bytes(scan_dir), 4)
+
+    def test_overview_meta_stacker_kind_planner_invalid_preset_and_caches(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp) / "app"
+            cache_dir = pathlib.Path(tmp) / "cache"
+            pdir = root / "app" / "configs" / "generation"
+            pdir.mkdir(parents=True)
+
+            files = {
+                "models/release/s1.pt": b"stage1",
+                "models/release/s2a.pt": b"stage2a",
+                "models/release/s2b.pt": b"stage2b",
+                "models/release/meta.pt": b"meta",
+                "models/release/kp.pt": b"kind",
+            }
+            for rel, data in files.items():
+                dest = root / rel
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                dest.write_bytes(data)
+
+            _write_preset(
+                pdir,
+                "fast",
+                "models/release/s1.pt",
+                hashlib.sha256(files["models/release/s1.pt"]).hexdigest(),
+                "models/release/s2a.pt",
+                "",
+                extra_s2_models=[
+                    {"path": "models/release/s2b.pt", "weight": 1.0, "sha256": ""}
+                ],
+                meta_stacker_path="models/release/meta.pt",
+                meta_stacker_sha256=hashlib.sha256(
+                    files["models/release/meta.pt"]
+                ).hexdigest(),
+                kind_planner_path="models/release/kp.pt",
+                kind_planner_sha256=hashlib.sha256(
+                    files["models/release/kp.pt"]
+                ).hexdigest(),
+            )
+            # Corrupt champion preset exercises error handlers in stats + disk scan.
+            (pdir / "champion.json").write_text(
+                json.dumps({"schema_version": 999}), encoding="utf-8"
+            )
+            imp_dir = root / "models" / "imported"
+            imp_dir.mkdir(parents=True, exist_ok=True)
+            (imp_dir / "sym.pt").symlink_to(root / "models/release/s1.pt")
+
+            previews_dir = cache_dir / "previews"
+            previews_dir.mkdir(parents=True, exist_ok=True)
+            (previews_dir / "p.bin").write_bytes(b"12345")
+
+            env_off = {
+                presets.APP_ROOT_ENV_VAR: str(root),
+                presets.PRESETS_ENV_VAR: str(pdir),
+                "STEPCOVNET_CACHE_DIR": str(cache_dir),
+                "STEPCOVNET_MERT_CACHE_DIR": "off",
+                "STEPCOVNET_WEIGHTS_BASE_URL": "ftp://invalid.example",
+            }
+            cache = desktop_models.ModelSessionCache()
+            with mock.patch.dict(os.environ, env_off, clear=False):
+                overview = desktop_models.get_models_overview(cache, app_root=root)
+
+            self.assertIsNone(overview["mirror_url"])
+            fast_entry = next(p for p in overview["presets"] if p["key"] == "fast")
+            champ_entry = next(p for p in overview["presets"] if p["key"] == "champion")
+            self.assertTrue(fast_entry["ready"])
+            self.assertEqual(fast_entry["file_count"], 5)
+            self.assertEqual(
+                fast_entry["total_bytes"], sum(len(v) for v in files.values())
+            )
+            self.assertFalse(champ_entry["ready"])
+            self.assertEqual(overview["disk"]["cache_bytes"], 5)
+
+            # Deduplicated cache dir + OSError resilience on Path.resolve.
+            orig_resolve = pathlib.Path.resolve
+
+            def _selective_resolve(
+                self_path: pathlib.Path, strict: bool = False
+            ) -> pathlib.Path:
+                if self_path.name in {
+                    "imported",
+                    "mert_cache",
+                    "onset_allpad_arm1.pt",
+                }:
+                    raise OSError("resolve failed")
+                return orig_resolve(self_path, strict=strict)
+
+            env_mert = {
+                presets.APP_ROOT_ENV_VAR: str(root),
+                presets.PRESETS_ENV_VAR: str(pdir),
+                "STEPCOVNET_CACHE_DIR": str(cache_dir),
+                "STEPCOVNET_MERT_CACHE_DIR": str(cache_dir / "mert_cache"),
+                "STEPCOVNET_WEIGHTS_BASE_URL": "",
+            }
+            with (
+                mock.patch.dict(os.environ, env_mert, clear=False),
+                mock.patch.object(
+                    pathlib.Path,
+                    "resolve",
+                    side_effect=_selective_resolve,
+                    autospec=True,
+                ),
+            ):
+                overview2 = desktop_models.get_models_overview(cache, app_root=root)
+            self.assertEqual(overview2["disk"]["cache_bytes"], 5)
+
+    def test_import_edge_cases_and_clear_cache_unlink_error(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_p = pathlib.Path(tmp)
+            root = tmp_p / "app"
+            pdir = root / "app" / "configs" / "generation"
+            src_dir = tmp_p / "incoming"
+            outside_dir = tmp_p / "outside"
+            cache_dir = tmp_p / "cache"
+            src_dir.mkdir(parents=True)
+            outside_dir.mkdir(parents=True)
+            (root / "models").mkdir(parents=True)
+            (root / "models" / "escape_link").symlink_to(
+                outside_dir, target_is_directory=True
+            )
+
+            s1_bytes = b"s1-data"
+            s2_bytes = b"s2-data"
+            ms_bytes = b"ms-data"
+            kp_bytes = b"kp-data"
+            trav_bytes = b"trav-data"
+            sym_bytes = b"sym-data"
+            extra_bytes = b"extra-data"
+
+            _write_preset(
+                pdir,
+                "fast",
+                "models/release/s1.pt",
+                hashlib.sha256(s1_bytes).hexdigest(),
+                "models/release/s2.pt",
+                "",
+                extra_s2_models=[
+                    {
+                        "path": "../escape.pt",
+                        "weight": 1.0,
+                        "sha256": hashlib.sha256(trav_bytes).hexdigest(),
+                    },
+                    {
+                        "path": "models/escape_link/out.pt",
+                        "weight": 1.0,
+                        "sha256": hashlib.sha256(sym_bytes).hexdigest(),
+                    },
+                ],
+                meta_stacker_path="models/release/meta.pt",
+                meta_stacker_sha256=hashlib.sha256(ms_bytes).hexdigest(),
+                kind_planner_path="models/release/kp.pt",
+                kind_planner_sha256=hashlib.sha256(kp_bytes).hexdigest(),
+            )
+            # Duplicate relative path in second preset + invalid third preset.
+            _write_preset(
+                pdir,
+                "dup",
+                "models/release/s1.pt",
+                "",
+                "models/release/s2.pt",
+                "",
+            )
+            (pdir / "broken.json").write_text(
+                json.dumps({"schema_version": 999}), encoding="utf-8"
+            )
+
+            (src_dir / "not_a_file.pt").mkdir()
+            (src_dir / "a.pt").write_bytes(s1_bytes)
+            (src_dir / "s2.pt").write_bytes(s2_bytes)
+            (src_dir / "m.pt").write_bytes(ms_bytes)
+            (src_dir / "k.pt").write_bytes(kp_bytes)
+            (src_dir / "trav.pt").write_bytes(trav_bytes)
+            (src_dir / "sym.pt").write_bytes(sym_bytes)
+            (src_dir / "extra.pt").write_bytes(extra_bytes)
+
+            env = {
+                presets.APP_ROOT_ENV_VAR: str(root),
+                presets.PRESETS_ENV_VAR: str(pdir),
+                "STEPCOVNET_CACHE_DIR": str(cache_dir),
+            }
+            with mock.patch.dict(os.environ, env, clear=False):
+                imported = desktop_models.import_local_models_folder(
+                    src_dir, app_root=root
+                )
+                self.assertEqual(
+                    sorted(imported),
+                    [
+                        "models/imported/extra.pt",
+                        "models/release/kp.pt",
+                        "models/release/meta.pt",
+                        "models/release/s1.pt",
+                        "models/release/s2.pt",
+                    ],
+                )
+                self.assertFalse((outside_dir / "out.pt").exists())
+
+                # Re-importing directly from models/imported exercises same-path skip.
+                reimported = desktop_models.import_local_models_folder(
+                    root / "models" / "imported", app_root=root
+                )
+                self.assertEqual(reimported, ["models/imported/extra.pt"])
+
+                # clear_desktop_cache skips nested dirs and ignores unlink OSError.
+                nested_dir = cache_dir / "previews" / "nested"
+                nested_dir.mkdir(parents=True)
+                (nested_dir / "ok.bin").write_bytes(b"ok")
+                (nested_dir / "locked.bin").write_bytes(b"no")
+                orig_unlink = pathlib.Path.unlink
+
+                def _flaky_unlink(
+                    self_path: pathlib.Path, missing_ok: bool = False
+                ) -> None:
+                    if self_path.name == "locked.bin":
+                        raise OSError("locked")
+                    orig_unlink(self_path, missing_ok=missing_ok)
+
+                with mock.patch.object(
+                    pathlib.Path, "unlink", side_effect=_flaky_unlink, autospec=True
+                ):
+                    removed = desktop_models.clear_desktop_cache()
+                self.assertEqual(removed, 1)
+
+    def test_download_manager_live_subscribe_unsubscribe_and_completed(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            mgr = desktop_models.ModelDownloadManager(app_root=root)
+            started = threading.Event()
+            release = threading.Event()
+
+            def _gated_ensure(
+                _preset: str,
+                *,
+                app_root: pathlib.Path,
+                base_url: str | None = None,
+                progress_cb: object = None,
+            ) -> list[pathlib.Path]:
+                started.set()
+                release.wait(timeout=5.0)
+                assert callable(progress_cb)
+                progress_cb("models/s1.pt", 25, 100)
+                progress_cb("models/s1.pt", 50, None)
+                return [app_root / "models/s1.pt"]
+
+            with (
+                mock.patch.object(
+                    desktop_models.desktop_launch,
+                    "resolve_weights_base_url",
+                    return_value="https://mirror.example",
+                    autospec=True,
+                ),
+                mock.patch.object(
+                    desktop_models.desktop_launch,
+                    "ensure_preset_weights",
+                    side_effect=_gated_ensure,
+                    autospec=True,
+                ),
+            ):
+                snap = mgr.start("fast")
+                dl_id = snap["download_id"]
+                self.assertTrue(started.wait(timeout=5.0))
+                q_keep = mgr.subscribe(dl_id)
+                q_drop = mgr.subscribe(dl_id)
+                assert q_keep is not None and q_drop is not None
+                mgr.unsubscribe(dl_id, q_drop)
+                release.set()
+
+                events: list[dict[str, object]] = []
+                while True:
+                    item = q_keep.get(timeout=5.0)
+                    if item is None:
+                        break
+                    events.append(item)
+
+            self.assertTrue(any(e["current_file"] == "models/s1.pt" for e in events))
+            self.assertEqual(events[-1]["status"], "done")
+            self.assertEqual(q_drop.get(timeout=1.0)["status"], "running")
+            self.assertTrue(q_drop.empty())
+
+            q_after = mgr.subscribe(dl_id)
+            assert q_after is not None
+            self.assertEqual(q_after.get(timeout=1.0)["status"], "done")
+            self.assertIsNone(q_after.get(timeout=1.0))
+
+    def test_preset_mirror_downloadable_requires_sha256_on_https_mirror(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp) / "app"
+            pdir = root / "app" / "configs" / "generation"
+            pdir.mkdir(parents=True)
+            (pdir / "fast.json").write_text(
+                json.dumps(
+                    {
+                        "schema_version": 1,
+                        "name": "fast",
+                        "version": "v1",
+                        "description": "Unhashed test preset",
+                        "stage1": {
+                            "models": [{"path": "models/release/s1.pt", "weight": 1.0}]
+                        },
+                        "stage2": {
+                            "models": [{"path": "models/release/s2.pt", "weight": 1.0}]
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            env = {
+                desktop_models.presets.APP_ROOT_ENV_VAR: str(root),
+                desktop_models.presets.PRESETS_ENV_VAR: str(pdir),
+                "STEPCOVNET_WEIGHTS_BASE_URL": "https://mirror.example/weights",
+            }
+            with mock.patch.dict(os.environ, env, clear=False):
+                self.assertFalse(
+                    desktop_models.preset_mirror_downloadable(
+                        "fast",
+                        mirror_url="https://mirror.example/weights",
+                        app_root=root,
+                    )
+                )
+                with mock.patch.object(
+                    desktop_models.desktop_launch,
+                    "collect_preset_download_items",
+                    return_value=[],
+                    autospec=True,
+                ):
+                    self.assertFalse(
+                        desktop_models.preset_mirror_downloadable(
+                            "fast",
+                            mirror_url="https://mirror.example/weights",
+                            app_root=root,
+                        )
+                    )
+                overview = desktop_models.get_models_overview(
+                    desktop_models.ModelSessionCache(), app_root=root
+                )
+            fast_entry = next(p for p in overview["presets"] if p["key"] == "fast")
+            self.assertFalse(fast_entry["mirror_available"])
+
+            # ModelDownloadManager falls back to dynamic seen_order when manifest lookup fails.
+            mgr_fb = desktop_models.ModelDownloadManager(app_root=root)
+
+            def _ensure_two_calls(
+                _preset: str,
+                *,
+                app_root: pathlib.Path,
+                base_url: str | None = None,
+                progress_cb: object = None,
+            ) -> list[pathlib.Path]:
+                assert callable(progress_cb)
+                progress_cb("models/a.pt", 10, 100)
+                progress_cb("models/a.pt", 100, 100)
+                return [app_root / "models/a.pt"]
+
+            with (
+                mock.patch.object(
+                    desktop_models.desktop_launch,
+                    "resolve_weights_base_url",
+                    return_value="https://mirror.example/weights",
+                    autospec=True,
+                ),
+                mock.patch.object(
+                    desktop_models.desktop_launch,
+                    "collect_preset_download_items",
+                    side_effect=FileNotFoundError("no manifest"),
+                    autospec=True,
+                ),
+                mock.patch.object(
+                    desktop_models.desktop_launch,
+                    "ensure_preset_weights",
+                    side_effect=_ensure_two_calls,
+                    autospec=True,
+                ),
+            ):
+                snap_fb = mgr_fb.start("fast")
+                q_fb = mgr_fb.subscribe(snap_fb["download_id"])
+                assert q_fb is not None
+                evs_fb = []
+                while True:
+                    it = q_fb.get(timeout=5.0)
+                    if it is None:
+                        break
+                    evs_fb.append(it)
+            self.assertEqual(evs_fb[-1]["status"], "done")
+
+
+if __name__ == "__main__":
+    unittest.main()

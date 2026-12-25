@@ -227,7 +227,7 @@ def build_cache_key(
                 if s_stat[1] is not None:
                     any_file_on_disk = True
         if dataset_config.use_drum_local_sim_input:
-            from stepcovnet.stage2 import kind_planner_features as kpf  # noqa: PLC0415
+            from stepcovnet.stage2.kind_planner import features as kpf  # noqa: PLC0415
 
             stems_p = (
                 None

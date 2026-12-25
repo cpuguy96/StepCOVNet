@@ -14,9 +14,10 @@ import torch
 from stepcovnet import beat_tracking
 from stepcovnet.generator import presets, selection_audio
 from stepcovnet.stage1 import inference as stage1_inference
-from stepcovnet.stage2 import kind_planner, kind_planner_batch
-from stepcovnet.stage2 import kind_planner_features as kp_feat
+from stepcovnet.stage2 import kind_planner
 from stepcovnet.stage2.evaluation import sampling
+from stepcovnet.stage2.kind_planner import batch as kind_planner_batch
+from stepcovnet.stage2.kind_planner import features as kp_feat
 
 VALID_S2A_POOL_MODES = presets.VALID_S2A_POOL_MODES
 DEFAULT_S2A_POOL_MODE = presets.DEFAULT_S2A_POOL_MODE
@@ -214,10 +215,10 @@ def predict_pack_stage2a_priors_and_posteriors(
     probs_by_diff: dict[str, np.ndarray] = {}
     with torch.inference_mode():
         pred_fn = kind_planner.predict_chart_kind_priors_and_posteriors
-        use_batched = (
-            len(chart_specs) > 1
-            and getattr(pred_fn, "__module__", "") == kind_planner.__name__
-        )
+        use_batched = len(chart_specs) > 1 and getattr(pred_fn, "__module__", "") in {
+            kind_planner.__name__,
+            kind_planner.model.__name__,
+        }
         if use_batched:
             batch_items = [
                 kind_planner_batch.KindPlannerChartInput(

@@ -1,6 +1,6 @@
 # Project layout
 
-**When to read:** Locating code, configs, scripts, or model artifacts. Routed from [AGENTS.md](../../AGENTS.md).
+**When to read:** Locating code, configs, scripts, web/deploy apps, or model artifacts. Routed from [AGENTS.md](../../AGENTS.md).
 
 ---
 
@@ -14,22 +14,36 @@ Commands assume **repository root** as the working directory. See [python-env.md
 
 | Path | Contents |
 | ---- | -------- |
-| `src/stepcovnet/core/` | Zero-dependency primitives (`constants`, `serde`, `metrics`, `hold_duration`, `convlstm`, `multiscale_logmel`, `peak_pick`, `audio_cache`, `wsl_gpu`) |
-| `src/stepcovnet/slot48/` | Shared 48-slot beat-grid representation, dataset cache/charts, beat features, `placement_common`, and `M-slot48` evaluation |
+| `src/stepcovnet/core/` | Zero-dependency primitives (`constants`, `serde`, `metrics`, `ood_firewall`, `hold_duration`, `convlstm`, `multiscale_logmel`, `peak_pick`, `audio_cache`, `wsl_gpu`) |
+| `src/stepcovnet/nn/` | Shared PyTorch building blocks (`norms`, `transformer`, `gla`, `deltanet`) used across Stage-1 and Stage-2 |
+| `src/stepcovnet/slot48/` | Shared 48-slot beat-grid representation, dataset cache/charts, beat features, extraction CLIs (`spectral48`, `stems48`, `struct_bar`, `transient`), `pack_audit`, `placement_common`, and `M-slot48` evaluation |
 | `src/stepcovnet/runtime/` | Shared PyTorch device, seeding, AMP/TF32, EMA, LR, and lazy SummaryWriter helpers |
 | `src/stepcovnet/ssl/` | Self-supervised audio backbone extraction & caching (`cache`, `backbones`, `mert`, `features`, `extract_cli`) |
-| `src/stepcovnet/dataset_prep/` | Raw simfile → `final_data` preprocessing, `training_index`, `training_loader`, and `pairing` |
+| `src/stepcovnet/dataset_prep/` | Raw simfile → `final_data` preprocessing, `timing_engine`, `timing_convert`, `training_index`, `training_loader`, and `pairing` |
 | `src/stepcovnet/onset_events/` | Shared onset timing matching and F1 metrics (`charts.py`, `matching.py`, `metrics.py`) |
 | `src/stepcovnet/beat_tracking/` | `BeatGrid`, Beat This! (`beat_this/`) & `librosa` backends, `regularize/`, lattice fitting, and transient snapping |
 | `src/stepcovnet/baselines/ddc/` | Frozen DDC C-LSTM placement baseline (`donahue2017ddc`, `M-ddc-20ms`) |
 | `src/stepcovnet/baselines/ddcl/` | Frozen DDCL ConvLSTM placement baseline (`omalley2025ddcl`, `M-slot48`) |
 | `src/stepcovnet/stage1/` | Stage-1 beat-slot onset placement (`models/baselines/`, `models/families/`, `datasets/`, `evaluation/`, `trainers/`, `inference/`) |
-| `src/stepcovnet/stage2/` | Stage-2 autoregressive step selection (`models/baselines/`, `models/families/`, `datasets/`, `evaluation/sampling/`, `trainers.py`) |
+| `src/stepcovnet/stage2/` | Stage-2 autoregressive step selection (`models/baselines/`, `models/families/`, `kind_planner/`, `rloo/`, `datasets/`, `evaluation/sampling/`, `trainers.py`) |
 | `src/stepcovnet/stacking/` | Stage-2 ensemble OOF routing (`ensemble/`) and causal GRU meta-stacker (`meta_stacker/`, `meta_stacker_features/`, `meta_stacker_training/`) |
-| `src/stepcovnet/e2e_eval/` | End-to-end audio-to-chart evaluation, Stage-1 caching, guardrails, stage-blame attribution, and `scoreboard.py` |
-| `src/stepcovnet/generator/` | Chart generation pipeline, CLI (`cli.py`), Tkinter UI (`ui_app.py`, `ui_runner.py`), and versioned bundle presets (`presets.py`) |
+| `src/stepcovnet/musicality/` | Reference-free choreography & audio-coupled musicality (`audio`, `flavor`, `metrics`, `s2a`, `verifier`) shared by `generator/` and `e2e_eval/` |
+| `src/stepcovnet/e2e_eval/` | End-to-end audio-to-chart evaluation, Stage-1 caching, guardrails, `audits/`, `forensics/`, `sweeps/`, and `scoreboard.py` |
+| `src/stepcovnet/generator/` | Chart generation pipeline, `pack_art/`, `best_of_n_rerank`, CLI (`cli.py`), and versioned bundle presets (`presets.py`) |
+| `src/stepcovnet/desktop/` | Desktop Studio pywebview shell (`api`, `window`, `launch`, `jobs`, `models`, `accel`, `dialogs`, `sm`, `state`, `ui_app`, `ui_runner`) and bundled `ui_dist/` |
 
 See [PIPELINE_ARCHITECTURE.md](../research/PIPELINE_ARCHITECTURE.md) for the full mapping.
+
+---
+
+## Web, Desktop UI, and Cloud Deploy
+
+| Path | Role |
+| ---- | ---- |
+| `web/src/` | Public Astro marketing/paper/download website (`pages/`, `layouts/`, `components/`, `components/chart/`) |
+| `web/worker/` | Native Cloudflare Worker API router (`index.ts`, `routes/download.ts`, `routes/jobs.ts`, `lib/rateLimit.ts`) |
+| `web/desktop/` | Vite + React Desktop Studio frontend bundled into `src/stepcovnet/desktop/ui_dist/` |
+| `deploy/modal/` | Serverless Modal two-tier backend (CPU FastAPI ingress + preloaded L4 GPU worker) |
 
 ---
 
@@ -38,7 +52,7 @@ See [PIPELINE_ARCHITECTURE.md](../research/PIPELINE_ARCHITECTURE.md) for the ful
 | Path | Role |
 | ---- | ---- |
 | `scripts/` | Thin CLI launchers delegating to `src/stepcovnet/` or `tools/` (never imported by tests) |
-| `tools/` | Repo-only dev/CI/scoreboard utilities (tested under `tests/tools/`, not packaged in the wheel) |
+| `tools/` | Repo-only utilities (tested under `tests/tools/`, not packaged in the wheel): `tools/ci/` (audits, GitHub CI, pre-submit helpers), `tools/agent/` (RSI hooks, agent evals, doc sync, status), `tools/campaign/` (campaign ratchet, worktree evolve, live dashboard), `tools/release/` (portable bundles, installers, weights mirror, champion promotion), and `tools/research/` (scoreboards, paper figures, logit sandbox, arrow plots) |
 | `scripts/preprocess_dataset.py` | Raw simfile packs → nested prepared corpora |
 | `scripts/build_training_index.py` | Train/val split manifest (`training_index.json`) |
 | `scripts/build_training_index_standard.py` | Filter manifest to standard difficulties (`training_index_standard.json`) |
@@ -47,9 +61,9 @@ See [PIPELINE_ARCHITECTURE.md](../research/PIPELINE_ARCHITECTURE.md) for the ful
 | `scripts/extract_beat_this_features.py` | Extract 50 Hz `*.beat_this_act.npy` Beat This! activations beside audio |
 | `scripts/eval_e2e_charts.py` | End-to-end audio-to-StepMania benchmark & stage-blame attribution CLI |
 | `scripts/e2e_scoreboard.py` | Ranked E2E scoreboard, Pareto frontier, and Before-vs-After diff CLI |
-| `scripts/promote_champion.py` | Stamp/update versioned generation presets under `configs/generation/` (`tools/promote_champion.py`) |
-| `scripts/sync_generation_models.py` | Sync generation preset `.pt` weights (`configs/generation/*.json`) via `rclone` with SHA-256 verification (`tools/sync_generation_models.py`) |
-| `scripts/sync_doc_indexes.py` | Sync `<=20`-row `EXP`/`NOTE`/`JRN` hot indexes + `INDEX_ARCHIVE.md` from sharded files (`tools/sync_doc_indexes.py`) |
+| `scripts/promote_champion.py` | Stamp/update versioned generation presets under `configs/generation/` (`tools/release/promote_champion.py`) |
+| `scripts/sync_generation_models.py` | Sync generation preset `.pt` weights (`configs/generation/*.json`) via `rclone` with SHA-256 verification (`tools/release/sync_generation_models.py`) |
+| `scripts/sync_doc_indexes.py` | Sync `<=20`-row `EXP`/`NOTE`/`JRN` hot indexes + `INDEX_ARCHIVE.md` from sharded files (`tools/agent/sync_doc_indexes.py`) |
 | `configs/` | JSON experiment configs — see [configs/README.md](../../configs/README.md) |
 | `configs/baselines/` | Frozen paper baseline configs (`DDC`, `DDCL`, original `ITGPT`) |
 | `configs/stage1/` | Active Stage-1 placement champions, family templates, and canonical ladder/full configs |

@@ -76,12 +76,12 @@ desktop = [
 ssl-dev = ["stepcovnet[dev,ssl]"]
 
 [project.gui-scripts]
-stepcovnet-desktop-gui = "stepcovnet.generator.desktop_launch:main"
+stepcovnet-desktop-gui = "stepcovnet.desktop.launch:main"
 
 [project.scripts]
 stepcovnet-generate = "stepcovnet.generator.cli:main"
-stepcovnet-generate-ui = "stepcovnet.generator.ui_app:main"
-stepcovnet-desktop = "stepcovnet.generator.desktop_launch:main"
+stepcovnet-generate-ui = "stepcovnet.desktop.ui_app:main"
+stepcovnet-desktop = "stepcovnet.desktop.launch:main"
 stepcovnet-train-selection = "stepcovnet.stage2.train:main"
 stepcovnet-eval-selection = "stepcovnet.stage2.eval:main"
 stepcovnet-eval-selection-ensemble = "stepcovnet.stacking.ensemble.cli:main"
@@ -107,7 +107,7 @@ include = ["stepcovnet*"]
 namespaces = false
 
 [tool.setuptools.package-data]
-"stepcovnet.generator" = ["desktop_ui_dist/*", "desktop_ui_dist/assets/*"]
+"stepcovnet.desktop" = ["ui_dist/*", "ui_dist/assets/*"]
 
 # Pytest Configuration
 [tool.pytest.ini_options]

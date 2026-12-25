@@ -1,31 +1,23 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import {
-  onRequest,
-  onRequestGet,
-  onRequestHead,
-  type DownloadEnv,
-} from "../functions/api/download/[platform]";
+import { handleDownload, type DownloadEnv } from "../worker/routes/download";
 
-function makeCtx(
+function callDownload(
   platform: string,
-  opts: { method?: string; query?: string; env?: DownloadEnv } = {},
+  opts: { method?: string; query?: string; env?: DownloadEnv; headers?: HeadersInit } = {},
 ) {
   const qs = opts.query ? `?${opts.query}` : "";
-  return {
-    request: new Request(
-      `https://stepcov.net/api/download/${platform}${qs}`,
-      { method: opts.method ?? "GET" },
-    ),
-    env: opts.env ?? {},
-    params: { platform },
-  } as unknown as Parameters<typeof onRequestGet>[0];
+  const request = new Request(
+    `https://stepcov.net/api/download/${platform}${qs}`,
+    { method: opts.method ?? "GET", headers: opts.headers },
+  );
+  return handleDownload(request, opts.env ?? {}, platform);
 }
 
 afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-describe("Direct stable-release desktop download endpoint (/api/download/[platform])", () => {
+describe("Direct stable-release desktop download endpoint (/api/download/:platform)", () => {
   it("streams the stable Windows .exe installer directly with attachment headers", async () => {
     const exeBytes = new Uint8Array([0x4d, 0x5a, 0x90, 0x00, 1, 2, 3]);
     const fetchMock = vi.fn(async (url: string) => {
@@ -39,7 +31,7 @@ describe("Direct stable-release desktop download endpoint (/api/download/[platfo
     });
     vi.stubGlobal("fetch", fetchMock);
 
-    const res = await onRequestGet(makeCtx("windows"));
+    const res = await callDownload("windows");
     expect(res.status).toBe(200);
     expect(res.headers.get("Content-Type")).toBe(
       "application/vnd.microsoft.portable-executable",
@@ -68,7 +60,7 @@ describe("Direct stable-release desktop download endpoint (/api/download/[platfo
       }),
     );
 
-    const fallbackRes = await onRequestGet(makeCtx("windows"));
+    const fallbackRes = await callDownload("windows");
     expect(fallbackRes.status).toBe(200);
     expect(fallbackRes.headers.get("Content-Type")).toBe("application/zip");
     expect(fallbackRes.headers.get("Content-Disposition")).toBe(
@@ -81,9 +73,7 @@ describe("Direct stable-release desktop download endpoint (/api/download/[platfo
     ]);
 
     calls.length = 0;
-    const explicitZip = await onRequestGet(
-      makeCtx("windows", { query: "format=zip" }),
-    );
+    const explicitZip = await callDownload("windows", { query: "format=zip" });
     expect(explicitZip.status).toBe(200);
     expect(calls).toEqual([
       "https://github.com/cpuguy96/StepCOVNet/releases/download/stable/StepCOVNet-Portable-windows-x64.zip",
@@ -104,7 +94,7 @@ describe("Direct stable-release desktop download endpoint (/api/download/[platfo
       }),
     );
 
-    const res = await onRequestGet(makeCtx("macos"));
+    const res = await callDownload("macos");
     expect(res.status).toBe(200);
     expect(calls).toEqual([
       "https://github.com/cpuguy96/StepCOVNet/releases/download/stable/StepCOVNet-macos-arm64.dmg",
@@ -129,7 +119,7 @@ describe("Direct stable-release desktop download endpoint (/api/download/[platfo
       }),
     );
 
-    const headRes = await onRequestHead(makeCtx("linux", { method: "HEAD" }));
+    const headRes = await callDownload("linux", { method: "HEAD" });
     expect(headRes.status).toBe(200);
     expect(headRes.headers.get("Content-Length")).toBe("26214400");
     expect(headRes.headers.get("Content-Type")).toBe("application/x-executable");
@@ -137,23 +127,23 @@ describe("Direct stable-release desktop download endpoint (/api/download/[platfo
       'attachment; filename="StepCOVNet-linux-x64.AppImage"',
     );
 
-    const badPlat = await onRequestGet(makeCtx("solaris"));
+    const badPlat = await callDownload("solaris");
     expect(badPlat.status).toBe(404);
 
     // Ensure Object.prototype keys never bypass static platform allowlist
-    expect((await onRequestGet(makeCtx("constructor"))).status).toBe(404);
-    expect((await onRequestGet(makeCtx("__proto__"))).status).toBe(404);
+    expect((await callDownload("constructor")).status).toBe(404);
+    expect((await callDownload("__proto__")).status).toBe(404);
 
     // Reject path-traversal repo configs cleanly
     expect(
       (
-        await onRequestGet(
-          makeCtx("windows", { env: { GITHUB_RELEASE_REPO: "../evil" } }),
-        )
+        await callDownload("windows", {
+          env: { GITHUB_RELEASE_REPO: "../evil" },
+        })
       ).status,
     ).toBe(500);
 
-    const badMethod = await onRequest(makeCtx("windows", { method: "POST" }));
+    const badMethod = await callDownload("windows", { method: "POST" });
     expect(badMethod.status).toBe(405);
     expect(badMethod.headers.get("Allow")).toBe("GET, HEAD");
   });
@@ -164,21 +154,15 @@ describe("Direct stable-release desktop download endpoint (/api/download/[platfo
       vi.fn(async () => new Response("Not Found", { status: 404 })),
     );
 
-    const res = await onRequestGet(makeCtx("windows"));
+    const res = await callDownload("windows");
     expect(res.status).toBe(503);
     expect(res.headers.get("Retry-After")).toBe("120");
     expect(res.headers.get("Content-Type")).toContain("application/json");
 
     // Browser navigation receives a readable HTML status page instead of raw JSON
-    const htmlCtx = {
-      request: new Request("https://stepcov.net/api/download/windows", {
-        method: "GET",
-        headers: { Accept: "text/html,application/xhtml+xml" },
-      }),
-      env: {},
-      params: { platform: "windows" },
-    } as unknown as Parameters<typeof onRequestGet>[0];
-    const htmlRes = await onRequestGet(htmlCtx);
+    const htmlRes = await callDownload("windows", {
+      headers: { Accept: "text/html,application/xhtml+xml" },
+    });
     expect(htmlRes.status).toBe(503);
     expect(htmlRes.headers.get("Content-Type")).toContain("text/html");
     const html = await htmlRes.text();
@@ -200,9 +184,7 @@ describe("Direct stable-release desktop download endpoint (/api/download/[platfo
       }),
     );
 
-    const res = await onRequestGet(
-      makeCtx("linux", { query: "channel=NIGHTLY&format=ZIP" }),
-    );
+    const res = await callDownload("linux", { query: "channel=NIGHTLY&format=ZIP" });
     expect(res.status).toBe(200);
     expect(calls).toEqual([
       "https://github.com/cpuguy96/StepCOVNet/releases/download/nightly/StepCOVNet-Portable-nightly-linux-x64.zip",
@@ -211,9 +193,7 @@ describe("Direct stable-release desktop download endpoint (/api/download/[platfo
     expect(res.headers.get("X-StepCOVNet-Channel")).toBe("stable");
 
     calls.length = 0;
-    const nightlyPrimary = await onRequestGet(
-      makeCtx("windows", { query: "channel=nightly" }),
-    );
+    const nightlyPrimary = await callDownload("windows", { query: "channel=nightly" });
     expect(nightlyPrimary.status).toBe(200);
     expect(calls).toEqual([
       "https://github.com/cpuguy96/StepCOVNet/releases/download/nightly/StepCOVNet-Setup-nightly-windows-x64.exe",
@@ -227,7 +207,7 @@ describe("Direct stable-release desktop download endpoint (/api/download/[platfo
       "fetch",
       vi.fn(async () => new Response("Bad Gateway", { status: 500 })),
     );
-    const errRes = await onRequestGet(makeCtx("windows"));
+    const errRes = await callDownload("windows");
     expect(errRes.status).toBe(502);
   });
 });

@@ -11,7 +11,7 @@ import torch
 from stepcovnet import runtime
 from stepcovnet.runtime import compile as compile_mod
 from stepcovnet.runtime import perf as perf_mod
-from tools import audit_train_log_perf
+from tools.ci import audit_train_log_perf
 
 
 def test_configure_inductor_cache_env_sets_defaults_without_clobbering(

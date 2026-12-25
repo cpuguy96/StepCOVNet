@@ -8,8 +8,8 @@ const outDir = path.resolve(
   "..",
   "src",
   "stepcovnet",
-  "generator",
-  "desktop_ui_dist",
+  "desktop",
+  "ui_dist",
 );
 
 export default defineConfig({

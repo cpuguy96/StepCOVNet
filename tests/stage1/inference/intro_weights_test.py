@@ -11,7 +11,8 @@ import torch
 
 from stepcovnet import beat_tracking
 from stepcovnet.e2e_eval import cli as e2e_cli
-from stepcovnet.e2e_eval import eval_cli, eval_cli_helpers, forensic_miner_io
+from stepcovnet.e2e_eval import eval_cli, eval_cli_helpers
+from stepcovnet.e2e_eval.forensics import forensic_miner_io
 from stepcovnet.generator import cli as gen_cli
 from stepcovnet.generator import preset_loading, presets
 from stepcovnet.stage1.inference import (

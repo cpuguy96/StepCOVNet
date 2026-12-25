@@ -13,8 +13,8 @@ import {
   releaseLane,
   resetGameForSeek,
   summarizeGame,
-} from "../src/components/GameEngine";
-import { parseSm, type ParsedNote } from "../src/components/SmParser";
+} from "../src/components/chart/GameEngine";
+import { parseSm, type ParsedNote } from "../src/components/chart/SmParser";
 
 function makeTap(timeSec: number, col: 0 | 1 | 2 | 3): ParsedNote {
   return { beat: timeSec * 2, timeSec, col, kind: "tap", quant: 4 };
