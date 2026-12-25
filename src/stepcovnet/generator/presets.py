@@ -45,6 +45,8 @@ DEFAULT_PRESET_ALIAS: str = "default"
 DEFAULT_PRESET_NAME: str = "champion"
 CUSTOM_PRESET_NAME: str = "custom"
 PRESETS_ENV_VAR: str = "STEPCOVNET_PRESETS_DIR"
+APP_ROOT_ENV_VAR: str = "STEPCOVNET_APP_ROOT"
+MODELS_BASE_DIR_ENV_VAR: str = "STEPCOVNET_MODELS_BASE_DIR"
 _DEFAULT_MANIFEST_FILENAME: str = "default.json"
 
 E2E_ONLY_STAGE1_EXTRA_KEYS: frozenset[str] = frozenset(
@@ -230,14 +232,28 @@ def get_default_presets_dir(base_dir: pathlib.Path | None = None) -> pathlib.Pat
         base_dir: Optional repository root override.
 
     Returns:
-        Path to ``configs/generation`` or the ``STEPCOVNET_PRESETS_DIR`` override.
+        Path to ``configs/generation`` or the ``STEPCOVNET_PRESETS_DIR`` /
+        ``STEPCOVNET_APP_ROOT`` override.
     """
-    if base_dir is None:
-        env_dir = os.environ.get(PRESETS_ENV_VAR, "").strip()
-        if env_dir:
-            return pathlib.Path(env_dir)
-        base_dir = repo_root()
-    return pathlib.Path(base_dir) / "configs" / "generation"
+    if base_dir is not None:
+        return pathlib.Path(base_dir) / "configs" / "generation"
+    env_dir = os.environ.get(PRESETS_ENV_VAR, "").strip()
+    if env_dir:
+        return pathlib.Path(env_dir)
+    app_root = os.environ.get(APP_ROOT_ENV_VAR, "").strip()
+    if app_root:
+        root_p = pathlib.Path(app_root)
+        portable_dir = root_p / "app" / "configs" / "generation"
+        if portable_dir.is_dir():
+            return portable_dir
+        return root_p / "configs" / "generation"
+    repo_dir = repo_root() / "configs" / "generation"
+    if repo_dir.is_dir():
+        return repo_dir
+    cwd_dir = pathlib.Path.cwd() / "configs" / "generation"
+    if cwd_dir.is_dir():
+        return cwd_dir
+    return repo_dir
 
 
 def get_default_preset_name(presets_dir: pathlib.Path | None = None) -> str:
@@ -355,9 +371,24 @@ def resolve_checkpoint_path(
             return p.resolve()
         raise FileNotFoundError(f"Preset checkpoint does not exist: {p}")
 
-    search_roots = [repo_root()]
+    raw_roots: list[pathlib.Path] = []
     if base_dir is not None:
-        search_roots.insert(0, pathlib.Path(base_dir))
+        raw_roots.append(pathlib.Path(base_dir))
+    models_base = os.environ.get(MODELS_BASE_DIR_ENV_VAR, "").strip()
+    if models_base:
+        raw_roots.append(pathlib.Path(models_base))
+    app_root = os.environ.get(APP_ROOT_ENV_VAR, "").strip()
+    if app_root:
+        raw_roots.append(pathlib.Path(app_root))
+    raw_roots.append(repo_root())
+    raw_roots.append(pathlib.Path.cwd())
+
+    search_roots: list[pathlib.Path] = []
+    seen_roots: set[pathlib.Path] = set()
+    for root in raw_roots:
+        if root not in seen_roots:
+            seen_roots.add(root)
+            search_roots.append(root)
     for root in search_roots:
         cand = root / p
         if cand.is_file():
@@ -748,6 +779,7 @@ def set_default_preset(
 
 
 __all__ = [
+    "APP_ROOT_ENV_VAR",
     "CUSTOM_PRESET_NAME",
     "DEFAULT_EXTREME_TWIST_PENALTY",
     "DEFAULT_PRESET_ALIAS",
@@ -755,6 +787,7 @@ __all__ = [
     "DEFAULT_S2A_POOL_MODE",
     "E2E_ONLY_STAGE1_EXTRA_KEYS",
     "GenerationPreset",
+    "MODELS_BASE_DIR_ENV_VAR",
     "ModelSpec",
     "PRESETS_ENV_VAR",
     "S2A_ADAPTIVE_BAND_NAME",

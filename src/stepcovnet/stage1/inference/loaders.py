@@ -6,6 +6,7 @@ import collections.abc
 import contextlib
 import dataclasses
 import json
+import os
 import pathlib
 from typing import Any
 
@@ -269,10 +270,21 @@ def iter_checkpoint_config_candidates(
     ]
     if run_name:
         candidates.append(parent / f"{run_name}.json")
+        config_roots: list[pathlib.Path] = []
+        presets_env = os.environ.get("STEPCOVNET_PRESETS_DIR", "").strip()
+        if presets_env:
+            config_roots.append(pathlib.Path(presets_env).parent)
+        app_root_env = os.environ.get("STEPCOVNET_APP_ROOT", "").strip()
+        if app_root_env:
+            app_root_p = pathlib.Path(app_root_env)
+            config_roots.append(app_root_p / "app" / "configs")
+            config_roots.append(app_root_p / "configs")
         repo_root = pathlib.Path(__file__).resolve().parents[4]
+        config_roots.append(repo_root / "configs")
+        config_roots.append(pathlib.Path("configs"))
         for subdir in ("stage1", "baselines"):
-            candidates.append(repo_root / "configs" / subdir / f"{run_name}.json")
-            candidates.append(pathlib.Path("configs") / subdir / f"{run_name}.json")
+            for cfg_root in config_roots:
+                candidates.append(cfg_root / subdir / f"{run_name}.json")
     deduped: list[pathlib.Path] = []
     seen: set[pathlib.Path] = set()
     for cfg_path in candidates:

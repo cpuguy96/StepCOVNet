@@ -52,11 +52,26 @@ dev = [
     "psutil",
 ]
 ssl = ["transformers", "muq", "omar-rq"]
+# Slim desktop inference runtime for portable uv bundles (no Jupyter/TensorBoard)
+desktop = [
+    "torch",
+    "torchaudio",
+    "transformers",
+    "muq",
+    "omar-rq",
+    "librosa",
+    "scipy",
+    "soundfile",
+    "soxr",
+    "Pillow",
+    "gdown",
+]
 ssl-dev = ["stepcovnet[dev,ssl]"]
 
 [project.scripts]
 stepcovnet-generate = "stepcovnet.generator.cli:main"
 stepcovnet-generate-ui = "stepcovnet.generator.ui_app:main"
+stepcovnet-desktop = "stepcovnet.generator.desktop_launch:main"
 stepcovnet-train-selection = "stepcovnet.stage2.train:main"
 stepcovnet-eval-selection = "stepcovnet.stage2.eval:main"
 stepcovnet-eval-selection-ensemble = "stepcovnet.stacking.ensemble.cli:main"

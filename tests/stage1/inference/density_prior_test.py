@@ -284,3 +284,48 @@ def test_density_prior_mono_feature_and_auto_pack_edge_cases(tmp_path) -> None:
             )
             == loaders.DEFAULT_DIFFICULTY_PACK
         )
+
+
+def test_resolve_default_prior_path_honors_portable_env(tmp_path) -> None:
+    from unittest import mock
+
+    app_root = tmp_path / "portable"
+    portable_prior = (
+        app_root
+        / "app"
+        / "configs"
+        / "generation"
+        / "priors"
+        / "song_density_prior.json"
+    )
+    portable_prior.parent.mkdir(parents=True)
+    portable_prior.write_text('{"diffs": {"challenge": {}}}', encoding="utf-8")
+
+    with mock.patch.dict(
+        "os.environ",
+        {"STEPCOVNET_APP_ROOT": str(app_root)},
+        clear=True,
+    ):
+        assert density_prior.resolve_default_prior_path() == portable_prior
+
+    custom_presets = tmp_path / "custom_gen"
+    custom_prior = custom_presets / "priors" / "song_density_prior.json"
+    custom_prior.parent.mkdir(parents=True)
+    custom_prior.write_text('{"diffs": {"hard": {}}}', encoding="utf-8")
+    with mock.patch.dict(
+        "os.environ",
+        {"STEPCOVNET_PRESETS_DIR": str(custom_presets)},
+        clear=True,
+    ):
+        assert density_prior.resolve_default_prior_path() == custom_prior
+        loaded_custom = density_prior.load_song_density_prior()
+        assert loaded_custom == {"diffs": {"hard": {}}}
+
+    # Switching env dynamically must not return the stale cached prior.
+    with mock.patch.dict(
+        "os.environ",
+        {"STEPCOVNET_APP_ROOT": str(app_root)},
+        clear=True,
+    ):
+        loaded_app = density_prior.load_song_density_prior()
+        assert loaded_app == {"diffs": {"challenge": {}}}

@@ -327,3 +327,24 @@ def test_loaders_validation_checkpoints_and_metadata_extraction(tmp_path) -> Non
         loaders.DifficultyPreset(
             name="Hard", meter=1, target_density=1.0, min_density=2.0, max_density=1.0
         )
+
+
+def test_iter_checkpoint_config_candidates_honors_portable_env(
+    tmp_path,
+) -> None:
+    from unittest import mock
+
+    app_root = tmp_path / "portable"
+    presets_dir = app_root / "app" / "configs" / "generation"
+    ckpt = app_root / "models" / "release" / "stage1" / "my_s1_run" / "best.pt"
+    with mock.patch.dict(
+        "os.environ",
+        {
+            "STEPCOVNET_APP_ROOT": str(app_root),
+            "STEPCOVNET_PRESETS_DIR": str(presets_dir),
+        },
+        clear=True,
+    ):
+        cands = loaders.iter_checkpoint_config_candidates(ckpt)
+    assert (app_root / "app" / "configs" / "stage1" / "my_s1_run.json") in cands
+    assert (app_root / "configs" / "stage1" / "my_s1_run.json") in cands

@@ -21,6 +21,8 @@ DEFAULT_ARROW_DRIVE_ID: str = "https://drive.google.com/file/d/1kPxAcG9IgnZjbgH4
 _ONSET_FILENAME = "onset_allpad_arm1.pt"
 _ARROW_FILENAME = "arrow_d7xl_motifv2.pt"
 _LEGACY_CACHE_FILENAMES = ("onset.pt", "arrow.pt")
+CACHE_DIR_ENV_VAR: str = "STEPCOVNET_CACHE_DIR"
+APP_ROOT_ENV_VAR: str = "STEPCOVNET_APP_ROOT"
 
 
 def _extract_drive_file_id(url_or_id: str) -> str:
@@ -44,10 +46,19 @@ def _extract_drive_file_id(url_or_id: str) -> str:
 def get_default_cache_dir() -> pathlib.Path:
     """Return the root StepCOVNet user cache directory.
 
+    Honors ``STEPCOVNET_CACHE_DIR`` first, then ``<STEPCOVNET_APP_ROOT>/cache``
+    for self-contained portable desktop bundles, before falling back to
+    ``%LOCALAPPDATA%/stepcovnet`` on Windows or ``~/.stepcovnet`` on POSIX.
+
     Returns:
-        Path to ``%LOCALAPPDATA%/stepcovnet`` on Windows or ``~/.stepcovnet``
-        on POSIX systems.
+        Path to the active StepCOVNet cache directory.
     """
+    env_cache = os.environ.get(CACHE_DIR_ENV_VAR, "").strip()
+    if env_cache:
+        return pathlib.Path(env_cache)
+    env_root = os.environ.get(APP_ROOT_ENV_VAR, "").strip()
+    if env_root:
+        return pathlib.Path(env_root) / "cache"
     if os.name == "nt":
         base = os.environ.get("LOCALAPPDATA")
         if not base:

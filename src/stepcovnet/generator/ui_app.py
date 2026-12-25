@@ -26,6 +26,7 @@ __all__ = [
     "MODEL_TYPES",
     "TXT_TYPES",
     "main",
+    "select_initial_preset",
 ]
 
 AUDIO_TYPES = [
@@ -113,6 +114,32 @@ def _run_generation(
     )
 
 
+def select_initial_preset(
+    available_presets: list[str],
+    default_preset: str,
+) -> str:
+    """Select the initial GUI preset preferring locally available checkpoints.
+
+    Checks ``default_preset``, then ``"fast"`` (the standard portable desktop
+    bundle), then any remaining presets before falling back to ``"custom"``.
+
+    Args:
+        available_presets: Sorted preset names discovered in ``configs/generation``.
+        default_preset: Active default preset name from ``default.json``.
+
+    Returns:
+        Preset name whose checkpoints are available locally, or ``"custom"``.
+    """
+    candidates: list[str] = []
+    for name in (default_preset, "fast", *available_presets):
+        if name in available_presets and name not in candidates:
+            candidates.append(name)
+    for name in candidates:
+        if preset_loading.preset_checkpoints_available(name):
+            return name
+    return generator_presets.CUSTOM_PRESET_NAME
+
+
 class _GeneratorApp:
     """Application UI and callbacks for the generator window.
 
@@ -143,6 +170,8 @@ class _GeneratorApp:
     def __init__(self, root: tk.Tk) -> None:
         self.root = root
         root.title("StepCOVNet Generator")
+        self._icon_photo: tk.PhotoImage | None = None
+        self._apply_window_icon(root)
         root.minsize(400, 320)
         root.geometry("480x690")
         root.resizable(True, True)
@@ -157,12 +186,7 @@ class _GeneratorApp:
         self.bpm_var = tk.StringVar()
         available_presets = generator_presets.list_presets()
         default_preset = generator_presets.get_default_preset_name()
-        initial_preset = (
-            default_preset
-            if default_preset in available_presets
-            and preset_loading.preset_checkpoints_available(default_preset)
-            else generator_presets.CUSTOM_PRESET_NAME
-        )
+        initial_preset = select_initial_preset(available_presets, default_preset)
         self._preset_options = [
             generator_presets.CUSTOM_PRESET_NAME,
             *available_presets,
@@ -345,6 +369,20 @@ class _GeneratorApp:
 
         self.run_btn.pack(side=tk.LEFT)
         self.status_label.pack(side=tk.LEFT, padx=(16, 0), fill=tk.X, expand=True)
+
+    def _apply_window_icon(self, root: tk.Tk) -> None:
+        """Apply the StepCOVNet window icon from ``resources/`` when available."""
+        resources_dir = pathlib.Path(__file__).resolve().parents[3] / "resources"
+        ico_path = resources_dir / "icon.ico"
+        png_path = resources_dir / "icon.png"
+        if sys.platform.startswith("win") and ico_path.is_file():
+            with contextlib.suppress(tk.TclError, OSError):
+                root.iconbitmap(default=str(ico_path))
+        if png_path.is_file():
+            with contextlib.suppress(tk.TclError, OSError):
+                photo = tk.PhotoImage(file=str(png_path))
+                root.iconphoto(True, photo)
+                self._icon_photo = photo
 
     def _on_preset_changed(self, selected: str) -> None:
         """Refresh preset summary and widget defaults when ``preset_var`` changes."""
@@ -676,9 +714,10 @@ def main() -> int:
     Returns:
         Process exit code (``0`` after window closes).
     """
+    if sys.stdout is None or sys.stderr is None:
+        _ensure_stdout_stderr_for_frozen()
     if getattr(sys, "frozen", False) and sys.platform == "win32":
         multiprocessing.freeze_support()
-        _ensure_stdout_stderr_for_frozen()
         _try_single_instance_win32()
     root = tk.Tk()
     _GeneratorApp(root)

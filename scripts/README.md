@@ -10,7 +10,8 @@ Portable CLI entry points and shell helpers for StepCOVNet.
 | --- | --- |
 | `scripts/generate.py` | End-to-end audio → StepMania `.sm` / song folder / `.txt` generator (`stepcovnet.generator.cli`) |
 | `scripts/generate_ui.py` | Desktop GUI chart generator (`stepcovnet.generator.ui_app`) |
-| `scripts/build_generate_ui_binary.py` | Build standalone GUI executable via PyInstaller (`scripts/generate_ui.spec`) |
+| `scripts/build_portable_bundle.py` | Build tiny (~15 MB) portable `uv` desktop bundle (auto CUDA / MPS / CPU on first run) |
+| `scripts/build_generate_ui_binary.py` | Build legacy standalone GUI executable via PyInstaller (`scripts/generate_ui.spec`) |
 | `scripts/promote_champion.py` | Stamp/update a versioned preset under `configs/generation/` and auto-sync weights |
 | `scripts/sync_generation_models.py` | Push, pull, or SHA-256 verify preset `.pt` weights via private `rclone` remote |
 

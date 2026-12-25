@@ -1,0 +1,149 @@
+name: Build Portable Desktop Bundles
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      uv_version:
+        description: "Pinned Astral uv version to embed"
+        required: false
+        default: "0.11.26"
+      default_preset:
+        description: "Default desktop generation preset"
+        required: false
+        default: "fast"
+      weights_base_url:
+        description: "Optional HTTPS base URL hosting preset checkpoints"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  build-portable:
+    name: Portable bundle (${{ matrix.platform }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: windows-x64
+            runner: windows-latest
+          - platform: macos-arm64
+            runner: macos-latest
+          - platform: linux-x64
+            runner: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up Python 3.13
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v10.4.2
+        with:
+          version: ${{ inputs.uv_version || '0.11.26' }}
+
+      - name: Build portable uv desktop bundle
+        shell: bash
+        env:
+          UV_VER: ${{ inputs.uv_version || '0.11.26' }}
+          DEFAULT_PRESET: ${{ inputs.default_preset || 'fast' }}
+          WEIGHTS_BASE_URL: ${{ inputs.weights_base_url || '' }}
+        run: |
+          set -euo pipefail
+          uv_bin="$(python -c "import shutil; p = shutil.which('uv'); assert p, 'uv not found on PATH'; print(p)")"
+          python scripts/build_portable_bundle.py \
+            --platform "${{ matrix.platform }}" \
+            --output-dir dist \
+            --uv-binary "$uv_bin" \
+            --uv-version "$UV_VER" \
+            --default-preset "$DEFAULT_PRESET" \
+            --weights-base-url "$WEIGHTS_BASE_URL" \
+            --keep-staging
+
+      - name: Smoke-test generated bundle structure
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          zips=(dist/StepCOVNet-Portable-*-${{ matrix.platform }}.zip)
+          if [[ ${#zips[@]} -ne 1 ]]; then
+            echo "Expected exactly 1 portable zip, found ${#zips[@]}" >&2
+            exit 1
+          fi
+          zip_file="${zips[0]}"
+          size_mb="$(python -c "import pathlib, sys; print(f'{pathlib.Path(sys.argv[1]).stat().st_size / (1024*1024):.2f}')" "$zip_file")"
+          echo "Archive: $zip_file ($size_mb MiB)"
+          python - "$zip_file" "${{ matrix.platform }}" <<'PY'
+          import json, pathlib, sys, zipfile
+          zp = pathlib.Path(sys.argv[1])
+          plat = sys.argv[2]
+          size = zp.stat().st_size
+          assert size < 50 * 1024 * 1024, f"Portable zip unexpectedly large: {size} bytes"
+          with zipfile.ZipFile(zp) as zf:
+              names = set(zf.namelist())
+              assert any(n.endswith("/app/bundle_manifest.json") for n in names)
+              assert any(n.endswith("/app/requirements-desktop.txt") for n in names)
+              assert any("/app/stepcovnet-" in n and n.endswith(".whl") for n in names)
+              assert any(n.endswith("/app/configs/generation/fast.json") for n in names)
+              assert any(n.endswith("/app/configs/generation/priors/song_density_prior.json") for n in names)
+              assert any("/app/configs/stage1/" in n and n.endswith(".json") for n in names)
+              assert any("/bin/uv" in n for n in names)
+              m_name = next(n for n in names if n.endswith("/app/bundle_manifest.json"))
+              manifest = json.loads(zf.read(m_name).decode("utf-8"))
+              assert manifest["uv_embedded"] is True
+              if plat != "windows-x64":
+                  uv_entry = next(n for n in names if n.endswith("/bin/uv"))
+                  assert ((zf.getinfo(uv_entry).external_attr >> 16) & 0o777) == 0o755
+          PY
+          if [[ "${{ matrix.platform }}" != "windows-x64" ]]; then
+            for script in dist/StepCOVNet-Portable-*-${{ matrix.platform }}/*.sh dist/StepCOVNet-Portable-*-${{ matrix.platform }}/*.command; do
+              if [[ -f "$script" ]]; then
+                bash -n "$script"
+              fi
+            done
+          fi
+
+      - name: Upload portable bundle artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: portable-${{ matrix.platform }}
+          path: |
+            dist/StepCOVNet-Portable-*-${{ matrix.platform }}.zip
+            dist/StepCOVNet-Portable-*-${{ matrix.platform }}.zip.sha256
+
+  publish-release:
+    name: Attach portable bundles to GitHub Release
+    needs: build-portable
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download all portable artifacts
+        uses: actions/download-artifact@v8
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Publish GitHub Release assets
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          tag="${GITHUB_REF_NAME}"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" release-assets/* --clobber
+          else
+            gh release create "$tag" release-assets/* \
+              --title "StepCOVNet $tag" \
+              --generate-notes
+          fi

@@ -1,5 +1,11 @@
 <div align="center">
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="resources/logo.svg" />
+  <source media="(prefers-color-scheme: light)" srcset="resources/logo_light.svg" />
+  <img alt="StepCOVNet" src="resources/logo.svg" width="76" height="76" />
+</picture>
+
 # StepCOVNet
 
 **Turn any song into playable, multi-difficulty StepMania / ITGmania pad charts directly from raw audio.**
@@ -98,7 +104,24 @@ Or download the pre-built Windows app: [generate_ui.zip (Google Drive)](https://
 </details>
 
 <details>
-<summary>Building the standalone Windows executable</summary>
+<summary>Building the portable desktop bundle (recommended, ~15 MB zip with auto CUDA/MPS/CPU)</summary>
+
+Builds a self-contained portable `uv` launcher bundle (`dist/StepCOVNet-Portable-<version>-<platform>.zip`). On first launch it automatically installs an isolated Python 3.13 + PyTorch runtime inside the portable folder (picking NVIDIA CUDA when detected, Apple Silicon MPS on macOS, or CPU otherwise) and runs 100% offline thereafter:
+
+```bash
+# Build for your current OS (auto-embeds local uv or downloads pinned uv release)
+python scripts/build_portable_bundle.py
+
+# Cross-build Windows / macOS Apple Silicon / Linux portable zips
+python scripts/build_portable_bundle.py --platform windows-x64 --download-uv
+python scripts/build_portable_bundle.py --platform macos-arm64 --download-uv
+python scripts/build_portable_bundle.py --platform linux-x64 --download-uv
+```
+
+</details>
+
+<details>
+<summary>Building the legacy standalone Windows executable (PyInstaller)</summary>
 
 ```bash
 pip install -e .

@@ -347,3 +347,39 @@ def test_default_presets_dir_and_name_fallbacks(
         tmp_path / "configs" / "generation"
     )
     assert presets.get_default_preset_name(tmp_path) == presets.DEFAULT_PRESET_NAME
+
+
+def test_portable_app_root_and_models_base_dir_resolution(
+    tmp_path: pathlib.Path,
+) -> None:
+    app_root = tmp_path / "portable"
+    portable_gen = app_root / "app" / "configs" / "generation"
+    portable_gen.mkdir(parents=True)
+    ckpt = app_root / "models" / "release" / "s1.pt"
+    ckpt.parent.mkdir(parents=True)
+    ckpt.write_bytes(b"ok")
+
+    with mock.patch.dict(
+        "os.environ",
+        {presets.APP_ROOT_ENV_VAR: str(app_root)},
+        clear=True,
+    ):
+        assert presets.get_default_presets_dir() == portable_gen
+        assert presets.resolve_checkpoint_path("models/release/s1.pt") == ckpt.resolve()
+
+    alt_root = tmp_path / "alt_portable"
+    (alt_root / "configs" / "generation").mkdir(parents=True)
+    alt_models = tmp_path / "alt_models"
+    alt_ckpt = alt_models / "models" / "alt.pt"
+    alt_ckpt.parent.mkdir(parents=True)
+    alt_ckpt.write_bytes(b"ok")
+    with mock.patch.dict(
+        "os.environ",
+        {
+            presets.APP_ROOT_ENV_VAR: str(alt_root),
+            presets.MODELS_BASE_DIR_ENV_VAR: str(alt_models),
+        },
+        clear=True,
+    ):
+        assert presets.get_default_presets_dir() == alt_root / "configs" / "generation"
+        assert presets.resolve_checkpoint_path("models/alt.pt") == alt_ckpt.resolve()

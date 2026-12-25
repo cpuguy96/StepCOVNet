@@ -703,5 +703,51 @@ class CloseBehaviorTest(unittest.TestCase):
         m_after.assert_not_called()
 
 
+class PortablePresetSelectionAndMainTest(unittest.TestCase):
+    def test_select_initial_preset_prefers_default_then_fast_then_custom(self):
+        with mock.patch.object(
+            generate_ui.preset_loading,
+            "preset_checkpoints_available",
+            side_effect=lambda name: name == "fast",
+            autospec=True,
+        ):
+            self.assertEqual(
+                generate_ui.select_initial_preset(["champion", "fast"], "champion"),
+                "fast",
+            )
+        with mock.patch.object(
+            generate_ui.preset_loading,
+            "preset_checkpoints_available",
+            return_value=False,
+            autospec=True,
+        ):
+            self.assertEqual(
+                generate_ui.select_initial_preset(["champion", "fast"], "champion"),
+                generate_ui.generator_presets.CUSTOM_PRESET_NAME,
+            )
+
+    def test_main_guards_none_stdout_for_windowed_pythonw(self):
+        class _StopAfterGuardError(RuntimeError):
+            pass
+
+        observed_streams: list[object] = []
+
+        def _fake_tk() -> object:
+            observed_streams.append(generate_ui.sys.stdout)
+            raise _StopAfterGuardError
+
+        with (
+            mock.patch.object(generate_ui.sys, "stdout", None),
+            mock.patch.object(
+                generate_ui.tk, "Tk", side_effect=_fake_tk, autospec=True
+            ),
+            self.assertRaises(_StopAfterGuardError),
+        ):
+            generate_ui.main()
+        self.assertEqual(len(observed_streams), 1)
+        self.assertIsNotNone(observed_streams[0])
+        generate_ui._close_stdout_stderr_fallbacks()
+
+
 if __name__ == "__main__":
     unittest.main()

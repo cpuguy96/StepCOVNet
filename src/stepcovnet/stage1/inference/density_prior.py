@@ -25,6 +25,7 @@ import collections.abc
 import functools
 import json
 import math
+import os
 import pathlib
 from typing import Any
 
@@ -100,20 +101,54 @@ _SCALER_WEIGHTS = np.array(
 )  # fmt: skip
 
 
-@functools.lru_cache(maxsize=4)
-def load_song_density_prior(
-    prior_path: str | pathlib.Path | None = None,
-) -> dict[str, Any] | None:
-    """Load cached JSON weights for the song-level ``spectral48`` density prior.
-
-    Args:
-        prior_path: Optional override path to the JSON prior artifact.
+def resolve_default_prior_path() -> pathlib.Path:
+    """Resolve ``song_density_prior.json`` across portable, env, repo, and CWD layouts.
 
     Returns:
-        Parsed prior dictionary, or ``None`` if the file does not exist or is
-        malformed.
+        Best existing candidate path, or :data:`DEFAULT_PRIOR_PATH` if none exist.
     """
-    path = pathlib.Path(prior_path) if prior_path is not None else DEFAULT_PRIOR_PATH
+    candidates: list[pathlib.Path] = []
+    presets_env = os.environ.get("STEPCOVNET_PRESETS_DIR", "").strip()
+    if presets_env:
+        candidates.append(
+            pathlib.Path(presets_env) / "priors" / "song_density_prior.json"
+        )
+    app_root_env = os.environ.get("STEPCOVNET_APP_ROOT", "").strip()
+    if app_root_env:
+        app_root = pathlib.Path(app_root_env)
+        candidates.append(
+            app_root
+            / "app"
+            / "configs"
+            / "generation"
+            / "priors"
+            / "song_density_prior.json"
+        )
+        candidates.append(
+            app_root / "configs" / "generation" / "priors" / "song_density_prior.json"
+        )
+    candidates.append(DEFAULT_PRIOR_PATH)
+    candidates.append(
+        pathlib.Path("configs") / "generation" / "priors" / "song_density_prior.json"
+    )
+    for cand in candidates:
+        if cand.is_file():
+            return cand
+    return DEFAULT_PRIOR_PATH
+
+
+@functools.lru_cache(maxsize=4)
+def _load_song_density_prior_from_path(
+    path: pathlib.Path,
+) -> dict[str, Any] | None:
+    """Read and parse a resolved ``song_density_prior.json`` path with LRU caching.
+
+    Args:
+        path: Resolved JSON prior file path.
+
+    Returns:
+        Parsed prior dictionary, or ``None`` if the file is missing or malformed.
+    """
     if not path.is_file():
         return None
     try:
@@ -123,6 +158,33 @@ def load_song_density_prior(
     if not isinstance(data, dict) or not isinstance(data.get("diffs"), dict):
         return None
     return data
+
+
+def load_song_density_prior(
+    prior_path: str | pathlib.Path | None = None,
+) -> dict[str, Any] | None:
+    """Load cached JSON weights for the song-level ``spectral48`` density prior.
+
+    Resolves the default path dynamically before caching so runtime
+    ``STEPCOVNET_APP_ROOT`` or ``STEPCOVNET_PRESETS_DIR`` changes never return
+    a stale cached lookup.
+
+    Args:
+        prior_path: Optional override path to the JSON prior artifact.
+
+    Returns:
+        Parsed prior dictionary, or ``None`` if the file does not exist or is
+        malformed.
+    """
+    path = (
+        pathlib.Path(prior_path)
+        if prior_path is not None
+        else resolve_default_prior_path()
+    )
+    return _load_song_density_prior_from_path(path)
+
+
+load_song_density_prior.cache_clear = _load_song_density_prior_from_path.cache_clear  # type: ignore[attr-defined]
 
 
 def _extract_mono_features(
@@ -606,6 +668,7 @@ __all__ = [
     "load_song_density_prior",
     "predict_density_multiplier",
     "predict_song_pack_nps",
+    "resolve_default_prior_path",
     "scale_difficulty_pack",
     "scale_difficulty_pack_with_multiplier",
 ]

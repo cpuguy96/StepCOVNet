@@ -1,0 +1,189 @@
+from __future__ import annotations
+
+import os
+import pathlib
+import shutil
+import subprocess
+import tempfile
+import unittest
+
+import pytest
+
+from tools import portable_templates
+
+
+class PortableTemplatesTest(unittest.TestCase):
+    def test_windows_launchers_safe_control_flow_and_ps_quoting(self) -> None:
+        sha = "a" * 64
+        files = portable_templates.build_platform_launchers(
+            platform_id="windows-x64",
+            version="2.1.0",
+            wheel_filename="stepcovnet-2.1.0-py3-none-any.whl",
+            python_version="3.13",
+            stamp_id="2.1.0_py3.13_abc123_def456",
+            uv_version="0.11.26",
+            default_preset="fast",
+            uv_archive_sha256=sha,
+        )
+        by_name = {item.rel_path: item for item in files}
+        self.assertEqual(
+            set(by_name),
+            {"Launch StepCOVNet.bat", "StepCOVNet CLI.bat", "README-PORTABLE.txt"},
+        )
+        launcher = by_name["Launch StepCOVNet.bat"]
+        self.assertTrue(launcher.crlf)
+        self.assertFalse(launcher.executable)
+        self.assertIn(
+            'set "EXPECTED_STAMP=2.1.0_py3.13_abc123_def456_%TORCH_BACKEND%"',
+            launcher.content,
+        )
+        # Ensure flat goto control flow (no parse-time %CURRENT_STAMP% / %RC% bugs).
+        self.assertIn(
+            'if not "%NEED_SETUP%"=="0" goto after_stamp_check', launcher.content
+        )
+        self.assertIn('if not "%CONSOLE_MODE%"=="1" goto launch_gui', launcher.content)
+        # Preserve drive roots like E:\ and avoid single-quoting %APP_ROOT% in PowerShell.
+        self.assertIn('if not "%APP_ROOT:~3%"==""', launcher.content)
+        self.assertIn("$env:APP_ROOT_NORM", launcher.content)
+        self.assertNotIn("'%APP_ROOT%", launcher.content)
+        self.assertIn(f"if($h -ne '{sha}')", launcher.content)
+        self.assertIn('--torch-backend "%TORCH_BACKEND%"', launcher.content)
+        self.assertIn("--no-deps --force-reinstall", launcher.content)
+        self.assertIn("pythonw.exe", launcher.content)
+        self.assertIn("stepcovnet-generate.exe", by_name["StepCOVNet CLI.bat"].content)
+        self.assertIn("Launch StepCOVNet.bat", by_name["README-PORTABLE.txt"].content)
+
+    def test_template_validation_rejects_unsafe_tokens_and_bad_sha(self) -> None:
+        for bad_val in (
+            "",
+            "../evil",
+            "0.11;rm -rf /",
+            "fast&calc",
+            "-flag",
+            ".hidden",
+        ):
+            with self.assertRaisesRegex(ValueError, "Unsafe characters"):
+                portable_templates.validate_template_token(bad_val, field_name="test")
+
+        with self.assertRaisesRegex(ValueError, "Unsupported platform"):
+            portable_templates.build_platform_launchers(
+                platform_id="freebsd-x64",
+                version="2.1.0",
+                wheel_filename="stepcovnet-2.1.0-py3-none-any.whl",
+                python_version="3.13",
+                stamp_id="stamp",
+                uv_version="0.11.26",
+                default_preset="fast",
+            )
+
+        with self.assertRaisesRegex(ValueError, "SHA-256"):
+            portable_templates.build_platform_launchers(
+                platform_id="windows-x64",
+                version="2.1.0",
+                wheel_filename="stepcovnet-2.1.0-py3-none-any.whl",
+                python_version="3.13",
+                stamp_id="stamp",
+                uv_version="0.11.26",
+                default_preset="fast",
+                uv_archive_sha256="not-hex",
+            )
+
+
+@pytest.mark.parametrize(
+    ("platform_id", "expected_launcher"),
+    [
+        ("macos-arm64", "Launch StepCOVNet.command"),
+        ("linux-x64", "launch-stepcovnet.sh"),
+    ],
+)
+def test_posix_launchers_syntax_and_runtime_empty_args_with_symlink(
+    platform_id: str, expected_launcher: str
+) -> None:
+    sha = "b" * 64
+    files = portable_templates.build_platform_launchers(
+        platform_id=platform_id,
+        version="2.1.0",
+        wheel_filename="stepcovnet-2.1.0-py3-none-any.whl",
+        python_version="3.13",
+        stamp_id="2.1.0_py3.13_abc123_def456",
+        uv_version="0.11.26",
+        default_preset="fast",
+        uv_archive_sha256=sha,
+    )
+    by_name = {item.rel_path: item for item in files}
+    assert set(by_name) == {
+        expected_launcher,
+        "stepcovnet-cli.sh",
+        "README-PORTABLE.txt",
+    }
+    if platform_id == "macos-arm64":
+        assert (
+            "xattr -dr com.apple.quarantine" in by_name["README-PORTABLE.txt"].content
+        )
+
+    launcher_src = by_name[expected_launcher].content
+    assert '${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"}' in launcher_src
+    assert sha in launcher_src
+
+    if not shutil.which("bash"):
+        return
+
+    with tempfile.TemporaryDirectory() as tmp:
+        bundle_root = pathlib.Path(tmp) / "O'Brien's StepCOVNet"
+        bundle_root.mkdir(parents=True)
+        for item in files:
+            p = bundle_root / item.rel_path
+            p.write_text(item.content, encoding="utf-8")
+            if item.executable:
+                p.chmod(0o755)
+                syntax = subprocess.run(
+                    ["bash", "-n", str(p)], capture_output=True, text=True, check=False
+                )
+                assert syntax.returncode == 0, f"bash -n failed: {syntax.stderr}"
+
+        # Stub uv + .venv/bin/python to execute the launcher end-to-end under set -u
+        # with ZERO args, spaced args, exported CDPATH, and via a symlink.
+        fake_uv = bundle_root / "bin" / "uv"
+        fake_uv.parent.mkdir(parents=True)
+        fake_uv.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+        fake_uv.chmod(0o755)
+
+        fake_py = bundle_root / ".venv" / "bin" / "python"
+        fake_py.parent.mkdir(parents=True)
+        fake_py.write_text(
+            '#!/usr/bin/env bash\nprintf "ARGS:%s\\n" "$*"\nprintf "ROOT:%s\\n" "$STEPCOVNET_APP_ROOT"\n',
+            encoding="utf-8",
+        )
+        fake_py.chmod(0o755)
+        (bundle_root / ".venv" / ".stepcovnet-stamp").write_text(
+            "2.1.0_py3.13_abc123_def456_auto\n", encoding="utf-8"
+        )
+
+        symlink_dir = pathlib.Path(tmp) / "desktop_link"
+        symlink_dir.mkdir()
+        link_path = symlink_dir / expected_launcher
+        link_path.symlink_to(bundle_root / expected_launcher)
+
+        env = dict(os.environ)
+        env["CDPATH"] = str(tmp)
+        env.pop("STEPCOVNET_TORCH_BACKEND", None)
+
+        run_empty = subprocess.run(
+            ["bash", str(link_path)],
+            capture_output=True,
+            text=True,
+            env=env,
+            check=False,
+        )
+        assert run_empty.returncode == 0, f"stderr: {run_empty.stderr}"
+        assert f"ROOT:{bundle_root.resolve()}" in run_empty.stdout
+
+        run_args = subprocess.run(
+            ["bash", str(link_path), "--check"],
+            capture_output=True,
+            text=True,
+            env=env,
+            check=False,
+        )
+        assert run_args.returncode == 0, f"stderr: {run_args.stderr}"
+        assert "--check" in run_args.stdout

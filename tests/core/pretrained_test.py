@@ -636,3 +636,26 @@ class PretrainedCacheEnvAndErrorsTest(unittest.TestCase):
                     pretrained.resolve_onset_model_path(None)
                 with self.assertRaises(RuntimeError):
                     pretrained.resolve_arrow_model_path(None)
+
+    def test_portable_cache_dir_and_app_root_env_overrides(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = pathlib.Path(tmpdir) / "portable"
+            explicit = pathlib.Path(tmpdir) / "custom_cache"
+            with mock.patch.dict(
+                os.environ,
+                {
+                    pretrained.APP_ROOT_ENV_VAR: str(root),
+                    pretrained.CACHE_DIR_ENV_VAR: "",
+                },
+                clear=True,
+            ):
+                self.assertEqual(pretrained.get_default_cache_dir(), root / "cache")
+            with mock.patch.dict(
+                os.environ,
+                {
+                    pretrained.APP_ROOT_ENV_VAR: str(root),
+                    pretrained.CACHE_DIR_ENV_VAR: str(explicit),
+                },
+                clear=True,
+            ):
+                self.assertEqual(pretrained.get_default_cache_dir(), explicit)

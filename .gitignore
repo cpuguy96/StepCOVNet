@@ -208,6 +208,7 @@ scripts/*
 !scripts/backfill_rolls.py
 !scripts/backfill_timing_segments.py
 !scripts/build_generate_ui_binary.py
+!scripts/build_portable_bundle.py
 !scripts/check_chart_validity.py
 !scripts/check_github_ci.py
 !scripts/ci_annotations.py
