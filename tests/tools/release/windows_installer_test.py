@@ -111,6 +111,26 @@ class WindowsInstallerTemplatesTest(unittest.TestCase):
         )
         self.assertNotIn("Icon ", launcher_no_ico)
 
+        msix_nsi = windows_installer.render_windows_exe_launcher_nsi(
+            version="2.1.0",
+            stamp_id="2.1.0_py3.13_abc_def",
+            output_exe=out_launcher,
+            icon_path=ico,
+            msix_mode=True,
+        )
+        self.assertIn('CreateDirectory "$LOCALAPPDATA\\StepCOVNet"', msix_nsi)
+        self.assertIn('STEPCOVNET_BUNDLE_ROOT", w "$EXEDIR"', msix_nsi)
+        self.assertIn('STEPCOVNET_APP_ROOT", w "$LOCALAPPDATA\\StepCOVNet"', msix_nsi)
+        self.assertIn(
+            'IfFileExists "$LOCALAPPDATA\\StepCOVNet\\.venv\\Scripts\\python.exe"',
+            msix_nsi,
+        )
+        self.assertIn(
+            '-AppRoot "$LOCALAPPDATA\\StepCOVNet\\." -BundleRoot "$EXEDIR\\."$2',
+            msix_nsi,
+        )
+        self.assertIn('IfFileExists "$EXEDIR\\app\\first_run_setup.ps1"', msix_nsi)
+
         setup_nsi = windows_installer.render_windows_setup_nsi(
             version="2.1.0",
             source_dir=pathlib.Path("/tmp/payload"),
@@ -659,6 +679,24 @@ class BuildWindowsInstallerTest(unittest.TestCase):
                     ]
                 )
                 self.assertEqual(rc1, 0)
+                rc1_msix = windows_installer.main(
+                    [
+                        "--launcher-only",
+                        "--msix-mode",
+                        "--output-dir",
+                        str(tmp_p / "msix_launcher_out"),
+                        "--version",
+                        "2.1.0",
+                        "--stamp-id",
+                        "2.1.0_py3.13_abc_def",
+                        "--makensis",
+                        "/usr/bin/makensis",
+                    ]
+                )
+                self.assertEqual(rc1_msix, 0)
+                self.assertTrue(
+                    (tmp_p / "msix_launcher_out" / "StepCOVNet.exe").is_file()
+                )
                 launcher_bin = tmp_p / "launcher_out" / "StepCOVNet.exe"
                 self.assertTrue(launcher_bin.is_file())
                 signed_launcher_bytes = make_synthetic_pe(pe_magic=0x10B, signed=True)
@@ -687,7 +725,7 @@ class BuildWindowsInstallerTest(unittest.TestCase):
                 )
                 self.assertEqual(rc3, 0)
 
-            self.assertEqual(seen_nsi, ["launcher.nsi", "setup.nsi"])
+            self.assertEqual(seen_nsi, ["launcher.nsi", "launcher.nsi", "setup.nsi"])
             self.assertEqual(seen_payload_launcher, [signed_launcher_bytes])
             self.assertIn(
                 "Verified StepCOVNet-Setup-2.1.0-windows-x64.exe", stdout.getvalue()

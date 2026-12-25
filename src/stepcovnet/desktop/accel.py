@@ -80,7 +80,7 @@ def detect_nvidia_gpu(*, force_refresh: bool = False) -> str | None:
 
 
 def resolve_portable_uv_bin(app_root: pathlib.Path) -> pathlib.Path | None:
-    """Locate ``uv`` bundled under ``app_root/bin`` or available on ``PATH``.
+    """Locate ``uv`` bundled under ``app_root/bin``, ``$STEPCOVNET_BUNDLE_ROOT/bin``, or ``PATH``.
 
     Args:
         app_root: Portable installation root directory.
@@ -92,6 +92,11 @@ def resolve_portable_uv_bin(app_root: pathlib.Path) -> pathlib.Path | None:
     bundled = app_root / "bin" / exe_name
     if bundled.is_file():
         return bundled.resolve()
+    bundle_root = os.environ.get("STEPCOVNET_BUNDLE_ROOT", "").strip()
+    if bundle_root:
+        bundle_uv = pathlib.Path(bundle_root) / "bin" / exe_name
+        if bundle_uv.is_file():
+            return bundle_uv.resolve()
     on_path = shutil.which(exe_name) or shutil.which("uv")
     return pathlib.Path(on_path).resolve() if on_path else None
 
@@ -374,11 +379,11 @@ class TorchBackendManager:
             str(ps1_path),
             "-AppRoot",
             str(root),
-            mode_flag,
-            "-TorchOnly",
-            "-WaitPid",
-            str(os.getpid()),
         ]
+        bundle_root = os.environ.get("STEPCOVNET_BUNDLE_ROOT", "").strip()
+        if bundle_root and pathlib.Path(bundle_root).is_dir():
+            cmd.extend(["-BundleRoot", bundle_root])
+        cmd.extend([mode_flag, "-TorchOnly", "-WaitPid", str(os.getpid())])
         popen_kwargs: dict[str, typing.Any] = {
             "cwd": str(root),
             "stdin": subprocess.DEVNULL,

@@ -63,7 +63,7 @@ Pass `--output_file song.sm` (or `.txt` for [`SMDataTools`](https://github.com/j
 
 **Desktop App (Native Installer or From Source):**
 
-Download the native desktop app (`Windows .exe`, `macOS Apple Silicon .dmg`, `Linux .AppImage`, or portable `.zip`) from [stepcov.net/download](https://stepcov.net/download) or [GitHub Releases](https://github.com/cpuguy96/StepCOVNet/releases) — first launch automatically installs an isolated local Python + PyTorch environment (CPU by default, optional NVIDIA CUDA GPU acceleration, Apple MPS on macOS) and runs 100% offline afterwards. Free code signing provided by [SignPath.io](https://signpath.io), certificate by [SignPath Foundation](https://signpath.org) (see [CODE_SIGNING_POLICY.md](CODE_SIGNING_POLICY.md)).
+Download the native desktop app (`Windows Microsoft Store .msix / .exe`, `macOS Apple Silicon .dmg`, `Linux .AppImage`, or portable `.zip`) from [stepcov.net/download](https://stepcov.net/download) or [GitHub Releases](https://github.com/cpuguy96/StepCOVNet/releases) — first launch automatically installs an isolated local Python + PyTorch environment (CPU by default, optional NVIDIA CUDA GPU acceleration, Apple MPS on macOS) and runs 100% offline afterwards. See [docs/MICROSOFT_STORE.md](docs/MICROSOFT_STORE.md) for Microsoft Store MSIX publishing and web installer setup.
 
 To run the Desktop Studio from source:
 
@@ -234,7 +234,6 @@ python scripts/install_git_hooks.py             # Tracked pre-push CI parity hoo
 - **Neural Beat Tracking:** Adapted from [Beat This!](https://github.com/CPJKU/beat_this) (Foscarin, Schlüter, & Widmer, ISMIR 2024; MIT License)
 - **Legacy Onset Foundation:** Derived from [musical-onset-efficient](https://github.com/ronggong/musical-onset-efficient)
 - **Collaboration:** Special thanks to [Jhaco](https://github.com/jhaco) for support and collaboration
-- **Code Signing:** Free code signing provided by [SignPath.io](https://signpath.io), certificate by [SignPath Foundation](https://signpath.org) ([Code Signing Policy](CODE_SIGNING_POLICY.md))
 
 ## License
 

@@ -114,6 +114,7 @@ def render_windows_first_run_gui_ps1(
 
     return f"""param(
     [string]$AppRoot = "",
+    [string]$BundleRoot = "",
     [switch]$Cpu,
     [switch]$Gpu,
     [switch]$Reinstall,
@@ -126,14 +127,26 @@ Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
 [System.Windows.Forms.Application]::EnableVisualStyles()
 
+if ([string]::IsNullOrWhiteSpace($BundleRoot)) {{
+    if (-not [string]::IsNullOrWhiteSpace($env:STEPCOVNET_BUNDLE_ROOT) -and (Test-Path -LiteralPath $env:STEPCOVNET_BUNDLE_ROOT)) {{
+        $BundleRoot = $env:STEPCOVNET_BUNDLE_ROOT
+    }} else {{
+        $BundleRoot = Split-Path -Parent $PSScriptRoot
+    }}
+}}
 if ([string]::IsNullOrWhiteSpace($AppRoot)) {{
-    $AppRoot = Split-Path -Parent $PSScriptRoot
+    $AppRoot = $BundleRoot
+}}
+if (-not (Test-Path -LiteralPath $AppRoot)) {{
+    New-Item -ItemType Directory -Force -Path $AppRoot | Out-Null
 }}
 $RootNorm = (Resolve-Path -LiteralPath $AppRoot).Path.TrimEnd('\\')
+$BundleNorm = (Resolve-Path -LiteralPath $BundleRoot).Path.TrimEnd('\\')
 $RootArg = if ($RootNorm.Length -eq 2 -and $RootNorm[1] -eq ':') {{ "$RootNorm\\" }} else {{ $RootNorm }}
 $AppRootDot = "$RootNorm\\."
 
 $env:STEPCOVNET_APP_ROOT = $RootArg
+$env:STEPCOVNET_BUNDLE_ROOT = $BundleNorm
 $env:STEPCOVNET_CACHE_DIR = "$RootNorm\\cache"
 $env:STEPCOVNET_MODELS_BASE_DIR = $RootArg
 $env:STEPCOVNET_PRESETS_DIR = "$RootNorm\\app\\configs\\generation"
@@ -147,8 +160,8 @@ $env:UV_CACHE_DIR = "$RootNorm\\cache\\uv_cache"
 $script:ExpectedUvSha = "{uv_sha}"
 $script:UvVersion = "{uv_ver}"
 $script:PythonVersion = "{py_ver}"
-$script:WheelPath = "$RootNorm\\app\\{wheel}"
-$script:ReqPath = "$RootNorm\\app\\requirements-desktop.txt"
+$script:WheelPath = "$BundleNorm\\app\\{wheel}"
+$script:ReqPath = "$BundleNorm\\app\\requirements-desktop.txt"
 $script:VenvDir = "$RootNorm\\.venv"
 $script:VenvPy = "$RootNorm\\.venv\\Scripts\\python.exe"
 $script:StampFile = "$RootNorm\\.venv\\.stepcovnet-stamp"
@@ -188,7 +201,10 @@ $form.BackColor = $BgMain
 $form.ForeColor = $TextMain
 $form.Font = New-Object System.Drawing.Font("Segoe UI", 9.5)
 
-$icoPath = "$RootNorm\\resources\\icon.ico"
+$icoPath = "$BundleNorm\\resources\\icon.ico"
+if (-not (Test-Path -LiteralPath $icoPath)) {{
+    $icoPath = "$RootNorm\\resources\\icon.ico"
+}}
 if (Test-Path -LiteralPath $icoPath) {{
     try {{ $form.Icon = New-Object System.Drawing.Icon($icoPath) }} catch {{}}
 }}
@@ -371,7 +387,29 @@ function Update-Pills([int]$activeIdx, [bool]$failed = $false) {{
     }}
 }}
 
+function Sync-BundleMetadata() {{
+    if ($BundleNorm -ieq $RootNorm) {{ return }}
+    foreach ($sub in @("app", "resources")) {{
+        $srcDir = Join-Path $BundleNorm $sub
+        if (Test-Path -LiteralPath $srcDir) {{
+            $dstDir = Join-Path $RootNorm $sub
+            if (Test-Path -LiteralPath $dstDir) {{
+                Remove-Item -LiteralPath $dstDir -Recurse -Force
+            }}
+            Copy-Item -LiteralPath $srcDir -Destination $dstDir -Recurse -Force
+        }}
+    }}
+    $bundleUv = "$BundleNorm\\bin\\uv.exe"
+    if (Test-Path -LiteralPath $bundleUv) {{
+        $dstBin = "$RootNorm\\bin"
+        New-Item -ItemType Directory -Force -Path $dstBin | Out-Null
+        Copy-Item -LiteralPath $bundleUv -Destination "$dstBin\\uv.exe" -Force
+    }}
+}}
+
 function Resolve-UvBinary() {{
+    $bundleUv = "$BundleNorm\\bin\\uv.exe"
+    if (Test-Path -LiteralPath $bundleUv) {{ return $bundleUv }}
     $localUv = "$RootNorm\\bin\\uv.exe"
     if (Test-Path -LiteralPath $localUv) {{ return $localUv }}
     $cmd = Get-Command uv.exe -ErrorAction SilentlyContinue
@@ -433,6 +471,9 @@ function Launch-DesktopApp() {{
     if (Test-Path -LiteralPath $script:VenvPy) {{
         $psi.FileName = $script:VenvPy
         $psi.Arguments = "-m stepcovnet.desktop.launch --app-root `"$AppRootDot`""
+    }} elseif (Test-Path -LiteralPath "$BundleNorm\\StepCOVNet.exe") {{
+        $psi.FileName = "$BundleNorm\\StepCOVNet.exe"
+        $psi.Arguments = ""
     }} else {{
         $psi.FileName = "$RootNorm\\StepCOVNet.exe"
         $psi.Arguments = ""
@@ -533,6 +574,8 @@ function Begin-Setup([string]$backend) {{
 
     try {{
         New-Item -ItemType Directory -Force -Path "$RootNorm\\cache" | Out-Null
+        New-Item -ItemType Directory -Force -Path "$RootNorm\\models" | Out-Null
+        Sync-BundleMetadata
         $script:UvBin = Resolve-UvBinary
     }} catch {{
         Show-Failure $_.Exception.Message
@@ -691,16 +734,24 @@ def render_windows_launcher(
 setlocal EnableExtensions
 
 rem Resolve portable bundle root (preserve drive root like E:\\ while stripping trailing \\ elsewhere)
-set "APP_ROOT=%~dp0"
+set "BUNDLE_ROOT=%~dp0"
+if not "%BUNDLE_ROOT:~3%"=="" if "%BUNDLE_ROOT:~-1%"=="\\" set "BUNDLE_ROOT=%BUNDLE_ROOT:~0,-1%"
+set "BUNDLE_ROOT_NORM=%BUNDLE_ROOT%"
+if "%BUNDLE_ROOT_NORM:~-1%"=="\\" set "BUNDLE_ROOT_NORM=%BUNDLE_ROOT_NORM:~0,-1%"
+set "APP_ROOT=%STEPCOVNET_APP_ROOT%"
+if "%APP_ROOT%"=="" set "APP_ROOT=%BUNDLE_ROOT%"
 if not "%APP_ROOT:~3%"=="" if "%APP_ROOT:~-1%"=="\\" set "APP_ROOT=%APP_ROOT:~0,-1%"
 set "APP_ROOT_NORM=%APP_ROOT%"
 if "%APP_ROOT_NORM:~-1%"=="\\" set "APP_ROOT_NORM=%APP_ROOT_NORM:~0,-1%"
+if not exist "%APP_ROOT_NORM%" mkdir "%APP_ROOT_NORM%"
 
 rem Keep every Python, uv, Hugging Face, Torch, and StepCOVNet file inside this folder
 set "STEPCOVNET_APP_ROOT=%APP_ROOT%"
+set "STEPCOVNET_BUNDLE_ROOT=%BUNDLE_ROOT%"
 set "STEPCOVNET_CACHE_DIR=%APP_ROOT_NORM%\\cache"
 set "STEPCOVNET_MODELS_BASE_DIR=%APP_ROOT%"
-set "STEPCOVNET_PRESETS_DIR=%APP_ROOT_NORM%\\app\\configs\\generation"
+set "STEPCOVNET_PRESETS_DIR=%BUNDLE_ROOT_NORM%\\app\\configs\\generation"
+if exist "%APP_ROOT_NORM%\\app\\configs\\generation" set "STEPCOVNET_PRESETS_DIR=%APP_ROOT_NORM%\\app\\configs\\generation"
 set "HF_HOME=%APP_ROOT_NORM%\\cache\\hf_cache"
 set "HF_HUB_DISABLE_SYMLINKS_WARNING=1"
 set "TORCH_HOME=%APP_ROOT_NORM%\\cache\\torch_cache"
@@ -763,6 +814,8 @@ shift
 goto parse_args
 
 :args_done
+set "UV_BIN=%BUNDLE_ROOT_NORM%\\bin\\uv.exe"
+if exist "%UV_BIN%" goto uv_ready
 set "UV_BIN=%APP_ROOT_NORM%\\bin\\uv.exe"
 if exist "%UV_BIN%" goto uv_ready
 for /f "delims=" %%I in ('where uv.exe 2^>nul') do (
@@ -843,6 +896,14 @@ goto run_uv_setup
 echo [StepCOVNet] Using explicit PyTorch backend: %TORCH_BACKEND%
 
 :run_uv_setup
+if /I not "%BUNDLE_ROOT_NORM%"=="%APP_ROOT_NORM%" (
+    if exist "%BUNDLE_ROOT_NORM%\\app" xcopy "%BUNDLE_ROOT_NORM%\\app" "%APP_ROOT_NORM%\\app\\" /E /I /Y /Q >nul
+    if exist "%BUNDLE_ROOT_NORM%\\resources" xcopy "%BUNDLE_ROOT_NORM%\\resources" "%APP_ROOT_NORM%\\resources\\" /E /I /Y /Q >nul
+    if exist "%BUNDLE_ROOT_NORM%\\bin\\uv.exe" (
+        if not exist "%APP_ROOT_NORM%\\bin" mkdir "%APP_ROOT_NORM%\\bin"
+        copy /Y "%BUNDLE_ROOT_NORM%\\bin\\uv.exe" "%APP_ROOT_NORM%\\bin\\uv.exe" >nul
+    )
+)
 echo [1/4] Installing isolated Python {py_ver}...
 "%UV_BIN%" python install {py_ver}
 if errorlevel 1 goto setup_error
@@ -852,11 +913,11 @@ echo [2/4] Creating local virtual environment (.venv)...
 if errorlevel 1 goto setup_error
 
 echo [3/4] Installing PyTorch (%TORCH_BACKEND%) and desktop inference packages...
-"%UV_BIN%" pip install --python "%VENV_PY%" --torch-backend "%TORCH_BACKEND%" -r "%APP_ROOT_NORM%\\app\\requirements-desktop.txt"
+"%UV_BIN%" pip install --python "%VENV_PY%" --torch-backend "%TORCH_BACKEND%" -r "%BUNDLE_ROOT_NORM%\\app\\requirements-desktop.txt"
 if errorlevel 1 goto setup_error
 
 echo [4/4] Installing StepCOVNet package...
-"%UV_BIN%" pip install --python "%VENV_PY%" --no-deps --force-reinstall "%APP_ROOT_NORM%\\app\\{wheel}"
+"%UV_BIN%" pip install --python "%VENV_PY%" --no-deps --force-reinstall "%BUNDLE_ROOT_NORM%\\app\\{wheel}"
 if errorlevel 1 goto setup_error
 
 > "%STAMP_FILE%" echo %EXPECTED_STAMP%
@@ -871,6 +932,10 @@ if not "%RC%"=="0" pause
 exit /b %RC%
 
 :launch_gui
+if exist "%BUNDLE_ROOT_NORM%\\StepCOVNet.exe" (
+    start "" "%BUNDLE_ROOT_NORM%\\StepCOVNet.exe" %EXTRA_ARGS%
+    exit /b 0
+)
 if exist "%APP_ROOT_NORM%\\StepCOVNet.exe" (
     start "" "%APP_ROOT_NORM%\\StepCOVNet.exe" %EXTRA_ARGS%
     exit /b 0

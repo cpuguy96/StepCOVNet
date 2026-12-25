@@ -74,11 +74,18 @@ def render_windows_exe_launcher_nsi(
     stamp_id: str,
     output_exe: pathlib.Path,
     icon_path: pathlib.Path | None = None,
+    msix_mode: bool = False,
 ) -> str:
     """Render the NSIS script for the native ``StepCOVNet.exe`` desktop launcher stub.
 
     The compiled ``StepCOVNet.exe`` checks whether ``.venv\\.stepcovnet-stamp``
     starts with ``{stamp_id}_`` (plus a non-empty backend suffix):
+    - When ``msix_mode=False`` (standalone installer / portable folder), both
+      read-only bundle assets and writable runtime data live under ``$EXEDIR``.
+    - When ``msix_mode=True`` (Microsoft Store MSIX package installed under
+      read-only ``WindowsApps``), read-only bundle assets stay in ``$EXEDIR``
+      while writable ``.venv``, ``python``, ``cache``, and ``models`` live under
+      ``$LOCALAPPDATA\\StepCOVNet`` (MSIX-virtualized per-user AppData).
     - When ``--console``, ``--check``, or ``--no-gui`` is passed, it delegates
       to ``Launch StepCOVNet.bat`` in console mode.
     - When ``--cpu``, ``--gpu``, or ``--reinstall`` is passed, it delegates to
@@ -97,6 +104,9 @@ def render_windows_exe_launcher_nsi(
         stamp_id: Deterministic bundle version + wheel digest stamp string.
         output_exe: Output path for the compiled ``StepCOVNet.exe`` binary.
         icon_path: Optional ``.ico`` file path to embed as the launcher icon.
+        msix_mode: When ``True``, store writable runtime/model data in
+            ``$LOCALAPPDATA\\StepCOVNet`` while reading bundle payload from
+            read-only ``$EXEDIR``.
 
     Returns:
         NSIS script source string.
@@ -112,6 +122,15 @@ def render_windows_exe_launcher_nsi(
         if icon_path is not None
         else ""
     )
+    data_root = "$LOCALAPPDATA\\StepCOVNet" if msix_mode else "$EXEDIR"
+    msix_init_lines = (
+        '  CreateDirectory "$LOCALAPPDATA\\StepCOVNet"\n'
+        '  System::Call \'kernel32::SetEnvironmentVariableW(w "STEPCOVNET_BUNDLE_ROOT", w "$EXEDIR")\'\n'
+        '  System::Call \'kernel32::SetEnvironmentVariableW(w "STEPCOVNET_APP_ROOT", w "$LOCALAPPDATA\\StepCOVNet")\'\n'
+        if msix_mode
+        else ""
+    )
+    ps_bundle_arg = ' -BundleRoot "$EXEDIR\\."' if msix_mode else ""
 
     return f"""; Auto-generated StepCOVNet native Windows GUI launcher stub
 Unicode true
@@ -135,7 +154,7 @@ VIAddVersionKey "LegalCopyright" "Apache-2.0 License"
 !define CREATE_NO_WINDOW "0x08000000"
 
 Section
-  SetOutPath "$EXEDIR"
+{msix_init_lines}  SetOutPath "{data_root}"
   ${{GetParameters}} $R0
   ${{GetOptions}} $R0 "--console" $R1
   IfErrors check_flag_check run_bootstrap_console
@@ -156,12 +175,12 @@ check_flag_reinstall:
   IfErrors check_runtime run_bootstrap_reinstall
 
 check_runtime:
-  IfFileExists "$EXEDIR\\.venv\\Scripts\\python.exe" check_stamp run_bootstrap
+  IfFileExists "{data_root}\\.venv\\Scripts\\python.exe" check_stamp run_bootstrap
 
 check_stamp:
-  IfFileExists "$EXEDIR\\.venv\\.stepcovnet-stamp" 0 run_bootstrap
+  IfFileExists "{data_root}\\.venv\\.stepcovnet-stamp" 0 run_bootstrap
   ClearErrors
-  FileOpen $0 "$EXEDIR\\.venv\\.stepcovnet-stamp" r
+  FileOpen $0 "{data_root}\\.venv\\.stepcovnet-stamp" r
   IfErrors run_bootstrap
   FileRead $0 $1
   FileClose $0
@@ -183,11 +202,11 @@ check_prefix:
   StrCmp $3 "${{EXPECTED_STAMP_PREFIX}}" launch_direct run_bootstrap
 
 launch_direct:
-  StrCpy $8 "$EXEDIR\\.venv\\Scripts\\python.exe"
-  StrCpy $9 '"$EXEDIR\\.venv\\Scripts\\python.exe" -m stepcovnet.desktop.launch --app-root "$EXEDIR\\."'
+  StrCpy $8 "{data_root}\\.venv\\Scripts\\python.exe"
+  StrCpy $9 '"{data_root}\\.venv\\Scripts\\python.exe" -m stepcovnet.desktop.launch --app-root "{data_root}\\."'
 
 spawn_hidden:
-  StrCpy $3 "$EXEDIR"
+  StrCpy $3 "{data_root}"
   StrLen $4 $3
   IntCmp $4 2 fix_drive_cwd cwd_ready cwd_ready
 fix_drive_cwd:
@@ -233,7 +252,7 @@ use_ps64:
 use_ps_sysdir:
   StrCpy $8 "$SYSDIR\\WindowsPowerShell\\v1.0\\powershell.exe"
 build_ps_cmd:
-  StrCpy $9 '"$8" -NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File "$EXEDIR\\app\\first_run_setup.ps1" -AppRoot "$EXEDIR\\."$2'
+  StrCpy $9 '"$8" -NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File "$EXEDIR\\app\\first_run_setup.ps1" -AppRoot "{data_root}\\."{ps_bundle_arg}$2'
   Goto spawn_hidden
 
 run_bootstrap_console:
@@ -554,12 +573,13 @@ def build_windows_launcher(
     sign_cert_password: str = "",
     timestamp_url: str = DEFAULT_TIMESTAMP_URL,
     sign_tool_bin: str | None = None,
+    msix_mode: bool = False,
 ) -> pathlib.Path:
     """Compile the standalone ``StepCOVNet.exe`` native launcher stub.
 
-    Supports two-stage external signing workflows (e.g., SignPath Foundation)
-    where ``StepCOVNet.exe`` is signed before being packed into the NSIS setup
-    installer via ``build_windows_installer(..., prebuilt_launcher_exe=...)``.
+    Supports both standalone NSIS/external-signing workflows and Microsoft Store
+    MSIX packaging (``msix_mode=True``, where writable runtime/model data lives
+    under ``%LocalAppData%\\StepCOVNet`` instead of read-only ``WindowsApps``).
 
     Args:
         output_dir: Destination directory for ``StepCOVNet.exe``.
@@ -571,6 +591,8 @@ def build_windows_launcher(
         sign_cert_password: Password for ``sign_cert_path``.
         timestamp_url: HTTPS RFC3161 timestamp server URL when signing.
         sign_tool_bin: Optional explicit path to ``osslsigncode`` or ``signtool``.
+        msix_mode: When ``True``, emit MSIX-safe ``%LocalAppData%\\StepCOVNet``
+            writable runtime paths.
 
     Returns:
         Path to the compiled ``StepCOVNet.exe``.
@@ -609,6 +631,7 @@ def build_windows_launcher(
                 stamp_id=safe_stamp,
                 output_exe=launcher_exe,
                 icon_path=resolved_icon,
+                msix_mode=msix_mode,
             ),
             encoding="utf-8",
         )
@@ -821,7 +844,12 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--launcher-only",
         action="store_true",
-        help="Compile only StepCOVNet.exe into --output-dir (for two-stage external signing).",
+        help="Compile only StepCOVNet.exe into --output-dir (for MSIX or external signing).",
+    )
+    parser.add_argument(
+        "--msix-mode",
+        action="store_true",
+        help="With --launcher-only, emit MSIX-safe %%LocalAppData%%\\StepCOVNet data paths.",
     )
     parser.add_argument(
         "--prebuilt-launcher",
@@ -871,6 +899,7 @@ def main(argv: collections.abc.Sequence[str] | None = None) -> int:
             sign_cert_password=os.environ.get(SIGN_CERT_PASSWORD_ENV_VAR, ""),
             timestamp_url=str(args.timestamp_url),
             sign_tool_bin=str(args.sign_tool) if args.sign_tool else None,
+            msix_mode=bool(args.msix_mode),
         )
         print(f"[windows_installer] Built launcher {launcher.name}")
         return 0

@@ -8,6 +8,13 @@ const cliCommands = [
 ];
 
 const cliSnippet = cliCommands.join("\n");
+const rawStoreId = String(
+  import.meta.env.PUBLIC_MS_STORE_PRODUCT_ID ?? "",
+).trim();
+const msStoreId = /^[A-Za-z0-9]{12}$/.test(rawStoreId) ? rawStoreId : "";
+const msStorePageUrl = msStoreId
+  ? `https://apps.microsoft.com/detail/${msStoreId}?mode=direct`
+  : "";
 ---
 
 <BaseLayout
@@ -46,7 +53,9 @@ const cliSnippet = cliCommands.join("\n");
             </span>
           </div>
           <p class="text-sm text-[#94A3B8] leading-relaxed">
-            Direct native desktop packages for Windows (.exe installer), macOS (.dmg app bundle), and Linux (.AppImage). First launch automatically sets up an isolated NVIDIA CUDA, Apple Silicon, or CPU runtime and runs offline thereafter.
+            {msStoreId
+              ? "Microsoft-signed Windows installer via the Microsoft Store, plus native macOS (.dmg) and Linux (.AppImage) packages. First launch sets up an isolated local runtime and runs offline thereafter."
+              : "Direct native desktop packages for Windows (.exe installer), macOS (.dmg app bundle), and Linux (.AppImage). First launch automatically sets up an isolated NVIDIA CUDA, Apple Silicon, or CPU runtime and runs offline thereafter."}
           </p>
           <ul class="flex flex-wrap items-center gap-x-3 gap-y-1.5 pt-0.5 text-xs sm:text-sm text-[#CBD5E1]">
             <li>No Python setup required</li>
@@ -90,6 +99,24 @@ const cliSnippet = cliCommands.join("\n");
               <span id="desktop-alt-2-arch" class="text-xs text-[#94A3B8] mt-0.5">x64</span>
             </a>
           </div>
+          {msStorePageUrl && (
+            <div class="flex items-center justify-between px-1 pt-0.5 text-xs text-[#94A3B8]">
+              <a
+                href={msStorePageUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                class="text-[#CBD5E1] hover:text-white underline underline-offset-2 transition"
+              >
+                Microsoft Store
+              </a>
+              <a
+                href="/api/download/windows?format=exe"
+                class="text-[#CBD5E1] hover:text-white underline underline-offset-2 transition"
+              >
+                Standalone .exe
+              </a>
+            </div>
+          )}
         </div>
       </div>
     </section>
@@ -178,34 +205,13 @@ const cliSnippet = cliCommands.join("\n");
     </section>
 
     <!-- Where Generated Charts Go -->
-    <section class="border-t border-white/[0.08] pt-6 text-sm text-[#94A3B8] leading-relaxed space-y-2">
+    <section class="border-t border-white/[0.08] pt-6 text-sm text-[#94A3B8] leading-relaxed">
       <p>
         Copy any generated song folder into your{" "}
         <span class="sc-mono text-[#F1F5F9]">Songs/</span> directory in{" "}
         <span class="text-[#F1F5F9] font-medium">StepMania 5</span>,{" "}
         <span class="text-[#F1F5F9] font-medium">ITGmania</span>, or{" "}
         <span class="text-[#F1F5F9] font-medium">Project OutFox</span>.
-      </p>
-      <p class="text-xs text-[#94A3B8]">
-        Free code signing provided by{" "}
-        <a
-          href="https://signpath.io"
-          target="_blank"
-          rel="noopener noreferrer"
-          class="text-[#CBD5E1] hover:text-white underline underline-offset-2 transition"
-        >SignPath.io</a>, certificate by{" "}
-        <a
-          href="https://signpath.org"
-          target="_blank"
-          rel="noopener noreferrer"
-          class="text-[#CBD5E1] hover:text-white underline underline-offset-2 transition"
-        >SignPath Foundation</a>.{" "}
-        <a
-          href="https://github.com/cpuguy96/StepCOVNet/blob/master/CODE_SIGNING_POLICY.md"
-          target="_blank"
-          rel="noopener noreferrer"
-          class="text-[#CBD5E1] hover:text-white underline underline-offset-2 transition"
-        >Code Signing Policy</a>.
       </p>
     </section>
   </div>

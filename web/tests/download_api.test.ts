@@ -210,4 +210,63 @@ describe("Direct stable-release desktop download endpoint (/api/download/:platfo
     const errRes = await callDownload("windows");
     expect(errRes.status).toBe(502);
   });
+
+  it("redirects Windows default downloads to Microsoft Store Web Installer when MS_STORE_PRODUCT_ID is set", async () => {
+    const fetchMock = vi.fn(async (url: string) => {
+      if (url.endsWith(".msix")) {
+        return new Response(new Uint8Array([0x50, 0x4b, 0x03, 0x04]), {
+          status: 200,
+        });
+      }
+      return new Response(new Uint8Array([0x4d, 0x5a, 0x90, 0x00]), {
+        status: 200,
+      });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const storeEnv: DownloadEnv = { MS_STORE_PRODUCT_ID: "9NBLGGH4NNS1" };
+    const storeRes = await callDownload("windows", { env: storeEnv });
+    expect(storeRes.status).toBe(302);
+    expect(storeRes.headers.get("Location")).toBe(
+      "https://get.microsoft.com/installer/download/9NBLGGH4NNS1?referrer=appbadge&launch=true&mode=mini",
+    );
+    expect(storeRes.headers.get("X-StepCOVNet-Distribution")).toBe(
+      "microsoft-store",
+    );
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    // Explicit format=exe, format=msix, and channel=nightly bypass the Store redirect.
+    const exeRes = await callDownload("windows", {
+      env: storeEnv,
+      query: "format=exe",
+    });
+    expect(exeRes.status).toBe(200);
+    expect(exeRes.headers.get("Content-Disposition")).toBe(
+      'attachment; filename="StepCOVNet-Setup-windows-x64.exe"',
+    );
+
+    const msixRes = await callDownload("windows", {
+      env: storeEnv,
+      query: "format=msix",
+    });
+    expect(msixRes.status).toBe(200);
+    expect(msixRes.headers.get("Content-Type")).toBe("application/msix");
+    expect(msixRes.headers.get("Content-Disposition")).toBe(
+      'attachment; filename="StepCOVNet-windows-x64.msix"',
+    );
+
+    const nightlyRes = await callDownload("windows", {
+      env: storeEnv,
+      query: "channel=nightly",
+    });
+    expect(nightlyRes.status).toBe(200);
+    expect(nightlyRes.headers.get("Content-Disposition")).toBe(
+      'attachment; filename="StepCOVNet-Setup-nightly-windows-x64.exe"',
+    );
+
+    const badStore = await callDownload("windows", {
+      env: { MS_STORE_PRODUCT_ID: "../evil" },
+    });
+    expect(badStore.status).toBe(500);
+  });
 });

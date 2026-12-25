@@ -64,7 +64,12 @@ class PortableTemplatesTest(unittest.TestCase):
         self.assertIn('set "HF_HUB_DISABLE_SYMLINKS_WARNING=1"', launcher.content)
         self.assertIn('--torch-backend "%TORCH_BACKEND%"', launcher.content)
         self.assertIn("--no-deps --force-reinstall", launcher.content)
+        self.assertIn('if exist "%BUNDLE_ROOT_NORM%\\StepCOVNet.exe"', launcher.content)
         self.assertIn('if exist "%APP_ROOT_NORM%\\StepCOVNet.exe"', launcher.content)
+        self.assertIn(
+            'copy /Y "%BUNDLE_ROOT_NORM%\\bin\\uv.exe" "%APP_ROOT_NORM%\\bin\\uv.exe"',
+            launcher.content,
+        )
         self.assertIn("CreateNoWindow=$true", launcher.content)
         self.assertIn(".venv\\Scripts\\python.exe", launcher.content)
         self.assertNotIn("stepcovnet-desktop-gui.exe", launcher.content)
@@ -96,6 +101,10 @@ class PortableTemplatesTest(unittest.TestCase):
         self.assertIn("[switch]$TorchOnly", ps1.content)
         self.assertIn("[int]$WaitPid = 0", ps1.content)
         self.assertIn("Install NVIDIA GPU acceleration", ps1.content)
+        self.assertIn('[string]$BundleRoot = ""', ps1.content)
+        self.assertIn("$env:STEPCOVNET_BUNDLE_ROOT", ps1.content)
+        self.assertIn("function Sync-BundleMetadata()", ps1.content)
+        self.assertIn("$env:STEPCOVNET_BUNDLE_ROOT = $BundleNorm", ps1.content)
         self.assertIn("Sysnative\\nvml.dll", ps1.content)
         self.assertIn("Sysnative\\nvidia-smi.exe", ps1.content)
         self.assertIn("$script:IsClosing", ps1.content)

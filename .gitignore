@@ -159,6 +159,7 @@ docs/**
 !docs/agents/**
 !docs/research/
 !docs/research/**
+!docs/MICROSOFT_STORE.md
 
 # WSL-local artifacts (never commit)
 models_wsl/

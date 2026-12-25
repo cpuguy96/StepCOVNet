@@ -57,6 +57,11 @@ _KIND_TO_CATEGORY: dict[str, str] = {
 }
 _ASSET_SPECS: tuple[tuple[str, str, str], ...] = (
     (
+        "Windows (x64) Microsoft Store MSIX",
+        "StepCOVNet{suffix}-windows-x64.msix",
+        ".msix.sha256",
+    ),
+    (
         "Windows (x64) Installer",
         "StepCOVNet-Setup{suffix}-windows-x64.exe",
         ".exe.sha256",
@@ -422,9 +427,6 @@ def render_release_notes(
             [
                 "",
                 "Full SHA-256 checksums are attached alongside each file (`.sha256`).",
-                f"Free code signing provided by [SignPath.io](https://signpath.io), "
-                f"certificate by [SignPath Foundation](https://signpath.org) "
-                f"([Code Signing Policy]({repo_url}/blob/{target_branch}/CODE_SIGNING_POLICY.md)).",
             ]
         )
 

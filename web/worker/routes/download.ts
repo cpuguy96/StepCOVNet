@@ -1,13 +1,16 @@
 export interface DownloadEnv {
   GITHUB_RELEASE_REPO?: string;
+  MS_STORE_PRODUCT_ID?: string;
 }
 
 const DEFAULT_REPO = "cpuguy96/StepCOVNet";
 const UPSTREAM_TIMEOUT_MS = 25_000;
 const MIME_EXE = "application/vnd.microsoft.portable-executable";
+const MIME_MSIX = "application/msix";
 const MIME_DMG = "application/x-apple-diskimage";
 const MIME_APPIMAGE = "application/x-executable";
 const MIME_ZIP = "application/zip";
+const SAFE_STORE_PRODUCT_ID_RE = /^[A-Za-z0-9]{12}$/;
 
 interface AssetVariant {
   readonly stableAsset: string;
@@ -18,6 +21,7 @@ interface AssetVariant {
 interface PlatformSpec {
   readonly bundleId: string;
   readonly primary: AssetVariant;
+  readonly msix?: AssetVariant;
   readonly portableZip?: AssetVariant;
 }
 
@@ -30,6 +34,11 @@ const PLATFORMS = new Map<string, PlatformSpec>([
         stableAsset: "StepCOVNet-Setup-windows-x64.exe",
         nightlyAsset: "StepCOVNet-Setup-nightly-windows-x64.exe",
         contentType: MIME_EXE,
+      },
+      msix: {
+        stableAsset: "StepCOVNet-windows-x64.msix",
+        nightlyAsset: "StepCOVNet-nightly-windows-x64.msix",
+        contentType: MIME_MSIX,
       },
       portableZip: {
         stableAsset: "StepCOVNet-Portable-windows-x64.zip",
@@ -162,6 +171,10 @@ function buildVariantCandidates(
   return channelParam === "nightly" ? [nightly, stable] : [stable, nightly];
 }
 
+function buildStoreWebInstallerUrl(productId: string): string {
+  return `https://get.microsoft.com/installer/download/${productId}?referrer=appbadge&launch=true&mode=mini`;
+}
+
 function buildCandidates(
   repo: string,
   spec: PlatformSpec,
@@ -171,7 +184,13 @@ function buildCandidates(
   if (formatParam === "zip" && spec.portableZip) {
     return buildVariantCandidates(repo, spec.portableZip, channelParam);
   }
+  if (formatParam === "msix" && spec.msix) {
+    return buildVariantCandidates(repo, spec.msix, channelParam);
+  }
   const primary = buildVariantCandidates(repo, spec.primary, channelParam);
+  if (formatParam === "exe") {
+    return primary;
+  }
   if (spec.portableZip) {
     return [
       ...primary,
@@ -212,6 +231,34 @@ export async function handleDownload(
     reqUrl.searchParams.get("channel")?.trim().toLowerCase() ?? null;
   const formatParam =
     reqUrl.searchParams.get("format")?.trim().toLowerCase() ?? null;
+
+  const rawStoreId = (env.MS_STORE_PRODUCT_ID || "").trim();
+  if (rawPlatform === "windows" && rawStoreId) {
+    if (!SAFE_STORE_PRODUCT_ID_RE.test(rawStoreId)) {
+      return errorResponse(
+        request,
+        "Microsoft Store product ID is misconfigured.",
+        500,
+      );
+    }
+    const wantsDirectAsset =
+      formatParam === "exe" ||
+      formatParam === "msix" ||
+      formatParam === "zip" ||
+      channelParam === "nightly";
+    if (!wantsDirectAsset) {
+      return new Response(null, {
+        status: 302,
+        headers: {
+          Location: buildStoreWebInstallerUrl(rawStoreId),
+          "Cache-Control": "no-store",
+          "X-Content-Type-Options": "nosniff",
+          "X-StepCOVNet-Distribution": "microsoft-store",
+        },
+      });
+    }
+  }
+
   const candidates = buildCandidates(repo, spec, channelParam, formatParam);
   const method = request.method === "HEAD" ? "HEAD" : "GET";
 

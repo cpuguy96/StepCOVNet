@@ -127,6 +127,30 @@ class DesktopAccelHelpersTest(unittest.TestCase):
                     desktop_accel.resolve_portable_uv_bin(root),
                     pathlib.Path("/usr/local/bin/uv").resolve(),
                 )
+            bundle_dir = pathlib.Path(tmp) / "msix_bundle"
+            bundle_uv = bundle_dir / "bin" / uv_name
+            bundle_uv.parent.mkdir(parents=True)
+            bundle_uv.write_bytes(b"uv-bundle")
+            with mock.patch.dict(
+                desktop_accel.os.environ,
+                {"STEPCOVNET_BUNDLE_ROOT": str(bundle_dir)},
+                clear=False,
+            ):
+                self.assertEqual(
+                    desktop_accel.resolve_portable_uv_bin(root),
+                    bundle_uv.resolve(),
+                )
+            with (
+                mock.patch.dict(
+                    desktop_accel.os.environ,
+                    {"STEPCOVNET_BUNDLE_ROOT": str(pathlib.Path(tmp) / "empty_bundle")},
+                    clear=False,
+                ),
+                mock.patch.object(
+                    desktop_accel.shutil, "which", return_value=None, autospec=True
+                ),
+            ):
+                self.assertIsNone(desktop_accel.resolve_portable_uv_bin(root))
             uv_bin = root / "bin" / uv_name
             uv_bin.parent.mkdir()
             uv_bin.write_bytes(b"uv")
@@ -313,6 +337,11 @@ class TorchBackendManagerTest(unittest.TestCase):
             )
             with (
                 mock.patch.object(desktop_accel.sys, "platform", "win32"),
+                mock.patch.dict(
+                    desktop_accel.os.environ,
+                    {"STEPCOVNET_BUNDLE_ROOT": str(root)},
+                    clear=False,
+                ),
                 mock.patch.object(
                     desktop_accel,
                     "resolve_portable_uv_bin",
@@ -328,6 +357,8 @@ class TorchBackendManagerTest(unittest.TestCase):
                 self.assertTrue(win_snap["relaunching"])
                 cmd_args = m_popen.call_args.args[0]
                 popen_kw = m_popen.call_args.kwargs
+                self.assertIn("-BundleRoot", cmd_args)
+                self.assertIn(str(root), cmd_args)
                 self.assertIn("-Gpu", cmd_args)
                 self.assertIn("-TorchOnly", cmd_args)
                 self.assertIn("-WaitPid", cmd_args)
