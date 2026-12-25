@@ -26,30 +26,68 @@ afterEach(() => {
 });
 
 describe("Direct latest-release desktop download endpoint (/api/download/[platform])", () => {
-  it("streams the latest stable Windows zip directly with attachment headers", async () => {
-    const zipBytes = new Uint8Array([0x50, 0x4b, 0x03, 0x04, 1, 2, 3]);
+  it("streams the latest stable Windows .exe installer directly with attachment headers", async () => {
+    const exeBytes = new Uint8Array([0x4d, 0x5a, 0x90, 0x00, 1, 2, 3]);
     const fetchMock = vi.fn(async (url: string) => {
       expect(url).toBe(
-        "https://github.com/cpuguy96/StepCOVNet/releases/download/latest/StepCOVNet-Portable-windows-x64.zip",
+        "https://github.com/cpuguy96/StepCOVNet/releases/download/latest/StepCOVNet-Setup-windows-x64.exe",
       );
-      return new Response(zipBytes, {
+      return new Response(exeBytes, {
         status: 200,
-        headers: { "Content-Length": String(zipBytes.byteLength) },
+        headers: { "Content-Length": String(exeBytes.byteLength) },
       });
     });
     vi.stubGlobal("fetch", fetchMock);
 
     const res = await onRequestGet(makeCtx("windows"));
     expect(res.status).toBe(200);
-    expect(res.headers.get("Content-Type")).toBe("application/zip");
-    expect(res.headers.get("Content-Disposition")).toBe(
-      'attachment; filename="StepCOVNet-Portable-windows-x64.zip"',
+    expect(res.headers.get("Content-Type")).toBe(
+      "application/vnd.microsoft.portable-executable",
     );
-    expect(res.headers.get("Content-Length")).toBe(String(zipBytes.byteLength));
+    expect(res.headers.get("Content-Disposition")).toBe(
+      'attachment; filename="StepCOVNet-Setup-windows-x64.exe"',
+    );
+    expect(res.headers.get("Content-Length")).toBe(String(exeBytes.byteLength));
     expect(res.headers.get("X-Content-Type-Options")).toBe("nosniff");
     expect(res.headers.get("X-StepCOVNet-Channel")).toBe("latest");
     const out = new Uint8Array(await res.arrayBuffer());
-    expect(Array.from(out)).toEqual(Array.from(zipBytes));
+    expect(Array.from(out)).toEqual(Array.from(exeBytes));
+  });
+
+  it("supports ?format=zip and falls back to portable zip when Windows .exe is not published yet", async () => {
+    const zipBytes = new Uint8Array([0x50, 0x4b, 0x03, 0x04, 7, 8]);
+    const calls: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) => {
+        calls.push(url);
+        if (url.endsWith(".exe")) {
+          return new Response("Not Found", { status: 404 });
+        }
+        return new Response(zipBytes, { status: 200 });
+      }),
+    );
+
+    const fallbackRes = await onRequestGet(makeCtx("windows"));
+    expect(fallbackRes.status).toBe(200);
+    expect(fallbackRes.headers.get("Content-Type")).toBe("application/zip");
+    expect(fallbackRes.headers.get("Content-Disposition")).toBe(
+      'attachment; filename="StepCOVNet-Portable-windows-x64.zip"',
+    );
+    expect(calls).toEqual([
+      "https://github.com/cpuguy96/StepCOVNet/releases/download/latest/StepCOVNet-Setup-windows-x64.exe",
+      "https://github.com/cpuguy96/StepCOVNet/releases/download/nightly/StepCOVNet-Setup-nightly-windows-x64.exe",
+      "https://github.com/cpuguy96/StepCOVNet/releases/download/latest/StepCOVNet-Portable-windows-x64.zip",
+    ]);
+
+    calls.length = 0;
+    const explicitZip = await onRequestGet(
+      makeCtx("windows", { query: "format=zip" }),
+    );
+    expect(explicitZip.status).toBe(200);
+    expect(calls).toEqual([
+      "https://github.com/cpuguy96/StepCOVNet/releases/download/latest/StepCOVNet-Portable-windows-x64.zip",
+    ]);
   });
 
   it("falls back seamlessly to the nightly release when stable latest is not published yet", async () => {

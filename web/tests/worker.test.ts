@@ -62,9 +62,11 @@ describe("Cloudflare Worker entrypoint (src/worker.ts)", () => {
       ctx,
     );
     expect(getRes.status).toBe(200);
-    expect(getRes.headers.get("Content-Type")).toBe("application/zip");
+    expect(getRes.headers.get("Content-Type")).toBe(
+      "application/vnd.microsoft.portable-executable",
+    );
     expect(getRes.headers.get("Content-Disposition")).toContain(
-      "StepCOVNet-Portable-",
+      "StepCOVNet-Setup-",
     );
     expectSecurityHeaders(getRes);
 

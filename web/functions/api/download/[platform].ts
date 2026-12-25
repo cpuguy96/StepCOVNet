@@ -4,11 +4,19 @@ export interface DownloadEnv {
 
 const DEFAULT_REPO = "cpuguy96/StepCOVNet";
 const UPSTREAM_TIMEOUT_MS = 25_000;
+const MIME_EXE = "application/vnd.microsoft.portable-executable";
+const MIME_ZIP = "application/zip";
+
+interface AssetVariant {
+  readonly stableAsset: string;
+  readonly nightlyAsset: string;
+  readonly contentType: string;
+}
 
 interface PlatformSpec {
   readonly bundleId: string;
-  readonly stableAsset: string;
-  readonly nightlyAsset: string;
+  readonly primary: AssetVariant;
+  readonly portableZip?: AssetVariant;
 }
 
 const PLATFORMS = new Map<string, PlatformSpec>([
@@ -16,24 +24,38 @@ const PLATFORMS = new Map<string, PlatformSpec>([
     "windows",
     {
       bundleId: "windows-x64",
-      stableAsset: "StepCOVNet-Portable-windows-x64.zip",
-      nightlyAsset: "StepCOVNet-Portable-nightly-windows-x64.zip",
+      primary: {
+        stableAsset: "StepCOVNet-Setup-windows-x64.exe",
+        nightlyAsset: "StepCOVNet-Setup-nightly-windows-x64.exe",
+        contentType: MIME_EXE,
+      },
+      portableZip: {
+        stableAsset: "StepCOVNet-Portable-windows-x64.zip",
+        nightlyAsset: "StepCOVNet-Portable-nightly-windows-x64.zip",
+        contentType: MIME_ZIP,
+      },
     },
   ],
   [
     "macos",
     {
       bundleId: "macos-arm64",
-      stableAsset: "StepCOVNet-Portable-macos-arm64.zip",
-      nightlyAsset: "StepCOVNet-Portable-nightly-macos-arm64.zip",
+      primary: {
+        stableAsset: "StepCOVNet-Portable-macos-arm64.zip",
+        nightlyAsset: "StepCOVNet-Portable-nightly-macos-arm64.zip",
+        contentType: MIME_ZIP,
+      },
     },
   ],
   [
     "linux",
     {
       bundleId: "linux-x64",
-      stableAsset: "StepCOVNet-Portable-linux-x64.zip",
-      nightlyAsset: "StepCOVNet-Portable-nightly-linux-x64.zip",
+      primary: {
+        stableAsset: "StepCOVNet-Portable-linux-x64.zip",
+        nightlyAsset: "StepCOVNet-Portable-nightly-linux-x64.zip",
+        contentType: MIME_ZIP,
+      },
     },
   ],
 ]);
@@ -99,26 +121,51 @@ function errorResponse(
   });
 }
 
+interface DownloadCandidate {
+  url: string;
+  filename: string;
+  channel: "latest" | "nightly";
+  contentType: string;
+}
+
+function buildVariantCandidates(
+  repo: string,
+  variant: AssetVariant,
+  channelParam: string | null,
+): DownloadCandidate[] {
+  const base = `https://github.com/${repo}/releases/download`;
+  const stable: DownloadCandidate = {
+    url: `${base}/latest/${variant.stableAsset}`,
+    filename: variant.stableAsset,
+    channel: "latest",
+    contentType: variant.contentType,
+  };
+  const nightly: DownloadCandidate = {
+    url: `${base}/nightly/${variant.nightlyAsset}`,
+    filename: variant.nightlyAsset,
+    channel: "nightly",
+    contentType: variant.contentType,
+  };
+  return channelParam === "nightly" ? [nightly, stable] : [stable, nightly];
+}
+
 function buildCandidates(
   repo: string,
   spec: PlatformSpec,
   channelParam: string | null,
-): Array<{ url: string; filename: string; channel: "latest" | "nightly" }> {
-  const base = `https://github.com/${repo}/releases/download`;
-  const stable = {
-    url: `${base}/latest/${spec.stableAsset}`,
-    filename: spec.stableAsset,
-    channel: "latest" as const,
-  };
-  const nightly = {
-    url: `${base}/nightly/${spec.nightlyAsset}`,
-    filename: spec.nightlyAsset,
-    channel: "nightly" as const,
-  };
-  if (channelParam === "nightly") {
-    return [nightly, stable];
+  formatParam: string | null,
+): DownloadCandidate[] {
+  if (formatParam === "zip" && spec.portableZip) {
+    return buildVariantCandidates(repo, spec.portableZip, channelParam);
   }
-  return [stable, nightly];
+  const primary = buildVariantCandidates(repo, spec.primary, channelParam);
+  if (spec.portableZip) {
+    return [
+      ...primary,
+      ...buildVariantCandidates(repo, spec.portableZip, channelParam),
+    ];
+  }
+  return primary;
 }
 
 async function handleDownload(
@@ -149,7 +196,8 @@ async function handleDownload(
 
   const reqUrl = new URL(request.url);
   const channelParam = reqUrl.searchParams.get("channel");
-  const candidates = buildCandidates(repo, spec, channelParam);
+  const formatParam = reqUrl.searchParams.get("format");
+  const candidates = buildCandidates(repo, spec, channelParam, formatParam);
   const method = request.method === "HEAD" ? "HEAD" : "GET";
 
   for (const candidate of candidates) {
@@ -163,7 +211,8 @@ async function handleDownload(
         redirect: "follow",
         headers: {
           "User-Agent": "StepCOVNet-Web/1.0 (+https://stepcov.net)",
-          Accept: "application/octet-stream, application/zip, */*",
+          Accept:
+            "application/octet-stream, application/vnd.microsoft.portable-executable, application/zip, */*",
         },
         signal: controller.signal,
       });
@@ -190,13 +239,13 @@ async function handleDownload(
       }
       return errorResponse(
         request,
-        "Desktop bundle download is temporarily unavailable. Please try again shortly.",
+        "Desktop download is temporarily unavailable. Please try again shortly.",
         502,
       );
     }
 
     const headers = new Headers();
-    headers.set("Content-Type", "application/zip");
+    headers.set("Content-Type", candidate.contentType);
     headers.set(
       "Content-Disposition",
       `attachment; filename="${candidate.filename}"`,
@@ -217,7 +266,7 @@ async function handleDownload(
 
   return errorResponse(
     request,
-    "The latest desktop bundle is currently building. Please retry in a few minutes, or use Google Colab or the CLI.",
+    "The latest desktop build is currently publishing. Please retry in a few minutes, or use Google Colab or the CLI.",
     503,
     { "Retry-After": "120" },
   );
