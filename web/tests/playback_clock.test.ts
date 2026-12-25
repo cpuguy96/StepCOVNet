@@ -1,0 +1,61 @@
+import { describe, expect, it } from "vitest";
+import {
+  clampAudioSeekSec,
+  createSilentClock,
+  readSilentClockSec,
+  startSilentClock,
+  stopSilentClock,
+} from "../src/components/PlaybackClock";
+
+describe("PlaybackClock silent Watch fallback", () => {
+  it("advances linearly from anchor time and handles non-monotonic perf timestamps", () => {
+    const clock = createSilentClock();
+    expect(clock.active).toBe(false);
+    expect(readSilentClockSec(clock, 1000, 48, true)).toBe(0);
+
+    startSilentClock(clock, 1.25, 1000);
+    expect(clock.active).toBe(true);
+    expect(readSilentClockSec(clock, 1000, 48, true)).toBeCloseTo(1.25, 6);
+    expect(readSilentClockSec(clock, 900, 48, true)).toBeCloseTo(1.25, 6);
+    expect(readSilentClockSec(clock, 3500, 48, true)).toBeCloseTo(3.75, 6);
+  });
+
+  it("wraps cleanly at song duration when looping in Watch mode", () => {
+    const clock = createSilentClock();
+    startSilentClock(clock, 46.5, 10_000);
+
+    // 2.0s elapsed -> 48.5s wrapped modulo 48.0s = 0.5s
+    expect(readSilentClockSec(clock, 12_000, 48, true)).toBeCloseTo(0.5, 6);
+    // Re-anchored at 12_000ms -> 1.25s later is 1.75s
+    expect(readSilentClockSec(clock, 13_250, 48, true)).toBeCloseTo(1.75, 6);
+
+    // Multi-loop jump (tab hidden for 100s) wraps cleanly into [0, duration)
+    expect(readSilentClockSec(clock, 113_250, 48, true)).toBeCloseTo(5.75, 6);
+  });
+
+  it("clamps at duration when loop is false and resets cleanly on stop", () => {
+    const clock = createSilentClock();
+    startSilentClock(clock, 45, 1000);
+    expect(readSilentClockSec(clock, 10_000, 48, false)).toBe(48);
+
+    stopSilentClock(clock);
+    expect(clock.active).toBe(false);
+    expect(clock.anchorTimeSec).toBe(0);
+    expect(readSilentClockSec(clock, 15_000, 48, true)).toBe(0);
+  });
+
+  it("sanitizes negative/NaN start times and clamps audio handoff seeks", () => {
+    const clock = createSilentClock();
+    startSilentClock(clock, Number.NaN, 500);
+    expect(clock.anchorTimeSec).toBe(0);
+
+    startSilentClock(clock, -3, 500);
+    expect(clock.anchorTimeSec).toBe(0);
+
+    expect(clampAudioSeekSec(-2, 48)).toBe(0);
+    expect(clampAudioSeekSec(Number.NaN, 48)).toBe(0);
+    expect(clampAudioSeekSec(12.3, 48)).toBe(12.3);
+    expect(clampAudioSeekSec(48.5, 48)).toBeCloseTo(47.95, 6);
+    expect(clampAudioSeekSec(12.3, Number.NaN)).toBe(12.3);
+  });
+});
