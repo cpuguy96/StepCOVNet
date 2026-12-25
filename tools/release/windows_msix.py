@@ -68,6 +68,7 @@ def stage_msix_layout(
     package_name: str = DEFAULT_PACKAGE_NAME,
     publisher: str = DEFAULT_PUBLISHER,
     publisher_display_name: str = DEFAULT_PUBLISHER_DISPLAY_NAME,
+    display_name: str = DEFAULT_DISPLAY_NAME,
 ) -> pathlib.Path:
     """Populate an MSIX package layout directory ready for ``makepri``/``makeappx``.
 
@@ -80,6 +81,7 @@ def stage_msix_layout(
         package_name: Partner Center ``Identity/@Name``.
         publisher: Partner Center ``Identity/@Publisher``.
         publisher_display_name: Partner Center ``PublisherDisplayName``.
+        display_name: Reserved Microsoft Store ``DisplayName``.
 
     Returns:
         Resolved path to ``layout_dir``.
@@ -108,6 +110,7 @@ def stage_msix_layout(
         package_name=package_name,
         publisher=publisher,
         publisher_display_name=publisher_display_name,
+        display_name=display_name,
     )
     (dest / "AppxManifest.xml").write_text(manifest_xml, encoding="utf-8")
     return dest
@@ -220,6 +223,7 @@ def build_windows_msix(
     package_name: str = DEFAULT_PACKAGE_NAME,
     publisher: str = DEFAULT_PUBLISHER,
     publisher_display_name: str = DEFAULT_PUBLISHER_DISPLAY_NAME,
+    display_name: str = DEFAULT_DISPLAY_NAME,
     makeappx_bin: str | None = None,
     makepri_bin: str | None = None,
 ) -> WindowsMsixResult:
@@ -274,6 +278,7 @@ def build_windows_msix(
             package_name=package_name,
             publisher=publisher,
             publisher_display_name=publisher_display_name,
+            display_name=display_name,
         )
 
         if resolved_makepri is not None:
@@ -369,6 +374,11 @@ def build_parser() -> argparse.ArgumentParser:
         help=f"Partner Center PublisherDisplayName (default: {DEFAULT_PUBLISHER_DISPLAY_NAME}).",
     )
     parser.add_argument(
+        "--display-name",
+        default=DEFAULT_DISPLAY_NAME,
+        help=f"Reserved Microsoft Store DisplayName (default: {DEFAULT_DISPLAY_NAME}).",
+    )
+    parser.add_argument(
         "--makeappx",
         default=None,
         help="Optional explicit path to makeappx.exe.",
@@ -399,6 +409,7 @@ def main(argv: collections.abc.Sequence[str] | None = None) -> int:
             package_name=str(args.package_name),
             publisher=str(args.publisher),
             publisher_display_name=str(args.publisher_display_name),
+            display_name=str(args.display_name),
         )
         print(f"[windows_msix] Staged MSIX layout at {staged}")
         return 0
@@ -412,6 +423,7 @@ def main(argv: collections.abc.Sequence[str] | None = None) -> int:
         package_name=str(args.package_name),
         publisher=str(args.publisher),
         publisher_display_name=str(args.publisher_display_name),
+        display_name=str(args.display_name),
         makeappx_bin=str(args.makeappx) if args.makeappx else None,
         makepri_bin=str(args.makepri) if args.makepri else None,
     )

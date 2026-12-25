@@ -487,9 +487,10 @@ jobs:
       - name: Build and verify Microsoft Store .msix package
         shell: pwsh
         env:
-          MS_STORE_PACKAGE_NAME: ${{ vars.MS_STORE_PACKAGE_NAME || 'StepCOVNet.Desktop' }}
-          MS_STORE_PUBLISHER: ${{ vars.MS_STORE_PUBLISHER || 'CN=StepCOVNet' }}
-          MS_STORE_PUBLISHER_DISPLAY_NAME: ${{ vars.MS_STORE_PUBLISHER_DISPLAY_NAME || 'StepCOVNet' }}
+          MS_STORE_PACKAGE_NAME: ${{ vars.MS_STORE_PACKAGE_NAME || 'cpuguy96.StepCOVNetStudio' }}
+          MS_STORE_PUBLISHER: ${{ vars.MS_STORE_PUBLISHER || 'CN=6AB3D84A-5457-423D-870A-6F51C1C5CCCC' }}
+          MS_STORE_PUBLISHER_DISPLAY_NAME: ${{ vars.MS_STORE_PUBLISHER_DISPLAY_NAME || 'cpuguy96' }}
+          MS_STORE_DISPLAY_NAME: ${{ vars.MS_STORE_DISPLAY_NAME || 'StepCOVNet Studio' }}
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
@@ -518,9 +519,10 @@ jobs:
             --version "$version" `
             --package-name "$env:MS_STORE_PACKAGE_NAME" `
             --publisher "$env:MS_STORE_PUBLISHER" `
-            --publisher-display-name "$env:MS_STORE_PUBLISHER_DISPLAY_NAME"
+            --publisher-display-name "$env:MS_STORE_PUBLISHER_DISPLAY_NAME" `
+            --display-name "$env:MS_STORE_DISPLAY_NAME"
 
-          python -c "import hashlib, pathlib, subprocess, tempfile, zipfile; from tools.release import windows_msix; msixs = sorted(pathlib.Path('dist').glob('StepCOVNet-*-windows-x64.msix')); assert len(msixs) == 1, msixs; p = msixs[0]; assert 5*1024*1024 < p.stat().st_size < 60*1024*1024, p.stat().st_size; zf = zipfile.ZipFile(p); names = {n.replace('\\\\', '/') for n in zf.namelist()}; assert {'AppxManifest.xml', 'AppxBlockMap.xml', 'resources.pri', 'StepCOVNet.exe', 'Assets/StoreLogo.scale-100.png', 'Assets/Square44x44Logo.scale-100.png', 'Assets/Square150x150Logo.scale-100.png'}.issubset(names), names; pri_bytes = zf.read('resources.pri'); zf.close(); tmp = pathlib.Path(tempfile.mkdtemp()); pri_f = tmp / 'resources.pri'; dump_f = tmp / 'dump.xml'; pri_f.write_bytes(pri_bytes); makepri = windows_msix.find_windows_sdk_tool('makepri.exe'); subprocess.run([makepri, 'dump', '/if', str(pri_f), '/of', str(dump_f), '/o'], check=True); dump_xml = dump_f.read_text('utf-8'); assert 'StoreLogo.png' in dump_xml and 'Square44x44Logo.png' in dump_xml and 'Assets' in dump_xml, dump_xml[:500]; expected = p.with_suffix('.msix.sha256').read_text('utf-8').split()[0].lower(); assert hashlib.sha256(p.read_bytes()).hexdigest() == expected; print(f'Windows MSIX & PRI OK: {p.name} ({p.stat().st_size / (1024*1024):.2f} MiB)')"
+          python -c "import hashlib, pathlib, subprocess, tempfile, zipfile; from tools.release import windows_msix; msixs = sorted(pathlib.Path('dist').glob('StepCOVNet-*-windows-x64.msix')); assert len(msixs) == 1, msixs; p = msixs[0]; assert 5*1024*1024 < p.stat().st_size < 60*1024*1024, p.stat().st_size; zf = zipfile.ZipFile(p); names = {n.replace(chr(92), '/') for n in zf.namelist()}; assert {'AppxManifest.xml', 'AppxBlockMap.xml', 'resources.pri', 'StepCOVNet.exe', 'Assets/StoreLogo.scale-100.png', 'Assets/Square44x44Logo.scale-100.png', 'Assets/Square150x150Logo.scale-100.png'}.issubset(names), names; pri_bytes = zf.read('resources.pri'); zf.close(); tmp = pathlib.Path(tempfile.mkdtemp()); pri_f = tmp / 'resources.pri'; dump_f = tmp / 'dump.xml'; pri_f.write_bytes(pri_bytes); makepri = windows_msix.find_windows_sdk_tool('makepri.exe'); subprocess.run([makepri, 'dump', '/if', str(pri_f), '/of', str(dump_f), '/o'], check=True); dump_xml = dump_f.read_text('utf-8'); assert 'StoreLogo.png' in dump_xml and 'Square44x44Logo.png' in dump_xml and 'Assets' in dump_xml, dump_xml[:500]; expected = p.with_suffix('.msix.sha256').read_text('utf-8').split()[0].lower(); assert hashlib.sha256(p.read_bytes()).hexdigest() == expected; print(f'Windows MSIX & PRI OK: {p.name} ({p.stat().st_size / (1024*1024):.2f} MiB)')"
 
       - name: Upload Windows Microsoft Store .msix artifact
         uses: actions/upload-artifact@v7

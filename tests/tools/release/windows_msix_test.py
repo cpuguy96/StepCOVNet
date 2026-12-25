@@ -411,11 +411,17 @@ class WindowsMsixTest(unittest.TestCase):
                         str(stage_out),
                         "--version",
                         "2.1.0",
+                        "--display-name",
+                        "StepCOVNet Studio",
                         "--stage-only",
                     ]
                 )
             self.assertEqual(rc_stage, 0)
             self.assertTrue((stage_out / "AppxManifest.xml").is_file())
+            self.assertIn(
+                "<DisplayName>StepCOVNet Studio</DisplayName>",
+                (stage_out / "AppxManifest.xml").read_text(encoding="utf-8"),
+            )
             self.assertIn("Staged MSIX layout", stdout.getvalue())
 
             stdout_build = io.StringIO()

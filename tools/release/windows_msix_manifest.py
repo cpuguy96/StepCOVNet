@@ -9,10 +9,10 @@ from xml.sax.saxutils import quoteattr as xml_quoteattr
 
 from PIL import Image
 
-DEFAULT_PACKAGE_NAME: str = "StepCOVNet.Desktop"
-DEFAULT_PUBLISHER: str = "CN=StepCOVNet"
-DEFAULT_PUBLISHER_DISPLAY_NAME: str = "StepCOVNet"
-DEFAULT_DISPLAY_NAME: str = "StepCOVNet"
+DEFAULT_PACKAGE_NAME: str = "cpuguy96.StepCOVNetStudio"
+DEFAULT_PUBLISHER: str = "CN=6AB3D84A-5457-423D-870A-6F51C1C5CCCC"
+DEFAULT_PUBLISHER_DISPLAY_NAME: str = "cpuguy96"
+DEFAULT_DISPLAY_NAME: str = "StepCOVNet Studio"
 DEFAULT_DESCRIPTION: str = (
     "AI StepMania chart generator and interactive desktop studio."
 )
