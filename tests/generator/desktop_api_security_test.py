@@ -153,6 +153,43 @@ class DesktopApiSecurityBoundaryTest(unittest.TestCase):
         )
         self.assertEqual(st_rel, 400)
 
+        # Own-home shorthand (~ and ~/...) expands safely; ~otheruser is never expanded.
+        with mock.patch.object(
+            desktop_api, "reveal_in_file_manager", return_value=True, autospec=True
+        ):
+            st_tilde, _, _ = _request(
+                self.port,
+                "POST",
+                "/api/system/reveal",
+                headers=self.tok_hdr,
+                body={"path": "~"},
+            )
+            self.assertEqual(st_tilde, 200)
+            st_tilde_sub, _, _ = _request(
+                self.port,
+                "POST",
+                "/api/system/reveal",
+                headers=self.tok_hdr,
+                body={"path": "~/stepcovnet_nonexistent_test_sub"},
+            )
+            self.assertEqual(st_tilde_sub, 200)
+        st_tilde_esc, _, _ = _request(
+            self.port,
+            "POST",
+            "/api/system/reveal",
+            headers=self.tok_hdr,
+            body={"path": "~/../../../../../../../etc/passwd"},
+        )
+        self.assertEqual(st_tilde_esc, 400)
+        st_other_user, _, _ = _request(
+            self.port,
+            "POST",
+            "/api/track/inspect",
+            headers=self.tok_hdr,
+            body={"audio_path": "~root/secret.wav"},
+        )
+        self.assertEqual(st_other_user, 404)
+
     def test_valid_local_root_exact_match_prefs_cover_and_platform_roots(self) -> None:
         song_dir = self.root / "ValidSong"
         song_dir.mkdir()

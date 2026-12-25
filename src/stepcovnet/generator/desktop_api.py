@@ -68,7 +68,7 @@ _DIALOG_TITLE_ALLOWLIST: dict[str, str] = {
 
 def _lexical_abs_normpath(raw: str) -> str:
     """Return a lexically normalized absolute path without touching the filesystem."""
-    p = pathlib.Path(raw).expanduser()
+    p = pathlib.Path(raw)
     abs_p = p if p.is_absolute() else pathlib.Path.cwd() / p
     return os.path.normpath(str(abs_p))
 
@@ -115,7 +115,12 @@ def _validate_local_path(
         raise ValueError(f"Invalid {field_name}.")
     if clean.startswith("\\\\") or clean.startswith("//"):
         raise ValueError(f"Network UNC paths are not allowed for {field_name}.")
-    p = pathlib.Path(clean).expanduser()
+    if clean == "~":
+        clean = str(pathlib.Path.home())
+    elif clean.startswith(("~/", "~\\")):
+        suffix = re.sub(r"^[/\\]+", "", clean[2:])
+        clean = f"{pathlib.Path.home()}{os.sep}{suffix}"
+    p = pathlib.Path(clean)
     abs_p = p if p.is_absolute() else pathlib.Path.cwd() / p
     normalized = os.path.normpath(str(abs_p))
     for root in allowed_roots:
