@@ -250,4 +250,68 @@ describe("Customer-facing website copy hygiene", () => {
       }
     }
   });
+
+  it("prevents narrow-viewport clipping on range sliders by requiring min-w-0 and w-full without fixed pixel floors", () => {
+    // Brace-aware JSX <input .../> extractor so arrow functions (=>) inside props don't truncate the tag
+    const extractInputTags = (src: string): string[] => {
+      const tags: string[] = [];
+      let idx = 0;
+      while ((idx = src.indexOf("<input", idx)) !== -1) {
+        const nextChar = src[idx + 6] ?? "";
+        if (!/\s/.test(nextChar)) {
+          idx += 6;
+          continue;
+        }
+        let depth = 0;
+        let quote: string | null = null;
+        let end = idx + 6;
+        while (end < src.length) {
+          const ch = src[end];
+          if (quote) {
+            if (ch === "\\" && end + 1 < src.length) {
+              end += 2;
+              continue;
+            }
+            if (ch === quote) quote = null;
+          } else if (ch === '"' || ch === "'" || ch === "`") {
+            quote = ch;
+          } else if (ch === "{") {
+            depth += 1;
+          } else if (ch === "}") {
+            depth = Math.max(0, depth - 1);
+          } else if (ch === ">" && depth === 0) {
+            tags.push(src.slice(idx, end + 1));
+            end += 1;
+            break;
+          }
+          end += 1;
+        }
+        idx = end;
+      }
+      return tags;
+    };
+
+    const files = readUserFacingFiles();
+    let rangeCount = 0;
+    for (const { relPath, content } of files) {
+      const cleaned = stripCodeComments(content);
+      for (const tag of extractInputTags(cleaned)) {
+        if (!/\btype=["']range["']/.test(tag)) continue;
+        rangeCount += 1;
+        expect(
+          tag,
+          `Range input in ${relPath} must include min-w-0 so Chromium's intrinsic 129px width never clips sibling controls: ${tag}`,
+        ).toMatch(/\bmin-w-0\b/);
+        expect(
+          tag,
+          `Range input in ${relPath} must include w-full alongside flex-1 so it shrinks cleanly inside narrow cards: ${tag}`,
+        ).toMatch(/\bw-full\b/);
+        expect(
+          tag,
+          `Range input in ${relPath} must not hardcode a fixed min-w-[Npx] floor that overflows narrow mobile cards: ${tag}`,
+        ).not.toMatch(/\bmin-w-\[\d+px\]/);
+      }
+    }
+    expect(rangeCount).toBeGreaterThanOrEqual(2);
+  });
 });

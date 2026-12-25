@@ -2291,7 +2291,7 @@ export default function ChartPreviewer({
                 style={{
                   background: `linear-gradient(to right, #38BDF8 0%, #38BDF8 ${progressPct}%, rgba(255,255,255,0.12) ${progressPct}%, rgba(255,255,255,0.12) 100%)`,
                 }}
-                className="flex-1 min-w-0 h-1.5 rounded-lg cursor-pointer"
+                className="flex-1 w-full min-w-0 h-1.5 rounded-lg cursor-pointer"
               />
               <span className="w-8 text-right text-[11px] sc-mono tabular-nums text-[#94A3B8] shrink-0">
                 {formatSec(totalSec)}
@@ -2299,7 +2299,7 @@ export default function ChartPreviewer({
             </div>
 
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2 flex-1 sm:flex-initial min-w-0">
+              <div className="flex items-center gap-1.5 sm:gap-2 flex-1 min-[520px]:flex-initial min-w-0">
                 <button
                   type="button"
                   onClick={(e) => {
@@ -2314,7 +2314,7 @@ export default function ChartPreviewer({
                         ? "Start (Space)"
                         : "Play (Space)"
                   }
-                  className="btn-accent w-[96px] py-2 rounded-lg text-xs font-semibold shrink-0 inline-flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer"
+                  className="btn-accent w-[84px] sm:w-[96px] py-2 rounded-lg text-xs font-semibold shrink-0 inline-flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer"
                 >
                   <span>
                     {isPlaying
@@ -2324,7 +2324,7 @@ export default function ChartPreviewer({
                         : "▶ Play"}
                   </span>
                 </button>
-                <div className="inline-flex items-center gap-2 flex-1 sm:flex-initial min-w-0">
+                <div className="flex items-center gap-1.5 sm:gap-2 flex-1 min-[520px]:flex-initial min-w-0">
                   <button
                     type="button"
                     onClick={(e) => {
@@ -2337,8 +2337,8 @@ export default function ChartPreviewer({
                     title={isMuted ? "Unmute audio (M)" : "Mute audio (M)"}
                     className={
                       isMuted
-                        ? "px-2.5 py-2 rounded-lg border border-[#3B82F6]/60 bg-[#3B82F6]/15 text-[#93C5FD] hover:text-[#F8FAFC] shrink-0 inline-flex items-center gap-1.5 transition cursor-pointer"
-                        : "px-2.5 py-2 rounded-lg border border-[#26334A] bg-[#0B0F18] text-[#CBD5E1] hover:text-[#F8FAFC] hover:border-[#3B82F6] shrink-0 inline-flex items-center gap-1.5 transition cursor-pointer"
+                        ? "px-2 sm:px-2.5 py-2 rounded-lg border border-[#3B82F6]/60 bg-[#3B82F6]/15 text-[#93C5FD] hover:text-[#F8FAFC] shrink-0 inline-flex items-center gap-1.5 transition cursor-pointer"
+                        : "px-2 sm:px-2.5 py-2 rounded-lg border border-[#26334A] bg-[#0B0F18] text-[#CBD5E1] hover:text-[#F8FAFC] hover:border-[#3B82F6] shrink-0 inline-flex items-center gap-1.5 transition cursor-pointer"
                     }
                   >
                     {displayedVolume === 0 ? (
@@ -2394,7 +2394,7 @@ export default function ChartPreviewer({
                     </kbd>
                   </button>
                   {volumeAdjustable && (
-                    <div className="inline-flex items-center gap-1.5 flex-1 sm:flex-initial min-w-0">
+                    <div className="flex items-center gap-1.5 flex-1 min-w-0 max-w-[126px] min-[520px]:flex-initial min-[520px]:max-w-none">
                       <input
                         type="range"
                         min={0}
@@ -2409,9 +2409,9 @@ export default function ChartPreviewer({
                         style={{
                           background: `linear-gradient(to right, #CBD5E1 0%, #CBD5E1 ${volumePct}%, rgba(255,255,255,0.12) ${volumePct}%, rgba(255,255,255,0.12) 100%)`,
                         }}
-                        className="sc-volume-range flex-1 sm:flex-none sm:w-20 min-w-[56px] h-1 rounded-full cursor-pointer"
+                        className="sc-volume-range w-full min-w-0 flex-1 max-w-[84px] min-[520px]:flex-none min-[520px]:w-20 h-1 rounded-full cursor-pointer"
                       />
-                      <span className="w-8 text-right sm:text-left text-[11px] sc-mono tabular-nums text-[#94A3B8] select-none shrink-0">
+                      <span className="w-8 text-left text-[11px] sc-mono tabular-nums text-[#94A3B8] select-none shrink-0 whitespace-nowrap">
                         {volumePct}%
                       </span>
                     </div>
@@ -2422,7 +2422,7 @@ export default function ChartPreviewer({
                 type="button"
                 disabled={downloading}
                 onClick={handleDownloadZip}
-                className="w-full sm:w-auto px-3.5 sm:px-4 py-2 rounded-lg sc-card-elev border-[#334155] text-[#F8FAFC] hover:border-[#38BDF8] text-xs font-semibold transition cursor-pointer disabled:opacity-60 whitespace-nowrap"
+                className="w-full min-[520px]:w-auto px-3.5 sm:px-4 py-2 rounded-lg sc-card-elev border-[#334155] text-[#F8FAFC] hover:border-[#38BDF8] text-xs font-semibold transition cursor-pointer disabled:opacity-60 whitespace-nowrap"
               >
                 {downloading ? "Packaging…" : "Download for StepMania"}
               </button>

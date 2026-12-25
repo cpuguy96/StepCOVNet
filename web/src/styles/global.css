@@ -145,6 +145,7 @@ body {
 input[type="range"] {
   -webkit-appearance: none;
   appearance: none;
+  min-width: 0;
   background: rgba(255, 255, 255, 0.12);
   height: 4px;
   border-radius: 9999px;
