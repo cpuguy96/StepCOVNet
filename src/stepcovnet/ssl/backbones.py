@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import os
 import pathlib
 import typing
 
@@ -45,6 +46,7 @@ def load_omar_rq_model(model_name: str, device: str):
     """
 
     def _load(target_dev: str):
+        os.environ.setdefault("HF_HUB_DISABLE_SYMLINKS_WARNING", "1")
         try:
             import omar_rq  # noqa: PLC0415  # pyright: ignore[reportMissingImports]
         except ImportError as exc:
@@ -78,6 +80,7 @@ def load_muq_model(model_name: str, device: str):
     """
 
     def _load(target_dev: str):
+        os.environ.setdefault("HF_HUB_DISABLE_SYMLINKS_WARNING", "1")
         try:
             import muq  # noqa: PLC0415  # pyright: ignore[reportMissingImports]
         except ImportError as exc:

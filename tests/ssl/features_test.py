@@ -566,9 +566,12 @@ class SslModelCacheBehaviorTest(unittest.TestCase):
                 return types.SimpleNamespace(hidden_states=states)
 
         def _fake_from_pretrained(
-            pretrained_model_name_or_path: str, *, trust_remote_code: bool = False
+            pretrained_model_name_or_path: str,
+            *,
+            trust_remote_code: bool = False,
+            revision: str | None = None,
         ) -> object:
-            del pretrained_model_name_or_path, trust_remote_code
+            del pretrained_model_name_or_path, trust_remote_code, revision
 
         def _fake_muq_from_pretrained(pretrained_model_name_or_path: str) -> object:
             del pretrained_model_name_or_path
@@ -656,6 +659,29 @@ class SslModelCacheBehaviorTest(unittest.TestCase):
         self.assertEqual(muq_from_pretrained.call_count, 1)
         self.assertEqual(omar_get_model.call_count, 1)
         self.assertEqual(ssl_features.get_ssl_model_cache_stats()["cached_models"], 3)
+
+        # Default MERT model pins DEFAULT_MERT_REVISION and suppresses Windows symlink warning.
+        ssl_features.clear_ssl_model_cache(intentional=True)
+        with (
+            mock.patch.dict(os.environ, {}, clear=False),
+            mock.patch.object(
+                ssl_features,
+                "require_ssl_deps",
+                return_value=(torch, fake_transformers),
+                autospec=True,
+            ),
+        ):
+            os.environ.pop("HF_HUB_DISABLE_SYMLINKS_WARNING", None)
+            ssl_features.load_mert_model(ssl_features.DEFAULT_MERT_MODEL, "cpu")
+            self.assertEqual(os.environ.get("HF_HUB_DISABLE_SYMLINKS_WARNING"), "1")
+        self.assertEqual(
+            mert_from_pretrained.call_args.kwargs.get("revision"),
+            ssl_features.DEFAULT_MERT_REVISION,
+        )
+        self.assertEqual(
+            proc_from_pretrained.call_args.kwargs.get("revision"),
+            ssl_features.DEFAULT_MERT_REVISION,
+        )
 
     def test_release_cached_ssl_models_frees_gpu_memory_and_warns_on_unintentional_reload(
         self,

@@ -17,7 +17,7 @@ import librosa
 import numpy as np
 import soundfile as sf
 
-from stepcovnet.core import disk_cache
+from stepcovnet.core import disk_cache, subprocess_utils
 from stepcovnet.stage2 import constants
 
 __all__ = [
@@ -172,7 +172,7 @@ def _load_mono_audio(
             "pipe:1",
         ]
         try:
-            proc = subprocess.run(
+            proc = subprocess_utils.run_hidden(
                 cmd, capture_output=True, check=False, timeout=_FFMPEG_TIMEOUT_SEC
             )
         except (OSError, subprocess.SubprocessError):

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import os
 import pathlib
 import typing
 
@@ -45,16 +46,21 @@ def load_mert_model(model_name: str, device: str):
     """
 
     def _load(target_dev: str):
+        os.environ.setdefault("HF_HUB_DISABLE_SYMLINKS_WARNING", "1")
         _torch, transformers = ssl_cache.resolve_facade_hook(
             "require_ssl_deps", require_ssl_deps, "_require_ssl_deps"
         )()
+        load_kwargs: dict[str, typing.Any] = {"trust_remote_code": True}
+        pinned_rev = ssl_cache.MERT_MODEL_REVISIONS.get(model_name)
+        if pinned_rev:
+            load_kwargs["revision"] = pinned_rev
         processor = transformers.Wav2Vec2FeatureExtractor.from_pretrained(
             model_name,
-            trust_remote_code=True,
+            **load_kwargs,
         )
         model = transformers.AutoModel.from_pretrained(
             model_name,
-            trust_remote_code=True,
+            **load_kwargs,
         )
         model.eval()
         model.to(target_dev)

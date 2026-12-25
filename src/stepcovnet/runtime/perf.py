@@ -12,6 +12,7 @@ from typing import Any
 import numpy as np
 import torch
 
+from stepcovnet.core import subprocess_utils
 from stepcovnet.runtime import device as device_mod
 
 AUDIO_LOAD_LOCK = threading.Lock()
@@ -79,7 +80,7 @@ def query_cuda_utilization(
     if gpu_idx is None:
         gpu_idx = torch.cuda.current_device() if torch.cuda.is_available() else 0
     try:
-        proc = subprocess.run(
+        proc = subprocess_utils.run_hidden(
             [
                 "nvidia-smi",
                 f"--id={int(gpu_idx)}",
