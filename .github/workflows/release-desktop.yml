@@ -93,6 +93,7 @@ jobs:
             src/stepcovnet \
             configs/generation \
             configs/stage1 \
+            configs/baselines \
             tools/build_portable_bundle.py \
             tools/portable_templates.py \
             scripts/build_portable_bundle.py \
@@ -144,7 +145,7 @@ jobs:
           WEIGHTS_BASE_URL: ${{ inputs.weights_base_url || '' }}
         run: |
           set -euo pipefail
-          uv_bin="$(python -c "import shutil; p = shutil.which('uv'); assert p, 'uv not found on PATH'; print(p)")"
+          uv_bin="$(python -c "import shutil, sys; p = shutil.which('uv'); assert p, 'uv not found on PATH'; sys.stdout.write(p)")"
           python scripts/build_portable_bundle.py \
             --platform "${{ matrix.platform }}" \
             --output-dir dist \
@@ -165,7 +166,7 @@ jobs:
             exit 1
           fi
           zip_file="${zips[0]}"
-          size_mb="$(python -c "import pathlib, sys; print(f'{pathlib.Path(sys.argv[1]).stat().st_size / (1024*1024):.2f}')" "$zip_file")"
+          size_mb="$(python -c "import pathlib, sys; sys.stdout.write(f'{pathlib.Path(sys.argv[1]).stat().st_size / (1024*1024):.2f}')" "$zip_file")"
           echo "Archive: $zip_file ($size_mb MiB)"
           python - "$zip_file" "${{ matrix.platform }}" <<'PY'
           import json, pathlib, sys, zipfile
