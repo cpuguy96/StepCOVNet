@@ -80,8 +80,10 @@ jobs:
               configs/generation \
               configs/stage1 \
               configs/baselines \
+              resources \
               tools/build_portable_bundle.py \
               tools/portable_templates.py \
+              tools/windows_installer.py \
               tools/release_notes.py \
               scripts/build_portable_bundle.py \
               .github/workflows/release-desktop.yml; then
@@ -91,8 +93,8 @@ jobs:
           fi
 
           green_count="$(gh api \
-            "repos/${REPO}/actions/workflows/pre-submit.yml/runs?head_sha=${TARGET_SHA}&event=push&status=success&per_page=1" \
-            --jq '.workflow_runs | length')"
+            "repos/${REPO}/actions/workflows/pre-submit.yml/runs?head_sha=${TARGET_SHA}&event=push&per_page=20" \
+            --jq '[.workflow_runs[] | select(.status == "completed" and .conclusion == "success")] | length')"
           if [[ "${green_count:-0}" -lt 1 ]]; then
             echo "Pre-Submit Checks has not succeeded for ${TARGET_SHA}; skipping nightly build."
             echo "should_build=false" >> "$GITHUB_OUTPUT"
@@ -103,7 +105,7 @@ jobs:
           echo "should_build=true" >> "$GITHUB_OUTPUT"
 
   build-portable:
-    name: Build portable bundles (windows, macos, linux)
+    name: Build desktop installer and portable bundles
     needs: plan
     if: needs.plan.outputs.should_build == 'true'
     runs-on: ubuntu-latest
@@ -121,7 +123,10 @@ jobs:
         with:
           version: ${{ inputs.uv_version || '0.11.26' }}
 
-      - name: Build pure-Python wheel and cross-platform portable bundles
+      - name: Install NSIS for native Windows .exe installer
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq nsis
+
+      - name: Build pure-Python wheel, portable bundles, and Windows .exe installer
         env:
           UV_VER: ${{ inputs.uv_version || '0.11.26' }}
           DEFAULT_PRESET: ${{ inputs.default_preset || 'fast' }}
@@ -141,16 +146,30 @@ jobs:
 
           for plat in windows-x64 macos-arm64 linux-x64; do
             uv_sha="$(python3 - "$plat" "$UV_VER" <<'PY'
-          import sys, urllib.request
-          from tools import build_portable_bundle
-          plat, ver = sys.argv[1], sys.argv[2]
+          import re, sys, time, urllib.request
+          from tools import build_portable_bundle, portable_templates
+          plat, raw_ver = sys.argv[1], sys.argv[2]
+          ver = portable_templates.validate_template_token(raw_ver, field_name="uv_version")
           spec = build_portable_bundle.UV_ASSET_SPECS[plat]
           url = f"https://github.com/astral-sh/uv/releases/download/{ver}/{spec.archive_name}.sha256"
           req = urllib.request.Request(url, headers={"User-Agent": "StepCOVNet-Portable-Builder/1.0"})
-          with urllib.request.urlopen(req, timeout=30.0) as resp:
-              digest = resp.read().decode("utf-8").strip().split()[0].lower()
-          assert len(digest) == 64, f"Unexpected SHA-256 digest for {plat}: {digest!r}"
-          sys.stdout.write(digest)
+          last_err = None
+          for attempt in range(3):
+              try:
+                  with urllib.request.urlopen(req, timeout=30.0) as resp:
+                      tokens = resp.read().decode("utf-8").strip().split()
+                  assert tokens, f"Empty .sha256 response for {plat}"
+                  digest = tokens[0].lower()
+                  assert re.fullmatch(r"[0-9a-f]{64}", digest), f"Unexpected SHA-256 digest for {plat}: {digest!r}"
+                  sys.stdout.write(digest)
+                  last_err = None
+                  break
+              except Exception as exc:
+                  last_err = exc
+                  if attempt < 2:
+                      time.sleep(2 * (attempt + 1))
+          if last_err is not None:
+              raise last_err
           PY
             )"
             echo "Building $plat (uv $UV_VER sha256=${uv_sha:0:12}...)"
@@ -166,10 +185,46 @@ jobs:
               --keep-staging
           done
 
-      - name: Smoke-test all generated bundles
+          win_stages=(dist/StepCOVNet-Portable-*-windows-x64)
+          if [[ ${#win_stages[@]} -ne 1 || ! -d "${win_stages[0]}" ]]; then
+            echo "Expected exactly 1 Windows staging directory, found ${#win_stages[@]}" >&2
+            exit 1
+          fi
+          win_stage="${win_stages[0]}"
+          win_version="$(python3 -c "import json, pathlib, sys; sys.stdout.write(json.loads(pathlib.Path(sys.argv[1]).read_text(encoding='utf-8'))['version'])" "${win_stage}/app/bundle_manifest.json")"
+          win_stamp="$(python3 -c "import json, pathlib, sys; sys.stdout.write(json.loads(pathlib.Path(sys.argv[1]).read_text(encoding='utf-8'))['stamp_id'])" "${win_stage}/app/bundle_manifest.json")"
+          icon_args=()
+          if [[ -f resources/icon.ico ]]; then
+            icon_args=(--icon resources/icon.ico)
+          fi
+          python3 -m tools.windows_installer \
+            --staging-dir "$win_stage" \
+            --output-dir dist \
+            --version "$win_version" \
+            --stamp-id "$win_stamp" \
+            "${icon_args[@]}"
+
+      - name: Smoke-test all generated installers and bundles
         run: |
           set -euo pipefail
           shopt -s nullglob
+          exes=(dist/StepCOVNet-Setup-*-windows-x64.exe)
+          if [[ ${#exes[@]} -ne 1 ]]; then
+            echo "Expected exactly 1 Windows setup .exe, found ${#exes[@]}" >&2
+            exit 1
+          fi
+          exe_file="${exes[0]}"
+          exe_mb="$(python3 -c "import pathlib, sys; sys.stdout.write(f'{pathlib.Path(sys.argv[1]).stat().st_size / (1024*1024):.2f}')" "$exe_file")"
+          echo "Windows Installer: $exe_file ($exe_mb MiB)"
+          python3 - "$exe_file" <<'PY'
+          import pathlib, sys
+          ep = pathlib.Path(sys.argv[1])
+          size = ep.stat().st_size
+          assert 5 * 1024 * 1024 < size < 50 * 1024 * 1024, f"Unexpected .exe size: {size} bytes"
+          assert ep.read_bytes()[:2] == b"MZ", "Installer is not a valid Win32 PE executable"
+          assert ep.with_suffix(".exe.sha256").is_file(), "Missing .exe.sha256 file"
+          PY
+
           for plat in windows-x64 macos-arm64 linux-x64; do
             zips=(dist/StepCOVNet-Portable-*-"${plat}".zip)
             if [[ ${#zips[@]} -ne 1 ]]; then
@@ -193,11 +248,12 @@ jobs:
               assert any(n.endswith("/app/configs/generation/fast.json") for n in names)
               assert any(n.endswith("/app/configs/generation/priors/song_density_prior.json") for n in names)
               assert any("/app/configs/stage1/" in n and n.endswith(".json") for n in names)
-              assert any("/bin/uv" in n for n in names)
               m_name = next(n for n in names if n.endswith("/app/bundle_manifest.json"))
               manifest = json.loads(zf.read(m_name).decode("utf-8"))
               assert manifest["uv_embedded"] is True
+              assert manifest["platform"] == plat
               if plat == "windows-x64":
+                  assert any(n.endswith("/bin/uv.exe") for n in names)
                   bat_entry = next(n for n in names if n.endswith("/Launch StepCOVNet.bat"))
                   assert b"\r\n" in zf.read(bat_entry), "Windows launcher must use CRLF"
               else:
@@ -205,19 +261,27 @@ jobs:
                   assert ((zf.getinfo(uv_entry).external_attr >> 16) & 0o777) == 0o755
           PY
             if [[ "$plat" != "windows-x64" ]]; then
+              checked_scripts=0
               for script in dist/StepCOVNet-Portable-*-"${plat}"/*.sh dist/StepCOVNet-Portable-*-"${plat}"/*.command; do
                 if [[ -f "$script" ]]; then
                   bash -n "$script"
+                  checked_scripts=$((checked_scripts + 1))
                 fi
               done
+              if [[ "$checked_scripts" -lt 1 ]]; then
+                echo "Expected at least 1 POSIX launcher script for ${plat}" >&2
+                exit 1
+              fi
             fi
           done
 
-      - name: Upload portable bundle artifacts
+      - name: Upload desktop installer and portable artifacts
         uses: actions/upload-artifact@v7
         with:
           name: portable-bundles
           path: |
+            dist/StepCOVNet-Setup-*.exe
+            dist/StepCOVNet-Setup-*.exe.sha256
             dist/StepCOVNet-Portable-*.zip
             dist/StepCOVNet-Portable-*.zip.sha256
 
@@ -226,6 +290,7 @@ jobs:
     needs: [plan, build-portable]
     if: needs.plan.outputs.should_build == 'true' && needs.plan.outputs.channel != 'none'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: write
     steps:
@@ -238,7 +303,7 @@ jobs:
         with:
           python-version: "3.13"
 
-      - name: Download portable bundle artifacts
+      - name: Download desktop installer and portable artifacts
         uses: actions/download-artifact@v8
         with:
           name: portable-bundles
@@ -257,6 +322,17 @@ jobs:
           raw_dir = pathlib.Path("raw-assets")
           out_dir = pathlib.Path("release-assets")
           suffix = "-nightly" if channel == "nightly" else ""
+
+          exe_matches = sorted(raw_dir.glob("StepCOVNet-Setup-*-windows-x64.exe"))
+          assert len(exe_matches) == 1, f"Expected 1 Windows setup exe, got {exe_matches}"
+          src_exe = exe_matches[0]
+          stable_exe = out_dir / f"StepCOVNet-Setup{suffix}-windows-x64.exe"
+          shutil.copy2(src_exe, stable_exe)
+          exe_digest = src_exe.with_suffix(".exe.sha256").read_text(encoding="utf-8").split()[0]
+          stable_exe.with_suffix(".exe.sha256").write_text(
+              f"{exe_digest}  {stable_exe.name}\n", encoding="utf-8"
+          )
+
           for plat in ("windows-x64", "macos-arm64", "linux-x64"):
               matches = sorted(raw_dir.glob(f"StepCOVNet-Portable-*-{plat}.zip"))
               assert len(matches) == 1, f"Expected 1 zip for {plat}, got {matches}"
@@ -299,7 +375,7 @@ jobs:
             channel_flags=(--prerelease --latest=false)
           else
             rel_tag="latest"
-            title="StepCOVNet Portable (${version})"
+            title="StepCOVNet Desktop (${version})"
             channel_flags=(--prerelease=false --latest)
           fi
 

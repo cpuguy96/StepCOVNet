@@ -370,7 +370,13 @@ class _GeneratorApp:
 
     def _apply_window_icon(self, root: tk.Tk) -> None:
         """Apply the StepCOVNet window icon from ``resources/`` when available."""
-        resources_dir = pathlib.Path(__file__).resolve().parents[3] / "resources"
+        app_root = os.environ.get(generator_presets.APP_ROOT_ENV_VAR, "").strip()
+        portable_res = pathlib.Path(app_root) / "resources" if app_root else None
+        resources_dir = (
+            portable_res
+            if portable_res is not None and portable_res.is_dir()
+            else pathlib.Path(__file__).resolve().parents[3] / "resources"
+        )
         ico_path = resources_dir / "icon.ico"
         png_path = resources_dir / "icon.png"
         if sys.platform.startswith("win") and ico_path.is_file():

@@ -635,6 +635,14 @@ def build_portable_bundle(
             dst_cfg_dir.mkdir(parents=True, exist_ok=True)
             shutil.copy2(cfg_file, dst_cfg_dir / cfg_file.name)
 
+        res_src_dir = repo_root / "resources"
+        for icon_name in ("icon.ico", "icon.png"):
+            icon_file = res_src_dir / icon_name
+            if icon_file.is_file():
+                dst_res_dir = stage_root / "resources"
+                dst_res_dir.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(icon_file, dst_res_dir / icon_name)
+
         executable_rel_paths: list[str] = []
         uv_embedded = False
         if embed_uv:

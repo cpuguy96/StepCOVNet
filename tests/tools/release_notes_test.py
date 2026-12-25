@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextlib
 import io
 import os
 import pathlib
@@ -156,7 +157,13 @@ class CollectCommitsAndAssetsTest(unittest.TestCase):
             self.assertIsNone(base_orph)
             self.assertEqual([c.sha for c in commits_orph], [c_orphan])
 
-            # Non-git directory returns empty commits gracefully without crashing.
+            # Dash-prefixed option-like rev and non-git directory return empty cleanly.
+            commits_dash, base_dash, _ = release_notes.collect_commits_for_release(
+                repo, channel="latest", target_sha="-n1"
+            )
+            self.assertEqual(commits_dash, [])
+            self.assertIsNone(base_dash)
+
             non_git = pathlib.Path(tmp) / "not_a_repo"
             non_git.mkdir()
             commits_err, base_err, _ = release_notes.collect_commits_for_release(
@@ -165,30 +172,48 @@ class CollectCommitsAndAssetsTest(unittest.TestCase):
             self.assertEqual(commits_err, [])
             self.assertIsNone(base_err)
 
-    def test_read_git_log_ignores_malformed_lines(self) -> None:
-        fake_proc = subprocess.CompletedProcess(
+    def test_read_git_log_handles_errors_and_malformed_lines(self) -> None:
+        fake_ok = subprocess.CompletedProcess(
             args=["git"],
             returncode=0,
-            stdout="malformed-line\n\x1f\x1fmissing-sha\nabcdef1234567\x1fabcdef1\x1ffix: ok\n",
+            stdout="\nmalformed-line\n\x1f\x1fmissing-sha\nabcdef1234567\x1fabcdef1\x1ffix: ok\n",
             stderr="",
         )
-        with (
-            tempfile.TemporaryDirectory() as tmp,
-            mock.patch.object(
-                release_notes.subprocess, "run", return_value=fake_proc, autospec=True
-            ),
-        ):
-            entries = release_notes._read_git_log(pathlib.Path(tmp), ["HEAD"])
-        self.assertEqual(len(entries), 1)
-        self.assertEqual(entries[0].subject, "fix: ok")
+        fake_err = subprocess.CompletedProcess(
+            args=["git"], returncode=128, stdout="", stderr="fatal"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(
+                release_notes.subprocess, "run", return_value=fake_ok, autospec=True
+            ):
+                entries = release_notes._read_git_log(pathlib.Path(tmp), ["HEAD"])
+            self.assertEqual(len(entries), 1)
+            self.assertEqual(entries[0].subject, "fix: ok")
+            self.assertEqual(entries[0].short_sha, "abcdef1")
 
-    def test_collect_release_assets_reads_zips_and_optional_sha256(self) -> None:
+            with mock.patch.object(
+                release_notes.subprocess, "run", return_value=fake_err, autospec=True
+            ):
+                self.assertEqual(
+                    release_notes._read_git_log(pathlib.Path(tmp), ["HEAD"]), []
+                )
+
+    def test_collect_release_assets_reads_installer_zips_and_validates_sha256(
+        self,
+    ) -> None:
+        valid_hex = "A" * 64
         with tempfile.TemporaryDirectory() as tmp:
             assets_dir = pathlib.Path(tmp)
+            win_exe = assets_dir / "StepCOVNet-Setup-windows-x64.exe"
+            win_exe.write_bytes(b"MZ-setup")
+            win_exe.with_suffix(".exe.sha256").write_text(
+                f"{valid_hex}  StepCOVNet-Setup-windows-x64.exe\n",
+                encoding="utf-8",
+            )
             win_zip = assets_dir / "StepCOVNet-Portable-windows-x64.zip"
             win_zip.write_bytes(b"zip-win")
             win_zip.with_suffix(".zip.sha256").write_text(
-                "ABCDEF0123456789  StepCOVNet-Portable-windows-x64.zip\n",
+                "not-valid-hex|pipe  StepCOVNet-Portable-windows-x64.zip\n",
                 encoding="utf-8",
             )
             mac_zip = assets_dir / "StepCOVNet-Portable-macos-arm64.zip"
@@ -196,15 +221,16 @@ class CollectCommitsAndAssetsTest(unittest.TestCase):
             mac_zip.with_suffix(".zip.sha256").write_text("   \n", encoding="utf-8")
             lin_zip = assets_dir / "StepCOVNet-Portable-linux-x64.zip"
             lin_zip.write_bytes(b"zip-lin")
-            # Intentionally omit linux .sha256 and omit all nightly zips.
 
             latest_assets = release_notes.collect_release_assets(
                 assets_dir, channel="latest"
             )
-            self.assertEqual(len(latest_assets), 3)
-            self.assertEqual(latest_assets[0].sha256, "abcdef0123456789")
+            self.assertEqual(len(latest_assets), 4)
+            self.assertEqual(latest_assets[0].platform_label, "Windows (x64) Installer")
+            self.assertEqual(latest_assets[0].sha256, "a" * 64)
             self.assertEqual(latest_assets[1].sha256, "")
             self.assertEqual(latest_assets[2].sha256, "")
+            self.assertEqual(latest_assets[3].sha256, "")
 
             self.assertEqual(
                 release_notes.collect_release_assets(assets_dir, channel="nightly"), []
@@ -212,12 +238,14 @@ class CollectCommitsAndAssetsTest(unittest.TestCase):
 
 
 class RenderAndCliTest(unittest.TestCase):
-    def test_render_latest_and_nightly_with_truncation_and_compare_link(self) -> None:
+    def test_render_latest_and_nightly_with_html_escape_truncation_and_compare(
+        self,
+    ) -> None:
         assets = [
             release_notes.AssetEntry(
-                platform_label="Windows (x64)",
-                filename="StepCOVNet-Portable-windows-x64.zip",
-                size_bytes=26 * 1024 * 1024,
+                platform_label="Windows (x64) Installer",
+                filename="StepCOVNet-Setup-windows-x64.exe",
+                size_bytes=20 * 1024 * 1024,
                 sha256="a" * 64,
             ),
             release_notes.AssetEntry(
@@ -229,7 +257,7 @@ class RenderAndCliTest(unittest.TestCase):
         ]
         commits = [
             release_notes.CommitEntry(
-                "1" * 40, "1111111", "feat(desktop): add launcher"
+                "1" * 40, "1111111", "feat(desktop): support <T> & installer"
             ),
             release_notes.CommitEntry("2" * 40, "2222222", "fix: prevent crash"),
             release_notes.CommitEntry("3" * 40, "3333333", "ci: tighten checks"),
@@ -246,13 +274,14 @@ class RenderAndCliTest(unittest.TestCase):
             range_summary="Changes since previous `latest` (`0000000`).",
             max_listed_commits=2,
         )
-        self.assertIn("## StepCOVNet Portable `2.1.0`", md_latest)
+        self.assertIn("## StepCOVNet Desktop `2.1.0`", md_latest)
         self.assertIn("### Downloads", md_latest)
-        self.assertIn("26.00 MiB", md_latest)
+        self.assertIn("StepCOVNet-Setup-windows-x64.exe", md_latest)
+        self.assertIn("20.00 MiB", md_latest)
         self.assertIn("`aaaaaaaaaaaa…`", md_latest)
         self.assertIn("| — |", md_latest)
         self.assertIn("#### Features", md_latest)
-        self.assertIn("- **desktop:** Add launcher", md_latest)
+        self.assertIn("- **desktop:** Support &lt;T&gt; &amp; installer", md_latest)
         self.assertIn("#### Bug Fixes", md_latest)
         self.assertIn("- Prevent crash", md_latest)
         self.assertIn("1 additional commit(s)", md_latest)
@@ -270,19 +299,22 @@ class RenderAndCliTest(unittest.TestCase):
             range_summary="Rebuilt assets.",
         )
         self.assertIn("## StepCOVNet Nightly (`2.1.0` · `1111111`)", md_nightly)
+        self.assertIn("StepCOVNet-Setup-nightly-windows-x64.exe", md_nightly)
         self.assertNotIn("### Downloads", md_nightly)
         self.assertNotIn("**Full Changelog:**", md_nightly)
 
-    def test_main_cli_writes_file_and_stdout_and_module_entrypoint(self) -> None:
+    def test_main_cli_resolves_head_writes_file_stdout_and_module_entrypoint(
+        self,
+    ) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             tmp_p = pathlib.Path(tmp)
             repo = tmp_p / "repo"
             repo.mkdir()
             _git(repo, "init", "-b", "master")
-            sha = _commit(repo, "a.txt", "1", "feat(desktop): add portable bundle")
+            sha = _commit(repo, "a.txt", "1", "feat(desktop): add windows installer")
             assets_dir = tmp_p / "assets"
             assets_dir.mkdir()
-            (assets_dir / "StepCOVNet-Portable-linux-x64.zip").write_bytes(b"zip")
+            (assets_dir / "StepCOVNet-Setup-windows-x64.exe").write_bytes(b"MZ")
             out_md = tmp_p / "out" / "notes.md"
 
             rc = release_notes.main(
@@ -292,7 +324,7 @@ class RenderAndCliTest(unittest.TestCase):
                     "--version",
                     "2.1.0",
                     "--target-sha",
-                    sha,
+                    "HEAD",
                     "--repo-root",
                     str(repo),
                     "--assets-dir",
@@ -303,11 +335,12 @@ class RenderAndCliTest(unittest.TestCase):
             )
             self.assertEqual(rc, 0)
             written = out_md.read_text(encoding="utf-8")
-            self.assertIn("StepCOVNet Portable `2.1.0`", written)
-            self.assertIn("StepCOVNet-Portable-linux-x64.zip", written)
+            self.assertIn("StepCOVNet Desktop `2.1.0`", written)
+            self.assertIn(sha, written)
+            self.assertIn("StepCOVNet-Setup-windows-x64.exe", written)
 
             stdout = io.StringIO()
-            with mock.patch("sys.stdout", stdout):
+            with contextlib.redirect_stdout(stdout):
                 rc2 = release_notes.main(
                     [
                         "--channel",
@@ -339,6 +372,7 @@ class RenderAndCliTest(unittest.TestCase):
                 ],
                 capture_output=True,
                 text=True,
+                timeout=30.0,
                 check=False,
             )
             self.assertEqual(proc.returncode, 0, proc.stderr)

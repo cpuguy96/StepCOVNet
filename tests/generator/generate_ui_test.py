@@ -814,6 +814,34 @@ class PortablePresetSelectionAndMainTest(unittest.TestCase):
         self.assertEqual(missing_root.photo_calls, [])
         self.assertIsNone(missing_app._icon_photo)
 
+        # Portable STEPCOVNET_APP_ROOT/resources takes precedence when present.
+        with tempfile.TemporaryDirectory() as tmp:
+            p_root = pathlib.Path(tmp) / "portable"
+            p_res = p_root / "resources"
+            p_res.mkdir(parents=True)
+            (p_res / "icon.ico").write_bytes(b"ico")
+            (p_res / "icon.png").write_bytes(b"png")
+            portable_app = generate_ui._GeneratorApp.__new__(generate_ui._GeneratorApp)
+            portable_app._icon_photo = None
+            portable_root = _FakeRoot(fail=False)
+            with (
+                mock.patch.dict(
+                    "os.environ",
+                    {generate_ui.generator_presets.APP_ROOT_ENV_VAR: str(p_root)},
+                    clear=False,
+                ),
+                mock.patch.object(generate_ui.sys, "platform", "win32"),
+                mock.patch.object(
+                    generate_ui.tk,
+                    "PhotoImage",
+                    return_value=sentinel_photo,
+                    autospec=True,
+                ),
+            ):
+                portable_app._apply_window_icon(portable_root)  # type: ignore[arg-type]
+            self.assertEqual(portable_root.ico_calls, [str(p_res / "icon.ico")])
+            self.assertIs(portable_app._icon_photo, sentinel_photo)
+
 
 if __name__ == "__main__":
     unittest.main()

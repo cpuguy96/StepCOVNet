@@ -68,6 +68,10 @@ desktop = ["torch", "torchaudio", "Pillow"]
     (base_dir / "base_run_z.json").write_text(
         '{"hold_event_end_active_loss_weight": 0.1}\n', encoding="utf-8"
     )
+    res_dir = root / "resources"
+    res_dir.mkdir(parents=True)
+    (res_dir / "icon.ico").write_bytes(b"\x00\x00\x01\x00")
+    (res_dir / "icon.png").write_bytes(b"\x89PNG\r\n\x1a\n")
 
     wheel_path = root / "stepcovnet-9.9.9-py3-none-any.whl"
     wheel_path.write_bytes(b"PK\x05\x06" + b"\x00" * 18)
@@ -345,6 +349,8 @@ def test_build_portable_bundle_all_platforms_and_zip_modes(
             )
             assert f"{prefix}/app/configs/stage1/s1_run_x.json" in names
             assert f"{prefix}/app/configs/baselines/base_run_z.json" in names
+            assert f"{prefix}/resources/icon.ico" in names
+            assert f"{prefix}/resources/icon.png" in names
             # Data files never inherit host 0o755 execute bits.
             fast_mode = (
                 zf.getinfo(f"{prefix}/app/configs/generation/fast.json").external_attr
