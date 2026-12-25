@@ -495,10 +495,7 @@ export function drawChartCanvas({
     }
   }
 
-  // Beat-pulsing receptors with press bounce, expanding hit burst rings, and active hold sparks
-  const beatFrac = ((beatPos % 1) + 1) % 1;
-  const beatPulse = Math.exp(-beatFrac * 9);
-
+  // Steady receptor arrows with tactile press bounce, smoothly decaying hit rings, and active hold sparks
   for (let c = 0; c < 4; c++) {
     const cx = startX + (c + 0.5) * laneW;
     const pressed =
@@ -554,9 +551,29 @@ export function drawChartCanvas({
       ctx.restore();
     }
 
-    const activeGlow = pressed || burstProgress >= 0 || activeHoldKind !== null;
-    const scale = pressed ? 0.9 : 1.0 + 0.04 * beatPulse;
+    const scale = pressed ? 0.92 : 1.0;
     const receptorSize = laneW * 0.64 * scale;
+    const holdStroke =
+      activeHoldKind === "roll"
+        ? "#F59E0B"
+        : activeHoldKind === "hold"
+          ? "#10B981"
+          : null;
+    const holdFill =
+      activeHoldKind === "roll"
+        ? "rgba(245, 158, 11, 0.28)"
+        : activeHoldKind === "hold"
+          ? "rgba(16, 185, 129, 0.28)"
+          : null;
+
+    const fillStyle =
+      holdFill ??
+      (pressed
+        ? "rgba(56, 189, 248, 0.28)"
+        : mode === "play"
+          ? "rgba(148, 163, 184, 0.1)"
+          : "rgba(148, 163, 184, 0.06)");
+    const strokeStyle = holdStroke ?? (pressed ? "#38BDF8" : "#64748B");
 
     drawArrow(
       ctx,
@@ -564,25 +581,14 @@ export function drawChartCanvas({
       receptorY,
       receptorSize,
       c as 0 | 1 | 2 | 3,
-      pressed
-        ? "rgba(56, 189, 248, 0.35)"
-        : activeGlow
-          ? "rgba(248,250,252,0.2)"
-          : mode === "play"
-            ? "rgba(148, 163, 184, 0.12)"
-            : null,
-      pressed
-        ? "#38BDF8"
-        : activeGlow
-          ? "#F8FAFC"
-          : mode === "play"
-            ? "#64748B"
-            : "#475569",
+      fillStyle,
+      strokeStyle,
       0.95,
     );
 
-    // Subtle crisp rim brightness pulse on every beat
-    if (!pressed && beatPulse > 0.03) {
+    // Smooth quadratic hit-glow fade (no abrupt white outline snap or beat strobing)
+    if (!pressed && !activeHoldKind && burstColor && burstProgress >= 0) {
+      const fade = (1 - burstProgress) * (1 - burstProgress);
       drawArrow(
         ctx,
         cx,
@@ -590,8 +596,8 @@ export function drawChartCanvas({
         receptorSize,
         c as 0 | 1 | 2 | 3,
         null,
-        "#E2E8F0",
-        beatPulse * 0.42,
+        burstColor,
+        fade * 0.65,
       );
     }
   }
