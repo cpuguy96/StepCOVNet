@@ -1,0 +1,72 @@
+---
+import BaseLayout from "../layouts/BaseLayout.astro";
+---
+
+<BaseLayout
+  title="Privacy Policy | StepCOVNet Studio"
+  description="Privacy policy for StepCOVNet Studio: zero telemetry, zero analytics, and 100% local offline audio processing."
+>
+  <article class="max-w-3xl mx-auto space-y-8 pt-2">
+    <header class="space-y-3 border-b border-white/[0.08] pb-6">
+      <h1 class="sc-display text-3xl sm:text-[40px] font-bold tracking-[-0.035em] leading-[1.08] text-[#F8FAFC] text-balance">
+        Privacy Policy
+      </h1>
+      <p class="text-[15px] sm:text-base text-[#94A3B8] leading-relaxed">
+        StepCOVNet Studio is built to run locally on your machine. It does not collect, store, sell, or transmit personal information.
+      </p>
+    </header>
+
+    <section class="space-y-3 text-sm sm:text-[15px] text-[#CBD5E1] leading-relaxed">
+      <h2 class="sc-display text-lg font-bold tracking-[-0.015em] text-[#F8FAFC]">
+        Local Processing &amp; Zero Telemetry
+      </h2>
+      <p>
+        All audio files you open and all StepMania charts you generate stay strictly on your own device. StepCOVNet Studio contains no user accounts, no analytics SDKs, no advertising trackers, no crash-reporting telemetry, and no background phone-home services.
+      </p>
+    </section>
+
+    <section class="space-y-3 text-sm sm:text-[15px] text-[#CBD5E1] leading-relaxed">
+      <h2 class="sc-display text-lg font-bold tracking-[-0.015em] text-[#F8FAFC]">
+        Runtime &amp; Model Downloads
+      </h2>
+      <p>
+        Network connections occur only during first-launch or post-upgrade runtime setup, when you request model or GPU acceleration downloads, or when generating a chart if required open-weight models are not yet cached locally:
+      </p>
+      <ul class="list-disc pl-5 space-y-1.5 text-[#94A3B8]">
+        <li>
+          <span class="text-[#F1F5F9] font-medium">Runtime setup &amp; upgrades:</span> Downloads an isolated Python and PyTorch runtime from official PyPI, PyTorch, and GitHub release mirrors into your local app data folder (<span class="sc-mono text-[#E2E8F0]">%LocalAppData%\StepCOVNet</span> for Microsoft Store installs, or <span class="sc-mono text-[#E2E8F0]">%LocalAppData%\Programs\StepCOVNet</span> for standalone Windows installs).
+        </li>
+        <li>
+          <span class="text-[#F1F5F9] font-medium">Open-weight models &amp; GPU acceleration:</span> Downloads SHA-256-verified StepCOVNet checkpoints from GitHub Releases (or unverified legacy fallback checkpoints from Google Drive if a preset mirror is unavailable or the fallback path is used), auxiliary open-weight audio/beat models from Hugging Face and PyTorch/academic hosts (including <span class="sc-mono text-[#E2E8F0]">cloud.cp.jku.at</span>), and optional NVIDIA CUDA packages when enabled during setup or in the Models tab.
+        </li>
+      </ul>
+      <p>
+        Once your runtime and models are cached locally, chart generation and playback run completely offline.
+      </p>
+    </section>
+
+    <section class="space-y-3 text-sm sm:text-[15px] text-[#CBD5E1] leading-relaxed">
+      <h2 class="sc-display text-lg font-bold tracking-[-0.015em] text-[#F8FAFC]">
+        Local Files &amp; Removal
+      </h2>
+      <p>
+        App preferences, recent chart history, downloaded models, and temporary caches are stored locally inside your app data folder. Using <span class="text-[#F1F5F9] font-medium">Clear Cache</span> in the Models tab deletes temporary audio-feature, cover, preview, and tool caches along with cached Hugging Face and PyTorch auxiliary model downloads (which re-download on demand if needed), while keeping your StepCOVNet checkpoints, preferences, and chart history intact. Uninstalling StepCOVNet Studio removes app data stored inside the app data folder; exported song folders remain wherever you saved them until you delete them manually.
+      </p>
+    </section>
+
+    <section class="space-y-2 border-t border-white/[0.08] pt-6 text-sm text-[#94A3B8] leading-relaxed">
+      <h2 class="sc-display text-base font-bold tracking-[-0.015em] text-[#F8FAFC]">
+        Contact
+      </h2>
+      <p>
+        Questions or privacy inquiries can be opened on{" "}
+        <a
+          href="https://github.com/cpuguy96/StepCOVNet/issues"
+          target="_blank"
+          rel="noopener noreferrer"
+          class="text-[#CBD5E1] hover:text-white underline underline-offset-2 transition"
+        >GitHub Issues</a>.
+      </p>
+    </section>
+  </article>
+</BaseLayout>
