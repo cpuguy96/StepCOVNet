@@ -1,21 +1,22 @@
 name: Build Portable Desktop Bundles
 
 on:
-  push:
-    branches:
-      - master
-      - main
-    paths:
-      - "pyproject.toml"
-      - "src/stepcovnet/**"
-      - "configs/generation/**"
-      - "configs/stage1/**"
-      - "tools/build_portable_bundle.py"
-      - "tools/portable_templates.py"
-      - "scripts/build_portable_bundle.py"
-      - ".github/workflows/release-desktop.yml"
+  workflow_run:
+    workflows:
+      - Pre-Submit Checks
+    types:
+      - completed
   workflow_dispatch:
     inputs:
+      channel:
+        description: "Release channel ('snapshot' pre-release, 'stable' latest, or 'none' for artifacts only)"
+        required: false
+        type: choice
+        default: "snapshot"
+        options:
+          - snapshot
+          - stable
+          - none
       uv_version:
         description: "Pinned Astral uv version to embed"
         required: false
@@ -28,22 +29,85 @@ on:
         description: "Optional HTTPS base URL hosting preset checkpoints"
         required: false
         default: ""
-      publish_release:
-        description: "Update the rolling 'latest' GitHub Release"
-        required: false
-        type: boolean
-        default: false
 
 permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_branch || github.ref_name }}-${{ inputs.channel || 'snapshot' }}
   cancel-in-progress: true
 
 jobs:
+  plan:
+    name: Resolve build ref and channel
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (
+        github.event.workflow_run.conclusion == 'success' &&
+        github.event.workflow_run.event == 'push' &&
+        (
+          github.event.workflow_run.head_branch == 'master' ||
+          github.event.workflow_run.head_branch == 'main'
+        )
+      )
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      should_build: ${{ steps.decide.outputs.should_build }}
+      target_sha: ${{ steps.decide.outputs.target_sha }}
+      target_branch: ${{ steps.decide.outputs.target_branch }}
+      channel: ${{ steps.decide.outputs.channel }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_sha || github.sha }}
+          fetch-depth: 0
+
+      - name: Decide whether desktop bundle needs rebuild
+        id: decide
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_CHANNEL: ${{ inputs.channel || 'snapshot' }}
+          TARGET_SHA: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_sha || github.sha }}
+          TARGET_BRANCH: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_branch || github.ref_name }}
+        run: |
+          set -euo pipefail
+          echo "target_sha=$TARGET_SHA" >> "$GITHUB_OUTPUT"
+          echo "target_branch=$TARGET_BRANCH" >> "$GITHUB_OUTPUT"
+
+          if [[ "$EVENT_NAME" == "workflow_dispatch" ]]; then
+            echo "channel=$INPUT_CHANNEL" >> "$GITHUB_OUTPUT"
+            echo "should_build=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          echo "channel=snapshot" >> "$GITHUB_OUTPUT"
+          if ! git rev-parse -q --verify refs/tags/snapshot >/dev/null 2>&1; then
+            echo "No existing snapshot tag; building initial snapshot."
+            echo "should_build=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          if git diff --quiet refs/tags/snapshot "$TARGET_SHA" -- \
+            pyproject.toml \
+            src/stepcovnet \
+            configs/generation \
+            configs/stage1 \
+            tools/build_portable_bundle.py \
+            tools/portable_templates.py \
+            scripts/build_portable_bundle.py \
+            .github/workflows/release-desktop.yml; then
+            echo "No desktop/package changes since snapshot tag; skipping rebuild."
+            echo "should_build=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "Desktop/package files changed since snapshot tag; building snapshot."
+            echo "should_build=true" >> "$GITHUB_OUTPUT"
+          fi
+
   build-portable:
     name: Portable bundle (${{ matrix.platform }})
+    needs: plan
+    if: needs.plan.outputs.should_build == 'true'
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 15
     strategy:
@@ -59,6 +123,8 @@ jobs:
 
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.plan.outputs.target_sha }}
 
       - name: Set up Python 3.13
         uses: actions/setup-python@v7
@@ -140,14 +206,16 @@ jobs:
             dist/StepCOVNet-Portable-*-${{ matrix.platform }}.zip.sha256
 
   publish-release:
-    name: Update rolling 'latest' GitHub Release
-    needs: build-portable
-    if: github.event_name == 'push' || inputs.publish_release == true
+    name: Publish ${{ needs.plan.outputs.channel }} GitHub Release
+    needs: [plan, build-portable]
+    if: needs.plan.outputs.should_build == 'true' && needs.plan.outputs.channel != 'none'
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.plan.outputs.target_sha }}
 
       - name: Download all portable artifacts
         uses: actions/download-artifact@v8
@@ -155,50 +223,69 @@ jobs:
           path: raw-assets
           merge-multiple: true
 
-      - name: Prepare stable rolling release assets
+      - name: Prepare channel release assets
+        env:
+          CHANNEL: ${{ needs.plan.outputs.channel }}
         run: |
           set -euo pipefail
           mkdir -p release-assets
           python - <<'PY'
-          import pathlib, shutil
+          import os, pathlib, shutil
 
+          channel = os.environ["CHANNEL"]
           raw_dir = pathlib.Path("raw-assets")
           out_dir = pathlib.Path("release-assets")
+          suffix = "-snapshot" if channel == "snapshot" else ""
           for plat in ("windows-x64", "macos-arm64", "linux-x64"):
               matches = sorted(raw_dir.glob(f"StepCOVNet-Portable-*-{plat}.zip"))
               assert len(matches) == 1, f"Expected 1 zip for {plat}, got {matches}"
               src_zip = matches[0]
-              stable_zip = out_dir / f"StepCOVNet-Portable-{plat}.zip"
+              stable_zip = out_dir / f"StepCOVNet-Portable{suffix}-{plat}.zip"
               shutil.copy2(src_zip, stable_zip)
               src_sha = src_zip.with_suffix(".zip.sha256")
               digest = src_sha.read_text(encoding="utf-8").split()[0]
-              stable_sha = out_dir / f"StepCOVNet-Portable-{plat}.zip.sha256"
+              stable_sha = out_dir / f"StepCOVNet-Portable{suffix}-{plat}.zip.sha256"
               stable_sha.write_text(f"{digest}  {stable_zip.name}\n", encoding="utf-8")
           PY
           ls -lh release-assets/
 
-      - name: Publish rolling 'latest' GitHub Release
+      - name: Publish GitHub Release (${{ needs.plan.outputs.channel }})
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CHANNEL: ${{ needs.plan.outputs.channel }}
+          TARGET_SHA: ${{ needs.plan.outputs.target_sha }}
+          TARGET_BRANCH: ${{ needs.plan.outputs.target_branch }}
         run: |
           set -euo pipefail
-          short_sha="${GITHUB_SHA:0:7}"
+          short_sha="${TARGET_SHA:0:7}"
           version="$(python -c "import pathlib, tomllib; print(tomllib.loads(pathlib.Path('pyproject.toml').read_text(encoding='utf-8'))['project']['version'])")"
-          notes="Rolling portable desktop bundles built from \`${GITHUB_REF_NAME}\` (\`${short_sha}\`, StepCOVNet \`${version}\`). Extract and run the platform launcher; first launch installs an isolated Python 3.13 + PyTorch environment (NVIDIA CUDA / Apple Silicon MPS / CPU) inside the folder."
-          if gh release view latest >/dev/null 2>&1; then
+
+          if [[ "$CHANNEL" == "snapshot" ]]; then
+            rel_tag="snapshot"
+            title="StepCOVNet Snapshot (${version} @ ${short_sha})"
+            notes="Automated pre-release snapshot built from \`${TARGET_BRANCH}\` (\`${short_sha}\`) after **Pre-Submit Checks** passed. For testing upcoming changes before promoting to stable \`latest\`."
+            channel_flags=(--prerelease --latest=false)
+          else
+            rel_tag="latest"
+            title="StepCOVNet Portable (${version})"
+            notes="Stable portable desktop bundles built from \`${TARGET_BRANCH}\` (\`${short_sha}\`, StepCOVNet \`${version}\`). Extract and run the platform launcher; first launch installs an isolated Python 3.13 + PyTorch environment (NVIDIA CUDA / Apple Silicon MPS / CPU) inside the folder."
+            channel_flags=(--prerelease=false --latest)
+          fi
+
+          if gh release view "$rel_tag" >/dev/null 2>&1; then
             git config user.name "github-actions[bot]"
             git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-            git tag -f latest "${GITHUB_SHA}"
-            git push -f origin refs/tags/latest
-            gh release upload latest release-assets/* --clobber
-            gh release edit latest \
-              --title "StepCOVNet Portable (${version})" \
+            git tag -f "$rel_tag" "$TARGET_SHA"
+            git push -f origin "refs/tags/${rel_tag}"
+            gh release upload "$rel_tag" release-assets/* --clobber
+            gh release edit "$rel_tag" \
+              --title "$title" \
               --notes "$notes" \
-              --latest
+              "${channel_flags[@]}"
           else
-            gh release create latest release-assets/* \
-              --target "${GITHUB_SHA}" \
-              --title "StepCOVNet Portable (${version})" \
+            gh release create "$rel_tag" release-assets/* \
+              --target "$TARGET_SHA" \
+              --title "$title" \
               --notes "$notes" \
-              --latest
+              "${channel_flags[@]}"
           fi
