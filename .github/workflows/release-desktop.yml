@@ -543,9 +543,20 @@ jobs:
     name: Build & mount-test native macOS UDZO .dmg
     needs: [plan, build-portable]
     if: needs.plan.outputs.should_build == 'true'
-    runs-on: macos-latest
+    # Use standard Intel macOS pool (macos-26-intel) instead of macos-latest
+    # (arm64), which suffers capacity-driven 15m acquisition cancellations.
+    # Packing StepCOVNet.app + UDZO hdiutil create/attach executes no arm64 code.
+    runs-on: macos-26-intel
     timeout-minutes: 15
+    permissions:
+      contents: read
+    outputs:
+      started: ${{ steps.mark_started.outputs.started }}
     steps:
+      - name: Mark macOS runner acquired
+        id: mark_started
+        run: echo "started=true" >> "$GITHUB_OUTPUT"
+
       - uses: actions/checkout@v7
 
       - name: Set up Python 3.13
@@ -607,6 +618,7 @@ jobs:
           test -x "$mount_point/StepCOVNet.app/Contents/MacOS/StepCOVNet"
           test -f "$mount_point/StepCOVNet.app/Contents/Info.plist"
           test -f "$mount_point/StepCOVNet.app/Contents/Resources/AppIcon.icns"
+          test -x "$mount_point/StepCOVNet.app/Contents/Resources/bundle/bin/uv"
           test -L "$mount_point/Applications"
           bash -n "$mount_point/StepCOVNet.app/Contents/MacOS/StepCOVNet"
           hdiutil detach "$mount_point" -quiet
@@ -617,6 +629,103 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: macos-dmg
+          path: |
+            dist/StepCOVNet-*-macos-arm64.dmg
+            dist/StepCOVNet-*-macos-arm64.dmg.sha256
+
+  build-macos-dmg-fallback:
+    name: Build fallback macOS HFS+ .dmg (Linux xorriso)
+    needs: [plan, build-portable, build-macos-dmg]
+    if: >-
+      always() &&
+      !cancelled() &&
+      needs.plan.result == 'success' &&
+      needs.plan.outputs.should_build == 'true' &&
+      needs.build-portable.result == 'success' &&
+      needs.build-macos-dmg.result == 'cancelled' &&
+      needs.build-macos-dmg.outputs.started != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up Python 3.13
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+
+      - name: Download macOS portable bundle
+        uses: actions/download-artifact@v8
+        with:
+          name: portable-bundles
+          path: raw-assets
+
+      - name: Install xorriso for Linux HFS+ .dmg fallback
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq xorriso
+
+      - name: Build & verify fallback macOS HFS+ .dmg via xorriso
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          echo "::warning::Hosted macOS runner was not acquired; building fallback macOS HFS+ .dmg on Linux with xorriso."
+          zips=(raw-assets/StepCOVNet-Portable-*-macos-arm64.zip)
+          if [[ ${#zips[@]} -ne 1 ]]; then
+            echo "Expected 1 macOS portable zip, found ${#zips[@]}" >&2
+            exit 1
+          fi
+          mkdir -p macos-unpack dist
+          unzip -q "${zips[0]}" -d macos-unpack
+          mac_stages=(macos-unpack/StepCOVNet-Portable-*-macos-arm64)
+          test "${#mac_stages[@]}" -eq 1 && test -d "${mac_stages[0]}"
+          mac_manifest="${mac_stages[0]}/app/bundle_manifest.json"
+          read_manifest_field() {
+            python3 -c "import json, pathlib, sys; sys.stdout.write(str(json.loads(pathlib.Path(sys.argv[1]).read_text(encoding='utf-8'))[sys.argv[2]]))" "$1" "$2"
+          }
+          python3 -m tools.release.unix_installers \
+            --platform macos-arm64 \
+            --staging-dir "${mac_stages[0]}" \
+            --output-dir dist \
+            --version "$(read_manifest_field "$mac_manifest" version)" \
+            --wheel-filename "$(read_manifest_field "$mac_manifest" wheel_filename)" \
+            --python-version "$(read_manifest_field "$mac_manifest" python_version)" \
+            --stamp-id "$(read_manifest_field "$mac_manifest" stamp_id)" \
+            --icon-png resources/icon.png
+
+          dmgs=(dist/StepCOVNet-*-macos-arm64.dmg)
+          test "${#dmgs[@]}" -eq 1
+          dmg_file="${dmgs[0]}"
+          python3 - "$dmg_file" <<'PY'
+          import hashlib, pathlib, sys
+          dmg = pathlib.Path(sys.argv[1])
+          size = dmg.stat().st_size
+          assert 5 * 1024 * 1024 < size < 100 * 1024 * 1024, f"Unexpected fallback .dmg size: {size}"
+          sha_path = dmg.with_suffix(".dmg.sha256")
+          expected = sha_path.read_text(encoding="utf-8").strip().split()[0].lower()
+          assert hashlib.sha256(dmg.read_bytes()).hexdigest() == expected
+          print(f"Fallback macOS HFS+ .dmg OK: {dmg.name} ({size / (1024*1024):.2f} MiB)")
+          PY
+
+          extract_dir="$(mktemp -d)"
+          trap 'find "$extract_dir" -type d -exec chmod u+w {} + 2>/dev/null || true; rm -rf "$extract_dir"' EXIT
+          xorriso -osirrox on:auto_chmod_on -indev "$dmg_file" -extract / "$extract_dir"
+          test -x "$extract_dir/StepCOVNet.app/Contents/MacOS/StepCOVNet"
+          test -f "$extract_dir/StepCOVNet.app/Contents/Info.plist"
+          test -f "$extract_dir/StepCOVNet.app/Contents/Resources/AppIcon.icns"
+          test -x "$extract_dir/StepCOVNet.app/Contents/Resources/bundle/bin/uv"
+          test -L "$extract_dir/Applications"
+          test "$(readlink "$extract_dir/Applications")" = "/Applications"
+          bash -n "$extract_dir/StepCOVNet.app/Contents/MacOS/StepCOVNet"
+          echo "Fallback macOS .dmg extraction test PASSED!"
+
+      - name: Upload fallback macOS .dmg artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: macos-dmg-fallback
           path: |
             dist/StepCOVNet-*-macos-arm64.dmg
             dist/StepCOVNet-*-macos-arm64.dmg.sha256
@@ -880,8 +989,23 @@ jobs:
 
   publish-release:
     name: Publish ${{ needs.plan.outputs.channel }} GitHub Release
-    needs: [plan, build-portable, build-macos-dmg, build-windows-msix, build-linux-appimage]
-    if: needs.plan.outputs.should_build == 'true' && needs.plan.outputs.channel != 'none'
+    needs:
+      - plan
+      - build-portable
+      - build-macos-dmg
+      - build-macos-dmg-fallback
+      - build-windows-msix
+      - build-linux-appimage
+    if: >-
+      always() &&
+      !cancelled() &&
+      needs.plan.result == 'success' &&
+      needs.plan.outputs.should_build == 'true' &&
+      needs.plan.outputs.channel != 'none' &&
+      needs.build-portable.result == 'success' &&
+      needs.build-windows-msix.result == 'success' &&
+      needs.build-linux-appimage.result == 'success' &&
+      (needs.build-macos-dmg.result == 'success' || needs.build-macos-dmg-fallback.result == 'success')
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -903,9 +1027,17 @@ jobs:
           path: raw-assets
 
       - name: Download macOS UDZO .dmg artifact
+        if: needs.build-macos-dmg.result == 'success'
         uses: actions/download-artifact@v8
         with:
           name: macos-dmg
+          path: raw-assets
+
+      - name: Download fallback macOS .dmg artifact
+        if: needs.build-macos-dmg.result != 'success' && needs.build-macos-dmg-fallback.result == 'success'
+        uses: actions/download-artifact@v8
+        with:
+          name: macos-dmg-fallback
           path: raw-assets
 
       - name: Download Windows Microsoft Store .msix artifact
