@@ -9,6 +9,9 @@
       "enabled": true
     }
   },
+  "vars": {
+    "MS_STORE_PRODUCT_ID": "9PM43QZT7GFH"
+  },
   "assets": {
     "directory": "./dist",
     "binding": "ASSETS",

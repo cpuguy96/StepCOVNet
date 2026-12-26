@@ -224,14 +224,25 @@ describe("Direct stable-release desktop download endpoint (/api/download/:platfo
     });
     vi.stubGlobal("fetch", fetchMock);
 
-    const storeEnv: DownloadEnv = { MS_STORE_PRODUCT_ID: "9NBLGGH4NNS1" };
+    const storeEnv: DownloadEnv = { MS_STORE_PRODUCT_ID: "9PM43QZT7GFH" };
     const storeRes = await callDownload("windows", { env: storeEnv });
     expect(storeRes.status).toBe(302);
     expect(storeRes.headers.get("Location")).toBe(
-      "https://get.microsoft.com/installer/download/9NBLGGH4NNS1?referrer=appbadge&launch=true&mode=mini",
+      "https://get.microsoft.com/installer/download/9PM43QZT7GFH?referrer=appbadge&launch=true&mode=mini",
     );
     expect(storeRes.headers.get("X-StepCOVNet-Distribution")).toBe(
       "microsoft-store",
+    );
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    const headStoreRes = await callDownload("windows", {
+      method: "HEAD",
+      env: storeEnv,
+    });
+    expect(headStoreRes.status).toBe(302);
+    expect(headStoreRes.body).toBeNull();
+    expect(headStoreRes.headers.get("Location")).toBe(
+      "https://get.microsoft.com/installer/download/9PM43QZT7GFH?referrer=appbadge&launch=true&mode=mini",
     );
     expect(fetchMock).not.toHaveBeenCalled();
 

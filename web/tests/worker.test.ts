@@ -286,10 +286,11 @@ describe("Cloudflare Worker entrypoint (worker/index.ts)", () => {
     expect(errSpy).toHaveBeenCalledTimes(1);
   });
 
-  it("keeps wrangler.jsonc Static Assets & observability settings aligned with canonical URLs", () => {
+  it("keeps wrangler.jsonc Static Assets, observability, and Microsoft Store settings aligned", async () => {
     const raw = readFileSync(resolve(process.cwd(), "wrangler.jsonc"), "utf8");
     const cfg = JSON.parse(raw) as {
       observability?: { enabled?: boolean; traces?: { enabled?: boolean } };
+      vars?: { MS_STORE_PRODUCT_ID?: string };
       assets?: {
         html_handling?: string;
         not_found_handling?: string;
@@ -298,11 +299,53 @@ describe("Cloudflare Worker entrypoint (worker/index.ts)", () => {
     };
     expect(cfg.observability?.enabled).toBe(true);
     expect(cfg.observability?.traces?.enabled).toBe(true);
+    expect(cfg.vars?.MS_STORE_PRODUCT_ID).toBe("9PM43QZT7GFH");
     expect(cfg.assets?.html_handling).toBe("drop-trailing-slash");
     expect(cfg.assets?.not_found_handling).toBe("404-page");
     expect(cfg.assets?.run_worker_first).toEqual(
       expect.arrayContaining(["/api", "/api/*", "/samples/*.mp3"]),
     );
+
+    const downloadPage = readFileSync(
+      resolve(process.cwd(), "src/pages/download.astro"),
+      "utf8",
+    );
+    expect(downloadPage).toContain(
+      `PUBLIC_MS_STORE_PRODUCT_ID ?? "${cfg.vars?.MS_STORE_PRODUCT_ID}"`,
+    );
+
+    const fetchMock = vi.fn(async () =>
+      new Response(new Uint8Array([0x4d, 0x5a]), { status: 200 }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    const { env } = makeEnv({
+      MS_STORE_PRODUCT_ID: cfg.vars?.MS_STORE_PRODUCT_ID,
+    });
+    const ctx = makeExecCtx();
+
+    const storeRes = await worker.fetch(
+      new Request("https://stepcov.net/api/download/windows"),
+      env,
+      ctx,
+    );
+    expect(storeRes.status).toBe(302);
+    expect(storeRes.headers.get("Location")).toBe(
+      "https://get.microsoft.com/installer/download/9PM43QZT7GFH?referrer=appbadge&launch=true&mode=mini",
+    );
+    expect(storeRes.headers.get("X-StepCOVNet-Distribution")).toBe(
+      "microsoft-store",
+    );
+    expectSecurityHeaders(storeRes);
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    const exeRes = await worker.fetch(
+      new Request("https://stepcov.net/api/download/windows?format=exe"),
+      env,
+      ctx,
+    );
+    expect(exeRes.status).toBe(200);
+    expectSecurityHeaders(exeRes);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
   it("serves /samples/*.mp3 with Accept-Ranges and RFC 9110 206 Partial Content for timeline scrubbing", async () => {

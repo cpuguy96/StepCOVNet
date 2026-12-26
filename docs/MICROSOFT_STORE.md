@@ -61,10 +61,11 @@ You can also trigger the same pipeline manually from **Actions → Build Portabl
 - For the **`runFullTrust`** restricted capability prompt:
   > StepCOVNet Studio is a Win32 desktop audio workstation that runs a local Python/PyTorch inference runtime in `%LocalAppData%\StepCOVNet` to convert user-selected audio files into playable StepMania `.sm` chart folders on disk and optionally launch local GPU-accelerated inference.
 
-## Activate Microsoft-Signed Web Installer on `stepcov.net/download`
+## Microsoft-Signed Web Installer on `stepcov.net/download`
 
-After Submission 1 finishes Store certification and goes live:
+The Microsoft Store web installer is enabled by default for Windows visitors on `stepcov.net/download`:
 
-- Set `MS_STORE_PRODUCT_ID=9PM43QZT7GFH` in Cloudflare Workers (so `/api/download/windows` redirects automatically to Microsoft's signed Store web installer stub at `https://get.microsoft.com/installer/download/9PM43QZT7GFH?referrer=appbadge&launch=true&mode=mini`).
-- Set `PUBLIC_MS_STORE_PRODUCT_ID=9PM43QZT7GFH` in the website build environment (so `stepcov.net/download` also shows the Microsoft Store listing link alongside the standalone `.exe` fallback at `/api/download/windows?format=exe`).
+- [`web/wrangler.jsonc`](../web/wrangler.jsonc) sets `vars.MS_STORE_PRODUCT_ID = "9PM43QZT7GFH"` so `/api/download/windows` redirects (`302`) to Microsoft's signed Store web installer stub at `https://get.microsoft.com/installer/download/9PM43QZT7GFH?referrer=appbadge&launch=true&mode=mini`.
+- [`web/src/pages/download.astro`](../web/src/pages/download.astro) defaults `PUBLIC_MS_STORE_PRODUCT_ID` to `"9PM43QZT7GFH"` (overridable via environment variable; set to `""` to hide Store links), showing the Microsoft Store listing link (`https://apps.microsoft.com/detail/9PM43QZT7GFH?mode=direct`) alongside the standalone `.exe` fallback at `/api/download/windows?format=exe`.
+- Direct GitHub Release downloads remain available via `?format=exe`, `?format=msix`, `?format=zip`, or `?channel=nightly`.
 - Verify the official Store badge anytime at https://apps.microsoft.com/badge.

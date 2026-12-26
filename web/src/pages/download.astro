@@ -9,7 +9,7 @@ const cliCommands = [
 
 const cliSnippet = cliCommands.join("\n");
 const rawStoreId = String(
-  import.meta.env.PUBLIC_MS_STORE_PRODUCT_ID ?? "",
+  import.meta.env.PUBLIC_MS_STORE_PRODUCT_ID ?? "9PM43QZT7GFH",
 ).trim();
 const msStoreId = /^[A-Za-z0-9]{12}$/.test(rawStoreId) ? rawStoreId : "";
 const msStorePageUrl = msStoreId
