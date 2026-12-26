@@ -1,4 +1,4 @@
-import type { RefObject } from "react";
+import { useEffect, useRef, type RefObject } from "react";
 import { PAD_META } from "./chartConstants";
 import type { LaneIndex } from "./GameEngine";
 
@@ -42,26 +42,110 @@ export interface ChartTouchPadsProps {
       HTMLButtonElement | null,
     ]
   >;
+  padTouchesRef?: RefObject<Map<number, LaneIndex>>;
   fullStage?: boolean;
   onPressInput: (col: LaneIndex, sourceId: string) => void;
   onReleaseInput: (col: LaneIndex, sourceId: string) => void;
 }
 
+function resolveTouchLane(
+  groupEl: HTMLElement,
+  touch: Touch,
+): LaneIndex {
+  const target = touch.target;
+  if (target instanceof HTMLElement) {
+    const padEl = target.closest<HTMLElement>("[data-pad-col]");
+    if (padEl?.dataset.padCol !== undefined) {
+      const parsed = Number.parseInt(padEl.dataset.padCol, 10);
+      if (parsed >= 0 && parsed <= 3) return parsed as LaneIndex;
+    }
+  }
+  const rect = groupEl.getBoundingClientRect();
+  if (rect.width <= 0) return 0;
+  const frac = (touch.clientX - rect.left) / rect.width;
+  return Math.min(3, Math.max(0, Math.floor(frac * 4))) as LaneIndex;
+}
+
 export function ChartTouchPads({
   padBtnRefs,
+  padTouchesRef,
   fullStage = false,
   onPressInput,
   onReleaseInput,
 }: ChartTouchPadsProps) {
+  const groupRef = useRef<HTMLDivElement>(null);
+  const localTouchesRef = useRef<Map<number, LaneIndex>>(new Map());
+  const activeTouchesRef = padTouchesRef ?? localTouchesRef;
+  const sawNativeTouchRef = useRef(false);
+  const onPressRef = useRef(onPressInput);
+  const onReleaseRef = useRef(onReleaseInput);
+  onPressRef.current = onPressInput;
+  onReleaseRef.current = onReleaseInput;
+
+  // Non-passive native touch listeners prevent iOS Safari & Android Chrome from firing
+  // long-press callout / selection / pointercancel ~400ms into hold notes, and keep
+  // multi-touch holds + simultaneous taps locked to each touch.identifier until touchend.
+  useEffect(() => {
+    const groupEl = groupRef.current;
+    if (!groupEl) return;
+
+    const onTouchStart = (e: TouchEvent) => {
+      sawNativeTouchRef.current = true;
+      if (e.cancelable) e.preventDefault();
+      for (let i = 0; i < e.changedTouches.length; i++) {
+        const touch = e.changedTouches[i];
+        if (!touch) continue;
+        const col = resolveTouchLane(groupEl, touch);
+        const prevCol = activeTouchesRef.current.get(touch.identifier);
+        if (prevCol !== undefined && prevCol !== col) {
+          onReleaseRef.current(prevCol, `touch:${touch.identifier}`);
+        }
+        activeTouchesRef.current.set(touch.identifier, col);
+        try {
+          navigator.vibrate?.(6);
+        } catch {}
+        onPressRef.current(col, `touch:${touch.identifier}`);
+      }
+    };
+
+    const onTouchMove = (e: TouchEvent) => {
+      if (e.cancelable) e.preventDefault();
+    };
+
+    const onTouchEndOrCancel = (e: TouchEvent) => {
+      if (e.cancelable) e.preventDefault();
+      for (let i = 0; i < e.changedTouches.length; i++) {
+        const touch = e.changedTouches[i];
+        if (!touch) continue;
+        const col = activeTouchesRef.current.get(touch.identifier);
+        if (col === undefined) continue;
+        activeTouchesRef.current.delete(touch.identifier);
+        onReleaseRef.current(col, `touch:${touch.identifier}`);
+      }
+    };
+
+    groupEl.addEventListener("touchstart", onTouchStart, { passive: false });
+    groupEl.addEventListener("touchmove", onTouchMove, { passive: false });
+    groupEl.addEventListener("touchend", onTouchEndOrCancel, { passive: false });
+    groupEl.addEventListener("touchcancel", onTouchEndOrCancel, { passive: false });
+    return () => {
+      groupEl.removeEventListener("touchstart", onTouchStart);
+      groupEl.removeEventListener("touchmove", onTouchMove);
+      groupEl.removeEventListener("touchend", onTouchEndOrCancel);
+      groupEl.removeEventListener("touchcancel", onTouchEndOrCancel);
+    };
+  }, [activeTouchesRef]);
+
   return (
     <div
       className={
         fullStage
-          ? "shrink-0 bg-[#080C15] border-t border-white/[0.1] pb-[max(0.65rem,env(safe-area-inset-bottom))]"
-          : "sm:hidden"
+          ? "shrink-0 sc-touch-pad bg-[#080C15] border-t border-white/[0.1] pb-[max(0.65rem,env(safe-area-inset-bottom))]"
+          : "sm:hidden sc-touch-pad"
       }
     >
       <div
+        ref={groupRef}
         className={
           fullStage
             ? "max-w-[444px] w-full mx-auto px-1.5 pt-1.5 grid grid-cols-4 gap-1.5 sc-touch-pad"
@@ -78,10 +162,17 @@ export function ChartTouchPads({
               padBtnRefs.current[pad.col] = el;
             }}
             type="button"
-            data-active="false"
+            data-pad-col={pad.col}
             aria-label={pad.ariaLabel}
             title={pad.title}
             onPointerDown={(e) => {
+              // Touch is handled by the non-passive native touchstart listener above
+              if (
+                e.pointerType === "touch" &&
+                (sawNativeTouchRef.current || "ontouchstart" in window)
+              ) {
+                return;
+              }
               if (e.pointerType === "mouse" && e.button !== 0) return;
               e.preventDefault();
               try {
@@ -89,20 +180,33 @@ export function ChartTouchPads({
               } catch {
                 // Pointer capture unavailable on synthetic events
               }
-              if (e.pointerType === "touch") {
-                try {
-                  navigator.vibrate?.(6);
-                } catch {}
-              }
               onPressInput(pad.col, `ptr:${e.pointerId}`);
             }}
             onPointerUp={(e) => {
+              if (
+                e.pointerType === "touch" &&
+                (sawNativeTouchRef.current || "ontouchstart" in window)
+              ) {
+                return;
+              }
               onReleaseInput(pad.col, `ptr:${e.pointerId}`);
             }}
             onPointerCancel={(e) => {
+              if (
+                e.pointerType === "touch" &&
+                (sawNativeTouchRef.current || "ontouchstart" in window)
+              ) {
+                return;
+              }
               onReleaseInput(pad.col, `ptr:${e.pointerId}`);
             }}
             onLostPointerCapture={(e) => {
+              if (
+                e.pointerType === "touch" &&
+                (sawNativeTouchRef.current || "ontouchstart" in window)
+              ) {
+                return;
+              }
               onReleaseInput(pad.col, `ptr:${e.pointerId}`);
             }}
             className={`sc-touch-pad ${

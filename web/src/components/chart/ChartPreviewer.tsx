@@ -132,6 +132,11 @@ export default function ChartPreviewer({
     [number | null, number | null, number | null, number | null]
   >([null, null, null, null]);
   const canvasPointersRef = useRef<Map<number, LaneIndex>>(new Map());
+  const canvasTouchesRef = useRef<Map<number, LaneIndex>>(new Map());
+  const sawCanvasNativeTouchRef = useRef<boolean>(false);
+  const padTouchesRef = useRef<Map<number, LaneIndex>>(new Map());
+  const audioGestureUnlockedRef = useRef<boolean>(false);
+  const wantAudioPlayingRef = useRef<boolean>(false);
   const rafRef = useRef<number>(0);
   const lastUiTimeRef = useRef<number>(0);
   const renderFrameRef = useRef<() => void>(() => {});
@@ -203,6 +208,11 @@ export default function ChartPreviewer({
   const bumpPlayIntent = useCallback((): number => {
     playPendingRef.current = false;
     return ++playIntentRef.current;
+  }, []);
+
+  const reloadAudio = useCallback((audio: HTMLAudioElement) => {
+    audioGestureUnlockedRef.current = false;
+    audio.load();
   }, []);
 
   const getLoopDurationSec = useCallback((): number => {
@@ -417,6 +427,8 @@ export default function ChartPreviewer({
 
   const releaseAllInputs = useCallback(() => {
     canvasPointersRef.current.clear();
+    canvasTouchesRef.current.clear();
+    padTouchesRef.current.clear();
     for (let c = 0; c < 4; c++) {
       const col = c as LaneIndex;
       laneSourcesRef.current[col].clear();
@@ -429,14 +441,18 @@ export default function ChartPreviewer({
   // Unlock media element inside a user gesture so post-lead-in audio.play() succeeds on mobile Safari too
   const primeAudioInGesture = useCallback(
     (audio: HTMLAudioElement, expectedIntent: number) => {
+      if (audioGestureUnlockedRef.current && !needsAudioReload(audio)) {
+        return;
+      }
       if (needsAudioReload(audio)) {
-        audio.load();
+        reloadAudio(audio);
       }
       primingIntentRef.current = expectedIntent;
       audio.muted = true;
       void audio
         .play()
         .then(() => {
+          audioGestureUnlockedRef.current = true;
           const shouldPause =
             primingIntentRef.current === expectedIntent &&
             (!isPlayingRef.current || preRollRef.current.active);
@@ -460,7 +476,7 @@ export default function ChartPreviewer({
           }
         });
     },
-    [],
+    [reloadAudio],
   );
 
   const engageSilentWatchFallback = useCallback(
@@ -528,9 +544,10 @@ export default function ChartPreviewer({
         );
         stopSilentClock(silentClockRef.current);
         const intent = bumpPlayIntent();
+        wantAudioPlayingRef.current = true;
         primingIntentRef.current = 0;
         if (needsAudioReload(audio)) {
-          audio.load();
+          reloadAudio(audio);
         }
         seekAudioSafely(audio, handoffSec);
         resetSmoothAudioClock(clockRef.current, handoffSec, nowMs, false);
@@ -540,7 +557,11 @@ export default function ChartPreviewer({
         void audio
           .play()
           .then(() => {
+            audioGestureUnlockedRef.current = true;
             if (!isMountedRef.current || playIntentRef.current !== intent) {
+              if (!wantAudioPlayingRef.current && !audio.paused) {
+                audio.pause();
+              }
               return;
             }
             isMutedRef.current = audio.muted;
@@ -580,6 +601,7 @@ export default function ChartPreviewer({
       engageSilentWatchFallback,
       getLoopDurationSec,
       primeAudioInGesture,
+      reloadAudio,
       seekAudioSafely,
     ],
   );
@@ -590,10 +612,11 @@ export default function ChartPreviewer({
       expectedIntent: number,
       startMuted: boolean,
     ) => {
+      wantAudioPlayingRef.current = true;
       primingIntentRef.current = 0;
       stopSilentClock(silentClockRef.current);
       if (audio.error) {
-        audio.load();
+        reloadAudio(audio);
       }
       audio.volume = volumeRef.current;
       audio.muted = startMuted;
@@ -605,6 +628,9 @@ export default function ChartPreviewer({
           !isMountedRef.current ||
           playIntentRef.current !== expectedIntent
         ) {
+          if (!wantAudioPlayingRef.current && !audio.paused) {
+            audio.pause();
+          }
           return;
         }
         isMutedRef.current = audio.muted;
@@ -634,6 +660,9 @@ export default function ChartPreviewer({
             !isMountedRef.current ||
             playIntentRef.current !== expectedIntent
           ) {
+            if (!wantAudioPlayingRef.current && !audio.paused) {
+              audio.pause();
+            }
             return;
           }
           isMutedRef.current = audio.muted;
@@ -651,7 +680,7 @@ export default function ChartPreviewer({
         }
       }
     },
-    [engageSilentWatchFallback],
+    [engageSilentWatchFallback, reloadAudio],
   );
 
   const launchAudioAtZero = useCallback(
@@ -665,6 +694,7 @@ export default function ChartPreviewer({
         return;
       }
       // Clear any prior prime token unconditionally so normal mute/event handling applies
+      wantAudioPlayingRef.current = true;
       primingIntentRef.current = 0;
       audio.currentTime = 0;
       if (autoplayFallback) {
@@ -672,7 +702,7 @@ export default function ChartPreviewer({
         return;
       }
       if (needsAudioReload(audio)) {
-        audio.load();
+        reloadAudio(audio);
       }
       audio.muted = isMutedRef.current;
       audio.volume = fadeOnStart ? 0 : volumeRef.current;
@@ -683,6 +713,9 @@ export default function ChartPreviewer({
             !isMountedRef.current ||
             playIntentRef.current !== expectedIntent
           ) {
+            if (!wantAudioPlayingRef.current && !audio.paused) {
+              audio.pause();
+            }
             return;
           }
           isMutedRef.current = audio.muted;
@@ -700,6 +733,7 @@ export default function ChartPreviewer({
           ) {
             return;
           }
+          wantAudioPlayingRef.current = false;
           audio.volume = volumeRef.current;
           isPlayingRef.current = false;
           setIsPlaying(false);
@@ -710,7 +744,7 @@ export default function ChartPreviewer({
           );
         });
     },
-    [attemptAutoplay, startVolumeFadeIn],
+    [attemptAutoplay, reloadAudio, startVolumeFadeIn],
   );
 
   const beginPlaybackWithLeadIn = useCallback(
@@ -886,6 +920,7 @@ export default function ChartPreviewer({
       if (nextDiff === activeChart?.difficulty) return;
       if (modeRef.current === "play") {
         bumpPlayIntent();
+        wantAudioPlayingRef.current = false;
         primingIntentRef.current = 0;
         stopVolumeFade(true);
         clearSilentClock();
@@ -922,6 +957,7 @@ export default function ChartPreviewer({
   // - Play Along mode never auto-starts; parks with Play Along lead-in runway and waits for Space / Start
   useEffect(() => {
     const expectedIntent = bumpPlayIntent();
+    wantAudioPlayingRef.current = false;
     const audioUrlChanged = lastAudioUrlRef.current !== audioUrl;
     lastTrackKeyRef.current = `${audioUrl}\0${smText}`;
     lastAudioUrlRef.current = audioUrl;
@@ -939,7 +975,7 @@ export default function ChartPreviewer({
     if (audio) {
       audio.pause();
       if (audioUrlChanged) {
-        audio.load();
+        reloadAudio(audio);
       }
       audio.currentTime = 0;
       audio.muted = mutedNow;
@@ -971,6 +1007,7 @@ export default function ChartPreviewer({
     clearSilentClock,
     parkAtStart,
     releaseAllInputs,
+    reloadAudio,
     stopVolumeFade,
   ]);
 
@@ -1051,6 +1088,62 @@ export default function ChartPreviewer({
     if (relX < startX + laneW * 3) return 2;
     return 3;
   }, []);
+
+  // Native non-passive touch listeners on the canvas in Play Along prevent iOS Safari &
+  // Android Chrome from firing long-press callout / selection / pointercancel mid-hold.
+  useEffect(() => {
+    if (mode !== "play") return;
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+
+    const onTouchStart = (e: TouchEvent) => {
+      sawCanvasNativeTouchRef.current = true;
+      if (e.cancelable) e.preventDefault();
+      for (let i = 0; i < e.changedTouches.length; i++) {
+        const touch = e.changedTouches[i];
+        if (!touch) continue;
+        const col = mapCanvasClientXToLane(touch.clientX);
+        const prevCol = canvasTouchesRef.current.get(touch.identifier);
+        if (prevCol !== undefined && prevCol !== col) {
+          releaseInput(prevCol, `cvstouch:${touch.identifier}`);
+        }
+        canvasTouchesRef.current.set(touch.identifier, col);
+        try {
+          navigator.vibrate?.(6);
+        } catch {}
+        pressInput(col, `cvstouch:${touch.identifier}`);
+      }
+    };
+
+    const onTouchMove = (e: TouchEvent) => {
+      if (e.cancelable) e.preventDefault();
+    };
+
+    const onTouchEndOrCancel = (e: TouchEvent) => {
+      if (e.cancelable) e.preventDefault();
+      for (let i = 0; i < e.changedTouches.length; i++) {
+        const touch = e.changedTouches[i];
+        if (!touch) continue;
+        const col = canvasTouchesRef.current.get(touch.identifier);
+        if (col === undefined) continue;
+        canvasTouchesRef.current.delete(touch.identifier);
+        releaseInput(col, `cvstouch:${touch.identifier}`);
+      }
+    };
+
+    canvas.addEventListener("touchstart", onTouchStart, { passive: false });
+    canvas.addEventListener("touchmove", onTouchMove, { passive: false });
+    canvas.addEventListener("touchend", onTouchEndOrCancel, { passive: false });
+    canvas.addEventListener("touchcancel", onTouchEndOrCancel, {
+      passive: false,
+    });
+    return () => {
+      canvas.removeEventListener("touchstart", onTouchStart);
+      canvas.removeEventListener("touchmove", onTouchMove);
+      canvas.removeEventListener("touchend", onTouchEndOrCancel);
+      canvas.removeEventListener("touchcancel", onTouchEndOrCancel);
+    };
+  }, [mapCanvasClientXToLane, mode, pressInput, releaseInput]);
 
   // Keyboard bindings across both Watch and Play Along (never hijacking editable inputs or anchors)
   useEffect(() => {
@@ -1146,13 +1239,11 @@ export default function ChartPreviewer({
 
   const bpm = primaryBpm(simfile.bpms);
 
-  // Pure single-frame renderer + cleanly cancelled playback rAF loop
+  // Keep canvas backing buffer dimensions synced to layout independent of Pause/Play
+  // so toggling playback never tears down ResizeObserver or flashes the backing store.
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
-    const ctx = canvas.getContext("2d", { alpha: false }) ?? canvas.getContext("2d");
-    if (!ctx) return;
-
     let cancelled = false;
 
     const syncCanvasMetrics = () => {
@@ -1171,6 +1262,53 @@ export default function ChartPreviewer({
     };
 
     syncCanvasMetrics();
+
+    let resizeRaf = 0;
+    const scheduleResizeRender = () => {
+      if (cancelled || resizeRaf !== 0) return;
+      resizeRaf = requestAnimationFrame(() => {
+        resizeRaf = 0;
+        if (!cancelled) {
+          syncCanvasMetrics();
+          renderFrameRef.current();
+        }
+      });
+    };
+
+    const ro =
+      typeof ResizeObserver !== "undefined"
+        ? new ResizeObserver(() => {
+            if (!cancelled) {
+              syncCanvasMetrics();
+              renderFrameRef.current();
+            }
+          })
+        : null;
+    if (canvasContainerRef.current) {
+      ro?.observe(canvasContainerRef.current);
+    }
+    ro?.observe(canvas);
+    window.addEventListener("resize", scheduleResizeRender);
+
+    return () => {
+      cancelled = true;
+      if (resizeRaf !== 0) {
+        cancelAnimationFrame(resizeRaf);
+      }
+      window.removeEventListener("resize", scheduleResizeRender);
+      ro?.disconnect();
+    };
+  }, [desktopFullStage, isCoarsePointer, isMobileViewport, mode]);
+
+  // Pure single-frame renderer + cleanly cancelled playback rAF loop
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx =
+      canvas.getContext("2d", { alpha: false }) ?? canvas.getContext("2d");
+    if (!ctx) return;
+
+    let cancelled = false;
 
     const renderFrame = () => {
       const nowMs = performance.now();
@@ -1249,55 +1387,20 @@ export default function ChartPreviewer({
       }
     };
 
+    // Paint synchronously on state transition (zero stale frame on Pause/Play toggle)
+    renderFrame();
     if (isPlaying) {
       rafRef.current = requestAnimationFrame(tick);
-    } else {
-      renderFrame();
     }
-
-    let resizeRaf = 0;
-    const scheduleResizeRender = () => {
-      if (cancelled || resizeRaf !== 0) return;
-      resizeRaf = requestAnimationFrame(() => {
-        resizeRaf = 0;
-        if (!cancelled) {
-          syncCanvasMetrics();
-          renderFrame();
-        }
-      });
-    };
-
-    const ro =
-      typeof ResizeObserver !== "undefined"
-        ? new ResizeObserver(() => {
-            if (!cancelled) {
-              syncCanvasMetrics();
-              renderFrame();
-            }
-          })
-        : null;
-    if (canvasContainerRef.current) {
-      ro?.observe(canvasContainerRef.current);
-    }
-    ro?.observe(canvas);
-    window.addEventListener("resize", scheduleResizeRender);
 
     return () => {
       cancelled = true;
       cancelAnimationFrame(rafRef.current);
-      if (resizeRaf !== 0) {
-        cancelAnimationFrame(resizeRaf);
-      }
-      window.removeEventListener("resize", scheduleResizeRender);
-      ro?.disconnect();
     };
   }, [
     activeChart,
     bpm,
-    desktopFullStage,
     flushPreRollIfDue,
-    isCoarsePointer,
-    isMobileViewport,
     isPlaying,
     mode,
     simfile.bpms,
@@ -1372,14 +1475,25 @@ export default function ChartPreviewer({
         return;
       }
       if (needsAudioReload(audio)) {
-        audio.load();
+        reloadAudio(audio);
       }
+      wantAudioPlayingRef.current = true;
       primingIntentRef.current = 0;
       applyMuted(targetMuted);
       playPendingRef.current = true;
+      // Set optimistic playing state immediately so mobile Play/Pause buttons and the
+      // Paused overlay never flicker back and forth while audio.play() starts up.
+      isPlayingRef.current = true;
+      setIsPlaying(true);
       try {
         await audio.play();
-        if (!isMountedRef.current || playIntentRef.current !== intent) return;
+        audioGestureUnlockedRef.current = true;
+        if (!isMountedRef.current || playIntentRef.current !== intent) {
+          if (!wantAudioPlayingRef.current && !audio.paused) {
+            audio.pause();
+          }
+          return;
+        }
         isMutedRef.current = audio.muted;
         setIsMuted(audio.muted);
         isPlayingRef.current = true;
@@ -1395,6 +1509,10 @@ export default function ChartPreviewer({
           );
           return;
         }
+        wantAudioPlayingRef.current = false;
+        isPlayingRef.current = false;
+        setIsPlaying(false);
+        releaseAllInputs();
         onStatusToastRef.current?.(
           audio.error
             ? "Audio failed to load. Please refresh the page."
@@ -1407,6 +1525,7 @@ export default function ChartPreviewer({
       }
     } else {
       bumpPlayIntent();
+      wantAudioPlayingRef.current = false;
       stopVolumeFade(true);
       if (preRollRef.current.active) {
         const curT = peekPlaybackTimeSec(performance.now());
@@ -1424,6 +1543,12 @@ export default function ChartPreviewer({
         resetSmoothAudioClock(clockRef.current, curT, nowMs, false);
         lastUiTimeRef.current = curT;
         setCurrentTime(curT);
+      } else {
+        const curT = peekPlaybackTimeSec(performance.now());
+        if (curT >= 0) {
+          lastUiTimeRef.current = curT;
+          setCurrentTime(curT);
+        }
       }
       audio.pause();
       isPlayingRef.current = false;
@@ -1525,7 +1650,7 @@ export default function ChartPreviewer({
         startSilentClock(silentClockRef.current, val, performance.now());
       }
       if (wasInPreRoll && needsAudioReload(audio)) {
-        audio.load();
+        reloadAudio(audio);
       }
       // During active pointer drag, preview canvas smoothly at 60fps and commit the
       // audio range seek once on pointer release so rapid drags never abort 206 requests.
@@ -1544,6 +1669,7 @@ export default function ChartPreviewer({
       releaseAllInputs();
       if (wasInPreRoll) {
         const intent = bumpPlayIntent();
+        wantAudioPlayingRef.current = true;
         primingIntentRef.current = 0;
         audio.volume = volumeRef.current;
         audio.muted = isMutedRef.current;
@@ -1553,6 +1679,7 @@ export default function ChartPreviewer({
             engageSilentWatchFallback(audio, intent, val);
             return;
           }
+          wantAudioPlayingRef.current = false;
           isPlayingRef.current = false;
           setIsPlaying(false);
         });
@@ -1669,6 +1796,7 @@ export default function ChartPreviewer({
   const handleSelectPlayMode = useCallback(() => {
     if (mode !== "play") {
       bumpPlayIntent();
+      wantAudioPlayingRef.current = false;
       primingIntentRef.current = 0;
       scrubCleanupRef.current?.();
       scrubCleanupRef.current = null;
@@ -1872,6 +2000,7 @@ export default function ChartPreviewer({
         }}
         onPause={(e) => {
           if (
+            playPendingRef.current ||
             primingIntentRef.current !== 0 ||
             preRollRef.current.active ||
             silentClockRef.current.active ||
@@ -1887,6 +2016,7 @@ export default function ChartPreviewer({
           }
         }}
         onEnded={() => {
+          wantAudioPlayingRef.current = false;
           clearPreRoll();
           clearSilentClock();
           isPlayingRef.current = false;
@@ -2013,6 +2143,13 @@ export default function ChartPreviewer({
           }}
           onPointerDown={(e) => {
             if (mode !== "play") return;
+            // Touch is handled by the non-passive native touchstart listener above
+            if (
+              e.pointerType === "touch" &&
+              (sawCanvasNativeTouchRef.current || "ontouchstart" in window)
+            ) {
+              return;
+            }
             if (e.pointerType === "mouse" && e.button !== 0) return;
             e.preventDefault();
             try {
@@ -2020,28 +2157,41 @@ export default function ChartPreviewer({
             } catch {
               // Pointer capture unavailable on synthetic events
             }
-            if (e.pointerType === "touch") {
-              try {
-                navigator.vibrate?.(6);
-              } catch {}
-            }
             const col = mapCanvasClientXToLane(e.clientX);
             canvasPointersRef.current.set(e.pointerId, col);
             pressInput(col, `cvs:${e.pointerId}`);
           }}
           onPointerUp={(e) => {
+            if (
+              e.pointerType === "touch" &&
+              (sawCanvasNativeTouchRef.current || "ontouchstart" in window)
+            ) {
+              return;
+            }
             const col = canvasPointersRef.current.get(e.pointerId);
             if (col === undefined) return;
             canvasPointersRef.current.delete(e.pointerId);
             releaseInput(col, `cvs:${e.pointerId}`);
           }}
           onPointerCancel={(e) => {
+            if (
+              e.pointerType === "touch" &&
+              (sawCanvasNativeTouchRef.current || "ontouchstart" in window)
+            ) {
+              return;
+            }
             const col = canvasPointersRef.current.get(e.pointerId);
             if (col === undefined) return;
             canvasPointersRef.current.delete(e.pointerId);
             releaseInput(col, `cvs:${e.pointerId}`);
           }}
           onLostPointerCapture={(e) => {
+            if (
+              e.pointerType === "touch" &&
+              (sawCanvasNativeTouchRef.current || "ontouchstart" in window)
+            ) {
+              return;
+            }
             const col = canvasPointersRef.current.get(e.pointerId);
             if (col === undefined) return;
             canvasPointersRef.current.delete(e.pointerId);
@@ -2142,6 +2292,7 @@ export default function ChartPreviewer({
       {mode === "play" && (
         <ChartTouchPads
           padBtnRefs={padBtnRefs}
+          padTouchesRef={padTouchesRef}
           fullStage={mobilePlayStage}
           onPressInput={pressInput}
           onReleaseInput={releaseInput}

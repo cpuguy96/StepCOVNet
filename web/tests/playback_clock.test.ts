@@ -256,7 +256,24 @@ describe("SmoothAudioClock PLL (mobile 60/120Hz smoothness)", () => {
     }
     expect(t).toBeLessThanOrEqual(22.9);
 
-    // Pause resets cleanly
+    // Pause holds smoothedTime steady without snapping back to lagging mobile audio.currentTime
+    const clock2 = createSmoothAudioClock();
+    advanceSmoothAudioClock(clock2, 5.0, 20_000, 1, false, true);
+    advanceSmoothAudioClock(clock2, 5.0, 20_040, 1, false, true);
+    advanceSmoothAudioClock(clock2, 5.0, 20_080, 1, false, true);
+    const beforePause = advanceSmoothAudioClock(clock2, 5.0, 20_120, 1, false, true);
+    expect(beforePause).toBeCloseTo(5.12, 3);
+    const paused = advanceSmoothAudioClock(clock2, 4.9, 20_136, 1, true, true);
+    expect(paused).toBeCloseTo(beforePause, 5);
+    // Resuming starts from the frozen position with 0 jump and stays monotonic even if the
+    // first post-resume mobile audio tick still lags by ~0.22s
+    const resumed = advanceSmoothAudioClock(clock2, 4.9, 20_500, 1, false, true);
+    expect(resumed).toBeCloseTo(beforePause, 5);
+    const nextTick = advanceSmoothAudioClock(clock2, 4.92, 20_516, 1, false, true);
+    expect(nextTick).toBeGreaterThanOrEqual(resumed);
+    expect(nextTick - resumed).toBeLessThan(0.02);
+
+    // Explicit reset snaps immediately
     resetSmoothAudioClock(clock, 5.0, 12_000, false);
     expect(advanceSmoothAudioClock(clock, 5.0, 12_050, 1, true, true)).toBe(5.0);
   });

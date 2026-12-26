@@ -16,6 +16,7 @@ export function TrackSwitcherMenu({
 }: TrackSwitcherMenuProps) {
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
   const listId = useId();
 
   const activeIdx = Math.max(
@@ -45,17 +46,31 @@ export function TrackSwitcherMenu({
     // Capture phase so Escape closes the song menu before Full Height exits
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.code === "Escape") {
+        // Hidden menus across responsive breakpoints must never swallow Escape
+        if (rootRef.current && rootRef.current.offsetParent === null) {
+          setOpen(false);
+          return;
+        }
         e.preventDefault();
         e.stopPropagation();
         setOpen(false);
+        triggerRef.current?.focus();
       }
     };
 
+    const mq =
+      typeof window.matchMedia === "function"
+        ? window.matchMedia("(min-width: 640px)")
+        : null;
+    const onBreakpointChange = () => setOpen(false);
+
     document.addEventListener("pointerdown", onPointerDown);
     window.addEventListener("keydown", onKeyDown, true);
+    mq?.addEventListener("change", onBreakpointChange);
     return () => {
       document.removeEventListener("pointerdown", onPointerDown);
       window.removeEventListener("keydown", onKeyDown, true);
+      mq?.removeEventListener("change", onBreakpointChange);
     };
   }, [open]);
 
@@ -64,7 +79,7 @@ export function TrackSwitcherMenu({
   return (
     <div
       ref={rootRef}
-      className="relative flex items-center gap-1 min-w-0 flex-1 max-w-[185px] sm:max-w-[290px]"
+      className="relative flex items-center gap-1 min-w-0 flex-1 sm:max-w-[290px]"
     >
       <button
         type="button"
@@ -94,6 +109,7 @@ export function TrackSwitcherMenu({
       </button>
 
       <button
+        ref={triggerRef}
         type="button"
         onClick={(e) => {
           if (e.detail > 0) e.currentTarget.blur();
@@ -104,7 +120,7 @@ export function TrackSwitcherMenu({
         aria-expanded={open}
         aria-controls={listId}
         title="Switch song"
-        className={`flex items-center justify-between gap-1.5 min-w-0 flex-1 h-8 px-2 sm:px-2.5 rounded-lg border text-xs font-semibold transition cursor-pointer ${
+        className={`flex items-center justify-between gap-1.5 min-w-0 flex-1 h-9 sm:h-8 [@media(max-height:460px)]:h-8 px-2.5 rounded-lg border text-xs font-semibold transition cursor-pointer ${
           open
             ? "border-[#38BDF8]/60 bg-[#131C2E] text-[#F8FAFC]"
             : "border-white/[0.12] bg-[#0B0F18] text-[#F8FAFC] hover:border-[#38BDF8]/55"

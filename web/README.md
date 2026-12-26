@@ -8,7 +8,7 @@ Frontend and edge runtime powering [stepcov.net](https://stepcov.net) and the of
 | --- | --- |
 | [`web/src/pages/`](src/pages/) | Astro static pages (`index.astro` Live Studio, `paper.astro` Research, `download.astro` Downloads, `privacy.astro`, `404.astro`) |
 | [`web/src/components/`](src/components/) | Interactive React islands (`StudioWidget.tsx`, `BenchmarkCharts.tsx`, `PaperFigures.tsx`, `LiveGenerator.tsx`) |
-| [`web/src/components/chart/`](src/components/chart/) | 4-panel StepMania HTML5 Canvas player, `GameEngine.ts`, phase-locked `PlaybackClock.ts`, `SmParser.ts`, `SmPackager.ts`, full-screen stage (`MobilePlayTopBar.tsx`, `TrackSwitcherMenu.tsx`, `ControlsHelpButton.tsx`), and touch pads |
+| [`web/src/components/chart/`](src/components/chart/) | 4-panel StepMania HTML5 Canvas player, `GameEngine.ts`, phase-locked `PlaybackClock.ts`, `SmParser.ts`, `SmPackager.ts`, full-screen stage (`MobilePlayTopBar.tsx`, `DifficultySwitcherMenu.tsx`, `TrackSwitcherMenu.tsx`, `ControlsHelpButton.tsx`), and touch pads |
 | [`web/desktop/`](desktop/) | Standalone Vite + React Desktop Studio frontend built into `src/stepcovnet/desktop/ui_dist/` for `pywebview` |
 | [`web/worker/`](worker/) | Native Cloudflare Worker (`index.ts`) handling `/api/download/:platform` latest-release streaming, `/api/jobs` + `/api/jobs/:id` Modal proxy with KV rate limiting, and `/samples/*.mp3` RFC 9110 `206 Partial Content` byte-range audio seeking (`routes/media.ts`) |
 | [`web/scripts/sync-repo-assets.mjs`](scripts/sync-repo-assets.mjs) | Build-time sync that copies `paper/main_public.pdf` (falling back to `paper/main.pdf`), `paper/figures/F1..F7_*.png`, `resources/architecture.svg`, and brand icons into `web/public/` and emits `web/src/data/benchmarks.generated.ts` |

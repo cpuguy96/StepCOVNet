@@ -61,11 +61,30 @@ export function advanceSmoothAudioClock(
     Number.isFinite(playbackRate) && playbackRate > 0 ? playbackRate : 1;
 
   if (pausedOrEnded) {
+    // Hold smoothedTime steady on normal pause so arrows never snap backward
+    // to a lagging quantized mobile audio.currentTime; snap on larger seek/reset gaps.
+    if (Math.abs(raw - clock.smoothedTime) <= 0.25) {
+      clock.lastAudioTime = raw;
+      clock.lastAudioChangeMs = nowMs;
+      clock.lastPerfMs = nowMs;
+      clock.pendingDrift = 0;
+      clock.wasPlaying = false;
+      return clock.smoothedTime;
+    }
     resetSmoothAudioClock(clock, raw, nowMs, false);
     return raw;
   }
 
   if (!clock.wasPlaying) {
+    // Smoothly resume from the frozen pause position without a back-and-forth jump
+    if (Math.abs(raw - clock.smoothedTime) <= 0.25) {
+      clock.lastAudioTime = raw;
+      clock.lastAudioChangeMs = nowMs;
+      clock.lastPerfMs = nowMs;
+      clock.pendingDrift = raw - clock.smoothedTime;
+      clock.wasPlaying = true;
+      return clock.smoothedTime;
+    }
     resetSmoothAudioClock(clock, raw, nowMs, true);
     return raw;
   }
@@ -79,8 +98,10 @@ export function advanceSmoothAudioClock(
     const predicted = clock.smoothedTime + dtSec * rate;
     const drift = raw - predicted;
 
-    // Large discontinuity (real seek, Watch loop wrap, or resume from background tab)
-    if (Math.abs(drift) > 0.18) {
+    // Large discontinuity (real seek, Watch loop wrap, or resume from background tab).
+    // Kept strictly above the 0.25s pause-hold tolerance + 0.10s single-frame dt clamp so
+    // resuming from quantized mobile audio lag never triggers a backward snap on the first tick.
+    if (Math.abs(drift) > 0.4) {
       clock.smoothedTime = raw;
       clock.pendingDrift = 0;
       return raw;
