@@ -155,6 +155,7 @@ experiments/
 .agents/skills/*/evals/**
 
 docs/**
+!docs/README.md
 !docs/agents/
 !docs/agents/**
 !docs/research/

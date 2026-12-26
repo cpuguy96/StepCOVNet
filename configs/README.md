@@ -4,12 +4,15 @@ JSON configs for training, eval, and smoke runs. Paths are repo-relative; pass t
 
 ## Layout
 
-| Directory | Track | Contents |
-| --------- | ----- | -------- |
+| Directory / File | Track | Contents |
+| ---------------- | ----- | -------- |
 | [`baselines/`](baselines/) | Frozen paper baselines | DDC, DDCL, and original ITGPT Fraxtil/All-PAD baseline & smoke configs |
 | [`stage1/`](stage1/) | Active Stage-1 placement | Current Stage-1 champions, family templates (`s1_*`), and canonical ladder/full configs |
 | [`stage2/`](stage2/) | Active Stage-2 step selection | Current Stage-2 champions and active K4/GLA/DeltaNet/ITGPT/DDCL family templates |
-| [`generation/`](generation/) | Versioned generation presets | `default.json` pointer, `champion.json` (`8m`+`8m`+MetaStacker+Roll), `fast.json` (`1m`+`1m`+Roll) |
+| [`generation/`](generation/) | Versioned generation presets | `default.json` pointer, `champion.json`, `fast.json`, and `priors/` calibration assets |
+| [`eval/`](eval/) | End-to-end & OOD benchmarks | Frozen multi-genre, Sweet Arrows, Cute Charts, and All-PAD preset-driven multi-suite specs for `scripts/colab_e2e_eval_job.py` (which invokes `scripts/eval_e2e_charts.py` per suite) |
+| [`ci/`](ci/) | CI hygiene baselines | `coverage_ratchet.json`, `mock_hygiene_baseline.json`, and `pragma_hygiene_baseline.json` |
+| [`agent_eval.json`](agent_eval.json) · [`rsi_harness.json`](rsi_harness.json) | Agent eval & campaign budgets | Agent eval config (`scripts/eval_agent_setup.py`, `scripts/run_agent_eval.py`) and campaign/swarm budgets (`scripts/campaign_ratchet.py`, `scripts/audit_swarm_burn.py`) |
 
 ## Common entry points
 

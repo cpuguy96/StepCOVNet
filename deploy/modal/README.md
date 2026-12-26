@@ -16,11 +16,11 @@ Serverless two-tier inference backend for `stepcov.net`:
    modal volume create stepcovnet-fast-weights
    python deploy/modal/sync_weights.py
    ```
-3. Create the Modal secret holding your shared API secret (must match Cloudflare Pages `MODAL_API_SECRET`):
+3. Create the Modal secret holding your shared API secret (must match the Cloudflare Worker secret `MODAL_API_SECRET` consumed by [`web/worker/routes/jobs.ts`](../../web/worker/routes/jobs.ts)):
    ```bash
    modal secret create stepcovnet-api-secret MODAL_API_SECRET="$(openssl rand -hex 32)"
    ```
-4. Deploy the app and copy the printed CPU ingress URL into Cloudflare Pages env var `MODAL_INGRESS_URL`:
+4. Deploy the app and copy the printed CPU ingress URL into Cloudflare Workers env var `MODAL_INGRESS_URL` (see [`web/README.md`](../../web/README.md) and [`web/worker/routes/jobs.ts`](../../web/worker/routes/jobs.ts)):
    ```bash
    modal deploy deploy/modal/app.py
    ```

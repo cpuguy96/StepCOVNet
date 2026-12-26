@@ -2,7 +2,7 @@
 
 Lab notebook and paper-oriented notes for StepCOVNet research (onset detection and related tracks).
 
-**Agent entry:** [AGENTS.md](../../AGENTS.md) → this README for research tasks. Agent workspace layout & process journal: [project-layout.md](../agents/project-layout.md) · [self-journal.md](../agents/self-journal.md).
+**Agent entry:** [AGENTS.md](../../AGENTS.md) → this README for research tasks. Docs index: [docs/README.md](../README.md) · Camera-ready manuscript: [paper/README.md](../../paper/README.md) · Agent workspace layout & process journal: [project-layout.md](../agents/project-layout.md) · [self-journal.md](../agents/self-journal.md).
 
 ## Active research docs
 
