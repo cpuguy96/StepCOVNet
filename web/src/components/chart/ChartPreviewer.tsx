@@ -6,11 +6,12 @@ import {
   useRef,
   useState,
 } from "react";
-import { drawChartCanvas } from "./ChartCanvasRenderer";
+import { computeLaneGeometry, drawChartCanvas } from "./ChartCanvasRenderer";
 import { ChartControlsBar } from "./ChartControlsBar";
 import { ChartResultsOverlay } from "./ChartResultsOverlay";
 import { ChartTouchPads } from "./ChartTouchPads";
 import { ChartTransportRail } from "./ChartTransportRail";
+import { MobilePlayTopBar } from "./MobilePlayTopBar";
 import {
   clampSpeed,
   computeLeadInSec,
@@ -98,6 +99,15 @@ export default function ChartPreviewer({
   );
   const [volume, setVolume] = useState<number>(DEFAULT_VOLUME);
   const [volumeAdjustable, setVolumeAdjustable] = useState<boolean>(true);
+  const [isMobileViewport, setIsMobileViewport] = useState<boolean>(false);
+  const [isCoarsePointer, setIsCoarsePointer] = useState<boolean>(false);
+  const [desktopFullStage, setDesktopFullStage] = useState<boolean>(false);
+  const fullStageActiveRef = useRef<boolean>(false);
+  const isTouchStageRef = useRef<boolean>(false);
+  const stageRootRef = useRef<HTMLDivElement | null>(null);
+  const fullStageBtnRef = useRef<HTMLButtonElement | null>(null);
+  const playModeBtnRef = useRef<HTMLButtonElement | null>(null);
+  const wasFullStageRef = useRef<boolean>(false);
 
   const canvasContainerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -1078,8 +1088,11 @@ export default function ChartPreviewer({
     if (!canvas) return 0;
     const rect = canvas.getBoundingClientRect();
     const W = rect.width > 0 ? rect.width : 320;
-    const laneW = Math.max(16, Math.min(68, (W - 64) / 4));
-    const startX = (W - laneW * 4) / 2;
+    const { laneW, startX } = computeLaneGeometry(
+      W,
+      !isTouchStageRef.current,
+      fullStageActiveRef.current,
+    );
     const relX = clientX - rect.left;
     // Extend outer edges to canvas bounds so there are zero dead gutter zones on mobile
     if (relX < startX + laneW) return 0;
@@ -1245,8 +1258,9 @@ export default function ChartPreviewer({
         mode: modeRef.current,
         gameState: modeRef.current === "play" ? gameStateRef.current : null,
         nowMs,
-        isDesktopViewport: window.innerWidth >= 640,
+        isDesktopViewport: !isTouchStageRef.current,
         isPlaying: isPlayingRef.current,
+        fullStage: fullStageActiveRef.current,
       });
       ctx.restore();
     };
@@ -1695,9 +1709,142 @@ export default function ChartPreviewer({
   ]);
 
   const totalSec = duration > 0 ? duration : (activeChart?.durationSec ?? 0);
+  const isTouchStage = isMobileViewport || isCoarsePointer;
+  const mobilePlayStage = isTouchStage && mode === "play";
+  const fullStageActive = mobilePlayStage || (desktopFullStage && mode === "play");
+  isTouchStageRef.current = isTouchStage;
+  fullStageActiveRef.current = fullStageActive;
+
+  useEffect(() => {
+    renderFrameRef.current();
+  }, [fullStageActive, isTouchStage]);
+
+  useEffect(() => {
+    releaseAllInputs();
+  }, [mobilePlayStage, releaseAllInputs]);
+
+  useEffect(() => {
+    if (mode !== "play") {
+      setDesktopFullStage(false);
+    }
+  }, [mode]);
+
+  useEffect(() => {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
+      return;
+    }
+    const mqDesktopWidth = window.matchMedia("(min-width: 640px)");
+    const mqCoarse = window.matchMedia("(pointer: coarse)");
+    const sync = () => {
+      const mobile = !mqDesktopWidth.matches;
+      const coarse = mqCoarse.matches;
+      isTouchStageRef.current = mobile || coarse;
+      setIsMobileViewport(mobile);
+      setIsCoarsePointer(coarse);
+    };
+    sync();
+    mqDesktopWidth.addEventListener("change", sync);
+    mqCoarse.addEventListener("change", sync);
+    return () => {
+      mqDesktopWidth.removeEventListener("change", sync);
+      mqCoarse.removeEventListener("change", sync);
+    };
+  }, []);
+
+  const exitFullStage = useCallback(() => {
+    if (mobilePlayStage) {
+      handleSelectWatchMode();
+    } else {
+      setDesktopFullStage(false);
+    }
+  }, [handleSelectWatchMode, mobilePlayStage]);
+
+  const exitFullStageRef = useRef(exitFullStage);
+  exitFullStageRef.current = exitFullStage;
+
+  useEffect(() => {
+    if (!fullStageActive) {
+      if (wasFullStageRef.current) {
+        wasFullStageRef.current = false;
+        const nextFocusEl =
+          modeRef.current === "play"
+            ? fullStageBtnRef.current
+            : playModeBtnRef.current;
+        if (nextFocusEl && nextFocusEl.isConnected && nextFocusEl.offsetParent !== null) {
+          nextFocusEl.focus({ preventScroll: true });
+        }
+      }
+      return;
+    }
+    wasFullStageRef.current = true;
+    stageRootRef.current?.focus({ preventScroll: true });
+
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+
+    const onStageKeyDown = (e: KeyboardEvent) => {
+      if (e.code === "Escape") {
+        if (e.defaultPrevented || e.repeat || e.metaKey || e.ctrlKey || e.altKey) {
+          return;
+        }
+        e.preventDefault();
+        exitFullStageRef.current();
+        return;
+      }
+      if (e.key === "Tab" && stageRootRef.current) {
+        const focusables = Array.from(
+          stageRootRef.current.querySelectorAll<HTMLElement>(
+            'button:not([disabled]), a[href], input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])',
+          ),
+        ).filter((el) => el.offsetParent !== null);
+        if (focusables.length === 0) {
+          e.preventDefault();
+          return;
+        }
+        const first = focusables[0];
+        const last = focusables[focusables.length - 1];
+        const active = document.activeElement as HTMLElement | null;
+        if (e.shiftKey) {
+          if (
+            !active ||
+            active === stageRootRef.current ||
+            active === first ||
+            !stageRootRef.current.contains(active)
+          ) {
+            e.preventDefault();
+            last.focus();
+          }
+        } else if (
+          !active ||
+          active === last ||
+          !stageRootRef.current.contains(active)
+        ) {
+          e.preventDefault();
+          first.focus();
+        }
+      }
+    };
+
+    window.addEventListener("keydown", onStageKeyDown);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener("keydown", onStageKeyDown);
+    };
+  }, [fullStageActive]);
 
   return (
-    <div className="space-y-2.5">
+    <div
+      ref={stageRootRef}
+      role={fullStageActive ? "dialog" : undefined}
+      aria-modal={fullStageActive ? true : undefined}
+      aria-label={fullStageActive ? `${title} Play Along stage` : undefined}
+      tabIndex={fullStageActive ? -1 : undefined}
+      className={
+        fullStageActive
+          ? "fixed inset-0 z-50 flex flex-col bg-[#06080C] h-[100dvh] w-full overscroll-none select-none focus:outline-none"
+          : "space-y-2.5"
+      }
+    >
       <audio
         ref={audioRef}
         src={audioUrl}
@@ -1770,23 +1917,50 @@ export default function ChartPreviewer({
         }}
       />
 
-      <ChartControlsBar
-        charts={simfile.charts}
-        activeDifficulty={activeChart?.difficulty}
-        speed={speed}
-        mode={mode}
-        currentTime={currentTime}
-        onSelectDifficulty={handleSelectDifficulty}
-        onStepSpeed={(delta) => setSpeed((s) => clampSpeed(s + delta))}
-        onSelectWatchMode={handleSelectWatchMode}
-        onSelectPlayMode={handleSelectPlayMode}
-        onRestart={() => void startFromBeginning()}
-      />
+      {fullStageActive ? (
+        <MobilePlayTopBar
+          title={title}
+          charts={simfile.charts}
+          activeDifficulty={activeChart?.difficulty}
+          speed={speed}
+          isPlaying={isPlaying}
+          isMuted={isMuted}
+          currentTime={currentTime}
+          totalSec={totalSec}
+          exitLabel={mobilePlayStage ? "Exit Play Along" : "Exit full height"}
+          onExit={exitFullStage}
+          onSelectDifficulty={handleSelectDifficulty}
+          onStepSpeed={(delta) => setSpeed((s) => clampSpeed(s + delta))}
+          onToggleMute={toggleMute}
+          onRestart={() => void startFromBeginning()}
+          onTogglePlayback={() => void togglePlayback()}
+        />
+      ) : (
+        <ChartControlsBar
+          charts={simfile.charts}
+          activeDifficulty={activeChart?.difficulty}
+          speed={speed}
+          mode={mode}
+          currentTime={currentTime}
+          playModeBtnRef={playModeBtnRef}
+          fullStageBtnRef={fullStageBtnRef}
+          onSelectDifficulty={handleSelectDifficulty}
+          onStepSpeed={(delta) => setSpeed((s) => clampSpeed(s + delta))}
+          onSelectWatchMode={handleSelectWatchMode}
+          onSelectPlayMode={handleSelectPlayMode}
+          onRestart={() => void startFromBeginning()}
+          onEnterFullStage={() => setDesktopFullStage(true)}
+        />
+      )}
 
       {/* 4-Panel Scrolling Arrow Canvas + Optional Results Overlay */}
       <div
         ref={canvasContainerRef}
-        className="relative rounded-xl overflow-hidden border border-[#1F293B] bg-[#070A10]"
+        className={
+          fullStageActive
+            ? "relative flex-1 min-h-0 overflow-hidden bg-[#070A10]"
+            : "relative rounded-xl overflow-hidden border border-[#1F293B] bg-[#070A10]"
+        }
       >
         <div className="pointer-events-none absolute top-2.5 left-3 z-10 flex items-center gap-1.5 text-[11px] sc-mono text-[#94A3B8]">
           <span className="text-[#CBD5E1] font-medium">
@@ -1801,36 +1975,38 @@ export default function ChartPreviewer({
             </>
           )}
         </div>
-        <div
-          className="sm:hidden absolute top-2 right-2.5 z-10 inline-flex items-center rounded-md bg-[#090C12]/90 border border-[#3B82F6]/50 text-[11px] sc-mono overflow-hidden"
-          role="group"
-          aria-label="Scroll speed"
-        >
-          <button
-            type="button"
-            disabled={speed <= MIN_SPEED}
-            onClick={() => setSpeed((s) => clampSpeed(s - SPEED_STEP))}
-            aria-label="Decrease scroll speed"
-            className="min-w-[24px] min-h-[24px] px-1.5 py-0.5 text-[#CBD5E1] active:bg-[#161D2E] disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer"
+        {!fullStageActive && (
+          <div
+            className="sm:hidden absolute top-2 right-2.5 z-10 inline-flex items-center rounded-md bg-[#090C12]/90 border border-[#3B82F6]/50 text-[11px] sc-mono overflow-hidden"
+            role="group"
+            aria-label="Scroll speed"
           >
-            −
-          </button>
-          <span
-            aria-live="polite"
-            className="w-10 text-center text-[#60A5FA] font-semibold select-none"
-          >
-            {formatSpeed(speed)}
-          </span>
-          <button
-            type="button"
-            disabled={speed >= MAX_SPEED}
-            onClick={() => setSpeed((s) => clampSpeed(s + SPEED_STEP))}
-            aria-label="Increase scroll speed"
-            className="min-w-[24px] min-h-[24px] px-1.5 py-0.5 text-[#CBD5E1] active:bg-[#161D2E] disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer"
-          >
-            +
-          </button>
-        </div>
+            <button
+              type="button"
+              disabled={speed <= MIN_SPEED}
+              onClick={() => setSpeed((s) => clampSpeed(s - SPEED_STEP))}
+              aria-label="Decrease scroll speed"
+              className="min-w-[24px] min-h-[24px] px-1.5 py-0.5 text-[#CBD5E1] active:bg-[#161D2E] disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer"
+            >
+              −
+            </button>
+            <span
+              aria-live="polite"
+              className="w-10 text-center text-[#60A5FA] font-semibold select-none"
+            >
+              {formatSpeed(speed)}
+            </span>
+            <button
+              type="button"
+              disabled={speed >= MAX_SPEED}
+              onClick={() => setSpeed((s) => clampSpeed(s + SPEED_STEP))}
+              aria-label="Increase scroll speed"
+              className="min-w-[24px] min-h-[24px] px-1.5 py-0.5 text-[#CBD5E1] active:bg-[#161D2E] disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer"
+            >
+              +
+            </button>
+          </div>
+        )}
         <canvas
           ref={canvasRef}
           onContextMenu={(e) => {
@@ -1872,30 +2048,62 @@ export default function ChartPreviewer({
             canvasPointersRef.current.delete(e.pointerId);
             releaseInput(col, `cvs:${e.pointerId}`);
           }}
-          className={`w-full block ${mode === "play" ? "h-[252px] sm:h-[290px] sc-touch-pad cursor-pointer" : "h-[290px]"}`}
+          className={
+            fullStageActive
+              ? "w-full h-full block sc-touch-pad cursor-pointer"
+              : `w-full block h-[370px] ${mode === "play" ? "sc-touch-pad cursor-pointer" : ""}`
+          }
           aria-label="4-panel scrolling dance chart studio"
         />
 
         {isPlaying && isMuted && mode === "watch" && (
           <button
             type="button"
-            onClick={() => applyMuted(false, true)}
-            className="absolute bottom-3 left-3 z-10 px-2.5 py-1 rounded-lg bg-[#090C12]/90 border border-[#3B82F6]/70 text-[#F8FAFC] hover:border-[#38BDF8] text-xs font-semibold shadow-lg cursor-pointer"
+            onClick={(e) => {
+              e.currentTarget.blur();
+              applyMuted(false, true);
+            }}
+            className="absolute bottom-3 left-3 z-10 px-2.5 py-1.5 rounded-lg bg-[#090C12]/90 border border-[#3B82F6]/70 text-[#F8FAFC] hover:border-[#38BDF8] text-xs font-semibold shadow-lg cursor-pointer"
           >
             🔇 Tap for sound
+          </button>
+        )}
+
+        {mode === "watch" && (
+          <button
+            type="button"
+            onClick={(e) => {
+              e.currentTarget.blur();
+              handleSelectPlayMode();
+            }}
+            className="btn-accent absolute bottom-3 right-3 z-10 px-3 py-1.5 rounded-lg text-xs font-semibold shadow-lg inline-flex items-center gap-1.5 cursor-pointer"
+          >
+            <svg
+              width="11"
+              height="11"
+              viewBox="0 0 24 24"
+              fill="currentColor"
+              aria-hidden="true"
+            >
+              <polygon points="6 4 20 12 6 20 6 4" />
+            </svg>
+            <span>Play Along</span>
           </button>
         )}
 
         {!isPlaying && !resultsSummary && (
           <button
             type="button"
-            onClick={() => void togglePlayback()}
+            onClick={(e) => {
+              e.currentTarget.blur();
+              void togglePlayback();
+            }}
             aria-label={
               mode === "play" && currentTime <= 0.25
                 ? "Start Play Along"
                 : "Resume song"
             }
-            className="absolute top-[54%] left-1/2 -translate-x-1/2 -translate-y-1/2 z-10 bg-[#0A1122]/95 backdrop-blur-md border border-[#38BDF8]/75 hover:border-[#38BDF8] hover:bg-[#111D38]/95 text-[#F8FAFC] text-xs sm:text-[13px] font-semibold px-4 py-2 rounded-full shadow-[0_8px_28px_rgba(37,99,235,0.28)] inline-flex items-center gap-2 cursor-pointer whitespace-nowrap transition"
+            className="absolute top-[max(54%,108px)] left-1/2 -translate-x-1/2 -translate-y-1/2 z-10 bg-[#0A1122]/95 backdrop-blur-md border border-[#38BDF8]/75 hover:border-[#38BDF8] hover:bg-[#111D38]/95 text-[#F8FAFC] text-xs sm:text-[13px] font-semibold px-4 py-2 rounded-full shadow-[0_8px_28px_rgba(37,99,235,0.28)] inline-flex items-center gap-2 cursor-pointer whitespace-nowrap transition"
           >
             <span
               className="text-[#38BDF8] text-[11px] leading-none"
@@ -1931,27 +2139,30 @@ export default function ChartPreviewer({
       {mode === "play" && (
         <ChartTouchPads
           padBtnRefs={padBtnRefs}
+          fullStage={mobilePlayStage}
           onPressInput={pressInput}
           onReleaseInput={releaseInput}
         />
       )}
 
-      <ChartTransportRail
-        mode={mode}
-        isPlaying={isPlaying}
-        isMuted={isMuted}
-        volume={volume}
-        volumeAdjustable={volumeAdjustable}
-        currentTime={currentTime}
-        totalSec={totalSec}
-        downloading={downloading}
-        hideDesktopExport={hideDesktopExport}
-        onTogglePlayback={() => void togglePlayback()}
-        onSeek={handleSeek}
-        onToggleMute={toggleMute}
-        onVolumeChange={handleVolumeChange}
-        onDownloadZip={handleDownloadZip}
-      />
+      {!fullStageActive && (
+        <ChartTransportRail
+          mode={mode}
+          isPlaying={isPlaying}
+          isMuted={isMuted}
+          volume={volume}
+          volumeAdjustable={volumeAdjustable}
+          currentTime={currentTime}
+          totalSec={totalSec}
+          downloading={downloading}
+          hideDesktopExport={hideDesktopExport}
+          onTogglePlayback={() => void togglePlayback()}
+          onSeek={handleSeek}
+          onToggleMute={toggleMute}
+          onVolumeChange={handleVolumeChange}
+          onDownloadZip={handleDownloadZip}
+        />
+      )}
     </div>
   );
 }

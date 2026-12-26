@@ -1,3 +1,4 @@
+import type { RefObject } from "react";
 import {
   DIFFICULTY_STYLES,
   formatSpeed,
@@ -15,11 +16,14 @@ export interface ChartControlsBarProps {
   speed: number;
   mode: StudioPlayMode;
   currentTime: number;
+  playModeBtnRef?: RefObject<HTMLButtonElement | null>;
+  fullStageBtnRef?: RefObject<HTMLButtonElement | null>;
   onSelectDifficulty: (difficulty: DifficultyName) => void;
   onStepSpeed: (delta: number) => void;
   onSelectWatchMode: () => void;
   onSelectPlayMode: () => void;
   onRestart: () => void;
+  onEnterFullStage?: () => void;
 }
 
 export function ChartControlsBar({
@@ -28,11 +32,14 @@ export function ChartControlsBar({
   speed,
   mode,
   currentTime,
+  playModeBtnRef,
+  fullStageBtnRef,
   onSelectDifficulty,
   onStepSpeed,
   onSelectWatchMode,
   onSelectPlayMode,
   onRestart,
+  onEnterFullStage,
 }: ChartControlsBarProps) {
   return (
     <>
@@ -108,7 +115,7 @@ export function ChartControlsBar({
 
       {/* Mode Switch Bar: Watch (Auto-preview) vs Play Along (Keyboard / Touch) */}
       <div className="flex items-center justify-between gap-2 text-xs">
-        <div className="inline-flex items-center rounded-lg bg-[#090C12] p-0.5 border border-[#1F293B] shrink-0">
+        <div className="inline-flex items-center gap-0.5 rounded-lg bg-[#090C12] p-0.5 border border-[#1F293B] shrink-0">
           <button
             type="button"
             aria-pressed={mode === "watch"}
@@ -118,13 +125,28 @@ export function ChartControlsBar({
             }}
             className={
               mode === "watch"
-                ? "px-2.5 py-1 rounded-md bg-[#2563EB] text-white font-semibold shadow-sm whitespace-nowrap cursor-pointer transition"
-                : "px-2.5 py-1 rounded-md text-[#CBD5E1] hover:text-[#F8FAFC] hover:bg-white/[0.05] whitespace-nowrap cursor-pointer transition"
+                ? "px-2.5 py-1 rounded-md bg-[#2563EB] text-white font-semibold shadow-sm whitespace-nowrap cursor-pointer transition inline-flex items-center gap-1.5"
+                : "px-2.5 py-1 rounded-md text-[#CBD5E1] hover:text-[#F8FAFC] hover:bg-white/[0.05] whitespace-nowrap cursor-pointer transition inline-flex items-center gap-1.5"
             }
           >
-            Watch
+            <svg
+              width="12"
+              height="12"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2.2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
+              <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" />
+              <circle cx="12" cy="12" r="3" />
+            </svg>
+            <span>Watch</span>
           </button>
           <button
+            ref={playModeBtnRef}
             type="button"
             aria-pressed={mode === "play"}
             onClick={(e) => {
@@ -133,35 +155,73 @@ export function ChartControlsBar({
             }}
             className={
               mode === "play"
-                ? "px-2.5 py-1 rounded-md bg-[#2563EB] text-white font-semibold shadow-sm whitespace-nowrap cursor-pointer transition"
-                : "px-2.5 py-1 rounded-md text-[#CBD5E1] hover:text-[#F8FAFC] hover:bg-white/[0.05] whitespace-nowrap cursor-pointer transition"
+                ? "px-2.5 py-1 rounded-md bg-[#2563EB] text-white font-semibold shadow-sm whitespace-nowrap cursor-pointer transition inline-flex items-center gap-1.5"
+                : "px-2.5 py-1 rounded-md border border-[#38BDF8]/35 bg-[#38BDF8]/[0.08] text-[#E0F2FE] hover:bg-[#38BDF8]/[0.16] hover:border-[#38BDF8]/65 font-semibold whitespace-nowrap cursor-pointer transition inline-flex items-center gap-1.5"
             }
           >
-            Play Along
+            <svg
+              width="12"
+              height="12"
+              viewBox="0 0 24 24"
+              fill="currentColor"
+              aria-hidden="true"
+            >
+              <polygon points="6 4 20 12 6 20 6 4" />
+            </svg>
+            <span>Play Along</span>
           </button>
         </div>
 
-        <div className="flex items-center gap-2 min-w-0">
+        <div className="flex items-center gap-1.5 min-w-0">
           {mode === "play" ? (
-            currentTime > 0.25 ? (
-              <button
-                type="button"
-                onClick={onRestart}
-                className="px-2 py-1 rounded-md border border-[#26334A] bg-[#0B0F18] text-[#E2E8F0] hover:border-[#3B82F6] text-[11px] font-medium shrink-0 inline-flex items-center gap-1.5 cursor-pointer"
-              >
-                <span>Restart</span>
-                <kbd className="hidden sm:inline-block px-1 py-0.5 rounded bg-white/10 border border-white/15 text-[10px] sc-mono text-[#CBD5E1] leading-none">
-                  R
-                </kbd>
-              </button>
-            ) : (
-              <span className="hidden sm:inline text-xs text-[#94A3B8] truncate">
-                Hit arrows as they reach the top
-              </span>
-            )
+            <>
+              {currentTime > 0.25 && (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.currentTarget.blur();
+                    onRestart();
+                  }}
+                  className="px-2 py-1 rounded-md border border-[#26334A] bg-[#0B0F18] text-[#E2E8F0] hover:border-[#3B82F6] text-[11px] font-medium shrink-0 inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <span>Restart</span>
+                  <kbd className="hidden sm:inline-block px-1 py-0.5 rounded bg-white/10 border border-white/15 text-[10px] sc-mono text-[#CBD5E1] leading-none">
+                    R
+                  </kbd>
+                </button>
+              )}
+              {onEnterFullStage && (
+                <button
+                  ref={fullStageBtnRef}
+                  type="button"
+                  onClick={onEnterFullStage}
+                  title="Expand playfield to full height"
+                  aria-label="Expand playfield to full height"
+                  className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-[#26334A] bg-[#0B0F18] text-[#CBD5E1] hover:text-[#F8FAFC] hover:border-[#38BDF8]/60 text-[11px] font-medium shrink-0 transition cursor-pointer"
+                >
+                  <svg
+                    width="12"
+                    height="12"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="2.2"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    aria-hidden="true"
+                  >
+                    <polyline points="15 3 21 3 21 9" />
+                    <polyline points="9 21 3 21 3 15" />
+                    <line x1="21" y1="3" x2="14" y2="10" />
+                    <line x1="3" y1="21" x2="10" y2="14" />
+                  </svg>
+                  <span>Full height</span>
+                </button>
+              )}
+            </>
           ) : (
             <span className="hidden sm:inline text-xs text-[#94A3B8] truncate">
-              Auto-preview (select Play Along to play)
+              Live preview · Try Play Along with keyboard
             </span>
           )}
         </div>

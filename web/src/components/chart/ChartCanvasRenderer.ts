@@ -250,6 +250,7 @@ export interface RenderChartParams {
   nowMs: number;
   isDesktopViewport?: boolean;
   isPlaying?: boolean;
+  fullStage?: boolean;
 }
 
 interface WatchAutoAnim {
@@ -375,7 +376,8 @@ function drawActiveHoldSparks(
   nowMs: number,
 ): void {
   const isRoll = kind === "roll";
-  const glowR = laneW * 0.62;
+  const effW = Math.min(laneW, 76);
+  const glowR = effW * 0.62;
   const pulse = 0.85 + 0.15 * Math.sin(nowMs * 0.018 + col);
 
   ctx.save();
@@ -401,7 +403,7 @@ function drawActiveHoldSparks(
   for (let i = 0; i < 6; i++) {
     const phase = (nowMs * 0.0024 + i / 6 + col * 0.17) % 1;
     const angle = i * 1.0471975 + Math.sin(nowMs * 0.004 + i + col) * 0.35;
-    const dist = laneW * (0.14 + phase * 0.44);
+    const dist = effW * (0.14 + phase * 0.44);
     const sx = cx + Math.cos(angle) * dist;
     const sy = receptorY + Math.sin(angle) * dist * 0.72 + phase * 7;
     const radius = (1 - phase) * 2.2 + 0.6;
@@ -410,6 +412,33 @@ function drawActiveHoldSparks(
     ctx.arc(sx, sy, radius, 0, Math.PI * 2);
     ctx.fill();
   }
+  ctx.restore();
+}
+
+export function computeLaneGeometry(
+  width: number,
+  isDesktop: boolean,
+  fullStage = false,
+): { laneW: number; startX: number; arrowSize: number } {
+  const maxLaneW = isDesktop ? (fullStage ? 78 : 68) : fullStage ? 108 : 76;
+  const sideMargin = isDesktop ? 64 : fullStage ? 12 : 36;
+  const laneW = Math.max(16, Math.min(maxLaneW, (width - sideMargin) / 4));
+  const startX = (width - laneW * 4) / 2;
+  const arrowSize = Math.min(laneW * 0.62, 50);
+  return { laneW, startX, arrowSize };
+}
+
+function drawTopHorizonFade(
+  ctx: CanvasRenderingContext2D,
+  startX: number,
+  laneW: number,
+): void {
+  ctx.save();
+  const topFade = ctx.createLinearGradient(0, 0, 0, 26);
+  topFade.addColorStop(0, "rgba(7, 10, 16, 0.96)");
+  topFade.addColorStop(1, "rgba(7, 10, 16, 0)");
+  ctx.fillStyle = topFade;
+  ctx.fillRect(startX, 0, laneW * 4, 26);
   ctx.restore();
 }
 
@@ -426,14 +455,20 @@ export function drawChartCanvas({
   nowMs,
   isDesktopViewport,
   isPlaying = false,
+  fullStage = false,
 }: RenderChartParams): void {
   const isDesktop = isDesktopViewport ?? W >= 420;
   ctx.fillStyle = "#070A10";
   ctx.fillRect(0, 0, W, H);
 
-  const laneW = Math.max(16, Math.min(68, (W - 64) / 4));
-  const startX = (W - laneW * 4) / 2;
-  const receptorY = 72;
+  const { laneW, startX, arrowSize } = computeLaneGeometry(
+    W,
+    isDesktop,
+    fullStage,
+  );
+  const holdLaneW = Math.min(laneW, 76);
+  const receptorY =
+    H < 240 ? Math.max(44, Math.round(H * 0.25)) : isDesktop ? 62 : 72;
   const pxPerBeat = 54 * speed;
   const watchAnim =
     mode === "watch" ? computeWatchAutoAnim(notes, timeSec) : null;
@@ -541,9 +576,9 @@ export function drawChartCanvas({
       const easeOut = 1 - (1 - burstProgress) * (1 - burstProgress);
       const fade = (1 - burstProgress) * (1 - burstProgress);
 
-      // Soft radial receptor impact bloom
+      // Soft radial receptor impact bloom (capped to avoid top-edge clipping on wide mobile lanes)
       ctx.save();
-      const bloomR = laneW * (0.48 + 0.22 * easeOut);
+      const bloomR = holdLaneW * (0.48 + 0.22 * easeOut);
       const bloom = ctx.createRadialGradient(
         cx,
         receptorY,
@@ -566,7 +601,7 @@ export function drawChartCanvas({
         ctx,
         cx,
         receptorY,
-        laneW * 0.62 * (1 + 0.32 * easeOut),
+        arrowSize * (1 + 0.32 * easeOut),
         c as 0 | 1 | 2 | 3,
         null,
         burstColor,
@@ -582,7 +617,7 @@ export function drawChartCanvas({
       ctx.arc(
         cx,
         receptorY,
-        laneW * (0.28 + 0.28 * easeOut),
+        Math.min(laneW, 78) * (0.28 + 0.28 * easeOut),
         0,
         Math.PI * 2,
       );
@@ -591,7 +626,7 @@ export function drawChartCanvas({
     }
 
     const scale = pressed ? 0.92 : 1.0;
-    const receptorSize = laneW * 0.64 * scale;
+    const receptorSize = Math.min(laneW * 0.64, 52) * scale;
     const holdStroke =
       activeHoldKind === "roll"
         ? "#F59E0B"
@@ -651,11 +686,24 @@ export function drawChartCanvas({
       pxPerBeat,
       startX,
       laneW,
+      holdLaneW,
+      arrowSize,
       receptorY,
       H,
       nowMs,
     );
-    drawPlayHud(ctx, gameState, W, H, startX, laneW, receptorY, nowMs, isDesktop);
+    drawPlayHud(
+      ctx,
+      gameState,
+      W,
+      H,
+      startX,
+      laneW,
+      receptorY,
+      nowMs,
+      isDesktop,
+      fullStage,
+    );
 
     // Crisp bottom-of-lane keycaps on desktop Play Along (paired arrow + letter under each lane; softens while playing, lights up on press)
     if (isDesktop) {
@@ -702,6 +750,8 @@ export function drawChartCanvas({
       pxPerBeat,
       startX,
       laneW,
+      holdLaneW,
+      arrowSize,
       receptorY,
       H,
       nowMs,
@@ -720,6 +770,8 @@ function drawWatchModeNotes(
   pxPerBeat: number,
   startX: number,
   laneW: number,
+  holdLaneW: number,
+  arrowSize: number,
   receptorY: number,
   H: number,
   nowMs: number,
@@ -740,7 +792,7 @@ function drawWatchModeNotes(
           cx,
           topY,
           y2,
-          laneW,
+          holdLaneW,
           n.kind === "roll",
           active,
           false,
@@ -758,7 +810,7 @@ function drawWatchModeNotes(
         y < receptorY ? Math.min(1, (receptorY - y) / (receptorY * 0.88)) : 0;
       const alpha = passFrac > 0 ? Math.pow(1 - passFrac, 1.5) : 1;
       if (alpha <= 0.02) continue;
-      drawMine(ctx, cx, y, laneW * 0.62, nowMs, alpha);
+      drawMine(ctx, cx, y, arrowSize, nowMs, alpha);
       continue;
     }
     // Once hit at the receptor during playback, arrow dissolves cleanly into the expanding arrow flash
@@ -773,13 +825,15 @@ function drawWatchModeNotes(
       ctx,
       cx,
       y,
-      laneW * 0.62,
+      arrowSize,
       n.col,
       QUANT_COLORS[n.quant] ?? "#FF3B5C",
       "#06080C",
       alpha,
     );
   }
+
+  drawTopHorizonFade(ctx, startX, laneW);
 }
 
 function drawWatchAutoHud(
@@ -812,7 +866,13 @@ function drawWatchAutoHud(
     const popScale = ageMs < 85 ? 1.16 - (ageMs / 85) * 0.16 : 1.0;
 
     ctx.save();
-    ctx.translate(W / 2, H * 0.52);
+    const minJudgeY = receptorY + 52;
+    const maxJudgeY = Math.max(minJudgeY, H - 50);
+    const watchJudgeY = Math.min(
+      maxJudgeY,
+      Math.max(minJudgeY, Math.min(H * 0.5, receptorY + 170)),
+    );
+    ctx.translate(W / 2, watchJudgeY);
     ctx.scale(popScale, popScale);
     ctx.globalAlpha = alpha;
     ctx.textAlign = "center";
@@ -830,9 +890,11 @@ function drawWatchAutoHud(
     ctx.fillStyle = "#F8FAFC";
     ctx.fillText(String(anim.combo), 0, 26);
 
-    ctx.font = "700 9px monospace";
-    ctx.fillStyle = "#94A3B8";
-    ctx.fillText("COMBO", 0, 41);
+    if (watchJudgeY + 46 <= H) {
+      ctx.font = "700 9px monospace";
+      ctx.fillStyle = "#94A3B8";
+      ctx.fillText("COMBO", 0, 41);
+    }
     ctx.restore();
   }
 }
@@ -845,6 +907,8 @@ function drawPlayModeNotes(
   pxPerBeat: number,
   startX: number,
   laneW: number,
+  holdLaneW: number,
+  arrowSize: number,
   receptorY: number,
   H: number,
   nowMs: number,
@@ -865,7 +929,7 @@ function drawPlayModeNotes(
       const dropped = entry.holdStatus === "ng" || entry.status === "missed";
       const active = entry.holdStatus === "active";
 
-      drawHoldOrRollBody(ctx, cx, topY, y2, laneW, isRoll, active, dropped);
+      drawHoldOrRollBody(ctx, cx, topY, y2, holdLaneW, isRoll, active, dropped);
     }
   }
 
@@ -879,7 +943,7 @@ function drawPlayModeNotes(
       y < receptorY ? Math.min(1, (receptorY - y) / (receptorY * 0.88)) : 0;
     const alpha = passFrac > 0 ? Math.pow(1 - passFrac, 1.5) : 1;
     if (alpha <= 0.02) continue;
-    drawMine(ctx, cx, y, laneW * 0.62, nowMs, alpha);
+    drawMine(ctx, cx, y, arrowSize, nowMs, alpha);
   }
 
   // Note arrows: missed arrows glide past the receptors and melt smoothly into the top horizon
@@ -899,7 +963,7 @@ function drawPlayModeNotes(
       ctx,
       cx,
       y,
-      laneW * 0.62,
+      arrowSize,
       n.col,
       QUANT_COLORS[n.quant] ?? "#FF3B5C",
       "#06080C",
@@ -908,11 +972,7 @@ function drawPlayModeNotes(
   }
 
   // Soft top-edge horizon vignette over the 4 lanes so passed notes/holds exit seamlessly
-  const topFade = ctx.createLinearGradient(0, 0, 0, 26);
-  topFade.addColorStop(0, "rgba(7, 10, 16, 0.96)");
-  topFade.addColorStop(1, "rgba(7, 10, 16, 0)");
-  ctx.fillStyle = topFade;
-  ctx.fillRect(startX, 0, laneW * 4, 26);
+  drawTopHorizonFade(ctx, startX, laneW);
 }
 
 function drawPlayHud(
@@ -925,6 +985,7 @@ function drawPlayHud(
   receptorY: number,
   nowMs: number,
   isDesktop: boolean,
+  fullStage: boolean,
 ): void {
   // Hold OK / NG micro-badges per lane
   for (let c = 0; c < 4; c++) {
@@ -956,7 +1017,13 @@ function drawPlayHud(
       const popScale = age < 85 ? 1.18 - (age / 85) * 0.18 : 1.0;
 
       ctx.save();
-      ctx.translate(W / 2, H * 0.5);
+      const minJudgeY = receptorY + 52;
+      const maxJudgeY = Math.max(minJudgeY, H - 50);
+      const playJudgeY = Math.min(
+        maxJudgeY,
+        Math.max(minJudgeY, Math.min(H * 0.46, receptorY + 168)),
+      );
+      ctx.translate(W / 2, playJudgeY);
       ctx.scale(popScale, popScale);
       ctx.globalAlpha = alpha;
       ctx.textAlign = "center";
@@ -995,26 +1062,28 @@ function drawPlayHud(
         ctx.fillText(String(gameState.combo), 0, 0);
         ctx.restore();
 
-        ctx.font = "700 9px monospace";
-        ctx.fillStyle = milestoneActive
-          ? "#FDE047"
-          : activeFc
-            ? "#7DD3FC"
-            : "#94A3B8";
-        ctx.fillText("COMBO", 0, 41);
+        if (playJudgeY + 46 <= H) {
+          ctx.font = "700 9px monospace";
+          ctx.fillStyle = milestoneActive
+            ? "#FDE047"
+            : activeFc
+              ? "#7DD3FC"
+              : "#94A3B8";
+          ctx.fillText("COMBO", 0, 41);
+        }
       }
       ctx.restore();
     }
   }
 
-  // Quiet borderless live accuracy readout (top-right on desktop; under top-left BPM/Lv on mobile so speed pill never occludes it)
+  // Quiet borderless live accuracy readout (top-right on desktop or full stage where no canvas speed pill exists; under top-left BPM/Lv on mobile inline)
   if (gameState.judgedCount > 0) {
     const acc = `${computeAccuracyPct(gameState).toFixed(1)}%`;
     ctx.save();
     ctx.font = "600 11px monospace";
     ctx.fillStyle = "#CBD5E1";
     ctx.textBaseline = "top";
-    if (isDesktop) {
+    if (isDesktop || fullStage) {
       ctx.textAlign = "right";
       ctx.fillText(acc, W - 12, 11);
     } else {
