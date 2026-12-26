@@ -21,6 +21,7 @@ import {
   MAX_SPEED,
   MIN_SPEED,
   needsAudioReload,
+  resolveTransportShortcut,
   SPEED_STEP,
   type ChartPreviewerProps,
   type StudioPlayMode,
@@ -1083,10 +1084,12 @@ export default function ChartPreviewer({
     if (!canvas) return 0;
     const rect = canvas.getBoundingClientRect();
     const W = rect.width > 0 ? rect.width : 320;
+    const H = rect.height > 0 ? rect.height : 340;
     const { laneW, startX } = computeLaneGeometry(
       W,
       !isTouchStageRef.current,
       fullStageActiveRef.current,
+      H,
     );
     const relX = clientX - rect.left;
     // Extend outer edges to canvas bounds so there are zero dead gutter zones on mobile
@@ -1121,10 +1124,21 @@ export default function ChartPreviewer({
       if (e.metaKey || e.ctrlKey || e.altKey) return;
       if (isEditableTarget(e.target)) return;
 
-      if (e.code === "KeyM") {
+      const shortcut = resolveTransportShortcut(e, modeRef.current);
+      if (shortcut === "mute") {
         e.preventDefault();
         if (e.repeat) return;
         toggleMuteRef.current();
+        return;
+      }
+
+      if (shortcut === "restart") {
+        e.preventDefault();
+        if (e.repeat) return;
+        if (document.activeElement instanceof HTMLButtonElement) {
+          document.activeElement.blur();
+        }
+        void startFromBeginningRef.current();
         return;
       }
 
@@ -1144,16 +1158,6 @@ export default function ChartPreviewer({
       }
 
       if (modeRef.current !== "play") return;
-
-      if (e.code === "KeyR") {
-        e.preventDefault();
-        if (e.repeat) return;
-        if (document.activeElement instanceof HTMLButtonElement) {
-          document.activeElement.blur();
-        }
-        void startFromBeginningRef.current();
-        return;
-      }
 
       const col = keyToLane(e.code);
       if (col === null) return;
@@ -1248,6 +1252,7 @@ export default function ChartPreviewer({
         height: H,
         timeSec: tSec,
         beatPos,
+        bpm,
         speed,
         notes: activeChart?.notes ?? [],
         mode: modeRef.current,
@@ -1484,6 +1489,7 @@ export default function ChartPreviewer({
   };
 
   const handleSeek = (e: ChangeEvent<HTMLInputElement>) => {
+    if (modeRef.current === "play") return;
     const val = Number.parseFloat(e.target.value);
     const audio = audioRef.current;
     if (audio && Number.isFinite(val)) {
@@ -1507,12 +1513,6 @@ export default function ChartPreviewer({
       setCurrentTime(val);
       setResultsSummary(null);
       releaseAllInputs();
-      if (mode === "play") {
-        resetGameForSeek(gameStateRef.current, val);
-        if (val <= 0.02 && !isPlayingRef.current && !wasInPreRoll) {
-          parkAtStart(activeLeadInRef.current);
-        }
-      }
       if (wasInPreRoll) {
         const intent = bumpPlayIntent();
         primingIntentRef.current = 0;
@@ -1926,7 +1926,7 @@ export default function ChartPreviewer({
           fullStageActive
             ? "relative flex-1 min-h-0 overflow-hidden bg-[#070A10]"
             : `relative rounded-xl overflow-hidden border border-[#1F293B] bg-[#070A10] transition-[height] duration-300 ease-out motion-reduce:transition-none ${
-                mode === "play" ? "h-[340px] sm:h-[410px]" : "h-[340px]"
+                mode === "play" ? "h-[340px] sm:h-[520px]" : "h-[340px]"
               }`
         }
       >

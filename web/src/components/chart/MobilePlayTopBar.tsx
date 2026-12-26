@@ -141,6 +141,8 @@ export function MobilePlayTopBar({
             }}
             aria-label={isMuted ? "Unmute audio" : "Mute audio"}
             aria-pressed={isMuted}
+            aria-keyshortcuts="Shift+M"
+            title={isMuted ? "Unmute audio (Shift+M)" : "Mute audio (Shift+M)"}
             className={
               isMuted
                 ? "w-8 h-8 rounded-lg border border-[#38BDF8]/50 bg-[#38BDF8]/12 text-[#7DD3FC] inline-flex items-center justify-center shrink-0 cursor-pointer"
@@ -189,8 +191,9 @@ export function MobilePlayTopBar({
                 onRestart();
               }}
               aria-label="Restart song"
-              title="Restart song (R)"
-              className="w-8 sm:w-auto sm:px-2 h-8 rounded-lg border border-white/[0.1] bg-[#0B0F18] text-[#CBD5E1] hover:text-[#F8FAFC] inline-flex items-center justify-center gap-1 shrink-0 cursor-pointer"
+              aria-keyshortcuts="Shift+R"
+              title="Restart song (Shift+R)"
+              className="w-8 h-8 rounded-lg border border-white/[0.1] bg-[#0B0F18] text-[#CBD5E1] hover:text-[#F8FAFC] inline-flex items-center justify-center shrink-0 cursor-pointer"
             >
               <svg
                 width="14"
@@ -206,9 +209,6 @@ export function MobilePlayTopBar({
                 <polyline points="1 4 1 10 7 10" />
                 <path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10" />
               </svg>
-              <kbd className="hidden sm:inline-block px-1 py-0.5 rounded bg-white/10 border border-white/15 text-[10px] sc-mono text-[#CBD5E1] leading-none">
-                R
-              </kbd>
             </button>
           )}
 

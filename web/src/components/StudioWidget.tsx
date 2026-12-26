@@ -150,7 +150,7 @@ export default function StudioWidget({
               if (e.detail > 0) e.currentTarget.blur();
               downloadZipRef.current?.();
             }}
-            title="Download song & chart ZIP for StepMania"
+            title="Export this song & chart folder (.zip) for StepMania"
             className="hidden sm:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/[0.04] border border-white/[0.11] text-xs font-medium text-[#E2E8F0] hover:bg-white/[0.09] hover:border-[#38BDF8]/55 hover:text-[#F8FAFC] transition cursor-pointer disabled:opacity-60 whitespace-nowrap shrink-0"
           >
             <svg
@@ -168,7 +168,7 @@ export default function StudioWidget({
               <polyline points="7 10 12 15 17 10" />
               <line x1="12" y1="15" x2="12" y2="3" />
             </svg>
-            <span>{isDownloadingZip ? "Packaging…" : "StepMania ZIP"}</span>
+            <span>{isDownloadingZip ? "Exporting…" : "Export Chart"}</span>
           </button>
         )}
       </div>

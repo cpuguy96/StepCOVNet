@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   computeLeadInSec,
   DEFAULT_VOLUME,
+  resolveTransportShortcut,
 } from "../src/components/chart/chartConstants";
 import {
   clampAudioSeekSec,
@@ -38,6 +39,65 @@ describe("computeLeadInSec", () => {
     expect(computeLeadInSec(chartWithFirstNoteAt(1.0))).toBe(0);
     expect(computeLeadInSec(chartWithFirstNoteAt(1.25))).toBe(0);
     expect(computeLeadInSec(chartWithFirstNoteAt(2.45))).toBe(0);
+  });
+});
+
+describe("resolveTransportShortcut", () => {
+  const key = (
+    code: string,
+    mods: Partial<{
+      shiftKey: boolean;
+      ctrlKey: boolean;
+      metaKey: boolean;
+      altKey: boolean;
+    }> = {},
+  ) => ({
+    code,
+    shiftKey: false,
+    ctrlKey: false,
+    metaKey: false,
+    altKey: false,
+    ...mods,
+  });
+
+  it("ignores bare R and M so slips near D/F and J/K never restart or mute", () => {
+    expect(resolveTransportShortcut(key("KeyR"), "play")).toBeNull();
+    expect(resolveTransportShortcut(key("KeyR"), "watch")).toBeNull();
+    expect(resolveTransportShortcut(key("KeyM"), "play")).toBeNull();
+    expect(resolveTransportShortcut(key("KeyM"), "watch")).toBeNull();
+  });
+
+  it("requires Shift for Restart (Play Along only) and Mute, and never hijacks Ctrl/Meta/Alt combos", () => {
+    expect(
+      resolveTransportShortcut(key("KeyR", { shiftKey: true }), "play"),
+    ).toBe("restart");
+    expect(
+      resolveTransportShortcut(key("KeyR", { shiftKey: true }), "watch"),
+    ).toBeNull();
+    expect(
+      resolveTransportShortcut(key("KeyM", { shiftKey: true }), "play"),
+    ).toBe("mute");
+    expect(
+      resolveTransportShortcut(key("KeyM", { shiftKey: true }), "watch"),
+    ).toBe("mute");
+    expect(
+      resolveTransportShortcut(
+        key("KeyR", { shiftKey: true, ctrlKey: true }),
+        "play",
+      ),
+    ).toBeNull();
+    expect(
+      resolveTransportShortcut(
+        key("KeyM", { shiftKey: true, metaKey: true }),
+        "play",
+      ),
+    ).toBeNull();
+    expect(
+      resolveTransportShortcut(
+        key("KeyR", { shiftKey: true, altKey: true }),
+        "play",
+      ),
+    ).toBeNull();
   });
 });
 

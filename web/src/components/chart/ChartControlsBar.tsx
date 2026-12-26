@@ -185,12 +185,11 @@ export function ChartControlsBar({
                     e.currentTarget.blur();
                     onRestart();
                   }}
-                  className="px-2 py-1 rounded-md border border-[#26334A] bg-[#0B0F18] text-[#E2E8F0] hover:border-[#3B82F6] text-[11px] font-medium shrink-0 inline-flex items-center gap-1.5 cursor-pointer"
+                  aria-keyshortcuts="Shift+R"
+                  title="Restart song (Shift+R)"
+                  className="px-2.5 py-1 rounded-md border border-[#26334A] bg-[#0B0F18] text-[#E2E8F0] hover:border-[#3B82F6] text-[11px] font-medium shrink-0 inline-flex items-center gap-1.5 cursor-pointer"
                 >
                   <span>Restart</span>
-                  <kbd className="hidden sm:inline-block px-1 py-0.5 rounded bg-white/10 border border-white/15 text-[10px] sc-mono text-[#CBD5E1] leading-none">
-                    R
-                  </kbd>
                 </button>
               )}
               {onEnterFullStage && (

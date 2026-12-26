@@ -638,9 +638,10 @@ export default function LiveGenerator({
               <button
                 type="button"
                 onClick={() => void handleDirectDownload()}
+                title="Export this song & chart folder (.zip) for StepMania"
                 className="px-3.5 py-2 rounded-lg sc-card-elev text-[#F8FAFC] hover:border-[#38BDF8] font-semibold cursor-pointer"
               >
-                Download for StepMania
+                Export Chart
               </button>
             </div>
           </div>

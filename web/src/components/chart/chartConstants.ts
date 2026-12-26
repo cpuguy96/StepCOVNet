@@ -30,7 +30,7 @@ export interface ChartPreviewerProps {
 export const MIN_SPEED = 0.5;
 export const MAX_SPEED = 4.0;
 export const SPEED_STEP = 0.25;
-export const DEFAULT_SPEED = 1.5;
+export const DEFAULT_SPEED = 1.0;
 export const DEFAULT_VOLUME = 0.5;
 export const TARGET_FIRST_NOTE_RUNWAY_SEC = 1.0;
 
@@ -71,6 +71,25 @@ export function formatSec(sec: number): string {
   const mm = Math.floor(clamped / 60);
   const ss = String(clamped % 60).padStart(2, "0");
   return `${mm}:${ss}`;
+}
+
+export type TransportShortcut = "mute" | "restart";
+
+/**
+ * Resolve non-lane transport shortcuts.
+ * Requires Shift for Restart (Shift+R) and Mute (Shift+M) because bare R sits
+ * right above D/F and bare M sits right below J/K during 4-panel play.
+ */
+export function resolveTransportShortcut(
+  event: Pick<KeyboardEvent, "code" | "shiftKey" | "metaKey" | "ctrlKey" | "altKey">,
+  mode: StudioPlayMode,
+): TransportShortcut | null {
+  if (event.metaKey || event.ctrlKey || event.altKey || !event.shiftKey) {
+    return null;
+  }
+  if (event.code === "KeyM") return "mute";
+  if (event.code === "KeyR" && mode === "play") return "restart";
+  return null;
 }
 
 export const MOBILE_DIFF_LABELS: Record<DifficultyName, string> = {

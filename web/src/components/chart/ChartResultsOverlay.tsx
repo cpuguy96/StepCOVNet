@@ -124,9 +124,10 @@ export function ChartResultsOverlay({
             type="button"
             disabled={downloading}
             onClick={onDownloadZip}
+            title="Export this song & chart folder (.zip) for StepMania"
             className="py-1.5 sm:py-2 rounded-lg sc-card-elev text-[#F8FAFC] hover:border-[#38BDF8] font-semibold cursor-pointer disabled:opacity-60"
           >
-            Download ZIP
+            {downloading ? "Exporting…" : "Export Chart"}
           </button>
         </div>
       </div>

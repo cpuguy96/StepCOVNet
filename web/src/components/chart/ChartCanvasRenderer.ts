@@ -59,15 +59,15 @@ export function drawArrow(
     ctx.fill();
   }
   if (isSolidNote) {
-    // Crisp dark arcade outline
+    // Crisp dark arcade outline scaled proportionally to arrow size
     ctx.strokeStyle = stroke ?? "#06080C";
-    ctx.lineWidth = 2.4;
+    ctx.lineWidth = Math.max(2.2, size * 0.048);
     ctx.stroke();
 
     // Subtle bright inner edge highlight for fast-stream legibility
     traceArrowPath(ctx, size * 0.86);
     ctx.strokeStyle = "rgba(255, 255, 255, 0.28)";
-    ctx.lineWidth = 1.1;
+    ctx.lineWidth = Math.max(1.1, size * 0.022);
     ctx.stroke();
 
     // Luminous inner chevron (0.54x scale)
@@ -76,7 +76,7 @@ export function drawArrow(
     ctx.fill();
   } else if (stroke) {
     ctx.strokeStyle = stroke;
-    ctx.lineWidth = 2;
+    ctx.lineWidth = Math.max(2, size * 0.04);
     ctx.stroke();
   }
   ctx.restore();
@@ -243,6 +243,7 @@ export interface RenderChartParams {
   height: number;
   timeSec: number;
   beatPos: number;
+  bpm?: number;
   speed: number;
   notes: readonly ParsedNote[];
   mode: "watch" | "play";
@@ -370,14 +371,13 @@ function drawActiveHoldSparks(
   ctx: CanvasRenderingContext2D,
   cx: number,
   receptorY: number,
-  laneW: number,
+  arrowSize: number,
   col: number,
   kind: "hold" | "roll",
   nowMs: number,
 ): void {
   const isRoll = kind === "roll";
-  const effW = Math.min(laneW, 76);
-  const glowR = effW * 0.62;
+  const glowR = Math.max(8, Math.min(receptorY - 4, arrowSize * 0.82));
   const pulse = 0.85 + 0.15 * Math.sin(nowMs * 0.018 + col);
 
   ctx.save();
@@ -403,10 +403,10 @@ function drawActiveHoldSparks(
   for (let i = 0; i < 6; i++) {
     const phase = (nowMs * 0.0024 + i / 6 + col * 0.17) % 1;
     const angle = i * 1.0471975 + Math.sin(nowMs * 0.004 + i + col) * 0.35;
-    const dist = effW * (0.14 + phase * 0.44);
+    const dist = arrowSize * (0.2 + phase * 0.62);
     const sx = cx + Math.cos(angle) * dist;
     const sy = receptorY + Math.sin(angle) * dist * 0.72 + phase * 7;
-    const radius = (1 - phase) * 2.2 + 0.6;
+    const radius = (1 - phase) * Math.max(2.2, arrowSize * 0.042) + 0.6;
     ctx.globalAlpha = (1 - phase) * 0.92;
     ctx.beginPath();
     ctx.arc(sx, sy, radius, 0, Math.PI * 2);
@@ -419,39 +419,80 @@ export function computeLaneGeometry(
   width: number,
   isDesktop: boolean,
   fullStage = false,
+  height = 370,
 ): { laneW: number; startX: number; arrowSize: number } {
-  const maxLaneW = isDesktop ? (fullStage ? 78 : 68) : fullStage ? 108 : 76;
-  const sideMargin = isDesktop ? 64 : fullStage ? 12 : 36;
-  const laneW = Math.max(16, Math.min(maxLaneW, (width - sideMargin) / 4));
+  const safeH = Number.isFinite(height) && height > 0 ? height : 370;
+  if (!isDesktop && fullStage) {
+    // Keep 1:1 column alignment with the 6px-padded max-w-[444px] bottom touch pads
+    const laneW = Math.max(16, Math.min(108, (width - 12) / 4));
+    const startX = (width - laneW * 4) / 2;
+    const arrowSize = Math.min(laneW * 0.72, Math.max(42, safeH * 0.11));
+    return { laneW, startX, arrowSize };
+  }
+  if (!isDesktop) {
+    const laneW = Math.max(16, Math.min(76, (width - 36) / 4));
+    const startX = (width - laneW * 4) / 2;
+    const arrowSize = Math.min(laneW * 0.72, 54);
+    return { laneW, startX, arrowSize };
+  }
+  // Desktop: follow canonical StepMania/ITG proportions (~12.2% of viewport height per lane
+  // in full screen, ~14.5% inline capped cleanly) so full-screen arrows scale up boldly.
+  const targetLaneW = fullStage
+    ? Math.min(144, Math.max(82, safeH * 0.122))
+    : Math.min(82, Math.max(66, safeH * 0.145));
+  const laneW = Math.max(16, Math.min(targetLaneW, (width - 64) / 4));
   const startX = (width - laneW * 4) / 2;
-  const arrowSize = Math.min(laneW * 0.62, 50);
+  const arrowSize = laneW * 0.74;
   return { laneW, startX, arrowSize };
+}
+
+export function computeReceptorY(
+  height: number,
+  arrowSize: number,
+  isDesktop: boolean,
+  fullStage = false,
+): number {
+  if (height < 240) {
+    return Math.max(44, Math.round(height * 0.25));
+  }
+  const minClearTop = isDesktop || fullStage ? 18 : 34;
+  const minFromArrow = Math.round(arrowSize * 0.78 + minClearTop);
+  const proportional = isDesktop ? Math.round(height * 0.115) : 78;
+  return Math.max(minFromArrow, proportional);
 }
 
 export function computePxPerBeat(
   speed: number,
   height: number,
   receptorY: number,
+  fullStage = false,
+  bpm = 150,
 ): number {
   const runway = Math.max(120, height - receptorY);
-  // Normalize scroll distance proportionally to runway height so full-screen
-  // playfields (1080p, 1440p, mobile stage) show the same clean ~3.7 beats at 1.5x
-  // with wider arrow spacing instead of piling 15–30 notes onto tall monitors.
-  const runwayScale = Math.max(1, runway / 300);
-  return 54 * speed * runwayScale;
+  const safeBpm = Number.isFinite(bpm) && bpm > 0 ? Math.min(300, Math.max(60, bpm)) : 150;
+  const safeSpeed = Number.isFinite(speed) && speed > 0 ? speed : 1.0;
+  // C-mod constant-time reading window (matching DDR/ITG/StepMania C450–C500 feel):
+  // at default 1.0x speed, full-screen shows 0.85s of incoming notes (~3–5 arrows)
+  // and inline shows 1.00s, independent of song BPM (100 vs 216 BPM) or monitor height.
+  const baseWindowSec = fullStage ? 0.85 : 1.0;
+  const windowSec = baseWindowSec / safeSpeed;
+  const pxPerSec = runway / windowSec;
+  return pxPerSec * (60 / safeBpm);
 }
 
 function drawTopHorizonFade(
   ctx: CanvasRenderingContext2D,
   startX: number,
   laneW: number,
+  receptorY: number,
 ): void {
+  const fadeH = Math.max(22, Math.min(44, Math.round(receptorY * 0.4)));
   ctx.save();
-  const topFade = ctx.createLinearGradient(0, 0, 0, 26);
+  const topFade = ctx.createLinearGradient(0, 0, 0, fadeH);
   topFade.addColorStop(0, "rgba(7, 10, 16, 0.96)");
   topFade.addColorStop(1, "rgba(7, 10, 16, 0)");
   ctx.fillStyle = topFade;
-  ctx.fillRect(startX, 0, laneW * 4, 26);
+  ctx.fillRect(startX, 0, laneW * 4, fadeH);
   ctx.restore();
 }
 
@@ -461,7 +502,7 @@ function drawBottomHorizonFade(
   laneW: number,
   H: number,
 ): void {
-  const fadeH = Math.min(34, Math.max(16, H * 0.08));
+  const fadeH = Math.min(54, Math.max(20, Math.round(H * 0.06)));
   ctx.save();
   const bottomFade = ctx.createLinearGradient(0, H - fadeH, 0, H);
   bottomFade.addColorStop(0, "rgba(7, 10, 16, 0)");
@@ -477,6 +518,7 @@ export function drawChartCanvas({
   height: H,
   timeSec,
   beatPos,
+  bpm = 150,
   speed,
   notes,
   mode,
@@ -494,11 +536,12 @@ export function drawChartCanvas({
     W,
     isDesktop,
     fullStage,
+    H,
   );
-  const holdLaneW = Math.min(laneW, 76);
-  const receptorY =
-    H < 240 ? Math.max(44, Math.round(H * 0.25)) : isDesktop ? 62 : 72;
-  const pxPerBeat = computePxPerBeat(speed, H, receptorY);
+  const holdLaneW = arrowSize / 0.74;
+  const uiScale = Math.max(1, Math.min(1.5, arrowSize / 54));
+  const receptorY = computeReceptorY(H, arrowSize, isDesktop, fullStage);
+  const pxPerBeat = computePxPerBeat(speed, H, receptorY, fullStage, bpm);
   const watchAnim =
     mode === "watch" ? computeWatchAutoAnim(notes, timeSec) : null;
 
@@ -538,7 +581,9 @@ export function drawChartCanvas({
   // Beat & measure grid (advancing downward for upscroll)
   const minBeat = Math.max(0, Math.floor(beatPos - 1));
   const maxBeat = Math.ceil(beatPos + (H - receptorY) / pxPerBeat + 1);
-  ctx.font = "600 10px monospace";
+  const measureFontPx = Math.round(10 * uiScale);
+  const measureOffsetPx = Math.round(28 * uiScale);
+  ctx.font = `600 ${measureFontPx}px monospace`;
   ctx.textAlign = "left";
   ctx.textBaseline = "alphabetic";
   for (let b = minBeat; b <= maxBeat; b++) {
@@ -553,11 +598,15 @@ export function drawChartCanvas({
     ctx.moveTo(startX, y);
     ctx.lineTo(startX + laneW * 4, y);
     ctx.stroke();
-    if (isMeasure && startX > 30) {
+    if (isMeasure && startX > measureOffsetPx + 4) {
       const hudClearY = !isDesktop && startX < 84 ? 50 : startX < 148 ? 34 : 0;
       if (y > hudClearY) {
         ctx.fillStyle = "rgba(148,163,184,0.55)";
-        ctx.fillText(String(b / 4 + 1).padStart(3, "0"), startX - 28, y + 3);
+        ctx.fillText(
+          String(b / 4 + 1).padStart(3, "0"),
+          startX - measureOffsetPx,
+          y + Math.round(3 * uiScale),
+        );
       }
     }
   }
@@ -598,16 +647,16 @@ export function drawChartCanvas({
     }
 
     if (activeHoldKind) {
-      drawActiveHoldSparks(ctx, cx, receptorY, laneW, c, activeHoldKind, nowMs);
+      drawActiveHoldSparks(ctx, cx, receptorY, arrowSize, c, activeHoldKind, nowMs);
     }
 
     if (burstColor && burstProgress >= 0) {
       const easeOut = 1 - (1 - burstProgress) * (1 - burstProgress);
       const fade = (1 - burstProgress) * (1 - burstProgress);
 
-      // Soft radial receptor impact bloom (capped to avoid top-edge clipping on wide mobile lanes)
+      // Soft radial receptor impact bloom bounded inside receptorY clearance
       ctx.save();
-      const bloomR = holdLaneW * (0.48 + 0.22 * easeOut);
+      const bloomR = Math.min(receptorY - 4, arrowSize * (0.68 + 0.3 * easeOut));
       const bloom = ctx.createRadialGradient(
         cx,
         receptorY,
@@ -641,12 +690,12 @@ export function drawChartCanvas({
       ctx.save();
       ctx.strokeStyle = burstColor;
       ctx.globalAlpha = fade * 0.52;
-      ctx.lineWidth = 2.2 * (1 - burstProgress * 0.5);
+      ctx.lineWidth = Math.max(2.2, arrowSize * 0.042) * (1 - burstProgress * 0.5);
       ctx.beginPath();
       ctx.arc(
         cx,
         receptorY,
-        Math.min(laneW, 78) * (0.28 + 0.28 * easeOut),
+        Math.min(receptorY - 6, arrowSize * (0.4 + 0.38 * easeOut)),
         0,
         Math.PI * 2,
       );
@@ -655,7 +704,7 @@ export function drawChartCanvas({
     }
 
     const scale = pressed ? 0.92 : 1.0;
-    const receptorSize = Math.min(laneW * 0.64, 52) * scale;
+    const receptorSize = arrowSize * 1.03 * scale;
     const holdStroke =
       activeHoldKind === "roll"
         ? "#F59E0B"
@@ -728,18 +777,23 @@ export function drawChartCanvas({
       H,
       startX,
       laneW,
+      arrowSize,
       receptorY,
       nowMs,
       isDesktop,
       fullStage,
+      uiScale,
     );
 
-    // Crisp bottom-of-lane keycaps on desktop Play Along (paired arrow + letter under each lane; softens while playing, lights up on press)
+    // Crisp bottom-of-lane keycaps on desktop Play Along scaled cleanly with lane width
     if (isDesktop) {
       const showPairedKeys = laneW >= 54;
-      const capW = showPairedKeys ? Math.min(laneW - 12, 50) : 24;
-      const capH = 22;
-      const cy = H - 20;
+      const capW = showPairedKeys
+        ? Math.min(laneW - 14, Math.max(50, Math.round(laneW * 0.62)))
+        : 24;
+      const capH = Math.max(22, Math.min(32, Math.round(laneW * 0.28)));
+      const capFont = Math.max(11, Math.min(14, Math.round(laneW * 0.125)));
+      const cy = H - Math.round(capH / 2) - 10;
       const pairedLabels = ["← D", "↓ F", "↑ J", "→ K"] as const;
       const shortLabels = ["D", "F", "J", "K"] as const;
       for (let c = 0; c < 4; c++) {
@@ -755,14 +809,14 @@ export function drawChartCanvas({
         ctx.lineWidth = 1;
         ctx.beginPath();
         if (typeof ctx.roundRect === "function") {
-          ctx.roundRect(cx - capW / 2, cy - capH / 2, capW, capH, 5);
+          ctx.roundRect(cx - capW / 2, cy - capH / 2, capW, capH, 6);
         } else {
           ctx.rect(cx - capW / 2, cy - capH / 2, capW, capH);
         }
         ctx.fill();
         ctx.stroke();
 
-        ctx.font = "700 11px ui-monospace, SFMono-Regular, Menlo, monospace";
+        ctx.font = `700 ${capFont}px ui-monospace, SFMono-Regular, Menlo, monospace`;
         ctx.textAlign = "center";
         ctx.textBaseline = "middle";
         ctx.fillStyle = pressed ? "#F8FAFC" : "#E2E8F0";
@@ -786,9 +840,24 @@ export function drawChartCanvas({
       nowMs,
     );
     if (watchAnim) {
-      drawWatchAutoHud(ctx, watchAnim, W, H, startX, laneW, receptorY);
+      drawWatchAutoHud(
+        ctx,
+        watchAnim,
+        W,
+        H,
+        startX,
+        laneW,
+        arrowSize,
+        receptorY,
+        uiScale,
+      );
     }
   }
+}
+
+export function computeNoteCullMargin(arrowSize: number): number {
+  const safeSize = Number.isFinite(arrowSize) && arrowSize > 0 ? arrowSize : 36;
+  return Math.max(28, Math.ceil(safeSize * 0.62 + 8));
 }
 
 function drawWatchModeNotes(
@@ -805,6 +874,8 @@ function drawWatchModeNotes(
   H: number,
   nowMs: number,
 ): void {
+  const cullMargin = computeNoteCullMargin(arrowSize);
+
   for (const n of notes) {
     if ((n.kind === "hold" || n.kind === "roll") && n.endBeat !== undefined) {
       if (n.endTimeSec !== undefined && timeSec > n.endTimeSec && timeSec > 0.01) {
@@ -812,7 +883,7 @@ function drawWatchModeNotes(
       }
       const y1 = receptorY + (n.beat - beatPos) * pxPerBeat;
       const y2 = receptorY + (n.endBeat - beatPos) * pxPerBeat;
-      if (y2 >= receptorY && y1 <= H + 20) {
+      if (y2 >= receptorY && y1 <= H + cullMargin) {
         const cx = startX + (n.col + 0.5) * laneW;
         const active = timeSec > 0.01 && timeSec >= n.timeSec;
         const topY = active ? Math.max(receptorY, y1) : Math.max(0, y1);
@@ -833,7 +904,7 @@ function drawWatchModeNotes(
   for (const n of notes) {
     const y = receptorY + (n.beat - beatPos) * pxPerBeat;
     if (n.kind === "mine") {
-      if (y < -20 || y > H + 28) continue;
+      if (y < -cullMargin || y > H + cullMargin) continue;
       const cx = startX + (n.col + 0.5) * laneW;
       const passFrac =
         y < receptorY ? Math.min(1, (receptorY - y) / (receptorY * 0.88)) : 0;
@@ -844,7 +915,7 @@ function drawWatchModeNotes(
     }
     // Once hit at the receptor during playback, arrow dissolves cleanly into the expanding arrow flash
     if (timeSec > 0.01 && timeSec >= n.timeSec) continue;
-    if (y < -20 || y > H + 28) continue;
+    if (y < -cullMargin || y > H + cullMargin) continue;
     const cx = startX + (n.col + 0.5) * laneW;
     const passFrac =
       y < receptorY ? Math.min(1, (receptorY - y) / (receptorY * 0.88)) : 0;
@@ -862,7 +933,7 @@ function drawWatchModeNotes(
     );
   }
 
-  drawTopHorizonFade(ctx, startX, laneW);
+  drawTopHorizonFade(ctx, startX, laneW, receptorY);
   drawBottomHorizonFade(ctx, startX, laneW, H);
 }
 
@@ -873,7 +944,9 @@ function drawWatchAutoHud(
   H: number,
   startX: number,
   laneW: number,
+  arrowSize: number,
   receptorY: number,
+  uiScale: number,
 ): void {
   // Hold OK lane badges
   for (let c = 0; c < 4; c++) {
@@ -882,10 +955,10 @@ function drawWatchAutoHud(
     const cx = startX + (c + 0.5) * laneW;
     ctx.save();
     ctx.globalAlpha = age > 0.32 ? Math.max(0, 1 - (age - 0.32) / 0.16) : 1;
-    ctx.font = "800 11px monospace";
+    ctx.font = `800 ${Math.round(11 * uiScale)}px monospace`;
     ctx.textAlign = "center";
     ctx.fillStyle = "#10B981";
-    ctx.fillText("OK", cx, receptorY + 36);
+    ctx.fillText("OK", cx, receptorY + Math.round(arrowSize * 0.62 + 12));
     ctx.restore();
   }
 
@@ -896,11 +969,11 @@ function drawWatchAutoHud(
     const popScale = ageMs < 85 ? 1.16 - (ageMs / 85) * 0.16 : 1.0;
 
     ctx.save();
-    const minJudgeY = receptorY + 52;
-    const maxJudgeY = Math.max(minJudgeY, H - 50);
+    const minJudgeY = receptorY + Math.round(arrowSize * 0.8 + 26);
+    const maxJudgeY = Math.max(minJudgeY, H - Math.round(52 * uiScale));
     const watchJudgeY = Math.min(
       maxJudgeY,
-      Math.max(minJudgeY, Math.min(H * 0.5, receptorY + 170)),
+      Math.max(minJudgeY, Math.min(H * 0.46, receptorY + Math.round(170 * uiScale))),
     );
     ctx.translate(W / 2, watchJudgeY);
     ctx.scale(popScale, popScale);
@@ -908,22 +981,24 @@ function drawWatchAutoHud(
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
 
-    ctx.font = "900 18px system-ui, -apple-system, sans-serif";
-    ctx.lineWidth = 4;
+    ctx.font = `900 ${Math.round(18 * uiScale)}px system-ui, -apple-system, sans-serif`;
+    ctx.lineWidth = Math.round(4 * uiScale);
     ctx.strokeStyle = "rgba(7, 10, 16, 0.85)";
     ctx.strokeText("MARVELOUS", 0, 0);
     ctx.fillStyle = "#38BDF8";
     ctx.fillText("MARVELOUS", 0, 0);
 
-    ctx.font = "800 22px monospace";
-    ctx.strokeText(String(anim.combo), 0, 26);
+    const comboY = Math.round(26 * uiScale);
+    ctx.font = `800 ${Math.round(22 * uiScale)}px monospace`;
+    ctx.strokeText(String(anim.combo), 0, comboY);
     ctx.fillStyle = "#F8FAFC";
-    ctx.fillText(String(anim.combo), 0, 26);
+    ctx.fillText(String(anim.combo), 0, comboY);
 
-    if (watchJudgeY + 46 <= H) {
-      ctx.font = "700 9px monospace";
+    const labelY = Math.round(41 * uiScale);
+    if (watchJudgeY + labelY + 6 <= H) {
+      ctx.font = `700 ${Math.round(9 * uiScale)}px monospace`;
       ctx.fillStyle = "#94A3B8";
-      ctx.fillText("COMBO", 0, 41);
+      ctx.fillText("COMBO", 0, labelY);
     }
     ctx.restore();
   }
@@ -943,6 +1018,8 @@ function drawPlayModeNotes(
   H: number,
   nowMs: number,
 ): void {
+  const cullMargin = computeNoteCullMargin(arrowSize);
+
   // Hold / roll bodies first
   for (const entry of entries) {
     if (entry.status === "skipped") continue;
@@ -951,7 +1028,7 @@ function drawPlayModeNotes(
       if (entry.holdStatus === "ok") continue;
       const y1 = receptorY + (n.beat - beatPos) * pxPerBeat;
       const y2 = receptorY + (n.endBeat - beatPos) * pxPerBeat;
-      if (y2 < -16 || y1 > H + 20) continue;
+      if (y2 < -cullMargin || y1 > H + cullMargin) continue;
 
       const cx = startX + (n.col + 0.5) * laneW;
       const topY = entry.holdStatus === "active" ? Math.max(receptorY, y1) : Math.max(0, y1);
@@ -967,7 +1044,7 @@ function drawPlayModeNotes(
   for (const n of notes) {
     if (n.kind !== "mine") continue;
     const y = receptorY + (n.beat - beatPos) * pxPerBeat;
-    if (y < -20 || y > H + 28) continue;
+    if (y < -cullMargin || y > H + cullMargin) continue;
     const cx = startX + (n.col + 0.5) * laneW;
     const passFrac =
       y < receptorY ? Math.min(1, (receptorY - y) / (receptorY * 0.88)) : 0;
@@ -981,7 +1058,7 @@ function drawPlayModeNotes(
     if (entry.status === "hit" || entry.status === "skipped") continue;
     const n = entry.note;
     const y = receptorY + (n.beat - beatPos) * pxPerBeat;
-    if (y < -20 || y > H + 28) continue;
+    if (y < -cullMargin || y > H + cullMargin) continue;
 
     const cx = startX + (n.col + 0.5) * laneW;
     const passFrac =
@@ -1002,7 +1079,7 @@ function drawPlayModeNotes(
   }
 
   // Soft top/bottom horizon vignettes over the 4 lanes so arrows enter and exit cleanly
-  drawTopHorizonFade(ctx, startX, laneW);
+  drawTopHorizonFade(ctx, startX, laneW, receptorY);
   drawBottomHorizonFade(ctx, startX, laneW, H);
 }
 
@@ -1013,10 +1090,12 @@ function drawPlayHud(
   H: number,
   startX: number,
   laneW: number,
+  arrowSize: number,
   receptorY: number,
   nowMs: number,
   isDesktop: boolean,
   fullStage: boolean,
+  uiScale: number,
 ): void {
   // Hold OK / NG micro-badges per lane
   for (let c = 0; c < 4; c++) {
@@ -1027,10 +1106,14 @@ function drawPlayHud(
     const cx = startX + (c + 0.5) * laneW;
     ctx.save();
     ctx.globalAlpha = age > 320 ? Math.max(0, 1 - (age - 320) / 160) : 1;
-    ctx.font = "800 11px monospace";
+    ctx.font = `800 ${Math.round(11 * uiScale)}px monospace`;
     ctx.textAlign = "center";
     ctx.fillStyle = fb.result === "ok" ? "#10B981" : "#FF3B5C";
-    ctx.fillText(fb.result === "ok" ? "OK" : "NG", cx, receptorY + 36);
+    ctx.fillText(
+      fb.result === "ok" ? "OK" : "NG",
+      cx,
+      receptorY + Math.round(arrowSize * 0.62 + 12),
+    );
     ctx.restore();
   }
 
@@ -1048,11 +1131,11 @@ function drawPlayHud(
       const popScale = age < 85 ? 1.18 - (age / 85) * 0.18 : 1.0;
 
       ctx.save();
-      const minJudgeY = receptorY + 52;
-      const maxJudgeY = Math.max(minJudgeY, H - 50);
+      const minJudgeY = receptorY + Math.round(arrowSize * 0.8 + 26);
+      const maxJudgeY = Math.max(minJudgeY, H - Math.round(52 * uiScale));
       const playJudgeY = Math.min(
         maxJudgeY,
-        Math.max(minJudgeY, Math.min(H * 0.46, receptorY + 168)),
+        Math.max(minJudgeY, Math.min(H * 0.44, receptorY + Math.round(168 * uiScale))),
       );
       ctx.translate(W / 2, playJudgeY);
       ctx.scale(popScale, popScale);
@@ -1061,8 +1144,8 @@ function drawPlayHud(
       ctx.textBaseline = "middle";
 
       // Subtle dark backing halo for contrast over dense streams
-      ctx.font = "900 18px system-ui, -apple-system, sans-serif";
-      ctx.lineWidth = 4;
+      ctx.font = `900 ${Math.round(18 * uiScale)}px system-ui, -apple-system, sans-serif`;
+      ctx.lineWidth = Math.round(4 * uiScale);
       ctx.strokeStyle = "rgba(7, 10, 16, 0.85)";
       ctx.strokeText(meta.label, 0, 0);
       ctx.fillStyle = meta.color;
@@ -1085,22 +1168,23 @@ function drawPlayHud(
             : "#F8FAFC";
 
         ctx.save();
-        ctx.translate(0, 26);
+        ctx.translate(0, Math.round(26 * uiScale));
         ctx.scale(flareScale, flareScale);
-        ctx.font = "800 22px monospace";
+        ctx.font = `800 ${Math.round(22 * uiScale)}px monospace`;
         ctx.strokeText(String(gameState.combo), 0, 0);
         ctx.fillStyle = comboColor;
         ctx.fillText(String(gameState.combo), 0, 0);
         ctx.restore();
 
-        if (playJudgeY + 46 <= H) {
-          ctx.font = "700 9px monospace";
+        const labelY = Math.round(41 * uiScale);
+        if (playJudgeY + labelY + 6 <= H) {
+          ctx.font = `700 ${Math.round(9 * uiScale)}px monospace`;
           ctx.fillStyle = milestoneActive
             ? "#FDE047"
             : activeFc
               ? "#7DD3FC"
               : "#94A3B8";
-          ctx.fillText("COMBO", 0, 41);
+          ctx.fillText("COMBO", 0, labelY);
         }
       }
       ctx.restore();

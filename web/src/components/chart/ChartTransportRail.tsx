@@ -34,6 +34,8 @@ export function ChartTransportRail({
   onVolumeChange,
   onDownloadZip,
 }: ChartTransportRailProps) {
+  const maxSec = Math.max(1, Math.round(totalSec));
+  const clampedNow = Math.min(maxSec, Math.max(0, Math.round(currentTime)));
   const progressPct =
     totalSec > 0
       ? Math.min(100, Math.max(0, (currentTime / totalSec) * 100))
@@ -96,20 +98,37 @@ export function ChartTransportRail({
           <span className="w-7 sm:w-8 text-right text-[11px] sc-mono tabular-nums text-[#CBD5E1] shrink-0">
             {formatSec(currentTime)}
           </span>
-          <input
-            type="range"
-            min={0}
-            max={Math.max(1, totalSec)}
-            step={0.05}
-            value={Math.min(currentTime, Math.max(1, totalSec))}
-            onChange={onSeek}
-            onPointerUp={(e) => e.currentTarget.blur()}
-            aria-label="Song playback position"
-            style={{
-              background: `linear-gradient(to right, #38BDF8 0%, #38BDF8 ${progressPct}%, rgba(255,255,255,0.14) ${progressPct}%, rgba(255,255,255,0.14) 100%)`,
-            }}
-            className="flex-1 w-full min-w-0 h-1.5 rounded-lg cursor-pointer"
-          />
+          {mode === "play" ? (
+            <div
+              role="progressbar"
+              aria-label="Song progress"
+              aria-valuemin={0}
+              aria-valuemax={maxSec}
+              aria-valuenow={clampedNow}
+              aria-valuetext={`${formatSec(currentTime)} of ${formatSec(totalSec)}`}
+              className="flex-1 w-full min-w-0 h-1.5 rounded-full bg-white/[0.14] overflow-hidden"
+            >
+              <div
+                style={{ width: `${progressPct}%` }}
+                className="h-full rounded-full bg-[#38BDF8]"
+              />
+            </div>
+          ) : (
+            <input
+              type="range"
+              min={0}
+              max={Math.max(1, totalSec)}
+              step={0.05}
+              value={Math.min(currentTime, Math.max(1, totalSec))}
+              onChange={onSeek}
+              onPointerUp={(e) => e.currentTarget.blur()}
+              aria-label="Song playback position"
+              style={{
+                background: `linear-gradient(to right, #38BDF8 0%, #38BDF8 ${progressPct}%, rgba(255,255,255,0.14) ${progressPct}%, rgba(255,255,255,0.14) 100%)`,
+              }}
+              className="flex-1 w-full min-w-0 h-1.5 rounded-lg cursor-pointer"
+            />
+          )}
           <span className="w-7 sm:w-8 text-left text-[11px] sc-mono tabular-nums text-[#94A3B8] shrink-0">
             {formatSec(totalSec)}
           </span>
@@ -129,8 +148,8 @@ export function ChartTransportRail({
             }}
             aria-label={isMuted ? "Unmute audio" : "Mute audio"}
             aria-pressed={isMuted}
-            aria-keyshortcuts="m"
-            title={isMuted ? "Unmute audio (M)" : "Mute audio (M)"}
+            aria-keyshortcuts="Shift+M"
+            title={isMuted ? "Unmute audio (Shift+M)" : "Mute audio (Shift+M)"}
             className={
               isMuted
                 ? "w-8 h-8 rounded-lg border border-[#38BDF8]/50 bg-[#38BDF8]/12 text-[#7DD3FC] hover:text-[#F8FAFC] shrink-0 inline-flex items-center justify-center transition cursor-pointer"
@@ -216,6 +235,7 @@ export function ChartTransportRail({
           if (e.detail > 0) e.currentTarget.blur();
           onDownloadZip();
         }}
+        title="Export this song & chart folder (.zip) for StepMania"
         className={
           hideDesktopExport
             ? "sm:hidden w-full py-2 rounded-lg sc-card-elev border-[#334155] text-[#F8FAFC] hover:border-[#38BDF8] text-xs font-semibold transition cursor-pointer disabled:opacity-60 inline-flex items-center justify-center gap-1.5 whitespace-nowrap"
@@ -237,7 +257,7 @@ export function ChartTransportRail({
           <polyline points="7 10 12 15 17 10" />
           <line x1="12" y1="15" x2="12" y2="3" />
         </svg>
-        <span>{downloading ? "Packaging…" : "Download for StepMania"}</span>
+        <span>{downloading ? "Exporting…" : "Export Chart"}</span>
       </button>
     </div>
   );
