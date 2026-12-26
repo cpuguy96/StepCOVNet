@@ -2,6 +2,7 @@ import {
   type ChangeEvent,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -23,6 +24,7 @@ import {
   needsAudioReload,
   resolveTransportShortcut,
   SPEED_STEP,
+  stepTrackIndex,
   type ChartPreviewerProps,
   type StudioPlayMode,
 } from "./chartConstants";
@@ -65,6 +67,9 @@ import {
 
 export type { ChartPreviewerProps, StudioPlayMode };
 
+const useIsomorphicLayoutEffect =
+  typeof window !== "undefined" ? useLayoutEffect : useEffect;
+
 export default function ChartPreviewer({
   title,
   smText,
@@ -77,7 +82,7 @@ export default function ChartPreviewer({
   backgroundData = null,
   jacketData = null,
   jacketFilename,
-  defaultDifficulty = "Challenge",
+  defaultDifficulty = "Medium",
   onDifficultyChange,
   playMode,
   onPlayModeChange,
@@ -120,6 +125,9 @@ export default function ChartPreviewer({
   const canvasContainerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  const progressFillRef = useRef<HTMLDivElement | null>(null);
+  const seekInputRef = useRef<HTMLInputElement | null>(null);
+  const totalSecRef = useRef<number>(0);
   const padBtnRefs = useRef<
     [
       HTMLButtonElement | null,
@@ -1330,6 +1338,27 @@ export default function ChartPreviewer({
 
       const mediaRunning =
         silentClockRef.current.active || Boolean(audio && !audio.paused);
+
+      // Update song progress indicator directly at native 60/120Hz via GPU-composited scaleX
+      // (zero CSS width transition lurching, zero React re-renders, instant snap on Restart/Seek).
+      const totalDur = totalSecRef.current;
+      const safeT = Number.isFinite(tSec) ? tSec : 0;
+      const progressFrac = audio?.ended
+        ? 1
+        : totalDur > 0
+          ? Math.min(1, Math.max(0, safeT / totalDur))
+          : 0;
+      if (progressFillRef.current) {
+        progressFillRef.current.style.transform = `scaleX(${progressFrac})`;
+      }
+      if (seekInputRef.current && scrubbingTimeRef.current === null) {
+        seekInputRef.current.value = String(
+          audio?.ended
+            ? Math.max(1, totalDur)
+            : Math.min(Math.max(0, safeT), Math.max(1, totalDur)),
+        );
+      }
+
       if (
         scrubbingTimeRef.current === null &&
         !preRollRef.current.active &&
@@ -1830,11 +1859,53 @@ export default function ChartPreviewer({
   ]);
 
   const totalSec = duration > 0 ? duration : (activeChart?.durationSec ?? 0);
+  totalSecRef.current = totalSec;
   const isTouchStage = isMobileViewport || isCoarsePointer;
   const mobilePlayStage = isTouchStage && mode === "play";
   const fullStageActive = mobilePlayStage || (desktopFullStage && mode === "play");
   isTouchStageRef.current = isTouchStage;
   fullStageActiveRef.current = fullStageActive;
+
+  const nextHigherChart = useMemo(() => {
+    if (!activeChart) return null;
+    const idx = simfile.charts.findIndex(
+      (c) => c.difficulty === activeChart.difficulty,
+    );
+    if (idx < 0 || idx + 1 >= simfile.charts.length) return null;
+    const next = simfile.charts[idx + 1];
+    return { difficulty: next.difficulty, meter: next.meter };
+  }, [activeChart, simfile.charts]);
+
+  const nextTrackOption = useMemo(() => {
+    if (!tracks || tracks.length <= 1 || !onSelectTrack) return null;
+    const activeIdx = Math.max(
+      0,
+      tracks.findIndex((t) => t.id === activeTrackId),
+    );
+    const nextIdx = stepTrackIndex(activeIdx, 1, tracks.length);
+    return nextIdx >= 0 ? tracks[nextIdx] : null;
+  }, [activeTrackId, onSelectTrack, tracks]);
+
+  useIsomorphicLayoutEffect(() => {
+    const dur = totalSecRef.current;
+    const ended = Boolean(audioRef.current?.ended);
+    const rawT = peekPlaybackTimeSec(performance.now());
+    const safeT = Number.isFinite(rawT) ? rawT : 0;
+    const clamped = ended
+      ? Math.max(1, dur)
+      : Math.min(Math.max(0, safeT), Math.max(1, dur));
+    const frac = ended
+      ? 1
+      : dur > 0
+        ? Math.min(1, Math.max(0, safeT / dur))
+        : 0;
+    if (progressFillRef.current) {
+      progressFillRef.current.style.transform = `scaleX(${frac})`;
+    }
+    if (seekInputRef.current && scrubbingTimeRef.current === null) {
+      seekInputRef.current.value = String(clamped);
+    }
+  }, [fullStageActive, mode, peekPlaybackTimeSec, totalSec]);
 
   useEffect(() => {
     renderFrameRef.current();
@@ -2027,9 +2098,20 @@ export default function ChartPreviewer({
               Number.isFinite(audioRef.current.duration)
                 ? audioRef.current.duration
                 : totalSec;
+            resetSmoothAudioClock(
+              clockRef.current,
+              audioDur,
+              performance.now(),
+              false,
+            );
+            lastUiTimeRef.current = audioDur;
+            setCurrentTime(audioDur);
             finalizeGame(gameStateRef.current, audioDur, performance.now());
             releaseAllInputs();
             renderFrameRef.current();
+            if (progressFillRef.current) {
+              progressFillRef.current.style.transform = "scaleX(1)";
+            }
             const summary = summarizeGame(gameStateRef.current);
             if (summary.judgedCount > 0) {
               setResultsSummary(summary);
@@ -2053,6 +2135,7 @@ export default function ChartPreviewer({
           isMuted={isMuted}
           currentTime={currentTime}
           totalSec={totalSec}
+          progressFillRef={progressFillRef}
           exitLabel={mobilePlayStage ? "Exit Play Along" : "Exit full height"}
           onExit={exitFullStage}
           onSelectDifficulty={handleSelectDifficulty}
@@ -2281,10 +2364,21 @@ export default function ChartPreviewer({
         {resultsSummary && mode === "play" && (
           <ChartResultsOverlay
             title={title}
+            difficulty={activeChart?.difficulty}
+            meter={activeChart?.meter}
+            speed={speed}
             resultsSummary={resultsSummary}
             downloading={downloading}
+            nextDifficulty={nextHigherChart}
+            nextTrackTitle={nextTrackOption?.title ?? null}
             onPlayAgain={() => void startFromBeginning()}
             onDownloadZip={handleDownloadZip}
+            onSelectNextDifficulty={handleSelectDifficulty}
+            onSelectNextTrack={
+              nextTrackOption && onSelectTrack
+                ? () => onSelectTrack(nextTrackOption.id)
+                : undefined
+            }
           />
         )}
       </div>
@@ -2308,6 +2402,8 @@ export default function ChartPreviewer({
           volumeAdjustable={volumeAdjustable}
           currentTime={currentTime}
           totalSec={totalSec}
+          progressFillRef={progressFillRef}
+          seekInputRef={seekInputRef}
           downloading={downloading}
           hideDesktopExport={hideDesktopExport}
           onTogglePlayback={() => void togglePlayback()}

@@ -1,4 +1,4 @@
-import type { ChangeEvent } from "react";
+import type { ChangeEvent, RefObject } from "react";
 import { formatSec, type StudioPlayMode } from "./chartConstants";
 
 export interface ChartTransportRailProps {
@@ -9,6 +9,8 @@ export interface ChartTransportRailProps {
   volumeAdjustable: boolean;
   currentTime: number;
   totalSec: number;
+  progressFillRef?: RefObject<HTMLDivElement | null>;
+  seekInputRef?: RefObject<HTMLInputElement | null>;
   downloading: boolean;
   hideDesktopExport: boolean;
   onTogglePlayback: () => void;
@@ -28,6 +30,8 @@ export function ChartTransportRail({
   volumeAdjustable,
   currentTime,
   totalSec,
+  progressFillRef,
+  seekInputRef,
   downloading,
   hideDesktopExport,
   onTogglePlayback,
@@ -40,10 +44,6 @@ export function ChartTransportRail({
 }: ChartTransportRailProps) {
   const maxSec = Math.max(1, Math.round(totalSec));
   const clampedNow = Math.min(maxSec, Math.max(0, Math.round(currentTime)));
-  const progressPct =
-    totalSec > 0
-      ? Math.min(100, Math.max(0, (currentTime / totalSec) * 100))
-      : 0;
   const displayedVolume = isMuted ? 0 : volume;
   const volumePct = Math.round(displayedVolume * 100);
 
@@ -114,8 +114,8 @@ export function ChartTransportRail({
                 className="w-full h-1.5 rounded-full bg-white/[0.14] overflow-hidden pointer-events-none"
               >
                 <div
-                  style={{ width: `${progressPct}%` }}
-                  className="h-full rounded-full bg-[#38BDF8]"
+                  ref={progressFillRef}
+                  className="w-full h-full rounded-full bg-[#38BDF8] origin-left [transform:scaleX(0)] will-change-transform"
                 />
               </div>
             </div>
@@ -126,16 +126,17 @@ export function ChartTransportRail({
                 className="w-full h-1.5 rounded-full bg-white/[0.14] overflow-hidden pointer-events-none"
               >
                 <div
-                  style={{ width: `${progressPct}%` }}
-                  className="h-full rounded-full bg-[#38BDF8]"
+                  ref={progressFillRef}
+                  className="w-full h-full rounded-full bg-[#38BDF8] origin-left [transform:scaleX(0)] will-change-transform"
                 />
               </div>
               <input
+                ref={seekInputRef}
                 type="range"
                 min={0}
                 max={Math.max(1, totalSec)}
-                step={0.05}
-                value={Math.min(currentTime, Math.max(1, totalSec))}
+                step="any"
+                defaultValue={0}
                 onPointerDown={(e) => {
                   if (e.pointerType === "mouse" && e.button !== 0) return;
                   onSeekStart?.();

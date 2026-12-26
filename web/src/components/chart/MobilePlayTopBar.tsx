@@ -1,3 +1,4 @@
+import type { RefObject } from "react";
 import { ControlsHelpButton } from "./ControlsHelpButton";
 import { DifficultySwitcherMenu } from "./DifficultySwitcherMenu";
 import { TrackSwitcherMenu } from "./TrackSwitcherMenu";
@@ -23,6 +24,7 @@ export interface MobilePlayTopBarProps {
   isMuted: boolean;
   currentTime: number;
   totalSec: number;
+  progressFillRef?: RefObject<HTMLDivElement | null>;
   exitLabel?: string;
   onExit: () => void;
   onSelectDifficulty: (difficulty: DifficultyName) => void;
@@ -52,6 +54,7 @@ export function MobilePlayTopBar({
   isMuted,
   currentTime,
   totalSec,
+  progressFillRef,
   exitLabel = "Exit Play Along",
   onExit,
   onSelectDifficulty,
@@ -63,10 +66,6 @@ export function MobilePlayTopBar({
   const canSwitchTrack = Boolean(tracks && tracks.length > 1 && onSelectTrack);
   const maxSec = Math.max(1, Math.round(totalSec));
   const clampedNow = Math.min(maxSec, Math.max(0, Math.round(currentTime)));
-  const progressPct =
-    totalSec > 0
-      ? Math.min(100, Math.max(0, (currentTime / totalSec) * 100))
-      : 0;
 
   const muteIcon = isMuted ? (
     <svg
@@ -464,7 +463,7 @@ export function MobilePlayTopBar({
         </div>
       </div>
 
-      {/* Row 3: Non-interactive slim song progress indicator (cannot be mis-tapped) */}
+      {/* Row 3: Non-interactive slim song progress indicator (GPU-composited at 60/120Hz, zero CSS transition lurch) */}
       <div
         className="w-full h-[3px] bg-white/[0.08] overflow-hidden pointer-events-none"
         role="progressbar"
@@ -474,8 +473,8 @@ export function MobilePlayTopBar({
         aria-valuenow={clampedNow}
       >
         <div
-          className="h-full bg-[#38BDF8] transition-[width] duration-150"
-          style={{ width: `${progressPct}%` }}
+          ref={progressFillRef}
+          className="w-full h-full bg-[#38BDF8] origin-left [transform:scaleX(0)] will-change-transform"
         />
       </div>
     </div>

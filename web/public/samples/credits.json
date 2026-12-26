@@ -1,5 +1,17 @@
 [
   {
+    "id": "fight-for-future",
+    "title": "Fight for Better Future",
+    "genre": "Rock / Metal",
+    "bpm": 155.0,
+    "durationSec": 48.0,
+    "audioUrl": "/samples/fight-for-future.mp3",
+    "smUrl": "/samples/fight-for-future.sm",
+    "bannerUrl": "/samples/fight-for-future-banner.png",
+    "backgroundUrl": "/samples/fight-for-future-bg.png",
+    "license": "CC0-1.0 (nene via OpenGameArt)"
+  },
+  {
     "id": "cyberpunk-moonlight",
     "title": "Cyberpunk Moonlight",
     "genre": "Synthwave",
@@ -22,17 +34,5 @@
     "bannerUrl": "/samples/aerobics-synthwave-banner.png",
     "backgroundUrl": "/samples/aerobics-synthwave-bg.png",
     "license": "CC0-1.0 (Pro Sensory / Alex McCulloch via OpenGameArt)"
-  },
-  {
-    "id": "fight-for-future",
-    "title": "Fight for Better Future",
-    "genre": "Rock / Metal",
-    "bpm": 155.0,
-    "durationSec": 48.0,
-    "audioUrl": "/samples/fight-for-future.mp3",
-    "smUrl": "/samples/fight-for-future.sm",
-    "bannerUrl": "/samples/fight-for-future-banner.png",
-    "backgroundUrl": "/samples/fight-for-future-bg.png",
-    "license": "CC0-1.0 (nene via OpenGameArt)"
   }
 ]
