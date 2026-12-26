@@ -70,6 +70,36 @@ class PortableTemplatesTest(unittest.TestCase):
             'copy /Y "%BUNDLE_ROOT_NORM%\\bin\\uv.exe" "%APP_ROOT_NORM%\\bin\\uv.exe"',
             launcher.content,
         )
+        # MSIX WindowsApps blocks CreateProcess on bundled bin\uv.exe and StepCOVNet.exe:
+        # batch setup must sync to %APP_ROOT_NORM% first, resolve %APP_ROOT_NORM%\bin\uv.exe
+        # before %BUNDLE_ROOT_NORM%, use synced requirements/wheel, and skip WindowsApps exe launch.
+        sync_pos = launcher.content.index(
+            'copy /Y "%BUNDLE_ROOT_NORM%\\bin\\uv.exe" "%APP_ROOT_NORM%\\bin\\uv.exe"'
+        )
+        local_uv_pos = launcher.content.index(
+            'set "UV_BIN=%APP_ROOT_NORM%\\bin\\uv.exe"'
+        )
+        bundle_uv_pos = launcher.content.index(
+            'set "UV_BIN=%BUNDLE_ROOT_NORM%\\bin\\uv.exe"'
+        )
+        self.assertLess(sync_pos, local_uv_pos)
+        self.assertLess(local_uv_pos, bundle_uv_pos)
+        self.assertIn(
+            'if /I not "%BUNDLE_ROOT_NORM%"=="%APP_ROOT_NORM%" goto uv_check_path',
+            launcher.content,
+        )
+        self.assertIn(
+            'set "REQ_PATH=%APP_ROOT_NORM%\\app\\requirements-desktop.txt"',
+            launcher.content,
+        )
+        self.assertIn(
+            'set "WHEEL_PATH=%APP_ROOT_NORM%\\app\\stepcovnet-2.1.0-py3-none-any.whl"',
+            launcher.content,
+        )
+        self.assertIn(
+            'if /I not "%BUNDLE_ROOT_NORM%"=="%APP_ROOT_NORM%" goto launch_gui_ps',
+            launcher.content,
+        )
         self.assertIn("CreateNoWindow=$true", launcher.content)
         self.assertIn(".venv\\Scripts\\python.exe", launcher.content)
         self.assertNotIn("stepcovnet-desktop-gui.exe", launcher.content)
@@ -105,6 +135,27 @@ class PortableTemplatesTest(unittest.TestCase):
         self.assertIn("$env:STEPCOVNET_BUNDLE_ROOT", ps1.content)
         self.assertIn("function Sync-BundleMetadata()", ps1.content)
         self.assertIn("$env:STEPCOVNET_BUNDLE_ROOT = $BundleNorm", ps1.content)
+        # MSIX safety: Resolve-UvBinary must prefer synced $RootNorm\bin\uv.exe and
+        # never execute $BundleNorm\bin\uv.exe or $BundleNorm\StepCOVNet.exe in WindowsApps.
+        resolve_fn = ps1.content.split("function Resolve-UvBinary()", 1)[1].split(
+            "function Quote-Arg", 1
+        )[0]
+        self.assertLess(
+            resolve_fn.index('$localUv = "$RootNorm\\bin\\uv.exe"'),
+            resolve_fn.index('$bundleUv = "$BundleNorm\\bin\\uv.exe"'),
+        )
+        self.assertIn("if ($BundleNorm -ieq $RootNorm)", resolve_fn)
+        self.assertIn(
+            '$script:ReqPath = "$RootNorm\\app\\requirements-desktop.txt"', ps1.content
+        )
+        self.assertIn(
+            '$script:WheelPath = "$RootNorm\\app\\stepcovnet-2.1.0-py3-none-any.whl"',
+            ps1.content,
+        )
+        self.assertIn(
+            'elseif (($BundleNorm -ieq $RootNorm) -and (Test-Path -LiteralPath "$BundleNorm\\StepCOVNet.exe"))',
+            ps1.content,
+        )
         self.assertIn("Sysnative\\nvml.dll", ps1.content)
         self.assertIn("Sysnative\\nvidia-smi.exe", ps1.content)
         self.assertIn("$script:IsClosing", ps1.content)

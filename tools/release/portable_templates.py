@@ -402,16 +402,28 @@ function Sync-BundleMetadata() {{
     $bundleUv = "$BundleNorm\\bin\\uv.exe"
     if (Test-Path -LiteralPath $bundleUv) {{
         $dstBin = "$RootNorm\\bin"
+        $dstUv = "$dstBin\\uv.exe"
         New-Item -ItemType Directory -Force -Path $dstBin | Out-Null
-        Copy-Item -LiteralPath $bundleUv -Destination "$dstBin\\uv.exe" -Force
+        $needCopy = -not (Test-Path -LiteralPath $dstUv)
+        if (-not $needCopy) {{
+            $srcHash = (Get-FileHash -LiteralPath $bundleUv -Algorithm SHA256).Hash
+            $dstHash = (Get-FileHash -LiteralPath $dstUv -Algorithm SHA256).Hash
+            $needCopy = ($srcHash -ne $dstHash)
+        }}
+        if ($needCopy) {{
+            Copy-Item -LiteralPath $bundleUv -Destination $dstUv -Force
+        }}
+        try {{ (Get-Item -LiteralPath $dstUv).IsReadOnly = $false }} catch {{}}
     }}
 }}
 
 function Resolve-UvBinary() {{
-    $bundleUv = "$BundleNorm\\bin\\uv.exe"
-    if (Test-Path -LiteralPath $bundleUv) {{ return $bundleUv }}
     $localUv = "$RootNorm\\bin\\uv.exe"
     if (Test-Path -LiteralPath $localUv) {{ return $localUv }}
+    if ($BundleNorm -ieq $RootNorm) {{
+        $bundleUv = "$BundleNorm\\bin\\uv.exe"
+        if (Test-Path -LiteralPath $bundleUv) {{ return $bundleUv }}
+    }}
     $cmd = Get-Command uv.exe -ErrorAction SilentlyContinue
     if ($cmd -and (Test-Path -LiteralPath $cmd.Source)) {{ return $cmd.Source }}
 
@@ -471,12 +483,14 @@ function Launch-DesktopApp() {{
     if (Test-Path -LiteralPath $script:VenvPy) {{
         $psi.FileName = $script:VenvPy
         $psi.Arguments = "-m stepcovnet.desktop.launch --app-root `"$AppRootDot`""
-    }} elseif (Test-Path -LiteralPath "$BundleNorm\\StepCOVNet.exe") {{
+    }} elseif (($BundleNorm -ieq $RootNorm) -and (Test-Path -LiteralPath "$BundleNorm\\StepCOVNet.exe")) {{
         $psi.FileName = "$BundleNorm\\StepCOVNet.exe"
         $psi.Arguments = ""
-    }} else {{
+    }} elseif (Test-Path -LiteralPath "$RootNorm\\StepCOVNet.exe") {{
         $psi.FileName = "$RootNorm\\StepCOVNet.exe"
         $psi.Arguments = ""
+    }} else {{
+        throw "Desktop Python runtime not found at $($script:VenvPy)"
     }}
     [void][System.Diagnostics.Process]::Start($psi)
 }}
@@ -576,6 +590,12 @@ function Begin-Setup([string]$backend) {{
         New-Item -ItemType Directory -Force -Path "$RootNorm\\cache" | Out-Null
         New-Item -ItemType Directory -Force -Path "$RootNorm\\models" | Out-Null
         Sync-BundleMetadata
+        if (Test-Path -LiteralPath "$RootNorm\\app\\requirements-desktop.txt") {{
+            $script:ReqPath = "$RootNorm\\app\\requirements-desktop.txt"
+        }}
+        if (Test-Path -LiteralPath "$RootNorm\\app\\{wheel}") {{
+            $script:WheelPath = "$RootNorm\\app\\{wheel}"
+        }}
         $script:UvBin = Resolve-UvBinary
     }} catch {{
         Show-Failure $_.Exception.Message
@@ -814,40 +834,6 @@ shift
 goto parse_args
 
 :args_done
-set "UV_BIN=%BUNDLE_ROOT_NORM%\\bin\\uv.exe"
-if exist "%UV_BIN%" goto uv_ready
-set "UV_BIN=%APP_ROOT_NORM%\\bin\\uv.exe"
-if exist "%UV_BIN%" goto uv_ready
-for /f "delims=" %%I in ('where uv.exe 2^>nul') do (
-    if not exist "%UV_BIN%" set "UV_BIN=%%I"
-)
-if exist "%UV_BIN%" goto uv_ready
-
-echo [StepCOVNet] Bundled uv.exe not found. Downloading uv {uv_ver}...
-if not exist "%APP_ROOT_NORM%\\bin" mkdir "%APP_ROOT_NORM%\\bin"
-powershell -NoProfile -ExecutionPolicy Bypass -Command ^
-  "$ErrorActionPreference='Stop'; $ProgressPreference='SilentlyContinue'; " ^
-  "[Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12; " ^
-  "$binDir=Join-Path $env:APP_ROOT_NORM 'bin'; " ^
-  "$zip=Join-Path ([System.IO.Path]::GetTempPath()) ('stepcovnet-uv-' + [guid]::NewGuid().ToString('N') + '.zip'); " ^
-  "try {{ " ^
-  "Invoke-WebRequest -Uri 'https://github.com/astral-sh/uv/releases/download/{uv_ver}/uv-x86_64-pc-windows-msvc.zip' -OutFile $zip; " ^
-  "{ps_hash_check}" ^
-  "Expand-Archive -Path $zip -DestinationPath $binDir -Force " ^
-  "}} finally {{ Remove-Item -Path $zip -Force -ErrorAction SilentlyContinue }}"
-if errorlevel 1 (
-    echo [StepCOVNet] Failed to download uv. Check your internet connection and retry.
-    pause
-    exit /b 1
-)
-set "UV_BIN=%APP_ROOT_NORM%\\bin\\uv.exe"
-if not exist "%UV_BIN%" (
-    echo [StepCOVNet] uv.exe was not found after extraction.
-    pause
-    exit /b 1
-)
-
-:uv_ready
 set "STAMP_FILE=%APP_ROOT_NORM%\\.venv\\.stepcovnet-stamp"
 set "VENV_PY=%APP_ROOT_NORM%\\.venv\\Scripts\\python.exe"
 set "VENV_PYW=%APP_ROOT_NORM%\\.venv\\Scripts\\pythonw.exe"
@@ -896,14 +882,55 @@ goto run_uv_setup
 echo [StepCOVNet] Using explicit PyTorch backend: %TORCH_BACKEND%
 
 :run_uv_setup
-if /I not "%BUNDLE_ROOT_NORM%"=="%APP_ROOT_NORM%" (
-    if exist "%BUNDLE_ROOT_NORM%\\app" xcopy "%BUNDLE_ROOT_NORM%\\app" "%APP_ROOT_NORM%\\app\\" /E /I /Y /Q >nul
-    if exist "%BUNDLE_ROOT_NORM%\\resources" xcopy "%BUNDLE_ROOT_NORM%\\resources" "%APP_ROOT_NORM%\\resources\\" /E /I /Y /Q >nul
-    if exist "%BUNDLE_ROOT_NORM%\\bin\\uv.exe" (
-        if not exist "%APP_ROOT_NORM%\\bin" mkdir "%APP_ROOT_NORM%\\bin"
-        copy /Y "%BUNDLE_ROOT_NORM%\\bin\\uv.exe" "%APP_ROOT_NORM%\\bin\\uv.exe" >nul
-    )
+if /I "%BUNDLE_ROOT_NORM%"=="%APP_ROOT_NORM%" goto resolve_uv
+if exist "%BUNDLE_ROOT_NORM%\\app" xcopy "%BUNDLE_ROOT_NORM%\\app" "%APP_ROOT_NORM%\\app\\" /E /I /Y /Q >nul
+if exist "%BUNDLE_ROOT_NORM%\\resources" xcopy "%BUNDLE_ROOT_NORM%\\resources" "%APP_ROOT_NORM%\\resources\\" /E /I /Y /Q >nul
+if not exist "%BUNDLE_ROOT_NORM%\\bin\\uv.exe" goto resolve_uv
+if not exist "%APP_ROOT_NORM%\\bin" mkdir "%APP_ROOT_NORM%\\bin"
+copy /Y "%BUNDLE_ROOT_NORM%\\bin\\uv.exe" "%APP_ROOT_NORM%\\bin\\uv.exe" >nul
+
+:resolve_uv
+set "UV_BIN=%APP_ROOT_NORM%\\bin\\uv.exe"
+if exist "%UV_BIN%" goto uv_ready
+if /I not "%BUNDLE_ROOT_NORM%"=="%APP_ROOT_NORM%" goto uv_check_path
+set "UV_BIN=%BUNDLE_ROOT_NORM%\\bin\\uv.exe"
+if exist "%UV_BIN%" goto uv_ready
+:uv_check_path
+for /f "delims=" %%I in ('where uv.exe 2^>nul') do (
+    if not exist "%UV_BIN%" set "UV_BIN=%%I"
 )
+if exist "%UV_BIN%" goto uv_ready
+
+echo [StepCOVNet] Bundled uv.exe not found. Downloading uv {uv_ver}...
+if not exist "%APP_ROOT_NORM%\\bin" mkdir "%APP_ROOT_NORM%\\bin"
+powershell -NoProfile -ExecutionPolicy Bypass -Command ^
+  "$ErrorActionPreference='Stop'; $ProgressPreference='SilentlyContinue'; " ^
+  "[Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12; " ^
+  "$binDir=Join-Path $env:APP_ROOT_NORM 'bin'; " ^
+  "$zip=Join-Path ([System.IO.Path]::GetTempPath()) ('stepcovnet-uv-' + [guid]::NewGuid().ToString('N') + '.zip'); " ^
+  "try {{ " ^
+  "Invoke-WebRequest -Uri 'https://github.com/astral-sh/uv/releases/download/{uv_ver}/uv-x86_64-pc-windows-msvc.zip' -OutFile $zip; " ^
+  "{ps_hash_check}" ^
+  "Expand-Archive -Path $zip -DestinationPath $binDir -Force " ^
+  "}} finally {{ Remove-Item -Path $zip -Force -ErrorAction SilentlyContinue }}"
+if errorlevel 1 (
+    echo [StepCOVNet] Failed to download uv. Check your internet connection and retry.
+    pause
+    exit /b 1
+)
+set "UV_BIN=%APP_ROOT_NORM%\\bin\\uv.exe"
+if not exist "%UV_BIN%" (
+    echo [StepCOVNet] uv.exe was not found after extraction.
+    pause
+    exit /b 1
+)
+
+:uv_ready
+set "REQ_PATH=%APP_ROOT_NORM%\\app\\requirements-desktop.txt"
+if not exist "%REQ_PATH%" set "REQ_PATH=%BUNDLE_ROOT_NORM%\\app\\requirements-desktop.txt"
+set "WHEEL_PATH=%APP_ROOT_NORM%\\app\\{wheel}"
+if not exist "%WHEEL_PATH%" set "WHEEL_PATH=%BUNDLE_ROOT_NORM%\\app\\{wheel}"
+
 echo [1/4] Installing isolated Python {py_ver}...
 "%UV_BIN%" python install {py_ver}
 if errorlevel 1 goto setup_error
@@ -913,11 +940,11 @@ echo [2/4] Creating local virtual environment (.venv)...
 if errorlevel 1 goto setup_error
 
 echo [3/4] Installing PyTorch (%TORCH_BACKEND%) and desktop inference packages...
-"%UV_BIN%" pip install --python "%VENV_PY%" --torch-backend "%TORCH_BACKEND%" -r "%BUNDLE_ROOT_NORM%\\app\\requirements-desktop.txt"
+"%UV_BIN%" pip install --python "%VENV_PY%" --torch-backend "%TORCH_BACKEND%" -r "%REQ_PATH%"
 if errorlevel 1 goto setup_error
 
 echo [4/4] Installing StepCOVNet package...
-"%UV_BIN%" pip install --python "%VENV_PY%" --no-deps --force-reinstall "%BUNDLE_ROOT_NORM%\\app\\{wheel}"
+"%UV_BIN%" pip install --python "%VENV_PY%" --no-deps --force-reinstall "%WHEEL_PATH%"
 if errorlevel 1 goto setup_error
 
 > "%STAMP_FILE%" echo %EXPECTED_STAMP%
@@ -932,6 +959,7 @@ if not "%RC%"=="0" pause
 exit /b %RC%
 
 :launch_gui
+if /I not "%BUNDLE_ROOT_NORM%"=="%APP_ROOT_NORM%" goto launch_gui_ps
 if exist "%BUNDLE_ROOT_NORM%\\StepCOVNet.exe" (
     start "" "%BUNDLE_ROOT_NORM%\\StepCOVNet.exe" %EXTRA_ARGS%
     exit /b 0
@@ -940,6 +968,8 @@ if exist "%APP_ROOT_NORM%\\StepCOVNet.exe" (
     start "" "%APP_ROOT_NORM%\\StepCOVNet.exe" %EXTRA_ARGS%
     exit /b 0
 )
+
+:launch_gui_ps
 
 powershell -NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -Command ^
   "$root=$env:APP_ROOT_NORM; $extra=$env:EXTRA_ARGS; " ^
