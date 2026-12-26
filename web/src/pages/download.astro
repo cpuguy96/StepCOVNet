@@ -91,6 +91,23 @@ const msStorePageUrl = msStoreId
             </svg>
             <span id="desktop-primary-label">Download for Windows</span>
           </a>
+          {msStorePageUrl && (
+            <a
+              id="desktop-ms-store-btn"
+              href={msStorePageUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              class="px-4 py-2.5 rounded-xl bg-[#0B101B] border border-white/[0.16] hover:bg-white/[0.08] hover:border-[#38BDF8]/55 transition flex items-center justify-center gap-2.5 w-full"
+            >
+              <svg width="16" height="16" viewBox="0 0 21 21" aria-hidden="true" class="shrink-0">
+                <rect x="1" y="1" width="9" height="9" rx="1" fill="#F25022" />
+                <rect x="11" y="1" width="9" height="9" rx="1" fill="#7FBA00" />
+                <rect x="1" y="11" width="9" height="9" rx="1" fill="#00A4EF" />
+                <rect x="11" y="11" width="9" height="9" rx="1" fill="#FFB900" />
+              </svg>
+              <span class="text-[13px] font-semibold text-[#F8FAFC]">Get it from Microsoft Store</span>
+            </a>
+          )}
           <div id="desktop-alt-grid" class="grid grid-cols-2 gap-2 w-full">
             <a
               id="desktop-alt-0"
@@ -117,24 +134,6 @@ const msStorePageUrl = msStoreId
               <span id="desktop-alt-2-arch" class="text-[11px] sm:text-xs text-[#94A3B8] mt-0.5">x64</span>
             </a>
           </div>
-          {msStorePageUrl && (
-            <div id="desktop-ms-links" class="flex items-center justify-between px-1 pt-0.5 text-xs text-[#94A3B8]">
-              <a
-                href={msStorePageUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                class="text-[#CBD5E1] hover:text-white underline underline-offset-2 transition"
-              >
-                Microsoft Store
-              </a>
-              <a
-                href="/api/download/windows?format=exe"
-                class="text-[#CBD5E1] hover:text-white underline underline-offset-2 transition"
-              >
-                Standalone .exe
-              </a>
-            </div>
-          )}
         </div>
       </div>
     </section>
@@ -267,7 +266,7 @@ const msStorePageUrl = msStoreId
     const alt2Name = document.getElementById("desktop-alt-2-name");
     const alt2Arch = document.getElementById("desktop-alt-2-arch");
     const colabCta = document.getElementById("colab-cta");
-    const msLinks = document.getElementById("desktop-ms-links");
+    const msStoreBtn = document.getElementById("desktop-ms-store-btn");
 
     if (
       primaryLink &&
@@ -294,9 +293,9 @@ const msStorePageUrl = msStoreId
         primaryLink.classList.add("hidden");
         primaryLink.hidden = true;
         mobileNote?.classList.remove("hidden");
-        if (msLinks) {
-          msLinks.classList.remove("flex");
-          msLinks.classList.add("hidden");
+        if (msStoreBtn) {
+          msStoreBtn.classList.remove("flex");
+          msStoreBtn.classList.add("hidden");
         }
         if (altGrid) {
           altGrid.classList.remove("grid-cols-2");
@@ -349,6 +348,10 @@ const msStorePageUrl = msStoreId
         alt2.href = third.href;
         alt2Name.textContent = third.name;
         alt2Arch.textContent = third.arch;
+
+        if (msStoreBtn && altGrid && detected.order[0] !== "windows") {
+          altGrid.parentNode?.insertBefore(msStoreBtn, altGrid.nextSibling);
+        }
       }
     }
   </script>

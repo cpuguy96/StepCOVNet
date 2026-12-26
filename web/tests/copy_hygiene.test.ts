@@ -336,4 +336,15 @@ describe("Customer-facing website copy hygiene", () => {
     }
     expect(rangeCount).toBeGreaterThanOrEqual(2);
   });
+
+  it("renders Microsoft Store as a tactile button on /download without exposing unsigned standalone .exe links", () => {
+    const downloadSrc = fs.readFileSync(
+      path.join(WEB_SRC, "pages", "download.astro"),
+      "utf-8",
+    );
+    expect(downloadSrc).toContain('id="desktop-ms-store-btn"');
+    expect(downloadSrc).toContain("Get it from Microsoft Store");
+    expect(downloadSrc).not.toContain("Standalone .exe");
+    expect(downloadSrc).not.toContain("/api/download/windows?format=exe");
+  });
 });
