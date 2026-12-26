@@ -4,6 +4,12 @@ import type { DifficultyName, ParsedChart } from "./SmParser";
 
 export type StudioPlayMode = "watch" | "play";
 
+export interface ChartTrackOption {
+  id: string;
+  title: string;
+  bpm?: number;
+}
+
 export interface ChartPreviewerProps {
   title: string;
   smText: string;
@@ -25,6 +31,9 @@ export interface ChartPreviewerProps {
   downloadTriggerRef?: RefObject<(() => void) | null>;
   onDownloadingChange?: (downloading: boolean) => void;
   hideDesktopExport?: boolean;
+  tracks?: ReadonlyArray<ChartTrackOption>;
+  activeTrackId?: string;
+  onSelectTrack?: (trackId: string) => void;
 }
 
 export const MIN_SPEED = 0.5;
@@ -90,6 +99,19 @@ export function resolveTransportShortcut(
   if (event.code === "KeyM") return "mute";
   if (event.code === "KeyR" && mode === "play") return "restart";
   return null;
+}
+
+export function stepTrackIndex(
+  currentIdx: number,
+  delta: number,
+  count: number,
+): number {
+  if (!Number.isInteger(count) || count <= 0) return -1;
+  const safeIdx =
+    Number.isInteger(currentIdx) && currentIdx >= 0 && currentIdx < count
+      ? currentIdx
+      : 0;
+  return (((safeIdx + delta) % count) + count) % count;
 }
 
 export const MOBILE_DIFF_LABELS: Record<DifficultyName, string> = {

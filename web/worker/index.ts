@@ -5,6 +5,7 @@ import {
   type JobPollEnv,
   type JobsEnv,
 } from "./routes/jobs";
+import { handleSampleMedia } from "./routes/media";
 
 export interface WorkerEnv extends DownloadEnv, JobsEnv, JobPollEnv {
   ASSETS: Fetcher;
@@ -97,6 +98,22 @@ export default {
         console.error(
           JSON.stringify({
             event: "worker_api_error",
+            pathname,
+            method: request.method,
+            message: err instanceof Error ? err.message : String(err),
+          }),
+        );
+        return jsonError("Internal server error.", 500, request.method);
+      }
+    }
+
+    if (pathname.startsWith("/samples/") && pathname.endsWith(".mp3")) {
+      try {
+        return withSecurityHeaders(await handleSampleMedia(request, env));
+      } catch (err) {
+        console.error(
+          JSON.stringify({
+            event: "worker_media_error",
             pathname,
             method: request.method,
             message: err instanceof Error ? err.message : String(err),

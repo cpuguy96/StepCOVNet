@@ -82,6 +82,9 @@ export default function ChartPreviewer({
   downloadTriggerRef,
   onDownloadingChange,
   hideDesktopExport = false,
+  tracks,
+  activeTrackId,
+  onSelectTrack,
 }: ChartPreviewerProps) {
   const simfile: ParsedSimfile = useMemo(() => parseSm(smText), [smText]);
   const [selectedDiff, setSelectedDiff] =
@@ -172,6 +175,8 @@ export default function ChartPreviewer({
   const downloadingRef = useRef<boolean>(false);
   const silentClockRef = useRef<SilentClockState>(createSilentClock());
   const pendingAudioSeekRef = useRef<number | null>(null);
+  const scrubbingTimeRef = useRef<number | null>(null);
+  const scrubCleanupRef = useRef<(() => void) | null>(null);
   const activeChartDurationRef = useRef<number>(0);
   const onStatusToastRef = useRef(onStatusToast);
   onStatusToastRef.current = onStatusToast;
@@ -306,6 +311,9 @@ export default function ChartPreviewer({
     }
     return () => {
       isMountedRef.current = false;
+      scrubCleanupRef.current?.();
+      scrubCleanupRef.current = null;
+      scrubbingTimeRef.current = null;
       stopVolumeFade(false);
       for (let c = 0; c < 4; c++) {
         const timer = padJudgeTimersRef.current[c];
@@ -760,6 +768,9 @@ export default function ChartPreviewer({
 
   const peekPlaybackTimeSec = useCallback(
     (nowMs: number): number => {
+      if (scrubbingTimeRef.current !== null) {
+        return scrubbingTimeRef.current;
+      }
       const audio = audioRef.current;
       if (!audio) return 0;
       const pr = preRollRef.current;
@@ -975,6 +986,9 @@ export default function ChartPreviewer({
     const mutedNow = userMutePrefRef.current ?? (modeRef.current === "watch");
     const nextLeadIn = activeLeadInRef.current;
     primingIntentRef.current = 0;
+    scrubCleanupRef.current?.();
+    scrubCleanupRef.current = null;
+    scrubbingTimeRef.current = null;
     stopVolumeFade(true);
     clearPreRoll();
     clearSilentClock();
@@ -1223,6 +1237,7 @@ export default function ChartPreviewer({
       const mediaRunning =
         silentClockRef.current.active || Boolean(audio && !audio.paused);
       if (
+        scrubbingTimeRef.current === null &&
         !preRollRef.current.active &&
         mediaRunning &&
         Math.abs(tSec - lastUiTimeRef.current) >= 0.1
@@ -1488,6 +1503,53 @@ export default function ChartPreviewer({
     }
   };
 
+  useEffect(() => {
+    if (mode === "play") {
+      scrubCleanupRef.current?.();
+      scrubCleanupRef.current = null;
+      scrubbingTimeRef.current = null;
+    }
+  }, [mode]);
+
+  const finishScrub = useCallback(() => {
+    scrubCleanupRef.current?.();
+    scrubCleanupRef.current = null;
+    const target = scrubbingTimeRef.current;
+    scrubbingTimeRef.current = null;
+    if (target === null) return;
+    const audio = audioRef.current;
+    if (audio && modeRef.current !== "play") {
+      if (silentClockRef.current.active) {
+        startSilentClock(silentClockRef.current, target, performance.now());
+      }
+      seekAudioSafely(audio, target);
+      clockRef.current = {
+        lastAudioTime: target,
+        lastPerfMs: performance.now(),
+        lastReturned: target,
+        wasPlaying: !audio.paused,
+      };
+      lastUiTimeRef.current = target;
+      setCurrentTime(target);
+      renderFrameRef.current();
+    }
+  }, [seekAudioSafely]);
+
+  const handleSeekStart = useCallback(() => {
+    if (modeRef.current === "play") return;
+    scrubbingTimeRef.current = lastUiTimeRef.current;
+    scrubCleanupRef.current?.();
+    const onGlobalRelease = () => finishScrub();
+    window.addEventListener("pointerup", onGlobalRelease);
+    window.addEventListener("pointercancel", onGlobalRelease);
+    window.addEventListener("blur", onGlobalRelease);
+    scrubCleanupRef.current = () => {
+      window.removeEventListener("pointerup", onGlobalRelease);
+      window.removeEventListener("pointercancel", onGlobalRelease);
+      window.removeEventListener("blur", onGlobalRelease);
+    };
+  }, [finishScrub]);
+
   const handleSeek = (e: ChangeEvent<HTMLInputElement>) => {
     if (modeRef.current === "play") return;
     const val = Number.parseFloat(e.target.value);
@@ -1495,14 +1557,22 @@ export default function ChartPreviewer({
     if (audio && Number.isFinite(val)) {
       const wasInPreRoll = preRollRef.current.active;
       const wasSilent = silentClockRef.current.active;
+      const isDragging = scrubbingTimeRef.current !== null;
       clearPreRoll();
+      if (isDragging) {
+        scrubbingTimeRef.current = val;
+      }
       if (wasSilent) {
         startSilentClock(silentClockRef.current, val, performance.now());
       }
       if (wasInPreRoll && needsAudioReload(audio)) {
         audio.load();
       }
-      seekAudioSafely(audio, val);
+      // During active pointer drag, preview canvas smoothly at 60fps and commit the
+      // audio range seek once on pointer release so rapid drags never abort 206 requests.
+      if (!isDragging) {
+        seekAudioSafely(audio, val);
+      }
       clockRef.current = {
         lastAudioTime: val,
         lastPerfMs: performance.now(),
@@ -1641,6 +1711,9 @@ export default function ChartPreviewer({
     if (mode !== "play") {
       bumpPlayIntent();
       primingIntentRef.current = 0;
+      scrubCleanupRef.current?.();
+      scrubCleanupRef.current = null;
+      scrubbingTimeRef.current = null;
       stopVolumeFade(true);
       clearSilentClock();
       const audio = audioRef.current;
@@ -1886,6 +1959,9 @@ export default function ChartPreviewer({
       {fullStageActive ? (
         <MobilePlayTopBar
           title={title}
+          tracks={tracks}
+          activeTrackId={activeTrackId}
+          onSelectTrack={onSelectTrack}
           charts={simfile.charts}
           activeDifficulty={activeChart?.difficulty}
           speed={speed}
@@ -1907,6 +1983,7 @@ export default function ChartPreviewer({
           activeDifficulty={activeChart?.difficulty}
           speed={speed}
           mode={mode}
+          isPlaying={isPlaying}
           currentTime={currentTime}
           playModeBtnRef={playModeBtnRef}
           fullStageBtnRef={fullStageBtnRef}
@@ -2129,7 +2206,9 @@ export default function ChartPreviewer({
           downloading={downloading}
           hideDesktopExport={hideDesktopExport}
           onTogglePlayback={() => void togglePlayback()}
+          onSeekStart={handleSeekStart}
           onSeek={handleSeek}
+          onSeekEnd={finishScrub}
           onToggleMute={toggleMute}
           onVolumeChange={handleVolumeChange}
           onDownloadZip={handleDownloadZip}

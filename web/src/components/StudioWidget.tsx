@@ -92,6 +92,27 @@ export default function StudioWidget({
   const previewAudioFilename = uploadedTrack
     ? uploadedTrack.audioFilename
     : (activeSample.audioUrl.split("/").pop() ?? `${activeSample.id}.mp3`);
+  const fullStageTracks = [
+    ...(uploadedTrack
+      ? [
+          {
+            id: "__uploaded__",
+            title: `Your Song: ${uploadedTrack.title}`,
+            bpm: uploadedTrack.bpm,
+          },
+        ]
+      : []),
+    ...samples.map((s) => ({ id: s.id, title: s.title, bpm: s.bpm })),
+  ];
+  const activeTrackId = uploadedTrack ? "__uploaded__" : activeSample.id;
+  const handleSelectTrackById = (trackId: string) => {
+    if (trackId === "__uploaded__") return;
+    const nextIdx = samples.findIndex((s) => s.id === trackId);
+    if (nextIdx >= 0) {
+      replaceUploadedTrack(null);
+      setSampleIdx(nextIdx);
+    }
+  };
 
   const eqPlayState = tab === "studio" && isStudioPlaying ? "running" : "paused";
 
@@ -310,6 +331,9 @@ export default function StudioWidget({
             downloadTriggerRef={downloadZipRef}
             onDownloadingChange={setIsDownloadingZip}
             hideDesktopExport
+            tracks={fullStageTracks}
+            activeTrackId={activeTrackId}
+            onSelectTrack={handleSelectTrackById}
           />
         </div>
       ) : (

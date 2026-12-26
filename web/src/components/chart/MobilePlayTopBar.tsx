@@ -1,4 +1,7 @@
+import { ControlsHelpButton } from "./ControlsHelpButton";
+import { TrackSwitcherMenu } from "./TrackSwitcherMenu";
 import {
+  type ChartTrackOption,
   DIFFICULTY_STYLES,
   formatSpeed,
   MAX_SPEED,
@@ -10,6 +13,9 @@ import type { DifficultyName, ParsedChart } from "./SmParser";
 
 export interface MobilePlayTopBarProps {
   title: string;
+  tracks?: ReadonlyArray<ChartTrackOption>;
+  activeTrackId?: string;
+  onSelectTrack?: (trackId: string) => void;
   charts: ReadonlyArray<ParsedChart>;
   activeDifficulty: DifficultyName | undefined;
   speed: number;
@@ -33,6 +39,9 @@ export interface MobilePlayTopBarProps {
  */
 export function MobilePlayTopBar({
   title,
+  tracks,
+  activeTrackId,
+  onSelectTrack,
   charts,
   activeDifficulty,
   speed,
@@ -48,6 +57,7 @@ export function MobilePlayTopBar({
   onRestart,
   onTogglePlayback,
 }: MobilePlayTopBarProps) {
+  const canSwitchTrack = Boolean(tracks && tracks.length > 1 && onSelectTrack);
   const maxSec = Math.max(1, Math.round(totalSec));
   const clampedNow = Math.min(maxSec, Math.max(0, Math.round(currentTime)));
   const progressPct =
@@ -57,12 +67,12 @@ export function MobilePlayTopBar({
 
   return (
     <div
-      className="shrink-0 bg-[#090D16]/95 border-b border-white/[0.09] pt-[max(0.5rem,env(safe-area-inset-top))] [@media(max-height:460px)]:pt-[max(0.25rem,env(safe-area-inset-top))]"
+      className="relative z-30 shrink-0 bg-[#090D16]/95 border-b border-white/[0.09] pt-[max(0.5rem,env(safe-area-inset-top))] [@media(max-height:460px)]:pt-[max(0.25rem,env(safe-area-inset-top))]"
       style={{ touchAction: "manipulation" }}
     >
-      {/* Row 1: Exit · Track Title · Speed · Mute · Restart · Pause/Play */}
+      {/* Row 1: Exit · Track Switcher · Speed · Mute · Restart · Pause/Play */}
       <div className="max-w-5xl mx-auto pl-[max(0.625rem,env(safe-area-inset-left))] pr-[max(0.625rem,env(safe-area-inset-right))] sm:pl-[max(1.25rem,env(safe-area-inset-left))] sm:pr-[max(1.25rem,env(safe-area-inset-right))] pb-1.5 [@media(max-height:460px)]:pb-1 flex items-center justify-between gap-1.5">
-        <div className="flex items-center gap-1.5 min-w-0">
+        <div className="flex items-center gap-1.5 min-w-0 flex-1">
           <button
             type="button"
             onClick={(e) => {
@@ -70,7 +80,7 @@ export function MobilePlayTopBar({
               onExit();
             }}
             aria-label={exitLabel}
-            className="h-8 px-2 rounded-lg border border-white/[0.12] bg-white/[0.04] text-[#E2E8F0] active:bg-white/[0.1] text-xs font-semibold inline-flex items-center gap-1 shrink-0 cursor-pointer"
+            className="h-8 w-8 min-[380px]:w-auto min-[380px]:px-2 rounded-lg border border-white/[0.12] bg-white/[0.04] text-[#E2E8F0] active:bg-white/[0.1] text-xs font-semibold inline-flex items-center justify-center gap-1 shrink-0 cursor-pointer"
           >
             <svg
               width="13"
@@ -85,14 +95,23 @@ export function MobilePlayTopBar({
             >
               <polyline points="15 18 9 12 15 6" />
             </svg>
-            <span>Exit</span>
+            <span className="max-[379px]:sr-only">Exit</span>
             <kbd className="hidden sm:inline-block ml-0.5 px-1 py-0.5 rounded bg-white/10 border border-white/15 text-[10px] sc-mono text-[#CBD5E1] leading-none">
               Esc
             </kbd>
           </button>
-          <span className="text-xs font-semibold text-[#F8FAFC] truncate">
-            {title}
-          </span>
+          {canSwitchTrack && tracks && onSelectTrack ? (
+            <TrackSwitcherMenu
+              tracks={tracks}
+              activeTrackId={activeTrackId}
+              isPlaying={isPlaying}
+              onSelectTrack={onSelectTrack}
+            />
+          ) : (
+            <span className="text-xs font-semibold text-[#F8FAFC] truncate">
+              {title}
+            </span>
+          )}
         </div>
 
         <div className="flex items-center gap-1 shrink-0">
@@ -109,13 +128,13 @@ export function MobilePlayTopBar({
                 onStepSpeed(-SPEED_STEP);
               }}
               aria-label="Decrease scroll speed"
-              className="w-6 h-full text-[#CBD5E1] active:bg-[#161D2E] disabled:opacity-35 cursor-pointer"
+              className="w-5 min-[380px]:w-6 h-full text-[#CBD5E1] active:bg-[#161D2E] disabled:opacity-35 cursor-pointer"
             >
               −
             </button>
             <span
               aria-live="polite"
-              className="w-10 text-center text-[#60A5FA] font-semibold select-none"
+              className="w-9 min-[380px]:w-10 text-center text-[#60A5FA] font-semibold select-none"
             >
               {formatSpeed(speed)}
             </span>
@@ -127,11 +146,18 @@ export function MobilePlayTopBar({
                 onStepSpeed(SPEED_STEP);
               }}
               aria-label="Increase scroll speed"
-              className="w-6 h-full text-[#CBD5E1] active:bg-[#161D2E] disabled:opacity-35 cursor-pointer"
+              className="w-5 min-[380px]:w-6 h-full text-[#CBD5E1] active:bg-[#161D2E] disabled:opacity-35 cursor-pointer"
             >
               +
             </button>
           </div>
+
+          <ControlsHelpButton
+            isPlaying={isPlaying}
+            inFullStage
+            exitLabel={exitLabel}
+            size="stage"
+          />
 
           <button
             type="button"
@@ -145,8 +171,8 @@ export function MobilePlayTopBar({
             title={isMuted ? "Unmute audio (Shift+M)" : "Mute audio (Shift+M)"}
             className={
               isMuted
-                ? "w-8 h-8 rounded-lg border border-[#38BDF8]/50 bg-[#38BDF8]/12 text-[#7DD3FC] inline-flex items-center justify-center shrink-0 cursor-pointer"
-                : "w-8 h-8 rounded-lg border border-white/[0.1] bg-[#0B0F18] text-[#CBD5E1] inline-flex items-center justify-center shrink-0 cursor-pointer"
+                ? "w-7 min-[380px]:w-8 h-8 rounded-lg border border-[#38BDF8]/50 bg-[#38BDF8]/12 text-[#7DD3FC] inline-flex items-center justify-center shrink-0 cursor-pointer"
+                : "w-7 min-[380px]:w-8 h-8 rounded-lg border border-white/[0.1] bg-[#0B0F18] text-[#CBD5E1] inline-flex items-center justify-center shrink-0 cursor-pointer"
             }
           >
             {isMuted ? (
@@ -193,7 +219,7 @@ export function MobilePlayTopBar({
               aria-label="Restart song"
               aria-keyshortcuts="Shift+R"
               title="Restart song (Shift+R)"
-              className="w-8 h-8 rounded-lg border border-white/[0.1] bg-[#0B0F18] text-[#CBD5E1] hover:text-[#F8FAFC] inline-flex items-center justify-center shrink-0 cursor-pointer"
+              className="w-7 min-[380px]:w-8 h-8 rounded-lg border border-white/[0.1] bg-[#0B0F18] text-[#CBD5E1] hover:text-[#F8FAFC] inline-flex items-center justify-center shrink-0 cursor-pointer"
             >
               <svg
                 width="14"

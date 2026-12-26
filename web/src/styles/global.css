@@ -198,6 +198,28 @@ input[type="range"].sc-volume-range::-moz-range-thumb {
   box-shadow: 0 0 0 2px rgba(148, 163, 184, 0.18);
 }
 
+/* Full-height 28px grab target for Watch timeline scrubber over visual progress rail */
+input[type="range"].sc-seek-range {
+  background: transparent;
+  height: 28px;
+  border-radius: 0;
+  touch-action: none;
+}
+
+input[type="range"].sc-seek-range::-webkit-slider-runnable-track {
+  background: transparent;
+  height: 14px;
+}
+
+input[type="range"].sc-seek-range::-webkit-slider-thumb {
+  margin-top: 0.5px;
+}
+
+input[type="range"].sc-seek-range::-moz-range-track {
+  background: transparent;
+  height: 14px;
+}
+
 .sc-touch-pad {
   touch-action: none;
   -webkit-user-select: none;

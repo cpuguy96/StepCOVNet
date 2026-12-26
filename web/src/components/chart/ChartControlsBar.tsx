@@ -1,4 +1,5 @@
 import type { RefObject } from "react";
+import { ControlsHelpButton } from "./ControlsHelpButton";
 import {
   DIFFICULTY_STYLES,
   formatSpeed,
@@ -15,6 +16,7 @@ export interface ChartControlsBarProps {
   activeDifficulty: DifficultyName | undefined;
   speed: number;
   mode: StudioPlayMode;
+  isPlaying: boolean;
   currentTime: number;
   playModeBtnRef?: RefObject<HTMLButtonElement | null>;
   fullStageBtnRef?: RefObject<HTMLButtonElement | null>;
@@ -31,6 +33,7 @@ export function ChartControlsBar({
   activeDifficulty,
   speed,
   mode,
+  isPlaying,
   currentTime,
   playModeBtnRef,
   fullStageBtnRef,
@@ -220,6 +223,7 @@ export function ChartControlsBar({
                   <span>Full height</span>
                 </button>
               )}
+              <ControlsHelpButton isPlaying={isPlaying} />
             </>
           ) : (
             <span className="hidden sm:inline text-xs text-[#94A3B8] truncate">

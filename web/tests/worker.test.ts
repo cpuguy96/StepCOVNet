@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import worker, { type WorkerEnv } from "../worker/index";
+import { parseByteRange } from "../worker/routes/media";
 
 function makeExecCtx(): ExecutionContext {
   return {
@@ -300,7 +301,181 @@ describe("Cloudflare Worker entrypoint (worker/index.ts)", () => {
     expect(cfg.assets?.html_handling).toBe("drop-trailing-slash");
     expect(cfg.assets?.not_found_handling).toBe("404-page");
     expect(cfg.assets?.run_worker_first).toEqual(
-      expect.arrayContaining(["/api", "/api/*"]),
+      expect.arrayContaining(["/api", "/api/*", "/samples/*.mp3"]),
     );
+  });
+
+  it("serves /samples/*.mp3 with Accept-Ranges and RFC 9110 206 Partial Content for timeline scrubbing", async () => {
+    const mp3Payload = new Uint8Array(100);
+    for (let i = 0; i < mp3Payload.length; i++) mp3Payload[i] = i;
+    const assetsFetch = vi.fn(async (req: Request) => {
+      if (new URL(req.url).pathname === "/samples/missing.mp3") {
+        return new Response("Not Found", { status: 404 });
+      }
+      return new Response(mp3Payload, {
+        status: 200,
+        headers: {
+          "Content-Type": "audio/mpeg",
+          "Content-Encoding": "gzip",
+          ETag: '"test-etag"',
+        },
+      });
+    });
+    const env: WorkerEnv = {
+      ASSETS: { fetch: assetsFetch } as unknown as Fetcher,
+    };
+    const ctx = makeExecCtx();
+
+    // Full GET includes Accept-Ranges: bytes, strips Content-Encoding, sets default Cache-Control
+    const fullRes = await worker.fetch(
+      new Request("https://stepcov.net/samples/cyberpunk-moonlight.mp3"),
+      env,
+      ctx,
+    );
+    expect(fullRes.status).toBe(200);
+    expect(fullRes.headers.get("Accept-Ranges")).toBe("bytes");
+    expect(fullRes.headers.get("Content-Length")).toBe("100");
+    expect(fullRes.headers.get("Content-Encoding")).toBeNull();
+    expect(fullRes.headers.get("Cache-Control")).toBe("public, max-age=604800");
+    expect(new Uint8Array(await fullRes.arrayBuffer())).toEqual(mp3Payload);
+    expectSecurityHeaders(fullRes);
+
+    // HEAD (with and without Range) returns headers and null body
+    const headRes = await worker.fetch(
+      new Request("https://stepcov.net/samples/cyberpunk-moonlight.mp3", {
+        method: "HEAD",
+      }),
+      env,
+      ctx,
+    );
+    expect(headRes.status).toBe(200);
+    expect(headRes.body).toBeNull();
+    expect(headRes.headers.get("Accept-Ranges")).toBe("bytes");
+    expect(headRes.headers.get("Content-Length")).toBe("100");
+    expectSecurityHeaders(headRes);
+
+    const headRangeRes = await worker.fetch(
+      new Request("https://stepcov.net/samples/cyberpunk-moonlight.mp3", {
+        method: "HEAD",
+        headers: { Range: "bytes=0-9" },
+      }),
+      env,
+      ctx,
+    );
+    expect(headRangeRes.status).toBe(206);
+    expect(headRangeRes.body).toBeNull();
+    expect(headRangeRes.headers.get("Content-Range")).toBe("bytes 0-9/100");
+    expect(headRangeRes.headers.get("Content-Length")).toBe("10");
+    expectSecurityHeaders(headRangeRes);
+
+    // Range: bytes=10-19 returns 206 + exact 10-byte slice
+    const sliceRes = await worker.fetch(
+      new Request("https://stepcov.net/samples/cyberpunk-moonlight.mp3", {
+        headers: { Range: "bytes=10-19" },
+      }),
+      env,
+      ctx,
+    );
+    expect(sliceRes.status).toBe(206);
+    expect(sliceRes.headers.get("Accept-Ranges")).toBe("bytes");
+    expect(sliceRes.headers.get("Content-Range")).toBe("bytes 10-19/100");
+    expect(sliceRes.headers.get("Content-Length")).toBe("10");
+    expect(new Uint8Array(await sliceRes.arrayBuffer())).toEqual(
+      mp3Payload.subarray(10, 20),
+    );
+    expectSecurityHeaders(sliceRes);
+
+    // Open-ended range bytes=90- and suffix range bytes=-5
+    const openRes = await worker.fetch(
+      new Request("https://stepcov.net/samples/cyberpunk-moonlight.mp3", {
+        headers: { Range: "bytes=90-" },
+      }),
+      env,
+      ctx,
+    );
+    expect(openRes.status).toBe(206);
+    expect(openRes.headers.get("Content-Range")).toBe("bytes 90-99/100");
+    expect(new Uint8Array(await openRes.arrayBuffer())).toEqual(
+      mp3Payload.subarray(90, 100),
+    );
+
+    const suffixRes = await worker.fetch(
+      new Request("https://stepcov.net/samples/cyberpunk-moonlight.mp3", {
+        headers: { Range: "bytes=-5" },
+      }),
+      env,
+      ctx,
+    );
+    expect(suffixRes.status).toBe(206);
+    expect(suffixRes.headers.get("Content-Range")).toBe("bytes 95-99/100");
+    expect(new Uint8Array(await suffixRes.arrayBuffer())).toEqual(
+      mp3Payload.subarray(95, 100),
+    );
+
+    // Syntactically invalid Range is ignored per RFC 9110 §14.2 (serves 200)
+    const invalidSyntaxRes = await worker.fetch(
+      new Request("https://stepcov.net/samples/cyberpunk-moonlight.mp3", {
+        headers: { Range: "bytes=abc-def" },
+      }),
+      env,
+      ctx,
+    );
+    expect(invalidSyntaxRes.status).toBe(200);
+    expect(invalidSyntaxRes.headers.get("Content-Length")).toBe("100");
+    expectSecurityHeaders(invalidSyntaxRes);
+
+    // Unsatisfiable range returns 416
+    const badRangeRes = await worker.fetch(
+      new Request("https://stepcov.net/samples/cyberpunk-moonlight.mp3", {
+        headers: { Range: "bytes=200-300" },
+      }),
+      env,
+      ctx,
+    );
+    expect(badRangeRes.status).toBe(416);
+    expect(badRangeRes.headers.get("Content-Range")).toBe("bytes */100");
+    expectSecurityHeaders(badRangeRes);
+
+    // 405 on POST and 404 pass-through on GET/HEAD missing file
+    const postRes = await worker.fetch(
+      new Request("https://stepcov.net/samples/cyberpunk-moonlight.mp3", {
+        method: "POST",
+      }),
+      env,
+      ctx,
+    );
+    expect(postRes.status).toBe(405);
+    expect(postRes.headers.get("Allow")).toBe("GET, HEAD");
+    expectSecurityHeaders(postRes);
+
+    const missingRes = await worker.fetch(
+      new Request("https://stepcov.net/samples/missing.mp3"),
+      env,
+      ctx,
+    );
+    expect(missingRes.status).toBe(404);
+    expectSecurityHeaders(missingRes);
+
+    const missingHeadRes = await worker.fetch(
+      new Request("https://stepcov.net/samples/missing.mp3", {
+        method: "HEAD",
+      }),
+      env,
+      ctx,
+    );
+    expect(missingHeadRes.status).toBe(404);
+    expect(missingHeadRes.body).toBeNull();
+    expectSecurityHeaders(missingHeadRes);
+
+    // Direct parseByteRange RFC 9110 edge cases
+    expect(parseByteRange("bytes=0-999", 100)).toEqual({ start: 0, end: 99 });
+    expect(parseByteRange("bytes=-999", 100)).toEqual({ start: 0, end: 99 });
+    expect(parseByteRange("bytes=50-10", 100)).toBe("unsatisfiable");
+    expect(parseByteRange("bytes=-0", 100)).toBe("unsatisfiable");
+    expect(parseByteRange("bytes=0-0", 0)).toBe("unsatisfiable");
+    expect(parseByteRange("bytes=0-1, 2-3", 100)).toBeNull();
+    expect(parseByteRange("items=0-10", 100)).toBeNull();
+    expect(parseByteRange("bytes=-", 100)).toBeNull();
+    expect(parseByteRange("bytes=1-2-3", 100)).toBeNull();
   });
 });

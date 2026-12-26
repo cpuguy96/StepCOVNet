@@ -3,6 +3,7 @@ import {
   computeLeadInSec,
   DEFAULT_VOLUME,
   resolveTransportShortcut,
+  stepTrackIndex,
 } from "../src/components/chart/chartConstants";
 import {
   clampAudioSeekSec,
@@ -98,6 +99,24 @@ describe("resolveTransportShortcut", () => {
         "play",
       ),
     ).toBeNull();
+  });
+});
+
+describe("stepTrackIndex", () => {
+  it("wraps cleanly forward and backward across track lists and guards edge cases", () => {
+    expect(stepTrackIndex(0, 1, 3)).toBe(1);
+    expect(stepTrackIndex(2, 1, 3)).toBe(0);
+    expect(stepTrackIndex(0, -1, 3)).toBe(2);
+    expect(stepTrackIndex(1, -1, 3)).toBe(0);
+    expect(stepTrackIndex(0, 5, 3)).toBe(2);
+    expect(stepTrackIndex(0, -5, 3)).toBe(1);
+    expect(stepTrackIndex(0, 1, 1)).toBe(0);
+    expect(stepTrackIndex(-1, 1, 3)).toBe(1);
+    expect(stepTrackIndex(99, 1, 3)).toBe(1);
+    expect(stepTrackIndex(Number.NaN, 1, 3)).toBe(1);
+    expect(stepTrackIndex(0, 1, 0)).toBe(-1);
+    expect(stepTrackIndex(0, 1, -2)).toBe(-1);
+    expect(stepTrackIndex(0, 1, 2.5)).toBe(-1);
   });
 });
 

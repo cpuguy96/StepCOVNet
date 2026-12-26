@@ -12,7 +12,9 @@ export interface ChartTransportRailProps {
   downloading: boolean;
   hideDesktopExport: boolean;
   onTogglePlayback: () => void;
+  onSeekStart?: () => void;
   onSeek: (e: ChangeEvent<HTMLInputElement>) => void;
+  onSeekEnd?: () => void;
   onToggleMute: () => void;
   onVolumeChange: (e: ChangeEvent<HTMLInputElement>) => void;
   onDownloadZip: () => void;
@@ -29,7 +31,9 @@ export function ChartTransportRail({
   downloading,
   hideDesktopExport,
   onTogglePlayback,
+  onSeekStart,
   onSeek,
+  onSeekEnd,
   onToggleMute,
   onVolumeChange,
   onDownloadZip,
@@ -99,35 +103,54 @@ export function ChartTransportRail({
             {formatSec(currentTime)}
           </span>
           {mode === "play" ? (
-            <div
-              role="progressbar"
-              aria-label="Song progress"
-              aria-valuemin={0}
-              aria-valuemax={maxSec}
-              aria-valuenow={clampedNow}
-              aria-valuetext={`${formatSec(currentTime)} of ${formatSec(totalSec)}`}
-              className="flex-1 w-full min-w-0 h-1.5 rounded-full bg-white/[0.14] overflow-hidden"
-            >
+            <div className="flex-1 min-w-0 h-7 flex items-center">
               <div
-                style={{ width: `${progressPct}%` }}
-                className="h-full rounded-full bg-[#38BDF8]"
-              />
+                role="progressbar"
+                aria-label="Song progress"
+                aria-valuemin={0}
+                aria-valuemax={maxSec}
+                aria-valuenow={clampedNow}
+                aria-valuetext={`${formatSec(currentTime)} of ${formatSec(totalSec)}`}
+                className="w-full h-1.5 rounded-full bg-white/[0.14] overflow-hidden pointer-events-none"
+              >
+                <div
+                  style={{ width: `${progressPct}%` }}
+                  className="h-full rounded-full bg-[#38BDF8]"
+                />
+              </div>
             </div>
           ) : (
-            <input
-              type="range"
-              min={0}
-              max={Math.max(1, totalSec)}
-              step={0.05}
-              value={Math.min(currentTime, Math.max(1, totalSec))}
-              onChange={onSeek}
-              onPointerUp={(e) => e.currentTarget.blur()}
-              aria-label="Song playback position"
-              style={{
-                background: `linear-gradient(to right, #38BDF8 0%, #38BDF8 ${progressPct}%, rgba(255,255,255,0.14) ${progressPct}%, rgba(255,255,255,0.14) 100%)`,
-              }}
-              className="flex-1 w-full min-w-0 h-1.5 rounded-lg cursor-pointer"
-            />
+            <div className="relative flex-1 min-w-0 h-7 flex items-center">
+              <div
+                aria-hidden="true"
+                className="w-full h-1.5 rounded-full bg-white/[0.14] overflow-hidden pointer-events-none"
+              >
+                <div
+                  style={{ width: `${progressPct}%` }}
+                  className="h-full rounded-full bg-[#38BDF8]"
+                />
+              </div>
+              <input
+                type="range"
+                min={0}
+                max={Math.max(1, totalSec)}
+                step={0.05}
+                value={Math.min(currentTime, Math.max(1, totalSec))}
+                onPointerDown={(e) => {
+                  if (e.pointerType === "mouse" && e.button !== 0) return;
+                  onSeekStart?.();
+                }}
+                onChange={onSeek}
+                onPointerUp={(e) => {
+                  e.currentTarget.blur();
+                  onSeekEnd?.();
+                }}
+                onPointerCancel={() => onSeekEnd?.()}
+                onBlur={() => onSeekEnd?.()}
+                aria-label="Song playback position"
+                className="sc-seek-range absolute inset-0 w-full min-w-0 h-full m-0 cursor-pointer"
+              />
+            </div>
           )}
           <span className="w-7 sm:w-8 text-left text-[11px] sc-mono tabular-nums text-[#94A3B8] shrink-0">
             {formatSec(totalSec)}
