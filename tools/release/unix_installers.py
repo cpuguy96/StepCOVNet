@@ -14,7 +14,7 @@ import subprocess
 import sys
 import tempfile
 
-from tools.release import linux_appimage_runtime, portable_templates
+from tools.release import appimage_zsync, linux_appimage_runtime, portable_templates
 
 _HASH_CHUNK_BYTES: int = 1024 * 1024
 _BUILD_TIMEOUT_SEC: float = 600.0
@@ -34,6 +34,7 @@ class UnixInstallerResult:
         sha256_path: Path to the companion ``.sha256`` checksum file.
         artifact_sha256: Lowercase 64-character hex SHA-256 digest.
         artifact_size_bytes: Artifact file size in bytes.
+        zsync_path: Optional companion ``.zsync`` delta-update file for Linux AppImages.
     """
 
     platform_id: str
@@ -41,6 +42,7 @@ class UnixInstallerResult:
     sha256_path: pathlib.Path
     artifact_sha256: str
     artifact_size_bytes: int
+    zsync_path: pathlib.Path | None = None
 
 
 def _compute_sha256(path: pathlib.Path) -> str:
@@ -745,6 +747,7 @@ def build_linux_appimage(
     bundle_runtime: bool = False,
     prune_runtime: bool = True,
     update_info: str | None = None,
+    zsync_file_url: str | None = None,
 ) -> UnixInstallerResult:
     """Assemble ``StepCOVNet.AppDir`` and compile ``StepCOVNet-<ver>-x86_64.AppImage``.
 
@@ -772,30 +775,59 @@ def build_linux_appimage(
         prune_runtime: Strip unused Qt libraries, translations, and test suites
             when ``bundle_runtime=True``.
         update_info: Optional AppImage update-information string passed via ``-u``.
+        zsync_file_url: Optional ``--file-url`` / published asset filename written
+            into the companion ``.zsync`` control file when ``update_info`` is set.
 
     Returns:
-        :class:`UnixInstallerResult` with ``.AppImage`` path, SHA-256, and size.
+        :class:`UnixInstallerResult` with ``.AppImage`` path, SHA-256, size,
+        and optional ``.zsync`` path.
 
     Raises:
         FileNotFoundError: If ``staging_dir``, ``icon_png``, ``appimagetool``,
             or required ``bundle_runtime`` inputs are missing.
+        ValueError: If ``update_info`` is invalid or ``zsync_file_url`` is given
+            without ``update_info``.
         RuntimeError: If ``appimagetool`` fails or writes an invalid ELF image.
     """
     src_dir = staging_dir.resolve()
     if not src_dir.is_dir():
         raise FileNotFoundError(f"Linux staging directory not found: {src_dir}")
 
-    tool_exe = appimagetool_bin or shutil.which("appimagetool")
-    if not tool_exe:
+    clean_update_info = (
+        appimage_zsync.validate_update_info(update_info)
+        if update_info and update_info.strip()
+        else None
+    )
+    clean_zsync_url: str | None = None
+    zsync_url_is_http = False
+    if zsync_file_url and zsync_file_url.strip():
+        if clean_update_info is None:
+            raise ValueError("zsync_file_url requires update_info to be set.")
+        clean_zsync_url, zsync_url_is_http = appimage_zsync.validate_zsync_file_url(
+            zsync_file_url
+        )
+
+    raw_tool_exe = appimagetool_bin or shutil.which("appimagetool")
+    if not raw_tool_exe:
         raise FileNotFoundError(
             "appimagetool not found on PATH. Download appimagetool-x86_64.AppImage "
             "or pass --tool-bin to build the Linux .AppImage."
         )
+    if (
+        "/" in raw_tool_exe
+        or "\\" in raw_tool_exe
+        or pathlib.Path(raw_tool_exe).exists()
+    ):
+        tool_exe = str(pathlib.Path(raw_tool_exe).resolve())
+    else:
+        tool_exe = raw_tool_exe
 
     safe_ver = portable_templates.validate_template_token(version, field_name="version")
     out_dir = output_dir.resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
     appimage_path = out_dir / f"StepCOVNet-{safe_ver}-x86_64.AppImage"
+    zsync_candidate = pathlib.Path(f"{appimage_path}.zsync")
+    zsync_candidate.unlink(missing_ok=True)
 
     with tempfile.TemporaryDirectory(prefix="stepcovnet_appimage_") as tmp:
         appdir = pathlib.Path(tmp) / "StepCOVNet.AppDir"
@@ -862,11 +894,14 @@ def build_linux_appimage(
         env["APPIMAGE_EXTRACT_AND_RUN"] = "1"
         env["ARCH"] = "x86_64"
         tool_cmd = [tool_exe, "--no-appstream"]
-        if update_info and update_info.strip():
-            tool_cmd.extend(["-u", update_info.strip()])
+        if clean_update_info is not None:
+            tool_cmd.extend(["-u", clean_update_info])
+            if clean_zsync_url is not None and zsync_url_is_http:
+                tool_cmd.extend(["--file-url", clean_zsync_url])
         tool_cmd.extend([str(appdir), str(appimage_path)])
         res = subprocess.run(
             tool_cmd,
+            cwd=out_dir,
             capture_output=True,
             text=True,
             encoding="utf-8",
@@ -885,6 +920,17 @@ def build_linux_appimage(
         raise RuntimeError(f"Expected valid ELF AppImage at {appimage_path}")
     appimage_path.chmod(appimage_path.stat().st_mode | 0o755)
 
+    zsync_out: pathlib.Path | None = None
+    if clean_update_info is not None:
+        if clean_zsync_url is not None and not zsync_url_is_http:
+            zsync_out = appimage_zsync.generate_zsync_file(
+                appimage_path=appimage_path,
+                zsync_path=zsync_candidate,
+                target_filename=clean_zsync_url,
+            )
+        elif zsync_candidate.is_file():
+            zsync_out = zsync_candidate
+
     digest = _compute_sha256(appimage_path)
     sha256_path = appimage_path.with_suffix(".AppImage.sha256")
     sha256_path.write_text(f"{digest}  {appimage_path.name}\n", encoding="utf-8")
@@ -894,6 +940,7 @@ def build_linux_appimage(
         sha256_path=sha256_path,
         artifact_sha256=digest,
         artifact_size_bytes=appimage_path.stat().st_size,
+        zsync_path=zsync_out,
     )
 
 
@@ -967,6 +1014,14 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="Optional AppImage update-information string passed to appimagetool -u.",
     )
+    parser.add_argument(
+        "--zsync-file-url",
+        default=None,
+        help=(
+            "Optional --file-url / published AppImage filename embedded in the "
+            "companion .zsync file (requires --update-info)."
+        ),
+    )
     return parser
 
 
@@ -1001,6 +1056,7 @@ def main(argv: collections.abc.Sequence[str] | None = None) -> int:
             bundle_runtime=bool(args.bundle_runtime),
             prune_runtime=not bool(args.no_prune_runtime),
             update_info=str(args.update_info) if args.update_info else None,
+            zsync_file_url=str(args.zsync_file_url) if args.zsync_file_url else None,
         )
     size_mb = result.artifact_size_bytes / (1024 * 1024)
     print(

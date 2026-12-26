@@ -685,3 +685,4 @@ class BuildMacosDmgAndLinuxAppImageTest(unittest.TestCase):
             )
             self.assertEqual(proc.returncode, 0, proc.stderr)
             self.assertIn("--platform", proc.stdout)
+            self.assertIn("--zsync-file-url", proc.stdout)

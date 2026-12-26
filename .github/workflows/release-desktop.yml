@@ -134,6 +134,7 @@ jobs:
               tools/release/ms_store_payload.py \
               tools/release/ms_store_publish.py \
               tools/release/unix_installers.py \
+              tools/release/appimage_zsync.py \
               tools/release/linux_appimage_runtime.py \
               tools/release/release_notes.py \
               scripts/build_portable_bundle.py \
@@ -676,13 +677,17 @@ jobs:
             tesseract-ocr-eng \
             x11-utils \
             xdotool \
-            xvfb
+            xvfb \
+            zsync
           curl -fLsS --retry 3 \
             -o "${RUNNER_TEMP}/appimagetool" \
             https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
           chmod +x "${RUNNER_TEMP}/appimagetool"
 
       - name: Build self-contained Linux .AppImage and validate offline under Xvfb
+        env:
+          CHANNEL: ${{ needs.plan.outputs.channel }}
+          REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
           shopt -s nullglob
@@ -700,6 +705,10 @@ jobs:
             python3 -c "import json, pathlib, sys; sys.stdout.write(str(json.loads(pathlib.Path(sys.argv[1]).read_text(encoding='utf-8'))[sys.argv[2]]))" "$1" "$2"
           }
 
+          zsync_meta="$(python3 -c 'import os; from tools.release import appimage_zsync; ui, name = appimage_zsync.build_github_releases_zsync_update_info(repo=os.environ["REPO"], channel=os.environ["CHANNEL"]); print(f"{ui}\t{name}")')"
+          IFS=$'\t' read -r update_info zsync_target_name <<< "$zsync_meta"
+          echo "Linux AppImage update info: $update_info (target=$zsync_target_name)"
+
           python3 -m tools.release.unix_installers \
             --platform linux-x64 \
             --staging-dir "${lin_stages[0]}" \
@@ -710,23 +719,58 @@ jobs:
             --stamp-id "$(read_manifest_field "$lin_manifest" stamp_id)" \
             --icon-png resources/icon.png \
             --tool-bin "${RUNNER_TEMP}/appimagetool" \
-            --bundle-runtime
+            --bundle-runtime \
+            --update-info "$update_info" \
+            --zsync-file-url "$zsync_target_name"
 
           appimages=(dist/StepCOVNet-*-x86_64.AppImage)
           test "${#appimages[@]}" -eq 1
           appimg="$(readlink -f "${appimages[0]}")"
 
-          python3 - "$appimg" <<'PY'
+          embedded_update_info="$(env -u APPIMAGE_EXTRACT_AND_RUN "$appimg" --appimage-updateinformation | tr -d '\000\r\n')"
+          if [[ "$embedded_update_info" != "$update_info" ]]; then
+            echo "ERROR: Embedded AppImage update information mismatch: got '$embedded_update_info', expected '$update_info'" >&2
+            exit 1
+          fi
+
+          python3 - "$appimg" "$zsync_target_name" <<'PY'
           import hashlib, pathlib, stat, sys
           img = pathlib.Path(sys.argv[1])
+          target_name = sys.argv[2]
           size = img.stat().st_size
           assert 50 * 1024 * 1024 < size < 1024 * 1024 * 1024, f"Unexpected AppImage size: {size}"
-          assert img.read_bytes()[:4] == b"\x7fELF", "Missing ELF header"
+          with img.open("rb") as fh:
+              magic = fh.read(4)
+              assert magic == b"\x7fELF", "Missing ELF header"
+              sha256 = hashlib.sha256(magic)
+              sha1 = hashlib.sha1(magic)
+              while chunk := fh.read(1024 * 1024):
+                  sha256.update(chunk)
+                  sha1.update(chunk)
           assert bool(img.stat().st_mode & stat.S_IXUSR), "AppImage not executable"
           sha_path = img.with_suffix(".AppImage.sha256")
           expected = sha_path.read_text(encoding="utf-8").strip().split()[0].lower()
-          assert hashlib.sha256(img.read_bytes()).hexdigest() == expected
-          print(f"Linux .AppImage artifact OK: {img.name} ({size / (1024*1024):.2f} MiB)")
+          assert sha256.hexdigest() == expected
+
+          zsync_path = pathlib.Path(f"{img}.zsync")
+          assert zsync_path.is_file(), f"Missing companion .zsync file: {zsync_path}"
+          zsync_raw = zsync_path.read_bytes()
+          header_blob, sep, body = zsync_raw.partition(b"\n\n")
+          assert sep == b"\n\n", "Malformed .zsync header delimiter"
+          assert body, "Empty .zsync block checksum body"
+          headers: dict[str, str] = {}
+          for line in header_blob.decode("utf-8").splitlines():
+              key, _, val = line.partition(":")
+              headers[key.strip()] = val.strip()
+          assert "zsync" in headers, f"Missing zsync header: {headers}"
+          assert headers.get("Filename") == target_name, f"Unexpected zsync Filename: {headers}"
+          assert headers.get("URL") == target_name, f"Unexpected zsync URL: {headers}"
+          assert headers.get("Length") == str(size), f"Unexpected zsync Length: {headers}"
+          assert headers.get("SHA-1", "").lower() == sha1.hexdigest(), "zsync SHA-1 mismatch"
+          print(
+              f"Linux .AppImage artifact OK: {img.name} ({size / (1024*1024):.2f} MiB, "
+              f"zsync={zsync_path.name} [{zsync_path.stat().st_size / 1024:.1f} KiB])"
+          )
           PY
 
           # Extract & validate desktop entry, AppStream metadata, bundled libs, and CLI --check.
@@ -832,6 +876,7 @@ jobs:
           path: |
             dist/StepCOVNet-*-x86_64.AppImage
             dist/StepCOVNet-*-x86_64.AppImage.sha256
+            dist/StepCOVNet-*-x86_64.AppImage.zsync
 
   publish-release:
     name: Publish ${{ needs.plan.outputs.channel }} GitHub Release
@@ -918,6 +963,20 @@ jobs:
               f"StepCOVNet{suffix}-x86_64.AppImage",
               ".AppImage.sha256",
           )
+          zsync_matches = sorted(raw_dir.glob("StepCOVNet-*-x86_64.AppImage.zsync"))
+          assert len(zsync_matches) == 1, f"Expected 1 Linux .zsync, got {zsync_matches}"
+          zsync_dst = out_dir / f"StepCOVNet{suffix}-x86_64.AppImage.zsync"
+          shutil.copy2(zsync_matches[0], zsync_dst)
+          expected_target = f"StepCOVNet{suffix}-x86_64.AppImage"
+          zsync_head_blob, zsync_sep, zsync_body = zsync_dst.read_bytes().partition(b"\n\n")
+          assert zsync_sep == b"\n\n" and zsync_body, "Malformed staged .zsync file"
+          zsync_headers = {
+              k.strip(): v.strip()
+              for line in zsync_head_blob.decode("utf-8").splitlines()
+              for k, _, v in (line.partition(":"),)
+          }
+          assert zsync_headers.get("Filename") == expected_target, zsync_headers
+          assert zsync_headers.get("URL") == expected_target, zsync_headers
           for plat in ("windows-x64", "macos-arm64", "linux-x64"):
               stage_asset(
                   f"StepCOVNet-Portable-*-{plat}.zip",
