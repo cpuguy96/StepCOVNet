@@ -66,6 +66,6 @@ You can also trigger the same pipeline manually from **Actions → Build Portabl
 The Microsoft Store web installer is enabled by default for Windows visitors on `stepcov.net/download`:
 
 - [`web/wrangler.jsonc`](../web/wrangler.jsonc) sets `vars.MS_STORE_PRODUCT_ID = "9PM43QZT7GFH"` so `/api/download/windows` redirects (`302`) to Microsoft's signed Store web installer stub at `https://get.microsoft.com/installer/download/9PM43QZT7GFH?referrer=appbadge&launch=true&mode=mini`.
-- [`web/src/pages/download.astro`](../web/src/pages/download.astro) defaults `PUBLIC_MS_STORE_PRODUCT_ID` to `"9PM43QZT7GFH"` (overridable via environment variable; set to `""` to hide the Store button), rendering a dedicated **Get it from Microsoft Store** button linking to `https://apps.microsoft.com/detail/9PM43QZT7GFH?mode=direct` without advertising unsigned `.exe` downloads on the page.
+- [`web/src/pages/download.astro`](../web/src/pages/download.astro) defaults `PUBLIC_MS_STORE_PRODUCT_ID` to `"9PM43QZT7GFH"` (overridable via environment variable; set to `""` to hide the Store button), rendering a dedicated **Get it from Microsoft Store** button for Windows visitors linking to `https://apps.microsoft.com/detail/9PM43QZT7GFH?mode=direct` (hidden on macOS, Linux, and mobile) without advertising unsigned `.exe` downloads on the page.
 - Direct GitHub Release downloads remain available on the API endpoint via `?format=exe`, `?format=msix`, `?format=zip`, or `?channel=nightly`.
 - Verify the official Store badge anytime at https://apps.microsoft.com/badge.

@@ -296,6 +296,7 @@ const msStorePageUrl = msStoreId
         if (msStoreBtn) {
           msStoreBtn.classList.remove("flex");
           msStoreBtn.classList.add("hidden");
+          msStoreBtn.hidden = true;
         }
         if (altGrid) {
           altGrid.classList.remove("grid-cols-2");
@@ -349,8 +350,10 @@ const msStorePageUrl = msStoreId
         alt2Name.textContent = third.name;
         alt2Arch.textContent = third.arch;
 
-        if (msStoreBtn && altGrid && detected.order[0] !== "windows") {
-          altGrid.parentNode?.insertBefore(msStoreBtn, altGrid.nextSibling);
+        if (msStoreBtn && detected.order[0] !== "windows") {
+          msStoreBtn.classList.remove("flex");
+          msStoreBtn.classList.add("hidden");
+          msStoreBtn.hidden = true;
         }
       }
     }
