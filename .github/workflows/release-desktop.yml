@@ -894,7 +894,7 @@ jobs:
 
           (cd "$check_dir" && APPIMAGE_EXTRACT_AND_RUN=1 "$appimg" --appimage-extract >/dev/null)
           desktop-file-validate "$check_dir/squashfs-root/stepcovnet.desktop"
-          appstreamcli validate-tree "$check_dir/squashfs-root"
+          appstreamcli validate-tree --no-net "$check_dir/squashfs-root"
           test -x "$check_dir/squashfs-root/usr/python/bin/python3"
           test -f "$check_dir/squashfs-root/usr/lib/libxcb-cursor.so.0"
           for forbidden in libc.so.6 libGL.so.1 libEGL.so.1 libgbm.so.1 libdbus-1.so.3 libglib-2.0.so.0 libnss3.so; do

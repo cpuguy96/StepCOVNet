@@ -686,3 +686,26 @@ class BuildMacosDmgAndLinuxAppImageTest(unittest.TestCase):
             self.assertEqual(proc.returncode, 0, proc.stderr)
             self.assertIn("--platform", proc.stdout)
             self.assertIn("--zsync-file-url", proc.stdout)
+
+    def test_release_workflow_appstream_validation_is_offline(self) -> None:
+        workflow_path = (
+            pathlib.Path(__file__).resolve().parents[3]
+            / ".github"
+            / "workflows"
+            / "release-desktop.yml"
+        )
+        text = workflow_path.read_text(encoding="utf-8")
+        appstream_lines = [
+            line.strip()
+            for line in text.splitlines()
+            if "appstreamcli validate-tree" in line
+        ]
+        self.assertTrue(
+            appstream_lines, "Expected appstreamcli validate-tree in workflow"
+        )
+        for line in appstream_lines:
+            self.assertIn(
+                "--no-net",
+                line,
+                f"CI appstreamcli validate-tree must pass --no-net to avoid CDN 403 flakes: {line}",
+            )
