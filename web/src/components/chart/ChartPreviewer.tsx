@@ -82,7 +82,7 @@ export default function ChartPreviewer({
   backgroundData = null,
   jacketData = null,
   jacketFilename,
-  defaultDifficulty = "Medium",
+  defaultDifficulty = "Hard",
   onDifficultyChange,
   playMode,
   onPlayModeChange,

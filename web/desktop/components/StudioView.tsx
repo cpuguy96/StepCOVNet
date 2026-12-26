@@ -123,7 +123,7 @@ export function StudioView({
   const [dragOver, setDragOver] = useState(false);
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [playMode, setPlayMode] = useState<StudioPlayMode>("watch");
-  const [selectedDiff, setSelectedDiff] = useState<DifficultyName>("Medium");
+  const [selectedDiff, setSelectedDiff] = useState<DifficultyName>("Hard");
   const downloadZipRef = useRef<(() => void) | null>(null);
 
   const isGenerating =
@@ -717,7 +717,7 @@ export function StudioView({
                     ? withTokenQuery(activeChart.bg_url)
                     : undefined
                 }
-                defaultDifficulty="Medium"
+                defaultDifficulty="Hard"
                 playMode={playMode}
                 onPlayModeChange={setPlayMode}
                 onDifficultyChange={setSelectedDiff}
