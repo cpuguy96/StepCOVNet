@@ -219,11 +219,16 @@ def inspect_ci_status(
     """
     resolved_fetcher = fetch_github_json if fetcher is None else fetcher
     base_url = f"https://api.github.com/repos/{repo}/actions/runs"
+    recent_url = f"{base_url}?per_page={int(per_page)}"
     if len(sha) >= 40:
         runs_url = f"{base_url}?head_sha={sha}&per_page={int(per_page)}"
+        runs_payload = resolved_fetcher(runs_url, timeout=http_timeout, token=token)
+        if not runs_payload.get("workflow_runs"):
+            runs_payload = resolved_fetcher(
+                recent_url, timeout=http_timeout, token=token
+            )
     else:
-        runs_url = f"{base_url}?per_page={int(per_page)}"
-    runs_payload = resolved_fetcher(runs_url, timeout=http_timeout, token=token)
+        runs_payload = resolved_fetcher(recent_url, timeout=http_timeout, token=token)
     matched = [
         r
         for r in runs_payload.get("workflow_runs", [])

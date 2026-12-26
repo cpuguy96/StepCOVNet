@@ -58,7 +58,7 @@ while IFS= read -r path; do
   if [[ "$path" == notebooks/* || "$path" == src/* || "$path" == tools/* || "$path" == "pyproject.toml" || "$path" == .github/workflows/* ]]; then
     needs_nbmake=1
     needs_gate=1
-  elif [[ "$path" == *.py || "$path" == *.md || "$path" == scripts/git_hooks/* ]]; then
+  elif [[ "$path" == *.py || "$path" == *.md || "$path" == scripts/git_hooks/* || "$path" == web/public/samples/* ]]; then
     needs_gate=1
   fi
   if [[ "$path" == "web/package.json" || "$path" == "web/package-lock.json" ]]; then

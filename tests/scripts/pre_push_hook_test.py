@@ -108,6 +108,7 @@ class PrePushHookTest(unittest.TestCase):
             "tests/foo_test.py",
             "docs/README.md",
             "scripts/git_hooks/pre-push",
+            "web/public/samples/fight-for-future.sm",
         ):
             with self.subTest(path=rel):
                 argv = self._run_hook_with_changed_paths([rel])

@@ -175,13 +175,59 @@ class InspectCiStatusTest(unittest.TestCase):
     def test_no_runs_yet_returns_pending(self):
         sha_full = "b" * 40
         runs_url = f"https://api.github.com/repos/o/r/actions/runs?head_sha={sha_full}&per_page=20"
+        recent_url = "https://api.github.com/repos/o/r/actions/runs?per_page=20"
         rep = check_github_ci.inspect_ci_status(
             repo="o/r",
             sha=sha_full,
-            fetcher=self._make_fetcher({runs_url: {"workflow_runs": []}}),
+            fetcher=self._make_fetcher(
+                {runs_url: {"workflow_runs": []}, recent_url: {"workflow_runs": []}}
+            ),
         )
         self.assertEqual(rep["exit_code"], check_github_ci.EXIT_PENDING)
         self.assertEqual(rep["state"], "pending")
+
+    def test_full_sha_falls_back_to_recent_runs_when_head_sha_index_lags(self):
+        sha_full = "d" * 40
+        runs_url = f"https://api.github.com/repos/o/r/actions/runs?head_sha={sha_full}&per_page=20"
+        recent_url = "https://api.github.com/repos/o/r/actions/runs?per_page=20"
+        jobs_url = "https://api.github.com/repos/o/r/actions/runs/401/jobs"
+        rep = check_github_ci.inspect_ci_status(
+            repo="o/r",
+            sha=sha_full,
+            workflow="Web Checks",
+            fetcher=self._make_fetcher(
+                {
+                    runs_url: {"workflow_runs": []},
+                    recent_url: {
+                        "workflow_runs": [
+                            {
+                                "id": 401,
+                                "run_number": 1,
+                                "name": "Web Checks",
+                                "head_sha": sha_full,
+                                "status": "completed",
+                                "conclusion": "success",
+                                "html_url": "https://github.com/o/r/actions/runs/401",
+                                "jobs_url": jobs_url,
+                            }
+                        ]
+                    },
+                    jobs_url: {
+                        "jobs": [
+                            {
+                                "name": "web-build-and-test",
+                                "status": "completed",
+                                "conclusion": "success",
+                                "steps": [],
+                            }
+                        ]
+                    },
+                }
+            ),
+        )
+        self.assertEqual(rep["exit_code"], check_github_ci.EXIT_SUCCESS)
+        self.assertEqual(rep["state"], "success")
+        self.assertEqual(rep["runs"][0]["id"], 401)
 
 
 class RunCheckWaitAndCliTest(unittest.TestCase):
@@ -253,10 +299,12 @@ class RunCheckWaitAndCliTest(unittest.TestCase):
     def test_wait_timeout_returns_pending_and_json_mode(self):
         sha_full = "d" * 40
         now = {"t": 0.0}
+        seen_urls: list[str] = []
 
         def _fake_fetch(url: str, *, timeout: float = 15.0, token: str | None = None):
             del timeout, token
-            self.assertIn(sha_full, url)
+            seen_urls.append(url)
+            self.assertIn("/repos/o/r/actions/runs?", url)
             return {"workflow_runs": []}
 
         def _fake_sleep(dt: float) -> None:
@@ -282,6 +330,7 @@ class RunCheckWaitAndCliTest(unittest.TestCase):
                 clock_fn=lambda: now["t"],
             )
         self.assertEqual(code, check_github_ci.EXIT_PENDING)
+        self.assertTrue(any(f"head_sha={sha_full}" in u for u in seen_urls))
         parsed = json.loads(buf.getvalue())
         self.assertEqual(parsed["state"], "pending")
 

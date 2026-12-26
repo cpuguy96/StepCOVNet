@@ -48,3 +48,26 @@ def test_qualitative_loader_falls_back_on_missing_file_or_difficulty(
     assert partial_rows["Challenge"] == list(
         paper_figures_qualitative._FFF_FALLBACK["Challenge"]
     )
+
+
+def test_draw_step_lane_renders_holds_and_jumps_independently_of_live_sample() -> None:
+    """Exercise hold-bar and jump rendering explicitly so coverage never depends on sample .sm edits."""
+    fig, ax = paper_figures_qualitative.plt.subplots(figsize=(6.0, 2.0))
+    try:
+        paper_figures_qualitative._draw_step_lane(
+            ax,
+            list(paper_figures_qualitative._FFF_FALLBACK["Challenge"]),
+            b0=48.0,
+            b1=64.0,
+            label="Challenge",
+            label_color=paper_figures_qualitative.PALETTE["plum"],
+            show_xlabel=True,
+        )
+        hold_boxes = [
+            p
+            for p in ax.patches
+            if isinstance(p, paper_figures_qualitative.mpatches.FancyBboxPatch)
+        ]
+        assert len(hold_boxes) >= 1
+    finally:
+        paper_figures_qualitative.plt.close(fig)
