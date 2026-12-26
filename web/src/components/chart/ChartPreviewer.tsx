@@ -897,7 +897,7 @@ export default function ChartPreviewer({
         !isPlayingRef.current &&
         pendingAudioSeekRef.current === null &&
         (preRollRef.current.atRest || (audioRef.current?.currentTime ?? 0) <= 0.02);
-      if (parkedAtStart) {
+      if (parkedAtStart && modeRef.current === "play") {
         parkAtStart(computeLeadInSec(activeChart));
       } else {
         const t = getEffectiveResetTime();
@@ -961,9 +961,9 @@ export default function ChartPreviewer({
     ],
   );
 
-  // Reset cleanly on mount & track switch with consistent lead-in across every song:
-  // - Watch mode autoplays with uniform lead-in (muted on initial page open)
-  // - Play Along mode never auto-starts (including when switching songs); parks at lead-in start and waits for Space / Start
+  // Reset cleanly on mount & track switch:
+  // - Watch mode starts audio immediately at 0.00s across every song (muted on initial page open)
+  // - Play Along mode never auto-starts; parks with Play Along lead-in runway and waits for Space / Start
   useEffect(() => {
     const expectedIntent = bumpPlayIntent();
     const audioUrlChanged = lastAudioUrlRef.current !== audioUrl;
@@ -1003,12 +1003,7 @@ export default function ChartPreviewer({
     releaseAllInputs();
 
     if (audio && modeRef.current === "watch") {
-      beginPlaybackWithLeadIn(audio, nextLeadIn, expectedIntent, {
-        muted: mutedNow,
-        fadeOnStart: false,
-        autoplayFallback: true,
-        primeAudio: false,
-      });
+      void attemptAutoplay(audio, expectedIntent, mutedNow);
     } else {
       parkAtStart(nextLeadIn);
     }
@@ -1016,7 +1011,7 @@ export default function ChartPreviewer({
   }, [
     audioUrl,
     smText,
-    beginPlaybackWithLeadIn,
+    attemptAutoplay,
     bumpPlayIntent,
     clearPreRoll,
     clearSilentClock,
@@ -1351,7 +1346,8 @@ export default function ChartPreviewer({
     const startMuted =
       userMutePrefRef.current ??
       (modeRef.current === "watch" ? isMutedRef.current : false);
-    beginPlaybackWithLeadIn(audio, activeLeadInRef.current, intent, {
+    const leadInSec = modeRef.current === "play" ? activeLeadInRef.current : 0;
+    beginPlaybackWithLeadIn(audio, leadInSec, intent, {
       muted: startMuted,
       fadeOnStart: false,
       autoplayFallback: modeRef.current === "watch" && startMuted,
@@ -1623,53 +1619,23 @@ export default function ChartPreviewer({
   const handleSelectWatchMode = useCallback(() => {
     if (mode !== "watch") {
       const nextMuted = userMutePrefRef.current ?? true;
+      const wasInPreRoll = preRollRef.current.active || preRollRef.current.atRest;
+      clearPreRoll();
       applyMuted(nextMuted);
       setMode("watch");
-      if (preRollRef.current.active) {
-        preRollRef.current.autoplayFallback = true;
-      }
       const audio = audioRef.current;
-      if (audio && !isPlayingRef.current) {
+      if (audio && (!isPlayingRef.current || wasInPreRoll)) {
         const intent = bumpPlayIntent();
-        if (audio.ended) {
+        if (audio.ended || wasInPreRoll) {
           audio.currentTime = 0;
           setCurrentTime(0);
           lastUiTimeRef.current = 0;
           setResultsSummary(null);
-          beginPlaybackWithLeadIn(audio, activeLeadInRef.current, intent, {
-            muted: nextMuted,
-            fadeOnStart: false,
-            autoplayFallback: true,
-            primeAudio: !nextMuted,
-          });
-        } else if (
-          preRollRef.current.atRest &&
-          preRollRef.current.remainingSec > 0.02
-        ) {
-          beginPlaybackWithLeadIn(
-            audio,
-            preRollRef.current.remainingSec,
-            intent,
-            {
-              muted: nextMuted,
-              fadeOnStart: false,
-              autoplayFallback: true,
-              primeAudio: !nextMuted,
-            },
-          );
-        } else {
-          void attemptAutoplay(audio, intent, nextMuted);
         }
+        void attemptAutoplay(audio, intent, nextMuted);
       }
     }
-  }, [
-    applyMuted,
-    attemptAutoplay,
-    beginPlaybackWithLeadIn,
-    bumpPlayIntent,
-    mode,
-    setMode,
-  ]);
+  }, [applyMuted, attemptAutoplay, bumpPlayIntent, clearPreRoll, mode, setMode]);
 
   const handleSelectPlayMode = useCallback(() => {
     if (mode !== "play") {
@@ -1959,7 +1925,9 @@ export default function ChartPreviewer({
         className={
           fullStageActive
             ? "relative flex-1 min-h-0 overflow-hidden bg-[#070A10]"
-            : "relative rounded-xl overflow-hidden border border-[#1F293B] bg-[#070A10]"
+            : `relative rounded-xl overflow-hidden border border-[#1F293B] bg-[#070A10] transition-[height] duration-300 ease-out motion-reduce:transition-none ${
+                mode === "play" ? "h-[340px] sm:h-[410px]" : "h-[340px]"
+              }`
         }
       >
         <div className="pointer-events-none absolute top-2.5 left-3 z-10 flex items-center gap-1.5 text-[11px] sc-mono text-[#94A3B8]">
@@ -2051,7 +2019,7 @@ export default function ChartPreviewer({
           className={
             fullStageActive
               ? "w-full h-full block sc-touch-pad cursor-pointer"
-              : `w-full block h-[370px] ${mode === "play" ? "sc-touch-pad cursor-pointer" : ""}`
+              : `w-full h-full block ${mode === "play" ? "sc-touch-pad cursor-pointer" : ""}`
           }
           aria-label="4-panel scrolling dance chart studio"
         />

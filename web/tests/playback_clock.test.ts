@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { computeLeadInSec } from "../src/components/chart/chartConstants";
 import {
   clampAudioSeekSec,
   createSilentClock,
@@ -7,6 +8,31 @@ import {
   startSilentClock,
   stopSilentClock,
 } from "../src/components/chart/PlaybackClock";
+import type { ParsedChart } from "../src/components/chart/SmParser";
+
+function chartWithFirstNoteAt(timeSec: number): ParsedChart {
+  return {
+    stepType: "dance-single",
+    description: "",
+    difficulty: "Challenge",
+    meter: 10,
+    stepRows: 1,
+    durationSec: 48,
+    notes: [{ beat: 0, timeSec, col: 0, kind: "tap", quant: 4 }],
+  };
+}
+
+describe("computeLeadInSec", () => {
+  it("adds visual runway only when first note starts before 1.0s and skips stutter on natural intros", () => {
+    expect(computeLeadInSec(undefined)).toBe(0);
+    expect(computeLeadInSec(chartWithFirstNoteAt(0.026))).toBeCloseTo(1.074, 3);
+    expect(computeLeadInSec(chartWithFirstNoteAt(0.5))).toBeCloseTo(0.6, 3);
+    // Natural >= 1.0s musical intro starts audio immediately with 0s artificial stutter
+    expect(computeLeadInSec(chartWithFirstNoteAt(1.0))).toBe(0);
+    expect(computeLeadInSec(chartWithFirstNoteAt(1.25))).toBe(0);
+    expect(computeLeadInSec(chartWithFirstNoteAt(2.45))).toBe(0);
+  });
+});
 
 describe("PlaybackClock silent Watch fallback", () => {
   it("advances linearly from anchor time and handles non-monotonic perf timestamps", () => {

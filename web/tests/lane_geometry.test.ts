@@ -1,5 +1,19 @@
 import { describe, expect, it } from "vitest";
-import { computeLaneGeometry } from "../src/components/chart/ChartCanvasRenderer";
+import {
+  computeLaneGeometry,
+  computePxPerBeat,
+} from "../src/components/chart/ChartCanvasRenderer";
+
+describe("computePxPerBeat", () => {
+  it("keeps standard spacing inline and scales gently on tall playfields to avoid note overload", () => {
+    // Inline Watch (340px, receptorY=62 -> runway=278 < 360 -> 1.0x)
+    expect(computePxPerBeat(1.5, 340, 62)).toBeCloseTo(81, 5);
+    // Inline desktop Play Along (410px, receptorY=62 -> runway=348 < 360 -> 1.0x)
+    expect(computePxPerBeat(1.5, 410, 62)).toBeCloseTo(81, 5);
+    // Tall mobile/desktop full stage (620px / 718px) caps gently at 1.5x
+    expect(computePxPerBeat(1.5, 718, 62)).toBeCloseTo(121.5, 5);
+  });
+});
 
 describe("computeLaneGeometry", () => {
   it("aligns mobile full-stage lanes 1:1 with the 6px-padded bottom touch pads", () => {

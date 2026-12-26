@@ -428,6 +428,18 @@ export function computeLaneGeometry(
   return { laneW, startX, arrowSize };
 }
 
+export function computePxPerBeat(
+  speed: number,
+  height: number,
+  receptorY: number,
+): number {
+  const runway = Math.max(120, height - receptorY);
+  // Scale scroll spacing gently on tall playfields (mobile full-stage / desktop full-height)
+  // so visible note count stays readable (~4.5–5.5 beats) instead of crowding 15–20+ notes at once.
+  const runwayScale = Math.max(1, Math.min(1.5, runway / 360));
+  return 54 * speed * runwayScale;
+}
+
 function drawTopHorizonFade(
   ctx: CanvasRenderingContext2D,
   startX: number,
@@ -439,6 +451,22 @@ function drawTopHorizonFade(
   topFade.addColorStop(1, "rgba(7, 10, 16, 0)");
   ctx.fillStyle = topFade;
   ctx.fillRect(startX, 0, laneW * 4, 26);
+  ctx.restore();
+}
+
+function drawBottomHorizonFade(
+  ctx: CanvasRenderingContext2D,
+  startX: number,
+  laneW: number,
+  H: number,
+): void {
+  const fadeH = Math.min(34, Math.max(16, H * 0.08));
+  ctx.save();
+  const bottomFade = ctx.createLinearGradient(0, H - fadeH, 0, H);
+  bottomFade.addColorStop(0, "rgba(7, 10, 16, 0)");
+  bottomFade.addColorStop(1, "rgba(7, 10, 16, 0.88)");
+  ctx.fillStyle = bottomFade;
+  ctx.fillRect(startX, H - fadeH, laneW * 4, fadeH);
   ctx.restore();
 }
 
@@ -469,7 +497,7 @@ export function drawChartCanvas({
   const holdLaneW = Math.min(laneW, 76);
   const receptorY =
     H < 240 ? Math.max(44, Math.round(H * 0.25)) : isDesktop ? 62 : 72;
-  const pxPerBeat = 54 * speed;
+  const pxPerBeat = computePxPerBeat(speed, H, receptorY);
   const watchAnim =
     mode === "watch" ? computeWatchAutoAnim(notes, timeSec) : null;
 
@@ -834,6 +862,7 @@ function drawWatchModeNotes(
   }
 
   drawTopHorizonFade(ctx, startX, laneW);
+  drawBottomHorizonFade(ctx, startX, laneW, H);
 }
 
 function drawWatchAutoHud(
@@ -971,8 +1000,9 @@ function drawPlayModeNotes(
     );
   }
 
-  // Soft top-edge horizon vignette over the 4 lanes so passed notes/holds exit seamlessly
+  // Soft top/bottom horizon vignettes over the 4 lanes so arrows enter and exit cleanly
   drawTopHorizonFade(ctx, startX, laneW);
+  drawBottomHorizonFade(ctx, startX, laneW, H);
 }
 
 function drawPlayHud(

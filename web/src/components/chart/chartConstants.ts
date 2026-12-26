@@ -32,11 +32,13 @@ export const MAX_SPEED = 4.0;
 export const SPEED_STEP = 0.25;
 export const DEFAULT_SPEED = 1.5;
 export const DEFAULT_VOLUME = 0.8;
-export const TARGET_FIRST_NOTE_RUNWAY_SEC = 1.5;
+export const TARGET_FIRST_NOTE_RUNWAY_SEC = 1.1;
+export const MIN_NATURAL_INTRO_SEC = 1.0;
 
 export function computeLeadInSec(chart: ParsedChart | undefined): number {
   const firstNote = chart?.notes.find((n) => n.kind !== "mine");
   if (!firstNote) return 0;
+  if (firstNote.timeSec >= MIN_NATURAL_INTRO_SEC) return 0;
   return Math.max(0, TARGET_FIRST_NOTE_RUNWAY_SEC - firstNote.timeSec);
 }
 
