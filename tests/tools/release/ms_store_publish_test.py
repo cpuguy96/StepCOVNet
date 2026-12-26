@@ -775,6 +775,27 @@ class MsStorePublishTest(unittest.TestCase):
             self.assertEqual(no_pil_proc.returncode, 0, no_pil_proc.stderr)
             self.assertIn("Dry-run OK", no_pil_proc.stdout)
 
+    def test_release_workflow_publish_store_handles_transitive_skipped_ancestors(
+        self,
+    ) -> None:
+        wf = (
+            pathlib.Path(__file__).resolve().parents[3]
+            / ".github"
+            / "workflows"
+            / "release-desktop.yml"
+        ).read_text(encoding="utf-8")
+        section = wf.split("  publish-microsoft-store:\n", 1)[1].split(
+            "    runs-on:", 1
+        )[0]
+        for required in (
+            "always()",
+            "!cancelled()",
+            "needs.plan.result == 'success'",
+            "needs.build-windows-msix.result == 'success'",
+            "needs.publish-release.result == 'success'",
+        ):
+            self.assertIn(required, section)
+
 
 if __name__ == "__main__":
     unittest.main()

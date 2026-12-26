@@ -1187,6 +1187,11 @@ jobs:
     name: Submit Windows .msix to Microsoft Store
     needs: [plan, build-windows-msix, publish-release]
     if: >-
+      always() &&
+      !cancelled() &&
+      needs.plan.result == 'success' &&
+      needs.build-windows-msix.result == 'success' &&
+      needs.publish-release.result == 'success' &&
       needs.plan.outputs.should_build == 'true' &&
       needs.plan.outputs.channel == 'stable' &&
       needs.plan.outputs.publish_store == 'true'
