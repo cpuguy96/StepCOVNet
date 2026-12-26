@@ -212,7 +212,10 @@ export function ChartTransportRail({
       <button
         type="button"
         disabled={downloading}
-        onClick={onDownloadZip}
+        onClick={(e) => {
+          if (e.detail > 0) e.currentTarget.blur();
+          onDownloadZip();
+        }}
         className={
           hideDesktopExport
             ? "sm:hidden w-full py-2 rounded-lg sc-card-elev border-[#334155] text-[#F8FAFC] hover:border-[#38BDF8] text-xs font-semibold transition cursor-pointer disabled:opacity-60 inline-flex items-center justify-center gap-1.5 whitespace-nowrap"

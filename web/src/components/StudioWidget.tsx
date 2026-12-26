@@ -102,7 +102,10 @@ export default function StudioWidget({
         <div className="grid grid-cols-2 w-full sm:w-auto sm:inline-flex rounded-xl bg-[#07090F]/90 p-1 border border-white/[0.08] text-xs font-semibold">
           <button
             type="button"
-            onClick={() => setTab("studio")}
+            onClick={(e) => {
+              if (e.detail > 0) e.currentTarget.blur();
+              setTab("studio");
+            }}
             className={
               tab === "studio"
                 ? "px-2.5 sm:px-3 py-2 sm:py-1.5 rounded-lg bg-[#1E293B] border border-white/[0.14] text-[#F8FAFC] shadow-sm cursor-pointer text-center whitespace-nowrap transition"
@@ -113,7 +116,10 @@ export default function StudioWidget({
           </button>
           <button
             type="button"
-            onClick={openUploadTab}
+            onClick={(e) => {
+              if (e.detail > 0) e.currentTarget.blur();
+              openUploadTab();
+            }}
             title={UPLOAD_ENABLED ? undefined : "Online upload is coming soon"}
             className={
               !UPLOAD_ENABLED
@@ -140,7 +146,10 @@ export default function StudioWidget({
           <button
             type="button"
             disabled={isDownloadingZip}
-            onClick={() => downloadZipRef.current?.()}
+            onClick={(e) => {
+              if (e.detail > 0) e.currentTarget.blur();
+              downloadZipRef.current?.();
+            }}
             title="Download song & chart ZIP for StepMania"
             className="hidden sm:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/[0.04] border border-white/[0.11] text-xs font-medium text-[#E2E8F0] hover:bg-white/[0.09] hover:border-[#38BDF8]/55 hover:text-[#F8FAFC] transition cursor-pointer disabled:opacity-60 whitespace-nowrap shrink-0"
           >
@@ -175,6 +184,7 @@ export default function StudioWidget({
               id="mobile-sample-select"
               value={uploadedTrack ? "__uploaded__" : String(sampleIdx)}
               onChange={(e) => {
+                e.currentTarget.blur();
                 const idx = Number.parseInt(e.target.value, 10);
                 if (Number.isFinite(idx)) {
                   replaceUploadedTrack(null);
@@ -202,7 +212,8 @@ export default function StudioWidget({
                 <button
                   key={s.id}
                   type="button"
-                  onClick={() => {
+                  onClick={(e) => {
+                    if (e.detail > 0) e.currentTarget.blur();
                     replaceUploadedTrack(null);
                     setSampleIdx(idx);
                   }}

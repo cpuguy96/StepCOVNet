@@ -434,9 +434,10 @@ export function computePxPerBeat(
   receptorY: number,
 ): number {
   const runway = Math.max(120, height - receptorY);
-  // Scale scroll spacing gently on tall playfields (mobile full-stage / desktop full-height)
-  // so visible note count stays readable (~4.5–5.5 beats) instead of crowding 15–20+ notes at once.
-  const runwayScale = Math.max(1, Math.min(1.5, runway / 360));
+  // Normalize scroll distance proportionally to runway height so full-screen
+  // playfields (1080p, 1440p, mobile stage) show the same clean ~3.7 beats at 1.5x
+  // with wider arrow spacing instead of piling 15–30 notes onto tall monitors.
+  const runwayScale = Math.max(1, runway / 300);
   return 54 * speed * runwayScale;
 }
 

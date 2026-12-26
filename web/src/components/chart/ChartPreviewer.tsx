@@ -2044,16 +2044,20 @@ export default function ChartPreviewer({
               e.currentTarget.blur();
               handleSelectPlayMode();
             }}
-            className="btn-accent absolute bottom-3 right-3 z-10 px-3 py-1.5 rounded-lg text-xs font-semibold shadow-lg inline-flex items-center gap-1.5 cursor-pointer"
+            className="absolute bottom-3 right-3 z-10 px-3 py-1.5 rounded-lg bg-[#0A1122]/90 backdrop-blur-sm border border-[#38BDF8]/65 hover:border-[#38BDF8] hover:bg-[#111D38] text-[#E0F2FE] hover:text-white text-xs font-semibold shadow-lg inline-flex items-center gap-1.5 transition cursor-pointer"
           >
             <svg
-              width="11"
-              height="11"
+              width="13"
+              height="13"
               viewBox="0 0 24 24"
               fill="currentColor"
+              className="text-[#38BDF8]"
               aria-hidden="true"
             >
-              <polygon points="6 4 20 12 6 20 6 4" />
+              <polygon points="12 2 16.5 7.5 7.5 7.5" />
+              <polygon points="12 22 16.5 16.5 7.5 16.5" />
+              <polygon points="2 12 7.5 7.5 7.5 16.5" />
+              <polygon points="22 12 16.5 7.5 16.5 16.5" />
             </svg>
             <span>Play Along</span>
           </button>

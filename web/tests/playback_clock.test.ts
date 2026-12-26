@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { computeLeadInSec } from "../src/components/chart/chartConstants";
+import {
+  computeLeadInSec,
+  DEFAULT_VOLUME,
+} from "../src/components/chart/chartConstants";
 import {
   clampAudioSeekSec,
   createSilentClock,
@@ -23,10 +26,14 @@ function chartWithFirstNoteAt(timeSec: number): ParsedChart {
 }
 
 describe("computeLeadInSec", () => {
+  it("defaults studio volume to 50%", () => {
+    expect(DEFAULT_VOLUME).toBe(0.5);
+  });
+
   it("adds visual runway only when first note starts before 1.0s and skips stutter on natural intros", () => {
     expect(computeLeadInSec(undefined)).toBe(0);
-    expect(computeLeadInSec(chartWithFirstNoteAt(0.026))).toBeCloseTo(1.074, 3);
-    expect(computeLeadInSec(chartWithFirstNoteAt(0.5))).toBeCloseTo(0.6, 3);
+    expect(computeLeadInSec(chartWithFirstNoteAt(0.026))).toBeCloseTo(0.974, 3);
+    expect(computeLeadInSec(chartWithFirstNoteAt(0.5))).toBeCloseTo(0.5, 3);
     // Natural >= 1.0s musical intro starts audio immediately with 0s artificial stutter
     expect(computeLeadInSec(chartWithFirstNoteAt(1.0))).toBe(0);
     expect(computeLeadInSec(chartWithFirstNoteAt(1.25))).toBe(0);

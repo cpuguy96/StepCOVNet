@@ -160,13 +160,16 @@ export function ChartControlsBar({
             }
           >
             <svg
-              width="12"
-              height="12"
+              width="13"
+              height="13"
               viewBox="0 0 24 24"
               fill="currentColor"
               aria-hidden="true"
             >
-              <polygon points="6 4 20 12 6 20 6 4" />
+              <polygon points="12 2 16.5 7.5 7.5 7.5" />
+              <polygon points="12 22 16.5 16.5 7.5 16.5" />
+              <polygon points="2 12 7.5 7.5 7.5 16.5" />
+              <polygon points="22 12 16.5 7.5 16.5 16.5" />
             </svg>
             <span>Play Along</span>
           </button>

@@ -5,13 +5,17 @@ import {
 } from "../src/components/chart/ChartCanvasRenderer";
 
 describe("computePxPerBeat", () => {
-  it("keeps standard spacing inline and scales gently on tall playfields to avoid note overload", () => {
-    // Inline Watch (340px, receptorY=62 -> runway=278 < 360 -> 1.0x)
+  it("keeps visible beat count constant (~3.7 beats at 1.5x) across inline, mobile, 1080p, and 1440p full-screen heights", () => {
+    // Inline Watch (340px, receptorY=62 -> runway=278 < 300 -> 1.0x)
     expect(computePxPerBeat(1.5, 340, 62)).toBeCloseTo(81, 5);
-    // Inline desktop Play Along (410px, receptorY=62 -> runway=348 < 360 -> 1.0x)
-    expect(computePxPerBeat(1.5, 410, 62)).toBeCloseTo(81, 5);
-    // Tall mobile/desktop full stage (620px / 718px) caps gently at 1.5x
-    expect(computePxPerBeat(1.5, 718, 62)).toBeCloseTo(121.5, 5);
+    // Inline desktop Play Along (410px, receptorY=62 -> runway=348 -> ~3.70 beats visible)
+    const inlinePlay = computePxPerBeat(1.5, 410, 62);
+    expect((410 - 62) / inlinePlay).toBeCloseTo(300 / 81, 4);
+    // Tall mobile/desktop/1080p/1440p full-screen heights all show the exact same ~3.70 beats
+    for (const h of [617, 718, 960, 1300]) {
+      const px = computePxPerBeat(1.5, h, 62);
+      expect((h - 62) / px).toBeCloseTo(300 / 81, 4);
+    }
   });
 });
 
