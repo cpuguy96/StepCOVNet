@@ -41,13 +41,17 @@ import {
   type LaneIndex,
 } from "./GameEngine";
 import {
+  advanceSmoothAudioClock,
   clampAudioSeekSec,
   createSilentClock,
+  createSmoothAudioClock,
   readSilentClockSec,
+  resetSmoothAudioClock,
   resolveSilentFallbackStartSec,
   startSilentClock,
   stopSilentClock,
   type SilentClockState,
+  type SmoothAudioClock,
 } from "./PlaybackClock";
 import { buildStepManiaZip } from "./SmPackager";
 import {
@@ -133,12 +137,8 @@ export default function ChartPreviewer({
   const renderFrameRef = useRef<() => void>(() => {});
   const isPlayingRef = useRef<boolean>(false);
   const modeRef = useRef<StudioPlayMode>(mode);
-  const clockRef = useRef({
-    lastAudioTime: 0,
-    lastPerfMs: 0,
-    lastReturned: 0,
-    wasPlaying: false,
-  });
+  const clockRef = useRef<SmoothAudioClock>(createSmoothAudioClock());
+  const canvasMetricsRef = useRef({ width: 520, height: 340, dpr: 1 });
   const laneSourcesRef = useRef<
     [Set<string>, Set<string>, Set<string>, Set<string>]
   >([new Set(), new Set(), new Set(), new Set()]);
@@ -486,12 +486,7 @@ export default function ChartPreviewer({
       );
       const nowMs = performance.now();
       startSilentClock(silentClockRef.current, startSec, nowMs);
-      clockRef.current = {
-        lastAudioTime: startSec,
-        lastPerfMs: nowMs,
-        lastReturned: startSec,
-        wasPlaying: false,
-      };
+      resetSmoothAudioClock(clockRef.current, startSec, nowMs, false);
       isPlayingRef.current = true;
       setIsPlaying(true);
     },
@@ -538,12 +533,7 @@ export default function ChartPreviewer({
           audio.load();
         }
         seekAudioSafely(audio, handoffSec);
-        clockRef.current = {
-          lastAudioTime: handoffSec,
-          lastPerfMs: nowMs,
-          lastReturned: handoffSec,
-          wasPlaying: false,
-        };
+        resetSmoothAudioClock(clockRef.current, handoffSec, nowMs, false);
         audio.volume = volumeRef.current;
         audio.muted = false;
         setIsMuted(false);
@@ -792,50 +782,14 @@ export default function ChartPreviewer({
       if (audio.paused && pr.atRest) {
         return -pr.remainingSec;
       }
-      const raw = audio.currentTime;
-      const clock = clockRef.current;
-      if (audio.paused || audio.ended) {
-        clock.lastAudioTime = raw;
-        clock.lastPerfMs = nowMs;
-        clock.lastReturned = raw;
-        clock.wasPlaying = false;
-        return raw;
-      }
-      const rate = audio.playbackRate || 1;
-      // Only extrapolate smoothly when media has buffered playback data (HAVE_FUTURE_DATA = 3)
-      const canExtrapolate = audio.readyState >= 3;
-
-      if (!clock.wasPlaying) {
-        clock.lastAudioTime = raw;
-        clock.lastPerfMs = nowMs;
-        clock.lastReturned = raw;
-        clock.wasPlaying = true;
-        return raw;
-      }
-
-      if (raw !== clock.lastAudioTime) {
-        clock.lastAudioTime = raw;
-        clock.lastPerfMs = nowMs;
-        // Preserve monotonicity against tiny negative audio-tick jitter, while honoring real seeks
-        if (raw < clock.lastReturned && clock.lastReturned - raw < 0.15) {
-          return clock.lastReturned;
-        }
-        clock.lastReturned = raw;
-        return raw;
-      }
-
-      if (!canExtrapolate) {
-        return clock.lastReturned;
-      }
-      const extrapolated = Math.min(
-        0.05,
-        Math.max(0, (nowMs - clock.lastPerfMs) / 1000),
+      return advanceSmoothAudioClock(
+        clockRef.current,
+        audio.currentTime,
+        nowMs,
+        audio.playbackRate || 1,
+        audio.paused || audio.ended,
+        audio.readyState >= 3,
       );
-      const candidate = raw + extrapolated * rate;
-      if (candidate > clock.lastReturned) {
-        clock.lastReturned = candidate;
-      }
-      return clock.lastReturned;
     },
     [getLoopDurationSec],
   );
@@ -852,12 +806,7 @@ export default function ChartPreviewer({
         }
         const { intent, fadeOnStart, autoplayFallback } = pr;
         clearPreRoll();
-        clockRef.current = {
-          lastAudioTime: 0,
-          lastPerfMs: nowMs,
-          lastReturned: 0,
-          wasPlaying: false,
-        };
+        resetSmoothAudioClock(clockRef.current, 0, nowMs, false);
         launchAudioAtZero(audio, intent, fadeOnStart, autoplayFallback);
         return 0;
       }
@@ -945,12 +894,7 @@ export default function ChartPreviewer({
           audio.pause();
           audio.currentTime = 0;
         }
-        clockRef.current = {
-          lastAudioTime: 0,
-          lastPerfMs: performance.now(),
-          lastReturned: 0,
-          wasPlaying: false,
-        };
+        resetSmoothAudioClock(clockRef.current, 0, performance.now(), false);
         const nextChart = simfile.charts.find((c) => c.difficulty === nextDiff);
         parkAtStart(computeLeadInSec(nextChart));
         isPlayingRef.current = false;
@@ -1001,12 +945,7 @@ export default function ChartPreviewer({
       audio.muted = mutedNow;
     }
     isMutedRef.current = mutedNow;
-    clockRef.current = {
-      lastAudioTime: 0,
-      lastPerfMs: performance.now(),
-      lastReturned: 0,
-      wasPlaying: false,
-    };
+    resetSmoothAudioClock(clockRef.current, 0, performance.now(), false);
     isPlayingRef.current = false;
     setIsPlaying(false);
     setIsMuted(mutedNow);
@@ -1211,10 +1150,27 @@ export default function ChartPreviewer({
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
-    const ctx = canvas.getContext("2d");
+    const ctx = canvas.getContext("2d", { alpha: false }) ?? canvas.getContext("2d");
     if (!ctx) return;
 
     let cancelled = false;
+
+    const syncCanvasMetrics = () => {
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const rect = canvas.getBoundingClientRect();
+      const containerW = canvasContainerRef.current?.clientWidth ?? 0;
+      const W = containerW > 0 ? containerW : rect.width > 0 ? rect.width : 520;
+      const H = rect.height > 0 ? rect.height : 290;
+      const pixelW = Math.max(1, Math.floor(W * dpr));
+      const pixelH = Math.max(1, Math.floor(H * dpr));
+      if (canvas.width !== pixelW || canvas.height !== pixelH) {
+        canvas.width = pixelW;
+        canvas.height = pixelH;
+      }
+      canvasMetricsRef.current = { width: W, height: H, dpr };
+    };
+
+    syncCanvasMetrics();
 
     const renderFrame = () => {
       const nowMs = performance.now();
@@ -1239,28 +1195,31 @@ export default function ChartPreviewer({
       if (
         scrubbingTimeRef.current === null &&
         !preRollRef.current.active &&
-        mediaRunning &&
-        Math.abs(tSec - lastUiTimeRef.current) >= 0.1
+        mediaRunning
       ) {
-        lastUiTimeRef.current = tSec;
-        setCurrentTime(tSec);
+        // Throttle React re-renders during Play Along to keep mobile 60/120Hz rAF silky smooth,
+        // while updating immediately when crossing the 0.25s Restart button threshold.
+        const crossedRestartThreshold =
+          modeRef.current === "play" &&
+          lastUiTimeRef.current <= 0.25 &&
+          tSec > 0.25;
+        const uiInterval =
+          modeRef.current === "watch"
+            ? 0.1
+            : fullStageActiveRef.current
+              ? 0.5
+              : 0.25;
+        if (
+          crossedRestartThreshold ||
+          Math.abs(tSec - lastUiTimeRef.current) >= uiInterval
+        ) {
+          lastUiTimeRef.current = tSec;
+          setCurrentTime(tSec);
+        }
       }
 
-      const dpr = window.devicePixelRatio || 1;
-      const rect = canvas.getBoundingClientRect();
-      const containerW = canvasContainerRef.current?.clientWidth ?? 0;
-      const W = containerW > 0 ? containerW : rect.width > 0 ? rect.width : 520;
-      const H = rect.height > 0 ? rect.height : 290;
-      if (
-        canvas.width !== Math.floor(W * dpr) ||
-        canvas.height !== Math.floor(H * dpr)
-      ) {
-        canvas.width = Math.floor(W * dpr);
-        canvas.height = Math.floor(H * dpr);
-      }
-
-      ctx.save();
-      ctx.scale(dpr, dpr);
+      const { width: W, height: H, dpr } = canvasMetricsRef.current;
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       drawChartCanvas({
         ctx,
         width: W,
@@ -1276,8 +1235,8 @@ export default function ChartPreviewer({
         isDesktopViewport: !isTouchStageRef.current,
         isPlaying: isPlayingRef.current,
         fullStage: fullStageActiveRef.current,
+        dpr,
       });
-      ctx.restore();
     };
 
     renderFrameRef.current = renderFrame;
@@ -1301,14 +1260,20 @@ export default function ChartPreviewer({
       if (cancelled || resizeRaf !== 0) return;
       resizeRaf = requestAnimationFrame(() => {
         resizeRaf = 0;
-        if (!cancelled) renderFrame();
+        if (!cancelled) {
+          syncCanvasMetrics();
+          renderFrame();
+        }
       });
     };
 
     const ro =
       typeof ResizeObserver !== "undefined"
         ? new ResizeObserver(() => {
-            if (!cancelled) renderFrame();
+            if (!cancelled) {
+              syncCanvasMetrics();
+              renderFrame();
+            }
           })
         : null;
     if (canvasContainerRef.current) {
@@ -1328,7 +1293,11 @@ export default function ChartPreviewer({
     };
   }, [
     activeChart,
+    bpm,
+    desktopFullStage,
     flushPreRollIfDue,
+    isCoarsePointer,
+    isMobileViewport,
     isPlaying,
     mode,
     simfile.bpms,
@@ -1346,12 +1315,7 @@ export default function ChartPreviewer({
     clearSilentClock();
     audio.pause();
     audio.currentTime = 0;
-    clockRef.current = {
-      lastAudioTime: 0,
-      lastPerfMs: performance.now(),
-      lastReturned: 0,
-      wasPlaying: false,
-    };
+    resetSmoothAudioClock(clockRef.current, 0, performance.now(), false);
     resetGameForSeek(gameStateRef.current, 0);
     setCurrentTime(0);
     lastUiTimeRef.current = 0;
@@ -1457,12 +1421,7 @@ export default function ChartPreviewer({
         );
         stopSilentClock(silentClockRef.current);
         seekAudioSafely(audio, curT);
-        clockRef.current = {
-          lastAudioTime: curT,
-          lastPerfMs: nowMs,
-          lastReturned: curT,
-          wasPlaying: false,
-        };
+        resetSmoothAudioClock(clockRef.current, curT, nowMs, false);
         lastUiTimeRef.current = curT;
         setCurrentTime(curT);
       }
@@ -1523,12 +1482,12 @@ export default function ChartPreviewer({
         startSilentClock(silentClockRef.current, target, performance.now());
       }
       seekAudioSafely(audio, target);
-      clockRef.current = {
-        lastAudioTime: target,
-        lastPerfMs: performance.now(),
-        lastReturned: target,
-        wasPlaying: !audio.paused,
-      };
+      resetSmoothAudioClock(
+        clockRef.current,
+        target,
+        performance.now(),
+        !audio.paused,
+      );
       lastUiTimeRef.current = target;
       setCurrentTime(target);
       renderFrameRef.current();
@@ -1573,12 +1532,12 @@ export default function ChartPreviewer({
       if (!isDragging) {
         seekAudioSafely(audio, val);
       }
-      clockRef.current = {
-        lastAudioTime: val,
-        lastPerfMs: performance.now(),
-        lastReturned: val,
-        wasPlaying: !audio.paused,
-      };
+      resetSmoothAudioClock(
+        clockRef.current,
+        val,
+        performance.now(),
+        !audio.paused,
+      );
       lastUiTimeRef.current = val;
       setCurrentTime(val);
       setResultsSummary(null);
@@ -1721,12 +1680,7 @@ export default function ChartPreviewer({
         audio.pause();
         audio.currentTime = 0;
       }
-      clockRef.current = {
-        lastAudioTime: 0,
-        lastPerfMs: performance.now(),
-        lastReturned: 0,
-        wasPlaying: false,
-      };
+      resetSmoothAudioClock(clockRef.current, 0, performance.now(), false);
       parkAtStart(activeLeadInRef.current);
       isPlayingRef.current = false;
       setIsPlaying(false);
@@ -1903,12 +1857,12 @@ export default function ChartPreviewer({
           if (silentClockRef.current.active) {
             stopSilentClock(silentClockRef.current);
             const cur = e.currentTarget.currentTime;
-            clockRef.current = {
-              lastAudioTime: cur,
-              lastPerfMs: performance.now(),
-              lastReturned: cur,
-              wasPlaying: true,
-            };
+            resetSmoothAudioClock(
+              clockRef.current,
+              cur,
+              performance.now(),
+              true,
+            );
           }
           isPlayingRef.current = true;
           setIsPlaying(true);

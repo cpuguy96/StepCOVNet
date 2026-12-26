@@ -6,9 +6,12 @@ import {
   stepTrackIndex,
 } from "../src/components/chart/chartConstants";
 import {
+  advanceSmoothAudioClock,
   clampAudioSeekSec,
   createSilentClock,
+  createSmoothAudioClock,
   readSilentClockSec,
+  resetSmoothAudioClock,
   resolveSilentFallbackStartSec,
   startSilentClock,
   stopSilentClock,
@@ -178,5 +181,83 @@ describe("PlaybackClock silent Watch fallback", () => {
     expect(resolveSilentFallbackStartSec(undefined, null, 7.25)).toBe(7.25);
     expect(resolveSilentFallbackStartSec(undefined, null, Number.NaN)).toBe(0);
     expect(resolveSilentFallbackStartSec(undefined, -5, 3)).toBe(0);
+  });
+});
+
+describe("SmoothAudioClock PLL (mobile 60/120Hz smoothness)", () => {
+  it("stays silky smooth across 200ms mobile audio.currentTime bursts with jitter at 60Hz and 120Hz", () => {
+    for (const frameMs of [1000 / 60, 1000 / 120]) {
+      const clock = createSmoothAudioClock();
+      let prev = advanceSmoothAudioClock(clock, 1.0, 1000, 1, false, true);
+      let rawAudio = 1.0;
+      let lastBurstMs = 1000;
+      const deltas: number[] = [];
+
+      // Simulate 1.2s of playback where mobile OS only updates audio.currentTime every ~200ms with ±18ms jitter
+      for (let i = 1; i <= Math.round(1200 / frameMs); i++) {
+        const nowMs = 1000 + i * frameMs;
+        if (nowMs - lastBurstMs >= 200) {
+          const jitter = i % 2 === 0 ? 0.018 : -0.016;
+          rawAudio = 1.0 + (nowMs - 1000) / 1000 + jitter;
+          lastBurstMs = nowMs;
+        }
+        const cur = advanceSmoothAudioClock(clock, rawAudio, nowMs, 1, false, true);
+        deltas.push(cur - prev);
+        expect(cur).toBeGreaterThanOrEqual(prev);
+        prev = cur;
+      }
+
+      // Zero 50ms freeze frames (every frame advances smoothly) and zero teleport spikes
+      const expectedStepSec = frameMs / 1000;
+      const minDelta = Math.min(...deltas);
+      const maxDelta = Math.max(...deltas);
+      expect(minDelta).toBeGreaterThan(expectedStepSec * 0.8);
+      expect(maxDelta).toBeLessThan(expectedStepSec * 1.2);
+      // Stays tightly phase-locked to real audio time
+      expect(Math.abs(prev - 2.2)).toBeLessThan(0.02);
+    }
+  });
+
+  it("converges smoothly from a 60ms mobile OS audio startup offset without hitching", () => {
+    const clock = createSmoothAudioClock();
+    let prev = advanceSmoothAudioClock(clock, 0.0, 1000, 1, false, true);
+    let rawAudio = 0.0;
+    const frameMs = 1000 / 60;
+    for (let i = 1; i <= 90; i++) {
+      const nowMs = 1000 + i * frameMs;
+      // Audio hardware started 60ms late and reports every ~150ms
+      if (i % 9 === 0) {
+        rawAudio = Math.max(0, (nowMs - 1000) / 1000 - 0.06);
+      }
+      const cur = advanceSmoothAudioClock(clock, rawAudio, nowMs, 1, false, true);
+      expect(cur).toBeGreaterThan(prev);
+      expect(cur - prev).toBeLessThan((frameMs / 1000) * 1.2);
+      prev = cur;
+    }
+    expect(Math.abs(prev - (1.5 - 0.06))).toBeLessThan(0.015);
+  });
+
+  it("snaps immediately on seeks and Watch loop wraps, and pauses cleanly on genuine audio stalls (>450ms)", () => {
+    const clock = createSmoothAudioClock();
+    advanceSmoothAudioClock(clock, 47.8, 10_000, 1, false, true);
+
+    // Watch loop wrap from 47.8s -> 0.05s snaps immediately
+    const wrapped = advanceSmoothAudioClock(clock, 0.05, 10_016, 1, false, true);
+    expect(wrapped).toBeCloseTo(0.05, 5);
+
+    // Real seek forward snaps immediately
+    const sought = advanceSmoothAudioClock(clock, 22.4, 10_032, 1, false, true);
+    expect(sought).toBeCloseTo(22.4, 5);
+
+    // Genuine network/decoder stall (>450ms unchanged audio.currentTime) halts runaway extrapolation
+    let t = sought;
+    for (let i = 1; i <= 40; i++) {
+      t = advanceSmoothAudioClock(clock, 22.4, 10_032 + i * 20, 1, false, true);
+    }
+    expect(t).toBeLessThanOrEqual(22.9);
+
+    // Pause resets cleanly
+    resetSmoothAudioClock(clock, 5.0, 12_000, false);
+    expect(advanceSmoothAudioClock(clock, 5.0, 12_050, 1, true, true)).toBe(5.0);
   });
 });

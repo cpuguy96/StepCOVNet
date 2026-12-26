@@ -22,21 +22,50 @@ export const QUANT_COLORS: Record<Quantization, string> = {
 
 const ARROW_ANGLES = [Math.PI, Math.PI / 2, -Math.PI / 2, 0] as const;
 
-function traceArrowPath(ctx: CanvasRenderingContext2D, size: number): void {
-  ctx.beginPath();
-  ctx.moveTo(size * 0.52, 0);
-  ctx.lineTo(0, -size * 0.48);
-  ctx.lineTo(-size * 0.14, -size * 0.34);
-  ctx.lineTo(size * 0.1, -size * 0.14);
-  ctx.lineTo(-size * 0.48, -size * 0.14);
-  ctx.lineTo(-size * 0.48, size * 0.14);
-  ctx.lineTo(size * 0.1, size * 0.14);
-  ctx.lineTo(-size * 0.14, size * 0.34);
-  ctx.lineTo(0, size * 0.48);
-  ctx.closePath();
+interface CachedArrowSprite {
+  canvas: HTMLCanvasElement;
+  cssBox: number;
 }
 
-export function drawArrow(
+const MAX_ARROW_SPRITES = 96;
+const arrowSpriteCache = new Map<string, CachedArrowSprite>();
+
+function getCachedSolidArrowSprite(
+  size: number,
+  col: 0 | 1 | 2 | 3,
+  fill: string,
+  stroke: string,
+  dpr: number,
+): CachedArrowSprite | null {
+  if (typeof document === "undefined") return null;
+  const qSize = Math.round(size * 2) / 2;
+  const qDpr = Math.min(2, Math.max(1, Math.round(dpr * 4) / 4));
+  const key = `${qSize}|${col}|${fill}|${stroke}|${qDpr}`;
+  const hit = arrowSpriteCache.get(key);
+  if (hit) return hit;
+
+  const cssBox = Math.ceil(qSize * 1.24 + 6);
+  const off = document.createElement("canvas");
+  off.width = Math.ceil(cssBox * qDpr);
+  off.height = Math.ceil(cssBox * qDpr);
+  const octx = off.getContext("2d");
+  if (!octx) return null;
+
+  octx.scale(qDpr, qDpr);
+  drawArrowVector(octx, cssBox / 2, cssBox / 2, qSize, col, fill, stroke, 1);
+
+  if (arrowSpriteCache.size >= MAX_ARROW_SPRITES) {
+    const oldestKey = arrowSpriteCache.keys().next().value;
+    if (oldestKey !== undefined) {
+      arrowSpriteCache.delete(oldestKey);
+    }
+  }
+  const entry: CachedArrowSprite = { canvas: off, cssBox };
+  arrowSpriteCache.set(key, entry);
+  return entry;
+}
+
+function drawArrowVector(
   ctx: CanvasRenderingContext2D,
   x: number,
   y: number,
@@ -80,6 +109,56 @@ export function drawArrow(
     ctx.stroke();
   }
   ctx.restore();
+}
+
+function traceArrowPath(ctx: CanvasRenderingContext2D, size: number): void {
+  ctx.beginPath();
+  ctx.moveTo(size * 0.52, 0);
+  ctx.lineTo(0, -size * 0.48);
+  ctx.lineTo(-size * 0.14, -size * 0.34);
+  ctx.lineTo(size * 0.1, -size * 0.14);
+  ctx.lineTo(-size * 0.48, -size * 0.14);
+  ctx.lineTo(-size * 0.48, size * 0.14);
+  ctx.lineTo(size * 0.1, size * 0.14);
+  ctx.lineTo(-size * 0.14, size * 0.34);
+  ctx.lineTo(0, size * 0.48);
+  ctx.closePath();
+}
+
+export function drawArrow(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  size: number,
+  col: 0 | 1 | 2 | 3,
+  fill: string | null,
+  stroke: string | null,
+  alpha = 1,
+  dpr = 2,
+): void {
+  const isSolidNote = fill !== null && !fill.startsWith("rgba");
+  if (isSolidNote) {
+    const sprite = getCachedSolidArrowSprite(
+      size,
+      col,
+      fill,
+      stroke ?? "#06080C",
+      dpr,
+    );
+    if (sprite) {
+      const half = sprite.cssBox / 2;
+      if (alpha >= 0.999) {
+        ctx.drawImage(sprite.canvas, x - half, y - half, sprite.cssBox, sprite.cssBox);
+      } else {
+        ctx.save();
+        ctx.globalAlpha = alpha;
+        ctx.drawImage(sprite.canvas, x - half, y - half, sprite.cssBox, sprite.cssBox);
+        ctx.restore();
+      }
+      return;
+    }
+  }
+  drawArrowVector(ctx, x, y, size, col, fill, stroke, alpha);
 }
 
 function drawMine(
@@ -252,6 +331,7 @@ export interface RenderChartParams {
   isDesktopViewport?: boolean;
   isPlaying?: boolean;
   fullStage?: boolean;
+  dpr?: number;
 }
 
 interface WatchAutoAnim {
@@ -480,20 +560,66 @@ export function computePxPerBeat(
   return pxPerSec * (60 / safeBpm);
 }
 
+interface CachedHorizonGradients {
+  H: number;
+  receptorY: number;
+  topFadeH: number;
+  topFade: CanvasGradient;
+  bottomFadeH: number;
+  bottomFade: CanvasGradient;
+  laneBeam: CanvasGradient;
+}
+
+const horizonGradientCache = new WeakMap<
+  CanvasRenderingContext2D,
+  CachedHorizonGradients
+>();
+
+function getHorizonGradients(
+  ctx: CanvasRenderingContext2D,
+  H: number,
+  receptorY: number,
+): CachedHorizonGradients {
+  const existing = horizonGradientCache.get(ctx);
+  if (existing && existing.H === H && existing.receptorY === receptorY) {
+    return existing;
+  }
+  const topFadeH = Math.max(22, Math.min(44, Math.round(receptorY * 0.4)));
+  const topFade = ctx.createLinearGradient(0, 0, 0, topFadeH);
+  topFade.addColorStop(0, "rgba(7, 10, 16, 0.96)");
+  topFade.addColorStop(1, "rgba(7, 10, 16, 0)");
+
+  const bottomFadeH = Math.min(54, Math.max(20, Math.round(H * 0.06)));
+  const bottomFade = ctx.createLinearGradient(0, H - bottomFadeH, 0, H);
+  bottomFade.addColorStop(0, "rgba(7, 10, 16, 0)");
+  bottomFade.addColorStop(1, "rgba(7, 10, 16, 0.88)");
+
+  const laneBeam = ctx.createLinearGradient(0, receptorY - 24, 0, H);
+  laneBeam.addColorStop(0, "rgba(56, 189, 248, 0.22)");
+  laneBeam.addColorStop(0.55, "rgba(59, 130, 246, 0.08)");
+  laneBeam.addColorStop(1, "rgba(59, 130, 246, 0)");
+
+  const next: CachedHorizonGradients = {
+    H,
+    receptorY,
+    topFadeH,
+    topFade,
+    bottomFadeH,
+    bottomFade,
+    laneBeam,
+  };
+  horizonGradientCache.set(ctx, next);
+  return next;
+}
+
 function drawTopHorizonFade(
   ctx: CanvasRenderingContext2D,
   startX: number,
   laneW: number,
-  receptorY: number,
+  grads: CachedHorizonGradients,
 ): void {
-  const fadeH = Math.max(22, Math.min(44, Math.round(receptorY * 0.4)));
-  ctx.save();
-  const topFade = ctx.createLinearGradient(0, 0, 0, fadeH);
-  topFade.addColorStop(0, "rgba(7, 10, 16, 0.96)");
-  topFade.addColorStop(1, "rgba(7, 10, 16, 0)");
-  ctx.fillStyle = topFade;
-  ctx.fillRect(startX, 0, laneW * 4, fadeH);
-  ctx.restore();
+  ctx.fillStyle = grads.topFade;
+  ctx.fillRect(startX, 0, laneW * 4, grads.topFadeH);
 }
 
 function drawBottomHorizonFade(
@@ -501,15 +627,10 @@ function drawBottomHorizonFade(
   startX: number,
   laneW: number,
   H: number,
+  grads: CachedHorizonGradients,
 ): void {
-  const fadeH = Math.min(54, Math.max(20, Math.round(H * 0.06)));
-  ctx.save();
-  const bottomFade = ctx.createLinearGradient(0, H - fadeH, 0, H);
-  bottomFade.addColorStop(0, "rgba(7, 10, 16, 0)");
-  bottomFade.addColorStop(1, "rgba(7, 10, 16, 0.88)");
-  ctx.fillStyle = bottomFade;
-  ctx.fillRect(startX, H - fadeH, laneW * 4, fadeH);
-  ctx.restore();
+  ctx.fillStyle = grads.bottomFade;
+  ctx.fillRect(startX, H - grads.bottomFadeH, laneW * 4, grads.bottomFadeH);
 }
 
 export function drawChartCanvas({
@@ -527,8 +648,10 @@ export function drawChartCanvas({
   isDesktopViewport,
   isPlaying = false,
   fullStage = false,
+  dpr = 2,
 }: RenderChartParams): void {
   const isDesktop = isDesktopViewport ?? W >= 420;
+  ctx.globalAlpha = 1;
   ctx.fillStyle = "#070A10";
   ctx.fillRect(0, 0, W, H);
 
@@ -542,6 +665,7 @@ export function drawChartCanvas({
   const uiScale = Math.max(1, Math.min(1.5, arrowSize / 54));
   const receptorY = computeReceptorY(H, arrowSize, isDesktop, fullStage);
   const pxPerBeat = computePxPerBeat(speed, H, receptorY, fullStage, bpm);
+  const grads = getHorizonGradients(ctx, H, receptorY);
   const watchAnim =
     mode === "watch" ? computeWatchAutoAnim(notes, timeSec) : null;
 
@@ -557,11 +681,7 @@ export function drawChartCanvas({
         ? Boolean(gameState?.pressedLanes[c])
         : Boolean(watchAnim?.pressed[c]);
     if (laneLit) {
-      const grad = ctx.createLinearGradient(0, receptorY - 24, 0, H);
-      grad.addColorStop(0, "rgba(56, 189, 248, 0.22)");
-      grad.addColorStop(0.55, "rgba(59, 130, 246, 0.08)");
-      grad.addColorStop(1, "rgba(59, 130, 246, 0)");
-      ctx.fillStyle = grad;
+      ctx.fillStyle = grads.laneBeam;
       ctx.fillRect(lx + 1, 0, laneW - 2, H);
     }
 
@@ -769,6 +889,8 @@ export function drawChartCanvas({
       receptorY,
       H,
       nowMs,
+      dpr,
+      grads,
     );
     drawPlayHud(
       ctx,
@@ -838,6 +960,8 @@ export function drawChartCanvas({
       receptorY,
       H,
       nowMs,
+      dpr,
+      grads,
     );
     if (watchAnim) {
       drawWatchAutoHud(
@@ -873,17 +997,20 @@ function drawWatchModeNotes(
   receptorY: number,
   H: number,
   nowMs: number,
+  dpr: number,
+  grads: CachedHorizonGradients,
 ): void {
   const cullMargin = computeNoteCullMargin(arrowSize);
 
   for (const n of notes) {
     if ((n.kind === "hold" || n.kind === "roll") && n.endBeat !== undefined) {
+      const y1 = receptorY + (n.beat - beatPos) * pxPerBeat;
+      if (y1 > H + cullMargin) break;
       if (n.endTimeSec !== undefined && timeSec > n.endTimeSec && timeSec > 0.01) {
         continue;
       }
-      const y1 = receptorY + (n.beat - beatPos) * pxPerBeat;
       const y2 = receptorY + (n.endBeat - beatPos) * pxPerBeat;
-      if (y2 >= receptorY && y1 <= H + cullMargin) {
+      if (y2 >= receptorY) {
         const cx = startX + (n.col + 0.5) * laneW;
         const active = timeSec > 0.01 && timeSec >= n.timeSec;
         const topY = active ? Math.max(receptorY, y1) : Math.max(0, y1);
@@ -903,8 +1030,9 @@ function drawWatchModeNotes(
 
   for (const n of notes) {
     const y = receptorY + (n.beat - beatPos) * pxPerBeat;
+    if (y > H + cullMargin) break;
+    if (y < -cullMargin) continue;
     if (n.kind === "mine") {
-      if (y < -cullMargin || y > H + cullMargin) continue;
       const cx = startX + (n.col + 0.5) * laneW;
       const passFrac =
         y < receptorY ? Math.min(1, (receptorY - y) / (receptorY * 0.88)) : 0;
@@ -915,7 +1043,6 @@ function drawWatchModeNotes(
     }
     // Once hit at the receptor during playback, arrow dissolves cleanly into the expanding arrow flash
     if (timeSec > 0.01 && timeSec >= n.timeSec) continue;
-    if (y < -cullMargin || y > H + cullMargin) continue;
     const cx = startX + (n.col + 0.5) * laneW;
     const passFrac =
       y < receptorY ? Math.min(1, (receptorY - y) / (receptorY * 0.88)) : 0;
@@ -930,11 +1057,12 @@ function drawWatchModeNotes(
       QUANT_COLORS[n.quant] ?? "#FF3B5C",
       "#06080C",
       alpha,
+      dpr,
     );
   }
 
-  drawTopHorizonFade(ctx, startX, laneW, receptorY);
-  drawBottomHorizonFade(ctx, startX, laneW, H);
+  drawTopHorizonFade(ctx, startX, laneW, grads);
+  drawBottomHorizonFade(ctx, startX, laneW, H, grads);
 }
 
 function drawWatchAutoHud(
@@ -1017,18 +1145,20 @@ function drawPlayModeNotes(
   receptorY: number,
   H: number,
   nowMs: number,
+  dpr: number,
+  grads: CachedHorizonGradients,
 ): void {
   const cullMargin = computeNoteCullMargin(arrowSize);
 
   // Hold / roll bodies first
   for (const entry of entries) {
-    if (entry.status === "skipped") continue;
     const n = entry.note;
     if ((n.kind === "hold" || n.kind === "roll") && n.endBeat !== undefined) {
-      if (entry.holdStatus === "ok") continue;
       const y1 = receptorY + (n.beat - beatPos) * pxPerBeat;
+      if (y1 > H + cullMargin) break;
+      if (entry.status === "skipped" || entry.holdStatus === "ok") continue;
       const y2 = receptorY + (n.endBeat - beatPos) * pxPerBeat;
-      if (y2 < -cullMargin || y1 > H + cullMargin) continue;
+      if (y2 < -cullMargin) continue;
 
       const cx = startX + (n.col + 0.5) * laneW;
       const topY = entry.holdStatus === "active" ? Math.max(receptorY, y1) : Math.max(0, y1);
@@ -1044,7 +1174,8 @@ function drawPlayModeNotes(
   for (const n of notes) {
     if (n.kind !== "mine") continue;
     const y = receptorY + (n.beat - beatPos) * pxPerBeat;
-    if (y < -cullMargin || y > H + cullMargin) continue;
+    if (y > H + cullMargin) break;
+    if (y < -cullMargin) continue;
     const cx = startX + (n.col + 0.5) * laneW;
     const passFrac =
       y < receptorY ? Math.min(1, (receptorY - y) / (receptorY * 0.88)) : 0;
@@ -1055,10 +1186,11 @@ function drawPlayModeNotes(
 
   // Note arrows: missed arrows glide past the receptors and melt smoothly into the top horizon
   for (const entry of entries) {
-    if (entry.status === "hit" || entry.status === "skipped") continue;
     const n = entry.note;
     const y = receptorY + (n.beat - beatPos) * pxPerBeat;
-    if (y < -cullMargin || y > H + cullMargin) continue;
+    if (y > H + cullMargin) break;
+    if (entry.status === "hit" || entry.status === "skipped") continue;
+    if (y < -cullMargin) continue;
 
     const cx = startX + (n.col + 0.5) * laneW;
     const passFrac =
@@ -1075,12 +1207,13 @@ function drawPlayModeNotes(
       QUANT_COLORS[n.quant] ?? "#FF3B5C",
       "#06080C",
       alpha,
+      dpr,
     );
   }
 
   // Soft top/bottom horizon vignettes over the 4 lanes so arrows enter and exit cleanly
-  drawTopHorizonFade(ctx, startX, laneW, receptorY);
-  drawBottomHorizonFade(ctx, startX, laneW, H);
+  drawTopHorizonFade(ctx, startX, laneW, grads);
+  drawBottomHorizonFade(ctx, startX, laneW, H, grads);
 }
 
 function drawPlayHud(

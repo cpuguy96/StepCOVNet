@@ -4,6 +4,114 @@ export interface SilentClockState {
   anchorPerfMs: number;
 }
 
+export interface SmoothAudioClock {
+  lastAudioTime: number;
+  lastAudioChangeMs: number;
+  lastPerfMs: number;
+  smoothedTime: number;
+  pendingDrift: number;
+  wasPlaying: boolean;
+}
+
+export function createSmoothAudioClock(): SmoothAudioClock {
+  return {
+    lastAudioTime: 0,
+    lastAudioChangeMs: 0,
+    lastPerfMs: 0,
+    smoothedTime: 0,
+    pendingDrift: 0,
+    wasPlaying: false,
+  };
+}
+
+export function resetSmoothAudioClock(
+  clock: SmoothAudioClock,
+  timeSec: number,
+  nowMs: number,
+  wasPlaying = false,
+): void {
+  const safe = Number.isFinite(timeSec) ? Math.max(0, timeSec) : 0;
+  clock.lastAudioTime = safe;
+  clock.lastAudioChangeMs = nowMs;
+  clock.lastPerfMs = nowMs;
+  clock.smoothedTime = safe;
+  clock.pendingDrift = 0;
+  clock.wasPlaying = wasPlaying;
+}
+
+/**
+ * Phase-locked loop (PLL) playback clock over HTMLAudioElement.currentTime.
+ *
+ * Mobile browsers (iOS Safari / Android Chrome) often update audio.currentTime
+ * in coarse 100–250 ms bursts with ±20 ms jitter. Advancing smoothly on
+ * performance.now() and gently bleeding filtered drift across rAF frames
+ * eliminates 50 ms freeze-and-teleport stutter at 60/90/120 Hz while staying
+ * tightly phase-locked to real audio and snapping immediately on seeks or loop wraps.
+ */
+export function advanceSmoothAudioClock(
+  clock: SmoothAudioClock,
+  rawAudioSec: number,
+  nowMs: number,
+  playbackRate: number,
+  pausedOrEnded: boolean,
+  canExtrapolate: boolean,
+): number {
+  const raw = Number.isFinite(rawAudioSec) ? Math.max(0, rawAudioSec) : 0;
+  const rate =
+    Number.isFinite(playbackRate) && playbackRate > 0 ? playbackRate : 1;
+
+  if (pausedOrEnded) {
+    resetSmoothAudioClock(clock, raw, nowMs, false);
+    return raw;
+  }
+
+  if (!clock.wasPlaying) {
+    resetSmoothAudioClock(clock, raw, nowMs, true);
+    return raw;
+  }
+
+  const dtSec = Math.min(0.1, Math.max(0, (nowMs - clock.lastPerfMs) / 1000));
+  clock.lastPerfMs = nowMs;
+
+  if (raw !== clock.lastAudioTime) {
+    clock.lastAudioTime = raw;
+    clock.lastAudioChangeMs = nowMs;
+    const predicted = clock.smoothedTime + dtSec * rate;
+    const drift = raw - predicted;
+
+    // Large discontinuity (real seek, Watch loop wrap, or resume from background tab)
+    if (Math.abs(drift) > 0.18) {
+      clock.smoothedTime = raw;
+      clock.pendingDrift = 0;
+      return raw;
+    }
+
+    // Low-pass filter residual drift so symmetric mobile jitter cancels while real offsets converge
+    clock.pendingDrift = clock.pendingDrift * 0.4 + drift * 0.6;
+  } else if (!canExtrapolate) {
+    return clock.smoothedTime;
+  } else {
+    // Hold steady if audio genuinely stalls/buffers longer than 450 ms
+    const sinceAudioTickSec = (nowMs - clock.lastAudioChangeMs) / 1000;
+    if (sinceAudioTickSec > 0.45) {
+      return clock.smoothedTime;
+    }
+  }
+
+  // Apply gentle ±15% max speed bend per frame to absorb pendingDrift imperceptibly
+  const maxPull = dtSec * 0.15 * rate;
+  const pull = Math.max(
+    -maxPull,
+    Math.min(maxPull, clock.pendingDrift * Math.min(1, dtSec * 5)),
+  );
+  clock.pendingDrift -= pull;
+  clock.smoothedTime = Math.max(
+    clock.smoothedTime,
+    clock.smoothedTime + dtSec * rate + pull,
+  );
+  return clock.smoothedTime;
+}
+
 export function createSilentClock(): SilentClockState {
   return {
     active: false,
