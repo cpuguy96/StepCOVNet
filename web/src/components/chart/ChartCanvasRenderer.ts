@@ -22,47 +22,41 @@ export const QUANT_COLORS: Record<Quantization, string> = {
 
 const ARROW_ANGLES = [Math.PI, Math.PI / 2, -Math.PI / 2, 0] as const;
 
-interface CachedArrowSprite {
-  canvas: HTMLCanvasElement;
-  cssBox: number;
+interface UnitArrowPaths {
+  outer: Path2D;
+  innerEdge: Path2D;
+  innerChevron: Path2D;
 }
 
-const MAX_ARROW_SPRITES = 96;
-const arrowSpriteCache = new Map<string, CachedArrowSprite>();
+let unitArrowPaths: UnitArrowPaths | null | undefined;
 
-function getCachedSolidArrowSprite(
-  size: number,
-  col: 0 | 1 | 2 | 3,
-  fill: string,
-  stroke: string,
-  dpr: number,
-): CachedArrowSprite | null {
-  if (typeof document === "undefined") return null;
-  const qSize = Math.round(size * 2) / 2;
-  const qDpr = Math.min(2, Math.max(1, Math.round(dpr * 4) / 4));
-  const key = `${qSize}|${col}|${fill}|${stroke}|${qDpr}`;
-  const hit = arrowSpriteCache.get(key);
-  if (hit) return hit;
+function buildArrowPath2D(scale: number): Path2D {
+  const path = new Path2D();
+  path.moveTo(scale * 0.52, 0);
+  path.lineTo(0, -scale * 0.48);
+  path.lineTo(-scale * 0.14, -scale * 0.34);
+  path.lineTo(scale * 0.1, -scale * 0.14);
+  path.lineTo(-scale * 0.48, -scale * 0.14);
+  path.lineTo(-scale * 0.48, scale * 0.14);
+  path.lineTo(scale * 0.1, scale * 0.14);
+  path.lineTo(-scale * 0.14, scale * 0.34);
+  path.lineTo(0, scale * 0.48);
+  path.closePath();
+  return path;
+}
 
-  const cssBox = Math.ceil(qSize * 1.24 + 6);
-  const off = document.createElement("canvas");
-  off.width = Math.ceil(cssBox * qDpr);
-  off.height = Math.ceil(cssBox * qDpr);
-  const octx = off.getContext("2d");
-  if (!octx) return null;
-
-  octx.scale(qDpr, qDpr);
-  drawArrowVector(octx, cssBox / 2, cssBox / 2, qSize, col, fill, stroke, 1);
-
-  if (arrowSpriteCache.size >= MAX_ARROW_SPRITES) {
-    const oldestKey = arrowSpriteCache.keys().next().value;
-    if (oldestKey !== undefined) {
-      arrowSpriteCache.delete(oldestKey);
-    }
+function getUnitArrowPaths(): UnitArrowPaths | null {
+  if (unitArrowPaths !== undefined) return unitArrowPaths;
+  if (typeof Path2D === "undefined") {
+    unitArrowPaths = null;
+    return null;
   }
-  const entry: CachedArrowSprite = { canvas: off, cssBox };
-  arrowSpriteCache.set(key, entry);
-  return entry;
+  unitArrowPaths = {
+    outer: buildArrowPath2D(1),
+    innerEdge: buildArrowPath2D(0.86),
+    innerChevron: buildArrowPath2D(0.54),
+  };
+  return unitArrowPaths;
 }
 
 function drawArrowVector(
@@ -76,11 +70,41 @@ function drawArrowVector(
   alpha = 1,
 ): void {
   const isSolidNote = fill !== null && !fill.startsWith("rgba");
+  const paths =
+    Number.isFinite(size) && size > 0 ? getUnitArrowPaths() : null;
   ctx.save();
   ctx.translate(x, y);
   ctx.rotate(ARROW_ANGLES[col]);
   ctx.globalAlpha = alpha;
   ctx.lineJoin = "round";
+
+  if (paths) {
+    // Pure vector Path2D rendering avoids detached offscreen <canvas> GPU backing-store
+    // eviction (which turns cached arrow sprites blank after long sessions or tab sleep).
+    ctx.scale(size, size);
+    if (fill) {
+      ctx.fillStyle = fill;
+      ctx.fill(paths.outer);
+    }
+    if (isSolidNote) {
+      ctx.strokeStyle = stroke ?? "#06080C";
+      ctx.lineWidth = Math.max(2.2 / size, 0.048);
+      ctx.stroke(paths.outer);
+
+      ctx.strokeStyle = "rgba(255, 255, 255, 0.28)";
+      ctx.lineWidth = Math.max(1.1 / size, 0.022);
+      ctx.stroke(paths.innerEdge);
+
+      ctx.fillStyle = "rgba(255, 255, 255, 0.36)";
+      ctx.fill(paths.innerChevron);
+    } else if (stroke) {
+      ctx.strokeStyle = stroke;
+      ctx.lineWidth = Math.max(2 / size, 0.04);
+      ctx.stroke(paths.outer);
+    }
+    ctx.restore();
+    return;
+  }
 
   traceArrowPath(ctx, size);
   if (fill) {
@@ -134,30 +158,8 @@ export function drawArrow(
   fill: string | null,
   stroke: string | null,
   alpha = 1,
-  dpr = 2,
+  _dpr = 2,
 ): void {
-  const isSolidNote = fill !== null && !fill.startsWith("rgba");
-  if (isSolidNote) {
-    const sprite = getCachedSolidArrowSprite(
-      size,
-      col,
-      fill,
-      stroke ?? "#06080C",
-      dpr,
-    );
-    if (sprite) {
-      const half = sprite.cssBox / 2;
-      if (alpha >= 0.999) {
-        ctx.drawImage(sprite.canvas, x - half, y - half, sprite.cssBox, sprite.cssBox);
-      } else {
-        ctx.save();
-        ctx.globalAlpha = alpha;
-        ctx.drawImage(sprite.canvas, x - half, y - half, sprite.cssBox, sprite.cssBox);
-        ctx.restore();
-      }
-      return;
-    }
-  }
   drawArrowVector(ctx, x, y, size, col, fill, stroke, alpha);
 }
 
@@ -574,6 +576,14 @@ const horizonGradientCache = new WeakMap<
   CanvasRenderingContext2D,
   CachedHorizonGradients
 >();
+
+export function clearCanvasRendererCaches(
+  ctx: CanvasRenderingContext2D | null,
+): void {
+  if (ctx) {
+    horizonGradientCache.delete(ctx);
+  }
+}
 
 function getHorizonGradients(
   ctx: CanvasRenderingContext2D,

@@ -7,7 +7,11 @@ import {
   useRef,
   useState,
 } from "react";
-import { computeLaneGeometry, drawChartCanvas } from "./ChartCanvasRenderer";
+import {
+  clearCanvasRendererCaches,
+  computeLaneGeometry,
+  drawChartCanvas,
+} from "./ChartCanvasRenderer";
 import { ChartControlsBar } from "./ChartControlsBar";
 import { ChartResultsOverlay } from "./ChartResultsOverlay";
 import { ChartTouchPads } from "./ChartTouchPads";
@@ -994,7 +998,14 @@ export default function ChartPreviewer({
     setIsPlaying(false);
     setIsMuted(mutedNow);
     setCurrentTime(0);
-    setDuration(activeChart?.durationSec ?? 0);
+    const resolvedDur =
+      !audioUrlChanged &&
+      audio &&
+      Number.isFinite(audio.duration) &&
+      audio.duration > 0
+        ? audio.duration
+        : (activeChart?.durationSec ?? 0);
+    setDuration(resolvedDur);
     setResultsSummary(null);
     lastUiTimeRef.current = 0;
     resetGameForSeek(gameStateRef.current, 0);
@@ -1283,6 +1294,35 @@ export default function ChartPreviewer({
       });
     };
 
+    const onContextRestored = () => {
+      if (cancelled) return;
+      const ctx =
+        canvas.getContext("2d", { alpha: false }) ?? canvas.getContext("2d");
+      clearCanvasRendererCaches(ctx);
+      syncCanvasMetrics();
+      renderFrameRef.current();
+    };
+
+    const onVisibilityResume = () => {
+      if (cancelled || document.hidden) return;
+      const audio = audioRef.current;
+      if (
+        audio &&
+        !audio.paused &&
+        !silentClockRef.current.active &&
+        !preRollRef.current.active
+      ) {
+        resetSmoothAudioClock(
+          clockRef.current,
+          audio.currentTime,
+          performance.now(),
+          true,
+        );
+      }
+      syncCanvasMetrics();
+      renderFrameRef.current();
+    };
+
     const ro =
       typeof ResizeObserver !== "undefined"
         ? new ResizeObserver(() => {
@@ -1296,6 +1336,8 @@ export default function ChartPreviewer({
       ro?.observe(canvasContainerRef.current);
     }
     ro?.observe(canvas);
+    canvas.addEventListener("contextrestored", onContextRestored);
+    document.addEventListener("visibilitychange", onVisibilityResume);
     window.addEventListener("resize", scheduleResizeRender);
 
     return () => {
@@ -1303,6 +1345,8 @@ export default function ChartPreviewer({
       if (resizeRaf !== 0) {
         cancelAnimationFrame(resizeRaf);
       }
+      canvas.removeEventListener("contextrestored", onContextRestored);
+      document.removeEventListener("visibilitychange", onVisibilityResume);
       window.removeEventListener("resize", scheduleResizeRender);
       ro?.disconnect();
     };
@@ -2087,6 +2131,26 @@ export default function ChartPreviewer({
           }
         }}
         onEnded={() => {
+          if (modeRef.current === "watch") {
+            const audio = audioRef.current;
+            if (audio) {
+              // Safari / mobile HTTP 206 safety net: seamlessly restart loop if `ended` fires
+              const intent = bumpPlayIntent();
+              clearPreRoll();
+              clearSilentClock();
+              audio.currentTime = 0;
+              resetSmoothAudioClock(
+                clockRef.current,
+                0,
+                performance.now(),
+                false,
+              );
+              lastUiTimeRef.current = 0;
+              setCurrentTime(0);
+              void attemptAutoplay(audio, intent, isMutedRef.current);
+              return;
+            }
+          }
           wantAudioPlayingRef.current = false;
           clearPreRoll();
           clearSilentClock();

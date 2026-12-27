@@ -1,9 +1,10 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   computeLaneGeometry,
   computeNoteCullMargin,
   computePxPerBeat,
   computeReceptorY,
+  drawArrow,
 } from "../src/components/chart/ChartCanvasRenderer";
 import { DEFAULT_SPEED } from "../src/components/chart/chartConstants";
 
@@ -114,5 +115,39 @@ describe("computeLaneGeometry", () => {
     const full1440p = computeLaneGeometry(2560, true, true, 1340);
     expect(full1440p.laneW).toBe(144);
     expect(full1440p.arrowSize).toBeCloseTo(144 * 0.74, 1);
+  });
+});
+
+describe("drawArrow vector rendering", () => {
+  it("renders solid note arrows directly via vector paths without detached offscreen canvas blits", () => {
+    const drawImage = vi.fn();
+    const fill = vi.fn();
+    const stroke = vi.fn();
+    const ctx = {
+      save: vi.fn(),
+      restore: vi.fn(),
+      translate: vi.fn(),
+      rotate: vi.fn(),
+      scale: vi.fn(),
+      beginPath: vi.fn(),
+      moveTo: vi.fn(),
+      lineTo: vi.fn(),
+      closePath: vi.fn(),
+      fill,
+      stroke,
+      drawImage,
+      globalAlpha: 1,
+      lineJoin: "miter",
+      fillStyle: "",
+      strokeStyle: "",
+      lineWidth: 1,
+    } as unknown as CanvasRenderingContext2D;
+
+    drawArrow(ctx, 100, 200, 64, 0, "#FF3B5C", "#06080C", 1, 2);
+
+    // Must never depend on detached offscreen <canvas> sprites (which can evict to blank after long runs)
+    expect(drawImage).not.toHaveBeenCalled();
+    expect(fill).toHaveBeenCalledTimes(2);
+    expect(stroke).toHaveBeenCalledTimes(2);
   });
 });
