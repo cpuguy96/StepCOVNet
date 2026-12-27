@@ -3,10 +3,13 @@ export interface RateLimitResult {
   retryAfterSec: number;
   hourlyCount: number;
   dailyCount: number;
+  globalDailyCount: number;
+  reason?: "hourly" | "daily" | "global_daily" | "unconfigured";
 }
 
 export const HOURLY_LIMIT = 5;
 export const DAILY_LIMIT = 15;
+export const GLOBAL_DAILY_LIMIT = 100;
 export const POLL_MINUTE_LIMIT = 120;
 export const MAX_AUDIO_BYTES = 25 * 1024 * 1024;
 
@@ -20,25 +23,39 @@ export interface MinimalKV {
 }
 
 /**
- * Fixed-window IP quota check backed by Cloudflare KV (free tier compatible).
+ * Fixed-window per-IP and global daily quota check backed by Cloudflare KV.
  */
 export async function checkAndIncrementIpQuota(
   kv: MinimalKV | undefined,
   clientIp: string,
   nowMs = Date.now(),
+  globalDailyLimit = GLOBAL_DAILY_LIMIT,
 ): Promise<RateLimitResult> {
   if (!kv) {
-    return { allowed: false, retryAfterSec: 60, hourlyCount: 0, dailyCount: 0 };
+    return {
+      allowed: false,
+      retryAfterSec: 60,
+      hourlyCount: 0,
+      dailyCount: 0,
+      globalDailyCount: 0,
+      reason: "unconfigured",
+    };
   }
   const safeIp = clientIp.trim() || "unknown";
   const hourBucket = Math.floor(nowMs / 3_600_000);
   const dayBucket = Math.floor(nowMs / 86_400_000);
   const hourKey = `rl:h:${safeIp}:${hourBucket}`;
   const dayKey = `rl:d:${safeIp}:${dayBucket}`;
+  const globalDayKey = `rl:g:d:${dayBucket}`;
 
-  const [hRaw, dRaw] = await Promise.all([kv.get(hourKey), kv.get(dayKey)]);
+  const [hRaw, dRaw, gRaw] = await Promise.all([
+    kv.get(hourKey),
+    kv.get(dayKey),
+    kv.get(globalDayKey),
+  ]);
   const hourlyCount = hRaw ? Number.parseInt(hRaw, 10) || 0 : 0;
   const dailyCount = dRaw ? Number.parseInt(dRaw, 10) || 0 : 0;
+  const globalDailyCount = gRaw ? Number.parseInt(gRaw, 10) || 0 : 0;
 
   if (hourlyCount >= HOURLY_LIMIT) {
     const nextHourMs = (hourBucket + 1) * 3_600_000;
@@ -47,6 +64,8 @@ export async function checkAndIncrementIpQuota(
       retryAfterSec: Math.max(1, Math.ceil((nextHourMs - nowMs) / 1000)),
       hourlyCount,
       dailyCount,
+      globalDailyCount,
+      reason: "hourly",
     };
   }
   if (dailyCount >= DAILY_LIMIT) {
@@ -56,12 +75,28 @@ export async function checkAndIncrementIpQuota(
       retryAfterSec: Math.max(1, Math.ceil((nextDayMs - nowMs) / 1000)),
       hourlyCount,
       dailyCount,
+      globalDailyCount,
+      reason: "daily",
+    };
+  }
+  if (globalDailyCount >= globalDailyLimit) {
+    const nextDayMs = (dayBucket + 1) * 86_400_000;
+    return {
+      allowed: false,
+      retryAfterSec: Math.max(1, Math.ceil((nextDayMs - nowMs) / 1000)),
+      hourlyCount,
+      dailyCount,
+      globalDailyCount,
+      reason: "global_daily",
     };
   }
 
   await Promise.all([
     kv.put(hourKey, String(hourlyCount + 1), { expirationTtl: 3900 }),
     kv.put(dayKey, String(dailyCount + 1), { expirationTtl: 90_000 }),
+    kv.put(globalDayKey, String(globalDailyCount + 1), {
+      expirationTtl: 90_000,
+    }),
   ]);
 
   return {
@@ -69,6 +104,7 @@ export async function checkAndIncrementIpQuota(
     retryAfterSec: 0,
     hourlyCount: hourlyCount + 1,
     dailyCount: dailyCount + 1,
+    globalDailyCount: globalDailyCount + 1,
   };
 }
 

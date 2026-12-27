@@ -191,6 +191,7 @@ def test_modal_gpu_image_packages_parity_with_desktop_pyproject() -> None:
         assert req_apt in modal_apt
     assert modal_app.GPU_FALLBACK_ORDER[0] == "L4"
     assert len(modal_app.GPU_FALLBACK_ORDER) >= 2
+    assert modal_app.SCALEDOWN_WINDOW_SECONDS == 60
     # Ephemeral audio uploads must stay on a separate Volume from cached weights/HF caches
     # so hf-xet/model open FDs on /weights never block per-job uploads Volume reload().
     assert modal_app.UPLOADS_VOLUME_NAME != modal_app.VOLUME_NAME
@@ -604,6 +605,7 @@ def test_modal_upload_path_containment_and_ingress_error_paths(
     assert exc_503.value.status_code == 503
     assert list((tmp_path / "tmp_uploads").glob("*")) == []
 
-    with pytest.raises(_FakeHTTPError) as exc_400:
-        asyncio.run(poll_job("../bad\nlog", _FakeReq()))  # type: ignore[operator]
-    assert exc_400.value.status_code == 400
+    for bad_job_id in ("../bad\nlog", "fc_valid_1234\n"):
+        with pytest.raises(_FakeHTTPError) as exc_400:
+            asyncio.run(poll_job(bad_job_id, _FakeReq()))  # type: ignore[operator]
+        assert exc_400.value.status_code == 400

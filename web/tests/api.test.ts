@@ -3,6 +3,7 @@ import {
   checkAndIncrementIpQuota,
   checkPollIpRate,
   DAILY_LIMIT,
+  GLOBAL_DAILY_LIMIT,
   HOURLY_LIMIT,
   MAX_AUDIO_BYTES,
   POLL_MINUTE_LIMIT,
@@ -90,6 +91,39 @@ describe("Cloudflare API rate limiting & Turnstile helpers", () => {
     );
     expect(blocked.allowed).toBe(false);
     expect(blocked.dailyCount).toBe(DAILY_LIMIT);
+    expect(blocked.reason).toBe("daily");
+  });
+
+  it("enforces the global daily quota across distinct IPs and resets next UTC day", async () => {
+    const kv = createMemoryKv();
+    const dayStart = Math.floor(1_760_000_000_000 / 86_400_000) * 86_400_000;
+
+    for (let i = 0; i < GLOBAL_DAILY_LIMIT; i++) {
+      const ip = `198.51.100.${i + 1}`;
+      const res = await checkAndIncrementIpQuota(kv, ip, dayStart + 60_000);
+      expect(res.allowed).toBe(true);
+      expect(res.globalDailyCount).toBe(i + 1);
+    }
+
+    const blocked = await checkAndIncrementIpQuota(
+      kv,
+      "203.0.113.99",
+      dayStart + 60_000,
+    );
+    expect(blocked.allowed).toBe(false);
+    expect(blocked.reason).toBe("global_daily");
+    expect(blocked.globalDailyCount).toBe(GLOBAL_DAILY_LIMIT);
+    expect(blocked.retryAfterSec).toBeGreaterThan(0);
+
+    // Rejected request must not have incremented the new IP's quota or global count.
+    const nextDay = await checkAndIncrementIpQuota(
+      kv,
+      "203.0.113.99",
+      dayStart + 86_400_000 + 1000,
+    );
+    expect(nextDay.allowed).toBe(true);
+    expect(nextDay.globalDailyCount).toBe(1);
+    expect(nextDay.hourlyCount).toBe(1);
   });
 
   it("fails closed when Turnstile secret is missing and verifies strictly when configured", async () => {
@@ -352,6 +386,28 @@ describe("Cloudflare Worker jobs handlers (/api/jobs & /api/jobs/:id)", () => {
     const limited = await handleJobCreate(limitedReq, env);
     expect(limited.status).toBe(429);
     expect(Number(limited.headers.get("Retry-After"))).toBeGreaterThan(0);
+
+    // Pre-fill global daily counter to verify distinct IP gets global-capacity 429 message.
+    const dayBucket = Math.floor(Date.now() / 86_400_000);
+    await (env.RATE_LIMIT_KV as unknown as MinimalKV).put(
+      `rl:g:d:${dayBucket}`,
+      String(GLOBAL_DAILY_LIMIT),
+    );
+    const globalLimited = await handleJobCreate(
+      new Request("https://stepcov.net/api/jobs", {
+        method: "POST",
+        headers: {
+          "CF-Connecting-IP": "198.51.100.88",
+          "X-Turnstile-Token": "valid-token",
+        },
+        body: new Uint8Array([0x4f, 0x67, 0x67, 0x53]),
+      }),
+      env,
+    );
+    expect(globalLimited.status).toBe(429);
+    expect(Number(globalLimited.headers.get("Retry-After"))).toBeGreaterThan(0);
+    const globalBody = (await globalLimited.json()) as { error?: string };
+    expect(globalBody.error).toContain("midnight UTC");
   });
 
   it("validates job_id, returns 405 on unsupported methods, and handles upstream JSON and non-JSON errors", async () => {

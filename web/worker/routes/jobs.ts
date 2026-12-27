@@ -157,10 +157,13 @@ export async function handleJobCreate(
 
   const quota = await checkAndIncrementIpQuota(env.RATE_LIMIT_KV, clientIp);
   if (!quota.allowed) {
+    const errorMsg =
+      quota.reason === "global_daily"
+        ? "Today's free online generation capacity is full and resets at midnight UTC. Download the free offline app or use Google Colab for unlimited charts."
+        : "Online generation quota reached. Download the free offline app or use Google Colab for unlimited charts.";
     return jsonResponse(
       {
-        error:
-          "Online generation quota reached. Download the free CLI or use Google Colab for unlimited charts.",
+        error: errorMsg,
         retry_after_sec: quota.retryAfterSec,
       },
       429,

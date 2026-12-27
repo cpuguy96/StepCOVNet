@@ -54,6 +54,7 @@ PRESET_NAME = "fast"
 # Ordered GPU fallback list so live uploads never stall on single-SKU shortages
 # (prefers Ada L4, then Ampere A10, then Turing T4).
 GPU_FALLBACK_ORDER: tuple[str, ...] = ("L4", "A10", "T4")
+SCALEDOWN_WINDOW_SECONDS = 60
 SAFE_JOB_ID_RE = re.compile(r"^[a-zA-Z0-9_-]{4,128}$")
 
 GPU_ENV_VARS: dict[str, str] = {
@@ -494,7 +495,21 @@ def _build_ingress_app(
         rel_path = f"tmp_uploads/{temp_name}"
         target = uploads_root / rel_path
         await asyncio.to_thread(_write_upload_file, target, payload)
-        await commit_volume_aio()
+        try:
+            await commit_volume_aio()
+        except Exception as exc:
+            try:
+                await asyncio.to_thread(target.unlink, True)
+            except Exception as cleanup_exc:
+                LOGGER.warning(
+                    "Failed to unlink local upload %s after commit error: %s",
+                    temp_name,
+                    cleanup_exc,
+                )
+            LOGGER.exception("Failed to commit ephemeral upload to Modal Volume")
+            raise fastapi_mod.HTTPException(
+                status_code=503, detail="Unable to queue generation job."
+            ) from exc
 
         try:
             call = await spawn_job_aio(rel_path, safe_title, raw_name)
@@ -517,7 +532,7 @@ def _build_ingress_app(
     @api.get("/jobs/{job_id}")
     async def poll_job(job_id: str, request: FastAPIRequest) -> dict[str, Any]:
         _require_auth(request)
-        if not SAFE_JOB_ID_RE.match(job_id):
+        if not SAFE_JOB_ID_RE.fullmatch(job_id):
             raise fastapi_mod.HTTPException(status_code=400, detail="Invalid job ID.")
         try:
             call = lookup_call(job_id)
@@ -556,7 +571,7 @@ if _MODAL_OBJECTS is not None and _MODAL is not None:
             str(UPLOADS_MOUNT_DIR): uploads_vol,
         },
         timeout=300,
-        scaledown_window=120,
+        scaledown_window=SCALEDOWN_WINDOW_SECONDS,
         max_containers=2,
     )
     class ChartGenerator:
