@@ -235,6 +235,7 @@ def test_self_cond_phrase_block_hard_anchor_and_phrase_lock() -> None:
     # Regression (P1 #1): _validate_unit_prob traces with fullgraph=True, dynamic=True.
     compiled_fn = torch.compile(
         self_cond.build_self_cond_draft_probs,
+        backend="eager",
         fullgraph=True,
         dynamic=True,
     )

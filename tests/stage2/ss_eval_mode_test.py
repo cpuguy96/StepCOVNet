@@ -231,7 +231,9 @@ class ScheduledSamplingEvalModeTest(unittest.TestCase):
         )
         mdl = models.build_selection_model(ddcl_exp)
         mdl.train(True)
-        compiled_mdl = typing.cast(torch.nn.Module, torch.compile(mdl))
+        compiled_mdl = typing.cast(
+            torch.nn.Module, torch.compile(mdl, backend="aot_eager")
+        )
         prev_t = torch.randint(0, constants.N_ARROW_CLASSES, (2, 8))
         prev_t[:, 0] = constants.START_TOKEN_ID
         aux_t = torch.zeros((2, 8, ddcl_exp.dataset.aux_dim))

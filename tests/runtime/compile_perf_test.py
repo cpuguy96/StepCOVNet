@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import ast
 import pathlib
+import re
 from types import SimpleNamespace
 from unittest import mock
 
@@ -247,6 +248,11 @@ def test_collect_epoch_perf_warnings_flags_cuda_vram_spillover() -> None:
     assert "96% >= 88%" in spill_msgs[0]
 
 
+_SYS_MOD_ATTR_RE = re.compile(
+    r"\.(?:\s|\\\r?\n|#[^\n]*\n)*(?:patch|dict|setitem|delitem)\b"
+)
+
+
 def test_no_mock_patch_dict_on_sys_modules_in_tests() -> None:
     """Forbid ``mock.patch.dict(sys.modules, ...)`` across ``tests/``.
 
@@ -261,7 +267,10 @@ def test_no_mock_patch_dict_on_sys_modules_in_tests() -> None:
     tests_root = pathlib.Path(__file__).resolve().parents[1]
     offenders: list[str] = []
     for py_path in sorted(tests_root.rglob("*.py")):
-        tree = ast.parse(py_path.read_text(encoding="utf-8"), filename=str(py_path))
+        text = py_path.read_text(encoding="utf-8")
+        if text.isascii() and not _SYS_MOD_ATTR_RE.search(text):
+            continue
+        tree = ast.parse(text, filename=str(py_path))
         for node in ast.walk(tree):
             if not isinstance(node, ast.Call) or not node.args:
                 continue
@@ -310,4 +319,150 @@ def test_no_mock_patch_dict_on_sys_modules_in_tests() -> None:
     assert offenders == [], (
         "Never use mock.patch.dict(sys.modules, ...) or mutate torch.* entries in "
         f"sys.modules (patch real module attributes via monkeypatch.setattr instead): {offenders}"
+    )
+
+
+def _is_cuda_available_guard(
+    test_node: ast.expr, torch_aliases: frozenset[str] = frozenset({"torch"})
+) -> bool:
+    """Return True when a positive ``if`` guard requires ``torch.cuda.is_available()``."""
+    if isinstance(test_node, ast.Call):
+        return (
+            isinstance(test_node.func, ast.Attribute)
+            and test_node.func.attr == "is_available"
+            and isinstance(test_node.func.value, ast.Attribute)
+            and test_node.func.value.attr == "cuda"
+            and isinstance(test_node.func.value.value, ast.Name)
+            and test_node.func.value.value.id in torch_aliases
+        )
+    if isinstance(test_node, ast.BoolOp) and isinstance(test_node.op, ast.And):
+        return any(
+            _is_cuda_available_guard(val, torch_aliases) for val in test_node.values
+        )
+    return False
+
+
+def _is_torch_compile_ref(
+    expr: ast.expr,
+    torch_aliases: frozenset[str],
+    compile_aliases: frozenset[str],
+) -> bool:
+    """Return True when ``expr`` references ``torch.compile`` or an imported alias."""
+    return (
+        isinstance(expr, ast.Attribute)
+        and expr.attr == "compile"
+        and isinstance(expr.value, ast.Name)
+        and expr.value.id in torch_aliases
+    ) or (isinstance(expr, ast.Name) and expr.id in compile_aliases)
+
+
+def _find_slow_cpu_torch_compile_calls(source: str, rel: str) -> list[str]:
+    """Return violations for CPU ``torch.compile`` calls/decorators lacking a fast backend."""
+    tree = ast.parse(source, filename=rel)
+    torch_names: set[str] = {"torch"}
+    compile_names: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name == "torch":
+                    torch_names.add(alias.asname or alias.name)
+        elif (
+            isinstance(node, ast.ImportFrom)
+            and node.level == 0
+            and node.module == "torch"
+        ):
+            for alias in node.names:
+                if alias.name == "compile":
+                    compile_names.add(alias.asname or alias.name)
+    torch_aliases = frozenset(torch_names)
+    compile_aliases = frozenset(compile_names)
+    offenders: list[str] = []
+
+    def _visit(node: ast.AST, *, in_cuda_guard: bool) -> None:
+        if isinstance(node, ast.If) and _is_cuda_available_guard(
+            node.test, torch_aliases
+        ):
+            for child in node.body:
+                _visit(child, in_cuda_guard=True)
+            for child in node.orelse:
+                _visit(child, in_cuda_guard=in_cuda_guard)
+            return
+        if not in_cuda_guard and isinstance(
+            node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
+        ):
+            for dec in node.decorator_list:
+                if _is_torch_compile_ref(dec, torch_aliases, compile_aliases):
+                    offenders.append(
+                        f"{rel}:{dec.lineno}: bare @torch.compile decorator "
+                        "lacks backend='eager'/'aot_eager'"
+                    )
+        if (
+            not in_cuda_guard
+            and isinstance(node, ast.Call)
+            and _is_torch_compile_ref(node.func, torch_aliases, compile_aliases)
+        ):
+            backend_kw = next((kw for kw in node.keywords if kw.arg == "backend"), None)
+            if backend_kw is None:
+                offenders.append(
+                    f"{rel}:{node.lineno}: missing backend='eager'/'aot_eager'"
+                )
+            elif isinstance(
+                backend_kw.value, ast.Constant
+            ) and backend_kw.value.value in (None, "inductor"):
+                offenders.append(
+                    f"{rel}:{node.lineno}: backend={backend_kw.value.value!r} on CPU test"
+                )
+        for child in ast.iter_child_nodes(node):
+            _visit(child, in_cuda_guard=in_cuda_guard)
+
+    _visit(tree, in_cuda_guard=False)
+    return offenders
+
+
+def test_cpu_torch_compile_tests_specify_fast_backend() -> None:
+    """Require explicit non-Inductor ``backend=`` on CPU ``torch.compile`` tests.
+
+    Default ``torch.compile(...)`` invokes TorchInductor C++ codegen (20-30s cold
+    build per test on CPU GitHub Actions runners), pushing CI shards past the
+    3-minute wall-clock budget. Dynamo tracing, ``fullgraph=True``, dynamic
+    shapes, recompiles, and AOTAutograd backward parity are verified identically
+    with ``backend='eager'`` or ``backend='aot_eager'``. CUDA-only tests guarded
+    by ``if torch.cuda.is_available():`` are exempt.
+    """
+    for snippet, name in (
+        ("torch.compile(m)\n", "bad_default.py"),
+        ("torch.compile(m, backend=None)\n", "bad_none.py"),
+        ("torch.compile(m, backend='inductor')\n", "bad_inductor.py"),
+        ("@torch.compile\ndef f(x): return x\n", "bad_bare_decorator.py"),
+        ("from torch import compile\ncompile(m)\n", "bad_from_import.py"),
+        ("import torch as t\nt.compile(m)\n", "bad_alias.py"),
+        ("if not torch.cuda.is_available():\n    torch.compile(m)\n", "bad_neg.py"),
+        ("if self.cuda.is_available():\n    torch.compile(m)\n", "bad_non_torch.py"),
+    ):
+        assert len(_find_slow_cpu_torch_compile_calls(snippet, name)) == 1, name
+
+    assert (
+        _find_slow_cpu_torch_compile_calls(
+            "if torch.cuda.is_available():\n    torch.compile(m)\n"
+            "if flag and torch.cuda.is_available():\n    torch.compile(m)\n"
+            "torch.compile(m, backend='eager')\n"
+            "torch.compile(m, backend='aot_eager')\n",
+            "good.py",
+        )
+        == []
+    )
+
+    tests_root = pathlib.Path(__file__).resolve().parents[1]
+    offenders: list[str] = []
+    for py_path in sorted(tests_root.rglob("*.py")):
+        text = py_path.read_text(encoding="utf-8")
+        if text.isascii() and "compile" not in text:
+            continue
+        rel = py_path.relative_to(tests_root.parent).as_posix()
+        offenders.extend(_find_slow_cpu_torch_compile_calls(text, rel))
+
+    assert offenders == [], (
+        "CPU torch.compile tests must pass backend='eager' or backend='aot_eager' "
+        "(guard CUDA Inductor tests with `if torch.cuda.is_available():`):\n"
+        + "\n".join(offenders)
     )

@@ -317,7 +317,7 @@ class TriSslSupportTest(unittest.TestCase):
             secondary_feature_dim=6,
             tertiary_feature_dim=10,
         )
-        compiled_enc = torch.compile(enc_tri, fullgraph=True)
+        compiled_enc = torch.compile(enc_tri, backend="aot_eager", fullgraph=True)
         x_tri = torch.randn(2, 48, 24)
         out_tri = compiled_enc(x_tri)
         self.assertEqual(out_tri.shape, (2, 48, 16))
@@ -340,7 +340,7 @@ class TriSslSupportTest(unittest.TestCase):
         out_packed_tr = enc_packed(torch.randn(2, 48, 2 * 8 + 6 + 10))
         self.assertEqual(out_packed_tr.shape, (2, 48, 16))
         enc_packed.eval()
-        compiled_packed = torch.compile(enc_packed, fullgraph=True)
+        compiled_packed = torch.compile(enc_packed, backend="aot_eager", fullgraph=True)
         with torch.no_grad():
             out_packed = compiled_packed(torch.randn(2, 48, 2 * 8 + 6 + 10))
         self.assertEqual(out_packed.shape, (2, 48, 16))

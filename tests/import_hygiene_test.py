@@ -820,8 +820,15 @@ def test_ssl_contexts_enforce_tls12_minimum_version() -> None:
         if not root_dir.is_dir():
             continue
         for path in sorted(root_dir.rglob("*.py")):
+            text = path.read_text(encoding="utf-8")
+            if (
+                text.isascii()
+                and "create_default_context" not in text
+                and "SSLContext" not in text
+            ):
+                continue
             rel = path.relative_to(_REPO_ROOT).as_posix()
-            tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+            tree = ast.parse(text, filename=str(path))
             hardened_calls: set[int] = set()
             for container in ast.walk(tree):
                 for attr in ("body", "orelse", "finalbody"):

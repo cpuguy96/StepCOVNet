@@ -1,0 +1,8 @@
+name: "StepCOVNet CodeQL Config"
+
+# Scan all production, CLI, tooling, deploy, and workflow code; exclude unit
+# tests (685+ fixture files under tests/) from Python extraction so CodeQL
+# stays well within the 2m 30s CI job budget without weakening production scans.
+paths-ignore:
+  - "tests/**"
+  - "**/tests/**"
