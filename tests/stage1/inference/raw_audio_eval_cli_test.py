@@ -436,3 +436,181 @@ def test_raw_audio_eval_cli_main_and_modes_end_to_end(tmp_path) -> None:
         raw_audio_eval_cli.evaluate_raw_audio_modes(
             [grp_far_bt], fake_model, modes=("librosa",), device="cpu"
         )
+
+
+def test_evaluate_raw_audio_modes_wires_transient_dim_88(tmp_path) -> None:
+    import types
+
+    audio = tmp_path / "song88.ogg"
+    audio.write_bytes(b"")
+    grid = raw_audio_eval_cli.beat_tracking.BeatGrid(
+        beat_times=np.array([0.0, 0.5, 1.0, 1.5], dtype=np.float64),
+        downbeat_times=np.array([0.0], dtype=np.float64),
+        bpm=120.0,
+        tracker="oracle",
+    )
+    grp = raw_audio_eval_cli.SongEvalGroup(
+        song_key="pack/song88",
+        audio_path=str(audio),
+        oracle_grid=grid,
+        gt_bpm=120.0,
+        charts=(
+            raw_audio_eval_cli.SongEvalChart(
+                song_key="pack/song88",
+                difficulty="challenge",
+                meter=10,
+                gt_times_sec=np.array([0.0, 0.5], dtype=np.float64),
+                n_gt_beats=4,
+                target_density=0.5,
+            ),
+        ),
+    )
+    m88 = types.SimpleNamespace(
+        n_frames_per_beat=48,
+        max_beats=64,
+        use_transient_stream=True,
+        transient_stem=types.SimpleNamespace(transient_dim=88),
+    )
+    ft = np.linspace(0.0, 2.0, 120, dtype=np.float64)
+    captured: dict[str, np.ndarray] = {}
+
+    def _capture(*_a, **kw):
+        captured["tr48"] = kw["beat_transient_48"]
+        captured["tr84"] = kw["beat_transient_84"]
+        captured["tr88"] = kw["beat_transient_88"]
+        return np.array([0.0, 0.5], dtype=np.float64)
+
+    with (
+        mock.patch.object(
+            raw_audio_eval_cli.stage1_inference,
+            "load_or_extract_mert_for_audio",
+            return_value=np.ones((200, 4), dtype=np.float32),
+            autospec=True,
+        ),
+        mock.patch.object(
+            raw_audio_eval_cli.spectral48,
+            "extract_spectral48_44k_frame_features",
+            return_value=(np.full((120, 48), 1.0, dtype=np.float32), ft),
+            autospec=True,
+        ),
+        mock.patch.object(
+            raw_audio_eval_cli.stems48,
+            "extract_stems48_44k_frame_features",
+            return_value=(np.full((120, 36), 2.0, dtype=np.float32), ft),
+            autospec=True,
+        ),
+        mock.patch.object(
+            raw_audio_eval_cli.accomp_hpss48,
+            "extract_accomp_hpss48_frame_features",
+            return_value=(np.full((120, 4), 3.0, dtype=np.float32), ft),
+            autospec=True,
+        ),
+        mock.patch.object(
+            raw_audio_eval_cli.stage1_inference,
+            "predict_itgpt_onsets_for_mert",
+            side_effect=_capture,
+            autospec=True,
+        ),
+    ):
+        raw_audio_eval_cli.evaluate_raw_audio_modes(
+            [grp], m88, modes=("oracle",), device="cpu"
+        )
+    assert captured["tr48"].shape == (4, 48, 48)
+    assert captured["tr84"].shape == (4, 48, 84)
+    assert captured["tr88"].shape == (4, 48, 88)
+    np.testing.assert_allclose(captured["tr88"][:, :, :48], 1.0)
+    np.testing.assert_allclose(captured["tr88"][:, :, 48:84], 2.0)
+    np.testing.assert_allclose(captured["tr88"][:, :, 84:88], 3.0)
+
+
+def test_evaluate_raw_audio_modes_cuda_offloads_ssl_and_wires_stems48_56(
+    tmp_path,
+) -> None:
+    import torch
+
+    audio = tmp_path / "song56.ogg"
+    audio.write_bytes(b"")
+    grid = raw_audio_eval_cli.beat_tracking.BeatGrid(
+        beat_times=np.array([0.0, 0.5, 1.0, 1.5], dtype=np.float64),
+        downbeat_times=np.array([0.0], dtype=np.float64),
+        bpm=120.0,
+        tracker="oracle",
+    )
+    grp = raw_audio_eval_cli.SongEvalGroup(
+        song_key="pack/song56",
+        audio_path=str(audio),
+        oracle_grid=grid,
+        gt_bpm=120.0,
+        charts=(
+            raw_audio_eval_cli.SongEvalChart(
+                song_key="pack/song56",
+                difficulty="challenge",
+                meter=10,
+                gt_times_sec=np.array([0.0, 0.5], dtype=np.float64),
+                n_gt_beats=4,
+                target_density=0.5,
+            ),
+        ),
+    )
+    m56 = types.SimpleNamespace(
+        n_frames_per_beat=48,
+        max_beats=64,
+        use_transient_stream=True,
+        transient_stem=types.SimpleNamespace(transient_dim=56),
+    )
+    ft = np.linspace(0.0, 2.0, 120, dtype=np.float64)
+    events: list[str] = []
+    captured: dict[str, np.ndarray] = {}
+
+    def _capture(*_a, **kw):
+        captured["tr56"] = kw["beat_transient_56"]
+        return np.array([0.0, 0.5], dtype=np.float64)
+
+    with (
+        mock.patch.object(
+            raw_audio_eval_cli.runtime,
+            "resolve_device",
+            return_value=torch.device("cuda"),
+            autospec=True,
+        ),
+        mock.patch.object(
+            raw_audio_eval_cli.ssl_features,
+            "offload_ssl_models_to_cpu",
+            side_effect=lambda: events.append("offload_ssl") or True,
+            autospec=True,
+        ),
+        mock.patch.object(
+            raw_audio_eval_cli.stage1_inference,
+            "load_or_extract_mert_for_audio",
+            return_value=np.ones((200, 4), dtype=np.float32),
+            autospec=True,
+        ),
+        mock.patch.object(
+            raw_audio_eval_cli.spectral48,
+            "extract_spectral48_frame_features",
+            return_value=(np.full((120, 32), 1.0, dtype=np.float32), ft),
+            autospec=True,
+        ),
+        mock.patch.object(
+            raw_audio_eval_cli.stems48,
+            "extract_stems48_frame_features",
+            side_effect=lambda *_a, **_kw: (
+                events.append("stems48"),
+                (np.full((120, 24), 2.0, dtype=np.float32), ft),
+            )[1],
+            autospec=True,
+        ),
+        mock.patch.object(
+            raw_audio_eval_cli.stage1_inference,
+            "predict_itgpt_onsets_for_mert",
+            side_effect=_capture,
+            autospec=True,
+        ),
+    ):
+        raw_audio_eval_cli.evaluate_raw_audio_modes(
+            [grp], m56, modes=("oracle",), device="cuda"
+        )
+    assert events == ["offload_ssl", "stems48", "offload_ssl"]
+    assert captured["tr56"].shape == (4, 48, 56)
+    np.testing.assert_allclose(captured["tr56"][:, :, :32], 1.0)
+    np.testing.assert_allclose(captured["tr56"][:, :, 32:56], 2.0)

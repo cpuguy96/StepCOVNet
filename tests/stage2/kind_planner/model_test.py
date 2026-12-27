@@ -1370,3 +1370,78 @@ def test_predict_charts_kind_priors_and_posteriors_batched_matches_per_chart(
         4,
         kp.STAGE2A_POSTERIOR_DIM,
     )
+
+
+def test_release_cached_kind_planners_clears_cache(
+    tmp_path: pathlib.Path, monkeypatch
+) -> None:
+    from stepcovnet.stage2.kind_planner import model as kp_model
+
+    kp.release_cached_kind_planners()
+    try:
+        assert kp.release_cached_kind_planners() == 0
+        cfg = kp.KindPlannerConfig(
+            d_model=16, n_heads=4, n_layers=1, ffn_mult=2, conv_kernel=3, muq_dim=16
+        )
+        model = kp.BidirectionalNoteKindPlanner(cfg).eval()
+        ckpt = tmp_path / "planner_rel.pt"
+        torch.save(
+            {
+                "model_state_dict": model.state_dict(),
+                "model_cfg": dataclasses.asdict(cfg),
+            },
+            ckpt,
+        )
+        loaded = kp.load_kind_planner(ckpt, device="cpu")
+        assert loaded is kp.load_kind_planner(ckpt, device="cpu")
+        assert kp.release_cached_kind_planners() == 1
+        assert len(kp_model._PLANNER_CACHE) == 0
+        assert kp.release_cached_kind_planners() == 0
+        reloaded = kp.load_kind_planner(ckpt, device="cpu")
+        assert reloaded is not loaded
+        assert kp.release_cached_kind_planners() == 1
+
+        # Verify cuda / cuda:0 canonicalization and non-mutating cache release + empty_cache.
+        monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+        monkeypatch.setattr(torch.cuda, "current_device", lambda: 0)
+        assert kp_model._canonical_planner_device_key(torch.device("cuda")) == "cuda:0"
+        assert (
+            kp_model._canonical_planner_device_key(torch.device("cuda:0")) == "cuda:0"
+        )
+        to_calls: list[str] = []
+        empty_calls: list[int] = []
+        scoped_devs: list[torch.device] = []
+        monkeypatch.setattr(torch.cuda, "empty_cache", lambda: empty_calls.append(1))
+
+        class _FakeCudaDeviceCtx:
+            def __init__(self, dev: torch.device) -> None:
+                self._dev = dev
+
+            def __enter__(self) -> None:
+                scoped_devs.append(self._dev)
+
+            def __exit__(self, *_a: object) -> None:
+                return None
+
+        monkeypatch.setattr(torch.cuda, "device", _FakeCudaDeviceCtx)
+
+        class _FakeCudaPlanner:
+            def to(self, dev: str) -> _FakeCudaPlanner:
+                to_calls.append(str(dev))
+                return self
+
+        kp_model._PLANNER_CACHE[(str(ckpt.resolve()), "cuda")] = _FakeCudaPlanner()  # type: ignore[assignment]
+        kp_model._PLANNER_CACHE[(str(ckpt.resolve()) + "#a", "cuda:0")] = (
+            _FakeCudaPlanner()
+        )  # type: ignore[assignment]
+        kp_model._PLANNER_CACHE[(str(ckpt.resolve()) + "#b", "cuda:0")] = (
+            _FakeCudaPlanner()
+        )  # type: ignore[assignment]
+        assert kp.release_cached_kind_planners() == 3
+        assert len(kp_model._PLANNER_CACHE) == 0
+        # Must NOT mutate cached module in-place (prevents concurrent HTTP unload race).
+        assert to_calls == []
+        assert scoped_devs == [torch.device("cuda:0")]
+        assert empty_calls == [1, 1]
+    finally:
+        kp.release_cached_kind_planners()

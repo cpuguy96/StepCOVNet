@@ -69,6 +69,11 @@ class ItgptDatasetConfig(_DataclassConfigMixin):
         transient_cache_suffix: Optional sibling filename suffix for cached
             beat-aligned ``(n_beats, 24, 32)`` transient sidecar arrays
             (empty string disables).
+        stems_cache_suffix: Optional sibling filename suffix for cached
+            beat-aligned 4-stem sidecar arrays (empty string disables).
+        accomp_hpss_cache_suffix: Optional sibling filename suffix for cached
+            beat-aligned 4-channel vocal-free accompaniment HPSS percussive
+            sidecar arrays (e.g. ``.accomp_hpss48.npy``; empty string disables).
         use_struct_bar: If True, load precomputed ``(n_beats, 14)``
             whole-song structural conditioning sidecar arrays.
         struct_bar_cache_suffix: Sibling filename suffix for cached structural
@@ -101,6 +106,7 @@ class ItgptDatasetConfig(_DataclassConfigMixin):
     beat_this_channels: str = constants.BEAT_THIS_CHANNELS_BOTH
     transient_cache_suffix: str = ""
     stems_cache_suffix: str = ""
+    accomp_hpss_cache_suffix: str = ""
     use_struct_bar: bool = False
     struct_bar_cache_suffix: str = ddcl_constants.STRUCT_BAR_CACHE_SUFFIX
 
@@ -162,6 +168,10 @@ class ItgptDatasetConfig(_DataclassConfigMixin):
             )
         if self.stems_cache_suffix:
             _serde.require_npy_suffix("stems_cache_suffix", self.stems_cache_suffix)
+        if self.accomp_hpss_cache_suffix:
+            _serde.require_npy_suffix(
+                "accomp_hpss_cache_suffix", self.accomp_hpss_cache_suffix
+            )
         if self.struct_bar_cache_suffix:
             _serde.require_npy_suffix(
                 "struct_bar_cache_suffix", self.struct_bar_cache_suffix

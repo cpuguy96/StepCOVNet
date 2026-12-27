@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
   "name": "champion",
-  "version": "2026.12.25-drumsim-best-of-8",
-  "description": "EXP-20261225-02 Stage-B Config E-F1.2 Best-of-8 reference-free musicality verifier reranking (selection_best_of_n=8) on top of EXP-20261225-01 2026.12.24-s2a-stems48-drumsim (Stage-1 short-gap/leading-edge/sibling-intro rescue, stems48 Stage-2A jump log-odds beta=0.25 + cp0_hihold2_s2ajmp, 3-model drum_local_sim Stage-2 Slots 0+1+4 OOF NLL 0.724145, drum-repeat jack guard 0.6; Stage-B 5-suite Best-of-8 delta +3.45b [4/5], 3-OOD +5.46b [3/3], KA +26.2b, K4 +5.5b, JF1 +92.3b, HF1 +17.6b, 4/4 musicality gaps improved on 5/5 suites, Viol=0, SMCol=0, Mono=1.000).",
+  "version": "2026.12.26-hpss88-3mg",
+  "description": "EXP-20261226-02 Stage-1 vocal-free accompaniment HPSS (accomp_hpss48, tr_dim=88) upgrade across all 3 multigenre abp015 slots (C4->H1 Conformer, C6->H5 Axial2D, C7->H3 UNet-DeltaNet; 40% tr_dim=88 weight, keeping 8 S1 + 8 S2 + Stage-2A + Best-of-8 verifier unchanged at thr=0.505; selected strictly on general ID via tools/research/candidate_gate.py --strict with zero Blind OOD tuning). Canonical 5-suite seed=42 N=8 gate: 5-suite E2E 0.90958 (+4.16b), 3-OOD E2E 0.90564 (+2.72b), ev20 +3.4b/+2.7b, ev50 +4.1b/+3.6b, KA +13.7b/+3.5b, K4 +25.1b/+35.8b, JF1 +21.3b/+7.7b, HF1 +58.7b/+14.9b, hold_sustain_db +332.9b/+101.2b, Viol=0, SMCol=0, Mono=1.000.",
   "stage1": {
     "models": [
       {
@@ -30,10 +30,10 @@
         "sha256": "2a13553e19fbe40a6864d0594ac16c49adbcfc37482f51481cba3743b25bdcd2"
       },
       {
-        "path": "models/release/stage1/s1_conformer_omar_muq_192d6l_44k_abp015_oct10_multigenre_l4/best_slot_f1.pt",
+        "path": "models/release/stage1/s1_conformer_omar_muq_192d6l_44k_hpss88_abp015_oct10_multigenre_l4/best_slot_f1.pt",
         "weight": 0.14,
         "hold_weight": 0.0,
-        "sha256": "eeab1b37f9d516cf759acc28fa78ba578f1233d5eabc8f480ddf087d78497aec"
+        "sha256": "0989e14215b84512ec83209de7fc8475f1b4c2e98d59d40f155b4dc761fddeb0"
       },
       {
         "path": "models/release/stage1/s1_conformer_trissl_192d6l_44k_octave_jit0_multigenre_l4/best_slot_f1.pt",
@@ -42,16 +42,16 @@
         "sha256": "17dea02d1ffda57fa809365766715cb674ad0a09bfa652951652983d957ee27f"
       },
       {
-        "path": "models/release/stage1/s1_axial2d_omar_muq_192d6l_44k_abp015_oct10_sc_multigenre_l4/best_slot_f1.pt",
+        "path": "models/release/stage1/s1_axial2d_omar_muq_192d6l_44k_hpss88_abp015_oct10_sc_multigenre_l4/best_slot_f1.pt",
         "weight": 0.12,
         "hold_weight": 0.0,
-        "sha256": "74ff909fcf83e0e51ce22b4566833b0d9e595d03f8f9a0f20b7c50bb33112b9e"
+        "sha256": "b384b9fb8fe1bf7db2d7257f4560a40d3339f19b170198007467f43c98266635"
       },
       {
-        "path": "models/release/stage1/s1_unet_deltanet_omar_muq_256d8l_44k_abp015_oct10_sc_holdact_multigenre_l4/best_slot_f1.pt",
+        "path": "models/release/stage1/s1_unet_deltanet_omar_muq_256d8l_44k_hpss88_abp015_oct10_sc_holdact_multigenre_l4/best_slot_f1.pt",
         "weight": 0.14,
         "hold_weight": 0.0,
-        "sha256": "965d7a6b10212184c426cc6f1926fdf1c73d1ef6b641b11160056b874235495c"
+        "sha256": "10b19758a3ebe2ae9f68482143ad5899b19b93ab2aa5b83907339dda21e66109"
       }
     ],
     "threshold": 0.505,
@@ -68,7 +68,7 @@
       "s1_beat_card_weight": 0.0,
       "s1_density_clamp_band": 0.0,
       "s1_density_clamp_max_shift": 0.8,
-      "s1_gap4_nms_prob_cap": 0.0
+      "s1_gap4_nms_prob_cap": 0.85
     }
   },
   "stage2": {
@@ -129,7 +129,7 @@
       "selection_extreme_twist_penalty": 3.0,
       "selection_fast_jack_max_ms": 140.0,
       "selection_fast_jack_penalty": 0.5,
-      "selection_fast_jump_overlap_penalty": 0.0,
+      "selection_fast_jump_overlap_penalty": 1.5,
       "selection_greedy": false,
       "selection_hold_bias": 0.0,
       "selection_hold_lookahead": 0,

@@ -1,0 +1,75 @@
+{
+  "data_root": "data",
+  "steps": [
+    {
+      "name": "final_data_pad_accomp_hpss48",
+      "cmd": [
+        "{PYTHON}",
+        "scripts/extract_accomp_hpss48_features.py",
+        "--training_index_paths",
+        "data/final_data/training_index.json",
+        "--exclude_bundles",
+        "mizuki_s_simfiles",
+        "--device",
+        "cuda",
+        "--batch_chunks",
+        "16",
+        "--skip_existing"
+      ],
+      "archive_name": "final_data_pad__accomp_hpss48",
+      "tar_dataset": "final_data",
+      "tar_glob": "*.accomp_hpss48.npy"
+    },
+    {
+      "name": "literature_fraxtil_orig_accomp_hpss48",
+      "cmd": [
+        "{PYTHON}",
+        "scripts/extract_accomp_hpss48_features.py",
+        "--training_index_paths",
+        "data/literature_fraxtil_orig/training_index_standard.json",
+        "--device",
+        "cuda",
+        "--batch_chunks",
+        "16",
+        "--skip_existing"
+      ],
+      "archive_name": "literature_fraxtil_orig__accomp_hpss48",
+      "tar_dataset": "literature_fraxtil_orig",
+      "tar_glob": "*.accomp_hpss48.npy"
+    },
+    {
+      "name": "pad_expansion_accomp_hpss48",
+      "cmd": [
+        "{PYTHON}",
+        "scripts/extract_accomp_hpss48_features.py",
+        "--training_index_paths",
+        "data/pad_expansion/training_index_clean.json",
+        "--device",
+        "cuda",
+        "--batch_chunks",
+        "16",
+        "--skip_existing"
+      ],
+      "archive_name": "pad_expansion__accomp_hpss48",
+      "tar_dataset": "pad_expansion",
+      "tar_glob": "*.accomp_hpss48.npy"
+    },
+    {
+      "name": "multigenre_accomp_hpss48",
+      "cmd": [
+        "{PYTHON}",
+        "scripts/extract_accomp_hpss48_features.py",
+        "--training_index_paths",
+        "data/multigenre/training_index_clean.json",
+        "--device",
+        "cuda",
+        "--batch_chunks",
+        "16",
+        "--skip_existing"
+      ],
+      "archive_name": "multigenre__accomp_hpss48",
+      "tar_dataset": "multigenre",
+      "tar_glob": "*.accomp_hpss48.npy"
+    }
+  ]
+}

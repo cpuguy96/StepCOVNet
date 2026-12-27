@@ -19,6 +19,7 @@ from stepcovnet.stage2.kind_planner.model import (
     predict_chart_kind_posteriors_for_gt_chart,
     predict_chart_kind_priors,
     predict_chart_kind_priors_and_posteriors,
+    release_cached_kind_planners,
     viterbi_decode_note_kinds,
 )
 
@@ -43,5 +44,6 @@ __all__ = [
     "predict_chart_kind_posteriors_for_gt_chart",
     "predict_chart_kind_priors",
     "predict_chart_kind_priors_and_posteriors",
+    "release_cached_kind_planners",
     "viterbi_decode_note_kinds",
 ]

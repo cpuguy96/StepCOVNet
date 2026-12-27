@@ -597,6 +597,140 @@ class RunnerTest(unittest.TestCase):
                 msg=fn_name,
             )
 
+            # Case 2: set_arrow_model_device returns False (arrow never offloaded) and
+            # Phase-1 fails -> finally offloads onset & releases caches without restoring arrow.
+            arrow_calls: list[object] = []
+            with (
+                mock.patch.object(
+                    runtime, "resolve_device", return_value=cuda_dev, autospec=True
+                ),
+                mock.patch.object(
+                    stage_helpers,
+                    "set_arrow_model_device",
+                    side_effect=lambda _m, target, log=arrow_calls: (
+                        log.append(target) or False
+                    ),
+                    autospec=True,
+                ),
+                mock.patch.object(
+                    stage_helpers, "set_onset_model_device", autospec=True
+                ),
+                mock.patch.object(
+                    stage_helpers,
+                    "resolve_phase1_for_songs",
+                    side_effect=RuntimeError("phase1 boom no arrow offload"),
+                    autospec=True,
+                ),
+                mock.patch.object(
+                    ssl_features,
+                    "release_cached_ssl_models",
+                    return_value=0,
+                    autospec=True,
+                ),
+                mock.patch(
+                    "stepcovnet.e2e_eval.watchdog.release_cuda_stage_cache",
+                    autospec=True,
+                ),
+                self.assertRaisesRegex(RuntimeError, "phase1 boom no arrow offload"),
+            ):
+                if fn_name == "evaluate_e2e_pipeline":
+                    runner.evaluate_e2e_pipeline(
+                        [song],
+                        onset_model=object(),
+                        arrow_model=arrow_sentinel,
+                        modes=(types.MODE_E2E,),
+                        device="cuda",
+                    )
+                else:
+                    runner.evaluate_e2e_decoding_sweep(
+                        [song],
+                        onset_model=object(),
+                        arrow_model=arrow_sentinel,
+                        decoding_configs=[types.E2eDecodingConfig()],
+                        modes=(types.MODE_E2E,),
+                        device="cuda",
+                    )
+            self.assertEqual(arrow_calls, ["cpu"], msg=fn_name)
+
+            # Case 3: Failure during handoff AFTER offloaded_stage1=True (before
+            # offloaded_stage2=False) skips duplicate onset offload and restores arrow.
+            onset_targets: list[object] = []
+            hdemucs_calls = {"n": 0}
+
+            def _fail_first_hdemucs(cnt=hdemucs_calls) -> int:
+                cnt["n"] += 1
+                if cnt["n"] == 1:
+                    raise RuntimeError("hdemucs cleanup boom")
+                return 0
+
+            with (
+                mock.patch.object(
+                    runtime, "resolve_device", return_value=cuda_dev, autospec=True
+                ),
+                mock.patch.object(
+                    stage_helpers,
+                    "set_arrow_model_device",
+                    return_value=True,
+                    autospec=True,
+                ) as mock_arrow_handoff,
+                mock.patch.object(
+                    stage_helpers,
+                    "set_onset_model_device",
+                    side_effect=lambda _m, target, log=onset_targets: (
+                        log.append(target) or True
+                    ),
+                    autospec=True,
+                ),
+                mock.patch.object(
+                    stage_helpers,
+                    "resolve_phase1_for_songs",
+                    return_value=[
+                        (
+                            song,
+                            {types.MODE_E2E: grid},
+                            {types.MODE_E2E: [np.array([0.5, 1.0], dtype=np.float64)]},
+                        )
+                    ],
+                    autospec=True,
+                ),
+                mock.patch.object(
+                    stage_helpers,
+                    "release_hdemucs_cuda_cache",
+                    side_effect=_fail_first_hdemucs,
+                    autospec=True,
+                ),
+                mock.patch.object(
+                    ssl_features,
+                    "release_cached_ssl_models",
+                    return_value=0,
+                    autospec=True,
+                ),
+                mock.patch(
+                    "stepcovnet.e2e_eval.watchdog.release_cuda_stage_cache",
+                    autospec=True,
+                ),
+                self.assertRaisesRegex(RuntimeError, "hdemucs cleanup boom"),
+            ):
+                if fn_name == "evaluate_e2e_pipeline":
+                    runner.evaluate_e2e_pipeline(
+                        [song],
+                        onset_model=object(),
+                        arrow_model=arrow_sentinel,
+                        modes=(types.MODE_E2E,),
+                        device="cuda",
+                    )
+                else:
+                    runner.evaluate_e2e_decoding_sweep(
+                        [song],
+                        onset_model=object(),
+                        arrow_model=arrow_sentinel,
+                        decoding_configs=[types.E2eDecodingConfig()],
+                        modes=(types.MODE_E2E,),
+                        device="cuda",
+                    )
+            self.assertEqual(onset_targets, [cuda_dev, "cpu"], msg=fn_name)
+            self.assertEqual(mock_arrow_handoff.call_count, 2, msg=fn_name)
+
     def test_runner_validation_cuda_phase1_to_phase2_and_silence_fp_failure(
         self,
     ) -> None:
@@ -1467,3 +1601,155 @@ class RunnerTest(unittest.TestCase):
                     run_name_prefix="sw_warn",
                 )
             self.assertIn("[PERF WARNING] sweep_ovh", buf_sw.getvalue())
+
+    def test_cuda_phase1_releases_cached_kind_planners_even_when_arrow_stays_cpu(
+        self,
+    ) -> None:
+        from stepcovnet.stage2.kind_planner import model as kp_model
+
+        grid = beat_tracking.BeatGrid(
+            beat_times=np.arange(0.0, 2.5, 0.5, dtype=np.float64),
+            downbeat_times=np.array([0.0], dtype=np.float64),
+            bpm=120.0,
+            tracker="oracle",
+        )
+        chart = types.E2eChartGroundTruth(
+            song_key="pack/s",
+            normalized_id="s",
+            difficulty="challenge",
+            meter=10,
+            gt_times_sec=np.array([0.5, 1.0], dtype=np.float64),
+            gt_arrow_codes=np.array([1, 4], dtype=np.int64),
+            n_gt_beats=5,
+            target_density=0.5,
+            gt_beats=np.array([1.0, 2.0], dtype=np.float64),
+        )
+        song = types.E2eSongGroup(
+            song_key="pack/s",
+            normalized_id="s",
+            audio_path="s.ogg",
+            oracle_grid=grid,
+            gt_bpm=120.0,
+            charts=(chart,),
+        )
+        preloaded = generator.PreloadedSelectionAudio(
+            sel_pair=None,
+            sel_ens=None,
+            song_audio=None,
+            song_audio_map=None,
+        )
+        cuda_dev = torch.device("cuda")
+        kp_model.release_cached_kind_planners()
+
+        class _FakePlanner:
+            def __init__(self) -> None:
+                self.offloaded_to: list[str] = []
+
+            def to(self, dev: str) -> _FakePlanner:
+                self.offloaded_to.append(str(dev))
+                return self
+
+        try:
+            with (
+                mock.patch.object(
+                    runtime, "resolve_device", return_value=cuda_dev, autospec=True
+                ),
+                mock.patch.object(
+                    stage_helpers,
+                    "set_arrow_model_device",
+                    return_value=False,
+                    autospec=True,
+                ),
+                mock.patch(
+                    "stepcovnet.e2e_eval.watchdog.release_cuda_stage_cache",
+                    autospec=True,
+                ) as mock_rel_cuda,
+                mock.patch.object(
+                    stage_helpers, "set_onset_model_device", autospec=True
+                ),
+                mock.patch.object(
+                    stage_helpers, "release_beat_this_cuda_cache", autospec=True
+                ),
+                mock.patch.object(
+                    stage_helpers, "release_hdemucs_cuda_cache", autospec=True
+                ),
+                mock.patch.object(
+                    ssl_features,
+                    "release_cached_ssl_models",
+                    return_value=0,
+                    autospec=True,
+                ),
+                mock.patch.object(
+                    stage_helpers,
+                    "resolve_phase1_for_songs",
+                    return_value=[
+                        (
+                            song,
+                            {types.MODE_E2E: grid},
+                            {types.MODE_E2E: [np.array([0.5, 1.0], dtype=np.float64)]},
+                        )
+                    ],
+                    autospec=True,
+                ),
+                mock.patch.object(
+                    generator,
+                    "preload_selection_audio_for_song",
+                    return_value=preloaded,
+                    autospec=True,
+                ),
+                mock.patch.object(
+                    generator,
+                    "decode_pack_arrows_for_onsets",
+                    side_effect=lambda specs, **_kw: [
+                        (
+                            np.asarray(spec[0], dtype=np.float64),
+                            np.array([1, 4], dtype=np.int64),
+                        )
+                        for spec in specs
+                    ],
+                    autospec=True,
+                ),
+            ):
+                # 1) Populated real _PLANNER_CACHE triggers release + flush (pipeline + sweep).
+                p1 = _FakePlanner()
+                kp_model._PLANNER_CACHE[("p1.pt", "cuda")] = p1  # type: ignore[assignment]
+                runner.evaluate_e2e_pipeline(
+                    [song],
+                    onset_model=object(),
+                    arrow_model=object(),
+                    modes=(types.MODE_E2E,),
+                    device="cuda",
+                    run_name="kp_rel_pipe",
+                )
+                self.assertEqual(p1.offloaded_to, [])
+                self.assertEqual(len(kp_model._PLANNER_CACHE), 0)
+                self.assertEqual(mock_rel_cuda.call_count, 2)
+
+                p2 = _FakePlanner()
+                kp_model._PLANNER_CACHE[("p2.pt", "cuda")] = p2  # type: ignore[assignment]
+                runner.evaluate_e2e_decoding_sweep(
+                    [song],
+                    onset_model=object(),
+                    arrow_model=object(),
+                    decoding_configs=[types.E2eDecodingConfig()],
+                    modes=(types.MODE_E2E,),
+                    device="cuda",
+                    run_name_prefix="kp_rel_sweep",
+                )
+                self.assertEqual(p2.offloaded_to, [])
+                self.assertEqual(len(kp_model._PLANNER_CACHE), 0)
+                self.assertEqual(mock_rel_cuda.call_count, 4)
+
+                # 2) Empty _PLANNER_CACHE + arrow already on CPU skips entry flush (only post-Phase1 flush).
+                mock_rel_cuda.reset_mock()
+                runner.evaluate_e2e_pipeline(
+                    [song],
+                    onset_model=object(),
+                    arrow_model=object(),
+                    modes=(types.MODE_E2E,),
+                    device="cuda",
+                    run_name="kp_empty_pipe",
+                )
+                self.assertEqual(mock_rel_cuda.call_count, 1)
+        finally:
+            kp_model.release_cached_kind_planners()

@@ -31,6 +31,33 @@ from stepcovnet.stage2 import kind_planner
 _run_phase2_superbatches = phase2_loop.run_phase2_superbatches
 
 
+def _finalize_cuda_stage_devices(
+    *,
+    onset_model: Any,
+    arrow_model: Any,
+    target_device: Any,
+    is_cuda: bool,
+    moved_onset_to_cuda: bool,
+    offloaded_stage1: bool,
+    offloaded_stage2: bool,
+    restore_onset_device: bool,
+) -> None:
+    """Restore Stage-1/Stage-2 devices and flush CUDA caches on phase exit."""
+    if moved_onset_to_cuda or offloaded_stage2:
+        try:
+            if is_cuda and not offloaded_stage1:
+                stage_helpers.set_onset_model_device(onset_model, "cpu")
+        finally:
+            stage_helpers.release_beat_this_cuda_cache()
+            stage_helpers.release_hdemucs_cuda_cache()
+            ssl_features.release_cached_ssl_models(intentional=True)
+            watchdog_mod.release_cuda_stage_cache(target_device)
+        if offloaded_stage2:
+            stage_helpers.set_arrow_model_device(arrow_model, target_device)
+    elif offloaded_stage1 and restore_onset_device:
+        stage_helpers.set_onset_model_device(onset_model, target_device)
+
+
 def evaluate_e2e_pipeline(
     song_groups: collections.abc.Sequence[types.E2eSongGroup],
     onset_model: Any,
@@ -159,6 +186,7 @@ def evaluate_e2e_pipeline(
         needs_phase1_gpu = False
     offloaded_stage2 = False
     offloaded_stage1 = False
+    moved_onset_to_cuda = False
     hmm_params = (
         stage1_inference.resolve_stage1_beat_hmm_params(
             onset_model,
@@ -170,8 +198,10 @@ def evaluate_e2e_pipeline(
     try:
         if needs_phase1_gpu:
             offloaded_stage2 = stage_helpers.set_arrow_model_device(arrow_model, "cpu")
-            if offloaded_stage2:
+            released_planners = kind_planner.release_cached_kind_planners()
+            if offloaded_stage2 or released_planners > 0:
                 watchdog_mod.release_cuda_stage_cache(target_device)
+            moved_onset_to_cuda = True
             stage_helpers.set_onset_model_device(onset_model, target_device)
 
         phase1_kw: dict[str, Any] = {}
@@ -212,6 +242,7 @@ def evaluate_e2e_pipeline(
             )
 
         if is_cuda:
+            moved_onset_to_cuda = False
             stage_helpers.set_onset_model_device(onset_model, "cpu")
             offloaded_stage1 = True
             stage_helpers.release_beat_this_cuda_cache()
@@ -219,8 +250,8 @@ def evaluate_e2e_pipeline(
         ssl_features.release_cached_ssl_models(intentional=True)
         watchdog_mod.release_cuda_stage_cache(target_device)
         if is_cuda:
-            stage_helpers.set_arrow_model_device(arrow_model, target_device)
             offloaded_stage2 = False
+            stage_helpers.set_arrow_model_device(arrow_model, target_device)
 
         sorted_phase2 = sorted(
             phase1_items,
@@ -275,12 +306,16 @@ def evaluate_e2e_pipeline(
             ),
         )
     finally:
-        if offloaded_stage2:
-            stage_helpers.release_hdemucs_cuda_cache()
-            ssl_features.release_cached_ssl_models(intentional=True)
-            stage_helpers.set_arrow_model_device(arrow_model, target_device)
-        if offloaded_stage1 and restore_onset_device:
-            stage_helpers.set_onset_model_device(onset_model, target_device)
+        _finalize_cuda_stage_devices(
+            onset_model=onset_model,
+            arrow_model=arrow_model,
+            target_device=target_device,
+            is_cuda=is_cuda,
+            moved_onset_to_cuda=moved_onset_to_cuda,
+            offloaded_stage1=offloaded_stage1,
+            offloaded_stage2=offloaded_stage2,
+            restore_onset_device=restore_onset_device,
+        )
 
     t_agg = time.monotonic()
     mode_summaries: dict[str, dict[str, Any]] = {}
@@ -479,6 +514,7 @@ def evaluate_e2e_decoding_sweep(
         needs_phase1_gpu = False
     offloaded_stage2 = False
     offloaded_stage1 = False
+    moved_onset_to_cuda = False
     hmm_params = (
         stage1_inference.resolve_stage1_beat_hmm_params(
             onset_model,
@@ -490,8 +526,10 @@ def evaluate_e2e_decoding_sweep(
     try:
         if needs_phase1_gpu:
             offloaded_stage2 = stage_helpers.set_arrow_model_device(arrow_model, "cpu")
-            if offloaded_stage2:
+            released_planners = kind_planner.release_cached_kind_planners()
+            if offloaded_stage2 or released_planners > 0:
                 watchdog_mod.release_cuda_stage_cache(target_device)
+            moved_onset_to_cuda = True
             stage_helpers.set_onset_model_device(onset_model, target_device)
         sweep_phase1_kw: dict[str, Any] = {}
         if stems48_44k_by_song is not None:
@@ -513,6 +551,7 @@ def evaluate_e2e_decoding_sweep(
             **sweep_phase1_kw,
         )
         if is_cuda:
+            moved_onset_to_cuda = False
             stage_helpers.set_onset_model_device(onset_model, "cpu")
             offloaded_stage1 = True
             stage_helpers.release_beat_this_cuda_cache()
@@ -520,8 +559,8 @@ def evaluate_e2e_decoding_sweep(
         ssl_features.release_cached_ssl_models(intentional=True)
         watchdog_mod.release_cuda_stage_cache(target_device)
         if is_cuda:
-            stage_helpers.set_arrow_model_device(arrow_model, target_device)
             offloaded_stage2 = False
+            stage_helpers.set_arrow_model_device(arrow_model, target_device)
 
         sorted_phase2 = sorted(
             phase1_items,
@@ -575,12 +614,16 @@ def evaluate_e2e_decoding_sweep(
             ),
         )
     finally:
-        if offloaded_stage2:
-            stage_helpers.release_hdemucs_cuda_cache()
-            ssl_features.release_cached_ssl_models(intentional=True)
-            stage_helpers.set_arrow_model_device(arrow_model, target_device)
-        if offloaded_stage1 and restore_onset_device:
-            stage_helpers.set_onset_model_device(onset_model, target_device)
+        _finalize_cuda_stage_devices(
+            onset_model=onset_model,
+            arrow_model=arrow_model,
+            target_device=target_device,
+            is_cuda=is_cuda,
+            moved_onset_to_cuda=moved_onset_to_cuda,
+            offloaded_stage1=offloaded_stage1,
+            offloaded_stage2=offloaded_stage2,
+            restore_onset_device=restore_onset_device,
+        )
 
     total_wall = time.monotonic() - t_start
     n_total_charts = sum(len(s.charts) for s in song_groups)

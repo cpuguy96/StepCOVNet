@@ -16,9 +16,10 @@ from stepcovnet import beat_tracking, runtime
 from stepcovnet.core import peak_pick, wsl_gpu
 from stepcovnet.dataset_prep import feature_extract, training_index
 from stepcovnet.dataset_prep import models as prep_models
+from stepcovnet.slot48 import accomp_hpss48, spectral48, stems48
 from stepcovnet.slot48 import features as ddcl_features
 from stepcovnet.slot48 import slots as ddcl_slots
-from stepcovnet.slot48 import spectral48
+from stepcovnet.ssl import features as ssl_features
 from stepcovnet.stage1 import inference as stage1_inference
 from stepcovnet.stage1 import trainers as itgpt_trainers
 
@@ -328,16 +329,59 @@ def evaluate_raw_audio_modes(
 
     mert_by_song: dict[str, np.ndarray] = {}
     use_spectral48 = stage1_inference.needs_spectral48_transient(model)
+    use_stems48 = stage1_inference.needs_stems48_transient(model)
+    use_spectral48_44k = stage1_inference.needs_spectral48_44k_transient(model)
+    use_stems48_44k = stage1_inference.needs_stems48_44k_transient(model)
+    use_accomp_hpss48 = stage1_inference.needs_accomp_hpss48_transient(model)
     spectral48_by_song: dict[str, tuple[np.ndarray, np.ndarray]] = {}
+    stems48_by_song: dict[str, tuple[np.ndarray, np.ndarray]] = {}
+    spectral48_44k_by_song: dict[str, tuple[np.ndarray, np.ndarray]] = {}
+    stems48_44k_by_song: dict[str, tuple[np.ndarray, np.ndarray]] = {}
+    accomp_hpss48_by_song: dict[str, tuple[np.ndarray, np.ndarray]] = {}
+    needs_post_ssl_gpu = (
+        use_spectral48
+        or use_stems48
+        or use_spectral48_44k
+        or use_stems48_44k
+        or use_accomp_hpss48
+    )
     for song in song_groups:
         mert_by_song[song.song_key] = stage1_inference.load_or_extract_mert_for_audio(
             song.audio_path,
             device="cuda" if target_device.type == "cuda" else "cpu",
         )
+        if target_device.type == "cuda" and needs_post_ssl_gpu:
+            ssl_features.offload_ssl_models_to_cpu()
         if use_spectral48:
             spectral48_by_song[song.song_key] = (
                 spectral48.extract_spectral48_frame_features(song.audio_path)
             )
+        if use_stems48:
+            stems48_by_song[song.song_key] = stems48.extract_stems48_frame_features(
+                song.audio_path, device=target_device
+            )
+        if use_spectral48_44k:
+            spectral48_44k_by_song[song.song_key] = (
+                spectral48.extract_spectral48_44k_frame_features(
+                    song.audio_path, device=target_device
+                )
+            )
+        if use_stems48_44k:
+            stems48_44k_by_song[song.song_key] = (
+                stems48.extract_stems48_44k_frame_features(
+                    song.audio_path, device=target_device
+                )
+            )
+        if use_accomp_hpss48:
+            accomp_hpss48_by_song[song.song_key] = (
+                accomp_hpss48.extract_accomp_hpss48_frame_features(
+                    song.audio_path, device=target_device
+                )
+            )
+
+    if target_device.type == "cuda" and song_groups:
+        # Release CUDA-resident SSL backbones before Beat This! and Stage-1 inference.
+        ssl_features.offload_ssl_models_to_cpu()
 
     raw_bt_cache: dict[str, beat_tracking.BeatGrid] = {}
     need_bt = any(m.startswith("beat_this") for m in modes)
@@ -401,6 +445,38 @@ def evaluate_raw_audio_modes(
                     s_times,
                     grid.beat_times_with_end,
                 ).astype(np.float32)
+            extra_tr_kw: dict[str, Any] = {}
+            if use_stems48 and beat_transient is not None:
+                st_feats, st_times = stems48_by_song[song.song_key]
+                beat_stems = stems48.align_stems48_features_to_beats(
+                    st_feats, st_times, grid.beat_times_with_end
+                ).astype(np.float32)
+                extra_tr_kw["beat_transient_56"] = np.concatenate(
+                    [beat_transient, beat_stems], axis=-1
+                )
+            beat_tr48: np.ndarray | None = None
+            if use_spectral48_44k:
+                s44_feats, s44_times = spectral48_44k_by_song[song.song_key]
+                beat_tr48 = spectral48.align_spectral48_features_to_beats(
+                    s44_feats, s44_times, grid.beat_times_with_end
+                ).astype(np.float32)
+                extra_tr_kw["beat_transient_48"] = beat_tr48
+            beat_tr84: np.ndarray | None = None
+            if use_stems48_44k and beat_tr48 is not None:
+                st44_feats, st44_times = stems48_44k_by_song[song.song_key]
+                beat_stems44 = stems48.align_stems48_features_to_beats(
+                    st44_feats, st44_times, grid.beat_times_with_end
+                ).astype(np.float32)
+                beat_tr84 = np.concatenate([beat_tr48, beat_stems44], axis=-1)
+                extra_tr_kw["beat_transient_84"] = beat_tr84
+            if use_accomp_hpss48 and beat_tr84 is not None:
+                hp_feats, hp_times = accomp_hpss48_by_song[song.song_key]
+                beat_hp = accomp_hpss48.align_accomp_hpss48_features_to_beats(
+                    hp_feats, hp_times, grid.beat_times_with_end
+                ).astype(np.float32)
+                extra_tr_kw["beat_transient_88"] = np.concatenate(
+                    [beat_tr84, beat_hp], axis=-1
+                )
 
             song_c20 = peak_pick.OnsetMatchCounts(0, 0, 0)
             song_c50 = peak_pick.OnsetMatchCounts(0, 0, 0)
@@ -423,6 +499,7 @@ def evaluate_raw_audio_modes(
                     allowed_slots=allowed_slots,
                     beat_transient=beat_transient,
                     subslot_offset_scale=scale,
+                    **extra_tr_kw,
                 )
                 c20 = peak_pick.match_onsets(
                     pred_times, chart.gt_times_sec, tolerance_sec=0.020

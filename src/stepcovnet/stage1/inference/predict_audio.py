@@ -15,6 +15,7 @@ from stepcovnet.beat_tracking import beat_grid as beat_grid_mod
 from stepcovnet.beat_tracking import onset_envelope, regularize
 from stepcovnet.slot48 import spectral48 as spectral48_mod
 from stepcovnet.slot48 import stems48 as stems48_mod
+from stepcovnet.ssl import features as ssl_features
 from stepcovnet.stage1 import beat_hmm
 from stepcovnet.stage1 import constants as itgpt_constants
 from stepcovnet.stage1.inference import (
@@ -36,6 +37,24 @@ __all__ = [
     "predict_itgpt_onsets_from_audio",
     "predict_itgpt_pack_from_audio",
 ]
+
+
+def _needs_post_ssl_gpu_extractors(
+    itgpt_model: Any,
+    *,
+    vocal_boost_strength: float = 0.0,
+) -> bool:
+    """Return True if any post-SSL audio/transient/struct extractor runs on GPU."""
+    return (
+        float(vocal_boost_strength) > 0.0
+        or audio_cache.needs_spectral48_transient(itgpt_model)
+        or audio_cache.needs_stems48_transient(itgpt_model)
+        or audio_cache.needs_spectral48_44k_transient(itgpt_model)
+        or audio_cache.needs_stems48_44k_transient(itgpt_model)
+        or audio_cache.needs_accomp_hpss48_transient(itgpt_model)
+        or audio_cache.needs_struct_bar(itgpt_model)
+        or audio_cache.needs_beat_this_activations(itgpt_model)
+    )
 
 
 def predict_itgpt_onsets_from_audio(
@@ -167,7 +186,10 @@ def predict_itgpt_onsets_from_audio(
     extract_cm = (
         audio_cache.song_phase1_cache_scope()
         if (
-            audio_cache.needs_struct_bar(itgpt_model)
+            (
+                audio_cache.needs_struct_bar(itgpt_model)
+                or audio_cache.needs_accomp_hpss48_transient(itgpt_model)
+            )
             and audio_cache.get_active_phase1_audio_cache() is None
         )
         else contextlib.nullcontext()
@@ -188,6 +210,12 @@ def predict_itgpt_onsets_from_audio(
                 use_mert_cache=use_mert_cache,
             )
         )
+        if target_device.type == "cuda" and _needs_post_ssl_gpu_extractors(
+            itgpt_model, vocal_boost_strength=vocal_boost_strength
+        ):
+            # Move any CUDA-resident SSL backbone to host RAM (no disk eviction)
+            # before spectral48/HDemucs/HPSS allocate cuFFT & separation buffers.
+            ssl_features.offload_ssl_models_to_cpu()
         beat_transient = runtime.facade.resolve_facade_hook(
             "stepcovnet.stage1.inference",
             "extract_optional_spectral48",
@@ -226,6 +254,18 @@ def predict_itgpt_onsets_from_audio(
             if beat_transient_48 is not None and beat_stems48_44k is not None
             else None
         )
+        beat_accomp_hpss48 = audio_cache.extract_optional_accomp_hpss48(
+            audio_path,
+            grid,
+            itgpt_model,
+            device=target_device,
+            use_mert_cache=use_mert_cache,
+        )
+        beat_transient_88 = (
+            np.concatenate([beat_transient_84, beat_accomp_hpss48], axis=-1)
+            if beat_transient_84 is not None and beat_accomp_hpss48 is not None
+            else None
+        )
         beat_struct_bar = runtime.facade.resolve_facade_hook(
             "stepcovnet.stage1.inference",
             "extract_optional_struct_bar",
@@ -240,6 +280,9 @@ def predict_itgpt_onsets_from_audio(
             target_n_beats=int(beat_mert.shape[0]),
             beat_stems48_44k=beat_stems48_44k,
         )
+        if target_device.type == "cuda" and audio_cache.needs_struct_bar(itgpt_model):
+            # struct_bar can reload MuQ onto CUDA when .muq.npy was not cached.
+            ssl_features.offload_ssl_models_to_cpu()
         beat_act_by_nf = runtime.facade.resolve_facade_hook(
             "stepcovnet.stage1.inference",
             "extract_optional_beat_this_act",
@@ -264,6 +307,8 @@ def predict_itgpt_onsets_from_audio(
         predict_fn_kw["beat_transient_48"] = beat_transient_48
     if beat_transient_84 is not None:
         predict_fn_kw["beat_transient_84"] = beat_transient_84
+    if beat_transient_88 is not None:
+        predict_fn_kw["beat_transient_88"] = beat_transient_88
     if beat_struct_bar is not None:
         predict_fn_kw["beat_struct_bar"] = beat_struct_bar
     if beat_act_by_nf is not None:
@@ -436,13 +481,17 @@ def _extract_raw_pack_features(
     np.ndarray | None,
     np.ndarray | None,
     np.ndarray | None,
+    np.ndarray | None,
     dict[int, np.ndarray] | None,
 ]:
-    """Extract beat-synced SSL, transient, stem, struct_bar, and Beat This! tensors."""
+    """Extract beat-synced SSL, transient, stem, accomp_hpss, struct_bar, and Beat This! tensors."""
     extract_cm = (
         audio_cache.song_phase1_cache_scope()
         if (
-            audio_cache.needs_struct_bar(extract_model)
+            (
+                audio_cache.needs_struct_bar(extract_model)
+                or audio_cache.needs_accomp_hpss48_transient(extract_model)
+            )
             and audio_cache.get_active_phase1_audio_cache() is None
         )
         else contextlib.nullcontext()
@@ -464,6 +513,12 @@ def _extract_raw_pack_features(
                 out_dtype=ssl_out_dtype,
             )
         )
+        if target_device.type == "cuda" and _needs_post_ssl_gpu_extractors(
+            extract_model, vocal_boost_strength=vocal_boost_strength
+        ):
+            # Move any CUDA-resident SSL backbone to host RAM (no disk eviction)
+            # before spectral48/HDemucs/HPSS allocate cuFFT & separation buffers.
+            ssl_features.offload_ssl_models_to_cpu()
         beat_transient = runtime.facade.resolve_facade_hook(
             "stepcovnet.stage1.inference",
             "extract_optional_spectral48",
@@ -492,6 +547,13 @@ def _extract_raw_pack_features(
             device=target_device,
             use_mert_cache=use_mert_cache,
         )
+        beat_accomp_hpss48 = audio_cache.extract_optional_accomp_hpss48(
+            audio_path,
+            grid,
+            extract_model,
+            device=target_device,
+            use_mert_cache=use_mert_cache,
+        )
         beat_struct_bar = runtime.facade.resolve_facade_hook(
             "stepcovnet.stage1.inference",
             "extract_optional_struct_bar",
@@ -506,6 +568,9 @@ def _extract_raw_pack_features(
             target_n_beats=int(beat_mert.shape[0]),
             beat_stems48_44k=beat_stems48_44k,
         )
+        if target_device.type == "cuda" and audio_cache.needs_struct_bar(extract_model):
+            # struct_bar can reload MuQ onto CUDA when .muq.npy was not cached.
+            ssl_features.offload_ssl_models_to_cpu()
         beat_act_by_nf = runtime.facade.resolve_facade_hook(
             "stepcovnet.stage1.inference",
             "extract_optional_beat_this_act",
@@ -519,6 +584,7 @@ def _extract_raw_pack_features(
         beat_stems48,
         beat_transient_48,
         beat_stems48_44k,
+        beat_accomp_hpss48,
         beat_struct_bar,
         beat_act_by_nf,
     )
@@ -532,6 +598,7 @@ def _align_raw_pack_features(
     beat_stems48: np.ndarray | None,
     beat_transient_48: np.ndarray | None,
     beat_stems48_44k: np.ndarray | None,
+    beat_accomp_hpss48: np.ndarray | None,
     beat_struct_bar: np.ndarray | None,
     beat_act_by_nf: dict[int, np.ndarray] | None,
     *,
@@ -541,6 +608,7 @@ def _align_raw_pack_features(
     np.ndarray,
     dict[int, np.ndarray],
     dict[tuple[str, int], np.ndarray],
+    np.ndarray | None,
     np.ndarray | None,
     np.ndarray | None,
     np.ndarray | None,
@@ -604,6 +672,18 @@ def _align_raw_pack_features(
         if adj_transient_48 is not None and adj_stems48_44k is not None
         else None
     )
+    adj_accomp_hpss48 = (
+        decoding.apply_beat_trim_or_pad(
+            beat_accomp_hpss48, trim_start=trim_start, left_pad=left_pad
+        )
+        if beat_accomp_hpss48 is not None
+        else None
+    )
+    adj_transient_88 = (
+        np.concatenate([adj_transient_84, adj_accomp_hpss48], axis=-1)
+        if adj_transient_84 is not None and adj_accomp_hpss48 is not None
+        else None
+    )
     adj_struct_bar = (
         decoding.apply_beat_trim_or_pad(
             beat_struct_bar, trim_start=trim_start, left_pad=left_pad
@@ -631,6 +711,7 @@ def _align_raw_pack_features(
         adj_transient_48,
         adj_stems48_44k,
         adj_transient_84,
+        adj_transient_88,
         adj_struct_bar,
         aligned_act_by_nf,
     )
@@ -1001,6 +1082,7 @@ def predict_itgpt_pack_from_audio(
     adj_transient_48: np.ndarray | None = None
     adj_stems48_44k: np.ndarray | None = None
     adj_transient_84: np.ndarray | None = None
+    adj_transient_88: np.ndarray | None = None
     adj_struct_bar: np.ndarray | None = None
     aligned_act_by_nf: dict[int, np.ndarray] = {}
     if not skip_feature_extraction:
@@ -1012,6 +1094,7 @@ def predict_itgpt_pack_from_audio(
             beat_stems48,
             beat_transient_48,
             beat_stems48_44k,
+            beat_accomp_hpss48,
             beat_struct_bar,
             beat_act_by_nf,
         ) = _extract_raw_pack_features(
@@ -1044,6 +1127,7 @@ def predict_itgpt_pack_from_audio(
                 beat_stems48,
                 beat_transient_48,
                 beat_stems48_44k,
+                beat_accomp_hpss48,
                 beat_struct_bar,
                 beat_act_by_nf,
             ) = _extract_raw_pack_features(
@@ -1074,6 +1158,7 @@ def predict_itgpt_pack_from_audio(
             adj_transient_48,
             adj_stems48_44k,
             adj_transient_84,
+            adj_transient_88,
             adj_struct_bar,
             aligned_act_by_nf,
         ) = _align_raw_pack_features(
@@ -1084,6 +1169,7 @@ def predict_itgpt_pack_from_audio(
             beat_stems48,
             beat_transient_48,
             beat_stems48_44k,
+            beat_accomp_hpss48,
             beat_struct_bar,
             beat_act_by_nf,
             trim_start=trim_start,
@@ -1112,6 +1198,8 @@ def predict_itgpt_pack_from_audio(
                     and audio_cache.needs_spectral48_44k_transient(itgpt_model)
                     and pathlib.Path(audio_path).is_file()
                 ):
+                    if target_device.type == "cuda":
+                        ssl_features.offload_ssl_models_to_cpu()
                     fallback_transient = (
                         spectral48_mod.compute_beat_synced_spectral48_features(
                             audio_path, grid.beat_times_with_end, device=target_device
@@ -1407,6 +1495,7 @@ def predict_itgpt_pack_from_audio(
                         beat_transient_56=adj_transient_56,
                         beat_transient_48=adj_transient_48,
                         beat_transient_84=adj_transient_84,
+                        beat_transient_88=adj_transient_88,
                         aligned_act_by_nf=aligned_act_by_nf,
                     )
                 )
@@ -1673,6 +1762,7 @@ def predict_itgpt_pack_from_audio(
                 beat_transient_56=adj_transient_56,
                 beat_transient_48=adj_transient_48,
                 beat_transient_84=adj_transient_84,
+                beat_transient_88=adj_transient_88,
             )
             single_adj_sb = ensemble.resolve_member_struct_bar(
                 itgpt_model, adj_struct_bar

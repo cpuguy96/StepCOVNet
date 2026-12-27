@@ -185,11 +185,14 @@ def test_impulse_channels_for_transient_dim_all_variants() -> None:
     imp48 = stems48.impulse_channels_for_transient_dim(48)
     imp56 = stems48.impulse_channels_for_transient_dim(56)
     imp84 = stems48.impulse_channels_for_transient_dim(84)
+    imp88 = stems48.impulse_channels_for_transient_dim(88)
     assert len(imp32) == 14
     assert len(imp48) == 20
     assert len(imp56) == 14 + 16
     assert len(imp84) == 20 + 16 + 6
+    assert len(imp88) == 20 + 16 + 6 + 3
     assert max(imp84) < 84
+    assert imp88[-3:] == (84, 85, 86)
     assert stems48.impulse_channels_for_transient_dim(999) == ()
 
 
@@ -281,6 +284,7 @@ def test_stems48_drops_unused_pow_s_and_falls_back_to_cpu_on_cuda_oom(
     # 2) Verify CUDA driver OOM during STFT falls back to CPU cleanly.
     fake_cuda = torch.device("cuda")
     empty_cache_calls = {"n": 0}
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
     monkeypatch.setattr(
         torch.cuda,
         "empty_cache",
@@ -653,3 +657,52 @@ def test_separate_four_stems_halves_batch_on_oom_and_offloads_ssl(
             )
     finally:
         stems48.release_hdemucs_cache()
+
+
+def test_stems48_sep_cache_hit_on_cuda_offloads_ssl(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import soundfile as sf
+
+    wav_path = tmp_path / "cached_cuda.wav"
+    sr = stems48.STEMS48_SEP_SR
+    sf.write(str(wav_path), np.full(sr // 4, 0.2, dtype=np.float32), sr)
+
+    fake_cuda = torch.device("cuda")
+    orig_to = torch.Tensor.to
+    offload_calls: list[bool] = []
+    sep_calls = {"n": 0}
+
+    def _cpu_alias_to(
+        self: torch.Tensor, *args: object, **kwargs: object
+    ) -> torch.Tensor:
+        if kwargs.get("device") == fake_cuda:
+            kwargs = {**kwargs, "device": torch.device("cpu")}
+        if args and args[0] == fake_cuda:
+            args = (torch.device("cpu"), *args[1:])
+        return orig_to(self, *args, **kwargs)  # type: ignore[arg-type]
+
+    def _fake_sep(
+        wav_44k: torch.Tensor, device: torch.device, *, batch_size: int = 8
+    ) -> torch.Tensor:
+        del device, batch_size
+        sep_calls["n"] += 1
+        return wav_44k.mean(dim=0, keepdim=True).repeat(4, 1) * 0.25
+
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.Tensor, "to", _cpu_alias_to)
+    monkeypatch.setattr(stems48, "separate_four_stems", _fake_sep)
+    monkeypatch.setattr(
+        stems48.ssl_cache,
+        "offload_ssl_models_to_cpu",
+        lambda: offload_calls.append(True) or True,
+    )
+    stems48.clear_stems_separation_cache()
+    try:
+        first = stems48.load_or_separate_four_stems(wav_path, device="cuda")
+        second = stems48.load_or_separate_four_stems(wav_path, device="cuda")
+        assert first is not None and second is not None
+        assert sep_calls["n"] == 1
+        assert offload_calls == [True]
+    finally:
+        stems48.clear_stems_separation_cache()

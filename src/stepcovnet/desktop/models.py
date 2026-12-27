@@ -20,6 +20,7 @@ from stepcovnet.desktop import launch as desktop_launch
 from stepcovnet.generator import preset_loading, presets
 from stepcovnet.slot48 import stems48
 from stepcovnet.ssl import cache as ssl_cache
+from stepcovnet.stage2 import kind_planner
 
 
 def release_aux_feature_models(*, evict: bool = True) -> None:
@@ -37,12 +38,16 @@ def release_aux_feature_models(*, evict: bool = True) -> None:
             ssl_cache.clear_ssl_model_cache(intentional=True)
         with contextlib.suppress(Exception):
             stems48.release_hdemucs_cache()
+        with contextlib.suppress(Exception):
+            kind_planner.release_cached_kind_planners()
         gc.collect()
     else:
         with contextlib.suppress(Exception):
             ssl_cache.offload_ssl_models_to_cpu()
         with contextlib.suppress(Exception):
             stems48.clear_stems_separation_cache()
+        with contextlib.suppress(Exception):
+            kind_planner.release_cached_kind_planners()
     if torch.cuda.is_available():
         with contextlib.suppress(Exception):
             torch.cuda.empty_cache()

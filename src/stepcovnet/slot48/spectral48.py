@@ -9,6 +9,8 @@ tensors sampled at exact beat-synchronous 48-slot timestamps from
 from __future__ import annotations
 
 import functools
+import gc
+import logging
 import os
 from collections.abc import Sequence
 
@@ -16,6 +18,44 @@ import librosa
 import numpy as np
 import torch
 from torch.nn import functional as nn_func
+
+_LOGGER = logging.getLogger(__name__)
+_CUDA_OOM_SUBSTRINGS: tuple[str, ...] = (
+    "cuda out of memory",
+    "cuda driver error: out of memory",
+    "cuda_error_out_of_memory",
+    "cufft_alloc_failed",
+    "cublas_status_alloc_failed",
+    "cusolver_status_alloc_failed",
+    "cudnn_status_alloc_failed",
+)
+
+
+def is_cuda_oom_error(exc: BaseException) -> bool:
+    """Return True when ``exc`` indicates a CUDA/cuFFT/cuBLAS/cuDNN OOM error."""
+    if isinstance(exc, torch.cuda.OutOfMemoryError):
+        return True
+    if not isinstance(exc, RuntimeError):
+        return False
+    msg = str(exc).lower()
+    if any(token in msg for token in _CUDA_OOM_SUBSTRINGS):
+        return True
+    return "out of memory" in msg and any(
+        tok in msg for tok in ("cuda", "cufft", "cublas", "cusolver", "cudnn", "gpu")
+    )
+
+
+def clear_cuda_cache_for_device(device: torch.device) -> None:
+    """Run GC and flush CUDA allocator cache scoped to ``device`` when indexed."""
+    gc.collect()
+    if device.type != "cuda" or not torch.cuda.is_available():
+        return
+    if device.index is not None:
+        with torch.cuda.device(device):
+            torch.cuda.empty_cache()
+    else:
+        torch.cuda.empty_cache()
+
 
 SPECTRAL48_SR = 22050
 SPECTRAL48_HOP_LENGTH = 64
@@ -225,6 +265,61 @@ def extract_spectral48_frame_features(
     if target_dev.type not in ("cuda", "cpu"):
         target_dev = torch.device("cpu")
 
+    if target_dev.type == "cuda":
+        try:
+            return _extract_spectral48_frame_features_on_device(
+                y_arr,
+                actual_sr=actual_sr,
+                hop_length=int(hop_length),
+                n_fft_sharp=int(n_fft_sharp),
+                n_fft_harm=int(n_fft_harm),
+                n_mels=n_mels,
+                use_44k=use_44k,
+                target_dev=target_dev,
+            )
+        except (torch.cuda.OutOfMemoryError, RuntimeError) as exc:
+            if not is_cuda_oom_error(exc):
+                raise
+        _LOGGER.warning(
+            "CUDA OOM during spectral48 extraction on %s; falling back to CPU",
+            target_dev,
+        )
+        clear_cuda_cache_for_device(target_dev)
+        return _extract_spectral48_frame_features_on_device(
+            y_arr,
+            actual_sr=actual_sr,
+            hop_length=int(hop_length),
+            n_fft_sharp=int(n_fft_sharp),
+            n_fft_harm=int(n_fft_harm),
+            n_mels=n_mels,
+            use_44k=use_44k,
+            target_dev=torch.device("cpu"),
+        )
+    return _extract_spectral48_frame_features_on_device(
+        y_arr,
+        actual_sr=actual_sr,
+        hop_length=int(hop_length),
+        n_fft_sharp=int(n_fft_sharp),
+        n_fft_harm=int(n_fft_harm),
+        n_mels=n_mels,
+        use_44k=use_44k,
+        target_dev=target_dev,
+    )
+
+
+@torch.inference_mode()
+def _extract_spectral48_frame_features_on_device(
+    y_arr: np.ndarray,
+    *,
+    actual_sr: int,
+    hop_length: int,
+    n_fft_sharp: int,
+    n_fft_harm: int,
+    n_mels: int,
+    use_44k: bool,
+    target_dev: torch.device,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Compute multi-res spectral48 frame features on ``target_dev``."""
     hop = int(hop_length)
     n_sharp = int(n_fft_sharp)
     n_harm = int(n_fft_harm)

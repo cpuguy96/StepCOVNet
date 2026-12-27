@@ -473,9 +473,14 @@ def compile_placement_blocks(model: nn.Module) -> None:
     if isinstance(blocks, nn.ModuleList):
         for block in blocks:
             if isinstance(block, arch_families.Axial2DBlock):
-                if getattr(block, "_compiled_subbeat_axial", None) is None:
-                    block._compiled_subbeat_axial = torch.compile(
-                        block._forward_subbeat_axial,
+                if getattr(block, "_compiled_subbeat_axial_and_pool", None) is None:
+                    block._compiled_subbeat_axial_and_pool = torch.compile(
+                        block._forward_subbeat_axial_and_pool,
+                        dynamic=None,
+                    )
+                if getattr(block, "_compiled_subbeat_bcast", None) is None:
+                    block._compiled_subbeat_bcast = torch.compile(
+                        block._forward_subbeat_bcast,
                         dynamic=None,
                     )
                 inter_beat = getattr(block, "inter_beat_block", None)

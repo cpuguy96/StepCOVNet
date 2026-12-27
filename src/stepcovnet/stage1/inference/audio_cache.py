@@ -17,8 +17,8 @@ from stepcovnet.beat_tracking import beat_grid as beat_grid_mod
 from stepcovnet.beat_tracking.beat_this import model as beat_this_model
 from stepcovnet.core import audio_cache as core_audio_cache
 from stepcovnet.core import disk_cache, pretrained
+from stepcovnet.slot48 import accomp_hpss48, spectral48, stems48
 from stepcovnet.slot48 import features as ddcl_features
-from stepcovnet.slot48 import spectral48, stems48
 from stepcovnet.slot48 import structure as ddcl_structure
 from stepcovnet.ssl import cache as ssl_cache
 from stepcovnet.ssl import features as ssl_features
@@ -28,6 +28,7 @@ song_phase1_cache_scope = core_audio_cache.song_phase1_cache_scope
 get_active_phase1_audio_cache = core_audio_cache.get_active_phase1_audio_cache
 
 __all__ = [
+    "extract_optional_accomp_hpss48",
     "extract_optional_beat_this_act",
     "extract_optional_spectral48",
     "extract_optional_spectral48_44k",
@@ -36,6 +37,7 @@ __all__ = [
     "extract_optional_struct_bar",
     "get_active_phase1_audio_cache",
     "load_or_extract_mert_for_audio",
+    "needs_accomp_hpss48_transient",
     "needs_beat_this_activations",
     "needs_spectral48_44k_transient",
     "needs_spectral48_transient",
@@ -44,11 +46,13 @@ __all__ = [
     "needs_struct_bar",
     "prepare_beat_mert_for_onset_model",
     "prepare_beat_ssl_for_onset_model",
+    "resolve_beat_synced_accomp_hpss48",
     "resolve_beat_synced_stems48_44k",
     "resolve_member_mert_suffix",
     "resolve_member_secondary_mert_suffix",
     "resolve_member_ssl_cache_key",
     "resolve_member_tertiary_mert_suffix",
+    "single_needs_accomp_hpss48_transient",
     "single_needs_beat_this_activations",
     "single_needs_spectral48_44k_transient",
     "single_needs_spectral48_transient",
@@ -123,17 +127,24 @@ def single_needs_stems48_transient(model: Any) -> bool:
 
 
 def single_needs_spectral48_44k_transient(model: Any) -> bool:
-    """Return True if a single Stage-1 model uses 48-ch (or 84-ch) 44.1 kHz spectral48."""
+    """Return True if a single Stage-1 model uses 48/84/88-ch 44.1 kHz spectral48."""
     return bool(getattr(model, "use_transient_stream", False)) and getattr(
         getattr(model, "transient_stem", None), "transient_dim", 32
-    ) in (48, 84)
+    ) in (48, 84, 88)
 
 
 def single_needs_stems48_44k_transient(model: Any) -> bool:
-    """Return True if a single Stage-1 model requires 36-ch 44.1 kHz stems48 (dim=84)."""
+    """Return True if a single Stage-1 model requires 36-ch 44.1 kHz stems48 (dim=84/88)."""
+    return bool(getattr(model, "use_transient_stream", False)) and getattr(
+        getattr(model, "transient_stem", None), "transient_dim", 32
+    ) in (84, 88)
+
+
+def single_needs_accomp_hpss48_transient(model: Any) -> bool:
+    """Return True if a single Stage-1 model requires 4-ch accomp_hpss48 (dim=88)."""
     return (
         bool(getattr(model, "use_transient_stream", False))
-        and getattr(getattr(model, "transient_stem", None), "transient_dim", 32) == 84
+        and getattr(getattr(model, "transient_stem", None), "transient_dim", 32) == 88
     )
 
 
@@ -182,6 +193,18 @@ def needs_spectral48_44k_transient(itgpt_model: Any) -> bool:
         members, (str, bytes, dict)
     ):
         return any(single_needs_spectral48_44k_transient(m) for m in members)
+    return False
+
+
+def needs_accomp_hpss48_transient(itgpt_model: Any) -> bool:
+    """Return True if ``itgpt_model`` (or an ensemble member) needs 4-ch accomp_hpss48."""
+    if single_needs_accomp_hpss48_transient(itgpt_model):
+        return True
+    members = getattr(itgpt_model, "models", ())
+    if isinstance(members, collections.abc.Iterable) and not isinstance(
+        members, (str, bytes, dict)
+    ):
+        return any(single_needs_accomp_hpss48_transient(m) for m in members)
     return False
 
 
@@ -295,30 +318,28 @@ def _resolve_stems48_frames_cache_dir(
     return None
 
 
-def _load_or_extract_stems48_frames(
+def _load_or_extract_cached_frames(
     audio_path: str,
     *,
-    fullband: bool,
-    device: torch.device | str | None = None,
+    cache_key: str,
+    subdir: str,
+    tag: str,
+    extract_fn: collections.abc.Callable[[], tuple[np.ndarray, np.ndarray]],
     phase1_cache: dict[str, dict[str, Any]] | None = None,
     member_cache_dir: pathlib.Path | None = None,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Return ``(feats, frame_times)`` reusing phase1 and scoped disk caches."""
-    cache_key = "stems48_44k_frames" if fullband else "stems48_frames"
     audio_key = str(audio_path)
-    st_cache = (
+    mem_cache = (
         phase1_cache.setdefault(cache_key, {}) if phase1_cache is not None else None
     )
-    if st_cache is not None and audio_key in st_cache:
-        return st_cache[audio_key]
+    if mem_cache is not None and audio_key in mem_cache:
+        return mem_cache[audio_key]
 
     disk_path: pathlib.Path | None = None
     if member_cache_dir is not None:
-        tag = "44k_v1" if fullband else "22k_v1"
         digest = ssl_cache.audio_file_sha256(audio_path)
-        disk_path = (
-            pathlib.Path(member_cache_dir) / "stems48_frames" / f"{digest}_{tag}.npz"
-        )
+        disk_path = pathlib.Path(member_cache_dir) / subdir / f"{digest}_{tag}.npz"
         if disk_path.is_file():
             try:
                 with np.load(disk_path, allow_pickle=False) as loaded:
@@ -328,17 +349,13 @@ def _load_or_extract_stems48_frames(
                             np.asarray(loaded["frame_times"], dtype=np.float64),
                         )
                         disk_cache.touch_cache_hit(disk_path)
-                        if st_cache is not None:
-                            st_cache[audio_key] = cached_pair
+                        if mem_cache is not None:
+                            mem_cache[audio_key] = cached_pair
                         return cached_pair
             except (OSError, ValueError, KeyError, zipfile.BadZipFile):
                 pass
 
-    cached_frames = (
-        stems48.extract_stems48_44k_frame_features(audio_path, device=device)
-        if fullband
-        else stems48.extract_stems48_frame_features(audio_path, device=device)
-    )
+    cached_frames = extract_fn()
     if disk_path is not None:
         disk_path.parent.mkdir(parents=True, exist_ok=True)
         tmp_path: pathlib.Path | None = None
@@ -371,9 +388,41 @@ def _load_or_extract_stems48_frames(
             if tmp_path is not None:
                 with contextlib.suppress(OSError):
                     tmp_path.unlink(missing_ok=True)
-    if st_cache is not None:
-        st_cache[audio_key] = cached_frames
+    if mem_cache is not None:
+        mem_cache[audio_key] = cached_frames
     return cached_frames
+
+
+def _load_or_extract_stems48_frames(
+    audio_path: str,
+    *,
+    fullband: bool,
+    device: torch.device | str | None = None,
+    phase1_cache: dict[str, dict[str, Any]] | None = None,
+    member_cache_dir: pathlib.Path | None = None,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Return ``(feats, frame_times)`` reusing phase1 and scoped disk caches."""
+    return _load_or_extract_cached_frames(
+        audio_path,
+        cache_key="stems48_44k_frames" if fullband else "stems48_frames",
+        subdir="stems48_frames",
+        tag="44k_v1" if fullband else "22k_v1",
+        extract_fn=(
+            (
+                lambda: stems48.extract_stems48_44k_frame_features(
+                    audio_path, device=device
+                )
+            )
+            if fullband
+            else (
+                lambda: stems48.extract_stems48_frame_features(
+                    audio_path, device=device
+                )
+            )
+        ),
+        phase1_cache=phase1_cache,
+        member_cache_dir=member_cache_dir,
+    )
 
 
 def extract_optional_stems48(
@@ -575,6 +624,100 @@ def extract_optional_stems48_44k(
         use_mert_cache=use_mert_cache,
         is_oracle_grid=is_oracle_grid,
         stems_suffix=stems_suffix,
+        dtype=np.float32,
+    )
+
+
+def _load_or_extract_accomp_hpss48_frames(
+    audio_path: str,
+    *,
+    device: torch.device | str | None = None,
+    phase1_cache: dict[str, dict[str, Any]] | None = None,
+    member_cache_dir: pathlib.Path | None = None,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Return ``(feats, frame_times)`` reusing phase1 and scoped disk caches."""
+    return _load_or_extract_cached_frames(
+        audio_path,
+        cache_key="accomp_hpss48_frames",
+        subdir="accomp_hpss48_frames",
+        tag="44k_v1",
+        extract_fn=lambda: accomp_hpss48.extract_accomp_hpss48_frame_features(
+            audio_path, device=device
+        ),
+        phase1_cache=phase1_cache,
+        member_cache_dir=member_cache_dir,
+    )
+
+
+def resolve_beat_synced_accomp_hpss48(
+    audio_path: str,
+    grid: beat_grid_mod.BeatGrid,
+    *,
+    device: torch.device | str | None = None,
+    use_mert_cache: bool = False,
+    is_oracle_grid: bool | None = None,
+    cache_suffix: str = accomp_hpss48.ACCOMP_HPSS48_CACHE_SUFFIX,
+    dtype: Any = np.float16,
+) -> np.ndarray:
+    """Resolve beat-synced 4-ch vocal-free ``accomp_hpss48`` aligned to ``grid``."""
+    audio_p = pathlib.Path(audio_path)
+    if _can_reuse_oracle_sidecar(
+        grid, use_mert_cache=use_mert_cache, is_oracle_grid=is_oracle_grid
+    ):
+        sidecar_path = audio_p.with_suffix(cache_suffix)
+        if sidecar_path.is_file():
+            loaded = np.load(sidecar_path, allow_pickle=False)
+            if (
+                loaded.ndim == 3
+                and int(loaded.shape[0]) == int(grid.n_beats)
+                and int(loaded.shape[1]) == 48
+                and int(loaded.shape[2]) == accomp_hpss48.ACCOMP_HPSS48_FEATURE_DIM
+            ):
+                return loaded.astype(dtype, copy=False)
+    fn = accomp_hpss48.compute_beat_synced_accomp_hpss48_features
+    if getattr(fn, "__module__", "") == accomp_hpss48.__name__ and audio_p.is_file():
+        phase1_cache = get_active_phase1_audio_cache()
+        member_cache_dir = _resolve_stems48_frames_cache_dir(
+            use_mert_cache=use_mert_cache
+        )
+        if phase1_cache is not None or member_cache_dir is not None:
+            feats, f_times = _load_or_extract_accomp_hpss48_frames(
+                audio_path,
+                device=device,
+                phase1_cache=phase1_cache,
+                member_cache_dir=member_cache_dir,
+            )
+            return accomp_hpss48.align_accomp_hpss48_features_to_beats(
+                feats, f_times, grid.beat_times_with_end
+            ).astype(dtype, copy=False)
+        return fn(
+            audio_path,
+            grid.beat_times_with_end,
+            device=device,
+        ).astype(dtype, copy=False)
+    return fn(audio_path, grid.beat_times_with_end).astype(dtype, copy=False)
+
+
+def extract_optional_accomp_hpss48(
+    audio_path: str,
+    grid: beat_grid_mod.BeatGrid,
+    itgpt_model: Any,
+    *,
+    device: torch.device | str | None = None,
+    use_mert_cache: bool = False,
+    is_oracle_grid: bool | None = None,
+    cache_suffix: str = accomp_hpss48.ACCOMP_HPSS48_CACHE_SUFFIX,
+) -> np.ndarray | None:
+    """Compute beat-synced 4-ch vocal-free ``accomp_hpss48`` features iff required."""
+    if not needs_accomp_hpss48_transient(itgpt_model):
+        return None
+    return resolve_beat_synced_accomp_hpss48(
+        audio_path,
+        grid,
+        device=device,
+        use_mert_cache=use_mert_cache,
+        is_oracle_grid=is_oracle_grid,
+        cache_suffix=cache_suffix,
         dtype=np.float32,
     )
 

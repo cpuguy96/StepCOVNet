@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import dataclasses
+import gc
+import logging
 import pathlib
+import threading
 from typing import Any
 
 import numpy as np
@@ -527,8 +530,17 @@ def evaluate_note_kind_predictions(
     }
 
 
+_LOGGER = logging.getLogger(__name__)
+_PLANNER_CACHE_LOCK = threading.RLock()
 _PLANNER_CACHE: dict[tuple[str, str], BidirectionalNoteKindPlanner] = {}
 _PLANNER_USES_STEMS48_CACHE: dict[tuple[str, int, int], bool] = {}
+
+
+def _canonical_planner_device_key(dev: torch.device) -> str:
+    """Return canonical cache key string so ``cuda`` and ``cuda:0`` share one entry."""
+    if dev.type == "cuda" and dev.index is None and torch.cuda.is_available():
+        return f"cuda:{int(torch.cuda.current_device())}"
+    return str(dev)
 
 
 def kind_planner_requires_stems48(
@@ -540,12 +552,14 @@ def kind_planner_requires_stems48(
     resolved = pathlib.Path(ckpt_path).resolve()
     stat = resolved.stat()
     meta_key = (str(resolved), int(stat.st_mtime_ns), int(stat.st_size))
-    cached_flag = _PLANNER_USES_STEMS48_CACHE.get(meta_key)
+    with _PLANNER_CACHE_LOCK:
+        cached_flag = _PLANNER_USES_STEMS48_CACHE.get(meta_key)
     if cached_flag is not None:
         return cached_flag
     ckpt = torch.load(resolved, map_location="cpu", weights_only=True)
     flag = bool(ckpt.get("model_cfg", {}).get("use_stems48", False))
-    _PLANNER_USES_STEMS48_CACHE[meta_key] = flag
+    with _PLANNER_CACHE_LOCK:
+        _PLANNER_USES_STEMS48_CACHE[meta_key] = flag
     return flag
 
 
@@ -555,16 +569,52 @@ def load_kind_planner(
 ) -> BidirectionalNoteKindPlanner:
     """Load and cache a trained :class:`BidirectionalNoteKindPlanner` checkpoint."""
     dev = torch.device(device)
-    key = (str(pathlib.Path(ckpt_path).resolve()), str(dev))
-    cached = _PLANNER_CACHE.get(key)
-    if cached is not None:
-        return cached
-    ckpt = torch.load(ckpt_path, map_location=dev, weights_only=True)
-    cfg = KindPlannerConfig(**ckpt["model_cfg"])
-    model = BidirectionalNoteKindPlanner(cfg).to(dev).eval()
-    model.load_state_dict(ckpt["model_state_dict"])
-    _PLANNER_CACHE[key] = model
-    return model
+    resolved = pathlib.Path(ckpt_path).resolve()
+    key = (str(resolved), _canonical_planner_device_key(dev))
+    with _PLANNER_CACHE_LOCK:
+        cached = _PLANNER_CACHE.get(key)
+        if cached is not None:
+            return cached
+        ckpt = torch.load(resolved, map_location=dev, weights_only=True)
+        cfg = KindPlannerConfig(**ckpt["model_cfg"])
+        model = BidirectionalNoteKindPlanner(cfg).to(dev).eval()
+        model.load_state_dict(ckpt["model_state_dict"])
+        _PLANNER_CACHE[key] = model
+        return model
+
+
+def release_cached_kind_planners() -> int:
+    """Drop cached Stage-2A kind-planner references and reclaim idle CUDA VRAM.
+
+    Avoids mutating cached modules in-place with ``.to("cpu")`` so any
+    concurrent caller holding a reference from :func:`load_kind_planner` can
+    finish its active forward pass safely before GC reclaims the tensors.
+    """
+    with _PLANNER_CACHE_LOCK:
+        if not _PLANNER_CACHE:
+            return 0
+        dev_keys = [dev_str for _path, dev_str in _PLANNER_CACHE]
+        cleared = len(dev_keys)
+        _PLANNER_CACHE.clear()
+    cuda_devs = [
+        torch.device(dev_str.lower())
+        for dev_str in dev_keys
+        if dev_str.lower().startswith("cuda")
+    ]
+    if cuda_devs:
+        gc.collect()
+        if torch.cuda.is_available():
+            seen_indices: set[int | None] = set()
+            for cdev in cuda_devs:
+                if cdev.index in seen_indices:
+                    continue
+                seen_indices.add(cdev.index)
+                if cdev.index is not None:
+                    with torch.cuda.device(cdev):
+                        torch.cuda.empty_cache()
+                else:
+                    torch.cuda.empty_cache()
+    return cleared
 
 
 @torch.no_grad()

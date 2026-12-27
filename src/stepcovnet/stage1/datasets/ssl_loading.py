@@ -91,8 +91,10 @@ def _load_transient_or_spectral48_array(
     if not sidecar_path.is_file():
         raise FileNotFoundError(
             f"Transient/spectral sidecar file not found: {sidecar_path} "
-            "(run scripts/extract_transient_features.py or "
-            "scripts/extract_beat_sync_48slot_features.py first)"
+            "(run scripts/extract_transient_features.py, "
+            "scripts/extract_beat_sync_48slot_features.py, "
+            "scripts/extract_stems48_features.py, or "
+            "scripts/extract_accomp_hpss48_features.py first)"
         )
     arr = np.load(sidecar_path, allow_pickle=False)
     valid_frames = (ddcl_constants.TRANSIENT_FRAMES_PER_BEAT, constants.N_SLOTS)
@@ -438,10 +440,17 @@ def load_split_charts(
     )
     has_transient = bool(dataset_config.transient_cache_suffix)
     has_stems = bool(dataset_config.stems_cache_suffix)
+    has_accomp_hpss = bool(dataset_config.accomp_hpss_cache_suffix)
     has_secondary = bool(dataset_config.secondary_mert_cache_suffix)
     has_tertiary = bool(dataset_config.tertiary_mert_cache_suffix)
     has_struct_bar = bool(dataset_config.use_struct_bar)
-    if not has_transient and not has_stems and not has_secondary and not has_struct_bar:
+    if (
+        not has_transient
+        and not has_stems
+        and not has_accomp_hpss
+        and not has_secondary
+        and not has_struct_bar
+    ):
         return ddcl_datasets.load_split_charts(ddcl_dataset, split)
 
     ddcl_base = dataclasses.replace(ddcl_dataset, transient_cache_suffix="")
@@ -496,7 +505,7 @@ def load_split_charts(
                 )
             group_charts = charts[chart_idx : chart_idx + len(group)]
 
-            if has_transient or has_stems:
+            if has_transient or has_stems or has_accomp_hpss:
                 shared_tr = (
                     _load_transient_or_spectral48_array(
                         audio_key,
@@ -515,26 +524,43 @@ def load_split_charts(
                     if has_stems
                     else None
                 )
-                if shared_tr is not None and shared_stems is not None:
-                    max_group_beats = max((c.n_beats for c in group_charts), default=0)
-                    tr_pad = ddcl_datasets._slice_or_pad_transient(
-                        shared_tr, max_group_beats
+                shared_accomp_hpss = (
+                    _load_transient_or_spectral48_array(
+                        audio_key,
+                        dataset_config.accomp_hpss_cache_suffix,
+                        expected_dim=(4,),
                     )
-                    stems_pad = ddcl_datasets._slice_or_pad_transient(
-                        shared_stems, max_group_beats
-                    ).astype(tr_pad.dtype, copy=False)
-                    if tr_pad.shape[1] != stems_pad.shape[1]:
-                        raise ValueError(
-                            f"Transient/stems frame mismatch for {audio_key}: "
-                            f"{tr_pad.shape} vs {stems_pad.shape}"
-                        )
-                    shared_combined = np.concatenate([tr_pad, stems_pad], axis=-1)
+                    if has_accomp_hpss
+                    else None
+                )
+                parts = [
+                    p
+                    for p in (shared_tr, shared_stems, shared_accomp_hpss)
+                    if p is not None
+                ]
+                if len(parts) >= 2:
+                    max_group_beats = max((c.n_beats for c in group_charts), default=0)
+                    padded_parts = [
+                        ddcl_datasets._slice_or_pad_transient(p, max_group_beats)
+                        for p in parts
+                    ]
+                    base_dtype = padded_parts[0].dtype
+                    base_frames = padded_parts[0].shape[1]
+                    for part_arr in padded_parts[1:]:
+                        if part_arr.shape[1] != base_frames:
+                            raise ValueError(
+                                f"Transient/stems frame mismatch for {audio_key}: "
+                                f"{padded_parts[0].shape} vs {part_arr.shape}"
+                            )
+                    cast_parts = [padded_parts[0]] + [
+                        p.astype(base_dtype, copy=False) for p in padded_parts[1:]
+                    ]
+                    shared_combined = np.concatenate(cast_parts, axis=-1)
                     shared_combined.setflags(write=False)
                     for c in group_charts:
                         c.transient_features = shared_combined[: c.n_beats]
                 else:
-                    only_tr = shared_tr if shared_tr is not None else shared_stems
-                    assert only_tr is not None
+                    only_tr = parts[0]
                     only_tr.setflags(write=False)
                     for c in group_charts:
                         c.transient_features = ddcl_datasets._slice_or_pad_transient(

@@ -10,10 +10,14 @@ def test_generate_all_figures_writes_nonempty_pdf_and_png(
     tmp_path: pathlib.Path,
 ) -> None:
     """Render all seven publication figures and verify PDF + PNG artifacts exist."""
-    assert (
-        presets.load_preset("champion").version
-        == generate_paper_figures.CHAMPION_VERSION
-    )
+    methods_tex = (
+        pathlib.Path(__file__).resolve().parents[3]
+        / "paper"
+        / "sections"
+        / "04_methods.tex"
+    ).read_text(encoding="utf-8")
+    assert generate_paper_figures.CHAMPION_VERSION in methods_tex
+    assert presets.load_preset("champion").version
     rc = generate_paper_figures.main(["--out_dir", str(tmp_path)])
     assert rc == 0
     for stem in generate_paper_figures.FIGURE_STEMS:

@@ -96,12 +96,19 @@ class ModelSessionCacheTest(unittest.TestCase):
                 return_value=0,
                 autospec=True,
             ) as m_clear_demucs,
+            mock.patch.object(
+                desktop_models.kind_planner,
+                "release_cached_kind_planners",
+                return_value=0,
+                autospec=True,
+            ) as m_rel_kp,
         ):
             status = cache.status()
             self.assertEqual(status["vram_mb"], 10.0)
             cache.unload()
             m_clear_ssl.assert_called_once_with(intentional=True)
             m_clear_demucs.assert_called_once_with()
+            m_rel_kp.assert_called_once_with()
             m_empty.assert_called_once()
 
         with (
@@ -116,10 +123,17 @@ class ModelSessionCacheTest(unittest.TestCase):
                 "clear_stems_separation_cache",
                 autospec=True,
             ) as m_clear_sep,
+            mock.patch.object(
+                desktop_models.kind_planner,
+                "release_cached_kind_planners",
+                return_value=0,
+                autospec=True,
+            ) as m_rel_kp_batch,
         ):
             desktop_models.release_aux_feature_models(evict=False)
             m_offload.assert_called_once_with()
             m_clear_sep.assert_called_once_with()
+            m_rel_kp_batch.assert_called_once_with()
 
         self.assertIsNone(cache.warm_preset)
         self.assertFalse(cache.status()["loaded"])

@@ -502,7 +502,7 @@ tar -czf "$CODE_TAR" -C "$REPO_ROOT" \
   --exclude='*.pyo' \
   --exclude='.DS_Store' \
   --exclude='*.egg-info' \
-  pyproject.toml src scripts configs
+  pyproject.toml src scripts configs tools
 
 timeout 60 "$COLAB" "${COLAB_GLOBAL[@]}" upload -s "$SESSION" "$CODE_TAR" /content/code.tar.gz
 
@@ -789,7 +789,7 @@ if os.environ.get("STEPCOVNET_REUSE_SESSION", "0") == "1":
 
 work = pathlib.Path("/content/StepCOVNet")
 work.mkdir(parents=True, exist_ok=True)
-for sub in ("src", "scripts", "configs"):
+for sub in ("src", "scripts", "configs", "tools"):
     p = work / sub
     if p.exists():
         shutil.rmtree(p)

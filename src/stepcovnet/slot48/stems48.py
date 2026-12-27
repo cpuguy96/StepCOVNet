@@ -8,6 +8,7 @@ tensors from ``torchaudio.pipelines.HDEMUCS_HIGH_MUSDB_PLUS`` separated stems
 
 from __future__ import annotations
 
+import logging
 import math
 import os
 import pathlib
@@ -23,6 +24,7 @@ from torch.nn import functional as nn_func
 from stepcovnet.slot48 import spectral48
 from stepcovnet.ssl import cache as ssl_cache
 
+_LOGGER = logging.getLogger(__name__)
 STEMS48_SR = 22050
 STEMS48_SEP_SR = 44100
 STEMS48_HOP_LENGTH = 64
@@ -123,10 +125,8 @@ def _load_hdemucs(device: torch.device) -> torch.nn.Module:
 
 
 def _is_cuda_oom_error(exc: BaseException) -> bool:
-    """Return True when ``exc`` indicates a CUDA out-of-memory error."""
-    return isinstance(exc, torch.cuda.OutOfMemoryError) or (
-        isinstance(exc, RuntimeError) and "out of memory" in str(exc).lower()
-    )
+    """Return True when ``exc`` indicates a CUDA/cuFFT/cuBLAS out-of-memory error."""
+    return spectral48.is_cuda_oom_error(exc)
 
 
 def _resolve_hdemucs_batch_size(
@@ -463,11 +463,16 @@ def impulse_channels_for_stems48_dim(feature_dim: int) -> tuple[int, ...]:
     return _IMPULSE_CHANNEL_INDICES
 
 
+_ACCOMP_HPSS48_FEATURE_DIM = 4
+_ACCOMP_HPSS48_IMPULSE_INDICES: tuple[int, ...] = (0, 1, 2)
+
+
 def impulse_channels_for_transient_dim(transient_dim: int) -> tuple[int, ...]:
     """Return impulse channel indices for combined Stage-1 transient streams.
 
     Supports 22.05 kHz spectral48 (32), 44.1 kHz spectral48_44k (48), 22.05 kHz
-    spectral48+stems48 (56), and 44.1 kHz spectral48_44k+stems48_44k (84).
+    spectral48+stems48 (56), 44.1 kHz spectral48_44k+stems48_44k (84), and
+    44.1 kHz spectral48_44k+stems48_44k+accomp_hpss48 (88).
     """
     dim = int(transient_dim)
     if dim == spectral48.SPECTRAL48_FEATURE_DIM:
@@ -482,13 +487,17 @@ def impulse_channels_for_transient_dim(transient_dim: int) -> tuple[int, ...]:
             spectral48.SPECTRAL48_FEATURE_DIM + c for c in _IMPULSE_CHANNEL_INDICES
         )
         return sp + st
-    if dim == spectral48.SPECTRAL48_44K_FEATURE_DIM + STEMS48_44K_FEATURE_DIM:
+    dim_84 = spectral48.SPECTRAL48_44K_FEATURE_DIM + STEMS48_44K_FEATURE_DIM
+    if dim in (dim_84, dim_84 + _ACCOMP_HPSS48_FEATURE_DIM):
         sp = spectral48.SPECTRAL48_44K_IMPULSE_CHANNEL_INDICES
         st = tuple(
             spectral48.SPECTRAL48_44K_FEATURE_DIM + c
             for c in STEMS48_44K_IMPULSE_CHANNEL_INDICES
         )
-        return sp + st
+        if dim == dim_84:
+            return sp + st
+        ah = tuple(dim_84 + c for c in _ACCOMP_HPSS48_IMPULSE_INDICES)
+        return sp + st + ah
     return ()
 
 
@@ -522,6 +531,72 @@ def _audio_file_cache_key(
     except OSError:
         return None
     return (str(p), int(st.st_mtime_ns), int(st.st_size), str(device_type))
+
+
+def load_or_separate_four_stems(
+    audio_path: str | os.PathLike[str],
+    *,
+    sr: int = STEMS48_SEP_SR,
+    y: np.ndarray | None = None,
+    y_sr: int | None = None,
+    device: torch.device | str | None = None,
+    batch_chunks: int = 8,
+) -> tuple[torch.Tensor, torch.Tensor, torch.device] | None:
+    """Load or separate 44.1 kHz ``(drums, bass, other, vocals)`` stems with single-song cache.
+
+    Returns ``None`` on empty or silent audio, otherwise ``(mix_44k_t, stems_44k, target_dev)``
+    where ``mix_44k_t`` has shape ``(N,)`` and ``stems_44k`` has shape ``(4, N)``.
+    """
+    global _LAST_SEP_CACHE
+    if device is None:
+        target_dev = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    else:
+        target_dev = torch.device(device)
+    if target_dev.type not in ("cuda", "cpu"):
+        target_dev = torch.device("cpu")
+
+    cache_key = (
+        _audio_file_cache_key(audio_path, target_dev.type) if y is None else None
+    )
+    cached_hit: tuple[np.ndarray, np.ndarray] | None = None
+    if cache_key is not None:
+        with _LAST_SEP_LOCK:
+            if _LAST_SEP_CACHE is not None and _LAST_SEP_CACHE[0] == cache_key:
+                cached_hit = (_LAST_SEP_CACHE[1], _LAST_SEP_CACHE[2])
+    if cached_hit is not None:
+        if target_dev.type == "cuda":
+            ssl_cache.offload_ssl_models_to_cpu()
+        mix_44k_np, stems_44k_np = cached_hit
+        stems_44k = torch.from_numpy(stems_44k_np).to(
+            device=target_dev, dtype=torch.float32
+        )
+        mix_44k_t = torch.from_numpy(mix_44k_np).to(
+            device=target_dev, dtype=torch.float32
+        )
+        return mix_44k_t, stems_44k, target_dev
+
+    if y is None:
+        stereo_44k = _load_stereo_44k(audio_path)
+    else:
+        stereo_44k = _to_stereo_44k(y, int(sr) if y_sr is None else int(y_sr))
+
+    if stereo_44k.size == 0 or float(np.max(np.abs(stereo_44k))) < 1e-6:
+        return None
+
+    wav_44k_t = torch.from_numpy(stereo_44k).to(device=target_dev, dtype=torch.float32)
+    stems_44k = separate_four_stems(wav_44k_t, target_dev, batch_size=int(batch_chunks))
+    mix_44k_t = wav_44k_t.mean(dim=0)
+    del wav_44k_t
+    if cache_key is not None:
+        with _LAST_SEP_LOCK:
+            _LAST_SEP_CACHE = (
+                cache_key,
+                mix_44k_t.detach().cpu().numpy(),
+                stems_44k.detach().cpu().numpy(),
+            )
+    if target_dev.type == "cuda":
+        torch.cuda.empty_cache()
+    return mix_44k_t, stems_44k, target_dev
 
 
 def extract_stems48_frame_features(
@@ -565,64 +640,25 @@ def extract_stems48_frame_features(
         ``(n_frames, 24|36)`` (float32) and ``frame_times`` shape ``(n_frames,)``
         (float64 seconds).
     """
-    global _LAST_SEP_CACHE
     use_44k = bool(fullband)
     feat_dim = STEMS48_44K_FEATURE_DIM if use_44k else STEMS48_FEATURE_DIM
     n_mels = STEMS48_44K_N_MELS if use_44k else STEMS48_N_MELS
     n_sharp = STEMS48_44K_N_FFT_SHARP if use_44k else STEMS48_N_FFT_SHARP
     n_harm = STEMS48_44K_N_FFT_HARM if use_44k else STEMS48_N_FFT_HARM
     actual_sr = int(sr)
-    if device is None:
-        target_dev = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    else:
-        target_dev = torch.device(device)
-    if target_dev.type not in ("cuda", "cpu"):
-        target_dev = torch.device("cpu")
-
-    cache_key = (
-        _audio_file_cache_key(audio_path, target_dev.type) if y is None else None
+    loaded = load_or_separate_four_stems(
+        audio_path,
+        sr=actual_sr,
+        y=y,
+        y_sr=y_sr,
+        device=device,
+        batch_chunks=batch_chunks,
     )
-    cached_hit: tuple[np.ndarray, np.ndarray] | None = None
-    if cache_key is not None:
-        with _LAST_SEP_LOCK:
-            if _LAST_SEP_CACHE is not None and _LAST_SEP_CACHE[0] == cache_key:
-                cached_hit = (_LAST_SEP_CACHE[1], _LAST_SEP_CACHE[2])
-    if cached_hit is not None:
-        mix_44k_np, stems_44k_np = cached_hit
-        stems_44k = torch.from_numpy(stems_44k_np).to(
-            device=target_dev, dtype=torch.float32
-        )
-        mix_44k_t = torch.from_numpy(mix_44k_np).to(
-            device=target_dev, dtype=torch.float32
-        )
-    else:
-        if y is None:
-            stereo_44k = _load_stereo_44k(audio_path)
-        else:
-            stereo_44k = _to_stereo_44k(y, actual_sr if y_sr is None else int(y_sr))
-
-        if stereo_44k.size == 0 or float(np.max(np.abs(stereo_44k))) < 1e-6:
-            empty_t = np.zeros(1, dtype=np.float64)
-            empty_f = np.zeros((1, feat_dim), dtype=np.float32)
-            return empty_f, empty_t
-
-        wav_44k_t = torch.from_numpy(stereo_44k).to(
-            device=target_dev, dtype=torch.float32
-        )
-        stems_44k = separate_four_stems(
-            wav_44k_t, target_dev, batch_size=int(batch_chunks)
-        )
-        mix_44k_t = wav_44k_t.mean(dim=0)
-        del wav_44k_t
-        if cache_key is not None:
-            with _LAST_SEP_LOCK:
-                _LAST_SEP_CACHE = (
-                    cache_key,
-                    mix_44k_t.detach().cpu().numpy(),
-                    stems_44k.detach().cpu().numpy(),
-                )
-        if target_dev.type == "cuda":
-            torch.cuda.empty_cache()
+    if loaded is None:
+        empty_t = np.zeros(1, dtype=np.float64)
+        empty_f = np.zeros((1, feat_dim), dtype=np.float32)
+        return empty_f, empty_t
+    mix_44k_t, stems_44k, target_dev = loaded
 
     def _compute_features_on_device(
         stems_in: torch.Tensor,
@@ -757,16 +793,24 @@ def extract_stems48_frame_features(
         )
         return feats_t.detach().cpu().numpy(), frame_times
 
+    fallback_to_cpu = False
     try:
         return _compute_features_on_device(stems_44k, mix_44k_t, target_dev)
-    except RuntimeError as exc:
-        if target_dev.type != "cuda" or "out of memory" not in str(exc).lower():
+    except (torch.cuda.OutOfMemoryError, RuntimeError) as exc:
+        if target_dev.type != "cuda" or not _is_cuda_oom_error(exc):
             raise
+        fallback_to_cpu = True
+    if fallback_to_cpu:
+        _LOGGER.warning(
+            "CUDA OOM during stems48 feature extraction on %s; falling back to CPU",
+            target_dev,
+        )
         stems_cpu = stems_44k.detach().cpu()
         mix_cpu = mix_44k_t.detach().cpu()
         del stems_44k, mix_44k_t
-        torch.cuda.empty_cache()
+        spectral48.clear_cuda_cache_for_device(target_dev)
         return _compute_features_on_device(stems_cpu, mix_cpu, torch.device("cpu"))
+    raise AssertionError("unreachable")
 
 
 def align_stems48_features_to_beats(

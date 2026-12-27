@@ -29,6 +29,7 @@ def test_fullband_44k_transient_dim_detection_and_routing() -> None:
     m56 = _fake_model(56)
     m48 = _fake_model(48)
     m84 = _fake_model(84)
+    m88 = _fake_model(88)
     m_off = _fake_model(48, use_tr=False)
 
     assert audio_cache.single_needs_spectral48_transient(m32)
@@ -42,19 +43,30 @@ def test_fullband_44k_transient_dim_detection_and_routing() -> None:
 
     assert audio_cache.single_needs_spectral48_44k_transient(m84)
     assert audio_cache.single_needs_stems48_44k_transient(m84)
+    assert not audio_cache.single_needs_accomp_hpss48_transient(m84)
     assert not audio_cache.single_needs_stems48_transient(m84)
     assert not audio_cache.single_needs_spectral48_44k_transient(m_off)
 
-    ens = types.SimpleNamespace(models=(m56, m84))
+    assert audio_cache.single_needs_spectral48_44k_transient(m88)
+    assert audio_cache.single_needs_stems48_44k_transient(m88)
+    assert audio_cache.single_needs_accomp_hpss48_transient(m88)
+
+    ens = types.SimpleNamespace(models=(m56, m84, m88))
     assert audio_cache.needs_spectral48_transient(ens)
     assert audio_cache.needs_stems48_transient(ens)
     assert audio_cache.needs_spectral48_44k_transient(ens)
     assert audio_cache.needs_stems48_44k_transient(ens)
+    assert audio_cache.needs_accomp_hpss48_transient(ens)
+    assert not audio_cache.needs_accomp_hpss48_transient(m84)
+    assert not audio_cache.needs_accomp_hpss48_transient(
+        types.SimpleNamespace(models="bad")
+    )
 
     t32 = np.zeros((4, 48, 32), dtype=np.float32)
     t56 = np.zeros((4, 48, 56), dtype=np.float32)
     t48 = np.zeros((4, 48, 48), dtype=np.float32)
     t84 = np.zeros((4, 48, 84), dtype=np.float32)
+    t88 = np.zeros((4, 48, 88), dtype=np.float32)
     assert (
         ensemble.resolve_member_transient(
             m32,
@@ -62,6 +74,7 @@ def test_fullband_44k_transient_dim_detection_and_routing() -> None:
             beat_transient_56=t56,
             beat_transient_48=t48,
             beat_transient_84=t84,
+            beat_transient_88=t88,
         )
         is t32
     )
@@ -72,6 +85,7 @@ def test_fullband_44k_transient_dim_detection_and_routing() -> None:
             beat_transient_56=t56,
             beat_transient_48=t48,
             beat_transient_84=t84,
+            beat_transient_88=t88,
         )
         is t56
     )
@@ -82,6 +96,7 @@ def test_fullband_44k_transient_dim_detection_and_routing() -> None:
             beat_transient_56=t56,
             beat_transient_48=t48,
             beat_transient_84=t84,
+            beat_transient_88=t88,
         )
         is t48
     )
@@ -92,8 +107,20 @@ def test_fullband_44k_transient_dim_detection_and_routing() -> None:
             beat_transient_56=t56,
             beat_transient_48=t48,
             beat_transient_84=t84,
+            beat_transient_88=t88,
         )
         is t84
+    )
+    assert (
+        ensemble.resolve_member_transient(
+            m88,
+            beat_transient=t32,
+            beat_transient_56=t56,
+            beat_transient_48=t48,
+            beat_transient_84=t84,
+            beat_transient_88=t88,
+        )
+        is t88
     )
     assert (
         ensemble.resolve_member_transient(
@@ -102,6 +129,7 @@ def test_fullband_44k_transient_dim_detection_and_routing() -> None:
             beat_transient_56=t56,
             beat_transient_48=t48,
             beat_transient_84=t84,
+            beat_transient_88=t88,
         )
         is None
     )
@@ -791,3 +819,150 @@ def test_stems48_frames_persistent_xdg_disk_cache_outside_member_scope(
         assert sb is not None and sb.shape == (4, ddcl_structure.STRUCT_BAR_DIM)
         np.testing.assert_array_equal(out44_1, out44_2)
         np.testing.assert_array_equal(out22_1, out22_2)
+
+
+def test_accomp_hpss48_extract_oracle_phase1_and_disk_cache(
+    tmp_path: pathlib.Path,
+) -> None:
+    """Cover oracle sidecar reuse, phase1 cache, disk cache hit/corrupt/cleanup, and fallback."""
+    import pytest
+
+    from stepcovnet.beat_tracking import beat_grid
+    from stepcovnet.slot48 import accomp_hpss48
+    from stepcovnet.stage1.inference import member_cache
+
+    audio_path = tmp_path / "song_hpss.ogg"
+    audio_path.write_bytes(b"unique-accomp-hpss-audio-bytes")
+    grid_oracle = beat_grid.BeatGrid(
+        beat_times=np.array([0.0, 0.5, 1.0, 1.5], dtype=np.float64),
+        downbeat_times=np.array([0.0], dtype=np.float64),
+        bpm=120.0,
+        tracker="oracle",
+    )
+    grid_live = beat_grid.BeatGrid(
+        beat_times=np.array([0.0, 0.5, 1.0, 1.5], dtype=np.float64),
+        downbeat_times=np.array([0.0], dtype=np.float64),
+        bpm=120.0,
+        tracker="beat_this",
+    )
+    m84 = types.SimpleNamespace(
+        use_transient_stream=True,
+        transient_stem=types.SimpleNamespace(transient_dim=84),
+    )
+    m88 = types.SimpleNamespace(
+        use_transient_stream=True,
+        transient_stem=types.SimpleNamespace(transient_dim=88),
+    )
+    assert (
+        audio_cache.extract_optional_accomp_hpss48(str(audio_path), grid_live, m84)
+        is None
+    )
+
+    # Oracle sidecar reuse when shape matches (4, 48, 4).
+    sidecar = np.full((4, 48, 4), 2.5, dtype=np.float16)
+    np.save(audio_path.with_suffix(".accomp_hpss48.npy"), sidecar)
+    out_oracle = audio_cache.extract_optional_accomp_hpss48(
+        str(audio_path), grid_oracle, m88, use_mert_cache=True
+    )
+    assert out_oracle is not None and out_oracle.shape == (4, 48, 4)
+    np.testing.assert_allclose(out_oracle, 2.5)
+
+    # Non-oracle ignores sidecar; exercises direct uncached path + phase1 + disk cache.
+    feats = np.full((120, 4), 1.25, dtype=np.float32)
+    ft = np.linspace(0.0, 2.0, 120, dtype=np.float64)
+    with mock.patch.object(
+        accomp_hpss48,
+        "extract_accomp_hpss48_frame_features",
+        return_value=(feats, ft),
+        autospec=True,
+    ) as ext_fn:
+        out_direct = audio_cache.extract_optional_accomp_hpss48(
+            str(audio_path), grid_live, m88, use_mert_cache=False
+        )
+        assert out_direct is not None and out_direct.shape == (4, 48, 4)
+        assert ext_fn.call_count == 1
+
+        cache_dir = tmp_path / "mcache"
+        with audio_cache.song_phase1_cache_scope():
+            # Phase1-only (member_cache_dir=None) miss -> populates phase1_cache.
+            p_only = audio_cache.extract_optional_accomp_hpss48(
+                str(audio_path), grid_live, m88, use_mert_cache=False
+            )
+            assert p_only is not None and ext_fn.call_count == 2
+
+        with member_cache.member_cache_scope(cache_dir):
+            # Miss -> writes disk cache; second call hits disk cache (outside phase1).
+            a1 = audio_cache.extract_optional_accomp_hpss48(
+                str(audio_path), grid_live, m88
+            )
+            a1_hit = audio_cache.extract_optional_accomp_hpss48(
+                str(audio_path), grid_live, m88
+            )
+            assert ext_fn.call_count == 3 and a1_hit is not None
+            with audio_cache.song_phase1_cache_scope():
+                # Hits disk cache and populates phase1_cache.
+                a2 = audio_cache.extract_optional_accomp_hpss48(
+                    str(audio_path), grid_live, m88
+                )
+                # Hits phase1_cache directly.
+                a3 = audio_cache.extract_optional_accomp_hpss48(
+                    str(audio_path), grid_live, m88
+                )
+            assert ext_fn.call_count == 3
+            assert a1 is not None and a2 is not None and a3 is not None
+            np.testing.assert_array_equal(a1, a2)
+            np.testing.assert_array_equal(a1, a3)
+
+            # Corrupt disk cache + missing-key disk cache trigger recompute cleanly.
+            npz_files = list((cache_dir / "accomp_hpss48_frames").glob("*.npz"))
+            assert len(npz_files) == 1
+            npz_files[0].write_bytes(b"corrupt")
+            a4 = audio_cache.extract_optional_accomp_hpss48(
+                str(audio_path), grid_live, m88
+            )
+            assert a4 is not None and ext_fn.call_count == 4
+            np.savez(npz_files[0], wrong_key=np.zeros((2,), dtype=np.float32))
+            a5 = audio_cache.extract_optional_accomp_hpss48(
+                str(audio_path), grid_live, m88
+            )
+            assert a5 is not None and ext_fn.call_count == 5
+
+            # Atomic write failure cleans up temp file.
+            npz_files[0].unlink()
+            with (
+                mock.patch.object(
+                    np, "savez", side_effect=OSError("disk full"), autospec=True
+                ),
+                pytest.raises(OSError, match="disk full"),
+            ):
+                audio_cache.extract_optional_accomp_hpss48(
+                    str(audio_path), grid_live, m88
+                )
+            assert not list((cache_dir / "accomp_hpss48_frames").glob("*.tmp.npz"))
+
+        # Oracle grid with mismatched sidecar shape or missing sidecar falls back cleanly.
+        np.save(
+            audio_path.with_suffix(".accomp_hpss48.npy"),
+            np.zeros((2, 48, 4), dtype=np.float16),
+        )
+        out_bad_shape = audio_cache.resolve_beat_synced_accomp_hpss48(
+            str(audio_path), grid_oracle, use_mert_cache=True
+        )
+        assert out_bad_shape.shape == (4, 48, 4)
+        audio_path.with_suffix(".accomp_hpss48.npy").unlink()
+        out_no_sidecar = audio_cache.resolve_beat_synced_accomp_hpss48(
+            str(audio_path), grid_oracle, use_mert_cache=True
+        )
+        assert out_no_sidecar.shape == (4, 48, 4)
+
+    # Missing audio file falls back to compute_beat_synced_accomp_hpss48_features.
+    with mock.patch.object(
+        accomp_hpss48,
+        "compute_beat_synced_accomp_hpss48_features",
+        return_value=np.zeros((4, 48, 4), dtype=np.float16),
+        autospec=True,
+    ) as comp_fn:
+        out_fb = audio_cache.resolve_beat_synced_accomp_hpss48(
+            str(tmp_path / "missing.ogg"), grid_live
+        )
+        assert out_fb.shape == (4, 48, 4) and comp_fn.call_count == 1

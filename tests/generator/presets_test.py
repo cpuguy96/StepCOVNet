@@ -73,7 +73,7 @@ class PresetsManifestTest(unittest.TestCase):
         self.assertEqual(len(fast.stage1.models), 1)
         self.assertEqual(len(fast.stage2.models), 1)
         self.assertIsNone(fast.stage2.meta_stacker_path)
-        self.assertEqual(champ.version, "2026.12.25-drumsim-best-of-8")
+        self.assertEqual(champ.version, "2026.12.26-hpss88-3mg")
         self.assertEqual(champ.stage2.decoding["selection_best_of_n"], 8)
         self.assertEqual(champ.stage1.threshold, 0.505)
         self.assertEqual(fast.version, "2026.12.24-jump-unlock")
@@ -99,9 +99,6 @@ class PresetsManifestTest(unittest.TestCase):
         for preset in (champ, fast):
             self.assertEqual(preset.stage2.decoding["selection_cycle_penalty"], 1.5)
             self.assertEqual(preset.stage2.decoding["selection_fast_jack_penalty"], 0.5)
-            self.assertEqual(
-                preset.stage2.decoding["selection_fast_jump_overlap_penalty"], 0.0
-            )
             self.assertEqual(
                 preset.stage2.decoding["selection_stream_jump_damping"], 0.0
             )
@@ -136,6 +133,13 @@ class PresetsManifestTest(unittest.TestCase):
         self.assertEqual(champ.stage2.decoding["s1_hold_end_alpha"], 1.0)
         self.assertEqual(champ.stage1.extra_kwargs["s1_intro_preroll_beats"], 24)
         self.assertEqual(champ.stage1.extra_kwargs["s1_intro_threshold"], 0.65)
+        self.assertEqual(champ.stage1.extra_kwargs["s1_gap4_nms_prob_cap"], 0.85)
+        self.assertEqual(
+            champ.stage2.decoding["selection_fast_jump_overlap_penalty"], 1.5
+        )
+        self.assertEqual(
+            fast.stage2.decoding["selection_fast_jump_overlap_penalty"], 0.0
+        )
         self.assertEqual(fast.stage1.extra_kwargs["s1_intro_preroll_beats"], 16)
         self.assertEqual(fast.stage1.extra_kwargs["s1_intro_threshold"], 0.7)
 

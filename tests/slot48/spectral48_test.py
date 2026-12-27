@@ -86,3 +86,107 @@ def test_align_spectral48_single_frame_empty_impulse_and_wide_window() -> None:
         impulse_channels=(1,),
     )
     assert float(out_wide[0, 0, 1]) == 3.0
+
+
+def test_spectral48_cuda_oom_falls_back_to_cpu(monkeypatch) -> None:
+    sr = 22050
+    t = np.arange(sr // 4, dtype=np.float32) / float(sr)
+    wav = 0.5 * np.sin(2.0 * np.pi * 440.0 * t)
+    expected, expected_t = spectral48.extract_spectral48_frame_features(
+        "unused.wav", y=wav, sr=sr, device="cpu"
+    )
+    empty_calls: list[int] = []
+    orig_from_numpy = torch.from_numpy
+    orig_to = torch.Tensor.to
+    orig_hann = torch.hann_window
+    cuda_dev = torch.device("cuda")
+
+    def _cpu_alias_to(
+        self: torch.Tensor, *args: object, **kwargs: object
+    ) -> torch.Tensor:
+        if kwargs.get("device") == cuda_dev:
+            kwargs = {**kwargs, "device": torch.device("cpu")}
+        if args and args[0] == cuda_dev:
+            args = (torch.device("cpu"), *args[1:])
+        return orig_to(self, *args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.cuda, "empty_cache", lambda: empty_calls.append(1))
+    monkeypatch.setattr(torch.Tensor, "to", _cpu_alias_to)
+    monkeypatch.setattr(torch, "from_numpy", orig_from_numpy)
+
+    # 1) Matches torch.cuda.OutOfMemoryError even without "out of memory" wording,
+    #    CUFFT_ALLOC_FAILED, CUDNN_STATUS_ALLOC_FAILED, and CUDA driver OOM RuntimeError.
+    for exc_obj in (
+        torch.cuda.OutOfMemoryError("alloc failed"),
+        RuntimeError("cuFFT error: CUFFT_ALLOC_FAILED"),
+        RuntimeError("cuDNN error: CUDNN_STATUS_ALLOC_FAILED"),
+        RuntimeError("CUDA driver error: out of memory"),
+    ):
+        seen_devs: list[str] = []
+        empty_calls.clear()
+
+        def _oom_hann(
+            window_length: int,
+            *args: object,
+            _exc=exc_obj,
+            _seen=seen_devs,
+            **kwargs: object,
+        ) -> torch.Tensor:
+            dev = kwargs.get("device")
+            _seen.append(str(dev))
+            if getattr(dev, "type", "") == "cuda":
+                raise _exc
+            return orig_hann(window_length, *args, **kwargs)  # type: ignore[arg-type]
+
+        monkeypatch.setattr(torch, "hann_window", _oom_hann)
+        got, got_t = spectral48.extract_spectral48_frame_features(
+            "unused.wav", y=wav, sr=sr, device="cuda"
+        )
+        assert seen_devs[0] == "cuda"
+        assert "cpu" in seen_devs
+        assert empty_calls == [1]
+        np.testing.assert_allclose(got, expected, atol=1e-6)
+        np.testing.assert_allclose(got_t, expected_t, atol=1e-12)
+
+    # 2) Non-CUDA/host OOM or unrelated RuntimeError must NOT be swallowed.
+    for non_cuda_exc in (
+        RuntimeError("host buffer out of memory"),
+        RuntimeError("invalid STFT dimension"),
+    ):
+
+        def _non_oom_hann(
+            window_length: int, *args: object, _exc=non_cuda_exc, **kwargs: object
+        ) -> torch.Tensor:
+            if getattr(kwargs.get("device"), "type", "") == "cuda":
+                raise _exc
+            return orig_hann(window_length, *args, **kwargs)  # type: ignore[arg-type]
+
+        monkeypatch.setattr(torch, "hann_window", _non_oom_hann)
+        try:
+            spectral48.extract_spectral48_frame_features(
+                "unused.wav", y=wav, sr=sr, device="cuda"
+            )
+            raise AssertionError(f"Expected {non_cuda_exc!r} to re-raise")
+        except RuntimeError as got_exc:
+            assert got_exc is non_cuda_exc
+
+    # 3) Non-RuntimeError exception returns False, and indexed CUDA device scopes empty_cache.
+    assert not spectral48.is_cuda_oom_error(ValueError("not runtime"))
+    scoped_devs: list[torch.device] = []
+    empty_calls.clear()
+
+    class _FakeCudaDeviceCtx:
+        def __init__(self, dev: torch.device) -> None:
+            self._dev = dev
+
+        def __enter__(self) -> None:
+            scoped_devs.append(self._dev)
+
+        def __exit__(self, *_a: object) -> None:
+            return None
+
+    monkeypatch.setattr(torch.cuda, "device", _FakeCudaDeviceCtx)
+    spectral48.clear_cuda_cache_for_device(torch.device("cuda:0"))
+    assert scoped_devs == [torch.device("cuda:0")]
+    assert empty_calls == [1]
