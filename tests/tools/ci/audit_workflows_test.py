@@ -1,12 +1,16 @@
 from __future__ import annotations
 
 import io
+import math
 import pathlib
+import re
 import subprocess
 import sys
 import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
+
+import yaml
 
 from tools.ci import audit_workflows
 
@@ -422,6 +426,85 @@ jobs:
                 "      - run: npm audit\n", job_extra="    continue-on-error: true\n"
             ),
             ["missing-npm-audit"],
+        )
+
+    def test_real_push_workflows_fit_github_20_runner_concurrency_cap(self) -> None:
+        """Combined initial push-to-master jobs must fit GitHub's 20-runner cap.
+
+        Exceeding 20 simultaneous initial jobs across Pre-Submit Checks +
+        CodeQL Advanced + Web Checks starves the 21st job (typically CodeQL
+        Analyze python) in GitHub's runner queue and trips the 3m CI budget.
+        """
+        workflows_dir = _REPO_ROOT / ".github" / "workflows"
+        initial_jobs = 0
+        per_workflow: dict[str, int] = {}
+        for wf_path in sorted(workflows_dir.glob("*.yml")):
+            doc = yaml.safe_load(wf_path.read_text(encoding="utf-8"))
+            self.assertIsInstance(doc, dict)
+            on_cfg = doc.get("on") if "on" in doc else doc.get(True)
+            triggers_master_push = False
+            if on_cfg == "push" or (isinstance(on_cfg, list) and "push" in on_cfg):
+                triggers_master_push = True
+            elif isinstance(on_cfg, dict) and "push" in on_cfg:
+                push_cfg = on_cfg["push"]
+                if push_cfg is None:
+                    triggers_master_push = True
+                elif isinstance(push_cfg, dict):
+                    branches = push_cfg.get("branches")
+                    if (branches is None and "tags" not in push_cfg) or (
+                        isinstance(branches, list)
+                        and ("master" in branches or "*" in branches)
+                    ):
+                        triggers_master_push = True
+            if not triggers_master_push:
+                continue
+
+            wf_count = 0
+            for job_id, job in (doc.get("jobs") or {}).items():
+                if not isinstance(job, dict):
+                    continue
+                matrix = (job.get("strategy") or {}).get("matrix")
+                # Verify shard matrix length matches every --shard-count=<N> flag.
+                if isinstance(matrix, dict) and isinstance(matrix.get("shard"), list):
+                    shard_len = len(matrix["shard"])
+                    run_blob = "\n".join(
+                        str(step.get("run") or "")
+                        for step in (job.get("steps") or [])
+                        if isinstance(step, dict)
+                    )
+                    counts = [
+                        int(m) for m in re.findall(r"--shard-count=(\d+)", run_blob)
+                    ]
+                    self.assertTrue(
+                        counts and all(c == shard_len for c in counts),
+                        f"{wf_path.name}:{job_id} matrix has {shard_len} shards "
+                        f"but --shard-count={counts}",
+                    )
+                if job.get("needs"):
+                    continue
+                if isinstance(matrix, dict):
+                    dims = [
+                        len(v)
+                        for k, v in matrix.items()
+                        if k not in {"include", "exclude"} and isinstance(v, list)
+                    ]
+                    if dims:
+                        job_slots = math.prod(dims)
+                    elif isinstance(matrix.get("include"), list):
+                        job_slots = len(matrix["include"])
+                    else:
+                        job_slots = 1
+                else:
+                    job_slots = 1
+                wf_count += job_slots
+            per_workflow[wf_path.name] = wf_count
+            initial_jobs += wf_count
+
+        self.assertLessEqual(
+            initial_jobs,
+            20,
+            f"Combined initial push-to-master jobs ({initial_jobs}) exceed GitHub's "
+            f"20-runner concurrency limit: {per_workflow}",
         )
 
 
