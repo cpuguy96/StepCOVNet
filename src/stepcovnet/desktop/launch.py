@@ -11,6 +11,7 @@ import json
 import os
 import pathlib
 import sys
+import threading
 from typing import Any
 
 import torch
@@ -26,7 +27,9 @@ WEIGHTS_BASE_URL_ENV_VAR: str = preset_downloads.WEIGHTS_BASE_URL_ENV_VAR
 DEFAULT_WEIGHTS_BASE_URL: str = preset_downloads.DEFAULT_WEIGHTS_BASE_URL
 DEFAULT_DESKTOP_PRESET: str = "fast"
 _ALLOWED_DOWNLOAD_SCHEMES: frozenset[str] = preset_downloads._ALLOWED_DOWNLOAD_SCHEMES  # noqa: SLF001
+_ALLOWED_REDIRECT_SCHEMES: frozenset[str] = preset_downloads._ALLOWED_REDIRECT_SCHEMES  # noqa: SLF001
 _HTTPS_ONLY_SCHEMES: frozenset[str] = preset_downloads._HTTPS_ONLY_SCHEMES  # noqa: SLF001
+DownloadCancelledError = preset_downloads.DownloadCancelledError
 PresetDownloadItem = preset_downloads.PresetDownloadItem
 _ValidatedRedirectHandler = preset_downloads._ValidatedRedirectHandler  # noqa: SLF001
 validate_download_url = preset_downloads.validate_download_url
@@ -248,6 +251,7 @@ def ensure_preset_weights(
     base_url: str | None = None,
     presets_dir: pathlib.Path | None = None,
     progress_cb: collections.abc.Callable[[str, int, int | None], None] | None = None,
+    cancel_event: threading.Event | None = None,
 ) -> list[pathlib.Path]:
     """Ensure all checkpoints for ``preset_name`` exist locally and match SHA-256."""
     root = pathlib.Path(app_root).resolve()
@@ -260,6 +264,7 @@ def ensure_preset_weights(
         manifest_url=manifest_url,
         presets_dir=presets_dir,
         progress_cb=progress_cb,
+        cancel_event=cancel_event,
     )
 
 
@@ -454,6 +459,7 @@ __all__ = [
     "BUNDLE_MANIFEST_REL",
     "DEFAULT_DESKTOP_PRESET",
     "DEFAULT_WEIGHTS_BASE_URL",
+    "DownloadCancelledError",
     "PresetDownloadItem",
     "WEIGHTS_BASE_URL_ENV_VAR",
     "build_parser",

@@ -3,23 +3,29 @@
 from __future__ import annotations
 
 import collections.abc
+import contextlib
 import dataclasses
 import hashlib
 import os
 import pathlib
 import tempfile
+import threading
 import urllib.parse
 import urllib.request
 from typing import Any
 
+from stepcovnet.core import download_cancel
 from stepcovnet.generator import preset_loading, presets
+
+DownloadCancelledError = download_cancel.DownloadCancelledError
 
 WEIGHTS_BASE_URL_ENV_VAR: str = "STEPCOVNET_WEIGHTS_BASE_URL"
 DEFAULT_WEIGHTS_BASE_URL: str = (
     "https://github.com/cpuguy96/StepCOVNet/releases/download/weights"
 )
-_DOWNLOAD_CHUNK_BYTES: int = 1024 * 1024
+_DOWNLOAD_CHUNK_BYTES: int = 64 * 1024
 _ALLOWED_DOWNLOAD_SCHEMES: frozenset[str] = frozenset({"https", "http", "file"})
+_ALLOWED_REDIRECT_SCHEMES: frozenset[str] = frozenset({"https", "http"})
 _HTTPS_ONLY_SCHEMES: frozenset[str] = frozenset({"https"})
 _DISABLED_VALUES: frozenset[str] = frozenset({"0", "false", "off", "none", "disabled"})
 _TRUTHY_VALUES: frozenset[str] = frozenset({"1", "true", "yes", "on"})
@@ -270,6 +276,12 @@ def collect_preset_download_items(
     return items
 
 
+def _raise_if_cancelled(cancel_event: threading.Event | None) -> None:
+    """Raise :class:`DownloadCancelledError` when ``cancel_event`` is set."""
+    if cancel_event is not None and cancel_event.is_set():
+        raise DownloadCancelledError("Download cancelled.")
+
+
 def download_file_verified(
     url: str,
     dest_path: pathlib.Path,
@@ -279,6 +291,7 @@ def download_file_verified(
     timeout_sec: float = 60.0,
     max_bytes: int | None = None,
     progress_cb: collections.abc.Callable[[int, int | None], None] | None = None,
+    cancel_event: threading.Event | None = None,
 ) -> bool:
     """Download ``url`` atomically into ``dest_path`` with SHA-256 verification.
 
@@ -292,10 +305,18 @@ def download_file_verified(
         timeout_sec: Socket timeout in seconds.
         max_bytes: Optional maximum response size cap in bytes.
         progress_cb: Optional callback receiving ``(bytes_downloaded, total_bytes)``.
+        cancel_event: Optional cooperative cancellation event.
 
     Returns:
         ``True`` if downloaded, or ``False`` if an existing valid file was reused.
+
+    Raises:
+        ValueError: If ``url`` is invalid, a remote download omits ``expected_sha256``
+            without ``allow_unverified_remote=True``, ``max_bytes`` is exceeded, or
+            SHA-256 verification fails.
+        DownloadCancelledError: If ``cancel_event`` is set before or during transfer.
     """
+    _raise_if_cancelled(cancel_event)
     validated_url = validate_download_url(url)
     scheme = urllib.parse.urlparse(validated_url).scheme.lower()
     expected = expected_sha256.strip().lower()
@@ -314,27 +335,50 @@ def download_file_verified(
         validated_url,
         headers={"User-Agent": "StepCOVNet-PresetSync/1.0"},
     )
-    opener = urllib.request.build_opener(
-        _ValidatedRedirectHandler(_ALLOWED_DOWNLOAD_SCHEMES)
-    )
+    redirect_handler = _ValidatedRedirectHandler(_ALLOWED_REDIRECT_SCHEMES)
     tmp_path: pathlib.Path | None = None
+    tracker_cm: contextlib.AbstractContextManager[
+        download_cancel.CancelSocketTracker | None
+    ] = (
+        download_cancel.CancelSocketTracker(cancel_event)
+        if cancel_event is not None
+        else contextlib.nullcontext(None)
+    )
     try:
-        with tempfile.NamedTemporaryFile(
-            mode="wb",
-            dir=dest_path.parent,
-            prefix=f".{dest_path.name}.",
-            suffix=".part",
-            delete=False,
-        ) as tmp_file:
+        with (
+            tracker_cm as tracker,
+            tempfile.NamedTemporaryFile(
+                mode="wb",
+                dir=dest_path.parent,
+                prefix=f".{dest_path.name}.",
+                suffix=".part",
+                delete=False,
+            ) as tmp_file,
+        ):
             tmp_path = pathlib.Path(tmp_file.name)
+            opener = (
+                download_cancel.build_cancellable_opener(
+                    redirect_handler,
+                    cancel_event=cancel_event,
+                    tracker=tracker,
+                )
+                if cancel_event is not None and tracker is not None
+                else urllib.request.build_opener(redirect_handler)
+            )
+            _raise_if_cancelled(cancel_event)
             with opener.open(req, timeout=timeout_sec) as resp:
+                if tracker is not None:
+                    tracker.register_socket(download_cancel.extract_socket(resp))
                 raw_len = resp.headers.get("Content-Length")
+                len_text = raw_len.strip() if raw_len is not None else ""
                 total_bytes = (
-                    int(raw_len) if raw_len is not None and raw_len.isdigit() else None
+                    int(len_text) if len_text.isascii() and len_text.isdigit() else None
                 )
                 written = 0
                 while True:
+                    _raise_if_cancelled(cancel_event)
                     chunk = resp.read(_DOWNLOAD_CHUNK_BYTES)
+                    _raise_if_cancelled(cancel_event)
                     if not chunk:
                         break
                     written += len(chunk)
@@ -355,6 +399,12 @@ def download_file_verified(
         tmp_path.replace(dest_path)
         tmp_path = None
         return True
+    except DownloadCancelledError:
+        raise
+    except Exception as exc:  # noqa: BLE001
+        if cancel_event is not None and cancel_event.is_set():
+            raise DownloadCancelledError("Download cancelled.") from exc
+        raise
     finally:
         if tmp_path is not None:
             tmp_path.unlink(missing_ok=True)
@@ -368,8 +418,10 @@ def ensure_preset_weights(
     manifest_url: str | None = None,
     presets_dir: pathlib.Path | None = None,
     progress_cb: collections.abc.Callable[[str, int, int | None], None] | None = None,
+    cancel_event: threading.Event | None = None,
 ) -> list[pathlib.Path]:
     """Ensure all checkpoints for ``preset_name`` exist locally and match SHA-256."""
+    _raise_if_cancelled(cancel_event)
     root = pathlib.Path(app_root).resolve()
     loaded = presets.load_preset(preset_name, presets_dir=presets_dir, app_root=root)
     entries = iter_manifest_entries(loaded)
@@ -386,6 +438,7 @@ def ensure_preset_weights(
 
     if all(dest.is_file() for _, _, dest in local_targets):
         for _, sha, dest in local_targets:
+            _raise_if_cancelled(cancel_event)
             preset_loading.verify_file_sha256(dest, sha)
         return [dest for _, _, dest in local_targets]
 
@@ -405,6 +458,7 @@ def ensure_preset_weights(
     )
     downloaded_paths: list[pathlib.Path] = []
     for item in items:
+        _raise_if_cancelled(cancel_event)
         item_cb: collections.abc.Callable[[int, int | None], None] | None = None
         if progress_cb is not None:
 
@@ -420,6 +474,7 @@ def ensure_preset_weights(
             item.dest_path,
             expected_sha256=item.sha256,
             progress_cb=item_cb,
+            cancel_event=cancel_event,
         )
         downloaded_paths.append(item.dest_path)
     return downloaded_paths
@@ -427,6 +482,7 @@ def ensure_preset_weights(
 
 __all__ = [
     "DEFAULT_WEIGHTS_BASE_URL",
+    "DownloadCancelledError",
     "PresetDownloadItem",
     "WEIGHTS_BASE_URL_ENV_VAR",
     "collect_preset_download_items",

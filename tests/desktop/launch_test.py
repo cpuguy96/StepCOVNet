@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import http.server
 import io
 import json
 import os
@@ -8,6 +9,8 @@ import pathlib
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 import unittest
 import urllib.request
 from unittest import mock
@@ -537,6 +540,94 @@ class PresetDownloadAndSyncTest(unittest.TestCase):
                 )
             )
 
+    def test_download_file_verified_and_ensure_preset_weights_cancel_mid_stream(
+        self,
+    ) -> None:
+        arrived = threading.Event()
+        release = threading.Event()
+        payload = b"z" * 131072
+        expected_sha = hashlib.sha256(payload).hexdigest()
+
+        class _StallOnceHandler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, format: str, *args: object) -> None:  # noqa: A002
+                return
+
+            def do_GET(self) -> None:  # noqa: N802
+                arrived.set()
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(payload)))
+                self.end_headers()
+                try:
+                    self.wfile.write(payload[:1024])
+                    self.wfile.flush()
+                    release.wait(timeout=10.0)
+                except OSError:
+                    return
+
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _StallOnceHandler)
+        port = srv.server_address[1]
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                tmp_p = pathlib.Path(tmp)
+                app_root = tmp_p / "app"
+                pdir = app_root / "app" / "configs" / "generation"
+                _write_minimal_preset(
+                    pdir,
+                    s1_rel="models/s1.pt",
+                    s1_sha=expected_sha,
+                    s2_rel="models/s2.pt",
+                    s2_sha=expected_sha,
+                    kp_rel=None,
+                )
+
+                # Pre-cancelled event aborts before any network call.
+                pre_cancel = threading.Event()
+                pre_cancel.set()
+                with self.assertRaises(desktop_launch.DownloadCancelledError):
+                    desktop_launch.download_file_verified(
+                        f"http://127.0.0.1:{port}/models/s1.pt",
+                        app_root / "models/s1.pt",
+                        expected_sha256=expected_sha,
+                        cancel_event=pre_cancel,
+                    )
+                with self.assertRaises(desktop_launch.DownloadCancelledError):
+                    desktop_launch.ensure_preset_weights(
+                        "fast",
+                        app_root=app_root,
+                        base_url=f"http://127.0.0.1:{port}",
+                        presets_dir=pdir,
+                        cancel_event=pre_cancel,
+                    )
+
+                # Mid-stream cancel aborts stalled HTTP socket promptly and cleans .part.
+                mid_cancel = threading.Event()
+
+                def _cancel_when_stalled() -> None:
+                    if arrived.wait(timeout=3.0):
+                        time.sleep(0.08)
+                        mid_cancel.set()
+
+                t_cancel = threading.Thread(target=_cancel_when_stalled, daemon=True)
+                t_cancel.start()
+                t0 = time.monotonic()
+                with self.assertRaises(desktop_launch.DownloadCancelledError):
+                    desktop_launch.ensure_preset_weights(
+                        "fast",
+                        app_root=app_root,
+                        base_url=f"http://127.0.0.1:{port}",
+                        presets_dir=pdir,
+                        cancel_event=mid_cancel,
+                    )
+                t_cancel.join(timeout=2.0)
+                self.assertLess(time.monotonic() - t0, 2.0)
+                self.assertFalse((app_root / "models/s1.pt").exists())
+                self.assertEqual(list((app_root / "models").glob("*.part")), [])
+        finally:
+            release.set()
+            srv.shutdown()
+            srv.server_close()
+
 
 class DesktopLaunchMainCliTest(unittest.TestCase):
     def test_main_check_download_windowed_error_and_gui_paths(self) -> None:
@@ -716,3 +807,137 @@ class DesktopLaunchMainCliTest(unittest.TestCase):
             self.assertEqual(res.returncode, 0, f"stderr: {res.stderr}")
             self.assertIn("Compute device:", res.stdout)
             self.assertIn("Target preset: fast (checkpoints ready: False)", res.stdout)
+
+    def test_download_and_ensure_preset_cancellation_paths(self) -> None:
+        # 1. Pre-header HTTP stall aborts via socket shutdown -> DownloadCancelledError.
+        arrived = threading.Event()
+        release = threading.Event()
+
+        class _PreHeaderStallHandler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, format: str, *args: object) -> None:  # noqa: A002
+                return
+
+            def do_GET(self) -> None:  # noqa: N802
+                arrived.set()
+                release.wait(timeout=10.0)
+
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _PreHeaderStallHandler)
+        base_url = f"http://127.0.0.1:{srv.server_address[1]}"
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        cancel_ev = threading.Event()
+
+        def _cancel_on_arrival() -> None:
+            if arrived.wait(timeout=3.0):
+                time.sleep(0.05)
+                cancel_ev.set()
+
+        t_c = threading.Thread(target=_cancel_on_arrival, daemon=True)
+        t_c.start()
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                tmp_p = pathlib.Path(tmp)
+                with self.assertRaises(desktop_launch.DownloadCancelledError):
+                    desktop_launch.download_file_verified(
+                        f"{base_url}/weights.pt",
+                        tmp_p / "weights.pt",
+                        allow_unverified_remote=True,
+                        timeout_sec=5.0,
+                        cancel_event=cancel_ev,
+                    )
+        finally:
+            release.set()
+            t_c.join(timeout=2.0)
+            srv.shutdown()
+            srv.server_close()
+
+        # 2. Mid-transfer progress_cb cancel + ensure_preset_weights multi-file cancel.
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_p = pathlib.Path(tmp)
+            mirror_root = tmp_p / "mirror"
+            app_root = tmp_p / "portable"
+            pdir = app_root / "app" / "configs" / "generation"
+            s1_bytes = b"a" * (128 * 1024)
+            s2_bytes = b"b" * (128 * 1024)
+            (mirror_root / "models").mkdir(parents=True)
+            (mirror_root / "models" / "s1.pt").write_bytes(s1_bytes)
+            (mirror_root / "models" / "s2.pt").write_bytes(s2_bytes)
+            _write_minimal_preset(
+                pdir,
+                s1_rel="models/s1.pt",
+                s1_sha=hashlib.sha256(s1_bytes).hexdigest(),
+                s2_rel="models/s2.pt",
+                s2_sha=hashlib.sha256(s2_bytes).hexdigest(),
+                kp_rel=None,
+            )
+
+            ev_chunk = threading.Event()
+
+            def _cancel_on_chunk(_done: int, _total: int | None) -> None:
+                ev_chunk.set()
+
+            with self.assertRaises(desktop_launch.DownloadCancelledError):
+                desktop_launch.download_file_verified(
+                    (mirror_root / "models" / "s1.pt").as_uri(),
+                    app_root / "models" / "s1.pt",
+                    expected_sha256=hashlib.sha256(s1_bytes).hexdigest(),
+                    progress_cb=_cancel_on_chunk,
+                    cancel_event=ev_chunk,
+                )
+
+            # Cancel between file 1 and file 2 in ensure_preset_weights.
+            ev_between = threading.Event()
+
+            def _cancel_after_first(rel: str, done: int, total: int | None) -> None:
+                if rel == "models/s1.pt" and total is not None and done >= total:
+                    ev_between.set()
+
+            with self.assertRaises(desktop_launch.DownloadCancelledError):
+                desktop_launch.ensure_preset_weights(
+                    "fast",
+                    app_root=app_root,
+                    base_url=mirror_root.as_uri(),
+                    presets_dir=pdir,
+                    progress_cb=_cancel_after_first,
+                    cancel_event=ev_between,
+                )
+
+            # Cancel during pre-existing file verification loop.
+            (app_root / "models").mkdir(parents=True, exist_ok=True)
+            (app_root / "models" / "s1.pt").write_bytes(s1_bytes)
+            (app_root / "models" / "s2.pt").write_bytes(s2_bytes)
+            ev_verify = threading.Event()
+            orig_verify = desktop_launch.preset_loading.verify_file_sha256
+
+            def _verify_and_cancel(path: pathlib.Path, sha: str) -> None:
+                orig_verify(path, sha)
+                ev_verify.set()
+
+            with (
+                mock.patch.object(
+                    desktop_launch.preset_loading,
+                    "verify_file_sha256",
+                    side_effect=_verify_and_cancel,
+                    autospec=True,
+                ),
+                self.assertRaises(desktop_launch.DownloadCancelledError),
+            ):
+                desktop_launch.ensure_preset_weights(
+                    "fast",
+                    app_root=app_root,
+                    presets_dir=pdir,
+                    cancel_event=ev_verify,
+                )
+
+        # 3. Redirect handler blocks http -> file:// redirect escalation.
+        redir_handler = desktop_launch._ValidatedRedirectHandler(  # noqa: SLF001
+            desktop_launch._ALLOWED_REDIRECT_SCHEMES  # noqa: SLF001
+        )
+        with self.assertRaises(ValueError):
+            redir_handler.redirect_request(
+                urllib.request.Request("http://127.0.0.1/weights.pt"),
+                None,
+                302,
+                "Found",
+                {},
+                "file:///etc/passwd",
+            )

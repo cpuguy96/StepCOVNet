@@ -1,10 +1,13 @@
 from __future__ import annotations
 
 import hashlib
+import http.server
 import json
 import os
 import pathlib
+import threading
 import time
+import urllib.error
 from unittest import mock
 
 import pytest
@@ -761,3 +764,49 @@ def test_coverage_remaining_branches_for_sync_downloads_presets_and_launch(
         srv_thread.join(timeout=5.0)
     assert res_http.updated_presets == ()
     assert not (http_overlay / "fast.json").exists()
+
+
+def test_sync_remote_presets_blocks_http_to_file_manifest_redirect(
+    tmp_path: pathlib.Path,
+) -> None:
+    secret_json = tmp_path / "local_manifest.json"
+    secret_json.write_text('{"schema_version": 1, "presets": {}}', encoding="utf-8")
+    target_uri = secret_json.as_uri()
+    redirect_target = {"url": target_uri}
+
+    class _RedirectHandler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, format: str, *args: object) -> None:  # noqa: A002
+            return
+
+        def do_GET(self) -> None:  # noqa: N802
+            self.send_response(302)
+            self.send_header("Location", redirect_target["url"])
+            self.end_headers()
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _RedirectHandler)
+    srv_thread = threading.Thread(target=server.serve_forever, daemon=True)
+    srv_thread.start()
+    try:
+        base_http = f"http://127.0.0.1:{server.server_port}"
+        with pytest.raises(urllib.error.HTTPError):
+            preset_sync._fetch_json_bounded(  # noqa: SLF001
+                f"{base_http}/weights_manifest.json", timeout_sec=5.0
+            )
+        redirect_target["url"] = "ftp://evil.example/weights_manifest.json"
+        with pytest.raises(ValueError, match="Unsupported download URL scheme"):
+            preset_sync._fetch_json_bounded(  # noqa: SLF001
+                f"{base_http}/weights_manifest.json", timeout_sec=5.0
+            )
+        with mock.patch.dict(os.environ, {}, clear=True):
+            res = preset_sync.sync_remote_presets(
+                overlay_dir=tmp_path / "ov_redir",
+                bundled_presets_dir=tmp_path / "empty_bundled",
+                base_url=base_http,
+                force=True,
+            )
+    finally:
+        server.shutdown()
+        server.server_close()
+        srv_thread.join(timeout=5.0)
+    assert res.skipped_reason
+    assert res.updated_presets == ()

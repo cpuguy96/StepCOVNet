@@ -125,7 +125,7 @@ def _fetch_json_bounded(url: str, *, timeout_sec: float) -> dict[str, Any]:
     )
     opener = urllib.request.build_opener(
         preset_downloads._ValidatedRedirectHandler(  # noqa: SLF001
-            preset_downloads._ALLOWED_DOWNLOAD_SCHEMES  # noqa: SLF001
+            preset_downloads._ALLOWED_REDIRECT_SCHEMES  # noqa: SLF001
         )
     )
     with opener.open(req, timeout=timeout_sec) as resp:
