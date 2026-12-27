@@ -40,6 +40,7 @@ def test_separate_four_stems_overlap_add_and_silence(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(stems48, "_load_hdemucs", lambda dev: _DummySeparator().to(dev))
+    assert isinstance(stems48.preload_hdemucs("cpu"), _DummySeparator)
     wav_silent = torch.zeros((2, 44100 * 3), dtype=torch.float32)
     out_silent = stems48.separate_four_stems(wav_silent, torch.device("cpu"))
     assert out_silent.shape == (4, 44100 * 3)
@@ -61,6 +62,7 @@ def test_compute_beat_synced_stems48_features_layout(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(stems48, "_load_hdemucs", lambda dev: _DummySeparator().to(dev))
+    assert isinstance(stems48.preload_hdemucs("cpu"), _DummySeparator)
     sr = 22050
     t = np.arange(sr * 2, dtype=np.float32) / float(sr)
     y = 0.25 * np.sin(2.0 * np.pi * 440.0 * t)
@@ -90,6 +92,7 @@ def test_stems48_lazy_torchaudio_fallback(
         stems48._load_hdemucs(torch.device("cpu"))
 
     monkeypatch.setattr(stems48, "_load_hdemucs", lambda dev: _DummySeparator().to(dev))
+    assert isinstance(stems48.preload_hdemucs("cpu"), _DummySeparator)
     sr = 22050
     t = np.arange(sr * 2, dtype=np.float32) / float(sr)
     y = 0.25 * np.sin(2.0 * np.pi * 440.0 * t)
@@ -142,6 +145,7 @@ def test_stems48_44k_silence_and_drum_subband_separation(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(stems48, "_load_hdemucs", lambda dev: _DummySeparator().to(dev))
+    assert isinstance(stems48.preload_hdemucs("cpu"), _DummySeparator)
     sr = 44100
     silent = np.zeros(sr * 2, dtype=np.float32)
     f_sil, t_sil = stems48.extract_stems48_44k_frame_features(

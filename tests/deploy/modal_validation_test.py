@@ -157,3 +157,288 @@ def test_probe_audio_duration_ffprobe_fallback_handles_bad_and_valid_output(
         validation.UserValidationError, match="Unable to decode audio duration"
     ):
         validation.probe_audio_duration(fake_m4a)
+
+
+def test_modal_gpu_image_packages_parity_with_desktop_pyproject() -> None:
+    """Mechanically prevent Modal gpu_image deps from drifting from pyproject.toml."""
+    import re
+    import tomllib
+
+    repo_root = pathlib.Path(__file__).resolve().parents[2]
+    pyproject = tomllib.loads((repo_root / "pyproject.toml").read_text("utf-8"))
+    desktop_reqs: list[str] = pyproject["project"]["optional-dependencies"]["desktop"]
+    gui_only = {"pywebview", "pythonnet", "qtpy", "pyside6"}
+    expected_desktop_pkgs = {
+        re.split(r"[<>=!~;\s]", req, maxsplit=1)[0].strip().lower().replace("_", "-")
+        for req in desktop_reqs
+    } - gui_only
+    modal_pip = {
+        pkg.strip().lower().replace("_", "-") for pkg in modal_app.GPU_PIP_PACKAGES
+    }
+    missing = sorted(expected_desktop_pkgs - modal_pip)
+    assert missing == [], f"Modal GPU_PIP_PACKAGES missing desktop deps: {missing}"
+    assert "fla-core" in modal_pip
+    assert "matplotlib" in modal_pip
+
+    modal_apt = set(modal_app.GPU_APT_PACKAGES)
+    for req_apt in (
+        "ffmpeg",
+        "libsndfile1",
+        "fonts-dejavu-core",
+        "fonts-liberation",
+        "fonts-noto-cjk",
+    ):
+        assert req_apt in modal_apt
+
+
+def test_sync_and_load_fast_preset_ota_and_fallback(tmp_path: pathlib.Path) -> None:
+    import hashlib
+    import json
+    from unittest import mock
+
+    from stepcovnet.generator import preset_sync
+
+    mirror = tmp_path / "mirror"
+    bundled_dir = tmp_path / "bundled"
+    weights_root = tmp_path / "weights"
+    mirror.mkdir()
+    bundled_dir.mkdir()
+    weights_root.mkdir()
+
+    def _ckpt(root: pathlib.Path, rel: str, data: bytes) -> str:
+        p = root / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(data)
+        return hashlib.sha256(data).hexdigest()
+
+    def _preset(
+        path: pathlib.Path,
+        *,
+        version: str,
+        s1_rel: str,
+        s1_sha: str,
+        s2_rel: str,
+        s2_sha: str,
+    ) -> str:
+        payload = {
+            "schema_version": 1,
+            "name": "fast",
+            "version": version,
+            "description": version,
+            "stage1": {"models": [{"path": s1_rel, "weight": 1.0, "sha256": s1_sha}]},
+            "stage2": {"models": [{"path": s2_rel, "weight": 1.0, "sha256": s2_sha}]},
+        }
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(payload), encoding="utf-8")
+        return hashlib.sha256(path.read_bytes()).hexdigest()
+
+    old_s1 = _ckpt(weights_root, "models/old_s1.pt", b"old-s1")
+    old_s2 = _ckpt(weights_root, "models/old_s2.pt", b"old-s2")
+    _preset(
+        bundled_dir / "fast.json",
+        version="2026.12.25-old",
+        s1_rel="models/old_s1.pt",
+        s1_sha=old_s1,
+        s2_rel="models/old_s2.pt",
+        s2_sha=old_s2,
+    )
+
+    new_s1 = _ckpt(mirror, "models/new_s1.pt", b"new-s1")
+    new_s2 = _ckpt(mirror, "models/new_s2.pt", b"new-s2")
+    fast_asset = preset_sync.preset_release_asset_name("fast")
+    fast_sha = _preset(
+        mirror / fast_asset,
+        version="2026.12.28-ota-fast",
+        s1_rel="models/new_s1.pt",
+        s1_sha=new_s1,
+        s2_rel="models/new_s2.pt",
+        s2_sha=new_s2,
+    )
+    (mirror / preset_sync.WEIGHTS_MANIFEST_FILENAME).write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "presets": {
+                    "fast": {
+                        "version": "2026.12.28-ota-fast",
+                        "asset_name": fast_asset,
+                        "sha256": fast_sha,
+                        "required_capabilities": [],
+                    }
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    with mock.patch.dict(os.environ, {}, clear=True):
+        loaded = modal_app._sync_and_load_fast_preset(
+            bundled_presets_dir=bundled_dir,
+            weights_root=weights_root,
+            base_url=mirror.as_uri(),
+        )
+    assert loaded.version == "2026.12.28-ota-fast"
+    assert (weights_root / "models/new_s1.pt").read_bytes() == b"new-s1"
+    assert (weights_root / "models/new_s2.pt").read_bytes() == b"new-s2"
+
+    # If a newer overlay references missing remote weights, fall back cleanly to bundled.
+    broken_root = tmp_path / "broken_weights"
+    _ckpt(broken_root, "models/old_s1.pt", b"old-s1")
+    _ckpt(broken_root, "models/old_s2.pt", b"old-s2")
+    (mirror / "models/new_s1.pt").unlink()
+    with mock.patch.dict(os.environ, {}, clear=True):
+        fallback = modal_app._sync_and_load_fast_preset(
+            bundled_presets_dir=bundled_dir,
+            weights_root=broken_root,
+            base_url=mirror.as_uri(),
+        )
+    assert fallback.version == "2026.12.25-old"
+
+    # Existing stale/corrupt checkpoint with matching filename is purged & re-downloaded.
+    stale_root = tmp_path / "stale_weights"
+    _ckpt(stale_root, "models/new_s1.pt", b"corrupt-stale-bytes")
+    _ckpt(stale_root, "models/new_s2.pt", b"new-s2")
+    _ckpt(mirror, "models/new_s1.pt", b"new-s1")
+    with mock.patch.dict(os.environ, {}, clear=True):
+        repaired = modal_app._sync_and_load_fast_preset(
+            bundled_presets_dir=bundled_dir,
+            weights_root=stale_root,
+            base_url=mirror.as_uri(),
+        )
+    assert repaired.version == "2026.12.28-ota-fast"
+    assert (stale_root / "models/new_s1.pt").read_bytes() == b"new-s1"
+
+    # Transient HTTPException during overlay weight fetch falls back cleanly to bundled.
+    import http.client
+
+    from stepcovnet.generator import preset_downloads
+
+    http_err_root = tmp_path / "http_err_weights"
+    _ckpt(http_err_root, "models/old_s1.pt", b"old-s1")
+    _ckpt(http_err_root, "models/old_s2.pt", b"old-s2")
+    orig_ensure = preset_downloads.ensure_preset_weights
+    calls = {"n": 0}
+
+    def _flaky_ensure(*args: object, **kwargs: object) -> list[pathlib.Path]:
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise http.client.IncompleteRead(b"partial")
+        return orig_ensure(*args, **kwargs)  # type: ignore[arg-type]
+
+    with (
+        mock.patch.dict(os.environ, {}, clear=True),
+        mock.patch.object(
+            preset_downloads,
+            "ensure_preset_weights",
+            side_effect=_flaky_ensure,
+            autospec=True,
+        ),
+    ):
+        fb_http = modal_app._sync_and_load_fast_preset(
+            bundled_presets_dir=bundled_dir,
+            weights_root=http_err_root,
+            base_url=mirror.as_uri(),
+        )
+    assert fb_http.version == "2026.12.25-old"
+
+
+def test_all_presets_and_valid_decoding_keys_match_generate_output_data() -> None:
+    """Mechanically guarantee preset_generate_kwargs never passes unknown kwargs."""
+    import inspect
+
+    from stepcovnet.generator import pipeline, preset_loading, presets
+
+    sig_params = set(inspect.signature(pipeline.generate_output_data).parameters)
+    missing_valid = sorted(presets.VALID_DECODING_KEYS - sig_params)
+    assert missing_valid == [], (
+        f"VALID_DECODING_KEYS missing from generate_output_data: {missing_valid}"
+    )
+    for name in presets.list_presets():
+        loaded = presets.load_preset(name)
+        extra = sorted(set(preset_loading.preset_generate_kwargs(loaded)) - sig_params)
+        assert extra == [], (
+            f"Preset {name!r} emits kwargs not accepted by generate_output_data: {extra}"
+        )
+
+
+def test_preload_runtime_backbones_warms_required_models() -> None:
+    import types
+    from unittest import mock
+
+    import torch
+
+    from stepcovnet.beat_tracking.beat_this import model as beat_this_model
+    from stepcovnet.generator import arrow_models, presets
+    from stepcovnet.slot48 import stems48
+    from stepcovnet.ssl import features as ssl_features
+    from stepcovnet.stage2 import config as stage2_config
+    from stepcovnet.stage2 import config_dataset, kind_planner
+
+    fast_preset = presets.load_preset("fast")
+    fake_onset = types.SimpleNamespace(
+        mert_cache_suffix=".omar_rq.npy",
+        secondary_mert_cache_suffix=".muq.npy",
+        tertiary_mert_cache_suffix="",
+    )
+    # Use real Stage-2 wrapper + experiment config shapes (both single and ensemble).
+    s2_exp_muq = stage2_config.SelectionExperimentConfig(
+        dataset=config_dataset.SelectionDatasetConfig(
+            training_index_path="dummy.json",
+            audio_feature_type="mert",
+            mert_file_suffix=".muq.npy",
+            secondary_mert_file_suffix=".mert.npy",
+        ),
+        model=stage2_config.SelectionModelConfig(),
+        run=stage2_config.SelectionRunConfig(),
+    )
+    real_arrow = arrow_models.SelectionArrowModelWrapper(
+        model=torch.nn.Linear(2, 2),
+        experiment=s2_exp_muq,
+    )
+    real_ens_arrow = arrow_models.SelectionEnsembleArrowModelWrapper(
+        members=(real_arrow,),
+        weights=(1.0,),
+    )
+    with (
+        mock.patch.object(
+            beat_this_model,
+            "load_beat_this_model",
+            return_value=object(),
+            autospec=True,
+        ) as m_bt,
+        mock.patch.object(
+            kind_planner, "load_kind_planner", return_value=object(), autospec=True
+        ) as m_kp,
+        mock.patch.object(
+            kind_planner,
+            "kind_planner_requires_stems48",
+            return_value=False,
+            autospec=True,
+        ),
+        mock.patch.object(
+            stems48, "preload_hdemucs", return_value=object(), autospec=True
+        ) as m_hd,
+        mock.patch.object(
+            ssl_features, "load_muq_model", return_value=object(), autospec=True
+        ) as m_muq,
+        mock.patch.object(
+            ssl_features, "load_omar_rq_model", return_value=object(), autospec=True
+        ) as m_omar,
+        mock.patch.object(
+            ssl_features, "load_mert_model", return_value=object(), autospec=True
+        ) as m_mert,
+    ):
+        warmed = modal_app._preload_runtime_backbones(
+            preset=fast_preset,
+            device=torch.device("cpu"),
+            onset_model=fake_onset,
+            arrow_model=real_ens_arrow,
+            kind_planner_path="kp.pt",
+        )
+    assert warmed == ["beat_this", "stage2a", "hdemucs", "muq", "omar_rq", "mert"]
+    m_bt.assert_called_once_with(device=torch.device("cpu"))
+    m_kp.assert_called_once_with("kp.pt", torch.device("cpu"))
+    m_hd.assert_called_once_with(torch.device("cpu"))
+    m_muq.assert_called_once_with(ssl_features.MUQ_MODEL_ID, "cpu")
+    m_omar.assert_called_once_with(ssl_features.OMAR_RQ_MODEL_ID, "cpu")
+    m_mert.assert_called_once_with(ssl_features.DEFAULT_MERT_MODEL, "cpu")

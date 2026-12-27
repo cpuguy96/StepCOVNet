@@ -98,6 +98,7 @@ def predict_notes_for_onsets(
     selection_mbr_beam: int = 4,
     selection_mbr_mode: str = "mbr",
     selection_hold_lookahead_margin: float = 0.0,
+    selection_hold_lookahead_top_m: int = 0,
     selection_hold_lookahead_diverse_hold_states: bool = False,
     selection_hold_lookahead_beam_t_nk: float | None = None,
     selection_hold_lookahead_trigger_kinds: bool = False,
@@ -162,6 +163,7 @@ def predict_notes_for_onsets(
             mbr_beam=selection_mbr_beam,
             mbr_mode=selection_mbr_mode,
             hold_lookahead_margin=selection_hold_lookahead_margin,
+            hold_lookahead_top_m=selection_hold_lookahead_top_m,
             diverse_hold_states=selection_hold_lookahead_diverse_hold_states,
             beam_note_kind_temperature=selection_hold_lookahead_beam_t_nk,
             trigger_kinds=selection_hold_lookahead_trigger_kinds,
@@ -318,6 +320,7 @@ def generate_output_data(
     selection_mbr_beam: int = 4,
     selection_mbr_mode: str = "mbr",
     selection_hold_lookahead_margin: float = 0.0,
+    selection_hold_lookahead_top_m: int = 0,
     selection_hold_lookahead_diverse_hold_states: bool = False,
     selection_hold_lookahead_beam_t_nk: float | None = None,
     selection_hold_lookahead_trigger_kinds: bool = False,
@@ -465,6 +468,9 @@ def generate_output_data(
         selection_mbr_beam,
         hold_lookahead_margin=selection_hold_lookahead_margin,
         mbr_mode=selection_mbr_mode,
+    )
+    top_m_la = selection_eval.validate_hold_lookahead_top_m(
+        selection_hold_lookahead_top_m
     )
     beam_cfg = hold_lookahead_biomech.build_beam_config_from_kwargs(
         beam_note_kind_temperature=selection_hold_lookahead_beam_t_nk,
@@ -632,6 +638,7 @@ def generate_output_data(
                 k_la=k_la,
                 mode_la=mode_la,
                 margin_la=margin_la,
+                selection_hold_lookahead_top_m=top_m_la,
                 selection_hold_lookahead_diverse_hold_states=selection_hold_lookahead_diverse_hold_states,
                 beam_config=eff_beam_cfg,
                 intro_holds=intro_holds,
@@ -885,6 +892,7 @@ def generate_output_data(
                 selection_mbr_beam=k_la,
                 selection_mbr_mode=mode_la,
                 selection_hold_lookahead_margin=margin_la,
+                selection_hold_lookahead_top_m=top_m_la,
                 selection_hold_lookahead_diverse_hold_states=bool(
                     selection_hold_lookahead_diverse_hold_states
                 ),
@@ -951,6 +959,7 @@ def generate_output_data(
                 selection_mbr_beam=k_la,
                 selection_mbr_mode=mode_la,
                 selection_hold_lookahead_margin=margin_la,
+                selection_hold_lookahead_top_m=top_m_la,
                 selection_hold_lookahead_diverse_hold_states=bool(
                     selection_hold_lookahead_diverse_hold_states
                 ),

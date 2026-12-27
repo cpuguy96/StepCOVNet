@@ -91,6 +91,7 @@ def generate_pack_output_data(
     mode_la: str,
     margin_la: float,
     selection_hold_lookahead_diverse_hold_states: bool,
+    selection_hold_lookahead_top_m: int = 0,
     beam_config: hold_lookahead_biomech.LookaheadBeamConfig | None = None,
     intro_holds: bool,
     intro_notes: bool,
@@ -367,6 +368,7 @@ def generate_pack_output_data(
                 selection_mbr_beam=k_la,
                 selection_mbr_mode=mode_la,
                 selection_hold_lookahead_margin=margin_la,
+                selection_hold_lookahead_top_m=selection_hold_lookahead_top_m,
                 selection_hold_lookahead_diverse_hold_states=(
                     selection_hold_lookahead_diverse_hold_states
                 ),
@@ -529,6 +531,7 @@ def generate_pack_output_data(
                         mbr_beam=k_la,
                         mbr_use_marginal=(mode_la == "mbr"),
                         hold_lookahead_margin=margin_la,
+                        hold_lookahead_top_m=selection_hold_lookahead_top_m,
                         diverse_hold_states=bool(
                             selection_hold_lookahead_diverse_hold_states
                         ),
@@ -652,6 +655,7 @@ def generate_pack_output_data(
                             mbr_beam=k_la,
                             mbr_use_marginal=(mode_la == "mbr"),
                             hold_lookahead_margin=margin_la,
+                            hold_lookahead_top_m=selection_hold_lookahead_top_m,
                             diverse_hold_states=bool(
                                 selection_hold_lookahead_diverse_hold_states
                             ),

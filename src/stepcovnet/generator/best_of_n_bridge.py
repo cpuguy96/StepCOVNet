@@ -243,6 +243,7 @@ def decode_best_of_n_notes_for_charts(
     beam_config: hold_lookahead_biomech.LookaheadBeamConfig | None,
     selection_motif_alpha: float,
     selection_roll_threshold: float,
+    selection_hold_lookahead_top_m: int = 0,
     selection_kind_planner_pool_weight: float = sampling.DEFAULT_S2A_POOL_WEIGHT,
     selection_kind_planner_pool_mode: str = kind_planner_runtime.DEFAULT_S2A_POOL_MODE,
     selection_kind_planner_logodds_beta: float = sampling.DEFAULT_S2A_LOGODDS_BETA,
@@ -326,6 +327,7 @@ def decode_best_of_n_notes_for_charts(
             selection_mbr_beam=selection_mbr_beam,
             selection_mbr_mode=selection_mbr_mode,
             selection_hold_lookahead_margin=selection_hold_lookahead_margin,
+            selection_hold_lookahead_top_m=selection_hold_lookahead_top_m,
             selection_hold_lookahead_diverse_hold_states=(
                 selection_hold_lookahead_diverse_hold_states
             ),

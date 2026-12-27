@@ -124,6 +124,11 @@ def _load_hdemucs(device: torch.device) -> torch.nn.Module:
     return model
 
 
+def preload_hdemucs(device: torch.device | str) -> torch.nn.Module:
+    """Warm and return the cached ``HDEMUCS_HIGH_MUSDB_PLUS`` model on ``device``."""
+    return _load_hdemucs(torch.device(device))
+
+
 def _is_cuda_oom_error(exc: BaseException) -> bool:
     """Return True when ``exc`` indicates a CUDA/cuFFT/cuBLAS out-of-memory error."""
     return spectral48.is_cuda_oom_error(exc)
@@ -969,6 +974,7 @@ __all__ = [
     "extract_stems48_frame_features",
     "impulse_channels_for_stems48_dim",
     "impulse_channels_for_transient_dim",
+    "preload_hdemucs",
     "release_hdemucs_cache",
     "separate_four_stems",
 ]

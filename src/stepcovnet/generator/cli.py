@@ -776,6 +776,15 @@ PARSER.add_argument(
     ),
 )
 PARSER.add_argument(
+    "--selection_hold_lookahead_top_m",
+    type=int,
+    default=0,
+    help=(
+        "Optional surrogate member cap M >= 0 for ensemble hold lookahead "
+        "(0 evaluates all ensemble members)."
+    ),
+)
+PARSER.add_argument(
     "--selection_hold_lookahead_diverse_hold_states",
     action="store_true",
     default=False,
@@ -963,6 +972,9 @@ def _validate_cli_scalar_args(args: argparse.Namespace) -> None:
             args.selection_mbr_beam,
             hold_lookahead_margin=args.selection_hold_lookahead_margin,
             mbr_mode=args.selection_mbr_mode,
+        )
+        selection_eval.validate_hold_lookahead_top_m(
+            args.selection_hold_lookahead_top_m
         )
         hold_lookahead_biomech.build_beam_config_from_kwargs(
             beam_note_kind_temperature=args.selection_hold_lookahead_beam_t_nk,
@@ -1210,6 +1222,7 @@ def main(argv: list[str] | None = None) -> int:
         selection_mbr_beam=args.selection_mbr_beam,
         selection_mbr_mode=args.selection_mbr_mode,
         selection_hold_lookahead_margin=args.selection_hold_lookahead_margin,
+        selection_hold_lookahead_top_m=args.selection_hold_lookahead_top_m,
         selection_hold_lookahead_diverse_hold_states=(
             args.selection_hold_lookahead_diverse_hold_states
         ),
