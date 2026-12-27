@@ -743,7 +743,18 @@ def test_top_level_third_party_imports_declared_in_pyproject() -> None:
         "pre_submit",
         "conftest",
     }
+    direct_dists = {_norm(dep) for dep in direct}
+    # Transitive packages whose presence depends on major-version drift across
+    # solves (e.g. transformers 5.x / huggingface-hub 1.x pulls httpx/httpcore
+    # locally, whereas fresh CI solves constrained by omar-rq's transformers<5
+    # install huggingface-hub 0.x without httpx/httpcore). Require direct
+    # declaration in pyproject.toml before allowing top-level imports.
+    non_portable_transitive = frozenset({"httpx", "httpcore", "h11", "anyio", "typer"})
     for mod, dists in importlib.metadata.packages_distributions().items():
+        if mod in non_portable_transitive and not any(
+            _norm(d) in direct_dists for d in dists
+        ):
+            continue
         if any(_norm(d) in seen_dists for d in dists):
             allowed_mods.add(mod)
 

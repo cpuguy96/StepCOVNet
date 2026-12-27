@@ -3,6 +3,8 @@ from __future__ import annotations
 import collections.abc
 import contextlib
 import http.server
+import importlib
+import importlib.util
 import io
 import pathlib
 import socket
@@ -12,16 +14,14 @@ import tempfile
 import threading
 import time
 import types
+import typing
 import unittest
 import urllib.error
+import urllib.parse
 import urllib.request
 from unittest import mock
 
-import httpcore
-import httpcore._backends.sync as httpcore_sync
-import httpx
 import huggingface_hub.file_download as hf_file_download
-import huggingface_hub.utils._xet as hf_xet_mod
 import requests
 import torch.hub
 
@@ -46,6 +46,248 @@ def _override_sys_module(
             sys.modules.pop(name, None)
         else:
             sys.modules[name] = prev  # type: ignore[assignment]
+
+
+def _make_socket_http_modules() -> tuple[
+    types.SimpleNamespace, types.SimpleNamespace, types.SimpleNamespace
+]:
+    """Build real-socket-backed minimal ``httpx`` / ``httpcore`` modules for CI parity."""
+
+    class _NetworkError(OSError):
+        pass
+
+    class _TimeoutError(OSError):
+        pass
+
+    class _ConnectError(_NetworkError):
+        pass
+
+    class _SyncStream:
+        def __init__(self, sock: socket.socket) -> None:
+            self._sock = sock
+
+        def read(self, max_bytes: int, timeout: float | None = None) -> bytes:
+            if timeout is not None:
+                self._sock.settimeout(timeout)
+            try:
+                return self._sock.recv(max_bytes)
+            except TimeoutError as exc:
+                raise _TimeoutError(str(exc)) from exc
+
+        def start_tls(
+            self,
+            ssl_context: ssl.SSLContext,
+            server_hostname: str | None = None,
+            timeout: float | None = None,
+        ) -> _SyncStream:
+            if timeout is not None:
+                self._sock.settimeout(timeout)
+            try:
+                wrapped = ssl_context.wrap_socket(
+                    self._sock, server_hostname=server_hostname
+                )
+            except TimeoutError as exc:
+                raise _TimeoutError(str(exc)) from exc
+            return _SyncStream(wrapped)
+
+    class _Response:
+        def __init__(
+            self,
+            stream: _SyncStream,
+            *,
+            url: str,
+            status_code: int,
+            headers: dict[str, str],
+            initial_body: bytes,
+            content_length: int | None,
+            keep_alive: bool,
+        ) -> None:
+            self.stream = stream
+            self.url = url
+            self.status_code = status_code
+            self.headers = headers
+            self.history: list[object] = []
+            self._initial_body = initial_body
+            self._content_length = content_length
+            self._keep_alive = keep_alive
+            self._cached_content: bytes | None = None
+
+        def iter_bytes(
+            self, chunk_size: int | None = None
+        ) -> collections.abc.Iterator[bytes]:
+            read_sz = int(chunk_size) if chunk_size and chunk_size > 0 else 16384
+            remaining = self._content_length
+            initial = self._initial_body
+            self._initial_body = b""
+            if initial:
+                data = initial
+                if remaining is not None:
+                    data = data[:remaining]
+                    remaining -= len(data)
+                yield data
+            while remaining is None or remaining > 0:
+                want = read_sz if remaining is None else min(read_sz, remaining)
+                chunk = self.stream.read(want)
+                if not chunk:
+                    break
+                if remaining is not None:
+                    remaining -= len(chunk)
+                yield chunk
+
+        @property
+        def content(self) -> bytes:
+            if self._cached_content is None:
+                self._cached_content = b"".join(self.iter_bytes())
+            return self._cached_content
+
+        def close(self) -> None:
+            if not self._keep_alive:
+                with contextlib.suppress(OSError):
+                    self.stream._sock.close()
+
+        def __enter__(self) -> _Response:
+            return self
+
+        def __exit__(self, *_exc: object) -> None:
+            self.close()
+
+    class _Client:
+        def __init__(self, timeout: float = 10.0) -> None:
+            self._timeout = timeout
+            self._pooled_stream: _SyncStream | None = None
+
+        def send(self, url: str) -> _Response:
+            parsed = urllib.parse.urlparse(url)
+            host = parsed.hostname or "127.0.0.1"
+            port = parsed.port or (443 if parsed.scheme == "https" else 80)
+            path = parsed.path or "/"
+            stream = self._pooled_stream
+            keep_alive = False
+            if stream is None:
+                try:
+                    sock = socket.create_connection((host, port), timeout=self._timeout)
+                except OSError as exc:
+                    raise _ConnectError(str(exc)) from exc
+                stream = _SyncStream(sock)
+            try:
+                if self._pooled_stream is None and parsed.scheme == "https":
+                    stream = stream.start_tls(
+                        ssl.create_default_context(),
+                        server_hostname=host,
+                        timeout=self._timeout,
+                    )
+                req_bytes = (
+                    f"GET {path} HTTP/1.1\r\n"
+                    f"Host: {host}:{port}\r\n"
+                    f"Connection: keep-alive\r\n\r\n"
+                ).encode("ascii")
+                stream._sock.sendall(req_bytes)
+                buf = b""
+                while b"\r\n\r\n" not in buf:
+                    chunk = stream.read(4096, timeout=self._timeout)
+                    if not chunk:
+                        raise _NetworkError("connection closed before headers")
+                    buf += chunk
+                head_raw, _, body_start = buf.partition(b"\r\n\r\n")
+                lines = head_raw.decode("latin-1").split("\r\n")
+                status_code = int(lines[0].split()[1])
+                headers: dict[str, str] = {}
+                for line in lines[1:]:
+                    if ":" in line:
+                        k, v = line.split(":", 1)
+                        headers[k.strip()] = v.strip()
+            except BaseException:
+                if self._pooled_stream is stream:
+                    self._pooled_stream = None
+                with contextlib.suppress(OSError):
+                    stream._sock.close()
+                raise
+            raw_cl = headers.get("Content-Length", "").strip()
+            cl = int(raw_cl) if raw_cl.isascii() and raw_cl.isdigit() else None
+            if (
+                lines[0].startswith("HTTP/1.1")
+                and headers.get("Connection", "").lower() != "close"
+                and cl is not None
+            ):
+                self._pooled_stream = stream
+                keep_alive = True
+            return _Response(
+                stream,
+                url=url,
+                status_code=status_code,
+                headers=headers,
+                initial_body=body_start,
+                content_length=cl,
+                keep_alive=keep_alive,
+            )
+
+        def get(self, url: str) -> _Response:
+            resp = self.send(url)
+            try:
+                _ = resp.content
+            except BaseException:
+                resp.close()
+                raise
+            return resp
+
+        def stream(self, _method: str, url: str) -> _Response:
+            return self.send(url)
+
+        def close(self) -> None:
+            if self._pooled_stream is not None:
+                with contextlib.suppress(OSError):
+                    self._pooled_stream._sock.close()
+                self._pooled_stream = None
+
+        def __enter__(self) -> _Client:
+            return self
+
+        def __exit__(self, *_exc: object) -> None:
+            self.close()
+
+    httpcore_sync_mod = types.SimpleNamespace(SyncStream=_SyncStream)
+    httpcore_mod = types.SimpleNamespace(
+        NetworkError=_NetworkError,
+        TimeoutException=_TimeoutError,
+        _backends=types.SimpleNamespace(sync=httpcore_sync_mod),
+    )
+    httpx_mod = types.SimpleNamespace(
+        Client=_Client,
+        Response=_Response,
+        ConnectError=_ConnectError,
+    )
+    return httpx_mod, httpcore_mod, httpcore_sync_mod
+
+
+@contextlib.contextmanager
+def _http_client_modules(
+    *, force_stub: bool = False
+) -> collections.abc.Iterator[tuple[typing.Any, typing.Any, typing.Any]]:
+    """Yield ``(httpx, httpcore, httpcore_sync)`` using real packages or socket stubs."""
+    has_real = False
+    if not force_stub:
+        try:
+            has_real = (
+                importlib.util.find_spec("httpx") is not None
+                and importlib.util.find_spec("httpcore._backends.sync") is not None
+            )
+        except (ImportError, ValueError):
+            has_real = False
+    if has_real:
+        yield (
+            importlib.import_module("httpx"),
+            importlib.import_module("httpcore"),
+            importlib.import_module("httpcore._backends.sync"),
+        )
+        return
+    fake_httpx, fake_httpcore, fake_sync = _make_socket_http_modules()
+    with (
+        _override_sys_module("httpx", fake_httpx),
+        _override_sys_module("httpcore", fake_httpcore),
+        _override_sys_module("httpcore._backends", fake_httpcore._backends),
+        _override_sys_module("httpcore._backends.sync", fake_sync),
+    ):
+        yield (fake_httpx, fake_httpcore, fake_sync)
 
 
 def _start_stalled_http_server(
@@ -302,12 +544,13 @@ class RealHttpCancellationTest(unittest.TestCase):
         t0 = time.monotonic()
         try:
             with (
+                _http_client_modules() as (httpx_mod, _, _),
                 download_cancel.cancellable_third_party_downloads(
                     cancel_ev,
                     on_progress=lambda lbl, d, t: progress_events.append((lbl, d, t)),
                 ),
                 self.assertRaises(download_cancel.DownloadCancelledError),
-                httpx.Client(timeout=10.0) as client,
+                httpx_mod.Client(timeout=10.0) as client,
                 client.stream(
                     "GET", f"{base_url}/m-a-p/MERT-v1-330M/pytorch_model.bin"
                 ) as resp,
@@ -369,9 +612,10 @@ class RealHttpCancellationTest(unittest.TestCase):
             ):
                 requests.get(f"{base_url}/onset.zip", timeout=5.0)
             with (
+                _http_client_modules() as (httpx_mod, _, _),
                 download_cancel.cancellable_third_party_downloads(cancel_ev),
                 self.assertRaises(download_cancel.DownloadCancelledError),
-                httpx.Client(timeout=5.0) as client,
+                httpx_mod.Client(timeout=5.0) as client,
             ):
                 client.get(f"{base_url}/onset.zip")
         finally:
@@ -402,9 +646,12 @@ class RealHttpCancellationTest(unittest.TestCase):
             cancel_ev = threading.Event()
             progress: list[tuple[str, int, int | None]] = []
             other_thread_ok: list[bool] = []
-            with download_cancel.cancellable_third_party_downloads(
-                cancel_ev,
-                on_progress=lambda lbl, d, t: progress.append((lbl, d, t)),
+            with (
+                _http_client_modules() as (httpx_mod, _, _),
+                download_cancel.cancellable_third_party_downloads(
+                    cancel_ev,
+                    on_progress=lambda lbl, d, t: progress.append((lbl, d, t)),
+                ),
             ):
                 # Non-model small JSON does not emit noisy download progress.
                 with urllib.request.urlopen(
@@ -425,7 +672,7 @@ class RealHttpCancellationTest(unittest.TestCase):
                 ) as r:
                     self.assertEqual(b"".join(r), b'{"ok":true}')
                 with (
-                    httpx.Client(timeout=5.0) as client,
+                    httpx_mod.Client(timeout=5.0) as client,
                     client.stream("GET", f"{base_url}/model.pt") as r,
                 ):
                     self.assertEqual(b"".join(r.iter_bytes()), payload)
@@ -443,7 +690,7 @@ class RealHttpCancellationTest(unittest.TestCase):
                     ) as r:
                         ok_u = r.read() == b'{"ok":true}'
                     with (
-                        httpx.Client(timeout=5.0) as c,
+                        httpx_mod.Client(timeout=5.0) as c,
                         c.stream("GET", f"{base_url}/config.json") as r,
                     ):
                         ok_h = b"".join(r.iter_bytes()) == b'{"ok":true}'
@@ -467,6 +714,7 @@ class RealHttpCancellationTest(unittest.TestCase):
             outer_ev = threading.Event()
             inner_ev = threading.Event()
             with (
+                _http_client_modules() as (httpx_mod, _, _),
                 download_cancel.cancellable_third_party_downloads(outer_ev),
                 download_cancel.cancellable_third_party_downloads(inner_ev),
             ):
@@ -478,8 +726,8 @@ class RealHttpCancellationTest(unittest.TestCase):
                         "http://127.0.0.1:1/unreachable", timeout=1.0
                     )
                 with (
-                    self.assertRaises(httpx.ConnectError),
-                    httpx.Client(timeout=1.0) as c,
+                    self.assertRaises(httpx_mod.ConnectError),
+                    httpx_mod.Client(timeout=1.0) as c,
                 ):
                     c.get("http://127.0.0.1:1/unreachable")
                 with self.assertRaises(requests.RequestException):
@@ -646,11 +894,12 @@ class RealHttpCancellationTest(unittest.TestCase):
             t0 = time.monotonic()
             try:
                 with (
+                    _http_client_modules() as (httpx_mod, _, _),
                     download_cancel.cancellable_third_party_downloads(cancel_ev),
                     self.assertRaises(download_cancel.DownloadCancelledError),
                 ):
                     if kind == "httpx":
-                        with httpx.Client(timeout=10.0) as client:
+                        with httpx_mod.Client(timeout=10.0) as client:
                             client.get(f"{base_url}/stalled.bin")
                     elif kind == "requests":
                         requests.get(
@@ -702,7 +951,10 @@ class RealHttpCancellationTest(unittest.TestCase):
         base_url = f"http://127.0.0.1:{srv.server_address[1]}"
         threading.Thread(target=srv.serve_forever, daemon=True).start()
         try:
-            with httpx.Client(timeout=10.0) as pooled_client:
+            with (
+                _http_client_modules() as (httpx_mod, _, _),
+                httpx_mod.Client(timeout=10.0) as pooled_client,
+            ):
                 # Warm connection BEFORE entering cancellable_third_party_downloads.
                 self.assertEqual(pooled_client.get(f"{base_url}/warm").content, b"ok")
                 cancel_ev = threading.Event()
@@ -906,11 +1158,13 @@ class RealHttpCancellationTest(unittest.TestCase):
         # 3. Pre-cancelled scope blocks hf_xet.get_xet_session() before session creation.
         pre_cancel = threading.Event()
         pre_cancel.set()
+        fake_pre_xet = types.SimpleNamespace(get_xet_session=lambda: object())
         with (
+            _override_sys_module("huggingface_hub.utils._xet", fake_pre_xet),
             download_cancel.cancellable_third_party_downloads(pre_cancel),
             self.assertRaises(download_cancel.DownloadCancelledError),
         ):
-            hf_xet_mod.get_xet_session()
+            fake_pre_xet.get_xet_session()
 
     def test_edge_cases_redirects_ssl_optional_modules_and_wrappers(self) -> None:
         # 1. Helper edge cases: valid redirect, __slots__ obj, closed socket,
@@ -1165,7 +1419,10 @@ class RealHttpCancellationTest(unittest.TestCase):
 
             # 5. _wrapped_ssl_wrap_socket unscoped, non-cancelled OSError, DownloadCancelledError,
             #    and httpcore SyncStream.start_tls!
-            with download_cancel.cancellable_third_party_downloads(threading.Event()):
+            with (
+                _http_client_modules() as (_, httpcore_mod, httpcore_sync_mod),
+                download_cancel.cancellable_third_party_downloads(threading.Event()),
+            ):
                 # server_side=True takes the passthrough branch.
                 s_srv1, s_srv2 = socket.socketpair()
                 try:
@@ -1193,9 +1450,13 @@ class RealHttpCancellationTest(unittest.TestCase):
                 c_sock2 = socket.create_connection(("127.0.0.1", lport), timeout=2.0)
                 c_sock2.settimeout(0.1)
                 try:
-                    ss = httpcore_sync.SyncStream(c_sock2)
+                    ss = httpcore_sync_mod.SyncStream(c_sock2)
                     with self.assertRaises(
-                        (OSError, httpcore.NetworkError, httpcore.TimeoutException)
+                        (
+                            OSError,
+                            httpcore_mod.NetworkError,
+                            httpcore_mod.TimeoutException,
+                        )
                     ):
                         ss.start_tls(
                             ssl_context=ssl.create_default_context(),
@@ -1215,7 +1476,7 @@ class RealHttpCancellationTest(unittest.TestCase):
                         ) -> socket.socket:
                             return sock
 
-                    ss_ok = httpcore_sync.SyncStream(s_tls1)
+                    ss_ok = httpcore_sync_mod.SyncStream(s_tls1)
                     self.assertIsNotNone(
                         ss_ok.start_tls(
                             ssl_context=_PassThroughSSL(),  # type: ignore[arg-type]
@@ -1225,7 +1486,7 @@ class RealHttpCancellationTest(unittest.TestCase):
                     unscoped_tls: list[bool] = []
 
                     def _unscoped_start_tls() -> None:
-                        out_stream = httpcore_sync.SyncStream(s_tls2).start_tls(
+                        out_stream = httpcore_sync_mod.SyncStream(s_tls2).start_tls(
                             ssl_context=_PassThroughSSL(),  # type: ignore[arg-type]
                             server_hostname="localhost",
                         )
@@ -1608,6 +1869,54 @@ class RealHttpCancellationTest(unittest.TestCase):
                 with contextlib.suppress(OSError):
                     c.close()
             listener.close()
+
+    def test_socket_stub_httpx_httpcore_parity_without_optional_packages(self) -> None:
+        # Always verify the socket-backed httpx/httpcore stubs locally too so CI
+        # environments without httpx/httpcore installed exercise identical hooks.
+        srv, base_url, _arrived, release = _start_stalled_http_server(
+            initial_chunk=b"z" * 1024,
+            total_len=500_000,
+            content_range="bytes 1000-500999/501000",
+        )
+        cancel_ev = threading.Event()
+        got_progress = threading.Event()
+        progress: list[tuple[str, int, int | None]] = []
+
+        def _on_prog(lbl: str, d: int, t: int | None) -> None:
+            progress.append((lbl, d, t))
+            got_progress.set()
+
+        def _cancel_after_first_chunk() -> None:
+            if got_progress.wait(timeout=3.0):
+                cancel_ev.set()
+
+        t_c = threading.Thread(target=_cancel_after_first_chunk, daemon=True)
+        t_c.start()
+        try:
+            with (
+                _http_client_modules(force_stub=True) as (
+                    fake_httpx,
+                    _fake_httpcore,
+                    _fake_sync,
+                ),
+                download_cancel.cancellable_third_party_downloads(
+                    cancel_ev,
+                    on_progress=_on_prog,
+                ),
+                self.assertRaises(download_cancel.DownloadCancelledError),
+                fake_httpx.Client(timeout=5.0) as client,
+                client.stream("GET", f"{base_url}/m-a-p/MERT-v1-330M/model.bin") as r,
+            ):
+                for _chunk in r.iter_bytes(chunk_size=65536):
+                    pass
+            self.assertTrue(
+                any(lbl == "MERT" and t == 501_000 for lbl, _, t in progress)
+            )
+        finally:
+            release.set()
+            t_c.join(timeout=2.0)
+            srv.shutdown()
+            srv.server_close()
 
 
 if __name__ == "__main__":
