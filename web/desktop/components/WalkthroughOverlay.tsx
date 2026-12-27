@@ -9,7 +9,10 @@ export interface WalkthroughStepDef {
   target: WalkthroughTargetId;
   title: string;
   hint: string;
+  emptyTrackHint?: string;
+  readyTitle?: string;
   readyHint?: string;
+  loadedStageHint?: string;
 }
 
 export const WALKTHROUGH_STEPS: ReadonlyArray<WalkthroughStepDef> = [
@@ -30,16 +33,42 @@ export const WALKTHROUGH_STEPS: ReadonlyArray<WalkthroughStepDef> = [
     target: "generate",
     title: "Generate your chart",
     hint: "Press Generate (or Ctrl+Enter). Output folder is optional so you can preview before saving.",
+    emptyTrackHint:
+      "Once a song is loaded, press Generate (or Ctrl+Enter). Output folder is optional so you can preview before saving.",
   },
   {
     id: 3,
     target: "stage",
-    title: "Play, sync & save",
-    hint: "Preview or Play Along right here, nudge Sync if arrows feel early or late, then Save a song folder or export a .ZIP.",
+    title: "Your chart appears here",
+    hint: "After you drop a song here and press Generate, this area switches to the live chart player to Watch, Play Along, tweak Sync, and Save or export a .ZIP.",
+    loadedStageHint:
+      "Once generation finishes, this area switches to the live chart player to Watch, Play Along, tweak Sync, and Save or export a .ZIP.",
+    readyTitle: "Play, sync & save",
     readyHint:
-      "Nudge Sync -5 / +5 if arrows feel early or late, edit cover info, then Save a playable song folder or export a .ZIP.",
+      "Preview or Play Along right here, nudge Sync -5 / +5 if arrows feel early or late, edit cover info, then Save a playable song folder or export a .ZIP.",
   },
 ];
+
+export function resolveWalkthroughStepCopy(
+  step: WalkthroughStepDef,
+  state: { hasTrack: boolean; hasChart: boolean },
+): { title: string; hint: string } {
+  if (step.target === "generate" && !state.hasTrack && step.emptyTrackHint) {
+    return { title: step.title, hint: step.emptyTrackHint };
+  }
+  if (step.target === "stage") {
+    if (state.hasChart) {
+      return {
+        title: step.readyTitle ?? step.title,
+        hint: step.readyHint ?? step.hint,
+      };
+    }
+    if (state.hasTrack && step.loadedStageHint) {
+      return { title: step.title, hint: step.loadedStageHint };
+    }
+  }
+  return { title: step.title, hint: step.hint };
+}
 
 export interface SpotlightRect {
   top: number;
@@ -316,7 +345,7 @@ export function WalkthroughOverlay({
           : prev,
       );
     }
-  }, [open, safeStep, hasChart, viewport]);
+  }, [open, safeStep, hasTrack, hasChart, viewport]);
 
   // Keyboard shortcuts (capture phase): Esc closes, Left/Right arrows navigate steps
   // without leaking into Play Along lane listeners behind the spotlight.
@@ -360,10 +389,7 @@ export function WalkthroughOverlay({
   if (!open) return null;
 
   const placement = computePopoverPlacement(spot, viewport, popoverSize);
-  const hintText =
-    active.target === "stage" && hasChart && active.readyHint
-      ? active.readyHint
-      : active.hint;
+  const copy = resolveWalkthroughStepCopy(active, { hasTrack, hasChart });
 
   const arrowStyle = (): React.CSSProperties | null => {
     if (placement.side === "right") {
@@ -473,11 +499,15 @@ export function WalkthroughOverlay({
               {WALKTHROUGH_STEPS.map((item) => {
                 const done = item.id < safeStep || (item.id === 0 && hasTrack);
                 const current = item.id === safeStep;
+                const itemCopy = resolveWalkthroughStepCopy(item, {
+                  hasTrack,
+                  hasChart,
+                });
                 return (
                   <button
                     key={item.id}
                     type="button"
-                    aria-label={`Step ${item.id + 1}: ${item.title}`}
+                    aria-label={`Step ${item.id + 1}: ${itemCopy.title}`}
                     aria-current={current ? "step" : undefined}
                     onClick={() => onStepChange(item.id)}
                     className={
@@ -503,8 +533,8 @@ export function WalkthroughOverlay({
         </div>
 
         <div className="space-y-1">
-          <div className="text-sm font-semibold text-[#F8FAFC]">{active.title}</div>
-          <div className="text-xs leading-relaxed text-[#CBD5E1]">{hintText}</div>
+          <div className="text-sm font-semibold text-[#F8FAFC]">{copy.title}</div>
+          <div className="text-xs leading-relaxed text-[#CBD5E1]">{copy.hint}</div>
         </div>
 
         <div className="flex items-center justify-between gap-2 pt-0.5">

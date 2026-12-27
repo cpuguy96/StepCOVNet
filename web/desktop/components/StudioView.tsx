@@ -779,7 +779,7 @@ export function StudioView({
         )}
 
         {stageState === "ready" && activeChart && (
-          <div className="max-w-4xl mx-auto space-y-3">
+          <div data-walkthrough-target="stage" className="max-w-4xl mx-auto space-y-3">
             <div className="sc-instrument rounded-2xl p-3 sm:p-4">
               <ChartPreviewer
                 title={activeChart.title}
@@ -811,7 +811,7 @@ export function StudioView({
                 difficulty={selectedDifficultySummary}
                 playabilityErrors={activeChart.playability_errors ?? 0}
               />
-              <div data-walkthrough-target="stage" className="min-w-0 flex flex-col">
+              <div className="min-w-0 flex flex-col">
                 <QuickPolish
                   chart={activeChart}
                   busy={polishBusy}

@@ -10,6 +10,7 @@ import os
 import pathlib
 import re
 import time
+import tomllib
 import typing
 import urllib.parse
 import urllib.request
@@ -178,13 +179,24 @@ def prune_superseded_release_checkpoints(
 def get_installed_version(app_root: str | pathlib.Path | None = None) -> str:
     """Return the installed StepCOVNet version string."""
     if app_root is not None:
-        manifest = (
-            pathlib.Path(app_root) / desktop_launch.BUNDLE_MANIFEST_REL.as_posix()
-        )
+        root = pathlib.Path(app_root)
+        manifest = root / desktop_launch.BUNDLE_MANIFEST_REL.as_posix()
         if manifest.is_file():
             try:
                 data = json.loads(manifest.read_text(encoding="utf-8"))
                 ver = str(data.get("version") or "").strip()
+                if ver:
+                    return ver
+            except (OSError, ValueError):
+                pass
+        pyproject = root / "pyproject.toml"
+        if pyproject.is_file():
+            try:
+                with pyproject.open("rb") as fh:
+                    parsed = tomllib.load(fh)
+                project = parsed.get("project")
+                raw_ver = project.get("version") if isinstance(project, dict) else None
+                ver = raw_ver.strip() if isinstance(raw_ver, str) else ""
                 if ver:
                     return ver
             except (OSError, ValueError):

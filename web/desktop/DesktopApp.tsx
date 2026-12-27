@@ -679,6 +679,24 @@ export default function DesktopApp() {
             <span className="text-sm font-semibold tracking-tight text-[#F8FAFC]">
               StepCOVNet
             </span>
+            {updateInfo?.current_version && (
+              <button
+                type="button"
+                disabled={checkingUpdate}
+                aria-busy={checkingUpdate}
+                onClick={() => void handleCheckUpdate()}
+                title={
+                  checkingUpdate
+                    ? "Checking for updates…"
+                    : updateInfo.update_available
+                      ? `StepCOVNet v${updateInfo.current_version} (v${updateInfo.latest_version} available). Click to re-check.`
+                      : `StepCOVNet v${updateInfo.current_version}. Click to check for updates.`
+                }
+                className={`px-1.5 py-0.5 rounded-md text-[11px] sc-mono text-[#94A3B8] hover:text-[#F8FAFC] hover:bg-white/[0.06] tabular-nums cursor-pointer disabled:opacity-60 disabled:cursor-wait transition ${checkingUpdate ? "animate-pulse" : ""}`}
+              >
+                {`v${updateInfo.current_version}`}
+              </button>
+            )}
           </div>
 
           <nav
@@ -881,10 +899,6 @@ export default function DesktopApp() {
           download={download}
           acceleration={acceleration}
           busy={modelsBusy}
-          updateInfo={updateInfo}
-          checkingUpdate={checkingUpdate}
-          onCheckUpdate={() => void handleCheckUpdate()}
-          onOpenUpdate={(info) => void handleOpenUpdate(info)}
           onUnload={async () => {
             setModelsBusy(true);
             try {

@@ -296,7 +296,48 @@ describe("Walkthrough spotlight tour and Studio clarity", () => {
     expect(step0Html).toContain('aria-label="Close walkthrough"');
     expect(step0Html).not.toContain(">Back<");
 
-    // Step 3 adapts copy when chart is ready and renders Back + Done.
+    // Step 2 adapts copy when no song is loaded yet.
+    const step2EmptyHtml = renderToStaticMarkup(
+      createElement(WalkthroughOverlay, {
+        open: true,
+        step: 2,
+        hasTrack: false,
+        hasChart: false,
+        onStepChange: () => {},
+        onComplete: () => {},
+      }),
+    );
+    expect(step2EmptyHtml).toContain("Once a song is loaded, press Generate");
+
+    // Step 3 adapts title + copy to honestly explain the empty Drop audio stage
+    // before generation, and switches to Play, sync & save once a chart is ready.
+    const step3EmptyHtml = renderToStaticMarkup(
+      createElement(WalkthroughOverlay, {
+        open: true,
+        step: 3,
+        hasTrack: false,
+        hasChart: false,
+        onStepChange: () => {},
+        onComplete: () => {},
+      }),
+    );
+    expect(step3EmptyHtml).toContain("Your chart appears here");
+    expect(step3EmptyHtml).toContain("After you drop a song here and press Generate");
+    expect(step3EmptyHtml).not.toContain("Play, sync &amp; save");
+
+    const step3LoadedHtml = renderToStaticMarkup(
+      createElement(WalkthroughOverlay, {
+        open: true,
+        step: 3,
+        hasTrack: true,
+        hasChart: false,
+        onStepChange: () => {},
+        onComplete: () => {},
+      }),
+    );
+    expect(step3LoadedHtml).toContain("Your chart appears here");
+    expect(step3LoadedHtml).toContain("Once generation finishes");
+
     const step3Html = renderToStaticMarkup(
       createElement(WalkthroughOverlay, {
         open: true,
@@ -309,7 +350,7 @@ describe("Walkthrough spotlight tour and Studio clarity", () => {
     );
     expect(step3Html).toContain("Play, sync &amp; save");
     expect(step3Html).toContain("4 / 4");
-    expect(step3Html).toContain("Nudge Sync -5 / +5");
+    expect(step3Html).toContain("nudge Sync -5 / +5");
     expect(step3Html).toContain(">Back<");
     expect(step3Html).toContain(">Done<");
   });
@@ -356,7 +397,7 @@ describe("Walkthrough spotlight tour and Studio clarity", () => {
     expect(html).toContain("Export a shareable .zip archive");
   });
 
-  it("clarifies Fast vs Best quality presets and Weights vs Cache storage in StudioView and ModelsView", () => {
+  it("clarifies Fast vs Best quality presets and Models vs Cache storage in StudioView and ModelsView", () => {
     const modelsFixture = {
       hardware: {
         device_type: "cpu",
@@ -496,13 +537,65 @@ describe("Walkthrough spotlight tour and Studio clarity", () => {
     );
     expect(modelsHtml).toContain("preserved when clearing cache");
     expect(modelsHtml).toContain("installer wheel cache");
-    expect(modelsHtml).toContain("Shared with Best");
+    expect(modelsHtml).toContain("Included with Studio Best");
+    expect(modelsHtml).not.toMatch(/<button[^>]*disabled[^>]*>Included with Studio Best</);
     expect(modelsHtml).toContain(">Remove<");
     expect(modelsHtml).toContain(">Remove Models<");
     expect(modelsHtml).toContain('aria-label="Clear custom onset model"');
     expect(modelsHtml).toContain('aria-label="Clear custom arrow model"');
 
-    // While a download is running, Remove Models is disabled; update strip renders when present.
+    // External/read-only weights (removable_bytes=0, shared_only=false) must never
+    // render a dead disabled Remove or Remove Models button.
+    const modelsExternalHtml = renderToStaticMarkup(
+      createElement(ModelsView, {
+        models: {
+          ...modelsFixture,
+          disk: { app_root: "/tmp/app", models_bytes: 0, cache_bytes: 0 },
+          presets: [
+            {
+              ...modelsFixture.presets[0],
+              ready: true,
+              removable_bytes: 0,
+              shared_only: false,
+            },
+            {
+              ...modelsFixture.presets[1],
+              ready: true,
+              removable_bytes: 0,
+              shared_only: false,
+            },
+          ],
+        },
+        settings: DEFAULT_SETTINGS,
+        download: null,
+        acceleration: null,
+        busy: false,
+        onUnload: () => {},
+        onToggleForceCpu: () => {},
+        onEnableGpu: () => {},
+        onImportFolder: () => {},
+        onDownloadPreset: () => {},
+        onRemovePreset: () => {},
+        onPickCustomOnset: () => {},
+        onClearCustomOnset: () => {},
+        onPickCustomArrow: () => {},
+        onClearCustomArrow: () => {},
+        onClearCache: () => {},
+      }),
+    );
+    expect(modelsExternalHtml).toContain("Stored outside app folder");
+    expect(modelsExternalHtml).toContain("Outside app folder");
+    expect(modelsExternalHtml).toContain(
+      "Models are stored outside this app folder",
+    );
+    expect(modelsExternalHtml).not.toContain("External weights");
+    expect(modelsExternalHtml).not.toContain(">Weights<");
+    expect(modelsExternalHtml).not.toContain(">Remove<");
+    expect(modelsExternalHtml).not.toContain(">Remove Models<");
+    expect(modelsExternalHtml).not.toContain(">Clear Cache<");
+
+    // While a download is running, Remove Models is disabled; ModelsView stays focused
+    // on hardware/presets/storage without an app-update card tacked onto the bottom.
     const modelsDownloadingHtml = renderToStaticMarkup(
       createElement(ModelsView, {
         models: modelsFixture,
@@ -520,21 +613,6 @@ describe("Walkthrough spotlight tour and Studio clarity", () => {
         },
         acceleration: null,
         busy: false,
-        updateInfo: {
-          checked: true,
-          current_version: "2.1.1",
-          latest_version: "2.1.2",
-          update_available: true,
-          release_url: "https://stepcov.net/download",
-          download_url: "https://stepcov.net/download",
-          channel: "direct",
-          release_notes: "",
-          checked_at: 1,
-          cached: false,
-        },
-        checkingUpdate: false,
-        onCheckUpdate: () => {},
-        onOpenUpdate: () => {},
         onUnload: () => {},
         onToggleForceCpu: () => {},
         onEnableGpu: () => {},
@@ -549,10 +627,7 @@ describe("Walkthrough spotlight tour and Studio clarity", () => {
       }),
     );
     expect(modelsDownloadingHtml).toMatch(/disabled=""[^>]*>Remove Models</);
-    expect(modelsDownloadingHtml).toContain("StepCOVNet v2.1.1");
-    expect(modelsDownloadingHtml).toContain("v2.1.2 available");
-    expect(modelsDownloadingHtml).toContain(">Get Update<");
-    expect(modelsDownloadingHtml).toContain(">Check for Updates<");
+    expect(modelsDownloadingHtml).not.toContain("Check for Updates");
   });
 
   it("renders live Studio generation status always visible above progress bar", () => {

@@ -362,6 +362,46 @@ class AppUpdateCheckTest(unittest.TestCase):
                 self.assertEqual(
                     desktop_updates.get_installed_version(bad_root), "2.9.9"
                 )
+                # Source checkout pyproject.toml takes precedence over stale venv metadata
+                # while blank, non-string, non-table, or corrupt pyproject.toml falls back cleanly.
+                (bad_root / "pyproject.toml").write_text(
+                    '[project]\nversion = "2.1.1"\n', encoding="utf-8"
+                )
+                self.assertEqual(
+                    desktop_updates.get_installed_version(bad_root), "2.1.1"
+                )
+                # Explicit bundle_manifest.json always takes precedence over pyproject.toml.
+                (bad_root / "app" / "bundle_manifest.json").write_text(
+                    '{"version":"3.4.5"}', encoding="utf-8"
+                )
+                self.assertEqual(
+                    desktop_updates.get_installed_version(bad_root), "3.4.5"
+                )
+                (bad_root / "app" / "bundle_manifest.json").unlink()
+                (bad_root / "pyproject.toml").write_text(
+                    '[project]\nversion = ""\n', encoding="utf-8"
+                )
+                self.assertEqual(
+                    desktop_updates.get_installed_version(bad_root), "2.9.9"
+                )
+                (bad_root / "pyproject.toml").write_text(
+                    "[project]\nversion = 123\n", encoding="utf-8"
+                )
+                self.assertEqual(
+                    desktop_updates.get_installed_version(bad_root), "2.9.9"
+                )
+                (bad_root / "pyproject.toml").write_text(
+                    "project = 123\n", encoding="utf-8"
+                )
+                self.assertEqual(
+                    desktop_updates.get_installed_version(bad_root), "2.9.9"
+                )
+                (bad_root / "pyproject.toml").write_text(
+                    "not valid toml ====\n", encoding="utf-8"
+                )
+                self.assertEqual(
+                    desktop_updates.get_installed_version(bad_root), "2.9.9"
+                )
             with mock.patch.object(
                 desktop_updates.importlib.metadata,
                 "version",
