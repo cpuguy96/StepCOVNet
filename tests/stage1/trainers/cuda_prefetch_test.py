@@ -273,19 +273,11 @@ class CudaPrefetchTest(unittest.TestCase):
                 next(pf_err)
             pf_err.close()
 
-            # _put_item full-queue retry & close drain + slot_event sync (185-191, 271-272, 304-315).
+            # _put_item full-queue retry & stop-exit (185-191, 267-268) + close drain & slot_event sync (298-315).
             import threading
 
-            sent_ev = threading.Event()
-
             def _many():
-                yield (
-                    {"audio": torch.zeros((1, 2, 4))},
-                    torch.zeros((1, 2, 48)),
-                    torch.ones((1, 2)),
-                )
-                sent_ev.set()
-                for _ in range(5):
+                for _ in range(6):
                     yield (
                         {"audio": torch.zeros((1, 2, 4))},
                         torch.zeros((1, 2, 48)),
@@ -293,26 +285,54 @@ class CudaPrefetchTest(unittest.TestCase):
                     )
 
             orig_put = queue.Queue.put
-            seen_full: set[int] = set()
+            orig_join = threading.Thread.join
+            put_calls = 0
+            blocked_ev = threading.Event()
+            release_ev = threading.Event()
 
-            def _full_once_put(
+            def _full_then_stop_put(
                 self_q: queue.Queue[object], item: object, *a: object, **kw: object
             ) -> None:
-                if id(self_q) not in seen_full:
-                    seen_full.add(id(self_q))
-                    raise queue.Full
-                orig_put(self_q, item, *a, **kw)  # type: ignore[arg-type]
+                nonlocal put_calls
+                put_calls += 1
+                if put_calls == 1:
+                    orig_put(self_q, item, *a, **kw)  # type: ignore[arg-type]
+                    return
+                blocked_ev.set()
+                release_ev.wait(timeout=5.0)
+                raise queue.Full
 
-            with mock.patch.object(
-                queue.Queue, "put", side_effect=_full_once_put, autospec=True
+            def _release_on_join(
+                self_t: threading.Thread, *a: object, **kw: object
+            ) -> None:
+                release_ev.set()
+                orig_join(self_t, *a, **kw)  # type: ignore[arg-type]
+
+            with (
+                mock.patch.object(
+                    queue.Queue, "put", side_effect=_full_then_stop_put, autospec=True
+                ),
+                mock.patch.object(
+                    threading.Thread,
+                    "join",
+                    side_effect=_release_on_join,
+                    autospec=True,
+                ),
             ):
                 pf_close = cuda_prefetch.CudaAsyncBatchPrefetcher(
                     _many(),
                     torch.device("cuda", 0),
                     max_slab_bytes=0,
                 )
-                self.assertTrue(sent_ev.wait(timeout=1.0))
-                pf_close.close()
+                try:
+                    self.assertTrue(blocked_ev.wait(timeout=5.0))
+                    # Hold the producer blocked across close()'s is_alive() check so
+                    # close() deterministically enters join(), which releases the put
+                    # after _stop_event is set -> _put_item retries queue.Full -> False.
+                    pf_close.close()
+                finally:
+                    release_ev.set()
+                    pf_close.close()
 
             # Close deterministically right after item 1 is enqueued so _producer exits at loop guard (252->exit).
             pf_holder: list[cuda_prefetch.CudaAsyncBatchPrefetcher] = []
