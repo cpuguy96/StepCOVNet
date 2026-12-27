@@ -200,6 +200,8 @@ def pytest_collection_modifyitems(
 # os.execvp) when run outside wsl_gpu_env.sh. Tests only cover CPU code paths.
 os.environ.setdefault("STEPCOVNET_NO_WSL", "1")
 os.environ.setdefault("STEPCOVNET_WSL_GPU_ENV", "1")
+# Keep desktop/CLI tests offline from GitHub preset auto-sync unless explicitly enabled.
+os.environ.setdefault("STEPCOVNET_AUTO_UPDATE_PRESETS", "0")
 
 # Isolate disk caches (mert_beats_cache, selection_aux_cache, beat_hmm_cache)
 # into a per-process temp dir so pytest never pollutes ~/.cache/stepcovnet/,

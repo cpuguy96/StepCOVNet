@@ -342,8 +342,9 @@ class DdclDatasetsSplitCacheTest(unittest.TestCase):
             orig_replace = pathlib.Path.replace
 
             def _spy_replace(self_path: pathlib.Path, target: pathlib.Path):
-                with replace_lock:
-                    replace_sources.append(str(self_path))
+                if target.parent == beat_cache_dir:
+                    with replace_lock:
+                        replace_sources.append(str(self_path))
                 return orig_replace(self_path, target)
 
             results: list[np.ndarray] = []
@@ -384,11 +385,13 @@ class DdclDatasetsSplitCacheTest(unittest.TestCase):
             self.assertEqual(len(results), 4)
             for res in results[1:]:
                 np.testing.assert_array_equal(res, results[0])
+            self.assertGreaterEqual(len(replace_sources), 1)
             self.assertTrue(
                 all(
                     f".{os.getpid()}." in src and ".tmp.npy" in src
                     for src in replace_sources
-                )
+                ),
+                msg=f"Unexpected beat-cache replace sources: {replace_sources!r}",
             )
             self.assertEqual(list(beat_cache_dir.glob(".*.tmp.npy")), [])
 

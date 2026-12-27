@@ -453,7 +453,10 @@ def test_preset_sync_validation_and_error_guards() -> None:
         preset_sync.resolve_weights_base_url(manifest_url="https://example.com/weights")
         == "https://example.com/weights"
     )
-    with tempfile.TemporaryDirectory() as tmp:
+    with (
+        mock.patch.dict(os.environ, {}, clear=True),
+        tempfile.TemporaryDirectory() as tmp,
+    ):
         tmp_p = pathlib.Path(tmp)
         missing_mirror = tmp_p / "no_mirror"
         res = preset_sync.sync_remote_presets(

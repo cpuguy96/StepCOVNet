@@ -18,7 +18,7 @@ from stepcovnet.desktop import api as desktop_api
 from stepcovnet.desktop import launch as desktop_launch
 from stepcovnet.desktop import sm as desktop_sm
 from stepcovnet.desktop import state as desktop_state
-from stepcovnet.generator import presets
+from stepcovnet.generator import preset_sync, presets
 
 DWMWA_USE_IMMERSIVE_DARK_MODE = 20
 DWMWA_CAPTION_COLOR = 35
@@ -521,12 +521,13 @@ def launch_desktop_studio(
     state = desktop_state.DesktopState(app_root=app_root)
     server = desktop_api.DesktopApiServer(state=state, ui_dist_dir=ui_dist_dir)
     server.start()
-    threading.Thread(
-        target=desktop_launch.refresh_remote_presets,
-        args=(state.app_root,),
-        daemon=True,
-        name="stepcovnet-preset-refresh",
-    ).start()
+    if preset_sync.is_auto_update_presets_enabled():
+        threading.Thread(
+            target=desktop_launch.refresh_remote_presets,
+            args=(state.app_root,),
+            daemon=True,
+            name="stepcovnet-preset-refresh",
+        ).start()
     window_ref: list[typing.Any] = []
     icon_handles: list[int] = []
 

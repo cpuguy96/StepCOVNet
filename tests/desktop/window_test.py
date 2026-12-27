@@ -934,6 +934,55 @@ class LaunchDesktopStudioTest(unittest.TestCase):
                     desktop_window._detect_primary_screen_size(_RaisingScreens())
                 )
 
+    def test_launch_preset_refresh_thread_respects_auto_update_env(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_p = pathlib.Path(tmp)
+            dist = tmp_p / "dist"
+            dist.mkdir()
+            (dist / "index.html").write_text("<html></html>", encoding="utf-8")
+            fake_wv = mock.Mock(spec=["create_window", "start"])
+            fake_wv.create_window.return_value = _FakeWindow()
+            with (
+                _patched_webview_module(fake_wv),
+                mock.patch.dict(
+                    os.environ, {"STEPCOVNET_AUTO_UPDATE_PRESETS": "0"}, clear=False
+                ),
+                mock.patch.object(
+                    desktop_window.desktop_launch,
+                    "refresh_remote_presets",
+                    autospec=True,
+                ) as m_refresh,
+            ):
+                rc = desktop_window.launch_desktop_studio(
+                    app_root=tmp_p, ui_dist_dir=dist
+                )
+            self.assertEqual(rc, 0)
+            m_refresh.assert_not_called()
+
+            called = desktop_window.threading.Event()
+
+            def _record_refresh(_app_root: pathlib.Path) -> None:
+                called.set()
+
+            with (
+                _patched_webview_module(fake_wv),
+                mock.patch.dict(
+                    os.environ, {"STEPCOVNET_AUTO_UPDATE_PRESETS": "1"}, clear=False
+                ),
+                mock.patch.object(
+                    desktop_window.desktop_launch,
+                    "refresh_remote_presets",
+                    side_effect=_record_refresh,
+                    autospec=True,
+                ) as m_refresh_on,
+            ):
+                rc_on = desktop_window.launch_desktop_studio(
+                    app_root=tmp_p, ui_dist_dir=dist
+                )
+            self.assertEqual(rc_on, 0)
+            self.assertTrue(called.wait(timeout=5.0))
+            m_refresh_on.assert_called_once()
+
 
 if __name__ == "__main__":
     unittest.main()
