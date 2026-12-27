@@ -340,9 +340,9 @@ describe("GameEngine", () => {
     expect(summarizeGame(cleanState).fullCombo).toBe(true);
     expect(cleanState.counts.miss).toBe(0);
 
-    // One trailing tap immediately after finishing a roll is forgiven (both during the
-    // 60ms early-completion window [endSec-0.06, endSec) and <= 200ms after endSec),
-    // but a second spam tap inside the grace window MUST trigger a miss.
+    // Multiple trailing drum taps across the 60ms early-completion tail and 300ms
+    // post-roll reaction window are forgiven on the roll lane, while taps after
+    // the 300ms window or on a wrong lane still break combo.
     const rollEarlyGrace = createGameState([
       makeHold(1.0, 1.8, 0, "roll"),
       makeTap(3.0, 1),
@@ -353,12 +353,17 @@ describe("GameEngine", () => {
     releaseLane(rollEarlyGrace, 0);
     advanceGameTime(rollEarlyGrace, 1.76, 1760);
     expect(rollEarlyGrace.okCount).toBe(1);
-    // Tap at 1.77s (inside [1.74, 1.80) right after early completion) must be forgiven.
+    // Natural fast drumming across the visual tail (1.77s, 1.86s, 1.98s) must NOT miss.
     expect(pressLane(rollEarlyGrace, 0, 1.77, 1770)).toBeNull();
+    releaseLane(rollEarlyGrace, 0);
+    expect(pressLane(rollEarlyGrace, 0, 1.86, 1860)).toBeNull();
+    releaseLane(rollEarlyGrace, 0);
+    expect(pressLane(rollEarlyGrace, 0, 1.98, 1980)).toBeNull();
+    releaseLane(rollEarlyGrace, 0);
     expect(rollEarlyGrace.counts.miss).toBe(0);
     expect(rollEarlyGrace.combo).toBe(1);
-    // Second tap at 1.85s after grace was consumed must miss.
-    expect(pressLane(rollEarlyGrace, 0, 1.85, 1850)).toBe("miss");
+    // Wrong-lane press right after the roll still misses immediately.
+    expect(pressLane(rollEarlyGrace, 2, 2.02, 2020)).toBe("miss");
     expect(rollEarlyGrace.counts.miss).toBe(1);
 
     const rollState = createGameState([
@@ -372,12 +377,24 @@ describe("GameEngine", () => {
     advanceGameTime(rollState, 1.76, 1760);
     expect(rollState.okCount).toBe(1);
     expect(pressLane(rollState, 0, 1.85, 1850)).toBeNull();
+    expect(pressLane(rollState, 0, 1.95, 1950)).toBeNull();
     expect(rollState.counts.miss).toBe(0);
     expect(rollState.combo).toBe(1);
-    // Second spam press within 200ms after roll end breaks combo.
-    expect(pressLane(rollState, 0, 1.9, 1900)).toBe("miss");
+    // Spam press after the 300ms post-roll window (> 2.10s) breaks combo.
+    expect(pressLane(rollState, 0, 2.15, 2150)).toBe("miss");
     expect(rollState.counts.miss).toBe(1);
     expect(rollState.combo).toBe(0);
+
+    // Ultra-short roll (<=50ms) also forgives immediate trailing drum taps on its lane.
+    const shortRollState = createGameState([
+      makeHold(1.0, 1.04, 1, "roll"),
+      makeTap(2.5, 0),
+    ]);
+    expect(pressLane(shortRollState, 1, 1.0, 1000)).toBe("marvelous");
+    releaseLane(shortRollState, 1);
+    expect(pressLane(shortRollState, 1, 1.12, 1120)).toBeNull();
+    expect(shortRollState.counts.miss).toBe(0);
+    expect(shortRollState.combo).toBe(1);
 
     // Pre-song warmup (>350ms before first note) is forgiven; wrong-lane press <=350ms before first note misses.
     const warmupState = createGameState([makeTap(1.0, 2)]);

@@ -43,7 +43,7 @@ export const JUDGMENT_META: Record<
 const HOLD_RELEASE_GRACE_SEC = 0.25;
 const ROLL_TIMEOUT_SEC = 0.45;
 const HOLD_COMPLETE_TOLERANCE_SEC = 0.06;
-const ROLL_POST_GRACE_SEC = 0.2;
+const ROLL_POST_GRACE_SEC = 0.3;
 const GHOST_TAP_ACTIVE_WINDOW_SEC = 0.35;
 
 export interface NotePlayEntry {
@@ -120,7 +120,7 @@ export interface GameState {
     NotePlayEntry | null,
     NotePlayEntry | null,
   ];
-  /** Song time when each lane last completed a roll (forgives 1 trailing tap). */
+  /** Song time when each lane last completed a roll (forgives trailing drum taps during tail/reaction window). */
   lastRollEndSec: [number, number, number, number];
   /** Latest note/tail timestamp across all non-skipped entries. */
   maxChartEndSec: number;
@@ -502,7 +502,10 @@ export function pressLane(
       sinceRoll >= -HOLD_COMPLETE_TOLERANCE_SEC &&
       sinceRoll <= ROLL_POST_GRACE_SEC
     ) {
-      state.lastRollEndSec[col] = -Infinity;
+      // Players rapidly drumming a roll naturally land 2-3 trailing taps across
+      // the 60ms early-completion tail and ~300ms human stop-reaction window;
+      // forgive same-lane trailing taps until the window expires or a new note
+      // on this lane is judged.
       return null;
     }
 
@@ -601,6 +604,9 @@ export function pressLane(
     } else {
       // Ultra-short hold/roll completes visually with the head hit
       target.holdStatus = "ok";
+      if (target.note.kind === "roll") {
+        state.lastRollEndSec[col] = target.note.endTimeSec ?? target.note.timeSec;
+      }
     }
   }
 
