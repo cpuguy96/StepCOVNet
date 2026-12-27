@@ -96,18 +96,37 @@ export async function checkPollIpRate(
   return { allowed: true, retryAfterSec: 0 };
 }
 
+export interface TurnstileVerifyOptions {
+  expectedAction?: string;
+  expectedHostnames?: ReadonlySet<string>;
+}
+
 export async function verifyTurnstileToken(
   secret: string | undefined,
   token: string,
   clientIp: string,
   fetchImpl: typeof fetch = fetch,
+  options?: TurnstileVerifyOptions,
 ): Promise<boolean> {
-  if (!secret) return false;
-  if (!token.trim()) return false;
+  const trimmedSecret = secret?.trim() || "";
+  if (!trimmedSecret) return false;
+  const trimmedToken = token.trim();
+  if (!trimmedToken || trimmedToken.length > 2048) return false;
+  const normalizedHostnames =
+    options?.expectedHostnames !== undefined
+      ? new Set(
+          Array.from(options.expectedHostnames)
+            .map((h) => h.trim().toLowerCase())
+            .filter(Boolean),
+        )
+      : undefined;
+  if (normalizedHostnames !== undefined && normalizedHostnames.size === 0) {
+    return false;
+  }
 
   const form = new URLSearchParams();
-  form.set("secret", secret);
-  form.set("response", token);
+  form.set("secret", trimmedSecret);
+  form.set("response", trimmedToken);
   if (clientIp) form.set("remoteip", clientIp);
 
   try {
@@ -121,8 +140,22 @@ export async function verifyTurnstileToken(
       },
     );
     if (!res.ok) return false;
-    const data = (await res.json()) as { success?: boolean };
-    return data.success === true;
+    const data = (await res.json()) as {
+      success?: boolean;
+      action?: string;
+      hostname?: string;
+    };
+    if (data.success !== true) return false;
+    if (options?.expectedAction && data.action !== options.expectedAction) {
+      return false;
+    }
+    if (normalizedHostnames) {
+      const actualHost = (data.hostname ?? "").trim().toLowerCase();
+      if (!actualHost || !normalizedHostnames.has(actualHost)) {
+        return false;
+      }
+    }
+    return true;
   } catch {
     return false;
   }

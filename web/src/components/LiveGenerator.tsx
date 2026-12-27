@@ -40,10 +40,15 @@ declare global {
         container: HTMLElement,
         options: {
           sitekey: string;
-          size?: "invisible" | "compact" | "normal";
+          action?: string;
+          theme?: "light" | "dark" | "auto";
+          appearance?: "always" | "execute" | "interaction-only";
+          execution?: "render" | "execute";
+          size?: "normal" | "flexible" | "compact";
           callback?: (token: string) => void;
           "error-callback"?: () => void;
           "expired-callback"?: () => void;
+          "timeout-callback"?: () => void;
         },
       ) => string;
       execute: (widgetId: string) => void;
@@ -198,30 +203,91 @@ export default function LiveGenerator({
     );
   }
 
-  const obtainTurnstileToken = async (): Promise<string> => {
-    if (!TURNSTILE_SITE_KEY || !turnstileRef.current) return "";
+  const obtainTurnstileToken = async (signal: AbortSignal): Promise<string> => {
+    if (!TURNSTILE_SITE_KEY) {
+      throw new Error("Bot verification is not configured on this build.");
+    }
+    if (!turnstileRef.current) {
+      throw new Error("Bot verification failed to initialize. Please retry.");
+    }
     await loadTurnstileScript();
-    if (!window.turnstile || !turnstileRef.current) return "";
+    if (signal.aborted) return "";
+    if (!window.turnstile || !turnstileRef.current) {
+      throw new Error("Bot verification failed to load. Please retry.");
+    }
 
     return new Promise((resolve, reject) => {
       const container = turnstileRef.current!;
-      const widgetId = window.turnstile!.render(container, {
-        sitekey: TURNSTILE_SITE_KEY,
-        size: "invisible",
-        callback: (token: string) => {
-          window.turnstile?.remove(widgetId);
-          resolve(token);
-        },
-        "error-callback": () => {
-          window.turnstile?.remove(widgetId);
-          reject(new Error("Bot verification failed. Please retry."));
-        },
-        "expired-callback": () => {
-          window.turnstile?.remove(widgetId);
-          reject(new Error("Verification expired. Please try again."));
-        },
-      });
-      window.turnstile!.execute(widgetId);
+      let settled = false;
+      let widgetId = "";
+      const cleanup = () => {
+        signal.removeEventListener("abort", onAbort);
+        if (widgetId) {
+          const idToRemove = widgetId;
+          widgetId = "";
+          try {
+            window.turnstile?.remove(idToRemove);
+          } catch {
+            // ignore widget cleanup errors
+          }
+        }
+      };
+      const onAbort = () => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        resolve("");
+      };
+      signal.addEventListener("abort", onAbort, { once: true });
+
+      const settleResolve = (token: string) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        resolve(token);
+      };
+      const settleReject = (err: Error) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        reject(err);
+      };
+
+      try {
+        const size =
+          typeof window !== "undefined" && window.innerWidth < 360
+            ? "compact"
+            : "normal";
+        const renderedId = window.turnstile!.render(container, {
+          sitekey: TURNSTILE_SITE_KEY,
+          action: "generate_chart",
+          theme: "dark",
+          size,
+          appearance: "interaction-only",
+          execution: "execute",
+          callback: (token: string) => settleResolve(token),
+          "error-callback": () =>
+            settleReject(new Error("Bot verification failed. Please retry.")),
+          "expired-callback": () =>
+            settleReject(new Error("Verification expired. Please try again.")),
+          "timeout-callback": () =>
+            settleReject(
+              new Error("Verification timed out. Please try again."),
+            ),
+        });
+        widgetId = renderedId;
+        if (settled) {
+          cleanup();
+          return;
+        }
+        window.turnstile!.execute(widgetId);
+      } catch (err) {
+        settleReject(
+          err instanceof Error
+            ? err
+            : new Error("Bot verification failed. Please retry."),
+        );
+      }
     });
   };
 
@@ -283,7 +349,7 @@ export default function LiveGenerator({
     const startedAt = performance.now();
 
     try {
-      const turnstileToken = await obtainTurnstileToken();
+      const turnstileToken = await obtainTurnstileToken(controller.signal);
       if (controller.signal.aborted) return;
 
       const headers: Record<string, string> = {
@@ -477,8 +543,12 @@ export default function LiveGenerator({
   };
 
   return (
-    <div className="space-y-4">
-      <div ref={turnstileRef} className="hidden" aria-hidden="true" />
+    <div>
+      <div
+        ref={turnstileRef}
+        className="flex justify-center overflow-x-auto"
+      />
+      <div className="space-y-4">
 
       {/* Drag & Drop Zone */}
       <div
@@ -646,6 +716,7 @@ export default function LiveGenerator({
             </div>
           </div>
         )}
+      </div>
       </div>
     </div>
   );

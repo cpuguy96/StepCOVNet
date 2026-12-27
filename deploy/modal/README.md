@@ -1,8 +1,8 @@
 # StepCOVNet Modal GPU Backend (`deploy/modal/`)
 
 Serverless two-tier inference backend for `stepcov.net`:
-- **CPU FastAPI Ingress:** Authenticates `Authorization: Bearer <MODAL_API_SECRET>`, validates magic bytes & size (`<= 25 MB`), writes ephemeral audio to the Modal Volume (`/weights/tmp_uploads/<job_id>`), and spawns the L4 GPU worker asynchronously (`< 2s` HTTP response).
-- **L4 GPU Worker (`ChartGenerator`):** On container startup (`@modal.enter()`), automatically checks the public GitHub `weights` release for compatible newer `fast` preset manifests + SHA-256-verified checkpoints (`~132 MB`, falling back safely to bundled `configs/generation/fast.json`), preloads Stage-1, Stage-2, Stage-2A, built-in pure-PyTorch Beat This!, HDemucs, and required SSL backbones (`MuQ`, `OMAR-RQ`), commits caches to the Modal Volume, runs in-process `stepcovnet.generator.generate_output_data(..., all_difficulties=True)`, unlinks ephemeral audio in `finally:`, and returns `.sm` text + pack art + metadata JSON.
+- **CPU FastAPI Ingress:** Authenticates `Authorization: Bearer <MODAL_API_SECRET>`, validates magic bytes & size (`<= 25 MB`), writes ephemeral audio to the dedicated ephemeral Modal Volume (`stepcovnet-ephemeral-uploads`, mounted at `/uploads/tmp_uploads/<job_id>`), and spawns the GPU worker (`L4 → A10 → T4` fallback) asynchronously (`< 2s` HTTP response).
+- **GPU Worker (`ChartGenerator`, `L4 → A10 → T4`):** On container startup (`@modal.enter()`), automatically checks the public GitHub `weights` release for compatible newer `fast` preset manifests + SHA-256-verified checkpoints (`~132 MB`, falling back safely to bundled `configs/generation/fast.json`) cached on `stepcovnet-fast-weights` (`/weights`), preloads Stage-1, Stage-2, Stage-2A, built-in pure-PyTorch Beat This!, HDemucs, and required SSL backbones (`MuQ`, `OMAR-RQ`), commits caches to `/weights`, runs in-process `stepcovnet.generator.generate_output_data(..., all_difficulties=True)`, unlinks ephemeral audio from `/uploads` in `finally:`, and returns `.sm` text + pack art + metadata JSON.
 
 ## Setup & Deployment
 
@@ -20,7 +20,7 @@ Serverless two-tier inference backend for `stepcov.net`:
    ```bash
    modal secret create stepcovnet-api-secret MODAL_API_SECRET="$(openssl rand -hex 32)"
    ```
-4. Deploy the app and copy the printed CPU ingress URL into Cloudflare Workers env var `MODAL_INGRESS_URL` (see [`web/README.md`](../../web/README.md) and [`web/worker/routes/jobs.ts`](../../web/worker/routes/jobs.ts)):
+4. Deploy the app (automatically creates `stepcovnet-ephemeral-uploads` on first deploy) and store the printed CPU ingress URL as a Cloudflare Worker secret `MODAL_INGRESS_URL` (never committed to `web/wrangler.jsonc`; see [`web/README.md`](../../web/README.md) and [`web/worker/routes/jobs.ts`](../../web/worker/routes/jobs.ts)):
    ```bash
    modal deploy deploy/modal/app.py
    ```

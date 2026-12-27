@@ -14,7 +14,10 @@ export interface JobPollEnv {
 
 export interface JobsEnv extends JobPollEnv {
   TURNSTILE_SECRET_KEY?: string;
+  TURNSTILE_HOSTNAMES?: string;
 }
+
+const TURNSTILE_EXPECTED_ACTION = "generate_chart";
 
 const DIGITS_ONLY_RE = /^\d+$/;
 const SAFE_JOB_ID_RE = /^[a-zA-Z0-9_-]{4,128}$/;
@@ -87,10 +90,16 @@ export async function handleJobCreate(
     return jsonResponse({ error: "Online song upload is coming soon." }, 503);
   }
 
+  const configuredHostnames = (env.TURNSTILE_HOSTNAMES ?? "")
+    .split(",")
+    .map((h) => h.trim().toLowerCase())
+    .filter(Boolean);
+
   if (
     !env.MODAL_INGRESS_URL ||
     !env.MODAL_API_SECRET ||
     !env.TURNSTILE_SECRET_KEY ||
+    configuredHostnames.length === 0 ||
     !env.RATE_LIMIT_KV
   ) {
     return jsonResponse(
@@ -127,11 +136,17 @@ export async function handleJobCreate(
 
   const clientIp = request.headers.get("CF-Connecting-IP") || "";
   const turnstileToken = request.headers.get("X-Turnstile-Token") || "";
+  const expectedHostnames = new Set(configuredHostnames);
 
   const turnstileOk = await verifyTurnstileToken(
     env.TURNSTILE_SECRET_KEY,
     turnstileToken,
     clientIp,
+    fetch,
+    {
+      expectedAction: TURNSTILE_EXPECTED_ACTION,
+      expectedHostnames,
+    },
   );
   if (!turnstileOk) {
     return jsonResponse(

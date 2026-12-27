@@ -290,7 +290,13 @@ describe("Cloudflare Worker entrypoint (worker/index.ts)", () => {
     const raw = readFileSync(resolve(process.cwd(), "wrangler.jsonc"), "utf8");
     const cfg = JSON.parse(raw) as {
       observability?: { enabled?: boolean; traces?: { enabled?: boolean } };
-      vars?: { MS_STORE_PRODUCT_ID?: string };
+      vars?: {
+        MS_STORE_PRODUCT_ID?: string;
+        UPLOAD_ENABLED?: string;
+        MODAL_INGRESS_URL?: string;
+        TURNSTILE_HOSTNAMES?: string;
+      };
+      kv_namespaces?: Array<{ binding?: string; id?: string }>;
       assets?: {
         html_handling?: string;
         not_found_handling?: string;
@@ -300,6 +306,18 @@ describe("Cloudflare Worker entrypoint (worker/index.ts)", () => {
     expect(cfg.observability?.enabled).toBe(true);
     expect(cfg.observability?.traces?.enabled).toBe(true);
     expect(cfg.vars?.MS_STORE_PRODUCT_ID).toBe("9PM43QZT7GFH");
+    expect(cfg.vars?.UPLOAD_ENABLED).toBe("true");
+    // MODAL_INGRESS_URL is secret-managed via Cloudflare Worker secrets (never committed in wrangler.jsonc)
+    expect(cfg.vars?.MODAL_INGRESS_URL).toBeUndefined();
+    expect(cfg.vars?.TURNSTILE_HOSTNAMES).toBe("stepcov.net,www.stepcov.net");
+    expect(cfg.kv_namespaces).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          binding: "RATE_LIMIT_KV",
+          id: expect.stringMatching(/^[0-9a-f]{32}$/),
+        }),
+      ]),
+    );
     expect(cfg.assets?.html_handling).toBe("drop-trailing-slash");
     expect(cfg.assets?.not_found_handling).toBe("404-page");
     expect(cfg.assets?.run_worker_first).toEqual(

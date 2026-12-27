@@ -33,6 +33,7 @@ function fullJobsEnv(overrides: Partial<JobsEnv> = {}): JobsEnv {
     UPLOAD_ENABLED: "true",
     RATE_LIMIT_KV: createMemoryKv() as unknown as KVNamespace,
     TURNSTILE_SECRET_KEY: "ts-secret",
+    TURNSTILE_HOSTNAMES: "stepcov.net,www.stepcov.net",
     MODAL_INGRESS_URL: "https://modal.example",
     MODAL_API_SECRET: "secret-abc",
     ...overrides,
@@ -94,12 +95,53 @@ describe("Cloudflare API rate limiting & Turnstile helpers", () => {
   it("fails closed when Turnstile secret is missing and verifies strictly when configured", async () => {
     expect(await verifyTurnstileToken(undefined, "", "1.2.3.4")).toBe(false);
     expect(await verifyTurnstileToken("secret", "   ", "1.2.3.4")).toBe(false);
+    expect(
+      await verifyTurnstileToken("secret", "x".repeat(2049), "1.2.3.4"),
+    ).toBe(false);
 
     const okFetch = (async () =>
+      new Response(
+        JSON.stringify({
+          success: true,
+          action: "generate_chart",
+          hostname: "stepcov.net",
+        }),
+        { status: 200 },
+      )) as unknown as typeof fetch;
+    expect(
+      await verifyTurnstileToken("secret", "valid-token", "1.2.3.4", okFetch, {
+        expectedAction: "generate_chart",
+        expectedHostnames: new Set(["StepCOV.net", "www.stepcov.net"]),
+      }),
+    ).toBe(true);
+    expect(
+      await verifyTurnstileToken("   ", "valid-token", "1.2.3.4", okFetch),
+    ).toBe(false);
+    const missingMetaFetch = (async () =>
       new Response(JSON.stringify({ success: true }), { status: 200 })) as unknown as typeof fetch;
     expect(
-      await verifyTurnstileToken("secret", "valid-token", "1.2.3.4", okFetch),
-    ).toBe(true);
+      await verifyTurnstileToken("secret", "valid-token", "1.2.3.4", missingMetaFetch, {
+        expectedAction: "generate_chart",
+        expectedHostnames: new Set(["stepcov.net"]),
+      }),
+    ).toBe(false);
+    expect(
+      await verifyTurnstileToken("secret", "valid-token", "1.2.3.4", okFetch, {
+        expectedAction: "wrong_action",
+        expectedHostnames: new Set(["stepcov.net"]),
+      }),
+    ).toBe(false);
+    expect(
+      await verifyTurnstileToken("secret", "valid-token", "1.2.3.4", okFetch, {
+        expectedAction: "generate_chart",
+        expectedHostnames: new Set(["other.example"]),
+      }),
+    ).toBe(false);
+    expect(
+      await verifyTurnstileToken("secret", "valid-token", "1.2.3.4", okFetch, {
+        expectedHostnames: new Set(),
+      }),
+    ).toBe(false);
 
     const badFetch = (async () =>
       new Response(JSON.stringify({ success: false }), { status: 200 })) as unknown as typeof fetch;
@@ -141,6 +183,9 @@ describe("Cloudflare Worker jobs handlers (/api/jobs & /api/jobs/:id)", () => {
     ).toBe(503);
     expect(
       (await handleJobCreate(req, fullJobsEnv({ TURNSTILE_SECRET_KEY: undefined }))).status,
+    ).toBe(503);
+    expect(
+      (await handleJobCreate(req, fullJobsEnv({ TURNSTILE_HOSTNAMES: "   " }))).status,
     ).toBe(503);
     expect(
       (await handleJobCreate(req, fullJobsEnv({ RATE_LIMIT_KV: undefined }))).status,
@@ -207,7 +252,14 @@ describe("Cloudflare Worker jobs handlers (/api/jobs & /api/jobs/:id)", () => {
       "fetch",
       vi.fn(async (url: string, init?: RequestInit) => {
         if (String(url).includes("turnstile")) {
-          return new Response(JSON.stringify({ success: true }), { status: 200 });
+          return new Response(
+            JSON.stringify({
+              success: true,
+              action: "generate_chart",
+              hostname: "stepcov.net",
+            }),
+            { status: 200 },
+          );
         }
         const reader = (init?.body as ReadableStream<Uint8Array>).getReader();
         try {
@@ -255,7 +307,14 @@ describe("Cloudflare Worker jobs handlers (/api/jobs & /api/jobs/:id)", () => {
       "fetch",
       vi.fn(async (url: string, init?: RequestInit) => {
         if (String(url).includes("turnstile")) {
-          return new Response(JSON.stringify({ success: true }), { status: 200 });
+          return new Response(
+            JSON.stringify({
+              success: true,
+              action: "generate_chart",
+              hostname: "stepcov.net",
+            }),
+            { status: 200 },
+          );
         }
         const hdrs = new Headers(init?.headers);
         capturedAuth.push(hdrs.get("Authorization") || "");

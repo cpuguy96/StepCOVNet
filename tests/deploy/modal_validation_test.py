@@ -189,6 +189,16 @@ def test_modal_gpu_image_packages_parity_with_desktop_pyproject() -> None:
         "fonts-noto-cjk",
     ):
         assert req_apt in modal_apt
+    assert modal_app.GPU_FALLBACK_ORDER[0] == "L4"
+    assert len(modal_app.GPU_FALLBACK_ORDER) >= 2
+    # Ephemeral audio uploads must stay on a separate Volume from cached weights/HF caches
+    # so hf-xet/model open FDs on /weights never block per-job uploads Volume reload().
+    assert modal_app.UPLOADS_VOLUME_NAME != modal_app.VOLUME_NAME
+    assert modal_app.UPLOADS_MOUNT_DIR != modal_app.WEIGHTS_MOUNT_DIR
+    assert modal_app.TEMP_UPLOADS_DIR.is_relative_to(modal_app.UPLOADS_MOUNT_DIR)
+    assert not pathlib.Path(modal_app.GPU_ENV_VARS["HF_XET_CACHE"]).is_relative_to(
+        modal_app.WEIGHTS_MOUNT_DIR
+    )
 
 
 def test_sync_and_load_fast_preset_ota_and_fallback(tmp_path: pathlib.Path) -> None:
@@ -442,3 +452,158 @@ def test_preload_runtime_backbones_warms_required_models() -> None:
     m_muq.assert_called_once_with(ssl_features.MUQ_MODEL_ID, "cpu")
     m_omar.assert_called_once_with(ssl_features.OMAR_RQ_MODEL_ID, "cpu")
     m_mert.assert_called_once_with(ssl_features.DEFAULT_MERT_MODEL, "cpu")
+
+
+def test_modal_ingress_routes_resolve_fastapi_request_annotation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Prevent `request: Any` regression that causes FastAPI HTTP 422 query errors."""
+    import typing
+
+    class _FakeRequest:
+        pass
+
+    class _FakeHTTPError(Exception):
+        def __init__(self, status_code: int, detail: str) -> None:
+            super().__init__(detail)
+            self.status_code = status_code
+            self.detail = detail
+
+    registered: dict[tuple[str, str], object] = {}
+
+    class _FakeFastAPI:
+        def __init__(self, *, title: str) -> None:
+            self.title = title
+
+        def post(self, path: str):
+            def _dec(fn):
+                registered[("POST", path)] = fn
+                return fn
+
+            return _dec
+
+        def get(self, path: str):
+            def _dec(fn):
+                registered[("GET", path)] = fn
+                return fn
+
+            return _dec
+
+    class _FakeFastAPIMod:
+        FastAPI = _FakeFastAPI
+        HTTPException = _FakeHTTPError
+
+    monkeypatch.setattr(modal_app, "FastAPIRequest", _FakeRequest)
+
+    async def _noop_async(*_a: object, **_kw: object) -> object:
+        return None
+
+    modal_app._build_ingress_app(
+        fastapi_mod=_FakeFastAPIMod,
+        commit_volume_aio=_noop_async,
+        spawn_job_aio=_noop_async,
+        lookup_call=lambda _id: None,
+    )
+
+    assert ("POST", "/jobs") in registered
+    assert ("GET", "/jobs/{job_id}") in registered
+    for key, handler in registered.items():
+        hints = typing.get_type_hints(handler)  # type: ignore[arg-type]
+        assert hints.get("request") is _FakeRequest, (
+            f"Route {key} must resolve `request` to FastAPIRequest (got {hints.get('request')!r})"
+        )
+
+
+def test_modal_upload_path_containment_and_ingress_error_paths(
+    tmp_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify path-traversal containment, job_id validation, and 503 cleanup safety."""
+    import asyncio
+
+    # 1. Path containment inside <uploads_root>/tmp_uploads
+    good = modal_app._resolve_upload_audio_path(
+        "tmp_uploads/abc123.mp3", uploads_root=tmp_path
+    )
+    assert good == (tmp_path / "tmp_uploads" / "abc123.mp3").resolve()
+    for bad in (
+        "/etc/passwd",
+        "../outside.mp3",
+        "tmp_uploads/../../escape.mp3",
+        "tmp_uploads",
+        "other/file.mp3",
+    ):
+        with pytest.raises(validation.UserValidationError):
+            modal_app._resolve_upload_audio_path(bad, uploads_root=tmp_path)
+
+    # 2. Ingress route validation & spawn cleanup error does not mask HTTP 503
+    class _FakeHTTPError(Exception):
+        def __init__(self, status_code: int, detail: str) -> None:
+            super().__init__(detail)
+            self.status_code = status_code
+            self.detail = detail
+
+    registered: dict[tuple[str, str], object] = {}
+
+    class _FakeFastAPI:
+        def __init__(self, *, title: str) -> None:
+            self.title = title
+
+        def post(self, path: str):
+            def _dec(fn):
+                registered[("POST", path)] = fn
+                return fn
+
+            return _dec
+
+        def get(self, path: str):
+            def _dec(fn):
+                registered[("GET", path)] = fn
+                return fn
+
+            return _dec
+
+    class _FakeFastAPIMod:
+        FastAPI = _FakeFastAPI
+        HTTPException = _FakeHTTPError
+
+    commit_calls = {"n": 0}
+
+    async def _flaky_commit() -> None:
+        commit_calls["n"] += 1
+        if commit_calls["n"] >= 2:
+            raise OSError("cleanup commit failed")
+
+    async def _failing_spawn(*_a: object) -> object:
+        raise RuntimeError("modal scheduler down")
+
+    monkeypatch.setenv("MODAL_API_SECRET", "test-secret")
+    modal_app._build_ingress_app(
+        fastapi_mod=_FakeFastAPIMod,
+        commit_volume_aio=_flaky_commit,
+        spawn_job_aio=_failing_spawn,
+        lookup_call=lambda _id: (_ for _ in ()).throw(AssertionError("should not run")),
+        uploads_root=tmp_path,
+    )
+
+    class _FakeReq:
+        headers = {
+            "authorization": "Bearer test-secret",
+            "x-audio-filename": r"..\..\evil.ogg",
+            "x-song-title": "Track",
+        }
+
+        async def stream(self):
+            yield b"OggS" + b"\x00" * 32
+
+    create_job = registered[("POST", "/jobs")]
+    poll_job = registered[("GET", "/jobs/{job_id}")]
+
+    with pytest.raises(_FakeHTTPError) as exc_503:
+        asyncio.run(create_job(_FakeReq()))  # type: ignore[operator]
+    assert exc_503.value.status_code == 503
+    assert list((tmp_path / "tmp_uploads").glob("*")) == []
+
+    with pytest.raises(_FakeHTTPError) as exc_400:
+        asyncio.run(poll_job("../bad\nlog", _FakeReq()))  # type: ignore[operator]
+    assert exc_400.value.status_code == 400

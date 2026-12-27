@@ -4,7 +4,7 @@ import BaseLayout from "../layouts/BaseLayout.astro";
 
 <BaseLayout
   title="Privacy Policy | StepCOVNet Studio"
-  description="Privacy policy for StepCOVNet Studio: zero telemetry, zero analytics, and 100% local offline audio processing."
+  description="Privacy policy for StepCOVNet Studio desktop app (100% local offline processing) and optional ephemeral online uploads on stepcov.net."
 >
   <article class="max-w-3xl mx-auto space-y-8 pt-2">
     <header class="space-y-3 border-b border-white/[0.08] pb-6">
@@ -51,6 +51,15 @@ import BaseLayout from "../layouts/BaseLayout.astro";
       </h2>
       <p>
         App preferences, recent chart history, downloaded models, and temporary caches are stored locally inside your app data folder. Using <span class="text-[#F1F5F9] font-medium">Clear Cache</span> in the Models tab deletes temporary audio-feature, cover, preview, and tool caches along with cached Hugging Face and PyTorch auxiliary model downloads (which re-download on demand if needed), while keeping your StepCOVNet checkpoints, preferences, and chart history intact. Uninstalling StepCOVNet Studio removes app data stored inside the app data folder; exported song folders remain wherever you saved them until you delete them manually.
+      </p>
+    </section>
+
+    <section class="space-y-3 text-sm sm:text-[15px] text-[#CBD5E1] leading-relaxed">
+      <h2 class="sc-display text-lg font-bold tracking-[-0.015em] text-[#F8FAFC]">
+        Optional Online Upload (<span class="sc-mono">stepcov.net</span>)
+      </h2>
+      <p>
+        If you choose to upload an audio file through the optional browser generator on <span class="sc-mono text-[#E2E8F0]">stepcov.net</span> instead of running the offline desktop app, your audio is transmitted over HTTPS to our serverless GPU worker on Modal solely to generate your StepMania chart. Uploaded audio is deleted upon completion (with an automatic 30-minute orphan cleanup sweep if a job is interrupted). Online uploads use Cloudflare Turnstile for automated abuse protection and temporary per-IP rate-limit counters stored in Cloudflare KV; no user accounts, audio archives, or advertising trackers are kept.
       </p>
     </section>
 

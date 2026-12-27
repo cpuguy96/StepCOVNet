@@ -1,14 +1,15 @@
-"""Modal two-tier serverless backend for stepcov.net (CPU FastAPI ingress + L4 GPU worker).
+"""Modal two-tier serverless backend for stepcov.net (CPU FastAPI ingress + GPU worker).
 
 Architecture:
 - Lightweight CPU FastAPI ingress authenticates ``Authorization: Bearer <MODAL_API_SECRET>``,
   stream-enforces ``<= 25 MB`` size, validates audio magic bytes, writes ephemeral audio
-  onto the mounted Modal Volume under ``/weights/tmp_uploads/<job_id><ext>``, spawns
-  the L4 GPU worker asynchronously, and returns ``{"job_id": ...}`` in < 2 seconds.
-- Preloaded L4 GPU worker (``ChartGenerator``) syncs compatible newer ``fast`` preset
-  manifests + SHA-256-verified checkpoints into the Modal Volume from GitHub Releases
-  (failing safe to bundled ``/app/configs/generation/fast.json``), preloads Stage-1,
-  Stage-2, Stage-2A, built-in pure-PyTorch Beat This!, HDemucs, and required SSL
+  onto the dedicated ephemeral Modal Volume under ``/uploads/tmp_uploads/<job_id><ext>``,
+  spawns the GPU worker (``L4 -> A10 -> T4``) asynchronously, and returns
+  ``{"job_id": ...}`` in < 2 seconds.
+- Preloaded GPU worker (``ChartGenerator``) syncs compatible newer ``fast`` preset
+  manifests + SHA-256-verified checkpoints into the Modal weights Volume from GitHub
+  Releases (failing safe to bundled ``/app/configs/generation/fast.json``), preloads
+  Stage-1, Stage-2, Stage-2A, built-in pure-PyTorch Beat This!, HDemucs, and required SSL
   backbones once per container lifecycle via ``@modal.enter()`` (committing downloaded
   caches to the volume), runs ``generate_output_data`` in-process with
   ``use_mert_cache=False``, unlinks ephemeral audio in ``finally:``, and returns the
@@ -17,27 +18,53 @@ Architecture:
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import http.client
 import importlib
 import logging
 import os
 import pathlib
+import re
 import tempfile
 import uuid
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from urllib.parse import unquote
 
 from deploy.modal import validation
 
+if TYPE_CHECKING:
+    FastAPIRequest = Any
+else:
+    try:
+        from fastapi import Request as FastAPIRequest
+    except ImportError:  # pragma: no cover - optional outside Modal CPU image
+        FastAPIRequest = Any
+
 LOGGER = logging.getLogger(__name__)
 
 WEIGHTS_MOUNT_DIR = pathlib.Path("/weights")
-TEMP_UPLOADS_DIR = WEIGHTS_MOUNT_DIR / "tmp_uploads"
+UPLOADS_MOUNT_DIR = pathlib.Path("/uploads")
+TEMP_UPLOADS_DIR = UPLOADS_MOUNT_DIR / "tmp_uploads"
 PRESET_OVERLAY_DIR = WEIGHTS_MOUNT_DIR / "presets"
 VOLUME_NAME = "stepcovnet-fast-weights"
+UPLOADS_VOLUME_NAME = "stepcovnet-ephemeral-uploads"
 SECRET_NAME = "stepcovnet-api-secret"
 PRESET_NAME = "fast"
+# Ordered GPU fallback list so live uploads never stall on single-SKU shortages
+# (prefers Ada L4, then Ampere A10, then Turing T4).
+GPU_FALLBACK_ORDER: tuple[str, ...] = ("L4", "A10", "T4")
+SAFE_JOB_ID_RE = re.compile(r"^[a-zA-Z0-9_-]{4,128}$")
+
+GPU_ENV_VARS: dict[str, str] = {
+    "HF_HOME": f"{WEIGHTS_MOUNT_DIR}/hf_cache",
+    # Keep hf-xet's persistent Rust log/chunk handles off the Modal weights Volume.
+    "HF_XET_CACHE": "/tmp/hf_xet_cache",
+    "TORCH_HOME": f"{WEIGHTS_MOUNT_DIR}/torch_cache",
+    "STEPCOVNET_MERT_CACHE_DIR": "off",
+    "STEPCOVNET_PRESETS_DIR": "/app/configs/generation",
+    "MPLCONFIGDIR": "/tmp/matplotlib",
+}
 
 # System packages installed in the Modal L4 GPU container (audio decoding + TrueType/CJK
 # fonts for StepMania pack art rendered by ``stepcovnet.generator.pack_art``).
@@ -145,12 +172,13 @@ def _resolve_modal_secret() -> str:
     return os.environ.get("MODAL_API_SECRET", "").strip()
 
 
-def _create_modal_objects() -> tuple[Any, Any, Any, tuple[Any, Any]] | None:
+def _create_modal_objects() -> tuple[Any, Any, Any, Any, tuple[Any, Any]] | None:
     if _MODAL is None:
         return None
 
     app = _MODAL.App("stepcovnet-live-studio")
     weights_vol = _MODAL.Volume.from_name(VOLUME_NAME, create_if_missing=True)
+    uploads_vol = _MODAL.Volume.from_name(UPLOADS_VOLUME_NAME, create_if_missing=True)
     api_secret = _MODAL.Secret.from_name(SECRET_NAME)
 
     cpu_image = (
@@ -163,15 +191,7 @@ def _create_modal_objects() -> tuple[Any, Any, Any, tuple[Any, Any]] | None:
         _MODAL.Image.debian_slim(python_version="3.13")
         .apt_install(*GPU_APT_PACKAGES)
         .pip_install(*GPU_PIP_PACKAGES)
-        .env(
-            {
-                "HF_HOME": f"{WEIGHTS_MOUNT_DIR}/hf_cache",
-                "TORCH_HOME": f"{WEIGHTS_MOUNT_DIR}/torch_cache",
-                "STEPCOVNET_MERT_CACHE_DIR": "off",
-                "STEPCOVNET_PRESETS_DIR": "/app/configs/generation",
-                "MPLCONFIGDIR": "/tmp/matplotlib",
-            }
-        )
+        .env(GPU_ENV_VARS)
         .add_local_python_source("stepcovnet", "deploy")
         .add_local_dir(
             "configs/generation",
@@ -183,7 +203,7 @@ def _create_modal_objects() -> tuple[Any, Any, Any, tuple[Any, Any]] | None:
         )
     )
 
-    return app, weights_vol, api_secret, (cpu_image, gpu_image)
+    return app, weights_vol, uploads_vol, api_secret, (cpu_image, gpu_image)
 
 
 def _ensure_verified_preset_checkpoints(
@@ -401,22 +421,146 @@ def _preload_runtime_backbones(
     return preloaded
 
 
+def _resolve_upload_audio_path(
+    audio_rel_path: str,
+    *,
+    uploads_root: pathlib.Path = UPLOADS_MOUNT_DIR,
+) -> pathlib.Path:
+    """Resolve ``audio_rel_path`` strictly inside ``<uploads_root>/tmp_uploads``."""
+    allowed_dir = (uploads_root / "tmp_uploads").resolve()
+    raw = pathlib.Path(audio_rel_path)
+    if raw.is_absolute():
+        raise validation.UserValidationError("Invalid uploaded audio path.")
+    resolved = (uploads_root / raw).resolve()
+    if resolved == allowed_dir or not resolved.is_relative_to(allowed_dir):
+        raise validation.UserValidationError("Invalid uploaded audio path.")
+    return resolved
+
+
+def _write_upload_file(target: pathlib.Path, payload: bytes) -> None:
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(payload)
+
+
+def _build_ingress_app(
+    *,
+    fastapi_mod: Any,
+    commit_volume_aio: Any,
+    spawn_job_aio: Any,
+    lookup_call: Any,
+    uploads_root: pathlib.Path = UPLOADS_MOUNT_DIR,
+) -> Any:
+    """Build the FastAPI CPU ingress app with real ``FastAPIRequest`` injection."""
+    api = fastapi_mod.FastAPI(title="StepCOVNet Ingress")
+
+    def _require_auth(request: FastAPIRequest) -> None:
+        expected = _resolve_modal_secret()
+        if not validation.verify_bearer_header(
+            request.headers.get("authorization"), expected
+        ):
+            raise fastapi_mod.HTTPException(status_code=401, detail="Unauthorized")
+
+    @api.post("/jobs")
+    async def create_job(request: FastAPIRequest) -> dict[str, str]:
+        _require_auth(request)
+        chunks = bytearray()
+        async for chunk in request.stream():
+            if len(chunks) + len(chunk) > validation.MAX_AUDIO_BYTES:
+                raise fastapi_mod.HTTPException(
+                    status_code=413, detail="Audio file exceeds 25 MB limit."
+                )
+            chunks.extend(chunk)
+        payload = bytes(chunks)
+
+        try:
+            ext = validation.validate_audio_payload(payload)
+        except ValueError as exc:
+            raise fastapi_mod.HTTPException(status_code=400, detail=str(exc)) from exc
+
+        raw_header = unquote(
+            request.headers.get("x-audio-filename", f"song{ext}")
+        ).replace("\\", "/")
+        candidate_name = pathlib.Path(raw_header).name.strip()[:120]
+        raw_name = (
+            candidate_name
+            if candidate_name and candidate_name not in {".", ".."}
+            else f"song{ext}"
+        )
+        safe_title = unquote(
+            request.headers.get("x-song-title", pathlib.Path(raw_name).stem)
+        ).strip()[:80]
+
+        temp_name = f"{uuid.uuid4().hex}{ext}"
+        rel_path = f"tmp_uploads/{temp_name}"
+        target = uploads_root / rel_path
+        await asyncio.to_thread(_write_upload_file, target, payload)
+        await commit_volume_aio()
+
+        try:
+            call = await spawn_job_aio(rel_path, safe_title, raw_name)
+        except Exception as exc:
+            try:
+                await asyncio.to_thread(target.unlink, True)
+                await commit_volume_aio()
+            except Exception as cleanup_exc:
+                LOGGER.warning(
+                    "Failed to clean up ephemeral upload %s after spawn error: %s",
+                    temp_name,
+                    cleanup_exc,
+                )
+            LOGGER.exception("Failed to spawn GPU job")
+            raise fastapi_mod.HTTPException(
+                status_code=503, detail="Unable to queue generation job."
+            ) from exc
+        return {"job_id": call.object_id, "status": "queued"}
+
+    @api.get("/jobs/{job_id}")
+    async def poll_job(job_id: str, request: FastAPIRequest) -> dict[str, Any]:
+        _require_auth(request)
+        if not SAFE_JOB_ID_RE.match(job_id):
+            raise fastapi_mod.HTTPException(status_code=400, detail="Invalid job ID.")
+        try:
+            call = lookup_call(job_id)
+        except Exception as exc:
+            raise fastapi_mod.HTTPException(
+                status_code=400, detail="Invalid job ID."
+            ) from exc
+        try:
+            result = await call.get.aio(timeout=0)
+            return {"status": "completed", **result}
+        except TimeoutError:
+            return {"status": "running", "stage": 2}
+        except validation.UserValidationError as exc:
+            return {"status": "failed", "error": str(exc)}
+        except Exception:
+            LOGGER.exception("Chart generation job failed (job_id=%s)", job_id)
+            return {
+                "status": "failed",
+                "error": "Chart generation failed. Please try another audio file.",
+            }
+
+    return api
+
+
 _MODAL_OBJECTS = _create_modal_objects()
 
 if _MODAL_OBJECTS is not None and _MODAL is not None:
     modal_sdk: Any = _MODAL
-    app, weights_vol, api_secret, (cpu_image, gpu_image) = _MODAL_OBJECTS
+    app, weights_vol, uploads_vol, api_secret, (cpu_image, gpu_image) = _MODAL_OBJECTS
 
     @app.cls(
         image=gpu_image,
-        gpu="L4",
-        volumes={str(WEIGHTS_MOUNT_DIR): weights_vol},
+        gpu=list(GPU_FALLBACK_ORDER),
+        volumes={
+            str(WEIGHTS_MOUNT_DIR): weights_vol,
+            str(UPLOADS_MOUNT_DIR): uploads_vol,
+        },
         timeout=300,
         scaledown_window=120,
         max_containers=2,
     )
     class ChartGenerator:
-        """L4 GPU worker with in-process preloaded ``fast`` preset models."""
+        """GPU worker with in-process preloaded ``fast`` preset models."""
 
         @modal_sdk.enter()
         def load_models(self) -> None:
@@ -477,9 +621,11 @@ if _MODAL_OBJECTS is not None and _MODAL is not None:
         ) -> dict[str, Any]:
             generator = importlib.import_module("stepcovnet.generator")
 
-            weights_vol.reload()
-            audio_path = WEIGHTS_MOUNT_DIR / audio_rel_path
+            audio_path = _resolve_upload_audio_path(audio_rel_path)
+            reloaded = False
             try:
+                uploads_vol.reload()
+                reloaded = True
                 if not audio_path.is_file():
                     raise validation.UserValidationError(
                         "Uploaded audio missing on worker."
@@ -512,96 +658,29 @@ if _MODAL_OBJECTS is not None and _MODAL is not None:
                     preset_version=self.preset.version,
                 )
             finally:
-                audio_path.unlink(missing_ok=True)
-                validation.sweep_expired_temp_uploads(TEMP_UPLOADS_DIR)
-                weights_vol.commit()
+                if reloaded:
+                    try:
+                        audio_path.unlink(missing_ok=True)
+                        validation.sweep_expired_temp_uploads(TEMP_UPLOADS_DIR)
+                        uploads_vol.commit()
+                    except Exception as cleanup_exc:
+                        LOGGER.warning(
+                            "Failed to clean up ephemeral upload %s: %s",
+                            audio_path.name,
+                            cleanup_exc,
+                        )
 
     @app.function(
         image=cpu_image,
-        volumes={str(WEIGHTS_MOUNT_DIR): weights_vol},
+        volumes={str(UPLOADS_MOUNT_DIR): uploads_vol},
         secrets=[api_secret],
         timeout=60,
     )
     @modal_sdk.asgi_app()
     def web_ingress() -> Any:
-        fastapi = importlib.import_module("fastapi")
-        api = fastapi.FastAPI(title="StepCOVNet Ingress")
-
-        def _require_auth(request: Any) -> None:
-            expected = _resolve_modal_secret()
-            if not validation.verify_bearer_header(
-                request.headers.get("authorization"), expected
-            ):
-                raise fastapi.HTTPException(status_code=401, detail="Unauthorized")
-
-        @api.post("/jobs")
-        async def create_job(request: Any) -> dict[str, str]:
-            _require_auth(request)
-            chunks = bytearray()
-            async for chunk in request.stream():
-                if len(chunks) + len(chunk) > validation.MAX_AUDIO_BYTES:
-                    raise fastapi.HTTPException(
-                        status_code=413, detail="Audio file exceeds 25 MB limit."
-                    )
-                chunks.extend(chunk)
-            payload = bytes(chunks)
-
-            try:
-                ext = validation.validate_audio_payload(payload)
-            except ValueError as exc:
-                raise fastapi.HTTPException(status_code=400, detail=str(exc)) from exc
-
-            TEMP_UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
-            validation.sweep_expired_temp_uploads(TEMP_UPLOADS_DIR)
-
-            raw_name = (
-                pathlib.Path(
-                    unquote(request.headers.get("x-audio-filename", f"song{ext}"))
-                ).name
-                or f"song{ext}"
-            )
-            safe_title = unquote(
-                request.headers.get("x-song-title", pathlib.Path(raw_name).stem)
-            ).strip()[:80]
-
-            temp_name = f"{uuid.uuid4().hex}{ext}"
-            rel_path = f"tmp_uploads/{temp_name}"
-            target = WEIGHTS_MOUNT_DIR / rel_path
-            target.write_bytes(payload)
-            weights_vol.commit()
-
-            try:
-                call = ChartGenerator().generate.spawn(rel_path, safe_title, raw_name)
-            except Exception as exc:
-                target.unlink(missing_ok=True)
-                weights_vol.commit()
-                LOGGER.exception("Failed to spawn GPU job")
-                raise fastapi.HTTPException(
-                    status_code=503, detail="Unable to queue generation job."
-                ) from exc
-            return {"job_id": call.object_id, "status": "queued"}
-
-        @api.get("/jobs/{job_id}")
-        async def poll_job(job_id: str, request: Any) -> dict[str, Any]:
-            _require_auth(request)
-            try:
-                call = modal_sdk.FunctionCall.from_id(job_id)
-            except Exception as exc:
-                raise fastapi.HTTPException(
-                    status_code=400, detail="Invalid job ID."
-                ) from exc
-            try:
-                result = await call.get.aio(timeout=0)
-                return {"status": "completed", **result}
-            except TimeoutError:
-                return {"status": "running", "stage": 2}
-            except validation.UserValidationError as exc:
-                return {"status": "failed", "error": str(exc)}
-            except Exception:
-                LOGGER.exception("Chart generation job failed (job_id=%s)", job_id)
-                return {
-                    "status": "failed",
-                    "error": "Chart generation failed. Please try another audio file.",
-                }
-
-        return api
+        return _build_ingress_app(
+            fastapi_mod=importlib.import_module("fastapi"),
+            commit_volume_aio=uploads_vol.commit.aio,
+            spawn_job_aio=ChartGenerator().generate.spawn.aio,
+            lookup_call=modal_sdk.FunctionCall.from_id,
+        )

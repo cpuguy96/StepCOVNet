@@ -10,8 +10,16 @@
     }
   },
   "vars": {
-    "MS_STORE_PRODUCT_ID": "9PM43QZT7GFH"
+    "MS_STORE_PRODUCT_ID": "9PM43QZT7GFH",
+    "UPLOAD_ENABLED": "true",
+    "TURNSTILE_HOSTNAMES": "stepcov.net,www.stepcov.net"
   },
+  "kv_namespaces": [
+    {
+      "binding": "RATE_LIMIT_KV",
+      "id": "eb8c87ba0c664596b76bf2ac418e363d"
+    }
+  ],
   "assets": {
     "directory": "./dist",
     "binding": "ASSETS",
