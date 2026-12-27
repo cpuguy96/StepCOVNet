@@ -416,35 +416,7 @@ export function StudioView({
         </section>
         </div>
 
-        {/* 4. Output (blank by default, optional — preview in Studio before saving) */}
-        <section className="space-y-2">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-medium text-[#94A3B8]">Output</span>
-            {outputMissing && (
-              <span className="text-xs text-[#64748B]">Optional</span>
-            )}
-          </div>
-          <div className="flex items-center gap-1.5 rounded-xl">
-            <input
-              type="text"
-              value={outputDir}
-              onChange={(e) => onOutputDirChange(e.target.value)}
-              placeholder="Preview only…"
-              aria-label="Output folder"
-              title={outputDir || undefined}
-              className="flex-1 min-w-0 h-9 px-2.5 rounded-xl border border-white/[0.1] bg-[#06080C] text-xs sc-mono text-[#E2E8F0] placeholder:text-[#64748B] focus:border-[#38BDF8] focus:outline-none"
-            />
-            <button
-              type="button"
-              onClick={onPickOutputDir}
-              className="h-9 px-3 rounded-xl border border-white/[0.12] bg-[#131927] hover:border-[#38BDF8]/60 text-xs font-medium text-[#F8FAFC] shrink-0 cursor-pointer inline-flex items-center justify-center transition"
-            >
-              Browse
-            </button>
-          </div>
-        </section>
-
-        {/* 5. Generate CTA — placed directly beneath controls */}
+        {/* 4. Generate CTA — placed directly beneath primary controls */}
         <div data-walkthrough-target="generate" className="pt-1">
           <button
             type="button"
@@ -456,7 +428,7 @@ export function StudioView({
           </button>
         </div>
 
-        {/* 6. Collapsible Advanced overrides (BPM, Song folder, Remember folder) */}
+        {/* 5. Collapsible Advanced overrides (Auto-save folder, Remember folder, BPM) */}
         <section className="pt-2 border-t border-white/[0.06]">
           <button
             type="button"
@@ -479,15 +451,80 @@ export function StudioView({
               </svg>
               <span>Advanced</span>
             </span>
-            {bpmOverride !== null && (
-              <span className="px-1.5 py-0.5 rounded bg-[#38BDF8]/15 border border-[#38BDF8]/35 text-[11px] sc-mono text-[#7DD3FC] leading-none tabular-nums">
-                {bpmOverride} BPM
-              </span>
-            )}
+            <span className="inline-flex items-center gap-1.5">
+              {!outputMissing && (
+                <span className="px-1.5 py-0.5 rounded bg-[#38BDF8]/15 border border-[#38BDF8]/35 text-[11px] sc-mono text-[#7DD3FC] leading-none">
+                  Auto-save
+                </span>
+              )}
+              {bpmOverride !== null && (
+                <span className="px-1.5 py-0.5 rounded bg-[#38BDF8]/15 border border-[#38BDF8]/35 text-[11px] sc-mono text-[#7DD3FC] leading-none tabular-nums">
+                  {bpmOverride} BPM
+                </span>
+              )}
+            </span>
           </button>
 
           {advancedOpen && (
             <div className="pt-2.5 space-y-3">
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between">
+                  <label htmlFor="studio-output-dir" className="text-xs text-[#CBD5E1]">
+                    Auto-save folder
+                  </label>
+                  {outputMissing && (
+                    <span className="text-[11px] text-[#94A3B8]">Preview only</span>
+                  )}
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <input
+                    id="studio-output-dir"
+                    type="text"
+                    value={outputDir}
+                    onChange={(e) => onOutputDirChange(e.target.value)}
+                    placeholder="Optional…"
+                    aria-label="Auto-save output folder"
+                    title={outputDir || "Leave blank to preview in Studio before saving"}
+                    className="flex-1 min-w-0 h-8 px-2.5 rounded-lg border border-white/[0.1] bg-[#06080C] text-xs sc-mono text-[#E2E8F0] placeholder:text-[#64748B] focus:border-[#38BDF8] focus:outline-none"
+                  />
+                  {!outputMissing && (
+                    <button
+                      type="button"
+                      aria-label="Clear auto-save folder"
+                      onClick={() => onOutputDirChange("")}
+                      className="w-7 h-8 rounded-lg border border-white/[0.08] bg-[#06080C] hover:border-white/[0.22] text-xs text-[#94A3B8] hover:text-white inline-flex items-center justify-center cursor-pointer shrink-0"
+                    >
+                      ×
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={onPickOutputDir}
+                    className="h-8 px-2.5 rounded-lg border border-white/[0.12] bg-[#131927] hover:border-[#38BDF8]/60 text-xs font-medium text-[#F8FAFC] shrink-0 cursor-pointer inline-flex items-center justify-center transition"
+                  >
+                    Browse
+                  </button>
+                </div>
+              </div>
+
+              <label
+                title="Reuse your chosen auto-save folder on next launch"
+                className="flex items-center justify-between gap-3 cursor-pointer select-none"
+              >
+                <span className="text-xs text-[#CBD5E1]">Remember output folder</span>
+                <input
+                  type="checkbox"
+                  checked={prefs.remember_output_folder}
+                  onChange={(e) =>
+                    onUpdatePrefs({
+                      remember_output_folder: e.target.checked,
+                      ...(e.target.checked ? {} : { saved_output_dir: "" }),
+                    })
+                  }
+                  className="w-3.5 h-3.5 m-0 shrink-0 rounded border-white/20 bg-[#06080C] accent-[#2563EB]"
+                />
+              </label>
+
               <div className="flex items-center justify-between gap-3">
                 <label htmlFor="studio-bpm-override" className="text-xs text-[#CBD5E1]">
                   BPM Override
@@ -523,24 +560,6 @@ export function StudioView({
                   )}
                 </div>
               </div>
-
-              <label
-                title="Reuse your chosen output folder on next launch"
-                className="flex items-center justify-between gap-3 cursor-pointer select-none"
-              >
-                <span className="text-xs text-[#CBD5E1]">Remember output folder</span>
-                <input
-                  type="checkbox"
-                  checked={prefs.remember_output_folder}
-                  onChange={(e) =>
-                    onUpdatePrefs({
-                      remember_output_folder: e.target.checked,
-                      ...(e.target.checked ? {} : { saved_output_dir: "" }),
-                    })
-                  }
-                  className="w-3.5 h-3.5 m-0 shrink-0 rounded border-white/20 bg-[#06080C] accent-[#2563EB]"
-                />
-              </label>
             </div>
           )}
         </section>

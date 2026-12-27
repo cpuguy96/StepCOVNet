@@ -32,9 +32,9 @@ export const WALKTHROUGH_STEPS: ReadonlyArray<WalkthroughStepDef> = [
     id: 2,
     target: "generate",
     title: "Generate your chart",
-    hint: "Press Generate to build your chart. Output folder is optional so you can preview before saving.",
+    hint: "Press Generate to build your chart, then preview, play, and save it on the right.",
     emptyTrackHint:
-      "Once a song is loaded, press Generate. Output folder is optional so you can preview before saving.",
+      "Once a song is loaded, press Generate to build your chart, then preview, play, and save it on the right.",
   },
   {
     id: 3,

@@ -625,9 +625,12 @@ describe("Walkthrough spotlight tour and Studio clarity", () => {
     expect(modelsExternalHtml).not.toContain(">Remove Models<");
     expect(modelsExternalHtml).not.toContain(">Clear Cache<");
 
-    // StudioView renders a clean Generate button (no Ctrl+Enter badge) and swaps the empty
-    // Drop audio zone for the visual chart preview during Walkthrough Step 4.
+    // StudioView renders a clean Generate button (no Ctrl+Enter badge), keeps Output
+    // tucked under Advanced (1-to-1 with the walkthrough), and swaps the empty Drop audio
+    // zone for the visual chart preview during Walkthrough Step 4.
     expect(studioHtml).not.toContain("Ctrl+Enter");
+    expect(studioHtml).not.toContain("Preview only");
+    expect(studioHtml).not.toContain("Auto-save");
     expect(studioHtml).toContain("Drop audio");
     expect(studioHtml).not.toContain('data-walkthrough-stage-preview="true"');
 
@@ -636,7 +639,7 @@ describe("Walkthrough spotlight tour and Studio clarity", () => {
         prefs: DEFAULT_PREFS,
         models: modelsFixture,
         track: null,
-        outputDir: "",
+        outputDir: "/tmp/songs",
         bpmOverride: null,
         recent: [],
         activeChart: null,
@@ -665,6 +668,7 @@ describe("Walkthrough spotlight tour and Studio clarity", () => {
     expect(studioWalkthroughPreviewHtml).toContain('data-walkthrough-stage-preview="true"');
     expect(studioWalkthroughPreviewHtml).toContain("Preview · appears after Generate");
     expect(studioWalkthroughPreviewHtml).toContain("Play Along");
+    expect(studioWalkthroughPreviewHtml).toContain("Auto-save");
     expect(studioWalkthroughPreviewHtml).not.toContain("Drop audio");
 
     // While a download is running, Remove Models is disabled; ModelsView stays focused
