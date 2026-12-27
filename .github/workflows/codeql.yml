@@ -100,3 +100,6 @@ jobs:
       uses: github/codeql-action/analyze@v4
       with:
         category: "/language:${{matrix.language}}"
+        # Keep SARIF security-alert uploads (upload: always), but skip the extra
+        # ~24s double database-bundle zip upload used only for variant analysis.
+        upload-database: false
