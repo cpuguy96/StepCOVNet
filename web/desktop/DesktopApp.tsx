@@ -41,6 +41,7 @@ import {
   unloadModels,
 } from "./api";
 import { BrandMark } from "./components/BrandMark";
+import { HelpMenu } from "./components/HelpMenu";
 import { ModelsView } from "./components/ModelsView";
 import { QueueView } from "./components/QueueView";
 import { StudioView } from "./components/StudioView";
@@ -97,6 +98,7 @@ export default function DesktopApp() {
 
   const [walkthroughOpen, setWalkthroughOpen] = useState(false);
   const [walkthroughStep, setWalkthroughStep] = useState<WalkthroughStep>(0);
+  const [helpMenuOpen, setHelpMenuOpen] = useState(false);
 
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
   const toastIdRef = useRef(0);
@@ -679,24 +681,6 @@ export default function DesktopApp() {
             <span className="text-sm font-semibold tracking-tight text-[#F8FAFC]">
               StepCOVNet
             </span>
-            {updateInfo?.current_version && (
-              <button
-                type="button"
-                disabled={checkingUpdate}
-                aria-busy={checkingUpdate}
-                onClick={() => void handleCheckUpdate()}
-                title={
-                  checkingUpdate
-                    ? "Checking for updates…"
-                    : updateInfo.update_available
-                      ? `StepCOVNet v${updateInfo.current_version} (v${updateInfo.latest_version} available). Click to re-check.`
-                      : `StepCOVNet v${updateInfo.current_version}. Click to check for updates.`
-                }
-                className={`px-1.5 py-0.5 rounded-md text-[11px] sc-mono text-[#94A3B8] hover:text-[#F8FAFC] hover:bg-white/[0.06] tabular-nums cursor-pointer disabled:opacity-60 disabled:cursor-wait transition ${checkingUpdate ? "animate-pulse" : ""}`}
-              >
-                {`v${updateInfo.current_version}`}
-              </button>
-            )}
           </div>
 
           <nav
@@ -767,19 +751,20 @@ export default function DesktopApp() {
             <span className="truncate">{shortDevice}</span>
           </div>
 
-          <button
-            type="button"
-            aria-label="Replay walkthrough"
-            title="Get Started"
-            onClick={() => {
+          <HelpMenu
+            open={helpMenuOpen}
+            updateInfo={updateInfo}
+            checkingUpdate={checkingUpdate}
+            onToggle={() => setHelpMenuOpen((v) => !v)}
+            onClose={() => setHelpMenuOpen(false)}
+            onStartTour={() => {
               setView("studio");
               setWalkthroughStep(0);
               setWalkthroughOpen(true);
             }}
-            className="w-8 h-8 rounded-lg border border-white/[0.1] bg-[#06080C] hover:border-[#38BDF8]/60 text-xs sc-mono font-semibold text-[#CBD5E1] hover:text-white inline-flex items-center justify-center cursor-pointer shrink-0 transition"
-          >
-            ?
-          </button>
+            onCheckUpdate={() => void handleCheckUpdate()}
+            onOpenUpdate={(info) => void handleOpenUpdate(info)}
+          />
         </div>
       </header>
 
@@ -795,6 +780,9 @@ export default function DesktopApp() {
           activeChart={activeChart}
           activeJob={activeJob}
           polishBusy={polishBusy}
+          walkthroughStagePreview={
+            walkthroughOpen && view === "studio" && walkthroughStep === 3
+          }
           onPickTrack={() => void handlePickTrack()}
           onDropTrackFile={handleDropTrackFile}
           onPickOutputDir={() => void handlePickOutputDir()}

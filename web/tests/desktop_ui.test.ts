@@ -28,6 +28,7 @@ import {
   buildRadarVertex,
   clampRadarValue,
 } from "../desktop/components/GrooveRadar";
+import { HelpMenu } from "../desktop/components/HelpMenu";
 import { ModelsView, formatLoadedPresetLabel } from "../desktop/components/ModelsView";
 import { QuickPolish } from "../desktop/components/QuickPolish";
 import {
@@ -296,7 +297,7 @@ describe("Walkthrough spotlight tour and Studio clarity", () => {
     expect(step0Html).toContain('aria-label="Close walkthrough"');
     expect(step0Html).not.toContain(">Back<");
 
-    // Step 2 adapts copy when no song is loaded yet.
+    // Step 2 adapts copy when no song is loaded yet and avoids unnecessary hotkey clutter.
     const step2EmptyHtml = renderToStaticMarkup(
       createElement(WalkthroughOverlay, {
         open: true,
@@ -308,9 +309,10 @@ describe("Walkthrough spotlight tour and Studio clarity", () => {
       }),
     );
     expect(step2EmptyHtml).toContain("Once a song is loaded, press Generate");
+    expect(step2EmptyHtml).not.toContain("Ctrl+Enter");
 
-    // Step 3 adapts title + copy to honestly explain the empty Drop audio stage
-    // before generation, and switches to Play, sync & save once a chart is ready.
+    // Step 3 pairs with the live visual stage preview when no chart is generated yet,
+    // and switches to Play, sync & save once a real chart is ready.
     const step3EmptyHtml = renderToStaticMarkup(
       createElement(WalkthroughOverlay, {
         open: true,
@@ -321,8 +323,8 @@ describe("Walkthrough spotlight tour and Studio clarity", () => {
         onComplete: () => {},
       }),
     );
-    expect(step3EmptyHtml).toContain("Your chart appears here");
-    expect(step3EmptyHtml).toContain("After you drop a song here and press Generate");
+    expect(step3EmptyHtml).toContain("Preview, play &amp; save");
+    expect(step3EmptyHtml).toContain("After generating, your chart opens right here");
     expect(step3EmptyHtml).not.toContain("Play, sync &amp; save");
 
     const step3LoadedHtml = renderToStaticMarkup(
@@ -335,7 +337,7 @@ describe("Walkthrough spotlight tour and Studio clarity", () => {
         onComplete: () => {},
       }),
     );
-    expect(step3LoadedHtml).toContain("Your chart appears here");
+    expect(step3LoadedHtml).toContain("Preview, play &amp; save");
     expect(step3LoadedHtml).toContain("Once generation finishes");
 
     const step3Html = renderToStaticMarkup(
@@ -353,6 +355,35 @@ describe("Walkthrough spotlight tour and Studio clarity", () => {
     expect(step3Html).toContain("nudge Sync -5 / +5");
     expect(step3Html).toContain(">Back<");
     expect(step3Html).toContain(">Done<");
+
+    // HelpMenu surfaces Quick Tour, explicit Check for Updates, and clean version footer.
+    const helpMenuHtml = renderToStaticMarkup(
+      createElement(HelpMenu, {
+        open: true,
+        updateInfo: {
+          checked: true,
+          current_version: "2.1.1",
+          latest_version: "2.1.2",
+          update_available: true,
+          release_url: "https://stepcov.net/download",
+          download_url: "https://stepcov.net/download",
+          channel: "direct",
+          release_notes: "",
+          checked_at: 1,
+          cached: false,
+        },
+        checkingUpdate: false,
+        onToggle: () => {},
+        onClose: () => {},
+        onStartTour: () => {},
+        onCheckUpdate: () => {},
+        onOpenUpdate: () => {},
+      }),
+    );
+    expect(helpMenuHtml).toContain("Quick Tour");
+    expect(helpMenuHtml).toContain("Check for Updates");
+    expect(helpMenuHtml).toContain("Get v2.1.2");
+    expect(helpMenuHtml).toContain("v2.1.1");
   });
 
   it("renders QuickPolish with a single Edit Info action, cover thumbnail, and clear tooltips", () => {
@@ -583,16 +614,58 @@ describe("Walkthrough spotlight tour and Studio clarity", () => {
         onClearCache: () => {},
       }),
     );
-    expect(modelsExternalHtml).toContain("Stored outside app folder");
+    expect(modelsExternalHtml).toContain("Loaded outside app folder");
     expect(modelsExternalHtml).toContain("Outside app folder");
     expect(modelsExternalHtml).toContain(
-      "Models are stored outside this app folder",
+      "Models are managed outside this app folder",
     );
     expect(modelsExternalHtml).not.toContain("External weights");
     expect(modelsExternalHtml).not.toContain(">Weights<");
     expect(modelsExternalHtml).not.toContain(">Remove<");
     expect(modelsExternalHtml).not.toContain(">Remove Models<");
     expect(modelsExternalHtml).not.toContain(">Clear Cache<");
+
+    // StudioView renders a clean Generate button (no Ctrl+Enter badge) and swaps the empty
+    // Drop audio zone for the visual chart preview during Walkthrough Step 4.
+    expect(studioHtml).not.toContain("Ctrl+Enter");
+    expect(studioHtml).toContain("Drop audio");
+    expect(studioHtml).not.toContain('data-walkthrough-stage-preview="true"');
+
+    const studioWalkthroughPreviewHtml = renderToStaticMarkup(
+      createElement(StudioView, {
+        prefs: DEFAULT_PREFS,
+        models: modelsFixture,
+        track: null,
+        outputDir: "",
+        bpmOverride: null,
+        recent: [],
+        activeChart: null,
+        activeJob: null,
+        polishBusy: false,
+        walkthroughStagePreview: true,
+        onPickTrack: () => {},
+        onDropTrackFile: () => {},
+        onPickOutputDir: () => {},
+        onOutputDirChange: () => {},
+        onBpmOverrideChange: () => {},
+        onUpdatePrefs: () => {},
+        onUpdateSettings: () => {},
+        onStartGenerate: () => {},
+        onCancelJob: () => {},
+        onOpenRecent: () => {},
+        onPolish: async () => {},
+        onSaveChart: () => {},
+        onOpenFolder: () => {},
+        onExportZip: () => {},
+        onRegenerateChart: () => {},
+        onNavigate: () => {},
+        onToast: () => {},
+      }),
+    );
+    expect(studioWalkthroughPreviewHtml).toContain('data-walkthrough-stage-preview="true"');
+    expect(studioWalkthroughPreviewHtml).toContain("Preview · appears after Generate");
+    expect(studioWalkthroughPreviewHtml).toContain("Play Along");
+    expect(studioWalkthroughPreviewHtml).not.toContain("Drop audio");
 
     // While a download is running, Remove Models is disabled; ModelsView stays focused
     // on hardware/presets/storage without an app-update card tacked onto the bottom.

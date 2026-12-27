@@ -32,17 +32,17 @@ export const WALKTHROUGH_STEPS: ReadonlyArray<WalkthroughStepDef> = [
     id: 2,
     target: "generate",
     title: "Generate your chart",
-    hint: "Press Generate (or Ctrl+Enter). Output folder is optional so you can preview before saving.",
+    hint: "Press Generate to build your chart. Output folder is optional so you can preview before saving.",
     emptyTrackHint:
-      "Once a song is loaded, press Generate (or Ctrl+Enter). Output folder is optional so you can preview before saving.",
+      "Once a song is loaded, press Generate. Output folder is optional so you can preview before saving.",
   },
   {
     id: 3,
     target: "stage",
-    title: "Your chart appears here",
-    hint: "After you drop a song here and press Generate, this area switches to the live chart player to Watch, Play Along, tweak Sync, and Save or export a .ZIP.",
+    title: "Preview, play & save",
+    hint: "After generating, your chart opens right here: Watch or Play Along (D F J K), nudge Sync -5 / +5, edit cover info, then Save a song folder or export a .ZIP.",
     loadedStageHint:
-      "Once generation finishes, this area switches to the live chart player to Watch, Play Along, tweak Sync, and Save or export a .ZIP.",
+      "Once generation finishes, your chart opens right here: Watch or Play Along (D F J K), nudge Sync -5 / +5, edit cover info, then Save a song folder or export a .ZIP.",
     readyTitle: "Play, sync & save",
     readyHint:
       "Preview or Play Along right here, nudge Sync -5 / +5 if arrows feel early or late, edit cover info, then Save a playable song folder or export a .ZIP.",

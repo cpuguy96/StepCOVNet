@@ -24,6 +24,7 @@ import { ALL_DIFFICULTIES } from "../types";
 import { useDancePadGamepad } from "./GamepadListener";
 import { GrooveRadar } from "./GrooveRadar";
 import { QuickPolish } from "./QuickPolish";
+import { WalkthroughStagePreview } from "./WalkthroughStagePreview";
 import { WaveformPlayer } from "./WaveformPlayer";
 
 const STAGE_ORDER: ReadonlyArray<{ id: JobStageId; label: string }> = [
@@ -44,6 +45,7 @@ export interface StudioViewProps {
   activeChart: ChartPayload | null;
   activeJob: JobSnapshot | null;
   polishBusy: boolean;
+  walkthroughStagePreview?: boolean;
   onPickTrack: () => void;
   onDropTrackFile: (file: File) => void;
   onPickOutputDir: () => void;
@@ -97,6 +99,7 @@ export function StudioView({
   activeChart,
   activeJob,
   polishBusy,
+  walkthroughStagePreview = false,
   onPickTrack,
   onDropTrackFile,
   onPickOutputDir,
@@ -450,11 +453,6 @@ export function StudioView({
             className="w-full h-10 px-4 rounded-xl btn-accent text-sm font-semibold flex items-center justify-center gap-2 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed disabled:filter-none"
           >
             <span>{isGenerating ? "Generating…" : "Generate"}</span>
-            {!isGenerating && (
-              <kbd className="hidden sm:inline-block px-1.5 py-0.5 rounded bg-white/15 border border-white/20 text-[11px] sc-mono text-white/90 leading-none">
-                Ctrl+Enter
-              </kbd>
-            )}
           </button>
         </div>
 
@@ -565,6 +563,12 @@ export function StudioView({
           dragOver ? "ring-2 ring-inset ring-[#38BDF8]/60 bg-[#38BDF8]/[0.03]" : ""
         }`}
       >
+        {walkthroughStagePreview && (stageState === "empty" || stageState === "loaded") ? (
+          <div className="h-full min-h-[420px] flex flex-col items-center justify-center">
+            <WalkthroughStagePreview />
+          </div>
+        ) : (
+          <>
         {stageState === "empty" && (
           <div className="h-full min-h-[420px] max-w-3xl mx-auto flex flex-col justify-center gap-6">
             <div
@@ -684,6 +688,8 @@ export function StudioView({
               durationHintSec={track.duration_sec}
             />
           </div>
+        )}
+          </>
         )}
 
         {stageState === "generating" && activeJob && (

@@ -1,0 +1,180 @@
+import { useEffect, useRef } from "react";
+import type { AppUpdateInfo } from "../types";
+
+export interface HelpMenuProps {
+  open: boolean;
+  updateInfo: AppUpdateInfo | null;
+  checkingUpdate: boolean;
+  onToggle: () => void;
+  onClose: () => void;
+  onStartTour: () => void;
+  onCheckUpdate: () => void;
+  onOpenUpdate: (info: AppUpdateInfo) => void;
+}
+
+export function HelpMenu({
+  open,
+  updateInfo,
+  checkingUpdate,
+  onToggle,
+  onClose,
+  onStartTour,
+  onCheckUpdate,
+  onOpenUpdate,
+}: HelpMenuProps) {
+  const containerRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!open || typeof window === "undefined") return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (
+        containerRef.current &&
+        e.target instanceof Node &&
+        !containerRef.current.contains(e.target)
+      ) {
+        onClose();
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        onClose();
+      }
+    };
+    window.addEventListener("mousedown", onPointerDown);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("mousedown", onPointerDown);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [open, onClose]);
+
+  const updateSubtext = checkingUpdate
+    ? "Checking…"
+    : updateInfo?.update_available
+      ? `v${updateInfo.latest_version} available`
+      : updateInfo?.checked
+        ? "Up to date"
+        : "Check for new releases";
+
+  return (
+    <div ref={containerRef} className="relative shrink-0">
+      <button
+        type="button"
+        aria-label="Help and updates"
+        aria-haspopup="menu"
+        aria-expanded={open}
+        title="Help & Updates"
+        onClick={onToggle}
+        className={`w-8 h-8 rounded-lg border text-xs sc-mono font-semibold inline-flex items-center justify-center cursor-pointer shrink-0 transition ${
+          open
+            ? "border-[#38BDF8]/70 bg-[#131927] text-white"
+            : "border-white/[0.1] bg-[#06080C] hover:border-[#38BDF8]/60 text-[#CBD5E1] hover:text-white"
+        }`}
+      >
+        ?
+      </button>
+
+      {open && (
+        <div
+          role="menu"
+          aria-label="Help menu"
+          className="absolute right-0 mt-2 w-60 rounded-xl border border-white/[0.12] bg-[#0C1019]/98 backdrop-blur-md shadow-2xl py-1.5 z-50"
+        >
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              onClose();
+              onStartTour();
+            }}
+            className="w-full px-3 py-2 text-left hover:bg-white/[0.06] flex items-start gap-2.5 cursor-pointer transition"
+          >
+            <svg
+              width="14"
+              height="14"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2"
+              aria-hidden="true"
+              className="mt-0.5 text-[#38BDF8] shrink-0"
+            >
+              <circle cx="12" cy="12" r="10" />
+              <polygon points="10 8 16 12 10 16 10 8" />
+            </svg>
+            <div className="min-w-0">
+              <div className="text-xs font-medium text-[#F8FAFC]">Quick Tour</div>
+              <div className="text-[11px] text-[#94A3B8]">
+                4-step walkthrough
+              </div>
+            </div>
+          </button>
+
+          <button
+            type="button"
+            role="menuitem"
+            disabled={checkingUpdate}
+            onClick={() => onCheckUpdate()}
+            className="w-full px-3 py-2 text-left hover:bg-white/[0.06] disabled:opacity-60 disabled:cursor-wait flex items-start gap-2.5 cursor-pointer transition"
+          >
+            <svg
+              width="14"
+              height="14"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2"
+              aria-hidden="true"
+              className={`mt-0.5 text-[#94A3B8] shrink-0 ${checkingUpdate ? "animate-spin" : ""}`}
+            >
+              <path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8" />
+              <path d="M21 3v5h-5" />
+            </svg>
+            <div className="min-w-0">
+              <div className="text-xs font-medium text-[#F8FAFC]">
+                Check for Updates
+              </div>
+              <div
+                className={`text-[11px] ${
+                  updateInfo?.update_available
+                    ? "text-[#7DD3FC]"
+                    : updateInfo?.checked && !checkingUpdate
+                      ? "text-[#34D399]"
+                      : "text-[#94A3B8]"
+                }`}
+              >
+                {updateSubtext}
+              </div>
+            </div>
+          </button>
+
+          {updateInfo?.update_available && (
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                onClose();
+                onOpenUpdate(updateInfo);
+              }}
+              className="w-full px-3 py-2 text-left hover:bg-[#38BDF8]/12 flex items-center justify-between gap-2 cursor-pointer transition"
+            >
+              <span className="text-xs font-semibold text-[#7DD3FC]">
+                Get v{updateInfo.latest_version}
+              </span>
+              <span className="text-[11px] text-[#94A3B8]">
+                {updateInfo.channel === "msix" ? "Microsoft Store" : "Download"}
+              </span>
+            </button>
+          )}
+
+          {updateInfo?.current_version && (
+            <div className="mt-1 pt-1.5 px-3 pb-1 border-t border-white/[0.08] flex items-center justify-between text-[11px] sc-mono text-[#94A3B8] tabular-nums">
+              <span>StepCOVNet</span>
+              <span>v{updateInfo.current_version}</span>
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}

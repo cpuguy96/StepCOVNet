@@ -317,22 +317,22 @@ export function ModelsView({
                       if (preset.ready) {
                         if (preset.shared_only) {
                           return (
-                            <div
+                            <p
                               title="These files are also used by Studio Best. Remove Studio Best first to free them."
-                              className="w-full py-2 px-3 rounded-lg border border-white/[0.06] bg-[#06080C]/60 text-center text-xs text-[#94A3B8]"
+                              className="py-1.5 text-center text-xs text-[#94A3B8]"
                             >
                               Included with Studio Best
-                            </div>
+                            </p>
                           );
                         }
                         if (!hasRemovableFiles) {
                           return (
-                            <div
+                            <p
                               title="These models live in another folder outside StepCOVNet, so they won't be deleted from here."
-                              className="w-full py-2 px-3 rounded-lg border border-white/[0.06] bg-[#06080C]/60 text-center text-xs text-[#94A3B8]"
+                              className="py-1.5 text-center text-xs text-[#94A3B8]"
                             >
-                              Stored outside app folder
-                            </div>
+                              Loaded outside app folder · manage on disk
+                            </p>
                           );
                         }
                         return (
@@ -485,9 +485,9 @@ export function ModelsView({
 
               <div className="flex flex-wrap items-center gap-2 shrink-0">
                 {!hasLocalModels && !hasLocalCache ? (
-                  <span className="text-xs text-[#64748B]">
+                  <span className="text-xs text-[#94A3B8]">
                     {hasExternalReady
-                      ? "Models are stored outside this app folder"
+                      ? "Models are managed outside this app folder"
                       : "Nothing downloaded yet"}
                   </span>
                 ) : (
