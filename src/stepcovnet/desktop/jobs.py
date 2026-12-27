@@ -198,7 +198,7 @@ def resolve_warm_models(
         and not onset_override
         and not arrow_override
         and not preset_loading_mod.preset_checkpoints_available(
-            raw_preset, base_dir=app_root
+            raw_preset, base_dir=app_root, app_root=app_root
         )
     ):
         sync_root = desktop_models.resolve_app_root(app_root)
@@ -219,7 +219,7 @@ def resolve_warm_models(
                 progress_cb=on_download_progress,
             )
             use_preset = preset_loading_mod.preset_checkpoints_available(
-                raw_preset, base_dir=app_root
+                raw_preset, base_dir=app_root, app_root=app_root
             )
         else:
             use_preset = False
@@ -245,7 +245,7 @@ def resolve_warm_models(
             )
 
     if use_preset:
-        loaded = presets_mod.load_preset(raw_preset)
+        loaded = presets_mod.load_preset(raw_preset, app_root=app_root)
         preset_kwargs = preset_loading_mod.preset_generate_kwargs(loaded)
         if onset_override:
             onset_model = beat_tracking_mod.load_onset_model_auto(

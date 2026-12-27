@@ -496,3 +496,45 @@ class PromoteChampionTest(unittest.TestCase):
                     0,
                 )
             self.assertNotIn("[FAST-PARITY]", buf_clean.getvalue())
+
+            # --publish_weights calls publish_weights_release.main and propagates errors.
+            with mock.patch.object(
+                promote_champion.publish_weights_release,
+                "main",
+                return_value=0,
+                autospec=True,
+            ) as mock_pub:
+                rc_pub = promote_champion.main(
+                    [
+                        "--from_e2e_json",
+                        str(champ_e2e),
+                        "--name",
+                        "fast",
+                        "--version",
+                        "2026.12.27-fast-pub",
+                        "--publish_weights",
+                    ],
+                    repo_root=root,
+                )
+            self.assertEqual(rc_pub, 0)
+            mock_pub.assert_called_once_with(["--repo-root", str(root)])
+
+            with mock.patch.object(
+                promote_champion.publish_weights_release,
+                "main",
+                return_value=7,
+                autospec=True,
+            ):
+                rc_pub_err = promote_champion.main(
+                    [
+                        "--from_e2e_json",
+                        str(champ_e2e),
+                        "--name",
+                        "fast",
+                        "--version",
+                        "2026.12.27-fast-pub",
+                        "--publish_weights",
+                    ],
+                    repo_root=root,
+                )
+            self.assertEqual(rc_pub_err, 7)

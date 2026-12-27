@@ -114,13 +114,26 @@ class PublishWeightsReleaseTest(unittest.TestCase):
                 autospec=True,
             ):
                 staged, manifest = publish_weights_release.stage_assets_for_upload(
-                    assets, stage_dir
+                    assets, stage_dir, repo_root=root, preset_names=["fast"]
                 )
-            self.assertEqual(len(staged), 3)
+            self.assertEqual(len(staged), 4)
+            self.assertTrue((stage_dir / "preset--fast.json").is_file())
             self.assertTrue(manifest.is_file())
             data = json.loads(manifest.read_text(encoding="utf-8"))
             self.assertEqual(len(data["assets"]), 2)
             self.assertIn("/releases/download/weights", data["base_url"])
+            self.assertIn("fast", data["presets"])
+            self.assertEqual(data["presets"]["fast"]["asset_name"], "preset--fast.json")
+            self.assertEqual(data["presets"]["fast"]["version"], "v1")
+            self.assertEqual(
+                data["presets"]["fast"]["sha256"],
+                hashlib.sha256(
+                    (stage_dir / "preset--fast.json").read_bytes()
+                ).hexdigest(),
+            )
+            self.assertIsInstance(
+                data["presets"]["fast"]["required_capabilities"], list
+            )
 
             # Dry-run CLI succeeds without calling gh.
             stdout = io.StringIO()
@@ -385,6 +398,86 @@ class PublishWeightsReleaseTest(unittest.TestCase):
                 publish_weights_release.collect_verified_weight_assets(
                     repo_root=dup_root, preset_names=["fast"]
                 )
+
+            # Partial --preset live upload is blocked when other presets exist.
+            champ_payload = json.loads(
+                (good_root / "configs" / "generation" / "fast.json").read_text(
+                    encoding="utf-8"
+                )
+            )
+            champ_payload["name"] = "champion"
+            (good_root / "configs" / "generation" / "champion.json").write_text(
+                json.dumps(champ_payload),
+                encoding="utf-8",
+            )
+            (good_root / "configs" / "generation" / "default.json").write_text(
+                json.dumps({"preset": "champion"}),
+                encoding="utf-8",
+            )
+            with self.assertRaisesRegex(ValueError, "partial --preset live upload"):
+                publish_weights_release.publish_weights_release(
+                    repo_root=good_root, preset_names=["fast"]
+                )
+            # Passing ["default", "fast"] resolves "default" -> "champion" when staging.
+            assets_all = publish_weights_release.collect_verified_weight_assets(
+                repo_root=good_root, preset_names=["default", "fast"]
+            )
+            stage_alias_dir = pathlib.Path(tmp) / "stage_alias"
+            staged_alias, alias_manifest_path = (
+                publish_weights_release.stage_assets_for_upload(
+                    assets_all,
+                    stage_alias_dir,
+                    repo="owner/repo",
+                    tag="weights",
+                    repo_root=good_root,
+                    preset_names=["default", "fast"],
+                )
+            )
+            alias_manifest = json.loads(alias_manifest_path.read_text(encoding="utf-8"))
+            self.assertEqual(
+                sorted(alias_manifest["presets"].keys()),
+                ["champion", "fast"],
+            )
+            self.assertIn("preset--champion.json", [p.name for p in staged_alias])
+            self.assertIn("preset--fast.json", [p.name for p in staged_alias])
+
+            # repo_root=None omits presets metadata; nonexistent preset_name skips missing json.
+            staged_no_root, no_root_manifest_p = (
+                publish_weights_release.stage_assets_for_upload(
+                    assets_all,
+                    pathlib.Path(tmp) / "stage_no_root",
+                    repo="owner/repo",
+                    tag="weights",
+                )
+            )
+            no_root_manifest = json.loads(
+                no_root_manifest_p.read_text(encoding="utf-8")
+            )
+            self.assertNotIn("presets", no_root_manifest)
+            self.assertTrue(staged_no_root)
+            _, missing_preset_manifest_p = (
+                publish_weights_release.stage_assets_for_upload(
+                    assets_all,
+                    pathlib.Path(tmp) / "stage_missing_preset",
+                    repo="owner/repo",
+                    tag="weights",
+                    repo_root=good_root,
+                    preset_names=["nonexistent"],
+                )
+            )
+            self.assertNotIn(
+                "presets",
+                json.loads(missing_preset_manifest_p.read_text(encoding="utf-8")),
+            )
+            # Dry-run subset remains allowed for verification.
+            self.assertEqual(
+                len(
+                    publish_weights_release.publish_weights_release(
+                        repo_root=good_root, preset_names=["fast"], dry_run=True
+                    )
+                ),
+                2,
+            )
 
             # wslpath failure for Windows gh.exe raises loudly instead of passing POSIX paths.
             with (

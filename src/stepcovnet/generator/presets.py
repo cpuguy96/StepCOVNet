@@ -52,9 +52,22 @@ DEFAULT_PRESET_ALIAS: str = "default"
 DEFAULT_PRESET_NAME: str = "champion"
 CUSTOM_PRESET_NAME: str = "custom"
 PRESETS_ENV_VAR: str = "STEPCOVNET_PRESETS_DIR"
+PRESET_OVERLAY_DIR_ENV_VAR: str = "STEPCOVNET_PRESET_OVERLAY_DIR"
 APP_ROOT_ENV_VAR: str = "STEPCOVNET_APP_ROOT"
 MODELS_BASE_DIR_ENV_VAR: str = "STEPCOVNET_MODELS_BASE_DIR"
 _DEFAULT_MANIFEST_FILENAME: str = "default.json"
+_VERSION_DATE_PREFIX_LEN: int = 10
+
+RUNTIME_PRESET_CAPABILITIES: frozenset[str] = frozenset(
+    {
+        "stage1_48f",
+        "stems48_44k",
+        "accomp_hpss48",
+        "drum_local_sim",
+        "stage2a",
+        "best_of_n",
+    }
+)
 
 E2E_ONLY_STAGE1_EXTRA_KEYS: frozenset[str] = frozenset(
     {
@@ -290,39 +303,223 @@ def get_default_preset_name(presets_dir: pathlib.Path | None = None) -> str:
     return DEFAULT_PRESET_NAME
 
 
-def list_presets(presets_dir: pathlib.Path | None = None) -> list[str]:
+def get_preset_overlay_dir(
+    app_root: pathlib.Path | None = None,
+) -> pathlib.Path | None:
+    """Return the writable user/portable preset overlay directory, if configured.
+
+    Checks ``STEPCOVNET_PRESET_OVERLAY_DIR`` first, then ``<app_root>/presets``
+    when ``app_root`` or ``STEPCOVNET_APP_ROOT`` is set and is NOT a git repo
+    checkout. Returns ``None`` in git checkouts so remote preset sync never
+    creates untracked files or shadows tracked ``configs/generation/*.json``.
+
+    Args:
+        app_root: Optional portable/installed app root directory.
+
+    Returns:
+        Overlay directory path, or ``None`` when not configured or inside a git repo.
+    """
+    env_overlay = os.environ.get(PRESET_OVERLAY_DIR_ENV_VAR, "").strip()
+    if env_overlay:
+        return pathlib.Path(env_overlay)
+    cand_root: pathlib.Path | None = None
+    if app_root is not None:
+        cand_root = pathlib.Path(app_root)
+    else:
+        env_root = os.environ.get(APP_ROOT_ENV_VAR, "").strip()
+        if env_root:
+            cand_root = pathlib.Path(env_root)
+    if cand_root is None or (cand_root / ".git").exists():
+        return None
+    return cand_root / "presets"
+
+
+def version_date_prefix(version: str) -> str:
+    """Return ``YYYY.MM.DD`` prefix from ``version`` when present, else ``""``."""
+    v = version.strip()
+    if (
+        len(v) >= _VERSION_DATE_PREFIX_LEN
+        and v[4] == "."
+        and v[7] == "."
+        and v[:4].isdigit()
+        and v[5:7].isdigit()
+        and v[8:10].isdigit()
+    ):
+        return v[:_VERSION_DATE_PREFIX_LEN]
+    return ""
+
+
+def _read_preset_version(path: pathlib.Path) -> str | None:
+    """Read the ``version`` field from a compatible preset JSON file, or ``None``."""
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(raw, dict) or raw.get("schema_version") != SCHEMA_VERSION:
+        return None
+    return str(raw.get("version", "")).strip()
+
+
+def _is_mtime_newer_or_equal(
+    overlay_path: pathlib.Path,
+    bundled_path: pathlib.Path,
+) -> bool:
+    try:
+        return overlay_path.stat().st_mtime >= bundled_path.stat().st_mtime
+    except OSError:
+        return False
+
+
+def is_overlay_preset_preferred(
+    overlay_path: pathlib.Path,
+    bundled_path: pathlib.Path | None,
+) -> bool:
+    """Return ``True`` if ``overlay_path`` is valid and strictly newer than ``bundled_path``.
+
+    Ensures an older cached remote preset never shadows a freshly upgraded app
+    bundle whose bundled manifest has a newer date prefix, equal version, or
+    newer revision string.
+
+    Args:
+        overlay_path: Candidate preset JSON file in the writable overlay dir.
+        bundled_path: Corresponding bundled preset JSON file, or ``None``.
+
+    Returns:
+        ``True`` when ``overlay_path`` should be loaded instead of ``bundled_path``.
+    """
+    if not overlay_path.is_file():
+        return False
+    overlay_ver = _read_preset_version(overlay_path)
+    if overlay_ver is None:
+        return False
+    if bundled_path is None or not bundled_path.is_file():
+        return True
+    bundled_ver = _read_preset_version(bundled_path)
+    if bundled_ver is None:
+        return True
+    if overlay_ver == bundled_ver:
+        return False
+    ov_date = version_date_prefix(overlay_ver)
+    bu_date = version_date_prefix(bundled_ver)
+    if ov_date and bu_date:
+        if ov_date > bu_date:
+            return True
+        if ov_date < bu_date:
+            return False
+        # Same-day revision: prefer whichever file was installed/synced more recently.
+        return _is_mtime_newer_or_equal(overlay_path, bundled_path)
+    if ov_date and not bu_date:
+        return True
+    if bu_date and not ov_date:
+        return False
+    if overlay_ver <= bundled_ver:
+        return False
+    return _is_mtime_newer_or_equal(overlay_path, bundled_path)
+
+
+def infer_preset_capabilities(preset: GenerationPreset) -> tuple[str, ...]:
+    """Infer sorted runtime capability tags required to execute ``preset``.
+
+    Args:
+        preset: Loaded :class:`GenerationPreset` manifest.
+
+    Returns:
+        Sorted tuple of capability identifiers required by this preset.
+    """
+    caps: set[str] = set()
+    s1_paths = [m.path.lower() for m in preset.stage1.models]
+    s2_paths = [m.path.lower() for m in preset.stage2.models]
+    kp_path = str(
+        preset.stage2.decoding.get("selection_kind_planner_path") or ""
+    ).lower()
+    if any("48f" in p or "44k" in p for p in s1_paths):
+        caps.add("stage1_48f")
+    if any("44k" in p or "stems48" in p for p in (*s1_paths, kp_path)):
+        caps.add("stems48_44k")
+    if any("hpss88" in p or "accomp_hpss" in p for p in s1_paths):
+        caps.add("accomp_hpss48")
+    if any("drum_local_sim" in p for p in s2_paths) or bool(
+        preset.stage2.decoding.get("selection_drum_repeat_guard")
+    ):
+        caps.add("drum_local_sim")
+    if kp_path:
+        caps.add("stage2a")
+    if int(preset.stage2.decoding.get("selection_best_of_n", 1)) > 1:
+        caps.add("best_of_n")
+    return tuple(sorted(caps))
+
+
+def resolve_bundled_presets_dir(
+    presets_dir: pathlib.Path | None,
+    app_root: pathlib.Path | None,
+) -> pathlib.Path:
+    """Resolve the bundled presets directory for ``presets_dir`` or ``app_root``."""
+    if presets_dir is not None:
+        return pathlib.Path(presets_dir)
+    if app_root is not None:
+        root_p = pathlib.Path(app_root)
+        portable_dir = root_p / "app" / "configs" / "generation"
+        if portable_dir.is_dir():
+            return portable_dir
+        direct_dir = root_p / "configs" / "generation"
+        if direct_dir.is_dir():
+            return direct_dir
+    return get_default_presets_dir()
+
+
+def list_presets(
+    presets_dir: pathlib.Path | None = None,
+    *,
+    app_root: pathlib.Path | None = None,
+    overlay_dir: pathlib.Path | None = None,
+) -> list[str]:
     """Return sorted available preset names under ``presets_dir``.
 
     Args:
         presets_dir: Optional directory containing preset JSON files.
+        app_root: Optional app root for resolving the writable overlay dir.
+        overlay_dir: Optional explicit overlay directory override.
 
     Returns:
         Sorted preset stem names excluding ``default.json``.
     """
-    root_dir = (
-        pathlib.Path(presets_dir)
-        if presets_dir is not None
-        else get_default_presets_dir()
-    )
-    if not root_dir.is_dir():
-        return []
-    return sorted(
-        p.stem
-        for p in root_dir.glob("*.json")
-        if p.is_file() and p.name != _DEFAULT_MANIFEST_FILENAME
-    )
+    root_dir = resolve_bundled_presets_dir(presets_dir, app_root)
+    names: set[str] = set()
+    if root_dir.is_dir():
+        names.update(
+            p.stem
+            for p in root_dir.glob("*.json")
+            if p.is_file() and p.name != _DEFAULT_MANIFEST_FILENAME
+        )
+    if presets_dir is None:
+        resolved_overlay = (
+            pathlib.Path(overlay_dir)
+            if overlay_dir is not None
+            else get_preset_overlay_dir(app_root)
+        )
+        if resolved_overlay is not None and resolved_overlay.is_dir():
+            names.update(
+                p.stem
+                for p in resolved_overlay.glob("*.json")
+                if p.is_file() and p.name != _DEFAULT_MANIFEST_FILENAME
+            )
+    return sorted(names)
 
 
 def resolve_preset_path(
     preset: str | pathlib.Path,
     *,
     presets_dir: pathlib.Path | None = None,
+    app_root: pathlib.Path | None = None,
+    overlay_dir: pathlib.Path | None = None,
 ) -> pathlib.Path:
     """Resolve a preset name, ``"default"`` alias, or explicit JSON file path.
 
     Args:
         preset: Preset name (e.g., ``"champion"``), ``"default"``, or JSON path.
         presets_dir: Optional directory containing preset JSON files.
+        app_root: Optional app root for resolving the writable overlay dir.
+        overlay_dir: Optional explicit overlay directory override.
 
     Returns:
         Resolved path to the preset JSON file.
@@ -338,21 +535,30 @@ def resolve_preset_path(
     if direct.is_file():
         return direct.resolve()
 
-    root_dir = (
-        pathlib.Path(presets_dir)
-        if presets_dir is not None
-        else get_default_presets_dir()
-    )
+    root_dir = resolve_bundled_presets_dir(presets_dir, app_root)
     target_name = (
         get_default_preset_name(root_dir)
         if raw == DEFAULT_PRESET_ALIAS
         else raw.removesuffix(".json")
     )
     candidate = root_dir / f"{target_name}.json"
+    if presets_dir is None:
+        resolved_overlay = (
+            pathlib.Path(overlay_dir)
+            if overlay_dir is not None
+            else get_preset_overlay_dir(app_root)
+        )
+        if resolved_overlay is not None and resolved_overlay != root_dir:
+            overlay_cand = resolved_overlay / f"{target_name}.json"
+            if is_overlay_preset_preferred(overlay_cand, candidate):
+                return overlay_cand.resolve()
     if candidate.is_file():
         return candidate.resolve()
 
-    available = ", ".join(list_presets(root_dir)) or "(none)"
+    available = (
+        ", ".join(list_presets(presets_dir, app_root=app_root, overlay_dir=overlay_dir))
+        or "(none)"
+    )
     raise FileNotFoundError(
         f"Generation preset {raw!r} not found under {root_dir} "
         f"(available: {available})."
@@ -407,8 +613,9 @@ def resolve_checkpoint_path(
     raise FileNotFoundError(
         f"Preset checkpoint {raw_path!r} not found (searched: "
         f"{', '.join(str(r) for r in search_roots)}). "
-        "Run `python scripts/sync_generation_models.py --pull` to download "
-        "preset checkpoints."
+        "Ensure online access so StepCOVNet can auto-download verified preset "
+        "weights from GitHub Releases (or run "
+        "`python scripts/sync_generation_models.py --pull` for private remote sync)."
     )
 
 
@@ -504,12 +711,16 @@ def load_preset(
     preset: str | pathlib.Path,
     *,
     presets_dir: pathlib.Path | None = None,
+    app_root: pathlib.Path | None = None,
+    overlay_dir: pathlib.Path | None = None,
 ) -> GenerationPreset:
     """Load and validate a ``GenerationPreset`` manifest from JSON.
 
     Args:
         preset: Preset name (e.g., ``"champion"``), ``"default"``, or JSON path.
         presets_dir: Optional directory containing preset JSON files.
+        app_root: Optional app root for resolving the writable overlay dir.
+        overlay_dir: Optional explicit overlay directory override.
 
     Returns:
         Validated ``GenerationPreset`` dataclass instance.
@@ -518,7 +729,12 @@ def load_preset(
         FileNotFoundError: If the preset manifest file cannot be found.
         ValueError: If the manifest schema or fields are invalid.
     """
-    path = resolve_preset_path(preset, presets_dir=presets_dir)
+    path = resolve_preset_path(
+        preset,
+        presets_dir=presets_dir,
+        app_root=app_root,
+        overlay_dir=overlay_dir,
+    )
     data = json.loads(path.read_text(encoding="utf-8"))
     if not isinstance(data, dict):
         raise ValueError(f"Preset manifest must be a JSON object: {path}")
@@ -832,6 +1048,8 @@ __all__ = [
     "MODELS_BASE_DIR_ENV_VAR",
     "ModelSpec",
     "PRESETS_ENV_VAR",
+    "PRESET_OVERLAY_DIR_ENV_VAR",
+    "RUNTIME_PRESET_CAPABILITIES",
     "S2A_ADAPTIVE_BAND_NAME",
     "SCHEMA_VERSION",
     "Stage1Spec",
@@ -841,6 +1059,9 @@ __all__ = [
     "VALID_STAGE1_EXTRA_KEYS",
     "get_default_preset_name",
     "get_default_presets_dir",
+    "get_preset_overlay_dir",
+    "infer_preset_capabilities",
+    "is_overlay_preset_preferred",
     "list_presets",
     "load_preset",
     "preset_to_dict",
@@ -852,4 +1073,5 @@ __all__ = [
     "validate_extreme_twist_penalty",
     "validate_s2a_pool_mode",
     "validate_selection_best_of_n",
+    "version_date_prefix",
 ]

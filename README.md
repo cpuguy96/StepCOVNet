@@ -46,12 +46,9 @@ pip install .             # Development extras: pip install .[dev]
 
 ### 2. Generate Charts
 
-**CLI (exports a ready-to-play song folder):**
+**CLI (exports a ready-to-play song folder — auto-downloads SHA-256 verified weights on first run):**
 
 ```bash
-# Optional: pull SHA-256 verified champion & fast release checkpoints into models/release/
-python scripts/sync_generation_models.py --pull
-
 python scripts/generate.py \
   --audio_path "path/to/song.mp3" \
   --preset champion \
@@ -59,7 +56,7 @@ python scripts/generate.py \
   --output_dir "output/StepMania_Songs"
 ```
 
-Pass `--output_file song.sm` (or `.txt` for [`SMDataTools`](https://github.com/jhaco/SMDataTools)) for a single file instead of a folder, or `--preset fast` for low-VRAM solo inference (`--list_presets` to inspect active bundles under `configs/generation/`). Leaving `--preset` omitted falls back to auto-downloaded default single models. After `pip install .`, you can also invoke `stepcovnet-generate` (and `stepcovnet-desktop`) directly from `PATH`.
+Missing checkpoints for `--preset champion` or `--preset fast` are downloaded and SHA-256 verified automatically from the public GitHub `weights` release (disable with `--no-auto_download_preset` or `HF_HUB_OFFLINE=1`; maintainers with a private `rclone` mirror can still use `python scripts/sync_generation_models.py --pull`). Pass `--output_file song.sm` (or `.txt` for [`SMDataTools`](https://github.com/jhaco/SMDataTools)) for a single file instead of a folder, or `--preset fast` for low-VRAM solo inference (`--list_presets` to inspect active bundles under `configs/generation/`). Leaving `--preset` omitted falls back to auto-downloaded default single models. After `pip install .`, you can also invoke `stepcovnet-generate` (and `stepcovnet-desktop`) directly from `PATH`.
 
 **Desktop App (Native Installer or From Source):**
 

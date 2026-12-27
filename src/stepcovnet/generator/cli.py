@@ -10,7 +10,7 @@ import sys
 from stepcovnet import beat_tracking, generator, runtime
 from stepcovnet.core import pretrained, wsl_gpu
 from stepcovnet.generator import media as generator_media
-from stepcovnet.generator import preset_loading
+from stepcovnet.generator import preset_loading, preset_sync
 from stepcovnet.generator import presets as generator_presets
 from stepcovnet.stage1 import inference as stage1_inference
 from stepcovnet.stage2 import evaluation as selection_eval
@@ -61,6 +61,17 @@ PARSER.add_argument(
     action="store_true",
     default=False,
     help="Verify SHA-256 digests of every checkpoint referenced by --preset.",
+)
+PARSER.add_argument(
+    "--auto_download_preset",
+    action=argparse.BooleanOptionalAction,
+    default=True,
+    help=(
+        "Automatically download and SHA-256 verify missing --preset checkpoints "
+        "(and compatible remote preset updates outside git checkouts) from the "
+        "public GitHub weights release (disable with --no-auto_download_preset "
+        "or HF_HUB_OFFLINE=1)."
+    ),
 )
 PARSER.add_argument(
     "--onset_model_path",
@@ -893,8 +904,10 @@ def _load_onset_model_auto(onset_path: str, *, device: object) -> object:
 
 def _print_available_presets() -> None:
     """Print available generation presets and active default to stdout."""
+    overlay_dir = preset_sync.get_cli_overlay_dir()
     default_name = generator_presets.get_default_preset_name()
-    names = generator_presets.list_presets()
+    names = generator_presets.list_presets(overlay_dir=overlay_dir)
+    weights_root = preset_sync.get_cli_weights_root()
     if not names:
         print(
             f"No generation presets found under "
@@ -902,90 +915,23 @@ def _print_available_presets() -> None:
         )
         return
     for name in names:
-        loaded = generator_presets.load_preset(name)
+        loaded = generator_presets.load_preset(name, overlay_dir=overlay_dir)
         marker = " [default]" if name == default_name else ""
         avail = (
             "ready"
-            if preset_loading.preset_checkpoints_available(name)
+            if preset_loading.preset_checkpoints_available(
+                loaded.source_path or name,
+                base_dir=weights_root,
+                overlay_dir=overlay_dir,
+            )
             else "missing checkpoints"
         )
         summary = preset_loading.format_preset_summary(loaded)
         print(f"  {name}{marker}: {summary} [{avail}] — {loaded.description}")
 
 
-def main(argv: list[str] | None = None) -> int:
-    """CLI entrypoint for chart generation from audio.
-
-    Args:
-        argv: Optional CLI argument list.
-
-    Returns:
-        Process exit code (``0`` on success).
-    """
-    raw_argv = list(sys.argv[1:]) if argv is None else list(argv)
-    if "--list_presets" in raw_argv:
-        _print_available_presets()
-        return 0
-
-    args = PARSER.parse_args(raw_argv)
-    if args.preset:
-        try:
-            loaded_preset = generator_presets.load_preset(args.preset)
-            if args.verify_preset_hashes:
-                preset_loading.verify_preset_hashes(loaded_preset)
-            preset_loading.apply_preset_to_cli_args(
-                args,
-                loaded_preset,
-                parser=PARSER,
-                argv=raw_argv,
-            )
-        except (FileNotFoundError, ValueError) as exc:
-            PARSER.error(str(exc))
-
-    if not args.output_file and not args.output_dir:
-        PARSER.error("Provide --output_file and/or --output_dir.")
-
-    if args.onset_model_paths and args.onset_model_path:
-        PARSER.error("Pass either --onset_model_path or --onset_model_paths, not both.")
-    if args.onset_weights and not args.onset_model_paths:
-        PARSER.error("--onset_weights requires --onset_model_paths.")
-    if args.onset_hold_weights is not None:
-        if not args.onset_model_paths:
-            PARSER.error("--onset_hold_weights requires --onset_model_paths.")
-        try:
-            stage1_inference.normalize_onset_weights(
-                len(args.onset_model_paths),
-                args.onset_hold_weights,
-                label="onset_hold_weights",
-            )
-        except ValueError as exc:
-            PARSER.error(str(exc))
-    if args.onset_jump_weights is not None:
-        if not args.onset_model_paths:
-            PARSER.error("--onset_jump_weights requires --onset_model_paths.")
-        try:
-            stage1_inference.normalize_onset_weights(
-                len(args.onset_model_paths),
-                args.onset_jump_weights,
-                label="onset_jump_weights",
-            )
-        except ValueError as exc:
-            PARSER.error(str(exc))
-    if args.onset_intro_weights is not None:
-        if not args.onset_model_paths:
-            PARSER.error("--onset_intro_weights requires --onset_model_paths.")
-        try:
-            stage1_inference.normalize_onset_weights(
-                len(args.onset_model_paths),
-                args.onset_intro_weights,
-                label="onset_intro_weights",
-            )
-        except ValueError as exc:
-            PARSER.error(str(exc))
-    if args.arrow_model_paths and args.arrow_model_path:
-        PARSER.error("Pass either --arrow_model_path or --arrow_model_paths, not both.")
-    if args.arrow_meta_stacker_path and not args.arrow_model_paths:
-        PARSER.error("--arrow_meta_stacker_path requires --arrow_model_paths.")
+def _validate_cli_scalar_args(args: argparse.Namespace) -> None:
+    """Validate scalar CLI decoding/Stage-1 flags before any network preset sync."""
     try:
         sampling.validate_note_kind_temperature(args.selection_note_kind_temperature)
     except ValueError as exc:
@@ -1054,6 +1000,106 @@ def main(argv: list[str] | None = None) -> int:
         )
     except ValueError as exc:
         PARSER.error(str(exc))
+
+
+def main(argv: list[str] | None = None) -> int:
+    """CLI entrypoint for chart generation from audio.
+
+    Args:
+        argv: Optional CLI argument list.
+
+    Returns:
+        Process exit code (``0`` on success).
+    """
+    raw_argv = list(sys.argv[1:]) if argv is None else list(argv)
+    if "--list_presets" in raw_argv:
+        _print_available_presets()
+        return 0
+
+    args = PARSER.parse_args(raw_argv)
+    if not args.output_file and not args.output_dir:
+        PARSER.error("Provide --output_file and/or --output_dir.")
+
+    if args.onset_model_paths and args.onset_model_path:
+        PARSER.error("Pass either --onset_model_path or --onset_model_paths, not both.")
+    if args.arrow_model_paths and args.arrow_model_path:
+        PARSER.error("Pass either --arrow_model_path or --arrow_model_paths, not both.")
+    if args.onset_model_path and args.onset_weights:
+        PARSER.error("--onset_weights requires --onset_model_paths.")
+    if args.onset_model_path and args.onset_hold_weights is not None:
+        PARSER.error("--onset_hold_weights requires --onset_model_paths.")
+    if args.onset_model_path and args.onset_jump_weights is not None:
+        PARSER.error("--onset_jump_weights requires --onset_model_paths.")
+    if args.onset_model_path and args.onset_intro_weights is not None:
+        PARSER.error("--onset_intro_weights requires --onset_model_paths.")
+    if args.arrow_model_path and args.arrow_meta_stacker_path:
+        PARSER.error("--arrow_meta_stacker_path requires --arrow_model_paths.")
+    _validate_cli_scalar_args(args)
+
+    if args.preset:
+        try:
+            explicit_both_models = bool(
+                (args.onset_model_path or args.onset_model_paths)
+                and (args.arrow_model_path or args.arrow_model_paths)
+            )
+            loaded_preset = preset_sync.ensure_cli_preset_ready(
+                args.preset,
+                auto_download=bool(args.auto_download_preset)
+                and not explicit_both_models,
+            )
+            weights_root = preset_sync.get_cli_weights_root()
+            if args.verify_preset_hashes:
+                preset_loading.verify_preset_hashes(
+                    loaded_preset, base_dir=weights_root
+                )
+            preset_loading.apply_preset_to_cli_args(
+                args,
+                loaded_preset,
+                parser=PARSER,
+                argv=raw_argv,
+                base_dir=weights_root,
+            )
+        except (FileNotFoundError, ValueError, OSError) as exc:
+            PARSER.error(str(exc))
+
+    if args.onset_weights and not args.onset_model_paths:
+        PARSER.error("--onset_weights requires --onset_model_paths.")
+    if args.onset_hold_weights is not None:
+        if not args.onset_model_paths:
+            PARSER.error("--onset_hold_weights requires --onset_model_paths.")
+        try:
+            stage1_inference.normalize_onset_weights(
+                len(args.onset_model_paths),
+                args.onset_hold_weights,
+                label="onset_hold_weights",
+            )
+        except ValueError as exc:
+            PARSER.error(str(exc))
+    if args.onset_jump_weights is not None:
+        if not args.onset_model_paths:
+            PARSER.error("--onset_jump_weights requires --onset_model_paths.")
+        try:
+            stage1_inference.normalize_onset_weights(
+                len(args.onset_model_paths),
+                args.onset_jump_weights,
+                label="onset_jump_weights",
+            )
+        except ValueError as exc:
+            PARSER.error(str(exc))
+    if args.onset_intro_weights is not None:
+        if not args.onset_model_paths:
+            PARSER.error("--onset_intro_weights requires --onset_model_paths.")
+        try:
+            stage1_inference.normalize_onset_weights(
+                len(args.onset_model_paths),
+                args.onset_intro_weights,
+                label="onset_intro_weights",
+            )
+        except ValueError as exc:
+            PARSER.error(str(exc))
+    if args.arrow_meta_stacker_path and not args.arrow_model_paths:
+        PARSER.error("--arrow_meta_stacker_path requires --arrow_model_paths.")
+    _validate_cli_scalar_args(args)
 
     wsl_gpu.guard_pytorch_gpu_job(__file__)
     device = runtime.resolve_device(args.device)

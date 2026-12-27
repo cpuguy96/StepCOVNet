@@ -17,7 +17,7 @@ import torch
 from stepcovnet.core import pretrained
 from stepcovnet.desktop import accel as desktop_accel
 from stepcovnet.desktop import launch as desktop_launch
-from stepcovnet.generator import preset_loading, presets
+from stepcovnet.generator import preset_loading, preset_sync, presets
 from stepcovnet.slot48 import stems48
 from stepcovnet.ssl import cache as ssl_cache
 from stepcovnet.stage2 import kind_planner
@@ -242,9 +242,9 @@ def _installed_generation_models_bytes(
         except OSError:
             return
 
-    for key in presets.list_presets():
+    for key in presets.list_presets(app_root=app_root):
         try:
-            loaded = presets.load_preset(key)
+            loaded = presets.load_preset(key, app_root=app_root)
         except (FileNotFoundError, ValueError, OSError):
             continue
         rels = [spec.path for spec in (*loaded.stage1.models, *loaded.stage2.models)]
@@ -310,7 +310,7 @@ def _preset_file_stats(
 ) -> tuple[bool, int, int, int, str, str, bool]:
     """Return readiness, ready count, file count, byte size, version, description, and SHA flag."""
     try:
-        loaded = presets.load_preset(preset_name)
+        loaded = presets.load_preset(preset_name, app_root=app_root)
     except (FileNotFoundError, ValueError, OSError):
         return (False, 0, 0, 0, "", "", False)
     paths: list[str] = [
@@ -368,8 +368,18 @@ def get_models_overview(
         mirror_url = desktop_launch.resolve_weights_base_url(app_root=root)
     except ValueError:
         mirror_url = None
-    available_presets = presets.list_presets()
+    available_presets = presets.list_presets(app_root=root)
     cache_dir = pretrained.get_default_cache_dir()
+    overlay_dir = presets.get_preset_overlay_dir(root)
+    sync_state = (
+        preset_sync.read_sync_state(overlay_dir) if overlay_dir is not None else {}
+    )
+    raw_incompat = sync_state.get("incompatible_presets")
+    incompatible_presets = (
+        {name for name in raw_incompat if isinstance(name, str) and name}
+        if isinstance(raw_incompat, (list, tuple))
+        else set()
+    )
 
     preset_entries: list[dict[str, typing.Any]] = []
     for key in ("fast", "champion"):
@@ -397,6 +407,7 @@ def get_models_overview(
                 "file_count": file_count,
                 "total_bytes": total_bytes,
                 "sha_verified": ready and sha_flag,
+                "update_requires_app_upgrade": key in incompatible_presets,
             }
         )
 
@@ -488,17 +499,23 @@ def preset_mirror_downloadable(
     return all(bool(item.sha256) for item in items) if is_remote else True
 
 
-def _collect_known_manifest_targets() -> tuple[dict[str, str], dict[str, list[str]]]:
+def _collect_known_manifest_targets(
+    *,
+    app_root: pathlib.Path | None = None,
+) -> tuple[dict[str, str], dict[str, list[str]]]:
     """Build SHA-256 and basename lookup maps from known generation presets.
+
+    Args:
+        app_root: Optional app root for resolving bundled + overlay presets.
 
     Returns:
         Tuple of ``(sha_to_rel_path, basename_to_rel_paths)``.
     """
     sha_map: dict[str, str] = {}
     name_map: dict[str, list[str]] = {}
-    for preset_name in presets.list_presets():
+    for preset_name in presets.list_presets(app_root=app_root):
         try:
-            loaded = presets.load_preset(preset_name)
+            loaded = presets.load_preset(preset_name, app_root=app_root)
         except (FileNotFoundError, ValueError, OSError):
             continue
         entries: list[tuple[str, str]] = [
@@ -548,7 +565,7 @@ def import_local_models_folder(
     if not src_dir.is_dir():
         raise FileNotFoundError(f"Models folder not found: {src_dir}")
     root = resolve_app_root(app_root)
-    sha_map, name_map = _collect_known_manifest_targets()
+    sha_map, name_map = _collect_known_manifest_targets(app_root=root)
     imported: list[str] = []
 
     for candidate in sorted(src_dir.rglob("*.pt")):
@@ -749,6 +766,11 @@ class ModelDownloadManager:
                 raise ValueError(
                     f"No download mirror configured for preset {preset_name!r}; "
                     "use Import Folder or choose Default."
+                )
+
+            with contextlib.suppress(Exception):
+                desktop_launch.refresh_remote_presets(
+                    root, base_url=mirror_url, force=True
                 )
 
             try:

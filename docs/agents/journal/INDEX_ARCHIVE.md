@@ -6,6 +6,7 @@ Back to [self-journal.md](../self-journal.md).
 
 | ID | Timestamp | Category | Title |
 | -- | --------- | -------- | ----- |
+| [JRN-20261224-01](2026-12-24/JRN-20261224-01.md) | 2026-12-24 06:30:00 | escape-ratchet | Cap Stage-2 _aux_cache RAM via lock-free SimpleQueue weakref LRU, fix resumed steady_epoch & Phase-1 watchdog floor, and promote 2026.12.24-jump-unlock |
 | [JRN-20261223-05](2026-12-23/JRN-20261223-05.md) | 2026-12-23 23:14:00 | ci-parity | Isolate per-worker NUMBA_CACHE_DIR in pytest conftest and fix dead librosa mock in regularize_test |
 | [JRN-20261223-04](2026-12-23/JRN-20261223-04.md) | 2026-12-23 22:38:00 | steering | Enforce proactive non-GPU overlap and mid-loop mutation guard in wsl-gpu-stepcovnet plus playtest fix stack and cross-suite VRAM eviction |
 | [JRN-20261223-03](2026-12-23/JRN-20261223-03.md) | 2026-12-23 16:41:22 | fix | Ship 3-part E2E eval speedup stack (per-row fast-transition sweep fusion, per-member Stage-1 float32 cache, and single-process multi-suite runner) with blind-audit hardening |

@@ -486,6 +486,71 @@ class DiscoverAndExecuteTest(unittest.TestCase):
             self.assertTrue((root / s2_rel).is_file())
             pre_m.resolve_onset_model_path.assert_not_called()
 
+            # Explicit app_root without STEPCOVNET_APP_ROOT in env uses <app_root>/presets overlay.
+            ov_root = tmp_p / "overlay_only_app"
+            ov_bundled = ov_root / "app" / "configs" / "generation"
+            ov_dir = ov_root / "presets"
+            ov_bundled.mkdir(parents=True)
+            ov_dir.mkdir(parents=True)
+            ov_s1_rel = "models/release/ov_s1.pt"
+            ov_s2_rel = "models/release/ov_s2.pt"
+            ov_s1_bytes = b"ov-stage1"
+            ov_s2_bytes = b"ov-stage2"
+            for rel, data in ((ov_s1_rel, ov_s1_bytes), (ov_s2_rel, ov_s2_bytes)):
+                src = mirror / rel
+                src.parent.mkdir(parents=True, exist_ok=True)
+                src.write_bytes(data)
+            (ov_bundled / "fast.json").write_text(
+                (pdir / "fast.json").read_text(encoding="utf-8"), encoding="utf-8"
+            )
+            (ov_dir / "fast.json").write_text(
+                json.dumps(
+                    {
+                        "schema_version": 1,
+                        "name": "fast",
+                        "version": "2026.12.29-overlay-job",
+                        "description": "Overlay fast",
+                        "stage1": {
+                            "models": [
+                                {
+                                    "path": ov_s1_rel,
+                                    "weight": 1.0,
+                                    "sha256": hashlib.sha256(ov_s1_bytes).hexdigest(),
+                                }
+                            ]
+                        },
+                        "stage2": {
+                            "models": [
+                                {
+                                    "path": ov_s2_rel,
+                                    "weight": 1.0,
+                                    "sha256": hashlib.sha256(ov_s2_bytes).hexdigest(),
+                                }
+                            ]
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            with mock.patch.dict(
+                os.environ,
+                {"STEPCOVNET_WEIGHTS_BASE_URL": mirror.as_uri()},
+                clear=True,
+            ):
+                pre_ov2, bt_ov2, gen_ov2 = _make_fake_deps()
+                _, _, _, label_ov2 = desktop_jobs.resolve_warm_models(
+                    desktop_models.ModelSessionCache(),
+                    {"preset": "fast", "force_cpu": True},
+                    app_root=ov_root,
+                    pretrained_mod=pre_ov2,
+                    beat_tracking_mod=bt_ov2,
+                    generator_mod=gen_ov2,
+                )
+            self.assertEqual(label_ov2, "fast")
+            self.assertTrue((ov_root / ov_s1_rel).is_file())
+            self.assertTrue((ov_root / ov_s2_rel).is_file())
+            self.assertFalse((ov_root / s1_rel).exists())
+
             # Invalid mirror URL or missing preset manifest falls back cleanly.
             with mock.patch.dict(
                 os.environ,

@@ -13,7 +13,7 @@ import tempfile
 import uuid
 
 from stepcovnet.desktop import launch as desktop_launch
-from stepcovnet.generator import presets
+from stepcovnet.generator import preset_loading, preset_sync, presets
 from tools.release import sync_generation_models
 
 DEFAULT_WEIGHTS_TAG: str = "weights"
@@ -137,17 +137,26 @@ def stage_assets_for_upload(
     *,
     tag: str = DEFAULT_WEIGHTS_TAG,
     repo: str = DEFAULT_REPO,
+    repo_root: pathlib.Path | None = None,
+    preset_names: collections.abc.Sequence[str] | None = None,
 ) -> tuple[list[pathlib.Path], pathlib.Path]:
-    """Stage flat-named checkpoint files and ``weights-manifest.json`` in ``stage_dir``.
+    """Stage flat-named checkpoints, preset JSONs, and ``weights-manifest.json``.
 
     Uses hardlinks when on the same filesystem (instant, zero extra disk space)
-    and falls back to ``shutil.copy2`` across filesystems.
+    and falls back to ``shutil.copy2`` across filesystems. When ``repo_root`` is
+    supplied, also stages the active preset manifests as ``preset--<name>.json``
+    and records their versions, SHA-256 digests, and ``required_capabilities``
+    under ``presets`` in ``weights-manifest.json`` so installed Desktop and CLI
+    clients can pull compatible preset updates automatically without breaking
+    older binaries.
 
     Args:
         assets: Verified weight asset descriptors.
         stage_dir: Empty destination directory for upload staging.
         tag: GitHub Release tag name.
         repo: GitHub ``owner/repo`` slug.
+        repo_root: Optional repository root for staging ``configs/generation/*.json``.
+        preset_names: Optional subset of preset names (defaults to all presets).
 
     Returns:
         Tuple ``(staged_paths, manifest_path)`` including the JSON manifest.
@@ -172,14 +181,49 @@ def stage_assets_for_upload(
             }
         )
 
+    presets_meta: dict[str, dict[str, object]] = {}
+    if repo_root is not None:
+        presets_dir = presets.get_default_presets_dir(repo_root)
+        raw_names = (
+            [n.strip() for n in preset_names if n.strip()]
+            if preset_names
+            else presets.list_presets(presets_dir)
+        )
+        target_names = [
+            presets.get_default_preset_name(presets_dir)
+            if n == presets.DEFAULT_PRESET_ALIAS
+            else n
+            for n in raw_names
+        ]
+        for name in sorted(dict.fromkeys(target_names)):
+            src_json = presets_dir / f"{name}.json"
+            if not src_json.is_file():
+                continue
+            loaded = presets.load_preset(src_json)
+            asset_name = preset_sync.preset_release_asset_name(name)
+            dst_json = stage_dir / asset_name
+            shutil.copy2(src_json, dst_json)
+            staged_paths.append(dst_json)
+            presets_meta[name] = {
+                "version": loaded.version,
+                "asset_name": asset_name,
+                "sha256": preset_loading.compute_file_sha256(dst_json),
+                "size_bytes": dst_json.stat().st_size,
+                "required_capabilities": list(
+                    presets.infer_preset_capabilities(loaded)
+                ),
+            }
+
     manifest_path = stage_dir / "weights-manifest.json"
-    manifest_payload = {
+    manifest_payload: dict[str, object] = {
         "schema_version": 1,
         "repo": repo,
         "tag": tag,
         "base_url": f"https://github.com/{repo}/releases/download/{tag}",
         "assets": manifest_entries,
     }
+    if presets_meta:
+        manifest_payload["presets"] = presets_meta
     manifest_path.write_text(
         json.dumps(manifest_payload, indent=2) + "\n", encoding="utf-8"
     )
@@ -235,6 +279,24 @@ def publish_weights_release(
     if dry_run:
         return assets
 
+    if preset_names:
+        presets_dir = presets.get_default_presets_dir(repo_root)
+        all_names = set(presets.list_presets(presets_dir))
+        req_names = {
+            presets.get_default_preset_name(presets_dir)
+            if n.strip() == presets.DEFAULT_PRESET_ALIAS
+            else n.strip()
+            for n in preset_names
+            if n.strip()
+        }
+        if all_names and not all_names.issubset(req_names):
+            missing = sorted(all_names - req_names)
+            raise ValueError(
+                "Refusing partial --preset live upload that would overwrite "
+                f"weights-manifest.json and drop presets {missing}; omit "
+                "--preset to publish all presets together (or use --dry-run)."
+            )
+
     resolved_gh = resolve_gh_binary(gh_bin)
     # Stage under a Windows-accessible temp dir when using WSL -> gh.exe.
     tmp_parent: str | None = None
@@ -251,7 +313,12 @@ def publish_weights_release(
         ) as tmp:
             stage_dir = pathlib.Path(tmp)
             staged_paths, _manifest = stage_assets_for_upload(
-                assets, stage_dir, tag=tag, repo=repo
+                assets,
+                stage_dir,
+                tag=tag,
+                repo=repo,
+                repo_root=repo_root,
+                preset_names=preset_names,
             )
 
             view_res = subprocess.run(

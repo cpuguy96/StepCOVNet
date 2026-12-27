@@ -777,6 +777,73 @@ class ModelsOverviewAndImportTest(unittest.TestCase):
                 )
             fast_entry = next(p for p in overview["presets"] if p["key"] == "fast")
             self.assertFalse(fast_entry["mirror_available"])
+            self.assertFalse(fast_entry["update_requires_app_upgrade"])
+
+            # Cached incompatible_presets from remote sync surfaces app-upgrade hint.
+            ov_dir = root / "presets"
+            ov_dir.mkdir(parents=True, exist_ok=True)
+            (ov_dir / ".preset_sync_state.json").write_text(
+                json.dumps({"checked_at": 1.0, "incompatible_presets": ["fast"]}),
+                encoding="utf-8",
+            )
+            with mock.patch.dict(os.environ, env, clear=False):
+                overview_incompat = desktop_models.get_models_overview(
+                    desktop_models.ModelSessionCache(), app_root=root
+                )
+            fast_incompat = next(
+                p for p in overview_incompat["presets"] if p["key"] == "fast"
+            )
+            self.assertTrue(fast_incompat["update_requires_app_upgrade"])
+
+            # Malformed non-list incompatible_presets in sync state fails safe.
+            (ov_dir / ".preset_sync_state.json").write_text(
+                json.dumps({"checked_at": 1.0, "incompatible_presets": 123}),
+                encoding="utf-8",
+            )
+            with mock.patch.dict(os.environ, env, clear=False):
+                overview_bad_state = desktop_models.get_models_overview(
+                    desktop_models.ModelSessionCache(), app_root=root
+                )
+            fast_bad_state = next(
+                p for p in overview_bad_state["presets"] if p["key"] == "fast"
+            )
+            self.assertFalse(fast_bad_state["update_requires_app_upgrade"])
+
+            # Overlay-only checkpoint path is counted in disk footprint and matched by import.
+            ov_s1_bytes = b"overlay-s1-ckpt-payload"
+            ov_s2_bytes = b"overlay-s2-ckpt-payload"
+            ov_s1_rel = "models/custom_overlay/ov_s1.pt"
+            ov_s2_rel = "models/custom_overlay/ov_s2.pt"
+            _write_preset(
+                ov_dir,
+                "fast",
+                ov_s1_rel,
+                hashlib.sha256(ov_s1_bytes).hexdigest(),
+                ov_s2_rel,
+                hashlib.sha256(ov_s2_bytes).hexdigest(),
+            )
+            # Bump overlay version so it shadows bundled fast.json.
+            ov_json = json.loads((ov_dir / "fast.json").read_text(encoding="utf-8"))
+            ov_json["version"] = "2026.12.29-overlay-test"
+            (ov_dir / "fast.json").write_text(json.dumps(ov_json), encoding="utf-8")
+
+            incoming_ov = pathlib.Path(tmp) / "incoming_overlay"
+            incoming_ov.mkdir()
+            (incoming_ov / "renamed_s1.pt").write_bytes(ov_s1_bytes)
+            (incoming_ov / "renamed_s2.pt").write_bytes(ov_s2_bytes)
+            with mock.patch.dict(os.environ, env, clear=False):
+                imported_ov = desktop_models.import_local_models_folder(
+                    incoming_ov, app_root=root
+                )
+                overview_ov = desktop_models.get_models_overview(
+                    desktop_models.ModelSessionCache(), app_root=root
+                )
+            self.assertIn(ov_s1_rel, imported_ov)
+            self.assertIn(ov_s2_rel, imported_ov)
+            self.assertGreaterEqual(
+                overview_ov["disk"]["models_bytes"],
+                len(ov_s1_bytes) + len(ov_s2_bytes),
+            )
 
             # ModelDownloadManager falls back to dynamic seen_order when manifest lookup fails.
             mgr_fb = desktop_models.ModelDownloadManager(app_root=root)

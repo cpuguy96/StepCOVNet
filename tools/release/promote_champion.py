@@ -9,7 +9,11 @@ import pathlib
 from typing import Any
 
 from stepcovnet.generator import presets
-from tools.release import preset_staging, sync_generation_models
+from tools.release import (
+    preset_staging,
+    publish_weights_release,
+    sync_generation_models,
+)
 
 DEFAULT_RELEASE_DIR = preset_staging.DEFAULT_RELEASE_DIR
 audit_fast_preset_parity = preset_staging.audit_fast_preset_parity
@@ -328,6 +332,16 @@ def build_parser() -> argparse.ArgumentParser:
             f"{sync_generation_models.DEFAULT_REMOTE})."
         ),
     )
+    parser.add_argument(
+        "--publish_weights",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help=(
+            "Publish verified checkpoints and preset manifests to the public "
+            "GitHub weights release automatically (default: enabled for repo "
+            "configs/generation promotions; pass --no-publish_weights to skip)."
+        ),
+    )
     return parser
 
 
@@ -514,6 +528,15 @@ def main(
         sync_rc = sync_generation_models.main(sync_argv)
         if sync_rc != 0:
             return sync_rc
+    should_publish = (
+        bool(args.publish_weights)
+        if args.publish_weights is not None
+        else (repo_root is None and not args.presets_dir and not args.no_sha256)
+    )
+    if should_publish:
+        pub_rc = publish_weights_release.main(["--repo-root", str(base_root)])
+        if pub_rc != 0:
+            return pub_rc
     return 0
 
 

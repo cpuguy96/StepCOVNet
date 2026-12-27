@@ -55,6 +55,8 @@ def preset_checkpoints_available(
     *,
     presets_dir: pathlib.Path | None = None,
     base_dir: pathlib.Path | None = None,
+    app_root: pathlib.Path | None = None,
+    overlay_dir: pathlib.Path | None = None,
 ) -> bool:
     """Return ``True`` if ``preset`` loads and all referenced checkpoints exist.
 
@@ -62,12 +64,19 @@ def preset_checkpoints_available(
         preset: Preset name, ``"default"``, or JSON path.
         presets_dir: Optional directory containing preset JSON files.
         base_dir: Optional base directory for resolving relative checkpoint paths.
+        app_root: Optional app root for resolving bundled + overlay presets.
+        overlay_dir: Optional explicit preset overlay directory.
 
     Returns:
         ``True`` when the manifest and all Stage-1/Stage-2 files exist on disk.
     """
     try:
-        loaded = presets.load_preset(preset, presets_dir=presets_dir)
+        loaded = presets.load_preset(
+            preset,
+            presets_dir=presets_dir,
+            app_root=app_root,
+            overlay_dir=overlay_dir,
+        )
         for spec in (*loaded.stage1.models, *loaded.stage2.models):
             presets.resolve_checkpoint_path(spec.path, base_dir=base_dir)
         if loaded.stage2.meta_stacker_path:
