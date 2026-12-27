@@ -463,3 +463,344 @@ def test_main_in_process_cli_branches_and_schema_errors(
 
     assert candidate_gate.main(["--input", str(tmp_path / "nope.json")]) == 1
     assert "[candidate-gate] ERROR:" in capsys.readouterr().err
+
+
+def test_postproc_heuristic_blocks_vacuous_zero_activation_and_noise_sculpting(
+    tmp_path: pathlib.Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    # 0-activation beep rule (+0.00 bps) and sculpted intro downbeat rule (+0.09 bps, 6 songs)
+    # BOTH fail anti-vacuous postproc gating; only a genuine general postproc win passes.
+    vacuous_beep = candidate_gate.CandidateMetrics(
+        name="beep_0_fires",
+        general_id_deltas_bps={"allpad": 0.0, "id_mg": 0.0},
+        diagnostic_deltas_bps={"user_pack": 25.0},
+        general_id_changed_songs=0,
+    )
+    sculpted_intro = candidate_gate.CandidateMetrics(
+        name="sculpted_intro_noise",
+        general_id_deltas_bps={"allpad": 0.0, "id_mg": 0.18},
+        diagnostic_deltas_bps={"user_pack": 90.0},
+        general_id_changed_songs=6,
+    )
+    missing_count = candidate_gate.CandidateMetrics(
+        name="uncounted_postproc",
+        general_id_deltas_bps={"allpad": 3.0, "id_mg": 2.0},
+    )
+    genuine_pp = candidate_gate.CandidateMetrics(
+        name="genuine_general_postproc",
+        general_id_deltas_bps={"allpad": 2.4, "id_mg": 1.6},
+        diagnostic_deltas_bps={"user_pack": 15.0},
+        general_id_changed_songs=14,
+    )
+    dec = candidate_gate.evaluate_generalization_first_gate(
+        [vacuous_beep, sculpted_intro, missing_count, genuine_pp],
+        postproc_heuristic=True,
+    )
+    assert dec.selected == "genuine_general_postproc"
+    by = {ev.name: ev for ev in dec.evaluations}
+    assert any(
+        "vacuous_general_id_support(changed=0<5)" in r
+        for r in by["beep_0_fires"].reasons
+    )
+    assert any(
+        "postproc_general_id_mean_below_floor(+0.0bps<+1.0bps)" in r
+        for r in by["beep_0_fires"].reasons
+    )
+    assert any(
+        "postproc_general_id_mean_below_floor(+0.1bps<+1.0bps)" in r
+        for r in by["sculpted_intro_noise"].reasons
+    )
+    assert any(
+        "missing_general_id_changed_songs(required>=5)" in r
+        for r in by["uncounted_postproc"].reasons
+    )
+    assert by["genuine_general_postproc"].general_id_changed_songs == 14
+
+    # Per-candidate is_postproc_heuristic=True enforces the strict bar even without global flag,
+    # while non-postproc model candidates use baseline floors and show changed=0 cleanly.
+    dec_mixed = candidate_gate.evaluate_generalization_first_gate(
+        [
+            candidate_gate.CandidateMetrics(
+                name="sculpted_pp",
+                general_id_deltas_bps={"allpad": 0.0, "id_mg": 0.4},
+                general_id_changed_songs=3,
+                is_postproc_heuristic=True,
+            ),
+            candidate_gate.CandidateMetrics(
+                name="model_win",
+                general_id_deltas_bps={"allpad": 0.5, "id_mg": 0.5},
+                general_id_changed_songs=0,
+            ),
+        ]
+    )
+    assert dec_mixed.selected == "model_win"
+    assert dec_mixed.evaluations[0].is_postproc_heuristic is True
+    assert any(
+        "postproc_general_id_mean_below_floor(+0.2bps<+1.0bps)" in r
+        for r in dec_mixed.evaluations[0].reasons
+    )
+    assert any(
+        "vacuous_general_id_support(changed=3<5)" in r
+        for r in dec_mixed.evaluations[0].reasons
+    )
+    assert dec_mixed.evaluations[1].is_postproc_heuristic is False
+
+    # Exact pass boundary (changed=5, mean=1.0), just-below fail (changed=4; mean=0.99
+    # formatted with .2f so it never prints contradictory +1.0bps<+1.0bps), and floor-weakening block.
+    dec_edge = candidate_gate.evaluate_generalization_first_gate(
+        [
+            candidate_gate.CandidateMetrics(
+                name="exact_pass",
+                general_id_deltas_bps={"a": 0.9, "b": 1.1},
+                general_id_changed_songs=5,
+            ),
+            candidate_gate.CandidateMetrics(
+                name="near_floor_099",
+                general_id_deltas_bps={"a": 0.99, "b": 0.99},
+                general_id_changed_songs=10,
+            ),
+            candidate_gate.CandidateMetrics(
+                name="only_4_songs",
+                general_id_deltas_bps={"a": 2.0, "b": 2.0},
+                general_id_changed_songs=4,
+            ),
+        ],
+        min_general_mean_bps=-1.0,
+        min_general_changed_songs=2,
+        postproc_heuristic=True,
+    )
+    assert dec_edge.selected == "exact_pass"
+    edge_dict = dec_edge.as_dict()
+    assert edge_dict["effective_min_general_mean_bps"] == 1.0
+    assert edge_dict["effective_min_general_changed_songs"] == 5
+    assert edge_dict["postproc_heuristic"] is True
+    by_e = {ev["name"]: ev for ev in edge_dict["evaluations"]}
+    assert by_e["exact_pass"]["is_postproc_heuristic"] is True
+    assert by_e["exact_pass"]["general_id_changed_songs"] == 5
+    assert any(
+        "postproc_general_id_mean_below_floor(+0.99bps<+1.00bps)" in r
+        for r in by_e["near_floor_099"]["reasons"]
+    )
+    assert any(
+        "vacuous_general_id_support(changed=4<5)" in r
+        for r in by_e["only_4_songs"]["reasons"]
+    )
+
+    # Validation errors on bad counts / bools passed directly to CandidateMetrics and gate kwargs.
+    for bad_cnt in (-1, True, 5.0):
+        with pytest.raises(ValueError, match="integer|>= 0"):
+            candidate_gate.evaluate_generalization_first_gate(
+                [
+                    candidate_gate.CandidateMetrics(
+                        name="bad_direct_cnt",
+                        general_id_deltas_bps={"a": 2.0},
+                        general_id_changed_songs=bad_cnt,  # type: ignore[arg-type]
+                    )
+                ]
+            )
+    with pytest.raises(ValueError, match="integer"):
+        candidate_gate.evaluate_generalization_first_gate(
+            [genuine_pp], min_general_changed_songs=True
+        )
+    with pytest.raises(ValueError, match=">= 0"):
+        candidate_gate.evaluate_generalization_first_gate(
+            [genuine_pp], min_general_changed_songs=-1
+        )
+    with pytest.raises(ValueError, match="bool"):
+        candidate_gate.evaluate_generalization_first_gate(
+            [genuine_pp],
+            postproc_heuristic="yes",  # type: ignore[arg-type]
+        )
+    with pytest.raises(ValueError, match="bool"):
+        candidate_gate.evaluate_generalization_first_gate(
+            [
+                candidate_gate.CandidateMetrics(
+                    name="bad_pp",
+                    general_id_deltas_bps={"a": 2.0},
+                    is_postproc_heuristic=1,  # type: ignore[arg-type]
+                )
+            ]
+        )
+
+    # Unmocked CLI subprocess + in-process checks:
+    # (1) unmarked JSON overridden by --postproc-heuristic --strict -> exit 2
+    pp_file = tmp_path / "pp_candidates.json"
+    pp_file.write_text(
+        json.dumps(
+            {
+                "candidates": [
+                    {
+                        "name": "beep_0_fires",
+                        "general_id_deltas_bps": {"allpad": 0.0, "id_mg": 0.0},
+                        "diagnostic_deltas_bps": {"user_pack": 25.0},
+                        "general_id_changed_songs": 0,
+                    },
+                    {
+                        "name": "sculpted_intro",
+                        "general_id_deltas_bps": {"allpad": 0.0, "id_mg": 0.18},
+                        "diagnostic_deltas_bps": {"user_pack": 90.0},
+                        "general_id_changed_songs": 6,
+                    },
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    res_sub = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "tools.research.candidate_gate",
+            "--input",
+            str(pp_file),
+            "--postproc-heuristic",
+            "--strict",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res_sub.returncode == 2
+    assert res_sub.stderr == ""
+    assert "selected=NONE" in res_sub.stdout
+    assert "min_mean>=+1.0bps" in res_sub.stdout
+    assert "postproc_heuristic=True" in res_sub.stdout
+    assert "min_changed>=5" in res_sub.stdout
+    assert "[postproc]" in res_sub.stdout
+    assert "changed=0" in res_sub.stdout and "changed=6" in res_sub.stdout
+    assert "vacuous_general_id_support" in res_sub.stdout
+
+    # (2) Unmocked subprocess CLI pass (--postproc-heuristic --strict --json -> exit 0)
+    # and invalid --min-general-changed-songs -1 -> exit 1.
+    pp_pass = tmp_path / "pp_pass.json"
+    pp_pass.write_text(
+        json.dumps(
+            [
+                {
+                    "name": "general_pp_win",
+                    "general_id_deltas_bps": {"allpad": 2.2, "id_mg": 1.8},
+                    "general_id_changed_songs": 12,
+                },
+                {
+                    "name": "null_count_skip",
+                    "general_id_deltas_bps": {"allpad": 5.0, "id_mg": 5.0},
+                    "general_id_changed_songs": None,
+                },
+            ]
+        ),
+        encoding="utf-8",
+    )
+    res_pass = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "tools.research.candidate_gate",
+            "--input",
+            str(pp_pass),
+            "--postproc-heuristic",
+            "--strict",
+            "--json",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res_pass.returncode == 0 and res_pass.stderr == ""
+    parsed_pass = json.loads(res_pass.stdout)
+    assert parsed_pass["selected"] == "general_pp_win"
+    assert parsed_pass["effective_min_general_mean_bps"] == 1.0
+    assert parsed_pass["effective_min_general_changed_songs"] == 5
+
+    res_neg = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "tools.research.candidate_gate",
+            "--input",
+            str(pp_pass),
+            "--min-general-changed-songs",
+            "-1",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res_neg.returncode == 1 and "[candidate-gate] ERROR:" in res_neg.stderr
+
+    # (3) Standalone --min-general-changed-songs > 0 without --postproc-heuristic, plus >5 clamp.
+    assert (
+        candidate_gate.main(
+            [
+                "--input",
+                str(pp_file),
+                "--min-general-changed-songs",
+                "3",
+                "--strict",
+            ]
+        )
+        == 0
+    )
+    out_std = capsys.readouterr().out
+    assert "min_changed>=3" in out_std and "postproc_heuristic" not in out_std
+    assert "selected=sculpted_intro" in out_std and "changed=0" in out_std
+
+    assert (
+        candidate_gate.main(
+            [
+                "--input",
+                str(pp_file),
+                "--postproc-heuristic",
+                "--min-general-changed-songs",
+                "8",
+                "--strict",
+            ]
+        )
+        == 2
+    )
+    out_pp = capsys.readouterr().out
+    assert "min_changed>=8" in out_pp and "changed=6" in out_pp
+
+    for idx, bad_pp in enumerate(
+        (
+            [
+                {
+                    "name": "bad_cnt_bool",
+                    "general_id_deltas_bps": {"a": 1.0},
+                    "general_id_changed_songs": True,
+                }
+            ],
+            [
+                {
+                    "name": "bad_cnt_float",
+                    "general_id_deltas_bps": {"a": 1.0},
+                    "general_id_changed_songs": 5.0,
+                }
+            ],
+            [
+                {
+                    "name": "bad_cnt_neg",
+                    "general_id_deltas_bps": {"a": 1.0},
+                    "general_id_changed_songs": -2,
+                }
+            ],
+            [
+                {
+                    "name": "bad_flag_str",
+                    "general_id_deltas_bps": {"a": 1.0},
+                    "is_postproc_heuristic": "true",
+                }
+            ],
+            [
+                {
+                    "name": "bad_flag_null",
+                    "general_id_deltas_bps": {"a": 1.0},
+                    "is_postproc_heuristic": None,
+                }
+            ],
+        )
+    ):
+        fp = tmp_path / f"bad_pp_{idx}.json"
+        fp.write_text(json.dumps(bad_pp), encoding="utf-8")
+        assert candidate_gate.main(["--input", str(fp)]) == 1
+        assert "[candidate-gate] ERROR:" in capsys.readouterr().err
