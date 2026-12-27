@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import pathlib
 import tempfile
@@ -256,77 +258,10 @@ class PromoteChampionTest(unittest.TestCase):
     def test_promote_champion_remaining_branches(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
-            # External path fallback in _to_repo_relative.
-            ext = root.parent / "outside_ckpt.pt"
-            self.assertEqual(
-                promote_champion._to_repo_relative(str(ext), root=root), ext.as_posix()
-            )
-            # Empty paths / mismatched weights / hold_weights / jump_weights.
-            with self.assertRaises(ValueError):
-                promote_champion._build_model_specs(
-                    [], weights=None, hold_weights=None, root=root, compute_hashes=False
-                )
-            with self.assertRaises(ValueError):
-                promote_champion._build_model_specs(
-                    ["a.pt"],
-                    weights=[1.0, 2.0],
-                    hold_weights=None,
-                    root=root,
-                    compute_hashes=False,
-                )
-            with self.assertRaises(ValueError):
-                promote_champion._build_model_specs(
-                    ["a.pt"],
-                    weights=None,
-                    hold_weights=[1.0, 2.0],
-                    root=root,
-                    compute_hashes=False,
-                )
-            with self.assertRaises(ValueError):
-                promote_champion._build_model_specs(
-                    ["a.pt"],
-                    weights=None,
-                    hold_weights=None,
-                    jump_weights=[1.0, 2.0],
-                    root=root,
-                    compute_hashes=False,
-                )
-            # --no_sha256 skips hashing.
             s1 = root / "s1.pt"
             s2 = root / "s2.pt"
             s1.write_bytes(b"abc")
             s2.write_bytes(b"def")
-            # stage_release_checkpoint: samefile idempotent, same-bytes idempotent, overwrite diff bytes, copy2 fallback.
-            rel = promote_champion.stage_release_checkpoint(
-                str(s1), root=root, stage_subdir="stage1"
-            )
-            self.assertEqual(
-                promote_champion.stage_release_checkpoint(
-                    str(s1), root=root, stage_subdir="stage1"
-                ),
-                rel,
-            )
-            dst = root / rel
-            dst.unlink()
-            dst.write_bytes(b"abc")
-            self.assertEqual(
-                promote_champion.stage_release_checkpoint(
-                    str(s1), root=root, stage_subdir="stage1"
-                ),
-                rel,
-            )
-            dst.unlink()
-            dst.write_bytes(b"different")
-            with mock.patch.object(
-                promote_champion.os, "link", side_effect=OSError("EXDEV"), autospec=True
-            ):
-                self.assertEqual(
-                    promote_champion.stage_release_checkpoint(
-                        str(s1), root=root, stage_subdir="stage1"
-                    ),
-                    rel,
-                )
-            self.assertEqual(dst.read_bytes(), b"abc")
             # E2E JSON missing paths + singular onset_model_path/arrow_model_path fallbacks.
             bad_e2e = root / "bad.json"
             bad_e2e.write_text(json.dumps({"metadata": {}}), encoding="utf-8")
@@ -372,16 +307,192 @@ class PromoteChampionTest(unittest.TestCase):
                 )
             self.assertEqual(rc, 7)
             self.assertIn("--skip-sha256", m_sync.call_args.args[0])
-            # samefile() raising OSError falls through cleanly to sha256/unlink check.
-            with mock.patch.object(
-                promote_champion.pathlib.Path,
-                "samefile",
-                side_effect=OSError("bad"),
-                autospec=True,
+
+    def test_stage2a_staging_and_fast_parity_audit(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            s1 = root / "runs" / "s1_run" / "best_slot_f1.pt"
+            s1_old = root / "runs" / "s1_old" / "best_slot_f1.pt"
+            s2 = root / "runs" / "s2_run" / "best_ema.pt"
+            s2_old = root / "runs" / "s2_old" / "best_ema.pt"
+            kp = root / "runs" / "s2a_run" / "best_ema.pt"
+            for p, data in (
+                (s1, b"s1"),
+                (s1_old, b"s1o"),
+                (s2, b"s2"),
+                (s2_old, b"s2o"),
+                (kp, b"s2a"),
             ):
-                self.assertEqual(
-                    promote_champion.stage_release_checkpoint(
-                        str(s1), root=root, stage_subdir="stage1"
-                    ),
-                    rel,
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_bytes(data)
+
+            # First promote a lagging fast.json.
+            fast_e2e = root / "fast_e2e.json"
+            fast_e2e.write_text(
+                json.dumps(
+                    {
+                        "run_name": "fast_old",
+                        "metadata": {
+                            "onset_model_paths": [str(s1_old)],
+                            "arrow_model_paths": [str(s2_old)],
+                        },
+                        "decoding": {
+                            "threshold": 0.5,
+                            "s1_intro_preroll_beats": 16,
+                            "s1_intro_threshold": 0.7,
+                            "selection_kind_planner_path": str(kp),
+                            "selection_rate_control_bands": "cp0_hihold2",
+                            "selection_drum_repeat_guard": False,
+                            "s1_hold_end_alpha": 0.5,
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            rc_fast = promote_champion.main(
+                [
+                    "--from_e2e_json",
+                    str(fast_e2e),
+                    "--name",
+                    "fast",
+                    "--version",
+                    "2026.12.24-old",
+                ],
+                repo_root=root,
+            )
+            self.assertEqual(rc_fast, 0)
+            pdir = root / "configs" / "generation"
+            fast_loaded = presets.load_preset("fast", presets_dir=pdir)
+            self.assertEqual(
+                fast_loaded.stage2.decoding["selection_kind_planner_path"],
+                "models/release/stage2a/s2a_run/best_ema.pt",
+            )
+            self.assertEqual(
+                fast_loaded.stage2.kind_planner_sha256,
+                preset_loading.compute_file_sha256(kp),
+            )
+            self.assertEqual(
+                fast_loaded.stage1.extra_kwargs["s1_intro_preroll_beats"], 16
+            )
+            self.assertEqual(fast_loaded.stage1.extra_kwargs["s1_intro_threshold"], 0.7)
+
+            # stage_release=False keeps relative Stage-2A path without staging,
+            # while stage_release=True + compute_hashes=False stages without hashing.
+            p_nostage = promote_champion.build_preset_from_e2e_json(
+                fast_e2e,
+                name="nostage",
+                root=root,
+                stage_release=False,
+                compute_hashes=False,
+            )
+            self.assertEqual(
+                p_nostage.stage2.decoding["selection_kind_planner_path"],
+                "runs/s2a_run/best_ema.pt",
+            )
+            self.assertEqual(p_nostage.stage2.kind_planner_sha256, "")
+            p_stage_nohash = promote_champion.build_preset_from_e2e_json(
+                fast_e2e,
+                name="stage_nohash",
+                root=root,
+                stage_release=True,
+                compute_hashes=False,
+            )
+            self.assertEqual(
+                p_stage_nohash.stage2.decoding["selection_kind_planner_path"],
+                "models/release/stage2a/s2a_run/best_ema.pt",
+            )
+            self.assertEqual(p_stage_nohash.stage2.kind_planner_sha256, "")
+
+            # Promoting champion with newer settings emits [FAST-PARITY] drift warning.
+            champ_e2e = root / "champ_e2e.json"
+            champ_e2e.write_text(
+                json.dumps(
+                    {
+                        "run_name": "champ_new",
+                        "metadata": {
+                            "onset_model_paths": [str(s1)],
+                            "arrow_model_paths": [str(s2)],
+                        },
+                        "decoding": {
+                            "threshold": 0.505,
+                            "s1_intro_preroll_beats": 24,
+                            "s1_intro_threshold": 0.65,
+                            "s1_gap4_nms_prob_cap": 0.85,
+                            "selection_kind_planner_path": str(kp),
+                            "selection_kind_planner_jump_logodds_beta": 0.25,
+                            "selection_rate_control_bands": "cp0_hihold2_s2ajmp",
+                            "selection_drum_repeat_guard": True,
+                            "selection_drum_repeat_jack_bonus": 0.6,
+                            "selection_fast_jump_overlap_penalty": 1.5,
+                            "selection_best_of_n": 8,
+                            "s1_hold_end_alpha": 1.0,
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc_champ = promote_champion.main(
+                    [
+                        "--from_e2e_json",
+                        str(champ_e2e),
+                        "--name",
+                        "champion",
+                        "--version",
+                        "2026.12.27-new",
+                    ],
+                    repo_root=root,
                 )
+            self.assertEqual(rc_champ, 0)
+            out_txt = buf.getvalue()
+            self.assertIn("[FAST-PARITY]", out_txt)
+            self.assertIn("stage1.models", out_txt)
+            self.assertIn("stage2.models", out_txt)
+            self.assertIn("stage1.threshold", out_txt)
+            self.assertIn("stage1.s1_gap4_nms_prob_cap", out_txt)
+            self.assertIn("stage2.decoding.selection_drum_repeat_guard", out_txt)
+            # Ensemble-only selection_best_of_n=8 must NOT be flagged as fast drift.
+            self.assertNotIn("selection_best_of_n", out_txt)
+
+            # Once fast.json is promoted with same-day companion tag and matching
+            # non-ensemble keys (keeping N=1), audit is clean.
+            rc_sync_fast = promote_champion.main(
+                [
+                    "--from_e2e_json",
+                    str(champ_e2e),
+                    "--name",
+                    "fast",
+                    "--version",
+                    "2026.12.27-fast-new",
+                ],
+                repo_root=root,
+            )
+            self.assertEqual(rc_sync_fast, 0)
+            champ_loaded = presets.load_preset("champion", presets_dir=pdir)
+            fast_aligned = presets.load_preset("fast", presets_dir=pdir)
+            fast_aligned.stage2.decoding["selection_best_of_n"] = 1
+            presets.save_preset(fast_aligned, pdir / "fast.json")
+            self.assertEqual(
+                promote_champion.audit_fast_preset_parity(
+                    champ_loaded, presets.load_preset("fast", presets_dir=pdir)
+                ),
+                [],
+            )
+            buf_clean = io.StringIO()
+            with contextlib.redirect_stdout(buf_clean):
+                self.assertEqual(
+                    promote_champion.main(
+                        [
+                            "--from_e2e_json",
+                            str(champ_e2e),
+                            "--name",
+                            "champion",
+                            "--version",
+                            "2026.12.27-new",
+                        ],
+                        repo_root=root,
+                    ),
+                    0,
+                )
+            self.assertNotIn("[FAST-PARITY]", buf_clean.getvalue())

@@ -45,6 +45,7 @@ Create `docs/agents/journal/YYYY-MM-DD/JRN-YYYYMMDD-NN.md` (with frontmatter or 
 
 | ID | Timestamp | Category | Title |
 | -- | --------- | -------- | ----- |
+| [JRN-20261227-01](journal/2026-12-27/JRN-20261227-01.md) | 2026-12-27 10:20:45 | steering | Enforce automatic same-wave fast.json parity on champion promotions (promote_champion/preset_staging parity guard + research-session-workflow checklist) and upgrade fast.json to 2026.12.27-fast-drumsim |
 | [JRN-20261226-04](journal/2026-12-26/JRN-20261226-04.md) | 2026-12-26 16:12:55 | steering | Enforce generalization-first pre-OOD candidate selection gate (tools/research/candidate_gate.py) to prevent user-reported song overfitting and adaptive Blind OOD fallback |
 | [JRN-20261226-03](journal/2026-12-26/JRN-20261226-03.md) | 2026-12-26 13:39:54 | steering | Eliminate Stage1Axial2DNet 28.6% conv1D_NCHW_wgrad_general bottleneck (1.50x speedup) and enforce automatic op-level CUDA profiling on saturated-util slow epochs |
 | [JRN-20261226-02](journal/2026-12-26/JRN-20261226-02.md) | 2026-12-26 07:13:35 | bugfix | Fix multi-suite Phase-2 -> Phase-1 CUDA OOM via Stage-2A planner release, pre-STFT SSL offload, and cuFFT/cuDNN CUDA->CPU OOM fallback |
@@ -64,5 +65,4 @@ Create `docs/agents/journal/YYYY-MM-DD/JRN-YYYYMMDD-NN.md` (with frontmatter or 
 | [JRN-20261224-03](journal/2026-12-24/JRN-20261224-03.md) | 2026-12-24 14:35:00 | steering | Enforce zero-PII newcomer UX sibling sweeps, question-form steering detection, and sentence-scoped ACT-DONT-ASK hook guards |
 | [JRN-20261224-02](journal/2026-12-24/JRN-20261224-02.md) | 2026-12-24 12:12:00 | steering | Promote reference-free 5-dimension musicality & choreography metrics across audit_generated_charts and eval_e2e_charts with playtest-to-metric skill rule |
 | [JRN-20261224-01](journal/2026-12-24/JRN-20261224-01.md) | 2026-12-24 06:30:00 | escape-ratchet | Cap Stage-2 _aux_cache RAM via lock-free SimpleQueue weakref LRU, fix resumed steady_epoch & Phase-1 watchdog floor, and promote 2026.12.24-jump-unlock |
-| [JRN-20261223-05](journal/2026-12-23/JRN-20261223-05.md) | 2026-12-23 23:14:00 | ci-parity | Isolate per-worker NUMBA_CACHE_DIR in pytest conftest and fix dead librosa mock in regularize_test |
 *(Older entries archived in [journal/INDEX_ARCHIVE.md](journal/INDEX_ARCHIVE.md).)*
