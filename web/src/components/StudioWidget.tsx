@@ -22,6 +22,32 @@ export interface StudioWidgetProps {
 
 const UPLOAD_ENABLED = import.meta.env.PUBLIC_UPLOAD_ENABLED === "true";
 
+export interface StudioTrackState {
+  uploadedTrack: GeneratedChartResult | null;
+  viewingUploaded: boolean;
+  sampleIdx: number;
+}
+
+export function selectStudioTrack(
+  state: StudioTrackState,
+  trackId: string,
+  sampleIds: readonly string[],
+): StudioTrackState {
+  if (trackId === "__uploaded__") {
+    return state.uploadedTrack
+      ? { ...state, viewingUploaded: true }
+      : state;
+  }
+  const nextIdx = sampleIds.indexOf(trackId);
+  if (nextIdx < 0) return state;
+  // Preserve uploadedTrack in session memory when switching to a sample track.
+  return {
+    ...state,
+    viewingUploaded: false,
+    sampleIdx: nextIdx,
+  };
+}
+
 export default function StudioWidget({
   samples,
   initialSmBySample,
@@ -34,6 +60,7 @@ export default function StudioWidget({
   const [isGeneratingUpload, setIsGeneratingUpload] = useState(false);
   const [uploadedTrack, setUploadedTrack] =
     useState<GeneratedChartResult | null>(null);
+  const [viewingUploaded, setViewingUploaded] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
   const downloadZipRef = useRef<(() => void) | null>(null);
   const uploadedUrlRef = useRef<string | null>(null);
@@ -47,11 +74,13 @@ export default function StudioWidget({
     }
     if (!next) {
       setUploadedTrack(null);
+      setViewingUploaded(false);
       return;
     }
     const ownedUrl = URL.createObjectURL(next.audioBlob);
     uploadedUrlRef.current = ownedUrl;
     setUploadedTrack({ ...next, audioUrl: ownedUrl });
+    setViewingUploaded(true);
   };
 
   useEffect(() => {
@@ -89,15 +118,16 @@ export default function StudioWidget({
   }, [openUploadTab]);
 
   const activeSample = samples[sampleIdx] ?? samples[0];
-  const previewTitle = uploadedTrack ? uploadedTrack.title : activeSample.title;
-  const previewSm = uploadedTrack
-    ? uploadedTrack.smText
+  const activeUploaded = viewingUploaded ? uploadedTrack : null;
+  const previewTitle = activeUploaded ? activeUploaded.title : activeSample.title;
+  const previewSm = activeUploaded
+    ? activeUploaded.smText
     : (initialSmBySample[activeSample.id] ?? "");
-  const previewAudioUrl = uploadedTrack
-    ? uploadedTrack.audioUrl
+  const previewAudioUrl = activeUploaded
+    ? activeUploaded.audioUrl
     : activeSample.audioUrl;
-  const previewAudioFilename = uploadedTrack
-    ? uploadedTrack.audioFilename
+  const previewAudioFilename = activeUploaded
+    ? activeUploaded.audioFilename
     : (activeSample.audioUrl.split("/").pop() ?? `${activeSample.id}.mp3`);
   const fullStageTracks = [
     ...(uploadedTrack
@@ -111,14 +141,16 @@ export default function StudioWidget({
       : []),
     ...samples.map((s) => ({ id: s.id, title: s.title, bpm: s.bpm })),
   ];
-  const activeTrackId = uploadedTrack ? "__uploaded__" : activeSample.id;
+  const activeTrackId = activeUploaded ? "__uploaded__" : activeSample.id;
+  const sampleIds = samples.map((s) => s.id);
   const handleSelectTrackById = (trackId: string) => {
-    if (trackId === "__uploaded__") return;
-    const nextIdx = samples.findIndex((s) => s.id === trackId);
-    if (nextIdx >= 0) {
-      replaceUploadedTrack(null);
-      setSampleIdx(nextIdx);
-    }
+    const next = selectStudioTrack(
+      { uploadedTrack, viewingUploaded, sampleIdx },
+      trackId,
+      sampleIds,
+    );
+    setViewingUploaded(next.viewingUploaded);
+    setSampleIdx(next.sampleIdx);
   };
 
   const eqPlayState = tab === "studio" && isStudioPlaying ? "running" : "paused";
@@ -219,12 +251,16 @@ export default function StudioWidget({
             </label>
             <select
               id="mobile-sample-select"
-              value={uploadedTrack ? "__uploaded__" : String(sampleIdx)}
+              value={activeUploaded ? "__uploaded__" : String(sampleIdx)}
               onChange={(e) => {
                 e.currentTarget.blur();
+                if (e.target.value === "__uploaded__") {
+                  if (uploadedTrack) setViewingUploaded(true);
+                  return;
+                }
                 const idx = Number.parseInt(e.target.value, 10);
-                if (Number.isFinite(idx)) {
-                  replaceUploadedTrack(null);
+                if (Number.isFinite(idx) && idx >= 0 && idx < samples.length) {
+                  setViewingUploaded(false);
                   setSampleIdx(idx);
                 }
               }}
@@ -244,14 +280,14 @@ export default function StudioWidget({
           </div>
           <div className="hidden sm:grid sm:grid-cols-3 gap-2 text-xs">
             {samples.map((s, idx) => {
-              const selected = !uploadedTrack && idx === sampleIdx;
+              const selected = !activeUploaded && idx === sampleIdx;
               return (
                 <button
                   key={s.id}
                   type="button"
                   onClick={(e) => {
                     if (e.detail > 0) e.currentTarget.blur();
-                    replaceUploadedTrack(null);
+                    setViewingUploaded(false);
                     setSampleIdx(idx);
                   }}
                   className={
@@ -299,15 +335,36 @@ export default function StudioWidget({
           </div>
 
           {uploadedTrack && (
-            <div className="rounded-xl bg-[#10B981]/10 border border-[#10B981]/40 px-3 py-2 flex items-center justify-between gap-2 text-xs">
-              <span className="text-[#10B981] font-medium truncate">
-                Your song:{" "}
+            <div
+              className={
+                activeUploaded
+                  ? "rounded-xl bg-[#10B981]/10 border border-[#10B981]/40 px-3 py-2 flex items-center justify-between gap-2 text-xs"
+                  : "rounded-xl bg-white/[0.03] border border-white/[0.12] px-3 py-2 flex items-center justify-between gap-2 text-xs"
+              }
+            >
+              <span
+                className={
+                  activeUploaded
+                    ? "text-[#10B981] font-medium truncate"
+                    : "text-[#94A3B8] font-medium truncate"
+                }
+              >
+                {activeUploaded ? "Your song: " : "Saved song: "}
                 <span className="sc-mono text-[#F8FAFC]">
                   {uploadedTrack.audioFilename} ·{" "}
                   {Math.round(uploadedTrack.bpm)} BPM
                 </span>
               </span>
               <div className="flex items-center gap-3 shrink-0">
+                {!activeUploaded && (
+                  <button
+                    type="button"
+                    onClick={() => setViewingUploaded(true)}
+                    className="text-[#38BDF8] hover:text-[#7DD3FC] font-semibold cursor-pointer"
+                  >
+                    Play Your Song
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => setTab("upload")}
@@ -315,13 +372,24 @@ export default function StudioWidget({
                 >
                   New song
                 </button>
-                <button
-                  type="button"
-                  onClick={() => replaceUploadedTrack(null)}
-                  className="text-[#94A3B8] hover:text-[#F8FAFC] cursor-pointer"
-                >
-                  Samples
-                </button>
+                {activeUploaded ? (
+                  <button
+                    type="button"
+                    onClick={() => setViewingUploaded(false)}
+                    className="text-[#94A3B8] hover:text-[#F8FAFC] cursor-pointer"
+                  >
+                    Samples
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => replaceUploadedTrack(null)}
+                    title="Remove saved song from this session"
+                    className="text-[#94A3B8] hover:text-[#F8FAFC] cursor-pointer"
+                  >
+                    Clear
+                  </button>
+                )}
               </div>
             </div>
           )}
@@ -331,15 +399,15 @@ export default function StudioWidget({
             smText={previewSm}
             audioUrl={previewAudioUrl}
             audioFilename={previewAudioFilename}
-            audioBlob={uploadedTrack?.audioBlob ?? null}
-            bannerUrl={uploadedTrack ? undefined : activeSample.bannerUrl}
+            audioBlob={activeUploaded?.audioBlob ?? null}
+            bannerUrl={activeUploaded ? undefined : activeSample.bannerUrl}
             backgroundUrl={
-              uploadedTrack ? undefined : activeSample.backgroundUrl
+              activeUploaded ? undefined : activeSample.backgroundUrl
             }
-            bannerData={uploadedTrack?.bannerData ?? null}
-            backgroundData={uploadedTrack?.backgroundData ?? null}
-            jacketData={uploadedTrack?.jacketData ?? null}
-            jacketFilename={uploadedTrack?.jacketFilename}
+            bannerData={activeUploaded?.bannerData ?? null}
+            backgroundData={activeUploaded?.backgroundData ?? null}
+            jacketData={activeUploaded?.jacketData ?? null}
+            jacketFilename={activeUploaded?.jacketFilename}
             playMode={playMode}
             onPlayModeChange={setPlayMode}
             onPlayingChange={setIsStudioPlaying}
@@ -359,7 +427,11 @@ export default function StudioWidget({
           disabled={!UPLOAD_ENABLED}
           onBackToStudio={() => setTab("studio")}
           onGenerated={(res, options) => {
-            replaceUploadedTrack(res);
+            if (uploadedTrack && res.audioBlob === uploadedTrack.audioBlob) {
+              setViewingUploaded(true);
+            } else {
+              replaceUploadedTrack(res);
+            }
             setPlayMode(options?.startPlay ? "play" : "watch");
             setTab("studio");
           }}

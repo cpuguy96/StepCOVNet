@@ -1,10 +1,14 @@
+import JSZip from "jszip";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
+import { buildStepManiaZip } from "../src/components/chart/SmPackager";
 import LiveGenerator, {
   canAcceptUpload,
   getDropzoneUiState,
+  type GeneratedChartResult,
 } from "../src/components/LiveGenerator";
+import { selectStudioTrack } from "../src/components/StudioWidget";
 
 describe("LiveGenerator upload lock while generating", () => {
   it("blocks new uploads whenever busy or inFlight is true", () => {
@@ -40,6 +44,78 @@ describe("LiveGenerator upload lock while generating", () => {
       createElement(LiveGenerator, { disabled: true, onGenerated: () => {} }),
     );
     expect(disabledHtml).toContain("coming soon");
+  });
+
+  it("preserves the user's generated song when switching to samples and back", () => {
+    const uploaded: GeneratedChartResult = {
+      title: "My Track",
+      smText: "#TITLE:My Track;",
+      audioUrl: "blob:owned",
+      audioFilename: "my-track.mp3",
+      audioBlob: new Blob([new Uint8Array([1, 2, 3])]),
+      bpm: 140,
+    };
+    const sampleIds = ["sample-a", "sample-b", "sample-c"];
+    const initial = {
+      uploadedTrack: uploaded,
+      viewingUploaded: true,
+      sampleIdx: 0,
+    };
+
+    const onSample = selectStudioTrack(initial, "sample-b", sampleIds);
+    expect(onSample.viewingUploaded).toBe(false);
+    expect(onSample.sampleIdx).toBe(1);
+    expect(onSample.uploadedTrack).toBe(uploaded);
+
+    const backToUploaded = selectStudioTrack(
+      onSample,
+      "__uploaded__",
+      sampleIds,
+    );
+    expect(backToUploaded.viewingUploaded).toBe(true);
+    expect(backToUploaded.uploadedTrack).toBe(uploaded);
+
+    const ignoredWithoutUpload = selectStudioTrack(
+      { uploadedTrack: null, viewingUploaded: false, sampleIdx: 2 },
+      "__uploaded__",
+      sampleIds,
+    );
+    expect(ignoredWithoutUpload.viewingUploaded).toBe(false);
+    expect(ignoredWithoutUpload.sampleIdx).toBe(2);
+  });
+
+  it("packages an uploaded song with .sm, local audioBlob, and PNG art into a valid StepMania ZIP", async () => {
+    const fakePng = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    const audioBytes = new Uint8Array([0x49, 0x44, 0x33, 0x03, 0x00, 0x01, 0x02]);
+    const { zipBlob, zipFilename, folderName } = await buildStepManiaZip({
+      title: "My Track: Live!",
+      smText: "#TITLE:Old;\n#MUSIC:tmp_uuid.mp3;\n#BANNER:old.png;\n#BACKGROUND:oldbg.png;\n#NOTES:\n",
+      audioData: new Blob([audioBytes], { type: "audio/mpeg" }),
+      audioFilename: "my_track.mp3",
+      bannerData: fakePng,
+      backgroundData: fakePng,
+    });
+
+    expect(folderName).toBe("My Track_ Live!");
+    expect(zipFilename).toBe("My Track_ Live!.zip");
+
+    const archive = await JSZip.loadAsync(await zipBlob.arrayBuffer());
+    const smFile = archive.file(`${folderName}/${folderName}.sm`);
+    const audioFile = archive.file(`${folderName}/${folderName}.mp3`);
+    const bannerFile = archive.file(`${folderName}/banner.png`);
+    const bgFile = archive.file(`${folderName}/bg.png`);
+
+    expect(smFile).not.toBeNull();
+    expect(audioFile).not.toBeNull();
+    expect(bannerFile).not.toBeNull();
+    expect(bgFile).not.toBeNull();
+
+    const smOut = await smFile!.async("string");
+    expect(smOut).toContain(`#MUSIC:${folderName}.mp3;`);
+    expect(smOut).toContain("#BANNER:banner.png;");
+    expect(smOut).toContain("#BACKGROUND:bg.png;");
+    expect(await audioFile!.async("uint8array")).toEqual(audioBytes);
+    expect(await bannerFile!.async("uint8array")).toEqual(fakePng);
   });
 });
 
