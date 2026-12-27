@@ -5,6 +5,7 @@ import { describe, expect, it } from "vitest";
 import { buildStepManiaZip } from "../src/components/chart/SmPackager";
 import LiveGenerator, {
   canAcceptUpload,
+  getBusyStatusHint,
   getDropzoneUiState,
   type GeneratedChartResult,
 } from "../src/components/LiveGenerator";
@@ -31,6 +32,10 @@ describe("LiveGenerator upload lock while generating", () => {
     expect(busy.headline).toContain("Generating");
     expect(busy.subtext).toContain("Cancel");
     expect(busy.ctaLabel).toBe("Generating…");
+
+    expect(getBusyStatusHint(0)).toContain("15-30s");
+    expect(getBusyStatusHint(19)).toContain("15-30s");
+    expect(getBusyStatusHint(20)).toContain("Waking up the cloud GPU");
   });
 
   it("renders enabled dropzone when idle and coming-soon gate when disabled", () => {

@@ -200,6 +200,10 @@ def test_modal_gpu_image_packages_parity_with_desktop_pyproject() -> None:
     assert not pathlib.Path(modal_app.GPU_ENV_VARS["HF_XET_CACHE"]).is_relative_to(
         modal_app.WEIGHTS_MOUNT_DIR
     )
+    assert pathlib.Path(modal_app.GPU_ENV_VARS["TRITON_CACHE_DIR"]).is_relative_to(
+        modal_app.WEIGHTS_MOUNT_DIR
+    )
+    assert modal_app.GPU_ENV_VARS["TRITON_DEFAULT_FP_FUSION"] == "1"
 
 
 def test_sync_and_load_fast_preset_ota_and_fallback(tmp_path: pathlib.Path) -> None:

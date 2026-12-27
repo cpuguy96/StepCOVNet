@@ -30,6 +30,13 @@ export function canAcceptUpload(busy: boolean, inFlight: boolean): boolean {
   return !busy && !inFlight;
 }
 
+export function getBusyStatusHint(elapsedSec: number): string {
+  if (elapsedSec >= 20) {
+    return "Waking up the cloud GPU and building your chart... first run takes ~45-90s";
+  }
+  return "Usually 15-30s (up to ~1 min if waking up a cold cloud GPU)";
+}
+
 export function getDropzoneUiState(busy: boolean): {
   ariaDisabled: boolean;
   tabIndex: number;
@@ -168,6 +175,7 @@ export default function LiveGenerator({
   const [statusLabel, setStatusLabel] = useState("Ready");
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [elapsedSec, setElapsedSec] = useState(0);
   const [readyResult, setReadyResult] = useState<GeneratedChartResult | null>(
     null,
   );
@@ -179,6 +187,16 @@ export default function LiveGenerator({
   useEffect(() => {
     onBusyChange?.(busy);
   }, [busy, onBusyChange]);
+
+  useEffect(() => {
+    if (!busy) return;
+    const started = Date.now();
+    setElapsedSec(0);
+    const id = window.setInterval(() => {
+      setElapsedSec(Math.max(0, Math.floor((Date.now() - started) / 1000)));
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [busy]);
 
   // Abort active polling on unmount
   useEffect(() => {
@@ -342,6 +360,7 @@ export default function LiveGenerator({
     inFlightRef.current = false;
     setSelectedFile(null);
     setBusy(false);
+    setElapsedSec(0);
     setDragActive(false);
     setStages(["idle", "idle", "idle", "idle"]);
     setStatusLabel("Ready");
@@ -447,9 +466,8 @@ export default function LiveGenerator({
         throw new Error("Server did not return a job ID.");
       }
 
-      let stageStep = 1;
       let transientErrors = 0;
-      applyStageIndex(stageStep);
+      applyStageIndex(0);
 
       for (let attempt = 0; attempt < MAX_POLL_ATTEMPTS; attempt++) {
         if (controller.signal.aborted) return;
@@ -539,8 +557,10 @@ export default function LiveGenerator({
           onGenerated(result, { startPlay: true });
           return;
         }
-        stageStep = Math.min(2, poll.stage ?? stageStep + 1);
-        applyStageIndex(stageStep);
+        const elapsedNowSec = (performance.now() - startedAt) / 1000;
+        const nextStage =
+          elapsedNowSec >= 25 ? 2 : elapsedNowSec >= 10 ? 1 : 0;
+        applyStageIndex(nextStage);
       }
 
       throw new Error(
@@ -711,7 +731,9 @@ export default function LiveGenerator({
                   : "text-[#94A3B8]"
             }`}
           >
-            {statusLabel}
+            {busy && elapsedSec > 0
+              ? `${statusLabel} ${elapsedSec}s`
+              : statusLabel}
           </span>
         </div>
 
@@ -745,12 +767,12 @@ export default function LiveGenerator({
         </div>
 
         {busy && (
-          <div className="flex items-center justify-between text-xs text-[#94A3B8] pt-1">
-            <span>Usually ready in seconds</span>
+          <div className="flex items-center justify-between gap-3 text-xs text-[#94A3B8] pt-1">
+            <span>{getBusyStatusHint(elapsedSec)}</span>
             <button
               type="button"
               onClick={resetProgress}
-              className="text-[#F8FAFC] hover:text-[#38BDF8] underline cursor-pointer"
+              className="text-[#F8FAFC] hover:text-[#38BDF8] underline cursor-pointer shrink-0"
             >
               Cancel
             </button>

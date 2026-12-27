@@ -62,6 +62,9 @@ GPU_ENV_VARS: dict[str, str] = {
     # Keep hf-xet's persistent Rust log/chunk handles off the Modal weights Volume.
     "HF_XET_CACHE": "/tmp/hf_xet_cache",
     "TORCH_HOME": f"{WEIGHTS_MOUNT_DIR}/torch_cache",
+    # Persist compiled Triton/fla-core DeltaNet kernels across cold starts per GPU arch.
+    "TRITON_CACHE_DIR": f"{WEIGHTS_MOUNT_DIR}/triton_cache",
+    "TRITON_DEFAULT_FP_FUSION": "1",
     "STEPCOVNET_MERT_CACHE_DIR": "off",
     "STEPCOVNET_PRESETS_DIR": "/app/configs/generation",
     "MPLCONFIGDIR": "/tmp/matplotlib",
@@ -438,6 +441,12 @@ def _resolve_upload_audio_path(
     return resolved
 
 
+def _count_files(root: pathlib.Path) -> int:
+    if not root.is_dir():
+        return 0
+    return sum(1 for p in root.rglob("*") if p.is_file())
+
+
 def _write_upload_file(target: pathlib.Path, payload: bytes) -> None:
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_bytes(payload)
@@ -625,6 +634,9 @@ if _MODAL_OBJECTS is not None and _MODAL is not None:
                 arrow_model=self.arrow_model,
                 kind_planner_path=kp_resolved,
             )
+            self._triton_cache_dir = WEIGHTS_MOUNT_DIR / "triton_cache"
+            self._triton_cache_files = _count_files(self._triton_cache_dir)
+            self._triton_cache_committed = False
             weights_vol.commit()
 
         @modal_sdk.method()
@@ -664,7 +676,7 @@ if _MODAL_OBJECTS is not None and _MODAL is not None:
                     use_mert_cache=False,
                     **self.gen_kwargs,
                 )
-                return _export_web_payload(
+                payload = _export_web_payload(
                     output_data=output_data,
                     audio_path=audio_path,
                     song_title=song_title,
@@ -672,6 +684,18 @@ if _MODAL_OBJECTS is not None and _MODAL is not None:
                     duration_sec=float(duration_sec),
                     preset_version=self.preset.version,
                 )
+                if not self._triton_cache_committed:
+                    self._triton_cache_committed = True
+                    cur_count = _count_files(self._triton_cache_dir)
+                    if cur_count > self._triton_cache_files:
+                        self._triton_cache_files = cur_count
+                        try:
+                            weights_vol.commit()
+                        except Exception as cache_exc:
+                            LOGGER.warning(
+                                "Failed to commit Triton kernel cache: %s", cache_exc
+                            )
+                return payload
             finally:
                 if reloaded:
                     try:
