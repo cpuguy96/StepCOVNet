@@ -595,7 +595,9 @@ if _MODAL_OBJECTS is not None and _MODAL is not None:
             presets = importlib.import_module("stepcovnet.generator.presets")
 
             os.chdir("/app")
-            weights_vol.reload()
+            # Fresh Modal containers already mount the latest committed /weights
+            # snapshot; never call weights_vol.reload() here because torch/triton/hf
+            # imports may hold open descriptors under /weights and trigger ConflictError.
             self.device = runtime.resolve_device("cuda")
             self.preset = _sync_and_load_fast_preset(
                 bundled_presets_dir=pathlib.Path("/app/configs/generation"),
@@ -637,7 +639,12 @@ if _MODAL_OBJECTS is not None and _MODAL is not None:
             self._triton_cache_dir = WEIGHTS_MOUNT_DIR / "triton_cache"
             self._triton_cache_files = _count_files(self._triton_cache_dir)
             self._triton_cache_committed = False
-            weights_vol.commit()
+            try:
+                weights_vol.commit()
+            except Exception as commit_exc:
+                LOGGER.warning(
+                    "Non-fatal weights volume commit error on startup: %s", commit_exc
+                )
 
         @modal_sdk.method()
         def generate(
@@ -686,15 +693,15 @@ if _MODAL_OBJECTS is not None and _MODAL is not None:
                 )
                 if not self._triton_cache_committed:
                     self._triton_cache_committed = True
-                    cur_count = _count_files(self._triton_cache_dir)
-                    if cur_count > self._triton_cache_files:
-                        self._triton_cache_files = cur_count
-                        try:
+                    try:
+                        cur_count = _count_files(self._triton_cache_dir)
+                        if cur_count > self._triton_cache_files:
+                            self._triton_cache_files = cur_count
                             weights_vol.commit()
-                        except Exception as cache_exc:
-                            LOGGER.warning(
-                                "Failed to commit Triton kernel cache: %s", cache_exc
-                            )
+                    except Exception as cache_exc:
+                        LOGGER.warning(
+                            "Failed to commit Triton kernel cache: %s", cache_exc
+                        )
                 return payload
             finally:
                 if reloaded:

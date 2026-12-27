@@ -204,6 +204,27 @@ def test_modal_gpu_image_packages_parity_with_desktop_pyproject() -> None:
         modal_app.WEIGHTS_MOUNT_DIR
     )
     assert modal_app.GPU_ENV_VARS["TRITON_DEFAULT_FP_FUSION"] == "1"
+    # Fresh Modal containers mount the latest committed /weights snapshot; calling
+    # weights_vol.reload() after imports triggers ConflictError on open cache FDs.
+    import ast
+
+    app_tree = ast.parse(
+        (
+            pathlib.Path(__file__).resolve().parents[2] / "deploy" / "modal" / "app.py"
+        ).read_text(encoding="utf-8")
+    )
+    weights_reloads = [
+        node
+        for node in ast.walk(app_tree)
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr == "reload"
+        and isinstance(node.func.value, ast.Name)
+        and node.func.value.id == "weights_vol"
+    ]
+    assert weights_reloads == [], (
+        "deploy/modal/app.py must not call weights_vol.reload()"
+    )
 
 
 def test_sync_and_load_fast_preset_ota_and_fallback(tmp_path: pathlib.Path) -> None:
