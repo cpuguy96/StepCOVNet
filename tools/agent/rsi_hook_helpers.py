@@ -89,6 +89,12 @@ _ANOMALY_DEFS: tuple[tuple[str, str, int], ...] = (
     ),
     ("LOG_STALL", r"\bLOG_STALL\b|\[STALE-LOG-WARN:", 0),
     ("COLAB_CONN_LOST", r"RuntimeError:\s*Connection was lost\.", 0),
+    (
+        "REMOTE_EXIT_NONZERO",
+        r"Remote training completed with exit code (?:[1-9]\d*|-\d+)\."
+        r"|ERROR: Remote runner process exited unexpectedly",
+        0,
+    ),
     ("CRITICAL_EXIT_NONZERO", r"Command exited with code (?:[1-9]\d*|-\d+)\.", 0),
 )
 ANOMALY_PATTERNS = tuple((lbl, re.compile(pat, flg)) for lbl, pat, flg in _ANOMALY_DEFS)

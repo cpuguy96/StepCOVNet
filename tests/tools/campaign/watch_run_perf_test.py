@@ -45,6 +45,60 @@ def test_watch_run_perf_exits_zero_on_clean_completion(
     assert rc == 0
 
 
+def test_watch_run_perf_flags_nonzero_remote_exit_even_with_saved_locally(
+    tmp_path: pathlib.Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    log_file = tmp_path / "crash.log"
+    log_file.write_text(
+        "[colab-remote] Remote training completed with exit code 1.\n"
+        "Saved locally: experiments/colab/foo/train.log\n",
+        encoding="utf-8",
+    )
+    rc = watch_run_perf.watch_log(
+        log_file, interval_s=0.05, max_seconds=1.0, from_start=True
+    )
+    assert rc == 1
+    out = capsys.readouterr().out
+    assert "REMOTE_EXIT_NONZERO" in out
+    hits, lines, is_complete = watch_run_perf.scan_chunk(
+        "Remote training completed with exit code 1.\nSaved locally: foo\n"
+    )
+    assert "REMOTE_EXIT_NONZERO" in hits
+    assert len(lines) == 1
+    assert not is_complete
+
+    # Negative signal exit code (-9.) and unexpected runner death must also trigger.
+    for msg in (
+        "Remote training completed with exit code -9.\nSaved locally: bar\n",
+        "ERROR: Remote runner process exited unexpectedly without train.done.\nSaved locally: baz\n",
+    ):
+        h_neg, l_neg, done_neg = watch_run_perf.scan_chunk(msg)
+        assert "REMOTE_EXIT_NONZERO" in h_neg
+        assert len(l_neg) == 1
+        assert not done_neg
+
+    # Split-chunk arrival: crash arrives first, Saved locally arrives in a later append.
+    # from_start=True prevents any thread-scheduling race if append #1 runs before stat().
+    split_log = tmp_path / "split_crash.log"
+    split_log.write_text("", encoding="utf-8")
+
+    def _append_split() -> None:
+        time.sleep(0.04)
+        with split_log.open("a", encoding="utf-8") as fh:
+            fh.write("[colab-remote] Remote training completed with exit code -9.\n")
+        time.sleep(0.06)
+        with split_log.open("a", encoding="utf-8") as fh:
+            fh.write("Saved locally: experiments/colab/foo/train.log\n")
+
+    t = threading.Thread(target=_append_split, daemon=True)
+    t.start()
+    rc_split = watch_run_perf.watch_log(
+        split_log, interval_s=0.05, max_seconds=3.0, from_start=True
+    )
+    t.join(timeout=2.0)
+    assert rc_split == 1
+
+
 def test_watch_run_perf_exits_one_on_log_stall(tmp_path: pathlib.Path, capsys) -> None:
     log_file = tmp_path / "stalled.log"
     log_file.write_text("[ep 001/010] (100.0s data=2.0s gpu=95.0s val=3.0s)\n")

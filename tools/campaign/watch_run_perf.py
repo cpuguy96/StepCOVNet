@@ -33,7 +33,7 @@ def scan_chunk(chunk: str) -> tuple[list[str], list[str], bool]:
         for line in chunk.splitlines():
             if rsi_hook.detect_anomalies_in_text(line):
                 matching_lines.append(line.strip())
-    is_complete = any(marker in chunk for marker in _COMPLETION_MARKERS)
+    is_complete = (not hits) and any(marker in chunk for marker in _COMPLETION_MARKERS)
     return hits, matching_lines, is_complete
 
 
