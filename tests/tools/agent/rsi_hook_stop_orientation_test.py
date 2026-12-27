@@ -26,6 +26,10 @@ def test_stop_hook_allows_read_only_whats_next_orientation_reply(
         "What's next?",
         "What\u2019s next?",
         "what is next?",
+        "what is left to do?",
+        "what's left to do?",
+        "in the scope of the entire project, what is left to do?",
+        "across the whole project, what is left?",
         "what do we do next?",
         "where are we?",
         "where are we now?",
@@ -83,34 +87,39 @@ def test_stop_hook_allows_read_only_whats_next_orientation_reply(
     )
     assert json.loads(proc.stdout) == {}
 
-    # Compound prompt ("what now? also fix ...") must remain blocked.
-    _write_transcript(
-        transcript,
-        [
+    # Compound prompt ("what now? also fix ...", "what is left to do? also fix ...") must remain blocked.
+    for compound_prompt in (
+        "what now? also fix the failing test",
+        "what is left to do? also fix the failing test",
+        "in the scope of the entire project, what is left to do? also fix X",
+    ):
+        _write_transcript(
+            transcript,
+            [
+                {
+                    "step_index": 1,
+                    "type": "USER_INPUT",
+                    "source": "USER",
+                    "content": compound_prompt,
+                },
+                {
+                    "step_index": 2,
+                    "type": "PLANNER_RESPONSE",
+                    "source": "MODEL",
+                    "content": 'Say "do it" and I will patch it.',
+                },
+            ],
+        )
+        compound = rsi_hook.dispatch_hook(
             {
-                "step_index": 1,
-                "type": "USER_INPUT",
-                "source": "USER",
-                "content": "what now? also fix the failing test",
-            },
-            {
-                "step_index": 2,
-                "type": "PLANNER_RESPONSE",
-                "source": "MODEL",
-                "content": 'Say "do it" and I will patch it.',
-            },
-        ],
-    )
-    compound = rsi_hook.dispatch_hook(
-        {
-            "hookEventName": "Stop",
-            "terminationReason": "NO_TOOL_CALL",
-            "continuationActive": False,
-            "transcriptPath": str(transcript),
-        }
-    )
-    assert compound["decision"] == "continue"
-    assert "ACT-DONT-ASK" in compound["reason"]
+                "hookEventName": "Stop",
+                "terminationReason": "NO_TOOL_CALL",
+                "continuationActive": False,
+                "transcriptPath": str(transcript),
+            }
+        )
+        assert compound["decision"] == "continue"
+        assert "ACT-DONT-ASK" in compound["reason"]
 
     # Orientation turn that already edited files loses the read-only exemption.
     _write_transcript(

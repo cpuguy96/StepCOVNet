@@ -113,9 +113,13 @@ DIFF_OR_CODE_LISTING_LINE_RE = re.compile(r"^\s*\d*\s*[+\-|]\s")
 GREP_LISTING_LINE_RE = re.compile(r"^\s*(?:[^\s:]+:)?\d+[:-]")
 EDIT_TOOLS = frozenset({"edit_file", "write_file"})
 WHATS_NEXT_QUERY_RE = re.compile(
-    r"^\s*(?:what\s+now|what['’]?s\s+next|what\s+is\s+next|"
+    r"^\s*(?:(?:in\s+the\s+scope\s+of\s+(?:the\s+)?(?:entire|whole)\s+project|"
+    r"(?:across|for)\s+the\s+(?:entire|whole)\s+project)\s*[,:]?\s*)?"
+    r"(?:what\s+now|what['’]?s\s+next|what\s+is\s+next|"
+    r"what(?:['’]?s|\s+is)\s+left(?:\s+to\s+do)?|"
     r"what\s+(?:should\s+(?:we|i)\s+do|do\s+(?:we|i)\s+do|to\s+do)\s+(?:now|next)|"
-    r"where\s+are\s+we(?:\s+(?:at|now))?|project\s+status|status|orientation)\s*[?!.]*\s*$",
+    r"where\s+are\s+we(?:\s+(?:at|now))?|project\s+status|status|orientation)"
+    r"\s*[?!.]*\s*$",
     re.IGNORECASE,
 )
 USER_REQUEST_TAG_RE = re.compile(
