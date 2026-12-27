@@ -468,23 +468,21 @@ export function StudioView({
           {advancedOpen && (
             <div className="pt-2.5 space-y-3">
               <div className="space-y-1.5">
-                <div className="flex items-center justify-between">
-                  <label htmlFor="studio-output-dir" className="text-xs text-[#CBD5E1]">
-                    Auto-save folder
-                  </label>
-                  {outputMissing && (
-                    <span className="text-[11px] text-[#94A3B8]">Preview only</span>
-                  )}
-                </div>
+                <label htmlFor="studio-output-dir" className="block text-xs text-[#CBD5E1]">
+                  Auto-save folder
+                </label>
                 <div className="flex items-center gap-1.5">
                   <input
                     id="studio-output-dir"
                     type="text"
                     value={outputDir}
                     onChange={(e) => onOutputDirChange(e.target.value)}
-                    placeholder="Optional…"
+                    placeholder="Off (save manually)"
                     aria-label="Auto-save output folder"
-                    title={outputDir || "Leave blank to preview in Studio before saving"}
+                    title={
+                      outputDir ||
+                      "Optional: automatically save generated charts here instead of clicking Save after previewing"
+                    }
                     className="flex-1 min-w-0 h-8 px-2.5 rounded-lg border border-white/[0.1] bg-[#06080C] text-xs sc-mono text-[#E2E8F0] placeholder:text-[#64748B] focus:border-[#38BDF8] focus:outline-none"
                   />
                   {!outputMissing && (
