@@ -76,9 +76,13 @@ class PresetsManifestTest(unittest.TestCase):
         self.assertEqual(champ.version, "2026.12.27-s2-drumsim4m")
         self.assertEqual(champ.stage2.decoding["selection_best_of_n"], 8)
         self.assertEqual(champ.stage1.threshold, 0.505)
-        self.assertEqual(fast.version, "2026.12.24-jump-unlock")
+        self.assertEqual(fast.version, "2026.12.27-fast-drumsim")
         self.assertEqual(fast.stage2.decoding.get("selection_best_of_n", 1), 1)
         self.assertEqual(fast.stage1.threshold, 0.5)
+        self.assertEqual(
+            fast.stage2.models[0].path,
+            "models/release/stage2/k4_deltanet_muq_512d12l_hdur_drum_local_sim_clean_kd_multigenre_l4/best_ema.pt",
+        )
         self.assertEqual(
             champ.stage2.kind_planner_sha256,
             "f94f7eb9e480293bda389d9dd8cb8d93a1a16b756412f6952629bf6cc1c72960",
@@ -87,16 +91,21 @@ class PresetsManifestTest(unittest.TestCase):
             fast.stage2.kind_planner_sha256,
             "e29e7890a315ff22d064859c5c901b0e4183e36479e0f303e59594e9a887b6dd",
         )
-        self.assertEqual(
-            champ.stage2.decoding["selection_rate_control_bands"],
-            "cp0_hihold2_s2ajmp",
-        )
-        self.assertEqual(
-            champ.stage2.decoding["selection_kind_planner_jump_logodds_beta"], 0.25
-        )
-        self.assertTrue(champ.stage2.decoding["selection_drum_repeat_guard"])
-        self.assertEqual(champ.stage2.decoding["selection_drum_repeat_jack_bonus"], 0.6)
         for preset in (champ, fast):
+            self.assertEqual(preset.stage1.extra_kwargs["s1_gap4_nms_prob_cap"], 0.85)
+            self.assertEqual(
+                preset.stage2.decoding["selection_rate_control_bands"],
+                "cp0_hihold2_s2ajmp",
+            )
+            self.assertEqual(
+                preset.stage2.decoding["selection_kind_planner_jump_logodds_beta"],
+                0.25,
+            )
+            self.assertTrue(preset.stage2.decoding["selection_drum_repeat_guard"])
+            self.assertEqual(
+                preset.stage2.decoding["selection_drum_repeat_jack_bonus"], 0.6
+            )
+            self.assertEqual(preset.stage2.decoding["selection_crossover_penalty"], 0.0)
             self.assertEqual(preset.stage2.decoding["selection_cycle_penalty"], 1.5)
             self.assertEqual(preset.stage2.decoding["selection_fast_jack_penalty"], 0.5)
             self.assertEqual(
@@ -131,9 +140,9 @@ class PresetsManifestTest(unittest.TestCase):
             champ.stage2.decoding["selection_kind_planner_logodds_beta"], 0.15
         )
         self.assertEqual(champ.stage2.decoding["s1_hold_end_alpha"], 1.0)
+        self.assertEqual(fast.stage2.decoding["s1_hold_end_alpha"], 0.5)
         self.assertEqual(champ.stage1.extra_kwargs["s1_intro_preroll_beats"], 24)
         self.assertEqual(champ.stage1.extra_kwargs["s1_intro_threshold"], 0.65)
-        self.assertEqual(champ.stage1.extra_kwargs["s1_gap4_nms_prob_cap"], 0.85)
         self.assertEqual(
             champ.stage2.decoding["selection_fast_jump_overlap_penalty"], 1.5
         )
