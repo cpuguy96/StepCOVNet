@@ -103,6 +103,10 @@ class PortableTemplatesTest(unittest.TestCase):
         self.assertIn("CreateNoWindow=$true", launcher.content)
         self.assertIn(".venv\\Scripts\\python.exe", launcher.content)
         self.assertNotIn("stepcovnet-desktop-gui.exe", launcher.content)
+        self.assertIn(
+            'if exist "%APP_ROOT_NORM%\\cache\\uv_cache" rmdir /S /Q "%APP_ROOT_NORM%\\cache\\uv_cache"',
+            launcher.content,
+        )
         self.assertIn("stepcovnet-generate.exe", by_name["StepCOVNet CLI.bat"].content)
         self.assertIn(
             'set "HF_HUB_DISABLE_SYMLINKS_WARNING=1"',
@@ -163,6 +167,15 @@ class PortableTemplatesTest(unittest.TestCase):
             "StepCOVNet is still running. Close it and click Retry.", ps1.content
         )
         self.assertIn('$env:HF_HUB_DISABLE_SYMLINKS_WARNING = "1"', ps1.content)
+        self.assertIn(
+            '$uvItem = Get-Item -LiteralPath "$RootNorm\\cache\\uv_cache" -Force -ErrorAction SilentlyContinue',
+            ps1.content,
+        )
+        self.assertIn("FileAttributes]::ReparsePoint", ps1.content)
+        self.assertIn(
+            "Remove-Item -LiteralPath $uvItem.FullName -Recurse -Force",
+            ps1.content,
+        )
         self.assertNotIn("stepcovnet-desktop-gui.exe", ps1.content)
         self.assertNotIn("pythonw.exe", ps1.content)
         self.assertIn(sha, ps1.content)
@@ -238,6 +251,7 @@ def test_posix_launchers_syntax_and_runtime_empty_args_with_symlink(
     launcher_src = by_name[expected_launcher].content
     assert '${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"}' in launcher_src
     assert "export HF_HUB_DISABLE_SYMLINKS_WARNING=1" in launcher_src
+    assert 'rm -rf "$APP_ROOT/cache/uv_cache"' in launcher_src
     assert "--gpu)" in launcher_src
     assert sha in launcher_src
 

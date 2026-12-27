@@ -521,6 +521,15 @@ function Start-CurrentStep() {{
         $stampParent = Split-Path -Parent $script:StampFile
         New-Item -ItemType Directory -Force -Path $stampParent | Out-Null
         Set-Content -LiteralPath $script:StampFile -Value $expectedStamp -Encoding ASCII
+        try {{
+            $cacheItem = Get-Item -LiteralPath "$RootNorm\\cache" -Force -ErrorAction SilentlyContinue
+            $uvItem = Get-Item -LiteralPath "$RootNorm\\cache\\uv_cache" -Force -ErrorAction SilentlyContinue
+            if (($null -ne $cacheItem) -and ($null -ne $uvItem) -and
+                (($cacheItem.Attributes -band [IO.FileAttributes]::ReparsePoint) -eq 0) -and
+                (($uvItem.Attributes -band [IO.FileAttributes]::ReparsePoint) -eq 0)) {{
+                Remove-Item -LiteralPath $uvItem.FullName -Recurse -Force -ErrorAction SilentlyContinue
+            }}
+        }} catch {{}}
         Update-Pills -activeIdx 4 -failed $false
         $stageBadge.Text = "Launch"
         $stageBadge.ForeColor = $OkColor
@@ -948,6 +957,7 @@ echo [4/4] Installing StepCOVNet package...
 if errorlevel 1 goto setup_error
 
 > "%STAMP_FILE%" echo %EXPECTED_STAMP%
+if exist "%APP_ROOT_NORM%\\cache\\uv_cache" rmdir /S /Q "%APP_ROOT_NORM%\\cache\\uv_cache" >nul 2>&1
 echo.
 echo [StepCOVNet] Setup complete! Launching StepCOVNet...
 
@@ -1207,6 +1217,7 @@ if [[ "$NEED_SETUP" == "1" ]]; then
     "$UV_BIN" pip install --python "$VENV_PY" --no-deps --force-reinstall "$APP_ROOT/app/{wheel}"
 
     printf '%s\\n' "$EXPECTED_STAMP" > "$STAMP_FILE"
+    rm -rf "$APP_ROOT/cache/uv_cache"
     echo ""
     echo "[StepCOVNet] Setup complete! Launching StepCOVNet..."
 fi

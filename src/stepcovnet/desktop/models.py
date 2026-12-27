@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import collections.abc
 import contextlib
 import gc
 import os
@@ -17,6 +18,7 @@ import torch
 from stepcovnet.core import pretrained
 from stepcovnet.desktop import accel as desktop_accel
 from stepcovnet.desktop import launch as desktop_launch
+from stepcovnet.desktop import updates as desktop_updates
 from stepcovnet.generator import preset_loading, preset_sync, presets
 from stepcovnet.slot48 import stems48
 from stepcovnet.ssl import cache as ssl_cache
@@ -222,17 +224,47 @@ def directory_size_bytes(path: pathlib.Path) -> int:
     return total
 
 
+def _is_reparse_or_symlink(path: pathlib.Path) -> bool:
+    """Return ``True`` for POSIX/Windows symlinks and Windows NTFS junctions."""
+    if path.is_symlink():
+        return True
+    is_junction = getattr(path, "is_junction", None)
+    return bool(callable(is_junction) and is_junction())
+
+
+def _directory_size_no_follow(path: pathlib.Path) -> int:
+    """Return total regular-file bytes inside ``path`` without following links/junctions."""
+    if _is_reparse_or_symlink(path) or not path.is_dir():
+        return 0
+    total = 0
+    for dirpath, dirnames, filenames in os.walk(path, topdown=True, followlinks=False):
+        cur = pathlib.Path(dirpath)
+        dirnames[:] = [d for d in dirnames if not _is_reparse_or_symlink(cur / d)]
+        for fname in filenames:
+            fp = cur / fname
+            if _is_reparse_or_symlink(fp):
+                continue
+            try:
+                total += int(fp.stat().st_size)
+            except OSError:
+                continue
+    return total
+
+
 def _installed_generation_models_bytes(
     *,
     app_root: pathlib.Path,
     default_files: list[pathlib.Path],
+    cache_dir: pathlib.Path,
 ) -> int:
-    """Return deduplicated disk bytes used by installed generation model weights."""
+    """Return deduplicated disk bytes used by installed model and audio encoder weights."""
     seen: set[pathlib.Path] = set()
     total = 0
 
     def _add_file(file_path: pathlib.Path) -> None:
         nonlocal total
+        if _is_reparse_or_symlink(file_path):
+            return
         try:
             resolved = file_path.resolve()
             if resolved in seen or not resolved.is_file():
@@ -243,42 +275,40 @@ def _installed_generation_models_bytes(
             return
 
     for key in presets.list_presets(app_root=app_root):
-        try:
-            loaded = presets.load_preset(key, app_root=app_root)
-        except (FileNotFoundError, ValueError, OSError):
-            continue
-        rels = [spec.path for spec in (*loaded.stage1.models, *loaded.stage2.models)]
-        if loaded.stage2.meta_stacker_path:
-            rels.append(loaded.stage2.meta_stacker_path)
-        kp_path = loaded.stage2.decoding.get("selection_kind_planner_path")
-        if kp_path:
-            rels.append(str(kp_path))
-        for rel in rels:
-            try:
-                _add_file(presets.resolve_checkpoint_path(rel, base_dir=app_root))
-            except (FileNotFoundError, ValueError, OSError):
-                continue
+        for local_path in _preset_resolved_paths(key, app_root=app_root):
+            _add_file(local_path)
 
-    for extra_dir in (
-        app_root / "models" / "release",
-        app_root / "models" / "imported",
-    ):
-        try:
-            resolved_dir = extra_dir.resolve()
-        except OSError:
-            continue
-        if resolved_dir.is_dir():
-            for item in resolved_dir.rglob("*.pt"):
-                if not item.is_symlink():
-                    _add_file(item)
+    raw_models_root = app_root / "models"
+    if not _is_reparse_or_symlink(raw_models_root):
+        for extra_dir in (
+            raw_models_root / "release",
+            raw_models_root / "imported",
+        ):
+            if _is_reparse_or_symlink(extra_dir) or not extra_dir.is_dir():
+                continue
+            for dirpath, dirnames, filenames in os.walk(
+                extra_dir, topdown=True, followlinks=False
+            ):
+                cur = pathlib.Path(dirpath)
+                dirnames[:] = [
+                    d for d in dirnames if not _is_reparse_or_symlink(cur / d)
+                ]
+                for fname in filenames:
+                    if not fname.endswith(".pt"):
+                        continue
+                    _add_file(cur / fname)
 
     for df in default_files:
-        _add_file(df)
+        if not _is_reparse_or_symlink(df.parent):
+            _add_file(df)
+
+    for aux_model_dir in (cache_dir / "hf_cache", cache_dir / "torch_cache"):
+        total += _directory_size_no_follow(aux_model_dir)
     return total
 
 
 def _feature_cache_bytes(cache_dir: pathlib.Path) -> int:
-    """Return total bytes in clearable temporary caches (excluding saved models)."""
+    """Return total bytes in clearable temporary caches (excluding model weights)."""
     total = 0
     mert_dir = pretrained.get_default_mert_cache_dir()
     seen_dirs: set[pathlib.Path] = set()
@@ -286,11 +316,9 @@ def _feature_cache_bytes(cache_dir: pathlib.Path) -> int:
         mert_dir,
         cache_dir / "desktop_covers",
         cache_dir / "previews",
-        cache_dir / "hf_cache",
-        cache_dir / "torch_cache",
         cache_dir / "uv_cache",
     ):
-        if cand is None:
+        if cand is None or _is_reparse_or_symlink(cand):
             continue
         try:
             resolved = cand.resolve()
@@ -299,8 +327,92 @@ def _feature_cache_bytes(cache_dir: pathlib.Path) -> int:
         if resolved in seen_dirs or not resolved.is_dir():
             continue
         seen_dirs.add(resolved)
-        total += directory_size_bytes(resolved)
+        total += _directory_size_no_follow(cand)
     return total
+
+
+def _preset_resolved_paths(
+    preset_name: str,
+    *,
+    app_root: pathlib.Path,
+) -> list[pathlib.Path]:
+    """Return unique existing checkpoint paths for ``preset_name`` inside ``<app_root>/models``.
+
+    Returns un-resolved local paths inside ``<app_root>/models`` (rejecting
+    symlinked parent directories) so deleting a symlinked checkpoint unlinks
+    only the symlink itself rather than its target.
+
+    Args:
+        preset_name: Generation preset name (e.g. ``"fast"`` or ``"champion"``).
+        app_root: Portable or repository root directory.
+
+    Returns:
+        List of local file/symlink paths strictly inside ``<app_root>/models``.
+    """
+    try:
+        loaded = presets.load_preset(preset_name, app_root=app_root)
+    except (FileNotFoundError, ValueError, OSError):
+        return []
+    raw_models_root = app_root / "models"
+    if _is_reparse_or_symlink(raw_models_root) or not raw_models_root.is_dir():
+        return []
+    models_root = raw_models_root.resolve()
+    rels: list[str] = [
+        spec.path for spec in (*loaded.stage1.models, *loaded.stage2.models)
+    ]
+    if loaded.stage2.meta_stacker_path:
+        rels.append(loaded.stage2.meta_stacker_path)
+    kp_path = loaded.stage2.decoding.get("selection_kind_planner_path")
+    if kp_path:
+        rels.append(str(kp_path))
+    local_files: list[pathlib.Path] = []
+    seen: set[pathlib.Path] = set()
+    for rel in dict.fromkeys(rels):
+        pure = pathlib.PurePosixPath(rel.replace("\\", "/"))
+        if pure.is_absolute() or ".." in pure.parts:
+            continue
+        raw_cand = app_root / pure.as_posix()
+        # Reject any symlinked/junctioned intermediate directory between models/ and the file.
+        has_symlink_parent = False
+        cur = raw_cand.parent
+        while cur != raw_models_root and cur != cur.parent:
+            if _is_reparse_or_symlink(cur):
+                has_symlink_parent = True
+                break
+            cur = cur.parent
+        if has_symlink_parent:
+            continue
+        try:
+            parent_resolved = raw_cand.parent.resolve()
+            parent_resolved.relative_to(models_root)
+        except (OSError, ValueError):
+            continue
+        local_path = parent_resolved / raw_cand.name
+        if (
+            _is_reparse_or_symlink(local_path) or local_path.is_file()
+        ) and local_path not in seen:
+            seen.add(local_path)
+            local_files.append(local_path)
+    return local_files
+
+
+def _prune_empty_dirs(root: pathlib.Path) -> None:
+    """Remove empty subdirectories beneath ``root`` bottom-up without removing ``root``."""
+    if _is_reparse_or_symlink(root) or not root.is_dir():
+        return
+    dirs: list[pathlib.Path] = []
+    for dirpath, dirnames, _filenames in os.walk(root, topdown=True, followlinks=False):
+        cur = pathlib.Path(dirpath)
+        kept: list[str] = []
+        for d in dirnames:
+            sub = cur / d
+            if not _is_reparse_or_symlink(sub):
+                kept.append(d)
+                dirs.append(sub)
+        dirnames[:] = kept
+    for d in reversed(dirs):
+        with contextlib.suppress(OSError):
+            d.rmdir()
 
 
 def _preset_file_stats(
@@ -381,19 +493,45 @@ def get_models_overview(
         else set()
     )
 
+    preset_stats: dict[str, tuple[bool, int, int, int, str, str, bool]] = {}
+    preset_files: dict[str, list[pathlib.Path]] = {}
+    for key in ("fast", "champion"):
+        is_available = key in available_presets
+        preset_stats[key] = (
+            _preset_file_stats(key, app_root=root)
+            if is_available
+            else (False, 0, 0, 0, "", "", False)
+        )
+        preset_files[key] = (
+            _preset_resolved_paths(key, app_root=root) if is_available else []
+        )
+
     preset_entries: list[dict[str, typing.Any]] = []
     for key in ("fast", "champion"):
         is_available = key in available_presets
         ready, ready_count, file_count, total_bytes, version, desc, sha_flag = (
-            _preset_file_stats(key, app_root=root)
-            if is_available
-            else (False, 0, 0, 0, "", "", False)
+            preset_stats[key]
         )
         mirror_ready = bool(
             mirror_url
             and is_available
             and preset_mirror_downloadable(key, mirror_url=mirror_url, app_root=root)
         )
+        other_ready_files: set[pathlib.Path] = set()
+        for other_key, other_paths in preset_files.items():
+            if other_key != key and preset_stats[other_key][0]:
+                other_ready_files.update(other_paths)
+        own_files = preset_files[key]
+        exclusive_files = [p for p in own_files if p not in other_ready_files]
+        removable_bytes = 0
+        for fp in exclusive_files:
+            if fp.is_symlink():
+                continue
+            try:
+                removable_bytes += int(fp.stat().st_size)
+            except OSError:
+                continue
+        shared_only = bool(own_files) and not exclusive_files
         preset_entries.append(
             {
                 "key": key,
@@ -406,6 +544,8 @@ def get_models_overview(
                 "mirror_available": mirror_ready,
                 "file_count": file_count,
                 "total_bytes": total_bytes,
+                "removable_bytes": removable_bytes,
+                "shared_only": shared_only,
                 "sha_verified": ready and sha_flag,
                 "update_requires_app_upgrade": key in incompatible_presets,
             }
@@ -436,6 +576,7 @@ def get_models_overview(
     models_bytes = _installed_generation_models_bytes(
         app_root=root,
         default_files=default_files,
+        cache_dir=cache_dir,
     )
     cache_bytes = _feature_cache_bytes(cache_dir)
     accel_caps = desktop_accel.get_acceleration_capabilities(
@@ -588,16 +729,174 @@ def import_local_models_folder(
             continue
         dest.parent.mkdir(parents=True, exist_ok=True)
         if candidate.resolve() != dest:
-            shutil.copy2(candidate, dest)
+            tmp_dest = dest.with_name(f".{dest.name}.{uuid.uuid4().hex[:8]}.part")
+            try:
+                shutil.copy2(candidate, tmp_dest)
+                tmp_dest.replace(dest)
+            except BaseException:
+                with contextlib.suppress(OSError):
+                    tmp_dest.unlink(missing_ok=True)
+                raise
         imported.append(pure.as_posix())
     return imported
 
 
-def clear_desktop_cache() -> int:
-    """Clear temporary audio feature, cover, preview, and tool caches.
+def _delete_dir_tree_no_follow(
+    target_dir: pathlib.Path,
+    *,
+    remove_root: bool,
+) -> tuple[int, int]:
+    """Delete files inside ``target_dir`` without following symlinked directories.
 
-    Preserves downloaded model checkpoints so clearing temporary caches matches
-    the ``disk.cache_bytes`` meter.
+    If ``target_dir`` itself is a symlink or does not exist, nothing is deleted
+    so user-symlinked shared caches (e.g. ``~/.cache/huggingface``) are never
+    traversed or wiped.
+
+    Args:
+        target_dir: Local directory path to empty or remove.
+        remove_root: Whether to remove ``target_dir`` itself after emptying.
+
+    Returns:
+        Tuple of ``(removed_files, freed_bytes)``.
+    """
+    if _is_reparse_or_symlink(target_dir) or not target_dir.is_dir():
+        return 0, 0
+    removed = 0
+    freed = 0
+    dirs_to_rmdir: list[pathlib.Path] = []
+    for dirpath, dirnames, filenames in os.walk(
+        target_dir, topdown=True, followlinks=False
+    ):
+        cur = pathlib.Path(dirpath)
+        real_subdirs: list[str] = []
+        for dname in dirnames:
+            sub = cur / dname
+            if _is_reparse_or_symlink(sub):
+                # Never descend into symlinks or Windows NTFS junctions; remove only the link.
+                try:
+                    sub.unlink(missing_ok=True)
+                    removed += 1
+                except OSError:
+                    try:
+                        sub.rmdir()
+                        removed += 1
+                    except OSError:
+                        pass
+            else:
+                real_subdirs.append(dname)
+                dirs_to_rmdir.append(sub)
+        dirnames[:] = real_subdirs
+        for fname in filenames:
+            fp = cur / fname
+            try:
+                size = int(fp.stat().st_size) if not _is_reparse_or_symlink(fp) else 0
+            except OSError:
+                size = 0
+            try:
+                fp.unlink(missing_ok=True)
+                removed += 1
+                freed += size
+            except OSError:
+                pass
+    for sub_dir in reversed(dirs_to_rmdir):
+        with contextlib.suppress(OSError):
+            sub_dir.rmdir()
+    if remove_root:
+        with contextlib.suppress(OSError):
+            target_dir.rmdir()
+    return removed, freed
+
+
+def remove_installed_models(
+    target: str,
+    *,
+    session_cache: ModelSessionCache | None = None,
+    app_root: str | pathlib.Path | None = None,
+) -> tuple[int, int]:
+    """Remove downloaded preset checkpoints or all installed model weights from disk.
+
+    Unloads cached PyTorch models and auxiliary audio encoders first so open
+    file handles are released cleanly before deleting files on Windows. Never
+    follows symlinked model or cache directories.
+
+    Args:
+        target: ``"fast"``, ``"champion"``, or ``"all"``.
+        session_cache: Optional active :class:`ModelSessionCache` to unload first.
+        app_root: Optional portable or repository root override.
+
+    Returns:
+        Tuple of ``(removed_files, freed_bytes)``.
+
+    Raises:
+        ValueError: If ``target`` is not ``"fast"``, ``"champion"``, or ``"all"``.
+    """
+    clean_target = str(target or "").strip().lower()
+    if clean_target not in {"fast", "champion", "all"}:
+        raise ValueError(f"Unsupported model removal target: {target!r}")
+
+    if session_cache is not None:
+        session_cache.unload()
+    release_aux_feature_models(evict=True)
+
+    root = resolve_app_root(app_root)
+    raw_models_root = root / "models"
+    removed = 0
+    freed = 0
+
+    def _unlink_file(path: pathlib.Path) -> None:
+        nonlocal removed, freed
+        try:
+            size = int(path.stat().st_size) if not path.is_symlink() else 0
+        except OSError:
+            size = 0
+        try:
+            path.unlink(missing_ok=True)
+            removed += 1
+            freed += size
+        except OSError:
+            pass
+
+    if clean_target in {"fast", "champion"}:
+        if _is_reparse_or_symlink(raw_models_root):
+            return 0, 0
+        models_root = raw_models_root.resolve()
+        own_files = _preset_resolved_paths(clean_target, app_root=root)
+        protected: set[pathlib.Path] = set()
+        for other in ("fast", "champion"):
+            if other == clean_target:
+                continue
+            other_ready, *_ = _preset_file_stats(other, app_root=root)
+            if other_ready:
+                protected.update(_preset_resolved_paths(other, app_root=root))
+        for fp in own_files:
+            if fp in protected:
+                continue
+            _unlink_file(fp)
+        _prune_empty_dirs(models_root)
+        return removed, freed
+
+    # target == "all": remove checkpoints under <app_root>/models plus
+    # fallback checkpoints and audio encoder weights under cache_dir without
+    # following symlinked directories.
+    r_mod, f_mod = _delete_dir_tree_no_follow(raw_models_root, remove_root=False)
+    removed += r_mod
+    freed += f_mod
+
+    cache_dir = pretrained.get_default_cache_dir()
+    for subdir_name in ("models", "hf_cache", "torch_cache"):
+        r_sub, f_sub = _delete_dir_tree_no_follow(
+            cache_dir / subdir_name, remove_root=True
+        )
+        removed += r_sub
+        freed += f_sub
+    return removed, freed
+
+
+def clear_desktop_cache() -> int:
+    """Clear temporary song feature, cover, preview, and installer wheel caches.
+
+    Preserves downloaded model checkpoints and audio encoder weights
+    (``hf_cache``, ``torch_cache``) and never follows symlinked directories.
 
     Returns:
         Total number of removed cache files.
@@ -607,40 +906,43 @@ def clear_desktop_cache() -> int:
     for subdir_name in (
         "desktop_covers",
         "previews",
-        "hf_cache",
-        "torch_cache",
         "uv_cache",
     ):
-        sub_dir = cache_dir / subdir_name
-        if not sub_dir.is_dir():
-            continue
-        for item in list(sub_dir.rglob("*")):
-            if item.is_file() or item.is_symlink():
-                try:
-                    item.unlink(missing_ok=True)
-                    removed += 1
-                except OSError:
-                    pass
-        shutil.rmtree(sub_dir, ignore_errors=True)
+        r_sub, _ = _delete_dir_tree_no_follow(cache_dir / subdir_name, remove_root=True)
+        removed += r_sub
     return removed
 
 
 class ModelDownloadManager:
     """Background preset/default model downloader with SSE subscriber streams."""
 
-    def __init__(self, *, app_root: str | pathlib.Path | None = None) -> None:
+    def __init__(
+        self,
+        *,
+        app_root: str | pathlib.Path | None = None,
+        custom_paths_getter: (
+            collections.abc.Callable[[], collections.abc.Iterable[str]] | None
+        ) = None,
+    ) -> None:
         self._app_root = app_root
+        self._custom_paths_getter = custom_paths_getter
         self._lock = threading.Lock()
         self._downloads: dict[str, dict[str, typing.Any]] = {}
         self._subscribers: dict[
             str, list[queue.Queue[dict[str, typing.Any] | None]]
         ] = {}
 
-    def start(self, preset_name: str) -> dict[str, typing.Any]:
+    def start(
+        self,
+        preset_name: str,
+        *,
+        on_finish: collections.abc.Callable[[], None] | None = None,
+    ) -> dict[str, typing.Any]:
         """Launch a background download for ``preset_name``.
 
         Args:
             preset_name: Preset key (``"fast"``, ``"champion"``, or ``"default"``).
+            on_finish: Optional callback invoked once the background worker exits.
 
         Returns:
             Initial download snapshot containing ``download_id`` and ``status``.
@@ -660,13 +962,27 @@ class ModelDownloadManager:
         with self._lock:
             self._downloads[dl_id] = snapshot
             self._subscribers[dl_id] = []
+            initial_snapshot = dict(snapshot)
         thread = threading.Thread(
             target=self._run_download,
-            args=(dl_id, preset_name),
+            args=(dl_id, preset_name, on_finish),
             daemon=True,
         )
-        thread.start()
-        return dict(snapshot)
+        try:
+            thread.start()
+        except Exception:
+            with self._lock:
+                self._downloads[dl_id]["status"] = "error"
+                self._downloads[dl_id]["error"] = "Failed to start download thread"
+            raise
+        return initial_snapshot
+
+    def is_running(self) -> bool:
+        """Return ``True`` while any model download is currently running."""
+        with self._lock:
+            return any(
+                snap.get("status") == "running" for snap in self._downloads.values()
+            )
 
     def get(self, download_id: str) -> dict[str, typing.Any] | None:
         """Return latest snapshot for ``download_id`` or ``None``."""
@@ -729,9 +1045,22 @@ class ModelDownloadManager:
             if finish:
                 q.put(None)
 
-    def _run_download(self, dl_id: str, preset_name: str) -> None:
+    def _run_download(
+        self,
+        dl_id: str,
+        preset_name: str,
+        on_finish: collections.abc.Callable[[], None] | None = None,
+    ) -> None:
         """Execute mirror download or built-in default download inside worker."""
         root = resolve_app_root(self._app_root)
+        finish_called = False
+
+        def _invoke_finish_once() -> None:
+            nonlocal finish_called
+            if not finish_called and on_finish is not None:
+                finish_called = True
+                on_finish()
+
         try:
             if preset_name == presets.CUSTOM_PRESET_NAME:
                 raise ValueError(
@@ -753,6 +1082,7 @@ class ModelDownloadManager:
                     message="Downloading default arrow model",
                 )
                 pretrained.resolve_arrow_model_path(None)
+                _invoke_finish_once()
                 self._emit(
                     dl_id,
                     finish=True,
@@ -815,6 +1145,18 @@ class ModelDownloadManager:
                 base_url=mirror_url,
                 progress_cb=_progress,
             )
+            with contextlib.suppress(Exception):
+                custom_paths = (
+                    tuple(self._custom_paths_getter())
+                    if self._custom_paths_getter is not None
+                    else ()
+                )
+                desktop_updates.prune_superseded_release_checkpoints(
+                    root,
+                    custom_paths=custom_paths,
+                    only_if_portable=True,
+                )
+            _invoke_finish_once()
             self._emit(
                 dl_id,
                 finish=True,
@@ -824,6 +1166,7 @@ class ModelDownloadManager:
                 message=f"{preset_name} models ready",
             )
         except Exception as exc:  # noqa: BLE001
+            _invoke_finish_once()
             self._emit(
                 dl_id,
                 finish=True,
@@ -831,6 +1174,8 @@ class ModelDownloadManager:
                 error=str(exc),
                 message="Download failed",
             )
+        finally:
+            _invoke_finish_once()
 
 
 __all__ = [
@@ -842,5 +1187,6 @@ __all__ = [
     "import_local_models_folder",
     "preset_mirror_downloadable",
     "release_aux_feature_models",
+    "remove_installed_models",
     "resolve_app_root",
 ]

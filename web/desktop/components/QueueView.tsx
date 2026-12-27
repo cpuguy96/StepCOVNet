@@ -217,6 +217,15 @@ export function QueueView({
                         </span>
                       )}
                     </div>
+                    {item.status === "running" && item.message && (
+                      <div
+                        role="status"
+                        title={item.message}
+                        className="text-xs text-[#94A3B8] truncate"
+                      >
+                        {item.message}
+                      </div>
+                    )}
                     <div className="h-1 rounded-full bg-white/[0.07] overflow-hidden">
                       <div
                         className={`h-full rounded-full transition-all duration-150 ${
@@ -230,7 +239,7 @@ export function QueueView({
                           width: `${
                             item.status === "done"
                               ? 100
-                              : Math.round(item.progress * 100)
+                              : Math.max(0, Math.min(100, Math.round(item.progress * 100)))
                           }%`,
                         }}
                       />

@@ -498,13 +498,20 @@ class DesktopState:
         )
         self._prefs_lock = threading.Lock()
         self._preview_lock = threading.Lock()
+        self._exec_lock = threading.Lock()
+        self._model_op_lock = threading.RLock()
+        self._active_model_op: str | None = None
         self._preview_charts: dict[str, dict[str, typing.Any]] = {}
         self._close_window_cb: collections.abc.Callable[[], None] | None = None
         self.prefs = load_prefs(self.cache_dir)
         self.media = MediaRegistry(token=token)
         self.session_cache = desktop_models.ModelSessionCache()
         self.recent_charts = RecentChartsStore(cache_dir=self.cache_dir)
-        self.downloads = desktop_models.ModelDownloadManager(app_root=self.app_root)
+
+        self.downloads = desktop_models.ModelDownloadManager(
+            app_root=self.app_root,
+            custom_paths_getter=self.custom_model_paths,
+        )
         self.accel = desktop_accel.TorchBackendManager(
             app_root=self.app_root,
             close_window_getter=lambda: self._close_window_cb,
@@ -518,7 +525,12 @@ class DesktopState:
             generator_mod=generator_mod,
             beat_tracking_mod=beat_tracking_mod,
             pretrained_mod=pretrained_mod,
-            is_other_busy=lambda: self.queue.is_running(),
+            is_other_busy=lambda: (
+                self.queue.is_running()
+                or self.downloads.is_running()
+                or self.is_model_op_active()
+            ),
+            exec_lock=self._exec_lock,
         )
         self.queue = desktop_jobs.QueueManager(
             self.session_cache,
@@ -528,8 +540,51 @@ class DesktopState:
             generator_mod=generator_mod,
             beat_tracking_mod=beat_tracking_mod,
             pretrained_mod=pretrained_mod,
-            is_other_busy=lambda: self.jobs.is_running(),
+            is_other_busy=lambda: (
+                self.jobs.is_running()
+                or self.downloads.is_running()
+                or self.is_model_op_active()
+            ),
+            exec_lock=self._exec_lock,
         )
+
+    def custom_model_paths(self) -> tuple[str, str]:
+        """Return a consistent ``(onset, arrow)`` snapshot of custom checkpoint paths."""
+        with self._prefs_lock:
+            settings_snap = self.prefs.settings
+        return (settings_snap.onset_model_path, settings_snap.arrow_model_path)
+
+    def try_acquire_exec_lock(self) -> bool:
+        """Attempt a non-blocking acquire of the shared generation execution lock."""
+        return self._exec_lock.acquire(blocking=False)
+
+    def release_exec_lock(self) -> None:
+        """Release the shared generation execution lock."""
+        self._exec_lock.release()
+
+    def admission_lock(self) -> threading.RLock:
+        """Return the re-entrant lock serializing job/queue/model-op admission."""
+        return self._model_op_lock
+
+    def is_model_op_active(self) -> bool:
+        """Return ``True`` while a model download, import, or removal is reserved."""
+        with self._model_op_lock:
+            return self._active_model_op is not None
+
+    def try_acquire_model_op(self, op_name: str) -> str | None:
+        """Atomically reserve exclusive model mutation and return an ownership token."""
+        token = f"{op_name}:{uuid.uuid4().hex[:8]}"
+        with self._model_op_lock:
+            if self._active_model_op is not None:
+                return None
+            self._active_model_op = token
+            return token
+
+    def release_model_op(self, token: str) -> None:
+        """Release an active model mutation reservation matching ``token``."""
+        with self._model_op_lock:
+            if self._active_model_op == token:
+                self._active_model_op = None
 
     def record_chart(self, chart: dict[str, typing.Any]) -> None:
         """Store saved charts in recent history and unsaved previews in memory."""

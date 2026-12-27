@@ -288,6 +288,7 @@ echo "[3/4] PyTorch ($TORCH_BACKEND)"
 echo "[4/4] Launch"
 "$UV_BIN" pip install --python "$VENV_PY" --no-deps --force-reinstall "$DATA_DIR/app/{wheel}"
 printf '%s\\n' "$EXPECTED_STAMP" > "$STAMP_FILE"
+rm -rf "$DATA_DIR/cache/uv_cache"
 
 exec "$VENV_PY" -m stepcovnet.desktop.launch --app-root "$DATA_DIR" ${{EXTRA_ARGS[@]+"${{EXTRA_ARGS[@]}}"}}
 """
@@ -479,6 +480,7 @@ _run_setup_steps() {{
         echo "85"; echo "# Launch"
         "$UV_BIN" pip install --python "$VENV_PY" --no-deps --force-reinstall "$DATA_DIR/app/{wheel}" >> "$log_file" 2>&1 || return $?
         printf '%s\\n' "$EXPECTED_STAMP" > "$STAMP_FILE"
+        rm -rf "$DATA_DIR/cache/uv_cache"
         echo "100"; echo "# Launch"
     else
         echo "StepCOVNet Setup"
@@ -491,6 +493,7 @@ _run_setup_steps() {{
         echo "[4/4] Launch"
         "$UV_BIN" pip install --python "$VENV_PY" --no-deps --force-reinstall "$DATA_DIR/app/{wheel}"
         printf '%s\\n' "$EXPECTED_STAMP" > "$STAMP_FILE"
+        rm -rf "$DATA_DIR/cache/uv_cache"
     fi
 }}
 

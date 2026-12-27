@@ -1,5 +1,6 @@
 import errno
 import hashlib
+import inspect
 import json
 import os
 import pathlib
@@ -238,7 +239,8 @@ class ModelsOverviewAndImportTest(unittest.TestCase):
                 self.assertTrue(fast_after["sha_verified"])
                 self.assertGreater(after["disk"]["models_bytes"], 0)
 
-                # Clear cache removes temporary caches while preserving downloaded models.
+                # Clear cache removes temporary caches while preserving downloaded models
+                # and audio encoder caches (hf_cache, torch_cache), which count in Weights.
                 (cache_dir / "models").mkdir(parents=True, exist_ok=True)
                 default_model = cache_dir / "models" / "onset_allpad_arm1.pt"
                 default_model.write_bytes(b"o")
@@ -247,14 +249,150 @@ class ModelsOverviewAndImportTest(unittest.TestCase):
                 (cache_dir / "desktop_covers").mkdir(parents=True, exist_ok=True)
                 (cache_dir / "desktop_covers" / "cover_1.jpg").write_bytes(b"c")
                 (cache_dir / "hf_cache").mkdir(parents=True, exist_ok=True)
-                (cache_dir / "hf_cache" / "hub.bin").write_bytes(b"h")
+                hf_weight = cache_dir / "hf_cache" / "hub.bin"
+                hf_weight.write_bytes(b"hhhh")
                 (cache_dir / "torch_cache").mkdir(parents=True, exist_ok=True)
-                (cache_dir / "torch_cache" / "inductor.bin").write_bytes(b"t")
+                torch_weight = cache_dir / "torch_cache" / "beat_this.ckpt"
+                torch_weight.write_bytes(b"tttttt")
                 (cache_dir / "uv_cache").mkdir(parents=True, exist_ok=True)
-                (cache_dir / "uv_cache" / "pkg.whl").write_bytes(b"u")
+                (cache_dir / "uv_cache" / "pkg.whl").write_bytes(b"uu")
+
+                overview_with_aux = desktop_models.get_models_overview(
+                    cache, app_root=root
+                )
+                self.assertEqual(
+                    overview_with_aux["disk"]["models_bytes"],
+                    len(s1_bytes)
+                    + len(s2_bytes)
+                    + len(unmatched_bytes)
+                    + 1  # default_model
+                    + 4  # hf_cache/hub.bin
+                    + 6,  # torch_cache/beat_this.ckpt
+                )
+                self.assertEqual(
+                    overview_with_aux["disk"]["cache_bytes"],
+                    1 + 1 + 2,  # mert_cache + desktop_covers + uv_cache
+                )
+
                 removed = desktop_models.clear_desktop_cache()
-                self.assertEqual(removed, 5)
+                self.assertEqual(removed, 3)
                 self.assertTrue(default_model.is_file())
+                self.assertTrue(hf_weight.is_file())
+                self.assertTrue(torch_weight.is_file())
+
+                # Removing champion removes only champion-exclusive weights when fast
+                # shares checkpoints, leaving fast ready; then fast and "all" can be removed.
+                champ_extra = b"champion-only-checkpoint"
+                champ_sha = hashlib.sha256(champ_extra).hexdigest()
+                _write_preset(
+                    pdir,
+                    "champion",
+                    "models/release/s1/best.pt",
+                    s1_sha,
+                    "models/release/s2/best.pt",
+                    s2_sha,
+                    extra_s2_models=[
+                        {
+                            "path": "models/release/s2/champ_only.pt",
+                            "weight": 0.5,
+                            "sha256": champ_sha,
+                        }
+                    ],
+                )
+                champ_only_file = root / "models/release/s2/champ_only.pt"
+                champ_only_file.parent.mkdir(parents=True, exist_ok=True)
+                champ_only_file.write_bytes(champ_extra)
+
+                both_ov = desktop_models.get_models_overview(cache, app_root=root)
+                fast_ov = next(p for p in both_ov["presets"] if p["key"] == "fast")
+                champ_ov = next(p for p in both_ov["presets"] if p["key"] == "champion")
+                self.assertTrue(fast_ov["shared_only"])
+                self.assertEqual(fast_ov["removable_bytes"], 0)
+                self.assertFalse(champ_ov["shared_only"])
+                self.assertEqual(champ_ov["removable_bytes"], len(champ_extra))
+
+                rem_c, freed_c = desktop_models.remove_installed_models(
+                    "champion", session_cache=cache, app_root=root
+                )
+                self.assertEqual(rem_c, 1)
+                self.assertEqual(freed_c, len(champ_extra))
+                self.assertFalse(champ_only_file.exists())
+
+                after_champ_ov = desktop_models.get_models_overview(
+                    cache, app_root=root
+                )
+                fast_after_champ = next(
+                    p for p in after_champ_ov["presets"] if p["key"] == "fast"
+                )
+                self.assertTrue(fast_after_champ["ready"])
+                self.assertFalse(fast_after_champ["shared_only"])
+                self.assertEqual(
+                    fast_after_champ["removable_bytes"], len(s1_bytes) + len(s2_bytes)
+                )
+
+                rem_f, freed_f = desktop_models.remove_installed_models(
+                    "fast", session_cache=cache, app_root=root
+                )
+                self.assertEqual(rem_f, 2)
+                self.assertEqual(freed_f, len(s1_bytes) + len(s2_bytes))
+
+                # Seed temporary mert_cache file to verify "all" preserves temporary cache.
+                (cache_dir / "mert_cache").mkdir(parents=True, exist_ok=True)
+                temp_mert = cache_dir / "mert_cache" / "keep.npy"
+                temp_mert.write_bytes(b"tmp")
+
+                rem_all, freed_all = desktop_models.remove_installed_models(
+                    "all", session_cache=cache, app_root=root
+                )
+                self.assertEqual(rem_all, 4)  # other.pt + default + hf + torch
+                self.assertEqual(freed_all, len(unmatched_bytes) + 1 + 4 + 6)
+                self.assertFalse(hf_weight.exists())
+                self.assertFalse(torch_weight.exists())
+                self.assertFalse(default_model.exists())
+                self.assertTrue(temp_mert.is_file())
+                final_ov = desktop_models.get_models_overview(cache, app_root=root)
+                self.assertEqual(final_ov["disk"]["models_bytes"], 0)
+
+                with self.assertRaisesRegex(ValueError, "Unsupported model removal"):
+                    desktop_models.remove_installed_models("bogus", app_root=root)
+
+                # Symlinked cache/models directories must NEVER be traversed, wiped,
+                # or counted in models_bytes (keeping meter aligned with removal).
+                external_hf = pathlib.Path(tmp) / "external_shared_hf"
+                external_hf.mkdir()
+                external_weight = external_hf / "shared.bin"
+                external_weight.write_bytes(b"keep-me-safe")
+                (cache_dir / "hf_cache").symlink_to(
+                    external_hf, target_is_directory=True
+                )
+                sym_ov = desktop_models.get_models_overview(cache, app_root=root)
+                self.assertEqual(sym_ov["disk"]["models_bytes"], 0)
+                rem_sym, freed_sym = desktop_models.remove_installed_models(
+                    "all", session_cache=cache, app_root=root
+                )
+                self.assertEqual(rem_sym, 0)
+                self.assertEqual(freed_sym, 0)
+                self.assertTrue(external_weight.is_file())
+                self.assertEqual(external_weight.read_bytes(), b"keep-me-safe")
+
+                # Removing a preset whose checkpoint is a symlink inside models/
+                # unlinks only the symlink, preserving the symlink's target file.
+                keep_target = root / "models" / "imported" / "custom_target.pt"
+                keep_target.parent.mkdir(parents=True, exist_ok=True)
+                keep_target.write_bytes(b"target-bytes")
+                sym_ckpt = root / "models" / "release" / "s1" / "best.pt"
+                sym_ckpt.parent.mkdir(parents=True, exist_ok=True)
+                sym_ckpt.symlink_to(keep_target)
+                rem_preset_sym, freed_preset_sym = (
+                    desktop_models.remove_installed_models(
+                        "fast", session_cache=cache, app_root=root
+                    )
+                )
+                self.assertEqual(rem_preset_sym, 1)
+                self.assertEqual(freed_preset_sym, 0)
+                self.assertFalse(sym_ckpt.exists() or sym_ckpt.is_symlink())
+                self.assertTrue(keep_target.is_file())
+                self.assertEqual(keep_target.read_bytes(), b"target-bytes")
 
             with self.assertRaises(FileNotFoundError):
                 desktop_models.import_local_models_folder(
@@ -288,7 +426,13 @@ class ModelsOverviewAndImportTest(unittest.TestCase):
                     autospec=True,
                 ) as m_a,
             ):
-                snap = mgr.start("default")
+                finished_before_done: list[bool] = []
+                finish_count = [0]
+
+                def _on_fin() -> None:
+                    finish_count[0] += 1
+
+                snap = mgr.start("default", on_finish=_on_fin)
                 q = mgr.subscribe(snap["download_id"])
                 assert q is not None
                 events = []
@@ -296,9 +440,13 @@ class ModelsOverviewAndImportTest(unittest.TestCase):
                     item = q.get(timeout=5.0)
                     if item is None:
                         break
+                    if item["status"] == "done":
+                        finished_before_done.append(finish_count[0] == 1)
                     events.append(item)
                 mgr.unsubscribe(snap["download_id"], q)
                 self.assertEqual(events[-1]["status"], "done")
+                self.assertEqual(finished_before_done, [True])
+                self.assertEqual(finish_count[0], 1)
                 m_o.assert_called_once_with(None)
                 m_a.assert_called_once_with(None)
 
@@ -890,6 +1038,232 @@ class ModelsOverviewAndImportTest(unittest.TestCase):
                         break
                     evs_fb.append(it)
             self.assertEqual(evs_fb[-1]["status"], "done")
+
+    def test_storage_symlinks_import_failure_removal_and_download_thread_errors(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_p = pathlib.Path(tmp)
+            root = tmp_p / "app"
+            cache_dir = tmp_p / "cache"
+            pdir = root / "app" / "configs" / "generation"
+            outside_dir = tmp_p / "outside"
+            outside_dir.mkdir(parents=True)
+            (root / "models" / "release").mkdir(parents=True)
+            (root / "models" / "escape_link").symlink_to(
+                outside_dir, target_is_directory=True
+            )
+            (root / "outside").mkdir(parents=True)
+            (root / "outside" / "ext.pt").write_bytes(b"ext")
+
+            s1 = root / "models" / "release" / "s1.pt"
+            s2 = root / "models" / "release" / "s2.pt"
+            stat_err_pt = root / "models" / "release" / "stat_err.pt"
+            unlink_err_pt = root / "models" / "release" / "unlink_err.pt"
+            s1.write_bytes(b"stage1")
+            s2.write_bytes(b"stage2")
+            stat_err_pt.write_bytes(b"stat-err")
+            unlink_err_pt.write_bytes(b"unlink-err")
+            sym_pt = root / "models" / "release" / "sym.pt"
+            sym_pt.symlink_to(s1)
+
+            _write_preset(
+                pdir,
+                "fast",
+                "models/release/s1.pt",
+                "",
+                "models/release/s2.pt",
+                "",
+                extra_s2_models=[
+                    {"path": "../escape.pt", "weight": 1.0, "sha256": ""},
+                    {"path": "models/escape_link/out.pt", "weight": 1.0, "sha256": ""},
+                    {"path": "outside/ext.pt", "weight": 1.0, "sha256": ""},
+                    {"path": "models/release/sym.pt", "weight": 1.0, "sha256": ""},
+                    {"path": "models/release/stat_err.pt", "weight": 1.0, "sha256": ""},
+                    {
+                        "path": "models/release/unlink_err.pt",
+                        "weight": 1.0,
+                        "sha256": "",
+                    },
+                ],
+            )
+            hf_dir = cache_dir / "hf_cache"
+            hf_dir.mkdir(parents=True)
+            (hf_dir / "real.bin").write_bytes(b"1234")
+            (hf_dir / "hf_stat_err.bin").write_bytes(b"9999")
+            (hf_dir / "sym.bin").symlink_to(hf_dir / "real.bin")
+
+            orig_stat = pathlib.Path.stat
+            orig_unlink = pathlib.Path.unlink
+            orig_rmdir = pathlib.Path.rmdir
+
+            def _flaky_stat(
+                self_p: pathlib.Path, *, follow_symlinks: bool = True
+            ) -> os.stat_result:
+                if (
+                    follow_symlinks
+                    and self_p.name in {"hf_stat_err.bin", "stat_err.pt"}
+                    and not any(
+                        fr.function in {"is_file", "exists"}
+                        for fr in inspect.stack()[:8]
+                    )
+                ):
+                    raise OSError("stat fail")
+                return orig_stat(self_p, follow_symlinks=follow_symlinks)
+
+            def _flaky_unlink(self_p: pathlib.Path, missing_ok: bool = False) -> None:
+                if self_p.name in {"unlink_err.pt", "junc_ok", "junc_fail"}:
+                    raise OSError("unlink fail")
+                orig_unlink(self_p, missing_ok=missing_ok)
+
+            def _flaky_rmdir(self_p: pathlib.Path) -> None:
+                if self_p.name == "junc_fail":
+                    raise OSError("rmdir fail")
+                if self_p.name == "junc_ok":
+                    orig_unlink(self_p, missing_ok=True)
+                    return
+                orig_rmdir(self_p)
+
+            env = {
+                presets.APP_ROOT_ENV_VAR: str(root),
+                presets.PRESETS_ENV_VAR: str(pdir),
+                "STEPCOVNET_CACHE_DIR": str(cache_dir),
+            }
+            with mock.patch.dict(os.environ, env, clear=False):
+                with mock.patch.object(
+                    pathlib.Path, "stat", side_effect=_flaky_stat, autospec=True
+                ):
+                    ov = desktop_models.get_models_overview(
+                        desktop_models.ModelSessionCache(), app_root=root
+                    )
+                fast_ov = next(p for p in ov["presets"] if p["key"] == "fast")
+                self.assertEqual(
+                    fast_ov["removable_bytes"],
+                    len(b"stage1") + len(b"stage2") + len(b"unlink-err"),
+                )
+
+                # Remove preset without session_cache; hits stat/unlink OSErrors + symlink skip in _prune_empty_dirs.
+                with (
+                    mock.patch.object(
+                        pathlib.Path, "stat", side_effect=_flaky_stat, autospec=True
+                    ),
+                    mock.patch.object(
+                        pathlib.Path, "unlink", side_effect=_flaky_unlink, autospec=True
+                    ),
+                ):
+                    rem, _ = desktop_models.remove_installed_models(
+                        "fast", session_cache=None, app_root=root
+                    )
+                self.assertGreaterEqual(rem, 3)
+
+                # Remove preset when models/ root does not exist -> _prune_empty_dirs early return.
+                empty_root = tmp_p / "empty_app"
+                empty_root.mkdir()
+                self.assertEqual(
+                    desktop_models.remove_installed_models("fast", app_root=empty_root),
+                    (0, 0),
+                )
+
+                # Remove preset when models/ itself is a symlink -> (0, 0), and
+                # get_models_overview never counts symlinked models/ or fallback
+                # STEPCOVNET_APP_ROOT checkpoints or symlinked cache_dir/models.
+                (outside_dir / "ext_huge.pt").write_bytes(b"z" * 4096)
+                (outside_dir / "release").mkdir(parents=True, exist_ok=True)
+                (outside_dir / "release" / "s1.pt").write_bytes(b"q" * 7000)
+                (root / "models" / "imported").mkdir(parents=True, exist_ok=True)
+                (root / "models" / "imported" / "notes.txt").write_text(
+                    "ignore", encoding="utf-8"
+                )
+                (root / "models" / "imported" / "linked_sub").symlink_to(
+                    outside_dir, target_is_directory=True
+                )
+                ov_non_pt = desktop_models.get_models_overview(
+                    desktop_models.ModelSessionCache(), app_root=root
+                )
+                self.assertLess(ov_non_pt["disk"]["models_bytes"], 4096)
+
+                sym_root = tmp_p / "sym_app"
+                sym_root.mkdir()
+                (sym_root / "models").symlink_to(outside_dir, target_is_directory=True)
+                sym_cache = tmp_p / "sym_cache"
+                sym_cache.mkdir()
+                (sym_cache / "models").symlink_to(outside_dir, target_is_directory=True)
+                with mock.patch.dict(
+                    os.environ, {"STEPCOVNET_CACHE_DIR": str(sym_cache)}, clear=False
+                ):
+                    ov_sym = desktop_models.get_models_overview(
+                        desktop_models.ModelSessionCache(), app_root=sym_root
+                    )
+                self.assertEqual(ov_sym["disk"]["models_bytes"], 0)
+                self.assertEqual(
+                    desktop_models.remove_installed_models("fast", app_root=sym_root),
+                    (0, 0),
+                )
+
+                # Remove all exercises symlinked subdirs (unlink -> rmdir fallback + rmdir failure) & stat OSError.
+                (root / "models" / "sym_ok").symlink_to(
+                    outside_dir, target_is_directory=True
+                )
+                (root / "models" / "junc_ok").symlink_to(
+                    outside_dir, target_is_directory=True
+                )
+                (root / "models" / "junc_fail").symlink_to(
+                    outside_dir, target_is_directory=True
+                )
+                (root / "models" / "stat_err.pt").write_bytes(b"abc")
+                with (
+                    mock.patch.object(
+                        pathlib.Path, "stat", side_effect=_flaky_stat, autospec=True
+                    ),
+                    mock.patch.object(
+                        pathlib.Path, "unlink", side_effect=_flaky_unlink, autospec=True
+                    ),
+                    mock.patch.object(
+                        pathlib.Path, "rmdir", side_effect=_flaky_rmdir, autospec=True
+                    ),
+                ):
+                    rem_all, _ = desktop_models.remove_installed_models(
+                        "all", app_root=root
+                    )
+                self.assertGreaterEqual(rem_all, 3)
+                orig_unlink(root / "models" / "junc_fail", missing_ok=True)
+
+                # Import copy failure cleans up partial temp file and re-raises.
+                src_fail = tmp_p / "src_fail"
+                src_fail.mkdir()
+                (src_fail / "fail.pt").write_bytes(b"payload")
+
+                def _boom_copy(_src: object, dst: pathlib.Path) -> None:
+                    dst.write_bytes(b"partial")
+                    raise OSError("disk full")
+
+                with (
+                    mock.patch.object(
+                        desktop_models.shutil,
+                        "copy2",
+                        side_effect=_boom_copy,
+                        autospec=True,
+                    ),
+                    self.assertRaises(OSError),
+                ):
+                    desktop_models.import_local_models_folder(src_fail, app_root=root)
+                self.assertEqual(
+                    list((root / "models" / "imported").glob("*.part")), []
+                )
+
+            # ModelDownloadManager.start marks snapshot error if thread.start fails.
+            mgr = desktop_models.ModelDownloadManager(app_root=root)
+            with (
+                mock.patch.object(
+                    threading.Thread,
+                    "start",
+                    side_effect=RuntimeError("thread limit"),
+                    autospec=True,
+                ),
+                self.assertRaises(RuntimeError),
+            ):
+                mgr.start("fast")
+            self.assertFalse(mgr.is_running())
 
 
 if __name__ == "__main__":

@@ -15,12 +15,16 @@ import uuid
 import torch
 
 from stepcovnet import generator, runtime
-from stepcovnet.core import audio_metadata, pretrained
+from stepcovnet.core import audio_metadata, download_cancel, pretrained
 from stepcovnet.desktop import launch as desktop_launch
 from stepcovnet.desktop import models as desktop_models
 from stepcovnet.desktop import sm as desktop_sm
+from stepcovnet.desktop import updates as desktop_updates
 from stepcovnet.generator import preset_loading, presets, sm_format
 from stepcovnet.stage1 import inference as stage1_inference
+
+_LOCK_WAIT_POLL_SEC: float = 0.15
+_DL_UI_THROTTLE_SEC: float = 0.12
 
 STAGE_DEFS: tuple[tuple[str, str], ...] = (
     ("audio", "Audio"),
@@ -147,6 +151,7 @@ def resolve_warm_models(
     settings: dict[str, typing.Any],
     *,
     app_root: pathlib.Path | None = None,
+    cancel_event: threading.Event | None = None,
     on_download_progress: collections.abc.Callable[[str, int, int | None], None]
     | None = None,
     pretrained_mod: typing.Any = pretrained,
@@ -167,6 +172,8 @@ def resolve_warm_models(
         session_cache: Active :class:`ModelSessionCache`.
         settings: Merged generation settings dictionary.
         app_root: Optional app root for resolving preset checkpoints.
+        cancel_event: Optional cooperative cancellation event checked between
+            downloads and checkpoint loads.
         on_download_progress: Optional callback ``(rel_path, done, total)``
             invoked when downloading missing preset weights on demand.
         pretrained_mod: Injectable ``pretrained`` module.
@@ -178,7 +185,17 @@ def resolve_warm_models(
 
     Returns:
         Tuple ``(onset_model, arrow_model, preset_kwargs, preset_label)``.
+
+    Raises:
+        JobCancelledError: If ``cancel_event`` is triggered while downloading
+            or loading checkpoints.
     """
+
+    def _check_cancel() -> None:
+        if cancel_event is not None and cancel_event.is_set():
+            raise JobCancelledError("Cancelled by user.")
+
+    _check_cancel()
     force_cpu = bool(settings.get("force_cpu", False))
     device = runtime.resolve_device("cpu" if force_cpu else "auto")
     device_str = str(device)
@@ -212,12 +229,24 @@ def resolve_warm_models(
             app_root=sync_root,
             desktop_launch_mod=desktop_launch_mod,
         ):
-            desktop_launch_mod.ensure_preset_weights(
-                raw_preset,
-                app_root=sync_root,
-                base_url=mirror_url,
-                progress_cb=on_download_progress,
-            )
+            _check_cancel()
+            try:
+                desktop_launch_mod.ensure_preset_weights(
+                    raw_preset,
+                    app_root=sync_root,
+                    base_url=mirror_url,
+                    progress_cb=on_download_progress,
+                    cancel_event=cancel_event,
+                )
+            except download_cancel.DownloadCancelledError as exc:
+                raise JobCancelledError("Cancelled by user.") from exc
+            _check_cancel()
+            with contextlib.suppress(Exception):
+                desktop_updates.prune_superseded_release_checkpoints(
+                    sync_root,
+                    custom_paths=(onset_override, arrow_override),
+                    only_if_portable=True,
+                )
             use_preset = preset_loading_mod.preset_checkpoints_available(
                 raw_preset, base_dir=app_root, app_root=app_root
             )
@@ -244,6 +273,7 @@ def resolve_warm_models(
                 effective_preset,
             )
 
+    _check_cancel()
     if use_preset:
         loaded = presets_mod.load_preset(raw_preset, app_root=app_root)
         preset_kwargs = preset_loading_mod.preset_generate_kwargs(loaded)
@@ -259,6 +289,7 @@ def resolve_warm_models(
                 beat_tracking_mod=beat_tracking_mod,
                 base_dir=app_root,
             )
+        _check_cancel()
         if arrow_override:
             arrow_model = generator_mod.load_arrow_model_auto(
                 pretrained_mod.resolve_arrow_model_path(arrow_override),
@@ -273,10 +304,14 @@ def resolve_warm_models(
             )
     else:
         onset_path = pretrained_mod.resolve_onset_model_path(onset_override or None)
+        _check_cancel()
         arrow_path = pretrained_mod.resolve_arrow_model_path(arrow_override or None)
+        _check_cancel()
         onset_model = beat_tracking_mod.load_onset_model_auto(onset_path, device=device)
+        _check_cancel()
         arrow_model = generator_mod.load_arrow_model_auto(arrow_path, device=device)
 
+    _check_cancel()
     session_cache.put(
         effective_cache_key, device_str, onset_model, arrow_model, preset_kwargs
     )
@@ -338,6 +373,12 @@ def execute_single_generation(
         FileNotFoundError: If ``audio_path`` does not exist.
         JobCancelledError: If ``cancel_event`` is triggered.
     """
+
+    def _check_cancel() -> None:
+        if cancel_event.is_set():
+            raise JobCancelledError("Cancelled by user.")
+
+    _check_cancel()
     clean_out = str(output_dir or "").strip()
     is_saved = bool(clean_out)
     if not is_saved and preview_dir is None:
@@ -348,11 +389,6 @@ def execute_single_generation(
     if not src_audio.is_file():
         raise FileNotFoundError(f"Audio file not found: {src_audio}")
 
-    def _check_cancel() -> None:
-        if cancel_event.is_set():
-            raise JobCancelledError("Cancelled by user.")
-
-    _check_cancel()
     on_stage("audio", 0.08, "Reading audio", None)
     meta = audio_metadata.read_audio_metadata(src_audio)
     resolved_title = (title or meta.title or src_audio.stem).strip() or src_audio.stem
@@ -362,81 +398,158 @@ def execute_single_generation(
     _check_cancel()
     on_stage("beats", 0.22, "Loading models", None)
 
-    def _on_weight_dl(rel_path: str, done: int, total: int | None) -> None:
+    state_lock = threading.Lock()
+    dl_throttle = {"ts": 0.0, "label": "", "pct": -1}
+    max_progress = [0.22]
+    current_stage = ["beats"]
+
+    def _emit_download_stage(
+        label: str,
+        done: int,
+        total: int | None,
+        *,
+        progress_val: float,
+    ) -> None:
         _check_cancel()
+        emit_args: tuple[str, float, str] | None = None
+        with state_lock:
+            pct = (
+                int(round(100.0 * min(done, total) / total))
+                if total is not None and total > 0
+                else -1
+            )
+            now = time.monotonic()
+            finished = total is not None and total > 0 and done >= total
+            if (
+                label != dl_throttle["label"]
+                or finished
+                or (
+                    pct >= 0
+                    and pct != dl_throttle["pct"]
+                    and now - float(dl_throttle["ts"]) >= _DL_UI_THROTTLE_SEC
+                )
+                or now - float(dl_throttle["ts"]) >= _DL_UI_THROTTLE_SEC * 2.0
+            ):
+                dl_throttle["ts"] = now
+                dl_throttle["label"] = label
+                dl_throttle["pct"] = pct
+                pct_str = f" ({pct}%)" if pct >= 0 else ""
+                clamped = max(max_progress[0], progress_val)
+                max_progress[0] = clamped
+                emit_args = (
+                    current_stage[0],
+                    clamped,
+                    f"Downloading {label}{pct_str}",
+                )
+        if emit_args is not None:
+            on_stage(emit_args[0], emit_args[1], emit_args[2], None)
+
+    def _on_weight_dl(rel_path: str, done: int, total: int | None) -> None:
         short_name = pathlib.PurePosixPath(rel_path).name
-        pct_str = (
-            f" ({int(round(100.0 * done / total))}%)"
-            if total is not None and total > 0
-            else ""
+        _emit_download_stage(short_name, done, total, progress_val=0.22)
+
+    def _on_aux_dl(label: str, done: int, total: int | None) -> None:
+        _emit_download_stage(label, done, total, progress_val=0.24)
+
+    with download_cancel.cancellable_third_party_downloads(
+        cancel_event,
+        on_progress=_on_aux_dl,
+    ):
+        try:
+            onset_model, arrow_model, preset_kwargs, preset_label = resolve_warm_models(
+                session_cache,
+                settings,
+                app_root=app_root,
+                cancel_event=cancel_event,
+                on_download_progress=_on_weight_dl,
+                pretrained_mod=pretrained_mod,
+                beat_tracking_mod=beat_tracking_mod,
+                generator_mod=generator_mod,
+            )
+        except download_cancel.DownloadCancelledError as exc:
+            raise JobCancelledError("Cancelled by user.") from exc
+        except Exception:
+            _check_cancel()
+            raise
+
+        _check_cancel()
+        with state_lock:
+            max_progress[0] = max(max_progress[0], 0.25)
+        on_stage("beats", 0.25, "Tracking beats & audio features", None)
+        raw_bpm = settings.get("bpm")
+        bpm_override: int | None = None
+        if raw_bpm not in (None, ""):
+            bpm_override = int(raw_bpm)
+
+        selected_presets = _resolve_difficulty_presets(settings.get("difficulties"))
+        is_full_pack = len(selected_presets) == len(
+            stage1_inference.DEFAULT_DIFFICULTY_PACK
         )
-        on_stage("beats", 0.22, f"Downloading {short_name}{pct_str}", None)
+        gen_kwargs = dict(preset_kwargs)
+        gen_kwargs.update(
+            {
+                "audio_path": str(src_audio),
+                "song_title": resolved_title,
+                "bpm": bpm_override,
+                "onset_model": onset_model,
+                "arrow_model": arrow_model,
+                "all_difficulties": True,
+            }
+        )
+        if not is_full_pack:
+            gen_kwargs["difficulties"] = selected_presets
 
-    onset_model, arrow_model, preset_kwargs, preset_label = resolve_warm_models(
-        session_cache,
-        settings,
-        app_root=app_root,
-        on_download_progress=_on_weight_dl,
-        pretrained_mod=pretrained_mod,
-        beat_tracking_mod=beat_tracking_mod,
-        generator_mod=generator_mod,
-    )
+        stage1_entered = [False]
+        stage2_entered = [False]
+        hook_handles: list[typing.Any] = []
 
-    _check_cancel()
-    on_stage("beats", 0.25, "Tracking beats & audio features", None)
-    raw_bpm = settings.get("bpm")
-    bpm_override: int | None = None
-    if raw_bpm not in (None, ""):
-        bpm_override = int(raw_bpm)
+        def _stage1_pre_hook(
+            _mod: torch.nn.Module, _args: tuple[typing.Any, ...]
+        ) -> None:
+            if cancel_event.is_set():
+                raise JobCancelledError("Cancelled by user.")
+            should_emit = False
+            with state_lock:
+                if not stage1_entered[0]:
+                    stage1_entered[0] = True
+                    current_stage[0] = "stage1"
+                    max_progress[0] = max(max_progress[0], 0.50)
+                    should_emit = True
+            if should_emit:
+                on_stage("stage1", 0.50, "Predicting step timing", None)
 
-    selected_presets = _resolve_difficulty_presets(settings.get("difficulties"))
-    is_full_pack = len(selected_presets) == len(
-        stage1_inference.DEFAULT_DIFFICULTY_PACK
-    )
-    gen_kwargs = dict(preset_kwargs)
-    gen_kwargs.update(
-        {
-            "audio_path": str(src_audio),
-            "song_title": resolved_title,
-            "bpm": bpm_override,
-            "onset_model": onset_model,
-            "arrow_model": arrow_model,
-            "all_difficulties": True,
-        }
-    )
-    if not is_full_pack:
-        gen_kwargs["difficulties"] = selected_presets
+        def _stage2_pre_hook(
+            _mod: torch.nn.Module, _args: tuple[typing.Any, ...]
+        ) -> None:
+            if cancel_event.is_set():
+                raise JobCancelledError("Cancelled by user.")
+            should_emit = False
+            with state_lock:
+                if not stage2_entered[0]:
+                    stage2_entered[0] = True
+                    current_stage[0] = "stage2"
+                    max_progress[0] = max(max_progress[0], 0.72)
+                    should_emit = True
+            if should_emit:
+                on_stage("stage2", 0.72, "Placing footwork", None)
 
-    stage1_entered = [False]
-    stage2_entered = [False]
-    hook_handles: list[typing.Any] = []
+        for mod in _collect_torch_modules(onset_model):
+            hook_handles.append(mod.register_forward_pre_hook(_stage1_pre_hook))
+        for mod in _collect_torch_modules(arrow_model):
+            hook_handles.append(mod.register_forward_pre_hook(_stage2_pre_hook))
 
-    def _stage1_pre_hook(_mod: torch.nn.Module, _args: tuple[typing.Any, ...]) -> None:
-        if cancel_event.is_set():
-            raise JobCancelledError("Cancelled by user.")
-        if not stage1_entered[0]:
-            stage1_entered[0] = True
-            on_stage("stage1", 0.50, "Predicting step timing", None)
-
-    def _stage2_pre_hook(_mod: torch.nn.Module, _args: tuple[typing.Any, ...]) -> None:
-        if cancel_event.is_set():
-            raise JobCancelledError("Cancelled by user.")
-        if not stage2_entered[0]:
-            stage2_entered[0] = True
-            on_stage("stage2", 0.72, "Placing footwork", None)
-
-    for mod in _collect_torch_modules(onset_model):
-        hook_handles.append(mod.register_forward_pre_hook(_stage1_pre_hook))
-    for mod in _collect_torch_modules(arrow_model):
-        hook_handles.append(mod.register_forward_pre_hook(_stage2_pre_hook))
-
-    try:
-        output_data = generator_mod.generate_output_data(**gen_kwargs)
-    finally:
-        for handle in hook_handles:
-            with contextlib.suppress(Exception):
-                handle.remove()
-        desktop_models.release_aux_feature_models(evict=evict_aux_models)
+        try:
+            output_data = generator_mod.generate_output_data(**gen_kwargs)
+        except download_cancel.DownloadCancelledError as exc:
+            raise JobCancelledError("Cancelled by user.") from exc
+        except Exception:
+            _check_cancel()
+            raise
+        finally:
+            for handle in hook_handles:
+                with contextlib.suppress(Exception):
+                    handle.remove()
+            desktop_models.release_aux_feature_models(evict=evict_aux_models)
 
     _check_cancel()
     if not stage1_entered[0]:
@@ -556,6 +669,7 @@ class JobManager:
         beat_tracking_mod: typing.Any = stage1_inference,
         pretrained_mod: typing.Any = pretrained,
         is_other_busy: collections.abc.Callable[[], bool] | None = None,
+        exec_lock: threading.Lock | None = None,
     ) -> None:
         self._session_cache = session_cache
         self._register_media = register_media
@@ -567,7 +681,7 @@ class JobManager:
         self._pretrained_mod = pretrained_mod
         self._is_other_busy = is_other_busy
         self._lock = threading.Lock()
-        self._exec_lock = threading.Lock()
+        self._exec_lock = exec_lock if exec_lock is not None else threading.Lock()
         self._jobs: dict[str, dict[str, typing.Any]] = {}
         self._cancel_events: dict[str, threading.Event] = {}
         self._subscribers: dict[
@@ -791,9 +905,21 @@ class JobManager:
             self._emit(job_id, "stage", **updates)
 
         try:
-            with self._exec_lock:
-                if cancel_event.is_set():
-                    raise JobCancelledError("Cancelled by user.")
+            acquired = self._exec_lock.acquire(blocking=False)
+            if not acquired:
+                self._emit(
+                    job_id,
+                    "stage",
+                    stage="audio",
+                    progress=0.02,
+                    elapsed_sec=round(time.monotonic() - start_ts, 2),
+                    message="Waiting for previous run to stop…",
+                )
+                while not acquired:
+                    if cancel_event.is_set():
+                        raise JobCancelledError("Cancelled by user.")
+                    acquired = self._exec_lock.acquire(timeout=_LOCK_WAIT_POLL_SEC)
+            try:
                 chart = execute_single_generation(
                     audio_path=audio_path,
                     output_dir=output_dir,
@@ -812,9 +938,13 @@ class JobManager:
                     beat_tracking_mod=self._beat_tracking_mod,
                     generator_mod=self._generator_mod,
                 )
+            finally:
+                self._exec_lock.release()
             if cancel_event.is_set():
                 raise JobCancelledError("Cancelled by user.")
             self._on_chart_created(chart)
+            if cancel_event.is_set():
+                raise JobCancelledError("Cancelled by user.")
             final_stages = _set_stage_state(
                 _make_initial_stages(), "export", stage_status="done"
             )
@@ -841,6 +971,16 @@ class JobManager:
                 message="Cancelled",
             )
         except Exception as exc:  # noqa: BLE001
+            if cancel_event.is_set():
+                self._emit(
+                    job_id,
+                    "cancelled",
+                    finish=True,
+                    status="cancelled",
+                    elapsed_sec=round(time.monotonic() - start_ts, 2),
+                    message="Cancelled",
+                )
+                return
             with self._lock:
                 cur_stage = str(self._jobs[job_id]["stage"])
                 cur_stages = list(self._jobs[job_id]["stages"])
@@ -875,6 +1015,7 @@ class QueueManager:
         beat_tracking_mod: typing.Any = stage1_inference,
         pretrained_mod: typing.Any = pretrained,
         is_other_busy: collections.abc.Callable[[], bool] | None = None,
+        exec_lock: threading.Lock | None = None,
     ) -> None:
         self._session_cache = session_cache
         self._register_media = register_media
@@ -886,10 +1027,12 @@ class QueueManager:
         self._pretrained_mod = pretrained_mod
         self._is_other_busy = is_other_busy
         self._lock = threading.Lock()
+        self._exec_lock = exec_lock if exec_lock is not None else threading.Lock()
         self._status = "idle"
         self._pack_name = ""
         self._output_dir = ""
         self._items: list[dict[str, typing.Any]] = []
+        self._item_attempts: dict[str, str] = {}
         self._pause_event = threading.Event()
         self._cancel_event = threading.Event()
         self._settings: dict[str, typing.Any] = {}
@@ -897,9 +1040,14 @@ class QueueManager:
         self._subscribers: list[queue.Queue[dict[str, typing.Any]]] = []
 
     def is_running(self) -> bool:
-        """Return ``True`` while a batch queue worker is actively processing."""
+        """Return ``True`` while a non-cancelled batch queue worker is active."""
         with self._lock:
-            return self._worker is not None and self._worker.is_alive()
+            return (
+                self._worker is not None
+                and self._worker.is_alive()
+                and self._status != "cancelled"
+                and not self._cancel_event.is_set()
+            )
 
     def snapshot(self) -> dict[str, typing.Any]:
         """Return current queue snapshot dictionary."""
@@ -990,17 +1138,24 @@ class QueueManager:
             if not self._output_dir:
                 raise ValueError("Please choose an output folder.")
             self._pause_event.clear()
-            self._cancel_event.clear()
             self._settings = dict(settings)
-            if self._worker is not None and self._worker.is_alive():
+            if (
+                self._worker is not None
+                and self._worker.is_alive()
+                and not self._cancel_event.is_set()
+            ):
                 self._status = "running"
             else:
+                run_cancel_event = threading.Event()
+                self._cancel_event = run_cancel_event
                 self._status = "running"
-                self._worker = threading.Thread(
+                worker = threading.Thread(
                     target=self._run_loop,
+                    args=(run_cancel_event,),
                     daemon=True,
                 )
-                self._worker.start()
+                self._worker = worker
+                worker.start()
         self._broadcast()
         return self.snapshot()
 
@@ -1019,6 +1174,11 @@ class QueueManager:
             self._cancel_event.set()
             self._pause_event.clear()
             self._status = "cancelled"
+            for item in self._items:
+                if item["status"] == "running":
+                    item["status"] = "cancelled"
+                    item["message"] = "Cancelled"
+                    self._item_attempts.pop(str(item["id"]), None)
         self._broadcast()
         return self.snapshot()
 
@@ -1027,11 +1187,14 @@ class QueueManager:
         with self._lock:
             for item in self._items:
                 if item["id"] == item_id:
+                    if item["status"] == "running":
+                        break
                     item["status"] = "queued"
                     item["progress"] = 0.0
                     item["stage"] = ""
                     item["message"] = "Queued"
                     item["error"] = None
+                    self._item_attempts.pop(item_id, None)
                     break
         self._broadcast()
         return self.snapshot()
@@ -1056,43 +1219,56 @@ class QueueManager:
         self._broadcast()
         return self.snapshot()
 
-    def _run_loop(self) -> None:
+    def _run_loop(self, run_cancel_event: threading.Event) -> None:
         """Process queued items sequentially on a background worker thread."""
+        current_thread = threading.current_thread()
         while True:
             while True:
-                if self._cancel_event.is_set():
-                    with self._lock:
-                        self._status = "cancelled"
-                    self._broadcast()
-                    break
-                if self._pause_event.is_set():
-                    with self._lock:
-                        self._status = "paused"
-                    self._broadcast()
-                    break
-
                 next_item: dict[str, typing.Any] | None = None
+                attempt_id = ""
+                stop_status: str | None = None
                 with self._lock:
-                    for item in self._items:
-                        if item["status"] == "queued":
-                            item["status"] = "running"
-                            item["stage"] = "audio"
-                            item["progress"] = 0.05
-                            item["message"] = "Starting"
-                            item["error"] = None
-                            next_item = item
-                            pack_name = self._pack_name
-                            output_dir = self._output_dir
-                            run_settings = dict(self._settings)
-                            break
-                if next_item is None:
-                    with self._lock:
-                        self._status = "idle"
+                    if run_cancel_event.is_set():
+                        stop_status = "cancelled"
+                    elif self._pause_event.is_set():
+                        stop_status = "paused"
+                    else:
+                        for item in self._items:
+                            if item["status"] == "queued":
+                                attempt_id = uuid.uuid4().hex[:8]
+                                self._item_attempts[str(item["id"])] = attempt_id
+                                item["status"] = "running"
+                                item["stage"] = "audio"
+                                item["progress"] = 0.05
+                                item["message"] = "Starting"
+                                item["error"] = None
+                                next_item = item
+                                pack_name = self._pack_name
+                                output_dir = self._output_dir
+                                run_settings = dict(self._settings)
+                                break
+                        if next_item is None:
+                            stop_status = "idle"
+                    if stop_status is not None and self._worker is current_thread:
+                        self._status = stop_status
+                if stop_status is not None:
                     self._broadcast()
                     break
 
+                assert next_item is not None
                 self._broadcast()
                 item_ref = next_item
+                item_id = str(item_ref["id"])
+
+                def _owns_item_locked(
+                    _id: str = item_id,
+                    _attempt: str = attempt_id,
+                    _item: dict[str, typing.Any] = item_ref,
+                ) -> bool:
+                    return (
+                        self._item_attempts.get(_id) == _attempt
+                        and _item["status"] == "running"
+                    )
 
                 def _on_stage(
                     stage_id: str,
@@ -1101,32 +1277,58 @@ class QueueManager:
                     _bpm: float | None,
                     *,
                     _item: dict[str, typing.Any] = item_ref,
+                    _owns: collections.abc.Callable[[], bool] = _owns_item_locked,
                 ) -> None:
                     with self._lock:
+                        if not _owns():
+                            return
                         _item["stage"] = stage_id
                         _item["progress"] = round(progress, 3)
                         _item["message"] = message
                     self._broadcast()
 
                 try:
-                    chart = execute_single_generation(
-                        audio_path=str(item_ref["audio_path"]),
-                        output_dir=output_dir,
-                        pack_name=pack_name or None,
-                        evict_aux_models=False,
-                        settings=run_settings,
-                        session_cache=self._session_cache,
-                        cancel_event=self._cancel_event,
-                        on_stage=_on_stage,
-                        register_media=self._register_media,
-                        title=str(item_ref["title"]),
-                        app_root=self._app_root,
-                        pretrained_mod=self._pretrained_mod,
-                        beat_tracking_mod=self._beat_tracking_mod,
-                        generator_mod=self._generator_mod,
-                    )
+                    acquired = self._exec_lock.acquire(blocking=False)
+                    if not acquired:
+                        with self._lock:
+                            if _owns_item_locked():
+                                item_ref["message"] = (
+                                    "Waiting for previous run to stop…"
+                                )
+                        self._broadcast()
+                        while not acquired:
+                            if run_cancel_event.is_set():
+                                raise JobCancelledError("Cancelled by user.")
+                            acquired = self._exec_lock.acquire(
+                                timeout=_LOCK_WAIT_POLL_SEC
+                            )
+                    try:
+                        chart = execute_single_generation(
+                            audio_path=str(item_ref["audio_path"]),
+                            output_dir=output_dir,
+                            pack_name=pack_name or None,
+                            evict_aux_models=False,
+                            settings=run_settings,
+                            session_cache=self._session_cache,
+                            cancel_event=run_cancel_event,
+                            on_stage=_on_stage,
+                            register_media=self._register_media,
+                            title=str(item_ref["title"]),
+                            app_root=self._app_root,
+                            pretrained_mod=self._pretrained_mod,
+                            beat_tracking_mod=self._beat_tracking_mod,
+                            generator_mod=self._generator_mod,
+                        )
+                    finally:
+                        self._exec_lock.release()
+                    with self._lock:
+                        if run_cancel_event.is_set() or not _owns_item_locked():
+                            raise JobCancelledError("Cancelled by user.")
                     self._on_chart_created(chart)
                     with self._lock:
+                        if run_cancel_event.is_set() or not _owns_item_locked():
+                            raise JobCancelledError("Cancelled by user.")
+                        self._item_attempts.pop(item_id, None)
                         item_ref["status"] = "done"
                         item_ref["stage"] = "export"
                         item_ref["progress"] = 1.0
@@ -1135,24 +1337,37 @@ class QueueManager:
                         item_ref["chart"] = chart
                 except JobCancelledError:
                     with self._lock:
-                        item_ref["status"] = "cancelled"
-                        item_ref["message"] = "Cancelled"
+                        if _owns_item_locked():
+                            self._item_attempts.pop(item_id, None)
+                            item_ref["status"] = "cancelled"
+                            item_ref["message"] = "Cancelled"
                 except Exception as exc:  # noqa: BLE001
                     with self._lock:
-                        item_ref["status"] = "error"
-                        item_ref["error"] = str(exc)
-                        item_ref["message"] = "Failed"
+                        if _owns_item_locked():
+                            self._item_attempts.pop(item_id, None)
+                            item_ref["status"] = "error"
+                            item_ref["error"] = str(exc)
+                            item_ref["message"] = "Failed"
                 self._broadcast()
 
-            desktop_models.release_aux_feature_models(evict=True)
+            if self._exec_lock.acquire(blocking=False):
+                try:
+                    with self._lock:
+                        is_current = self._worker is current_thread
+                    if is_current:
+                        desktop_models.release_aux_feature_models(evict=True)
+                finally:
+                    self._exec_lock.release()
             with self._lock:
                 if (
-                    self._status == "running"
-                    and not self._cancel_event.is_set()
+                    self._worker is current_thread
+                    and self._status == "running"
+                    and not run_cancel_event.is_set()
                     and not self._pause_event.is_set()
                 ):
                     continue
-                self._worker = None
+                if self._worker is current_thread:
+                    self._worker = None
                 return
 
 

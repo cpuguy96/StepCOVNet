@@ -1,3 +1,5 @@
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   ApiError,
@@ -9,6 +11,10 @@ import {
   formatBytes,
   formatDurationSec,
   formatOffsetMs,
+  getAppUpdateStatus,
+  openExternalUrl,
+  previewImageFile,
+  removeInstalledModels,
   saveChartToFolder,
   setApiToken,
   startAccelerationSwitch,
@@ -22,11 +28,18 @@ import {
   buildRadarVertex,
   clampRadarValue,
 } from "../desktop/components/GrooveRadar";
-import { formatLoadedPresetLabel } from "../desktop/components/ModelsView";
+import { ModelsView, formatLoadedPresetLabel } from "../desktop/components/ModelsView";
+import { QuickPolish } from "../desktop/components/QuickPolish";
 import {
   WALKTHROUGH_STEPS,
+  WalkthroughOverlay,
+  clampSpotlightRect,
+  computePopoverPlacement,
   resolveNextWalkthroughStep,
+  resolvePreviousWalkthroughStep,
 } from "../desktop/components/WalkthroughOverlay";
+import { QueueView } from "../desktop/components/QueueView";
+import { StudioView } from "../desktop/components/StudioView";
 import {
   WAVEFORM_BAR_COUNT,
   buildSyntheticPeaks,
@@ -101,6 +114,83 @@ describe("Desktop API auth and guards", () => {
         body: JSON.stringify({ backend: "cuda" }),
       }),
     );
+
+    fetchSpy.mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({ ok: true, url: "/api/media/cov1", filename: "art.png" }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      ),
+    );
+    const prev = await previewImageFile("/tmp/art.png");
+    expect(prev).toEqual({ ok: true, url: "/api/media/cov1", filename: "art.png" });
+    expect(fetchSpy).toHaveBeenLastCalledWith(
+      "/api/media/preview",
+      expect.objectContaining({
+        method: "POST",
+        body: JSON.stringify({ path: "/tmp/art.png" }),
+      }),
+    );
+
+    fetchSpy.mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          ok: true,
+          removed_files: 15,
+          freed_bytes: 780_000_000,
+          models: {
+            hardware: {},
+            session: {},
+            disk: { app_root: "", models_bytes: 0, cache_bytes: 0 },
+            mirror_url: null,
+            presets: [],
+          },
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      ),
+    );
+    const rem = await removeInstalledModels("champion");
+    expect(rem.removed_files).toBe(15);
+    expect(fetchSpy).toHaveBeenLastCalledWith(
+      "/api/models/remove",
+      expect.objectContaining({
+        method: "POST",
+        body: JSON.stringify({ preset: "champion" }),
+      }),
+    );
+
+    fetchSpy.mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          checked: true,
+          current_version: "2.1.1",
+          latest_version: "2.1.2",
+          update_available: true,
+          release_url: "https://stepcov.net/download",
+          download_url: "https://stepcov.net/download",
+          channel: "direct",
+          release_notes: "",
+          checked_at: 1,
+          cached: false,
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      ),
+    );
+    const upd = await getAppUpdateStatus(true);
+    expect(upd.update_available).toBe(true);
+    expect(fetchSpy).toHaveBeenLastCalledWith(
+      "/api/updates?force=1",
+      expect.objectContaining({ method: "GET" }),
+    );
+
+    fetchSpy.mockResolvedValueOnce(
+      new Response(JSON.stringify({ ok: true }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      }),
+    );
+    expect(await openExternalUrl("https://stepcov.net/download")).toEqual({
+      ok: true,
+    });
   });
 
   it("formats Quick Polish offset math and path helpers accurately", () => {
@@ -125,19 +215,456 @@ describe("Desktop API auth and guards", () => {
   });
 });
 
-describe("Walkthrough progression", () => {
-  it("defines 2 crisp onboarding steps targeting track and generate", () => {
-    expect(WALKTHROUGH_STEPS).toHaveLength(2);
+describe("Walkthrough spotlight tour and Studio clarity", () => {
+  it("defines 4 guided spotlight steps covering track, options, generate, and stage", () => {
+    expect(WALKTHROUGH_STEPS).toHaveLength(4);
     expect(WALKTHROUGH_STEPS.map((s) => s.target)).toEqual([
       "track",
+      "options",
       "generate",
+      "stage",
     ]);
   });
 
-  it("auto-advances once a track is selected", () => {
-    expect(resolveNextWalkthroughStep(0, false)).toBe(0);
-    expect(resolveNextWalkthroughStep(0, true)).toBe(1);
-    expect(resolveNextWalkthroughStep(1, true)).toBe(1);
+  it("computes clamped spotlight rects and anchored popover sides cleanly across viewports", () => {
+    const vp = { width: 1280, height: 800 };
+    const leftRailSpot = clampSpotlightRect(
+      { top: 80, left: 16, width: 288, height: 96 },
+      vp,
+    );
+    expect(leftRailSpot.left).toBe(8);
+    expect(leftRailSpot.right).toBe(312);
+
+    const rightPlace = computePopoverPlacement(leftRailSpot, vp);
+    expect(rightPlace.side).toBe("right");
+    expect(rightPlace.left).toBeGreaterThan(leftRailSpot.right);
+
+    const rightCardSpot = clampSpotlightRect(
+      { top: 560, left: 820, width: 420, height: 180 },
+      vp,
+    );
+    const leftPlace = computePopoverPlacement(rightCardSpot, vp);
+    expect(leftPlace.side).toBe("left");
+    expect(leftPlace.left + 316).toBeLessThan(rightCardSpot.left);
+
+    const narrowVp = { width: 480, height: 700 };
+    const bottomSpot = clampSpotlightRect(
+      { top: 480, left: 40, width: 400, height: 150 },
+      narrowVp,
+    );
+    expect(computePopoverPlacement(bottomSpot, narrowVp).side).toBe("top");
+
+    const topSpot = clampSpotlightRect(
+      { top: 20, left: 40, width: 400, height: 150 },
+      narrowVp,
+    );
+    expect(computePopoverPlacement(topSpot, narrowVp).side).toBe("bottom");
+
+    expect(computePopoverPlacement(null, vp).side).toBe("center");
+  });
+
+  it("auto-advances only on initial track selection, supports replay reset, and steps back cleanly", () => {
+    // First-run: selecting a track (false -> true) auto-advances from step 0 to step 1.
+    expect(resolveNextWalkthroughStep(0, false, false)).toBe(0);
+    expect(resolveNextWalkthroughStep(0, true, false)).toBe(1);
+    expect(resolveNextWalkthroughStep(1, true, false)).toBe(1);
+
+    // Replay / Back when a track is already loaded (true -> true): MUST stay on step 0.
+    expect(resolveNextWalkthroughStep(0, true, true)).toBe(0);
+    expect(resolveNextWalkthroughStep(1, true, true)).toBe(1);
+
+    // Explicit Back navigation steps backwards and clamps at 0.
+    expect(resolvePreviousWalkthroughStep(3)).toBe(2);
+    expect(resolvePreviousWalkthroughStep(1)).toBe(0);
+    expect(resolvePreviousWalkthroughStep(0)).toBe(0);
+
+    // Rendered JSX: Step 0 shows 1 / 4, spotlight overlay SVG, Next without Back, and Close.
+    const step0Html = renderToStaticMarkup(
+      createElement(WalkthroughOverlay, {
+        open: true,
+        step: 0,
+        hasTrack: true,
+        onStepChange: () => {},
+        onComplete: () => {},
+      }),
+    );
+    expect(step0Html).toContain('data-walkthrough-overlay="true"');
+    expect(step0Html).toContain('role="dialog"');
+    expect(step0Html).toContain("Pick a song");
+    expect(step0Html).toContain("1 / 4");
+    expect(step0Html).toContain(">Next<");
+    expect(step0Html).toContain('aria-label="Close walkthrough"');
+    expect(step0Html).not.toContain(">Back<");
+
+    // Step 3 adapts copy when chart is ready and renders Back + Done.
+    const step3Html = renderToStaticMarkup(
+      createElement(WalkthroughOverlay, {
+        open: true,
+        step: 3,
+        hasTrack: true,
+        hasChart: true,
+        onStepChange: () => {},
+        onComplete: () => {},
+      }),
+    );
+    expect(step3Html).toContain("Play, sync &amp; save");
+    expect(step3Html).toContain("4 / 4");
+    expect(step3Html).toContain("Nudge Sync -5 / +5");
+    expect(step3Html).toContain(">Back<");
+    expect(step3Html).toContain(">Done<");
+  });
+
+  it("renders QuickPolish with a single Edit Info action, cover thumbnail, and clear tooltips", () => {
+    const html = renderToStaticMarkup(
+      createElement(QuickPolish, {
+        chart: {
+          id: "c1",
+          title: "Zombie Maker",
+          artist: "Demo",
+          subtitle: "",
+          bpm: 140,
+          offset_sec: 0.015,
+          preset: "fast",
+          saved: false,
+          sm_path: "/tmp/song.sm",
+          sm_text: "",
+          audio_path: "/tmp/song.ogg",
+          audio_url: "/api/media/a1",
+          cover_url: "/api/media/cov1",
+          banner_url: "",
+          bg_url: "",
+          output_dir: "",
+          song_dir: "/tmp/song",
+          created_at: "2026-12-27T00:00:00Z",
+          difficulties: [],
+          playability_errors: 0,
+        },
+        busy: false,
+        onPolish: async () => {},
+        onSaveChart: () => {},
+        onOpenFolder: () => {},
+        onExportZip: () => {},
+        onRegenerate: () => {},
+      }),
+    );
+    expect(html).toContain(">Edit Info<");
+    expect(html).not.toContain(">Edit<");
+    expect(html).toContain("/api/media/cov1");
+    expect(html).toContain("Shift arrows 5 ms later");
+    expect(html).toContain("Shift arrows 5 ms earlier");
+    expect(html).toContain("Save playable song folder");
+    expect(html).toContain("Export a shareable .zip archive");
+  });
+
+  it("clarifies Fast vs Best quality presets and Weights vs Cache storage in StudioView and ModelsView", () => {
+    const modelsFixture = {
+      hardware: {
+        device_type: "cpu",
+        device_name: "CPU",
+        cuda_available: false,
+        mps_available: false,
+        torch_version: "2.6.0",
+        force_cpu: false,
+        nvidia_gpu_name: null,
+        can_install_cuda: false,
+        can_switch_to_cpu: false,
+      },
+      session: { loaded: false, warm_preset: null, device: null, vram_mb: null },
+      disk: { app_root: "/tmp/app", models_bytes: 2_000_000_000, cache_bytes: 5_000_000 },
+      mirror_url: "https://mirror.example",
+      fallback_models_ready: false,
+      presets: [
+        {
+          key: "fast" as const,
+          label: "Fast",
+          available: true,
+          ready: true,
+          ready_file_count: 3,
+          version: "v1",
+          description: "",
+          mirror_available: true,
+          file_count: 3,
+          total_bytes: 500_000_000,
+          sha_verified: true,
+        },
+        {
+          key: "champion" as const,
+          label: "Studio Best",
+          available: true,
+          ready: false,
+          ready_file_count: 0,
+          version: "v1",
+          description: "",
+          mirror_available: true,
+          file_count: 18,
+          total_bytes: 0,
+          sha_verified: false,
+        },
+      ],
+    };
+
+    const studioHtml = renderToStaticMarkup(
+      createElement(StudioView, {
+        prefs: DEFAULT_PREFS,
+        models: modelsFixture,
+        track: null,
+        outputDir: "",
+        bpmOverride: null,
+        recent: [],
+        activeChart: null,
+        activeJob: null,
+        polishBusy: false,
+        onPickTrack: () => {},
+        onDropTrackFile: () => {},
+        onPickOutputDir: () => {},
+        onOutputDirChange: () => {},
+        onBpmOverrideChange: () => {},
+        onUpdatePrefs: () => {},
+        onUpdateSettings: () => {},
+        onStartGenerate: () => {},
+        onCancelJob: () => {},
+        onOpenRecent: () => {},
+        onPolish: async () => {},
+        onSaveChart: () => {},
+        onOpenFolder: () => {},
+        onExportZip: () => {},
+        onRegenerateChart: () => {},
+        onNavigate: () => {},
+        onToast: () => {},
+      }),
+    );
+    expect(studioHtml).toContain("Quick · light");
+    expect(studioHtml).toContain("Ensemble · slower");
+    expect(studioHtml).toContain(
+      "Lighter preset for fast generation and smaller downloads.",
+    );
+    expect(studioHtml).toContain('data-walkthrough-target="track"');
+    expect(studioHtml).toContain('data-walkthrough-target="options"');
+    expect(studioHtml).toContain('data-walkthrough-target="generate"');
+    expect(studioHtml).toContain('data-walkthrough-target="stage"');
+    // Semantic check & download icons replace mystery colored dots.
+    expect(studioHtml).toContain('stroke="#10B981"');
+    expect(studioHtml).toContain('stroke="#94A3B8"');
+    expect(studioHtml).not.toContain('background-color:#F59E0B');
+
+    const modelsHtml = renderToStaticMarkup(
+      createElement(ModelsView, {
+        models: {
+          ...modelsFixture,
+          presets: [
+            {
+              ...modelsFixture.presets[0],
+              removable_bytes: 0,
+              shared_only: true,
+            },
+            {
+              ...modelsFixture.presets[1],
+              ready: true,
+              ready_file_count: 18,
+              total_bytes: 900_000_000,
+              removable_bytes: 750_000_000,
+              shared_only: false,
+            },
+          ],
+        },
+        settings: {
+          ...DEFAULT_SETTINGS,
+          onset_model_path: "/tmp/custom_onset.pt",
+          arrow_model_path: "/tmp/custom_arrow.pt",
+        },
+        download: null,
+        acceleration: null,
+        busy: false,
+        onUnload: () => {},
+        onToggleForceCpu: () => {},
+        onEnableGpu: () => {},
+        onImportFolder: () => {},
+        onDownloadPreset: () => {},
+        onRemovePreset: () => {},
+        onPickCustomOnset: () => {},
+        onClearCustomOnset: () => {},
+        onPickCustomArrow: () => {},
+        onClearCustomArrow: () => {},
+        onClearCache: () => {},
+      }),
+    );
+    expect(modelsHtml).toContain(
+      "Lighter preset for fast generation and smaller downloads.",
+    );
+    expect(modelsHtml).toContain(
+      "Multi-model ensemble for highest chart polish (larger download, slower).",
+    );
+    expect(modelsHtml).toContain("preserved when clearing cache");
+    expect(modelsHtml).toContain("installer wheel cache");
+    expect(modelsHtml).toContain("Shared with Best");
+    expect(modelsHtml).toContain(">Remove<");
+    expect(modelsHtml).toContain(">Remove Models<");
+    expect(modelsHtml).toContain('aria-label="Clear custom onset model"');
+    expect(modelsHtml).toContain('aria-label="Clear custom arrow model"');
+
+    // While a download is running, Remove Models is disabled; update strip renders when present.
+    const modelsDownloadingHtml = renderToStaticMarkup(
+      createElement(ModelsView, {
+        models: modelsFixture,
+        settings: DEFAULT_SETTINGS,
+        download: {
+          download_id: "dl1",
+          preset: "champion",
+          status: "running",
+          progress: 0.4,
+          current_file: "s1.pt",
+          bytes_done: 100,
+          total_bytes: 250,
+          message: "Downloading",
+          error: null,
+        },
+        acceleration: null,
+        busy: false,
+        updateInfo: {
+          checked: true,
+          current_version: "2.1.1",
+          latest_version: "2.1.2",
+          update_available: true,
+          release_url: "https://stepcov.net/download",
+          download_url: "https://stepcov.net/download",
+          channel: "direct",
+          release_notes: "",
+          checked_at: 1,
+          cached: false,
+        },
+        checkingUpdate: false,
+        onCheckUpdate: () => {},
+        onOpenUpdate: () => {},
+        onUnload: () => {},
+        onToggleForceCpu: () => {},
+        onEnableGpu: () => {},
+        onImportFolder: () => {},
+        onDownloadPreset: () => {},
+        onRemovePreset: () => {},
+        onPickCustomOnset: () => {},
+        onClearCustomOnset: () => {},
+        onPickCustomArrow: () => {},
+        onClearCustomArrow: () => {},
+        onClearCache: () => {},
+      }),
+    );
+    expect(modelsDownloadingHtml).toMatch(/disabled=""[^>]*>Remove Models</);
+    expect(modelsDownloadingHtml).toContain("StepCOVNet v2.1.1");
+    expect(modelsDownloadingHtml).toContain("v2.1.2 available");
+    expect(modelsDownloadingHtml).toContain(">Get Update<");
+    expect(modelsDownloadingHtml).toContain(">Check for Updates<");
+  });
+
+  it("renders live Studio generation status always visible above progress bar", () => {
+    const html = renderToStaticMarkup(
+      createElement(StudioView, {
+        prefs: DEFAULT_PREFS,
+        models: null,
+        track: {
+          audio_path: "/tmp/song.wav",
+          filename: "song.wav",
+          title: "Test Song",
+          artist: "Artist",
+          subtitle: "",
+          genre: "",
+          duration_sec: 120,
+          sample_rate: 44100,
+          channels: 2,
+          format: "wav",
+          audio_media_id: "m1",
+          audio_url: "/api/media/a1",
+          cover_media_id: "",
+          cover_url: "",
+        },
+        outputDir: "",
+        bpmOverride: null,
+        recent: [],
+        activeChart: null,
+        activeJob: {
+          job_id: "j1",
+          status: "running",
+          stage: "audio",
+          stages: [
+            { id: "audio", label: "Audio", status: "active", progress: 0.5 },
+            { id: "beats", label: "Beats", status: "pending", progress: 0 },
+            { id: "stage1", label: "Timing", status: "pending", progress: 0 },
+            { id: "stage2", label: "Footwork", status: "pending", progress: 0 },
+            { id: "export", label: "Export", status: "pending", progress: 0 },
+          ],
+          progress: 0.24,
+          elapsed_sec: 3.5,
+          bpm: null,
+          message: "Waiting for previous run to stop…",
+          error: null,
+          chart: null,
+        },
+        polishBusy: false,
+        onPickTrack: () => {},
+        onDropTrackFile: () => {},
+        onPickOutputDir: () => {},
+        onOutputDirChange: () => {},
+        onBpmOverrideChange: () => {},
+        onUpdatePrefs: () => {},
+        onUpdateSettings: () => {},
+        onStartGenerate: () => {},
+        onCancelJob: () => {},
+        onOpenRecent: () => {},
+        onPolish: async () => {},
+        onSaveChart: () => {},
+        onOpenFolder: () => {},
+        onExportZip: () => {},
+        onRegenerateChart: () => {},
+        onNavigate: () => {},
+        onToast: () => {},
+      }),
+    );
+    expect(html).toContain('role="status"');
+    expect(html).toContain("Waiting for previous run to stop…");
+    expect(html).toContain("24%");
+    expect(html).not.toContain("hidden sm:inline");
+
+    const queueHtml = renderToStaticMarkup(
+      createElement(QueueView, {
+        queue: {
+          status: "running",
+          pack_name: "Pack",
+          output_dir: "/tmp/out",
+          items: [
+            {
+              id: "q1",
+              audio_path: "/tmp/song.wav",
+              filename: "song.wav",
+              title: "Song 1",
+              status: "running",
+              progress: 0.24,
+              stage: "beats",
+              message: "Downloading MuQ (42%)",
+              error: null,
+              chart_id: null,
+              chart: null,
+            },
+          ],
+        },
+        packName: "Pack",
+        outputDir: "/tmp/out",
+        onPackNameChange: () => {},
+        onPickOutputDir: () => {},
+        onOutputDirChange: () => {},
+        onAddFiles: () => {},
+        onAddFolder: () => {},
+        onStart: () => {},
+        onPause: () => {},
+        onResume: () => {},
+        onCancel: () => {},
+        onRetryItem: () => {},
+        onRemoveItem: () => {},
+        onClear: () => {},
+        onOpenChart: () => {},
+        onDropPaths: () => {},
+      }),
+    );
+    expect(queueHtml).toContain('role="status"');
+    expect(queueHtml).toContain("Downloading MuQ (42%)");
   });
 });
 

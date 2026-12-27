@@ -361,6 +361,18 @@ class MediaInspectAndRecentChartsTest(unittest.TestCase):
             media_id = tagged_h["cover_url"].split("/api/media/")[1].split("?")[0]
             self.assertEqual(state.media.resolve(media_id), custom_jacket.resolve())
 
+            # Atomic model-op token lifecycle ignores wrong release tokens.
+            tok = state.try_acquire_model_op("remove")
+            self.assertIsNotNone(tok)
+            assert tok is not None
+            self.assertTrue(state.is_model_op_active())
+            self.assertIsNone(state.try_acquire_model_op("import"))
+            state.release_model_op("wrong-token")
+            self.assertTrue(state.is_model_op_active())
+            state.release_model_op(tok)
+            self.assertFalse(state.is_model_op_active())
+            self.assertEqual(state.custom_model_paths(), ("", ""))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -24,6 +24,7 @@ from stepcovnet.desktop import dialogs as desktop_dialogs
 from stepcovnet.desktop import models as desktop_models
 from stepcovnet.desktop import sm as desktop_sm
 from stepcovnet.desktop import state as desktop_state
+from stepcovnet.desktop import updates as desktop_updates
 from stepcovnet.generator import presets
 
 TOKEN_HEADER = "X-StepCOVNet-Token"
@@ -667,6 +668,16 @@ def _make_handler() -> type[http.server.BaseHTTPRequestHandler]:
                 )
                 self._send_json(200, overview)
                 return
+            if path == "/api/updates":
+                force_raw = str((query.get("force") or [""])[0]).strip().lower()
+                force = force_raw in {"1", "true", "yes"}
+                info = desktop_updates.check_for_app_update(
+                    app_root=state.app_root,
+                    cache_dir=state.cache_dir,
+                    force=force,
+                )
+                self._send_json(200, info)
+                return
             if m := re.fullmatch(r"/api/jobs/([^/]+)/events", path):
                 self._stream_job_events(m.group(1))
                 return
@@ -768,15 +779,27 @@ def _make_handler() -> type[http.server.BaseHTTPRequestHandler]:
                         {"settings": raw_settings}, allowed_roots=allowed_roots
                     )["settings"]
                 settings = state.merged_settings(raw_settings)
-                snap = state.jobs.start_job(
-                    audio_path=audio_path,
-                    output_dir=output_dir,
-                    settings=settings,
-                    title=body.get("title"),
-                    artist=body.get("artist"),
-                    subtitle=body.get("subtitle"),
-                    pack_name=body.get("pack_name"),
-                )
+                with state.admission_lock():
+                    if state.downloads.is_running() or state.is_model_op_active():
+                        self._send_json(
+                            409,
+                            {
+                                "error": (
+                                    "Wait for active model download, import, or removal "
+                                    "to finish before generating."
+                                )
+                            },
+                        )
+                        return True
+                    snap = state.jobs.start_job(
+                        audio_path=audio_path,
+                        output_dir=output_dir,
+                        settings=settings,
+                        title=body.get("title"),
+                        artist=body.get("artist"),
+                        subtitle=body.get("subtitle"),
+                        pack_name=body.get("pack_name"),
+                    )
                 self._send_json(202, {"job_id": snap["job_id"], "job": snap})
                 return True
             if m := re.fullmatch(r"/api/jobs/([^/]+)/cancel", path):
@@ -859,6 +882,29 @@ def _make_handler() -> type[http.server.BaseHTTPRequestHandler]:
                 zipped = desktop_sm.export_chart_zip(chart, dest_path)
                 self._send_json(200, {"ok": True, "zip_path": str(zipped)})
                 return True
+            if path == "/api/media/preview":
+                raw_path = str(body.get("path") or "").strip()
+                if not raw_path:
+                    raise ValueError("Missing path.")
+                target = _validate_local_path(
+                    raw_path, allowed_roots=allowed_roots, field_name="path"
+                )
+                img_path = pathlib.Path(target)
+                if not img_path.is_file():
+                    raise FileNotFoundError(f"Image file not found: {img_path}")
+                if img_path.suffix.lower() not in desktop_sm.SUPPORTED_IMAGE_EXTENSIONS:
+                    raise ValueError(
+                        f"Unsupported image format: {img_path.suffix or '(none)'}"
+                    )
+                self._send_json(
+                    200,
+                    {
+                        "ok": True,
+                        "url": state.media.media_url(img_path),
+                        "filename": img_path.name,
+                    },
+                )
+                return True
             if path == "/api/system/reveal":
                 raw_target = str(body.get("path") or "").strip()
                 if not raw_target:
@@ -867,6 +913,13 @@ def _make_handler() -> type[http.server.BaseHTTPRequestHandler]:
                     raw_target, allowed_roots=allowed_roots, field_name="path"
                 )
                 ok = reveal_in_file_manager(target)
+                self._send_json(200, {"ok": ok})
+                return True
+            if path == "/api/system/open-url":
+                raw_url = str(body.get("url") or "").strip()
+                if not raw_url:
+                    raise ValueError("Missing url.")
+                ok = desktop_updates.open_external_update_url(raw_url)
                 self._send_json(200, {"ok": ok})
                 return True
             if path == "/api/dialogs/pick-file":
@@ -953,11 +1006,23 @@ def _make_handler() -> type[http.server.BaseHTTPRequestHandler]:
                     if isinstance(raw_out, str) and raw_out.strip()
                     else None
                 )
-                snap = state.queue.start(
-                    settings=settings,
-                    pack_name=body.get("pack_name"),
-                    output_dir=clean_out,
-                )
+                with state.admission_lock():
+                    if state.downloads.is_running() or state.is_model_op_active():
+                        self._send_json(
+                            409,
+                            {
+                                "error": (
+                                    "Wait for active model download, import, or removal "
+                                    "to finish before starting the queue."
+                                )
+                            },
+                        )
+                        return True
+                    snap = state.queue.start(
+                        settings=settings,
+                        pack_name=body.get("pack_name"),
+                        output_dir=clean_out,
+                    )
                 self._send_json(200, snap)
                 return True
             if path == "/api/queue/pause":
@@ -985,7 +1050,51 @@ def _make_handler() -> type[http.server.BaseHTTPRequestHandler]:
         ) -> bool:
             if path == "/api/models/download":
                 preset = _validate_preset_name(body.get("preset"))
-                snap = state.downloads.start(preset)
+                with state.admission_lock():
+                    op_token = state.try_acquire_model_op("download")
+                    if op_token is None:
+                        self._send_json(
+                            409,
+                            {
+                                "error": (
+                                    "Another model download, import, or removal "
+                                    "is already in progress."
+                                )
+                            },
+                        )
+                        return True
+                    if (
+                        state.jobs.is_running()
+                        or state.queue.is_running()
+                        or state.downloads.is_running()
+                        or not state.try_acquire_exec_lock()
+                    ):
+                        state.release_model_op(op_token)
+                        self._send_json(
+                            409,
+                            {
+                                "error": (
+                                    "Wait for active generation or model download "
+                                    "to finish before downloading models."
+                                )
+                            },
+                        )
+                        return True
+
+                def _release_download_locks(_tok: str = op_token) -> None:
+                    try:
+                        state.release_exec_lock()
+                    finally:
+                        state.release_model_op(_tok)
+
+                try:
+                    snap = state.downloads.start(
+                        preset,
+                        on_finish=_release_download_locks,
+                    )
+                except Exception:
+                    _release_download_locks()
+                    raise
                 self._send_json(
                     202,
                     {"download_id": snap["download_id"], "status": snap["status"]},
@@ -1005,9 +1114,45 @@ def _make_handler() -> type[http.server.BaseHTTPRequestHandler]:
                     allowed_roots=_allowed_local_roots(state),
                     field_name="folder_path",
                 )
-                imported = desktop_models.import_local_models_folder(
-                    folder, app_root=state.app_root
-                )
+                with state.admission_lock():
+                    op_token = state.try_acquire_model_op("import")
+                    if op_token is None:
+                        self._send_json(
+                            409,
+                            {
+                                "error": (
+                                    "Wait for active model download or removal "
+                                    "to finish before importing models."
+                                )
+                            },
+                        )
+                        return True
+                    if (
+                        state.jobs.is_running()
+                        or state.queue.is_running()
+                        or state.downloads.is_running()
+                        or not state.try_acquire_exec_lock()
+                    ):
+                        state.release_model_op(op_token)
+                        self._send_json(
+                            409,
+                            {
+                                "error": (
+                                    "Wait for active generation or model download "
+                                    "to finish before importing models."
+                                )
+                            },
+                        )
+                        return True
+                try:
+                    try:
+                        imported = desktop_models.import_local_models_folder(
+                            folder, app_root=state.app_root
+                        )
+                    finally:
+                        state.release_exec_lock()
+                finally:
+                    state.release_model_op(op_token)
                 overview = desktop_models.get_models_overview(
                     state.session_cache,
                     app_root=state.app_root,
@@ -1049,6 +1194,70 @@ def _make_handler() -> type[http.server.BaseHTTPRequestHandler]:
                 self._send_json(
                     200,
                     {"ok": True, "removed_files": removed, "models": overview},
+                )
+                return True
+            if path == "/api/models/remove":
+                raw_preset = str(body.get("preset") or "").strip().lower()
+                if raw_preset not in {"fast", "champion", "all"}:
+                    raise ValueError(
+                        "Invalid model removal target; expected 'fast', 'champion', or 'all'."
+                    )
+                with state.admission_lock():
+                    op_token = state.try_acquire_model_op("remove")
+                    if op_token is None:
+                        self._send_json(
+                            409,
+                            {
+                                "error": (
+                                    "Wait for active model download, import, or removal "
+                                    "to finish before removing models."
+                                )
+                            },
+                        )
+                        return True
+                    if (
+                        state.jobs.is_running()
+                        or state.queue.is_running()
+                        or state.downloads.is_running()
+                        or not state.try_acquire_exec_lock()
+                    ):
+                        state.release_model_op(op_token)
+                        self._send_json(
+                            409,
+                            {
+                                "error": (
+                                    "Wait for active generation or model download "
+                                    "to finish before removing models."
+                                )
+                            },
+                        )
+                        return True
+                try:
+                    try:
+                        removed_files, freed_bytes = (
+                            desktop_models.remove_installed_models(
+                                raw_preset,
+                                session_cache=state.session_cache,
+                                app_root=state.app_root,
+                            )
+                        )
+                    finally:
+                        state.release_exec_lock()
+                finally:
+                    state.release_model_op(op_token)
+                overview = desktop_models.get_models_overview(
+                    state.session_cache,
+                    app_root=state.app_root,
+                    force_cpu=bool(state.prefs.settings.force_cpu),
+                )
+                self._send_json(
+                    200,
+                    {
+                        "ok": True,
+                        "removed_files": removed_files,
+                        "freed_bytes": freed_bytes,
+                        "models": overview,
+                    },
                 )
                 return True
             return False
@@ -1093,6 +1302,7 @@ class DesktopApiServer:
             stop_event=self.stop_event,
         )
         self._thread: threading.Thread | None = None
+        self._prune_thread: threading.Thread | None = None
         self.host = "127.0.0.1"
         self.port = self._httpd.bound_port
 
@@ -1112,7 +1322,41 @@ class DesktopApiServer:
             daemon=True,
         )
         self._thread.start()
+        if desktop_updates.is_portable_or_bundled_root(self.state.app_root):
+            self._prune_thread = threading.Thread(
+                target=self._prune_superseded_on_startup,
+                daemon=True,
+            )
+            self._prune_thread.start()
         return self
+
+    def _prune_superseded_on_startup(self) -> None:
+        """Best-effort non-blocking cleanup of superseded release checkpoints."""
+        with self.state.admission_lock():
+            op_token = self.state.try_acquire_model_op("prune")
+            if op_token is None:
+                return
+            if (
+                self.state.jobs.is_running()
+                or self.state.queue.is_running()
+                or self.state.downloads.is_running()
+                or not self.state.try_acquire_exec_lock()
+            ):
+                self.state.release_model_op(op_token)
+                return
+        try:
+            try:
+                desktop_updates.prune_superseded_release_checkpoints(
+                    self.state.app_root,
+                    custom_paths=self.state.custom_model_paths(),
+                    only_if_portable=True,
+                )
+            finally:
+                self.state.release_exec_lock()
+        except Exception:  # noqa: BLE001
+            pass
+        finally:
+            self.state.release_model_op(op_token)
 
     def stop(self) -> None:
         """Signal SSE streams to close and shut down the HTTP server cleanly."""
@@ -1122,6 +1366,9 @@ class DesktopApiServer:
         if self._thread is not None:
             self._thread.join(timeout=3.0)
             self._thread = None
+        if self._prune_thread is not None:
+            self._prune_thread.join(timeout=2.0)
+            self._prune_thread = None
 
 
 __all__ = [

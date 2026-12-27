@@ -1,12 +1,15 @@
-import { useEffect } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 
-export type WalkthroughStep = 0 | 1;
+export type WalkthroughStep = 0 | 1 | 2 | 3;
+
+export type WalkthroughTargetId = "track" | "options" | "generate" | "stage";
 
 export interface WalkthroughStepDef {
   id: WalkthroughStep;
-  target: "track" | "generate";
+  target: WalkthroughTargetId;
   title: string;
   hint: string;
+  readyHint?: string;
 }
 
 export const WALKTHROUGH_STEPS: ReadonlyArray<WalkthroughStepDef> = [
@@ -14,30 +17,185 @@ export const WALKTHROUGH_STEPS: ReadonlyArray<WalkthroughStepDef> = [
     id: 0,
     target: "track",
     title: "Pick a song",
-    hint: "Drop audio or choose a file",
+    hint: "Drop an audio file anywhere or click Choose File to load a track.",
   },
   {
     id: 1,
+    target: "options",
+    title: "Choose difficulties & quality",
+    hint: "Toggle difficulties and pick Fast (quicker, smaller download) or Best (multi-model ensemble for highest polish).",
+  },
+  {
+    id: 2,
     target: "generate",
-    title: "Generate & play",
-    hint: "Preview here, save when ready",
+    title: "Generate your chart",
+    hint: "Press Generate (or Ctrl+Enter). Output folder is optional so you can preview before saving.",
+  },
+  {
+    id: 3,
+    target: "stage",
+    title: "Play, sync & save",
+    hint: "Preview or Play Along right here, nudge Sync if arrows feel early or late, then Save a song folder or export a .ZIP.",
+    readyHint:
+      "Nudge Sync -5 / +5 if arrows feel early or late, edit cover info, then Save a playable song folder or export a .ZIP.",
   },
 ];
+
+export interface SpotlightRect {
+  top: number;
+  left: number;
+  width: number;
+  height: number;
+  right: number;
+  bottom: number;
+}
+
+export type PopoverSide = "right" | "left" | "top" | "bottom" | "center";
+
+export interface PopoverPlacement {
+  side: PopoverSide;
+  top: number;
+  left: number;
+  arrowOffset: number;
+}
+
+const SPOTLIGHT_PAD_PX = 8;
+const POPOVER_WIDTH_PX = 316;
+const POPOVER_HEIGHT_EST_PX = 168;
+const POPOVER_GAP_PX = 16;
+const VIEWPORT_MARGIN_PX = 14;
 
 export function resolveNextWalkthroughStep(
   currentStep: WalkthroughStep,
   hasTrack: boolean,
+  prevHasTrack: boolean = false,
 ): WalkthroughStep {
-  if (currentStep === 0 && hasTrack) {
+  if (currentStep === 0 && hasTrack && !prevHasTrack) {
     return 1;
   }
   return currentStep;
+}
+
+export function resolvePreviousWalkthroughStep(
+  currentStep: WalkthroughStep,
+): WalkthroughStep {
+  return currentStep > 0 ? ((currentStep - 1) as WalkthroughStep) : 0;
+}
+
+export function clampSpotlightRect(
+  raw: { top: number; left: number; width: number; height: number },
+  viewport: { width: number; height: number },
+  pad: number = SPOTLIGHT_PAD_PX,
+): SpotlightRect {
+  const minX = 4;
+  const minY = 4;
+  const maxX = Math.max(minX + 1, viewport.width - 4);
+  const maxY = Math.max(minY + 1, viewport.height - 4);
+  const left = Math.max(minX, Math.min(raw.left - pad, maxX - 1));
+  const top = Math.max(minY, Math.min(raw.top - pad, maxY - 1));
+  const right = Math.max(left + 1, Math.min(raw.left + raw.width + pad, maxX));
+  const bottom = Math.max(top + 1, Math.min(raw.top + raw.height + pad, maxY));
+  return {
+    top,
+    left,
+    width: right - left,
+    height: bottom - top,
+    right,
+    bottom,
+  };
+}
+
+export function computePopoverPlacement(
+  spot: SpotlightRect | null,
+  viewport: { width: number; height: number },
+  popover: { width: number; height: number } = {
+    width: POPOVER_WIDTH_PX,
+    height: POPOVER_HEIGHT_EST_PX,
+  },
+): PopoverPlacement {
+  const popW = Math.min(popover.width, Math.max(220, viewport.width - VIEWPORT_MARGIN_PX * 2));
+  const popH = popover.height;
+  const clampX = (x: number) =>
+    Math.max(VIEWPORT_MARGIN_PX, Math.min(x, viewport.width - popW - VIEWPORT_MARGIN_PX));
+  const clampY = (y: number) =>
+    Math.max(VIEWPORT_MARGIN_PX, Math.min(y, viewport.height - popH - VIEWPORT_MARGIN_PX));
+  const clampArrow = (offset: number, span: number) =>
+    Math.max(22, Math.min(offset, span - 22));
+
+  if (!spot) {
+    return {
+      side: "center",
+      top: clampY((viewport.height - popH) / 2),
+      left: clampX((viewport.width - popW) / 2),
+      arrowOffset: 0,
+    };
+  }
+
+  const spotCenterX = spot.left + spot.width / 2;
+  const spotCenterY = spot.top + spot.height / 2;
+  const spaceRight = viewport.width - spot.right - VIEWPORT_MARGIN_PX;
+  const spaceLeft = spot.left - VIEWPORT_MARGIN_PX;
+  const spaceTop = spot.top - VIEWPORT_MARGIN_PX;
+  const spaceBottom = viewport.height - spot.bottom - VIEWPORT_MARGIN_PX;
+
+  if (spaceRight >= popW + POPOVER_GAP_PX) {
+    const left = spot.right + POPOVER_GAP_PX;
+    const top = clampY(spotCenterY - popH / 2);
+    return {
+      side: "right",
+      top,
+      left,
+      arrowOffset: clampArrow(spotCenterY - top, popH),
+    };
+  }
+
+  if (spaceLeft >= popW + POPOVER_GAP_PX) {
+    const left = spot.left - POPOVER_GAP_PX - popW;
+    const top = clampY(spotCenterY - popH / 2);
+    return {
+      side: "left",
+      top,
+      left,
+      arrowOffset: clampArrow(spotCenterY - top, popH),
+    };
+  }
+
+  if (spaceTop >= popH + POPOVER_GAP_PX) {
+    const top = spot.top - POPOVER_GAP_PX - popH;
+    const left = clampX(spotCenterX - popW / 2);
+    return {
+      side: "top",
+      top,
+      left,
+      arrowOffset: clampArrow(spotCenterX - left, popW),
+    };
+  }
+
+  if (spaceBottom >= popH + POPOVER_GAP_PX) {
+    const top = spot.bottom + POPOVER_GAP_PX;
+    const left = clampX(spotCenterX - popW / 2);
+    return {
+      side: "bottom",
+      top,
+      left,
+      arrowOffset: clampArrow(spotCenterX - left, popW),
+    };
+  }
+
+  return {
+    side: "center",
+    top: clampY(viewport.height - popH - 28),
+    left: clampX((viewport.width - popW) / 2),
+    arrowOffset: 0,
+  };
 }
 
 export interface WalkthroughOverlayProps {
   open: boolean;
   step: WalkthroughStep;
   hasTrack: boolean;
+  hasChart?: boolean;
+  isGenerating?: boolean;
   onStepChange: (next: WalkthroughStep) => void;
   onComplete: () => void;
 }
@@ -46,80 +204,343 @@ export function WalkthroughOverlay({
   open,
   step,
   hasTrack,
+  hasChart = false,
+  isGenerating = false,
   onStepChange,
   onComplete,
 }: WalkthroughOverlayProps) {
+  const prevHasTrackRef = useRef(hasTrack);
+  const popoverRef = useRef<HTMLElement | null>(null);
+  const [spot, setSpot] = useState<SpotlightRect | null>(null);
+  const [viewport, setViewport] = useState<{ width: number; height: number }>({
+    width: typeof window !== "undefined" ? window.innerWidth : 1280,
+    height: typeof window !== "undefined" ? window.innerHeight : 800,
+  });
+  const [popoverSize, setPopoverSize] = useState<{ width: number; height: number }>({
+    width: POPOVER_WIDTH_PX,
+    height: POPOVER_HEIGHT_EST_PX,
+  });
+
+  const safeStep = Math.max(
+    0,
+    Math.min(step, WALKTHROUGH_STEPS.length - 1),
+  ) as WalkthroughStep;
+  const active = WALKTHROUGH_STEPS[safeStep];
+  const isLast = safeStep === WALKTHROUGH_STEPS.length - 1;
+
+  // Auto-advance only on first-run track load (false -> true), never on replay.
   useEffect(() => {
+    const prevHasTrack = prevHasTrackRef.current;
+    prevHasTrackRef.current = hasTrack;
     if (!open) return;
-    const next = resolveNextWalkthroughStep(step, hasTrack);
-    if (next !== step) {
+    const next = resolveNextWalkthroughStep(safeStep, hasTrack, prevHasTrack);
+    if (next !== safeStep) {
       onStepChange(next);
     }
-  }, [open, step, hasTrack, onStepChange]);
+  }, [open, safeStep, hasTrack, onStepChange]);
+
+  const measureTarget = useCallback(() => {
+    if (typeof window === "undefined" || typeof document === "undefined") return;
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    setViewport({ width: vw, height: vh });
+
+    const el = document.querySelector<HTMLElement>(
+      `[data-walkthrough-target="${active.target}"]`,
+    );
+    if (!el) {
+      setSpot(null);
+      return;
+    }
+    const rect = el.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) {
+      setSpot(null);
+      return;
+    }
+    setSpot(
+      clampSpotlightRect(
+        { top: rect.top, left: rect.left, width: rect.width, height: rect.height },
+        { width: vw, height: vh },
+      ),
+    );
+  }, [active.target]);
+
+  // Scroll the target into view and lock the spotlight cutout onto it across resizes/scrolls.
+  useLayoutEffect(() => {
+    if (!open || typeof window === "undefined" || typeof document === "undefined") {
+      return;
+    }
+    const el = document.querySelector<HTMLElement>(
+      `[data-walkthrough-target="${active.target}"]`,
+    );
+    if (el && typeof el.scrollIntoView === "function") {
+      el.scrollIntoView({ block: "nearest", inline: "nearest" });
+    }
+    measureTarget();
+
+    let rafId = 0;
+    const scheduleMeasure = () => {
+      if (rafId) cancelAnimationFrame(rafId);
+      rafId = requestAnimationFrame(() => {
+        rafId = 0;
+        measureTarget();
+      });
+    };
+    scheduleMeasure();
+
+    window.addEventListener("resize", scheduleMeasure);
+    window.addEventListener("scroll", scheduleMeasure, true);
+    let ro: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== "undefined") {
+      ro = new ResizeObserver(scheduleMeasure);
+      if (el) ro.observe(el);
+      if (document.body) ro.observe(document.body);
+    }
+
+    return () => {
+      if (rafId) cancelAnimationFrame(rafId);
+      window.removeEventListener("resize", scheduleMeasure);
+      window.removeEventListener("scroll", scheduleMeasure, true);
+      ro?.disconnect();
+    };
+  }, [open, active.target, hasTrack, hasChart, isGenerating, measureTarget]);
+
+  // Measure actual rendered popover height so vertical clamping & arrow alignment are exact.
+  useLayoutEffect(() => {
+    if (!open || !popoverRef.current) return;
+    const rect = popoverRef.current.getBoundingClientRect();
+    if (rect.width > 0 && rect.height > 0) {
+      setPopoverSize((prev) =>
+        Math.abs(prev.width - rect.width) > 1 || Math.abs(prev.height - rect.height) > 1
+          ? { width: rect.width, height: rect.height }
+          : prev,
+      );
+    }
+  }, [open, safeStep, hasChart, viewport]);
+
+  // Keyboard shortcuts (capture phase): Esc closes, Left/Right arrows navigate steps
+  // without leaking into Play Along lane listeners behind the spotlight.
+  useEffect(() => {
+    if (!open || typeof window === "undefined") return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const isEditable =
+        target !== null &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.tagName === "SELECT" ||
+          target.isContentEditable);
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        onComplete();
+        return;
+      }
+      if (isEditable) return;
+      if (e.key === "ArrowRight") {
+        e.preventDefault();
+        e.stopPropagation();
+        if (isLast) {
+          onComplete();
+        } else {
+          onStepChange((safeStep + 1) as WalkthroughStep);
+        }
+      } else if (e.key === "ArrowLeft") {
+        e.preventDefault();
+        e.stopPropagation();
+        if (safeStep > 0) {
+          onStepChange(resolvePreviousWalkthroughStep(safeStep));
+        }
+      }
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, [open, safeStep, isLast, onStepChange, onComplete]);
 
   if (!open) return null;
-  const active = WALKTHROUGH_STEPS[step];
-  const isLast = step === 1;
+
+  const placement = computePopoverPlacement(spot, viewport, popoverSize);
+  const hintText =
+    active.target === "stage" && hasChart && active.readyHint
+      ? active.readyHint
+      : active.hint;
+
+  const arrowStyle = (): React.CSSProperties | null => {
+    if (placement.side === "right") {
+      return { left: -6, top: placement.arrowOffset - 6 };
+    }
+    if (placement.side === "left") {
+      return { right: -6, top: placement.arrowOffset - 6 };
+    }
+    if (placement.side === "top") {
+      return { bottom: -6, left: placement.arrowOffset - 6 };
+    }
+    if (placement.side === "bottom") {
+      return { top: -6, left: placement.arrowOffset - 6 };
+    }
+    return null;
+  };
+
+  const arrowBorderClass =
+    placement.side === "right"
+      ? "border-l border-b"
+      : placement.side === "left"
+        ? "border-r border-t"
+        : placement.side === "top"
+          ? "border-r border-b"
+          : "border-l border-t";
+  const computedArrowStyle = arrowStyle();
 
   return (
-    <aside
-      aria-label="Get started walkthrough"
-      className="fixed bottom-5 right-5 z-40 w-[308px] rounded-2xl bg-[#0C1019]/95 backdrop-blur-md border border-[#38BDF8]/40 shadow-[0_16px_48px_rgba(0,0,0,0.65)] p-3.5 space-y-3"
-    >
-      <div className="flex items-center justify-between gap-2">
-        <div className="flex items-center gap-1.5">
-          {WALKTHROUGH_STEPS.map((item) => {
-            const done = item.id === 0 && hasTrack;
-            const current = item.id === step;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                aria-label={`Step ${item.id + 1}: ${item.title}`}
-                onClick={() => onStepChange(item.id)}
-                className={
-                  current
-                    ? "h-1.5 w-6 rounded-full bg-[#38BDF8] transition-all cursor-pointer"
-                    : done
-                      ? "h-1.5 w-3.5 rounded-full bg-[#10B981] transition-all cursor-pointer"
-                      : "h-1.5 w-3.5 rounded-full bg-white/15 hover:bg-white/30 transition-all cursor-pointer"
-                }
-              />
-            );
-          })}
-        </div>
-        <span className="sc-mono text-xs text-[#94A3B8]">
-          {step + 1} / 2
-        </span>
-      </div>
-
-      <div className="space-y-0.5">
-        <div className="text-sm font-semibold text-[#F8FAFC]">{active.title}</div>
-        <div className="text-xs text-[#94A3B8]">{active.hint}</div>
-      </div>
-
-      <div className="flex items-center justify-between gap-2 pt-0.5">
-        <button
-          type="button"
+    <div data-walkthrough-overlay="true">
+      {/* 1. Unified dimmed backdrop + glowing spotlight cutout (moves atomically, zero desync) */}
+      {spot ? (
+        <>
+          <div
+            aria-hidden="true"
+            className="fixed z-40 pointer-events-none sc-spotlight-ring"
+            style={{
+              top: spot.top,
+              left: spot.left,
+              width: spot.width,
+              height: spot.height,
+            }}
+          />
+          {/* 2. Four click-outside dismiss strips leaving the spotlight hole 100% interactive */}
+          <div
+            aria-hidden="true"
+            onClick={onComplete}
+            className="fixed z-40 left-0 right-0 top-0"
+            style={{ height: Math.max(0, spot.top) }}
+          />
+          <div
+            aria-hidden="true"
+            onClick={onComplete}
+            className="fixed z-40 left-0 right-0 bottom-0"
+            style={{ top: spot.bottom }}
+          />
+          <div
+            aria-hidden="true"
+            onClick={onComplete}
+            className="fixed z-40 left-0"
+            style={{
+              top: spot.top,
+              width: Math.max(0, spot.left),
+              height: spot.height,
+            }}
+          />
+          <div
+            aria-hidden="true"
+            onClick={onComplete}
+            className="fixed z-40 right-0"
+            style={{
+              top: spot.top,
+              left: spot.right,
+              height: spot.height,
+            }}
+          />
+        </>
+      ) : (
+        <div
+          aria-hidden="true"
           onClick={onComplete}
-          className="text-xs text-[#94A3B8] hover:text-[#F8FAFC] px-2 py-1.5 rounded-lg cursor-pointer transition"
-        >
-          Skip
-        </button>
-        <button
-          type="button"
-          onClick={() => {
-            if (isLast) {
-              onComplete();
-            } else {
-              onStepChange((step + 1) as WalkthroughStep);
-            }
-          }}
-          className="btn-accent text-xs font-semibold px-3.5 py-1.5 rounded-lg cursor-pointer"
-        >
-          {isLast ? "Done" : "Next"}
-        </button>
-      </div>
-    </aside>
+          className="fixed inset-0 z-40 bg-[#03050A]/76"
+        />
+      )}
+
+      {/* 3. Anchored coachmark card directly adjacent to the spotlight with directional arrow */}
+      <aside
+        ref={popoverRef}
+        role="dialog"
+        aria-label="Get started walkthrough"
+        className="fixed z-50 w-[316px] max-w-[calc(100vw-28px)] rounded-2xl bg-[#0C1019]/[0.98] backdrop-blur-md border border-[#38BDF8]/55 shadow-[0_20px_56px_rgba(0,0,0,0.78)] p-4 space-y-3 sc-spotlight-popover"
+        style={{ top: placement.top, left: placement.left }}
+      >
+        {computedArrowStyle && (
+          <span
+            aria-hidden="true"
+            className={`absolute w-3 h-3 rotate-45 bg-[#0C1019] border-[#38BDF8]/55 ${arrowBorderClass}`}
+            style={computedArrowStyle}
+          />
+        )}
+
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <span className="sc-mono text-[11px] font-semibold text-[#7DD3FC] px-2 py-0.5 rounded-full bg-[#38BDF8]/15 border border-[#38BDF8]/35 tabular-nums">
+              {safeStep + 1} / {WALKTHROUGH_STEPS.length}
+            </span>
+            <div className="flex items-center gap-1.5">
+              {WALKTHROUGH_STEPS.map((item) => {
+                const done = item.id < safeStep || (item.id === 0 && hasTrack);
+                const current = item.id === safeStep;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    aria-label={`Step ${item.id + 1}: ${item.title}`}
+                    aria-current={current ? "step" : undefined}
+                    onClick={() => onStepChange(item.id)}
+                    className={
+                      current
+                        ? "h-1.5 w-6 rounded-full bg-[#38BDF8] transition-all cursor-pointer"
+                        : done
+                          ? "h-1.5 w-3 rounded-full bg-[#10B981] transition-all cursor-pointer"
+                          : "h-1.5 w-3 rounded-full bg-white/15 hover:bg-white/30 transition-all cursor-pointer"
+                    }
+                  />
+                );
+              })}
+            </div>
+          </div>
+          <button
+            type="button"
+            aria-label="Close walkthrough"
+            onClick={onComplete}
+            className="w-6 h-6 rounded-md text-[#94A3B8] hover:text-white hover:bg-white/[0.08] inline-flex items-center justify-center text-sm leading-none cursor-pointer transition"
+          >
+            ×
+          </button>
+        </div>
+
+        <div className="space-y-1">
+          <div className="text-sm font-semibold text-[#F8FAFC]">{active.title}</div>
+          <div className="text-xs leading-relaxed text-[#CBD5E1]">{hintText}</div>
+        </div>
+
+        <div className="flex items-center justify-between gap-2 pt-0.5">
+          <button
+            type="button"
+            onClick={onComplete}
+            className="text-xs text-[#94A3B8] hover:text-[#F8FAFC] px-2 py-1.5 rounded-lg cursor-pointer transition"
+          >
+            Skip
+          </button>
+          <div className="flex items-center gap-1.5">
+            {safeStep > 0 && (
+              <button
+                type="button"
+                onClick={() => onStepChange(resolvePreviousWalkthroughStep(safeStep))}
+                className="text-xs font-medium text-[#CBD5E1] hover:text-[#F8FAFC] border border-white/[0.12] bg-[#131927] hover:border-white/[0.25] px-3 py-1.5 rounded-lg cursor-pointer transition"
+              >
+                Back
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                if (isLast) {
+                  onComplete();
+                } else {
+                  onStepChange((safeStep + 1) as WalkthroughStep);
+                }
+              }}
+              className="btn-accent text-xs font-semibold px-3.5 py-1.5 rounded-lg cursor-pointer"
+            >
+              {isLast ? "Done" : "Next"}
+            </button>
+          </div>
+        </div>
+      </aside>
+    </div>
   );
 }

@@ -172,6 +172,8 @@ export interface PresetStatus {
   mirror_available: boolean;
   file_count: number;
   total_bytes: number;
+  removable_bytes?: number;
+  shared_only?: boolean;
   sha_verified: boolean;
 }
 
@@ -181,6 +183,19 @@ export interface ModelsOverview {
   disk: DiskInfo;
   mirror_url: string | null;
   presets: PresetStatus[];
+}
+
+export interface AppUpdateInfo {
+  checked: boolean;
+  current_version: string;
+  latest_version: string;
+  update_available: boolean;
+  release_url: string;
+  download_url: string;
+  channel: "msix" | "direct" | string;
+  release_notes: string;
+  checked_at: number;
+  cached: boolean;
 }
 
 export interface AccelerationEvent {

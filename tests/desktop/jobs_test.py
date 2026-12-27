@@ -1,8 +1,11 @@
+import hashlib
+import http.server
 import json
 import os
 import pathlib
 import tempfile
 import threading
+import time
 import types
 import unittest
 import wave
@@ -1133,11 +1136,11 @@ class JobAndQueueManagerTest(unittest.TestCase):
             self.assertEqual(len(cleared_snap["items"]), 1)
             self.assertEqual(cleared_snap["status"], "running")
             qm2.cancel()
+            self.assertFalse(qm2.is_running())
             release.set()
-            for _ in range(60):
-                if not qm2.is_running():
-                    break
-                deadline.wait(0.05)
+            worker = qm2._worker  # noqa: SLF001
+            if worker is not None:
+                worker.join(timeout=3.0)
             cancelled_snap = qm2.snapshot()
             self.assertEqual(cancelled_snap["status"], "cancelled")
             self.assertEqual(cancelled_snap["items"][0]["status"], "cancelled")
@@ -1255,6 +1258,979 @@ class JobAndQueueManagerTest(unittest.TestCase):
             self.assertEqual(snap["status"], "idle")
             self.assertEqual([it["status"] for it in snap["items"]], ["done", "done"])
             self.assertEqual(q_evict_calls, [False, True, False, True])
+
+    def test_studio_cancel_mid_model_download_then_retry_completes_without_freezing(
+        self,
+    ) -> None:
+        s1_bytes = b"stage1-checkpoint-payload" * 4096
+        s2_bytes = b"stage2-checkpoint-payload" * 4096
+        s1_sha = hashlib.sha256(s1_bytes).hexdigest()
+        s2_sha = hashlib.sha256(s2_bytes).hexdigest()
+
+        first_req_stalled = threading.Event()
+        release_first_req = threading.Event()
+        req_count = {"s1": 0}
+        count_lock = threading.Lock()
+
+        class _FlakyModelMirror(http.server.BaseHTTPRequestHandler):
+            def log_message(self, format: str, *args: object) -> None:  # noqa: A002
+                return
+
+            def do_GET(self) -> None:  # noqa: N802
+                if self.path.endswith("/s1.pt"):
+                    with count_lock:
+                        req_count["s1"] += 1
+                        attempt = req_count["s1"]
+                    self.send_response(200)
+                    self.send_header("Content-Length", str(len(s1_bytes)))
+                    self.end_headers()
+                    try:
+                        if attempt == 1:
+                            # First attempt stalls mid-download so user cancels here.
+                            self.wfile.write(s1_bytes[:4096])
+                            self.wfile.flush()
+                            first_req_stalled.set()
+                            release_first_req.wait(timeout=10.0)
+                        else:
+                            self.wfile.write(s1_bytes)
+                            self.wfile.flush()
+                    except OSError:
+                        return
+                    return
+                if self.path.endswith("/s2.pt"):
+                    self.send_response(200)
+                    self.send_header("Content-Length", str(len(s2_bytes)))
+                    self.end_headers()
+                    try:
+                        self.wfile.write(s2_bytes)
+                        self.wfile.flush()
+                    except OSError:
+                        return
+                    return
+                self.send_response(404)
+                self.end_headers()
+
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _FlakyModelMirror)
+        port = srv.server_address[1]
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                tmp_p = pathlib.Path(tmp)
+                root = tmp_p / "portable"
+                pdir = root / "app" / "configs" / "generation"
+                pdir.mkdir(parents=True)
+                (pdir / "fast.json").write_text(
+                    json.dumps(
+                        {
+                            "schema_version": 1,
+                            "name": "fast",
+                            "version": "v1",
+                            "description": "Fast retry test",
+                            "stage1": {
+                                "models": [
+                                    {
+                                        "path": "models/release/s1.pt",
+                                        "weight": 1.0,
+                                        "sha256": s1_sha,
+                                    }
+                                ]
+                            },
+                            "stage2": {
+                                "models": [
+                                    {
+                                        "path": "models/release/s2.pt",
+                                        "weight": 1.0,
+                                        "sha256": s2_sha,
+                                    }
+                                ]
+                            },
+                        }
+                    ),
+                    encoding="utf-8",
+                )
+                audio = tmp_p / "song.wav"
+                _write_wav(audio)
+                pretrained_stub, bt_stub, gen_stub = _make_fake_deps()
+                created: list[dict] = []
+                jm = desktop_jobs.JobManager(
+                    desktop_models.ModelSessionCache(),
+                    lambda p: f"/api/media/{pathlib.Path(p).name}",
+                    created.append,
+                    app_root=root,
+                    preview_dir=tmp_p / "previews",
+                    pretrained_mod=pretrained_stub,
+                    beat_tracking_mod=bt_stub,
+                    generator_mod=gen_stub,
+                )
+                env = {
+                    presets.APP_ROOT_ENV_VAR: str(root),
+                    presets.PRESETS_ENV_VAR: str(pdir),
+                    "STEPCOVNET_WEIGHTS_BASE_URL": f"http://127.0.0.1:{port}",
+                }
+                with mock.patch.dict(os.environ, env, clear=False):
+                    # 1. Start generation; wait until it stalls mid-download of s1.pt.
+                    j1 = jm.start_job(
+                        audio_path=str(audio),
+                        output_dir="",
+                        settings={"preset": "fast", "force_cpu": True},
+                    )
+                    self.assertTrue(first_req_stalled.wait(timeout=5.0))
+
+                    # 2. Cancel midway through downloading models.
+                    jm.cancel_job(j1["job_id"])
+
+                    # 3. Immediately retry — must NOT freeze at "Starting".
+                    t0 = time.monotonic()
+                    j2 = jm.start_job(
+                        audio_path=str(audio),
+                        output_dir="",
+                        settings={"preset": "fast", "force_cpu": True},
+                    )
+                    q2 = jm.subscribe(j2["job_id"])
+                    assert q2 is not None
+                    events2: list[tuple[str, dict]] = []
+                    while True:
+                        ev = q2.get(timeout=5.0)
+                        if ev is None:
+                            break
+                        events2.append(ev)
+                    elapsed = time.monotonic() - t0
+                    self.assertLess(elapsed, 3.0)
+                    self.assertEqual(events2[-1][0], "done")
+                    self.assertEqual(len(created), 1)
+                    self.assertEqual(created[0]["preset"], "fast")
+        finally:
+            release_first_req.set()
+            srv.shutdown()
+            srv.server_close()
+
+    def test_retry_while_previous_job_unwinding_reports_waiting_and_is_cancellable(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_p = pathlib.Path(tmp)
+            audio = tmp_p / "wait.wav"
+            _write_wav(audio)
+            pretrained_stub, bt_stub, gen_stub = _make_fake_deps()
+            in_first = threading.Event()
+            release_first = threading.Event()
+            calls = {"n": 0}
+
+            def _gen(**kw):
+                calls["n"] += 1
+                if calls["n"] == 1:
+                    in_first.set()
+                    release_first.wait(timeout=5.0)
+                return _FakeOutputData(kw["song_title"])
+
+            gen_stub.generate_output_data.side_effect = _gen
+            created: list[dict] = []
+            jm = desktop_jobs.JobManager(
+                desktop_models.ModelSessionCache(),
+                lambda p: f"/api/media/{pathlib.Path(p).name}",
+                created.append,
+                preview_dir=tmp_p / "previews",
+                pretrained_mod=pretrained_stub,
+                beat_tracking_mod=bt_stub,
+                generator_mod=gen_stub,
+            )
+
+            j1 = jm.start_job(
+                audio_path=str(audio),
+                output_dir="",
+                settings={"preset": "default"},
+            )
+            self.assertTrue(in_first.wait(timeout=5.0))
+            jm.cancel_job(j1["job_id"])
+
+            # Start Job 2 while Job 1 is still inside an uninterruptible call.
+            j2 = jm.start_job(
+                audio_path=str(audio),
+                output_dir="",
+                settings={"preset": "default"},
+            )
+            q2 = jm.subscribe(j2["job_id"])
+            assert q2 is not None
+            saw_waiting = False
+            for _ in range(20):
+                ev = q2.get(timeout=3.0)
+                assert ev is not None
+                if "Waiting for previous run to stop" in str(ev[1].get("message", "")):
+                    saw_waiting = True
+                    break
+            self.assertTrue(saw_waiting)
+
+            # Cancelling Job 2 while waiting aborts it without blocking on Job 1.
+            jm.cancel_job(j2["job_id"])
+            while q2.get(timeout=3.0) is not None:
+                pass
+
+            # Starting Job 3, confirming it waits on Job 1, then releasing Job 1
+            # lets Job 3 acquire the lock cleanly and finish.
+            j3 = jm.start_job(
+                audio_path=str(audio),
+                output_dir="",
+                settings={"preset": "default"},
+            )
+            q3 = jm.subscribe(j3["job_id"])
+            assert q3 is not None
+            saw_waiting3 = False
+            events3: list[tuple[str, dict]] = []
+            for _ in range(20):
+                ev = q3.get(timeout=3.0)
+                assert ev is not None
+                events3.append(ev)
+                if "Waiting for previous run to stop" in str(ev[1].get("message", "")):
+                    saw_waiting3 = True
+                    break
+            self.assertTrue(saw_waiting3)
+            release_first.set()
+            while True:
+                ev = q3.get(timeout=5.0)
+                if ev is None:
+                    break
+                events3.append(ev)
+            self.assertEqual(events3[-1][0], "done")
+            self.assertEqual(len(created), 1)
+
+    def test_queue_cancel_then_restart_does_not_uncancel_old_worker(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_p = pathlib.Path(tmp)
+            a1 = tmp_p / "one.wav"
+            a2 = tmp_p / "two.wav"
+            out_dir = tmp_p / "out"
+            _write_wav(a1)
+            _write_wav(a2)
+            pretrained_stub, bt_stub, gen_stub = _make_fake_deps()
+            in_first = threading.Event()
+            release_first = threading.Event()
+            seen_titles: list[str] = []
+
+            def _gen(**kw):
+                seen_titles.append(kw["song_title"])
+                if len(seen_titles) == 1:
+                    in_first.set()
+                    release_first.wait(timeout=5.0)
+                    # Simulate raising after cancel_event triggered.
+                    raise RuntimeError("interrupted by cancel")
+                return _FakeOutputData(kw["song_title"])
+
+            gen_stub.generate_output_data.side_effect = _gen
+            created: list[dict] = []
+            qm = desktop_jobs.QueueManager(
+                desktop_models.ModelSessionCache(),
+                lambda p: f"/api/media/{pathlib.Path(p).name}",
+                created.append,
+                pretrained_mod=pretrained_stub,
+                beat_tracking_mod=bt_stub,
+                generator_mod=gen_stub,
+            )
+            qm.add_paths([str(a1), str(a2)], output_dir=str(out_dir))
+            qm.start(settings={"preset": "default"})
+            self.assertTrue(in_first.wait(timeout=5.0))
+
+            # Cancel old run, immediately start new run while old worker unwinds.
+            qm.cancel()
+            qm.start(settings={"preset": "default"})
+            release_first.set()
+
+            deadline = threading.Event()
+            for _ in range(100):
+                snap = qm.snapshot()
+                if not qm.is_running() and snap["status"] == "idle":
+                    break
+                deadline.wait(0.05)
+
+            snap = qm.snapshot()
+            self.assertEqual(snap["status"], "idle")
+            self.assertEqual(snap["items"][0]["status"], "cancelled")
+            self.assertEqual(snap["items"][1]["status"], "done")
+            self.assertEqual(len(created), 1)
+
+    def test_queue_cancel_retry_same_item_and_shared_exec_lock_with_job_manager(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_p = pathlib.Path(tmp)
+            a1 = tmp_p / "retry_same.wav"
+            out_dir = tmp_p / "out"
+            _write_wav(a1)
+            pretrained_stub, bt_stub, gen_stub = _make_fake_deps()
+            in_first = threading.Event()
+            release_first = threading.Event()
+            calls = {"n": 0}
+
+            def _gen(**kw):
+                calls["n"] += 1
+                if calls["n"] == 1:
+                    in_first.set()
+                    release_first.wait(timeout=5.0)
+                return _FakeOutputData(kw["song_title"])
+
+            gen_stub.generate_output_data.side_effect = _gen
+            created: list[dict] = []
+            shared_lock = threading.Lock()
+            qm = desktop_jobs.QueueManager(
+                desktop_models.ModelSessionCache(),
+                lambda p: f"/api/media/{pathlib.Path(p).name}",
+                created.append,
+                pretrained_mod=pretrained_stub,
+                beat_tracking_mod=bt_stub,
+                generator_mod=gen_stub,
+                exec_lock=shared_lock,
+            )
+            snap0 = qm.add_paths([str(a1)], output_dir=str(out_dir))
+            item_id = snap0["items"][0]["id"]
+            qm.start(settings={"preset": "default"})
+            self.assertTrue(in_first.wait(timeout=5.0))
+
+            # retry_item while item is actively running is ignored.
+            self.assertEqual(qm.retry_item(item_id)["items"][0]["status"], "running")
+
+            # Cancel immediately marks item cancelled, then retry + start launches W2
+            # which waits for W1 on shared_lock without W1 clobbering W2's item!
+            cancelled_snap = qm.cancel()
+            self.assertEqual(cancelled_snap["items"][0]["status"], "cancelled")
+            qm.retry_item(item_id)
+            qm.start(settings={"preset": "default"})
+
+            saw_waiting = False
+            deadline = threading.Event()
+            for _ in range(40):
+                cur = qm.snapshot()
+                if "Waiting for previous run to stop" in cur["items"][0]["message"]:
+                    saw_waiting = True
+                    break
+                deadline.wait(0.05)
+            self.assertTrue(saw_waiting)
+
+            release_first.set()
+            for _ in range(100):
+                cur = qm.snapshot()
+                if not qm.is_running() and cur["status"] == "idle":
+                    break
+                deadline.wait(0.05)
+            final = qm.snapshot()
+            self.assertEqual(final["items"][0]["status"], "done")
+            self.assertEqual(len(created), 1)
+
+            # Shared exec_lock also serializes JobManager cancel -> immediate QueueManager start.
+            in_job = threading.Event()
+            release_job = threading.Event()
+            overlap_detected: list[bool] = []
+            active_flag = {"count": 0}
+            flag_lock = threading.Lock()
+
+            def _track_overlap(**kw):
+                with flag_lock:
+                    active_flag["count"] += 1
+                    if active_flag["count"] > 1:
+                        overlap_detected.append(True)
+                try:
+                    if not in_job.is_set():
+                        in_job.set()
+                        release_job.wait(timeout=5.0)
+                    return _FakeOutputData(kw["song_title"])
+                finally:
+                    with flag_lock:
+                        active_flag["count"] -= 1
+
+            gen_stub.generate_output_data.side_effect = _track_overlap
+            jm_shared = desktop_jobs.JobManager(
+                desktop_models.ModelSessionCache(),
+                lambda p: f"/api/media/{pathlib.Path(p).name}",
+                created.append,
+                preview_dir=tmp_p / "previews",
+                pretrained_mod=pretrained_stub,
+                beat_tracking_mod=bt_stub,
+                generator_mod=gen_stub,
+                exec_lock=shared_lock,
+            )
+            j1 = jm_shared.start_job(
+                audio_path=str(a1), output_dir="", settings={"preset": "default"}
+            )
+            self.assertTrue(in_job.wait(timeout=5.0))
+            jm_shared.cancel_job(j1["job_id"])
+
+            qm.retry_item(item_id)
+            qm.start(settings={"preset": "default"})
+            time.sleep(0.1)
+            release_job.set()
+            for _ in range(100):
+                cur = qm.snapshot()
+                if not qm.is_running() and cur["status"] == "idle":
+                    break
+                deadline.wait(0.05)
+            self.assertEqual(overlap_detected, [])
+            self.assertEqual(qm.snapshot()["items"][0]["status"], "done")
+
+    def test_queue_cancel_allows_immediate_studio_start_and_skips_overlapping_aux_evict(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_p = pathlib.Path(tmp)
+            a1 = tmp_p / "overlap.wav"
+            out_dir = tmp_p / "out"
+            _write_wav(a1)
+            pretrained_stub, bt_stub, gen_stub = _make_fake_deps()
+
+            in_queue = threading.Event()
+            release_queue = threading.Event()
+            overlap_detected: list[bool] = []
+            active_flag = {"count": 0}
+            flag_lock = threading.Lock()
+
+            def _track_overlap(**kw):
+                with flag_lock:
+                    active_flag["count"] += 1
+                    if active_flag["count"] > 1:
+                        overlap_detected.append(True)
+                try:
+                    if not in_queue.is_set():
+                        in_queue.set()
+                        release_queue.wait(timeout=5.0)
+                    return _FakeOutputData(kw["song_title"])
+                finally:
+                    with flag_lock:
+                        active_flag["count"] -= 1
+
+            gen_stub.generate_output_data.side_effect = _track_overlap
+            created: list[dict] = []
+            shared_lock = threading.Lock()
+            qm = desktop_jobs.QueueManager(
+                desktop_models.ModelSessionCache(),
+                lambda p: f"/api/media/{pathlib.Path(p).name}",
+                created.append,
+                pretrained_mod=pretrained_stub,
+                beat_tracking_mod=bt_stub,
+                generator_mod=gen_stub,
+                exec_lock=shared_lock,
+            )
+            jm = desktop_jobs.JobManager(
+                desktop_models.ModelSessionCache(),
+                lambda p: f"/api/media/{pathlib.Path(p).name}",
+                created.append,
+                preview_dir=tmp_p / "previews",
+                pretrained_mod=pretrained_stub,
+                beat_tracking_mod=bt_stub,
+                generator_mod=gen_stub,
+                exec_lock=shared_lock,
+            )
+
+            evict_calls: list[bool] = []
+            with mock.patch.object(
+                desktop_models,
+                "release_aux_feature_models",
+                side_effect=lambda *, evict=True: evict_calls.append(bool(evict)),
+                autospec=True,
+            ):
+                qm.add_paths([str(a1)], output_dir=str(out_dir))
+                qm.start(settings={"preset": "default"})
+                self.assertTrue(in_queue.wait(timeout=5.0))
+
+                # Cancel Queue -> is_running() drops immediately so Studio can start
+                # right away and serialize safely on shared_lock.
+                qm.cancel()
+                self.assertFalse(qm.is_running())
+
+                j_snap = jm.start_job(
+                    audio_path=str(a1),
+                    output_dir="",
+                    settings={"preset": "default"},
+                )
+                q_job = jm.subscribe(j_snap["job_id"])
+                assert q_job is not None
+                release_queue.set()
+                events: list[tuple[str, dict]] = []
+                while True:
+                    ev = q_job.get(timeout=5.0)
+                    if ev is None:
+                        break
+                    events.append(ev)
+                self.assertEqual(events[-1][0], "done")
+                self.assertEqual(overlap_detected, [])
+
+                # Verify QueueManager skips final evict=True when shared_lock is held.
+                evict_calls.clear()
+                in_q2 = threading.Event()
+                rel_q2 = threading.Event()
+
+                def _gen2(**kw):
+                    in_q2.set()
+                    rel_q2.wait(timeout=5.0)
+                    return _FakeOutputData(kw["song_title"])
+
+                gen_stub.generate_output_data.side_effect = _gen2
+                qm_ev = desktop_jobs.QueueManager(
+                    desktop_models.ModelSessionCache(),
+                    lambda p: f"/api/media/{pathlib.Path(p).name}",
+                    created.append,
+                    pretrained_mod=pretrained_stub,
+                    beat_tracking_mod=bt_stub,
+                    generator_mod=gen_stub,
+                    exec_lock=shared_lock,
+                )
+                # Hold shared_lock while worker exits by letting worker hit cancel before lock.
+                shared_lock.acquire()
+                try:
+                    qm_ev.add_paths([str(a1)], output_dir=str(out_dir))
+                    qm_ev.start(settings={"preset": "default"})
+                    time.sleep(0.08)
+                    qm_ev.cancel()
+                    worker = qm_ev._worker  # noqa: SLF001
+                    if worker is not None:
+                        worker.join(timeout=3.0)
+                finally:
+                    shared_lock.release()
+                self.assertNotIn(True, evict_calls)
+
+    def test_late_aux_download_progress_preserves_stage1_stage(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_p = pathlib.Path(tmp)
+            audio = tmp_p / "stage_keep.wav"
+            _write_wav(audio)
+            pretrained_stub, bt_stub, gen_stub = _make_fake_deps()
+            onset_mod = torch.nn.Identity()
+            bt_stub.load_onset_model_auto.return_value = onset_mod
+
+            def _gen_with_stage1_dl(**kw):
+                # Trigger the real Stage-1 forward pre-hook attached to onset_model.
+                kw["onset_model"](torch.zeros(1))
+                # Trigger an aux download progress callback during Stage-1.
+                scope = desktop_jobs.download_cancel._current_scope()  # noqa: SLF001
+                assert scope is not None and scope.on_progress is not None
+                scope.on_progress("MuQ", 500_000, 1_000_000)
+                return _FakeOutputData(kw["song_title"])
+
+            gen_stub.generate_output_data.side_effect = _gen_with_stage1_dl
+            stages_seen: list[tuple[str, str]] = []
+            desktop_jobs.execute_single_generation(
+                audio_path=str(audio),
+                output_dir=tmp_p / "out",
+                settings={"preset": "default"},
+                session_cache=desktop_models.ModelSessionCache(),
+                cancel_event=threading.Event(),
+                on_stage=lambda st, _p, msg, _b: stages_seen.append((st, msg)),
+                register_media=lambda p: f"/api/media/{pathlib.Path(p).name}",
+                pretrained_mod=pretrained_stub,
+                beat_tracking_mod=bt_stub,
+                generator_mod=gen_stub,
+            )
+            dl_events = [(st, msg) for st, msg in stages_seen if "MuQ" in msg]
+            self.assertTrue(
+                dl_events, f"expected MuQ progress event in {stages_seen!r}"
+            )
+            self.assertTrue(
+                all(st == "stage1" for st, _ in dl_events),
+                f"expected stage1 on late aux download, got {dl_events!r}",
+            )
+
+    def test_on_chart_created_error_terminates_sse_and_marks_queue_error(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_p = pathlib.Path(tmp)
+            audio = tmp_p / "persist_err.wav"
+            out_dir = tmp_p / "out"
+            _write_wav(audio)
+            pretrained_stub, bt_stub, gen_stub = _make_fake_deps()
+
+            def _boom_record(_chart: dict) -> None:
+                raise OSError("disk full")
+
+            # JobManager must emit terminal "error" + None sentinel (never hang SSE).
+            jm = desktop_jobs.JobManager(
+                desktop_models.ModelSessionCache(),
+                lambda p: f"/api/media/{pathlib.Path(p).name}",
+                _boom_record,
+                preview_dir=tmp_p / "previews",
+                pretrained_mod=pretrained_stub,
+                beat_tracking_mod=bt_stub,
+                generator_mod=gen_stub,
+            )
+            snap = jm.start_job(
+                audio_path=str(audio), output_dir="", settings={"preset": "default"}
+            )
+            q = jm.subscribe(snap["job_id"])
+            assert q is not None
+            events: list[tuple[str, dict]] = []
+            while True:
+                ev = q.get(timeout=5.0)
+                if ev is None:
+                    break
+                events.append(ev)
+            self.assertEqual(events[-1][0], "error")
+            self.assertIn("disk full", str(events[-1][1].get("error")))
+            self.assertFalse(jm.is_running())
+
+            # QueueManager must mark item "error" (not falsely "done").
+            qm = desktop_jobs.QueueManager(
+                desktop_models.ModelSessionCache(),
+                lambda p: f"/api/media/{pathlib.Path(p).name}",
+                _boom_record,
+                pretrained_mod=pretrained_stub,
+                beat_tracking_mod=bt_stub,
+                generator_mod=gen_stub,
+            )
+            qm.add_paths([str(audio)], output_dir=str(out_dir))
+            qm.start(settings={"preset": "default"})
+            worker = qm._worker  # noqa: SLF001
+            if worker is not None:
+                worker.join(timeout=5.0)
+            q_snap = qm.snapshot()
+            self.assertEqual(q_snap["items"][0]["status"], "error")
+            self.assertIn("disk full", str(q_snap["items"][0]["error"]))
+
+    def test_aux_download_during_beats_preserves_monotonic_25_percent_progress(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_p = pathlib.Path(tmp)
+            audio = tmp_p / "mono.wav"
+            _write_wav(audio)
+            pretrained_stub, bt_stub, gen_stub = _make_fake_deps()
+
+            def _gen_with_beats_dl(**kw):
+                scope = desktop_jobs.download_cancel._current_scope()  # noqa: SLF001
+                assert scope is not None and scope.on_progress is not None
+                scope.on_progress("Beat This!", 500_000, 1_000_000)
+                return _FakeOutputData(kw["song_title"])
+
+            gen_stub.generate_output_data.side_effect = _gen_with_beats_dl
+            prog_events: list[tuple[str, float, str]] = []
+            desktop_jobs.execute_single_generation(
+                audio_path=str(audio),
+                output_dir=tmp_p / "out",
+                settings={"preset": "default"},
+                session_cache=desktop_models.ModelSessionCache(),
+                cancel_event=threading.Event(),
+                on_stage=lambda st, p, msg, _b: prog_events.append((st, p, msg)),
+                register_media=lambda p: f"/api/media/{pathlib.Path(p).name}",
+                pretrained_mod=pretrained_stub,
+                beat_tracking_mod=bt_stub,
+                generator_mod=gen_stub,
+            )
+            bt_events = [p for _, p, msg in prog_events if "Beat This!" in msg]
+            self.assertTrue(bt_events)
+            self.assertGreaterEqual(min(bt_events), 0.25)
+
+    def test_cancel_throttle_and_worker_handover_edge_cases(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_p = pathlib.Path(tmp)
+            audio = tmp_p / "edge.wav"
+            out_dir = tmp_p / "out"
+            _write_wav(audio)
+            pretrained_stub, bt_stub, gen_stub = _make_fake_deps()
+
+            # 1. Pre-cancelled resolve_warm_models raises JobCancelledError.
+            pre_ev = threading.Event()
+            pre_ev.set()
+            with self.assertRaises(desktop_jobs.JobCancelledError):
+                desktop_jobs.resolve_warm_models(
+                    desktop_models.ModelSessionCache(),
+                    {"preset": "default"},
+                    cancel_event=pre_ev,
+                    pretrained_mod=pretrained_stub,
+                    beat_tracking_mod=bt_stub,
+                    generator_mod=gen_stub,
+                )
+
+            # 2. Throttled duplicate download updates skip redundant on_stage emits.
+            def _gen_rapid_progress(**kw):
+                scope = desktop_jobs.download_cancel._current_scope()  # noqa: SLF001
+                assert scope is not None and scope.on_progress is not None
+                scope.on_progress("MuQ", 100, 1000)
+                scope.on_progress("MuQ", 150, 1000)
+                return _FakeOutputData(kw["song_title"])
+
+            gen_stub.generate_output_data.side_effect = _gen_rapid_progress
+            seen_msgs: list[str] = []
+            desktop_jobs.execute_single_generation(
+                audio_path=str(audio),
+                output_dir=out_dir,
+                settings={"preset": "default"},
+                session_cache=desktop_models.ModelSessionCache(),
+                cancel_event=threading.Event(),
+                on_stage=lambda _s, _p, msg, _b: seen_msgs.append(msg),
+                register_media=lambda p: f"/api/media/{pathlib.Path(p).name}",
+                pretrained_mod=pretrained_stub,
+                beat_tracking_mod=bt_stub,
+                generator_mod=gen_stub,
+            )
+            self.assertEqual(sum(1 for m in seen_msgs if "MuQ" in m), 1)
+
+            # 3. DownloadCancelledError & cancelled Exception during model load / generate.
+            bt_stub.load_onset_model_auto.side_effect = (
+                desktop_jobs.download_cancel.DownloadCancelledError("aborted")
+            )
+            with self.assertRaises(desktop_jobs.JobCancelledError):
+                desktop_jobs.execute_single_generation(
+                    audio_path=str(audio),
+                    output_dir=out_dir,
+                    settings={"preset": "default"},
+                    session_cache=desktop_models.ModelSessionCache(),
+                    cancel_event=threading.Event(),
+                    on_stage=lambda *_: None,
+                    register_media=lambda p: f"/api/media/{pathlib.Path(p).name}",
+                    pretrained_mod=pretrained_stub,
+                    beat_tracking_mod=bt_stub,
+                    generator_mod=gen_stub,
+                )
+
+            ev_load_err = threading.Event()
+
+            def _load_err_after_cancel(*_a, **_kw):
+                ev_load_err.set()
+                raise RuntimeError("socket closed")
+
+            bt_stub.load_onset_model_auto.side_effect = _load_err_after_cancel
+            with self.assertRaises(desktop_jobs.JobCancelledError):
+                desktop_jobs.execute_single_generation(
+                    audio_path=str(audio),
+                    output_dir=out_dir,
+                    settings={"preset": "default"},
+                    session_cache=desktop_models.ModelSessionCache(),
+                    cancel_event=ev_load_err,
+                    on_stage=lambda *_: None,
+                    register_media=lambda p: f"/api/media/{pathlib.Path(p).name}",
+                    pretrained_mod=pretrained_stub,
+                    beat_tracking_mod=bt_stub,
+                    generator_mod=gen_stub,
+                )
+
+            bt_stub.load_onset_model_auto.side_effect = RuntimeError("corrupt pt")
+            with self.assertRaises(RuntimeError):
+                desktop_jobs.execute_single_generation(
+                    audio_path=str(audio),
+                    output_dir=out_dir,
+                    settings={"preset": "default"},
+                    session_cache=desktop_models.ModelSessionCache(),
+                    cancel_event=threading.Event(),
+                    on_stage=lambda *_: None,
+                    register_media=lambda p: f"/api/media/{pathlib.Path(p).name}",
+                    pretrained_mod=pretrained_stub,
+                    beat_tracking_mod=bt_stub,
+                    generator_mod=gen_stub,
+                )
+
+            pretrained_stub, bt_stub, gen_stub = _make_fake_deps()
+            gen_stub.generate_output_data.side_effect = (
+                desktop_jobs.download_cancel.DownloadCancelledError("gen aborted")
+            )
+            with self.assertRaises(desktop_jobs.JobCancelledError):
+                desktop_jobs.execute_single_generation(
+                    audio_path=str(audio),
+                    output_dir=out_dir,
+                    settings={"preset": "default"},
+                    session_cache=desktop_models.ModelSessionCache(),
+                    cancel_event=threading.Event(),
+                    on_stage=lambda *_: None,
+                    register_media=lambda p: f"/api/media/{pathlib.Path(p).name}",
+                    pretrained_mod=pretrained_stub,
+                    beat_tracking_mod=bt_stub,
+                    generator_mod=gen_stub,
+                )
+
+            # 4. JobManager cancel during on_chart_created (plain return & raise).
+            for should_raise in (False, True):
+                pretrained_stub, bt_stub, gen_stub = _make_fake_deps()
+                holder: dict[str, str] = {}
+                jm_holder: list[desktop_jobs.JobManager] = []
+
+                def _cancel_in_record(
+                    _chart: dict,
+                    *,
+                    _raise: bool = should_raise,
+                    _h: dict[str, str] = holder,
+                    _jm: list[desktop_jobs.JobManager] = jm_holder,
+                ) -> None:
+                    _jm[0].cancel_job(_h["id"])
+                    if _raise:
+                        raise RuntimeError("cancelled persist")
+
+                jm_c = desktop_jobs.JobManager(
+                    desktop_models.ModelSessionCache(),
+                    lambda p: f"/api/media/{pathlib.Path(p).name}",
+                    _cancel_in_record,
+                    preview_dir=tmp_p / "previews",
+                    pretrained_mod=pretrained_stub,
+                    beat_tracking_mod=bt_stub,
+                    generator_mod=gen_stub,
+                )
+                jm_holder.append(jm_c)
+                snap_c = jm_c.start_job(
+                    audio_path=str(audio),
+                    output_dir="",
+                    settings={"preset": "default"},
+                )
+                holder["id"] = snap_c["job_id"]
+                q_c = jm_c.subscribe(snap_c["job_id"])
+                assert q_c is not None
+                evs_c: list[tuple[str, dict]] = []
+                while True:
+                    ev = q_c.get(timeout=5.0)
+                    if ev is None:
+                        break
+                    evs_c.append(ev)
+                self.assertEqual(evs_c[-1][0], "cancelled")
+
+            # 5. QueueManager: non-owner _on_stage, cancel after exec, cancel in
+            #    on_chart_created, DownloadCancelledError on owned item, and replaced-worker exit.
+            pretrained_stub, bt_stub, gen_stub = _make_fake_deps()
+            qm_ref: list[desktop_jobs.QueueManager] = []
+
+            class _CancellingOutputData(_FakeOutputData):
+                @property
+                def beat_grid(self) -> types.SimpleNamespace:  # type: ignore[override]
+                    qm_ref[0].cancel()
+                    return types.SimpleNamespace(bpm=120.0)
+
+                @beat_grid.setter
+                def beat_grid(self, _value: object) -> None:
+                    return
+
+            gen_stub.generate_output_data.side_effect = lambda **kw: (
+                _CancellingOutputData(kw["song_title"])
+            )
+            qm1 = desktop_jobs.QueueManager(
+                desktop_models.ModelSessionCache(),
+                lambda p: f"/api/media/{pathlib.Path(p).name}",
+                lambda _c: None,
+                pretrained_mod=pretrained_stub,
+                beat_tracking_mod=bt_stub,
+                generator_mod=gen_stub,
+            )
+            qm_ref.append(qm1)
+            qm1.add_paths([str(audio)], output_dir=str(out_dir))
+            qm1.start(settings={"preset": "default"})
+            worker = qm1._worker  # noqa: SLF001
+            if worker is not None:
+                worker.join(timeout=5.0)
+            self.assertEqual(qm1.snapshot()["items"][0]["status"], "cancelled")
+
+            # Cancel inside on_chart_created hits post-record check AND cancelled Exception skip.
+            for raise_in_rec in (False, True):
+                pretrained_stub, bt_stub, gen_stub = _make_fake_deps()
+                qm2_ref: list[desktop_jobs.QueueManager] = []
+
+                def _record_cancel(
+                    _c: dict,
+                    *,
+                    _ref: list[desktop_jobs.QueueManager] = qm2_ref,
+                    _boom: bool = raise_in_rec,
+                ) -> None:
+                    _ref[0].cancel()
+                    if _boom:
+                        raise RuntimeError("cancelled persist")
+
+                qm2 = desktop_jobs.QueueManager(
+                    desktop_models.ModelSessionCache(),
+                    lambda p: f"/api/media/{pathlib.Path(p).name}",
+                    _record_cancel,
+                    pretrained_mod=pretrained_stub,
+                    beat_tracking_mod=bt_stub,
+                    generator_mod=gen_stub,
+                )
+                qm2_ref.append(qm2)
+                qm2.add_paths([str(audio)], output_dir=str(out_dir))
+                qm2.start(settings={"preset": "default"})
+                worker = qm2._worker  # noqa: SLF001
+                if worker is not None:
+                    worker.join(timeout=5.0)
+                self.assertEqual(qm2.snapshot()["items"][0]["status"], "cancelled")
+
+            # DownloadCancelledError while item is still owned flips item to cancelled.
+            pretrained_stub, bt_stub, gen_stub = _make_fake_deps()
+            gen_stub.generate_output_data.side_effect = (
+                desktop_jobs.download_cancel.DownloadCancelledError("net cancel")
+            )
+            qm3 = desktop_jobs.QueueManager(
+                desktop_models.ModelSessionCache(),
+                lambda p: f"/api/media/{pathlib.Path(p).name}",
+                lambda _c: None,
+                pretrained_mod=pretrained_stub,
+                beat_tracking_mod=bt_stub,
+                generator_mod=gen_stub,
+            )
+            qm3.add_paths([str(audio)], output_dir=str(out_dir))
+            qm3.start(settings={"preset": "default"})
+            worker = qm3._worker  # noqa: SLF001
+            if worker is not None:
+                worker.join(timeout=5.0)
+            self.assertEqual(qm3.snapshot()["items"][0]["status"], "cancelled")
+
+            # Replaced worker exit: W1 pauses in on_chart_created (after releasing _exec_lock),
+            # W2 completes and clears _worker, then W1 unwinds and skips final aux eviction.
+            pretrained_stub, bt_stub, gen_stub = _make_fake_deps()
+            w1_in_rec = threading.Event()
+            w1_rel_rec = threading.Event()
+            rec_calls = {"n": 0}
+
+            def _rec_handover(_chart: dict) -> None:
+                rec_calls["n"] += 1
+                if rec_calls["n"] == 1:
+                    w1_in_rec.set()
+                    w1_rel_rec.wait(timeout=5.0)
+
+            qm4 = desktop_jobs.QueueManager(
+                desktop_models.ModelSessionCache(),
+                lambda p: f"/api/media/{pathlib.Path(p).name}",
+                _rec_handover,
+                pretrained_mod=pretrained_stub,
+                beat_tracking_mod=bt_stub,
+                generator_mod=gen_stub,
+            )
+            audio2 = tmp_p / "edge2.wav"
+            _write_wav(audio2)
+            qm4.add_paths([str(audio), str(audio2)], output_dir=str(out_dir))
+            qm4.start(settings={"preset": "default"})
+            w1_thread = qm4._worker  # noqa: SLF001
+            self.assertTrue(w1_in_rec.wait(timeout=5.0))
+            qm4.cancel()
+            qm4.start(settings={"preset": "default"})
+            w2_thread = qm4._worker  # noqa: SLF001
+            if w2_thread is not None:
+                w2_thread.join(timeout=5.0)
+            w1_rel_rec.set()
+            if w1_thread is not None:
+                w1_thread.join(timeout=5.0)
+            self.assertEqual(qm4.snapshot()["items"][1]["status"], "done")
+
+            # Cancelled before "Waiting..." message update when lock is held.
+            pretrained_stub, bt_stub, gen_stub = _make_fake_deps()
+            shared_lock = threading.Lock()
+            qm5 = desktop_jobs.QueueManager(
+                desktop_models.ModelSessionCache(),
+                lambda p: f"/api/media/{pathlib.Path(p).name}",
+                lambda _c: None,
+                pretrained_mod=pretrained_stub,
+                beat_tracking_mod=bt_stub,
+                generator_mod=gen_stub,
+                exec_lock=shared_lock,
+            )
+            shared_lock.acquire()
+            try:
+                orig_acquire = shared_lock.acquire
+
+                class _CancelOnAcquireLock:
+                    def acquire(
+                        self, blocking: bool = True, timeout: float = -1.0
+                    ) -> bool:
+                        if not blocking:
+                            qm5.cancel()
+                            return False
+                        return orig_acquire(blocking=False)
+
+                    def release(self) -> None:
+                        shared_lock.release()
+
+                qm5._exec_lock = _CancelOnAcquireLock()  # type: ignore[assignment]  # noqa: SLF001
+                qm5.add_paths([str(audio)], output_dir=str(out_dir))
+                qm5.start(settings={"preset": "default"})
+                worker = qm5._worker  # noqa: SLF001
+                if worker is not None:
+                    worker.join(timeout=5.0)
+            finally:
+                shared_lock.release()
+            self.assertEqual(qm5.snapshot()["items"][0]["status"], "cancelled")
 
 
 if __name__ == "__main__":

@@ -469,6 +469,110 @@ class DesktopApiIntegrationTest(unittest.TestCase):
             )[0],
             200,
         )
+        # /api/models/remove rejects bad target (400), conflicts when exec_lock is held (409),
+        # and removes weights cleanly when idle (200).
+        self.assertEqual(
+            _request(
+                self.port,
+                "POST",
+                "/api/models/remove",
+                headers=self.tok_hdr,
+                body={"preset": "bad"},
+            )[0],
+            400,
+        )
+        self.assertTrue(self.server.state.try_acquire_exec_lock())
+        try:
+            self.assertEqual(
+                _request(
+                    self.port,
+                    "POST",
+                    "/api/models/remove",
+                    headers=self.tok_hdr,
+                    body={"preset": "all"},
+                )[0],
+                409,
+            )
+            self.assertEqual(
+                _request(
+                    self.port,
+                    "POST",
+                    "/api/models/import",
+                    headers=self.tok_hdr,
+                    body={"folder_path": str(self.root)},
+                )[0],
+                409,
+            )
+            self.assertEqual(
+                _request(
+                    self.port,
+                    "POST",
+                    "/api/models/download",
+                    headers=self.tok_hdr,
+                    body={"preset": "fast"},
+                )[0],
+                409,
+            )
+        finally:
+            self.server.state.release_exec_lock()
+
+        # Mutual exclusion between model ops (remove/download/import) and jobs/queue.
+        rem_tok = self.server.state.try_acquire_model_op("remove")
+        self.assertIsNotNone(rem_tok)
+        assert rem_tok is not None
+        try:
+            self.assertEqual(
+                _request(
+                    self.port,
+                    "POST",
+                    "/api/models/download",
+                    headers=self.tok_hdr,
+                    body={"preset": "fast"},
+                )[0],
+                409,
+            )
+            self.assertEqual(
+                _request(
+                    self.port,
+                    "POST",
+                    "/api/models/import",
+                    headers=self.tok_hdr,
+                    body={"folder_path": str(self.root)},
+                )[0],
+                409,
+            )
+            self.assertEqual(
+                _request(
+                    self.port,
+                    "POST",
+                    "/api/models/remove",
+                    headers=self.tok_hdr,
+                    body={"preset": "all"},
+                )[0],
+                409,
+            )
+            self.assertEqual(
+                _request(
+                    self.port,
+                    "POST",
+                    "/api/jobs",
+                    headers=self.tok_hdr,
+                    body={"audio_path": str(audio), "output_dir": str(out_dir)},
+                )[0],
+                409,
+            )
+            self.assertEqual(
+                _request(
+                    self.port,
+                    "POST",
+                    "/api/queue/start",
+                    headers=self.tok_hdr,
+                    body={"output_dir": str(out_dir)},
+                )[0],
+                409,
+            )
+        finally:
+            self.server.state.release_model_op(rem_tok)
         import_dir = self.root / "import_models"
         import_dir.mkdir()
         (import_dir / "custom.pt").write_bytes(b"pt")
@@ -484,6 +588,19 @@ class DesktopApiIntegrationTest(unittest.TestCase):
         self.assertEqual(imp_payload["imported_files"], 1)
         self.assertIn("models/imported/custom.pt", imp_payload["imported_paths"])
 
+        st_rem, _, raw_rem = _request(
+            self.port,
+            "POST",
+            "/api/models/remove",
+            headers=self.tok_hdr,
+            body={"preset": "all"},
+        )
+        self.assertEqual(st_rem, 200)
+        rem_payload = json.loads(raw_rem)
+        self.assertTrue(rem_payload["ok"])
+        self.assertGreaterEqual(rem_payload["removed_files"], 1)
+        self.assertEqual(rem_payload["models"]["disk"]["models_bytes"], 0)
+
         # Non-audio files rejected by /api/track/inspect.
         non_audio = self.root / "secret.txt"
         non_audio.write_text("nope", encoding="utf-8")
@@ -495,6 +612,79 @@ class DesktopApiIntegrationTest(unittest.TestCase):
             body={"audio_path": str(non_audio)},
         )
         self.assertEqual(st_bad_audio, 400)
+
+        # /api/media/preview serves selected cover images and rejects invalid paths/types.
+        cover_img = self.root / "cover_art.png"
+        cover_bytes = b"\x89PNG\r\n\x1a\nfake-png-payload"
+        cover_img.write_bytes(cover_bytes)
+        st_prev, _, raw_prev = _request(
+            self.port,
+            "POST",
+            "/api/media/preview",
+            headers=self.tok_hdr,
+            body={"path": str(cover_img)},
+        )
+        self.assertEqual(st_prev, 200)
+        prev_payload = json.loads(raw_prev)
+        self.assertTrue(prev_payload["ok"])
+        self.assertEqual(prev_payload["filename"], "cover_art.png")
+        st_img, _, raw_img = _request(
+            self.port, "GET", prev_payload["url"], headers=self.tok_hdr
+        )
+        self.assertEqual(st_img, 200)
+        self.assertEqual(raw_img, cover_bytes)
+
+        self.assertEqual(
+            _request(
+                self.port,
+                "POST",
+                "/api/media/preview",
+                headers=self.tok_hdr,
+                body={"path": ""},
+            )[0],
+            400,
+        )
+        self.assertEqual(
+            _request(
+                self.port,
+                "POST",
+                "/api/media/preview",
+                headers=self.tok_hdr,
+                body={"path": str(non_audio)},
+            )[0],
+            400,
+        )
+        self.assertEqual(
+            _request(
+                self.port,
+                "POST",
+                "/api/media/preview",
+                headers=self.tok_hdr,
+                body={"path": str(self.root / "missing.png")},
+            )[0],
+            404,
+        )
+        svg_img = self.root / "bad.svg"
+        svg_img.write_text("<svg></svg>", encoding="utf-8")
+        self.assertEqual(
+            _request(
+                self.port,
+                "POST",
+                "/api/media/preview",
+                headers=self.tok_hdr,
+                body={"path": str(svg_img)},
+            )[0],
+            400,
+        )
+        st_outside, _, raw_outside = _request(
+            self.port,
+            "POST",
+            "/api/media/preview",
+            headers=self.tok_hdr,
+            body={"path": "/etc/passwd"},
+        )
+        self.assertEqual(st_outside, 400)
+        self.assertIn("outside", raw_outside.decode("utf-8").lower())
 
         # UNC paths rejected by reveal_in_file_manager.
         self.assertFalse(desktop_api.reveal_in_file_manager(r"\\evil-host\share\x"))
@@ -512,6 +702,163 @@ class DesktopApiIntegrationTest(unittest.TestCase):
             )
             self.assertEqual(st_rev, 200)
             self.assertTrue(json.loads(raw_rev)["ok"])
+
+        # Updates check + allowlisted open-url endpoints.
+        with mock.patch.object(
+            desktop_api.desktop_updates,
+            "check_for_app_update",
+            return_value={
+                "checked": True,
+                "current_version": "2.1.1",
+                "latest_version": "2.1.2",
+                "update_available": True,
+                "release_url": "https://stepcov.net/download",
+                "download_url": "https://stepcov.net/download",
+                "channel": "direct",
+                "release_notes": "Bug fixes",
+                "checked_at": 100.0,
+                "cached": False,
+            },
+            autospec=True,
+        ):
+            st_upd, _, raw_upd = _request(
+                self.port, "GET", "/api/updates?force=1", headers=self.tok_hdr
+            )
+            self.assertEqual(st_upd, 200)
+            self.assertTrue(json.loads(raw_upd)["update_available"])
+
+        with mock.patch.object(
+            desktop_api.desktop_updates.webbrowser,
+            "open",
+            return_value=True,
+            autospec=True,
+        ):
+            st_open_ok, _, raw_open_ok = _request(
+                self.port,
+                "POST",
+                "/api/system/open-url",
+                headers=self.tok_hdr,
+                body={"url": "https://stepcov.net/download"},
+            )
+            self.assertEqual(st_open_ok, 200)
+            self.assertTrue(json.loads(raw_open_ok)["ok"])
+        self.assertEqual(
+            _request(
+                self.port,
+                "POST",
+                "/api/system/open-url",
+                headers=self.tok_hdr,
+                body={"url": "https://evil.example/phish"},
+            )[0],
+            400,
+        )
+        self.assertEqual(
+            _request(
+                self.port,
+                "POST",
+                "/api/system/open-url",
+                headers=self.tok_hdr,
+                body={"url": ""},
+            )[0],
+            400,
+        )
+
+        # Failed downloads.start releases both exec_lock and model_op reservation.
+        with mock.patch.object(
+            self.state.downloads,
+            "start",
+            side_effect=RuntimeError("thread start failed"),
+            autospec=True,
+        ):
+            self.assertEqual(
+                _request(
+                    self.port,
+                    "POST",
+                    "/api/models/download",
+                    headers=self.tok_hdr,
+                    body={"preset": "fast"},
+                )[0],
+                503,
+            )
+        self.assertFalse(self.state.is_model_op_active())
+        self.assertTrue(self.state.try_acquire_exec_lock())
+        self.state.release_exec_lock()
+
+        # Startup superseded-checkpoint pruning on portable roots (normal, busy, error).
+        with tempfile.TemporaryDirectory() as ptmp:
+            proot = pathlib.Path(ptmp) / "portable"
+            (proot / "app").mkdir(parents=True)
+            (proot / "app" / "bundle_manifest.json").write_text(
+                '{"version":"2.1.2"}', encoding="utf-8"
+            )
+            pstate = desktop_state.DesktopState(
+                app_root=proot, cache_dir=pathlib.Path(ptmp) / "cache"
+            )
+            prune_calls: list[pathlib.Path] = []
+            with mock.patch.object(
+                desktop_api.desktop_updates,
+                "prune_superseded_release_checkpoints",
+                side_effect=lambda r, **_kw: (
+                    prune_calls.append(pathlib.Path(r)) or (0, 0)
+                ),
+                autospec=True,
+            ):
+                psrv = desktop_api.DesktopApiServer(pstate, ui_dist_dir=proot / "ui")
+                psrv.start()
+                psrv.stop()
+            self.assertEqual(prune_calls, [proot.resolve()])
+
+            # Busy model_op causes startup prune to skip cleanly.
+            tok = pstate.try_acquire_model_op("busy")
+            assert tok is not None
+            try:
+                with mock.patch.object(
+                    desktop_api.desktop_updates,
+                    "prune_superseded_release_checkpoints",
+                    side_effect=lambda *_a, **_kw: prune_calls.append(proot) or (0, 0),
+                    autospec=True,
+                ):
+                    psrv2 = desktop_api.DesktopApiServer(
+                        pstate, ui_dist_dir=proot / "ui"
+                    )
+                    psrv2.start()
+                    psrv2.stop()
+            finally:
+                pstate.release_model_op(tok)
+            self.assertEqual(len(prune_calls), 1)
+
+            # Busy exec_lock causes startup prune to release model_op and skip.
+            self.assertTrue(pstate.try_acquire_exec_lock())
+            try:
+                with mock.patch.object(
+                    desktop_api.desktop_updates,
+                    "prune_superseded_release_checkpoints",
+                    side_effect=lambda *_a, **_kw: prune_calls.append(proot) or (0, 0),
+                    autospec=True,
+                ):
+                    psrv3 = desktop_api.DesktopApiServer(
+                        pstate, ui_dist_dir=proot / "ui"
+                    )
+                    psrv3.start()
+                    psrv3.stop()
+            finally:
+                pstate.release_exec_lock()
+            self.assertEqual(len(prune_calls), 1)
+            self.assertFalse(pstate.is_model_op_active())
+
+            # Prune exceptions are swallowed and locks are released cleanly.
+            with mock.patch.object(
+                desktop_api.desktop_updates,
+                "prune_superseded_release_checkpoints",
+                side_effect=OSError("disk error"),
+                autospec=True,
+            ):
+                psrv4 = desktop_api.DesktopApiServer(pstate, ui_dist_dir=proot / "ui")
+                psrv4.start()
+                psrv4.stop()
+            self.assertFalse(pstate.is_model_op_active())
+            self.assertTrue(pstate.try_acquire_exec_lock())
+            pstate.release_exec_lock()
 
         # Dev reload stamp endpoint returns non-empty stamp.
         st_stamp, _, raw_stamp = _request(

@@ -242,7 +242,10 @@ class TorchBackendManagerTest(unittest.TestCase):
             uv_bin.parent.mkdir()
             uv_bin.write_bytes(b"uv")
 
-            # POSIX background switch succeeds, updates stamp, and emits SSE done.
+            # POSIX background switch succeeds, updates stamp, prunes uv_cache, and emits SSE done.
+            uv_cache_dir = root / "cache" / "uv_cache"
+            uv_cache_dir.mkdir(parents=True)
+            (uv_cache_dir / "torch.whl").write_bytes(b"wheel-bytes")
             started = threading.Event()
             release = threading.Event()
 
@@ -298,6 +301,7 @@ class TorchBackendManagerTest(unittest.TestCase):
                     .strip(),
                     "2.1.0_py3.13_a_b_auto",
                 )
+                self.assertFalse(uv_cache_dir.exists())
 
             # POSIX error emits error status.
             with (

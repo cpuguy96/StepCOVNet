@@ -95,6 +95,7 @@ class UnixTemplatesAndIcnsTest(unittest.TestCase):
                 'EXPECTED_STAMP="2.1.0_py3.13_aaa_bbb_${TORCH_BACKEND}"', script
             )
             self.assertIn("export HF_HUB_DISABLE_SYMLINKS_WARNING=1", script)
+            self.assertIn('rm -rf "$DATA_DIR/cache/uv_cache"', script)
             self.assertIn("--gpu)", script)
             self.assertIn(".venv/.stepcovnet-stamp", script)
             self.assertIn("EXPLICIT_BACKEND=0", script)
@@ -143,7 +144,10 @@ class UnixTemplatesAndIcnsTest(unittest.TestCase):
             )
             fake_uv.chmod(0o755)
 
-            # Headless run (no DISPLAY/WAYLAND_DISPLAY).
+            # Headless run (no DISPLAY/WAYLAND_DISPLAY) prunes cache/uv_cache after setup.
+            stale_uv = data_dir / "cache" / "uv_cache"
+            stale_uv.mkdir(parents=True)
+            (stale_uv / "wheel.whl").write_bytes(b"whl")
             env_headless = {
                 "PATH": "/usr/bin:/bin",
                 "HOME": str(tmp_p),
@@ -161,6 +165,7 @@ class UnixTemplatesAndIcnsTest(unittest.TestCase):
             self.assertIn("LAUNCHED:", res_ok.stdout)
             stamp_file = data_dir / ".venv" / ".stepcovnet-stamp"
             self.assertTrue(stamp_file.is_file())
+            self.assertFalse(stale_uv.exists())
 
             # Opt-in GPU / custom backend stamp (e.g. cu124) must be preserved on plain launch.
             stamp_file.write_text("2.1.0_py3.13_aaa_bbb_cu124\n", encoding="utf-8")

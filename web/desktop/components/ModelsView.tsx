@@ -2,6 +2,7 @@ import { useState } from "react";
 import { formatBytes } from "../api";
 import type {
   AccelerationEvent,
+  AppUpdateInfo,
   DesktopSettings,
   ModelDownloadEvent,
   ModelsOverview,
@@ -18,19 +19,32 @@ export function formatLoadedPresetLabel(raw: string | null | undefined): string 
   return base || "Custom";
 }
 
+const PRESET_SUMMARIES: Record<string, string> = {
+  fast: "Lighter preset for fast generation and smaller downloads.",
+  champion:
+    "Multi-model ensemble for highest chart polish (larger download, slower).",
+};
+
 export interface ModelsViewProps {
   models: ModelsOverview | null;
   settings: DesktopSettings;
   download: ModelDownloadEvent | null;
   acceleration: AccelerationEvent | null;
   busy: boolean;
+  updateInfo?: AppUpdateInfo | null;
+  checkingUpdate?: boolean;
+  onCheckUpdate?: () => void;
+  onOpenUpdate?: (info: AppUpdateInfo) => void;
   onUnload: () => void;
   onToggleForceCpu: (next: boolean) => void;
   onEnableGpu: () => void;
   onImportFolder: () => void;
   onDownloadPreset: (preset: QualityPreset) => void;
+  onRemovePreset: (preset: "fast" | "champion" | "all") => void;
   onPickCustomOnset: () => void;
+  onClearCustomOnset: () => void;
   onPickCustomArrow: () => void;
+  onClearCustomArrow: () => void;
   onClearCache: () => void;
 }
 
@@ -40,16 +54,25 @@ export function ModelsView({
   download,
   acceleration,
   busy,
+  updateInfo = null,
+  checkingUpdate = false,
+  onCheckUpdate,
+  onOpenUpdate,
   onUnload,
   onToggleForceCpu,
   onEnableGpu,
   onImportFolder,
   onDownloadPreset,
+  onRemovePreset,
   onPickCustomOnset,
+  onClearCustomOnset,
   onPickCustomArrow,
+  onClearCustomArrow,
   onClearCache,
 }: ModelsViewProps) {
   const [confirmClear, setConfirmClear] = useState(false);
+  const [confirmRemoveAll, setConfirmRemoveAll] = useState(false);
+  const [confirmRemovePreset, setConfirmRemovePreset] = useState<string | null>(null);
   const [confirmGpu, setConfirmGpu] = useState(false);
 
   const hw = models?.hardware;
@@ -61,6 +84,7 @@ export function ModelsView({
   const accelRunning =
     acceleration !== null &&
     (acceleration.status === "running" || acceleration.status === "relaunching");
+  const anyDownloading = download !== null && download.status === "running";
   const detectedGpuShort = hw?.nvidia_gpu_name
     ? hw.nvidia_gpu_name.replace(/^NVIDIA\s+/i, "")
     : null;
@@ -227,6 +251,12 @@ export function ModelsView({
                     </span>
                   </div>
 
+                  {PRESET_SUMMARIES[preset.key] && (
+                    <p className="text-xs leading-relaxed text-[#94A3B8]">
+                      {PRESET_SUMMARIES[preset.key]}
+                    </p>
+                  )}
+
                   {preset.ready && (
                     <div className="text-xs sc-mono text-[#64748B]">
                       SHA-256: {preset.sha_verified ? "Verified" : "Unchecked"}
@@ -255,22 +285,105 @@ export function ModelsView({
                   <div className="mt-auto pt-1">
                     {(() => {
                       const canDownload = !preset.ready && preset.mirror_available;
+                      const removablePreset =
+                        preset.key === "fast" || preset.key === "champion"
+                          ? preset.key
+                          : null;
+                      const hasRemovableFiles =
+                        removablePreset !== null &&
+                        (preset.removable_bytes !== undefined
+                          ? preset.removable_bytes > 0
+                          : preset.ready);
+                      const isConfirmingRemove =
+                        removablePreset !== null &&
+                        confirmRemovePreset === removablePreset;
+
+                      if (isConfirmingRemove && removablePreset) {
+                        return (
+                          <div className="flex items-center justify-end gap-2">
+                            <button
+                              type="button"
+                              onClick={() => setConfirmRemovePreset(null)}
+                              className="px-3 py-2 rounded-lg text-xs text-[#94A3B8] hover:text-white cursor-pointer"
+                            >
+                              Cancel
+                            </button>
+                            <button
+                              type="button"
+                              disabled={busy || anyDownloading}
+                              onClick={() => {
+                                setConfirmRemovePreset(null);
+                                onRemovePreset(removablePreset);
+                              }}
+                              className="px-3 py-2 rounded-lg border border-[#FF3B5C]/55 bg-[#FF3B5C]/15 text-xs font-semibold text-[#FF5C77] cursor-pointer disabled:opacity-40"
+                            >
+                              Confirm Remove
+                            </button>
+                          </div>
+                        );
+                      }
+
+                      if (preset.ready) {
+                        if (preset.shared_only) {
+                          return (
+                            <button
+                              type="button"
+                              disabled
+                              title="These files are also used by Studio Best. Remove Studio Best first or use Remove Models below."
+                              className="w-full py-2 rounded-lg border border-white/[0.08] bg-[#131927]/50 text-xs font-medium text-[#94A3B8] opacity-60 cursor-not-allowed"
+                            >
+                              Shared with Best
+                            </button>
+                          );
+                        }
+                        return (
+                          <button
+                            type="button"
+                            disabled={busy || anyDownloading || !hasRemovableFiles}
+                            title="Remove this preset's downloaded checkpoints to free disk space"
+                            onClick={() => {
+                              setConfirmRemoveAll(false);
+                              setConfirmClear(false);
+                              setConfirmRemovePreset(removablePreset);
+                            }}
+                            className="w-full py-2 rounded-lg border border-white/[0.12] bg-[#131927] hover:border-[#FF3B5C]/55 hover:text-[#FF5C77] text-xs font-medium text-[#E2E8F0] cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed transition"
+                          >
+                            Remove
+                          </button>
+                        );
+                      }
+
                       const label = isDownloading
                         ? "Downloading…"
-                        : preset.ready
-                          ? "Verified"
-                          : canDownload
-                            ? "Download"
-                            : "Use Import";
+                        : canDownload
+                          ? "Download"
+                          : "Use Import";
                       return (
-                        <button
-                          type="button"
-                          disabled={busy || isDownloading || !canDownload}
-                          onClick={() => onDownloadPreset(preset.key)}
-                          className="w-full py-2 rounded-lg border border-white/[0.12] bg-[#131927] hover:border-[#38BDF8]/60 text-xs font-medium text-[#F8FAFC] cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed transition"
-                        >
-                          {label}
-                        </button>
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            disabled={busy || isDownloading || !canDownload}
+                            onClick={() => onDownloadPreset(preset.key)}
+                            className="flex-1 py-2 rounded-lg border border-white/[0.12] bg-[#131927] hover:border-[#38BDF8]/60 text-xs font-medium text-[#F8FAFC] cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed transition"
+                          >
+                            {label}
+                          </button>
+                          {hasRemovableFiles && !anyDownloading && (
+                            <button
+                              type="button"
+                              disabled={busy}
+                              title="Remove partial files on disk for this preset"
+                              onClick={() => {
+                                setConfirmRemoveAll(false);
+                                setConfirmClear(false);
+                                setConfirmRemovePreset(removablePreset);
+                              }}
+                              className="px-3 py-2 rounded-lg border border-white/[0.12] bg-[#131927] hover:border-[#FF3B5C]/55 hover:text-[#FF5C77] text-xs font-medium text-[#CBD5E1] cursor-pointer disabled:opacity-40 transition shrink-0"
+                            >
+                              Remove
+                            </button>
+                          )}
+                        </div>
                       );
                     })()}
                   </div>
@@ -286,7 +399,7 @@ export function ModelsView({
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
             <div className="space-y-1 min-w-0">
               <div className="text-xs text-[#94A3B8]">Onset (.pt)</div>
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-1.5">
                 <div className="flex-1 min-w-0 h-8 px-2.5 rounded-lg bg-[#06080C] border border-white/[0.1] text-xs sc-mono text-[#CBD5E1] flex items-center truncate">
                   <span className="truncate">{settings.onset_model_path || "None"}</span>
                 </div>
@@ -297,11 +410,22 @@ export function ModelsView({
                 >
                   Browse
                 </button>
+                {settings.onset_model_path && (
+                  <button
+                    type="button"
+                    aria-label="Clear custom onset model"
+                    title="Clear custom onset model"
+                    onClick={onClearCustomOnset}
+                    className="w-8 h-8 rounded-lg border border-white/[0.1] bg-[#06080C] hover:border-[#FF3B5C]/55 hover:text-[#FF5C77] text-xs text-[#94A3B8] shrink-0 cursor-pointer inline-flex items-center justify-center transition"
+                  >
+                    ×
+                  </button>
+                )}
               </div>
             </div>
             <div className="space-y-1 min-w-0">
               <div className="text-xs text-[#94A3B8]">Arrow (.pt)</div>
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-1.5">
                 <div className="flex-1 min-w-0 h-8 px-2.5 rounded-lg bg-[#06080C] border border-white/[0.1] text-xs sc-mono text-[#CBD5E1] flex items-center truncate">
                   <span className="truncate">{settings.arrow_model_path || "None"}</span>
                 </div>
@@ -312,6 +436,17 @@ export function ModelsView({
                 >
                   Browse
                 </button>
+                {settings.arrow_model_path && (
+                  <button
+                    type="button"
+                    aria-label="Clear custom arrow model"
+                    title="Clear custom arrow model"
+                    onClick={onClearCustomArrow}
+                    className="w-8 h-8 rounded-lg border border-white/[0.1] bg-[#06080C] hover:border-[#FF3B5C]/55 hover:text-[#FF5C77] text-xs text-[#94A3B8] shrink-0 cursor-pointer inline-flex items-center justify-center transition"
+                  >
+                    ×
+                  </button>
+                )}
               </div>
             </div>
           </div>
@@ -320,13 +455,13 @@ export function ModelsView({
         {/* Storage Footprint */}
         <section className="rounded-2xl border border-white/[0.08] bg-[#0C1019] p-4 flex flex-wrap items-center justify-between gap-4">
           <div className="flex flex-wrap items-center gap-6 text-xs sc-mono tabular-nums">
-            <div title="Installed StepCOVNet generation model weights on disk">
+            <div title="Installed StepCOVNet checkpoints and audio analysis models on disk (preserved when clearing cache)">
               <span className="text-[#94A3B8] mr-2">Weights</span>
               <span className="text-[#F8FAFC] font-semibold">
                 {formatBytes(disk?.models_bytes ?? 0)}
               </span>
             </div>
-            <div title="Temporary audio feature & cover caches (safe to clear)">
+            <div title="Temporary song feature caches, previews, covers, and installer wheel cache (safe to clear; preserves models)">
               <span className="text-[#94A3B8] mr-2">Cache</span>
               <span className="text-[#F8FAFC] font-semibold">
                 {formatBytes(disk?.cache_bytes ?? 0)}
@@ -334,37 +469,120 @@ export function ModelsView({
             </div>
           </div>
 
-          {confirmClear ? (
-            <div className="flex items-center gap-2 shrink-0">
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {confirmRemoveAll ? (
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setConfirmRemoveAll(false)}
+                  className="px-3 py-1.5 rounded-lg text-xs text-[#94A3B8] hover:text-white cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={busy || anyDownloading}
+                  onClick={() => {
+                    setConfirmRemoveAll(false);
+                    onRemovePreset("all");
+                  }}
+                  className="px-3 py-1.5 rounded-lg border border-[#FF3B5C]/55 bg-[#FF3B5C]/15 text-xs font-semibold text-[#FF5C77] cursor-pointer disabled:opacity-40"
+                >
+                  Confirm Remove All
+                </button>
+              </div>
+            ) : (
               <button
                 type="button"
-                onClick={() => setConfirmClear(false)}
-                className="px-3 py-1.5 rounded-lg text-xs text-[#94A3B8] hover:text-white cursor-pointer"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
+                disabled={busy || anyDownloading || (disk?.models_bytes ?? 0) <= 0}
+                title="Remove all downloaded checkpoints and audio analysis models to free disk space"
                 onClick={() => {
                   setConfirmClear(false);
-                  onClearCache();
+                  setConfirmRemovePreset(null);
+                  setConfirmRemoveAll(true);
                 }}
-                className="px-3 py-1.5 rounded-lg border border-[#FF3B5C]/55 bg-[#FF3B5C]/15 text-xs font-semibold text-[#FF5C77] cursor-pointer"
+                className="px-3 py-1.5 rounded-lg border border-white/[0.12] bg-[#131927] hover:border-[#FF3B5C]/55 hover:text-[#FF5C77] text-xs font-medium text-[#E2E8F0] cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
               >
-                Confirm Clear
+                Remove Models
               </button>
-            </div>
-          ) : (
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() => setConfirmClear(true)}
-              className="px-3 py-1.5 rounded-lg border border-white/[0.12] bg-[#131927] hover:border-[#FF3B5C]/55 hover:text-[#FF5C77] text-xs font-medium text-[#E2E8F0] cursor-pointer disabled:opacity-40"
-            >
-              Clear Cache
-            </button>
-          )}
+            )}
+
+            {confirmClear ? (
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setConfirmClear(false)}
+                  className="px-3 py-1.5 rounded-lg text-xs text-[#94A3B8] hover:text-white cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => {
+                    setConfirmClear(false);
+                    onClearCache();
+                  }}
+                  className="px-3 py-1.5 rounded-lg border border-[#FF3B5C]/55 bg-[#FF3B5C]/15 text-xs font-semibold text-[#FF5C77] cursor-pointer disabled:opacity-40"
+                >
+                  Confirm Clear
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => {
+                  setConfirmRemoveAll(false);
+                  setConfirmRemovePreset(null);
+                  setConfirmClear(true);
+                }}
+                className="px-3 py-1.5 rounded-lg border border-white/[0.12] bg-[#131927] hover:border-[#FF3B5C]/55 hover:text-[#FF5C77] text-xs font-medium text-[#E2E8F0] cursor-pointer disabled:opacity-40"
+              >
+                Clear Cache
+              </button>
+            )}
+          </div>
         </section>
+
+        {/* App Version & Update Check */}
+        {updateInfo && (
+          <section className="rounded-2xl border border-white/[0.08] bg-[#0C1019] px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-3 text-xs sc-mono tabular-nums">
+              <span className="text-[#94A3B8]">
+                StepCOVNet v{updateInfo.current_version}
+              </span>
+              {updateInfo.update_available ? (
+                <span className="text-[#7DD3FC] font-semibold">
+                  v{updateInfo.latest_version} available
+                </span>
+              ) : updateInfo.checked ? (
+                <span className="text-[#34D399]">Up to date</span>
+              ) : null}
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              {updateInfo.update_available && onOpenUpdate && (
+                <button
+                  type="button"
+                  onClick={() => onOpenUpdate(updateInfo)}
+                  className="btn-accent px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer"
+                >
+                  {updateInfo.channel === "msix" ? "Open Store" : "Get Update"}
+                </button>
+              )}
+              {onCheckUpdate && (
+                <button
+                  type="button"
+                  disabled={checkingUpdate}
+                  onClick={onCheckUpdate}
+                  className="px-3 py-1.5 rounded-lg border border-white/[0.12] bg-[#131927] hover:border-[#38BDF8]/60 text-xs font-medium text-[#E2E8F0] cursor-pointer disabled:opacity-40"
+                >
+                  {checkingUpdate ? "Checking…" : "Check for Updates"}
+                </button>
+              )}
+            </div>
+          </section>
+        )}
       </div>
     </div>
   );

@@ -1,5 +1,11 @@
-import { useEffect, useState } from "react";
-import { formatOffsetMs, pickImageFileNative } from "../api";
+import { useEffect, useRef, useState } from "react";
+import {
+  basename,
+  formatOffsetMs,
+  pickImageFileNative,
+  previewImageFile,
+  withTokenQuery,
+} from "../api";
 import type { ChartPayload, PolishPayload } from "../types";
 
 export interface QuickPolishProps {
@@ -27,13 +33,68 @@ export function QuickPolish({
   const [artist, setArtist] = useState(chart.artist);
   const [subtitle, setSubtitle] = useState(chart.subtitle);
   const [coverPath, setCoverPath] = useState<string | null>(null);
+  const [coverPreviewUrl, setCoverPreviewUrl] = useState<string | null>(null);
+  const previewReqRef = useRef(0);
+  const editFormRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
+    if (editing && typeof editFormRef.current?.scrollIntoView === "function") {
+      editFormRef.current.scrollIntoView({ block: "nearest", behavior: "smooth" });
+    }
+  }, [editing]);
+
+  useEffect(() => {
+    previewReqRef.current += 1;
     setTitle(chart.title);
     setArtist(chart.artist);
     setSubtitle(chart.subtitle);
     setCoverPath(null);
-  }, [chart.id, chart.title, chart.artist, chart.subtitle]);
+    setCoverPreviewUrl(null);
+    setEditing(false);
+  }, [chart.id]);
+
+  useEffect(() => {
+    if (editing) return;
+    setTitle(chart.title);
+    setArtist(chart.artist);
+    setSubtitle(chart.subtitle);
+  }, [editing, chart.title, chart.artist, chart.subtitle]);
+
+  const handleCancelEdit = () => {
+    previewReqRef.current += 1;
+    setTitle(chart.title);
+    setArtist(chart.artist);
+    setSubtitle(chart.subtitle);
+    setCoverPath(null);
+    setCoverPreviewUrl(null);
+    setEditing(false);
+  };
+
+  const handlePickCover = async () => {
+    try {
+      const picked = await pickImageFileNative();
+      if (!picked) return;
+      const reqId = ++previewReqRef.current;
+      setCoverPath(picked);
+      setCoverPreviewUrl(null);
+      try {
+        const res = await previewImageFile(picked);
+        if (previewReqRef.current === reqId && res.url) {
+          setCoverPreviewUrl(res.url);
+        }
+      } catch {
+        // Keep filename selected even if preview fetch fails
+      }
+    } catch {
+      // Ignore if no GUI picker available
+    }
+  };
+
+  const handleClearCover = () => {
+    previewReqRef.current += 1;
+    setCoverPath(null);
+    setCoverPreviewUrl(null);
+  };
 
   const handleSaveMeta = async () => {
     const payload: PolishPayload = {
@@ -42,32 +103,58 @@ export function QuickPolish({
       subtitle: subtitle.trim(),
     };
     if (coverPath) payload.cover_image_path = coverPath;
-    await onPolish(payload);
-    setEditing(false);
+    try {
+      await onPolish(payload);
+      previewReqRef.current += 1;
+      setCoverPath(null);
+      setCoverPreviewUrl(null);
+      setEditing(false);
+    } catch {
+      // Keep the edit form and staged cover intact so user can retry
+    }
   };
 
+  const activeCoverUrl = coverPath
+    ? coverPreviewUrl
+      ? withTokenQuery(coverPreviewUrl)
+      : ""
+    : chart.cover_url
+      ? withTokenQuery(chart.cover_url)
+      : "";
+  const selectedCoverName = coverPath ? basename(coverPath) : "";
+
   return (
-    <div className="rounded-xl bg-[#0C1019] border border-white/[0.08] p-3 flex flex-col justify-between gap-3 min-w-0">
+    <div className="flex-1 rounded-xl bg-[#0C1019] border border-white/[0.08] p-3 flex flex-col justify-between gap-3 min-w-0">
       <div className="flex items-center justify-between gap-2">
-        <span className="text-xs font-medium text-[#94A3B8]">Sync</span>
+        <span
+          className="text-xs font-medium text-[#94A3B8]"
+          title="Shift arrow timing earlier (+) or later (-) relative to the audio"
+        >
+          Sync
+        </span>
         <div className="inline-flex items-center rounded-lg border border-white/[0.1] bg-[#06080C] overflow-hidden">
           <button
             type="button"
             disabled={busy}
             aria-label="Nudge timing minus 5 ms"
-            onClick={() => void onPolish({ offset_delta_ms: -5 })}
+            title="Shift arrows 5 ms later (decrease #OFFSET by 5 ms)"
+            onClick={() => void onPolish({ offset_delta_ms: -5 }).catch(() => {})}
             className="px-2.5 py-1 text-xs sc-mono text-[#CBD5E1] hover:bg-white/[0.07] hover:text-white disabled:opacity-40 cursor-pointer transition"
           >
             -5
           </button>
-          <span className="px-2.5 py-1 text-xs sc-mono text-[#38BDF8] font-semibold border-x border-white/[0.08] min-w-[66px] text-center">
+          <span
+            title="Chart timing offset (#OFFSET)"
+            className="px-2.5 py-1 text-xs sc-mono text-[#38BDF8] font-semibold border-x border-white/[0.08] min-w-[66px] text-center tabular-nums"
+          >
             {formatOffsetMs(chart.offset_sec)}
           </span>
           <button
             type="button"
             disabled={busy}
             aria-label="Nudge timing plus 5 ms"
-            onClick={() => void onPolish({ offset_delta_ms: 5 })}
+            title="Shift arrows 5 ms earlier (increase #OFFSET by 5 ms)"
+            onClick={() => void onPolish({ offset_delta_ms: 5 }).catch(() => {})}
             className="px-2.5 py-1 text-xs sc-mono text-[#CBD5E1] hover:bg-white/[0.07] hover:text-white disabled:opacity-40 cursor-pointer transition"
           >
             +5
@@ -76,7 +163,7 @@ export function QuickPolish({
       </div>
 
       {editing ? (
-        <div className="space-y-2">
+        <div ref={editFormRef} className="space-y-2">
           <div className="grid grid-cols-2 gap-1.5">
             <input
               type="text"
@@ -95,34 +182,87 @@ export function QuickPolish({
               className="w-full min-w-0 px-2.5 py-1.5 rounded-lg bg-[#06080C] border border-white/[0.12] text-xs text-[#F8FAFC] focus:border-[#38BDF8] focus:outline-none"
             />
           </div>
-          <div className="flex items-center gap-1.5">
-            <input
-              type="text"
-              value={subtitle}
-              onChange={(e) => setSubtitle(e.target.value)}
-              placeholder="Subtitle"
-              aria-label="Chart subtitle"
-              className="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg bg-[#06080C] border border-white/[0.12] text-xs text-[#F8FAFC] focus:border-[#38BDF8] focus:outline-none"
-            />
-            <button
-              type="button"
-              onClick={async () => {
-                try {
-                  const picked = await pickImageFileNative();
-                  if (picked) setCoverPath(picked);
-                } catch {
-                  // Ignore if no GUI picker available
-                }
-              }}
-              className="px-2.5 py-1.5 rounded-lg border border-white/[0.12] bg-[#131927] text-xs text-[#E2E8F0] hover:border-[#38BDF8] shrink-0 cursor-pointer"
-            >
-              {coverPath ? "Cover ✓" : "Cover"}
-            </button>
+          <input
+            type="text"
+            value={subtitle}
+            onChange={(e) => setSubtitle(e.target.value)}
+            placeholder="Subtitle"
+            aria-label="Chart subtitle"
+            className="w-full min-w-0 px-2.5 py-1.5 rounded-lg bg-[#06080C] border border-white/[0.12] text-xs text-[#F8FAFC] focus:border-[#38BDF8] focus:outline-none"
+          />
+
+          {/* Selected Cover Preview Strip */}
+          <div className="flex items-center gap-2.5 p-1.5 rounded-lg bg-[#06080C] border border-white/[0.1] min-w-0">
+            {activeCoverUrl ? (
+              <img
+                src={activeCoverUrl}
+                alt={selectedCoverName || "Cover preview"}
+                className="w-10 h-10 rounded-md object-cover border border-white/[0.12] shrink-0"
+              />
+            ) : (
+              <div className="w-10 h-10 rounded-md bg-[#131927] border border-white/[0.08] flex items-center justify-center text-[#64748B] shrink-0">
+                <svg
+                  width="16"
+                  height="16"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.8"
+                  aria-hidden="true"
+                >
+                  <rect x="3" y="3" width="18" height="18" rx="2" />
+                  <circle cx="8.5" cy="8.5" r="1.5" />
+                  <polyline points="21 15 16 10 5 21" />
+                </svg>
+              </div>
+            )}
+            <div className="min-w-0 flex-1">
+              <div
+                className="text-xs font-medium text-[#E2E8F0] truncate"
+                title={coverPath || undefined}
+              >
+                {coverPath
+                  ? selectedCoverName
+                  : chart.cover_url
+                    ? "Current cover"
+                    : "No cover selected"}
+              </div>
+              <div className="text-[11px] text-[#64748B] truncate">
+                {coverPath
+                  ? coverPreviewUrl
+                    ? "New cover preview"
+                    : "Selected cover"
+                  : chart.cover_url
+                    ? "Jacket & banner art"
+                    : "PNG, JPG, WEBP, or GIF"}
+              </div>
+            </div>
+            <div className="flex items-center gap-1 shrink-0">
+              <button
+                type="button"
+                onClick={() => void handlePickCover()}
+                className="px-2.5 py-1.5 rounded-lg border border-white/[0.12] bg-[#131927] text-xs text-[#E2E8F0] hover:border-[#38BDF8] cursor-pointer transition"
+              >
+                {coverPath || chart.cover_url ? "Change" : "Choose"}
+              </button>
+              {coverPath && (
+                <button
+                  type="button"
+                  aria-label="Clear selected cover"
+                  title="Revert to current cover"
+                  onClick={handleClearCover}
+                  className="w-7 h-7 rounded-lg border border-white/[0.08] bg-[#131927] hover:border-white/[0.22] text-xs text-[#94A3B8] hover:text-white inline-flex items-center justify-center cursor-pointer transition"
+                >
+                  ×
+                </button>
+              )}
+            </div>
           </div>
+
           <div className="flex items-center justify-end gap-1.5">
             <button
               type="button"
-              onClick={() => setEditing(false)}
+              onClick={handleCancelEdit}
               className="px-2.5 py-1 rounded-lg text-xs text-[#94A3B8] hover:text-white cursor-pointer"
             >
               Cancel
@@ -139,22 +279,41 @@ export function QuickPolish({
         </div>
       ) : (
         <div className="space-y-2">
-          <button
-            type="button"
-            onClick={() => setEditing(true)}
-            className="w-full text-left px-2.5 py-1.5 rounded-lg bg-[#06080C]/80 border border-white/[0.06] hover:border-white/[0.16] flex items-center justify-between gap-2 min-w-0 cursor-pointer transition"
-          >
+          <div className="w-full px-2.5 py-1.5 rounded-lg bg-[#06080C]/80 border border-white/[0.06] flex items-center gap-2 min-w-0">
+            {chart.cover_url ? (
+              <img
+                src={withTokenQuery(chart.cover_url)}
+                alt=""
+                className="w-6 h-6 rounded object-cover border border-white/[0.1] shrink-0"
+              />
+            ) : (
+              <span className="w-6 h-6 rounded bg-[#131927] border border-white/[0.08] flex items-center justify-center text-[#38BDF8] shrink-0">
+                <svg
+                  width="12"
+                  height="12"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2"
+                  aria-hidden="true"
+                >
+                  <path d="M9 18V5l12-2v13" />
+                  <circle cx="6" cy="18" r="3" />
+                  <circle cx="18" cy="16" r="3" />
+                </svg>
+              </span>
+            )}
             <div className="min-w-0 truncate">
               <span className="text-xs font-semibold text-[#F8FAFC]">{chart.title}</span>
               {chart.artist && (
                 <span className="text-xs text-[#94A3B8]"> · {chart.artist}</span>
               )}
             </div>
-            <span className="text-xs text-[#64748B] shrink-0">Edit</span>
-          </button>
+          </div>
           <div className="grid grid-cols-2 xl:grid-cols-4 gap-1.5">
             <button
               type="button"
+              title="Edit song title, artist, subtitle, and cover art"
               onClick={() => setEditing(true)}
               className="px-2 py-2 rounded-lg border border-white/[0.1] bg-[#131927]/70 hover:border-white/[0.22] text-xs font-medium text-[#E2E8F0] cursor-pointer whitespace-nowrap transition"
             >
@@ -163,6 +322,7 @@ export function QuickPolish({
             {isSaved ? (
               <button
                 type="button"
+                title="Open the saved song folder in your file explorer"
                 onClick={onOpenFolder}
                 className="px-2 py-2 rounded-lg border border-white/[0.1] bg-[#131927]/70 hover:border-white/[0.22] text-xs font-medium text-[#E2E8F0] cursor-pointer whitespace-nowrap transition"
               >
@@ -172,6 +332,7 @@ export function QuickPolish({
               <button
                 type="button"
                 disabled={busy}
+                title="Save playable song folder (.sm, audio, and artwork) to disk"
                 onClick={onSaveChart}
                 className="btn-accent px-2 py-2 rounded-lg text-xs font-semibold cursor-pointer whitespace-nowrap disabled:opacity-50"
               >
@@ -180,6 +341,7 @@ export function QuickPolish({
             )}
             <button
               type="button"
+              title="Export a shareable .zip archive of this chart"
               onClick={onExportZip}
               className="px-2 py-2 rounded-lg border border-white/[0.1] bg-[#131927]/70 hover:border-[#38BDF8]/60 text-xs font-medium text-[#E2E8F0] cursor-pointer whitespace-nowrap transition"
             >
@@ -187,6 +349,7 @@ export function QuickPolish({
             </button>
             <button
               type="button"
+              title="Generate a fresh chart for this track"
               onClick={onRegenerate}
               className="px-2 py-2 rounded-lg border border-white/[0.1] bg-[#131927]/70 hover:border-[#38BDF8]/60 text-xs font-medium text-[#7DD3FC] cursor-pointer whitespace-nowrap transition"
             >

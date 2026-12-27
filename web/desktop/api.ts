@@ -1,5 +1,6 @@
 import type {
   AccelerationEvent,
+  AppUpdateInfo,
   BootstrapPayload,
   ChartPayload,
   DesktopPrefs,
@@ -297,10 +298,52 @@ export function clearModelCache(): Promise<{
   );
 }
 
+export function removeInstalledModels(
+  preset: "fast" | "champion" | "all",
+): Promise<{
+  ok: boolean;
+  removed_files: number;
+  freed_bytes: number;
+  models: ModelsOverview;
+}> {
+  return apiRequest<{
+    ok: boolean;
+    removed_files: number;
+    freed_bytes: number;
+    models: ModelsOverview;
+  }>("/api/models/remove", {
+    method: "POST",
+    body: { preset },
+  });
+}
+
 export function revealSystemPath(targetPath: string): Promise<{ ok: boolean }> {
   return apiRequest<{ ok: boolean }>("/api/system/reveal", {
     method: "POST",
     body: { path: targetPath },
+  });
+}
+
+export function previewImageFile(
+  imagePath: string,
+): Promise<{ ok: boolean; url: string; filename: string }> {
+  return apiRequest<{ ok: boolean; url: string; filename: string }>(
+    "/api/media/preview",
+    {
+      method: "POST",
+      body: { path: imagePath },
+    },
+  );
+}
+
+export function getAppUpdateStatus(force: boolean = false): Promise<AppUpdateInfo> {
+  return apiRequest<AppUpdateInfo>(force ? "/api/updates?force=1" : "/api/updates");
+}
+
+export function openExternalUrl(url: string): Promise<{ ok: boolean }> {
+  return apiRequest<{ ok: boolean }>("/api/system/open-url", {
+    method: "POST",
+    body: { url },
   });
 }
 

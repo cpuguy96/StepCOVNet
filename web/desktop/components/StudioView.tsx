@@ -24,7 +24,6 @@ import { ALL_DIFFICULTIES } from "../types";
 import { useDancePadGamepad } from "./GamepadListener";
 import { GrooveRadar } from "./GrooveRadar";
 import { QuickPolish } from "./QuickPolish";
-import type { WalkthroughStep } from "./WalkthroughOverlay";
 import { WaveformPlayer } from "./WaveformPlayer";
 
 const STAGE_ORDER: ReadonlyArray<{ id: JobStageId; label: string }> = [
@@ -45,8 +44,6 @@ export interface StudioViewProps {
   activeChart: ChartPayload | null;
   activeJob: JobSnapshot | null;
   polishBusy: boolean;
-  walkthroughOpen: boolean;
-  walkthroughStep: WalkthroughStep;
   onPickTrack: () => void;
   onDropTrackFile: (file: File) => void;
   onPickOutputDir: () => void;
@@ -100,8 +97,6 @@ export function StudioView({
   activeChart,
   activeJob,
   polishBusy,
-  walkthroughOpen,
-  walkthroughStep,
   onPickTrack,
   onDropTrackFile,
   onPickOutputDir,
@@ -178,16 +173,37 @@ export function StudioView({
   const stages = useMemo(() => buildStages(activeJob), [activeJob]);
 
   const qualityOptions = useMemo(() => {
-    const opts: Array<{ id: QualityPreset; label: string; dot: string }> = [
-      { id: "fast", label: "Fast", dot: "#10B981" },
-      { id: "champion", label: "Best", dot: "#38BDF8" },
+    const opts: Array<{
+      id: QualityPreset;
+      label: string;
+      tag: string;
+      detail: string;
+    }> = [
+      {
+        id: "fast",
+        label: "Fast",
+        tag: "Quick · light",
+        detail: "Lighter preset for fast generation and smaller downloads.",
+      },
+      {
+        id: "champion",
+        label: "Best",
+        tag: "Ensemble · slower",
+        detail:
+          "Multi-model ensemble for highest chart polish (larger download, slower).",
+      },
     ];
     const hasCustomPreset =
       prefs.settings.preset === "custom" ||
       Boolean(prefs.settings.onset_model_path.trim()) ||
       Boolean(prefs.settings.arrow_model_path.trim());
     if (hasCustomPreset) {
-      opts.push({ id: "custom", label: "Custom", dot: "#A855F7" });
+      opts.push({
+        id: "custom",
+        label: "Custom",
+        tag: "Local .pt",
+        detail: "Uses your local custom onset and arrow checkpoints.",
+      });
     }
     return opts;
   }, [
@@ -195,16 +211,16 @@ export function StudioView({
     prefs.settings.onset_model_path,
     prefs.settings.arrow_model_path,
   ]);
-
-  const wtTrack = walkthroughOpen && walkthroughStep === 0;
-  const wtGenerate = walkthroughOpen && walkthroughStep === 1;
+  const activeQuality =
+    qualityOptions.find((opt) => opt.id === prefs.settings.preset) ??
+    qualityOptions[0];
 
   return (
     <div className="flex-1 min-h-0 flex flex-col lg:flex-row overflow-hidden">
       {/* Left Rail: all studio controls directly in view, zero drawers */}
       <aside className="w-full lg:w-[320px] shrink-0 border-b lg:border-b-0 lg:border-r border-white/[0.08] bg-[#0C1019]/75 p-4 flex flex-col gap-4 overflow-y-auto sc-scroll">
         {/* 1. Track */}
-        <section className="space-y-2">
+        <section data-walkthrough-target="track" className="space-y-2">
           <div className="flex items-center justify-between">
             <span className="text-xs font-medium text-[#94A3B8]">Track</span>
             {track && (
@@ -218,10 +234,7 @@ export function StudioView({
             )}
           </div>
           {track ? (
-            <div
-              data-walkthrough-active={wtTrack ? "true" : undefined}
-              className="rounded-xl border border-white/[0.1] bg-[#131927]/80 p-2.5 flex items-center gap-2.5 min-w-0"
-            >
+            <div className="rounded-xl border border-white/[0.1] bg-[#131927]/80 p-2.5 flex items-center gap-2.5 min-w-0">
               {track.cover_url ? (
                 <img
                   src={withTokenQuery(track.cover_url)}
@@ -252,7 +265,6 @@ export function StudioView({
           ) : (
             <button
               type="button"
-              data-walkthrough-active={wtTrack ? "true" : undefined}
               onClick={onPickTrack}
               className="w-full h-10 px-3 rounded-xl border border-dashed border-white/[0.18] bg-[#06080C]/70 hover:border-[#38BDF8]/60 hover:bg-[#131927]/50 text-xs font-medium text-[#E2E8F0] inline-flex items-center justify-center gap-2 cursor-pointer transition"
             >
@@ -266,7 +278,8 @@ export function StudioView({
           )}
         </section>
 
-        {/* 2. Difficulties */}
+        {/* 2 & 3. Difficulties + Quality */}
+        <div data-walkthrough-target="options" className="space-y-4">
         <section className="space-y-2">
           <div className="flex items-center justify-between">
             <span className="text-xs font-medium text-[#94A3B8]">Difficulties</span>
@@ -329,34 +342,76 @@ export function StudioView({
           >
             {qualityOptions.map((opt) => {
               const active = prefs.settings.preset === opt.id;
-              const ready = readyByPreset[opt.id] ?? true;
+              const ready =
+                opt.id === "custom"
+                  ? true
+                  : models !== null
+                    ? (readyByPreset[opt.id] ?? false)
+                    : null;
               return (
                 <button
                   key={opt.id}
                   type="button"
                   aria-pressed={active}
+                  title={`${opt.label}: ${opt.detail}${ready === false ? " (Downloads automatically on first run.)" : ""}`}
                   onClick={() => onUpdateSettings({ preset: opt.id })}
                   className={
                     active
-                      ? "px-3 py-2.5 rounded-xl border border-[#38BDF8]/65 bg-[#131927] text-left cursor-pointer transition"
-                      : "px-3 py-2.5 rounded-xl border border-white/[0.08] bg-[#06080C]/80 hover:border-white/[0.18] text-left cursor-pointer transition"
+                      ? "px-2.5 py-2 rounded-xl border border-[#38BDF8]/65 bg-[#131927] text-left cursor-pointer transition min-w-0"
+                      : "px-2.5 py-2 rounded-xl border border-white/[0.08] bg-[#06080C]/80 hover:border-white/[0.18] text-left cursor-pointer transition min-w-0"
                   }
                 >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs font-semibold text-[#F8FAFC]">
+                  <div className="flex items-center justify-between gap-1.5">
+                    <span className="text-xs font-semibold text-[#F8FAFC] truncate">
                       {opt.label}
                     </span>
-                    <span
-                      className="w-2 h-2 rounded-full shrink-0"
-                      style={{ backgroundColor: ready ? opt.dot : "#F59E0B" }}
-                      aria-hidden="true"
-                    />
+                    {ready === true && (
+                      <svg
+                        width="13"
+                        height="13"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="#10B981"
+                        strokeWidth="2.5"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                        className="shrink-0"
+                        aria-hidden="true"
+                      >
+                        <polyline points="20 6 9 17 4 12" />
+                      </svg>
+                    )}
+                    {ready === false && (
+                      <svg
+                        width="13"
+                        height="13"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="#94A3B8"
+                        strokeWidth="2"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                        className="shrink-0"
+                        aria-hidden="true"
+                      >
+                        <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                        <polyline points="7 10 12 15 17 10" />
+                        <line x1="12" y1="15" x2="12" y2="3" />
+                      </svg>
+                    )}
+                  </div>
+                  <div className="mt-0.5 text-[11px] text-[#94A3B8] truncate">
+                    {opt.tag}
                   </div>
                 </button>
               );
             })}
           </div>
+          <p className="text-[11px] leading-snug text-[#94A3B8]">
+            {activeQuality.detail}
+          </p>
         </section>
+        </div>
 
         {/* 4. Output (blank by default, optional — preview in Studio before saving) */}
         <section className="space-y-2">
@@ -387,11 +442,10 @@ export function StudioView({
         </section>
 
         {/* 5. Generate CTA — placed directly beneath controls */}
-        <div className="pt-1">
+        <div data-walkthrough-target="generate" className="pt-1">
           <button
             type="button"
             disabled={!canGenerate}
-            data-walkthrough-active={wtGenerate ? "true" : undefined}
             onClick={onStartGenerate}
             className="w-full h-10 px-4 rounded-xl btn-accent text-sm font-semibold flex items-center justify-center gap-2 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed disabled:filter-none"
           >
@@ -514,6 +568,7 @@ export function StudioView({
         {stageState === "empty" && (
           <div className="h-full min-h-[420px] max-w-3xl mx-auto flex flex-col justify-center gap-6">
             <div
+              data-walkthrough-target="stage"
               onClick={onPickTrack}
               role="button"
               tabIndex={0}
@@ -580,7 +635,10 @@ export function StudioView({
         )}
 
         {stageState === "loaded" && track && (
-          <div className="max-w-3xl mx-auto h-full flex flex-col justify-center gap-5">
+          <div
+            data-walkthrough-target="stage"
+            className="max-w-3xl mx-auto h-full flex flex-col justify-center gap-5"
+          >
             <div className="flex items-center gap-4 min-w-0">
               {track.cover_url ? (
                 <img
@@ -629,7 +687,10 @@ export function StudioView({
         )}
 
         {stageState === "generating" && activeJob && (
-          <div className="max-w-3xl mx-auto h-full flex flex-col justify-center gap-5">
+          <div
+            data-walkthrough-target="stage"
+            className="max-w-3xl mx-auto h-full flex flex-col justify-center gap-5"
+          >
             <div className="flex items-center justify-between gap-3">
               <div className="flex items-center gap-3 min-w-0">
                 <h1 className="text-lg font-semibold text-[#F8FAFC] truncate">
@@ -642,11 +703,6 @@ export function StudioView({
                 )}
               </div>
               <div className="flex items-center gap-3 shrink-0">
-                {activeJob.message && (
-                  <span className="text-xs text-[#7DD3FC] hidden sm:inline">
-                    {activeJob.message}
-                  </span>
-                )}
                 <span className="text-xs sc-mono text-[#94A3B8] tabular-nums">
                   {formatDurationSec(activeJob.elapsed_sec)}
                 </span>
@@ -668,10 +724,33 @@ export function StudioView({
             />
 
             <div className="space-y-2.5">
+              <div className="flex items-center justify-between gap-3 text-xs">
+                <span
+                  role="status"
+                  className="inline-flex items-center gap-2 text-[#E2E8F0] font-medium min-w-0"
+                >
+                  <span
+                    className="w-1.5 h-1.5 rounded-full bg-[#38BDF8] animate-pulse shrink-0"
+                    aria-hidden="true"
+                  />
+                  <span
+                    className="truncate"
+                    title={activeJob.message || undefined}
+                  >
+                    {activeJob.message || "Working…"}
+                  </span>
+                </span>
+                <span className="sc-mono text-[#94A3B8] tabular-nums shrink-0">
+                  {Math.round(Math.max(0, Math.min(100, activeJob.progress * 100)))}%
+                </span>
+              </div>
+
               <div className="h-1.5 rounded-full bg-white/[0.08] overflow-hidden">
                 <div
                   className="h-full rounded-full bg-gradient-to-r from-[#2563EB] to-[#38BDF8] transition-all duration-200"
-                  style={{ width: `${Math.round(Math.max(4, activeJob.progress * 100))}%` }}
+                  style={{
+                    width: `${Math.min(100, Math.round(Math.max(4, activeJob.progress * 100)))}%`,
+                  }}
                 />
               </div>
 
@@ -732,15 +811,17 @@ export function StudioView({
                 difficulty={selectedDifficultySummary}
                 playabilityErrors={activeChart.playability_errors ?? 0}
               />
-              <QuickPolish
-                chart={activeChart}
-                busy={polishBusy}
-                onPolish={onPolish}
-                onSaveChart={() => onSaveChart(activeChart)}
-                onOpenFolder={() => onOpenFolder(activeChart)}
-                onExportZip={() => onExportZip(activeChart, downloadZipRef.current)}
-                onRegenerate={() => onRegenerateChart(activeChart)}
-              />
+              <div data-walkthrough-target="stage" className="min-w-0 flex flex-col">
+                <QuickPolish
+                  chart={activeChart}
+                  busy={polishBusy}
+                  onPolish={onPolish}
+                  onSaveChart={() => onSaveChart(activeChart)}
+                  onOpenFolder={() => onOpenFolder(activeChart)}
+                  onExportZip={() => onExportZip(activeChart, downloadZipRef.current)}
+                  onRegenerate={() => onRegenerateChart(activeChart)}
+                />
+              </div>
             </div>
           </div>
         )}

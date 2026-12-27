@@ -6,6 +6,8 @@ import {
   clearModelCache,
   clearQueue,
   exportChartZip,
+  formatBytes,
+  getAppUpdateStatus,
   getBootstrap,
   getModelsOverview,
   hasNativeBridge,
@@ -13,12 +15,14 @@ import {
   inspectTrack,
   listenForNativeFileDrops,
   openChartFromDisk,
+  openExternalUrl,
   pauseQueue,
   pickAudioFileNative,
   pickAudioFilesNative,
   pickFolderNative,
   pickModelFileNative,
   polishChart,
+  removeInstalledModels,
   removeQueueItem,
   retryQueueItem,
   revealPathNative,
@@ -47,6 +51,7 @@ import {
 import type {
   AccelerationEvent,
   ActiveView,
+  AppUpdateInfo,
   ChartPayload,
   DesktopPrefs,
   DesktopSettings,
@@ -87,6 +92,8 @@ export default function DesktopApp() {
   const [acceleration, setAcceleration] = useState<AccelerationEvent | null>(null);
   const [polishBusy, setPolishBusy] = useState(false);
   const [modelsBusy, setModelsBusy] = useState(false);
+  const [updateInfo, setUpdateInfo] = useState<AppUpdateInfo | null>(null);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
 
   const [walkthroughOpen, setWalkthroughOpen] = useState(false);
   const [walkthroughStep, setWalkthroughStep] = useState<WalkthroughStep>(0);
@@ -233,6 +240,57 @@ export default function DesktopApp() {
         .catch(() => {});
     }
   }, [view]);
+
+  // Non-blocking background update check (6-hour cached server-side; silent offline)
+  useEffect(() => {
+    let active = true;
+    void getAppUpdateStatus(false)
+      .then((info) => {
+        if (active) setUpdateInfo(info);
+      })
+      .catch(() => {
+        // Silent when offline
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const handleCheckUpdate = useCallback(async () => {
+    setCheckingUpdate(true);
+    try {
+      const info = await getAppUpdateStatus(true);
+      setUpdateInfo(info);
+      if (!info.checked) {
+        pushToast("Could not reach update server", "warning");
+      } else if (info.update_available) {
+        pushToast(`StepCOVNet v${info.latest_version} available`, "info");
+      } else {
+        pushToast(`Up to date (v${info.current_version})`, "success");
+      }
+    } catch {
+      pushToast("Could not check for updates", "warning");
+    } finally {
+      setCheckingUpdate(false);
+    }
+  }, [pushToast]);
+
+  const handleOpenUpdate = useCallback(
+    async (info: AppUpdateInfo) => {
+      try {
+        const res = await openExternalUrl(info.download_url);
+        if (!res.ok) {
+          pushToast("Could not open browser", "warning");
+        }
+      } catch (err) {
+        pushToast(
+          err instanceof Error ? err.message : "Could not open update page",
+          "warning",
+        );
+      }
+    },
+    [pushToast],
+  );
 
   const updatePrefs = useCallback(
     (patch: Partial<Omit<DesktopPrefs, "settings">>) => {
@@ -488,6 +546,7 @@ export default function DesktopApp() {
           err instanceof Error ? err.message : "Save failed",
           "error",
         );
+        throw err;
       } finally {
         setPolishBusy(false);
       }
@@ -661,6 +720,24 @@ export default function DesktopApp() {
         </div>
 
         <div className="flex items-center gap-2 shrink-0 min-w-0">
+          {updateInfo?.update_available && (
+            <button
+              type="button"
+              onClick={() => void handleOpenUpdate(updateInfo)}
+              title={
+                updateInfo.channel === "msix"
+                  ? `StepCOVNet v${updateInfo.latest_version} is available in Microsoft Store`
+                  : `StepCOVNet v${updateInfo.latest_version} is available. Open download page.`
+              }
+              className="px-2.5 py-1 rounded-lg border border-[#38BDF8]/45 bg-[#38BDF8]/12 hover:bg-[#38BDF8]/20 text-xs sc-mono font-semibold text-[#7DD3FC] inline-flex items-center gap-1.5 cursor-pointer shrink-0 whitespace-nowrap transition"
+            >
+              <span
+                className="w-1.5 h-1.5 rounded-full bg-[#38BDF8] shrink-0"
+                aria-hidden="true"
+              />
+              <span>Update v{updateInfo.latest_version}</span>
+            </button>
+          )}
           <div className="hidden md:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#06080C] border border-white/[0.08] text-xs sc-mono text-[#CBD5E1] max-w-[240px] truncate">
             <span
               className="w-1.5 h-1.5 rounded-full shrink-0"
@@ -700,8 +777,6 @@ export default function DesktopApp() {
           activeChart={activeChart}
           activeJob={activeJob}
           polishBusy={polishBusy}
-          walkthroughOpen={walkthroughOpen}
-          walkthroughStep={walkthroughStep}
           onPickTrack={() => void handlePickTrack()}
           onDropTrackFile={handleDropTrackFile}
           onPickOutputDir={() => void handlePickOutputDir()}
@@ -806,6 +881,10 @@ export default function DesktopApp() {
           download={download}
           acceleration={acceleration}
           busy={modelsBusy}
+          updateInfo={updateInfo}
+          checkingUpdate={checkingUpdate}
+          onCheckUpdate={() => void handleCheckUpdate()}
+          onOpenUpdate={(info) => void handleOpenUpdate(info)}
           onUnload={async () => {
             setModelsBusy(true);
             try {
@@ -910,6 +989,26 @@ export default function DesktopApp() {
               pushToast(err instanceof Error ? err.message : "Download failed", "error");
             }
           }}
+          onRemovePreset={async (preset) => {
+            setModelsBusy(true);
+            try {
+              const res = await removeInstalledModels(preset);
+              setModels(res.models);
+              pushToast(
+                res.removed_files > 0
+                  ? `Removed ${res.removed_files} files (${formatBytes(res.freed_bytes)})`
+                  : "No removable files found",
+                "info",
+              );
+            } catch (err) {
+              pushToast(
+                err instanceof Error ? err.message : "Failed to remove models",
+                "error",
+              );
+            } finally {
+              setModelsBusy(false);
+            }
+          }}
           onPickCustomOnset={async () => {
             try {
               const picked = await pickModelFileNative();
@@ -920,6 +1019,15 @@ export default function DesktopApp() {
               pushToast(err instanceof Error ? err.message : "Picker unavailable", "warning");
             }
           }}
+          onClearCustomOnset={() => {
+            const clearingAllCustom = !prefs.settings.arrow_model_path.trim();
+            updateSettings({
+              onset_model_path: "",
+              ...(clearingAllCustom && prefs.settings.preset === "custom"
+                ? { preset: "fast" }
+                : {}),
+            });
+          }}
           onPickCustomArrow={async () => {
             try {
               const picked = await pickModelFileNative();
@@ -929,6 +1037,15 @@ export default function DesktopApp() {
             } catch (err) {
               pushToast(err instanceof Error ? err.message : "Picker unavailable", "warning");
             }
+          }}
+          onClearCustomArrow={() => {
+            const clearingAllCustom = !prefs.settings.onset_model_path.trim();
+            updateSettings({
+              arrow_model_path: "",
+              ...(clearingAllCustom && prefs.settings.preset === "custom"
+                ? { preset: "fast" }
+                : {}),
+            });
           }}
           onClearCache={async () => {
             setModelsBusy(true);
@@ -947,6 +1064,8 @@ export default function DesktopApp() {
         open={walkthroughOpen && view === "studio"}
         step={walkthroughStep}
         hasTrack={track !== null}
+        hasChart={activeChart !== null}
+        isGenerating={activeJob !== null && activeJob.status === "running"}
         onStepChange={setWalkthroughStep}
         onComplete={handleCompleteWalkthrough}
       />

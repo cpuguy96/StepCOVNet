@@ -599,6 +599,7 @@ class TorchBackendManager:
                     cwd=root,
                 )
                 update_portable_stamp_backend(root, uv_backend)
+            shutil.rmtree(root / "cache" / "uv_cache", ignore_errors=True)
             self._finish_op(
                 op_id,
                 status="done",

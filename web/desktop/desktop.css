@@ -40,14 +40,59 @@ body {
   background-color: rgba(148, 163, 184, 0.42);
 }
 
-/* Walkthrough target ring (wraps the control itself with even offset, never clipping labels) */
-[data-walkthrough-active="true"] {
-  position: relative;
-  z-index: 30;
-  outline: 2px solid #38bdf8;
-  outline-offset: 2px;
-  box-shadow: 0 0 0 6px rgba(56, 189, 248, 0.16);
-  border-radius: 0.75rem;
+/* Spotlight coachmark frame: unified cutout backdrop + glowing border (zero frame desync) */
+@keyframes sc-spotlight-pulse {
+  0%,
+  100% {
+    box-shadow:
+      0 0 0 2px #38bdf8,
+      0 0 0 6px rgba(56, 189, 248, 0.22),
+      0 0 28px rgba(56, 189, 248, 0.28);
+  }
+  50% {
+    box-shadow:
+      0 0 0 2px #7dd3fc,
+      0 0 0 9px rgba(56, 189, 248, 0.14),
+      0 0 36px rgba(56, 189, 248, 0.36);
+  }
+}
+
+.sc-spotlight-ring {
+  border-radius: 14px;
+  box-shadow: 0 0 0 100vmax rgba(3, 5, 10, 0.76);
+  transition:
+    top 220ms cubic-bezier(0.22, 1, 0.36, 1),
+    left 220ms cubic-bezier(0.22, 1, 0.36, 1),
+    width 220ms cubic-bezier(0.22, 1, 0.36, 1),
+    height 220ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.sc-spotlight-ring::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: 14px;
+  box-shadow:
+    0 0 0 2px #38bdf8,
+    0 0 0 6px rgba(56, 189, 248, 0.22),
+    0 0 28px rgba(56, 189, 248, 0.28);
+  animation: sc-spotlight-pulse 2.2s ease-in-out infinite;
+  pointer-events: none;
+}
+
+.sc-spotlight-popover {
+  transition:
+    top 220ms cubic-bezier(0.22, 1, 0.36, 1),
+    left 220ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sc-spotlight-ring,
+  .sc-spotlight-ring::after,
+  .sc-spotlight-popover {
+    animation: none;
+    transition: none;
+  }
 }
 
 @keyframes sc-toast-in {
