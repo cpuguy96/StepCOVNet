@@ -190,3 +190,10 @@ def test_spectral48_cuda_oom_falls_back_to_cpu(monkeypatch) -> None:
     spectral48.clear_cuda_cache_for_device(torch.device("cuda:0"))
     assert scoped_devs == [torch.device("cuda:0")]
     assert empty_calls == [1]
+
+    # CPU device and unavailable CUDA skip empty_cache cleanly.
+    empty_calls.clear()
+    spectral48.clear_cuda_cache_for_device(torch.device("cpu"))
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
+    spectral48.clear_cuda_cache_for_device(torch.device("cuda:0"))
+    assert empty_calls == []

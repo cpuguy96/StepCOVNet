@@ -6,6 +6,7 @@ import collections
 import collections.abc
 import dataclasses
 import datetime
+import logging
 import pathlib
 import time
 from typing import Any
@@ -29,6 +30,28 @@ from stepcovnet.stage1 import inference as stage1_inference
 from stepcovnet.stage2 import kind_planner
 
 _run_phase2_superbatches = phase2_loop.run_phase2_superbatches
+_LOGGER = logging.getLogger(__name__)
+
+
+def _best_effort_release_phase1_caches(target_device: Any) -> None:
+    """Run every Phase-1 cache flush independently during error unwind."""
+    steps: tuple[tuple[str, collections.abc.Callable[[], Any]], ...] = (
+        ("beat_this", stage_helpers.release_beat_this_cuda_cache),
+        ("hdemucs", stage_helpers.release_hdemucs_cuda_cache),
+        (
+            "ssl",
+            lambda: ssl_features.release_cached_ssl_models(intentional=True),
+        ),
+        (
+            "cuda_stage_cache",
+            lambda: watchdog_mod.release_cuda_stage_cache(target_device),
+        ),
+    )
+    for name, fn in steps:
+        try:
+            fn()
+        except Exception as exc:
+            _LOGGER.warning("Phase-1 CUDA cleanup step %s failed: %s", name, exc)
 
 
 def _finalize_cuda_stage_devices(
@@ -40,20 +63,21 @@ def _finalize_cuda_stage_devices(
     moved_onset_to_cuda: bool,
     offloaded_stage1: bool,
     offloaded_stage2: bool,
+    flushing_phase1_caches: bool,
+    restoring_arrow: bool,
     restore_onset_device: bool,
 ) -> None:
     """Restore Stage-1/Stage-2 devices and flush CUDA caches on phase exit."""
-    if moved_onset_to_cuda or offloaded_stage2:
+    if moved_onset_to_cuda or offloaded_stage2 or flushing_phase1_caches:
         try:
             if is_cuda and not offloaded_stage1:
                 stage_helpers.set_onset_model_device(onset_model, "cpu")
         finally:
-            stage_helpers.release_beat_this_cuda_cache()
-            stage_helpers.release_hdemucs_cuda_cache()
-            ssl_features.release_cached_ssl_models(intentional=True)
-            watchdog_mod.release_cuda_stage_cache(target_device)
+            _best_effort_release_phase1_caches(target_device)
         if offloaded_stage2:
             stage_helpers.set_arrow_model_device(arrow_model, target_device)
+    elif restoring_arrow:
+        _best_effort_release_phase1_caches(target_device)
     elif offloaded_stage1 and restore_onset_device:
         stage_helpers.set_onset_model_device(onset_model, target_device)
 
@@ -187,6 +211,8 @@ def evaluate_e2e_pipeline(
     offloaded_stage2 = False
     offloaded_stage1 = False
     moved_onset_to_cuda = False
+    flushing_phase1_caches = False
+    restoring_arrow = False
     hmm_params = (
         stage1_inference.resolve_stage1_beat_hmm_params(
             onset_model,
@@ -242,16 +268,20 @@ def evaluate_e2e_pipeline(
             )
 
         if is_cuda:
-            moved_onset_to_cuda = False
+            flushing_phase1_caches = True
             stage_helpers.set_onset_model_device(onset_model, "cpu")
+            moved_onset_to_cuda = False
             offloaded_stage1 = True
             stage_helpers.release_beat_this_cuda_cache()
             stage_helpers.release_hdemucs_cuda_cache()
         ssl_features.release_cached_ssl_models(intentional=True)
         watchdog_mod.release_cuda_stage_cache(target_device)
+        flushing_phase1_caches = False
         if is_cuda:
             offloaded_stage2 = False
+            restoring_arrow = True
             stage_helpers.set_arrow_model_device(arrow_model, target_device)
+            restoring_arrow = False
 
         sorted_phase2 = sorted(
             phase1_items,
@@ -314,6 +344,8 @@ def evaluate_e2e_pipeline(
             moved_onset_to_cuda=moved_onset_to_cuda,
             offloaded_stage1=offloaded_stage1,
             offloaded_stage2=offloaded_stage2,
+            flushing_phase1_caches=flushing_phase1_caches,
+            restoring_arrow=restoring_arrow,
             restore_onset_device=restore_onset_device,
         )
 
@@ -515,6 +547,8 @@ def evaluate_e2e_decoding_sweep(
     offloaded_stage2 = False
     offloaded_stage1 = False
     moved_onset_to_cuda = False
+    flushing_phase1_caches = False
+    restoring_arrow = False
     hmm_params = (
         stage1_inference.resolve_stage1_beat_hmm_params(
             onset_model,
@@ -551,16 +585,20 @@ def evaluate_e2e_decoding_sweep(
             **sweep_phase1_kw,
         )
         if is_cuda:
-            moved_onset_to_cuda = False
+            flushing_phase1_caches = True
             stage_helpers.set_onset_model_device(onset_model, "cpu")
+            moved_onset_to_cuda = False
             offloaded_stage1 = True
             stage_helpers.release_beat_this_cuda_cache()
             stage_helpers.release_hdemucs_cuda_cache()
         ssl_features.release_cached_ssl_models(intentional=True)
         watchdog_mod.release_cuda_stage_cache(target_device)
+        flushing_phase1_caches = False
         if is_cuda:
             offloaded_stage2 = False
+            restoring_arrow = True
             stage_helpers.set_arrow_model_device(arrow_model, target_device)
+            restoring_arrow = False
 
         sorted_phase2 = sorted(
             phase1_items,
@@ -622,6 +660,8 @@ def evaluate_e2e_decoding_sweep(
             moved_onset_to_cuda=moved_onset_to_cuda,
             offloaded_stage1=offloaded_stage1,
             offloaded_stage2=offloaded_stage2,
+            flushing_phase1_caches=flushing_phase1_caches,
+            restoring_arrow=restoring_arrow,
             restore_onset_device=restore_onset_device,
         )
 

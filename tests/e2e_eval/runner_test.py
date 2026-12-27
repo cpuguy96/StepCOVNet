@@ -731,6 +731,354 @@ class RunnerTest(unittest.TestCase):
             self.assertEqual(onset_targets, [cuda_dev, "cpu"], msg=fn_name)
             self.assertEqual(mock_arrow_handoff.call_count, 2, msg=fn_name)
 
+            # Case 4: set_onset_model_device(onset_model, "cpu") raises with
+            # offloaded_stage2=False -> finally MUST still flush Beat This!, HDemucs,
+            # SSL, and CUDA stage cache rather than leaking them as a no-op.
+            onset_offload_fail_events: list[str] = []
+
+            def _onset_fail_cpu(_m, target, log=onset_offload_fail_events) -> bool:
+                log.append(f"onset:{target}")
+                if target == "cpu":
+                    raise RuntimeError("onset offload boom")
+                return True
+
+            with (
+                mock.patch.object(
+                    runtime, "resolve_device", return_value=cuda_dev, autospec=True
+                ),
+                mock.patch.object(
+                    stage_helpers,
+                    "set_arrow_model_device",
+                    return_value=False,
+                    autospec=True,
+                ),
+                mock.patch.object(
+                    stage_helpers,
+                    "set_onset_model_device",
+                    side_effect=_onset_fail_cpu,
+                    autospec=True,
+                ),
+                mock.patch.object(
+                    stage_helpers,
+                    "resolve_phase1_for_songs",
+                    return_value=[
+                        (
+                            song,
+                            {types.MODE_E2E: grid},
+                            {types.MODE_E2E: [np.array([0.5, 1.0], dtype=np.float64)]},
+                        )
+                    ],
+                    autospec=True,
+                ),
+                mock.patch.object(
+                    stage_helpers,
+                    "release_beat_this_cuda_cache",
+                    side_effect=lambda log=onset_offload_fail_events: (
+                        log.append("release_bt") or 0
+                    ),
+                    autospec=True,
+                ),
+                mock.patch.object(
+                    stage_helpers,
+                    "release_hdemucs_cuda_cache",
+                    side_effect=lambda log=onset_offload_fail_events: (
+                        log.append("release_hd") or 0
+                    ),
+                    autospec=True,
+                ),
+                mock.patch.object(
+                    ssl_features,
+                    "release_cached_ssl_models",
+                    side_effect=lambda *, intentional=True, log=onset_offload_fail_events: (
+                        log.append("release_ssl") or 0
+                    ),
+                    autospec=True,
+                ),
+                mock.patch(
+                    "stepcovnet.e2e_eval.watchdog.release_cuda_stage_cache",
+                    side_effect=lambda _d, log=onset_offload_fail_events: log.append(
+                        "release_cuda"
+                    ),
+                    autospec=True,
+                ),
+                self.assertRaisesRegex(RuntimeError, "onset offload boom"),
+            ):
+                if fn_name == "evaluate_e2e_pipeline":
+                    runner.evaluate_e2e_pipeline(
+                        [song],
+                        onset_model=object(),
+                        arrow_model=arrow_sentinel,
+                        modes=(types.MODE_E2E,),
+                        device="cuda",
+                    )
+                else:
+                    runner.evaluate_e2e_decoding_sweep(
+                        [song],
+                        onset_model=object(),
+                        arrow_model=arrow_sentinel,
+                        decoding_configs=[types.E2eDecodingConfig()],
+                        modes=(types.MODE_E2E,),
+                        device="cuda",
+                    )
+            self.assertEqual(
+                onset_offload_fail_events,
+                [
+                    f"onset:{cuda_dev}",
+                    "onset:cpu",
+                    "onset:cpu",
+                    "release_bt",
+                    "release_hd",
+                    "release_ssl",
+                    "release_cuda",
+                ],
+                msg=fn_name,
+            )
+
+            # Case 5: set_arrow_model_device(arrow_model, target_device) raises during
+            # handoff -> finally flushes CUDA cache and MUST NOT restore onset_model
+            # onto CUDA (prevents co-residency OOM and masking the arrow OOM error).
+            arrow_restore_fail_onset_targets: list[object] = []
+
+            def _arrow_fail_cuda(_m, target) -> bool:
+                if target != "cpu":
+                    raise RuntimeError("arrow reload cuda oom")
+                return True
+
+            with (
+                mock.patch.object(
+                    runtime, "resolve_device", return_value=cuda_dev, autospec=True
+                ),
+                mock.patch.object(
+                    stage_helpers,
+                    "set_arrow_model_device",
+                    side_effect=_arrow_fail_cuda,
+                    autospec=True,
+                ),
+                mock.patch.object(
+                    stage_helpers,
+                    "set_onset_model_device",
+                    side_effect=lambda _m, target, log=arrow_restore_fail_onset_targets: (
+                        log.append(target) or True
+                    ),
+                    autospec=True,
+                ),
+                mock.patch.object(
+                    stage_helpers,
+                    "resolve_phase1_for_songs",
+                    return_value=[
+                        (
+                            song,
+                            {types.MODE_E2E: grid},
+                            {types.MODE_E2E: [np.array([0.5, 1.0], dtype=np.float64)]},
+                        )
+                    ],
+                    autospec=True,
+                ),
+                mock.patch.object(
+                    stage_helpers, "release_beat_this_cuda_cache", autospec=True
+                ),
+                mock.patch.object(
+                    stage_helpers, "release_hdemucs_cuda_cache", autospec=True
+                ),
+                mock.patch.object(
+                    ssl_features,
+                    "release_cached_ssl_models",
+                    return_value=0,
+                    autospec=True,
+                ),
+                mock.patch(
+                    "stepcovnet.e2e_eval.watchdog.release_cuda_stage_cache",
+                    autospec=True,
+                ) as mock_rel_cuda_case5,
+                self.assertRaisesRegex(RuntimeError, "arrow reload cuda oom"),
+            ):
+                if fn_name == "evaluate_e2e_pipeline":
+                    runner.evaluate_e2e_pipeline(
+                        [song],
+                        onset_model=object(),
+                        arrow_model=arrow_sentinel,
+                        modes=(types.MODE_E2E,),
+                        device="cuda",
+                    )
+                else:
+                    runner.evaluate_e2e_decoding_sweep(
+                        [song],
+                        onset_model=object(),
+                        arrow_model=arrow_sentinel,
+                        decoding_configs=[types.E2eDecodingConfig()],
+                        modes=(types.MODE_E2E,),
+                        device="cuda",
+                    )
+            self.assertEqual(
+                arrow_restore_fail_onset_targets, [cuda_dev, "cpu"], msg=fn_name
+            )
+            self.assertEqual(mock_rel_cuda_case5.call_count, 3, msg=fn_name)
+
+            # Case 6: Mid-handoff persistent cache-release failure with
+            # offloaded_stage2=False MUST still flush remaining caches (SSL + CUDA
+            # stage cache), keep onset_model off CUDA, and propagate the original error.
+            case6_onset_targets: list[object] = []
+            case6_cleanup_events: list[str] = []
+            with (
+                mock.patch.object(
+                    runtime, "resolve_device", return_value=cuda_dev, autospec=True
+                ),
+                mock.patch.object(
+                    stage_helpers,
+                    "set_arrow_model_device",
+                    return_value=False,
+                    autospec=True,
+                ) as mock_arrow_case6,
+                mock.patch.object(
+                    stage_helpers,
+                    "set_onset_model_device",
+                    side_effect=lambda _m, target, log=case6_onset_targets: (
+                        log.append(target) or True
+                    ),
+                    autospec=True,
+                ),
+                mock.patch.object(
+                    stage_helpers,
+                    "resolve_phase1_for_songs",
+                    return_value=[
+                        (
+                            song,
+                            {types.MODE_E2E: grid},
+                            {types.MODE_E2E: [np.array([0.5, 1.0], dtype=np.float64)]},
+                        )
+                    ],
+                    autospec=True,
+                ),
+                mock.patch.object(
+                    stage_helpers, "release_beat_this_cuda_cache", autospec=True
+                ),
+                mock.patch.object(
+                    stage_helpers,
+                    "release_hdemucs_cuda_cache",
+                    side_effect=RuntimeError("persistent hdemucs error"),
+                    autospec=True,
+                ),
+                mock.patch.object(
+                    ssl_features,
+                    "release_cached_ssl_models",
+                    side_effect=lambda *, intentional=True, log=case6_cleanup_events: (
+                        log.append(f"ssl:{intentional}") or 0
+                    ),
+                    autospec=True,
+                ),
+                mock.patch(
+                    "stepcovnet.e2e_eval.watchdog.release_cuda_stage_cache",
+                    side_effect=lambda dev, log=case6_cleanup_events: log.append(
+                        f"cuda:{dev}"
+                    ),
+                    autospec=True,
+                ),
+                self.assertRaisesRegex(RuntimeError, "persistent hdemucs error"),
+            ):
+                if fn_name == "evaluate_e2e_pipeline":
+                    runner.evaluate_e2e_pipeline(
+                        [song],
+                        onset_model=object(),
+                        arrow_model=arrow_sentinel,
+                        modes=(types.MODE_E2E,),
+                        device="cuda",
+                    )
+                else:
+                    runner.evaluate_e2e_decoding_sweep(
+                        [song],
+                        onset_model=object(),
+                        arrow_model=arrow_sentinel,
+                        decoding_configs=[types.E2eDecodingConfig()],
+                        modes=(types.MODE_E2E,),
+                        device="cuda",
+                    )
+            self.assertEqual(case6_onset_targets, [cuda_dev, "cpu"], msg=fn_name)
+            self.assertEqual(mock_arrow_case6.call_count, 1, msg=fn_name)
+            self.assertEqual(
+                case6_cleanup_events, ["ssl:True", f"cuda:{cuda_dev}"], msg=fn_name
+            )
+
+            # Case 7: needs_phase1_gpu=False (oracle-only) on CUDA when onset CPU
+            # offload raises -> flushing_phase1_caches=True still flushes caches.
+            case7_cleanup_events: list[str] = []
+            with (
+                mock.patch.object(
+                    runtime, "resolve_device", return_value=cuda_dev, autospec=True
+                ),
+                mock.patch.object(
+                    stage_helpers,
+                    "set_onset_model_device",
+                    side_effect=RuntimeError("oracle onset offload boom"),
+                    autospec=True,
+                ),
+                mock.patch.object(
+                    stage_helpers,
+                    "resolve_phase1_for_songs",
+                    return_value=[
+                        (
+                            song,
+                            {types.MODE_ORACLE_ONSETS: grid},
+                            {
+                                types.MODE_ORACLE_ONSETS: [
+                                    np.array([0.5, 1.0], dtype=np.float64)
+                                ]
+                            },
+                        )
+                    ],
+                    autospec=True,
+                ),
+                mock.patch.object(
+                    stage_helpers,
+                    "release_beat_this_cuda_cache",
+                    side_effect=lambda log=case7_cleanup_events: log.append("bt") or 0,
+                    autospec=True,
+                ),
+                mock.patch.object(
+                    stage_helpers,
+                    "release_hdemucs_cuda_cache",
+                    side_effect=lambda log=case7_cleanup_events: log.append("hd") or 0,
+                    autospec=True,
+                ),
+                mock.patch.object(
+                    ssl_features,
+                    "release_cached_ssl_models",
+                    side_effect=lambda *, intentional=True, log=case7_cleanup_events: (
+                        log.append(f"ssl:{intentional}") or 0
+                    ),
+                    autospec=True,
+                ),
+                mock.patch(
+                    "stepcovnet.e2e_eval.watchdog.release_cuda_stage_cache",
+                    side_effect=lambda dev, log=case7_cleanup_events: log.append(
+                        f"cuda:{dev}"
+                    ),
+                    autospec=True,
+                ),
+                self.assertRaisesRegex(RuntimeError, "oracle onset offload boom"),
+            ):
+                if fn_name == "evaluate_e2e_pipeline":
+                    runner.evaluate_e2e_pipeline(
+                        [song],
+                        onset_model=object(),
+                        arrow_model=arrow_sentinel,
+                        modes=(types.MODE_ORACLE_ONSETS,),
+                        device="cuda",
+                    )
+                else:
+                    runner.evaluate_e2e_decoding_sweep(
+                        [song],
+                        onset_model=object(),
+                        arrow_model=arrow_sentinel,
+                        decoding_configs=[types.E2eDecodingConfig()],
+                        modes=(types.MODE_ORACLE_ONSETS,),
+                        device="cuda",
+                    )
+            self.assertEqual(
+                case7_cleanup_events,
+                ["bt", "hd", "ssl:True", f"cuda:{cuda_dev}"],
+                msg=fn_name,
+            )
+
     def test_runner_validation_cuda_phase1_to_phase2_and_silence_fp_failure(
         self,
     ) -> None:

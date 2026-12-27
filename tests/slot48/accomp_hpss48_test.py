@@ -226,12 +226,14 @@ def test_extract_reuses_stems_sep_cache_and_handles_oom(
             side_effect=_oom_then_ok,
             autospec=True,
         ),
-        mock.patch.object(torch.cuda, "empty_cache", autospec=True),
+        mock.patch.object(torch.cuda, "is_available", return_value=True, autospec=True),
+        mock.patch.object(torch.cuda, "empty_cache", autospec=True) as mock_empty,
     ):
         f_oom, _ = accomp_hpss48.extract_accomp_hpss48_frame_features(
             audio_file, device="cuda"
         )
     assert calls["n"] == 2 and f_oom.shape == (4, 4)
+    mock_empty.assert_called_once()
 
     with (
         mock.patch.object(
