@@ -22,6 +22,37 @@ export interface LiveGeneratorProps {
   ) => void;
   onBackToStudio?: () => void;
   onStatusToast?: (msg: string) => void;
+  onBusyChange?: (busy: boolean) => void;
+  onInteractionNeeded?: () => void;
+}
+
+export function canAcceptUpload(busy: boolean, inFlight: boolean): boolean {
+  return !busy && !inFlight;
+}
+
+export function getDropzoneUiState(busy: boolean): {
+  ariaDisabled: boolean;
+  tabIndex: number;
+  headline: string;
+  subtext: string;
+  ctaLabel: string;
+} {
+  if (busy) {
+    return {
+      ariaDisabled: true,
+      tabIndex: -1,
+      headline: "Generating your chart…",
+      subtext: "Cancel below if you want to pick a different song.",
+      ctaLabel: "Generating…",
+    };
+  }
+  return {
+    ariaDisabled: false,
+    tabIndex: 0,
+    headline: "Drop your song here",
+    subtext: "MP3, WAV, OGG, or FLAC, up to 6 minutes. Audio deleted immediately.",
+    ctaLabel: "Choose Audio File",
+  };
 }
 
 const MAX_BYTES = 25 * 1024 * 1024;
@@ -46,6 +77,7 @@ declare global {
           execution?: "render" | "execute";
           size?: "normal" | "flexible" | "compact";
           callback?: (token: string) => void;
+          "before-interactive-callback"?: () => void;
           "error-callback"?: () => void;
           "expired-callback"?: () => void;
           "timeout-callback"?: () => void;
@@ -122,6 +154,8 @@ export default function LiveGenerator({
   onGenerated,
   onBackToStudio,
   onStatusToast,
+  onBusyChange,
+  onInteractionNeeded,
 }: LiveGeneratorProps) {
   const [dragActive, setDragActive] = useState(false);
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
@@ -140,11 +174,18 @@ export default function LiveGenerator({
   const inputRef = useRef<HTMLInputElement | null>(null);
   const turnstileRef = useRef<HTMLDivElement | null>(null);
   const abortRef = useRef<AbortController | null>(null);
+  const inFlightRef = useRef(false);
+
+  useEffect(() => {
+    onBusyChange?.(busy);
+  }, [busy, onBusyChange]);
 
   // Abort active polling on unmount
   useEffect(() => {
     return () => {
       abortRef.current?.abort();
+      abortRef.current = null;
+      inFlightRef.current = false;
     };
   }, []);
 
@@ -266,6 +307,10 @@ export default function LiveGenerator({
           appearance: "interaction-only",
           execution: "execute",
           callback: (token: string) => settleResolve(token),
+          "before-interactive-callback": () => {
+            onInteractionNeeded?.();
+            onStatusToast?.("Quick verification needed to start your upload.");
+          },
           "error-callback": () =>
             settleReject(new Error("Bot verification failed. Please retry.")),
           "expired-callback": () =>
@@ -294,7 +339,10 @@ export default function LiveGenerator({
   const resetProgress = () => {
     abortRef.current?.abort();
     abortRef.current = null;
+    inFlightRef.current = false;
+    setSelectedFile(null);
     setBusy(false);
+    setDragActive(false);
     setStages(["idle", "idle", "idle", "idle"]);
     setStatusLabel("Ready");
     setErrorMsg(null);
@@ -313,6 +361,7 @@ export default function LiveGenerator({
   };
 
   const submitFile = async (file: File) => {
+    if (!canAcceptUpload(busy, inFlightRef.current)) return;
     if (!ALLOWED_EXT_RE.test(file.name)) {
       setErrorMsg("Please select an MP3, WAV, OGG, FLAC, or M4A audio file.");
       return;
@@ -322,33 +371,33 @@ export default function LiveGenerator({
       return;
     }
 
-    abortRef.current?.abort();
+    inFlightRef.current = true;
+    setDragActive(false);
     setErrorMsg(null);
     setReadyResult(null);
+    setSelectedFile(file);
+    setBusy(true);
+    setStatusLabel("Checking audio…");
+    applyStageIndex(0);
 
     const controller = new AbortController();
     abortRef.current = controller;
-
-    const dur = await probeAudioDuration(file);
-    if (controller.signal.aborted) return;
-    if (dur > MAX_DURATION_SEC) {
-      setSelectedFile(null);
-      setBusy(false);
-      setStages(["idle", "idle", "idle", "idle"]);
-      setStatusLabel("Ready");
-      setErrorMsg("Songs must be 6 minutes or shorter for online generation.");
-      return;
-    }
-
-    setSelectedFile(file);
-    setBusy(true);
-    setStatusLabel("Generating…");
-    applyStageIndex(0);
 
     const cleanTitle = file.name.replace(/\.[^.]+$/, "");
     const startedAt = performance.now();
 
     try {
+      const dur = await probeAudioDuration(file);
+      if (controller.signal.aborted) return;
+      if (dur > MAX_DURATION_SEC) {
+        setSelectedFile(null);
+        setStages(["idle", "idle", "idle", "idle"]);
+        setStatusLabel("Ready");
+        setErrorMsg("Songs must be 6 minutes or shorter for online generation.");
+        return;
+      }
+
+      setStatusLabel("Generating…");
       const turnstileToken = await obtainTurnstileToken(controller.signal);
       if (controller.signal.aborted) return;
 
@@ -464,11 +513,12 @@ export default function LiveGenerator({
           applyStageIndex(3, true);
           const elapsed = ((performance.now() - startedAt) / 1000).toFixed(1);
           setStatusLabel(`Complete · ${elapsed}s`);
-          const objectUrl = URL.createObjectURL(file);
           const result: GeneratedChartResult = {
             title: poll.title || cleanTitle,
             smText: poll.sm_text,
-            audioUrl: objectUrl,
+            // StudioWidget owns blob: URL creation/revocation from audioBlob so
+            // re-playing after switching to sample tracks never hits a revoked URL.
+            audioUrl: "",
             audioFilename: file.name,
             audioBlob: file,
             bpm: poll.bpm ?? 128,
@@ -485,7 +535,6 @@ export default function LiveGenerator({
           };
           setErrorMsg(null);
           setReadyResult(result);
-          setBusy(false);
           onStatusToast?.("Your song is ready. Press ▶ Start!");
           onGenerated(result, { startPlay: true });
           return;
@@ -499,12 +548,17 @@ export default function LiveGenerator({
       );
     } catch (err) {
       if (controller.signal.aborted) return;
-      setBusy(false);
       setStatusLabel("Unavailable");
       setStages(["idle", "idle", "idle", "idle"]);
       setErrorMsg(
         err instanceof Error ? err.message : "Could not generate chart.",
       );
+    } finally {
+      if (abortRef.current === controller) {
+        abortRef.current = null;
+        inFlightRef.current = false;
+        setBusy(false);
+      }
     }
   };
 
@@ -542,6 +596,12 @@ export default function LiveGenerator({
     }
   };
 
+  const dropzoneUi = getDropzoneUiState(busy);
+  const openFilePicker = () => {
+    if (!canAcceptUpload(busy, inFlightRef.current)) return;
+    inputRef.current?.click();
+  };
+
   return (
     <div>
       <div
@@ -553,43 +613,58 @@ export default function LiveGenerator({
       {/* Drag & Drop Zone */}
       <div
         role="button"
-        tabIndex={0}
-        onClick={() => inputRef.current?.click()}
+        aria-disabled={dropzoneUi.ariaDisabled}
+        tabIndex={dropzoneUi.tabIndex}
+        onClick={openFilePicker}
         onKeyDown={(e) => {
           if (e.key === "Enter" || e.key === " ") {
             e.preventDefault();
-            inputRef.current?.click();
+            openFilePicker();
           }
         }}
         onDragOver={(e) => {
           e.preventDefault();
+          if (!canAcceptUpload(busy, inFlightRef.current)) {
+            if (e.dataTransfer) e.dataTransfer.dropEffect = "none";
+            return;
+          }
           setDragActive(true);
         }}
         onDragLeave={() => setDragActive(false)}
         onDrop={(e) => {
           e.preventDefault();
           setDragActive(false);
+          if (!canAcceptUpload(busy, inFlightRef.current)) return;
           const file = e.dataTransfer.files?.[0];
           if (file) void submitFile(file);
         }}
-        className={`rounded-2xl border border-dashed p-6 text-center transition cursor-pointer ${
-          dragActive
-            ? "border-[#38BDF8] bg-[#38BDF8]/10"
-            : "border-white/[0.14] bg-[#06080C]/85 hover:border-[#38BDF8]"
+        className={`rounded-2xl border border-dashed p-6 text-center transition ${
+          busy
+            ? "border-white/[0.08] bg-[#06080C]/60 opacity-65 cursor-not-allowed"
+            : dragActive
+              ? "border-[#38BDF8] bg-[#38BDF8]/10 cursor-pointer"
+              : "border-white/[0.14] bg-[#06080C]/85 hover:border-[#38BDF8] cursor-pointer"
         }`}
       >
         <input
           ref={inputRef}
           type="file"
+          disabled={busy}
           accept=".mp3,.wav,.ogg,.flac,.m4a,audio/*"
           className="hidden"
           onChange={(e) => {
             const f = e.target.files?.[0];
-            if (f) void submitFile(f);
+            if (f && canAcceptUpload(busy, inFlightRef.current)) {
+              void submitFile(f);
+            }
             e.target.value = "";
           }}
         />
-        <div className="w-11 h-11 mx-auto mb-3 rounded-xl bg-white/[0.04] border border-white/[0.09] flex items-center justify-center text-[#38BDF8]">
+        <div
+          className={`w-11 h-11 mx-auto mb-3 rounded-xl bg-white/[0.04] border border-white/[0.09] flex items-center justify-center ${
+            busy ? "text-[#94A3B8]" : "text-[#38BDF8]"
+          }`}
+        >
           <svg
             width="20"
             height="20"
@@ -607,13 +682,17 @@ export default function LiveGenerator({
           </svg>
         </div>
         <div className="text-sm font-semibold text-[#F8FAFC]">
-          Drop your song here
+          {dropzoneUi.headline}
         </div>
-        <div className="text-sm text-[#94A3B8] mt-1">
-          MP3, WAV, OGG, or FLAC, up to 6 minutes. Audio deleted immediately.
-        </div>
-        <span className="mt-4 inline-block btn-accent px-4 py-2 rounded-xl text-xs font-semibold">
-          Choose Audio File
+        <div className="text-sm text-[#94A3B8] mt-1">{dropzoneUi.subtext}</div>
+        <span
+          className={
+            busy
+              ? "mt-4 inline-block px-4 py-2 rounded-xl text-xs font-semibold bg-white/[0.06] border border-white/[0.12] text-[#94A3B8]"
+              : "mt-4 inline-block btn-accent px-4 py-2 rounded-xl text-xs font-semibold"
+          }
+        >
+          {dropzoneUi.ctaLabel}
         </span>
       </div>
 

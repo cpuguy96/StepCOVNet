@@ -31,6 +31,7 @@ export default function StudioWidget({
   const [playMode, setPlayMode] = useState<StudioPlayMode>("watch");
   const [isStudioPlaying, setIsStudioPlaying] = useState(false);
   const [isDownloadingZip, setIsDownloadingZip] = useState(false);
+  const [isGeneratingUpload, setIsGeneratingUpload] = useState(false);
   const [uploadedTrack, setUploadedTrack] =
     useState<GeneratedChartResult | null>(null);
   const [toast, setToast] = useState<string | null>(null);
@@ -40,11 +41,17 @@ export default function StudioWidget({
 
   const replaceUploadedTrack = (next: GeneratedChartResult | null) => {
     const prevUrl = uploadedUrlRef.current;
-    if (prevUrl && prevUrl !== next?.audioUrl) {
+    if (prevUrl) {
       URL.revokeObjectURL(prevUrl);
+      uploadedUrlRef.current = null;
     }
-    uploadedUrlRef.current = next?.audioUrl ?? null;
-    setUploadedTrack(next);
+    if (!next) {
+      setUploadedTrack(null);
+      return;
+    }
+    const ownedUrl = URL.createObjectURL(next.audioBlob);
+    uploadedUrlRef.current = ownedUrl;
+    setUploadedTrack({ ...next, audioUrl: ownedUrl });
   };
 
   useEffect(() => {
@@ -148,13 +155,22 @@ export default function StudioWidget({
                   ? "px-2.5 sm:px-3 py-2 sm:py-1.5 rounded-lg bg-[#1E293B] border border-white/[0.14] text-[#F8FAFC] shadow-sm cursor-pointer text-center inline-flex items-center justify-center gap-1.5 whitespace-nowrap transition"
                   : "px-2.5 sm:px-3 py-2 sm:py-1.5 rounded-lg border border-transparent text-[#94A3B8] hover:text-[#CBD5E1] cursor-pointer text-center inline-flex items-center justify-center gap-1.5 whitespace-nowrap transition"
                 : tab === "upload"
-                  ? "px-2.5 sm:px-3 py-2 sm:py-1.5 rounded-lg bg-[#2563EB] text-white cursor-pointer text-center whitespace-nowrap transition"
-                  : "px-2.5 sm:px-3 py-2 sm:py-1.5 rounded-lg border border-transparent text-[#94A3B8] hover:text-[#F8FAFC] cursor-pointer text-center whitespace-nowrap transition"
+                  ? "px-2.5 sm:px-3 py-2 sm:py-1.5 rounded-lg bg-[#2563EB] text-white cursor-pointer text-center inline-flex items-center justify-center gap-1.5 whitespace-nowrap transition"
+                  : "px-2.5 sm:px-3 py-2 sm:py-1.5 rounded-lg border border-transparent text-[#94A3B8] hover:text-[#F8FAFC] cursor-pointer text-center inline-flex items-center justify-center gap-1.5 whitespace-nowrap transition"
             }
           >
             <span>
               Upload<span className="hidden sm:inline"> Your Song</span>
             </span>
+            {UPLOAD_ENABLED && isGeneratingUpload && tab !== "upload" && (
+              <>
+                <span
+                  className="w-2 h-2 rounded-full bg-[#38BDF8] animate-pulse shrink-0"
+                  aria-hidden="true"
+                />
+                <span className="sr-only">Generation in progress</span>
+              </>
+            )}
             {!UPLOAD_ENABLED && (
               <span className="text-[11px] sc-mono px-1.5 py-0.5 rounded bg-[#38BDF8]/[0.1] border border-[#38BDF8]/25 text-[#7DD3FC] leading-none shrink-0">
                 Soon
@@ -194,7 +210,7 @@ export default function StudioWidget({
         )}
       </div>
 
-      {tab === "studio" ? (
+      {tab === "studio" && (
         <div className="p-3.5 sm:p-4 space-y-3">
           {/* Mobile: clean single-row dropdown (zero horizontal scrollbars); Desktop: 3-card row */}
           <div className="sm:hidden">
@@ -336,20 +352,22 @@ export default function StudioWidget({
             onSelectTrack={handleSelectTrackById}
           />
         </div>
-      ) : (
-        <div className="p-3.5 sm:p-4">
-          <LiveGenerator
-            disabled={!UPLOAD_ENABLED}
-            onBackToStudio={() => setTab("studio")}
-            onGenerated={(res, options) => {
-              replaceUploadedTrack(res);
-              setPlayMode(options?.startPlay ? "play" : "watch");
-              setTab("studio");
-            }}
-            onStatusToast={showToast}
-          />
-        </div>
       )}
+
+      <div className={tab === "upload" ? "p-3.5 sm:p-4" : "hidden"}>
+        <LiveGenerator
+          disabled={!UPLOAD_ENABLED}
+          onBackToStudio={() => setTab("studio")}
+          onGenerated={(res, options) => {
+            replaceUploadedTrack(res);
+            setPlayMode(options?.startPlay ? "play" : "watch");
+            setTab("studio");
+          }}
+          onStatusToast={showToast}
+          onBusyChange={setIsGeneratingUpload}
+          onInteractionNeeded={openUploadTab}
+        />
+      </div>
 
       {toast && (
         <div
